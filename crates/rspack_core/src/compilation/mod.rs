@@ -729,7 +729,7 @@ impl Compilation {
       _ => false,
     };
 
-    self
+    let build_result = self
       .update_module_graph(vec![UpdateParam::BuildEntry(
         self
           .entries
@@ -739,7 +739,7 @@ impl Compilation {
           .copied()
           .collect(),
       )])
-      .await?;
+      .await;
 
     // tear down the executor so build_module_graph_pass can set it up fresh
     if started_executor {
@@ -749,7 +749,7 @@ impl Compilation {
       }
     }
 
-    Ok(())
+    build_result
   }
 
   pub async fn add_include<D>(&mut self, args: Vec<(D, EntryOptions)>) -> Result<()>
