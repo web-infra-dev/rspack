@@ -718,6 +718,17 @@ impl Compilation {
       self.add_entry(entry.into(), options).await?;
     }
 
+    // ensure module executor is running so loaders can call `importModule`
+    let started_executor = match &self.module_executor {
+      Some(me) if !me.is_running() => {
+        let mut module_executor = self.module_executor.take().expect("checked above");
+        module_executor.before_build_module_graph(self).await?;
+        self.module_executor = Some(module_executor);
+        true
+      }
+      _ => false,
+    };
+
     self
       .update_module_graph(vec![UpdateParam::BuildEntry(
         self
@@ -729,6 +740,14 @@ impl Compilation {
           .collect(),
       )])
       .await?;
+
+    // tear down the executor so build_module_graph_pass can set it up fresh
+    if started_executor {
+      if let Some(mut module_executor) = self.module_executor.take() {
+        module_executor.after_build_module_graph(self).await?;
+        self.module_executor = Some(module_executor);
+      }
+    }
 
     Ok(())
   }
