@@ -6,7 +6,8 @@ use rspack_core::{
 use rspack_plugin_javascript::impl_plugin_for_js_plugin::chunk_has_js;
 
 use super::utils::{
-  get_initial_chunk_ids, get_output_dir, javascript_hmr_runtime_data, stringify_chunks,
+  generate_chunk_cache_controls, get_initial_chunk_ids, get_output_dir,
+  javascript_hmr_runtime_data, stringify_chunks,
 };
 use crate::{define_runtime_module_templates, get_chunk_runtime_requirements};
 
@@ -174,6 +175,11 @@ impl RuntimeModule for ReadFileChunkLoadingRuntimeModule {
     } else {
       String::new()
     };
+    source.push_str(&generate_chunk_cache_controls(
+      runtime_template,
+      "readFileVm",
+      0,
+    ));
 
     source.push_str(&runtime_template.render(
       self.id().as_str(),
