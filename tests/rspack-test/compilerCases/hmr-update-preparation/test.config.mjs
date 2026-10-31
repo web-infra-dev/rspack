@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import vm from 'node:vm';
 import { rspack } from '@rspack/core';
@@ -28,6 +29,7 @@ export default ['webpack', 'rspack'].flatMap((runtimeMode) =>
     'ready-throw',
     'ready-reject',
     'ready-waits-import',
+    'ready-apply',
     'dynamic-update-error',
     'ordinary-load-error',
   ].map((scenario) => ({
@@ -62,7 +64,7 @@ export default ['webpack', 'rspack'].flatMap((runtimeMode) =>
         globalThis.app = {
           hot: module.hot,
           chunk: () => import(/* webpackChunkName: "page" */ './page'),
-          load: () => moduleRequire.e('page'),
+          load: () => (moduleRequire.e || __webpack_require__.e)('page'),
           value: () => require('./trigger')
         };
         require('./trigger');
@@ -84,6 +86,9 @@ export default ['webpack', 'rspack'].flatMap((runtimeMode) =>
         }
       };
       await build(1);
+      // Keep the ordinary response compatible with the running runtime. This
+      // suite tests preparation; future chunk responses have separate coverage.
+      const pageSource = assets['page.js'];
       const sandbox = vm.createContext({ console, setTimeout, clearTimeout });
       sandbox.self = sandbox;
       sandbox.fetch = async (url) => {
@@ -99,7 +104,7 @@ export default ['webpack', 'rspack'].flatMap((runtimeMode) =>
           scripts.push(script);
           script.parentNode = head;
           const name = path.basename(script.src.split('?')[0]);
-          const source = assets[name];
+          const source = name === 'page.js' ? pageSource : assets[name];
           pending.push({
             name,
             deliver() {
@@ -137,7 +142,17 @@ export default ['webpack', 'rspack'].flatMap((runtimeMode) =>
       let load;
       let update;
       let ordinary;
+      const autoApply =
+        scenario !== 'ready-waits-import' &&
+        scenario !== 'ready-apply' &&
+        scenario !== 'async-prepare';
       let firstPrepare = true;
+      if (scenario === 'ready-apply') {
+        const once = (status) => {
+          if (status === 'ready') app.hot.removeStatusHandler(once);
+        };
+        app.hot.addStatusHandler(once);
+      }
       app.hot.addStatusHandler((status) => {
         if (status === 'prepare' && firstPrepare && scenario.startsWith('prepare-')) {
           firstPrepare = false;
@@ -154,9 +169,10 @@ export default ['webpack', 'rspack'].flatMap((runtimeMode) =>
         if (status === 'ready' && scenario === 'ready-throw') throw new Error('ready failed');
         if (status === 'ready' && scenario === 'ready-reject') return Promise.reject(new Error('ready failed'));
         if (status === 'ready' && scenario === 'ready-waits-import') return load;
+        if (status === 'ready' && scenario === 'ready-apply') return app.hot.apply();
       });
       try {
-        update = app.hot.check(scenario !== 'ready-waits-import');
+        update = app.hot.check(autoApply);
         update.catch(() => {});
         if (scenario === 'manifest-error') {
           await assert.rejects(wait(update), /manifest failed/);
@@ -168,7 +184,7 @@ export default ['webpack', 'rspack'].flatMap((runtimeMode) =>
           await assert.rejects(wait(update), /prepare failed/);
           assert.equal(app.hot.status(), 'fail');
           ordinary.deliver(); ordinary = undefined;
-          await wait(load);
+          await wait(load.catch(() => {}));
           assert.equal(app.hot.status(), 'fail', 'late downloads must not revive failed preparation');
           return;
         }
@@ -186,6 +202,15 @@ export default ['webpack', 'rspack'].flatMap((runtimeMode) =>
           main.fail();
           await assert.rejects(wait(update), /Loading hot update chunk/);
           assert.equal(app.hot.status(), 'fail');
+          load = app.load();
+          ordinary = await take(/^page\.js$/);
+          ordinary.deliver(); ordinary = undefined;
+          await wait(load);
+          assert.equal(
+            pending.length,
+            0,
+            'failed preparation must not download hot updates for later imports',
+          );
           return;
         }
         if (scenario !== 'async-prepare') {
@@ -215,11 +240,13 @@ export default ['webpack', 'rspack'].flatMap((runtimeMode) =>
           if (scenario === 'ordinary-load-error') await assert.rejects(wait(load), /Loading chunk/);
           else await wait(load);
           await wait(update);
-          if (scenario === 'ready-waits-import') {
+          if (!autoApply && scenario !== 'ready-apply') {
             assert.equal(app.hot.status(), 'ready');
+            assert.deepEqual(statuses, ['check', 'prepare', 'ready']);
             await wait(app.hot.apply());
           }
           assert.equal(app.hot.status(), 'idle');
+          assert.deepEqual(statuses, ['check', 'prepare', 'ready', 'dispose', 'apply', 'idle']);
           assert.equal(app.value(), 2);
         }
       } finally {
@@ -231,4 +258,152 @@ export default ['webpack', 'rspack'].flatMap((runtimeMode) =>
       }
     },
   })),
+).concat(
+  ['node', 'webworker'].flatMap((target) =>
+    ['webpack', 'rspack'].flatMap((runtimeMode) =>
+      [
+        'sync-dynamic-update',
+        'sync-dynamic-update-error',
+        'sync-initial-update-error',
+      ].map((scenario) => ({
+        name: `${target}-${runtimeMode}-${scenario}`,
+        description:
+          'tracks synchronous dynamic hot-update loaders and propagates their errors',
+        compiler(_context, compiler) {
+          compiler.outputFileSystem = fs;
+        },
+        options(context) {
+          return {
+            context: context.getDist('input'),
+            entry: './index.js',
+            mode: 'development',
+            devtool: false,
+            cache: false,
+            target,
+            experiments: { runtimeMode },
+            output: {
+              path: context.getDist('output'),
+              filename: '[name].js',
+              chunkFilename: '[name].js',
+              publicPath: '/',
+              globalObject: 'globalThis',
+            },
+            optimization: { moduleIds: 'named', chunkIds: 'named' },
+            plugins: [new rspack.HotModuleReplacementPlugin()],
+          };
+        },
+        async build(context, compiler) {
+          const input = context.getDist('input');
+          const output = context.getDist('output');
+          fs.mkdirSync(input, { recursive: true });
+          fs.writeFileSync(
+            context.getDist('package.json'),
+            '{"type":"commonjs"}',
+          );
+          fs.writeFileSync(
+            path.join(input, 'index.js'),
+            `var moduleRequire = __webpack_require__;
+            globalThis.syncPrepApp = {
+              hot: module.hot,
+              chunk: () => import(/* webpackChunkName: "page" */ './page'),
+              load: () => (moduleRequire.e || __webpack_require__.e)('page'),
+              value: () => require('./trigger')
+            };
+            require('./trigger');
+            module.hot.accept(['./trigger', './page']);`,
+          );
+          const assets = {};
+          const build = async (version) => {
+            for (const name of ['trigger', 'page']) {
+              fs.writeFileSync(
+                path.join(input, `${name}.js`),
+                `module.exports = ${version};`,
+              );
+            }
+            const stats = await new Promise((resolve, reject) =>
+              compiler.run(
+                (error, stats) => (error ? reject(error) : resolve(stats)),
+                {
+                  modifiedFiles: new Set(
+                    ['trigger.js', 'page.js'].map((name) =>
+                      path.join(input, name),
+                    ),
+                  ),
+                },
+              ),
+            );
+            assert.equal(stats.hasErrors(), false, stats.toString());
+            for (const asset of stats.compilation.getAssets()) {
+              assets[asset.name] = asset.source.source().toString();
+            }
+          };
+          await build(1);
+          const pageSource = assets['page.js'];
+          const sandbox =
+            target === 'node'
+              ? globalThis
+              : vm.createContext({ console, setTimeout, clearTimeout });
+          if (target === 'node') {
+            createRequire(import.meta.url)(path.join(output, 'main.js'));
+          } else {
+            sandbox.importScripts = (url) => {
+              const name = path.basename(url.split('?')[0]);
+              const source = name === 'page.js' ? pageSource : assets[name];
+              if (!source) throw new Error(`Loading update chunk ${name} failed`);
+              vm.runInContext(source, sandbox, { filename: name });
+            };
+            sandbox.fetch = async (url) => {
+              const source = assets[path.basename(url.split('?')[0])];
+              return {
+                status: source ? 200 : 404,
+                ok: Boolean(source),
+                json: async () => JSON.parse(source),
+              };
+            };
+            vm.runInContext(assets['main.js'], sandbox);
+          }
+          try {
+            const app = sandbox.syncPrepApp;
+            await build(2);
+            // Keep V1 ordinary chunk compatible with V1 runtime before apply.
+            fs.writeFileSync(path.join(output, 'page.js'), pageSource);
+            if (scenario.endsWith('-error')) {
+              const prefix =
+                scenario === 'sync-initial-update-error' ? /^main\./ : /^page\./;
+              for (const name of Object.keys(assets)) {
+                if (prefix.test(name) && /\.hot-update\.js$/.test(name)) {
+                  delete assets[name];
+                  fs.rmSync(path.join(output, name), { force: true });
+                }
+              }
+            }
+            if (scenario === 'sync-initial-update-error') {
+              await assert.rejects(wait(app.hot.check(true)));
+              assert.equal(app.hot.status(), 'fail');
+              await wait(app.load());
+              assert.equal((await wait(app.chunk())).default, 1);
+              return;
+            }
+            await wait(app.hot.check(false));
+            assert.equal(app.hot.status(), 'ready');
+            if (scenario === 'sync-dynamic-update-error') {
+              await assert.rejects(wait(app.load()));
+              await new Promise((resolve) => setImmediate(resolve));
+              assert.equal(app.hot.status(), 'fail');
+            } else {
+              await wait(app.load());
+              await new Promise((resolve) => setImmediate(resolve));
+              assert.equal(app.hot.status(), 'ready');
+              await wait(app.hot.apply());
+              assert.equal(app.hot.status(), 'idle');
+              assert.equal(app.value(), 2);
+              assert.equal((await wait(app.chunk())).default, 2);
+            }
+          } finally {
+            if (target === 'node') delete sandbox.syncPrepApp;
+          }
+        },
+      })),
+    ),
+  ),
 );
