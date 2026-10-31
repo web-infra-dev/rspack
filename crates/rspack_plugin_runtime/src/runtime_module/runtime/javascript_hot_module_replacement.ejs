@@ -474,7 +474,8 @@
 	_miniCss,
 	load,
 	changed,
-	pendingChunkLoads
+	pendingChunkLoads,
+	trackUpdate
 ) {
 	applyHandlers.push(function (options) {
 		// Finish selection after downloads, including chunks ensured during check.
@@ -499,25 +500,28 @@
 	hotCurrentUpdateFullChunks = [];
 	var preparedChunks = Object.create(null);
 	removedChunks.forEach(function (chunkId) { preparedChunks[chunkId] = false; });
-	function prepareFullChunk(chunkId, promises) {
+	function pushUpdate(promises, track, loader) {
+		promises.push(track ? trackUpdate(loader) : loader());
+	}
+	function prepareFullChunk(chunkId, promises, track) {
 		if (<%- HAS_OWN_PROPERTY %>(preparedChunks, chunkId)) return;
 		preparedChunks[chunkId] = true;
 		if (<%- _hmr.installed_chunks %>[chunkId] === <%- _hmr.loaded_chunk_state %>) return;
-		promises.push(<%- _hmr.load_update_chunk %>(chunkId, undefined, true));
+		pushUpdate(promises, track, function () { return <%- _hmr.load_update_chunk %>(chunkId, undefined, true); });
 		if (hotCurrentUpdateChunks[chunkId] === false) {
 			hotCurrentUpdateChunks[chunkId] = true;
-			promises.push(<%- _hmr.load_update_chunk %>(chunkId, updatedModulesList));
+			pushUpdate(promises, track, function () { return <%- _hmr.load_update_chunk %>(chunkId, updatedModulesList); });
 		}
 	}
-	function prepareLoad(chunkId, promises) {
-		if (load && <%- HAS_OWN_PROPERTY %>(load, chunkId)) load[chunkId].forEach(function (id) { prepareFullChunk(id, promises); });
+	function prepareLoad(chunkId, promises, track) {
+		if (load && <%- HAS_OWN_PROPERTY %>(load, chunkId)) load[chunkId].forEach(function (id) { prepareFullChunk(id, promises, track); });
 	}
 	// Full payloads supplement chunks; deltas independently update changed modules.
 	Object.keys(load || {}).forEach(function (chunkId) {
 		if (preparedChunks[chunkId] === false) return;
 		var installed = <%- HAS_OWN_PROPERTY %>(<%- _hmr.installed_chunks %>, chunkId) && <%- _hmr.installed_chunks %>[chunkId] != null;
 		// The loader clears its state between version retries while the original import still waits.
-		if (installed || pendingChunkLoads[chunkId]) prepareLoad(chunkId, promises);
+		if (installed || pendingChunkLoads[chunkId]) prepareLoad(chunkId, promises, false);
 	});
 	chunkIds.forEach(function (chunkId) {
 		if (
@@ -532,14 +536,19 @@
 	});
 	if (<%- weak(ENSURE_CHUNK_HANDLERS) %>) {
 		<%- weak(ENSURE_CHUNK_HANDLERS) %>.<%- _hmr.loading_method %>Hmr = function (chunkId, promises) {
-			if (hotCurrentUpdateChunks) prepareLoad(chunkId, promises);
+			if (!hotCurrentUpdateChunks || !trackUpdate()) {
+				delete <%- weak(ENSURE_CHUNK_HANDLERS) %>.<%- _hmr.loading_method %>Hmr;
+				hotCurrentUpdateChunks = hotCurrentUpdate = hotCurrentUpdateRuntime = hotCurrentUpdateFullChunks = hotCurrentUpdateRemovedChunks = undefined;
+				return;
+			}
+			prepareLoad(chunkId, promises, true);
 			if (
-				hotCurrentUpdateChunks &&
 				<%- HAS_OWN_PROPERTY %>(hotCurrentUpdateChunks, chunkId) &&
 				!hotCurrentUpdateChunks[chunkId]
 			) {
-				promises.push(<%- _hmr.load_update_chunk %>(chunkId));
+				// A rejected ordinary load must not stop HMR awaiting this download.
 				hotCurrentUpdateChunks[chunkId] = true;
+				promises.push(trackUpdate(function () { return <%- _hmr.load_update_chunk %>(chunkId); }));
 			}
 		};
 	}

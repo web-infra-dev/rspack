@@ -8,7 +8,7 @@
 - Bundle: async_js.chunk.CURRENT_HASH.js
 - Bundle: bundle.js
 - Manifest: main.LAST_HASH.hot-update.json, size: 28
-- Update: main.LAST_HASH.hot-update.js, size: 33018
+- Update: main.LAST_HASH.hot-update.js, size: 33561
 
 ## Manifest
 
@@ -944,7 +944,8 @@ __webpack_require__.hmrC.jsonp = function (
 	_miniCss,
 	load,
 	changed,
-	pendingChunkLoads
+	pendingChunkLoads,
+	trackUpdate
 ) {
 	applyHandlers.push(function (options) {
 		// Finish selection after downloads, including chunks ensured during check.
@@ -969,25 +970,28 @@ __webpack_require__.hmrC.jsonp = function (
 	hotCurrentUpdateFullChunks = [];
 	var preparedChunks = Object.create(null);
 	removedChunks.forEach(function (chunkId) { preparedChunks[chunkId] = false; });
-	function prepareFullChunk(chunkId, promises) {
+	function pushUpdate(promises, track, loader) {
+		promises.push(track ? trackUpdate(loader) : loader());
+	}
+	function prepareFullChunk(chunkId, promises, track) {
 		if (__webpack_require__.o(preparedChunks, chunkId)) return;
 		preparedChunks[chunkId] = true;
 		if (jsonpInstalledChunks[chunkId] === 0) return;
-		promises.push(jsonpLoadUpdateChunk(chunkId, undefined, true));
+		pushUpdate(promises, track, function () { return jsonpLoadUpdateChunk(chunkId, undefined, true); });
 		if (hotCurrentUpdateChunks[chunkId] === false) {
 			hotCurrentUpdateChunks[chunkId] = true;
-			promises.push(jsonpLoadUpdateChunk(chunkId, updatedModulesList));
+			pushUpdate(promises, track, function () { return jsonpLoadUpdateChunk(chunkId, updatedModulesList); });
 		}
 	}
-	function prepareLoad(chunkId, promises) {
-		if (load && __webpack_require__.o(load, chunkId)) load[chunkId].forEach(function (id) { prepareFullChunk(id, promises); });
+	function prepareLoad(chunkId, promises, track) {
+		if (load && __webpack_require__.o(load, chunkId)) load[chunkId].forEach(function (id) { prepareFullChunk(id, promises, track); });
 	}
 	// Full payloads supplement chunks; deltas independently update changed modules.
 	Object.keys(load || {}).forEach(function (chunkId) {
 		if (preparedChunks[chunkId] === false) return;
 		var installed = __webpack_require__.o(jsonpInstalledChunks, chunkId) && jsonpInstalledChunks[chunkId] != null;
 		// The loader clears its state between version retries while the original import still waits.
-		if (installed || pendingChunkLoads[chunkId]) prepareLoad(chunkId, promises);
+		if (installed || pendingChunkLoads[chunkId]) prepareLoad(chunkId, promises, false);
 	});
 	chunkIds.forEach(function (chunkId) {
 		if (
@@ -1002,14 +1006,19 @@ __webpack_require__.hmrC.jsonp = function (
 	});
 	if (__webpack_require__.f) {
 		__webpack_require__.f.jsonpHmr = function (chunkId, promises) {
-			if (hotCurrentUpdateChunks) prepareLoad(chunkId, promises);
+			if (!hotCurrentUpdateChunks || !trackUpdate()) {
+				delete __webpack_require__.f.jsonpHmr;
+				hotCurrentUpdateChunks = hotCurrentUpdate = hotCurrentUpdateRuntime = hotCurrentUpdateFullChunks = hotCurrentUpdateRemovedChunks = undefined;
+				return;
+			}
+			prepareLoad(chunkId, promises, true);
 			if (
-				hotCurrentUpdateChunks &&
 				__webpack_require__.o(hotCurrentUpdateChunks, chunkId) &&
 				!hotCurrentUpdateChunks[chunkId]
 			) {
-				promises.push(jsonpLoadUpdateChunk(chunkId));
+				// A rejected ordinary load must not stop HMR awaiting this download.
 				hotCurrentUpdateChunks[chunkId] = true;
+				promises.push(trackUpdate(function () { return jsonpLoadUpdateChunk(chunkId); }));
 			}
 		};
 	}

@@ -12,7 +12,9 @@
 // while downloading
 <%- var("blockingPromises") %> = 0;
 <%- var("blockingPromisesWaiting") %> = [];
-<%- var("blockingStatusPromises") %> = [];
+<%- var("blockingError") %>;
+<%- var("blockingReadyPromise") %>;
+<%- var("failPromise") %>;
 <%- var("currentCheckPromise") %>;
 
 // The update info
@@ -225,64 +227,111 @@
 
 <%- fn("setStatus") %>(newStatus) {
 	currentStatus = newStatus;
-	if (newStatus === "idle") blockingStatusPromises = [];
+	if (newStatus === "idle") {
+		blockingError = undefined;
+		blockingReadyPromise = undefined;
+		failPromise = undefined;
+	}
 	<% if (_is_hot_test) { %>
 	if (self.__HMR_UPDATED_RUNTIME__) {
 		self.__HMR_UPDATED_RUNTIME__.statusPath.push(newStatus);
 	}
 	<% } %>
 	var results = [];
-	for (var i = 0; i < registeredStatusHandlers.length; i++)
-		results[i] = registeredStatusHandlers[i].call(null, newStatus);
+	var handlers = registeredStatusHandlers.slice();
+	var error, hasError = false;
+	for (var i = 0; i < handlers.length; i++) {
+		try {
+			results[i] = handlers[i].call(null, newStatus);
+		} catch (err) {
+			if (!hasError) {
+				hasError = true;
+				error = err;
+			}
+		}
+	}
+	if (hasError) {
+		for (var j = 0; j < results.length; j++) {
+			if (results[j] && typeof results[j].then === "function") {
+				results[j].then(undefined, function () { });
+			}
+		}
+		throw error;
+	}
 
 	return Promise.all(results).then(function () { });
 }
 
+<%- fn("setStatusPromise") %>(newStatus) {
+	return new Promise(function (resolve) {
+		resolve(setStatus(newStatus));
+	});
+}
+
+<%- fn("enterFail") %>(err) {
+	if (!blockingError) blockingError = err;
+	if (currentStatus !== "abort" && currentStatus !== "fail") {
+		currentUpdateApplyHandlers = undefined;
+		failPromise = setStatusPromise("fail");
+	}
+	return Promise.resolve(failPromise).then(function () {
+		throw err;
+	});
+}
+
 <%- fn("unblock") %>() {
-	if (--blockingPromises === 0) {
-		var ready = setStatus("ready");
-		blockingStatusPromises.push(ready);
-		var release = function () {
-			if (blockingPromises === 0) {
+	if (--blockingPromises === 0 && currentStatus === "prepare") {
+		var ready = blockingReadyPromise = blockingError
+			? Promise.reject(blockingError)
+			: Promise.all([blockingReadyPromise, setStatusPromise("ready")]);
+		return ready.then(function () {
+			if (blockingPromises === 0 && (!blockingReadyPromise || blockingReadyPromise === ready) && !blockingError) {
 				var list = blockingPromisesWaiting;
 				blockingPromisesWaiting = [];
 				for (var i = 0; i < list.length; i++) {
-					list[i]();
+					list[i].resolve();
 				}
 			}
-		};
-		// Rejections must also reach the check waiting for this transition.
-		ready.then(release, release);
+		}, function (err) {
+			var list = blockingPromisesWaiting;
+			blockingPromisesWaiting = [];
+			return enterFail(err).catch(function (failErr) {
+				for (var i = 0; i < list.length; i++) {
+					list[i].reject(failErr);
+				}
+			});
+		});
 	}
 }
 
-<%- fn("trackBlockingPromise") %>(promise) {
-	switch (currentStatus) {
-		case "ready":
-			setStatus("prepare");
-		case "prepare":
-			blockingPromises++;
-			promise.then(unblock, unblock);
-			return promise;
-		default:
-			return promise;
+<%- fn("enterPrepare") %>() {
+	if (currentStatus === "ready") {
+		blockingPromises++;
+		setStatusPromise("prepare").then(unblock, function (error) {
+			if (!blockingError) blockingError = error;
+			return unblock();
+		});
 	}
+}
+
+<%- fn("trackBlockingPromise") %>(promise, update) {
+	enterPrepare();
+	if (currentStatus !== "prepare") return promise;
+	blockingPromises++;
+	// A ready handler may await this load, so the load must not await it.
+	promise.then(unblock, function (error) {
+		if (update && !blockingError) blockingError = error;
+		return unblock();
+	});
+	return promise;
 }
 
 <%- fn("waitForBlockingPromises") %>(fn) {
-	if (blockingPromises === 0) {
-		var count = blockingStatusPromises.length;
-		if (!count) return fn();
-		return Promise.all(blockingStatusPromises).then(function () {
-			if (blockingPromises || blockingStatusPromises.length !== count) return waitForBlockingPromises(fn);
-			return fn();
-		});
-	}
-	return new Promise(function (resolve) {
-		blockingPromisesWaiting.push(function () {
-			resolve(waitForBlockingPromises(fn));
-		});
-	});
+	if (blockingError) return Promise.reject(blockingError);
+	if (blockingPromises === 0) return fn();
+	return new Promise(function (resolve, reject) {
+		blockingPromisesWaiting.push({ resolve: resolve, reject: reject });
+	}).then(function () { return waitForBlockingPromises(fn); });
 }
 
 <%- fn("waitForUpdate") %>(hash, chunkId) {
@@ -293,13 +342,13 @@
 	if (!waiting && hash !== <%- GET_FULL_HASH %>()) return Promise.resolve();
 	var onStatus, timeout, promise;
 	if (waiting) {
+		var pendingCheck = currentCheckPromise;
 		promise = new Promise(function (resolve, reject) {
 			onStatus = function (status) {
-				if (status === "idle" || status === "abort" || status === "fail") resolve();
+				if (status === "idle" || (!currentCheckPromise && (status === "abort" || status === "fail"))) resolve();
 			};
 			registeredStatusHandlers.push(onStatus);
-			// Download failures can reject check() without changing its status.
-			if (currentCheckPromise) currentCheckPromise.then(undefined, reject);
+			if (pendingCheck) pendingCheck.then(undefined, reject);
 		});
 	} else {
 		promise = hotCheck(true).then(function (updatedModules) {
@@ -334,6 +383,9 @@
 	if (currentStatus !== "idle") {
 		throw new Error("check() is only allowed in idle status");
 	}
+	blockingError = undefined;
+	blockingReadyPromise = undefined;
+	failPromise = undefined;
 	<% if (_is_hot_test) { %>
 	self.__HMR_UPDATED_RUNTIME__ = {
 		javascript: {
@@ -348,26 +400,25 @@
 		statusPath: []
 	};
 	<% } %>
-	return currentCheckPromise = setStatus("check")
+	var check = currentCheckPromise = setStatusPromise("check")
 		.then(<%- HMR_DOWNLOAD_MANIFEST %>)
 		.then(function (update) {
 			if (!update) {
-				return setStatus(applyInvalidatedModules() ? "ready" : "idle").then(
+				return setStatusPromise(applyInvalidatedModules() ? "ready" : "idle").then(
 					function () {
 						return null;
 					}
 				);
 			}
 
-			return setStatus("prepare").then(function () {
-				var updatedModules = [];
+			var updatedModules = [];
+			// Preparation includes async status handlers and all update downloads.
+			blockingPromises++;
+			return setStatusPromise("prepare").then(function () {
 				currentUpdateApplyHandlers = [];
-
-				return Promise.all(
-					Object.keys(<%- HMR_DOWNLOAD_UPDATE_HANDLERS %>).reduce(function (
-						promises,
-						key
-					) {
+				var promises = [];
+				try {
+					Object.keys(<%- HMR_DOWNLOAD_UPDATE_HANDLERS %>).forEach(function (key) {
 						<%- HMR_DOWNLOAD_UPDATE_HANDLERS %>[key](
 							update.c,
 							update.r,
@@ -379,23 +430,53 @@
 							update.miniCss,
 							update.load,
 							update.changed,
-							chunkLoadingPromises
+							chunkLoadingPromises,
+							function (loader) {
+								if (currentStatus !== "prepare" && currentStatus !== "ready") return false;
+								if (!loader) return true;
+								enterPrepare();
+								return trackBlockingPromise(new Promise(function (resolve) {
+									resolve(loader());
+								}), true);
+							}
 						);
-						return promises;
-					},
-						[])
-				).then(function () {
-					return waitForBlockingPromises(function () {
-						if (applyOnUpdate) {
-							return internalApply(applyOnUpdate);
+					});
+				} catch (err) {
+					for (var i = 0; i < promises.length; i++) {
+						if (promises[i] && typeof promises[i].then === "function") {
+							promises[i].then(undefined, function () { });
 						}
-						return setStatus("ready").then(function () {
+					}
+					throw err;
+				}
+				return Promise.all(promises);
+			}).then(function () {
+				blockingPromises--;
+				return waitForBlockingPromises(function () {
+					if (applyOnUpdate) {
+						return currentUpdateApplyHandlers ? internalApply(applyOnUpdate) : updatedModules;
+					}
+					if (currentStatus === "prepare") {
+						return setStatusPromise("ready").then(function () {
 							return updatedModules;
 						});
-					});
+					}
+					return updatedModules;
 				});
+			}, function (err) {
+				blockingPromises--;
+				throw err;
+			});
+		}).then(function (result) {
+			if (currentCheckPromise === check) currentCheckPromise = undefined;
+			return result;
+		}, function (err) {
+			return enterFail(err).catch(function (failErr) {
+				if (currentCheckPromise === check) currentCheckPromise = undefined;
+				throw failErr;
 			});
 		});
+	return check;
 }
 
 <%- fn("hotApply") %>(options) {
