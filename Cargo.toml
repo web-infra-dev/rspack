@@ -242,6 +242,7 @@ rspack_plugin_rslib                    = { version = "=0.103.2", path = "crates/
 rspack_plugin_rstest                   = { version = "=0.103.2", path = "crates/rspack_plugin_rstest", default-features = false }
 rspack_plugin_runtime                  = { version = "=0.103.2", path = "crates/rspack_plugin_runtime", default-features = false }
 rspack_plugin_runtime_chunk            = { version = "=0.103.2", path = "crates/rspack_plugin_runtime_chunk", default-features = false }
+rspack_plugin_rust                     = { version = "=0.103.2", path = "crates/rspack_plugin_rust", default-features = false }
 rspack_plugin_schemes                  = { version = "=0.103.2", path = "crates/rspack_plugin_schemes", default-features = false }
 rspack_plugin_size_limits              = { version = "=0.103.2", path = "crates/rspack_plugin_size_limits", default-features = false }
 rspack_plugin_split_chunks             = { version = "=0.103.2", path = "crates/rspack_plugin_split_chunks", default-features = false }

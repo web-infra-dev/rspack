@@ -4187,6 +4187,7 @@ dependencies = [
  "rspack_plugin_rstest",
  "rspack_plugin_runtime",
  "rspack_plugin_runtime_chunk",
+ "rspack_plugin_rust",
  "rspack_plugin_schemes",
  "rspack_plugin_size_limits",
  "rspack_plugin_split_chunks",
@@ -5518,6 +5519,22 @@ dependencies = [
  "rspack_core",
  "rspack_error",
  "rspack_hook",
+ "tracing",
+]
+
+[[package]]
+name = "rspack_plugin_rust"
+version = "0.103.2"
+dependencies = [
+ "rspack_core",
+ "rspack_error",
+ "rspack_fs",
+ "rspack_hook",
+ "rspack_sources",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "tokio",
  "tracing",
 ]
 

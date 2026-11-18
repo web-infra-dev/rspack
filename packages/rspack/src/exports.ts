@@ -271,6 +271,7 @@ import {
   RslibPlugin,
   RstestPlugin,
   RuntimeChunkPlugin,
+  RustNativePlugin,
   SplitChunksPlugin,
 } from './builtin-plugin';
 
@@ -433,6 +434,7 @@ interface Experiments {
   RsdoctorPlugin: typeof RsdoctorPlugin;
   RstestPlugin: typeof RstestPlugin;
   RslibPlugin: typeof RslibPlugin;
+  RustNativePlugin: typeof RustNativePlugin;
   swc: {
     transform: typeof transform;
     minify: typeof minify;
@@ -487,6 +489,12 @@ export const experiments: Experiments = {
    * @internal
    */
   RslibPlugin,
+  /**
+   * Note: This plugin is unstable yet
+   *
+   * @internal
+   */
+  RustNativePlugin,
   swc: {
     minify,
     transform,

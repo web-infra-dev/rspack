@@ -18,6 +18,7 @@ mod raw_mf;
 mod raw_normal_replacement;
 mod raw_progress;
 mod raw_runtime_chunk;
+mod raw_rust;
 mod raw_size_limits;
 mod raw_sri;
 mod raw_swc_js_minimizer;
@@ -106,6 +107,7 @@ use rspack_plugin_runtime::{
   CommonJsChunkFormatPlugin, ModuleChunkFormatPlugin, RuntimePlugin, enable_chunk_loading_plugin,
 };
 use rspack_plugin_runtime_chunk::RuntimeChunkPlugin;
+use rspack_plugin_rust::RustNativePlugin;
 use rspack_plugin_schemes::{DataUriPlugin, FileUriPlugin};
 use rspack_plugin_size_limits::SizeLimitsPlugin;
 use rspack_plugin_sri::{SubresourceIntegrityPlugin, SubresourceIntegrityPluginOptions};
@@ -137,6 +139,7 @@ use self::{
   },
   raw_normal_replacement::RawNormalModuleReplacementPluginOptions,
   raw_runtime_chunk::RawRuntimeChunkOptions,
+  raw_rust::RawRustNativePluginOptions,
   raw_size_limits::RawSizeLimitsPluginOptions,
   raw_swc_js_minimizer::RawSwcJsMinimizerRspackPluginOptions,
 };
@@ -255,6 +258,7 @@ pub enum BuiltinPluginName {
   RsdoctorPlugin,
   RstestPlugin,
   RslibPlugin,
+  RustNativePlugin,
   CircularModulesInfoPlugin,
   CircularCheckRspackPlugin,
   CircularDependencyRspackPlugin,
@@ -950,6 +954,11 @@ impl<'a> BuiltinPlugin<'a> {
           .map_err(|report| napi::Error::from_reason(report.to_string()))?;
         let options = raw_options.into();
         plugins.push(RslibPlugin::new(options).boxed());
+      }
+      BuiltinPluginName::RustNativePlugin => {
+        let raw_options = downcast_into::<RawRustNativePluginOptions>(self.options)
+          .map_err(|report| napi::Error::from_reason(report.to_string()))?;
+        plugins.push(RustNativePlugin::new(raw_options.into()).boxed());
       }
       BuiltinPluginName::SubresourceIntegrityPlugin => {
         let raw_options = downcast_into::<RawSubresourceIntegrityPluginOptions>(self.options)

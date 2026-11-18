@@ -569,6 +569,7 @@ export declare enum BuiltinPluginName {
   RsdoctorPlugin = 'RsdoctorPlugin',
   RstestPlugin = 'RstestPlugin',
   RslibPlugin = 'RslibPlugin',
+  RustNativePlugin = 'RustNativePlugin',
   CircularModulesInfoPlugin = 'CircularModulesInfoPlugin',
   CircularCheckRspackPlugin = 'CircularCheckRspackPlugin',
   CircularDependencyRspackPlugin = 'CircularDependencyRspackPlugin',
@@ -3171,6 +3172,24 @@ export interface RawRuntimeChunkNameFnCtx {
 
 export interface RawRuntimeChunkOptions {
   name: string | ((entrypoint: { name: string }) => string)
+}
+
+export interface RawRustNativeEntry {
+  name: string
+  /** Path to the crate's `Cargo.toml`, absolute or relative to `context`. */
+  manifest: string
+  /** Binary target to build when the crate has more than one. */
+  bin?: string
+}
+
+export interface RawRustNativePluginOptions {
+  entries: Array<RawRustNativeEntry>
+  /** @default `true` in production mode */
+  release?: boolean
+  /** Cargo target directory, absolute or relative to `context`. */
+  targetDir?: string
+  /** @default `"cargo"` */
+  cargo?: string
 }
 
 export interface RawSharedContainerPluginOptions {

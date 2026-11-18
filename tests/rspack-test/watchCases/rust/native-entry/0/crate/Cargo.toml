@@ -1,0 +1,8 @@
+[package]
+edition = "2021"
+name    = "rspack-native-entry-fixture"
+publish = false
+version = "0.0.0"
+
+# Keeps this fixture out of the repository workspace it is nested in.
+[workspace]
