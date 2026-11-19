@@ -6,8 +6,7 @@ use rspack_core::{
 use rspack_plugin_javascript::impl_plugin_for_js_plugin::chunk_has_js;
 
 use super::utils::{
-  generate_chunk_cache_controls, generate_node_chunk_loader, get_initial_chunk_ids, get_output_dir,
-  javascript_hmr_runtime_data, stringify_chunks,
+  get_initial_chunk_ids, get_output_dir, javascript_hmr_runtime_data, stringify_chunks,
 };
 use crate::{define_runtime_module_templates, get_chunk_runtime_requirements};
 
@@ -107,9 +106,7 @@ impl RuntimeModule for ReadFileChunkLoadingRuntimeModule {
       return RuntimeModuleRuntimeRequirements::default();
     };
     let runtime_requirements = get_chunk_runtime_requirements(compilation, &chunk_ukey);
-    let mut dependencies = Self::get_runtime_requirements_basic()
-      | RuntimeGlobals::REQUIRE_SCOPE
-      | RuntimeGlobals::MODULE_CACHE;
+    let mut dependencies = Self::get_runtime_requirements_basic() | RuntimeGlobals::MODULE_CACHE;
     let mut weak = RuntimeGlobals::default();
     let mut define = RuntimeGlobals::default();
     let mut force_context = RuntimeGlobals::default();
@@ -177,13 +174,6 @@ impl RuntimeModule for ReadFileChunkLoadingRuntimeModule {
     } else {
       String::new()
     };
-    source.push_str(&generate_node_chunk_loader(runtime_template));
-    source.push_str(&generate_chunk_cache_controls(
-      runtime_template,
-      "readFileVm",
-      "readFileVmInstalledChunks",
-      0,
-    ));
 
     source.push_str(&runtime_template.render(
       self.id().as_str(),
