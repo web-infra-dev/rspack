@@ -15,7 +15,8 @@ use crate::dependency::DependencyWrapper;
 pub struct AsyncDependenciesBlock {
   pub(crate) block_id: rspack_core::AsyncDependenciesBlockIdentifier,
   block: Weak<rspack_core::AsyncDependenciesBlock>,
-  compilation_id: CompilationId,
+  // Used for dependency graph properties only; reading the block never looks up a compilation.
+  compilation_id: Option<CompilationId>,
 }
 
 impl AsyncDependenciesBlock {
@@ -42,7 +43,7 @@ impl AsyncDependenciesBlock {
         .upgrade()?
         .get_dependencies()
         .iter()
-        .map(|dep| DependencyWrapper::from_graph(dep.clone(), self.compilation_id))
+        .map(|dep| DependencyWrapper::new(dep.clone(), self.compilation_id))
         .collect(),
     )
   }
@@ -72,11 +73,11 @@ thread_local! {
 
 pub struct AsyncDependenciesBlockWrapper {
   block: AsyncDependenciesBlockRef,
-  compilation_id: CompilationId,
+  compilation_id: Option<CompilationId>,
 }
 
 impl AsyncDependenciesBlockWrapper {
-  pub fn new(block: AsyncDependenciesBlockRef, compilation_id: CompilationId) -> Self {
+  pub fn new(block: AsyncDependenciesBlockRef, compilation_id: Option<CompilationId>) -> Self {
     Self {
       block,
       compilation_id,
@@ -98,9 +99,19 @@ impl ToNapiValue for AsyncDependenciesBlockWrapper {
   ) -> napi::Result<napi::sys::napi_value> {
     unsafe {
       let block_id = val.block.identifier();
+      let Some(compilation_id) = val.compilation_id else {
+        return AsyncDependenciesBlock::to_napi_value(
+          env,
+          AsyncDependenciesBlock {
+            block_id,
+            block: Arc::downgrade(&val.block),
+            compilation_id: None,
+          },
+        );
+      };
       BLOCK_INSTANCE_REFS.with(|refs| {
         let mut refs_by_compilation_id = refs.borrow_mut();
-        let entry = refs_by_compilation_id.entry(val.compilation_id);
+        let entry = refs_by_compilation_id.entry(compilation_id);
         let refs = match entry {
           std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
           std::collections::hash_map::Entry::Vacant(entry) => {
@@ -120,7 +131,7 @@ impl ToNapiValue for AsyncDependenciesBlockWrapper {
             let js_block = AsyncDependenciesBlock {
               block_id,
               block: Arc::downgrade(&val.block),
-              compilation_id: val.compilation_id,
+              compilation_id: Some(compilation_id),
             };
             let r = vacant_entry.insert(OneShotInstanceRef::new(env, js_block)?);
             ToNapiValue::to_napi_value(env, r)
