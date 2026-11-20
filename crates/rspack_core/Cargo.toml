@@ -74,7 +74,6 @@ swc_core                   = { workspace = true, features = ["__ecma", "__visit"
 tokio                      = { workspace = true, features = ["rt", "macros", "sync", "time"] }
 tracing                    = { workspace = true }
 triomphe                   = { workspace = true }
-unsize                     = { workspace = true }
 urlencoding                = { workspace = true }
 ustr                       = { workspace = true }
 
