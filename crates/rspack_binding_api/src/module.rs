@@ -3,6 +3,7 @@ use std::{
   any::TypeId,
   cell::{Cell, RefCell},
   ptr::NonNull,
+  rc::Rc,
   sync::{
     Arc, Weak,
     atomic::{AtomicBool, Ordering},
@@ -14,7 +15,7 @@ use napi_derive::napi;
 use rspack_collections::Identifier;
 use rspack_core::{
   BindingCell, BuildMeta, BuildMetaDefaultObject, BuildMetaExportsType, Compilation, CompilationId,
-  CompilerId, Context, FactoryMeta, LibIdentOptions, Module as _, ModuleIdentifier,
+  CompilerId, Context, FactoryMeta, LibIdentOptions, Module as _, ModuleIdentifier, NormalModule,
   RuntimeModuleCommon, RuntimeModuleStage, SourceType, rspack_sources::Source,
 };
 use rspack_napi::{OneShotRef, WeakRef, napi::bindgen_prelude::*, string::JsStringExt};
@@ -137,14 +138,22 @@ pub fn module_get_build_info<'env>(
   env: &'env Env,
   module: Object<'env>,
 ) -> napi::Result<Object<'env>> {
-  let mut this = module;
+  let reference = unsafe { module_bridge::retain_handle(env.raw(), module.raw())? };
+  get_or_create_build_info(env, module, &reference, true)
+}
+
+fn get_or_create_build_info<'env>(
+  env: &'env Env,
+  mut module: Object<'env>,
+  reference: &Rc<ModuleHandle>,
+  load_extras: bool,
+) -> napi::Result<Object<'env>> {
   let raw_env = env.raw();
-  let reference = unsafe { module_bridge::retain_handle(raw_env, this.raw())? };
   if let Some(r) = &*reference.build_info_ref.borrow() {
     return r.as_object(env);
   }
-  let mut build_info = BuildInfo::new(&reference).get_jsobject(env)?;
-  this.set_property(
+  let mut build_info = BuildInfo::new(reference, load_extras).get_jsobject(env)?;
+  module.set_property(
     env.symbol_for(symbols::MODULE_BUILD_INFO_SYMBOL)?,
     build_info,
   )?;
@@ -152,6 +161,41 @@ pub fn module_get_build_info<'env>(
   let result = r.as_object(env);
   *reference.build_info_ref.borrow_mut() = Some(r);
   result
+}
+
+/// Access only the JS-owned custom fields. The module is owned by its loader
+/// worker and may not be present in the graph on this thread.
+#[napi(ts_return_type = "BuildInfo | undefined")]
+pub fn get_loader_build_info<'env>(
+  env: &'env Env,
+  compilation_id: u32,
+  identifier: String,
+  create: bool,
+) -> napi::Result<Option<Object<'env>>> {
+  let compiler_id = crate::with_compilation(CompilationId(compilation_id), |compilation| {
+    Ok(compilation.compiler_id())
+  })?;
+  let identifier = ModuleIdentifier::from(identifier);
+  let module = match module_bridge::cached_module(env, compiler_id, identifier)? {
+    Some(module) => module,
+    None if create => {
+      ModuleObject::from_identifier(compiler_id, identifier, TypeId::of::<NormalModule>())
+        .into_jsobject(env)?
+        .0
+    }
+    None => return Ok(None),
+  };
+  let reference = unsafe { module_bridge::retain_handle(env.raw(), module.raw())? };
+  if create {
+    get_or_create_build_info(env, module, &reference, false).map(Some)
+  } else {
+    reference
+      .build_info_ref
+      .borrow()
+      .as_ref()
+      .map(|build_info| build_info.as_object(env))
+      .transpose()
+  }
 }
 
 #[napi(ts_args_type = "module: Module, value: BuildInfo")]
@@ -163,7 +207,7 @@ pub fn module_set_build_info(
   let mut this = module;
   let raw_env = env.raw();
   let reference = unsafe { module_bridge::retain_handle(raw_env, this.raw())? };
-  let new_build_info = BuildInfo::new(&reference);
+  let new_build_info = BuildInfo::new(&reference, true);
   let mut new_instance = new_build_info.get_jsobject(env)?;
 
   let names = input_object.get_all_property_names(
@@ -291,9 +335,10 @@ pub struct ModuleHandle {
   owned: AtomicBool,
   pub(crate) compiler_id: CompilerId,
   pub(crate) type_id: TypeId,
+  pub(crate) worker: bool,
   loader_context: RefCell<Option<LoaderModuleContext>>,
   original_source_ref: RefCell<Option<OriginalSourceNapiRef>>,
-  pub(crate) build_info_ref: RefCell<Option<WeakRef>>,
+  build_info_ref: RefCell<Option<WeakRef>>,
 }
 
 impl ModuleHandle {
@@ -304,6 +349,7 @@ impl ModuleHandle {
       type_id: value.type_id,
       owned: AtomicBool::new(value.pointer.is_some()),
       pointer: Cell::new(value.pointer),
+      worker: value.worker,
       loader_context: RefCell::new(value.loader_context),
       original_source_ref: RefCell::new(None),
       build_info_ref: RefCell::new(None),
@@ -334,6 +380,10 @@ impl ModuleHandle {
     }
   }
 
+  fn worker_module_unavailable() -> napi::Error {
+    napi::Error::from_reason("Worker Module is unavailable after its loader task has completed")
+  }
+
   // The receiver is rooted by the active N-API callback's handle scope.
   pub(crate) unsafe fn from_napi_ref<'a>(
     env: sys::napi_env,
@@ -360,6 +410,11 @@ impl ModuleHandle {
     &self,
     f: impl FnOnce(&Compilation) -> napi::Result<R>,
   ) -> napi::Result<R> {
+    if self.worker {
+      return Err(napi::Error::from_reason(
+        "Compilation access is unavailable in loader workers",
+      ));
+    }
     let compiler_reference = COMPILER_REFERENCES.with(|ref_cell| {
       let references = ref_cell.borrow();
       references.get(&self.compiler_id).cloned()
@@ -399,6 +454,9 @@ impl ModuleHandle {
       // SAFETY: The caller keeps the module alive until the JS invocation has finished.
       return f(unsafe { pointer.ptr.as_ref() });
     }
+    if self.worker {
+      return Err(Self::worker_module_unavailable());
+    }
     self.with_ref(|_, module| f(module))
   }
 
@@ -406,6 +464,9 @@ impl ModuleHandle {
     &self,
     f: impl FnOnce(&mut dyn rspack_core::Module) -> napi::Result<R>,
   ) -> napi::Result<R> {
+    if self.worker && !self.has_direct_access() {
+      return Err(Self::worker_module_unavailable());
+    }
     match self.direct_pointer() {
       Some(mut pointer) if pointer.writable => {
         // SAFETY: The caller grants mutable access for this invocation. The
@@ -436,7 +497,7 @@ impl ModuleHandle {
   }
 
   pub fn original_source<'a>(&self, env: &'a Env) -> napi::Result<Either<Unknown<'a>, ()>> {
-    if self.has_direct_access() {
+    if self.has_direct_access() || self.worker {
       return self.with_local_ref(|module| self.original_source_from_module(env, module));
     }
     self.with_compilation(|compilation| {
@@ -490,6 +551,9 @@ impl ModuleHandle {
     &self,
     f: impl FnOnce(&dyn rspack_core::Module, Option<CompilationId>) -> napi::Result<R>,
   ) -> napi::Result<R> {
+    if self.worker {
+      return self.with_local_ref(|module| f(module, None));
+    }
     let loader_compilation = self
       .loader_context
       .borrow()
@@ -562,7 +626,10 @@ impl ModuleHandle {
           unsafe { FromNapiValue::from_napi_value(env.raw(), object.raw())? };
         let info: rspack_core::AssetInfo = js_info.into();
         let info = BindingCell::from(info);
-        info.reflector().set_jsobject(env, object)?;
+        // The asset outlives the task and is reflected in the main JS env.
+        if !self.worker {
+          info.reflector().set_jsobject(env, object)?;
+        }
         info
       }
       None => Default::default(),
@@ -592,6 +659,7 @@ pub struct ModuleObject {
   pub(crate) identifier: ModuleIdentifier,
   pointer: Option<ModulePointer>,
   pub(crate) compiler_id: CompilerId,
+  pub(crate) worker: bool,
   loader_context: Option<LoaderModuleContext>,
 }
 
@@ -613,6 +681,7 @@ impl ModuleObject {
       identifier,
       pointer: None,
       compiler_id,
+      worker: false,
       loader_context: None,
     }
   }
@@ -723,6 +792,7 @@ impl FromNapiValue for ModuleObject {
       identifier: handle.identifier,
       pointer: None,
       compiler_id: handle.compiler_id,
+      worker: handle.worker,
       loader_context: None,
     })
   }

@@ -4,11 +4,12 @@ use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use rspack_collections::Identifiable;
 use rspack_core::{CodeFilter, Content, LoaderContext, LoaderDependencies, RunnerContext};
-use rspack_error::ToStringResultToRspackResultExt;
+use rspack_error::{ToStringResultToRspackResultExt, error};
 use rspack_loader_runner::State as LoaderState;
 use rspack_napi::ThreadsafeOneShotRef;
 use rustc_hash::FxHashMap as HashMap;
 
+use super::runtime::ExecutionMode;
 use crate::{
   error::{JsRspackDiagnostic, RspackError},
   module::ModuleObject,
@@ -184,6 +185,7 @@ impl From<JsLoaderDependencies> for LoaderDependencies {
 #[napi(object)]
 pub struct JsLoaderContext {
   pub resource: String,
+  pub compilation_id: u32,
   #[napi(ts_type = "Readonly<boolean>")]
   pub hot: bool,
 
@@ -218,30 +220,53 @@ pub struct JsLoaderContext {
 /// V8 bytes owned by the native loader context, independent of any JS env.
 pub(super) struct SerializedLoaderData(pub Vec<u8>);
 
-impl TryFrom<&mut LoaderContext<RunnerContext>> for JsLoaderContext {
-  type Error = rspack_error::Error;
-
-  fn try_from(
-    cx: &mut rspack_core::LoaderContext<RunnerContext>,
-  ) -> std::result::Result<Self, Self::Error> {
-    let content = match cx.take_content() {
-      Some(Content::String(content)) => Either3::A(content),
-      Some(Content::Buffer(content)) => Either3::B(content.into()),
-      None => Either3::C(Null),
-    };
-    let mut data = cx.take_additional_data();
-    let (additional_data, additional_data_serialized) = match data
-      .as_mut()
-      .and_then(|data| data.remove::<ThreadsafeOneShotRef>())
-    {
-      Some(reference) => (Some(reference), None),
-      None => (
-        None,
-        data
+impl JsLoaderContext {
+  pub(super) fn from_loader_context(
+    cx: &mut LoaderContext<RunnerContext>,
+    mode: ExecutionMode,
+    needs_serialization: bool,
+  ) -> rspack_error::Result<Self> {
+    let (additional_data, additional_data_serialized) = match mode {
+      ExecutionMode::Strict => {
+        cx.take_additional_data();
+        (None, None)
+      }
+      ExecutionMode::Main => {
+        let mut data = cx.take_additional_data();
+        match data
+          .as_mut()
+          .and_then(|data| data.remove::<ThreadsafeOneShotRef>())
+        {
+          Some(reference) => (Some(reference), None),
+          None => (
+            None,
+            data
+              .as_mut()
+              .and_then(|data| data.remove::<SerializedLoaderData>())
+              .map(|data| Buffer::from(data.0)),
+          ),
+        }
+      }
+      _ => {
+        let mut data = cx.take_additional_data();
+        let serialized = data
           .as_mut()
           .and_then(|data| data.remove::<SerializedLoaderData>())
-          .map(|data| Buffer::from(data.0)),
-      ),
+          .map(|data| Buffer::from(data.0));
+        let has_reference = data
+          .as_mut()
+          .and_then(|data| data.remove::<ThreadsafeOneShotRef>())
+          .is_some();
+        match serialized {
+          Some(serialized) => (None, Some(serialized)),
+          None if has_reference => {
+            return Err(error!(
+              "Failed to transfer loader additionalData to a parallel loader: the value is not structured-cloneable"
+            ));
+          }
+          None => (None, None),
+        }
+      }
     };
 
     let execution_span = cx
@@ -249,14 +274,19 @@ impl TryFrom<&mut LoaderContext<RunnerContext>> for JsLoaderContext {
       .map_or(0..cx.loader_items.len(), |chain| chain.start()..chain.end());
     Ok(JsLoaderContext {
       resource: cx.resource_data.resource().to_owned(),
+      compilation_id: cx.context.compilation_id.0,
       hot: cx.hot,
-      content,
+      content: match cx.take_content() {
+        Some(Content::String(content)) => Either3::A(content),
+        Some(Content::Buffer(content)) => Either3::B(content.into()),
+        None => Either3::C(Null),
+      },
       // Since js side only set parse meta, and can't read it, so we can use Default here to only bring the
       // set values from js side to rust side.
       parse_meta: Default::default(),
       additional_data,
       additional_data_serialized,
-      additional_data_needs_serialization: false,
+      additional_data_needs_serialization: needs_serialization,
       source_map: cx
         .source_map()
         .map(|v| v.to_json())
@@ -282,9 +312,7 @@ impl TryFrom<&mut LoaderContext<RunnerContext>> for JsLoaderContext {
       },
     })
   }
-}
 
-impl JsLoaderContext {
   pub(crate) fn into_jsobject(
     mut self,
     env: &Env,

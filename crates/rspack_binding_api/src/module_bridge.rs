@@ -119,6 +119,14 @@ pub(crate) fn to_jsobject(
   mut value: ModuleObject,
 ) -> Result<(Object<'_>, Option<ModuleAccess>)> {
   let direct = value.has_ptr();
+  if value.worker {
+    // A worker has no JS Compiler. Its task-local facade calls the same native
+    // getters on this tagged handle, without entering the main identity cache.
+    let object = Object::new(env)?;
+    let handle = Rc::new(ModuleHandle::new(value));
+    wrap(env, object, &handle)?;
+    return Ok((object, direct.then_some(ModuleAccess(handle))));
+  }
   let mut cache = true;
   let cached = MODULE_INSTANCE_REFS.with_borrow(|instances| -> Result<Option<_>> {
     let Some(instance) = instances
@@ -188,6 +196,23 @@ fn wrap(env: &Env, object: Object<'_>, handle: &Rc<ModuleHandle>) -> Result<()> 
     return Err(error);
   }
   Ok(())
+}
+
+pub(crate) fn cached_module(
+  env: &Env,
+  compiler_id: CompilerId,
+  identifier: ModuleIdentifier,
+) -> Result<Option<Object<'_>>> {
+  MODULE_INSTANCE_REFS.with_borrow(|instances| {
+    instances
+      .get(&compiler_id)
+      .and_then(|modules| modules.get(&identifier))
+      .map(|instance| {
+        let object = unsafe { ToNapiValue::to_napi_value(env.raw(), &instance.reference)? };
+        Ok(Object::from_raw(env.raw(), object))
+      })
+      .transpose()
+  })
 }
 
 pub(crate) fn cleanup_compiler(compiler_id: &CompilerId) {

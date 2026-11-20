@@ -41,6 +41,7 @@ import type {
 import ExecuteModulePlugin from './ExecuteModulePlugin';
 import ConcurrentCompilationError from './error/ConcurrentCompilationError';
 import * as rspackExports from './exports';
+import { registerCompilerInstance } from './loader-runner/service';
 import {
   ThreadsafeInputNodeFS,
   ThreadsafeIntermediateNodeFS,
@@ -1005,6 +1006,10 @@ class Compiler {
         Cache.__to_binding(this.cache),
         bindingHelpers,
       );
+      Object.defineProperty(this.#instance, '_getCompiler', {
+        value: () => compilerRef.deref(),
+      });
+      registerCompilerInstance(this, this.#instance.getCompilerId());
 
       callback(null, this.#instance);
     } catch (err) {

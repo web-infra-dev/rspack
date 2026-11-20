@@ -107,7 +107,7 @@ pub fn normal_module_get_error(module: Object<'_>) -> Result<Either<RspackError,
     let Some(diagnostic) = normal.error() else {
       return Ok(Either::B(()));
     };
-    let error = if diagnostic.module_identifier.is_none() {
+    let error = if module.worker || diagnostic.module_identifier.is_none() {
       RspackError::from_module_diagnostic(diagnostic)?
     } else {
       module
