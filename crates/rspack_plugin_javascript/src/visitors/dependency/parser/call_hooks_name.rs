@@ -59,11 +59,7 @@ impl<'parser> JavascriptParser<'parser> {
   where
     F: Fn(&mut Self, &str) -> Option<T>,
   {
-    let resolution = self.ast.identifier_resolution(identifier);
-    if let Some(state) = self
-      .definitions_db
-      .resolve_identifier(self.ast, identifier, resolution)
-    {
+    if let Some(state) = self.resolve_identifier(identifier) {
       call_hooks_info_with_flags(state, self, name_flags, hook_call)
     } else {
       let ast = self.ast.ast;
