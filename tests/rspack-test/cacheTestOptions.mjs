@@ -75,7 +75,10 @@ const excludes = {
 		/^sharing\/tree-shaking-shared-identities$/,
 		/^sri\/lazy-consume-shared-fallback$/,
 		/^sri\/mf$/,
-		/^tree-shaking\/side-effects-consume-shared$/
+		/^tree-shaking\/side-effects-consume-shared$/,
+
+		// One codeGeneration lookup of a remote with an internal entry is never reused.
+		/^container-1-5\/mf-remote-internal-fallback$/
 	]
 };
 
