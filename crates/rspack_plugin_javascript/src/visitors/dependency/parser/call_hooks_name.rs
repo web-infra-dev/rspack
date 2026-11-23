@@ -59,10 +59,7 @@ impl<'parser> JavascriptParser<'parser> {
   where
     F: Fn(&mut Self, &str) -> Option<T>,
   {
-    let resolution = self
-      .definitions_db
-      .semantic_context
-      .identifier_resolution(self.ast, identifier);
+    let resolution = self.ast.identifier_resolution(identifier);
     if let Some(state) = self
       .definitions_db
       .resolve_identifier(self.ast, identifier, resolution)
