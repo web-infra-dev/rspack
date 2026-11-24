@@ -55,6 +55,11 @@ pub trait WritableFileSystem: Debug + Send + Sync {
     self.stat(file).await
   }
 
+  /// Whether the filesystem can set Unix permission bits.
+  fn supports_set_permissions(&self) -> bool {
+    cfg!(unix)
+  }
+
   /// See [std::fs::set_permissions]
   async fn set_permissions(&self, _path: &Utf8Path, _perm: FilePermissions) -> Result<()>;
 
