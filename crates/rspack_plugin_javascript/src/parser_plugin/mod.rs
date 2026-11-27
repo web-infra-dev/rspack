@@ -10,6 +10,7 @@ mod drive;
 mod esm_detection_parser_plugin;
 mod esm_export_dependency_parser_plugin;
 mod esm_import_dependency_parser_plugin;
+mod global_side_effects_analysis;
 mod import_meta_context_dependency_parser_plugin;
 mod import_meta_path;
 mod import_meta_plugin;
