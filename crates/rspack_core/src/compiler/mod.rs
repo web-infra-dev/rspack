@@ -484,7 +484,7 @@ impl Compiler {
                 !old_version.is_empty() && old_version.as_str() == asset.info.version
               });
 
-          if version_unchanged && asset.info.file_attributes.is_none() {
+          if version_unchanged && (!write_files || asset.info.file_attributes.is_none()) {
             return;
           }
 
@@ -560,11 +560,13 @@ impl Compiler {
             .chain(&info.full_hash)
             .any(|hash| target_file.contains(hash)));
 
-      let need_write = if reuse_immutable {
+      let wrote_file = if reuse_immutable {
         false
       } else {
         let content = source.buffer();
-        let unchanged = existing_file.as_ref().is_some_and(|stat| stat.size == content.len() as u64)
+        let unchanged = existing_file
+          .as_ref()
+          .is_some_and(|stat| stat.size == content.len() as u64)
           && fs
             .read_file(&file_path)
             .await
@@ -576,33 +578,41 @@ impl Compiler {
       };
 
       // Access times can change during the content comparison.
-      if let Some(attributes) = &asset.info.file_attributes
-        && (need_write
+      if let Some(attributes) = &info.file_attributes
+        && (wrote_file
           || existing_file.as_ref().is_none_or(|stat| {
-            attributes.mode.is_some_and(|mode| stat.mode != Some(mode))
+            let mode_mask = if attributes.permissions_required {
+              0o777
+            } else {
+              0o7777
+            };
+            attributes
+              .mode
+              .is_some_and(|mode| stat.mode.map(|mode| mode & mode_mask) != Some(mode))
               || attributes
                 .timestamps
                 .is_some_and(|(_, mtime)| stat.mtime_ms != mtime)
           }))
       {
         if let Some(mode) = attributes.mode {
-          if !self.output_filesystem.supports_set_permissions() {
+          if attributes.permissions_required && !fs.supports_set_permissions() {
             return Err(rspack_error::error!(
               "Failed to set permissions for {file_path}: output file system cannot set file permissions"
             ));
           }
-          self
-            .output_filesystem
+          if let Err(error) = fs
             .set_permissions(&file_path, FilePermissions::from_mode(u32::from(mode)))
             .await
-            .map_err(|error| {
-              rspack_error::error!("Failed to set permissions for {file_path}: {error}")
-            })?;
+          {
+            let message = format!("Failed to set permissions for {file_path}: {error}");
+            if attributes.permissions_required {
+              return Err(rspack_error::error!("{message}"));
+            }
+            self.compilation.get_logger("rspack.Compiler").warn(message);
+          }
         }
         if let Some((atime, mtime)) = attributes.timestamps {
-          self
-            .output_filesystem
-            .set_times(&file_path, atime, mtime)
+          fs.set_times(&file_path, atime, mtime)
             .await
             .map_err(|error| {
               rspack_error::error!("Failed to set timestamps for {file_path}: {error}")
@@ -610,7 +620,7 @@ impl Compiler {
         }
       }
 
-      if need_write {
+      if wrote_file {
         self.compilation.emitted_assets.insert(filename.to_string());
       } else if version_unchanged {
         return Ok(());
