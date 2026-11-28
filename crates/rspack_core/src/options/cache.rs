@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use rspack_cacheable::{cacheable, utils::PortablePath, with::As};
 use rspack_paths::Utf8PathBuf;
@@ -30,13 +30,35 @@ pub enum StorageOptions {
   },
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum PortableCacheOptions {
+  #[default]
+  Disabled,
+  Enabled {
+    roots: BTreeMap<String, Utf8PathBuf>,
+  },
+}
+
+impl PortableCacheOptions {
+  pub fn is_enabled(&self) -> bool {
+    matches!(self, Self::Enabled { .. })
+  }
+
+  pub fn roots(&self) -> Option<&BTreeMap<String, Utf8PathBuf>> {
+    match self {
+      Self::Disabled => None,
+      Self::Enabled { roots } => Some(roots),
+    }
+  }
+}
+
 /// Options shared by the cache backends.
 #[derive(Debug, Clone)]
 pub struct PersistentCacheOptions {
   pub build_dependencies: BuildDepsOptions,
   pub version: String,
   pub storage: StorageOptions,
-  pub portable: bool,
+  pub portable: PortableCacheOptions,
   pub readonly: bool,
   /// Filesystem cache max age in seconds.
   pub max_age: u64,

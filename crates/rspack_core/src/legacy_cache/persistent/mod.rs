@@ -52,7 +52,7 @@ impl PersistentCache {
     intermediate_filesystem: Arc<dyn IntermediateFileSystem>,
     compilation_logging: CompilationLogging,
   ) -> Self {
-    let portable_project_root = if option.portable {
+    let portable_project_root = if option.portable.is_enabled() {
       Some(compiler_options.context.as_path().to_path_buf())
     } else {
       None

@@ -33,6 +33,7 @@ import { normalizeStatsPreset } from '../Stats';
 import { isNil } from '../util';
 import { parseResource } from '../util/identifier';
 import { isStatsColorSupported } from '../util/supportsColor';
+import { assertValidPortableRootName } from '../util/validateConfig';
 import {
   type ComposeJsUseOptions,
   createRawModuleRuleUses,
@@ -46,6 +47,7 @@ import type {
   ExperimentsNormalized,
   ModuleOptionsNormalized,
   OutputNormalized,
+  PortableCacheNormalized,
   RspackOptionsNormalized,
 } from './normalization';
 import type {
@@ -147,6 +149,17 @@ function getRawSnapshot(
   };
 }
 
+function toRawPortable(portable: PortableCacheNormalized | undefined) {
+  if (!portable) {
+    return false;
+  }
+  const roots = portable.roots ?? {};
+  for (const name of Object.keys(roots)) {
+    assertValidPortableRootName(name);
+  }
+  return { roots };
+}
+
 function getRawCache(cache: CacheNormalized): RawOptions['cache'] {
   if (cache === false) return false;
   if (cache.type === 'memory') {
@@ -183,7 +196,7 @@ function getRawCache(cache: CacheNormalized): RawOptions['cache'] {
       directory: cache.storage.directory!,
       location: cache.storage.location!,
     },
-    portable: cache.portable,
+    portable: toRawPortable(cache.portable),
     readonly: cache.readonly,
   };
 }

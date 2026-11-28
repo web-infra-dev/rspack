@@ -74,6 +74,7 @@ import type {
   Path,
   Performance,
   Plugins,
+  PortableCacheOptions,
   PublicPath,
   Resolve,
   RspackOptions,
@@ -307,7 +308,10 @@ export const getNormalizedRspackOptions = (
             maxAge: cache.maxAge,
             maxMemoryGenerations: cache.maxMemoryGenerations,
             ...(hasMaxVersions ? { maxVersions: cache.maxVersions } : {}),
-            portable: cache.portable,
+            portable: getNormalizedPortableCacheOptions(
+              cache.portable,
+              context,
+            ),
             readonly: cache.readonly,
             buildDependencies: nestedArray(cache.buildDependencies, (deps) =>
               deps.map((d) => path.resolve(context, d)),
@@ -499,6 +503,22 @@ const getNormalizedIncrementalOptions = (
   return incremental;
 };
 
+const getNormalizedPortableCacheOptions = (
+  portable: PortableCacheOptions | undefined,
+  context: string,
+): PortableCacheNormalized | undefined => {
+  if (portable === undefined) return undefined;
+  if (portable === false) return false;
+  if (portable === true) return { roots: {} };
+  const roots: Record<string, string> = {};
+  if (portable.roots) {
+    for (const [name, rootPath] of Object.entries(portable.roots)) {
+      roots[name] = path.resolve(context, rootPath);
+    }
+  }
+  return { roots };
+};
+
 const getNormalizedNewCacheOptions = (
   newCache: NewCachePresets | NewCache,
 ): false | NewCache => {
@@ -653,6 +673,12 @@ export interface ModuleOptionsNormalized {
 /** @deprecated Use the top-level `snapshot` option. */
 export type CacheSnapshotNormalized = SnapshotOptions;
 
+export type PortableCacheNormalized =
+  | false
+  | {
+      roots: Record<string, string>;
+    };
+
 export type CacheNormalized =
   | false
   | {
@@ -671,7 +697,7 @@ export type CacheNormalized =
         directory?: string;
         location?: string;
       };
-      portable?: boolean;
+      portable?: PortableCacheNormalized;
       readonly?: boolean;
     };
 

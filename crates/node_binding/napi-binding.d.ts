@@ -2005,7 +2005,7 @@ export interface RawCacheOptionsPersistent {
   maxAge: number
   maxMemoryGenerations?: number
   storage?: RawStorageOptions
-  portable?: boolean
+  portable?: boolean | RawPortableCacheOptions
   readonly?: boolean
 }
 
@@ -2977,6 +2977,10 @@ export interface RawPathData {
   filename?: string
   contentHash?: string
   url?: string
+}
+
+export interface RawPortableCacheOptions {
+  roots?: Record<string, string>
 }
 
 export interface RawProgressPluginHandlerInfo {

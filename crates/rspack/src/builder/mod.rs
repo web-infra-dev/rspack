@@ -989,6 +989,11 @@ impl CompilerOptionsBuilder {
       }
     });
 
+    let portable_cache = matches!(
+      &cache,
+      CacheOptions::Persistent(options) if options.portable.is_enabled()
+    );
+
     // apply experiments defaults
     let mut experiments_builder = f!(self.experiments.take(), Experiments::builder);
     let experiments = experiments_builder.build(builder_context, development, production)?;
@@ -1001,9 +1006,9 @@ impl CompilerOptionsBuilder {
       )],
       resolve_build_dependencies: SnapshotStrategyOptions::hash_and_timestamp(),
       build_dependencies: SnapshotStrategyOptions::hash_and_timestamp(),
-      resolve: SnapshotStrategyOptions::new(production, true),
-      module: SnapshotStrategyOptions::new(production, true),
-      context_module: SnapshotStrategyOptions::timestamp(),
+      resolve: SnapshotStrategyOptions::new(production || portable_cache, true),
+      module: SnapshotStrategyOptions::new(production || portable_cache, true),
+      context_module: SnapshotStrategyOptions::new(portable_cache, true),
     });
 
     // apply incremental defaults

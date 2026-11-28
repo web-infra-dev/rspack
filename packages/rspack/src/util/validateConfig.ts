@@ -8,6 +8,18 @@ import type {
 import { resolveLayerExternals } from './resolveLayerExternals';
 
 const ERROR_PREFIX = 'Invalid Rspack configuration:';
+const INVALID_PORTABLE_ROOT_NAME_RE = /[\0/\\<>]/;
+
+/**
+ * Validates a named root key in `cache.portable.roots`.
+ */
+export function assertValidPortableRootName(name: string) {
+  if (name.length === 0 || INVALID_PORTABLE_ROOT_NAME_RE.test(name)) {
+    throw new Error(
+      `${ERROR_PREFIX} "cache.portable.roots" root name ${JSON.stringify(name)} must be non-empty and cannot contain NUL bytes, "/", "\\", "<", or ">".`,
+    );
+  }
+}
 
 const validateContext = ({ context }: Configuration) => {
   if (context && !isAbsolute(context)) {
@@ -89,6 +101,21 @@ const validateExternalUmd = ({
   }
 };
 
+const validatePortableCache = ({ cache }: Configuration) => {
+  if (
+    typeof cache === 'object' &&
+    cache !== null &&
+    cache.type === 'persistent' &&
+    typeof cache.portable === 'object' &&
+    cache.portable !== null &&
+    cache.portable.roots
+  ) {
+    for (const name of Object.keys(cache.portable.roots)) {
+      assertValidPortableRootName(name);
+    }
+  }
+};
+
 /**
  * Performs configuration validation that cannot be covered by TypeScript types.
  */
@@ -96,4 +123,5 @@ export function validateRspackConfig(config: Configuration) {
   validateContext(config);
   validateSplitChunks(config);
   validateExternalUmd(config);
+  validatePortableCache(config);
 }

@@ -116,6 +116,10 @@ export const applyRspackOptionsDefaults = (
   applyExperimentsDefaults(options.experiments, { production });
   applySnapshotDefaults(options.snapshot, {
     production,
+    portableCache:
+      options.cache !== false &&
+      options.cache!.type === 'persistent' &&
+      Boolean(options.cache!.portable),
   });
 
   applyOptimizationDefaults(options.optimization, {
@@ -255,13 +259,19 @@ const applyCacheDefaults = (
       D(cache, 'maxAge', DEFAULT_FILESYSTEM_CACHE_MAX_AGE_SECONDS);
       F(cache, 'buildDependencies', () => []);
       D(cache, 'portable', false);
+      if (typeof cache.portable === 'object') {
+        F(cache.portable, 'roots', () => ({}));
+      }
       break;
   }
 };
 
 const applySnapshotDefaults = (
   snapshot: SnapshotOptions,
-  { production }: { production: boolean },
+  {
+    production,
+    portableCache,
+  }: { production: boolean; portableCache: boolean },
 ) => {
   F(snapshot, 'immutablePaths', () => []);
   F(snapshot, 'unmanagedPaths', () => []);
@@ -272,11 +282,17 @@ const applySnapshotDefaults = (
   }));
   F(snapshot, 'buildDependencies', () => ({ timestamp: true, hash: true }));
   F(snapshot, 'module', () =>
-    production ? { timestamp: true, hash: true } : { timestamp: true },
+    production || portableCache
+      ? { timestamp: true, hash: true }
+      : { timestamp: true },
   );
-  F(snapshot, 'contextModule', () => ({ timestamp: true }));
+  F(snapshot, 'contextModule', () =>
+    portableCache ? { timestamp: true, hash: true } : { timestamp: true },
+  );
   F(snapshot, 'resolve', () =>
-    production ? { timestamp: true, hash: true } : { timestamp: true },
+    production || portableCache
+      ? { timestamp: true, hash: true }
+      : { timestamp: true },
   );
 };
 
