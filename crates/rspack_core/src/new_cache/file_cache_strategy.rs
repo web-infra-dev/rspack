@@ -5,7 +5,7 @@ use std::{
 
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use rspack_error::Result;
-use rspack_paths::{InternedPathSet, Utf8PathBuf};
+use rspack_paths::{InternedPathSet, RootTable, Utf8PathBuf};
 use rspack_util::fx_hash::FxDashMap;
 use tokio::sync::Notify;
 
@@ -69,6 +69,7 @@ pub struct FileCacheStrategy {
 }
 
 impl FileCacheStrategy {
+  #[allow(clippy::too_many_arguments)]
   pub fn new(
     readonly: bool,
     rspack_pkg_version: String,
@@ -76,6 +77,7 @@ impl FileCacheStrategy {
     build_dependencies: InternedPathSet,
     codec: Arc<CacheCodec>,
     file_system_info: Option<FileSystemInfo>,
+    root_table: Arc<RootTable>,
     logger: Arc<InfrastructureLogger>,
   ) -> Self {
     Self {
@@ -85,6 +87,7 @@ impl FileCacheStrategy {
         build_dependencies,
         codec.clone(),
         file_system_info,
+        root_table,
         logger.clone(),
       ),
       codec,
@@ -145,6 +148,12 @@ impl FileCacheStrategy {
         self
           .logger
           .log("Resetting cache, the cache version doesn't match");
+        database.reset()?;
+      }
+      CacheValidatorResult::InvalidRoots => {
+        self
+          .logger
+          .log("Resetting cache, portable cache roots have changed");
         database.reset()?;
       }
       CacheValidatorResult::InvalidBuildDependencies => {

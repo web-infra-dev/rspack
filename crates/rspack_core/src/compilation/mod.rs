@@ -370,6 +370,7 @@ impl Compilation {
       options.snapshot.clone(),
       options.context.clone(),
       options.output.hash_function,
+      Arc::clone(cache.root_table()),
     );
     let loader_build_dependencies_cache =
       (loader_cache.strong_count() > 0).then(|| Arc::new(LoaderBuildDependenciesCache::default()));

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use rspack_fs::ReadableFileSystem;
-use rspack_paths::{AssertUtf8, InternedPath, InternedPathDashMap};
+use rspack_paths::{AssertUtf8, InternedPath, InternedPathDashMap, RootTable};
 use simd_json::prelude::{ValueAsScalar, ValueObjectAccess};
 
 use crate::Context;
@@ -11,20 +11,31 @@ use crate::Context;
 pub(crate) struct PackageHelper {
   fs: Arc<dyn ReadableFileSystem>,
   context: Context,
+  root_table: Arc<RootTable>,
   version_cache: InternedPathDashMap<Option<String>>,
 }
 
 impl PackageHelper {
   /// Creates a new PackageHelper instance with the given file system.
   pub fn new(fs: Arc<dyn ReadableFileSystem>, context: Context) -> Self {
+    Self::with_root_table(fs, context, Arc::new(RootTable::empty()))
+  }
+
+  /// Creates a new PackageHelper instance that also stops ancestor lookup at configured roots.
+  pub fn with_root_table(
+    fs: Arc<dyn ReadableFileSystem>,
+    context: Context,
+    root_table: Arc<RootTable>,
+  ) -> Self {
     Self {
       fs,
       context,
+      root_table,
       version_cache: Default::default(),
     }
   }
 
-  /// Finds a package's `name@version`, stopping after checking the compiler context.
+  /// Finds a package's `name@version`, stopping after checking the compiler context and configured roots.
   #[async_recursion::async_recursion]
   pub async fn package_version(&self, path: &InternedPath) -> Option<String> {
     if let Some(version) = self.version_cache.get(path) {
@@ -44,8 +55,10 @@ impl PackageHelper {
       res = Some(format!("{name}@{version}"));
     }
 
+    let utf8_path = path.assert_utf8();
     if res.is_none()
-      && path.assert_utf8() != self.context.as_path()
+      && utf8_path != self.context.as_path()
+      && !self.root_table.is_root_path(utf8_path)
       && let Some(p) = path.parent()
     {
       res = self.package_version(&InternedPath::from(p)).await;

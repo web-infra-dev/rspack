@@ -15,6 +15,7 @@ mod tsh;
 
 use std::{
   io::ErrorKind,
+  path::Path,
   sync::{Arc, Mutex},
   time::Duration,
 };
@@ -22,7 +23,7 @@ use std::{
 use fs::{Operation, TestFileSystem};
 use rspack_cacheable::{from_bytes, to_bytes};
 use rspack_hash::HashFunction;
-use rspack_paths::{InternedPath, InternedPathSet, Utf8Path};
+use rspack_paths::{InternedPath, InternedPathSet, RootTable, RootedPath, RootedPathSet, Utf8Path};
 use rspack_regex::RspackRegex;
 
 use super::{FileHash, FileSystemInfo, PathClassification, Snapshot, SnapshotValidationResult};
@@ -167,6 +168,14 @@ fn paths(values: &[&str]) -> InternedPathSet {
     .collect()
 }
 
+fn rooted_path(path: &str) -> RootedPath {
+  RootedPath::new(Path::new(path), &RootTable::empty())
+}
+
+fn rooted_paths(values: &[&str]) -> RootedPathSet {
+  values.iter().map(|path| rooted_path(path)).collect()
+}
+
 fn options() -> SnapshotOptions {
   SnapshotOptions {
     unmanaged_paths: UNMANAGED_PATHS
@@ -190,7 +199,14 @@ fn fs_info_with_options(
   let log = Arc::new(TestLog::default());
   let logger = InfrastructureLogger::new("FileSystemInfo.unittest", log.clone());
   (
-    FileSystemInfo::new(fs, logger, options, "/".into(), HashFunction::SHA256),
+    FileSystemInfo::new(
+      fs,
+      logger,
+      options,
+      "/".into(),
+      HashFunction::SHA256,
+      Arc::new(RootTable::empty()),
+    ),
     log,
   )
 }
@@ -400,8 +416,8 @@ mod path_classification_cache {
       PathClassification::Managed
     ));
     let managed = first.managed_files.as_ref().expect("managed files");
-    assert!(managed.contains(&InternedPath::from("/path/node_modules/package/file.txt")));
-    assert!(managed.contains(&InternedPath::from("/path/cache/package-1234/file.txt")));
+    assert!(managed.contains(&rooted_path("/path/node_modules/package/file.txt")));
+    assert!(managed.contains(&rooted_path("/path/cache/package-1234/file.txt")));
     let cache_size = cache.len();
     let second = snapshot(&fs_info, SnapshotStrategyOptions::timestamp()).await;
     assert_eq!(cache.len(), cache_size);
@@ -433,7 +449,7 @@ mod per_path_cache_reuse {
       before,
       "the second snapshot should reuse per-path info"
     );
-    let captured: InternedPathSet = if strategy.hash && strategy.timestamp {
+    let captured: RootedPathSet = if strategy.hash && strategy.timestamp {
       second
         .file_timestamp_hashes
         .as_ref()
@@ -458,7 +474,7 @@ mod per_path_cache_reuse {
         .cloned()
         .collect()
     };
-    assert_eq!(captured, paths(two_files));
+    assert_eq!(captured, rooted_paths(two_files));
     expect_snapshot_state(fs, &second, true).await;
   }
 
@@ -1106,7 +1122,7 @@ mod managed_item_info {
     let info = snapshot.managed_item_info.expect("managed info");
     assert_eq!(
       info
-        .get(&InternedPath::from("/root/node_modules/normal/index.js"))
+        .get(&rooted_path("/root/node_modules/normal/index.js"))
         .map(String::as_str),
       Some("normal@1.0.0")
     );
@@ -1114,7 +1130,7 @@ mod managed_item_info {
       snapshot
         .file_timestamps
         .expect("normal snapshots")
-        .get(&InternedPath::from("/root/node_modules/group/index.js")),
+        .get(&rooted_path("/root/node_modules/group/index.js")),
       Some(&None)
     );
   }
@@ -1137,7 +1153,7 @@ mod managed_item_info {
       snapshot
         .file_timestamps
         .expect("normal snapshots")
-        .contains_key(&InternedPath::from("/root/node_modules/sub/node_modules"))
+        .contains_key(&rooted_path("/root/node_modules/sub/node_modules"))
     );
   }
 
@@ -1169,7 +1185,7 @@ mod managed_item_info {
       "/root/node_modules/noname/index.js",
       "/root/node_modules/bare/index.js",
     ] {
-      assert_eq!(timestamps.get(&InternedPath::from(path)), Some(&None));
+      assert_eq!(timestamps.get(&rooted_path(path)), Some(&None));
     }
     assert!(log.0.lock().expect("log lock").is_empty());
   }
@@ -1311,29 +1327,29 @@ mod serialization_and_iteration {
     )
     .await;
     let mut base = snapshot(&fs_info, SnapshotStrategyOptions::hash_and_timestamp()).await;
-    base.file_timestamps = Some([(InternedPath::from("/f"), None)].into_iter().collect());
+    base.file_timestamps = Some([(rooted_path("/f"), None)].into_iter().collect());
     base.file_hashes = Some(
       [(
-        InternedPath::from("/f"),
+        rooted_path("/f"),
         Some(FileHash::Digest(fs_info.digest(b"h"))),
       )]
       .into_iter()
       .collect(),
     );
-    base.context_timestamps = Some([(InternedPath::from("/c"), None)].into_iter().collect());
+    base.context_timestamps = Some([(rooted_path("/c"), None)].into_iter().collect());
     base.context_hashes = Some(
-      [(InternedPath::from("/c"), Some(fs_info.digest(b"h")))]
+      [(rooted_path("/c"), Some(fs_info.digest(b"h")))]
         .into_iter()
         .collect(),
     );
     base.managed_item_info = Some(
-      [(InternedPath::from("/m"), "m@1.0.0".to_string())]
+      [(rooted_path("/m"), "m@1.0.0".to_string())]
         .into_iter()
         .collect(),
     );
-    base.managed_files = Some(paths(&["/mf"]));
-    base.managed_contexts = Some(paths(&["/mc"]));
-    base.managed_missing = Some(paths(&["/mm"]));
+    base.managed_files = Some(rooted_paths(&["/mf"]));
+    base.managed_contexts = Some(rooted_paths(&["/mc"]));
+    base.managed_missing = Some(rooted_paths(&["/mm"]));
     base.children = Some(vec![child_a, child_b]);
     let restored = round_trip(&base);
     assert_fields_equal(&base, &restored);

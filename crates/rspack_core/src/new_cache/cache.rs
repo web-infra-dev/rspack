@@ -1,6 +1,6 @@
 use std::{ops::Deref, sync::Arc, time::Duration};
 
-use rspack_paths::InternedPathSet;
+use rspack_paths::{InternedPathSet, RootTable};
 use rustc_hash::FxHashMap;
 
 use super::{
@@ -26,6 +26,7 @@ struct CacheStorage {
 #[derive(Debug)]
 pub struct Cache {
   storage: CacheStorage,
+  root_table: Arc<RootTable>,
   logger: Arc<InfrastructureLogger>,
   statistics: Arc<CacheStatistics>,
 }
@@ -35,6 +36,7 @@ impl Cache {
   pub fn new(
     memory_cache: Option<MemoryCache>,
     idle_file_cache: Option<IdleFileCache>,
+    root_table: Arc<RootTable>,
     logger: Arc<InfrastructureLogger>,
   ) -> Self {
     Self {
@@ -42,13 +44,18 @@ impl Cache {
         memory_cache,
         idle_file_cache,
       },
+      root_table,
       logger,
       statistics: Default::default(),
     }
   }
 
   pub fn new_disabled(logger: Arc<InfrastructureLogger>) -> Self {
-    Self::new(None, None, logger)
+    Self::new(None, None, Arc::new(RootTable::empty()), logger)
+  }
+
+  pub fn root_table(&self) -> &Arc<RootTable> {
+    &self.root_table
   }
 
   pub fn logger(&self) -> &InfrastructureLogger {

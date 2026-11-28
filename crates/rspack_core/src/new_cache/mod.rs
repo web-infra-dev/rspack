@@ -25,14 +25,39 @@ pub use loader_cache::LoaderCache;
 pub(crate) use loader_cache::create_loader_cache;
 pub use memory_cache::{MemoryCache, MemoryCacheGetResult};
 use rspack_fs::ReadableFileSystem;
-use rspack_paths::InternedPath;
+use rspack_paths::{InternedPath, RootTable};
 pub use snapshot::{FileSystemInfo, Snapshot, SnapshotValidationResult};
 pub use statistics::{CacheCounters, CacheInfo, CacheRecord};
 
 use crate::{
-  CompilerOptions, InfrastructureLogSink, InfrastructureLogger, MaxMemoryGenerations,
+  CompilerOptions, InfrastructureLogSink, InfrastructureLogger, Logger, MaxMemoryGenerations,
   cache::CacheCodec,
 };
+
+fn build_root_table(
+  compiler_options: &CompilerOptions,
+  logger: &InfrastructureLogger,
+) -> Arc<RootTable> {
+  let crate::CacheOptions::Persistent(options) = &compiler_options.cache else {
+    return Arc::new(RootTable::empty());
+  };
+  let Some(roots) = options.portable.roots() else {
+    return Arc::new(RootTable::empty());
+  };
+  let (root_table, warnings) = RootTable::new(
+    roots
+      .iter()
+      .map(|(name, path)| (name.clone(), path.clone())),
+  )
+  .unwrap_or_else(|error| panic!("{error}"));
+  for warning in warnings {
+    logger.warn(format!(
+      "Portable cache root `{}` ({}) is nested under root `{}` ({}); ignoring nested root and using shortest ancestor prefix.",
+      warning.dropped_name, warning.dropped_path, warning.ancestor_name, warning.ancestor_path,
+    ));
+  }
+  Arc::new(root_table)
+}
 
 /// Creates cache storage independently of a compiler's namespace.
 pub fn create_cache(
@@ -54,11 +79,17 @@ pub fn create_cache(
     }
     crate::CacheOptions::Memory { .. } => {
       // TODO: old cache defaults to 1; change to 5 and pass max_generations to MemoryCache.
-      return Cache::new(Some(MemoryCache::new(5)), None, logger);
+      return Cache::new(
+        Some(MemoryCache::new(5)),
+        None,
+        Arc::new(RootTable::empty()),
+        logger,
+      );
     }
     crate::CacheOptions::Persistent(options) => options,
   };
 
+  let root_table = build_root_table(compiler_options, &logger);
   let codec = Arc::new(CacheCodec::new(None));
   let file_system_info = FileSystemInfo::new(
     input_filesystem,
@@ -66,6 +97,7 @@ pub fn create_cache(
     compiler_options.snapshot.clone(),
     compiler_options.context.clone(),
     compiler_options.output.hash_function,
+    Arc::clone(&root_table),
   );
   let (base_path, database_path) = match &options.storage {
     crate::StorageOptions::FileSystem {
@@ -84,6 +116,7 @@ pub fn create_cache(
       .collect(),
     codec,
     Some(file_system_info),
+    Arc::clone(&root_table),
     logger.clone(),
   );
   let idle_file_cache = IdleFileCache::new(
@@ -97,6 +130,7 @@ pub fn create_cache(
   Cache::new(
     memory_cache(options.max_memory_generations),
     Some(idle_file_cache),
+    root_table,
     logger,
   )
 }

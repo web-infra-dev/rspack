@@ -9,7 +9,8 @@ use rspack_fs::{Error as FsError, FileMetadata, ReadableFileSystem};
 use rspack_hash::{HashDigest, HashFunction, RspackHashDigest, RspackHasher};
 use rspack_parallel::TryFutureConsumer;
 use rspack_paths::{
-  AssertUtf8, InternedPath, InternedPathDashMap, InternedPathMap, InternedPathSet,
+  AssertUtf8, InternedPath, InternedPathDashMap, InternedPathSet, RootTable, RootedPathMap,
+  RootedPathSet,
 };
 use rspack_util::{node_path::NodePath, time::mtime_accuracy};
 
@@ -122,6 +123,7 @@ struct FileSystemInfoInner {
   logger: FileSystemInfoLogger,
   snapshot_options: SnapshotOptions,
   package_helper: PackageHelper,
+  root_table: Arc<RootTable>,
   path_classification_cache: InternedPathDashMap<PathClassification>,
   hash_function: HashFunction,
   file_timestamps: InternedPathDashMap<Option<FileSystemInfoEntry>>,
@@ -147,10 +149,16 @@ impl FileSystemInfo {
     options: SnapshotOptions,
     context: Context,
     hash_function: HashFunction,
+    root_table: Arc<RootTable>,
   ) -> Self {
     Self {
       inner: Arc::new(FileSystemInfoInner {
-        package_helper: PackageHelper::new(fs.clone(), context),
+        package_helper: PackageHelper::with_root_table(
+          fs.clone(),
+          context,
+          Arc::clone(&root_table),
+        ),
+        root_table,
         fs,
         logger: logger.into(),
         snapshot_options: options,
@@ -164,6 +172,10 @@ impl FileSystemInfo {
         context_timestamp_hashes: Default::default(),
       }),
     }
+  }
+
+  pub fn root_table(&self) -> &Arc<RootTable> {
+    &self.inner.root_table
   }
 
   /// Classify paths, capture managed package versions, and snapshot other paths.
@@ -195,10 +207,10 @@ impl FileSystemInfo {
     };
     let mode = strategy.into();
 
-    let mut managed_files = InternedPathSet::default();
-    let mut managed_contexts = InternedPathSet::default();
-    let mut managed_missing = InternedPathSet::default();
-    let mut managed_items = InternedPathMap::default();
+    let mut managed_files = RootedPathSet::default();
+    let mut managed_contexts = RootedPathSet::default();
+    let mut managed_missing = RootedPathSet::default();
+    let mut managed_items = RootedPathMap::default();
     let files = self
       .capture_non_managed(files, &mut managed_files, &mut managed_items)
       .await;
@@ -370,19 +382,20 @@ impl FileSystemInfo {
   async fn capture_non_managed(
     &self,
     items: &InternedPathSet,
-    managed_set: &mut InternedPathSet,
-    managed_items: &mut InternedPathMap<String>,
+    managed_set: &mut RootedPathSet,
+    managed_items: &mut RootedPathMap<String>,
   ) -> Vec<InternedPath> {
     let mut captured_items = Vec::with_capacity(items.len());
     for path in items {
       match self.check_managed(path) {
         PathClassification::Immutable => {
-          managed_set.insert(path.clone());
+          managed_set.insert(self.inner.root_table.to_rooted_interned(path));
         }
         PathClassification::Managed => {
           if let Some(version) = self.inner.package_helper.package_version(path).await {
-            managed_items.insert(path.clone(), version);
-            managed_set.insert(path.clone());
+            let rooted = self.inner.root_table.to_rooted_interned(path);
+            managed_items.insert(rooted.clone(), version);
+            managed_set.insert(rooted);
           } else {
             captured_items.push(path.clone());
           }
@@ -434,24 +447,27 @@ impl FileSystemInfo {
           Ok::<_, rspack_error::Error>((path, value))
         }
       })
-      .try_fut_consume(|(path, value)| match value {
-        FileSnapshot::Timestamp(value) => {
-          snapshot
-            .file_timestamps
-            .get_or_insert_default()
-            .insert(path, value);
-        }
-        FileSnapshot::Hash(value) => {
-          snapshot
-            .file_hashes
-            .get_or_insert_default()
-            .insert(path, value);
-        }
-        FileSnapshot::TimestampAndHash(value) => {
-          snapshot
-            .file_timestamp_hashes
-            .get_or_insert_default()
-            .insert(path, value);
+      .try_fut_consume(|(path, value)| {
+        let key = self.inner.root_table.to_rooted_interned(&path);
+        match value {
+          FileSnapshot::Timestamp(value) => {
+            snapshot
+              .file_timestamps
+              .get_or_insert_default()
+              .insert(key, value);
+          }
+          FileSnapshot::Hash(value) => {
+            snapshot
+              .file_hashes
+              .get_or_insert_default()
+              .insert(key, value);
+          }
+          FileSnapshot::TimestampAndHash(value) => {
+            snapshot
+              .file_timestamp_hashes
+              .get_or_insert_default()
+              .insert(key, value);
+          }
         }
       })
       .await
@@ -481,7 +497,7 @@ impl FileSystemInfo {
             }
           })
           .try_fut_consume(|(path, value)| {
-            map.insert(path, value);
+            map.insert(self.inner.root_table.to_rooted_interned(&path), value);
           })
           .await?;
       }
@@ -497,7 +513,7 @@ impl FileSystemInfo {
             }
           })
           .try_fut_consume(|(path, value)| {
-            map.insert(path, value);
+            map.insert(self.inner.root_table.to_rooted_interned(&path), value);
           })
           .await?;
       }
@@ -513,7 +529,7 @@ impl FileSystemInfo {
             }
           })
           .try_fut_consume(|(path, value)| {
-            map.insert(path, value);
+            map.insert(self.inner.root_table.to_rooted_interned(&path), value);
           })
           .await?;
       }
@@ -542,7 +558,7 @@ impl FileSystemInfo {
         }
       })
       .try_fut_consume(|(path, exists)| {
-        map.insert(path, exists);
+        map.insert(self.inner.root_table.to_rooted_interned(&path), exists);
       })
       .await
   }
@@ -715,11 +731,8 @@ impl FileSystemInfo {
     visiting: &mut InternedPathSet,
   ) -> Result<Option<ContextValue>> {
     if !visiting.insert(path.clone()) {
-      return Ok(Some(self.context_leaf(
-        path.to_string_lossy().as_bytes(),
-        mode,
-        0,
-      )));
+      let rooted = self.inner.root_table.to_rooted_interned(path);
+      return Ok(Some(self.context_leaf(rooted.as_encoded_bytes(), mode, 0)));
     }
 
     let result = self.read_context(path, mode, visiting).await;
@@ -757,7 +770,8 @@ impl FileSystemInfo {
           .node_join(&target)
       };
       let target = InternedPath::from(target.node_normalize());
-      let mut value = self.context_leaf(target.to_string_lossy().as_bytes(), mode, 0);
+      let rooted_target = self.inner.root_table.to_rooted_interned(&target);
+      let mut value = self.context_leaf(rooted_target.as_encoded_bytes(), mode, 0);
       if let Some(target_value) = self.context_value(&target, mode, visiting).await? {
         value.safe_time = value.safe_time.max(target_value.safe_time);
         value.timestamp_hash = merge_digests(
@@ -924,29 +938,32 @@ impl FileSystemInfo {
     }
 
     if let Some(entries) = &snapshot.file_timestamps {
-      for (path, expected) in entries {
-        let current = self.file_timestamp(path).await?;
+      for (rooted_path, expected) in entries {
+        let path = self.inner.root_table.from_rooted(rooted_path);
+        let current = self.file_timestamp(&path).await?;
         // A newly introduced virtual overlay cannot be validated using the
         // timestamp of the real file that previously occupied this path.
         if self.inner.fs.is_virtual(path.assert_utf8())
           || !file_timestamp_matches(current.as_ref(), expected.as_ref(), snapshot.start_time)
         {
-          record_invalid(path, current.is_some(), modified_files, removed_files);
+          record_invalid(&path, current.is_some(), modified_files, removed_files);
         }
       }
     }
     if let Some(entries) = &snapshot.file_hashes {
-      for (path, expected) in entries {
-        let current = self.file_hash(path).await?;
+      for (rooted_path, expected) in entries {
+        let path = self.inner.root_table.from_rooted(rooted_path);
+        let current = self.file_hash(&path).await?;
         if current != *expected {
-          record_invalid(path, current.is_some(), modified_files, removed_files);
+          record_invalid(&path, current.is_some(), modified_files, removed_files);
         }
       }
     }
     if let Some(entries) = &snapshot.file_timestamp_hashes {
-      for (path, expected) in entries {
+      for (rooted_path, expected) in entries {
+        let path = self.inner.root_table.from_rooted(rooted_path);
         let timestamp_matches = !self.inner.fs.is_virtual(path.assert_utf8()) && {
-          let current_timestamp = self.file_timestamp(path).await?;
+          let current_timestamp = self.file_timestamp(&path).await?;
           match expected {
             Some(expected) => file_timestamp_matches(
               current_timestamp.as_ref(),
@@ -962,33 +979,36 @@ impl FileSystemInfo {
         if timestamp_matches {
           continue;
         }
-        let current_hash = self.file_hash(path).await?;
+        let current_hash = self.file_hash(&path).await?;
         let expected_hash = expected.as_ref().map(|entry| &entry.hash);
         if current_hash.as_ref() != expected_hash {
-          record_invalid(path, current_hash.is_some(), modified_files, removed_files);
+          record_invalid(&path, current_hash.is_some(), modified_files, removed_files);
         }
       }
     }
 
     if let Some(entries) = &snapshot.context_timestamps {
-      for (path, expected) in entries {
-        let current = self.context_timestamp(path).await?;
+      for (rooted_path, expected) in entries {
+        let path = self.inner.root_table.from_rooted(rooted_path);
+        let current = self.context_timestamp(&path).await?;
         if !context_timestamp_matches(current.as_ref(), expected.as_ref(), snapshot.start_time) {
-          record_invalid(path, current.is_some(), modified_files, removed_files);
+          record_invalid(&path, current.is_some(), modified_files, removed_files);
         }
       }
     }
     if let Some(entries) = &snapshot.context_hashes {
-      for (path, expected) in entries {
-        let current = self.context_hash(path).await?;
+      for (rooted_path, expected) in entries {
+        let path = self.inner.root_table.from_rooted(rooted_path);
+        let current = self.context_hash(&path).await?;
         if current != *expected {
-          record_invalid(path, current.is_some(), modified_files, removed_files);
+          record_invalid(&path, current.is_some(), modified_files, removed_files);
         }
       }
     }
     if let Some(entries) = &snapshot.context_timestamp_hashes {
-      for (path, expected) in entries {
-        let current_timestamp = self.context_timestamp(path).await?;
+      for (rooted_path, expected) in entries {
+        let path = self.inner.root_table.from_rooted(rooted_path);
+        let current_timestamp = self.context_timestamp(&path).await?;
         let timestamp_matches = match expected {
           Some(expected) => context_timestamp_matches(
             current_timestamp.as_ref(),
@@ -1003,27 +1023,29 @@ impl FileSystemInfo {
         if timestamp_matches {
           continue;
         }
-        let current_hash = self.context_hash(path).await?;
+        let current_hash = self.context_hash(&path).await?;
         let expected_hash = expected.as_ref().map(|entry| &entry.hash);
         if current_hash.as_ref() != expected_hash {
-          record_invalid(path, current_hash.is_some(), modified_files, removed_files);
+          record_invalid(&path, current_hash.is_some(), modified_files, removed_files);
         }
       }
     }
 
     if let Some(entries) = &snapshot.missing_existence {
-      for (path, expected) in entries {
-        let current = self.metadata(path).await?.is_some();
+      for (rooted_path, expected) in entries {
+        let path = self.inner.root_table.from_rooted(rooted_path);
+        let current = self.metadata(&path).await?.is_some();
         if current != *expected {
-          record_invalid(path, current, modified_files, removed_files);
+          record_invalid(&path, current, modified_files, removed_files);
         }
       }
     }
     if let Some(entries) = &snapshot.managed_item_info {
-      for (path, expected) in entries {
-        let current = self.inner.package_helper.package_version(path).await;
+      for (rooted_path, expected) in entries {
+        let path = self.inner.root_table.from_rooted(rooted_path);
+        let current = self.inner.package_helper.package_version(&path).await;
         if current.as_ref() != Some(expected) {
-          record_invalid(path, current.is_some(), modified_files, removed_files);
+          record_invalid(&path, current.is_some(), modified_files, removed_files);
         }
       }
     }

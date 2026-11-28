@@ -7,7 +7,7 @@ use std::{
 use arc_swap::ArcSwapWeak;
 use dashmap::mapref::entry::Entry;
 use parking_lot::Mutex;
-use rspack_paths::{InternedPath, InternedPathDashMap};
+use rspack_paths::{InternedPath, InternedPathDashMap, RootTable};
 
 use super::{
   Cache, CompilerCache, FileCacheStrategy, IdleFileCache, MemoryCache,
@@ -106,7 +106,15 @@ pub(crate) fn create_loader_cache(
         return Some(cache);
       }
 
-      let cache = LoaderCache::new(Cache::new(Some(MemoryCache::new(5)), None, logger()), None);
+      let cache = LoaderCache::new(
+        Cache::new(
+          Some(MemoryCache::new(5)),
+          None,
+          Arc::new(RootTable::empty()),
+          logger(),
+        ),
+        None,
+      );
       let previous = MEMORY_LOADER_CACHE.compare_and_swap(&current, Arc::downgrade(&cache));
       if Weak::ptr_eq(&current, &previous) {
         return Some(cache);
@@ -127,8 +135,17 @@ pub(crate) fn create_loader_cache(
           if cache.matches_file_cache_version(&options.version) {
             return Some(cache);
           }
-          return memory_cache(options.max_memory_generations)
-            .map(|memory| LoaderCache::new(Cache::new(Some(memory), None, logger()), None));
+          return memory_cache(options.max_memory_generations).map(|memory| {
+            LoaderCache::new(
+              Cache::new(
+                Some(memory),
+                None,
+                Arc::clone(compiler_cache.root_table()),
+                logger(),
+              ),
+              None,
+            )
+          });
         }
 
         // The final owner is still closing the database. Release the entry while waiting.
@@ -140,6 +157,7 @@ pub(crate) fn create_loader_cache(
   };
 
   let logger = logger();
+  let root_table = Arc::clone(compiler_cache.root_table());
   // Read-only policy is enforced by each compiler before storing loader results.
   let strategy = FileCacheStrategy::new(
     false,
@@ -149,6 +167,7 @@ pub(crate) fn create_loader_cache(
     Arc::new(CacheCodec::new(None)),
     // Omit FileSystemInfo to skip database-wide build dependency tracking.
     None,
+    Arc::clone(&root_table),
     Arc::clone(&logger),
   );
   let file_cache = IdleFileCache::new(
@@ -164,6 +183,7 @@ pub(crate) fn create_loader_cache(
     Cache::new(
       memory_cache(options.max_memory_generations),
       Some(file_cache),
+      root_table,
       logger,
     ),
     Some(key),

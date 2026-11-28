@@ -1,8 +1,11 @@
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::{
+  collections::BTreeSet,
+  sync::{Arc, Mutex, MutexGuard},
+};
 
 use rspack_cacheable::cacheable;
 use rspack_error::Result;
-use rspack_paths::InternedPathSet;
+use rspack_paths::{InternedPathSet, RootTable, RootedPathSet};
 
 use super::snapshot::{FileSystemInfo, Snapshot};
 use crate::{
@@ -14,8 +17,10 @@ use crate::{
 struct CacheValidatorData {
   rspack_pkg_version: String,
   cache_version: String,
-  configured_build_dependencies: InternedPathSet,
-  build_dependencies: InternedPathSet,
+  target_os: String,
+  root_names: BTreeSet<String>,
+  configured_build_dependencies: RootedPathSet,
+  build_dependencies: RootedPathSet,
   build_dependencies_snapshot: Option<Snapshot>,
 }
 
@@ -23,11 +28,15 @@ impl CacheValidatorData {
   fn new(
     rspack_pkg_version: String,
     cache_version: String,
-    configured_build_dependencies: InternedPathSet,
+    target_os: String,
+    root_names: BTreeSet<String>,
+    configured_build_dependencies: RootedPathSet,
   ) -> Self {
     Self {
       rspack_pkg_version,
       cache_version,
+      target_os,
+      root_names,
       configured_build_dependencies,
       build_dependencies: Default::default(),
       build_dependencies_snapshot: None,
@@ -35,13 +44,17 @@ impl CacheValidatorData {
   }
 
   fn has_same_version(&self, other: &Self) -> bool {
-    self.rspack_pkg_version == other.rspack_pkg_version && self.cache_version == other.cache_version
+    self.rspack_pkg_version == other.rspack_pkg_version
+      && self.cache_version == other.cache_version
+      && self.target_os == other.target_os
   }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CacheValidatorResult {
   Valid,
   InvalidVersion,
+  InvalidRoots,
   InvalidBuildDependencies,
   InvalidError,
 }
@@ -51,6 +64,7 @@ pub(super) struct CacheValidator {
   data: Mutex<CacheValidatorData>,
   codec: Arc<CacheCodec>,
   file_system_info: Option<FileSystemInfo>,
+  root_table: Arc<RootTable>,
   logger: Arc<InfrastructureLogger>,
 }
 
@@ -61,16 +75,25 @@ impl CacheValidator {
     configured_build_dependencies: InternedPathSet,
     codec: Arc<CacheCodec>,
     file_system_info: Option<FileSystemInfo>,
+    root_table: Arc<RootTable>,
     logger: Arc<InfrastructureLogger>,
   ) -> Self {
+    let root_names = root_table.effective_root_names().clone();
+    let configured_build_dependencies = configured_build_dependencies
+      .into_iter()
+      .map(|path| root_table.to_rooted_interned(&path))
+      .collect();
     Self {
       data: Mutex::new(CacheValidatorData::new(
         rspack_pkg_version,
         cache_version,
+        std::env::consts::OS.to_string(),
+        root_names,
         configured_build_dependencies,
       )),
       codec,
       file_system_info,
+      root_table,
       logger,
     }
   }
@@ -99,6 +122,9 @@ impl CacheValidator {
     let validator = self.codec.decode::<CacheValidatorData>(data)?;
     if !validator.has_same_version(&self.data()) {
       return Ok(CacheValidatorResult::InvalidVersion);
+    }
+    if validator.root_names != self.data().root_names {
+      return Ok(CacheValidatorResult::InvalidRoots);
     }
     let Some(file_system_info) = &self.file_system_info else {
       return Ok(CacheValidatorResult::Valid);
@@ -138,7 +164,10 @@ impl CacheValidator {
     };
     {
       let data = self.data();
-      new_build_dependencies.retain(|path| !data.build_dependencies.contains(path));
+      new_build_dependencies.retain(|path| {
+        let rooted = self.root_table.to_rooted_interned(path);
+        !data.build_dependencies.contains(&rooted)
+      });
       if new_build_dependencies.is_empty() && data.build_dependencies_snapshot.is_some() {
         return Ok(None);
       }
@@ -174,7 +203,11 @@ impl CacheValidator {
         snapshot
       },
     );
-    data.build_dependencies.extend(new_build_dependencies);
+    data.build_dependencies.extend(
+      new_build_dependencies
+        .iter()
+        .map(|path| self.root_table.to_rooted_interned(path)),
+    );
     Ok(Some(self.codec.encode(&*data)?))
   }
 }

@@ -2,7 +2,7 @@ mod file_system_info;
 
 use rspack_cacheable::cacheable;
 use rspack_hash::{HashFunction, RspackHash, RspackHashDigest, RspackHasher};
-use rspack_paths::{InternedPathMap, InternedPathSet};
+use rspack_paths::{RootedPathMap, RootedPathSet};
 
 pub use self::file_system_info::{FileSystemInfo, SnapshotValidationResult};
 
@@ -72,17 +72,17 @@ pub struct ContextTimestampAndHash {
 pub struct Snapshot {
   #[rspack_hash(skip)]
   pub(super) start_time: Option<u64>,
-  pub(super) file_timestamps: Option<InternedPathMap<Option<FileSystemInfoEntry>>>,
-  pub(super) file_hashes: Option<InternedPathMap<Option<FileHash>>>,
-  pub(super) file_timestamp_hashes: Option<InternedPathMap<Option<TimestampAndHash>>>,
-  pub(super) context_timestamps: Option<InternedPathMap<Option<ContextFileSystemInfoEntry>>>,
-  pub(super) context_hashes: Option<InternedPathMap<Option<RspackHashDigest>>>,
-  pub(super) context_timestamp_hashes: Option<InternedPathMap<Option<ContextTimestampAndHash>>>,
-  pub(super) missing_existence: Option<InternedPathMap<bool>>,
-  pub(super) managed_item_info: Option<InternedPathMap<String>>,
-  pub(super) managed_files: Option<InternedPathSet>,
-  pub(super) managed_contexts: Option<InternedPathSet>,
-  pub(super) managed_missing: Option<InternedPathSet>,
+  pub(super) file_timestamps: Option<RootedPathMap<Option<FileSystemInfoEntry>>>,
+  pub(super) file_hashes: Option<RootedPathMap<Option<FileHash>>>,
+  pub(super) file_timestamp_hashes: Option<RootedPathMap<Option<TimestampAndHash>>>,
+  pub(super) context_timestamps: Option<RootedPathMap<Option<ContextFileSystemInfoEntry>>>,
+  pub(super) context_hashes: Option<RootedPathMap<Option<RspackHashDigest>>>,
+  pub(super) context_timestamp_hashes: Option<RootedPathMap<Option<ContextTimestampAndHash>>>,
+  pub(super) missing_existence: Option<RootedPathMap<bool>>,
+  pub(super) managed_item_info: Option<RootedPathMap<String>>,
+  pub(super) managed_files: Option<RootedPathSet>,
+  pub(super) managed_contexts: Option<RootedPathSet>,
+  pub(super) managed_missing: Option<RootedPathSet>,
   #[cacheable(omit_bounds)]
   pub(super) children: Option<Vec<Snapshot>>,
 }
@@ -125,7 +125,7 @@ impl Snapshot {
   }
 }
 
-fn merge_maps<T>(target: &mut Option<InternedPathMap<T>>, source: Option<InternedPathMap<T>>) {
+fn merge_maps<T>(target: &mut Option<RootedPathMap<T>>, source: Option<RootedPathMap<T>>) {
   let Some(source) = source else {
     return;
   };
@@ -135,7 +135,7 @@ fn merge_maps<T>(target: &mut Option<InternedPathMap<T>>, source: Option<Interne
   target.get_or_insert_default().extend(source);
 }
 
-fn merge_sets(target: &mut Option<InternedPathSet>, source: Option<InternedPathSet>) {
+fn merge_sets(target: &mut Option<RootedPathSet>, source: Option<RootedPathSet>) {
   let Some(source) = source else {
     return;
   };

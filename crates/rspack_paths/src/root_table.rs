@@ -197,6 +197,18 @@ impl RootTable {
     self.reverse_roots.get(root_name).map(Utf8PathBuf::as_path)
   }
 
+  /// Returns `true` if `path` matches any configured root directory (raw or canonical).
+  pub fn is_root_path(&self, path: &Utf8Path) -> bool {
+    if self.is_empty() {
+      return false;
+    }
+    let normalized = normalize_utf8_path(path);
+    self
+      .forward_prefixes
+      .iter()
+      .any(|(prefix, _)| prefix == &normalized)
+  }
+
   /// Converts a host [`Path`] into a [`RootedPath`].
   pub fn to_rooted(&self, path: &Path) -> RootedPath {
     let utf8 = path.assert_utf8();
