@@ -122,6 +122,8 @@ impl FactorizeResultTask {
       from_unlazy,
     } = self;
 
+    // ================ Factorize Result Task ==================
+
     // Record factorization and clear any previous deferral for these dependencies.
     let artifact = &mut context.artifact;
     artifact.record_factorization(factorize_info);
@@ -171,6 +173,8 @@ impl FactorizeResultTask {
 
     let module_identifier = module.identifier();
     tracing::trace!("Module created: {}", &module_identifier);
+
+    // ================ Add Task ==================
 
     // Resolve self-references against the issuer.
     if module.as_self_module().is_some() {
