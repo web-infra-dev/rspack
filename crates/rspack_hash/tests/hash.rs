@@ -6,7 +6,10 @@ use std::{
 use rspack_hash::{
   HashDigest, HashFunction, HashSalt, RspackHash, RspackHashDigest, RspackHasher, write_u64_hex,
 };
-use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
+use rspack_paths::{
+  InternedPath, InternedPathMap, InternedPathSet, RootTable, RootedPath, RootedPathMap,
+  RootedPathSet, Utf8PathBuf,
+};
 
 #[test]
 fn encodes_base64_with_standard_padding() {
@@ -388,4 +391,82 @@ fn interned_path_hashes_identically_to_path() {
     interned_hasher.digest(&HashDigest::Hex),
     path_hasher.digest(&HashDigest::Hex)
   );
+}
+
+#[test]
+fn rooted_path_hashes_independently_of_host_root() {
+  let root_a = Utf8PathBuf::from(if cfg!(windows) {
+    r"C:\machine-a\project"
+  } else {
+    "/machine-a/project"
+  });
+  let root_b = Utf8PathBuf::from(if cfg!(windows) {
+    r"D:\ci\nested\project"
+  } else {
+    "/ci/nested/project"
+  });
+
+  let (table_a, _) = RootTable::new([("app".to_string(), root_a.clone())]).unwrap();
+  let (table_b, _) = RootTable::new([("app".to_string(), root_b.clone())]).unwrap();
+
+  let pa = RootedPath::new(root_a.join("src/index.ts").as_std_path(), &table_a);
+  let pb = RootedPath::new(root_b.join("src/index.ts").as_std_path(), &table_b);
+
+  let mut ha = RspackHasher::new(&HashFunction::Xxhash64);
+  ha.update(&pa);
+  let mut hb = RspackHasher::new(&HashFunction::Xxhash64);
+  hb.update(&pb);
+  assert_eq!(ha.digest(&HashDigest::Hex), hb.digest(&HashDigest::Hex));
+
+  let qa = RootedPath::new(root_a.join("src/util.ts").as_std_path(), &table_a);
+  let qb = RootedPath::new(root_b.join("src/util.ts").as_std_path(), &table_b);
+
+  let mut set_a = RootedPathSet::default();
+  set_a.insert(pa.clone());
+  set_a.insert(qa.clone());
+  let mut set_b = RootedPathSet::default();
+  set_b.insert(qb.clone());
+  set_b.insert(pb.clone());
+
+  let mut set_ha = RspackHasher::new(&HashFunction::Xxhash64);
+  set_ha.update(&set_a);
+  let mut set_hb = RspackHasher::new(&HashFunction::Xxhash64);
+  set_hb.update(&set_b);
+  assert_eq!(
+    set_ha.digest(&HashDigest::Hex),
+    set_hb.digest(&HashDigest::Hex)
+  );
+
+  let mut map_a = RootedPathMap::default();
+  map_a.insert(pa, 1u64);
+  map_a.insert(qa, 2u64);
+  let mut map_b = RootedPathMap::default();
+  map_b.insert(qb, 2u64);
+  map_b.insert(pb, 1u64);
+
+  let mut map_ha = RspackHasher::new(&HashFunction::Xxhash64);
+  map_ha.update(&map_a);
+  let mut map_hb = RspackHasher::new(&HashFunction::Xxhash64);
+  map_hb.update(&map_b);
+  assert_eq!(
+    map_ha.digest(&HashDigest::Hex),
+    map_hb.digest(&HashDigest::Hex)
+  );
+}
+
+#[test]
+fn rooted_path_hash_distinguishes_root_names_and_external() {
+  let root_a = RootedPath::new_rooted("a", "src/x.js");
+  let root_b = RootedPath::new_rooted("b", "src/x.js");
+  let empty = RootTable::empty();
+  let external = RootedPath::new(Path::new("/a/src/x.js"), &empty);
+
+  let digest = |p: &RootedPath| {
+    let mut hasher = RspackHasher::new(&HashFunction::Xxhash64);
+    hasher.update(p);
+    hasher.digest(&HashDigest::Hex)
+  };
+
+  assert_ne!(digest(&root_a), digest(&root_b));
+  assert_ne!(digest(&root_a), digest(&external));
 }

@@ -1,6 +1,6 @@
 use rspack_collections::Identifier;
 use rspack_intern::Atom;
-use rspack_paths::InternedPath;
+use rspack_paths::{InternedPath, RootedPath};
 use rspack_util::asset_condition::{AssetCondition, AssetConditions};
 
 use crate::{RspackHash, RspackHasher};
@@ -8,6 +8,12 @@ use crate::{RspackHash, RspackHasher};
 impl RspackHash for InternedPath {
   fn hash(&self, state: &mut RspackHasher) {
     self.as_path().hash(state);
+  }
+}
+
+impl RspackHash for RootedPath {
+  fn hash(&self, state: &mut RspackHasher) {
+    state.write(self.as_encoded_bytes());
   }
 }
 

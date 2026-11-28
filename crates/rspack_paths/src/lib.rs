@@ -21,7 +21,14 @@ pub use ustr::IdentityHasher;
 #[cfg(feature = "cacheable")]
 mod cacheable;
 mod path_list;
+mod root_table;
+mod rooted_path;
 pub use path_list::InternedPathList;
+pub use root_table::{OverlappingRootWarning, RootTable, RootTableError};
+pub use rooted_path::{
+  RootedPath, RootedPathDashMap, RootedPathDashSet, RootedPathIndexMap, RootedPathIndexSet,
+  RootedPathMap, RootedPathSet, validate_root_name,
+};
 
 /// Returns the byte index immediately after a DOS device path prefix
 /// (`\\\\?\\` or `\\\\.\\`), or zero when `path` has no such prefix.
