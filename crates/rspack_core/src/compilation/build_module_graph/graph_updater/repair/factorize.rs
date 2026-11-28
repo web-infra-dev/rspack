@@ -1,14 +1,13 @@
 use std::sync::Arc;
 
-use rspack_error::Diagnostic;
+use rspack_error::{Diagnostic, Result};
 use rspack_sources::BoxSource;
 
-use super::{TaskContext, add::AddTask};
+use super::{TaskContext, add::add_module};
 use crate::{
   BuildContext, Context, DependencyRef, FactorizeInfo, ImportPhase, ModuleFactory,
   ModuleFactoryCreateData, ModuleFactoryResult, ModuleIdentifier, ModuleLayer, Resolve,
   dependency::DependencyType,
-  module_graph::ModuleGraphModule,
   utils::task_loop::{Task, TaskResult, TaskType},
 };
 
@@ -93,30 +92,33 @@ impl Task<TaskContext> for FactorizeTask {
 
 #[derive(Debug)]
 pub struct FactorizeResultTask {
-  pub build_context: Arc<BuildContext>,
-  //  pub dependency: DependencyId,
+  build_context: Arc<BuildContext>,
   pub original_module_identifier: Option<ModuleIdentifier>,
   /// Result will be available if [crate::ModuleFactory::create] returns `Ok`.
-  pub factory_result: Option<ModuleFactoryResult>,
+  factory_result: Option<ModuleFactoryResult>,
   pub dependencies: Vec<DependencyRef>,
-  pub factorize_info: FactorizeInfo,
-  pub from_unlazy: bool,
+  factorize_info: FactorizeInfo,
+  from_unlazy: bool,
 }
 
-#[async_trait::async_trait]
-impl Task<TaskContext> for FactorizeResultTask {
-  fn get_task_type(&self) -> TaskType {
-    TaskType::Main
-  }
-  async fn main_run(self: Box<Self>, context: &mut TaskContext) -> TaskResult<TaskContext> {
-    let FactorizeResultTask {
+pub enum FactorizeResult {
+  NoModule,
+  Resolved {
+    module_identifier: ModuleIdentifier,
+    tasks: Vec<Box<dyn Task<TaskContext>>>,
+  },
+}
+
+impl FactorizeResultTask {
+  pub fn apply(self, context: &mut TaskContext) -> Result<FactorizeResult> {
+    let Self {
       build_context,
       original_module_identifier,
       factory_result,
       dependencies,
       factorize_info,
       from_unlazy,
-    } = *self;
+    } = self;
 
     let artifact = &mut context.artifact;
     artifact.record_factorization(factorize_info);
@@ -140,7 +142,7 @@ impl Task<TaskContext> for FactorizeResultTask {
       for dep in dependencies {
         module_graph.add_dependency_ref(dep)
       }
-      return Ok(vec![]);
+      return Ok(FactorizeResult::NoModule);
     };
 
     if let Some(module) = factory_result.module.as_ref()
@@ -152,7 +154,7 @@ impl Task<TaskContext> for FactorizeResultTask {
         module_graph.add_lazy_dependency(*dep.id());
         module_graph.add_dependency_ref(dep)
       }
-      return Ok(vec![]);
+      return Ok(FactorizeResult::NoModule);
     }
 
     let Some(module) = factory_result.module else {
@@ -162,23 +164,38 @@ impl Task<TaskContext> for FactorizeResultTask {
       for dep in dependencies {
         module_graph.add_dependency_ref(dep)
       }
-      return Ok(vec![]);
+      return Ok(FactorizeResult::NoModule);
     };
 
     let module_identifier = module.identifier();
-    let mut mgm = ModuleGraphModule::new(module.identifier());
-    mgm.set_issuer_if_unset(original_module_identifier);
-
     tracing::trace!("Module created: {}", &module_identifier);
 
-    Ok(vec![Box::new(AddTask {
+    let tasks = add_module(
+      context,
       build_context,
       original_module_identifier,
       module,
-      module_graph_module: Box::new(mgm),
       dependencies,
       from_unlazy,
-    })])
+    )?;
+    Ok(FactorizeResult::Resolved {
+      module_identifier,
+      tasks,
+    })
+  }
+}
+
+#[async_trait::async_trait]
+impl Task<TaskContext> for FactorizeResultTask {
+  fn get_task_type(&self) -> TaskType {
+    TaskType::Main
+  }
+
+  async fn main_run(self: Box<Self>, context: &mut TaskContext) -> TaskResult<TaskContext> {
+    Ok(match self.apply(context)? {
+      FactorizeResult::NoModule => vec![],
+      FactorizeResult::Resolved { tasks, .. } => tasks,
+    })
   }
 }
 

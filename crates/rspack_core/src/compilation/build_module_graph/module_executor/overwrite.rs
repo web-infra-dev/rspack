@@ -1,6 +1,9 @@
+use std::any::Any;
+
 use super::{
   super::graph_updater::repair::{
-    add::AddTask, context::TaskContext, factorize::FactorizeResultTask,
+    context::TaskContext,
+    factorize::{FactorizeResult, FactorizeResultTask},
     process_dependencies::ProcessDependenciesTask,
   },
   context::ExecutorTaskContext,
@@ -39,36 +42,33 @@ impl Task<ExecutorTaskContext> for OverwriteTask {
       tracker,
       ..
     } = context;
-    // factorize result task
-    if let Some(factorize_result_task) = origin_task.as_any().downcast_ref::<FactorizeResultTask>()
-    {
-      let dep_id = *factorize_result_task.dependencies[0].id();
-      let original_module_identifier = factorize_result_task.original_module_identifier;
-      let mut res = overwrite_tasks(origin_task.main_run(origin_context).await?);
-      if res.is_empty() {
-        res.extend(tracker.on_factorize_failed(origin_context, original_module_identifier, dep_id))
-      }
-      return Ok(res);
-    }
-
-    // add task
-    if let Some(add_task) = origin_task.as_any().downcast_ref::<AddTask>() {
-      let dep_id = *add_task.dependencies[0].id();
-      let original_module_identifier = add_task.original_module_identifier;
-      let target_module_identifier = add_task.module.identifier();
-
-      let mut res = overwrite_tasks(origin_task.main_run(origin_context).await?);
-      if res.is_empty() {
-        res.extend(tracker.on_add_resolved_module(
+    if origin_task.as_any().is::<FactorizeResultTask>() {
+      let task = (origin_task as Box<dyn Any>)
+        .downcast::<FactorizeResultTask>()
+        .expect("task type was checked");
+      let dep_id = *task.dependencies[0].id();
+      let original_module_identifier = task.original_module_identifier;
+      return Ok(match task.apply(origin_context)? {
+        FactorizeResult::NoModule => {
+          tracker.on_factorize_failed(origin_context, original_module_identifier, dep_id)
+        }
+        FactorizeResult::Resolved {
+          module_identifier,
+          tasks,
+        } if tasks.is_empty() => tracker.on_add_resolved_module(
           origin_context,
           original_module_identifier,
           dep_id,
-          target_module_identifier,
-        ));
-      } else {
-        tracker.on_add(target_module_identifier);
-      }
-      return Ok(res);
+          module_identifier,
+        ),
+        FactorizeResult::Resolved {
+          module_identifier,
+          tasks,
+        } => {
+          tracker.on_add(module_identifier);
+          overwrite_tasks(tasks)
+        }
+      });
     }
 
     // process dependencies
