@@ -2,6 +2,7 @@ use std::any::Any;
 
 use super::{
   super::graph_updater::repair::{
+    build::BuildResultTask,
     context::TaskContext,
     factorize_add::{FactorizeAddResult, FactorizeAddTask},
     process_dependencies::ProcessDependenciesTask,
@@ -71,23 +72,27 @@ impl Task<ExecutorTaskContext> for OverwriteTask {
       });
     }
 
-    // process dependencies
-    if let Some(process_dependencies_task) = origin_task
+    let (module_identifier, tasks) = if origin_task.as_any().is::<BuildResultTask>() {
+      let task = (origin_task as Box<dyn Any>)
+        .downcast::<BuildResultTask>()
+        .expect("task type was checked");
+      task.apply(origin_context).await?
+    } else if let Some(task) = origin_task
       .as_any()
       .downcast_ref::<ProcessDependenciesTask>()
     {
-      let original_module_identifier = process_dependencies_task.original_module_identifier;
-      let mut res = overwrite_tasks(origin_task.main_run(origin_context).await?);
-      res.extend(tracker.on_process_dependencies(
-        origin_context,
-        original_module_identifier,
-        res.len(),
-      ));
-      return Ok(res);
-    }
+      let module_identifier = task.original_module_identifier;
+      (
+        module_identifier,
+        origin_task.main_run(origin_context).await?,
+      )
+    } else {
+      return Ok(overwrite_tasks(origin_task.main_run(origin_context).await?));
+    };
 
-    // other task
-    Ok(overwrite_tasks(origin_task.main_run(origin_context).await?))
+    let mut tasks = overwrite_tasks(tasks);
+    tasks.extend(tracker.on_process_dependencies(origin_context, module_identifier, tasks.len()));
+    Ok(tasks)
   }
 
   async fn background_run(self: Box<Self>) -> TaskResult<ExecutorTaskContext> {

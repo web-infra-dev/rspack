@@ -22,11 +22,17 @@ impl Task<TaskContext> for ProcessDependenciesTask {
   }
 
   async fn main_run(self: Box<Self>, context: &mut TaskContext) -> TaskResult<TaskContext> {
+    Ok(self.run(context))
+  }
+}
+
+impl ProcessDependenciesTask {
+  pub(super) fn run(self, context: &mut TaskContext) -> Vec<Box<dyn Task<TaskContext>>> {
     let Self {
       original_module_identifier,
       dependencies,
       from_unlazy,
-    } = *self;
+    } = self;
     let mut sorted_dependencies = HashMap::default();
 
     // First mark all dependencies as added
@@ -72,7 +78,7 @@ impl Task<TaskContext> for ProcessDependenciesTask {
     }
 
     if sorted_dependencies.is_empty() {
-      return Ok(Vec::new());
+      return Vec::new();
     }
 
     let module = module_graph
@@ -113,6 +119,6 @@ impl Task<TaskContext> for ProcessDependenciesTask {
         from_unlazy,
       }));
     }
-    Ok(res)
+    res
   }
 }

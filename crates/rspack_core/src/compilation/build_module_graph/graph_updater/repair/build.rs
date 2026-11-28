@@ -1,5 +1,6 @@
 use std::{collections::VecDeque, sync::Arc};
 
+use rspack_error::Result;
 use rspack_util::time::current_time;
 
 use super::{
@@ -7,7 +8,7 @@ use super::{
 };
 use crate::{
   AsyncDependenciesBlockRef, BoxModule, BuildContext, DependenciesBlock, DependencyParents,
-  DependencyRef, ModuleRef, SharedPluginDriver,
+  DependencyRef, ModuleIdentifier, ModuleRef, SharedPluginDriver,
   compilation::build_module_graph::{
     ForwardedIdSet, HasLazyDependencies, LazyDependencies, module_build_cache::ModuleBuildCache,
   },
@@ -91,10 +92,10 @@ pub(super) enum ModuleBuildResult {
 }
 
 #[derive(Debug)]
-pub(super) struct BuildResultTask {
-  pub build_result: ModuleBuildResult,
-  pub plugin_driver: SharedPluginDriver,
-  pub forwarded_ids: ForwardedIdSet,
+pub struct BuildResultTask {
+  build_result: ModuleBuildResult,
+  plugin_driver: SharedPluginDriver,
+  forwarded_ids: ForwardedIdSet,
 }
 
 #[async_trait::async_trait]
@@ -102,12 +103,23 @@ impl Task<TaskContext> for BuildResultTask {
   fn get_task_type(&self) -> TaskType {
     TaskType::Main
   }
+
   async fn main_run(self: Box<Self>, context: &mut TaskContext) -> TaskResult<TaskContext> {
-    let BuildResultTask {
+    let (_, tasks) = self.apply(context).await?;
+    Ok(tasks)
+  }
+}
+
+impl BuildResultTask {
+  pub async fn apply(
+    self,
+    context: &mut TaskContext,
+  ) -> Result<(ModuleIdentifier, Vec<Box<dyn Task<TaskContext>>>)> {
+    let Self {
       build_result,
       plugin_driver,
       mut forwarded_ids,
-    } = *self;
+    } = self;
     let module = match build_result {
       ModuleBuildResult::Built(mut module) => {
         plugin_driver
@@ -212,9 +224,7 @@ impl Task<TaskContext> for BuildResultTask {
 
     module_graph.add_module(module);
 
-    let mut tasks: Vec<Box<dyn Task<TaskContext>>> = vec![];
-
-    let dependencies_to_process = if !lazy_dependencies.is_empty() {
+    let unlazy_task = if !lazy_dependencies.is_empty() {
       for dependency_id in lazy_dependencies.all_lazy_dependencies() {
         module_graph.add_lazy_dependency(dependency_id);
       }
@@ -227,30 +237,30 @@ impl Task<TaskContext> for BuildResultTask {
       {
         forwarded_ids.append(pending_forwarded_ids);
       }
-      if let Some(task) = process_unlazy_dependencies(
+      process_unlazy_dependencies(
         &context.artifact.module_to_lazy_make,
         module_graph,
         forwarded_ids,
         module_identifier,
-      ) {
-        tasks.push(Box::new(task));
-      }
-
-      all_dependencies
+      )
     } else {
       context
         .artifact
         .module_to_lazy_make
         .update_module_lazy_dependencies(module_identifier, None);
-      all_dependencies
+      None
     };
 
-    tasks.push(Box::new(ProcessDependenciesTask {
-      dependencies: dependencies_to_process,
+    let unlazy_tasks = unlazy_task.map_or_else(Vec::new, |task| task.run(context));
+    let mut tasks = ProcessDependenciesTask {
+      dependencies: all_dependencies,
       original_module_identifier: module_identifier,
       from_unlazy: false,
-    }));
+    }
+    .run(context);
+    // Main task results are dispatched in reverse order. Dispatch the unlazy batch first.
+    tasks.extend(unlazy_tasks);
 
-    Ok(tasks)
+    Ok((module_identifier, tasks))
   }
 }
