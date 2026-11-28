@@ -3,11 +3,13 @@ use std::sync::Arc;
 use rspack_error::{Diagnostic, Result};
 use rspack_sources::BoxSource;
 
-use super::{TaskContext, add::add_module};
+use super::{TaskContext, build::BuildTask, lazy::process_unlazy_dependencies};
 use crate::{
   BuildContext, Context, DependencyRef, FactorizeInfo, ImportPhase, ModuleFactory,
   ModuleFactoryCreateData, ModuleFactoryResult, ModuleIdentifier, ModuleLayer, Resolve,
+  compilation::build_module_graph::ForwardedIdSet,
   dependency::DependencyType,
+  module_graph::{ModuleGraph, ModuleGraphModule},
   utils::task_loop::{Task, TaskResult, TaskType},
 };
 
@@ -120,8 +122,10 @@ impl FactorizeResultTask {
       from_unlazy,
     } = self;
 
+    // Record factorization and clear any previous deferral for these dependencies.
     let artifact = &mut context.artifact;
     artifact.record_factorization(factorize_info);
+    let module_graph = &mut artifact.module_graph;
 
     for dep in &dependencies {
       // Some dependencies do not come from the process_dependencies task,
@@ -129,12 +133,10 @@ impl FactorizeResultTask {
       artifact.affected_dependencies.mark_as_add(dep.id());
       // Clear any previous deferral before the failure path returns; otherwise
       // code generation would suppress the runtime error for a now-missing target.
-      artifact
-        .get_module_graph_mut()
-        .remove_lazy_dependency(dep.id());
+      module_graph.remove_lazy_dependency(dep.id());
     }
 
-    let module_graph = artifact.get_module_graph_mut();
+    // Keep dependency references for failed, deferred, and ignored modules.
     let Some(factory_result) = factory_result else {
       let dep = &dependencies[0];
       tracing::trace!("Module created with failure, but without bailout: {dep:?}");
@@ -170,19 +172,112 @@ impl FactorizeResultTask {
     let module_identifier = module.identifier();
     tracing::trace!("Module created: {}", &module_identifier);
 
-    let tasks = add_module(
-      context,
-      build_context,
+    // Resolve self-references against the issuer.
+    if module.as_self_module().is_some() {
+      let issuer = original_module_identifier.expect("self module should have issuer");
+      set_resolved_module(
+        module_graph,
+        original_module_identifier,
+        dependencies,
+        issuer,
+      )?;
+      return Ok(FactorizeResult::Resolved {
+        module_identifier,
+        tasks: vec![],
+      });
+    }
+
+    // Reuse modules already registered by another dependency and forward lazy dependencies.
+    let forwarded_ids = ForwardedIdSet::from_dependencies(&dependencies);
+    if module_graph
+      .module_graph_module_by_identifier(&module_identifier)
+      .is_some()
+    {
+      set_resolved_module(
+        module_graph,
+        original_module_identifier,
+        dependencies,
+        module_identifier,
+      )?;
+      if from_unlazy {
+        artifact.affected_modules.mark_as_add(&module_identifier);
+      }
+
+      let mut tasks: Vec<Box<dyn Task<TaskContext>>> = vec![];
+      if module_graph
+        .module_by_identifier(&module_identifier)
+        .is_some()
+      {
+        if artifact
+          .module_to_lazy_make
+          .has_lazy_dependencies(&module_identifier)
+          && !forwarded_ids.is_empty()
+          && let Some(task) = process_unlazy_dependencies(
+            &artifact.module_to_lazy_make,
+            module_graph,
+            forwarded_ids,
+            module_identifier,
+          )
+        {
+          tasks.push(Box::new(task));
+        }
+      } else {
+        artifact
+          .module_to_lazy_make
+          .pending_forwarded_ids(module_identifier)
+          .append(forwarded_ids);
+      }
+
+      return Ok(FactorizeResult::Resolved {
+        module_identifier,
+        tasks,
+      });
+    }
+
+    // Register a new module and schedule its build.
+    let mut module_graph_module = ModuleGraphModule::new(module_identifier);
+    module_graph_module.set_issuer_if_unset(original_module_identifier);
+    module_graph.add_module_graph_module(module_graph_module);
+    context
+      .exports_info_artifact
+      .new_exports_info(module_identifier);
+    set_resolved_module(
+      module_graph,
       original_module_identifier,
-      module,
       dependencies,
-      from_unlazy,
+      module_identifier,
     )?;
+    tracing::trace!("Module added: {module_identifier}");
+    artifact.affected_modules.mark_as_add(&module_identifier);
+
     Ok(FactorizeResult::Resolved {
       module_identifier,
-      tasks,
+      tasks: vec![Box::new(BuildTask {
+        build_context,
+        module,
+        forwarded_ids,
+        module_build_cache: context.module_build_cache.clone(),
+        force_build: context.force_build_modules.contains(&module_identifier),
+      })],
     })
   }
+}
+
+fn set_resolved_module(
+  module_graph: &mut ModuleGraph,
+  original_module_identifier: Option<ModuleIdentifier>,
+  dependencies: Vec<DependencyRef>,
+  module_identifier: ModuleIdentifier,
+) -> Result<()> {
+  for dependency in dependencies {
+    module_graph.set_resolved_module(
+      original_module_identifier,
+      *dependency.id(),
+      module_identifier,
+    )?;
+    module_graph.add_dependency_ref(dependency);
+  }
+  Ok(())
 }
 
 #[async_trait::async_trait]

@@ -3,7 +3,7 @@ use std::any::Any;
 use super::{
   super::graph_updater::repair::{
     context::TaskContext,
-    factorize::{FactorizeResult, FactorizeResultTask},
+    factorize_add::{FactorizeResult, FactorizeResultTask},
     process_dependencies::ProcessDependenciesTask,
   },
   context::ExecutorTaskContext,

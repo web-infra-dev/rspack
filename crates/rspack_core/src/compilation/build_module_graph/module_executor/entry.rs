@@ -1,7 +1,7 @@
 use std::collections::hash_map::Entry;
 
 use super::{
-  super::graph_updater::repair::{context::TaskContext, factorize::FactorizeTask},
+  super::graph_updater::repair::{context::TaskContext, factorize_add::FactorizeTask},
   context::{ExecutorTaskContext, ImportModuleMeta},
   execute::ExecuteTask,
   overwrite::overwrite_tasks,

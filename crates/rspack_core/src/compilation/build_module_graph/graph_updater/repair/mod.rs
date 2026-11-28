@@ -1,7 +1,6 @@
-mod add;
 pub mod build;
 pub mod context;
-pub mod factorize;
+pub mod factorize_add;
 pub mod lazy;
 pub mod process_dependencies;
 
@@ -50,7 +49,7 @@ pub async fn repair(
           let dependency = module_graph.dependency_ref_by_id(&dep_id);
           let module_factory = compilation.get_dependency_factory(dependency.as_ref());
           let dependency = dependency.clone();
-          Box::new(factorize::FactorizeTask {
+          Box::new(factorize_add::FactorizeTask {
             build_context: ctx.build_context.clone(),
             module_factory,
             original_module_identifier: None,

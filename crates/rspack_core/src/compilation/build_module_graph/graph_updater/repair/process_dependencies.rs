@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::{TaskContext, factorize::FactorizeTask};
+use super::{TaskContext, factorize_add::FactorizeTask};
 use crate::{
   ContextDependency, DependencyId, Module, ModuleIdentifier,
   utils::task_loop::{Task, TaskResult, TaskType},
