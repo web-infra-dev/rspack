@@ -3,7 +3,7 @@ use std::any::Any;
 use super::{
   super::graph_updater::repair::{
     context::TaskContext,
-    factorize_add::{FactorizeResult, FactorizeResultTask},
+    factorize_add::{FactorizeAddResult, FactorizeAddTask},
     process_dependencies::ProcessDependenciesTask,
   },
   context::ExecutorTaskContext,
@@ -42,17 +42,17 @@ impl Task<ExecutorTaskContext> for OverwriteTask {
       tracker,
       ..
     } = context;
-    if origin_task.as_any().is::<FactorizeResultTask>() {
+    if origin_task.as_any().is::<FactorizeAddTask>() {
       let task = (origin_task as Box<dyn Any>)
-        .downcast::<FactorizeResultTask>()
+        .downcast::<FactorizeAddTask>()
         .expect("task type was checked");
       let dep_id = *task.dependencies[0].id();
       let original_module_identifier = task.original_module_identifier;
       return Ok(match task.apply(origin_context)? {
-        FactorizeResult::NoModule => {
+        FactorizeAddResult::NoModule => {
           tracker.on_factorize_failed(origin_context, original_module_identifier, dep_id)
         }
-        FactorizeResult::Resolved {
+        FactorizeAddResult::Resolved {
           module_identifier,
           tasks,
         } if tasks.is_empty() => tracker.on_add_resolved_module(
@@ -61,7 +61,7 @@ impl Task<ExecutorTaskContext> for OverwriteTask {
           dep_id,
           module_identifier,
         ),
-        FactorizeResult::Resolved {
+        FactorizeAddResult::Resolved {
           module_identifier,
           tasks,
         } => {

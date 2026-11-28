@@ -81,7 +81,7 @@ impl Task<TaskContext> for FactorizeTask {
       create_data.context_dependencies,
       create_data.missing_dependencies,
     );
-    Ok(vec![Box::new(FactorizeResultTask {
+    Ok(vec![Box::new(FactorizeAddTask {
       build_context: create_data.build_context,
       original_module_identifier: self.original_module_identifier,
       factory_result,
@@ -92,8 +92,10 @@ impl Task<TaskContext> for FactorizeTask {
   }
 }
 
+/// Applies the factory result on the main task loop and adds or reuses the module.
+/// This combines the former `FactorizeResultTask` and `AddTask`.
 #[derive(Debug)]
-pub struct FactorizeResultTask {
+pub struct FactorizeAddTask {
   build_context: Arc<BuildContext>,
   pub original_module_identifier: Option<ModuleIdentifier>,
   /// Result will be available if [crate::ModuleFactory::create] returns `Ok`.
@@ -103,7 +105,7 @@ pub struct FactorizeResultTask {
   from_unlazy: bool,
 }
 
-pub enum FactorizeResult {
+pub enum FactorizeAddResult {
   NoModule,
   Resolved {
     module_identifier: ModuleIdentifier,
@@ -111,8 +113,8 @@ pub enum FactorizeResult {
   },
 }
 
-impl FactorizeResultTask {
-  pub fn apply(self, context: &mut TaskContext) -> Result<FactorizeResult> {
+impl FactorizeAddTask {
+  pub fn apply(self, context: &mut TaskContext) -> Result<FactorizeAddResult> {
     let Self {
       build_context,
       original_module_identifier,
@@ -146,7 +148,7 @@ impl FactorizeResultTask {
       for dep in dependencies {
         module_graph.add_dependency_ref(dep)
       }
-      return Ok(FactorizeResult::NoModule);
+      return Ok(FactorizeAddResult::NoModule);
     };
 
     if let Some(module) = factory_result.module.as_ref()
@@ -158,7 +160,7 @@ impl FactorizeResultTask {
         module_graph.add_lazy_dependency(*dep.id());
         module_graph.add_dependency_ref(dep)
       }
-      return Ok(FactorizeResult::NoModule);
+      return Ok(FactorizeAddResult::NoModule);
     }
 
     let Some(module) = factory_result.module else {
@@ -168,7 +170,7 @@ impl FactorizeResultTask {
       for dep in dependencies {
         module_graph.add_dependency_ref(dep)
       }
-      return Ok(FactorizeResult::NoModule);
+      return Ok(FactorizeAddResult::NoModule);
     };
 
     let module_identifier = module.identifier();
@@ -185,7 +187,7 @@ impl FactorizeResultTask {
         dependencies,
         issuer,
       )?;
-      return Ok(FactorizeResult::Resolved {
+      return Ok(FactorizeAddResult::Resolved {
         module_identifier,
         tasks: vec![],
       });
@@ -232,7 +234,7 @@ impl FactorizeResultTask {
           .append(forwarded_ids);
       }
 
-      return Ok(FactorizeResult::Resolved {
+      return Ok(FactorizeAddResult::Resolved {
         module_identifier,
         tasks,
       });
@@ -254,7 +256,7 @@ impl FactorizeResultTask {
     tracing::trace!("Module added: {module_identifier}");
     artifact.affected_modules.mark_as_add(&module_identifier);
 
-    Ok(FactorizeResult::Resolved {
+    Ok(FactorizeAddResult::Resolved {
       module_identifier,
       tasks: vec![Box::new(BuildTask {
         build_context,
@@ -285,15 +287,15 @@ fn set_resolved_module(
 }
 
 #[async_trait::async_trait]
-impl Task<TaskContext> for FactorizeResultTask {
+impl Task<TaskContext> for FactorizeAddTask {
   fn get_task_type(&self) -> TaskType {
     TaskType::Main
   }
 
   async fn main_run(self: Box<Self>, context: &mut TaskContext) -> TaskResult<TaskContext> {
     Ok(match self.apply(context)? {
-      FactorizeResult::NoModule => vec![],
-      FactorizeResult::Resolved { tasks, .. } => tasks,
+      FactorizeAddResult::NoModule => vec![],
+      FactorizeAddResult::Resolved { tasks, .. } => tasks,
     })
   }
 }
