@@ -101,16 +101,13 @@ async fn directory_watcher_routing_and_trailing_slash_preservation() {
   let _ = [&a1, &a2, &d2, &out].map(|d| fs::create_dir_all(d).expect("dir"));
   let _ = [&m1, &m2, &man, &miss, &sen, &it, &sub].map(|p| wf(p, old));
   let (a2s, d2s) = (sl(&a2), sl(&d2));
-  u(&w, &r, [&[], &[], &[&a1, &a2s], &[], &[], &[]]).await;
-  let dt = w.collect_time_info_entries().1;
-  let ok = dt
-    .iter()
-    .any(|(n, e)| Path::new(n) == a2s && !matches!(e, E::Null));
-  assert!(ok && info(&w, &m1).0.is_some() && info(&w, &m2).0.is_some());
-  let _ = [&m1, &m2].map(|p| fs::remove_file(p).expect("rm"));
-  wait(|| info(&w, &m1).0.is_none() && info(&w, &m2).0.is_none()).await;
-  assert!(watcher_dw_files_empty(&w, &ip(&a1)) && watcher_dw_files_empty(&w, &ip(&a2)));
   let has = |p: &Path| r.0.lock().expect("l").iter().any(|x| Path::new(x) == p);
+  u(&w, &r, [&[], &[], &[&a1, &a2s], &[], &[], &[]]).await;
+  assert!(info(&w, &a2s).1 && info(&w, &m1).0.is_some() && info(&w, &m2).0.is_some());
+  let _ = [&m1, &m2].map(|p| fs::remove_file(p).expect("rm"));
+  wait(|| info(&w, &m1).0.is_none() && info(&w, &m2).0.is_none() && has(&a2s)).await;
+  assert!(info(&w, &a2s).1 && watcher_dw_files_empty(&w, &ip(&a1)));
+  assert!(watcher_dw_files_empty(&w, &ip(&a2)));
   u(&w, &r, [&[], &[], &[&dp, &d2s], &[&a1, &a2s], &[], &[]]).await;
   tokio::time::sleep(Duration::from_millis(120)).await;
   assert_eq!(watcher_counts(&w).0, 2);

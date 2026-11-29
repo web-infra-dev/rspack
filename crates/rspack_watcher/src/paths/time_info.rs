@@ -205,7 +205,7 @@ impl PathManager {
   pub fn set_reported_file_removal(&self, path: &InternedPath) {
     self.file_times.record(path).reported = ReportedBaseline::Absent;
     if (!self.files.all.contains(path) && !self.missing.all.contains(path))
-      || std::fs::symlink_metadata(path).is_ok()
+      || std::fs::symlink_metadata(os_dir_path(path)).is_ok()
     {
       self.file_times.clear(path, FileRecord::clear_absent);
     }

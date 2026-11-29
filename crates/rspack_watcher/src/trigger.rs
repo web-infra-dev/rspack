@@ -330,7 +330,7 @@ impl EventProcessor {
     for (associated, associated_kind) in &mut associated_event {
       if associated != path
         && *associated_kind == FsEventKind::Change
-        && std::fs::symlink_metadata(&*associated).is_err()
+        && std::fs::symlink_metadata(os_dir_path(associated)).is_err()
       {
         *associated_kind = FsEventKind::Remove;
         self.analyzer.invalidate_path(associated);
