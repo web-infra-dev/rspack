@@ -106,12 +106,8 @@ impl<D: ContextLookup> DependencyFinder<'_, D> {
         .parent
         .or_else(|| directory.parent().map(InternedPath::from));
       if subscriptions.explicit || self.missing.contains(&directory) {
-        self.push_dir(
-          &directory,
-          FsEventKind::Change,
-          self.missing.contains(&directory),
-          paths,
-        );
+        let m = self.missing.contains(&directory);
+        self.push_dir(&directory, FsEventKind::Change, m, paths);
       }
     }
   }

@@ -399,16 +399,13 @@ impl PathManager {
       impl Iterator<Item = InternedPath>,
     ),
   ) -> Result<()> {
-    fn c(
-      p: (
-        impl Iterator<Item = InternedPath>,
-        impl Iterator<Item = InternedPath>,
-      ),
-    ) -> (Vec<InternedPath>, Vec<InternedPath>) {
-      (p.0.collect(), p.1.collect())
-    }
     self
-      .update_with_start_time(c(files), c(directories), c(missing), SystemTime::UNIX_EPOCH)
+      .update_with_start_time(
+        (files.0.collect(), files.1.collect()),
+        (directories.0.collect(), directories.1.collect()),
+        (missing.0.collect(), missing.1.collect()),
+        SystemTime::UNIX_EPOCH,
+      )
       .await
   }
 

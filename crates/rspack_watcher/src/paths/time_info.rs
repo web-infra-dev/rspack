@@ -270,12 +270,11 @@ impl PathManager {
       }
       return true;
     }
-    let mtime = if meta.is_symlink() {
+    let Some(current_mtime) = (if meta.is_symlink() {
       disk_mtime(path)
     } else {
       meta.modified().or_else(|_| meta.created()).ok()
-    };
-    let Some(current_mtime) = mtime else {
+    }) else {
       return true;
     };
     let mtime_ms = mtime_to_millis(current_mtime);

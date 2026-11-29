@@ -3,7 +3,7 @@ use std::time::SystemTime;
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 use rspack_util::time::current_time;
 
-use crate::{paths::*, time::*, watcher_manager::normalize_dir_path};
+use crate::{paths::*, time::*, watcher_manager::*};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WatcherSubKind {
@@ -33,7 +33,7 @@ impl DirectoryWatcher {
   pub fn new(path: InternedPath) -> Self {
     let path = normalize_dir_path(&path);
     Self {
-      exists_on_disk: path.is_dir(),
+      exists_on_disk: os_dir_path(&path).is_dir(),
       path,
       files: Default::default(),
       directories: Default::default(),
@@ -100,16 +100,14 @@ impl DirectoryWatcher {
       && old.time.is_some_and(|t| t.mtime == m)
     {
       let aged = mtime_to_millis(m).saturating_add(mtime_accuracy(m)) < current_time();
-      let r = matches!(old.reported, ReportedBaseline::Present(_));
-      if aged && (r || self.context_files.contains(p)) {
+      if aged
+        && (matches!(old.reported, ReportedBaseline::Present(_)) || self.context_files.contains(p))
+      {
         return false;
       }
     }
-    let ok = self
-      .files
-      .entry(p.clone())
-      .or_default()
-      .set_time(m, init, eq);
+    let e = self.files.entry(p.clone()).or_default();
+    let ok = e.set_time(m, init, eq);
     ok.then(|| self.removed_times.remove(p));
     ok
   }
@@ -121,12 +119,13 @@ impl DirectoryWatcher {
     self.context_files.remove(&dir);
     self.removed_times.remove(&dir);
     self.clear_file(&dir, FileRecord::clear_present);
-    let mut safe = current_time();
-    if init {
-      safe = safe
+    let safe = if init {
+      current_time()
         .min(mtime_to_millis(birth))
-        .saturating_add(fs_accuracy());
-    }
+        .saturating_add(fs_accuracy())
+    } else {
+      current_time()
+    };
     self.directory_safe_times.insert(dir, safe);
     true
   }
@@ -143,16 +142,14 @@ impl DirectoryWatcher {
       });
     }
     if hit && !init {
-      let now = current_time();
-      if self.removed_times.len() >= 1024 {
-        self
-          .removed_times
-          .retain(|_, &mut t| t >= now.saturating_sub(600_000));
-        if self.removed_times.len() >= 1024 {
-          self.removed_times.clear();
+      let (now, rt) = (current_time(), &mut self.removed_times);
+      if rt.len() >= 1024 {
+        rt.retain(|_, &mut t| t >= now.saturating_sub(600_000));
+        if rt.len() >= 1024 {
+          rt.clear();
         }
       }
-      self.removed_times.insert(norm, now);
+      rt.insert(norm, now);
     }
     was_dir || hit
   }
@@ -163,9 +160,9 @@ impl DirectoryWatcher {
     (self.exists_on_disk, self.last_watch_event) = (false, 0);
     let dirs: Vec<_> = self.directories.drain().collect();
     let files: Vec<_> = self.files.keys().cloned().collect();
-    for p in &files {
-      self.clear_file(p, FileRecord::clear_present);
-    }
+    files
+      .iter()
+      .for_each(|p| self.clear_file(p, FileRecord::clear_present));
     self.directory_safe_times.clear();
     self.context_files.clear();
     self.removed_times.clear();

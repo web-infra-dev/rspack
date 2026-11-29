@@ -43,8 +43,9 @@ impl PathManager {
       .map(|root| (root, Vec::new(), recovered))
       .collect();
     while let Some((dir, mut ancestry, observed)) = pending.pop() {
+      let dir_os = crate::watcher_manager::os_dir_path(&dir);
       if self.follow_symlinks {
-        let Ok(real) = std::fs::canonicalize(&dir) else {
+        let Ok(real) = std::fs::canonicalize(&dir_os) else {
           continue;
         };
         if ancestry.contains(&real) {
@@ -52,7 +53,7 @@ impl PathManager {
         }
         ancestry.push(real);
       }
-      let Ok(entries) = std::fs::read_dir(&dir) else {
+      let Ok(entries) = std::fs::read_dir(&dir_os) else {
         continue;
       };
       for entry in entries.flatten() {

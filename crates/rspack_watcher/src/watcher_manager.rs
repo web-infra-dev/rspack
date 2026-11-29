@@ -42,6 +42,13 @@ pub fn normalize_dir_path(path: &InternedPath) -> InternedPath {
   }
 }
 
+pub(crate) fn os_dir_path(p: &std::path::Path) -> std::borrow::Cow<'_, std::path::Path> {
+  #[cfg(windows)]
+  return std::borrow::Cow::Owned(p.components().collect());
+  #[cfg(not(windows))]
+  std::borrow::Cow::Borrowed(p)
+}
+
 #[derive(Default)]
 pub struct WatcherManager {
   pub directories: Arc<InternedPathDashMap<DirectoryWatcher>>,
@@ -58,12 +65,11 @@ impl WatcherManager {
     self.directories.get(&normalize_dir_path(p))
   }
   pub(crate) fn update_dw(&self, p: &InternedPath, f: impl FnOnce(&mut DirectoryWatcher)) {
-    self
-      .directories
-      .remove_if_mut(&normalize_dir_path(p), |_, w| {
-        f(w);
-        w.is_unused()
-      });
+    let n = normalize_dir_path(p);
+    self.directories.remove_if_mut(&n, |_, w| {
+      f(w);
+      w.is_unused()
+    });
   }
   pub fn watch_file(&self, p: &InternedPath, k: WatcherSubKind, t: u64) -> Option<InternedPath> {
     let dir = DirectoryWatcher::owner(p)?;
@@ -80,7 +86,7 @@ impl WatcherManager {
     let mut dw = self.dw_mut(&norm);
     dw.add_sub(&norm, WatcherSubKind::Directory, dir, t);
     dw.set_nested_watching(true);
-    dw.exists_on_disk = norm.is_dir();
+    dw.exists_on_disk = os_dir_path(&norm).is_dir();
     norm
   }
   pub fn unwatch_directory(&self, dir: &InternedPath) {
@@ -139,10 +145,8 @@ impl WatcherManager {
     if let Some(parent) = DirectoryWatcher::owner(&norm) {
       self.update_dw(&parent, |w| {
         if k == Some(false) {
-          (wd, wf) = (
-            w.directories.contains(&norm),
-            w.context_files.contains(&norm),
-          );
+          wd = w.directories.contains(&norm);
+          wf = w.context_files.contains(&norm);
           w.set_missing(&norm, i);
         } else {
           wd = w.directories.remove(&norm);
@@ -171,11 +175,12 @@ impl WatcherManager {
 
 impl ContextLookup for WatcherManager {
   fn subscriptions(&self, p: &InternedPath) -> DirectorySubscriptions {
-    let Some(w) = self.get(p) else {
-      return Default::default();
-    };
-    let (explicit, parent) = (w.has_explicit_directory_sub(), w.parent_context.clone());
-    DirectorySubscriptions { explicit, parent }
+    self
+      .get(p)
+      .map_or_else(Default::default, |w| DirectorySubscriptions {
+        explicit: w.has_explicit_directory_sub(),
+        parent: w.parent_context.clone(),
+      })
   }
   fn logical_directories(&self, p: &InternedPath) -> Vec<InternedPath> {
     self.get(p).map_or(vec![], |w| w.logical_directories())
