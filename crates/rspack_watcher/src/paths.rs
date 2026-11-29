@@ -168,6 +168,11 @@ pub(crate) struct PathManager {
   /// found by walking its subtree, not by scanning every map. A directory
   /// left with no children and no record of its own is dropped.
   recorded_children: InternedPathDashMap<InternedPathSet>,
+  /// Every registered context indexed under its parent directory, ancestors
+  /// included up to the first one already indexed: `remove_file_times_under`
+  /// marks only surviving contexts below the removed root as absent without
+  /// scanning all retained contexts.
+  registered_context_children: InternedPathDashMap<InternedPathSet>,
   /// Serializes changes to `recorded_children`'s links: a walk taking a
   /// directory out on one thread must not interleave with a walk linking it
   /// in on another, or a linked subtree is left cut off from its parent.
@@ -201,6 +206,7 @@ impl PathManager {
       registered_ancestors: InternedPathDashMap::default(),
       absent_directories: InternedPathDashSet::default(),
       recorded_children: InternedPathDashMap::default(),
+      registered_context_children: InternedPathDashMap::default(),
       index_lock: std::sync::Mutex::default(),
       follow_symlinks: false,
     }
@@ -268,11 +274,7 @@ impl PathManager {
     }
     self.watchers.on_directory_removed(&norm_dir);
     self.unlink_unrecorded(&norm_dir);
-    for context in self.directories.all.iter() {
-      if normalize_dir_path(&context).starts_with(norm_dir.as_ref() as &Path) {
-        self.absent_directories.insert(context.clone());
-      }
-    }
+    self.mark_contexts_absent_under(&norm_dir);
   }
 
   /// Writes a record for `path` with `write` and indexes it, and its ancestors
@@ -331,6 +333,11 @@ impl PathManager {
       .map(|children| 1 + children.len())
       .sum();
     (recorded, self.registered_ancestors.len())
+  }
+
+  #[cfg(feature = "testing")]
+  pub fn context_index_len(&self) -> usize {
+    self.registered_context_children.len()
   }
 
   fn lock_index(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -457,10 +464,16 @@ impl PathManager {
       for path in &added {
         self.watchers.apply_subscription(path, kind, Some(start_ms));
         self.retain_registered_ancestors(path);
+        if kind == WatcherSubKind::Directory {
+          self.retain_registered_context(path);
+        }
       }
       for path in &removed {
         self.watchers.apply_subscription(path, kind, None);
         self.release_registered_ancestors(path);
+        if kind == WatcherSubKind::Directory {
+          self.release_registered_context(path);
+        }
       }
     }
 

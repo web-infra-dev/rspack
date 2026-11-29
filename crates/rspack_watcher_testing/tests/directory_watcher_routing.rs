@@ -546,6 +546,144 @@ async fn removing_ancestor_after_parent_unwatch_clears_missing_directory_baselin
   )
   .await;
   assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+  assert_eq!(context_index_len(&watcher), 0);
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn deleting_parent_marks_nested_trailing_slash_context_absent_and_recovers() {
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp.path().canonicalize().expect("canonicalize");
+  let outer = root.join("outer");
+  let inner = outer.join("mid").join("inner");
+  let inner_slash = with_trailing_slash(&inner);
+  fs::create_dir_all(&inner).expect("create outer/mid/inner");
+
+  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let recorder = EventRecorder::default();
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      dirs_added: &[&root, &outer, &inner_slash],
+      ..Default::default()
+    },
+  )
+  .await;
+  assert!(time_info_state(&watcher, &inner_slash).1);
+
+  fs::remove_dir_all(&outer).expect("remove outer");
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      dirs_removed: &[&outer],
+      ..Default::default()
+    },
+  )
+  .await;
+  assert!(!time_info_state(&watcher, &inner_slash).1);
+
+  let (_, dir_timestamps) = watcher.collect_time_info_entries();
+  assert!(
+    dir_timestamps
+      .iter()
+      .any(|(name, entry)| Path::new(name) == inner_slash && *entry == TimeInfoEntry::Null),
+    "nested trailing-slash context under deleted parent must read Null"
+  );
+
+  fs::create_dir_all(&inner).expect("recreate outer/mid/inner");
+  watcher.trigger_event(&intern(&root), FsEventKind::Change);
+  wait_until(|| time_info_state(&watcher, &inner_slash).1).await;
+
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      dirs_removed: &[&root, &inner_slash],
+      ..Default::default()
+    },
+  )
+  .await;
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+  assert_eq!(context_index_len(&watcher), 0);
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn withdrawing_absent_contexts_with_retained_siblings_keeps_retained_active_and_cleans_index()
+{
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp.path().canonicalize().expect("canonicalize");
+  let optional: Vec<_> = (0..128)
+    .map(|index| root.join(format!("optional-{index}")))
+    .collect();
+  let optional_missing: Vec<_> = optional
+    .iter()
+    .take(64)
+    .map(|dir| dir.join("index.js"))
+    .collect();
+  let retained: Vec<_> = (0..128)
+    .map(|index| root.join(format!("package-{index}")))
+    .collect();
+  for dir in &retained {
+    fs::create_dir(dir).expect("create retained dir");
+  }
+  let marker = root.join("marker.txt");
+  fs::write(&marker, "ready").expect("write marker");
+
+  let optional_refs: Vec<&Path> = optional.iter().map(PathBuf::as_path).collect();
+  let optional_missing_refs: Vec<&Path> = optional_missing.iter().map(PathBuf::as_path).collect();
+  let retained_refs: Vec<&Path> = retained.iter().map(PathBuf::as_path).collect();
+  let mut initial_dirs = Vec::with_capacity(optional_refs.len() + retained_refs.len());
+  initial_dirs.extend_from_slice(&optional_refs);
+  initial_dirs.extend_from_slice(&retained_refs);
+
+  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let recorder = EventRecorder::default();
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      dirs_added: &initial_dirs,
+      missing_added: &optional_missing_refs,
+      ..Default::default()
+    },
+  )
+  .await;
+
+  recorder.clear();
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      files_added: &[&marker],
+      dirs_removed: &optional_refs,
+      missing_removed: &optional_missing_refs,
+      ..Default::default()
+    },
+  )
+  .await;
+
+  let probe = retained[0].join("still-watched.txt");
+  fs::write(&probe, "edited").expect("write probe");
+  watcher.trigger_event(&intern(&probe), FsEventKind::Create);
+  wait_until(|| recorder.has_changed(&retained[0])).await;
+
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      files_removed: &[&marker],
+      dirs_removed: &retained_refs,
+      ..Default::default()
+    },
+  )
+  .await;
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+  assert_eq!(context_index_len(&watcher), 0);
 
   watcher.close().await.expect("close watcher");
 }

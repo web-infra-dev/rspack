@@ -231,4 +231,61 @@ impl PathManager {
     }
     self.watchers.update_watcher(&norm_dir, |_| {});
   }
+
+  pub(super) fn retain_registered_context(&self, path: &InternedPath) {
+    let _index = self.lock_index();
+    let mut child = normalize_dir_path(path);
+    while let Some(parent) = child
+      .parent()
+      .map(|parent| normalize_dir_path(&InternedPath::from(parent)))
+    {
+      let inserted = self
+        .registered_context_children
+        .entry(parent.clone())
+        .or_default()
+        .insert(child);
+      if !inserted {
+        break;
+      }
+      child = parent;
+    }
+  }
+
+  pub(super) fn release_registered_context(&self, path: &InternedPath) {
+    let _index = self.lock_index();
+    let mut child = normalize_dir_path(path);
+    while !self.watchers.is_explicit_context(&child)
+      && !self.registered_context_children.contains_key(&child)
+    {
+      let Some(parent) = child
+        .parent()
+        .map(|parent| normalize_dir_path(&InternedPath::from(parent)))
+      else {
+        return;
+      };
+      let emptied = match self.registered_context_children.get_mut(&parent) {
+        Some(mut siblings) => siblings.remove(&child) && siblings.is_empty(),
+        None => false,
+      };
+      if !emptied {
+        return;
+      }
+      self
+        .registered_context_children
+        .remove_if(&parent, |_, siblings| siblings.is_empty());
+      child = parent;
+    }
+  }
+
+  pub(super) fn mark_contexts_absent_under(&self, norm_dir: &InternedPath) {
+    let mut pending = vec![norm_dir.clone()];
+    while let Some(dir) = pending.pop() {
+      for context in self.watchers.logical_directories(&dir) {
+        self.absent_directories.insert(context);
+      }
+      if let Some(children) = self.registered_context_children.get(&dir) {
+        pending.extend(children.iter().cloned());
+      }
+    }
+  }
 }

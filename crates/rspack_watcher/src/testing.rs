@@ -137,6 +137,10 @@ pub fn watcher_counts(watcher: &FsWatcher) -> (usize, (usize, usize)) {
   (directory_watchers, watcher.path_manager.index_sizes())
 }
 
+pub fn context_index_len(watcher: &FsWatcher) -> usize {
+  watcher.path_manager.context_index_len()
+}
+
 pub fn directory_watcher_has_no_files(watcher: &FsWatcher, dir: &InternedPath) -> bool {
   watcher
     .path_manager
