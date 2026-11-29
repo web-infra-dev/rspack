@@ -45,6 +45,8 @@ sugar_path                     = { workspace = true }
 swc                            = { workspace = true, features = ["manual-tokio-runtime"] }
 swc_config                     = { workspace = true }
 swc_core                       = { workspace = true, features = ["base_react_compiler", "ecma_ast", "common", "ecma_preset_env", "ecma_helpers_inline", "base_module"] }
+swc_next                       = { path = "/Users/chenzhiyong/Projects/swc-experimental/crates/swc", features = ["serde", "js_transformer_v1"] }
+swc_next_ecma_ast              = { path = "/Users/chenzhiyong/Projects/swc-experimental/crates/swc_ecma_ast" }
 tokio                          = { workspace = true }
 tracing                        = { workspace = true }
 

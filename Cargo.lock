@@ -41,7 +41,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a15f179cd60c4584b8a8c596927aadc462e27f2ca70c04e0071964a73ba7a75"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.2",
+ "getrandom 0.3.4",
  "once_cell",
  "serde",
  "version_check",
@@ -187,9 +187,9 @@ checksum = "76a2e8124351fda1ef8aaaa3bbd7ebbcb486bbcd4225aca0aa0d84bb2db8fecb"
 
 [[package]]
 name = "arrayvec"
-version = "0.7.6"
+version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c02d123df017efcdfbd739ef81735b36c5ba83ec3c59c80a9d7ecc718f92e50"
+checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "ascii"
@@ -678,9 +678,9 @@ dependencies = [
 
 [[package]]
 name = "chumsky"
-version = "0.14.1"
+version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed246b3ad9e6e691121c0b2f802fce56917f509a513b50522b11f9c243f1d9c1"
+checksum = "6313a87def838ae23848f344d38799e6370342efd0ec0229b15469d3b6459923"
 dependencies = [
  "hashbrown 0.16.1",
  "unicode-ident",
@@ -1720,19 +1720,19 @@ checksum = "c4567c8db10ae91089c99af84c68c38da3ec2f087c3f82960bcdbf3656b6f4d7"
 dependencies = [
  "cfg-if",
  "libc",
- "wasi 0.11.0+wasi-snapshot-preview1",
+ "wasi",
 ]
 
 [[package]]
 name = "getrandom"
-version = "0.3.2"
+version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73fea8450eea4bac3940448fb7ae50d91f034f941199fcd9d909a5a07aa455f0"
+checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
 dependencies = [
  "cfg-if",
  "libc",
  "r-efi 5.2.0",
- "wasi 0.14.2+wasi-0.2.4",
+ "wasip2",
 ]
 
 [[package]]
@@ -2455,7 +2455,7 @@ dependencies = [
  "cssparser",
  "cssparser-color",
  "data-encoding",
- "getrandom 0.3.2",
+ "getrandom 0.3.4",
  "indexmap",
  "itertools 0.10.5",
  "lazy_static",
@@ -2723,7 +2723,7 @@ checksum = "2886843bf800fba2e3377cff24abf6379b4c4d5c6681eaf9ea5b0d15090450bd"
 dependencies = [
  "libc",
  "log",
- "wasi 0.11.0+wasi-snapshot-preview1",
+ "wasi",
  "windows-sys 0.52.0",
 ]
 
@@ -3040,9 +3040,9 @@ dependencies = [
 
 [[package]]
 name = "oxc_index"
-version = "5.0.0"
+version = "5.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "191884bee6c3744909a51acc7d78d4ae370d817b25875b10642f632327b6296e"
+checksum = "c448ca664753487e107221c172cb54ac55b500d6a8d7d126507a837f626c1f26"
 dependencies = [
  "nonmax",
 ]
@@ -3955,10 +3955,10 @@ dependencies = [
  "rustc-hash",
  "serde_json",
  "swc_core",
- "swc_next_allocator",
- "swc_next_ecma_ast",
- "swc_next_ecma_parser",
- "swc_next_ecma_semantic",
+ "swc_next_allocator 0.7.0",
+ "swc_next_ecma_ast 0.7.0",
+ "swc_next_ecma_parser 0.7.0",
+ "swc_next_ecma_semantic 0.7.0",
  "tokio",
 ]
 
@@ -4261,10 +4261,10 @@ dependencies = [
  "smol_str",
  "sugar_path",
  "swc_core",
- "swc_next_allocator",
- "swc_next_ecma_ast",
- "swc_next_ecma_parser",
- "swc_next_ecma_semantic",
+ "swc_next_allocator 0.7.0",
+ "swc_next_ecma_ast 0.7.0",
+ "swc_next_ecma_parser 0.7.0",
+ "swc_next_ecma_semantic 0.7.0",
  "tokio",
  "tracing",
  "triomphe",
@@ -4514,6 +4514,8 @@ dependencies = [
  "swc",
  "swc_config",
  "swc_core",
+ "swc_next",
+ "swc_next_ecma_ast 0.8.1",
  "tokio",
  "tracing",
 ]
@@ -5005,10 +5007,10 @@ dependencies = [
  "simd-utf16-len",
  "smallvec",
  "sugar_path",
- "swc_next_allocator",
- "swc_next_ecma_ast",
- "swc_next_ecma_parser",
- "swc_next_ecma_semantic",
+ "swc_next_allocator 0.7.0",
+ "swc_next_ecma_ast 0.7.0",
+ "swc_next_ecma_parser 0.7.0",
+ "swc_next_ecma_semantic 0.7.0",
  "tokio",
  "tracing",
  "url",
@@ -5312,7 +5314,7 @@ dependencies = [
  "serde_json",
  "simd-json",
  "swc_core",
- "swc_next_ecma_ast",
+ "swc_next_ecma_ast 0.7.0",
  "tracing",
 ]
 
@@ -5332,7 +5334,7 @@ dependencies = [
  "rspack_resolver",
  "rspack_util",
  "rustc-hash",
- "swc_next_ecma_ast",
+ "swc_next_ecma_ast 0.7.0",
  "tracing",
 ]
 
@@ -5704,7 +5706,7 @@ dependencies = [
  "smallvec",
  "sugar_path",
  "swc_core",
- "swc_next_ecma_ast",
+ "swc_next_ecma_ast 0.7.0",
  "swc_plugin_runner",
  "unicase",
  "wasi-common",
@@ -7522,10 +7524,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "swc_next"
+version = "0.8.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "swc_next_allocator 0.8.1",
+ "swc_next_ecma_ast 0.8.1",
+ "swc_next_ecma_codegen",
+ "swc_next_ecma_parser 0.8.1",
+ "swc_next_ecma_semantic 0.8.1",
+ "swc_next_ecma_transformer_v1",
+]
+
+[[package]]
 name = "swc_next_allocator"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "59a699e0c22b1d9fc07c2cb16a5974a07122ad6e85ff59257869ee57e3395b88"
+dependencies = [
+ "allocator-api2",
+ "bumpalo",
+ "hashbrown 0.17.2",
+ "oxc_index",
+ "rustc-hash",
+]
+
+[[package]]
+name = "swc_next_allocator"
+version = "0.8.1"
 dependencies = [
  "allocator-api2",
  "bumpalo",
@@ -7546,6 +7573,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "swc_next_ast_macros"
+version = "0.8.1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "swc_next_ecma_ast"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7553,9 +7589,34 @@ checksum = "2c75b85b42bd0d014bca14223068837fe15ef4df29a66a48bff959eb5bba0bd5"
 dependencies = [
  "cow-utils",
  "num-bigint 0.5.1",
- "swc_next_allocator",
- "swc_next_ast_macros",
+ "swc_next_allocator 0.7.0",
+ "swc_next_ast_macros 0.7.0",
  "unicode-id-start",
+]
+
+[[package]]
+name = "swc_next_ecma_ast"
+version = "0.8.1"
+dependencies = [
+ "cow-utils",
+ "num-bigint 0.5.1",
+ "swc_next_allocator 0.8.1",
+ "swc_next_ast_macros 0.8.1",
+ "unicode-id-start",
+]
+
+[[package]]
+name = "swc_next_ecma_codegen"
+version = "0.8.1"
+dependencies = [
+ "arrayvec",
+ "bitflags 2.13.2",
+ "memchr",
+ "rustc-hash",
+ "swc_next_allocator 0.8.1",
+ "swc_next_ecma_ast 0.8.1",
+ "swc_next_simd 0.8.1",
+ "zmij_ecma",
 ]
 
 [[package]]
@@ -7568,9 +7629,23 @@ dependencies = [
  "indexmap",
  "memchr",
  "rustc-hash",
- "swc_next_allocator",
- "swc_next_ecma_ast",
- "swc_next_simd",
+ "swc_next_allocator 0.7.0",
+ "swc_next_ecma_ast 0.7.0",
+ "swc_next_simd 0.7.0",
+ "unicode-id-start",
+]
+
+[[package]]
+name = "swc_next_ecma_parser"
+version = "0.8.1"
+dependencies = [
+ "bitflags 2.13.2",
+ "indexmap",
+ "memchr",
+ "rustc-hash",
+ "swc_next_allocator 0.8.1",
+ "swc_next_ecma_ast 0.8.1",
+ "swc_next_simd 0.8.1",
  "unicode-id-start",
 ]
 
@@ -7585,10 +7660,42 @@ dependencies = [
  "hashbrown 0.17.2",
  "memchr",
  "rustc-hash",
- "swc_next_allocator",
- "swc_next_ecma_ast",
+ "swc_next_allocator 0.7.0",
+ "swc_next_ecma_ast 0.7.0",
  "unicode-id-start",
  "zmij_ecma",
+]
+
+[[package]]
+name = "swc_next_ecma_semantic"
+version = "0.8.1"
+dependencies = [
+ "bitflags 2.13.2",
+ "chumsky",
+ "hashbrown 0.17.2",
+ "memchr",
+ "rustc-hash",
+ "swc_next_allocator 0.8.1",
+ "swc_next_ecma_ast 0.8.1",
+ "unicode-id-start",
+ "zmij_ecma",
+]
+
+[[package]]
+name = "swc_next_ecma_transformer_v1"
+version = "0.7.0"
+dependencies = [
+ "base64",
+ "browserslist-rs",
+ "convert_case 0.12.0",
+ "getrandom 0.3.4",
+ "hashbrown 0.17.2",
+ "indexmap",
+ "memchr",
+ "rustc-hash",
+ "sha1",
+ "swc_next_allocator 0.8.1",
+ "swc_next_ecma_ast 0.8.1",
 ]
 
 [[package]]
@@ -7596,6 +7703,10 @@ name = "swc_next_simd"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "25203c7bff0a7983a22a223fe1ef106ea5d1a8fef073fb917c98e1ec42052c97"
+
+[[package]]
+name = "swc_next_simd"
+version = "0.8.1"
 
 [[package]]
 name = "swc_node_comments"
@@ -8325,15 +8436,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c8d87e72b64a3b4db28d11ce29237c246188f4f51057d65a7eab63b7987e423"
 
 [[package]]
-name = "wasi"
-version = "0.14.2+wasi-0.2.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9683f9a5a998d873c0d21fcbe3c083009670149a8fab228644b8bd36b2c48cb3"
-dependencies = [
- "wit-bindgen-rt",
-]
-
-[[package]]
 name = "wasi-common"
 version = "36.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8356,6 +8458,15 @@ dependencies = [
  "wasmtime",
  "wiggle",
  "windows-sys 0.60.2",
+]
+
+[[package]]
+name = "wasip2"
+version = "1.0.4+wasi-0.2.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b67efb37e106e55ce722a510d6b5f9c17f083e5fc79afc2badeb12cc313d9487"
+dependencies = [
+ "wit-bindgen",
 ]
 
 [[package]]
@@ -9104,13 +9215,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "wit-bindgen-rt"
-version = "0.39.0"
+name = "wit-bindgen"
+version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6f42320e61fe2cfd34354ecb597f86f413484a798ba44a8ca1165c58d42da6c1"
-dependencies = [
- "bitflags 2.13.2",
-]
+checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "wit-parser"

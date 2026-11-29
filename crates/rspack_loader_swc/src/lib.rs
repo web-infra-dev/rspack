@@ -5,6 +5,7 @@ mod isolated_dts;
 mod options;
 mod plugin;
 mod rsc_transforms;
+mod swc_next;
 mod transformer;
 
 use std::{cell::RefCell, default::Default, path::Path, rc::Rc, sync::Arc};
