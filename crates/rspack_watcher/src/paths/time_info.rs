@@ -69,8 +69,13 @@ pub(crate) enum ReportedBaseline {
   #[default]
   Unknown,
   Present(SystemTime),
-  Directory,
+  Directory(Option<SystemTime>),
   Absent,
+}
+
+pub(crate) struct FileRecordSnapshot {
+  pub(crate) time: Option<FileTime>,
+  pub(crate) reported: ReportedBaseline,
 }
 
 #[derive(Default)]
@@ -125,20 +130,21 @@ pub(super) struct FileTimes(pub(super) Arc<InternedPathDashMap<DirectoryWatcher>
 
 impl FileTimes {
   pub(super) fn get(&self, path: &InternedPath) -> Option<FileTime> {
-    self
-      .0
-      .get(&DirectoryWatcher::owner_or_self(path))?
-      .files
-      .get(path)?
-      .time
+    self.snapshot(path)?.time
+  }
+
+  pub(super) fn snapshot(&self, path: &InternedPath) -> Option<FileRecordSnapshot> {
+    let watcher = self.0.get(&DirectoryWatcher::owner_or_self(path))?;
+    watcher.files.get(path).map(|record| FileRecordSnapshot {
+      time: record.time,
+      reported: record.reported,
+    })
   }
 
   fn reported(&self, path: &InternedPath) -> ReportedBaseline {
     self
-      .0
-      .get(&DirectoryWatcher::owner_or_self(path))
-      .and_then(|watcher| watcher.files.get(path).map(|r| r.reported))
-      .unwrap_or_default()
+      .snapshot(path)
+      .map_or(ReportedBaseline::Unknown, |snapshot| snapshot.reported)
   }
 
   pub(super) fn record(
@@ -250,27 +256,20 @@ impl PathManager {
   /// unfiltered.
   /// Equal mtimes are only stale once they are past the filesystem accuracy window.
   pub fn has_mtime_changed(&self, path: &InternedPath) -> bool {
-    self.has_mtime_changed_with_meta(path, std::fs::symlink_metadata(os_dir_path(path)).ok())
+    let meta = std::fs::symlink_metadata(os_dir_path(path)).ok();
+    self.has_mtime_changed_with_meta(path, meta.as_ref())
   }
   pub(crate) fn has_mtime_changed_with_meta(
     &self,
     path: &InternedPath,
-    meta: Option<std::fs::Metadata>,
+    meta: Option<&std::fs::Metadata>,
   ) -> bool {
     if !self.files.all.contains(path) && !self.missing.all.contains(path) {
       return true;
     }
     let Some(meta) = meta else { return true };
-    if meta.is_dir() {
-      if self.file_times.reported(path) != ReportedBaseline::Directory {
-        self.record(path, || {
-          let mut r = self.file_times.record(path);
-          (r.time, r.reported) = (None, ReportedBaseline::Directory);
-        });
-      }
-      return true;
-    }
-    let Some(current_mtime) = (if meta.is_symlink() {
+    let is_dir = meta.is_dir();
+    let Some(current_mtime) = (if !is_dir && meta.is_symlink() {
       disk_mtime(path)
     } else {
       meta.modified().or_else(|_| meta.created()).ok()
@@ -278,20 +277,27 @@ impl PathManager {
       return true;
     };
     let mtime_ms = mtime_to_millis(current_mtime);
-    let present = ReportedBaseline::Present(current_mtime);
+    let present = if is_dir {
+      ReportedBaseline::Directory(Some(current_mtime))
+    } else {
+      ReportedBaseline::Present(current_mtime)
+    };
     let aged = mtime_ms.saturating_add(mtime_accuracy(current_mtime)) < current_time();
+    let matches_baseline = |reported| {
+      reported == present || (is_dir && reported == ReportedBaseline::Present(current_mtime))
+    };
     // A stale event needs no index lock. Recheck under the write lock in
     // case the scanner reported this mtime in the meantime.
-    if aged && self.file_times.reported(path) == present {
+    if aged && matches_baseline(self.file_times.reported(path)) {
       return false;
     }
     self.record(path, || {
       let mut record = self.file_times.record(path);
-      if aged && record.reported == present {
+      if aged && matches_baseline(record.reported) {
         return false;
       }
       record.reported = present;
-      record.time = Some(FileTime::observed(current_mtime));
+      record.time = (!is_dir).then(|| FileTime::observed(current_mtime));
       true
     })
   }
@@ -311,16 +317,6 @@ fn path_to_string(path: &Path) -> String {
 }
 
 impl PathManager {
-  /// A file's `file_times` record (no syscall), falling back to a fresh stat
-  /// for a registered file with no record yet (e.g. one whose record was
-  /// dropped when it was removed).
-  fn file_time(&self, path: &InternedPath) -> Option<FileTime> {
-    self
-      .file_times
-      .get(path)
-      .or_else(|| disk_mtime(path).map(FileTime::initial))
-  }
-
   fn entry(time: FileTime) -> TimeInfoEntry {
     let time = time.narrowed();
     TimeInfoEntry::Entry {
@@ -352,18 +348,28 @@ impl PathManager {
 
   pub(crate) fn collect_registered_time_info(&self) -> RegisteredTimeInfo {
     let accessor = self.access();
-    let file_paths: InternedPathIndexSet = accessor.files().0.iter().map(|p| p.clone()).collect();
-    let mut file_timestamps = TimeInfoEntries::with_capacity(file_paths.len());
+    let file_paths: InternedPathIndexSet =
+      accessor.files().0.iter().map(|path| path.clone()).collect();
+    let missing_count = accessor.missing().0.len();
+    let mut file_timestamps = TimeInfoEntries::with_capacity(file_paths.len() + missing_count);
     let mut file_safe_times: Vec<(InternedPath, u64)> = Vec::with_capacity(file_paths.len());
-    let reg_entry = |p: &InternedPath, fallback: Option<FileTime>| {
-      if self.file_times.reported(p) == ReportedBaseline::Directory {
-        TimeInfoEntry::ExistenceOnlyTimeEntry
-      } else {
-        fallback.map_or(TimeInfoEntry::Null, Self::entry)
-      }
-    };
+    let registered_entry =
+      |path: &InternedPath, is_missing: bool| match self.file_times.snapshot(path) {
+        Some(FileRecordSnapshot {
+          reported: ReportedBaseline::Directory(_),
+          ..
+        }) => TimeInfoEntry::ExistenceOnlyTimeEntry,
+        Some(FileRecordSnapshot {
+          time: Some(file_time),
+          ..
+        }) => Self::entry(file_time),
+        _ if is_missing => TimeInfoEntry::Null,
+        _ => disk_mtime(path)
+          .map(FileTime::initial)
+          .map_or(TimeInfoEntry::Null, Self::entry),
+      };
     for path in &file_paths {
-      let entry = reg_entry(path, self.file_time(path));
+      let entry = registered_entry(path, false);
       if let TimeInfoEntry::Entry { safe_time, .. } = entry {
         file_safe_times.push((path.clone(), safe_time));
       }
@@ -372,7 +378,7 @@ impl PathManager {
     // webpack registers `files` and `missing` as disjoint sets, so a null
     // missing entry never clobbers a real file entry sharing the same key.
     for path in accessor.missing().0.iter() {
-      let entry = reg_entry(&path, self.file_times.get(&path));
+      let entry = registered_entry(&path, true);
       if let TimeInfoEntry::Entry { safe_time, .. } = entry {
         file_safe_times.push((path.clone(), safe_time));
       }
@@ -380,7 +386,12 @@ impl PathManager {
     }
     RegisteredTimeInfo {
       file_paths,
-      dir_paths: accessor.directories().0.iter().map(|p| p.clone()).collect(),
+      dir_paths: accessor
+        .directories()
+        .0
+        .iter()
+        .map(|path| path.clone())
+        .collect(),
       file_timestamps,
       file_safe_times,
     }

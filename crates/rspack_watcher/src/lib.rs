@@ -485,7 +485,7 @@ impl FsWatcherInner {
     // is empty and the loop is a no-op.
     let paths: Vec<_> = accessor.files().1.iter().map(|p| p.clone()).collect();
     for path in paths {
-      if let Ok(mtime) = path
+      if let Ok(mtime) = crate::watcher_manager::os_dir_path(&path)
         .metadata()
         .and_then(|m| m.modified().or_else(|_| m.created()))
       {

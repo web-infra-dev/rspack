@@ -187,7 +187,7 @@ fn has_symlink_ancestor(
   if let Some(has_symlink) = symlink_ancestors.get(path) {
     return *has_symlink;
   }
-  let has_symlink = path.is_symlink()
+  let has_symlink = os_dir_path(path).is_symlink()
     || path
       .parent()
       .is_some_and(|parent| has_symlink_ancestor(&InternedPath::from(parent), symlink_ancestors));

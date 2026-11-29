@@ -132,11 +132,15 @@ pub use crate::{
   directory_watcher::{DirectoryWatcher, WatcherSubKind},
   watcher_manager::{ContextLookup, WatcherManager, normalize_dir_path},
 };
-pub fn watcher_counts(w: &FsWatcher) -> (usize, (usize, usize)) {
-  let d = w.path_manager.watchers.directories.len();
-  (d, w.path_manager.index_sizes())
+pub fn watcher_counts(watcher: &FsWatcher) -> (usize, (usize, usize)) {
+  let directory_watchers = watcher.path_manager.watchers.directories.len();
+  (directory_watchers, watcher.path_manager.index_sizes())
 }
-pub fn dw_empty(w: &FsWatcher, d: &InternedPath) -> bool {
-  let w = w.path_manager.watchers.get(d);
-  w.is_some_and(|dw| dw.files.is_empty())
+
+pub fn directory_watcher_has_no_files(watcher: &FsWatcher, dir: &InternedPath) -> bool {
+  watcher
+    .path_manager
+    .watchers
+    .get(dir)
+    .is_some_and(|directory_watcher| directory_watcher.files.is_empty())
 }

@@ -65,15 +65,20 @@ impl PathManager {
           continue;
         };
         if metadata.is_dir() {
-          let b = metadata
+          let birthtime = metadata
             .created()
             .or_else(|_| metadata.modified())
             .unwrap_or(SystemTime::UNIX_EPOCH);
-          self.record(&path, || self.watchers.record_dir(&path, b, true));
+          let mtime = metadata.modified().ok();
+          self.record(&path, || {
+            self
+              .watchers
+              .record_directory(&path, birthtime, mtime, true)
+          });
           if self.forget_if_orphaned(&path) {
             break;
           }
-          if let Ok(mtime) = metadata.modified() {
+          if let Some(mtime) = mtime {
             mtime_accuracy(mtime);
           }
           // watchpack's initial `setDirectory` checks the birthtime.
@@ -88,7 +93,9 @@ impl PathManager {
           pending.push((path, ancestry.clone(), false));
         } else if let Ok(mtime) = metadata.modified().or_else(|_| metadata.created()) {
           self.record(&path, || {
-            self.watchers.put_file(&path, Some(mtime), !observed, true)
+            self
+              .watchers
+              .record_context_file(&path, Some(mtime), !observed, true)
           });
           let registered = self.files.all.contains(&path) || self.missing.all.contains(&path);
           if self.forget_if_orphaned(&path) {
@@ -117,7 +124,14 @@ impl PathManager {
       return false;
     }
     let keep = self.files.all.contains(path) || self.missing.all.contains(path);
-    self.watchers.del_member(path, true, Some(keep));
+    let removal = if keep {
+      crate::watcher_manager::MemberRemoval::KeepRegisteredFile
+    } else {
+      crate::watcher_manager::MemberRemoval::Clear {
+        record_removed_time: false,
+      }
+    };
+    self.watchers.remove_member(path, true, removal);
     if !keep {
       self.file_times.clear(path, |record| record.time = None);
     }

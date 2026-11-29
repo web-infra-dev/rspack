@@ -224,7 +224,17 @@ impl PathManager {
   pub fn remove_file_time(&self, path: &InternedPath) {
     let _index = self.lock_index();
     self.file_times.clear(path, FileRecord::clear_present);
-    if self.watchers.del_member(path, false, Some(false)).1 {
+    if self
+      .watchers
+      .remove_member(
+        path,
+        false,
+        MemberRemoval::Clear {
+          record_removed_time: false,
+        },
+      )
+      .directory
+    {
       self.watchers.clear_event_time(path);
     }
     self.unlink_unrecorded(path);
@@ -241,7 +251,13 @@ impl PathManager {
         pending.extend(children);
       }
       self.file_times.clear(&path, FileRecord::clear_present);
-      self.watchers.del_member(&path, false, Some(false));
+      self.watchers.remove_member(
+        &path,
+        false,
+        MemberRemoval::Clear {
+          record_removed_time: false,
+        },
+      );
       if !self.watchers.is_explicit_context(&path) {
         self.watchers.clear_event_time(&path);
       }
@@ -414,21 +430,20 @@ impl PathManager {
     start_time: SystemTime,
   ) -> Result<()> {
     let start_ms = system_time_to_millis(start_time);
-    let w = &self.watchers;
     for (paths, tracker, kind) in [
       (directories, &self.directories, WatcherSubKind::Directory),
       (files, &self.files, WatcherSubKind::File),
       (missing, &self.missing, WatcherSubKind::Missing),
     ] {
-      let up = PathUpdater::from((paths.0.into_iter(), paths.1.into_iter()));
-      let (added, removed) = up.update(tracker, &self.ignored).await?;
-      for p in &added {
-        w.apply_sub(p, kind, Some(start_ms));
-        self.retain_registered_ancestors(p);
+      let updater = PathUpdater::from((paths.0.into_iter(), paths.1.into_iter()));
+      let (added, removed) = updater.update(tracker, &self.ignored).await?;
+      for path in &added {
+        self.watchers.apply_subscription(path, kind, Some(start_ms));
+        self.retain_registered_ancestors(path);
       }
-      for p in &removed {
-        w.apply_sub(p, kind, None);
-        self.release_registered_ancestors(p);
+      for path in &removed {
+        self.watchers.apply_subscription(path, kind, None);
+        self.release_registered_ancestors(path);
       }
     }
 
@@ -467,8 +482,15 @@ impl PathManager {
       // forgotten, so it is scanned as a new directory when it comes back.
       let absent = self.absent_directories.remove(dir).is_some();
       if !absent && self.is_below_context(&norm_dir) {
-        let b = disk_mtime(&norm_dir).unwrap_or(SystemTime::UNIX_EPOCH);
-        self.record(&norm_dir, || self.watchers.record_dir(&norm_dir, b, true));
+        let dir_mtime = disk_mtime(&norm_dir);
+        self.record(&norm_dir, || {
+          self.watchers.record_directory(
+            &norm_dir,
+            dir_mtime.unwrap_or(SystemTime::UNIX_EPOCH),
+            dir_mtime,
+            true,
+          )
+        });
       } else if !self.watchers.is_explicit_context(&norm_dir) {
         self.watchers.clear_event_time(&norm_dir);
       }
@@ -515,21 +537,30 @@ impl PathManager {
       }
       if self.watchers.is_explicit_context(path) {
         // A directory symlink can still export both its scanned file time and its own context.
-        self.watchers.del_member(path, true, None);
+        self
+          .watchers
+          .remove_member(path, true, MemberRemoval::DetachParentContext);
         self.unlink_unrecorded(path);
         continue;
       }
       let keep = self.files.all.contains(path) || self.missing.all.contains(path);
-      let (was_file, was_dir) = self.watchers.del_member(path, true, Some(keep));
-      if was_file && !keep {
+      let removal = if keep {
+        MemberRemoval::KeepRegisteredFile
+      } else {
+        MemberRemoval::Clear {
+          record_removed_time: false,
+        }
+      };
+      let removed = self.watchers.remove_member(path, true, removal);
+      if removed.file && !keep {
         self.file_times.clear(path, |record| record.time = None);
       }
-      if was_dir {
+      if removed.directory {
         self.watchers.clear_event_time(path);
       }
       self.unlink_unrecorded(path);
     }
-    self.watchers.update_dw(&norm_dir, |_| {});
+    self.watchers.update_watcher(&norm_dir, |_| {});
   }
 
   /// Create a new `PathAccessor` to access the current state of paths, directories, and missing paths.

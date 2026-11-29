@@ -24,7 +24,9 @@ impl PathManager {
     let recovered: Vec<InternedPath> = self
       .absent_directories
       .iter()
-      .filter(|c| c.starts_with(path.as_ref() as &Path) && os_dir_path(c).is_dir())
+      .filter(|context| {
+        context.starts_with(path.as_ref() as &Path) && os_dir_path(context).is_dir()
+      })
       .map(|context| context.clone())
       .collect();
     if !recovered.is_empty() {
@@ -41,7 +43,7 @@ impl PathManager {
     }
     // Like watchpack's live events, `lstat`: a link is a file entry here even
     // with `followSymlinks`; only the scan descends into links.
-    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+    let Ok(metadata) = std::fs::symlink_metadata(os_dir_path(path)) else {
       return true;
     };
     if metadata.is_dir()
@@ -53,13 +55,18 @@ impl PathManager {
       return true;
     }
     if metadata.is_dir() {
-      let b = metadata
+      let birthtime = metadata
         .created()
         .or_else(|_| metadata.modified())
         .unwrap_or_else(|_| SystemTime::now());
+      let mtime = metadata.modified().ok();
       // Like watchpack's `setDirectory`, only a directory not known before is
       // scanned: an event on a known one, e.g. a `chmod`, changes nothing below.
-      let added = self.record(path, || self.watchers.record_dir(path, b, false));
+      let added = self.record(path, || {
+        self
+          .watchers
+          .record_directory(path, birthtime, mtime, false)
+      });
       if added && !registered_directory {
         self.scan_below(vec![path.clone()], false, None).await;
       }
@@ -67,9 +74,13 @@ impl PathManager {
     }
     let mtime = metadata.modified().or_else(|_| metadata.created()).ok();
     if judged || mtime.is_none() {
-      self.record(path, || self.watchers.put_file(path, None, false, false));
+      self.record(path, || {
+        self.watchers.record_context_file(path, None, false, false)
+      });
       return true;
     }
-    self.record(path, || self.watchers.put_file(path, mtime, false, false))
+    self.record(path, || {
+      self.watchers.record_context_file(path, mtime, false, false)
+    })
   }
 }

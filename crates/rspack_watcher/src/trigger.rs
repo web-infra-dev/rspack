@@ -42,20 +42,20 @@ impl<D: ContextLookup> DependencyFinder<'_, D> {
   ) -> Vec<(InternedPath, FsEventKind)> {
     let mut paths = Vec::new();
 
-    let p = os_dir_path(path);
-    if p.exists() {
+    let os_path = os_dir_path(path);
+    if os_path.exists() {
       // If the given path is a directory and is registered as a directory, add it to the result.
-      if p.is_dir() && self.contains_directory(path) {
-        self.push_dir(path, kind, self.missing.contains(path), &mut paths);
+      if os_path.is_dir() && self.contains_directory(path) {
+        self.push_directory_targets(path, kind, self.missing.contains(path), &mut paths);
       }
 
       // If the given path is a file and is registered as a file, add it to the result.
-      if p.is_file() && self.contains_file(path) {
+      if os_path.is_file() && self.contains_file(path) {
         paths.push((path.clone(), kind));
       }
     } else if self.contains_path(path) {
       // If the path does not exist but is registered as missing, add it to the result.
-      self.push_dir(path, kind, self.contains_file(path), &mut paths);
+      self.push_directory_targets(path, kind, self.contains_file(path), &mut paths);
     }
 
     self.collect_parent_dependencies(path, &mut paths);
@@ -63,18 +63,22 @@ impl<D: ContextLookup> DependencyFinder<'_, D> {
     paths
   }
 
-  fn push_dir(
+  fn push_directory_targets(
     &self,
     path: &InternedPath,
     kind: FsEventKind,
-    fallback: bool,
+    include_direct_path: bool,
     paths: &mut Vec<(InternedPath, FsEventKind)>,
   ) {
     if self.directories.subscriptions(path).explicit {
-      let dirs = self.directories.logical_directories(path);
-      paths.extend(dirs.into_iter().map(|l| (l, kind)));
+      let logical_dirs = self.directories.logical_directories(path);
+      paths.extend(
+        logical_dirs
+          .into_iter()
+          .map(|logical_path| (logical_path, kind)),
+      );
     }
-    if fallback && !paths.iter().any(|(p, _)| p == path) {
+    if include_direct_path && !paths.iter().any(|(existing, _)| existing == path) {
       paths.push((path.clone(), kind));
     }
   }
@@ -106,8 +110,8 @@ impl<D: ContextLookup> DependencyFinder<'_, D> {
         .parent
         .or_else(|| directory.parent().map(InternedPath::from));
       if subscriptions.explicit || self.missing.contains(&directory) {
-        let m = self.missing.contains(&directory);
-        self.push_dir(&directory, FsEventKind::Change, m, paths);
+        let include_missing = self.missing.contains(&directory);
+        self.push_directory_targets(&directory, FsEventKind::Change, include_missing, paths);
       }
     }
   }
@@ -305,7 +309,9 @@ impl EventProcessor {
     // macOS may emit stale Create events for files that predate the watcher.
     // A registered-missing path takes its first record here, once it exists.
     if (kind == FsEventKind::Change || (kind == FsEventKind::Create && is_watched_path))
-      && !self.path_manager.has_mtime_changed_with_meta(path, lstat)
+      && !self
+        .path_manager
+        .has_mtime_changed_with_meta(path, lstat.as_ref())
       && !matches!(origin, Origin::Scan)
     {
       return;
@@ -344,9 +350,9 @@ impl EventProcessor {
 
     let context_removal = (kind == FsEventKind::Remove
       && !initial_missing
-      && associated_event
-        .iter()
-        .any(|(a, k)| *k == FsEventKind::Change && normalize_dir_path(a) != norm_path))
+      && associated_event.iter().any(|(associated, kind)| {
+        *kind == FsEventKind::Change && normalize_dir_path(associated) != norm_path
+      }))
     .then(|| path.clone());
     let context_only_removal = context_removal.is_some() && !finder.contains_file(path);
     if context_removal.is_some() {
@@ -363,7 +369,11 @@ impl EventProcessor {
       kind,
     });
     let mut recovered = Vec::new();
-    if appeared && path.is_dir() && !path.is_symlink() {
+    if appeared
+      && lstat
+        .as_ref()
+        .is_some_and(|meta| meta.is_dir() && !meta.is_symlink())
+    {
       // On Linux, inotify adds a new directory's watch before emitting its
       // Create event, so files written before that watch existed are already
       // on disk; later writes produce their own events. On every backend, a
@@ -373,7 +383,7 @@ impl EventProcessor {
       // Linux it is comparable to notify's own add-watch walk.
       let mut directories = vec![path.clone()];
       while let Some(directory) = directories.pop() {
-        let Ok(entries) = std::fs::read_dir(&directory) else {
+        let Ok(entries) = std::fs::read_dir(os_dir_path(&directory)) else {
           continue;
         };
         for entry in entries.flatten() {
