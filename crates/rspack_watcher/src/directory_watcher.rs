@@ -168,14 +168,15 @@ impl DirectoryWatcher {
     }
     self.context_files.remove(&dir);
     self.removed_times.remove(&dir);
-    self.clear_file(&dir, |record| {
+    if self.files.contains_key(&dir) || self.watchers.contains_key(&dir) {
+      let record = self.files.entry(dir.clone()).or_default();
       let dir_mtime = match record.reported {
         ReportedBaseline::Directory(existing) => existing.or(mtime),
         _ => record.time.map(|time| time.mtime).or(mtime),
       };
       record.time = None;
       record.reported = ReportedBaseline::Directory(dir_mtime);
-    });
+    }
     let now = current_time();
     let birth_ms = mtime_to_millis(birthtime);
     let safe_time = if initial {

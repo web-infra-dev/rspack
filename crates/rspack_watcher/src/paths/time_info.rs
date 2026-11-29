@@ -96,6 +96,9 @@ impl FileRecord {
     // Seeing the file again clears a reported absence. A scan that only
     // records its time must still let the file's first event through.
     self.clear_absent();
+    if matches!(self.reported, ReportedBaseline::Directory(_)) {
+      return false;
+    }
     if ignore_when_equal && self.time.is_some_and(|time| time.mtime == mtime) {
       return false;
     }
@@ -129,6 +132,7 @@ impl FileRecord {
 pub(super) struct FileTimes(pub(super) Arc<InternedPathDashMap<DirectoryWatcher>>);
 
 impl FileTimes {
+  #[cfg(test)]
   pub(super) fn get(&self, path: &InternedPath) -> Option<FileTime> {
     self.snapshot(path)?.time
   }
@@ -195,6 +199,11 @@ impl PathManager {
   pub fn set_reported_file_time(&self, path: &InternedPath, mtime: SystemTime) {
     self.record(path, || {
       let mut record = self.file_times.record(path);
+      if matches!(record.reported, ReportedBaseline::Directory(_)) {
+        record.reported = ReportedBaseline::Directory(Some(mtime));
+        record.time = None;
+        return;
+      }
       record.reported = ReportedBaseline::Present(mtime);
       record.set_time(mtime, true, true);
     });

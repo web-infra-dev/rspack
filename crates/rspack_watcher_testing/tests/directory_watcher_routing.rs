@@ -450,3 +450,102 @@ async fn directory_watcher_routing_and_missing_directories() {
 
   watcher.close().await.expect("close watcher");
 }
+
+#[tokio::test]
+async fn missing_directory_discovered_by_context_scan_survives_parent_unwatch() {
+  let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp.path().canonicalize().expect("canonicalize");
+  let watched = root.join("watched");
+  let sub = watched.join("sub");
+  let gen_dir = sub.join("gen");
+  let stage = root.join("stage");
+  fs::create_dir_all(&watched).expect("create watched");
+  fs::create_dir_all(stage.join("gen")).expect("create stage/gen");
+  fs::File::create(stage.join("gen/keep"))
+    .expect("create keep")
+    .set_modified(old)
+    .expect("set mtime");
+
+  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let recorder = EventRecorder::default();
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      dirs_added: &[&watched],
+      missing_added: &[&gen_dir],
+      ..Default::default()
+    },
+  )
+  .await;
+
+  fs::rename(&stage, &sub).expect("rename stage into watched/sub");
+  watcher.trigger_event(&intern(&sub), FsEventKind::Create);
+  wait_until(|| time_info_state(&watcher, &sub.join("gen/keep")).0.is_some()).await;
+  assert!(time_info_state(&watcher, &gen_dir).1);
+
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      dirs_removed: &[&watched],
+      ..Default::default()
+    },
+  )
+  .await;
+  assert!(time_info_state(&watcher, &gen_dir).1);
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn removing_ancestor_after_parent_unwatch_clears_missing_directory_baseline() {
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp.path().canonicalize().expect("canonicalize");
+  let out = root.join("out");
+  let gen_dir = out.join("gen");
+  fs::create_dir_all(&gen_dir).expect("create out/gen");
+
+  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let recorder = EventRecorder::default();
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      dirs_added: &[&out],
+      missing_added: &[&gen_dir],
+      ..Default::default()
+    },
+  )
+  .await;
+  wait_until(|| time_info_state(&watcher, &gen_dir).1).await;
+
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      dirs_removed: &[&out],
+      ..Default::default()
+    },
+  )
+  .await;
+  assert!(time_info_state(&watcher, &gen_dir).1);
+
+  fs::remove_dir_all(&out).expect("remove out");
+  watcher.trigger_event(&intern(&out), FsEventKind::Remove);
+  wait_until(|| !time_info_state(&watcher, &gen_dir).1).await;
+
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      missing_removed: &[&gen_dir],
+      ..Default::default()
+    },
+  )
+  .await;
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+
+  watcher.close().await.expect("close watcher");
+}

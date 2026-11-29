@@ -334,8 +334,9 @@ impl PathManager {
   }
 
   fn holds_record(&self, path: &InternedPath) -> bool {
-    self.file_times.get(path).is_some()
-      || self.watchers.has_member(path)
+    self.file_times.snapshot(path).is_some_and(|snapshot| {
+      snapshot.time.is_some() || matches!(snapshot.reported, ReportedBaseline::Directory(_))
+    }) || self.watchers.has_member(path)
       || self.watchers.event_time(path).is_some()
   }
 
