@@ -704,8 +704,14 @@ async fn stale_file_mtime_does_not_override_scanned_directory_baseline() {
   let root = tmp.path().canonicalize().expect("canonicalize");
   let out_dir = root.join("out");
   let item = out_dir.join("item");
+  let stage = root.join("stage");
   let sentinel = root.join("sentinel");
   fs::create_dir(&out_dir).expect("create out_dir");
+  fs::create_dir(&stage).expect("create stage");
+  fs::File::open(&stage)
+    .expect("open stage dir")
+    .set_modified(dir_mtime)
+    .expect("set stage dir mtime");
   write_file_with_mtime(&item, old);
   write_file_with_mtime(&sentinel, old);
 
@@ -724,11 +730,7 @@ async fn stale_file_mtime_does_not_override_scanned_directory_baseline() {
   wait_until(|| time_info_state(&watcher, &item).0.is_some()).await;
 
   fs::remove_file(&item).expect("remove item file");
-  fs::create_dir(&item).expect("create item dir");
-  fs::File::open(&item)
-    .expect("open item dir")
-    .set_modified(dir_mtime)
-    .expect("set item dir mtime");
+  fs::rename(&stage, &item).expect("rename stage to item");
 
   apply_watch(
     &watcher,
@@ -740,6 +742,12 @@ async fn stale_file_mtime_does_not_override_scanned_directory_baseline() {
   )
   .await;
   wait_until(|| time_info_state(&watcher, &item).1).await;
+
+  // Flush any in-flight scan/OS aggregate batch from replacing `item` before testing aged suppression.
+  write_file_with_mtime(&sentinel, old + Duration::from_secs(45));
+  watcher.trigger_event(&intern(&sentinel), FsEventKind::Change);
+  wait_until(|| recorder.has_changed(&sentinel)).await;
+  tokio::time::sleep(Duration::from_millis(80)).await;
 
   recorder.clear();
   write_file_with_mtime(&sentinel, old + Duration::from_secs(60));
