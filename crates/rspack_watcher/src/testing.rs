@@ -136,10 +136,7 @@ pub fn watcher_counts(w: &FsWatcher) -> (usize, (usize, usize)) {
   let d = w.path_manager.watchers.directories.len();
   (d, w.path_manager.index_sizes())
 }
-pub fn watcher_dw_files_empty(w: &FsWatcher, d: &InternedPath) -> bool {
+pub fn dw_empty(w: &FsWatcher, d: &InternedPath) -> bool {
   let w = w.path_manager.watchers.get(d);
   w.is_some_and(|dw| dw.files.is_empty())
-}
-pub fn dw_file(dw: &DirectoryWatcher, p: &InternedPath) -> bool {
-  dw.files.contains_key(p)
 }

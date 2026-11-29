@@ -112,11 +112,10 @@ impl DirectoryWatcher {
       (r.reported != ReportedBaseline::Directory).then(|| r.reported = ReportedBaseline::Unknown);
     });
     let (t, b) = (current_time(), mtime_to_millis(birth));
-    let safe = if init {
-      t.min(b).saturating_add(fs_accuracy())
-    } else {
-      t
-    };
+    let mut safe = t;
+    if init {
+      safe = t.min(b).saturating_add(fs_accuracy());
+    }
     self.directory_safe_times.insert(dir, safe);
     true
   }
@@ -144,16 +143,15 @@ impl DirectoryWatcher {
   pub fn set_nested_watching(&mut self, flag: bool) -> bool {
     std::mem::replace(&mut self.nested_watching, flag) != flag
   }
-  pub fn on_directory_removed(&mut self) -> (Vec<InternedPath>, Vec<InternedPath>) {
+  pub fn on_directory_removed(&mut self) -> Vec<InternedPath> {
     (self.exists_on_disk, self.last_watch_event) = (false, 0);
     let dirs: Vec<_> = self.directories.drain().collect();
-    let files: Vec<_> = self.files.keys().cloned().collect();
-    files
-      .iter()
-      .for_each(|p| self.clear_file(p, FileRecord::clear_present));
+    self
+      .files
+      .retain(|_, r| (r.clear_present(), !r.is_empty()).1);
     self.directory_safe_times.clear();
     self.context_files.clear();
     self.removed_times.clear();
-    (dirs, files)
+    dirs
   }
 }

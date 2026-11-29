@@ -166,7 +166,7 @@ impl WatcherManager {
   }
   pub(crate) fn on_directory_removed(&self, dir: &InternedPath) {
     let mut removed = Vec::new();
-    self.update_dw(dir, |dw| removed = dw.on_directory_removed().0);
+    self.update_dw(dir, |dw| removed = dw.on_directory_removed());
     removed.iter().for_each(|sub| self.unsubscribe_parent(sub));
   }
 }

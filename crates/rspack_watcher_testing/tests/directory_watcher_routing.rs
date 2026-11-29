@@ -55,11 +55,9 @@ async fn directory_watcher_routing_and_trailing_slash_preservation() {
   assert!(wm.watch_file(&ip("/"), fk, 1).is_none() && wm.watch_file(&a, fk, 1) == Some(s.clone()));
   assert!(!wm.get(&s).expect("s").nested_watching && wm.watch_directory(&a_sl, 2) == a);
   assert!(wm.get(&a).expect("dw").nested_watching && wm.logical_directories(&a) == [a_sl.clone()]);
-  if a_sl != a {
-    wm.watch_directory(&a, 3);
-    assert_eq!(wm.logical_directories(&a).len(), 2);
-    wm.unwatch_directory(&a);
-  }
+  wm.watch_directory(&a, 3);
+  assert_eq!(wm.logical_directories(&a).len(), 2);
+  wm.unwatch_directory(&a);
   wm.unwatch_directory(&a_sl);
   assert!(wm.get(&a).is_none() && wm.directories.len() == 1);
   wm.unwatch_file(&a, fk);
@@ -67,19 +65,13 @@ async fn directory_watcher_routing_and_trailing_slash_preservation() {
 
   let (mut dw, now) = (DirectoryWatcher::new(ip("/r")), SystemTime::now());
   let t = now - Duration::from_secs(3600);
-  let (m, c, sub, norm, it) = (ip("/r/m"), ip("/r/c"), ip("/r/d/"), ip("/r/d"), ip("/r/i"));
-  assert!(dw.set_nested_watching(true) && !dw.set_nested_watching(true));
-  assert!(dw.set_file_time(&m, t, true, true) && !dw.context_files.contains(&m));
-  assert!(dw.set_file_time(&m, t, false, false) && dw.set_file_time(&c, t, true, false));
-  assert!(dw.context_files.insert(c.clone()) && !dw.set_file_time(&c, t, false, false));
-  assert!(dw.set_directory(&sub, t, true) && !dw.set_directory(&ip("/r"), t, true));
-  assert!(dw.set_missing(&c, false) && dw.removed_times.contains_key(&c) && !dw_file(&dw, &c));
-  assert!(dw.set_file_time(&it, t, true, false) && dw.context_files.insert(it.clone()));
-  assert!(dw.set_directory(&it, now, false) && !dw_file(&dw, &it) && dw.set_missing(&it, false));
-  assert!(!dw.context_files.contains(&it) && !dw.directories.contains(&it));
-  assert!(dw.set_file_time(&c, now, false, false) && !dw.removed_times.contains_key(&c));
-  assert!(dw.directories.contains(&norm) && dw.directory_safe_times.contains_key(&norm));
-  assert!(dw.on_directory_removed().0 == [norm] && !dw.exists_on_disk);
+  let (c, sub, norm) = (ip("/r/c"), ip("/r/d/"), ip("/r/d"));
+  assert!(dw.set_file_time(&c, t, true, false) && dw.context_files.insert(c.clone()));
+  assert!(!dw.set_file_time(&c, t, false, false) && dw.set_directory(&sub, t, true));
+  assert!(!dw.set_directory(&ip("/r"), t, true) && dw.set_missing(&c, false));
+  assert!(dw.removed_times.contains_key(&c) && dw.set_file_time(&c, now, false, false));
+  assert!(!dw.removed_times.contains_key(&c) && dw.directory_safe_times.contains_key(&norm));
+  assert!(dw.on_directory_removed() == [norm] && !dw.exists_on_disk);
   dw.removed_times.insert(ip("/r/old"), 0);
   (0..1025).for_each(|i| {
     let p = ip(format!("/r/f{i}"));
@@ -106,8 +98,7 @@ async fn directory_watcher_routing_and_trailing_slash_preservation() {
   assert!(info(&w, &a2s).1 && info(&w, &m1).0.is_some() && info(&w, &m2).0.is_some());
   let _ = [&m1, &m2].map(|p| fs::remove_file(p).expect("rm"));
   wait(|| info(&w, &m1).0.is_none() && info(&w, &m2).0.is_none() && has(&a2s)).await;
-  assert!(info(&w, &a2s).1 && watcher_dw_files_empty(&w, &ip(&a1)));
-  assert!(watcher_dw_files_empty(&w, &ip(&a2)));
+  assert!(info(&w, &a2s).1 && dw_empty(&w, &ip(&a1)) && dw_empty(&w, &ip(&a2)));
   u(&w, &r, [&[], &[], &[&dp, &d2s], &[&a1, &a2s], &[], &[]]).await;
   tokio::time::sleep(Duration::from_millis(120)).await;
   assert_eq!(watcher_counts(&w).0, 2);

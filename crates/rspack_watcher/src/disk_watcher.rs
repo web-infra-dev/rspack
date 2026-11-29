@@ -7,7 +7,7 @@ use notify::{
 use rspack_paths::InternedPath;
 use rspack_util::fx_hash::FxHashSet as HashSet;
 
-use crate::{FsEventKind, WatchPattern, analyzer::Analyzer, trigger};
+use crate::{FsEventKind, WatchPattern, analyzer::Analyzer, trigger, watcher_manager::*};
 
 /// `DiskWatcher` is responsible for managing the underlying file system watcher
 /// and keeping track of the currently watched paths.
@@ -77,7 +77,7 @@ impl DiskWatcher {
       // Linux `notify` can return `EINVAL` for a subdirectory that was deleted while its parent
       // was watched recursively (https://github.com/notify-rs/notify/issues/709).
       if let Some(watcher) = &mut self.inner
-        && let Err(e) = watcher.unwatch(path)
+        && let Err(e) = watcher.unwatch(&os_dir_path(path))
         && !matches!(e.kind, notify::ErrorKind::WatchNotFound)
       {
         tracing::warn!(
@@ -99,7 +99,7 @@ impl DiskWatcher {
 
       if let Some(watcher) = &mut self.inner {
         watcher
-          .watch(&pattern.path, pattern.mode)
+          .watch(&os_dir_path(&pattern.path), pattern.mode)
           .map_err(|e| rspack_error::error!(e.to_string()))?;
       }
 
