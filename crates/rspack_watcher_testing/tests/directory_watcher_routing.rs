@@ -291,9 +291,13 @@ async fn directory_watcher_routing_and_missing_directories() {
   assert!(time_info_state(&watcher, &pre_dir).1);
 
   // #53: an aged directory event with unchanged mtime (e.g. unchanged chmod) is suppressed.
-  recorder.clear();
   #[cfg(unix)]
   {
+    write_file_with_mtime(&sentinel, old + Duration::from_secs(30));
+    watcher.trigger_event(&intern(&sentinel), FsEventKind::Change);
+    wait_until(|| recorder.has_changed(&sentinel)).await;
+    recorder.clear();
+
     fs::File::open(&gen_dir)
       .expect("open gen_dir")
       .set_modified(old)
@@ -308,6 +312,7 @@ async fn directory_watcher_routing_and_missing_directories() {
   watcher.trigger_event(&intern(&sentinel), FsEventKind::Change);
   wait_until(|| recorder.has_changed(&sentinel)).await;
   assert!(!recorder.has_changed(&manifest));
+  #[cfg(unix)]
   assert!(!recorder.has_changed(&gen_dir));
 
   apply_watch(
