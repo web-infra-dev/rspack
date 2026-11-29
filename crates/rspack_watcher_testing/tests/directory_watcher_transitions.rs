@@ -583,3 +583,154 @@ async fn replacing_directory_symlink_with_directory_while_unwatching_keeps_paren
 
   watcher.close().await.expect("close watcher");
 }
+
+#[tokio::test]
+async fn moving_away_nested_context_while_unwatching_it_sweeps_deleted_descendants() {
+  let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp.path().canonicalize().expect("canonicalize");
+  let parent = root.join("templates");
+  let inner = parent.join("parts");
+  let nested = inner.join("nested");
+  let leaf = nested.join("theme.txt");
+  let archived = root.join("archived");
+  let sentinel = root.join("sentinel");
+
+  fs::create_dir_all(&nested).expect("create nested");
+  write_file_with_mtime(&leaf, old);
+  write_file_with_mtime(&sentinel, old);
+
+  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let recorder = EventRecorder::default();
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      files_added: &[&sentinel],
+      dirs_added: &[&parent, &inner],
+      ..Default::default()
+    },
+  )
+  .await;
+  wait_until(|| time_info_state(&watcher, &leaf).0.is_some()).await;
+  tokio::time::sleep(Duration::from_millis(80)).await;
+
+  recorder.clear();
+  fs::rename(&inner, &archived).expect("move parts away");
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      dirs_removed: &[&inner],
+      ..Default::default()
+    },
+  )
+  .await;
+  watcher.trigger_event(&intern(&inner), FsEventKind::Remove);
+  wait_until(|| recorder.has_changed(&parent)).await;
+
+  let (file_timestamps, directory_timestamps) = watcher.collect_time_info_entries();
+  assert!(
+    !file_timestamps
+      .iter()
+      .any(|(name, _)| Path::new(name) == leaf),
+    "deleted leaf must not remain in fileTimestamps after inner context withdrawal"
+  );
+  assert!(
+    !directory_timestamps
+      .iter()
+      .any(|(name, _)| Path::new(name) == nested),
+    "deleted nested directory must not remain in directoryTimestamps after inner context withdrawal"
+  );
+
+  recorder.clear();
+  fs::create_dir(&inner).expect("recreate empty parts");
+  watcher.trigger_event(&intern(&inner), FsEventKind::Create);
+  wait_until(|| recorder.has_changed(&parent)).await;
+
+  let (file_timestamps, directory_timestamps) = watcher.collect_time_info_entries();
+  assert!(
+    !file_timestamps
+      .iter()
+      .any(|(name, _)| Path::new(name) == leaf)
+  );
+  assert!(
+    !directory_timestamps
+      .iter()
+      .any(|(name, _)| Path::new(name) == nested)
+  );
+
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      files_removed: &[&sentinel],
+      dirs_removed: &[&parent],
+      ..Default::default()
+    },
+  )
+  .await;
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unwatching_directory_symlink_sweeps_its_descendants_while_keeping_parent_entry() {
+  let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp.path().canonicalize().expect("canonicalize");
+  let parent = root.join("templates");
+  let target = root.join("shared");
+  let target_leaf = target.join("theme.txt");
+  let link = parent.join("current");
+  let link_leaf = link.join("theme.txt");
+
+  fs::create_dir_all(&parent).expect("create parent");
+  fs::create_dir_all(&target).expect("create target");
+  write_file_with_mtime(&target_leaf, old);
+  std::os::unix::fs::symlink(&target, &link).expect("create symlink");
+
+  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let recorder = EventRecorder::default();
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      dirs_added: &[&parent, &link],
+      ..Default::default()
+    },
+  )
+  .await;
+  wait_until(|| {
+    time_info_state(&watcher, &link).0.is_some()
+      && time_info_state(&watcher, &link_leaf).0.is_some()
+  })
+  .await;
+
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      dirs_removed: &[&link],
+      ..Default::default()
+    },
+  )
+  .await;
+  assert!(time_info_state(&watcher, &link).0.is_some());
+  assert!(time_info_state(&watcher, &link_leaf).0.is_none());
+
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      dirs_removed: &[&parent],
+      ..Default::default()
+    },
+  )
+  .await;
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+
+  watcher.close().await.expect("close watcher");
+}

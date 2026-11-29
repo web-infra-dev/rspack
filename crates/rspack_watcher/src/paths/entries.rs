@@ -5,6 +5,16 @@ use rspack_paths::InternedPath;
 use super::PathManager;
 use crate::{time::mtime_accuracy, watcher_manager::*};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DemoteOutcome {
+  /// Remains a context subdirectory under a surviving ancestor context.
+  RemainsSubdirectory,
+  /// Remains on disk as a file or unfollowed symlink under a surviving ancestor context.
+  RemainsContextEntry,
+  /// Absent from disk.
+  MissingFromDisk,
+}
+
 impl PathManager {
   /// An event named `path` below a registered context: index it the way the
   /// scan would have (watchpack's `DirectoryWatcher.setFileTime` /
@@ -87,21 +97,54 @@ impl PathManager {
     })
   }
 
+  /// Handle an unregistered context directory: keep it as a subdirectory when
+  /// still a directory below a surviving context, retain its own context-entry
+  /// state when replaced by a file/symlink while sweeping strict descendants,
+  /// or sweep the whole subtree immediately once it is absent from disk.
+  pub(super) fn release_removed_context(&self, dir: &InternedPath) {
+    let norm_dir = normalize_dir_path(dir);
+    let absent = self.absent_directories.remove(dir).is_some();
+    if self.watchers.is_explicit_context(&norm_dir) {
+      return;
+    }
+    if absent {
+      self.watchers.clear_event_time(&norm_dir);
+      self.remove_file_times_under(&norm_dir);
+      return;
+    }
+    if self.is_below_context(&norm_dir) {
+      match self.demote_removed_directory(&norm_dir) {
+        DemoteOutcome::RemainsSubdirectory => {}
+        DemoteOutcome::RemainsContextEntry => {
+          self.watchers.clear_event_time(&norm_dir);
+          self.forget_context_entries_under(&norm_dir, true);
+        }
+        DemoteOutcome::MissingFromDisk => {
+          self.watchers.clear_event_time(&norm_dir);
+          self.remove_file_times_under(&norm_dir);
+        }
+      }
+    } else {
+      self.watchers.clear_event_time(&norm_dir);
+      self.forget_context_entries_under(&norm_dir, false);
+    }
+  }
+
   /// Demote a directory subscription that was unregistered while still covered
   /// by an ancestor context: record it as a subdirectory, or clear any stale
-  /// subdirectory link when it is a file/symlink on disk (leaving its existing
-  /// context file record or in-flight live event intact).
-  /// Returns `true` when `norm_dir` remains recorded as a context subdirectory.
-  pub(super) fn demote_removed_directory(&self, norm_dir: &InternedPath) -> bool {
+  /// subdirectory link when it is a file/symlink or missing on disk (leaving
+  /// its existing context file record or in-flight live event intact).
+  pub(super) fn demote_removed_directory(&self, norm_dir: &InternedPath) -> DemoteOutcome {
     let os_path = os_dir_path(norm_dir);
     let Ok(lstat) = std::fs::symlink_metadata(&os_path) else {
       self.watchers.clear_context_subdirectory(norm_dir);
-      return false;
+      return DemoteOutcome::MissingFromDisk;
     };
     let (is_dir, metadata) = if lstat.is_symlink() && self.follow_symlinks {
       let Ok(target_meta) = std::fs::metadata(&os_path) else {
+        // Under `followSymlinks`, a dangling symlink remains a file entry under its parent context.
         self.watchers.clear_context_subdirectory(norm_dir);
-        return false;
+        return DemoteOutcome::RemainsContextEntry;
       };
       (target_meta.is_dir(), target_meta)
     } else {
@@ -120,16 +163,23 @@ impl PathManager {
           .watchers
           .record_directory(norm_dir, birthtime, None, true)
       });
-      true
+      DemoteOutcome::RemainsSubdirectory
     } else {
       self.watchers.clear_context_subdirectory(norm_dir);
-      false
+      DemoteOutcome::RemainsContextEntry
     }
   }
 
   /// A context was unregistered: forget what its scan found below it, except
-  /// what another still-registered context also covers.
-  pub(super) fn forget_context_entries_under(&self, dir: &InternedPath) {
+  /// what another still-registered context also covers. When `keep_root_context_entry`
+  /// is set, `dir` itself is a file/symlink below an ancestor context and stays
+  /// tracked as that context's entry while strict descendants below `dir` are
+  /// only preserved if covered by a nested explicit context inside `dir`.
+  pub(super) fn forget_context_entries_under(
+    &self,
+    dir: &InternedPath,
+    keep_root_context_entry: bool,
+  ) {
     let norm_dir = normalize_dir_path(dir);
     if self.watchers.is_explicit_context(&norm_dir) {
       return;
@@ -144,7 +194,14 @@ impl PathManager {
       subtree.push(path);
     }
     for path in &subtree {
-      if self.is_below_context(path) {
+      let covered_by_surviving_context = if *path == norm_dir {
+        keep_root_context_entry && self.is_below_context(path)
+      } else if keep_root_context_entry {
+        self.is_below_context_within(&norm_dir, path)
+      } else {
+        self.is_below_context(path)
+      };
+      if covered_by_surviving_context {
         continue;
       }
       if self.watchers.is_explicit_context(path) {

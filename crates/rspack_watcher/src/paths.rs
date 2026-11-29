@@ -400,6 +400,18 @@ impl PathManager {
     })
   }
 
+  fn is_below_context_within(&self, root: &InternedPath, path: &InternedPath) -> bool {
+    path
+      .ancestors()
+      .skip(1)
+      .take_while(|ancestor| *ancestor != root.as_path())
+      .any(|ancestor| {
+        self
+          .watchers
+          .is_explicit_context(&InternedPath::from(ancestor))
+      })
+  }
+
   /// Update the paths, directories, and missing paths in the `PathManager`.
   #[cfg(any(test, feature = "testing"))]
   pub async fn update(
@@ -490,17 +502,7 @@ impl PathManager {
       .map(|path| path.clone())
       .collect();
     for dir in &removed_dirs {
-      let norm_dir = normalize_dir_path(dir);
-      // Still below a registered context and on disk: it stays reported as a
-      // context member (directory or symlink file), and keeps its event clock.
-      // Absent, it is forgotten, so it is scanned as new when it comes back.
-      let absent = self.absent_directories.remove(dir).is_some();
-      let remains_subdir =
-        !absent && self.is_below_context(&norm_dir) && self.demote_removed_directory(&norm_dir);
-      if !remains_subdir && !self.watchers.is_explicit_context(&norm_dir) {
-        self.watchers.clear_event_time(&norm_dir);
-      }
-      self.forget_context_entries_under(&norm_dir);
+      self.release_removed_context(dir);
     }
 
     Ok(())
