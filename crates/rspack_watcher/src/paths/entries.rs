@@ -3,7 +3,7 @@ use std::{path::Path, time::SystemTime};
 use rspack_paths::InternedPath;
 
 use super::PathManager;
-use crate::{time::mtime_accuracy, watcher_manager::normalize_dir_path};
+use crate::{time::mtime_accuracy, watcher_manager::*};
 
 impl PathManager {
   /// An event named `path` below a registered context: index it the way the
@@ -24,7 +24,7 @@ impl PathManager {
     let recovered: Vec<InternedPath> = self
       .absent_directories
       .iter()
-      .filter(|context| context.starts_with(path.as_ref() as &Path) && context.is_dir())
+      .filter(|c| c.starts_with(path.as_ref() as &Path) && os_dir_path(c).is_dir())
       .map(|context| context.clone())
       .collect();
     if !recovered.is_empty() {
@@ -53,13 +53,13 @@ impl PathManager {
       return true;
     }
     if metadata.is_dir() {
-      let birthtime = metadata
+      let b = metadata
         .created()
         .or_else(|_| metadata.modified())
         .unwrap_or_else(|_| SystemTime::now());
       // Like watchpack's `setDirectory`, only a directory not known before is
       // scanned: an event on a known one, e.g. a `chmod`, changes nothing below.
-      let added = self.record(path, || self.watchers.record_dir(path, birthtime, false));
+      let added = self.record(path, || self.watchers.record_dir(path, b, false));
       if added && !registered_directory {
         self.scan_below(vec![path.clone()], false, None).await;
       }

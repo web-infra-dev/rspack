@@ -24,7 +24,6 @@ pub struct DirectoryWatcher {
   pub nested_watching: bool,
   pub exists_on_disk: bool,
   pub last_watch_event: u64,
-  pub refs: usize,
   pub context_files: InternedPathSet,
   pub parent_context: Option<InternedPath>,
 }
@@ -42,7 +41,6 @@ impl DirectoryWatcher {
       watchers: Default::default(),
       nested_watching: false,
       last_watch_event: 0,
-      refs: 0,
       context_files: Default::default(),
       parent_context: None,
     }
@@ -68,23 +66,17 @@ impl DirectoryWatcher {
   }
   pub(crate) fn is_unused(&self) -> bool {
     let a = self.watchers.is_empty() && self.files.is_empty() && self.directories.is_empty();
-    a && self.refs == 0
-      && self.parent_context.is_none()
+    a && self.parent_context.is_none()
       && self.last_watch_event == 0
       && self.context_files.is_empty()
   }
   pub(crate) fn add_sub(&mut self, k: &InternedPath, kd: WatcherSubKind, l: &InternedPath, t: u64) {
     let subs = self.watchers.entry(k.clone()).or_default();
-    if !subs.iter().any(|s| s.0 == kd && &s.1 == l) {
-      subs.push((kd, l.clone(), t));
-      self.refs += 1;
-    }
+    (!subs.iter().any(|s| s.0 == kd && &s.1 == l)).then(|| subs.push((kd, l.clone(), t)));
   }
   pub(crate) fn remove_sub(&mut self, k: &InternedPath, kind: WatcherSubKind, l: &InternedPath) {
     if let Some(subs) = self.watchers.get_mut(k) {
-      let n = subs.len();
       subs.retain(|s| !(s.0 == kind && &s.1 == l));
-      self.refs = self.refs.saturating_sub(n - subs.len());
       subs.is_empty().then(|| self.watchers.remove(k));
     }
   }
@@ -98,13 +90,10 @@ impl DirectoryWatcher {
     if !init
       && let Some(old) = self.files.get(p)
       && old.time.is_some_and(|t| t.mtime == m)
+      && mtime_to_millis(m).saturating_add(mtime_accuracy(m)) < current_time()
+      && (matches!(old.reported, ReportedBaseline::Present(_)) || self.context_files.contains(p))
     {
-      let aged = mtime_to_millis(m).saturating_add(mtime_accuracy(m)) < current_time();
-      if aged
-        && (matches!(old.reported, ReportedBaseline::Present(_)) || self.context_files.contains(p))
-      {
-        return false;
-      }
+      return false;
     }
     let e = self.files.entry(p.clone()).or_default();
     let ok = e.set_time(m, init, eq);
@@ -118,22 +107,23 @@ impl DirectoryWatcher {
     }
     self.context_files.remove(&dir);
     self.removed_times.remove(&dir);
-    self.clear_file(&dir, FileRecord::clear_present);
+    self.clear_file(&dir, |r| {
+      r.time = None;
+      (r.reported != ReportedBaseline::Directory).then(|| r.reported = ReportedBaseline::Unknown);
+    });
+    let (t, b) = (current_time(), mtime_to_millis(birth));
     let safe = if init {
-      current_time()
-        .min(mtime_to_millis(birth))
-        .saturating_add(fs_accuracy())
+      t.min(b).saturating_add(fs_accuracy())
     } else {
-      current_time()
+      t
     };
     self.directory_safe_times.insert(dir, safe);
     true
   }
   pub fn set_missing(&mut self, item: &InternedPath, init: bool) -> bool {
-    let norm = normalize_dir_path(item);
+    let (norm, mut hit) = (normalize_dir_path(item), false);
     let was_dir = self.directories.remove(&norm);
     was_dir.then(|| self.directory_safe_times.remove(&norm));
-    let mut hit = false;
     for k in [item, &norm] {
       hit |= self.context_files.remove(k);
       self.clear_file(k, |r| {
@@ -145,9 +135,7 @@ impl DirectoryWatcher {
       let (now, rt) = (current_time(), &mut self.removed_times);
       if rt.len() >= 1024 {
         rt.retain(|_, &mut t| t >= now.saturating_sub(600_000));
-        if rt.len() >= 1024 {
-          rt.clear();
-        }
+        (rt.len() >= 1024).then(|| rt.clear());
       }
       rt.insert(norm, now);
     }

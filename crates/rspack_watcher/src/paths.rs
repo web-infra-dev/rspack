@@ -13,10 +13,7 @@ pub(crate) use time_info::{FileRecord, ReportedBaseline, disk_mtime};
 
 use self::{time_info::FileTimes, update::PathUpdater};
 use super::{FsWatcherIgnored, ignored::IgnoredMatcher};
-use crate::{
-  directory_watcher::WatcherSubKind,
-  watcher_manager::{WatcherManager, normalize_dir_path},
-};
+use crate::{directory_watcher::WatcherSubKind, watcher_manager::*};
 
 /// An iterator that chains together references to all files, directories, and missing paths
 /// stored in the [`PathTracker`]. This allows iteration over all registered paths as a single sequence.
@@ -417,34 +414,26 @@ impl PathManager {
     start_time: SystemTime,
   ) -> Result<()> {
     let start_ms = system_time_to_millis(start_time);
-    let (w, d) = (&self.watchers, WatcherSubKind::Directory);
+    let w = &self.watchers;
     for (paths, tracker, kind) in [
-      (directories, &self.directories, d),
+      (directories, &self.directories, WatcherSubKind::Directory),
       (files, &self.files, WatcherSubKind::File),
       (missing, &self.missing, WatcherSubKind::Missing),
     ] {
       let up = PathUpdater::from((paths.0.into_iter(), paths.1.into_iter()));
       let (added, removed) = up.update(tracker, &self.ignored).await?;
       for p in &added {
-        if kind == d {
-          w.watch_directory(p, start_ms);
-        } else {
-          w.watch_file(p, kind, start_ms);
-        }
+        w.apply_sub(p, kind, Some(start_ms));
         self.retain_registered_ancestors(p);
       }
       for p in &removed {
-        if kind == d {
-          w.unwatch_directory(p);
-        } else {
-          w.unwatch_file(p, kind);
-        }
+        w.apply_sub(p, kind, None);
         self.release_registered_ancestors(p);
       }
     }
 
     for dir in self.directories.added.iter() {
-      if dir.exists() {
+      if os_dir_path(&dir).exists() {
         self.absent_directories.remove(&*dir);
       } else {
         self.absent_directories.insert(dir.clone());
@@ -478,10 +467,8 @@ impl PathManager {
       // forgotten, so it is scanned as a new directory when it comes back.
       let absent = self.absent_directories.remove(dir).is_some();
       if !absent && self.is_below_context(&norm_dir) {
-        let birthtime = disk_mtime(&norm_dir).unwrap_or(SystemTime::UNIX_EPOCH);
-        self.record(&norm_dir, || {
-          self.watchers.record_dir(&norm_dir, birthtime, true)
-        });
+        let b = disk_mtime(&norm_dir).unwrap_or(SystemTime::UNIX_EPOCH);
+        self.record(&norm_dir, || self.watchers.record_dir(&norm_dir, b, true));
       } else if !self.watchers.is_explicit_context(&norm_dir) {
         self.watchers.clear_event_time(&norm_dir);
       }

@@ -1,6 +1,6 @@
 #[cfg(unix)]
-use std::{os::unix::ffi::OsStrExt, path::Path};
-use std::{sync::Arc, time::SystemTime};
+use std::os::unix::ffi::OsStrExt;
+use std::{borrow::Cow, path::Path, sync::Arc, time::SystemTime};
 
 use dashmap::mapref::one::{Ref, RefMut};
 use rspack_paths::{InternedPath, InternedPathDashMap};
@@ -23,30 +23,26 @@ pub trait ContextLookup {
 pub fn normalize_dir_path(path: &InternedPath) -> InternedPath {
   let b = path.as_os_str().as_encoded_bytes();
   #[cfg(not(unix))]
-  {
-    if !matches!(b.last(), Some(b'/' | b'\\')) {
-      return path.clone();
-    }
+  return if matches!(b.last(), Some(b'/' | b'\\')) {
     InternedPath::from(path.as_path().components().collect::<std::path::PathBuf>())
-  }
+  } else {
+    path.clone()
+  };
   #[cfg(unix)]
   {
     if b.last() != Some(&b'/') {
       return path.clone();
     }
-    if b.iter().all(|&c| c == b'/') {
-      return InternedPath::from(Path::new("/"));
-    }
-    let len = b.iter().rposition(|&c| c != b'/').map_or(0, |i| i + 1);
+    let len = b.iter().rposition(|&c| c != b'/').map_or(1, |i| i + 1);
     InternedPath::from(Path::new(std::ffi::OsStr::from_bytes(&b[..len])))
   }
 }
 
-pub(crate) fn os_dir_path(p: &std::path::Path) -> std::borrow::Cow<'_, std::path::Path> {
+pub(crate) fn os_dir_path(p: &Path) -> Cow<'_, Path> {
   #[cfg(windows)]
-  return std::borrow::Cow::Owned(p.components().collect());
+  return Cow::Owned(p.components().collect());
   #[cfg(not(windows))]
-  std::borrow::Cow::Borrowed(p)
+  Cow::Borrowed(p)
 }
 
 #[derive(Default)]
@@ -71,14 +67,22 @@ impl WatcherManager {
       w.is_unused()
     });
   }
+  pub(crate) fn apply_sub(&self, p: &InternedPath, k: WatcherSubKind, t: Option<u64>) {
+    match (k, t) {
+      (WatcherSubKind::Directory, Some(t)) => _ = self.watch_directory(p, t),
+      (WatcherSubKind::Directory, None) => self.unwatch_directory(p),
+      (_, Some(t)) => _ = self.watch_file(p, k, t),
+      (_, None) => self.unwatch_file(p, k),
+    }
+  }
   pub fn watch_file(&self, p: &InternedPath, k: WatcherSubKind, t: u64) -> Option<InternedPath> {
     let dir = DirectoryWatcher::owner(p)?;
     self.dw_mut(&dir).add_sub(p, k, p, t);
     Some(dir)
   }
   pub fn unwatch_file(&self, p: &InternedPath, k: WatcherSubKind) {
-    if let Some(dir) = DirectoryWatcher::owner(p) {
-      self.update_dw(&dir, |dw| dw.remove_sub(p, k, p));
+    if let Some(d) = DirectoryWatcher::owner(p) {
+      self.update_dw(&d, |dw| dw.remove_sub(p, k, p));
     }
   }
   pub fn watch_directory(&self, dir: &InternedPath, t: u64) -> InternedPath {
@@ -90,9 +94,8 @@ impl WatcherManager {
     norm
   }
   pub fn unwatch_directory(&self, dir: &InternedPath) {
-    let norm = normalize_dir_path(dir);
-    self.update_dw(&norm, |dw| {
-      dw.remove_sub(&norm, WatcherSubKind::Directory, dir);
+    self.update_dw(dir, |dw| {
+      dw.remove_sub(&dw.path.clone(), WatcherSubKind::Directory, dir);
       (!dw.is_active_directory()).then(|| dw.set_nested_watching(false));
     });
   }
@@ -114,24 +117,22 @@ impl WatcherManager {
   }
   pub(crate) fn record_dir(&self, dir: &InternedPath, b: SystemTime, i: bool) -> bool {
     let norm = normalize_dir_path(dir);
-    let Some(parent) = DirectoryWatcher::owner(&norm) else {
-      return false;
-    };
-    let added = self.dw_mut(&parent).set_directory(&norm, b, i);
-    let mut child = self.dw_mut(&norm);
-    (child.parent_context, child.exists_on_disk) = (Some(parent), true);
-    child.set_nested_watching(true);
-    added
+    DirectoryWatcher::owner(&norm).is_some_and(|parent| {
+      let added = self.dw_mut(&parent).set_directory(&norm, b, i);
+      let mut child = self.dw_mut(&norm);
+      (child.parent_context, child.exists_on_disk) = (Some(parent), true);
+      child.set_nested_watching(true);
+      added
+    })
   }
   pub(crate) fn put_file(&self, p: &InternedPath, m: Option<SystemTime>, i: bool, e: bool) -> bool {
     let norm = normalize_dir_path(p);
-    let Some(parent) = DirectoryWatcher::owner(&norm) else {
-      return false;
-    };
-    let mut dw = self.dw_mut(&parent);
-    let updated = m.is_none_or(|t| dw.set_file_time(&norm, t, i, e));
-    dw.context_files.insert(norm);
-    updated
+    DirectoryWatcher::owner(&norm).is_some_and(|parent| {
+      let mut dw = self.dw_mut(&parent);
+      let updated = m.is_none_or(|t| dw.set_file_time(&norm, t, i, e));
+      dw.context_files.insert(norm);
+      updated
+    })
   }
   pub(crate) fn has_member(&self, p: &InternedPath) -> bool {
     let norm = normalize_dir_path(p);
@@ -140,8 +141,7 @@ impl WatcherManager {
       .is_some_and(|w| w.directories.contains(&norm) || w.context_files.contains(&norm))
   }
   pub(crate) fn del_member(&self, p: &InternedPath, i: bool, k: Option<bool>) -> (bool, bool) {
-    let norm = normalize_dir_path(p);
-    let (mut wf, mut wd) = (false, false);
+    let (norm, mut wf, mut wd) = (normalize_dir_path(p), false, false);
     if let Some(parent) = DirectoryWatcher::owner(&norm) {
       self.update_dw(&parent, |w| {
         if k == Some(false) {
@@ -155,9 +155,7 @@ impl WatcherManager {
         }
       });
     }
-    if wd || k.is_none() {
-      self.unsubscribe_parent(&norm);
-    }
+    (wd || k.is_none()).then(|| self.unsubscribe_parent(&norm));
     (wf, wd)
   }
   pub(crate) fn unsubscribe_parent(&self, p: &InternedPath) {

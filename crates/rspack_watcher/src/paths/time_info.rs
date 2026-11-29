@@ -9,7 +9,7 @@ use crate::{
   TimeInfoEntries, TimeInfoEntry,
   directory_watcher::DirectoryWatcher,
   time::{fs_accuracy, mtime_accuracy, mtime_safe_time, mtime_to_millis},
-  watcher_manager::normalize_dir_path,
+  watcher_manager::*,
 };
 
 /// One value of watchpack's `files` map, as written by `setFileTime`: the mtime
@@ -250,7 +250,7 @@ impl PathManager {
   /// unfiltered.
   /// Equal mtimes are only stale once they are past the filesystem accuracy window.
   pub fn has_mtime_changed(&self, path: &InternedPath) -> bool {
-    self.has_mtime_changed_with_meta(path, std::fs::symlink_metadata(path).ok())
+    self.has_mtime_changed_with_meta(path, std::fs::symlink_metadata(os_dir_path(path)).ok())
   }
   pub(crate) fn has_mtime_changed_with_meta(
     &self,
@@ -418,7 +418,7 @@ impl PathManager {
       // or `{ safeTime: 0 }`: webpack then sees it as missing and rebuilds
       // once it appears, instead of trusting a time for a directory not there.
       let safe_time = if self.absent_directories.contains(dir) {
-        dir
+        os_dir_path(dir)
           .is_dir()
           .then(|| disk_mtime(dir).map(mtime_safe_time))
           .flatten()
@@ -483,7 +483,7 @@ impl PathManager {
 }
 
 pub(crate) fn disk_mtime(path: &InternedPath) -> Option<SystemTime> {
-  path
+  os_dir_path(path)
     .metadata()
     .and_then(|m| m.modified().or_else(|_| m.created()))
     .ok()

@@ -65,11 +65,11 @@ impl PathManager {
           continue;
         };
         if metadata.is_dir() {
-          let birthtime = metadata
+          let b = metadata
             .created()
             .or_else(|_| metadata.modified())
             .unwrap_or(SystemTime::UNIX_EPOCH);
-          self.record(&path, || self.watchers.record_dir(&path, birthtime, true));
+          self.record(&path, || self.watchers.record_dir(&path, b, true));
           if self.forget_if_orphaned(&path) {
             break;
           }

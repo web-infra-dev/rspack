@@ -87,7 +87,9 @@ impl Scanner {
         _ = send_events(
           // A directory is there only through a link that resolves, like
           // watchpack's `readdir`.
-          absent_paths(&directories, &missing, |path| path.exists()),
+          absent_paths(&directories, &missing, |p| {
+            crate::watcher_manager::os_dir_path(p).exists()
+          }),
           FsEventKind::Remove,
           &dirs_tx,
         );
@@ -169,7 +171,7 @@ fn send_events(
 /// coarse mtime granularity is still caught. A failed stat (missing/unreadable)
 /// counts as unchanged.
 fn changed_since(path: &InternedPath, start_time: SystemTime) -> bool {
-  let Ok(metadata) = path.metadata() else {
+  let Ok(metadata) = crate::watcher_manager::os_dir_path(path).metadata() else {
     return false;
   };
   let mtime = metadata.modified();

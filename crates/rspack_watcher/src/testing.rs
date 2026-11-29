@@ -140,7 +140,6 @@ pub fn watcher_dw_files_empty(w: &FsWatcher, d: &InternedPath) -> bool {
   let w = w.path_manager.watchers.get(d);
   w.is_some_and(|dw| dw.files.is_empty())
 }
-pub fn dw_file(dw: &DirectoryWatcher, p: &InternedPath) -> (bool, Option<u64>) {
-  let t = dw.files.get(p).and_then(|r| r.time).map(|t| t.safe_time);
-  (dw.files.contains_key(p), t)
+pub fn dw_file(dw: &DirectoryWatcher, p: &InternedPath) -> bool {
+  dw.files.contains_key(p)
 }

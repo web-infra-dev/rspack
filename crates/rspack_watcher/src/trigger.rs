@@ -10,7 +10,7 @@ use crate::{
   EventBatch, ResolvedEvents,
   analyzer::{Analyzer, RecommendedAnalyzer},
   paths::PathManager,
-  watcher_manager::{ContextLookup, WatcherManager, normalize_dir_path},
+  watcher_manager::*,
 };
 
 #[cfg(test)]
@@ -42,14 +42,15 @@ impl<D: ContextLookup> DependencyFinder<'_, D> {
   ) -> Vec<(InternedPath, FsEventKind)> {
     let mut paths = Vec::new();
 
-    if path.exists() {
+    let p = os_dir_path(path);
+    if p.exists() {
       // If the given path is a directory and is registered as a directory, add it to the result.
-      if path.is_dir() && self.contains_directory(path) {
+      if p.is_dir() && self.contains_directory(path) {
         self.push_dir(path, kind, self.missing.contains(path), &mut paths);
       }
 
       // If the given path is a file and is registered as a file, add it to the result.
-      if path.is_file() && self.contains_file(path) {
+      if p.is_file() && self.contains_file(path) {
         paths.push((path.clone(), kind));
       }
     } else if self.contains_path(path) {
@@ -70,9 +71,8 @@ impl<D: ContextLookup> DependencyFinder<'_, D> {
     paths: &mut Vec<(InternedPath, FsEventKind)>,
   ) {
     if self.directories.subscriptions(path).explicit {
-      for logical in self.directories.logical_directories(path) {
-        paths.push((logical, kind));
-      }
+      let dirs = self.directories.logical_directories(path);
+      paths.extend(dirs.into_iter().map(|l| (l, kind)));
     }
     if fallback && !paths.iter().any(|(p, _)| p == path) {
       paths.push((path.clone(), kind));
@@ -272,7 +272,7 @@ impl EventProcessor {
     // scanned removals already declare the old record invalid.
     let removed = kind == FsEventKind::Remove && !matches!(origin, Origin::Disk { .. });
     let initial_missing = removed && matches!(origin, Origin::Scan);
-    let lstat = std::fs::symlink_metadata(path).ok();
+    let lstat = std::fs::symlink_metadata(os_dir_path(path)).ok();
     let exists = lstat.is_some();
     let kind = match kind {
       FsEventKind::Change | FsEventKind::Create if !exists => FsEventKind::Remove,
@@ -352,10 +352,8 @@ impl EventProcessor {
     if context_removal.is_some() {
       associated_event.retain_mut(|(associated, associated_kind)| {
         if *associated_kind == FsEventKind::Remove && !finder.contains_file(associated) {
-          if normalize_dir_path(associated) == norm_path {
-            return false;
-          }
           *associated_kind = FsEventKind::Change;
+          return normalize_dir_path(associated) != norm_path;
         }
         true
       });
