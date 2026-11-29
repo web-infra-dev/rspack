@@ -69,6 +69,7 @@ pub(crate) enum ReportedBaseline {
   #[default]
   Unknown,
   Present(SystemTime),
+  Directory,
   Absent,
 }
 
@@ -107,7 +108,7 @@ impl FileRecord {
 
   pub(crate) fn clear_present(&mut self) {
     self.time = None;
-    if matches!(self.reported, ReportedBaseline::Present(_)) {
+    if self.reported != ReportedBaseline::Absent {
       self.reported = ReportedBaseline::Unknown;
     }
   }
@@ -249,16 +250,32 @@ impl PathManager {
   /// unfiltered.
   /// Equal mtimes are only stale once they are past the filesystem accuracy window.
   pub fn has_mtime_changed(&self, path: &InternedPath) -> bool {
+    self.has_mtime_changed_with_meta(path, std::fs::symlink_metadata(path).ok())
+  }
+  pub(crate) fn has_mtime_changed_with_meta(
+    &self,
+    path: &InternedPath,
+    meta: Option<std::fs::Metadata>,
+  ) -> bool {
     if !self.files.all.contains(path) && !self.missing.all.contains(path) {
       return true;
     }
-    if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
-      self.file_times.clear(path, FileRecord::clear_present);
-      self.unindex_record(path);
+    let Some(meta) = meta else { return true };
+    if meta.is_dir() {
+      if self.file_times.reported(path) != ReportedBaseline::Directory {
+        self.record(path, || {
+          let mut r = self.file_times.record(path);
+          (r.time, r.reported) = (None, ReportedBaseline::Directory);
+        });
+      }
       return true;
     }
-
-    let Some(current_mtime) = disk_mtime(path) else {
+    let mtime = if meta.is_symlink() {
+      disk_mtime(path)
+    } else {
+      meta.modified().or_else(|_| meta.created()).ok()
+    };
+    let Some(current_mtime) = mtime else {
       return true;
     };
     let mtime_ms = mtime_to_millis(current_mtime);
@@ -339,10 +356,15 @@ impl PathManager {
     let file_paths: InternedPathIndexSet = accessor.files().0.iter().map(|p| p.clone()).collect();
     let mut file_timestamps = TimeInfoEntries::with_capacity(file_paths.len());
     let mut file_safe_times: Vec<(InternedPath, u64)> = Vec::with_capacity(file_paths.len());
+    let reg_entry = |p: &InternedPath, fallback: Option<FileTime>| {
+      if self.file_times.reported(p) == ReportedBaseline::Directory {
+        TimeInfoEntry::ExistenceOnlyTimeEntry
+      } else {
+        fallback.map_or(TimeInfoEntry::Null, Self::entry)
+      }
+    };
     for path in &file_paths {
-      let entry = self
-        .file_time(path)
-        .map_or(TimeInfoEntry::Null, Self::entry);
+      let entry = reg_entry(path, self.file_time(path));
       if let TimeInfoEntry::Entry { safe_time, .. } = entry {
         file_safe_times.push((path.clone(), safe_time));
       }
@@ -351,10 +373,7 @@ impl PathManager {
     // webpack registers `files` and `missing` as disjoint sets, so a null
     // missing entry never clobbers a real file entry sharing the same key.
     for path in accessor.missing().0.iter() {
-      let entry = self
-        .file_times
-        .get(&path)
-        .map_or(TimeInfoEntry::Null, Self::entry);
+      let entry = reg_entry(&path, self.file_times.get(&path));
       if let TimeInfoEntry::Entry { safe_time, .. } = entry {
         file_safe_times.push((path.clone(), safe_time));
       }

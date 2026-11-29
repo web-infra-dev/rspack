@@ -1,6 +1,6 @@
 #[cfg(unix)]
-use std::os::unix::ffi::OsStrExt;
-use std::{path::Path, sync::Arc, time::SystemTime};
+use std::{os::unix::ffi::OsStrExt, path::Path};
+use std::{sync::Arc, time::SystemTime};
 
 use dashmap::mapref::one::{Ref, RefMut};
 use rspack_paths::{InternedPath, InternedPathDashMap};
@@ -22,26 +22,22 @@ pub trait ContextLookup {
 
 pub fn normalize_dir_path(path: &InternedPath) -> InternedPath {
   let b = path.as_os_str().as_encoded_bytes();
-  if !matches!(b.last(), Some(b'/' | b'\\')) {
-    return path.clone();
-  }
-  #[cfg(windows)]
+  #[cfg(not(unix))]
   {
+    if !matches!(b.last(), Some(b'/' | b'\\')) {
+      return path.clone();
+    }
     InternedPath::from(path.as_path().components().collect::<std::path::PathBuf>())
   }
   #[cfg(unix)]
   {
-    let sep = |c: u8| matches!(c, b'/' | b'\\');
-    if b.iter().all(|&c| sep(c)) {
+    if b.last() != Some(&b'/') {
+      return path.clone();
+    }
+    if b.iter().all(|&c| c == b'/') {
       return InternedPath::from(Path::new("/"));
     }
-    let drv =
-      b.get(1) == Some(&b':') && b[0].is_ascii_alphabetic() && b.get(2).is_some_and(|&c| sep(c));
-    let len = if drv && b[3..].iter().all(|&c| sep(c)) {
-      3
-    } else {
-      b.iter().rposition(|&c| !sep(c)).map_or(0, |i| i + 1)
-    };
+    let len = b.iter().rposition(|&c| c != b'/').map_or(0, |i| i + 1);
     InternedPath::from(Path::new(std::ffi::OsStr::from_bytes(&b[..len])))
   }
 }
@@ -53,19 +49,21 @@ pub struct WatcherManager {
 
 impl WatcherManager {
   fn dw_mut(&self, n: &InternedPath) -> RefMut<'_, InternedPath, DirectoryWatcher> {
-    let d = &self.directories;
-    d.entry(n.clone())
+    self
+      .directories
+      .entry(n.clone())
       .or_insert_with(|| DirectoryWatcher::new(n.clone()))
   }
   pub fn get(&self, p: &InternedPath) -> Option<Ref<'_, InternedPath, DirectoryWatcher>> {
     self.directories.get(&normalize_dir_path(p))
   }
-  fn update_dw(&self, p: &InternedPath, f: impl FnOnce(&mut DirectoryWatcher)) {
-    let (d, norm) = (&self.directories, normalize_dir_path(p));
-    d.remove_if_mut(&norm, |_, w| {
-      f(w);
-      w.is_unused()
-    });
+  pub(crate) fn update_dw(&self, p: &InternedPath, f: impl FnOnce(&mut DirectoryWatcher)) {
+    self
+      .directories
+      .remove_if_mut(&normalize_dir_path(p), |_, w| {
+        f(w);
+        w.is_unused()
+      });
   }
   pub fn watch_file(&self, p: &InternedPath, k: WatcherSubKind, t: u64) -> Option<InternedPath> {
     let dir = DirectoryWatcher::owner(p)?;
@@ -108,9 +106,6 @@ impl WatcherManager {
   pub(crate) fn is_explicit_context(&self, p: &InternedPath) -> bool {
     self.get(p).is_some_and(|w| w.has_explicit_directory_sub())
   }
-  pub(crate) fn is_watched_directory(&self, p: &InternedPath) -> bool {
-    self.get(p).is_some_and(|w| w.is_active_directory())
-  }
   pub(crate) fn record_dir(&self, dir: &InternedPath, b: SystemTime, i: bool) -> bool {
     let norm = normalize_dir_path(dir);
     let Some(parent) = DirectoryWatcher::owner(&norm) else {
@@ -144,8 +139,10 @@ impl WatcherManager {
     if let Some(parent) = DirectoryWatcher::owner(&norm) {
       self.update_dw(&parent, |w| {
         if k == Some(false) {
-          wd = w.directories.contains(&norm);
-          wf = w.context_files.contains(&norm);
+          (wd, wf) = (
+            w.directories.contains(&norm),
+            w.context_files.contains(&norm),
+          );
           w.set_missing(&norm, i);
         } else {
           wd = w.directories.remove(&norm);
@@ -164,9 +161,6 @@ impl WatcherManager {
       w.parent_context = None;
       (!w.has_explicit_directory_sub()).then(|| w.set_nested_watching(false));
     });
-  }
-  pub(crate) fn cleanup_if_unused(&self, p: &InternedPath) {
-    self.update_dw(p, |_| {});
   }
   pub(crate) fn on_directory_removed(&self, dir: &InternedPath) {
     let mut removed = Vec::new();

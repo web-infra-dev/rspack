@@ -367,7 +367,11 @@ impl PathManager {
   /// path.
   pub fn may_contain_records(&self, path: &InternedPath) -> bool {
     let norm = normalize_dir_path(path);
-    self.watchers.is_watched_directory(&norm) || self.registered_ancestors.contains_key(&norm)
+    self
+      .watchers
+      .get(&norm)
+      .is_some_and(|w| w.is_active_directory())
+      || self.registered_ancestors.contains_key(&norm)
   }
 
   fn is_below_context(&self, path: &InternedPath) -> bool {
@@ -395,13 +399,16 @@ impl PathManager {
       impl Iterator<Item = InternedPath>,
     ),
   ) -> Result<()> {
+    fn c(
+      p: (
+        impl Iterator<Item = InternedPath>,
+        impl Iterator<Item = InternedPath>,
+      ),
+    ) -> (Vec<InternedPath>, Vec<InternedPath>) {
+      (p.0.collect(), p.1.collect())
+    }
     self
-      .update_with_start_time(
-        (files.0.collect(), files.1.collect()),
-        (directories.0.collect(), directories.1.collect()),
-        (missing.0.collect(), missing.1.collect()),
-        SystemTime::UNIX_EPOCH,
-      )
+      .update_with_start_time(c(files), c(directories), c(missing), SystemTime::UNIX_EPOCH)
       .await
   }
 
@@ -415,8 +422,8 @@ impl PathManager {
     let start_ms = system_time_to_millis(start_time);
     let (w, d) = (&self.watchers, WatcherSubKind::Directory);
     for (paths, tracker, kind) in [
-      (files, &self.files, WatcherSubKind::File),
       (directories, &self.directories, d),
+      (files, &self.files, WatcherSubKind::File),
       (missing, &self.missing, WatcherSubKind::Missing),
     ] {
       let up = PathUpdater::from((paths.0.into_iter(), paths.1.into_iter()));
@@ -538,7 +545,7 @@ impl PathManager {
       }
       self.unlink_unrecorded(path);
     }
-    self.watchers.cleanup_if_unused(&norm_dir);
+    self.watchers.update_dw(&norm_dir, |_| {});
   }
 
   /// Create a new `PathAccessor` to access the current state of paths, directories, and missing paths.

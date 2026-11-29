@@ -10,7 +10,7 @@ use crate::{
   EventBatch, ResolvedEvents,
   analyzer::{Analyzer, RecommendedAnalyzer},
   paths::PathManager,
-  watcher_manager::{ContextLookup, WatcherManager},
+  watcher_manager::{ContextLookup, WatcherManager, normalize_dir_path},
 };
 
 #[cfg(test)]
@@ -276,7 +276,8 @@ impl EventProcessor {
     // scanned removals already declare the old record invalid.
     let removed = kind == FsEventKind::Remove && !matches!(origin, Origin::Disk { .. });
     let initial_missing = removed && matches!(origin, Origin::Scan);
-    let exists = std::fs::symlink_metadata(path).is_ok();
+    let lstat = std::fs::symlink_metadata(path).ok();
+    let exists = lstat.is_some();
     let kind = match kind {
       FsEventKind::Change | FsEventKind::Create if !exists => FsEventKind::Remove,
       FsEventKind::Remove if exists => FsEventKind::Change,
@@ -308,7 +309,7 @@ impl EventProcessor {
     // macOS may emit stale Create events for files that predate the watcher.
     // A registered-missing path takes its first record here, once it exists.
     if (kind == FsEventKind::Change || (kind == FsEventKind::Create && is_watched_path))
-      && !self.path_manager.has_mtime_changed(path)
+      && !self.path_manager.has_mtime_changed_with_meta(path, lstat)
       && !matches!(origin, Origin::Scan)
     {
       return;
@@ -329,6 +330,7 @@ impl EventProcessor {
     // A directory above changes with `path`, unless it is gone itself: an
     // event below it may arrive after the directory's own removal.
     // Its records go with it, as for `path` itself.
+    let norm_path = normalize_dir_path(path);
     for (associated, associated_kind) in &mut associated_event {
       if associated != path
         && *associated_kind == FsEventKind::Change
@@ -348,13 +350,13 @@ impl EventProcessor {
       && !initial_missing
       && associated_event
         .iter()
-        .any(|(associated, kind)| associated != path && *kind == FsEventKind::Change))
+        .any(|(a, k)| *k == FsEventKind::Change && normalize_dir_path(a) != norm_path))
     .then(|| path.clone());
     let context_only_removal = context_removal.is_some() && !finder.contains_file(path);
     if context_removal.is_some() {
       associated_event.retain_mut(|(associated, associated_kind)| {
         if *associated_kind == FsEventKind::Remove && !finder.contains_file(associated) {
-          if associated == path {
+          if normalize_dir_path(associated) == norm_path {
             return false;
           }
           *associated_kind = FsEventKind::Change;
