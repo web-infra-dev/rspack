@@ -278,9 +278,10 @@ async fn stale_file_mtime_does_not_override_scanned_directory_baseline() {
   .await;
   wait_until(|| time_info_state(&watcher, &item).0.is_some()).await;
 
-  // Create `stage` just before scanning `out_dir` so `scan_contexts` deterministically sees
-  // `item` as newly created (`dir_changed = true`) even if `FS_ACCURACY` was narrowed to 10ms.
-  let scan_start = SystemTime::now() - Duration::from_secs(5);
+  // On macOS APFS, `set_modified(dir_mtime)` clamps `birthtime` down to `dir_mtime`.
+  // Anchor `scan_start` before `dir_mtime` so `scan_contexts` deterministically sees
+  // `dir_changed = true` on all platforms and establishes `ReportedBaseline::Directory(Some(dir_mtime))`.
+  let scan_start = dir_mtime - Duration::from_secs(15);
   fs::create_dir(&stage).expect("create stage");
   fs::File::open(&stage)
     .expect("open stage dir")
