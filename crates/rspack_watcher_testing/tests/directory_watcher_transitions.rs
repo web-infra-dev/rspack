@@ -71,6 +71,15 @@ fn write_file_with_mtime(path: &Path, mtime: SystemTime) {
 }
 
 async fn apply_watch(watcher: &FsWatcher, recorder: &EventRecorder, update: WatchUpdate<'_>) {
+  apply_watch_at(watcher, recorder, update, SystemTime::now()).await;
+}
+
+async fn apply_watch_at(
+  watcher: &FsWatcher,
+  recorder: &EventRecorder,
+  update: WatchUpdate<'_>,
+  start_time: SystemTime,
+) {
   let to_iter = |paths: &[&Path]| paths.iter().map(intern).collect::<Vec<_>>().into_iter();
   watcher
     .watch(
@@ -80,7 +89,7 @@ async fn apply_watch(watcher: &FsWatcher, recorder: &EventRecorder, update: Watc
         to_iter(update.missing_added),
         to_iter(update.missing_removed),
       ),
-      SystemTime::now(),
+      start_time,
       Box::new(recorder.clone()),
       Box::new(recorder.clone()),
     )
@@ -252,11 +261,6 @@ async fn stale_file_mtime_does_not_override_scanned_directory_baseline() {
   let stage = root.join("stage");
   let sentinel = root.join("sentinel");
   fs::create_dir(&out_dir).expect("create out_dir");
-  fs::create_dir(&stage).expect("create stage");
-  fs::File::open(&stage)
-    .expect("open stage dir")
-    .set_modified(dir_mtime)
-    .expect("set stage dir mtime");
   write_file_with_mtime(&item, old);
   write_file_with_mtime(&sentinel, old);
 
@@ -274,16 +278,25 @@ async fn stale_file_mtime_does_not_override_scanned_directory_baseline() {
   .await;
   wait_until(|| time_info_state(&watcher, &item).0.is_some()).await;
 
+  // Create `stage` just before scanning `out_dir` so `scan_contexts` deterministically sees
+  // `item` as newly created (`dir_changed = true`) even if `FS_ACCURACY` was narrowed to 10ms.
+  let scan_start = SystemTime::now() - Duration::from_secs(5);
+  fs::create_dir(&stage).expect("create stage");
+  fs::File::open(&stage)
+    .expect("open stage dir")
+    .set_modified(dir_mtime)
+    .expect("set stage dir mtime");
   fs::remove_file(&item).expect("remove item file");
   fs::rename(&stage, &item).expect("rename stage to item");
 
-  apply_watch(
+  apply_watch_at(
     &watcher,
     &recorder,
     WatchUpdate {
       dirs_added: &[&out_dir],
       ..Default::default()
     },
+    scan_start,
   )
   .await;
   wait_until(|| time_info_state(&watcher, &item).1).await;
@@ -348,15 +361,16 @@ async fn missing_directory_backfilled_with_old_mtime_keeps_live_create_event() {
   .await;
   wait_until(|| time_info_state(&watcher, &generated).1).await;
 
-  // Flush any initial scan batch before simulating the concurrent live Create event (#57).
+  // Do not clear `recorder` before checking `#57`: on macOS, FSEvents can replay the
+  // pre-watch `create_dir(&generated)` first and consume `ReportedBaseline::Directory(None)`.
+  watcher.trigger_event(&intern(&generated), FsEventKind::Create);
+  wait_until(|| recorder.has_changed(&generated)).await;
+
+  // Drain any pending scan/OS/injected batch before testing aged unchanged suppression (#53).
   write_file_with_mtime(&sentinel, old + Duration::from_secs(10));
   watcher.trigger_event(&intern(&sentinel), FsEventKind::Change);
   wait_until(|| recorder.has_changed(&sentinel)).await;
   tokio::time::sleep(Duration::from_millis(80)).await;
-
-  recorder.clear();
-  watcher.trigger_event(&intern(&generated), FsEventKind::Create);
-  wait_until(|| recorder.has_changed(&generated)).await;
 
   // Once the live event confirms the directory baseline, an aged unchanged event is suppressed (#53).
   recorder.clear();
