@@ -80,7 +80,9 @@ export interface WorkerNotificationMessage {
     | RequestType.ClearDependencies
     | RequestType.GetLogger
     | RequestType.EmitWarning
-    | RequestType.EmitError;
+    | RequestType.EmitError
+    | RequestType.UpdateLoaderObjects
+    | RequestType.UpdateBuildInfo;
   data: WorkerArgs;
 }
 

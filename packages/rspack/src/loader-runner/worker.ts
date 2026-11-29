@@ -570,7 +570,7 @@ async function loaderImpl(
     }
   }
 
-  sendRequest(
+  sendRequest.notify(
     RequestType.UpdateLoaderObjects,
     loaderContext.loaders.map((item) => {
       return {
@@ -582,7 +582,7 @@ async function loaderImpl(
     }),
   );
 
-  sendRequest(RequestType.UpdateBuildInfo, buildInfo);
+  sendRequest.notify(RequestType.UpdateBuildInfo, buildInfo);
 
   return args;
 }
