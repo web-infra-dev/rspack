@@ -75,10 +75,16 @@ impl PathManager {
             .or_else(|_| metadata.modified())
             .unwrap_or(SystemTime::UNIX_EPOCH);
           let mtime = metadata.modified().ok();
+          let dir_changed = changed_since.is_some_and(|since| mtime_safe_time(birthtime) >= since);
+          let baseline_mtime = if changed_since.is_some() && !dir_changed {
+            None
+          } else {
+            mtime
+          };
           self.record(&path, || {
             self
               .watchers
-              .record_directory(&path, birthtime, mtime, true)
+              .record_directory(&path, birthtime, baseline_mtime, true)
           });
           if self.forget_if_orphaned(&path) {
             break;
@@ -87,12 +93,7 @@ impl PathManager {
             mtime_accuracy(mtime);
           }
           // watchpack's initial `setDirectory` checks the birthtime.
-          if changed_since.is_some_and(|since| {
-            metadata
-              .created()
-              .or_else(|_| metadata.modified())
-              .is_ok_and(|birthtime| mtime_safe_time(birthtime) >= since)
-          }) {
+          if dir_changed {
             changed.push(path.clone());
           }
           pending.push((path, ancestry.clone(), false));

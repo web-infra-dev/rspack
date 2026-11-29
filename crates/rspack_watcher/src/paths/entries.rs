@@ -88,8 +88,9 @@ impl PathManager {
   }
 
   /// Demote a directory subscription that was unregistered while still covered
-  /// by an ancestor context: record it as a subdirectory or as a context file
-  /// (when `follow_symlinks` is false and the path is a directory symlink).
+  /// by an ancestor context: record it as a subdirectory, or clear any stale
+  /// subdirectory link when it is a file/symlink on disk (leaving its existing
+  /// context file record or in-flight live event intact).
   /// Returns `true` when `norm_dir` remains recorded as a context subdirectory.
   pub(super) fn demote_removed_directory(&self, norm_dir: &InternedPath) -> bool {
     let os_path = os_dir_path(norm_dir);
@@ -118,12 +119,7 @@ impl PathManager {
       });
       true
     } else {
-      let mtime = metadata.modified().or_else(|_| metadata.created()).ok();
-      self.record(norm_dir, || {
-        self
-          .watchers
-          .record_context_file(norm_dir, mtime, true, true)
-      });
+      self.watchers.clear_context_subdirectory(norm_dir);
       false
     }
   }

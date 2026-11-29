@@ -136,9 +136,13 @@ impl Scanner {
             mtime_safe_time(time) >= start_ms
           });
           if is_dir {
-            path_manager.set_reported_directory(&path, mtime);
             if changed {
+              path_manager.set_reported_directory(&path, mtime);
               created.push(path);
+            } else {
+              // Existence-only for snapshots; leave mtime unconfirmed so a
+              // concurrent live Create/Rename event is not deduplicated (#57).
+              path_manager.set_reported_directory(&path, None);
             }
           } else if let Some(mtime) = mtime {
             if changed {

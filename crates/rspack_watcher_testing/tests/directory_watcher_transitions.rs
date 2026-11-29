@@ -1,0 +1,448 @@
+use std::{
+  fs,
+  path::Path,
+  sync::{Arc, Mutex},
+  time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use rspack_paths::InternedPath;
+use rspack_util::fx_hash::FxHashSet;
+use rspack_watcher::{
+  EventAggregateHandler, EventHandler, FsEventKind, FsWatcher, TimeInfoEntry, testing::*,
+};
+
+#[derive(Clone, Default)]
+struct EventRecorder(Arc<Mutex<Vec<String>>>);
+
+impl EventAggregateHandler for EventRecorder {
+  fn on_event_handle(&self, changed: FxHashSet<String>, _: FxHashSet<String>) {
+    self.0.lock().expect("lock recorder").extend(changed);
+  }
+}
+
+impl EventHandler for EventRecorder {}
+
+impl EventRecorder {
+  fn clear(&self) {
+    self.0.lock().expect("lock recorder").clear();
+  }
+
+  fn has_changed(&self, path: &Path) -> bool {
+    self
+      .0
+      .lock()
+      .expect("lock recorder")
+      .iter()
+      .any(|entry| Path::new(entry) == path)
+  }
+}
+
+#[derive(Default)]
+struct WatchUpdate<'a> {
+  files_added: &'a [&'a Path],
+  files_removed: &'a [&'a Path],
+  dirs_added: &'a [&'a Path],
+  dirs_removed: &'a [&'a Path],
+  missing_added: &'a [&'a Path],
+  missing_removed: &'a [&'a Path],
+}
+
+fn time_info_state(watcher: &FsWatcher, path: &Path) -> (Option<u64>, bool) {
+  let (file_timestamps, _) = watcher.collect_time_info_entries();
+  match file_timestamps
+    .into_iter()
+    .find(|(name, _)| Path::new(name) == path)
+  {
+    Some((_, TimeInfoEntry::Entry { timestamp, .. })) => (Some(timestamp), false),
+    Some((_, TimeInfoEntry::ExistenceOnlyTimeEntry)) => (None, true),
+    _ => (None, false),
+  }
+}
+
+fn intern(path: impl AsRef<Path>) -> InternedPath {
+  InternedPath::from(path.as_ref())
+}
+
+fn write_file_with_mtime(path: &Path, mtime: SystemTime) {
+  fs::File::create(path)
+    .expect("create file")
+    .set_modified(mtime)
+    .expect("set mtime");
+}
+
+async fn apply_watch(watcher: &FsWatcher, recorder: &EventRecorder, update: WatchUpdate<'_>) {
+  let to_iter = |paths: &[&Path]| paths.iter().map(intern).collect::<Vec<_>>().into_iter();
+  watcher
+    .watch(
+      (to_iter(update.files_added), to_iter(update.files_removed)),
+      (to_iter(update.dirs_added), to_iter(update.dirs_removed)),
+      (
+        to_iter(update.missing_added),
+        to_iter(update.missing_removed),
+      ),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+}
+
+async fn wait_until(mut predicate: impl FnMut() -> bool) {
+  let deadline = Instant::now() + Duration::from_secs(5);
+  while !predicate() {
+    assert!(Instant::now() < deadline, "timed out waiting for condition");
+    tokio::time::sleep(Duration::from_millis(15)).await;
+  }
+}
+
+#[tokio::test]
+async fn context_entry_replaced_by_directory_and_back_to_file_keeps_notifying() {
+  let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp.path().canonicalize().expect("canonicalize");
+  let templates = root.join("templates");
+  let item = templates.join("item");
+  let staging = root.join("staging");
+  fs::create_dir(&templates).expect("create templates");
+  write_file_with_mtime(&item, old);
+  write_file_with_mtime(&staging, old);
+
+  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let recorder = EventRecorder::default();
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      dirs_added: &[&templates],
+      ..Default::default()
+    },
+  )
+  .await;
+  assert!(time_info_state(&watcher, &item).0.is_some());
+
+  // Replace file with directory while Remove is observed after mkdir (normalized to Change).
+  fs::remove_file(&item).expect("remove file");
+  fs::create_dir(&item).expect("create dir");
+  watcher.trigger_event(&intern(&item), FsEventKind::Remove);
+  wait_until(|| time_info_state(&watcher, &item).1).await;
+
+  // Replace directory back with a file via Change event (non-Remove origin) so
+  // `unsubscribe_parent` must clear `last_watch_event` rather than leaking the DW.
+  fs::remove_dir(&item).expect("remove dir");
+  fs::rename(&staging, &item).expect("rename staging to item");
+  recorder.clear();
+  watcher.trigger_event(&intern(&item), FsEventKind::Change);
+  wait_until(|| time_info_state(&watcher, &item).0.is_some() && recorder.has_changed(&templates))
+    .await;
+
+  // Subsequent writes to the restored file must continue notifying the context.
+  recorder.clear();
+  write_file_with_mtime(&item, old + Duration::from_secs(120));
+  watcher.trigger_event(&intern(&item), FsEventKind::Change);
+  wait_until(|| recorder.has_changed(&templates)).await;
+
+  let (file_timestamps, directory_timestamps) = watcher.collect_time_info_entries();
+  assert!(
+    !directory_timestamps
+      .iter()
+      .any(|(name, _)| Path::new(name) == item)
+  );
+  assert_eq!(
+    file_timestamps
+      .iter()
+      .filter(|(name, _)| Path::new(name) == item)
+      .count(),
+    1
+  );
+
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      dirs_removed: &[&templates],
+      ..Default::default()
+    },
+  )
+  .await;
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unwatching_directory_symlink_before_parent_preserves_registered_file_timestamp() {
+  let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp.path().canonicalize().expect("canonicalize");
+  let parent = root.join("assets");
+  let target = root.join("shared");
+  let link = parent.join("link");
+  fs::create_dir(&parent).expect("create parent");
+  fs::create_dir(&target).expect("create target");
+  fs::File::open(&target)
+    .expect("open target")
+    .set_modified(old)
+    .expect("set target mtime");
+  std::os::unix::fs::symlink(&target, &link).expect("create symlink");
+
+  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let recorder = EventRecorder::default();
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      files_added: &[&link],
+      dirs_added: &[&parent, &link],
+      ..Default::default()
+    },
+  )
+  .await;
+
+  // Stamp `link`'s DirectoryWatcher `last_watch_event` before demoting it to a context file.
+  watcher.trigger_event(&intern(&link), FsEventKind::Change);
+  tokio::time::sleep(Duration::from_millis(80)).await;
+
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      dirs_removed: &[&link],
+      ..Default::default()
+    },
+  )
+  .await;
+  assert!(time_info_state(&watcher, &link).0.is_some());
+
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      dirs_removed: &[&parent],
+      ..Default::default()
+    },
+  )
+  .await;
+  assert!(time_info_state(&watcher, &link).0.is_some());
+  assert!(!time_info_state(&watcher, &link).1);
+
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      files_removed: &[&link],
+      ..Default::default()
+    },
+  )
+  .await;
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stale_file_mtime_does_not_override_scanned_directory_baseline() {
+  let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+  let dir_mtime = old + Duration::from_secs(30);
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp.path().canonicalize().expect("canonicalize");
+  let out_dir = root.join("out");
+  let item = out_dir.join("item");
+  let stage = root.join("stage");
+  let sentinel = root.join("sentinel");
+  fs::create_dir(&out_dir).expect("create out_dir");
+  fs::create_dir(&stage).expect("create stage");
+  fs::File::open(&stage)
+    .expect("open stage dir")
+    .set_modified(dir_mtime)
+    .expect("set stage dir mtime");
+  write_file_with_mtime(&item, old);
+  write_file_with_mtime(&sentinel, old);
+
+  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let recorder = EventRecorder::default();
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      files_added: &[&sentinel],
+      missing_added: &[&item],
+      ..Default::default()
+    },
+  )
+  .await;
+  wait_until(|| time_info_state(&watcher, &item).0.is_some()).await;
+
+  fs::remove_file(&item).expect("remove item file");
+  fs::rename(&stage, &item).expect("rename stage to item");
+
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      dirs_added: &[&out_dir],
+      ..Default::default()
+    },
+  )
+  .await;
+  wait_until(|| time_info_state(&watcher, &item).1).await;
+
+  // Flush any in-flight scan/OS aggregate batch from replacing `item` before testing aged suppression.
+  write_file_with_mtime(&sentinel, old + Duration::from_secs(45));
+  watcher.trigger_event(&intern(&sentinel), FsEventKind::Change);
+  wait_until(|| recorder.has_changed(&sentinel)).await;
+  tokio::time::sleep(Duration::from_millis(80)).await;
+
+  recorder.clear();
+  write_file_with_mtime(&sentinel, old + Duration::from_secs(60));
+  watcher.trigger_event(&intern(&item), FsEventKind::Change);
+  watcher.trigger_event(&intern(&sentinel), FsEventKind::Change);
+  wait_until(|| recorder.has_changed(&sentinel)).await;
+  assert!(!recorder.has_changed(&item));
+
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      files_removed: &[&sentinel],
+      dirs_removed: &[&out_dir],
+      missing_removed: &[&item],
+      ..Default::default()
+    },
+  )
+  .await;
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn missing_directory_backfilled_with_old_mtime_keeps_live_create_event() {
+  let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp.path().canonicalize().expect("canonicalize");
+  let optional = root.join("optional");
+  let generated = optional.join("generated");
+  let sentinel = root.join("sentinel");
+  fs::create_dir(&optional).expect("create optional");
+  fs::create_dir(&generated).expect("create generated");
+  fs::File::open(&generated)
+    .expect("open generated")
+    .set_modified(old)
+    .expect("set generated mtime");
+  write_file_with_mtime(&sentinel, old);
+
+  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let recorder = EventRecorder::default();
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      files_added: &[&sentinel],
+      missing_added: &[&generated],
+      ..Default::default()
+    },
+  )
+  .await;
+  wait_until(|| time_info_state(&watcher, &generated).1).await;
+
+  // Flush any initial scan batch before simulating the concurrent live Create event (#57).
+  write_file_with_mtime(&sentinel, old + Duration::from_secs(10));
+  watcher.trigger_event(&intern(&sentinel), FsEventKind::Change);
+  wait_until(|| recorder.has_changed(&sentinel)).await;
+  tokio::time::sleep(Duration::from_millis(80)).await;
+
+  recorder.clear();
+  watcher.trigger_event(&intern(&generated), FsEventKind::Create);
+  wait_until(|| recorder.has_changed(&generated)).await;
+
+  // Once the live event confirms the directory baseline, an aged unchanged event is suppressed (#53).
+  recorder.clear();
+  write_file_with_mtime(&sentinel, old + Duration::from_secs(20));
+  watcher.trigger_event(&intern(&generated), FsEventKind::Change);
+  watcher.trigger_event(&intern(&sentinel), FsEventKind::Change);
+  wait_until(|| recorder.has_changed(&sentinel)).await;
+  assert!(!recorder.has_changed(&generated));
+
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      files_removed: &[&sentinel],
+      missing_removed: &[&generated],
+      ..Default::default()
+    },
+  )
+  .await;
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn retargeting_symlink_while_unwatching_its_directory_keeps_parent_notified() {
+  let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp.path().canonicalize().expect("canonicalize");
+  let parent = root.join("templates");
+  let target_a = root.join("target-a");
+  let target_b = root.join("target-b");
+  let link = parent.join("current");
+  let staged = root.join("staged");
+  let sentinel = root.join("sentinel");
+  for dir in [&parent, &target_a, &target_b] {
+    fs::create_dir(dir).expect("create dir");
+  }
+  write_file_with_mtime(&sentinel, old);
+  std::os::unix::fs::symlink(&target_a, &link).expect("create link");
+  tokio::time::sleep(Duration::from_millis(50)).await;
+  std::os::unix::fs::symlink(&target_b, &staged).expect("create staged");
+  // Ensure both symlink mtimes are aged beyond filesystem accuracy so #58's suppression check engages.
+  tokio::time::sleep(Duration::from_millis(2100)).await;
+
+  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let recorder = EventRecorder::default();
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      files_added: &[&sentinel],
+      dirs_added: &[&parent, &link],
+      ..Default::default()
+    },
+  )
+  .await;
+  wait_until(|| time_info_state(&watcher, &link).0.is_some()).await;
+  tokio::time::sleep(Duration::from_millis(80)).await;
+
+  recorder.clear();
+  fs::rename(&staged, &link).expect("retarget link");
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      dirs_removed: &[&link],
+      ..Default::default()
+    },
+  )
+  .await;
+  watcher.trigger_event(&intern(&link), FsEventKind::Change);
+  wait_until(|| recorder.has_changed(&parent)).await;
+
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      files_removed: &[&sentinel],
+      dirs_removed: &[&parent],
+      ..Default::default()
+    },
+  )
+  .await;
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+
+  watcher.close().await.expect("close watcher");
+}
