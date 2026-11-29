@@ -78,7 +78,9 @@ export interface WorkerNotificationMessage {
     | RequestType.AddMissingDependency
     | RequestType.AddBuildDependency
     | RequestType.ClearDependencies
-    | RequestType.GetLogger;
+    | RequestType.GetLogger
+    | RequestType.EmitWarning
+    | RequestType.EmitError;
   data: WorkerArgs;
 }
 

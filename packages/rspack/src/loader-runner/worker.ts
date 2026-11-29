@@ -238,10 +238,10 @@ async function loaderImpl(
   } as LoaderContext['getLogger'];
 
   loaderContext.emitError = function emitError(err) {
-    sendRequest(RequestType.EmitError, serializeError(err));
+    sendRequest.notify(RequestType.EmitError, serializeError(err));
   };
   loaderContext.emitWarning = function emitWarning(warning) {
-    sendRequest(RequestType.EmitWarning, serializeError(warning));
+    sendRequest.notify(RequestType.EmitWarning, serializeError(warning));
   };
   loaderContext.emitFile = function emitFile(
     name,
