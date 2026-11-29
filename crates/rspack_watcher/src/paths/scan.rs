@@ -80,11 +80,8 @@ impl PathManager {
           }
           // watchpack's initial `setDirectory` checks the birthtime after `mtime_accuracy` narrows `FS_ACCURACY`.
           let dir_changed = changed_since.is_some_and(|since| mtime_safe_time(birthtime) >= since);
-          let baseline_mtime = if changed_since.is_some() && !dir_changed {
-            None
-          } else {
-            mtime
-          };
+          // Only a scanned directory that actually emits a change event establishes an mtime baseline (#60).
+          let baseline_mtime = if dir_changed { mtime } else { None };
           self.record(&path, || {
             self
               .watchers

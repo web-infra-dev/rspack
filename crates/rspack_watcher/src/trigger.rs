@@ -399,12 +399,10 @@ impl EventProcessor {
             continue;
           }
 
-          if is_registered {
-            if finder.files.contains(&entry_path)
-              && !self.path_manager.has_mtime_changed(&entry_path)
-            {
-              continue;
-            }
+          let should_report = is_registered
+            && (!finder.files.contains(&entry_path)
+              || self.path_manager.has_mtime_changed(&entry_path));
+          if should_report {
             let associated = finder.find_associated_event(&entry_path, FsEventKind::Create);
             if !associated.is_empty() {
               recovered.push(FsEvent {

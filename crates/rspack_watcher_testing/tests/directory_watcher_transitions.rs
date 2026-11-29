@@ -446,3 +446,140 @@ async fn retargeting_symlink_while_unwatching_its_directory_keeps_parent_notifie
 
   watcher.close().await.expect("close watcher");
 }
+
+#[tokio::test]
+async fn moving_directory_over_registered_file_tree_discovers_nested_missing_leaf() {
+  let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp.path().canonicalize().expect("canonicalize");
+  let context = root.join("assets");
+  let tree = context.join("tree");
+  let feature_file = tree.join("feature");
+  let missing_leaf = feature_file.join("index.js");
+  let old_tree = root.join("previous");
+  let staged = root.join("staged");
+  let staged_feature = staged.join("feature");
+  let staged_leaf = staged_feature.join("index.js");
+
+  fs::create_dir_all(&tree).expect("create tree");
+  fs::create_dir_all(&staged_feature).expect("create staged feature");
+  write_file_with_mtime(&feature_file, old);
+  write_file_with_mtime(&staged_leaf, old);
+  #[cfg(unix)]
+  fs::File::open(&staged_feature)
+    .expect("open staged feature")
+    .set_modified(old)
+    .expect("set staged feature mtime");
+
+  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let recorder = EventRecorder::default();
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      files_added: &[&feature_file],
+      dirs_added: &[&context],
+      missing_added: &[&missing_leaf],
+      ..Default::default()
+    },
+  )
+  .await;
+  wait_until(|| time_info_state(&watcher, &feature_file).0.is_some()).await;
+  tokio::time::sleep(Duration::from_millis(80)).await;
+
+  fs::rename(&tree, &old_tree).expect("move tree away");
+  watcher.trigger_event(&intern(&tree), FsEventKind::Remove);
+  wait_until(|| time_info_state(&watcher, &feature_file).0.is_none()).await;
+  tokio::time::sleep(Duration::from_millis(80)).await;
+
+  recorder.clear();
+  fs::rename(&staged, &tree).expect("move staged tree into place");
+  watcher.trigger_event(&intern(&tree), FsEventKind::Create);
+  wait_until(|| recorder.has_changed(&context) && recorder.has_changed(&missing_leaf)).await;
+  assert!(time_info_state(&watcher, &missing_leaf).0.is_some());
+
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      files_removed: &[&feature_file],
+      dirs_removed: &[&context],
+      missing_removed: &[&missing_leaf],
+      ..Default::default()
+    },
+  )
+  .await;
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn replacing_directory_symlink_with_directory_while_unwatching_keeps_parent_notified() {
+  let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+  let aged_dir_mtime = old + Duration::from_secs(900);
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp.path().canonicalize().expect("canonicalize");
+  let parent = root.join("templates");
+  let shared = root.join("shared");
+  let link = parent.join("current");
+  let staged = root.join("staged");
+  let sentinel = root.join("sentinel");
+  for dir in [&parent, &shared, &staged] {
+    fs::create_dir(dir).expect("create dir");
+  }
+  write_file_with_mtime(&sentinel, old);
+  write_file_with_mtime(&staged.join("template.txt"), aged_dir_mtime);
+  fs::File::open(&staged)
+    .expect("open staged dir")
+    .set_modified(aged_dir_mtime)
+    .expect("set staged dir mtime");
+  std::os::unix::fs::symlink(&shared, &link).expect("create link");
+
+  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let recorder = EventRecorder::default();
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      files_added: &[&link, &sentinel],
+      dirs_added: &[&parent, &link],
+      ..Default::default()
+    },
+  )
+  .await;
+  wait_until(|| time_info_state(&watcher, &link).0.is_some()).await;
+  tokio::time::sleep(Duration::from_millis(80)).await;
+
+  fs::remove_file(&link).expect("unlink symlink");
+  fs::rename(&staged, &link).expect("materialize directory");
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      dirs_removed: &[&link],
+      ..Default::default()
+    },
+  )
+  .await;
+
+  recorder.clear();
+  watcher.trigger_event(&intern(&link), FsEventKind::Change);
+  wait_until(|| recorder.has_changed(&parent)).await;
+  assert!(time_info_state(&watcher, &link).1);
+
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      files_removed: &[&link, &sentinel],
+      dirs_removed: &[&parent],
+      ..Default::default()
+    },
+  )
+  .await;
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+
+  watcher.close().await.expect("close watcher");
+}

@@ -95,10 +95,12 @@ impl PathManager {
   pub(super) fn demote_removed_directory(&self, norm_dir: &InternedPath) -> bool {
     let os_path = os_dir_path(norm_dir);
     let Ok(lstat) = std::fs::symlink_metadata(&os_path) else {
+      self.watchers.clear_context_subdirectory(norm_dir);
       return false;
     };
     let (is_dir, metadata) = if lstat.is_symlink() && self.follow_symlinks {
       let Ok(target_meta) = std::fs::metadata(&os_path) else {
+        self.watchers.clear_context_subdirectory(norm_dir);
         return false;
       };
       (target_meta.is_dir(), target_meta)
@@ -112,10 +114,11 @@ impl PathManager {
         .ok()
         .or(dir_mtime)
         .unwrap_or(SystemTime::UNIX_EPOCH);
+      // Demotion does not notify the build; keep mtime unconfirmed so a queued live event is not deduplicated (#61).
       self.record(norm_dir, || {
         self
           .watchers
-          .record_directory(norm_dir, birthtime, dir_mtime, true)
+          .record_directory(norm_dir, birthtime, None, true)
       });
       true
     } else {
