@@ -1210,7 +1210,7 @@ impl Module for ConcatenatedModule {
                 .collect::<Vec<_>>(),
               match_info.deferred_import,
               match_info.call,
-              !match_info.direct_import,
+              !match_info.direct_import || match_info.this_free,
               build_meta.strict_esm_module(),
               match_info.asi_safe,
             );
@@ -2409,7 +2409,7 @@ impl ConcatenatedModule {
     export_name: Vec<Atom>,
     dep_deferred: bool,
     as_call: bool,
-    call_context: bool,
+    allow_receiver: bool,
     strict_esm_module: bool,
     asi_safe: Option<bool>,
   ) -> FinalNameResult {
@@ -2468,7 +2468,7 @@ impl ConcatenatedModule {
         (reference, is_property_access)
       }
     };
-    if is_property_access && as_call && !call_context {
+    if is_property_access && as_call && !allow_receiver {
       let res = if asi_safe.unwrap_or_default() {
         format!("(0,{reference})")
       } else if let Some(_asi_safe) = asi_safe {
