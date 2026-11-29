@@ -16,7 +16,12 @@ impl PathManager {
   /// `checkStartTime`): they changed before the watch was active, so no event
   /// will come for them.
   pub async fn scan_contexts(&self, start_time: SystemTime) -> Vec<InternedPath> {
-    let contexts: Vec<InternedPath> = self.directories.added.iter().map(|p| p.clone()).collect();
+    let contexts: Vec<InternedPath> = self
+      .directories
+      .added
+      .iter()
+      .map(|path| path.clone())
+      .collect();
     self
       .scan_below(contexts, false, Some(system_time_to_millis(start_time)))
       .await

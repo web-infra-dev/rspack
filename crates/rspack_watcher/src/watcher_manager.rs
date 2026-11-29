@@ -21,28 +21,31 @@ pub trait ContextLookup {
 }
 
 pub fn normalize_dir_path(path: &InternedPath) -> InternedPath {
-  let b = path.as_os_str().as_encoded_bytes();
+  let bytes = path.as_os_str().as_encoded_bytes();
   #[cfg(not(unix))]
-  return if matches!(b.last(), Some(b'/' | b'\\')) {
+  return if matches!(bytes.last(), Some(b'/' | b'\\')) {
     InternedPath::from(path.as_path().components().collect::<std::path::PathBuf>())
   } else {
     path.clone()
   };
   #[cfg(unix)]
   {
-    if b.last() != Some(&b'/') {
+    if bytes.last() != Some(&b'/') {
       return path.clone();
     }
-    let len = b.iter().rposition(|&c| c != b'/').map_or(1, |i| i + 1);
-    InternedPath::from(Path::new(std::ffi::OsStr::from_bytes(&b[..len])))
+    let len = bytes
+      .iter()
+      .rposition(|&byte| byte != b'/')
+      .map_or(1, |index| index + 1);
+    InternedPath::from(Path::new(std::ffi::OsStr::from_bytes(&bytes[..len])))
   }
 }
 
-pub(crate) fn os_dir_path(p: &Path) -> Cow<'_, Path> {
+pub(crate) fn os_dir_path(path: &Path) -> Cow<'_, Path> {
   #[cfg(windows)]
-  return Cow::Owned(p.components().collect());
+  return Cow::Owned(path.components().collect());
   #[cfg(not(windows))]
-  Cow::Borrowed(p)
+  Cow::Borrowed(path)
 }
 
 pub(crate) enum MemberRemoval {
@@ -207,6 +210,22 @@ impl WatcherManager {
       watcher.context_files.insert(norm);
       updated
     })
+  }
+
+  pub(crate) fn clear_context_subdirectory(&self, path: &InternedPath) {
+    let norm = normalize_dir_path(path);
+    let mut was_directory = false;
+    if let Some(parent) = DirectoryWatcher::owner(&norm) {
+      self.update_watcher(&parent, |watcher| {
+        was_directory = watcher.directories.remove(&norm);
+        if was_directory {
+          watcher.directory_safe_times.remove(&norm);
+        }
+      });
+    }
+    if was_directory {
+      self.unsubscribe_parent(&norm);
+    }
   }
 
   pub(crate) fn has_member(&self, path: &InternedPath) -> bool {

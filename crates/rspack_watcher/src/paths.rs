@@ -211,6 +211,10 @@ impl PathManager {
     self
   }
 
+  pub(crate) fn follow_symlinks(&self) -> bool {
+    self.follow_symlinks
+  }
+
   /// Reset the per-`watch()` diff. File records live with their subscriptions
   /// so a delayed event can still report a write made between watch cycles.
   pub fn reset(&self) {
@@ -384,7 +388,7 @@ impl PathManager {
     self
       .watchers
       .get(&norm)
-      .is_some_and(|w| w.is_active_directory())
+      .is_some_and(|watcher| watcher.is_active_directory())
       || self.registered_ancestors.contains_key(&norm)
   }
 
@@ -463,35 +467,36 @@ impl PathManager {
     // fresh stat would reopen the rewatch-gap race `set_file_time_if_absent`
     // guards against. A path still below a registered context keeps its
     // record: the context reports it.
-    let removed_files: Vec<InternedPath> = self.files.removed.iter().map(|p| p.clone()).collect();
+    let removed_files: Vec<InternedPath> =
+      self.files.removed.iter().map(|path| path.clone()).collect();
     for path in &removed_files {
       self.prune_file_record(path, self.missing.all.contains(path));
     }
-    let removed_missing: Vec<InternedPath> =
-      self.missing.removed.iter().map(|p| p.clone()).collect();
+    let removed_missing: Vec<InternedPath> = self
+      .missing
+      .removed
+      .iter()
+      .map(|path| path.clone())
+      .collect();
     for path in &removed_missing {
       if !self.files.all.contains(path) {
         self.prune_file_record(path, false);
       }
     }
-    let removed_dirs: Vec<InternedPath> =
-      self.directories.removed.iter().map(|p| p.clone()).collect();
+    let removed_dirs: Vec<InternedPath> = self
+      .directories
+      .removed
+      .iter()
+      .map(|path| path.clone())
+      .collect();
     for dir in &removed_dirs {
       let norm_dir = normalize_dir_path(dir);
-      // Still below a registered context and on disk: it stays reported, as a
-      // directory found there, and keeps its event clock. Absent, it is
-      // forgotten, so it is scanned as a new directory when it comes back.
+      // Still below a registered context and on disk: it stays reported as a
+      // context member (directory or symlink file), and keeps its event clock.
+      // Absent, it is forgotten, so it is scanned as new when it comes back.
       let absent = self.absent_directories.remove(dir).is_some();
       if !absent && self.is_below_context(&norm_dir) {
-        let dir_mtime = disk_mtime(&norm_dir);
-        self.record(&norm_dir, || {
-          self.watchers.record_directory(
-            &norm_dir,
-            dir_mtime.unwrap_or(SystemTime::UNIX_EPOCH),
-            dir_mtime,
-            true,
-          )
-        });
+        self.demote_removed_directory(&norm_dir);
       } else if !self.watchers.is_explicit_context(&norm_dir) {
         self.watchers.clear_event_time(&norm_dir);
       }
@@ -514,54 +519,6 @@ impl PathManager {
     if !below_context && !keep_reported {
       self.unindex_record(path);
     }
-  }
-
-  /// A context was unregistered: forget what its scan found below it, except
-  /// what another still-registered context also covers.
-  fn forget_context_entries_under(&self, dir: &InternedPath) {
-    let norm_dir = normalize_dir_path(dir);
-    if self.watchers.is_explicit_context(&norm_dir) {
-      return;
-    }
-    let _index = self.lock_index();
-    let mut subtree = Vec::new();
-    let mut pending = vec![norm_dir.clone()];
-    while let Some(path) = pending.pop() {
-      if let Some(children) = self.recorded_children.get(&path) {
-        pending.extend(children.iter().cloned());
-      }
-      subtree.push(path);
-    }
-    for path in &subtree {
-      if self.is_below_context(path) {
-        continue;
-      }
-      if self.watchers.is_explicit_context(path) {
-        // A directory symlink can still export both its scanned file time and its own context.
-        self
-          .watchers
-          .remove_member(path, true, MemberRemoval::DetachParentContext);
-        self.unlink_unrecorded(path);
-        continue;
-      }
-      let keep = self.files.all.contains(path) || self.missing.all.contains(path);
-      let removal = if keep {
-        MemberRemoval::KeepRegisteredFile
-      } else {
-        MemberRemoval::Clear {
-          record_removed_time: false,
-        }
-      };
-      let removed = self.watchers.remove_member(path, true, removal);
-      if removed.file && !keep {
-        self.file_times.clear(path, |record| record.time = None);
-      }
-      if removed.directory {
-        self.watchers.clear_event_time(path);
-      }
-      self.unlink_unrecorded(path);
-    }
-    self.watchers.update_watcher(&norm_dir, |_| {});
   }
 
   /// Create a new `PathAccessor` to access the current state of paths, directories, and missing paths.

@@ -72,6 +72,9 @@ impl PathManager {
       }
       return true;
     }
+    if !metadata.is_symlink() || !self.follow_symlinks {
+      self.watchers.clear_context_subdirectory(path);
+    }
     let mtime = metadata.modified().or_else(|_| metadata.created()).ok();
     if judged || mtime.is_none() {
       self.record(path, || {
@@ -82,5 +85,91 @@ impl PathManager {
     self.record(path, || {
       self.watchers.record_context_file(path, mtime, false, false)
     })
+  }
+
+  /// Demote a directory subscription that was unregistered while still covered
+  /// by an ancestor context: record it as a subdirectory or as a context file
+  /// (when `follow_symlinks` is false and the path is a directory symlink).
+  pub(super) fn demote_removed_directory(&self, norm_dir: &InternedPath) {
+    let os_path = os_dir_path(norm_dir);
+    let Ok(lstat) = std::fs::symlink_metadata(&os_path) else {
+      return;
+    };
+    let (is_dir, metadata) = if lstat.is_symlink() && self.follow_symlinks {
+      let Ok(target_meta) = std::fs::metadata(&os_path) else {
+        return;
+      };
+      (target_meta.is_dir(), target_meta)
+    } else {
+      (lstat.is_dir(), lstat)
+    };
+    if is_dir {
+      let dir_mtime = metadata.modified().ok();
+      let birthtime = metadata
+        .created()
+        .ok()
+        .or(dir_mtime)
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+      self.record(norm_dir, || {
+        self
+          .watchers
+          .record_directory(norm_dir, birthtime, dir_mtime, true)
+      });
+    } else {
+      let mtime = metadata.modified().or_else(|_| metadata.created()).ok();
+      self.record(norm_dir, || {
+        self
+          .watchers
+          .record_context_file(norm_dir, mtime, true, true)
+      });
+    }
+  }
+
+  /// A context was unregistered: forget what its scan found below it, except
+  /// what another still-registered context also covers.
+  pub(super) fn forget_context_entries_under(&self, dir: &InternedPath) {
+    let norm_dir = normalize_dir_path(dir);
+    if self.watchers.is_explicit_context(&norm_dir) {
+      return;
+    }
+    let _index = self.lock_index();
+    let mut subtree = Vec::new();
+    let mut pending = vec![norm_dir.clone()];
+    while let Some(path) = pending.pop() {
+      if let Some(children) = self.recorded_children.get(&path) {
+        pending.extend(children.iter().cloned());
+      }
+      subtree.push(path);
+    }
+    for path in &subtree {
+      if self.is_below_context(path) {
+        continue;
+      }
+      if self.watchers.is_explicit_context(path) {
+        // A directory symlink can still export both its scanned file time and its own context.
+        self
+          .watchers
+          .remove_member(path, true, MemberRemoval::DetachParentContext);
+        self.unlink_unrecorded(path);
+        continue;
+      }
+      let keep = self.files.all.contains(path) || self.missing.all.contains(path);
+      let removal = if keep {
+        MemberRemoval::KeepRegisteredFile
+      } else {
+        MemberRemoval::Clear {
+          record_removed_time: false,
+        }
+      };
+      let removed = self.watchers.remove_member(path, true, removal);
+      if removed.file && !keep {
+        self.file_times.clear(path, |record| record.time = None);
+      }
+      if removed.directory {
+        self.watchers.clear_event_time(path);
+      }
+      self.unlink_unrecorded(path);
+    }
+    self.watchers.update_watcher(&norm_dir, |_| {});
   }
 }

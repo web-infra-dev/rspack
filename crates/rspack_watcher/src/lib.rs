@@ -483,11 +483,11 @@ impl FsWatcherInner {
     // `.1` is `files.added` — the diff set populated by `update()` and
     // cleared by `reset()`. In steady state (no add/remove churn) this
     // is empty and the loop is a no-op.
-    let paths: Vec<_> = accessor.files().1.iter().map(|p| p.clone()).collect();
+    let paths: Vec<_> = accessor.files().1.iter().map(|path| path.clone()).collect();
     for path in paths {
       if let Ok(mtime) = crate::watcher_manager::os_dir_path(&path)
         .metadata()
-        .and_then(|m| m.modified().or_else(|_| m.created()))
+        .and_then(|metadata| metadata.modified().or_else(|_| metadata.created()))
       {
         self.path_manager.set_file_time_if_absent(path, mtime);
       }

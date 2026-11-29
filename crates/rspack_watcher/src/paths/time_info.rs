@@ -93,11 +93,11 @@ impl FileRecord {
     initial: bool,
     ignore_when_equal: bool,
   ) -> bool {
-    // Seeing the file again clears a reported absence. A scan that only
-    // records its time must still let the file's first event through.
+    // Seeing the file again clears a reported absence or stale directory baseline.
+    // A scan that only records its time must still let the file's first event through.
     self.clear_absent();
     if matches!(self.reported, ReportedBaseline::Directory(_)) {
-      return false;
+      self.reported = ReportedBaseline::Unknown;
     }
     if ignore_when_equal && self.time.is_some_and(|time| time.mtime == mtime) {
       return false;
@@ -199,13 +199,22 @@ impl PathManager {
   pub fn set_reported_file_time(&self, path: &InternedPath, mtime: SystemTime) {
     self.record(path, || {
       let mut record = self.file_times.record(path);
-      if matches!(record.reported, ReportedBaseline::Directory(_)) {
-        record.reported = ReportedBaseline::Directory(Some(mtime));
-        record.time = None;
-        return;
-      }
       record.reported = ReportedBaseline::Present(mtime);
       record.set_time(mtime, true, true);
+    });
+  }
+
+  /// Record a registered-missing directory discovered on disk so snapshots
+  /// report existence-only without overwriting it with a file timestamp.
+  pub fn set_reported_directory(&self, path: &InternedPath, mtime: Option<SystemTime>) {
+    self.record(path, || {
+      let mut record = self.file_times.record(path);
+      let dir_mtime = match record.reported {
+        ReportedBaseline::Directory(existing) => existing.or(mtime),
+        _ => mtime,
+      };
+      record.reported = ReportedBaseline::Directory(dir_mtime);
+      record.time = None;
     });
   }
 
@@ -505,6 +514,6 @@ impl PathManager {
 pub(crate) fn disk_mtime(path: &InternedPath) -> Option<SystemTime> {
   os_dir_path(path)
     .metadata()
-    .and_then(|m| m.modified().or_else(|_| m.created()))
+    .and_then(|metadata| metadata.modified().or_else(|_| metadata.created()))
     .ok()
 }
