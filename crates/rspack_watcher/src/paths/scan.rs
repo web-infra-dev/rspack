@@ -75,6 +75,10 @@ impl PathManager {
             .or_else(|_| metadata.modified())
             .unwrap_or(SystemTime::UNIX_EPOCH);
           let mtime = metadata.modified().ok();
+          if let Some(mtime) = mtime {
+            mtime_accuracy(mtime);
+          }
+          // watchpack's initial `setDirectory` checks the birthtime after `mtime_accuracy` narrows `FS_ACCURACY`.
           let dir_changed = changed_since.is_some_and(|since| mtime_safe_time(birthtime) >= since);
           let baseline_mtime = if changed_since.is_some() && !dir_changed {
             None
@@ -89,10 +93,6 @@ impl PathManager {
           if self.forget_if_orphaned(&path) {
             break;
           }
-          if let Some(mtime) = mtime {
-            mtime_accuracy(mtime);
-          }
-          // watchpack's initial `setDirectory` checks the birthtime.
           if dir_changed {
             changed.push(path.clone());
           }
