@@ -364,20 +364,29 @@ export const run = async (
         mainSyncPort?.close();
         reject(error);
       };
-      const pendingRequests: Map<number, Promise<any>> = new Map();
+      let pendingRequests: Map<number, Promise<any>> | undefined;
+      // Keep settled results available for a later synchronous read by ID.
+      let activeRequests = 0;
+
+      function finishTask(message: WorkerDoneMessage | WorkerDoneErrorMessage) {
+        mainPort.close();
+        mainSyncPort?.close();
+        if (message.type === 'done') {
+          resolve(message.data);
+        } else {
+          reject(deserializeError(message.error));
+        }
+      }
+
       mainPort.on('message', (message: WorkerMessage) => {
-        if (isWorkerDoneMessage(message)) {
-          Promise.allSettled(pendingRequests.values()).then(() => {
-            mainPort.close();
-            mainSyncPort?.close();
-            resolve(message.data);
-          });
-        } else if (isWorkerDoneErrorMessage(message)) {
-          Promise.allSettled(pendingRequests.values()).then(() => {
-            mainPort.close();
-            mainSyncPort?.close();
-            reject(deserializeError(message.error));
-          });
+        if (isWorkerDoneMessage(message) || isWorkerDoneErrorMessage(message)) {
+          if (pendingRequests && activeRequests > 0) {
+            Promise.allSettled(pendingRequests.values()).then(() =>
+              finishTask(message),
+            );
+          } else {
+            finishTask(message);
+          }
         } else if (message.type === 'notification') {
           // Process notifications before the next request or task completion.
           try {
@@ -389,7 +398,8 @@ export const run = async (
             } satisfies WorkerNotificationErrorMessage);
           }
         } else if (isWorkerRequestMessage(message)) {
-          pendingRequests.set(
+          activeRequests++;
+          (pendingRequests ??= new Map()).set(
             message.id,
             Promise.resolve()
               .then(() =>
@@ -404,9 +414,11 @@ export const run = async (
                   id: message.id,
                   data: result,
                 } satisfies WorkerResponseMessage);
+                activeRequests--;
                 return result;
               })
               .catch((error) => {
+                activeRequests--;
                 mainPort.postMessage({
                   type: 'response-error',
                   id: message.id,
@@ -432,7 +444,7 @@ export const run = async (
           switch (message.requestType) {
             case RequestSyncType.WaitForPendingRequest: {
               const id = message.data[0];
-              const pendingRequest = pendingRequests.get(id);
+              const pendingRequest = pendingRequests?.get(id);
               if (!pendingRequest) {
                 throw new Error(`Unknown pending request: ${id}`);
               }
