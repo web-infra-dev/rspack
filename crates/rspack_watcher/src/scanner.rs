@@ -55,12 +55,12 @@ impl Scanner {
       tokio::spawn(async move {
         // A file is there as `lstat` sees it, so a dangling link counts.
         let mut removed = absent_paths(&files, &missing, |path| {
-          std::fs::symlink_metadata(path).is_ok()
+          std::fs::symlink_metadata(crate::watcher_manager::os_dir_path(path)).is_ok()
         });
         removed.retain(|path| !files_path_manager.is_known_absent(path));
         let changed = files
           .iter()
-          .filter(|p| changed_since(p, start_time))
+          .filter(|path| changed_since(path, start_time))
           .cloned()
           .collect::<Vec<_>>();
         // A `Change` is judged here, not by `Trigger`'s baseline check: the
@@ -87,13 +87,15 @@ impl Scanner {
         _ = send_events(
           // A directory is there only through a link that resolves, like
           // watchpack's `readdir`.
-          absent_paths(&directories, &missing, |path| path.exists()),
+          absent_paths(&directories, &missing, |path| {
+            crate::watcher_manager::os_dir_path(path).exists()
+          }),
           FsEventKind::Remove,
           &dirs_tx,
         );
         let changed = directories
           .into_iter()
-          .filter(|p| changed_since(p, start_time))
+          .filter(|path| changed_since(path, start_time))
           .collect::<Vec<_>>();
         _ = send_events(changed, FsEventKind::Change, &dirs_tx);
       });
@@ -104,24 +106,51 @@ impl Scanner {
         .missing()
         .1
         .iter()
-        .map(|p| p.deref().clone())
+        .map(|path| path.deref().clone())
         .collect::<Vec<_>>();
       let path_manager = Arc::clone(&self.path_manager);
       tokio::spawn(async move {
-        // Record the file time of every one found on disk and, like
-        // watchpack's initial scan, notify only those changed since
-        // `start_time`. A record for one not notified is time info only: it
-        // must not deduplicate that path's own event.
+        // Record the file time (or directory existence) of every one found on
+        // disk and, like watchpack's initial scan, notify only those changed
+        // since `start_time`. A record for one not notified is time info only:
+        // it must not deduplicate that path's own event.
+        let follow_symlinks = path_manager.follow_symlinks();
+        let start_ms = system_time_to_millis(start_time);
         let mut created = Vec::new();
         for path in missing_added {
-          let Some(mtime) = disk_mtime(&path) else {
+          let os_path = crate::watcher_manager::os_dir_path(&path);
+          let Ok(lstat) = std::fs::symlink_metadata(&os_path) else {
             continue;
           };
-          if changed_since(&path, start_time) {
-            path_manager.set_reported_file_time(&path, mtime);
-            created.push(path);
+          let (is_dir, meta) = if lstat.is_symlink() {
+            let Ok(target_meta) = std::fs::metadata(&os_path) else {
+              continue;
+            };
+            (follow_symlinks && target_meta.is_dir(), target_meta)
           } else {
-            path_manager.set_file_time(&path, mtime, true, true);
+            (lstat.is_dir(), lstat)
+          };
+          let mtime = meta.modified().or_else(|_| meta.created()).ok();
+          let changed = mtime.is_some_and(|time| {
+            mtime_accuracy(time);
+            mtime_safe_time(time) >= start_ms
+          });
+          if is_dir {
+            if changed {
+              path_manager.set_reported_directory(&path, mtime);
+              created.push(path);
+            } else {
+              // Existence-only for snapshots; leave mtime unconfirmed so a
+              // concurrent live Create/Rename event is not deduplicated (#57).
+              path_manager.set_reported_directory(&path, None);
+            }
+          } else if let Some(mtime) = mtime {
+            if changed {
+              path_manager.set_reported_file_time(&path, mtime);
+              created.push(path);
+            } else {
+              path_manager.set_file_time(&path, mtime, true, true);
+            }
           }
         }
         _ = send_events(created, FsEventKind::Create, &tx);
@@ -169,7 +198,7 @@ fn send_events(
 /// coarse mtime granularity is still caught. A failed stat (missing/unreadable)
 /// counts as unchanged.
 fn changed_since(path: &InternedPath, start_time: SystemTime) -> bool {
-  let Ok(metadata) = path.metadata() else {
+  let Ok(metadata) = crate::watcher_manager::os_dir_path(path).metadata() else {
     return false;
   };
   let mtime = metadata.modified();

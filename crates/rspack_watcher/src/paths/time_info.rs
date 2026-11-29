@@ -7,8 +7,9 @@ use rspack_util::{fx_hash::FxHashMap, time::current_time};
 use super::PathManager;
 use crate::{
   TimeInfoEntries, TimeInfoEntry,
+  directory_watcher::DirectoryWatcher,
   time::{fs_accuracy, mtime_accuracy, mtime_safe_time, mtime_to_millis},
-  watcher_manager::DirectoryWatcher,
+  watcher_manager::*,
 };
 
 /// One value of watchpack's `files` map, as written by `setFileTime`: the mtime
@@ -16,8 +17,8 @@ use crate::{
 /// observation.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FileTime {
-  pub(super) mtime: SystemTime,
-  safe_time: u64,
+  pub(crate) mtime: SystemTime,
+  pub(crate) safe_time: u64,
   accuracy: u64,
 }
 
@@ -64,31 +65,40 @@ impl FileTime {
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum ReportedBaseline {
+pub(crate) enum ReportedBaseline {
   #[default]
   Unknown,
   Present(SystemTime),
+  Directory(Option<SystemTime>),
   Absent,
+}
+
+pub(crate) struct FileRecordSnapshot {
+  pub(crate) time: Option<FileTime>,
+  pub(crate) reported: ReportedBaseline,
 }
 
 #[derive(Default)]
 pub(crate) struct FileRecord {
   /// Last observation exported by `collect_time_info_entries`.
-  pub(super) time: Option<FileTime>,
+  pub(crate) time: Option<FileTime>,
   /// State the build already knows from registration or a reported event.
-  pub(super) reported: ReportedBaseline,
+  pub(crate) reported: ReportedBaseline,
 }
 
 impl FileRecord {
-  pub(super) fn set_time(
+  pub(crate) fn set_time(
     &mut self,
     mtime: SystemTime,
     initial: bool,
     ignore_when_equal: bool,
   ) -> bool {
-    // Seeing the file again clears a reported absence. A scan that only
-    // records its time must still let the file's first event through.
+    // Seeing the file again clears a reported absence or stale directory baseline.
+    // A scan that only records its time must still let the file's first event through.
     self.clear_absent();
+    if matches!(self.reported, ReportedBaseline::Directory(_)) {
+      self.reported = ReportedBaseline::Unknown;
+    }
     if ignore_when_equal && self.time.is_some_and(|time| time.mtime == mtime) {
       return false;
     }
@@ -104,9 +114,9 @@ impl FileRecord {
     self.time.is_none() && self.reported == ReportedBaseline::Unknown
   }
 
-  pub(super) fn clear_present(&mut self) {
+  pub(crate) fn clear_present(&mut self) {
     self.time = None;
-    if matches!(self.reported, ReportedBaseline::Present(_)) {
+    if self.reported != ReportedBaseline::Absent {
       self.reported = ReportedBaseline::Unknown;
     }
   }
@@ -122,38 +132,41 @@ impl FileRecord {
 pub(super) struct FileTimes(pub(super) Arc<InternedPathDashMap<DirectoryWatcher>>);
 
 impl FileTimes {
+  #[cfg(test)]
   pub(super) fn get(&self, path: &InternedPath) -> Option<FileTime> {
-    self
-      .0
-      .get(&DirectoryWatcher::owner(path))?
-      .files
-      .get(path)?
-      .time
+    self.snapshot(path)?.time
+  }
+
+  pub(super) fn snapshot(&self, path: &InternedPath) -> Option<FileRecordSnapshot> {
+    let watcher = self.0.get(&DirectoryWatcher::owner_or_self(path))?;
+    watcher.files.get(path).map(|record| FileRecordSnapshot {
+      time: record.time,
+      reported: record.reported,
+    })
   }
 
   fn reported(&self, path: &InternedPath) -> ReportedBaseline {
     self
-      .0
-      .get(&DirectoryWatcher::owner(path))
-      .and_then(|watcher| watcher.files.get(path).map(|r| r.reported))
-      .unwrap_or_default()
+      .snapshot(path)
+      .map_or(ReportedBaseline::Unknown, |snapshot| snapshot.reported)
   }
 
   pub(super) fn record(
     &self,
     path: &InternedPath,
   ) -> MappedRefMut<'_, InternedPath, DirectoryWatcher, FileRecord> {
+    let owner = DirectoryWatcher::owner_or_self(path);
     self
       .0
-      .entry(DirectoryWatcher::owner(path))
-      .or_default()
+      .entry(owner.clone())
+      .or_insert_with(|| DirectoryWatcher::new(owner))
       .map(|watcher| watcher.files.entry(path.clone()).or_default())
   }
 
   pub(super) fn clear(&self, path: &InternedPath, clear: impl FnOnce(&mut FileRecord)) {
     self
       .0
-      .remove_if_mut(&DirectoryWatcher::owner(path), |_, watcher| {
+      .remove_if_mut(&DirectoryWatcher::owner_or_self(path), |_, watcher| {
         watcher.clear_file(path, clear);
         watcher.is_unused()
       });
@@ -191,6 +204,20 @@ impl PathManager {
     });
   }
 
+  /// Record a registered-missing directory discovered on disk so snapshots
+  /// report existence-only without overwriting it with a file timestamp.
+  pub fn set_reported_directory(&self, path: &InternedPath, mtime: Option<SystemTime>) {
+    self.record(path, || {
+      let mut record = self.file_times.record(path);
+      let dir_mtime = match record.reported {
+        ReportedBaseline::Directory(existing) => existing.or(mtime),
+        _ => mtime,
+      };
+      record.reported = ReportedBaseline::Directory(dir_mtime);
+      record.time = None;
+    });
+  }
+
   /// Whether a removal was already reported for this path. The scanner must
   /// still report an absence with no prior record.
   pub fn is_known_absent(&self, path: &InternedPath) -> bool {
@@ -202,7 +229,7 @@ impl PathManager {
   pub fn set_reported_file_removal(&self, path: &InternedPath) {
     self.file_times.record(path).reported = ReportedBaseline::Absent;
     if (!self.files.all.contains(path) && !self.missing.all.contains(path))
-      || std::fs::symlink_metadata(path).is_ok()
+      || std::fs::symlink_metadata(os_dir_path(path)).is_ok()
     {
       self.file_times.clear(path, FileRecord::clear_absent);
     }
@@ -234,12 +261,9 @@ impl PathManager {
   pub fn set_last_watch_events(&self, path: &InternedPath) {
     let now = current_time();
     for ancestor in path.ancestors() {
-      let ancestor = InternedPath::from(ancestor);
-      if let Some(mut watcher) = self.watchers.directories.get_mut(&ancestor)
-        && watcher.subscriptions.is_active()
-      {
-        watcher.last_watch_event = Some(now);
-      }
+      self
+        .watchers
+        .set_last_watch_event(&InternedPath::from(ancestor), now);
     }
   }
 
@@ -250,28 +274,48 @@ impl PathManager {
   /// unfiltered.
   /// Equal mtimes are only stale once they are past the filesystem accuracy window.
   pub fn has_mtime_changed(&self, path: &InternedPath) -> bool {
+    let meta = std::fs::symlink_metadata(os_dir_path(path)).ok();
+    self.has_mtime_changed_with_meta(path, meta.as_ref())
+  }
+  pub(crate) fn has_mtime_changed_with_meta(
+    &self,
+    path: &InternedPath,
+    meta: Option<&std::fs::Metadata>,
+  ) -> bool {
     if !self.files.all.contains(path) && !self.missing.all.contains(path) {
       return true;
     }
-
-    let Some(current_mtime) = disk_mtime(path) else {
+    let Some(meta) = meta else { return true };
+    let is_dir = meta.is_dir();
+    let Some(current_mtime) = (if !is_dir && meta.is_symlink() {
+      disk_mtime(path)
+    } else {
+      meta.modified().or_else(|_| meta.created()).ok()
+    }) else {
       return true;
     };
     let mtime_ms = mtime_to_millis(current_mtime);
-    let present = ReportedBaseline::Present(current_mtime);
+    let present = if is_dir {
+      ReportedBaseline::Directory(Some(current_mtime))
+    } else {
+      ReportedBaseline::Present(current_mtime)
+    };
     let aged = mtime_ms.saturating_add(mtime_accuracy(current_mtime)) < current_time();
+    let matches_baseline = |reported| {
+      reported == present || (is_dir && reported == ReportedBaseline::Present(current_mtime))
+    };
     // A stale event needs no index lock. Recheck under the write lock in
     // case the scanner reported this mtime in the meantime.
-    if aged && self.file_times.reported(path) == present {
+    if aged && matches_baseline(self.file_times.reported(path)) {
       return false;
     }
     self.record(path, || {
       let mut record = self.file_times.record(path);
-      if aged && record.reported == present {
+      if aged && matches_baseline(record.reported) {
         return false;
       }
       record.reported = present;
-      record.time = Some(FileTime::observed(current_mtime));
+      record.time = (!is_dir).then(|| FileTime::observed(current_mtime));
       true
     })
   }
@@ -291,16 +335,6 @@ fn path_to_string(path: &Path) -> String {
 }
 
 impl PathManager {
-  /// A file's `file_times` record (no syscall), falling back to a fresh stat
-  /// for a registered file with no record yet (e.g. one whose record was
-  /// dropped when it was removed).
-  fn file_time(&self, path: &InternedPath) -> Option<FileTime> {
-    self
-      .file_times
-      .get(path)
-      .or_else(|| disk_mtime(path).map(FileTime::initial))
-  }
-
   fn entry(time: FileTime) -> TimeInfoEntry {
     let time = time.narrowed();
     TimeInfoEntry::Entry {
@@ -332,13 +366,28 @@ impl PathManager {
 
   pub(crate) fn collect_registered_time_info(&self) -> RegisteredTimeInfo {
     let accessor = self.access();
-    let file_paths: InternedPathIndexSet = accessor.files().0.iter().map(|p| p.clone()).collect();
-    let mut file_timestamps = TimeInfoEntries::with_capacity(file_paths.len());
+    let file_paths: InternedPathIndexSet =
+      accessor.files().0.iter().map(|path| path.clone()).collect();
+    let missing_count = accessor.missing().0.len();
+    let mut file_timestamps = TimeInfoEntries::with_capacity(file_paths.len() + missing_count);
     let mut file_safe_times: Vec<(InternedPath, u64)> = Vec::with_capacity(file_paths.len());
+    let registered_entry =
+      |path: &InternedPath, is_missing: bool| match self.file_times.snapshot(path) {
+        Some(FileRecordSnapshot {
+          reported: ReportedBaseline::Directory(_),
+          ..
+        }) => TimeInfoEntry::ExistenceOnlyTimeEntry,
+        Some(FileRecordSnapshot {
+          time: Some(file_time),
+          ..
+        }) => Self::entry(file_time),
+        _ if is_missing => TimeInfoEntry::Null,
+        _ => disk_mtime(path)
+          .map(FileTime::initial)
+          .map_or(TimeInfoEntry::Null, Self::entry),
+      };
     for path in &file_paths {
-      let entry = self
-        .file_time(path)
-        .map_or(TimeInfoEntry::Null, Self::entry);
+      let entry = registered_entry(path, false);
       if let TimeInfoEntry::Entry { safe_time, .. } = entry {
         file_safe_times.push((path.clone(), safe_time));
       }
@@ -347,10 +396,7 @@ impl PathManager {
     // webpack registers `files` and `missing` as disjoint sets, so a null
     // missing entry never clobbers a real file entry sharing the same key.
     for path in accessor.missing().0.iter() {
-      let entry = self
-        .file_times
-        .get(&path)
-        .map_or(TimeInfoEntry::Null, Self::entry);
+      let entry = registered_entry(&path, true);
       if let TimeInfoEntry::Entry { safe_time, .. } = entry {
         file_safe_times.push((path.clone(), safe_time));
       }
@@ -358,7 +404,12 @@ impl PathManager {
     }
     RegisteredTimeInfo {
       file_paths,
-      dir_paths: accessor.directories().0.iter().map(|p| p.clone()).collect(),
+      dir_paths: accessor
+        .directories()
+        .0
+        .iter()
+        .map(|path| path.clone())
+        .collect(),
       file_timestamps,
       file_safe_times,
     }
@@ -375,12 +426,11 @@ impl PathManager {
       mut file_safe_times,
     } = registered;
     for watcher in self.watchers.directories.iter() {
-      for (path, member) in &watcher.members {
-        if member.directory {
-          dir_paths.insert(path.clone());
-        }
-        if member.file
-          && !file_paths.contains(path)
+      for path in &watcher.directories {
+        dir_paths.insert(path.clone());
+      }
+      for path in &watcher.context_files {
+        if !file_paths.contains(path)
           && let Some(time) = watcher.files.get(path).and_then(|record| record.time)
         {
           file_safe_times.push((path.clone(), time.narrowed().safe_time));
@@ -391,18 +441,21 @@ impl PathManager {
     let mut dir_safe_times: FxHashMap<InternedPath, Option<u64>> =
       FxHashMap::with_capacity_and_hasher(dir_paths.len(), Default::default());
     for dir in &dir_paths {
-      let last_watch_event = self.watchers.event_time(dir);
+      let norm = normalize_dir_path(dir);
+      let last_watch_event = self.watchers.event_time(&norm);
       // An absent registered context reads null, where watchpack reports `{}`
       // or `{ safeTime: 0 }`: webpack then sees it as missing and rebuilds
       // once it appears, instead of trusting a time for a directory not there.
       let safe_time = if self.absent_directories.contains(dir) {
-        disk_mtime(dir)
-          .map(mtime_safe_time)
+        os_dir_path(dir)
+          .is_dir()
+          .then(|| disk_mtime(dir).map(mtime_safe_time))
+          .flatten()
           .map(|own| last_watch_event.map_or(own, |event| own.max(event)))
       } else {
         Some(last_watch_event.unwrap_or_default())
       };
-      dir_safe_times.insert(dir.clone(), safe_time);
+      dir_safe_times.insert(norm, safe_time);
     }
     // Raise each ancestor directory that exists by its descendant files' safe
     // times; a record cannot resurrect a directory gone from disk. Files are
@@ -428,7 +481,8 @@ impl PathManager {
       }
       for (parent, safe_time) in parent_safe_times {
         for dir in parent.ancestors() {
-          if let Some(Some(current)) = dir_safe_times.get_mut(&InternedPath::from(dir)) {
+          let norm = normalize_dir_path(&InternedPath::from(dir));
+          if let Some(Some(current)) = dir_safe_times.get_mut(&norm) {
             *current = (*current).max(safe_time);
           }
         }
@@ -437,7 +491,11 @@ impl PathManager {
     let mut directory_timestamps = TimeInfoEntries::with_capacity(dir_paths.len());
     for dir in &dir_paths {
       let path = path_to_string(dir.as_path());
-      match dir_safe_times.get(dir).copied().flatten() {
+      match dir_safe_times
+        .get(&normalize_dir_path(dir))
+        .copied()
+        .flatten()
+      {
         Some(safe_time) => {
           file_timestamps.push((path.clone(), TimeInfoEntry::ExistenceOnlyTimeEntry));
           directory_timestamps.push((path, TimeInfoEntry::OnlySafeTimeEntry { safe_time }));
@@ -454,8 +512,8 @@ impl PathManager {
 }
 
 pub(crate) fn disk_mtime(path: &InternedPath) -> Option<SystemTime> {
-  path
+  os_dir_path(path)
     .metadata()
-    .and_then(|m| m.modified().or_else(|_| m.created()))
+    .and_then(|metadata| metadata.modified().or_else(|_| metadata.created()))
     .ok()
 }

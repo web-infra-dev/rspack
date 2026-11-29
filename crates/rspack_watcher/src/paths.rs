@@ -3,19 +3,17 @@ mod scan;
 mod time_info;
 mod update;
 
-use std::{fmt::Debug, ops::Deref, path::Path, sync::Arc};
+use std::{fmt::Debug, ops::Deref, path::Path, sync::Arc, time::SystemTime};
 
 use dashmap::setref::multiple::RefMulti;
 use rspack_error::Result;
 use rspack_paths::{InternedPath, InternedPathDashMap, InternedPathDashSet, InternedPathSet};
-pub(crate) use time_info::{FileRecord, disk_mtime};
+use rspack_util::time::system_time_to_millis;
+pub(crate) use time_info::{FileRecord, ReportedBaseline, disk_mtime};
 
-use self::{
-  time_info::{FileTimes, ReportedBaseline},
-  update::PathUpdater,
-};
+use self::{time_info::FileTimes, update::PathUpdater};
 use super::{FsWatcherIgnored, ignored::IgnoredMatcher};
-use crate::watcher_manager::{MemberKind, WatcherManager};
+use crate::{directory_watcher::WatcherSubKind, watcher_manager::*};
 
 /// An iterator that chains together references to all files, directories, and missing paths
 /// stored in the [`PathTracker`]. This allows iteration over all registered paths as a single sequence.
@@ -170,6 +168,11 @@ pub(crate) struct PathManager {
   /// found by walking its subtree, not by scanning every map. A directory
   /// left with no children and no record of its own is dropped.
   recorded_children: InternedPathDashMap<InternedPathSet>,
+  /// Every registered context indexed under its parent directory, ancestors
+  /// included up to the first one already indexed: `remove_file_times_under`
+  /// marks only surviving contexts below the removed root as absent without
+  /// scanning all retained contexts.
+  registered_context_children: InternedPathDashMap<InternedPathSet>,
   /// Serializes changes to `recorded_children`'s links: a walk taking a
   /// directory out on one thread must not interleave with a walk linking it
   /// in on another, or a linked subtree is left cut off from its parent.
@@ -203,6 +206,7 @@ impl PathManager {
       registered_ancestors: InternedPathDashMap::default(),
       absent_directories: InternedPathDashSet::default(),
       recorded_children: InternedPathDashMap::default(),
+      registered_context_children: InternedPathDashMap::default(),
       index_lock: std::sync::Mutex::default(),
       follow_symlinks: false,
     }
@@ -211,6 +215,10 @@ impl PathManager {
   pub fn with_follow_symlinks(mut self, follow_symlinks: bool) -> Self {
     self.follow_symlinks = follow_symlinks;
     self
+  }
+
+  pub(crate) fn follow_symlinks(&self) -> bool {
+    self.follow_symlinks
   }
 
   /// Reset the per-`watch()` diff. File records live with their subscriptions
@@ -226,7 +234,17 @@ impl PathManager {
   pub fn remove_file_time(&self, path: &InternedPath) {
     let _index = self.lock_index();
     self.file_times.clear(path, FileRecord::clear_present);
-    if self.watchers.remove_member(path).directory {
+    if self
+      .watchers
+      .remove_member(
+        path,
+        false,
+        MemberRemoval::Clear {
+          record_removed_time: false,
+        },
+      )
+      .directory
+    {
       self.watchers.clear_event_time(path);
     }
     self.unlink_unrecorded(path);
@@ -236,23 +254,27 @@ impl PathManager {
   /// `onDirectoryRemoved` marks them all missing), walking only its subtree.
   pub fn remove_file_times_under(&self, dir: &InternedPath) {
     let _index = self.lock_index();
-    let mut pending = vec![dir.clone()];
+    let norm_dir = normalize_dir_path(dir);
+    let mut pending = vec![norm_dir.clone()];
     while let Some(path) = pending.pop() {
       if let Some((_, children)) = self.recorded_children.remove(&path) {
         pending.extend(children);
       }
       self.file_times.clear(&path, FileRecord::clear_present);
-      self.watchers.remove_member(&path);
+      self.watchers.remove_member(
+        &path,
+        false,
+        MemberRemoval::Clear {
+          record_removed_time: false,
+        },
+      );
       if !self.watchers.is_explicit_context(&path) {
         self.watchers.clear_event_time(&path);
       }
     }
-    self.unlink_unrecorded(dir);
-    for context in self.directories.all.iter() {
-      if context.starts_with(dir.as_ref() as &Path) {
-        self.absent_directories.insert(context.clone());
-      }
-    }
+    self.watchers.on_directory_removed(&norm_dir);
+    self.unlink_unrecorded(&norm_dir);
+    self.mark_contexts_absent_under(&norm_dir);
   }
 
   /// Writes a record for `path` with `write` and indexes it, and its ancestors
@@ -313,13 +335,19 @@ impl PathManager {
     (recorded, self.registered_ancestors.len())
   }
 
+  #[cfg(feature = "testing")]
+  pub fn context_index_len(&self) -> usize {
+    self.registered_context_children.len()
+  }
+
   fn lock_index(&self) -> std::sync::MutexGuard<'_, ()> {
     self.index_lock.lock().expect("record index lock poisoned")
   }
 
   fn holds_record(&self, path: &InternedPath) -> bool {
-    self.file_times.get(path).is_some()
-      || self.watchers.member(path).is_some()
+    self.file_times.snapshot(path).is_some_and(|snapshot| {
+      snapshot.time.is_some() || matches!(snapshot.reported, ReportedBaseline::Directory(_))
+    }) || self.watchers.has_member(path)
       || self.watchers.event_time(path).is_some()
   }
 
@@ -363,7 +391,12 @@ impl PathManager {
   /// registered or discovered context, or a directory above a registered
   /// path.
   pub fn may_contain_records(&self, path: &InternedPath) -> bool {
-    self.watchers.is_watched_directory(path) || self.registered_ancestors.contains_key(path)
+    let norm = normalize_dir_path(path);
+    self
+      .watchers
+      .get(&norm)
+      .is_some_and(|watcher| watcher.is_active_directory())
+      || self.registered_ancestors.contains_key(&norm)
   }
 
   fn is_below_context(&self, path: &InternedPath) -> bool {
@@ -374,7 +407,20 @@ impl PathManager {
     })
   }
 
+  fn is_below_context_within(&self, root: &InternedPath, path: &InternedPath) -> bool {
+    path
+      .ancestors()
+      .skip(1)
+      .take_while(|ancestor| *ancestor != root.as_path())
+      .any(|ancestor| {
+        self
+          .watchers
+          .is_explicit_context(&InternedPath::from(ancestor))
+      })
+  }
+
   /// Update the paths, directories, and missing paths in the `PathManager`.
+  #[cfg(any(test, feature = "testing"))]
   pub async fn update(
     &self,
     files: (
@@ -390,29 +436,49 @@ impl PathManager {
       impl Iterator<Item = InternedPath>,
     ),
   ) -> Result<()> {
-    let mut registered = Vec::new();
-    let mut unregistered = Vec::new();
-    for (paths, tracker) in [
-      (PathUpdater::from(files), &self.files),
-      (
-        PathUpdater::from(directories).with_contexts(&self.watchers),
-        &self.directories,
-      ),
-      (PathUpdater::from(missing), &self.missing),
+    self
+      .update_with_start_time(
+        (files.0.collect(), files.1.collect()),
+        (directories.0.collect(), directories.1.collect()),
+        (missing.0.collect(), missing.1.collect()),
+        SystemTime::UNIX_EPOCH,
+      )
+      .await
+  }
+
+  pub async fn update_with_start_time(
+    &self,
+    files: (Vec<InternedPath>, Vec<InternedPath>),
+    directories: (Vec<InternedPath>, Vec<InternedPath>),
+    missing: (Vec<InternedPath>, Vec<InternedPath>),
+    start_time: SystemTime,
+  ) -> Result<()> {
+    let start_ms = system_time_to_millis(start_time);
+    for (paths, tracker, kind) in [
+      (directories, &self.directories, WatcherSubKind::Directory),
+      (files, &self.files, WatcherSubKind::File),
+      (missing, &self.missing, WatcherSubKind::Missing),
     ] {
-      let (added, removed) = paths.update(tracker, &self.ignored).await?;
-      registered.extend(added);
-      unregistered.extend(removed);
-    }
-    for path in &registered {
-      self.retain_registered_ancestors(path);
-    }
-    for path in &unregistered {
-      self.release_registered_ancestors(path);
+      let updater = PathUpdater::from((paths.0.into_iter(), paths.1.into_iter()));
+      let (added, removed) = updater.update(tracker, &self.ignored).await?;
+      for path in &added {
+        self.watchers.apply_subscription(path, kind, Some(start_ms));
+        self.retain_registered_ancestors(path);
+        if kind == WatcherSubKind::Directory {
+          self.retain_registered_context(path);
+        }
+      }
+      for path in &removed {
+        self.watchers.apply_subscription(path, kind, None);
+        self.release_registered_ancestors(path);
+        if kind == WatcherSubKind::Directory {
+          self.release_registered_context(path);
+        }
+      }
     }
 
     for dir in self.directories.added.iter() {
-      if dir.exists() {
+      if os_dir_path(&dir).exists() {
         self.absent_directories.remove(&*dir);
       } else {
         self.absent_directories.insert(dir.clone());
@@ -426,30 +492,30 @@ impl PathManager {
     // fresh stat would reopen the rewatch-gap race `set_file_time_if_absent`
     // guards against. A path still below a registered context keeps its
     // record: the context reports it.
-    let removed_files: Vec<InternedPath> = self.files.removed.iter().map(|p| p.clone()).collect();
+    let removed_files: Vec<InternedPath> =
+      self.files.removed.iter().map(|path| path.clone()).collect();
     for path in &removed_files {
       self.prune_file_record(path, self.missing.all.contains(path));
     }
-    let removed_missing: Vec<InternedPath> =
-      self.missing.removed.iter().map(|p| p.clone()).collect();
+    let removed_missing: Vec<InternedPath> = self
+      .missing
+      .removed
+      .iter()
+      .map(|path| path.clone())
+      .collect();
     for path in &removed_missing {
       if !self.files.all.contains(path) {
         self.prune_file_record(path, false);
       }
     }
-    let removed_dirs: Vec<InternedPath> =
-      self.directories.removed.iter().map(|p| p.clone()).collect();
+    let removed_dirs: Vec<InternedPath> = self
+      .directories
+      .removed
+      .iter()
+      .map(|path| path.clone())
+      .collect();
     for dir in &removed_dirs {
-      // Still below a registered context and on disk: it stays reported, as a
-      // directory found there, and keeps its event clock. Absent, it is
-      // forgotten, so it is scanned as a new directory when it comes back.
-      let absent = self.absent_directories.remove(dir).is_some();
-      if !absent && self.is_below_context(dir) {
-        self.record(dir, || self.watchers.add_member(dir, MemberKind::Directory));
-      } else {
-        self.watchers.clear_event_time(dir);
-      }
-      self.forget_context_entries_under(dir);
+      self.release_removed_context(dir);
     }
 
     Ok(())
@@ -467,39 +533,6 @@ impl PathManager {
     });
     if !below_context && !keep_reported {
       self.unindex_record(path);
-    }
-  }
-
-  /// A context was unregistered: forget what its scan found below it, except
-  /// what another still-registered context also covers.
-  fn forget_context_entries_under(&self, dir: &InternedPath) {
-    let _index = self.lock_index();
-    let mut subtree = Vec::new();
-    let mut pending = vec![dir.clone()];
-    while let Some(path) = pending.pop() {
-      if let Some(children) = self.recorded_children.get(&path) {
-        pending.extend(children.iter().cloned());
-      }
-      subtree.push(path);
-    }
-    for path in &subtree {
-      if self.is_below_context(path) {
-        continue;
-      }
-      if self.watchers.is_explicit_context(path) {
-        // A directory symlink can still export both its scanned file time and its own context.
-        self.watchers.unsubscribe_parent(path);
-        continue;
-      }
-      let member = self.watchers.remove_member(path);
-      if member.file && !self.files.all.contains(path) && !self.missing.all.contains(path) {
-        self.file_times.clear(path, |record| record.time = None);
-        self.unlink_unrecorded(path);
-      }
-      if member.directory {
-        self.watchers.clear_event_time(path);
-        self.unlink_unrecorded(path);
-      }
     }
   }
 

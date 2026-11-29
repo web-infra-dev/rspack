@@ -5,7 +5,7 @@ use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 use rspack_util::fx_hash::FxHashMap;
 
 use super::{Analyzer, WatchPattern};
-use crate::paths::PathAccessor;
+use crate::{paths::PathAccessor, watcher_manager::os_dir_path};
 
 /// `WatcherDirectoriesAnalyzer` analyzes the path register and determines
 ///
@@ -149,7 +149,8 @@ fn find_existing_directory(
   if let Some(resolution) = resolutions.get(&path) {
     return resolution.clone();
   }
-  let metadata = path.metadata();
+  let os_path = os_dir_path(&path);
+  let metadata = os_path.metadata();
   let resolution = if metadata.as_ref().is_ok_and(|metadata| metadata.is_dir()) {
     Some((
       path.clone(),
@@ -159,7 +160,7 @@ fn find_existing_directory(
     ))
   } else {
     // A non-directory link can become a directory outside native watch coverage.
-    let non_directory_symlink = path.is_symlink();
+    let non_directory_symlink = os_path.is_symlink();
     let unresolved_symlink = metadata.is_err() && non_directory_symlink;
     path
       .parent()
@@ -186,7 +187,7 @@ fn has_symlink_ancestor(
   if let Some(has_symlink) = symlink_ancestors.get(path) {
     return *has_symlink;
   }
-  let has_symlink = path.is_symlink()
+  let has_symlink = os_dir_path(path).is_symlink()
     || path
       .parent()
       .is_some_and(|parent| has_symlink_ancestor(&InternedPath::from(parent), symlink_ancestors));

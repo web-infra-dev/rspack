@@ -10,7 +10,7 @@ use crate::{
   EventBatch, ResolvedEvents,
   analyzer::{Analyzer, RecommendedAnalyzer},
   paths::PathManager,
-  watcher_manager::{ContextLookup, WatcherManager},
+  watcher_manager::*,
 };
 
 #[cfg(test)]
@@ -42,24 +42,45 @@ impl<D: ContextLookup> DependencyFinder<'_, D> {
   ) -> Vec<(InternedPath, FsEventKind)> {
     let mut paths = Vec::new();
 
-    if path.exists() {
+    let os_path = os_dir_path(path);
+    if os_path.exists() {
       // If the given path is a directory and is registered as a directory, add it to the result.
-      if path.is_dir() && self.contains_directory(path) {
-        paths.push((path.clone(), kind));
+      if os_path.is_dir() && self.contains_directory(path) {
+        self.push_directory_targets(path, kind, self.missing.contains(path), &mut paths);
       }
 
       // If the given path is a file and is registered as a file, add it to the result.
-      if path.is_file() && self.contains_file(path) {
+      if os_path.is_file() && self.contains_file(path) {
         paths.push((path.clone(), kind));
       }
     } else if self.contains_path(path) {
       // If the path does not exist but is registered as missing, add it to the result.
-      paths.push((path.clone(), kind));
+      self.push_directory_targets(path, kind, self.contains_file(path), &mut paths);
     }
 
     self.collect_parent_dependencies(path, &mut paths);
 
     paths
+  }
+
+  fn push_directory_targets(
+    &self,
+    path: &InternedPath,
+    kind: FsEventKind,
+    include_direct_path: bool,
+    paths: &mut Vec<(InternedPath, FsEventKind)>,
+  ) {
+    if self.directories.subscriptions(path).explicit {
+      let logical_dirs = self.directories.logical_directories(path);
+      paths.extend(
+        logical_dirs
+          .into_iter()
+          .map(|logical_path| (logical_path, kind)),
+      );
+    }
+    if include_direct_path && !paths.iter().any(|(existing, _)| existing == path) {
+      paths.push((path.clone(), kind));
+    }
   }
 
   /// Checks if the given path is registered as a file or missing.
@@ -89,7 +110,8 @@ impl<D: ContextLookup> DependencyFinder<'_, D> {
         .parent
         .or_else(|| directory.parent().map(InternedPath::from));
       if subscriptions.explicit || self.missing.contains(&directory) {
-        paths.push((directory, FsEventKind::Change));
+        let include_missing = self.missing.contains(&directory);
+        self.push_directory_targets(&directory, FsEventKind::Change, include_missing, paths);
       }
     }
   }
@@ -254,7 +276,8 @@ impl EventProcessor {
     // scanned removals already declare the old record invalid.
     let removed = kind == FsEventKind::Remove && !matches!(origin, Origin::Disk { .. });
     let initial_missing = removed && matches!(origin, Origin::Scan);
-    let exists = std::fs::symlink_metadata(path).is_ok();
+    let lstat = std::fs::symlink_metadata(os_dir_path(path)).ok();
+    let exists = lstat.is_some();
     let kind = match kind {
       FsEventKind::Change | FsEventKind::Create if !exists => FsEventKind::Remove,
       FsEventKind::Remove if exists => FsEventKind::Change,
@@ -286,7 +309,9 @@ impl EventProcessor {
     // macOS may emit stale Create events for files that predate the watcher.
     // A registered-missing path takes its first record here, once it exists.
     if (kind == FsEventKind::Change || (kind == FsEventKind::Create && is_watched_path))
-      && !self.path_manager.has_mtime_changed(path)
+      && !self
+        .path_manager
+        .has_mtime_changed_with_meta(path, lstat.as_ref())
       && !matches!(origin, Origin::Scan)
     {
       return;
@@ -307,10 +332,11 @@ impl EventProcessor {
     // A directory above changes with `path`, unless it is gone itself: an
     // event below it may arrive after the directory's own removal.
     // Its records go with it, as for `path` itself.
+    let norm_path = normalize_dir_path(path);
     for (associated, associated_kind) in &mut associated_event {
       if associated != path
         && *associated_kind == FsEventKind::Change
-        && std::fs::symlink_metadata(&*associated).is_err()
+        && std::fs::symlink_metadata(os_dir_path(associated)).is_err()
       {
         *associated_kind = FsEventKind::Remove;
         self.analyzer.invalidate_path(associated);
@@ -324,18 +350,16 @@ impl EventProcessor {
 
     let context_removal = (kind == FsEventKind::Remove
       && !initial_missing
-      && associated_event
-        .iter()
-        .any(|(associated, kind)| associated != path && *kind == FsEventKind::Change))
+      && associated_event.iter().any(|(associated, kind)| {
+        *kind == FsEventKind::Change && normalize_dir_path(associated) != norm_path
+      }))
     .then(|| path.clone());
     let context_only_removal = context_removal.is_some() && !finder.contains_file(path);
     if context_removal.is_some() {
       associated_event.retain_mut(|(associated, associated_kind)| {
         if *associated_kind == FsEventKind::Remove && !finder.contains_file(associated) {
-          if associated == path {
-            return false;
-          }
           *associated_kind = FsEventKind::Change;
+          return normalize_dir_path(associated) != norm_path;
         }
         true
       });
@@ -345,7 +369,11 @@ impl EventProcessor {
       kind,
     });
     let mut recovered = Vec::new();
-    if appeared && path.is_dir() && !path.is_symlink() {
+    if appeared
+      && lstat
+        .as_ref()
+        .is_some_and(|meta| meta.is_dir() && !meta.is_symlink())
+    {
       // On Linux, inotify adds a new directory's watch before emitting its
       // Create event, so files written before that watch existed are already
       // on disk; later writes produce their own events. On every backend, a
@@ -355,7 +383,7 @@ impl EventProcessor {
       // Linux it is comparable to notify's own add-watch walk.
       let mut directories = vec![path.clone()];
       while let Some(directory) = directories.pop() {
-        let Ok(entries) = std::fs::read_dir(&directory) else {
+        let Ok(entries) = std::fs::read_dir(os_dir_path(&directory)) else {
           continue;
         };
         for entry in entries.flatten() {
@@ -371,12 +399,10 @@ impl EventProcessor {
             continue;
           }
 
-          if is_registered {
-            if finder.files.contains(&entry_path)
-              && !self.path_manager.has_mtime_changed(&entry_path)
-            {
-              continue;
-            }
+          let should_report = is_registered
+            && (!finder.files.contains(&entry_path)
+              || self.path_manager.has_mtime_changed(&entry_path));
+          if should_report {
             let associated = finder.find_associated_event(&entry_path, FsEventKind::Create);
             if !associated.is_empty() {
               recovered.push(FsEvent {
