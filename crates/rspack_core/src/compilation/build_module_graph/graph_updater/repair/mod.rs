@@ -4,7 +4,10 @@ pub mod factorize_add;
 pub mod lazy;
 pub mod process_dependencies;
 
-use rspack_collections::IdentifierSet;
+use std::{hash::BuildHasherDefault, sync::Arc};
+
+use dashmap::DashSet;
+use rspack_collections::{IdentifierHasher, IdentifierSet};
 use rspack_error::Result;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -23,7 +26,16 @@ pub async fn repair(
   force_build_modules: IdentifierSet,
 ) -> (BuildModuleGraphArtifact, ExportsInfoArtifact, Result<()>) {
   let mut ctx = TaskContext::new(compilation, artifact, exports_info_artifact);
-  ctx.force_build_modules = force_build_modules;
+  ctx.force_build_modules = Arc::new(force_build_modules);
+
+  let seen = Arc::new(DashSet::with_hasher(
+    BuildHasherDefault::<IdentifierHasher>::default(),
+  ));
+  for (id, _) in ctx.artifact.module_graph.module_graph_modules() {
+    seen.insert(*id);
+  }
+  ctx.seen_modules = Some(seen);
+
   let module_graph = &ctx.artifact.module_graph;
   let mut grouped_deps = HashMap::default();
   for (dep_id, parent_module_identifier) in build_dependencies {
@@ -60,6 +72,9 @@ pub async fn repair(
             dependencies: vec![dependency],
             resolve_options: None,
             from_unlazy: false,
+            seen_modules: ctx.seen_modules.clone(),
+            module_build_cache: ctx.module_build_cache.clone(),
+            force_build_modules: Some(ctx.force_build_modules.clone()),
           }) as Box<dyn Task<TaskContext>>
         })
         .collect::<Vec<_>>()

@@ -93,9 +93,9 @@ pub(super) enum ModuleBuildResult {
 
 #[derive(Debug)]
 pub struct BuildResultTask {
-  build_result: ModuleBuildResult,
-  plugin_driver: SharedPluginDriver,
-  forwarded_ids: ForwardedIdSet,
+  pub(super) build_result: ModuleBuildResult,
+  pub(super) plugin_driver: SharedPluginDriver,
+  pub(super) forwarded_ids: ForwardedIdSet,
 }
 
 #[async_trait::async_trait]
