@@ -156,11 +156,12 @@ impl PathManager {
     real_dir: Option<&PathBuf>,
     path: &InternedPath,
   ) -> std::io::Result<std::fs::Metadata> {
-    let own = std::fs::symlink_metadata(path)?;
+    let os_path = crate::watcher_manager::os_dir_path(path);
+    let own = std::fs::symlink_metadata(&os_path)?;
     let Some(real_dir) = real_dir.filter(|_| own.file_type().is_symlink()) else {
       return Ok(own);
     };
-    let Ok(target) = std::fs::canonicalize(path) else {
+    let Ok(target) = std::fs::canonicalize(&os_path) else {
       return Ok(own);
     };
     let into_own_directory = target.parent() == Some(real_dir.as_path());

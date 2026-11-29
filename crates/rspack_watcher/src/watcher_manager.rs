@@ -280,6 +280,7 @@ impl WatcherManager {
       watcher.parent_context = None;
       if !watcher.has_explicit_directory_sub() {
         watcher.set_nested_watching(false);
+        watcher.last_watch_event = 0;
       }
     });
   }

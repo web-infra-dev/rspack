@@ -90,14 +90,15 @@ impl PathManager {
   /// Demote a directory subscription that was unregistered while still covered
   /// by an ancestor context: record it as a subdirectory or as a context file
   /// (when `follow_symlinks` is false and the path is a directory symlink).
-  pub(super) fn demote_removed_directory(&self, norm_dir: &InternedPath) {
+  /// Returns `true` when `norm_dir` remains recorded as a context subdirectory.
+  pub(super) fn demote_removed_directory(&self, norm_dir: &InternedPath) -> bool {
     let os_path = os_dir_path(norm_dir);
     let Ok(lstat) = std::fs::symlink_metadata(&os_path) else {
-      return;
+      return false;
     };
     let (is_dir, metadata) = if lstat.is_symlink() && self.follow_symlinks {
       let Ok(target_meta) = std::fs::metadata(&os_path) else {
-        return;
+        return false;
       };
       (target_meta.is_dir(), target_meta)
     } else {
@@ -115,6 +116,7 @@ impl PathManager {
           .watchers
           .record_directory(norm_dir, birthtime, dir_mtime, true)
       });
+      true
     } else {
       let mtime = metadata.modified().or_else(|_| metadata.created()).ok();
       self.record(norm_dir, || {
@@ -122,6 +124,7 @@ impl PathManager {
           .watchers
           .record_context_file(norm_dir, mtime, true, true)
       });
+      false
     }
   }
 

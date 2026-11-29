@@ -172,7 +172,7 @@ impl DirectoryWatcher {
       let record = self.files.entry(dir.clone()).or_default();
       let dir_mtime = match record.reported {
         ReportedBaseline::Directory(existing) => existing.or(mtime),
-        _ => record.time.map(|time| time.mtime).or(mtime),
+        _ => mtime,
       };
       record.time = None;
       record.reported = ReportedBaseline::Directory(dir_mtime);

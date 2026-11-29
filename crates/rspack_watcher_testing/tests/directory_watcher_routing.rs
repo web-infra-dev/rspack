@@ -581,11 +581,12 @@ async fn context_entry_replaced_by_directory_and_back_to_file_keeps_notifying() 
   watcher.trigger_event(&intern(&item), FsEventKind::Remove);
   wait_until(|| time_info_state(&watcher, &item).1).await;
 
-  // Replace directory back with a file while Remove is observed after rename (normalized to Change).
+  // Replace directory back with a file via Change event (non-Remove origin) so
+  // `unsubscribe_parent` must clear `last_watch_event` rather than leaking the DW.
   fs::remove_dir(&item).expect("remove dir");
   fs::rename(&staging, &item).expect("rename staging to item");
   recorder.clear();
-  watcher.trigger_event(&intern(&item), FsEventKind::Remove);
+  watcher.trigger_event(&intern(&item), FsEventKind::Change);
   wait_until(|| time_info_state(&watcher, &item).0.is_some() && recorder.has_changed(&templates))
     .await;
 
@@ -653,6 +654,10 @@ async fn unwatching_directory_symlink_before_parent_preserves_registered_file_ti
   )
   .await;
 
+  // Stamp `link`'s DirectoryWatcher `last_watch_event` before demoting it to a context file.
+  watcher.trigger_event(&intern(&link), FsEventKind::Change);
+  tokio::time::sleep(Duration::from_millis(80)).await;
+
   apply_watch(
     &watcher,
     &recorder,
@@ -681,6 +686,75 @@ async fn unwatching_directory_symlink_before_parent_preserves_registered_file_ti
     &recorder,
     WatchUpdate {
       files_removed: &[&link],
+      ..Default::default()
+    },
+  )
+  .await;
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stale_file_mtime_does_not_override_scanned_directory_baseline() {
+  let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+  let dir_mtime = old + Duration::from_secs(30);
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp.path().canonicalize().expect("canonicalize");
+  let out_dir = root.join("out");
+  let item = out_dir.join("item");
+  let sentinel = root.join("sentinel");
+  fs::create_dir(&out_dir).expect("create out_dir");
+  write_file_with_mtime(&item, old);
+  write_file_with_mtime(&sentinel, old);
+
+  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let recorder = EventRecorder::default();
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      files_added: &[&sentinel],
+      missing_added: &[&item],
+      ..Default::default()
+    },
+  )
+  .await;
+  wait_until(|| time_info_state(&watcher, &item).0.is_some()).await;
+
+  fs::remove_file(&item).expect("remove item file");
+  fs::create_dir(&item).expect("create item dir");
+  fs::File::open(&item)
+    .expect("open item dir")
+    .set_modified(dir_mtime)
+    .expect("set item dir mtime");
+
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      dirs_added: &[&out_dir],
+      ..Default::default()
+    },
+  )
+  .await;
+  wait_until(|| time_info_state(&watcher, &item).1).await;
+
+  recorder.clear();
+  write_file_with_mtime(&sentinel, old + Duration::from_secs(60));
+  watcher.trigger_event(&intern(&item), FsEventKind::Change);
+  watcher.trigger_event(&intern(&sentinel), FsEventKind::Change);
+  wait_until(|| recorder.has_changed(&sentinel)).await;
+  assert!(!recorder.has_changed(&item));
+
+  apply_watch(
+    &watcher,
+    &recorder,
+    WatchUpdate {
+      files_removed: &[&sentinel],
+      dirs_removed: &[&out_dir],
+      missing_removed: &[&item],
       ..Default::default()
     },
   )
