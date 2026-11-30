@@ -740,12 +740,17 @@ function createModuleReason(
   return object;
 }
 
+function isOrphanReasonOrigin(words: Uint32Array, origin: number): boolean {
+  return (words[origin >>> 5] & (1 << (origin & 31))) !== 0;
+}
+
 function extractPackedModuleReasons(
   object: StatsModule,
   table: JsStatsReasonTable,
   viewId: number,
   max: number,
   includeIds: boolean,
+  includeOrphans: boolean,
 ): void {
   const { moduleSnapshots, strings, listOffsets, records, views, activeWords } =
     table;
@@ -754,7 +759,14 @@ function extractPackedModuleReasons(
   const activity = views[view + 1];
   const order = views[view + 2];
   const start = listOffsets[list];
-  const count = viewId === 0 ? 0 : listOffsets[list + 1] - start;
+  const end = viewId === 0 ? start : listOffsets[list + 1];
+  const orphanOrigins = includeOrphans ? undefined : table.orphanOriginWords;
+  let count = end - start;
+  if (orphanOrigins) {
+    for (let row = start * 6; row < end * 6; row += 6) {
+      if (isOrphanReasonOrigin(orphanOrigins, records[row])) count--;
+    }
+  }
   // The reasons are flat. Reserve the last line for the number of omitted items.
   if (max < 1) {
     object.reasons = undefined;
@@ -763,10 +775,13 @@ function extractPackedModuleReasons(
   }
   const length = count <= max ? count : max - 1;
   const reasons = new Array<StatsModuleReason>(length);
-  for (let i = 0; i < length; i++) {
+  for (let i = 0, written = 0; written < length; i++) {
     const position = order ? table.order![order - 1 + i] : i;
     const row = (start + position) * 6;
-    const origin = moduleSnapshots[records[row] - 1];
+    const originId = records[row];
+    if (orphanOrigins && isOrphanReasonOrigin(orphanOrigins, originId))
+      continue;
+    const origin = moduleSnapshots[originId - 1];
     const resolved = moduleSnapshots[records[row + 1] - 1];
     const typeIndex = records[row + 2];
     const requestIndex = records[row + 3];
@@ -817,7 +832,7 @@ function extractPackedModuleReasons(
       reason.moduleId = origin ? origin.id : null;
       reason.resolvedModuleId = resolved ? resolved.id : null;
     }
-    reasons[i] = reason;
+    reasons[written++] = reason;
   }
   object.reasons = reasons;
   object.filteredReasons = count > length ? count - length : undefined;
@@ -1465,6 +1480,7 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
           module.reasonViewId,
           options.reasonsSpace,
           !!options.ids,
+          !!options.orphanModules,
         );
         return;
       }

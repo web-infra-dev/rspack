@@ -41,14 +41,12 @@ pub struct StatsReasonView {
 }
 
 impl Stats<'_> {
-  pub(super) fn reason_module_chunks(&self, connection: &ModuleGraphConnection) -> Option<u32> {
-    let chunk_graph = &self.build_chunk_graph_artifact().chunk_graph;
-    connection.original_module_identifier.and_then(|id| {
-      chunk_graph
-        .chunk_graph_module_by_module_identifier
-        .contains_key(&id)
-        .then(|| chunk_graph.get_number_of_module_chunks(id) as u32)
-    })
+  pub fn reason_module_chunks(&self, origin: ModuleIdentifier) -> Option<u32> {
+    self
+      .build_chunk_graph_artifact()
+      .chunk_graph
+      .get_chunk_graph_module(origin)
+      .map(|module| module.chunks.len() as u32)
   }
 
   pub(super) fn reason_metadata<'a>(
@@ -105,7 +103,6 @@ impl Stats<'_> {
     &'a self,
     requests: Vec<StatsReasonRequest>,
     runtimes: &[RuntimeSpec],
-    include_orphans: bool,
   ) -> Vec<StatsReasonList<'a>> {
     if requests.is_empty() {
       return Vec::new();
@@ -164,11 +161,8 @@ impl Stats<'_> {
               module_ids,
               connection,
               request.executed,
-              if include_orphans {
-                None
-              } else {
-                self.reason_module_chunks(connection)
-              },
+              // Chunk count is constant for each origin and follows it in the sort key.
+              None,
               is_active(connection, first_runtime),
             );
             Some((reason, connection))
@@ -202,8 +196,6 @@ impl Stats<'_> {
         }
         if !request.visible {
           entries.clear();
-        } else if !include_orphans {
-          entries.retain(|(reason, _)| reason.module_chunks != Some(0));
         }
 
         let multiple_views = request.views.len() > 1;

@@ -97,7 +97,6 @@ export class Stats {
       ? {
           ...options,
           packedReasons: !!options.reasons,
-          orphanModules: !!options.orphanModules,
           warnings: false,
         }
       : options;

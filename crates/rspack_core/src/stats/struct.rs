@@ -34,7 +34,6 @@ pub struct ExtendedStatsOptions {
   pub provided_exports: bool,
   pub reasons: bool,
   pub packed_reasons: bool,
-  pub orphan_modules: bool,
   pub source: bool,
   pub used_exports: bool,
   pub warnings: bool,
@@ -66,7 +65,6 @@ impl Default for ExtendedStatsOptions {
       provided_exports: false,
       reasons: false,
       packed_reasons: false,
-      orphan_modules: true,
       source: false,
       used_exports: false,
     }

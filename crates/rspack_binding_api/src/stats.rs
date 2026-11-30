@@ -1024,7 +1024,6 @@ pub struct JsStatsOptions {
   pub provided_exports: bool,
   pub reasons: bool,
   pub packed_reasons: Option<bool>,
-  pub orphan_modules: Option<bool>,
   pub source: bool,
   pub used_exports: bool,
   pub warnings: bool,
@@ -1059,7 +1058,6 @@ impl From<JsStatsOptions> for ExtendedStatsOptions {
       provided_exports: value.provided_exports,
       reasons: value.reasons,
       packed_reasons: value.reasons && value.packed_reasons.unwrap_or_default(),
-      orphan_modules: value.orphan_modules.unwrap_or(true),
       source: value.source,
       used_exports: value.used_exports,
       warnings: value.warnings,
@@ -1180,11 +1178,12 @@ impl JsStats {
     };
 
     let reason_table = reason_requests.into_inner().map(|reasons| {
-      let lists =
-        self
-          .inner
-          .get_reason_lists(reasons.lists, &reasons.runtimes, options.orphan_modules);
-      let mut packed = PackedReasons::from_lists(lists, reasons.view_count);
+      let lists = self
+        .inner
+        .get_reason_lists(reasons.lists, &reasons.runtimes);
+      let mut packed = PackedReasons::from_lists(lists, reasons.view_count, |origin| {
+        self.inner.reason_module_chunks(origin) == Some(0)
+      });
       if let Some(modules) = &mut modules {
         packed.seed_modules(modules);
       }

@@ -1417,14 +1417,18 @@ impl Stats<'_> {
               &build_module_graph_artifact.side_effects_state_artifact,
               exports_info_artifact,
             );
-            Some(self.reason_metadata(
-              module_graph,
-              module_ids_artifact,
-              connection,
-              executed,
-              self.reason_module_chunks(connection),
-              active,
-            ))
+            Some(
+              self.reason_metadata(
+                module_graph,
+                module_ids_artifact,
+                connection,
+                executed,
+                connection
+                  .original_module_identifier
+                  .and_then(|origin| self.reason_module_chunks(origin)),
+                active,
+              ),
+            )
           })
           .collect::<Vec<_>>();
         reasons.sort_unstable();

@@ -1545,7 +1545,6 @@ export interface JsStatsOptions {
   providedExports: boolean
   reasons: boolean
   packedReasons?: boolean
-  orphanModules?: boolean
   source: boolean
   usedExports: boolean
   warnings: boolean
@@ -1553,6 +1552,7 @@ export interface JsStatsOptions {
 
 export interface JsStatsReasonTable {
   moduleSnapshots: Array<JsModuleDescriptor>
+  orphanOriginWords?: Uint32Array
   strings: Array<string>
   listOffsets: Uint32Array
   records: Uint32Array
