@@ -17,7 +17,7 @@ use napi_derive::napi;
 use rspack_collections::{Identifier, IdentifierMap};
 use rspack_core::{
   EntrypointsStatsOption, ExtendedStatsOptions, ModuleType, Stats, StatsChunk, StatsModule,
-  StatsReasonFormat, StatsUsedExports,
+  StatsUsedExports,
   rspack_sources::{RawBufferSource, Source, SourceValue},
 };
 use rspack_error::Severity;
@@ -468,9 +468,6 @@ pub struct JsStatsModuleCommonAttributes<'a> {
   // moduleAssets
   pub assets: Option<Vec<String>>,
 
-  // reasons
-  pub reasons: Option<Vec<JsStatsModuleReason<'a>>>,
-
   // providedExports
   #[napi(ts_type = "Array<string>")]
   pub provided_exports: Option<AtomVecWrapper>,
@@ -505,14 +502,14 @@ impl ModuleCacheKey {
   fn from_stats(
     module: &StatsModule<'_>,
     runtime_index: Option<usize>,
-    packed: bool,
+    include_reasons: bool,
   ) -> Option<Self> {
     // Runtime module instances may have different sizes and chunks for one identifier.
     if module.module_type == ModuleType::Runtime {
       return None;
     }
     let identifier = module.identifier?;
-    let reason_scope = if module.build_time_executed && (module.reasons.is_some() || packed) {
+    let reason_scope = if module.build_time_executed && include_reasons {
       // Build-time modules have their own module graph.
       ReasonScope::Executed
     } else if module.reasons_depend_on_runtime {
@@ -611,17 +608,6 @@ impl<'a> JsStatsModule<'a> {
       .map(|modules| convert_modules(modules, reason_requests, runtime_index))
       .transpose()?;
 
-    let reasons = match stats.reasons {
-      Some(reasons) => {
-        let js_reasons = reasons
-          .into_iter()
-          .map(JsStatsModuleReason::from)
-          .collect::<Vec<_>>();
-        Some(js_reasons)
-      }
-      None => None,
-    };
-
     let module_descriptor: Option<JsModuleDescriptorWrapper> = stats.identifier.map(|identifier| {
       JsModuleDescriptor {
         identifier: identifier.into(),
@@ -644,7 +630,6 @@ impl<'a> JsStatsModule<'a> {
       depth: stats.depth.map(|d| d as u32),
       chunks: to_js_optional_stats_chunk_ids(stats.chunks),
       name_for_condition: stats.name_for_condition,
-      reasons,
       assets: stats.assets,
       source,
       orphan: stats.orphan,
@@ -725,49 +710,6 @@ impl<'a> From<rspack_core::StatsModuleIssuer<'a>> for JsStatsModuleIssuer<'a> {
         id: stats.id.map(|s| to_js_module_id(&s)),
       }
       .into(),
-    }
-  }
-}
-
-#[napi(object, object_from_js = false)]
-pub struct JsStatsModuleReason<'a> {
-  #[napi(ts_type = "JsModuleDescriptor")]
-  pub module_descriptor: Option<JsModuleDescriptorWrapper<'a>>,
-  #[napi(ts_type = "JsModuleDescriptor")]
-  pub resolved_module_descriptor: Option<JsModuleDescriptorWrapper<'a>>,
-  pub module_chunks: Option<u32>,
-  pub r#type: Option<&'static str>,
-  pub user_request: Option<&'a str>,
-  pub explanation: Option<&'static str>,
-  pub active: bool,
-  pub loc: Option<String>,
-}
-
-impl<'a> From<rspack_core::StatsModuleReason<'a>> for JsStatsModuleReason<'a> {
-  fn from(stats: rspack_core::StatsModuleReason<'a>) -> Self {
-    Self {
-      module_descriptor: stats.module_identifier.map(|identifier| {
-        JsModuleDescriptor {
-          identifier: identifier.into(),
-          name: CowStrWrapper::new(stats.module_name.clone().unwrap_or_default()),
-          id: stats.module_id.map(|s| to_js_module_id(&s)),
-        }
-        .into()
-      }),
-      resolved_module_descriptor: stats.resolved_module_identifier.map(|identifier| {
-        JsModuleDescriptor {
-          identifier: identifier.into(),
-          name: CowStrWrapper::new(stats.module_name.unwrap_or_default()),
-          id: stats.resolved_module_id.map(|s| to_js_module_id(&s)),
-        }
-        .into()
-      }),
-      module_chunks: stats.module_chunks,
-      r#type: stats.r#type,
-      user_request: stats.user_request,
-      explanation: stats.explanation,
-      active: stats.active,
-      loc: stats.loc,
     }
   }
 }
@@ -1029,7 +971,7 @@ pub struct JsStatsOptions {
 }
 
 impl JsStatsOptions {
-  fn into_stats_options(self, reason_format: StatsReasonFormat) -> ExtendedStatsOptions {
+  fn into_stats_options(self) -> ExtendedStatsOptions {
     let entrypoints = match self.entrypoints {
       Either::A(b) => EntrypointsStatsOption::Bool(b),
       Either::B(s) => EntrypointsStatsOption::String(s),
@@ -1055,7 +997,7 @@ impl JsStatsOptions {
       nested_modules: self.nested_modules,
       optimization_bailout: self.optimization_bailout,
       provided_exports: self.provided_exports,
-      reasons: self.reasons.then_some(reason_format),
+      reasons: self.reasons,
       source: self.source,
       used_exports: self.used_exports,
       warnings: self.warnings,
@@ -1136,31 +1078,10 @@ impl JsStats {
     env: &Env,
     js_options: JsStatsOptions,
   ) -> Result<JsStatsCompilationWrapper<'_>> {
-    self.to_json_impl(env, js_options.into_stats_options(StatsReasonFormat::Raw))
-  }
-
-  #[napi(ts_return_type = "JsStatsCompilation")]
-  pub fn to_json_for_default_factory(
-    &self,
-    env: &Env,
-    js_options: JsStatsOptions,
-  ) -> Result<JsStatsCompilationWrapper<'_>> {
-    self.to_json_impl(
-      env,
-      js_options.into_stats_options(StatsReasonFormat::Packed),
-    )
-  }
-
-  fn to_json_impl(
-    &self,
-    env: &Env,
-    options: ExtendedStatsOptions,
-  ) -> Result<JsStatsCompilationWrapper<'_>> {
+    let options = js_options.into_stats_options();
     self.inner.clear_artifact_fallback_flags();
 
-    let reason_requests = RefCell::new(
-      matches!(options.reasons, Some(StatsReasonFormat::Packed)).then(ReasonRequests::default),
-    );
+    let reason_requests = RefCell::new(options.reasons.then(ReasonRequests::default));
 
     let hash = options.hash.then(|| self.hash()).flatten();
     let cache_info = options
@@ -1201,7 +1122,7 @@ impl JsStats {
         .inner
         .get_reason_lists(reasons.lists, &reasons.runtimes);
       let mut packed = PackedReasons::from_lists(lists, reasons.view_count, |origin| {
-        self.inner.reason_module_chunks(origin) == Some(0)
+        self.inner.reason_module_chunks(origin)
       });
       if let Some(modules) = &mut modules {
         packed.seed_modules(modules);
@@ -1290,7 +1211,7 @@ impl JsStats {
       .inner
       .get_chunks(options, |res| {
         let mut reason_requests = reason_requests.borrow_mut();
-        let mut runtime_indices = options.reasons.is_some().then(HashMap::default);
+        let mut runtime_indices = options.reasons.then(HashMap::default);
         res
           .into_iter()
           .map(|chunk| JsStatsChunk::from_stats(chunk, &mut reason_requests, &mut runtime_indices))

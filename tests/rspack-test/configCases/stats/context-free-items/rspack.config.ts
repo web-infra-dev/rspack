@@ -141,6 +141,15 @@ export default {
               );
             });
           const nativeStats = compilation.__internal_getInner().getStats();
+          const packedStats = nativeStats.toJson(
+            compilation.createStatsOptions(options, {}),
+          );
+          assert(packedStats.reasonTable?.records.length);
+          assert(
+            packedStats.modules?.every(
+              (module) => !('reasons' in module.commonAttributes),
+            ),
+          );
           const rawStats = nativeStats.toJson(publicOptions);
           const lazyFactory = compilation.createStatsFactory(publicOptions);
           lazyFactory.hooks.extract
@@ -204,9 +213,24 @@ export default {
           assert.equal(interceptedCalls, variants.length);
 
           let calls = 0;
+          let sawSharedOrigin = false;
           compilation.hooks.statsFactory.tap(
             'CustomReasonContext',
             (factory) => {
+              factory.hooks.extract
+                .for('compilation')
+                .tap('CustomReasonContext', (_object, compilation, context) => {
+                  const raw = context.getStatsCompilation(compilation);
+                  assert.strictEqual(
+                    raw,
+                    context.getStatsCompilation(compilation),
+                  );
+                  assert(!('reasonTable' in raw));
+                  for (const module of raw.modules ?? []) {
+                    assert(!('reasonViewId' in module));
+                    assert(Array.isArray(module.commonAttributes.reasons));
+                  }
+                });
               factory.hooks.extract
                 .for('moduleReason')
                 .tap('CustomReasonContext', (object, reason, context) => {
@@ -214,6 +238,10 @@ export default {
                   assert.strictEqual(context[context.type], reason);
                   assert.strictEqual(context.moduleReason, reason);
                   assert(Number.isInteger(context._index));
+                  if (reason.moduleDescriptor?.name === './shared.js') {
+                    assert.equal(reason.moduleChunks, 2);
+                    sawSharedOrigin = true;
+                  }
                   object.customReason = true;
                   calls++;
                 });
@@ -221,11 +249,15 @@ export default {
           );
           const custom = stats.toJson(options);
           assert(calls > 0);
+          assert(sawSharedOrigin);
           assert(
             custom.modules!.some((module) =>
               module.reasons?.some((reason) => 'customReason' in reason),
             ),
           );
+          const jsonCalls = calls;
+          stats.toString(options);
+          assert(calls > jsonCalls);
         });
       },
     },

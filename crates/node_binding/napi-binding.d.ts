@@ -379,7 +379,6 @@ export declare class JsResolverFactory {
 
 export declare class JsStats {
   toJson(jsOptions: JsStatsOptions): JsStatsCompilation
-  toJsonForDefaultFactory(jsOptions: JsStatsOptions): JsStatsCompilation
   getLogging(acceptedTypes: number): Array<JsLog>
 }
 
@@ -1479,7 +1478,6 @@ export interface JsStatsModuleCommonAttributes {
   warnings?: number
   chunks?: Array<string | number> | undefined
   assets?: Array<string>
-  reasons?: Array<JsStatsModuleReason>
   providedExports?: Array<string>
   optimizationBailout?: Array<string>
   depth?: number
@@ -1493,17 +1491,6 @@ export interface JsStatsModuleIssuer {
 export interface JsStatsModuleProfile {
   factory: number
   building: number
-}
-
-export interface JsStatsModuleReason {
-  moduleDescriptor?: JsModuleDescriptor
-  resolvedModuleDescriptor?: JsModuleDescriptor
-  moduleChunks?: number
-  type?: string
-  userRequest?: string
-  explanation?: string
-  active: boolean
-  loc?: string
 }
 
 export interface JsStatsModuleTrace {
@@ -1552,7 +1539,8 @@ export interface JsStatsOptions {
 
 export interface JsStatsReasonTable {
   moduleSnapshots: Array<JsModuleDescriptor>
-  orphanOriginWords?: Uint32Array
+  originChunkCounts: Uint32Array
+  originChunkCountWords: Uint32Array
   strings: Array<string>
   listOffsets: Uint32Array
   records: Uint32Array

@@ -7,14 +7,11 @@
  * Copyright (c) JS Foundation and other contributors
  * https://github.com/webpack/webpack/blob/main/LICENSE
  */
-import type {
-  JsStats,
-  JsStatsCompilation,
-  JsStatsError,
-} from '@rspack/binding';
+import type { JsStats, JsStatsError } from '@rspack/binding';
 import { HookMap, SyncBailHook, SyncWaterfallHook } from '@rspack/lite-tapable';
 
 import type { Compilation } from '../Compilation';
+import type { StatsFactoryCompilation } from './StatsReasonTable';
 import { type Comparator, concatComparators } from '../util/comparators';
 import { type GroupConfig, smartGrouping } from '../util/smartGrouping';
 
@@ -28,7 +25,7 @@ export type KnownStatsFactoryContext = {
   // runtime?: RuntimeSpec | undefined;
   cachedGetErrors?: ((arg0: Compilation) => JsStatsError[]) | undefined;
   cachedGetWarnings?: ((arg0: Compilation) => JsStatsError[]) | undefined;
-  getStatsCompilation: (compilation: Compilation) => JsStatsCompilation;
+  getStatsCompilation: (compilation: Compilation) => StatsFactoryCompilation;
   getInner: (compilation: Compilation) => JsStats;
 };
 

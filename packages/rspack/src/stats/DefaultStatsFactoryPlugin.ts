@@ -14,7 +14,6 @@ import type {
   JsStatsAssetInfo,
   JsStatsError,
   JsStatsModule,
-  JsStatsModuleReason,
   JsStatsReasonTable,
 } from '@rspack/binding';
 import type {
@@ -45,6 +44,12 @@ import type {
   StatsFactory,
   StatsFactoryContext,
 } from './StatsFactory';
+import {
+  getReasonOriginChunkCount,
+  isReasonActive,
+  REASON_RECORD_WIDTH,
+  REASON_VIEW_WIDTH,
+} from './StatsReasonTable';
 import type {
   KnownStatsAsset,
   KnownStatsLoggingEntry,
@@ -709,41 +714,6 @@ const MODULE_REASON_EXTRACTORS = {
   },
 } satisfies SimpleExtractors['moduleReason'];
 
-function createModuleReason(
-  reason: JsStatsModuleReason,
-  includeIds: boolean,
-): StatsModuleReason {
-  const { moduleDescriptor: origin, resolvedModuleDescriptor: resolvedOrigin } =
-    reason;
-  if (origin && resolvedOrigin) {
-    const object: StatsModuleReason = {
-      moduleIdentifier: origin.identifier,
-      moduleName: origin.name,
-      type: reason.type,
-      userRequest: reason.userRequest,
-      resolvedModuleIdentifier: resolvedOrigin.identifier,
-      resolvedModule: resolvedOrigin.name,
-      explanation: reason.explanation,
-      active: reason.active,
-      loc: reason.loc,
-    };
-    if (includeIds) {
-      object.moduleId = origin.id;
-      object.resolvedModuleId = resolvedOrigin.id;
-    }
-    return object;
-  }
-
-  const object = {} as StatsModuleReason;
-  MODULE_REASON_EXTRACTORS._(object, reason);
-  if (includeIds) MODULE_REASON_EXTRACTORS.ids(object, reason);
-  return object;
-}
-
-function isOrphanReasonOrigin(words: Uint32Array, origin: number): boolean {
-  return (words[origin >>> 5] & (1 << (origin & 31))) !== 0;
-}
-
 function extractPackedModuleReasons(
   object: StatsModule,
   table: JsStatsReasonTable,
@@ -754,17 +724,19 @@ function extractPackedModuleReasons(
 ): void {
   const { moduleSnapshots, strings, listOffsets, records, views, activeWords } =
     table;
-  const view = (viewId - 1) * 3;
+  const view = (viewId - 1) * REASON_VIEW_WIDTH;
   const list = viewId === 0 ? 0 : views[view];
   const activity = views[view + 1];
   const order = views[view + 2];
   const start = listOffsets[list];
   const end = viewId === 0 ? start : listOffsets[list + 1];
-  const orphanOrigins = includeOrphans ? undefined : table.orphanOriginWords;
   let count = end - start;
-  if (orphanOrigins) {
-    for (let row = start * 6; row < end * 6; row += 6) {
-      if (isOrphanReasonOrigin(orphanOrigins, records[row])) count--;
+  if (!includeOrphans) {
+    for (let i = start; i < end; i++) {
+      if (
+        getReasonOriginChunkCount(table, records[i * REASON_RECORD_WIDTH]) === 0
+      )
+        count--;
     }
   }
   // The reasons are flat. Reserve the last line for the number of omitted items.
@@ -777,9 +749,9 @@ function extractPackedModuleReasons(
   const reasons = new Array<StatsModuleReason>(length);
   for (let i = 0, written = 0; written < length; i++) {
     const position = order ? table.order![order - 1 + i] : i;
-    const row = (start + position) * 6;
+    const row = (start + position) * REASON_RECORD_WIDTH;
     const originId = records[row];
-    if (orphanOrigins && isOrphanReasonOrigin(orphanOrigins, originId))
+    if (!includeOrphans && getReasonOriginChunkCount(table, originId) === 0)
       continue;
     const origin = moduleSnapshots[originId - 1];
     const resolved = moduleSnapshots[records[row + 1] - 1];
@@ -793,12 +765,7 @@ function extractPackedModuleReasons(
       ? strings[explanationIndex - 1]
       : undefined;
     const loc = locIndex ? strings[locIndex - 1] : undefined;
-    const active =
-      activity === 1 ||
-      (activity >= 2 &&
-        (activeWords[activity - 2 + (position >>> 5)] &
-          (1 << (position & 31))) !==
-          0);
+    const active = isReasonActive(activeWords, activity, position);
     let reason: StatsModuleReason;
     if (origin && resolved) {
       reason = {
@@ -1794,10 +1761,6 @@ export function createDefaultStatsJson(
   const sorters = enabledCallbacks(SORTERS, options);
   const resultSorters = enabledCallbacks(RESULT_SORTERS, options);
   const groupers = enabledCallbacks(RESULT_GROUPERS, options);
-  const includeReasonIds = extracts
-    .get('moduleReason')!
-    .includes(MODULE_REASON_EXTRACTORS.ids);
-
   const extractByType = new Map<string, StatsCallback[]>();
   type ArrayPlan = ReturnType<typeof arrayPlan>;
   const arraysByType = new Map<string, ArrayPlan>();
@@ -1818,9 +1781,7 @@ export function createDefaultStatsJson(
       itemName,
       itemType: itemName === undefined ? itemType : `${itemType}.${itemName}`,
       filters: callbacksForType(filters, type),
-      // Rust already sorts module reasons.
-      sorters:
-        itemName === 'moduleReason' ? [] : callbacksForType(sorters, type),
+      sorters: callbacksForType(sorters, type),
       resultSorters: callbacksForType(resultSorters, type),
       groupers: callbacksForType(groupers, type),
       merge,
@@ -1870,11 +1831,7 @@ export function createDefaultStatsJson(
       }
 
       let results: any[];
-      if (plan.itemName === 'moduleReason') {
-        results = items.map((reason: JsStatsModuleReason) =>
-          createModuleReason(reason, includeReasonIds),
-        );
-      } else if (plan.itemName === 'compilation') {
+      if (plan.itemName === 'compilation') {
         results = items.map((child: Compilation) =>
           create(plan.itemType, child, { ...context, compilation: child }),
         );

@@ -35,7 +35,6 @@ impl ReasonRequests {
       self.lists.push(StatsReasonRequest {
         module: target,
         executed,
-        visible: false,
         views: Vec::new(),
       });
       index
@@ -45,9 +44,7 @@ impl ReasonRequests {
     } else {
       None
     };
-    let list = &mut self.lists[list];
-    list.visible |= module.identifier.is_some();
-    let views = &mut list.views;
+    let views = &mut self.lists[list].views;
     if let Some(view) = views.iter().find(|view| view.runtime == runtime) {
       return view.id;
     }
@@ -62,8 +59,9 @@ impl ReasonRequests {
 pub struct JsStatsReasonTable<'a> {
   #[napi(ts_type = "Array<JsModuleDescriptor>")]
   pub module_snapshots: Vec<ReasonSnapshotRef>,
-  // Indexed by snapshot ID. A set bit means the origin has a known chunk count of zero.
-  pub orphan_origin_words: Option<Uint32Array>,
+  // Indexed by snapshot ID. The bitmap distinguishes a known zero from an absent count.
+  pub origin_chunk_counts: Uint32Array,
+  pub origin_chunk_count_words: Uint32Array,
   #[napi(ts_type = "Array<string>")]
   pub strings: Vec<CowStrWrapper<'a>>,
   // Row offsets, with a final offset for the end of the last list.
@@ -146,7 +144,7 @@ impl<'a> PackedReasons<'a> {
   pub(super) fn from_lists(
     lists: Vec<StatsReasonList<'a>>,
     view_count: usize,
-    origin_has_no_chunks: impl Fn(Identifier) -> bool,
+    origin_chunk_count: impl Fn(Identifier) -> Option<u32>,
   ) -> Self {
     let count: usize = lists.iter().map(|list| list.reasons.len()).sum();
     let mut tables = Tables::default();
@@ -219,22 +217,21 @@ impl<'a> PackedReasons<'a> {
     for (value, id) in tables.string_ids {
       strings[id as usize - 1] = value;
     }
-    let mut orphan_origin_words = Vec::new();
+    let snapshot_count = tables.snapshots.len() + 1;
+    let mut origin_chunk_counts = vec![0; snapshot_count];
+    let mut origin_chunk_count_words = vec![0; snapshot_count.div_ceil(32)];
     for (offset, snapshot) in tables.snapshots.iter().enumerate() {
-      if origin_has_no_chunks(snapshot.0) {
+      if let Some(count) = origin_chunk_count(snapshot.0) {
         let id = offset + 1;
-        let word = id / 32;
-        if orphan_origin_words.len() <= word {
-          orphan_origin_words.resize(word + 1, 0);
-        }
-        orphan_origin_words[word] |= 1 << (id % 32);
+        origin_chunk_counts[id] = count;
+        origin_chunk_count_words[id / 32] |= 1 << (id % 32);
       }
     }
     Self {
       table: JsStatsReasonTable {
         module_snapshots: tables.snapshots,
-        orphan_origin_words: (!orphan_origin_words.is_empty())
-          .then(|| Uint32Array::new(orphan_origin_words)),
+        origin_chunk_counts: Uint32Array::new(origin_chunk_counts),
+        origin_chunk_count_words: Uint32Array::new(origin_chunk_count_words),
         strings: strings.into_iter().map(CowStrWrapper::new).collect(),
         list_offsets: Uint32Array::new(list_offsets),
         records: Uint32Array::new(records),

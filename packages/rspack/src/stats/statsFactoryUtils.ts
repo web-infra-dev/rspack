@@ -5,6 +5,10 @@ import type { Compilation } from '../Compilation';
 import type { StatsOptions } from '../config';
 import { compareIds, compareSelect } from '../util/comparators';
 import type { StatsFactory, StatsFactoryContext } from './StatsFactory';
+import type {
+  RawStatsModuleReason,
+  StatsFactoryModule,
+} from './StatsReasonTable';
 
 export type KnownStatsChunkGroup = {
   name?: string;
@@ -344,16 +348,13 @@ export type SimpleExtractors = {
     },
     StatsChunkGroup
   >;
-  module: ExtractorsByOption<binding.JsStatsModule, StatsModule>;
-  module$visible: ExtractorsByOption<binding.JsStatsModule, StatsModule>;
+  module: ExtractorsByOption<StatsFactoryModule, StatsModule>;
+  module$visible: ExtractorsByOption<StatsFactoryModule, StatsModule>;
   moduleIssuer: ExtractorsByOption<
     binding.JsStatsModuleIssuer,
     StatsModuleIssuer
   >;
-  moduleReason: ExtractorsByOption<
-    binding.JsStatsModuleReason,
-    StatsModuleReason
-  >;
+  moduleReason: ExtractorsByOption<RawStatsModuleReason, StatsModuleReason>;
   chunk: ExtractorsByOption<binding.JsStatsChunk, KnownStatsChunk>;
   chunkOrigin: ExtractorsByOption<JsOriginRecord, StatsChunkOrigin>;
   error: ExtractorsByOption<binding.JsStatsError, StatsError>;

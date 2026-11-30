@@ -13,7 +13,6 @@ use crate::{
 pub struct StatsReasonRequest {
   pub module: ModuleIdentifier,
   pub executed: bool,
-  pub visible: bool,
   pub views: Vec<StatsReasonViewRequest>,
 }
 
@@ -49,13 +48,12 @@ impl Stats<'_> {
       .map(|module| module.chunks.len() as u32)
   }
 
-  pub(super) fn reason_metadata<'a>(
+  fn reason_metadata<'a>(
     &'a self,
     graph: &'a ModuleGraph,
     module_ids: &ModuleIdsArtifact,
     connection: &ModuleGraphConnection,
     executed: bool,
-    module_chunks: Option<u32>,
     active: bool,
   ) -> StatsModuleReason<'a> {
     let context = &self.options().context;
@@ -85,7 +83,6 @@ impl Stats<'_> {
       module_identifier: connection.original_module_identifier,
       module_name,
       module_id: module_id.flatten(),
-      module_chunks,
       resolved_module_identifier: connection.resolved_original_module_identifier,
       resolved_module_name,
       resolved_module_id: resolved_module_id.flatten(),
@@ -161,8 +158,6 @@ impl Stats<'_> {
               module_ids,
               connection,
               request.executed,
-              // Chunk count is constant for each origin and follows it in the sort key.
-              None,
               is_active(connection, first_runtime),
             );
             Some((reason, connection))
@@ -194,10 +189,6 @@ impl Stats<'_> {
             }
           }
         }
-        if !request.visible {
-          entries.clear();
-        }
-
         let multiple_views = request.views.len() > 1;
         let mut masks = FxHashMap::<Vec<u32>, usize>::default();
         let mut views: Vec<StatsReasonView> = Vec::with_capacity(request.views.len());
@@ -280,7 +271,6 @@ fn compare_with_activity(
     .cmp(&b.module_identifier)
     .then_with(|| a.module_name.cmp(&b.module_name))
     .then_with(|| a.module_id.cmp(&b.module_id))
-    .then_with(|| a.module_chunks.cmp(&b.module_chunks))
     .then_with(|| {
       a.resolved_module_identifier
         .cmp(&b.resolved_module_identifier)

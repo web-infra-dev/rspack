@@ -31,7 +31,7 @@ use crate::{
   ChunkGroupOrderKey, ChunkGroupUkey, ChunkHashesArtifact, ChunkUkey, Compilation,
   CompilationAssets, CompilationLogging, CompilerOptions, ExportsInfoArtifact, LogType,
   ModuleGraph, ModuleGraphCacheArtifact, ModuleId, ModuleIdentifier, ModuleIdsArtifact, ModuleRef,
-  OptimizationBailoutItem, ProvidedExports, RuntimeSpec, SourceType, StealCell, UsedExports,
+  OptimizationBailoutItem, ProvidedExports, SourceType, StealCell, UsedExports,
   compilation::build_module_graph::{ExecutedRuntimeModule, ModuleExecutor},
   new_cache::{CacheInfo, CompilerCache},
   rspack_sources::BoxSource,
@@ -523,7 +523,6 @@ impl Stats<'_> {
           false,
           concatenated_modules.contains(&module.identifier()),
           None,
-          None,
           options,
         )
       })
@@ -559,7 +558,6 @@ impl Stats<'_> {
             module,
             true,
             false,
-            None,
             None,
             options,
           )
@@ -668,7 +666,6 @@ impl Stats<'_> {
                 false,
                 false,
                 Some(&root_modules),
-                Some(c.runtime()),
                 options,
               )
             })
@@ -1159,7 +1156,6 @@ impl Stats<'_> {
     executed: bool,
     concatenated: bool,
     root_modules: Option<&IdentifierSet>,
-    runtime: Option<&RuntimeSpec>,
     options: &ExtendedStatsOptions,
   ) -> Result<StatsModule<'a>> {
     let identifier = module.identifier();
@@ -1259,7 +1255,6 @@ impl Stats<'_> {
       issuer_name: None,
       issuer_id: None,
       issuer_path: None,
-      reasons: None,
       reason_target: None,
       reasons_depend_on_runtime: false,
       assets: None,
@@ -1393,49 +1388,13 @@ impl Stats<'_> {
       };
     }
 
-    match options.reasons {
-      Some(StatsReasonFormat::Packed) => {
-        if !mgm.incoming_connections().is_empty() {
-          stats.reason_target = Some(identifier);
-          stats.reasons_depend_on_runtime = mgm.incoming_connections().iter().any(|id| {
-            module_graph
-              .connection_by_id(id)
-              .is_some_and(|connection| connection.conditional)
-          });
-        }
-      }
-      Some(StatsReasonFormat::Raw) => {
-        let mut reasons = mgm
-          .incoming_connections()
-          .iter()
-          .filter_map(|id| {
-            let connection = module_graph.connection_by_id(id)?;
-            stats.reasons_depend_on_runtime |= connection.conditional;
-            let active = connection.is_active(
-              module_graph,
-              runtime,
-              module_graph_cache,
-              &build_module_graph_artifact.side_effects_state_artifact,
-              exports_info_artifact,
-            );
-            Some(
-              self.reason_metadata(
-                module_graph,
-                module_ids_artifact,
-                connection,
-                executed,
-                connection
-                  .original_module_identifier
-                  .and_then(|origin| self.reason_module_chunks(origin)),
-                active,
-              ),
-            )
-          })
-          .collect::<Vec<_>>();
-        reasons.sort_unstable();
-        stats.reasons = Some(reasons);
-      }
-      None => {}
+    if options.reasons && !mgm.incoming_connections().is_empty() {
+      stats.reason_target = Some(identifier);
+      stats.reasons_depend_on_runtime = mgm.incoming_connections().iter().any(|id| {
+        module_graph
+          .connection_by_id(id)
+          .is_some_and(|connection| connection.conditional)
+      });
     }
 
     if options.used_exports {
@@ -1500,7 +1459,6 @@ impl Stats<'_> {
             executed,
             true,
             root_modules,
-            runtime,
             options,
           )
         })
@@ -1548,7 +1506,6 @@ impl Stats<'_> {
       issuer_name: None,
       issuer_id: None,
       issuer_path: None,
-      reasons: None,
       reason_target: None,
       reasons_depend_on_runtime: false,
       assets: None,
@@ -1589,10 +1546,6 @@ impl Stats<'_> {
     if options.ids {
       stats.id = Some("".into());
       stats.chunks = Some(vec![]);
-    }
-
-    if matches!(options.reasons, Some(StatsReasonFormat::Raw)) {
-      stats.reasons = Some(vec![]);
     }
 
     if options.module_assets {
@@ -1666,7 +1619,6 @@ impl Stats<'_> {
       issuer_name: None,
       issuer_id: None,
       issuer_path: None,
-      reasons: None,
       reason_target: None,
       reasons_depend_on_runtime: false,
       assets: None,
@@ -1708,10 +1660,6 @@ impl Stats<'_> {
     if options.ids {
       stats.id = Some("".into());
       stats.chunks = Some(chunks);
-    }
-
-    if matches!(options.reasons, Some(StatsReasonFormat::Raw)) {
-      stats.reasons = Some(vec![]);
     }
 
     if options.module_assets {

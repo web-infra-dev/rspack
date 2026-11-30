@@ -12,11 +12,6 @@ pub enum EntrypointsStatsOption {
   String(String),
 }
 
-pub enum StatsReasonFormat {
-  Raw,
-  Packed,
-}
-
 pub struct ExtendedStatsOptions {
   pub assets: bool,
   pub cache_info: bool,
@@ -37,7 +32,7 @@ pub struct ExtendedStatsOptions {
   pub nested_modules: bool,
   pub optimization_bailout: bool,
   pub provided_exports: bool,
-  pub reasons: Option<StatsReasonFormat>,
+  pub reasons: bool,
   pub source: bool,
   pub used_exports: bool,
   pub warnings: bool,
@@ -67,7 +62,7 @@ impl Default for ExtendedStatsOptions {
       nested_modules: false,
       optimization_bailout: false,
       provided_exports: false,
-      reasons: None,
+      reasons: false,
       source: false,
       used_exports: false,
     }
@@ -173,7 +168,6 @@ pub struct StatsModule<'a> {
   pub issuer_name: Option<Cow<'a, str>>,
   pub issuer_id: Option<ModuleId>,
   pub issuer_path: Option<Vec<StatsModuleIssuer<'a>>>,
-  pub reasons: Option<Vec<StatsModuleReason<'a>>>,
   pub reason_target: Option<ModuleIdentifier>,
   pub reasons_depend_on_runtime: bool,
   pub assets: Option<Vec<String>>,
@@ -287,7 +281,6 @@ pub struct StatsModuleReason<'s> {
   pub module_identifier: Option<ModuleIdentifier>,
   pub module_name: Option<Cow<'s, str>>,
   pub module_id: Option<ModuleId>,
-  pub module_chunks: Option<u32>,
   pub resolved_module_identifier: Option<ModuleIdentifier>,
   pub resolved_module_name: Option<Cow<'s, str>>,
   pub resolved_module_id: Option<ModuleId>,
