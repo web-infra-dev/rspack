@@ -9,13 +9,21 @@ use serde::Serialize;
 
 use crate::resource_data::JsResourceData;
 
-#[napi(object)]
+#[napi(object, object_from_js = false)]
 pub struct JsResolveForSchemeArgs {
   pub resource_data: JsResourceData,
   pub scheme: String,
 }
 
-pub type JsResolveForSchemeOutput = (Option<bool>, JsResourceData);
+#[napi(object, object_to_js = false)]
+pub struct JsResourceDataUpdate {
+  pub resource: String,
+  pub path: Option<String>,
+  pub query: Option<String>,
+  pub fragment: Option<String>,
+}
+
+pub type JsResolveForSchemeOutput = (Option<bool>, JsResourceDataUpdate);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -131,7 +139,7 @@ impl JsResolveData {
   }
 }
 
-#[napi(object)]
+#[napi(object, object_from_js = false)]
 pub struct JsNormalModuleFactoryCreateModuleArgs {
   pub dependency_type: String,
   pub raw_request: String,

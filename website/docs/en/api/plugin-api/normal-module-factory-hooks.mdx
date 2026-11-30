@@ -189,6 +189,10 @@ compiler.hooks.compilation.tap(
 );
 ```
 
+When package metadata is available, `createData.resourceResolveData.descriptionFileData` exposes it through a Proxy. Reading `data.name` converts only the `name` field. Reading an object or array converts that field and its contents once per snapshot. The same applies to `NormalModule.resourceResolveData.descriptionFileData`.
+
+Use `Reflect.ownKeys(data)` to list field names. `Object.keys(data)` also requests property descriptors, which loads the field values. To pass a snapshot to `structuredClone` or a Worker, spread it into a plain object first, for example `worker.postMessage({ ...data })`.
+
 ## `resolveForScheme`
 
 `HookMap<AsyncSeriesBailHook<[ResourceDataWithData], true | void>>`

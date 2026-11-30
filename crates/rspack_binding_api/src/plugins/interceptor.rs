@@ -100,6 +100,7 @@ use crate::{
     JsCreateData, JsNormalModuleFactoryCreateModuleArgs, JsResolveData, JsResolveForSchemeArgs,
     JsResolveForSchemeOutput,
   },
+  resource_data::JsResourceData,
   rsdoctor::{
     JsRsdoctorAssetPatch, JsRsdoctorChunkGraph, JsRsdoctorModuleGraph, JsRsdoctorModuleIdsPatch,
     JsRsdoctorModuleSourcesPatch,
@@ -635,7 +636,7 @@ pub struct RegisterJsTaps {
   )]
   pub register_normal_module_factory_resolve_taps: RegisterFunction,
   #[napi(
-    ts_type = "(stages: Array<number>) => Array<{ function: ((arg: JsResolveForSchemeArgs) => Promise<[boolean | undefined, JsResolveForSchemeArgs]>); stage: number; }>"
+    ts_type = "(stages: Array<number>) => Array<{ function: ((arg: JsResolveForSchemeArgs) => Promise<[boolean | undefined, JsResourceDataUpdate]>); stage: number; }>"
   )]
   pub register_normal_module_factory_resolve_for_scheme_taps: RegisterFunction,
   #[napi(
@@ -1772,14 +1773,14 @@ impl NormalModuleFactoryResolve for NormalModuleFactoryResolveTap {
 impl NormalModuleFactoryResolveForScheme for NormalModuleFactoryResolveForSchemeTap {
   async fn run(
     &self,
-    _data: &mut ModuleFactoryCreateData,
+    data: &mut ModuleFactoryCreateData,
     resource_data: &mut ResourceData,
     scheme: &Scheme,
   ) -> rspack_error::Result<Option<bool>> {
     let (bail, new_resource_data) = self
       .function
       .call_with_promise(JsResolveForSchemeArgs {
-        resource_data: (&*resource_data).into(),
+        resource_data: JsResourceData::new(resource_data, data.build_context.compiler_id),
         scheme: scheme.to_string(),
       })
       .await?;
@@ -1832,7 +1833,10 @@ impl NormalModuleFactoryCreateModule for NormalModuleFactoryCreateModuleTap {
       .call_with_promise(JsNormalModuleFactoryCreateModuleArgs {
         dependency_type: data.dependencies[0].dependency_type().to_string(),
         raw_request: create_data.raw_request.clone(),
-        resource_resolve_data: create_data.resource_resolve_data().into(),
+        resource_resolve_data: JsResourceData::new(
+          create_data.resource_resolve_data(),
+          data.build_context.compiler_id,
+        ),
         context: data.context.to_string(),
         match_resource: create_data.match_resource.clone(),
       })
