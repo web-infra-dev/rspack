@@ -1,4 +1,12 @@
-use std::{borrow::Cow, cell::RefCell, ptr, sync::Arc, thread::LocalKey};
+use std::{
+  borrow::Cow,
+  cell::RefCell,
+  collections::HashMap as StdHashMap,
+  hash::{BuildHasher, Hash},
+  ptr,
+  sync::Arc,
+  thread::LocalKey,
+};
 
 use napi::{
   Env,
@@ -8,7 +16,8 @@ use napi::{
 use napi_derive::napi;
 use rspack_collections::{Identifier, IdentifierMap};
 use rspack_core::{
-  EntrypointsStatsOption, ExtendedStatsOptions, Stats, StatsChunk, StatsModule, StatsUsedExports,
+  EntrypointsStatsOption, ExtendedStatsOptions, ModuleType, Stats, StatsChunk, StatsModule,
+  StatsUsedExports,
   rspack_sources::{RawBufferSource, Source, SourceValue},
 };
 use rspack_error::Severity;
@@ -33,35 +42,47 @@ use crate::{
 // so the cache keeps references rather than handles; `release_cached_values` drops them.
 thread_local! {
   static MODULE_DESCRIPTOR_REFS: RefCell<IdentifierMap<napi_ref>> = Default::default();
-  static MODULE_COMMON_ATTRIBUTES_REFS: RefCell<IdentifierMap<napi_ref>> = Default::default();
+  static MODULE_COMMON_ATTRIBUTES_REFS: RefCell<HashMap<ModuleCacheKey, napi_ref>> = Default::default();
 }
 
-unsafe fn to_cached_napi_value<T: ToNapiValue>(
+unsafe fn to_cached_napi_value<K: Eq + Hash + 'static, S: BuildHasher + 'static, T: ToNapiValue>(
   env: napi_env,
-  cache: &'static LocalKey<RefCell<IdentifierMap<napi_ref>>>,
-  id: Identifier,
+  cache: &'static LocalKey<RefCell<StdHashMap<K, napi_ref, S>>>,
+  key: K,
   val: T,
 ) -> Result<napi_value> {
   let mut value = ptr::null_mut();
-  if let Some(reference) = cache.with(|refs| refs.borrow().get(&id).copied()) {
+  if let Some(reference) = cache.with(|refs| refs.borrow().get(&key).copied()) {
     check_status!(unsafe { sys::napi_get_reference_value(env, reference, &mut value) })?;
     return Ok(value);
   }
   value = unsafe { ToNapiValue::to_napi_value(env, val)? };
   let mut reference = ptr::null_mut();
   check_status!(unsafe { sys::napi_create_reference(env, value, 1, &mut reference) })?;
-  cache.with(|refs| refs.borrow_mut().insert(id, reference));
+  cache.with(|refs| refs.borrow_mut().insert(key, reference));
   Ok(value)
 }
 
-fn release_cached_values(env: napi_env) -> Result<()> {
-  for cache in [&MODULE_DESCRIPTOR_REFS, &MODULE_COMMON_ATTRIBUTES_REFS] {
-    let references = cache.with(|refs| refs.borrow_mut().drain().collect::<Vec<_>>());
-    for (_, reference) in references {
-      check_status!(unsafe { sys::napi_delete_reference(env, reference) })?;
-    }
+fn release_cached_refs<K: 'static, S: 'static>(
+  env: napi_env,
+  cache: &'static LocalKey<RefCell<StdHashMap<K, napi_ref, S>>>,
+) -> Result<()> {
+  let references = cache.with(|refs| {
+    refs
+      .borrow_mut()
+      .drain()
+      .map(|(_, r)| r)
+      .collect::<Vec<_>>()
+  });
+  for reference in references {
+    check_status!(unsafe { sys::napi_delete_reference(env, reference) })?;
   }
   Ok(())
+}
+
+fn release_cached_values(env: napi_env) -> Result<()> {
+  release_cached_refs(env, &MODULE_DESCRIPTOR_REFS)?;
+  release_cached_refs(env, &MODULE_COMMON_ATTRIBUTES_REFS)
 }
 
 /// Converts into a JS array, opening a handle scope per element so the handles created while
@@ -463,29 +484,53 @@ pub struct JsStatsModuleCommonAttributes<'a> {
   pub source: Option<Either<CowStrWrapper<'a>, Buffer>>,
 }
 
-pub struct JsStatsModuleCommonAttributesWrapper<'a>(JsStatsModuleCommonAttributes<'a>);
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+struct ModuleCacheKey {
+  identifier: Identifier,
+  reason_scope: ReasonScope,
+}
 
-impl<'a> From<JsStatsModuleCommonAttributes<'a>> for JsStatsModuleCommonAttributesWrapper<'a> {
-  fn from(value: JsStatsModuleCommonAttributes<'a>) -> Self {
-    JsStatsModuleCommonAttributesWrapper(value)
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum ReasonScope {
+  Shared,
+  Compilation,
+  Runtime(usize),
+  Executed,
+}
+
+impl ModuleCacheKey {
+  fn from_stats(module: &StatsModule<'_>, runtime_index: Option<usize>) -> Option<Self> {
+    // Runtime module instances may have different sizes and chunks for one identifier.
+    if module.module_type == ModuleType::Runtime {
+      return None;
+    }
+    let identifier = module.identifier?;
+    let reason_scope = if module.build_time_executed && module.reasons.is_some() {
+      // Build-time modules have their own module graph.
+      ReasonScope::Executed
+    } else if module.reasons_depend_on_runtime {
+      runtime_index.map_or(ReasonScope::Compilation, ReasonScope::Runtime)
+    } else {
+      ReasonScope::Shared
+    };
+    Some(Self {
+      identifier,
+      reason_scope,
+    })
   }
+}
+
+pub struct JsStatsModuleCommonAttributesWrapper<'a> {
+  attributes: JsStatsModuleCommonAttributes<'a>,
+  cache_key: Option<ModuleCacheKey>,
 }
 
 impl<'a> ToNapiValue for JsStatsModuleCommonAttributesWrapper<'a> {
   unsafe fn to_napi_value(env: napi::sys::napi_env, val: Self) -> Result<napi::sys::napi_value> {
     unsafe {
-      // Runtime instances share a descriptor identifier, but not their size or chunks.
-      if val.0.module_type == "runtime" {
-        return ToNapiValue::to_napi_value(env, val.0);
-      }
-      match val
-        .0
-        .module_descriptor
-        .as_ref()
-        .map(|d| d.raw().identifier.raw())
-      {
-        Some(id) => to_cached_napi_value(env, &MODULE_COMMON_ATTRIBUTES_REFS, id, val.0),
-        None => ToNapiValue::to_napi_value(env, val.0),
+      match val.cache_key {
+        Some(key) => to_cached_napi_value(env, &MODULE_COMMON_ATTRIBUTES_REFS, key, val.attributes),
+        None => ToNapiValue::to_napi_value(env, val.attributes),
       }
     }
   }
@@ -505,10 +550,20 @@ pub struct JsStatsModule<'a> {
   pub modules: Option<ScopedArray<JsStatsModule<'a>>>,
 }
 
-impl<'a> TryFrom<StatsModule<'a>> for JsStatsModule<'a> {
-  type Error = napi::Error;
+fn convert_modules<'a>(
+  modules: Vec<StatsModule<'a>>,
+  runtime_index: Option<usize>,
+) -> Result<ScopedArray<JsStatsModule<'a>>> {
+  modules
+    .into_iter()
+    .map(|module| JsStatsModule::from_stats(module, runtime_index))
+    .collect::<Result<Vec<_>>>()
+    .map(ScopedArray)
+}
 
-  fn try_from(stats: StatsModule<'a>) -> std::result::Result<Self, Self::Error> {
+impl<'a> JsStatsModule<'a> {
+  fn from_stats(stats: StatsModule<'a>, runtime_index: Option<usize>) -> Result<Self> {
+    let cache_key = ModuleCacheKey::from_stats(&stats, runtime_index);
     let source = stats.source.map(|source| match source.source() {
       SourceValue::String(string) => JsStatsModuleSource::A(CowStrWrapper::new(string)),
       SourceValue::Buffer(bytes) => JsStatsModuleSource::B(Buffer::from(bytes.to_vec())),
@@ -525,15 +580,8 @@ impl<'a> TryFrom<StatsModule<'a>> for JsStatsModule<'a> {
     sizes.sort_by(|a, b| a.source_type.cmp(&b.source_type));
     let modules = stats
       .modules
-      .map(|modules| -> Result<_> {
-        modules
-          .into_iter()
-          .map(JsStatsModule::try_from)
-          .collect::<Result<_>>()
-          .map(ScopedArray)
-      })
-      .transpose()
-      .to_napi_result()?;
+      .map(|modules| convert_modules(modules, runtime_index))
+      .transpose()?;
 
     let reasons = match stats.reasons {
       Some(reasons) => {
@@ -555,7 +603,7 @@ impl<'a> TryFrom<StatsModule<'a>> for JsStatsModule<'a> {
       .into()
     });
 
-    let common_attributes: JsStatsModuleCommonAttributesWrapper = JsStatsModuleCommonAttributes {
+    let attributes = JsStatsModuleCommonAttributes {
       r#type: stats.r#type,
       module_type: stats.module_type.as_str(),
       layer: stats.layer.map(CowStrWrapper::new),
@@ -584,8 +632,7 @@ impl<'a> TryFrom<StatsModule<'a>> for JsStatsModule<'a> {
       failed: stats.failed,
       errors: stats.errors,
       warnings: stats.warnings,
-    }
-    .into();
+    };
 
     let issuer_descriptor: Option<JsModuleDescriptorWrapper<'a>> = stats.issuer.map(|identifier| {
       JsModuleDescriptor {
@@ -597,7 +644,10 @@ impl<'a> TryFrom<StatsModule<'a>> for JsStatsModule<'a> {
     });
 
     Ok(Self {
-      common_attributes,
+      common_attributes: JsStatsModuleCommonAttributesWrapper {
+        attributes,
+        cache_key,
+      },
       dependent: stats.dependent,
       issuer_descriptor,
       issuer_path: stats
@@ -736,12 +786,23 @@ pub struct JsStatsChunk<'a> {
   pub modules: Option<ScopedArray<JsStatsModule<'a>>>,
 }
 
-impl<'a> TryFrom<StatsChunk<'a>> for JsStatsChunk<'a> {
-  type Error = napi::Error;
-
-  fn try_from(stats: StatsChunk<'a>) -> std::result::Result<Self, Self::Error> {
+impl<'a> JsStatsChunk<'a> {
+  fn from_stats(
+    stats: StatsChunk<'a>,
+    runtime_indices: &mut Option<HashMap<Vec<&'a str>, usize>>,
+  ) -> Result<Self> {
     let mut runtime = stats.runtime.iter().map(|r| r.as_ref()).collect::<Vec<_>>();
     runtime.sort_unstable();
+    let runtime_index = runtime_indices.as_mut().map(|indices| {
+      if let Some(index) = indices.get(runtime.as_slice()) {
+        *index
+      } else {
+        let index = indices.len();
+        // Use the exact runtime set, including for multi-runtime chunks.
+        indices.insert(runtime.clone(), index);
+        index
+      }
+    });
 
     let mut sizes = stats
       .sizes
@@ -764,12 +825,7 @@ impl<'a> TryFrom<StatsChunk<'a>> for JsStatsChunk<'a> {
       size: stats.size,
       modules: stats
         .modules
-        .map(|i| {
-          i.into_iter()
-            .map(JsStatsModule::try_from)
-            .collect::<Result<_>>()
-            .map(ScopedArray)
-        })
+        .map(|modules| convert_modules(modules, runtime_index))
         .transpose()?,
       parents: to_js_optional_stats_chunk_ids(stats.parents),
       children: to_js_optional_stats_chunk_ids(stats.children),
@@ -1132,11 +1188,8 @@ impl JsStats {
     self
       .inner
       .get_modules(options, |res| {
-        let val = res
-          .into_iter()
-          .map(JsStatsModule::try_from)
-          .collect::<Result<Vec<_>>>()?;
-        unsafe { ToNapiValue::to_napi_value(env.raw(), ScopedArray(val)) }
+        let modules = convert_modules(res, None)?;
+        unsafe { ToNapiValue::to_napi_value(env.raw(), modules) }
       })
       .to_napi_result()?
   }
@@ -1145,9 +1198,10 @@ impl JsStats {
     self
       .inner
       .get_chunks(options, |res| {
+        let mut runtime_indices = options.reasons.then(HashMap::default);
         let val = res
           .into_iter()
-          .map(JsStatsChunk::try_from)
+          .map(|chunk| JsStatsChunk::from_stats(chunk, &mut runtime_indices))
           .collect::<Result<Vec<_>>>()?;
         unsafe { ToNapiValue::to_napi_value(env.raw(), ScopedArray(val)) }
       })

@@ -82,6 +82,10 @@ impl ModuleGraphConnection {
     self.conditional = false;
   }
 
+  pub(crate) fn is_conditional(&self) -> bool {
+    self.conditional
+  }
+
   pub fn is_active(
     &self,
     module_graph: &ModuleGraph,

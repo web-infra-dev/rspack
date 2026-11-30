@@ -1258,6 +1258,7 @@ impl Stats<'_> {
       issuer_id: None,
       issuer_path: None,
       reasons: None,
+      reasons_depend_on_runtime: false,
       assets: None,
       modules: None,
       source: None,
@@ -1396,6 +1397,7 @@ impl Stats<'_> {
         .filter_map(|connection_id| {
           // the connection is removed
           let connection = module_graph.connection_by_id(connection_id)?;
+          stats.reasons_depend_on_runtime |= connection.is_conditional();
           let (module_name, module_id) = connection
             .original_module_identifier
             .and_then(|i| module_graph.module_by_identifier(&i))
@@ -1586,6 +1588,7 @@ impl Stats<'_> {
       issuer_id: None,
       issuer_path: None,
       reasons: None,
+      reasons_depend_on_runtime: false,
       assets: None,
       modules: None,
       source: None,
@@ -1702,6 +1705,7 @@ impl Stats<'_> {
       issuer_id: None,
       issuer_path: None,
       reasons: None,
+      reasons_depend_on_runtime: false,
       assets: None,
       modules: None,
       source: None,
