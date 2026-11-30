@@ -32,6 +32,10 @@ impl Recorder {
       .iter()
       .any(|entry| entry == path)
   }
+
+  fn clear(&self) {
+    self.0.lock().expect("lock recorder").clear();
+  }
 }
 
 impl EventAggregateHandler for Recorder {
@@ -607,6 +611,7 @@ async fn expanding_child_context_to_parent_preserves_observed_removal_safe_time(
     (std::slice::from_ref(&missing_leaf), &[]),
   )
   .await;
+  tokio::time::sleep(Duration::from_millis(50)).await;
 
   let (files_initial, dirs_initial) = watcher.collect_time_info_entries();
   assert!(
@@ -621,14 +626,23 @@ async fn expanding_child_context_to_parent_preserves_observed_removal_safe_time(
     other => panic!("expected non-zero initial OnlySafeTimeEntry for child, got: {other:?}"),
   };
 
+  let pre_remove_ms = rspack_util::time::current_time();
+  let wait_until_ms = initial_dir_safe_time.max(pre_remove_ms);
+  while rspack_util::time::current_time() <= wait_until_ms {
+    tokio::time::sleep(Duration::from_millis(5)).await;
+  }
+  recorder.clear();
+
   let child_str = child.to_string_lossy().into_owned();
+  let leaf_str = leaf.to_string_lossy().into_owned();
   fs::remove_file(&leaf).expect("remove leaf file");
   watcher.trigger_event(&intern(&leaf), FsEventKind::Remove);
 
   let deadline = Instant::now() + Duration::from_secs(5);
   let before_safe_time = loop {
     let (files, dirs) = watcher.collect_time_info_entries();
-    if recorder.contains(&child_str)
+    if recorder.contains(&leaf_str)
+      && recorder.contains(&child_str)
       && find_entry(&files, &leaf).is_none()
       && let Some(TimeInfoEntry::OnlySafeTimeEntry { safe_time }) = find_entry(&dirs, &child)
       && *safe_time > initial_dir_safe_time
