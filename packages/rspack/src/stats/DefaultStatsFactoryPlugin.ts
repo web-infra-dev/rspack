@@ -1317,15 +1317,12 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
       object.optional = commonAttributes.optional;
       object.orphan = commonAttributes.orphan;
       object.dependent = module.dependent;
-      object.issuer = module.issuerDescriptor?.identifier;
-      object.issuerName = module.issuerDescriptor?.name;
+      const { issuerDescriptor, issuerPath } = commonAttributes;
+      object.issuer = issuerDescriptor?.identifier;
+      object.issuerName = issuerDescriptor?.name;
       object.issuerPath =
-        module.issuerDescriptor &&
-        factory.create(
-          `${type.slice(0, -8)}.issuerPath`,
-          module.issuerPath,
-          context,
-        );
+        issuerDescriptor &&
+        factory.create(`${type.slice(0, -8)}.issuerPath`, issuerPath, context);
       object.failed = commonAttributes.failed;
       object.errors = commonAttributes.errors;
       object.warnings = commonAttributes.warnings;
@@ -1335,7 +1332,7 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
       if (commonAttributes.moduleDescriptor) {
         object.id = commonAttributes.moduleDescriptor.id;
       }
-      object.issuerId = module.issuerDescriptor?.id;
+      object.issuerId = commonAttributes.issuerDescriptor?.id;
       object.chunks = commonAttributes.chunks;
     },
     moduleAssets: (object, module) => {

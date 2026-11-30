@@ -104,15 +104,20 @@ export default {
             id: 'parent',
           };
           const rawModule = {
-            commonAttributes: { reasons: [] },
-            issuerDescriptor: descriptor,
-            issuerPath: [{ moduleDescriptor: descriptor }],
+            commonAttributes: {
+              reasons: [],
+              issuerDescriptor: descriptor,
+              issuerPath: [{ moduleDescriptor: descriptor }],
+            },
           };
-          const rawIssuerPath = rawModule.issuerPath;
+          const rawIssuerPath = rawModule.commonAttributes.issuerPath;
           const firstModule = factory.create('module$visible', rawModule, {
             compilation,
           });
-          assert.strictEqual(rawModule.issuerPath, rawIssuerPath);
+          assert.strictEqual(
+            rawModule.commonAttributes.issuerPath,
+            rawIssuerPath,
+          );
           assert.equal(
             JSON.stringify(firstModule),
             JSON.stringify(
@@ -122,7 +127,10 @@ export default {
           factory.hooks.extract
             .for('module$visible')
             .tap('RawSnapshotContract', (_object, module) => {
-              assert.strictEqual(module.issuerPath, rawIssuerPath);
+              assert.strictEqual(
+                module.commonAttributes.issuerPath,
+                rawIssuerPath,
+              );
             });
           factory.create('module$visible', rawModule, { compilation });
 
