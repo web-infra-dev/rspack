@@ -129,6 +129,21 @@ async fn watch_update(
     .await;
 }
 
+#[cfg(unix)]
+async fn drain_event_queue(watched_dir: &Path, recorder: &Recorder) {
+  let marker = watched_dir.join("drain-marker");
+  fs::write(&marker, "ready").expect("write event marker");
+  let marker_str = marker.to_string_lossy().into_owned();
+  let deadline = Instant::now() + Duration::from_secs(5);
+  while !recorder.contains(&marker_str) {
+    assert!(
+      Instant::now() < deadline,
+      "timed out waiting for event marker callback: {marker_str}"
+    );
+    tokio::time::sleep(Duration::from_millis(1)).await;
+  }
+}
+
 /// Regression contract for #76: moving an intermediate directory away and then
 /// withdrawing a nested context subscription must clear deleted descendants
 /// in both ordinary and symlinked layouts.
@@ -198,6 +213,8 @@ async fn moving_intermediate_directory_and_unwatching_nested_context_clears_desc
       );
       tokio::time::sleep(Duration::from_millis(10)).await;
     }
+
+    drain_event_queue(&templates, &recorder).await;
 
     fs::rename(&docs, &archived).expect("move intermediate docs directory away");
     watch_update(
