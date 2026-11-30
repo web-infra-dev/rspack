@@ -24,9 +24,10 @@ use rspack_core::{
   JavascriptParserCreateRequire, JavascriptParserOptions, JavascriptParserOrder,
   JavascriptParserUrl, JavascriptParserWorkerOptions, JavascriptParserWorkerUrl,
   JsonGeneratorOptions, JsonParserOptions, LoaderCacheMetadata, LoaderFilter, LoaderMetadata,
-  ModuleNoParseRule, ModuleNoParseRules, ModuleNoParseTestFn, ModuleOptions, ModuleRule,
-  ModuleRuleEffect, ModuleRuleEnforce, ModuleRuleMatcher, ModuleRuleUse, ModuleRuleUseLoader,
-  OverrideStrict, ParseOption, ParserOptions, ParserOptionsMap, TypeReexportPresenceMode,
+  LoaderParallelOptions, LoaderReferenceMap, ModuleNoParseRule, ModuleNoParseRules,
+  ModuleNoParseTestFn, ModuleOptions, ModuleRule, ModuleRuleEffect, ModuleRuleEnforce,
+  ModuleRuleMatcher, ModuleRuleUse, ModuleRuleUseLoader, ModuleRuleUseLoaderInner, OverrideStrict,
+  ParseOption, ParserOptions, ParserOptionsMap, TypeReexportPresenceMode,
 };
 use rspack_error::error;
 use rspack_regex::RspackRegex;
@@ -49,7 +50,14 @@ use crate::{
 pub struct RawModuleRuleUse {
   pub loader: String,
   pub options: Option<String>,
+  pub ident: Option<String>,
   pub metadata: Option<RawLoaderMetadata>,
+}
+
+#[napi(object)]
+#[derive(Debug, Clone, Copy)]
+pub struct RawLoaderParallelOptions {
+  pub max_workers: Option<u32>,
 }
 
 #[napi(object, object_to_js = false)]
@@ -58,6 +66,7 @@ pub struct RawLoaderMetadata {
   pub options_cache_key: Option<String>,
   #[napi(ts_type = "string | RegExp")]
   pub code_filter: Option<Either<String, RspackRegex>>,
+  pub parallel: Option<Either<bool, RawLoaderParallelOptions>>,
 }
 
 pub(crate) fn into_loader_filter(value: Either<String, RspackRegex>) -> LoaderFilter {
@@ -66,6 +75,18 @@ pub(crate) fn into_loader_filter(value: Either<String, RspackRegex>) -> LoaderFi
     Either::B(value) => CodeFilter::Regexp(value),
   };
   LoaderFilter::new(Some(code))
+}
+
+fn into_loader_parallel(
+  value: Either<bool, RawLoaderParallelOptions>,
+) -> Option<LoaderParallelOptions> {
+  match value {
+    Either::A(false) => None,
+    Either::A(true) => Some(LoaderParallelOptions { max_workers: None }),
+    Either::B(options) => Some(LoaderParallelOptions {
+      max_workers: options.max_workers,
+    }),
+  }
 }
 
 fn into_loader_metadata(loader: &str, value: RawLoaderMetadata) -> Option<Arc<LoaderMetadata>> {
@@ -77,10 +98,15 @@ fn into_loader_metadata(loader: &str, value: RawLoaderMetadata) -> Option<Arc<Lo
     }
   });
   let filter = value.code_filter.map(into_loader_filter);
-  if cache.is_none() && filter.is_none() {
+  let parallel = value.parallel.and_then(into_loader_parallel);
+  if cache.is_none() && filter.is_none() && parallel.is_none() {
     return None;
   }
-  Some(Arc::new(LoaderMetadata { cache, filter }))
+  Some(Arc::new(LoaderMetadata {
+    cache,
+    filter,
+    parallel,
+  }))
 }
 
 #[rspack_napi_macros::tagged_union]
@@ -1053,14 +1079,19 @@ impl RawModuleRule {
   fn into_rules(
     rules: Vec<Self>,
     effects: &mut Vec<ModuleRuleEffect>,
+    loader_references: &mut LoaderReferenceMap,
   ) -> rspack_error::Result<Vec<ModuleRule>> {
     rules
       .into_iter()
-      .map(|rule| rule.into_rule(effects))
+      .map(|rule| rule.into_rule(effects, loader_references))
       .collect()
   }
 
-  fn into_rule(self, effects: &mut Vec<ModuleRuleEffect>) -> rspack_error::Result<ModuleRule> {
+  fn into_rule(
+    self,
+    effects: &mut Vec<ModuleRuleEffect>,
+    loader_references: &mut LoaderReferenceMap,
+  ) -> rspack_error::Result<ModuleRule> {
     let uses = self.r#use.map(|raw| match raw {
       Either::A(array) => {
         let uses = array
@@ -1069,7 +1100,23 @@ impl RawModuleRule {
             let metadata = rule_use
               .metadata
               .and_then(|metadata| into_loader_metadata(&rule_use.loader, metadata));
-            ModuleRuleUseLoader::new(rule_use.loader, rule_use.options, metadata)
+            let use_loader = ModuleRuleUseLoader::from(ModuleRuleUseLoaderInner {
+              loader: rule_use.loader,
+              options: rule_use.options,
+              ident: rule_use
+                .ident
+                .filter(|ident| !ident.is_empty())
+                .map(Into::into),
+              metadata,
+            });
+            if let Some(ident) = use_loader.reference_ident() {
+              if use_loader.options.is_some() || use_loader.metadata.is_some() {
+                loader_references.insert(ident, use_loader.clone());
+              } else {
+                loader_references.remove(ident.as_str());
+              }
+            }
+            use_loader
           })
           .collect::<Vec<_>>();
         Ok::<ModuleRuleUse, rspack_error::Error>(ModuleRuleUse::Array(uses))
@@ -1140,13 +1187,13 @@ impl RawModuleRule {
       extract_source_map: self.extract_source_map,
     }
     .push(effects);
-    let rules = self
-      .rules
-      .map(|rules| Self::into_rules(rules, effects))
-      .transpose()?;
     let one_of = self
       .one_of
-      .map(|rules| Self::into_rules(rules, effects))
+      .map(|rules| Self::into_rules(rules, effects, loader_references))
+      .transpose()?;
+    let rules = self
+      .rules
+      .map(|rules| Self::into_rules(rules, effects, loader_references))
       .transpose()?;
 
     Ok(ModuleRule {
@@ -1183,11 +1230,13 @@ impl TryFrom<RawModuleOptions> for ModuleOptions {
 
   fn try_from(value: RawModuleOptions) -> rspack_error::Result<Self> {
     let mut effects = Vec::with_capacity(value.rules.len());
-    let rules = RawModuleRule::into_rules(value.rules, &mut effects)?;
+    let mut loader_references = LoaderReferenceMap::default();
+    let rules = RawModuleRule::into_rules(value.rules, &mut effects, &mut loader_references)?;
     Ok(ModuleOptions {
       options_store: Default::default(),
       rules,
       effects,
+      loader_references,
       parser: value
         .parser
         .map(|x| {

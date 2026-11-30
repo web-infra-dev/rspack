@@ -500,6 +500,7 @@ export function createRawModuleRuleUses(
   uses: RuleSetUseItem | RuleSetUseItem[],
   path: string,
   options: ComposeJsUseOptions,
+  isFuncUse = false,
 ): RawModuleRuleUse[] {
   const normalizeRuleSetUseItem = (
     item: RuleSetUseItem,
@@ -508,7 +509,7 @@ export function createRawModuleRuleUses(
   const allUses = Array.isArray(uses)
     ? [...uses].map(normalizeRuleSetUseItem)
     : [normalizeRuleSetUseItem(uses)];
-  return createRawModuleRuleUsesImpl(allUses, path, options);
+  return createRawModuleRuleUsesImpl(allUses, path, options, isFuncUse);
 }
 
 export type GetLoaderOptions = (
@@ -570,10 +571,35 @@ export function serializeLoaderOptionsForCache(
   }
 }
 
+function serializeBuiltinLoaderOptions(
+  options: unknown,
+  loader: string,
+): string {
+  return JSON.stringify(
+    options,
+    function (key, value: unknown) {
+      const original: unknown = this[key];
+      if (
+        typeof original === 'function' ||
+        typeof value === 'function' ||
+        typeof value === 'symbol'
+      ) {
+        const target = key ? `option "${key}"` : 'options';
+        throw new TypeError(
+          `Invalid ${target} for "${loader}": expected a JSON-serializable value, got ${typeof original}.`,
+        );
+      }
+      return value;
+    },
+    2,
+  );
+}
+
 function createRawModuleRuleUsesImpl(
   uses: (RuleSetLoaderWithOptions | Falsy)[],
   path: string,
   options: ComposeJsUseOptions,
+  isFuncUse: boolean,
 ): RawModuleRuleUse[] {
   if (!uses.length) {
     return [];
@@ -594,7 +620,7 @@ function createRawModuleRuleUsesImpl(
         ? undefined
         : typeof temp === 'string'
           ? temp
-          : JSON.stringify(temp, null, 2);
+          : serializeBuiltinLoaderOptions(temp, use.loader);
       isBuiltin = true;
     }
 
@@ -606,22 +632,30 @@ function createRawModuleRuleUsesImpl(
       use.codeFilter,
       `${path}[${index}].codeFilter`,
     );
-    const metadata: RawLoaderMetadata | undefined =
-      optionsCacheKey !== undefined || codeFilter !== undefined
-        ? {
-            optionsCacheKey,
-            codeFilter,
-          }
-        : undefined;
+    const parallel = createRawLoaderParallel(use.parallel);
+    const hasLoaderMetadata =
+      optionsCacheKey !== undefined ||
+      codeFilter !== undefined ||
+      parallel !== undefined;
+    const metadata: RawLoaderMetadata | undefined = hasLoaderMetadata
+      ? {
+          optionsCacheKey,
+          codeFilter,
+          parallel,
+        }
+      : undefined;
+    const { loader, ident } = resolveStringifyLoaders(
+      use,
+      `${path}[${index}]`,
+      options.compiler,
+      hasLoaderMetadata,
+      isFuncUse,
+      isBuiltin,
+    );
     return {
-      loader: resolveStringifyLoaders(
-        use,
-        `${path}[${index}]`,
-        options.compiler,
-        isBuiltin,
-        fingerprintOptions,
-      ),
+      loader,
       options: o,
+      ident,
       metadata,
     };
   });
@@ -638,18 +672,46 @@ function createRawLoaderCodeFilter(
   throw new Error(`Expected a string or RegExp at \`${path}\`.`);
 }
 
+function createRawLoaderParallel(
+  parallel: RuleSetLoaderWithOptions['parallel'],
+): RawLoaderMetadata['parallel'] {
+  if (!parallel) return undefined;
+  if (parallel === true) return true;
+  const { maxWorkers } = parallel;
+  if (
+    typeof maxWorkers === 'number' &&
+    maxWorkers !== 0 &&
+    !Number.isNaN(maxWorkers)
+  ) {
+    return { maxWorkers: Math.max(Math.trunc(maxWorkers), 1) };
+  }
+  return true;
+}
+
 function resolveStringifyLoaders(
   use: RuleSetLoaderWithOptions,
   path: string,
   compiler: Compiler,
+  hasLoaderMetadata: boolean,
+  isFuncUse: boolean,
   isBuiltin: boolean,
-  normalizedOptions: RuleSetLoaderWithOptions['options'],
-) {
+): { loader: string; ident?: string } {
   const obj = parseResource(use.loader);
   let ident = use.ident;
+  let declaredOptionlessIdent: string | undefined;
 
-  if (use.options === null) {
-  } else if (use.options === undefined) {
+  if (use.options === null || use.options === undefined) {
+    // Static rules snapshot loader_references into ModuleOptions.loader_references
+    // before compilation starts; functional Rule.use runs dynamically per module
+    // where a fallback path ident would not reach Rust's static map and could
+    // collide with object options sharing the same rule path.
+    if (!isFuncUse && !obj.query && hasLoaderMetadata) {
+      ident = use.ident ?? path;
+      declaredOptionlessIdent = ident;
+      if (isBuiltin) {
+        obj.query = `??${ident}`;
+      }
+    }
   } else if (typeof use.options === 'string') obj.query = `?${use.options}`;
   else if (use.ident) obj.query = `??${(ident = use.ident)}`;
   else if (typeof use.options === 'object' && use.options.ident)
@@ -668,20 +730,19 @@ function resolveStringifyLoaders(
   if (use.options && typeof use.options === 'object') {
     if (!ident) ident = '[[missing ident]]';
     compiler.__internal__ruleSet.references.set(ident, use.options);
+  } else if (declaredOptionlessIdent) {
+    // Record declared optionless idents (and overwrite any previous options) so
+    // JS LoaderObject can distinguish them from unknown inline ??idents.
     compiler.__internal__ruleSet.references.set(
-      `${ident}$$parallelism`,
-      parallelism,
+      declaredOptionlessIdent,
+      undefined,
     );
-    if (isBuiltin) {
-      // Inline builtin loaders resolve their options from this native map.
-      compiler.__internal__ruleSet.builtinReferences.set(
-        ident,
-        normalizedOptions,
-      );
-    }
   }
 
-  return obj.path + obj.query + obj.fragment;
+  return {
+    loader: obj.path + obj.query + obj.fragment,
+    ident: isBuiltin ? undefined : declaredOptionlessIdent,
+  };
 }
 
 export function isUseSourceMap(

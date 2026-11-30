@@ -16,7 +16,9 @@ use rspack_hash::RspackHasher;
 use rspack_paths::{InternedPath, Utf8Path, Utf8PathBuf};
 use rspack_util::identifier::{split_resource, strip_zero_width_space_for_fragment};
 
-use super::{Content, LoaderCacheMetadata, LoaderContext, LoaderFilter, LoaderMetadata};
+use super::{
+  Content, LoaderCacheMetadata, LoaderContext, LoaderFilter, LoaderMetadata, LoaderParallelOptions,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoaderExecutionKind {
@@ -145,6 +147,14 @@ impl<C: Send> LoaderItem<C> {
       .metadata
       .as_deref()
       .and_then(|metadata| metadata.filter.as_ref())
+  }
+
+  #[inline]
+  pub fn parallel(&self) -> Option<LoaderParallelOptions> {
+    self
+      .metadata
+      .as_deref()
+      .and_then(|metadata| metadata.parallel)
   }
 
   #[inline]

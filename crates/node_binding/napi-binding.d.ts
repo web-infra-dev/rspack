@@ -933,6 +933,7 @@ export interface JsLoaderDescriptor {
   type: string
   cache: boolean
   codeFilter?: string | RegExp
+  parallel?: boolean | RawLoaderParallelOptions
 }
 
 export interface JsLoaderItemState {
@@ -2793,6 +2794,11 @@ export interface RawLimitChunkCountPluginOptions {
 export interface RawLoaderMetadata {
   optionsCacheKey?: string
   codeFilter?: string | RegExp
+  parallel?: boolean | RawLoaderParallelOptions
+}
+
+export interface RawLoaderParallelOptions {
+  maxWorkers?: number
 }
 
 export interface RawManifestExposeOption {
@@ -2910,6 +2916,7 @@ export interface RawModuleRule {
 export interface RawModuleRuleUse {
   loader: string
   options?: string
+  ident?: string
   metadata?: RawLoaderMetadata
 }
 
@@ -2976,7 +2983,6 @@ export interface RawOptions {
   node?: RawNodeOption
   amd?: string
   bail: boolean
-  __references: Record<string, any>
   __virtual_files?: Array<JsVirtualFile>
 }
 

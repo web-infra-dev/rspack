@@ -13,9 +13,10 @@ use rspack_error::Result;
 use rspack_hash::{HashDigest, HashFunction, HashSalt, RspackHash, RspackHasher};
 use rspack_macros::MergeFrom;
 use rspack_regex::RspackRegex;
-use rspack_util::{MergeFrom, try_all, try_any};
+use rspack_util::{MergeFrom, identifier::split_at_query_mark, try_all, try_any};
 use rustc_hash::FxHashMap as HashMap;
 use smallvec::SmallVec;
+use smol_str::SmolStr;
 use tokio::sync::OnceCell;
 
 use crate::{Compilation, Filename, Module, ModuleType, PublicPath, Resolve, ResourceData};
@@ -1698,6 +1699,9 @@ pub struct ModuleRuleUseLoaderInner {
   /// Loader options
   /// This only exists if the loader is a built-in loader.
   pub options: Option<String>,
+  /// Fallback rule ident appended as `??{ident}` by non-builtin JS loader resolution when neither
+  /// `loader` nor a resolved alias supplies a query.
+  pub ident: Option<SmolStr>,
   /// Shared per-rule metadata for caching and normal-stage filtering.
   pub metadata: Option<Arc<rspack_loader_runner::LoaderMetadata>>,
 }
@@ -1732,6 +1736,7 @@ impl ModuleRuleUseLoader {
     Self::from(ModuleRuleUseLoaderInner {
       loader,
       options,
+      ident: None,
       metadata,
     })
   }
@@ -1760,7 +1765,30 @@ impl ModuleRuleUseLoader {
       .as_deref()
       .and_then(|meta| meta.filter.as_ref())
   }
+
+  #[inline]
+  pub fn parallel(&self) -> Option<rspack_loader_runner::LoaderParallelOptions> {
+    self.metadata.as_deref().and_then(|meta| meta.parallel)
+  }
+
+  pub fn reference_ident(&self) -> Option<SmolStr> {
+    if split_at_query_mark(&self.loader).1.is_some()
+      && let Some(query) = crate::parse_resource(&self.loader).query
+    {
+      return query
+        .strip_prefix("??")
+        .filter(|ident| !ident.is_empty())
+        .map(SmolStr::new);
+    }
+    self
+      .ident
+      .as_ref()
+      .filter(|ident| !ident.is_empty())
+      .cloned()
+  }
 }
+
+pub type LoaderReferenceMap = HashMap<SmolStr, ModuleRuleUseLoader>;
 
 pub type FnUse =
   Box<dyn Fn(FuncUseCtx) -> BoxFuture<'static, Result<Vec<ModuleRuleUseLoader>>> + Sync + Send>;
@@ -1912,6 +1940,7 @@ pub struct ModuleOptions {
   pub options_store: super::ModuleRuleOptionsStore,
   pub rules: Vec<ModuleRule>,
   pub effects: Vec<ModuleRuleEffect>,
+  pub loader_references: LoaderReferenceMap,
   pub parser: Option<ParserOptionsMap>,
   pub generator: Option<GeneratorOptionsMap>,
   pub no_parse: Option<ModuleNoParseRules>,
