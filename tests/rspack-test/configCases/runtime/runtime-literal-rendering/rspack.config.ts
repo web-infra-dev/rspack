@@ -1,4 +1,4 @@
-import { defineConfig } from '@rspack/cli';
+import { defineConfig, definePlugin } from '@rspack/cli';
 
 const publicPath = '/assets/\\\r\nnested/';
 const version = String.raw`release\nbuild`;
@@ -11,7 +11,7 @@ export default defineConfig({
     bundlerInfo: { version },
   },
   plugins: [
-    {
+    definePlugin({
       apply(compiler) {
         compiler.hooks.thisCompilation.tap(
           'RuntimeLiteralRendering',
@@ -30,6 +30,6 @@ export default defineConfig({
           },
         );
       },
-    },
+    }),
   ],
 });
