@@ -154,7 +154,14 @@ export class LoaderObject {
     else this.query = `?${JSON.stringify(this.options)}`;
 
     this.request = stringifyLoaderRequest(this.path, this.query, this.fragment);
-    this.parallel = descriptor.parallel ?? false;
+    this.parallel =
+      descriptor.parallel ??
+      (this.ident
+        ? (compiler.__internal__ruleSet.references.get(
+            `${this.ident}$$parallelism`,
+          ) as LoaderObject['parallel'])
+        : undefined) ??
+      false;
     this.#descriptor = descriptor;
     this.#state = state;
     this.#state.data = this.#state.data ?? {};

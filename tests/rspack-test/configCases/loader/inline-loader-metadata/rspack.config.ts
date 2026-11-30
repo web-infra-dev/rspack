@@ -121,6 +121,39 @@ export default defineConfig({
         },
       },
       {
+        test: /\.func-pitch\.js$/,
+        use: () => [
+          './pitch-import-loader.mjs',
+          {
+            loader: './transform-loader.mjs',
+            options: { value: 'func-pitched-path' },
+            parallel: true,
+          },
+        ],
+      },
+      {
+        test: /\.func-pitch-ident\.js$/,
+        use: ({ resource }) =>
+          resource.endsWith('sync.func-pitch-ident.js')
+            ? [
+                './pitch-import-loader.mjs',
+                {
+                  loader: './transform-loader.mjs',
+                  ident: 'func-pitched-sync',
+                  options: { value: 'func-pitched-sync' },
+                },
+              ]
+            : [
+                './pitch-import-loader.mjs',
+                {
+                  loader: './transform-loader.mjs',
+                  ident: 'func-pitched-explicit',
+                  options: { value: 'func-pitched-explicit' },
+                  parallel: { maxWorkers: 1 },
+                },
+              ],
+      },
+      {
         test: /\.extract-js\.css$/,
         type: 'javascript/auto',
         use: [

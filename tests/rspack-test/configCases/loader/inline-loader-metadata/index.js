@@ -106,3 +106,18 @@ it("should preserve loader references when later static rules consume bare ??ide
 		original: "shared-js-miss"
 	});
 });
+
+it("should preserve parallel metadata for functional Rule.use across importModule remainingRequest", () => {
+	expect(require("./path-ident.func-pitch.js")).toEqual({
+		value: "func-pitched-path",
+		parallel: true
+	});
+	expect(require("./parallel.func-pitch-ident.js")).toEqual({
+		value: "func-pitched-explicit",
+		parallel: true
+	});
+	expect(require("./sync.func-pitch-ident.js")).toEqual({
+		value: "func-pitched-sync",
+		parallel: false
+	});
+});

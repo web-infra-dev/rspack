@@ -649,6 +649,7 @@ function createRawModuleRuleUsesImpl(
       `${path}[${index}]`,
       options.compiler,
       hasLoaderMetadata,
+      parallel,
       isFuncUse,
       isBuiltin,
     );
@@ -693,6 +694,7 @@ function resolveStringifyLoaders(
   path: string,
   compiler: Compiler,
   hasLoaderMetadata: boolean,
+  parallel: RawLoaderMetadata['parallel'],
   isFuncUse: boolean,
   isBuiltin: boolean,
 ): { loader: string; ident?: string } {
@@ -731,8 +733,17 @@ function resolveStringifyLoaders(
   if (use.options && typeof use.options === 'object') {
     if (!ident) ident = '[[missing ident]]';
     compiler.__internal__ruleSet.references.set(ident, use.options);
-    if (!isFuncUse && ident !== '[[missing ident]]') {
-      definedIdent = ident;
+    if (ident !== '[[missing ident]]') {
+      if (isFuncUse) {
+        const parallelKey = `${ident}$$parallelism`;
+        if (parallel !== undefined) {
+          compiler.__internal__ruleSet.references.set(parallelKey, parallel);
+        } else {
+          compiler.__internal__ruleSet.references.delete(parallelKey);
+        }
+      } else {
+        definedIdent = ident;
+      }
     }
   } else if (declaredOptionlessIdent) {
     // Record declared optionless idents (and overwrite any previous options) so
