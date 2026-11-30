@@ -141,7 +141,7 @@ impl Task<TaskContext> for AddTask {
   }
 }
 
-fn set_resolved_module(
+pub(super) fn set_resolved_module(
   module_graph: &mut ModuleGraph,
   original_module_identifier: Option<ModuleIdentifier>,
   dependencies: Vec<DependencyRef>,
