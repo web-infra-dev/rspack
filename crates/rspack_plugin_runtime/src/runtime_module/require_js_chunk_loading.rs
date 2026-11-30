@@ -246,10 +246,14 @@ impl RuntimeModule for RequireChunkLoadingRuntimeModule {
         "_template_prefix": self.id().as_str(),
         "_initial_chunks": stringify_chunks(&initial_chunks, 1),
         "_with_on_chunk_load": with_on_chunk_load,
-        "_with_on_chunk_loaded": with_on_chunk_load.then(|| format!(
-          "{}();",
-          runtime_template.render_runtime_globals(&RuntimeGlobals::ON_CHUNKS_LOADED)
-        )).unwrap_or_default(),
+        "_with_on_chunk_loaded": if with_on_chunk_load {
+          format!(
+            "{}();",
+            runtime_template.render_runtime_globals(&RuntimeGlobals::ON_CHUNKS_LOADED)
+          )
+        } else {
+          String::new()
+        },
         "_with_loading": with_loading,
         "_has_js": !matches!(has_js_matcher, BooleanMatcher::Condition(false)),
         "_js_matcher": has_js_matcher.render("chunkId"),
