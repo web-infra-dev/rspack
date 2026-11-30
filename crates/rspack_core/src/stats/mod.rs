@@ -1393,8 +1393,8 @@ impl Stats<'_> {
       };
     }
 
-    if options.reasons {
-      if options.packed_reasons {
+    match options.reasons {
+      Some(StatsReasonFormat::Packed) => {
         if !mgm.incoming_connections().is_empty() {
           stats.reason_target = Some(identifier);
           stats.reasons_depend_on_runtime = mgm.incoming_connections().iter().any(|id| {
@@ -1403,7 +1403,8 @@ impl Stats<'_> {
               .is_some_and(|c| c.is_conditional())
           });
         }
-      } else {
+      }
+      Some(StatsReasonFormat::Raw) => {
         let mut reasons = mgm
           .incoming_connections()
           .iter()
@@ -1434,6 +1435,7 @@ impl Stats<'_> {
         reasons.sort_unstable();
         stats.reasons = Some(reasons);
       }
+      None => {}
     }
 
     if options.used_exports {
@@ -1589,7 +1591,7 @@ impl Stats<'_> {
       stats.chunks = Some(vec![]);
     }
 
-    if options.reasons && !options.packed_reasons {
+    if matches!(options.reasons, Some(StatsReasonFormat::Raw)) {
       stats.reasons = Some(vec![]);
     }
 
@@ -1708,7 +1710,7 @@ impl Stats<'_> {
       stats.chunks = Some(chunks);
     }
 
-    if options.reasons && !options.packed_reasons {
+    if matches!(options.reasons, Some(StatsReasonFormat::Raw)) {
       stats.reasons = Some(vec![]);
     }
 

@@ -12,6 +12,11 @@ pub enum EntrypointsStatsOption {
   String(String),
 }
 
+pub enum StatsReasonFormat {
+  Raw,
+  Packed,
+}
+
 pub struct ExtendedStatsOptions {
   pub assets: bool,
   pub cache_info: bool,
@@ -32,8 +37,7 @@ pub struct ExtendedStatsOptions {
   pub nested_modules: bool,
   pub optimization_bailout: bool,
   pub provided_exports: bool,
-  pub reasons: bool,
-  pub packed_reasons: bool,
+  pub reasons: Option<StatsReasonFormat>,
   pub source: bool,
   pub used_exports: bool,
   pub warnings: bool,
@@ -63,8 +67,7 @@ impl Default for ExtendedStatsOptions {
       nested_modules: false,
       optimization_bailout: false,
       provided_exports: false,
-      reasons: false,
-      packed_reasons: false,
+      reasons: None,
       source: false,
       used_exports: false,
     }

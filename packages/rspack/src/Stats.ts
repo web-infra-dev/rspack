@@ -93,14 +93,6 @@ export class Stats {
       !forToString &&
       createStatsFactory === originalCreateStatsFactory &&
       canCreateDefaultStatsJson(rootCompilation);
-    const nativeOptions = useDefaultStatsJson
-      ? {
-          ...options,
-          packedReasons: !!options.reasons,
-          warnings: false,
-        }
-      : options;
-
     const statsCompilationMap = new Map<
       Compilation,
       binding.JsStatsCompilation
@@ -131,7 +123,9 @@ export class Stats {
         }
         const innerStats = this.#getInnerByCompilation(compilation);
         options.warnings = false;
-        const innerStatsCompilation = innerStats.toJson(nativeOptions);
+        const innerStatsCompilation = useDefaultStatsJson
+          ? innerStats.toJsonForDefaultFactory(options)
+          : innerStats.toJson(options);
         statsCompilationMap.set(compilation, innerStatsCompilation);
         return innerStatsCompilation;
       },

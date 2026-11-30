@@ -379,6 +379,7 @@ export declare class JsResolverFactory {
 
 export declare class JsStats {
   toJson(jsOptions: JsStatsOptions): JsStatsCompilation
+  toJsonForDefaultFactory(jsOptions: JsStatsOptions): JsStatsCompilation
   getLogging(acceptedTypes: number): Array<JsLog>
 }
 
@@ -1544,7 +1545,6 @@ export interface JsStatsOptions {
   optimizationBailout: boolean
   providedExports: boolean
   reasons: boolean
-  packedReasons?: boolean
   source: boolean
   usedExports: boolean
   warnings: boolean
