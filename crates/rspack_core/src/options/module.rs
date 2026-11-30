@@ -1729,8 +1729,9 @@ impl ModuleRuleUseLoader {
   }
 }
 
-pub type FnUse =
-  Box<dyn Fn(FuncUseCtx) -> BoxFuture<'static, Result<Vec<ModuleRuleUseLoader>>> + Sync + Send>;
+pub type FnUse = Box<
+  dyn Fn(FuncUseCtx) -> BoxFuture<'static, Result<Vec<Arc<ModuleRuleUseLoader>>>> + Sync + Send,
+>;
 
 #[derive(Debug)]
 pub struct ModuleRule {
@@ -1794,7 +1795,7 @@ impl ModuleRuleEffect {
 }
 
 pub enum ModuleRuleUse {
-  Array(Vec<ModuleRuleUseLoader>),
+  Array(Vec<Arc<ModuleRuleUseLoader>>),
   Func(FnUse),
 }
 

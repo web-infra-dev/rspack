@@ -7,6 +7,7 @@ use memchr::{memchr, memmem, memrchr};
 use rspack_error::{Result, error};
 use rspack_hook::define_hook;
 use rspack_loader_runner::{Loader, LoaderMetadata, LoaderMetadataList, Scheme, get_scheme};
+use smallvec::SmallVec;
 use sugar_path::SugarPath;
 
 use crate::{
@@ -412,14 +413,22 @@ module.exports = "data:,";
     };
 
     let resolved_loaders: Vec<ResolvedLoader> = {
-      let mut pre_loaders: Vec<ModuleRuleUseLoader> = vec![];
-      let mut post_loaders: Vec<ModuleRuleUseLoader> = vec![];
-      let mut normal_loaders: Vec<ModuleRuleUseLoader> = vec![];
+      let mut pre_loaders: SmallVec<[Cow<'_, [Arc<ModuleRuleUseLoader>]>; 2]> = SmallVec::new();
+      let mut post_loaders: SmallVec<[Cow<'_, [Arc<ModuleRuleUseLoader>]>; 2]> = SmallVec::new();
+      let mut normal_loaders: SmallVec<[Cow<'_, [Arc<ModuleRuleUseLoader>]>; 2]> = SmallVec::new();
+      let mut pre_len = 0usize;
+      let mut post_len = 0usize;
+      let mut normal_len = 0usize;
 
       for &idx in &effect_indices {
         let effect = &self.options.module.effects[idx];
         let rule_use = match &effect.r#use {
-          ModuleRuleUse::Array(array_use) => Cow::Borrowed(array_use),
+          ModuleRuleUse::Array(array_use) => {
+            if array_use.is_empty() {
+              continue;
+            }
+            Cow::Borrowed(array_use.as_slice())
+          }
           ModuleRuleUse::Func(func_use) => {
             let resource_data_for_rules = match_resource_data.as_ref().unwrap_or(&resource_data);
             let context = FuncUseCtx {
@@ -438,50 +447,49 @@ module.exports = "data:,";
         match effect.enforce {
           ModuleRuleEnforce::Pre => {
             if !no_pre_auto_loaders && !no_pre_post_auto_loaders {
-              pre_loaders.extend_from_slice(&rule_use);
+              pre_len += rule_use.len();
+              pre_loaders.push(rule_use);
             }
           }
           ModuleRuleEnforce::Normal => {
             if !no_auto_loaders && !no_pre_auto_loaders {
-              normal_loaders.extend_from_slice(&rule_use);
+              normal_len += rule_use.len();
+              normal_loaders.push(rule_use);
             }
           }
           ModuleRuleEnforce::Post => {
             if !no_pre_post_auto_loaders {
-              post_loaders.extend_from_slice(&rule_use);
+              post_len += rule_use.len();
+              post_loaders.push(rule_use);
             }
           }
         }
       }
 
-      let mut all_loaders = Vec::with_capacity(
-        pre_loaders.len()
-          + post_loaders.len()
-          + normal_loaders.len()
-          + resolved_inline_loaders.len(),
-      );
+      let mut all_loaders =
+        Vec::with_capacity(pre_len + post_len + normal_len + resolved_inline_loaders.len());
 
-      for l in post_loaders {
+      for l in post_loaders.iter().flat_map(|loaders| loaders.iter()) {
         all_loaders.push(
           resolve_each_with_metadata(
             plugin_driver,
             &self.options.context,
             &loader_resolver,
-            &l,
+            l.as_ref(),
             data,
           )
           .await?,
         )
       }
 
-      let mut resolved_normal_loaders = vec![];
-      for l in normal_loaders {
+      let mut resolved_normal_loaders = Vec::with_capacity(normal_len);
+      for l in normal_loaders.iter().flat_map(|loaders| loaders.iter()) {
         resolved_normal_loaders.push(
           resolve_each_with_metadata(
             plugin_driver,
             &self.options.context,
             &loader_resolver,
-            &l,
+            l.as_ref(),
             data,
           )
           .await?,
@@ -504,13 +512,13 @@ module.exports = "data:,";
         all_loaders.extend(resolved_normal_loaders);
       }
 
-      for l in pre_loaders {
+      for l in pre_loaders.iter().flat_map(|loaders| loaders.iter()) {
         all_loaders.push(
           resolve_each_with_metadata(
             plugin_driver,
             &self.options.context,
             &loader_resolver,
-            &l,
+            l.as_ref(),
             data,
           )
           .await?,

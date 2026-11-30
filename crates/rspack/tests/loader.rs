@@ -1,5 +1,7 @@
 #![allow(unused_imports)]
 
+use std::sync::Arc;
+
 use rspack::builder::{Builder as _, ModuleRuleBuilder};
 use rspack_core::{
   Compiler, Experiments, ModuleOptions, ModuleRuleEffect, ModuleRuleMatcher, ModuleRuleUse,
@@ -26,13 +28,13 @@ async fn lightningcss() {
           ..Default::default()
         },
         effect: ModuleRuleEffect {
-          r#use: ModuleRuleUse::Array(vec![ModuleRuleUseLoader {
+          r#use: ModuleRuleUse::Array(vec![Arc::new(ModuleRuleUseLoader {
           loader: "builtin:lightningcss-loader".to_string(),
           options: Some(json!({
             "include": 1 // lower nesting syntax
           }).to_string()),
           metadata: None,
-        }]),
+        })]),
           ..Default::default()
         },
         ..Default::default()
@@ -67,7 +69,7 @@ async fn swc() {
           ..Default::default()
         },
         effect: ModuleRuleEffect {
-          r#use: ModuleRuleUse::Array(vec![ModuleRuleUseLoader {
+          r#use: ModuleRuleUse::Array(vec![Arc::new(ModuleRuleUseLoader {
           loader: "builtin:swc-loader".to_string(),
           options: Some(json!({
             "jsc": {
@@ -87,7 +89,7 @@ async fn swc() {
             }
           }).to_string()),
           metadata: None,
-        }]),
+        })]),
           ..Default::default()
         },
         ..Default::default()
@@ -123,12 +125,12 @@ async fn react_refresh() {
         },
         effect: ModuleRuleEffect {
           r#use: ModuleRuleUse::Array(vec![
-          ModuleRuleUseLoader {
+          Arc::new(ModuleRuleUseLoader {
             loader: "builtin:react-refresh-loader".to_string(),
             options: None,
             metadata: None,
-          },
-          ModuleRuleUseLoader {
+          }),
+          Arc::new(ModuleRuleUseLoader {
           loader: "builtin:swc-loader".to_string(),
           options: Some(json!({
             "jsc": {
@@ -148,7 +150,7 @@ async fn react_refresh() {
             }
           }).to_string()),
           metadata: None,
-        }]),
+        })]),
           ..Default::default()
         },
         ..Default::default()
@@ -185,12 +187,12 @@ async fn preact_refresh() {
         },
         effect: ModuleRuleEffect {
           r#use: ModuleRuleUse::Array(vec![
-          ModuleRuleUseLoader {
+          Arc::new(ModuleRuleUseLoader {
             loader: "builtin:preact-refresh-loader".to_string(),
             options: None,
             metadata: None,
-          },
-          ModuleRuleUseLoader {
+          }),
+          Arc::new(ModuleRuleUseLoader {
           loader: "builtin:swc-loader".to_string(),
           options: Some(json!({
             "jsc": {
@@ -210,7 +212,7 @@ async fn preact_refresh() {
             }
           }).to_string()),
           metadata: None,
-        }]),
+        })]),
           ..Default::default()
         },
         ..Default::default()

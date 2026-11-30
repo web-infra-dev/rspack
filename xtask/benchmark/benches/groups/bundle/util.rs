@@ -62,7 +62,7 @@ pub fn basic_compiler_builder(options: BuilderOptions) -> CompilerBuilder {
           ..Default::default()
         },
         effect: ModuleRuleEffect {
-          r#use: ModuleRuleUse::Array(vec![ModuleRuleUseLoader {
+          r#use: ModuleRuleUse::Array(vec![Arc::new(ModuleRuleUseLoader {
             loader: "builtin:swc-loader".to_string(),
             options: Some(
               json!({
@@ -81,7 +81,7 @@ pub fn basic_compiler_builder(options: BuilderOptions) -> CompilerBuilder {
               .to_string(),
             ),
             metadata: None,
-          }]),
+          })]),
           ..Default::default()
         },
         ..Default::default()
