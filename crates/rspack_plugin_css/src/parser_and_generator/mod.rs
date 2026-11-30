@@ -291,29 +291,33 @@ impl ParserAndGenerator for CssParserAndGenerator {
     mg: &ModuleGraph,
     _cg: &ChunkGraph,
   ) -> Option<Cow<'static, str>> {
+    if !self.es_module {
+      return Some("Module is not an ECMAScript module".into());
+    }
+
     let build_info = module.build_info();
     let export_type = self.effective_export_type(&build_info);
-    if !self.es_module {
-      Some("Module Concatenation is not implemented for CommonJS css exports".into())
-    } else if export_type == Some(CssExportType::Style)
+    if !self.exports_only && export_type.is_none() {
+      return Some("CSS module is not configured with exportsOnly or exportType".into());
+    }
+
+    if export_type == Some(CssExportType::Style)
       && build_info
         .css
         .as_deref()
         .is_some_and(|css_build_info| css_build_info.has_render_conditions())
     {
-      Some("Module Concatenation is not implemented for conditional css style exports".into())
-    } else if !self
+      return Some("Conditional CSS style exports cannot be concatenated".into());
+    }
+
+    if !self
       .source_types(module, mg)
       .contains(&SourceType::JavaScript)
     {
-      Some("Module Concatenation is not implemented for CssParserAndGenerator".into())
-    } else if self.exports_only || export_type.is_some() {
-      None
-    } else {
-      // CSS Module cannot be concatenated as it must appear in css chunk, if it's
-      // concatenated, it will be removed from module graph
-      Some("Module Concatenation is not implemented for CssParserAndGenerator".into())
+      return Some("Module has no JavaScript source".into());
     }
+
+    None
   }
 
   async fn get_runtime_hash(
