@@ -1546,7 +1546,6 @@ export interface JsStatsOptions {
   reasons: boolean
   packedReasons?: boolean
   orphanModules?: boolean
-  sortRawArrays?: boolean
   source: boolean
   usedExports: boolean
   warnings: boolean

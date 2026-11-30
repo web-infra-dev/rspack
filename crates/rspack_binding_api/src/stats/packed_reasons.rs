@@ -125,7 +125,7 @@ pub(super) struct PackedReasons<'a> {
 
 impl<'a> PackedReasons<'a> {
   pub(super) fn seed_modules(&mut self, modules: &mut ScopedArray<JsStatsModule<'a>>) {
-    for module in &mut modules.items {
+    for module in &mut modules.0 {
       if let Some(view) = module.reason_view_id.filter(|view| *view != 0) {
         let list = self.table.views[(view as usize - 1) * 3] as usize;
         let seeds = std::mem::take(&mut self.seeds[list]);

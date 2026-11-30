@@ -1,7 +1,6 @@
 use std::{
   borrow::Cow,
   cell::RefCell,
-  cmp::Ordering,
   collections::HashMap as StdHashMap,
   hash::{BuildHasher, Hash},
   ptr,
@@ -93,60 +92,23 @@ fn release_cached_values(env: napi_env) -> Result<()> {
 /// converting one element are released before the next one. Without it a whole stats tree is
 /// built in the scope of the `to_json` call: tens of millions of handles stay alive until it
 /// returns, and every scavenge in between walks all of them.
-pub struct ScopedArray<T> {
-  items: Vec<T>,
-  positions: Option<Vec<u32>>,
-}
+pub struct ScopedArray<T>(Vec<T>);
 
 impl<T: ToNapiValue> ToNapiValue for ScopedArray<T> {
   unsafe fn to_napi_value(env: napi_env, val: Self) -> Result<napi_value> {
     let mut array = ptr::null_mut();
-    check_status!(unsafe { sys::napi_create_array_with_length(env, val.items.len(), &mut array) })?;
-    for (index, item) in val.items.into_iter().enumerate() {
-      let position = val.positions.as_ref().map_or(index as u32, |p| p[index]);
+    check_status!(unsafe { sys::napi_create_array_with_length(env, val.0.len(), &mut array) })?;
+    for (index, item) in val.0.into_iter().enumerate() {
       let mut scope = ptr::null_mut();
       check_status!(unsafe { sys::napi_open_handle_scope(env, &mut scope) })?;
       let result = unsafe { ToNapiValue::to_napi_value(env, item) }.and_then(|value| {
-        check_status!(unsafe { sys::napi_set_element(env, array, position, value) })
+        check_status!(unsafe { sys::napi_set_element(env, array, index as u32, value) })
       });
       check_status!(unsafe { sys::napi_close_handle_scope(env, scope) })?;
       result?;
     }
     Ok(array)
   }
-}
-
-fn compare_optional<T>(
-  a: Option<T>,
-  b: Option<T>,
-  compare: impl FnOnce(T, T) -> Ordering,
-) -> Ordering {
-  match (a, b) {
-    (Some(a), Some(b)) => compare(a, b),
-    (Some(_), None) => Ordering::Less,
-    (None, Some(_)) => Ordering::Greater,
-    (None, None) => Ordering::Equal,
-  }
-}
-
-fn compare_js_strings(a: &str, b: &str) -> Ordering {
-  a.encode_utf16().cmp(b.encode_utf16())
-}
-
-// Keep the original materialization order so the first snapshot for an identifier
-// still populates the binding caches. Only the positions in the JS array change.
-fn sorted_positions(len: usize, compare: impl Fn(usize, usize) -> Ordering) -> Option<Vec<u32>> {
-  if (0..len).is_sorted_by(|a, b| compare(*a, *b) != Ordering::Greater) {
-    return None;
-  }
-
-  let mut indices: Vec<_> = (0..len).collect();
-  indices.sort_unstable_by(|&a, &b| compare(a, b).then_with(|| a.cmp(&b)));
-  let mut positions = vec![0; len];
-  for (position, index) in indices.into_iter().enumerate() {
-    positions[index] = position as u32;
-  }
-  Some(positions)
 }
 
 pub struct CowStrWrapper<'a>(Cow<'a, str>);
@@ -608,81 +570,26 @@ pub struct JsStatsModule<'a> {
   pub modules: Option<ScopedArray<JsStatsModule<'a>>>,
 }
 
-#[derive(Clone, Copy)]
-struct ModuleSortKey {
-  depth: Option<u32>,
-  pre_order_index: Option<u32>,
-  identifier: Option<Identifier>,
-}
-
-impl ModuleSortKey {
-  fn compare(self, other: Self) -> Ordering {
-    compare_optional(self.depth, other.depth, |a, b| a.cmp(&b))
-      .then_with(|| {
-        compare_optional(self.pre_order_index, other.pre_order_index, |a, b| {
-          a.cmp(&b)
-        })
-      })
-      .then_with(|| {
-        compare_optional(self.identifier, other.identifier, |a, b| {
-          compare_js_strings(a.as_str(), b.as_str())
-        })
-      })
-  }
-}
-
-struct ModuleConversion {
-  sort_keys: Option<HashMap<ModuleCacheKey, ModuleSortKey>>,
-  reasons: Option<ReasonRequests>,
-}
-
 fn convert_modules<'a>(
   modules: Vec<StatsModule<'a>>,
-  conversion: &mut ModuleConversion,
+  reason_requests: &mut Option<ReasonRequests>,
   runtime_index: Option<usize>,
 ) -> Result<ScopedArray<JsStatsModule<'a>>> {
-  let mut keys = conversion
-    .sort_keys
-    .is_some()
-    .then(|| Vec::with_capacity(modules.len()));
-  let mut items = Vec::with_capacity(modules.len());
-  for module in modules {
-    let cache_key =
-      ModuleCacheKey::from_stats(&module, runtime_index, conversion.reasons.is_some());
-    if let (Some(keys), Some(module_keys)) = (&mut keys, &mut conversion.sort_keys) {
-      let mut key = ModuleSortKey {
-        depth: module.depth.map(|depth| depth as u32),
-        pre_order_index: module.pre_order_index,
-        identifier: module.identifier,
-      };
-      // Sort using the same snapshot that the binding will materialize.
-      if let Some(cache_key) = cache_key {
-        key = *module_keys.entry(cache_key).or_insert(key);
-      }
-      keys.push(key);
-    }
-    items.push(JsStatsModule::from_stats(
-      module,
-      conversion,
-      runtime_index,
-      cache_key,
-    )?);
-  }
-
-  let positions =
-    keys.and_then(|keys| sorted_positions(keys.len(), |a, b| keys[a].compare(keys[b])));
-  Ok(ScopedArray { items, positions })
+  modules
+    .into_iter()
+    .map(|module| JsStatsModule::from_stats(module, reason_requests, runtime_index))
+    .collect::<Result<Vec<_>>>()
+    .map(ScopedArray)
 }
 
 impl<'a> JsStatsModule<'a> {
   fn from_stats(
     stats: StatsModule<'a>,
-    conversion: &mut ModuleConversion,
+    reason_requests: &mut Option<ReasonRequests>,
     runtime_index: Option<usize>,
-    cache_key: Option<ModuleCacheKey>,
   ) -> Result<Self> {
-    let reason_view_id = conversion
-      .reasons
+    let cache_key = ModuleCacheKey::from_stats(&stats, runtime_index, reason_requests.is_some());
+    let reason_view_id = reason_requests
       .as_mut()
       .map(|reasons| reasons.view(&stats, runtime_index));
     let source = stats.source.map(|source| match source.source() {
@@ -701,7 +608,7 @@ impl<'a> JsStatsModule<'a> {
     sizes.sort_by(|a, b| a.source_type.cmp(&b.source_type));
     let modules = stats
       .modules
-      .map(|modules| convert_modules(modules, conversion, runtime_index))
+      .map(|modules| convert_modules(modules, reason_requests, runtime_index))
       .transpose()?;
 
     let reasons = match stats.reasons {
@@ -911,8 +818,8 @@ pub struct JsStatsChunk<'a> {
 
 impl<'a> JsStatsChunk<'a> {
   fn from_stats(
-    mut stats: StatsChunk<'a>,
-    conversion: &mut ModuleConversion,
+    stats: StatsChunk<'a>,
+    reason_requests: &mut Option<ReasonRequests>,
     runtime_indices: &mut Option<HashMap<Vec<&'a str>, usize>>,
   ) -> Result<Self> {
     let mut runtime = stats.runtime.iter().map(|r| r.as_ref()).collect::<Vec<_>>();
@@ -924,7 +831,7 @@ impl<'a> JsStatsChunk<'a> {
         let index = indices.len();
         // Use the exact runtime set, including for multi-runtime chunks.
         indices.insert(runtime.clone(), index);
-        if let Some(reasons) = &mut conversion.reasons {
+        if let Some(reasons) = reason_requests {
           reasons.runtimes.push(stats.runtime.clone());
         }
         index
@@ -940,12 +847,6 @@ impl<'a> JsStatsChunk<'a> {
       })
       .collect::<Vec<_>>();
     sizes.sort_by(|a, b| a.source_type.cmp(&b.source_type));
-    if conversion.sort_keys.is_some() {
-      stats.origins.sort_by(|a, b| {
-        compare_js_strings(&a.loc, &b.loc).then_with(|| compare_js_strings(a.request, b.request))
-      });
-    }
-
     Ok(JsStatsChunk {
       r#type: stats.r#type,
       files: stats.files,
@@ -957,7 +858,7 @@ impl<'a> JsStatsChunk<'a> {
       size: stats.size,
       modules: stats
         .modules
-        .map(|modules| convert_modules(modules, conversion, runtime_index))
+        .map(|modules| convert_modules(modules, reason_requests, runtime_index))
         .transpose()?,
       parents: to_js_optional_stats_chunk_ids(stats.parents),
       children: to_js_optional_stats_chunk_ids(stats.children),
@@ -1124,7 +1025,6 @@ pub struct JsStatsOptions {
   pub reasons: bool,
   pub packed_reasons: Option<bool>,
   pub orphan_modules: Option<bool>,
-  pub sort_raw_arrays: Option<bool>,
   pub source: bool,
   pub used_exports: bool,
   pub warnings: bool,
@@ -1242,12 +1142,8 @@ impl JsStats {
   ) -> Result<JsStatsCompilationWrapper<'_>> {
     self.inner.clear_artifact_fallback_flags();
 
-    let sort_raw_arrays = js_options.sort_raw_arrays.unwrap_or_default();
     let options = ExtendedStatsOptions::from(js_options);
-    let conversion = RefCell::new(ModuleConversion {
-      sort_keys: sort_raw_arrays.then(HashMap::default),
-      reasons: options.packed_reasons.then(ReasonRequests::default),
-    });
+    let reason_requests = RefCell::new(options.packed_reasons.then(ReasonRequests::default));
 
     let hash = options.hash.then(|| self.hash()).flatten();
     let cache_info = options
@@ -1270,20 +1166,20 @@ impl JsStats {
     };
 
     let mut modules = if options.modules {
-      let mds = self.modules(&options, &conversion)?;
+      let mds = self.modules(&options, &reason_requests)?;
       Some(mds)
     } else {
       None
     };
 
     let mut chunks = if options.chunks {
-      let chks = self.chunks(&options, &conversion)?;
+      let chks = self.chunks(&options, &reason_requests)?;
       Some(chks)
     } else {
       None
     };
 
-    let reason_table = conversion.into_inner().reasons.map(|reasons| {
+    let reason_table = reason_requests.into_inner().map(|reasons| {
       let lists =
         self
           .inner
@@ -1293,7 +1189,7 @@ impl JsStats {
         packed.seed_modules(modules);
       }
       if let Some(chunks) = &mut chunks {
-        for chunk in &mut chunks.items {
+        for chunk in &mut chunks.0 {
           if let Some(modules) = &mut chunk.modules {
             packed.seed_modules(modules);
           }
@@ -1357,12 +1253,12 @@ impl JsStats {
   fn modules<'a>(
     &'a self,
     options: &ExtendedStatsOptions,
-    conversion: &RefCell<ModuleConversion>,
+    reason_requests: &RefCell<Option<ReasonRequests>>,
   ) -> Result<ScopedArray<JsStatsModule<'a>>> {
     self
       .inner
       .get_modules(options, |res| {
-        convert_modules(res, &mut conversion.borrow_mut(), None)
+        convert_modules(res, &mut reason_requests.borrow_mut(), None)
       })
       .to_napi_result()?
   }
@@ -1370,25 +1266,18 @@ impl JsStats {
   fn chunks<'a>(
     &'a self,
     options: &ExtendedStatsOptions,
-    conversion: &RefCell<ModuleConversion>,
+    reason_requests: &RefCell<Option<ReasonRequests>>,
   ) -> Result<ScopedArray<JsStatsChunk<'a>>> {
     self
       .inner
       .get_chunks(options, |res| {
-        let mut conversion = conversion.borrow_mut();
+        let mut reason_requests = reason_requests.borrow_mut();
         let mut runtime_indices = options.reasons.then(HashMap::default);
-        let positions = if conversion.sort_keys.is_some() {
-          sorted_positions(res.len(), |a, b| {
-            compare_optional(res[a].id, res[b].id, compare_js_strings)
-          })
-        } else {
-          None
-        };
-        let items = res
+        res
           .into_iter()
-          .map(|chunk| JsStatsChunk::from_stats(chunk, &mut conversion, &mut runtime_indices))
-          .collect::<Result<Vec<_>>>()?;
-        Ok(ScopedArray { items, positions })
+          .map(|chunk| JsStatsChunk::from_stats(chunk, &mut reason_requests, &mut runtime_indices))
+          .collect::<Result<Vec<_>>>()
+          .map(ScopedArray)
       })
       .to_napi_result()?
   }

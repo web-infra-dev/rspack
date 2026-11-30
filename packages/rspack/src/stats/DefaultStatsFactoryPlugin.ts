@@ -1775,6 +1775,7 @@ export function createDefaultStatsJson(
 ): StatsCompilation {
   const extracts = enabledCallbacks(SIMPLE_EXTRACTORS, options);
   const filters = enabledCallbacks(FILTER, options);
+  const sorters = enabledCallbacks(SORTERS, options);
   const resultSorters = enabledCallbacks(RESULT_SORTERS, options);
   const groupers = enabledCallbacks(RESULT_GROUPERS, options);
   const includeReasonIds = extracts
@@ -1801,6 +1802,9 @@ export function createDefaultStatsJson(
       itemName,
       itemType: itemName === undefined ? itemType : `${itemType}.${itemName}`,
       filters: callbacksForType(filters, type),
+      // Rust already sorts module reasons.
+      sorters:
+        itemName === 'moduleReason' ? [] : callbacksForType(sorters, type),
       resultSorters: callbacksForType(resultSorters, type),
       groupers: callbacksForType(groupers, type),
       merge,
@@ -1830,15 +1834,24 @@ export function createDefaultStatsJson(
         plan = arrayPlan(type);
         arraysByType.set(type, plan);
       }
-      const items = plan.filters.length
-        ? data.filter((item) => {
-            for (const filter of plan.filters) {
-              const include = filter(item, context, options);
-              if (include !== undefined) return include;
-            }
-            return true;
-          })
-        : data;
+      let items = data;
+      if (plan.filters.length) {
+        items = data.filter((item) => {
+          for (const filter of plan.filters) {
+            const include = filter(item, context, options);
+            if (include !== undefined) return include;
+          }
+          return true;
+        });
+      }
+      if (plan.sorters.length) {
+        const comparators: Comparator[] = [];
+        for (const sort of plan.sorters) sort(comparators, context, options);
+        if (comparators.length) {
+          if (items === data) items = items.slice();
+          items.sort(concatComparators(...comparators));
+        }
+      }
 
       let results: any[];
       if (plan.itemName === 'moduleReason') {

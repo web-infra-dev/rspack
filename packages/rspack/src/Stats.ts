@@ -96,7 +96,6 @@ export class Stats {
     const nativeOptions = useDefaultStatsJson
       ? {
           ...options,
-          sortRawArrays: true,
           packedReasons: !!options.reasons,
           orphanModules: !!options.orphanModules,
           warnings: false,
