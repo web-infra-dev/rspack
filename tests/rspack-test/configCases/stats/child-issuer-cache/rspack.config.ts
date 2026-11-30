@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import type { JsStatsModule } from '@rspack/binding';
+import type { ModuleSnapshot } from '@rspack/binding';
 import { type Compiler, EntryPlugin, type RspackOptions } from '@rspack/core';
 
 export default {
@@ -18,44 +18,45 @@ export default {
               (factory) => {
                 const pathsByModule = new Map<string, object>();
                 factory.hooks.extract
-                  .for('module$visible')
-                  .tap('ChildIssuerContract', (_object, module, context) => {
-                    const { issuerPath, moduleDescriptor } = (
-                      module as JsStatsModule
-                    ).commonAttributes;
-                    if (
-                      !context.compilation.compiler.isChild() ||
-                      !issuerPath?.length
-                    ) {
-                      return;
-                    }
-                    const name = moduleDescriptor?.name;
-                    assert(name === './first.js' || name === './second.js');
-                    const previousPath = pathsByModule.get(name);
-                    if (previousPath) {
-                      assert.strictEqual(issuerPath, previousPath);
-                    } else {
-                      pathsByModule.set(name, issuerPath);
-                    }
-                    assert.deepEqual(
-                      issuerPath.map(({ moduleDescriptor }) => ({
-                        identifier: path.relative(
-                          compiler.context,
-                          moduleDescriptor.identifier,
-                        ),
-                        name: moduleDescriptor.name,
-                        id: moduleDescriptor.id,
-                      })),
-                      [
-                        {
-                          identifier: 'child-entry.js',
-                          name: './child-entry.js',
-                          id: './child-entry.js',
-                        },
-                      ],
-                    );
-                    childCalls.set(name, (childCalls.get(name) ?? 0) + 1);
-                  });
+                  .for('module')
+                  .tap(
+                    'ChildIssuerContract',
+                    (_object, module: ModuleSnapshot, context) => {
+                      const { issuerPath, moduleDescriptor } = module;
+                      if (
+                        !context.compilation.compiler.isChild() ||
+                        !issuerPath?.length
+                      ) {
+                        return;
+                      }
+                      const name = moduleDescriptor?.name;
+                      assert(name === './first.js' || name === './second.js');
+                      const previousPath = pathsByModule.get(name);
+                      if (previousPath) {
+                        assert.strictEqual(issuerPath, previousPath);
+                      } else {
+                        pathsByModule.set(name, issuerPath);
+                      }
+                      assert.deepEqual(
+                        issuerPath.map(({ moduleDescriptor }) => ({
+                          identifier: path.relative(
+                            compiler.context,
+                            moduleDescriptor.identifier,
+                          ),
+                          name: moduleDescriptor.name,
+                          id: moduleDescriptor.id,
+                        })),
+                        [
+                          {
+                            identifier: 'child-entry.js',
+                            name: './child-entry.js',
+                            id: './child-entry.js',
+                          },
+                        ],
+                      );
+                      childCalls.set(name, (childCalls.get(name) ?? 0) + 1);
+                    },
+                  );
               },
             );
           },

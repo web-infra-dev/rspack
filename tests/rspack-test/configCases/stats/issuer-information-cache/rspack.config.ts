@@ -65,22 +65,24 @@ export default {
               const names = new Map<string, string>();
               factory.hooks.extract
                 .for('module$visible')
-                .tap('IssuerInformationCacheContract', (_object, module) => {
-                  const { issuerPath } = module.commonAttributes;
-                  if (!issuerPath) return;
-                  for (const issuer of issuerPath) {
-                    const descriptor = issuer.moduleDescriptor;
-                    if (names.has(descriptor.identifier)) {
-                      assert.equal(
-                        descriptor.name,
-                        names.get(descriptor.identifier),
-                      );
-                      sharedIssuerRecords++;
-                    } else {
-                      names.set(descriptor.identifier, descriptor.name);
+                .tap(
+                  'IssuerInformationCacheContract',
+                  (_object, { issuerPath }) => {
+                    if (!issuerPath) return;
+                    for (const issuer of issuerPath) {
+                      const descriptor = issuer.moduleDescriptor;
+                      if (names.has(descriptor.identifier)) {
+                        assert.equal(
+                          descriptor.name,
+                          names.get(descriptor.identifier),
+                        );
+                        sharedIssuerRecords++;
+                      } else {
+                        names.set(descriptor.identifier, descriptor.name);
+                      }
                     }
-                  }
-                });
+                  },
+                );
             },
           );
           for (let index = 0; index < variants.length; index++) {

@@ -317,15 +317,17 @@ export type KnownStatsLoggingEntry = {
   time?: number | undefined;
 };
 
-type ExtractorsByOption<T, O> = {
+type ExtractorsByOption<T, O, C = StatsFactoryContext> = {
   [x: string]: (
     object: O,
     data: T,
-    context: StatsFactoryContext,
+    context: C,
     options: any,
     factory: Pick<StatsFactory, 'create'>,
   ) => void;
 };
+
+type ModuleExtractors = ExtractorsByOption<binding.ModuleSnapshot, StatsModule>;
 
 export type PreprocessedAsset = binding.JsStatsAsset & {
   type: string;
@@ -344,8 +346,8 @@ export type SimpleExtractors = {
     },
     StatsChunkGroup
   >;
-  module: ExtractorsByOption<binding.JsStatsModule, StatsModule>;
-  module$visible: ExtractorsByOption<binding.JsStatsModule, StatsModule>;
+  module: ModuleExtractors;
+  module$visible: ModuleExtractors;
   moduleIssuer: ExtractorsByOption<
     binding.JsStatsModuleIssuer,
     StatsModuleIssuer
