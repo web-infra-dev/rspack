@@ -1390,12 +1390,21 @@ impl Stats<'_> {
     }
 
     if options.reasons {
+      let chunk_graph = &self.build_chunk_graph_artifact().chunk_graph;
       let mut reasons: Vec<StatsModuleReason> = mgm
         .incoming_connections()
         .iter()
         .filter_map(|connection_id| {
           // the connection is removed
           let connection = module_graph.connection_by_id(connection_id)?;
+          let module_chunks = connection
+            .original_module_identifier
+            .and_then(|id| chunk_graph.get_chunk_graph_module(id))
+            .map(|module| module.chunks.len() as u32);
+          if options.exclude_orphan_reasons && module_chunks == Some(0) {
+            return None;
+          }
+
           let (module_name, module_id) = connection
             .original_module_identifier
             .and_then(|i| module_graph.module_by_identifier(&i))
@@ -1434,23 +1443,7 @@ impl Stats<'_> {
             module_identifier: connection.original_module_identifier,
             module_name,
             module_id: module_id.flatten(),
-            module_chunks: connection.original_module_identifier.and_then(|id| {
-              if self
-                .build_chunk_graph_artifact()
-                .chunk_graph
-                .chunk_graph_module_by_module_identifier
-                .contains_key(&id)
-              {
-                Some(
-                  self
-                    .build_chunk_graph_artifact()
-                    .chunk_graph
-                    .get_number_of_module_chunks(id) as u32,
-                )
-              } else {
-                None
-              }
-            }),
+            module_chunks,
             resolved_module_identifier: connection.resolved_original_module_identifier,
             resolved_module_name,
             resolved_module_id: resolved_module_id.and_then(|i| i),

@@ -1540,6 +1540,7 @@ export interface JsStatsOptions {
   moduleAssets: boolean
   nestedModules: boolean
   optimizationBailout: boolean
+  orphanModules?: boolean
   providedExports: boolean
   reasons: boolean
   source: boolean
