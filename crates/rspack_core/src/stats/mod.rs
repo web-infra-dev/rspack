@@ -1400,7 +1400,7 @@ impl Stats<'_> {
           stats.reasons_depend_on_runtime = mgm.incoming_connections().iter().any(|id| {
             module_graph
               .connection_by_id(id)
-              .is_some_and(|c| c.is_conditional())
+              .is_some_and(|connection| connection.conditional)
           });
         }
       }
@@ -1410,7 +1410,7 @@ impl Stats<'_> {
           .iter()
           .filter_map(|id| {
             let connection = module_graph.connection_by_id(id)?;
-            stats.reasons_depend_on_runtime |= connection.is_conditional();
+            stats.reasons_depend_on_runtime |= connection.conditional;
             let active = connection.is_active(
               module_graph,
               runtime,

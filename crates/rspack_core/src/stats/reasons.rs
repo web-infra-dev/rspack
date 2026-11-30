@@ -204,7 +204,7 @@ impl Stats<'_> {
         for (position, view) in request.views.into_iter().enumerate() {
           let mut activity = vec![0; entries.len().div_ceil(32)];
           for (index, (reason, connection)) in entries.iter().enumerate() {
-            let active = if position == 0 || !connection.is_conditional() {
+            let active = if position == 0 || !connection.conditional {
               reason.active
             } else {
               is_active(connection, view.runtime)

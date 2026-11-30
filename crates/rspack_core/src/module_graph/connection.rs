@@ -42,7 +42,7 @@ pub struct ModuleGraphConnection {
   module_identifier: ModuleIdentifier,
 
   active: bool,
-  conditional: bool,
+  pub conditional: bool,
 }
 
 impl std::hash::Hash for ModuleGraphConnection {
@@ -80,10 +80,6 @@ impl ModuleGraphConnection {
   pub fn force_inactive(&mut self) {
     self.active = false;
     self.conditional = false;
-  }
-
-  pub(crate) fn is_conditional(&self) -> bool {
-    self.conditional
   }
 
   pub fn is_active(
