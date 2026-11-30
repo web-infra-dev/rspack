@@ -174,21 +174,14 @@ impl Trigger {
     // current one has been classified.
     //
     // Ends when the last `Trigger` is dropped and the channel closes.
-    std::thread::Builder::new()
-      .name("rspack-fs-event-filter".to_string())
-      .spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-          .enable_all()
-          .build()
-          .expect("create watcher event filter runtime");
-
-        runtime.block_on(async move {
-          while let Some((path, kind, origin)) = incoming.recv().await {
-            processor.process(&path, kind, origin).await;
-          }
-        });
-      })
-      .expect("spawn watcher event filter thread");
+    crate::spawn_current_thread_runtime(
+      "rspack-fs-event-filter",
+      Box::pin(async move {
+        while let Some((path, kind, origin)) = incoming.recv().await {
+          processor.process(&path, kind, origin).await;
+        }
+      }),
+    );
 
     Self { pending, analyzer }
   }

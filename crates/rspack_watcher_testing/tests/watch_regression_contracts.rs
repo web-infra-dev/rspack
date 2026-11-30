@@ -1,0 +1,568 @@
+#[cfg(unix)]
+use std::os::unix::fs::symlink as symlink_dir;
+#[cfg(windows)]
+use std::os::windows::fs::symlink_dir;
+use std::{
+  fs,
+  path::{Path, PathBuf},
+  sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+  },
+  time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use rspack_paths::InternedPath;
+use rspack_util::fx_hash::FxHashSet;
+use rspack_watcher::{
+  EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
+  TimeInfoEntries, TimeInfoEntry, testing::watcher_counts,
+};
+use tokio::sync::Notify;
+
+#[derive(Clone, Default)]
+struct Recorder(Arc<Mutex<Vec<String>>>);
+
+impl Recorder {
+  fn contains(&self, path: &str) -> bool {
+    self
+      .0
+      .lock()
+      .expect("lock recorder")
+      .iter()
+      .any(|entry| entry == path)
+  }
+}
+
+impl EventAggregateHandler for Recorder {
+  fn on_event_handle(&self, changed: FxHashSet<String>, deleted: FxHashSet<String>) {
+    let mut log = self.0.lock().expect("lock recorder");
+    log.extend(changed);
+    log.extend(deleted);
+  }
+}
+
+impl EventHandler for Recorder {
+  fn on_change(&self, changed_file: String) -> rspack_error::Result<()> {
+    self.0.lock().expect("lock recorder").push(changed_file);
+    Ok(())
+  }
+}
+
+struct ExplicitGate {
+  released: AtomicBool,
+  notify: Notify,
+}
+
+impl ExplicitGate {
+  fn new() -> Arc<Self> {
+    Arc::new(Self {
+      released: AtomicBool::new(false),
+      notify: Notify::new(),
+    })
+  }
+
+  fn release(&self) {
+    self.released.store(true, Ordering::SeqCst);
+    self.notify.notify_waiters();
+  }
+
+  async fn wait(&self) {
+    loop {
+      let notified = self.notify.notified();
+      tokio::pin!(notified);
+      notified.as_mut().enable();
+      if self.released.load(Ordering::SeqCst) {
+        return;
+      }
+      notified.await;
+    }
+  }
+}
+
+struct ReleaseOnDrop(Arc<ExplicitGate>);
+
+impl Drop for ReleaseOnDrop {
+  fn drop(&mut self) {
+    self.0.release();
+  }
+}
+
+fn intern(path: impl AsRef<Path>) -> InternedPath {
+  InternedPath::from(path.as_ref())
+}
+
+fn write_with_mtime(path: &Path, content: &str, mtime: SystemTime) {
+  fs::write(path, content).expect("write file");
+  fs::File::options()
+    .write(true)
+    .open(path)
+    .expect("open file for mtime")
+    .set_modified(mtime)
+    .expect("set mtime");
+}
+
+fn find_entry<'a>(entries: &'a TimeInfoEntries, target: &Path) -> Option<&'a TimeInfoEntry> {
+  entries
+    .iter()
+    .find(|(path, _)| Path::new(path) == target)
+    .map(|(_, entry)| entry)
+}
+
+async fn watch_update(
+  watcher: &FsWatcher,
+  recorder: &Recorder,
+  files: (&[PathBuf], &[PathBuf]),
+  dirs: (&[PathBuf], &[PathBuf]),
+  missing: (&[PathBuf], &[PathBuf]),
+) {
+  let to_iter = |items: &[PathBuf]| items.iter().map(intern).collect::<Vec<_>>().into_iter();
+  watcher
+    .watch(
+      (to_iter(files.0), to_iter(files.1)),
+      (to_iter(dirs.0), to_iter(dirs.1)),
+      (to_iter(missing.0), to_iter(missing.1)),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+}
+
+/// Regression contract for #76: moving an intermediate directory away and then
+/// withdrawing a nested context subscription must clear deleted descendants
+/// in both ordinary and symlinked layouts.
+///
+/// Unix-only because under `feature = "testing"` (`WatcherDirectoriesAnalyzer`),
+/// Windows `ReadDirectoryChangesW` holds an open handle on `views`, so NTFS
+/// rejects renaming its ancestor `docs` before `views` is unwatched.
+#[cfg(unix)]
+#[tokio::test]
+async fn moving_intermediate_directory_and_unwatching_nested_context_clears_descendants() {
+  let old_mtime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+
+  for linked in [false, true] {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path().canonicalize().expect("canonicalize");
+    let templates = root.join("templates");
+    let packages = templates.join("packages");
+    let docs = packages.join("docs");
+    let views = docs.join("views");
+    let nested = views.join("nested");
+    let theme = nested.join("theme.txt");
+    let archived = root.join("archived");
+
+    fs::create_dir(&templates).expect("create templates");
+    if linked {
+      let physical = root.join("workspace-packages");
+      fs::create_dir(&physical).expect("create physical");
+      symlink_dir(&physical, &packages).expect("symlink packages");
+    }
+    fs::create_dir_all(&nested).expect("create nested");
+    write_with_mtime(&theme, "initial", old_mtime);
+
+    let watcher = FsWatcher::new(
+      FsWatcherOptions {
+        aggregate_timeout: Some(15),
+        follow_symlinks: false,
+        ..Default::default()
+      },
+      Default::default(),
+    );
+    let recorder = Recorder::default();
+    watch_update(
+      &watcher,
+      &recorder,
+      (&[], &[]),
+      (&[templates.clone(), views.clone()], &[]),
+      (&[], &[]),
+    )
+    .await;
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+      let (files_before, dirs_before) = watcher.collect_time_info_entries();
+      if matches!(
+        find_entry(&files_before, &theme),
+        Some(TimeInfoEntry::Entry {
+          timestamp: 1_600_000_000_000,
+          ..
+        })
+      ) && find_entry(&dirs_before, &nested).is_some()
+      {
+        break;
+      }
+      assert!(
+        Instant::now() < deadline,
+        "timed out waiting for initial nested context scan (linked={linked})"
+      );
+      tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    fs::rename(&docs, &archived).expect("move intermediate docs directory away");
+    watch_update(
+      &watcher,
+      &recorder,
+      (&[], &[]),
+      (&[], std::slice::from_ref(&views)),
+      (&[], &[]),
+    )
+    .await;
+
+    let (files_after, dirs_after) = watcher.collect_time_info_entries();
+    assert_eq!(
+      find_entry(&files_after, &theme),
+      None,
+      "moved-away leaf must not remain after nested context withdrawal (linked={linked})"
+    );
+    assert_eq!(
+      find_entry(&dirs_after, &nested),
+      None,
+      "moved-away nested dir must not remain after nested context withdrawal (linked={linked})"
+    );
+
+    watch_update(
+      &watcher,
+      &recorder,
+      (&[], &[]),
+      (&[], &[templates]),
+      (&[], &[]),
+    )
+    .await;
+    assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+    watcher.close().await.expect("close watcher");
+  }
+}
+
+/// Regression contract for #77: withdrawing missing paths under a watched
+/// context must invoke the `ignored` predicate 0 times.
+#[tokio::test]
+async fn unwatching_missing_paths_under_context_invokes_ignored_zero_times() {
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp.path().canonicalize().expect("canonicalize");
+  let context = root.join("src");
+  let retained = root.join("index.js");
+  let old_mtime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+  fs::create_dir_all(&context).expect("create context");
+  write_with_mtime(&retained, "export default 1;", old_mtime);
+
+  let mut missing = Vec::new();
+  for group in 0..8 {
+    let dir = context.join(format!("g{group}"));
+    fs::create_dir_all(&dir).expect("create group dir");
+    for item in 0..32 {
+      missing.push(dir.join(format!("m{item}.js")));
+    }
+  }
+
+  let recording = Arc::new(AtomicBool::new(false));
+  let calls = Arc::new(AtomicUsize::new(0));
+  let rec_flag = Arc::clone(&recording);
+  let call_counter = Arc::clone(&calls);
+  let ignored = FsWatcherIgnored::Function(Arc::new(move |_path: String| {
+    let rec = Arc::clone(&rec_flag);
+    let cnt = Arc::clone(&call_counter);
+    Box::pin(async move {
+      if rec.load(Ordering::SeqCst) {
+        cnt.fetch_add(1, Ordering::SeqCst);
+      }
+      false
+    })
+  }));
+
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(15),
+      follow_symlinks: false,
+      ..Default::default()
+    },
+    ignored,
+  );
+  let recorder = Recorder::default();
+
+  watch_update(
+    &watcher,
+    &recorder,
+    (std::slice::from_ref(&retained), &[]),
+    (std::slice::from_ref(&context), &[]),
+    (&missing, &[]),
+  )
+  .await;
+
+  recording.store(true, Ordering::SeqCst);
+  watch_update(&watcher, &recorder, (&[], &[]), (&[], &[]), (&[], &missing)).await;
+  let unwatch_calls = calls.load(Ordering::SeqCst);
+  assert_eq!(
+    unwatch_calls, 0,
+    "unwatching missing paths must invoke ignored 0 times, got {unwatch_calls}"
+  );
+
+  let (files, _) = watcher.collect_time_info_entries();
+  assert!(matches!(
+    find_entry(&files, &retained),
+    Some(TimeInfoEntry::Entry {
+      timestamp: 1_600_000_000_000,
+      ..
+    })
+  ));
+  assert!(missing.iter().all(|p| find_entry(&files, p).is_none()));
+
+  watch_update(
+    &watcher,
+    &recorder,
+    (&[], &[retained]),
+    (&[], &[context]),
+    (&[], &[]),
+  )
+  .await;
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+  watcher.close().await.expect("close watcher");
+}
+
+/// Regression contract for #78: unwatching a `files` subscription on a path
+/// inside a symlinked package while retaining a `missing` subscription on that
+/// same path must keep its file timestamp intact.
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn unwatching_file_while_retaining_missing_in_symlinked_package_keeps_timestamp() {
+  let old_mtime = UNIX_EPOCH + Duration::from_millis(1_600_000_000_125);
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp.path().canonicalize().expect("canonicalize");
+  let templates = root.join("templates");
+  let workspace = root.join("workspace-pkg");
+  let pkg = templates.join("pkg");
+  let physical_theme = workspace.join("theme");
+  let theme = pkg.join("theme");
+
+  fs::create_dir_all(&templates).expect("create templates");
+  fs::create_dir_all(&workspace).expect("create workspace");
+  write_with_mtime(&physical_theme, "workspace theme", old_mtime);
+  symlink_dir(&workspace, &pkg).expect("symlink pkg");
+
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(15),
+      follow_symlinks: false,
+      ..Default::default()
+    },
+    Default::default(),
+  );
+  let recorder = Recorder::default();
+
+  watch_update(
+    &watcher,
+    &recorder,
+    (std::slice::from_ref(&theme), &[]),
+    (std::slice::from_ref(&templates), &[]),
+    (std::slice::from_ref(&theme), &[]),
+  )
+  .await;
+
+  watch_update(
+    &watcher,
+    &recorder,
+    (&[], std::slice::from_ref(&theme)),
+    (&[], &[]),
+    (&[], &[]),
+  )
+  .await;
+
+  let (files, _) = watcher.collect_time_info_entries();
+  assert!(
+    matches!(
+      find_entry(&files, &theme),
+      Some(TimeInfoEntry::Entry {
+        timestamp: 1_600_000_000_125,
+        ..
+      })
+    ),
+    "retained missing subscription in symlinked package must keep its timestamp: {files:?}"
+  );
+
+  watch_update(
+    &watcher,
+    &recorder,
+    (&[], &[]),
+    (&[], &[templates]),
+    (&[], &[theme]),
+  )
+  .await;
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+  watcher.close().await.expect("close watcher");
+}
+
+/// Regression contract for #80: saving a nested file while the initial context
+/// scan is awaiting `ignored` on that file must record the updated mtime and
+/// not leave the snapshot stuck on the pre-save mtime.
+#[tokio::test]
+async fn saving_nested_context_file_during_initial_scan_ignored_records_new_mtime() {
+  let old_mtime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+  let new_mtime = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+  let new_mtime_ms = 1_700_000_000_000;
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp.path().canonicalize().expect("canonicalize");
+  let templates = root.join("templates");
+  let pages = templates.join("pages");
+  let home = pages.join("home.html");
+  fs::create_dir_all(&pages).expect("create pages");
+  write_with_mtime(&home, "version-1", old_mtime);
+
+  let home_str = home.to_string_lossy().into_owned();
+  let entered = Arc::new(Notify::new());
+  let gate = ExplicitGate::new();
+  let fired = Arc::new(AtomicBool::new(false));
+
+  let entered_cb = Arc::clone(&entered);
+  let gate_cb = Arc::clone(&gate);
+  let fired_cb = Arc::clone(&fired);
+  let match_path = home_str.clone();
+  let ignored = FsWatcherIgnored::Function(Arc::new(move |path: String| {
+    let entered = Arc::clone(&entered_cb);
+    let gate = Arc::clone(&gate_cb);
+    let fired = Arc::clone(&fired_cb);
+    let match_path = match_path.clone();
+    Box::pin(async move {
+      if path == match_path && !fired.swap(true, Ordering::SeqCst) {
+        entered.notify_one();
+        gate.wait().await;
+      }
+      false
+    })
+  }));
+
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(20),
+      follow_symlinks: false,
+      ..Default::default()
+    },
+    ignored,
+  );
+  let recorder = Recorder::default();
+  let release_gate = ReleaseOnDrop(Arc::clone(&gate));
+
+  let watch_fut = watch_update(
+    &watcher,
+    &recorder,
+    (&[], &[]),
+    (std::slice::from_ref(&templates), &[]),
+    (&[], &[]),
+  );
+  let trigger_save = async {
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+      .await
+      .expect("initial context scan should enter ignored callback for nested template");
+    write_with_mtime(&home, "version-2", new_mtime);
+    drop(release_gate);
+  };
+  tokio::join!(watch_fut, trigger_save);
+
+  let deadline = Instant::now() + Duration::from_secs(5);
+  loop {
+    let (files, _) = watcher.collect_time_info_entries();
+    if matches!(
+      find_entry(&files, &home),
+      Some(TimeInfoEntry::Entry { timestamp, .. }) if *timestamp == new_mtime_ms
+    ) {
+      break;
+    }
+    assert!(
+      Instant::now() < deadline,
+      "nested template saved during initial scan ignored must reflect new mtime ({new_mtime_ms}): {files:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(15)).await;
+  }
+
+  watch_update(
+    &watcher,
+    &recorder,
+    (&[], &[]),
+    (&[], &[templates]),
+    (&[], &[]),
+  )
+  .await;
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+  watcher.close().await.expect("close watcher");
+}
+
+/// Regression contract for #81: an initially absent explicit context directory
+/// that later appears as a directory symlink under `follow_symlinks: false`
+/// must recover from `Null` and record its entries.
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn absent_explicit_context_appearing_as_directory_symlink_recovers_entries() {
+  let old_mtime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp.path().canonicalize().expect("canonicalize");
+  let workspace_templates = root.join("workspace-templates");
+  let physical_page = workspace_templates.join("page.txt");
+  let templates = root.join("templates");
+  let logical_page = templates.join("page.txt");
+
+  fs::create_dir_all(&workspace_templates).expect("create workspace templates");
+  write_with_mtime(&physical_page, "workspace page", old_mtime);
+
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(20),
+      follow_symlinks: false,
+      ..Default::default()
+    },
+    Default::default(),
+  );
+  let recorder = Recorder::default();
+
+  watch_update(
+    &watcher,
+    &recorder,
+    (&[], &[]),
+    (std::slice::from_ref(&templates), &[]),
+    (&[], &[]),
+  )
+  .await;
+
+  let (_, dirs_initial) = watcher.collect_time_info_entries();
+  assert_eq!(
+    find_entry(&dirs_initial, &templates),
+    Some(&TimeInfoEntry::Null),
+    "absent explicit context must initially report Null: {dirs_initial:?}"
+  );
+
+  symlink_dir(&workspace_templates, &templates).expect("create templates directory symlink");
+
+  let templates_str = templates.to_string_lossy().into_owned();
+  let deadline = Instant::now() + Duration::from_secs(5);
+  loop {
+    let (files, dirs) = watcher.collect_time_info_entries();
+    let dir_recovered = matches!(
+      find_entry(&dirs, &templates),
+      Some(TimeInfoEntry::OnlySafeTimeEntry { .. })
+    );
+    let page_listed = matches!(
+      find_entry(&files, &logical_page),
+      Some(TimeInfoEntry::Entry {
+        timestamp: 1_600_000_000_000,
+        ..
+      })
+    );
+    if dir_recovered && page_listed && recorder.contains(&templates_str) {
+      break;
+    }
+    assert!(
+      Instant::now() < deadline,
+      "absent explicit context appearing as directory symlink must recover (dirs={dirs:?}, files={files:?})"
+    );
+    tokio::time::sleep(Duration::from_millis(15)).await;
+  }
+
+  watch_update(
+    &watcher,
+    &recorder,
+    (&[], &[]),
+    (&[], &[templates]),
+    (&[], &[]),
+  )
+  .await;
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+  watcher.close().await.expect("close watcher");
+}
