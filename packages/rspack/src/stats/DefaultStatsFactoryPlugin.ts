@@ -707,6 +707,37 @@ const MODULE_REASON_EXTRACTORS = {
   },
 } satisfies SimpleExtractors['moduleReason'];
 
+function createModuleReason(
+  reason: JsStatsModuleReason,
+  includeIds: boolean,
+): StatsModuleReason {
+  const { moduleDescriptor: origin, resolvedModuleDescriptor: resolvedOrigin } =
+    reason;
+  if (origin && resolvedOrigin) {
+    const object: StatsModuleReason = {
+      moduleIdentifier: origin.identifier,
+      moduleName: origin.name,
+      type: reason.type,
+      userRequest: reason.userRequest,
+      resolvedModuleIdentifier: resolvedOrigin.identifier,
+      resolvedModule: resolvedOrigin.name,
+      explanation: reason.explanation,
+      active: reason.active,
+      loc: reason.loc,
+    };
+    if (includeIds) {
+      object.moduleId = origin.id;
+      object.resolvedModuleId = resolvedOrigin.id;
+    }
+    return object;
+  }
+
+  const object = {} as StatsModuleReason;
+  MODULE_REASON_EXTRACTORS._(object, reason);
+  if (includeIds) MODULE_REASON_EXTRACTORS.ids(object, reason);
+  return object;
+}
+
 const SIMPLE_EXTRACTORS: SimpleExtractors = {
   compilation: {
     _: (
@@ -1650,7 +1681,6 @@ export function createDefaultStatsJson(
 ): StatsCompilation {
   const extracts = enabledCallbacks(SIMPLE_EXTRACTORS, options);
   const filters = enabledCallbacks(FILTER, options);
-  const sorters = enabledCallbacks(SORTERS, options);
   const resultSorters = enabledCallbacks(RESULT_SORTERS, options);
   const groupers = enabledCallbacks(RESULT_GROUPERS, options);
   const includeReasonIds = extracts
@@ -1677,7 +1707,6 @@ export function createDefaultStatsJson(
       itemName,
       itemType: itemName === undefined ? itemType : `${itemType}.${itemName}`,
       filters: callbacksForType(filters, type),
-      sorters: callbacksForType(sorters, type),
       resultSorters: callbacksForType(resultSorters, type),
       groupers: callbacksForType(groupers, type),
       merge,
@@ -1707,33 +1736,21 @@ export function createDefaultStatsJson(
         plan = arrayPlan(type);
         arraysByType.set(type, plan);
       }
-      let items = data;
-      if (plan.filters.length) {
-        items = data.filter((item) => {
-          for (const filter of plan.filters) {
-            const include = filter(item, context, options);
-            if (include !== undefined) return include;
-          }
-          return true;
-        });
-      }
-      if (plan.sorters.length) {
-        const comparators: Comparator[] = [];
-        for (const sort of plan.sorters) sort(comparators, context, options);
-        if (comparators.length) {
-          if (items === data) items = items.slice();
-          items.sort(concatComparators(...comparators));
-        }
-      }
+      const items = plan.filters.length
+        ? data.filter((item) => {
+            for (const filter of plan.filters) {
+              const include = filter(item, context, options);
+              if (include !== undefined) return include;
+            }
+            return true;
+          })
+        : data;
 
       let results: any[];
       if (plan.itemName === 'moduleReason') {
-        results = items.map((reason: JsStatsModuleReason) => {
-          const object = {} as StatsModuleReason;
-          MODULE_REASON_EXTRACTORS._(object, reason);
-          if (includeReasonIds) MODULE_REASON_EXTRACTORS.ids(object, reason);
-          return object;
-        });
+        results = items.map((reason: JsStatsModuleReason) =>
+          createModuleReason(reason, includeReasonIds),
+        );
       } else if (plan.itemName === 'compilation') {
         results = items.map((child: Compilation) =>
           create(plan.itemType, child, { ...context, compilation: child }),

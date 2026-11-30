@@ -1542,6 +1542,7 @@ export interface JsStatsOptions {
   optimizationBailout: boolean
   providedExports: boolean
   reasons: boolean
+  sortRawArrays?: boolean
   source: boolean
   usedExports: boolean
   warnings: boolean
