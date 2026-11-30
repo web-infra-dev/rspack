@@ -182,7 +182,7 @@ impl ParserAndGenerator for CssParserAndGenerator {
       };
     }
 
-    let no_need_js = incoming_connections.all(|conn| {
+    let is_css_only_connection = |conn: &rspack_core::ModuleGraphConnection| {
       if conn.original_module_identifier.is_none() {
         return true;
       }
@@ -192,7 +192,11 @@ impl ParserAndGenerator for CssParserAndGenerator {
         dep.dependency_type(),
         DependencyType::CssImport | DependencyType::EsmImport
       )
-    });
+    };
+    let no_need_js = incoming_connections
+      .next()
+      .is_some_and(is_css_only_connection)
+      && incoming_connections.all(is_css_only_connection);
 
     if no_need_js {
       CSS_MODULE_SOURCE_TYPE_LIST
@@ -284,7 +288,7 @@ impl ParserAndGenerator for CssParserAndGenerator {
   fn get_concatenation_bailout_reason(
     &self,
     module: &dyn rspack_core::Module,
-    _mg: &ModuleGraph,
+    mg: &ModuleGraph,
     _cg: &ChunkGraph,
   ) -> Option<Cow<'static, str>> {
     let build_info = module.build_info();
@@ -298,6 +302,11 @@ impl ParserAndGenerator for CssParserAndGenerator {
         .is_some_and(|css_build_info| css_build_info.has_render_conditions())
     {
       Some("Module Concatenation is not implemented for conditional css style exports".into())
+    } else if !self
+      .source_types(module, mg)
+      .contains(&SourceType::JavaScript)
+    {
+      Some("Module Concatenation is not implemented for CssParserAndGenerator".into())
     } else if self.exports_only || export_type.is_some() {
       None
     } else {
