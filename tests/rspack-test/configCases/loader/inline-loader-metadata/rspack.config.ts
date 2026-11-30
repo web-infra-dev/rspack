@@ -134,7 +134,7 @@ export default defineConfig({
       {
         test: /\.func-pitch-ident\.js$/,
         use: ({ resource }) =>
-          resource.endsWith('sync.func-pitch-ident.js')
+          resource?.endsWith('sync.func-pitch-ident.js')
             ? [
                 './pitch-import-loader.mjs',
                 {
