@@ -4,16 +4,14 @@ use rspack_core::{
   BooleanMatcher, Chunk, ChunkGroupOrderKey, Compilation, RuntimeCodeTemplate, RuntimeGlobals,
   RuntimeModule, RuntimeModuleGenerateContext, RuntimeModuleRuntimeRequirements,
   RuntimeModuleStage, RuntimeTemplate, compile_boolean_matcher, impl_runtime_module,
+  runtime_module_template,
 };
 use rspack_plugin_javascript::impl_plugin_for_js_plugin::chunk_has_js;
 
-use super::generate_javascript_hmr_runtime;
+use super::utils::{get_initial_chunk_ids, javascript_hmr_runtime_data, stringify_chunks};
 use crate::{
   LinkPrefetchData, LinkPreloadData, RuntimePlugin, extract_runtime_globals_from_ejs,
   extract_runtime_module_variables_from_ejs, get_chunk_runtime_requirements,
-  runtime_module::utils::{
-    get_initial_chunk_ids, render_hmr_runtime_state_expression, stringify_chunks,
-  },
 };
 
 static JSONP_CHUNK_LOADING_TEMPLATE: &str = include_str!("runtime/jsonp_chunk_loading.ejs");
@@ -141,39 +139,9 @@ impl JsonpChunkLoadingRuntimeModule {
       base_uri
     )
   }
-
-  fn template_id(&self, id: TemplateId) -> String {
-    let base_id = self.id().as_str();
-
-    match id {
-      TemplateId::Raw => base_id.to_string(),
-      TemplateId::WithPrefetch => format!("{base_id}_with_prefetch"),
-      TemplateId::WithPrefetchLink => format!("{base_id}_with_prefetch_link"),
-      TemplateId::WithPreload => format!("{base_id}_with_preload"),
-      TemplateId::WithPreloadLink => format!("{base_id}_with_preload_link"),
-      TemplateId::WithHmr => format!("{base_id}_with_hmr"),
-      TemplateId::WithHmrManifest => format!("{base_id}_with_hmr_manifest"),
-      TemplateId::WithOnChunkLoad => format!("{base_id}_with_on_chunk_load"),
-      TemplateId::WithCallback => format!("{base_id}_with_callback"),
-      TemplateId::HmrRuntime => format!("{base_id}_hmr_runtime"),
-    }
-  }
 }
 
 #[allow(clippy::enum_variant_names)]
-enum TemplateId {
-  Raw,
-  WithPrefetch,
-  WithPrefetchLink,
-  WithPreload,
-  WithPreloadLink,
-  WithHmr,
-  WithHmrManifest,
-  WithOnChunkLoad,
-  WithCallback,
-  HmrRuntime,
-}
-
 #[async_trait::async_trait]
 impl RuntimeModule for JsonpChunkLoadingRuntimeModule {
   fn runtime_module_variables() -> &'static [&'static str] {
@@ -229,50 +197,21 @@ impl RuntimeModule for JsonpChunkLoadingRuntimeModule {
     }
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![
-      (
-        self.template_id(TemplateId::Raw),
-        JSONP_CHUNK_LOADING_TEMPLATE.to_string(),
-      ),
-      (
-        self.template_id(TemplateId::WithPrefetch),
-        JSONP_CHUNK_LOADING_WITH_PREFETCH_TEMPLATE.to_string(),
-      ),
-      (
-        self.template_id(TemplateId::WithPrefetchLink),
-        JSONP_CHUNK_LOADING_WITH_PREFETCH_LINK_TEMPLATE.to_string(),
-      ),
-      (
-        self.template_id(TemplateId::WithPreload),
-        JSONP_CHUNK_LOADING_WITH_PRELOAD_TEMPLATE.to_string(),
-      ),
-      (
-        self.template_id(TemplateId::WithPreloadLink),
-        JSONP_CHUNK_LOADING_WITH_PRELOAD_LINK_TEMPLATE.to_string(),
-      ),
-      (
-        self.template_id(TemplateId::WithHmr),
-        JSONP_CHUNK_LOADING_WITH_HMR_TEMPLATE.to_string(),
-      ),
-      (
-        self.template_id(TemplateId::WithHmrManifest),
-        JSONP_CHUNK_LOADING_WITH_HMR_MANIFEST_TEMPLATE.to_string(),
-      ),
-      (
-        self.template_id(TemplateId::WithOnChunkLoad),
-        JSONP_CHUNK_LOADING_WITH_ON_CHUNK_LOAD_TEMPLATE.to_string(),
-      ),
-      (
-        self.template_id(TemplateId::WithCallback),
-        JSONP_CHUNK_LOADING_WITH_CALLBACK_TEMPLATE.to_string(),
-      ),
-      (
-        self.template_id(TemplateId::HmrRuntime),
-        JAVASCRIPT_HOT_MODULE_REPLACEMENT_TEMPLATE.to_string(),
-      ),
-    ]
-  }
+  runtime_module_template!(
+    source = include_str!("runtime/jsonp_chunk_loading_entry.ejs"),
+    fragments = {
+      "with_loading" => JSONP_CHUNK_LOADING_TEMPLATE,
+      "with_prefetch" => JSONP_CHUNK_LOADING_WITH_PREFETCH_TEMPLATE,
+      "with_prefetch_link" => JSONP_CHUNK_LOADING_WITH_PREFETCH_LINK_TEMPLATE,
+      "with_preload" => JSONP_CHUNK_LOADING_WITH_PRELOAD_TEMPLATE,
+      "with_preload_link" => JSONP_CHUNK_LOADING_WITH_PRELOAD_LINK_TEMPLATE,
+      "with_hmr" => JSONP_CHUNK_LOADING_WITH_HMR_TEMPLATE,
+      "with_hmr_manifest" => JSONP_CHUNK_LOADING_WITH_HMR_MANIFEST_TEMPLATE,
+      "with_on_chunk_load" => JSONP_CHUNK_LOADING_WITH_ON_CHUNK_LOAD_TEMPLATE,
+      "with_callback" => JSONP_CHUNK_LOADING_WITH_CALLBACK_TEMPLATE,
+      "hmr_runtime" => JAVASCRIPT_HOT_MODULE_REPLACEMENT_TEMPLATE,
+    }
+  );
 
   async fn generate(
     &self,
@@ -322,181 +261,80 @@ impl RuntimeModule for JsonpChunkLoadingRuntimeModule {
     let initial_chunks = get_initial_chunk_ids(self.chunk(), compilation, chunk_has_js);
 
     let js_matcher = has_js_matcher.render("chunkId");
+    let has_js = !matches!(has_js_matcher, BooleanMatcher::Condition(false));
 
-    let mut source = String::default();
+    let mut source = if with_base_uri {
+      self.generate_base_uri(chunk, compilation, runtime_template)
+    } else {
+      String::new()
+    };
 
-    if with_base_uri {
-      source.push_str(&self.generate_base_uri(chunk, compilation, runtime_template));
-    }
-
-    source.push_str(&format!(
-      r#"
-      // object to store loaded and loading chunks
-      // undefined = chunk not loaded, null = chunk preloaded/prefetched
-      // [resolve, reject, Promise] = chunk loading, 0 = chunk loaded
-      var jsonpInstalledChunks = {}{};
-      "#,
-      match with_hmr {
-        true => {
-          let state_expression = render_hmr_runtime_state_expression(runtime_template, "jsonp");
-          format!("{state_expression} = {state_expression} || ")
-        }
-        false => String::new(),
-      },
-      stringify_chunks(&initial_chunks, 0)
-    ));
-
-    if with_loading {
-      let body = if matches!(has_js_matcher, BooleanMatcher::Condition(false)) {
-        "jsonpInstalledChunks[chunkId] = 0;".to_string()
-      } else {
-        runtime_template.render(
-          &self.template_id(TemplateId::Raw),
-          Some(serde_json::json!({
-            "_js_matcher": &js_matcher,
-            "_with_hmr": with_hmr,
-            "_fetch_priority": if with_fetch_priority {
-               ", fetchPriority"
-            } else {
-               ""
-            },
-          })),
-        )?
-      };
-
-      source.push_str(&format!(
-        r#"
-        {}.j = function (chunkId, promises{}) {{
-          {body}
-        }}
-        "#,
-        runtime_template.render_runtime_globals(&RuntimeGlobals::ENSURE_CHUNK_HANDLERS),
-        if with_fetch_priority {
-          ", fetchPriority"
-        } else {
-          ""
-        },
-      ));
-    }
-
-    if with_prefetch && !matches!(has_js_matcher, BooleanMatcher::Condition(false)) {
-      let link_prefetch_code = runtime_template.render(
-        &self.template_id(TemplateId::WithPrefetchLink),
+    let link_prefetch = if with_prefetch && has_js {
+      let code = runtime_template.render(
+        &format!("{}_with_prefetch_link", self.id()),
         Some(serde_json::json!({
           "_cross_origin": cross_origin_loading.to_string(),
         })),
       )?;
+      Some(
+        hooks
+          .borrow()
+          .link_prefetch
+          .call(compilation, LinkPrefetchData { code, chunk })
+          .await?
+          .code,
+      )
+    } else {
+      None
+    };
 
-      let res = hooks
-        .borrow()
-        .link_prefetch
-        .call(
-          compilation,
-          LinkPrefetchData {
-            code: link_prefetch_code,
-            chunk,
-          },
-        )
-        .await?;
-
-      let source_with_prefetch = runtime_template.render(
-        &self.template_id(TemplateId::WithPrefetch),
-        Some(serde_json::json!({
-          "_js_matcher": &js_matcher,
-          "_link_prefetch": &res.code,
-        })),
-      )?;
-
-      source.push_str(&source_with_prefetch);
-    }
-
-    if with_preload && !matches!(has_js_matcher, BooleanMatcher::Condition(false)) {
-      let link_preload_code = runtime_template.render(
-        &self.template_id(TemplateId::WithPreloadLink),
+    let link_preload = if with_preload && has_js {
+      let code = runtime_template.render(
+        &format!("{}_with_preload_link", self.id()),
         Some(serde_json::json!({
           "_script_type": script_type.as_str(),
           "_cross_origin": cross_origin_loading.to_string(),
         })),
       )?;
+      Some(
+        hooks
+          .borrow()
+          .link_preload
+          .call(compilation, LinkPreloadData { code, chunk })
+          .await?
+          .code,
+      )
+    } else {
+      None
+    };
 
-      let res = hooks
-        .borrow()
-        .link_preload
-        .call(
-          compilation,
-          LinkPreloadData {
-            code: link_preload_code,
-            chunk,
-          },
-        )
-        .await?;
+    let output = &compilation.options.output;
+    let global_object = &output.global_object;
+    let chunk_loading_global = &output.chunk_loading_global;
 
-      let source_with_preload = runtime_template.render(
-        &self.template_id(TemplateId::WithPreload),
-        Some(serde_json::json!({
-          "_js_matcher": &js_matcher,
-          "_link_preload": &res.code,
-        })),
-      )?;
-
-      source.push_str(&source_with_preload);
-    }
-
-    if with_hmr {
-      let source_with_hmr = runtime_template
-        .render(&self.template_id(TemplateId::WithHmr), Some(serde_json::json!({
-          "_global_object": &compilation.options.output.global_object,
-          "_hot_update_global": &rspack_util::json_stringify_str(&compilation.options.output.hot_update_global),
-        })))?;
-
-      source.push_str(&source_with_hmr);
-      let hmr_runtime = generate_javascript_hmr_runtime(
-        &self.template_id(TemplateId::HmrRuntime),
-        "jsonp",
-        runtime_template,
-      )?;
-      source.push_str(&hmr_runtime);
-    }
-
-    if with_hmr_manifest {
-      let source_with_hmr_manifest =
-        runtime_template.render(&self.template_id(TemplateId::WithHmrManifest), None)?;
-
-      source.push_str(&source_with_hmr_manifest);
-    }
-
-    if with_on_chunk_load {
-      let source_with_on_chunk_load =
-        runtime_template.render(&self.template_id(TemplateId::WithOnChunkLoad), None)?;
-
-      source.push_str(&source_with_on_chunk_load);
-    }
-
-    if with_callback || with_loading || with_hmr {
-      let global_object = &compilation.options.output.global_object;
-      let chunk_loading_global = &compilation.options.output.chunk_loading_global;
-      let chunk_loading_global_expr = format!(r#"{global_object}["{chunk_loading_global}"]"#);
-      let chunk_loading_global_init_expr = if compilation
-        .options
-        .output
-        .environment
-        .supports_logical_assignment()
-      {
-        format!("{chunk_loading_global_expr} ||= []")
-      } else {
-        format!("{chunk_loading_global_expr} = {chunk_loading_global_expr} || []")
-      };
-      let source_with_callback = runtime_template.render(
-        &self.template_id(TemplateId::WithCallback),
-        Some(serde_json::json!({
-          "_chunk_loading_global_init_expr": &chunk_loading_global_init_expr,
-          "_with_on_chunk_load": with_on_chunk_load,
-          "_with_hmr": with_hmr,
-        })),
-      )?;
-
-      source.push_str(&source_with_callback);
-    }
+    source.push_str(&runtime_template.render(
+      self.id().as_str(),
+      Some(serde_json::json!({
+        "_template_prefix": self.id().as_str(),
+        "_initial_chunks": stringify_chunks(&initial_chunks, 0),
+        "_with_loading": with_loading,
+        "_has_js": has_js,
+        "_js_matcher": js_matcher,
+        "_fetch_priority": if with_fetch_priority { ", fetchPriority" } else { "" },
+        "_with_prefetch": link_prefetch.is_some(),
+        "_link_prefetch": link_prefetch,
+        "_with_preload": link_preload.is_some(),
+        "_link_preload": link_preload,
+        "_with_hmr": with_hmr,
+        "_hmr": with_hmr.then(|| javascript_hmr_runtime_data("jsonp", runtime_template)),
+        "_with_hmr_manifest": with_hmr_manifest,
+        "_with_on_chunk_load": with_on_chunk_load,
+        "_with_callback": with_callback,
+        "_chunk_loading_global_expr": format!(r#"{global_object}["{chunk_loading_global}"]"#),
+        "_global_object": global_object,
+        "_hot_update_global": rspack_util::json_stringify_str(&output.hot_update_global),
+      })),
+    )?);
 
     Ok(source)
   }

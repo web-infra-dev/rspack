@@ -3,17 +3,16 @@ use std::sync::LazyLock;
 use rspack_core::{
   Chunk, Compilation, RuntimeCodeTemplate, RuntimeGlobals, RuntimeModule,
   RuntimeModuleGenerateContext, RuntimeModuleRuntimeRequirements, RuntimeModuleStage,
-  RuntimeTemplate, compile_boolean_matcher, impl_runtime_module,
+  RuntimeTemplate, compile_boolean_matcher, impl_runtime_module, runtime_module_template,
 };
 use rspack_plugin_javascript::impl_plugin_for_js_plugin::chunk_has_js;
 
-use super::{generate_javascript_hmr_runtime, utils::get_output_dir};
+use super::utils::{
+  get_initial_chunk_ids, get_output_dir, javascript_hmr_runtime_data, stringify_chunks,
+};
 use crate::{
   extract_runtime_globals_from_ejs, extract_runtime_module_variables_from_ejs,
   get_chunk_runtime_requirements,
-  runtime_module::utils::{
-    get_initial_chunk_ids, render_hmr_runtime_state_expression, stringify_chunks,
-  },
 };
 
 static IMPORT_SCRIPTS_CHUNK_LOADING_TEMPLATE: &str =
@@ -102,18 +101,6 @@ impl ImportScriptsChunkLoadingRuntimeModule {
     ))
   }
 
-  fn template_id(&self, id: TemplateId) -> String {
-    let base_id = self.id().as_str();
-
-    match id {
-      TemplateId::Raw => base_id.to_string(),
-      TemplateId::WithLoading => format!("{base_id}_with_loading"),
-      TemplateId::WithHmr => format!("{base_id}_with_hmr"),
-      TemplateId::WithHmrManifest => format!("{base_id}_with_hmr_manifest"),
-      TemplateId::HmrRuntime => format!("{base_id}_hmr_runtime"),
-    }
-  }
-
   pub fn get_runtime_requirements_basic() -> RuntimeGlobals {
     IMPORT_SCRIPTS_CHUNK_LOADING_RUNTIME_REQUIREMENTS.dependencies
   }
@@ -131,14 +118,6 @@ impl ImportScriptsChunkLoadingRuntimeModule {
   pub fn get_runtime_requirements_with_hmr_manifest() -> RuntimeGlobals {
     IMPORT_SCRIPTS_CHUNK_LOADING_WITH_HMR_MANIFEST_RUNTIME_REQUIREMENTS.dependencies
   }
-}
-
-enum TemplateId {
-  Raw,
-  WithLoading,
-  WithHmr,
-  WithHmrManifest,
-  HmrRuntime,
 }
 
 #[async_trait::async_trait]
@@ -183,30 +162,16 @@ impl RuntimeModule for ImportScriptsChunkLoadingRuntimeModule {
     }
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![
-      (
-        self.template_id(TemplateId::Raw),
-        IMPORT_SCRIPTS_CHUNK_LOADING_TEMPLATE.to_string(),
-      ),
-      (
-        self.template_id(TemplateId::WithLoading),
-        IMPORT_SCRIPTS_CHUNK_LOADING_WITH_LOADING_TEMPLATE.to_string(),
-      ),
-      (
-        self.template_id(TemplateId::WithHmr),
-        IMPORT_SCRIPTS_CHUNK_LOADING_WITH_HMR_TEMPLATE.to_string(),
-      ),
-      (
-        self.template_id(TemplateId::WithHmrManifest),
-        IMPORT_SCRIPTS_CHUNK_LOADING_WITH_HMR_MANIFEST_TEMPLATE.to_string(),
-      ),
-      (
-        self.template_id(TemplateId::HmrRuntime),
-        JAVASCRIPT_HOT_MODULE_REPLACEMENT_TEMPLATE.to_string(),
-      ),
-    ]
-  }
+  runtime_module_template!(
+    source = include_str!("runtime/import_scripts_chunk_loading_entry.ejs"),
+    fragments = {
+      "install" => IMPORT_SCRIPTS_CHUNK_LOADING_TEMPLATE,
+      "with_loading" => IMPORT_SCRIPTS_CHUNK_LOADING_WITH_LOADING_TEMPLATE,
+      "with_hmr" => IMPORT_SCRIPTS_CHUNK_LOADING_WITH_HMR_TEMPLATE,
+      "with_hmr_manifest" => IMPORT_SCRIPTS_CHUNK_LOADING_WITH_HMR_MANIFEST_TEMPLATE,
+      "hmr_runtime" => JAVASCRIPT_HOT_MODULE_REPLACEMENT_TEMPLATE,
+    }
+  );
 
   async fn generate(
     &self,
@@ -234,93 +199,35 @@ impl RuntimeModule for ImportScriptsChunkLoadingRuntimeModule {
       .get_chunk_condition_map(&chunk.ukey(), compilation, chunk_has_js);
     let has_js_matcher = compile_boolean_matcher(&condition_map);
 
-    let mut source = String::default();
-
-    if with_base_uri {
-      source.push_str(
-        &self
-          .generate_base_uri(chunk, compilation, runtime_template)
-          .await?,
-      );
-    }
-
-    // object to store loaded chunks
-    // "1" means "already loaded"
-    if with_hmr {
-      let state_expression = render_hmr_runtime_state_expression(runtime_template, "importScripts");
-      source.push_str(&format!(
-        "var importScriptsInstalledChunks = {} = {} || {};\n",
-        state_expression,
-        state_expression,
-        stringify_chunks(&initial_chunks, 1)
-      ));
+    let mut source = if with_base_uri {
+      self
+        .generate_base_uri(chunk, compilation, runtime_template)
+        .await?
     } else {
-      source.push_str(&format!(
-        "var importScriptsInstalledChunks = {};\n",
-        stringify_chunks(&initial_chunks, 1)
-      ));
-    }
+      String::new()
+    };
 
-    if with_loading || with_callback || with_hmr {
-      let global_object = &compilation.options.output.global_object;
-      let chunk_loading_global = &compilation.options.output.chunk_loading_global;
-      let chunk_loading_global_expr = format!(r#"{global_object}["{chunk_loading_global}"]"#);
-      let chunk_loading_global_init_expr = if compilation
-        .options
-        .output
-        .environment
-        .supports_logical_assignment()
-      {
-        format!("{chunk_loading_global_expr} ||= []")
-      } else {
-        format!("{chunk_loading_global_expr} = {chunk_loading_global_expr} || []")
-      };
-      let render_source = runtime_template.render(
-        &self.template_id(TemplateId::Raw),
-        Some(serde_json::json!({
-          "_chunk_loading_global_init_expr": chunk_loading_global_init_expr,
-          "_with_hmr": with_hmr,
-        })),
-      )?;
+    let output = &compilation.options.output;
+    let global_object = &output.global_object;
+    let chunk_loading_global = &output.chunk_loading_global;
 
-      // If chunkId not corresponding chunkName will skip load it.
-      source.push_str(&render_source);
-    }
-
-    if with_loading {
-      let render_source = runtime_template.render(
-        &self.template_id(TemplateId::WithLoading),
-        Some(serde_json::json!({
-          "_js_matcher": has_js_matcher.render("chunkId"),
-          "_with_hmr": with_hmr,
-          "_with_create_script_url": self.with_create_script_url,
-        })),
-      )?;
-      source.push_str(&render_source);
-    }
-
-    if with_hmr {
-      let source_with_hmr = runtime_template.render(&self.template_id(TemplateId::WithHmr), Some(serde_json::json!({
+    source.push_str(&runtime_template.render(
+      self.id().as_str(),
+      Some(serde_json::json!({
+        "_template_prefix": self.id().as_str(),
+        "_initial_chunks": stringify_chunks(&initial_chunks, 1),
+        "_with_loading": with_loading,
+        "_with_callback": with_callback,
+        "_chunk_loading_global_expr": format!(r#"{global_object}["{chunk_loading_global}"]"#),
+        "_js_matcher": has_js_matcher.render("chunkId"),
         "_with_create_script_url": self.with_create_script_url,
-        "_global_object": &compilation.options.output.global_object.as_str(),
-        "_hot_update_global": &rspack_util::json_stringify_str(&compilation.options.output.hot_update_global),
-      })))?;
-      source.push_str(&source_with_hmr);
-      let hmr_runtime = generate_javascript_hmr_runtime(
-        &self.template_id(TemplateId::HmrRuntime),
-        "importScripts",
-        runtime_template,
-      )?;
-      source.push_str(&hmr_runtime);
-    }
-
-    if with_hmr_manifest {
-      // TODO: import_scripts_chunk_loading_with_hmr_manifest same as jsonp_chunk_loading_with_hmr_manifest
-      let source_with_hmr_manifest =
-        runtime_template.render(&self.template_id(TemplateId::WithHmrManifest), None)?;
-
-      source.push_str(&source_with_hmr_manifest);
-    }
+        "_with_hmr": with_hmr,
+        "_hmr": with_hmr.then(|| javascript_hmr_runtime_data("importScripts", runtime_template)),
+        "_with_hmr_manifest": with_hmr_manifest,
+        "_global_object": global_object.as_str(),
+        "_hot_update_global": rspack_util::json_stringify_str(&output.hot_update_global),
+      })),
+    )?);
 
     Ok(source)
   }
