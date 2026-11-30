@@ -111,13 +111,7 @@ impl Task<TaskContext> for ProcessDependenciesTask {
         dependencies,
         resolve_options: resolve_options.clone(),
         from_unlazy,
-        seen_modules: context.seen_modules.clone(),
-        module_build_cache: context.module_build_cache.clone(),
-        force_build_modules: if context.seen_modules.is_some() {
-          Some(context.force_build_modules.clone())
-        } else {
-          None
-        },
+        inline_build_context: context.inline_build_context.clone(),
       }));
     }
     Ok(res)

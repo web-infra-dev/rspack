@@ -15,7 +15,12 @@ use crate::{
   module_graph::ModuleGraph, new_cache::CompilerCache,
 };
 
-pub(crate) type SeenModules = Arc<DashSet<ModuleIdentifier, BuildHasherDefault<IdentifierHasher>>>;
+#[derive(Debug)]
+pub(crate) struct InlineBuildContext {
+  pub seen_modules: DashSet<ModuleIdentifier, BuildHasherDefault<IdentifierHasher>>,
+  pub module_build_cache: Option<ModuleBuildCache>,
+  pub force_build_modules: IdentifierSet,
+}
 
 #[derive(Debug)]
 pub struct TaskContext {
@@ -29,8 +34,8 @@ pub struct TaskContext {
   pub dependency_templates: HashMap<DependencyTemplateType, Arc<dyn DependencyTemplate>>,
   pub(crate) cache: CompilerCache,
   pub(crate) module_build_cache: Option<ModuleBuildCache>,
-  pub(crate) force_build_modules: Arc<IdentifierSet>,
-  pub(crate) seen_modules: Option<SeenModules>,
+  pub(crate) force_build_modules: IdentifierSet,
+  pub(crate) inline_build_context: Option<Arc<InlineBuildContext>>,
 
   pub artifact: BuildModuleGraphArtifact,
   pub exports_info_artifact: ExportsInfoArtifact,
@@ -66,8 +71,8 @@ impl TaskContext {
       intermediate_fs: compilation.intermediate_filesystem.clone(),
       output_fs: compilation.output_filesystem.clone(),
       module_build_cache: artifact.module_build_cache.clone(),
-      force_build_modules: Arc::new(Default::default()),
-      seen_modules: None,
+      force_build_modules: Default::default(),
+      inline_build_context: None,
       cache: compilation.cache.clone(),
       artifact,
       exports_info_artifact,

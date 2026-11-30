@@ -75,9 +75,7 @@ impl Task<ExecutorTaskContext> for EntryTask {
           dependencies: vec![dep],
           resolve_options: None,
           from_unlazy: false,
-          seen_modules: None,
-          module_build_cache: None,
-          force_build_modules: None,
+          inline_build_context: None,
         })]));
         (*v.insert(dep_id), true)
       }

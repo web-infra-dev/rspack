@@ -27,15 +27,23 @@ pub async fn repair(
   force_build_modules: IdentifierSet,
 ) -> (BuildModuleGraphArtifact, ExportsInfoArtifact, Result<()>) {
   let mut ctx = TaskContext::new(compilation, artifact, exports_info_artifact);
-  ctx.force_build_modules = Arc::new(force_build_modules);
+  ctx.force_build_modules = force_build_modules;
 
-  let seen = Arc::new(DashSet::with_hasher(
-    BuildHasherDefault::<IdentifierHasher>::default(),
-  ));
-  for (id, _) in ctx.artifact.module_graph.module_graph_modules() {
-    seen.insert(*id);
+  // Only enable inline factorize-to-build when the module graph starts empty (cold build),
+  // avoiding O(|M|) DashSet pre-population on incremental/HMR rebuilds.
+  if ctx
+    .artifact
+    .module_graph
+    .module_graph_modules()
+    .next()
+    .is_none()
+  {
+    ctx.inline_build_context = Some(Arc::new(context::InlineBuildContext {
+      seen_modules: DashSet::with_hasher(BuildHasherDefault::<IdentifierHasher>::default()),
+      module_build_cache: ctx.module_build_cache.clone(),
+      force_build_modules: ctx.force_build_modules.clone(),
+    }));
   }
-  ctx.seen_modules = Some(seen);
 
   let module_graph = &ctx.artifact.module_graph;
   let mut grouped_deps = HashMap::default();
@@ -73,9 +81,7 @@ pub async fn repair(
             dependencies: vec![dependency],
             resolve_options: None,
             from_unlazy: false,
-            seen_modules: ctx.seen_modules.clone(),
-            module_build_cache: ctx.module_build_cache.clone(),
-            force_build_modules: Some(ctx.force_build_modules.clone()),
+            inline_build_context: ctx.inline_build_context.clone(),
           }) as Box<dyn Task<TaskContext>>
         })
         .collect::<Vec<_>>()

@@ -1,21 +1,18 @@
 use std::sync::Arc;
 
-use rspack_collections::IdentifierSet;
-use rspack_error::Diagnostic;
+use rspack_error::{Diagnostic, Result};
 use rspack_sources::BoxSource;
-use rspack_util::time::current_time;
 
 use super::{
   TaskContext,
-  add::{AddTask, set_resolved_module},
-  build::{BuildResultTask, ModuleBuildResult},
-  context::SeenModules,
-  lazy::process_unlazy_dependencies,
+  add::{AddTask, RegisterModuleOutcome, register_module_in_graph},
+  build::{BuildResultTask, build_module},
+  context::InlineBuildContext,
 };
 use crate::{
   BuildContext, Context, DependencyRef, FactorizeInfo, ImportPhase, ModuleFactory,
   ModuleFactoryCreateData, ModuleFactoryResult, ModuleIdentifier, ModuleLayer, Resolve,
-  compilation::build_module_graph::{ForwardedIdSet, module_build_cache::ModuleBuildCache},
+  compilation::build_module_graph::ForwardedIdSet,
   dependency::DependencyType,
   module_graph::ModuleGraphModule,
   utils::task_loop::{Task, TaskResult, TaskType},
@@ -33,16 +30,12 @@ pub struct FactorizeTask {
   pub dependencies: Vec<DependencyRef>,
   pub resolve_options: Option<Arc<Resolve>>,
   pub from_unlazy: bool,
-  pub seen_modules: Option<SeenModules>,
-  pub module_build_cache: Option<ModuleBuildCache>,
-  pub force_build_modules: Option<Arc<IdentifierSet>>,
+  pub(crate) inline_build_context: Option<Arc<InlineBuildContext>>,
 }
 
 impl FactorizeTask {
   pub async fn run_one(self) -> TaskResult<TaskContext> {
-    let seen_modules = self.seen_modules;
-    let module_build_cache = self.module_build_cache;
-    let force_build_modules = self.force_build_modules;
+    let inline_build_context = self.inline_build_context;
     // Error and result are not mutually exclusive in webpack module factorization.
     // Rspack puts results that need to be shared in both error and ok in [ModuleFactoryCreateData].
     let mut create_data = ModuleFactoryCreateData::new(
@@ -54,7 +47,7 @@ impl FactorizeTask {
       self.original_module_identifier,
       self.issuer_layer,
     );
-    let mut factory_result = match self.module_factory.create(&mut create_data).await {
+    let factory_result = match self.module_factory.create(&mut create_data).await {
       Ok(result) => Some(result),
       Err(mut e) => {
         // Wrap source code if available
@@ -92,110 +85,83 @@ impl FactorizeTask {
       create_data.missing_dependencies,
     );
 
-    // Layer 2: Decoupled Factorize -> Build directly on background worker
-    if let Some(seen) = seen_modules
-      && let Some(fr) = factory_result.as_mut()
-      && let Some(module) = fr.module.take()
-    {
-      if module.as_self_module().is_some()
-        || skip_side_effect_free_esm_import_side_effect_dependencies(
-          &module,
+    let (outcome, build_result_task) = match inline_build_context {
+      Some(inline_ctx) => {
+        try_build_inline(
+          &inline_ctx,
+          &create_data.build_context,
           &create_data.dependencies,
-        )
-      {
-        fr.module = Some(module);
-        return Ok(vec![Box::new(FactorizeResultTask {
-          build_context: create_data.build_context,
-          original_module_identifier: self.original_module_identifier,
           factory_result,
-          already_built: None,
-          dependencies: create_data.dependencies,
-          factorize_info,
-          from_unlazy: self.from_unlazy,
-        })]);
+        )
+        .await?
       }
+      None => (FactorizeOutcome::Deferred(factory_result), None),
+    };
 
-      let module_identifier = module.identifier();
-      if seen.insert(module_identifier) {
-        // First worker to discover this module: build immediately on background worker!
-        let build_context = create_data.build_context.clone();
-        let plugin_driver = build_context.plugin_driver.clone();
-        let forwarded_ids = ForwardedIdSet::from_dependencies(&create_data.dependencies);
-        let force_build = force_build_modules
-          .as_ref()
-          .is_some_and(|set| set.contains(&module_identifier));
-
-        let build_result = if let Some(cache) = &module_build_cache
-          && let Some(cached_module) = cache
-            .restore(
-              &module,
-              &build_context.file_system_info,
-              &build_context.value_cache_versions,
-              force_build,
-            )
-            .await?
-        {
-          ModuleBuildResult::Cached(cached_module)
-        } else {
-          let mut module = module;
-          let build_start_time = module_build_cache.as_ref().map(|_| current_time());
-          plugin_driver
-            .compilation_hooks
-            .build_module
-            .call(
-              build_context.compiler_id,
-              build_context.compilation_id,
-              &mut module,
-            )
-            .await?;
-          let built = module.build(build_context, None).await?;
-          if let (Some(cache), Some(start_time)) = (module_build_cache, build_start_time) {
-            cache.mark_pending(built.identifier(), start_time);
-          }
-          ModuleBuildResult::Built(built)
-        };
-
-        return Ok(vec![
-          Box::new(FactorizeResultTask {
-            build_context: create_data.build_context,
-            original_module_identifier: self.original_module_identifier,
-            factory_result: None,
-            already_built: Some((module_identifier, true)),
-            dependencies: create_data.dependencies,
-            factorize_info,
-            from_unlazy: self.from_unlazy,
-          }),
-          Box::new(BuildResultTask {
-            build_result,
-            plugin_driver,
-            forwarded_ids,
-          }),
-        ]);
-      } else {
-        // Module already claimed by another worker: drop module on this background worker!
-        drop(module);
-        return Ok(vec![Box::new(FactorizeResultTask {
-          build_context: create_data.build_context,
-          original_module_identifier: self.original_module_identifier,
-          factory_result: None,
-          already_built: Some((module_identifier, false)),
-          dependencies: create_data.dependencies,
-          factorize_info,
-          from_unlazy: self.from_unlazy,
-        })]);
-      }
-    }
-
-    Ok(vec![Box::new(FactorizeResultTask {
+    let mut tasks: Vec<Box<dyn Task<TaskContext>>> = vec![Box::new(FactorizeResultTask {
       build_context: create_data.build_context,
       original_module_identifier: self.original_module_identifier,
-      factory_result,
-      already_built: None,
+      outcome,
       dependencies: create_data.dependencies,
       factorize_info,
       from_unlazy: self.from_unlazy,
-    })])
+    })];
+    if let Some(task) = build_result_task {
+      tasks.push(task);
+    }
+    Ok(tasks)
   }
+}
+
+async fn try_build_inline(
+  inline_ctx: &InlineBuildContext,
+  build_context: &Arc<BuildContext>,
+  dependencies: &[DependencyRef],
+  factory_result: Option<ModuleFactoryResult>,
+) -> Result<(FactorizeOutcome, Option<Box<dyn Task<TaskContext>>>)> {
+  let Some(mut factory_result) = factory_result else {
+    return Ok((FactorizeOutcome::Deferred(None), None));
+  };
+
+  let should_defer = factory_result.module.as_ref().is_none_or(|module| {
+    module.as_self_module().is_some()
+      || skip_side_effect_free_esm_import_side_effect_dependencies(module, dependencies)
+  });
+  if should_defer {
+    return Ok((FactorizeOutcome::Deferred(Some(factory_result)), None));
+  }
+
+  let module = factory_result
+    .module
+    .take()
+    .expect("checked module is Some");
+  let module_identifier = module.identifier();
+
+  if !inline_ctx.seen_modules.insert(module_identifier) {
+    // Another worker already claimed this module; drop it on this worker thread.
+    drop(module);
+    return Ok((FactorizeOutcome::Deduplicated(module_identifier), None));
+  }
+
+  let plugin_driver = build_context.plugin_driver.clone();
+  let forwarded_ids = ForwardedIdSet::from_dependencies(dependencies);
+  let force_build = inline_ctx.force_build_modules.contains(&module_identifier);
+  let build_result = build_module(
+    build_context.clone(),
+    module,
+    inline_ctx.module_build_cache.as_ref(),
+    force_build,
+  )
+  .await?;
+
+  Ok((
+    FactorizeOutcome::BuiltInline(module_identifier),
+    Some(Box::new(BuildResultTask {
+      build_result,
+      plugin_driver,
+      forwarded_ids,
+    })),
+  ))
 }
 
 #[async_trait::async_trait]
@@ -209,14 +175,22 @@ impl Task<TaskContext> for FactorizeTask {
 }
 
 #[derive(Debug)]
+pub enum FactorizeOutcome {
+  /// Standard path: module was not built inline (failed, ignored, self-module,
+  /// side-effect-skipped, or inline build is disabled).
+  Deferred(Option<ModuleFactoryResult>),
+  /// This worker claimed and built the module inline; a paired `BuildResultTask`
+  /// carries its `forwarded_ids`.
+  BuiltInline(ModuleIdentifier),
+  /// Another worker already claimed this module; it was dropped on the worker thread.
+  Deduplicated(ModuleIdentifier),
+}
+
+#[derive(Debug)]
 pub struct FactorizeResultTask {
   pub build_context: Arc<BuildContext>,
-  //  pub dependency: DependencyId,
   pub original_module_identifier: Option<ModuleIdentifier>,
-  /// Result will be available if [crate::ModuleFactory::create] returns `Ok`.
-  pub factory_result: Option<ModuleFactoryResult>,
-  /// Set when Layer 2 decoupled mode already handled building (or deduplicating) this module.
-  pub already_built: Option<(ModuleIdentifier, bool)>,
+  pub outcome: FactorizeOutcome,
   pub dependencies: Vec<DependencyRef>,
   pub factorize_info: FactorizeInfo,
   pub from_unlazy: bool,
@@ -231,8 +205,7 @@ impl Task<TaskContext> for FactorizeResultTask {
     let FactorizeResultTask {
       build_context,
       original_module_identifier,
-      factory_result,
-      already_built,
+      outcome,
       dependencies,
       factorize_info,
       from_unlazy,
@@ -252,119 +225,90 @@ impl Task<TaskContext> for FactorizeResultTask {
         .remove_lazy_dependency(dep.id());
     }
 
-    let module_graph = &mut artifact.module_graph;
-    if let Some((module_identifier, is_builder)) = already_built {
-      let forwarded_ids = ForwardedIdSet::from_dependencies(&dependencies);
-      if module_graph
-        .module_graph_module_by_identifier(&module_identifier)
-        .is_some()
-      {
-        set_resolved_module(
-          module_graph,
+    match outcome {
+      FactorizeOutcome::BuiltInline(module_identifier) => {
+        register_module_in_graph(
+          context,
+          module_identifier,
           original_module_identifier,
           dependencies,
-          module_identifier,
+          from_unlazy,
+          false,
         )?;
-        if from_unlazy {
-          artifact.affected_modules.mark_as_add(&module_identifier);
-        }
-        let mut tasks: Vec<Box<dyn Task<TaskContext>>> = vec![];
-        if !is_builder {
-          if module_graph
-            .module_by_identifier(&module_identifier)
-            .is_some()
-          {
-            if artifact
-              .module_to_lazy_make
-              .has_lazy_dependencies(&module_identifier)
-              && !forwarded_ids.is_empty()
-              && let Some(task) = process_unlazy_dependencies(
-                &artifact.module_to_lazy_make,
-                module_graph,
-                forwarded_ids,
-                module_identifier,
-              )
-            {
-              tasks.push(Box::new(task));
+        Ok(vec![])
+      }
+      FactorizeOutcome::Deduplicated(module_identifier) => {
+        match register_module_in_graph(
+          context,
+          module_identifier,
+          original_module_identifier,
+          dependencies,
+          from_unlazy,
+          true,
+        )? {
+          RegisterModuleOutcome::Existing(tasks) => Ok(tasks),
+          RegisterModuleOutcome::Added { forwarded_ids } => {
+            if !forwarded_ids.is_empty() {
+              context
+                .artifact
+                .module_to_lazy_make
+                .pending_forwarded_ids(module_identifier)
+                .append(forwarded_ids);
             }
-          } else {
-            artifact
-              .module_to_lazy_make
-              .pending_forwarded_ids(module_identifier)
-              .append(forwarded_ids);
+            Ok(vec![])
           }
         }
-        return Ok(tasks);
       }
+      FactorizeOutcome::Deferred(factory_result) => {
+        let module_graph = &mut context.artifact.module_graph;
+        let Some(factory_result) = factory_result else {
+          let dep = &dependencies[0];
+          tracing::trace!("Module created with failure, but without bailout: {dep:?}");
+          // sync dependencies to mg
+          for dep in dependencies {
+            module_graph.add_dependency_ref(dep)
+          }
+          return Ok(vec![]);
+        };
 
-      let mut module_graph_module = ModuleGraphModule::new(module_identifier);
-      module_graph_module.set_issuer_if_unset(original_module_identifier);
-      module_graph.add_module_graph_module(module_graph_module);
-      context
-        .exports_info_artifact
-        .new_exports_info(module_identifier);
-      set_resolved_module(
-        module_graph,
-        original_module_identifier,
-        dependencies,
-        module_identifier,
-      )?;
-      artifact.affected_modules.mark_as_add(&module_identifier);
-      if !is_builder && !forwarded_ids.is_empty() {
-        artifact
-          .module_to_lazy_make
-          .pending_forwarded_ids(module_identifier)
-          .append(forwarded_ids);
+        if let Some(module) = factory_result.module.as_ref()
+          && skip_side_effect_free_esm_import_side_effect_dependencies(module, &dependencies)
+        {
+          let dep = &dependencies[0];
+          tracing::trace!("Module make-skipped as side-effect-only import: {dep:?}");
+          for dep in dependencies {
+            module_graph.add_lazy_dependency(*dep.id());
+            module_graph.add_dependency_ref(dep)
+          }
+          return Ok(vec![]);
+        }
+
+        let Some(module) = factory_result.module else {
+          let dep = &dependencies[0];
+          tracing::trace!("Module ignored: {dep:?}");
+          // sync dependencies to mg
+          for dep in dependencies {
+            module_graph.add_dependency_ref(dep)
+          }
+          return Ok(vec![]);
+        };
+
+        let module_identifier = module.identifier();
+        let mut mgm = ModuleGraphModule::new(module_identifier);
+        mgm.set_issuer_if_unset(original_module_identifier);
+
+        tracing::trace!("Module created: {}", &module_identifier);
+
+        Ok(vec![Box::new(AddTask {
+          build_context,
+          original_module_identifier,
+          module,
+          module_graph_module: Box::new(mgm),
+          dependencies,
+          from_unlazy,
+        })])
       }
-      return Ok(vec![]);
     }
-
-    let Some(factory_result) = factory_result else {
-      let dep = &dependencies[0];
-      tracing::trace!("Module created with failure, but without bailout: {dep:?}");
-      // sync dependencies to mg
-      for dep in dependencies {
-        module_graph.add_dependency_ref(dep)
-      }
-      return Ok(vec![]);
-    };
-
-    if let Some(module) = factory_result.module.as_ref()
-      && skip_side_effect_free_esm_import_side_effect_dependencies(module, &dependencies)
-    {
-      let dep = &dependencies[0];
-      tracing::trace!("Module make-skipped as side-effect-only import: {dep:?}");
-      for dep in dependencies {
-        module_graph.add_lazy_dependency(*dep.id());
-        module_graph.add_dependency_ref(dep)
-      }
-      return Ok(vec![]);
-    }
-
-    let Some(module) = factory_result.module else {
-      let dep = &dependencies[0];
-      tracing::trace!("Module ignored: {dep:?}");
-      // sync dependencies to mg
-      for dep in dependencies {
-        module_graph.add_dependency_ref(dep)
-      }
-      return Ok(vec![]);
-    };
-
-    let module_identifier = module.identifier();
-    let mut mgm = ModuleGraphModule::new(module.identifier());
-    mgm.set_issuer_if_unset(original_module_identifier);
-
-    tracing::trace!("Module created: {}", &module_identifier);
-
-    Ok(vec![Box::new(AddTask {
-      build_context,
-      original_module_identifier,
-      module,
-      module_graph_module: Box::new(mgm),
-      dependencies,
-      from_unlazy,
-    })])
   }
 }
 
