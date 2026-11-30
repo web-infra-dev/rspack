@@ -1109,7 +1109,7 @@ impl RawModuleRule {
                 .map(Into::into),
               metadata,
             });
-            if let Some(ident) = use_loader.reference_ident() {
+            if let Some(ident) = use_loader.ident.clone() {
               if use_loader.options.is_some() || use_loader.metadata.is_some() {
                 loader_references.insert(ident, use_loader.clone());
               } else {

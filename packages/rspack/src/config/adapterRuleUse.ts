@@ -699,6 +699,7 @@ function resolveStringifyLoaders(
   const obj = parseResource(use.loader);
   let ident = use.ident;
   let declaredOptionlessIdent: string | undefined;
+  let definedIdent: string | undefined;
 
   if (use.options === null || use.options === undefined) {
     // Static rules snapshot loader_references into ModuleOptions.loader_references
@@ -730,6 +731,9 @@ function resolveStringifyLoaders(
   if (use.options && typeof use.options === 'object') {
     if (!ident) ident = '[[missing ident]]';
     compiler.__internal__ruleSet.references.set(ident, use.options);
+    if (!isFuncUse && ident !== '[[missing ident]]') {
+      definedIdent = ident;
+    }
   } else if (declaredOptionlessIdent) {
     // Record declared optionless idents (and overwrite any previous options) so
     // JS LoaderObject can distinguish them from unknown inline ??idents.
@@ -737,11 +741,12 @@ function resolveStringifyLoaders(
       declaredOptionlessIdent,
       undefined,
     );
+    definedIdent = declaredOptionlessIdent;
   }
 
   return {
     loader: obj.path + obj.query + obj.fragment,
-    ident: isBuiltin ? undefined : declaredOptionlessIdent,
+    ident: definedIdent,
   };
 }
 

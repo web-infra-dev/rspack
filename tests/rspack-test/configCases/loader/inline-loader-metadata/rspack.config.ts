@@ -33,6 +33,31 @@ export default defineConfig({
             ident: 'alias-meta-only',
             codeFilter: 'MARKER_ALIAS',
           },
+          {
+            loader: 'builtin:swc-loader',
+            ident: 'shared-swc',
+            options: {
+              jsc: {
+                parser: {
+                  syntax: 'typescript',
+                },
+              },
+            },
+          },
+          {
+            loader: './transform-loader.mjs',
+            ident: 'shared-js',
+            options: { value: 'shared-js-hit' },
+            codeFilter: 'MARKER_SHARED_JS',
+            parallel: true,
+          },
+        ],
+      },
+      {
+        test: /\.never-match-consumer$/,
+        use: [
+          'builtin:swc-loader??shared-swc',
+          './transform-loader.mjs??shared-js',
         ],
       },
       {

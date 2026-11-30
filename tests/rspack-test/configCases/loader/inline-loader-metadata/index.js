@@ -89,3 +89,20 @@ it("should preserve options, codeFilter, and parallel across CssExtractRspackPlu
 	expect(extractedCss).not.toContain(".builtin-miss .child");
 	expect(extractedCss).toContain("& .child");
 });
+
+it("should preserve loader references when later static rules consume bare ??ident", () => {
+	expect(
+		require("!!builtin:swc-loader??shared-swc!./swc-shared.ts").default
+	).toBe(42);
+	expect(
+		require("!!./transform-loader.mjs??shared-js!./shared-js-hit.js")
+	).toEqual({
+		value: "shared-js-hit",
+		parallel: true
+	});
+	expect(
+		require("!!./transform-loader.mjs??shared-js!./shared-js-miss.js")
+	).toEqual({
+		original: "shared-js-miss"
+	});
+});
