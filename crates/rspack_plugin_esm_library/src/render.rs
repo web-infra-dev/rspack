@@ -36,7 +36,7 @@ use crate::{
 /// This deliberately checks for CSS source types rather than `!JavaScript` so
 /// that other non-JS module kinds (e.g. `RemoteModule` from Module Federation
 /// whose source types are `Remote/ShareInit`) are **not** skipped.
-fn is_css_only_module(
+pub(crate) fn is_css_only_module(
   module: &dyn rspack_core::Module,
   module_graph: &rspack_core::ModuleGraph,
 ) -> bool {
@@ -46,6 +46,75 @@ fn is_css_only_module(
       .iter()
       .all(|t| matches!(t, SourceType::Css | SourceType::CssImport))
     || module.identifier().starts_with("css|")
+}
+
+pub(crate) fn chunk_has_builtin_css(chunk_ukey: &ChunkUkey, compilation: &Compilation) -> bool {
+  let module_graph = compilation.get_module_graph();
+  let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
+  chunk_graph.has_chunk_module_by_source_type(chunk_ukey, SourceType::Css, module_graph)
+    || chunk_graph.has_chunk_module_by_source_type(chunk_ukey, SourceType::CssImport, module_graph)
+}
+
+pub(crate) fn collect_css_only_chunk_chain(
+  compilation: &Compilation,
+  chunk_ukey: ChunkUkey,
+  visited: &mut FxHashSet<ChunkUkey>,
+  out: &mut FxIndexSet<ChunkUkey>,
+) {
+  if !visited.insert(chunk_ukey) {
+    return;
+  }
+  let module_graph = compilation.get_module_graph();
+  let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
+  let has_js =
+    chunk_graph.has_chunk_module_by_source_type(&chunk_ukey, SourceType::JavaScript, module_graph);
+  if has_js || !chunk_has_builtin_css(&chunk_ukey, compilation) {
+    return;
+  }
+
+  let mut modules = chunk_graph
+    .get_chunk_modules_identifier(&chunk_ukey)
+    .iter()
+    .copied()
+    .collect::<Vec<_>>();
+  modules.sort_by_key(|m| module_graph.get_pre_order_index(m).unwrap_or(u32::MAX));
+
+  for module_id in modules {
+    let mut deps = module_graph
+      .get_outgoing_deps_in_order(&module_id)
+      .filter_map(|dep_id| {
+        let dep = module_graph.dependency_by_id(dep_id);
+        Some((dep.source_order()?, *dep_id))
+      })
+      .collect::<Vec<_>>();
+    deps.sort_by_key(|(order, _)| *order);
+
+    for (_, dep_id) in deps {
+      let Some(conn) = module_graph.connection_by_dependency_id(&dep_id) else {
+        continue;
+      };
+      if !conn.is_target_active(
+        module_graph,
+        None,
+        &compilation.module_graph_cache_artifact,
+        &compilation
+          .build_module_graph_artifact
+          .side_effects_state_artifact,
+        &compilation.exports_info_artifact,
+      ) {
+        continue;
+      }
+      let target_chunks = chunk_graph.get_module_chunks(*conn.module_identifier());
+      if target_chunks.len() == 1
+        && let Some(&target_chunk) = target_chunks.iter().next()
+        && target_chunk != chunk_ukey
+      {
+        collect_css_only_chunk_chain(compilation, target_chunk, visited, out);
+      }
+    }
+  }
+
+  out.insert(chunk_ukey);
 }
 
 fn replace_preserved_asset_import_binding(
@@ -524,6 +593,9 @@ var {} = {{}};
       &mut request_slots,
     ));
 
+    let mut imported_css_chunks = FxIndexSet::<ChunkUkey>::default();
+    let mut visited_css_chunks = FxHashSet::<ChunkUkey>::default();
+
     for (id, imports) in &chunk_link.imports {
       let chunk = Self::get_module_chunk(*id, compilation)?;
       if &chunk == chunk_ukey {
@@ -534,12 +606,20 @@ var {} = {{}};
       // Skip chunks that have no JavaScript modules (e.g. CSS-only chunks
       // produced by `preserveModules` for native CSS or extract-css). The
       // CSS chunk is handled by the CSS plugin's own runtime, not via a
-      // JS-side bare import.
+      // JS-side bare import unless `emit_css_import` is enabled for builtin CSS.
       if !compilation
         .build_chunk_graph_artifact
         .chunk_graph
         .has_chunk_module_by_source_type(&chunk, SourceType::JavaScript, module_graph)
       {
+        if self.emit_css_import && chunk_has_builtin_css(&chunk, compilation) {
+          collect_css_only_chunk_chain(
+            compilation,
+            chunk,
+            &mut visited_css_chunks,
+            &mut imported_css_chunks,
+          );
+        }
         continue;
       }
 
@@ -551,6 +631,75 @@ var {} = {{}};
       for (imported, local) in imports {
         imported_symbols.insert(imported.clone(), local.clone());
       }
+    }
+
+    if self.emit_css_import && chunk_has_builtin_css(chunk_ukey, compilation) {
+      let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
+      let mut css_modules = chunk_graph
+        .get_chunk_modules_identifier(chunk_ukey)
+        .iter()
+        .copied()
+        .filter(|m| {
+          module_graph.module_by_identifier(m).is_some_and(|module| {
+            let source_types = module.source_types(module_graph);
+            source_types.contains(&SourceType::Css) || source_types.contains(&SourceType::CssImport)
+          })
+        })
+        .collect::<Vec<_>>();
+      css_modules.sort_by_key(|m| module_graph.get_pre_order_index(m).unwrap_or(u32::MAX));
+      for css_module in css_modules {
+        let mut deps = module_graph
+          .get_outgoing_deps_in_order(&css_module)
+          .filter_map(|dep_id| {
+            let dep = module_graph.dependency_by_id(dep_id);
+            Some((dep.source_order()?, *dep_id))
+          })
+          .collect::<Vec<_>>();
+        deps.sort_by_key(|(order, _)| *order);
+        for (_, dep_id) in deps {
+          let Some(conn) = module_graph.connection_by_dependency_id(&dep_id) else {
+            continue;
+          };
+          if !conn.is_target_active(
+            module_graph,
+            None,
+            &compilation.module_graph_cache_artifact,
+            &compilation
+              .build_module_graph_artifact
+              .side_effects_state_artifact,
+            &compilation.exports_info_artifact,
+          ) {
+            continue;
+          }
+          let target_chunks = chunk_graph.get_module_chunks(*conn.module_identifier());
+          if target_chunks.len() == 1
+            && let Some(&target_chunk) = target_chunks.iter().next()
+            && target_chunk != *chunk_ukey
+          {
+            collect_css_only_chunk_chain(
+              compilation,
+              target_chunk,
+              &mut visited_css_chunks,
+              &mut imported_css_chunks,
+            );
+          }
+        }
+      }
+      imported_css_chunks.insert(*chunk_ukey);
+    }
+
+    for css_chunk_ukey in &imported_css_chunks {
+      let slot = request_slots
+        .entry(RawImportSource::CssChunk(*css_chunk_ukey))
+        .or_default();
+      let css_chunk = compilation
+        .build_chunk_graph_artifact
+        .chunk_by_ukey
+        .expect_get(css_chunk_ukey);
+      slot.imports.add(RawStringSource::from(format!(
+        "import \"__RSPACK_ESM_CSS_CHUNK_{}\";\n",
+        css_chunk.expect_id().as_str()
+      )));
     }
 
     for (chunk, imported) in &imported_chunks {
@@ -704,7 +853,10 @@ var {} = {{}};
         re_export_source.add(slot.re_exports);
       }
     }
-    if !imported_chunks.is_empty() || !chunk_link.raw_import_stmts.is_empty() {
+    if !imported_chunks.is_empty()
+      || !imported_css_chunks.is_empty()
+      || !chunk_link.raw_import_stmts.is_empty()
+    {
       import_source.add(RawStringSource::from_static("\n"));
     }
 

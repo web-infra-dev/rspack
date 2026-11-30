@@ -247,6 +247,16 @@ fn render_raw_import_stmts(
           None,
         )
       }
+      RawImportSource::CssChunk(import_chunk) => {
+        let chunk = get_chunk(compilation, *import_chunk);
+        (
+          Cow::Owned(format!(
+            "__RSPACK_ESM_CSS_CHUNK_{}",
+            chunk.expect_id().as_str()
+          )),
+          None,
+        )
+      }
       RawImportSource::Source((request, attr)) => (
         normalize_raw_import_source(request.as_str()),
         attr.as_deref(),

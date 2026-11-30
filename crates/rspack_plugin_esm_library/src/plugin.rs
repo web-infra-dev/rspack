@@ -16,10 +16,10 @@ use rspack_core::{
   CompilationParams, CompilationProcessAssets, CompilationRuntimeRequirementInTree,
   CompilerCompilation, ConcatenatedModuleInfo, ConcatenationScope, DependencyType,
   ExportsInfoArtifact, ExternalModuleInfo, GetTargetResult, JavascriptParserUrl, Logger,
-  ModuleFactoryCreateData, ModuleGraph, ModuleIdentifier, ModuleInfo, ModuleType,
-  NormalModuleFactoryAfterFactorize, NormalModuleFactoryParser, ParserAndGenerator, ParserOptions,
-  Plugin, REQUIRE_SCOPE_GLOBALS, RuntimeCodeTemplate, RuntimeGlobals, RuntimeModule,
-  SideEffectsOptimizeArtifact, SideEffectsStateArtifact, get_target, is_esm_dep_like,
+  ManifestAssetType, ModuleFactoryCreateData, ModuleGraph, ModuleIdentifier, ModuleInfo,
+  ModuleType, NormalModuleFactoryAfterFactorize, NormalModuleFactoryParser, ParserAndGenerator,
+  ParserOptions, Plugin, REQUIRE_SCOPE_GLOBALS, RuntimeCodeTemplate, RuntimeGlobals, RuntimeModule,
+  SideEffectsOptimizeArtifact, SideEffectsStateArtifact, SourceType, get_target, is_esm_dep_like,
   rspack_sources::{ReplaceSource, Source},
 };
 use rspack_error::{Diagnostic, Result};
@@ -60,7 +60,8 @@ use crate::{
     analyze_dyn_import_targets, assign_dyn_import_chunk_short_names, ensure_entry_exports,
     extract_tla_shared_modules, mark_facade_chunks, optimize_runtime_chunks,
   },
-  preserve_modules::preserve_modules,
+  preserve_modules::{preserve_modules, sanitize_css_module_chunk_filenames},
+  render::is_css_only_module,
   runtime::{
     EsmChunkLoadingRuntimeModule, EsmEnsureChunkRuntimeModule, EsmRegisterModuleRuntimeModule,
   },
@@ -73,6 +74,7 @@ pub static RSPACK_ESM_RUNTIME_CHUNK: &str = "RSPACK_ESM_RUNTIME";
 pub struct EsmLibraryPlugin {
   pub(crate) preserve_modules: Option<PathBuf>,
   pub(crate) split_chunks: Option<Vec<CacheGroup>>,
+  pub(crate) emit_css_import: bool,
 
   // module instance will hold this map till compile done, we can't mutate it,
   // normal concatenateModule just read the info from it
@@ -95,10 +97,15 @@ pub struct EsmLibraryPlugin {
 impl EsmLibraryPlugin {
   pub(crate) const DIAGNOSTIC_TITLE: &str = "EsmLibraryPlugin";
 
-  pub fn new(preserve_modules: Option<PathBuf>, split_chunks: Option<Vec<CacheGroup>>) -> Self {
+  pub fn new(
+    preserve_modules: Option<PathBuf>,
+    split_chunks: Option<Vec<CacheGroup>>,
+    emit_css_import: bool,
+  ) -> Self {
     Self::new_inner(
       preserve_modules,
       split_chunks,
+      emit_css_import,
       Default::default(),
       Default::default(),
       Default::default(),
@@ -131,10 +138,21 @@ impl EsmLibraryPlugin {
         module_graph,
         &compilation.build_chunk_graph_artifact.chunk_graph,
       ) {
-        logger.debug(format!(
-          "module {module_identifier} has bailout reason: {reason}",
-        ));
-        should_scope_hoisting = false;
+        let allow_css_scope_hoisting = self.emit_css_import
+          && reason == "Module Concatenation is not implemented for CssParserAndGenerator"
+          && matches!(
+            module.module_type(),
+            ModuleType::Css | ModuleType::CssAuto | ModuleType::CssModule | ModuleType::CssGlobal
+          )
+          && module
+            .source_types(module_graph)
+            .contains(&SourceType::JavaScript);
+        if !allow_css_scope_hoisting {
+          logger.debug(format!(
+            "module {module_identifier} has bailout reason: {reason}",
+          ));
+          should_scope_hoisting = false;
+        }
       }
       // TODO: support config to disable scope hoisting for non strict module
       //  else if !module.build_info().strict {
@@ -253,7 +271,12 @@ impl EsmLibraryPlugin {
     let mut visited = IdentifierSet::default();
     let mut stack = modules_map
       .iter()
-      .filter(|(_, info)| matches!(info, ModuleInfo::External(_)))
+      .filter(|(id, info)| {
+        matches!(info, ModuleInfo::External(_))
+          && !module_graph
+            .module_by_identifier(id)
+            .is_some_and(|m| is_css_only_module(m.as_ref(), module_graph))
+      })
       .map(|(id, _)| *id)
       .collect::<Vec<_>>();
 
@@ -556,6 +579,73 @@ async fn additional_tree_runtime_requirements(
 
 static RSPACK_ESM_CHUNK_PLACEHOLDER: LazyLock<PlaceholderFinder> =
   LazyLock::new(|| PlaceholderFinder::new("__RSPACK_ESM_CHUNK_"));
+static RSPACK_ESM_CSS_CHUNK_PLACEHOLDER: LazyLock<PlaceholderFinder> =
+  LazyLock::new(|| PlaceholderFinder::new("__RSPACK_ESM_CSS_CHUNK_"));
+
+fn resolve_chunk_import_path(
+  compilation: &Compilation,
+  chunk_ids_to_ukey: &FxHashMap<String, ChunkUkey>,
+  chunk_id: &str,
+  output_path: &std::path::Path,
+  self_path: &std::path::Path,
+  is_css: bool,
+) -> Result<String> {
+  let Some(chunk) = chunk_ids_to_ukey.get(chunk_id).map(|chunk_ukey| {
+    compilation
+      .build_chunk_graph_artifact
+      .chunk_by_ukey
+      .get(chunk_ukey)
+      .expect("should have chunk for chunk ukey")
+  }) else {
+    return Err(rspack_error::error!(
+      "chunk_id '{}' not found in chunk_ids_to_ukey. Available: {:?}",
+      chunk_id,
+      chunk_ids_to_ukey.keys().collect::<Vec<_>>()
+    ));
+  };
+
+  let files = chunk
+    .files()
+    .iter()
+    .filter(|f| {
+      let Some(asset) = compilation.assets().get(*f) else {
+        return false;
+      };
+      if is_css {
+        asset.get_info().asset_type == ManifestAssetType::Css
+      } else {
+        asset.get_info().javascript_module.unwrap_or_default()
+      }
+    })
+    .collect::<Vec<_>>();
+  if files.len() > 1 {
+    return Err(rspack_error::error!(
+      "chunk has more than one {} file: {:?}, which is not supported in esm library",
+      if is_css { "css" } else { "js" },
+      files
+    ));
+  }
+  if files.is_empty() {
+    return Err(rspack_error::error!(
+      "chunk {} should have at least one {} file",
+      chunk_id,
+      if is_css { "css" } else { "js" },
+    ));
+  }
+  let chunk_path = output_path.join(files.first().expect("have at least one file"));
+  let relative = chunk_path.relative(self_path);
+  let relative = relative
+    .to_slash()
+    .expect("should have correct to_str for chunk path");
+
+  Ok(
+    if relative.starts_with("./") || relative.starts_with("../") {
+      relative.into_owned()
+    } else {
+      format!("./{relative}")
+    },
+  )
+}
 
 #[plugin_hook(CompilationProcessAssets for EsmLibraryPlugin, stage = Compilation::PROCESS_ASSETS_STAGE_AFTER_OPTIMIZE_HASH)]
 async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
@@ -590,65 +680,29 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 
       let chunk_ids_to_ukey = self.chunk_ids_to_ukey.borrow();
 
-      for (range, chunk_id) in RSPACK_ESM_CHUNK_PLACEHOLDER.find_all(&content, |rest| {
-        let len = rest
-          .bytes()
-          .take_while(|b| !matches!(b, b'\'' | b'"' | b'\\'))
-          .count();
-        (len > 0).then(|| (len, &rest[..len]))
-      }) {
-        let start = range.start as u32;
-        let end = range.end as u32;
-        let Some(chunk) = chunk_ids_to_ukey.get(chunk_id).map(|chunk_ukey| {
-          compilation
-            .build_chunk_graph_artifact
-            .chunk_by_ukey
-            .get(chunk_ukey)
-            .expect("should have chunk for chunk ukey")
-        }) else {
-          return Err(rspack_error::error!(
-            "chunk_id '{}' not found in chunk_ids_to_ukey. Available: {:?}",
+      for (finder, is_css) in [
+        (&*RSPACK_ESM_CHUNK_PLACEHOLDER, false),
+        (&*RSPACK_ESM_CSS_CHUNK_PLACEHOLDER, true),
+      ] {
+        for (range, chunk_id) in finder.find_all(&content, |rest| {
+          let len = rest
+            .bytes()
+            .take_while(|b| !matches!(b, b'\'' | b'"' | b'\\'))
+            .count();
+          (len > 0).then(|| (len, &rest[..len]))
+        }) {
+          let start = range.start as u32;
+          let end = range.end as u32;
+          let import_str = resolve_chunk_import_path(
+            compilation,
+            &chunk_ids_to_ukey,
             chunk_id,
-            chunk_ids_to_ukey.keys().collect::<Vec<_>>()
-          ));
-        };
-
-        let js_files = chunk
-          .files()
-          .iter()
-          .filter(|f| {
-            // find ref asset info
-            let Some(asset) = compilation.assets().get(*f) else {
-              return false;
-            };
-            asset.get_info().javascript_module.unwrap_or_default()
-          })
-          .collect::<Vec<_>>();
-        if js_files.len() > 1 {
-          return Err(rspack_error::error!(
-            "chunk has more than one file: {:?}, which is not supported in esm library",
-            js_files
-          ));
+            output_path,
+            self_path.as_path(),
+            is_css,
+          )?;
+          replace_source.replace(start, end, import_str, None);
         }
-        if js_files.is_empty() {
-          return Err(rspack_error::error!(
-            "chunk {} should have at least one file",
-            chunk_id
-          ));
-        }
-        let chunk_path = output_path.join(js_files.first().expect("have at least one file"));
-        let relative = chunk_path.relative(self_path.as_path());
-        let relative = relative
-          .to_slash()
-          .expect("should have correct to_str for chunk path");
-
-        // change relative path to unix style
-        let import_str = if relative.starts_with("./") || relative.starts_with("../") {
-          relative
-        } else {
-          std::borrow::Cow::Owned(format!("./{relative}"))
-        };
-        replace_source.replace(start, end, import_str.into_owned(), None);
       }
       drop(chunk_ids_to_ukey);
 
@@ -673,12 +727,16 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<bool>> {
   // check if we have to generate proxy chunks
   if let Some(preserve_modules_root) = &self.preserve_modules {
-    let errors = preserve_modules(preserve_modules_root, compilation).await;
+    let errors = preserve_modules(preserve_modules_root, self.emit_css_import, compilation).await;
     if !errors.is_empty() {
       compilation.extend_diagnostics(errors);
     }
   } else if let Some(cache_groups) = &self.split_chunks {
     crate::split_chunks::split(cache_groups, compilation).await?;
+  }
+
+  if self.emit_css_import {
+    sanitize_css_module_chunk_filenames(compilation);
   }
 
   let extracted_tla_shared = extract_tla_shared_modules(compilation);

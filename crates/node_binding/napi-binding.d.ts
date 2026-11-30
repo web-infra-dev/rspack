@@ -2341,6 +2341,7 @@ export interface RawEnableLibraryPluginOptions {
   libraryType: string
   preserveModules?: string
   splitChunks?: RawSplitChunksOptions
+  emitCssImport?: boolean
 }
 
 export interface RawEntryDynamicResult {
@@ -2375,6 +2376,7 @@ export interface RawEnvironment {
 export interface RawEsmLibraryPlugin {
   preserveModules?: string
   splitChunks?: RawSplitChunksOptions
+  emitCssImport?: boolean
 }
 
 export interface RawEvalDevToolModulePluginOptions {
