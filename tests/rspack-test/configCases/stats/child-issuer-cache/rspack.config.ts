@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import type { JsStatsModule } from '@rspack/binding';
 import { type Compiler, EntryPlugin, type RspackOptions } from '@rspack/core';
 
 export default {
@@ -19,8 +20,9 @@ export default {
                 factory.hooks.extract
                   .for('module$visible')
                   .tap('ChildIssuerContract', (_object, module, context) => {
-                    const { issuerPath, moduleDescriptor } =
-                      module.commonAttributes;
+                    const { issuerPath, moduleDescriptor } = (
+                      module as JsStatsModule
+                    ).commonAttributes;
                     if (
                       !context.compilation.compiler.isChild() ||
                       !issuerPath?.length
