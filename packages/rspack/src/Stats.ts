@@ -94,7 +94,13 @@ export class Stats {
       createStatsFactory === originalCreateStatsFactory &&
       canCreateDefaultStatsJson(rootCompilation);
     const nativeOptions = useDefaultStatsJson
-      ? { ...options, sortRawArrays: true, warnings: false }
+      ? {
+          ...options,
+          sortRawArrays: true,
+          packedReasons: !!options.reasons,
+          orphanModules: !!options.orphanModules,
+          warnings: false,
+        }
       : options;
 
     const statsCompilationMap = new Map<

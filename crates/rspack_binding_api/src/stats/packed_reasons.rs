@@ -1,0 +1,229 @@
+use std::borrow::Cow;
+
+use napi::{
+  bindgen_prelude::{ToNapiValue, Uint32Array, check_status},
+  sys::{self, napi_env, napi_value},
+};
+use napi_derive::napi;
+use rspack_collections::{Identifier, IdentifierMap};
+use rspack_core::{
+  RuntimeSpec, StatsModule, StatsReasonList, StatsReasonRequest, StatsReasonViewRequest,
+};
+use rustc_hash::FxHashMap as HashMap;
+
+use super::{
+  CowStrWrapper, JsModuleDescriptor, JsModuleDescriptorWrapper, JsStatsModule,
+  MODULE_DESCRIPTOR_REFS, ScopedArray, to_js_module_id,
+};
+
+#[derive(Default)]
+pub(super) struct ReasonRequests {
+  by_module: HashMap<(Identifier, bool), usize>,
+  pub(super) lists: Vec<StatsReasonRequest>,
+  pub(super) runtimes: Vec<RuntimeSpec>,
+  pub(super) view_count: usize,
+}
+
+impl ReasonRequests {
+  pub(super) fn view(&mut self, module: &StatsModule<'_>, runtime: Option<usize>) -> u32 {
+    let Some(target) = module.reason_target else {
+      return 0;
+    };
+    let executed = module.build_time_executed;
+    let list = *self.by_module.entry((target, executed)).or_insert_with(|| {
+      let index = self.lists.len();
+      self.lists.push(StatsReasonRequest {
+        module: target,
+        executed,
+        visible: false,
+        views: Vec::new(),
+      });
+      index
+    });
+    let runtime = if module.reasons_depend_on_runtime {
+      runtime
+    } else {
+      None
+    };
+    let list = &mut self.lists[list];
+    list.visible |= module.identifier.is_some();
+    let views = &mut list.views;
+    if let Some(view) = views.iter().find(|view| view.runtime == runtime) {
+      return view.id;
+    }
+    self.view_count += 1;
+    let id = index(self.view_count);
+    views.push(StatsReasonViewRequest { id, runtime });
+    id
+  }
+}
+
+#[napi(object, object_from_js = false)]
+pub struct JsStatsReasonTable<'a> {
+  #[napi(ts_type = "Array<JsModuleDescriptor>")]
+  pub module_snapshots: Vec<ReasonSnapshotRef>,
+  #[napi(ts_type = "Array<string>")]
+  pub strings: Vec<CowStrWrapper<'a>>,
+  // Row offsets, with a final offset for the end of the last list.
+  pub list_offsets: Uint32Array,
+  // [origin, resolved origin, type, request, explanation, loc]. Zero is absent.
+  pub records: Uint32Array,
+  // [list ID, activity token, order token]. View IDs on modules start at one.
+  pub views: Uint32Array,
+  // Activity tokens 0 and 1 are uniform. Other tokens address word token - 2.
+  pub active_words: Uint32Array,
+  // Order token 0 selects base order. Other tokens address index token - 1.
+  pub order: Option<Uint32Array>,
+}
+
+pub struct ReasonSnapshotRef(Identifier);
+
+impl ToNapiValue for ReasonSnapshotRef {
+  unsafe fn to_napi_value(env: napi_env, value: Self) -> napi::Result<napi_value> {
+    let reference = MODULE_DESCRIPTOR_REFS
+      .with(|refs| refs.borrow().get(&value.0).copied())
+      .ok_or_else(|| napi::Error::from_reason("Missing stats reason module snapshot"))?;
+    let mut value = std::ptr::null_mut();
+    check_status!(unsafe { sys::napi_get_reference_value(env, reference, &mut value) })?;
+    Ok(value)
+  }
+}
+
+fn index(value: usize) -> u32 {
+  u32::try_from(value).expect("packed stats reasons exceed u32")
+}
+
+#[derive(Default)]
+struct Tables<'a> {
+  snapshot_ids: IdentifierMap<u32>,
+  snapshots: Vec<ReasonSnapshotRef>,
+  string_ids: HashMap<Cow<'a, str>, u32>,
+}
+
+impl<'a> Tables<'a> {
+  fn snapshot(&mut self, identifier: Option<Identifier>) -> u32 {
+    let Some(identifier) = identifier else {
+      return 0;
+    };
+    *self.snapshot_ids.entry(identifier).or_insert_with(|| {
+      self.snapshots.push(ReasonSnapshotRef(identifier));
+      index(self.snapshots.len())
+    })
+  }
+
+  fn string(&mut self, value: Option<Cow<'a, str>>) -> u32 {
+    let Some(value) = value else { return 0 };
+    let next = index(self.string_ids.len() + 1);
+    *self.string_ids.entry(value).or_insert(next)
+  }
+}
+
+pub(super) struct PackedReasons<'a> {
+  pub(super) table: JsStatsReasonTable<'a>,
+  seeds: Vec<Vec<JsModuleDescriptorWrapper<'a>>>,
+}
+
+impl<'a> PackedReasons<'a> {
+  pub(super) fn seed_modules(&mut self, modules: &mut ScopedArray<JsStatsModule<'a>>) {
+    for module in &mut modules.items {
+      if let Some(view) = module.reason_view_id.filter(|view| *view != 0) {
+        let list = self.table.views[(view as usize - 1) * 3] as usize;
+        let seeds = std::mem::take(&mut self.seeds[list]);
+        if !seeds.is_empty() {
+          module.common_attributes.reason_descriptors = Some(seeds.into_boxed_slice());
+        }
+      }
+      if let Some(modules) = &mut module.modules {
+        self.seed_modules(modules);
+      }
+    }
+  }
+}
+
+impl<'a> PackedReasons<'a> {
+  pub(super) fn from_lists(lists: Vec<StatsReasonList<'a>>, view_count: usize) -> Self {
+    let count: usize = lists.iter().map(|list| list.reasons.len()).sum();
+    let mut tables = Tables::default();
+    let mut records = Vec::with_capacity(count * 6);
+    let mut list_offsets = Vec::with_capacity(lists.len() + 1);
+    let mut views = vec![0; view_count * 3];
+    let mut active_words = Vec::new();
+    let mut order = Vec::new();
+    let mut seeds = Vec::with_capacity(lists.len());
+    for (list_id, list) in lists.into_iter().enumerate() {
+      let count = list.reasons.len();
+      list_offsets.push(index(records.len() / 6));
+      seeds.push(
+        list
+          .descriptors
+          .into_iter()
+          .map(|descriptor| {
+            JsModuleDescriptor {
+              identifier: descriptor.identifier.into(),
+              name: CowStrWrapper::new(descriptor.name),
+              id: descriptor.id.map(|id| to_js_module_id(&id)),
+            }
+            .into()
+          })
+          .collect(),
+      );
+      for reason in list.reasons {
+        let origin = tables.snapshot(reason.module_identifier);
+        let resolved = tables.snapshot(reason.resolved_module_identifier);
+        records.extend([
+          origin,
+          resolved,
+          tables.string(reason.r#type.map(Cow::Borrowed)),
+          tables.string(reason.user_request.map(Cow::Borrowed)),
+          tables.string(reason.explanation.map(Cow::Borrowed)),
+          tables.string(reason.loc.map(Cow::Owned)),
+        ]);
+      }
+      for view in list.views {
+        let active_count = view
+          .activity
+          .iter()
+          .map(|word| word.count_ones() as usize)
+          .sum::<usize>();
+        let activity_token = if active_count == 0 {
+          0
+        } else if active_count == count {
+          1
+        } else {
+          let token = index(active_words.len() + 2);
+          active_words.extend(view.activity);
+          token
+        };
+        let order_token = if view.order.is_empty() {
+          0
+        } else {
+          let token = index(order.len() + 1);
+          order.extend(view.order);
+          token
+        };
+        for id in view.ids {
+          let offset = (id as usize - 1) * 3;
+          views[offset..offset + 3].copy_from_slice(&[index(list_id), activity_token, order_token]);
+        }
+      }
+    }
+    list_offsets.push(index(records.len() / 6));
+
+    let mut strings = vec![Cow::Borrowed(""); tables.string_ids.len()];
+    for (value, id) in tables.string_ids {
+      strings[id as usize - 1] = value;
+    }
+    Self {
+      table: JsStatsReasonTable {
+        module_snapshots: tables.snapshots,
+        strings: strings.into_iter().map(CowStrWrapper::new).collect(),
+        list_offsets: Uint32Array::new(list_offsets),
+        records: Uint32Array::new(records),
+        views: Uint32Array::new(views),
+        active_words: Uint32Array::new(active_words),
+        order: (!order.is_empty()).then(|| Uint32Array::new(order)),
+      },
+      seeds,
+    }
+  }
+}

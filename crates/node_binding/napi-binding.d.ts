@@ -1422,6 +1422,7 @@ export interface JsStatsCompilation {
   modules?: Array<JsStatsModule>
   namedChunkGroups?: Array<JsStatsChunkGroup>
   warnings: Array<JsStatsError>
+  reasonTable?: JsStatsReasonTable
 }
 
 export interface JsStatsError {
@@ -1447,6 +1448,7 @@ export interface JsStatsGetAssets {
 
 export interface JsStatsModule {
   commonAttributes: JsStatsModuleCommonAttributes
+  reasonViewId?: number
   dependent?: boolean
   issuerDescriptor?: JsModuleDescriptor
   issuerPath?: Array<JsStatsModuleIssuer>
@@ -1542,10 +1544,22 @@ export interface JsStatsOptions {
   optimizationBailout: boolean
   providedExports: boolean
   reasons: boolean
+  packedReasons?: boolean
+  orphanModules?: boolean
   sortRawArrays?: boolean
   source: boolean
   usedExports: boolean
   warnings: boolean
+}
+
+export interface JsStatsReasonTable {
+  moduleSnapshots: Array<JsModuleDescriptor>
+  strings: Array<string>
+  listOffsets: Uint32Array
+  records: Uint32Array
+  views: Uint32Array
+  activeWords: Uint32Array
+  order?: Uint32Array
 }
 
 export interface JsStatsSize {

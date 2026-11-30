@@ -48,9 +48,15 @@ export default {
 				expect(activity).toEqual(expected);
 			}
 		};
-		checkReasons(stats.toJson(options));
+		const fastJson = stats.toJson(options);
+		checkReasons(fastJson);
 		checkReasons(stats.toJson({ ...options, modules: true }));
+		const limitedOptions = { ...options, reasonsSpace: 2, ids: false };
+		const limitedJson = stats.toJson(limitedOptions);
 		stats.compilation.hooks.statsFactory.intercept({ call() {} });
-		checkReasons(stats.toJson(options));
+		const hookedJson = stats.toJson(options);
+		checkReasons(hookedJson);
+		expect(fastJson).toStrictEqual(hookedJson);
+		expect(limitedJson).toStrictEqual(stats.toJson(limitedOptions));
 	}
 };

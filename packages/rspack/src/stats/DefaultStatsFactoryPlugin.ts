@@ -15,6 +15,7 @@ import type {
   JsStatsError,
   JsStatsModule,
   JsStatsModuleReason,
+  JsStatsReasonTable,
 } from '@rspack/binding';
 import type {
   Compilation,
@@ -55,6 +56,7 @@ import type {
   StatsChunkOrigin,
   StatsCompilation,
   StatsError,
+  StatsModule,
   StatsModuleReason,
   StatsModuleTraceItem,
 } from './statsFactoryUtils';
@@ -738,6 +740,89 @@ function createModuleReason(
   return object;
 }
 
+function extractPackedModuleReasons(
+  object: StatsModule,
+  table: JsStatsReasonTable,
+  viewId: number,
+  max: number,
+  includeIds: boolean,
+): void {
+  const { moduleSnapshots, strings, listOffsets, records, views, activeWords } =
+    table;
+  const view = (viewId - 1) * 3;
+  const list = viewId === 0 ? 0 : views[view];
+  const activity = views[view + 1];
+  const order = views[view + 2];
+  const start = listOffsets[list];
+  const count = viewId === 0 ? 0 : listOffsets[list + 1] - start;
+  // The reasons are flat. Reserve the last line for the number of omitted items.
+  if (max < 1) {
+    object.reasons = undefined;
+    object.filteredReasons = count;
+    return;
+  }
+  const length = count <= max ? count : max - 1;
+  const reasons = new Array<StatsModuleReason>(length);
+  for (let i = 0; i < length; i++) {
+    const position = order ? table.order![order - 1 + i] : i;
+    const row = (start + position) * 6;
+    const origin = moduleSnapshots[records[row] - 1];
+    const resolved = moduleSnapshots[records[row + 1] - 1];
+    const typeIndex = records[row + 2];
+    const requestIndex = records[row + 3];
+    const explanationIndex = records[row + 4];
+    const locIndex = records[row + 5];
+    const type = typeIndex ? strings[typeIndex - 1] : undefined;
+    const userRequest = requestIndex ? strings[requestIndex - 1] : undefined;
+    const explanation = explanationIndex
+      ? strings[explanationIndex - 1]
+      : undefined;
+    const loc = locIndex ? strings[locIndex - 1] : undefined;
+    const active =
+      activity === 1 ||
+      (activity >= 2 &&
+        (activeWords[activity - 2 + (position >>> 5)] &
+          (1 << (position & 31))) !==
+          0);
+    let reason: StatsModuleReason;
+    if (origin && resolved) {
+      reason = {
+        moduleIdentifier: origin.identifier,
+        moduleName: origin.name,
+        type,
+        userRequest,
+        resolvedModuleIdentifier: resolved.identifier,
+        resolvedModule: resolved.name,
+        explanation,
+        active,
+        loc,
+      };
+    } else {
+      reason = {} as StatsModuleReason;
+      if (origin) {
+        reason.moduleIdentifier = origin.identifier;
+        reason.moduleName = origin.name;
+      }
+      reason.type = type;
+      reason.userRequest = userRequest;
+      if (resolved) {
+        reason.resolvedModuleIdentifier = resolved.identifier;
+        reason.resolvedModule = resolved.name;
+      }
+      reason.explanation = explanation;
+      reason.active = active;
+      reason.loc = loc;
+    }
+    if (includeIds) {
+      reason.moduleId = origin ? origin.id : null;
+      reason.resolvedModuleId = resolved ? resolved.id : null;
+    }
+    reasons[i] = reason;
+  }
+  object.reasons = reasons;
+  object.filteredReasons = count > length ? count - length : undefined;
+}
+
 const SIMPLE_EXTRACTORS: SimpleExtractors = {
   compilation: {
     _: (
@@ -1373,9 +1458,18 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
       object.assets = module.commonAttributes.assets;
     },
     reasons: (object, module, context, options, factory) => {
-      const { type } = context;
+      if (module.reasonViewId !== undefined) {
+        extractPackedModuleReasons(
+          object,
+          context.getStatsCompilation(context.compilation).reasonTable!,
+          module.reasonViewId,
+          options.reasonsSpace,
+          !!options.ids,
+        );
+        return;
+      }
       const groupsReasons = factory.create(
-        `${type.slice(0, -8)}.reasons`,
+        `${context.type.slice(0, -8)}.reasons`,
         module.commonAttributes.reasons,
         context,
       );

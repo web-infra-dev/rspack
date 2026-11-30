@@ -23,6 +23,8 @@ mod utils;
 pub use utils::*;
 mod r#struct;
 pub use r#struct::*;
+mod reasons;
+pub use reasons::{StatsReasonList, StatsReasonRequest, StatsReasonViewRequest};
 
 use crate::{
   BoxRuntimeModule, BuildChunkGraphArtifact, BuildModuleGraphArtifact, Chunk, ChunkGraph,
@@ -478,10 +480,10 @@ impl Stats<'_> {
     (assets, assets_by_chunk_name)
   }
   #[allow(clippy::too_many_arguments)]
-  pub fn get_modules<T>(
-    &self,
+  pub fn get_modules<'a, T>(
+    &'a self,
     options: &ExtendedStatsOptions,
-    f: impl Fn(Vec<StatsModule>) -> T,
+    f: impl Fn(Vec<StatsModule<'a>>) -> T,
   ) -> Result<T> {
     let Some(build_module_graph_artifact) = self.try_build_module_graph_artifact() else {
       return Ok(f(vec![]));
@@ -588,10 +590,10 @@ impl Stats<'_> {
   }
 
   #[allow(clippy::too_many_arguments)]
-  pub fn get_chunks<T>(
-    &self,
+  pub fn get_chunks<'a, T>(
+    &'a self,
     options: &ExtendedStatsOptions,
-    f: impl Fn(Vec<StatsChunk>) -> T,
+    f: impl Fn(Vec<StatsChunk<'a>>) -> T,
   ) -> Result<T> {
     let Some(build_module_graph_artifact_for_module_graph) = self.try_build_module_graph_artifact()
     else {
@@ -1148,7 +1150,7 @@ impl Stats<'_> {
   fn get_module<'a>(
     &'a self,
     module_graph: &'a ModuleGraph,
-    module_graph_cache: &'a ModuleGraphCacheArtifact,
+    module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &'a ExportsInfoArtifact,
     build_module_graph_artifact: &'a BuildModuleGraphArtifact,
     module_ids_artifact: &'a ModuleIdsArtifact,
@@ -1258,6 +1260,7 @@ impl Stats<'_> {
       issuer_id: None,
       issuer_path: None,
       reasons: None,
+      reason_target: None,
       reasons_depend_on_runtime: false,
       assets: None,
       modules: None,
@@ -1391,90 +1394,42 @@ impl Stats<'_> {
     }
 
     if options.reasons {
-      let mut reasons: Vec<StatsModuleReason> = mgm
-        .incoming_connections()
-        .iter()
-        .filter_map(|connection_id| {
-          // the connection is removed
-          let connection = module_graph.connection_by_id(connection_id)?;
-          stats.reasons_depend_on_runtime |= connection.is_conditional();
-          let (module_name, module_id) = connection
-            .original_module_identifier
-            .and_then(|i| module_graph.module_by_identifier(&i))
-            .map(|m| {
-              if executed {
-                (m.readable_identifier(&self.options().context), None)
-              } else {
-                get_stats_module_name_and_id(m, module_ids_artifact, &self.options().context)
-              }
-            })
-            .unzip();
-          let (resolved_module_name, resolved_module_id) = connection
-            .resolved_original_module_identifier
-            .and_then(|i| module_graph.module_by_identifier(&i))
-            .map(|m| {
-              if executed {
-                (m.readable_identifier(&self.options().context), None)
-              } else {
-                get_stats_module_name_and_id(m, module_ids_artifact, &self.options().context)
-              }
-            })
-            .unzip();
-          let dependency = module_graph.dependency_by_id(&connection.dependency_id);
-          let (r#type, user_request) = if let Some(d) = dependency.as_module_dependency() {
-            (Some(d.dependency_type().as_str()), Some(d.user_request()))
-          } else if let Some(d) = dependency.as_context_dependency() {
-            (Some(d.dependency_type().as_str()), Some(d.request()))
-          } else {
-            (None, None)
-          };
-          let loc = dependency.loc().map(|l| l.to_string());
-          let explanation = module_graph
-            .get_dep_meta_if_existing(&connection.dependency_id)
-            .and_then(|extra| extra.explanation);
-          Some(StatsModuleReason {
-            module_identifier: connection.original_module_identifier,
-            module_name,
-            module_id: module_id.flatten(),
-            module_chunks: connection.original_module_identifier.and_then(|id| {
-              if self
-                .build_chunk_graph_artifact()
-                .chunk_graph
-                .chunk_graph_module_by_module_identifier
-                .contains_key(&id)
-              {
-                Some(
-                  self
-                    .build_chunk_graph_artifact()
-                    .chunk_graph
-                    .get_number_of_module_chunks(id) as u32,
-                )
-              } else {
-                None
-              }
-            }),
-            resolved_module_identifier: connection.resolved_original_module_identifier,
-            resolved_module_name,
-            resolved_module_id: resolved_module_id.and_then(|i| i),
-            r#type,
-            user_request,
-            explanation,
-            active: connection.is_active(
+      if options.packed_reasons {
+        if !mgm.incoming_connections().is_empty() {
+          stats.reason_target = Some(identifier);
+          stats.reasons_depend_on_runtime = mgm.incoming_connections().iter().any(|id| {
+            module_graph
+              .connection_by_id(id)
+              .is_some_and(|c| c.is_conditional())
+          });
+        }
+      } else {
+        let mut reasons = mgm
+          .incoming_connections()
+          .iter()
+          .filter_map(|id| {
+            let connection = module_graph.connection_by_id(id)?;
+            stats.reasons_depend_on_runtime |= connection.is_conditional();
+            let active = connection.is_active(
               module_graph,
               runtime,
               module_graph_cache,
-              &self
-                .try_build_module_graph_artifact()
-                .expect("build module graph artifact should be available for stats")
-                .side_effects_state_artifact,
+              &build_module_graph_artifact.side_effects_state_artifact,
               exports_info_artifact,
-            ),
-            loc,
+            );
+            Some(self.reason_metadata(
+              module_graph,
+              module_ids_artifact,
+              connection,
+              executed,
+              self.reason_module_chunks(connection),
+              active,
+            ))
           })
-        })
-        .collect();
-      reasons.sort_unstable();
-      stats.reasons = Some(reasons);
+          .collect::<Vec<_>>();
+        reasons.sort_unstable();
+        stats.reasons = Some(reasons);
+      }
     }
 
     if options.used_exports {
@@ -1588,6 +1543,7 @@ impl Stats<'_> {
       issuer_id: None,
       issuer_path: None,
       reasons: None,
+      reason_target: None,
       reasons_depend_on_runtime: false,
       assets: None,
       modules: None,
@@ -1629,7 +1585,7 @@ impl Stats<'_> {
       stats.chunks = Some(vec![]);
     }
 
-    if options.reasons {
+    if options.reasons && !options.packed_reasons {
       stats.reasons = Some(vec![]);
     }
 
@@ -1705,6 +1661,7 @@ impl Stats<'_> {
       issuer_id: None,
       issuer_path: None,
       reasons: None,
+      reason_target: None,
       reasons_depend_on_runtime: false,
       assets: None,
       modules: None,
@@ -1747,7 +1704,7 @@ impl Stats<'_> {
       stats.chunks = Some(chunks);
     }
 
-    if options.reasons {
+    if options.reasons && !options.packed_reasons {
       stats.reasons = Some(vec![]);
     }
 
