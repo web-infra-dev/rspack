@@ -130,18 +130,31 @@ async fn watch_update(
 }
 
 #[cfg(unix)]
-async fn drain_event_queue(watched_dir: &Path, recorder: &Recorder) {
-  let marker = watched_dir.join("drain-marker");
-  fs::write(&marker, "ready").expect("write event marker");
-  let marker_str = marker.to_string_lossy().into_owned();
+fn set_dir_mtime(path: &Path, mtime: SystemTime) {
+  fs::File::open(path)
+    .expect("open directory for mtime")
+    .set_modified(mtime)
+    .expect("set directory mtime");
+}
+
+#[cfg(unix)]
+async fn wait_for_recorded_path(recorder: &Recorder, path: &Path, label: &str) {
+  let target = path.to_string_lossy().into_owned();
   let deadline = Instant::now() + Duration::from_secs(5);
-  while !recorder.contains(&marker_str) {
+  while !recorder.contains(&target) {
     assert!(
       Instant::now() < deadline,
-      "timed out waiting for event marker callback: {marker_str}"
+      "timed out waiting for {label}: {target}"
     );
     tokio::time::sleep(Duration::from_millis(1)).await;
   }
+}
+
+#[cfg(unix)]
+async fn drain_event_queue(watched_dir: &Path, recorder: &Recorder) {
+  let marker = watched_dir.join("drain-marker");
+  fs::write(&marker, "ready").expect("write event marker");
+  wait_for_recorded_path(recorder, &marker, "event marker callback").await;
 }
 
 /// Regression contract for #76: moving an intermediate directory away and then
@@ -166,8 +179,10 @@ async fn moving_intermediate_directory_and_unwatching_nested_context_clears_desc
     let nested = views.join("nested");
     let theme = nested.join("theme.txt");
     let archived = root.join("archived");
+    let ready_dir = root.join("scanner-ready");
 
     fs::create_dir(&templates).expect("create templates");
+    fs::create_dir(&ready_dir).expect("create readiness directory");
     if linked {
       let physical = root.join("workspace-packages");
       fs::create_dir(&physical).expect("create physical");
@@ -175,6 +190,10 @@ async fn moving_intermediate_directory_and_unwatching_nested_context_clears_desc
     }
     fs::create_dir_all(&nested).expect("create nested");
     write_with_mtime(&theme, "initial", old_mtime);
+    for dir in [&nested, &views, &docs, &packages, &templates] {
+      set_dir_mtime(dir, old_mtime);
+    }
+    set_dir_mtime(&ready_dir, SystemTime::now() + Duration::from_secs(60));
 
     let watcher = FsWatcher::new(
       FsWatcherOptions {
@@ -189,7 +208,7 @@ async fn moving_intermediate_directory_and_unwatching_nested_context_clears_desc
       &watcher,
       &recorder,
       (&[], &[]),
-      (&[templates.clone(), views.clone()], &[]),
+      (&[templates.clone(), views.clone(), ready_dir.clone()], &[]),
       (&[], &[]),
     )
     .await;
@@ -214,6 +233,7 @@ async fn moving_intermediate_directory_and_unwatching_nested_context_clears_desc
       tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
+    wait_for_recorded_path(&recorder, &ready_dir, "directory backfill acknowledgment").await;
     drain_event_queue(&templates, &recorder).await;
 
     fs::rename(&docs, &archived).expect("move intermediate docs directory away");
@@ -242,7 +262,7 @@ async fn moving_intermediate_directory_and_unwatching_nested_context_clears_desc
       &watcher,
       &recorder,
       (&[], &[]),
-      (&[], &[templates]),
+      (&[], &[templates, ready_dir]),
       (&[], &[]),
     )
     .await;
