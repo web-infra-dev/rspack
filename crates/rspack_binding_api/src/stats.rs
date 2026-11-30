@@ -461,6 +461,11 @@ pub struct JsStatsModuleCommonAttributes<'a> {
   // source
   #[napi(ts_type = "string | Buffer")]
   pub source: Option<Either<CowStrWrapper<'a>, Buffer>>,
+
+  // Convert issuers after other fields to preserve descriptor cache insertion order.
+  #[napi(ts_type = "JsModuleDescriptor")]
+  pub issuer_descriptor: Option<JsModuleDescriptorWrapper<'a>>,
+  pub issuer_path: Option<Vec<JsStatsModuleIssuer<'a>>>,
 }
 
 pub struct JsStatsModuleCommonAttributesWrapper<'a>(JsStatsModuleCommonAttributes<'a>);
@@ -478,14 +483,14 @@ impl<'a> ToNapiValue for JsStatsModuleCommonAttributesWrapper<'a> {
       if val.0.module_type == "runtime" {
         return ToNapiValue::to_napi_value(env, val.0);
       }
-      match val
-        .0
-        .module_descriptor
-        .as_ref()
-        .map(|d| d.raw().identifier.raw())
+      // Build-time execution uses a separate module graph and may have a different issuer.
+      if !val.0.build_time_executed
+        && let Some(descriptor) = &val.0.module_descriptor
       {
-        Some(id) => to_cached_napi_value(env, &MODULE_COMMON_ATTRIBUTES_REFS, id, val.0),
-        None => ToNapiValue::to_napi_value(env, val.0),
+        let id = descriptor.raw().identifier.raw();
+        to_cached_napi_value(env, &MODULE_COMMON_ATTRIBUTES_REFS, id, val.0)
+      } else {
+        ToNapiValue::to_napi_value(env, val.0)
       }
     }
   }
@@ -496,9 +501,6 @@ pub struct JsStatsModule<'a> {
   #[napi(ts_type = "JsStatsModuleCommonAttributes")]
   pub common_attributes: JsStatsModuleCommonAttributesWrapper<'a>,
   pub dependent: Option<bool>,
-  #[napi(ts_type = "JsModuleDescriptor")]
-  pub issuer_descriptor: Option<JsModuleDescriptorWrapper<'a>>,
-  pub issuer_path: Option<Vec<JsStatsModuleIssuer<'a>>>,
   #[napi(ts_type = "string | Array<string>")]
   pub used_exports: Option<Either<AtomWrapper, AtomVecWrapper>>,
   #[napi(ts_type = "Array<JsStatsModule>")]
@@ -554,6 +556,14 @@ impl<'a> TryFrom<StatsModule<'a>> for JsStatsModule<'a> {
       }
       .into()
     });
+    let issuer_descriptor = stats.issuer.map(|identifier| {
+      JsModuleDescriptor {
+        identifier: identifier.into(),
+        name: CowStrWrapper::new(stats.issuer_name.unwrap_or_default()),
+        id: stats.issuer_id.map(|s| to_js_module_id(&s)),
+      }
+      .into()
+    });
 
     let common_attributes: JsStatsModuleCommonAttributesWrapper = JsStatsModuleCommonAttributes {
       r#type: stats.r#type,
@@ -584,25 +594,16 @@ impl<'a> TryFrom<StatsModule<'a>> for JsStatsModule<'a> {
       failed: stats.failed,
       errors: stats.errors,
       warnings: stats.warnings,
-    }
-    .into();
-
-    let issuer_descriptor: Option<JsModuleDescriptorWrapper<'a>> = stats.issuer.map(|identifier| {
-      JsModuleDescriptor {
-        identifier: identifier.into(),
-        name: CowStrWrapper::new(stats.issuer_name.unwrap_or_default()),
-        id: stats.issuer_id.map(|s| to_js_module_id(&s)),
-      }
-      .into()
-    });
-
-    Ok(Self {
-      common_attributes,
-      dependent: stats.dependent,
       issuer_descriptor,
       issuer_path: stats
         .issuer_path
         .map(|path| path.into_iter().map(Into::into).collect()),
+    }
+    .into();
+
+    Ok(Self {
+      common_attributes,
+      dependent: stats.dependent,
       used_exports: stats.used_exports.map(|used_exports| match used_exports {
         StatsUsedExports::Bool(b) => JsStatsUsedExports::A(AtomWrapper::new(b.to_string().into())),
         StatsUsedExports::Vec(v) => JsStatsUsedExports::B(AtomVecWrapper::new(v)),
