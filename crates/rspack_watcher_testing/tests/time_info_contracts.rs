@@ -583,7 +583,9 @@ async fn unwatched_symlink_file_removed_from_disk_never_shadows_absent_optional_
 
 #[tokio::test]
 async fn expanding_child_context_to_parent_preserves_observed_removal_safe_time() {
-  let old_mtime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+  // The 123 ms fraction gives the watcher 10 ms accuracy. With a wider window,
+  // the parent scan can report the child as new and mask a reset of its safe time.
+  let old_mtime = UNIX_EPOCH + Duration::from_millis(1_600_000_000_123);
   let tmp = tempfile::tempdir().expect("tempdir");
   let root = tmp.path().canonicalize().expect("canonicalize");
 
