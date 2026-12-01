@@ -3,7 +3,7 @@ use std::path::{Component, Path, PathBuf};
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 use rspack_util::fx_hash::FxHashMap;
 
-use super::state::{AnchorChain, InvalidatedPaths, WatchState};
+use super::state::{InvalidatedPaths, WatchState};
 use crate::{
   paths::PathAccessor,
   watcher_manager::{normalize_dir_path, os_dir_path},
@@ -15,13 +15,14 @@ type DirRes = (InternedPath, u32, bool, bool);
 pub(super) struct PlannedTarget {
   pub(super) dir: Option<InternedPath>,
   pub(super) recheck: bool,
-  pub(super) anchor_chain: Option<AnchorChain>,
+  pub(super) anchor_root: Option<InternedPath>,
+  pub(super) anchor_dirs: Option<InternedPathSet>,
 }
 
 impl PlannedTarget {
   pub(super) fn required_dirs(&self) -> Vec<InternedPath> {
-    if let Some(ref chain) = self.anchor_chain {
-      return chain.watched_dirs.clone();
+    if let Some(ref dirs) = self.anchor_dirs {
+      return dirs.iter().cloned().collect();
     }
     self.dir.iter().cloned().collect()
   }
@@ -68,35 +69,38 @@ pub(super) fn plan_dirty_targets(
 ) -> Vec<(InternedPath, Option<PlannedTarget>)> {
   let (mut res, mut syms) = (InternedPathMap::default(), InternedPathMap::default());
   let (dirs_all, missing_all) = (path_accessor.directories().0, path_accessor.missing().0);
-  dirty
-    .iter()
-    .map(|path| {
-      let next = is_registered(path_accessor, path).then(|| {
-        let track = dirs_all.contains(path) || missing_all.contains(path);
-        find_existing_directory(path.clone(), &mut res, &mut syms).map_or_default(
-          |(dir, depth, recheck, non_dir_symlink)| {
-            let anchored = depth >= 2 || (depth == 1 && track);
-            let anchor_chain = (non_recursive && anchored).then(|| {
-              let old_root = state.anchored_chains.get(path).map(|c| &c.root_anchor);
-              resolve_anchor_chain(old_root, &dir)
-            });
-            PlannedTarget {
-              dir: Some(dir),
-              recheck: recheck || (non_dir_symlink && track),
-              anchor_chain,
-            }
-          },
-        )
-      });
-      (path.clone(), next)
-    })
-    .collect()
+  let mut out = Vec::with_capacity(dirty.len());
+  for path in dirty {
+    let next = is_registered(path_accessor, path).then(|| {
+      let track = dirs_all.contains(path) || missing_all.contains(path);
+      find_existing_directory(path.clone(), &mut res, &mut syms).map_or_default(
+        |(dir, depth, recheck, non_dir_symlink)| {
+          let anchored = depth >= 2 || (depth == 1 && track);
+          let (anchor_root, anchor_dirs) = if non_recursive && anchored {
+            let old_root = state.anchor_roots.get(path);
+            let (root, dirs) = resolve_anchor_chain(old_root, &dir);
+            (Some(root), Some(dirs))
+          } else {
+            (None, None)
+          };
+          PlannedTarget {
+            dir: Some(dir),
+            recheck: recheck || (non_dir_symlink && track),
+            anchor_root,
+            anchor_dirs,
+          }
+        },
+      )
+    });
+    out.push((path.clone(), next));
+  }
+  out
 }
 
 pub(super) fn resolve_anchor_chain(
   old_root: Option<&InternedPath>,
   deepest: &InternedPath,
-) -> AnchorChain {
+) -> (InternedPath, InternedPathSet) {
   let keep_root = old_root.is_some_and(|root| {
     deepest.as_path().starts_with(root.as_path()) && os_dir_path(root).is_dir()
   });
@@ -106,20 +110,14 @@ pub(super) fn resolve_anchor_chain(
     deepest.clone()
   };
   let watched_dirs = build_anchor_chain(&root_anchor, deepest);
-  AnchorChain {
-    root_anchor,
-    watched_dirs,
-  }
+  (root_anchor, watched_dirs)
 }
 
-pub(super) fn build_anchor_chain(
-  root_anchor: &InternedPath,
-  deepest: &InternedPath,
-) -> Vec<InternedPath> {
-  let mut dirs = Vec::new();
+fn build_anchor_chain(root_anchor: &InternedPath, deepest: &InternedPath) -> InternedPathSet {
+  let mut dirs = InternedPathSet::default();
   let mut cur = deepest.clone();
   loop {
-    dirs.push(cur.clone());
+    dirs.insert(cur.clone());
     if cur == *root_anchor {
       break;
     }
@@ -132,7 +130,6 @@ pub(super) fn build_anchor_chain(
     }
     cur = parent_norm;
   }
-  dirs.reverse();
   dirs
 }
 
