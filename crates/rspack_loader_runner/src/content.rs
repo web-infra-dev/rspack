@@ -133,6 +133,7 @@ impl Debug for Content {
 #[derive(Debug, Clone, Default)]
 pub struct ResourceData {
   resource: ResourceString,
+  /// Absolute resource path only
   #[cacheable(with=AsOption<AsPreset>)]
   resource_path: Option<Utf8PathBuf>,
   /// Resource query with `?` prefix
