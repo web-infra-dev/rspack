@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use rspack_core::{Compilation, ModuleGraph, ModuleIdentifier};
+use rspack_core::{ChunkUkey, Compilation, ModuleGraph, ModuleIdentifier};
 use rspack_util::fx_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::{
@@ -9,6 +9,14 @@ use super::{
 };
 
 const HOT_UPDATE_SUFFIX: &str = ".hot-update";
+
+// Keep metadata and analysis state together so each identity needs only one lookup.
+pub(crate) struct ExposeInfo {
+  pub(crate) stats: StatsExpose,
+  pub(crate) import: String,
+  pub(crate) chunk: Option<ChunkUkey>,
+  pub(crate) fallback_chunk: Option<ChunkUkey>,
+}
 
 pub fn ensure_configured_remotes(
   remote_list: &mut Vec<StatsRemote>,
@@ -219,16 +227,16 @@ pub fn record_shared_usage(
 
 pub fn collect_expose_requirements(
   shared_map: &mut HashMap<String, StatsShared>,
-  exposes_map: &mut HashMap<String, StatsExpose>,
+  exposes_map: &mut HashMap<String, ExposeInfo>,
   links: Vec<(String, String)>,
-  expose_imports: &HashMap<String, String>,
   expose_module_paths: &HashMap<String, String>,
 ) {
   for (pkg, import) in links {
     for (expose_key, expose) in exposes_map.iter_mut() {
-      if expose_imports.get(expose_key) != Some(&import) {
+      if expose.import != import {
         continue;
       }
+      let expose = &mut expose.stats;
       if !expose.requires.contains(&pkg) {
         expose.requires.push(pkg.clone());
       }
