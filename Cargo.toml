@@ -157,10 +157,10 @@ swc_html_minifier   = { version = "65.0.0", default-features = false }
 swc_plugin_runner   = { version = "36.0.0", default-features = false }
 swc_typescript      = { version = "36.0.0", default-features = false }
 
-swc_next_allocator     = { version = "0.7.0", default-features = false }
-swc_next_ecma_ast      = { version = "0.7.0", default-features = false }
-swc_next_ecma_parser   = { version = "0.7.0", default-features = false }
-swc_next_ecma_semantic = { version = "0.7.0", default-features = false }
+swc_next_allocator     = { version = "0.9.1", default-features = false }
+swc_next_ecma_ast      = { version = "0.9.1", default-features = false }
+swc_next_ecma_parser   = { version = "0.9.1", default-features = false }
+swc_next_ecma_semantic = { version = "0.9.1", default-features = false }
 
 tracy-client = { version = "=0.18.4", default-features = false, features = ["enable", "sampling", "demangle", "system-tracing"] }
 wasi-common  = { version = "36.0.23", default-features = false }
@@ -513,6 +513,30 @@ opt-level = "s"
 opt-level = "s"
 
 [profile.release.package.tracing-subscriber]
+opt-level = "s"
+
+[profile.release.package.object]
+opt-level = "s"
+
+[profile.release.package.regalloc2]
+opt-level = "s"
+
+[profile.release.package."cap-primitives"]
+opt-level = "s"
+
+[profile.release.package."target-lexicon"]
+opt-level = "s"
+
+[profile.release.package.wasmprinter]
+opt-level = "s"
+
+[profile.release.package.swc_typescript]
+opt-level = "s"
+
+[profile.release.package.rspack_plugin_rsc]
+opt-level = "s"
+
+[profile.release.package.rspack_plugin_sri]
 opt-level = "s"
 
 # This is for CI build based on release but with faster build time
