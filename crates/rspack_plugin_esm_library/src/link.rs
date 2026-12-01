@@ -3112,7 +3112,7 @@ var {} = {{}};
     export_name: Vec<Atom>,
     needed_namespace_objects: &mut IdentifierIndexSet,
     as_call: bool,
-    allow_receiver: bool,
+    call_context: bool,
     strict_esm_module: bool,
     asi_safe: Option<bool>,
     required: &mut IdentifierIndexMap<ExternalInterop>,
@@ -3209,7 +3209,7 @@ var {} = {{}};
 
             let exports = format!("{default_export}{}", property_access(&binding.ids, 0));
 
-            if !binding.ids.is_empty() && as_call && !allow_receiver {
+            if !binding.ids.is_empty() && as_call && !call_context {
               return if asi_safe.unwrap_or_default() {
                 format!("(0,{exports})")
               } else if let Some(_asi_safe) = asi_safe {
@@ -3237,7 +3237,7 @@ var {} = {{}};
               .clone()
               .expect("should have namespace_object_name"),
             export_name,
-            Arc::new(move |binding| normal_render(binding, as_call, allow_receiver, asi_safe)),
+            Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
           )))
         }
         ModuleInfo::External(info) => Some(Ref::Symbol(SymbolRef::new(
@@ -3253,7 +3253,7 @@ var {} = {{}};
           .clone()
           .expect("should have name"),
           export_name,
-          Arc::new(move |binding| normal_render(binding, as_call, allow_receiver, asi_safe)),
+          Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
         ))),
       },
       ConcatenationBindingTarget::Circular => Some(Ref::Inline(
@@ -3269,7 +3269,7 @@ var {} = {{}};
             info_id,
             symbol.clone(),
             used_name[1..].to_vec(),
-            Arc::new(move |binding| normal_render(binding, as_call, allow_receiver, asi_safe)),
+            Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
           )))
         }
         Some(UsedName::Inlined(inlined)) => Some(Ref::Inline(inlined.render(&to_normal_comment(
@@ -3284,7 +3284,7 @@ var {} = {{}};
           info_id,
           name.clone(),
           export_name[1..].to_vec(),
-          Arc::new(move |binding| normal_render(binding, as_call, allow_receiver, asi_safe)),
+          Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
         )))
       }
       ConcatenationBindingTarget::Inlined(used_name) => {
@@ -3308,7 +3308,7 @@ var {} = {{}};
               .clone()
               .expect("should have namespace_object_name"),
             used_name,
-            Arc::new(move |binding| normal_render(binding, as_call, allow_receiver, asi_safe)),
+            Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
           )),
           UsedName::Inlined(inlined) => Ref::Inline(inlined.render("")),
         })
@@ -3339,7 +3339,7 @@ var {} = {{}};
             .clone()
             .expect("should have symbol"),
             used_name,
-            Arc::new(move |binding| normal_render(binding, as_call, allow_receiver, asi_safe)),
+            Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
           )),
           Some(UsedName::Inlined(inlined)) => Ref::Inline(inlined.render(&to_normal_comment(
             &format!("inlined export {}", property_access(&export_name, 0)),
@@ -3358,13 +3358,13 @@ fn es_module_binding() -> Ref {
 fn normal_render(
   binding: &SymbolRef,
   as_call: bool,
-  allow_receiver: bool,
+  call_context: bool,
   asi_safe: Option<bool>,
 ) -> String {
   let ids = &binding.ids;
   let reference = format!("{}{}", binding.symbol.as_ref(), property_access(ids, 0));
 
-  if !ids.is_empty() && as_call && !allow_receiver {
+  if !ids.is_empty() && as_call && !call_context {
     return if asi_safe.unwrap_or_default() {
       format!("(0,{reference})")
     } else if let Some(_asi_safe) = asi_safe {

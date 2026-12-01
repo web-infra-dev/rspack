@@ -2409,7 +2409,7 @@ impl ConcatenatedModule {
     export_name: Vec<Atom>,
     dep_deferred: bool,
     as_call: bool,
-    allow_receiver: bool,
+    call_context: bool,
     strict_esm_module: bool,
     asi_safe: Option<bool>,
   ) -> FinalNameResult {
@@ -2468,7 +2468,7 @@ impl ConcatenatedModule {
         (reference, is_property_access)
       }
     };
-    if is_property_access && as_call && !allow_receiver {
+    if is_property_access && as_call && !call_context {
       let res = if asi_safe.unwrap_or_default() {
         format!("(0,{reference})")
       } else if let Some(_asi_safe) = asi_safe {

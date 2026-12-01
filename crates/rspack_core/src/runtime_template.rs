@@ -1417,7 +1417,7 @@ impl ModuleCodeTemplate {
     export_name: &[Atom],
     id: &DependencyId,
     is_call: bool,
-    allow_receiver: bool,
+    call_context: bool,
     asi_safe: Option<bool>,
     phase: ImportPhase,
   ) -> String {
@@ -1582,7 +1582,7 @@ impl ModuleCodeTemplate {
         "{import_var}{}{comment}{property}",
         if is_deferred { ".a" } else { "" }
       );
-      if is_call && !allow_receiver {
+      if is_call && !call_context {
         if let Some(asi_safe) = asi_safe {
           match asi_safe {
             true => format!("(0,{access})"),
