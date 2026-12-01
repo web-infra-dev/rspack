@@ -55,18 +55,10 @@ export default {
 
           const compilation = stats.compilation;
           const normalized = compilation.createStatsOptions(options, {});
-          const native = compilation.__internal_getInner().getStats();
-          const raw = native.toJson(normalized);
-          const packed = native.toJson(normalized, true);
-          const packedSizes = packed.moduleData?.sizes;
-          assert(packedSizes);
-          assert.equal(packedSizes.totals.length, packed.modules?.length);
-          const cssSnapshotIndex = packed.modules?.findIndex(
-            (module) => module.moduleType === 'css/module',
-          );
-          assert(cssSnapshotIndex !== undefined && cssSnapshotIndex >= 0);
-          assert.equal(packedSizes.totals[cssSnapshotIndex], cssModule.size);
-          assert.equal(packed.modules?.[cssSnapshotIndex].sizes, undefined);
+          const raw = compilation
+            .__internal_getInner()
+            .getStats()
+            .toJson(normalized);
           const rawModule = raw.modules?.find(
             (module) => module.moduleType === 'css/module',
           );

@@ -1,14 +1,13 @@
 use napi::{
   Env, Error,
-  bindgen_prelude::{Array, Float64Array, Result, ToNapiValue, Uint8Array, Uint32Array},
+  bindgen_prelude::{Array, Result, ToNapiValue, Uint8Array, Uint32Array},
   sys::napi_value,
 };
 use napi_derive::napi;
 use rspack_collections::{Identifier, IdentifierMap};
-use rspack_core::{SourceType, StatsModule, StatsUsedExports};
-use rustc_hash::FxHashMap;
+use rspack_core::{StatsModule, StatsUsedExports};
 
-use super::{AtomVecWrapper, ModuleSnapshot, compare_module_sizes, with_stats_handle_scope};
+use super::{AtomVecWrapper, ModuleSnapshot, with_stats_handle_scope};
 
 /// Module lists for one stats compilation, stored in contiguous module rows.
 /// A `module_row` identifies one list entry. Its `snapshot_index` addresses
@@ -55,78 +54,6 @@ pub struct JsStatsModuleData {
   pub export_lists: Option<napi_value>,
   /// Nested list IDs indexed by the parent module row. Zero means no nested list.
   pub nested_module_list_ids: Option<Uint32Array>,
-  pub sizes: Option<JsStatsModuleSizes>,
-}
-
-#[napi(object, object_from_js = false)]
-pub struct JsStatsModuleSizes {
-  pub totals: Float64Array,
-  /// Each snapshot owns a pair of start and length.
-  pub ranges: Uint32Array,
-  pub source_types: Vec<String>,
-  pub source_type_ids: Uint32Array,
-  pub source_sizes: Float64Array,
-}
-
-struct ModuleSizes {
-  totals: Vec<f64>,
-  ranges: Vec<u32>,
-  source_type_ids: Vec<u32>,
-  source_sizes: Vec<f64>,
-  source_type_index: FxHashMap<SourceType, u32>,
-  source_types: Vec<String>,
-}
-
-impl ModuleSizes {
-  fn new(snapshots: usize) -> Self {
-    Self {
-      totals: vec![0.; snapshots],
-      ranges: vec![0; snapshots * 2],
-      source_type_ids: Vec::with_capacity(snapshots),
-      source_sizes: Vec::with_capacity(snapshots),
-      source_type_index: FxHashMap::default(),
-      source_types: Vec::new(),
-    }
-  }
-
-  fn write(&mut self, snapshot_index: usize, module: &mut StatsModule<'_>) -> Result<()> {
-    let start = index(self.source_sizes.len())?;
-    let len = index(module.sizes.len())?;
-    add_index(start, len)?;
-    module.sizes.sort_by(compare_module_sizes);
-    for source in module.sizes.drain(..) {
-      let id = *self
-        .source_type_index
-        .entry(source.source_type)
-        .or_insert_with(|| {
-          let id = self.source_types.len() as u32;
-          self
-            .source_types
-            .push(source.source_type.as_str().to_owned());
-          id
-        });
-      self.source_type_ids.push(id);
-      self.source_sizes.push(source.size);
-    }
-    if snapshot_index == self.totals.len() {
-      self.totals.push(module.size);
-      self.ranges.extend([start, len]);
-    } else {
-      self.totals[snapshot_index] = module.size;
-      self.ranges[2 * snapshot_index..2 * snapshot_index + 2].copy_from_slice(&[start, len]);
-    }
-    Ok(())
-  }
-
-  fn finish(self) -> JsStatsModuleSizes {
-    JsStatsModuleSizes {
-      totals: Float64Array::new(self.totals),
-      ranges: Uint32Array::new(self.ranges),
-      source_types: self.source_types,
-      source_type_ids: Uint32Array::new(self.source_type_ids),
-      source_sizes: Float64Array::new(self.source_sizes),
-    }
-  }
 }
 
 pub(super) struct ModuleTable<'env> {
@@ -140,7 +67,6 @@ pub(super) struct ModuleTable<'env> {
   used_exports: Option<Vec<u32>>,
   export_lists: Vec<AtomVecWrapper>,
   nested_module_list_ids: Option<Vec<u32>>,
-  sizes: Option<ModuleSizes>,
 }
 
 fn index(value: usize) -> Result<u32> {
@@ -169,7 +95,6 @@ impl<'env> ModuleTable<'env> {
     top_modules: Vec<StatsModule<'_>>,
     used_exports: bool,
     nested_modules: bool,
-    pack_module_sizes: bool,
   ) -> Result<Self> {
     let top_level_module_count = index(top_modules.len())?;
     let mut table = Self {
@@ -183,7 +108,6 @@ impl<'env> ModuleTable<'env> {
       used_exports: used_exports.then(|| vec![0; top_modules.len()]),
       export_lists: Vec::new(),
       nested_module_list_ids: nested_modules.then(|| vec![0; top_modules.len()]),
-      sizes: pack_module_sizes.then(|| ModuleSizes::new(top_modules.len())),
     };
     for (module_row, module) in top_modules.iter().enumerate() {
       if let Some(key) = snapshot_key(module) {
@@ -294,15 +218,10 @@ impl<'env> ModuleTable<'env> {
         used_exports.push(code);
       }
     }
-    let inline_sizes = self.sizes.is_none();
-    if let Some(sizes) = &mut self.sizes {
-      sizes.write(snapshot_index as usize, &mut module)?;
-    }
     with_stats_handle_scope(self.env.raw(), || {
-      self.modules.set(
-        snapshot_index,
-        ModuleSnapshot::from_stats(module, inline_sizes),
-      )
+      self
+        .modules
+        .set(snapshot_index, ModuleSnapshot::from(module))
     })
   }
 
@@ -337,7 +256,6 @@ impl<'env> ModuleTable<'env> {
           .nested_module_list_ids
           .filter(|ids| ids.iter().any(|id| *id != 0))
           .map(Uint32Array::new),
-        sizes: self.sizes.map(ModuleSizes::finish),
       },
     ))
   }

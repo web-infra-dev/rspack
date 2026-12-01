@@ -88,11 +88,6 @@ export class Stats {
   toJson(opts?: StatsValue, forToString?: boolean): StatsCompilation {
     const rootCompilation = this.compilation;
     const options = rootCompilation.createStatsOptions(opts, { forToString });
-    const createStatsFactory = rootCompilation.createStatsFactory;
-    const useDefaultStatsJson =
-      !forToString &&
-      createStatsFactory === originalCreateStatsFactory &&
-      canCreateDefaultStatsJson(rootCompilation);
 
     const statsCompilationMap = new Map<
       Compilation,
@@ -124,17 +119,19 @@ export class Stats {
         }
         const innerStats = this.#getInnerByCompilation(compilation);
         options.warnings = false;
-        const innerStatsCompilation = innerStats.toJson(
-          options,
-          useDefaultStatsJson,
-        );
+        const innerStatsCompilation = innerStats.toJson(options);
         statsCompilationMap.set(compilation, innerStatsCompilation);
         return innerStatsCompilation;
       },
       getInner: this.#getInnerByCompilation.bind(this),
     };
 
-    if (useDefaultStatsJson) {
+    const createStatsFactory = rootCompilation.createStatsFactory;
+    if (
+      !forToString &&
+      createStatsFactory === originalCreateStatsFactory &&
+      canCreateDefaultStatsJson(rootCompilation)
+    ) {
       return createDefaultStatsJson(rootCompilation, options, context);
     }
 

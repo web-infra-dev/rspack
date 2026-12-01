@@ -1277,16 +1277,9 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
       object.type = module.type;
       object.moduleType = module.moduleType;
       object.layer = module.layer;
-      if (
-        !context[STATS_MODULE_LIST]?.writeSizes(
-          object,
-          context[STATS_MODULE_ROW],
-        )
-      ) {
-        object.size = module.size!;
-        // The same snapshot can appear in multiple module lists.
-        object.sizes = { ...module.sizes };
-      }
+      object.size = module.size;
+      // The same snapshot can appear in multiple module lists.
+      object.sizes = { ...module.sizes };
       object.built = module.built;
       object.codeGenerated = module.codeGenerated;
       object.buildTimeExecuted = module.buildTimeExecuted;
