@@ -118,6 +118,7 @@ impl RuntimeModeRenderer for RspackExportRuntimeRenderer {
       Some(context.runtime_chunk_ukey),
       &runtime_import_match_idents,
       Some(&legacy_context_idents),
+      context.css_chunk_paths,
       request_slots,
     ));
     source

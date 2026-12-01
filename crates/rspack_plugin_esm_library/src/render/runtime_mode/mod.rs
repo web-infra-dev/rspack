@@ -11,7 +11,7 @@ use rspack_core::{
 };
 use rspack_intern::Atom;
 use rspack_plugin_javascript::JsPlugin;
-use rspack_util::fx_hash::FxIndexSet;
+use rspack_util::fx_hash::{FxHashMap, FxIndexSet};
 
 use self::{
   rspack_context::RspackContextRuntimeRenderer, rspack_export::RspackExportRuntimeRenderer,
@@ -45,6 +45,7 @@ pub(super) struct RuntimeImportRenderContext<'a> {
   pub chunk_link: &'a ChunkLinkContext,
   pub runtime_requirements: RuntimeGlobals,
   pub runtime_template: &'a RuntimeCodeTemplate,
+  pub css_chunk_paths: &'a FxHashMap<ChunkUkey, String>,
 }
 
 #[derive(Clone, Copy)]
@@ -207,6 +208,7 @@ fn render_single_runtime_import(
     None,
     &runtime_import_match_idents,
     None,
+    context.css_chunk_paths,
     request_slots,
   ));
   source
@@ -218,6 +220,7 @@ fn render_raw_import_stmts(
   runtime_chunk_ukey: Option<&ChunkUkey>,
   runtime_import_match_idents: &FxIndexSet<String>,
   legacy_context_idents: Option<&FxIndexSet<String>>,
+  css_chunk_paths: &FxHashMap<ChunkUkey, String>,
   request_slots: &mut RequestSlots,
 ) -> ConcatSource {
   let mut runtime_source = ConcatSource::default();
@@ -247,6 +250,15 @@ fn render_raw_import_stmts(
           None,
         )
       }
+      RawImportSource::CssChunk(import_chunk) => (
+        Cow::Borrowed(
+          css_chunk_paths
+            .get(import_chunk)
+            .expect("should have resolved css chunk path")
+            .as_str(),
+        ),
+        None,
+      ),
       RawImportSource::Source((request, attr)) => (
         normalize_raw_import_source(request.as_str()),
         attr.as_deref(),

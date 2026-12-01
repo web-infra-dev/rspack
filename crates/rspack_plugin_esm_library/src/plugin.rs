@@ -23,10 +23,12 @@ use rspack_core::{
   rspack_sources::{ReplaceSource, Source},
 };
 use rspack_error::{Diagnostic, Result};
+use rspack_hash::RspackHasher;
 use rspack_hook::{plugin, plugin_hook};
 use rspack_intern::Atom;
+use rspack_plugin_css::CssPlugin;
 use rspack_plugin_javascript::{
-  JavascriptModulesRenderChunkContent, JsPlugin, RenderSource,
+  JavascriptModulesChunkHash, JavascriptModulesRenderChunkContent, JsPlugin, RenderSource,
   dependency::{
     CommonJsExportRequireDependencyTemplate, CommonJsFullRequireDependencyTemplate,
     CommonJsRequireDependencyTemplate, ImportDependencyTemplate, RequireHeaderDependencyTemplate,
@@ -46,7 +48,7 @@ use sugar_path::SugarPath;
 use tokio::sync::RwLock;
 
 use crate::{
-  chunk_link::ChunkLinkContext,
+  chunk_link::{ChunkLinkContext, RawImportSource},
   dependency::{
     ExternalBindingBailout,
     commonjs_external::{
@@ -61,6 +63,7 @@ use crate::{
     extract_tla_shared_modules, mark_facade_chunks, optimize_runtime_chunks,
   },
   preserve_modules::preserve_modules,
+  render::is_css_only_module,
   runtime::{
     EsmChunkLoadingRuntimeModule, EsmEnsureChunkRuntimeModule, EsmRegisterModuleRuntimeModule,
   },
@@ -111,12 +114,25 @@ impl EsmLibraryPlugin {
     )
   }
 
+  pub(crate) async fn should_emit_css_import(compilation: &Compilation) -> Result<bool> {
+    let hooks = JsPlugin::get_compilation_hooks(compilation.id());
+    let hooks = hooks.read().await;
+    Ok(
+      hooks
+        .emit_css_import
+        .call(compilation)
+        .await?
+        .unwrap_or(false),
+    )
+  }
+
   async fn mark_modules(
     &self,
     compilation: &Compilation,
     module_graph: &ModuleGraph,
     exports_info_artifact: &ExportsInfoArtifact,
-  ) {
+  ) -> Result<()> {
+    let emit_css_import = Self::should_emit_css_import(compilation).await?;
     let mut modules_map = IdentifierIndexMap::default();
     let modules = module_graph.modules();
     let mut modules = modules.collect::<Vec<_>>();
@@ -131,10 +147,14 @@ impl EsmLibraryPlugin {
         module_graph,
         &compilation.build_chunk_graph_artifact.chunk_graph,
       ) {
-        logger.debug(format!(
-          "module {module_identifier} has bailout reason: {reason}",
-        ));
-        should_scope_hoisting = false;
+        if !(emit_css_import
+          && CssPlugin::is_css_concatenation_bailout(module.as_ref(), module_graph, &reason))
+        {
+          logger.debug(format!(
+            "module {module_identifier} has bailout reason: {reason}",
+          ));
+          should_scope_hoisting = false;
+        }
       }
       // TODO: support config to disable scope hoisting for non strict module
       //  else if !module.build_info().strict {
@@ -253,7 +273,12 @@ impl EsmLibraryPlugin {
     let mut visited = IdentifierSet::default();
     let mut stack = modules_map
       .iter()
-      .filter(|(_, info)| matches!(info, ModuleInfo::External(_)))
+      .filter(|(id, info)| {
+        matches!(info, ModuleInfo::External(_))
+          && !module_graph
+            .module_by_identifier(id)
+            .is_some_and(|m| is_css_only_module(m.as_ref(), module_graph))
+      })
       .map(|(id, _)| *id)
       .collect::<Vec<_>>();
 
@@ -298,6 +323,7 @@ impl EsmLibraryPlugin {
     drop(map);
 
     *self.concatenated_modules_map.write().await = modules_map;
+    Ok(())
   }
 }
 
@@ -316,6 +342,7 @@ async fn compilation(
   hooks
     .render_chunk_content
     .tap(render_chunk_content::new(self));
+  hooks.chunk_hash.tap(js_chunk_hash::new(self));
   drop(hooks);
 
   compilation.set_dependency_template(
@@ -370,6 +397,29 @@ async fn render_chunk_content(
   self
     .render_chunk(compilation, chunk_ukey, asset_info, runtime_template)
     .await
+}
+
+#[plugin_hook(JavascriptModulesChunkHash for EsmLibraryPlugin)]
+async fn js_chunk_hash(
+  &self,
+  compilation: &Compilation,
+  chunk_ukey: &ChunkUkey,
+  hasher: &mut RspackHasher,
+) -> Result<()> {
+  let links = self.links.borrow();
+  let Some(chunk_link) = links.get(chunk_ukey) else {
+    return Ok(());
+  };
+  let css_chunks = chunk_link
+    .raw_import_stmts
+    .keys()
+    .filter_map(|source| match source {
+      RawImportSource::CssChunk(css_chunk) => Some(*css_chunk),
+      _ => None,
+    })
+    .collect::<Vec<_>>();
+  CssPlugin::update_hash_for_css_chunks(chunk_ukey, &css_chunks, compilation, hasher);
+  Ok(())
 }
 
 #[plugin_hook(CompilationFinishModules for EsmLibraryPlugin, stage = 100)]
@@ -887,7 +937,7 @@ async fn optimize_dependencies(
       &build_module_graph_artifact.module_graph,
       exports_info_artifact,
     )
-    .await;
+    .await?;
 
   Ok(None)
 }

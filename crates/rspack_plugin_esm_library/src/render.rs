@@ -12,6 +12,7 @@ use rspack_core::{
 };
 use rspack_error::Result;
 use rspack_intern::Atom;
+use rspack_plugin_css::CssPlugin;
 use rspack_plugin_javascript::{
   JsPlugin, RenderSource,
   runtime::{AUTO_PUBLIC_PATH_MATCHER, render_module, render_runtime_modules},
@@ -36,7 +37,7 @@ use crate::{
 /// This deliberately checks for CSS source types rather than `!JavaScript` so
 /// that other non-JS module kinds (e.g. `RemoteModule` from Module Federation
 /// whose source types are `Remote/ShareInit`) are **not** skipped.
-fn is_css_only_module(
+pub(crate) fn is_css_only_module(
   module: &dyn rspack_core::Module,
   module_graph: &rspack_core::ModuleGraph,
 ) -> bool {
@@ -512,6 +513,16 @@ var {} = {{}};
       }
     }
 
+    let mut css_chunk_paths = FxHashMap::default();
+    for raw_import_source in chunk_link.raw_import_stmts.keys() {
+      if let RawImportSource::CssChunk(css_chunk_ukey) = raw_import_source {
+        css_chunk_paths.insert(
+          *css_chunk_ukey,
+          CssPlugin::get_relative_css_chunk_path(&output_path, css_chunk_ukey, compilation).await?,
+        );
+      }
+    }
+
     import_source.add(runtime_mode_renderer.render_runtime_imports(
       RuntimeImportRenderContext {
         compilation,
@@ -520,6 +531,7 @@ var {} = {{}};
         chunk_link,
         runtime_requirements,
         runtime_template: module_runtime_template,
+        css_chunk_paths: &css_chunk_paths,
       },
       &mut request_slots,
     ));

@@ -21,6 +21,7 @@ define_hook!(JavascriptModulesInlineInRuntimeBailout: SeriesBail(compilation: &C
 define_hook!(JavascriptModulesEmbedInRuntimeBailout: SeriesBail(compilation: &Compilation, module: &ModuleRef, chunk: &Chunk) -> String);
 define_hook!(JavascriptModulesStrictRuntimeBailout: SeriesBail(compilation: &Compilation, chunk_ukey: &ChunkUkey) -> String);
 define_hook!(JavascriptModulesUseSourceMap: SeriesBail(compilation: &Compilation, chunk_ukey: &ChunkUkey) -> bool);
+define_hook!(JavascriptModulesEmitCssImport: SeriesBail(compilation: &Compilation) -> bool);
 
 #[derive(Debug, Default)]
 #[cfg_attr(allocative, derive(rspack_allocative::Allocative))]
@@ -49,6 +50,8 @@ pub struct JavascriptModulesPluginHooks {
   pub strict_runtime_bailout: JavascriptModulesStrictRuntimeBailoutHook,
   #[cfg_attr(allocative, allocative(skip))]
   pub use_source_map: JavascriptModulesUseSourceMapHook,
+  #[cfg_attr(allocative, allocative(skip))]
+  pub emit_css_import: JavascriptModulesEmitCssImportHook,
 }
 
 #[derive(Debug)]
