@@ -20,7 +20,7 @@ module.exports = __rspack_external_fs;
 // CJS module - will NOT be scope-hoisted, causing its fs dep
 // to go through init fragment path instead of raw_import_stmts
 const fs = rspackRequire(/*! fs */ "fs?94de")
-exports.g = fs.readFileSync
+exports.a = fs.readFileSync
 
 
 },
@@ -45,7 +45,7 @@ const cjs_consumer = rspackRequire("./cjs-consumer.cjs");
 
 it('should not have duplicate import identifiers from mixed scope-hoisting', () => {
 	expect(__rspack_external_fs).toBeDefined()
-	expect(cjs_consumer.g).toBeDefined()
+	expect(cjs_consumer.a).toBeDefined()
 });
 
 export {};

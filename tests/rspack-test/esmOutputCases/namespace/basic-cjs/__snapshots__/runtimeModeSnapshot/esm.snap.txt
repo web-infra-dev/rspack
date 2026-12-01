@@ -6,7 +6,7 @@ moduleFactories.add({
   !*** ./foo.js ***!
   \****************/
 (__unused_rspack_module, exports) {
-exports.p = 123;
+exports.f = 123;
 
 
 },
@@ -16,8 +16,8 @@ const foo = rspackRequire("./foo.js");
 
 
 it("should import a CommonJS namespace without capturing the object", () => {
-  expect(foo.p).toBe(123);
-  expect(foo.p).toBe(123);
+  expect(foo.f).toBe(123);
+  expect(foo.f).toBe(123);
 });
 
 export {};

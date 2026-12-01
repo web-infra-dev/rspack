@@ -6,8 +6,8 @@ moduleFactories.add({
   !*** ./a.cjs ***!
   \***************/
 (__unused_rspack_module, exports) {
-exports.U = 'from-a';
-exports.G = 100;
+exports.g = 'from-a';
+exports.c = 100;
 
 
 },
@@ -16,8 +16,8 @@ exports.G = 100;
   !*** ./b.cjs ***!
   \***************/
 (__unused_rspack_module, exports) {
-exports.U = 'from-b';
-exports.N = 200;
+exports.g = 'from-b';
+exports.b = 200;
 
 
 },
@@ -37,14 +37,14 @@ it('should correctly handle two CJS modules with same-named exports', async () =
 });
 
 const a = rspackRequire("./a.cjs");
-var G = a.G;
-var U = a.U;
+var c = a.c;
+var g = a.g;
 
 const b = rspackRequire("./b.cjs");
-var N = b.N;
-var U_0 = b.U;
+var b_0 = b.b;
+var g_0 = b.g;
 
-export { G as unique_a, N as unique_b, U as valueA, U_0 as valueB };
+export { b_0 as unique_b, c as unique_a, g as valueA, g_0 as valueB };
 
 ```
 

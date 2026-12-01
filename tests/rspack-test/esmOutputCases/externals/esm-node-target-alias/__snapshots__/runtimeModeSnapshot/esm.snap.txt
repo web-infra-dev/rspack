@@ -13,11 +13,11 @@ moduleFactories.add({
 (__unused_rspack_module, exports) {
 // CJS require of "module" type external — should be downgraded to node-commonjs
 const nodePath = __rspack_createRequire_require("node:path");
-exports.n = nodePath.resolve;
+exports.f = nodePath.resolve;
 
 // CJS require of "module-import" type external — should also be downgraded
 const nodeUrl = __rspack_createRequire_require("node:url");
-exports.g = nodeUrl.parse;
+exports.a = nodeUrl.parse;
 
 
 },
@@ -28,8 +28,8 @@ exports.g = nodeUrl.parse;
 
 // ./index.js
 const cjs_consumer = rspackRequire("./cjs-consumer.cjs");
-var g = cjs_consumer.g;
-var n = cjs_consumer.n;
+var a = cjs_consumer.a;
+var f = cjs_consumer.f;
 
 
 
@@ -48,17 +48,17 @@ it("should use aliased external request with correct external type", async () =>
 	expect(main.parse).toBe(nodeUrl.parse);
 
 	// CJS require of "module" external — downgraded to node-commonjs
-	expect(cjs_consumer.n).toBe(nodePath.resolve);
+	expect(cjs_consumer.f).toBe(nodePath.resolve);
 	expect(main.cjsResolve).toBe(nodePath.resolve);
 
 	// CJS require of "module-import" external — downgraded to node-commonjs
-	expect(cjs_consumer.g).toBe(nodeUrl.parse);
+	expect(cjs_consumer.a).toBe(nodeUrl.parse);
 	expect(main.cjsParse).toBe(nodeUrl.parse);
 });
 
 
 
-export { g as cjsParse, n as cjsResolve, parse, resolve };
+export { a as cjsParse, f as cjsResolve, parse, resolve };
 
 ```
 

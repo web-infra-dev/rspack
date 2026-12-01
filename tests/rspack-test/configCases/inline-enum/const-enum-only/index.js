@@ -8,8 +8,8 @@ it("should not inline for non-const enum for const-only mode", () => {
   expect(E1.B).toBe(1);
   // END:A
   const block = generated.match(/\/\/ START:A([\s\S]*)\/\/ END:A/)[1];
-  expect(block.includes(`E1.A).toBe(0)`)).toBe(true);
-  expect(block.includes(`E1.B).toBe(1)`)).toBe(true);
+  expect(block.includes(`/* .E1.A */.b.A).toBe(0)`)).toBe(true);
+  expect(block.includes(`/* .E1.B */.b.B).toBe(1)`)).toBe(true);
 })
 
 it("should inline for const enum for const-only mode", () => {

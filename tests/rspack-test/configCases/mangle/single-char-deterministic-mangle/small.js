@@ -1,0 +1,10 @@
+export const smallModuleId = module.id;
+export const id = () => "id";
+export const fn = () => "fn";
+const kwIn = () => "in";
+export { kwIn as in };
+export const alpha = () => "alpha";
+export const beta = () => "beta";
+export const gamma = () => "gamma";
+export const unusedLong1 = () => "u1";
+export const unusedLong2 = () => "u2";
