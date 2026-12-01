@@ -28,15 +28,9 @@ pub(crate) enum WatchBackendMode {
   RecursiveRoots,
 }
 
-#[cfg(any(
-  feature = "testing",
-  not(any(target_os = "macos", target_os = "windows"))
-))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 const DEFAULT_MODE: WatchBackendMode = WatchBackendMode::NonRecursivePerDir;
-#[cfg(all(
-  not(feature = "testing"),
-  any(target_os = "macos", target_os = "windows")
-))]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 const DEFAULT_MODE: WatchBackendMode = WatchBackendMode::RecursiveRoots;
 
 #[cfg(feature = "testing")]
@@ -281,7 +275,11 @@ impl WatchEventSource {
 
   #[cfg(feature = "testing")]
   pub(crate) fn new_planning(trigger: Arc<Trigger>) -> Arc<Self> {
-    Self::init_attached(DEFAULT_MODE, WatchBackend::Noop, trigger)
+    Self::init_attached(
+      WatchBackendMode::NonRecursivePerDir,
+      WatchBackend::Noop,
+      trigger,
+    )
   }
 
   #[cfg(feature = "testing")]
@@ -447,11 +445,11 @@ fn collect_affected_anchors(
   let mut affected = Vec::new();
   let np = norm.as_path();
   for (anchor, targets) in anchor_children {
-    let is_anc = np.starts_with(anchor.as_path());
-    if is_anc || anchor.as_path().starts_with(np) {
+    let is_ancestor = np.starts_with(anchor.as_path());
+    if is_ancestor || anchor.as_path().starts_with(np) {
       for t in targets
         .iter()
-        .filter(|t| !is_anc || t.as_path().starts_with(np))
+        .filter(|t| !is_ancestor || t.as_path().starts_with(np))
       {
         affected.push((t.clone(), anchor.clone()));
       }
