@@ -255,9 +255,9 @@ impl NormalModuleFactory {
             .query
             .as_deref()
             .and_then(|query| query.strip_prefix("??"));
-          ModuleRuleUseLoader {
-            loader: r.to_owned(),
-            options: ident.and_then(|ident| {
+          ModuleRuleUseLoader::new(
+            r.to_owned(),
+            ident.and_then(|ident| {
               data
                 .build_context
                 .compiler_options
@@ -265,8 +265,8 @@ impl NormalModuleFactory {
                 .get(ident)
                 .map(|object| object.to_string())
             }),
-            metadata: None,
-          }
+            None,
+          )
         }));
         scheme = get_scheme(unresolved_resource);
       } else {
@@ -413,9 +413,9 @@ module.exports = "data:,";
     };
 
     let resolved_loaders: Vec<ResolvedLoader> = {
-      let mut pre_loaders: SmallVec<[Cow<'_, [Arc<ModuleRuleUseLoader>]>; 2]> = SmallVec::new();
-      let mut post_loaders: SmallVec<[Cow<'_, [Arc<ModuleRuleUseLoader>]>; 2]> = SmallVec::new();
-      let mut normal_loaders: SmallVec<[Cow<'_, [Arc<ModuleRuleUseLoader>]>; 2]> = SmallVec::new();
+      let mut pre_loaders: SmallVec<[Cow<'_, [ModuleRuleUseLoader]>; 2]> = SmallVec::new();
+      let mut post_loaders: SmallVec<[Cow<'_, [ModuleRuleUseLoader]>; 2]> = SmallVec::new();
+      let mut normal_loaders: SmallVec<[Cow<'_, [ModuleRuleUseLoader]>; 2]> = SmallVec::new();
       let mut pre_len = 0usize;
       let mut post_len = 0usize;
       let mut normal_len = 0usize;
@@ -475,7 +475,7 @@ module.exports = "data:,";
             plugin_driver,
             &self.options.context,
             &loader_resolver,
-            l.as_ref(),
+            l,
             data,
           )
           .await?,
@@ -489,7 +489,7 @@ module.exports = "data:,";
             plugin_driver,
             &self.options.context,
             &loader_resolver,
-            l.as_ref(),
+            l,
             data,
           )
           .await?,
@@ -518,7 +518,7 @@ module.exports = "data:,";
             plugin_driver,
             &self.options.context,
             &loader_resolver,
-            l.as_ref(),
+            l,
             data,
           )
           .await?,
