@@ -1341,7 +1341,9 @@ export default {
 - **Type:** `boolean`
 - **Default:** `true`
 
-By default, Rspack gives custom properties declared in a CSS Module a name specific to that module. For example, with `localIdentName` set to `demo-[local]`, Rspack compiles `button.module.css` as follows.
+`dashedIdents` controls whether Rspack renames CSS custom properties declared in a CSS Module.
+
+With the default setting (`true`) and `localIdentName` set to `demo-[local]`, Rspack compiles `button.module.css` as follows.
 
 ```diff title="button.module.css"
 -.button {

@@ -1340,7 +1340,9 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `true`
 
-默认情况下，Rspack 会为 CSS Module 中声明的自定义属性生成模块专属的名称。以 `button.module.css` 为例，当 `localIdentName` 设为 `demo-[local]` 时，编译前后的 CSS 如下。
+`dashedIdents` 控制 Rspack 是否重命名 CSS Module 中声明的自定义属性。
+
+以 `button.module.css` 为例，保留默认值 `true` 并将 `localIdentName` 设为 `demo-[local]` 时，编译前后的 CSS 如下。
 
 ```diff title="button.module.css"
 -.button {
