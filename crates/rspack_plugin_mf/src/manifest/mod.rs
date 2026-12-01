@@ -256,7 +256,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           .insert(version.clone());
       }
     }
-    let mut shared_map: HashMap<(SharedIdentity, String), Box<StatsShared>> = HashMap::default();
+    let mut shared_map: HashMap<(SharedIdentity, String), StatsShared> = HashMap::default();
     for shared in &self.options.shared {
       let identity =
         SharedIdentity::new(&shared.share_scope, &shared.name, shared.layer.as_deref());
@@ -270,26 +270,21 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
       });
       shared_map
         .entry((identity, version))
-        .or_insert_with_key(|(identity, version)| {
-          Box::new(StatsShared {
-            id: compose_shared_id(&container_name, identity),
-            name: shared.name.clone(),
-            version: version.clone(),
-            requiredVersion: shared.required_version.clone(),
-            layer: shared.layer.clone(),
-            share_scope: manifest_share_scope(identity),
-            // default singleton to true when not provided by user
-            singleton: shared.singleton.or(Some(true)),
-            assets: StatsAssetsGroup::default(),
-            usedIn: Vec::new(),
-            usedExports: Vec::new(),
-          })
+        .or_insert_with_key(|(identity, version)| StatsShared {
+          id: compose_shared_id(&container_name, identity),
+          name: shared.name.clone(),
+          version: version.clone(),
+          requiredVersion: shared.required_version.clone(),
+          layer: shared.layer.clone(),
+          share_scope: manifest_share_scope(identity),
+          // default singleton to true when not provided by user
+          singleton: shared.singleton.or(Some(true)),
+          assets: StatsAssetsGroup::default(),
+          usedIn: Vec::new(),
+          usedExports: Vec::new(),
         });
     }
-    let shared = shared_map
-      .into_values()
-      .map(|shared| *shared)
-      .collect::<Vec<_>>();
+    let shared = shared_map.into_values().collect::<Vec<_>>();
     let remote_list = self
       .options
       .remote_alias_map
@@ -324,11 +319,10 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
         })
     };
 
-    // Keep hash table entries compact while collecting the larger output records.
-    let mut exposes_map: HashMap<ExposeIdentity, Box<ExposeInfo>> = HashMap::default();
+    let mut exposes_map: HashMap<ExposeIdentity, ExposeInfo> = HashMap::default();
     let mut expose_identities_by_module: IdentifierMap<Vec<ExposeIdentity>> = Default::default();
     let mut expose_module_paths: IdentifierMap<String> = Default::default();
-    let mut shared_map: HashMap<SharedIdentity, Box<SharedInfo>> = HashMap::default();
+    let mut shared_map: HashMap<SharedIdentity, SharedInfo> = HashMap::default();
     let mut shared_usage_links: Vec<(SharedIdentity, ModuleIdentifier)> = Vec::new();
     let mut module_ids_by_name: HashMap<String, ModuleIdentifier> = HashMap::default();
     let mut remote_module_ids: Vec<ModuleIdentifier> = Vec::new();
@@ -420,29 +414,27 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
               expose_identities.push(expose_identity.clone());
             }
           }
-          let expose = exposes_map.entry(expose_identity).or_insert_with(|| {
-            Box::new(ExposeInfo {
-              stats: StatsExpose {
-                path: expose_key.clone(),
-                file: expose_block
-                  .and_then(|block| block.get_dependency_ids().next())
-                  .and_then(|dependency_id| {
-                    module_graph.module_identifier_by_dependency_id(dependency_id)
-                  })
-                  .and_then(|module_id| module_graph.module_by_identifier(module_id))
-                  .and_then(|module| module_source_path(module, compilation))
-                  .unwrap_or_default(),
-                id: id_comp,
-                name: expose_name.clone(),
-                layer: expose_layer,
-                requires: Vec::new(),
-                required_shared: Vec::new(),
-                assets: StatsAssetsGroup::default(),
-              },
-              import: String::new(),
-              chunk: None,
-              fallback_chunk: None,
-            })
+          let expose = exposes_map.entry(expose_identity).or_insert(ExposeInfo {
+            stats: StatsExpose {
+              path: expose_key.clone(),
+              file: expose_block
+                .and_then(|block| block.get_dependency_ids().next())
+                .and_then(|dependency_id| {
+                  module_graph.module_identifier_by_dependency_id(dependency_id)
+                })
+                .and_then(|module_id| module_graph.module_by_identifier(module_id))
+                .and_then(|module| module_source_path(module, compilation))
+                .unwrap_or_default(),
+              id: id_comp,
+              name: expose_name.clone(),
+              layer: expose_layer,
+              requires: Vec::new(),
+              required_shared: Vec::new(),
+              assets: StatsAssetsGroup::default(),
+            },
+            import: String::new(),
+            chunk: None,
+            fallback_chunk: None,
           });
           expose.import = expose_file_key;
 
