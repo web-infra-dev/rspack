@@ -2,6 +2,8 @@ import type { JsStatsCompilation, ModuleSnapshot } from '@rspack/binding';
 
 const TOP_LEVEL_MODULE_LIST = 1;
 
+type ModuleSizeFields = { size: number; sizes: Record<string, number> };
+
 class StatsModuleTable {
   readonly #modules: ModuleSnapshot[];
   readonly #data: JsStatsCompilation['moduleData'];
@@ -17,6 +19,48 @@ class StatsModuleTable {
   dependent(moduleRow: number): boolean | undefined {
     const code = this.#data?.dependent?.[moduleRow];
     return code ? code === 2 : undefined;
+  }
+
+  writeSizes(object: ModuleSizeFields, moduleRow: number): boolean {
+    const data = this.#data;
+    const sizes = data?.sizes;
+    if (!sizes) return false;
+    const snapshotIndex =
+      moduleRow < this.#topLevelModuleCount
+        ? moduleRow
+        : data.snapshotIndices[moduleRow - this.#topLevelModuleCount];
+    const { totals, ranges, sourceTypes, sourceTypeIds, sourceSizes } = sizes;
+    const start = ranges[2 * snapshotIndex];
+    const length = ranges[2 * snapshotIndex + 1];
+    object.size = totals[snapshotIndex];
+    switch (length) {
+      case 0:
+        object.sizes = {};
+        break;
+      case 1:
+        object.sizes = {
+          [sourceTypes[sourceTypeIds[start]]]: sourceSizes[start],
+        };
+        break;
+      case 2:
+        object.sizes = {
+          [sourceTypes[sourceTypeIds[start]]]: sourceSizes[start],
+          [sourceTypes[sourceTypeIds[start + 1]]]: sourceSizes[start + 1],
+        };
+        break;
+      default: {
+        const entries: Array<[string, number]> = new Array(length);
+        for (let i = 0; i < length; i++) {
+          const offset = start + i;
+          entries[i] = [
+            sourceTypes[sourceTypeIds[offset]],
+            sourceSizes[offset],
+          ];
+        }
+        object.sizes = Object.fromEntries(entries);
+      }
+    }
+    return true;
   }
 
   usedExports(
@@ -95,6 +139,13 @@ export class StatsModuleList {
     return moduleRow === undefined
       ? undefined
       : this.#table.dependent(moduleRow);
+  }
+
+  writeSizes(
+    object: ModuleSizeFields,
+    moduleRow = this.currentModuleRow,
+  ): boolean {
+    return moduleRow !== undefined && this.#table.writeSizes(object, moduleRow);
   }
 
   usedExports(

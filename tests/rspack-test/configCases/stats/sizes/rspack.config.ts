@@ -54,10 +54,18 @@ export default {
 
           const compilation = stats.compilation;
           const normalized = compilation.createStatsOptions(options, {});
-          const raw = compilation
-            .__internal_getInner()
-            .getStats()
-            .toJson(normalized);
+          const native = compilation.__internal_getInner().getStats();
+          const raw = native.toJson(normalized);
+          const packed = native.toJson(normalized, true);
+          const packedSizes = packed.moduleData?.sizes;
+          assert(packedSizes);
+          assert.equal(packedSizes.totals.length, packed.modules?.length);
+          const cssSnapshotIndex = packed.modules?.findIndex(
+            (module) => module.moduleType === 'css/module',
+          );
+          assert(cssSnapshotIndex !== undefined && cssSnapshotIndex >= 0);
+          assert.equal(packedSizes.totals[cssSnapshotIndex], cssModule.size);
+          assert.equal(packed.modules?.[cssSnapshotIndex].sizes, undefined);
           const rawModule = raw.modules?.find(
             (module) => module.moduleType === 'css/module',
           );
@@ -76,6 +84,20 @@ export default {
           );
           assert.deepEqual(projected.sizes, rawSizes);
           assert.notStrictEqual(projected.sizes, rawSizes);
+
+          let hookSawCss = false;
+          compilation.hooks.statsFactory.tap('InlineStatsSizes', (factory) => {
+            factory.hooks.extract
+              .for('module')
+              .tap('InlineStatsSizes', (_output, module) => {
+                if (module.moduleType !== 'css/module') return;
+                assert.equal(module.size, cssModule.size);
+                assert.deepEqual(module.sizes, cssModule.sizes);
+                hookSawCss = true;
+              });
+          });
+          assert.deepEqual(stats.toJson(options), json);
+          assert(hookSawCss);
         });
       },
     },

@@ -389,9 +389,9 @@ pub struct ModuleSnapshot<'a> {
   pub module_type: &'static str,
   #[napi(ts_type = "string")]
   pub layer: Option<CowStrWrapper<'a>>,
-  pub size: f64,
+  pub size: Option<f64>,
   #[napi(ts_type = "Record<string, number>")]
-  pub sizes: JsStatsSizes,
+  pub sizes: Option<JsStatsSizes>,
   pub built: bool,
   pub code_generated: bool,
   pub build_time_executed: bool,
@@ -441,15 +441,18 @@ pub struct ModuleSnapshot<'a> {
   pub issuer_path: Option<Vec<JsStatsModuleIssuer<'a>>>,
 }
 
-impl<'a> From<StatsModule<'a>> for ModuleSnapshot<'a> {
-  fn from(stats: StatsModule<'a>) -> Self {
+impl<'a> ModuleSnapshot<'a> {
+  fn from_stats(stats: StatsModule<'a>, inline_sizes: bool) -> Self {
     let source = stats.source.map(|source| match source.source() {
       SourceValue::String(string) => JsStatsModuleSource::A(CowStrWrapper::new(string)),
       SourceValue::Buffer(bytes) => JsStatsModuleSource::B(Buffer::from(bytes.to_vec())),
     });
 
-    let mut sizes = stats.sizes;
-    sizes.sort_by(compare_module_sizes);
+    let sizes = inline_sizes.then(|| {
+      let mut sizes = stats.sizes;
+      sizes.sort_by(compare_module_sizes);
+      JsStatsSizes(sizes)
+    });
     let reasons = match stats.reasons {
       Some(reasons) => {
         let js_reasons = reasons
@@ -482,8 +485,8 @@ impl<'a> From<StatsModule<'a>> for ModuleSnapshot<'a> {
       r#type: stats.r#type,
       module_type: stats.module_type.as_str(),
       layer: stats.layer.map(CowStrWrapper::new),
-      size: stats.size,
-      sizes: JsStatsSizes(sizes),
+      size: inline_sizes.then_some(stats.size),
+      sizes,
       built: stats.built,
       code_generated: stats.code_generated,
       build_time_executed: stats.build_time_executed,
@@ -1007,9 +1010,14 @@ impl JsStats {
     &self,
     env: &Env,
     js_options: JsStatsOptions,
+    pack_module_sizes: Option<bool>,
   ) -> Result<JsStatsCompilationWrapper<'_>> {
     self.inner.clear_artifact_fallback_flags();
-    let result = self.collect_json(env, &ExtendedStatsOptions::from(js_options));
+    let result = self.collect_json(
+      env,
+      &ExtendedStatsOptions::from(js_options),
+      pack_module_sizes.unwrap_or(false),
+    );
     if result.is_err() {
       release_cached_values(env.raw())?;
     }
@@ -1020,6 +1028,7 @@ impl JsStats {
     &self,
     env: &Env,
     options: &ExtendedStatsOptions,
+    pack_module_sizes: bool,
   ) -> Result<JsStatsCompilation<'_>> {
     let hash = options.hash.then(|| self.hash()).flatten();
     let cache_info = options
@@ -1042,7 +1051,13 @@ impl JsStats {
     };
 
     let create_module_table = |modules: Vec<StatsModule<'_>>| {
-      ModuleTable::new(env, modules, options.used_exports, options.nested_modules)
+      ModuleTable::new(
+        env,
+        modules,
+        options.used_exports,
+        options.nested_modules,
+        pack_module_sizes,
+      )
     };
     let module_table = if options.modules {
       Some(
