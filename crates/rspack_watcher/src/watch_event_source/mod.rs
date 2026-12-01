@@ -181,20 +181,47 @@ impl WatchEventSource {
   }
 
   pub(crate) fn sync(&self, path_accessor: PathAccessor<'_>) -> rspack_error::Result<()> {
+    self.sync_with_obsolete_subdirs(path_accessor, &[])
+  }
+
+  pub(crate) fn collect_obsolete_context_subdirs(
+    &self,
+    is_live: impl Fn(&InternedPath) -> bool,
+  ) -> Vec<InternedPath> {
+    if !self.is_non_recursive() {
+      return Vec::new();
+    }
+    let inner = self.lock_inner();
+    let mut obsolete = Vec::new();
+    for dir in &inner.state.context_subdirs {
+      if !is_live(dir) {
+        obsolete.push(dir.clone());
+      }
+    }
+    obsolete
+  }
+
+  pub(crate) fn sync_with_obsolete_subdirs(
+    &self,
+    path_accessor: PathAccessor<'_>,
+    obsolete_subdirs: &[InternedPath],
+  ) -> rspack_error::Result<()> {
     let invalidated = std::mem::take(&mut *self.invalidated.lock().expect("invalidation poisoned"));
     let mut inner = self.lock_inner();
     let dirty = collect_dirty(&inner.state, &path_accessor, &invalidated);
     let non_recursive = self.mode() == WatchBackendMode::NonRecursivePerDir;
     let plans = plan_dirty_targets(&inner.state, &path_accessor, &dirty, non_recursive);
     let result = match self.mode() {
-      WatchBackendMode::NonRecursivePerDir => sync_non_recursive(&mut inner, plans, &invalidated),
+      WatchBackendMode::NonRecursivePerDir => {
+        sync_non_recursive(&mut inner, plans, &invalidated, obsolete_subdirs)
+      }
       #[cfg(any(feature = "testing", target_os = "macos", target_os = "windows"))]
       WatchBackendMode::RecursiveRoots => sync_recursive_roots(&mut inner, plans),
       #[cfg(not(any(feature = "testing", target_os = "macos", target_os = "windows")))]
       WatchBackendMode::RecursiveRoots => unreachable!(),
     };
     if non_recursive {
-      self.alias_routes.sync_from(&inner.state);
+      self.alias_routes.sync_from(&mut inner.state);
     }
     drop(inner);
     if result.is_err() {
@@ -219,18 +246,34 @@ impl WatchEventSource {
     }
     let mut inner = self.lock_inner();
     let res = install_context_subdirs(&mut inner, dirs);
-    self.alias_routes.sync_from(&inner.state);
+    self.alias_routes.sync_from(&mut inner.state);
     drop(inner);
     self.finish_context_install(res)
   }
 
+  #[cfg(feature = "testing")]
   pub(crate) fn unwatch_context_subdirs(&self, dirs: &[InternedPath]) {
     if !self.is_non_recursive() || dirs.is_empty() {
       return;
     }
     let mut inner = self.lock_inner();
     remove_context_subdirs(&mut inner, dirs);
-    self.alias_routes.sync_from(&inner.state);
+    self.alias_routes.sync_from(&mut inner.state);
+  }
+
+  pub(crate) fn on_path_removed(&self, path: &InternedPath) {
+    if !self.is_non_recursive() {
+      return;
+    }
+    let norm = normalize_dir_path(path);
+    let mut inner = self.lock_inner();
+    remove_context_subdirs(&mut inner, std::slice::from_ref(&norm));
+    let failed = inner.migrate_removed_watched_paths(&norm);
+    self.alias_routes.sync_from(&mut inner.state);
+    drop(inner);
+    if failed {
+      self.invalidate_all();
+    }
   }
 
   #[inline(never)]
@@ -258,6 +301,9 @@ impl WatchEventSource {
         to_remove.push(d.clone());
       }
     }
+    if to_add.is_empty() && to_remove.is_empty() {
+      return Ok(());
+    }
     let res = install_context_subdirs_with_reclaim(&mut inner, &to_add, &to_remove);
     if res.is_ok() {
       for dir in to_remove {
@@ -267,7 +313,7 @@ impl WatchEventSource {
       }
       inner.unwatch_zero_refs();
     }
-    self.alias_routes.sync_from(&inner.state);
+    self.alias_routes.sync_from(&mut inner.state);
     drop(inner);
     self.finish_context_install(res)
   }
@@ -306,7 +352,7 @@ impl WatchEventSource {
         break;
       }
     }
-    self.alias_routes.sync_from(&inner.state);
+    self.alias_routes.sync_from(&mut inner.state);
     drop(inner);
     for m in missing {
       self.invalidate_path(&m);
@@ -371,7 +417,7 @@ impl WatchEventSource {
       inner.state.set_anchor_chain(&target, new_root, new_dirs);
     }
     inner.unwatch_zero_refs();
-    self.alias_routes.sync_from(&inner.state);
+    self.alias_routes.sync_from(&mut inner.state);
     drop(inner);
     if watch_failed {
       self.invalidate_all();
@@ -384,19 +430,19 @@ fn ensure_watches_with_reclaim(
   inner: &mut WatchInner,
   dirs: &InternedPathSet,
   mode: RecursiveMode,
-  obsolete_slots: &[usize],
+  obsolete_slots: impl FnOnce(&WatchInner) -> Vec<usize>,
 ) -> rspack_error::Result<()> {
-  let mut reclaimed = false;
+  let mut obsolete_fn = Some(obsolete_slots);
   for dir in dirs {
     match inner.ensure_logical_watch(dir, mode) {
       Ok(()) => {}
-      Err(err)
-        if !reclaimed
-          && matches!(err.kind, notify::ErrorKind::MaxFilesWatch)
-          && !obsolete_slots.is_empty() =>
-      {
-        reclaimed = true;
-        for &slot in obsolete_slots {
+      Err(err) if matches!(err.kind, notify::ErrorKind::MaxFilesWatch) => {
+        let obsolete = obsolete_fn.take().map_or_default(|f| f(inner));
+        if obsolete.is_empty() {
+          inner.unwatch_zero_refs();
+          return Err(rspack_error::error!(err.to_string()));
+        }
+        for slot in obsolete {
           inner.reclaim_slot(slot);
         }
         if let Err(retry_err) = inner.ensure_logical_watch(dir, mode) {
@@ -418,6 +464,7 @@ fn ensure_watches_with_reclaim(
 fn compute_logical_deltas(
   state: &WatchState,
   plans: &[(InternedPath, Option<PlannedTarget>)],
+  obsolete_subdirs: &[InternedPath],
 ) -> InternedPathMap<usize> {
   let mut logical_deltas: InternedPathMap<usize> = InternedPathMap::default();
   for (path, next) in plans {
@@ -432,14 +479,37 @@ fn compute_logical_deltas(
       }
     }
   }
+  for dir in obsolete_subdirs {
+    if state.context_subdirs.contains(dir) {
+      let entry = logical_deltas.entry(dir.clone()).or_default();
+      *entry = entry.wrapping_sub(1);
+    }
+  }
   logical_deltas
 }
 
+#[inline(never)]
 fn compute_obsolete_slots(
   inner: &WatchInner,
   logical_deltas: &InternedPathMap<usize>,
   needed_dirs: &InternedPathSet,
 ) -> Vec<usize> {
+  let mut candidates = Vec::new();
+  for (slot, entry) in inner.state.physical_watches.iter().enumerate() {
+    let Some(pw) = entry else {
+      continue;
+    };
+    let mut delta: isize = 0;
+    for d in &pw.logical_dirs {
+      delta += logical_deltas.get(d).copied().unwrap_or(0) as isize;
+    }
+    if (pw.total_refs as isize) + delta <= 0 {
+      candidates.push(slot);
+    }
+  }
+  if candidates.is_empty() {
+    return candidates;
+  }
   let mut needed_slots = vec![false; inner.state.physical_watches.len()];
   for dir in needed_dirs {
     let lookup = inner
@@ -449,23 +519,8 @@ fn compute_obsolete_slots(
       needed_slots[slot] = true;
     }
   }
-  let mut obsolete = Vec::new();
-  for (slot, entry) in inner.state.physical_watches.iter().enumerate() {
-    let Some(pw) = entry else {
-      continue;
-    };
-    if needed_slots[slot] {
-      continue;
-    }
-    let mut delta: isize = 0;
-    for d in &pw.logical_dirs {
-      delta += logical_deltas.get(d).copied().unwrap_or(0) as isize;
-    }
-    if (pw.total_refs as isize) + delta <= 0 {
-      obsolete.push(slot);
-    }
-  }
-  obsolete
+  candidates.retain(|&slot| !needed_slots[slot]);
+  candidates
 }
 
 #[inline(never)]
@@ -473,8 +528,9 @@ fn sync_non_recursive(
   inner: &mut WatchInner,
   plans: Vec<(InternedPath, Option<PlannedTarget>)>,
   invalidated: &InvalidatedPaths,
+  obsolete_subdirs: &[InternedPath],
 ) -> rspack_error::Result<()> {
-  let logical_deltas = compute_logical_deltas(&inner.state, &plans);
+  let logical_deltas = compute_logical_deltas(&inner.state, &plans, obsolete_subdirs);
   let mut dirs = InternedPathSet::default();
   for (_, next) in &plans {
     if let Some(target) = next {
@@ -507,9 +563,10 @@ fn sync_non_recursive(
       }
     }
   }
-  let obsolete = compute_obsolete_slots(inner, &logical_deltas, &dirs);
-  ensure_watches_with_reclaim(inner, &dirs, RecursiveMode::NonRecursive, &obsolete)?;
-  commit_non_recursive_plans(&mut inner.state, plans);
+  ensure_watches_with_reclaim(inner, &dirs, RecursiveMode::NonRecursive, |inner| {
+    compute_obsolete_slots(inner, &logical_deltas, &dirs)
+  })?;
+  commit_non_recursive_plans(&mut inner.state, plans, obsolete_subdirs);
   inner.unwatch_zero_refs();
   Ok(())
 }
@@ -532,15 +589,17 @@ fn sync_recursive_roots(
     }
   }
   let desired_roots = compute_recursive_roots(&inner.state.recursive_dir_refs, &dir_deltas);
-  let mut obsolete = Vec::new();
-  for (slot, entry) in inner.state.physical_watches.iter().enumerate() {
-    if let Some(pw) = entry
-      && !desired_roots.contains(&pw.watched_path)
-    {
-      obsolete.push(slot);
+  ensure_watches_with_reclaim(inner, &desired_roots, RecursiveMode::Recursive, |inner| {
+    let mut obsolete = Vec::new();
+    for (slot, entry) in inner.state.physical_watches.iter().enumerate() {
+      if let Some(pw) = entry
+        && !desired_roots.contains(&pw.watched_path)
+      {
+        obsolete.push(slot);
+      }
     }
-  }
-  ensure_watches_with_reclaim(inner, &desired_roots, RecursiveMode::Recursive, &obsolete)?;
+    obsolete
+  })?;
   commit_recursive_plans(&mut inner.state, plans, &desired_roots);
   inner.unwatch_zero_refs();
   Ok(())
@@ -549,6 +608,7 @@ fn sync_recursive_roots(
 fn commit_non_recursive_plans(
   state: &mut WatchState,
   plans: Vec<(InternedPath, Option<PlannedTarget>)>,
+  obsolete_subdirs: &[InternedPath],
 ) {
   for (path, next) in plans {
     state.symlink_dependent_paths.remove(&path);
@@ -571,6 +631,11 @@ fn commit_non_recursive_plans(
         state.adjust_logical_ref(&dir, 1);
         state.subscription_targets.insert(path, dir);
       }
+    }
+  }
+  for dir in obsolete_subdirs {
+    if state.context_subdirs.remove(dir) {
+      state.adjust_logical_ref(dir, -1);
     }
   }
 }

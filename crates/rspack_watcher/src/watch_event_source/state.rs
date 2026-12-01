@@ -188,6 +188,14 @@ pub(super) struct PhysicalWatch {
   pub(super) watched_path: InternedPath,
   pub(super) logical_dirs: InternedPathSet,
   pub(super) total_refs: usize,
+  pub(super) aliased: bool,
+}
+
+impl PhysicalWatch {
+  fn needs_alias_route(&self) -> bool {
+    self.logical_dirs.len() > 1
+      || (!self.logical_dirs.is_empty() && !self.logical_dirs.contains(&self.watched_path))
+  }
 }
 
 #[derive(Default)]
@@ -215,13 +223,15 @@ impl AliasRoutes {
     self.active.load(Ordering::Acquire)
   }
 
-  pub(super) fn sync_from(&self, state: &WatchState) {
+  pub(super) fn sync_from(&self, state: &mut WatchState) {
+    if !state.alias_dirty {
+      return;
+    }
+    state.alias_dirty = false;
     let mut map = self.map.lock().expect("alias routes poisoned");
     map.clear();
-    for pw in state.physical_watches.iter().flatten() {
-      if pw.logical_dirs.len() > 1
-        || (!pw.logical_dirs.is_empty() && !pw.logical_dirs.contains(&pw.watched_path))
-      {
+    for &slot in &state.aliased_slots {
+      if let Some(pw) = state.physical_watches[slot].as_ref() {
         map.insert(pw.watched_path.clone(), pw.logical_dirs.clone());
       }
     }
@@ -258,6 +268,9 @@ pub(super) struct WatchState {
   pub(super) logical_to_slot: InternedPathMap<usize>,
   pub(super) logical_refs: InternedPathMap<usize>,
   pub(super) physical_watches: Vec<Option<PhysicalWatch>>,
+  free_slots: Vec<usize>,
+  aliased_slots: Vec<usize>,
+  alias_dirty: bool,
   pub(super) watched_path_to_slot: InternedPathMap<usize>,
   #[cfg(any(unix, feature = "testing"))]
   pub(super) inode_to_slot: FxHashMap<(u64, u64), usize>,
@@ -273,7 +286,7 @@ pub(super) struct WatchState {
 
 impl WatchState {
   fn alloc_slot(&mut self, pw: PhysicalWatch) -> usize {
-    if let Some(slot) = self.physical_watches.iter().position(Option::is_none) {
+    if let Some(slot) = self.free_slots.pop() {
       self.physical_watches[slot] = Some(pw);
       slot
     } else {
@@ -281,6 +294,38 @@ impl WatchState {
       self.physical_watches.push(Some(pw));
       slot
     }
+  }
+
+  fn free_slot(&mut self, slot: usize) -> Option<PhysicalWatch> {
+    let pw = self.physical_watches[slot].take()?;
+    if pw.aliased {
+      if let Some(pos) = self.aliased_slots.iter().position(|&s| s == slot) {
+        self.aliased_slots.swap_remove(pos);
+      }
+      self.alias_dirty = true;
+    }
+    self.free_slots.push(slot);
+    Some(pw)
+  }
+
+  pub(super) fn sync_alias_slot(&mut self, slot: usize) {
+    let Some(pw) = self.physical_watches[slot].as_mut() else {
+      return;
+    };
+    let now = pw.needs_alias_route();
+    if !pw.aliased && !now {
+      return;
+    }
+    if !pw.aliased && now {
+      self.aliased_slots.push(slot);
+    } else if pw.aliased
+      && !now
+      && let Some(pos) = self.aliased_slots.iter().position(|&s| s == slot)
+    {
+      self.aliased_slots.swap_remove(pos);
+    }
+    pw.aliased = now;
+    self.alias_dirty = true;
   }
 
   pub(super) fn set_anchor_chain(
@@ -379,21 +424,24 @@ impl WatchInner {
     }
     let current_slot = self.lookup_slot(dir, lookup);
     let old_slot = self.state.logical_to_slot.get(dir).copied();
+    let slot_reusable = current_slot.is_some_and(|cs| {
+      self.state.physical_watches[cs].as_ref().is_some_and(|pw| {
+        pw.mode == mode
+          && (pw.watched_path == *dir
+            || self.backend.resolve_inode(&pw.watched_path, mode) == lookup)
+      })
+    });
 
     if let (Some(os), Some(cs)) = (old_slot, current_slot)
       && os == cs
-      && self.state.physical_watches[cs]
-        .as_ref()
-        .is_some_and(|pw| pw.mode == mode)
+      && slot_reusable
     {
       return Ok(());
     }
 
     let existing_refs = self.state.logical_refs.get(dir).copied().unwrap_or(0);
     if let Some(cs) = current_slot
-      && self.state.physical_watches[cs]
-        .as_ref()
-        .is_some_and(|pw| pw.mode == mode)
+      && slot_reusable
     {
       if let Some(os) = old_slot {
         self.detach_logical_from_slot(dir, os, existing_refs);
@@ -405,6 +453,7 @@ impl WatchInner {
       if pw.logical_dirs.insert(dir.clone()) {
         pw.total_refs += existing_refs;
       }
+      self.state.sync_alias_slot(cs);
       return Ok(());
     }
 
@@ -412,6 +461,15 @@ impl WatchInner {
       && Some(occupant) != current_slot
     {
       self.vacate_watched_path(dir, occupant, old_slot == Some(occupant), existing_refs);
+    }
+    if let Some(cs) = current_slot
+      && let Some(prev_path) = self.state.physical_watches[cs]
+        .as_ref()
+        .filter(|pw| pw.watched_path != *dir)
+        .map(|pw| pw.watched_path.clone())
+    {
+      self.backend.unwatch(&prev_path);
+      self.state.watched_path_to_slot.remove(&prev_path);
     }
 
     self.backend.watch(dir, mode)?;
@@ -437,6 +495,7 @@ impl WatchInner {
         pw.total_refs += existing_refs;
       }
       self.state.logical_to_slot.insert(dir.clone(), cs);
+      self.state.sync_alias_slot(cs);
       return Ok(());
     }
 
@@ -454,6 +513,7 @@ impl WatchInner {
       watched_path: dir.clone(),
       logical_dirs,
       total_refs: existing_refs,
+      aliased: false,
     });
     self.state.logical_to_slot.insert(dir.clone(), slot);
     self.state.watched_path_to_slot.insert(dir.clone(), slot);
@@ -466,7 +526,7 @@ impl WatchInner {
 
   #[inline(never)]
   fn drop_slot(&mut self, slot: usize, clear_refs: bool) {
-    let Some(pw) = self.state.physical_watches[slot].take() else {
+    let Some(pw) = self.state.free_slot(slot) else {
       return;
     };
     self.backend.unwatch(&pw.watched_path);
@@ -479,6 +539,7 @@ impl WatchInner {
       self.state.logical_to_slot.remove(&dir);
       if clear_refs {
         self.state.logical_refs.remove(&dir);
+        self.state.context_subdirs.remove(&dir);
       }
     }
   }
@@ -496,7 +557,59 @@ impl WatchInner {
     };
     if should_drop {
       self.drop_slot(slot, false);
+    } else {
+      self.state.sync_alias_slot(slot);
     }
+  }
+
+  #[inline(never)]
+  fn migrate_or_drop_slot(
+    &mut self,
+    slot: usize,
+    old_watched: &InternedPath,
+    old_mode: RecursiveMode,
+    replacement: Option<InternedPath>,
+  ) -> bool {
+    self.backend.unwatch(old_watched);
+    self.state.watched_path_to_slot.remove(old_watched);
+    let Some(replacement_path) = replacement else {
+      if let Some(removed) = self.state.free_slot(slot) {
+        #[cfg(any(unix, feature = "testing"))]
+        if let Some(ino) = removed.inode {
+          self.state.inode_to_slot.remove(&ino);
+        }
+        for alias in removed.logical_dirs {
+          self.state.logical_to_slot.remove(&alias);
+        }
+      }
+      return false;
+    };
+    if let Err(err) = self.backend.watch(&replacement_path, old_mode) {
+      tracing::warn!(
+        target: "rspack_watcher::watch_event_source",
+        path = ?replacement_path,
+        "failed to migrate surviving alias watch: {err:?}",
+      );
+      if let Some(removed) = self.state.free_slot(slot) {
+        #[cfg(any(unix, feature = "testing"))]
+        if let Some(ino) = removed.inode {
+          self.state.inode_to_slot.remove(&ino);
+        }
+        for alias in removed.logical_dirs {
+          self.state.logical_to_slot.remove(&alias);
+        }
+      }
+      return true;
+    }
+    if let Some(pw) = self.state.physical_watches[slot].as_mut() {
+      pw.watched_path = replacement_path.clone();
+      self
+        .state
+        .watched_path_to_slot
+        .insert(replacement_path, slot);
+      self.state.sync_alias_slot(slot);
+    }
+    false
   }
 
   #[inline(never)]
@@ -518,39 +631,51 @@ impl WatchInner {
       pw.total_refs = pw.total_refs.saturating_sub(existing_refs);
     }
     let old_mode = pw.mode;
-    let replacement = pw.logical_dirs.iter().next().cloned();
-    self.backend.unwatch(dir);
-    self.state.watched_path_to_slot.remove(dir);
+    let replacement = pw.logical_dirs.iter().find(|d| *d != dir).cloned();
+    self.migrate_or_drop_slot(occupant, dir, old_mode, replacement);
+  }
 
-    if let Some(replacement_path) = replacement {
-      if let Err(err) = self.backend.watch(&replacement_path, old_mode) {
-        tracing::warn!(
-          target: "rspack_watcher::watch_event_source",
-          path = ?replacement_path,
-          "failed to migrate surviving alias watch: {err:?}",
-        );
-        if let Some(removed) = self.state.physical_watches[occupant].take() {
-          #[cfg(any(unix, feature = "testing"))]
-          if let Some(ino) = removed.inode {
-            self.state.inode_to_slot.remove(&ino);
-          }
-          for alias in removed.logical_dirs {
-            self.state.logical_to_slot.remove(&alias);
-          }
-        }
-      } else if let Some(pw) = self.state.physical_watches[occupant].as_mut() {
-        pw.watched_path = replacement_path.clone();
-        self
-          .state
-          .watched_path_to_slot
-          .insert(replacement_path, occupant);
-      }
-    } else if let Some(_removed) = self.state.physical_watches[occupant].take() {
-      #[cfg(any(unix, feature = "testing"))]
-      if let Some(ino) = _removed.inode {
-        self.state.inode_to_slot.remove(&ino);
+  /// When a path is removed on disk (e.g. unlinking a watched symlink alias),
+  /// `notify` may silently revoke the underlying kernel watch. Migrate any
+  /// surviving physical slot whose `watched_path` lived under `removed_prefix`
+  /// onto a surviving logical alias outside the removed subtree (#89).
+  #[inline(never)]
+  pub(super) fn migrate_removed_watched_paths(&mut self, removed_prefix: &InternedPath) -> bool {
+    let mut affected = Vec::new();
+    if let Some(&slot) = self.state.watched_path_to_slot.get(removed_prefix) {
+      affected.push(slot);
+    }
+    for &slot in &self.state.aliased_slots {
+      if !affected.contains(&slot)
+        && let Some(pw) = self.state.physical_watches[slot].as_ref()
+        && (pw.watched_path == *removed_prefix
+          || pw
+            .watched_path
+            .as_path()
+            .starts_with(removed_prefix.as_path()))
+      {
+        affected.push(slot);
       }
     }
+    let mut failed = false;
+    for slot in affected {
+      let Some((old_watched, old_mode, replacement)) =
+        self.state.physical_watches[slot].as_ref().map(|pw| {
+          let replacement = pw
+            .logical_dirs
+            .iter()
+            .find(|d| *d != removed_prefix && !d.as_path().starts_with(removed_prefix.as_path()))
+            .cloned();
+          (pw.watched_path.clone(), pw.mode, replacement)
+        })
+      else {
+        continue;
+      };
+      if self.migrate_or_drop_slot(slot, &old_watched, old_mode, replacement) {
+        failed = true;
+      }
+    }
+    failed
   }
 
   pub(super) fn reclaim_slot(&mut self, slot: usize) {
@@ -569,6 +694,7 @@ impl WatchInner {
         && let Some(pw) = self.state.physical_watches[slot].as_mut()
       {
         pw.logical_dirs.remove(&dir);
+        self.state.sync_alias_slot(slot);
       }
       self.state.logical_refs.remove(&dir);
     }

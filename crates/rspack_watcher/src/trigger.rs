@@ -359,7 +359,7 @@ impl EventProcessor {
         }
       }
       if kind == FsEventKind::Remove {
-        source.unwatch_context_subdirs(&[normalize_dir_path(path)]);
+        source.on_path_removed(&normalize_dir_path(path));
       }
       if kind == FsEventKind::Remove
         || ((appeared || matches!(origin, Origin::Scan)) && is_dir_like)

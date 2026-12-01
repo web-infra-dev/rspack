@@ -449,7 +449,24 @@ impl FsWatcherInner {
     //     in flight for that write would then be suppressed as a duplicate.
     self.record_initial_file_mtimes();
 
-    self.watch_event_source.sync(self.path_manager.access())?;
+    if self.watch_event_source.is_non_recursive()
+      && !self.path_manager.access().directories().2.is_empty()
+    {
+      let obsolete_subdirs = self
+        .watch_event_source
+        .collect_obsolete_context_subdirs(|dir| {
+          self
+            .path_manager
+            .watchers
+            .get(dir)
+            .is_some_and(|watcher| watcher.parent_context.is_some())
+        });
+      self
+        .watch_event_source
+        .sync_with_obsolete_subdirs(self.path_manager.access(), &obsolete_subdirs)?;
+    } else {
+      self.watch_event_source.sync(self.path_manager.access())?;
+    }
     let changed_in_contexts = self.path_manager.scan_contexts(start_time).await;
     if self.watch_event_source.is_non_recursive() {
       let desired_subdirs: InternedPathSet = self
