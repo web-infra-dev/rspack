@@ -233,6 +233,7 @@ impl LocalIdentRenderCache {
 #[derive(Debug, Clone)]
 pub struct LocalIdentOptions<'a> {
   relative_resource: String,
+  relative_resource_for_hash: Option<String>,
   source: Arc<str>,
   /// With `[local]` in the template, `[hash]` shares one digest across local names.
   hash_without_local: OnceCell<RspackHashDigest>,
@@ -249,13 +250,33 @@ pub struct LocalIdentOptions<'a> {
 impl<'a> LocalIdentOptions<'a> {
   pub fn new(
     resource_data: &ResourceData,
+    match_resource: Option<&ResourceData>,
     source: Arc<str>,
     compiler_options: &'a CompilerOptions,
     generator_options: &'a CssModuleGeneratorOptions,
   ) -> Self {
+    let effective_resource = match_resource.unwrap_or(resource_data);
     // The shared identifier utility also normalizes Windows path separators.
     let relative_resource =
-      make_paths_relative(&compiler_options.context, resource_data.resource());
+      make_paths_relative(&compiler_options.context, effective_resource.resource());
+    let relative_resource_for_hash = if match_resource.is_some() {
+      // Align with css-loader: keep `matchResource` verbatim so inline
+      // `!=!` virtual modules (e.g. vue-loader / astroturf) do not collide.
+      None
+    } else if resource_data.get_scheme().is_none()
+      && let Some(path) = resource_data.path()
+      && !path.as_str().is_empty()
+      && path.as_str() != resource_data.resource()
+    {
+      // Align with css-loader: hash `resourcePath` without query/fragment
+      // so delivery-only queries like `?inline` produce matching hashes.
+      Some(make_paths_relative(
+        &compiler_options.context,
+        path.as_str(),
+      ))
+    } else {
+      None
+    };
 
     let local_ident_name = generator_options
       .local_ident_name
@@ -277,6 +298,7 @@ impl<'a> LocalIdentOptions<'a> {
 
     Self {
       relative_resource,
+      relative_resource_for_hash,
       source,
       hash_without_local: OnceCell::new(),
       render_cache: OnceCell::new(),
@@ -296,7 +318,11 @@ impl<'a> LocalIdentOptions<'a> {
     if !output.unique_name.is_empty() {
       hasher.write(output.unique_name.as_bytes());
     }
-    hasher.write(self.relative_resource.as_bytes());
+    let relative_resource = self
+      .relative_resource_for_hash
+      .as_deref()
+      .unwrap_or(&self.relative_resource);
+    hasher.write(relative_resource.as_bytes());
     if let Some(local) = local {
       hasher.write(local.as_bytes());
     }
