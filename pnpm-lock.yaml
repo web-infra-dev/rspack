@@ -625,6 +625,18 @@ catalogs:
       specifier: ^7.0.2
       version: 7.0.2
 
+overrides:
+  '@module-federation/runtime-core@2.9.5>@module-federation/error-codes:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-56b2eac/error-codes.tgz
+  '@module-federation/runtime-core@2.9.5>@module-federation/sdk:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-56b2eac/sdk.tgz
+  '@module-federation/runtime-tools@2.9.5>@module-federation/runtime:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-56b2eac/runtime.tgz
+  '@module-federation/runtime-tools@2.9.5>@module-federation/webpack-bundler-runtime:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-56b2eac/webpack-bundler-runtime.tgz
+  '@module-federation/runtime@2.9.5>@module-federation/error-codes:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-56b2eac/error-codes.tgz
+  '@module-federation/runtime@2.9.5>@module-federation/runtime-core:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-56b2eac/runtime-core.tgz
+  '@module-federation/runtime@2.9.5>@module-federation/sdk:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-56b2eac/sdk.tgz
+  '@module-federation/webpack-bundler-runtime@2.9.5>@module-federation/error-codes:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-56b2eac/error-codes.tgz
+  '@module-federation/webpack-bundler-runtime@2.9.5>@module-federation/runtime:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-56b2eac/runtime.tgz
+  '@module-federation/webpack-bundler-runtime@2.9.5>@module-federation/sdk:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-56b2eac/sdk.tgz
+
 patchedDependencies:
   tinypool@2.2.0: 548080e713f33357aa1db59dbc9b75996510a09716c1f650ef4341711dbfa0d2
   webpack-sources@3.7.1: 088e8c87509d422c2b5264a7a18661b16e56d5bb41a0e0c5dba854c5fab57323
@@ -1220,8 +1232,8 @@ importers:
         specifier: 'catalog:'
         version: 2.9.4
       '@module-federation/runtime-tools-layers':
-        specifier: npm:@module-federation/runtime-tools@2.9.5
-        version: '@module-federation/runtime-tools@2.9.5'
+        specifier: file:./fixtures/module-federation-runtime-56b2eac/runtime-tools.tgz
+        version: '@module-federation/runtime-tools@file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/runtime-tools.tgz'
       '@prefresh/core':
         specifier: 'catalog:'
         version: 1.5.11(preact@10.29.8)
@@ -2430,38 +2442,44 @@ packages:
   '@module-federation/error-codes@2.9.4':
     resolution: {integrity: sha512-4JjaxBlQisDfkCTnMC4BaHphJRnlIYeobBNCgYSQY8xSnh1Y6rFFBHX7gyObDTJk66IrAB765G7xA9VYCcLB/g==}
 
-  '@module-federation/error-codes@2.9.5':
-    resolution: {integrity: sha512-DKWEsUUBfC6Ob3KuJ8iiYszFJfuLx3oYYvQlCRNWhViT5qV3FMEvZloNdSh7sb0E1tUFAtFlLhJckbv7uerZIA==}
+  '@module-federation/error-codes@file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/error-codes.tgz':
+    resolution: {integrity: sha512-DKWEsUUBfC6Ob3KuJ8iiYszFJfuLx3oYYvQlCRNWhViT5qV3FMEvZloNdSh7sb0E1tUFAtFlLhJckbv7uerZIA==, tarball: file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/error-codes.tgz}
+    version: 2.9.5
 
   '@module-federation/runtime-core@2.9.4':
     resolution: {integrity: sha512-i2uEHkJGliwRmjb5ZOzWkA9xzTPwYjPMReqO0ZnIkpp0JuHaE4nDme9vacMnU2P4qRC2xzhGD0/Tb7uGUsUMtg==}
 
-  '@module-federation/runtime-core@2.9.5':
-    resolution: {integrity: sha512-q/Wu0nfVWvs98VRhtrkqNQumMcMEQiPgN4HtvJvlqqc1pPXEbfq7QC+jLUtszJcHbx9Vct1j4pIINDJUXC0LRQ==}
+  '@module-federation/runtime-core@file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/runtime-core.tgz':
+    resolution: {integrity: sha512-jVdX8J07brDh3mKLxXXXoEqB6KqaJqjsFoxWe4CNxHK8alIzcvD3uS5Uh6TXACSiCZ06uKkmq2+A3lwkUmirkg==, tarball: file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/runtime-core.tgz}
+    version: 2.9.5
 
   '@module-federation/runtime-tools@2.9.4':
     resolution: {integrity: sha512-dnC11AMYl5v4VLs3B6ubbDR64MfDX5LQxgffYDN7Dwha+2dyePwkA1BifIDxXekNahezw/0z184A4oarzki9gg==}
 
-  '@module-federation/runtime-tools@2.9.5':
-    resolution: {integrity: sha512-VrUuFqqKKGI+jrGedRWsEjlWESLm5NZkGQBM8n/ZRWmEhj1DHxauXcM6JzsSNkGIUK9Hkj220ZteY1h6knU78Q==}
+  '@module-federation/runtime-tools@file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/runtime-tools.tgz':
+    resolution: {integrity: sha512-6H/IjnFdYCqXGl1qiYHRzs76x6PxHoP7c582cbohnz4zQCDka++jmNFtWnexIeq0Z51P00Nu1FBIMrUqvYVzRA==, tarball: file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/runtime-tools.tgz}
+    version: 2.9.5
 
   '@module-federation/runtime@2.9.4':
     resolution: {integrity: sha512-iU5CqFNkmNVZHprp/glbaSn46q4/6PhSlMefrrzCBPMpoTd/pul+d+JbzQVHRtLv4w44SoGS+kFe3x9JF1BGog==}
 
-  '@module-federation/runtime@2.9.5':
-    resolution: {integrity: sha512-TcxsyuwfEJ04ePEFQOliGE6N5pngF6zlGe43MgXoR8/DxLSiaMoFze+tTL4MJT5kNZ8V0WyqOPuirck+JXx8/w==}
+  '@module-federation/runtime@file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/runtime.tgz':
+    resolution: {integrity: sha512-FXkwAfkG6s7q80E5ukPp5Iar+kgNnG0NZ7c20aJ7Yjo07xdzbGPpVLgtX9VJAmOGOXM21iETUHoIBeS2k0Cq4w==, tarball: file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/runtime.tgz}
+    version: 2.9.5
 
   '@module-federation/sdk@2.9.4':
     resolution: {integrity: sha512-o7VGOEXtM3ITWrYtFOiaB3y/ssFv6mLs5TBx6QEgwXVzm3URgVgqh1KR1husFa94GTheP4Ei8hq4/B6xMQpT8g==}
 
-  '@module-federation/sdk@2.9.5':
-    resolution: {integrity: sha512-tCmUb3uWD6I1NUVlocspj0Skl4WfA4jEUcF2RyybQkUUjRFY9moJaMbN7Y/g0MMivrvuG2zst4qpthP7bHAGpQ==}
+  '@module-federation/sdk@file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/sdk.tgz':
+    resolution: {integrity: sha512-tCmUb3uWD6I1NUVlocspj0Skl4WfA4jEUcF2RyybQkUUjRFY9moJaMbN7Y/g0MMivrvuG2zst4qpthP7bHAGpQ==, tarball: file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/sdk.tgz}
+    version: 2.9.5
 
   '@module-federation/webpack-bundler-runtime@2.9.4':
     resolution: {integrity: sha512-EL9XPf2voqB7p/Cb/PiNu+xy1BhL3fXNEMayoNGNE/L7Q/TdZemyVnj3Y1RKUYTm8QXaAcWkVbIgWIsdYiE7xQ==}
 
-  '@module-federation/webpack-bundler-runtime@2.9.5':
-    resolution: {integrity: sha512-rjebTWm/ue7mqCQWaRlUJdsGHU0fD5JV96eUwl3L+n55c9mA3gprAsAJ5Bmdxcqz+fDTpdb/Hs+W9BedwUx5Fg==}
+  '@module-federation/webpack-bundler-runtime@file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/webpack-bundler-runtime.tgz':
+    resolution: {integrity: sha512-u3jz0I4tLSS+DQUvQLTc/QQEjoAcit6YOqbpy+Umnf8Z4GExOYSmgqGeKd7kLF8eNqYqBSF2astBhvnOoV5LhQ==, tarball: file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/webpack-bundler-runtime.tgz}
+    version: 2.9.5
 
   '@napi-rs/cli@3.10.12':
     resolution: {integrity: sha512-8QDEW10Ld/uAemSP9g5WFIcmKh7I6PMA78ttc2UtZb+6cyAsX7RkVt2H5B658j7504R2JRE6JHs+b0WERHc+4w==}
@@ -9096,27 +9114,27 @@ snapshots:
 
   '@module-federation/error-codes@2.9.4': {}
 
-  '@module-federation/error-codes@2.9.5': {}
+  '@module-federation/error-codes@file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/error-codes.tgz': {}
 
   '@module-federation/runtime-core@2.9.4':
     dependencies:
       '@module-federation/error-codes': 2.9.4
       '@module-federation/sdk': 2.9.4
 
-  '@module-federation/runtime-core@2.9.5':
+  '@module-federation/runtime-core@file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/runtime-core.tgz':
     dependencies:
-      '@module-federation/error-codes': 2.9.5
-      '@module-federation/sdk': 2.9.5
+      '@module-federation/error-codes': file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/error-codes.tgz
+      '@module-federation/sdk': file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/sdk.tgz
 
   '@module-federation/runtime-tools@2.9.4':
     dependencies:
       '@module-federation/runtime': 2.9.4
       '@module-federation/webpack-bundler-runtime': 2.9.4
 
-  '@module-federation/runtime-tools@2.9.5':
+  '@module-federation/runtime-tools@file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/runtime-tools.tgz':
     dependencies:
-      '@module-federation/runtime': 2.9.5
-      '@module-federation/webpack-bundler-runtime': 2.9.5
+      '@module-federation/runtime': file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/runtime.tgz
+      '@module-federation/webpack-bundler-runtime': file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/webpack-bundler-runtime.tgz
 
   '@module-federation/runtime@2.9.4':
     dependencies:
@@ -9124,15 +9142,15 @@ snapshots:
       '@module-federation/runtime-core': 2.9.4
       '@module-federation/sdk': 2.9.4
 
-  '@module-federation/runtime@2.9.5':
+  '@module-federation/runtime@file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/runtime.tgz':
     dependencies:
-      '@module-federation/error-codes': 2.9.5
-      '@module-federation/runtime-core': 2.9.5
-      '@module-federation/sdk': 2.9.5
+      '@module-federation/error-codes': file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/error-codes.tgz
+      '@module-federation/runtime-core': file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/runtime-core.tgz
+      '@module-federation/sdk': file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/sdk.tgz
 
   '@module-federation/sdk@2.9.4': {}
 
-  '@module-federation/sdk@2.9.5': {}
+  '@module-federation/sdk@file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/sdk.tgz': {}
 
   '@module-federation/webpack-bundler-runtime@2.9.4':
     dependencies:
@@ -9140,11 +9158,11 @@ snapshots:
       '@module-federation/runtime': 2.9.4
       '@module-federation/sdk': 2.9.4
 
-  '@module-federation/webpack-bundler-runtime@2.9.5':
+  '@module-federation/webpack-bundler-runtime@file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/webpack-bundler-runtime.tgz':
     dependencies:
-      '@module-federation/error-codes': 2.9.5
-      '@module-federation/runtime': 2.9.5
-      '@module-federation/sdk': 2.9.5
+      '@module-federation/error-codes': file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/error-codes.tgz
+      '@module-federation/runtime': file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/runtime.tgz
+      '@module-federation/sdk': file:tests/rspack-test/fixtures/module-federation-runtime-56b2eac/sdk.tgz
 
   '@napi-rs/cli@3.10.12(@emnapi/core@2.0.0-beta.4)(@emnapi/runtime@2.0.0-beta.4)(@types/node@20.19.43)(emnapi@2.0.0-beta.4)(supports-color@8.1.1)':
     dependencies:

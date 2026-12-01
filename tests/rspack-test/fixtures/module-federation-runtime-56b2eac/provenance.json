@@ -1,0 +1,55 @@
+{
+  "repository": "https://github.com/module-federation/core",
+  "pullRequest": "https://github.com/module-federation/core/pull/5322",
+  "commit": "56b2eac4f446dd1ae8dca5948f427f2d50e53b5e",
+  "artifacts": [
+    {
+      "name": "@module-federation/error-codes",
+      "version": "2.9.5",
+      "file": "error-codes.tgz",
+      "url": "https://pkg.pr.new/module-federation/core/@module-federation/error-codes@56b2eac",
+      "integrity": "sha512-DKWEsUUBfC6Ob3KuJ8iiYszFJfuLx3oYYvQlCRNWhViT5qV3FMEvZloNdSh7sb0E1tUFAtFlLhJckbv7uerZIA==",
+      "bytes": 10063
+    },
+    {
+      "name": "@module-federation/runtime",
+      "version": "2.9.5",
+      "file": "runtime.tgz",
+      "url": "https://pkg.pr.new/module-federation/core/@module-federation/runtime@56b2eac",
+      "integrity": "sha512-FXkwAfkG6s7q80E5ukPp5Iar+kgNnG0NZ7c20aJ7Yjo07xdzbGPpVLgtX9VJAmOGOXM21iETUHoIBeS2k0Cq4w==",
+      "bytes": 8019
+    },
+    {
+      "name": "@module-federation/runtime-core",
+      "version": "2.9.5",
+      "file": "runtime-core.tgz",
+      "url": "https://pkg.pr.new/module-federation/core/@module-federation/runtime-core@56b2eac",
+      "integrity": "sha512-jVdX8J07brDh3mKLxXXXoEqB6KqaJqjsFoxWe4CNxHK8alIzcvD3uS5Uh6TXACSiCZ06uKkmq2+A3lwkUmirkg==",
+      "bytes": 177817
+    },
+    {
+      "name": "@module-federation/runtime-tools",
+      "version": "2.9.5",
+      "file": "runtime-tools.tgz",
+      "url": "https://pkg.pr.new/@module-federation/runtime-tools@56b2eac4f446dd1ae8dca5948f427f2d50e53b5e",
+      "integrity": "sha512-6H/IjnFdYCqXGl1qiYHRzs76x6PxHoP7c582cbohnz4zQCDka++jmNFtWnexIeq0Z51P00Nu1FBIMrUqvYVzRA==",
+      "bytes": 3877
+    },
+    {
+      "name": "@module-federation/sdk",
+      "version": "2.9.5",
+      "file": "sdk.tgz",
+      "url": "https://pkg.pr.new/module-federation/core/@module-federation/sdk@56b2eac",
+      "integrity": "sha512-tCmUb3uWD6I1NUVlocspj0Skl4WfA4jEUcF2RyybQkUUjRFY9moJaMbN7Y/g0MMivrvuG2zst4qpthP7bHAGpQ==",
+      "bytes": 80107
+    },
+    {
+      "name": "@module-federation/webpack-bundler-runtime",
+      "version": "2.9.5",
+      "file": "webpack-bundler-runtime.tgz",
+      "url": "https://pkg.pr.new/module-federation/core/@module-federation/webpack-bundler-runtime@56b2eac",
+      "integrity": "sha512-u3jz0I4tLSS+DQUvQLTc/QQEjoAcit6YOqbpy+Umnf8Z4GExOYSmgqGeKd7kLF8eNqYqBSF2astBhvnOoV5LhQ==",
+      "bytes": 55552
+    }
+  ]
+}
