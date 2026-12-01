@@ -43,9 +43,6 @@ impl Parse for DefineHookInput {
       "SeriesBail" => ExecKind::SeriesBail {
         ret: ExecKind::parse_ret(input)?,
       },
-      "SyncBail" => ExecKind::SyncBail {
-        ret: ExecKind::parse_ret(input)?,
-      },
       "SeriesWaterfall" => {
         let ret = match ExecKind::parse_ret(input)? {
           Some(t) => t,
@@ -312,7 +309,6 @@ impl DefineHookInput {
 enum ExecKind {
   Series,
   Sync,
-  SyncBail { ret: Option<TypePath> },
   SeriesBail { ret: Option<TypePath> },
   SeriesWaterfall { ret: TypePath },
   Parallel,
@@ -320,7 +316,7 @@ enum ExecKind {
 
 impl ExecKind {
   fn is_async(&self) -> bool {
-    !matches!(self, Self::Sync | Self::SyncBail { .. })
+    !matches!(self, Self::Sync)
   }
 
   pub fn parse_ret(input: ParseStream) -> Result<Option<TypePath>> {
@@ -335,7 +331,7 @@ impl ExecKind {
 
   pub fn return_type(&self) -> TokenStream {
     match self {
-      Self::SeriesBail { ret } | Self::SyncBail { ret } => {
+      Self::SeriesBail { ret } => {
         if let Some(ret) = ret {
           quote! { ::rspack_hook::__macro_helper::Result<std::option::Option<#ret>> }
         } else {
@@ -351,9 +347,7 @@ impl ExecKind {
 
   fn replace_inferred_lifetimes(&mut self, replacer: &mut InferredLifetimeReplacer) {
     match self {
-      Self::SeriesBail { ret: Some(ret) }
-      | Self::SyncBail { ret: Some(ret) }
-      | Self::SeriesWaterfall { ret } => {
+      Self::SeriesBail { ret: Some(ret) } | Self::SeriesWaterfall { ret } => {
         replacer.visit_type_path_mut(ret);
       }
       _ => {}
@@ -472,30 +466,6 @@ impl ExecKind {
             tap.run(#args)?;
           }
           Ok(())
-        }
-      }
-      Self::SyncBail { .. } => {
-        quote! {
-          if self.common.interceptor_count() == 0 {
-            for tap in &self.taps {
-              if let Some(res) = tap.run(#args)? {
-                return Ok(Some(res));
-              }
-            }
-            return Ok(None);
-          }
-
-          #additional_taps
-          for index in ::rspack_hook::merged_tap_indices_by_stage(self.common.tap_stages(), &additional_stages) {
-            if index.is_tap() {
-              if let Some(res) = self.taps[index.index()].run(#args)? {
-                return Ok(Some(res));
-              }
-            } else if let Some(res) = additional_taps[index.index()].run(#args)? {
-              return Ok(Some(res));
-            }
-          }
-          Ok(None)
         }
       }
       Self::SeriesBail { .. } => {

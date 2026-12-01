@@ -511,8 +511,9 @@ async fn js_chunk_hash(
 }
 
 #[plugin_hook(JavascriptModulesEmitCssImport for RslibPlugin, tracing = false)]
-fn emit_css_import(&self, _compilation: &Compilation) -> Result<Option<bool>> {
-  Ok(Some(true))
+fn emit_css_import(&self, _compilation: &Compilation, emit_css_import: &mut bool) -> Result<()> {
+  *emit_css_import = true;
+  Ok(())
 }
 
 impl Plugin for RslibPlugin {
