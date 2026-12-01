@@ -530,12 +530,6 @@ opt-level = "s"
 [profile.release.package.wasmprinter]
 opt-level = "s"
 
-[profile.release.package.jiff]
-opt-level = "s"
-
-[profile.release.package."jiff-core"]
-opt-level = "s"
-
 [profile.release.package.swc_typescript]
 opt-level = "s"
 
