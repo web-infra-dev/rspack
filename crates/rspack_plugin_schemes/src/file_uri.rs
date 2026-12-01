@@ -8,7 +8,14 @@ use rspack_error::{Result, ToStringResultToRspackResultExt, error};
 use rspack_fs::ReadableFileSystem;
 use rspack_hook::{plugin, plugin_hook};
 use rspack_paths::AssertUtf8;
+#[cfg(all(target_os = "macos", not(feature = "codspeed")))]
+use tokio::sync::Semaphore;
+#[cfg(all(not(target_family = "wasm"), not(feature = "codspeed")))]
+use tokio::task::spawn_blocking;
 use url::Url;
+
+#[cfg(all(target_os = "macos", not(feature = "codspeed")))]
+static READ_RESOURCE_SEMAPHORE: Semaphore = Semaphore::const_new(32);
 
 #[plugin]
 #[derive(Debug, Default)]
@@ -52,11 +59,32 @@ async fn read_resource(
     && let Some(resource_path) = resource_data.path()
     && !resource_path.as_str().is_empty()
   {
+    #[cfg(all(not(target_family = "wasm"), not(feature = "codspeed")))]
+    let result = {
+      #[cfg(target_os = "macos")]
+      let permit = READ_RESOURCE_SEMAPHORE
+        .acquire()
+        .await
+        .map_err(|e| error!("{e}, failed to acquire read_resource semaphore"))?;
+      let path = resource_path.to_owned();
+      let fs = Arc::clone(fs);
+      spawn_blocking(move || {
+        // Keep the permit if the caller is cancelled while the read is queued or running.
+        #[cfg(target_os = "macos")]
+        let _permit = permit;
+        fs.read_sync(path.as_path())
+      })
+      .await
+      .map_err(|e| error!("{e}, spawn task failed"))?
+    };
     #[cfg(all(not(target_family = "wasm"), feature = "codspeed"))]
+    // Keep CodSpeed benchmark file reads on the current runtime thread to avoid
+    // scheduling noise in simulation measurements.
     let result = fs.read_sync(resource_path);
-    #[cfg(not(all(not(target_family = "wasm"), feature = "codspeed")))]
+    #[cfg(target_family = "wasm")]
+    // Keep WASI filesystem access on the current thread. Under node:wasi,
+    // blocking workers may observe a different host-side WASI environment.
     let result = fs.read(resource_path).await;
-
     let result = result.map_err(|e| error!("{e}, failed to read {resource_path}"))?;
     return Ok(Some(Content::from(result)));
   }
