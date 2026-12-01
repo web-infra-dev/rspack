@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use rspack_collections::{IdentifierMap, IdentifierSet};
-use rspack_core::{Compilation, ModuleGraph, ModuleIdentifier, ModuleType};
+use rspack_core::{ChunkUkey, Compilation, ModuleGraph, ModuleIdentifier, ModuleType};
 use rspack_util::fx_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::{
@@ -12,7 +12,7 @@ use crate::{ShareScope, SharedIdentity};
 
 const HOT_UPDATE_SUFFIX: &str = ".hot-update";
 
-/// Cloned because one expose participates in multiple import and asset lookup maps.
+/// Cloned to associate one expose with each module it imports.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ExposeIdentity {
   pub(crate) path: String,
@@ -26,6 +26,20 @@ impl ExposeIdentity {
       layer: layer.map(str::to_string),
     }
   }
+}
+
+// Keep metadata and analysis state together so each identity needs only one lookup.
+pub(crate) struct ExposeInfo {
+  pub(crate) stats: StatsExpose,
+  pub(crate) import: String,
+  pub(crate) chunk: Option<ChunkUkey>,
+  pub(crate) fallback_chunk: Option<ChunkUkey>,
+}
+
+pub(crate) struct SharedInfo {
+  pub(crate) stats: StatsShared,
+  pub(crate) consumed_singleton: Option<bool>,
+  pub(crate) module_ids: IdentifierSet,
 }
 
 pub fn ensure_configured_remotes(
@@ -183,24 +197,28 @@ pub fn strip_ext(path: &str) -> String {
 }
 
 pub fn ensure_shared_entry<'a>(
-  shared_map: &'a mut HashMap<SharedIdentity, StatsShared>,
+  shared_map: &'a mut HashMap<SharedIdentity, SharedInfo>,
   identity: &SharedIdentity,
   container_name: &str,
-) -> &'a mut StatsShared {
+) -> &'a mut SharedInfo {
   shared_map
     .entry(identity.clone())
-    .or_insert_with(|| StatsShared {
-      id: compose_shared_id(container_name, identity),
-      name: identity.share_key.clone(),
-      version: String::new(),
-      requiredVersion: None,
-      layer: identity.layer.clone(),
-      share_scope: manifest_share_scope(identity),
-      // default singleton to true
-      singleton: Some(true),
-      assets: super::data::StatsAssetsGroup::default(),
-      usedIn: Vec::new(),
-      usedExports: Vec::new(),
+    .or_insert_with(|| SharedInfo {
+      stats: StatsShared {
+        id: compose_shared_id(container_name, identity),
+        name: identity.share_key.clone(),
+        version: String::new(),
+        requiredVersion: None,
+        layer: identity.layer.clone(),
+        share_scope: manifest_share_scope(identity),
+        // default singleton to true
+        singleton: Some(true),
+        assets: super::data::StatsAssetsGroup::default(),
+        usedIn: Vec::new(),
+        usedExports: Vec::new(),
+      },
+      consumed_singleton: None,
+      module_ids: IdentifierSet::default(),
     })
 }
 
@@ -233,8 +251,8 @@ pub fn record_shared_usage(
 }
 
 pub fn collect_expose_requirements(
-  shared_map: &mut HashMap<SharedIdentity, StatsShared>,
-  exposes_map: &mut HashMap<ExposeIdentity, StatsExpose>,
+  shared_map: &mut HashMap<SharedIdentity, SharedInfo>,
+  exposes_map: &mut HashMap<ExposeIdentity, ExposeInfo>,
   links: Vec<(SharedIdentity, ModuleIdentifier)>,
   expose_identities_by_module: &IdentifierMap<Vec<ExposeIdentity>>,
   expose_module_paths: &IdentifierMap<String>,
@@ -294,6 +312,7 @@ pub fn collect_expose_requirements(
     let Some(shared) = shared_map.get_mut(&identity) else {
       continue;
     };
+    let shared = &mut shared.stats;
     let Some(expose_identities) = reachable_exposes.get(&module_id) else {
       continue;
     };
@@ -304,6 +323,7 @@ pub fn collect_expose_requirements(
       let Some(expose) = exposes_map.get_mut(*expose_identity) else {
         continue;
       };
+      let expose = &mut expose.stats;
       if !expose.requires.contains(&shared.name) {
         expose.requires.push(shared.name.clone());
       }

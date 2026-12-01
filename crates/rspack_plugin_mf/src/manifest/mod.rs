@@ -31,9 +31,9 @@ use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
 use rspack_util::fx_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use utils::{
-  ExposeIdentity, collect_entry_files, collect_expose_requirements, compose_id_with_separator,
-  compose_shared_id, ensure_configured_remotes, ensure_shared_entry, filter_assets, is_hot_file,
-  manifest_share_scope, record_shared_usage, strip_ext,
+  ExposeIdentity, ExposeInfo, SharedInfo, collect_entry_files, collect_expose_requirements,
+  compose_id_with_separator, compose_shared_id, ensure_configured_remotes, ensure_shared_entry,
+  filter_assets, is_hot_file, manifest_share_scope, record_shared_usage, strip_ext,
 };
 
 use crate::{
@@ -319,17 +319,11 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
         })
     };
 
-    let mut exposes_map: HashMap<ExposeIdentity, StatsExpose> = HashMap::default();
-    let mut expose_imports: HashMap<ExposeIdentity, String> = HashMap::default();
+    let mut exposes_map: HashMap<ExposeIdentity, ExposeInfo> = HashMap::default();
     let mut expose_identities_by_module: IdentifierMap<Vec<ExposeIdentity>> = Default::default();
     let mut expose_module_paths: IdentifierMap<String> = Default::default();
-    let mut expose_chunk_keys: HashMap<ExposeIdentity, rspack_core::ChunkUkey> = HashMap::default();
-    let mut expose_fallback_chunk_keys: HashMap<ExposeIdentity, rspack_core::ChunkUkey> =
-      HashMap::default();
-    let mut shared_map: HashMap<SharedIdentity, StatsShared> = HashMap::default();
-    let mut consumed_singletons: HashMap<SharedIdentity, bool> = HashMap::default();
+    let mut shared_map: HashMap<SharedIdentity, SharedInfo> = HashMap::default();
     let mut shared_usage_links: Vec<(SharedIdentity, ModuleIdentifier)> = Vec::new();
-    let mut shared_module_targets: HashMap<SharedIdentity, IdentifierSet> = HashMap::default();
     let mut module_ids_by_name: HashMap<String, ModuleIdentifier> = HashMap::default();
     let mut remote_module_ids: Vec<ModuleIdentifier> = Vec::new();
     let mut container_entry_module: Option<ModuleIdentifier> = None;
@@ -394,7 +388,6 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           let expose_file_key = strip_ext(import);
           let expose_layer = options.layer.clone();
           let expose_identity = ExposeIdentity::new(expose_key, expose_layer.as_deref());
-          expose_imports.insert(expose_identity.clone(), expose_file_key);
           let expose_block = blocks
             .get(index)
             .and_then(|block_id| module_graph.block_by_id(block_id));
@@ -421,9 +414,8 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
               expose_identities.push(expose_identity.clone());
             }
           }
-          exposes_map
-            .entry(expose_identity.clone())
-            .or_insert(StatsExpose {
+          let expose = exposes_map.entry(expose_identity).or_insert(ExposeInfo {
+            stats: StatsExpose {
               path: expose_key.clone(),
               file: expose_block
                 .and_then(|block| block.get_dependency_ids().next())
@@ -439,7 +431,12 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
               requires: Vec::new(),
               required_shared: Vec::new(),
               assets: StatsAssetsGroup::default(),
-            });
+            },
+            import: String::new(),
+            chunk: None,
+            fallback_chunk: None,
+          });
+          expose.import = expose_file_key;
 
           if let Some(block_id) = blocks.get(index)
             && let Some(chunk_group) = compilation
@@ -476,7 +473,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
                 })
               })
             {
-              expose_chunk_keys.insert(expose_identity.clone(), *chunk_key);
+              expose.chunk = Some(*chunk_key);
             }
 
             if let Some(chunk_key) = chunk_group.chunks.iter().find(|chunk_key| {
@@ -487,7 +484,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
                 .and_then(|chunk| chunk.name())
                 .is_some()
             }) {
-              expose_fallback_chunk_keys.insert(expose_identity, *chunk_key);
+              expose.fallback_chunk = Some(*chunk_key);
             }
           }
         }
@@ -502,7 +499,8 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 
       if let Some(provide) = module.as_any().downcast_ref::<ProvideSharedModule>() {
         let identity = provide.shared_identity();
-        let entry = ensure_shared_entry(&mut shared_map, &identity, &container_name);
+        let shared = ensure_shared_entry(&mut shared_map, &identity, &container_name);
+        let entry = &mut shared.stats;
         if entry.version.is_empty() {
           entry.version = provide.manifest_version().to_owned();
         }
@@ -516,7 +514,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
             entry.version = cfg_ver;
           }
         }
-        let targets = shared_module_targets.entry(identity.clone()).or_default();
+        let targets = &mut shared.module_ids;
         for connection in module_graph.get_outgoing_connections(&module_identifier) {
           let referenced = *connection.module_identifier();
           if should_collect_module(&referenced) {
@@ -556,11 +554,9 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
             target_ids.insert(resolved);
           }
         }
-        shared_module_targets
-          .entry(identity.clone())
-          .or_default()
-          .extend(target_ids);
-        let entry = ensure_shared_entry(&mut shared_map, &identity, &container_name);
+        let shared = ensure_shared_entry(&mut shared_map, &identity, &container_name);
+        shared.module_ids.extend(target_ids);
+        let entry = &mut shared.stats;
         if entry.requiredVersion.is_none() && required.is_some() {
           entry.requiredVersion = required;
         }
@@ -591,7 +587,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
         let singleton = find_shared_option(&configured_identity)
           .and_then(|s| s.singleton)
           .unwrap_or(true);
-        consumed_singletons.insert(identity, singleton);
+        shared.consumed_singleton = Some(singleton);
       }
     }
 
@@ -605,9 +601,9 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
     );
     let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
     let mut shared_asset_files: HashSet<String> = HashSet::default();
-    for (identity, module_ids) in shared_module_targets {
+    for shared in shared_map.values_mut() {
       let mut chunk_ids = HashSet::default();
-      for module_id in module_ids {
+      for module_id in std::mem::take(&mut shared.module_ids) {
         for chunk_ukey in chunk_graph.get_module_chunks(module_id).iter() {
           chunk_ids.insert(*chunk_ukey);
           let chunk = compilation
@@ -641,17 +637,14 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
       assets.css.r#async.clear();
       shared_asset_files.extend(assets.js.sync.iter().cloned());
       shared_asset_files.extend(assets.css.sync.iter().cloned());
-      if let Some(shared_entry) = shared_map.get_mut(&identity) {
-        shared_entry.assets = assets;
-      }
+      shared.stats.assets = assets;
     }
 
-    for (expose_identity, expose) in exposes_map.iter_mut() {
-      let Some(expose_file_key) = expose_imports.get(expose_identity) else {
-        continue;
-      };
-      let chunk_keys = expose_chunk_keys
-        .get(expose_identity)
+    for expose in exposes_map.values_mut() {
+      let expose_file_key = &expose.import;
+      let chunk_keys = expose
+        .chunk
+        .as_ref()
         .or_else(|| {
           compilation
             .build_chunk_graph_artifact
@@ -667,11 +660,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
               (!chunks.is_empty()).then(|| chunks.iter().copied().collect())
             })
         })
-        .or_else(|| {
-          expose_fallback_chunk_keys
-            .get(expose_identity)
-            .map(|chunk_key| vec![*chunk_key])
-        })
+        .or_else(|| expose.fallback_chunk.map(|chunk_key| vec![chunk_key]))
         .unwrap_or_default();
 
       let mut assets = empty_assets_group();
@@ -690,13 +679,13 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           collect_assets_from_chunk(compilation, &chunk_key, &entry_files),
         );
       }
-      expose.assets = assets;
+      expose.stats.assets = assets;
     }
 
     // Finish protecting every expose before filtering assets shared between them.
     for expose in exposes_map.values_mut() {
-      filter_assets(&mut expose.assets, &entry_files, &shared_asset_files, true);
-      normalize_assets_group(&mut expose.assets);
+      filter_assets(&mut expose.stats.assets, &entry_files, &shared_asset_files, true);
+      normalize_assets_group(&mut expose.stats.assets);
     }
 
     if let Some(module_id) = container_entry_module
@@ -717,6 +706,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 
       normalize_assets_group(&mut entry_assets);
       for expose in exposes_map.values_mut() {
+        let expose = &mut expose.stats;
         let is_empty = expose.assets.js.sync.is_empty()
           && expose.assets.js.r#async.is_empty()
           && expose.assets.css.sync.is_empty()
@@ -784,7 +774,8 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 
     let exposes = exposes_map
       .into_values()
-      .map(|mut expose| {
+      .map(|expose| {
+        let mut expose = expose.stats;
         expose.requires.sort_unstable();
         expose.required_shared.sort_unstable_by(|a, b| {
           a.name
@@ -801,11 +792,12 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
       })
       .collect::<Vec<_>>();
     let shared = shared_map
-      .into_iter()
-      .map(|(identity, mut v)| {
+      .into_values()
+      .map(|shared| {
+        let mut v = shared.stats;
         // Consumer options take precedence regardless of module traversal order.
-        if let Some(singleton) = consumed_singletons.get(&identity) {
-          v.singleton = Some(*singleton);
+        if let Some(singleton) = shared.consumed_singleton {
+          v.singleton = Some(singleton);
         }
         v.usedIn.sort_unstable();
         v.usedIn.dedup();
