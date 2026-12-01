@@ -684,7 +684,12 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 
     // Finish protecting every expose before filtering assets shared between them.
     for expose in exposes_map.values_mut() {
-      filter_assets(&mut expose.stats.assets, &entry_files, &shared_asset_files, true);
+      filter_assets(
+        &mut expose.stats.assets,
+        &entry_files,
+        &shared_asset_files,
+        true,
+      );
       normalize_assets_group(&mut expose.stats.assets);
     }
 
