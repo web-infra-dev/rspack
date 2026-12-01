@@ -7,13 +7,20 @@
  * Copyright (c) JS Foundation and other contributors
  * https://github.com/webpack/webpack/blob/main/LICENSE
  */
-import type { JsStats, JsStatsError } from '@rspack/binding';
+import type {
+  JsStats,
+  JsStatsCompilation,
+  JsStatsError,
+} from '@rspack/binding';
 import { HookMap, SyncBailHook, SyncWaterfallHook } from '@rspack/lite-tapable';
 
 import type { Compilation } from '../Compilation';
-import type { StatsFactoryCompilation } from './StatsReasonTable';
 import { type Comparator, concatComparators } from '../util/comparators';
 import { type GroupConfig, smartGrouping } from '../util/smartGrouping';
+import type { StatsModuleList } from './StatsModuleTable';
+
+export const STATS_MODULE_LIST = Symbol('moduleList');
+export const STATS_MODULE_ROW = Symbol('moduleRow');
 
 export type KnownStatsFactoryContext = {
   type: string;
@@ -25,7 +32,10 @@ export type KnownStatsFactoryContext = {
   // runtime?: RuntimeSpec | undefined;
   cachedGetErrors?: ((arg0: Compilation) => JsStatsError[]) | undefined;
   cachedGetWarnings?: ((arg0: Compilation) => JsStatsError[]) | undefined;
-  getStatsCompilation: (compilation: Compilation) => StatsFactoryCompilation;
+  [STATS_MODULE_LIST]?: StatsModuleList | undefined;
+  /** Original row in the binding's module data. */
+  [STATS_MODULE_ROW]?: number | undefined;
+  getStatsCompilation: (compilation: Compilation) => JsStatsCompilation;
   getInner: (compilation: Compilation) => JsStats;
 };
 
@@ -295,14 +305,17 @@ export class StatsFactory {
       [type]: data,
     };
     if (Array.isArray(data)) {
+      const statsModuleList = baseContext[STATS_MODULE_LIST];
+      const moduleList =
+        statsModuleList?.modules === data ? statsModuleList : undefined;
       // run filter on unsorted items
       const items = this._forEachLevelFilter(
         this.hooks.filter,
         this._caches.filter,
         type,
-        data,
-        (h, r, idx, i) => h.call(r, context, idx, i),
-        true,
+        moduleList ? moduleList.sourceOffsets() : data,
+        (h, r, idx, i) => h.call(moduleList ? data[r] : r, context, idx, i),
+        !moduleList,
       );
 
       // sort items
@@ -311,7 +324,8 @@ export class StatsFactory {
         h.call(comparators, context),
       );
       if (comparators.length > 0) {
-        items.sort(concatComparators(...comparators));
+        const compare = concatComparators(...comparators);
+        items.sort(moduleList ? (a, b) => compare(data[a], data[b]) : compare);
       }
 
       // run filter on sorted items
@@ -320,21 +334,26 @@ export class StatsFactory {
         this._caches.filterSorted,
         type,
         items,
-        (h, r, idx, i) => h.call(r, context, idx, i),
+        (h, r, idx, i) => h.call(moduleList ? data[r] : r, context, idx, i),
         false,
       );
 
       // for each item
       const itemTypes = this._getItemTypes(type);
-      let resultItems = items2.map((item, i) => {
+      let resultItems = items2.map((entry, i) => {
+        const item = moduleList ? data[entry] : entry;
         const itemContext: {
           [key: string]: any;
+          [STATS_MODULE_ROW]?: number | undefined;
           _index: number;
           type: string;
         } = {
           ...context,
           _index: i,
         };
+        if (moduleList) {
+          itemContext[STATS_MODULE_ROW] = moduleList.firstModuleRow + entry;
+        }
 
         // run getItemName
         const itemName = this._forEachLevel(

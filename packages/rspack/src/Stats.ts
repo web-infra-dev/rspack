@@ -15,10 +15,6 @@ import {
   canCreateDefaultStatsJson,
   createDefaultStatsJson,
 } from './stats/DefaultStatsFactoryPlugin';
-import {
-  restoreStatsReasons,
-  type StatsFactoryCompilation,
-} from './stats/StatsReasonTable';
 import type { StatsCompilation } from './stats/statsFactoryUtils';
 
 export type {
@@ -97,13 +93,16 @@ export class Stats {
       !forToString &&
       createStatsFactory === originalCreateStatsFactory &&
       canCreateDefaultStatsJson(rootCompilation);
-    const statsCompilationMap = new Map<Compilation, StatsFactoryCompilation>();
+    const statsCompilationMap = new Map<
+      Compilation,
+      binding.JsStatsCompilation
+    >();
 
     const context = {
       compilation: rootCompilation,
       getStatsCompilation: (
         compilation: Compilation,
-      ): StatsFactoryCompilation => {
+      ): binding.JsStatsCompilation => {
         if (statsCompilationMap.has(compilation)) {
           return statsCompilationMap.get(compilation)!;
         }
@@ -125,7 +124,6 @@ export class Stats {
         const innerStats = this.#getInnerByCompilation(compilation);
         options.warnings = false;
         const innerStatsCompilation = innerStats.toJson(options);
-        if (!useDefaultStatsJson) restoreStatsReasons(innerStatsCompilation);
         statsCompilationMap.set(compilation, innerStatsCompilation);
         return innerStatsCompilation;
       },
@@ -154,13 +152,16 @@ export class Stats {
 
     const statsPrinter = this.compilation.createStatsPrinter(options);
 
-    const statsCompilationMap = new Map<Compilation, StatsFactoryCompilation>();
+    const statsCompilationMap = new Map<
+      Compilation,
+      binding.JsStatsCompilation
+    >();
 
     const stats = statsFactory.create('compilation', this.compilation, {
       compilation: this.compilation,
       getStatsCompilation: (
         compilation: Compilation,
-      ): StatsFactoryCompilation => {
+      ): binding.JsStatsCompilation => {
         if (statsCompilationMap.has(compilation)) {
           return statsCompilationMap.get(compilation)!;
         }
@@ -181,7 +182,6 @@ export class Stats {
         }
         const innerStats = this.#getInnerByCompilation(compilation);
         const innerStatsCompilation = innerStats.toJson(options);
-        restoreStatsReasons(innerStatsCompilation);
         statsCompilationMap.set(compilation, innerStatsCompilation);
         return innerStatsCompilation;
       },

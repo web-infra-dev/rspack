@@ -104,7 +104,7 @@ export default {
             id: 'parent',
           };
           const rawModule = {
-            commonAttributes: { reasons: [] },
+            reasons: [],
             issuerDescriptor: descriptor,
             issuerPath: [{ moduleDescriptor: descriptor }],
           };
@@ -145,12 +145,13 @@ export default {
             compilation.createStatsOptions(options, {}),
           );
           assert(packedStats.reasonTable?.records.length);
+          assert(packedStats.moduleData?.reasonViewIds?.length);
           assert(
-            packedStats.modules?.every(
-              (module) => !('reasons' in module.commonAttributes),
-            ),
+            packedStats.modules?.every((module) => !('reasons' in module)),
           );
           const rawStats = nativeStats.toJson(publicOptions);
+          assert.equal(rawStats.reasonTable, undefined);
+          assert.equal(rawStats.moduleData?.reasonViewIds, undefined);
           const lazyFactory = compilation.createStatsFactory(publicOptions);
           lazyFactory.hooks.extract
             .for('compilation')
@@ -225,10 +226,8 @@ export default {
                     raw,
                     context.getStatsCompilation(compilation),
                   );
-                  assert(!('reasonTable' in raw));
                   for (const module of raw.modules ?? []) {
                     assert(!('reasonViewId' in module));
-                    assert(Array.isArray(module.commonAttributes.reasons));
                   }
                 });
               factory.hooks.extract

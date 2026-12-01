@@ -1386,7 +1386,7 @@ export interface JsStatsChunk {
   rendered: boolean
   sizes: Array<JsStatsSize>
   origins: Array<JsOriginRecord>
-  modules?: Array<JsStatsModule>
+  moduleListId?: number
 }
 
 export interface JsStatsChunkGroup {
@@ -1419,10 +1419,15 @@ export interface JsStatsCompilation {
   entrypoints?: Array<JsStatsChunkGroup>
   errors: Array<JsStatsError>
   hash?: string
-  modules?: Array<JsStatsModule>
+  /**
+   * The shared snapshot table, addressed by snapshot index. The top-level
+   * module list occupies the first `moduleData.moduleRowOffsets[1]` entries.
+   */
+  modules?: Array<ModuleSnapshot>
+  moduleData?: JsStatsModuleData
+  reasonTable?: JsStatsReasonTable
   namedChunkGroups?: Array<JsStatsChunkGroup>
   warnings: Array<JsStatsError>
-  reasonTable?: JsStatsReasonTable
 }
 
 export interface JsStatsError {
@@ -1446,42 +1451,57 @@ export interface JsStatsGetAssets {
   assetsByChunkName: Array<JsStatsAssetsByChunkName>
 }
 
-export interface JsStatsModule {
-  commonAttributes: JsStatsModuleCommonAttributes
-  reasonViewId?: number
-  dependent?: boolean
-  issuerDescriptor?: JsModuleDescriptor
-  issuerPath?: Array<JsStatsModuleIssuer>
-  usedExports?: string | Array<string>
-  modules?: Array<JsStatsModule>
-}
-
-export interface JsStatsModuleCommonAttributes {
-  type: string
-  moduleType: string
-  layer?: string
-  size: number
-  sizes: Array<JsStatsSize>
-  built: boolean
-  codeGenerated: boolean
-  buildTimeExecuted: boolean
-  cached: boolean
-  moduleDescriptor?: JsModuleDescriptor
-  nameForCondition?: string
-  preOrderIndex?: number
-  postOrderIndex?: number
-  cacheable?: boolean
-  optional?: boolean
-  orphan?: boolean
-  failed?: boolean
-  errors?: number
-  warnings?: number
-  chunks?: Array<string | number> | undefined
-  assets?: Array<string>
-  providedExports?: Array<string>
-  optimizationBailout?: Array<string>
-  depth?: number
-  source?: string | Buffer
+/**
+ * Module lists for one stats compilation, stored in contiguous module rows.
+ * A `module_row` identifies one list entry. Its `snapshot_index` addresses
+ * `JsStatsCompilation::modules`, where several rows can share a snapshot.
+ *
+ * - Compilation modules use list ID 1.
+ * - Chunk modules use the chunk's `module_list_id`.
+ * - Nested modules use `nested_module_list_ids[parent_module_row]`.
+ *
+ * A nonzero list ID `id` selects the half-open row range
+ * `module_row_offsets[id - 1]..module_row_offsets[id]`. The top-level module
+ * count is `module_row_offsets[1]` (zero when only chunk modules are requested).
+ *
+ * ```text
+ *                        | compilation | chunk | nested
+ * list ID                |      1      |   2   |   3
+ * module_row             |     0 1     |  2 3  |   4
+ * snapshot_index         |     0 1     |  1 2  |   0
+ *
+ * modules                 = [A, B, C]
+ * module_row_offsets      = [0, 2, 4, 5]
+ * snapshot_indices        = [1, 2, 0]       (module rows 2..5)
+ * nested_module_list_ids  = [0, 0, 0, 3, 0] (C owns the nested list)
+ * ```
+ *
+ * With `chunk.module_list_id = Some(2)`, the chunk covers
+ * `module_row_offsets[1]..module_row_offsets[2]`, or `2..4`.
+ * Module row 3 resolves to C via `snapshot_indices[3 - 2] = 2`.
+ * C's nested list ID is `nested_module_list_ids[3] = 3`, which covers `4..5`.
+ */
+export interface JsStatsModuleData {
+  /**
+   * For a top-level entry, `snapshot_index = module_row`. For a chunk or
+   * nested entry, read `snapshot_indices[module_row - top_level_module_count]`.
+   */
+  snapshotIndices: Uint32Array
+  /** Module row boundaries for each list. List ID 0 means no list. */
+  moduleRowOffsets: Uint32Array
+  /** Dependency status indexed by module row (0 absent, 1 false, 2 true). */
+  dependent?: Uint8Array
+  /** Reason view IDs indexed by module row. Zero means an empty reason list. */
+  reasonViewIds?: Uint32Array
+  /**
+   * Used exports indexed by snapshot index. Codes 0, 1, 2, and 3 mean
+   * absent, null, false, and true. Other codes select `export_lists[code - 4]`.
+   */
+  usedExports?: Uint32Array
+  /** Export name arrays referenced by `used_exports`. */
+  exportLists?: Array<Array<string>>
+  /** Nested list IDs indexed by the parent module row. Zero means no nested list. */
+  nestedModuleListIds?: Uint32Array
 }
 
 export interface JsStatsModuleIssuer {
@@ -1651,6 +1671,36 @@ export declare function moduleSetBuildInfo(module: Module, value: BuildInfo): vo
 export declare function moduleSetFactoryMeta(module: Module, factoryMeta: JsFactoryMeta): void
 
 export declare function moduleSize(module: Module, ty?: string | null): number
+
+export interface ModuleSnapshot {
+  type: string
+  moduleType: string
+  layer?: string
+  size: number
+  sizes: Array<JsStatsSize>
+  built: boolean
+  codeGenerated: boolean
+  buildTimeExecuted: boolean
+  cached: boolean
+  moduleDescriptor?: JsModuleDescriptor
+  nameForCondition?: string
+  preOrderIndex?: number
+  postOrderIndex?: number
+  cacheable?: boolean
+  optional?: boolean
+  orphan?: boolean
+  failed?: boolean
+  errors?: number
+  warnings?: number
+  chunks?: Array<string | number> | undefined
+  assets?: Array<string>
+  providedExports?: Array<string>
+  optimizationBailout?: Array<string>
+  depth?: number
+  source?: string | Buffer
+  issuerDescriptor?: JsModuleDescriptor
+  issuerPath?: Array<JsStatsModuleIssuer>
+}
 
 /**
  * Module Resolution Options

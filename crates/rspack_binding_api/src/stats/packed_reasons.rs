@@ -7,13 +7,13 @@ use napi::{
 use napi_derive::napi;
 use rspack_collections::{Identifier, IdentifierMap};
 use rspack_core::{
-  RuntimeSpec, StatsModule, StatsReasonList, StatsReasonRequest, StatsReasonViewRequest,
+  RuntimeSpec, StatsChunk, StatsModule, StatsReasonList, StatsReasonRequest, StatsReasonViewRequest,
 };
 use rustc_hash::FxHashMap as HashMap;
 
 use super::{
-  CowStrWrapper, JsModuleDescriptor, JsModuleDescriptorWrapper, JsStatsModule,
-  MODULE_DESCRIPTOR_REFS, ScopedArray, to_js_module_id,
+  CowStrWrapper, JsModuleDescriptor, JsModuleDescriptorWrapper, MODULE_DESCRIPTOR_REFS,
+  to_js_module_id, with_stats_handle_scope,
 };
 
 #[derive(Default)]
@@ -22,10 +22,44 @@ pub(super) struct ReasonRequests {
   pub(super) lists: Vec<StatsReasonRequest>,
   pub(super) runtimes: Vec<RuntimeSpec>,
   pub(super) view_count: usize,
+  // The module table consumes these in depth-first conversion order and stores
+  // them by module row, since the same snapshot can have several reason views.
+  pub(super) module_views: Vec<u32>,
 }
 
 impl ReasonRequests {
-  pub(super) fn view(&mut self, module: &StatsModule<'_>, runtime: Option<usize>) -> u32 {
+  pub(super) fn add_chunks(&mut self, chunks: &[StatsChunk<'_>]) {
+    let mut runtime_indices = HashMap::default();
+    for chunk in chunks {
+      let Some(modules) = &chunk.modules else {
+        continue;
+      };
+      let mut runtime = chunk
+        .runtime
+        .iter()
+        .map(|name| name.as_str())
+        .collect::<Vec<_>>();
+      runtime.sort_unstable();
+      let index = *runtime_indices.entry(runtime).or_insert_with(|| {
+        let index = self.runtimes.len();
+        self.runtimes.push(chunk.runtime.clone());
+        index
+      });
+      self.add_list(modules, Some(index));
+    }
+  }
+
+  pub(super) fn add_list(&mut self, modules: &[StatsModule<'_>], runtime: Option<usize>) {
+    for module in modules {
+      let view = self.view(module, runtime);
+      self.module_views.push(view);
+      if let Some(modules) = &module.modules {
+        self.add_list(modules, runtime);
+      }
+    }
+  }
+
+  fn view(&mut self, module: &StatsModule<'_>, runtime: Option<usize>) -> u32 {
     let Some(target) = module.reason_target else {
       return 0;
     };
@@ -121,29 +155,46 @@ impl<'a> Tables<'a> {
 pub(super) struct PackedReasons<'a> {
   pub(super) table: JsStatsReasonTable<'a>,
   seeds: Vec<Vec<JsModuleDescriptorWrapper<'a>>>,
+  module_views: std::vec::IntoIter<u32>,
 }
 
 impl<'a> PackedReasons<'a> {
-  pub(super) fn seed_modules(&mut self, modules: &mut ScopedArray<JsStatsModule<'a>>) {
-    for module in &mut modules.0 {
-      if let Some(view) = module.reason_view_id.filter(|view| *view != 0) {
-        let list = self.table.views[(view as usize - 1) * 3] as usize;
-        let seeds = std::mem::take(&mut self.seeds[list]);
-        if !seeds.is_empty() {
-          module.common_attributes.reason_descriptors = Some(seeds.into_boxed_slice());
-        }
-      }
-      if let Some(modules) = &mut module.modules {
-        self.seed_modules(modules);
-      }
+  pub(super) fn next_module(&mut self) -> (u32, Vec<JsModuleDescriptorWrapper<'a>>) {
+    let view = self
+      .module_views
+      .next()
+      .expect("module row has a reason view");
+    let seeds = if view == 0 {
+      Vec::new()
+    } else {
+      let list = self.table.views[(view as usize - 1) * 3] as usize;
+      std::mem::take(&mut self.seeds[list])
+    };
+    (view, seeds)
+  }
+}
+
+pub(super) fn seed_descriptors(
+  env: napi_env,
+  descriptors: Vec<JsModuleDescriptorWrapper<'_>>,
+) -> napi::Result<()> {
+  for descriptor in descriptors {
+    let id = descriptor.raw().identifier.raw();
+    if !MODULE_DESCRIPTOR_REFS.with(|refs| refs.borrow().contains_key(&id)) {
+      with_stats_handle_scope(env, || {
+        unsafe { ToNapiValue::to_napi_value(env, descriptor) }?;
+        Ok(())
+      })?;
     }
   }
+  Ok(())
 }
 
 impl<'a> PackedReasons<'a> {
   pub(super) fn from_lists(
     lists: Vec<StatsReasonList<'a>>,
     view_count: usize,
+    module_views: Vec<u32>,
     origin_chunk_count: impl Fn(Identifier) -> Option<u32>,
   ) -> Self {
     let count: usize = lists.iter().map(|list| list.reasons.len()).sum();
@@ -240,6 +291,7 @@ impl<'a> PackedReasons<'a> {
         order: (!order.is_empty()).then(|| Uint32Array::new(order)),
       },
       seeds,
+      module_views: module_views.into_iter(),
     }
   }
 }

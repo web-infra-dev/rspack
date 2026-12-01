@@ -1,11 +1,4 @@
-import type {
-  JsModuleDescriptor,
-  JsStatsChunk,
-  JsStatsCompilation,
-  JsStatsModule,
-  JsStatsModuleCommonAttributes,
-  JsStatsReasonTable,
-} from '@rspack/binding';
+import type { JsModuleDescriptor, JsStatsReasonTable } from '@rspack/binding';
 
 export interface RawStatsModuleReason {
   active: boolean;
@@ -16,24 +9,6 @@ export interface RawStatsModuleReason {
   userRequest?: string;
   explanation?: string;
   loc?: string;
-}
-
-type StatsFactoryModuleAttributes = JsStatsModuleCommonAttributes & {
-  reasons?: RawStatsModuleReason[];
-};
-
-export interface StatsFactoryModule extends JsStatsModule {
-  commonAttributes: StatsFactoryModuleAttributes;
-  modules?: StatsFactoryModule[];
-}
-
-interface StatsFactoryChunk extends JsStatsChunk {
-  modules?: StatsFactoryModule[];
-}
-
-export interface StatsFactoryCompilation extends JsStatsCompilation {
-  modules?: StatsFactoryModule[];
-  chunks?: StatsFactoryChunk[];
 }
 
 export const REASON_RECORD_WIDTH = 6;
@@ -101,50 +76,25 @@ function decodeRawReasons(
   return reasons;
 }
 
-export function restoreStatsReasons(
-  compilation: StatsFactoryCompilation,
-): void {
-  const { reasonTable } = compilation;
-  if (!reasonTable) return;
-  // Preserve exactly the sharing already established by the binding.
-  const restored = new WeakMap<
-    JsStatsModuleCommonAttributes,
-    StatsFactoryModuleAttributes
-  >();
-  const restore = (modules: StatsFactoryModule[] | undefined) => {
-    if (!modules) return;
-    for (const module of modules) {
-      const { reasonViewId, commonAttributes } = module;
-      if (reasonViewId !== undefined) {
-        let attributes = restored.get(commonAttributes);
-        if (!attributes) {
-          // Insert reasons before the fields that followed it in the binding.
-          const {
-            providedExports,
-            optimizationBailout,
-            depth,
-            source,
-            ...head
-          } = commonAttributes;
-          attributes = head;
-          attributes.reasons = decodeRawReasons(reasonTable, reasonViewId);
-          if (providedExports !== undefined)
-            attributes.providedExports = providedExports;
-          if (optimizationBailout !== undefined)
-            attributes.optimizationBailout = optimizationBailout;
-          if (depth !== undefined) attributes.depth = depth;
-          if (source !== undefined) attributes.source = source;
-          restored.set(commonAttributes, attributes);
-        }
-        module.commonAttributes = attributes;
-        delete module.reasonViewId;
-      }
-      restore(module.modules);
-    }
-  };
-  restore(compilation.modules);
-  if (compilation.chunks) {
-    for (const chunk of compilation.chunks) restore(chunk.modules);
+const rawReasonsByTable = new WeakMap<
+  JsStatsReasonTable,
+  Map<number, RawStatsModuleReason[]>
+>();
+
+export function getRawStatsReasons(
+  table: JsStatsReasonTable,
+  viewId: number,
+): RawStatsModuleReason[] {
+  if (viewId === 0) return [];
+  let rawReasonsByView = rawReasonsByTable.get(table);
+  if (!rawReasonsByView) {
+    rawReasonsByView = new Map();
+    rawReasonsByTable.set(table, rawReasonsByView);
   }
-  delete compilation.reasonTable;
+  let reasons = rawReasonsByView.get(viewId);
+  if (!reasons) {
+    reasons = decodeRawReasons(table, viewId);
+    rawReasonsByView.set(viewId, reasons);
+  }
+  return reasons;
 }

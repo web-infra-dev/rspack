@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import type { ModuleSnapshot } from '@rspack/binding';
 import { type Compiler, EntryPlugin, type RspackOptions } from '@rspack/core';
 
 export default {
@@ -15,52 +16,47 @@ export default {
             compilation.hooks.statsFactory.tap(
               'ChildIssuerContract',
               (factory) => {
-                const seen = new WeakSet<object>();
-                const records = new WeakSet<object>();
+                const pathsByModule = new Map<string, object>();
                 factory.hooks.extract
-                  .for('module$visible')
-                  .tap('ChildIssuerContract', (_object, module, context) => {
-                    const issuerPath = module.issuerPath;
-                    if (!Array.isArray(issuerPath)) return;
-                    assert(
-                      !seen.has(issuerPath),
-                      'custom hooks must receive independent raw issuer paths',
-                    );
-                    seen.add(issuerPath);
-                    for (const issuer of issuerPath) {
-                      assert(
-                        !records.has(issuer),
-                        'custom hooks must receive independent raw issuer records',
+                  .for('module')
+                  .tap(
+                    'ChildIssuerContract',
+                    (_object, module: ModuleSnapshot, context) => {
+                      const { issuerPath, moduleDescriptor } = module;
+                      if (
+                        !context.compilation.compiler.isChild() ||
+                        !issuerPath?.length
+                      ) {
+                        return;
+                      }
+                      const name = moduleDescriptor?.name;
+                      assert(name === './first.js' || name === './second.js');
+                      const previousPath = pathsByModule.get(name);
+                      if (previousPath) {
+                        assert.strictEqual(issuerPath, previousPath);
+                      } else {
+                        pathsByModule.set(name, issuerPath);
+                      }
+                      assert.deepEqual(
+                        issuerPath.map(({ moduleDescriptor }) => ({
+                          identifier: path.relative(
+                            compiler.context,
+                            moduleDescriptor.identifier,
+                          ),
+                          name: moduleDescriptor.name,
+                          id: moduleDescriptor.id,
+                        })),
+                        [
+                          {
+                            identifier: 'child-entry.js',
+                            name: './child-entry.js',
+                            id: './child-entry.js',
+                          },
+                        ],
                       );
-                      records.add(issuer);
-                    }
-                    if (
-                      !context.compilation.compiler.isChild() ||
-                      issuerPath.length === 0
-                    ) {
-                      return;
-                    }
-                    const name = module.commonAttributes.moduleDescriptor?.name;
-                    assert(name === './first.js' || name === './second.js');
-                    assert.deepEqual(
-                      issuerPath.map(({ moduleDescriptor }) => ({
-                        identifier: path.relative(
-                          compiler.context,
-                          moduleDescriptor.identifier,
-                        ),
-                        name: moduleDescriptor.name,
-                        id: moduleDescriptor.id,
-                      })),
-                      [
-                        {
-                          identifier: 'child-entry.js',
-                          name: './child-entry.js',
-                          id: './child-entry.js',
-                        },
-                      ],
-                    );
-                    childCalls.set(name, (childCalls.get(name) ?? 0) + 1);
-                  });
+                      childCalls.set(name, (childCalls.get(name) ?? 0) + 1);
+                    },
+                  );
               },
             );
           },
