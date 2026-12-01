@@ -66,6 +66,7 @@ impl Default for DirectoryAnalyzer {
     let (tx, events) = unbounded_channel();
     let trigger = Arc::new(Trigger::new(Arc::clone(&paths), tx));
     let source = WatchEventSource::new_planning(Arc::clone(&trigger));
+    paths.attach_source(Arc::downgrade(&source));
     let scan_tx = trigger.backfill_sender();
     Self {
       paths,
@@ -86,12 +87,37 @@ impl DirectoryAnalyzer {
     Self::with_mode_and_mock(WatchBackendMode::RecursiveRoots)
   }
 
+  pub fn with_ignored_and_mock(ignored: crate::FsWatcherIgnored) -> (Self, Arc<MockBackend>) {
+    let paths = Arc::new(PathManager::new(ignored).with_follow_symlinks(true));
+    let (tx, events) = unbounded_channel();
+    let trigger = Arc::new(Trigger::new(Arc::clone(&paths), tx));
+    let mock = Arc::new(MockBackend::default());
+    let source = WatchEventSource::new_with_mock(
+      WatchBackendMode::NonRecursivePerDir,
+      Arc::clone(&trigger),
+      Arc::clone(&mock),
+    );
+    paths.attach_source(Arc::downgrade(&source));
+    let scan_tx = trigger.backfill_sender();
+    (
+      Self {
+        paths,
+        trigger,
+        source,
+        scan_tx,
+        events,
+      },
+      mock,
+    )
+  }
+
   fn with_mode_and_mock(mode: WatchBackendMode) -> (Self, Arc<MockBackend>) {
     let paths = Arc::new(PathManager::default().with_follow_symlinks(true));
     let (tx, events) = unbounded_channel();
     let trigger = Arc::new(Trigger::new(Arc::clone(&paths), tx));
     let mock = Arc::new(MockBackend::default());
     let source = WatchEventSource::new_with_mock(mode, Arc::clone(&trigger), Arc::clone(&mock));
+    paths.attach_source(Arc::downgrade(&source));
     let scan_tx = trigger.backfill_sender();
     (
       Self {
@@ -128,6 +154,14 @@ impl DirectoryAnalyzer {
 
   pub fn active_patterns(&self) -> Vec<(InternedPath, RecursiveMode)> {
     self.source.active_patterns()
+  }
+
+  pub fn physical_watch_count(&self) -> usize {
+    self.source.physical_watch_count()
+  }
+
+  pub async fn scan_contexts(&self, start_time: SystemTime) -> Vec<InternedPath> {
+    self.paths.scan_contexts(start_time).await
   }
 
   pub fn analyze(&self) -> Vec<(InternedPath, RecursiveMode)> {

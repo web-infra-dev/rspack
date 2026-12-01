@@ -3,7 +3,13 @@ mod scan;
 mod time_info;
 mod update;
 
-use std::{fmt::Debug, ops::Deref, path::Path, sync::Arc, time::SystemTime};
+use std::{
+  fmt::Debug,
+  ops::Deref,
+  path::Path,
+  sync::{Arc, OnceLock, Weak},
+  time::SystemTime,
+};
 
 use dashmap::setref::multiple::RefMulti;
 use rspack_error::Result;
@@ -15,6 +21,7 @@ use super::{FsWatcherIgnored, ignored::IgnoredMatcher};
 use crate::{
   directory_watcher::WatcherSubKind,
   time::{FileRecord, ReportedBaseline},
+  watch_event_source::WatchEventSource,
   watcher_manager::*,
 };
 
@@ -187,6 +194,7 @@ pub(crate) struct PathManager {
   /// The `followSymlinks` watch option: the context scan descends into
   /// symlinked directories, as watchpack does.
   follow_symlinks: bool,
+  source: OnceLock<Weak<WatchEventSource>>,
 }
 
 impl Default for PathManager {
@@ -212,7 +220,12 @@ impl PathManager {
       registered_context_children: InternedPathDashMap::default(),
       index_lock: std::sync::Mutex::default(),
       follow_symlinks: false,
+      source: OnceLock::new(),
     }
+  }
+
+  pub(crate) fn attach_source(&self, source: Weak<WatchEventSource>) {
+    let _ = self.source.set(source);
   }
 
   pub fn with_follow_symlinks(mut self, follow_symlinks: bool) -> Self {

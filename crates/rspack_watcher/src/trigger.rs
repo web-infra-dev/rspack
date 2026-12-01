@@ -330,7 +330,15 @@ impl EventProcessor {
         .as_ref()
         .is_some_and(|meta| meta.is_dir() || meta.is_symlink());
       if kind != FsEventKind::Remove && is_dir_like {
-        let mut pending = vec![normalize_dir_path(path)];
+        let norm = normalize_dir_path(path);
+        if let Err(err) = source.refresh_dir_watches_under(&norm) {
+          tracing::warn!(
+            target: "rspack_watcher::trigger",
+            path = ?path,
+            "failed to refresh directory watch: {err:?}",
+          );
+        }
+        let mut pending = vec![norm];
         let mut subdirs = Vec::new();
         while let Some(dir) = pending.pop() {
           if let Some(watcher) = self.path_manager.watchers.get(&dir) {

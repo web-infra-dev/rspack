@@ -194,6 +194,7 @@ impl FsWatcher {
       options.poll_interval,
       trigger.clone(),
     );
+    path_manager.attach_source(Arc::downgrade(&watch_event_source));
     let paused = Arc::new(AtomicBool::new(false));
     let executor = Executor::new(rx, options.aggregate_timeout, Arc::clone(&paused));
     let aggregated = executor.aggregated();

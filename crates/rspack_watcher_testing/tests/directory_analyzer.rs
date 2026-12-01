@@ -159,7 +159,7 @@ async fn test_invalidation_recomputes_the_existing_ancestor_and_watch_mode() {
   assert_nr(&d, std::slice::from_ref(&base_ip));
   fs::create_dir_all(&nested).expect("create nearer ancestor");
   d.invalidate_path(&parent);
-  sync_assert_nr(&d, &[nested]).await;
+  sync_assert_nr(&d, &[base_ip.clone(), parent.clone(), nested]).await;
   fs::remove_dir_all(&parent).expect("remove nearer ancestor");
   d.invalidate_path(&parent);
   sync_assert_nr(&d, &[base_ip]).await;
@@ -317,13 +317,22 @@ mod symlinks {
       create_dir_with_sub(&target, has_sub);
       let replacement = target.with_file_name("replacement");
       create_dir_with_sub(&replacement, !has_sub);
-      let exp = |sub| [ip(&project, if sub { "link/sub" } else { "link" })];
+      let link = ip(&project, "link");
+      let link_sub = ip(&project, "link/sub");
       let a = DirectoryAnalyzer::default();
       add_miss(&a, &ip(&project, "link/sub/a.js")).await;
-      assert_nr(&a, &exp(has_sub));
+      if has_sub {
+        assert_nr(&a, std::slice::from_ref(&link_sub));
+      } else {
+        assert_nr(&a, std::slice::from_ref(&link));
+      }
       fs::remove_file(project.join("link")).expect("remove link");
       std::os::unix::fs::symlink(&replacement, project.join("link")).expect("retarget link");
-      sync_assert_nr(&a, &exp(!has_sub)).await;
+      if has_sub {
+        sync_assert_nr(&a, &[link]).await;
+      } else {
+        sync_assert_nr(&a, &[link, link_sub]).await;
+      }
     }
   }
 
@@ -344,23 +353,25 @@ mod symlinks {
   #[tokio::test]
   async fn test_dangling_symlink_recovery_refreshes_an_unchanged_missing_dependency() {
     let (_temp, project, target) = external_link();
+    let project_ip = InternedPath::from(project.clone());
     let missing = ip(&project, "link/a.js");
     let a = DirectoryAnalyzer::default();
     add_miss(&a, &missing).await;
-    assert_nr(&a, &[InternedPath::from(project.clone())]);
+    assert_nr(&a, std::slice::from_ref(&project_ip));
     fs::create_dir(&target).expect("create target");
     assert!(!missing.exists());
-    sync_assert_nr(&a, &[ip(&project, "link")]).await;
+    sync_assert_nr(&a, &[project_ip, ip(&project, "link")]).await;
   }
 
   #[tokio::test]
   async fn test_file_target_becoming_a_directory_refreshes_a_descendant_dependency() {
     let (_temp, project, target) = external_link_with_file();
+    let project_ip = InternedPath::from(project.clone());
     let a = DirectoryAnalyzer::default();
     add_miss(&a, &ip(&project, "link/a.js")).await;
-    assert_nr(&a, &[InternedPath::from(project.clone())]);
+    assert_nr(&a, std::slice::from_ref(&project_ip));
     replace_file_with_dir(&target);
-    sync_assert_nr(&a, &[ip(&project, "link")]).await;
+    sync_assert_nr(&a, &[project_ip, ip(&project, "link")]).await;
   }
 
   #[tokio::test]
@@ -418,11 +429,35 @@ async fn test_dynamic_ancestor_anchoring_advances_and_retreats_without_recursive
 
   let rename_to = EventKind::Modify(ModifyKind::Name(RenameMode::To));
   let rm_dir = EventKind::Remove(RemoveKind::Folder);
-  for (create, target, prev, kind) in [
-    (true, &dir_a, &base, EventKind::Create(CreateKind::Folder)),
-    (true, &dir_b, &dir_a, rename_to),
-    (false, &dir_b, &dir_a, rm_dir),
-    (false, &dir_a, &base, rm_dir),
+  for (create, target, expected_active, expected_op, kind) in [
+    (
+      true,
+      &dir_a,
+      vec![base.clone(), dir_a.clone()],
+      watch_nr(dir_a.clone()),
+      EventKind::Create(CreateKind::Folder),
+    ),
+    (
+      true,
+      &dir_b,
+      vec![base.clone(), dir_a.clone(), dir_b.clone()],
+      watch_nr(dir_b.clone()),
+      rename_to,
+    ),
+    (
+      false,
+      &dir_b,
+      vec![base.clone(), dir_a.clone()],
+      WatchOp::Unwatch(dir_b.clone()),
+      rm_dir,
+    ),
+    (
+      false,
+      &dir_a,
+      vec![base.clone()],
+      WatchOp::Unwatch(dir_a.clone()),
+      rm_dir,
+    ),
   ] {
     if create {
       fs::create_dir(target).expect("mkdir");
@@ -430,19 +465,17 @@ async fn test_dynamic_ancestor_anchoring_advances_and_retreats_without_recursive
       fs::remove_dir(target).expect("rmdir");
     }
     emit_and_wait(&mut a, kind, target).await;
-    let (active, unwatched) = if create {
-      (target, prev)
-    } else {
-      (prev, target)
-    };
-    assert_eq!(a.active_patterns(), vec![nr(active.clone())]);
-    assert_eq!(
-      mock.take_ops(),
-      vec![
-        watch_nr(active.clone()),
-        WatchOp::Unwatch(unwatched.clone())
-      ]
-    );
+    let actual: InternedPathSet = a
+      .active_patterns()
+      .into_iter()
+      .map(|(p, m)| {
+        assert_eq!(m, RecursiveMode::NonRecursive);
+        p
+      })
+      .collect();
+    let expected: InternedPathSet = expected_active.into_iter().collect();
+    assert_eq!(actual, expected);
+    assert_eq!(mock.take_ops(), vec![expected_op]);
   }
 }
 

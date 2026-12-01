@@ -58,6 +58,7 @@ impl PathManager {
         }
         ancestry.push(real);
       }
+      self.watch_dir_before_scan(&dir);
       let Ok(entries) = std::fs::read_dir(&dir_os) else {
         continue;
       };
@@ -111,6 +112,35 @@ impl PathManager {
       }
     }
     changed
+  }
+
+  fn watch_dir_before_scan(&self, dir: &InternedPath) {
+    let Some(source) = self.source.get().and_then(std::sync::Weak::upgrade) else {
+      return;
+    };
+    if !source.is_non_recursive() {
+      return;
+    }
+    let norm = crate::watcher_manager::normalize_dir_path(dir);
+    let is_subdir = self
+      .watchers
+      .get(&norm)
+      .is_some_and(|watcher| watcher.parent_context.is_some());
+    if is_subdir {
+      if let Err(err) = source.watch_context_subdirs(&[norm]) {
+        tracing::warn!(
+          target: "rspack_watcher::scan",
+          path = ?dir,
+          "failed to watch context subdirectory before scan: {err:?}",
+        );
+      }
+    } else if let Err(err) = source.refresh_dir_watches_under(&norm) {
+      tracing::warn!(
+        target: "rspack_watcher::scan",
+        path = ?dir,
+        "failed to refresh context watch before scan: {err:?}",
+      );
+    }
   }
 
   /// The scan awaits the `ignored` predicate, so it can outlive the context it
