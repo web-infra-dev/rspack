@@ -17,7 +17,6 @@ import * as swc from '../swc';
 import { cleverMerge } from '../util/cleverMerge';
 import { createHash } from '../util/createHash';
 import { absolutify, contextify } from '../util/identifier';
-import { memoize } from '../util/memoize';
 import {
   createCodeFilterTextCache,
   invalidateCodeFilterTextCache,
@@ -59,27 +58,10 @@ const loadLoaderAsync: (
   loaderContext: any,
 ) => Promise<void> = promisify(loadLoader);
 
-function dirname(path: string) {
-  if (path === '/') return '/';
-  const i = path.lastIndexOf('/');
-  const j = path.lastIndexOf('\\');
-  const i2 = path.indexOf('/');
-  const j2 = path.indexOf('\\');
-  const idx = i > j ? i : j;
-  const idx2 = i > j ? i2 : j2;
-  if (idx < 0) return path;
-  if (idx === idx2) return path.slice(0, idx + 1);
-  return path.slice(0, idx);
-}
-
 async function loaderImpl(
   { args, loaderContext, loaderState }: WorkerOptions,
   sendRequest: SendRequestFunction,
 ) {
-  //
-  const resourcePath = loaderContext.resourcePath;
-  const contextDirectory = resourcePath ? dirname(resourcePath) : null;
-
   // @ts-expect-error `loaderContext.parallel` only works with loaders in worker
   loaderContext.parallel = true;
   loaderContext.dependency = loaderContext.addDependency =
@@ -257,25 +239,17 @@ async function loaderImpl(
     },
   };
 
-  const getAbsolutify = memoize(() => absolutify.bindCache({}));
-  const getAbsolutifyInContext = memoize(() =>
-    absolutify.bindContextCache(contextDirectory!, {}),
-  );
-  const getContextify = memoize(() => contextify.bindCache({}));
-  const getContextifyInContext = memoize(() =>
-    contextify.bindContextCache(contextDirectory!, {}),
-  );
+  let absolutifyRequest: ReturnType<typeof absolutify.bindCache> | undefined;
+  let contextifyRequest: ReturnType<typeof contextify.bindCache> | undefined;
 
   loaderContext.utils = {
     absolutify: (context, request) => {
-      return context === contextDirectory
-        ? getAbsolutifyInContext()(request)
-        : getAbsolutify()(context, request);
+      absolutifyRequest ??= absolutify.bindCache(undefined);
+      return absolutifyRequest(context, request);
     },
     contextify: (context, request) => {
-      return context === contextDirectory
-        ? getContextifyInContext()(request)
-        : getContextify()(context, request);
+      contextifyRequest ??= contextify.bindCache(undefined);
+      return contextifyRequest(context, request);
     },
     createHash: (type) => {
       return createHash(

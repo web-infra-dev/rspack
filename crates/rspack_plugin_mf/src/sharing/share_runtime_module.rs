@@ -5,7 +5,7 @@ use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   CodeGenerationDataItem, Compilation, ModuleId, RuntimeGlobals, RuntimeModule,
   RuntimeModuleGenerateContext, RuntimeModuleRuntimeRequirements, RuntimeTemplate, SourceType,
-  impl_runtime_module,
+  impl_runtime_module, runtime_module_template,
 };
 use rspack_plugin_runtime::{
   extract_runtime_globals_from_ejs, extract_runtime_module_variables_from_ejs,
@@ -64,12 +64,7 @@ impl RuntimeModule for ShareRuntimeModule {
     }
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(
-      self.id().to_string(),
-      INITIALIZE_SHARING_TEMPLATE.to_string(),
-    )]
-  }
+  runtime_module_template!(source = INITIALIZE_SHARING_TEMPLATE);
 
   async fn generate(
     &self,

@@ -220,7 +220,7 @@ async fn read_resource(
   resource_data: &ResourceData,
   _fs: &Arc<dyn ReadableFileSystem>,
 ) -> Result<Option<Content>> {
-  if (resource_data.get_scheme().is_http() || resource_data.get_scheme().is_https())
+  if matches!(resource_data.get_scheme(), Scheme::Http | Scheme::Https)
     && EXTERNAL_HTTP_REQUEST.is_match(resource_data.resource())
   {
     let content_result =

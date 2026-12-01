@@ -1,6 +1,6 @@
 use rspack_core::{
   Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext, RuntimeTemplate,
-  impl_runtime_module, runtime_mode::RuntimeMode,
+  impl_runtime_module, runtime_mode::RuntimeMode, runtime_module_template,
 };
 
 pub static EXPORT_REQUIRE_RUNTIME_MODULE_ID: &str = "export_webpack_require";
@@ -42,12 +42,7 @@ impl RuntimeModule for ExportRequireRuntimeModule {
     }
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(
-      self.id().to_string(),
-      include_str!("runtime/export_require.ejs").to_string(),
-    )]
-  }
+  runtime_module_template!("runtime/export_require.ejs");
 
   async fn generate(
     &self,

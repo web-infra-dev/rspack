@@ -1,6 +1,6 @@
 use rspack_core::{
   Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext, RuntimeModuleStage,
-  RuntimeTemplate, impl_runtime_module,
+  RuntimeTemplate, impl_runtime_module, runtime_module_template,
 };
 
 #[impl_runtime_module]
@@ -40,12 +40,7 @@ impl RuntimeModule for RspackUniqueIdRuntimeModule {
   fn stage(&self) -> RuntimeModuleStage {
     RuntimeModuleStage::Attach
   }
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(
-      self.id().to_string(),
-      include_str!("runtime/get_unique_id.ejs").to_string(),
-    )]
-  }
+  runtime_module_template!("runtime/get_unique_id.ejs");
 
   async fn generate(
     &self,

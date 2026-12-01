@@ -64,14 +64,10 @@ pub fn create_context_dependency(
     };
 
     let (context, prefix) = split_context_from_prefix(prefix_raw.to_owned());
-    let (postfix, query, fragment) = match parse_resource(&postfix_raw) {
-      Some(data) => (
-        data.path.as_str().to_string(),
-        data.query.unwrap_or_default(),
-        data.fragment.unwrap_or_default(),
-      ),
-      None => (postfix_raw.into_owned(), String::new(), String::new()),
-    };
+    let parsed = parse_resource(&postfix_raw);
+    let postfix = parsed.path.into_string();
+    let query = parsed.query.unwrap_or_default();
+    let fragment = parsed.fragment.unwrap_or_default();
 
     // When there are more than two quasis, the generated RegExp can be more precise
     // We join the quasis with the expression regexp
@@ -153,14 +149,10 @@ pub fn create_context_dependency(
     };
 
     let (context, prefix) = split_context_from_prefix(prefix_raw.to_string());
-    let (postfix, query, fragment) = match parse_resource(&postfix_raw) {
-      Some(data) => (
-        data.path.as_str().to_string(),
-        data.query.unwrap_or_default(),
-        data.fragment.unwrap_or_default(),
-      ),
-      None => (postfix_raw.into_owned(), String::new(), String::new()),
-    };
+    let parsed = parse_resource(&postfix_raw);
+    let postfix = parsed.path.into_string();
+    let query = parsed.query.unwrap_or_default();
+    let fragment = parsed.fragment.unwrap_or_default();
 
     let reg = format!(
       "^{}{wrapped_context_reg_exp}{}$",

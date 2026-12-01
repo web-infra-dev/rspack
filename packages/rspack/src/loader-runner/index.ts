@@ -79,8 +79,10 @@ const IS_WASM = Boolean(process.env.WASM);
 type LoaderObjectOptions = string | (object & { ident?: unknown }) | null;
 
 function stringifyLoaderRequest(path: string, query: string, fragment: string) {
+  const request = path + query;
   return (
-    path.replace(/#/g, '\u200b#') + query.replace(/#/g, '\u200b#') + fragment
+    (request.includes('#') ? request.replace(/#/g, '\u200b#') : request) +
+    fragment
   );
 }
 
@@ -448,10 +450,10 @@ export async function runLoaders(
     enumerable: true,
     get: () => {
       if (loaderContext.resourcePath === undefined) return undefined;
-      return (
-        loaderContext.resourcePath.replace(/#/g, '\u200b#') +
-        loaderContext.resourceQuery.replace(/#/g, '\u200b#') +
-        loaderContext.resourceFragment
+      return stringifyLoaderRequest(
+        loaderContext.resourcePath,
+        loaderContext.resourceQuery,
+        loaderContext.resourceFragment,
       );
     },
     set: (value) => {
@@ -1065,14 +1067,11 @@ export async function runLoaders(
     const parallelism = enableParallelism(currentLoaderObject);
     let loaderName: string | undefined;
 
-    if (traceData || parallelism) {
-      loaderName = extractLoaderName(currentLoaderObject!.request);
-    }
-
     if (traceData) {
+      loaderName = extractLoaderName(currentLoaderObject!.request);
       JavaScriptTracer.startAsync({
-        name: loaderName!,
-        trackName: loaderName!,
+        name: loaderName,
+        trackName: loaderName,
         processName: LOADER_PROCESS_NAME,
         uuid: traceData.uuid,
         args: traceData.args,
@@ -1083,7 +1082,7 @@ export async function runLoaders(
     if (parallelism) {
       result =
         (await pool.run(
-          loaderName!,
+          currentLoaderObject!.request,
           {
             loaderContext: getWorkerLoaderContext(),
             loaderState,

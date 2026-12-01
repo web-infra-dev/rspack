@@ -7,6 +7,7 @@ use rspack_core::{
   Concatenation, ConcatenationPart, Filename, PathData, PlaceholderKind, RuntimeCodeTemplate,
   RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeModule, RuntimeModuleGenerateContext,
   RuntimeTemplate, SourceType, StringTemplatePlaceholder, impl_runtime_module,
+  runtime_module_template,
 };
 use rspack_util::fx_hash::{FxIndexMap, FxIndexSet};
 use rustc_hash::FxHashMap;
@@ -263,12 +264,7 @@ impl RuntimeModule for GetChunkFilenameRuntimeModule {
     }
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(
-      self.id().to_string(),
-      include_str!("runtime/get_chunk_filename.ejs").to_string(),
-    )]
-  }
+  runtime_module_template!("runtime/get_chunk_filename.ejs");
 
   fn full_hash(&self) -> bool {
     self.full_hash

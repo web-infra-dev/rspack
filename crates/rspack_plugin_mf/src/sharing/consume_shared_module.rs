@@ -202,8 +202,8 @@ impl Module for ConsumeSharedModule {
     self.options.layer.as_ref()
   }
 
-  fn get_context(&self) -> Option<Box<Context>> {
-    Some(Box::new(self.context.clone()))
+  fn get_context(&self) -> Option<&Context> {
+    Some(&self.context)
   }
 
   fn get_exports_type(
