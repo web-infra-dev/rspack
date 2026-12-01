@@ -1,9 +1,10 @@
 use rspack_util::swc::AstSubRangeExt;
 use rustc_hash::FxHashMap;
 use swc_next_ecma_ast::{
-  Ast, DeclData, Expr, ExprData, Function, JsxElementName, JsxElementNameData, JsxIdentifier,
-  JsxMemberExpressionObject, JsxMemberExpressionObjectData, PropertyDefinition, StaticBlock, Stmt,
-  StmtData, SubRange, ThisExpression, VariableKind, Visit, VisitWith,
+  Ast, DeclData, ExportDefaultDeclarationKindData, Expr, ExprData, Function, JsxElementName,
+  JsxElementNameData, JsxIdentifier, JsxMemberExpressionObject, JsxMemberExpressionObjectData,
+  PropertyDefinition, StaticBlock, Stmt, StmtData, SubRange, ThisExpression, VariableKind, Visit,
+  VisitWith,
 };
 
 use super::JavascriptParser;
@@ -108,6 +109,18 @@ fn collect_top_level_functions(
         Some(declaration) => declaration,
         None => continue,
       },
+      StmtData::ExportDefaultDeclaration(export) => {
+        if let ExportDefaultDeclarationKindData::Function(function) =
+          ast.export_default_declaration_kind_data(export.declaration(ast))
+          && let Some(id) = function.id(ast)
+        {
+          functions.insert(
+            Atom::from(ast.get_utf8(id.name(ast))),
+            TopLevelFunction::Function(function),
+          );
+        }
+        continue;
+      }
       _ => continue,
     };
     match ast.decl_data(declaration) {

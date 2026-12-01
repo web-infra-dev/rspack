@@ -405,6 +405,7 @@ impl DependencyCodeGeneration for ESMImportSpecifierDependency {
       .exports_info_artifact
       .get_exports_info_data(&module.identifier());
     if self.is_this_free_call(ids, compilation) {
+      self.range.hash(hasher);
       ids.hash(hasher);
       true.hash(hasher);
     }

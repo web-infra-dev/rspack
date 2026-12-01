@@ -6,6 +6,8 @@ const required = [
 	require("./default-arrow"),
 	require("./default-identifier"),
 	require("./default-this"),
+	require("./named-default"),
+	require("./default-named-this"),
 	require("./eval-module")
 ];
 
@@ -18,7 +20,7 @@ const wrappedCall = (module, name) =>
 	new RegExp(`\\(0,\\s*${access(module, name)}\\)\\(`);
 
 it("should drop the indirect call wrapper only for this-free exports", () => {
-	expect(required.length).toBe(6);
+	expect(required.length).toBe(8);
 	for (const [module, name] of [
 		["functions", "plainFunction"],
 		["functions", "arrowFunction"],
@@ -28,7 +30,8 @@ it("should drop the indirect call wrapper only for this-free exports", () => {
 		["functions", "renamedLater"],
 		["default_function", "default"],
 		["default_arrow", "default"],
-		["default_identifier", "default"]
+		["default_identifier", "default"],
+		["named_default", "default"]
 	]) {
 		expect(source).toMatch(bareCall(module, name));
 		expect(source).not.toMatch(wrappedCall(module, name));
@@ -40,6 +43,7 @@ it("should drop the indirect call wrapper only for this-free exports", () => {
 		["functions", "computedKeyThis"],
 		["functions", "reassigned"],
 		["default_this", "default"],
+		["default_named_this", "default"],
 		["eval_module", "evalNeighbor"]
 	]) {
 		expect(source).toMatch(wrappedCall(module, name));

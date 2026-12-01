@@ -16,6 +16,8 @@ import defaultFunction from "./default-function";
 import defaultArrow from "./default-arrow";
 import defaultIdentifier from "./default-identifier";
 import defaultThis from "./default-this";
+import namedDefault from "./named-default";
+import defaultNamedThis from "./default-named-this";
 import { evalNeighbor, runEval } from "./eval-module";
 
 it("should keep the same results for this-free exports", () => {
@@ -28,6 +30,7 @@ it("should keep the same results for this-free exports", () => {
 	expect(defaultFunction()).toBe("default function");
 	expect(defaultArrow()).toBe("default arrow");
 	expect(defaultIdentifier()).toBe("default identifier");
+	expect(namedDefault()).toBe("named default");
 	expect(evalNeighbor()).toBe("neighbor");
 	expect(runEval()).toBe(2);
 });
@@ -40,6 +43,7 @@ it("should call exports that read this without a receiver", () => {
 		"undefined"
 	);
 	expect(defaultThis()).toBeUndefined();
+	expect(defaultNamedThis()).toBeUndefined();
 	expect(reassigned()).toBe("original");
 	reassign();
 	expect(reassigned()).toBeUndefined();
