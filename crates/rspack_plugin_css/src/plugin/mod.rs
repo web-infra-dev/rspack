@@ -6,10 +6,18 @@ use std::cmp::{self, Reverse};
 pub use drive::*;
 use rspack_collections::IdentifierSet;
 use rspack_core::{
-  Chunk, ChunkUkey, Compilation, Module, ModuleIdentifier, SourceType,
-  compare_modules_by_identifier,
+  AssetInfo, Chunk, ChunkUkey, Compilation, ImportSpec, Module, ModuleGraph, ModuleIdentifier,
+  ModuleType, PathData, SourceType, compare_modules_by_identifier, get_css_chunk_filename_template,
+  render_imports,
+  rspack_sources::{ConcatSource, RawStringSource},
 };
+use rspack_error::Result;
+use rspack_hash::{RspackHash, RspackHasher};
 use rspack_hook::plugin;
+use rspack_plugin_runtime::{chunk_has_css, get_chunk_output_name, get_relative_path};
+use rspack_util::json_stringify_str;
+
+use crate::parser_and_generator::CSS_CONCATENATION_BAILOUT_REASON;
 
 #[plugin]
 #[derive(Debug, Default)]
@@ -23,6 +31,186 @@ pub struct CssOrderConflicts {
 }
 
 impl CssPlugin {
+  pub fn is_css_module_type(module_type: &ModuleType) -> bool {
+    matches!(
+      module_type,
+      ModuleType::Css | ModuleType::CssAuto | ModuleType::CssModule | ModuleType::CssGlobal
+    )
+  }
+
+  pub fn module_has_css(module: &dyn Module, module_graph: &ModuleGraph) -> bool {
+    module
+      .source_types(module_graph)
+      .iter()
+      .any(|t| matches!(t, SourceType::Css | SourceType::CssImport))
+  }
+
+  pub fn chunk_has_css(chunk_ukey: &ChunkUkey, compilation: &Compilation) -> bool {
+    chunk_has_css(chunk_ukey, compilation)
+      || compilation
+        .build_chunk_graph_artifact
+        .chunk_graph
+        .has_chunk_module_by_source_type(
+          chunk_ukey,
+          SourceType::CssImport,
+          compilation.get_module_graph(),
+        )
+  }
+
+  pub fn is_css_concatenation_bailout(
+    module: &dyn Module,
+    module_graph: &ModuleGraph,
+    bailout_reason: &str,
+  ) -> bool {
+    bailout_reason == CSS_CONCATENATION_BAILOUT_REASON
+      && Self::is_css_module_type(module.module_type())
+      && module
+        .source_types(module_graph)
+        .contains(&SourceType::JavaScript)
+  }
+
+  fn chunk_filename_path_data<'a>(chunk: &'a Chunk, compilation: &'a Compilation) -> PathData<'a> {
+    PathData::default()
+      .chunk(chunk.ukey(), compilation)
+      .chunk_id_optional(chunk.id().map(|id| id.as_str()))
+      .chunk_hash_optional(chunk.rendered_hash(
+        &compilation.chunk_hashes_artifact,
+        compilation.options.output.hash_digest_length,
+      ))
+      .chunk_name_optional(chunk.name_for_filename_template())
+      .content_hash_optional(chunk.rendered_content_hash_by_source_type(
+        &compilation.chunk_hashes_artifact,
+        &SourceType::Css,
+        compilation.options.output.hash_digest_length,
+      ))
+      .runtime(chunk.runtime().as_str())
+  }
+
+  pub async fn get_chunk_filename_with_info(
+    chunk: &Chunk,
+    compilation: &Compilation,
+    asset_info: &mut AssetInfo,
+  ) -> Result<String> {
+    let filename_template = get_css_chunk_filename_template(
+      chunk,
+      &compilation.options.output,
+      &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
+    );
+    compilation
+      .get_path_with_info(
+        filename_template,
+        Self::chunk_filename_path_data(chunk, compilation),
+        asset_info,
+      )
+      .await
+  }
+
+  pub async fn get_chunk_filename(chunk: &Chunk, compilation: &Compilation) -> Result<String> {
+    let filename_template = get_css_chunk_filename_template(
+      chunk,
+      &compilation.options.output,
+      &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
+    );
+    compilation
+      .get_path(
+        filename_template,
+        Self::chunk_filename_path_data(chunk, compilation),
+      )
+      .await
+  }
+
+  pub async fn get_relative_css_chunk_path(
+    base_output_name: &str,
+    css_chunk_ukey: &ChunkUkey,
+    compilation: &Compilation,
+  ) -> Result<String> {
+    let css_chunk = compilation
+      .build_chunk_graph_artifact
+      .chunk_by_ukey
+      .expect_get(css_chunk_ukey);
+    let css_output_name = Self::get_chunk_filename(css_chunk, compilation).await?;
+    Ok(get_relative_path(base_output_name, &css_output_name))
+  }
+
+  pub fn get_initial_css_chunks(
+    chunk_ukey: &ChunkUkey,
+    compilation: &Compilation,
+  ) -> Vec<ChunkUkey> {
+    let chunk = compilation
+      .build_chunk_graph_artifact
+      .chunk_by_ukey
+      .expect_get(chunk_ukey);
+    chunk
+      .get_all_initial_chunks(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey)
+      .into_iter()
+      .filter(|c| Self::chunk_has_css(c, compilation))
+      .collect()
+  }
+
+  pub async fn render_chunk_css_imports(
+    chunk_ukey: &ChunkUkey,
+    css_chunks: &[ChunkUkey],
+    compilation: &Compilation,
+    is_esm: bool,
+  ) -> Result<Option<ConcatSource>> {
+    if css_chunks.is_empty() {
+      return Ok(None);
+    }
+    let chunk = compilation
+      .build_chunk_graph_artifact
+      .chunk_by_ukey
+      .expect_get(chunk_ukey);
+    let base_output_name = get_chunk_output_name(chunk, compilation).await?;
+    let mut source = ConcatSource::default();
+    let side_effect_import = ImportSpec::default();
+    for css_chunk_ukey in css_chunks {
+      let relative_path =
+        Self::get_relative_css_chunk_path(&base_output_name, css_chunk_ukey, compilation).await?;
+      let stmt = if is_esm {
+        render_imports(&relative_path, None, &side_effect_import)
+      } else {
+        format!("require({});\n", json_stringify_str(&relative_path))
+      };
+      source.add(RawStringSource::from(stmt));
+    }
+    Ok(Some(source))
+  }
+
+  pub fn update_hash_for_css_chunks(
+    chunk_ukey: &ChunkUkey,
+    css_chunks: &[ChunkUkey],
+    compilation: &Compilation,
+    hasher: &mut RspackHasher,
+  ) {
+    if css_chunks.is_empty() {
+      return;
+    }
+    "css-chunk-imports".hash(hasher);
+    for css_chunk_ukey in css_chunks {
+      let css_chunk = compilation
+        .build_chunk_graph_artifact
+        .chunk_by_ukey
+        .expect_get(css_chunk_ukey);
+      css_chunk.id().map(|id| id.as_str()).hash(hasher);
+      css_chunk.name_for_filename_template().hash(hasher);
+      let template = get_css_chunk_filename_template(
+        css_chunk,
+        &compilation.options.output,
+        &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
+      );
+      template.hash(hasher);
+      if css_chunk_ukey != chunk_ukey
+        && (template.has_hash_placeholder()
+          || template.has_content_hash_placeholder()
+          || template
+            .template()
+            .is_some_and(|tpl| tpl.contains("[chunkhash")))
+      {
+        css_chunk.update_hash(hasher, compilation);
+      }
+    }
+  }
+
   pub fn get_chunk_css_modules_in_order<'a>(
     chunk: &Chunk,
     compilation: &'a Compilation,

@@ -30,7 +30,7 @@ use rspack_plugin_css::CssPlugin;
 use rspack_plugin_javascript::{
   JsPlugin, RenderSource, dependency::ESMExportImportedSpecifierDependency,
 };
-use rspack_plugin_rslib::{is_rslib_css_import_enabled, module_has_builtin_css};
+use rspack_plugin_rslib::is_rslib_css_import_enabled;
 use rspack_plugin_runtime::should_export_webpack_require_for_module_chunk_loading;
 use rspack_util::fx_hash::{FxHashMap, FxHashSet, FxIndexMap, FxIndexSet};
 
@@ -680,7 +680,7 @@ impl EsmLibraryPlugin {
           let exit_css_chunk = (emit_css_import
             && module_graph
               .module_by_identifier(&root)
-              .is_some_and(|module| module_has_builtin_css(module.as_ref(), module_graph)))
+              .is_some_and(|module| CssPlugin::module_has_css(module.as_ref(), module_graph)))
           .then_some(chunk_link.chunk);
           stack.push(Self::request_order_frame(
             module_graph,
@@ -782,7 +782,7 @@ impl EsmLibraryPlugin {
           } else if emit_css_import
             && !chunk_modules.contains(target)
             && is_css_only_module(target_module.as_ref(), module_graph)
-            && module_has_builtin_css(target_module.as_ref(), module_graph)
+            && CssPlugin::module_has_css(target_module.as_ref(), module_graph)
           {
             if visited.insert(*target) {
               stack.push(RequestOrderFrame {
@@ -827,7 +827,7 @@ impl EsmLibraryPlugin {
         }
         if chunk_modules.contains(target) && visited.insert(*target) {
           let exit_css_chunk = (emit_css_import
-            && module_has_builtin_css(target_module.as_ref(), module_graph))
+            && CssPlugin::module_has_css(target_module.as_ref(), module_graph))
           .then_some(chunk_link.chunk);
           stack.push(Self::request_order_frame(
             module_graph,

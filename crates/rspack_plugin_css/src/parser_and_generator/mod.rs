@@ -37,6 +37,9 @@ use crate::{
 static REGEX_IS_MODULES: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(r"\.module(s)?\.[^.]+$").expect("Invalid regex"));
 
+pub(crate) const CSS_CONCATENATION_BAILOUT_REASON: &str =
+  "Module Concatenation is not implemented for CssParserAndGenerator";
+
 pub(crate) static CSS_MODULE_SOURCE_TYPE_LIST: &[SourceType; 1] = &[SourceType::Css];
 
 pub(crate) static CSS_MODULE_AND_JS_SOURCE_TYPE_LIST: &[SourceType; 2] =
@@ -303,7 +306,7 @@ impl ParserAndGenerator for CssParserAndGenerator {
     } else {
       // CSS Module cannot be concatenated as it must appear in css chunk, if it's
       // concatenated, it will be removed from module graph
-      Some("Module Concatenation is not implemented for CssParserAndGenerator".into())
+      Some(CSS_CONCATENATION_BAILOUT_REASON.into())
     }
   }
 

@@ -12,12 +12,12 @@ use rspack_core::{
 };
 use rspack_error::Result;
 use rspack_intern::Atom;
+use rspack_plugin_css::CssPlugin;
 use rspack_plugin_javascript::{
   JsPlugin, RenderSource,
   runtime::{AUTO_PUBLIC_PATH_MATCHER, render_module, render_runtime_modules},
   url_plugin::replace_static_url_placeholders,
 };
-use rspack_plugin_runtime::{get_css_chunk_output_name, get_relative_path};
 use rspack_util::{
   SpanExt,
   fx_hash::{FxHashMap, FxHashSet, FxIndexMap, FxIndexSet},
@@ -516,11 +516,9 @@ var {} = {{}};
     let mut css_chunk_paths = FxHashMap::default();
     for raw_import_source in chunk_link.raw_import_stmts.keys() {
       if let RawImportSource::CssChunk(css_chunk_ukey) = raw_import_source {
-        let css_chunk = get_chunk(compilation, *css_chunk_ukey);
-        let css_output_name = get_css_chunk_output_name(css_chunk, compilation).await?;
         css_chunk_paths.insert(
           *css_chunk_ukey,
-          get_relative_path(&output_path, &css_output_name),
+          CssPlugin::get_relative_css_chunk_path(&output_path, css_chunk_ukey, compilation).await?,
         );
       }
     }

@@ -19,14 +19,16 @@ use rspack_core::{
   ModuleFactoryCreateData, ModuleGraph, ModuleIdentifier, ModuleInfo, ModuleType,
   NormalModuleFactoryAfterFactorize, NormalModuleFactoryParser, ParserAndGenerator, ParserOptions,
   Plugin, REQUIRE_SCOPE_GLOBALS, RuntimeCodeTemplate, RuntimeGlobals, RuntimeModule,
-  SideEffectsOptimizeArtifact, SideEffectsStateArtifact, SourceType, get_target, is_esm_dep_like,
+  SideEffectsOptimizeArtifact, SideEffectsStateArtifact, get_target, is_esm_dep_like,
   rspack_sources::{ReplaceSource, Source},
 };
 use rspack_error::{Diagnostic, Result};
+use rspack_hash::RspackHasher;
 use rspack_hook::{plugin, plugin_hook};
 use rspack_intern::Atom;
+use rspack_plugin_css::CssPlugin;
 use rspack_plugin_javascript::{
-  JavascriptModulesRenderChunkContent, JsPlugin, RenderSource,
+  JavascriptModulesChunkHash, JavascriptModulesRenderChunkContent, JsPlugin, RenderSource,
   dependency::{
     CommonJsExportRequireDependencyTemplate, CommonJsFullRequireDependencyTemplate,
     CommonJsRequireDependencyTemplate, ImportDependencyTemplate, RequireHeaderDependencyTemplate,
@@ -47,7 +49,7 @@ use sugar_path::SugarPath;
 use tokio::sync::RwLock;
 
 use crate::{
-  chunk_link::ChunkLinkContext,
+  chunk_link::{ChunkLinkContext, RawImportSource},
   dependency::{
     ExternalBindingBailout,
     commonjs_external::{
@@ -134,16 +136,9 @@ impl EsmLibraryPlugin {
         module_graph,
         &compilation.build_chunk_graph_artifact.chunk_graph,
       ) {
-        let allow_css_scope_hoisting = emit_css_import
-          && reason == "Module Concatenation is not implemented for CssParserAndGenerator"
-          && matches!(
-            module.module_type(),
-            ModuleType::Css | ModuleType::CssAuto | ModuleType::CssModule | ModuleType::CssGlobal
-          )
-          && module
-            .source_types(module_graph)
-            .contains(&SourceType::JavaScript);
-        if !allow_css_scope_hoisting {
+        if !(emit_css_import
+          && CssPlugin::is_css_concatenation_bailout(module.as_ref(), module_graph, &reason))
+        {
           logger.debug(format!(
             "module {module_identifier} has bailout reason: {reason}",
           ));
@@ -335,6 +330,7 @@ async fn compilation(
   hooks
     .render_chunk_content
     .tap(render_chunk_content::new(self));
+  hooks.chunk_hash.tap(js_chunk_hash::new(self));
   drop(hooks);
 
   compilation.set_dependency_template(
@@ -389,6 +385,29 @@ async fn render_chunk_content(
   self
     .render_chunk(compilation, chunk_ukey, asset_info, runtime_template)
     .await
+}
+
+#[plugin_hook(JavascriptModulesChunkHash for EsmLibraryPlugin)]
+async fn js_chunk_hash(
+  &self,
+  compilation: &Compilation,
+  chunk_ukey: &ChunkUkey,
+  hasher: &mut RspackHasher,
+) -> Result<()> {
+  let links = self.links.borrow();
+  let Some(chunk_link) = links.get(chunk_ukey) else {
+    return Ok(());
+  };
+  let css_chunks = chunk_link
+    .raw_import_stmts
+    .keys()
+    .filter_map(|source| match source {
+      RawImportSource::CssChunk(css_chunk) => Some(*css_chunk),
+      _ => None,
+    })
+    .collect::<Vec<_>>();
+  CssPlugin::update_hash_for_css_chunks(chunk_ukey, &css_chunks, compilation, hasher);
+  Ok(())
 }
 
 #[plugin_hook(CompilationFinishModules for EsmLibraryPlugin, stage = 100)]

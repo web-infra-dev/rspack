@@ -19,6 +19,7 @@ use rspack_hash::RspackHasher;
 use rspack_hook::{plugin, plugin_hook};
 use rspack_paths::{Utf8Path, Utf8PathBuf};
 use rspack_plugin_asset::AssetParserAndGenerator;
+use rspack_plugin_css::CssPlugin;
 use rspack_plugin_externals::EsmNodeTargetPlugin;
 use rspack_plugin_javascript::{
   BoxJavascriptParserPlugin, JavascriptModulesChunkHash, JavascriptModulesRender,
@@ -31,8 +32,7 @@ use crate::{
   asset::RslibAssetParserAndGenerator,
   css_import::{
     RslibCssImportFormat, get_chunk_css_import_format, get_chunk_library_and_css_import_format,
-    hash_css_chunks_for_entry, render_css_chunk_imports, sanitize_css_module_chunk_filenames,
-    should_emit_cjs_css_default_export,
+    sanitize_css_module_chunk_filenames, should_emit_cjs_css_default_export,
   },
   dyn_import_external::{
     ExportImportedDependencyTemplate, ImportDependencyTemplate, cutout_dyn_import_externals,
@@ -312,7 +312,8 @@ async fn render(
     get_chunk_css_import_format(compilation, chunk_ukey),
     Some(RslibCssImportFormat::EsmModule)
   ) {
-    render_css_chunk_imports(chunk_ukey, compilation, true).await?
+    let css_chunks = CssPlugin::get_initial_css_chunks(chunk_ukey, compilation);
+    CssPlugin::render_chunk_css_imports(chunk_ukey, &css_chunks, compilation, true).await?
   } else {
     None
   };
@@ -463,7 +464,9 @@ async fn render_startup(
     return Ok(());
   }
 
-  let css_imports = render_css_chunk_imports(chunk_ukey, compilation, false).await?;
+  let css_chunks = CssPlugin::get_initial_css_chunks(chunk_ukey, compilation);
+  let css_imports =
+    CssPlugin::render_chunk_css_imports(chunk_ukey, &css_chunks, compilation, false).await?;
   let emit_css_default_export = should_emit_cjs_css_default_export(compilation, module, library);
   if css_imports.is_none() && !emit_css_default_export {
     return Ok(());
@@ -502,7 +505,8 @@ async fn js_chunk_hash(
   hasher: &mut RspackHasher,
 ) -> Result<()> {
   if get_chunk_css_import_format(compilation, chunk_ukey).is_some() {
-    hash_css_chunks_for_entry(chunk_ukey, compilation, hasher);
+    let css_chunks = CssPlugin::get_initial_css_chunks(chunk_ukey, compilation);
+    CssPlugin::update_hash_for_css_chunks(chunk_ukey, &css_chunks, compilation, hasher);
   }
   Ok(())
 }

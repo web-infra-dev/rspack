@@ -10,9 +10,9 @@ use rspack_core::{
   CompilationRuntimeRequirementInTree, CompilerCompilation, CssBuildInfo, CssModuleRenderCondition,
   DependencyType, ManifestAssetType, Module, ModuleFactoryCreateData, ModuleGraph,
   ModuleRuleEffect, ModuleType, NormalModuleCreateData, NormalModuleFactoryAfterResolve,
-  NormalModuleFactoryModule, ParserAndGenerator, PathData, Plugin, PublicPath, RenderManifestEntry,
+  NormalModuleFactoryModule, ParserAndGenerator, Plugin, PublicPath, RenderManifestEntry,
   RuntimeGlobals, RuntimeModule, RuntimeModuleExt, SourceType,
-  css_module_render_conditions_identifier, get_css_chunk_filename_template, is_source_equal,
+  css_module_render_conditions_identifier, is_source_equal,
   rspack_sources::{BoxSource, CachedSource, ReplaceSource, Source, SourceExt},
 };
 use rspack_error::{Diagnostic, Result, ToStringResultToRspackResultExt};
@@ -551,34 +551,10 @@ async fn render_manifest(
     return Ok(());
   }
 
-  let filename_template = get_css_chunk_filename_template(
-    chunk,
-    &compilation.options.output,
-    &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
-  );
   let mut asset_info = AssetInfo::default().with_asset_type(ManifestAssetType::Css);
   let unused_idents = Self::get_chunk_unused_local_idents(compilation, chunk, &css_modules);
   asset_info.set_css_unused_idents(unused_idents);
-  let output_path = compilation
-    .get_path_with_info(
-      filename_template,
-      PathData::default()
-        .chunk(*chunk_ukey, compilation)
-        .chunk_id_optional(chunk.id().map(|id| id.as_str()))
-        .chunk_hash_optional(chunk.rendered_hash(
-          &compilation.chunk_hashes_artifact,
-          compilation.options.output.hash_digest_length,
-        ))
-        .chunk_name_optional(chunk.name_for_filename_template())
-        .content_hash_optional(chunk.rendered_content_hash_by_source_type(
-          &compilation.chunk_hashes_artifact,
-          &SourceType::Css,
-          compilation.options.output.hash_digest_length,
-        ))
-        .runtime(chunk.runtime().as_str()),
-      &mut asset_info,
-    )
-    .await?;
+  let output_path = Self::get_chunk_filename_with_info(chunk, compilation, &mut asset_info).await?;
 
   let (source, more_diagnostics) = compilation
     .chunk_render_cache_artifact
