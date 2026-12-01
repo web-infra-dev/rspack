@@ -16,7 +16,7 @@ use rspack_hash::RspackHasher;
 use rspack_paths::{InternedPath, Utf8Path, Utf8PathBuf};
 use rspack_util::identifier::{split_resource, strip_zero_width_space_for_fragment};
 
-use super::{Content, LoaderContext, LoaderFilter, LoaderMetadata, LoaderRunnerOptions};
+use super::{Content, LoaderCacheMetadata, LoaderContext, LoaderFilter, LoaderMetadata};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoaderExecutionKind {
@@ -45,7 +45,6 @@ pub struct LoaderItem<Context: Send> {
   /// Data shared between pitching and normal
   data: serde_json::Value,
   r#type: String,
-  cache_options: Option<Box<LoaderRunnerOptions>>,
   metadata: Option<Arc<LoaderMetadata>>,
   execution_kind: LoaderExecutionKind,
   pitch_executed: AtomicBool,
@@ -93,36 +92,29 @@ impl<C: Send> LoaderItem<C> {
 
   #[inline]
   pub fn cache(&self) -> bool {
-    self.cache_options.is_some()
+    self.cache_metadata().is_some()
+  }
+
+  #[inline]
+  pub fn cache_metadata(&self) -> Option<&LoaderCacheMetadata> {
+    self
+      .metadata
+      .as_deref()
+      .and_then(|metadata| metadata.cache.as_ref())
   }
 
   #[inline]
   pub fn loader_name(&self) -> &str {
     self
-      .cache_options
-      .as_deref()
-      .map_or("", |options| &options.loader_name)
+      .cache_metadata()
+      .map_or("", |cache| cache.loader_name.as_str())
   }
 
   #[inline]
   pub fn options_cache_key(&self) -> &str {
     self
-      .metadata
-      .as_deref()
-      .map_or("", |metadata| metadata.options_cache_key.as_str())
-  }
-
-  #[inline]
-  pub fn loader_version(&self) -> &str {
-    self
-      .cache_options
-      .as_deref()
-      .map_or("", |options| &options.loader_version)
-  }
-
-  #[inline]
-  pub fn cache_options(&self) -> Option<&LoaderRunnerOptions> {
-    self.cache_options.as_deref()
+      .cache_metadata()
+      .map_or("", |cache| cache.options_cache_key.as_str())
   }
 
   #[inline]
@@ -317,17 +309,12 @@ where
 
 impl<C: Send> From<Arc<dyn Loader<C>>> for LoaderItem<C> {
   fn from(loader: Arc<dyn Loader<C>>) -> Self {
-    Self::new(loader, LoaderRunnerOptions::default(), None)
+    Self::new(loader, None)
   }
 }
 
 impl<C: Send> LoaderItem<C> {
-  pub(crate) fn new(
-    loader: Arc<dyn Loader<C>>,
-    options: LoaderRunnerOptions,
-    metadata: Option<Arc<LoaderMetadata>>,
-  ) -> Self {
-    let cache_options = options.cache.then(|| Box::new(options));
+  pub(crate) fn new(loader: Arc<dyn Loader<C>>, metadata: Option<Arc<LoaderMetadata>>) -> Self {
     let ident = &**loader.identifier();
     let execution_kind = loader.execution_kind();
     if let Some(r#type) = loader.r#type() {
@@ -345,7 +332,6 @@ impl<C: Send> LoaderItem<C> {
         fragment,
         data: serde_json::Value::Null,
         r#type: ty,
-        cache_options,
         metadata,
         execution_kind,
         pitch_executed: AtomicBool::new(false),
@@ -368,7 +354,6 @@ impl<C: Send> LoaderItem<C> {
       fragment,
       data: serde_json::Value::Null,
       r#type: String::default(),
-      cache_options,
       metadata,
       execution_kind,
       pitch_executed: AtomicBool::new(false),

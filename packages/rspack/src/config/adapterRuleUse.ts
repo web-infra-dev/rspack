@@ -602,20 +602,17 @@ function createRawModuleRuleUsesImpl(
       options.loaderCache && use.cache
         ? serializeLoaderOptionsForCache(fingerprintOptions)
         : undefined;
-    const cache = optionsCacheKey !== undefined;
-    const normalizedOptionsCacheKey = optionsCacheKey ?? '';
     const codeFilter = createRawLoaderCodeFilter(
       use.codeFilter,
       `${path}[${index}].codeFilter`,
     );
-    const hasLoaderMetadata = cache || codeFilter !== undefined;
-    const metadata: RawLoaderMetadata | undefined = hasLoaderMetadata
-      ? {
-          cache,
-          optionsCacheKey: normalizedOptionsCacheKey,
-          codeFilter,
-        }
-      : undefined;
+    const metadata: RawLoaderMetadata | undefined =
+      optionsCacheKey !== undefined || codeFilter !== undefined
+        ? {
+            optionsCacheKey,
+            codeFilter,
+          }
+        : undefined;
     return {
       loader: resolveStringifyLoaders(
         use,

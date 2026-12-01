@@ -23,10 +23,10 @@ use rspack_core::{
   JavascriptParserCommonjsExportsOption, JavascriptParserCommonjsOptions,
   JavascriptParserCreateRequire, JavascriptParserOptions, JavascriptParserOrder,
   JavascriptParserUrl, JavascriptParserWorkerOptions, JavascriptParserWorkerUrl,
-  JsonGeneratorOptions, JsonParserOptions, LoaderFilter, LoaderMetadata, ModuleNoParseRule,
-  ModuleNoParseRules, ModuleNoParseTestFn, ModuleOptions, ModuleRule, ModuleRuleEffect,
-  ModuleRuleEnforce, ModuleRuleMatcher, ModuleRuleUse, ModuleRuleUseLoader, OverrideStrict,
-  ParseOption, ParserOptions, ParserOptionsMap, TypeReexportPresenceMode,
+  JsonGeneratorOptions, JsonParserOptions, LoaderCacheMetadata, LoaderFilter, LoaderMetadata,
+  ModuleNoParseRule, ModuleNoParseRules, ModuleNoParseTestFn, ModuleOptions, ModuleRule,
+  ModuleRuleEffect, ModuleRuleEnforce, ModuleRuleMatcher, ModuleRuleUse, ModuleRuleUseLoader,
+  OverrideStrict, ParseOption, ParserOptions, ParserOptionsMap, TypeReexportPresenceMode,
 };
 use rspack_error::error;
 use rspack_regex::RspackRegex;
@@ -55,8 +55,7 @@ pub struct RawModuleRuleUse {
 #[napi(object, object_to_js = false)]
 #[derive(Debug)]
 pub struct RawLoaderMetadata {
-  pub cache: bool,
-  pub options_cache_key: String,
+  pub options_cache_key: Option<String>,
   #[napi(ts_type = "string | RegExp")]
   pub code_filter: Option<Either<String, RspackRegex>>,
 }
@@ -69,16 +68,19 @@ pub(crate) fn into_loader_filter(value: Either<String, RspackRegex>) -> LoaderFi
   LoaderFilter::new(Some(code))
 }
 
-fn into_loader_metadata(value: RawLoaderMetadata) -> Option<Arc<LoaderMetadata>> {
+fn into_loader_metadata(loader: &str, value: RawLoaderMetadata) -> Option<Arc<LoaderMetadata>> {
+  let cache = value.options_cache_key.map(|options_cache_key| {
+    let loader_name = rspack_core::parse_resource(loader).path.into_string();
+    LoaderCacheMetadata {
+      loader_name,
+      options_cache_key,
+    }
+  });
   let filter = value.code_filter.map(into_loader_filter);
-  if !value.cache && value.options_cache_key.is_empty() && filter.is_none() {
+  if cache.is_none() && filter.is_none() {
     return None;
   }
-  Some(Arc::new(LoaderMetadata {
-    cache: value.cache,
-    options_cache_key: value.options_cache_key,
-    filter,
-  }))
+  Some(Arc::new(LoaderMetadata { cache, filter }))
 }
 
 #[rspack_napi_macros::tagged_union]
@@ -1063,10 +1065,15 @@ impl RawModuleRule {
       Either::A(array) => {
         let uses = array
           .into_iter()
-          .map(|rule_use| ModuleRuleUseLoader {
-            loader: rule_use.loader,
-            options: rule_use.options,
-            metadata: rule_use.metadata.and_then(into_loader_metadata),
+          .map(|rule_use| {
+            let metadata = rule_use
+              .metadata
+              .and_then(|metadata| into_loader_metadata(&rule_use.loader, metadata));
+            ModuleRuleUseLoader {
+              loader: rule_use.loader,
+              options: rule_use.options,
+              metadata,
+            }
           })
           .collect::<Vec<_>>();
         Ok::<ModuleRuleUse, rspack_error::Error>(ModuleRuleUse::Array(uses))
@@ -1078,10 +1085,15 @@ impl RawModuleRule {
             tsfn.call_with_sync(ctx.into()).await.map(|uses| {
               uses
                 .into_iter()
-                .map(|rule_use| ModuleRuleUseLoader {
-                  loader: rule_use.loader,
-                  options: rule_use.options,
-                  metadata: rule_use.metadata.and_then(into_loader_metadata),
+                .map(|rule_use| {
+                  let metadata = rule_use
+                    .metadata
+                    .and_then(|metadata| into_loader_metadata(&rule_use.loader, metadata));
+                  ModuleRuleUseLoader {
+                    loader: rule_use.loader,
+                    options: rule_use.options,
+                    metadata,
+                  }
                 })
                 .collect::<Vec<_>>()
             })

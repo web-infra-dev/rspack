@@ -7,7 +7,7 @@ use rspack_sources::SourceMap;
 use tracing::{Instrument, info_span};
 
 use crate::{
-  LoaderExecutionKind, LoaderMetadataList, LoaderRunnerOptions, ParseMeta,
+  LoaderExecutionKind, LoaderMetadataList, ParseMeta,
   chain::LoaderChains,
   content::{AdditionalData, Content, ResourceData},
   context::{LoaderContext, LoaderDependencies, State},
@@ -210,20 +210,12 @@ fn create_loader_context<Context: Send>(
 #[tracing::instrument("LoaderRunner:run_loaders", skip_all, level = "trace")]
 pub async fn run_loaders<Context: Send>(
   loaders: Vec<Arc<dyn Loader<Context>>>,
-  loader_options: Option<Vec<LoaderRunnerOptions>>,
   loader_metadata: Option<LoaderMetadataList>,
   resource_data: Arc<ResourceData>,
   plugin: Option<Arc<dyn LoaderRunnerPlugin<Context = Context>>>,
   context: Context,
   fs: Arc<dyn ReadableFileSystem>,
 ) -> (LoaderResult<Context>, Option<Error>) {
-  if let Some(loader_options) = &loader_options {
-    assert_eq!(
-      loaders.len(),
-      loader_options.len(),
-      "loader options must stay aligned with loaders"
-    );
-  }
   if let Some(loader_metadata) = &loader_metadata {
     assert_eq!(
       loaders.len(),
@@ -231,20 +223,12 @@ pub async fn run_loaders<Context: Send>(
       "loader metadata must stay aligned with loaders"
     );
   }
-  let mut loader_options = loader_options.map(Vec::into_iter);
   let mut loader_metadata = loader_metadata.map(|metadata| metadata.into_vec().into_iter());
   let loaders = loaders
     .into_iter()
     .map(|loader| {
-      let options = loader_options
-        .as_mut()
-        .map_or_else(LoaderRunnerOptions::default, |options| {
-          options
-            .next()
-            .expect("loader options must stay aligned with loaders")
-        });
       let metadata = loader_metadata.as_mut().and_then(Iterator::next).flatten();
-      LoaderItem::new(loader, options, metadata)
+      LoaderItem::new(loader, metadata)
     })
     .collect::<Vec<LoaderItem<Context>>>();
   let mut cx = create_loader_context(loaders, resource_data, plugin, context);
@@ -538,7 +522,6 @@ mod test {
       run_loaders(
         vec![p1, p2, c1, c2],
         None,
-        None,
         rs.clone(),
         Some(Arc::new(TestContentPlugin)),
         (),
@@ -559,7 +542,6 @@ mod test {
     assert!(
       run_loaders(
         vec![p1, p2, p3],
-        None,
         None,
         rs.clone(),
         Some(Arc::new(TestContentPlugin)),
@@ -633,7 +615,6 @@ mod test {
       run_loaders(
         vec![Arc::new(Normal) as Arc<dyn Loader>, Arc::new(Normal2)],
         None,
-        None,
         rs,
         Some(Arc::new(TestContentPlugin)),
         (),
@@ -689,7 +670,6 @@ mod test {
     assert!(
       run_loaders(
         vec![Arc::new(Normal2), Arc::new(Normal)],
-        None,
         None,
         rs,
         Some(Arc::new(TestContentPlugin)),

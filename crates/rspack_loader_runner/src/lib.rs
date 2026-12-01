@@ -1,4 +1,3 @@
-mod cache;
 mod chain;
 mod code_filter;
 mod content;
@@ -19,12 +18,11 @@ pub use filter::LoaderFilter;
 pub use loader::{
   DisplayWithSuffix, Loader, LoaderExecutionKind, LoaderItem, ResourceParsedData, parse_resource,
 };
-pub use metadata::{LoaderMetadata, LoaderMetadataList};
+pub use metadata::{LoaderCacheMetadata, LoaderMetadata, LoaderMetadataList};
 pub use plugin::LoaderRunnerPlugin;
 pub use rspack_collections::{Identifiable, Identifier};
 pub use runner::{LoaderResult, run_loaders};
 pub use scheme::{Scheme, get_scheme};
 
 pub const BUILTIN_LOADER_PREFIX: &str = "builtin:";
-pub use cache::LoaderRunnerOptions;
 pub use chain::LoaderChain;

@@ -921,41 +921,6 @@ export interface JsLinkPreloadData {
   chunk: Chunk
 }
 
-export interface JsLoaderContext {
-  resource: string
-  _module: Module
-  hot: Readonly<boolean>
-  /** Content maybe empty in pitching stage */
-  content: string | Buffer | null
-  additionalData?: any
-  sourceMap?: Buffer
-  cacheable: boolean
-  dependencies: JsLoaderDependencies
-  addedDependencies: JsLoaderDependencies
-  removedDependencies: JsLoaderDependencies
-  loaderItems: Array<JsLoaderItem>
-  loaderIndex: number
-  loaderState: Readonly<JsLoaderState>
-  loaderChainStart: number
-  loaderChainEnd: number
-}
-
-export interface JsLoaderContextState {
-  /** Content maybe empty in pitching stage */
-  content: string | Buffer | null
-  additionalData?: any
-  __internal__parseMeta: Record<string, string>
-  sourceMap?: Buffer
-  cacheable: boolean
-  dependencies: JsLoaderDependencies
-  addedDependencies: JsLoaderDependencies
-  removedDependencies: JsLoaderDependencies
-  loaderItems: Array<JsLoaderItemState>
-  loaderIndex: number
-  __internal__error?: RspackError
-  __internal__diagnostics?: Array<JsRspackDiagnostic>
-}
-
 export interface JsLoaderDependencies {
   fileDependencies: Array<string>
   contextDependencies: Array<string>
@@ -963,15 +928,11 @@ export interface JsLoaderDependencies {
   buildDependencies: Array<string>
 }
 
-export interface JsLoaderItem {
+export interface JsLoaderDescriptor {
   loader: string
   type: string
   cache: boolean
-  data: any
-  normalExecuted: boolean
-  pitchExecuted: boolean
   codeFilter?: string | RegExp
-  filterMatched: boolean
 }
 
 export interface JsLoaderItemState {
@@ -979,7 +940,46 @@ export interface JsLoaderItemState {
   normalExecuted: boolean
   pitchExecuted: boolean
   filterMatched: boolean
-  noPitch: boolean
+}
+
+export interface JsLoaderRunEffects {
+  error?: RspackError
+  diagnostics?: Array<JsRspackDiagnostic>
+  parseMeta?: Record<string, string>
+  loadersWithoutPitch?: Array<string>
+}
+
+export interface JsLoaderRunInputs {
+  resource: string
+  _module: Module
+  hot: Readonly<boolean>
+  loaders: Array<JsLoaderDescriptor>
+  loaderState: Readonly<JsLoaderState>
+  loaderChainStart: number
+  loaderChainEnd: number
+}
+
+export interface JsLoaderRunRequest {
+  inputs: JsLoaderRunInputs
+  state: JsLoaderRunState
+}
+
+export interface JsLoaderRunResult {
+  state: JsLoaderRunState
+  effects: JsLoaderRunEffects
+}
+
+export interface JsLoaderRunState {
+  /** Content maybe empty in pitching stage */
+  content: string | Buffer | null
+  additionalData?: any
+  sourceMap?: Buffer
+  cacheable: boolean
+  dependencies: JsLoaderDependencies
+  addedDependencies: JsLoaderDependencies
+  removedDependencies: JsLoaderDependencies
+  items: Array<JsLoaderItemState>
+  loaderIndex: number
 }
 
 export declare enum JsLoaderState {
@@ -1939,7 +1939,7 @@ export interface NodeFsStats {
 
 export declare function normalModuleGetError(module: Module): RspackError | undefined
 
-export declare function normalModuleGetLoaders(module: Module): Array<JsLoaderItem>
+export declare function normalModuleGetLoaders(module: Module): Array<JsLoaderDescriptor>
 
 export declare function normalModuleGetMatchResource(module: Module): string | undefined
 
@@ -2791,8 +2791,7 @@ export interface RawLimitChunkCountPluginOptions {
 }
 
 export interface RawLoaderMetadata {
-  cache: boolean
-  optionsCacheKey: string
+  optionsCacheKey?: string
   codeFilter?: string | RegExp
 }
 

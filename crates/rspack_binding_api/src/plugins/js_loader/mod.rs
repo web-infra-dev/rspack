@@ -8,7 +8,8 @@ use std::{
 };
 
 pub use context::{
-  JsLoaderContext, JsLoaderContextState, JsLoaderDependencies, JsLoaderItem, JsLoaderItemState,
+  JsLoaderDependencies, JsLoaderDescriptor, JsLoaderRunEffects, JsLoaderRunRequest,
+  JsLoaderRunResult, JsLoaderRunState,
 };
 use napi::{
   bindgen_prelude::*,
@@ -26,9 +27,9 @@ use tokio::sync::{OnceCell, RwLock};
 use crate::{COMPILER_REFERENCES, error::RspackResultToNapiResultExt};
 
 pub type JsLoaderRunner = ThreadsafeFunction<
-  JsLoaderContext,
-  Promise<JsLoaderContextState>,
-  JsLoaderContext,
+  JsLoaderRunRequest,
+  Promise<JsLoaderRunResult>,
+  JsLoaderRunRequest,
   Status,
   false,
   true,

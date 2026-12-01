@@ -16,9 +16,7 @@ use rspack_error::{Diagnosable, Diagnostic, Result, error};
 use rspack_fs::ReadableFileSystem;
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
 use rspack_hook::define_hook;
-use rspack_loader_runner::{
-  Content, LoaderContext, LoaderMetadataList, LoaderRunnerOptions, ResourceData, run_loaders,
-};
+use rspack_loader_runner::{Content, LoaderContext, LoaderMetadataList, ResourceData, run_loaders};
 use rspack_sources::{
   BoxSource, CachedSource, OriginalSource, RawBufferSource, RawStringSource, SourceExt, SourceMap,
   SourceMapSource, WithoutOriginalOptions,
@@ -119,7 +117,6 @@ pub struct NormalModule {
   /// Loaders for the module
   #[debug(skip)]
   loaders: Vec<BoxLoader>,
-  loader_options: Option<Vec<LoaderRunnerOptions>>,
   loader_metadata: Option<LoaderMetadataList>,
 
   /// Matched rule effects used to resolve parser, generator, and resolve options.
@@ -191,7 +188,6 @@ impl NormalModule {
     match_resource: Option<ResourceData>,
     resource_data: Arc<ResourceData>,
     loaders: Vec<BoxLoader>,
-    loader_options: Option<Vec<LoaderRunnerOptions>>,
     loader_metadata: Option<LoaderMetadataList>,
     context: Option<Context>,
     extract_source_map: Option<bool>,
@@ -221,7 +217,6 @@ impl NormalModule {
       match_resource: match_resource.map(Box::new),
       resource_data,
       loaders,
-      loader_options,
       loader_metadata,
       debug_id: DEBUG_ID.fetch_add(1, Ordering::Relaxed),
       extract_source_map,
@@ -518,7 +513,6 @@ impl Module for NormalModule {
     let loader_cache = build_context.loader_cache.upgrade();
     let (loader_result, err) = run_loaders(
       self.loaders.clone(),
-      self.loader_options.clone(),
       self.loader_metadata.clone(),
       self.resource_data.clone(),
       Some(plugin.clone()),

@@ -458,9 +458,9 @@ async function loaderImpl(
 
   Object.defineProperty(loaderContext, 'data', {
     enumerable: true,
-    get: () => loaderContext.loaders[loaderContext.loaderIndex].loaderItem.data,
+    get: () => loaderContext.loaders[loaderContext.loaderIndex].data,
     set: (value) => {
-      loaderContext.loaders[loaderContext.loaderIndex].loaderItem.data = value;
+      loaderContext.loaders[loaderContext.loaderIndex].data = value;
     },
   });
 
@@ -495,7 +495,7 @@ async function loaderImpl(
           (await runSyncOrAsync(fn, loaderContext, [
             loaderContext.remainingRequest,
             loaderContext.previousRequest,
-            currentLoaderObject.loaderItem.data,
+            currentLoaderObject.data,
           ])) || [];
 
         const hasArg = args.some((value) => value !== undefined);
@@ -515,9 +515,8 @@ async function loaderImpl(
           loaderContext.loaderIndex--;
           continue;
         }
-        const { loaderItem } = currentLoaderObject;
-        const codeFilter = loaderItem.codeFilter;
-        if (codeFilter && !loaderItem.filterMatched) {
+        const codeFilter = currentLoaderObject.codeFilter;
+        if (codeFilter && !currentLoaderObject.filterMatched) {
           const matched = matchesCodeFilter(
             codeFilter,
             args[0],
@@ -528,7 +527,7 @@ async function loaderImpl(
             loaderContext.loaderIndex--;
             continue;
           }
-          if (matched) loaderItem.filterMatched = true;
+          if (matched) currentLoaderObject.filterMatched = true;
         }
 
         if (shouldYieldToMainThread(currentLoaderObject)) break;
@@ -548,10 +547,10 @@ async function loaderImpl(
     RequestType.UpdateLoaderObjects,
     loaderContext.loaders.map((item) => {
       return {
-        data: item.loaderItem.data,
+        data: item.data,
         normalExecuted: item.normalExecuted,
         pitchExecuted: item.pitchExecuted,
-        filterMatched: item.loaderItem.filterMatched,
+        filterMatched: item.filterMatched,
       };
     }),
   );

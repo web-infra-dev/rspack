@@ -1705,7 +1705,10 @@ pub struct ModuleRuleUseLoader {
 impl ModuleRuleUseLoader {
   #[inline]
   pub fn cache(&self) -> bool {
-    self.metadata.as_deref().is_some_and(|meta| meta.cache)
+    self
+      .metadata
+      .as_deref()
+      .is_some_and(|meta| meta.cache.is_some())
   }
 
   #[inline]
@@ -1713,7 +1716,8 @@ impl ModuleRuleUseLoader {
     self
       .metadata
       .as_deref()
-      .map_or("", |meta| meta.options_cache_key.as_str())
+      .and_then(|meta| meta.cache.as_ref())
+      .map_or("", |cache| cache.options_cache_key.as_str())
   }
 
   #[inline]
