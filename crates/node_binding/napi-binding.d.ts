@@ -378,7 +378,7 @@ export declare class JsResolverFactory {
 }
 
 export declare class JsStats {
-  toJson(jsOptions: JsStatsOptions): JsStatsCompilation
+  toJson(jsOptions: JsStatsOptions, packModuleSizes?: boolean | undefined | null): JsStatsCompilation
   getLogging(acceptedTypes: number): Array<JsLog>
 }
 
@@ -1499,6 +1499,7 @@ export interface JsStatsModuleData {
   exportLists?: Array<Array<string>>
   /** Nested list IDs indexed by the parent module row. Zero means no nested list. */
   nestedModuleListIds?: Uint32Array
+  sizes?: JsStatsModuleSizes
 }
 
 export interface JsStatsModuleIssuer {
@@ -1519,6 +1520,15 @@ export interface JsStatsModuleReason {
   explanation?: string
   active: boolean
   loc?: string
+}
+
+export interface JsStatsModuleSizes {
+  totals: Float64Array
+  /** Each snapshot owns a pair of start and length. */
+  ranges: Uint32Array
+  sourceTypes: Array<string>
+  sourceTypeIds: Uint32Array
+  sourceSizes: Float64Array
 }
 
 export interface JsStatsModuleTrace {
@@ -1667,8 +1677,8 @@ export interface ModuleSnapshot {
   type: string
   moduleType: string
   layer?: string
-  size: number
-  sizes: Record<string, number>
+  size?: number
+  sizes?: Record<string, number>
   built: boolean
   codeGenerated: boolean
   buildTimeExecuted: boolean
