@@ -4,6 +4,7 @@ use itertools::Itertools;
 use rspack_core::{
   ChunkUkey, Compilation, RuntimeModule, RuntimeModuleGenerateContext,
   RuntimeModuleRuntimeRequirements, RuntimeModuleStage, RuntimeTemplate, impl_runtime_module,
+  runtime_module_template,
 };
 
 use crate::extract_runtime_globals_from_ejs;
@@ -33,12 +34,7 @@ impl RuntimeModule for ChunkPrefetchStartupRuntimeModule {
     &[]
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(
-      self.id().to_string(),
-      CHUNK_PREFETCH_STARTUP_TEMPLATE.to_string(),
-    )]
-  }
+  runtime_module_template!(source = CHUNK_PREFETCH_STARTUP_TEMPLATE);
 
   async fn generate(
     &self,

@@ -1,6 +1,6 @@
 use rspack_core::{
   Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext, RuntimeTemplate,
-  impl_runtime_module,
+  impl_runtime_module, runtime_module_template,
 };
 
 static DEFINE_PROPERTY_GETTERS_TEMPLATE: &str = include_str!("runtime/define_property_getters.ejs");
@@ -32,12 +32,7 @@ impl RuntimeModule for DefinePropertyGettersRuntimeModule {
     }
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(
-      self.id().to_string(),
-      DEFINE_PROPERTY_GETTERS_TEMPLATE.to_string(),
-    )]
-  }
+  runtime_module_template!(source = DEFINE_PROPERTY_GETTERS_TEMPLATE);
 
   async fn generate(
     &self,

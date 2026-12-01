@@ -23,25 +23,12 @@ struct NativeFileSystemOptions {
 pub struct NativeFileSystem {
   options: NativeFileSystemOptions,
   pnp_lru: LruZipCache<Vec<u8>>,
-  #[cfg(target_os = "macos")]
-  read_semaphore: tokio::sync::Semaphore,
 }
 impl NativeFileSystem {
   pub fn new(pnp: bool) -> Self {
-    #[cfg(target_os = "macos")]
-    let read_semaphore = {
-      let available = std::thread::available_parallelism().map_or(4, usize::from);
-      // macOS APFS/VFS can contend on IORWLock under high concurrent file opens.
-      // Reserve worker headroom for JS/NAPI callbacks and task-loop progress while
-      // keeping enough permits to mask Tokio scheduling bubbles.
-      let permits = available.saturating_sub(2).clamp(4, 8);
-      tokio::sync::Semaphore::new(permits)
-    };
     Self {
       options: NativeFileSystemOptions { pnp },
       pnp_lru: LruZipCache::new(50, pnp::fs::open_zip_via_read_p),
-      #[cfg(target_os = "macos")]
-      read_semaphore,
     }
   }
 }
@@ -168,13 +155,6 @@ impl From<FileType> for FileMetadata {
 impl ReadableFileSystem for NativeFileSystem {
   #[instrument(skip(self), level = "debug")]
   async fn read(&self, path: &Utf8Path) -> Result<Vec<u8>> {
-    #[cfg(target_os = "macos")]
-    let _permit = self
-      .read_semaphore
-      .acquire()
-      .await
-      .map_err(|e| Error::Io(std::io::Error::other(e)))?;
-
     if self.options.pnp {
       let path = path.as_std_path();
       let buffer = match VPath::from(path)? {

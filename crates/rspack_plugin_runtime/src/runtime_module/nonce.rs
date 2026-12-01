@@ -1,6 +1,6 @@
 use rspack_core::{
   Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext, RuntimeTemplate,
-  impl_runtime_module,
+  impl_runtime_module, runtime_module_template,
 };
 
 #[impl_runtime_module]
@@ -30,12 +30,7 @@ impl RuntimeModule for NonceRuntimeModule {
     }
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(
-      self.id().to_string(),
-      include_str!("runtime/nonce.ejs").to_string(),
-    )]
-  }
+  runtime_module_template!("runtime/nonce.ejs");
 
   async fn generate(
     &self,

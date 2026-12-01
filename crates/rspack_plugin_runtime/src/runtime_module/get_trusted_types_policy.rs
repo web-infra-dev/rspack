@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 
 use rspack_core::{
   Compilation, OnPolicyCreationFailure, RuntimeGlobals, RuntimeModule,
-  RuntimeModuleGenerateContext, RuntimeTemplate, impl_runtime_module,
+  RuntimeModuleGenerateContext, RuntimeTemplate, impl_runtime_module, runtime_module_template,
 };
 
 use crate::{extract_runtime_module_variables_from_ejs, get_chunk_runtime_requirements};
@@ -38,12 +38,7 @@ impl RuntimeModule for GetTrustedTypesPolicyRuntimeModule {
     }
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(
-      self.id().to_string(),
-      GET_TRUSTED_TYPES_POLICY_TEMPLATE.to_string(),
-    )]
-  }
+  runtime_module_template!(source = GET_TRUSTED_TYPES_POLICY_TEMPLATE);
 
   async fn generate(
     &self,

@@ -15,9 +15,9 @@ use crate::{
   ModuleFactoryCreateData, ModuleFactoryResult, ModuleIdentifier, ModuleRuleEffectIndices,
   ModuleRuleEnforce, ModuleRuleUse, ModuleRuleUseLoader, ModuleType, NormalModule,
   ParserAndGenerator, ParserOptions, RawModule, ResolveArgs, ResolveOptionsWithDependencyType,
-  ResolveResult, Resolver, ResolverFactory, ResourceData, ResourceParsedData, RunnerContext,
-  RuntimeGlobals, SharedPluginDriver, diagnostics::EmptyDependency, module_rules_matcher,
-  parse_resource, resolve, stringify_loaders_and_resource,
+  ResolveResult, Resolver, ResolverFactory, ResourceData, RunnerContext, RuntimeGlobals,
+  SharedPluginDriver, diagnostics::EmptyDependency, module_rules_matcher, parse_resource, resolve,
+  stringify_loaders_and_resource,
 };
 
 define_hook!(NormalModuleFactoryBeforeResolve: SeriesBail(data: &mut ModuleFactoryCreateData) -> bool,tracing=false);
@@ -159,11 +159,11 @@ impl NormalModuleFactory {
     let mut no_auto_loaders = false;
     let mut no_pre_post_auto_loaders = false;
 
-    let mut scheme = get_scheme(&data.request);
-    let context_scheme = get_scheme(data.context.as_ref());
-    let mut unresolved_resource = data.request.as_str();
+    let mut scheme = get_scheme(&raw_request);
+    let context_scheme = get_scheme(context.as_str());
+    let mut unresolved_resource = raw_request.as_str();
     if scheme.is_none() {
-      let mut request_without_match_resource = data.request.as_str();
+      let mut request_without_match_resource = raw_request.as_str();
       request_without_match_resource = {
         if let Some((resource, full_matched)) = match_resource(request_without_match_resource) {
           let match_resource = {
@@ -189,17 +189,7 @@ impl NormalModuleFactory {
             }
           };
 
-          let ResourceParsedData {
-            path,
-            query,
-            fragment,
-          } = parse_resource(&match_resource).expect("Should parse resource");
-          match_resource_data = Some(ResourceData::new_with_path(
-            match_resource,
-            path,
-            query,
-            fragment,
-          ));
+          match_resource_data = Some(ResourceData::from(match_resource));
 
           // e.g. ./index.js!=!
           let whole_matched = full_matched;
@@ -208,7 +198,11 @@ impl NormalModuleFactory {
             .char_indices()
             .nth(whole_matched.chars().count())
           {
-            Some((pos, _)) => &request_without_match_resource[pos..],
+            Some((pos, _)) => {
+              let request = &request_without_match_resource[pos..];
+              scheme = get_scheme(request);
+              request
+            }
             None => {
               unreachable!("Invalid dependency: {:?}", &data.dependencies[0])
             }
@@ -218,7 +212,6 @@ impl NormalModuleFactory {
         }
       };
 
-      scheme = get_scheme(request_without_match_resource);
       if scheme.is_none() && context_scheme.is_none() {
         let mut request = request_without_match_resource.chars();
         let first_char = request.next();
@@ -257,11 +250,10 @@ impl NormalModuleFactory {
 
         inline_loaders.extend(raw_elements.into_iter().map(|r| {
           let resource = parse_resource(r);
-          let ident = resource.as_ref().and_then(|r| {
-            r.query
-              .as_ref()
-              .and_then(|q| q.starts_with("??").then(|| &q[2..]))
-          });
+          let ident = resource
+            .query
+            .as_deref()
+            .and_then(|query| query.strip_prefix("??"));
           ModuleRuleUseLoader {
             loader: r.to_owned(),
             options: ident.and_then(|ident| {
@@ -286,7 +278,7 @@ impl NormalModuleFactory {
     let resource = unresolved_resource.to_owned();
     let resource_data = if !scheme.is_none() {
       // resource with scheme
-      let mut resource_data = UniqueArc::new(ResourceData::new_with_resource(resource));
+      let mut resource_data = UniqueArc::new(ResourceData::from(resource));
       plugin_driver
         .normal_module_factory_hooks
         .resolve_for_scheme
@@ -296,7 +288,7 @@ impl NormalModuleFactory {
     } else if !context_scheme.is_none()
       // resource within scheme
       && let Some(resource_data) = {
-        let mut resource_data = UniqueArc::new(ResourceData::new_with_resource(resource.clone()));
+        let mut resource_data = UniqueArc::new(ResourceData::from(resource.clone()));
         let handled = plugin_driver
           .normal_module_factory_hooks
           .resolve_in_scheme
@@ -310,13 +302,13 @@ impl NormalModuleFactory {
     } else {
       // resource without scheme and without path
       if resource.is_empty() || resource.starts_with(QUESTION_MARK) {
-        UniqueArc::new(ResourceData::new_with_resource(resource))
+        UniqueArc::new(ResourceData::from(resource))
       } else {
         // resource without scheme and with path
         let resolve_args = ResolveArgs {
           importer: importer.as_ref(),
           issuer: data.issuer.as_deref(),
-          context: if context_scheme != Scheme::None {
+          context: if !context_scheme.is_none() {
             self.options.context.clone()
           } else {
             data.context.clone()
@@ -607,7 +599,7 @@ module.exports = "data:,";
           .as_ref()
           .map(|d| d.resource().to_owned()),
         side_effects: resolved_side_effects,
-        context: resource_data.context().map(|c| c.to_owned()),
+        context: resource_data.context().map(str::to_owned),
         parser_options: rule_options.parser.clone(),
         generator_options: rule_options.generator.clone(),
         resource_resolve_data: UniqueArc::into_arc(resource_data),
@@ -782,10 +774,7 @@ async fn resolve_each_with_options(
       filter: loader.filter.clone(),
     });
   }
-  let loader_name = parse_resource(&loader.loader).map_or_else(
-    || loader.loader.clone(),
-    |resource| resource.path.to_string(),
-  );
+  let loader_name = parse_resource(&loader.loader).path.into_string();
   let loader_version = resolved
     .cache_version()
     .unwrap_or(rspack_workspace::rspack_pkg_version!())

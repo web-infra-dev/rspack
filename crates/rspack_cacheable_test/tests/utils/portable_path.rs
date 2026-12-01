@@ -40,8 +40,7 @@ fn resource_uses_the_restored_portable_path() {
   };
   let old_request = request(&old_root);
   let new_request = request(&new_root);
-  let resource =
-    ResourceData::new_with_resolved_path(old_path, "?raw".to_string(), "#preview".to_string());
+  let resource = ResourceData::new(None, old_path, Some("?raw".into()), Some("#preview".into()));
   assert_eq!(resource.resource(), old_request);
 
   let bytes =

@@ -3,7 +3,7 @@ use std::time::SystemTime;
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 use rspack_util::time::current_time;
 
-use crate::{paths::*, time::*, watcher_manager::*};
+use crate::{time::*, watcher_manager::*};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WatcherSubKind {
