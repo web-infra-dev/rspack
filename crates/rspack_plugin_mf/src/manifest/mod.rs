@@ -243,7 +243,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
       .collect::<Vec<_>>();
     // An identity may have several explicit provider versions. Unknown consumer
     // versions can coalesce only when there is one known version for that identity.
-    let mut versions_by_identity: HashMap<SharedIdentity, Option<&str>> = HashMap::default();
+    let mut versions_by_identity: HashMap<SharedIdentity, HashSet<String>> = HashMap::default();
     for shared in &self.options.shared {
       if let Some(version) = &shared.version {
         versions_by_identity
@@ -252,12 +252,8 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
             &shared.name,
             shared.layer.as_deref(),
           ))
-          .and_modify(|known| {
-            if *known != Some(version.as_str()) {
-              *known = None;
-            }
-          })
-          .or_insert(Some(version.as_str()));
+          .or_default()
+          .insert(version.clone());
       }
     }
     let mut shared_map: HashMap<(SharedIdentity, String), StatsShared> = HashMap::default();
@@ -267,10 +263,10 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
       let version = shared.version.clone().unwrap_or_else(|| {
         versions_by_identity
           .get(&identity)
-          .copied()
-          .flatten()
+          .filter(|versions| versions.len() == 1)
+          .and_then(|versions| versions.iter().next())
+          .cloned()
           .unwrap_or_default()
-          .to_string()
       });
       shared_map
         .entry((identity, version))
