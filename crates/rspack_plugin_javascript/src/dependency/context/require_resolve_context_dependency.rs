@@ -93,8 +93,8 @@ impl ContextDependency for RequireResolveContextDependency {
     &self.options
   }
 
-  fn get_context(&self) -> Option<&str> {
-    self.context.as_ref().map(|c| c.as_str())
+  fn get_context(&self) -> Option<&Context> {
+    self.context.as_ref()
   }
 
   fn resource_identifier(&self) -> &str {

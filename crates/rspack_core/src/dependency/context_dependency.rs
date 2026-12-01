@@ -1,11 +1,11 @@
 use rspack_error::Diagnostic;
 
-use crate::{ContextOptions, ContextTypePrefix, Dependency};
+use crate::{Context, ContextOptions, ContextTypePrefix, Dependency};
 
 pub trait ContextDependency: Dependency {
   fn request(&self) -> &str;
   fn options(&self) -> &ContextOptions;
-  fn get_context(&self) -> Option<&str>;
+  fn get_context(&self) -> Option<&Context>;
   fn resource_identifier(&self) -> &str;
 
   fn get_optional(&self) -> bool {

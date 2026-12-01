@@ -5,7 +5,7 @@ use std::{
 
 use regex::Regex;
 use rspack_core::{
-  Compilation, CompilationAsset, CompilerFinishMake, Context, DependenciesBlock, Module, Plugin,
+  Compilation, CompilationAsset, CompilerFinishMake, DependenciesBlock, Module, Plugin,
   rspack_sources::{RawStringSource, SourceExt},
 };
 use rspack_error::Result;
@@ -121,7 +121,9 @@ async fn finish_make(&self, compilation: &mut Compilation) -> Result<()> {
           continue;
         };
         // Parse share_key from readable_identifier
-        let ident = consume.readable_identifier(&Context::default()).to_string();
+        let ident = consume
+          .readable_identifier(&compilation.options.context)
+          .to_string();
         // Format: "consume shared module ({scope}) {share_key}@..."
         let key = {
           let mut key = String::new();

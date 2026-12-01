@@ -8,13 +8,13 @@ use indoc::formatdoc;
 use itertools::Itertools;
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
-  with::{AsCacheable, AsOption, AsPreset, AsVec, Skip},
+  with::{AsCacheable, AsOption, AsVec, Skip},
 };
 use rspack_collections::{Identifiable, Identifier};
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHashDigest, RspackHasher};
 use rspack_macros::impl_source_map_config;
-use rspack_paths::{InternedPathSet, Utf8PathBuf};
+use rspack_paths::{AssertUtf8, InternedPath, InternedPathSet, Utf8Path};
 use rspack_regex::RspackRegex;
 use rspack_sources::{BoxSource, OriginalSource, RawStringSource, SourceExt};
 use rspack_util::{
@@ -178,7 +178,7 @@ pub struct ContextOptions {
   /// The base directory used to resolve relative context requests. For glob patterns, this is the
   /// parser-derived request context (the importer directory or the explicit `base`) and remains
   /// the matching coordinate even when context module factory hooks relocate the scan request.
-  pub context: String,
+  pub context: Context,
   /// The compiler `options.context`. Root-relative glob patterns are resolved from this directory.
   /// This value is stable for the lifetime of a compilation and must not be changed by context
   /// module factory hooks.
@@ -207,8 +207,8 @@ impl Default for ContextOptions {
       exclude: None,
       category: DependencyCategory::Unknown,
       request: String::new(),
-      context: String::new(),
-      compiler_context: Context::default(),
+      context: Context::from(""),
+      compiler_context: Context::from(""),
       namespace_object: ContextNameSpaceObject::Unset,
       group_options: None,
       replaces: Vec::new(),
@@ -240,14 +240,19 @@ pub fn context_identifier(compiler_context: &str, context: &str) -> Option<Strin
 #[derive(Debug, Clone)]
 pub struct ContextModuleOptions {
   pub addon: String,
-  #[cacheable(with=AsPreset)]
-  pub resource: Utf8PathBuf,
+  pub resource: Option<InternedPath>,
   pub resource_query: String,
   pub resource_fragment: String,
   pub context_options: ContextOptions,
   pub layer: Option<ModuleLayer>,
   pub resolve_options: Option<Arc<Resolve>>,
   pub type_prefix: ContextTypePrefix,
+}
+
+impl ContextModuleOptions {
+  pub fn resource_path(&self) -> Option<&Utf8Path> {
+    self.resource.as_deref().map(AssertUtf8::assert_utf8)
+  }
 }
 
 #[derive(Debug)]
@@ -316,7 +321,7 @@ impl ContextModule {
     build_start_time: u64,
   ) -> Result<Option<Snapshot>> {
     let build_info = self.build_info.read();
-    if !build_info.cacheable || self.options.resource.as_str().is_empty() {
+    if !build_info.cacheable || self.options.resource.is_none() {
       return Ok(None);
     }
 
@@ -1344,11 +1349,10 @@ impl Module for ContextModule {
   fn readable_identifier(&self, context: &crate::Context) -> std::borrow::Cow<'_, str> {
     let identifier = contextify(
       context,
-      if self.options.resource.as_str().is_empty() {
-        "false"
-      } else {
-        self.options.resource.as_str()
-      },
+      self
+        .options
+        .resource_path()
+        .map_or("false", Utf8Path::as_str),
     );
     create_identifier(&self.options, Some(identifier.as_str()))
       .to_string()
@@ -1368,11 +1372,10 @@ impl Module for ContextModule {
     }
     id += &contextify(
       options.context,
-      if self.options.resource.as_str().is_empty() {
-        "false"
-      } else {
-        self.options.resource.as_str()
-      },
+      self
+        .options
+        .resource_path()
+        .map_or("false", Utf8Path::as_str),
     );
     id += " ";
     id += self.options.context_options.mode.as_str();
@@ -1429,7 +1432,7 @@ impl Module for ContextModule {
     }
 
     let Some(snapshot) = &build_info.snapshot else {
-      return Ok(!self.options.resource.as_str().is_empty());
+      return Ok(self.options.resource.is_some());
     };
 
     if context
@@ -1555,9 +1558,9 @@ impl Module for ContextModule {
         .collect();
     }
 
-    if !self.options.resource.as_str().is_empty() {
+    if let Some(resource) = &self.options.resource {
       let mut context_dependencies: InternedPathSet = Default::default();
-      context_dependencies.insert(self.options.resource.as_std_path().into());
+      context_dependencies.insert(resource.clone());
       self.build_info.get_mut().dependencies.context = context_dependencies;
     }
 
@@ -1608,11 +1611,7 @@ impl Identifiable for ContextModule {
 
 fn create_identifier(options: &ContextModuleOptions, resource: Option<&str>) -> Identifier {
   let mut id = resource
-    .unwrap_or(if options.resource.as_str().is_empty() {
-      "false"
-    } else {
-      options.resource.as_str()
-    })
+    .unwrap_or_else(|| options.resource_path().map_or("false", Utf8Path::as_str))
     .to_owned();
   if !options.resource_query.is_empty() {
     id += "|";

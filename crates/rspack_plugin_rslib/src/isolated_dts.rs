@@ -136,9 +136,6 @@ pub(crate) async fn complete_isolated_dts_outputs(
         continue;
       }
 
-      let diagnostic_file = Utf8PathBuf::from(
-        absolute_to_request(compiler_root.as_str(), resource_path.as_str()).into_owned(),
-      );
       let std_resource_path = resource_path.clone().into_std_path_buf();
       compilation
         .file_dependencies
@@ -175,7 +172,8 @@ pub(crate) async fn complete_isolated_dts_outputs(
         }
 
         let mut diagnostic: Diagnostic = Error::from(ModuleBuildError::new(dts_error, None)).into();
-        diagnostic.file = Some(diagnostic_file);
+        let diagnostic_file = absolute_to_request(compiler_root.as_str(), resource_path.as_str());
+        diagnostic.file = Some(diagnostic_file.as_ref().into());
         diagnostics.push(diagnostic);
         continue;
       }

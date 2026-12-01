@@ -11,12 +11,11 @@ use once_cell::sync::OnceCell;
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
   rkyv::string::ArchivedString,
-  utils::PortablePath,
-  with::{As, AsInterned, AsInternedConverter, AsOption, AsPreset, Skip},
+  with::{AsInterned, AsInternedConverter, AsPreset, Skip},
 };
 use rspack_error::{Error, Result, ToStringResultToRspackResultExt};
 use rspack_hash::{RspackHash, RspackHasher};
-use rspack_paths::{Utf8Path, Utf8PathBuf};
+use rspack_paths::{AssertUtf8, InternedPath, Utf8Path, Utf8PathBuf};
 use rspack_resolver::{PackageJson, PackageJsonData};
 use rspack_util::identifier::format_resolved_resource;
 use rustc_hash::FxHashMap;
@@ -134,8 +133,7 @@ impl Debug for Content {
 pub struct ResourceData {
   resource: ResourceString,
   /// Absolute resource path only
-  #[cacheable(with=AsOption<AsPreset>)]
-  resource_path: Option<Utf8PathBuf>,
+  resource_path: Option<InternedPath>,
   /// Resource query with `?` prefix
   resource_query: Option<String>,
   /// Resource fragment with `#` prefix
@@ -189,7 +187,7 @@ impl ResourceData {
         || ResourceString::Derived(OnceCell::new()),
         ResourceString::Explicit,
       ),
-      resource_path: Some(path),
+      resource_path: Some(path.into()),
       resource_query: query,
       resource_fragment: fragment,
       ..Default::default()
@@ -235,7 +233,7 @@ impl ResourceData {
   }
 
   pub fn path(&self) -> Option<&Utf8Path> {
-    self.resource_path.as_deref()
+    self.resource_path.as_deref().map(AssertUtf8::assert_utf8)
   }
 
   pub fn set_path<P: Into<Utf8PathBuf>>(&mut self, v: P) {
@@ -243,7 +241,7 @@ impl ResourceData {
     if let Some(path) = self.path()
       && path != new_path
     {
-      self.resource_path = Some(new_path);
+      self.resource_path = Some(new_path.into());
       self.resource.invalidate_derived();
     }
   }
@@ -336,9 +334,8 @@ impl ResourceData {
 #[cacheable]
 #[derive(Debug, Clone)]
 pub struct DescriptionData {
-  /// Path to package.json
-  #[cacheable(with=As<PortablePath>)]
-  path: PathBuf,
+  /// Path associated with the package metadata.
+  path: InternedPath,
 
   /// Raw package.json
   #[cacheable(with=AsInterned<AsPreset>)]
@@ -371,20 +368,20 @@ impl AsInternedConverter for DescriptionJson {
 impl DescriptionData {
   pub fn new(path: PathBuf, json: Arc<serde_json::Value>) -> Self {
     Self {
-      path,
+      path: path.into(),
       json: DescriptionJson::Owned(json),
     }
   }
 
   pub fn from_package_json(package: &PackageJson) -> Self {
     Self {
-      path: package.directory().to_path_buf(),
+      path: package.directory().into(),
       json: DescriptionJson::Package(Arc::clone(package.description_data())),
     }
   }
 
   pub fn path(&self) -> &Path {
-    &self.path
+    self.path.as_path()
   }
 
   pub fn json(&self) -> &serde_json::Value {
@@ -405,7 +402,7 @@ impl DescriptionData {
     }
   }
 
-  pub fn into_parts(self) -> (PathBuf, Arc<serde_json::Value>) {
+  pub fn into_parts(self) -> (InternedPath, Arc<serde_json::Value>) {
     let json = match self.json {
       DescriptionJson::Package(package) => Arc::clone(package.json()),
       DescriptionJson::Owned(json) => json,

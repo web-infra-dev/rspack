@@ -16,11 +16,12 @@ use self::glob::{
   resolve_context_module_glob_alias,
 };
 use crate::{
-  CompilationId, ContextElementDependency, ContextMode, ContextModule, ContextModuleOptions,
-  ContextModulePattern, DependencyCategory, DependencyId, DependencyRef, DependencyType, ModuleExt,
-  ModuleFactory, ModuleFactoryCreateData, ModuleFactoryResult, OverrideStrict, ResolveArgs,
-  ResolveContextModuleDependencies, ResolveInnerOptions, ResolveOptionsWithDependencyType,
-  ResolveResult, Resolver, ResolverFactory, SharedPluginDriver, resolve, walk_dir,
+  CompilationId, Context, ContextElementDependency, ContextMode, ContextModule,
+  ContextModuleOptions, ContextModulePattern, DependencyCategory, DependencyId, DependencyRef,
+  DependencyType, ModuleExt, ModuleFactory, ModuleFactoryCreateData, ModuleFactoryResult,
+  OverrideStrict, ResolveArgs, ResolveContextModuleDependencies, ResolveInnerOptions,
+  ResolveOptionsWithDependencyType, ResolveResult, Resolver, ResolverFactory, SharedPluginDriver,
+  resolve, walk_dir,
 };
 
 mod glob;
@@ -35,7 +36,7 @@ pub enum BeforeResolveResult {
 pub struct BeforeResolveData {
   // context_info
   // resolve_options
-  pub context: String,
+  pub context: Context,
   pub request: String,
   // assertions
   pub dependencies: Vec<DependencyRef>,
@@ -58,7 +59,7 @@ pub enum AfterResolveResult {
 pub struct AfterResolveData {
   pub compilation_id: CompilationId,
   pub resource: Utf8PathBuf,
-  pub context: String,
+  pub context: Context,
   pub dependencies: Vec<DependencyRef>,
   // layer
   // resolve_options
@@ -101,7 +102,7 @@ pub struct ContextModuleFactory {
 
 struct ContextModuleAfterResolveInput {
   options: ContextModuleOptions,
-  resolve_context: String,
+  resolve_context: Context,
 }
 
 #[async_trait::async_trait]
@@ -134,10 +135,10 @@ impl ContextModuleFactory {
     let resolve_dependencies: ResolveContextModuleDependencies = Arc::new(move |options| {
       let resolver_factory = resolver_factory.clone();
       Box::pin(async move {
-        tracing::trace!("resolving context module path {}", options.resource);
-        if options.resource.as_str().is_empty() {
+        let Some(resource) = options.resource_path() else {
           return Ok(vec![]);
-        }
+        };
+        tracing::trace!("resolving context module path {resource}");
 
         let resolver = &resolver_factory.get(ResolveOptionsWithDependencyType {
           resolve_options: options
@@ -149,8 +150,8 @@ impl ContextModuleFactory {
         });
         let mut context_element_dependencies = vec![];
         visit_dirs(
-          options.resource.as_str(),
-          &options.resource,
+          resource.as_str(),
+          resource,
           &mut context_element_dependencies,
           &options,
           &resolver.options(),
@@ -185,7 +186,7 @@ impl ContextModuleFactory {
     let dependency_options = dependency.options();
 
     let before_resolve_data = BeforeResolveData {
-      context: data.context.to_string(),
+      context: data.context.clone(),
       request: dependency.request().to_string(),
       recursive: dependency_options.recursive,
       pattern: dependency_options.pattern.clone(),
@@ -315,7 +316,7 @@ impl ContextModuleFactory {
       _ => specifier,
     };
     let resolve_args = ResolveArgs {
-      context: context.clone().into(),
+      context: context.clone(),
       importer: data.issuer_identifier.as_ref(),
       issuer: data.issuer.as_deref(),
       specifier: specifier.as_str(),
@@ -356,7 +357,7 @@ impl ContextModuleFactory {
 
         let options = ContextModuleOptions {
           addon: loader_request.clone(),
-          resource: resource.path,
+          resource: (!resource.path.as_str().is_empty()).then(|| resource.path.into()),
           resource_query: resource.query,
           resource_fragment: resource.fragment,
           layer: data.issuer_layer.clone(),
@@ -436,7 +437,10 @@ impl ContextModuleFactory {
     let context_options = &context_module_options.context_options;
     let after_resolve_data = AfterResolveData {
       compilation_id: data.build_context.compilation_id,
-      resource: context_module_options.resource.clone(),
+      resource: context_module_options
+        .resource_path()
+        .map(Utf8Path::to_path_buf)
+        .unwrap_or_default(),
       context: resolve_context,
       dependencies: data.dependencies.clone(),
       request: context_options.request.clone(),
@@ -457,7 +461,11 @@ impl ContextModuleFactory {
         // The dependencies can be modified  in the after resolve hook
         data.dependencies = after_resolve_data.dependencies.take();
 
-        if after_resolve_data.resource != context_module_options.resource {
+        if after_resolve_data.resource.as_path()
+          != context_module_options
+            .resource_path()
+            .unwrap_or(Utf8Path::new(""))
+        {
           let parsed_resource = parse_resource(after_resolve_data.resource.as_str());
           if let Some(query) = parsed_resource.query {
             context_module_options.resource_query = query;
@@ -465,7 +473,8 @@ impl ContextModuleFactory {
           if let Some(fragment) = parsed_resource.fragment {
             context_module_options.resource_fragment = fragment;
           }
-          context_module_options.resource = parsed_resource.path;
+          context_module_options.resource =
+            (!parsed_resource.path.as_str().is_empty()).then(|| parsed_resource.path.into());
         }
         if !matches!(&after_resolve_data.pattern, ContextModulePattern::Glob(_)) {
           context_module_options.context_options.context = after_resolve_data.context;
@@ -598,8 +607,13 @@ fn push_context_element_dependency(
     "{}{}{}{}",
     options.addon, user_request, options.resource_query, options.resource_fragment,
   );
+  let context = options
+    .resource
+    .clone()
+    .map(Context::from)
+    .unwrap_or_else(|| Context::from(""));
   let resource_identifier = ContextElementDependency::create_resource_identifier(
-    options.resource.as_str(),
+    context.as_str(),
     &request,
     options.context_options.attributes.as_ref(),
   );
@@ -613,7 +627,7 @@ fn push_context_element_dependency(
     request,
     user_request: exposed_user_request.to_string(),
     category: options.context_options.category,
-    context: options.resource.clone().into(),
+    context,
     layer: options.layer.clone(),
     resource_identifier,
     attributes: options.context_options.attributes.clone(),

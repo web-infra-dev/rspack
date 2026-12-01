@@ -1,6 +1,6 @@
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
-  AsModuleDependency, ContextDependency, ContextOptions, Dependency, DependencyCategory,
+  AsModuleDependency, Context, ContextDependency, ContextOptions, Dependency, DependencyCategory,
   DependencyCodeGeneration, DependencyId, DependencyRange, DependencyTemplate,
   DependencyTemplateType, DependencyType, ExportsInfoArtifact, ModuleGraph,
   ModuleGraphCacheArtifact, ResourceIdentifier, TemplateContext, TemplateReplaceSource,
@@ -122,10 +122,10 @@ impl ContextDependency for ImportMetaContextDependency {
     &self.options
   }
 
-  fn get_context(&self) -> Option<&str> {
+  fn get_context(&self) -> Option<&Context> {
     match self.kind {
       ImportMetaContextDependencyKind::WebpackContext => None,
-      ImportMetaContextDependencyKind::Glob => Some(self.options.context.as_str()),
+      ImportMetaContextDependencyKind::Glob => Some(&self.options.context),
     }
   }
 

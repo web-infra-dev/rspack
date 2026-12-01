@@ -61,7 +61,7 @@ impl CommonJsRequireContextDependency {
     }
     self.options.referenced_specifiers = Some(referenced_specifiers);
     self.resource_identifier = create_resource_identifier_for_context_dependency(
-      self.context.as_ref().map(|c| c.as_str()),
+      self.context.as_ref().map(Context::as_str),
       &self.options,
     );
   }
@@ -120,8 +120,8 @@ impl ContextDependency for CommonJsRequireContextDependency {
     &self.options
   }
 
-  fn get_context(&self) -> Option<&str> {
-    self.context.as_ref().map(|c| c.as_str())
+  fn get_context(&self) -> Option<&Context> {
+    self.context.as_ref()
   }
 
   fn resource_identifier(&self) -> &str {

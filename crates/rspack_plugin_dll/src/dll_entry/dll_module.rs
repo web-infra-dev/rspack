@@ -18,7 +18,7 @@ use super::dll_entry_dependency::DllEntryDependency;
 
 #[impl_source_map_config]
 #[cacheable]
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct DllModule {
   // TODO: it should be set to EntryDependency.loc
   name: String,
@@ -47,9 +47,13 @@ impl DllModule {
 
     Self {
       name: name.clone(),
+      factory_meta: Default::default(),
+      build_info: Default::default(),
+      build_meta: Default::default(),
+      dependencies_block: Default::default(),
       entries: entries.clone(),
       context: context.clone(),
-      ..Default::default()
+      source_map_kind: Default::default(),
     }
   }
 }
