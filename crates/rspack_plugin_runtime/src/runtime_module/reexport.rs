@@ -1,6 +1,6 @@
 use rspack_core::{
   Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext, RuntimeTemplate,
-  impl_runtime_module,
+  impl_runtime_module, runtime_module_template,
 };
 
 static REEXPORT_TEMPLATE: &str = include_str!("runtime/reexport.ejs");
@@ -32,9 +32,7 @@ impl RuntimeModule for ReexportRuntimeModule {
     }
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(self.id().to_string(), REEXPORT_TEMPLATE.to_string())]
-  }
+  runtime_module_template!(source = REEXPORT_TEMPLATE);
 
   async fn generate(
     &self,

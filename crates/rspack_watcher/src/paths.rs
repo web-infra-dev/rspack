@@ -9,11 +9,14 @@ use dashmap::setref::multiple::RefMulti;
 use rspack_error::Result;
 use rspack_paths::{InternedPath, InternedPathDashMap, InternedPathDashSet, InternedPathSet};
 use rspack_util::time::system_time_to_millis;
-pub(crate) use time_info::{FileRecord, ReportedBaseline, disk_mtime};
 
 use self::{time_info::FileTimes, update::PathUpdater};
 use super::{FsWatcherIgnored, ignored::IgnoredMatcher};
-use crate::{directory_watcher::WatcherSubKind, watcher_manager::*};
+use crate::{
+  directory_watcher::WatcherSubKind,
+  time::{FileRecord, ReportedBaseline},
+  watcher_manager::*,
+};
 
 /// An iterator that chains together references to all files, directories, and missing paths
 /// stored in the [`PathTracker`]. This allows iteration over all registered paths as a single sequence.
