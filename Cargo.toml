@@ -515,6 +515,30 @@ opt-level = "s"
 [profile.release.package.tracing-subscriber]
 opt-level = "s"
 
+[profile.release.package.object]
+opt-level = "s"
+
+[profile.release.package.regalloc2]
+opt-level = "s"
+
+[profile.release.package."cap-primitives"]
+opt-level = "s"
+
+[profile.release.package."target-lexicon"]
+opt-level = "s"
+
+[profile.release.package.wasmprinter]
+opt-level = "s"
+
+[profile.release.package.swc_typescript]
+opt-level = "s"
+
+[profile.release.package.rspack_plugin_rsc]
+opt-level = "s"
+
+[profile.release.package.rspack_plugin_sri]
+opt-level = "s"
+
 # This is for CI build based on release but with faster build time
 [profile.ci]
 codegen-units = 256
