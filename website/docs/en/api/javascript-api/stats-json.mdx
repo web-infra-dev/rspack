@@ -283,7 +283,7 @@ type StatsModule = {
   postOrderIndex?: number;
   // Estimated size of the module in bytes
   size: number;
-  // Module sizes grouped by source type
+  // Module size by source type, with larger entries added first
   sizes: Record<string, number>;
   // Whether the module can be cached
   cacheable?: boolean;

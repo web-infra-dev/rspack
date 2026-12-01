@@ -283,7 +283,7 @@ type StatsModule = {
   postOrderIndex?: number;
   // 模块的大小（单位为字节）
   size: number;
-  // 根据 source 类型细分的模块大小
+  // 按源类型记录的模块大小，按数值从大到小写入对象
   sizes: Record<string, number>;
   // 模块是否可被缓存
   cacheable?: boolean;

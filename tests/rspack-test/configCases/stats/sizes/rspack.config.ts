@@ -32,7 +32,8 @@ export default {
             (module) => module.moduleType === 'css/module',
           );
           assert(cssModule);
-          assert.deepEqual(Object.keys(cssModule.sizes), ['javascript', 'css']);
+          assert(cssModule.sizes.css > cssModule.sizes.javascript);
+          assert.deepEqual(Object.keys(cssModule.sizes), ['css', 'javascript']);
 
           const chunk = json.chunks?.find((chunk) =>
             chunk.names?.includes('bundle0'),
@@ -72,7 +73,9 @@ export default {
           const rawChunk = raw.chunks?.find((chunk) =>
             chunk.names.includes('bundle0'),
           );
-          assert.deepEqual(rawModule?.sizes, cssModule.sizes);
+          assert(rawModule?.sizes);
+          assert.deepEqual(rawModule.sizes, cssModule.sizes);
+          assert.deepEqual(Object.keys(rawModule.sizes), ['css', 'javascript']);
           assert.deepEqual(rawChunk?.sizes, chunk.sizes);
 
           const factory = compilation.createStatsFactory(normalized);

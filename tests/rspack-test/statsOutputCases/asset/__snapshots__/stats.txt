@@ -2,9 +2,9 @@ asset xxx.png xx KiB [emitted] [immutable] [from: images/file.png] (auxiliary na
 asset bundle.js xx KiB [emitted] (name: main)
 asset static/file.html xx bytes [emitted] [from: static/file.html] (auxiliary name: main)
 runtime modules xx KiB 2 modules
-modules by path ./ xx KiB (javascript) xx KiB (asset)
-  modules by path ./images/ xx KiB (javascript) xx KiB (asset)
-    ./images/file.png xx bytes (javascript) xx KiB (asset) [built] [code generated]
+modules by path ./ xx KiB (asset) xx KiB (javascript)
+  modules by path ./images/ xx KiB (asset) xx KiB (javascript)
+    ./images/file.png xx KiB (asset) xx bytes (javascript) [built] [code generated]
     ./images/fileXsvg xx bytes [built] [code generated]
     ./images/file.jpg xx KiB [built] [code generated]
   modules by path ./*.js xx bytes
