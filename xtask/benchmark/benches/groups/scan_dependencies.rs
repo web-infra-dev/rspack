@@ -161,7 +161,7 @@ fn prepare_scan_dependencies_benchmark_case(
     parsed_ast,
     module_identifier: resource_path.into(),
     module_type,
-    resource_data: ResourceData::new_with_resource(resource_path.to_string()),
+    resource_data: ResourceData::from(resource_path.to_owned()),
     parser_runtime_requirements: ParserRuntimeRequirementsData::new(&runtime_template),
   }
 }

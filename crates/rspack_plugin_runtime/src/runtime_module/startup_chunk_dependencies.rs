@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 
 use rspack_core::{
   Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext, RuntimeTemplate,
-  impl_runtime_module,
+  impl_runtime_module, runtime_module_template,
 };
 
 use crate::extract_runtime_module_variables_from_ejs;
@@ -48,12 +48,7 @@ impl RuntimeModule for StartupChunkDependenciesRuntimeModule {
     }
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(
-      self.id().to_string(),
-      STARTUP_CHUNK_DEPENDENCIES_TEMPLATE.to_string(),
-    )]
-  }
+  runtime_module_template!(source = STARTUP_CHUNK_DEPENDENCIES_TEMPLATE);
 
   async fn generate(
     &self,

@@ -5,10 +5,7 @@ use rspack_util::time::system_time_to_millis;
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::{EventBatch, FsEvent, FsEventKind, PathManager};
-use crate::{
-  paths::disk_mtime,
-  time::{mtime_accuracy, mtime_safe_time},
-};
+use crate::time::{disk_mtime, mtime_accuracy, mtime_safe_time};
 
 // Scanner will scann the path whether it is exist or not in disk on initialization
 pub struct Scanner {

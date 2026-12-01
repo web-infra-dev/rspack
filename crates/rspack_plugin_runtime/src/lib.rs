@@ -1,5 +1,7 @@
 mod helpers;
 pub use helpers::*;
+mod runtime_module_template;
+pub use runtime_module_template::RuntimeModuleTemplate;
 mod common_js_chunk_format;
 pub use common_js_chunk_format::CommonJsChunkFormatPlugin;
 mod runtime_plugin;
