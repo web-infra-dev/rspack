@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { MessageChannel } from 'node:worker_threads';
+import { MessageChannel, type MessagePort } from 'node:worker_threads';
 import type { Tinypool } from 'tinypool' with { 'resolution-mode': 'import' };
 
 const require = createRequire(import.meta.url);
@@ -70,6 +70,27 @@ export interface WorkerRequestMessage {
   data: WorkerArgs;
 }
 
+export interface WorkerNotificationMessage {
+  type: 'notification';
+  requestType:
+    | RequestType.AddDependency
+    | RequestType.AddContextDependency
+    | RequestType.AddMissingDependency
+    | RequestType.AddBuildDependency
+    | RequestType.ClearDependencies
+    | RequestType.GetLogger
+    | RequestType.EmitWarning
+    | RequestType.EmitError
+    | RequestType.UpdateLoaderObjects
+    | RequestType.UpdateBuildInfo;
+  data: WorkerArgs;
+}
+
+interface WorkerNotificationErrorMessage {
+  type: 'notification-error';
+  error: WorkerError;
+}
+
 export interface WorkerRequestSyncMessage {
   type: 'request-sync';
   id: number;
@@ -77,11 +98,14 @@ export interface WorkerRequestSyncMessage {
   requestType: RequestSyncType;
   data: WorkerArgs;
   sharedBuffer: SharedArrayBuffer;
+  responsePort?: MessagePort;
 }
 export type WorkerMessage =
   | WorkerResponseMessage
   | WorkerDoneMessage
   | WorkerRequestMessage
+  | WorkerNotificationMessage
+  | WorkerNotificationErrorMessage
   | WorkerResponseErrorMessage
   | WorkerDoneErrorMessage
   | WorkerRequestSyncMessage;
@@ -333,31 +357,49 @@ export const run = async (
 ) =>
   ensureLoaderWorkerPool(workerOptions).then((pool) => {
     const { port1: mainPort, port2: workerPort } = new MessageChannel();
-    // Synchronous requests share the regular request channel to preserve message
-    // ordering. This channel only carries their responses back to workers.
-    const { port1: mainSyncPort, port2: workerSyncPort } = new MessageChannel();
+    let mainSyncPort: MessagePort | undefined;
     return new Promise<WorkerArgs>((resolve, reject) => {
       const handleError = (error: any) => {
         mainPort.close();
-        mainSyncPort.close();
+        mainSyncPort?.close();
         reject(error);
       };
-      const pendingRequests: Map<number, Promise<any>> = new Map();
+      let pendingRequests: Map<number, Promise<any>> | undefined;
+      // Keep settled results available for a later synchronous read by ID.
+      let activeRequests = 0;
+
+      function finishTask(message: WorkerDoneMessage | WorkerDoneErrorMessage) {
+        mainPort.close();
+        mainSyncPort?.close();
+        if (message.type === 'done') {
+          resolve(message.data);
+        } else {
+          reject(deserializeError(message.error));
+        }
+      }
+
       mainPort.on('message', (message: WorkerMessage) => {
-        if (isWorkerDoneMessage(message)) {
-          Promise.allSettled(pendingRequests.values()).then(() => {
-            mainPort.close();
-            mainSyncPort.close();
-            resolve(message.data);
-          });
-        } else if (isWorkerDoneErrorMessage(message)) {
-          Promise.allSettled(pendingRequests.values()).then(() => {
-            mainPort.close();
-            mainSyncPort.close();
-            reject(deserializeError(message.error));
-          });
+        if (isWorkerDoneMessage(message) || isWorkerDoneErrorMessage(message)) {
+          if (pendingRequests && activeRequests > 0) {
+            Promise.allSettled(pendingRequests.values()).then(() =>
+              finishTask(message),
+            );
+          } else {
+            finishTask(message);
+          }
+        } else if (message.type === 'notification') {
+          // Process notifications before the next request or task completion.
+          try {
+            options.handleIncomingRequest(message.requestType, ...message.data);
+          } catch (error) {
+            mainPort.postMessage({
+              type: 'notification-error',
+              error: serializeError(error),
+            } satisfies WorkerNotificationErrorMessage);
+          }
         } else if (isWorkerRequestMessage(message)) {
-          pendingRequests.set(
+          activeRequests++;
+          (pendingRequests ??= new Map()).set(
             message.id,
             Promise.resolve()
               .then(() =>
@@ -372,9 +414,11 @@ export const run = async (
                   id: message.id,
                   data: result,
                 } satisfies WorkerResponseMessage);
+                activeRequests--;
                 return result;
               })
               .catch((error) => {
+                activeRequests--;
                 mainPort.postMessage({
                   type: 'response-error',
                   id: message.id,
@@ -389,6 +433,9 @@ export const run = async (
       mainPort.on('messageerror', handleError);
 
       async function handleSyncRequest(message: WorkerRequestSyncMessage) {
+        // Sync requests use the regular port to preserve ordering. The first
+        // request also transfers the port used for all sync replies to this task.
+        const responsePort = (mainSyncPort ??= message.responsePort!);
         const { sharedBuffer } = message;
         const sharedBufferView = new Int32Array(sharedBuffer);
 
@@ -396,39 +443,25 @@ export const run = async (
         try {
           switch (message.requestType) {
             case RequestSyncType.WaitForPendingRequest: {
-              const pendingRequestId = message.data[0];
-              const isArray = Array.isArray(pendingRequestId);
-
-              const ids = isArray ? pendingRequestId : [pendingRequestId];
-              // Pending requests now are not returning errors.
-              // To handle errors, you should not call `wait()` on send request
-              // result;
-              result = await Promise.all(
-                ids.map((id) => {
-                  const pendingRequest = pendingRequests.get(id);
-                  if (!pendingRequest) {
-                    throw new Error(`Unknown pending request: ${id}`);
-                  }
-                  return pendingRequest;
-                }),
-              );
-
-              if (!isArray) {
-                result = result[0];
+              const id = message.data[0];
+              const pendingRequest = pendingRequests?.get(id);
+              if (!pendingRequest) {
+                throw new Error(`Unknown pending request: ${id}`);
               }
+              result = await pendingRequest;
               break;
             }
             default:
               throw new Error(`Unknown request type: ${message.requestType}`);
           }
 
-          mainSyncPort.postMessage({
+          responsePort.postMessage({
             type: 'response',
             id: message.id,
             data: result,
           } satisfies WorkerResponseMessage);
         } catch (e: unknown) {
-          mainSyncPort.postMessage({
+          responsePort.postMessage({
             type: 'response-error',
             id: message.id,
             error: serializeError(e),
@@ -451,18 +484,11 @@ export const run = async (
             ...task,
             // Internal worker data. Tinypool does not support passing `transferList` to
             // `new Worker(..)`
-            workerData: {
-              workerPort,
-              workerSyncPort,
-            },
+            workerData: { workerPort },
           },
           {
             ...options,
-            transferList: [
-              ...(options?.transferList || []),
-              workerPort,
-              workerSyncPort,
-            ],
+            transferList: [...(options?.transferList || []), workerPort],
           },
         )
         .catch((error) => {

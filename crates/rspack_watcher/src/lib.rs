@@ -1,4 +1,5 @@
 mod analyzer;
+mod directory_watcher;
 mod disk_watcher;
 mod executor;
 mod ignored;
@@ -6,6 +7,7 @@ mod paths;
 mod scanner;
 mod time;
 mod trigger;
+mod watcher_manager;
 
 #[cfg(feature = "testing")]
 #[doc(hidden)]
@@ -431,11 +433,7 @@ impl FsWatcherInner {
   ) -> Result<()> {
     self
       .path_manager
-      .update(
-        (files.0.into_iter(), files.1.into_iter()),
-        (directories.0.into_iter(), directories.1.into_iter()),
-        (missing.0.into_iter(), missing.1.into_iter()),
-      )
+      .update_with_start_time(files, directories, missing, start_time)
       .await?;
 
     // Record baseline mtimes for files added in this watch() cycle, BEFORE
@@ -485,11 +483,11 @@ impl FsWatcherInner {
     // `.1` is `files.added` — the diff set populated by `update()` and
     // cleared by `reset()`. In steady state (no add/remove churn) this
     // is empty and the loop is a no-op.
-    let paths: Vec<_> = accessor.files().1.iter().map(|p| p.clone()).collect();
+    let paths: Vec<_> = accessor.files().1.iter().map(|path| path.clone()).collect();
     for path in paths {
-      if let Ok(mtime) = path
+      if let Ok(mtime) = crate::watcher_manager::os_dir_path(&path)
         .metadata()
-        .and_then(|m| m.modified().or_else(|_| m.created()))
+        .and_then(|metadata| metadata.modified().or_else(|_| metadata.created()))
       {
         self.path_manager.set_file_time_if_absent(path, mtime);
       }
