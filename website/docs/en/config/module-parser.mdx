@@ -1341,29 +1341,22 @@ export default {
 - **Type:** `boolean`
 - **Default:** `true`
 
-Controls whether Rspack renames CSS custom properties declared locally in a CSS Module, including names registered with `@property`.
+By default, Rspack gives custom properties declared in a CSS Module a name specific to that module. For example, with `localIdentName` set to `demo-[local]`, Rspack compiles `button.module.css` as follows.
 
-```css title="button.module.css"
-.button {
-  --accent: red;
-  color: var(--accent);
-  background: var(--surface);
-}
-```
-
-With the default `true`, Rspack renames both the declaration of `--accent` and its `var()` reference. It preserves `--surface` because this module only reads it. With `localIdentName` set to `demo-[local]`, changing `dashedIdents` from `true` to `false` produces this diff in the generated CSS.
-
-```diff
- .demo-button {
--  --demo-accent: red;
--  color: var(--demo-accent);
-+  --accent: red;
-+  color: var(--accent);
+```diff title="button.module.css"
+-.button {
+-  --accent: red;
+-  color: var(--accent);
++.demo-button {
++  --demo-accent: red;
++  color: var(--demo-accent);
    background: var(--surface);
  }
 ```
 
-Set `dashedIdents` to `false` when other stylesheets need to read `--accent` by name or JavaScript needs to override it with `element.style.setProperty('--accent', value)`.
+The module declares `--accent`, so Rspack renames it in both the declaration and `var(--accent)`. If the module also contains an `@property --accent` rule, Rspack updates the name there too. The module only reads `--surface`, so that name stays the same.
+
+Set `dashedIdents` to `false` to keep custom property names. This lets another stylesheet read `var(--accent)` or JavaScript set its value with `element.style.setProperty('--accent', 'blue')`. Class names are still scoped.
 
 ```js title="rspack.config.mjs"
 export default {
