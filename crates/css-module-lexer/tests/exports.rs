@@ -1,39 +1,93 @@
 use crate::{scope::*, support::*};
 
 #[test]
-fn value_references_in_global_keyframe_names() {
-  let inputs = [
-    (
-      Mode::Local,
-      "@value animName: pulseAnim; .anim { animation: animName 2s linear; } @keyframes :global(animName) { from { opacity: 0; } }",
-    ),
-    (
-      Mode::Global,
-      "@value animName: pulseAnim; .anim { animation: animName 2s linear; } @-webkit-keyframes animName { from { opacity: 0; } }",
-    ),
-  ];
-
-  for (mode, input) in inputs {
-    let (dependencies, warnings) = collect_dependencies(input, mode);
-    assert!(warnings.is_empty(), "{warnings:?}");
-    let replacement_positions: Vec<_> = dependencies
+fn value_references_in_global_at_rule_names() {
+  let local_input =
+    "@value animName: pulseAnim; @keyframes :global(animName) { from { opacity: 0; } }";
+  let (dependencies, warnings) = collect_dependencies(local_input, Mode::Local);
+  assert!(warnings.is_empty(), "{warnings:?}");
+  assert!(
+    !dependencies
       .iter()
-      .filter_map(|dependency| match dependency {
-        Dependency::ICSSSymbol {
-          name: "animName",
-          range,
-        } => Some(range.start as usize),
-        _ => None,
-      })
-      .collect();
-    assert_eq!(
-      replacement_positions,
-      [
-        input.find("animName 2s").unwrap(),
-        input.rfind("animName").unwrap()
-      ],
-    );
-  }
+      .any(|dep| matches!(dep, Dependency::LocalKeyframesDecl { .. }))
+  );
+  let local_positions: Vec<_> = dependencies
+    .iter()
+    .filter_map(|dep| match dep {
+      Dependency::ICSSSymbol {
+        name: "animName",
+        range,
+      } => Some(range.start as usize),
+      _ => None,
+    })
+    .collect();
+  assert_eq!(
+    local_positions,
+    [local_input
+      .rfind("animName")
+      .expect("animName keyframe reference must exist")]
+  );
+
+  let global_input = indoc! {r#"
+    @value animName: pulseAnim;
+    @value counterName: globalCounter;
+    @value containerName: globalContainer;
+    @-webkit-keyframes animName { from { opacity: 0; } }
+    @keyframes animName { to { opacity: 1; } }
+    @counter-style counterName { system: cyclic; symbols: "*"; }
+    @counter-style plainCounter { system: cyclic; symbols: "+"; }
+    @container containerName (min-width: 400px) { .box { color: red; } }
+  "#};
+  let (dependencies, warnings) = collect_dependencies(global_input, Mode::Global);
+  assert!(warnings.is_empty(), "{warnings:?}");
+  assert!(!dependencies.iter().any(|dep| {
+    matches!(
+      dep,
+      Dependency::LocalKeyframesDecl { .. }
+        | Dependency::LocalCounterStyleDecl { .. }
+        | Dependency::LocalContainer { .. }
+    )
+  }));
+  let global_refs: Vec<_> = dependencies
+    .iter()
+    .filter_map(|dep| match dep {
+      Dependency::ICSSSymbol { name, range } => {
+        Some((*name, range.start as usize, range.end as usize))
+      }
+      _ => None,
+    })
+    .collect();
+  let first_anim = global_input
+    .match_indices("animName")
+    .nth(1)
+    .expect("first animName prelude must exist")
+    .0;
+  let second_anim = global_input
+    .rfind("animName")
+    .expect("second animName prelude must exist");
+  let counter_pos = global_input
+    .rfind("counterName")
+    .expect("counterName prelude must exist");
+  let container_pos = global_input
+    .rfind("containerName")
+    .expect("containerName prelude must exist");
+  assert_eq!(
+    global_refs,
+    vec![
+      ("animName", first_anim, first_anim + "animName".len()),
+      ("animName", second_anim, second_anim + "animName".len()),
+      (
+        "counterName",
+        counter_pos,
+        counter_pos + "counterName".len()
+      ),
+      (
+        "containerName",
+        container_pos,
+        container_pos + "containerName".len()
+      ),
+    ]
+  );
 }
 
 #[test]

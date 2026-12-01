@@ -2773,12 +2773,27 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       return Some(());
     }
     let end = name_token.range.end;
-    self
-      .dependency_context
-      .push_dependency(Dependency::LocalCounterStyleDecl {
-        name: stream.slice(start, end)?,
-        range: Range::new(start, end),
-      });
+    let name = stream.slice(start, end)?;
+    if self
+      .mode_data
+      .as_ref()
+      .expect("CSS Modules mode data must exist while parsing a counter-style")
+      .is_current_local_mode()
+    {
+      self
+        .dependency_context
+        .push_dependency(Dependency::LocalCounterStyleDecl {
+          name,
+          range: Range::new(start, end),
+        });
+    } else if self.contains_icss_symbol(name) {
+      self
+        .dependency_context
+        .push_dependency(Dependency::ICSSSymbol {
+          name,
+          range: Range::new(start, end),
+        });
+    }
     let left_curly = stream.peek_significant_skipping_comments(true).token;
     if left_curly.kind != TokenKind::LeftCurlyBracket {
       self.handle_warning.handle_warning(Warning {
@@ -2815,6 +2830,13 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       self
         .dependency_context
         .push_dependency(Dependency::LocalContainer {
+          name: ident,
+          range: Range::new(start, end),
+        });
+    } else if self.contains_icss_symbol(ident) {
+      self
+        .dependency_context
+        .push_dependency(Dependency::ICSSSymbol {
           name: ident,
           range: Range::new(start, end),
         });

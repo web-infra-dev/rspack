@@ -781,7 +781,7 @@ div {
 	}
 }
 
-@counter-style _tEP1J {
+@counter-style thumbs {
 	system: cyclic;
 	symbols: "\1F44D";
 	suffix: " ";
@@ -1277,7 +1277,7 @@ div {
 	}
 }
 
-@counter-style _tEP1J {
+@counter-style thumbs {
 	system: cyclic;
 	symbols: "\1F44D";
 	suffix: " ";
@@ -1287,7 +1287,7 @@ ul {
 	list-style: thumbs;
 }
 
-@counter-style _2sAoSR {
+@counter-style extend-thumbs {
 	fallback: thumbs;
 	system: extends thumbs;
 	speak-as: thumbs;

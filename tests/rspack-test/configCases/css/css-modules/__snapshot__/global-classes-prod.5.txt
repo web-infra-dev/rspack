@@ -8,7 +8,6 @@ Object {
   class-local-scope: hEbxEV,
   class-with-composes: X-AaD8 _2qNGmq global-class global-class-other _0QESIz,
   container: ULIwdV,
-  extend-thumbs: _2sAoSR,
   foo: MuV03G,
   hash: G-wEV1,
   header: inePMa,
@@ -36,6 +35,5 @@ Object {
   progress: --k-jK33,
   selected: _0Jv2q0,
   special: sgjLxj,
-  thumbs: _tEP1J,
   transparent-local: --_7-lCv_,
 }

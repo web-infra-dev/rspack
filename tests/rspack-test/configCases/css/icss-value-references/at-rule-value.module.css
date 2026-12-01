@@ -14,10 +14,6 @@
 	from { opacity: 0; }
 }
 
-.global-animation {
-	animation: keyframeName 2s linear;
-}
-
 @media small {
 	abbr:hover {
 		color: limegreen;

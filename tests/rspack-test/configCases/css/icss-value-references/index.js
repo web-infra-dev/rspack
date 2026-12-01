@@ -1,4 +1,6 @@
 import * as values from "./at-rule-value.module.css";
+import * as globalValues from "./global.css";
+import * as noScoping from "./no-scoping.module.css";
 import * as references from "./references.module.css";
 import { readFileSync } from "fs";
 import { join } from "path";
@@ -13,11 +15,41 @@ it("should substitute webpack's @value media queries and selectors", () => {
 	expect(css).not.toContain("colorValue-v3 {");
 });
 
-it("should substitute @value in a global keyframe name and its animation", () => {
+it("should substitute @value in a global keyframe name", () => {
 	const css = readFileSync(join(__dirname, `bundle${__STATS_I__}.css`), "utf-8");
 	expect(values.keyframeName).toBe("globalPulse");
 	expect(css).toContain("@keyframes globalPulse {");
+});
+
+it("should substitute @value in global mode at-rule names and not scope global counter-styles", () => {
+	const css = readFileSync(join(__dirname, `bundle${__STATS_I__}.css`), "utf-8");
+	expect(globalValues.animName).toBe("globalPulse");
+	expect(globalValues.counterName).toBe("globalCounter");
+	expect(globalValues.containerName).toBe("globalContainer");
+	expect(globalValues).not.toHaveProperty("plainGlobalCounter");
 	expect(css).toContain("animation: globalPulse 2s linear;");
+	expect(css).toContain("list-style: globalCounter;");
+	expect(css).toContain("container-name: globalContainer;");
+	expect(css).toContain("@keyframes globalPulse {");
+	expect(css).toContain("@-webkit-keyframes globalPulse {");
+	expect(css).toContain("@counter-style globalCounter {");
+	expect(css).toContain("@counter-style plainGlobalCounter {");
+	expect(css).toContain("@container globalContainer (min-width: 400px) {");
+});
+
+it("should substitute @value in at-rule names when scoping options are disabled", () => {
+	const css = readFileSync(join(__dirname, `bundle${__STATS_I__}.css`), "utf-8");
+	expect(noScoping.animName).toBe("unscopedPulse");
+	expect(noScoping.counterName).toBe("unscopedCounter");
+	expect(noScoping.containerName).toBe("unscopedContainer");
+	expect(css).toContain("animation: unscopedPulse 2s linear;");
+	expect(css).toContain("list-style: unscopedCounter;");
+	expect(css).toContain("container-name: unscopedContainer;");
+	expect(css).toContain("@keyframes unscopedPulse {");
+	expect(css).toContain("@counter-style unscopedCounter {");
+	expect(css).toContain("@container unscopedContainer (min-width: 400px) {");
+	expect(css).toContain("@font-palette-values --fontPaletteAlias {");
+	expect(css).toContain("@keyframes declaredBeforeValue {");
 });
 
 it("should substitute references throughout selector and at-rule preludes", () => {
