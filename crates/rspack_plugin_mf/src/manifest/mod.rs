@@ -786,7 +786,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
       .into_values()
       .map(|mut expose| {
         expose.requires.sort_unstable();
-        expose.required_shared.sort_by(|a, b| {
+        expose.required_shared.sort_unstable_by(|a, b| {
           a.name
             .cmp(&b.name)
             .then_with(|| a.layer.cmp(&b.layer))
@@ -829,7 +829,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
     }
   }
   exposes.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.layer.cmp(&b.layer)));
-  shared.sort_by(|a, b| {
+  shared.sort_unstable_by(|a, b| {
     a.id
       .cmp(&b.id)
       .then_with(|| a.name.cmp(&b.name))
