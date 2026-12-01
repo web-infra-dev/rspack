@@ -7,8 +7,8 @@ use rspack_util::fx_hash::FxHashMap;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::{
-  Stats, StatsChunkGroup, StatsErrorModuleTraceDependency, StatsErrorModuleTraceModule,
-  StatsModule, StatsModuleTrace,
+  Stats, StatsChunkGroup, StatsErrorModuleTraceDependency, StatsModule, StatsModuleReference,
+  StatsModuleTrace,
 };
 use crate::{
   BoxRuntimeModule, Chunk, ChunkByUkey, ChunkGraph, ChunkGroup, ChunkGroupByUkey,
@@ -317,13 +317,13 @@ pub fn get_module_trace<'a>(
     let Some(current_module) = module_graph.module_by_identifier(&module_identifier) else {
       break;
     };
-    let origin_stats_module = StatsErrorModuleTraceModule {
+    let origin_stats_module = StatsModuleReference {
       identifier: origin_module.identifier(),
       name: origin_module.readable_identifier(context),
       id: ChunkGraph::get_module_id(module_ids_artifact, origin_module.identifier()).cloned(),
     };
 
-    let current_stats_module = StatsErrorModuleTraceModule {
+    let current_stats_module = StatsModuleReference {
       identifier: current_module.identifier(),
       name: current_module.readable_identifier(context),
       id: ChunkGraph::get_module_id(module_ids_artifact, current_module.identifier()).cloned(),

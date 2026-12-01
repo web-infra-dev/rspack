@@ -59,7 +59,7 @@ export default {
 		);
 		const { moduleRowOffsets, snapshotIndices, reasonViewIds } = raw.moduleData;
 		const targetSnapshot = raw.modules.findIndex(module =>
-			module.moduleDescriptor?.identifier.endsWith("target.js")
+			module.identifier?.endsWith("target.js")
 		);
 		const topModuleCount = moduleRowOffsets[1];
 		expect(targetSnapshot).toBeGreaterThanOrEqual(0);

@@ -69,8 +69,7 @@ export default {
                   'IssuerInformationCacheContract',
                   (_object, { issuerPath }) => {
                     if (!issuerPath) return;
-                    for (const issuer of issuerPath) {
-                      const descriptor = issuer.moduleDescriptor;
+                    for (const descriptor of issuerPath) {
                       if (names.has(descriptor.identifier)) {
                         assert.equal(
                           descriptor.name,
