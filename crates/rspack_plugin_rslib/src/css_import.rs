@@ -1,50 +1,31 @@
-use std::{path::Path, sync::LazyLock};
-
 use cow_utils::CowUtils;
-use pathdiff::diff_paths;
 use rspack_core::{
-  BuildMetaExportsType, ChunkUkey, Compilation, CompilationId, ExportProvided, Filename,
-  LibraryOptions, ManifestAssetType, Module, ModuleGraph, ModuleIdentifier, SourceType,
-  get_css_chunk_filename_template,
-  rspack_sources::{ConcatSource, RawStringSource, ReplaceSource, Source},
+  BuildMetaExportsType, Chunk, ChunkUkey, Compilation, ExportProvided, Filename, LibraryOptions,
+  Module, ModuleGraph, ModuleIdentifier, SourceType, get_css_chunk_filename_template,
+  rspack_sources::{ConcatSource, RawStringSource},
 };
-use rspack_error::{Result, error};
+use rspack_error::Result;
 use rspack_hash::{RspackHash, RspackHasher};
-use rspack_util::{
-  fx_hash::{FxDashSet, FxHashMap, FxIndexSet},
-  placeholder::PlaceholderFinder,
+use rspack_plugin_runtime::{
+  chunk_has_css, get_chunk_output_name, get_css_chunk_output_name, get_relative_path,
 };
+use rspack_util::json_stringify_str;
 
-pub const RSLIB_CSS_CHUNK_PLACEHOLDER_PREFIX: &str = "__RSPACK_RSLIB_CSS_CHUNK_";
-
-static RSLIB_CSS_IMPORT_COMPILATIONS: LazyLock<FxDashSet<CompilationId>> =
-  LazyLock::new(FxDashSet::default);
-
-static RSPACK_RSLIB_CSS_CHUNK_PLACEHOLDER: LazyLock<PlaceholderFinder> =
-  LazyLock::new(|| PlaceholderFinder::new(RSLIB_CSS_CHUNK_PLACEHOLDER_PREFIX));
+use crate::plugin::RSLIB_PLUGIN_NAME;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RslibCssImportFormat {
   EsmModule,
-  CommonJsCopy,
-  CommonJsStatic,
-  CommonJsAssign,
+  CommonJsExports,
+  CommonJsModuleExports,
 }
 
-pub(crate) fn register_rslib_css_import(id: CompilationId) {
-  RSLIB_CSS_IMPORT_COMPILATIONS.insert(id);
-}
-
-pub(crate) fn clear_rslib_css_import(id: CompilationId) {
-  RSLIB_CSS_IMPORT_COMPILATIONS.remove(&id);
-}
-
-pub fn is_rslib_css_import_enabled(id: CompilationId) -> bool {
-  RSLIB_CSS_IMPORT_COMPILATIONS.contains(&id)
-}
-
-pub fn render_css_chunk_placeholder(chunk_id: &str) -> String {
-  format!("{RSLIB_CSS_CHUNK_PLACEHOLDER_PREFIX}{chunk_id}")
+pub fn is_rslib_css_import_enabled(compilation: &Compilation) -> bool {
+  compilation
+    .plugin_driver
+    .plugins
+    .iter()
+    .any(|plugin| plugin.name() == RSLIB_PLUGIN_NAME)
 }
 
 pub fn module_has_builtin_css(module: &dyn Module, module_graph: &ModuleGraph) -> bool {
@@ -55,10 +36,15 @@ pub fn module_has_builtin_css(module: &dyn Module, module_graph: &ModuleGraph) -
 }
 
 pub fn chunk_has_builtin_css(chunk_ukey: &ChunkUkey, compilation: &Compilation) -> bool {
-  let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
-  let module_graph = compilation.get_module_graph();
-  chunk_graph.has_chunk_module_by_source_type(chunk_ukey, SourceType::Css, module_graph)
-    || chunk_graph.has_chunk_module_by_source_type(chunk_ukey, SourceType::CssImport, module_graph)
+  chunk_has_css(chunk_ukey, compilation)
+    || compilation
+      .build_chunk_graph_artifact
+      .chunk_graph
+      .has_chunk_module_by_source_type(
+        chunk_ukey,
+        SourceType::CssImport,
+        compilation.get_module_graph(),
+      )
 }
 
 fn is_css_import_library_type(library_type: &str) -> bool {
@@ -68,22 +54,10 @@ fn is_css_import_library_type(library_type: &str) -> bool {
   )
 }
 
-fn get_chunk_library_options<'a>(
+fn chunk_library_options<'a>(
   compilation: &'a Compilation,
-  chunk_ukey: &ChunkUkey,
+  chunk: &Chunk,
 ) -> Option<&'a LibraryOptions> {
-  if compilation
-    .build_chunk_graph_artifact
-    .chunk_graph
-    .get_number_of_entry_modules(chunk_ukey)
-    == 0
-  {
-    return None;
-  }
-  let chunk = compilation
-    .build_chunk_graph_artifact
-    .chunk_by_ukey
-    .expect_get(chunk_ukey);
   chunk
     .get_entry_options(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey)
     .and_then(|options| options.library.as_ref())
@@ -94,12 +68,18 @@ pub(crate) fn get_chunk_library_and_css_import_format<'a>(
   compilation: &'a Compilation,
   chunk_ukey: &ChunkUkey,
 ) -> Option<(&'a LibraryOptions, RslibCssImportFormat)> {
-  let library = get_chunk_library_options(compilation, chunk_ukey)?;
+  let chunk = compilation
+    .build_chunk_graph_artifact
+    .chunk_by_ukey
+    .expect_get(chunk_ukey);
+  if !chunk.has_entry_module(&compilation.build_chunk_graph_artifact.chunk_graph) {
+    return None;
+  }
+  let library = chunk_library_options(compilation, chunk)?;
   let format = match library.library_type.as_str() {
     "module" => RslibCssImportFormat::EsmModule,
-    "commonjs" => RslibCssImportFormat::CommonJsCopy,
-    "commonjs-static" => RslibCssImportFormat::CommonJsStatic,
-    "commonjs2" | "commonjs-module" => RslibCssImportFormat::CommonJsAssign,
+    "commonjs" | "commonjs-static" => RslibCssImportFormat::CommonJsExports,
+    "commonjs2" | "commonjs-module" => RslibCssImportFormat::CommonJsModuleExports,
     _ => return None,
   };
   Some((library, format))
@@ -112,45 +92,9 @@ pub(crate) fn get_chunk_css_import_format(
   get_chunk_library_and_css_import_format(compilation, chunk_ukey).map(|(_, format)| format)
 }
 
-fn chunk_belongs_to_css_import_library(compilation: &Compilation, chunk_ukey: &ChunkUkey) -> bool {
-  if let Some(library) = get_chunk_library_options(compilation, chunk_ukey) {
-    return is_css_import_library_type(&library.library_type);
-  }
-
-  let chunk = compilation
-    .build_chunk_graph_artifact
-    .chunk_by_ukey
-    .expect_get(chunk_ukey);
-  let mut has_initial_group = false;
-  for group_ukey in chunk.groups() {
-    let group = compilation
-      .build_chunk_graph_artifact
-      .chunk_group_by_ukey
-      .expect_get(group_ukey);
-    if group.is_initial() {
-      has_initial_group = true;
-      if get_chunk_library_options(compilation, &group.get_entrypoint_chunk())
-        .is_some_and(|l| is_css_import_library_type(&l.library_type))
-      {
-        return true;
-      }
-    }
-  }
-  if has_initial_group {
-    return false;
-  }
-
-  compilation
-    .options
-    .output
-    .library
-    .as_ref()
-    .is_some_and(|l| is_css_import_library_type(&l.library_type))
-}
-
 /// Rename trailing `.module` / `.modules` segments to `_module` / `_modules` so
 /// downstream bundlers do not re-process emitted CSS assets as CSS Modules.
-pub fn sanitize_css_module_chunk_name(name: &str) -> Option<String> {
+fn sanitize_css_module_chunk_name(name: &str) -> Option<String> {
   if let Some(prefix) = name.strip_suffix(".module") {
     Some(format!("{prefix}_module"))
   } else if let Some(prefix) = name.strip_suffix(".modules") {
@@ -158,26 +102,6 @@ pub fn sanitize_css_module_chunk_name(name: &str) -> Option<String> {
   } else {
     None
   }
-}
-
-fn extract_template_extension(tpl: &str) -> Option<&str> {
-  let idx = tpl.rfind('.')?;
-  if idx == 0 || idx + 1 >= tpl.len() {
-    return None;
-  }
-  let ext = &tpl[idx..];
-  (!ext[1..].contains(['[', ']'])).then_some(ext)
-}
-
-pub fn derive_css_filename_template(base_template: &Filename, css_base_name: &str) -> Filename {
-  if let Some(tpl) = base_template.template() {
-    if tpl.contains("[name]") {
-      return Filename::from(tpl.cow_replace("[name]", css_base_name).into_owned());
-    }
-    let ext = extract_template_extension(tpl).unwrap_or(".css");
-    return Filename::from(format!("{css_base_name}{ext}"));
-  }
-  Filename::from(format!("{css_base_name}.css"))
 }
 
 pub(crate) fn sanitize_css_module_chunk_filenames(compilation: &mut Compilation) {
@@ -189,12 +113,12 @@ pub(crate) fn sanitize_css_module_chunk_filenames(compilation: &mut Compilation)
     .iter()
     .filter_map(|(chunk_ukey, chunk)| {
       if chunk.css_filename_template().is_some()
-        || !chunk_belongs_to_css_import_library(compilation, chunk_ukey)
+        || !chunk_library_options(compilation, chunk)
+          .is_some_and(|l| is_css_import_library_type(&l.library_type))
       {
         return None;
       }
-      let chunk_name = chunk.name()?;
-      let sanitized = sanitize_css_module_chunk_name(chunk_name)?;
+      let sanitized = sanitize_css_module_chunk_name(chunk.name()?)?;
       let has_css_module = chunk_graph
         .get_chunk_modules_identifier(chunk_ukey)
         .iter()
@@ -212,9 +136,13 @@ pub(crate) fn sanitize_css_module_chunk_filenames(compilation: &mut Compilation)
         &compilation.options.output,
         &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
       );
+      let tpl = base_template.template()?;
+      if !tpl.contains("[name]") {
+        return None;
+      }
       Some((
         *chunk_ukey,
-        derive_css_filename_template(base_template, &sanitized),
+        Filename::from(tpl.cow_replace("[name]", &sanitized).into_owned()),
       ))
     })
     .collect::<Vec<_>>();
@@ -231,57 +159,49 @@ pub(crate) fn sanitize_css_module_chunk_filenames(compilation: &mut Compilation)
 fn collect_css_chunks_for_entry(
   chunk_ukey: &ChunkUkey,
   compilation: &Compilation,
-) -> FxIndexSet<ChunkUkey> {
-  let mut css_chunks = FxIndexSet::default();
+) -> Vec<ChunkUkey> {
   let chunk = compilation
     .build_chunk_graph_artifact
     .chunk_by_ukey
     .expect_get(chunk_ukey);
-  for group_ukey in chunk.groups() {
-    let group = compilation
-      .build_chunk_graph_artifact
-      .chunk_group_by_ukey
-      .expect_get(group_ukey);
-    if !group.is_initial() || group.get_entrypoint_chunk() != *chunk_ukey {
-      continue;
-    }
-    for &c in &group.chunks {
-      if chunk_has_builtin_css(&c, compilation) {
-        css_chunks.insert(c);
-      }
-    }
-  }
-  if chunk_has_builtin_css(chunk_ukey, compilation) {
-    css_chunks.insert(*chunk_ukey);
-  }
-  css_chunks
+  chunk
+    .get_all_initial_chunks(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey)
+    .into_iter()
+    .filter(|c| chunk_has_builtin_css(c, compilation))
+    .collect()
 }
 
-pub(crate) fn render_css_chunk_imports(
+pub(crate) async fn render_css_chunk_imports(
   chunk_ukey: &ChunkUkey,
   compilation: &Compilation,
   is_esm: bool,
-) -> Option<ConcatSource> {
+) -> Result<Option<ConcatSource>> {
   let css_chunks = collect_css_chunks_for_entry(chunk_ukey, compilation);
   if css_chunks.is_empty() {
-    return None;
+    return Ok(None);
   }
 
+  let chunk = compilation
+    .build_chunk_graph_artifact
+    .chunk_by_ukey
+    .expect_get(chunk_ukey);
+  let base_output_name = get_chunk_output_name(chunk, compilation).await?;
   let mut source = ConcatSource::default();
   for css_chunk_ukey in css_chunks {
     let css_chunk = compilation
       .build_chunk_graph_artifact
       .chunk_by_ukey
       .expect_get(&css_chunk_ukey);
-    let placeholder = render_css_chunk_placeholder(css_chunk.expect_id().as_str());
+    let css_output_name = get_css_chunk_output_name(css_chunk, compilation).await?;
+    let import_path = json_stringify_str(&get_relative_path(&base_output_name, &css_output_name));
     let stmt = if is_esm {
-      format!("import \"{placeholder}\";\n")
+      format!("import {import_path};\n")
     } else {
-      format!("require(\"{placeholder}\");\n")
+      format!("require({import_path});\n")
     };
     source.add(RawStringSource::from(stmt));
   }
-  Some(source)
+  Ok(Some(source))
 }
 
 pub(crate) fn should_emit_cjs_css_default_export(
@@ -306,11 +226,10 @@ pub(crate) fn should_emit_cjs_css_default_export(
   let exports_info = compilation
     .exports_info_artifact
     .get_exports_info_data(module);
-  let has_provided_default = exports_info.exports().values().any(|export_info| {
-    export_info.name().is_some_and(|name| name == "default")
-      && !matches!(export_info.provided(), Some(ExportProvided::NotProvided))
-  });
-  !has_provided_default
+  !matches!(
+    exports_info.is_export_provided(&compilation.exports_info_artifact, &["default".into()]),
+    Some(ExportProvided::Provided)
+  )
 }
 
 pub(crate) fn hash_css_chunks_for_entry(
@@ -329,129 +248,21 @@ pub(crate) fn hash_css_chunks_for_entry(
       .chunk_by_ukey
       .expect_get(&css_chunk_ukey);
     css_chunk.id().map(|id| id.as_str()).hash(hasher);
-    if let Some(tpl) = css_chunk.css_filename_template() {
-      tpl.hash(hasher);
+    css_chunk.name_for_filename_template().hash(hasher);
+    let template = get_css_chunk_filename_template(
+      css_chunk,
+      &compilation.options.output,
+      &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
+    );
+    template.hash(hasher);
+    if css_chunk_ukey != *chunk_ukey
+      && (template.has_hash_placeholder()
+        || template.has_content_hash_placeholder()
+        || template
+          .template()
+          .is_some_and(|tpl| tpl.contains("[chunkhash")))
+    {
+      css_chunk.update_hash(hasher, compilation);
     }
   }
-}
-
-fn resolve_css_chunk_import_path(
-  compilation: &Compilation,
-  chunk_ids_to_ukey: &FxHashMap<String, ChunkUkey>,
-  chunk_id: &str,
-  output_path: &Path,
-  self_path: &Path,
-) -> Result<String> {
-  let Some(chunk) = chunk_ids_to_ukey.get(chunk_id).map(|chunk_ukey| {
-    compilation
-      .build_chunk_graph_artifact
-      .chunk_by_ukey
-      .expect_get(chunk_ukey)
-  }) else {
-    return Err(error!(
-      "chunk_id '{chunk_id}' not found when resolving CSS import path"
-    ));
-  };
-
-  let files = chunk
-    .files()
-    .iter()
-    .filter(|f| {
-      compilation
-        .assets()
-        .get(*f)
-        .is_some_and(|asset| asset.get_info().asset_type == ManifestAssetType::Css)
-    })
-    .collect::<Vec<_>>();
-  if files.len() > 1 {
-    return Err(error!(
-      "chunk has more than one css file: {files:?}, which is not supported by RslibPlugin CSS import emission"
-    ));
-  }
-  let Some(css_file) = files.first() else {
-    return Err(error!("chunk {chunk_id} should have at least one css file"));
-  };
-  let chunk_path = output_path.join(css_file);
-  let relative = diff_paths(&chunk_path, self_path).ok_or_else(|| {
-    error!(
-      "Failed to compute relative CSS import path from {} to {}",
-      self_path.display(),
-      chunk_path.display()
-    )
-  })?;
-  let relative = relative
-    .to_string_lossy()
-    .cow_replace('\\', "/")
-    .into_owned();
-  Ok(
-    if relative.starts_with("./") || relative.starts_with("../") {
-      relative
-    } else {
-      format!("./{relative}")
-    },
-  )
-}
-
-pub(crate) fn replace_css_chunk_placeholders(compilation: &mut Compilation) -> Result<()> {
-  let mut chunk_ids_to_ukey: Option<FxHashMap<String, ChunkUkey>> = None;
-  let mut replaced = vec![];
-  let output_path = compilation.options.output.path.as_std_path();
-
-  for (asset_name, asset) in compilation.assets() {
-    if asset.get_info().asset_type != ManifestAssetType::JavaScript {
-      continue;
-    }
-    let Some(source) = asset.get_source() else {
-      continue;
-    };
-    let content = source.source().into_string_lossy();
-    let matches = RSPACK_RSLIB_CSS_CHUNK_PLACEHOLDER
-      .find_all(&content, |rest| {
-        let len = rest
-          .bytes()
-          .take_while(|b| !matches!(b, b'\'' | b'"' | b'\\'))
-          .count();
-        (len > 0).then(|| (len, &rest[..len]))
-      })
-      .collect::<Vec<_>>();
-    if matches.is_empty() {
-      continue;
-    }
-
-    let chunk_ids = chunk_ids_to_ukey.get_or_insert_with(|| {
-      compilation
-        .build_chunk_graph_artifact
-        .chunk_by_ukey
-        .iter()
-        .filter_map(|(ukey, chunk)| Some((chunk.id()?.to_string(), *ukey)))
-        .collect()
-    });
-
-    let mut replace_source = ReplaceSource::new(source.clone());
-    let mut self_path = output_path.join(asset_name);
-    self_path.pop();
-
-    for (range, chunk_id) in matches {
-      let import_path = resolve_css_chunk_import_path(
-        compilation,
-        chunk_ids,
-        chunk_id,
-        output_path,
-        self_path.as_path(),
-      )?;
-      replace_source.replace(range.start as u32, range.end as u32, import_path, None);
-    }
-
-    replaced.push((asset_name.clone(), replace_source));
-  }
-
-  for (asset_name, replace_source) in replaced {
-    compilation
-      .assets_mut()
-      .get_mut(&asset_name)
-      .expect("should have asset")
-      .set_source(Some(std::sync::Arc::new(replace_source)));
-  }
-
-  Ok(())
 }

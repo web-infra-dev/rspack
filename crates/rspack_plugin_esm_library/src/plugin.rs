@@ -119,7 +119,7 @@ impl EsmLibraryPlugin {
     module_graph: &ModuleGraph,
     exports_info_artifact: &ExportsInfoArtifact,
   ) {
-    let emit_css_import = is_rslib_css_import_enabled(compilation.id());
+    let emit_css_import = is_rslib_css_import_enabled(compilation);
     let mut modules_map = IdentifierIndexMap::default();
     let modules = module_graph.modules();
     let mut modules = modules.collect::<Vec<_>>();
@@ -690,10 +690,9 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 
 #[plugin_hook(CompilationOptimizeChunks for EsmLibraryPlugin, stage = Compilation::OPTIMIZE_CHUNKS_STAGE_ADVANCED)]
 async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<bool>> {
-  let emit_css_import = is_rslib_css_import_enabled(compilation.id());
   // check if we have to generate proxy chunks
   if let Some(preserve_modules_root) = &self.preserve_modules {
-    let errors = preserve_modules(preserve_modules_root, emit_css_import, compilation).await;
+    let errors = preserve_modules(preserve_modules_root, compilation).await;
     if !errors.is_empty() {
       compilation.extend_diagnostics(errors);
     }

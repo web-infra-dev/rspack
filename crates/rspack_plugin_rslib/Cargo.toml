@@ -22,6 +22,7 @@ rspack_paths               = { workspace = true }
 rspack_plugin_asset        = { workspace = true }
 rspack_plugin_externals    = { workspace = true }
 rspack_plugin_javascript   = { workspace = true }
+rspack_plugin_runtime      = { workspace = true }
 rspack_util                = { workspace = true }
 
 async-trait       = { workspace = true }

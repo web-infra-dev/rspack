@@ -8,7 +8,7 @@ use rspack_core::{
   Compilation, PathData, RuntimeCodeTemplate, RuntimeGlobals, RuntimeModuleRuntimeRequirements,
   RuntimeVariable, SourceType,
   chunk_graph_chunk::ChunkIdSet,
-  get_js_chunk_filename_template,
+  get_css_chunk_filename_template, get_js_chunk_filename_template,
   rspack_sources::{BoxSource, RawStringSource, SourceExt},
 };
 use rspack_error::{Result, error};
@@ -359,6 +359,26 @@ pub fn get_relative_path(base_chunk_output_name: &str, other_chunk_output_name: 
   format!("{path}{}", other_chunk_output_name_arr.join("/"))
 }
 
+fn build_chunk_output_path_data<'a>(
+  chunk: &'a Chunk,
+  compilation: &'a Compilation,
+  source_type: &'a SourceType,
+) -> PathData<'a> {
+  PathData::default()
+    .chunk(chunk.ukey(), compilation)
+    .chunk_id_optional(chunk.id().map(|id| id.as_str()))
+    .chunk_hash_optional(chunk.rendered_hash(
+      &compilation.chunk_hashes_artifact,
+      compilation.options.output.hash_digest_length,
+    ))
+    .chunk_name_optional(chunk.name_for_filename_template())
+    .content_hash_optional(chunk.rendered_content_hash_by_source_type(
+      &compilation.chunk_hashes_artifact,
+      source_type,
+      compilation.options.output.hash_digest_length,
+    ))
+}
+
 pub async fn get_chunk_output_name(chunk: &Chunk, compilation: &Compilation) -> Result<String> {
   let hash = chunk.rendered_hash(
     &compilation.chunk_hashes_artifact,
@@ -372,20 +392,22 @@ pub async fn get_chunk_output_name(chunk: &Chunk, compilation: &Compilation) -> 
   compilation
     .get_path(
       &filename,
-      PathData::default()
-        .chunk(chunk.ukey(), compilation)
-        .chunk_id_optional(chunk.id().map(|id| id.as_str()))
-        .chunk_hash_optional(chunk.rendered_hash(
-          &compilation.chunk_hashes_artifact,
-          compilation.options.output.hash_digest_length,
-        ))
-        .chunk_name_optional(chunk.name_for_filename_template())
-        .content_hash_optional(chunk.rendered_content_hash_by_source_type(
-          &compilation.chunk_hashes_artifact,
-          &SourceType::JavaScript,
-          compilation.options.output.hash_digest_length,
-        ))
-        .hash_optional(hash),
+      build_chunk_output_path_data(chunk, compilation, &SourceType::JavaScript).hash_optional(hash),
+    )
+    .await
+}
+
+pub async fn get_css_chunk_output_name(chunk: &Chunk, compilation: &Compilation) -> Result<String> {
+  let filename = get_css_chunk_filename_template(
+    chunk,
+    &compilation.options.output,
+    &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
+  );
+  compilation
+    .get_path(
+      filename,
+      build_chunk_output_path_data(chunk, compilation, &SourceType::Css)
+        .runtime(chunk.runtime().as_str()),
     )
     .await
 }

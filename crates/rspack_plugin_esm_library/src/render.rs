@@ -17,10 +17,7 @@ use rspack_plugin_javascript::{
   runtime::{AUTO_PUBLIC_PATH_MATCHER, render_module, render_runtime_modules},
   url_plugin::replace_static_url_placeholders,
 };
-use rspack_plugin_rslib::{
-  chunk_has_builtin_css, is_rslib_css_import_enabled, module_has_builtin_css,
-  render_css_chunk_placeholder,
-};
+use rspack_plugin_runtime::{get_css_chunk_output_name, get_relative_path};
 use rspack_util::{
   SpanExt,
   fx_hash::{FxHashMap, FxHashSet, FxIndexMap, FxIndexSet},
@@ -50,82 +47,6 @@ pub(crate) fn is_css_only_module(
       .iter()
       .all(|t| matches!(t, SourceType::Css | SourceType::CssImport))
     || module.identifier().starts_with("css|")
-}
-
-fn collect_css_chunk_dependencies(
-  compilation: &Compilation,
-  chunk_ukey: ChunkUkey,
-  visited: &mut FxHashSet<ChunkUkey>,
-  out: &mut FxIndexSet<ChunkUkey>,
-) {
-  let module_graph = compilation.get_module_graph();
-  let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
-  let mut modules = chunk_graph
-    .get_chunk_modules_identifier(&chunk_ukey)
-    .iter()
-    .copied()
-    .filter(|m| {
-      module_graph
-        .module_by_identifier(m)
-        .is_some_and(|module| module_has_builtin_css(module.as_ref(), module_graph))
-    })
-    .collect::<Vec<_>>();
-  modules.sort_by_key(|m| module_graph.get_pre_order_index(m).unwrap_or(u32::MAX));
-
-  for module_id in modules {
-    let mut deps = module_graph
-      .get_outgoing_deps_in_order(&module_id)
-      .filter_map(|dep_id| {
-        let dep = module_graph.dependency_by_id(dep_id);
-        Some((dep.source_order()?, *dep_id))
-      })
-      .collect::<Vec<_>>();
-    deps.sort_by_key(|(order, _)| *order);
-
-    for (_, dep_id) in deps {
-      let Some(conn) = module_graph.connection_by_dependency_id(&dep_id) else {
-        continue;
-      };
-      if !conn.is_target_active(
-        module_graph,
-        None,
-        &compilation.module_graph_cache_artifact,
-        &compilation
-          .build_module_graph_artifact
-          .side_effects_state_artifact,
-        &compilation.exports_info_artifact,
-      ) {
-        continue;
-      }
-      let target_chunks = chunk_graph.get_module_chunks(*conn.module_identifier());
-      if target_chunks.len() == 1
-        && let Some(&target_chunk) = target_chunks.iter().next()
-        && target_chunk != chunk_ukey
-      {
-        collect_css_only_chunk_chain(compilation, target_chunk, visited, out);
-      }
-    }
-  }
-}
-
-pub(crate) fn collect_css_only_chunk_chain(
-  compilation: &Compilation,
-  chunk_ukey: ChunkUkey,
-  visited: &mut FxHashSet<ChunkUkey>,
-  out: &mut FxIndexSet<ChunkUkey>,
-) {
-  if !visited.insert(chunk_ukey) {
-    return;
-  }
-  let module_graph = compilation.get_module_graph();
-  let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
-  let has_js =
-    chunk_graph.has_chunk_module_by_source_type(&chunk_ukey, SourceType::JavaScript, module_graph);
-  if has_js || !chunk_has_builtin_css(&chunk_ukey, compilation) {
-    return;
-  }
-  collect_css_chunk_dependencies(compilation, chunk_ukey, visited, out);
-  out.insert(chunk_ukey);
 }
 
 fn replace_preserved_asset_import_binding(
@@ -592,6 +513,18 @@ var {} = {{}};
       }
     }
 
+    let mut css_chunk_paths = FxHashMap::default();
+    for raw_import_source in chunk_link.raw_import_stmts.keys() {
+      if let RawImportSource::CssChunk(css_chunk_ukey) = raw_import_source {
+        let css_chunk = get_chunk(compilation, *css_chunk_ukey);
+        let css_output_name = get_css_chunk_output_name(css_chunk, compilation).await?;
+        css_chunk_paths.insert(
+          *css_chunk_ukey,
+          get_relative_path(&output_path, &css_output_name),
+        );
+      }
+    }
+
     import_source.add(runtime_mode_renderer.render_runtime_imports(
       RuntimeImportRenderContext {
         compilation,
@@ -600,13 +533,10 @@ var {} = {{}};
         chunk_link,
         runtime_requirements,
         runtime_template: module_runtime_template,
+        css_chunk_paths: &css_chunk_paths,
       },
       &mut request_slots,
     ));
-
-    let emit_css_import = is_rslib_css_import_enabled(compilation.id());
-    let mut imported_css_chunks = FxIndexSet::<ChunkUkey>::default();
-    let mut visited_css_chunks = FxHashSet::<ChunkUkey>::default();
 
     for (id, imports) in &chunk_link.imports {
       let chunk = Self::get_module_chunk(*id, compilation)?;
@@ -618,20 +548,12 @@ var {} = {{}};
       // Skip chunks that have no JavaScript modules (e.g. CSS-only chunks
       // produced by `preserveModules` for native CSS or extract-css). The
       // CSS chunk is handled by the CSS plugin's own runtime, not via a
-      // JS-side bare import unless `RslibPlugin` enables builtin CSS imports.
+      // JS-side bare import.
       if !compilation
         .build_chunk_graph_artifact
         .chunk_graph
         .has_chunk_module_by_source_type(&chunk, SourceType::JavaScript, module_graph)
       {
-        if emit_css_import && chunk_has_builtin_css(&chunk, compilation) {
-          collect_css_only_chunk_chain(
-            compilation,
-            chunk,
-            &mut visited_css_chunks,
-            &mut imported_css_chunks,
-          );
-        }
         continue;
       }
 
@@ -643,30 +565,6 @@ var {} = {{}};
       for (imported, local) in imports {
         imported_symbols.insert(imported.clone(), local.clone());
       }
-    }
-
-    if emit_css_import && chunk_has_builtin_css(chunk_ukey, compilation) {
-      collect_css_chunk_dependencies(
-        compilation,
-        *chunk_ukey,
-        &mut visited_css_chunks,
-        &mut imported_css_chunks,
-      );
-      imported_css_chunks.insert(*chunk_ukey);
-    }
-
-    for css_chunk_ukey in &imported_css_chunks {
-      let slot = request_slots
-        .entry(RawImportSource::CssChunk(*css_chunk_ukey))
-        .or_default();
-      let css_chunk = compilation
-        .build_chunk_graph_artifact
-        .chunk_by_ukey
-        .expect_get(css_chunk_ukey);
-      slot.imports.add(RawStringSource::from(format!(
-        "import \"{}\";\n",
-        render_css_chunk_placeholder(css_chunk.expect_id().as_str())
-      )));
     }
 
     for (chunk, imported) in &imported_chunks {
@@ -820,10 +718,7 @@ var {} = {{}};
         re_export_source.add(slot.re_exports);
       }
     }
-    if !imported_chunks.is_empty()
-      || !imported_css_chunks.is_empty()
-      || !chunk_link.raw_import_stmts.is_empty()
-    {
+    if !imported_chunks.is_empty() || !chunk_link.raw_import_stmts.is_empty() {
       import_source.add(RawStringSource::from_static("\n"));
     }
 

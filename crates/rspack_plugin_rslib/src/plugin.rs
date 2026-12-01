@@ -7,7 +7,7 @@ use cow_utils::CowUtils;
 use pathdiff::diff_paths;
 use rspack_core::{
   AssetEmittedInfo, AssetInfo, BuildModuleGraphArtifact, ChunkUkey, Compilation, CompilationAsset,
-  CompilationId, CompilationOptimizeChunks, CompilationOptimizeDependencies, CompilationParams,
+  CompilationOptimizeChunks, CompilationOptimizeDependencies, CompilationParams,
   CompilationProcessAssets, CompilerAssetEmitted, CompilerCompilation, DependencyType,
   ExportsInfoArtifact, ModuleIdentifier, ModuleType, NormalModuleFactoryParser, ParserAndGenerator,
   ParserOptions, Plugin, RuntimeCodeTemplate, RuntimeVariable, SideEffectsOptimizeArtifact,
@@ -30,9 +30,8 @@ use rspack_util::node_path::NodePath;
 use crate::{
   asset::RslibAssetParserAndGenerator,
   css_import::{
-    RslibCssImportFormat, clear_rslib_css_import, get_chunk_css_import_format,
-    get_chunk_library_and_css_import_format, hash_css_chunks_for_entry, register_rslib_css_import,
-    render_css_chunk_imports, replace_css_chunk_placeholders, sanitize_css_module_chunk_filenames,
+    RslibCssImportFormat, get_chunk_css_import_format, get_chunk_library_and_css_import_format,
+    hash_css_chunks_for_entry, render_css_chunk_imports, sanitize_css_module_chunk_filenames,
     should_emit_cjs_css_default_export,
   },
   dyn_import_external::{
@@ -46,6 +45,8 @@ use crate::{
   url_external::{ExternalURLDependencyTemplate, cutout_url_externals},
   worker_external::{ExternalWorkerDependencyTemplate, cutout_worker_externals},
 };
+
+pub(crate) const RSLIB_PLUGIN_NAME: &str = "rslib";
 
 #[derive(Debug, Clone)]
 pub struct RslibPluginOptions {
@@ -267,8 +268,6 @@ async fn compilation(
     }),
   );
 
-  register_rslib_css_import(compilation.id());
-
   // Register render hook for hashbang, directives, and builtin CSS imports during chunk generation
   let hooks = JsPlugin::get_compilation_hooks_mut(compilation.id());
   let mut hooks = hooks.write().await;
@@ -288,9 +287,9 @@ async fn render(
   render_source: &mut RenderSource,
   _runtime_template: &RuntimeCodeTemplate,
 ) -> Result<()> {
-  // NOTE: This function handles hashbang, directives, and builtin CSS imports for non-modern-module library formats.
-  // Similar logic exists in rspack_plugin_esm_library for `modern-module` format,
-  // as that plugin's render path is used instead when ESM library plugin is enabled.
+  // NOTE: This function handles hashbang, directives, and builtin CSS imports (`module` format)
+  // for non-modern-module library formats. Similar logic exists in rspack_plugin_esm_library
+  // for `modern-module` format, as that plugin's render path is used instead when enabled.
   let entry_modules = compilation
     .build_chunk_graph_artifact
     .chunk_graph
@@ -309,12 +308,14 @@ async fn render(
     })
     .unwrap_or((None, None));
 
-  let css_imports = matches!(
+  let css_imports = if matches!(
     get_chunk_css_import_format(compilation, chunk_ukey),
     Some(RslibCssImportFormat::EsmModule)
-  )
-  .then(|| render_css_chunk_imports(chunk_ukey, compilation, true))
-  .flatten();
+  ) {
+    render_css_chunk_imports(chunk_ukey, compilation, true).await?
+  } else {
+    None
+  };
 
   if hashbang.is_none() && directives.is_none() && css_imports.is_none() {
     return Ok(());
@@ -462,7 +463,7 @@ async fn render_startup(
     return Ok(());
   }
 
-  let css_imports = render_css_chunk_imports(chunk_ukey, compilation, false);
+  let css_imports = render_css_chunk_imports(chunk_ukey, compilation, false).await?;
   let emit_css_default_export = should_emit_cjs_css_default_export(compilation, module, library);
   if css_imports.is_none() && !emit_css_default_export {
     return Ok(());
@@ -476,12 +477,12 @@ async fn render_startup(
   if emit_css_default_export {
     let exports_name = runtime_template.render_runtime_variable(&RuntimeVariable::Exports);
     match format {
-      RslibCssImportFormat::CommonJsStatic | RslibCssImportFormat::CommonJsCopy => {
+      RslibCssImportFormat::CommonJsExports => {
         source.add(RawStringSource::from(format!(
           "exports[\"default\"] = {exports_name};\n"
         )));
       }
-      RslibCssImportFormat::CommonJsAssign => {
+      RslibCssImportFormat::CommonJsModuleExports => {
         source.add(RawStringSource::from(format!(
           "if(!Object.prototype.hasOwnProperty.call({exports_name}, \"default\")) Object.defineProperty({exports_name}, \"default\", {{ value: {exports_name} }});\n"
         )));
@@ -512,14 +513,9 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
   Ok(None)
 }
 
-#[plugin_hook(CompilationProcessAssets for RslibPlugin, stage = Compilation::PROCESS_ASSETS_STAGE_AFTER_OPTIMIZE_HASH)]
-async fn process_assets_css_import(&self, compilation: &mut Compilation) -> Result<()> {
-  replace_css_chunk_placeholders(compilation)
-}
-
 impl Plugin for RslibPlugin {
   fn name(&self) -> &'static str {
-    "rslib"
+    RSLIB_PLUGIN_NAME
   }
 
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
@@ -546,19 +542,11 @@ impl Plugin for RslibPlugin {
       .compilation_hooks
       .process_assets
       .tap(process_assets::new(self));
-    ctx
-      .compilation_hooks
-      .process_assets
-      .tap(process_assets_css_import::new(self));
 
     if self.options.auto_cjs_node_builtin {
       EsmNodeTargetPlugin::new().apply(ctx)?;
     }
 
     Ok(())
-  }
-
-  fn clear_cache(&self, id: CompilationId) {
-    clear_rslib_css_import(id);
   }
 }
