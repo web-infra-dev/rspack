@@ -11,8 +11,8 @@ export default {
     const emitted = fs.readdirSync(dist).sort();
     expect(emitted).toEqual([
       'Button.mjs',
+      'button.module.css',
       'button.module.mjs',
-      'button_module.css',
       'reset.css',
     ]);
 
@@ -22,16 +22,16 @@ export default {
       'utf-8',
     );
     const buttonModuleCss = fs.readFileSync(
-      path.join(dist, 'button_module.css'),
+      path.join(dist, 'button.module.css'),
       'utf-8',
     );
 
     expect(buttonMjs).toContain('import "./reset.css"');
     expect(buttonMjs).toContain('./button.module.mjs');
-    expect(buttonMjs).not.toContain('./button_module.css');
+    expect(buttonMjs).not.toContain('./button.module.css');
 
     expect(buttonModuleMjs.trimStart()).toMatch(
-      /^import "\.\/button_module\.css";/,
+      /^import "\.\/button\.module\.css";/,
     );
 
     const context = vm.createContext({});
@@ -75,7 +75,7 @@ export default {
     });
     await entryMod.evaluate();
 
-    expect(evaluatedCss).toEqual(['reset.css', 'button_module.css']);
+    expect(evaluatedCss).toEqual(['reset.css', 'button.module.css']);
     const classNames = entryMod.namespace.Button().split(' ');
     expect(classNames).toHaveLength(2);
     expect(buttonModuleCss).toContain(`.${classNames[0]}`);

@@ -40,7 +40,7 @@ export default {
     expect(emitted).toEqual([
       'Button.cjs',
       'button.module.cjs',
-      'button_module.css',
+      'button.module.css',
       'reset.css',
     ]);
 
@@ -50,15 +50,15 @@ export default {
       'utf-8',
     );
     const buttonModuleCss = fs.readFileSync(
-      path.join(dist, 'button_module.css'),
+      path.join(dist, 'button.module.css'),
       'utf-8',
     );
 
     expect(buttonCjs).toContain('require("./reset.css")');
     expect(buttonCjs).toContain('require("./button.module.cjs")');
-    expect(buttonCjs).not.toContain('./button_module.css');
+    expect(buttonCjs).not.toContain('./button.module.css');
 
-    expect(buttonModuleCjs).toContain('require("./button_module.css");');
+    expect(buttonModuleCjs).toContain('require("./button.module.css");');
 
     const directStyles = executeCjsWithCssHook(
       path.join(dist, 'button.module.cjs'),
@@ -74,7 +74,7 @@ export default {
       requiredCss,
     );
 
-    expect(requiredCss).toEqual(['reset.css', 'button_module.css']);
+    expect(requiredCss).toEqual(['reset.css', 'button.module.css']);
     const classNames = entryExports.Button().split(' ');
     expect(classNames).toHaveLength(2);
     expect(buttonModuleCss).toContain(`.${classNames[0]}`);

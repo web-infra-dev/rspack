@@ -1,4 +1,4 @@
-```css title=button_module.css
+```css title=button.module.css
 
 /*!********************************!*\
   !*** ./src/button.module.scss ***!
@@ -32,7 +32,7 @@ export { Button };
 ```
 
 ```js title=button.module.js
-import "./button_module.css";
+import "./button.module.css";
 
 // ./src/button.module.scss
 var button_module_namespaceObject = {

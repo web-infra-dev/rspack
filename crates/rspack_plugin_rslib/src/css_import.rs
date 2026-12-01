@@ -1,7 +1,6 @@
-use cow_utils::CowUtils;
 use rspack_core::{
-  BuildMetaExportsType, Chunk, ChunkUkey, Compilation, ExportProvided, Filename, LibraryOptions,
-  ModuleIdentifier, SourceType, get_css_chunk_filename_template,
+  BuildMetaExportsType, Chunk, ChunkUkey, Compilation, ExportProvided, LibraryOptions,
+  ModuleIdentifier,
 };
 use rspack_plugin_css::CssPlugin;
 
@@ -20,13 +19,6 @@ pub fn is_rslib_css_import_enabled(compilation: &Compilation) -> bool {
     .plugins
     .iter()
     .any(|plugin| plugin.name() == RSLIB_PLUGIN_NAME)
-}
-
-fn is_css_import_library_type(library_type: &str) -> bool {
-  matches!(
-    library_type,
-    "modern-module" | "module" | "commonjs" | "commonjs2" | "commonjs-module" | "commonjs-static"
-  )
 }
 
 fn chunk_library_options<'a>(
@@ -65,65 +57,6 @@ pub(crate) fn get_chunk_css_import_format(
   chunk_ukey: &ChunkUkey,
 ) -> Option<RslibCssImportFormat> {
   get_chunk_library_and_css_import_format(compilation, chunk_ukey).map(|(_, format)| format)
-}
-
-/// Rename trailing `.module` / `.modules` segments to `_module` / `_modules` so
-/// downstream bundlers do not re-process emitted CSS assets as CSS Modules.
-fn sanitize_css_module_chunk_name(name: &str) -> Option<String> {
-  if let Some(prefix) = name.strip_suffix(".module") {
-    Some(format!("{prefix}_module"))
-  } else if let Some(prefix) = name.strip_suffix(".modules") {
-    Some(format!("{prefix}_modules"))
-  } else {
-    None
-  }
-}
-
-pub(crate) fn sanitize_css_module_chunk_filenames(compilation: &mut Compilation) {
-  let module_graph = compilation.get_module_graph();
-  let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
-  let updates = compilation
-    .build_chunk_graph_artifact
-    .chunk_by_ukey
-    .iter()
-    .filter_map(|(chunk_ukey, chunk)| {
-      if chunk.css_filename_template().is_some()
-        || !chunk_library_options(compilation, chunk)
-          .is_some_and(|l| is_css_import_library_type(&l.library_type))
-      {
-        return None;
-      }
-      let sanitized = sanitize_css_module_chunk_name(chunk.name()?)?;
-      let has_css_module = chunk_graph
-        .get_chunk_modules_by_source_type(chunk_ukey, SourceType::Css, module_graph)
-        .iter()
-        .any(|module| module.build_meta().is_css_module());
-      if !has_css_module {
-        return None;
-      }
-      let base_template = get_css_chunk_filename_template(
-        chunk,
-        &compilation.options.output,
-        &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
-      );
-      let tpl = base_template.template()?;
-      if !tpl.contains("[name]") {
-        return None;
-      }
-      Some((
-        *chunk_ukey,
-        Filename::from(tpl.cow_replace("[name]", &sanitized).into_owned()),
-      ))
-    })
-    .collect::<Vec<_>>();
-
-  for (chunk_ukey, template) in updates {
-    compilation
-      .build_chunk_graph_artifact
-      .chunk_by_ukey
-      .expect_get_mut(&chunk_ukey)
-      .set_css_filename_template(Some(template));
-  }
 }
 
 pub(crate) fn should_emit_cjs_css_default_export(

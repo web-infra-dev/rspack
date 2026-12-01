@@ -17,8 +17,8 @@ export default {
     const emitted = fs.readdirSync(dist).sort();
     expect(emitted).toEqual([
       'Button.js',
+      'button.module.css',
       'button.module.js',
-      'button_module.css',
       'reset.css',
     ]);
 
@@ -28,15 +28,15 @@ export default {
       'utf-8',
     );
     const buttonModuleCss = fs.readFileSync(
-      path.join(dist, 'button_module.css'),
+      path.join(dist, 'button.module.css'),
       'utf-8',
     );
 
     expect(buttonJs).toContain('import "./reset.css";');
     expect(buttonJs).toContain('./button.module.js');
-    expect(buttonJs).not.toContain('./button_module.css');
+    expect(buttonJs).not.toContain('./button.module.css');
     expect(buttonJs).not.toContain('__webpack_require__');
-    expect(buttonModuleJs).toContain('import "./button_module.css";');
+    expect(buttonModuleJs).toContain('import "./button.module.css";');
     expect(buttonModuleJs).toContain('export default ');
     expect(buttonModuleJs).not.toContain('__webpack_require__');
 
@@ -79,7 +79,7 @@ export default {
     });
     await entryMod.evaluate();
 
-    expect(evaluatedCss).toEqual(['reset.css', 'button_module.css']);
+    expect(evaluatedCss).toEqual(['reset.css', 'button.module.css']);
     const classNames = entryMod.namespace.Button().split(' ');
     expect(classNames).toHaveLength(2);
     expect(buttonModuleCss).toContain(`.${classNames[0]}`);

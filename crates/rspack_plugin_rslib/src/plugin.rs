@@ -7,11 +7,11 @@ use cow_utils::CowUtils;
 use pathdiff::diff_paths;
 use rspack_core::{
   AssetEmittedInfo, AssetInfo, BuildModuleGraphArtifact, ChunkUkey, Compilation, CompilationAsset,
-  CompilationOptimizeChunks, CompilationOptimizeDependencies, CompilationParams,
-  CompilationProcessAssets, CompilerAssetEmitted, CompilerCompilation, DependencyType,
-  ExportsInfoArtifact, ModuleIdentifier, ModuleType, NormalModuleFactoryParser, ParserAndGenerator,
-  ParserOptions, Plugin, RuntimeCodeTemplate, RuntimeVariable, SideEffectsOptimizeArtifact,
-  get_module_directives, get_module_hashbang,
+  CompilationOptimizeDependencies, CompilationParams, CompilationProcessAssets,
+  CompilerAssetEmitted, CompilerCompilation, DependencyType, ExportsInfoArtifact, ModuleIdentifier,
+  ModuleType, NormalModuleFactoryParser, ParserAndGenerator, ParserOptions, Plugin,
+  RuntimeCodeTemplate, RuntimeVariable, SideEffectsOptimizeArtifact, get_module_directives,
+  get_module_hashbang,
   rspack_sources::{ConcatSource, RawStringSource, Source, SourceExt},
 };
 use rspack_error::{Diagnostic, Result, error};
@@ -32,7 +32,7 @@ use crate::{
   asset::RslibAssetParserAndGenerator,
   css_import::{
     RslibCssImportFormat, get_chunk_css_import_format, get_chunk_library_and_css_import_format,
-    sanitize_css_module_chunk_filenames, should_emit_cjs_css_default_export,
+    should_emit_cjs_css_default_export,
   },
   dyn_import_external::{
     ExportImportedDependencyTemplate, ImportDependencyTemplate, cutout_dyn_import_externals,
@@ -511,12 +511,6 @@ async fn js_chunk_hash(
   Ok(())
 }
 
-#[plugin_hook(CompilationOptimizeChunks for RslibPlugin, stage = Compilation::OPTIMIZE_CHUNKS_STAGE_ADVANCED + 3)]
-async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<bool>> {
-  sanitize_css_module_chunk_filenames(compilation);
-  Ok(None)
-}
-
 impl Plugin for RslibPlugin {
   fn name(&self) -> &'static str {
     RSLIB_PLUGIN_NAME
@@ -533,10 +527,6 @@ impl Plugin for RslibPlugin {
       .compilation_hooks
       .optimize_dependencies
       .tap(optimize_dependencies::new(self));
-    ctx
-      .compilation_hooks
-      .optimize_chunks
-      .tap(optimize_chunks::new(self));
 
     ctx
       .compiler_hooks
