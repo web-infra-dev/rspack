@@ -607,29 +607,29 @@ pub struct JsStatsSizes(Vec<StatsSourceTypeSize>);
 fn compare_module_sizes(a: &StatsSourceTypeSize, b: &StatsSourceTypeSize) -> Ordering {
   let a_type = a.source_type.as_str();
   let b_type = b.source_type.as_str();
-  let separator = [u16::from(b',')];
-  // StatsFactory used a descending JS comparison of [sourceType, size] arrays.
+  let separator = [b','];
+  // Keep the comma from StatsFactory's original [sourceType, size] sort key.
   // For distinct types without commas, their names and separators determine the order.
   if a_type != b_type && !a_type.contains(',') && !b_type.contains(',') {
     return b_type
-      .encode_utf16()
+      .bytes()
       .chain(separator)
-      .cmp(a_type.encode_utf16().chain(separator));
+      .cmp(a_type.bytes().chain(separator));
   }
 
   let mut a_number = ryu_js::Buffer::new();
   let mut b_number = ryu_js::Buffer::new();
   b_type
-    .encode_utf16()
+    .bytes()
     .chain(separator)
-    .chain(b_number.format(b.size).encode_utf16())
+    .chain(b_number.format(b.size).bytes())
     .cmp(
       a_type
-        .encode_utf16()
+        .bytes()
         .chain(separator)
-        .chain(a_number.format(a.size).encode_utf16()),
+        .chain(a_number.format(a.size).bytes()),
     )
-    // Equal JS keys retained the order of the preceding Rust sort by source type.
+    // Preserve ascending source type order when the combined keys match.
     .then_with(|| a_type.cmp(b_type))
 }
 
