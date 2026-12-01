@@ -29,13 +29,14 @@ use rspack_intern::{Atom, AtomMap, IndexAtomSet};
 use rspack_plugin_javascript::{
   JsPlugin, RenderSource, dependency::ESMExportImportedSpecifierDependency,
 };
+use rspack_plugin_rslib::{chunk_has_builtin_css, module_has_builtin_css};
 use rspack_plugin_runtime::should_export_webpack_require_for_module_chunk_loading;
 use rspack_util::fx_hash::{FxHashMap, FxHashSet, FxIndexMap, FxIndexSet};
 
 use crate::{
   EsmLibraryPlugin,
   chunk_link::{ChunkLinkContext, ExternalInterop, RawImportSource, ReExportFrom, Ref, SymbolRef},
-  render::{chunk_has_builtin_css, collect_css_only_chunk_chain, is_css_only_module},
+  render::{collect_css_only_chunk_chain, is_css_only_module},
 };
 
 pub(crate) trait GetMut<K, V> {
@@ -686,10 +687,7 @@ impl EsmLibraryPlugin {
           } else if emit_css_import
             && !chunk_modules.contains(target)
             && is_css_only_module(target_module.as_ref(), module_graph)
-            && target_module
-              .source_types(module_graph)
-              .iter()
-              .any(|t| matches!(t, SourceType::Css | SourceType::CssImport))
+            && module_has_builtin_css(target_module.as_ref(), module_graph)
           {
             chunk_link
               .request_order

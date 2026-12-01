@@ -226,7 +226,11 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     if self.generate_context.concatenation_scope.is_some() {
       let exports = self.collect_used_css_exports();
       if self.module.build_meta().exports_type == BuildMetaExportsType::Default {
-        return self.concat_css_default_exports(exports);
+        if let Some(scope) = self.generate_context.concatenation_scope.as_mut() {
+          scope.register_namespace_export(NAMESPACE_OBJECT_EXPORT);
+        }
+        let exports_string = self.stringified_exports(NAMESPACE_OBJECT_EXPORT, exports);
+        return Ok(concat_string!(exports_string, "\n"));
       }
       return self.concat_css_exports_inner(None, exports);
     }
@@ -235,7 +239,8 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
 
     let used_exports = self.collect_used_css_exports();
     let exports_str = if !used_exports.is_empty() {
-      let (decl_name, exports_string) = self.stringified_exports(used_exports);
+      let decl_name = "exports";
+      let exports_string = self.stringified_exports(decl_name, used_exports);
       let hmr_code = self.render_exports_hmr(decl_name);
       let module_argument = self.module_argument();
       concat_string!(
@@ -747,7 +752,8 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     let used_exports = self.collect_used_css_exports();
 
     if !used_exports.is_empty() {
-      let (decl_name, exports_string) = self.stringified_exports(used_exports);
+      let decl_name = "exports";
+      let exports_string = self.stringified_exports(decl_name, used_exports);
       concat_string!(
         prelude,
         exports_string,
@@ -785,49 +791,6 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
   fn concat_css_exports_with_default(&mut self, default_expr: Option<String>) -> Result<String> {
     let exports = self.collect_used_css_exports();
     self.concat_css_exports_inner(default_expr, exports)
-  }
-
-  fn concat_css_default_exports<'b>(&mut self, exports: CssExportsRef<'b>) -> Result<String> {
-    let Some(ref mut scope) = self.generate_context.concatenation_scope else {
-      return Ok(String::new());
-    };
-    scope.register_namespace_export(NAMESPACE_OBJECT_EXPORT);
-
-    if exports.is_empty() {
-      return Ok(concat_string!("var ", NAMESPACE_OBJECT_EXPORT, " = {};\n"));
-    }
-
-    let module = self.module;
-    let compilation = self.generate_context.compilation;
-    let runtime = self.generate_context.runtime;
-    let exports_info = compilation
-      .exports_info_artifact
-      .get_exports_info_data(&module.identifier());
-    let mut entries = String::new();
-
-    for (key, _) in exports {
-      let used_name: Cow<'_, str> = {
-        let export_info = exports_info.get_read_only_export_info(&Atom::from(key));
-        match export_info.get_used_name(None, runtime) {
-          Some(UsedNameItem::Str(name)) => Cow::Owned(name.to_string()),
-          _ => Cow::Borrowed(key),
-        }
-      };
-
-      entries.push_str("  ");
-      entries.push_str(&json_stringify_str(&used_name));
-      entries.push_str(": ");
-      entries.push_str(&self.render_css_export_content(key));
-      entries.push_str(",\n");
-    }
-
-    Ok(concat_string!(
-      "var ",
-      NAMESPACE_OBJECT_EXPORT,
-      " = {\n",
-      entries,
-      "};\n"
-    ))
   }
 
   fn concat_css_exports_inner<'b>(
@@ -1062,10 +1025,11 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     }
   }
 
-  fn stringified_exports<'b>(
-    &mut self,
-    exports: FxIndexMap<&'b str, &'b CssIcssExportDependency>,
-  ) -> (&'static str, String) {
+  fn stringified_exports<'b>(&mut self, decl_name: &str, exports: CssExportsRef<'b>) -> String {
+    if exports.is_empty() {
+      return concat_string!("var ", decl_name, " = {};");
+    }
+
     let module = self.module;
     let compilation = self.generate_context.compilation;
     let runtime = self.generate_context.runtime;
@@ -1091,9 +1055,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       stringified_exports.push_str(",\n");
     }
 
-    let decl_name = "exports";
-    let exports_source = concat_string!("var ", decl_name, " = {\n", stringified_exports, "};");
-    (decl_name, exports_source)
+    concat_string!("var ", decl_name, " = {\n", stringified_exports, "};")
   }
 
   fn render_exports_hmr<'b>(&mut self, decl_name: &str) -> Cow<'b, str> {

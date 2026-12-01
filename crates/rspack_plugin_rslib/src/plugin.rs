@@ -30,10 +30,9 @@ use rspack_util::node_path::NodePath;
 use crate::{
   asset::RslibAssetParserAndGenerator,
   css_import::{
-    RslibCssImportFormat, chunk_belongs_to_non_esm_lib_css_import, clear_rslib_css_import,
-    get_chunk_css_import_format, get_chunk_library_and_css_import_format,
-    hash_css_chunks_for_entry, register_rslib_css_import, render_css_chunk_imports,
-    replace_css_chunk_placeholders, sanitize_css_module_chunk_filenames,
+    RslibCssImportFormat, clear_rslib_css_import, get_chunk_css_import_format,
+    get_chunk_library_and_css_import_format, hash_css_chunks_for_entry, register_rslib_css_import,
+    render_css_chunk_imports, replace_css_chunk_placeholders, sanitize_css_module_chunk_filenames,
     should_emit_cjs_css_default_export,
   },
   dyn_import_external::{
@@ -300,65 +299,61 @@ async fn render(
     return Ok(());
   }
 
-  if matches!(
+  let module_graph = compilation.get_module_graph();
+  let (hashbang, directives) = entry_modules
+    .iter()
+    .find_map(|entry_module_id| {
+      let hashbang = get_module_hashbang(module_graph, entry_module_id);
+      let directives = get_module_directives(module_graph, entry_module_id);
+      (hashbang.is_some() || directives.is_some()).then_some((hashbang, directives))
+    })
+    .unwrap_or((None, None));
+
+  let css_imports = matches!(
     get_chunk_css_import_format(compilation, chunk_ukey),
     Some(RslibCssImportFormat::EsmModule)
-  ) && let Some(css_imports) = render_css_chunk_imports(chunk_ukey, compilation, true)
-  {
-    let original_source_str = render_source.source.source().into_string_lossy();
-    let use_strict_prefix = "\"use strict\";\n";
-    let mut source = ConcatSource::default();
-    if let Some(rest) = original_source_str.strip_prefix(use_strict_prefix) {
-      source.add(RawStringSource::from(use_strict_prefix));
-      source.add(css_imports);
-      source.add(RawStringSource::from(rest));
-    } else {
-      source.add(css_imports);
-      source.add(render_source.source.clone());
-    }
-    render_source.source = source.boxed();
+  )
+  .then(|| render_css_chunk_imports(chunk_ukey, compilation, true))
+  .flatten();
+
+  if hashbang.is_none() && directives.is_none() && css_imports.is_none() {
+    return Ok(());
   }
 
-  let module_graph = compilation.get_module_graph();
+  let mut new_source = ConcatSource::default();
+  if let Some(hashbang) = hashbang {
+    new_source.add(RawStringSource::from(format!("{hashbang}\n")));
+  }
 
-  for entry_module_id in &entry_modules {
-    let hashbang = get_module_hashbang(module_graph, entry_module_id);
-    let directives = get_module_directives(module_graph, entry_module_id);
-
-    if hashbang.is_none() && directives.is_none() {
-      continue;
-    }
-
+  if directives.is_some() || css_imports.is_some() {
     let original_source_str = render_source.source.source().into_string_lossy();
-
-    let mut new_source = ConcatSource::default();
-
-    if let Some(hashbang) = hashbang {
-      new_source.add(RawStringSource::from(format!("{hashbang}\n")));
-    }
+    let use_strict_prefix = "\"use strict\";\n";
+    let rest = if let Some(rest) = original_source_str.strip_prefix(use_strict_prefix) {
+      new_source.add(RawStringSource::from(use_strict_prefix));
+      Some(rest)
+    } else {
+      None
+    };
 
     if let Some(directives) = directives {
-      let use_strict_prefix = "\"use strict\";\n";
-      if let Some(rest) = original_source_str.strip_prefix(use_strict_prefix) {
-        new_source.add(RawStringSource::from(use_strict_prefix));
-        for directive in directives {
-          new_source.add(RawStringSource::from(format!("{directive}\n")));
-        }
-        new_source.add(RawStringSource::from(rest));
-      } else {
-        for directive in directives {
-          new_source.add(RawStringSource::from(format!("{directive}\n")));
-        }
-        new_source.add(render_source.source.clone());
+      for directive in directives {
+        new_source.add(RawStringSource::from(format!("{directive}\n")));
       }
+    }
+    if let Some(css_imports) = css_imports {
+      new_source.add(css_imports);
+    }
+
+    if let Some(rest) = rest {
+      new_source.add(RawStringSource::from(rest));
     } else {
       new_source.add(render_source.source.clone());
     }
-
-    render_source.source = new_source.boxed();
-    break;
+  } else {
+    new_source.add(render_source.source.clone());
   }
 
+  render_source.source = new_source.boxed();
   Ok(())
 }
 
@@ -511,9 +506,9 @@ async fn js_chunk_hash(
   Ok(())
 }
 
-#[plugin_hook(CompilationOptimizeChunks for RslibPlugin, stage = Compilation::OPTIMIZE_CHUNKS_STAGE_ADVANCED)]
+#[plugin_hook(CompilationOptimizeChunks for RslibPlugin, stage = Compilation::OPTIMIZE_CHUNKS_STAGE_ADVANCED + 3)]
 async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<bool>> {
-  sanitize_css_module_chunk_filenames(compilation, chunk_belongs_to_non_esm_lib_css_import);
+  sanitize_css_module_chunk_filenames(compilation);
   Ok(None)
 }
 

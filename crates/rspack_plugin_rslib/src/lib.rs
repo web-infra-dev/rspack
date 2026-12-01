@@ -9,7 +9,7 @@ mod react_directives_parser_plugin;
 pub mod url_external;
 pub mod worker_external;
 pub use css_import::{
-  derive_css_filename_template, is_rslib_css_import_enabled, sanitize_css_module_chunk_filenames,
-  sanitize_css_module_chunk_name,
+  chunk_has_builtin_css, derive_css_filename_template, is_rslib_css_import_enabled,
+  module_has_builtin_css, render_css_chunk_placeholder, sanitize_css_module_chunk_name,
 };
 pub use plugin::*;

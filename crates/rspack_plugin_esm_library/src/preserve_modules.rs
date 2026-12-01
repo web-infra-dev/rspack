@@ -7,7 +7,9 @@ use cow_utils::CowUtils;
 use regex::Regex;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{Compilation, Filename, Module, SourceType, get_css_chunk_filename_template};
-use rspack_plugin_rslib::{derive_css_filename_template, sanitize_css_module_chunk_name};
+use rspack_plugin_rslib::{
+  derive_css_filename_template, module_has_builtin_css, sanitize_css_module_chunk_name,
+};
 use rspack_util::fx_hash::{FxHashMap, FxHashSet};
 use sugar_path::SugarPath;
 
@@ -95,14 +97,6 @@ fn has_js_output(module: &dyn Module, module_graph: &rspack_core::ModuleGraph) -
     .any(|t| matches!(t, SourceType::JavaScript))
 }
 
-/// Whether this module contributes builtin CSS output.
-fn has_css_output(module: &dyn Module, module_graph: &rspack_core::ModuleGraph) -> bool {
-  module
-    .source_types(module_graph)
-    .iter()
-    .any(|t| matches!(t, SourceType::Css | SourceType::CssImport))
-}
-
 /// Returns the absolute path of a module's resource, supporting both
 /// `NormalModule` and the synthetic `CssModule` from extract-css.
 fn module_resource_path(module: &dyn Module) -> Option<PathBuf> {
@@ -162,7 +156,7 @@ pub async fn preserve_modules(
         abs_path,
         is_asset_module(module.as_ref(), module_graph),
         has_js_output(module.as_ref(), module_graph),
-        has_css_output(module.as_ref(), module_graph),
+        module_has_builtin_css(module.as_ref(), module_graph),
         module.build_meta().is_css_module(),
       )
     };
@@ -256,20 +250,18 @@ pub async fn preserve_modules(
       } else {
         base_name.clone()
       };
-      let base_css_template = compilation
-        .build_chunk_graph_artifact
-        .chunk_by_ukey
-        .get(&chunk)
-        .map(|chunk_ref| {
-          get_css_chunk_filename_template(
-            chunk_ref,
-            &compilation.options.output,
-            &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
-          )
-        });
-      base_css_template
-        .and_then(|tpl| derive_css_filename_template(tpl, &css_base_name))
-        .or_else(|| Some(Filename::from(format!("{css_base_name}.css"))))
+      let base_css_template = get_css_chunk_filename_template(
+        compilation
+          .build_chunk_graph_artifact
+          .chunk_by_ukey
+          .expect_get(&chunk),
+        &compilation.options.output,
+        &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
+      );
+      Some(derive_css_filename_template(
+        base_css_template,
+        &css_base_name,
+      ))
     } else {
       None
     };

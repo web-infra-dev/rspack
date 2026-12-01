@@ -250,9 +250,8 @@ fn render_raw_import_stmts(
       RawImportSource::CssChunk(import_chunk) => {
         let chunk = get_chunk(compilation, *import_chunk);
         (
-          Cow::Owned(format!(
-            "__RSPACK_ESM_CSS_CHUNK_{}",
-            chunk.expect_id().as_str()
+          Cow::Owned(rspack_plugin_rslib::render_css_chunk_placeholder(
+            chunk.expect_id().as_str(),
           )),
           None,
         )
