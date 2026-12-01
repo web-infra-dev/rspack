@@ -143,7 +143,10 @@ impl RuntimeModule for ShareRuntimeModule {
     // Only emitted layers require declared dispatch. An empty provider list
     // still opts in for a consumer-only build; no property keeps legacy behavior.
     let declared_share_scopes = if self.enhanced && layered {
-      format!(", declaredShareScopes: {}", json_stringify(&provider_scopes))
+      format!(
+        ", declaredShareScopes: {}",
+        json_stringify(&provider_scopes)
+      )
     } else {
       String::new()
     };
