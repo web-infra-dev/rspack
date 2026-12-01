@@ -197,28 +197,30 @@ pub fn strip_ext(path: &str) -> String {
 }
 
 pub fn ensure_shared_entry<'a>(
-  shared_map: &'a mut HashMap<SharedIdentity, SharedInfo>,
+  shared_map: &'a mut HashMap<SharedIdentity, Box<SharedInfo>>,
   identity: &SharedIdentity,
   container_name: &str,
 ) -> &'a mut SharedInfo {
   shared_map
     .entry(identity.clone())
-    .or_insert_with(|| SharedInfo {
-      stats: StatsShared {
-        id: compose_shared_id(container_name, identity),
-        name: identity.share_key.clone(),
-        version: String::new(),
-        requiredVersion: None,
-        layer: identity.layer.clone(),
-        share_scope: manifest_share_scope(identity),
-        // default singleton to true
-        singleton: Some(true),
-        assets: super::data::StatsAssetsGroup::default(),
-        usedIn: Vec::new(),
-        usedExports: Vec::new(),
-      },
-      consumed_singleton: None,
-      module_ids: IdentifierSet::default(),
+    .or_insert_with(|| {
+      Box::new(SharedInfo {
+        stats: StatsShared {
+          id: compose_shared_id(container_name, identity),
+          name: identity.share_key.clone(),
+          version: String::new(),
+          requiredVersion: None,
+          layer: identity.layer.clone(),
+          share_scope: manifest_share_scope(identity),
+          // default singleton to true
+          singleton: Some(true),
+          assets: super::data::StatsAssetsGroup::default(),
+          usedIn: Vec::new(),
+          usedExports: Vec::new(),
+        },
+        consumed_singleton: None,
+        module_ids: IdentifierSet::default(),
+      })
     })
 }
 
@@ -251,8 +253,8 @@ pub fn record_shared_usage(
 }
 
 pub fn collect_expose_requirements(
-  shared_map: &mut HashMap<SharedIdentity, SharedInfo>,
-  exposes_map: &mut HashMap<ExposeIdentity, ExposeInfo>,
+  shared_map: &mut HashMap<SharedIdentity, Box<SharedInfo>>,
+  exposes_map: &mut HashMap<ExposeIdentity, Box<ExposeInfo>>,
   links: Vec<(SharedIdentity, ModuleIdentifier)>,
   expose_identities_by_module: &IdentifierMap<Vec<ExposeIdentity>>,
   expose_module_paths: &IdentifierMap<String>,
