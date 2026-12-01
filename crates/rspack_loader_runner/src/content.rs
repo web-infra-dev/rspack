@@ -12,7 +12,7 @@ use rspack_cacheable::{
   cacheable, cacheable_dyn,
   rkyv::string::ArchivedString,
   utils::PortablePath,
-  with::{As, AsInner, AsInterned, AsInternedConverter, AsOption, AsPreset, Skip},
+  with::{As, AsInterned, AsInternedConverter, AsOption, AsPreset, Skip},
 };
 use rspack_error::{Error, Result, ToStringResultToRspackResultExt};
 use rspack_hash::{RspackHash, RspackHasher};
@@ -133,7 +133,6 @@ impl Debug for Content {
 #[derive(Debug, Clone, Default)]
 pub struct ResourceData {
   resource: ResourceString,
-  /// Absolute resource path only
   #[cacheable(with=AsOption<AsPreset>)]
   resource_path: Option<Utf8PathBuf>,
   /// Resource query with `?` prefix
@@ -146,8 +145,6 @@ pub struct ResourceData {
   encoding: Option<String>,
   encoded_content: Option<String>,
   context: Option<String>,
-  #[cacheable(with=AsInner)]
-  scheme: OnceCell<Scheme>,
 }
 
 #[cacheable]
@@ -164,35 +161,33 @@ impl Default for ResourceString {
   }
 }
 
+impl ResourceString {
+  fn invalidate_derived(&mut self) {
+    if let Self::Derived(derived) = self {
+      derived.take();
+    }
+  }
+}
+
+impl From<String> for ResourceData {
+  fn from(resource: String) -> Self {
+    let parsed = parse_resource(&resource);
+    Self::new(Some(resource), parsed.path, parsed.query, parsed.fragment)
+  }
+}
+
 impl ResourceData {
-  pub fn new_with_resource(resource: String) -> Self {
-    if let Some(parsed) = parse_resource(&resource) {
-      return Self::new_with_path(resource, parsed.path, parsed.query, parsed.fragment);
-    };
-    Self {
-      resource: ResourceString::Explicit(resource),
-      ..Default::default()
-    }
-  }
-
-  pub fn new_with_resolved_path(path: Utf8PathBuf, query: String, fragment: String) -> Self {
-    Self {
-      resource: ResourceString::Derived(OnceCell::new()),
-      resource_path: Some(path),
-      resource_query: Some(query),
-      resource_fragment: Some(fragment),
-      ..Default::default()
-    }
-  }
-
-  pub fn new_with_path(
-    resource: String,
+  pub fn new(
+    resource: Option<String>,
     path: Utf8PathBuf,
     query: Option<String>,
     fragment: Option<String>,
   ) -> Self {
     Self {
-      resource: ResourceString::Explicit(resource),
+      resource: resource.map_or_else(
+        || ResourceString::Derived(OnceCell::new()),
+        ResourceString::Explicit,
+      ),
       resource_path: Some(path),
       resource_query: query,
       resource_fragment: fragment,
@@ -208,14 +203,10 @@ impl ResourceData {
     self.context.as_deref()
   }
 
-  pub fn get_scheme(&self) -> &Scheme {
-    self.scheme.get_or_init(|| {
-      if let Some(path) = self.path() {
-        get_scheme(path.as_str())
-      } else {
-        Scheme::None
-      }
-    })
+  pub fn get_scheme(&self) -> Scheme {
+    self
+      .path()
+      .map_or(Scheme::None, |path| get_scheme(path.as_str()))
   }
 
   pub fn resource(&self) -> &str {
@@ -242,12 +233,6 @@ impl ResourceData {
     self.resource = ResourceString::Explicit(v);
   }
 
-  fn invalidate_derived_resource(&mut self) {
-    if let ResourceString::Derived(derived) = &mut self.resource {
-      derived.take();
-    }
-  }
-
   pub fn path(&self) -> Option<&Utf8Path> {
     self.resource_path.as_deref()
   }
@@ -257,9 +242,8 @@ impl ResourceData {
     if let Some(path) = self.path()
       && path != new_path
     {
-      self.scheme.take();
       self.resource_path = Some(new_path);
-      self.invalidate_derived_resource();
+      self.resource.invalidate_derived();
     }
   }
 
@@ -279,7 +263,7 @@ impl ResourceData {
 
   pub fn set_query_optional(&mut self, v: Option<String>) {
     self.resource_query = v;
-    self.invalidate_derived_resource();
+    self.resource.invalidate_derived();
   }
 
   pub fn fragment(&self) -> Option<&str> {
@@ -292,7 +276,7 @@ impl ResourceData {
 
   pub fn set_fragment_optional(&mut self, v: Option<String>) {
     self.resource_fragment = v;
-    self.invalidate_derived_resource();
+    self.resource.invalidate_derived();
   }
 
   pub fn description(&self) -> Option<&DescriptionData> {
@@ -336,9 +320,8 @@ impl ResourceData {
   }
 
   pub fn update_resource_data(&mut self, new_resource: String) {
-    if self.resource_path.is_some()
-      && let Some(parsed) = parse_resource(&new_resource)
-    {
+    if self.resource_path.is_some() {
+      let parsed = parse_resource(&new_resource);
       self.set_path(parsed.path);
       self.set_query_optional(parsed.query);
       self.set_fragment_optional(parsed.fragment);
