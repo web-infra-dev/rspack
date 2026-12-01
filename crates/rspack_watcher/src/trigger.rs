@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 
 use rspack_paths::{InternedPath, InternedPathDashSet};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
@@ -7,9 +7,7 @@ use super::{FsEvent, FsEventKind};
 #[cfg(test)]
 use crate::watcher_manager::DirectorySubscriptions;
 use crate::{
-  EventBatch, ResolvedEvents,
-  analyzer::{Analyzer, RecommendedAnalyzer},
-  paths::PathManager,
+  EventBatch, ResolvedEvents, paths::PathManager, watch_event_source::WatchEventSource,
   watcher_manager::*,
 };
 
@@ -131,7 +129,7 @@ struct EventProcessor {
   path_manager: Arc<PathManager>,
   /// Sender for communicating file system events to the watcher executor.
   tx: UnboundedSender<ResolvedEvents>,
-  analyzer: Arc<RecommendedAnalyzer>,
+  source: Arc<OnceLock<Weak<WatchEventSource>>>,
 }
 
 /// `Trigger` is responsible for sending file system events to the event channel
@@ -141,7 +139,7 @@ struct EventProcessor {
 /// immediately, and a dedicated thread drains the buffer one event at a time.
 pub struct Trigger {
   pending: UnboundedSender<(InternedPath, FsEventKind, Origin)>,
-  pub(crate) analyzer: Arc<RecommendedAnalyzer>,
+  source: Arc<OnceLock<Weak<WatchEventSource>>>,
 }
 
 /// Where an event comes from.
@@ -162,11 +160,11 @@ impl Trigger {
   /// Create a new `Trigger` with the given path register and event sender.
   pub fn new(path_manager: Arc<PathManager>, tx: UnboundedSender<ResolvedEvents>) -> Self {
     let (pending, mut incoming) = unbounded_channel::<(InternedPath, FsEventKind, Origin)>();
-    let analyzer = Arc::default();
+    let source = Arc::new(OnceLock::new());
     let processor = EventProcessor {
       path_manager,
       tx,
-      analyzer: Arc::clone(&analyzer),
+      source: Arc::clone(&source),
     };
 
     // One event at a time, in arrival order: the JS `ignored` predicate is
@@ -183,12 +181,18 @@ impl Trigger {
       }),
     );
 
-    Self { pending, analyzer }
+    Self { pending, source }
+  }
+
+  pub(crate) fn attach_source(&self, source: Weak<WatchEventSource>) {
+    let _ = self.source.set(source);
   }
 
   /// Queues an explicit event from `FsWatcher::trigger_event` without blocking.
   pub fn on_event(&self, path: &InternedPath, kind: FsEventKind) {
-    self.analyzer.invalidate_path(path);
+    if let Some(source) = self.source.get().and_then(Weak::upgrade) {
+      source.invalidate_path(path);
+    }
     let _ = self.pending.send((path.clone(), kind, Origin::Injected));
   }
 
@@ -319,6 +323,42 @@ impl EventProcessor {
       return;
     }
     self.path_manager.set_last_watch_events(path);
+    if let Some(source) = self.source.get().and_then(Weak::upgrade)
+      && source.is_non_recursive()
+    {
+      let is_dir_like = lstat
+        .as_ref()
+        .is_some_and(|meta| meta.is_dir() || meta.is_symlink());
+      if kind != FsEventKind::Remove && is_dir_like {
+        let mut pending = vec![normalize_dir_path(path)];
+        let mut subdirs = Vec::new();
+        while let Some(dir) = pending.pop() {
+          if let Some(watcher) = self.path_manager.watchers.get(&dir) {
+            if watcher.parent_context.is_some() {
+              subdirs.push(dir.clone());
+            }
+            pending.extend(watcher.directories.iter().cloned());
+          }
+        }
+        if !subdirs.is_empty()
+          && let Err(err) = source.watch_context_subdirs(&subdirs)
+        {
+          tracing::warn!(
+            target: "rspack_watcher::trigger",
+            path = ?path,
+            "failed to watch context subdirectories: {err:?}",
+          );
+        }
+      }
+      if kind == FsEventKind::Remove {
+        source.unwatch_context_subdirs(&[normalize_dir_path(path)]);
+      }
+      if kind == FsEventKind::Remove
+        || ((appeared || matches!(origin, Origin::Scan)) && is_dir_like)
+      {
+        source.advance_anchors_for(path);
+      }
+    }
 
     let finder = self.finder();
     let mut associated_event = finder.find_associated_event(path, kind);
@@ -332,7 +372,7 @@ impl EventProcessor {
         && std::fs::symlink_metadata(os_dir_path(associated)).is_err()
       {
         *associated_kind = FsEventKind::Remove;
-        self.analyzer.invalidate_path(associated);
+        self.invalidate_path(associated);
         let may_contain_records = self.path_manager.may_contain_records(associated);
         self.path_manager.remove_file_time(associated);
         if may_contain_records {
@@ -414,12 +454,18 @@ impl EventProcessor {
     }
 
     if matches!(origin, Origin::Scan) {
-      self.analyzer.invalidate_path(path);
+      self.invalidate_path(path);
       for (associated, _) in &associated_event {
-        self.analyzer.invalidate_path(associated);
+        self.invalidate_path(associated);
       }
     }
     self.trigger_events(associated_event, raw, recovered, context_removal);
+  }
+
+  fn invalidate_path(&self, path: &InternedPath) {
+    if let Some(source) = self.source.get().and_then(Weak::upgrade) {
+      source.invalidate_path(path);
+    }
   }
   /// Helper to construct a `DependencyFinder` for the current path register state.
   fn finder(&self) -> DependencyFinder<'_> {

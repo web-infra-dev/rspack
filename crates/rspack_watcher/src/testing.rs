@@ -6,13 +6,16 @@ use std::{
 };
 
 use notify::{Event, RecursiveMode};
-use rspack_paths::InternedPath;
+use rspack_paths::{InternedPath, InternedPathSet};
 use rspack_util::fx_hash::FxHashSet;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::{
-  EventBatch, FsEventKind, FsWatcher, ResolvedEvents, TimeInfoEntries, analyzer::Analyzer,
-  disk_watcher::handle_event, paths::PathManager, scanner::Scanner, trigger::Trigger,
+  EventBatch, FsEventKind, FsWatcher, ResolvedEvents, TimeInfoEntries,
+  paths::PathManager,
+  scanner::Scanner,
+  trigger::Trigger,
+  watch_event_source::{WatchBackendMode, WatchEventSource, handle_event},
 };
 
 /// Recorded under the aggregate-set lock to preserve acceptance and snapshot order.
@@ -52,6 +55,7 @@ pub fn begin_time_info_snapshot(
 pub struct DirectoryAnalyzer {
   paths: Arc<PathManager>,
   trigger: Arc<Trigger>,
+  source: Arc<WatchEventSource>,
   scan_tx: UnboundedSender<EventBatch>,
   events: UnboundedReceiver<ResolvedEvents>,
 }
@@ -61,10 +65,12 @@ impl Default for DirectoryAnalyzer {
     let paths = Arc::new(PathManager::default().with_follow_symlinks(true));
     let (tx, events) = unbounded_channel();
     let trigger = Arc::new(Trigger::new(Arc::clone(&paths), tx));
+    let source = WatchEventSource::new_planning(Arc::clone(&trigger));
     let scan_tx = trigger.backfill_sender();
     Self {
       paths,
       trigger,
+      source,
       scan_tx,
       events,
     }
@@ -72,6 +78,33 @@ impl Default for DirectoryAnalyzer {
 }
 
 impl DirectoryAnalyzer {
+  pub fn with_mock() -> (Self, Arc<MockBackend>) {
+    Self::with_mode_and_mock(WatchBackendMode::NonRecursivePerDir)
+  }
+
+  pub fn with_recursive_mock() -> (Self, Arc<MockBackend>) {
+    Self::with_mode_and_mock(WatchBackendMode::RecursiveRoots)
+  }
+
+  fn with_mode_and_mock(mode: WatchBackendMode) -> (Self, Arc<MockBackend>) {
+    let paths = Arc::new(PathManager::default().with_follow_symlinks(true));
+    let (tx, events) = unbounded_channel();
+    let trigger = Arc::new(Trigger::new(Arc::clone(&paths), tx));
+    let mock = Arc::new(MockBackend::default());
+    let source = WatchEventSource::new_with_mock(mode, Arc::clone(&trigger), Arc::clone(&mock));
+    let scan_tx = trigger.backfill_sender();
+    (
+      Self {
+        paths,
+        trigger,
+        source,
+        scan_tx,
+        events,
+      },
+      mock,
+    )
+  }
+
   pub async fn update(
     &self,
     files: (Vec<InternedPath>, Vec<InternedPath>),
@@ -89,22 +122,37 @@ impl DirectoryAnalyzer {
       .await
   }
 
+  pub fn sync(&self) -> rspack_error::Result<()> {
+    self.source.sync(self.paths.access())
+  }
+
+  pub fn active_patterns(&self) -> Vec<(InternedPath, RecursiveMode)> {
+    self.source.active_patterns()
+  }
+
   pub fn analyze(&self) -> Vec<(InternedPath, RecursiveMode)> {
-    self
-      .trigger
-      .analyzer
-      .analyze(self.paths.access())
-      .into_iter()
-      .map(|pattern| (pattern.path, pattern.mode))
-      .collect()
+    let _ = self.source.sync(self.paths.access());
+    self.source.active_patterns()
+  }
+
+  pub fn watch_context_subdirs(&self, dirs: &[InternedPath]) -> rspack_error::Result<()> {
+    self.source.watch_context_subdirs(dirs)
+  }
+
+  pub fn unwatch_context_subdirs(&self, dirs: &[InternedPath]) {
+    self.source.unwatch_context_subdirs(dirs);
+  }
+
+  pub fn reconcile_context_subdirs(&self, desired: &InternedPathSet) -> rspack_error::Result<()> {
+    self.source.reconcile_context_subdirs(desired)
   }
 
   pub fn invalidate_path(&self, path: &InternedPath) {
-    self.trigger.analyzer.invalidate_path(path);
+    self.source.invalidate_path(path);
   }
 
   pub fn on_native_event(&self, event: Event) {
-    handle_event(event, &self.trigger);
+    handle_event(event, &self.trigger, &self.source);
   }
 
   pub fn on_scanned_change(&self, path: &InternedPath) {
@@ -130,6 +178,7 @@ impl DirectoryAnalyzer {
 
 pub use crate::{
   directory_watcher::{DirectoryWatcher, WatcherSubKind},
+  watch_event_source::{MockBackend, WatchOp},
   watcher_manager::{ContextLookup, WatcherManager, normalize_dir_path},
 };
 pub fn watcher_counts(watcher: &FsWatcher) -> (usize, (usize, usize)) {

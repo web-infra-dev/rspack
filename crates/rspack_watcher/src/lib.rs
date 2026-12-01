@@ -1,12 +1,11 @@
-mod analyzer;
 mod directory_watcher;
-mod disk_watcher;
 mod executor;
 mod ignored;
 mod paths;
 mod scanner;
 mod time;
 mod trigger;
+mod watch_event_source;
 mod watcher_manager;
 
 #[cfg(feature = "testing")]
@@ -23,23 +22,16 @@ use std::{
   time::SystemTime,
 };
 
-use analyzer::{Analyzer, RecommendedAnalyzer};
-use disk_watcher::DiskWatcher;
 use executor::{Aggregated, Executor};
 pub use ignored::{FsWatcherIgnored, FsWatcherIgnoredItem, IgnoredFn};
 use paths::PathManager;
 use rspack_error::Result;
-use rspack_paths::InternedPath;
+use rspack_paths::{InternedPath, InternedPathSet};
 use rspack_util::fx_hash::FxHashSet as HashSet;
 use scanner::Scanner;
 use tokio::sync::{mpsc, oneshot};
 use trigger::Trigger;
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct WatchPattern {
-  path: InternedPath,
-  mode: notify::RecursiveMode,
-}
+use watch_event_source::WatchEventSource;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FsEventKind {
@@ -183,10 +175,9 @@ pub struct FsWatcher {
 
 struct FsWatcherInner {
   path_manager: Arc<PathManager>,
-  disk_watcher: DiskWatcher,
+  watch_event_source: Arc<WatchEventSource>,
   executor: Executor,
   scanner: Scanner,
-  analyzer: Arc<RecommendedAnalyzer>,
   trigger: Arc<Mutex<Option<Arc<Trigger>>>>,
 }
 
@@ -198,8 +189,7 @@ impl FsWatcher {
     let path_manager =
       Arc::new(PathManager::new(ignored).with_follow_symlinks(options.follow_symlinks));
     let trigger = Arc::new(Trigger::new(Arc::clone(&path_manager), tx));
-    let analyzer = Arc::clone(&trigger.analyzer);
-    let disk_watcher = DiskWatcher::new(
+    let watch_event_source = WatchEventSource::new(
       options.follow_symlinks,
       options.poll_interval,
       trigger.clone(),
@@ -214,10 +204,9 @@ impl FsWatcher {
 
     let inner = FsWatcherInner {
       path_manager: Arc::clone(&path_manager),
-      disk_watcher,
+      watch_event_source,
       executor,
       scanner,
-      analyzer,
       trigger: Arc::clone(&trigger),
     };
 
@@ -424,7 +413,7 @@ impl FsWatcherInner {
   }
 
   async fn close(&mut self) -> Result<()> {
-    self.disk_watcher.close();
+    self.watch_event_source.close();
     self.scanner.close();
     self.executor.close().await;
     self.trigger.lock().expect("should lock trigger").take();
@@ -459,12 +448,21 @@ impl FsWatcherInner {
     //     in flight for that write would then be suppressed as a duplicate.
     self.record_initial_file_mtimes();
 
-    let watch_patterns = self.analyzer.analyze(self.path_manager.access());
-    if let Err(error) = self.disk_watcher.watch(watch_patterns.into_iter()) {
-      self.analyzer.invalidate_all();
-      return Err(error);
-    }
+    self.watch_event_source.sync(self.path_manager.access())?;
     let changed_in_contexts = self.path_manager.scan_contexts(start_time).await;
+    if self.watch_event_source.is_non_recursive() {
+      let desired_subdirs: InternedPathSet = self
+        .path_manager
+        .watchers
+        .directories
+        .iter()
+        .filter(|entry| entry.parent_context.is_some())
+        .map(|entry| entry.key().clone())
+        .collect();
+      self
+        .watch_event_source
+        .reconcile_context_subdirs(&desired_subdirs)?;
+    }
     if let Some(trigger) = self.trigger.lock().expect("should lock trigger").clone() {
       for path in &changed_in_contexts {
         trigger.on_scanned_change(path);
