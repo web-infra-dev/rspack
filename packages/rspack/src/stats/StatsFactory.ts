@@ -21,7 +21,6 @@ import type { StatsModuleList } from './StatsModuleTable';
 
 export const STATS_MODULE_LIST = Symbol('moduleList');
 export const STATS_MODULE_ROW = Symbol('moduleRow');
-export const STATS_FOR_TO_STRING = Symbol('forToString');
 
 export type KnownStatsFactoryContext = {
   type: string;
@@ -36,7 +35,6 @@ export type KnownStatsFactoryContext = {
   [STATS_MODULE_LIST]?: StatsModuleList | undefined;
   /** Original row in the binding's module data. */
   [STATS_MODULE_ROW]?: number | undefined;
-  [STATS_FOR_TO_STRING]?: true;
   getStatsCompilation: (compilation: Compilation) => JsStatsCompilation;
   getInner: (compilation: Compilation) => JsStats;
 };

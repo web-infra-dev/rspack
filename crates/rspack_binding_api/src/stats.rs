@@ -18,7 +18,7 @@ use rspack_napi::napi::{
   Either,
   bindgen_prelude::{Buffer, Result, SharedReference, ToNapiValue},
 };
-use rspack_util::numeric_id_value;
+use rspack_util::{numeric_id_value, ryu_js};
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::{
@@ -608,7 +608,32 @@ pub struct JsOriginRecord<'a> {
 pub struct JsStatsSizes(Vec<StatsSourceTypeSize>);
 
 fn compare_module_sizes(a: &StatsSourceTypeSize, b: &StatsSourceTypeSize) -> Ordering {
-  b.size.total_cmp(&a.size)
+  let a_type = a.source_type.as_str();
+  let b_type = b.source_type.as_str();
+  let separator = [u16::from(b',')];
+  // StatsFactory used a descending JS comparison of [sourceType, size] arrays.
+  // For distinct types without commas, their names and separators determine the order.
+  if a_type != b_type && !a_type.contains(',') && !b_type.contains(',') {
+    return b_type
+      .encode_utf16()
+      .chain(separator)
+      .cmp(a_type.encode_utf16().chain(separator));
+  }
+
+  let mut a_number = ryu_js::Buffer::new();
+  let mut b_number = ryu_js::Buffer::new();
+  b_type
+    .encode_utf16()
+    .chain(separator)
+    .chain(b_number.format(b.size).encode_utf16())
+    .cmp(
+      a_type
+        .encode_utf16()
+        .chain(separator)
+        .chain(a_number.format(a.size).encode_utf16()),
+    )
+    // Equal JS keys retained the order of the preceding Rust sort by source type.
+    .then_with(|| a_type.cmp(b_type))
 }
 
 fn size_property(
