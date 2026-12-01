@@ -604,13 +604,12 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
       module_graph,
     );
     let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
-    let mut shared_chunk_map: HashMap<SharedIdentity, HashSet<rspack_core::ChunkUkey>> =
-      HashMap::default();
-    for (identity, module_ids) in &shared_module_targets {
-      let entry = shared_chunk_map.entry(identity.clone()).or_default();
+    let mut shared_asset_files: HashSet<String> = HashSet::default();
+    for (identity, module_ids) in shared_module_targets {
+      let mut chunk_ids = HashSet::default();
       for module_id in module_ids {
-        for chunk_ukey in chunk_graph.get_module_chunks(*module_id).iter() {
-          entry.insert(*chunk_ukey);
+        for chunk_ukey in chunk_graph.get_module_chunks(module_id).iter() {
+          chunk_ids.insert(*chunk_ukey);
           let chunk = compilation
             .build_chunk_graph_artifact
             .chunk_by_ukey
@@ -624,29 +623,19 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
               && !entry_point_names.contains(name)
             {
               for extra_chunk in group.chunks.iter() {
-                entry.insert(*extra_chunk);
+                chunk_ids.insert(*extra_chunk);
               }
             }
           }
         }
       }
-    }
 
-    let mut aggregated_shared_assets: HashMap<SharedIdentity, StatsAssetsGroup> =
-      HashMap::default();
-    for (identity, chunk_ids) in shared_chunk_map {
-      let entry = aggregated_shared_assets
-        .entry(identity)
-        .or_insert_with(empty_assets_group);
+      let mut assets = empty_assets_group();
       for chunk_ukey in chunk_ids {
         let chunk_assets = collect_assets_from_chunk(compilation, &chunk_ukey, &entry_point_names);
-        entry.js.sync.extend(chunk_assets.js.sync);
-        entry.css.sync.extend(chunk_assets.css.sync);
+        assets.js.sync.extend(chunk_assets.js.sync);
+        assets.css.sync.extend(chunk_assets.css.sync);
       }
-    }
-
-    let mut shared_asset_files: HashSet<String> = HashSet::default();
-    for (identity, mut assets) in aggregated_shared_assets {
       normalize_assets_group(&mut assets);
       assets.js.r#async.clear();
       assets.css.r#async.clear();
