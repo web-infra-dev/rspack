@@ -158,12 +158,6 @@ export type LibraryOptions = {
    * PreserveModules only works for `modern-module`
    */
   preserveModules?: string;
-
-  /**
-   * Emit ESM `import` statements for builtin CSS files in `modern-module` library output.
-   * Only works for `modern-module`.
-   */
-  emitCssImport?: boolean;
 };
 
 /** Options for library. */

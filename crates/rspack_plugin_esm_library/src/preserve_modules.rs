@@ -7,6 +7,7 @@ use cow_utils::CowUtils;
 use regex::Regex;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{Compilation, Filename, Module, SourceType, get_css_chunk_filename_template};
+use rspack_plugin_rslib::{derive_css_filename_template, sanitize_css_module_chunk_name};
 use rspack_util::fx_hash::{FxHashMap, FxHashSet};
 use sugar_path::SugarPath;
 
@@ -100,80 +101,6 @@ fn has_css_output(module: &dyn Module, module_graph: &rspack_core::ModuleGraph) 
     .source_types(module_graph)
     .iter()
     .any(|t| matches!(t, SourceType::Css | SourceType::CssImport))
-}
-
-/// Rename trailing `.module` / `.modules` segments to `_module` / `_modules` so
-/// downstream bundlers do not re-process emitted CSS assets as CSS Modules.
-pub(crate) fn sanitize_css_module_chunk_name(name: &str) -> Option<String> {
-  if let Some(prefix) = name.strip_suffix(".module") {
-    Some(format!("{prefix}_module"))
-  } else if let Some(prefix) = name.strip_suffix(".modules") {
-    Some(format!("{prefix}_modules"))
-  } else {
-    None
-  }
-}
-
-pub(crate) fn derive_css_filename_template(
-  base_template: &Filename,
-  css_base_name: &str,
-) -> Option<Filename> {
-  if let Some(tpl) = base_template.template() {
-    if tpl.contains("[name]") {
-      return Some(Filename::from(
-        tpl.cow_replace("[name]", css_base_name).into_owned(),
-      ));
-    }
-    let ext = EXTENSION_RE
-      .captures(tpl)
-      .map(|c| c[1].to_string())
-      .unwrap_or_else(|| ".css".to_string());
-    return Some(Filename::from(format!("{css_base_name}{ext}")));
-  }
-  Some(Filename::from(format!("{css_base_name}.css")))
-}
-
-pub(crate) fn sanitize_css_module_chunk_filenames(compilation: &mut Compilation) {
-  let module_graph = compilation.get_module_graph();
-  let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
-  let updates = compilation
-    .build_chunk_graph_artifact
-    .chunk_by_ukey
-    .iter()
-    .filter_map(|(chunk_ukey, chunk)| {
-      if chunk.css_filename_template().is_some() {
-        return None;
-      }
-      let chunk_name = chunk.name()?;
-      let sanitized = sanitize_css_module_chunk_name(chunk_name)?;
-      let has_css_module = chunk_graph
-        .get_chunk_modules_identifier(chunk_ukey)
-        .iter()
-        .any(|m| {
-          module_graph.module_by_identifier(m).is_some_and(|module| {
-            module.build_meta().is_css_module() && has_css_output(module.as_ref(), module_graph)
-          })
-        });
-      if !has_css_module {
-        return None;
-      }
-      let base_template = get_css_chunk_filename_template(
-        chunk,
-        &compilation.options.output,
-        &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
-      );
-      let template = derive_css_filename_template(base_template, &sanitized)?;
-      Some((*chunk_ukey, template))
-    })
-    .collect::<Vec<_>>();
-
-  for (chunk_ukey, template) in updates {
-    compilation
-      .build_chunk_graph_artifact
-      .chunk_by_ukey
-      .expect_get_mut(&chunk_ukey)
-      .set_css_filename_template(Some(template));
-  }
 }
 
 /// Returns the absolute path of a module's resource, supporting both

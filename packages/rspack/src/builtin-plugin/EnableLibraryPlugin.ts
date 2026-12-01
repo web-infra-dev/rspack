@@ -45,7 +45,6 @@ export class EnableLibraryPlugin extends RspackBuiltinPlugin {
     return createBuiltinPlugin(this.name, {
       libraryType: type,
       preserveModules: compiler.options.output.library?.preserveModules,
-      emitCssImport: compiler.options.output.library?.emitCssImport,
       splitChunks: toRawSplitChunksOptions(
         compiler.options.optimization.splitChunks ?? false,
         compiler,

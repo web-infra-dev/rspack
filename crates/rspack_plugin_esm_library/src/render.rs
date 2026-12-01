@@ -593,6 +593,7 @@ var {} = {{}};
       &mut request_slots,
     ));
 
+    let emit_css_import = rspack_plugin_rslib::is_rslib_css_import_enabled(compilation.id());
     let mut imported_css_chunks = FxIndexSet::<ChunkUkey>::default();
     let mut visited_css_chunks = FxHashSet::<ChunkUkey>::default();
 
@@ -606,13 +607,13 @@ var {} = {{}};
       // Skip chunks that have no JavaScript modules (e.g. CSS-only chunks
       // produced by `preserveModules` for native CSS or extract-css). The
       // CSS chunk is handled by the CSS plugin's own runtime, not via a
-      // JS-side bare import unless `emit_css_import` is enabled for builtin CSS.
+      // JS-side bare import unless `RslibPlugin` enables builtin CSS imports.
       if !compilation
         .build_chunk_graph_artifact
         .chunk_graph
         .has_chunk_module_by_source_type(&chunk, SourceType::JavaScript, module_graph)
       {
-        if self.emit_css_import && chunk_has_builtin_css(&chunk, compilation) {
+        if emit_css_import && chunk_has_builtin_css(&chunk, compilation) {
           collect_css_only_chunk_chain(
             compilation,
             chunk,
@@ -633,7 +634,7 @@ var {} = {{}};
       }
     }
 
-    if self.emit_css_import && chunk_has_builtin_css(chunk_ukey, compilation) {
+    if emit_css_import && chunk_has_builtin_css(chunk_ukey, compilation) {
       let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
       let mut css_modules = chunk_graph
         .get_chunk_modules_identifier(chunk_ukey)

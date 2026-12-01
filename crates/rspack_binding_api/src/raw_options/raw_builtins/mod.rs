@@ -440,7 +440,6 @@ impl<'a> BuiltinPlugin<'a> {
           options.library_type,
           options.preserve_modules.as_deref().map(Into::into),
           options.split_chunks.map(Into::into),
-          options.emit_css_import.unwrap_or(false),
           plugins,
         );
       }
@@ -467,7 +466,6 @@ impl<'a> BuiltinPlugin<'a> {
           EsmLibraryPlugin::new(
             options.preserve_modules.as_deref().map(Into::into),
             options.split_chunks.map(Into::into),
-            options.emit_css_import.unwrap_or(false),
           )
           .boxed(),
         );

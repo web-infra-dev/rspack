@@ -73,13 +73,11 @@ export class EsmLibraryPlugin {
   options: {
     preserveModules?: string;
     splitChunks?: OptimizationSplitChunksOptions | false;
-    emitCssImport?: boolean;
   };
 
   constructor(options?: {
     preserveModules?: string;
     splitChunks?: OptimizationSplitChunksOptions | false;
-    emitCssImport?: boolean;
   }) {
     this.options = options ?? {};
   }
@@ -104,7 +102,6 @@ export class EsmLibraryPlugin {
           this.options.splitChunks ?? false,
           compiler,
         ),
-        emitCssImport: this.options.emitCssImport,
       },
     });
   }

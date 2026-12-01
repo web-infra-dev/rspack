@@ -819,13 +819,14 @@ impl EsmLibraryPlugin {
       })
       .collect::<FxHashSet<_>>();
 
+    let emit_css_import = rspack_plugin_rslib::is_rslib_css_import_enabled(compilation.id());
     for chunk_link in link.values_mut() {
       Self::collect_request_order(
         compilation,
         chunk_link,
         &concate_modules_map,
         &external_module_init_fragments,
-        self.emit_css_import,
+        emit_css_import,
       );
     }
 

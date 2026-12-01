@@ -35,6 +35,7 @@ use rspack_plugin_javascript::{
 };
 use rspack_plugin_rslib::{
   dyn_import_external::cutout_dyn_import_externals,
+  is_rslib_css_import_enabled, sanitize_css_module_chunk_filenames,
   worker_external::{ExternalWorkerDependencyTemplate, cutout_worker_externals},
 };
 use rspack_plugin_split_chunks::CacheGroup;
@@ -60,7 +61,7 @@ use crate::{
     analyze_dyn_import_targets, assign_dyn_import_chunk_short_names, ensure_entry_exports,
     extract_tla_shared_modules, mark_facade_chunks, optimize_runtime_chunks,
   },
-  preserve_modules::{preserve_modules, sanitize_css_module_chunk_filenames},
+  preserve_modules::preserve_modules,
   render::is_css_only_module,
   runtime::{
     EsmChunkLoadingRuntimeModule, EsmEnsureChunkRuntimeModule, EsmRegisterModuleRuntimeModule,
@@ -74,7 +75,6 @@ pub static RSPACK_ESM_RUNTIME_CHUNK: &str = "RSPACK_ESM_RUNTIME";
 pub struct EsmLibraryPlugin {
   pub(crate) preserve_modules: Option<PathBuf>,
   pub(crate) split_chunks: Option<Vec<CacheGroup>>,
-  pub(crate) emit_css_import: bool,
 
   // module instance will hold this map till compile done, we can't mutate it,
   // normal concatenateModule just read the info from it
@@ -97,15 +97,10 @@ pub struct EsmLibraryPlugin {
 impl EsmLibraryPlugin {
   pub(crate) const DIAGNOSTIC_TITLE: &str = "EsmLibraryPlugin";
 
-  pub fn new(
-    preserve_modules: Option<PathBuf>,
-    split_chunks: Option<Vec<CacheGroup>>,
-    emit_css_import: bool,
-  ) -> Self {
+  pub fn new(preserve_modules: Option<PathBuf>, split_chunks: Option<Vec<CacheGroup>>) -> Self {
     Self::new_inner(
       preserve_modules,
       split_chunks,
-      emit_css_import,
       Default::default(),
       Default::default(),
       Default::default(),
@@ -124,6 +119,7 @@ impl EsmLibraryPlugin {
     module_graph: &ModuleGraph,
     exports_info_artifact: &ExportsInfoArtifact,
   ) {
+    let emit_css_import = is_rslib_css_import_enabled(compilation.id());
     let mut modules_map = IdentifierIndexMap::default();
     let modules = module_graph.modules();
     let mut modules = modules.collect::<Vec<_>>();
@@ -138,7 +134,7 @@ impl EsmLibraryPlugin {
         module_graph,
         &compilation.build_chunk_graph_artifact.chunk_graph,
       ) {
-        let allow_css_scope_hoisting = self.emit_css_import
+        let allow_css_scope_hoisting = emit_css_import
           && reason == "Module Concatenation is not implemented for CssParserAndGenerator"
           && matches!(
             module.module_type(),
@@ -725,9 +721,10 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 
 #[plugin_hook(CompilationOptimizeChunks for EsmLibraryPlugin, stage = Compilation::OPTIMIZE_CHUNKS_STAGE_ADVANCED)]
 async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<bool>> {
+  let emit_css_import = is_rslib_css_import_enabled(compilation.id());
   // check if we have to generate proxy chunks
   if let Some(preserve_modules_root) = &self.preserve_modules {
-    let errors = preserve_modules(preserve_modules_root, self.emit_css_import, compilation).await;
+    let errors = preserve_modules(preserve_modules_root, emit_css_import, compilation).await;
     if !errors.is_empty() {
       compilation.extend_diagnostics(errors);
     }
@@ -735,8 +732,8 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
     crate::split_chunks::split(cache_groups, compilation).await?;
   }
 
-  if self.emit_css_import {
-    sanitize_css_module_chunk_filenames(compilation);
+  if emit_css_import {
+    sanitize_css_module_chunk_filenames(compilation, |_, _| true);
   }
 
   let extracted_tla_shared = extract_tla_shared_modules(compilation);

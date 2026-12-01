@@ -1,4 +1,5 @@
 import { defineConfig } from '@rspack/cli';
+import { rspack } from '@rspack/core';
 
 export default defineConfig({
   target: 'web',
@@ -35,7 +36,7 @@ export default defineConfig({
   output: {
     library: {
       type: 'modern-module',
-      emitCssImport: true,
     },
   },
+  plugins: [new rspack.experiments.RslibPlugin()],
 });

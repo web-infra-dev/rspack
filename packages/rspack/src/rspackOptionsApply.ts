@@ -331,15 +331,6 @@ export class RspackOptionsApply {
         );
       }
 
-      if (options.output.library?.emitCssImport && !hasModernModule) {
-        const logger = compiler.getInfrastructureLogger(
-          'rspack.RspackOptionsApply',
-        );
-        logger.warn(
-          '`emitCssImport` only works for `modern-module` library type and will be ignored for other library types.',
-        );
-      }
-
       if (hasModernModule && hasNonModernModule) {
         const logger = compiler.getInfrastructureLogger(
           'rspack.RspackOptionsApply',

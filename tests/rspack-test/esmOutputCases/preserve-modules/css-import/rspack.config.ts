@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { defineConfig } from '@rspack/cli';
+import { rspack } from '@rspack/core';
 
 export default defineConfig({
   target: 'web',
@@ -40,7 +41,7 @@ export default defineConfig({
     library: {
       type: 'modern-module',
       preserveModules: path.resolve(import.meta.dirname, 'src'),
-      emitCssImport: true,
     },
   },
+  plugins: [new rspack.experiments.RslibPlugin()],
 });

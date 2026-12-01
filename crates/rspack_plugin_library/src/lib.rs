@@ -25,7 +25,6 @@ pub fn enable_library_plugin(
   library_type: String,
   preserve_modules: Option<PathBuf>,
   split_chunks: Option<Vec<CacheGroup>>,
-  emit_css_import: bool,
   plugins: &mut Vec<BoxPlugin>,
 ) {
   let ns_object_used = library_type != "module";
@@ -129,7 +128,7 @@ pub fn enable_library_plugin(
       plugins.push(
         rspack_plugin_remove_duplicate_modules::RemoveDuplicateModulesPlugin::default().boxed(),
       );
-      plugins.push(EsmLibraryPlugin::new(preserve_modules, split_chunks, emit_css_import).boxed());
+      plugins.push(EsmLibraryPlugin::new(preserve_modules, split_chunks).boxed());
     }
     "system" => {
       plugins.push(
