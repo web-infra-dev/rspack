@@ -164,7 +164,6 @@ async fn process_resource<Context: Send>(
 
   let resource_data = &loader_context.resource_data;
   let scheme = resource_data.get_scheme();
-
   if scheme.is_none() {
     return Ok(());
   }
@@ -535,9 +534,7 @@ mod test {
     let p1 = Arc::new(Pitching) as Arc<dyn Loader<()>>;
     let p2 = Arc::new(Pitching2) as Arc<dyn Loader<()>>;
 
-    let rs = Arc::new(ResourceData::new_with_resource(
-      "/rspack/main.js?abc=123#efg".to_owned(),
-    ));
+    let rs = Arc::new(ResourceData::from("/rspack/main.js?abc=123#efg".to_owned()));
 
     // Ignore error: Final loader didn't return a Buffer or String
     assert!(
@@ -633,9 +630,7 @@ mod test {
       }
     }
 
-    let rs = Arc::new(ResourceData::new_with_resource(
-      "/rspack/main.js?abc=123#efg".to_owned(),
-    ));
+    let rs = Arc::new(ResourceData::from("/rspack/main.js?abc=123#efg".to_owned()));
 
     assert!(
       run_loaders(
@@ -672,9 +667,7 @@ mod test {
       }
     }
 
-    let rs = Arc::new(ResourceData::new_with_resource(
-      "/rspack/main.js?abc=123#efg".to_owned(),
-    ));
+    let rs = Arc::new(ResourceData::from("/rspack/main.js?abc=123#efg".to_owned()));
 
     #[cacheable]
     struct Normal2;

@@ -39,12 +39,6 @@ pub fn compile_context_module_glob_request(
   fallback_recursive: bool,
   case_sensitive: bool,
 ) -> CompiledContextModuleGlobRequest {
-  let Some(parsed_request) = parse_resource(request) else {
-    return CompiledContextModuleGlobRequest {
-      request: request.to_string(),
-      recursive: fallback_recursive,
-    };
-  };
   let resolved_patterns = patterns
     .iter()
     .map(|pattern| resolve_context_module_glob_pattern(pattern, context, compiler_context))
@@ -61,6 +55,7 @@ pub fn compile_context_module_glob_request(
     };
   };
 
+  let parsed_request = parse_resource(request);
   let recursive = glob_patterns_are_recursive(&resolved_patterns, &common_base);
   let mut request = context_relative_glob_request(common_base.as_str(), context, false);
   if request.ends_with("/.") {
@@ -91,7 +86,7 @@ pub(super) fn bare_context_module_glob_alias_request<'a>(
     return None;
   }
   let request = request.strip_prefix("./")?;
-  let path = parse_resource(request)?.path;
+  let path = parse_resource(request).path;
   (!path.as_str().is_empty() && resolve_options.has_alias_for(path.as_str())).then_some(request)
 }
 
