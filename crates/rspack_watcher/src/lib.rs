@@ -135,6 +135,24 @@ pub struct FsWatcherOptions {
 const WATCHER_UNAVAILABLE: &str =
   "The watcher has been stopped and cannot accept new watch requests";
 
+#[inline(never)]
+pub(crate) fn spawn_current_thread_runtime(
+  name: &str,
+  fut: Pin<Box<dyn Future<Output = ()> + Send>>,
+) {
+  std::thread::Builder::new()
+    .name(name.to_string())
+    .spawn(move || {
+      let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("create watcher runtime");
+
+      runtime.block_on(fut);
+    })
+    .expect("spawn watcher thread");
+}
+
 enum WatcherOp {
   Watch {
     files: (Vec<InternedPath>, Vec<InternedPath>),
@@ -374,17 +392,7 @@ fn spawn_owner_thread(mut inner: FsWatcherInner) -> mpsc::UnboundedSender<Watche
     }
   };
 
-  std::thread::Builder::new()
-    .name("rspack-fs-watcher".to_string())
-    .spawn(move || {
-      let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("create watcher runtime");
-
-      runtime.block_on(owner_loop);
-    })
-    .expect("spawn watcher thread");
+  spawn_current_thread_runtime("rspack-fs-watcher", Box::pin(owner_loop));
 
   tx
 }
