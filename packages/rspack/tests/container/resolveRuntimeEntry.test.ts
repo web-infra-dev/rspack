@@ -131,7 +131,8 @@ describe('federation runtime entry resolution', () => {
   });
 
   it('preserves the missing runtime error', () => {
-    expect(() => resolveRuntimeEntry(name, directory)).toThrow(
+    const missing = '@module-federation/missing-runtime-fixture';
+    expect(() => resolveRuntimeEntry(missing, directory)).toThrow(
       /Cannot find module/,
     );
   });
