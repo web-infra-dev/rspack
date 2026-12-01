@@ -29,7 +29,9 @@ use crate::{
 };
 
 mod module_data;
+mod reason_data;
 use module_data::{JsStatsModuleData, ModuleTable};
+use reason_data::{JsStatsReasonTable, PackedReasons, ReasonRequests};
 
 // Converted descriptors shared for one to_json call. Individual rows are
 // converted in short-lived handle scopes, so the cache keeps references.
@@ -397,7 +399,7 @@ pub struct ModuleSnapshot<'a> {
 
   // module$visible
   #[napi(ts_type = "JsModuleDescriptor")]
-  pub module_descriptor: Option<JsModuleDescriptorWrapper<'a>>,
+  pub module_descriptor: Option<napi_value>,
   pub name_for_condition: Option<String>,
   pub pre_order_index: Option<u32>,
   pub post_order_index: Option<u32>,
@@ -414,9 +416,6 @@ pub struct ModuleSnapshot<'a> {
 
   // moduleAssets
   pub assets: Option<Vec<String>>,
-
-  // reasons
-  pub reasons: Option<Vec<JsStatsModuleReason<'a>>>,
 
   // providedExports
   #[napi(ts_type = "Array<string>")]
@@ -439,8 +438,12 @@ pub struct ModuleSnapshot<'a> {
   pub issuer_path: Option<Vec<JsStatsModuleIssuer<'a>>>,
 }
 
-impl<'a> From<StatsModule<'a>> for ModuleSnapshot<'a> {
-  fn from(stats: StatsModule<'a>) -> Self {
+impl<'a> ModuleSnapshot<'a> {
+  fn from_stats(
+    env: napi_env,
+    stats: StatsModule<'a>,
+    reason_descriptors: Vec<JsModuleDescriptorWrapper<'a>>,
+  ) -> Result<Self> {
     let source = stats.source.map(|source| match source.source() {
       SourceValue::String(string) => JsStatsModuleSource::A(CowStrWrapper::new(string)),
       SourceValue::Buffer(bytes) => JsStatsModuleSource::B(Buffer::from(bytes.to_vec())),
@@ -455,25 +458,19 @@ impl<'a> From<StatsModule<'a>> for ModuleSnapshot<'a> {
       })
       .collect::<Vec<_>>();
     sizes.sort_by(|a, b| a.source_type.cmp(&b.source_type));
-    let reasons = match stats.reasons {
-      Some(reasons) => {
-        let js_reasons = reasons
-          .into_iter()
-          .map(JsStatsModuleReason::from)
-          .collect::<Vec<_>>();
-        Some(js_reasons)
-      }
-      None => None,
-    };
-
-    let module_descriptor: Option<JsModuleDescriptorWrapper> = stats.identifier.map(|identifier| {
-      JsModuleDescriptor {
-        identifier: identifier.into(),
-        name: CowStrWrapper::new(stats.name.unwrap_or_default()),
-        id: stats.id.map(|s| to_js_module_id(&s)),
-      }
-      .into()
-    });
+    let module_descriptor = stats
+      .identifier
+      .map(|identifier| {
+        let descriptor = JsModuleDescriptorWrapper::from(JsModuleDescriptor {
+          identifier: identifier.into(),
+          name: CowStrWrapper::new(stats.name.unwrap_or_default()),
+          id: stats.id.map(|s| to_js_module_id(&s)),
+        });
+        unsafe { ToNapiValue::to_napi_value(env, descriptor) }
+      })
+      .transpose()?;
+    // A reason may register a descriptor before the issuer does.
+    reason_data::seed_descriptors(env, reason_descriptors)?;
     let issuer_descriptor = stats.issuer.map(|identifier| {
       JsModuleDescriptor {
         identifier: identifier.into(),
@@ -483,7 +480,7 @@ impl<'a> From<StatsModule<'a>> for ModuleSnapshot<'a> {
       .into()
     });
 
-    Self {
+    Ok(Self {
       r#type: stats.r#type,
       module_type: stats.module_type.as_str(),
       layer: stats.layer.map(CowStrWrapper::new),
@@ -496,7 +493,6 @@ impl<'a> From<StatsModule<'a>> for ModuleSnapshot<'a> {
       depth: stats.depth.map(|d| d as u32),
       chunks: to_js_optional_stats_chunk_ids(stats.chunks),
       name_for_condition: stats.name_for_condition,
-      reasons,
       assets: stats.assets,
       source,
       orphan: stats.orphan,
@@ -516,7 +512,7 @@ impl<'a> From<StatsModule<'a>> for ModuleSnapshot<'a> {
       issuer_path: stats
         .issuer_path
         .map(|path| path.into_iter().map(Into::into).collect()),
-    }
+    })
   }
 }
 
@@ -552,49 +548,6 @@ impl<'a> From<rspack_core::StatsModuleIssuer<'a>> for JsStatsModuleIssuer<'a> {
         id: stats.id.map(|s| to_js_module_id(&s)),
       }
       .into(),
-    }
-  }
-}
-
-#[napi(object, object_from_js = false)]
-pub struct JsStatsModuleReason<'a> {
-  #[napi(ts_type = "JsModuleDescriptor")]
-  pub module_descriptor: Option<JsModuleDescriptorWrapper<'a>>,
-  #[napi(ts_type = "JsModuleDescriptor")]
-  pub resolved_module_descriptor: Option<JsModuleDescriptorWrapper<'a>>,
-  pub module_chunks: Option<u32>,
-  pub r#type: Option<&'static str>,
-  pub user_request: Option<&'a str>,
-  pub explanation: Option<&'static str>,
-  pub active: bool,
-  pub loc: Option<String>,
-}
-
-impl<'a> From<rspack_core::StatsModuleReason<'a>> for JsStatsModuleReason<'a> {
-  fn from(stats: rspack_core::StatsModuleReason<'a>) -> Self {
-    Self {
-      module_descriptor: stats.module_identifier.map(|identifier| {
-        JsModuleDescriptor {
-          identifier: identifier.into(),
-          name: CowStrWrapper::new(stats.module_name.clone().unwrap_or_default()),
-          id: stats.module_id.map(|s| to_js_module_id(&s)),
-        }
-        .into()
-      }),
-      resolved_module_descriptor: stats.resolved_module_identifier.map(|identifier| {
-        JsModuleDescriptor {
-          identifier: identifier.into(),
-          name: CowStrWrapper::new(stats.module_name.unwrap_or_default()),
-          id: stats.resolved_module_id.map(|s| to_js_module_id(&s)),
-        }
-        .into()
-      }),
-      module_chunks: stats.module_chunks,
-      r#type: stats.r#type,
-      user_request: stats.user_request,
-      explanation: stats.explanation,
-      active: stats.active,
-      loc: stats.loc,
     }
   }
 }
@@ -911,6 +864,7 @@ pub struct JsStatsCompilation<'a> {
   #[napi(ts_type = "Array<ModuleSnapshot>")]
   pub modules: Option<napi_value>,
   pub module_data: Option<JsStatsModuleData>,
+  pub reason_table: Option<JsStatsReasonTable<'a>>,
   pub named_chunk_groups: Option<Vec<JsStatsChunkGroup<'a>>>,
   #[napi(ts_type = "Array<JsStatsError>")]
   pub warnings: napi_value,
@@ -978,30 +932,67 @@ impl JsStats {
       (None, None)
     };
 
-    let create_module_table = |modules: Vec<StatsModule<'_>>| {
-      ModuleTable::new(env, modules, options.used_exports, options.nested_modules)
-    };
-    let module_table = if options.modules {
-      Some(
-        self
-          .inner
-          .get_modules(options, create_module_table)
-          .to_napi_result()??,
-      )
-    } else if options.chunks && options.chunk_modules {
-      Some(create_module_table(Vec::new())?)
+    let top_modules = if options.modules {
+      self
+        .inner
+        .get_modules(options, |modules| modules)
+        .to_napi_result()?
     } else {
-      None
+      Vec::new()
+    };
+    let has_module_table = options.modules || (options.chunks && options.chunk_modules);
+    let mut reason_requests = (has_module_table && options.reasons).then(ReasonRequests::default);
+    if let Some(requests) = &mut reason_requests {
+      requests.add_list(&top_modules, None);
     }
-    .map(RefCell::new);
+    let collect_chunks = || {
+      self
+        .inner
+        .get_chunks(options, |chunks| chunks)
+        .to_napi_result()
+    };
+    let pending_chunks = (options.chunks && options.chunk_modules && options.reasons)
+      .then(collect_chunks)
+      .transpose()?;
+    if let (Some(requests), Some(chunks)) = (&mut reason_requests, &pending_chunks) {
+      requests.add_chunks(chunks);
+    }
+    let mut reasons = reason_requests.map(|requests| {
+      let lists = self
+        .inner
+        .get_reason_lists(requests.lists, &requests.runtimes);
+      PackedReasons::from_lists(
+        lists,
+        requests.view_count,
+        requests.module_views,
+        |origin| self.inner.reason_module_chunks(origin),
+      )
+    });
 
+    let mut module_table = has_module_table
+      .then(|| {
+        ModuleTable::new(
+          env,
+          top_modules,
+          options.used_exports,
+          options.nested_modules,
+          reasons.as_mut(),
+        )
+      })
+      .transpose()?;
     let chunks = options
       .chunks
-      .then(|| self.chunks(env, options, module_table.as_ref()))
+      .then(|| {
+        let chunks = match pending_chunks {
+          Some(chunks) => chunks,
+          None => collect_chunks()?,
+        };
+        self.chunks(env, chunks, module_table.as_mut(), reasons.as_mut())
+      })
       .transpose()?;
     let (modules, module_data) = match module_table {
       Some(table) => {
-        let (modules, data) = table.into_inner().finish()?;
+        let (modules, data) = table.finish()?;
         (Some(modules), Some(data))
       }
       None => (None, None),
@@ -1037,6 +1028,7 @@ impl JsStats {
       hash,
       modules,
       module_data,
+      reason_table: reasons.map(|reasons| reasons.table),
       named_chunk_groups,
       warnings,
     })
@@ -1052,44 +1044,39 @@ impl JsStats {
     }
   }
 
-  fn chunks(
+  fn chunks<'a>(
     &self,
     env: &Env,
-    options: &ExtendedStatsOptions,
-    module_table: Option<&RefCell<ModuleTable<'_>>>,
+    chunks: Vec<StatsChunk<'a>>,
+    mut module_table: Option<&mut ModuleTable<'_>>,
+    mut reasons: Option<&mut PackedReasons<'a>>,
   ) -> Result<napi_value> {
-    self
-      .inner
-      .get_chunks(options, |chunks| {
-        let len = u32::try_from(chunks.len())
-          .map_err(|_| napi::Error::from_reason("Stats chunk count exceeds the u32 range"))?;
-        let mut array = env.create_array(len)?;
-        let mut module_table = module_table.map(|table| table.borrow_mut());
-        for (index, mut chunk) in chunks.into_iter().enumerate() {
-          let modules = chunk.modules.take();
-          let list_id = if let Some(modules) = &modules {
-            Some(
-              module_table
-                .as_mut()
-                .expect("chunk module table is enabled")
-                .reserve_list(modules.len())?,
-            )
-          } else {
-            None
-          };
-          with_stats_handle_scope(env.raw(), || {
-            array.set(index as u32, JsStatsChunk::from_stats(chunk, list_id))
-          })?;
-          if let (Some(list_id), Some(modules)) = (list_id, modules) {
-            module_table
-              .as_mut()
-              .expect("chunk module table is enabled")
-              .write_list(list_id, modules)?;
-          }
-        }
-        unsafe { ToNapiValue::to_napi_value(env.raw(), array) }
-      })
-      .to_napi_result()?
+    let len = u32::try_from(chunks.len())
+      .map_err(|_| napi::Error::from_reason("Stats chunk count exceeds the u32 range"))?;
+    let mut array = env.create_array(len)?;
+    for (index, mut chunk) in chunks.into_iter().enumerate() {
+      let modules = chunk.modules.take();
+      let list_id = if let Some(modules) = &modules {
+        Some(
+          module_table
+            .as_mut()
+            .expect("chunk module table is enabled")
+            .reserve_list(modules.len())?,
+        )
+      } else {
+        None
+      };
+      with_stats_handle_scope(env.raw(), || {
+        array.set(index as u32, JsStatsChunk::from_stats(chunk, list_id))
+      })?;
+      if let (Some(list_id), Some(modules)) = (list_id, modules) {
+        module_table
+          .as_mut()
+          .expect("chunk module table is enabled")
+          .write_list(list_id, modules, reasons.as_deref_mut())?;
+      }
+    }
+    unsafe { ToNapiValue::to_napi_value(env.raw(), array) }
   }
 
   fn entrypoints(

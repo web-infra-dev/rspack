@@ -1425,6 +1425,7 @@ export interface JsStatsCompilation {
    */
   modules?: Array<ModuleSnapshot>
   moduleData?: JsStatsModuleData
+  reasonTable?: JsStatsReasonTable
   namedChunkGroups?: Array<JsStatsChunkGroup>
   warnings: Array<JsStatsError>
 }
@@ -1490,6 +1491,8 @@ export interface JsStatsModuleData {
   moduleRowOffsets: Uint32Array
   /** Dependency status indexed by module row (0 absent, 1 false, 2 true). */
   dependent?: Uint8Array
+  /** Reason view IDs indexed by module row. Zero means an empty reason list. */
+  reasonViewIds?: Uint8Array | Uint16Array | Uint32Array
   /**
    * Used exports indexed by snapshot index. Codes 0, 1, 2, and 3 mean
    * absent, null, false, and true. Other codes select `export_lists[code - 4]`.
@@ -1508,17 +1511,6 @@ export interface JsStatsModuleIssuer {
 export interface JsStatsModuleProfile {
   factory: number
   building: number
-}
-
-export interface JsStatsModuleReason {
-  moduleDescriptor?: JsModuleDescriptor
-  resolvedModuleDescriptor?: JsModuleDescriptor
-  moduleChunks?: number
-  type?: string
-  userRequest?: string
-  explanation?: string
-  active: boolean
-  loc?: string
 }
 
 export interface JsStatsModuleTrace {
@@ -1563,6 +1555,25 @@ export interface JsStatsOptions {
   source: boolean
   usedExports: boolean
   warnings: boolean
+}
+
+export interface JsStatsReasonTable {
+  moduleSnapshots: Array<JsModuleDescriptor>
+  originChunkCounts: Uint32Array
+  originChunkCountWords: Uint32Array
+  strings: Array<string>
+  listOffsets: Uint32Array
+  originIds: Uint8Array | Uint16Array | Uint32Array
+  resolvedOriginIds: Uint8Array | Uint16Array | Uint32Array
+  typeIds: Uint8Array | Uint16Array | Uint32Array
+  requestIds: Uint8Array | Uint16Array | Uint32Array
+  explanationIds: Uint8Array | Uint16Array | Uint32Array
+  locIds: Uint8Array | Uint16Array | Uint32Array
+  viewListIds: Uint32Array
+  viewActivity: Uint32Array
+  viewOrder?: Uint32Array
+  activeWords: Uint32Array
+  order?: Uint8Array | Uint16Array | Uint32Array
 }
 
 export interface JsStatsSize {
@@ -1690,7 +1701,6 @@ export interface ModuleSnapshot {
   warnings?: number
   chunks?: Array<string | number> | undefined
   assets?: Array<string>
-  reasons?: Array<JsStatsModuleReason>
   providedExports?: Array<string>
   optimizationBailout?: Array<string>
   depth?: number

@@ -308,6 +308,10 @@ export class StatsFactory {
       const statsModuleList = baseContext[STATS_MODULE_LIST];
       const moduleList =
         statsModuleList?.modules === data ? statsModuleList : undefined;
+      if (moduleList) {
+        data = moduleList.modulesForFactory();
+        context[type] = data;
+      }
       // run filter on unsorted items
       const items = this._forEachLevelFilter(
         this.hooks.filter,

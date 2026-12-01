@@ -7,7 +7,11 @@ use napi_derive::napi;
 use rspack_collections::{Identifier, IdentifierMap};
 use rspack_core::{StatsModule, StatsUsedExports};
 
-use super::{AtomVecWrapper, ModuleSnapshot, with_stats_handle_scope};
+use super::{
+  AtomVecWrapper, JsModuleDescriptorWrapper, ModuleSnapshot,
+  reason_data::{PackedReasons, ReasonIndices, reason_indices, seed_descriptors},
+  with_stats_handle_scope,
+};
 
 /// Module lists for one stats compilation, stored in contiguous module rows.
 /// A `module_row` identifies one list entry. Its `snapshot_index` addresses
@@ -46,6 +50,9 @@ pub struct JsStatsModuleData {
   pub module_row_offsets: Uint32Array,
   /// Dependency status indexed by module row (0 absent, 1 false, 2 true).
   pub dependent: Option<Uint8Array>,
+  /// Reason view IDs indexed by module row. Zero means an empty reason list.
+  #[napi(ts_type = "Uint8Array | Uint16Array | Uint32Array")]
+  pub reason_view_ids: Option<ReasonIndices>,
   /// Used exports indexed by snapshot index. Codes 0, 1, 2, and 3 mean
   /// absent, null, false, and true. Other codes select `export_lists[code - 4]`.
   pub used_exports: Option<Uint32Array>,
@@ -64,6 +71,7 @@ pub(super) struct ModuleTable<'env> {
   snapshot_indices: Vec<u32>,
   module_row_offsets: Vec<u32>,
   dependent: Vec<u8>,
+  reason_view_ids: Option<Vec<u32>>,
   used_exports: Option<Vec<u32>>,
   export_lists: Vec<AtomVecWrapper>,
   nested_module_list_ids: Option<Vec<u32>>,
@@ -90,11 +98,12 @@ fn snapshot_key(stats: &StatsModule<'_>) -> Option<Identifier> {
 }
 
 impl<'env> ModuleTable<'env> {
-  pub(super) fn new(
+  pub(super) fn new<'a>(
     env: &'env Env,
-    top_modules: Vec<StatsModule<'_>>,
+    top_modules: Vec<StatsModule<'a>>,
     used_exports: bool,
     nested_modules: bool,
+    reasons: Option<&mut PackedReasons<'a>>,
   ) -> Result<Self> {
     let top_level_module_count = index(top_modules.len())?;
     let mut table = Self {
@@ -105,6 +114,7 @@ impl<'env> ModuleTable<'env> {
       snapshot_indices: Vec::new(),
       module_row_offsets: vec![0, top_level_module_count],
       dependent: vec![0; top_modules.len()],
+      reason_view_ids: reasons.is_some().then(|| vec![0; top_modules.len()]),
       used_exports: used_exports.then(|| vec![0; top_modules.len()]),
       export_lists: Vec::new(),
       nested_module_list_ids: nested_modules.then(|| vec![0; top_modules.len()]),
@@ -116,7 +126,7 @@ impl<'env> ModuleTable<'env> {
           .insert(key, index(module_row)?);
       }
     }
-    table.write_list(1, top_modules)?;
+    table.write_list(1, top_modules, reasons)?;
     Ok(table)
   }
 
@@ -129,6 +139,9 @@ impl<'env> ModuleTable<'env> {
       .snapshot_indices
       .resize((end_module_row - self.top_level_module_count()) as usize, 0);
     self.dependent.resize(end_module_row as usize, 0);
+    if let Some(ids) = &mut self.reason_view_ids {
+      ids.resize(end_module_row as usize, 0);
+    }
     if let Some(nested) = &mut self.nested_module_list_ids {
       nested.resize(end_module_row as usize, 0);
     }
@@ -148,16 +161,40 @@ impl<'env> ModuleTable<'env> {
     Ok(list_id)
   }
 
-  pub(super) fn write_list(&mut self, list_id: u32, modules: Vec<StatsModule<'_>>) -> Result<()> {
+  pub(super) fn write_list<'a>(
+    &mut self,
+    list_id: u32,
+    modules: Vec<StatsModule<'a>>,
+    mut reasons: Option<&mut PackedReasons<'a>>,
+  ) -> Result<()> {
     let first_module_row = self.module_row_offsets[list_id as usize - 1];
     for (list_offset, module) in modules.into_iter().enumerate() {
-      self.write_module_row(first_module_row + index(list_offset)?, module)?;
+      self.write_module_row(
+        first_module_row + index(list_offset)?,
+        module,
+        reasons.as_deref_mut(),
+      )?;
     }
     Ok(())
   }
 
-  fn write_module_row(&mut self, module_row: u32, mut module: StatsModule<'_>) -> Result<()> {
+  fn write_module_row<'a>(
+    &mut self,
+    module_row: u32,
+    mut module: StatsModule<'a>,
+    mut reasons: Option<&mut PackedReasons<'a>>,
+  ) -> Result<()> {
     self.dependent[module_row as usize] = module.dependent.map_or(0, |value| 1 + u8::from(value));
+    let reason_descriptors = if let Some(reasons) = &mut reasons {
+      let (view, descriptors) = reasons.next_module();
+      self
+        .reason_view_ids
+        .as_mut()
+        .expect("reason view column is enabled")[module_row as usize] = view;
+      descriptors
+    } else {
+      Vec::new()
+    };
     let children = module.modules.take();
     let top_level_module_count = self.top_level_module_count();
     let next_snapshot_index = self.modules.len();
@@ -178,12 +215,16 @@ impl<'env> ModuleTable<'env> {
     // the snapshot at the first visit to preserve descriptor registration order.
     if snapshot_index < top_level_module_count {
       if !self.top_initialized[snapshot_index as usize] {
-        self.write_snapshot(snapshot_index, module)?;
+        self.write_snapshot(snapshot_index, module, reason_descriptors)?;
         self.top_initialized[snapshot_index as usize] = true;
+      } else {
+        seed_descriptors(self.env.raw(), reason_descriptors)?;
       }
     } else if snapshot_index == next_snapshot_index {
       add_index(next_snapshot_index, 1)?;
-      self.write_snapshot(snapshot_index, module)?;
+      self.write_snapshot(snapshot_index, module, reason_descriptors)?;
+    } else {
+      seed_descriptors(self.env.raw(), reason_descriptors)?;
     }
 
     if let Some(children) = children {
@@ -193,12 +234,17 @@ impl<'env> ModuleTable<'env> {
         .as_mut()
         .expect("nested module lists require the nestedModules option")[module_row as usize] =
         list_id;
-      self.write_list(list_id, children)?;
+      self.write_list(list_id, children, reasons)?;
     }
     Ok(())
   }
 
-  fn write_snapshot(&mut self, snapshot_index: u32, mut module: StatsModule<'_>) -> Result<()> {
+  fn write_snapshot<'a>(
+    &mut self,
+    snapshot_index: u32,
+    mut module: StatsModule<'a>,
+    reason_descriptors: Vec<JsModuleDescriptorWrapper<'a>>,
+  ) -> Result<()> {
     let top_level_module_count = self.top_level_module_count();
     if let Some(used_exports) = &mut self.used_exports {
       let code = match module.used_exports.take() {
@@ -219,9 +265,8 @@ impl<'env> ModuleTable<'env> {
       }
     }
     with_stats_handle_scope(self.env.raw(), || {
-      self
-        .modules
-        .set(snapshot_index, ModuleSnapshot::from(module))
+      let snapshot = ModuleSnapshot::from_stats(self.env.raw(), module, reason_descriptors)?;
+      self.modules.set(snapshot_index, snapshot)
     })
   }
 
@@ -247,6 +292,7 @@ impl<'env> ModuleTable<'env> {
           .iter()
           .any(|code| *code != 0)
           .then(|| Uint8Array::new(self.dependent)),
+        reason_view_ids: self.reason_view_ids.map(reason_indices),
         used_exports: self
           .used_exports
           .filter(|codes| codes.iter().any(|code| *code != 0))
