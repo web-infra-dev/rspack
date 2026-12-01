@@ -2,6 +2,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { MessageChannel, type MessagePort } from 'node:worker_threads';
 import type { Tinypool } from 'tinypool' with { 'resolution-mode': 'import' };
+import { extractLoaderName } from './utils';
 
 const require = createRequire(import.meta.url);
 
@@ -322,7 +323,7 @@ const readablePath = (path: string) =>
     .replace(/^loaderContext\.loaders\.\d+\.options/, 'options')
     .replace(/^loaderContext\.?/, '');
 
-function checkCloneableProps(task: any, loaderName: string) {
+function checkCloneableProps(task: any, loaderRequest: string) {
   const found = [];
 
   for (const key of Object.keys(task)) {
@@ -337,6 +338,7 @@ function checkCloneableProps(task: any, loaderName: string) {
   }
 
   if (found.length > 0) {
+    const loaderName = extractLoaderName(loaderRequest);
     const details = found
       .map((item) => `  ${readablePath(item.path)}: ${item.reason}`)
       .join('\n');
@@ -348,7 +350,7 @@ function checkCloneableProps(task: any, loaderName: string) {
 }
 
 export const run = async (
-  loaderName: string,
+  loaderRequest: string,
   task: any,
   options: RunOptions & {
     handleIncomingRequest: HandleIncomingRequest;
@@ -496,7 +498,7 @@ export const run = async (
           // eagerly would clone its content and source map an extra time.
           if (error?.name === 'DataCloneError') {
             try {
-              checkCloneableProps(task, loaderName);
+              checkCloneableProps(task, loaderRequest);
             } catch (cloneError) {
               handleError(cloneError);
               return;
