@@ -1860,6 +1860,7 @@ CompilerOptions {
         inner_graph: false,
         inline_exports: false,
         mangle_exports: False,
+        module_ids: Natural,
         concatenate_modules: false,
         avoid_entry_iife: false,
         real_content_hash: false,

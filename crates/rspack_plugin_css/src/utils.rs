@@ -1,6 +1,5 @@
 use std::{
   borrow::Cow,
-  hash::{Hash, Hasher},
   path::Path,
   sync::{Arc, LazyLock},
 };
@@ -20,7 +19,6 @@ use rspack_util::{
   identifier::{make_paths_relative, split_at_query_mark},
   placeholder::PlaceholderFinder,
 };
-use rustc_hash::FxHasher;
 
 use crate::{
   dependency::{CssIcssImportDependency, CssImportDependency},
@@ -230,6 +228,27 @@ impl LocalIdentRenderCache {
   }
 }
 
+fn local_ident_source_resource<'a>(
+  resource_data: &'a ResourceData,
+  match_resource: Option<&'a ResourceData>,
+) -> &'a str {
+  if let Some(match_resource) = match_resource {
+    // Align with css-loader / webpack: keep `matchResource` verbatim so inline
+    // `!=!` virtual modules (e.g. vue-loader / astroturf) do not collide.
+    return match_resource.resource();
+  }
+  if resource_data.get_scheme().is_none()
+    && let Some(path) = resource_data.path()
+    && !path.as_str().is_empty()
+  {
+    // Use `resourcePath` without query/fragment so delivery-only queries
+    // (e.g. `?inline`) and multi-export-type imports share class names.
+    return path.as_str();
+  }
+  // Keep scheme URIs (e.g. `data:`) and query-only virtual modules verbatim.
+  resource_data.resource()
+}
+
 #[derive(Debug, Clone)]
 pub struct LocalIdentOptions<'a> {
   relative_resource: String,
@@ -259,24 +278,9 @@ impl<'a> LocalIdentOptions<'a> {
     // The shared identifier utility also normalizes Windows path separators.
     let relative_resource =
       make_paths_relative(&compiler_options.context, effective_resource.resource());
-    let relative_resource_for_hash = if match_resource.is_some() {
-      // Align with css-loader: keep `matchResource` verbatim so inline
-      // `!=!` virtual modules (e.g. vue-loader / astroturf) do not collide.
-      None
-    } else if resource_data.get_scheme().is_none()
-      && let Some(path) = resource_data.path()
-      && !path.as_str().is_empty()
-      && path.as_str() != resource_data.resource()
-    {
-      // Align with css-loader: hash `resourcePath` without query/fragment
-      // so delivery-only queries like `?inline` produce matching hashes.
-      Some(make_paths_relative(
-        &compiler_options.context,
-        path.as_str(),
-      ))
-    } else {
-      None
-    };
+    let source_resource = local_ident_source_resource(resource_data, match_resource);
+    let relative_resource_for_hash = (source_resource != effective_resource.resource())
+      .then(|| make_paths_relative(&compiler_options.context, source_resource));
 
     let local_ident_name = generator_options
       .local_ident_name
@@ -406,45 +410,20 @@ pub fn replace_css_module_id_placeholder<'a>(
 }
 
 fn css_module_id_for_local_ident(compilation: &Compilation, module: &dyn Module) -> String {
-  let module_id = ChunkGraph::get_module_id(&compilation.module_ids_artifact, module.identifier())
-    .expect("css module should have module id when rendering local ident");
-  let module_id = module_id.as_str();
-
-  let needs_stable_long_id = module
-    .build_info()
-    .css
-    .as_deref()
-    .is_some_and(|css_build_info| css_build_info.has_render_conditions());
-  if !needs_stable_long_id {
-    return module_id.to_string();
+  if compilation.options.optimization.module_ids.is_named()
+    && let Some(normal_module) = module.as_normal_module()
+  {
+    let source_resource = local_ident_source_resource(
+      normal_module.resource_resolved_data(),
+      normal_module.match_resource(),
+    );
+    return make_paths_relative(&compilation.options.context, source_resource);
   }
 
-  let module_id = module_id.split('?').next().unwrap_or(module_id);
-  let full_name = module
-    .as_normal_module()
-    .and_then(|module| {
-      module
-        .resource_resolved_data()
-        .path()
-        .map(|path| path.as_str())
-    })
-    .unwrap_or_else(|| module.identifier().as_str());
-  let full_name = make_paths_relative(&compilation.options.context, full_name);
-  let hash = get_css_module_id_hash(full_name, 4);
-  let mut stable_id = String::with_capacity(module_id.len() + 1 + hash.len());
-  stable_id.push_str(module_id);
-  stable_id.push('?');
-  stable_id.push_str(&hash);
-  stable_id
-}
-
-fn get_css_module_id_hash(value: impl Hash, length: usize) -> String {
-  let mut hasher = FxHasher::default();
-  value.hash(&mut hasher);
-  let hash = hasher.finish();
-  let mut hash = format!("{hash:x}");
-  hash.truncate(length);
-  hash
+  ChunkGraph::get_module_id(&compilation.module_ids_artifact, module.identifier())
+    .expect("css module should have module id when rendering local ident")
+    .as_str()
+    .to_string()
 }
 
 static PREPARE_CSS_MODULE_ID_START_REGEX: LazyLock<Regex> =
