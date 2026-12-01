@@ -117,13 +117,7 @@ impl EsmLibraryPlugin {
   pub(crate) async fn should_emit_css_import(compilation: &Compilation) -> Result<bool> {
     let hooks = JsPlugin::get_compilation_hooks(compilation.id());
     let hooks = hooks.read().await;
-    Ok(
-      hooks
-        .emit_css_import
-        .call(compilation)
-        .await?
-        .unwrap_or(false),
-    )
+    Ok(hooks.emit_css_import.call(compilation)?.unwrap_or(false))
   }
 
   async fn mark_modules(

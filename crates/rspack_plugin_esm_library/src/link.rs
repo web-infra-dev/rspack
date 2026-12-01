@@ -573,18 +573,7 @@ impl EsmLibraryPlugin {
           .and_then(|content| Self::parse_external_request(&content))
       })
       .collect::<FxHashSet<_>>();
-    let mut dependencies = module_graph
-      .get_outgoing_deps_in_order(module_id)
-      .filter_map(|id| {
-        let dependency = module_graph.dependency_by_id(id);
-        Some((dependency.source_order()?, *id))
-      })
-      .collect::<Vec<_>>();
-    dependencies.sort_by_key(|(order, _)| *order);
-    let ordered_deps = dependencies
-      .into_iter()
-      .map(|(_, id)| id)
-      .collect::<Vec<_>>();
+    let ordered_deps = module_graph.get_outgoing_deps_in_source_order(module_id);
     (
       ordered_deps.into_iter(),
       preserved_requests,
