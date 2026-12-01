@@ -182,7 +182,7 @@ impl ParserAndGenerator for CssParserAndGenerator {
       };
     }
 
-    let no_need_js = incoming_connections.all(|conn| {
+    let is_css_only_connection = |conn: &rspack_core::ModuleGraphConnection| {
       if conn.original_module_identifier.is_none() {
         return true;
       }
@@ -192,7 +192,11 @@ impl ParserAndGenerator for CssParserAndGenerator {
         dep.dependency_type(),
         DependencyType::CssImport | DependencyType::EsmImport
       )
-    });
+    };
+    let no_need_js = incoming_connections
+      .next()
+      .is_some_and(is_css_only_connection)
+      && incoming_connections.all(is_css_only_connection);
 
     if no_need_js {
       CSS_MODULE_SOURCE_TYPE_LIST
@@ -284,27 +288,36 @@ impl ParserAndGenerator for CssParserAndGenerator {
   fn get_concatenation_bailout_reason(
     &self,
     module: &dyn rspack_core::Module,
-    _mg: &ModuleGraph,
+    mg: &ModuleGraph,
     _cg: &ChunkGraph,
   ) -> Option<Cow<'static, str>> {
+    if !self.es_module {
+      return Some("Module is not an ECMAScript module".into());
+    }
+
     let build_info = module.build_info();
     let export_type = self.effective_export_type(&build_info);
-    if !self.es_module {
-      Some("Module Concatenation is not implemented for CommonJS css exports".into())
-    } else if export_type == Some(CssExportType::Style)
+    if !self.exports_only && export_type.is_none() {
+      return Some("CSS module is not configured with exportsOnly or exportType".into());
+    }
+
+    if export_type == Some(CssExportType::Style)
       && build_info
         .css
         .as_deref()
         .is_some_and(|css_build_info| css_build_info.has_render_conditions())
     {
-      Some("Module Concatenation is not implemented for conditional css style exports".into())
-    } else if self.exports_only || export_type.is_some() {
-      None
-    } else {
-      // CSS Module cannot be concatenated as it must appear in css chunk, if it's
-      // concatenated, it will be removed from module graph
-      Some("Module Concatenation is not implemented for CssParserAndGenerator".into())
+      return Some("Conditional CSS style exports cannot be concatenated".into());
     }
+
+    if !self
+      .source_types(module, mg)
+      .contains(&SourceType::JavaScript)
+    {
+      return Some("Module has no JavaScript source".into());
+    }
+
+    None
   }
 
   async fn get_runtime_hash(

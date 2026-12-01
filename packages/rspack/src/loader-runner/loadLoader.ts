@@ -45,13 +45,13 @@ export default function loadLoader(
     return handleResult(loader, module, callback);
   }
 
-  const cacheKey = `${loader.type ?? 'commonjs'}\0${loader.path}`;
-  const cachedModule = moduleCache.get(cacheKey);
-  if (cachedModule !== undefined) {
-    return handleResult(loader, cachedModule, callback);
-  }
-
   if (loader.type === 'module') {
+    const cacheKey = loader.path;
+    const cachedModule = moduleCache.get(cacheKey);
+    if (cachedModule !== undefined) {
+      return handleResult(loader, cachedModule, callback);
+    }
+
     try {
       let modulePromise = modulePromiseCache.get(cacheKey);
       if (modulePromise === undefined) {

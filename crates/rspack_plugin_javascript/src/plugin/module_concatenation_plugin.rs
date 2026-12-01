@@ -2110,7 +2110,9 @@ fn add_concatenated_module(
     .module_by_identifier(&root_module_id)
     .expect("should have module");
   let root_module_source_types = box_module.source_types(module_graph);
-  let is_root_module_asset_module = root_module_source_types.contains(&SourceType::Asset);
+  let has_root_module_non_js_source_types = root_module_source_types
+    .iter()
+    .any(|source_type| !matches!(source_type, SourceType::JavaScript));
 
   let mut chunk_graph = std::mem::take(&mut compilation.build_chunk_graph_artifact.chunk_graph);
   let module_graph = compilation.get_module_graph_mut();
@@ -2147,12 +2149,10 @@ fn add_concatenated_module(
     }
   }
 
-  // different from webpack
-  // Rspack: if entry is an asset module, outputs a js chunk and a asset chunk
-  // Webpack: if entry is an asset module, outputs an asset chunk
-  // these lines of codes fix a bug: when asset module (NormalModule) is concatenated into ConcatenatedModule, the asset will be lost
-  // because `chunk_graph.replace_module(&root_module_id, &new_module.id());` will remove the asset module from chunk, and I add this module back to fix this bug
-  if is_root_module_asset_module {
+  // If the root module also emits non-JavaScript outputs (such as asset or CSS),
+  // keep it connected to its chunks for those remaining source types because
+  // ConcatenatedModule only emits JavaScript.
+  if has_root_module_non_js_source_types {
     chunk_graph.replace_module(&root_module_id, &new_module.identifier());
     chunk_graph.add_module(root_module_id);
     for chunk_ukey in chunk_graph
@@ -2169,9 +2169,11 @@ fn add_concatenated_module(
         .iter()
         .filter(|source_type| !matches!(source_type, SourceType::JavaScript))
         .copied()
-        .collect();
-      chunk_graph.set_chunk_modules_source_types(&chunk_ukey, root_module_id, new_source_types);
-      chunk_graph.connect_chunk_and_module(chunk_ukey, root_module_id);
+        .collect::<HashSet<_>>();
+      if !new_source_types.is_empty() {
+        chunk_graph.set_chunk_modules_source_types(&chunk_ukey, root_module_id, new_source_types);
+        chunk_graph.connect_chunk_and_module(chunk_ukey, root_module_id);
+      }
     }
   } else {
     chunk_graph.replace_module(&root_module_id, &new_module.identifier());

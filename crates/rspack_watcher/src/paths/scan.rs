@@ -4,10 +4,7 @@ use rspack_paths::InternedPath;
 use rspack_util::time::system_time_to_millis;
 
 use super::PathManager;
-use crate::{
-  time::{mtime_accuracy, mtime_safe_time},
-  watcher_manager::MemberKind,
-};
+use crate::time::{mtime_accuracy, mtime_safe_time};
 
 impl PathManager {
   /// watchpack's initial scan of a `DirectoryWatcher`, for this cycle's newly
@@ -19,7 +16,12 @@ impl PathManager {
   /// `checkStartTime`): they changed before the watch was active, so no event
   /// will come for them.
   pub async fn scan_contexts(&self, start_time: SystemTime) -> Vec<InternedPath> {
-    let contexts: Vec<InternedPath> = self.directories.added.iter().map(|p| p.clone()).collect();
+    let contexts: Vec<InternedPath> = self
+      .directories
+      .added
+      .iter()
+      .map(|path| path.clone())
+      .collect();
     self
       .scan_below(contexts, false, Some(system_time_to_millis(start_time)))
       .await
@@ -46,8 +48,9 @@ impl PathManager {
       .map(|root| (root, Vec::new(), recovered))
       .collect();
     while let Some((dir, mut ancestry, observed)) = pending.pop() {
+      let dir_os = crate::watcher_manager::os_dir_path(&dir);
       if self.follow_symlinks {
-        let Ok(real) = std::fs::canonicalize(&dir) else {
+        let Ok(real) = std::fs::canonicalize(&dir_os) else {
           continue;
         };
         if ancestry.contains(&real) {
@@ -55,7 +58,7 @@ impl PathManager {
         }
         ancestry.push(real);
       }
-      let Ok(entries) = std::fs::read_dir(&dir) else {
+      let Ok(entries) = std::fs::read_dir(&dir_os) else {
         continue;
       };
       for entry in entries.flatten() {
@@ -67,32 +70,35 @@ impl PathManager {
           continue;
         };
         if metadata.is_dir() {
+          let birthtime = metadata
+            .created()
+            .or_else(|_| metadata.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+          let mtime = metadata.modified().ok();
+          if let Some(mtime) = mtime {
+            mtime_accuracy(mtime);
+          }
+          // watchpack's initial `setDirectory` checks the birthtime after `mtime_accuracy` narrows `FS_ACCURACY`.
+          let dir_changed = changed_since.is_some_and(|since| mtime_safe_time(birthtime) >= since);
+          // Only a scanned directory that actually emits a change event establishes an mtime baseline (#60).
+          let baseline_mtime = if dir_changed { mtime } else { None };
           self.record(&path, || {
-            self.watchers.add_member(&path, MemberKind::Directory)
+            self
+              .watchers
+              .record_directory(&path, birthtime, baseline_mtime, true)
           });
           if self.forget_if_orphaned(&path) {
             break;
           }
-          if let Ok(mtime) = metadata.modified() {
-            mtime_accuracy(mtime);
-          }
-          // watchpack's initial `setDirectory` checks the birthtime.
-          if changed_since.is_some_and(|since| {
-            metadata
-              .created()
-              .or_else(|_| metadata.modified())
-              .is_ok_and(|birthtime| mtime_safe_time(birthtime) >= since)
-          }) {
+          if dir_changed {
             changed.push(path.clone());
           }
           pending.push((path, ancestry.clone(), false));
         } else if let Ok(mtime) = metadata.modified().or_else(|_| metadata.created()) {
           self.record(&path, || {
-            self.watchers.add_member(&path, MemberKind::File);
             self
-              .file_times
-              .record(&path)
-              .set_time(mtime, !observed, true)
+              .watchers
+              .record_context_file(&path, Some(mtime), !observed, true)
           });
           let registered = self.files.all.contains(&path) || self.missing.all.contains(&path);
           if self.forget_if_orphaned(&path) {
@@ -120,8 +126,16 @@ impl PathManager {
     if self.is_below_context(path) {
       return false;
     }
-    self.watchers.remove_member(path);
-    if !self.files.all.contains(path) && !self.missing.all.contains(path) {
+    let keep = self.files.all.contains(path) || self.missing.all.contains(path);
+    let removal = if keep {
+      crate::watcher_manager::MemberRemoval::KeepRegisteredFile
+    } else {
+      crate::watcher_manager::MemberRemoval::Clear {
+        record_removed_time: false,
+      }
+    };
+    self.watchers.remove_member(path, true, removal);
+    if !keep {
       self.file_times.clear(path, |record| record.time = None);
     }
     if !self.watchers.is_explicit_context(path) {
@@ -140,11 +154,12 @@ impl PathManager {
     real_dir: Option<&PathBuf>,
     path: &InternedPath,
   ) -> std::io::Result<std::fs::Metadata> {
-    let own = std::fs::symlink_metadata(path)?;
+    let os_path = crate::watcher_manager::os_dir_path(path);
+    let own = std::fs::symlink_metadata(&os_path)?;
     let Some(real_dir) = real_dir.filter(|_| own.file_type().is_symlink()) else {
       return Ok(own);
     };
-    let Ok(target) = std::fs::canonicalize(path) else {
+    let Ok(target) = std::fs::canonicalize(&os_path) else {
       return Ok(own);
     };
     let into_own_directory = target.parent() == Some(real_dir.as_path());

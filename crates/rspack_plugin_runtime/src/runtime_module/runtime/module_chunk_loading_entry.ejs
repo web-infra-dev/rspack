@@ -1,0 +1,32 @@
+<%# Keep the original separators supplied by each fragment.
+%>
+      // object to store loaded and loading chunks
+      // undefined = chunk not loaded, null = chunk preloaded/prefetched
+      // [resolve, Promise] = chunk loading, 0 = chunk loaded
+      var moduleInstalledChunks = <% if (_with_hmr) { %><%- _hmr.state %> = <%- _hmr.state %> || <% } %><%- _initial_chunks %>;
+      <% if (_with_loading || _with_external_install_chunk || _with_hmr) { %><%- include_template(_template_prefix + "_install") %><% } else { %>// no install chunk<% } %><%#
+%><% if (_with_loading) { %>
+        <%- ENSURE_CHUNK_HANDLERS %>.j = function (chunkId, promises) {
+          <% if (_has_js) { %><%- include_template(_template_prefix + "_with_loading") %><% } else { %>moduleInstalledChunks[chunkId] = 0;<% } %>
+        }
+        <% } else { %>// no chunk on demand loading
+<% } %><%#
+%><% if (_with_prefetch) { %><%- include_template(_template_prefix + "_with_prefetch") %><% } %><%#
+%><% if (_with_preload) { %><%- include_template(_template_prefix + "_with_preload") %><% } %><%#
+%><% if (_with_external_install_chunk) { %>
+        <%- define(EXTERNAL_INSTALL_CHUNK) %> = moduleInstallChunk;
+        <% } else { %>// no external install chunk
+<% } %><%#
+%><% if (_with_on_chunk_load) { %>
+        <%- ON_CHUNKS_LOADED %>.j = function(chunkId) {
+            return moduleInstalledChunks[chunkId] === 0;
+        }
+        <% } else { %>// no on chunks loaded
+<% } %><%#
+%><% if (_with_hmr) { %>
+ <%- include_template(_template_prefix + "_hmr_runtime") %>
+ <%- include_template(_template_prefix + "_with_hmr") %>
+      <% } else { %>// no HMR
+<% } %><%#
+%><% if (_with_hmr_manifest) { %><%- include_template(_template_prefix + "_with_hmr_manifest") %><% } else { %>// no HMR manifest
+<% } %>

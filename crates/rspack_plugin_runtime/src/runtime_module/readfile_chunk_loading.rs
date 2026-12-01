@@ -3,17 +3,16 @@ use std::sync::LazyLock;
 use rspack_core::{
   BooleanMatcher, Chunk, Compilation, RuntimeCodeTemplate, RuntimeGlobals, RuntimeModule,
   RuntimeModuleGenerateContext, RuntimeModuleRuntimeRequirements, RuntimeModuleStage,
-  RuntimeTemplate, compile_boolean_matcher, impl_runtime_module,
+  RuntimeTemplate, compile_boolean_matcher, impl_runtime_module, runtime_module_template,
 };
 use rspack_plugin_javascript::impl_plugin_for_js_plugin::chunk_has_js;
 
-use super::{generate_javascript_hmr_runtime, utils::get_output_dir};
+use super::utils::{
+  get_initial_chunk_ids, get_output_dir, javascript_hmr_runtime_data, stringify_chunks,
+};
 use crate::{
   extract_runtime_globals_from_ejs, extract_runtime_module_variables_from_ejs,
   get_chunk_runtime_requirements,
-  runtime_module::utils::{
-    get_initial_chunk_ids, render_hmr_runtime_state_expression, stringify_chunks,
-  },
 };
 
 static READFILE_CHUNK_LOADING_WITH_ON_CHUNK_LOAD_TEMPLATE: &str =
@@ -116,20 +115,6 @@ impl ReadFileChunkLoadingRuntimeModule {
     )
   }
 
-  fn template_id(&self, id: TemplateId) -> String {
-    let base_id = self.id().to_string();
-
-    match id {
-      TemplateId::Raw => base_id,
-      TemplateId::WithOnChunkLoad => format!("{base_id}_with_on_chunk_load"),
-      TemplateId::WithLoading => format!("{base_id}_with_loading"),
-      TemplateId::WithExternalInstallChunk => format!("{base_id}_with_external_install_chunk"),
-      TemplateId::WithHmr => format!("{base_id}_with_hmr"),
-      TemplateId::WithHmrManifest => format!("{base_id}_with_hmr_manifest"),
-      TemplateId::HmrRuntime => format!("{base_id}_hmr_runtime"),
-    }
-  }
-
   pub fn get_runtime_requirements_basic() -> RuntimeGlobals {
     READFILE_CHUNK_LOADING_RUNTIME_REQUIREMENTS.dependencies
   }
@@ -158,16 +143,6 @@ impl ReadFileChunkLoadingRuntimeModule {
 }
 
 #[allow(clippy::enum_variant_names)]
-enum TemplateId {
-  Raw,
-  WithOnChunkLoad,
-  WithLoading,
-  WithExternalInstallChunk,
-  WithHmr,
-  WithHmrManifest,
-  HmrRuntime,
-}
-
 #[async_trait::async_trait]
 impl RuntimeModule for ReadFileChunkLoadingRuntimeModule {
   fn runtime_module_variables() -> &'static [&'static str] {
@@ -212,38 +187,18 @@ impl RuntimeModule for ReadFileChunkLoadingRuntimeModule {
     }
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![
-      (
-        self.template_id(TemplateId::WithOnChunkLoad),
-        READFILE_CHUNK_LOADING_WITH_ON_CHUNK_LOAD_TEMPLATE.to_string(),
-      ),
-      (
-        self.template_id(TemplateId::Raw),
-        READFILE_CHUNK_LOADING_TEMPLATE.to_string(),
-      ),
-      (
-        self.template_id(TemplateId::WithLoading),
-        READFILE_CHUNK_LOADING_WITH_LOADING_TEMPLATE.to_string(),
-      ),
-      (
-        self.template_id(TemplateId::WithExternalInstallChunk),
-        READFILE_CHUNK_LOADING_WITH_EXTERNAL_INSTALL_CHUNK_TEMPLATE.to_string(),
-      ),
-      (
-        self.template_id(TemplateId::WithHmr),
-        READFILE_CHUNK_LOADING_WITH_HMR_TEMPLATE.to_string(),
-      ),
-      (
-        self.template_id(TemplateId::WithHmrManifest),
-        READFILE_CHUNK_LOADING_WITH_HMR_MANIFEST_TEMPLATE.to_string(),
-      ),
-      (
-        self.template_id(TemplateId::HmrRuntime),
-        JAVASCRIPT_HOT_MODULE_REPLACEMENT_TEMPLATE.to_string(),
-      ),
-    ]
-  }
+  runtime_module_template!(
+    source = include_str!("runtime/readfile_chunk_loading_entry.ejs"),
+    fragments = {
+      "install" => READFILE_CHUNK_LOADING_TEMPLATE,
+      "with_on_chunk_load" => READFILE_CHUNK_LOADING_WITH_ON_CHUNK_LOAD_TEMPLATE,
+      "with_loading" => READFILE_CHUNK_LOADING_WITH_LOADING_TEMPLATE,
+      "with_external_install_chunk" => READFILE_CHUNK_LOADING_WITH_EXTERNAL_INSTALL_CHUNK_TEMPLATE,
+      "with_hmr" => READFILE_CHUNK_LOADING_WITH_HMR_TEMPLATE,
+      "with_hmr_manifest" => READFILE_CHUNK_LOADING_WITH_HMR_MANIFEST_TEMPLATE,
+      "hmr_runtime" => JAVASCRIPT_HOT_MODULE_REPLACEMENT_TEMPLATE,
+    }
+  );
 
   async fn generate(
     &self,
@@ -273,119 +228,41 @@ impl RuntimeModule for ReadFileChunkLoadingRuntimeModule {
 
     let initial_chunks = get_initial_chunk_ids(self.chunk(), compilation, chunk_has_js);
     let root_output_dir = get_output_dir(chunk, compilation, false).await?;
-    let mut source = String::default();
-
-    if with_base_uri {
-      source.push_str(&self.generate_base_uri(
-        chunk,
-        compilation,
-        &root_output_dir,
-        runtime_template,
-      ));
-    }
-
-    if with_hmr {
-      let state_expression = render_hmr_runtime_state_expression(runtime_template, "readFileVm");
-      source.push_str(&format!(
-        "var readFileVmInstalledChunks = {} = {} || {};\n",
-        state_expression,
-        state_expression,
-        stringify_chunks(&initial_chunks, 0)
-      ));
+    let mut source = if with_base_uri {
+      self.generate_base_uri(chunk, compilation, &root_output_dir, runtime_template)
     } else {
-      source.push_str(&format!(
-        "var readFileVmInstalledChunks = {};\n",
-        stringify_chunks(&initial_chunks, 0)
-      ));
-    }
+      String::new()
+    };
 
-    if with_on_chunk_load {
-      let source_with_on_chunk_load =
-        runtime_template.render(&self.template_id(TemplateId::WithOnChunkLoad), None)?;
-
-      source.push_str(&source_with_on_chunk_load);
-    }
-
-    if with_loading || with_external_install_chunk || with_hmr {
-      let raw_source = runtime_template.render(
-        &self.template_id(TemplateId::Raw),
-        Some(serde_json::json!({
-          "_with_on_chunk_loaded": match with_on_chunk_load {
-            true => format!("{}();", runtime_template.render_runtime_globals(&RuntimeGlobals::ON_CHUNKS_LOADED)),
-            false => String::new(),
-          },
-          "_with_hmr": with_hmr,
-        })),
-      )?;
-
-      source.push_str(&raw_source);
-    }
-
-    if with_loading {
-      let body = if matches!(has_js_matcher, BooleanMatcher::Condition(false)) {
-        "readFileVmInstalledChunks[chunkId] = 0;".to_string()
-      } else {
-        runtime_template.render(
-          &self.template_id(TemplateId::WithLoading),
-          Some(serde_json::json!({
-            "_js_matcher": &has_js_matcher.render("chunkId"),
-            "_with_hmr": with_hmr,
-            "_output_dir": &root_output_dir,
-            "_match_fallback": if matches!(has_js_matcher, BooleanMatcher::Condition(true)) {
-              ""
-            } else {
-              "else readFileVmInstalledChunks[chunkId] = 0;\n"
-            },
-          })),
-        )?
-      };
-
-      source.push_str(&format!(
-        r#"
-        // ReadFile + VM.run chunk loading for javascript"
-        {}.readFileVm = function (chunkId, promises) {{
-          {body}
-        }};
-        "#,
-        runtime_template.render_runtime_globals(&RuntimeGlobals::ENSURE_CHUNK_HANDLERS)
-      ));
-    }
-
-    if with_external_install_chunk {
-      let source_with_external_install_chunk = runtime_template.render(
-        &self.template_id(TemplateId::WithExternalInstallChunk),
-        None,
-      )?;
-
-      source.push_str(&source_with_external_install_chunk);
-    }
-
-    if with_hmr {
-      let source_with_hmr = runtime_template.render(
-        &self.template_id(TemplateId::WithHmr),
-        Some(serde_json::json!({
-          "_output_dir": &root_output_dir,
-        })),
-      )?;
-      source.push_str(&source_with_hmr);
-      let hmr_runtime = generate_javascript_hmr_runtime(
-        &self.template_id(TemplateId::HmrRuntime),
-        "readFileVm",
-        runtime_template,
-      )?;
-      source.push_str(&hmr_runtime);
-    }
-
-    if with_hmr_manifest {
-      let source_with_hmr_manifest = runtime_template.render(
-        &self.template_id(TemplateId::WithHmrManifest),
-        Some(serde_json::json!({
-          "_output_dir":  &root_output_dir
-        })),
-      )?;
-
-      source.push_str(&source_with_hmr_manifest);
-    }
+    source.push_str(&runtime_template.render(
+      self.id().as_str(),
+      Some(serde_json::json!({
+        "_template_prefix": self.id().as_str(),
+        "_initial_chunks": stringify_chunks(&initial_chunks, 0),
+        "_with_on_chunk_load": with_on_chunk_load,
+        "_with_on_chunk_loaded": if with_on_chunk_load {
+          format!(
+            "{}();",
+            runtime_template.render_runtime_globals(&RuntimeGlobals::ON_CHUNKS_LOADED)
+          )
+        } else {
+          String::new()
+        },
+        "_with_loading": with_loading,
+        "_has_js": !matches!(has_js_matcher, BooleanMatcher::Condition(false)),
+        "_js_matcher": has_js_matcher.render("chunkId"),
+        "_match_fallback": if matches!(has_js_matcher, BooleanMatcher::Condition(true)) {
+          ""
+        } else {
+          "else readFileVmInstalledChunks[chunkId] = 0;\n"
+        },
+        "_with_external_install_chunk": with_external_install_chunk,
+        "_with_hmr": with_hmr,
+        "_hmr": with_hmr.then(|| javascript_hmr_runtime_data("readFileVm", runtime_template)),
+        "_with_hmr_manifest": with_hmr_manifest,
+        "_output_dir": root_output_dir,
+      })),
+    )?);
 
     Ok(source)
   }

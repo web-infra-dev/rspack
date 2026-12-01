@@ -13,8 +13,8 @@ import type {
   JsOriginRecord,
   JsStatsAssetInfo,
   JsStatsError,
-  JsStatsModule,
-  JsStatsModuleReason,
+  JsStatsReasonTable,
+  ModuleSnapshot,
 } from '@rspack/binding';
 import type {
   Compilation,
@@ -39,11 +39,15 @@ import {
 } from '../util/comparators';
 import { makePathsRelative, parseResource } from '../util/identifier';
 import { type GroupConfig, smartGrouping } from '../util/smartGrouping';
-import type {
-  KnownStatsFactoryContext,
-  StatsFactory,
-  StatsFactoryContext,
+import {
+  type KnownStatsFactoryContext,
+  STATS_MODULE_LIST,
+  STATS_MODULE_ROW,
+  type StatsFactory,
+  type StatsFactoryContext,
 } from './StatsFactory';
+import { getStatsModuleTable } from './StatsModuleTable';
+import { getReasonOriginChunkCount, isReasonActive } from './StatsReasonTable';
 import type {
   KnownStatsAsset,
   KnownStatsLoggingEntry,
@@ -55,6 +59,7 @@ import type {
   StatsChunkOrigin,
   StatsCompilation,
   StatsError,
+  StatsModule,
   StatsModuleReason,
   StatsModuleTraceItem,
 } from './statsFactoryUtils';
@@ -537,15 +542,15 @@ const MODULES_SORTER: Record<
   _: (comparators) => {
     comparators.push(
       compareSelect(
-        (m: JsStatsModule) => m.commonAttributes.depth,
+        (module: ModuleSnapshot) => module.depth,
         compareNumbers as Comparator,
       ),
       compareSelect(
-        (m: JsStatsModule) => m.commonAttributes.preOrderIndex,
+        (module: ModuleSnapshot) => module.preOrderIndex,
         compareNumbers as Comparator,
       ),
       compareSelect(
-        (m: JsStatsModule) => m.commonAttributes.moduleDescriptor?.identifier,
+        (module: ModuleSnapshot) => module.moduleDescriptor?.identifier,
         compareIds as Comparator,
       ),
     );
@@ -706,6 +711,107 @@ const MODULE_REASON_EXTRACTORS = {
       : null;
   },
 } satisfies SimpleExtractors['moduleReason'];
+
+function extractPackedModuleReasons(
+  object: StatsModule,
+  table: JsStatsReasonTable,
+  viewId: number,
+  max: number,
+  includeIds: boolean,
+  includeOrphans: boolean,
+): void {
+  const {
+    activeWords,
+    explanationIds,
+    listOffsets,
+    locIds,
+    moduleSnapshots,
+    originIds,
+    requestIds,
+    resolvedOriginIds,
+    strings,
+    typeIds,
+    viewActivity,
+    viewListIds,
+    viewOrder,
+  } = table;
+  const view = viewId - 1;
+  const list = viewListIds[view];
+  const activity = viewActivity[view];
+  const order = viewOrder?.[view];
+  const start = viewId === 0 ? 0 : listOffsets[list];
+  const end = viewId === 0 ? 0 : listOffsets[list + 1];
+  let count = end - start;
+  if (!includeOrphans) {
+    for (let i = start; i < end; i++) {
+      if (getReasonOriginChunkCount(table, originIds[i]) === 0) count--;
+    }
+  }
+  // The reasons are flat. Reserve the last line for the number of omitted items.
+  if (max < 1) {
+    object.reasons = undefined;
+    object.filteredReasons = count;
+    return;
+  }
+  const length = count <= max ? count : max - 1;
+  const reasons = new Array<StatsModuleReason>(length);
+  for (let i = 0, written = 0; written < length; i++) {
+    const position = order ? table.order![order - 1 + i] : i;
+    const row = start + position;
+    const originId = originIds[row];
+    if (!includeOrphans && getReasonOriginChunkCount(table, originId) === 0)
+      continue;
+    const origin = moduleSnapshots[originId - 1];
+    const resolved = moduleSnapshots[resolvedOriginIds[row] - 1];
+    const typeIndex = typeIds[row];
+    const requestIndex = requestIds[row];
+    const explanationIndex = explanationIds[row];
+    const locIndex = locIds[row];
+    const type = typeIndex ? strings[typeIndex - 1] : undefined;
+    const userRequest = requestIndex ? strings[requestIndex - 1] : undefined;
+    const explanation = explanationIndex
+      ? strings[explanationIndex - 1]
+      : undefined;
+    const loc = locIndex ? strings[locIndex - 1] : undefined;
+    const active = isReasonActive(activeWords, activity, position);
+    let reason: StatsModuleReason;
+    if (origin && resolved) {
+      reason = {
+        moduleIdentifier: origin.identifier,
+        moduleName: origin.name,
+        type,
+        userRequest,
+        resolvedModuleIdentifier: resolved.identifier,
+        resolvedModule: resolved.name,
+        explanation,
+        active,
+        loc,
+      };
+    } else {
+      reason = {} as StatsModuleReason;
+      if (origin) {
+        reason.moduleIdentifier = origin.identifier;
+        reason.moduleName = origin.name;
+      }
+      reason.type = type;
+      reason.userRequest = userRequest;
+      if (resolved) {
+        reason.resolvedModuleIdentifier = resolved.identifier;
+        reason.resolvedModule = resolved.name;
+      }
+      reason.explanation = explanation;
+      reason.active = active;
+      reason.loc = loc;
+    }
+    if (includeIds) {
+      reason.moduleId = origin ? origin.id : null;
+      reason.resolvedModuleId = resolved ? resolved.id : null;
+    }
+    reasons[written++] = reason;
+  }
+  object.reasons = reasons;
+  object.filteredReasons = count > length ? count - length : undefined;
+}
 
 const SIMPLE_EXTRACTORS: SimpleExtractors = {
   compilation: {
@@ -1015,8 +1121,7 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
       factory,
     ) => {
       const { type, getStatsCompilation } = context;
-      const statsCompilation = getStatsCompilation(compilation);
-      const chunks = statsCompilation.chunks;
+      const { chunks } = getStatsCompilation(compilation);
       object.chunks = factory.create(
         `${type}.chunks`,
         chunks,
@@ -1031,9 +1136,14 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
       factory,
     ) => {
       const { type, getStatsCompilation } = context;
-      const statsCompilation = getStatsCompilation(compilation);
-      const array = statsCompilation.modules;
-      const groupedModules = factory.create(`${type}.modules`, array, context);
+      const moduleList = getStatsModuleTable(
+        getStatsCompilation(compilation),
+      ).topLevel();
+      const groupedModules = factory.create(
+        `${type}.modules`,
+        moduleList.modules,
+        { ...context, [STATS_MODULE_LIST]: moduleList },
+      );
       const limited = spaceLimited(groupedModules, options.modulesSpace);
       object.modules = limited.children;
       object.filteredModules = limited.filteredChildren;
@@ -1265,34 +1375,23 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
     },
   },
   module: {
-    _: (
-      object,
-      module,
-      context: KnownStatsFactoryContext,
-      options,
-      factory,
-    ) => {
+    _: (object, module, context, options, factory) => {
       const { type } = context;
-      const { commonAttributes } = module;
-      object.type = commonAttributes.type;
-      object.moduleType = commonAttributes.moduleType;
-      object.layer = commonAttributes.layer;
-      object.size = commonAttributes.size;
-      const sizes = commonAttributes.sizes.map(({ sourceType, size }) => [
+      object.type = module.type;
+      object.moduleType = module.moduleType;
+      object.layer = module.layer;
+      object.size = module.size;
+      const sizes = module.sizes.map(({ sourceType, size }) => [
         sourceType,
         size,
       ]);
       sizes.sort((a, b) => -compareIds(a, b));
       object.sizes = Object.fromEntries(sizes);
-      object.built = commonAttributes.built;
-      object.codeGenerated = commonAttributes.codeGenerated;
-      object.buildTimeExecuted = commonAttributes.buildTimeExecuted;
-      object.cached = commonAttributes.cached;
-      if (
-        commonAttributes.built ||
-        commonAttributes.codeGenerated ||
-        options.cachedModules
-      ) {
+      object.built = module.built;
+      object.codeGenerated = module.codeGenerated;
+      object.buildTimeExecuted = module.buildTimeExecuted;
+      object.cached = module.cached;
+      if (module.built || module.codeGenerated || options.cachedModules) {
         Object.assign(
           object,
           factory.create(`${type}$visible`, module, context),
@@ -1302,50 +1401,66 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
   },
   module$visible: {
     _: (object, module, context, _options, factory) => {
-      const { type } = context;
-      const { commonAttributes } = module;
-      if (commonAttributes.moduleDescriptor) {
-        object.identifier = commonAttributes.moduleDescriptor.identifier;
-        object.name = commonAttributes.moduleDescriptor.name;
+      const {
+        type,
+        [STATS_MODULE_LIST]: moduleList,
+        [STATS_MODULE_ROW]: moduleRow,
+      } = context;
+      if (module.moduleDescriptor) {
+        object.identifier = module.moduleDescriptor.identifier;
+        object.name = module.moduleDescriptor.name;
       }
-      object.nameForCondition = commonAttributes.nameForCondition;
-      object.index = commonAttributes.preOrderIndex;
-      object.preOrderIndex = commonAttributes.preOrderIndex;
-      object.index2 = commonAttributes.postOrderIndex;
-      object.postOrderIndex = commonAttributes.postOrderIndex;
-      object.cacheable = commonAttributes.cacheable;
-      object.optional = commonAttributes.optional;
-      object.orphan = commonAttributes.orphan;
-      object.dependent = module.dependent;
-      object.issuer = module.issuerDescriptor?.identifier;
-      object.issuerName = module.issuerDescriptor?.name;
+      object.nameForCondition = module.nameForCondition;
+      object.index = module.preOrderIndex;
+      object.preOrderIndex = module.preOrderIndex;
+      object.index2 = module.postOrderIndex;
+      object.postOrderIndex = module.postOrderIndex;
+      object.cacheable = module.cacheable;
+      object.optional = module.optional;
+      object.orphan = module.orphan;
+      object.dependent = moduleList?.dependent(moduleRow);
+      const { issuerDescriptor, issuerPath } = module;
+      object.issuer = issuerDescriptor?.identifier;
+      object.issuerName = issuerDescriptor?.name;
       object.issuerPath =
-        module.issuerDescriptor &&
-        factory.create(
-          `${type.slice(0, -8)}.issuerPath`,
-          module.issuerPath,
-          context,
-        );
-      object.failed = commonAttributes.failed;
-      object.errors = commonAttributes.errors;
-      object.warnings = commonAttributes.warnings;
+        issuerDescriptor &&
+        factory.create(`${type.slice(0, -8)}.issuerPath`, issuerPath, context);
+      object.failed = module.failed;
+      object.errors = module.errors;
+      object.warnings = module.warnings;
     },
     ids: (object, module) => {
-      const { commonAttributes } = module;
-      if (commonAttributes.moduleDescriptor) {
-        object.id = commonAttributes.moduleDescriptor.id;
+      if (module.moduleDescriptor) {
+        object.id = module.moduleDescriptor.id;
       }
       object.issuerId = module.issuerDescriptor?.id;
-      object.chunks = commonAttributes.chunks;
+      object.chunks = module.chunks;
     },
     moduleAssets: (object, module) => {
-      object.assets = module.commonAttributes.assets;
+      object.assets = module.assets;
     },
     reasons: (object, module, context, options, factory) => {
-      const { type } = context;
+      const {
+        type,
+        [STATS_MODULE_LIST]: moduleList,
+        [STATS_MODULE_ROW]: moduleRow,
+      } = context;
+      const viewId = moduleList?.reasonViewId(moduleRow);
+      const reasonTable = moduleList?.reasonTable;
+      if (reasonTable && viewId !== undefined && moduleRow === undefined) {
+        extractPackedModuleReasons(
+          object,
+          reasonTable,
+          viewId,
+          options.reasonsSpace,
+          !!options.ids,
+          !!options.orphanModules,
+        );
+        return;
+      }
       const groupsReasons = factory.create(
         `${type.slice(0, -8)}.reasons`,
-        module.commonAttributes.reasons,
+        module.reasons ?? [],
         context,
       );
       const limited = spaceLimited(groupsReasons, options.reasonsSpace);
@@ -1353,43 +1468,36 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
       object.filteredReasons = limited.filteredChildren;
     },
     source: (object, module) => {
-      const { commonAttributes } = module;
-      object.source = commonAttributes.source;
+      object.source = module.source;
     },
-    usedExports: (object, { usedExports }) => {
-      if (typeof usedExports === 'string') {
-        if (usedExports === 'null') {
-          object.usedExports = null;
-        } else {
-          object.usedExports = usedExports === 'true';
-        }
-      } else if (Array.isArray(usedExports)) {
-        object.usedExports = usedExports;
-      } else {
-        object.usedExports = null;
-      }
+    usedExports: (object, _module, context) => {
+      const usedExports = context[STATS_MODULE_LIST]?.usedExports(
+        context[STATS_MODULE_ROW],
+      );
+      object.usedExports =
+        usedExports == null || typeof usedExports === 'boolean'
+          ? (usedExports ?? null)
+          : usedExports.slice();
     },
-    providedExports: (object, { commonAttributes }) => {
-      object.providedExports = Array.isArray(commonAttributes.providedExports)
-        ? commonAttributes.providedExports
-        : null;
+    providedExports: (object, module) => {
+      object.providedExports = module.providedExports ?? null;
     },
     optimizationBailout: (object, module) => {
-      object.optimizationBailout =
-        module.commonAttributes.optimizationBailout || null;
+      object.optimizationBailout = module.optimizationBailout ?? null;
     },
     depth: (object, module) => {
-      object.depth = module.commonAttributes.depth;
+      object.depth = module.depth;
     },
-    nestedModules: (object, module, context, options, factory) => {
+    nestedModules: (object, _module, context, options, factory) => {
       const { type } = context;
-      const innerModules =
-        /** @type {Module & { modules?: Module[] }} */ module.modules;
-      if (Array.isArray(innerModules) && innerModules.length > 0) {
+      const moduleList = context[STATS_MODULE_LIST]?.nestedModules(
+        context[STATS_MODULE_ROW],
+      );
+      if (moduleList?.modules.length) {
         const groupedModules = factory.create(
           `${type.slice(0, -8)}.modules`,
-          innerModules,
-          context,
+          moduleList.modules,
+          { ...context, [STATS_MODULE_LIST]: moduleList },
         );
         const limited = spaceLimited(
           groupedModules,
@@ -1440,11 +1548,16 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
       object.children = chunk.children;
     },
     chunkModules: (object, chunk, context, options, factory) => {
-      const { type } = context;
+      const { type, compilation, getStatsCompilation } = context;
+      const moduleList = chunk.moduleListId
+        ? getStatsModuleTable(getStatsCompilation(compilation)).list(
+            chunk.moduleListId,
+          )
+        : undefined;
       const groupedModules = factory.create(
         `${type}.modules`,
-        chunk.modules,
-        context,
+        moduleList?.modules ?? [],
+        { ...context, [STATS_MODULE_LIST]: moduleList },
       );
       const limited = spaceLimited(groupedModules, options.chunkModulesSpace);
       object.modules = limited.children;
@@ -1653,10 +1766,6 @@ export function createDefaultStatsJson(
   const sorters = enabledCallbacks(SORTERS, options);
   const resultSorters = enabledCallbacks(RESULT_SORTERS, options);
   const groupers = enabledCallbacks(RESULT_GROUPERS, options);
-  const includeReasonIds = extracts
-    .get('moduleReason')!
-    .includes(MODULE_REASON_EXTRACTORS.ids);
-
   const extractByType = new Map<string, StatsCallback[]>();
   type ArrayPlan = ReturnType<typeof arrayPlan>;
   const arraysByType = new Map<string, ArrayPlan>();
@@ -1707,37 +1816,66 @@ export function createDefaultStatsJson(
         plan = arrayPlan(type);
         arraysByType.set(type, plan);
       }
+      const statsModuleList = context[STATS_MODULE_LIST];
+      const moduleList =
+        statsModuleList?.modules === data ? statsModuleList : undefined;
       let items = data;
+      let sourceOffsets: number[] | undefined;
       if (plan.filters.length) {
-        items = data.filter((item) => {
+        const filterItem = (item: any) => {
           for (const filter of plan.filters) {
             const include = filter(item, context, options);
             if (include !== undefined) return include;
           }
           return true;
-        });
+        };
+        if (moduleList) {
+          sourceOffsets = moduleList
+            .sourceOffsets()
+            .filter((listOffset) => filterItem(data[listOffset]));
+        } else {
+          items = data.filter(filterItem);
+        }
       }
       if (plan.sorters.length) {
         const comparators: Comparator[] = [];
         for (const sort of plan.sorters) sort(comparators, context, options);
         if (comparators.length) {
-          if (items === data) items = items.slice();
-          items.sort(concatComparators(...comparators));
+          const compare = concatComparators(...comparators);
+          if (moduleList) {
+            if (!sourceOffsets) {
+              // Keep native order when it already matches the JS comparator.
+              let i = 1;
+              while (i < data.length && compare(data[i - 1], data[i]) <= 0) i++;
+              if (i < data.length) sourceOffsets = moduleList.sourceOffsets();
+            }
+            sourceOffsets?.sort((a, b) => compare(data[a], data[b]));
+          } else {
+            if (items === data) items = items.slice();
+            items.sort(compare);
+          }
         }
       }
 
       let results: any[];
-      if (plan.itemName === 'moduleReason') {
-        results = items.map((reason: JsStatsModuleReason) => {
-          const object = {} as StatsModuleReason;
-          MODULE_REASON_EXTRACTORS._(object, reason);
-          if (includeReasonIds) MODULE_REASON_EXTRACTORS.ids(object, reason);
-          return object;
-        });
-      } else if (plan.itemName === 'compilation') {
+      if (plan.itemName === 'compilation') {
         results = items.map((child: Compilation) =>
           create(plan.itemType, child, { ...context, compilation: child }),
         );
+      } else if (moduleList) {
+        const previousModuleRow = moduleList.currentModuleRow;
+        results = [];
+        try {
+          const length = sourceOffsets?.length ?? data.length;
+          for (let i = 0; i < length; i++) {
+            const listOffset = sourceOffsets ? sourceOffsets[i] : i;
+            moduleList.currentModuleRow =
+              moduleList.firstModuleRow + listOffset;
+            results.push(create(plan.itemType, data[listOffset], context));
+          }
+        } finally {
+          moduleList.currentModuleRow = previousModuleRow;
+        }
       } else {
         results = items.map((item) => create(plan.itemType, item, context));
       }

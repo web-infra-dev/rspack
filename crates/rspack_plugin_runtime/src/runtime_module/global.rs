@@ -1,6 +1,6 @@
 use rspack_core::{
   Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext, RuntimeTemplate,
-  impl_runtime_module,
+  impl_runtime_module, runtime_module_template,
 };
 
 #[impl_runtime_module]
@@ -29,23 +29,12 @@ impl RuntimeModule for GlobalRuntimeModule {
     }
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(
-      self.id().to_string(),
-      include_str!("runtime/global.ejs").to_string(),
-    )]
-  }
+  runtime_module_template!("runtime/global.ejs");
 
   async fn generate(
     &self,
     context: &RuntimeModuleGenerateContext<'_>,
   ) -> rspack_error::Result<String> {
-    if context.compilation.options.output.environment.global_this {
-      let global = context
-        .runtime_template
-        .render_runtime_global_definition(&RuntimeGlobals::GLOBAL);
-      return Ok(format!("{global} = globalThis;"));
-    }
     context.runtime_template.render(self.id(), None)
   }
 }

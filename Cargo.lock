@@ -145,9 +145,9 @@ dependencies = [
 
 [[package]]
 name = "anyhow"
-version = "1.0.104"
+version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
+checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "anymap3"
@@ -678,9 +678,9 @@ dependencies = [
 
 [[package]]
 name = "chumsky"
-version = "0.14.1"
+version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed246b3ad9e6e691121c0b2f802fce56917f509a513b50522b11f9c243f1d9c1"
+checksum = "6313a87def838ae23848f344d38799e6370342efd0ec0229b15469d3b6459923"
 dependencies = [
  "hashbrown 0.16.1",
  "unicode-ident",
@@ -716,9 +716,9 @@ dependencies = [
 
 [[package]]
 name = "clap"
-version = "4.6.9"
+version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "844c5c0b65be192cb68d570cca1b21a6444431d24e39c084dc0336177015337c"
+checksum = "50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3"
 dependencies = [
  "clap_builder",
  "clap_derive",
@@ -726,9 +726,9 @@ dependencies = [
 
 [[package]]
 name = "clap_builder"
-version = "4.6.7"
+version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec0797fb7aeb1406c84efac526901f7ec3ead2124f946b494e72879d4b54704d"
+checksum = "a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590"
 dependencies = [
  "anstream",
  "anstyle",
@@ -865,18 +865,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7feb5cb312f774e8a24540e27206db4e890f7d488563671d24a16389cf4c2e4e"
 dependencies = [
  "once_cell",
-]
-
-[[package]]
-name = "console"
-version = "0.15.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "054ccb5b10f9f2cbf51eb355ca1d05c2d279ce1804688d0db74b4733a5aeafd8"
-dependencies = [
- "encode_unicode",
- "libc",
- "once_cell",
- "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1148,7 +1136,7 @@ dependencies = [
 
 [[package]]
 name = "css-module-lexer"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "bitflags 2.13.2",
  "indoc",
@@ -1557,9 +1545,9 @@ checksum = "631c01cdb9b602a84f0ef5e813d3691936aade6d390dba117f28aa03eb4d0e09"
 
 [[package]]
 name = "form_urlencoded"
-version = "1.2.2"
+version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
+checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
 ]
@@ -1845,9 +1833,9 @@ dependencies = [
 
 [[package]]
 name = "hashbrown"
-version = "0.17.1"
+version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
+checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 dependencies = [
  "allocator-api2",
  "equivalent",
@@ -1860,7 +1848,7 @@ version = "0.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a596f1b20ed2cc5ecac41a164aaebc7258057060f06c0cf7a2ba3991ee7990fb"
 dependencies = [
- "hashbrown 0.17.1",
+ "hashbrown 0.17.2",
 ]
 
 [[package]]
@@ -2098,7 +2086,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
- "hashbrown 0.17.1",
+ "hashbrown 0.17.2",
  "rayon",
  "serde",
  "serde_core",
@@ -2110,7 +2098,7 @@ version = "0.18.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9433806cd6b4ec1aba79c021c7e4c58fb4c3b9977c085062e611ac929998fb0c"
 dependencies = [
- "console 0.16.6",
+ "console",
  "portable-atomic",
  "unicode-width 0.2.3",
  "unit-prefix",
@@ -2154,7 +2142,7 @@ checksum = "86f0f8fee8c926415c58d6ae43a08523a26faccb2323f5e6b644fe7dd4ef6b82"
 dependencies = [
  "once_cell",
  "regex",
- "similar",
+ "similar 2.6.0",
  "strip-ansi-escapes",
  "tempfile",
 ]
@@ -2865,9 +2853,9 @@ checksum = "610a5acd306ec67f907abe5567859a3c693fb9886eb1f012ab8f2a47bef3db51"
 
 [[package]]
 name = "normalize-path"
-version = "0.2.2"
+version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0769f77950d14beb4fe8e0707b7c7cc6ea39110e9289e2c2346a7bb4ee5af74"
+checksum = "6e857aae9abb198222e6111f38464b2c4e2466b5d55f80f5334ced249148d5e1"
 
 [[package]]
 name = "normpath"
@@ -3040,9 +3028,9 @@ dependencies = [
 
 [[package]]
 name = "oxc_index"
-version = "5.0.0"
+version = "5.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "191884bee6c3744909a51acc7d78d4ae370d817b25875b10642f632327b6296e"
+checksum = "c448ca664753487e107221c172cb54ac55b500d6a8d7d126507a837f626c1f26"
 dependencies = [
  "nonmax",
 ]
@@ -3738,7 +3726,7 @@ checksum = "d9776093b7ca170454ab1406954f7b7d97a57c51dc6c0642957fb2ef25c2d399"
 dependencies = [
  "bytecheck 0.8.0",
  "bytes",
- "hashbrown 0.17.1",
+ "hashbrown 0.17.2",
  "indexmap",
  "munge",
  "ptr_meta 0.3.0",
@@ -3775,7 +3763,7 @@ dependencies = [
 
 [[package]]
 name = "rspack"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "bitflags 2.13.2",
  "derive_more",
@@ -3823,7 +3811,7 @@ dependencies = [
 
 [[package]]
 name = "rspack-allocative"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "arc-swap",
  "atomic_refcell",
@@ -3857,7 +3845,7 @@ dependencies = [
 
 [[package]]
 name = "rspack-allocative_derive"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "cow-utils",
  "proc-macro2",
@@ -3896,7 +3884,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_allocative_driver"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3906,7 +3894,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_allocative_testing"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "cow-utils",
  "hashlink",
@@ -3923,7 +3911,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_allocator"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "mimalloc",
  "sftrace-setup",
@@ -3932,7 +3920,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_benchmark"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "async-trait",
  "codspeed-criterion-compat",
@@ -3964,7 +3952,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_binding_api"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4071,21 +4059,21 @@ dependencies = [
 
 [[package]]
 name = "rspack_binding_build"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "napi-build",
 ]
 
 [[package]]
 name = "rspack_binding_builder"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "rspack_binding_api",
 ]
 
 [[package]]
 name = "rspack_binding_builder_macros"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4095,7 +4083,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_binding_builder_testing"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "napi",
  "napi-derive",
@@ -4109,7 +4097,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_browserslist"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "browserslist-rs",
  "lightningcss",
@@ -4118,7 +4106,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_cacheable"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "arc-swap",
  "camino",
@@ -4147,7 +4135,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_cacheable_macros"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "quote",
  "syn 2.0.119",
@@ -4155,7 +4143,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_cacheable_test"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "camino",
  "dashmap",
@@ -4177,7 +4165,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_collections"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "dashmap",
  "either",
@@ -4193,7 +4181,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_core"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "anymap3",
  "arc-swap",
@@ -4275,7 +4263,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_dojang"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "html-escape",
  "rspack-allocative",
@@ -4285,7 +4273,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_error"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "anyhow",
  "miette",
@@ -4303,7 +4291,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_fs"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "async-trait",
  "cfg-if",
@@ -4319,7 +4307,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_hash"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "base64-simd 0.8.0",
  "itoa",
@@ -4341,7 +4329,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_hook"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "async-trait",
  "rspack_error",
@@ -4351,7 +4339,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_ids"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "derive_more",
  "futures",
@@ -4374,7 +4362,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_intern"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "dashmap",
  "hstr",
@@ -4389,7 +4377,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_javascript_compiler"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "anyhow",
  "bytes-str",
@@ -4411,7 +4399,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_loader_lightningcss"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "async-trait",
  "cow-utils",
@@ -4432,7 +4420,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_loader_preact_refresh"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "async-trait",
  "rspack_cacheable",
@@ -4445,7 +4433,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_loader_react_refresh"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "async-trait",
  "rspack_cacheable",
@@ -4458,7 +4446,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_loader_runner"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "anymap3",
  "async-trait",
@@ -4484,7 +4472,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_loader_swc"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "async-trait",
  "either",
@@ -4520,7 +4508,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_loader_testing"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "async-trait",
  "rspack_cacheable",
@@ -4533,7 +4521,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_location"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "itoa",
  "memchr",
@@ -4544,7 +4532,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_macros"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "cow-utils",
  "heck",
@@ -4555,7 +4543,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_macros_test"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "async-trait",
  "rspack_cacheable",
@@ -4573,7 +4561,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_napi"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "napi",
  "oneshot",
@@ -4586,7 +4574,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_napi_macros"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4595,7 +4583,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_node"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "napi-derive",
  "rspack_binding_api",
@@ -4605,7 +4593,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_parallel"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "rayon",
  "rspack_tasks",
@@ -4614,7 +4602,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_paths"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "camino",
  "dashmap",
@@ -4627,7 +4615,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_asset"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "async-trait",
  "mime_guess",
@@ -4644,7 +4632,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_banner"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "cow-utils",
  "futures",
@@ -4658,7 +4646,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_case_sensitive"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "cow-utils",
  "itertools 0.14.0",
@@ -4672,7 +4660,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_circular_dependencies"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "cow-utils",
  "derive_more",
@@ -4689,7 +4677,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_copy"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "cow-utils",
  "derive_more",
@@ -4711,7 +4699,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_css"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "async-trait",
  "atomic_refcell",
@@ -4742,7 +4730,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_css_chunking"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "indexmap",
  "rspack_collections",
@@ -4757,7 +4745,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_devtool"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "cow-utils",
  "derive_more",
@@ -4782,7 +4770,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_dll"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "async-trait",
  "rspack_cacheable",
@@ -4804,7 +4792,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_dynamic_entry"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "atomic_refcell",
  "derive_more",
@@ -4818,7 +4806,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_ensure_chunk_conditions"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "rspack_core",
  "rspack_error",
@@ -4829,7 +4817,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_entry"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "rspack_core",
  "rspack_error",
@@ -4839,7 +4827,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_esm_library"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "async-trait",
  "atomic_refcell",
@@ -4867,7 +4855,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_externals"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "rspack_core",
  "rspack_error",
@@ -4879,7 +4867,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_extract_css"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "async-trait",
  "cow-utils",
@@ -4903,7 +4891,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_hmr"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "async-trait",
  "atomic_refcell",
@@ -4925,7 +4913,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_html"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "anyhow",
  "atomic_refcell",
@@ -4955,7 +4943,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_ignore"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "derive_more",
  "futures",
@@ -4968,7 +4956,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_javascript"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "anymap3",
  "async-trait",
@@ -5016,7 +5004,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_json"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "async-trait",
  "cow-utils",
@@ -5030,7 +5018,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_lazy_compilation"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "async-trait",
  "rspack_cacheable",
@@ -5050,7 +5038,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_library"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "futures",
  "regex",
@@ -5070,7 +5058,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_lightning_css_minimizer"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "lightningcss",
  "parcel_sourcemap",
@@ -5086,7 +5074,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_limit_chunk_count"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "rspack_core",
  "rspack_error",
@@ -5097,7 +5085,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_merge_duplicate_chunks"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "rayon",
  "rspack_core",
@@ -5109,7 +5097,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_mf"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "async-trait",
  "camino",
@@ -5137,7 +5125,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_module_info_header"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "rspack_cacheable",
  "rspack_core",
@@ -5152,7 +5140,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_module_replacement"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "derive_more",
  "futures",
@@ -5167,7 +5155,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_no_emit_on_errors"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "rspack_core",
  "rspack_error",
@@ -5177,7 +5165,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_progress"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "futures",
  "indicatif",
@@ -5191,7 +5179,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_real_content_hash"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "aho-corasick",
  "atomic_refcell",
@@ -5211,7 +5199,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_remove_duplicate_modules"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "rayon",
  "rspack_collections",
@@ -5224,7 +5212,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_remove_empty_chunks"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "rspack_core",
  "rspack_error",
@@ -5234,7 +5222,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_rsc"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "async-trait",
  "atomic_refcell",
@@ -5268,7 +5256,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_rsdoctor"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "atomic_refcell",
  "json",
@@ -5290,7 +5278,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_rslib"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "async-trait",
  "cow-utils",
@@ -5318,7 +5306,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_rstest"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "camino",
  "cow-utils",
@@ -5338,7 +5326,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_runtime"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "async-trait",
  "atomic_refcell",
@@ -5356,13 +5344,12 @@ dependencies = [
  "rspack_util",
  "rustc-hash",
  "serde_json",
- "simd-json",
  "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_runtime_chunk"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "futures",
  "rspack_core",
@@ -5373,7 +5360,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_schemes"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5398,7 +5385,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_size_limits"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "derive_more",
  "futures",
@@ -5413,12 +5400,12 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_split_chunks"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "derive_more",
  "fixedbitset",
  "futures",
- "hashbrown 0.17.1",
+ "hashbrown 0.17.2",
  "itertools 0.14.0",
  "rayon",
  "regex",
@@ -5438,7 +5425,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_sri"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "async-trait",
  "cow-utils",
@@ -5470,7 +5457,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_swc_js_minimizer"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "cow-utils",
  "once_cell",
@@ -5493,7 +5480,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_wasm"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "async-trait",
  "cow-utils",
@@ -5511,7 +5498,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_worker"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "rspack_core",
  "rspack_error",
@@ -5521,7 +5508,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_regex"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "cow-utils",
  "napi",
@@ -5536,7 +5523,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_resolver"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -5568,7 +5555,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_sources"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "bytes",
  "bytes-str",
@@ -5587,7 +5574,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_storage"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "async-trait",
  "cow-utils",
@@ -5604,7 +5591,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_swc_plugin_import"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "cow-utils",
  "heck",
@@ -5616,7 +5603,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_swc_plugin_ts_collector"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "glob",
  "insta",
@@ -5627,14 +5614,14 @@ dependencies = [
 
 [[package]]
 name = "rspack_tasks"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "tokio",
 ]
 
 [[package]]
 name = "rspack_tools"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "clap",
  "itertools 0.14.0",
@@ -5649,7 +5636,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_tracing"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "chrono",
  "rspack_tracing_perfetto",
@@ -5661,7 +5648,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_tracing_perfetto"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "bytes",
  "micromegas-perfetto",
@@ -5674,7 +5661,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_util"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -5713,7 +5700,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_watcher"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "cow-utils",
  "dashmap",
@@ -5731,7 +5718,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_watcher_testing"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "notify",
  "rspack_error",
@@ -5744,7 +5731,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_workspace"
-version = "0.103.4"
+version = "0.103.5"
 
 [[package]]
 name = "rustc-demangle"
@@ -5817,9 +5804,9 @@ checksum = "f3cb5ba0dc43242ce17de99c180e96db90b235b8a9fdc9543c96d2209116bd9f"
 
 [[package]]
 name = "ryu-js"
-version = "1.0.3"
+version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "04d056b875a9d2e6cb9a61d127afee9ac5999b9f87bcb32079d1318e505be714"
+checksum = "1f232fd0249f55adbe7f15bee58bbbd3d40708000b84e6482066d2ba599e08a9"
 
 [[package]]
 name = "same-file"
@@ -6054,6 +6041,12 @@ name = "similar"
 version = "2.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1de1d4f81173b03af4c0cbed3c898f6bff5b870e4a7f5d6f4057d62a7a4b686e"
+
+[[package]]
+name = "similar"
+version = "3.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2f8bec09ae8fae0f4f265a4559a9334be3929d8504e9b536df0a41302bd1733"
 dependencies = [
  "bstr",
  "unicode-segmentation",
@@ -6061,12 +6054,12 @@ dependencies = [
 
 [[package]]
 name = "similar-asserts"
-version = "1.7.0"
+version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5b441962c817e33508847a22bd82f03a30cff43642dc2fae8b050566121eb9a"
+checksum = "997e6ca38e97437973fc9f7f50a50d1274cacd874341a4960fea90067291038c"
 dependencies = [
- "console 0.15.11",
- "similar",
+ "console",
+ "similar 3.2.1",
 ]
 
 [[package]]
@@ -7523,22 +7516,22 @@ dependencies = [
 
 [[package]]
 name = "swc_next_allocator"
-version = "0.7.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59a699e0c22b1d9fc07c2cb16a5974a07122ad6e85ff59257869ee57e3395b88"
+checksum = "858450f5438becb6a377d1cf3c6293158ff17e6a0072cf2b5eb2ce6e720479eb"
 dependencies = [
  "allocator-api2",
  "bumpalo",
- "hashbrown 0.17.1",
+ "hashbrown 0.17.2",
  "oxc_index",
  "rustc-hash",
 ]
 
 [[package]]
 name = "swc_next_ast_macros"
-version = "0.7.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "050ac6fa5fc9dece03c3c8665fa4433afe2e905f0484db51ed6e10c455f81fee"
+checksum = "a8c425e31437d35c9508719b78bd75025326f71c04ab89a13fb44793dacbfd4f"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7547,9 +7540,9 @@ dependencies = [
 
 [[package]]
 name = "swc_next_ecma_ast"
-version = "0.7.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2c75b85b42bd0d014bca14223068837fe15ef4df29a66a48bff959eb5bba0bd5"
+checksum = "6b68f03ec76309fe97858877c50ada19cc0f842eb6ecf5e5adc3f85240d0831c"
 dependencies = [
  "cow-utils",
  "num-bigint 0.5.1",
@@ -7560,9 +7553,9 @@ dependencies = [
 
 [[package]]
 name = "swc_next_ecma_parser"
-version = "0.7.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "626309b3c4f6147ff57ce04b3965013283eef35475769b2e865b3f9a9b90febb"
+checksum = "17dea08ef5259529ddb60e18502d369db16e41f8a2c392e15b8cca7c4d9d3d5d"
 dependencies = [
  "bitflags 2.13.2",
  "indexmap",
@@ -7576,13 +7569,13 @@ dependencies = [
 
 [[package]]
 name = "swc_next_ecma_semantic"
-version = "0.7.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f5171c18171a86af7abc9ad585004b90c6cfb653fdaf1f6f5cab523a0ea0c08"
+checksum = "c10207b91d414c570ef97ad32f2383a1ed10bf088a9dbc5e00efe1d065860d98"
 dependencies = [
  "bitflags 2.13.2",
  "chumsky",
- "hashbrown 0.17.1",
+ "hashbrown 0.17.2",
  "memchr",
  "rustc-hash",
  "swc_next_allocator",
@@ -7593,9 +7586,9 @@ dependencies = [
 
 [[package]]
 name = "swc_next_simd"
-version = "0.7.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "25203c7bff0a7983a22a223fe1ef106ea5d1a8fef073fb917c98e1ec42052c97"
+checksum = "e84db3cb657bd7b142a482c4e22793791dd38cd6c73bbf6c1738c63fb62ce354"
 
 [[package]]
 name = "swc_node_comments"
@@ -8207,9 +8200,9 @@ checksum = "6d49784317cd0d1ee7ec5c716dd598ec5b4483ea832a2dced265471cc0f690ae"
 
 [[package]]
 name = "url"
-version = "2.5.8"
+version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
+checksum = "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"
 dependencies = [
  "form_urlencoded",
  "idna",
@@ -9159,7 +9152,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.103.4"
+version = "0.103.5"
 dependencies = [
  "anyhow",
  "cargo_toml",
