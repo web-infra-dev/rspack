@@ -47,13 +47,7 @@ import {
   type StatsFactoryContext,
 } from './StatsFactory';
 import { getStatsModuleTable } from './StatsModuleTable';
-import {
-  getRawStatsReasons,
-  getReasonOriginChunkCount,
-  isReasonActive,
-  REASON_RECORD_WIDTH,
-  REASON_VIEW_WIDTH,
-} from './StatsReasonTable';
+import { getReasonOriginChunkCount, isReasonActive } from './StatsReasonTable';
 import type {
   KnownStatsAsset,
   KnownStatsLoggingEntry,
@@ -726,21 +720,31 @@ function extractPackedModuleReasons(
   includeIds: boolean,
   includeOrphans: boolean,
 ): void {
-  const { moduleSnapshots, strings, listOffsets, records, views, activeWords } =
-    table;
-  const view = (viewId - 1) * REASON_VIEW_WIDTH;
-  const list = viewId === 0 ? 0 : views[view];
-  const activity = views[view + 1];
-  const order = views[view + 2];
-  const start = listOffsets[list];
-  const end = viewId === 0 ? start : listOffsets[list + 1];
+  const {
+    activeWords,
+    explanationIds,
+    listOffsets,
+    locIds,
+    moduleSnapshots,
+    originIds,
+    requestIds,
+    resolvedOriginIds,
+    strings,
+    typeIds,
+    viewActivity,
+    viewListIds,
+    viewOrder,
+  } = table;
+  const view = viewId - 1;
+  const list = viewListIds[view];
+  const activity = viewActivity[view];
+  const order = viewOrder?.[view];
+  const start = viewId === 0 ? 0 : listOffsets[list];
+  const end = viewId === 0 ? 0 : listOffsets[list + 1];
   let count = end - start;
   if (!includeOrphans) {
     for (let i = start; i < end; i++) {
-      if (
-        getReasonOriginChunkCount(table, records[i * REASON_RECORD_WIDTH]) === 0
-      )
-        count--;
+      if (getReasonOriginChunkCount(table, originIds[i]) === 0) count--;
     }
   }
   // The reasons are flat. Reserve the last line for the number of omitted items.
@@ -753,16 +757,16 @@ function extractPackedModuleReasons(
   const reasons = new Array<StatsModuleReason>(length);
   for (let i = 0, written = 0; written < length; i++) {
     const position = order ? table.order![order - 1 + i] : i;
-    const row = (start + position) * REASON_RECORD_WIDTH;
-    const originId = records[row];
+    const row = start + position;
+    const originId = originIds[row];
     if (!includeOrphans && getReasonOriginChunkCount(table, originId) === 0)
       continue;
     const origin = moduleSnapshots[originId - 1];
-    const resolved = moduleSnapshots[records[row + 1] - 1];
-    const typeIndex = records[row + 2];
-    const requestIndex = records[row + 3];
-    const explanationIndex = records[row + 4];
-    const locIndex = records[row + 5];
+    const resolved = moduleSnapshots[resolvedOriginIds[row] - 1];
+    const typeIndex = typeIds[row];
+    const requestIndex = requestIds[row];
+    const explanationIndex = explanationIds[row];
+    const locIndex = locIds[row];
     const type = typeIndex ? strings[typeIndex - 1] : undefined;
     const userRequest = requestIndex ? strings[requestIndex - 1] : undefined;
     const explanation = explanationIndex
@@ -1456,9 +1460,7 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
       }
       const groupsReasons = factory.create(
         `${type.slice(0, -8)}.reasons`,
-        reasonTable && viewId !== undefined
-          ? getRawStatsReasons(reasonTable, viewId)
-          : (module.reasons ?? []),
+        module.reasons ?? [],
         context,
       );
       const limited = spaceLimited(groupsReasons, options.reasonsSpace);

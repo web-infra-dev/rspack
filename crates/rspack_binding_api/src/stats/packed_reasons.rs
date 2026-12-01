@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use napi::{
-  bindgen_prelude::{ToNapiValue, Uint32Array, check_status},
+  bindgen_prelude::{Either3, ToNapiValue, Uint8Array, Uint16Array, Uint32Array, check_status},
   sys::{self, napi_env, napi_value},
 };
 use napi_derive::napi;
@@ -15,6 +15,23 @@ use super::{
   CowStrWrapper, JsModuleDescriptor, JsModuleDescriptorWrapper, MODULE_DESCRIPTOR_REFS,
   to_js_module_id, with_stats_handle_scope,
 };
+
+pub(super) type ReasonIndices = Either3<Uint8Array, Uint16Array, Uint32Array>;
+
+pub(super) fn reason_indices(values: Vec<u32>) -> ReasonIndices {
+  let max = values.iter().copied().max().unwrap_or_default();
+  if u8::try_from(max).is_ok() {
+    Either3::A(Uint8Array::new(
+      values.into_iter().map(|id| id as u8).collect(),
+    ))
+  } else if u16::try_from(max).is_ok() {
+    Either3::B(Uint16Array::new(
+      values.into_iter().map(|id| id as u16).collect(),
+    ))
+  } else {
+    Either3::C(Uint32Array::new(values))
+  }
+}
 
 #[derive(Default)]
 pub(super) struct ReasonRequests {
@@ -100,14 +117,28 @@ pub struct JsStatsReasonTable<'a> {
   pub strings: Vec<CowStrWrapper<'a>>,
   // Row offsets, with a final offset for the end of the last list.
   pub list_offsets: Uint32Array,
-  // [origin, resolved origin, type, request, explanation, loc]. Zero is absent.
-  pub records: Uint32Array,
-  // [list ID, activity token, order token]. View IDs on modules start at one.
-  pub views: Uint32Array,
+  // Static reason columns indexed by reason row. Zero means absent.
+  #[napi(ts_type = "Uint8Array | Uint16Array | Uint32Array")]
+  pub origin_ids: ReasonIndices,
+  #[napi(ts_type = "Uint8Array | Uint16Array | Uint32Array")]
+  pub resolved_origin_ids: ReasonIndices,
+  #[napi(ts_type = "Uint8Array | Uint16Array | Uint32Array")]
+  pub type_ids: ReasonIndices,
+  #[napi(ts_type = "Uint8Array | Uint16Array | Uint32Array")]
+  pub request_ids: ReasonIndices,
+  #[napi(ts_type = "Uint8Array | Uint16Array | Uint32Array")]
+  pub explanation_ids: ReasonIndices,
+  #[napi(ts_type = "Uint8Array | Uint16Array | Uint32Array")]
+  pub loc_ids: ReasonIndices,
+  // Index these columns by view ID minus one.
+  pub view_list_ids: Uint32Array,
+  pub view_activity: Uint32Array,
+  pub view_order: Option<Uint32Array>,
   // Activity tokens 0 and 1 are uniform. Other tokens address word token - 2.
   pub active_words: Uint32Array,
-  // Order token 0 selects base order. Other tokens address index token - 1.
-  pub order: Option<Uint32Array>,
+  // Order token 0 selects base order. Other tokens address row token - 1.
+  #[napi(ts_type = "Uint8Array | Uint16Array | Uint32Array")]
+  pub order: Option<ReasonIndices>,
 }
 
 pub struct ReasonSnapshotRef(Identifier);
@@ -167,7 +198,7 @@ impl<'a> PackedReasons<'a> {
     let seeds = if view == 0 {
       Vec::new()
     } else {
-      let list = self.table.views[(view as usize - 1) * 3] as usize;
+      let list = self.table.view_list_ids[view as usize - 1] as usize;
       std::mem::take(&mut self.seeds[list])
     };
     (view, seeds)
@@ -199,15 +230,22 @@ impl<'a> PackedReasons<'a> {
   ) -> Self {
     let count: usize = lists.iter().map(|list| list.reasons.len()).sum();
     let mut tables = Tables::default();
-    let mut records = Vec::with_capacity(count * 6);
+    let mut origins = Vec::with_capacity(count);
+    let mut resolved_origins = Vec::with_capacity(count);
+    let mut types = Vec::with_capacity(count);
+    let mut requests = Vec::with_capacity(count);
+    let mut explanations = Vec::with_capacity(count);
+    let mut locations = Vec::with_capacity(count);
     let mut list_offsets = Vec::with_capacity(lists.len() + 1);
-    let mut views = vec![0; view_count * 3];
+    let mut view_lists = vec![0; view_count];
+    let mut view_activity = vec![0; view_count];
+    let mut view_order = None;
     let mut active_words = Vec::new();
     let mut order = Vec::new();
     let mut seeds = Vec::with_capacity(lists.len());
     for (list_id, list) in lists.into_iter().enumerate() {
       let count = list.reasons.len();
-      list_offsets.push(index(records.len() / 6));
+      list_offsets.push(index(origins.len()));
       seeds.push(
         list
           .descriptors
@@ -223,16 +261,12 @@ impl<'a> PackedReasons<'a> {
           .collect(),
       );
       for reason in list.reasons {
-        let origin = tables.snapshot(reason.module_identifier);
-        let resolved = tables.snapshot(reason.resolved_module_identifier);
-        records.extend([
-          origin,
-          resolved,
-          tables.string(reason.r#type.map(Cow::Borrowed)),
-          tables.string(reason.user_request.map(Cow::Borrowed)),
-          tables.string(reason.explanation.map(Cow::Borrowed)),
-          tables.string(reason.loc.map(Cow::Owned)),
-        ]);
+        origins.push(tables.snapshot(reason.module_identifier));
+        resolved_origins.push(tables.snapshot(reason.resolved_module_identifier));
+        types.push(tables.string(reason.r#type.map(Cow::Borrowed)));
+        requests.push(tables.string(reason.user_request.map(Cow::Borrowed)));
+        explanations.push(tables.string(reason.explanation.map(Cow::Borrowed)));
+        locations.push(tables.string(reason.loc.map(Cow::Owned)));
       }
       for view in list.views {
         let active_count = view
@@ -257,12 +291,16 @@ impl<'a> PackedReasons<'a> {
           token
         };
         for id in view.ids {
-          let offset = (id as usize - 1) * 3;
-          views[offset..offset + 3].copy_from_slice(&[index(list_id), activity_token, order_token]);
+          let offset = id as usize - 1;
+          view_lists[offset] = index(list_id);
+          view_activity[offset] = activity_token;
+          if order_token != 0 {
+            view_order.get_or_insert_with(|| vec![0; view_count])[offset] = order_token;
+          }
         }
       }
     }
-    list_offsets.push(index(records.len() / 6));
+    list_offsets.push(index(origins.len()));
 
     let mut strings = vec![Cow::Borrowed(""); tables.string_ids.len()];
     for (value, id) in tables.string_ids {
@@ -285,10 +323,17 @@ impl<'a> PackedReasons<'a> {
         origin_chunk_count_words: Uint32Array::new(origin_chunk_count_words),
         strings: strings.into_iter().map(CowStrWrapper::new).collect(),
         list_offsets: Uint32Array::new(list_offsets),
-        records: Uint32Array::new(records),
-        views: Uint32Array::new(views),
+        origin_ids: reason_indices(origins),
+        resolved_origin_ids: reason_indices(resolved_origins),
+        type_ids: reason_indices(types),
+        request_ids: reason_indices(requests),
+        explanation_ids: reason_indices(explanations),
+        loc_ids: reason_indices(locations),
+        view_list_ids: Uint32Array::new(view_lists),
+        view_activity: Uint32Array::new(view_activity),
+        view_order: view_order.map(Uint32Array::new),
         active_words: Uint32Array::new(active_words),
-        order: (!order.is_empty()).then(|| Uint32Array::new(order)),
+        order: (!order.is_empty()).then(|| reason_indices(order)),
       },
       seeds,
       module_views: module_views.into_iter(),

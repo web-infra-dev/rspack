@@ -50,13 +50,38 @@ export default {
 		};
 		const fastJson = stats.toJson(options);
 		checkReasons(fastJson);
-		checkReasons(stats.toJson({ ...options, modules: true }));
+		const allModulesOptions = { ...options, modules: true };
+		const allModulesJson = stats.toJson(allModulesOptions);
+		checkReasons(allModulesJson);
+		const compilation = stats.compilation;
+		const raw = compilation.__internal_getInner().getStats().toJson(
+			compilation.createStatsOptions(allModulesOptions, {})
+		);
+		const { moduleRowOffsets, snapshotIndices, reasonViewIds } = raw.moduleData;
+		const targetSnapshot = raw.modules.findIndex(module =>
+			module.moduleDescriptor?.identifier.endsWith("target.js")
+		);
+		const topModuleCount = moduleRowOffsets[1];
+		expect(targetSnapshot).toBeGreaterThanOrEqual(0);
+		expect(targetSnapshot).toBeLessThan(topModuleCount);
+		const chunkViews = ["a", "b"].map(id => {
+			const { moduleListId } = raw.chunks.find(chunk => chunk.id === id);
+			const start = moduleRowOffsets[moduleListId - 1];
+			const end = moduleRowOffsets[moduleListId];
+			const listOffset = snapshotIndices
+				.subarray(start - topModuleCount, end - topModuleCount)
+				.indexOf(targetSnapshot);
+			expect(listOffset).toBeGreaterThanOrEqual(0);
+			return reasonViewIds[start + listOffset];
+		});
+		expect(new Set([reasonViewIds[targetSnapshot], ...chunkViews]).size).toBe(3);
 		const limitedOptions = { ...options, reasonsSpace: 2, ids: false };
 		const limitedJson = stats.toJson(limitedOptions);
-		stats.compilation.hooks.statsFactory.intercept({ call() {} });
+		compilation.hooks.statsFactory.intercept({ call() {} });
 		const hookedJson = stats.toJson(options);
 		checkReasons(hookedJson);
 		expect(fastJson).toStrictEqual(hookedJson);
+		expect(allModulesJson).toStrictEqual(stats.toJson(allModulesOptions));
 		expect(limitedJson).toStrictEqual(stats.toJson(limitedOptions));
 	}
 };

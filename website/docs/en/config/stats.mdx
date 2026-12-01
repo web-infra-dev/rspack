@@ -286,6 +286,8 @@ By default, modules are sorted by `depth`: modules closer to an entry point appe
 
 Whether to display information about the reasons of why modules are included.
 
+In `chunks[].modules[].reasons`, a reason's `active` flag is evaluated for the chunk's runtime. The same module can report different activity in different chunks.
+
 ### stats.reasonsSpace
 
 <PropertyType type="number" defaultValueList={[{ defaultValue: '15' }]} />

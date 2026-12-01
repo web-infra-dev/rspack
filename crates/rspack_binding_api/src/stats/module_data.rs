@@ -9,7 +9,7 @@ use rspack_core::{StatsModule, StatsUsedExports};
 
 use super::{
   AtomVecWrapper, JsModuleDescriptorWrapper, ModuleSnapshot,
-  packed_reasons::{PackedReasons, seed_descriptors},
+  packed_reasons::{PackedReasons, ReasonIndices, reason_indices, seed_descriptors},
   with_stats_handle_scope,
 };
 
@@ -51,7 +51,8 @@ pub struct JsStatsModuleData {
   /// Dependency status indexed by module row (0 absent, 1 false, 2 true).
   pub dependent: Option<Uint8Array>,
   /// Reason view IDs indexed by module row. Zero means an empty reason list.
-  pub reason_view_ids: Option<Uint32Array>,
+  #[napi(ts_type = "Uint8Array | Uint16Array | Uint32Array")]
+  pub reason_view_ids: Option<ReasonIndices>,
   /// Used exports indexed by snapshot index. Codes 0, 1, 2, and 3 mean
   /// absent, null, false, and true. Other codes select `export_lists[code - 4]`.
   pub used_exports: Option<Uint32Array>,
@@ -291,7 +292,7 @@ impl<'env> ModuleTable<'env> {
           .iter()
           .any(|code| *code != 0)
           .then(|| Uint8Array::new(self.dependent)),
-        reason_view_ids: self.reason_view_ids.map(Uint32Array::new),
+        reason_view_ids: self.reason_view_ids.map(reason_indices),
         used_exports: self
           .used_exports
           .filter(|codes| codes.iter().any(|code| *code != 0))

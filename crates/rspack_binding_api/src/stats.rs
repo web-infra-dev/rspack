@@ -940,7 +940,8 @@ impl JsStats {
     } else {
       Vec::new()
     };
-    let mut reason_requests = options.reasons.then(ReasonRequests::default);
+    let has_module_table = options.modules || (options.chunks && options.chunk_modules);
+    let mut reason_requests = (has_module_table && options.reasons).then(ReasonRequests::default);
     if let Some(requests) = &mut reason_requests {
       requests.add_list(&top_modules, None);
     }
@@ -968,7 +969,7 @@ impl JsStats {
       )
     });
 
-    let mut module_table = (options.modules || (options.chunks && options.chunk_modules))
+    let mut module_table = has_module_table
       .then(|| {
         ModuleTable::new(
           env,

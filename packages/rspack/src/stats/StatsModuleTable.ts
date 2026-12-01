@@ -1,4 +1,5 @@
 import type { JsStatsCompilation, ModuleSnapshot } from '@rspack/binding';
+import { getRawStatsReasons } from './StatsReasonTable';
 
 const TOP_LEVEL_MODULE_LIST = 1;
 
@@ -6,6 +7,10 @@ class StatsModuleTable {
   readonly #modules: ModuleSnapshot[];
   readonly #data: JsStatsCompilation['moduleData'];
   readonly #topLevelModuleCount: number;
+  readonly #factoryModules = new WeakMap<
+    ModuleSnapshot,
+    Map<number, ModuleSnapshot>
+  >();
   readonly reasonTable: JsStatsCompilation['reasonTable'];
 
   constructor({ modules, moduleData, reasonTable }: JsStatsCompilation) {
@@ -23,6 +28,24 @@ class StatsModuleTable {
 
   reasonViewId(moduleRow: number): number | undefined {
     return this.#data?.reasonViewIds?.[moduleRow];
+  }
+
+  moduleForFactory(module: ModuleSnapshot, moduleRow: number): ModuleSnapshot {
+    const viewId = this.reasonViewId(moduleRow);
+    if (viewId === undefined || !this.reasonTable) return module;
+    let views = this.#factoryModules.get(module);
+    if (!views) {
+      views = new Map();
+      this.#factoryModules.set(module, views);
+    }
+    const input = views.get(viewId);
+    if (input) return input;
+    const withReasons = {
+      ...module,
+      reasons: getRawStatsReasons(this.reasonTable, viewId),
+    };
+    views.set(viewId, withReasons);
+    return withReasons;
   }
 
   usedExports(
@@ -95,6 +118,14 @@ export class StatsModuleList {
       offsets.push(listOffset);
     }
     return offsets;
+  }
+
+  modulesForFactory(): ModuleSnapshot[] {
+    if (!this.reasonTable) return this.modules;
+    // Custom hooks see the raw reasons for this occurrence of a shared snapshot.
+    return this.modules.map((module, index) =>
+      this.#table.moduleForFactory(module, this.firstModuleRow + index),
+    );
   }
 
   dependent(moduleRow = this.currentModuleRow): boolean | undefined {

@@ -144,7 +144,10 @@ export default {
           const packedStats = nativeStats.toJson(
             compilation.createStatsOptions(options, {}),
           );
-          assert(packedStats.reasonTable?.records.length);
+          const reasonTable = packedStats.reasonTable!;
+          assert(reasonTable.originIds.length);
+          assert(reasonTable.originIds instanceof Uint8Array);
+          assert.equal(reasonTable.originIds.length, reasonTable.locIds.length);
           assert(packedStats.moduleData?.reasonViewIds?.length);
           assert(
             packedStats.modules?.every((module) => !('reasons' in module)),
@@ -226,9 +229,11 @@ export default {
                     raw,
                     context.getStatsCompilation(compilation),
                   );
-                  for (const module of raw.modules ?? []) {
-                    assert(!('reasonViewId' in module));
-                  }
+                });
+              factory.hooks.extract
+                .for('module')
+                .tap('CustomReasonContext', (_object, module) => {
+                  assert(Array.isArray(module.reasons));
                 });
               factory.hooks.extract
                 .for('moduleReason')

@@ -11,9 +11,6 @@ export interface RawStatsModuleReason {
   loc?: string;
 }
 
-export const REASON_RECORD_WIDTH = 6;
-export const REASON_VIEW_WIDTH = 3;
-
 export function getReasonOriginChunkCount(
   table: JsStatsReasonTable,
   origin: number,
@@ -39,25 +36,37 @@ function decodeRawReasons(
   table: JsStatsReasonTable,
   viewId: number,
 ): RawStatsModuleReason[] {
-  if (viewId === 0) return [];
-  const { views, listOffsets, records, moduleSnapshots, strings, activeWords } =
-    table;
-  const view = (viewId - 1) * REASON_VIEW_WIDTH;
-  const list = views[view];
-  const activity = views[view + 1];
-  const order = views[view + 2];
+  const {
+    activeWords,
+    explanationIds,
+    listOffsets,
+    locIds,
+    moduleSnapshots,
+    originIds,
+    requestIds,
+    resolvedOriginIds,
+    strings,
+    typeIds,
+    viewActivity,
+    viewListIds,
+    viewOrder,
+  } = table;
+  const view = viewId - 1;
+  const list = viewListIds[view];
+  const activity = viewActivity[view];
+  const order = viewOrder?.[view];
   const start = listOffsets[list];
   const length = listOffsets[list + 1] - start;
   const reasons = new Array<RawStatsModuleReason>(length);
   for (let i = 0; i < length; i++) {
     const position = order ? table.order![order - 1 + i] : i;
-    const row = (start + position) * REASON_RECORD_WIDTH;
-    const origin = records[row];
-    const resolved = records[row + 1];
-    const type = records[row + 2];
-    const request = records[row + 3];
-    const explanation = records[row + 4];
-    const loc = records[row + 5];
+    const row = start + position;
+    const origin = originIds[row];
+    const resolved = resolvedOriginIds[row];
+    const type = typeIds[row];
+    const request = requestIds[row];
+    const explanation = explanationIds[row];
+    const loc = locIds[row];
     // Match the binding's previous property order and omit absent fields.
     const reason: RawStatsModuleReason = {
       active: isReasonActive(activeWords, activity, position),

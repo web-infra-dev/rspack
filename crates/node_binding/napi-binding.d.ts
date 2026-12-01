@@ -1492,7 +1492,7 @@ export interface JsStatsModuleData {
   /** Dependency status indexed by module row (0 absent, 1 false, 2 true). */
   dependent?: Uint8Array
   /** Reason view IDs indexed by module row. Zero means an empty reason list. */
-  reasonViewIds?: Uint32Array
+  reasonViewIds?: Uint8Array | Uint16Array | Uint32Array
   /**
    * Used exports indexed by snapshot index. Codes 0, 1, 2, and 3 mean
    * absent, null, false, and true. Other codes select `export_lists[code - 4]`.
@@ -1563,10 +1563,17 @@ export interface JsStatsReasonTable {
   originChunkCountWords: Uint32Array
   strings: Array<string>
   listOffsets: Uint32Array
-  records: Uint32Array
-  views: Uint32Array
+  originIds: Uint8Array | Uint16Array | Uint32Array
+  resolvedOriginIds: Uint8Array | Uint16Array | Uint32Array
+  typeIds: Uint8Array | Uint16Array | Uint32Array
+  requestIds: Uint8Array | Uint16Array | Uint32Array
+  explanationIds: Uint8Array | Uint16Array | Uint32Array
+  locIds: Uint8Array | Uint16Array | Uint32Array
+  viewListIds: Uint32Array
+  viewActivity: Uint32Array
+  viewOrder?: Uint32Array
   activeWords: Uint32Array
-  order?: Uint32Array
+  order?: Uint8Array | Uint16Array | Uint32Array
 }
 
 export interface JsStatsSize {
