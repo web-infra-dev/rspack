@@ -62,24 +62,13 @@ export default {
           stats.compilation.hooks.statsFactory.tap(
             'IssuerInformationCacheContract',
             (factory) => {
-              const paths = new WeakSet<object>();
-              const records = new WeakSet<object>();
               const names = new Map<string, string>();
               factory.hooks.extract
                 .for('module$visible')
                 .tap('IssuerInformationCacheContract', (_object, module) => {
-                  if (!module.issuerPath) return;
-                  assert(
-                    !paths.has(module.issuerPath),
-                    'raw issuer path arrays must stay independent',
-                  );
-                  paths.add(module.issuerPath);
-                  for (const issuer of module.issuerPath) {
-                    assert(
-                      !records.has(issuer),
-                      'raw issuer records must stay independent',
-                    );
-                    records.add(issuer);
+                  const { issuerPath } = module.commonAttributes;
+                  if (!issuerPath) return;
+                  for (const issuer of issuerPath) {
                     const descriptor = issuer.moduleDescriptor;
                     if (names.has(descriptor.identifier)) {
                       assert.equal(

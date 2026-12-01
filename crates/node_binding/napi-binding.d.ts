@@ -1448,8 +1448,6 @@ export interface JsStatsGetAssets {
 export interface JsStatsModule {
   commonAttributes: JsStatsModuleCommonAttributes
   dependent?: boolean
-  issuerDescriptor?: JsModuleDescriptor
-  issuerPath?: Array<JsStatsModuleIssuer>
   usedExports?: string | Array<string>
   modules?: Array<JsStatsModule>
 }
@@ -1481,6 +1479,8 @@ export interface JsStatsModuleCommonAttributes {
   optimizationBailout?: Array<string>
   depth?: number
   source?: string | Buffer
+  issuerDescriptor?: JsModuleDescriptor
+  issuerPath?: Array<JsStatsModuleIssuer>
 }
 
 export interface JsStatsModuleIssuer {
@@ -2332,6 +2332,7 @@ export interface RawDllReferenceAgencyPluginOptions {
 
 export interface RawDraft {
   customMedia: boolean
+  scrollNavigationControls: boolean
 }
 
 export interface RawDynamicEntryPluginOptions {
