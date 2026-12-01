@@ -6,10 +6,9 @@ use std::cmp::{self, Reverse};
 pub use drive::*;
 use rspack_collections::IdentifierSet;
 use rspack_core::{
-  AssetInfo, Chunk, ChunkUkey, Compilation, DependencyId, ImportSpec, Module, ModuleGraph,
-  ModuleIdentifier, ModuleType, PathData, SourceType, compare_modules_by_identifier,
-  get_css_chunk_filename_template, render_imports,
-  rspack_sources::{ConcatSource, RawStringSource},
+  AssetInfo, Chunk, ChunkUkey, Compilation, DependencyId, Module, ModuleGraph, ModuleIdentifier,
+  ModuleType, PathData, SourceType, compare_modules_by_identifier, get_css_chunk_filename_template,
+  rspack_sources::RawStringSource,
 };
 use rspack_error::Result;
 use rspack_hash::{RspackHash, RspackHasher};
@@ -112,17 +111,7 @@ impl CssPlugin {
   }
 
   pub async fn get_chunk_filename(chunk: &Chunk, compilation: &Compilation) -> Result<String> {
-    let filename_template = get_css_chunk_filename_template(
-      chunk,
-      &compilation.options.output,
-      &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
-    );
-    compilation
-      .get_path(
-        filename_template,
-        Self::chunk_filename_path_data(chunk, compilation),
-      )
-      .await
+    Self::get_chunk_filename_with_info(chunk, compilation, &mut AssetInfo::default()).await
   }
 
   pub async fn get_relative_css_chunk_path(
@@ -134,7 +123,8 @@ impl CssPlugin {
       .build_chunk_graph_artifact
       .chunk_by_ukey
       .expect_get(css_chunk_ukey);
-    let css_output_name = Self::get_chunk_filename(css_chunk, compilation).await?;
+    let css_output_name =
+      Self::get_chunk_filename_with_info(css_chunk, compilation, &mut AssetInfo::default()).await?;
     Ok(get_relative_path(base_output_name, &css_output_name))
   }
 
@@ -153,12 +143,31 @@ impl CssPlugin {
       .collect()
   }
 
+  fn push_css_import_stmt(
+    out: &mut String,
+    base_output_name: &str,
+    css_output_name: &str,
+    is_esm: bool,
+  ) {
+    let relative_path = get_relative_path(base_output_name, css_output_name);
+    let quoted = json_stringify_str(&relative_path);
+    if is_esm {
+      out.push_str("import ");
+      out.push_str(&quoted);
+      out.push_str(";\n");
+    } else {
+      out.push_str("require(");
+      out.push_str(&quoted);
+      out.push_str(");\n");
+    }
+  }
+
   pub async fn render_chunk_css_imports(
     chunk_ukey: &ChunkUkey,
     css_chunks: &[ChunkUkey],
     compilation: &Compilation,
     is_esm: bool,
-  ) -> Result<Option<ConcatSource>> {
+  ) -> Result<Option<RawStringSource>> {
     if css_chunks.is_empty() {
       return Ok(None);
     }
@@ -167,19 +176,18 @@ impl CssPlugin {
       .chunk_by_ukey
       .expect_get(chunk_ukey);
     let base_output_name = get_chunk_output_name(chunk, compilation).await?;
-    let mut source = ConcatSource::default();
-    let side_effect_import = ImportSpec::default();
+    let mut out = String::new();
     for css_chunk_ukey in css_chunks {
-      let relative_path =
-        Self::get_relative_css_chunk_path(&base_output_name, css_chunk_ukey, compilation).await?;
-      let stmt = if is_esm {
-        render_imports(&relative_path, None, &side_effect_import)
-      } else {
-        format!("require({});\n", json_stringify_str(&relative_path))
-      };
-      source.add(RawStringSource::from(stmt));
+      let css_chunk = compilation
+        .build_chunk_graph_artifact
+        .chunk_by_ukey
+        .expect_get(css_chunk_ukey);
+      let css_output_name =
+        Self::get_chunk_filename_with_info(css_chunk, compilation, &mut AssetInfo::default())
+          .await?;
+      Self::push_css_import_stmt(&mut out, &base_output_name, &css_output_name, is_esm);
     }
-    Ok(Some(source))
+    Ok(Some(RawStringSource::from(out)))
   }
 
   pub fn update_hash_for_css_chunks(
@@ -233,25 +241,6 @@ impl CssPlugin {
     Self::get_ordered_chunk_css_modules(chunk, compilation, css_import_modules, css_modules)
   }
 
-  fn ordered_css_outgoing_deps(
-    module_graph: &ModuleGraph,
-    module_id: &ModuleIdentifier,
-  ) -> std::vec::IntoIter<DependencyId> {
-    let mut dependencies = module_graph
-      .get_outgoing_deps_in_order(module_id)
-      .filter_map(|id| {
-        let dependency = module_graph.dependency_by_id(id);
-        Some((dependency.source_order()?, *id))
-      })
-      .collect::<Vec<_>>();
-    dependencies.sort_by_key(|(order, _)| *order);
-    dependencies
-      .into_iter()
-      .map(|(_, id)| id)
-      .collect::<Vec<_>>()
-      .into_iter()
-  }
-
   fn push_css_chunk_walk_frames(
     chunk_ukey: ChunkUkey,
     compilation: &Compilation,
@@ -274,7 +263,9 @@ impl CssPlugin {
       let module_id = module.identifier();
       if visited_modules.insert(module_id) {
         stack.push(CssChunkWalkFrame {
-          dependencies: Self::ordered_css_outgoing_deps(module_graph, &module_id),
+          dependencies: module_graph
+            .get_outgoing_deps_in_source_order(&module_id)
+            .into_iter(),
           exit_chunk: (!pushed).then_some(chunk_ukey),
         });
         pushed = true;
@@ -348,7 +339,9 @@ impl CssPlugin {
         && visited_modules.insert(*target)
       {
         stack.push(CssChunkWalkFrame {
-          dependencies: Self::ordered_css_outgoing_deps(module_graph, target),
+          dependencies: module_graph
+            .get_outgoing_deps_in_source_order(target)
+            .into_iter(),
           exit_chunk: None,
         });
       }
@@ -367,7 +360,9 @@ impl CssPlugin {
     if visited_modules.insert(module_id) {
       let module_graph = compilation.get_module_graph();
       stack.push(CssChunkWalkFrame {
-        dependencies: Self::ordered_css_outgoing_deps(module_graph, &module_id),
+        dependencies: module_graph
+          .get_outgoing_deps_in_source_order(&module_id)
+          .into_iter(),
         exit_chunk: Some(current_chunk),
       });
       Self::drain_css_chunk_walk(
