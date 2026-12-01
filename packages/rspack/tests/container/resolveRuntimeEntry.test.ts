@@ -1,4 +1,10 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'rstack/test';
@@ -38,7 +44,7 @@ const rootExports = {
 };
 
 describe('federation runtime entry resolution', () => {
-  it('prefers the public bundler entry over the CommonJS and legacy ESM entries', () => {
+  it('prefers the public bundler entry', () => {
     const root = packageAt(
       directory,
       { ...rootExports, './bundler': './bundler.js', './*': './*' },
@@ -47,14 +53,16 @@ describe('federation runtime entry resolution', () => {
     expect(resolveRuntimeEntry(name, directory)).toBe(join(root, 'bundler.js'));
   });
 
-  it('supports the exported ESM entry of an older package without a bundler entry', () => {
+  it('supports the exported ESM entry of an older package', () => {
     const root = packageAt(directory, { ...rootExports, './*': './*' }, [
       'dist/index.js',
     ]);
-    expect(resolveRuntimeEntry(name, directory)).toBe(join(root, 'dist/index.js'));
+    expect(resolveRuntimeEntry(name, directory)).toBe(
+      join(root, 'dist/index.js'),
+    );
   });
 
-  it('preserves require conditions on a conditional public bundler entry', () => {
+  it('preserves require conditions on public bundler entries', () => {
     const root = packageAt(
       directory,
       {
@@ -63,7 +71,9 @@ describe('federation runtime entry resolution', () => {
       },
       ['bundler.js', 'bundler.cjs'],
     );
-    expect(resolveRuntimeEntry(name, directory)).toBe(join(root, 'bundler.cjs'));
+    expect(resolveRuntimeEntry(name, directory)).toBe(
+      join(root, 'bundler.cjs'),
+    );
   });
 
   it('preserves a CommonJS-only package', () => {
@@ -80,7 +90,7 @@ describe('federation runtime entry resolution', () => {
     expect(resolveRuntimeEntry(name, directory)).toBe(join(root, 'index.cjs'));
   });
 
-  it('selects ESM from the nested implementation instead of the application package', () => {
+  it('selects ESM from the nested implementation', () => {
     packageAt(directory, { ...rootExports, './bundler': './bundler.js' }, [
       'bundler.js',
     ]);
@@ -113,7 +123,7 @@ describe('federation runtime entry resolution', () => {
     expect(resolveRuntimeEntry(name, directory)).toBe(join(root, 'index.cjs'));
   });
 
-  it('reports a malformed optional export instead of hiding the invalid package', () => {
+  it('reports a malformed optional export', () => {
     packageAt(directory, { ...rootExports, './bundler': '../outside.js' });
     expect(() => resolveRuntimeEntry(name, directory)).toThrow(
       /Invalid "exports" target/,
