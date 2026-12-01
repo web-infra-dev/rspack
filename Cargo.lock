@@ -4842,6 +4842,7 @@ dependencies = [
  "rspack_hook",
  "rspack_intern",
  "rspack_parallel",
+ "rspack_plugin_css",
  "rspack_plugin_javascript",
  "rspack_plugin_rslib",
  "rspack_plugin_runtime",

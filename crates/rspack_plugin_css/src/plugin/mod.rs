@@ -6,7 +6,8 @@ use std::cmp::{self, Reverse};
 pub use drive::*;
 use rspack_collections::IdentifierSet;
 use rspack_core::{
-  Chunk, ChunkUkey, Compilation, Module, ModuleIdentifier, compare_modules_by_identifier,
+  Chunk, ChunkUkey, Compilation, Module, ModuleIdentifier, SourceType,
+  compare_modules_by_identifier,
 };
 use rspack_hook::plugin;
 
@@ -22,6 +23,22 @@ pub struct CssOrderConflicts {
 }
 
 impl CssPlugin {
+  pub fn get_chunk_css_modules_in_order<'a>(
+    chunk: &Chunk,
+    compilation: &'a Compilation,
+  ) -> (Vec<&'a dyn Module>, Option<Vec<CssOrderConflicts>>) {
+    let module_graph = compilation.get_module_graph();
+    let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
+    let css_import_modules = chunk_graph.get_chunk_modules_by_source_type(
+      &chunk.ukey(),
+      SourceType::CssImport,
+      module_graph,
+    );
+    let css_modules =
+      chunk_graph.get_chunk_modules_by_source_type(&chunk.ukey(), SourceType::Css, module_graph);
+    Self::get_ordered_chunk_css_modules(chunk, compilation, css_import_modules, css_modules)
+  }
+
   pub(crate) fn get_ordered_chunk_css_modules<'a>(
     chunk: &Chunk,
     compilation: &Compilation,

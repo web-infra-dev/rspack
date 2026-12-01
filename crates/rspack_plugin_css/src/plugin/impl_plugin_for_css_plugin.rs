@@ -498,17 +498,7 @@ async fn content_hash(
     .build_chunk_graph_artifact
     .chunk_by_ukey
     .expect_get(chunk_ukey);
-  let module_graph = compilation.get_module_graph();
-  let css_import_modules = compilation
-    .build_chunk_graph_artifact
-    .chunk_graph
-    .get_chunk_modules_by_source_type(chunk_ukey, SourceType::CssImport, module_graph);
-  let css_modules = compilation
-    .build_chunk_graph_artifact
-    .chunk_graph
-    .get_chunk_modules_by_source_type(chunk_ukey, SourceType::Css, module_graph);
-  let (ordered_modules, _) =
-    Self::get_ordered_chunk_css_modules(chunk, compilation, css_import_modules, css_modules);
+  let (ordered_modules, _) = Self::get_chunk_css_modules_in_order(chunk, compilation);
   let hasher = hashes
     .entry(SourceType::Css)
     .or_insert_with(|| RspackHasher::from(&compilation.options.output));

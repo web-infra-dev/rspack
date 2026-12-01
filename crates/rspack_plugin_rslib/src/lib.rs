@@ -8,5 +8,5 @@ mod plugin;
 mod react_directives_parser_plugin;
 pub mod url_external;
 pub mod worker_external;
-pub use css_import::{chunk_has_builtin_css, is_rslib_css_import_enabled, module_has_builtin_css};
+pub use css_import::{is_rslib_css_import_enabled, module_has_builtin_css};
 pub use plugin::*;

@@ -26,12 +26,11 @@ use rspack_core::{
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_intern::{Atom, AtomMap, IndexAtomSet};
+use rspack_plugin_css::CssPlugin;
 use rspack_plugin_javascript::{
   JsPlugin, RenderSource, dependency::ESMExportImportedSpecifierDependency,
 };
-use rspack_plugin_rslib::{
-  chunk_has_builtin_css, is_rslib_css_import_enabled, module_has_builtin_css,
-};
+use rspack_plugin_rslib::{is_rslib_css_import_enabled, module_has_builtin_css};
 use rspack_plugin_runtime::should_export_webpack_require_for_module_chunk_loading;
 use rspack_util::fx_hash::{FxHashMap, FxHashSet, FxIndexMap, FxIndexSet};
 
@@ -78,6 +77,13 @@ enum ExternalImportBinding {
   Default,
   Named(Atom),
   Namespace,
+}
+
+struct RequestOrderFrame {
+  dependencies: std::vec::IntoIter<DependencyId>,
+  preserved_requests: FxHashSet<RawImportSource>,
+  css_only: bool,
+  exit_css_chunk: Option<ChunkUkey>,
 }
 
 type AnalyzedModule = (ModuleInfo, Option<(ModuleIdentifier, ChunkInitFragments)>);
@@ -562,112 +568,47 @@ impl EsmLibraryPlugin {
     chunk_link.raw_import_stmts.entry(source).or_default();
   }
 
-  fn collect_css_module_deps(
-    compilation: &Compilation,
-    module_id: ModuleIdentifier,
-    owner_chunk: ChunkUkey,
-    visited_css_chunks: &mut FxHashSet<ChunkUkey>,
-    chunk_link: &mut ChunkLinkContext,
-  ) {
-    let module_graph = compilation.get_module_graph();
-    let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
-    for dep_id in Self::ordered_outgoing_deps(module_graph, &module_id) {
-      let Some(conn) = module_graph.connection_by_dependency_id(&dep_id) else {
-        continue;
-      };
-      if !conn.is_target_active(
-        module_graph,
-        None,
-        &compilation.module_graph_cache_artifact,
-        &compilation
-          .build_module_graph_artifact
-          .side_effects_state_artifact,
-        &compilation.exports_info_artifact,
-      ) {
-        continue;
-      }
-      let target_chunks = chunk_graph.get_module_chunks(*conn.module_identifier());
-      if target_chunks.len() == 1
-        && let Some(&target_chunk) = target_chunks.iter().next()
-        && target_chunk != owner_chunk
-      {
-        Self::collect_css_only_chunk_chain(
-          compilation,
-          target_chunk,
-          visited_css_chunks,
-          chunk_link,
-        );
-      }
-    }
-  }
-
-  fn collect_chunk_css_deps(
+  fn push_css_chunk_frames(
     compilation: &Compilation,
     chunk_ukey: ChunkUkey,
-    skip_modules: Option<&IdentifierSet>,
-    visited_css_chunks: &mut FxHashSet<ChunkUkey>,
+    visited: &mut IdentifierSet,
+    stack: &mut Vec<RequestOrderFrame>,
     chunk_link: &mut ChunkLinkContext,
   ) {
-    let module_graph = compilation.get_module_graph();
-    let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
-    let mut modules = chunk_graph
-      .get_chunk_modules_identifier(&chunk_ukey)
-      .iter()
-      .copied()
-      .filter(|m| {
-        !skip_modules.is_some_and(|visited| visited.contains(m))
-          && module_graph
-            .module_by_identifier(m)
-            .is_some_and(|module| module_has_builtin_css(module.as_ref(), module_graph))
-      })
-      .collect::<Vec<_>>();
-    modules.sort_by_key(|m| module_graph.get_pre_order_index(m).unwrap_or(u32::MAX));
-    for module_id in modules {
-      Self::collect_css_module_deps(
-        compilation,
-        module_id,
-        chunk_ukey,
-        visited_css_chunks,
-        chunk_link,
-      );
-    }
-    Self::record_css_chunk_import(chunk_link, chunk_ukey);
-  }
-
-  fn collect_css_only_chunk_chain(
-    compilation: &Compilation,
-    chunk_ukey: ChunkUkey,
-    visited_css_chunks: &mut FxHashSet<ChunkUkey>,
-    chunk_link: &mut ChunkLinkContext,
-  ) {
-    if !visited_css_chunks.insert(chunk_ukey) {
-      return;
-    }
-    let module_graph = compilation.get_module_graph();
-    let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
-    if chunk_graph.has_chunk_module_by_source_type(
-      &chunk_ukey,
-      SourceType::JavaScript,
-      module_graph,
-    ) || !chunk_has_builtin_css(&chunk_ukey, compilation)
-    {
+    let chunk = compilation
+      .build_chunk_graph_artifact
+      .chunk_by_ukey
+      .expect_get(&chunk_ukey);
+    let (css_modules, _) = CssPlugin::get_chunk_css_modules_in_order(chunk, compilation);
+    if css_modules.is_empty() {
       return;
     }
 
-    Self::collect_chunk_css_deps(
-      compilation,
-      chunk_ukey,
-      None,
-      visited_css_chunks,
-      chunk_link,
-    );
+    let module_graph = compilation.get_module_graph();
+    let mut pushed = false;
+    for module in css_modules.into_iter().rev() {
+      let module_id = module.identifier();
+      if visited.insert(module_id) {
+        stack.push(RequestOrderFrame {
+          dependencies: Self::ordered_outgoing_deps(module_graph, &module_id),
+          preserved_requests: FxHashSet::default(),
+          css_only: true,
+          exit_css_chunk: (!pushed).then_some(chunk_ukey),
+        });
+        pushed = true;
+      }
+    }
+    if !pushed {
+      Self::record_css_chunk_import(chunk_link, chunk_ukey);
+    }
   }
 
   fn request_order_frame(
     module_graph: &ModuleGraph,
     module_infos: &IdentifierIndexMap<ModuleInfo>,
     module_id: &ModuleIdentifier,
-  ) -> (std::vec::IntoIter<DependencyId>, FxHashSet<RawImportSource>) {
+    exit_css_chunk: Option<ChunkUkey>,
+  ) -> RequestOrderFrame {
     let preserved_requests = module_infos
       .get(module_id)
       .and_then(|info| {
@@ -684,10 +625,12 @@ impl EsmLibraryPlugin {
           .and_then(|content| Self::parse_external_request(&content))
       })
       .collect::<FxHashSet<_>>();
-    (
-      Self::ordered_outgoing_deps(module_graph, module_id),
+    RequestOrderFrame {
+      dependencies: Self::ordered_outgoing_deps(module_graph, module_id),
       preserved_requests,
-    )
+      css_only: false,
+      exit_css_chunk,
+    }
   }
 
   fn collect_request_order(
@@ -722,16 +665,51 @@ impl EsmLibraryPlugin {
     let mut visited = IdentifierSet::default();
     let mut visited_css_chunks = FxHashSet::default();
     let mut stack = Vec::new();
-    for root in &chunk_modules {
-      if !visited.insert(*root) {
-        continue;
+    let mut roots: Vec<Option<ModuleIdentifier>> =
+      chunk_modules.iter().copied().map(Some).collect();
+    if emit_css_import {
+      roots.push(None);
+    }
+
+    for root in roots {
+      match root {
+        Some(root) => {
+          if !visited.insert(root) {
+            continue;
+          }
+          let exit_css_chunk = (emit_css_import
+            && module_graph
+              .module_by_identifier(&root)
+              .is_some_and(|module| module_has_builtin_css(module.as_ref(), module_graph)))
+          .then_some(chunk_link.chunk);
+          stack.push(Self::request_order_frame(
+            module_graph,
+            module_infos,
+            &root,
+            exit_css_chunk,
+          ));
+        }
+        None => {
+          Self::push_css_chunk_frames(
+            compilation,
+            chunk_link.chunk,
+            &mut visited,
+            &mut stack,
+            chunk_link,
+          );
+        }
       }
-      stack.push(Self::request_order_frame(module_graph, module_infos, root));
-      while let Some((dependencies, preserved_requests)) = stack.last_mut() {
-        let Some(dependency_id) = dependencies.next() else {
+
+      while let Some(frame) = stack.last_mut() {
+        let Some(dependency_id) = frame.dependencies.next() else {
+          let exit_css_chunk = frame.exit_css_chunk;
           stack.pop();
+          if let Some(css_chunk) = exit_css_chunk {
+            Self::record_css_chunk_import(chunk_link, css_chunk);
+          }
           continue;
         };
+        let frame_css_only = frame.css_only;
         let Some(connection) = module_graph.connection_by_dependency_id(&dependency_id) else {
           continue;
         };
@@ -739,10 +717,10 @@ impl EsmLibraryPlugin {
         let target_module = module_graph
           .module_by_identifier(target)
           .expect("should have module");
-        if let Some(external) = target_module.as_external_module() {
+        if !frame_css_only && let Some(external) = target_module.as_external_module() {
           let source =
             RawImportSource::Source((external.get_request().primary().to_string(), None));
-          if preserved_requests.contains(&source) {
+          if frame.preserved_requests.contains(&source) {
             // Rslib disables these graph edges, but the native request is still emitted.
             chunk_link.request_order.insert(source);
             continue;
@@ -759,11 +737,12 @@ impl EsmLibraryPlugin {
         ) {
           continue;
         }
-        if let Some(asset_import) = compilation
-          .code_generation_results
-          .get_one(target)
-          .data()
-          .get::<CodeGenerationDataPreservedAssetImport>()
+        if !frame_css_only
+          && let Some(asset_import) = compilation
+            .code_generation_results
+            .get_one(target)
+            .data()
+            .get::<CodeGenerationDataPreservedAssetImport>()
         {
           chunk_link.request_order.insert(RawImportSource::Source((
             asset_import.request().to_string(),
@@ -776,23 +755,26 @@ impl EsmLibraryPlugin {
           .chunk_graph
           .try_get_module_chunks(target)
           && target_chunks.len() == 1
-          && let Some(target_chunk) = target_chunks.iter().next()
+          && let Some(&target_chunk) = target_chunks.iter().next()
         {
-          if *target_chunk != chunk_link.chunk {
+          if target_chunk != chunk_link.chunk {
             if compilation
               .build_chunk_graph_artifact
               .chunk_graph
-              .has_chunk_module_by_source_type(target_chunk, SourceType::JavaScript, module_graph)
+              .has_chunk_module_by_source_type(&target_chunk, SourceType::JavaScript, module_graph)
             {
-              // The importer requests the target chunk; native requests inside it belong to that chunk.
-              chunk_link
-                .request_order
-                .insert(RawImportSource::Chunk(*target_chunk));
-            } else if emit_css_import && chunk_has_builtin_css(target_chunk, compilation) {
-              Self::collect_css_only_chunk_chain(
+              if !frame_css_only {
+                // The importer requests the target chunk; native requests inside it belong to that chunk.
+                chunk_link
+                  .request_order
+                  .insert(RawImportSource::Chunk(target_chunk));
+              }
+            } else if emit_css_import && visited_css_chunks.insert(target_chunk) {
+              Self::push_css_chunk_frames(
                 compilation,
-                *target_chunk,
-                &mut visited_css_chunks,
+                target_chunk,
+                &mut visited,
+                &mut stack,
                 chunk_link,
               );
             }
@@ -803,17 +785,20 @@ impl EsmLibraryPlugin {
             && module_has_builtin_css(target_module.as_ref(), module_graph)
           {
             if visited.insert(*target) {
-              Self::collect_css_module_deps(
-                compilation,
-                *target,
-                chunk_link.chunk,
-                &mut visited_css_chunks,
-                chunk_link,
-              );
+              stack.push(RequestOrderFrame {
+                dependencies: Self::ordered_outgoing_deps(module_graph, target),
+                preserved_requests: FxHashSet::default(),
+                css_only: true,
+                exit_css_chunk: (!frame_css_only).then_some(chunk_link.chunk),
+              });
+            } else if !frame_css_only {
+              Self::record_css_chunk_import(chunk_link, chunk_link.chunk);
             }
-            Self::record_css_chunk_import(chunk_link, chunk_link.chunk);
             continue;
           }
+        }
+        if frame_css_only {
+          continue;
         }
         if target_module
           .as_external_module()
@@ -841,23 +826,17 @@ impl EsmLibraryPlugin {
           continue;
         }
         if chunk_modules.contains(target) && visited.insert(*target) {
+          let exit_css_chunk = (emit_css_import
+            && module_has_builtin_css(target_module.as_ref(), module_graph))
+          .then_some(chunk_link.chunk);
           stack.push(Self::request_order_frame(
             module_graph,
             module_infos,
             target,
+            exit_css_chunk,
           ));
         }
       }
-    }
-
-    if emit_css_import && chunk_has_builtin_css(&chunk_link.chunk, compilation) {
-      Self::collect_chunk_css_deps(
-        compilation,
-        chunk_link.chunk,
-        Some(&visited),
-        &mut visited_css_chunks,
-        chunk_link,
-      );
     }
   }
 

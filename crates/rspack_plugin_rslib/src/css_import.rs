@@ -35,7 +35,7 @@ pub fn module_has_builtin_css(module: &dyn Module, module_graph: &ModuleGraph) -
     .any(|t| matches!(t, SourceType::Css | SourceType::CssImport))
 }
 
-pub fn chunk_has_builtin_css(chunk_ukey: &ChunkUkey, compilation: &Compilation) -> bool {
+fn chunk_has_builtin_css(chunk_ukey: &ChunkUkey, compilation: &Compilation) -> bool {
   chunk_has_css(chunk_ukey, compilation)
     || compilation
       .build_chunk_graph_artifact
