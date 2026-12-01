@@ -1,7 +1,8 @@
 import * as runtime from '@module-federation/runtime';
 import runtimeTools, * as runtimeToolsNamespace from '@module-federation/runtime-tools';
+import federation, * as bundlerRuntimeNamespace from '@module-federation/webpack-bundler-runtime';
 
-it('preserves the full named and default runtime-tools shapes', () => {
+it('preserves full named runtime exports and default.runtime interop', () => {
   for (const key of [
     'runtime',
     'instance',
@@ -10,16 +11,22 @@ it('preserves the full named and default runtime-tools shapes', () => {
     'attachShareScopeMap',
     'bundlerRuntimeOptions',
   ]) {
-    expect(Object.hasOwn(runtimeTools, key)).toBe(true);
-    expect(Object.hasOwn(runtimeToolsNamespace, key)).toBe(true);
+    expect(Object.hasOwn(federation, key)).toBe(true);
+    expect(Object.hasOwn(bundlerRuntimeNamespace, key)).toBe(true);
   }
-  expect(runtimeToolsNamespace.default.runtime).toBe(runtimeTools.runtime);
-  expect(runtimeToolsNamespace.runtime).toBe(runtimeTools.runtime);
+  expect(bundlerRuntimeNamespace.default.runtime).toBe(federation.runtime);
+  expect(bundlerRuntimeNamespace.runtime).toBe(federation.runtime);
+  expect(federation.bundlerRuntime).toBe(
+    __webpack_require__.federation.bundlerRuntime,
+  );
+  expect(runtimeToolsNamespace.default).toBe(runtimeTools);
   for (const key of Object.keys(runtime)) {
-    expect(runtimeTools.runtime[key]).toBe(runtime[key]);
+    expect(federation.runtime[key]).toBe(runtime[key]);
+    expect(runtimeTools[key]).toBe(runtime[key]);
+    expect(runtimeToolsNamespace[key]).toBe(runtime[key]);
   }
   for (const key of ['init', 'loadRemote', 'loadShare', 'createInstance']) {
-    expect(typeof runtimeTools.runtime[key]).toBe('function');
+    expect(typeof federation.runtime[key]).toBe('function');
   }
 });
 
