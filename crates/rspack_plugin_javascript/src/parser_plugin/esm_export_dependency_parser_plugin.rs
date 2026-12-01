@@ -376,7 +376,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
       }
       _ => None,
     };
-    let this_free = default_export_this_free(parser, expr_data);
+    let this_free = default_export_this_free(parser, expr_data, identifier_state);
     let dep = ESMExportExpressionDependency::new(
       expr_span.into(),
       statement_span.into(),

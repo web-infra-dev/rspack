@@ -1714,6 +1714,7 @@ CompilerOptions {
                             strict_this_context_on_imports: Some(
                                 false,
                             ),
+                            strict_this_context_on_exports: None,
                             wrapped_context_reg_exp: Some(
                                 RspackRegex {
                                     flags: "",

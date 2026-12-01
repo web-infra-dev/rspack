@@ -2654,6 +2654,7 @@ export interface RawJavascriptParserOptions {
   unknownContextCritical?: boolean
   wrappedContextCritical?: boolean
   strictThisContextOnImports?: boolean
+  strictThisContextOnExports?: boolean
   wrappedContextRegExp?: RegExp
   exportsPresence?: string
   importExportsPresence?: string
