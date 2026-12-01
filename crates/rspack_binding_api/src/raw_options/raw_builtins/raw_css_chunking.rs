@@ -19,3 +19,18 @@ impl From<RawCssChunkingPluginOptions> for rspack_plugin_css_chunking::CssChunki
     }
   }
 }
+
+#[napi(object, object_to_js = false)]
+pub struct RawLegacyCssChunkingPluginOptions {
+  pub ignore_order: Option<bool>,
+}
+
+impl From<RawLegacyCssChunkingPluginOptions>
+  for rspack_plugin_css_chunking::LegacyCssChunkingPluginOptions
+{
+  fn from(options: RawLegacyCssChunkingPluginOptions) -> Self {
+    Self {
+      ignore_order: options.ignore_order.unwrap_or(false),
+    }
+  }
+}

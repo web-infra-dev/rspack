@@ -1139,6 +1139,18 @@ impl ChunkGraph {
       })
       .unwrap_or_else(|| module.source_types(module_graph).iter().copied().collect())
   }
+
+  pub fn get_chunk_module_source_types_override(
+    &self,
+    chunk: &ChunkUkey,
+    module: &ModuleIdentifier,
+  ) -> Option<&FxHashSet<SourceType>> {
+    self
+      .chunk_graph_chunk_by_chunk_ukey
+      .get(chunk)
+      .and_then(|cgc| cgc.source_types_by_module.as_ref())
+      .and_then(|map| map.get(module))
+  }
 }
 
 #[cfg(test)]

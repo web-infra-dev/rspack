@@ -108,15 +108,22 @@ fn sum_size(size: &mut SplitChunkSizes, items: &[GroupItem]) {
   items.iter().for_each(|item| size.add_by(&item.size));
 }
 
-fn get_size(module: &dyn Module, compilation: &Compilation) -> SplitChunkSizes {
+fn get_size(module: &dyn Module, chunk: &ChunkUkey, compilation: &Compilation) -> SplitChunkSizes {
   let module_graph = compilation.get_module_graph();
-  SplitChunkSizes(
-    module
-      .source_types(module_graph)
-      .iter()
-      .map(|ty| (*ty, module.size(Some(ty))))
-      .collect(),
-  )
+  let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
+  let mut sizes = FxHashMap::default();
+  if let Some(override_types) =
+    chunk_graph.get_chunk_module_source_types_override(chunk, &module.identifier())
+  {
+    for ty in override_types {
+      sizes.insert(*ty, module.size(Some(ty)));
+    }
+  } else {
+    for ty in module.source_types(module_graph) {
+      sizes.insert(*ty, module.size(Some(ty)));
+    }
+  }
+  SplitChunkSizes(sizes)
 }
 
 fn hash_filename(filename: &str, options: &CompilerOptions) -> String {
@@ -255,6 +262,7 @@ fn get_key(module: &dyn Module, delimiter: &str, compilation: &Compilation) -> S
 
 fn deterministic_grouping_for_modules(
   compilation: &Compilation,
+  chunk: &ChunkUkey,
   items: &[&ModuleRef],
   allow_max_size: &SplitChunkSizes,
   min_size: &SplitChunkSizes,
@@ -267,7 +275,7 @@ fn deterministic_grouping_for_modules(
 
       GroupItem {
         module: module.identifier(),
-        size: get_size(module, compilation),
+        size: get_size(module, chunk, compilation),
         key: get_key(module, delimiter, compilation),
       }
     })
@@ -621,6 +629,7 @@ impl SplitChunksPlugin {
           .get_chunk_modules(chunk, module_graph);
         let results = deterministic_grouping_for_modules(
           compilation_ref,
+          chunk,
           &items,
           allow_max_size,
           min_size,
@@ -730,11 +739,22 @@ impl SplitChunksPlugin {
               continue;
             }
 
+            let override_types = compilation
+              .build_chunk_graph_artifact
+              .chunk_graph
+              .get_chunk_module_source_types_override(&old_chunk, &group_node.module)
+              .cloned();
             // Add module to new chunk
             compilation
               .build_chunk_graph_artifact
               .chunk_graph
               .connect_chunk_and_module(new_part_ukey, group_node.module);
+            if let Some(override_types) = override_types {
+              compilation
+                .build_chunk_graph_artifact
+                .chunk_graph
+                .set_chunk_modules_source_types(&new_part_ukey, group_node.module, override_types);
+            }
             // Remove module from used chunks
             compilation
               .build_chunk_graph_artifact

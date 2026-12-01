@@ -1,5 +1,6 @@
 mod bitmap;
 mod chunk;
+mod drive;
 mod intersections;
 mod max_request;
 pub mod max_size;
@@ -7,26 +8,43 @@ pub mod min_size;
 mod module_group;
 mod residual;
 
-use std::{borrow::Cow, cmp::Ordering, fmt::Debug, sync::Arc};
+use std::{
+  borrow::Cow,
+  cmp::Ordering,
+  fmt::Debug,
+  sync::{Arc, LazyLock},
+};
 
+pub use drive::*;
 use futures::future::BoxFuture;
 use itertools::Itertools;
 use rayon::iter::{IntoParallelRefIterator, IntoParallelRefMutIterator, ParallelIterator};
-use rspack_collections::IdentifierMap;
-use rspack_core::{ChunkUkey, Compilation, CompilationOptimizeChunks, Logger, Plugin};
+use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_core::{
+  ChunkUkey, Compilation, CompilationId, CompilationOptimizeChunks, Logger, Plugin,
+};
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
-use rspack_util::{fx_hash::FxIndexMap, tracing_preset::TRACING_BENCH_TARGET};
+use rspack_util::{
+  fx_hash::{FxDashMap, FxIndexMap},
+  tracing_preset::TRACING_BENCH_TARGET,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
+use tokio::sync::RwLock;
 use tracing::instrument;
 
 use crate::{
   CacheGroup, ChunkNameGetter, SplitChunkSizes,
-  common::{FallbackCacheGroup, ModuleChunkMap},
-  get_module_sizes,
+  common::{
+    FallbackCacheGroup, ModuleChunkMap, get_module_sizes_with_css_separation, is_dual_css_js_module,
+  },
   module_group::{IndexedCacheGroup, ModuleGroup, ModuleGroupKey},
   options::chunk_name::ChunkNameGetterFnCtx,
 };
+
+static COMPILATION_HOOKS_MAP: LazyLock<
+  FxDashMap<CompilationId, Arc<RwLock<SplitChunksPluginHooks>>>,
+> = LazyLock::new(Default::default);
 
 type ModuleGroupMap = FxIndexMap<ModuleGroupKey, ModuleGroup>;
 
@@ -55,6 +73,18 @@ pub struct SplitChunksPlugin {
 }
 
 impl SplitChunksPlugin {
+  pub fn get_compilation_hooks(id: CompilationId) -> Arc<RwLock<SplitChunksPluginHooks>> {
+    COMPILATION_HOOKS_MAP.entry(id).or_default().clone()
+  }
+
+  pub fn get_compilation_hooks_mut(id: CompilationId) -> Arc<RwLock<SplitChunksPluginHooks>> {
+    COMPILATION_HOOKS_MAP.entry(id).or_default().clone()
+  }
+
+  pub fn clear_compilation_hooks(id: CompilationId) {
+    COMPILATION_HOOKS_MAP.remove(&id);
+  }
+
   pub fn new(options: PluginOptions) -> Self {
     tracing::debug!("Create `SplitChunksPlugin` with {:#?}", options);
     Self::new_inner(
@@ -91,6 +121,21 @@ impl SplitChunksPlugin {
   }
   #[instrument(name = "Compilation:SplitChunks",target=TRACING_BENCH_TARGET, skip_all)]
   async fn inner_impl(&self, compilation: &mut Compilation) -> Result<()> {
+    let separate_css = if let Some(hooks) = COMPILATION_HOOKS_MAP.get(&compilation.id()) {
+      let hooks = hooks.read().await;
+      if hooks.separate_css_source_types.is_empty() {
+        false
+      } else {
+        hooks
+          .separate_css_source_types
+          .call(compilation)
+          .await?
+          .unwrap_or(false)
+      }
+    } else {
+      false
+    };
+
     let logger = compilation.get_logger(self.name());
     let start = logger.time("prepare module data");
 
@@ -103,7 +148,26 @@ impl SplitChunksPlugin {
     // Use the precomputed identifier hash first to avoid repeated long string comparisons.
     all_modules.sort_unstable_by_key(|module| (module.precomputed_hash(), *module));
 
-    let module_sizes = get_module_sizes(all_modules.par_iter().copied(), compilation);
+    let dual_css_js_modules = if separate_css {
+      let module_graph = compilation.get_module_graph();
+      all_modules
+        .iter()
+        .copied()
+        .filter(|mid| {
+          module_graph
+            .module_by_identifier(mid)
+            .is_some_and(|m| is_dual_css_js_module(m.as_ref(), module_graph))
+        })
+        .collect()
+    } else {
+      IdentifierSet::default()
+    };
+
+    let module_sizes = get_module_sizes_with_css_separation(
+      all_modules.par_iter().copied(),
+      compilation,
+      separate_css,
+    );
     let mut module_chunks = Self::get_module_chunks(&all_modules, compilation);
     let module_indices = all_modules
       .iter()
@@ -601,6 +665,7 @@ impl SplitChunksPlugin {
         self.move_modules_to_new_chunk_and_remove_from_old_chunks(
           &placed_module_chunks,
           new_chunk,
+          &dual_css_js_modules,
           compilation,
         );
 
@@ -689,6 +754,10 @@ impl Plugin for SplitChunksPlugin {
       .optimize_chunks
       .tap(optimize_chunks::new(self));
     Ok(())
+  }
+
+  fn clear_cache(&self, id: CompilationId) {
+    Self::clear_compilation_hooks(id);
   }
 }
 

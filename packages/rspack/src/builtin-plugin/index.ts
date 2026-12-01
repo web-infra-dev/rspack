@@ -53,6 +53,7 @@ export * from './InlineExportsPlugin';
 export * from './JavascriptModulesPlugin';
 export * from './JsLoaderRspackPlugin';
 export * from './JsonModulesPlugin';
+export * from './LegacyCssChunkingPlugin';
 export * from './LibManifestPlugin';
 export * from './LightningCssMinimizerRspackPlugin';
 export * from './LightningCssMinimizerRspackPlugin';

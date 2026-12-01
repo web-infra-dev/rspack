@@ -1,8 +1,8 @@
 use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, IdentifierSet, SsoHashSet};
 use rspack_core::{
-  Chunk, ChunkSplitData, ChunkUkey, Compilation, ModuleIdentifier, incremental::Mutation,
-  module_chunk_condition,
+  Chunk, ChunkGraph, ChunkSplitData, ChunkUkey, Compilation, ModuleGraph, ModuleIdentifier,
+  SourceType, incremental::Mutation, module_chunk_condition,
 };
 use rspack_error::Result;
 use rustc_hash::FxHashSet;
@@ -23,6 +23,42 @@ fn put_split_chunk_reason(
     chunk_reason.push_str(&reason);
   } else {
     *chunk_reason = Some(reason);
+  }
+}
+
+fn move_dual_css_js_module(
+  chunk_graph: &mut ChunkGraph,
+  module_graph: &ModuleGraph,
+  mid: ModuleIdentifier,
+  source_chunks: &[ChunkUkey],
+  new_chunk: ChunkUkey,
+) {
+  let Some(module) = module_graph.module_by_identifier(&mid) else {
+    return;
+  };
+  let css_types: FxHashSet<SourceType> = module
+    .source_types(module_graph)
+    .iter()
+    .copied()
+    .filter(|ty| matches!(ty, SourceType::Css | SourceType::CssImport))
+    .collect();
+  for old_chunk in source_chunks {
+    let mut remaining = chunk_graph.get_chunk_module_source_types(old_chunk, module, module_graph);
+    remaining.retain(|ty| !matches!(ty, SourceType::Css | SourceType::CssImport));
+    if remaining.is_empty() {
+      chunk_graph.disconnect_chunk_and_module(old_chunk, mid);
+    } else {
+      chunk_graph.set_chunk_modules_source_types(old_chunk, mid, remaining);
+    }
+  }
+  if chunk_graph.is_module_in_chunk(&mid, new_chunk) {
+    let mut target_types =
+      chunk_graph.get_chunk_module_source_types(&new_chunk, module, module_graph);
+    target_types.extend(css_types);
+    chunk_graph.set_chunk_modules_source_types(&new_chunk, mid, target_types);
+  } else {
+    chunk_graph.connect_chunk_and_module(new_chunk, mid);
+    chunk_graph.set_chunk_modules_source_types(&new_chunk, mid, css_types);
   }
 }
 
@@ -254,19 +290,37 @@ impl SplitChunksPlugin {
     &self,
     placed_module_chunks: &ModuleChunkMap,
     new_chunk: ChunkUkey,
+    dual_css_js_modules: &IdentifierSet,
     compilation: &mut Compilation,
   ) {
+    let module_graph = compilation.build_module_graph_artifact.get_module_graph();
     let chunk_graph = &mut compilation.build_chunk_graph_artifact.chunk_graph;
     if let ModuleChunkMap::Shared { modules, chunks } = placed_module_chunks {
-      let modules = modules.iter().copied().collect::<Vec<_>>();
       let chunks = chunks
         .iter()
         .filter(|chunk| **chunk != new_chunk)
         .copied()
         .collect::<Vec<_>>();
-      if !chunks.is_empty() {
+      if chunks.is_empty() {
+        return;
+      }
+      if dual_css_js_modules.is_empty() {
+        let modules = modules.iter().copied().collect::<Vec<_>>();
         chunk_graph.disconnect_chunks_and_modules(&chunks, &modules);
         chunk_graph.connect_chunk_and_modules(new_chunk, &modules);
+        return;
+      }
+      let mut normal_modules = Vec::with_capacity(modules.len());
+      for mid in modules {
+        if dual_css_js_modules.contains(mid) {
+          move_dual_css_js_module(chunk_graph, module_graph, *mid, &chunks, new_chunk);
+        } else {
+          normal_modules.push(*mid);
+        }
+      }
+      if !normal_modules.is_empty() {
+        chunk_graph.disconnect_chunks_and_modules(&chunks, &normal_modules);
+        chunk_graph.connect_chunk_and_modules(new_chunk, &normal_modules);
       }
       return;
     }
@@ -276,7 +330,24 @@ impl SplitChunksPlugin {
     };
     let module_count = module_chunks.len();
     let mut module_identifiers = Vec::with_capacity(module_count);
-    let mut move_module = |module: &ModuleIdentifier, chunks: &FxHashSet<ChunkUkey>| {
+    for (module, chunks) in module_chunks {
+      if dual_css_js_modules.contains(module) {
+        let source_chunks: Vec<ChunkUkey> = chunks
+          .iter()
+          .filter(|chunk| **chunk != new_chunk)
+          .copied()
+          .collect();
+        if !source_chunks.is_empty() {
+          move_dual_css_js_module(
+            chunk_graph,
+            module_graph,
+            *module,
+            &source_chunks,
+            new_chunk,
+          );
+        }
+        continue;
+      }
       let mut has_source_placement = false;
       for chunk in chunks {
         if *chunk != new_chunk {
@@ -287,10 +358,6 @@ impl SplitChunksPlugin {
       if has_source_placement {
         module_identifiers.push(*module);
       }
-    };
-
-    for (module, chunks) in module_chunks {
-      move_module(module, chunks);
     }
 
     chunk_graph.connect_chunk_and_modules(new_chunk, &module_identifiers);

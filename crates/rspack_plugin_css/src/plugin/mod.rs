@@ -22,7 +22,7 @@ pub struct CssOrderConflicts {
 }
 
 impl CssPlugin {
-  pub(crate) fn get_ordered_chunk_css_modules<'a>(
+  pub fn get_ordered_chunk_css_modules<'a>(
     chunk: &Chunk,
     compilation: &Compilation,
     mut css_import_modules: Vec<&'a dyn Module>,

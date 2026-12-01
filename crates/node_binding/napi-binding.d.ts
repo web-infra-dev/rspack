@@ -578,6 +578,7 @@ export declare enum BuiltinPluginName {
   ModuleInfoHeaderPlugin = 'ModuleInfoHeaderPlugin',
   HttpUriPlugin = 'HttpUriPlugin',
   CssChunkingPlugin = 'CssChunkingPlugin',
+  LegacyCssChunkingPlugin = 'LegacyCssChunkingPlugin',
   RscServerPlugin = 'RscServerPlugin',
   RscClientPlugin = 'RscClientPlugin',
 }
@@ -2731,6 +2732,10 @@ export interface RawLazyCompilationOption {
   imports: boolean
   client: string
   collectReservedExternals: (layer?: string | null) => string[]
+}
+
+export interface RawLegacyCssChunkingPluginOptions {
+  ignoreOrder?: boolean
 }
 
 export interface RawLibManifestPluginOptions {

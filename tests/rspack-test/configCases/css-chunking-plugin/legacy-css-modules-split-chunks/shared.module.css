@@ -1,0 +1,23 @@
+.sharedTitle {
+  color: rgb(255, 0, 0);
+  background-color: rgb(245, 245, 245);
+  border: 1px solid rgb(200, 200, 200);
+  padding: 12px 16px 14px 18px;
+  margin: 10px 12px 14px 16px;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0.02em;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
+  transition: color 0.2s ease, background-color 0.2s ease, border-color 0.2s ease;
+  min-width: 120px;
+  min-height: 40px;
+  max-width: 640px;
+  opacity: 0.98;
+  cursor: pointer;
+}

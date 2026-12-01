@@ -7,7 +7,7 @@ use derive_more::Debug;
 use futures::future::BoxFuture;
 use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, IdentifierSet};
-use rspack_core::{ChunkUkey, Compilation, Module, ModuleIdentifier, SourceType};
+use rspack_core::{ChunkUkey, Compilation, Module, ModuleGraph, ModuleIdentifier, SourceType};
 use rspack_error::Result;
 use rspack_regex::RspackRegex;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -254,9 +254,25 @@ impl DerefMut for SplitChunkSizes {
   }
 }
 
+pub(crate) fn is_dual_css_js_module(module: &dyn Module, module_graph: &ModuleGraph) -> bool {
+  let source_types = module.source_types(module_graph);
+  source_types.contains(&SourceType::JavaScript)
+    && source_types
+      .iter()
+      .any(|ty| matches!(ty, SourceType::Css | SourceType::CssImport))
+}
+
 pub fn get_module_sizes<T: ParallelIterator<Item = ModuleIdentifier>>(
   all_modules: T,
   compilation: &Compilation,
+) -> ModuleSizes {
+  get_module_sizes_with_css_separation(all_modules, compilation, false)
+}
+
+pub(crate) fn get_module_sizes_with_css_separation<T: ParallelIterator<Item = ModuleIdentifier>>(
+  all_modules: T,
+  compilation: &Compilation,
+  separate_css: bool,
 ) -> ModuleSizes {
   let module_graph = compilation.get_module_graph();
   all_modules
@@ -264,9 +280,11 @@ pub fn get_module_sizes<T: ParallelIterator<Item = ModuleIdentifier>>(
       let module = module_graph
         .module_by_identifier(&module)
         .expect("should have module");
+      let separate = separate_css && is_dual_css_js_module(module.as_ref(), module_graph);
       let sizes = module
         .source_types(module_graph)
         .iter()
+        .filter(|ty| !separate || matches!(ty, SourceType::Css | SourceType::CssImport))
         .map(|ty| (*ty, module.size(Some(ty))))
         .collect::<FxHashMap<_, _>>();
       (

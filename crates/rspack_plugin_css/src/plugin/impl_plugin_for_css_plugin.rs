@@ -9,9 +9,9 @@ use rspack_core::{
   CompilationContentHash, CompilationId, CompilationParams, CompilationRenderManifest,
   CompilationRuntimeRequirementInTree, CompilerCompilation, CssBuildInfo, CssModuleRenderCondition,
   DependencyType, ManifestAssetType, Module, ModuleFactoryCreateData, ModuleGraph,
-  ModuleRuleEffect, ModuleType, NormalModuleCreateData, NormalModuleFactoryAfterResolve,
-  NormalModuleFactoryModule, ParserAndGenerator, PathData, Plugin, PublicPath, RenderManifestEntry,
-  RuntimeGlobals, RuntimeModule, RuntimeModuleExt, SourceType,
+  ModuleIdentifier, ModuleRuleEffect, ModuleType, NormalModuleCreateData,
+  NormalModuleFactoryAfterResolve, NormalModuleFactoryModule, ParserAndGenerator, PathData, Plugin,
+  PublicPath, RenderManifestEntry, RuntimeGlobals, RuntimeModule, RuntimeModuleExt, SourceType,
   css_module_render_conditions_identifier, get_css_chunk_filename_template, is_source_equal,
   rspack_sources::{BoxSource, CachedSource, ReplaceSource, Source, SourceExt},
 };
@@ -65,6 +65,83 @@ impl CssPlugin {
     COMPILATION_HOOKS_MAP.entry(id).or_default().clone()
   }
 
+  pub fn clear_compilation_hooks(id: CompilationId) {
+    COMPILATION_HOOKS_MAP.remove(&id);
+  }
+
+  async fn resolve_ordered_chunk_css_modules<'a>(
+    compilation: &'a Compilation,
+    mg: &'a ModuleGraph,
+    chunk: &Chunk,
+    css_import_modules: Vec<&'a dyn Module>,
+    css_modules: Vec<&'a dyn Module>,
+    hooks: &CssModulesPluginHooks,
+    output_path: Option<&str>,
+  ) -> Result<(Vec<&'a dyn Module>, Vec<Diagnostic>, Vec<ModuleIdentifier>)> {
+    if !hooks.order_modules.is_empty()
+      && (!css_import_modules.is_empty() || !css_modules.is_empty())
+    {
+      let css_import_ids: Vec<ModuleIdentifier> =
+        css_import_modules.iter().map(|m| m.identifier()).collect();
+      let css_ids: Vec<ModuleIdentifier> = css_modules.iter().map(|m| m.identifier()).collect();
+      if let Some(ordered) = hooks
+        .order_modules
+        .call(
+          compilation,
+          &chunk.ukey(),
+          &css_import_ids,
+          &css_ids,
+          output_path,
+        )
+        .await?
+      {
+        let modules = ordered
+          .modules
+          .into_iter()
+          .filter_map(|id| mg.module_by_identifier(&id).map(|m| m.as_ref()))
+          .collect();
+        return Ok((modules, ordered.diagnostics, ordered.conflict_hash_ids));
+      }
+    }
+
+    let (ordered_css_modules, conflicts) =
+      Self::get_ordered_chunk_css_modules(chunk, compilation, css_import_modules, css_modules);
+    let mut diagnostics = vec![];
+    if let Some(output_path) = output_path
+      && let Some(conflicts) = conflicts
+    {
+      diagnostics.extend(conflicts.into_iter().map(|conflict| {
+        let chunk = compilation
+          .build_chunk_graph_artifact
+          .chunk_by_ukey
+          .expect_get(&conflict.chunk);
+
+        let failed_module = mg
+          .module_by_identifier(&conflict.failed_module)
+          .expect("should have module");
+        let selected_module = mg
+          .module_by_identifier(&conflict.selected_module)
+          .expect("should have module");
+
+        let mut diagnostic = Diagnostic::warn(
+          "Conflicting order".into(),
+          format!(
+            "chunk {}\nConflicting order between {} and {}",
+            chunk
+              .name()
+              .unwrap_or(chunk.id().expect("should have chunk id").as_str()),
+            failed_module.readable_identifier(&compilation.options.context),
+            selected_module.readable_identifier(&compilation.options.context)
+          ),
+        );
+        diagnostic.file = Some(output_path.to_owned().into());
+        diagnostic.chunk = Some(chunk.ukey().as_u32());
+        diagnostic
+      }));
+    }
+    Ok((ordered_css_modules, diagnostics, vec![]))
+  }
+
   fn get_chunk_unused_local_idents(
     compilation: &Compilation,
     chunk: &Chunk,
@@ -97,8 +174,16 @@ impl CssPlugin {
   ) -> Result<(BoxSource, Vec<Diagnostic>)> {
     let css_plugin_hooks = Self::get_compilation_hooks(compilation.id());
     let hooks = css_plugin_hooks.borrow();
-    let (ordered_css_modules, conflicts) =
-      Self::get_ordered_chunk_css_modules(chunk, compilation, css_import_modules, css_modules);
+    let (ordered_css_modules, diagnostics, _) = Self::resolve_ordered_chunk_css_modules(
+      compilation,
+      mg,
+      chunk,
+      css_import_modules,
+      css_modules,
+      &hooks,
+      Some(output_path),
+    )
+    .await?;
     let source =
       Self::render_chunk_to_source(compilation, chunk, &ordered_css_modules, &hooks).await?;
 
@@ -114,37 +199,6 @@ impl CssPlugin {
     } else {
       source.boxed()
     };
-    let mut diagnostics = vec![];
-    if let Some(conflicts) = conflicts {
-      diagnostics.extend(conflicts.into_iter().map(|conflict| {
-        let chunk = compilation
-          .build_chunk_graph_artifact
-          .chunk_by_ukey
-          .expect_get(&conflict.chunk);
-
-        let failed_module = mg
-          .module_by_identifier(&conflict.failed_module)
-          .expect("should have module");
-        let selected_module = mg
-          .module_by_identifier(&conflict.selected_module)
-          .expect("should have module");
-
-        let mut diagnostic = Diagnostic::warn(
-          "Conflicting order".into(),
-          format!(
-            "chunk {}\nConflicting order between {} and {}",
-            chunk
-              .name()
-              .unwrap_or(chunk.id().expect("should have chunk id").as_str()),
-            failed_module.readable_identifier(&compilation.options.context),
-            selected_module.readable_identifier(&compilation.options.context)
-          ),
-        );
-        diagnostic.file = Some(output_path.to_owned().into());
-        diagnostic.chunk = Some(chunk.ukey().as_u32());
-        diagnostic
-      }));
-    }
     Ok((source, diagnostics))
   }
 
@@ -507,8 +561,18 @@ async fn content_hash(
     .build_chunk_graph_artifact
     .chunk_graph
     .get_chunk_modules_by_source_type(chunk_ukey, SourceType::Css, module_graph);
-  let (ordered_modules, _) =
-    Self::get_ordered_chunk_css_modules(chunk, compilation, css_import_modules, css_modules);
+  let css_plugin_hooks = Self::get_compilation_hooks(compilation.id());
+  let hooks = css_plugin_hooks.borrow();
+  let (ordered_modules, _, conflict_hash_ids) = Self::resolve_ordered_chunk_css_modules(
+    compilation,
+    module_graph,
+    chunk,
+    css_import_modules,
+    css_modules,
+    &hooks,
+    None,
+  )
+  .await?;
   let hasher = hashes
     .entry(SourceType::Css)
     .or_insert_with(|| RspackHasher::from(&compilation.options.output));
@@ -529,6 +593,13 @@ async fn content_hash(
         id.hash(hasher);
       }
     });
+
+  if !conflict_hash_ids.is_empty() {
+    " ".hash(hasher);
+    for id in conflict_hash_ids {
+      id.hash(hasher);
+    }
+  }
 
   Ok(())
 }
@@ -673,6 +744,6 @@ impl Plugin for CssPlugin {
   }
 
   fn clear_cache(&self, id: CompilationId) {
-    COMPILATION_HOOKS_MAP.remove(&id);
+    Self::clear_compilation_hooks(id);
   }
 }

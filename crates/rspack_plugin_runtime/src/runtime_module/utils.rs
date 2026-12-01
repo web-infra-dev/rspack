@@ -99,10 +99,10 @@ pub fn render_chunk_loading_hmr_state_expression(
 }
 
 pub fn chunk_has_css(chunk: &ChunkUkey, compilation: &Compilation) -> bool {
-  compilation
-    .build_chunk_graph_artifact
-    .chunk_graph
-    .has_chunk_module_by_source_type(chunk, SourceType::Css, compilation.get_module_graph())
+  let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
+  let module_graph = compilation.get_module_graph();
+  chunk_graph.has_chunk_module_by_source_type(chunk, SourceType::Css, module_graph)
+    || chunk_graph.has_chunk_module_by_source_type(chunk, SourceType::CssImport, module_graph)
 }
 
 pub async fn get_output_dir(

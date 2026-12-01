@@ -1,0 +1,22 @@
+.bClass {
+  color: rgb(44, 55, 66);
+  background-color: rgb(231, 232, 233);
+  border: 1px solid rgb(170, 171, 172);
+  padding: 11px 15px 13px 17px;
+  margin: 9px 11px 13px 15px;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0.02em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  box-shadow: 0 3px 5px rgba(0, 0, 0, 0.12);
+  transition: color 0.2s ease, background-color 0.2s ease, border-color 0.2s ease;
+  min-width: 110px;
+  min-height: 38px;
+  max-width: 540px;
+  opacity: 0.97;
+  cursor: pointer;
+}

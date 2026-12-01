@@ -1,0 +1,22 @@
+.cClass {
+  color: rgb(77, 88, 99);
+  background-color: rgb(221, 222, 223);
+  border: 1px solid rgb(160, 161, 162);
+  padding: 12px 16px 14px 18px;
+  margin: 10px 12px 14px 16px;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.55;
+  letter-spacing: 0.03em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  box-shadow: 0 4px 6px rgba(0, 0, 0, 0.14);
+  transition: color 0.25s ease, background-color 0.25s ease, border-color 0.25s ease;
+  min-width: 120px;
+  min-height: 40px;
+  max-width: 560px;
+  opacity: 0.95;
+  cursor: pointer;
+}
