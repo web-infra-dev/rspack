@@ -286,8 +286,6 @@ type Stats = boolean | StatsOptions | StatsPresets;
 
 是否展示模块的引入来源信息。
 
-在 `chunks[].modules[].reasons` 中，每条引入原因的 `active` 根据所在 chunk 的 runtime 计算。同一模块在不同 chunk 中可能报告不同的活动状态。
-
 ### stats.reasonsSpace
 
 <PropertyType type="number" defaultValueList={[{ defaultValue: '15' }]} />

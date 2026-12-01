@@ -29,9 +29,9 @@ use crate::{
 };
 
 mod module_data;
-mod packed_reasons;
+mod reason_data;
 use module_data::{JsStatsModuleData, ModuleTable};
-use packed_reasons::{JsStatsReasonTable, PackedReasons, ReasonRequests};
+use reason_data::{JsStatsReasonTable, PackedReasons, ReasonRequests};
 
 // Converted descriptors shared for one to_json call. Individual rows are
 // converted in short-lived handle scopes, so the cache keeps references.
@@ -470,7 +470,7 @@ impl<'a> ModuleSnapshot<'a> {
       })
       .transpose()?;
     // A reason may register a descriptor before the issuer does.
-    packed_reasons::seed_descriptors(env, reason_descriptors)?;
+    reason_data::seed_descriptors(env, reason_descriptors)?;
     let issuer_descriptor = stats.issuer.map(|identifier| {
       JsModuleDescriptor {
         identifier: identifier.into(),

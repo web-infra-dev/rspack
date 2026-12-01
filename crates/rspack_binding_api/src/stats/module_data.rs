@@ -9,7 +9,7 @@ use rspack_core::{StatsModule, StatsUsedExports};
 
 use super::{
   AtomVecWrapper, JsModuleDescriptorWrapper, ModuleSnapshot,
-  packed_reasons::{PackedReasons, ReasonIndices, reason_indices, seed_descriptors},
+  reason_data::{PackedReasons, ReasonIndices, reason_indices, seed_descriptors},
   with_stats_handle_scope,
 };
 
