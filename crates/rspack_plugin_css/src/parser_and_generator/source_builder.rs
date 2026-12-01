@@ -19,7 +19,7 @@ pub(crate) struct CssSourceBuilder {
 
 impl Default for CssSourceBuilder {
   fn default() -> Self {
-    Self::new(true, true, Default::default())
+    Self::new(true, true, Context::from(""))
   }
 }
 

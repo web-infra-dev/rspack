@@ -207,7 +207,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for URLPlugin {
       exclude: magic_comment_options.get_exclude(),
       category: DependencyCategory::Url,
       request,
-      context: get_context(parser.resource_data).to_string(),
+      context: get_context(parser.resource_data),
       compiler_context: parser.compiler_options.context.clone(),
       replaces: result.replaces,
       start: expr.span(ast).real_lo(),

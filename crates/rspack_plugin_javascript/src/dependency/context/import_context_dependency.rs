@@ -1,7 +1,7 @@
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::Identifier;
 use rspack_core::{
-  AsModuleDependency, ContextDependency, ContextOptions, Dependency, DependencyCategory,
+  AsModuleDependency, Context, ContextDependency, ContextOptions, Dependency, DependencyCategory,
   DependencyCodeGeneration, DependencyId, DependencyRange, DependencyTemplate,
   DependencyTemplateType, DependencyType, ExportsInfoArtifact, ImportAttributes, ModuleGraph,
   ModuleGraphCacheArtifact, ReferencedSpecifier, ResourceIdentifier, TemplateContext,
@@ -112,7 +112,7 @@ impl ContextDependency for ImportContextDependency {
     &self.options.request
   }
 
-  fn get_context(&self) -> Option<&str> {
+  fn get_context(&self) -> Option<&Context> {
     None
   }
 

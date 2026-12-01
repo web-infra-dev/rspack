@@ -14,12 +14,12 @@ pub struct JsContextModuleFactoryBeforeResolveData(Box<BeforeResolveData>);
 impl JsContextModuleFactoryBeforeResolveData {
   #[napi(getter)]
   pub fn context(&self) -> &str {
-    &self.0.context
+    self.0.context.as_str()
   }
 
   #[napi(setter)]
   pub fn set_context(&mut self, context: String) {
-    self.0.context = context;
+    self.0.context = context.into();
   }
 
   #[napi(getter)]
@@ -129,12 +129,12 @@ impl JsContextModuleFactoryAfterResolveData {
 
   #[napi(getter)]
   pub fn context(&self) -> &str {
-    &self.0.context
+    self.0.context.as_str()
   }
 
   #[napi(setter)]
   pub fn set_context(&mut self, context: String) {
-    self.0.context = context;
+    self.0.context = context.into();
   }
 
   #[napi(getter)]

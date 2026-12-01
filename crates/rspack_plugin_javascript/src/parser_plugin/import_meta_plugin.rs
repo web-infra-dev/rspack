@@ -68,7 +68,7 @@ fn create_import_meta_resolve_context_dependency(
     pattern: context_reg_exp(&result.reg, "", None, parser).into(),
     category: DependencyCategory::Esm,
     request,
-    context: get_context(parser.resource_data).to_string(),
+    context: get_context(parser.resource_data),
     compiler_context: parser.compiler_options.context.clone(),
     replaces: result.replaces,
     start,

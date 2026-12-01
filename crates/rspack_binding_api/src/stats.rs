@@ -175,7 +175,8 @@ pub struct JsStatsError<'a> {
   pub chunk_entry: Option<bool>,
   pub chunk_initial: Option<bool>,
   pub loc: Option<String>,
-  pub file: Option<&'a str>,
+  #[napi(ts_type = "string")]
+  pub file: Option<CowStrWrapper<'a>>,
   pub chunk_id: Option<&'a str>,
   pub details: Option<String>,
   pub stack: Option<String>,
@@ -197,7 +198,9 @@ impl<'a> From<rspack_core::StatsError<'a>> for JsStatsError<'a> {
       message: stats.message,
       code: stats.code,
       loc: stats.loc,
-      file: stats.file.map(|f| f.as_str()),
+      file: stats
+        .file
+        .map(|file| CowStrWrapper::new(file.to_string_lossy())),
       chunk_name: stats.chunk_name,
       chunk_entry: stats.chunk_entry,
       chunk_initial: stats.chunk_initial,

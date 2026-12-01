@@ -128,7 +128,7 @@ fn collect_processed_modules<'a>(
 )]
 async fn optimize_dependencies(
   &self,
-  _compilation: &Compilation,
+  compilation: &Compilation,
   _side_effects_optimize_artifact: &mut SideEffectsOptimizeArtifact,
   build_module_graph_artifact: &mut BuildModuleGraphArtifact,
   exports_info_artifact: &mut ExportsInfoArtifact,
@@ -160,7 +160,7 @@ async fn optimize_dependencies(
             // Use the readable_identifier to extract the share key
             // The share key is part of the identifier string in format "consume shared module ({share_scope}) {share_key}@..."
             let identifier =
-              consume_shared_module.readable_identifier(&rspack_core::Context::default());
+              consume_shared_module.readable_identifier(&compilation.options.context);
             let identifier_str = identifier.to_string();
             let parts: Vec<&str> = identifier_str.split(") ").collect();
             if parts.len() < 2 {

@@ -53,7 +53,7 @@ impl ModuleFactoryCreateData {
     } else {
       &build_context.compiler_options.context
     }
-    .into();
+    .clone();
     let issuer_layer = dependency.get_layer().or(issuer_layer.as_ref()).cloned();
     let request = dependency
       .as_module_dependency()

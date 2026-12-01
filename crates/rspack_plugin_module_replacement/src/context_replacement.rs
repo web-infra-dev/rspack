@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use rspack_core::{
-  AfterResolveResult, BeforeResolveResult, ContextElementDependency, ContextMode,
+  AfterResolveResult, BeforeResolveResult, Context, ContextElementDependency, ContextMode,
   ContextModuleFactoryAfterResolve, ContextModuleFactoryBeforeResolve, ContextModuleOptions,
   ContextModulePattern, DependencyId, DependencyType, Plugin,
 };
@@ -92,6 +92,10 @@ async fn cmf_after_resolve(&self, mut result: AfterResolveResult) -> Result<Afte
       data.resolve_dependencies = Arc::new(move |options: ContextModuleOptions| {
         let new_content_create_context_map = new_content_create_context_map.clone();
         Box::pin(async move {
+          let context = options
+            .resource
+            .map(Context::from)
+            .unwrap_or_else(|| Context::from(""));
           let deps = new_content_create_context_map
             .iter()
             .map(|(key, value)| {
@@ -103,7 +107,7 @@ async fn cmf_after_resolve(&self, mut result: AfterResolveResult) -> Result<Afte
               );
 
               let resource_identifier = ContextElementDependency::create_resource_identifier(
-                options.resource.as_str(),
+                context.as_str(),
                 &request,
                 options.context_options.attributes.as_ref(),
               );
@@ -116,7 +120,7 @@ async fn cmf_after_resolve(&self, mut result: AfterResolveResult) -> Result<Afte
                 request,
                 user_request: key.clone(),
                 category: options.context_options.category,
-                context: options.resource.clone().into(),
+                context: context.clone(),
                 layer: options.layer.clone(),
                 resource_identifier,
                 attributes: options.context_options.attributes.clone(),

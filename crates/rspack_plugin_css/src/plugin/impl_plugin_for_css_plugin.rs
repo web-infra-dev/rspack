@@ -7,11 +7,11 @@ use rspack_collections::IdentifierMap;
 use rspack_core::{
   AssetInfo, BoxModule, Chunk, ChunkGraph, ChunkKind, ChunkUkey, Compilation,
   CompilationContentHash, CompilationId, CompilationParams, CompilationRenderManifest,
-  CompilationRuntimeRequirementInTree, CompilerCompilation, CssBuildInfo, CssModuleRenderCondition,
-  DependencyType, ManifestAssetType, Module, ModuleFactoryCreateData, ModuleGraph,
-  ModuleRuleEffect, ModuleType, NormalModuleCreateData, NormalModuleFactoryAfterResolve,
-  NormalModuleFactoryModule, ParserAndGenerator, PathData, Plugin, PublicPath, RenderManifestEntry,
-  RuntimeGlobals, RuntimeModule, RuntimeModuleExt, SourceType,
+  CompilationRuntimeRequirementInTree, CompilerCompilation, Context, CssBuildInfo,
+  CssModuleRenderCondition, DependencyType, ManifestAssetType, Module, ModuleFactoryCreateData,
+  ModuleGraph, ModuleRuleEffect, ModuleType, NormalModuleCreateData,
+  NormalModuleFactoryAfterResolve, NormalModuleFactoryModule, ParserAndGenerator, PathData, Plugin,
+  PublicPath, RenderManifestEntry, RuntimeGlobals, RuntimeModule, RuntimeModuleExt, SourceType,
   css_module_render_conditions_identifier, get_css_chunk_filename_template, is_source_equal,
   rspack_sources::{BoxSource, CachedSource, ReplaceSource, Source, SourceExt},
 };
@@ -140,7 +140,7 @@ impl CssPlugin {
             selected_module.readable_identifier(&compilation.options.context)
           ),
         );
-        diagnostic.file = Some(output_path.to_owned().into());
+        diagnostic.file = Some(output_path.into());
         diagnostic.chunk = Some(chunk.ukey().as_u32());
         diagnostic
       }));
@@ -189,7 +189,7 @@ impl CssPlugin {
           s.spawn(
             |(compilation, chunk, module, cur_source, render_conditions, hooks)| async move {
               let mut post_module_container = {
-                let mut builder = CssSourceBuilder::new(false, true, Default::default());
+                let mut builder = CssSourceBuilder::new(false, true, Context::from(""));
                 if builder.push_css_source(
                   cur_source.clone(),
                   &render_conditions,
@@ -258,7 +258,7 @@ impl CssPlugin {
       }
     }
 
-    let mut builder = CssSourceBuilder::new(false, true, Default::default());
+    let mut builder = CssSourceBuilder::new(false, true, Context::from(""));
     for module in ordered_css_modules {
       let identifier = module.identifier();
       if css_module_is_import_dependency(*module)
