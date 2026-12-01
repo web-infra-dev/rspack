@@ -15,6 +15,7 @@ import {
   canCreateDefaultStatsJson,
   createDefaultStatsJson,
 } from './stats/DefaultStatsFactoryPlugin';
+import { STATS_FOR_TO_STRING } from './stats/StatsFactory';
 import type { StatsCompilation } from './stats/statsFactoryUtils';
 
 export type {
@@ -163,6 +164,7 @@ export class Stats {
 
     const stats = statsFactory.create('compilation', this.compilation, {
       compilation: this.compilation,
+      [STATS_FOR_TO_STRING]: true,
       getStatsCompilation: (
         compilation: Compilation,
       ): binding.JsStatsCompilation => {

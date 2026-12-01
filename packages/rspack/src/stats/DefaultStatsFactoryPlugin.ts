@@ -41,6 +41,7 @@ import { makePathsRelative, parseResource } from '../util/identifier';
 import { type GroupConfig, smartGrouping } from '../util/smartGrouping';
 import {
   type KnownStatsFactoryContext,
+  STATS_FOR_TO_STRING,
   STATS_MODULE_LIST,
   STATS_MODULE_ROW,
   type StatsFactory,
@@ -710,6 +711,15 @@ const MODULE_REASON_EXTRACTORS = {
   },
 } satisfies SimpleExtractors['moduleReason'];
 
+function copyModuleSizesForPrint(sizes: Record<string, number>) {
+  const keys = Object.keys(sizes);
+  if (keys.length < 2) return { ...sizes };
+  // Match the historical tuple order before module groups accumulate their sizes.
+  const entries = keys.map((key) => [key, sizes[key]] as const);
+  entries.sort((a, b) => compareIds(b, a));
+  return Object.fromEntries(entries);
+}
+
 const SIMPLE_EXTRACTORS: SimpleExtractors = {
   compilation: {
     _: (
@@ -1285,7 +1295,11 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
       ) {
         object.size = module.size!;
         // The same snapshot can appear in multiple module lists.
-        object.sizes = { ...module.sizes };
+        const sizes = module.sizes;
+        object.sizes =
+          context[STATS_FOR_TO_STRING] && sizes
+            ? copyModuleSizesForPrint(sizes)
+            : { ...sizes };
       }
       object.built = module.built;
       object.codeGenerated = module.codeGenerated;
