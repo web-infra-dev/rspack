@@ -724,7 +724,6 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 
     let module_graph = compilation.get_module_graph();
     let mut remote_list = Vec::new();
-    let provided_remote_alias_map = self.options.remote_alias_map.clone();
     for module_id in remote_module_ids {
       let Some(module) = compilation.module_by_identifier(&module_id) else {
         continue;
@@ -742,7 +741,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
         }
       };
       let (entry, federation_container_name) =
-        if let Some(target) = provided_remote_alias_map.get(&alias) {
+        if let Some(target) = self.options.remote_alias_map.get(&alias) {
           let remote_container_name = if target.name.is_empty() {
             alias.clone()
           } else {
@@ -852,8 +851,8 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
     name: container_name.clone(),
     metaData: meta,
     shared,
-    remotes: remote_list.clone(),
-    exposes: exposes.clone(),
+    remotes: remote_list,
+    exposes,
   };
   // emit stats
   let stats_json = serde_json::to_string_pretty(&stats_root).expect("serialize stats");
@@ -864,17 +863,18 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
       Default::default(),
     ),
   );
-  // Build manifest from stats
-  let mut manifest_meta = stats_root.metaData.clone();
+  // Stats have been serialized, so the manifest can reuse their owned data.
+  let mut manifest_meta = stats_root.metaData;
   if let Some(build_info) = &mut manifest_meta.build_info {
     build_info.target = None;
     build_info.plugins = None;
   }
   let manifest = ManifestRoot {
-    id: stats_root.id.clone(),
-    name: stats_root.name.clone(),
+    id: stats_root.id,
+    name: stats_root.name,
     metaData: manifest_meta,
-    exposes: exposes
+    exposes: stats_root
+      .exposes
       .into_iter()
       .map(|e| ManifestExpose {
         id: e.id,
@@ -904,7 +904,8 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
         }
       })
       .collect(),
-    remotes: remote_list
+    remotes: stats_root
+      .remotes
       .into_iter()
       .map(|r| ManifestRemote {
         federationContainerName: r.federationContainerName,
