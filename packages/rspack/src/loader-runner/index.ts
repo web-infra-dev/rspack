@@ -1065,14 +1065,11 @@ export async function runLoaders(
     const parallelism = enableParallelism(currentLoaderObject);
     let loaderName: string | undefined;
 
-    if (traceData || parallelism) {
-      loaderName = extractLoaderName(currentLoaderObject!.request);
-    }
-
     if (traceData) {
+      loaderName = extractLoaderName(currentLoaderObject!.request);
       JavaScriptTracer.startAsync({
-        name: loaderName!,
-        trackName: loaderName!,
+        name: loaderName,
+        trackName: loaderName,
         processName: LOADER_PROCESS_NAME,
         uuid: traceData.uuid,
         args: traceData.args,
@@ -1083,7 +1080,7 @@ export async function runLoaders(
     if (parallelism) {
       result =
         (await pool.run(
-          loaderName!,
+          currentLoaderObject!.request,
           {
             loaderContext: getWorkerLoaderContext(),
             loaderState,
