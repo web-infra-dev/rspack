@@ -8,22 +8,26 @@ use std::{
 
 use notify::{
   Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
-  event::{ModifyKind, RenameMode},
+  event::{ModifyKind, RemoveKind, RenameMode},
 };
-use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
+#[cfg(any(feature = "testing", target_os = "macos", target_os = "windows"))]
+use rspack_paths::InternedPathMap;
+use rspack_paths::{InternedPath, InternedPathSet};
 
 #[cfg(any(feature = "testing", target_os = "macos", target_os = "windows"))]
-use self::plan::compute_recursive_roots;
+use self::plan::{commit_recursive_plans, compute_recursive_roots};
 pub(crate) use self::state::WatchBackendMode;
 #[cfg(feature = "testing")]
 pub use self::state::{MockBackend, WatchOp};
 use self::{
   plan::{
-    DirCache, PlannedTarget, collect_affected_anchors, collect_dirty, find_existing_directory,
-    plan_dirty_targets, resolve_anchor_chain,
+    DirCache, PlannedTarget, collect_affected_anchors, collect_dirty,
+    collect_evicted_and_stale_dirs, commit_non_recursive_plans, compute_logical_deltas,
+    compute_obsolete_slots, find_existing_directory, plan_dirty_targets, resolve_anchor_chain,
   },
   state::{
-    AliasRoutes, DEFAULT_MODE, InodeLookup, InvalidatedPaths, WatchBackend, WatchInner, WatchState,
+    AliasRoutes, DEFAULT_MODE, InvalidatedPaths, WatchBackend, WatchInner, WatchState,
+    warn_watch_source,
   },
 };
 use crate::{
@@ -165,15 +169,39 @@ impl WatchEventSource {
   }
 
   pub(crate) fn invalidate_path(&self, path: &InternedPath) {
-    let mut inv = self.invalidated.lock().expect("invalidation poisoned");
-    if !inv.all && inv.paths.insert(path.clone()) && inv.paths.len() >= MAX_INVALIDATED_PATHS {
-      inv.mark_all();
-    }
+    self.record_invalidation(path, true, false);
   }
 
   pub(crate) fn invalidate_all(&self) {
-    let mut inv = self.invalidated.lock().expect("invalidation poisoned");
+    let inv = &mut *self.invalidated.lock().expect("invalidation poisoned");
     inv.mark_all();
+  }
+
+  #[inline(never)]
+  fn record_invalidation(&self, path: &InternedPath, invalidate: bool, evict: bool) {
+    let evict = evict && self.is_non_recursive();
+    if !invalidate && !evict {
+      return;
+    }
+    let inv = &mut *self.invalidated.lock().expect("invalidation poisoned");
+    if invalidate {
+      insert_capped(&mut inv.paths, &mut inv.all, path.clone());
+    }
+    if evict {
+      insert_capped(
+        &mut inv.evicted_paths,
+        &mut inv.evicted_all,
+        normalize_dir_path(path),
+      );
+    }
+  }
+
+  fn evict_all(&self) {
+    if !self.is_non_recursive() {
+      return;
+    }
+    let inv = &mut *self.invalidated.lock().expect("invalidation poisoned");
+    inv.mark_evicted_all();
   }
 
   pub(crate) fn close(&self) {
@@ -230,14 +258,23 @@ impl WatchEventSource {
     result
   }
 
+  #[inline(never)]
   fn finish_context_install(
     &self,
     res: rspack_error::Result<Vec<InternedPath>>,
   ) -> rspack_error::Result<()> {
-    res
-      .inspect(|missing| missing.iter().for_each(|d| self.invalidate_path(d)))
-      .inspect_err(|_| self.invalidate_all())
-      .map(|_| ())
+    match res {
+      Ok(missing) => {
+        for d in missing {
+          self.invalidate_path(&d);
+        }
+        Ok(())
+      }
+      Err(err) => {
+        self.invalidate_all();
+        Err(err)
+      }
+    }
   }
 
   pub(crate) fn watch_context_subdirs(&self, dirs: &[InternedPath]) -> rspack_error::Result<()> {
@@ -261,12 +298,19 @@ impl WatchEventSource {
     self.alias_routes.sync_from(&mut inner.state);
   }
 
-  pub(crate) fn on_path_removed(&self, path: &InternedPath) {
+  pub(crate) fn on_path_removed(&self, path: &InternedPath, file_only_remove: bool) {
     if !self.is_non_recursive() {
       return;
     }
     let norm = normalize_dir_path(path);
     let mut inner = self.lock_inner();
+    if file_only_remove
+      && !inner.state.context_subdirs.contains(&norm)
+      && !inner.state.watched_path_to_slot.contains_key(&norm)
+      && !inner.state.logical_to_slot.contains_key(&norm)
+    {
+      return;
+    }
     remove_context_subdirs(&mut inner, std::slice::from_ref(&norm));
     let failed = inner.migrate_removed_watched_paths(&norm);
     self.alias_routes.sync_from(&mut inner.state);
@@ -274,6 +318,13 @@ impl WatchEventSource {
     if failed {
       self.invalidate_all();
     }
+  }
+
+  /// Re-establishes kernel watches at or below `dir` after `notify`'s inotify backend
+  /// silently evicted them on `MOVED_FROM` / `DELETE` / `DELETE_SELF` while the
+  /// directory was moved away and restored under the same path and inode (#93).
+  pub(crate) fn rebind_evicted_watches(&self, dir: &InternedPath) -> rspack_error::Result<()> {
+    self.refresh_watches_under(dir, true)
   }
 
   #[inline(never)]
@@ -306,11 +357,7 @@ impl WatchEventSource {
     }
     let res = install_context_subdirs_with_reclaim(&mut inner, &to_add, &to_remove);
     if res.is_ok() {
-      for dir in to_remove {
-        if inner.state.context_subdirs.remove(&dir) {
-          inner.state.adjust_logical_ref(&dir, -1);
-        }
-      }
+      inner.state.release_context_subdirs(&to_remove);
       inner.unwatch_zero_refs();
     }
     self.alias_routes.sync_from(&mut inner.state);
@@ -320,32 +367,63 @@ impl WatchEventSource {
 
   /// Re-checks the physical `(dev, ino)` of any active logical watches at or below `dir`
   /// and rebinds immediately when a directory was replaced under the same path (#16).
-  #[inline(never)]
   pub(crate) fn refresh_dir_watches_under(&self, dir: &InternedPath) -> rspack_error::Result<()> {
+    self.refresh_watches_under(dir, false)
+  }
+
+  #[inline(never)]
+  fn refresh_watches_under(
+    &self,
+    dir: &InternedPath,
+    mark_evicted: bool,
+  ) -> rspack_error::Result<()> {
     if !self.is_non_recursive() {
       return Ok(());
     }
     let norm = normalize_dir_path(dir);
     let mut inner = self.lock_inner();
-    let mut matching = Vec::new();
-    for p in inner.state.logical_to_slot.keys() {
-      if inner.state.logical_refs.get(p).copied().unwrap_or(0) > 0
-        && (*p == norm || p.as_path().starts_with(norm.as_path()))
-      {
-        matching.push(p.clone());
+    let mut targets = Vec::new();
+    let mut watched_paths = Vec::new();
+    if mark_evicted {
+      let state = &mut inner.state;
+      for (watched_path, &slot) in &state.watched_path_to_slot {
+        if (*watched_path == norm || watched_path.as_path().starts_with(norm.as_path()))
+          && let Some(pw) = state.physical_watches[slot].as_mut()
+          && pw.total_refs > 0
+        {
+          let target = if pw.logical_dirs.contains(watched_path) {
+            watched_path.clone()
+          } else if let Some(first) = pw.logical_dirs.iter().next() {
+            first.clone()
+          } else {
+            continue;
+          };
+          pw.evicted = true;
+          watched_paths.push(watched_path.clone());
+          targets.push(target);
+        }
+      }
+    } else {
+      for (p, &refs) in &inner.state.logical_refs {
+        if refs > 0 && (*p == norm || p.as_path().starts_with(norm.as_path())) {
+          targets.push(p.clone());
+        }
       }
     }
-    if matching.is_empty() {
+    if targets.is_empty() {
       return Ok(());
     }
     let mut missing = Vec::new();
     let mut err_out = None;
-    for watched in matching {
-      if let Err(err) = inner.ensure_logical_watch(&watched, RecursiveMode::NonRecursive) {
+    for (idx, target) in targets.into_iter().enumerate() {
+      if let Err(err) = inner.ensure_logical_watch(&target, RecursiveMode::NonRecursive) {
         if matches!(inner.backend, WatchBackend::Notify(_))
           && matches!(err.kind, notify::ErrorKind::PathNotFound)
         {
-          missing.push(watched);
+          if mark_evicted {
+            inner.migrate_removed_watched_paths(&watched_paths[idx]);
+          }
+          missing.push(target);
           continue;
         }
         err_out = Some(rspack_error::error!(err.to_string()));
@@ -354,6 +432,14 @@ impl WatchEventSource {
     }
     self.alias_routes.sync_from(&mut inner.state);
     drop(inner);
+    if mark_evicted && err_out.is_none() {
+      self
+        .invalidated
+        .lock()
+        .expect("invalidation poisoned")
+        .evicted_paths
+        .remove(&norm);
+    }
     for m in missing {
       self.invalidate_path(&m);
     }
@@ -393,7 +479,7 @@ impl WatchEventSource {
       let mut chain_ok = true;
       for dir in &new_dirs {
         if let Err(err) = inner.ensure_logical_watch(dir, RecursiveMode::NonRecursive) {
-          tracing::warn!(target: "rspack_watcher::watch_event_source", path = ?dir, "failed to advance anchor: {err:?}");
+          warn_watch_source(dir, "failed to advance anchor", &err);
           watch_failed = true;
           chain_ok = false;
           break;
@@ -459,70 +545,6 @@ fn ensure_watches_with_reclaim(
   Ok(())
 }
 
-/// Encodes signed per-directory refcount deltas in `InternedPathMap<usize>` via
-/// two's complement wrapping arithmetic to reuse the existing `usize` map type.
-fn compute_logical_deltas(
-  state: &WatchState,
-  plans: &[(InternedPath, Option<PlannedTarget>)],
-  obsolete_subdirs: &[InternedPath],
-) -> InternedPathMap<usize> {
-  let mut logical_deltas: InternedPathMap<usize> = InternedPathMap::default();
-  for (path, next) in plans {
-    for old_dir in state.held_dirs_for(path) {
-      let entry = logical_deltas.entry(old_dir).or_default();
-      *entry = entry.wrapping_sub(1);
-    }
-    if let Some(target) = next {
-      for new_dir in target.required_dirs() {
-        let entry = logical_deltas.entry(new_dir).or_default();
-        *entry = entry.wrapping_add(1);
-      }
-    }
-  }
-  for dir in obsolete_subdirs {
-    if state.context_subdirs.contains(dir) {
-      let entry = logical_deltas.entry(dir.clone()).or_default();
-      *entry = entry.wrapping_sub(1);
-    }
-  }
-  logical_deltas
-}
-
-#[inline(never)]
-fn compute_obsolete_slots(
-  inner: &WatchInner,
-  logical_deltas: &InternedPathMap<usize>,
-  needed_dirs: &InternedPathSet,
-) -> Vec<usize> {
-  let mut candidates = Vec::new();
-  for (slot, entry) in inner.state.physical_watches.iter().enumerate() {
-    let Some(pw) = entry else {
-      continue;
-    };
-    let mut delta: isize = 0;
-    for d in &pw.logical_dirs {
-      delta += logical_deltas.get(d).copied().unwrap_or(0) as isize;
-    }
-    if (pw.total_refs as isize) + delta <= 0 {
-      candidates.push(slot);
-    }
-  }
-  if candidates.is_empty() {
-    return candidates;
-  }
-  let mut needed_slots = vec![false; inner.state.physical_watches.len()];
-  for dir in needed_dirs {
-    let lookup = inner
-      .backend
-      .resolve_inode(dir, RecursiveMode::NonRecursive);
-    if let Some(slot) = inner.lookup_slot(dir, lookup) {
-      needed_slots[slot] = true;
-    }
-  }
-  candidates.retain(|&slot| !needed_slots[slot]);
-  candidates
-}
-
 #[inline(never)]
 fn sync_non_recursive(
   inner: &mut WatchInner,
@@ -539,30 +561,7 @@ fn sync_non_recursive(
       }
     }
   }
-  if invalidated.all || !invalidated.paths.is_empty() {
-    let mut stale_dirs = Vec::new();
-    for dir in inner.state.logical_to_slot.keys() {
-      let cur = inner.state.logical_refs.get(dir).copied().unwrap_or(0) as isize;
-      let post = cur + (logical_deltas.get(dir).copied().unwrap_or(0) as isize);
-      if post > 0
-        && (invalidated.all
-          || dir
-            .ancestors()
-            .any(|a| invalidated.paths.contains(&InternedPath::from(a))))
-      {
-        stale_dirs.push(dir.clone());
-      }
-    }
-    for dir in stale_dirs {
-      if inner
-        .backend
-        .resolve_inode(&dir, RecursiveMode::NonRecursive)
-        != InodeLookup::Missing
-      {
-        dirs.insert(dir);
-      }
-    }
-  }
+  collect_evicted_and_stale_dirs(inner, invalidated, &logical_deltas, &mut dirs);
   ensure_watches_with_reclaim(inner, &dirs, RecursiveMode::NonRecursive, |inner| {
     compute_obsolete_slots(inner, &logical_deltas, &dirs)
   })?;
@@ -605,75 +604,6 @@ fn sync_recursive_roots(
   Ok(())
 }
 
-fn commit_non_recursive_plans(
-  state: &mut WatchState,
-  plans: Vec<(InternedPath, Option<PlannedTarget>)>,
-  obsolete_subdirs: &[InternedPath],
-) {
-  for (path, next) in plans {
-    state.symlink_dependent_paths.remove(&path);
-    let old_dirs = state.held_dirs_for(&path);
-    state.clear_anchor_chain(&path);
-    state.subscription_targets.remove(&path);
-    for old_dir in old_dirs {
-      state.adjust_logical_ref(&old_dir, -1);
-    }
-    if let Some(target) = next {
-      if target.recheck {
-        state.symlink_dependent_paths.insert(path.clone());
-      }
-      if let (Some(root), Some(dirs)) = (target.anchor_root, target.anchor_dirs) {
-        for dir in &dirs {
-          state.adjust_logical_ref(dir, 1);
-        }
-        state.set_anchor_chain(&path, root, dirs);
-      } else if let Some(dir) = target.dir {
-        state.adjust_logical_ref(&dir, 1);
-        state.subscription_targets.insert(path, dir);
-      }
-    }
-  }
-  for dir in obsolete_subdirs {
-    if state.context_subdirs.remove(dir) {
-      state.adjust_logical_ref(dir, -1);
-    }
-  }
-}
-
-#[cfg(any(feature = "testing", target_os = "macos", target_os = "windows"))]
-fn commit_recursive_plans(
-  state: &mut WatchState,
-  plans: Vec<(InternedPath, Option<PlannedTarget>)>,
-  desired_roots: &InternedPathSet,
-) {
-  for (path, next) in plans {
-    state.symlink_dependent_paths.remove(&path);
-    if let Some(old_dir) = state.subscription_targets.remove(&path) {
-      state.adjust_recursive_ref(&old_dir, -1);
-    }
-    if let Some(target) = next {
-      if target.recheck {
-        state.symlink_dependent_paths.insert(path.clone());
-      }
-      if let Some(dir) = target.dir {
-        state.adjust_recursive_ref(&dir, 1);
-        state.subscription_targets.insert(path, dir);
-      }
-    }
-  }
-  for (dir, &slot) in &state.logical_to_slot {
-    let keep = usize::from(desired_roots.contains(dir));
-    if keep == 0 {
-      state.logical_refs.remove(dir);
-    } else {
-      state.logical_refs.insert(dir.clone(), 1);
-    }
-    if let Some(pw) = state.physical_watches[slot].as_mut() {
-      pw.total_refs = keep;
-    }
-  }
-}
-
 fn install_context_subdirs(
   inner: &mut WatchInner,
   dirs: &[InternedPath],
@@ -699,11 +629,7 @@ fn install_context_subdirs_with_reclaim(
           && !obsolete_subdirs.is_empty() =>
       {
         reclaimed = true;
-        for old in obsolete_subdirs {
-          if inner.state.context_subdirs.remove(old) {
-            inner.state.adjust_logical_ref(old, -1);
-          }
-        }
+        inner.state.release_context_subdirs(obsolete_subdirs);
         inner.unwatch_zero_refs();
         inner.ensure_logical_watch(&norm, RecursiveMode::NonRecursive)
       }
@@ -713,7 +639,7 @@ fn install_context_subdirs_with_reclaim(
       if matches!(inner.backend, WatchBackend::Notify(_))
         && matches!(err.kind, notify::ErrorKind::PathNotFound)
       {
-        tracing::warn!(target: "rspack_watcher::watch_event_source", path = ?norm, "skip missing context subdir: {err:?}");
+        warn_watch_source(&norm, "skip missing context subdir", &err);
         missing.push(norm);
         continue;
       }
@@ -728,24 +654,30 @@ fn install_context_subdirs_with_reclaim(
   Ok(missing)
 }
 
+fn insert_capped(set: &mut InternedPathSet, all: &mut bool, path: InternedPath) {
+  if !*all && set.insert(path) && set.len() >= MAX_INVALIDATED_PATHS {
+    *all = true;
+    set.clear();
+  }
+}
+
 fn remove_context_subdirs(inner: &mut WatchInner, dirs: &[InternedPath]) {
-  let mut norms = Vec::with_capacity(dirs.len());
-  for d in dirs {
-    norms.push(normalize_dir_path(d));
+  if inner.state.context_subdirs.is_empty() {
+    return;
   }
   let mut removed = Vec::new();
-  for p in &inner.state.context_subdirs {
-    if norms
-      .iter()
-      .any(|n| p == n || p.as_path().starts_with(n.as_path()))
-    {
-      removed.push(p.clone());
+  for d in dirs {
+    let norm = normalize_dir_path(d);
+    for p in &inner.state.context_subdirs {
+      if *p == norm || p.as_path().starts_with(norm.as_path()) {
+        removed.push(p.clone());
+      }
     }
   }
-  for p in removed {
-    inner.state.context_subdirs.remove(&p);
-    inner.state.adjust_logical_ref(&p, -1);
+  if removed.is_empty() {
+    return;
   }
+  inner.state.release_context_subdirs(&removed);
   inner.unwatch_zero_refs();
 }
 
@@ -753,6 +685,7 @@ pub(crate) fn handle_event(event: Event, trigger: &Trigger, source: &WatchEventS
   tracing::debug!(target: "rspack_watcher::fs_event", kind = ?event.kind, paths = ?event.paths, "fs_event");
   if event.need_rescan() {
     source.invalidate_all();
+    source.evict_all();
   }
   if event.paths.is_empty() {
     return;
@@ -777,18 +710,20 @@ pub(crate) fn handle_event(event: Event, trigger: &Trigger, source: &WatchEventS
         event.kind,
         EventKind::Modify(ModifyKind::Name(RenameMode::Any))
       );
+    let raw_removed = kind == FsEventKind::Remove;
+    let file_only_remove = matches!(event.kind, EventKind::Remove(RemoveKind::File));
+    let evict = raw_removed && !file_only_remove;
     let invalidate = !matches!(event.kind, EventKind::Modify(ModifyKind::Data(_)));
     if !source.alias_routes.is_active() {
-      if invalidate {
-        source.invalidate_path(&raw_path);
-      }
-      trigger.on_disk_event(&raw_path, kind, appeared);
+      source.record_invalidation(&raw_path, invalidate, evict);
+      trigger.on_disk_event(&raw_path, kind, appeared, raw_removed, file_only_remove);
     } else {
+      if evict {
+        source.record_invalidation(&raw_path, false, true);
+      }
       for path in source.alias_routes.expand(raw_path) {
-        if invalidate {
-          source.invalidate_path(&path);
-        }
-        trigger.on_disk_event(&path, kind, appeared);
+        source.record_invalidation(&path, invalidate, evict);
+        trigger.on_disk_event(&path, kind, appeared, raw_removed, file_only_remove);
       }
     }
   }

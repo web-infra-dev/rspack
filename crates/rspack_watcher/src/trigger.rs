@@ -145,8 +145,14 @@ pub struct Trigger {
 /// Where an event comes from.
 #[derive(Clone, Copy)]
 enum Origin {
-  /// The OS watcher; `appeared` when it created or renamed the path into place.
-  Disk { appeared: bool },
+  /// The OS watcher; `appeared` when it created or renamed the path into place,
+  /// `raw_removed` when the raw OS event was a removal or rename-from,
+  /// `file_remove` when the raw OS event specifically reported a non-directory unlink.
+  Disk {
+    appeared: bool,
+    raw_removed: bool,
+    file_remove: bool,
+  },
   /// An explicit event supplied through `FsWatcher::trigger_event`.
   Injected,
   /// A scan, for what changed while the watch was not active yet: a file a
@@ -198,10 +204,23 @@ impl Trigger {
 
   /// Preserves whether an OS event created or renamed a path into place,
   /// without treating ordinary directory changes as appearances.
-  pub(crate) fn on_disk_event(&self, path: &InternedPath, kind: FsEventKind, appeared: bool) {
-    let _ = self
-      .pending
-      .send((path.clone(), kind, Origin::Disk { appeared }));
+  pub(crate) fn on_disk_event(
+    &self,
+    path: &InternedPath,
+    kind: FsEventKind,
+    appeared: bool,
+    raw_removed: bool,
+    file_remove: bool,
+  ) {
+    let _ = self.pending.send((
+      path.clone(),
+      kind,
+      Origin::Disk {
+        appeared,
+        raw_removed,
+        file_remove,
+      },
+    ));
   }
 
   /// A context's initial scan found `path` changed since the start time, while
@@ -248,8 +267,15 @@ impl EventProcessor {
   /// - `/path`
   /// - `/path/to`
   async fn process(&self, path: &InternedPath, kind: FsEventKind, origin: Origin) {
-    let appeared = matches!(origin, Origin::Disk { appeared: true })
-      || (matches!(origin, Origin::Injected) && kind == FsEventKind::Create);
+    let (appeared, raw_removed) = match origin {
+      Origin::Disk {
+        appeared,
+        raw_removed,
+        ..
+      } => (appeared, raw_removed),
+      Origin::Injected => (kind == FsEventKind::Create, false),
+      Origin::Scan => (false, false),
+    };
     // Drop events inside ignored subtrees. The recursive-root watch delivers
     // events for unregistered paths (e.g. the build-output dir); left through,
     // `find_associated_event` bubbles them to a registered parent and triggers
@@ -280,6 +306,17 @@ impl EventProcessor {
       FsEventKind::Remove if exists => FsEventKind::Change,
       kind => kind,
     };
+    let is_dir_like = lstat
+      .as_ref()
+      .is_some_and(|meta| meta.is_dir() || meta.is_symlink());
+
+    // `notify`'s inotify backend silently removes the kernel watch on `MOVED_FROM` /
+    // `DELETE` / `DELETE_SELF`. If the path is already back on disk before classification
+    // normalizes `Remove` -> `Change`, rebind any evicted watches before the stale-mtime
+    // filter can return early (#93).
+    if raw_removed && kind != FsEventKind::Remove {
+      self.handle_raw_removal_back_on_disk(path, is_dir_like);
+    }
 
     let accessor = self.path_manager.access();
     let is_watched_path = accessor.files().0.contains(path) || accessor.missing().0.contains(path);
@@ -323,50 +360,7 @@ impl EventProcessor {
       return;
     }
     self.path_manager.set_last_watch_events(path);
-    if let Some(source) = self.source.get().and_then(Weak::upgrade)
-      && source.is_non_recursive()
-    {
-      let is_dir_like = lstat
-        .as_ref()
-        .is_some_and(|meta| meta.is_dir() || meta.is_symlink());
-      if kind != FsEventKind::Remove && is_dir_like {
-        let norm = normalize_dir_path(path);
-        if let Err(err) = source.refresh_dir_watches_under(&norm) {
-          tracing::warn!(
-            target: "rspack_watcher::trigger",
-            path = ?path,
-            "failed to refresh directory watch: {err:?}",
-          );
-        }
-        let mut pending = vec![norm];
-        let mut subdirs = Vec::new();
-        while let Some(dir) = pending.pop() {
-          if let Some(watcher) = self.path_manager.watchers.get(&dir) {
-            if watcher.parent_context.is_some() {
-              subdirs.push(dir.clone());
-            }
-            pending.extend(watcher.directories.iter().cloned());
-          }
-        }
-        if !subdirs.is_empty()
-          && let Err(err) = source.watch_context_subdirs(&subdirs)
-        {
-          tracing::warn!(
-            target: "rspack_watcher::trigger",
-            path = ?path,
-            "failed to watch context subdirectories: {err:?}",
-          );
-        }
-      }
-      if kind == FsEventKind::Remove {
-        source.on_path_removed(&normalize_dir_path(path));
-      }
-      if kind == FsEventKind::Remove
-        || ((appeared || matches!(origin, Origin::Scan)) && is_dir_like)
-      {
-        source.advance_anchors_for(path);
-      }
-    }
+    self.sync_watch_source_after_event(path, kind, origin, is_dir_like);
 
     let finder = self.finder();
     let mut associated_event = finder.find_associated_event(path, kind);
@@ -470,6 +464,78 @@ impl EventProcessor {
     self.trigger_events(associated_event, raw, recovered, context_removal);
   }
 
+  #[inline(never)]
+  fn sync_watch_source_after_event(
+    &self,
+    path: &InternedPath,
+    kind: FsEventKind,
+    origin: Origin,
+    is_dir_like: bool,
+  ) {
+    let Some(source) = self.source.get().and_then(Weak::upgrade) else {
+      return;
+    };
+    if !source.is_non_recursive() {
+      return;
+    }
+    let file_remove = matches!(
+      origin,
+      Origin::Disk {
+        file_remove: true,
+        ..
+      }
+    );
+    let advance_anchor = matches!(origin, Origin::Disk { appeared: true, .. } | Origin::Scan)
+      || (matches!(origin, Origin::Injected) && kind == FsEventKind::Create);
+    if kind != FsEventKind::Remove && is_dir_like {
+      let norm = normalize_dir_path(path);
+      if let Err(err) = source.refresh_dir_watches_under(&norm) {
+        warn_watch_op(path, "refresh directory watch", &err);
+      }
+      let mut pending = vec![norm];
+      let mut subdirs = Vec::new();
+      while let Some(dir) = pending.pop() {
+        if let Some(watcher) = self.path_manager.watchers.get(&dir) {
+          if watcher.parent_context.is_some() {
+            subdirs.push(dir.clone());
+          }
+          for sub in &watcher.directories {
+            pending.push(sub.clone());
+          }
+        }
+      }
+      if !subdirs.is_empty()
+        && let Err(err) = source.watch_context_subdirs(&subdirs)
+      {
+        warn_watch_op(path, "watch context subdirectories", &err);
+      }
+    }
+    if kind == FsEventKind::Remove {
+      source.on_path_removed(&normalize_dir_path(path), file_remove);
+    }
+    if kind == FsEventKind::Remove || (advance_anchor && is_dir_like) {
+      source.advance_anchors_for(path);
+    }
+  }
+
+  #[inline(never)]
+  fn handle_raw_removal_back_on_disk(&self, path: &InternedPath, is_dir_like: bool) {
+    let Some(source) = self.source.get().and_then(Weak::upgrade) else {
+      return;
+    };
+    if !source.is_non_recursive() {
+      return;
+    }
+    let norm = normalize_dir_path(path);
+    if is_dir_like {
+      if let Err(err) = source.rebind_evicted_watches(&norm) {
+        warn_watch_op(path, "rebind evicted directory watch", &err);
+      }
+    } else {
+      source.on_path_removed(&norm, true);
+    }
+  }
+
   fn invalidate_path(&self, path: &InternedPath) {
     if let Some(source) = self.source.get().and_then(Weak::upgrade) {
       source.invalidate_path(path);
@@ -512,6 +578,16 @@ impl EventProcessor {
       .is_ok()
   }
 }
+#[cold]
+#[inline(never)]
+fn warn_watch_op(path: &InternedPath, op: &str, err: &rspack_error::Error) {
+  tracing::warn!(
+    target: "rspack_watcher::trigger",
+    path = ?path,
+    "failed to {op}: {err:?}",
+  );
+}
+
 #[cfg(test)]
 mod tests {
 

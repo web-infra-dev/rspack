@@ -1,11 +1,12 @@
 #[cfg(any(feature = "testing", target_os = "macos", target_os = "windows"))]
 use std::path::{Component, Path, PathBuf};
 
+use notify::RecursiveMode;
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 #[cfg(any(feature = "testing", target_os = "macos", target_os = "windows"))]
 use rspack_util::fx_hash::FxHashMap;
 
-use super::state::{InvalidatedPaths, WatchState};
+use super::state::{InodeLookup, InvalidatedPaths, WatchInner, WatchState};
 use crate::{
   paths::PathAccessor,
   watcher_manager::{normalize_dir_path, os_dir_path},
@@ -33,9 +34,16 @@ pub(super) struct PlannedTarget {
 impl PlannedTarget {
   pub(super) fn required_dirs(&self) -> Vec<InternedPath> {
     if let Some(ref dirs) = self.anchor_dirs {
-      return dirs.iter().cloned().collect();
+      let mut out = Vec::with_capacity(dirs.len());
+      for d in dirs {
+        out.push(d.clone());
+      }
+      return out;
     }
-    self.dir.iter().cloned().collect()
+    if let Some(ref dir) = self.dir {
+      return vec![dir.clone()];
+    }
+    Vec::new()
   }
 }
 
@@ -45,6 +53,14 @@ pub(super) fn is_registered(path_accessor: &PathAccessor<'_>, path: &InternedPat
     || path_accessor.missing().0.contains(path)
 }
 
+#[inline(never)]
+fn has_ancestor_in(path: &InternedPath, set: &InternedPathSet) -> bool {
+  path
+    .ancestors()
+    .any(|a| set.contains(&InternedPath::from(a)))
+}
+
+#[inline(never)]
 pub(super) fn collect_dirty(
   state: &WatchState,
   accessor: &PathAccessor<'_>,
@@ -54,23 +70,32 @@ pub(super) fn collect_dirty(
   let targets = &state.subscription_targets;
   let anchors = &state.anchor_roots;
   for (_, added, removed) in [accessor.files(), accessor.directories(), accessor.missing()] {
-    dirty.extend(added.iter().map(|p| p.clone()));
+    for p in added.iter() {
+      dirty.insert(p.clone());
+    }
     for p in removed.iter() {
       if !is_registered(accessor, &p) && (targets.contains_key(&*p) || anchors.contains_key(&*p)) {
         dirty.insert(p.clone());
       }
     }
   }
-  if invalidated.all {
-    dirty.extend(accessor.all());
-    dirty.extend(targets.keys().cloned());
-    dirty.extend(anchors.keys().cloned());
-  } else if !invalidated.paths.is_empty() {
+  if invalidated.all || !invalidated.paths.is_empty() {
     let inv = &invalidated.paths;
-    let has_inv = |p: &InternedPath| p.ancestors().any(|a| inv.contains(&InternedPath::from(a)));
-    dirty.extend(accessor.all().filter(&has_inv));
-    dirty.extend(targets.keys().filter(|p| has_inv(p)).cloned());
-    dirty.extend(anchors.keys().filter(|p| has_inv(p)).cloned());
+    for p in accessor.all() {
+      if invalidated.all || has_ancestor_in(&p, inv) {
+        dirty.insert(p);
+      }
+    }
+    for p in targets.keys() {
+      if invalidated.all || has_ancestor_in(p, inv) {
+        dirty.insert(p.clone());
+      }
+    }
+    for p in anchors.keys() {
+      if invalidated.all || has_ancestor_in(p, inv) {
+        dirty.insert(p.clone());
+      }
+    }
   }
   dirty
 }
@@ -259,4 +284,190 @@ fn has_symlink_ancestor(path: &InternedPath, syms: &mut InternedPathMap<usize>) 
       .is_some_and(|p| has_symlink_ancestor(&p.into(), syms));
   syms.insert(path.clone(), usize::from(has_sym));
   has_sym
+}
+
+/// Encodes signed per-directory refcount deltas in `InternedPathMap<usize>` via
+/// two's complement wrapping arithmetic to reuse the existing `usize` map type.
+pub(super) fn compute_logical_deltas(
+  state: &WatchState,
+  plans: &[(InternedPath, Option<PlannedTarget>)],
+  obsolete_subdirs: &[InternedPath],
+) -> InternedPathMap<usize> {
+  let mut logical_deltas: InternedPathMap<usize> = InternedPathMap::default();
+  for (path, next) in plans {
+    for old_dir in state.held_dirs_for(path) {
+      let entry = logical_deltas.entry(old_dir).or_default();
+      *entry = entry.wrapping_sub(1);
+    }
+    if let Some(target) = next {
+      for new_dir in target.required_dirs() {
+        let entry = logical_deltas.entry(new_dir).or_default();
+        *entry = entry.wrapping_add(1);
+      }
+    }
+  }
+  for dir in obsolete_subdirs {
+    if state.context_subdirs.contains(dir) {
+      let entry = logical_deltas.entry(dir.clone()).or_default();
+      *entry = entry.wrapping_sub(1);
+    }
+  }
+  logical_deltas
+}
+
+#[inline(never)]
+pub(super) fn compute_obsolete_slots(
+  inner: &WatchInner,
+  logical_deltas: &InternedPathMap<usize>,
+  needed_dirs: &InternedPathSet,
+) -> Vec<usize> {
+  let mut candidates = Vec::new();
+  for (slot, entry) in inner.state.physical_watches.iter().enumerate() {
+    let Some(pw) = entry else {
+      continue;
+    };
+    let mut delta: isize = 0;
+    for d in &pw.logical_dirs {
+      delta += logical_deltas.get(d).copied().unwrap_or(0) as isize;
+    }
+    if (pw.total_refs as isize) + delta <= 0 {
+      candidates.push(slot);
+    }
+  }
+  if candidates.is_empty() {
+    return candidates;
+  }
+  let mut needed_slots = vec![false; inner.state.physical_watches.len()];
+  for dir in needed_dirs {
+    let lookup = inner
+      .backend
+      .resolve_inode(dir, RecursiveMode::NonRecursive);
+    if let Some(slot) = inner.lookup_slot(dir, lookup) {
+      needed_slots[slot] = true;
+    }
+  }
+  candidates.retain(|&slot| !needed_slots[slot]);
+  candidates
+}
+
+#[inline(never)]
+pub(super) fn collect_evicted_and_stale_dirs(
+  inner: &mut WatchInner,
+  invalidated: &InvalidatedPaths,
+  logical_deltas: &InternedPathMap<usize>,
+  dirs: &mut InternedPathSet,
+) {
+  let mut candidates = Vec::new();
+  if invalidated.evicted_all || !invalidated.evicted_paths.is_empty() {
+    let state = &mut inner.state;
+    for (watched_path, &slot) in &state.watched_path_to_slot {
+      if !invalidated.evicted_all && !has_ancestor_in(watched_path, &invalidated.evicted_paths) {
+        continue;
+      }
+      let Some(pw) = state.physical_watches[slot].as_mut() else {
+        continue;
+      };
+      pw.evicted = true;
+      let mut pick: Option<&InternedPath> = None;
+      for d in &pw.logical_dirs {
+        let post = (state.logical_refs.get(d).copied().unwrap_or(0) as isize)
+          + (logical_deltas.get(d).copied().unwrap_or(0) as isize);
+        if post > 0 {
+          pick = Some(d);
+          if *d == pw.watched_path {
+            break;
+          }
+        }
+      }
+      if let Some(dir) = pick {
+        candidates.push(dir.clone());
+      }
+    }
+  }
+  if invalidated.all || !invalidated.paths.is_empty() {
+    for dir in inner.state.logical_to_slot.keys() {
+      let post = (inner.state.logical_refs.get(dir).copied().unwrap_or(0) as isize)
+        + (logical_deltas.get(dir).copied().unwrap_or(0) as isize);
+      if post > 0 && (invalidated.all || has_ancestor_in(dir, &invalidated.paths)) {
+        candidates.push(dir.clone());
+      }
+    }
+  }
+  for dir in candidates {
+    if inner
+      .backend
+      .resolve_inode(&dir, RecursiveMode::NonRecursive)
+      != InodeLookup::Missing
+    {
+      dirs.insert(dir);
+    }
+  }
+}
+
+pub(super) fn commit_non_recursive_plans(
+  state: &mut WatchState,
+  plans: Vec<(InternedPath, Option<PlannedTarget>)>,
+  obsolete_subdirs: &[InternedPath],
+) {
+  for (path, next) in plans {
+    state.symlink_dependent_paths.remove(&path);
+    let old_dirs = state.held_dirs_for(&path);
+    state.clear_anchor_chain(&path);
+    state.subscription_targets.remove(&path);
+    for old_dir in old_dirs {
+      state.adjust_logical_ref(&old_dir, -1);
+    }
+    if let Some(target) = next {
+      if target.recheck {
+        state.symlink_dependent_paths.insert(path.clone());
+      }
+      if let (Some(root), Some(dirs)) = (target.anchor_root, target.anchor_dirs) {
+        for dir in &dirs {
+          state.adjust_logical_ref(dir, 1);
+        }
+        state.set_anchor_chain(&path, root, dirs);
+      } else if let Some(dir) = target.dir {
+        state.adjust_logical_ref(&dir, 1);
+        state.subscription_targets.insert(path, dir);
+      }
+    }
+  }
+  state.release_context_subdirs(obsolete_subdirs);
+}
+
+#[cfg(any(feature = "testing", target_os = "macos", target_os = "windows"))]
+pub(super) fn commit_recursive_plans(
+  state: &mut WatchState,
+  plans: Vec<(InternedPath, Option<PlannedTarget>)>,
+  desired_roots: &InternedPathSet,
+) {
+  for (path, next) in plans {
+    state.symlink_dependent_paths.remove(&path);
+    if let Some(old_dir) = state.subscription_targets.remove(&path) {
+      state.adjust_recursive_ref(&old_dir, -1);
+    }
+    if let Some(target) = next {
+      if target.recheck {
+        state.symlink_dependent_paths.insert(path.clone());
+      }
+      if let Some(dir) = target.dir {
+        state.adjust_recursive_ref(&dir, 1);
+        state.subscription_targets.insert(path, dir);
+      }
+    }
+  }
+  let mut zero_dirs = Vec::new();
+  for (dir, &slot) in &state.logical_to_slot {
+    let keep = usize::from(desired_roots.contains(dir));
+    if keep == 0 {
+      state.logical_refs.remove(dir);
+      zero_dirs.push(dir.clone());
+    } else {
+      state.logical_refs.insert(dir.clone(), 1);
+    }
+    if let Some(pw) = state.physical_watches[slot].as_mut() {
+      pw.total_refs = keep;
+    }
+  }
+  state.zero_ref_dirs.extend(zero_dirs);
 }
