@@ -1,4 +1,4 @@
-use std::{borrow::Cow, sync::LazyLock};
+use std::borrow::Cow;
 
 use rspack_core::{
   BooleanMatcher, Chunk, ChunkGroupOrderKey, Compilation, RuntimeCodeTemplate, RuntimeGlobals,
@@ -10,80 +10,26 @@ use rspack_plugin_javascript::impl_plugin_for_js_plugin::chunk_has_js;
 
 use super::utils::{get_initial_chunk_ids, javascript_hmr_runtime_data, stringify_chunks};
 use crate::{
-  LinkPrefetchData, LinkPreloadData, RuntimePlugin, extract_runtime_globals_from_ejs,
-  extract_runtime_module_variables_from_ejs, get_chunk_runtime_requirements,
+  LinkPrefetchData, LinkPreloadData, RuntimePlugin, define_runtime_module_templates,
+  get_chunk_runtime_requirements,
 };
 
-static JSONP_CHUNK_LOADING_TEMPLATE: &str = include_str!("runtime/jsonp_chunk_loading.ejs");
-static JSONP_CHUNK_LOADING_WITH_PREFETCH_TEMPLATE: &str =
-  include_str!("runtime/jsonp_chunk_loading_with_prefetch.ejs");
-static JSONP_CHUNK_LOADING_WITH_PREFETCH_LINK_TEMPLATE: &str =
-  include_str!("runtime/jsonp_chunk_loading_with_prefetch_link.ejs");
-static JSONP_CHUNK_LOADING_WITH_PRELOAD_TEMPLATE: &str =
-  include_str!("runtime/jsonp_chunk_loading_with_preload.ejs");
-static JSONP_CHUNK_LOADING_WITH_PRELOAD_LINK_TEMPLATE: &str =
-  include_str!("runtime/jsonp_chunk_loading_with_preload_link.ejs");
-static JSONP_CHUNK_LOADING_WITH_HMR_TEMPLATE: &str =
-  include_str!("runtime/jsonp_chunk_loading_with_hmr.ejs");
-static JSONP_CHUNK_LOADING_WITH_HMR_MANIFEST_TEMPLATE: &str =
-  include_str!("runtime/jsonp_chunk_loading_with_hmr_manifest.ejs");
-static JSONP_CHUNK_LOADING_WITH_ON_CHUNK_LOAD_TEMPLATE: &str =
-  include_str!("runtime/jsonp_chunk_loading_with_on_chunk_load.ejs");
-static JSONP_CHUNK_LOADING_WITH_CALLBACK_TEMPLATE: &str =
-  include_str!("runtime/jsonp_chunk_loading_with_callback.ejs");
-static JAVASCRIPT_HOT_MODULE_REPLACEMENT_TEMPLATE: &str =
-  include_str!("runtime/javascript_hot_module_replacement.ejs");
-static RUNTIME_MODULE_VARIABLES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
-  let mut variables = extract_runtime_module_variables_from_ejs(&[
-    JSONP_CHUNK_LOADING_TEMPLATE,
-    JSONP_CHUNK_LOADING_WITH_PREFETCH_TEMPLATE,
-    JSONP_CHUNK_LOADING_WITH_PREFETCH_LINK_TEMPLATE,
-    JSONP_CHUNK_LOADING_WITH_PRELOAD_TEMPLATE,
-    JSONP_CHUNK_LOADING_WITH_PRELOAD_LINK_TEMPLATE,
-    JSONP_CHUNK_LOADING_WITH_HMR_TEMPLATE,
-    JSONP_CHUNK_LOADING_WITH_HMR_MANIFEST_TEMPLATE,
-    JSONP_CHUNK_LOADING_WITH_ON_CHUNK_LOAD_TEMPLATE,
-    JSONP_CHUNK_LOADING_WITH_CALLBACK_TEMPLATE,
-    JAVASCRIPT_HOT_MODULE_REPLACEMENT_TEMPLATE,
-  ]);
-  variables.push("jsonpInstalledChunks");
-  variables.push("__rspack_hmr_s_jsonp");
-  variables
-});
-
-static JSONP_CHUNK_LOADING_BASIC_RUNTIME_REQUIREMENTS: LazyLock<RuntimeModuleRuntimeRequirements> =
-  LazyLock::new(|| extract_runtime_globals_from_ejs(JSONP_CHUNK_LOADING_TEMPLATE));
-static JSONP_CHUNK_LOADING_WITH_PREFETCH_RUNTIME_REQUIREMENTS: LazyLock<
-  RuntimeModuleRuntimeRequirements,
-> = LazyLock::new(|| {
-  extract_runtime_globals_from_ejs(JSONP_CHUNK_LOADING_WITH_PREFETCH_TEMPLATE)
-    | extract_runtime_globals_from_ejs(JSONP_CHUNK_LOADING_WITH_PREFETCH_LINK_TEMPLATE)
-});
-static JSONP_CHUNK_LOADING_WITH_PRELOAD_RUNTIME_REQUIREMENTS: LazyLock<
-  RuntimeModuleRuntimeRequirements,
-> = LazyLock::new(|| {
-  extract_runtime_globals_from_ejs(JSONP_CHUNK_LOADING_WITH_PRELOAD_TEMPLATE)
-    | extract_runtime_globals_from_ejs(JSONP_CHUNK_LOADING_WITH_PRELOAD_LINK_TEMPLATE)
-});
-static JSONP_CHUNK_LOADING_WITH_HMR_RUNTIME_REQUIREMENTS: LazyLock<
-  RuntimeModuleRuntimeRequirements,
-> = LazyLock::new(|| extract_runtime_globals_from_ejs(JSONP_CHUNK_LOADING_WITH_HMR_TEMPLATE));
-static JSONP_CHUNK_LOADING_WITH_HMR_MANIFEST_RUNTIME_REQUIREMENTS: LazyLock<
-  RuntimeModuleRuntimeRequirements,
-> = LazyLock::new(|| {
-  extract_runtime_globals_from_ejs(JSONP_CHUNK_LOADING_WITH_HMR_MANIFEST_TEMPLATE)
-});
-static JSONP_CHUNK_LOADING_WITH_ON_CHUNK_LOAD_RUNTIME_REQUIREMENTS: LazyLock<
-  RuntimeModuleRuntimeRequirements,
-> = LazyLock::new(|| {
-  extract_runtime_globals_from_ejs(JSONP_CHUNK_LOADING_WITH_ON_CHUNK_LOAD_TEMPLATE)
-});
-static JSONP_CHUNK_LOADING_WITH_CALLBACK_RUNTIME_REQUIREMENTS: LazyLock<
-  RuntimeModuleRuntimeRequirements,
-> = LazyLock::new(|| extract_runtime_globals_from_ejs(JSONP_CHUNK_LOADING_WITH_CALLBACK_TEMPLATE));
-static JAVASCRIPT_HOT_MODULE_REPLACEMENT_RUNTIME_REQUIREMENTS: LazyLock<
-  RuntimeModuleRuntimeRequirements,
-> = LazyLock::new(|| extract_runtime_globals_from_ejs(JAVASCRIPT_HOT_MODULE_REPLACEMENT_TEMPLATE));
+define_runtime_module_templates! {
+  entry: "runtime/jsonp_chunk_loading_entry.ejs",
+  fragments: {
+    with_loading: "runtime/jsonp_chunk_loading.ejs",
+    with_prefetch: "runtime/jsonp_chunk_loading_with_prefetch.ejs",
+    with_prefetch_link: "runtime/jsonp_chunk_loading_with_prefetch_link.ejs",
+    with_preload: "runtime/jsonp_chunk_loading_with_preload.ejs",
+    with_preload_link: "runtime/jsonp_chunk_loading_with_preload_link.ejs",
+    with_hmr: "runtime/jsonp_chunk_loading_with_hmr.ejs",
+    with_hmr_manifest: "runtime/jsonp_chunk_loading_with_hmr_manifest.ejs",
+    with_on_chunk_load: "runtime/jsonp_chunk_loading_with_on_chunk_load.ejs",
+    with_callback: "runtime/jsonp_chunk_loading_with_callback.ejs",
+    hmr_runtime: "runtime/javascript_hot_module_replacement.ejs",
+  },
+  extra_variables: ["jsonpInstalledChunks", "__rspack_hmr_s_jsonp"],
+}
 
 #[impl_runtime_module]
 #[derive(Debug)]
@@ -95,27 +41,29 @@ impl JsonpChunkLoadingRuntimeModule {
   }
 
   pub fn get_runtime_requirements_basic() -> RuntimeGlobals {
-    JSONP_CHUNK_LOADING_BASIC_RUNTIME_REQUIREMENTS.dependencies
+    TEMPLATES.with_loading.requirements().dependencies
   }
   pub fn get_runtime_requirements_with_prefetch() -> RuntimeGlobals {
-    JSONP_CHUNK_LOADING_WITH_PREFETCH_RUNTIME_REQUIREMENTS.dependencies
+    (TEMPLATES.with_prefetch.requirements() | TEMPLATES.with_prefetch_link.requirements())
+      .dependencies
   }
   pub fn get_runtime_requirements_with_preload() -> RuntimeGlobals {
-    JSONP_CHUNK_LOADING_WITH_PRELOAD_RUNTIME_REQUIREMENTS.dependencies
+    (TEMPLATES.with_preload.requirements() | TEMPLATES.with_preload_link.requirements())
+      .dependencies
   }
   pub fn get_runtime_requirements_with_hmr() -> RuntimeGlobals {
-    JSONP_CHUNK_LOADING_WITH_HMR_RUNTIME_REQUIREMENTS.dependencies
-      | JAVASCRIPT_HOT_MODULE_REPLACEMENT_RUNTIME_REQUIREMENTS.dependencies
+    TEMPLATES.with_hmr.requirements().dependencies
+      | TEMPLATES.hmr_runtime.requirements().dependencies
       | RuntimeGlobals::HMR_RUNTIME_STATE_PREFIX
   }
   pub fn get_runtime_requirements_with_hmr_manifest() -> RuntimeGlobals {
-    JSONP_CHUNK_LOADING_WITH_HMR_MANIFEST_RUNTIME_REQUIREMENTS.dependencies
+    TEMPLATES.with_hmr_manifest.requirements().dependencies
   }
   pub fn get_runtime_requirements_with_on_chunk_load() -> RuntimeGlobals {
-    JSONP_CHUNK_LOADING_WITH_ON_CHUNK_LOAD_RUNTIME_REQUIREMENTS.dependencies
+    TEMPLATES.with_on_chunk_load.requirements().dependencies
   }
   pub fn get_runtime_requirements_with_callback() -> RuntimeGlobals {
-    JSONP_CHUNK_LOADING_WITH_CALLBACK_RUNTIME_REQUIREMENTS.dependencies
+    TEMPLATES.with_callback.requirements().dependencies
   }
 }
 
@@ -144,10 +92,6 @@ impl JsonpChunkLoadingRuntimeModule {
 #[allow(clippy::enum_variant_names)]
 #[async_trait::async_trait]
 impl RuntimeModule for JsonpChunkLoadingRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    RUNTIME_MODULE_VARIABLES.as_slice()
-  }
-
   fn runtime_requirements(&self, compilation: &Compilation) -> RuntimeModuleRuntimeRequirements {
     let Some(chunk_ukey) = self.chunk() else {
       return RuntimeModuleRuntimeRequirements::default();
@@ -173,19 +117,21 @@ impl RuntimeModule for JsonpChunkLoadingRuntimeModule {
           | RuntimeGlobals::ENSURE_CHUNK_HANDLERS
           | RuntimeGlobals::HMR_RUNTIME_STATE_PREFIX,
       );
-      weak.insert(JAVASCRIPT_HOT_MODULE_REPLACEMENT_RUNTIME_REQUIREMENTS.weak);
+      weak.insert(TEMPLATES.hmr_runtime.requirements().weak);
     }
     if runtime_requirements.contains(RuntimeGlobals::HMR_DOWNLOAD_MANIFEST) {
       dependencies.insert(Self::get_runtime_requirements_with_hmr_manifest());
       define.insert(RuntimeGlobals::HMR_DOWNLOAD_MANIFEST);
     }
     if runtime_requirements.contains(RuntimeGlobals::PREFETCH_CHUNK_HANDLERS) {
-      let requirements = *JSONP_CHUNK_LOADING_WITH_PREFETCH_RUNTIME_REQUIREMENTS;
+      let requirements =
+        TEMPLATES.with_prefetch.requirements() | TEMPLATES.with_prefetch_link.requirements();
       dependencies.insert(requirements.dependencies);
       weak.insert(requirements.weak);
     }
     if runtime_requirements.contains(RuntimeGlobals::PRELOAD_CHUNK_HANDLERS) {
-      let requirements = *JSONP_CHUNK_LOADING_WITH_PRELOAD_RUNTIME_REQUIREMENTS;
+      let requirements =
+        TEMPLATES.with_preload.requirements() | TEMPLATES.with_preload_link.requirements();
       dependencies.insert(requirements.dependencies);
       weak.insert(requirements.weak);
     }
@@ -197,21 +143,7 @@ impl RuntimeModule for JsonpChunkLoadingRuntimeModule {
     }
   }
 
-  runtime_module_template!(
-    source = include_str!("runtime/jsonp_chunk_loading_entry.ejs"),
-    fragments = {
-      "with_loading" => JSONP_CHUNK_LOADING_TEMPLATE,
-      "with_prefetch" => JSONP_CHUNK_LOADING_WITH_PREFETCH_TEMPLATE,
-      "with_prefetch_link" => JSONP_CHUNK_LOADING_WITH_PREFETCH_LINK_TEMPLATE,
-      "with_preload" => JSONP_CHUNK_LOADING_WITH_PRELOAD_TEMPLATE,
-      "with_preload_link" => JSONP_CHUNK_LOADING_WITH_PRELOAD_LINK_TEMPLATE,
-      "with_hmr" => JSONP_CHUNK_LOADING_WITH_HMR_TEMPLATE,
-      "with_hmr_manifest" => JSONP_CHUNK_LOADING_WITH_HMR_MANIFEST_TEMPLATE,
-      "with_on_chunk_load" => JSONP_CHUNK_LOADING_WITH_ON_CHUNK_LOAD_TEMPLATE,
-      "with_callback" => JSONP_CHUNK_LOADING_WITH_CALLBACK_TEMPLATE,
-      "hmr_runtime" => JAVASCRIPT_HOT_MODULE_REPLACEMENT_TEMPLATE,
-    }
-  );
+  runtime_module_template!(templates = TEMPLATES);
 
   async fn generate(
     &self,
@@ -271,7 +203,7 @@ impl RuntimeModule for JsonpChunkLoadingRuntimeModule {
 
     let link_prefetch = if with_prefetch && has_js {
       let code = runtime_template.render(
-        &format!("{}_with_prefetch_link", self.id()),
+        &TEMPLATES.with_prefetch_link.key(self.id().as_str()),
         Some(serde_json::json!({
           "_cross_origin": cross_origin_loading.to_string(),
         })),
@@ -290,7 +222,7 @@ impl RuntimeModule for JsonpChunkLoadingRuntimeModule {
 
     let link_preload = if with_preload && has_js {
       let code = runtime_template.render(
-        &format!("{}_with_preload_link", self.id()),
+        &TEMPLATES.with_preload_link.key(self.id().as_str()),
         Some(serde_json::json!({
           "_script_type": script_type.as_str(),
           "_cross_origin": cross_origin_loading.to_string(),

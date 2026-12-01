@@ -5330,6 +5330,7 @@ version = "0.103.5"
 dependencies = [
  "async-trait",
  "atomic_refcell",
+ "cow-utils",
  "derive_more",
  "futures",
  "itertools 0.14.0",
