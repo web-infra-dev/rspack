@@ -1278,12 +1278,8 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
       object.moduleType = commonAttributes.moduleType;
       object.layer = commonAttributes.layer;
       object.size = commonAttributes.size;
-      const sizes = commonAttributes.sizes.map(({ sourceType, size }) => [
-        sourceType,
-        size,
-      ]);
-      sizes.sort((a, b) => -compareIds(a, b));
-      object.sizes = Object.fromEntries(sizes);
+      // Common attributes are shared between top-level and chunk module entries.
+      object.sizes = { ...commonAttributes.sizes };
       object.built = commonAttributes.built;
       object.codeGenerated = commonAttributes.codeGenerated;
       object.buildTimeExecuted = commonAttributes.buildTimeExecuted;
@@ -1417,9 +1413,7 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
       object.entry = chunk.entry;
       object.reason = chunk.reason;
       object.size = chunk.size;
-      object.sizes = Object.fromEntries(
-        chunk.sizes.map(({ sourceType, size }) => [sourceType, size]),
-      );
+      object.sizes = { ...chunk.sizes };
       object.names = chunk.names;
       object.idHints = chunk.idHints;
       object.runtime = chunk.runtime;

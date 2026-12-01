@@ -1384,7 +1384,7 @@ export interface JsStatsChunk {
   runtime: Array<string>
   reason?: string
   rendered: boolean
-  sizes: Array<JsStatsSize>
+  sizes: Record<string, number>
   origins: Array<JsOriginRecord>
   modules?: Array<JsStatsModule>
 }
@@ -1457,7 +1457,7 @@ export interface JsStatsModuleCommonAttributes {
   moduleType: string
   layer?: string
   size: number
-  sizes: Array<JsStatsSize>
+  sizes: Record<string, number>
   built: boolean
   codeGenerated: boolean
   buildTimeExecuted: boolean
@@ -1545,11 +1545,6 @@ export interface JsStatsOptions {
   source: boolean
   usedExports: boolean
   warnings: boolean
-}
-
-export interface JsStatsSize {
-  sourceType: string
-  size: number
 }
 
 export interface JsTap {

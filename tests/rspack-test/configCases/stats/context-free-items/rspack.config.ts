@@ -11,6 +11,12 @@ export default {
   entry: { bundle0: './index.js', other: './other.js' },
   output: { filename: '[name].js' },
   optimization: { concatenateModules: false, minimize: false },
+  experiments: { css: true },
+  module: {
+    rules: [
+      { test: /\.css$/, type: 'css/module', generator: { exportsOnly: false } },
+    ],
+  },
   plugins: [
     {
       apply(compiler: Compiler) {
@@ -42,10 +48,26 @@ export default {
           );
           const results = variants.map((options) => stats.toJson(options));
           assert.equal(results[0].hash, stats.hash);
+          const cssModule = results[0].modules?.find(
+            (module) => module.moduleType === 'css/module',
+          );
+          const cssChunk = results[0].chunks?.find((chunk) =>
+            Object.hasOwn(chunk.sizes ?? {}, 'css'),
+          );
+          assert(cssModule);
+          assert(cssChunk?.sizes);
+          assert.deepEqual(Object.keys(cssModule.sizes), ['javascript', 'css']);
+          assert.deepEqual(Object.keys(cssChunk.sizes), [
+            'css',
+            'javascript',
+            'runtime',
+          ]);
           const shared = results[0]
             .chunks!.flatMap((chunk) => chunk.modules!)
             .filter((module) => module.name === './shared.js');
           assert.equal(shared.length, 2, JSON.stringify(results[0].chunks));
+          assert.deepEqual(shared[0].sizes, shared[1].sizes);
+          assert.notStrictEqual(shared[0].sizes, shared[1].sizes);
           assert(shared.every((module) => module.issuerPath!.length > 0));
           assert.notStrictEqual(shared[0].reasons, shared[1].reasons);
           assert.notStrictEqual(shared[0].reasons![0], shared[1].reasons![0]);
@@ -90,10 +112,29 @@ export default {
           const factory = compilation.createStatsFactory(
             compilation.createStatsOptions(options, {}),
           );
-          const rawChunk = { sizes: [], modules: [] };
+          const nativeStats = compilation.__internal_getInner().getStats();
+          const nativeJson = nativeStats.toJson(
+            compilation.createStatsOptions(options, {}),
+          );
+          const nativeModule = nativeJson.modules?.find(
+            (module) =>
+              module.commonAttributes.moduleDescriptor?.name === './shared.js',
+          );
+          assert(nativeModule);
+          assert.deepEqual(
+            nativeModule.commonAttributes.sizes,
+            shared[0].sizes,
+          );
+
+          const rawChunk = {
+            sizes: { ['__proto__']: 2, javascript: 1 },
+            modules: [],
+          };
           const rawModules = rawChunk.modules;
           const firstChunk = factory.create('chunk', rawChunk, { compilation });
           assert.strictEqual(rawChunk.modules, rawModules);
+          assert.deepEqual(firstChunk.sizes, rawChunk.sizes);
+          assert.notStrictEqual(firstChunk.sizes, rawChunk.sizes);
           assert.equal(
             JSON.stringify(firstChunk),
             JSON.stringify(factory.create('chunk', rawChunk, { compilation })),
@@ -148,7 +189,6 @@ export default {
                 context,
               );
             });
-          const nativeStats = compilation.__internal_getInner().getStats();
           const rawStats = nativeStats.toJson(publicOptions);
           const lazyFactory = compilation.createStatsFactory(publicOptions);
           lazyFactory.hooks.extract
