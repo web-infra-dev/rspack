@@ -15,6 +15,19 @@ packages:
   # this following is used to test resolve in monorepo
   - 'tests/rspack-test/normalCases/resolve/pnpm-workspace/packages/*'
 
+# Test-only paired runtime preview. Remove with the fixtures after its release.
+overrides:
+  '@module-federation/runtime-core@2.9.5>@module-federation/error-codes:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-56b2eac/error-codes.tgz
+  '@module-federation/runtime-core@2.9.5>@module-federation/sdk:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-56b2eac/sdk.tgz
+  '@module-federation/runtime-tools@2.9.5>@module-federation/runtime:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-56b2eac/runtime.tgz
+  '@module-federation/runtime-tools@2.9.5>@module-federation/webpack-bundler-runtime:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-56b2eac/webpack-bundler-runtime.tgz
+  '@module-federation/runtime@2.9.5>@module-federation/error-codes:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-56b2eac/error-codes.tgz
+  '@module-federation/runtime@2.9.5>@module-federation/runtime-core:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-56b2eac/runtime-core.tgz
+  '@module-federation/runtime@2.9.5>@module-federation/sdk:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-56b2eac/sdk.tgz
+  '@module-federation/webpack-bundler-runtime@2.9.5>@module-federation/error-codes:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-56b2eac/error-codes.tgz
+  '@module-federation/webpack-bundler-runtime@2.9.5>@module-federation/runtime:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-56b2eac/runtime.tgz
+  '@module-federation/webpack-bundler-runtime@2.9.5>@module-federation/sdk:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-56b2eac/sdk.tgz
+
 catalogMode: prefer
 
 cleanupUnusedCatalogs: true
