@@ -43,6 +43,8 @@ export default {
 
 传入一个路径，作为 Module Federation 1.5 运行时部分的实现，默认为 [@module-federation/runtime-tools](https://github.com/module-federation/universe/tree/main/packages/runtime-tools)。
 
+默认引导代码优先使用所选运行时包公开的 `bundler` 入口，旧版包则使用其导出的 `dist/index.js` 入口。标准运行时包通过这些入口导出 ESM，因此无需启用运行时组合，Rspack 也能优化它们。对于使用条件导出的自定义包，仍然采用现有的 `require` 解析条件。如果包没有这些入口，或没有导出包元数据，则保留原有的根入口。显式指定的 `implementation` 仍然决定运行时包族；缺少 ESM 入口时不会借用其他安装位置的运行时。
+
 ### runtimePlugins
 
 - 类型：

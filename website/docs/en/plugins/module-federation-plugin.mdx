@@ -43,6 +43,8 @@ export default {
 
 Provide a path as the implementation for Module Federation 1.5 runtime, which defaults to [@module-federation/runtime-tools](https://github.com/module-federation/universe/tree/main/packages/runtime-tools).
 
+The default bootstrap prefers each selected runtime package's public `bundler` entry, or its exported `dist/index.js` entry in older packages. The standard runtime packages expose ESM through these entries, so Rspack can optimize them without enabling runtime composition. Existing `require` resolution conditions still apply to custom packages with conditional exports. Packages without those entries, or without exported package metadata, retain their existing root entry. An explicit implementation still selects the runtime package family; a missing ESM entry never borrows another installation's runtime.
+
 ### runtimePlugins
 
 - Type:

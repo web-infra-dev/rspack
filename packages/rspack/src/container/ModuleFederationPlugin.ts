@@ -17,6 +17,7 @@ import {
   ModuleFederationRuntimePlugin,
 } from './ModuleFederationRuntimePlugin';
 import { parseOptions } from './options';
+import { resolveRuntimeEntry } from './resolveRuntimeEntry';
 
 const require = createRequire(import.meta.url);
 const MF_RUNTIME_LOADER = '@module-federation/runtime/rspack.js';
@@ -294,9 +295,10 @@ function getPaths(
     runtimeToolsPath = options.implementation;
   } else {
     try {
-      runtimeToolsPath = require.resolve('@module-federation/runtime-tools', {
-        paths: [compiler.context],
-      });
+      runtimeToolsPath = resolveRuntimeEntry(
+        '@module-federation/runtime-tools',
+        compiler.context,
+      );
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'MODULE_NOT_FOUND') {
         throw new Error(
@@ -306,13 +308,14 @@ function getPaths(
       throw e;
     }
   }
-  const bundlerRuntimePath = require.resolve(
+  const bundlerRuntimePath = resolveRuntimeEntry(
     '@module-federation/webpack-bundler-runtime',
-    { paths: [runtimeToolsPath] },
+    runtimeToolsPath,
   );
-  const runtimePath = require.resolve('@module-federation/runtime', {
-    paths: [runtimeToolsPath],
-  });
+  const runtimePath = resolveRuntimeEntry(
+    '@module-federation/runtime',
+    runtimeToolsPath,
+  );
   return {
     runtimeTools: runtimeToolsPath,
     bundlerRuntime: bundlerRuntimePath,
