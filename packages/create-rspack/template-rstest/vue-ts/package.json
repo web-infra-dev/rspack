@@ -5,7 +5,7 @@
   },
   "devDependencies": {
     "@testing-library/dom": "^10.4.2",
-    "@testing-library/jest-dom": "^7.0.1",
+    "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/vue": "^8.1.0",
     "@rstest/adapter-rspack": "^0.12.6",
     "@rstest/core": "^0.12.6",

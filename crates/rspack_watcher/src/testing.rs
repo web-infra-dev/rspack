@@ -11,7 +11,7 @@ use rspack_util::fx_hash::FxHashSet;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::{
-  EventBatch, FsEventKind, FsWatcher, ResolvedEvents, analyzer::Analyzer,
+  EventBatch, FsEventKind, FsWatcher, ResolvedEvents, TimeInfoEntries, analyzer::Analyzer,
   disk_watcher::handle_event, paths::PathManager, scanner::Scanner, trigger::Trigger,
 };
 
@@ -39,6 +39,14 @@ pub fn take_executor_events(watcher: &FsWatcher) -> Vec<ExecutorEvent> {
       .lock()
       .expect("executor trace poisoned"),
   )
+}
+
+/// Capture the explicit dependencies now and finish collecting their context members later.
+pub fn begin_time_info_snapshot(
+  watcher: &FsWatcher,
+) -> impl FnOnce() -> (TimeInfoEntries, TimeInfoEntries) + '_ {
+  let registered = watcher.path_manager.collect_registered_time_info();
+  move || watcher.path_manager.collect_context_time_info(registered)
 }
 
 pub struct DirectoryAnalyzer {
@@ -118,4 +126,25 @@ impl DirectoryAnalyzer {
       .map(|event| (event.path, event.kind))
       .collect()
   }
+}
+
+pub use crate::{
+  directory_watcher::{DirectoryWatcher, WatcherSubKind},
+  watcher_manager::{ContextLookup, WatcherManager, normalize_dir_path},
+};
+pub fn watcher_counts(watcher: &FsWatcher) -> (usize, (usize, usize)) {
+  let directory_watchers = watcher.path_manager.watchers.directories.len();
+  (directory_watchers, watcher.path_manager.index_sizes())
+}
+
+pub fn context_index_len(watcher: &FsWatcher) -> usize {
+  watcher.path_manager.context_index_len()
+}
+
+pub fn directory_watcher_has_no_files(watcher: &FsWatcher, dir: &InternedPath) -> bool {
+  watcher
+    .path_manager
+    .watchers
+    .get(dir)
+    .is_some_and(|directory_watcher| directory_watcher.files.is_empty())
 }
