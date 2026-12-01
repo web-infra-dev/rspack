@@ -3,25 +3,28 @@ use swc_next_ecma_ast::{ExportDefaultDeclarationKindData, ExprData};
 use super::DEFAULT_STAR_JS_WORD;
 use crate::{
   Atom,
+  dependency::{ESMExportExpressionDependency, ESMExportSpecifierDependency},
   visitors::{JavascriptParser, is_this_free_function, is_this_free_function_expression},
 };
 
-pub(super) fn local_export_this_free_binding(
+pub(super) fn local_export_this_free(
   parser: &mut JavascriptParser,
   local_id: &Atom,
   binding: &Atom,
-) -> Option<Atom> {
-  parser
-    .is_this_free_top_level_function(local_id)
-    .then(|| binding.clone())
+) -> bool {
+  let this_free = parser.is_this_free_top_level_function(local_id);
+  if this_free {
+    parser.record_next_this_free_dependency(binding.clone());
+  }
+  this_free
 }
 
-pub(super) fn default_export_this_free_binding(
+pub(super) fn default_export_this_free(
   parser: &mut JavascriptParser,
   expr_data: ExportDefaultDeclarationKindData,
-) -> Option<Atom> {
+) -> bool {
   let ast = parser.ast.ast;
-  match expr_data {
+  let binding = match expr_data {
     ExportDefaultDeclarationKindData::Function(function) => is_this_free_function(ast, function)
       .then(|| {
         function.id(ast).map_or_else(
@@ -39,5 +42,21 @@ pub(super) fn default_export_this_free_binding(
       _ => is_this_free_function_expression(ast, expression).then(|| DEFAULT_STAR_JS_WORD.clone()),
     },
     _ => None,
+  };
+  binding
+    .map(|binding| parser.record_next_this_free_dependency(binding))
+    .is_some()
+}
+
+pub(super) fn finish_this_free_exports(parser: &mut JavascriptParser) {
+  for index in parser.take_mutated_this_free_dependencies() {
+    let Some(dependency) = parser.get_dependency_mut(index) else {
+      continue;
+    };
+    if let Some(dependency) = dependency.downcast_mut::<ESMExportSpecifierDependency>() {
+      dependency.clear_this_free();
+    } else if let Some(dependency) = dependency.downcast_mut::<ESMExportExpressionDependency>() {
+      dependency.clear_this_free();
+    }
   }
 }

@@ -540,7 +540,7 @@ pub struct JavascriptParser<'parser> {
   pub(crate) collecting_dependencies_for_block: Option<usize>,
   pub(crate) dependencies_in_branch_guard: Option<FxHashMap<DependencyRange, DependencyId>>,
   pub(crate) current_branch_guard: Option<DependencyBranchGuard>,
-  top_level_functions: Option<FxHashMap<Atom, walk_this::TopLevelFunction>>,
+  this_free_exports: walk_this::ThisFreeExports,
 }
 
 impl<'parser> JavascriptParser<'parser> {
@@ -758,7 +758,7 @@ impl<'parser> JavascriptParser<'parser> {
       block_parents: Vec::new(),
       dependencies_in_branch_guard: None,
       current_branch_guard: None,
-      top_level_functions: None,
+      this_free_exports: Default::default(),
     }
   }
 

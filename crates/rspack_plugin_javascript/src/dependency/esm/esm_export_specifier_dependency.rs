@@ -1,7 +1,4 @@
-use rspack_cacheable::{
-  cacheable, cacheable_dyn,
-  with::{AsOption, AsPreset},
-};
+use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
   AsContextDependency, AsModuleDependency, Dependency, DependencyCategory,
@@ -12,7 +9,6 @@ use rspack_core::{
   TemplateReplaceSource, UsedName,
 };
 
-use super::is_stable_local_binding;
 use crate::{Atom, ConstValue, is_export_inlined};
 
 // Create __rspack_context.d(__rspack_exports, {}) for each export.
@@ -28,8 +24,7 @@ pub struct ESMExportSpecifierDependency {
   value: Atom, // id
   const_value: Option<ConstValue>,
   enum_value: Option<TSEnumValue>,
-  #[cacheable(with=AsOption<AsPreset>)]
-  this_free_binding: Option<Atom>,
+  this_free: bool,
 }
 
 impl ESMExportSpecifierDependency {
@@ -38,7 +33,7 @@ impl ESMExportSpecifierDependency {
     value: Atom,
     const_value: Option<ConstValue>,
     enum_value: Option<TSEnumValue>,
-    this_free_binding: Option<Atom>,
+    this_free: bool,
     range: DependencyRange,
     loc: Option<DependencyLocation>,
   ) -> Self {
@@ -47,11 +42,15 @@ impl ESMExportSpecifierDependency {
       value,
       const_value,
       enum_value,
-      this_free_binding,
+      this_free,
       range,
       loc,
       id: DependencyId::new(),
     }
+  }
+
+  pub(crate) fn clear_this_free(&mut self) {
+    self.this_free = false;
   }
 }
 
@@ -75,7 +74,7 @@ impl Dependency for ESMExportSpecifierDependency {
 
   fn get_exports(
     &self,
-    mg: &ModuleGraph,
+    _mg: &ModuleGraph,
     _mg_cache: &ModuleGraphCacheArtifact,
     _exports_info_artifact: &ExportsInfoArtifact,
   ) -> Option<ExportsSpec> {
@@ -99,11 +98,7 @@ impl Dependency for ESMExportSpecifierDependency {
             })
             .collect()
         }),
-        this_free: self
-          .this_free_binding
-          .as_ref()
-          .is_some_and(|binding| is_stable_local_binding(mg, &self.id, binding))
-          .then_some(true),
+        this_free: self.this_free.then_some(true),
         ..Default::default()
       })]),
       priority: Some(1),

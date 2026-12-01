@@ -10,9 +10,15 @@ use super::JavascriptParser;
 use crate::Atom;
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum TopLevelFunction {
+enum TopLevelFunction {
   Function(Function),
   Arrow,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct ThisFreeExports {
+  top_level_functions: Option<FxHashMap<Atom, TopLevelFunction>>,
+  pending: Vec<(usize, Atom)>,
 }
 
 struct ThisExpressionFinder<'a> {
@@ -140,6 +146,7 @@ impl JavascriptParser<'_> {
     let parsed = self.ast;
     let ast = parsed.ast;
     let functions = self
+      .this_free_exports
       .top_level_functions
       .get_or_insert_with(|| collect_top_level_functions(ast, parsed.program.body(ast)));
     match functions.get(name) {
@@ -147,5 +154,22 @@ impl JavascriptParser<'_> {
       Some(TopLevelFunction::Function(function)) => is_this_free_function(ast, *function),
       None => false,
     }
+  }
+
+  pub(crate) fn record_next_this_free_dependency(&mut self, binding: Atom) {
+    let index = self.next_dependency_idx();
+    self.this_free_exports.pending.push((index, binding));
+  }
+
+  pub(crate) fn take_mutated_this_free_dependencies(&mut self) -> Vec<usize> {
+    let pending = std::mem::take(&mut self.this_free_exports.pending);
+    let build_info = &self.build_info;
+    pending
+      .into_iter()
+      .filter(|(_, binding)| {
+        build_info.has_direct_eval || build_info.mutated_bindings.contains(binding)
+      })
+      .map(|(index, _)| index)
+      .collect()
   }
 }

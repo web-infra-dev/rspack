@@ -13,7 +13,7 @@ use super::{
   esm_import_dependency_parser_plugin::{ESM_SPECIFIER_TAG, ESMSpecifierData},
   inline_const::{ConstValueData, INLINABLE_CONST_TAG, to_evaluated_inlinable_value},
   inner_graph::state::InnerGraphMapUsage,
-  this_free::{default_export_this_free_binding, local_export_this_free_binding},
+  this_free::{default_export_this_free, finish_this_free_exports, local_export_this_free},
 };
 use crate::{
   Atom, ConstValue, InnerGraphParserPlugin,
@@ -190,8 +190,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
         .as_ref()
         .and_then(|info| info.exported_enums.get(local_id).cloned());
       let variable = CompatibilityPlugin::update_nested_binding_declaration(parser, local_id);
-      let this_free_binding =
-        local_export_this_free_binding(parser, local_id, variable.as_ref().unwrap_or(local_id));
+      let this_free =
+        local_export_this_free(parser, local_id, variable.as_ref().unwrap_or(local_id));
 
       let range = DependencyRange::from(statement_span);
       let loc = parser.to_dependency_location(range);
@@ -204,7 +204,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
         },
         const_value,
         enum_value,
-        this_free_binding,
+        this_free,
         statement_span.into(),
         loc,
       ))
@@ -376,14 +376,14 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
       }
       _ => None,
     };
-    let this_free_binding = default_export_this_free_binding(parser, expr_data);
+    let this_free = default_export_this_free(parser, expr_data);
     let dep = ESMExportExpressionDependency::new(
       expr_span.into(),
       statement_span.into(),
       comment,
       declaration,
       const_value,
-      this_free_binding,
+      this_free,
       parser.to_dependency_location(DependencyRange::from(expr_span)),
     );
     parser.add_dependency(BoxDependency::new(dep));
@@ -402,5 +402,10 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
       InnerGraphMapUsage::Value(JS_DEFAULT_KEYWORD.clone()),
     );
     Some(true)
+  }
+
+  fn finish(&self, parser: &mut JavascriptParser<'p>) -> Option<bool> {
+    finish_this_free_exports(parser);
+    None
   }
 }
