@@ -1,4 +1,6 @@
-use std::{sync::Arc, time::Duration};
+#[cfg(feature = "testing")]
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use notify::{
   Event, EventKind, RecommendedWatcher, Watcher,
@@ -9,6 +11,33 @@ use rspack_util::fx_hash::FxHashSet as HashSet;
 
 use crate::{FsEventKind, WatchPattern, analyzer::Analyzer, trigger, watcher_manager::*};
 
+#[cfg(feature = "testing")]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DiskWatchMetrics {
+  pub active_patterns: usize,
+  pub watch_calls: usize,
+  pub unwatch_calls: usize,
+}
+
+#[cfg(feature = "testing")]
+#[derive(Default)]
+pub(crate) struct DiskWatchCounters {
+  active_patterns: AtomicUsize,
+  watch_calls: AtomicUsize,
+  unwatch_calls: AtomicUsize,
+}
+
+#[cfg(feature = "testing")]
+impl DiskWatchCounters {
+  pub(crate) fn snapshot(&self) -> DiskWatchMetrics {
+    DiskWatchMetrics {
+      active_patterns: self.active_patterns.load(Ordering::Relaxed),
+      watch_calls: self.watch_calls.load(Ordering::Relaxed),
+      unwatch_calls: self.unwatch_calls.load(Ordering::Relaxed),
+    }
+  }
+}
+
 /// `DiskWatcher` is responsible for managing the underlying file system watcher
 /// and keeping track of the currently watched paths.
 pub struct DiskWatcher {
@@ -16,6 +45,11 @@ pub struct DiskWatcher {
   inner: Option<RecommendedWatcher>,
   /// A set of pattern that are currently being watched.
   watch_patterns: HashSet<WatchPattern>,
+  /// Component-normalized OS paths currently watched, to prevent duplicate watches
+  /// when spellings differ only by redundant separators (`//`).
+  watched_paths: HashSet<PathBuf>,
+  #[cfg(feature = "testing")]
+  counters: Arc<DiskWatchCounters>,
 }
 
 impl DiskWatcher {
@@ -48,7 +82,15 @@ impl DiskWatcher {
     DiskWatcher {
       inner: Some(inner),
       watch_patterns: HashSet::default(),
+      watched_paths: HashSet::default(),
+      #[cfg(feature = "testing")]
+      counters: Arc::new(DiskWatchCounters::default()),
     }
+  }
+
+  #[cfg(feature = "testing")]
+  pub(crate) fn counters(&self) -> Arc<DiskWatchCounters> {
+    Arc::clone(&self.counters)
   }
 
   /// Watches the given path with the specified recursive mode.
@@ -60,15 +102,27 @@ impl DiskWatcher {
     &mut self,
     patterns: impl Iterator<Item = WatchPattern>,
   ) -> rspack_error::Result<()> {
-    let new_patterns: HashSet<WatchPattern> = patterns.collect();
+    let new_patterns: HashSet<WatchPattern> = patterns
+      .map(|pattern| {
+        let bytes = pattern.path.as_os_str().as_encoded_bytes();
+        let path = if bytes.windows(2).any(|w| w == b"//") && bytes.last() != Some(&b'/') {
+          pattern.path
+        } else {
+          normalize_dir_path(&pattern.path)
+        };
+        WatchPattern {
+          path,
+          mode: pattern.mode,
+        }
+      })
+      .collect();
 
-    let new_paths = new_patterns.iter().map(|p| &p.path).collect::<HashSet<_>>();
-
-    // Collect stale paths that are no longer needed, then unwatch and remove them.
+    // Collect paths whose old `(path, mode)` pattern is no longer in `new_patterns`
+    // (removed or transitioning between NonRecursive and Recursive).
     let stale_paths: HashSet<InternedPath> = self
       .watch_patterns
       .iter()
-      .filter(|p| !new_paths.contains(&p.path))
+      .filter(|p| !new_patterns.contains(*p))
       .map(|p| p.path.clone())
       .collect();
 
@@ -76,21 +130,31 @@ impl DiskWatcher {
       // A failed unwatch must not stop the new patterns from being watched. For example, on
       // Linux `notify` can return `EINVAL` for a subdirectory that was deleted while its parent
       // was watched recursively (https://github.com/notify-rs/notify/issues/709).
-      if let Some(watcher) = &mut self.inner
-        && let Err(e) = watcher.unwatch(&os_dir_path(path))
-        && !matches!(e.kind, notify::ErrorKind::WatchNotFound)
-      {
-        tracing::warn!(
-          target: "rspack_watcher::disk_watcher",
-          path = ?path,
-          "failed to unwatch stale path: {e:?}",
-        );
+      if let Some(watcher) = &mut self.inner {
+        #[cfg(feature = "testing")]
+        self.counters.unwatch_calls.fetch_add(1, Ordering::Relaxed);
+        if let Err(e) = watcher.unwatch(&os_dir_path(path))
+          && !matches!(e.kind, notify::ErrorKind::WatchNotFound)
+        {
+          tracing::warn!(
+            target: "rspack_watcher::disk_watcher",
+            path = ?path,
+            "failed to unwatch stale path: {e:?}",
+          );
+        }
       }
     }
 
     self
       .watch_patterns
       .retain(|p| !stale_paths.contains(&p.path));
+    if !stale_paths.is_empty() {
+      self.watched_paths = self
+        .watch_patterns
+        .iter()
+        .map(|p| p.path.as_path().to_path_buf())
+        .collect();
+    }
 
     for pattern in new_patterns {
       if self.watch_patterns.contains(&pattern) {
@@ -98,21 +162,86 @@ impl DiskWatcher {
       }
 
       if let Some(watcher) = &mut self.inner {
-        watcher
-          .watch(&os_dir_path(&pattern.path), pattern.mode)
-          .map_err(|e| rspack_error::error!(e.to_string()))?;
+        if let Err(e) = watcher.watch(&os_dir_path(&pattern.path), pattern.mode) {
+          if is_path_not_found(&e) {
+            tracing::debug!(
+              target: "rspack_watcher::disk_watcher",
+              path = ?pattern.path,
+              "skipping missing path during watch: {e:?}",
+            );
+            continue;
+          }
+          return Err(rspack_error::error!(e.to_string()));
+        }
+        #[cfg(feature = "testing")]
+        self.counters.watch_calls.fetch_add(1, Ordering::Relaxed);
       }
 
+      self
+        .watched_paths
+        .insert(pattern.path.as_path().to_path_buf());
       self.watch_patterns.insert(pattern);
     }
 
+    #[cfg(feature = "testing")]
+    self
+      .counters
+      .active_patterns
+      .store(self.watch_patterns.len(), Ordering::Relaxed);
+
     Ok(())
+  }
+
+  /// Adds non-recursive OS watches for newly discovered context subdirectories
+  /// without disturbing existing `NonRecursive` or `Recursive` watch patterns.
+  pub fn watch_additional(&mut self, dirs: impl IntoIterator<Item = InternedPath>) {
+    for raw_path in dirs {
+      let path = normalize_dir_path(&raw_path);
+      let pattern = WatchPattern {
+        path: path.clone(),
+        mode: notify::RecursiveMode::NonRecursive,
+      };
+      let recursive = WatchPattern {
+        path: path.clone(),
+        mode: notify::RecursiveMode::Recursive,
+      };
+      if self.watch_patterns.contains(&pattern)
+        || self.watch_patterns.contains(&recursive)
+        || self.watched_paths.contains(path.as_path())
+      {
+        continue;
+      }
+      if let Some(watcher) = &mut self.inner {
+        #[cfg(feature = "testing")]
+        self.counters.watch_calls.fetch_add(1, Ordering::Relaxed);
+        if watcher
+          .watch(&os_dir_path(&pattern.path), pattern.mode)
+          .is_ok()
+        {
+          self.watched_paths.insert(path.as_path().to_path_buf());
+          self.watch_patterns.insert(pattern);
+        }
+      }
+    }
+    #[cfg(feature = "testing")]
+    self
+      .counters
+      .active_patterns
+      .store(self.watch_patterns.len(), Ordering::Relaxed);
   }
 
   pub fn close(&mut self) {
     // the trigger.tx is dropped in the FsWatcher
     std::mem::drop(self.inner.take());
   }
+}
+
+fn is_path_not_found(err: &notify::Error) -> bool {
+  matches!(err.kind, notify::ErrorKind::PathNotFound)
+    || matches!(
+      &err.kind,
+      notify::ErrorKind::Io(io_err) if io_err.kind() == std::io::ErrorKind::NotFound
+    )
 }
 
 pub(crate) fn handle_event(event: Event, trigger: &trigger::Trigger) {
@@ -172,12 +301,12 @@ mod tests {
   use tokio::sync::mpsc;
 
   use super::*;
-  use crate::paths::PathManager;
+  use crate::watcher_manager::WatcherManager;
 
   fn create_disk_watcher() -> DiskWatcher {
     let (tx, _rx) = mpsc::unbounded_channel();
-    let path_manager = Arc::new(PathManager::default());
-    let trigger = Arc::new(trigger::Trigger::new(path_manager, tx));
+    let manager = Arc::new(WatcherManager::default());
+    let trigger = Arc::new(trigger::Trigger::new(manager, tx, None));
     DiskWatcher::new(false, None, trigger)
   }
 
