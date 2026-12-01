@@ -326,6 +326,9 @@ async fn unwatching_missing_paths_under_context_invokes_ignored_zero_times() {
   )
   .await;
 
+  #[cfg(target_os = "macos")]
+  drain_event_queue(&context, &recorder).await;
+
   recording.store(true, Ordering::SeqCst);
   watch_update(&watcher, &recorder, (&[], &[]), (&[], &[]), (&[], &missing)).await;
   let unwatch_calls = calls.load(Ordering::SeqCst);

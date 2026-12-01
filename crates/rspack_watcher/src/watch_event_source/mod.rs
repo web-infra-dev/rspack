@@ -12,13 +12,15 @@ use notify::{
 };
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 
+#[cfg(any(feature = "testing", target_os = "macos", target_os = "windows"))]
+use self::plan::compute_recursive_roots;
 pub(crate) use self::state::WatchBackendMode;
 #[cfg(feature = "testing")]
 pub use self::state::{MockBackend, WatchOp};
 use self::{
   plan::{
-    PlannedTarget, collect_affected_anchors, collect_dirty, compute_recursive_roots,
-    find_existing_directory, plan_dirty_targets, resolve_anchor_chain,
+    DirCache, PlannedTarget, collect_affected_anchors, collect_dirty, find_existing_directory,
+    plan_dirty_targets, resolve_anchor_chain,
   },
   state::{
     AliasRoutes, DEFAULT_MODE, InodeLookup, InvalidatedPaths, WatchBackend, WatchInner, WatchState,
@@ -186,7 +188,10 @@ impl WatchEventSource {
     let plans = plan_dirty_targets(&inner.state, &path_accessor, &dirty, non_recursive);
     let result = match self.mode() {
       WatchBackendMode::NonRecursivePerDir => sync_non_recursive(&mut inner, plans, &invalidated),
+      #[cfg(any(feature = "testing", target_os = "macos", target_os = "windows"))]
       WatchBackendMode::RecursiveRoots => sync_recursive_roots(&mut inner, plans),
+      #[cfg(not(any(feature = "testing", target_os = "macos", target_os = "windows")))]
+      WatchBackendMode::RecursiveRoots => unreachable!(),
     };
     if non_recursive {
       self.alias_routes.sync_from(&inner.state);
@@ -228,6 +233,7 @@ impl WatchEventSource {
     self.alias_routes.sync_from(&inner.state);
   }
 
+  #[inline(never)]
   pub(crate) fn reconcile_context_subdirs(
     &self,
     desired: &InternedPathSet,
@@ -268,6 +274,7 @@ impl WatchEventSource {
 
   /// Re-checks the physical `(dev, ino)` of any active logical watches at or below `dir`
   /// and rebinds immediately when a directory was replaced under the same path (#16).
+  #[inline(never)]
   pub(crate) fn refresh_dir_watches_under(&self, dir: &InternedPath) -> rspack_error::Result<()> {
     if !self.is_non_recursive() {
       return Ok(());
@@ -314,6 +321,7 @@ impl WatchEventSource {
   /// Advances or retreats ancestor-chain anchors on `"rspack-fs-event-filter"`.
   /// Must never run inside `notify`'s `handle_event` callback because
   /// `INotifyWatcher::watch` blocks on `notify`'s single-threaded `EventLoop`.
+  #[inline(never)]
   pub(crate) fn advance_anchors_for(&self, path: &InternedPath) {
     if !self.is_non_recursive() {
       return;
@@ -324,11 +332,10 @@ impl WatchEventSource {
     if affected.is_empty() {
       return;
     }
-    let (mut res, mut syms) = (InternedPathMap::default(), InternedPathMap::default());
+    let mut cache = DirCache::default();
     let mut watch_failed = false;
     for target in affected {
-      let Some((deepest, _, recheck, _)) =
-        find_existing_directory(target.clone(), &mut res, &mut syms)
+      let Some((deepest, _, recheck, _)) = find_existing_directory(target.clone(), &mut cache)
       else {
         continue;
       };
@@ -372,6 +379,7 @@ impl WatchEventSource {
   }
 }
 
+#[inline(never)]
 fn ensure_watches_with_reclaim(
   inner: &mut WatchInner,
   dirs: &InternedPathSet,
@@ -405,18 +413,22 @@ fn ensure_watches_with_reclaim(
   Ok(())
 }
 
+/// Encodes signed per-directory refcount deltas in `InternedPathMap<usize>` via
+/// two's complement wrapping arithmetic to reuse the existing `usize` map type.
 fn compute_logical_deltas(
   state: &WatchState,
   plans: &[(InternedPath, Option<PlannedTarget>)],
-) -> InternedPathMap<isize> {
-  let mut logical_deltas: InternedPathMap<isize> = InternedPathMap::default();
+) -> InternedPathMap<usize> {
+  let mut logical_deltas: InternedPathMap<usize> = InternedPathMap::default();
   for (path, next) in plans {
     for old_dir in state.held_dirs_for(path) {
-      *logical_deltas.entry(old_dir).or_default() -= 1;
+      let entry = logical_deltas.entry(old_dir).or_default();
+      *entry = entry.wrapping_sub(1);
     }
     if let Some(target) = next {
       for new_dir in target.required_dirs() {
-        *logical_deltas.entry(new_dir).or_default() += 1;
+        let entry = logical_deltas.entry(new_dir).or_default();
+        *entry = entry.wrapping_add(1);
       }
     }
   }
@@ -425,7 +437,7 @@ fn compute_logical_deltas(
 
 fn compute_obsolete_slots(
   inner: &WatchInner,
-  logical_deltas: &InternedPathMap<isize>,
+  logical_deltas: &InternedPathMap<usize>,
   needed_dirs: &InternedPathSet,
 ) -> Vec<usize> {
   let mut needed_slots = vec![false; inner.state.physical_watches.len()];
@@ -447,7 +459,7 @@ fn compute_obsolete_slots(
     }
     let mut delta: isize = 0;
     for d in &pw.logical_dirs {
-      delta += logical_deltas.get(d).copied().unwrap_or(0);
+      delta += logical_deltas.get(d).copied().unwrap_or(0) as isize;
     }
     if (pw.total_refs as isize) + delta <= 0 {
       obsolete.push(slot);
@@ -456,6 +468,7 @@ fn compute_obsolete_slots(
   obsolete
 }
 
+#[inline(never)]
 fn sync_non_recursive(
   inner: &mut WatchInner,
   plans: Vec<(InternedPath, Option<PlannedTarget>)>,
@@ -474,7 +487,7 @@ fn sync_non_recursive(
     let mut stale_dirs = Vec::new();
     for dir in inner.state.logical_to_slot.keys() {
       let cur = inner.state.logical_refs.get(dir).copied().unwrap_or(0) as isize;
-      let post = cur + logical_deltas.get(dir).copied().unwrap_or(0);
+      let post = cur + (logical_deltas.get(dir).copied().unwrap_or(0) as isize);
       if post > 0
         && (invalidated.all
           || dir
@@ -501,17 +514,21 @@ fn sync_non_recursive(
   Ok(())
 }
 
+#[cfg(any(feature = "testing", target_os = "macos", target_os = "windows"))]
+#[inline(never)]
 fn sync_recursive_roots(
   inner: &mut WatchInner,
   plans: Vec<(InternedPath, Option<PlannedTarget>)>,
 ) -> rspack_error::Result<()> {
-  let mut dir_deltas: InternedPathMap<isize> = InternedPathMap::default();
+  let mut dir_deltas: InternedPathMap<usize> = InternedPathMap::default();
   for (path, next) in &plans {
-    if let Some(Some(old_dir)) = inner.state.subscription_targets.get(path) {
-      *dir_deltas.entry(old_dir.clone()).or_default() -= 1;
+    if let Some(old_dir) = inner.state.subscription_targets.get(path) {
+      let entry = dir_deltas.entry(old_dir.clone()).or_default();
+      *entry = entry.wrapping_sub(1);
     }
     if let Some(dir) = next.as_ref().and_then(|t| t.dir.as_ref()) {
-      *dir_deltas.entry(dir.clone()).or_default() += 1;
+      let entry = dir_deltas.entry(dir.clone()).or_default();
+      *entry = entry.wrapping_add(1);
     }
   }
   let desired_roots = compute_recursive_roots(&inner.state.recursive_dir_refs, &dir_deltas);
@@ -550,17 +567,15 @@ fn commit_non_recursive_plans(
           state.adjust_logical_ref(dir, 1);
         }
         state.set_anchor_chain(&path, root, dirs);
-        state.subscription_targets.insert(path, None);
-      } else {
-        if let Some(ref dir) = target.dir {
-          state.adjust_logical_ref(dir, 1);
-        }
-        state.subscription_targets.insert(path, target.dir);
+      } else if let Some(dir) = target.dir {
+        state.adjust_logical_ref(&dir, 1);
+        state.subscription_targets.insert(path, dir);
       }
     }
   }
 }
 
+#[cfg(any(feature = "testing", target_os = "macos", target_os = "windows"))]
 fn commit_recursive_plans(
   state: &mut WatchState,
   plans: Vec<(InternedPath, Option<PlannedTarget>)>,
@@ -568,17 +583,17 @@ fn commit_recursive_plans(
 ) {
   for (path, next) in plans {
     state.symlink_dependent_paths.remove(&path);
-    if let Some(Some(old_dir)) = state.subscription_targets.remove(&path) {
+    if let Some(old_dir) = state.subscription_targets.remove(&path) {
       state.adjust_recursive_ref(&old_dir, -1);
     }
     if let Some(target) = next {
       if target.recheck {
         state.symlink_dependent_paths.insert(path.clone());
       }
-      if let Some(ref dir) = target.dir {
-        state.adjust_recursive_ref(dir, 1);
+      if let Some(dir) = target.dir {
+        state.adjust_recursive_ref(&dir, 1);
+        state.subscription_targets.insert(path, dir);
       }
-      state.subscription_targets.insert(path, target.dir);
     }
   }
   for (dir, &slot) in &state.logical_to_slot {

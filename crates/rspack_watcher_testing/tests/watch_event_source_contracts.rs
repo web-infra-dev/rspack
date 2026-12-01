@@ -57,6 +57,21 @@ async fn next_events(analyzer: &mut DirectoryAnalyzer) -> Vec<(InternedPath, FsE
     .expect("event processor should report dependency change")
 }
 
+async fn wait_for_path(analyzer: &mut DirectoryAnalyzer, target: &InternedPath) {
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+  loop {
+    let remaining = deadline
+      .checked_duration_since(tokio::time::Instant::now())
+      .expect("timed out waiting for barrier event");
+    let events = tokio::time::timeout(remaining, analyzer.next_events())
+      .await
+      .expect("event processor should deliver barrier event");
+    if events.iter().any(|(path, _)| path == target) {
+      return;
+    }
+  }
+}
+
 #[tokio::test]
 async fn test_same_path_directory_replacement_rebinds_inode_on_event_and_sync() {
   let (_temp, base, _) = fixture();
@@ -152,7 +167,7 @@ async fn test_ancestor_chain_retained_across_advance_and_rebinds_after_move_recr
     Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Content)))
       .add_path(barrier.as_ref().to_path_buf()),
   );
-  let _ = next_events(&mut a).await;
+  wait_for_path(&mut a, &barrier).await;
 
   let active = active_nr_set(&a);
   assert!(
@@ -172,7 +187,7 @@ async fn test_ancestor_chain_retained_across_advance_and_rebinds_after_move_recr
     Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Content)))
       .add_path(barrier.as_ref().to_path_buf()),
   );
-  let _ = next_events(&mut a).await;
+  wait_for_path(&mut a, &barrier).await;
 
   let ops = mock.take_ops();
   assert!(

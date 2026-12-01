@@ -261,12 +261,13 @@ pub(super) struct WatchState {
   pub(super) watched_path_to_slot: InternedPathMap<usize>,
   #[cfg(any(unix, feature = "testing"))]
   pub(super) inode_to_slot: FxHashMap<(u64, u64), usize>,
-  pub(super) subscription_targets: InternedPathMap<Option<InternedPath>>,
+  pub(super) subscription_targets: InternedPathMap<InternedPath>,
   pub(super) anchor_roots: InternedPathMap<InternedPath>,
   pub(super) anchor_dirs: InternedPathMap<InternedPathSet>,
   pub(super) anchor_children: InternedPathMap<InternedPathSet>,
   pub(super) symlink_dependent_paths: InternedPathSet,
   pub(super) context_subdirs: InternedPathSet,
+  #[cfg(any(feature = "testing", target_os = "macos", target_os = "windows"))]
   pub(super) recursive_dir_refs: InternedPathMap<usize>,
 }
 
@@ -318,7 +319,7 @@ impl WatchState {
     if let Some(dirs) = self.anchor_dirs.get(target) {
       return dirs.iter().cloned().collect();
     }
-    if let Some(Some(dir)) = self.subscription_targets.get(target) {
+    if let Some(dir) = self.subscription_targets.get(target) {
       return vec![dir.clone()];
     }
     Vec::new()
@@ -341,6 +342,7 @@ impl WatchState {
     }
   }
 
+  #[cfg(any(feature = "testing", target_os = "macos", target_os = "windows"))]
   pub(super) fn adjust_recursive_ref(&mut self, dir: &InternedPath, delta: isize) {
     let next = (self.recursive_dir_refs.get(dir).copied().unwrap_or(0) as isize) + delta;
     if next <= 0 {

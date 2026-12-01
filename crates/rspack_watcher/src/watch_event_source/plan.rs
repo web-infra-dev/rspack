@@ -1,6 +1,8 @@
+#[cfg(any(feature = "testing", target_os = "macos", target_os = "windows"))]
 use std::path::{Component, Path, PathBuf};
 
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
+#[cfg(any(feature = "testing", target_os = "macos", target_os = "windows"))]
 use rspack_util::fx_hash::FxHashMap;
 
 use super::state::{InvalidatedPaths, WatchState};
@@ -10,6 +12,15 @@ use crate::{
 };
 
 type DirRes = (InternedPath, u32, bool, bool);
+
+/// Per-sync memo table reusing `InternedPathMap<usize>` to avoid extra
+/// `hashbrown::HashMap` monomorphizations in release binaries.
+#[derive(Default)]
+pub(super) struct DirCache {
+  index: InternedPathMap<usize>,
+  entries: Vec<Option<DirRes>>,
+  syms: InternedPathMap<usize>,
+}
 
 #[derive(Default)]
 pub(super) struct PlannedTarget {
@@ -41,10 +52,11 @@ pub(super) fn collect_dirty(
 ) -> InternedPathSet {
   let mut dirty = state.symlink_dependent_paths.clone();
   let targets = &state.subscription_targets;
+  let anchors = &state.anchor_roots;
   for (_, added, removed) in [accessor.files(), accessor.directories(), accessor.missing()] {
     dirty.extend(added.iter().map(|p| p.clone()));
     for p in removed.iter() {
-      if !is_registered(accessor, &p) && targets.contains_key(&*p) {
+      if !is_registered(accessor, &p) && (targets.contains_key(&*p) || anchors.contains_key(&*p)) {
         dirty.insert(p.clone());
       }
     }
@@ -52,11 +64,13 @@ pub(super) fn collect_dirty(
   if invalidated.all {
     dirty.extend(accessor.all());
     dirty.extend(targets.keys().cloned());
+    dirty.extend(anchors.keys().cloned());
   } else if !invalidated.paths.is_empty() {
     let inv = &invalidated.paths;
     let has_inv = |p: &InternedPath| p.ancestors().any(|a| inv.contains(&InternedPath::from(a)));
     dirty.extend(accessor.all().filter(&has_inv));
     dirty.extend(targets.keys().filter(|p| has_inv(p)).cloned());
+    dirty.extend(anchors.keys().filter(|p| has_inv(p)).cloned());
   }
   dirty
 }
@@ -67,13 +81,13 @@ pub(super) fn plan_dirty_targets(
   dirty: &InternedPathSet,
   non_recursive: bool,
 ) -> Vec<(InternedPath, Option<PlannedTarget>)> {
-  let (mut res, mut syms) = (InternedPathMap::default(), InternedPathMap::default());
+  let mut cache = DirCache::default();
   let (dirs_all, missing_all) = (path_accessor.directories().0, path_accessor.missing().0);
   let mut out = Vec::with_capacity(dirty.len());
   for path in dirty {
     let next = is_registered(path_accessor, path).then(|| {
       let track = dirs_all.contains(path) || missing_all.contains(path);
-      find_existing_directory(path.clone(), &mut res, &mut syms).map_or_default(
+      find_existing_directory(path.clone(), &mut cache).map_or_default(
         |(dir, depth, recheck, non_dir_symlink)| {
           let anchored = depth >= 2 || (depth == 1 && track);
           let (anchor_root, anchor_dirs) = if non_recursive && anchored {
@@ -153,9 +167,10 @@ pub(super) fn collect_affected_anchors(
   affected
 }
 
+#[cfg(any(feature = "testing", target_os = "macos", target_os = "windows"))]
 pub(super) fn compute_recursive_roots(
   dir_refs: &InternedPathMap<usize>,
-  dir_deltas: &InternedPathMap<isize>,
+  dir_deltas: &InternedPathMap<usize>,
 ) -> InternedPathSet {
   let mut buckets: FxHashMap<PathBuf, PathBuf> = FxHashMap::default();
   let mut add = |dir: &InternedPath| {
@@ -166,12 +181,13 @@ pub(super) fn compute_recursive_roots(
       .or_insert_with(|| dir.as_path().to_path_buf());
   };
   for (dir, count) in dir_refs {
-    if (*count as isize) + dir_deltas.get(dir).copied().unwrap_or(0) > 0 {
+    let delta = dir_deltas.get(dir).copied().unwrap_or(0) as isize;
+    if (*count as isize) + delta > 0 {
       add(dir);
     }
   }
-  for (dir, delta) in dir_deltas {
-    if !dir_refs.contains_key(dir) && *delta > 0 {
+  for (dir, &raw_delta) in dir_deltas {
+    if !dir_refs.contains_key(dir) && (raw_delta as isize) > 0 {
       add(dir);
     }
   }
@@ -186,6 +202,7 @@ pub(super) fn compute_recursive_roots(
     .collect()
 }
 
+#[cfg(any(feature = "testing", target_os = "macos", target_os = "windows"))]
 fn root_bucket_key(path: &Path) -> PathBuf {
   path
     .components()
@@ -194,6 +211,7 @@ fn root_bucket_key(path: &Path) -> PathBuf {
     .collect()
 }
 
+#[cfg(any(feature = "testing", target_os = "macos", target_os = "windows"))]
 fn lca_two(a: &Path, b: &Path) -> PathBuf {
   a.components()
     .zip(b.components())
@@ -202,13 +220,9 @@ fn lca_two(a: &Path, b: &Path) -> PathBuf {
     .collect()
 }
 
-pub(super) fn find_existing_directory(
-  path: InternedPath,
-  res: &mut InternedPathMap<Option<DirRes>>,
-  syms: &mut InternedPathMap<bool>,
-) -> Option<DirRes> {
-  if let Some(cached) = res.get(&path) {
-    return cached.clone();
+pub(super) fn find_existing_directory(path: InternedPath, cache: &mut DirCache) -> Option<DirRes> {
+  if let Some(&idx) = cache.index.get(&path) {
+    return cache.entries[idx].clone();
   }
   let os_path = os_dir_path(&path);
   let meta = os_path.metadata();
@@ -216,7 +230,7 @@ pub(super) fn find_existing_directory(
     Some((
       normalize_dir_path(&path),
       0,
-      has_symlink_ancestor(&path, syms),
+      has_symlink_ancestor(&path, &mut cache.syms),
       false,
     ))
   } else {
@@ -224,23 +238,25 @@ pub(super) fn find_existing_directory(
     let unresolved = meta.is_err() && non_dir_sym;
     path
       .parent()
-      .and_then(|p| find_existing_directory(p.into(), res, syms))
+      .and_then(|p| find_existing_directory(p.into(), cache))
       .map(|(dir, depth, recheck, p_sym)| {
         (dir, depth + 1, recheck || unresolved || p_sym, non_dir_sym)
       })
   };
-  res.insert(path, found.clone());
+  let idx = cache.entries.len();
+  cache.entries.push(found.clone());
+  cache.index.insert(path, idx);
   found
 }
 
-fn has_symlink_ancestor(path: &InternedPath, syms: &mut InternedPathMap<bool>) -> bool {
-  if let Some(has_sym) = syms.get(path) {
-    return *has_sym;
+fn has_symlink_ancestor(path: &InternedPath, syms: &mut InternedPathMap<usize>) -> bool {
+  if let Some(&has_sym) = syms.get(path) {
+    return has_sym != 0;
   }
   let has_sym = os_dir_path(path).is_symlink()
     || path
       .parent()
       .is_some_and(|p| has_symlink_ancestor(&p.into(), syms));
-  syms.insert(path.clone(), has_sym);
+  syms.insert(path.clone(), usize::from(has_sym));
   has_sym
 }
