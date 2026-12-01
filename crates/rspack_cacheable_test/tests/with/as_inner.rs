@@ -2,14 +2,13 @@ use std::{path::PathBuf, sync::Arc};
 
 use rspack_cacheable::{
   enable_cacheable as cacheable,
-  utils::PortablePath,
-  with::{As, AsInner},
+  with::{AsInner, AsPreset},
 };
 
 #[cacheable]
 #[derive(Debug, PartialEq, Eq)]
 struct Data {
-  #[cacheable(with=AsInner<As<PortablePath>>)]
+  #[cacheable(with=AsInner<AsPreset>)]
   block1: once_cell::sync::OnceCell<PathBuf>,
   #[cacheable(with=AsInner)]
   block2: once_cell::sync::OnceCell<usize>,

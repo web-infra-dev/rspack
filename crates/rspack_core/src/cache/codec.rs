@@ -1,21 +1,25 @@
-use std::path::Path;
+use std::sync::Arc;
 
 use rspack_cacheable::{
   __private::rkyv::{Archive, Deserialize, Serialize, bytecheck::CheckBytes},
-  Deserializer, Serializer, Validator, from_bytes, to_bytes,
+  Deserializer, ProjectRoots, Serializer, Validator, from_bytes, to_bytes,
 };
 use rspack_error::Result;
-use rspack_paths::Utf8PathBuf;
+
+use super::ProjectRootTable;
 
 /// Internal cacheable context for serialization
 #[derive(Debug, Clone)]
 struct Context {
-  portable_project_root: Option<Utf8PathBuf>,
+  project_root_table: Option<Arc<ProjectRootTable>>,
 }
 
 impl rspack_cacheable::CacheableContext for Context {
-  fn project_root(&self) -> Option<&Path> {
-    self.portable_project_root.as_ref().map(|p| p.as_std_path())
+  fn project_roots(&self) -> Option<&dyn ProjectRoots> {
+    self
+      .project_root_table
+      .as_deref()
+      .map(|table| table as &dyn ProjectRoots)
   }
 }
 
@@ -27,7 +31,7 @@ impl rspack_cacheable::CacheableContext for Context {
 /// # Example
 ///
 /// ```ignore
-/// let codec = CacheCodec::new(portable_project_root);
+/// let codec = CacheCodec::new(project_root_table);
 ///
 /// // Encode data to bytes
 /// let bytes = codec.encode(&my_data)?;
@@ -41,11 +45,9 @@ pub struct CacheCodec {
 }
 
 impl CacheCodec {
-  pub fn new(portable_project_root: Option<Utf8PathBuf>) -> Self {
+  pub fn new(project_root_table: Option<Arc<ProjectRootTable>>) -> Self {
     Self {
-      context: Context {
-        portable_project_root,
-      },
+      context: Context { project_root_table },
     }
   }
 

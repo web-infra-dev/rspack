@@ -16,11 +16,7 @@ struct Context {
   option: Arc<CompilerOptions>,
 }
 
-impl CacheableContext for Context {
-  fn project_root(&self) -> Option<&std::path::Path> {
-    None
-  }
-}
+impl CacheableContext for Context {}
 
 #[cacheable]
 struct FromContext;

@@ -1,5 +1,6 @@
-use std::{any::Any, ops::Deref, path::Path};
+use std::{any::Any, ops::Deref};
 
+use camino::{Utf8Path, Utf8PathBuf};
 use rkyv::{
   de::{ErasedPtr, Pooling, PoolingState},
   ser::{Sharing, sharing::SharingState},
@@ -10,20 +11,38 @@ use crate::error::{Error, Result};
 const CONTEXT_ADDR: usize = 0;
 unsafe fn default_drop(_: ErasedPtr) {}
 
-pub trait CacheableContext: Any {
-  /// Returns the project root used for portable path conversion.
-  ///
-  /// `Some` enables portable conversion relative to this root, while `None` keeps paths in their
-  /// native representation.
-  fn project_root(&self) -> Option<&Path>;
+/// A path re-rooted relative to a named logical project root.
+#[crate::enable_cacheable(crate = crate, hashable)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RootedPath {
+  pub root: String,
+  pub rel_path: String,
 }
 
-// Implement for unit type for convenience in tests and simple cases
-impl CacheableContext for () {
-  fn project_root(&self) -> Option<&Path> {
+/// Maps host absolute paths to named logical project roots and restores them on deserialize.
+pub trait ProjectRoots {
+  /// Re-roots an absolute path into a `RootedPath`.
+  ///
+  /// Returns `None` for non-absolute paths or paths outside all configured roots
+  /// (implementations may log a deduplicated warning for unrooted absolute paths).
+  fn re_root(&self, path: &Utf8Path) -> Option<RootedPath>;
+
+  /// Resolves a `RootedPath` back into a host absolute `Utf8PathBuf`.
+  fn resolve(&self, path: &RootedPath) -> Result<Utf8PathBuf>;
+}
+
+pub trait CacheableContext: Any {
+  /// Returns the project roots table used for re-rooting paths relative to configured project roots.
+  ///
+  /// `Some` enables re-rooting relative to configured roots, while `None` keeps paths in
+  /// their native representation.
+  fn project_roots(&self) -> Option<&dyn ProjectRoots> {
     None
   }
 }
+
+// Implement for unit type for convenience in tests and simple cases
+impl CacheableContext for () {}
 
 /// A context wrapper that provides shared context methods
 pub struct ContextGuard<'a> {

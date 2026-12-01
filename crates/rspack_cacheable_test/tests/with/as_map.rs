@@ -3,8 +3,7 @@ use std::path::PathBuf;
 use dashmap::DashMap;
 use rspack_cacheable::{
   enable_cacheable as cacheable,
-  utils::PortablePath,
-  with::{As, AsCacheable, AsMap},
+  with::{AsCacheable, AsMap, AsPreset},
 };
 use rustc_hash::FxHashMap;
 
@@ -22,7 +21,7 @@ struct Module {
 #[derive(Debug)]
 struct App {
   modules: FxHashMap<ModuleId, Module>,
-  #[cacheable(with=AsMap<AsCacheable, As<PortablePath>>)]
+  #[cacheable(with=AsMap<AsCacheable, AsPreset>)]
   paths: DashMap<String, PathBuf>,
 }
 

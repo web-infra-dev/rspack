@@ -1,6 +1,7 @@
 mod camino;
 mod json;
 mod lightningcss;
+mod path;
 mod rspack_intern;
 mod rspack_sources;
 mod serde_json;

@@ -11,8 +11,7 @@ use once_cell::sync::OnceCell;
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
   rkyv::string::ArchivedString,
-  utils::PortablePath,
-  with::{As, AsInterned, AsInternedConverter, AsOption, AsPreset, Skip},
+  with::{AsInterned, AsInternedConverter, AsOption, AsPreset, Skip},
 };
 use rspack_error::{Error, Result, ToStringResultToRspackResultExt};
 use rspack_hash::{RspackHash, RspackHasher};
@@ -337,7 +336,7 @@ impl ResourceData {
 #[derive(Debug, Clone)]
 pub struct DescriptionData {
   /// Path to package.json
-  #[cacheable(with=As<PortablePath>)]
+  #[cacheable(with=AsPreset)]
   path: PathBuf,
 
   /// Raw package.json

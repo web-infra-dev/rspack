@@ -255,6 +255,9 @@ const applyCacheDefaults = (
       D(cache, 'maxAge', DEFAULT_FILESYSTEM_CACHE_MAX_AGE_SECONDS);
       F(cache, 'buildDependencies', () => []);
       D(cache, 'portable', false);
+      if (cache.portable && typeof cache.portable === 'object') {
+        F(cache.portable, 'projectRoots', () => ({}));
+      }
       break;
   }
 };
