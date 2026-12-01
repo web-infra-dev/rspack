@@ -64,21 +64,13 @@ fn get_mangleable_state(
   let mut avoid_mangle_non_provided = !is_namespace;
   let check_non_provided = deterministic && !avoid_mangle_non_provided;
   for export_info in exports_info.exports().values() {
-    let used = export_info.get_used(None);
-    if !has_mangleable_export
-      && used != UsageState::Unused
-      && (export_info.can_mangle() == Some(true)
-        || (export_info.exports_info_owned() && used == UsageState::OnlyPropertiesUsed))
-    {
+    if export_info.can_mangle() == Some(true) {
       has_mangleable_export = true;
       if !check_non_provided || avoid_mangle_non_provided {
         break;
       }
     }
-    if check_non_provided
-      && !avoid_mangle_non_provided
-      && !matches!(export_info.provided(), Some(ExportProvided::NotProvided))
-    {
+    if check_non_provided && !matches!(export_info.provided(), Some(ExportProvided::NotProvided)) {
       avoid_mangle_non_provided = true;
       if has_mangleable_export {
         break;
@@ -237,55 +229,55 @@ async fn optimize_code_generation(
         let mangleable_state =
           get_mangleable_state(exports_info_data, deterministic, *is_namespace)?;
 
-        let export_list = exports_info_data
-          .exports()
-          .values()
-          .filter_map(|export_info_data| {
-            let used = export_info_data.get_used(None);
-            if used == UsageState::Unused {
-              return None;
-            }
+        Some((
+          *exports_info,
+          exports_info_data
+            .exports()
+            .values()
+            .map(|export_info_data| {
+              let can_mangle = if !export_info_data.has_used_name() {
+                let name = export_info_data
+                  .name()
+                  .expect("the name of export_info inserted in exports_info can not be `None`")
+                  .clone();
+                let can_not_mangle = export_info_data.can_mangle() != Some(true)
+                  || is_one_char_mangle_name(name.as_str())
+                  || (deterministic && is_two_digit_number(name.as_str()))
+                  || (mangleable_state.avoid_mangle_non_provided
+                    && !matches!(export_info_data.provided(), Some(ExportProvided::Provided)));
 
-            let can_mangle = if !export_info_data.has_used_name() {
-              let name = export_info_data
-                .name()
-                .expect("the name of export_info inserted in exports_info can not be `None`")
-                .clone();
-              let can_not_mangle = export_info_data.can_mangle() != Some(true)
-                || is_one_char_mangle_name(name.as_str())
-                || (deterministic && is_two_digit_number(name.as_str()))
-                || (mangleable_state.avoid_mangle_non_provided
-                  && !matches!(export_info_data.provided(), Some(ExportProvided::Provided)));
-
-              if can_not_mangle {
-                Manglable::CanNotMangle(name)
-              } else if deterministic && is_two_char_safe_identifier(name.as_str()) {
-                Manglable::CanMangleSingleCharOnly(name)
+                if can_not_mangle {
+                  Manglable::CanNotMangle(name)
+                } else if deterministic && is_two_char_safe_identifier(name.as_str()) {
+                  Manglable::CanMangleSingleCharOnly(name)
+                } else {
+                  Manglable::CanMangle(name)
+                }
+              } else if let Some(UsedNameItem::Str(name)) = export_info_data.used_name() {
+                Manglable::AlreadyAssigned(name.clone())
               } else {
-                Manglable::CanMangle(name)
-              }
-            } else if let Some(UsedNameItem::Str(name)) = export_info_data.used_name() {
-              Manglable::AlreadyAssigned(name.clone())
-            } else {
-              Manglable::Inlined
-            };
+                Manglable::Inlined
+              };
 
-            let nested_exports_info =
-              if export_info_data.exports_info_owned() && used == UsageState::OnlyPropertiesUsed {
-                export_info_data.exports_info()
+              let nested_exports_info = if export_info_data.exports_info_owned() {
+                let used = export_info_data.get_used(None);
+                if used == UsageState::OnlyPropertiesUsed || used == UsageState::Unused {
+                  export_info_data.exports_info()
+                } else {
+                  None
+                }
               } else {
                 None
               };
 
-            Some(ExportInfoCache {
-              id: export_info_data.id(),
-              exports_info: nested_exports_info,
-              can_mangle,
+              ExportInfoCache {
+                id: export_info_data.id(),
+                exports_info: nested_exports_info,
+                can_mangle,
+              }
             })
-          })
-          .collect_vec();
-
-        (!export_list.is_empty()).then_some((*exports_info, export_list))
+            .collect_vec(),
+        ))
       })
       .collect::<Vec<_>>();
 
@@ -310,7 +302,12 @@ async fn optimize_code_generation(
     let batch = tasks
       .into_par_iter()
       .map(|exports_info| {
-        mangle_exports_info(self.deterministic, exports_info, &exports_info_cache)
+        mangle_exports_info(
+          exports_info_artifact,
+          self.deterministic,
+          exports_info,
+          &exports_info_cache,
+        )
       })
       .collect::<Vec<_>>();
 
@@ -369,6 +366,7 @@ fn is_two_char_safe_identifier(name: &str) -> bool {
 
 /// Function to mangle exports information.
 fn mangle_exports_info(
+  exports_info_artifact: &ExportsInfoArtifact,
   deterministic: bool,
   exports_info: ExportsInfo,
   exports_info_cache: &FxHashMap<ExportsInfo, Vec<ExportInfoCache>>,
@@ -389,13 +387,12 @@ fn mangle_exports_info(
     return (changes, nested_exports);
   }
 
-  mangleable_exports.sort_unstable_by(|a, b| {
-    a.single_char_only
-      .cmp(&b.single_char_only)
-      .then_with(|| compare_strings_numeric(a.name, b.name))
-  });
-
   if deterministic {
+    mangleable_exports.sort_unstable_by(|a, b| {
+      a.single_char_only
+        .cmp(&b.single_char_only)
+        .then_with(|| compare_strings_numeric(a.name, b.name))
+    });
     let single_char_range = NUMBER_OF_IDENTIFIER_START_CHARS as usize;
     let free_single_chars =
       single_char_range - (used_single_char_mask & ALL_SINGLE_CHARS_MASK).count_ones() as usize;
@@ -481,24 +478,41 @@ fn mangle_exports_info(
       }
     }
   } else {
+    let mut used_exports = Vec::new();
+    let mut unused_exports = Vec::new();
+
+    for export_info in mangleable_exports {
+      let used = export_info.id.as_data(exports_info_artifact).get_used(None);
+      if used == UsageState::Unused {
+        unused_exports.push(export_info);
+      } else {
+        used_exports.push(export_info);
+      }
+    }
+
+    used_exports.sort_unstable_by(|a, b| compare_strings_numeric(a.name, b.name));
+    unused_exports.sort_unstable_by(|a, b| compare_strings_numeric(a.name, b.name));
+
     let single_char_range = NUMBER_OF_IDENTIFIER_START_CHARS;
     let mut i = 0u32;
-    for export_info in mangleable_exports {
-      let atom = loop {
-        let cur = i;
-        i += 1;
-        if cur < single_char_range {
-          if (used_single_char_mask & (1u64 << cur)) == 0 {
-            break single_char_atom(cur as usize);
+    for list in [used_exports, unused_exports] {
+      for export_info in list {
+        let atom = loop {
+          let cur = i;
+          i += 1;
+          if cur < single_char_range {
+            if (used_single_char_mask & (1u64 << cur)) == 0 {
+              break single_char_atom(cur as usize);
+            }
+          } else {
+            let name = number_to_identifier(cur);
+            if !used_names.contains(name.as_str()) {
+              break Atom::from(name);
+            }
           }
-        } else {
-          let name = number_to_identifier(cur);
-          if !used_names.contains(name.as_str()) {
-            break Atom::from(name);
-          }
-        }
-      };
-      changes.push((export_info.id, UsedNameItem::Str(atom)));
+        };
+        changes.push((export_info.id, UsedNameItem::Str(atom)));
+      }
     }
   }
   (changes, nested_exports)
