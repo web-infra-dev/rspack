@@ -6,16 +6,17 @@ use std::cmp::{self, Reverse};
 pub use drive::*;
 use rspack_collections::IdentifierSet;
 use rspack_core::{
-  AssetInfo, Chunk, ChunkUkey, Compilation, ImportSpec, Module, ModuleGraph, ModuleIdentifier,
-  ModuleType, PathData, SourceType, compare_modules_by_identifier, get_css_chunk_filename_template,
-  render_imports,
+  AssetInfo, Chunk, ChunkUkey, Compilation, DependencyId, ImportSpec, Module, ModuleGraph,
+  ModuleIdentifier, ModuleType, PathData, SourceType, compare_modules_by_identifier,
+  get_css_chunk_filename_template, render_imports,
   rspack_sources::{ConcatSource, RawStringSource},
 };
 use rspack_error::Result;
 use rspack_hash::{RspackHash, RspackHasher};
 use rspack_hook::plugin;
+use rspack_plugin_javascript::impl_plugin_for_js_plugin::chunk_has_js;
 use rspack_plugin_runtime::{chunk_has_css, get_chunk_output_name, get_relative_path};
-use rspack_util::json_stringify_str;
+use rspack_util::{fx_hash::FxHashSet, json_stringify_str};
 
 use crate::parser_and_generator::CSS_CONCATENATION_BAILOUT_REASON;
 
@@ -28,6 +29,11 @@ pub struct CssOrderConflicts {
   pub chunk: ChunkUkey,
   pub failed_module: ModuleIdentifier,
   pub selected_module: ModuleIdentifier,
+}
+
+struct CssChunkWalkFrame {
+  dependencies: std::vec::IntoIter<DependencyId>,
+  exit_chunk: Option<ChunkUkey>,
 }
 
 impl CssPlugin {
@@ -225,6 +231,187 @@ impl CssPlugin {
     let css_modules =
       chunk_graph.get_chunk_modules_by_source_type(&chunk.ukey(), SourceType::Css, module_graph);
     Self::get_ordered_chunk_css_modules(chunk, compilation, css_import_modules, css_modules)
+  }
+
+  fn ordered_css_outgoing_deps(
+    module_graph: &ModuleGraph,
+    module_id: &ModuleIdentifier,
+  ) -> std::vec::IntoIter<DependencyId> {
+    let mut dependencies = module_graph
+      .get_outgoing_deps_in_order(module_id)
+      .filter_map(|id| {
+        let dependency = module_graph.dependency_by_id(id);
+        Some((dependency.source_order()?, *id))
+      })
+      .collect::<Vec<_>>();
+    dependencies.sort_by_key(|(order, _)| *order);
+    dependencies
+      .into_iter()
+      .map(|(_, id)| id)
+      .collect::<Vec<_>>()
+      .into_iter()
+  }
+
+  fn push_css_chunk_walk_frames(
+    chunk_ukey: ChunkUkey,
+    compilation: &Compilation,
+    visited_modules: &mut IdentifierSet,
+    stack: &mut Vec<CssChunkWalkFrame>,
+    result: &mut Vec<ChunkUkey>,
+  ) {
+    let chunk = compilation
+      .build_chunk_graph_artifact
+      .chunk_by_ukey
+      .expect_get(&chunk_ukey);
+    let (css_modules, _) = Self::get_chunk_css_modules_in_order(chunk, compilation);
+    if css_modules.is_empty() {
+      return;
+    }
+
+    let module_graph = compilation.get_module_graph();
+    let mut pushed = false;
+    for module in css_modules.into_iter().rev() {
+      let module_id = module.identifier();
+      if visited_modules.insert(module_id) {
+        stack.push(CssChunkWalkFrame {
+          dependencies: Self::ordered_css_outgoing_deps(module_graph, &module_id),
+          exit_chunk: (!pushed).then_some(chunk_ukey),
+        });
+        pushed = true;
+      }
+    }
+    if !pushed {
+      result.push(chunk_ukey);
+    }
+  }
+
+  fn drain_css_chunk_walk(
+    current_chunk: ChunkUkey,
+    compilation: &Compilation,
+    visited_modules: &mut IdentifierSet,
+    visited_chunks: &mut FxHashSet<ChunkUkey>,
+    stack: &mut Vec<CssChunkWalkFrame>,
+    result: &mut Vec<ChunkUkey>,
+  ) {
+    let module_graph = compilation.get_module_graph();
+    let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
+
+    while let Some(frame) = stack.last_mut() {
+      let Some(dependency_id) = frame.dependencies.next() else {
+        let exit_chunk = frame.exit_chunk;
+        stack.pop();
+        if let Some(chunk_ukey) = exit_chunk {
+          result.push(chunk_ukey);
+        }
+        continue;
+      };
+      let Some(connection) = module_graph.connection_by_dependency_id(&dependency_id) else {
+        continue;
+      };
+      if !connection.is_target_active(
+        module_graph,
+        None,
+        &compilation.module_graph_cache_artifact,
+        &compilation
+          .build_module_graph_artifact
+          .side_effects_state_artifact,
+        &compilation.exports_info_artifact,
+      ) {
+        continue;
+      }
+      let target = connection.module_identifier();
+      let Some(target_chunks) = chunk_graph.try_get_module_chunks(target) else {
+        continue;
+      };
+      if target_chunks.len() != 1 {
+        continue;
+      }
+      let Some(&target_chunk) = target_chunks.iter().next() else {
+        continue;
+      };
+
+      if target_chunk != current_chunk {
+        if !chunk_has_js(&target_chunk, compilation) && visited_chunks.insert(target_chunk) {
+          Self::push_css_chunk_walk_frames(
+            target_chunk,
+            compilation,
+            visited_modules,
+            stack,
+            result,
+          );
+        }
+      } else if let Some(target_module) = module_graph.module_by_identifier(target)
+        && !target_module
+          .source_types(module_graph)
+          .contains(&SourceType::JavaScript)
+        && Self::module_has_css(target_module.as_ref(), module_graph)
+        && visited_modules.insert(*target)
+      {
+        stack.push(CssChunkWalkFrame {
+          dependencies: Self::ordered_css_outgoing_deps(module_graph, target),
+          exit_chunk: None,
+        });
+      }
+    }
+  }
+
+  pub fn collect_css_chunk_imports_for_module(
+    current_chunk: ChunkUkey,
+    module_id: ModuleIdentifier,
+    compilation: &Compilation,
+    visited_modules: &mut IdentifierSet,
+    visited_chunks: &mut FxHashSet<ChunkUkey>,
+  ) -> Vec<ChunkUkey> {
+    let mut result = Vec::new();
+    let mut stack = Vec::new();
+    if visited_modules.insert(module_id) {
+      let module_graph = compilation.get_module_graph();
+      stack.push(CssChunkWalkFrame {
+        dependencies: Self::ordered_css_outgoing_deps(module_graph, &module_id),
+        exit_chunk: Some(current_chunk),
+      });
+      Self::drain_css_chunk_walk(
+        current_chunk,
+        compilation,
+        visited_modules,
+        visited_chunks,
+        &mut stack,
+        &mut result,
+      );
+    } else {
+      result.push(current_chunk);
+    }
+    result
+  }
+
+  pub fn collect_css_chunk_imports_for_chunk(
+    current_chunk: ChunkUkey,
+    target_chunk: ChunkUkey,
+    compilation: &Compilation,
+    visited_modules: &mut IdentifierSet,
+    visited_chunks: &mut FxHashSet<ChunkUkey>,
+  ) -> Vec<ChunkUkey> {
+    if target_chunk != current_chunk && !visited_chunks.insert(target_chunk) {
+      return Vec::new();
+    }
+    let mut result = Vec::new();
+    let mut stack = Vec::new();
+    Self::push_css_chunk_walk_frames(
+      target_chunk,
+      compilation,
+      visited_modules,
+      &mut stack,
+      &mut result,
+    );
+    Self::drain_css_chunk_walk(
+      current_chunk,
+      compilation,
+      visited_modules,
+      visited_chunks,
+      &mut stack,
+      &mut result,
+    );
+    result
   }
 
   pub(crate) fn get_ordered_chunk_css_modules<'a>(
