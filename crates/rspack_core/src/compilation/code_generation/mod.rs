@@ -90,6 +90,20 @@ pub async fn code_generation(compilation: &mut Compilation, modules: IdentifierS
     && !matches!(compilation.options.cache, CacheOptions::Disabled))
   .then(|| logger.cache("module code generation cache"));
 
+  code_generation_modules(compilation, codegen_cache_counter.as_ref(), modules).await?;
+
+  if let Some(counter) = codegen_cache_counter {
+    logger.cache_end(counter);
+  }
+
+  Ok(())
+}
+
+pub(crate) async fn code_generation_modules(
+  compilation: &mut Compilation,
+  cache_counter: Option<&CacheCount>,
+  modules: IdentifierSet,
+) -> Result<()> {
   let module_graph = compilation.get_module_graph();
   let mut no_codegen_dependencies_modules = IdentifierSet::default();
   let mut has_codegen_dependencies_modules = IdentifierSet::default();
@@ -104,37 +118,40 @@ pub async fn code_generation(compilation: &mut Compilation, modules: IdentifierS
     }
   }
 
-  code_generation_modules(
-    compilation,
-    codegen_cache_counter.as_ref(),
-    no_codegen_dependencies_modules,
-  )
-  .await?;
-  code_generation_modules(
-    compilation,
-    codegen_cache_counter.as_ref(),
-    has_codegen_dependencies_modules,
-  )
-  .await?;
-
-  if let Some(counter) = codegen_cache_counter {
-    logger.cache_end(counter);
-  }
-
-  Ok(())
-}
-
-pub(crate) async fn code_generation_modules(
-  compilation: &mut Compilation,
-  cache_counter: Option<&CacheCount>,
-  modules: IdentifierSet,
-) -> Result<()> {
   let new_cache = compilation
     .options
     .experiments
     .new_cache
     .code_generation
     .then(|| compilation.get_cache(CODE_GENERATION_CACHE_NAME));
+
+  code_generation_modules_batch(
+    compilation,
+    cache_counter,
+    new_cache.as_ref(),
+    no_codegen_dependencies_modules,
+  )
+  .await?;
+  code_generation_modules_batch(
+    compilation,
+    cache_counter,
+    new_cache.as_ref(),
+    has_codegen_dependencies_modules,
+  )
+  .await?;
+
+  Ok(())
+}
+
+async fn code_generation_modules_batch(
+  compilation: &mut Compilation,
+  cache_counter: Option<&CacheCount>,
+  new_cache: Option<&CacheFacade>,
+  modules: IdentifierSet,
+) -> Result<()> {
+  if modules.is_empty() {
+    return Ok(());
+  }
   let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
   let module_graph = compilation.get_module_graph();
   let mut jobs = Vec::new();
@@ -179,7 +196,7 @@ pub(crate) async fn code_generation_modules(
           compilation_ref,
           &module_graph,
           cache_counter,
-          new_cache.as_ref(),
+          new_cache,
           job,
         ))
       };

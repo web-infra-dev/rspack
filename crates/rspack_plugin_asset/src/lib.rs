@@ -588,7 +588,9 @@ impl ParserAndGenerator for AssetParserAndGenerator {
             )
             .await?;
 
-          let asset_path = if self.import_mode.is_preserve() {
+          let asset_path = if generate_context.requested_source_type == SourceType::AssetUrl {
+            String::new()
+          } else if self.import_mode.is_preserve() {
             generate_context
               .data
               .insert(CodeGenerationPublicPathAutoReplace(true));
