@@ -212,14 +212,13 @@ impl SubscriptionState {
       }
     }
 
-    let mut deferred_prune = Vec::new();
+    let mut removed_directories = Vec::new();
     for path in directories.1 {
       let path = absolutize_path(path, &mut base_dir);
       if self.directories.all.remove(&path).is_some() {
         self.directories.removed.insert(path.clone());
-        if let Some(norm) = self.manager.unregister_directory(&path, defer_dir_prune) {
-          deferred_prune.push(norm);
-        }
+        self.manager.remove_directory_subscription(&path);
+        removed_directories.push(path);
       }
     }
 
@@ -277,13 +276,17 @@ impl SubscriptionState {
       }
     }
 
+    let mut deferred_prune = Vec::new();
+    for path in removed_directories {
+      if let Some(norm) = self.manager.prune_directory(&path, defer_dir_prune) {
+        deferred_prune.push(norm);
+      }
+    }
     for path in removed_files {
-      self.manager.prune_file_record(&path, WatcherSubKind::File);
+      self.manager.prune_file_record(&path);
     }
     for path in removed_missing {
-      self
-        .manager
-        .prune_file_record(&path, WatcherSubKind::Missing);
+      self.manager.prune_file_record(&path);
     }
 
     Ok(SubscriptionDelta {
@@ -314,6 +317,7 @@ pub(crate) fn collect_time_info_entries(
   let mut dw_safe_times: Vec<(InternedPath, u64)> = Vec::with_capacity(dir_count);
   let mut present_files: InternedPathSet = InternedPathSet::default();
   let mut missing_dir_entries: Vec<InternedPath> = Vec::new();
+  let mut untracked_files: Vec<(InternedPath, InternedPath)> = Vec::new();
   let has_absent = !manager.absent_dws.is_empty();
   let mut has_absent_summary = false;
 
@@ -350,17 +354,11 @@ pub(crate) fn collect_time_info_entries(
           }
           ft.to_time_info_entry()
         }
-        Some(rec) if rec.reported == ReportedBaseline::Absent => TimeInfoEntry::Null,
         _ if has_missing && !has_file => TimeInfoEntry::Null,
-        _ => disk_mtime(path)
-          .map(FileTime::initial)
-          .map_or(TimeInfoEntry::Null, |ft| {
-            local_safe_time = local_safe_time.max(ft.safe_time);
-            if has_absent {
-              present_files.insert(path.clone());
-            }
-            ft.to_time_info_entry()
-          }),
+        _ => {
+          untracked_files.push((dw.path.clone(), path.clone()));
+          continue;
+        }
       };
       file_timestamps.push((path_to_string(path.as_path()), info));
     }
@@ -417,6 +415,21 @@ pub(crate) fn collect_time_info_entries(
         },
       );
     }
+  }
+
+  for (dw_path, path) in untracked_files {
+    let info = disk_mtime(&path)
+      .map(FileTime::initial)
+      .map_or(TimeInfoEntry::Null, |ft| {
+        if ft.safe_time > 0 {
+          dw_safe_times.push((dw_path, ft.safe_time));
+        }
+        if has_absent {
+          present_files.insert(path.clone());
+        }
+        ft.to_time_info_entry()
+      });
+    file_timestamps.push((path_to_string(path.as_path()), info));
   }
 
   if has_absent_summary {

@@ -239,21 +239,18 @@ impl WatcherManager {
     }
   }
 
-  pub(crate) fn prune_file_record(&self, path: &InternedPath, removed_kind: WatcherSubKind) {
+  pub(crate) fn prune_file_record(&self, path: &InternedPath) {
     let Some(dir) = DirectoryWatcher::owner(path) else {
       return;
     };
     let mut detach_parent = false;
     self.mutate_and_prune(&dir, &mut |dw| {
-      let in_context = dw.context_files.contains(path) || dw.parent_watch_targets.contains(path);
       if !dw.has_file_or_missing_sub(path) {
-        if !in_context {
+        if !dw.context_files.contains(path) && !dw.parent_watch_targets.contains(path) {
           dw.files.remove(path);
         } else {
           dw.clear_file(path, FileRecord::clear_absent);
         }
-      } else if removed_kind == WatcherSubKind::File && !dw.has_file_sub(path) && !in_context {
-        dw.clear_file(path, |record| record.time = None);
       }
       reset_if_unowned(dw, &mut detach_parent)
     });
@@ -325,12 +322,18 @@ impl WatcherManager {
     attached
   }
 
-  /// Unwatch an explicit directory. When `defer_prune` is true (during a
-  /// `watch()` batch that also adds directories), a zero-owner DW with a
+  pub(crate) fn remove_directory_subscription(&self, dir: &InternedPath) {
+    let norm = normalize_dir_path(dir);
+    if let Some(mut dw) = self.directories.get_mut(&norm) {
+      dw.remove_subscription(&norm, WatcherSubKind::Directory, dir);
+    }
+  }
+
+  /// Prune an unwatched explicit directory after additions in the same batch
+  /// have registered. When `defer_prune` is true, a zero-owner DW with a
   /// non-zero `last_watch_event` is kept alive until `prune_deferred` runs
-  /// after newly added parent contexts finish scanning so expanding from a
-  /// child context to a parent context preserves observed removal `safe_time`.
-  pub(crate) fn unregister_directory(
+  /// after newly added parent contexts finish scanning.
+  pub(crate) fn prune_directory(
     &self,
     dir: &InternedPath,
     defer_prune: bool,
@@ -342,7 +345,6 @@ impl WatcherManager {
     let mut still_parent_owned = false;
 
     self.mutate_and_prune(&norm, &mut |dw| {
-      dw.remove_subscription(&norm, WatcherSubKind::Directory, dir);
       if !dw.has_explicit_directory_sub() {
         self.absent_dws.remove(&norm);
       }
@@ -351,27 +353,23 @@ impl WatcherManager {
         dw.cancel_scan();
         removed_subdirs = dw.clear_context_only_records();
         detach_parent = std::mem::take(&mut dw.watching_parent);
-        if !dw.has_any_owner() {
-          if defer_prune && dw.last_watch_event > 0 {
-            deferred = Some(norm.clone());
-            false
-          } else {
-            dw.last_watch_event = 0;
-            true
-          }
-        } else {
-          false
+        if dw.has_any_owner() {
+          return false;
         }
-      } else {
-        still_parent_owned = !dw.has_explicit_directory_sub() && dw.parent_context.is_some();
-        false
+        if defer_prune && dw.last_watch_event > 0 {
+          deferred = Some(norm.clone());
+          return false;
+        }
+        dw.last_watch_event = 0;
+        return true;
       }
+      still_parent_owned = !dw.has_explicit_directory_sub() && dw.parent_context.is_some();
+      false
     });
 
     if still_parent_owned && !os_dir_path(&norm).is_dir() {
       self.handle_directory_removed(&norm);
     }
-
     if detach_parent {
       self.detach_parent_watch(&norm);
     }
