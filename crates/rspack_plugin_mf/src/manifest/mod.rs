@@ -866,11 +866,7 @@ fn emit_manifest_assets(
   shared.sort_unstable_by(compare_shared_rows);
   // Ensure all configured remotes exist in stats, add missing with defaults
   let mut remote_list = remote_list;
-  ensure_configured_remotes(
-    &mut remote_list,
-    &options.remote_alias_map,
-    container_name,
-  );
+  ensure_configured_remotes(&mut remote_list, &options.remote_alias_map, container_name);
 
   let stats_root = StatsRoot {
     id: container_name.to_owned(),
