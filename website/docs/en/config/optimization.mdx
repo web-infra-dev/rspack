@@ -281,6 +281,8 @@ __webpack_require__.d(__webpack_exports__, {
 });
 ```
 
+Rspack can shorten export names in static property reads such as `a.value` after `const [a, b] = await Promise.all([import('./a.js'), import('./b.js')])` when it can rewrite every use of the namespace.
+
 ## optimization.mergeDuplicateChunks
 
 <PropertyType type="boolean" defaultValueList={[{ defaultValue: 'true' }]} />

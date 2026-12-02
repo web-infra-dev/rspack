@@ -686,6 +686,7 @@ pub(crate) fn analyze_dyn_import_targets(
   // can emit `.then(m => m.<ns_name>)`.
   {
     let mut ns_map = dyn_import_ns_map.borrow_mut();
+    ns_map.clear();
     let mut sorted_targets: Vec<_> = all_dyn_targets.iter().copied().collect();
     sorted_targets.sort();
 

@@ -1,3 +1,4 @@
+mod dynamic_import_specifier_dependency;
 mod esm_compatibility_dependency;
 mod esm_export_expression_dependency;
 mod esm_export_header_dependency;
@@ -19,6 +20,9 @@ use std::fmt::Write as _;
 use rspack_core::{DependencyCategory, ImportAttributes, ImportPhase, ResourceIdentifier};
 
 pub use self::{
+  dynamic_import_specifier_dependency::{
+    DynamicImportSpecifierDependency, DynamicImportSpecifierDependencyTemplate,
+  },
   esm_compatibility_dependency::{ESMCompatibilityDependency, ESMCompatibilityDependencyTemplate},
   esm_export_expression_dependency::{
     DeclarationId, DeclarationInfo, ESMExportExpressionDependency,

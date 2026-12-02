@@ -5,14 +5,16 @@ use rspack_cacheable::{
   with::{AsCacheable, AsOption, AsPreset, AsVec},
 };
 use rspack_core::{
-  AsContextDependency, ConnectionState, Dependency, DependencyCategory, DependencyCodeGeneration,
-  DependencyCondition, DependencyConditionFn, DependencyId, DependencyRange, DependencyTemplate,
-  DependencyTemplateType, DependencyType, ExportsInfoArtifact, ImportAttributes, ImportPhase,
-  ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection,
-  ReferencedSpecifier, ResourceIdentifier, RuntimeSpec, SideEffectsStateArtifact, TemplateContext,
-  TemplateReplaceSource, UsedByExports, UsedByExportsCondition,
-  create_dynamic_import_referenced_exports, create_exports_object_referenced,
+  AsContextDependency, Compilation, ConnectionState, Dependency, DependencyCategory,
+  DependencyCodeGeneration, DependencyCondition, DependencyConditionFn, DependencyId,
+  DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType, ExportsInfoArtifact,
+  ExportsType, ImportAttributes, ImportPhase, ModuleDependency, ModuleGraph,
+  ModuleGraphCacheArtifact, ModuleGraphConnection, ReferencedSpecifier, ResourceIdentifier,
+  RuntimeSpec, SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedByExports,
+  UsedByExportsCondition, create_dynamic_import_referenced_exports,
+  create_exports_object_referenced,
 };
+use rspack_hash::RspackHasher;
 
 use super::{ImportEagerDependency, create_resource_identifier_for_esm_dependency};
 use crate::{
@@ -29,6 +31,7 @@ pub struct ImportDependency {
   pub range: DependencyRange,
   #[cacheable(with=AsOption<AsVec<AsCacheable>>)]
   referenced_specifiers: Option<Vec<ReferencedSpecifier>>,
+  can_mangle_specifiers: bool,
   attributes: Option<ImportAttributes>,
   phase: ImportPhase,
   pub comments: Vec<(bool, String)>,
@@ -55,6 +58,7 @@ impl ImportDependency {
       range,
       id: DependencyId::new(),
       referenced_specifiers: None,
+      can_mangle_specifiers: false,
       attributes,
       phase,
       resource_identifier,
@@ -66,7 +70,16 @@ impl ImportDependency {
   }
 
   pub fn set_referenced_specifiers(&mut self, referenced_specifiers: Vec<ReferencedSpecifier>) {
+    self.set_referenced_specifiers_with_mangling(referenced_specifiers, false);
+  }
+
+  pub(crate) fn set_referenced_specifiers_with_mangling(
+    &mut self,
+    referenced_specifiers: Vec<ReferencedSpecifier>,
+    can_mangle_specifiers: bool,
+  ) {
     self.referenced_specifiers = Some(referenced_specifiers);
+    self.can_mangle_specifiers = can_mangle_specifiers;
   }
 
   pub fn set_branch_guard(&mut self, guard: DependencyBranchGuard) {
@@ -142,11 +155,16 @@ impl Dependency for ImportDependency {
         exports_info_artifact,
         strict,
       );
+      let can_mangle = self.can_mangle_specifiers
+        && matches!(exports_type, ExportsType::Namespace)
+        && module.build_meta().esm()
+        && module.as_normal_module().is_some();
       create_dynamic_import_referenced_exports(
         referenced_specifiers,
         exports_type,
         exports_info_artifact,
         exports_info_artifact.get_exports_info_data(&module.identifier()),
+        can_mangle,
       )
     } else {
       create_exports_object_referenced()
@@ -230,6 +248,19 @@ impl DependencyConditionFn for ImportDependencyCondition {
 
 #[cacheable_dyn]
 impl DependencyCodeGeneration for ImportDependency {
+  fn update_hash(
+    &self,
+    hasher: &mut RspackHasher,
+    compilation: &Compilation,
+    _runtime: Option<&RuntimeSpec>,
+  ) {
+    if let Some(template) =
+      compilation.get_dependency_template(ImportDependencyTemplate::template_type())
+    {
+      template.update_hash(self, hasher, compilation);
+    }
+  }
+
   fn dependency_template(&self) -> Option<DependencyTemplateType> {
     Some(ImportDependencyTemplate::template_type())
   }

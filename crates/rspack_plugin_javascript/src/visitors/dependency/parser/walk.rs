@@ -926,8 +926,12 @@ impl JavascriptParser<'_> {
         return;
       }
     };
-    // TODO: expr.arg belongs chain_expression
-    self.walk_expression(argument)
+    // An attempted delete can report the property name at runtime.
+    let previous = self.dynamic_import_references.in_member_mutation;
+    self.dynamic_import_references.in_member_mutation |=
+      expr.operator(ast) == UnaryOperator::Delete;
+    self.walk_expression(argument);
+    self.dynamic_import_references.in_member_mutation = previous;
   }
 
   fn walk_this_expression(&mut self, expr: ThisExpression) {
@@ -2274,6 +2278,7 @@ impl JavascriptParser<'_> {
 
   fn walk_simple_assign_target(&mut self, target: SimpleAssignmentTarget) {
     let ast = self.ast.ast;
+    let previous = std::mem::replace(&mut self.dynamic_import_references.in_member_mutation, true);
     match ast.simple_assignment_target_data(target) {
       SimpleAssignmentTargetData::IdentifierReference(identifier) => {
         self.walk_identifier(identifier);
@@ -2292,6 +2297,7 @@ impl JavascriptParser<'_> {
         self.walk_expression(expression.expression(ast));
       }
     }
+    self.dynamic_import_references.in_member_mutation = previous;
   }
 
   fn walk_assignment_target(&mut self, target: AssignmentTarget) {

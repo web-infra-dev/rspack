@@ -281,6 +281,8 @@ __webpack_require__.d(__webpack_exports__, {
 });
 ```
 
+对于 `const [a, b] = await Promise.all([import('./a.js'), import('./b.js')])`，如果 Rspack 能改写命名空间的所有用法，就可以缩短 `a.value` 等静态属性读取中的导出名。
+
 ## optimization.mergeDuplicateChunks
 
 <PropertyType type="boolean" defaultValueList={[{ defaultValue: 'true' }]} />

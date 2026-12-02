@@ -29,7 +29,8 @@ use rspack_plugin_javascript::{
   JavascriptModulesRenderChunkContent, JsPlugin, RenderSource,
   dependency::{
     CommonJsExportRequireDependencyTemplate, CommonJsFullRequireDependencyTemplate,
-    CommonJsRequireDependencyTemplate, ImportDependencyTemplate, RequireHeaderDependencyTemplate,
+    CommonJsRequireDependencyTemplate, DynamicImportSpecifierDependencyTemplate,
+    ImportDependencyTemplate, RequireHeaderDependencyTemplate,
   },
   parser_and_generator::JavaScriptParserAndGenerator,
 };
@@ -53,7 +54,7 @@ use crate::{
       DirectCommonJsDependencyTemplate, DirectCommonJsExternalDependencies,
       DirectRequireHeaderDependencyTemplate, cutout_commonjs_externals,
     },
-    dyn_import::DynamicImportDependencyTemplate,
+    dyn_import::{DynamicImportDependencyTemplate, ModernModuleImportSpecifierTemplate},
   },
   esm_lib_parser_plugin::EsmLibParserPlugin,
   optimize_chunks::{
@@ -318,11 +319,16 @@ async fn compilation(
     .tap(render_chunk_content::new(self));
   drop(hooks);
 
+  let import_template = Arc::new(DynamicImportDependencyTemplate {
+    dyn_import_ns_map: self.dyn_import_ns_map.clone(),
+  });
   compilation.set_dependency_template(
     ImportDependencyTemplate::template_type(),
-    Arc::new(DynamicImportDependencyTemplate {
-      dyn_import_ns_map: self.dyn_import_ns_map.clone(),
-    }),
+    import_template.clone(),
+  );
+  compilation.set_dependency_template(
+    DynamicImportSpecifierDependencyTemplate::template_type(),
+    Arc::new(ModernModuleImportSpecifierTemplate { import_template }),
   );
   for template_type in [
     CommonJsRequireDependencyTemplate::template_type(),

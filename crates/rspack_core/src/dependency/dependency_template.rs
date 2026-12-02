@@ -74,6 +74,14 @@ pub enum DependencyTemplateType {
 }
 
 pub trait DependencyTemplate: Debug + Sync + Send {
+  fn update_hash(
+    &self,
+    _dep: &dyn DependencyCodeGeneration,
+    _hasher: &mut RspackHasher,
+    _compilation: &Compilation,
+  ) {
+  }
+
   fn render(
     &self,
     dep: &dyn DependencyCodeGeneration,

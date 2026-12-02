@@ -25,7 +25,7 @@ use rspack_util::{
 };
 use swc_next_ecma_ast::{
   Ast, CallExpression, ChainExpression, Expr, ExprData, GetSpan, IdentifierName,
-  IdentifierReference, ImportDeclaration, ImportExpression, PropertyKeyData, Span, Stmt,
+  IdentifierReference, ImportDeclaration, ImportExpression, Program, PropertyKeyData, Span, Stmt,
   UnaryExpression, VariableDeclaration, VariableDeclarator,
 };
 
@@ -938,6 +938,17 @@ fn is_non_hoisted_mock_api(name: &str) -> bool {
     name,
     "doMock" | "doMockRequire" | "doUnmock" | "doUnmockRequire" | "resetModules"
   )
+}
+
+pub(crate) struct RstestDynamicImportNamespacePlugin;
+
+#[rspack_plugin_javascript::implemented_javascript_parser_hooks]
+impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RstestDynamicImportNamespacePlugin {
+  fn program(&self, parser: &mut JavascriptParser<'p>, _ast: Program) -> Option<bool> {
+    // A mock can fulfill a dynamic import with a namespace using original keys.
+    parser.mark_untracked_dynamic_import_uses();
+    None
+  }
 }
 
 #[rspack_plugin_javascript::implemented_javascript_parser_hooks]

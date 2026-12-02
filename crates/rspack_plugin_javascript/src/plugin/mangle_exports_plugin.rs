@@ -3,9 +3,10 @@ use std::borrow::Cow;
 use itertools::Itertools;
 use rayon::prelude::*;
 use rspack_core::{
-  BuildMetaExportsType, Compilation, CompilationOptimizeCodeGeneration, ExportInfo, ExportProvided,
-  ExportsInfo, ExportsInfoArtifact, ExportsInfoData, Plugin, UsageState, UsedNameItem,
-  build_module_graph::BuildModuleGraphArtifact, incremental::IncrementalPasses,
+  BuildMetaExportsType, Compilation, CompilationOptimizeCodeGeneration, CompilationParams,
+  CompilerCompilation, ExportInfo, ExportProvided, ExportsInfo, ExportsInfoArtifact,
+  ExportsInfoData, Plugin, UsageState, UsedNameItem, build_module_graph::BuildModuleGraphArtifact,
+  incremental::IncrementalPasses,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
@@ -16,6 +17,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::utils::mangle_exports::{
   NUMBER_OF_IDENTIFIER_CONTINUATION_CHARS, NUMBER_OF_IDENTIFIER_START_CHARS, number_to_identifier,
 };
+
+pub(crate) const MANGLE_EXPORTS_VALUE_DEP: &str = "rspack/MangleExportsPlugin";
 
 struct MangleableState {
   avoid_mangle_non_provided: bool,
@@ -64,6 +67,18 @@ impl MangleExportsPlugin {
   pub fn new(deterministic: bool) -> Self {
     Self::new_inner(deterministic)
   }
+}
+
+#[plugin_hook(CompilerCompilation for MangleExportsPlugin, tracing = false)]
+async fn compilation(
+  &self,
+  compilation: &mut Compilation,
+  _params: &mut CompilationParams,
+) -> Result<()> {
+  compilation
+    .value_cache_versions
+    .insert(MANGLE_EXPORTS_VALUE_DEP.to_owned(), "true".to_owned());
+  Ok(())
 }
 
 #[derive(Debug)]
@@ -263,6 +278,7 @@ async fn optimize_code_generation(
 
 impl Plugin for MangleExportsPlugin {
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
+    ctx.compiler_hooks.compilation.tap(compilation::new(self));
     ctx
       .compilation_hooks
       .optimize_code_generation
@@ -324,6 +340,10 @@ fn mangle_exports_info(
       |a, b| compare_strings_numeric(a.name, b.name),
       |e, id| {
         let name = number_to_identifier(id as u32);
+        // Keep generated namespaces from becoming thenable.
+        if name == "then" {
+          return false;
+        }
         let size = used_names.len();
         used_names.insert(Cow::Owned(name.clone()));
         if size == used_names.len() {
@@ -367,7 +387,7 @@ fn mangle_exports_info(
         loop {
           name = number_to_identifier(i);
           i += 1;
-          if !used_names.contains(name.as_str()) {
+          if name != "then" && !used_names.contains(name.as_str()) {
             break;
           }
         }
