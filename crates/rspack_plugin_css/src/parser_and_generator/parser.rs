@@ -234,18 +234,32 @@ fn is_custom_property_name(value: &str) -> bool {
       .all(|c| !c.is_ascii_whitespace() && !matches!(c, b')' | b'(' | b'"' | b'\''))
 }
 
-fn is_simple_css_ident_start(ch: char) -> bool {
-  ch.is_ascii_alphabetic() || ch == '_' || ch >= '\u{80}'
+fn is_css_trivia(value: &str) -> bool {
+  let mut lexer = css_module_lexer::Lexer::new(value);
+  loop {
+    match lexer.next_token().kind {
+      css_module_lexer::TokenKind::Eof => return true,
+      kind if kind.is_trivia() => {}
+      _ => return false,
+    }
+  }
 }
 
-fn is_simple_css_ident_char(ch: char) -> bool {
-  is_simple_css_ident_start(ch) || ch.is_ascii_digit() || ch == '-'
-}
-
-fn is_simple_css_identifier(value: &str) -> bool {
-  let rest = value.strip_prefix('-').unwrap_or(value);
-  let mut chars = rest.chars();
-  chars.next().is_some_and(is_simple_css_ident_start) && chars.all(is_simple_css_ident_char)
+fn parse_single_css_identifier(value: &str) -> Option<&str> {
+  let mut lexer = css_module_lexer::Lexer::new(value);
+  let mut ident = None;
+  loop {
+    let token = lexer.next_token();
+    match token.kind {
+      css_module_lexer::TokenKind::Eof => break,
+      kind if kind.is_trivia() => {}
+      css_module_lexer::TokenKind::Ident if ident.is_none() => {
+        ident = css_module_lexer::Lexer::slice_range(value, &token.range);
+      }
+      _ => return None,
+    }
+  }
+  ident
 }
 
 fn normalize_ident_name(name: &str) -> SmolStr {
@@ -1129,36 +1143,33 @@ impl<'context> CssModuleParser<'context> {
     dashed: bool,
   ) -> Result<()> {
     let mut scoped = false;
-    if dashed {
-      if self.dashed_idents() {
-        self.handle_local_var_declaration(name, range.start, range.end)?;
-        scoped = true;
-      }
-    } else if let Some((binding_dependency, binding_import)) = self
+    let raw_ident = self
+      .source_code
+      .get(range.start as usize..range.end as usize)
+      .unwrap_or(name);
+    if let Some((binding_dependency, binding_import)) = self
       .icss_definitions
-      .get(name)
+      .get(raw_ident)
       .filter(|binding| matches!(binding.interpolation, IcssInterpolation::Identifier))
       .map(|binding| (binding.dependency, binding.import))
     {
       if binding_import.is_some() {
-        self.add_icss_symbol(name, range, CssIcssSymbolKind::IcssSelectorReference);
+        self.add_dependency(CssIcssSymbolDependency::new(
+          binding_dependency,
+          (range.start, range.end).into(),
+          CssIcssSymbolKind::IcssSelectorReference,
+        ));
         scoped = self.custom_idents() || self.dashed_idents();
       } else if let Some((target_name, target_kind)) = self
-        .literal_definition(binding_dependency)
-        .map(str::trim)
-        .and_then(|resolved| {
-          if let Some(dashed_name) = resolved
-            .strip_prefix("--")
-            .filter(|name| !name.is_empty() && name.chars().all(is_simple_css_ident_char))
-          {
+        .resolve_view_transition_ident(binding_dependency)
+        .and_then(|raw_target| {
+          let unescaped = unescape_identifier(raw_target);
+          if let Some(dashed_name) = unescaped.strip_prefix("--").filter(|name| !name.is_empty()) {
             self
               .dashed_idents()
               .then(|| (dashed_name.to_owned(), LocalCssIdentKind::DashedIdent))
-          } else if is_simple_css_identifier(resolved)
-            && !kind.is_reserved_ident(resolved)
-            && self.custom_idents()
-          {
-            Some((resolved.to_owned(), LocalCssIdentKind::Ident))
+          } else if !kind.is_reserved_ident(raw_target) && self.custom_idents() {
+            Some((unescaped.into_owned(), LocalCssIdentKind::Ident))
           } else {
             None
           }
@@ -1172,7 +1183,16 @@ impl<'context> CssModuleParser<'context> {
         ));
         scoped = true;
       } else {
-        self.add_icss_symbol(name, range, CssIcssSymbolKind::IcssReference);
+        self.add_dependency(CssIcssSymbolDependency::new(
+          binding_dependency,
+          (range.start, range.end).into(),
+          CssIcssSymbolKind::IcssReference,
+        ));
+      }
+    } else if dashed {
+      if self.dashed_idents() {
+        self.handle_local_var_declaration(name, range.start, range.end)?;
+        scoped = true;
       }
     } else if self.custom_idents() {
       self.handle_local_ident_declaration(name, range.start, range.end)?;
@@ -1850,6 +1870,28 @@ impl<'context> CssModuleParser<'context> {
       if dep.references.len() != 1
         || reference.range.start != 0
         || reference.range.end as usize != dep.value.len()
+      {
+        return None;
+      }
+      id = reference.dependency_id;
+    }
+    None
+  }
+
+  fn resolve_view_transition_ident(&self, mut id: DependencyId) -> Option<&str> {
+    let mut seen = FxHashSet::default();
+    while seen.insert(id) {
+      let dep = self.definition(id)?;
+      if dep.references.is_empty() {
+        return parse_single_css_identifier(&dep.value);
+      }
+      let [reference] = dep.references.as_slice() else {
+        return None;
+      };
+      let start = reference.range.start as usize;
+      let end = reference.range.end as usize;
+      if !dep.value.get(..start).is_some_and(is_css_trivia)
+        || !dep.value.get(end..).is_some_and(is_css_trivia)
       {
         return None;
       }

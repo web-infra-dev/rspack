@@ -2,6 +2,7 @@ import * as styles from "./style.module.css";
 import * as globalWrappers from "./global-wrappers.module.css";
 import * as dashedOnly from "./dashed-only.module.css";
 import * as customOnly from "./custom-only.module.css";
+import * as disabled from "./disabled.module.css";
 
 const fs = require("fs");
 const path = require("path");
@@ -113,26 +114,44 @@ it("should resolve local and imported @value / :import view-transition reference
   });
   expect(styles).not.toHaveProperty("resolved-hero");
   expect(styles).not.toHaveProperty("resolved-dashed");
+  expect(styles).not.toHaveProperty("none");
 
   for (const snippet of [
     "view-transition-name: demo-resolved-hero;",
     "view-transition-group: --demo-resolved-dashed;",
     "view-transition-class: demo-resolved-hero none;",
     "view-transition-class: cls-a cls-b;",
+    "view-transition-group: demo-hero;",
+    "view-transition-name: --demo-hero;",
+    "view-transition-class: demo-resolved-hero /* kw */ n\\6f ne;",
+    "view-transition-class: demo-hero;",
     "view-transition-name: demo-shared-hero;",
     "view-transition-class: --demo-shared-dashed;",
     "::view-transition-old(demo-resolved-hero)",
     "::view-transition-old(*.demo-resolved-hero)",
     "::view-transition-old(--demo-resolved-dashed)",
     "::view-transition-old(*.--demo-resolved-dashed)",
+    "::view-transition-new(demo-hero)",
+    "::view-transition-old(--demo-hero)",
     "::view-transition-old(demo-shared-hero)",
     "::view-transition-new(demo-shared-composed)",
     "::view-transition-old(*.--demo-shared-dashed)",
   ]) {
     expect(css).toContain(snippet);
   }
-  expect(css).not.toContain("directHero");
-  expect(css).not.toContain("importedHero");
+  for (const unreplaced of [
+    "directHero",
+    "importedHero",
+    "escapedHero",
+    "commentedHero",
+    "escapedDashed",
+    "commentedAlias",
+    "escapedNone",
+    "--dashedAlias",
+    "demo-none",
+  ]) {
+    expect(css).not.toContain(unreplaced);
+  }
 });
 
 it("should gate dashed and custom view-transition names independently", () => {
@@ -150,6 +169,9 @@ it("should gate dashed and custom view-transition names independently", () => {
   });
   expect(customOnly).not.toHaveProperty("raw-dashed");
 
+  expect(disabled["--vt"]).toBe("hero");
+  expect(disabled).not.toHaveProperty("raw-disabled");
+
   for (const snippet of [
     "view-transition-name: raw-name;",
     "view-transition-group: --demo-only-value-dashed;",
@@ -163,7 +185,10 @@ it("should gate dashed and custom view-transition names independently", () => {
     "::view-transition-old(demo-only-custom)",
     "::view-transition-old(*.demo-only-custom-class)",
     "::view-transition-old(demo-only-custom.--raw-dashed-class)",
+    "view-transition-name: hero;",
+    "view-transition-class: --raw-disabled;",
   ]) {
     expect(css).toContain(snippet);
   }
+  expect(css).not.toContain("--vt");
 });

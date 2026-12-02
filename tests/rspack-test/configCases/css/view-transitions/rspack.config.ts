@@ -45,6 +45,15 @@ export default defineConfig({
         },
       },
       {
+        test: /disabled\.module\.css$/,
+        type: 'css/module',
+        parser: {
+          pure: true,
+          customIdents: false,
+          dashedIdents: false,
+        },
+      },
+      {
         test: /(style|shared)\.module\.css$/,
         type: 'css/module',
         parser: { pure: true },

@@ -1,0 +1,6 @@
+@value --vt: hero;
+
+.box {
+  view-transition-name: --vt;
+  view-transition-class: --raw-disabled;
+}

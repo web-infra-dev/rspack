@@ -3,6 +3,12 @@
 @value localDashed: --resolved-dashed;
 @value kwNone: none;
 @value multiClasses: cls-a cls-b;
+@value escapedHero: h\65 ro;
+@value commentedHero: /* before */ h\65 ro /* after */;
+@value escapedDashed: --h\65 ro;
+@value commentedAlias: /* wrap */ localTarget /* end */;
+@value escapedNone: /* kw */ n\6f ne;
+@value --dashedAlias: hero;
 @value shared-hero as importedHero, shared-composed as importedComposed, shared-dashed as importedDashed from "./shared.module.css";
 
 :import("./shared.module.css") {
@@ -49,6 +55,11 @@
   view-transition-group: localDashed;
   view-transition-class: localChain kwNone;
   view-transition-class: multiClasses;
+  view-transition-name: escapedHero;
+  view-transition-group: commentedHero;
+  view-transition-name: escapedDashed;
+  view-transition-class: commentedAlias escapedNone;
+  view-transition-class: --dashedAlias;
   view-transition-name: importedHero;
   view-transition-class: importedDashed;
 }
@@ -88,6 +99,10 @@
 ::view-transition-old(*.localChain),
 ::view-transition-old(localDashed),
 ::view-transition-old(*.localDashed),
+::view-transition-new(escapedHero),
+::view-transition-old(commentedHero),
+::view-transition-old(escapedDashed),
+::view-transition-old(--dashedAlias),
 ::view-transition-old(importedHero),
 ::view-transition-new(importedComposed),
 ::view-transition-old(*.importedDashed),
