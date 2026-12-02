@@ -1304,6 +1304,7 @@ async fn test_cases() {
 
   for case in test_cases {
     let resolved = Resolver::default()
+      .inner
       .package_imports_exports_resolve(
         case.request,
         case.imports_field.as_object().unwrap(),

@@ -2602,6 +2602,7 @@ async fn test_cases() {
         .collect::<Vec<_>>(),
       ..ResolveOptions::default()
     })
+    .inner
     .package_exports_resolve(
       "".into(),
       case.request,
