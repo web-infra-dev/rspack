@@ -26,22 +26,6 @@ const getConfig = (
             resourceQuery: /^\?inline$/,
             parser: { exportType: 'text' },
           },
-          ...(localIdentName
-            ? []
-            : [
-                {
-                  resourceQuery: /^\?hash-local(?:-regular)?$/,
-                  generator: { localIdentName: '[local]-[hash]' },
-                },
-                {
-                  resourceQuery: /^\?q$/,
-                  resourceFragment: /^#f$/,
-                  generator: {
-                    localIdentName: '[file][query][fragment]__[local]',
-                  },
-                },
-              ]),
-          {},
         ],
       },
       {
@@ -57,7 +41,6 @@ const getConfig = (
   plugins: [
     new DefinePlugin({
       SAME_NAMES: JSON.stringify(moduleIds !== 'deterministic'),
-      CHECK_EXTRA_TEMPLATES: JSON.stringify(!localIdentName),
     }),
   ],
 });
@@ -67,5 +50,4 @@ export default defineConfig([
   getConfig('production'),
   getConfig('development', '[hash]-[local]'),
   getConfig('development', '[id]-[local]', 'deterministic'),
-  getConfig('production', '[id]-[local]', 'named'),
 ]);
