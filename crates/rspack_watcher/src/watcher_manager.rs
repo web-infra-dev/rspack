@@ -346,49 +346,41 @@ impl WatcherManager {
     }
   }
 
-  fn demote_to_ancestor(&self, norm: &InternedPath) -> bool {
-    let mut chain = Vec::new();
-    let mut current = norm.clone();
-    loop {
-      let os_path = os_dir_path(&current);
-      let Ok(meta) = std::fs::symlink_metadata(&os_path) else {
-        return false;
-      };
-      let is_dir = if meta.file_type().is_symlink() {
-        self.follow_symlinks && os_path.is_dir()
-      } else {
-        meta.is_dir()
-      };
-      if !is_dir {
-        return false;
-      }
-      let birthtime = meta
-        .created()
-        .ok()
-        .or_else(|| meta.modified().ok())
-        .unwrap_or(SystemTime::UNIX_EPOCH);
-      let Some(parent) = DirectoryWatcher::owner(&current) else {
-        return false;
-      };
-      chain.push((parent.clone(), current, birthtime));
-      if self
-        .directories
-        .get(&parent)
-        .is_some_and(|dw| dw.is_active_directory())
-      {
-        break;
-      }
-      current = parent;
+  fn demote_to_parent(&self, norm: &InternedPath) -> bool {
+    let Some(parent) = DirectoryWatcher::owner(norm) else {
+      return false;
+    };
+    if !self
+      .directories
+      .get(&parent)
+      .is_some_and(|dw| dw.is_active_directory())
+    {
+      return false;
     }
-    for (parent, child, birthtime) in chain.into_iter().rev() {
-      self
-        .watcher_mut(&parent)
-        .set_directory(&child, birthtime, None, true);
-      let mut dw = self.watcher_mut(&child);
-      dw.parent_context = Some(parent);
-      dw.exists_on_disk = true;
-      dw.set_nested_watching(true);
+    let os_path = os_dir_path(norm);
+    let Ok(meta) = std::fs::symlink_metadata(&os_path) else {
+      return false;
+    };
+    let is_dir = if meta.file_type().is_symlink() {
+      self.follow_symlinks && os_path.is_dir()
+    } else {
+      meta.is_dir()
+    };
+    if !is_dir {
+      return false;
     }
+    let birthtime = meta
+      .created()
+      .ok()
+      .or_else(|| meta.modified().ok())
+      .unwrap_or(SystemTime::UNIX_EPOCH);
+    self
+      .watcher_mut(&parent)
+      .set_directory(norm, birthtime, None, true);
+    let mut dw = self.watcher_mut(norm);
+    dw.parent_context = Some(parent);
+    dw.exists_on_disk = true;
+    dw.set_nested_watching(true);
     true
   }
 
@@ -417,14 +409,11 @@ impl WatcherManager {
       self.detach_parent_watch(&norm);
     }
 
-    let has_active_ancestor = has_parent_context
-      || norm.ancestors().skip(1).any(|ancestor| {
-        self
-          .get(&InternedPath::from(ancestor))
-          .is_some_and(|dw| dw.is_active_directory())
-      });
-    if has_active_ancestor {
-      if self.demote_to_ancestor(&norm) {
+    let parent_is_active = DirectoryWatcher::owner(&norm)
+      .and_then(|parent| self.directories.get(&parent))
+      .is_some_and(|dw| dw.is_active_directory());
+    if has_parent_context || parent_is_active {
+      if self.demote_to_parent(&norm) {
         return None;
       }
       if std::fs::symlink_metadata(os_dir_path(&norm)).is_err() {

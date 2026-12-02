@@ -334,6 +334,11 @@ impl DirectoryWatcher {
       self.directory_safe_times.remove(&norm);
     }
     let mut had_record = false;
+    if let Some(target_time) = self.parent_watch_targets.get_mut(&norm)
+      && target_time.take().is_some()
+    {
+      had_record = true;
+    }
     for key in [item, &norm] {
       had_record |= self.context_files.remove(key);
       self.clear_file(key, |record| {
@@ -371,6 +376,9 @@ impl DirectoryWatcher {
     });
     self.directory_safe_times.clear();
     self.context_files.clear();
+    for target_time in self.parent_watch_targets.values_mut() {
+      *target_time = None;
+    }
     self.removed_times.clear();
     removed_dirs
   }
