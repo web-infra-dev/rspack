@@ -97,7 +97,7 @@ pub struct NormalModuleHooks {
 pub struct NormalModule {
   id: ModuleIdentifier,
   /// Context of this module
-  context: Box<Context>,
+  context: Context,
   /// Request with loaders from config
   /// Omitted when identical to the interned module identifier.
   request: Option<Box<str>>,
@@ -210,7 +210,7 @@ impl NormalModule {
     };
     Self {
       id,
-      context: Box::new(context.unwrap_or_else(|| get_context(&resource_data))),
+      context: context.unwrap_or_else(|| get_context(&resource_data)),
       request,
       user_request,
       raw_request: raw_request.into_boxed_str(),
@@ -528,6 +528,7 @@ impl Module for NormalModule {
         options: compiler_options,
         fs: fs.clone(),
         loader_cache,
+        loader_build_dependencies_cache: build_context.loader_build_dependencies_cache.clone(),
         loader_cache_counters: build_context.loader_cache_counters.clone(),
         file_system_info: build_context.file_system_info.clone(),
         resolver_factory,
@@ -836,8 +837,8 @@ impl Module for NormalModule {
     }
   }
 
-  fn get_context(&self) -> Option<Box<Context>> {
-    Some(self.context.clone())
+  fn get_context(&self) -> Option<&Context> {
+    Some(&self.context)
   }
 
   fn get_layer(&self) -> Option<&ModuleLayer> {

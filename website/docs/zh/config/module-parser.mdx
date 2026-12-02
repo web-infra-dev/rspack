@@ -1340,14 +1340,31 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `true`
 
-启用或禁用对 dashed identifiers 的重命名，例如 CSS 自定义属性和 `@property` 声明。
+`dashedIdents` 控制 Rspack 是否重命名 CSS Module 中声明的自定义属性。
+
+以 `button.module.css` 为例，保留默认值 `true` 并将 `localIdentName` 设为 `demo-[local]` 时，编译前后的 CSS 如下。
+
+```diff title="button.module.css"
+-.button {
+-  --accent: red;
+-  color: var(--accent);
++.demo-button {
++  --demo-accent: red;
++  color: var(--demo-accent);
+   background: var(--surface);
+ }
+```
+
+模块中声明了 `--accent`，因此 Rspack 会同时改写它的声明和 `var(--accent)` 中的引用。如果模块中还有 `@property --accent` 规则，规则里的属性名也会随之改变。`--surface` 在本模块中只有引用，因此保留原名。
+
+如果需要在其他样式表或 JavaScript 中按原名使用 `--accent`，可以将 `dashedIdents` 设为 `false`。
 
 ```js title="rspack.config.mjs"
 export default {
   module: {
     parser: {
       'css/auto': {
-        dashedIdents: true,
+        dashedIdents: false,
       },
     },
   },

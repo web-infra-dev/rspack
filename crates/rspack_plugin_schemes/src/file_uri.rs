@@ -37,7 +37,7 @@ async fn normal_module_factory_resolve_for_scheme(
       query.as_deref().unwrap_or(""),
       fragment.as_deref().unwrap_or("")
     );
-    *resource_data = ResourceData::new_with_path(resource, path, query, fragment);
+    *resource_data = ResourceData::new(Some(resource), path, query, fragment);
     return Ok(Some(true));
   }
   Ok(None)

@@ -13,7 +13,7 @@ use rspack_cacheable::cacheable_dyn;
 use rspack_collections::Identifier;
 use rspack_error::Result;
 use rspack_hash::RspackHasher;
-use rspack_paths::{Utf8Path, Utf8PathBuf};
+use rspack_paths::{InternedPath, Utf8Path, Utf8PathBuf};
 use rspack_util::identifier::{split_resource, strip_zero_width_space_for_fragment};
 
 use super::{Content, LoaderContext, LoaderFilter, LoaderRunnerOptions};
@@ -315,6 +315,11 @@ where
     None
   }
 
+  /// Build dependency paths that fingerprint this loader implementation for caching.
+  fn build_dependencies(&self) -> &[InternedPath] {
+    &[]
+  }
+
   /// Hashes loader-specific inputs into the cache etag before the chain runs.
   fn etag(&self, _context: &Context, _hasher: &mut RspackHasher) {}
 
@@ -345,7 +350,7 @@ impl<C: Send> LoaderItem<C> {
         path,
         query,
         fragment,
-      } = parse_resource(ident).expect("identifier should be valid");
+      } = parse_resource(ident);
       let ty = r#type.to_string();
       return Self {
         loader,
@@ -368,7 +373,7 @@ impl<C: Send> LoaderItem<C> {
       path,
       query,
       fragment,
-    } = parse_resource(&ident).expect("identifier should be valid");
+    } = parse_resource(&ident);
     Self {
       loader,
       request: ident,
@@ -394,16 +399,16 @@ pub struct ResourceParsedData {
   pub fragment: Option<String>,
 }
 
-pub fn parse_resource(resource: &str) -> Option<ResourceParsedData> {
+pub fn parse_resource(resource: &str) -> ResourceParsedData {
   let (path, query, fragment) = split_resource(resource);
 
-  Some(ResourceParsedData {
+  ResourceParsedData {
     path: strip_zero_width_space_for_fragment(path)
       .into_owned()
       .into(),
     query: query.map(|q| strip_zero_width_space_for_fragment(q).into_owned()),
-    fragment: fragment.map(|f| f.to_owned()),
-  })
+    fragment: fragment.map(str::to_owned),
+  }
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@ use std::{
 use rspack_core::{
   Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext,
   RuntimeModuleRuntimeRequirements, RuntimeModuleStage, RuntimeModuleUpdateData, RuntimeTemplate,
-  chunk_graph_chunk::ChunkId, impl_runtime_module,
+  chunk_graph_chunk::ChunkId, impl_runtime_module, runtime_module_template,
 };
 use rustc_hash::FxHashSet;
 
@@ -74,12 +74,7 @@ impl RuntimeModule for ChunkGroupMapRuntimeModule {
     RuntimeModuleStage::Basic
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(
-      self.id().to_string(),
-      include_str!("runtime/chunk_group_map.ejs").to_string(),
-    )]
-  }
+  runtime_module_template!("runtime/chunk_group_map.ejs");
 
   async fn generate(
     &self,

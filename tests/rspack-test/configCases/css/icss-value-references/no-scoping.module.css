@@ -1,0 +1,35 @@
+@value animName: unscopedPulse;
+@value counterName: unscopedCounter;
+@value containerName: unscopedContainer;
+@value fontPaletteAlias: notReplaced;
+
+.no-scoping-at-rules {
+	animation: animName 2s linear;
+	list-style: counterName;
+	container-name: containerName;
+}
+
+@keyframes animName {
+	from { opacity: 0; }
+}
+
+@counter-style counterName {
+	system: cyclic;
+	symbols: "*";
+}
+
+@container containerName (min-width: 400px) {
+	.in-no-scoping-container {
+		color: red;
+	}
+}
+
+@font-palette-values --fontPaletteAlias {
+	font-family: Rocher;
+}
+
+@keyframes declaredBeforeValue {
+	from { opacity: 0; }
+}
+
+@value declaredBeforeValue: shouldNotReplace;

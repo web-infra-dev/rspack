@@ -889,8 +889,7 @@ impl<'parser> JavascriptParser<'parser> {
     if !self.in_short_hand {
       return;
     }
-    let ast = self.ast.ast;
-    let key = ast.get_utf8(ast.source_slice(ident_span.start, ident_span.end));
+    let key = &self.ast.ast.source()[ident_span.start as usize..ident_span.end as usize];
     let start = ident_span.real_lo();
     self.add_presentational_dependency(Arc::new(ConstDependency::new(
       (start, start).into(),

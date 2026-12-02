@@ -1,4 +1,5 @@
 mod analyzer;
+mod directory_watcher;
 mod disk_watcher;
 mod executor;
 mod ignored;
@@ -133,6 +134,24 @@ pub struct FsWatcherOptions {
 
 const WATCHER_UNAVAILABLE: &str =
   "The watcher has been stopped and cannot accept new watch requests";
+
+#[inline(never)]
+pub(crate) fn spawn_current_thread_runtime(
+  name: &str,
+  fut: Pin<Box<dyn Future<Output = ()> + Send>>,
+) {
+  std::thread::Builder::new()
+    .name(name.to_string())
+    .spawn(move || {
+      let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("create watcher runtime");
+
+      runtime.block_on(fut);
+    })
+    .expect("spawn watcher thread");
+}
 
 enum WatcherOp {
   Watch {
@@ -373,17 +392,7 @@ fn spawn_owner_thread(mut inner: FsWatcherInner) -> mpsc::UnboundedSender<Watche
     }
   };
 
-  std::thread::Builder::new()
-    .name("rspack-fs-watcher".to_string())
-    .spawn(move || {
-      let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("create watcher runtime");
-
-      runtime.block_on(owner_loop);
-    })
-    .expect("spawn watcher thread");
+  spawn_current_thread_runtime("rspack-fs-watcher", Box::pin(owner_loop));
 
   tx
 }
@@ -432,11 +441,7 @@ impl FsWatcherInner {
   ) -> Result<()> {
     self
       .path_manager
-      .update(
-        (files.0.into_iter(), files.1.into_iter()),
-        (directories.0.into_iter(), directories.1.into_iter()),
-        (missing.0.into_iter(), missing.1.into_iter()),
-      )
+      .update_with_start_time(files, directories, missing, start_time)
       .await?;
 
     // Record baseline mtimes for files added in this watch() cycle, BEFORE
@@ -486,11 +491,11 @@ impl FsWatcherInner {
     // `.1` is `files.added` — the diff set populated by `update()` and
     // cleared by `reset()`. In steady state (no add/remove churn) this
     // is empty and the loop is a no-op.
-    let paths: Vec<_> = accessor.files().1.iter().map(|p| p.clone()).collect();
+    let paths: Vec<_> = accessor.files().1.iter().map(|path| path.clone()).collect();
     for path in paths {
-      if let Ok(mtime) = path
+      if let Ok(mtime) = crate::watcher_manager::os_dir_path(&path)
         .metadata()
-        .and_then(|m| m.modified().or_else(|_| m.created()))
+        .and_then(|metadata| metadata.modified().or_else(|_| metadata.created()))
       {
         self.path_manager.set_file_time_if_absent(path, mtime);
       }
