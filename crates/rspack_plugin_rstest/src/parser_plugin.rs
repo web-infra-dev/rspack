@@ -7,7 +7,7 @@ use rspack_core::{
 };
 use rspack_intern::Atom;
 use rspack_plugin_javascript::{
-  ESM_SPECIFIER_TAG, JavascriptParserPlugin,
+  JavascriptParserPlugin,
   dependency::{CommonJsRequireDependency, ImportDependency, RequireHeaderDependency},
   try_extract_magic_comment,
   utils::{
@@ -1253,14 +1253,13 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RstestParserPlugin {
       && let Some((ident, prop_ident)) = call_member_identifiers(parser.ast.ast, call_expr)
     {
       let name = parser.ast.ast.get_utf8(ident.name(parser.ast.ast));
-      let binding = self.api_binding(parser, name)?;
-      // The ESM import plugin consumes member calls on its own specifier tag.
-      let dispatch_name = match binding {
-        RstestApiBinding::Esm(_) => ESM_SPECIFIER_TAG,
-        RstestApiBinding::CommonJs => RSTEST_API_TAG,
-        RstestApiBinding::Global => name,
+      let should_handle = match self.api_binding(parser, name)? {
+        // An ESM import can be consumed before dispatch reaches RSTEST_API_TAG.
+        RstestApiBinding::Esm(_) => true,
+        RstestApiBinding::CommonJs => for_name == RSTEST_API_TAG,
+        RstestApiBinding::Global => for_name == name,
       };
-      if for_name == dispatch_name {
+      if should_handle {
         match members[0].as_str() {
           "requireActual" => {
             return self.process_require_actual(parser, call_expr);
