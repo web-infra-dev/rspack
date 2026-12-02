@@ -591,11 +591,6 @@ export default {
 };
 ```
 
-When migrating from css-loader, check these two cases:
-
-- For `.foo-bar`, css-loader's `'dashes'` and `'dashesOnly'` both provide the key `fooBar`. Use `'camel-case'` and `'camel-case-only'`, respectively, to keep the same keys for this class in Rspack.
-- For `.foo2bar`, switching from css-loader's `'camelCaseOnly'` to Rspack's `'camel-case-only'` changes the key from `foo2Bar` to `foo2bar`.
-
 ### ["css/auto"].exportsOnly
 
 - **Type:** `boolean`

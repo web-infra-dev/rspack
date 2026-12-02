@@ -503,6 +503,13 @@ module.exports = {
 };
 ```
 
+### css-loader
+
+If you switch from css-loader to Rspack's built-in CSS Modules, use [`exportsConvention`](/config/module-generator#cssautoexportsconvention) in place of `modules.exportLocalsConvention`. Check how your JavaScript accesses these class names:
+
+- For `.foo-bar`, css-loader's `'dashes'` and `'dashesOnly'` both provide the key `fooBar`. Use `'camel-case'` and `'camel-case-only'`, respectively, to keep the same keys for this class in Rspack.
+- For `.foo2bar`, switching from css-loader's `'camelCaseOnly'` to Rspack's `'camel-case-only'` changes the key from `foo2Bar` to `foo2bar`.
+
 ### file-loader
 
 Migrate [file-loader](https://github.com/webpack-contrib/file-loader) to [Asset Modules](/guide/features/asset-module) with `asset/resource`.

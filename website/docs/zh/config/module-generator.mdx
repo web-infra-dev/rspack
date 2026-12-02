@@ -590,11 +590,6 @@ export default {
 };
 ```
 
-从 css-loader 迁移时，以下两种情况值得留意：
-
-- 对于 `.foo-bar`，css-loader 的 `'dashes'` 和 `'dashesOnly'` 都提供 `fooBar` 键。要为这个类保留相同的导出键，在 Rspack 中可以分别使用 `'camel-case'` 和 `'camel-case-only'`。
-- 对于 `.foo2bar`，从 css-loader 的 `'camelCaseOnly'` 切换到 Rspack 的 `'camel-case-only'` 后，导出键会从 `foo2Bar` 变为 `foo2bar`。
-
 ### ["css/auto"].exportsOnly
 
 - **类型：** `boolean`

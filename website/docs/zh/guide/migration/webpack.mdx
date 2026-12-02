@@ -499,6 +499,13 @@ module.exports = {
 };
 ```
 
+### css-loader
+
+如果从 css-loader 切换到 Rspack 内置的 CSS Modules，可以使用 [`exportsConvention`](/config/module-generator#cssautoexportsconvention) 代替 `modules.exportLocalsConvention`。请留意以下类名在 JavaScript 中的访问方式：
+
+- 对于 `.foo-bar`，css-loader 的 `'dashes'` 和 `'dashesOnly'` 都提供 `fooBar` 键。要为这个类保留相同的导出键，在 Rspack 中可以分别使用 `'camel-case'` 和 `'camel-case-only'`。
+- 对于 `.foo2bar`，从 css-loader 的 `'camelCaseOnly'` 切换到 Rspack 的 `'camel-case-only'` 后，导出键会从 `foo2Bar` 变为 `foo2bar`。
+
 ### file-loader
 
 将 [file-loader](https://github.com/webpack-contrib/file-loader) 迁移为 [资源模块](/guide/features/asset-module) 的 `asset/resource` 类型。
