@@ -1303,7 +1303,7 @@ export default {
 - **Type:** `boolean`
 - **Default:** `true`
 
-Enable or disable renaming custom identifiers, such as local `@counter-style`, `@font-palette-values`, and non-dashed view-transition names (`view-transition-name`, `view-transition-group`, `view-transition-class`, and `::view-transition-*()` pseudo-element arguments).
+Enable or disable renaming custom identifiers, such as local `@counter-style` and `@font-palette-values` names.
 
 ```js title="rspack.config.mjs"
 export default {
@@ -1357,8 +1357,6 @@ With the default setting (`true`) and `localIdentName` set to `demo-[local]`, Rs
 ```
 
 The module declares `--accent`, so Rspack renames it in both the declaration and `var(--accent)`. If the module also contains an `@property --accent` rule, Rspack updates the name there too. The module only reads `--surface`, so that name stays the same.
-
-`dashedIdents` also controls whether Rspack renames dashed (`--`-prefixed) view-transition names in `view-transition-name`, `view-transition-group`, `view-transition-class`, and `::view-transition-*()` pseudo-elements. Dashed view-transition names are scoped and exported independently of CSS custom properties, so declaring `view-transition-name: --theme` does not rename unrelated `var(--theme)` references unless `--theme` is also declared as a custom property.
 
 Set `dashedIdents` to `false` if you need to use `--accent` by its original name in another stylesheet or in JavaScript.
 
@@ -1417,7 +1415,7 @@ export default {
 - **Type:** `boolean`
 - **Default:** `false`
 
-Enable strict pure mode for CSS Modules. When enabled, every selector in a CSS Module must contain at least one local class selector, local id selector, or locally scoped `::view-transition-*()` pseudo-element name (when `customIdents` is enabled for regular names or `dashedIdents` is enabled for `--`-prefixed names).
+Enable strict pure mode for CSS Modules. When enabled, every selector in a CSS Module must contain at least one local class or id selector.
 
 For `css/auto`, this check only applies to files that are treated as CSS Modules.
 
