@@ -566,7 +566,17 @@ export default {
 - **类型：** `'as-is' | 'camel-case' | 'camel-case-only' | 'dashes' | 'dashes-only'`
 - **默认值：** `'as-is'`
 
-自定义 CSS 导出名称如何导出到 JavaScript 模块，例如保留原样、转换为驼峰命名等等。
+`exportsConvention` 控制 CSS Modules 中的局部类名以哪些键名导出到 JavaScript。
+
+| 配置值              | 导出方式                         | `.foo-bar` 的导出键 | `.navItem` 的导出键   |
+| ------------------- | -------------------------------- | ------------------- | --------------------- |
+| `'as-is'`           | 使用原名                         | `foo-bar`           | `navItem`             |
+| `'camel-case'`      | 保留原名，并添加驼峰形式的别名   | `foo-bar`, `fooBar` | `navItem`             |
+| `'camel-case-only'` | 只使用驼峰形式                   | `fooBar`            | `navItem`             |
+| `'dashes'`          | 保留原名，并添加短横线分隔的别名 | `foo-bar`           | `navItem`, `nav-item` |
+| `'dashes-only'`     | 只使用短横线分隔的形式           | `foo-bar`           | `nav-item`            |
+
+例如，选择 `'camel-case'` 时，既可以用 `styles.fooBar`，也可以用 `styles['foo-bar']` 访问 `.foo-bar`。如果只需要 `styles.fooBar`，可以选择 `'camel-case-only'`。
 
 ```js title="rspack.config.mjs"
 export default {
