@@ -207,8 +207,8 @@ impl<T, R> ThreadsafeJsTapFunction<T, R> {
 
 impl<T, R> ThreadsafeJsTapFunction<T, R>
 where
-  T: 'static + JsValuesTupleIntoVec + Send,
-  R: 'static + FromNapiValue + Send,
+  T: 'static + JsValuesTupleIntoVec,
+  R: 'static + FromNapiValue,
 {
   async fn call_with_sync(&self, value: T) -> rspack_error::Result<R> {
     self.inner.call_with_sync::<T, R>(value).await
@@ -217,8 +217,8 @@ where
 
 impl<T, R> ThreadsafeJsTapFunction<T, Promise<R>>
 where
-  T: 'static + JsValuesTupleIntoVec + Send,
-  R: 'static + FromNapiValue + Send,
+  T: 'static + JsValuesTupleIntoVec,
+  R: 'static + FromNapiValue,
 {
   async fn call_with_promise(&self, value: T) -> rspack_error::Result<R> {
     self.inner.call_with_promise::<T, R>(value).await
