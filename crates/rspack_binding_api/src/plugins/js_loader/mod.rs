@@ -1,5 +1,8 @@
+mod bridge;
 mod context;
 mod resolver;
+mod result;
+mod runtime;
 mod scheduler;
 
 use std::{
@@ -18,20 +21,16 @@ use rspack_core::{
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
-use rustc_hash::FxHashSet;
-use tokio::sync::{OnceCell, RwLock};
+use tokio::sync::OnceCell;
 
-use crate::{COMPILER_REFERENCES, error::RspackResultToNapiResultExt};
+use crate::{
+  COMPILER_REFERENCES,
+  error::RspackResultToNapiResultExt,
+  js_tasks::{JsTaskDispatcher, js_task_dispatcher},
+};
 
-pub type JsLoaderRunner = ThreadsafeFunction<
-  JsLoaderContext,
-  Promise<JsLoaderContext>,
-  JsLoaderContext,
-  Status,
-  false,
-  true,
-  0,
->;
+pub type JsLoaderRunner =
+  rspack_napi::threadsafe_function::ThreadsafeFunction<JsLoaderContext, Promise<JsLoaderContext>>;
 
 type JsLoaderRunnerGetterTsfn = ThreadsafeFunction<
   External<CompilerId>,
@@ -114,7 +113,8 @@ pub(crate) struct JsLoaderRspackPlugin {
   /// This complex data structure is used to avoid deadlock when running loaders which contain `importModule`
   /// See: https://github.com/web-infra-dev/rspack/pull/10632
   pub(crate) runner: Mutex<Arc<tokio::sync::OnceCell<JsLoaderRunner>>>,
-  pub(crate) loaders_without_pitch: RwLock<FxHashSet<String>>,
+  pub(crate) dispatcher: Arc<JsTaskDispatcher>,
+  pub(crate) resolved_loaders: resolver::LoaderResolveCache,
 }
 
 impl JsLoaderRspackPlugin {
@@ -123,9 +123,15 @@ impl JsLoaderRspackPlugin {
       Default::default(),
       runner_getter,
       Mutex::default(),
-      RwLock::new(FxHashSet::default()),
+      js_task_dispatcher(),
+      Default::default(),
     )
   }
+}
+
+/// Drop loader reference state once the owning native compiler is finalized.
+pub(crate) fn release_loader_references(compiler_id: u32) {
+  bridge::release_loader_references(compiler_id);
 }
 
 impl Debug for JsLoaderRspackPlugin {
@@ -142,6 +148,11 @@ async fn this_compilation(
 ) -> Result<()> {
   let compiler_id = compilation.compiler_id();
   let _ = self.compiler_id.get_or_init(|| compiler_id);
+  self
+    .resolved_loaders
+    .lock()
+    .expect("loader resolution cache lock poisoned")
+    .clear();
   Ok(())
 }
 

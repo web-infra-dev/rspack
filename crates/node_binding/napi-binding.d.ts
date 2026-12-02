@@ -292,7 +292,7 @@ export declare class JsCompiler {
   rebuild(changed_files: string[], removed_files: string[], callback: (err: null | Error) => void): void
   close(): Promise<void>
   getVirtualFileStore(): VirtualFileStore | null
-  getCompilerId(): ExternalObject<CompilerId>
+  getCompilerId(): number
 }
 
 export declare class JsContextModuleFactoryAfterResolveData {
@@ -470,6 +470,8 @@ export interface AssetInfoRelated {
 
 export declare function async(path: string, request: string): Promise<ResolveResult>
 
+export declare function beginJsTaskImport(): ExternalObject<'JsTaskImport'>
+
 export interface BuiltinPlugin {
   name: BuiltinPluginName | CustomPluginName
   options: unknown
@@ -593,6 +595,8 @@ export interface ContextInfo {
   issuerLayer?: string
 }
 
+export declare function endJsTaskImport(permit: ExternalObject<'JsTaskImport'>): void
+
 export declare enum EnforceExtension {
   Auto = 0,
   Enabled = 1,
@@ -608,6 +612,21 @@ export declare const EXPECTED_RSPACK_CORE_VERSION: string
 export declare function externalModuleGetUserRequest(module: Module): string
 
 export declare function formatDiagnostic(diagnostic: JsDiagnostic): ExternalObject<'Diagnostic'>
+
+/**
+ * The returned holder transfers its strong reference to a JsCompiler. Worker
+ * registration is owned by the main subscription and returns an empty holder.
+ */
+export declare function getJsTaskSubscription(): ExternalObject<'JsTaskSubscription'>
+
+/**
+ * Access only the JS-owned custom fields. The module is owned by its loader
+ * worker and may not be present in the graph on this thread.
+ */
+export declare function getLoaderBuildInfo(compilationId: number, identifier: string, create: boolean): BuildInfo | undefined
+
+/** Read cached V8 bytes in the calling worker env, without a main-thread RPC. */
+export declare function getSerializedLoaderOptions(owner: number, ident?: string | undefined | null): Buffer | null
 
 export interface JsAddingRuntimeModule {
   name: string
@@ -923,11 +942,13 @@ export interface JsLinkPreloadData {
 
 export interface JsLoaderContext {
   resource: string
-  _module: Module
+  compilationId: number
   hot: Readonly<boolean>
   /** Content maybe empty in pitching stage */
   content: string | Buffer | null
   additionalData?: any
+  additionalDataSerialized?: Buffer
+  additionalDataNeedsSerialization: boolean
   __internal__parseMeta: Record<string, string>
   sourceMap?: Buffer
   cacheable: boolean
@@ -941,6 +962,7 @@ export interface JsLoaderContext {
   loaderChainEnd: number
   __internal__error?: RspackError
   __internal__diagnostics?: Array<JsRspackDiagnostic>
+  _module?: Module
 }
 
 export interface JsLoaderDependencies {
@@ -3495,6 +3517,13 @@ export interface RegisterJsTaps {
   registerRsdoctorPluginAssetsTaps: (stages: Array<number>) => Array<{ function: ((arg: JsRsdoctorAssetPatch) => Promise<boolean | undefined>); stage: number; }>
 }
 
+/** Register one compiler-independent entry point in the current JS env. */
+export declare function registerJsTaskRunner(runner: (task: { type: 'loader'; context: JsLoaderContext; compilerId: number; getResolver?: (options: RawResolveOptionsWithDependencyType) => JsResolver }) => Promise<JsLoaderContext>, workerId?: WorkerThreadId | undefined | null): void
+
+export declare function registerLoaderReference(owner: number, ident: string, parallel: boolean, serialized?: Buffer | undefined | null, strict?: boolean | undefined | null, compilerOptions?: Buffer | undefined | null): boolean
+
+export declare function registerLoaderWorker(id: WorkerThreadId): void
+
 export interface ResolveResult {
   path?: string
   error?: string
@@ -3534,6 +3563,8 @@ export interface SourcePosition {
   line: number
   column?: number
 }
+
+export declare function stopLoaderWorker(id: WorkerThreadId): void
 
 export declare function sync(path: string, request: string): ResolveResult
 

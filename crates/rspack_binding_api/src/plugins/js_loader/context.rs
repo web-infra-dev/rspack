@@ -1,10 +1,12 @@
-use std::{ptr::NonNull, sync::Arc};
+use std::sync::Arc;
 
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use rspack_collections::Identifiable;
-use rspack_core::{CodeFilter, Content, LoaderContext, LoaderDependencies, Module, RunnerContext};
-use rspack_error::ToStringResultToRspackResultExt;
+use rspack_core::{
+  CodeFilter, Content, JavaScriptExecutionMode, LoaderContext, LoaderDependencies, RunnerContext,
+};
+use rspack_error::{ToStringResultToRspackResultExt, error};
 use rspack_loader_runner::State as LoaderState;
 use rspack_napi::ThreadsafeOneShotRef;
 use rustc_hash::FxHashMap as HashMap;
@@ -12,6 +14,7 @@ use rustc_hash::FxHashMap as HashMap;
 use crate::{
   error::{JsRspackDiagnostic, RspackError},
   module::ModuleObject,
+  module_bridge::ModuleAccess,
 };
 
 #[napi(object)]
@@ -183,8 +186,7 @@ impl From<JsLoaderDependencies> for LoaderDependencies {
 #[napi(object)]
 pub struct JsLoaderContext {
   pub resource: String,
-  #[napi(js_name = "_module", ts_type = "Module")]
-  pub module: ModuleObject,
+  pub compilation_id: u32,
   #[napi(ts_type = "Readonly<boolean>")]
   pub hot: bool,
 
@@ -192,6 +194,8 @@ pub struct JsLoaderContext {
   pub content: Either3<String, Buffer, Null>,
   #[napi(ts_type = "any")]
   pub additional_data: Option<ThreadsafeOneShotRef>,
+  pub additional_data_serialized: Option<Buffer>,
+  pub additional_data_needs_serialization: bool,
   #[napi(js_name = "__internal__parseMeta")]
   pub parse_meta: HashMap<String, String>,
   pub source_map: Option<Buffer>,
@@ -210,41 +214,80 @@ pub struct JsLoaderContext {
   pub error: Option<RspackError>,
   #[napi(js_name = "__internal__diagnostics")]
   pub diagnostics: Option<Vec<JsRspackDiagnostic>>,
+  #[napi(js_name = "_module", ts_type = "Module")]
+  pub module: Option<ModuleObject>,
 }
 
-impl TryFrom<&mut LoaderContext<RunnerContext>> for JsLoaderContext {
-  type Error = rspack_error::Error;
+/// V8 bytes owned by the native loader context, independent of any JS env.
+pub(super) struct SerializedLoaderData(pub Vec<u8>);
 
-  fn try_from(
-    cx: &mut rspack_core::LoaderContext<RunnerContext>,
-  ) -> std::result::Result<Self, Self::Error> {
-    let content = match cx.take_content() {
-      Some(Content::String(content)) => Either3::A(content),
-      Some(Content::Buffer(content)) => Either3::B(content.into()),
-      None => Either3::C(Null),
+impl JsLoaderContext {
+  pub(super) fn from_loader_context(
+    cx: &mut LoaderContext<RunnerContext>,
+    mode: JavaScriptExecutionMode,
+    needs_serialization: bool,
+  ) -> rspack_error::Result<Self> {
+    let (additional_data, additional_data_serialized) = match mode {
+      JavaScriptExecutionMode::Strict => {
+        cx.take_additional_data();
+        (None, None)
+      }
+      JavaScriptExecutionMode::Main => {
+        let mut data = cx.take_additional_data();
+        match data
+          .as_mut()
+          .and_then(|data| data.remove::<ThreadsafeOneShotRef>())
+        {
+          Some(reference) => (Some(reference), None),
+          None => (
+            None,
+            data
+              .as_mut()
+              .and_then(|data| data.remove::<SerializedLoaderData>())
+              .map(|data| Buffer::from(data.0)),
+          ),
+        }
+      }
+      JavaScriptExecutionMode::Parallel => {
+        let mut data = cx.take_additional_data();
+        let serialized = data
+          .as_mut()
+          .and_then(|data| data.remove::<SerializedLoaderData>())
+          .map(|data| Buffer::from(data.0));
+        let has_reference = data
+          .as_mut()
+          .and_then(|data| data.remove::<ThreadsafeOneShotRef>())
+          .is_some();
+        match serialized {
+          Some(serialized) => (None, Some(serialized)),
+          None if has_reference => {
+            return Err(error!(
+              "Failed to transfer loader additionalData to a parallel loader: the value is not structured-cloneable"
+            ));
+          }
+          None => (None, None),
+        }
+      }
     };
-    let additional_data = cx
-      .take_additional_data()
-      .and_then(|mut data| data.remove::<ThreadsafeOneShotRef>());
-
-    let module = &cx.context.module;
 
     let execution_span = cx
       .current_chain()
       .map_or(0..cx.loader_items.len(), |chain| chain.start()..chain.end());
     Ok(JsLoaderContext {
       resource: cx.resource_data.resource().to_owned(),
-      module: ModuleObject::with_ptr(
-        NonNull::new(module.as_ref() as *const dyn Module as *mut dyn Module)
-          .expect("module reference should always produce a non-null pointer"),
-        cx.context.compiler_id,
-      ),
+      compilation_id: cx.context.compilation_id.0,
       hot: cx.hot,
-      content,
+      content: match cx.take_content() {
+        Some(Content::String(content)) => Either3::A(content),
+        Some(Content::Buffer(content)) => Either3::B(content.into()),
+        None => Either3::C(Null),
+      },
       // Since js side only set parse meta, and can't read it, so we can use Default here to only bring the
       // set values from js side to rust side.
       parse_meta: Default::default(),
       additional_data,
+      additional_data_serialized,
+      additional_data_needs_serialization: needs_serialization,
       source_map: cx
         .source_map()
         .map(|v| v.to_json())
@@ -261,6 +304,27 @@ impl TryFrom<&mut LoaderContext<RunnerContext>> for JsLoaderContext {
       diagnostics: None,
       loader_chain_start: execution_span.start as u32,
       loader_chain_end: execution_span.end as u32,
+      module: {
+        let native = &mut cx.context;
+        Some(
+          ModuleObject::with_mut(native.module.as_mut(), native.compiler_id)
+            .with_loader_context(native.options.context.clone(), native.compilation_id),
+        )
+      },
     })
+  }
+
+  pub(crate) fn into_jsobject(
+    mut self,
+    env: &Env,
+  ) -> napi::Result<(Object<'_>, Option<ModuleAccess>)> {
+    let module = self
+      .module
+      .take()
+      .ok_or_else(|| Error::from_reason("Loader context has no Module"))?;
+    let mut context = Object::from_raw(env.raw(), unsafe { Self::to_napi_value(env.raw(), self)? });
+    let (module, access) = module.into_jsobject(env)?;
+    context.set_named_property("_module", module)?;
+    Ok((context, access))
   }
 }

@@ -1,157 +1,103 @@
-use napi::bindgen_prelude::{Either3, JsValuesTupleIntoVec};
-use rspack_core::{AdditionalData, LoaderContext, NormalModuleLoaderStartYielding, RunnerContext};
-use rspack_error::{Result, ToStringResultToRspackResultExt};
+use napi::JsValue;
+use rspack_core::{
+  JavaScriptExecutionMode, LoaderContext, LoaderExecutionKind, NormalModuleLoaderStartYielding,
+  RunnerContext,
+};
+use rspack_error::{Result, ToStringResultToRspackResultExt, error};
 use rspack_hook::plugin_hook;
-use rspack_loader_runner::State as LoaderState;
+use rspack_loader_runner::State;
+use tokio::sync::oneshot;
 
-use super::{JsLoaderContext, JsLoaderRspackPlugin, JsLoaderRspackPluginInner};
+use super::{
+  JsLoaderContext, JsLoaderRspackPlugin, JsLoaderRspackPluginInner, result::merge_loader_context,
+};
+use crate::js_tasks::{JsTask, LoaderTask};
 
-impl JsLoaderRspackPlugin {
-  async fn update_loaders_without_pitch(&self, list: Vec<String>) {
-    let mut loaders_without_pitch = self.loaders_without_pitch.write().await;
-    for path in list {
-      loaders_without_pitch.insert(path);
-    }
-  }
-}
-
-#[plugin_hook(NormalModuleLoaderStartYielding for JsLoaderRspackPlugin,tracing=false)]
+#[plugin_hook(NormalModuleLoaderStartYielding for JsLoaderRspackPlugin, tracing=false)]
 pub(crate) async fn loader_yield(
   &self,
   loader_context: &mut LoaderContext<RunnerContext>,
 ) -> Result<()> {
-  // Skip a JavaScript execution span when no remaining loader needs pitching.
-  if loader_context.state() == LoaderState::Pitching {
-    let loaders_without_pitch = self.loaders_without_pitch.read().await;
-    let end = loader_context
-      .current_chain()
-      .expect("pitching requires a current execution chain")
-      .end();
-    let start = loader_context.loader_index as usize;
-    let needs_pitch = loader_context.loader_items[start..end]
+  let compiler_id = *self
+    .compiler_id
+    .get()
+    .expect("compiler is initialized before loaders");
+  let runtime = super::bridge::loader_runtime(compiler_id.as_u32());
+  let chain = loader_context
+    .current_chain()
+    .expect("yield requires a current execution chain");
+  let start = chain.start();
+  let end = chain.end();
+  let mode = chain
+    .execution_kind()
+    .and_then(LoaderExecutionKind::javascript_mode)
+    .expect("yield requires a JavaScript execution chain");
+  if loader_context.state() == State::Pitching {
+    let without_pitch = runtime
+      .loaders_without_pitch
+      .lock()
+      .expect("loader pitch cache lock poisoned");
+    let current = loader_context.loader_index as usize;
+    let needs_pitch = loader_context.loader_items[current..end]
       .iter()
-      .enumerate()
-      .any(|(offset, loader)| {
-        !loader_context.loader_items[start + offset].pitch_executed()
-          && !loaders_without_pitch.contains(loader.path().as_str())
-      });
+      .any(|loader| !loader.pitch_executed() && !without_pitch.contains(loader.path().as_str()));
     if !needs_pitch {
-      for loader in &mut loader_context.loader_items[start..end] {
+      for loader in &loader_context.loader_items[current..end] {
         loader.set_pitch_executed();
       }
       loader_context.loader_index = end as i32;
       return Ok(());
     }
   }
-
-  let runner = self.runner.lock().expect("should get lock").clone();
-  let runner = runner
-    .get_or_try_init(|| async {
-      #[allow(clippy::unwrap_used)]
-      let compiler_id = self.compiler_id.get().unwrap();
-      self.runner_getter.call(compiler_id).await
-    })
-    .await
-    .to_rspack_result()?;
-
-  let new_cx = runner
-    .call_async(loader_context.try_into()?)
-    .await
-    .to_rspack_result()?
-    .await
-    .to_rspack_result()?;
-
-  if loader_context.state() == LoaderState::Pitching {
-    let list = collect_loaders_without_pitch(loader_context, &new_cx);
-    if !list.is_empty() {
-      self.update_loaders_without_pitch(list).await;
+  let needs_serialization = mode == JavaScriptExecutionMode::Main
+    && loader_context.loader_items[..start].iter().any(|loader| {
+      loader.execution_kind() == LoaderExecutionKind::JavaScript(JavaScriptExecutionMode::Parallel)
+    });
+  let mut context =
+    JsLoaderContext::from_loader_context(&mut *loader_context, mode, needs_serialization)?;
+  let context = if mode == JavaScriptExecutionMode::Main {
+    let runner = self.runner.lock().expect("should get lock").clone();
+    let runner = runner
+      .get_or_try_init(|| async { self.runner_getter.call(&compiler_id).await })
+      .await
+      .to_rspack_result()?;
+    runner
+      .call_with_promise_prepared(move |env| {
+        let (context, access) = context.into_jsobject(env)?;
+        Ok((vec![context.raw()], access))
+      })
+      .await?
+  } else {
+    if let Some(module) = context.module.as_mut() {
+      module.worker = true;
     }
-  }
-
-  merge_loader_context(loader_context, new_cx)?;
-
-  Ok(())
-}
-
-pub(crate) fn merge_loader_context(
-  to: &mut LoaderContext<RunnerContext>,
-  mut from: JsLoaderContext,
-) -> Result<()> {
-  to.cacheable = from.cacheable;
-  to.replace_dependencies(
-    from.dependencies.into(),
-    from.added_dependencies.into(),
-    from.removed_dependencies.into(),
-  );
-  for diagnostic in from.diagnostics.into_iter().flatten() {
-    to.emit_diagnostic(diagnostic.into());
-  }
-
-  if let Some(error) = from.error {
-    if let Some(diagnostic) = error.rust_diagnostic.as_ref() {
-      return Err(diagnostic.error.clone());
-    }
-    return Err(error.with_parent_error_name("ModuleBuildError").into());
-  }
-
-  let content = match from.content {
-    Either3::A(content) => Some(rspack_core::Content::String(content)),
-    Either3::B(content) => Some(rspack_core::Content::Buffer(content.into())),
-    Either3::C(_) => None,
+    let (result, reply) = oneshot::channel();
+    self.dispatcher.dispatch_worker(JsTask::Loader(LoaderTask {
+      context,
+      compiler_id: compiler_id.as_u32(),
+      resolver_factory: (mode == JavaScriptExecutionMode::Strict)
+        .then(|| loader_context.context.resolver_factory.clone()),
+      result,
+    }));
+    reply
+      .await
+      .map_err(|_| error!("Parallel loader task was cancelled"))??
   };
-  let source_map = from
-    .source_map
-    .map(|buffer| rspack_core::rspack_sources::SourceMap::from_bytes(buffer.into()))
-    .transpose()
-    .to_rspack_result()?;
-  let additional_data = from.additional_data.take().map(|data| {
-    let mut additional = AdditionalData::default();
-    additional.insert(data);
-    additional
-  });
-  to.__finish_with((content, source_map, additional_data));
-
-  // update loader status
-  to.loader_items = to
-    .loader_items
-    .drain(..)
-    .zip(from.loader_items.drain(..))
-    .map(|(mut to, from)| {
-      if from.normal_executed {
-        to.set_normal_executed()
-      }
-      if from.pitch_executed {
-        to.set_pitch_executed()
-      }
-      if from.filter_matched {
-        to.set_filter_matched();
-      }
-      to.set_data(from.data);
-      // JS loader should always be considered as finished
-      to.set_finish_called();
-      to
-    })
-    .collect();
-  to.loader_index = from.loader_index;
-  to.parse_meta.extend(
-    from
-      .parse_meta
-      .into_iter()
-      .map(|(k, v)| (k, Box::new(v) as _)),
-  );
-
-  Ok(())
-}
-
-fn collect_loaders_without_pitch(
-  ctx: &LoaderContext<RunnerContext>,
-  js_ctx: &JsLoaderContext,
-) -> Vec<String> {
-  let mut list = Vec::new();
-  for (js_loader_item, loader_item) in js_ctx.loader_items.iter().zip(ctx.loader_items.iter()) {
-    if js_loader_item.no_pitch {
-      list.push(loader_item.path().to_string());
+  if mode != JavaScriptExecutionMode::Main || loader_context.state() == State::Pitching {
+    let mut without_pitch = context
+      .loader_items
+      .iter()
+      .zip(loader_context.loader_items.iter())
+      .filter(|(js, _)| js.no_pitch)
+      .map(|(_, native)| native.path().as_str())
+      .peekable();
+    if without_pitch.peek().is_some() {
+      runtime
+        .loaders_without_pitch
+        .lock()
+        .expect("loader pitch cache lock poisoned")
+        .extend(without_pitch.map(str::to_owned));
     }
   }
-  list
+  merge_loader_context(loader_context, context)
 }
