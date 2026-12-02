@@ -322,6 +322,7 @@ pub(crate) fn collect_time_info_entries(
     norm: InternedPath,
     logical_dirs: Vec<InternedPath>,
     exists_on_disk: bool,
+    file_exists_on_disk: bool,
     safe_time: u64,
   }
 
@@ -381,11 +382,11 @@ pub(crate) fn collect_time_info_entries(
       }
     }
 
-    for path in &dw.parent_watch_targets {
+    for (path, time) in &dw.parent_watch_targets {
       if dw.has_file_or_missing_sub(path) || dw.context_files.contains(path) {
         continue;
       }
-      if let Some(ft) = dw.files.get(path).and_then(|rec| rec.time) {
+      if let Some(ft) = *time {
         let ft = ft.narrowed();
         local_safe_time = local_safe_time.max(ft.safe_time);
         file_timestamps.push((path_to_string(path.as_path()), ft.to_time_info_entry()));
@@ -412,6 +413,7 @@ pub(crate) fn collect_time_info_entries(
           norm: dw.path.clone(),
           logical_dirs,
           exists_on_disk: dw.exists_on_disk,
+          file_exists_on_disk: false,
           safe_time: local_safe_time,
         },
       );
@@ -432,15 +434,24 @@ pub(crate) fn collect_time_info_entries(
 
   if has_absent_summary {
     for summary in dir_summaries.values_mut() {
-      if !summary.exists_on_disk
-        && let Ok(meta) = std::fs::metadata(os_dir_path(&summary.norm))
-        && meta.is_dir()
-        && let Some(mtime) = metadata_mtime(&meta)
-      {
-        summary.exists_on_disk = true;
-        summary.safe_time = summary.safe_time.max(mtime_safe_time(mtime));
-        if summary.safe_time > 0 {
-          dw_safe_times.push((summary.norm.clone(), summary.safe_time));
+      if !summary.exists_on_disk {
+        let os_path = os_dir_path(&summary.norm);
+        match std::fs::metadata(&os_path) {
+          Ok(meta) if meta.is_dir() => {
+            if let Some(mtime) = metadata_mtime(&meta) {
+              summary.exists_on_disk = true;
+              summary.safe_time = summary.safe_time.max(mtime_safe_time(mtime));
+              if summary.safe_time > 0 {
+                dw_safe_times.push((summary.norm.clone(), summary.safe_time));
+              }
+            }
+          }
+          Ok(_) => {
+            summary.file_exists_on_disk = true;
+          }
+          Err(_) => {
+            summary.file_exists_on_disk = std::fs::symlink_metadata(&os_path).is_ok();
+          }
         }
       }
     }
@@ -448,17 +459,14 @@ pub(crate) fn collect_time_info_entries(
 
   for path in missing_dir_entries {
     let norm = normalize_dir_path(&path);
-    match dir_summaries.get(&norm) {
-      Some(summary) if summary.logical_dirs.contains(&path) => {}
-      Some(summary) if !summary.exists_on_disk => {
-        file_timestamps.push((path_to_string(path.as_path()), TimeInfoEntry::Null));
-      }
-      _ => {
-        file_timestamps.push((
-          path_to_string(path.as_path()),
-          TimeInfoEntry::ExistenceOnlyTimeEntry,
-        ));
-      }
+    let suppress = dir_summaries
+      .get(&norm)
+      .is_some_and(|summary| summary.logical_dirs.contains(&path) && !summary.file_exists_on_disk);
+    if !suppress {
+      file_timestamps.push((
+        path_to_string(path.as_path()),
+        TimeInfoEntry::ExistenceOnlyTimeEntry,
+      ));
     }
   }
 
@@ -473,7 +481,10 @@ pub(crate) fn collect_time_info_entries(
     }
   }
 
-  let present_file_names: FxHashSet<String> = if dir_summaries.values().any(|s| !s.exists_on_disk) {
+  let present_file_names: FxHashSet<String> = if dir_summaries
+    .values()
+    .any(|s| !s.exists_on_disk && s.file_exists_on_disk)
+  {
     file_timestamps
       .iter()
       .filter(|(_, entry)| !matches!(entry, TimeInfoEntry::Null))
@@ -496,7 +507,7 @@ pub(crate) fn collect_time_info_entries(
           },
         ));
       } else {
-        if !present_file_names.contains(&name) {
+        if !(summary.file_exists_on_disk && present_file_names.contains(&name)) {
           file_timestamps.push((name.clone(), TimeInfoEntry::Null));
         }
         directory_timestamps.push((name, TimeInfoEntry::Null));

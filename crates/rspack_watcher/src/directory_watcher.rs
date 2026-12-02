@@ -11,7 +11,7 @@ use rspack_util::time::current_time;
 use tokio::sync::Notify;
 
 use crate::{
-  time::{FileRecord, ReportedBaseline, fs_accuracy, mtime_accuracy, mtime_to_millis},
+  time::{FileRecord, FileTime, ReportedBaseline, fs_accuracy, mtime_accuracy, mtime_to_millis},
   watcher_manager::{normalize_dir_path, os_dir_path},
 };
 
@@ -45,7 +45,7 @@ pub struct DirectoryWatcher {
   pub parent_context: Option<InternedPath>,
   /// Direct child directories that asked this watcher to observe them
   /// (either absent child contexts waiting to appear or explicit directory symlinks).
-  pub(crate) parent_watch_targets: InternedPathSet,
+  pub(crate) parent_watch_targets: InternedPathMap<Option<FileTime>>,
   /// Whether this directory watcher registered itself in its parent's `parent_watch_targets`.
   #[allow(dead_code)]
   pub(crate) watching_parent: bool,
@@ -376,14 +376,14 @@ impl DirectoryWatcher {
   }
 
   /// Drop context-only file records when `nested_watching` transitions to false,
-  /// keeping any records still owned by explicit `watchers` or `parent_watch_targets`.
+  /// keeping any records still owned by explicit `watchers`.
   #[allow(dead_code)]
   pub(crate) fn clear_context_only_records(&mut self) -> Vec<InternedPath> {
     let removed_dirs: Vec<_> = self.directories.drain().collect();
     self.directory_safe_times.clear();
     let context_files = std::mem::take(&mut self.context_files);
     for path in context_files {
-      if !self.watchers.contains_key(&path) && !self.parent_watch_targets.contains(&path) {
+      if !self.watchers.contains_key(&path) {
         self.files.remove(&path);
       }
     }
