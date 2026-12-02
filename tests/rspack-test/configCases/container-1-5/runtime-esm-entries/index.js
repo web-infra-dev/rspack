@@ -1,4 +1,4 @@
-import * as runtime from '@module-federation/runtime';
+import runtimeDefault, * as runtime from '@module-federation/runtime';
 import runtimeTools, * as runtimeToolsNamespace from '@module-federation/runtime-tools';
 import federation, * as bundlerRuntimeNamespace from '@module-federation/webpack-bundler-runtime';
 
@@ -20,7 +20,8 @@ it('preserves full named runtime exports and default.runtime interop', () => {
     __webpack_require__.federation.bundlerRuntime,
   );
   expect(runtimeToolsNamespace.default).toBe(runtimeTools);
-  for (const key of Object.keys(runtime)) {
+  for (const key of Object.keys(runtimeDefault)) {
+    expect(runtimeDefault[key]).toBe(runtime[key]);
     expect(federation.runtime[key]).toBe(runtime[key]);
     expect(runtimeTools[key]).toBe(runtime[key]);
     expect(runtimeToolsNamespace[key]).toBe(runtime[key]);
@@ -30,7 +31,7 @@ it('preserves full named runtime exports and default.runtime interop', () => {
   }
 });
 
-it('uses the ESM runtime for public APIs, shared modules and container initialization', async () => {
+it('preserves public APIs, shared modules and container initialization', async () => {
   expect(runtime.getInstance()).toBe(__webpack_require__.federation.instance);
   const shared = await import('shared-value');
   expect(shared.default.answer).toBe(42);

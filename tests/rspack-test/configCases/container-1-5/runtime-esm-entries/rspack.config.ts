@@ -8,7 +8,16 @@ const implementations = [
   undefined,
   require.resolve('@module-federation/runtime-tools/bundler'),
 ];
+const runtimeTools = require.resolve('@module-federation/runtime-tools');
+const runtimeRoot = require.resolve('@module-federation/runtime', {
+  paths: [runtimeTools],
+});
+const publicBundlerRuntime = require.resolve(
+  '@module-federation/webpack-bundler-runtime/bundler',
+  { paths: [runtimeTools] },
+);
 const runtimePackages = [
+  '/@module-federation/runtime-tools/',
   '/@module-federation/runtime/',
   '/@module-federation/runtime-core/',
   '/@module-federation/sdk/',
@@ -31,17 +40,27 @@ function checkRuntimeModules(compiler: Compiler) {
         expect.stringMatching(/\/webpack-bundler-runtime\/dist\/bundler\.js$/),
       );
       expect(runtimeResources).toContainEqual(
+        expect.stringMatching(/\/runtime-tools\/dist\/bundler\.js$/),
+      );
+      // The ordinary catalog has no full default-export ESM facade yet. Its
+      // runtime must keep the CJS root that accepts legacy default imports.
+      expect(runtimeResources).toContain(runtimeRoot.replaceAll('\\', '/'));
+      expect(runtimeResources).not.toContainEqual(
         expect.stringMatching(/\/runtime\/dist\/bundler\.js$/),
       );
-      expect(
-        runtimeResources.filter((resource) => resource.endsWith('.cjs')),
-      ).toEqual([]);
     });
   });
 }
 
 export default defineConfig(
   implementations.map((implementation, index) => ({
+    resolve: {
+      alias: {
+        // This package is a dependency of the implementation, rather than a
+        // direct dependency of the compiler fixture workspace.
+        '@module-federation/webpack-bundler-runtime$': publicBundlerRuntime,
+      },
+    },
     optimization: {
       minimize: false,
       concatenateModules: false,
@@ -59,6 +78,7 @@ export default defineConfig(
         shared: {
           'shared-value': {
             import: './value.js',
+            version: '1.0.0',
             requiredVersion: false,
             singleton: true,
           },

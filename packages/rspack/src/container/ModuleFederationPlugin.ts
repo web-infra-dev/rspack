@@ -48,10 +48,20 @@ export class ModuleFederationPlugin {
   apply(compiler: Compiler) {
     const { rspack } = compiler;
     const paths = getPaths(this._options, compiler);
+    const aliases = compiler.options.resolve.alias || {};
+    const hasRuntimeAlias =
+      Object.hasOwn(aliases, '@module-federation/runtime') ||
+      Object.hasOwn(aliases, '@module-federation/runtime$');
     compiler.options.resolve.alias = {
       '@module-federation/runtime-tools': paths.runtimeTools,
-      '@module-federation/runtime': paths.runtime,
-      ...compiler.options.resolve.alias,
+      ...(hasRuntimeAlias
+        ? {}
+        : {
+            [paths.runtimeHasInterop
+              ? '@module-federation/runtime$'
+              : '@module-federation/runtime']: paths.runtime,
+          }),
+      ...aliases,
     };
 
     const sharedOptions = getSharedOptions(this._options);
@@ -161,6 +171,7 @@ interface RuntimePaths {
   runtimeTools: string;
   bundlerRuntime: string;
   runtime: string;
+  runtimeHasInterop: boolean;
 }
 
 interface RemoteInfo {
@@ -287,6 +298,7 @@ function getPaths(
       runtimeTools: '@module-federation/runtime-tools',
       bundlerRuntime: '@module-federation/webpack-bundler-runtime',
       runtime: '@module-federation/runtime',
+      runtimeHasInterop: false,
     };
   }
 
@@ -298,7 +310,7 @@ function getPaths(
       runtimeToolsPath = resolveRuntimeEntry(
         '@module-federation/runtime-tools',
         compiler.context,
-      );
+      ).path;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'MODULE_NOT_FOUND') {
         throw new Error(
@@ -308,18 +320,19 @@ function getPaths(
       throw e;
     }
   }
-  const bundlerRuntimePath = resolveRuntimeEntry(
+  const bundlerRuntimeEntry = resolveRuntimeEntry(
     '@module-federation/webpack-bundler-runtime',
     runtimeToolsPath,
   );
-  const runtimePath = resolveRuntimeEntry(
+  const runtimeEntry = resolveRuntimeEntry(
     '@module-federation/runtime',
     runtimeToolsPath,
   );
   return {
     runtimeTools: runtimeToolsPath,
-    bundlerRuntime: bundlerRuntimePath,
-    runtime: runtimePath,
+    bundlerRuntime: bundlerRuntimeEntry.path,
+    runtime: runtimeEntry.path,
+    runtimeHasInterop: runtimeEntry.publicSubpath === 'bundler-interop',
   };
 }
 

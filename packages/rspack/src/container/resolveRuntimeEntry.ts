@@ -15,7 +15,10 @@ function isUnavailable(error: unknown): boolean {
 
 // Select the package using the existing require resolution first. Optional ESM
 // entries must belong to that same package, including for nested implementations.
-export function resolveRuntimeEntry(request: string, from: string): string {
+export function resolveRuntimeEntry(
+  request: string,
+  from: string,
+): { path: string; publicSubpath?: string } {
   const options = { paths: [from] };
   const legacyEntry = require.resolve(request, options);
   let packageRoot: string;
@@ -24,18 +27,26 @@ export function resolveRuntimeEntry(request: string, from: string): string {
       require.resolve(`${request}/package.json`, options),
     )}${sep}`;
   } catch (error) {
-    if (isUnavailable(error)) return legacyEntry;
+    if (isUnavailable(error)) return { path: legacyEntry };
     throw error;
   }
-  if (!legacyEntry.startsWith(packageRoot)) return legacyEntry;
+  if (!legacyEntry.startsWith(packageRoot)) return { path: legacyEntry };
 
-  for (const subpath of ['bundler', 'dist/index.js']) {
+  // The runtime's older ESM entries have named exports only. Its dedicated
+  // interop entry also preserves the default namespace accepted by the CJS root.
+  const subpaths =
+    request === '@module-federation/runtime'
+      ? ['bundler-interop']
+      : ['bundler', 'dist/index.js'];
+  for (const subpath of subpaths) {
     try {
       const entry = require.resolve(`${request}/${subpath}`, options);
-      if (entry.startsWith(packageRoot)) return entry;
+      if (entry.startsWith(packageRoot)) {
+        return { path: entry, publicSubpath: subpath };
+      }
     } catch (error) {
       if (!isUnavailable(error)) throw error;
     }
   }
-  return legacyEntry;
+  return { path: legacyEntry };
 }
