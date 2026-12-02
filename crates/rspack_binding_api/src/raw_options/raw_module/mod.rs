@@ -880,15 +880,15 @@ impl From<RawAssetResourceGeneratorOptions> for AssetResourceGeneratorOptions {
 
 type RawAssetGeneratorDataUrl = Either<
   RawAssetGeneratorDataUrlOptions,
-  ThreadsafeFunction<FnArgs<(Buffer, RawAssetGeneratorDataUrlFnCtx<'static>)>, String>,
+  ThreadsafeFunction<FnArgs<(Buffer, RawAssetGeneratorDataUrlFnCtx)>, String>,
 >;
 struct RawAssetGeneratorDataUrlWrapper(RawAssetGeneratorDataUrl);
 
 #[napi(object, object_from_js = false)]
-pub struct RawAssetGeneratorDataUrlFnCtx<'env> {
+pub struct RawAssetGeneratorDataUrlFnCtx {
   pub filename: String,
   #[napi(ts_type = "Module")]
-  pub module: Object<'env>,
+  pub module: ModuleObject,
 }
 
 impl From<RawAssetGeneratorDataUrlWrapper> for AssetGeneratorDataUrl {
@@ -902,11 +902,7 @@ impl From<RawAssetGeneratorDataUrlWrapper> for AssetGeneratorDataUrl {
         let module = ModuleObject::with_ptr(ctx.module, ctx.compilation.compiler_id());
         let filename = ctx.filename;
         Box::pin(async move {
-          module
-            .call_with_sync_args(&b, move |env, module| {
-              FnArgs::from((source, RawAssetGeneratorDataUrlFnCtx { filename, module }))
-                .into_vec(env.raw())
-            })
+          b.call_with_sync((source, RawAssetGeneratorDataUrlFnCtx { filename, module }).into())
             .await
         })
       })),

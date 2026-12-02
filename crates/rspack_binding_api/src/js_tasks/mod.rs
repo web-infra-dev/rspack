@@ -29,7 +29,7 @@ pub fn register_js_task_runner(
     ts_arg_type = "(task: { type: 'loader'; context: JsLoaderContext; compilerId: number; getResolver?: (options: RawResolveOptionsWithDependencyType) => JsResolver }) => Promise<JsLoaderContext>"
   )]
   runner: Function<Unknown<'static>, Unknown<'static>>,
-  worker_id: Option<WorkerThreadId>,
+  worker_id: Option<u32>,
 ) -> napi::Result<()> {
   rspack_napi::runtime::ensure_runtime(&env)?;
   RUNNER.with(|slot| {
@@ -47,7 +47,7 @@ pub fn register_js_task_runner(
 }
 
 #[napi]
-pub fn register_loader_worker(id: WorkerThreadId) -> napi::Result<()> {
+pub fn register_loader_worker(id: u32) -> napi::Result<()> {
   // Separate WASI instances do not share the native task queue.
   if cfg!(target_family = "wasm") {
     return Err(napi::Error::from_reason(
@@ -61,7 +61,7 @@ pub fn register_loader_worker(id: WorkerThreadId) -> napi::Result<()> {
 }
 
 #[napi]
-pub fn stop_loader_worker(id: WorkerThreadId) {
+pub fn stop_loader_worker(id: u32) {
   unregister_worker_dispatcher(id);
   js_task_dispatcher().stop_worker(id);
 }

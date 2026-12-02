@@ -50,8 +50,9 @@ impl LazyCompilationTestCheck for LazyCompilationTestFn {
     _compilation_id: CompilationId,
     m: &dyn rspack_core::Module,
   ) -> bool {
-    let res = ModuleObject::with_ptr(m, compiler_id)
-      .call_with_sync(&self.tsfn)
+    let res = self
+      .tsfn
+      .call_with_sync(ModuleObject::with_ptr(m, compiler_id))
       .await
       .expect("failed to invoke lazyCompilation.test");
 

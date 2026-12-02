@@ -10,7 +10,7 @@ use napi::{
     Array, FromNapiMutRef, FromNapiValue, JsObjectValue, Object, ToNapiValue, ValidateNapiValue,
   },
 };
-use rspack_core::WeakBindingCell;
+use rspack_core::{CompilerId, ModuleIdentifier, WeakBindingCell};
 use rspack_napi::{OneShotRef, unknown_to_json_value};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -80,6 +80,9 @@ static KNOWN_BUILD_INFO_FIELD_NAMES: LazyLock<FxHashSet<&'static str>> = LazyLoc
 #[napi]
 pub struct KnownBuildInfo {
   module: Weak<ModuleHandle>,
+  compiler_id: CompilerId,
+  identifier: ModuleIdentifier,
+  worker: bool,
   worker_assets: Option<OneShotRef>,
 }
 
@@ -87,6 +90,9 @@ impl KnownBuildInfo {
   fn new(module: &Rc<ModuleHandle>) -> Self {
     Self {
       module: Rc::downgrade(module),
+      compiler_id: module.compiler_id,
+      identifier: module.identifier,
+      worker: module.worker,
       worker_assets: None,
     }
   }
@@ -97,30 +103,42 @@ impl KnownBuildInfo {
     Ok(Object::from_raw(raw_env, napi_val))
   }
 
-  fn module(&self) -> napi::Result<Rc<ModuleHandle>> {
-    self.module.upgrade().ok_or_else(|| {
-      napi::Error::from_reason("Unable to access BuildInfo after its Module has been released")
-    })
-  }
-
   fn with_ref<T>(
     &self,
     f: impl FnOnce(&dyn rspack_core::Module) -> napi::Result<T>,
   ) -> napi::Result<T> {
-    self.module()?.with_local_ref(f)
+    if let Some(module) = self.module.upgrade() {
+      return module.with_local_ref(f);
+    }
+    if self.worker {
+      return Err(ModuleHandle::worker_module_unavailable());
+    }
+    ModuleHandle::with_module_by_id(self.compiler_id, &self.identifier, |_, module| f(module))
   }
 
   fn with_mut<T>(
     &self,
     f: impl FnOnce(&mut dyn rspack_core::Module) -> napi::Result<T>,
   ) -> napi::Result<T> {
-    self.module()?.with_mut(f)
+    if let Some(module) = self.module.upgrade() {
+      return module.with_mut(f);
+    }
+    if self.worker {
+      return Err(ModuleHandle::worker_module_unavailable());
+    }
+    Err(napi::Error::from_reason(format!(
+      "Unable to modify module with id = {}. Currently, you can only modify the module in the loader in Rspack.",
+      self.identifier
+    )))
   }
 
   fn assets(&mut self, env: &Env) -> napi::Result<Object<'_>> {
-    let handle = self.module()?;
     let raw_env = env.raw();
-    let value = if handle.worker {
+    let value = if self.worker {
+      let handle = self
+        .module
+        .upgrade()
+        .ok_or_else(ModuleHandle::worker_module_unavailable)?;
       handle.with_local_ref(|_| Ok(()))?;
       // Keep the asset view in this worker's JS environment. Its reads still
       // resolve through the module handle and observe scope revocation.
@@ -135,7 +153,7 @@ impl KnownBuildInfo {
       };
       unsafe { ToNapiValue::to_napi_value(raw_env, assets)? }
     } else {
-      let assets = handle.with_local_ref(|module| Ok(module.build_info().assets.reflector()))?;
+      let assets = self.with_ref(|module| Ok(module.build_info().assets.reflector()))?;
       unsafe { ToNapiValue::to_napi_value(raw_env, assets)? }
     };
     Ok(Object::from_raw(raw_env, value))

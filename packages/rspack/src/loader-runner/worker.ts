@@ -4,6 +4,7 @@ import {
   endJsTaskImport,
   getJsTaskSubscription,
   registerJsTaskRunner,
+  revokeWorkerModule,
   type JsLoaderContext,
   type JsResolver,
   type RawResolveOptionsWithDependencyType,
@@ -27,6 +28,7 @@ async function executeLoader(
   compilerId: number,
   getResolver?: (options: RawResolveOptionsWithDependencyType) => JsResolver,
 ): Promise<JsLoaderContext> {
+  const nativeModule = context._module;
   const usesObjectBridge = !getResolver;
   if (usesObjectBridge) activeBridgeTasks++;
   let module: ReturnType<typeof createWorkerModule> | undefined;
@@ -34,7 +36,7 @@ async function executeLoader(
     const main = usesObjectBridge
       ? await getWorkerLoaderContext(compilerId, context)
       : undefined;
-    const workerModule = createWorkerModule(context._module!, main);
+    const workerModule = createWorkerModule(nativeModule!, main);
     module = workerModule;
     return await runLoaders(
       main?.compiler ?? createStrictWorkerCompiler(compilerId),
@@ -57,6 +59,7 @@ async function executeLoader(
     ).finally(workerModule.commitBuildInfo);
   } finally {
     module?.dispose();
+    if (nativeModule) revokeWorkerModule(nativeModule);
     if (usesObjectBridge && --activeBridgeTasks === 0)
       clearWorkerLoaderReferences();
   }

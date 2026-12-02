@@ -14,7 +14,6 @@ use rustc_hash::FxHashMap as HashMap;
 use crate::{
   error::{JsRspackDiagnostic, RspackError},
   module::ModuleObject,
-  module_bridge::ModuleAccess,
 };
 
 #[napi(object)]
@@ -306,25 +305,16 @@ impl JsLoaderContext {
       loader_chain_end: execution_span.end as u32,
       module: {
         let native = &mut cx.context;
-        Some(
+        Some(if mode == JavaScriptExecutionMode::Main {
           ModuleObject::with_mut(native.module.as_mut(), native.compiler_id)
-            .with_loader_context(native.options.context.clone(), native.compilation_id),
-        )
+        } else {
+          ModuleObject::with_worker_mut(
+            native.module.as_mut(),
+            native.compiler_id,
+            native.options.context.clone(),
+          )
+        })
       },
     })
-  }
-
-  pub(crate) fn into_jsobject(
-    mut self,
-    env: &Env,
-  ) -> napi::Result<(Object<'_>, Option<ModuleAccess>)> {
-    let module = self
-      .module
-      .take()
-      .ok_or_else(|| Error::from_reason("Loader context has no Module"))?;
-    let mut context = Object::from_raw(env.raw(), unsafe { Self::to_napi_value(env.raw(), self)? });
-    let (module, access) = module.into_jsobject(env)?;
-    context.set_named_property("_module", module)?;
-    Ok((context, access))
   }
 }

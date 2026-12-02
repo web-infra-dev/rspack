@@ -159,33 +159,16 @@ impl DynThreadsafeFunction {
       .map_err(|_| rspack_error::error!("JavaScript environment closed before the callback ran"))?
   }
 
-  /// Prepare the arguments and their guard in the owning JS environment. Drop
-  /// the guard when the function returns, before converting its result.
-  pub async fn call_with_sync_prepared<R, Guard>(
-    &self,
-    prepare: impl FnOnce(&Env) -> napi::Result<(Vec<napi_value>, Guard)> + Send + 'static,
-  ) -> Result<R>
-  where
-    R: FromNapiValue + Send + 'static,
-  {
-    self
-      .dispatch(move |env, callback, done| {
-        let result = invoke_prepared(env, callback, prepare).and_then(|(value, guard)| {
-          drop(guard);
-          convert_result(env, value)
-        });
-        let _ = done.send(result);
-      })
-      .await
-  }
-
   pub async fn call_with_sync<T, R>(&self, value: T) -> Result<R>
   where
     T: JsValuesTupleIntoVec + Send + 'static,
     R: FromNapiValue + Send + 'static,
   {
     self
-      .call_with_sync_prepared(move |env| Ok((value.into_vec(env.raw())?, ())))
+      .dispatch(move |env, callback, done| {
+        let result = invoke(env, callback, value).and_then(|value| convert_result(env, value));
+        let _ = done.send(result);
+      })
       .await
   }
 
@@ -195,24 +178,9 @@ impl DynThreadsafeFunction {
     R: FromNapiValue + Send + 'static,
   {
     self
-      .call_with_promise_prepared(move |env| Ok((value.into_vec(env.raw())?, ())))
-      .await
-  }
-
-  /// Prepare the arguments on the owning JS thread and hold the guard until
-  /// the Promise completes or its reactions are finalized.
-  pub async fn call_with_promise_prepared<R, Guard>(
-    &self,
-    prepare: impl FnOnce(&Env) -> napi::Result<(Vec<napi_value>, Guard)> + Send + 'static,
-  ) -> Result<R>
-  where
-    R: FromNapiValue + Send + 'static,
-    Guard: 'static,
-  {
-    self
       .dispatch(
-        move |env, callback, done| match invoke_prepared(env, callback, prepare) {
-          Ok((value, guard)) => complete_promise(env, value, guard, done),
+        move |env, callback, done| match invoke(env, callback, value) {
+          Ok(value) => complete_promise(env, value, done),
           Err(error) => {
             let _ = done.send(Err(error));
           }
@@ -222,44 +190,35 @@ impl DynThreadsafeFunction {
   }
 }
 
-fn invoke_prepared<'env, Guard>(
+fn invoke<'env, T: JsValuesTupleIntoVec>(
   env: &'env Env,
   callback: napi_value,
-  prepare: impl FnOnce(&Env) -> napi::Result<(Vec<napi_value>, Guard)>,
-) -> Result<(Unknown<'env>, Guard)> {
-  let (args, guard) = prepare(env).map_err(|error| js_error(env, error))?;
-  match call_js_function(env, callback, &args) {
-    Ok(value) => Ok((value, guard)),
-    Err(error) => {
-      drop(guard);
-      Err(js_error(env, error))
-    }
-  }
+  value: T,
+) -> Result<Unknown<'env>> {
+  let args = value
+    .into_vec(env.raw())
+    .map_err(|error| js_error(env, error))?;
+  call_js_function(env, callback, &args).map_err(|error| js_error(env, error))
 }
 
-fn complete_promise<R: FromNapiValue + 'static, Guard: 'static>(
+fn complete_promise<R: FromNapiValue + 'static>(
   env: &Env,
   value: Unknown<'_>,
-  guard: Guard,
   done: Sender<Result<R>>,
 ) {
-  // The JS reactions own the guard and the sender together. Every completion
-  // path revokes direct access before letting the Rust caller resume.
-  let pending = Rc::new(Cell::new(Some((guard, done))));
+  let pending = Rc::new(Cell::new(Some(done)));
   let fulfilled = Rc::clone(&pending);
   let rejected = Rc::clone(&pending);
   let registered = PromiseRaw::new(env.raw(), value.raw())
     .then(move |ctx: CallbackContext<Unknown>| {
-      if let Some((guard, done)) = fulfilled.take() {
-        drop(guard);
+      if let Some(done) = fulfilled.take() {
         let _ = done.send(convert_result(&ctx.env, ctx.value));
       }
       Ok(())
     })
     .and_then(|promise| {
       promise.catch(move |ctx: CallbackContext<Unknown>| {
-        if let Some((guard, done)) = rejected.take() {
-          drop(guard);
+        if let Some(done) = rejected.take() {
           let error = napi::Error::from_unknown_without_coercion(ctx.value);
           let _ = done.send(Err(error.to_rspack_error(&ctx.env)));
         }
@@ -267,12 +226,8 @@ fn complete_promise<R: FromNapiValue + 'static, Guard: 'static>(
       })
     });
   if let Err(error) = registered {
-    let done = pending.take().map(|(guard, done)| {
-      drop(guard);
-      done
-    });
     let error = js_error(env, error);
-    if let Some(done) = done {
+    if let Some(done) = pending.take() {
       let _ = done.send(Err(error));
     }
   }
@@ -367,13 +322,6 @@ impl<T: 'static + JsValuesTupleIntoVec, R: FromNapiValue + Send + 'static>
   {
     self.inner.call_with_sync(value).await
   }
-
-  pub async fn call_with_sync_prepared<Guard>(
-    &self,
-    prepare: impl FnOnce(&Env) -> napi::Result<(Vec<napi_value>, Guard)> + Send + 'static,
-  ) -> Result<R> {
-    self.inner.call_with_sync_prepared(prepare).await
-  }
 }
 
 impl<T: 'static + JsValuesTupleIntoVec, R: FromNapiValue + Send + 'static>
@@ -384,14 +332,6 @@ impl<T: 'static + JsValuesTupleIntoVec, R: FromNapiValue + Send + 'static>
     T: Send,
   {
     self.inner.call_with_promise(value).await
-  }
-
-  /// Holds the JS-thread guard until the Promise fulfills or rejects.
-  pub async fn call_with_promise_prepared<Guard: 'static>(
-    &self,
-    prepare: impl FnOnce(&Env) -> napi::Result<(Vec<napi_value>, Guard)> + Send + 'static,
-  ) -> Result<R> {
-    self.inner.call_with_promise_prepared(prepare).await
   }
 }
 

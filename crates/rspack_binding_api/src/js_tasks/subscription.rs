@@ -77,8 +77,8 @@ async fn receive_tasks(
       task.fail("JS task subscription has closed");
       break;
     }
-    // Await the Promise even if receive is cancelled. Its reactions release
-    // the ModuleAccess guard before the loader runner can resume.
+    // Await the Promise even if receive is cancelled so the worker revokes its
+    // Module handle before the loader runner can resume.
     task.run(worker, subscription_cancel.clone()).await;
   }
 }

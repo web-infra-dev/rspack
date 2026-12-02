@@ -208,16 +208,6 @@ impl<T: 'static + JsValuesTupleIntoVec, R: 'static + FromNapiValue + Send>
   {
     self.expect_active_tsfn()?.call_with_sync(value).await
   }
-
-  pub(crate) async fn call_with_sync_prepared<Guard>(
-    &self,
-    prepare: impl FnOnce(&Env) -> napi::Result<(Vec<sys::napi_value>, Guard)> + Send + 'static,
-  ) -> rspack_error::Result<R> {
-    self
-      .expect_active_tsfn()?
-      .call_with_sync_prepared(prepare)
-      .await
-  }
 }
 
 impl<T: 'static + JsValuesTupleIntoVec + Send, R: 'static + FromNapiValue + Send>

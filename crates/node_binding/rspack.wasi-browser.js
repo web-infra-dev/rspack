@@ -1562,3 +1562,4 @@ export const getJsTaskSubscription = __napiModule.exports.getJsTaskSubscription
 export const registerJsTaskRunner = __napiModule.exports.registerJsTaskRunner
 export const beginJsTaskImport = __napiModule.exports.beginJsTaskImport
 export const endJsTaskImport = __napiModule.exports.endJsTaskImport
+export const revokeWorkerModule = __napiModule.exports.revokeWorkerModule

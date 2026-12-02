@@ -2,10 +2,7 @@ use std::sync::Arc;
 
 use derive_more::Debug;
 use futures::future::BoxFuture;
-use napi::{
-  Either,
-  bindgen_prelude::{FnArgs, JsValuesTupleIntoVec},
-};
+use napi::{Either, bindgen_prelude::FnArgs};
 use napi_derive::napi;
 use rspack_core::{CompilerId, Module};
 use rspack_plugin_circular_dependencies::{
@@ -157,13 +154,7 @@ impl From<RawCircularCheckRspackPluginOptions> for CircularCheckRspackPluginOpti
               -> BoxFuture<'_, rspack_error::Result<()>> {
           let callback = callback.clone();
           let module = ModuleObject::with_ptr(module, compiler_id);
-          Box::pin(async move {
-            module
-              .call_with_sync_args(&callback, move |env, module| {
-                FnArgs::from((module, paths)).into_vec(env.raw())
-              })
-              .await
-          })
+          Box::pin(async move { callback.call_with_sync((module, paths).into()).await })
         },
       )),
       None => None,

@@ -38,6 +38,37 @@ pub(crate) struct LoaderTask {
   pub result: oneshot::Sender<Result<JsLoaderContext>>,
 }
 
+struct JsLoaderTask {
+  context: JsLoaderContext,
+  compiler_id: u32,
+  resolver_factory: Option<Arc<ResolverFactory>>,
+  cancel: CancellationToken,
+}
+
+impl ToNapiValue for JsLoaderTask {
+  unsafe fn to_napi_value(env: sys::napi_env, val: Self) -> napi::Result<sys::napi_value> {
+    if val.cancel.is_cancelled() {
+      return Err(Error::from_reason("JS task subscription has closed"));
+    }
+    let env = Env::from_raw(env);
+    let mut task = Object::new(&env)?;
+    task.set("type", "loader")?;
+    task.set("context", val.context)?;
+    task.set("compilerId", val.compiler_id)?;
+    if let Some(factory) = val.resolver_factory {
+      let get_resolver: Function<Unknown, JsResolver> =
+        env.create_function_from_closure("getResolver", move |call| {
+          let options =
+            normalize_raw_resolve_options_with_dependency_type(Some(call.get(0)?), false)
+              .to_napi_result()?;
+          Ok(JsResolver::new(factory.get(options)))
+        })?;
+      task.set("getResolver", get_resolver)?;
+    }
+    Ok(task.raw())
+  }
+}
+
 impl LoaderTask {
   async fn run(self, worker: &DynThreadsafeFunction, cancel: CancellationToken) {
     let Self {
@@ -47,26 +78,11 @@ impl LoaderTask {
       result,
     } = self;
     let outcome = worker
-      .call_with_promise_prepared(move |env| {
-        if cancel.is_cancelled() {
-          return Err(Error::from_reason("JS task subscription has closed"));
-        }
-        let (context, access) = context.into_jsobject(env)?;
-        let mut task = Object::new(env)?;
-        task.set("type", "loader")?;
-        task.set("context", context)?;
-        task.set("compilerId", compiler_id)?;
-        if let Some(factory) = resolver_factory {
-          let get_resolver: Function<Unknown, JsResolver> =
-            env.create_function_from_closure("getResolver", move |call| {
-              let options =
-                normalize_raw_resolve_options_with_dependency_type(Some(call.get(0)?), false)
-                  .to_napi_result()?;
-              Ok(JsResolver::new(factory.get(options)))
-            })?;
-          task.set("getResolver", get_resolver)?;
-        }
-        Ok((vec![task.raw()], access))
+      .call_with_promise(JsLoaderTask {
+        context,
+        compiler_id,
+        resolver_factory,
+        cancel,
       })
       .await;
     let _ = result.send(outcome);

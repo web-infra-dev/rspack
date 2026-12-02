@@ -1,4 +1,3 @@
-use napi::JsValue;
 use rspack_core::{
   JavaScriptExecutionMode, LoaderContext, LoaderExecutionKind, NormalModuleLoaderStartYielding,
   RunnerContext,
@@ -53,7 +52,7 @@ pub(crate) async fn loader_yield(
     && loader_context.loader_items[..start].iter().any(|loader| {
       loader.execution_kind() == LoaderExecutionKind::JavaScript(JavaScriptExecutionMode::Parallel)
     });
-  let mut context =
+  let context =
     JsLoaderContext::from_loader_context(&mut *loader_context, mode, needs_serialization)?;
   let context = if mode == JavaScriptExecutionMode::Main {
     let runner = self.runner.lock().expect("should get lock").clone();
@@ -61,16 +60,8 @@ pub(crate) async fn loader_yield(
       .get_or_try_init(|| async { self.runner_getter.call(&compiler_id).await })
       .await
       .to_rspack_result()?;
-    runner
-      .call_with_promise_prepared(move |env| {
-        let (context, access) = context.into_jsobject(env)?;
-        Ok((vec![context.raw()], access))
-      })
-      .await?
+    runner.call_with_promise(context).await?
   } else {
-    if let Some(module) = context.module.as_mut() {
-      module.worker = true;
-    }
     let (result, reply) = oneshot::channel();
     self.dispatcher.dispatch_worker(JsTask::Loader(LoaderTask {
       context,

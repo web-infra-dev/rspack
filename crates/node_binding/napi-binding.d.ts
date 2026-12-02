@@ -3518,11 +3518,11 @@ export interface RegisterJsTaps {
 }
 
 /** Register one compiler-independent entry point in the current JS env. */
-export declare function registerJsTaskRunner(runner: (task: { type: 'loader'; context: JsLoaderContext; compilerId: number; getResolver?: (options: RawResolveOptionsWithDependencyType) => JsResolver }) => Promise<JsLoaderContext>, workerId?: WorkerThreadId | undefined | null): void
+export declare function registerJsTaskRunner(runner: (task: { type: 'loader'; context: JsLoaderContext; compilerId: number; getResolver?: (options: RawResolveOptionsWithDependencyType) => JsResolver }) => Promise<JsLoaderContext>, workerId?: number | undefined | null): void
 
 export declare function registerLoaderReference(owner: number, ident: string, parallel: boolean, serialized?: Buffer | undefined | null, strict?: boolean | undefined | null, compilerOptions?: Buffer | undefined | null): boolean
 
-export declare function registerLoaderWorker(id: WorkerThreadId): void
+export declare function registerLoaderWorker(id: number): void
 
 export interface ResolveResult {
   path?: string
@@ -3539,6 +3539,8 @@ export interface Restriction {
   path?: string
   regex?: string
 }
+
+export declare function revokeWorkerModule(module: Module): void
 
 export interface SourceMapDevToolPluginOptions {
   append?: (false | null) | string | Function
@@ -3564,7 +3566,7 @@ export interface SourcePosition {
   column?: number
 }
 
-export declare function stopLoaderWorker(id: WorkerThreadId): void
+export declare function stopLoaderWorker(id: number): void
 
 export declare function sync(path: string, request: string): ResolveResult
 

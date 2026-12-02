@@ -2397,3 +2397,4 @@ module.exports.getJsTaskSubscription = __napiModule.exports.getJsTaskSubscriptio
 module.exports.registerJsTaskRunner = __napiModule.exports.registerJsTaskRunner
 module.exports.beginJsTaskImport = __napiModule.exports.beginJsTaskImport
 module.exports.endJsTaskImport = __napiModule.exports.endJsTaskImport
+module.exports.revokeWorkerModule = __napiModule.exports.revokeWorkerModule

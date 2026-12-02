@@ -215,18 +215,6 @@ where
   }
 }
 
-impl ThreadsafeJsTapFunction<ModuleObject, ()> {
-  async fn call_with_module(&self, module: ModuleObject) -> rspack_error::Result<()> {
-    self
-      .inner
-      .call_with_sync_prepared(move |env| {
-        let (module, access) = module.into_jsobject(env)?;
-        Ok((vec![module.raw()], access))
-      })
-      .await
-  }
-}
-
 impl<T, R> ThreadsafeJsTapFunction<T, Promise<R>>
 where
   T: 'static + JsValuesTupleIntoVec + Send,
@@ -1284,7 +1272,7 @@ impl CompilationBuildModule for CompilationBuildModuleTap {
   ) -> rspack_error::Result<()> {
     self
       .function
-      .call_with_module(ModuleObject::with_mut(module.as_mut(), compiler_id))
+      .call_with_sync(ModuleObject::with_mut(module.as_mut(), compiler_id))
       .await
   }
 
@@ -1303,7 +1291,7 @@ impl CompilationStillValidModule for CompilationStillValidModuleTap {
   ) -> rspack_error::Result<()> {
     self
       .function
-      .call_with_module(ModuleObject::with_ptr(module, compiler_id))
+      .call_with_sync(ModuleObject::with_ptr(module, compiler_id))
       .await
   }
 
@@ -1322,7 +1310,7 @@ impl CompilationSucceedModule for CompilationSucceedModuleTap {
   ) -> rspack_error::Result<()> {
     self
       .function
-      .call_with_module(ModuleObject::with_mut(module.as_mut(), compiler_id))
+      .call_with_sync(ModuleObject::with_mut(module.as_mut(), compiler_id))
       .await
   }
 
