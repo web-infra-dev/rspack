@@ -23,10 +23,10 @@ use rspack_core::{
   JavascriptParserCommonjsExportsOption, JavascriptParserCommonjsOptions,
   JavascriptParserCreateRequire, JavascriptParserOptions, JavascriptParserOrder,
   JavascriptParserUrl, JavascriptParserWorkerOptions, JavascriptParserWorkerUrl,
-  JsonGeneratorOptions, JsonParserOptions, LoaderFilter, ModuleNoParseRule, ModuleNoParseRules,
-  ModuleNoParseTestFn, ModuleOptions, ModuleRule, ModuleRuleEffect, ModuleRuleEnforce,
-  ModuleRuleMatcher, ModuleRuleUse, ModuleRuleUseLoader, OverrideStrict, ParseOption,
-  ParserOptions, ParserOptionsMap, TypeReexportPresenceMode,
+  JsonGeneratorOptions, JsonParserOptions, LoaderCacheMetadata, LoaderFilter, LoaderMetadata,
+  ModuleNoParseRule, ModuleNoParseRules, ModuleNoParseTestFn, ModuleOptions, ModuleRule,
+  ModuleRuleEffect, ModuleRuleEnforce, ModuleRuleMatcher, ModuleRuleUse, ModuleRuleUseLoader,
+  OverrideStrict, ParseOption, ParserOptions, ParserOptionsMap, TypeReexportPresenceMode,
 };
 use rspack_error::error;
 use rspack_regex::RspackRegex;
@@ -44,23 +44,43 @@ use crate::{
 ///   - a `Some(string)` on rust side, deserialized by `serde_json::from_str`
 /// and passed to rust side loader in [get_builtin_loader] when using with
 /// `builtin_loader`.
-#[napi(object)]
+#[napi(object, object_to_js = false)]
 #[derive(Debug)]
 pub struct RawModuleRuleUse {
   pub loader: String,
   pub options: Option<String>,
-  pub cache: bool,
-  pub options_cache_key: String,
+  pub metadata: Option<RawLoaderMetadata>,
+}
+
+#[napi(object, object_to_js = false)]
+#[derive(Debug)]
+pub struct RawLoaderMetadata {
+  pub options_cache_key: Option<String>,
   #[napi(ts_type = "string | RegExp")]
   pub code_filter: Option<Either<String, RspackRegex>>,
 }
 
-fn into_loader_filter(value: Either<String, RspackRegex>) -> Arc<LoaderFilter> {
+pub(crate) fn into_loader_filter(value: Either<String, RspackRegex>) -> LoaderFilter {
   let code = match value {
     Either::A(value) => CodeFilter::String(value),
     Either::B(value) => CodeFilter::Regexp(value),
   };
-  Arc::new(LoaderFilter::new(Some(code)))
+  LoaderFilter::new(Some(code))
+}
+
+fn into_loader_metadata(loader: &str, value: RawLoaderMetadata) -> Option<Arc<LoaderMetadata>> {
+  let cache = value.options_cache_key.map(|options_cache_key| {
+    let loader_name = rspack_core::parse_resource(loader).path.into_string();
+    LoaderCacheMetadata {
+      loader_name,
+      options_cache_key,
+    }
+  });
+  let filter = value.code_filter.map(into_loader_filter);
+  if cache.is_none() && filter.is_none() {
+    return None;
+  }
+  Some(Arc::new(LoaderMetadata { cache, filter }))
 }
 
 #[rspack_napi_macros::tagged_union]
@@ -1045,12 +1065,15 @@ impl RawModuleRule {
       Either::A(array) => {
         let uses = array
           .into_iter()
-          .map(|rule_use| ModuleRuleUseLoader {
-            loader: rule_use.loader,
-            options: rule_use.options,
-            cache: rule_use.cache,
-            options_cache_key: rule_use.options_cache_key,
-            filter: rule_use.code_filter.map(into_loader_filter),
+          .map(|rule_use| {
+            let metadata = rule_use
+              .metadata
+              .and_then(|metadata| into_loader_metadata(&rule_use.loader, metadata));
+            ModuleRuleUseLoader {
+              loader: rule_use.loader,
+              options: rule_use.options,
+              metadata,
+            }
           })
           .collect::<Vec<_>>();
         Ok::<ModuleRuleUse, rspack_error::Error>(ModuleRuleUse::Array(uses))
@@ -1062,12 +1085,15 @@ impl RawModuleRule {
             tsfn.call_with_sync(ctx.into()).await.map(|uses| {
               uses
                 .into_iter()
-                .map(|rule_use| ModuleRuleUseLoader {
-                  loader: rule_use.loader,
-                  options: rule_use.options,
-                  cache: rule_use.cache,
-                  options_cache_key: rule_use.options_cache_key,
-                  filter: rule_use.code_filter.map(into_loader_filter),
+                .map(|rule_use| {
+                  let metadata = rule_use
+                    .metadata
+                    .and_then(|metadata| into_loader_metadata(&rule_use.loader, metadata));
+                  ModuleRuleUseLoader {
+                    loader: rule_use.loader,
+                    options: rule_use.options,
+                    metadata,
+                  }
                 })
                 .collect::<Vec<_>>()
             })

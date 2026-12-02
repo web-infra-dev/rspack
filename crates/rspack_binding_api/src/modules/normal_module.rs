@@ -3,7 +3,7 @@ use rspack_core::ResourceData;
 use rspack_error::Diagnosable;
 
 use crate::{
-  error::RspackError, module::ModuleHandle, plugins::JsLoaderItem,
+  error::RspackError, module::ModuleHandle, plugins::JsLoaderDescriptor,
   resource_data::ReadonlyResourceDataWrapper,
 };
 
@@ -67,9 +67,17 @@ pub fn normal_module_get_resource_resolve_data(
 }
 
 #[napi(ts_args_type = "module: Module")]
-pub fn normal_module_get_loaders(module: Object<'_>) -> Result<Vec<JsLoaderItem>> {
+pub fn normal_module_get_loaders(module: Object<'_>) -> Result<Vec<JsLoaderDescriptor>> {
   let module = unsafe { ModuleHandle::from_napi_ref(module.value().env, module.raw())? };
-  module.with_normal(|_, module| Ok(module.loaders().iter().map(JsLoaderItem::from).collect()))
+  module.with_normal(|_, module| {
+    Ok(
+      module
+        .loaders()
+        .iter()
+        .map(JsLoaderDescriptor::from)
+        .collect(),
+    )
+  })
 }
 
 #[napi(ts_args_type = "module: Module")]

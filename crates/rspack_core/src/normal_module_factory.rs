@@ -6,7 +6,7 @@ use std::{
 use memchr::{memchr, memmem, memrchr};
 use rspack_error::{Result, error};
 use rspack_hook::define_hook;
-use rspack_loader_runner::{Loader, LoaderFilter, LoaderRunnerOptions, Scheme, get_scheme};
+use rspack_loader_runner::{Loader, LoaderMetadata, LoaderMetadataList, Scheme, get_scheme};
 use sugar_path::SugarPath;
 
 use crate::{
@@ -264,9 +264,7 @@ impl NormalModuleFactory {
                 .get(ident)
                 .map(|object| object.to_string())
             }),
-            cache: false,
-            options_cache_key: String::new(),
-            filter: None,
+            metadata: None,
           }
         }));
         scheme = get_scheme(unresolved_resource);
@@ -465,16 +463,28 @@ module.exports = "data:,";
 
       for l in post_loaders {
         all_loaders.push(
-          resolve_each_with_options(plugin_driver, &self.options, &loader_resolver, &l, data)
-            .await?,
+          resolve_each_with_metadata(
+            plugin_driver,
+            &self.options.context,
+            &loader_resolver,
+            &l,
+            data,
+          )
+          .await?,
         )
       }
 
       let mut resolved_normal_loaders = vec![];
       for l in normal_loaders {
         resolved_normal_loaders.push(
-          resolve_each_with_options(plugin_driver, &self.options, &loader_resolver, &l, data)
-            .await?,
+          resolve_each_with_metadata(
+            plugin_driver,
+            &self.options.context,
+            &loader_resolver,
+            &l,
+            data,
+          )
+          .await?,
         )
       }
 
@@ -483,21 +493,27 @@ module.exports = "data:,";
         all_loaders.extend(
           resolved_inline_loaders
             .into_iter()
-            .map(ResolvedLoader::uncached),
+            .map(ResolvedLoader::without_metadata),
         );
       } else {
         all_loaders.extend(
           resolved_inline_loaders
             .into_iter()
-            .map(ResolvedLoader::uncached),
+            .map(ResolvedLoader::without_metadata),
         );
         all_loaders.extend(resolved_normal_loaders);
       }
 
       for l in pre_loaders {
         all_loaders.push(
-          resolve_each_with_options(plugin_driver, &self.options, &loader_resolver, &l, data)
-            .await?,
+          resolve_each_with_metadata(
+            plugin_driver,
+            &self.options.context,
+            &loader_resolver,
+            &l,
+            data,
+          )
+          .await?,
         )
       }
 
@@ -514,34 +530,20 @@ module.exports = "data:,";
     } else {
       resource_data.resource().to_owned()
     };
-    let mut has_cached_loader = false;
-    let mut has_filter = false;
-    for resolved in &resolved_loaders {
-      has_cached_loader |= resolved.options.cache;
-      has_filter |= resolved.filter.is_some();
-    }
-    let loader_filters = has_filter.then(|| {
+    let has_metadata = resolved_loaders
+      .iter()
+      .any(|resolved| resolved.metadata.is_some());
+    let loader_metadata: Option<LoaderMetadataList> = has_metadata.then(|| {
       resolved_loaders
         .iter()
-        .map(|resolved| resolved.filter.clone())
+        .map(|resolved| resolved.metadata.clone())
         .collect::<Vec<_>>()
         .into_boxed_slice()
     });
-    let (loaders, loader_options) = if has_cached_loader {
-      let (loaders, loader_options) = resolved_loaders
-        .into_iter()
-        .map(|resolved| (resolved.loader, resolved.options))
-        .unzip();
-      (loaders, Some(loader_options))
-    } else {
-      (
-        resolved_loaders
-          .into_iter()
-          .map(|resolved| resolved.loader)
-          .collect(),
-        None,
-      )
-    };
+    let loaders = resolved_loaders
+      .into_iter()
+      .map(|resolved| resolved.loader)
+      .collect();
 
     let mut rule_module_type = None;
     let mut resolved_module_layer = data.issuer_layer.as_ref();
@@ -640,8 +642,7 @@ module.exports = "data:,";
         match_resource_data,
         Arc::clone(&create_data.resource_resolve_data),
         loaders,
-        loader_options,
-        loader_filters,
+        loader_metadata,
         create_data.context.clone().map(|x| x.into()),
         resolved_extract_source_map,
         dependency_phase,
@@ -728,66 +729,29 @@ async fn resolve_each(
 
 struct ResolvedLoader {
   loader: BoxLoader,
-  options: LoaderRunnerOptions,
-  filter: Option<Arc<LoaderFilter>>,
+  metadata: Option<Arc<LoaderMetadata>>,
 }
 
 impl ResolvedLoader {
-  fn uncached(loader: BoxLoader) -> Self {
+  fn without_metadata(loader: BoxLoader) -> Self {
     Self {
       loader,
-      options: LoaderRunnerOptions::default(),
-      filter: None,
+      metadata: None,
     }
   }
 }
 
-async fn resolve_each_with_options(
+async fn resolve_each_with_metadata(
   plugin_driver: &SharedPluginDriver,
-  options: &CompilerOptions,
+  context: &Context,
   loader_resolver: &Resolver,
   loader: &ModuleRuleUseLoader,
   data: &mut ModuleFactoryCreateData,
 ) -> Result<ResolvedLoader> {
-  let uncached_loader;
-  let loader = if options.experiments.new_cache.loader {
-    loader
-  } else {
-    uncached_loader = ModuleRuleUseLoader {
-      cache: false,
-      ..loader.clone()
-    };
-    &uncached_loader
-  };
-  let resolved = resolve_each(
-    plugin_driver,
-    &options.context,
-    loader_resolver,
-    loader,
-    data,
-  )
-  .await?;
-  if !loader.cache {
-    return Ok(ResolvedLoader {
-      loader: resolved,
-      options: LoaderRunnerOptions::default(),
-      filter: loader.filter.clone(),
-    });
-  }
-  let loader_name = parse_resource(&loader.loader).path.into_string();
-  let loader_version = resolved
-    .cache_version()
-    .unwrap_or(rspack_workspace::rspack_pkg_version!())
-    .to_owned();
+  let resolved = resolve_each(plugin_driver, context, loader_resolver, loader, data).await?;
   Ok(ResolvedLoader {
     loader: resolved,
-    options: LoaderRunnerOptions {
-      cache: true,
-      loader_name,
-      options_cache_key: loader.options_cache_key.clone(),
-      loader_version,
-    },
-    filter: loader.filter.clone(),
+    metadata: loader.metadata.clone(),
   })
 }
 
