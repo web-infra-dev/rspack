@@ -266,6 +266,7 @@ pub enum Dependency<'s> {
   LocalViewTransition {
     name: &'s str,
     range: Range,
+    dashed: bool,
   },
   LocalFunction {
     name: &'s str,

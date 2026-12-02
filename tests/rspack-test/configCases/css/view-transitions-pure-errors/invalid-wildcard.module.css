@@ -1,0 +1,16 @@
+::view-transition-old(*) {
+  opacity: 0;
+}
+
+::view-transition-old(:global(hero)) {
+  opacity: 0;
+}
+
+:global(::view-transition-old(hero)) {
+  opacity: 0;
+}
+
+::view-transition-old(:local(hero)),
+div {
+  opacity: 0;
+}

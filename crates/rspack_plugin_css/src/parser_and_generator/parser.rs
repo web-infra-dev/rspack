@@ -311,18 +311,28 @@ impl<'context> CssModuleParser<'context> {
     let deps_source_code = self.source_code.clone();
     let (deps, mut warnings) = css_module_lexer::collect_dependencies(&deps_source_code, mode);
     // A view-transition name makes its selector local only when scoping is enabled.
-    // The lexer does not know the customIdents parser option.
-    if self.custom_idents() {
+    // The lexer does not know the customIdents / dashedIdents parser options.
+    let allow_custom_view_transition = self.custom_idents();
+    let allow_dashed_view_transition = self.dashed_idents();
+    if !warnings.is_empty() && (allow_custom_view_transition || allow_dashed_view_transition) {
       warnings.retain(|warning| {
-        !matches!(
+        if !matches!(
           warning.kind(),
           css_module_lexer::WarningKind::NotPure { .. }
-        ) || !deps.iter().any(|dependency| {
-          matches!(
-            dependency,
-            css_module_lexer::Dependency::LocalViewTransition { range, .. }
-              if range.start >= warning.range().start && range.end <= warning.range().end
-          )
+        ) {
+          return true;
+        }
+        let warning_range = warning.range();
+        !deps.iter().any(|dependency| match dependency {
+          css_module_lexer::Dependency::LocalViewTransition { range, dashed, .. } => {
+            let enabled = if *dashed {
+              allow_dashed_view_transition
+            } else {
+              allow_custom_view_transition
+            };
+            enabled && range.start >= warning_range.start && range.end <= warning_range.end
+          }
+          _ => false,
         })
       });
     }
@@ -660,10 +670,19 @@ impl<'context> CssModuleParser<'context> {
       css_module_lexer::Dependency::LocalCounterStyleDecl { name, range, .. } => {
         self.handle_optional_local_ident_declaration_or_icss(self.custom_idents(), name, *range)
       }
-      css_module_lexer::Dependency::LocalFontPaletteDecl { name, range, .. }
-      | css_module_lexer::Dependency::LocalViewTransition { name, range, .. } => {
+      css_module_lexer::Dependency::LocalFontPaletteDecl { name, range, .. } => {
         self.handle_optional_local_ident_declaration(self.custom_idents(), name, *range)
       }
+      css_module_lexer::Dependency::LocalViewTransition {
+        name,
+        range,
+        dashed: false,
+      } => self.handle_optional_local_ident_declaration(self.custom_idents(), name, *range),
+      css_module_lexer::Dependency::LocalViewTransition {
+        name,
+        range,
+        dashed: true,
+      } => self.handle_optional_local_dashed_ident_declaration(self.dashed_idents(), name, *range),
       css_module_lexer::Dependency::LocalContainer { name, range, .. } => self
         .handle_optional_local_ident_usage_or_icss(
           self.container() && local_css_ident_declarations.has_container(name),

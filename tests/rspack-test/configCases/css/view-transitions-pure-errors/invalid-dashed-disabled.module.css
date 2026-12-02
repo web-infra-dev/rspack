@@ -1,0 +1,7 @@
+::view-transition-old(--hero) {
+  opacity: 0;
+}
+
+::view-transition-old(*.--fade) {
+  opacity: 0;
+}

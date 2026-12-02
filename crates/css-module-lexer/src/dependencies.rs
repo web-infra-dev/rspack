@@ -1382,6 +1382,7 @@ pub struct LexDependencies<'s, W> {
   in_font_palette_property: Option<InProperty<FontPaletteReserved>>,
   in_container_property: Option<InProperty<ContainerReserved>>,
   in_grid_property: Option<GridPropertyKind>,
+  view_transition_important_pending: bool,
   icss_symbols: FxHashSet<&'s str>,
   icss_symbol_filter: [u64; 16],
   icss_symbol_min_len: usize,
@@ -1423,6 +1424,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       in_font_palette_property: None,
       in_container_property: None,
       in_grid_property: None,
+      view_transition_important_pending: false,
       icss_symbols: Default::default(),
       icss_symbol_filter: [0; 16],
       icss_symbol_min_len: usize::MAX,
@@ -1550,19 +1552,22 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         continue;
       }
       let is_trivia = matches!(token.kind, TokenKind::Comment | TokenKind::BadComment);
-      // The `!important` suffix isn't an animation-name candidate.
-      let is_animation_important = if token.kind.is_trivia() {
+      // The `!important` suffix isn't an animation or view-transition name candidate.
+      let is_important = if token.kind.is_trivia() {
         false
-      } else if let Some(animation) = &mut self.in_animation_property {
-        std::mem::take(&mut animation.important_pending) && token.kind == TokenKind::Ident && {
+      } else {
+        let animation_pending = self
+          .in_animation_property
+          .as_mut()
+          .is_some_and(|animation| std::mem::take(&mut animation.important_pending));
+        let view_transition_pending = std::mem::take(&mut self.view_transition_important_pending);
+        (animation_pending || view_transition_pending) && token.kind == TokenKind::Ident && {
           let mut normalized = [0; MAX_CSS_KEYWORD_LEN];
           decode_css_keyword(
             stream.slice_trusted(token.range.start, token.range.end),
             &mut normalized,
           ) == Some("important")
         }
-      } else {
-        false
       };
 
       if self.scan_context == ScanContext::TopLevel
@@ -1611,7 +1616,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
             token.range.start,
             token.range.end,
             token.flags,
-            is_animation_important,
+            is_important,
           );
         }
         TokenKind::AtKeyword
@@ -1632,34 +1637,22 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           result = self.handle_id(stream.lexer_mut(), token.range.start, id_end, token.flags);
         }
         TokenKind::Delim
-          if matches!(
-            self.scan_context,
-            ScanContext::SpecialValue(
-              PropertyKind::ViewTransitionName
-                | PropertyKind::ViewTransitionGroup
-                | PropertyKind::ViewTransitionClass
-            )
-          ) && self.balanced.is_empty()
-            && stream.byte_at(token.range.start) == Some(b'!') =>
-        {
-          let next = stream.peek_parser_token().token;
-          let mut normalized = [0; MAX_CSS_KEYWORD_LEN];
-          if next.kind == TokenKind::Ident
-            && decode_css_keyword(
-              stream.slice_trusted(next.range.start, next.range.end),
-              &mut normalized,
-            ) == Some("important")
-          {
-            stream.next_parser_token();
-          }
-        }
-        TokenKind::Delim
-          if self.in_animation_property.is_some()
+          if (self.in_animation_property.is_some()
+            || matches!(
+              self.scan_context,
+              ScanContext::SpecialValue(
+                PropertyKind::ViewTransitionName
+                  | PropertyKind::ViewTransitionGroup
+                  | PropertyKind::ViewTransitionClass
+              )
+            ))
             && self.balanced.is_empty()
             && stream.byte_at(token.range.start) == Some(b'!') =>
         {
           if let Some(animation) = &mut self.in_animation_property {
             animation.important_pending = true;
+          } else {
+            self.view_transition_important_pending = true;
           }
         }
         TokenKind::Delim
@@ -1851,6 +1844,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       self.in_font_palette_property = None;
       self.in_container_property = None;
       self.in_grid_property = None;
+      self.view_transition_important_pending = false;
       self.pending_custom_property = None;
       self.pending_grid_property = None;
       self.property_kind = PropertyKind::Generic;
@@ -3624,6 +3618,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     self.exit_font_palette_property();
     self.exit_container_property();
     self.exit_grid_property();
+    self.view_transition_important_pending = false;
     self.pending_custom_property = None;
     self.pending_grid_property = None;
     self.property_kind = PropertyKind::Generic;
@@ -3997,10 +3992,10 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     start: Pos,
     end: Pos,
     flags: TokenFlags,
-    is_animation_important: bool,
+    is_important: bool,
   ) -> Option<()> {
     let ident = stream.slice_trusted(start, end);
-    if is_animation_important {
+    if is_important {
       return Some(());
     }
     // ICSS references can also occur in selectors and at-rule preludes,
@@ -4199,11 +4194,16 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     Some(())
   }
 
+  #[inline]
   fn in_view_transition_selector(&self) -> bool {
-    self.scan_context == ScanContext::Selector
+    self.scan_context.scans_selectors()
+      && !self.balanced.is_empty()
       && self
         .balanced
-        .last()
+        .0
+        .iter()
+        .rev()
+        .find(|item| !item.kind.is_mode_function() && !item.kind.is_mode_class())
         .is_some_and(|last| matches!(last.kind, BalancedItemKind::ViewTransition))
   }
 
@@ -4215,31 +4215,24 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   ) -> Option<()> {
     let name = lexer.slice(start, end)?;
     if let Some(mode_data) = &self.mode_data
-      && if self.scan_context == ScanContext::Selector {
+      && if self.scan_context.scans_selectors() {
         mode_data.is_current_local_mode()
       } else {
         mode_data.is_property_local_mode()
       }
     {
       let range = Range::new(start, end);
-      // Dashed names use the existing custom-property path and its dashedIdents option.
-      if let Some(name) = dashed_ident_name(name) {
-        let dependency = if self.scan_context == ScanContext::Selector {
-          Dependency::LocalVar {
-            name,
-            range,
-            from: None,
-            from_is_global: false,
-          }
-        } else {
-          Dependency::LocalVarDecl { name, range }
-        };
-        self.dependency_context.push_dependency(dependency);
-        return Some(());
-      }
+      let (name, dashed) = match dashed_ident_name(name) {
+        Some(name) => (name, true),
+        None => (name, false),
+      };
       self
         .dependency_context
-        .push_dependency(Dependency::LocalViewTransition { name, range });
+        .push_dependency(Dependency::LocalViewTransition {
+          name,
+          range,
+          dashed,
+        });
     }
     Some(())
   }
@@ -4436,6 +4429,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     }
     self.exit_container_property();
     self.exit_grid_property();
+    self.view_transition_important_pending = false;
     self.pending_custom_property = None;
     self.pending_grid_property = None;
     self.property_kind = PropertyKind::Generic;
@@ -4522,10 +4516,9 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       }
     }
     let mut item = BalancedItem::new_pseudo_function(function, start, end);
-    let mut normalized = [0; MAX_CSS_KEYWORD_LEN];
-    if start > 0
-      && stream.byte_at(start - 1) == Some(b':')
-      && matches!(
+    if function == FunctionKind::Other && start > 0 && stream.byte_at(start - 1) == Some(b':') {
+      let mut normalized = [0; MAX_CSS_KEYWORD_LEN];
+      if matches!(
         decode_css_keyword(stream.slice_trusted(start + 1, end - 1), &mut normalized),
         Some(
           "view-transition-group"
@@ -4533,9 +4526,9 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
             | "view-transition-old"
             | "view-transition-new"
         )
-      )
-    {
-      item.kind = BalancedItemKind::ViewTransition;
+      ) {
+        item.kind = BalancedItemKind::ViewTransition;
+      }
     }
     self.balanced.push(item, self.mode_data.as_mut());
     Some(())

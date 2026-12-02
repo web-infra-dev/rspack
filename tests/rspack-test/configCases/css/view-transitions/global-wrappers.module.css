@@ -1,0 +1,15 @@
+::view-transition-old(:global(rawHero)) {
+  opacity: 0.1;
+}
+
+::view-transition-old(:global(--rawDashed)) {
+  opacity: 0.2;
+}
+
+::view-transition-old(:global(.rawClass)) {
+  opacity: 0.3;
+}
+
+:global(::view-transition-old(rawWrapped)) {
+  opacity: 0.4;
+}

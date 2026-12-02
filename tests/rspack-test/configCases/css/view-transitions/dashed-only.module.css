@@ -1,0 +1,12 @@
+.box {
+  view-transition-name: raw-name;
+  view-transition-class: --only-fade;
+}
+
+::view-transition-old(--only-dashed) {
+  opacity: 0.5;
+}
+
+::view-transition-old(*.--only-fade) {
+  opacity: 0.6;
+}

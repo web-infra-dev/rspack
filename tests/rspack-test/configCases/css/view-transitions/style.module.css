@@ -1,7 +1,55 @@
 .card {
   view-transition-name: hero;
+  view-transition-group: card-group;
+  view-transition-class: card-class fade-in !important;
 }
 
-::view-transition-old(hero) {
+.reserved {
+  view-transition-name: none;
+  view-transition-name: auto;
+  view-transition-name: match-element;
+  view-transition-group: normal;
+  view-transition-group: contain;
+  view-transition-group: nearest;
+  view-transition-class: none;
+  view-transition-name: inherit;
+  view-transition-group: initial;
+  view-transition-class: unset;
+  view-transition-name: revert;
+  view-transition-name: revert-layer;
+}
+
+.themed {
+  color: var(--theme);
+  view-transition-name: --theme;
+  view-transition-group: --group-dashed;
+  view-transition-class: --fade;
+}
+
+::view-transition-group(hero) {
+  animation-duration: 200ms;
+}
+
+::view-transition-image-pair(hero.card-class) {
+  isolation: isolate;
+}
+
+::view-transition-old(hero),
+::view-transition-new(selector-only) {
   animation-duration: 300ms;
+}
+
+::view-transition-old(*.card-class),
+::view-transition-old(*.--fade),
+::view-transition-old(--selector-only-dashed) {
+  opacity: 0.5;
+}
+
+::view-transition-old(:local(local-wrapped)),
+::view-transition-old(:local(--local-dashed)),
+::view-transition-old(:local(.local-class)),
+::view-transition-old(:local(.--local-dashed-class)),
+::view-transition-new(:local local-space),
+::view-transition-old(:global(global-in-pure) .local-after-global) {
+  opacity: 0.8;
 }

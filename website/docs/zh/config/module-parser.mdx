@@ -1302,7 +1302,7 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `true`
 
-启用或禁用对自定义标识符的重命名，例如本地 `@counter-style` 和 `@font-palette-values` 名称。
+启用或禁用对自定义标识符的重命名，例如本地 `@counter-style`、`@font-palette-values` 以及非 `--` 开头的 view-transition 名称（`view-transition-name`、`view-transition-group`、`view-transition-class` 以及 `::view-transition-*()` 伪元素参数）。
 
 ```js title="rspack.config.mjs"
 export default {
@@ -1356,6 +1356,8 @@ export default {
 ```
 
 模块中声明了 `--accent`，因此 Rspack 会同时改写它的声明和 `var(--accent)` 中的引用。如果模块中还有 `@property --accent` 规则，规则里的属性名也会随之改变。`--surface` 在本模块中只有引用，因此保留原名。
+
+`dashedIdents` 同时控制是否重命名 `view-transition-name`、`view-transition-group`、`view-transition-class` 和 `::view-transition-*()` 伪元素中以 `--` 开头的 view-transition 名称。这类名称会与 CSS 自定义属性分开作用域化并导出，因此声明 `view-transition-name: --theme` 不会改写无关的 `var(--theme)` 引用（除非模块中也声明了 `--theme` 自定义属性）。
 
 如果需要在其他样式表或 JavaScript 中按原名使用 `--accent`，可以将 `dashedIdents` 设为 `false`。
 
@@ -1414,7 +1416,7 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `false`
 
-为 CSS Modules 启用严格 pure 模式。启用后，CSS Module 中的每个选择器都必须至少包含一个本地 class 或 id 选择器。
+为 CSS Modules 启用严格 pure 模式。启用后，CSS Module 中的每个选择器都必须至少包含一个本地 class 选择器、本地 id 选择器，或本地作用域的 `::view-transition-*()` 伪元素名称（普通名称受 `customIdents` 控制，`--` 开头的名称受 `dashedIdents` 控制）。
 
 对于 `css/auto`，该检查只会应用到被识别为 CSS Modules 的文件。
 
