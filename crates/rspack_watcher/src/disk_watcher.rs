@@ -1,4 +1,4 @@
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use notify::{
   Event, EventKind, RecommendedWatcher, Watcher,
@@ -8,23 +8,6 @@ use rspack_paths::InternedPath;
 use rspack_util::fx_hash::{FxHashMap, FxHashSet as HashSet};
 
 use crate::{FsEventKind, WatchPattern, analyzer::Analyzer, trigger, watcher_manager::*};
-
-/// Strips trailing `/` while preserving interior redundant separators (e.g. `//`)
-/// so OS events retain the caller's path spelling.
-pub(crate) fn normalize_watch_pattern_path(path: InternedPath) -> InternedPath {
-  let bytes = path.as_os_str().as_encoded_bytes();
-  if bytes.windows(2).any(|w| w == b"//") {
-    if bytes.last() != Some(&b'/') {
-      return path;
-    }
-    let lossy = path.as_os_str().to_string_lossy();
-    let trimmed = lossy.trim_end_matches('/');
-    if !trimmed.is_empty() {
-      return InternedPath::from(trimmed);
-    }
-  }
-  normalize_dir_path(&path)
-}
 
 /// `DiskWatcher` is responsible for managing the underlying file system watcher
 /// and keeping track of the currently watched paths.
@@ -121,22 +104,20 @@ impl DiskWatcher {
     &mut self,
     patterns: impl Iterator<Item = WatchPattern>,
   ) -> rspack_error::Result<()> {
-    let mut by_path: FxHashMap<PathBuf, (InternedPath, notify::RecursiveMode)> =
-      FxHashMap::default();
+    let mut by_path: FxHashMap<InternedPath, notify::RecursiveMode> = FxHashMap::default();
     for pattern in patterns {
-      let key = pattern.path.as_path().to_path_buf();
-      let path = normalize_watch_pattern_path(pattern.path);
+      let path = normalize_dir_path(&pattern.path);
       by_path
-        .entry(key)
-        .and_modify(|(_, mode)| {
+        .entry(path)
+        .and_modify(|mode| {
           if pattern.mode == notify::RecursiveMode::Recursive {
             *mode = notify::RecursiveMode::Recursive;
           }
         })
-        .or_insert((path, pattern.mode));
+        .or_insert(pattern.mode);
     }
     let new_patterns: HashSet<WatchPattern> = by_path
-      .into_values()
+      .into_iter()
       .map(|(path, mode)| WatchPattern { path, mode })
       .collect();
 
