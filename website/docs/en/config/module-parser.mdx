@@ -1358,7 +1358,7 @@ With the default setting (`true`) and `localIdentName` set to `demo-[local]`, Rs
 
 The module declares `--accent`, so Rspack renames it in both the declaration and `var(--accent)`. If the module also contains an `@property --accent` rule, Rspack updates the name there too. The module only reads `--surface`, so that name stays the same.
 
-Set `dashedIdents` to `false` to keep custom property names. This lets another stylesheet read `var(--accent)` or JavaScript set its value with `element.style.setProperty('--accent', 'blue')`. Class names are still scoped.
+Set `dashedIdents` to `false` if you need to use `--accent` by its original name in another stylesheet or in JavaScript.
 
 ```js title="rspack.config.mjs"
 export default {

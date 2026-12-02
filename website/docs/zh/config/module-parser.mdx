@@ -1357,7 +1357,7 @@ export default {
 
 模块中声明了 `--accent`，因此 Rspack 会同时改写它的声明和 `var(--accent)` 中的引用。如果模块中还有 `@property --accent` 规则，规则里的属性名也会随之改变。`--surface` 在本模块中只有引用，因此保留原名。
 
-将 `dashedIdents` 设为 `false` 可以保留自定义属性的原名。这样，其他样式表可以直接使用 `var(--accent)`，JavaScript 也可以通过 `element.style.setProperty('--accent', 'blue')` 修改它的值。类名仍会按模块重命名。
+如果需要在其他样式表或 JavaScript 中按原名使用 `--accent`，可以将 `dashedIdents` 设为 `false`。
 
 ```js title="rspack.config.mjs"
 export default {
