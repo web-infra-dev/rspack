@@ -272,6 +272,7 @@ export default defineConfig([
   rstestEntry('./importActualSpreadTransitive.js'),
   rstestEntry('./importActualCjsDefault.js'),
   rstestEntry('./requireActual.js'),
+  rstestEntry('./requireActualCommonJs.cjs', { globals: false }),
   rstestEntry('./doMockRequire.js'),
   rstestEntry('./unmockRequire.js'),
   {

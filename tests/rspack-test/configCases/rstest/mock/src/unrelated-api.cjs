@@ -1,0 +1,1 @@
+exports.rs = { requireActual: () => 'local' };

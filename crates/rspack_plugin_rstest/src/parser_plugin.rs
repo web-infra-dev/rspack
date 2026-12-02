@@ -15,7 +15,7 @@ use rspack_plugin_javascript::{
     eval::{self},
   },
   visitors::{
-    DestructuringAssignmentProperty, HookMemberExpression, JavascriptParser,
+    CallHooksName, DestructuringAssignmentProperty, HookMemberExpression, JavascriptParser,
     create_traceable_error, expr_name,
   },
 };
@@ -26,11 +26,12 @@ use rspack_util::{
 use swc_next_ecma_ast::{
   Ast, CallExpression, ChainExpression, Expr, ExprData, GetSpan, IdentifierName,
   IdentifierReference, ImportDeclaration, ImportExpression, PropertyKeyData, Span, Stmt,
-  UnaryExpression, VariableDeclaration, VariableDeclarator,
+  UnaryExpression, VariableDeclaration, VariableDeclarator, VariableKind,
 };
 
 static RSTEST_MOCK_FIRST_ARG_TAG: &str = "strip the import call from the first arg of mock series";
 static RSTEST_API_IMPORT_TAG: &str = "rstest test api import";
+static RSTEST_API_REQUIRE_TAG: &str = "rstest test api require";
 
 use crate::{
   dynamic_import_origin_dependency::RstestDynamicImportOriginDependency,
@@ -102,7 +103,7 @@ pub struct RstestParserPluginOptions {
   pub import_meta_path_name: bool,
   pub manual_mock_root: String,
   /// Whether to handle global `rs` and `rstest` variables.
-  /// When false, only ESM imported variables are processed.
+  /// Explicit test API bindings are also processed when globals are disabled.
   pub globals: bool,
   /// Whether to replace `import.meta.rstest` with the optional runtime resolver
   /// call carrying the source module's absolute path.
@@ -942,6 +943,43 @@ fn is_non_hoisted_mock_api(name: &str) -> bool {
 
 #[rspack_plugin_javascript::implemented_javascript_parser_hooks]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RstestParserPlugin {
+  fn pre_declarator(
+    &self,
+    parser: &mut JavascriptParser<'p>,
+    declarator: VariableDeclarator,
+    declaration: VariableDeclaration,
+  ) -> Option<bool> {
+    let ast = parser.ast.ast;
+    if declaration.kind(ast) != VariableKind::Const {
+      return None;
+    }
+    let pattern = declarator.id(ast).as_object_pattern(ast)?;
+    let call = declarator.init(ast)?.as_call_expression(ast)?;
+    let require = call.callee(ast).as_identifier_reference(ast)?;
+    let args = call.arguments(ast);
+    if args.len() != 1 || ast.get_utf8(require.name(ast)) != "require" {
+      return None;
+    }
+    let request = ast.first(args)?.as_expr(ast)?.as_string_literal(ast)?;
+    if ast.get_wtf8(request.value(ast)) != "@rstest/core" {
+      return None;
+    }
+    require.call_hooks_name(parser, |_, name| (name == expr_name::REQUIRE).then_some(()))?;
+    for property in ast.nodes(pattern.properties(ast)) {
+      if let Some(key) = property.key(ast).as_identifier_name(ast)
+        && let Some(local) = property.value(ast).as_binding_identifier(ast)
+        && matches!(ast.get_utf8(key.name(ast)), "rs" | "rstest")
+        && ast.get_utf8(key.name(ast)) == ast.get_utf8(local.name(ast))
+      {
+        parser.tag_variable_without_data(
+          Atom::from(ast.get_utf8(local.name(ast))),
+          RSTEST_API_REQUIRE_TAG,
+        );
+      }
+    }
+    None
+  }
+
   fn import_specifier(
     &self,
     parser: &mut JavascriptParser<'p>,
@@ -1125,17 +1163,12 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RstestParserPlugin {
     _members_optionals: &[bool],
     _member_ranges: &[Span],
   ) -> Option<bool> {
-    // Handle rs.requireActual and rs.importActual calls
-    // Extract the variable name from call_expr.callee to handle both:
-    // 1. Global variables: rs.importActual() or rstest.importActual()
-    // 2. ESM imports: import { rs } from '@rstest/core'; rs.importActual()
+    // Explicit API bindings have a parser tag even when globals are disabled.
     if members.len() == 1
       && let Some((ident, prop_ident)) = call_member_identifiers(parser.ast.ast, call_expr)
     {
       let var_name = parser.ast.ast.get_utf8(ident.name(parser.ast.ast));
       if var_name == "rs" || var_name == "rstest" {
-        // Check if this is a global variable (for_name matches var_name)
-        // or ESM import (for_name is the ESM specifier tag)
         let is_global = for_name == var_name;
 
         // Skip global variables if globals option is disabled
