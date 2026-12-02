@@ -231,19 +231,29 @@ impl WatcherManager {
       .contains_key(norm)
   }
 
-  pub(crate) fn unregister_file(&self, path: &InternedPath, kind: WatcherSubKind) {
+  pub(crate) fn remove_file_subscription(&self, path: &InternedPath, kind: WatcherSubKind) {
+    if let Some(dir) = DirectoryWatcher::owner(path)
+      && let Some(mut dw) = self.directories.get_mut(&dir)
+    {
+      dw.remove_subscription(path, kind, path);
+    }
+  }
+
+  pub(crate) fn prune_file_record(&self, path: &InternedPath, removed_kind: WatcherSubKind) {
     let Some(dir) = DirectoryWatcher::owner(path) else {
       return;
     };
     let mut detach_parent = false;
     self.mutate_and_prune(&dir, &mut |dw| {
-      dw.remove_subscription(path, kind, path);
+      let in_context = dw.context_files.contains(path) || dw.parent_watch_targets.contains(path);
       if !dw.has_file_or_missing_sub(path) {
-        if !dw.context_files.contains(path) && !dw.parent_watch_targets.contains(path) {
+        if !in_context {
           dw.files.remove(path);
         } else {
           dw.clear_file(path, FileRecord::clear_absent);
         }
+      } else if removed_kind == WatcherSubKind::File && !dw.has_file_sub(path) && !in_context {
+        dw.clear_file(path, |record| record.time = None);
       }
       reset_if_unowned(dw, &mut detach_parent)
     });

@@ -8,8 +8,8 @@ use rspack_util::{fx_hash::FxHashMap, time::system_time_to_millis};
 use crate::{
   TimeInfoEntries, TimeInfoEntry,
   directory_watcher::WatcherSubKind,
-  time::{FileTime, ReportedBaseline, disk_mtime, path_to_string},
-  watcher_manager::{WatcherManager, normalize_dir_path},
+  time::{FileTime, ReportedBaseline, disk_mtime, metadata_mtime, mtime_safe_time, path_to_string},
+  watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
 
 #[derive(Debug, Default)]
@@ -188,19 +188,27 @@ impl SubscriptionState {
       .collect();
     let defer_dir_prune = !added_dir_candidates.is_empty();
 
+    let mut removed_files = Vec::new();
     for path in files.1 {
       let path = absolutize_path(path, &mut base_dir);
       if self.files.all.remove(&path).is_some() {
         self.files.removed.insert(path.clone());
-        self.manager.unregister_file(&path, WatcherSubKind::File);
+        self
+          .manager
+          .remove_file_subscription(&path, WatcherSubKind::File);
+        removed_files.push(path);
       }
     }
 
+    let mut removed_missing = Vec::new();
     for path in missing.1 {
       let path = absolutize_path(path, &mut base_dir);
       if self.missing.all.remove(&path).is_some() {
         self.missing.removed.insert(path.clone());
-        self.manager.unregister_file(&path, WatcherSubKind::Missing);
+        self
+          .manager
+          .remove_file_subscription(&path, WatcherSubKind::Missing);
+        removed_missing.push(path);
       }
     }
 
@@ -269,6 +277,15 @@ impl SubscriptionState {
       }
     }
 
+    for path in removed_files {
+      self.manager.prune_file_record(&path, WatcherSubKind::File);
+    }
+    for path in removed_missing {
+      self
+        .manager
+        .prune_file_record(&path, WatcherSubKind::Missing);
+    }
+
     Ok(SubscriptionDelta {
       added_files,
       added_directories,
@@ -298,6 +315,7 @@ pub(crate) fn collect_time_info_entries(
   let mut present_files: InternedPathSet = InternedPathSet::default();
   let mut missing_dir_entries: Vec<InternedPath> = Vec::new();
   let has_absent = !manager.absent_dws.is_empty();
+  let mut has_absent_summary = false;
 
   for entry in manager.directories.iter() {
     let dw = entry.value();
@@ -386,6 +404,9 @@ pub(crate) fn collect_time_info_entries(
       {
         logical_dirs.push(dw.path.clone());
       }
+      if !dw.exists_on_disk {
+        has_absent_summary = true;
+      }
       dir_summaries.insert(
         dw.path.clone(),
         DirSummary {
@@ -395,6 +416,22 @@ pub(crate) fn collect_time_info_entries(
           safe_time: local_safe_time,
         },
       );
+    }
+  }
+
+  if has_absent_summary {
+    for summary in dir_summaries.values_mut() {
+      if !summary.exists_on_disk
+        && let Ok(meta) = std::fs::metadata(os_dir_path(&summary.norm))
+        && meta.is_dir()
+        && let Some(mtime) = metadata_mtime(&meta)
+      {
+        summary.exists_on_disk = true;
+        summary.safe_time = summary.safe_time.max(mtime_safe_time(mtime));
+        if summary.safe_time > 0 {
+          dw_safe_times.push((summary.norm.clone(), summary.safe_time));
+        }
+      }
     }
   }
 
