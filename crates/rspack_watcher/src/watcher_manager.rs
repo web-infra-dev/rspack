@@ -521,10 +521,22 @@ impl WatcherManager {
   }
 
   pub(crate) fn handle_directory_removed(&self, root: &InternedPath) {
+    self.clear_directory_tree(root, true);
+  }
+
+  pub(crate) fn handle_directory_not_dir(&self, root: &InternedPath) {
+    self.clear_directory_tree(root, false);
+  }
+
+  fn clear_directory_tree(&self, root: &InternedPath, clear_parent_file: bool) {
     let root_norm = normalize_dir_path(root);
     if let Some(parent) = DirectoryWatcher::owner(&root_norm) {
       self.update_watcher(&parent, |dw| {
-        dw.set_missing(&root_norm, true);
+        if clear_parent_file {
+          dw.set_missing(&root_norm, true);
+        } else if dw.directories.remove(&root_norm) {
+          dw.directory_safe_times.remove(&root_norm);
+        }
       });
     }
 
