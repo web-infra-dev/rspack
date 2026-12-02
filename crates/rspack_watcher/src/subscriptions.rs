@@ -1,0 +1,452 @@
+use std::{ops::Deref, path::PathBuf, sync::Arc, time::SystemTime};
+
+use dashmap::setref::multiple::RefMulti;
+use rspack_error::Result;
+use rspack_paths::{InternedPath, InternedPathDashSet, InternedPathSet};
+use rspack_util::{fx_hash::FxHashMap, time::system_time_to_millis};
+
+use crate::{
+  TimeInfoEntries, TimeInfoEntry,
+  directory_watcher::WatcherSubKind,
+  time::{FileTime, ReportedBaseline, disk_mtime, path_to_string},
+  watcher_manager::{WatcherManager, normalize_dir_path},
+};
+
+#[derive(Debug, Default)]
+pub(crate) struct SubscriptionTracker {
+  pub(crate) all: InternedPathDashSet,
+  pub(crate) added: InternedPathDashSet,
+  pub(crate) removed: InternedPathDashSet,
+}
+
+impl SubscriptionTracker {
+  fn reset_deltas(&self) {
+    self.added.clear();
+    self.removed.clear();
+  }
+}
+
+pub(crate) struct AllSubscriptions<'a> {
+  inner: Box<dyn Iterator<Item = RefMulti<'a, InternedPath>> + 'a>,
+}
+
+impl<'a> AllSubscriptions<'a> {
+  fn new(
+    files: &'a InternedPathDashSet,
+    directories: &'a InternedPathDashSet,
+    missing: &'a InternedPathDashSet,
+  ) -> Self {
+    let chain = files.iter().chain(directories.iter()).chain(missing.iter());
+    Self {
+      inner: Box::new(chain),
+    }
+  }
+}
+
+impl Iterator for AllSubscriptions<'_> {
+  type Item = InternedPath;
+
+  fn next(&mut self) -> Option<Self::Item> {
+    self.inner.next().map(|v| v.deref().clone())
+  }
+}
+
+/// Read-only view of explicit subscriptions consumed by `Analyzer::analyze`.
+pub(crate) struct SubscriptionView<'a> {
+  files: &'a SubscriptionTracker,
+  directories: &'a SubscriptionTracker,
+  missing: &'a SubscriptionTracker,
+}
+
+impl<'a> SubscriptionView<'a> {
+  pub fn files(
+    &self,
+  ) -> (
+    &'a InternedPathDashSet,
+    &'a InternedPathDashSet,
+    &'a InternedPathDashSet,
+  ) {
+    (&self.files.all, &self.files.added, &self.files.removed)
+  }
+
+  pub fn directories(
+    &self,
+  ) -> (
+    &'a InternedPathDashSet,
+    &'a InternedPathDashSet,
+    &'a InternedPathDashSet,
+  ) {
+    (
+      &self.directories.all,
+      &self.directories.added,
+      &self.directories.removed,
+    )
+  }
+
+  pub fn missing(
+    &self,
+  ) -> (
+    &'a InternedPathDashSet,
+    &'a InternedPathDashSet,
+    &'a InternedPathDashSet,
+  ) {
+    (
+      &self.missing.all,
+      &self.missing.added,
+      &self.missing.removed,
+    )
+  }
+
+  pub fn all(&self) -> impl Iterator<Item = InternedPath> + '_ {
+    AllSubscriptions::new(&self.files.all, &self.directories.all, &self.missing.all)
+  }
+}
+
+pub(crate) struct SubscriptionDelta {
+  pub(crate) added_files: Vec<InternedPath>,
+  pub(crate) added_directories: Vec<InternedPath>,
+  pub(crate) added_missing: Vec<InternedPath>,
+  pub(crate) deferred_prune: Vec<InternedPath>,
+}
+
+/// Logical subscription state (files, directories, missing) backed by `WatcherManager`.
+pub(crate) struct SubscriptionState {
+  files: SubscriptionTracker,
+  directories: SubscriptionTracker,
+  missing: SubscriptionTracker,
+  pub(crate) manager: Arc<WatcherManager>,
+}
+
+impl Default for SubscriptionState {
+  fn default() -> Self {
+    Self::new(Arc::new(WatcherManager::default()))
+  }
+}
+
+impl SubscriptionState {
+  pub(crate) fn new(manager: Arc<WatcherManager>) -> Self {
+    Self {
+      files: SubscriptionTracker::default(),
+      directories: SubscriptionTracker::default(),
+      missing: SubscriptionTracker::default(),
+      manager,
+    }
+  }
+
+  pub(crate) fn reset(&self) {
+    self.files.reset_deltas();
+    self.directories.reset_deltas();
+    self.missing.reset_deltas();
+  }
+
+  pub(crate) fn view(&self) -> SubscriptionView<'_> {
+    SubscriptionView {
+      files: &self.files,
+      directories: &self.directories,
+      missing: &self.missing,
+    }
+  }
+
+  pub(crate) fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
+    collect_time_info_entries(&self.manager)
+  }
+
+  pub(crate) fn index_sizes(&self) -> (usize, usize) {
+    (
+      self.manager.total_file_records(),
+      self.files.all.len() + self.directories.all.len() + self.missing.all.len(),
+    )
+  }
+
+  #[cfg(feature = "testing")]
+  pub(crate) fn context_index_len(&self) -> usize {
+    self.manager.total_context_members()
+  }
+
+  /// Apply incremental subscription diff to `WatcherManager`.
+  ///
+  /// - Removals run with zero JS `ignored` calls and zero filesystem syscalls.
+  /// - Additions register each accepted path into its `DirectoryWatcher`
+  ///   immediately after its `ignored` check completes, so mid-batch snapshots
+  ///   and live events see already-registered files immediately.
+  #[inline(never)]
+  pub(crate) async fn update_with_start_time(
+    &self,
+    files: (Vec<InternedPath>, Vec<InternedPath>),
+    directories: (Vec<InternedPath>, Vec<InternedPath>),
+    missing: (Vec<InternedPath>, Vec<InternedPath>),
+    start_time: SystemTime,
+    seed_file_mtimes: bool,
+  ) -> Result<SubscriptionDelta> {
+    let start_ms = system_time_to_millis(start_time);
+    let mut base_dir: Option<PathBuf> = None;
+
+    let added_dir_candidates: Vec<InternedPath> = directories
+      .0
+      .into_iter()
+      .map(|path| absolutize_path(path, &mut base_dir))
+      .collect();
+    let defer_dir_prune = !added_dir_candidates.is_empty();
+
+    for path in files.1 {
+      let path = absolutize_path(path, &mut base_dir);
+      if self.files.all.remove(&path).is_some() {
+        self.files.removed.insert(path.clone());
+        self.manager.unregister_file(&path, WatcherSubKind::File);
+      }
+    }
+
+    for path in missing.1 {
+      let path = absolutize_path(path, &mut base_dir);
+      if self.missing.all.remove(&path).is_some() {
+        self.missing.removed.insert(path.clone());
+        self.manager.unregister_file(&path, WatcherSubKind::Missing);
+      }
+    }
+
+    let mut deferred_prune = Vec::new();
+    for path in directories.1 {
+      let path = absolutize_path(path, &mut base_dir);
+      if self.directories.all.remove(&path).is_some() {
+        self.directories.removed.insert(path.clone());
+        if let Some(norm) = self.manager.unregister_directory(&path, defer_dir_prune) {
+          deferred_prune.push(norm);
+        }
+      }
+    }
+
+    let mut added_files = Vec::new();
+    for path in files.0 {
+      let path = absolutize_path(path, &mut base_dir);
+      if self.files.all.contains(&path) {
+        continue;
+      }
+      if self.manager.is_ignored_path(path.as_ref()).await {
+        continue;
+      }
+      if self.files.all.insert(path.clone()) {
+        self.files.added.insert(path.clone());
+        self
+          .manager
+          .watch_file(&path, WatcherSubKind::File, start_ms);
+        if seed_file_mtimes && let Some(mtime) = disk_mtime(&path) {
+          self.manager.set_file_time_if_absent(&path, mtime);
+        }
+        added_files.push(path);
+      }
+    }
+
+    let mut added_directories = Vec::new();
+    for path in added_dir_candidates {
+      if self.directories.all.contains(&path) {
+        continue;
+      }
+      if self.manager.is_ignored_path(path.as_ref()).await {
+        continue;
+      }
+      if self.directories.all.insert(path.clone()) {
+        self.directories.added.insert(path.clone());
+        self.manager.register_directory(&path, start_ms);
+        added_directories.push(path);
+      }
+    }
+
+    let mut added_missing = Vec::new();
+    for path in missing.0 {
+      let path = absolutize_path(path, &mut base_dir);
+      if self.missing.all.contains(&path) {
+        continue;
+      }
+      if self.manager.is_ignored_path(path.as_ref()).await {
+        continue;
+      }
+      if self.missing.all.insert(path.clone()) {
+        self.missing.added.insert(path.clone());
+        self
+          .manager
+          .watch_file(&path, WatcherSubKind::Missing, start_ms);
+        added_missing.push(path);
+      }
+    }
+
+    Ok(SubscriptionDelta {
+      added_files,
+      added_directories,
+      added_missing,
+      deferred_prune,
+    })
+  }
+}
+
+/// Single-pass time-info snapshot over `DirectoryWatcher` instances.
+/// Acquires each shard once without nesting locks or performing per-file parent lookups.
+pub(crate) fn collect_time_info_entries(
+  manager: &WatcherManager,
+) -> (TimeInfoEntries, TimeInfoEntries) {
+  struct DirSummary {
+    norm: InternedPath,
+    logical_dirs: Vec<InternedPath>,
+    exists_on_disk: bool,
+    safe_time: u64,
+  }
+
+  let dir_count = manager.directories.len();
+  let mut file_timestamps = TimeInfoEntries::with_capacity(dir_count * 4);
+  let mut dir_summaries: FxHashMap<InternedPath, DirSummary> =
+    FxHashMap::with_capacity_and_hasher(dir_count, Default::default());
+  let mut dw_safe_times: Vec<(InternedPath, u64)> = Vec::with_capacity(dir_count);
+  let mut present_files: InternedPathSet = InternedPathSet::default();
+  let mut missing_dir_entries: Vec<InternedPath> = Vec::new();
+  let has_absent = !manager.absent_dws.is_empty();
+
+  for entry in manager.directories.iter() {
+    let dw = entry.value();
+    let mut local_safe_time = dw.last_watch_event;
+    for &removed_at in dw.removed_times.values() {
+      local_safe_time = local_safe_time.max(removed_at);
+    }
+
+    for (path, subs) in &dw.watchers {
+      if path == &dw.path {
+        continue;
+      }
+      let has_file = subs.iter().any(|s| s.kind == WatcherSubKind::File);
+      let has_missing = subs.iter().any(|s| s.kind == WatcherSubKind::Missing);
+      if !has_file && !has_missing {
+        continue;
+      }
+      let record = dw.files.get(path);
+      let info = match record {
+        Some(rec) if matches!(rec.reported, ReportedBaseline::Directory(_)) => {
+          if has_absent {
+            present_files.insert(path.clone());
+          }
+          missing_dir_entries.push(path.clone());
+          continue;
+        }
+        Some(rec) if rec.time.is_some() => {
+          let ft = rec.time.expect("checked is_some").narrowed();
+          local_safe_time = local_safe_time.max(ft.safe_time);
+          if has_absent {
+            present_files.insert(path.clone());
+          }
+          ft.to_time_info_entry()
+        }
+        Some(rec) if rec.reported == ReportedBaseline::Absent => TimeInfoEntry::Null,
+        _ if has_missing && !has_file => TimeInfoEntry::Null,
+        _ => disk_mtime(path)
+          .map(FileTime::initial)
+          .map_or(TimeInfoEntry::Null, |ft| {
+            local_safe_time = local_safe_time.max(ft.safe_time);
+            if has_absent {
+              present_files.insert(path.clone());
+            }
+            ft.to_time_info_entry()
+          }),
+      };
+      file_timestamps.push((path_to_string(path.as_path()), info));
+    }
+
+    for path in &dw.context_files {
+      if dw.has_file_or_missing_sub(path) {
+        continue;
+      }
+      if let Some(ft) = dw.files.get(path).and_then(|rec| rec.time) {
+        let ft = ft.narrowed();
+        local_safe_time = local_safe_time.max(ft.safe_time);
+        if has_absent {
+          present_files.insert(path.clone());
+        }
+        file_timestamps.push((path_to_string(path.as_path()), ft.to_time_info_entry()));
+      }
+    }
+
+    for path in &dw.parent_watch_targets {
+      if dw.has_file_or_missing_sub(path) || dw.context_files.contains(path) {
+        continue;
+      }
+      if let Some(ft) = dw.files.get(path).and_then(|rec| rec.time) {
+        let ft = ft.narrowed();
+        local_safe_time = local_safe_time.max(ft.safe_time);
+        if has_absent {
+          present_files.insert(path.clone());
+        }
+        file_timestamps.push((path_to_string(path.as_path()), ft.to_time_info_entry()));
+      }
+    }
+
+    if local_safe_time > 0 {
+      dw_safe_times.push((dw.path.clone(), local_safe_time));
+    }
+
+    if dw.is_active_directory() {
+      let mut logical_dirs = dw.logical_directories();
+      if (dw.parent_context.is_some() || logical_dirs.is_empty())
+        && !logical_dirs.contains(&dw.path)
+      {
+        logical_dirs.push(dw.path.clone());
+      }
+      dir_summaries.insert(
+        dw.path.clone(),
+        DirSummary {
+          norm: dw.path.clone(),
+          logical_dirs,
+          exists_on_disk: dw.exists_on_disk,
+          safe_time: local_safe_time,
+        },
+      );
+    }
+  }
+
+  for path in missing_dir_entries {
+    let norm = normalize_dir_path(&path);
+    if !dir_summaries.contains_key(&norm) {
+      file_timestamps.push((
+        path_to_string(path.as_path()),
+        TimeInfoEntry::ExistenceOnlyTimeEntry,
+      ));
+    }
+  }
+
+  for (dw_path, safe_time) in dw_safe_times {
+    for ancestor in dw_path.ancestors() {
+      let norm = normalize_dir_path(&InternedPath::from(ancestor));
+      if let Some(summary) = dir_summaries.get_mut(&norm)
+        && summary.exists_on_disk
+      {
+        summary.safe_time = summary.safe_time.max(safe_time);
+      }
+    }
+  }
+
+  let mut directory_timestamps = TimeInfoEntries::with_capacity(dir_summaries.len());
+  for summary in dir_summaries.into_values() {
+    for logical in summary.logical_dirs {
+      let name = path_to_string(logical.as_path());
+      if summary.exists_on_disk {
+        file_timestamps.push((name.clone(), TimeInfoEntry::ExistenceOnlyTimeEntry));
+        directory_timestamps.push((
+          name,
+          TimeInfoEntry::OnlySafeTimeEntry {
+            safe_time: summary.safe_time,
+          },
+        ));
+      } else {
+        if !present_files.contains(&summary.norm) {
+          file_timestamps.push((name.clone(), TimeInfoEntry::Null));
+        }
+        directory_timestamps.push((name, TimeInfoEntry::Null));
+      }
+    }
+  }
+
+  (file_timestamps, directory_timestamps)
+}
+
+fn absolutize_path(path: InternedPath, base_dir: &mut Option<PathBuf>) -> InternedPath {
+  if path.is_absolute() {
+    return path;
+  }
+  let dir = base_dir.get_or_insert_with(|| std::env::current_dir().unwrap_or_default());
+  InternedPath::from(dir.join(path.as_ref()))
+}
