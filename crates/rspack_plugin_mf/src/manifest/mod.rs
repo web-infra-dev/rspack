@@ -251,9 +251,28 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
     },
     r#type: None,
   };
-  let (mut exposes, mut shared, remote_list) = if self.options.disable_assets_analyze {
-    let exposes = self
-      .options
+  emit_manifest_assets(
+    &self.options,
+    compilation,
+    meta,
+    &container_name,
+    &entry_point_names,
+    &entry_files,
+  )
+}
+
+// Keep synchronous manifest work out of duplicated async state-machine bodies.
+#[inline(never)]
+fn emit_manifest_assets(
+  options: &EnhancedModuleFederationManifestPluginOptions,
+  compilation: &mut Compilation,
+  meta: BasicStatsMetaData,
+  container_name: &str,
+  entry_point_names: &HashSet<String>,
+  entry_files: &HashSet<String>,
+) -> Result<()> {
+  let (mut exposes, mut shared, remote_list) = if options.disable_assets_analyze {
+    let exposes = options
       .exposes
       .iter()
       .map(|expose| {
@@ -261,7 +280,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
         StatsExpose {
           path: expose.path.clone(),
           file: String::new(),
-          id: compose_id_with_separator(&container_name, &expose_name),
+          id: compose_id_with_separator(container_name, &expose_name),
           name: expose_name,
           layer: expose.layer.clone(),
           requires: Vec::new(),
@@ -273,7 +292,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
     // An identity may have several explicit provider versions. Unknown consumer
     // versions can coalesce only when there is one known version for that identity.
     let mut versions_by_identity: HashMap<SharedIdentity, HashSet<String>> = HashMap::default();
-    for shared in &self.options.shared {
+    for shared in &options.shared {
       if let Some(version) = &shared.version {
         versions_by_identity
           .entry(SharedIdentity::new(
@@ -286,7 +305,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
       }
     }
     let mut shared_map: HashMap<(SharedIdentity, String), StatsShared> = HashMap::default();
-    for shared in &self.options.shared {
+    for shared in &options.shared {
       let identity =
         SharedIdentity::new(&shared.share_scope, &shared.name, shared.layer.as_deref());
       let version = shared.version.clone().unwrap_or_else(|| {
@@ -300,7 +319,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
       shared_map
         .entry((identity, version))
         .or_insert_with_key(|(identity, version)| StatsShared {
-          id: compose_shared_id(&container_name, identity),
+          id: compose_shared_id(container_name, identity),
           name: shared.name.clone(),
           version: version.clone(),
           requiredVersion: shared.required_version.clone(),
@@ -314,8 +333,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
         });
     }
     let shared = shared_map.into_values().collect::<Vec<_>>();
-    let remote_list = self
-      .options
+    let remote_list = options
       .remote_alias_map
       .iter()
       .map(|(alias, target)| {
@@ -326,7 +344,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
         };
         StatsRemote {
           alias: alias.clone(),
-          consumingFederationContainerName: container_name.clone(),
+          consumingFederationContainerName: container_name.to_owned(),
           federationContainerName: remote_container_name.clone(),
           moduleName: remote_container_name,
           entry: target.entry.clone(),
@@ -357,8 +375,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
     let mut remote_module_ids: Vec<ModuleIdentifier> = Vec::new();
     let mut container_entry_module: Option<ModuleIdentifier> = None;
     let find_shared_option = |identity: &SharedIdentity| {
-      self
-        .options
+      options
         .shared
         .iter()
         .find(|s| {
@@ -367,7 +384,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
             && s.layer == identity.layer
         })
         .or_else(|| {
-          self.options.shared.iter().find(|s| {
+          options.shared.iter().find(|s| {
             s.name == identity.share_key
               && s.share_scope == identity.share_scope
               && s.layer.is_none()
@@ -413,7 +430,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           let Some(import) = options.import.iter().find(|request| !request.is_empty()) else {
             continue;
           };
-          let id_comp = compose_id_with_separator(&container_name, &expose_name);
+          let id_comp = compose_id_with_separator(container_name, &expose_name);
           let expose_file_key = strip_ext(import);
           let expose_layer = options.layer.clone();
           let expose_identity = ExposeIdentity::new(expose_key, expose_layer.as_deref());
@@ -528,7 +545,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 
       if let Some(provide) = module.as_any().downcast_ref::<ProvideSharedModule>() {
         let identity = provide.shared_identity();
-        let shared = ensure_shared_entry(&mut shared_map, &identity, &container_name);
+        let shared = ensure_shared_entry(&mut shared_map, &identity, container_name);
         let entry = &mut shared.stats;
         if entry.version.is_empty() {
           entry.version = provide.manifest_version().to_owned();
@@ -583,7 +600,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
             target_ids.insert(resolved);
           }
         }
-        let shared = ensure_shared_entry(&mut shared_map, &identity, &container_name);
+        let shared = ensure_shared_entry(&mut shared_map, &identity, container_name);
         shared.module_ids.extend(target_ids);
         let entry = &mut shared.stats;
         if entry.requiredVersion.is_none() && required.is_some() {
@@ -657,7 +674,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 
       let mut assets = empty_assets_group();
       for chunk_ukey in chunk_ids {
-        let chunk_assets = collect_assets_from_chunk(compilation, &chunk_ukey, &entry_point_names);
+        let chunk_assets = collect_assets_from_chunk(compilation, &chunk_ukey, entry_point_names);
         assets.js.sync.extend(chunk_assets.js.sync);
         assets.css.sync.extend(chunk_assets.css.sync);
       }
@@ -705,7 +722,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
         }
         merge_assets_group(
           &mut assets,
-          collect_assets_from_chunk(compilation, &chunk_key, &entry_files),
+          collect_assets_from_chunk(compilation, &chunk_key, entry_files),
         );
       }
       expose.stats.assets = assets;
@@ -715,7 +732,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
     for expose in exposes_map.values_mut() {
       filter_assets(
         &mut expose.stats.assets,
-        &entry_files,
+        entry_files,
         &shared_asset_files,
         true,
       );
@@ -724,7 +741,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 
     if let Some(module_id) = container_entry_module
       && let Some(mut entry_assets) =
-        collect_assets_for_module(compilation, &module_id, &entry_files)
+        collect_assets_for_module(compilation, &module_id, entry_files)
     {
       entry_assets
         .js
@@ -736,7 +753,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
         .retain(|asset| !shared_asset_files.contains(asset));
 
       // Remove main entry files from assets
-      filter_assets(&mut entry_assets, &entry_files, &shared_asset_files, false);
+      filter_assets(&mut entry_assets, entry_files, &shared_asset_files, false);
 
       normalize_assets_group(&mut entry_assets);
       for expose in exposes_map.values_mut() {
@@ -770,7 +787,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
         }
       };
       let (entry, federation_container_name) =
-        if let Some(target) = self.options.remote_alias_map.get(&alias) {
+        if let Some(target) = options.remote_alias_map.get(&alias) {
           let remote_container_name = if target.name.is_empty() {
             alias.clone()
           } else {
@@ -784,7 +801,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           (None, alias.clone())
         };
       let used_in =
-        collect_usage_files_for_module(compilation, module_graph, &module_id, &entry_point_names)
+        collect_usage_files_for_module(compilation, module_graph, &module_id, entry_point_names)
           // keep only the file path, drop aggregated suffix like " + 1 modules"
           .into_iter()
           .map(|s| {
@@ -797,7 +814,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           .collect();
       remote_list.push(StatsRemote {
         alias,
-        consumingFederationContainerName: container_name.clone(),
+        consumingFederationContainerName: container_name.to_owned(),
         federationContainerName: federation_container_name,
         moduleName: module_name,
         entry,
@@ -851,13 +868,13 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
   let mut remote_list = remote_list;
   ensure_configured_remotes(
     &mut remote_list,
-    &self.options.remote_alias_map,
-    &container_name,
+    &options.remote_alias_map,
+    container_name,
   );
 
   let stats_root = StatsRoot {
-    id: container_name.clone(),
-    name: container_name.clone(),
+    id: container_name.to_owned(),
+    name: container_name.to_owned(),
     metaData: meta,
     shared,
     remotes: remote_list,
@@ -866,7 +883,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
   // emit stats
   let stats_json = serde_json::to_string_pretty(&stats_root).expect("serialize stats");
   compilation.emit_asset(
-    self.options.stats_file_name.clone(),
+    options.stats_file_name.clone(),
     CompilationAsset::new(
       Some(RawStringSource::from(stats_json).boxed()),
       Default::default(),
@@ -926,7 +943,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
   };
   let manifest_json: String = serde_json::to_string_pretty(&manifest).expect("serialize manifest");
   compilation.emit_asset(
-    self.options.manifest_file_name.clone(),
+    options.manifest_file_name.clone(),
     CompilationAsset::new(
       Some(RawStringSource::from(manifest_json).boxed()),
       Default::default(),
