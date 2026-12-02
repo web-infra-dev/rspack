@@ -358,28 +358,13 @@ pub fn create_dynamic_import_referenced_exports(
   {
     return create_exports_object_referenced();
   }
-  let references = create_referenced_exports_by_referenced_specifiers(
+  create_referenced_exports_by_referenced_specifiers(
     referenced_specifiers,
     exports_type,
     exports_info_artifact,
     exports_info,
-  );
-  if !can_mangle {
-    return references;
-  }
-  references
-    .into_iter()
-    .map(|reference| {
-      let can_mangle = matches!(
-        reference.name.as_slice(),
-        [id] if matches!(
-          exports_info.get_read_only_export_info(id).provided(),
-          Some(ExportProvided::Provided)
-        )
-      );
-      reference.with_can_mangle(can_mangle)
-    })
-    .collect()
+    can_mangle,
+  )
 }
 
 pub fn create_referenced_exports_by_referenced_specifiers(
@@ -387,6 +372,7 @@ pub fn create_referenced_exports_by_referenced_specifiers(
   exports_type: ExportsType,
   exports_info_artifact: &ExportsInfoArtifact,
   exports_info: &ExportsInfoData,
+  can_mangle_top_level: bool,
 ) -> Vec<ReferencedExport> {
   let mut refs = vec![];
   for ReferencedSpecifier {
@@ -423,9 +409,17 @@ pub fn create_referenced_exports_by_referenced_specifiers(
         return create_exports_object_referenced();
       }
     }
+    let can_mangle = can_mangle_top_level
+      && matches!(
+        names,
+        [id] if matches!(
+          exports_info.get_read_only_export_info(id).provided(),
+          Some(ExportProvided::Provided)
+        )
+      );
     refs.push(
       ReferencedExport::from(names)
-        .with_can_mangle(false)
+        .with_can_mangle(can_mangle)
         .with_can_inline(false),
     );
   }

@@ -128,6 +128,7 @@ impl Dependency for ContextElementDependency {
           exports_type,
           exports_info_artifact,
           exports_info,
+          false,
         )
       }
     } else {
