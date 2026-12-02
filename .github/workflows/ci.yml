@@ -4,11 +4,6 @@ on:
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
-    inputs:
-      cache-snapshots-only:
-        description: Generate the candidate cache regression snapshots from its existing native artifact.
-        type: boolean
-        default: false
   pull_request:
     types: [opened, synchronize]
   push:
@@ -34,53 +29,7 @@ permissions:
   pull-requests: write
 
 jobs:
-  # Temporary fork-only execution lane; removed before the upstream PR.
-  cache-snapshots:
-    if: github.repository == 'BleedingDev/rspack' && github.event_name == 'workflow_dispatch' && inputs.cache-snapshots-only == true
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      actions: read
-      contents: read
-    env:
-      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: true
-      PUPPETEER_SKIP_DOWNLOAD: true
-    steps:
-      - name: Checkout the native artifact's exact source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: 7fee28c121b3c635d4a33d484cb8c8b1b38d55ae
-          persist-credentials: false
-      - name: Download the existing corrected Linux binding
-        uses: actions/download-artifact@65a9edc5881444af0b9093a5e628f2fe47ea3b2e # v4.1.7
-        with:
-          repository: BleedingDev/rspack
-          run-id: 46791244265
-          github-token: ${{ github.token }}
-          name: bindings-x86_64-unknown-linux-gnu
-          path: crates/node_binding/
-      - name: Setup Pnpm
-        uses: ./.github/actions/pnpm/setup
-        with:
-          node-version: 24
-      - name: Install exact workspace dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Build JavaScript test packages
-        run: pnpm run build:js
-      - name: Execute only the persistent provider restart regression
-        run: pnpm --dir tests/rspack-test run testu Cache.test.mjs -t provide-persistent-restart --pool.maxWorkers 1
-      - name: Preserve genuine snapshots and test evidence
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: provide-persistent-restart-7fee28c12
-          if-no-files-found: error
-          path: |
-            tests/rspack-test/cacheCases/mf/provide-persistent-restart/__snapshots__/
-            *-report.txt
-
   check-changed:
-    if: inputs.cache-snapshots-only != true
     runs-on: ${{ fromJSON(vars.CI_LINUX_MINI_RUNNER || '"ubuntu-latest"') }}
     name: Check Source Changed
     outputs:
@@ -282,7 +231,7 @@ jobs:
         check-changed,
         check-cache,
       ]
-    if: ${{ always() && !cancelled() && inputs.cache-snapshots-only != true }}
+    if: ${{ always() && !cancelled() }}
     runs-on: ${{ fromJSON(vars.CI_LINUX_MINI_RUNNER || '"ubuntu-latest"') }}
     steps:
       - name: Log
