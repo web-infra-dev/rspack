@@ -1,0 +1,13 @@
+@value dashedVal: --only-value-dashed;
+
+.box {
+  view-transition-name: raw-name;
+  view-transition-group: dashedVal;
+  view-transition-class: --only-fade;
+}
+
+::view-transition-old(--only-dashed),
+::view-transition-old(*.--only-fade),
+::view-transition-old(raw-name.--only-fade) {
+  opacity: 0.5;
+}

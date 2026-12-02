@@ -68,6 +68,9 @@ pub(super) struct CssModuleParser<'context> {
   current_icss_import_from: Option<String>,
   // Tracks imported CSS order for the cascade before chunk graph construction.
   composes_order: ComposesOrderState,
+  // Tracks view-transition selector ident ranges scoped by this parser so pure-mode
+  // checks can ignore `NotPure` warnings for selectors already localized here.
+  scoped_view_transition_selector_ranges: Vec<css_module_lexer::Range>,
   local_ident_options: OnceCell<LocalIdentOptions<'context>>,
 }
 
@@ -302,6 +305,7 @@ impl<'context> CssModuleParser<'context> {
       icss_definitions: Default::default(),
       current_icss_import_from: None,
       composes_order: Default::default(),
+      scoped_view_transition_selector_ranges: Vec::new(),
       local_ident_options: OnceCell::new(),
     }
   }
@@ -647,6 +651,14 @@ impl<'context> CssModuleParser<'context> {
       css_module_lexer::Dependency::LocalFontPaletteDecl { name, range, .. } => {
         self.handle_optional_local_ident_declaration(self.custom_idents(), name, *range)
       }
+      css_module_lexer::Dependency::LocalViewTransition { name, range } => {
+        self.handle_local_view_transition(name, *range)
+      }
+      css_module_lexer::Dependency::LocalViewTransitionSelector {
+        name,
+        range,
+        is_icss,
+      } => self.handle_local_view_transition_selector(name, *range, *is_icss),
       css_module_lexer::Dependency::LocalContainer { name, range, .. } => self
         .handle_optional_local_ident_usage_or_icss(
           self.container() && local_css_ident_declarations.has_container(name),
@@ -690,7 +702,7 @@ impl<'context> CssModuleParser<'context> {
       }
       css_module_lexer::Dependency::LocalVarDecl { name, range, .. }
       | css_module_lexer::Dependency::LocalPropertyDecl { name, range, .. } => {
-        self.handle_optional_local_var_declaration(self.dashed_idents(), name, *range)
+        self.handle_optional_local_dashed_ident_declaration(self.dashed_idents(), name, *range)
       }
     }
   }
@@ -1097,16 +1109,76 @@ impl<'context> CssModuleParser<'context> {
     Ok(())
   }
 
-  fn handle_optional_local_var_declaration(
+  fn add_local_view_transition(
     &mut self,
-    enabled: bool,
+    name: &str,
+    range: css_module_lexer::Range,
+  ) -> Result<bool> {
+    if let Some(dashed_name) = name.strip_prefix("--").filter(|name| !name.is_empty()) {
+      if self.dashed_idents() {
+        self.add_local_declaration(
+          dashed_name,
+          (range.start, range.end).into(),
+          LocalCssIdentKind::DashedIdent,
+        )?;
+        return Ok(true);
+      }
+    } else if self.custom_idents() {
+      self.add_local_declaration(
+        name,
+        (range.start, range.end).into(),
+        LocalCssIdentKind::Ident,
+      )?;
+      return Ok(true);
+    }
+    Ok(false)
+  }
+
+  fn handle_local_view_transition(
+    &mut self,
     name: &str,
     range: css_module_lexer::Range,
   ) -> Result<()> {
-    if !enabled {
-      return Ok(());
+    let name = unescape_identifier(name);
+    self.add_local_view_transition(name.as_ref(), range)?;
+    Ok(())
+  }
+
+  fn handle_local_view_transition_selector(
+    &mut self,
+    name: &str,
+    range: css_module_lexer::Range,
+    is_icss: bool,
+  ) -> Result<()> {
+    let unescaped = unescape_identifier(name);
+    let binding = if is_icss {
+      self
+        .icss_definitions
+        .get(name)
+        .map(|binding| (binding.dependency, binding.import.is_some()))
+    } else if !self.icss_definitions.is_empty() {
+      self
+        .icss_definitions
+        .get(unescaped.as_ref())
+        .filter(|binding| matches!(binding.interpolation, IcssInterpolation::Identifier))
+        .map(|binding| (binding.dependency, binding.import.is_some()))
+    } else {
+      None
+    };
+    let scoped = if let Some((dependency, has_import)) = binding {
+      self.add_dependency(CssIcssSymbolDependency::new(
+        dependency,
+        (range.start, range.end).into(),
+        CssIcssSymbolKind::IcssSelectorReference,
+      ));
+      has_import && (self.custom_idents() || self.dashed_idents())
+    } else {
+      self.add_local_view_transition(unescaped.as_ref(), range)?
+    };
+    if scoped {
+      self.scoped_view_transition_selector_ranges.push(range);
     }
-    self.handle_local_var_declaration(name, range.start, range.end)
+    Ok(())
   }
 
   fn handle_optional_local_dashed_ident_declaration(
@@ -1198,6 +1270,37 @@ impl<'context> CssModuleParser<'context> {
     }
   }
 
+  fn is_custom_property_export(&self, mut id: DependencyId) -> bool {
+    loop {
+      if let Some(import) = self
+        .dependencies
+        .get(&id)
+        .and_then(|dep| dep.downcast_ref::<CssIcssImportDependency>())
+      {
+        return import.local_name().starts_with("--");
+      }
+      let Some(dep) = self.definition(id) else {
+        return false;
+      };
+      if dep.kind == CssExportKind::LocalDashedIdent
+        || dep.value.starts_with("--")
+        || dep
+          .value
+          .strip_prefix("_--")
+          .is_some_and(is_custom_property_name)
+      {
+        return true;
+      }
+      let [reference] = dep.references.as_slice() else {
+        return false;
+      };
+      if !dep.value.is_empty() || reference.range.start != 0 || reference.range.end != 0 {
+        return false;
+      }
+      id = reference.dependency_id;
+    }
+  }
+
   fn ensure_local_definition(
     &mut self,
     name: &str,
@@ -1251,21 +1354,13 @@ impl<'context> CssModuleParser<'context> {
     }
     let mut appended = FxHashMap::default();
     for alias in export_locals_convention(name, self.convention()) {
-      let custom_export = self
-        .css_exports
-        .get(alias.as_str())
-        .and_then(|id| self.definition(*id))
-        .is_some_and(|dep| {
-          dep.value.starts_with("--")
-            || dep
-              .value
-              .strip_prefix("_--")
-              .is_some_and(is_custom_property_name)
-        });
-      if kind == LocalCssIdentKind::Ident && custom_export {
-        continue;
-      }
       let export = if let Some(previous) = self.css_exports.get(alias.as_str()).copied() {
+        let previous_is_custom = self.is_custom_property_export(previous);
+        if (kind == LocalCssIdentKind::Ident && previous_is_custom)
+          || (kind == LocalCssIdentKind::DashedIdent && !previous_is_custom)
+        {
+          continue;
+        }
         if self.contains_local_definition(previous, id) {
           continue;
         }
@@ -1399,22 +1494,10 @@ impl<'context> CssModuleParser<'context> {
 
     let mut appended = FxHashMap::default();
     for alias in export_locals_convention(name, self.convention()) {
-      let custom_export = self
-        .css_exports
-        .get(alias.as_str())
-        .and_then(|id| self.definition(*id))
-        .is_some_and(|dep| {
-          dep.value.starts_with("--")
-            || dep
-              .value
-              .strip_prefix("_--")
-              .is_some_and(is_custom_property_name)
-        });
-      if custom_export {
-        continue;
-      }
       let export = if let Some(previous) = self.css_exports.get(alias.as_str()).copied() {
-        if self.contains_local_definition(previous, selector_id) {
+        if self.is_custom_property_export(previous)
+          || self.contains_local_definition(previous, selector_id)
+        {
           continue;
         }
         let previous_definition = self
@@ -1797,9 +1880,26 @@ impl<'context> CssModuleParser<'context> {
     (!request.trim().is_empty()).then_some(request)
   }
 
+  fn is_scoped_view_transition_selector(&self, warning_range: &css_module_lexer::Range) -> bool {
+    let idx = self
+      .scoped_view_transition_selector_ranges
+      .partition_point(|range| range.start < warning_range.start);
+    self
+      .scoped_view_transition_selector_ranges
+      .get(idx)
+      .is_some_and(|range| range.end <= warning_range.end)
+  }
+
   fn add_warnings(&mut self, warnings: Vec<css_module_lexer::Warning>) {
     for warning in warnings {
       let range = warning.range();
+      if matches!(
+        warning.kind(),
+        css_module_lexer::WarningKind::NotPure { .. }
+      ) && self.is_scoped_view_transition_selector(range)
+      {
+        continue;
+      }
       let error = css_parsing_traceable_error(
         &self.source_code,
         range.start,
