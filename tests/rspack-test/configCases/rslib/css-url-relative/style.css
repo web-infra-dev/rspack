@@ -1,0 +1,15 @@
+.auto {
+  background: url('./logo.svg');
+}
+
+.fixed {
+  background: url('./logo.svg?fixed');
+}
+
+.asset-auto {
+  background: url('./logo.svg?auto');
+}
+
+.inline {
+  background: url('./logo.svg?inline');
+}

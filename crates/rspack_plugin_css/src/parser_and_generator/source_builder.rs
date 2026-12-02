@@ -1,9 +1,10 @@
 use rspack_core::{
-  Context, CssLayer, CssModuleRenderCondition,
+  Compilation, Context, CssLayer, CssModuleRenderCondition,
   rspack_sources::{
     BoxSource, ConcatSource, MapOptions, RawStringSource, ReplaceSource, Source, SourceExt,
   },
 };
+use rspack_error::Result;
 use rspack_util::{
   base64::encode_to_string, identifier::make_paths_relative, source_map::SourceMapKind,
 };
@@ -110,13 +111,32 @@ impl CssSourceBuilder {
     }
   }
 
-  pub(crate) fn into_css_text(self, source_map_kind: SourceMapKind) -> String {
+  pub(crate) fn into_css_text(
+    self,
+    compilation: &Compilation,
+    source_map_kind: SourceMapKind,
+  ) -> Result<String> {
     let include_sources_content = self.include_sources_content;
     let source_map_context = self.source_map_context.clone();
     let source = self.into_source();
-    let mut css_text = crate::utils::AUTO_PUBLIC_PATH_MATCHER
-      .replace(&source.source().into_string_lossy(), "")
-      .into_owned();
+    let raw = source.source().into_string_lossy();
+    let mut css_text = if crate::utils::AUTO_PUBLIC_PATH_MATCHER
+      .find_iter(&raw)
+      .next()
+      .is_some()
+    {
+      let mut relative = String::new();
+      let css_plugin_hooks = crate::CssPlugin::get_compilation_hooks(compilation.id());
+      let hooks = css_plugin_hooks.borrow();
+      hooks
+        .render_auto_public_path
+        .call(compilation, "", &mut relative)?;
+      crate::utils::AUTO_PUBLIC_PATH_MATCHER
+        .replace(&raw, &relative)
+        .into_owned()
+    } else {
+      raw.into_owned()
+    };
 
     // CSS embedded in JavaScript must not expose maps for external or hidden devtool modes.
     if source_map_kind.contains(SourceMapKind::Inline)
@@ -143,7 +163,7 @@ impl CssSourceBuilder {
       css_text.push_str("*/");
     }
 
-    css_text
+    Ok(css_text)
   }
 
   fn add<S: Source + 'static>(&mut self, source: S) {

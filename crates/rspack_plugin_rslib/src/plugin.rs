@@ -9,9 +9,9 @@ use rspack_core::{
   AssetEmittedInfo, AssetInfo, BuildModuleGraphArtifact, ChunkUkey, Compilation, CompilationAsset,
   CompilationOptimizeDependencies, CompilationParams, CompilationProcessAssets,
   CompilerAssetEmitted, CompilerCompilation, DependencyType, ExportsInfoArtifact, ModuleIdentifier,
-  ModuleType, NormalModuleFactoryParser, ParserAndGenerator, ParserOptions, Plugin,
+  ModuleType, NormalModuleFactoryParser, ParserAndGenerator, ParserOptions, Plugin, PublicPath,
   RuntimeCodeTemplate, RuntimeVariable, SideEffectsOptimizeArtifact, get_module_directives,
-  get_module_hashbang,
+  get_module_hashbang, get_undo_path,
   rspack_sources::{ConcatSource, RawStringSource, Source, SourceExt},
 };
 use rspack_error::{Diagnostic, Result, error};
@@ -19,7 +19,7 @@ use rspack_hash::RspackHasher;
 use rspack_hook::{plugin, plugin_hook};
 use rspack_paths::{Utf8Path, Utf8PathBuf};
 use rspack_plugin_asset::AssetParserAndGenerator;
-use rspack_plugin_css::CssPlugin;
+use rspack_plugin_css::{CssModulesRenderAutoPublicPath, CssPlugin};
 use rspack_plugin_externals::EsmNodeTargetPlugin;
 use rspack_plugin_javascript::{
   BoxJavascriptParserPlugin, JavascriptModulesChunkHash, JavascriptModulesEmitCssImport,
@@ -275,6 +275,14 @@ async fn compilation(
   hooks.emit_css_import.tap(emit_css_import::new(self));
   drop(hooks);
 
+  {
+    let css_hooks = CssPlugin::get_compilation_hooks_mut(compilation.id());
+    let mut css_hooks = css_hooks.borrow_mut();
+    css_hooks
+      .render_auto_public_path
+      .tap(css_render_auto_public_path::new(self));
+  }
+
   Ok(())
 }
 
@@ -513,6 +521,21 @@ async fn js_chunk_hash(
 #[plugin_hook(JavascriptModulesEmitCssImport for RslibPlugin, tracing = false)]
 fn emit_css_import(&self, _compilation: &Compilation, emit_css_import: &mut bool) -> Result<()> {
   *emit_css_import = true;
+  Ok(())
+}
+
+#[plugin_hook(CssModulesRenderAutoPublicPath for RslibPlugin, tracing = false)]
+fn css_render_auto_public_path(
+  &self,
+  compilation: &Compilation,
+  output_path: &str,
+  public_path: &mut String,
+) -> Result<()> {
+  *public_path = PublicPath::ensure_ends_with_slash(get_undo_path(
+    output_path,
+    compilation.options.output.path.to_string(),
+    true,
+  ));
   Ok(())
 }
 
