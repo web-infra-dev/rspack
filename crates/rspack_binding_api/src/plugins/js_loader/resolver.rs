@@ -1,5 +1,6 @@
 use std::{borrow::Cow, sync::Arc};
 
+use concat_string::concat_string;
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{AsOption, AsRefStr},
@@ -127,23 +128,29 @@ pub(crate) async fn resolve_loader(
         })
       };
       #[cfg(windows)]
-      let path = {
+      let stripped_path = {
         // Node's module loader may interpret a namespaced drive path as only
         // its drive component. Filesystem access and cache versioning above
         // still use the original namespaced path.
         rspack_paths::strip_dos_device_path_prefix(path)
       };
+      #[cfg(windows)]
+      let path = stripped_path.as_ref();
 
       // favor explicit loader query over aliased query, see webpack issue-3320
-      let resource = if let Some(rest) = rest
+      let identifier = if let Some(rest) = rest
         && !rest.is_empty()
       {
-        format!("{path}{rest}")
+        concat_string!(path, rest).into()
+      } else if !query.is_empty() {
+        concat_string!(path, query).into()
+      } else if let Some(ident) = &l.ident {
+        concat_string!(path, "??", ident.as_str()).into()
       } else {
-        format!("{path}{query}")
+        path.into()
       };
       Ok(Some(Arc::new(JsLoader(
-        resource.into(),
+        identifier,
         r#type,
         build_dependencies,
       ))))

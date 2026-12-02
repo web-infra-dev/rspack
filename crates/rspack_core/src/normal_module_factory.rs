@@ -7,18 +7,19 @@ use memchr::{memchr, memmem, memrchr};
 use rspack_error::{Result, error};
 use rspack_hook::define_hook;
 use rspack_loader_runner::{Loader, LoaderMetadata, LoaderMetadataList, Scheme, get_scheme};
+use rspack_util::identifier::{split_resource, strip_zero_width_space_for_fragment};
 use smallvec::SmallVec;
 use sugar_path::SugarPath;
 
 use crate::{
   BoxLoader, BoxModule, CompilerOptions, Context, Dependency, DependencyCategory, DependencyType,
   FactoryMeta, FuncUseCtx, GeneratorOptions, MatchContext, ModuleExt, ModuleFactory,
-  ModuleFactoryCreateData, ModuleFactoryResult, ModuleIdentifier, ModuleRuleEffectIndices,
-  ModuleRuleEnforce, ModuleRuleUse, ModuleRuleUseLoader, ModuleType, NormalModule,
-  ParserAndGenerator, ParserOptions, RawModule, ResolveArgs, ResolveOptionsWithDependencyType,
-  ResolveResult, Resolver, ResolverFactory, ResourceData, RunnerContext, RuntimeGlobals,
-  SharedPluginDriver, diagnostics::EmptyDependency, module_rules_matcher, parse_resource, resolve,
-  stringify_loaders_and_resource,
+  ModuleFactoryCreateData, ModuleFactoryResult, ModuleIdentifier, ModuleOptions,
+  ModuleRuleEffectIndices, ModuleRuleEnforce, ModuleRuleUse, ModuleRuleUseLoader, ModuleType,
+  NormalModule, ParserAndGenerator, ParserOptions, RawModule, ResolveArgs,
+  ResolveOptionsWithDependencyType, ResolveResult, Resolver, ResolverFactory, ResourceData,
+  RunnerContext, RuntimeGlobals, SharedPluginDriver, diagnostics::EmptyDependency,
+  module_rules_matcher, resolve,
 };
 
 define_hook!(NormalModuleFactoryBeforeResolve: SeriesBail(data: &mut ModuleFactoryCreateData) -> bool,tracing=false);
@@ -249,25 +250,7 @@ impl NormalModuleFactory {
           .pop()
           .ok_or_else(|| error!("Invalid request: {request_without_match_resource}"))?;
 
-        inline_loaders.extend(raw_elements.into_iter().map(|r| {
-          let resource = parse_resource(r);
-          let ident = resource
-            .query
-            .as_deref()
-            .and_then(|query| query.strip_prefix("??"));
-          ModuleRuleUseLoader::new(
-            r.to_owned(),
-            ident.and_then(|ident| {
-              data
-                .build_context
-                .compiler_options
-                .__references
-                .get(ident)
-                .map(|object| object.to_string())
-            }),
-            None,
-          )
-        }));
+        inline_loaders = raw_elements;
         scheme = get_scheme(unresolved_resource);
       } else {
         unresolved_resource = request_without_match_resource;
@@ -393,15 +376,19 @@ module.exports = "data:,";
         )
         .await?
     };
-    let mut resolved_inline_loaders = vec![];
-    for l in inline_loaders {
-      resolved_inline_loaders
-        .push(resolve_each(plugin_driver, &context, &loader_resolver, &l, data).await?)
+    let module_options = &self.options.module;
+    let mut resolved_inline_loaders = Vec::with_capacity(inline_loaders.len());
+    for r in inline_loaders {
+      let l = resolve_inline_loader(r, module_options);
+      resolved_inline_loaders.push(
+        resolve_each_with_resolved_metadata(plugin_driver, &context, &loader_resolver, &l, data)
+          .await?,
+      );
     }
 
     let user_request = {
       let suffix =
-        stringify_loaders_and_resource(&resolved_inline_loaders, resource_data.resource());
+        stringify_resolved_loaders_and_resource(&resolved_inline_loaders, resource_data.resource());
       if let Some(match_resource_data) = &match_resource_data {
         let mut resource = match_resource_data.resource().to_owned();
         resource += "!=!";
@@ -440,7 +427,11 @@ module.exports = "data:,";
               issuer: data.issuer.clone(),
               issuer_layer: data.issuer_layer.clone(),
             };
-            Cow::Owned(func_use(context).await?)
+            let uses = func_use(context).await?;
+            for loader in &uses {
+              module_options.record_dynamic_loader_reference(loader);
+            }
+            Cow::Owned(uses)
           }
         };
 
@@ -476,6 +467,7 @@ module.exports = "data:,";
             &self.options.context,
             &loader_resolver,
             l,
+            module_options,
             data,
           )
           .await?,
@@ -490,6 +482,7 @@ module.exports = "data:,";
             &self.options.context,
             &loader_resolver,
             l,
+            module_options,
             data,
           )
           .await?,
@@ -498,17 +491,9 @@ module.exports = "data:,";
 
       if match_resource_data.is_some() {
         all_loaders.extend(resolved_normal_loaders);
-        all_loaders.extend(
-          resolved_inline_loaders
-            .into_iter()
-            .map(ResolvedLoader::without_metadata),
-        );
+        all_loaders.extend(resolved_inline_loaders);
       } else {
-        all_loaders.extend(
-          resolved_inline_loaders
-            .into_iter()
-            .map(ResolvedLoader::without_metadata),
-        );
+        all_loaders.extend(resolved_inline_loaders);
         all_loaders.extend(resolved_normal_loaders);
       }
 
@@ -519,6 +504,7 @@ module.exports = "data:,";
             &self.options.context,
             &loader_resolver,
             l,
+            module_options,
             data,
           )
           .await?,
@@ -740,16 +726,94 @@ struct ResolvedLoader {
   metadata: Option<Arc<LoaderMetadata>>,
 }
 
-impl ResolvedLoader {
-  fn without_metadata(loader: BoxLoader) -> Self {
-    Self {
-      loader,
-      metadata: None,
+fn stringify_resolved_loaders_and_resource<'a>(
+  loaders: &[ResolvedLoader],
+  resource: &'a str,
+) -> Cow<'a, str> {
+  if !loaders.is_empty() {
+    let mut s = String::new();
+    for resolved in loaders {
+      let identifier = resolved.loader.identifier();
+      if let Some((_type, ident)) = identifier.split_once('|') {
+        s.push_str(ident);
+      } else {
+        s.push_str(identifier.as_str());
+      }
+      s.push('!');
     }
+    s.push_str(resource);
+    Cow::Owned(s)
+  } else {
+    Cow::Borrowed(resource)
   }
 }
 
-async fn resolve_each_with_metadata(
+fn extract_loader_reference_ident(loader_request: &str) -> Option<Cow<'_, str>> {
+  let (_, query, _) = split_resource(loader_request);
+  let ident = query?.strip_prefix("??")?;
+  if ident.is_empty() {
+    return None;
+  }
+  let ident = strip_zero_width_space_for_fragment(ident);
+  (!ident.is_empty()).then_some(ident)
+}
+
+fn resolve_inline_loader<'a>(
+  loader_request: &str,
+  module_options: &'a ModuleOptions,
+) -> Cow<'a, ModuleRuleUseLoader> {
+  let reference = extract_loader_reference_ident(loader_request)
+    .and_then(|ident| module_options.get_loader_reference(ident.as_ref()));
+  if let Some(reference) = reference {
+    if reference.loader == loader_request {
+      return reference;
+    }
+    return Cow::Owned(ModuleRuleUseLoader::new(
+      loader_request.to_owned(),
+      reference.options.clone(),
+      reference.metadata.clone(),
+    ));
+  }
+  Cow::Owned(ModuleRuleUseLoader::new(
+    loader_request.to_owned(),
+    None,
+    None,
+  ))
+}
+
+fn resolve_loader_reference<'a>(
+  loader: &'a ModuleRuleUseLoader,
+  module_options: &'a ModuleOptions,
+) -> Cow<'a, ModuleRuleUseLoader> {
+  if loader.ident.is_some() {
+    return Cow::Borrowed(loader);
+  }
+  let Some(ident) = extract_loader_reference_ident(&loader.loader) else {
+    return Cow::Borrowed(loader);
+  };
+  let Some(reference) = module_options.get_loader_reference(ident.as_ref()) else {
+    return Cow::Borrowed(loader);
+  };
+  if reference.loader == loader.loader && loader.metadata.is_none() {
+    return reference;
+  }
+  // For bare `??ident` builtin rule consumers, JS config normalization still populates
+  // default builtin options on `loader.options`; prefer the referenced definition's options
+  // when present and fall back to `loader.options` otherwise.
+  let options = reference.options.clone().or_else(|| loader.options.clone());
+  let metadata = loader
+    .metadata
+    .as_ref()
+    .or(reference.metadata.as_ref())
+    .cloned();
+  Cow::Owned(ModuleRuleUseLoader::new(
+    loader.loader.clone(),
+    options,
+    metadata,
+  ))
+}
+
+async fn resolve_each_with_resolved_metadata(
   plugin_driver: &SharedPluginDriver,
   context: &Context,
   loader_resolver: &Resolver,
@@ -761,6 +825,18 @@ async fn resolve_each_with_metadata(
     loader: resolved,
     metadata: loader.metadata.clone(),
   })
+}
+
+async fn resolve_each_with_metadata(
+  plugin_driver: &SharedPluginDriver,
+  context: &Context,
+  loader_resolver: &Resolver,
+  loader: &ModuleRuleUseLoader,
+  module_options: &ModuleOptions,
+  data: &mut ModuleFactoryCreateData,
+) -> Result<ResolvedLoader> {
+  let loader = resolve_loader_reference(loader, module_options);
+  resolve_each_with_resolved_metadata(plugin_driver, context, loader_resolver, &loader, data).await
 }
 
 #[derive(Debug)]
