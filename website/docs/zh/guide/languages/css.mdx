@@ -98,23 +98,28 @@ Rspack 支持以下四种 CSS 模块类型，你可以手动进行配置：
   </Tab>
 </Tabs>
 
-要启用 CSS 支持，需要将 CSS 规则添加到配置中：
+添加一条 `css/auto` 规则即可同时处理普通 CSS 和 CSS Modules。
+
+```js title="rspack.config.mjs"
+export default {
+  module: {
+    rules: [{ test: /\.css$/i, type: 'css/auto' }],
+  },
+};
+```
+
+如果项目约定用 `*.global.css` 表示默认采用全局作用域的 CSS Modules，可以将这条文件名规则放在 [`oneOf`](/config/module-rules#rulesoneof) 的第一项。Rspack 只使用第一个匹配项，其余 CSS 文件由 `css/auto` 处理。
 
 ```js title="rspack.config.mjs"
 export default {
   module: {
     rules: [
       {
-        test: /\.module\.css$/i,
-        type: 'css/module',
-      },
-      {
-        test: /\.global\.css$/i,
-        type: 'css/global',
-      },
-      {
         test: /\.css$/i,
-        type: 'css/auto',
+        oneOf: [
+          { test: /\.global\.css$/i, type: 'css/global' },
+          { type: 'css/auto' },
+        ],
       },
     ],
   },
