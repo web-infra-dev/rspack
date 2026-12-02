@@ -568,13 +568,13 @@ export default {
 
 `exportsConvention` 控制 CSS Modules 中的局部类名以哪些键名导出到 JavaScript。
 
-| 配置值              | 导出方式                           | `.foo-bar` 的导出键 | `.navItem` 的导出键   |
-| ------------------- | ---------------------------------- | ------------------- | --------------------- |
-| `'as-is'`           | 使用原名。                         | `foo-bar`           | `navItem`             |
-| `'camel-case'`      | 保留原名，并添加驼峰形式的别名。   | `foo-bar`, `fooBar` | `navItem`             |
-| `'camel-case-only'` | 只使用驼峰形式。                   | `fooBar`            | `navItem`             |
-| `'dashes'`          | 保留原名，并添加短横线分隔的别名。 | `foo-bar`           | `navItem`, `nav-item` |
-| `'dashes-only'`     | 只使用短横线分隔的形式。           | `foo-bar`           | `nav-item`            |
+| 配置值              | 导出方式                         | `.foo-bar` 的导出键 | `.navItem` 的导出键   |
+| ------------------- | -------------------------------- | ------------------- | --------------------- |
+| `'as-is'`           | 使用原名                         | `foo-bar`           | `navItem`             |
+| `'camel-case'`      | 保留原名，并添加驼峰形式的别名   | `foo-bar`, `fooBar` | `navItem`             |
+| `'camel-case-only'` | 只使用驼峰形式                   | `fooBar`            | `navItem`             |
+| `'dashes'`          | 保留原名，并添加短横线分隔的别名 | `foo-bar`           | `navItem`, `nav-item` |
+| `'dashes-only'`     | 只使用短横线分隔的形式           | `foo-bar`           | `nav-item`            |
 
 例如，选择 `'camel-case'` 时，既可以用 `styles.fooBar`，也可以用 `styles['foo-bar']` 访问 `.foo-bar`。如果只需要 `styles.fooBar`，可以选择 `'camel-case-only'`。
 

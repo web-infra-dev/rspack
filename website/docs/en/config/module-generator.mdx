@@ -569,13 +569,13 @@ export default {
 
 `exportsConvention` controls which JavaScript keys a CSS Module exports for each local class.
 
-| Setting             | Export behavior                                        | Keys for `.foo-bar` | Keys for `.navItem`   |
-| ------------------- | ------------------------------------------------------ | ------------------- | --------------------- |
-| `'as-is'`           | Use the original name.                                 | `foo-bar`           | `navItem`             |
-| `'camel-case'`      | Keep the original name and add a camelCase alias.      | `foo-bar`, `fooBar` | `navItem`             |
-| `'camel-case-only'` | Use only the camelCase name.                           | `fooBar`            | `navItem`             |
-| `'dashes'`          | Keep the original name and add a dash-separated alias. | `foo-bar`           | `navItem`, `nav-item` |
-| `'dashes-only'`     | Use only the dash-separated name.                      | `foo-bar`           | `nav-item`            |
+| Setting             | Export behavior                                       | Keys for `.foo-bar` | Keys for `.navItem`   |
+| ------------------- | ----------------------------------------------------- | ------------------- | --------------------- |
+| `'as-is'`           | Use the original name                                 | `foo-bar`           | `navItem`             |
+| `'camel-case'`      | Keep the original name and add a camelCase alias      | `foo-bar`, `fooBar` | `navItem`             |
+| `'camel-case-only'` | Use only the camelCase name                           | `fooBar`            | `navItem`             |
+| `'dashes'`          | Keep the original name and add a dash-separated alias | `foo-bar`           | `navItem`, `nav-item` |
+| `'dashes-only'`     | Use only the dash-separated name                      | `foo-bar`           | `nav-item`            |
 
 For example, choose `'camel-case'` to access `.foo-bar` as either `styles.fooBar` or `styles['foo-bar']`. Choose `'camel-case-only'` if you only need `styles.fooBar`.
 
