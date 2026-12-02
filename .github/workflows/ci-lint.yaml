@@ -23,7 +23,7 @@ jobs:
       - name: Pnpm Setup
         uses: ./.github/actions/pnpm/setup
 
-      # A frozen install can reuse a lockfile with peer conflicts that break strict npm installs.
+      # Catch peer dependency conflicts before merge.
       - name: Check peer dependencies
         run: pnpm peers check --lockfile-only
 
