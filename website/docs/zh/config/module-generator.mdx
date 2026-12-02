@@ -595,7 +595,7 @@ export default {
 - **类型：** `boolean`
 - **默认值：** 不支持 `document` 的目标环境（如 `'node'` 和 `'webworker'`）为 `true`，其余目标环境（如 `'web'`）为 `false`
 
-控制 Rspack 是否只保留所导入样式表的 JavaScript 导出。该选项对普通 CSS 和 CSS Modules 都生效。
+设置 `exportsOnly: true` 后，导入普通 CSS 或 CSS Modules 都不会生成 `.css` 文件。JavaScript 仍可读取 CSS Modules 导出的类名。
 
 使用默认的 `exportType: 'link'` 时，两种设置的产物如下：
 

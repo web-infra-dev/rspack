@@ -596,7 +596,7 @@ export default {
 - **Type:** `boolean`
 - **Default:** `true` for targets without `document` (such as `'node'` and `'webworker'`), otherwise `false` (such as `'web'`)
 
-Controls whether Rspack keeps only the JavaScript exports of imported stylesheets. This applies to both plain CSS and CSS Modules.
+With `exportsOnly: true`, Rspack skips emitting `.css` files for both plain CSS and CSS Module imports. CSS Modules still export their class names to JavaScript.
 
 With the default `exportType: 'link'`, the two settings produce the following output:
 
