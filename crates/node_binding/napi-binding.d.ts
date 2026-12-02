@@ -1378,7 +1378,7 @@ export interface JsStatsChunk {
   runtime: Array<string>
   reason?: string
   rendered: boolean
-  sizes: Array<JsStatsSize>
+  sizes: Record<string, number>
   origins: Array<JsOriginRecord>
   moduleListId?: number
 }
@@ -1562,11 +1562,6 @@ export interface JsStatsReasonTable {
   order?: Uint8Array | Uint16Array | Uint32Array
 }
 
-export interface JsStatsSize {
-  sourceType: string
-  size: number
-}
-
 export interface JsTap {
   function: (...args: any[]) => any
   stage: number
@@ -1670,7 +1665,7 @@ export interface ModuleSnapshot {
   moduleType?: string
   layer?: string
   size?: number
-  sizes?: Array<JsStatsSize>
+  sizes?: Record<string, number>
   built?: boolean
   codeGenerated?: boolean
   buildTimeExecuted?: boolean

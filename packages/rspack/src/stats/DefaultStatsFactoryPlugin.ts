@@ -1381,12 +1381,8 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
       object.moduleType = module.moduleType;
       object.layer = module.layer;
       object.size = module.size;
-      const sizes = module.sizes.map(({ sourceType, size }) => [
-        sourceType,
-        size,
-      ]);
-      sizes.sort((a, b) => -compareIds(a, b));
-      object.sizes = Object.fromEntries(sizes);
+      // The same snapshot can appear in multiple module lists.
+      object.sizes = { ...module.sizes };
       object.built = module.built;
       object.codeGenerated = module.codeGenerated;
       object.buildTimeExecuted = module.buildTimeExecuted;
@@ -1528,9 +1524,7 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
       object.entry = chunk.entry;
       object.reason = chunk.reason;
       object.size = chunk.size;
-      object.sizes = Object.fromEntries(
-        chunk.sizes.map(({ sourceType, size }) => [sourceType, size]),
-      );
+      object.sizes = { ...chunk.sizes };
       object.names = chunk.names;
       object.idHints = chunk.idHints;
       object.runtime = chunk.runtime;

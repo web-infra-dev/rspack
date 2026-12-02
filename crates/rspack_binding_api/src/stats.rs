@@ -1,14 +1,15 @@
-use std::{borrow::Cow, ptr, sync::Arc};
+use std::{borrow::Cow, cmp::Ordering, ptr, sync::Arc};
 
 use napi::{
   Env,
-  bindgen_prelude::{Array, FromNapiValue, Function, JsObjectValue, Object},
-  sys::{napi_env, napi_value},
+  bindgen_prelude::{Array, FromNapiValue, Function, JsObjectValue, Object, check_status},
+  sys::{self, napi_env, napi_value},
 };
 use napi_derive::napi;
 use rspack_collections::Identifier;
 use rspack_core::{
   EntrypointsStatsOption, ExtendedStatsOptions, ModuleId, Stats, StatsChunk, StatsModule,
+  StatsSourceTypeSize,
   rspack_sources::{RawBufferSource, Source, SourceValue},
 };
 use rspack_error::Severity;
@@ -17,7 +18,7 @@ use rspack_napi::napi::{
   Either,
   bindgen_prelude::{Buffer, Result, SharedReference, ToNapiValue},
 };
-use rspack_util::numeric_id_value;
+use rspack_util::{numeric_id_value, ryu_js};
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::{
@@ -315,7 +316,8 @@ pub struct ModuleSnapshot<'a> {
   #[napi(ts_type = "string")]
   pub layer: Option<JsCowStr<'a>>,
   pub size: Option<f64>,
-  pub sizes: Option<Vec<JsStatsSize>>,
+  #[napi(ts_type = "Record<string, number>")]
+  pub sizes: Option<JsStatsSizes>,
   pub built: Option<bool>,
   pub code_generated: Option<bool>,
   pub build_time_executed: Option<bool>,
@@ -373,21 +375,14 @@ impl<'a> ModuleSnapshot<'a> {
       SourceValue::Buffer(bytes) => JsStatsModuleSource::B(Buffer::from(bytes.to_vec())),
     });
 
-    let mut sizes = stats
-      .sizes
-      .into_iter()
-      .map(|s| JsStatsSize {
-        source_type: s.source_type.to_string(),
-        size: s.size,
-      })
-      .collect::<Vec<_>>();
-    sizes.sort_by(|a, b| a.source_type.cmp(&b.source_type));
+    let mut sizes = stats.sizes;
+    sizes.sort_by(compare_module_sizes);
     Self {
       r#type: Some(stats.r#type),
       module_type: Some(stats.module_type.as_str()),
       layer: stats.layer.map(JsCowStr::new),
       size: Some(stats.size),
-      sizes: Some(sizes),
+      sizes: Some(JsStatsSizes(sizes)),
       built: Some(stats.built),
       code_generated: Some(stats.code_generated),
       build_time_executed: Some(stats.build_time_executed),
@@ -508,10 +503,80 @@ pub struct JsOriginRecord<'a> {
   pub request: &'a str,
 }
 
-#[napi(object, object_from_js = false)]
-pub struct JsStatsSize {
-  pub source_type: String,
-  pub size: f64,
+pub struct JsStatsSizes(Vec<StatsSourceTypeSize>);
+
+fn compare_module_sizes(a: &StatsSourceTypeSize, b: &StatsSourceTypeSize) -> Ordering {
+  let a_type = a.source_type.as_str();
+  let b_type = b.source_type.as_str();
+  let separator = *b",";
+  // Keep the comma from StatsFactory's original [sourceType, size] sort key.
+  // For distinct types without commas, their names and separators determine the order.
+  if a_type != b_type && !a_type.contains(',') && !b_type.contains(',') {
+    return b_type
+      .bytes()
+      .chain(separator)
+      .cmp(a_type.bytes().chain(separator));
+  }
+
+  let mut a_number = ryu_js::Buffer::new();
+  let mut b_number = ryu_js::Buffer::new();
+  b_type
+    .bytes()
+    .chain(separator)
+    .chain(b_number.format(b.size).bytes())
+    .cmp(
+      a_type
+        .bytes()
+        .chain(separator)
+        .chain(a_number.format(a.size).bytes()),
+    )
+    // Preserve ascending source type order when the combined keys match.
+    .then_with(|| a_type.cmp(b_type))
+}
+
+fn size_property(
+  env: napi_env,
+  entry: &StatsSourceTypeSize,
+) -> Result<sys::napi_property_descriptor> {
+  // The property name and value are valid in the scope converting this stats record.
+  let name = unsafe { ToNapiValue::to_napi_value(env, entry.source_type.as_str()) }?;
+  let value = unsafe { ToNapiValue::to_napi_value(env, entry.size) }?;
+  Ok(sys::napi_property_descriptor {
+    utf8name: ptr::null(),
+    name,
+    method: None,
+    getter: None,
+    setter: None,
+    value,
+    attributes: sys::PropertyAttributes::writable
+      | sys::PropertyAttributes::enumerable
+      | sys::PropertyAttributes::configurable,
+    data: ptr::null_mut(),
+  })
+}
+
+impl ToNapiValue for JsStatsSizes {
+  unsafe fn to_napi_value(env: napi_env, sizes: Self) -> Result<napi_value> {
+    let mut object = ptr::null_mut();
+    check_status!(unsafe { sys::napi_create_object(env, &mut object) })?;
+    match sizes.0.as_slice() {
+      [] => {}
+      [entry] => {
+        let property = size_property(env, entry)?;
+        check_status!(unsafe { sys::napi_define_properties(env, object, 1, &property) })?;
+      }
+      entries => {
+        let properties = entries
+          .iter()
+          .map(|entry| size_property(env, entry))
+          .collect::<Result<Vec<_>>>()?;
+        check_status!(unsafe {
+          sys::napi_define_properties(env, object, properties.len(), properties.as_ptr())
+        })?;
+      }
+    }
+    Ok(object)
+  }
 }
 
 #[napi(object, object_from_js = false)]
@@ -538,7 +603,8 @@ pub struct JsStatsChunk<'a> {
   pub runtime: Vec<&'a str>,
   pub reason: Option<&'a str>,
   pub rendered: bool,
-  pub sizes: Vec<JsStatsSize>,
+  #[napi(ts_type = "Record<string, number>")]
+  pub sizes: JsStatsSizes,
   pub origins: Vec<JsOriginRecord<'a>>,
   pub module_list_id: Option<u32>,
 }
@@ -554,13 +620,10 @@ impl<'a> JsStatsChunk<'a> {
 
     let mut sizes = stats
       .sizes
-      .iter()
-      .map(|(source_type, size)| JsStatsSize {
-        source_type: source_type.to_string(),
-        size: *size,
-      })
+      .into_iter()
+      .map(|(source_type, size)| StatsSourceTypeSize { source_type, size })
       .collect::<Vec<_>>();
-    sizes.sort_by(|a, b| a.source_type.cmp(&b.source_type));
+    sizes.sort_by(|a, b| a.source_type.as_str().cmp(b.source_type.as_str()));
 
     Ok(Self {
       r#type: stats.r#type,
@@ -589,7 +652,7 @@ impl<'a> JsStatsChunk<'a> {
         })
         .collect(),
       runtime,
-      sizes,
+      sizes: JsStatsSizes(sizes),
       reason: stats.reason,
       rendered: stats.rendered,
       origins: stats
