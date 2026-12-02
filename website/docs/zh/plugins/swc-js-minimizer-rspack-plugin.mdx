@@ -168,7 +168,8 @@ const defaultOptions = {
   ecma: 5, // 或由 Rspack target 推断出
   compress: {
     passes: 2,
-  }
+    ecma: 5, // 默认继承 minimizerOptions.ecma
+  },
   format: {
     comments: false,
   },
@@ -176,7 +177,7 @@ const defaultOptions = {
 ```
 
 :::tip 来自 Rspack target 的默认 ecma
-如果未指定 `ecma`，`SwcJsMinimizerRspackPlugin` 将自动从 Rspack 的 [`target`](/config/target) 配置中推断出默认值。否则，它默认为 `5`。
+如果未指定 `ecma`，`SwcJsMinimizerRspackPlugin` 将自动从 Rspack 的 [`target`](/config/target) 配置中推断出默认值。否则，它默认为 `5`。当启用 `compress` 时，若未显式指定 `compress.ecma`，也会默认继承 `minimizerOptions.ecma`。
 
 这意味着你可以依赖 Rspack 的 `target` 配置，而无需在插件选项中手动指定相同的 ecma 版本。
 :::

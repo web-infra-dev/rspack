@@ -303,10 +303,12 @@ export const SwcJsMinimizerRspackPlugin = create(
       compress = {
         passes: 2,
         ...compress,
+        ecma: compress.ecma ?? ecma,
       };
     } else if (compress) {
       compress = {
         passes: 2,
+        ecma,
       };
     }
 
