@@ -1,17 +1,17 @@
 use std::{
   borrow::Cow,
   path::{Path, PathBuf},
-  sync::{Arc, LazyLock},
+  sync::Arc,
 };
 
 use atomic_refcell::AtomicRefCell;
 use cow_utils::CowUtils;
-use rspack_core::{Compilation, CompilationId, CompilationProcessAssets, Filename, Plugin};
+use rspack_core::{
+  Compilation, CompilationId, CompilationProcessAssets, Filename, Plugin,
+  get_or_insert_compilation_hooks, remove_compilation_hooks,
+};
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
-use rspack_util::fx_hash::FxDashMap;
-#[cfg(allocative)]
-use rspack_util::rspack_allocative;
 use sugar_path::SugarPath;
 
 use crate::{
@@ -30,10 +30,6 @@ use crate::{
 /// We should make sure that there's no read-write and write-write conflicts for each hook instance by looking up [HtmlRspackPlugin::get_compilation_hooks_mut]
 type ArcHtmlPluginHooks = Arc<AtomicRefCell<HtmlPluginHooks>>;
 
-#[cfg_attr(allocative, rspack_allocative::root)]
-static COMPILATION_HOOKS_MAP: LazyLock<FxDashMap<CompilationId, ArcHtmlPluginHooks>> =
-  LazyLock::new(Default::default);
-
 #[plugin]
 #[derive(Debug)]
 pub struct HtmlRspackPlugin {
@@ -46,17 +42,11 @@ impl HtmlRspackPlugin {
   }
 
   pub fn get_compilation_hooks(id: CompilationId) -> Arc<AtomicRefCell<HtmlPluginHooks>> {
-    if !COMPILATION_HOOKS_MAP.contains_key(&id) {
-      COMPILATION_HOOKS_MAP.insert(id, Default::default());
-    }
-    COMPILATION_HOOKS_MAP
-      .get(&id)
-      .expect("should have js plugin drive")
-      .clone()
+    get_or_insert_compilation_hooks::<AtomicRefCell<HtmlPluginHooks>>(id)
   }
 
   pub fn get_compilation_hooks_mut(id: CompilationId) -> ArcHtmlPluginHooks {
-    COMPILATION_HOOKS_MAP.entry(id).or_default().clone()
+    get_or_insert_compilation_hooks::<AtomicRefCell<HtmlPluginHooks>>(id)
   }
 }
 
@@ -321,7 +311,7 @@ impl Plugin for HtmlRspackPlugin {
   }
 
   fn clear_cache(&self, id: CompilationId) {
-    COMPILATION_HOOKS_MAP.remove(&id);
+    remove_compilation_hooks::<AtomicRefCell<HtmlPluginHooks>>(id);
   }
 }
 

@@ -1,6 +1,6 @@
 #![allow(clippy::comparison_chain)]
 
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use atomic_refcell::AtomicRefCell;
 use rspack_collections::IdentifierMap;
@@ -12,13 +12,13 @@ use rspack_core::{
   ModuleRuleEffect, ModuleType, NormalModuleCreateData, NormalModuleFactoryAfterResolve,
   NormalModuleFactoryModule, ParserAndGenerator, PathData, Plugin, PublicPath, RenderManifestEntry,
   RuntimeGlobals, RuntimeModule, RuntimeModuleExt, SourceType,
-  css_module_render_conditions_identifier, get_css_chunk_filename_template, is_source_equal,
+  css_module_render_conditions_identifier, get_css_chunk_filename_template,
+  get_or_insert_compilation_hooks, is_source_equal, remove_compilation_hooks,
   rspack_sources::{BoxSource, CachedSource, ReplaceSource, Source, SourceExt},
 };
 use rspack_error::{Diagnostic, Result, ToStringResultToRspackResultExt};
 use rspack_hash::{RspackHash, RspackHasher};
 use rspack_hook::plugin_hook;
-use rspack_util::fx_hash::FxDashMap;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use smol_str::SmolStr;
 
@@ -47,22 +47,13 @@ struct CssModuleRenderSources {
   rendered_source: BoxSource,
 }
 
-static COMPILATION_HOOKS_MAP: LazyLock<FxDashMap<CompilationId, ArcCssModulesPluginHooks>> =
-  LazyLock::new(Default::default);
-
 impl CssPlugin {
   pub fn get_compilation_hooks(id: CompilationId) -> ArcCssModulesPluginHooks {
-    if !COMPILATION_HOOKS_MAP.contains_key(&id) {
-      COMPILATION_HOOKS_MAP.insert(id, Default::default());
-    }
-    COMPILATION_HOOKS_MAP
-      .get(&id)
-      .expect("should have js plugin drive")
-      .clone()
+    get_or_insert_compilation_hooks::<AtomicRefCell<CssModulesPluginHooks>>(id)
   }
 
   pub fn get_compilation_hooks_mut(id: CompilationId) -> ArcCssModulesPluginHooks {
-    COMPILATION_HOOKS_MAP.entry(id).or_default().clone()
+    get_or_insert_compilation_hooks::<AtomicRefCell<CssModulesPluginHooks>>(id)
   }
 
   fn get_chunk_unused_local_idents(
@@ -673,6 +664,6 @@ impl Plugin for CssPlugin {
   }
 
   fn clear_cache(&self, id: CompilationId) {
-    COMPILATION_HOOKS_MAP.remove(&id);
+    remove_compilation_hooks::<AtomicRefCell<CssModulesPluginHooks>>(id);
   }
 }

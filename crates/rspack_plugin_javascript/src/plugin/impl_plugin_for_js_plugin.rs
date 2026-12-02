@@ -701,10 +701,7 @@ impl Plugin for JsPlugin {
   }
 
   fn clear_cache(&self, id: CompilationId) {
-    crate::plugin::COMPILATION_HOOKS_MAP
-      .write()
-      .expect("should have js plugin drive")
-      .remove(&id);
+    Self::clear_compilation_hooks(id);
   }
 }
 
