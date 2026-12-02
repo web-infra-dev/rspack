@@ -508,7 +508,7 @@ pub struct JsStatsSizes(Vec<StatsSourceTypeSize>);
 fn compare_module_sizes(a: &StatsSourceTypeSize, b: &StatsSourceTypeSize) -> Ordering {
   let a_type = a.source_type.as_str();
   let b_type = b.source_type.as_str();
-  let separator = [b','];
+  let separator = *b",";
   // Keep the comma from StatsFactory's original [sourceType, size] sort key.
   // For distinct types without commas, their names and separators determine the order.
   if a_type != b_type && !a_type.contains(',') && !b_type.contains(',') {
