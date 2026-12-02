@@ -107,22 +107,21 @@ pub(crate) struct SubscriptionDelta {
   pub(crate) deferred_prune: Vec<InternedPath>,
 }
 
-/// Top-level Watchpack subscription fanout (`WatchpackFileWatcher` /
-/// `WatchpackDirectoryWatcher` logical sets) backed by `WatcherManager`.
-pub(crate) struct WatchpackState {
+/// Logical subscription state (files, directories, missing) backed by `WatcherManager`.
+pub(crate) struct SubscriptionState {
   files: SubscriptionTracker,
   directories: SubscriptionTracker,
   missing: SubscriptionTracker,
   pub(crate) manager: Arc<WatcherManager>,
 }
 
-impl Default for WatchpackState {
+impl Default for SubscriptionState {
   fn default() -> Self {
     Self::new(Arc::new(WatcherManager::default()))
   }
 }
 
-impl WatchpackState {
+impl SubscriptionState {
   pub(crate) fn new(manager: Arc<WatcherManager>) -> Self {
     Self {
       files: SubscriptionTracker::default(),

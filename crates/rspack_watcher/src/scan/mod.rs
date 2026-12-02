@@ -674,7 +674,6 @@ pub(crate) async fn scan_directory_tree(
     .into_iter()
     .map(|root| (root, Vec::new(), observed))
     .collect();
-  let mut wave = Vec::with_capacity(MAX_TREE_SCAN_CONCURRENCY);
 
   while !queue.is_empty() {
     if manager.is_closed() {
@@ -695,6 +694,7 @@ pub(crate) async fn scan_directory_tree(
       continue;
     }
 
+    let mut wave = Vec::with_capacity(MAX_TREE_SCAN_CONCURRENCY);
     while wave.len() < MAX_TREE_SCAN_CONCURRENCY
       && let Some((dir, ancestry, dir_observed)) = queue.pop_front()
     {
@@ -711,7 +711,7 @@ pub(crate) async fn scan_directory_tree(
         .await
       }));
     }
-    for handle in wave.drain(..) {
+    for handle in wave {
       if manager.is_closed() {
         handle.abort();
         continue;

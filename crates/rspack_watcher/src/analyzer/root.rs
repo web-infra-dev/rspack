@@ -196,7 +196,7 @@ mod tests {
   use rspack_paths::InternedPath;
 
   use super::*;
-  use crate::subscriptions::WatchpackState;
+  use crate::subscriptions::SubscriptionState;
 
   #[tokio::test]
   async fn test_find_watch_root() {
@@ -205,7 +205,7 @@ mod tests {
     let file_1 = InternedPath::from(current_dir.join("src/lib.rs"));
     let dir_0 = InternedPath::from(current_dir.clone());
     let dir_1 = InternedPath::from(current_dir.join("src"));
-    let state = WatchpackState::default();
+    let state = SubscriptionState::default();
     let files = (vec![file_0, file_1], vec![]);
     let dirs = (vec![dir_0, dir_1], vec![]);
     let missing = (vec![], vec![]);
@@ -226,7 +226,7 @@ mod tests {
   async fn test_find_with_missing() {
     let current_dir = std::env::current_dir().expect("Failed to get current directory");
 
-    let state = WatchpackState::default();
+    let state = SubscriptionState::default();
     let files = (vec![], vec![]);
     let dirs = (vec![], vec![]);
     let missing = (
@@ -293,7 +293,7 @@ mod tests {
     let sm = InternedPath::from(base.join("__mig__").join("some-module"));
     let sub = |s: &str| InternedPath::from(base.join("__mig__").join("some-module").join(s));
 
-    let state = WatchpackState::default();
+    let state = SubscriptionState::default();
     let analyzer = WatcherRootAnalyzer::default();
 
     // STEP0: some-module is an unresolved missing dependency.

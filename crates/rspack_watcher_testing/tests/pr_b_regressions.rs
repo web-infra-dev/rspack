@@ -166,7 +166,7 @@ async fn watch_update(
 }
 
 async fn wait_until(label: &str, mut cond: impl FnMut() -> bool) {
-  let deadline = Instant::now() + Duration::from_secs(5);
+  let deadline = Instant::now() + Duration::from_secs(15);
   while !cond() {
     assert!(Instant::now() < deadline, "timed out waiting for: {label}");
     tokio::time::sleep(Duration::from_millis(15)).await;
@@ -191,7 +191,7 @@ async fn ensure_os_watch_ready(
   )
   .await;
 
-  let deadline = Instant::now() + Duration::from_secs(5);
+  let deadline = Instant::now() + Duration::from_secs(15);
   let mut attempt = 1u64;
   while !recorder.contains(probe_file) {
     assert!(

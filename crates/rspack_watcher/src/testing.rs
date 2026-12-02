@@ -12,7 +12,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::{
   FsEventKind, FsWatcher, ResolvedEvents, TimeInfoEntries, analyzer::Analyzer,
-  disk_watcher::handle_event, scan, subscriptions::WatchpackState, trigger::Trigger,
+  disk_watcher::handle_event, scan, subscriptions::SubscriptionState, trigger::Trigger,
 };
 
 /// Recorded under the aggregate-set lock to preserve acceptance and snapshot order.
@@ -49,7 +49,7 @@ pub fn begin_time_info_snapshot(
 }
 
 pub struct DirectoryAnalyzer {
-  state: Arc<WatchpackState>,
+  state: Arc<SubscriptionState>,
   trigger: Arc<Trigger>,
   events: UnboundedReceiver<ResolvedEvents>,
 }
@@ -57,7 +57,7 @@ pub struct DirectoryAnalyzer {
 impl Default for DirectoryAnalyzer {
   fn default() -> Self {
     let manager = Arc::new(WatcherManager::default().with_follow_symlinks(true));
-    let state = Arc::new(WatchpackState::new(Arc::clone(&manager)));
+    let state = Arc::new(SubscriptionState::new(Arc::clone(&manager)));
     let (tx, events) = unbounded_channel();
     let trigger = Arc::new(Trigger::new(manager, tx, None));
     Self {

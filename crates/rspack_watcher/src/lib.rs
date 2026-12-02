@@ -36,7 +36,7 @@ use rspack_util::{
   fx_hash::{FxHashMap, FxHashSet as HashSet},
   time::system_time_to_millis,
 };
-use subscriptions::WatchpackState;
+use subscriptions::SubscriptionState;
 use tokio::sync::{mpsc, oneshot};
 use trigger::Trigger;
 use watcher_manager::WatcherManager;
@@ -215,7 +215,7 @@ pub struct FsWatcher {
   op_tx: mpsc::UnboundedSender<WatcherOp>,
   /// Shared with the owner thread's [`FsWatcherInner`], so the synchronous
   /// napi getter can read time info without awaiting the op channel.
-  state: Arc<WatchpackState>,
+  state: Arc<SubscriptionState>,
   /// Shared with the executor for the same reason: `getInfo()` drains it.
   aggregated: Aggregated,
   #[cfg(feature = "testing")]
@@ -223,7 +223,7 @@ pub struct FsWatcher {
 }
 
 struct FsWatcherInner {
-  state: Arc<WatchpackState>,
+  state: Arc<SubscriptionState>,
   disk_watcher: Arc<Mutex<DiskWatcher>>,
   executor: Executor,
   analyzer: Arc<RecommendedAnalyzer>,
@@ -237,7 +237,7 @@ impl FsWatcher {
 
     let matcher = Arc::new(IgnoredMatcher::new(ignored));
     let manager = Arc::new(WatcherManager::new(matcher, options.follow_symlinks));
-    let state = Arc::new(WatchpackState::new(Arc::clone(&manager)));
+    let state = Arc::new(SubscriptionState::new(Arc::clone(&manager)));
     let disk_watcher_cell = USE_DIRECTORY_WATCHES.then(|| Arc::new(OnceLock::new()));
     let trigger = Arc::new(Trigger::new(manager, tx, disk_watcher_cell.clone()));
     let analyzer = Arc::clone(&trigger.analyzer);
