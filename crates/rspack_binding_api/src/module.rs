@@ -12,7 +12,7 @@ use rspack_collections::Identifier;
 use rspack_core::{
   BindingCell, BuildMeta, BuildMetaDefaultObject, BuildMetaExportsType, Compilation, CompilerId,
   FactoryMeta, LibIdentOptions, Module as _, ModuleIdentifier, RuntimeModuleCommon,
-  RuntimeModuleStage, SourceType, internal, rspack_sources::Source,
+  RuntimeModuleStage, SourceType, rspack_sources::Source,
 };
 use rspack_napi::{OneShotRef, WeakRef, napi::bindgen_prelude::*, string::JsStringExt};
 use rspack_plugin_runtime::RuntimeModuleFromJs;
@@ -455,41 +455,24 @@ impl ModuleHandle {
 
   pub fn blocks(&self) -> napi::Result<Vec<AsyncDependenciesBlockWrapper>> {
     self.with_ref(|compilation, module| {
-      let Some(module_graph) = compilation.try_get_module_graph() else {
-        return Err(napi::Error::from_reason(
-          "Module.blocks is unavailable while the module graph is under construction (e.g. inside a loader during compilation.rebuildModule)",
-        ));
-      };
-      let blocks = module.get_blocks();
       Ok(
-        blocks
+        module
+          .get_block_refs()
           .iter()
-          .filter_map(|block_id| {
-            module_graph
-              .block_by_id(block_id)
-              .map(|block| AsyncDependenciesBlockWrapper::new(block, compilation))
-          })
-          .collect::<Vec<_>>(),
+          .map(|block| AsyncDependenciesBlockWrapper::new(block.clone(), compilation.id()))
+          .collect(),
       )
     })
   }
 
   pub fn dependencies(&self) -> napi::Result<Vec<DependencyWrapper>> {
     self.with_ref(|compilation, module| {
-      let Some(module_graph) = compilation.try_get_module_graph() else {
-        return Err(napi::Error::from_reason(
-          "Module.dependencies is unavailable while the module graph is under construction (e.g. inside a loader during compilation.rebuildModule)",
-        ));
-      };
-      // Only expose dependencies that are still present in the current graph.
-      let dependencies = module.get_dependency_ids();
       Ok(
-        dependencies
-          .filter_map(|dependency_id| {
-            internal::try_dependency_ref_by_id(module_graph, dependency_id)
-              .map(|dep| DependencyWrapper::from_graph(dep, compilation.id()))
-          })
-          .collect::<Vec<_>>(),
+        module
+          .get_dependencies()
+          .iter()
+          .map(|dep| DependencyWrapper::from_graph(dep.clone(), compilation.id()))
+          .collect(),
       )
     })
   }
