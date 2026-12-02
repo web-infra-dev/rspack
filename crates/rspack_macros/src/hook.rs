@@ -119,7 +119,7 @@ impl DefineHookInput {
     };
 
     let is_async = exec_kind.is_async();
-    let intercept_enabled = intercept.is_none_or(|bool_lit| bool_lit.value);
+    let intercept_enabled = intercept.is_some_and(|bool_lit| bool_lit.value);
     let ret = exec_kind.return_type();
     let attr = is_async.then(|| quote! { #[::rspack_hook::__macro_helper::async_trait] });
     let run_sig = quote! { fn run #method_generics (&self, #args) -> #ret; };

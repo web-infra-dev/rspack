@@ -37,22 +37,22 @@ struct Meta {
 }
 
 // should be SyncHook, but rspack need call js hook
-define_hook!(CompilerThisCompilation: Series(compilation: &mut Compilation, params: &mut CompilationParams));
+define_hook!(CompilerThisCompilation: Series(compilation: &mut Compilation, params: &mut CompilationParams), intercept = true);
 // should be SyncHook, but rspack need call js hook
-define_hook!(CompilerCompilation: Series(compilation: &mut Compilation, params: &mut CompilationParams));
+define_hook!(CompilerCompilation: Series(compilation: &mut Compilation, params: &mut CompilationParams), intercept = true);
 // should be AsyncParallelHook
-define_hook!(CompilerMake: Series(compilation: &mut Compilation));
-define_hook!(CompilerFinishMake: Series(compilation: &mut Compilation));
-define_hook!(CompilerAfterCompile: Series(compilation: &mut Compilation));
+define_hook!(CompilerMake: Series(compilation: &mut Compilation), intercept = true);
+define_hook!(CompilerFinishMake: Series(compilation: &mut Compilation), intercept = true);
+define_hook!(CompilerAfterCompile: Series(compilation: &mut Compilation), intercept = true);
 // should be SyncBailHook, but rspack need call js hook
-define_hook!(CompilerShouldEmit: SeriesBail(compilation: &mut Compilation) -> bool);
-define_hook!(CompilerShouldRecord: SeriesBail(compilation: &mut Compilation) -> bool, intercept = false);
-define_hook!(CompilerEmit: Series(compilation: &mut Compilation));
-define_hook!(CompilerAfterEmit: Series(compilation: &mut Compilation));
-define_hook!(CompilerAssetEmitted: Series(compilation: &Compilation, filename: &str, info: &AssetEmittedInfo));
-define_hook!(CompilerClose: Series(compilation: &Compilation), intercept = false);
-define_hook!(CompilerDone: Series(compilation: &Compilation), intercept = false);
-define_hook!(CompilerFailed: Series(compilation: &Compilation, error: &Error), intercept = false);
+define_hook!(CompilerShouldEmit: SeriesBail(compilation: &mut Compilation) -> bool, intercept = true);
+define_hook!(CompilerShouldRecord: SeriesBail(compilation: &mut Compilation) -> bool);
+define_hook!(CompilerEmit: Series(compilation: &mut Compilation), intercept = true);
+define_hook!(CompilerAfterEmit: Series(compilation: &mut Compilation), intercept = true);
+define_hook!(CompilerAssetEmitted: Series(compilation: &Compilation, filename: &str, info: &AssetEmittedInfo), intercept = true);
+define_hook!(CompilerClose: Series(compilation: &Compilation));
+define_hook!(CompilerDone: Series(compilation: &Compilation));
+define_hook!(CompilerFailed: Series(compilation: &Compilation, error: &Error));
 
 #[derive(Debug, Default)]
 pub struct CompilerHooks {

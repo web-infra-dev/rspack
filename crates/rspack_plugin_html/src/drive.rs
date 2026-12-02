@@ -61,12 +61,12 @@ pub struct AfterEmitData {
   pub uid: Option<u32>,
 }
 
-define_hook!(HtmlPluginBeforeAssetTagGeneration: SeriesWaterfall(data: BeforeAssetTagGenerationData) -> BeforeAssetTagGenerationData);
-define_hook!(HtmlPluginAlterAssetTags: SeriesWaterfall(data: AlterAssetTagsData) -> AlterAssetTagsData);
-define_hook!(HtmlPluginAlterAssetTagGroups: SeriesWaterfall(data: AlterAssetTagGroupsData) -> AlterAssetTagGroupsData);
-define_hook!(HtmlPluginAfterTemplateExecution: SeriesWaterfall(data: AfterTemplateExecutionData) -> AfterTemplateExecutionData);
-define_hook!(HtmlPluginBeforeEmit: SeriesWaterfall(data: BeforeEmitData) -> BeforeEmitData);
-define_hook!(HtmlPluginAfterEmit: SeriesWaterfall(data: AfterEmitData) -> AfterEmitData);
+define_hook!(HtmlPluginBeforeAssetTagGeneration: SeriesWaterfall(data: BeforeAssetTagGenerationData) -> BeforeAssetTagGenerationData, intercept = true);
+define_hook!(HtmlPluginAlterAssetTags: SeriesWaterfall(data: AlterAssetTagsData) -> AlterAssetTagsData, intercept = true);
+define_hook!(HtmlPluginAlterAssetTagGroups: SeriesWaterfall(data: AlterAssetTagGroupsData) -> AlterAssetTagGroupsData, intercept = true);
+define_hook!(HtmlPluginAfterTemplateExecution: SeriesWaterfall(data: AfterTemplateExecutionData) -> AfterTemplateExecutionData, intercept = true);
+define_hook!(HtmlPluginBeforeEmit: SeriesWaterfall(data: BeforeEmitData) -> BeforeEmitData, intercept = true);
+define_hook!(HtmlPluginAfterEmit: SeriesWaterfall(data: AfterEmitData) -> AfterEmitData, intercept = true);
 
 pub struct HtmlModuleScript<'a> {
   pub src: &'a str,
@@ -74,7 +74,7 @@ pub struct HtmlModuleScript<'a> {
   pub has_integrity: bool,
 }
 
-define_hook!(HtmlPluginCollectImportMapIntegrity: Series(compilation: &Compilation, entrypoints: &[ChunkGroupUkey], public_path: &str, scripts: &[HtmlModuleScript<'_>], integrity: &mut Map<String, Value>), intercept = false);
+define_hook!(HtmlPluginCollectImportMapIntegrity: Series(compilation: &Compilation, entrypoints: &[ChunkGroupUkey], public_path: &str, scripts: &[HtmlModuleScript<'_>], integrity: &mut Map<String, Value>));
 
 #[derive(Debug, Default)]
 #[cfg_attr(allocative, derive(rspack_allocative::Allocative))]

@@ -1,10 +1,8 @@
-mod compilation_hooks_map;
 mod context;
 mod plugin_driver;
 
 use std::fmt;
 
-pub use compilation_hooks_map::*;
 pub use context::*;
 pub use plugin_driver::*;
 use rspack_error::Result;

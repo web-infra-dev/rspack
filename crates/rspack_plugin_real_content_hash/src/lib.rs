@@ -1,6 +1,11 @@
 mod drive;
 
-use std::{borrow::Cow, hash::BuildHasherDefault, io::Write, sync::Arc};
+use std::{
+  borrow::Cow,
+  hash::BuildHasherDefault,
+  io::Write,
+  sync::{Arc, LazyLock},
+};
 
 use aho_corasick::{AhoCorasick, AhoCorasickKind, Match, MatchKind};
 use atomic_refcell::AtomicRefCell;
@@ -10,7 +15,6 @@ use once_cell::sync::OnceCell;
 use rayon::prelude::*;
 use rspack_core::{
   AssetInfo, BindingCell, Compilation, CompilationId, CompilationProcessAssets, Logger, Plugin,
-  get_or_insert_compilation_hooks, remove_compilation_hooks,
   rspack_sources::{
     BoxSource, CachedSource, DevToolCodeSource, DevToolMapSource, RawStringSource, ReplaceSource,
     SourceExt, SourceValue, source_content_eq, update_content_hash,
@@ -19,7 +23,7 @@ use rspack_core::{
 use rspack_error::{Diagnostic, Result, ToStringResultToRspackResultExt};
 use rspack_hash::RspackHasher;
 use rspack_hook::{plugin, plugin_hook};
-use rspack_util::streaming_matcher::StreamingMatcher;
+use rspack_util::{fx_hash::FxDashMap, streaming_matcher::StreamingMatcher};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet, FxHasher};
 
 type IndexSet<T> = indexmap::IndexSet<T, BuildHasherDefault<FxHasher>>;
@@ -29,17 +33,26 @@ type IndexSet<T> = indexmap::IndexSet<T, BuildHasherDefault<FxHasher>>;
 /// We should make sure that there's no read-write and write-write conflicts for each hook instance by looking up [RealContentHashPlugin::get_compilation_hooks_mut]
 type ArcReadContentHashPluginHooks = Arc<AtomicRefCell<RealContentHashPluginHooks>>;
 
+static COMPILATION_HOOKS_MAP: LazyLock<FxDashMap<CompilationId, ArcReadContentHashPluginHooks>> =
+  LazyLock::new(Default::default);
+
 #[plugin]
 #[derive(Debug, Default)]
 pub struct RealContentHashPlugin;
 
 impl RealContentHashPlugin {
   pub fn get_compilation_hooks(id: CompilationId) -> ArcReadContentHashPluginHooks {
-    get_or_insert_compilation_hooks::<AtomicRefCell<RealContentHashPluginHooks>>(id)
+    if !COMPILATION_HOOKS_MAP.contains_key(&id) {
+      COMPILATION_HOOKS_MAP.insert(id, Default::default());
+    }
+    COMPILATION_HOOKS_MAP
+      .get(&id)
+      .expect("should have js plugin drive")
+      .clone()
   }
 
   pub fn get_compilation_hooks_mut(id: CompilationId) -> ArcReadContentHashPluginHooks {
-    get_or_insert_compilation_hooks::<AtomicRefCell<RealContentHashPluginHooks>>(id)
+    COMPILATION_HOOKS_MAP.entry(id).or_default().clone()
   }
 }
 
@@ -62,7 +75,7 @@ impl Plugin for RealContentHashPlugin {
   }
 
   fn clear_cache(&self, id: CompilationId) {
-    remove_compilation_hooks::<AtomicRefCell<RealContentHashPluginHooks>>(id);
+    COMPILATION_HOOKS_MAP.remove(&id);
   }
 }
 

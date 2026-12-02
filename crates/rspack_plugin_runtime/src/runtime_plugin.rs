@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use atomic_refcell::AtomicRefCell;
 use rspack_core::{
@@ -6,7 +6,7 @@ use rspack_core::{
   CompilationRuntimeRequirementInModule, CompilationRuntimeRequirementInTree, CompilerCompilation,
   MODULE_GLOBALS, ModuleIdentifier, Plugin, PublicPath, REQUIRE_SCOPE_GLOBALS, RuntimeGlobals,
   RuntimeModule, RuntimeModuleExt, SourceType, get_css_chunk_filename_template,
-  get_js_chunk_filename_template, get_or_insert_compilation_hooks, remove_compilation_hooks,
+  get_js_chunk_filename_template,
 };
 use rspack_error::Result;
 use rspack_hash::{RspackHash, RspackHasher};
@@ -14,6 +14,9 @@ use rspack_hook::{plugin, plugin_hook};
 use rspack_plugin_javascript::{
   JavascriptModulesChunkHash, JsPlugin, impl_plugin_for_js_plugin::chunk_has_js,
 };
+use rspack_util::fx_hash::FxDashMap;
+#[cfg(allocative)]
+use rspack_util::rspack_allocative;
 
 use crate::{
   RuntimePluginHooks,
@@ -39,6 +42,10 @@ use crate::{
 ///
 /// We should make sure that there's no read-write and write-write conflicts for each hook instance by looking up [RuntimePlugin::get_compilation_hooks_mut]
 type ArcRuntimePluginHooks = Arc<AtomicRefCell<RuntimePluginHooks>>;
+
+#[cfg_attr(allocative, rspack_allocative::root)]
+static COMPILATION_HOOKS_MAP: LazyLock<FxDashMap<CompilationId, ArcRuntimePluginHooks>> =
+  LazyLock::new(Default::default);
 
 const MODULE_DEPENDENCIES: &[(RuntimeGlobals, RuntimeGlobals)] = &[
   (
@@ -82,11 +89,17 @@ pub struct RuntimePlugin;
 
 impl RuntimePlugin {
   pub fn get_compilation_hooks(id: CompilationId) -> ArcRuntimePluginHooks {
-    get_or_insert_compilation_hooks::<AtomicRefCell<RuntimePluginHooks>>(id)
+    if !COMPILATION_HOOKS_MAP.contains_key(&id) {
+      COMPILATION_HOOKS_MAP.insert(id, Default::default());
+    }
+    COMPILATION_HOOKS_MAP
+      .get(&id)
+      .expect("should have js plugin drive")
+      .clone()
   }
 
   pub fn get_compilation_hooks_mut(id: CompilationId) -> ArcRuntimePluginHooks {
-    get_or_insert_compilation_hooks::<AtomicRefCell<RuntimePluginHooks>>(id)
+    COMPILATION_HOOKS_MAP.entry(id).or_default().clone()
   }
 }
 
@@ -554,6 +567,6 @@ impl Plugin for RuntimePlugin {
   }
 
   fn clear_cache(&self, id: CompilationId) {
-    remove_compilation_hooks::<AtomicRefCell<RuntimePluginHooks>>(id);
+    COMPILATION_HOOKS_MAP.remove(&id);
   }
 }

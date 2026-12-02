@@ -94,7 +94,7 @@ mod stage_order {
 
   use super::*;
 
-  define_hook!(Render: Sync(source: &mut String));
+  define_hook!(Render: Sync(source: &mut String), intercept = true);
 
   struct Tap {
     label: &'static str,
@@ -181,7 +181,7 @@ mod stage_order {
 mod no_intercept {
   use super::*;
 
-  define_hook!(AsyncRun: Series(log: &mut String), intercept = false);
+  define_hook!(AsyncRun: Series(log: &mut String));
   define_hook!(SyncRun: Sync(log: &mut String), intercept = false);
 
   #[plugin]
@@ -252,9 +252,9 @@ mod async_interceptors {
 
   use super::*;
 
-  define_hook!(SeriesStep: Series(log: &mut String));
-  define_hook!(BailStep: SeriesBail(log: &mut String) -> String);
-  define_hook!(WaterfallStep: SeriesWaterfall(data: String) -> String);
+  define_hook!(SeriesStep: Series(log: &mut String), intercept = true);
+  define_hook!(BailStep: SeriesBail(log: &mut String) -> String, intercept = true);
+  define_hook!(WaterfallStep: SeriesWaterfall(data: String) -> String, intercept = true);
 
   struct SeriesTap(&'static str, i32);
   #[async_trait::async_trait]

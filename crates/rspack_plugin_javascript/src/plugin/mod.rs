@@ -1,7 +1,10 @@
-use std::{borrow::Cow, sync::Arc};
+use std::{
+  borrow::Cow,
+  sync::{Arc, LazyLock, RwLock as SyncRwLock},
+};
 
 use rayon::prelude::*;
-use rustc_hash::FxHashSet as HashSet;
+use rustc_hash::{FxHashMap, FxHashSet as HashSet};
 pub mod api_plugin;
 mod drive;
 mod flag_dependency_exports_plugin;
@@ -40,6 +43,8 @@ use rspack_error::{Result, ToStringResultToRspackResultExt};
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
 use rspack_hook::plugin;
 use rspack_intern::AtomSet;
+#[cfg(allocative)]
+use rspack_util::rspack_allocative;
 pub use side_effects_flag_plugin::*;
 use tokio::sync::RwLock;
 
@@ -51,6 +56,11 @@ use crate::{
     startup_awaits_entries, stringify_array,
   },
 };
+
+#[cfg_attr(allocative, rspack_allocative::root)]
+static COMPILATION_HOOKS_MAP: LazyLock<
+  SyncRwLock<FxHashMap<CompilationId, Arc<RwLock<JavascriptModulesPluginHooks>>>>,
+> = LazyLock::new(Default::default);
 
 #[derive(Debug)]
 struct WithHash<T> {
@@ -101,16 +111,21 @@ pub struct JsPlugin {
 
 impl JsPlugin {
   pub fn get_compilation_hooks(id: CompilationId) -> Arc<RwLock<JavascriptModulesPluginHooks>> {
-    rspack_core::get_compilation_hooks::<RwLock<JavascriptModulesPluginHooks>>(id)
+    COMPILATION_HOOKS_MAP
+      .read()
       .expect("should have js plugin drive")
+      .get(&id)
+      .expect("should have js plugin drive")
+      .clone()
   }
 
   pub fn get_compilation_hooks_mut(id: CompilationId) -> Arc<RwLock<JavascriptModulesPluginHooks>> {
-    rspack_core::get_or_insert_compilation_hooks::<RwLock<JavascriptModulesPluginHooks>>(id)
-  }
-
-  pub(crate) fn clear_compilation_hooks(id: CompilationId) {
-    rspack_core::remove_compilation_hooks::<RwLock<JavascriptModulesPluginHooks>>(id);
+    COMPILATION_HOOKS_MAP
+      .write()
+      .expect("should have js plugin drive")
+      .entry(id)
+      .or_default()
+      .clone()
   }
 
   pub fn render_require<'me>(
