@@ -16,7 +16,7 @@
   "devDependencies": {
     "@babel/core": "catalog:",
     "@module-federation/runtime-tools": "catalog:",
-    "@module-federation/runtime-tools-layers": "file:./fixtures/module-federation-runtime-56b2eac/runtime-tools.tgz",
+    "@module-federation/runtime-tools-layers": "file:./fixtures/module-federation-runtime-aebc0ab/runtime-tools.tgz",
     "@prefresh/core": "catalog:",
     "@prefresh/utils": "catalog:",
     "@rspack/binding": "workspace:*",
