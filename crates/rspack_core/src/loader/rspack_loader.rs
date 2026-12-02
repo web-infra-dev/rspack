@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 use rspack_error::{Diagnostic, Result};
 use rspack_fs::ReadableFileSystem;
@@ -11,7 +11,7 @@ use rspack_sources::SourceMap;
 use crate::{
   RunnerContext, SharedPluginDriver,
   loader::loader_cache::{LoaderCacheAction, after_normal_chain, before_normal_chain},
-  utils::extract_source_map,
+  utils::{SourceMapExtraction, extract_source_map_cow},
 };
 
 pub struct RspackLoaderRunnerPlugin {
@@ -54,32 +54,34 @@ impl LoaderRunnerPlugin for RspackLoaderRunnerPlugin {
     if let Some(content) = result {
       if let Some(true) = self.extract_source_map {
         // Try to extract source map from the content
-        let extract_result = match &content {
-          Content::String(s) => extract_source_map(fs, s, resource_data.resource()).await,
-          Content::Buffer(b) => match simdutf8::basic::from_utf8(b) {
-            Ok(s) => extract_source_map(fs, s, resource_data.resource()).await,
-            Err(_) => {
-              extract_source_map(fs, &String::from_utf8_lossy(b), resource_data.resource()).await
-            }
-          },
+        let source = match &content {
+          Content::String(s) => Cow::Borrowed(s.as_str()),
+          Content::Buffer(b) => simdutf8::basic::from_utf8(b)
+            .map(Cow::Borrowed)
+            .unwrap_or_else(|_| String::from_utf8_lossy(b)),
         };
+        let extract_result = extract_source_map_cow(fs, source, resource_data.resource()).await;
 
         match extract_result {
-          Ok(extract_result) => {
-            if let Some(file_dependencies) = extract_result.file_dependencies {
+          Ok(SourceMapExtraction {
+            source,
+            source_map,
+            file_dependencies,
+          }) => {
+            if let Some(file_dependencies) = file_dependencies {
               dependencies
                 .file
                 .extend(file_dependencies.into_iter().map(InternedPath::from));
             }
 
             // Preserve the input type: non-raw JS loaders strip a BOM only from buffers.
-            let content = if content.is_buffer() {
-              Content::Buffer(extract_result.source.into_bytes())
-            } else {
-              Content::String(extract_result.source)
+            let content = match source {
+              Cow::Borrowed(_) => content,
+              Cow::Owned(source) if content.is_buffer() => Content::Buffer(source.into_bytes()),
+              Cow::Owned(source) => Content::String(source),
             };
 
-            return Ok(Some((content, extract_result.source_map)));
+            return Ok(Some((content, source_map)));
           }
           Err(e) => diagnostics.push(Diagnostic::warn("extractSourceMap".into(), e)),
         }
