@@ -63,7 +63,7 @@ export default {
 			        main.js,
 			      ],
 			      filteredModules: undefined,
-			      hash: 715bdc7b1b98dbe2,
+			      hash: 5532905f4d7406e3,
 			      id: 889,
 			      idHints: Array [],
 			      initial: true,
@@ -429,7 +429,7 @@ export default {
 			  errorsCount: 0,
 			  filteredAssets: undefined,
 			  filteredModules: undefined,
-			  hash: 8b2bf5496d38de7d,
+			  hash: b27b47a6e4999ea3,
 			  modules: Array [
 			    Object {
 			      assets: Array [],

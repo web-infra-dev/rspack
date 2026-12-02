@@ -69,7 +69,7 @@ export default {
 			        main.js,
 			      ],
 			      filteredModules: undefined,
-			      hash: 84617a4097364ca5,
+			      hash: 7062b64ae1908be9,
 			      id: 889,
 			      idHints: Array [],
 			      initial: true,
@@ -198,7 +198,7 @@ export default {
 			  errorsCount: 0,
 			  filteredAssets: undefined,
 			  filteredModules: undefined,
-			  hash: db6a8f7177d9aaa9,
+			  hash: b4428c97ec95dc75,
 			  modules: Array [
 			    Object {
 			      assets: Array [],
@@ -315,7 +315,7 @@ export default {
 			  entry ./fixtures/a
 			  cjs self exports reference self [195] ./fixtures/a.js
 			  
-			Rspack compiled successfully (db6a8f7177d9aaa9)
+			Rspack compiled successfully (b4428c97ec95dc75)
 		`);
 	}
 };
