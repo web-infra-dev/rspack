@@ -1,0 +1,28 @@
+.fade-enter {
+  opacity: 0;
+}
+
+.fade-appear {
+  opacity: 0;
+}
+
+@media (max-width: 767px) {
+  .col {
+    width: 100%;
+  }
+}
+
+@font-face {
+  font-family: DemoFont;
+  src: url("https://example.com/demo.woff2") format("woff2");
+}
+
+.cascade {
+  color: red;
+}
+
+@layer first {
+  .layered {
+    color: green;
+  }
+}

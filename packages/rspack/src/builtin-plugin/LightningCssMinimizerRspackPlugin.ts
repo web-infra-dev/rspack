@@ -12,6 +12,7 @@ import {
   toFeatures,
 } from '../builtin-loader/lightningcss';
 import {
+  defaultTargetsFromEsVersion,
   defaultTargetsFromRspackTargets,
   encodeTargets,
 } from '../builtin-loader/lightningcss/target';
@@ -54,9 +55,17 @@ export const LightningCssMinimizerRspackPlugin = create(
         targets = options.minimizerOptions.targets;
       else if (typeof options.minimizerOptions.targets === 'object')
         targets = encodeTargets(options.minimizerOptions.targets);
-    } else if (this.target.targets) {
+    } else {
       // Default target derived from rspack target
-      targets = defaultTargetsFromRspackTargets(this.target.targets);
+      const derivedTargets =
+        (this.target?.targets &&
+          defaultTargetsFromRspackTargets(this.target.targets)) ||
+        (this.platform?.web !== false && this.target?.esVersion
+          ? defaultTargetsFromEsVersion(this.target.esVersion)
+          : undefined);
+      if (derivedTargets) {
+        targets = derivedTargets;
+      }
     }
     return {
       test: options?.test,

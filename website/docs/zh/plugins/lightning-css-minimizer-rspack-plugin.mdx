@@ -103,7 +103,7 @@ document.body.className = styles.a;
 - 查询字符串数组，例如 `['chrome >= 100', 'safari >= 15']`。
 - 指定浏览器最低版本的对象，例如 `{ chrome: '100', safari: '15' }`。支持的键为 `android`、`chrome`、`edge`、`firefox`、`ie`、`ios_saf`、`opera`、`safari` 和 `samsung`。
 
-未配置 `minimizerOptions.targets` 时，插件会尝试从 Rspack 的 `target` 中继承浏览器目标。Rspack 如何选择目标环境，请参阅 [`target` 的默认行为](/config/target#default-behavior)。
+未配置 `minimizerOptions.targets` 时，插件会从 Rspack 的 `target` 中继承浏览器目标（直接继承 Browserslist 目标，或根据 `['web', 'es2022']` 等 ECMAScript 目标映射对应的浏览器最低版本），否则回退到 `'fully supports es6'`。Rspack 如何选择目标环境，请参阅 [`target` 的默认行为](/config/target#default-behavior)。
 
 Lightning CSS 根据这些目标转换浏览器不支持的语法，也会在压缩时选择更短的语法。请根据应用实际需要支持的浏览器，通过 Rspack 的 `target` 或 `minimizerOptions.targets` 配置目标。
 

@@ -103,7 +103,7 @@ Options passed to Lightning CSS to control browser compatibility, syntax transfo
 - An array of query strings, such as `['chrome >= 100', 'safari >= 15']`.
 - An object with minimum browser versions, such as `{ chrome: '100', safari: '15' }`. Supported keys are `android`, `chrome`, `edge`, `firefox`, `ie`, `ios_saf`, `opera`, `safari`, and `samsung`.
 
-When `minimizerOptions.targets` is omitted, the plugin attempts to inherit browser targets from Rspack's `target`. See [`target` default behavior](/config/target#default-behavior) for how Rspack selects its target environment.
+When `minimizerOptions.targets` is omitted, the plugin inherits browser targets from Rspack's `target` (either directly from Browserslist targets or mapped from an ECMAScript target such as `['web', 'es2022']`), falling back to `'fully supports es6'` otherwise. See [`target` default behavior](/config/target#default-behavior) for how Rspack selects its target environment.
 
 Lightning CSS uses these targets both to transform unsupported syntax and to choose shorter syntax during minification. Configure targets that match your application's browser requirements, either through Rspack's `target` or through `minimizerOptions.targets`.
 

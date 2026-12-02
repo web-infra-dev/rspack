@@ -1,0 +1,11 @@
+@layer first, second;
+
+@layer first {
+  .layered {
+    color: green;
+  }
+}
+
+.override {
+  color: blue;
+}
