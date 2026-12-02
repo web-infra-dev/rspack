@@ -673,24 +673,41 @@ pub(crate) async fn scan_directory_tree(
     return events;
   }
 
+  const MAX_TREE_SCAN_CONCURRENCY: usize = 8;
+
   let mut queue: VecDeque<(InternedPath, Vec<PathBuf>, bool)> = normalized_roots
     .into_iter()
     .map(|root| (root, Vec::new(), observed))
     .collect();
+  let mut in_flight: tokio::task::JoinSet<SingleScanOutput> = tokio::task::JoinSet::new();
 
-  while let Some((dir, ancestry, dir_observed)) = queue.pop_front() {
+  while !queue.is_empty() || !in_flight.is_empty() {
     if manager.is_closed() {
+      in_flight.abort_all();
       break;
     }
-    let out = scan_directory(
-      manager,
-      &dir,
-      initial,
-      dir_observed,
-      changed_since,
-      &ancestry,
-    )
-    .await;
+    while in_flight.len() < MAX_TREE_SCAN_CONCURRENCY
+      && let Some((dir, ancestry, dir_observed)) = queue.pop_front()
+    {
+      let manager = Arc::clone(manager);
+      in_flight.spawn(async move {
+        scan_directory(
+          &manager,
+          &dir,
+          initial,
+          dir_observed,
+          changed_since,
+          &ancestry,
+        )
+        .await
+      });
+    }
+    let Some(res) = in_flight.join_next().await else {
+      break;
+    };
+    let Ok(out) = res else {
+      continue;
+    };
     events.extend(out.events);
     if !out.child_dirs.is_empty() {
       let active_children: Vec<(InternedPath, Vec<PathBuf>)> = out
@@ -709,6 +726,7 @@ pub(crate) async fn scan_directory_tree(
           active_children.iter().map(|(d, _)| d.clone()).collect();
         watch_dirs(&watch_target, &child_paths, manager);
         if manager.is_closed() {
+          in_flight.abort_all();
           break;
         }
         for (child_dir, child_ancestry) in active_children {

@@ -72,6 +72,7 @@ pub(crate) fn os_dir_path(path: &Path) -> Cow<'_, Path> {
 /// simultaneously, and never hold a shard guard across an `.await` point.
 pub struct WatcherManager {
   pub directories: Arc<InternedPathDashMap<DirectoryWatcher>>,
+  ancestor_dw_counts: InternedPathDashMap<usize>,
   pub(crate) absent_dws: InternedPathDashSet,
   pub(crate) ignored: Arc<IgnoredMatcher>,
   pub(crate) follow_symlinks: bool,
@@ -92,6 +93,7 @@ impl WatcherManager {
   pub(crate) fn new(ignored: Arc<IgnoredMatcher>, follow_symlinks: bool) -> Self {
     Self {
       directories: Arc::new(InternedPathDashMap::default()),
+      ancestor_dw_counts: InternedPathDashMap::default(),
       absent_dws: InternedPathDashSet::default(),
       ignored,
       follow_symlinks,
@@ -171,14 +173,40 @@ impl WatcherManager {
     self.ignored.is_ignored(&path.to_string_lossy()).await
   }
 
+  pub(crate) fn has_descendant_dw(&self, norm: &InternedPath) -> bool {
+    self.ancestor_dw_counts.contains_key(norm)
+  }
+
+  fn record_ancestor_dw_insert(&self, norm: &InternedPath) {
+    for ancestor in norm.ancestors().skip(1) {
+      let key = normalize_dir_path(&InternedPath::from(ancestor));
+      *self.ancestor_dw_counts.entry(key).or_insert(0) += 1;
+    }
+  }
+
+  fn record_ancestor_dw_remove(&self, norm: &InternedPath) {
+    for ancestor in norm.ancestors().skip(1) {
+      let key = normalize_dir_path(&InternedPath::from(ancestor));
+      self.ancestor_dw_counts.remove_if_mut(&key, |_, count| {
+        *count = count.saturating_sub(1);
+        *count == 0
+      });
+    }
+  }
+
   pub(crate) fn watcher_mut(
     &self,
     norm: &InternedPath,
   ) -> RefMut<'_, InternedPath, DirectoryWatcher> {
-    self
-      .directories
-      .entry(norm.clone())
-      .or_insert_with(|| DirectoryWatcher::new(norm.clone()))
+    let mut inserted = false;
+    let guard = self.directories.entry(norm.clone()).or_insert_with(|| {
+      inserted = true;
+      DirectoryWatcher::new(norm.clone())
+    });
+    if inserted {
+      self.record_ancestor_dw_insert(norm);
+    }
+    guard
   }
 
   #[cfg(feature = "testing")]
@@ -192,7 +220,13 @@ impl WatcherManager {
     key: &InternedPath,
     update: &mut dyn FnMut(&mut DirectoryWatcher) -> bool,
   ) {
-    self.directories.remove_if_mut(key, |_, dw| update(dw));
+    if self
+      .directories
+      .remove_if_mut(key, |_, dw| update(dw))
+      .is_some()
+    {
+      self.record_ancestor_dw_remove(key);
+    }
   }
 
   pub(crate) fn update_watcher(

@@ -334,11 +334,8 @@ fn is_relevant_disk_event(
       return true;
     }
   }
-  // Allow moves/removals of an unwatched ancestor directory containing a DW.
-  manager
-    .directories
-    .iter()
-    .any(|entry| entry.key() != norm && entry.key().starts_with(norm))
+  // Allow moves/removals of an unwatched ancestor directory containing a DW in O(1).
+  manager.has_descendant_dw(norm)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -528,7 +525,7 @@ fn handle_remove_event(
 
   // If an unwatched ancestor directory moved away (e.g. `parent` moved while
   // only `parent/ctx` is watched), sweep descendant DWs cleanly.
-  if !was_file {
+  if !was_file && manager.has_descendant_dw(norm) {
     let affected_dws: Vec<InternedPath> = manager
       .directories
       .iter()
