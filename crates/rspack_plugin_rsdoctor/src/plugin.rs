@@ -11,7 +11,8 @@ use rspack_core::{
   CompilationAfterProcessAssets, CompilationAfterSeal, CompilationId, CompilationModuleIds,
   CompilationOptimizeChunkModules, CompilationOptimizeChunks, CompilationOptimizeDependencies,
   CompilationParams, CompilerCompilation, ExportsInfoArtifact, ModuleIdsArtifact,
-  OptimizationBailoutItem, Plugin, SideEffectsOptimizeArtifact,
+  OptimizationBailoutItem, Plugin, SideEffectsOptimizeArtifact, get_or_insert_compilation_hooks,
+  remove_compilation_hooks,
 };
 use rspack_error::{Diagnostic, Result, error};
 use rspack_hook::{plugin, plugin_hook};
@@ -48,10 +49,6 @@ use crate::{
 ///
 /// We should make sure that there's no read-write and write-write conflicts for each hook instance by looking up [RsdoctorPlugin::get_compilation_hooks_mut]
 type ArcRsdoctorPluginHooks = Arc<AtomicRefCell<RsdoctorPluginHooks>>;
-
-#[cfg_attr(allocative, rspack_allocative::root)]
-static COMPILATION_HOOKS_MAP: LazyLock<FxDashMap<CompilationId, ArcRsdoctorPluginHooks>> =
-  LazyLock::new(Default::default);
 
 #[cfg_attr(allocative, rspack_allocative::root)]
 static MODULE_UKEY_MAP: LazyLock<FxDashMap<CompilationId, IdentifierMap<ModuleUkey>>> =
@@ -221,17 +218,11 @@ impl RsdoctorPlugin {
   }
 
   pub fn get_compilation_hooks(id: CompilationId) -> ArcRsdoctorPluginHooks {
-    if !COMPILATION_HOOKS_MAP.contains_key(&id) {
-      COMPILATION_HOOKS_MAP.insert(id, Default::default());
-    }
-    COMPILATION_HOOKS_MAP
-      .get(&id)
-      .expect("should have js plugin drive")
-      .clone()
+    get_or_insert_compilation_hooks::<AtomicRefCell<RsdoctorPluginHooks>>(id)
   }
 
   pub fn get_compilation_hooks_mut(id: CompilationId) -> ArcRsdoctorPluginHooks {
-    COMPILATION_HOOKS_MAP.entry(id).or_default().clone()
+    get_or_insert_compilation_hooks::<AtomicRefCell<RsdoctorPluginHooks>>(id)
   }
 }
 
@@ -727,7 +718,7 @@ impl Plugin for RsdoctorPlugin {
   }
 
   fn clear_cache(&self, id: CompilationId) {
-    COMPILATION_HOOKS_MAP.remove(&id);
+    remove_compilation_hooks::<AtomicRefCell<RsdoctorPluginHooks>>(id);
     MODULE_UKEY_MAP.remove(&id);
     ENTRYPOINT_UKEY_MAP.remove(&id);
     JSON_MODULE_SIZE_MAP.remove(&id);

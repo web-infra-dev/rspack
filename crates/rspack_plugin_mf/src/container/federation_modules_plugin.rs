@@ -4,16 +4,16 @@
 //! that allow federation plugins to communicate and share dependency information through
 //! a publish-subscribe pattern.
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 use rspack_core::{
   Compilation, CompilationId, CompilationParams, CompilerCompilation, Dependency, Plugin,
+  get_or_insert_compilation_hooks, remove_compilation_hooks,
 };
 use rspack_error::Result;
 use rspack_hook::{define_hook, plugin, plugin_hook};
 #[cfg(allocative)]
 use rspack_util::rspack_allocative;
-use rustc_hash::FxHashMap;
 use tokio::sync::Mutex as TokioMutex;
 
 use super::{
@@ -21,9 +21,9 @@ use super::{
   federation_runtime_dependency::FederationRuntimeDependency,
 };
 
-define_hook!(AddContainerEntryDependencyHook: Series(dependency: &ContainerEntryDependency));
-define_hook!(AddFederationRuntimeDependencyHook: Series(dependency: &FederationRuntimeDependency));
-define_hook!(AddRemoteDependencyHook: Series(dependency: &dyn Dependency));
+define_hook!(AddContainerEntryDependencyHook: Series(dependency: &ContainerEntryDependency), intercept = false);
+define_hook!(AddFederationRuntimeDependencyHook: Series(dependency: &FederationRuntimeDependency), intercept = false);
+define_hook!(AddRemoteDependencyHook: Series(dependency: &dyn Dependency), intercept = false);
 
 #[cfg_attr(allocative, derive(rspack_allocative::Allocative))]
 pub struct FederationModulesPluginCompilationHooks {
@@ -49,11 +49,6 @@ impl Default for FederationModulesPluginCompilationHooks {
   }
 }
 
-#[cfg_attr(allocative, rspack_allocative::root)]
-static FEDERATION_MODULES_PLUGIN_HOOKS_MAP: OnceLock<
-  Mutex<FxHashMap<CompilationId, Arc<FederationModulesPluginCompilationHooks>>>,
-> = OnceLock::new();
-
 #[plugin]
 #[derive(Debug, Default)]
 pub struct FederationModulesPlugin;
@@ -67,28 +62,13 @@ impl FederationModulesPlugin {
   pub fn get_compilation_hooks(
     compilation: &Compilation,
   ) -> Arc<FederationModulesPluginCompilationHooks> {
-    let key = compilation.id();
-    let mut map = FEDERATION_MODULES_PLUGIN_HOOKS_MAP
-      .get_or_init(|| Mutex::new(FxHashMap::default()))
-      .lock()
-      .expect("Failed to lock FEDERATION_MODULES_PLUGIN_HOOKS_MAP");
-    map
-      .entry(key)
-      .or_insert_with(|| Arc::new(FederationModulesPluginCompilationHooks::default()))
-      .clone()
+    Self::get_compilation_hooks_by_id(compilation.id())
   }
 
   pub fn get_compilation_hooks_by_id(
     compilation_id: CompilationId,
   ) -> Arc<FederationModulesPluginCompilationHooks> {
-    let mut map = FEDERATION_MODULES_PLUGIN_HOOKS_MAP
-      .get_or_init(|| Mutex::new(FxHashMap::default()))
-      .lock()
-      .expect("Failed to lock FEDERATION_MODULES_PLUGIN_HOOKS_MAP");
-    map
-      .entry(compilation_id)
-      .or_insert_with(|| Arc::new(FederationModulesPluginCompilationHooks::default()))
-      .clone()
+    get_or_insert_compilation_hooks::<FederationModulesPluginCompilationHooks>(compilation_id)
   }
 }
 
@@ -112,10 +92,6 @@ impl Plugin for FederationModulesPlugin {
   }
 
   fn clear_cache(&self, id: CompilationId) {
-    if let Some(map) = FEDERATION_MODULES_PLUGIN_HOOKS_MAP.get()
-      && let Ok(mut map) = map.lock()
-    {
-      map.remove(&id);
-    }
+    remove_compilation_hooks::<FederationModulesPluginCompilationHooks>(id);
   }
 }

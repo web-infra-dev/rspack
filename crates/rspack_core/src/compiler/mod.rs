@@ -46,13 +46,13 @@ define_hook!(CompilerFinishMake: Series(compilation: &mut Compilation));
 define_hook!(CompilerAfterCompile: Series(compilation: &mut Compilation));
 // should be SyncBailHook, but rspack need call js hook
 define_hook!(CompilerShouldEmit: SeriesBail(compilation: &mut Compilation) -> bool);
-define_hook!(CompilerShouldRecord: SeriesBail(compilation: &mut Compilation) -> bool);
+define_hook!(CompilerShouldRecord: SeriesBail(compilation: &mut Compilation) -> bool, intercept = false);
 define_hook!(CompilerEmit: Series(compilation: &mut Compilation));
 define_hook!(CompilerAfterEmit: Series(compilation: &mut Compilation));
 define_hook!(CompilerAssetEmitted: Series(compilation: &Compilation, filename: &str, info: &AssetEmittedInfo));
-define_hook!(CompilerClose: Series(compilation: &Compilation));
-define_hook!(CompilerDone: Series(compilation: &Compilation));
-define_hook!(CompilerFailed: Series(compilation: &Compilation, error: &Error));
+define_hook!(CompilerClose: Series(compilation: &Compilation), intercept = false);
+define_hook!(CompilerDone: Series(compilation: &Compilation), intercept = false);
+define_hook!(CompilerFailed: Series(compilation: &Compilation, error: &Error), intercept = false);
 
 #[derive(Debug, Default)]
 pub struct CompilerHooks {
