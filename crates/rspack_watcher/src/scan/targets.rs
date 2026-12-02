@@ -7,13 +7,15 @@ use std::{
 };
 
 use rspack_paths::{InternedPath, InternedPathMap};
-use rspack_util::time::system_time_to_millis;
+use rspack_util::time::{current_time, system_time_to_millis};
 
 use super::ScannedEvent;
 use crate::{
   FsEventKind,
   directory_watcher::{DirectoryWatcher, WatcherSubKind},
-  time::{FileTime, ReportedBaseline, metadata_mtime, mtime_accuracy, mtime_safe_time},
+  time::{
+    FileTime, ReportedBaseline, metadata_mtime, mtime_accuracy, mtime_safe_time, mtime_to_millis,
+  },
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
 
@@ -149,6 +151,7 @@ pub(super) async fn scan_target_list(
   cancel: &Arc<AtomicBool>,
   targets: &[WatchedTarget],
   changed_since: Option<u64>,
+  dedup_aged_files: bool,
 ) -> Vec<ScannedEvent> {
   if cancel.load(Ordering::Acquire) || manager.is_closed() {
     return Vec::new();
@@ -255,11 +258,14 @@ pub(super) async fn scan_target_list(
         }
       }
       TargetStatResult::File { mtime } => {
-        mtime_accuracy(mtime);
+        let accuracy = mtime_accuracy(mtime);
         let changed = mtime_safe_time(mtime) >= since;
         if has_file {
           let record = dw.files.entry(target.path.clone()).or_default();
-          if changed {
+          let unchanged_aged = dedup_aged_files
+            && record.reported == ReportedBaseline::Present(mtime)
+            && mtime_to_millis(mtime).saturating_add(accuracy) < current_time();
+          if changed && !unchanged_aged {
             record.reported = ReportedBaseline::Present(mtime);
             record.set_time(mtime, true, true);
             events.push(ScannedEvent {
@@ -377,6 +383,7 @@ pub(crate) async fn scan_added_targets(
       &cancel,
       &targets,
       Some(start_ms),
+      false,
     )
     .await;
     events.extend(dir_events);
@@ -419,7 +426,8 @@ pub(crate) async fn scan_recovered_targets(
     else {
       continue;
     };
-    let dir_events = scan_target_list(manager, &dir, generation, &cancel, &targets, Some(0)).await;
+    let dir_events =
+      scan_target_list(manager, &dir, generation, &cancel, &targets, Some(0), true).await;
     events.extend(dir_events);
   }
   events

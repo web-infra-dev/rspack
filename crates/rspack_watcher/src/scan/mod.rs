@@ -219,8 +219,16 @@ pub(crate) async fn scan_directory(
       all_events.extend(events);
       all_children.extend(children);
     } else if !targets.is_empty() {
-      let events =
-        scan_target_list(manager, &norm, generation, &cancel, &targets, changed_since).await;
+      let events = scan_target_list(
+        manager,
+        &norm,
+        generation,
+        &cancel,
+        &targets,
+        changed_since,
+        false,
+      )
+      .await;
       all_events.extend(events);
     }
 
@@ -472,10 +480,14 @@ async fn scan_nested_directory(
       let is_file_sub = dw.has_file_sub(&entry.path);
       let is_missing_sub = dw.has_missing_sub(&entry.path);
       let target_since = if is_file_sub || is_missing_sub {
-        dw.watchers
+        let sub_start = dw
+          .watchers
           .get(&entry.path)
-          .and_then(|subs| subs.iter().map(|s| s.start_time).min())
-          .or(changed_since)
+          .and_then(|subs| subs.iter().map(|s| s.start_time).min());
+        match (sub_start, changed_since) {
+          (Some(a), Some(b)) => Some(a.min(b)),
+          (a, b) => a.or(b),
+        }
       } else {
         changed_since
       };
