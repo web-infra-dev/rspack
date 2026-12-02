@@ -16,22 +16,22 @@ export default defineConfig({
         use: [
           {
             loader: './transform-loader.mjs',
-            ident: 'string-filter',
-            options: { value: 'string-hit' },
-            codeFilter: 'MARKER_STR',
+            ident: 'shared-js',
+            options: { value: 'shared-js-hit' },
+            codeFilter: 'MARKER_A',
             parallel: true,
           },
           {
             loader: './transform-loader.mjs',
             ident: 'regexp-filter',
             options: { value: 'regexp-hit' },
-            codeFilter: /MARKER_REGEXP/,
+            codeFilter: /MARKER_A/,
             parallel: true,
           },
           {
             loader: 'aliased-transform-loader',
             ident: 'alias-meta-only',
-            codeFilter: 'MARKER_ALIAS',
+            codeFilter: 'MARKER_A',
           },
           {
             loader: 'builtin:swc-loader',
@@ -46,124 +46,85 @@ export default defineConfig({
           },
           {
             loader: './transform-loader.mjs',
-            ident: 'shared-js',
-            options: { value: 'shared-js-hit' },
-            codeFilter: 'MARKER_SHARED_JS',
+            ident: 'static-redef-clear',
+            options: { value: 'static-redef-clear' },
+            codeFilter: 'MARKER_A',
             parallel: true,
           },
           {
             loader: './transform-loader.mjs',
-            ident: 'static-redef-target',
-            options: { value: 'static-redef' },
-            codeFilter: 'MARKER_STATIC_REDEF',
+            ident: 'static-redef-override',
+            options: { value: 'static-redef-override' },
+            codeFilter: 'MARKER_A',
             parallel: true,
           },
         ],
       },
       {
-        test: /\.never-match-consumer$/,
-        use: [
-          'builtin:swc-loader??shared-swc',
-          './transform-loader.mjs??shared-js',
-        ],
-      },
-      {
-        test: /\.rule-shared-js\.js$/,
+        resourceQuery: /^\?rule-shared-js$/,
         use: ['./transform-loader.mjs??shared-js'],
       },
       {
-        test: /\.rule-shared-override\.js$/,
+        resourceQuery: /^\?rule-shared-override$/,
         use: [
           {
             loader: './transform-loader.mjs??shared-js',
-            codeFilter: 'MARKER_RULE_OVERRIDE',
+            codeFilter: 'MARKER_B',
           },
         ],
       },
       {
-        test: /\.rule-shared-swc\.ts$/,
+        resourceQuery: /^\?rule-shared-swc$/,
         use: ['builtin:swc-loader??shared-swc'],
       },
       {
-        test: /\.func-consumer-js\.js$/,
-        use: () => ['./transform-loader.mjs??shared-js'],
-      },
-      {
-        test: /\.func-consumer-swc\.ts$/,
-        use: () => ['builtin:swc-loader??shared-swc'],
-      },
-      {
-        test: /\.func-redef\.js$/,
-        use: () => [
-          {
-            loader: './transform-loader.mjs',
-            ident: 'static-redef-target',
-            options: { value: 'func-redef' },
-          },
-        ],
-      },
-      {
-        test: /\.alias-filter\.js$/,
+        resourceQuery: /^\?alias-filter$/,
         use: [
           {
             loader: 'aliased-transform-loader',
-            codeFilter: 'MARKER_ALIAS',
+            codeFilter: 'MARKER_A',
           },
         ],
       },
       {
-        test: /\.alias-cache\.js$/,
-        use: [
-          {
-            loader: 'aliased-transform-loader',
-            cache: true,
-          },
-        ],
-      },
-      {
-        test: /\.alias-override\.js$/,
+        resourceQuery: /^\?alias-override$/,
         use: [
           {
             loader: 'aliased-transform-loader',
             options: { value: 'from-options' },
-            codeFilter: 'MARKER_ALIAS',
+            codeFilter: 'MARKER_A',
           },
         ],
       },
       {
-        test: /\.virtual\.js$/,
+        resourceQuery: /^\?pitch$/,
         use: [
           './pitch-import-loader.mjs',
           {
             loader: './transform-loader.mjs',
             options: { value: 'pitched-hit' },
-            codeFilter: 'MARKER_PITCH',
+            codeFilter: 'MARKER_A',
             parallel: true,
           },
         ],
       },
       {
-        test: /\.func-shared\.js$/,
-        use: ({ issuer }) => {
-          if (issuer.endsWith('func-issuer-options.js')) {
-            return [
-              {
+        resourceQuery: /^\?func-shared=/,
+        use: ({ resourceQuery }) => [
+          resourceQuery === '?func-shared=options'
+            ? {
                 loader: './transform-loader.mjs',
                 options: { value: 'from-func-options' },
-                codeFilter: 'MARKER_FUNC',
+                codeFilter: 'MARKER_A',
+              }
+            : {
+                loader: './transform-loader.mjs',
+                codeFilter: 'MARKER_A',
               },
-            ];
-          }
-          return [
-            {
-              loader: './transform-loader.mjs',
-              codeFilter: 'MARKER_FUNC',
-            },
-          ];
-        },
+        ],
       },
       {
-        test: /\.func-pitch\.js$/,
+        resourceQuery: /^\?func-pitch$/,
         use: () => [
           './pitch-import-loader.mjs',
           {
@@ -174,18 +135,15 @@ export default defineConfig({
         ],
       },
       {
-        test: /\.func-pitch-ident\.js$/,
-        use: ({ resource }) =>
-          resource?.endsWith('sync.func-pitch-ident.js')
-            ? [
-                './pitch-import-loader.mjs',
-                {
-                  loader: './transform-loader.mjs',
-                  ident: 'func-pitched-sync',
-                  options: { value: 'func-pitched-sync' },
-                },
-              ]
-            : [
+        resourceQuery: /^\?func-(consumer|pitch-|redef)/,
+        use: ({ resourceQuery }) => {
+          switch (resourceQuery) {
+            case '?func-consumer-js':
+              return ['./transform-loader.mjs??shared-js'];
+            case '?func-consumer-swc':
+              return ['builtin:swc-loader??shared-swc'];
+            case '?func-pitch-parallel':
+              return [
                 './pitch-import-loader.mjs',
                 {
                   loader: './transform-loader.mjs',
@@ -193,7 +151,47 @@ export default defineConfig({
                   options: { value: 'func-pitched-explicit' },
                   parallel: { maxWorkers: 1 },
                 },
-              ],
+              ];
+            case '?func-pitch-sync':
+              return [
+                './pitch-import-loader.mjs',
+                {
+                  loader: './transform-loader.mjs',
+                  ident: 'func-pitched-sync',
+                  options: { value: 'func-pitched-sync' },
+                },
+              ];
+            case '?func-redef':
+              return [
+                {
+                  loader: './transform-loader.mjs',
+                  ident: 'static-redef-clear',
+                  options: { value: 'func-redef-clear' },
+                },
+              ];
+            case '?func-redef-pitch-clear':
+              return [
+                './pitch-import-loader.mjs',
+                {
+                  loader: './transform-loader.mjs',
+                  ident: 'static-redef-clear',
+                  options: { value: 'func-redef-clear' },
+                },
+              ];
+            case '?func-redef-pitch-override':
+              return [
+                './pitch-import-loader.mjs',
+                {
+                  loader: './transform-loader.mjs',
+                  ident: 'static-redef-override',
+                  options: { value: 'func-redef-override' },
+                  codeFilter: 'MARKER_B',
+                },
+              ];
+            default:
+              return [];
+          }
+        },
       },
       {
         test: /\.extract-js\.css$/,

@@ -1,4 +1,5 @@
 use std::{
+  borrow::Cow,
   fmt,
   ops::{Deref, DerefMut},
   sync::Arc,
@@ -13,7 +14,7 @@ use rspack_error::Result;
 use rspack_hash::{HashDigest, HashFunction, HashSalt, RspackHash, RspackHasher};
 use rspack_macros::MergeFrom;
 use rspack_regex::RspackRegex;
-use rspack_util::{MergeFrom, try_all, try_any};
+use rspack_util::{MergeFrom, fx_hash::FxDashMap, try_all, try_any};
 use rustc_hash::FxHashMap as HashMap;
 use smallvec::SmallVec;
 use smol_str::SmolStr;
@@ -1927,7 +1928,33 @@ pub struct ModuleOptions {
   pub rules: Vec<ModuleRule>,
   pub effects: Vec<ModuleRuleEffect>,
   pub loader_references: LoaderReferenceMap,
+  #[debug(skip)]
+  pub dynamic_loader_references: FxDashMap<SmolStr, Option<ModuleRuleUseLoader>>,
   pub parser: Option<ParserOptionsMap>,
   pub generator: Option<GeneratorOptionsMap>,
   pub no_parse: Option<ModuleNoParseRules>,
+}
+
+impl ModuleOptions {
+  pub fn get_loader_reference(&self, ident: &str) -> Option<Cow<'_, ModuleRuleUseLoader>> {
+    if let Some(entry) = self.dynamic_loader_references.get(ident) {
+      return entry.value().clone().map(Cow::Owned);
+    }
+    self.loader_references.get(ident).map(Cow::Borrowed)
+  }
+
+  pub fn record_dynamic_loader_reference(&self, loader: &ModuleRuleUseLoader) {
+    let Some(ident) = loader.ident.as_ref() else {
+      return;
+    };
+    if loader.options.is_some() || loader.metadata.is_some() {
+      self
+        .dynamic_loader_references
+        .insert(ident.clone(), Some(loader.clone()));
+    } else if self.loader_references.contains_key(ident.as_str()) {
+      self.dynamic_loader_references.insert(ident.clone(), None);
+    } else {
+      self.dynamic_loader_references.remove(ident.as_str());
+    }
+  }
 }

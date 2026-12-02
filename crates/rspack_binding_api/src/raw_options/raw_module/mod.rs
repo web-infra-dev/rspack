@@ -1236,6 +1236,7 @@ impl TryFrom<RawModuleOptions> for ModuleOptions {
       rules,
       effects,
       loader_references,
+      dynamic_loader_references: Default::default(),
       parser: value
         .parser
         .map(|x| {

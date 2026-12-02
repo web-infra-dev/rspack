@@ -2,7 +2,29 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { CssExtractRspackPlugin, rspack } from '@rspack/core';
-import { closeCompiler, runCompiler } from '@rspack/test-tools/helper/lifecycle';
+import {
+  closeCompiler,
+  runCompiler,
+} from '@rspack/test-tools/helper/lifecycle';
+
+async function assertBuild(
+  compiler,
+  name,
+  { cacheInfo, counterFile, counter, temp, outputFile = 'main.js', contains },
+) {
+  const stats = await runCompiler(compiler);
+  expect(stats.hasErrors()).toBe(false);
+  const { cacheInfo: actualCacheInfo } = stats.toJson({
+    all: false,
+    cacheInfo: true,
+  });
+  expect(actualCacheInfo?.[`${name}|loader`]).toEqual(cacheInfo);
+  expect(fs.readFileSync(counterFile, 'utf8')).toBe(counter);
+  const output = fs.readFileSync(path.join(temp, name, outputFile), 'utf8');
+  for (const text of contains) {
+    expect(output).toContain(text);
+  }
+}
 
 /** @type {import('@rspack/test-tools').TCompilerCaseConfig[]} */
 export default [
@@ -48,41 +70,23 @@ export default [
 
       const first = createCompiler('first');
       try {
-        const firstStats = await runCompiler(first);
-        expect(firstStats.hasErrors()).toBe(false);
-        const { cacheInfo: firstCacheInfo } = firstStats.toJson({
-          all: false,
-          cacheInfo: true,
+        await assertBuild(first, 'first', {
+          cacheInfo: { hits: 0, misses: 1, reused: 0, stores: 1 },
+          counterFile,
+          counter: 'x',
+          temp,
+          contains: ['inline-cached'],
         });
-        expect(firstCacheInfo?.['first|loader']).toEqual({
-          hits: 0,
-          misses: 1,
-          reused: 0,
-          stores: 1,
-        });
-        expect(fs.readFileSync(counterFile, 'utf8')).toBe('x');
-        expect(
-          fs.readFileSync(path.join(temp, 'first', 'main.js'), 'utf8'),
-        ).toContain('inline-cached');
 
         const second = createCompiler('second');
         try {
-          const secondStats = await runCompiler(second);
-          expect(secondStats.hasErrors()).toBe(false);
-          const { cacheInfo: secondCacheInfo } = secondStats.toJson({
-            all: false,
-            cacheInfo: true,
+          await assertBuild(second, 'second', {
+            cacheInfo: { hits: 1, misses: 0, reused: 1, stores: 0 },
+            counterFile,
+            counter: 'x',
+            temp,
+            contains: ['inline-cached'],
           });
-          expect(secondCacheInfo?.['second|loader']).toEqual({
-            hits: 1,
-            misses: 0,
-            reused: 1,
-            stores: 0,
-          });
-          expect(fs.readFileSync(counterFile, 'utf8')).toBe('x');
-          expect(
-            fs.readFileSync(path.join(temp, 'second', 'main.js'), 'utf8'),
-          ).toContain('inline-cached');
         } finally {
           await closeCompiler(second);
         }
@@ -139,47 +143,25 @@ export default [
 
       const first = createCompiler('first');
       try {
-        const firstStats = await runCompiler(first);
-        expect(firstStats.hasErrors()).toBe(false);
-        const { cacheInfo: firstCacheInfo } = firstStats.toJson({
-          all: false,
-          cacheInfo: true,
+        await assertBuild(first, 'first', {
+          cacheInfo: { hits: 0, misses: 3, reused: 0, stores: 3 },
+          counterFile,
+          counter: 'x',
+          temp,
+          outputFile: 'main.css',
+          contains: ['crimson', 'COLOR_SKIP'],
         });
-        expect(firstCacheInfo?.['first|loader']).toEqual({
-          hits: 0,
-          misses: 3,
-          reused: 0,
-          stores: 3,
-        });
-        expect(fs.readFileSync(counterFile, 'utf8')).toBe('x');
-        const firstCss = fs.readFileSync(
-          path.join(temp, 'first', 'main.css'),
-          'utf8',
-        );
-        expect(firstCss).toContain('crimson');
-        expect(firstCss).toContain('COLOR_SKIP');
 
         const second = createCompiler('second');
         try {
-          const secondStats = await runCompiler(second);
-          expect(secondStats.hasErrors()).toBe(false);
-          const { cacheInfo: secondCacheInfo } = secondStats.toJson({
-            all: false,
-            cacheInfo: true,
+          await assertBuild(second, 'second', {
+            cacheInfo: { hits: 3, misses: 0, reused: 3, stores: 0 },
+            counterFile,
+            counter: 'x',
+            temp,
+            outputFile: 'main.css',
+            contains: ['crimson', 'COLOR_SKIP'],
           });
-          expect(secondCacheInfo?.['second|loader']).toEqual({
-            hits: 3,
-            misses: 0,
-            reused: 3,
-            stores: 0,
-          });
-          expect(fs.readFileSync(counterFile, 'utf8')).toBe('x');
-          const secondCss = fs.readFileSync(
-            path.join(temp, 'second', 'main.css'),
-            'utf8',
-          );
-          expect(secondCss).toContain('crimson');
-          expect(secondCss).toContain('COLOR_SKIP');
         } finally {
           await closeCompiler(second);
         }
@@ -232,65 +214,38 @@ export default [
 
       const first = createCompiler('first', 'from-alias');
       try {
-        const firstStats = await runCompiler(first);
-        expect(firstStats.hasErrors()).toBe(false);
-        const { cacheInfo: firstCacheInfo } = firstStats.toJson({
-          all: false,
-          cacheInfo: true,
+        await assertBuild(first, 'first', {
+          cacheInfo: { hits: 0, misses: 1, reused: 0, stores: 1 },
+          counterFile,
+          counter: 'x',
+          temp,
+          contains: ['from-alias'],
         });
-        expect(firstCacheInfo?.['first|loader']).toEqual({
-          hits: 0,
-          misses: 1,
-          reused: 0,
-          stores: 1,
-        });
-        expect(fs.readFileSync(counterFile, 'utf8')).toBe('x');
-        expect(
-          fs.readFileSync(path.join(temp, 'first', 'main.js'), 'utf8'),
-        ).toContain('from-alias');
 
         const second = createCompiler('second', 'from-alias');
         try {
-          const secondStats = await runCompiler(second);
-          expect(secondStats.hasErrors()).toBe(false);
-          const { cacheInfo: secondCacheInfo } = secondStats.toJson({
-            all: false,
-            cacheInfo: true,
+          await assertBuild(second, 'second', {
+            cacheInfo: { hits: 1, misses: 0, reused: 1, stores: 0 },
+            counterFile,
+            counter: 'x',
+            temp,
+            contains: ['from-alias'],
           });
-          expect(secondCacheInfo?.['second|loader']).toEqual({
-            hits: 1,
-            misses: 0,
-            reused: 1,
-            stores: 0,
-          });
-          expect(fs.readFileSync(counterFile, 'utf8')).toBe('x');
-          expect(
-            fs.readFileSync(path.join(temp, 'second', 'main.js'), 'utf8'),
-          ).toContain('from-alias');
+
+          const third = createCompiler('third', 'from-alias-v2');
+          try {
+            await assertBuild(third, 'third', {
+              cacheInfo: { hits: 0, misses: 1, reused: 0, stores: 1 },
+              counterFile,
+              counter: 'xx',
+              temp,
+              contains: ['from-alias-v2'],
+            });
+          } finally {
+            await closeCompiler(third);
+          }
         } finally {
           await closeCompiler(second);
-        }
-
-        const third = createCompiler('third', 'from-alias-v2');
-        try {
-          const thirdStats = await runCompiler(third);
-          expect(thirdStats.hasErrors()).toBe(false);
-          const { cacheInfo: thirdCacheInfo } = thirdStats.toJson({
-            all: false,
-            cacheInfo: true,
-          });
-          expect(thirdCacheInfo?.['third|loader']).toEqual({
-            hits: 0,
-            misses: 1,
-            reused: 0,
-            stores: 1,
-          });
-          expect(fs.readFileSync(counterFile, 'utf8')).toBe('xx');
-          expect(
-            fs.readFileSync(path.join(temp, 'third', 'main.js'), 'utf8'),
-          ).toContain('from-alias-v2');
-        } finally {
-          await closeCompiler(third);
         }
       } finally {
         await closeCompiler(first);

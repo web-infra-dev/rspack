@@ -13,8 +13,8 @@ use sugar_path::SugarPath;
 
 use crate::{
   BoxLoader, BoxModule, CompilerOptions, Context, Dependency, DependencyCategory, DependencyType,
-  FactoryMeta, FuncUseCtx, GeneratorOptions, LoaderReferenceMap, MatchContext, ModuleExt,
-  ModuleFactory, ModuleFactoryCreateData, ModuleFactoryResult, ModuleIdentifier,
+  FactoryMeta, FuncUseCtx, GeneratorOptions, MatchContext, ModuleExt, ModuleFactory,
+  ModuleFactoryCreateData, ModuleFactoryResult, ModuleIdentifier, ModuleOptions,
   ModuleRuleEffectIndices, ModuleRuleEnforce, ModuleRuleUse, ModuleRuleUseLoader, ModuleType,
   NormalModule, ParserAndGenerator, ParserOptions, RawModule, ResolveArgs,
   ResolveOptionsWithDependencyType, ResolveResult, Resolver, ResolverFactory, ResourceData,
@@ -376,10 +376,10 @@ module.exports = "data:,";
         )
         .await?
     };
-    let loader_references = &self.options.module.loader_references;
+    let module_options = &self.options.module;
     let mut resolved_inline_loaders = Vec::with_capacity(inline_loaders.len());
     for r in inline_loaders {
-      let l = resolve_inline_loader(r, loader_references);
+      let l = resolve_inline_loader(r, module_options);
       resolved_inline_loaders.push(
         resolve_each_with_resolved_metadata(plugin_driver, &context, &loader_resolver, &l, data)
           .await?,
@@ -427,7 +427,11 @@ module.exports = "data:,";
               issuer: data.issuer.clone(),
               issuer_layer: data.issuer_layer.clone(),
             };
-            Cow::Owned(func_use(context).await?)
+            let uses = func_use(context).await?;
+            for loader in &uses {
+              module_options.record_dynamic_loader_reference(loader);
+            }
+            Cow::Owned(uses)
           }
         };
 
@@ -463,7 +467,7 @@ module.exports = "data:,";
             &self.options.context,
             &loader_resolver,
             l,
-            loader_references,
+            module_options,
             data,
           )
           .await?,
@@ -478,7 +482,7 @@ module.exports = "data:,";
             &self.options.context,
             &loader_resolver,
             l,
-            loader_references,
+            module_options,
             data,
           )
           .await?,
@@ -500,7 +504,7 @@ module.exports = "data:,";
             &self.options.context,
             &loader_resolver,
             l,
-            loader_references,
+            module_options,
             data,
           )
           .await?,
@@ -756,15 +760,13 @@ fn extract_loader_reference_ident(loader_request: &str) -> Option<Cow<'_, str>> 
 
 fn resolve_inline_loader<'a>(
   loader_request: &str,
-  loader_references: &'a LoaderReferenceMap,
+  module_options: &'a ModuleOptions,
 ) -> Cow<'a, ModuleRuleUseLoader> {
-  let reference = (!loader_references.is_empty())
-    .then(|| extract_loader_reference_ident(loader_request))
-    .flatten()
-    .and_then(|ident| loader_references.get(ident.as_ref()));
+  let reference = extract_loader_reference_ident(loader_request)
+    .and_then(|ident| module_options.get_loader_reference(ident.as_ref()));
   if let Some(reference) = reference {
     if reference.loader == loader_request {
-      return Cow::Borrowed(reference);
+      return reference;
     }
     return Cow::Owned(ModuleRuleUseLoader::new(
       loader_request.to_owned(),
@@ -781,19 +783,19 @@ fn resolve_inline_loader<'a>(
 
 fn resolve_loader_reference<'a>(
   loader: &'a ModuleRuleUseLoader,
-  loader_references: &'a LoaderReferenceMap,
+  module_options: &'a ModuleOptions,
 ) -> Cow<'a, ModuleRuleUseLoader> {
-  if loader.ident.is_some() || loader_references.is_empty() {
+  if loader.ident.is_some() {
     return Cow::Borrowed(loader);
   }
   let Some(ident) = extract_loader_reference_ident(&loader.loader) else {
     return Cow::Borrowed(loader);
   };
-  let Some(reference) = loader_references.get(ident.as_ref()) else {
+  let Some(reference) = module_options.get_loader_reference(ident.as_ref()) else {
     return Cow::Borrowed(loader);
   };
   if reference.loader == loader.loader && loader.metadata.is_none() {
-    return Cow::Borrowed(reference);
+    return reference;
   }
   // For bare `??ident` builtin rule consumers, JS config normalization still populates
   // default builtin options on `loader.options`; prefer the referenced definition's options
@@ -830,10 +832,10 @@ async fn resolve_each_with_metadata(
   context: &Context,
   loader_resolver: &Resolver,
   loader: &ModuleRuleUseLoader,
-  loader_references: &LoaderReferenceMap,
+  module_options: &ModuleOptions,
   data: &mut ModuleFactoryCreateData,
 ) -> Result<ResolvedLoader> {
-  let loader = resolve_loader_reference(loader, loader_references);
+  let loader = resolve_loader_reference(loader, module_options);
   resolve_each_with_resolved_metadata(plugin_driver, context, loader_resolver, &loader, data).await
 }
 
