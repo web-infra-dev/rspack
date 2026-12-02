@@ -4747,6 +4747,8 @@ dependencies = [
 name = "rspack_plugin_devtool"
 version = "0.103.5"
 dependencies = [
+ "base64",
+ "base64-simd 0.8.0",
  "cow-utils",
  "derive_more",
  "futures",

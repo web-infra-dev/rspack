@@ -1,10 +1,46 @@
 use std::io::{self, BufWriter};
 
+use base64::{
+  DecodeSliceError,
+  engine::{
+    DecodeMetadata, Engine, GeneralPurpose, GeneralPurposeConfig, general_purpose::STANDARD,
+  },
+  write::EncoderStringWriter,
+};
+use base64_simd::{AsOut, STANDARD_NO_PAD};
 use rspack_core::rspack_sources::SourceMap;
-use rspack_util::base64::StringEncoder;
 
 const URL_PLACEHOLDER: &str = "[url]";
 const DATA_URL_PREFIX: &str = "data:application/json;charset=utf-8;base64,";
+
+struct SimdBase64;
+
+impl Engine for SimdBase64 {
+  type Config = GeneralPurposeConfig;
+  type DecodeEstimate = <GeneralPurpose as Engine>::DecodeEstimate;
+
+  fn internal_encode(&self, input: &[u8], output: &mut [u8]) -> usize {
+    // The writer adds padding when it finishes the final input group.
+    STANDARD_NO_PAD.encode(input, output.as_out()).len()
+  }
+
+  fn internal_decoded_len_estimate(&self, input_len: usize) -> Self::DecodeEstimate {
+    STANDARD.internal_decoded_len_estimate(input_len)
+  }
+
+  fn internal_decode(
+    &self,
+    input: &[u8],
+    output: &mut [u8],
+    estimate: Self::DecodeEstimate,
+  ) -> Result<DecodeMetadata, DecodeSliceError> {
+    STANDARD.internal_decode(input, output, estimate)
+  }
+
+  fn config(&self) -> &Self::Config {
+    STANDARD.config()
+  }
+}
 
 pub(crate) fn source_map_data_url_size_hint(json_size: usize) -> usize {
   DATA_URL_PREFIX.len() + json_size.div_ceil(3) * 4
@@ -18,12 +54,11 @@ pub(crate) fn append_source_map_data_url(
   output.push_str(DATA_URL_PREFIX);
 
   // Collect small writes from the JSON serializer so the encoder gets full blocks.
-  let mut writer = BufWriter::with_capacity(json_size.min(8 * 1024), StringEncoder::new(output));
+  let encoder = EncoderStringWriter::from_consumer(output, &SimdBase64);
+  let mut writer = BufWriter::with_capacity(json_size.min(8 * 1024), encoder);
   source_map.write_json(&mut writer)?;
-  writer
-    .into_inner()
-    .map_err(|error| error.into_error())?
-    .finish();
+  let encoder = writer.into_inner().map_err(|error| error.into_error())?;
+  encoder.into_inner();
   Ok(())
 }
 
