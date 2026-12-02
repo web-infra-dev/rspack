@@ -566,7 +566,17 @@ export default {
 - **类型：** `'as-is' | 'camel-case' | 'camel-case-only' | 'dashes' | 'dashes-only'`
 - **默认值：** `'as-is'`
 
-自定义 CSS 导出名称如何导出到 JavaScript 模块，例如保留原样、转换为驼峰命名等等。
+`exportsConvention` 控制 CSS Modules 中的局部类名以哪些键名导出到 JavaScript。要修改样式表中生成的类名，请使用 [`localIdentName`](#cssautolocalidentname)。
+
+| 配置值              | `.foo-bar` 的导出键 | `.navItem` 的导出键   |
+| ------------------- | ------------------- | --------------------- |
+| `'as-is'`           | `foo-bar`           | `navItem`             |
+| `'camel-case'`      | `foo-bar`, `fooBar` | `navItem`             |
+| `'camel-case-only'` | `fooBar`            | `navItem`             |
+| `'dashes'`          | `foo-bar`           | `navItem`, `nav-item` |
+| `'dashes-only'`     | `foo-bar`           | `nav-item`            |
+
+例如，选择 `'camel-case'` 时，既可以用 `styles.fooBar`，也可以用 `styles['foo-bar']` 访问 `.foo-bar`。如果只需要 `styles.fooBar`，可以选择 `'camel-case-only'`。
 
 ```js title="rspack.config.mjs"
 export default {
@@ -579,6 +589,11 @@ export default {
   },
 };
 ```
+
+从 css-loader 迁移时，以下两种情况值得留意：
+
+- 对于 `.foo-bar`，css-loader 的 `'dashes'` 和 `'dashesOnly'` 都提供 `fooBar` 键。要为这个类保留相同的导出键，在 Rspack 中可以分别使用 `'camel-case'` 和 `'camel-case-only'`。
+- 对于 `.foo2bar`，从 css-loader 的 `'camelCaseOnly'` 切换到 Rspack 的 `'camel-case-only'` 后，导出键会从 `foo2Bar` 变为 `foo2bar`。
 
 ### ["css/auto"].exportsOnly
 

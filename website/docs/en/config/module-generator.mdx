@@ -567,7 +567,17 @@ export default {
 - **Type:** `'as-is' | 'camel-case' | 'camel-case-only' | 'dashes' | 'dashes-only'`
 - **Default:** `'as-is'`
 
-Customize how CSS export names are exported to javascript modules, such as keeping them as is, transforming them to camel case, etc.
+`exportsConvention` controls which JavaScript keys a CSS Module exports for each local class. To change the class name emitted in the stylesheet, use [`localIdentName`](#cssautolocalidentname).
+
+| Setting             | Keys for `.foo-bar` | Keys for `.navItem`   |
+| ------------------- | ------------------- | --------------------- |
+| `'as-is'`           | `foo-bar`           | `navItem`             |
+| `'camel-case'`      | `foo-bar`, `fooBar` | `navItem`             |
+| `'camel-case-only'` | `fooBar`            | `navItem`             |
+| `'dashes'`          | `foo-bar`           | `navItem`, `nav-item` |
+| `'dashes-only'`     | `foo-bar`           | `nav-item`            |
+
+For example, choose `'camel-case'` to access `.foo-bar` as either `styles.fooBar` or `styles['foo-bar']`. Choose `'camel-case-only'` if you only need `styles.fooBar`.
 
 ```js title="rspack.config.mjs"
 export default {
@@ -580,6 +590,11 @@ export default {
   },
 };
 ```
+
+When migrating from css-loader, check these two cases:
+
+- For `.foo-bar`, css-loader's `'dashes'` and `'dashesOnly'` both provide the key `fooBar`. Use `'camel-case'` and `'camel-case-only'`, respectively, to keep the same keys for this class in Rspack.
+- For `.foo2bar`, switching from css-loader's `'camelCaseOnly'` to Rspack's `'camel-case-only'` changes the key from `foo2Bar` to `foo2bar`.
 
 ### ["css/auto"].exportsOnly
 
