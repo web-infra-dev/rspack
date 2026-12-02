@@ -121,3 +121,36 @@ it("should preserve parallel metadata for functional Rule.use across importModul
 		parallel: false
 	});
 });
+
+it("should resolve metadata and builtin options for rule-level ??ident consumers", () => {
+	expect(require("./rule-shared-hit.rule-shared-js.js")).toEqual({
+		value: "shared-js-hit",
+		parallel: true
+	});
+	expect(require("./rule-shared-miss.rule-shared-js.js")).toEqual({
+		original: "rule-shared-miss"
+	});
+	expect(require("./rule-override-hit.rule-shared-override.js")).toEqual({
+		value: "shared-js-hit",
+		parallel: true
+	});
+	expect(require("./rule-override-miss.rule-shared-override.js")).toEqual({
+		original: "rule-override-miss"
+	});
+	expect(require("./rule-shared.rule-shared-swc.ts").default).toBe(42);
+});
+
+it("should resolve ??ident references in functional Rule.use without leaking static metadata onto redefinitions", () => {
+	expect(require("./func-consumer-hit.func-consumer-js.js")).toEqual({
+		value: "shared-js-hit",
+		parallel: true
+	});
+	expect(require("./func-consumer-miss.func-consumer-js.js")).toEqual({
+		original: "func-consumer-miss"
+	});
+	expect(require("./func-consumer.func-consumer-swc.ts").default).toBe(42);
+	expect(require("./func-redef.func-redef.js")).toEqual({
+		value: "func-redef",
+		parallel: false
+	});
+});

@@ -648,8 +648,7 @@ function createRawModuleRuleUsesImpl(
       use,
       `${path}[${index}]`,
       options.compiler,
-      hasLoaderMetadata,
-      parallel,
+      metadata,
       isFuncUse,
       isBuiltin,
     );
@@ -693,12 +692,12 @@ function resolveStringifyLoaders(
   use: RuleSetLoaderWithOptions,
   path: string,
   compiler: Compiler,
-  hasLoaderMetadata: boolean,
-  parallel: RawLoaderMetadata['parallel'],
+  metadata: RawLoaderMetadata | undefined,
   isFuncUse: boolean,
   isBuiltin: boolean,
 ): { loader: string; ident?: string } {
   const obj = parseResource(use.loader);
+  const hasLoaderMetadata = metadata !== undefined;
   let ident = use.ident;
   let declaredOptionlessIdent: string | undefined;
   let definedIdent: string | undefined;
@@ -734,16 +733,7 @@ function resolveStringifyLoaders(
     if (!ident) ident = '[[missing ident]]';
     compiler.__internal__ruleSet.references.set(ident, use.options);
     if (ident !== '[[missing ident]]') {
-      if (isFuncUse) {
-        const parallelKey = `${ident}$$parallelism`;
-        if (parallel !== undefined) {
-          compiler.__internal__ruleSet.references.set(parallelKey, parallel);
-        } else {
-          compiler.__internal__ruleSet.references.delete(parallelKey);
-        }
-      } else {
-        definedIdent = ident;
-      }
+      definedIdent = ident;
     }
   } else if (declaredOptionlessIdent) {
     // Record declared optionless idents (and overwrite any previous options) so
@@ -753,6 +743,20 @@ function resolveStringifyLoaders(
       undefined,
     );
     definedIdent = declaredOptionlessIdent;
+  }
+
+  if (definedIdent) {
+    if (
+      metadata &&
+      (metadata.codeFilter !== undefined || metadata.parallel !== undefined)
+    ) {
+      compiler.__internal__ruleSet.metadata.set(definedIdent, {
+        codeFilter: metadata.codeFilter,
+        parallel: metadata.parallel,
+      });
+    } else {
+      compiler.__internal__ruleSet.metadata.delete(definedIdent);
+    }
   }
 
   return {

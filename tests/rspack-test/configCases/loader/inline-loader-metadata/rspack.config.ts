@@ -51,6 +51,13 @@ export default defineConfig({
             codeFilter: 'MARKER_SHARED_JS',
             parallel: true,
           },
+          {
+            loader: './transform-loader.mjs',
+            ident: 'static-redef-target',
+            options: { value: 'static-redef' },
+            codeFilter: 'MARKER_STATIC_REDEF',
+            parallel: true,
+          },
         ],
       },
       {
@@ -58,6 +65,41 @@ export default defineConfig({
         use: [
           'builtin:swc-loader??shared-swc',
           './transform-loader.mjs??shared-js',
+        ],
+      },
+      {
+        test: /\.rule-shared-js\.js$/,
+        use: ['./transform-loader.mjs??shared-js'],
+      },
+      {
+        test: /\.rule-shared-override\.js$/,
+        use: [
+          {
+            loader: './transform-loader.mjs??shared-js',
+            codeFilter: 'MARKER_RULE_OVERRIDE',
+          },
+        ],
+      },
+      {
+        test: /\.rule-shared-swc\.ts$/,
+        use: ['builtin:swc-loader??shared-swc'],
+      },
+      {
+        test: /\.func-consumer-js\.js$/,
+        use: () => ['./transform-loader.mjs??shared-js'],
+      },
+      {
+        test: /\.func-consumer-swc\.ts$/,
+        use: () => ['builtin:swc-loader??shared-swc'],
+      },
+      {
+        test: /\.func-redef\.js$/,
+        use: () => [
+          {
+            loader: './transform-loader.mjs',
+            ident: 'static-redef-target',
+            options: { value: 'func-redef' },
+          },
         ],
       },
       {

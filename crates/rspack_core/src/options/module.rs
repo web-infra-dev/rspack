@@ -1699,9 +1699,10 @@ pub struct ModuleRuleUseLoaderInner {
   /// Loader options
   /// This only exists if the loader is a built-in loader.
   pub options: Option<String>,
-  /// Reference ident declared by a static rule use. Used to populate `ModuleOptions.loader_references`
-  /// and as a fallback `??{ident}` suffix in JS loader resolution when neither `loader` nor a resolved
-  /// alias supplies a query.
+  /// Reference ident declared by a rule use definition. Used to populate
+  /// `ModuleOptions.loader_references` for static rules, to distinguish definitions from bare
+  /// `??{ident}` reference consumers during loader resolution, and as a fallback `??{ident}`
+  /// suffix in JS loader resolution when neither `loader` nor a resolved alias supplies a query.
   pub ident: Option<SmolStr>,
   /// Shared per-rule metadata for caching and normal-stage filtering.
   pub metadata: Option<Arc<rspack_loader_runner::LoaderMetadata>>,

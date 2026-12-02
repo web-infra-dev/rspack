@@ -1075,6 +1075,21 @@ impl From<FuncUseCtx> for RawFuncUseCtx {
   }
 }
 
+fn into_module_rule_use_loader(rule_use: RawModuleRuleUse) -> ModuleRuleUseLoader {
+  let metadata = rule_use
+    .metadata
+    .and_then(|metadata| into_loader_metadata(&rule_use.loader, metadata));
+  ModuleRuleUseLoader::from(ModuleRuleUseLoaderInner {
+    loader: rule_use.loader,
+    options: rule_use.options,
+    ident: rule_use
+      .ident
+      .filter(|ident| !ident.is_empty())
+      .map(Into::into),
+    metadata,
+  })
+}
+
 impl RawModuleRule {
   fn into_rules(
     rules: Vec<Self>,
@@ -1097,18 +1112,7 @@ impl RawModuleRule {
         let uses = array
           .into_iter()
           .map(|rule_use| {
-            let metadata = rule_use
-              .metadata
-              .and_then(|metadata| into_loader_metadata(&rule_use.loader, metadata));
-            let use_loader = ModuleRuleUseLoader::from(ModuleRuleUseLoaderInner {
-              loader: rule_use.loader,
-              options: rule_use.options,
-              ident: rule_use
-                .ident
-                .filter(|ident| !ident.is_empty())
-                .map(Into::into),
-              metadata,
-            });
+            let use_loader = into_module_rule_use_loader(rule_use);
             if let Some(ident) = use_loader.ident.clone() {
               if use_loader.options.is_some() || use_loader.metadata.is_some() {
                 loader_references.insert(ident, use_loader.clone());
@@ -1128,12 +1132,7 @@ impl RawModuleRule {
             tsfn.call_with_sync(ctx.into()).await.map(|uses| {
               uses
                 .into_iter()
-                .map(|rule_use| {
-                  let metadata = rule_use
-                    .metadata
-                    .and_then(|metadata| into_loader_metadata(&rule_use.loader, metadata));
-                  ModuleRuleUseLoader::new(rule_use.loader, rule_use.options, metadata)
-                })
+                .map(into_module_rule_use_loader)
                 .collect::<Vec<_>>()
             })
           })
