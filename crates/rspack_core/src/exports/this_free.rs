@@ -1,9 +1,6 @@
 use rspack_intern::Atom;
 
-use crate::{
-  ExportNameOrSpec, ExportsInfoArtifact, ExportsInfoData, ExportsOfExportsSpec, ExportsSpec,
-  GetTargetResult, ModuleGraph, get_target,
-};
+use crate::{ExportsInfoArtifact, ExportsInfoData, GetTargetResult, ModuleGraph, get_target};
 
 pub fn is_this_free_export(
   exports_info: &ExportsInfoData,
@@ -34,14 +31,4 @@ pub fn is_this_free_export(
       .get_read_only_export_info_recursive(exports_info_artifact, names)
       .is_some_and(|export_info| export_info.this_free())
   })
-}
-
-pub fn clear_this_free(exports_spec: &mut ExportsSpec) {
-  if let ExportsOfExportsSpec::Names(names) = &mut exports_spec.exports {
-    for name in names {
-      if let ExportNameOrSpec::ExportSpec(spec) = name {
-        spec.this_free = None;
-      }
-    }
-  }
 }

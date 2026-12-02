@@ -5,7 +5,7 @@ use rspack_core::{
   EvaluatedInlinableValue, ExportInfo, ExportInfoData, ExportNameOrSpec, ExportProvided,
   ExportsInfo, ExportsInfoArtifact, ExportsInfoData, ExportsOfExportsSpec, ExportsSpec,
   GetTargetResult, Logger, ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection,
-  ModuleIdentifier, Nullable, Plugin, SideEffectsStateArtifact, clear_this_free, get_target,
+  ModuleIdentifier, Nullable, Plugin, SideEffectsStateArtifact, get_target,
   incremental::{self, IncrementalPasses},
 };
 use rspack_error::Result;
@@ -17,7 +17,6 @@ struct FlagDependencyExportsState<'a> {
   mg: &'a ModuleGraph,
   mg_cache: &'a ModuleGraphCacheArtifact,
   exports_info_artifact: &'a mut ExportsInfoArtifact,
-  hot: bool,
 }
 
 impl<'a> FlagDependencyExportsState<'a> {
@@ -25,12 +24,10 @@ impl<'a> FlagDependencyExportsState<'a> {
     mg: &'a ModuleGraph,
     mg_cache: &'a ModuleGraphCacheArtifact,
     exports_info_artifact: &'a mut ExportsInfoArtifact,
-    hot: bool,
   ) -> Self {
     Self {
       mg,
       mg_cache,
-      hot,
       exports_info_artifact,
     }
   }
@@ -82,7 +79,6 @@ impl<'a> FlagDependencyExportsState<'a> {
             self.mg,
             self.mg_cache,
             self.exports_info_artifact,
-            self.hot,
           )
           .unwrap_or_default();
           (module_id, exports_specs)
@@ -220,13 +216,8 @@ async fn finish_modules(
   };
   let module_graph_cache = compilation.module_graph_cache_artifact.clone();
 
-  FlagDependencyExportsState::new(
-    module_graph,
-    &module_graph_cache,
-    exports_info_artifact,
-    compilation.hot,
-  )
-  .apply(modules);
+  FlagDependencyExportsState::new(module_graph, &module_graph_cache, exports_info_artifact)
+    .apply(modules);
 
   Ok(())
 }
@@ -254,7 +245,6 @@ fn collect_module_exports_specs(
   mg: &ModuleGraph,
   mg_cache: &ModuleGraphCacheArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
-  hot: bool,
 ) -> Option<(Vec<(DependencyId, ExportsSpec)>, bool)> {
   let mgm = mg.module_graph_module_by_identifier(module_id)?;
   let all_dependencies = mgm.all_dependencies();
@@ -265,15 +255,12 @@ fn collect_module_exports_specs(
   let mut has_nested_exports = false;
   let mut res = Vec::with_capacity(all_dependencies.len());
   for id in all_dependencies.iter().copied() {
-    let Some(mut exports_spec) =
+    let Some(exports_spec) =
       mg.dependency_by_id(&id)
         .get_exports(mg, mg_cache, exports_info_artifact)
     else {
       continue;
     };
-    if hot {
-      clear_this_free(&mut exports_spec);
-    }
     has_nested_exports |= exports_spec.has_nested_exports();
     res.push((id, exports_spec));
   }

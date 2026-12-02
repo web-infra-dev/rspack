@@ -109,7 +109,7 @@ impl ESMImportSpecifierDependency {
   }
 
   fn is_this_free_call(&self, ids: &[Atom], compilation: &rspack_core::Compilation) -> bool {
-    if !self.call || !self.direct_import {
+    if compilation.hot || !self.call || !self.direct_import {
       return false;
     }
     let module_graph = compilation.get_module_graph();
