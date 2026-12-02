@@ -2,11 +2,9 @@ use std::borrow::Cow;
 
 use rspack_core::{
   Dependency, DependencyCodeGeneration, DependencyId, DependencyTemplate, ExportsType,
-  ExternalModule, FakeNamespaceObjectMode, ModuleGraph, ModuleIdentifier, ModuleReferenceOptions,
-  RuntimeGlobals, TemplateContext, TemplateReplaceSource, get_exports_type_with_strict,
-  property_access,
+  ExternalModule, FakeNamespaceObjectMode, ModuleGraph, ModuleReferenceOptions, RuntimeGlobals,
+  TemplateContext, TemplateReplaceSource, get_exports_type_with_strict, property_access,
 };
-use rspack_intern::Atom;
 use rspack_plugin_javascript::dependency::{DynamicImportSpecifierDependency, ImportDependency};
 use rspack_plugin_rslib::dyn_import_external::render_dyn_import_external_module;
 
@@ -189,37 +187,7 @@ fn render_lazy_commonjs_external_import(
 #[derive(Debug)]
 pub struct DynamicImportDependencyTemplate;
 
-enum ImportNamespace {
-  Runtime,
-  Concatenated,
-  ChunkExport(Atom),
-  Native,
-}
-
 impl DynamicImportDependencyTemplate {
-  fn namespace(
-    context: &TemplateContext,
-    target: ModuleIdentifier,
-    same_chunk: bool,
-  ) -> ImportNamespace {
-    if !context
-      .concatenation_scope
-      .as_ref()
-      .is_some_and(|scope| scope.is_module_concatenated(&target))
-    {
-      return ImportNamespace::Runtime;
-    }
-    if same_chunk {
-      return ImportNamespace::Concatenated;
-    }
-    context
-      .compilation
-      .build_chunk_graph_artifact
-      .get_dynamic_import_namespace_name(&target)
-      .cloned()
-      .map_or(ImportNamespace::Native, ImportNamespace::ChunkExport)
-  }
-
   /// Renders the dynamic-import promise expression for the resolved target.
   ///
   /// Returns `None` when the branch has already written the replacement into
@@ -332,35 +300,59 @@ impl DynamicImportDependencyTemplate {
       ))
     };
 
-    let target = ref_module.identifier();
-    Some(
-      match Self::namespace(code_generatable_context, target, already_in_chunk) {
-        ImportNamespace::Runtime => format!(
-          "{import_promise}{}",
-          then_expr(code_generatable_context, dep_id, request)
-        ),
-        ImportNamespace::Concatenated => {
-          let ns_ref = code_generatable_context
-            .concatenation_scope
-            .as_mut()
-            .expect("Concatenated import should have a concatenation scope")
-            .create_module_reference(
-              &target,
-              ModuleReferenceOptions {
-                ids: vec![],
-                call: false,
-                direct_import: true,
-                deferred_import: false,
-                asi_safe: Some(true),
-                ..Default::default()
-              },
-            );
-          format!("Promise.resolve({ns_ref})")
-        }
-        ImportNamespace::ChunkExport(name) => format!("{import_promise}.then(m => m.{name})"),
-        ImportNamespace::Native => import_promise.into_owned(),
-      },
-    )
+    let Some(concatenation_scope) = &mut code_generatable_context.concatenation_scope else {
+      // if we are not in a concatenation scope, then all its children are not scope hoisted as well
+      // we can safely use __rspack_require to fetch module
+      return Some(format!(
+        "{import_promise}{}",
+        then_expr(code_generatable_context, dep_id, request)
+      ));
+    };
+
+    let is_ref_module_concatenated =
+      concatenation_scope.is_module_concatenated(&ref_module.identifier());
+
+    if !is_ref_module_concatenated {
+      // if target is not in a concatenation scope, then all its children are not scope hoisted as well
+      // we can safely use __rspack_require to fetch module
+      return Some(format!(
+        "{import_promise}{}",
+        then_expr(code_generatable_context, dep_id, request)
+      ));
+    }
+
+    if already_in_chunk {
+      // Same chunk + scope hoisted: the module's variables are already in scope.
+      // Use a namespace module reference so the link phase resolves it to the
+      // module's namespace object (e.g., `Promise.resolve(dynamic_namespaceObject)`).
+      let ns_ref = concatenation_scope.create_module_reference(
+        &ref_module.identifier(),
+        ModuleReferenceOptions {
+          ids: vec![],
+          call: false,
+          direct_import: true,
+          deferred_import: false,
+          asi_safe: Some(true),
+          ..Default::default()
+        },
+      );
+      return Some(format!("Promise.resolve({ns_ref})"));
+    }
+
+    // Cross-chunk: check if the module needs namespace remapping (exports were renamed or namespace access)
+    let ns_name = code_generatable_context
+      .compilation
+      .build_chunk_graph_artifact
+      .get_dynamic_import_namespace_name(&ref_module.identifier());
+
+    if let Some(ns_name) = ns_name {
+      // Module's exports were renamed in the chunk or accessed as namespace.
+      // Use .then(m => m.<ns_name>) to get the correct module namespace.
+      Some(format!("{import_promise}.then(m => m.{ns_name})"))
+    } else {
+      // Module's exports are not renamed in the chunk — direct import works.
+      Some(import_promise.into_owned())
+    }
   }
 }
 
@@ -430,12 +422,19 @@ impl DependencyTemplate for ModernModuleImportSpecifierTemplate {
     ) else {
       return;
     };
-    // The native chunk namespace exposes its original export names.
-    if !matches!(
-      DynamicImportDependencyTemplate::namespace(context, target, issuer_chunk == target_chunk),
-      ImportNamespace::Native
-    ) {
-      source.replace(range.start, range.end, name.to_string(), None);
+    // A native cross-chunk import of a scope-hoisted module exposes the original names.
+    if issuer_chunk != target_chunk
+      && context
+        .concatenation_scope
+        .as_ref()
+        .is_some_and(|scope| scope.is_module_concatenated(&target))
+      && compilation
+        .build_chunk_graph_artifact
+        .get_dynamic_import_namespace_name(&target)
+        .is_none()
+    {
+      return;
     }
+    source.replace(range.start, range.end, name.to_string(), None);
   }
 }
