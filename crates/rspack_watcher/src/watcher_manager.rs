@@ -359,12 +359,12 @@ impl WatcherManager {
     self.mutate_and_prune(&norm, &mut |dw| {
       if !dw.has_explicit_directory_sub() {
         self.absent_dws.remove(&norm);
+        detach_parent = std::mem::take(&mut dw.watching_parent);
       }
       if !dw.is_active_directory() {
         dw.set_nested_watching(false);
         dw.cancel_scan();
         removed_subdirs = dw.clear_context_only_records();
-        detach_parent = std::mem::take(&mut dw.watching_parent);
         if dw.has_any_owner() {
           return false;
         }
@@ -379,8 +379,24 @@ impl WatcherManager {
       false
     });
 
-    if still_parent_owned && !is_watched_dir(&norm, self.follow_symlinks) {
-      self.handle_directory_removed(&norm);
+    if still_parent_owned {
+      let os_path = os_dir_path(&norm);
+      match std::fs::symlink_metadata(&os_path) {
+        Err(_) => self.handle_directory_removed(&norm),
+        Ok(meta)
+          if meta.is_dir()
+            || (self.follow_symlinks && meta.file_type().is_symlink() && os_path.is_dir()) => {}
+        Ok(_) => {
+          if let Some(parent) = DirectoryWatcher::owner(&norm) {
+            self.update_watcher(&parent, |dw| {
+              if dw.directories.remove(&norm) {
+                dw.directory_safe_times.remove(&norm);
+              }
+            });
+          }
+          self.unsubscribe_parents(vec![norm.clone()]);
+        }
+      }
     }
     if detach_parent {
       self.detach_parent_watch(&norm);
@@ -428,11 +444,11 @@ impl WatcherManager {
         if !dw.has_explicit_directory_sub() {
           dw.set_nested_watching(false);
           dw.cancel_scan();
+          detach_parent = std::mem::take(&mut dw.watching_parent);
           let subdirs = dw.clear_context_only_records();
           stack.extend(subdirs);
           if !dw.has_any_owner() {
             dw.last_watch_event = 0;
-            detach_parent = std::mem::take(&mut dw.watching_parent);
             true
           } else {
             false
@@ -470,12 +486,8 @@ impl WatcherManager {
         } else {
           dw.set_nested_watching(false);
           self.absent_dws.remove(&dir);
-          if !dw.has_any_owner() {
-            detach_parent = std::mem::take(&mut dw.watching_parent);
-            true
-          } else {
-            false
-          }
+          detach_parent = std::mem::take(&mut dw.watching_parent);
+          !dw.has_any_owner()
         }
       });
       if detach_parent {
@@ -757,18 +769,6 @@ impl WatcherManager {
       self.unsubscribe_parent(&subdir);
     }
   }
-}
-
-#[allow(dead_code)]
-fn is_watched_dir(norm: &InternedPath, follow_symlinks: bool) -> bool {
-  let os_path = os_dir_path(norm);
-  std::fs::symlink_metadata(&os_path).is_ok_and(|meta| {
-    if meta.file_type().is_symlink() {
-      follow_symlinks && os_path.is_dir()
-    } else {
-      meta.is_dir()
-    }
-  })
 }
 
 impl ContextLookup for WatcherManager {

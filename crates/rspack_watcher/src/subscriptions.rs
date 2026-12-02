@@ -448,14 +448,17 @@ pub(crate) fn collect_time_info_entries(
 
   for path in missing_dir_entries {
     let norm = normalize_dir_path(&path);
-    let already_emitted = dir_summaries
-      .get(&norm)
-      .is_some_and(|summary| summary.exists_on_disk && summary.logical_dirs.contains(&path));
-    if !already_emitted {
-      file_timestamps.push((
-        path_to_string(path.as_path()),
-        TimeInfoEntry::ExistenceOnlyTimeEntry,
-      ));
+    match dir_summaries.get(&norm) {
+      Some(summary) if summary.logical_dirs.contains(&path) => {}
+      Some(summary) if !summary.exists_on_disk => {
+        file_timestamps.push((path_to_string(path.as_path()), TimeInfoEntry::Null));
+      }
+      _ => {
+        file_timestamps.push((
+          path_to_string(path.as_path()),
+          TimeInfoEntry::ExistenceOnlyTimeEntry,
+        ));
+      }
     }
   }
 
