@@ -291,7 +291,7 @@ impl SubscriptionState {
 
     let mut deferred_prune = Vec::new();
     for path in removed_directories {
-      if let Some(norm) = self.manager.prune_directory(&path, defer_dir_prune) {
+      if let Some(norm) = self.manager.prune_directory(&path, defer_dir_prune).await {
         deferred_prune.push(norm);
       }
     }
@@ -357,7 +357,13 @@ pub(crate) fn collect_time_info_entries(
           missing_dir_entries.push(path.clone());
           continue;
         }
-        Some(rec) if rec.time.is_some() => {
+        Some(rec)
+          if rec.time.is_some()
+            && !(has_missing
+              && !has_file
+              && rec.reported == ReportedBaseline::Unknown
+              && dw.parent_watch_targets.contains(path)) =>
+        {
           let ft = rec.time.expect("checked is_some").narrowed();
           local_safe_time = local_safe_time.max(ft.safe_time);
           ft.to_time_info_entry()
@@ -382,11 +388,11 @@ pub(crate) fn collect_time_info_entries(
       }
     }
 
-    for (path, time) in &dw.parent_watch_targets {
+    for path in &dw.parent_watch_targets {
       if dw.has_file_or_missing_sub(path) || dw.context_files.contains(path) {
         continue;
       }
-      if let Some(ft) = *time {
+      if let Some(ft) = dw.files.get(path).and_then(|rec| rec.time) {
         let ft = ft.narrowed();
         local_safe_time = local_safe_time.max(ft.safe_time);
         file_timestamps.push((path_to_string(path.as_path()), ft.to_time_info_entry()));
