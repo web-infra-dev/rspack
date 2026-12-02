@@ -239,20 +239,32 @@ impl WatcherManager {
     }
   }
 
-  pub(crate) fn prune_file_record(&self, path: &InternedPath) {
+  pub(crate) fn prune_file_record(&self, path: &InternedPath, removed_kind: WatcherSubKind) {
     let Some(dir) = DirectoryWatcher::owner(path) else {
       return;
     };
+    let below_context = removed_kind == WatcherSubKind::File
+      && path
+        .ancestors()
+        .skip(1)
+        .any(|ancestor| self.is_explicit_context(&InternedPath::from(ancestor)));
     let mut detach_parent = false;
     self.mutate_and_prune(&dir, &mut |dw| {
+      let in_context = dw.context_files.contains(path) || dw.parent_watch_targets.contains(path);
       if !dw.has_file_or_missing_sub(path) {
-        if !dw.context_files.contains(path) && !dw.parent_watch_targets.contains(path) {
+        if !in_context {
           dw.files.remove(path);
         } else {
           dw.clear_file(path, FileRecord::clear_absent);
         }
+      } else if removed_kind == WatcherSubKind::File
+        && !dw.has_file_sub(path)
+        && !below_context
+        && !in_context
+      {
+        dw.clear_file(path, |record| record.time = None);
       }
-      reset_if_unowned(dw, &mut detach_parent)
+      dw.reset_if_unowned(&mut detach_parent)
     });
     if detach_parent {
       self.absent_dws.remove(&dir);
@@ -264,14 +276,14 @@ impl WatcherManager {
     let norm = normalize_dir_path(dir);
     let os_path = os_dir_path(&norm);
     let lstat = std::fs::symlink_metadata(&os_path).ok();
-    let is_symlink = lstat
-      .as_ref()
-      .is_some_and(|meta| meta.file_type().is_symlink());
-    let is_dir = if is_symlink {
-      os_path.is_dir()
-    } else {
-      lstat.as_ref().is_some_and(|meta| meta.is_dir())
-    };
+    let is_symlink = lstat.as_ref().is_some_and(|m| m.file_type().is_symlink());
+    let is_dir = lstat.as_ref().is_some_and(|m| {
+      if is_symlink {
+        os_path.is_dir()
+      } else {
+        m.is_dir()
+      }
+    });
 
     {
       let mut dw = self.watcher_mut(&norm);
@@ -367,7 +379,7 @@ impl WatcherManager {
       false
     });
 
-    if still_parent_owned && !os_dir_path(&norm).is_dir() {
+    if still_parent_owned && !is_watched_dir(&norm, self.follow_symlinks) {
       self.handle_directory_removed(&norm);
     }
     if detach_parent {
@@ -382,7 +394,7 @@ impl WatcherManager {
   pub(crate) fn prune_deferred(&self, candidates: Vec<InternedPath>) {
     for norm in candidates {
       let mut detach_parent = false;
-      self.mutate_and_prune(&norm, &mut |dw| reset_if_unowned(dw, &mut detach_parent));
+      self.mutate_and_prune(&norm, &mut |dw| dw.reset_if_unowned(&mut detach_parent));
       if detach_parent {
         self.detach_parent_watch(&norm);
       }
@@ -399,7 +411,7 @@ impl WatcherManager {
       if !dw.has_file_or_missing_sub(child) && !dw.context_files.contains(child) {
         dw.files.remove(child);
       }
-      reset_if_unowned(dw, &mut parent_detach)
+      dw.reset_if_unowned(&mut parent_detach)
     });
     if parent_detach {
       self.detach_parent_watch(&parent);
@@ -538,19 +550,6 @@ impl WatcherManager {
       })
       .map(|entry| entry.key().clone())
       .collect()
-  }
-
-  pub(crate) fn total_file_records(&self) -> usize {
-    self.directories.iter().map(|entry| entry.files.len()).sum()
-  }
-
-  #[cfg(feature = "testing")]
-  pub(crate) fn total_context_members(&self) -> usize {
-    self
-      .directories
-      .iter()
-      .map(|entry| entry.context_files.len() + entry.directories.len())
-      .sum()
   }
 }
 
@@ -761,20 +760,15 @@ impl WatcherManager {
 }
 
 #[allow(dead_code)]
-fn reset_if_unowned(dw: &mut DirectoryWatcher, detach_parent: &mut bool) -> bool {
-  if !dw.has_any_owner() {
-    dw.files.clear();
-    dw.context_files.clear();
-    dw.directories.clear();
-    dw.directory_safe_times.clear();
-    dw.removed_times.clear();
-    dw.last_watch_event = 0;
-    dw.cancel_scan();
-    *detach_parent = std::mem::take(&mut dw.watching_parent);
-    true
-  } else {
-    false
-  }
+fn is_watched_dir(norm: &InternedPath, follow_symlinks: bool) -> bool {
+  let os_path = os_dir_path(norm);
+  std::fs::symlink_metadata(&os_path).is_ok_and(|meta| {
+    if meta.file_type().is_symlink() {
+      follow_symlinks && os_path.is_dir()
+    } else {
+      meta.is_dir()
+    }
+  })
 }
 
 impl ContextLookup for WatcherManager {

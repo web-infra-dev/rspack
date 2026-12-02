@@ -2,8 +2,11 @@ use std::{ops::Deref, path::PathBuf, sync::Arc, time::SystemTime};
 
 use dashmap::setref::multiple::RefMulti;
 use rspack_error::Result;
-use rspack_paths::{InternedPath, InternedPathDashSet, InternedPathSet};
-use rspack_util::{fx_hash::FxHashMap, time::system_time_to_millis};
+use rspack_paths::{InternedPath, InternedPathDashSet};
+use rspack_util::{
+  fx_hash::{FxHashMap, FxHashSet},
+  time::system_time_to_millis,
+};
 
 use crate::{
   TimeInfoEntries, TimeInfoEntry,
@@ -153,14 +156,24 @@ impl SubscriptionState {
 
   pub(crate) fn index_sizes(&self) -> (usize, usize) {
     (
-      self.manager.total_file_records(),
+      self
+        .manager
+        .directories
+        .iter()
+        .map(|entry| entry.files.len())
+        .sum(),
       self.files.all.len() + self.directories.all.len() + self.missing.all.len(),
     )
   }
 
   #[cfg(feature = "testing")]
   pub(crate) fn context_index_len(&self) -> usize {
-    self.manager.total_context_members()
+    self
+      .manager
+      .directories
+      .iter()
+      .map(|entry| entry.context_files.len() + entry.directories.len())
+      .sum()
   }
 
   /// Apply incremental subscription diff to `WatcherManager`.
@@ -283,10 +296,12 @@ impl SubscriptionState {
       }
     }
     for path in removed_files {
-      self.manager.prune_file_record(&path);
+      self.manager.prune_file_record(&path, WatcherSubKind::File);
     }
     for path in removed_missing {
-      self.manager.prune_file_record(&path);
+      self
+        .manager
+        .prune_file_record(&path, WatcherSubKind::Missing);
     }
 
     Ok(SubscriptionDelta {
@@ -315,10 +330,8 @@ pub(crate) fn collect_time_info_entries(
   let mut dir_summaries: FxHashMap<InternedPath, DirSummary> =
     FxHashMap::with_capacity_and_hasher(dir_count, Default::default());
   let mut dw_safe_times: Vec<(InternedPath, u64)> = Vec::with_capacity(dir_count);
-  let mut present_files: InternedPathSet = InternedPathSet::default();
   let mut missing_dir_entries: Vec<InternedPath> = Vec::new();
   let mut untracked_files: Vec<(InternedPath, InternedPath)> = Vec::new();
-  let has_absent = !manager.absent_dws.is_empty();
   let mut has_absent_summary = false;
 
   for entry in manager.directories.iter() {
@@ -340,18 +353,12 @@ pub(crate) fn collect_time_info_entries(
       let record = dw.files.get(path);
       let info = match record {
         Some(rec) if matches!(rec.reported, ReportedBaseline::Directory(_)) => {
-          if has_absent {
-            present_files.insert(path.clone());
-          }
           missing_dir_entries.push(path.clone());
           continue;
         }
         Some(rec) if rec.time.is_some() => {
           let ft = rec.time.expect("checked is_some").narrowed();
           local_safe_time = local_safe_time.max(ft.safe_time);
-          if has_absent {
-            present_files.insert(path.clone());
-          }
           ft.to_time_info_entry()
         }
         _ if has_missing && !has_file => TimeInfoEntry::Null,
@@ -370,9 +377,6 @@ pub(crate) fn collect_time_info_entries(
       if let Some(ft) = dw.files.get(path).and_then(|rec| rec.time) {
         let ft = ft.narrowed();
         local_safe_time = local_safe_time.max(ft.safe_time);
-        if has_absent {
-          present_files.insert(path.clone());
-        }
         file_timestamps.push((path_to_string(path.as_path()), ft.to_time_info_entry()));
       }
     }
@@ -384,9 +388,6 @@ pub(crate) fn collect_time_info_entries(
       if let Some(ft) = dw.files.get(path).and_then(|rec| rec.time) {
         let ft = ft.narrowed();
         local_safe_time = local_safe_time.max(ft.safe_time);
-        if has_absent {
-          present_files.insert(path.clone());
-        }
         file_timestamps.push((path_to_string(path.as_path()), ft.to_time_info_entry()));
       }
     }
@@ -424,9 +425,6 @@ pub(crate) fn collect_time_info_entries(
         if ft.safe_time > 0 {
           dw_safe_times.push((dw_path, ft.safe_time));
         }
-        if has_absent {
-          present_files.insert(path.clone());
-        }
         ft.to_time_info_entry()
       });
     file_timestamps.push((path_to_string(path.as_path()), info));
@@ -450,7 +448,10 @@ pub(crate) fn collect_time_info_entries(
 
   for path in missing_dir_entries {
     let norm = normalize_dir_path(&path);
-    if !dir_summaries.contains_key(&norm) {
+    let already_emitted = dir_summaries
+      .get(&norm)
+      .is_some_and(|summary| summary.exists_on_disk && summary.logical_dirs.contains(&path));
+    if !already_emitted {
       file_timestamps.push((
         path_to_string(path.as_path()),
         TimeInfoEntry::ExistenceOnlyTimeEntry,
@@ -469,6 +470,16 @@ pub(crate) fn collect_time_info_entries(
     }
   }
 
+  let present_file_names: FxHashSet<String> = if dir_summaries.values().any(|s| !s.exists_on_disk) {
+    file_timestamps
+      .iter()
+      .filter(|(_, entry)| !matches!(entry, TimeInfoEntry::Null))
+      .map(|(name, _)| name.clone())
+      .collect()
+  } else {
+    FxHashSet::default()
+  };
+
   let mut directory_timestamps = TimeInfoEntries::with_capacity(dir_summaries.len());
   for summary in dir_summaries.into_values() {
     for logical in summary.logical_dirs {
@@ -482,7 +493,7 @@ pub(crate) fn collect_time_info_entries(
           },
         ));
       } else {
-        if !present_files.contains(&summary.norm) {
+        if !present_file_names.contains(&name) {
           file_timestamps.push((name.clone(), TimeInfoEntry::Null));
         }
         directory_timestamps.push((name, TimeInfoEntry::Null));

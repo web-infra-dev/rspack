@@ -390,4 +390,20 @@ impl DirectoryWatcher {
     self.removed_times.clear();
     removed_dirs
   }
+
+  #[allow(dead_code)]
+  pub(crate) fn reset_if_unowned(&mut self, detach_parent: &mut bool) -> bool {
+    if self.has_any_owner() {
+      return false;
+    }
+    self.files.clear();
+    self.context_files.clear();
+    self.directories.clear();
+    self.directory_safe_times.clear();
+    self.removed_times.clear();
+    self.last_watch_event = 0;
+    self.cancel_scan();
+    *detach_parent = std::mem::take(&mut self.watching_parent);
+    true
+  }
 }
