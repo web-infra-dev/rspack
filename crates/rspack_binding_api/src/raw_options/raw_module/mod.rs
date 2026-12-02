@@ -1069,11 +1069,7 @@ impl RawModuleRule {
             let metadata = rule_use
               .metadata
               .and_then(|metadata| into_loader_metadata(&rule_use.loader, metadata));
-            ModuleRuleUseLoader {
-              loader: rule_use.loader,
-              options: rule_use.options,
-              metadata,
-            }
+            ModuleRuleUseLoader::new(rule_use.loader, rule_use.options, metadata)
           })
           .collect::<Vec<_>>();
         Ok::<ModuleRuleUse, rspack_error::Error>(ModuleRuleUse::Array(uses))
@@ -1089,11 +1085,7 @@ impl RawModuleRule {
                   let metadata = rule_use
                     .metadata
                     .and_then(|metadata| into_loader_metadata(&rule_use.loader, metadata));
-                  ModuleRuleUseLoader {
-                    loader: rule_use.loader,
-                    options: rule_use.options,
-                    metadata,
-                  }
+                  ModuleRuleUseLoader::new(rule_use.loader, rule_use.options, metadata)
                 })
                 .collect::<Vec<_>>()
             })

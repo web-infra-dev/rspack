@@ -26,13 +26,16 @@ async fn lightningcss() {
           ..Default::default()
         },
         effect: ModuleRuleEffect {
-          r#use: ModuleRuleUse::Array(vec![ModuleRuleUseLoader {
-          loader: "builtin:lightningcss-loader".to_string(),
-          options: Some(json!({
-            "include": 1 // lower nesting syntax
-          }).to_string()),
-          metadata: None,
-        }]),
+          r#use: ModuleRuleUse::Array(vec![ModuleRuleUseLoader::new(
+            "builtin:lightningcss-loader".to_string(),
+            Some(
+              json!({
+                "include": 1 // lower nesting syntax
+              })
+              .to_string(),
+            ),
+            None,
+          )]),
           ..Default::default()
         },
         ..Default::default()
@@ -67,27 +70,30 @@ async fn swc() {
           ..Default::default()
         },
         effect: ModuleRuleEffect {
-          r#use: ModuleRuleUse::Array(vec![ModuleRuleUseLoader {
-          loader: "builtin:swc-loader".to_string(),
-          options: Some(json!({
-            "jsc": {
-              "parser": {
-                "syntax": "ecmascript",
-                "jsx": true,
-              },
-              "transform": {
-                "react": {
-                  "runtime": "classic",
-                  "pragma": "React.createElement",
-                  "pragmaFrag": "React.Fragment",
-                  "throwIfNamespace": true,
-                  "useBuiltins": false
+          r#use: ModuleRuleUse::Array(vec![ModuleRuleUseLoader::new(
+            "builtin:swc-loader".to_string(),
+            Some(
+              json!({
+                "jsc": {
+                  "parser": {
+                    "syntax": "ecmascript",
+                    "jsx": true,
+                  },
+                  "transform": {
+                    "react": {
+                      "runtime": "classic",
+                      "pragma": "React.createElement",
+                      "pragmaFrag": "React.Fragment",
+                      "throwIfNamespace": true,
+                      "useBuiltins": false
+                    }
+                  }
                 }
-              }
-            }
-          }).to_string()),
-          metadata: None,
-        }]),
+              })
+              .to_string(),
+            ),
+            None,
+          )]),
           ..Default::default()
         },
         ..Default::default()
@@ -123,32 +129,32 @@ async fn react_refresh() {
         },
         effect: ModuleRuleEffect {
           r#use: ModuleRuleUse::Array(vec![
-          ModuleRuleUseLoader {
-            loader: "builtin:react-refresh-loader".to_string(),
-            options: None,
-            metadata: None,
-          },
-          ModuleRuleUseLoader {
-          loader: "builtin:swc-loader".to_string(),
-          options: Some(json!({
-            "jsc": {
-              "parser": {
-                "syntax": "ecmascript",
-                "jsx": true,
-              },
-              "transform": {
-                "react": {
-                  "runtime": "classic",
-                  "pragma": "React.createElement",
-                  "pragmaFrag": "React.Fragment",
-                  "throwIfNamespace": true,
-                  "useBuiltins": false
-                }
-              }
-            }
-          }).to_string()),
-          metadata: None,
-        }]),
+            ModuleRuleUseLoader::new("builtin:react-refresh-loader".to_string(), None, None),
+            ModuleRuleUseLoader::new(
+              "builtin:swc-loader".to_string(),
+              Some(
+                json!({
+                  "jsc": {
+                    "parser": {
+                      "syntax": "ecmascript",
+                      "jsx": true,
+                    },
+                    "transform": {
+                      "react": {
+                        "runtime": "classic",
+                        "pragma": "React.createElement",
+                        "pragmaFrag": "React.Fragment",
+                        "throwIfNamespace": true,
+                        "useBuiltins": false
+                      }
+                    }
+                  }
+                })
+                .to_string(),
+              ),
+              None,
+            ),
+          ]),
           ..Default::default()
         },
         ..Default::default()
@@ -185,32 +191,32 @@ async fn preact_refresh() {
         },
         effect: ModuleRuleEffect {
           r#use: ModuleRuleUse::Array(vec![
-          ModuleRuleUseLoader {
-            loader: "builtin:preact-refresh-loader".to_string(),
-            options: None,
-            metadata: None,
-          },
-          ModuleRuleUseLoader {
-          loader: "builtin:swc-loader".to_string(),
-          options: Some(json!({
-            "jsc": {
-              "parser": {
-                "syntax": "ecmascript",
-                "jsx": true,
-              },
-              "transform": {
-                "react": {
-                  "runtime": "classic",
-                  "pragma": "Preact.h",
-                  "pragmaFrag": "Preact.Fragment",
-                  "throwIfNamespace": true,
-                  "useBuiltins": false
-                }
-              }
-            }
-          }).to_string()),
-          metadata: None,
-        }]),
+            ModuleRuleUseLoader::new("builtin:preact-refresh-loader".to_string(), None, None),
+            ModuleRuleUseLoader::new(
+              "builtin:swc-loader".to_string(),
+              Some(
+                json!({
+                  "jsc": {
+                    "parser": {
+                      "syntax": "ecmascript",
+                      "jsx": true,
+                    },
+                    "transform": {
+                      "react": {
+                        "runtime": "classic",
+                        "pragma": "Preact.h",
+                        "pragmaFrag": "Preact.Fragment",
+                        "throwIfNamespace": true,
+                        "useBuiltins": false
+                      }
+                    }
+                  }
+                })
+                .to_string(),
+              ),
+              None,
+            ),
+          ]),
           ..Default::default()
         },
         ..Default::default()

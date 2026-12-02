@@ -1690,8 +1690,8 @@ pub struct FuncUseCtx {
   pub issuer_layer: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-pub struct ModuleRuleUseLoader {
+#[derive(Debug)]
+pub struct ModuleRuleUseLoaderInner {
   /// Loader identifier with query and fragments
   /// Loader ident or query will be appended if it exists.
   pub loader: String,
@@ -1702,7 +1702,40 @@ pub struct ModuleRuleUseLoader {
   pub metadata: Option<Arc<rspack_loader_runner::LoaderMetadata>>,
 }
 
+#[derive(Debug, Clone)]
+pub struct ModuleRuleUseLoader {
+  inner: Arc<ModuleRuleUseLoaderInner>,
+}
+
+impl Deref for ModuleRuleUseLoader {
+  type Target = ModuleRuleUseLoaderInner;
+
+  fn deref(&self) -> &Self::Target {
+    &self.inner
+  }
+}
+
+impl From<ModuleRuleUseLoaderInner> for ModuleRuleUseLoader {
+  fn from(inner: ModuleRuleUseLoaderInner) -> Self {
+    Self {
+      inner: Arc::new(inner),
+    }
+  }
+}
+
 impl ModuleRuleUseLoader {
+  pub fn new(
+    loader: String,
+    options: Option<String>,
+    metadata: Option<Arc<rspack_loader_runner::LoaderMetadata>>,
+  ) -> Self {
+    Self::from(ModuleRuleUseLoaderInner {
+      loader,
+      options,
+      metadata,
+    })
+  }
+
   #[inline]
   pub fn cache(&self) -> bool {
     self
