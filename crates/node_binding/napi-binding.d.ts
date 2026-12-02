@@ -974,12 +974,6 @@ export interface JsLog {
   trace?: Array<string>
 }
 
-export interface JsModuleDescriptor {
-  identifier: string
-  name: string
-  id?: string | number | null
-}
-
 export interface JsModuleForIds {
   identifier: string
 }
@@ -993,7 +987,7 @@ export interface JsNormalModuleFactoryCreateModuleArgs {
 }
 
 export interface JsOriginRecord {
-  moduleDescriptor?: JsModuleDescriptor
+  module?: ModuleSnapshot
   loc: string
   request: string
 }
@@ -1432,7 +1426,7 @@ export interface JsStatsCompilation {
 
 export interface JsStatsError {
   name?: string
-  moduleDescriptor?: JsModuleDescriptor
+  module?: ModuleSnapshot
   message: string
   chunkName?: string
   code?: string
@@ -1504,27 +1498,19 @@ export interface JsStatsModuleData {
   nestedModuleListIds?: Uint32Array
 }
 
-export interface JsStatsModuleIssuer {
-  moduleDescriptor: JsModuleDescriptor
-}
-
 export interface JsStatsModuleProfile {
   factory: number
   building: number
 }
 
 export interface JsStatsModuleTrace {
-  origin: JsStatsModuleTraceModule
-  module: JsStatsModuleTraceModule
+  origin: ModuleSnapshot
+  module: ModuleSnapshot
   dependencies: Array<JsStatsModuleTraceDependency>
 }
 
 export interface JsStatsModuleTraceDependency {
   loc: string
-}
-
-export interface JsStatsModuleTraceModule {
-  moduleDescriptor: JsModuleDescriptor
 }
 
 export interface JsStatsOptimizationBailout {
@@ -1558,7 +1544,7 @@ export interface JsStatsOptions {
 }
 
 export interface JsStatsReasonTable {
-  moduleSnapshots: Array<JsModuleDescriptor>
+  modules: Array<ModuleSnapshot>
   originChunkCounts: Uint32Array
   originChunkCountWords: Uint32Array
   strings: Array<string>
@@ -1680,16 +1666,18 @@ export declare function moduleSetFactoryMeta(module: Module, factoryMeta: JsFact
 export declare function moduleSize(module: Module, ty?: string | null): number
 
 export interface ModuleSnapshot {
-  type: string
-  moduleType: string
+  type?: string
+  moduleType?: string
   layer?: string
-  size: number
-  sizes: Array<JsStatsSize>
-  built: boolean
-  codeGenerated: boolean
-  buildTimeExecuted: boolean
-  cached: boolean
-  moduleDescriptor?: JsModuleDescriptor
+  size?: number
+  sizes?: Array<JsStatsSize>
+  built?: boolean
+  codeGenerated?: boolean
+  buildTimeExecuted?: boolean
+  cached?: boolean
+  identifier?: string
+  name?: string
+  id?: string | number | null
   nameForCondition?: string
   preOrderIndex?: number
   postOrderIndex?: number
@@ -1705,8 +1693,8 @@ export interface ModuleSnapshot {
   optimizationBailout?: Array<string>
   depth?: number
   source?: string | Buffer
-  issuerDescriptor?: JsModuleDescriptor
-  issuerPath?: Array<JsStatsModuleIssuer>
+  issuer?: ModuleSnapshot
+  issuerPath?: Array<ModuleSnapshot>
 }
 
 /**
