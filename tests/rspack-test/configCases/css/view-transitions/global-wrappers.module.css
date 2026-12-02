@@ -1,15 +1,11 @@
-::view-transition-old(:global(rawHero)) {
+::view-transition-old(:global(rawHero)),
+::view-transition-old(:global(--rawDashed)),
+::view-transition-old(:global(.rawClass)),
+:global(::view-transition-old(rawWrapped)) {
   opacity: 0.1;
 }
 
-::view-transition-old(:global(--rawDashed)) {
-  opacity: 0.2;
-}
-
-::view-transition-old(:global(.rawClass)) {
-  opacity: 0.3;
-}
-
-:global(::view-transition-old(rawWrapped)) {
-  opacity: 0.4;
+:global .raw-host {
+  view-transition-name: local(scoped-in-global);
+  view-transition-class: raw-in-global;
 }

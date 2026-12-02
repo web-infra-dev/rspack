@@ -45,7 +45,7 @@ export default defineConfig({
         },
       },
       {
-        test: /style\.module\.css$/,
+        test: /(style|shared)\.module\.css$/,
         type: 'css/module',
         parser: { pure: true },
       },

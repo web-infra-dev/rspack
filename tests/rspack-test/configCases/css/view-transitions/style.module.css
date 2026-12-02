@@ -1,7 +1,21 @@
+@value localTarget: resolved-hero;
+@value localChain: localTarget;
+@value localDashed: --resolved-dashed;
+@value kwNone: none;
+@value multiClasses: cls-a cls-b;
+@value shared-hero as importedHero, shared-composed as importedComposed, shared-dashed as importedDashed from "./shared.module.css";
+
+:import("./shared.module.css") {
+  directHero: shared-hero;
+}
+
 .card {
   view-transition-name: hero;
   view-transition-group: card-group;
   view-transition-class: card-class fade-in !important;
+  view-transition-name: global(root);
+  view-transition-class: global(shared-vt) local(scoped-vt);
+  view-transition-name: --;
 }
 
 .reserved {
@@ -26,6 +40,19 @@
   view-transition-class: --fade;
 }
 
+.collision-ident {
+  view-transition-name: --collision-ident;
+}
+
+.value-card {
+  view-transition-name: localChain;
+  view-transition-group: localDashed;
+  view-transition-class: localChain kwNone;
+  view-transition-class: multiClasses;
+  view-transition-name: importedHero;
+  view-transition-class: importedDashed;
+}
+
 ::view-transition-group(hero) {
   animation-duration: 200ms;
 }
@@ -35,14 +62,37 @@
 }
 
 ::view-transition-old(hero),
-::view-transition-new(selector-only) {
-  animation-duration: 300ms;
-}
-
+::view-transition-new(selector-only),
 ::view-transition-old(*.card-class),
 ::view-transition-old(*.--fade),
 ::view-transition-old(--selector-only-dashed) {
-  opacity: 0.5;
+  animation-duration: 300ms;
+
+  &:only-child {
+    animation-duration: 450ms;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    &:only-child {
+      animation-name: none;
+    }
+  }
+}
+
+::view-transition-old(--),
+::view-transition-old(*.--) {
+  opacity: 0.9;
+}
+
+::view-transition-old(localChain),
+::view-transition-old(*.localChain),
+::view-transition-old(localDashed),
+::view-transition-old(*.localDashed),
+::view-transition-old(importedHero),
+::view-transition-new(importedComposed),
+::view-transition-old(*.importedDashed),
+::view-transition-old(directHero) {
+  opacity: 0.4;
 }
 
 ::view-transition-old(:local(local-wrapped)),

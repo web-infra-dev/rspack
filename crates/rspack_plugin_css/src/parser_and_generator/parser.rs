@@ -68,6 +68,9 @@ pub(super) struct CssModuleParser<'context> {
   current_icss_import_from: Option<String>,
   // Tracks imported CSS order for the cascade before chunk graph construction.
   composes_order: ComposesOrderState,
+  // Tracks view-transition selector ident ranges scoped by this parser so pure-mode
+  // checks can ignore `NotPure` warnings for selectors already localized here.
+  scoped_view_transition_selector_ranges: Vec<css_module_lexer::Range>,
   local_ident_options: OnceCell<LocalIdentOptions<'context>>,
 }
 
@@ -231,6 +234,20 @@ fn is_custom_property_name(value: &str) -> bool {
       .all(|c| !c.is_ascii_whitespace() && !matches!(c, b')' | b'(' | b'"' | b'\''))
 }
 
+fn is_simple_css_ident_start(ch: char) -> bool {
+  ch.is_ascii_alphabetic() || ch == '_' || ch >= '\u{80}'
+}
+
+fn is_simple_css_ident_char(ch: char) -> bool {
+  is_simple_css_ident_start(ch) || ch.is_ascii_digit() || ch == '-'
+}
+
+fn is_simple_css_identifier(value: &str) -> bool {
+  let rest = value.strip_prefix('-').unwrap_or(value);
+  let mut chars = rest.chars();
+  chars.next().is_some_and(is_simple_css_ident_start) && chars.all(is_simple_css_ident_char)
+}
+
 fn normalize_ident_name(name: &str) -> SmolStr {
   SmolStr::new(unescape_identifier(name).as_ref())
 }
@@ -302,6 +319,7 @@ impl<'context> CssModuleParser<'context> {
       icss_definitions: Default::default(),
       current_icss_import_from: None,
       composes_order: Default::default(),
+      scoped_view_transition_selector_ranges: Vec::new(),
       local_ident_options: OnceCell::new(),
     }
   }
@@ -309,33 +327,7 @@ impl<'context> CssModuleParser<'context> {
   pub async fn parse(mut self) -> Result<TWithDiagnosticArray<ParseResult>> {
     let mode = self.mode();
     let deps_source_code = self.source_code.clone();
-    let (deps, mut warnings) = css_module_lexer::collect_dependencies(&deps_source_code, mode);
-    // A view-transition name makes its selector local only when scoping is enabled.
-    // The lexer does not know the customIdents / dashedIdents parser options.
-    let allow_custom_view_transition = self.custom_idents();
-    let allow_dashed_view_transition = self.dashed_idents();
-    if !warnings.is_empty() && (allow_custom_view_transition || allow_dashed_view_transition) {
-      warnings.retain(|warning| {
-        if !matches!(
-          warning.kind(),
-          css_module_lexer::WarningKind::NotPure { .. }
-        ) {
-          return true;
-        }
-        let warning_range = warning.range();
-        !deps.iter().any(|dependency| match dependency {
-          css_module_lexer::Dependency::LocalViewTransition { range, dashed, .. } => {
-            let enabled = if *dashed {
-              allow_dashed_view_transition
-            } else {
-              allow_custom_view_transition
-            };
-            enabled && range.start >= warning_range.start && range.end <= warning_range.end
-          }
-          _ => false,
-        })
-      });
-    }
+    let (deps, warnings) = css_module_lexer::collect_dependencies(&deps_source_code, mode);
     let local_css_ident_declarations =
       self.collect_local_css_ident_declarations(deps.dependencies());
 
@@ -676,13 +668,9 @@ impl<'context> CssModuleParser<'context> {
       css_module_lexer::Dependency::LocalViewTransition {
         name,
         range,
-        dashed: false,
-      } => self.handle_optional_local_ident_declaration(self.custom_idents(), name, *range),
-      css_module_lexer::Dependency::LocalViewTransition {
-        name,
-        range,
-        dashed: true,
-      } => self.handle_optional_local_dashed_ident_declaration(self.dashed_idents(), name, *range),
+        kind,
+        dashed,
+      } => self.handle_local_view_transition(name, *range, *kind, *dashed),
       css_module_lexer::Dependency::LocalContainer { name, range, .. } => self
         .handle_optional_local_ident_usage_or_icss(
           self.container() && local_css_ident_declarations.has_container(name),
@@ -726,7 +714,7 @@ impl<'context> CssModuleParser<'context> {
       }
       css_module_lexer::Dependency::LocalVarDecl { name, range, .. }
       | css_module_lexer::Dependency::LocalPropertyDecl { name, range, .. } => {
-        self.handle_optional_local_var_declaration(self.dashed_idents(), name, *range)
+        self.handle_optional_local_dashed_ident_declaration(self.dashed_idents(), name, *range)
       }
     }
   }
@@ -1133,16 +1121,68 @@ impl<'context> CssModuleParser<'context> {
     Ok(())
   }
 
-  fn handle_optional_local_var_declaration(
+  fn handle_local_view_transition(
     &mut self,
-    enabled: bool,
     name: &str,
     range: css_module_lexer::Range,
+    kind: css_module_lexer::ViewTransitionKind,
+    dashed: bool,
   ) -> Result<()> {
-    if !enabled {
-      return Ok(());
+    let mut scoped = false;
+    if dashed {
+      if self.dashed_idents() {
+        self.handle_local_var_declaration(name, range.start, range.end)?;
+        scoped = true;
+      }
+    } else if let Some((binding_dependency, binding_import)) = self
+      .icss_definitions
+      .get(name)
+      .filter(|binding| matches!(binding.interpolation, IcssInterpolation::Identifier))
+      .map(|binding| (binding.dependency, binding.import))
+    {
+      if binding_import.is_some() {
+        self.add_icss_symbol(name, range, CssIcssSymbolKind::IcssSelectorReference);
+        scoped = self.custom_idents() || self.dashed_idents();
+      } else if let Some((target_name, target_kind)) = self
+        .literal_definition(binding_dependency)
+        .map(str::trim)
+        .and_then(|resolved| {
+          if let Some(dashed_name) = resolved
+            .strip_prefix("--")
+            .filter(|name| !name.is_empty() && name.chars().all(is_simple_css_ident_char))
+          {
+            self
+              .dashed_idents()
+              .then(|| (dashed_name.to_owned(), LocalCssIdentKind::DashedIdent))
+          } else if is_simple_css_identifier(resolved)
+            && !kind.is_reserved_ident(resolved)
+            && self.custom_idents()
+          {
+            Some((resolved.to_owned(), LocalCssIdentKind::Ident))
+          } else {
+            None
+          }
+        })
+      {
+        let id = self.ensure_local_ident_entry(&target_name, target_kind);
+        self.add_dependency(CssIcssSymbolDependency::new(
+          id,
+          (range.start, range.end).into(),
+          CssIcssSymbolKind::LocalReference,
+        ));
+        scoped = true;
+      } else {
+        self.add_icss_symbol(name, range, CssIcssSymbolKind::IcssReference);
+      }
+    } else if self.custom_idents() {
+      self.handle_local_ident_declaration(name, range.start, range.end)?;
+      scoped = true;
     }
-    self.handle_local_var_declaration(name, range.start, range.end)
+
+    if scoped && kind == css_module_lexer::ViewTransitionKind::Selector {
+      self.scoped_view_transition_selector_ranges.push(range);
+    }
+    Ok(())
   }
 
   fn handle_optional_local_dashed_ident_declaration(
@@ -1234,12 +1274,38 @@ impl<'context> CssModuleParser<'context> {
     }
   }
 
-  fn ensure_local_definition(
-    &mut self,
-    name: &str,
-    kind: LocalCssIdentKind,
-    declared: bool,
-  ) -> DependencyId {
+  fn is_custom_property_export(&self, mut id: DependencyId) -> bool {
+    loop {
+      if let Some(import) = self
+        .dependencies
+        .get(&id)
+        .and_then(|dep| dep.downcast_ref::<CssIcssImportDependency>())
+      {
+        return import.local_name().starts_with("--");
+      }
+      let Some(dep) = self.definition(id) else {
+        return false;
+      };
+      if dep.kind == CssExportKind::LocalDashedIdent
+        || dep.value.starts_with("--")
+        || dep
+          .value
+          .strip_prefix("_--")
+          .is_some_and(is_custom_property_name)
+      {
+        return true;
+      }
+      let [reference] = dep.references.as_slice() else {
+        return false;
+      };
+      if !dep.value.is_empty() || reference.range.start != 0 || reference.range.end != 0 {
+        return false;
+      }
+      id = reference.dependency_id;
+    }
+  }
+
+  fn ensure_local_ident_entry(&mut self, name: &str, kind: LocalCssIdentKind) -> DependencyId {
     let existing = match kind {
       LocalCssIdentKind::Ident => self
         .local_ident_definitions
@@ -1252,56 +1318,54 @@ impl<'context> CssModuleParser<'context> {
         }),
       LocalCssIdentKind::DashedIdent => self.local_dashed_ident_definitions.get(name).copied(),
     };
-    let id = if let Some(id) = existing {
-      id
-    } else {
-      let ident = self.get_local_ident_options().get_local_ident(name);
-      let ident = match kind {
-        LocalCssIdentKind::Ident => ident,
-        LocalCssIdentKind::DashedIdent => {
-          format!("--{}", ident.strip_prefix("_--").unwrap_or(&ident))
-        }
-      };
-      let export_kind = match kind {
-        LocalCssIdentKind::Ident => CssExportKind::LocalIdent,
-        LocalCssIdentKind::DashedIdent => CssExportKind::LocalDashedIdent,
-      };
-      let id = self.add_dependency(CssIcssExportDependency::new(
-        name.into(),
-        ident.into(),
-        vec![],
-        export_kind,
-        None,
-      ));
-      match kind {
-        LocalCssIdentKind::Ident => self.local_ident_definitions.insert(name.into(), id),
-        LocalCssIdentKind::DashedIdent => {
-          self.local_dashed_ident_definitions.insert(name.into(), id)
-        }
-      };
-      id
+    if let Some(id) = existing {
+      return id;
+    }
+    let ident = self.get_local_ident_options().get_local_ident(name);
+    let ident = match kind {
+      LocalCssIdentKind::Ident => ident,
+      LocalCssIdentKind::DashedIdent => {
+        format!("--{}", ident.strip_prefix("_--").unwrap_or(&ident))
+      }
     };
+    let export_kind = match kind {
+      LocalCssIdentKind::Ident => CssExportKind::LocalIdent,
+      LocalCssIdentKind::DashedIdent => CssExportKind::LocalDashedIdent,
+    };
+    let id = self.add_dependency(CssIcssExportDependency::new(
+      name.into(),
+      ident.into(),
+      vec![],
+      export_kind,
+      None,
+    ));
+    match kind {
+      LocalCssIdentKind::Ident => self.local_ident_definitions.insert(name.into(), id),
+      LocalCssIdentKind::DashedIdent => self.local_dashed_ident_definitions.insert(name.into(), id),
+    };
+    id
+  }
+
+  fn ensure_local_definition(
+    &mut self,
+    name: &str,
+    kind: LocalCssIdentKind,
+    declared: bool,
+  ) -> DependencyId {
+    let id = self.ensure_local_ident_entry(name, kind);
     if declared {
       self.definition_mut(id).can_mangle = Some(true);
       self.css_local_names.insert(name.into(), id);
     }
     let mut appended = FxHashMap::default();
     for alias in export_locals_convention(name, self.convention()) {
-      let custom_export = self
-        .css_exports
-        .get(alias.as_str())
-        .and_then(|id| self.definition(*id))
-        .is_some_and(|dep| {
-          dep.value.starts_with("--")
-            || dep
-              .value
-              .strip_prefix("_--")
-              .is_some_and(is_custom_property_name)
-        });
-      if kind == LocalCssIdentKind::Ident && custom_export {
-        continue;
-      }
       let export = if let Some(previous) = self.css_exports.get(alias.as_str()).copied() {
+        let previous_is_custom = self.is_custom_property_export(previous);
+        if (kind == LocalCssIdentKind::Ident && previous_is_custom)
+          || (kind == LocalCssIdentKind::DashedIdent && !previous_is_custom)
+        {
+          continue;
+        }
         if self.contains_local_definition(previous, id) {
           continue;
         }
@@ -1435,22 +1499,10 @@ impl<'context> CssModuleParser<'context> {
 
     let mut appended = FxHashMap::default();
     for alias in export_locals_convention(name, self.convention()) {
-      let custom_export = self
-        .css_exports
-        .get(alias.as_str())
-        .and_then(|id| self.definition(*id))
-        .is_some_and(|dep| {
-          dep.value.starts_with("--")
-            || dep
-              .value
-              .strip_prefix("_--")
-              .is_some_and(is_custom_property_name)
-        });
-      if custom_export {
-        continue;
-      }
       let export = if let Some(previous) = self.css_exports.get(alias.as_str()).copied() {
-        if self.contains_local_definition(previous, selector_id) {
+        if self.is_custom_property_export(previous)
+          || self.contains_local_definition(previous, selector_id)
+        {
           continue;
         }
         let previous_definition = self
@@ -1833,9 +1885,26 @@ impl<'context> CssModuleParser<'context> {
     (!request.trim().is_empty()).then_some(request)
   }
 
+  fn is_scoped_view_transition_selector(&self, warning_range: &css_module_lexer::Range) -> bool {
+    let idx = self
+      .scoped_view_transition_selector_ranges
+      .partition_point(|range| range.start < warning_range.start);
+    self
+      .scoped_view_transition_selector_ranges
+      .get(idx)
+      .is_some_and(|range| range.end <= warning_range.end)
+  }
+
   fn add_warnings(&mut self, warnings: Vec<css_module_lexer::Warning>) {
     for warning in warnings {
       let range = warning.range();
+      if matches!(
+        warning.kind(),
+        css_module_lexer::WarningKind::NotPure { .. }
+      ) && self.is_scoped_view_transition_selector(range)
+      {
+        continue;
+      }
       let error = css_parsing_traceable_error(
         &self.source_code,
         range.start,

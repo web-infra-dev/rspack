@@ -3,10 +3,8 @@
   view-transition-class: only-custom-class;
 }
 
-::view-transition-old(only-custom) {
+::view-transition-old(only-custom),
+::view-transition-old(*.only-custom-class),
+::view-transition-old(only-custom.--raw-dashed-class) {
   opacity: 0.5;
-}
-
-::view-transition-old(*.only-custom-class) {
-  opacity: 0.6;
 }
