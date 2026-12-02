@@ -64,7 +64,6 @@ export default function () {
     const declaredShareScopes =
       runtimeRequire.initializeSharingData?.declaredShareScopes;
     if (declaredShareScopes !== undefined) {
-      runtimeRequire.federation.declaredShareScopes = declaredShareScopes;
       if (!supportsSharedIdentity) {
         // Preserve precise diagnostics on the rejection path without scanning
         // provider and consumer records on every supported runtime startup.
@@ -94,6 +93,15 @@ export default function () {
           'Module Federation layered sharing requires an implementation whose bundlerRuntime.supportsSharedIdentity is true; the installed runtime cannot preserve this shared identity.',
         );
       }
+      if (
+        runtimeRequire.federation.bundlerRuntime.supportsDeclaredShareScopes !==
+        true
+      ) {
+        throw new Error(
+          'Module Federation declared share scopes require an implementation whose bundlerRuntime.supportsDeclaredShareScopes is true. Upgrade the aligned Module Federation runtime family; the installed runtime cannot preserve this sharing contract.',
+        );
+      }
+      runtimeRequire.federation.declaredShareScopes = declaredShareScopes;
     }
     if (!supportsSharedIdentity) {
       for (const [shareKey, entries] of Object.entries(
