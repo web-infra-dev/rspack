@@ -306,7 +306,7 @@ impl SplitChunksPlugin {
       module_group_map
         .par_iter_mut()
         .for_each(|(_, module_group)| module_group.prepare_modules_for_sizes_and_compare());
-      self.ensure_min_size_fit(&mut module_group_map, &module_sizes);
+      self.ensure_min_size_fit(compilation, &mut module_group_map, &module_sizes);
 
       while let Some((module_group_key, mut module_group)) =
         self.find_best_module_group(&mut module_group_map, &module_sizes)
@@ -441,10 +441,11 @@ impl SplitChunksPlugin {
 
           // Max-request pruning and chunk conditions can change the module subset, so size checks
           // performed before selecting `used_chunks` are no longer sufficient.
-          if min_size::remove_min_size_violating_modules(
+          if self.remove_min_size_violating_modules(
             &module_group_key,
             &mut module_group,
             cache_group,
+            compilation,
             &module_sizes,
           ) {
             tracing::trace!(
@@ -497,6 +498,21 @@ impl SplitChunksPlugin {
             cache_group.min_chunks
           );
           continue;
+        }
+
+        // A group below `minSize` is only kept when reusing an existing chunk actually removes
+        // copies from at least one other chunk. If max-request or chunk-condition pruning leaves
+        // no consumer chunks (`used_chunks`), skip it instead of mutating the destination chunk.
+        if is_reuse_existing_chunk_with_all_modules && used_chunks.is_empty() {
+          drop(used_chunks);
+          if min_size::violates_min_size(&mut module_group, cache_group, &module_sizes) {
+            tracing::trace!(
+              "ModuleGroup({module_group_key}) is skipped because all consumer chunks were pruned and it violates min_size {:#?}",
+              cache_group.min_size,
+            );
+            continue;
+          }
+          used_chunks = Cow::Owned(FxHashSet::default());
         }
 
         if removed_unused_sources
@@ -607,6 +623,7 @@ impl SplitChunksPlugin {
         self.split_from_original_chunks(&used_chunks, new_chunk, compilation);
 
         self.remove_all_modules_from_other_module_groups(
+          compilation,
           &placed_module_chunks,
           &mut module_group_map,
           &module_sizes,

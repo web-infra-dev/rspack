@@ -36,7 +36,6 @@ use crate::{
     ChunkFilter, ModuleChunkMap, ModuleSizes, is_default_module_layer_filter,
     is_default_module_type_filter,
   },
-  min_size::remove_min_size_violating_modules,
   module_group::{
     CandidateUpdate, IndexedCacheGroup, ModuleGroup, ModuleGroupKey, compare_entries,
   },
@@ -165,6 +164,21 @@ impl IntersectionPreparation<'_> {
       CacheGroupTest::Fn(_) | CacheGroupTest::Enabled => true,
     }) {
       return 0;
+    }
+    if groups.iter().any(|group| group.reuse_existing_chunk) {
+      let chunk_graph = &self.compilation.build_chunk_graph_artifact.chunk_graph;
+      let module_chunks = chunk_graph.get_module_chunks(*module);
+      if module_chunks.len() > 1
+        && module_chunks.iter().any(|chunk| {
+          chunk_graph.get_number_of_entry_modules(chunk) == 0
+            && chunk_graph
+              .get_chunk_modules_identifier(chunk)
+              .iter()
+              .all(|m| chunk_graph.get_module_chunks(*m).len() > 1)
+        })
+      {
+        return u64::MAX;
+      }
     }
     let sizes = self
       .module_sizes
@@ -1425,6 +1439,7 @@ impl SplitChunksPlugin {
   // #[tracing::instrument(skip_all)]
   pub(crate) fn remove_all_modules_from_other_module_groups(
     &self,
+    compilation: &Compilation,
     placed_module_chunks: &ModuleChunkMap,
     module_group_map: &mut ModuleGroupMap,
     module_sizes: &ModuleSizes,
@@ -1466,7 +1481,13 @@ impl SplitChunksPlugin {
         // that the `min_chunks` and `min_size` validation is not satisfied anymore.
 
         // Validate `min_size` again
-        if remove_min_size_violating_modules(key, other_module_group, cache_group, module_sizes) {
+        if self.remove_min_size_violating_modules(
+          key,
+          other_module_group,
+          cache_group,
+          compilation,
+          module_sizes,
+        ) {
           tracing::trace!(
             "{key} is deleted for violating min_size {:#?}",
             cache_group.min_size,
