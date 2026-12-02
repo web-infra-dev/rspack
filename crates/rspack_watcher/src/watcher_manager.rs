@@ -18,7 +18,7 @@ use tokio::sync::Semaphore;
 use crate::{
   directory_watcher::{DirectoryWatcher, WatcherSubKind},
   ignored::IgnoredMatcher,
-  time::{FileRecord, FileTime, ReportedBaseline, metadata_mtime},
+  time::{FileRecord, FileTime, ReportedBaseline},
 };
 
 const MAX_CONCURRENT_SCANS: usize = 16;
@@ -297,7 +297,7 @@ impl WatcherManager {
     if is_dir {
       self.absent_dws.remove(&norm);
       if is_symlink {
-        self.attach_symlink_parent_watch(&norm, lstat.as_ref().and_then(metadata_mtime), false);
+        self.attach_symlink_parent_watch(&norm, false);
       }
     } else {
       self.absent_dws.insert(norm.clone());
@@ -309,21 +309,15 @@ impl WatcherManager {
   pub(crate) fn attach_symlink_parent_watch(
     &self,
     norm: &InternedPath,
-    mtime: Option<SystemTime>,
     require_explicit: bool,
   ) -> bool {
     let Some(parent) = DirectoryWatcher::owner(norm) else {
       return true;
     };
-    {
-      let mut parent_dw = self.watcher_mut(&parent);
-      parent_dw.parent_watch_targets.insert(norm.clone());
-      if let Some(mtime) = mtime
-        && parent_dw.files.get(norm).and_then(|r| r.time).is_none()
-      {
-        parent_dw.set_file_time(norm, mtime, true, true);
-      }
-    }
+    self
+      .watcher_mut(&parent)
+      .parent_watch_targets
+      .insert(norm.clone());
     let attached = !self.is_closed()
       && self.directories.get_mut(norm).is_some_and(|mut dw| {
         if require_explicit && !dw.has_explicit_directory_sub() {
@@ -489,14 +483,6 @@ impl WatcherManager {
       dw.parent_watch_targets.remove(child);
       if !dw.has_file_or_missing_sub(child) && !dw.context_files.contains(child) {
         dw.files.remove(child);
-      } else if !dw.has_file_sub(child)
-        && !dw.context_files.contains(child)
-        && dw
-          .files
-          .get(child)
-          .is_some_and(|r| r.reported == ReportedBaseline::Unknown)
-      {
-        dw.clear_file(child, |record| record.time = None);
       }
       dw.reset_if_unowned(&mut parent_detach)
     });

@@ -357,13 +357,7 @@ pub(crate) fn collect_time_info_entries(
           missing_dir_entries.push(path.clone());
           continue;
         }
-        Some(rec)
-          if rec.time.is_some()
-            && !(has_missing
-              && !has_file
-              && rec.reported == ReportedBaseline::Unknown
-              && dw.parent_watch_targets.contains(path)) =>
-        {
+        Some(rec) if rec.time.is_some() => {
           let ft = rec.time.expect("checked is_some").narrowed();
           local_safe_time = local_safe_time.max(ft.safe_time);
           ft.to_time_info_entry()
