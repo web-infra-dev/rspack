@@ -169,7 +169,7 @@ impl ProvideSharedPlugin {
         .and_then(|d| d.get("version"))
         .and_then(|v| v.as_str())
         .map(|v| v.to_string())
-        .or_else(|| Self::find_parent_package_version(description.path(), share_key));
+        .or_else(|| Self::find_parent_package_version(description.path().as_std_path(), share_key));
 
       if let Some(version) = version {
         self.resolved_provide_map.write().await.insert(
@@ -190,7 +190,7 @@ impl ProvideSharedPlugin {
           title.to_string(),
           format!(
             "{error_header} No version in description file (usually package.json). Add version to description file {}, or manually specify version in shared config. shared module {key} -> {resource}",
-            description.path().display()
+            description.path()
           ),
         ));
       }

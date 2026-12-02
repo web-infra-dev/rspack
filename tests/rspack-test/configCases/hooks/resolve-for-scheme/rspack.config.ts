@@ -12,9 +12,7 @@ export default defineConfig({
               expect(resourceData.resource).toBe(
                 'data:text/javascript;charset=utf-8,export const value = 42;',
               );
-              expect(resourceData.path).toBe(
-                'data:text/javascript;charset=utf-8,export const value = 42;',
-              );
+              expect(resourceData.path).toBeUndefined();
             });
         },
       );
