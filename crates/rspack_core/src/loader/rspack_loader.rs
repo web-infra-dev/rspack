@@ -56,9 +56,9 @@ impl LoaderRunnerPlugin for RspackLoaderRunnerPlugin {
         // Try to extract source map from the content
         let source = match &content {
           Content::String(s) => Cow::Borrowed(s.as_str()),
-          Content::Buffer(b) => simdutf8::basic::from_utf8(b)
-            .map(Cow::Borrowed)
-            .unwrap_or_else(|_| String::from_utf8_lossy(b)),
+          Content::Buffer(b) => {
+            simdutf8::basic::from_utf8(b).map_or_else(|_| String::from_utf8_lossy(b), Cow::Borrowed)
+          }
         };
         let extract_result = extract_source_map_cow(fs, source, resource_data.resource()).await;
 
