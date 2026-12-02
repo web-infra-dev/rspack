@@ -106,15 +106,15 @@ impl Loader<RunnerContext> for ActionEntryLoader {
            path,
            exported_name,
          }| {
-          Ok(format!(
-            "export {{ {} as \"{}\" }} from {}",
-            exported_name,
-            id,
+          format!(
+            "export {{ {} as {} }} from {}",
+            rspack_util::json_stringify_str(exported_name),
+            rspack_util::json_stringify_str(id),
             rspack_util::json_stringify_str(path)
-          ))
+          )
         },
       )
-      .collect::<Result<Vec<String>>>()?
+      .collect::<Vec<_>>()
       .join("\n");
 
     loader_context.finish_with(code);
