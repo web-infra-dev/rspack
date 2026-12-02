@@ -87,7 +87,7 @@ export default defineConfig(
           },
         },
       }),
-      (compiler) => checkRuntimeModules(compiler, implementation),
+      (compiler: Compiler) => checkRuntimeModules(compiler, implementation),
     ],
   })),
 );
