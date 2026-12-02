@@ -20,7 +20,11 @@ it("should mangle names and remove exports even with toString named export (ESM)
 		Object.keys(require.cache[moduleId].exports)
 			.map(p => p.length)
 			.sort()
-	).toEqual([1, 1, 1, 1, 1, 1, 1]);
+	).toEqual(
+		OPTIMIZATION === "deterministic"
+			? [1, 1, 1, 1, 1, 1, 2]
+			: [1, 1, 1, 1, 1, 1, 1]
+	);
 });
 
 it("should mangle names and remove exports even with toString named export (CJS)", () => {
@@ -37,5 +41,9 @@ it("should mangle names and remove exports even with toString named export (CJS)
 		Object.keys(require.cache[moduleId2].exports)
 			.map(p => p.length)
 			.sort()
-	).toEqual([1, 1, 1, 1, 1, 1, 1, 8]);
+	).toEqual(
+		OPTIMIZATION === "deterministic"
+			? [1, 1, 1, 1, 1, 1, 2, 8]
+			: [1, 1, 1, 1, 1, 1, 1, 8]
+	);
 });

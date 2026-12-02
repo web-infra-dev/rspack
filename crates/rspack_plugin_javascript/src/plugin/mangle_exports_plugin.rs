@@ -9,7 +9,6 @@ use rspack_core::{
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
-use rspack_ids::id_helpers::assign_deterministic_ids;
 use rspack_intern::Atom;
 use rspack_util::number_hash::get_number_hash_combined;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -21,8 +20,25 @@ use crate::utils::mangle_exports::{
 const IDENTIFIER_START_CHARS: &[u8; NUMBER_OF_IDENTIFIER_START_CHARS as usize] =
   b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_$";
 const ALL_SINGLE_CHARS_MASK: u64 = (1u64 << NUMBER_OF_IDENTIFIER_START_CHARS) - 1;
-const DETERMINISTIC_SINGLE_CHAR_PROBES_DENSE: u64 = 32;
-const DETERMINISTIC_SINGLE_CHAR_PROBES_SPARSE: u64 = 4;
+const SINGLE_CHAR_SALT_LIMIT: u64 = 10;
+const PROBES_PER_MULTI_CHAR_TIER: u64 = 8;
+
+#[inline]
+fn deterministic_probe_range(salt: u64) -> usize {
+  match salt {
+    0 => 8,
+    1 => 26,
+    2..SINGLE_CHAR_SALT_LIMIT => NUMBER_OF_IDENTIFIER_START_CHARS as usize,
+    _ => {
+      let multi_char_tier = ((salt - SINGLE_CHAR_SALT_LIMIT) / PROBES_PER_MULTI_CHAR_TIER) + 1;
+      let mut range = NUMBER_OF_IDENTIFIER_START_CHARS as u64;
+      for _ in 0..multi_char_tier {
+        range = range.saturating_mul(NUMBER_OF_IDENTIFIER_CONTINUATION_CHARS as u64);
+      }
+      range.min(u32::MAX as u64) as usize
+    }
+  }
+}
 
 #[inline]
 fn single_char_atom(slot: usize) -> Atom {
@@ -99,7 +115,6 @@ impl MangleExportsPlugin {
 #[derive(Debug)]
 enum Manglable {
   CanNotMangle(Atom),
-  CanMangleSingleCharOnly(Atom),
   CanMangle(Atom),
   AlreadyAssigned(Atom),
   Inlined,
@@ -123,7 +138,6 @@ struct PreparedMangleableExports<'a> {
 struct MangleableExport<'a> {
   id: ExportInfo,
   name: &'a Atom,
-  single_char_only: bool,
 }
 
 fn prepare_mangleable_exports<'a>(
@@ -145,21 +159,10 @@ fn prepare_mangleable_exports<'a>(
           used_names.insert(Cow::Borrowed(name.as_str()));
         }
       }
-      Manglable::CanMangleSingleCharOnly(name) => {
-        // Reserve the original 2-char name so multi-char fallback IDs cannot collide with it,
-        // without occupying any 1-char slot.
-        used_names.insert(Cow::Borrowed(name.as_str()));
-        mangleable_exports.push(MangleableExport {
-          id: export_info.id.clone(),
-          name,
-          single_char_only: true,
-        });
-      }
       Manglable::CanMangle(name) => {
         mangleable_exports.push(MangleableExport {
           id: export_info.id.clone(),
           name,
-          single_char_only: false,
         });
       }
       Manglable::AlreadyAssigned(name) => {
@@ -242,14 +245,12 @@ async fn optimize_code_generation(
                   .clone();
                 let can_not_mangle = export_info_data.can_mangle() != Some(true)
                   || is_one_char_mangle_name(name.as_str())
-                  || (deterministic && is_two_digit_number(name.as_str()))
+                  || (deterministic && is_two_char_deterministic_mangle_name(name.as_str()))
                   || (mangleable_state.avoid_mangle_non_provided
                     && !matches!(export_info_data.provided(), Some(ExportProvided::Provided)));
 
                 if can_not_mangle {
                   Manglable::CanNotMangle(name)
-                } else if deterministic && is_two_char_safe_identifier(name.as_str()) {
-                  Manglable::CanMangleSingleCharOnly(name)
                 } else {
                   Manglable::CanMangle(name)
                 }
@@ -351,17 +352,11 @@ fn is_one_char_mangle_name(name: &str) -> bool {
   bytes.len() == 1 && is_identifier_continuation(bytes[0])
 }
 
-fn is_two_digit_number(name: &str) -> bool {
-  let bytes = name.as_bytes();
-  bytes.len() == 2 && (b'1'..=b'9').contains(&bytes[0]) && bytes[1].is_ascii_digit()
-}
-
-fn is_two_char_safe_identifier(name: &str) -> bool {
+fn is_two_char_deterministic_mangle_name(name: &str) -> bool {
   let bytes = name.as_bytes();
   bytes.len() == 2
-    && is_identifier_start(bytes[0])
-    && is_identifier_continuation(bytes[1])
-    && !matches!(name, "do" | "if" | "in")
+    && ((is_identifier_start(bytes[0]) && is_identifier_continuation(bytes[1]))
+      || ((b'1'..=b'9').contains(&bytes[0]) && bytes[1].is_ascii_digit()))
 }
 
 /// Function to mangle exports information.
@@ -388,94 +383,32 @@ fn mangle_exports_info(
   }
 
   if deterministic {
-    mangleable_exports.sort_unstable_by(|a, b| {
-      a.single_char_only
-        .cmp(&b.single_char_only)
-        .then_with(|| compare_strings_numeric(a.name, b.name))
-    });
+    mangleable_exports.sort_unstable_by(|a, b| compare_strings_numeric(a.name, b.name));
     let single_char_range = NUMBER_OF_IDENTIFIER_START_CHARS as usize;
-    let free_single_chars =
-      single_char_range - (used_single_char_mask & ALL_SINGLE_CHARS_MASK).count_ones() as usize;
-    let guarantee_single_char = mangleable_exports.len() * 2 <= free_single_chars;
-    let max_probes = if guarantee_single_char {
-      DETERMINISTIC_SINGLE_CHAR_PROBES_DENSE
-    } else {
-      DETERMINISTIC_SINGLE_CHAR_PROBES_SPARSE
-    };
-
-    let mut spilled_exports = Vec::new();
 
     for export in mangleable_exports {
-      let mut assigned_slot = None;
-      if (used_single_char_mask & ALL_SINGLE_CHARS_MASK) != ALL_SINGLE_CHARS_MASK {
-        for salt in 0..max_probes {
-          let probe_range = match salt {
-            0 => 8,
-            1 => 26,
-            _ => single_char_range,
-          };
-          let slot = get_number_hash_combined(export.name.as_str(), salt, probe_range);
-          if (used_single_char_mask & (1u64 << slot)) == 0 {
-            assigned_slot = Some(slot);
-            break;
-          }
-        }
-        if assigned_slot.is_none() && guarantee_single_char {
-          let start = get_number_hash_combined(export.name.as_str(), 0, single_char_range);
-          for offset in 0..single_char_range {
-            let slot = (start + offset) % single_char_range;
-            if (used_single_char_mask & (1u64 << slot)) == 0 {
-              assigned_slot = Some(slot);
-              break;
-            }
-          }
-        }
-      }
-
-      if let Some(slot) = assigned_slot {
-        used_single_char_mask |= 1u64 << slot;
-        changes.push((export.id, UsedNameItem::Str(single_char_atom(slot))));
-      } else if export.single_char_only {
-        changes.push((export.id, UsedNameItem::Str(export.name.clone())));
+      let mut salt = if (used_single_char_mask & ALL_SINGLE_CHARS_MASK) == ALL_SINGLE_CHARS_MASK {
+        SINGLE_CHAR_SALT_LIMIT
       } else {
-        spilled_exports.push(export);
-      }
-    }
-
-    if !spilled_exports.is_empty() {
-      let used_names_len = used_names.len();
-      let mut export_info_used_name =
-        FxHashMap::with_capacity_and_hasher(spilled_exports.len(), Default::default());
-      assign_deterministic_ids(
-        spilled_exports,
-        |e| e.name.as_str(),
-        |a, b| compare_strings_numeric(a.name, b.name),
-        |e, id| {
-          if id < single_char_range {
-            if (used_single_char_mask & (1u64 << id)) != 0 {
-              return false;
-            }
+        0
+      };
+      let atom = loop {
+        let probe_range = deterministic_probe_range(salt);
+        let id = get_number_hash_combined(export.name.as_str(), salt, probe_range);
+        salt = salt.wrapping_add(1);
+        if id < single_char_range {
+          if (used_single_char_mask & (1u64 << id)) == 0 {
             used_single_char_mask |= 1u64 << id;
-            export_info_used_name.insert(e.id.clone(), single_char_atom(id));
-            true
-          } else {
-            let name = number_to_identifier(id as u32);
-            if !used_names.insert(Cow::Owned(name.clone())) {
-              false
-            } else {
-              export_info_used_name.insert(e.id.clone(), Atom::from(name));
-              true
-            }
+            break single_char_atom(id);
           }
-        },
-        &[(NUMBER_OF_IDENTIFIER_START_CHARS * NUMBER_OF_IDENTIFIER_CONTINUATION_CHARS) as usize],
-        NUMBER_OF_IDENTIFIER_CONTINUATION_CHARS as usize,
-        used_names_len,
-        0,
-      );
-      for (export_info, name) in export_info_used_name {
-        changes.push((export_info, UsedNameItem::Str(name)));
-      }
+        } else {
+          let name = number_to_identifier(id as u32);
+          if used_names.insert(Cow::Owned(name.clone())) {
+            break Atom::from(name);
+          }
+        }
+      };
+      changes.push((export.id, UsedNameItem::Str(atom)));
     }
   } else {
     let mut used_exports = Vec::new();

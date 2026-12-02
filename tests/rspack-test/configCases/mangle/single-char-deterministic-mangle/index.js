@@ -7,12 +7,11 @@ import {
 } from "./demo?2";
 import {
 	smallModuleId,
-	id,
-	fn,
-	in as kwIn,
 	alpha,
 	beta,
-	gamma
+	gamma,
+	delta,
+	epsilon
 } from "./small";
 
 it("should mangle exports to single char and keep mangled names identical regardless of usage", () => {
@@ -38,14 +37,13 @@ it("should mangle exports to single char and keep mangled names identical regard
 	expect(aaaaaKey1).toBe(aaaaaKey2);
 });
 
-it("should mangle multiple used exports (including 2-char names and keywords) to single chars", () => {
-	expect(id()).toBe("id");
-	expect(fn()).toBe("fn");
-	expect(kwIn()).toBe("in");
+it("should mangle modules with >= 3 exports to single chars via salt ladder", () => {
 	expect(alpha()).toBe("alpha");
 	expect(beta()).toBe("beta");
 	expect(gamma()).toBe("gamma");
+	expect(delta()).toBe("delta");
+	expect(epsilon()).toBe("epsilon");
 	const keys = Object.keys(require.cache[smallModuleId].exports);
-	expect(keys.length).toBe(7);
+	expect(keys.length).toBe(6);
 	expect(keys.every(k => k.length === 1)).toBe(true);
 });
