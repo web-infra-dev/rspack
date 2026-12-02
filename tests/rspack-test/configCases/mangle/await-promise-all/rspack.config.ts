@@ -4,7 +4,9 @@ export default defineConfig(
   (['size', false] as const).map((mangleExports) => ({
     mode: 'production' as const,
     output: {
-      chunkFilename: mangleExports ? 'mangled-[name].js' : 'unmangled-[name].js',
+      chunkFilename: mangleExports
+        ? 'mangled-[name].js'
+        : 'unmangled-[name].js',
     },
     optimization: {
       concatenateModules: false,

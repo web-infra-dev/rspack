@@ -3,7 +3,7 @@ import { defineConfig } from '@rspack/cli';
 export default defineConfig({
   mode: 'production',
   target: 'node18',
-  cache: { type: 'persistent' },
+  cache: { type: 'memory' },
   entry: { first: './first.js', second: './second.js' },
   output: {
     filename: '[name].mjs',
