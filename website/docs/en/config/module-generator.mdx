@@ -594,14 +594,22 @@ export default {
 ### ["css/auto"].exportsOnly
 
 - **Type:** `boolean`
-- **Default:** `true` when the target has no document support, otherwise `false`.
+- **Default:** `true` for targets without `document` (such as `'node'` and `'webworker'`), otherwise `false` (such as `'web'`)
 
-If `true`, **only exports** the identifier mappings from CSS into the output JavaScript files, without embedding any stylesheets in the template. Useful if you are using CSS Modules for pre-rendering (e.g. SSR).
+Controls whether Rspack keeps only the JavaScript exports of imported stylesheets. This applies to both plain CSS and CSS Modules.
 
-If `false`, generate stylesheets and embed them in the template.
+With the default `exportType: 'link'`, the two settings produce the following output:
+
+| Import                                      | `exportsOnly: true`                 | `exportsOnly: false`                                          |
+| ------------------------------------------- | ----------------------------------- | ------------------------------------------------------------- |
+| `import './global.css'`                     | Omits the styles                    | Writes the styles to a `.css` file                            |
+| `import { title } from './card.module.css'` | Exports the class name for `.title` | Exports the class name and writes the styles to a `.css` file |
+
+For example, set `exportsOnly: false` to emit a stylesheet from a Node.js build:
 
 ```js title="rspack.config.mjs"
 export default {
+  target: 'node',
   module: {
     generator: {
       'css/auto': {
