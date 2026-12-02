@@ -46,10 +46,12 @@ export default {
       chunks: ['other'],
       filename: 'versioned-other.html',
       hash: true,
+      inject: 'head',
       scriptLoading: 'module',
-      templateContent: `<!DOCTYPE html><html><head>
-        <script type="module">import("https://cdn.example.test/assets/entries/other.mjs");</script>
-      </head><body></body></html>`,
+      templateContent: `<!DOCTYPE html><html><head></head><body>
+        <script type="importmap">{"imports":{"external":"/vendor/external.mjs"}}</script>
+        <script type="module">console.log("unrelated");</script>
+      </body></html>`,
     }),
     new SubresourceIntegrityPlugin(),
   ],

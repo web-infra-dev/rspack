@@ -125,7 +125,7 @@ pub(crate) fn collect_module_scripts<'a>(
   document: &'a CompiledDocument,
   head_tags: &'a [HtmlPluginTag],
   body_tags: &'a [HtmlPluginTag],
-) -> (Vec<HtmlModuleScript<'a>>, bool) {
+) -> Vec<HtmlModuleScript<'a>> {
   let children = match document {
     CompiledDocument::Document(document) | CompiledDocument::DocumentWithoutDoctype(document) => {
       &document.children
@@ -133,13 +133,11 @@ pub(crate) fn collect_module_scripts<'a>(
     CompiledDocument::DocumentFragment(fragment) => &fragment.children,
   };
   let mut scripts = Vec::new();
-  let mut has_inline_module = false;
   for element in active_elements(children) {
     if !is_script(element, "module") {
       continue;
     }
     let Some(src) = attribute(element, "src") else {
-      has_inline_module |= element.attributes.iter().all(|attr| attr.name != "src");
       continue;
     };
     let mut asset = None;
@@ -163,7 +161,7 @@ pub(crate) fn collect_module_scripts<'a>(
       has_integrity: attribute(element, "integrity").is_some_and(|value| !value.trim().is_empty()),
     });
   }
-  (scripts, has_inline_module)
+  scripts
 }
 
 struct ModuleUrl<'a> {

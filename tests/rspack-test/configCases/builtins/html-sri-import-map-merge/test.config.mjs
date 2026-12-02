@@ -53,6 +53,11 @@ export default {
 		expect(versioned).toContain('src="https://cdn.example.test/assets/entries/other.mjs?');
 		const versionedMap = versioned.match(/<script\b[^>]*type=["']?importmap["']?[^>]*>([\s\S]*?)<\/script>/);
 		expect(versionedMap).not.toBeNull();
-		expect(JSON.parse(versionedMap[1]).integrity).toEqual(otherIntegrity);
+		expect(versionedMap.index).toBeGreaterThan(
+			versioned.indexOf('src="https://cdn.example.test/assets/entries/other.mjs?')
+		);
+		expect(JSON.parse(versionedMap[1])).toEqual({
+			imports: { external: "/vendor/external.mjs" }
+		});
 	}
 };

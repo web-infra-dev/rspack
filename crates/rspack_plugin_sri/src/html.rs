@@ -356,7 +356,6 @@ fn add_import_map_integrity(
   entrypoints: &[ChunkGroupUkey],
   public_path: &str,
   scripts: &[HtmlModuleScript<'_>],
-  has_inline_module: bool,
   integrities: &HashMap<String, String>,
   integrity: &mut Map<String, Value>,
 ) {
@@ -393,10 +392,8 @@ fn add_import_map_integrity(
         continue;
       };
       matched_script = true;
-      // An inline module can request the entry separately from its script tag.
-      if (files.len() > 1 || has_inline_module || !script.has_integrity)
-        && !prefixes.contains(&prefix)
-      {
+      // A standalone entry only needs a rule when the HTML lacks a protected script.
+      if (files.len() > 1 || !script.has_integrity) && !prefixes.contains(&prefix) {
         prefixes.push(prefix);
       }
     }
@@ -518,7 +515,6 @@ pub async fn collect_import_map_integrity<'a>(
   entrypoints: &[ChunkGroupUkey],
   public_path: &str,
   scripts: &[HtmlModuleScript<'a>],
-  has_inline_module: bool,
   integrity: &mut Map<String, Value>,
 ) -> Result<()> {
   let integrities = SubresourceIntegrityPlugin::get_compilation_integrities(compilation.id());
@@ -528,7 +524,6 @@ pub async fn collect_import_map_integrity<'a>(
     entrypoints,
     public_path,
     scripts,
-    has_inline_module,
     &integrities,
     integrity,
   );
