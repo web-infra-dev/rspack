@@ -6,7 +6,9 @@ export default {
 			const { modules } = build.toJson({ all: false, modules: true, usedExports: true });
 			for (const [name, exportName] of [
 				["first", "longValueName"],
-				["second", "otherLongValue"]
+				["second", "otherLongValue"],
+				["then-first", "longValueName"],
+				["then-second", "otherLongValue"]
 			]) {
 				const filename = compilation.outputOptions.chunkFilename.replace("[name]", name);
 				const source = compilation.getAsset(filename).source.source().toString();
