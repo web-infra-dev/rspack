@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 use rspack_core::{
   Compilation, OutputOptions, PathData, RuntimeCodeTemplate, RuntimeGlobals, RuntimeModule,
   RuntimeModuleGenerateContext, RuntimeModuleStage, RuntimeTemplate, SourceType,
-  get_js_chunk_filename_template, get_undo_path, impl_runtime_module,
+  get_js_chunk_filename_template, get_undo_path, impl_runtime_module, runtime_module_template,
 };
 
 use crate::extract_runtime_module_variables_from_ejs;
@@ -32,9 +32,7 @@ impl RuntimeModule for AutoPublicPathRuntimeModule {
     RuntimeModuleStage::Attach
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(self.id().to_string(), AUTO_PUBLIC_PATH_TEMPLATE.to_string())]
-  }
+  runtime_module_template!(source = AUTO_PUBLIC_PATH_TEMPLATE);
 
   async fn generate(
     &self,
@@ -109,7 +107,7 @@ fn auto_public_path_template(
     Some(serde_json::json!({
       "_script_type": output.script_type,
       "_import_meta_name": import_meta_name,
-      "_undo_path": undo_path
+      "_undo_path": (!undo_path.is_empty()).then(|| rspack_util::json_stringify_str(&undo_path))
     })),
   )
 }

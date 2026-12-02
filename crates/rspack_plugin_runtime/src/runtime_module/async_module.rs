@@ -1,8 +1,8 @@
 use std::sync::LazyLock;
 
 use rspack_core::{
-  Compilation, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeModule,
-  RuntimeModuleGenerateContext, RuntimeTemplate, impl_runtime_module,
+  Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext, RuntimeTemplate,
+  impl_runtime_module, runtime_module_template,
 };
 
 use crate::extract_runtime_module_variables_from_ejs;
@@ -31,22 +31,10 @@ impl RuntimeModule for AsyncRuntimeModule {
     &self,
     context: &RuntimeModuleGenerateContext<'_>,
   ) -> rspack_error::Result<String> {
-    let runtime_template = context.runtime_template;
-    let uses_lexical_runtime_globals = match runtime_template.render_mode() {
-      RuntimeGlobalsRenderMode::RspackLexical | RuntimeGlobalsRenderMode::RspackExport => true,
-      RuntimeGlobalsRenderMode::Webpack | RuntimeGlobalsRenderMode::RspackContext => false,
-    };
-    runtime_template.render(
-      self.id(),
-      Some(serde_json::json!({
-        "_uses_lexical_runtime_globals": uses_lexical_runtime_globals,
-      })),
-    )
+    context.runtime_template.render(self.id(), None)
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(self.id().to_string(), ASYNC_MODULE_TEMPLATE.to_string())]
-  }
+  runtime_module_template!(source = ASYNC_MODULE_TEMPLATE);
   fn runtime_requirements(
     &self,
     _compilation: &Compilation,

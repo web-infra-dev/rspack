@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 use rspack_core::{
   Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext,
   RuntimeModuleRuntimeRequirements, RuntimeTemplate, impl_runtime_module,
-  runtime_mode::RuntimeMode,
+  runtime_mode::RuntimeMode, runtime_module_template,
 };
 use rspack_plugin_runtime::{
   extract_runtime_globals_from_ejs, extract_runtime_module_variables_from_ejs,
@@ -38,12 +38,7 @@ impl RuntimeModule for HotModuleReplacementRuntimeModule {
     RUNTIME_MODULE_VARIABLES.as_slice()
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(
-      self.id().to_string(),
-      HOT_MODULE_REPLACEMENT_TEMPLATE.to_string(),
-    )]
-  }
+  runtime_module_template!(source = HOT_MODULE_REPLACEMENT_TEMPLATE);
 
   async fn generate(
     &self,
@@ -54,6 +49,7 @@ impl RuntimeModule for HotModuleReplacementRuntimeModule {
       Some(serde_json::json!({
         "_is_hot_test": is_hot_test(),
         "_is_rspack_runtime_mode": context.compilation.options.experiments.runtime_mode == RuntimeMode::Rspack,
+        "_chunk_load_timeout": context.compilation.options.output.chunk_load_timeout,
       })),
     )?;
 

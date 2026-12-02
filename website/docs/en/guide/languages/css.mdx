@@ -98,23 +98,28 @@ The generated CSS would look like this:
   </Tab>
 </Tabs>
 
-To enable CSS support, add CSS rules to your configuration:
+To enable built-in CSS for both plain CSS and CSS Modules, add a single `css/auto` rule.
+
+```js title="rspack.config.mjs"
+export default {
+  module: {
+    rules: [{ test: /\.css$/i, type: 'css/auto' }],
+  },
+};
+```
+
+If your project uses `*.global.css` for CSS Modules with global scope, put that filename rule first in [`oneOf`](/config/module-rules#rulesoneof). Rspack uses the first match, so all other CSS files fall through to `css/auto`.
 
 ```js title="rspack.config.mjs"
 export default {
   module: {
     rules: [
       {
-        test: /\.module\.css$/i,
-        type: 'css/module',
-      },
-      {
-        test: /\.global\.css$/i,
-        type: 'css/global',
-      },
-      {
         test: /\.css$/i,
-        type: 'css/auto',
+        oneOf: [
+          { test: /\.global\.css$/i, type: 'css/global' },
+          { type: 'css/auto' },
+        ],
       },
     ],
   },
@@ -139,7 +144,7 @@ export default {
 
 ### CSS export type
 
-Built-in CSS support uses `exportType: 'link'` by default. This emits CSS as stylesheet output and loads it with the built-in CSS loading runtime. You can set `module.parser.css.exportType` or the parser options for `css/auto`, `css/global`, and `css/module` to change how CSS is exported to JavaScript.
+Built-in CSS support uses `exportType: 'link'` by default. This emits CSS as stylesheet output and loads it with the built-in CSS loading code in the Rspack runtime. You can set `module.parser.css.exportType` or the parser options for `css/auto`, `css/global`, and `css/module` to change how CSS is exported to JavaScript.
 
 Supported values:
 

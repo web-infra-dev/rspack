@@ -1,10 +1,13 @@
 mod analyzer;
+mod directory_watcher;
 mod disk_watcher;
 mod executor;
 mod ignored;
 mod paths;
 mod scanner;
+mod time;
 mod trigger;
+mod watcher_manager;
 
 #[cfg(feature = "testing")]
 #[doc(hidden)]
@@ -74,6 +77,13 @@ pub type TimeInfoEntries = Vec<(String, TimeInfoEntry)>;
 
 pub(crate) type EventBatch = Vec<FsEvent>;
 
+pub(crate) struct ResolvedEvents {
+  pub dependencies: EventBatch,
+  pub raw: Option<FsEvent>,
+  pub recovered: EventBatch,
+  pub context_removal: Option<InternedPath>,
+}
+
 /// `EventAggregateHandler` is a trait for handling aggregated file system events.
 /// It provides methods to handle changes and deletions of files, as well as errors.
 /// Implementors of this trait can define custom behavior for these events.
@@ -102,6 +112,11 @@ pub trait EventHandler {
   fn on_delete(&self, _deleted_file: String) -> rspack_error::Result<()> {
     Ok(())
   }
+
+  /// A removed context entry changes its parent directory's contents.
+  fn on_context_remove(&self, removed_file: String) -> rspack_error::Result<()> {
+    self.on_change(removed_file)
+  }
 }
 
 /// `FsWatcherOptions` contains options for configuring the file system watcher.
@@ -119,6 +134,24 @@ pub struct FsWatcherOptions {
 
 const WATCHER_UNAVAILABLE: &str =
   "The watcher has been stopped and cannot accept new watch requests";
+
+#[inline(never)]
+pub(crate) fn spawn_current_thread_runtime(
+  name: &str,
+  fut: Pin<Box<dyn Future<Output = ()> + Send>>,
+) {
+  std::thread::Builder::new()
+    .name(name.to_string())
+    .spawn(move || {
+      let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("create watcher runtime");
+
+      runtime.block_on(fut);
+    })
+    .expect("spawn watcher thread");
+}
 
 enum WatcherOp {
   Watch {
@@ -144,6 +177,8 @@ pub struct FsWatcher {
   path_manager: Arc<PathManager>,
   /// Shared with the executor for the same reason: `getInfo()` drains it.
   aggregated: Aggregated,
+  #[cfg(feature = "testing")]
+  executor_trace: testing::ExecutorTrace,
 }
 
 struct FsWatcherInner {
@@ -172,6 +207,8 @@ impl FsWatcher {
     let paused = Arc::new(AtomicBool::new(false));
     let executor = Executor::new(rx, options.aggregate_timeout, Arc::clone(&paused));
     let aggregated = executor.aggregated();
+    #[cfg(feature = "testing")]
+    let executor_trace = executor.trace();
     let scanner = Scanner::new(trigger.backfill_sender(), Arc::clone(&path_manager));
     let trigger = Arc::new(Mutex::new(Some(trigger)));
 
@@ -190,6 +227,8 @@ impl FsWatcher {
       op_tx: spawn_owner_thread(inner),
       path_manager,
       aggregated,
+      #[cfg(feature = "testing")]
+      executor_trace,
     }
   }
 
@@ -353,17 +392,7 @@ fn spawn_owner_thread(mut inner: FsWatcherInner) -> mpsc::UnboundedSender<Watche
     }
   };
 
-  std::thread::Builder::new()
-    .name("rspack-fs-watcher".to_string())
-    .spawn(move || {
-      let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("create watcher runtime");
-
-      runtime.block_on(owner_loop);
-    })
-    .expect("spawn watcher thread");
+  spawn_current_thread_runtime("rspack-fs-watcher", Box::pin(owner_loop));
 
   tx
 }
@@ -412,11 +441,7 @@ impl FsWatcherInner {
   ) -> Result<()> {
     self
       .path_manager
-      .update(
-        (files.0.into_iter(), files.1.into_iter()),
-        (directories.0.into_iter(), directories.1.into_iter()),
-        (missing.0.into_iter(), missing.1.into_iter()),
-      )
+      .update_with_start_time(files, directories, missing, start_time)
       .await?;
 
     // Record baseline mtimes for files added in this watch() cycle, BEFORE
@@ -466,11 +491,11 @@ impl FsWatcherInner {
     // `.1` is `files.added` — the diff set populated by `update()` and
     // cleared by `reset()`. In steady state (no add/remove churn) this
     // is empty and the loop is a no-op.
-    let paths: Vec<_> = accessor.files().1.iter().map(|p| p.clone()).collect();
+    let paths: Vec<_> = accessor.files().1.iter().map(|path| path.clone()).collect();
     for path in paths {
-      if let Ok(mtime) = path
+      if let Ok(mtime) = crate::watcher_manager::os_dir_path(&path)
         .metadata()
-        .and_then(|m| m.modified().or_else(|_| m.created()))
+        .and_then(|metadata| metadata.modified().or_else(|_| metadata.created()))
       {
         self.path_manager.set_file_time_if_absent(path, mtime);
       }

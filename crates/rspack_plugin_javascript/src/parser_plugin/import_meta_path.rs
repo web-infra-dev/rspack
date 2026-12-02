@@ -213,7 +213,7 @@ fn get_eval_only_path(
 ) -> Option<String> {
   match property {
     ImportMetaKnownProperties::FILENAME => {
-      let resource = parse_resource(parser.resource_data.path()?.as_str())?;
+      let resource = parse_resource(parser.resource_data.path()?.as_str());
       Some(resource.path.to_string())
     }
     ImportMetaKnownProperties::DIRNAME => Some(parser.resource_data.path()?.parent()?.to_string()),

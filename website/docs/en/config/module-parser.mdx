@@ -269,7 +269,7 @@ new URL('./icon.svg', import.meta.url);
 new URL('./icon[hash].svg', import.meta.url);
 ```
 
-When using `'relative'`, Rspack generates runtime code to calculate relative URLs for `new URL()` syntax, i.e., there's no base URL included in the result URL:
+When using `'relative'`, the Rspack runtime calculates relative URLs for `new URL()`, without including a base URL:
 
 ```js title="rspack.config.mjs"
 export default {
@@ -1134,7 +1134,7 @@ export default {
 
 Configure how CSS content is exported to JavaScript.
 
-By default, `exportType` is `'link'`, which emits CSS as stylesheet output and loads it with the built-in CSS loading runtime.
+By default, `exportType` is `'link'`, which emits CSS as stylesheet output and loads it with the built-in CSS loading code in the Rspack runtime.
 
 - `'link'`: emit the CSS as stylesheet output and keep CSS module exports available.
 - `'text'`: export the generated CSS text as the default export.
@@ -1341,14 +1341,31 @@ export default {
 - **Type:** `boolean`
 - **Default:** `true`
 
-Enable or disable renaming dashed identifiers, such as CSS custom properties and `@property` declarations.
+`dashedIdents` controls whether Rspack renames CSS custom properties declared in a CSS Module.
+
+With the default setting (`true`) and `localIdentName` set to `demo-[local]`, Rspack compiles `button.module.css` as follows.
+
+```diff title="button.module.css"
+-.button {
+-  --accent: red;
+-  color: var(--accent);
++.demo-button {
++  --demo-accent: red;
++  color: var(--demo-accent);
+   background: var(--surface);
+ }
+```
+
+The module declares `--accent`, so Rspack renames it in both the declaration and `var(--accent)`. If the module also contains an `@property --accent` rule, Rspack updates the name there too. The module only reads `--surface`, so that name stays the same.
+
+Set `dashedIdents` to `false` if you need to use `--accent` by its original name in another stylesheet or in JavaScript.
 
 ```js title="rspack.config.mjs"
 export default {
   module: {
     parser: {
       'css/auto': {
-        dashedIdents: true,
+        dashedIdents: false,
       },
     },
   },

@@ -162,7 +162,9 @@ async fn matches_module_to_cache_group(
   }
 
   // match layer
-  if !(cache_group.layer)(module.get_layer().map(ToString::to_string))
+  if !cache_group
+    .layer
+    .call(module.get_layer().map(ToString::to_string))
     .await
     .to_rspack_result()
     .unwrap_or(false)
@@ -320,10 +322,13 @@ pub(crate) async fn split(groups: &[CacheGroup], compilation: &mut Compilation) 
       );
 
       if !created {
-        compilation.push_diagnostic(rspack_error::Diagnostic::warn(
-          String::new(),
-          format!("Merge modules into a existing chunk: {chunk_name}. This can cause runtime errors if there are cyclic dependencies"),
-        ));
+        compilation.push_diagnostic(
+          rspack_error::Diagnostic::warn(
+            String::new(),
+            format!("Merge modules into an existing chunk: {chunk_name}. This can cause runtime errors if there are cyclic dependencies"),
+          )
+          .with_title(EsmLibraryPlugin::DIAGNOSTIC_TITLE),
+        );
         continue;
       }
 

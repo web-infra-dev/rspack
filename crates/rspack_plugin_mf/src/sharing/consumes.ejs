@@ -1,0 +1,6 @@
+
+<%- REQUIRE_SCOPE %>.consumesLoadingData = { chunkMapping: <%- _chunk_mapping %>, moduleIdToConsumeDataMapping: <%- _module_id_to_consume_data_mapping %>, initialConsumes: <%- _initial_consumes %> };
+<% if (_enhanced) { %><% if (_with_loading) { %><%- weak(ENSURE_CHUNK_HANDLERS) %>.consumes = <%- weak(ENSURE_CHUNK_HANDLERS) %>.consumes || function() { throw new Error("should have <%- weak(ENSURE_CHUNK_HANDLERS) %>.consumes") }<% } %><%#
+%><% } else { %><%- include_template(_template_prefix + "_common") %><%#
+%><% if (_with_initial) { %><%- include_template(_template_prefix + "_initial") %><% } %><%#
+%><% if (_with_loading) { %><%- include_template(_template_prefix + "_loading") %><% } %><% } %>

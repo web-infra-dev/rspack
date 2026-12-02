@@ -1,10 +1,13 @@
 // object to store loaded CSS chunks
 <%- var("installedCssChunks") %> = {
-	<%- _installed_chunks %>
+	<%- _loading.runtime_chunk_id %>: 0,
+
 };
 
 <%- ENSURE_CHUNK_HANDLERS %>.miniCss = function (chunkId, promises, fetchPriority) {
-	var cssChunks = <%- _css_chunks %>;
+	var cssChunks = {
+<%- _loading.css_chunks %>
+};
 	if (installedCssChunks[chunkId]) promises.push(installedCssChunks[chunkId])
 	else if (installedCssChunks[chunkId] !== 0 && cssChunks[chunkId])
 		promises.push(
