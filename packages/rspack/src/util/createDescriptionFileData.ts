@@ -29,6 +29,11 @@ class DescriptionFileDataHandler implements ProxyHandler<DescriptionObject> {
       configurable: true,
       value: () => this.#materialize(target),
     });
+    // console.dir disables custom inspection but reads the target's tag before listing fields.
+    Object.defineProperty(target, Symbol.toStringTag, {
+      configurable: true,
+      get: () => Reflect.get(this.#materialize(target), Symbol.toStringTag),
+    });
     this.proxy = new Proxy(target, this);
   }
 
@@ -69,13 +74,15 @@ class DescriptionFileDataHandler implements ProxyHandler<DescriptionObject> {
         }
       }
       Reflect.deleteProperty(target, inspectCustom);
+      Reflect.deleteProperty(target, Symbol.toStringTag);
       this.#hasInspector = false;
     }
     return target;
   }
 
   #prepareProperty(target: DescriptionObject, key: string | symbol) {
-    if (key === inspectCustom) this.#materialize(target);
+    if (key === inspectCustom || key === Symbol.toStringTag)
+      this.#materialize(target);
     else this.#loadKeys(target);
   }
 
@@ -98,11 +105,21 @@ class DescriptionFileDataHandler implements ProxyHandler<DescriptionObject> {
       if (value !== undefined) return value;
     }
     this.#loadPrototype(target);
+    if (key === Symbol.toStringTag && this.#hasInspector) {
+      const prototype = Reflect.getPrototypeOf(target);
+      return prototype === null
+        ? undefined
+        : Reflect.get(prototype, key, receiver);
+    }
     const value = Reflect.get(target, key, receiver);
     return value === unread ? this.#loadValue(target, key as string) : value;
   }
 
   has(target: DescriptionObject, key: string | symbol) {
+    if (key === Symbol.toStringTag && this.#hasInspector) {
+      const prototype = this.getPrototypeOf(target);
+      return prototype !== null && Reflect.has(prototype, key);
+    }
     this.#prepareProperty(target, key);
     return Reflect.has(target, key);
   }
@@ -111,11 +128,14 @@ class DescriptionFileDataHandler implements ProxyHandler<DescriptionObject> {
     this.#loadKeys(target);
     const keys = Reflect.ownKeys(target);
     return this.#hasInspector
-      ? keys.filter((key) => key !== inspectCustom)
+      ? keys.filter(
+          (key) => key !== inspectCustom && key !== Symbol.toStringTag,
+        )
       : keys;
   }
 
   getOwnPropertyDescriptor(target: DescriptionObject, key: string | symbol) {
+    if (key === Symbol.toStringTag && this.#hasInspector) return undefined;
     this.#prepareProperty(target, key);
     const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
     if (descriptor?.value === unread) {
