@@ -1139,12 +1139,19 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
       const moduleList = getStatsModuleTable(
         getStatsCompilation(compilation),
       ).topLevel();
-      const groupedModules = factory.create(
-        `${type}.modules`,
-        moduleList.modules,
-        { ...context, [STATS_MODULE_LIST]: moduleList },
-      );
-      const limited = spaceLimited(groupedModules, options.modulesSpace);
+      const modulesType = `${type}.modules`;
+      const modulesContext = { ...context, [STATS_MODULE_LIST]: moduleList };
+      const limited =
+        factory.createLimitedModules?.(
+          modulesType,
+          moduleList.modules,
+          modulesContext,
+          options.modulesSpace,
+        ) ??
+        spaceLimited(
+          factory.create(modulesType, moduleList.modules, modulesContext),
+          options.modulesSpace,
+        );
       object.modules = limited.children;
       object.filteredModules = limited.filteredChildren;
     },
@@ -1783,8 +1790,13 @@ export function createDefaultStatsJson(
     };
   }
 
-  const factory = { create };
-  function create(type: string, data: any, context: StatsFactoryContext): any {
+  const factory = { create, createLimitedModules: create };
+  function create(
+    type: string,
+    data: any,
+    context: StatsFactoryContext,
+    modulesSpace?: number,
+  ): any {
     const parentType = context.type;
     context.type = type;
     try {
@@ -1809,6 +1821,34 @@ export function createDefaultStatsJson(
       const statsModuleList = context[STATS_MODULE_LIST];
       const moduleList =
         statsModuleList?.modules === data ? statsModuleList : undefined;
+      const groups: GroupConfig<any>[] | undefined = plan.groupers.length
+        ? []
+        : undefined;
+      if (groups) {
+        for (const group of plan.groupers) group(groups, context, options);
+      }
+
+      let visibleModules: number | undefined;
+      // The raw module comparator already sorts by depth first. The default
+      // result sort is stable, so sorting by depth again keeps that order.
+      if (
+        moduleList &&
+        modulesSpace !== undefined &&
+        Number.isSafeInteger(modulesSpace) &&
+        modulesSpace >= 0 &&
+        modulesSpace < data.length &&
+        !groups?.length &&
+        plan.filters.length === 0 &&
+        !plan.merge &&
+        (!options.modulesSort || options.modulesSort === 'depth')
+      ) {
+        if (modulesSpace === 0) {
+          return { children: undefined, filteredChildren: data.length };
+        }
+        // Reserve one line for the number of omitted modules.
+        visibleModules = modulesSpace - 1;
+      }
+
       let items = data;
       let sourceOffsets: number[] | undefined;
       if (plan.filters.length) {
@@ -1856,7 +1896,7 @@ export function createDefaultStatsJson(
         const previousModuleRow = moduleList.currentModuleRow;
         results = [];
         try {
-          const length = sourceOffsets?.length ?? data.length;
+          const length = visibleModules ?? sourceOffsets?.length ?? data.length;
           for (let i = 0; i < length; i++) {
             const listOffset = sourceOffsets ? sourceOffsets[i] : i;
             moduleList.currentModuleRow =
@@ -1876,12 +1916,17 @@ export function createDefaultStatsJson(
           sort(comparators, context, options);
         if (comparators.length) results.sort(concatComparators(...comparators));
       }
-      if (plan.groupers.length) {
-        const groups: GroupConfig<any>[] = [];
-        for (const group of plan.groupers) group(groups, context, options);
-        if (groups.length) results = smartGrouping(results, groups);
+      if (visibleModules !== undefined) {
+        return {
+          children: results,
+          filteredChildren: data.length - visibleModules,
+        };
       }
-      return plan.merge ? plan.merge(results) : results;
+      if (groups?.length) results = smartGrouping(results, groups);
+      const output = plan.merge ? plan.merge(results) : results;
+      return modulesSpace === undefined
+        ? output
+        : spaceLimited(output, modulesSpace);
     } finally {
       context.type = parentType;
     }

@@ -324,7 +324,14 @@ type ExtractorsByOption<T, O, C = StatsFactoryContext> = {
     data: T,
     context: C,
     options: any,
-    factory: Pick<StatsFactory, 'create'>,
+    factory: Pick<StatsFactory, 'create'> & {
+      createLimitedModules?: (
+        type: string,
+        modules: binding.ModuleSnapshot[],
+        context: StatsFactoryContext,
+        space: number,
+      ) => ReturnType<typeof spaceLimited>;
+    },
   ) => void;
 };
 
