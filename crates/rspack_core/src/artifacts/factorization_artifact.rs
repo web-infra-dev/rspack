@@ -8,6 +8,8 @@ use crate::DependencyId;
 #[cacheable]
 #[derive(Debug, Clone)]
 pub struct FactorizeInfo {
+  /// The effective request after factory hooks, before module deduplication.
+  factory_request: String,
   related_dep_ids: Vec<DependencyId>,
   file_dependencies: InternedPathList,
   context_dependencies: InternedPathList,
@@ -17,6 +19,7 @@ pub struct FactorizeInfo {
 
 impl FactorizeInfo {
   pub fn new(
+    factory_request: String,
     diagnostics: Vec<Diagnostic>,
     related_dep_ids: Vec<DependencyId>,
     file_dependencies: InternedPathSet,
@@ -28,6 +31,7 @@ impl FactorizeInfo {
       "factorization should contain at least one dependency"
     );
     Self {
+      factory_request,
       related_dep_ids,
       file_dependencies: InternedPathList::from_vec(file_dependencies.into_iter().collect()),
       context_dependencies: InternedPathList::from_vec(context_dependencies.into_iter().collect()),
@@ -38,6 +42,10 @@ impl FactorizeInfo {
 
   pub fn owner_dep_id(&self) -> DependencyId {
     self.related_dep_ids[0]
+  }
+
+  pub fn factory_request(&self) -> &str {
+    &self.factory_request
   }
 
   pub fn is_success(&self) -> bool {

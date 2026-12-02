@@ -90,12 +90,14 @@ pub struct ProvideSharedPlugin {
   resolved_provide_map: RwLock<FxHashMap<String, VersionedProvideOptions>>,
   match_provides: RwLock<FxHashMap<String, ProvideOptions>>,
   prefix_match_provides: RwLock<FxHashMap<String, ProvideOptions>>,
+  diagnostics: RwLock<Vec<Diagnostic>>,
 }
 
 impl ProvideSharedPlugin {
   pub fn new(provides: Vec<(String, ProvideOptions)>) -> Self {
     Self::new_inner(
       provides,
+      Default::default(),
       Default::default(),
       Default::default(),
       Default::default(),
@@ -203,6 +205,64 @@ impl ProvideSharedPlugin {
       ));
     }
   }
+
+  async fn provide_for_request(
+    &self,
+    request: &str,
+    resource_data: &ResourceData,
+    mut add_diagnostic: impl FnMut(Diagnostic),
+  ) {
+    let resource = resource_data.resource();
+    if self
+      .resolved_provide_map
+      .read()
+      .await
+      .contains_key(resource)
+    {
+      return;
+    }
+    {
+      let match_provides = self.match_provides.read().await;
+      if let Some(config) = match_provides.get(request) {
+        self
+          .provide_shared_module(
+            request,
+            &config.share_key,
+            &config.share_scope,
+            config.version.as_ref(),
+            config.eager,
+            config.singleton,
+            config.required_version.clone(),
+            config.strict_version,
+            config.tree_shaking_mode.clone(),
+            resource,
+            resource_data,
+            &mut add_diagnostic,
+          )
+          .await;
+      }
+    }
+    for (prefix, config) in self.prefix_match_provides.read().await.iter() {
+      if let Some(remainder) = request.strip_prefix(prefix.as_str()) {
+        self
+          .provide_shared_module(
+            request,
+            &(config.share_key.clone() + remainder),
+            &config.share_scope,
+            config.version.as_ref(),
+            config.eager,
+            config.singleton,
+            config.required_version.clone(),
+            config.strict_version,
+            config.tree_shaking_mode.clone(),
+            resource,
+            resource_data,
+            &mut add_diagnostic,
+          )
+          .await;
+      }
+    }
+  }
 }
 
 #[plugin_hook(CompilerCompilation for ProvideSharedPlugin)]
@@ -223,6 +283,10 @@ async fn compilation(
   let mut resolved_provide_map = self.resolved_provide_map.write().await;
   let mut match_provides = self.match_provides.write().await;
   let mut prefix_match_provides = self.prefix_match_provides.write().await;
+  resolved_provide_map.clear();
+  match_provides.clear();
+  prefix_match_provides.clear();
+  self.diagnostics.write().await.clear();
   for (request, config) in &self.provides {
     if RELATIVE_REQUEST.is_match(request) || ABSOLUTE_REQUEST.is_match(request) {
       resolved_provide_map.insert(request.clone(), config.to_versioned());
@@ -237,6 +301,45 @@ async fn compilation(
 
 #[plugin_hook(CompilerFinishMake for ProvideSharedPlugin)]
 async fn finish_make(&self, compilation: &mut Compilation) -> Result<()> {
+  let mut diagnostics = std::mem::take(&mut *self.diagnostics.write().await);
+  {
+    let artifact = &compilation.build_module_graph_artifact;
+    let module_graph = artifact.get_module_graph();
+    // Restored modules do not run the factory hook. Replay its effective request
+    // against the live resolved edge, not the original dependency or a prior
+    // provider configuration.
+    for (dependency_id, _) in module_graph.dependencies() {
+      if artifact
+        .affected_dependencies
+        .added()
+        .contains(&dependency_id)
+        || artifact
+          .affected_dependencies
+          .updated()
+          .contains(&dependency_id)
+      {
+        continue;
+      }
+      if let Some(info) = artifact.factorize_info(&dependency_id)
+        && info.owner_dep_id() == dependency_id
+        && let Some(module) = module_graph.get_module_by_dependency_id(&dependency_id)
+        && let Some(module) = module.as_normal_module()
+      {
+        let issuer = module_graph.get_parent_module(&dependency_id).copied();
+        self
+          .provide_for_request(
+            info.factory_request(),
+            module.resource_resolved_data(),
+            |mut d| {
+              d.module_identifier = issuer;
+              diagnostics.push(d);
+            },
+          )
+          .await;
+      }
+    }
+  }
+  compilation.extend_diagnostics(diagnostics);
   let entries = self
     .resolved_provide_map
     .read()
@@ -273,58 +376,17 @@ async fn normal_module_factory_module(
   create_data: &NormalModuleCreateData,
   _module: &mut BoxModule,
 ) -> Result<()> {
-  let resource_data = create_data.resource_resolve_data();
-  let resource = resource_data.resource();
-  if self
-    .resolved_provide_map
-    .read()
-    .await
-    .contains_key(resource)
-  {
-    return Ok(());
+  let mut diagnostics = Vec::new();
+  self
+    .provide_for_request(&data.request, create_data.resource_resolve_data(), |d| {
+      diagnostics.push(d)
+    })
+    .await;
+  for diagnostic in &mut diagnostics {
+    diagnostic.module_identifier = data.issuer_identifier;
   }
-  let request = &data.request;
-  {
-    let match_provides = self.match_provides.read().await;
-    if let Some(config) = match_provides.get(request) {
-      self
-        .provide_shared_module(
-          request,
-          &config.share_key,
-          &config.share_scope,
-          config.version.as_ref(),
-          config.eager,
-          config.singleton,
-          config.required_version.clone(),
-          config.strict_version,
-          config.tree_shaking_mode.clone(),
-          resource,
-          resource_data,
-          |d| data.diagnostics.push(d),
-        )
-        .await;
-    }
-  }
-  for (prefix, config) in self.prefix_match_provides.read().await.iter() {
-    if request.starts_with(prefix) {
-      let remainder = &request[prefix.len()..];
-      self
-        .provide_shared_module(
-          request,
-          &(config.share_key.clone() + remainder),
-          &config.share_scope,
-          config.version.as_ref(),
-          config.eager,
-          config.singleton,
-          config.required_version.clone(),
-          config.strict_version,
-          config.tree_shaking_mode.clone(),
-          resource,
-          resource_data,
-          |d| data.diagnostics.push(d),
-        )
-        .await;
-    }
+  if !diagnostics.is_empty() {
+    self.diagnostics.write().await.extend(diagnostics);
   }
   Ok(())
 }

@@ -70,6 +70,7 @@ impl Task<TaskContext> for FactorizeTask {
     };
 
     let factorize_info = FactorizeInfo::new(
+      create_data.request,
       create_data.diagnostics,
       create_data
         .dependencies
