@@ -1,6 +1,5 @@
 use std::{
   fmt::Formatter,
-  ptr::NonNull,
   sync::{Arc, LazyLock},
 };
 
@@ -13,14 +12,13 @@ use napi::{
 use napi_derive::napi;
 use regex::Regex;
 use rspack_core::{
-  AssetGeneratorDataUrl, AssetGeneratorDataUrlFnCtx, AssetGeneratorDataUrlOptions,
-  AssetGeneratorOptions, AssetInlineGeneratorOptions, AssetParserDataUrl,
-  AssetParserDataUrlOptions, AssetParserOptions, AssetResourceGeneratorOptions, CodeFilter,
-  CssAutoOrModuleParserOptions, CssGeneratorOptions, CssModuleGeneratorOptions,
-  CssModuleParserOptions, CssParserImport, CssParserImportContext, CssParserOptions,
-  DescriptionData, DynamicImportFetchPriority, DynamicImportMode, ExportPresenceMode, FuncUseCtx,
-  GeneratorOptions, GeneratorOptionsMap, ImportMeta, ImportMetaOptions,
-  JavascriptParserCommonjsExportsOption, JavascriptParserCommonjsOptions,
+  AssetGeneratorDataUrl, AssetGeneratorDataUrlOptions, AssetGeneratorOptions,
+  AssetInlineGeneratorOptions, AssetParserDataUrl, AssetParserDataUrlOptions, AssetParserOptions,
+  AssetResourceGeneratorOptions, CodeFilter, CssAutoOrModuleParserOptions, CssGeneratorOptions,
+  CssModuleGeneratorOptions, CssModuleParserOptions, CssParserImport, CssParserImportContext,
+  CssParserOptions, DescriptionData, DynamicImportFetchPriority, DynamicImportMode,
+  ExportPresenceMode, FuncUseCtx, GeneratorOptions, GeneratorOptionsMap, ImportMeta,
+  ImportMetaOptions, JavascriptParserCommonjsExportsOption, JavascriptParserCommonjsOptions,
   JavascriptParserCreateRequire, JavascriptParserOptions, JavascriptParserOrder,
   JavascriptParserUrl, JavascriptParserWorkerOptions, JavascriptParserWorkerUrl,
   JsonGeneratorOptions, JsonParserOptions, LoaderCacheMetadata, LoaderFilter, LoaderMetadata,
@@ -932,30 +930,11 @@ type RawAssetGeneratorDataUrl = Either<
 >;
 struct RawAssetGeneratorDataUrlWrapper(RawAssetGeneratorDataUrl);
 
-#[napi(object)]
+#[napi(object, object_from_js = false)]
 pub struct RawAssetGeneratorDataUrlFnCtx {
   pub filename: String,
   #[napi(ts_type = "Module")]
   pub module: ModuleObject,
-}
-
-impl From<AssetGeneratorDataUrlFnCtx<'_>> for RawAssetGeneratorDataUrlFnCtx {
-  fn from(value: AssetGeneratorDataUrlFnCtx) -> Self {
-    // AssetGeneratorDataUrlFn may be called during the importModule process,
-    // at which point the corresponding Module is not present in compilation.moduleGraph.
-    // Therefore, we use a raw pointer to allow JavaScript to access the Module.
-    #[allow(clippy::unwrap_used)]
-    Self {
-      filename: value.filename,
-      module: ModuleObject::with_ptr(
-        NonNull::new(
-          value.module as *const dyn rspack_core::Module as *mut dyn rspack_core::Module,
-        )
-        .unwrap(),
-        value.compilation.compiler_id(),
-      ),
-    }
-  }
 }
 
 impl From<RawAssetGeneratorDataUrlWrapper> for AssetGeneratorDataUrl {
@@ -964,9 +943,14 @@ impl From<RawAssetGeneratorDataUrlWrapper> for AssetGeneratorDataUrl {
       Either::A(a) => Self::Options(a.into()),
       Either::B(b) => Self::Func(Arc::new(move |source, ctx| {
         let b = b.clone();
-        let source = source.into();
-        let ctx = ctx.into();
-        Box::pin(async move { b.call_with_sync((source, ctx).into()).await })
+        let source = Buffer::from(source);
+        // importModule can generate assets before the module enters the graph.
+        let module = ModuleObject::with_ptr(ctx.module, ctx.compilation.compiler_id());
+        let filename = ctx.filename;
+        Box::pin(async move {
+          b.call_with_sync((source, RawAssetGeneratorDataUrlFnCtx { filename, module }).into())
+            .await
+        })
       })),
     }
   }
