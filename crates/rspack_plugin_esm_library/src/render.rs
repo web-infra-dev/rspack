@@ -6,8 +6,9 @@ use rspack_collections::IdentifierIndexSet;
 use rspack_core::{
   AssetInfo, Chunk, ChunkGraph, ChunkGroup, ChunkRenderContext, ChunkUkey,
   CodeGenerationDataPreservedAssetImport, Compilation, ConcatenatedModuleInfo, InitFragment,
-  ModuleIdentifier, PathData, PathInfo, RuntimeCodeTemplate, RuntimeGlobals, RuntimeVariable,
-  SourceType, export_name, get_js_chunk_filename_template, get_undo_path, render_init_fragments,
+  InitFragmentKey, ModuleGraph, ModuleIdentifier, PathData, PathInfo, RuntimeCodeTemplate,
+  RuntimeGlobals, RuntimeVariable, SourceType, export_name, get_js_chunk_filename_template,
+  get_undo_path, render_init_fragments,
   rspack_sources::{BoxSource, ConcatSource, RawStringSource, ReplaceSource, Source, SourceExt},
 };
 use rspack_error::Result;
@@ -150,6 +151,20 @@ impl EsmLibraryPlugin {
     // next write happen only happen for next compile start
     let chunk_link_guard = self.links.borrow();
     let chunk_link = &chunk_link_guard[chunk_ukey];
+    let iife = compilation.options.output.iife;
+
+    if iife
+      && compilation
+        .build_chunk_graph_artifact
+        .chunk_graph
+        .get_chunk_modules_identifier(chunk_ukey)
+        .iter()
+        .any(|module| ModuleGraph::is_async(&compilation.async_modules_artifact, module))
+    {
+      return Err(rspack_error::error!(
+        "Top-level await is not supported with modern-module IIFE output"
+      ));
+    }
 
     let mut chunk_init_fragments: Vec<Box<dyn InitFragment + 'static>> =
       chunk_link.init_fragments.clone();
@@ -708,10 +723,38 @@ var {} = {{}};
       import_source.add(RawStringSource::from_static("\n"));
     }
 
+    if iife
+      && (import_source.size() > 0
+        || !chunk_link.re_exports().is_empty()
+        || !chunk_link.raw_star_exports.is_empty()
+        || !export_specifiers.is_empty()
+        || chunk_init_fragments
+          .iter()
+          .any(|fragment| matches!(fragment.key(), InitFragmentKey::ModuleExternal(_))))
+    {
+      return Err(rspack_error::error!(
+        "Static ESM imports and exports are not supported with modern-module IIFE output"
+      ));
+    }
+
     // render init fragments
     let mut final_source = ConcatSource::default();
     if let Some(hashbang) = &chunk_link.hashbang {
       final_source.add(RawStringSource::from(hashbang.clone()));
+    }
+    if iife {
+      final_source.add(RawStringSource::from_static(
+        if compilation
+          .options
+          .output
+          .environment
+          .supports_arrow_function()
+        {
+          "(() => {\n"
+        } else {
+          "(function() {\n"
+        },
+      ));
     }
     for directive in &chunk_link.directives {
       final_source.add(RawStringSource::from(format!("{directive}\n")));
@@ -769,14 +812,15 @@ var {} = {{}};
 
     // Keep side-effect-only Node chunks explicitly in ESM form.
     // We only emit `export {};` when the chunk would otherwise render no export syntax at all.
-    let should_render_empty_export = compilation.platform.is_node()
+    let should_render_empty_export = !iife
+      && compilation.platform.is_node()
       && !runtime_mode_renderer.renders_inline_runtime_exports(compilation, chunk_ukey)
       && export_specifiers.is_empty()
       && chunk_link.raw_star_exports.is_empty()
       && chunk_link.re_exports().is_empty()
       && export_default.is_none();
 
-    if !export_specifiers.is_empty() {
+    if !iife && !export_specifiers.is_empty() {
       let mut export_str = String::with_capacity(export_specifiers.len() * 20);
       export_str.push_str("export { ");
       for (i, s) in export_specifiers.iter().enumerate() {
@@ -791,7 +835,7 @@ var {} = {{}};
 
     final_source.add(re_export_source);
 
-    if let Some(default_export) = export_default {
+    if !iife && let Some(default_export) = export_default {
       final_source.add(RawStringSource::from(format!(
         "export default {default_export};\n",
       )));
@@ -799,6 +843,10 @@ var {} = {{}};
 
     if should_render_empty_export {
       final_source.add(RawStringSource::from_static("export {};\n"));
+    }
+
+    if iife {
+      final_source.add(RawStringSource::from_static("})();\n"));
     }
 
     let final_source = if replace_auto_public_path {

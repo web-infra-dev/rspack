@@ -1143,6 +1143,8 @@ export default {
 
 如果某个模块只通过 `import()` 按需加载，Rspack 默认会将它拆分到独立的 ESM chunk 中。生成的代码使用原生 `import()` 加载这个 chunk。
 
+显式开启 [`output.iife`](#outputiife) 时，Rspack 会用 IIFE 包装产物，并省略入口的对外导出。设置 `output.asyncChunks: false` 可将动态依赖包含在同一产物中，同时保留延迟执行。此模式不支持顶层 `await`，也不支持需要静态 ESM 导入或重新导出的产物。
+
 如果希望构建产物保留源码的目录结构，可以配置 [`output.library.preserveModules`](#outputlibrarypreservemodules)。
 
 要让使用者通过包名导入库，可以在 `package.json` 中配置包的入口。完整示例见[构建 ESM 库](/guide/features/esm#build-an-esm-library)。

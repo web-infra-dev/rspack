@@ -1,4 +1,7 @@
-use std::sync::{Arc, LazyLock};
+use std::{
+  hash::Hash,
+  sync::{Arc, LazyLock},
+};
 
 use atomic_refcell::AtomicRefCell;
 use rspack_collections::{Identifier, IdentifierIndexMap, IdentifierMap, IdentifierSet};
@@ -6,19 +9,20 @@ use rspack_core::{
   ApplyContext, AssetInfo, AsyncModulesArtifact, BoxModule, BuildModuleGraphArtifact, ChunkUkey,
   Compilation, CompilationAdditionalChunkRuntimeRequirements,
   CompilationAdditionalModuleRuntimeRequirements, CompilationAdditionalTreeRuntimeRequirements,
-  CompilationAfterCodeGeneration, CompilationConcatenationScope, CompilationFinishModules,
-  CompilationOptimizeChunkModules, CompilationOptimizeChunks, CompilationOptimizeDependencies,
-  CompilationParams, CompilationProcessAssets, CompilationRuntimeRequirementInTree,
-  CompilerCompilation, ConcatenatedModuleInfo, ConcatenationScope, DependenciesBlock,
-  DependencyType, ExportsInfoArtifact, ExternalModule, ExternalModuleInfo, GetTargetResult,
-  JavascriptParserUrl, Logger, Module, ModuleFactoryCreateData, ModuleGraph, ModuleIdentifier,
-  ModuleInfo, ModuleType, NormalModuleFactoryAfterFactorize, NormalModuleFactoryParser,
-  ParserAndGenerator, ParserOptions, Plugin, REQUIRE_SCOPE_GLOBALS, RuntimeCodeTemplate,
-  RuntimeGlobals, RuntimeModule, SideEffectsOptimizeArtifact, SideEffectsStateArtifact, get_target,
-  is_esm_dep_like,
+  CompilationAfterCodeGeneration, CompilationChunkHash, CompilationConcatenationScope,
+  CompilationFinishModules, CompilationOptimizeChunkModules, CompilationOptimizeChunks,
+  CompilationOptimizeDependencies, CompilationParams, CompilationProcessAssets,
+  CompilationRuntimeRequirementInTree, CompilerCompilation, ConcatenatedModuleInfo,
+  ConcatenationScope, DependenciesBlock, DependencyType, ExportsInfoArtifact, ExternalModule,
+  ExternalModuleInfo, GetTargetResult, JavascriptParserUrl, Logger, Module,
+  ModuleFactoryCreateData, ModuleGraph, ModuleIdentifier, ModuleInfo, ModuleType,
+  NormalModuleFactoryAfterFactorize, NormalModuleFactoryParser, ParserAndGenerator, ParserOptions,
+  Plugin, REQUIRE_SCOPE_GLOBALS, RuntimeCodeTemplate, RuntimeGlobals, RuntimeModule,
+  SideEffectsOptimizeArtifact, SideEffectsStateArtifact, get_target, is_esm_dep_like,
   rspack_sources::{ReplaceSource, Source},
 };
 use rspack_error::{Diagnostic, Result};
+use rspack_hash::RspackHasher;
 use rspack_hook::{plugin, plugin_hook};
 use rspack_intern::Atom;
 use rspack_paths::{Utf8PathBuf as PathBuf, Utf8PathExt};
@@ -152,6 +156,9 @@ impl EsmLibraryPlugin {
                 Some(JavascriptParserUrl::NewUrlRelative)
               )
             )
+            // Inlining a dynamic dependency into an IIFE must not execute it eagerly.
+            || (compilation.options.output.iife
+              && matches!(dep.dependency_type(), DependencyType::DynamicImport))
         })
       {
         logger.debug(format!(
@@ -394,6 +401,19 @@ async fn finish_modules(
       .set_used_in_unknown_way(None);
   }
 
+  Ok(())
+}
+
+#[plugin_hook(CompilationChunkHash for EsmLibraryPlugin)]
+async fn chunk_hash(
+  &self,
+  compilation: &Compilation,
+  _chunk_ukey: &ChunkUkey,
+  hasher: &mut RspackHasher,
+) -> Result<()> {
+  if compilation.options.output.iife {
+    compilation.options.output.iife.hash(hasher);
+  }
   Ok(())
 }
 
@@ -889,6 +909,7 @@ async fn optimize_dependencies(
 impl Plugin for EsmLibraryPlugin {
   fn apply(&self, ctx: &mut ApplyContext) -> Result<()> {
     ctx.compiler_hooks.compilation.tap(compilation::new(self));
+    ctx.compilation_hooks.chunk_hash.tap(chunk_hash::new(self));
 
     ctx
       .compilation_hooks
