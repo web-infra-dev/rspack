@@ -194,6 +194,28 @@ export default defineConfig({
         },
       },
       {
+        resourceQuery: /^\?dup-ident-unfiltered$/,
+        use: [
+          {
+            loader: './transform-loader.mjs',
+            ident: 'dup-static-ident',
+            options: { value: 'dup-earlier' },
+          },
+        ],
+      },
+      {
+        resourceQuery: /^\?dup-ident-filtered$/,
+        use: [
+          {
+            loader: './transform-loader.mjs',
+            ident: 'dup-static-ident',
+            options: { value: 'dup-later' },
+            codeFilter: 'MARKER_A',
+            parallel: true,
+          },
+        ],
+      },
+      {
         test: /\.extract-js\.css$/,
         type: 'javascript/auto',
         use: [

@@ -648,7 +648,7 @@ function createRawModuleRuleUsesImpl(
       use,
       `${path}[${index}]`,
       options.compiler,
-      metadata,
+      hasLoaderMetadata,
       isFuncUse,
       isBuiltin,
     );
@@ -692,12 +692,11 @@ function resolveStringifyLoaders(
   use: RuleSetLoaderWithOptions,
   path: string,
   compiler: Compiler,
-  metadata: RawLoaderMetadata | undefined,
+  hasLoaderMetadata: boolean,
   isFuncUse: boolean,
   isBuiltin: boolean,
 ): { loader: string; ident?: string } {
   const obj = parseResource(use.loader);
-  const hasLoaderMetadata = metadata !== undefined;
   let ident = use.ident;
   let declaredOptionlessIdent: string | undefined;
   let definedIdent: string | undefined;
@@ -743,20 +742,6 @@ function resolveStringifyLoaders(
       undefined,
     );
     definedIdent = declaredOptionlessIdent;
-  }
-
-  if (definedIdent) {
-    if (
-      metadata &&
-      (metadata.codeFilter !== undefined || metadata.parallel !== undefined)
-    ) {
-      compiler.__internal__ruleSet.metadata.set(definedIdent, {
-        codeFilter: metadata.codeFilter,
-        parallel: metadata.parallel,
-      });
-    } else {
-      compiler.__internal__ruleSet.metadata.delete(definedIdent);
-    }
   }
 
   return {

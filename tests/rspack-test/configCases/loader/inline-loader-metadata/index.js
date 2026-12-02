@@ -36,7 +36,7 @@ it("should resolve metadata and builtin options for rule-level ??ident consumers
 	});
 	expect(require("./marked-b.js?rule-shared-override")).toEqual({
 		value: "shared-js-hit",
-		parallel: true
+		parallel: false
 	});
 	expect(require("./marked-a.js?rule-shared-override")).toEqual({
 		original: "marked-a"
@@ -50,6 +50,17 @@ it("should resolve metadata and builtin options for rule-level ??ident consumers
 		original: "plain"
 	});
 	expect(require("./shared.ts?func-consumer-swc").default).toBe(42);
+	expect(require("./plain.js?dup-ident-unfiltered")).toEqual({
+		value: "dup-later",
+		parallel: false
+	});
+	expect(require("./marked-a.js?dup-ident-filtered")).toEqual({
+		value: "dup-later",
+		parallel: true
+	});
+	expect(require("./plain.js?dup-ident-filtered")).toEqual({
+		original: "plain"
+	});
 });
 
 it("should preserve alias query options when rule attaches metadata", () => {

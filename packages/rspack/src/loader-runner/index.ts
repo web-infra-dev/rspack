@@ -101,7 +101,6 @@ export class LoaderObject {
   raw?: boolean | null;
   type?: 'module' | 'commonjs';
   parallel?: boolean | { maxWorkers?: number };
-  #codeFilter?: string | RegExp;
   #descriptor: JsLoaderDescriptor;
   #state: JsLoaderItemState;
 
@@ -155,11 +154,7 @@ export class LoaderObject {
     else this.query = `?${JSON.stringify(this.options)}`;
 
     this.request = stringifyLoaderRequest(this.path, this.query, this.fragment);
-    const referenceMetadata = this.ident
-      ? compiler.__internal__ruleSet.metadata.get(this.ident)
-      : undefined;
-    this.parallel = descriptor.parallel ?? referenceMetadata?.parallel ?? false;
-    this.#codeFilter = descriptor.codeFilter ?? referenceMetadata?.codeFilter;
+    this.parallel = descriptor.parallel ?? false;
     this.#descriptor = descriptor;
     this.#state = state;
     this.#state.data = this.#state.data ?? {};
@@ -208,7 +203,7 @@ export class LoaderObject {
    * @internal This field is rspack internal. Do not edit.
    */
   get codeFilter() {
-    return this.#codeFilter;
+    return this.#descriptor.codeFilter;
   }
 
   /**
@@ -230,7 +225,7 @@ export class LoaderObject {
     content: unknown,
     cache: ReturnType<typeof createCodeFilterTextCache>,
   ) {
-    const codeFilter = this.#codeFilter;
+    const codeFilter = this.#descriptor.codeFilter;
     if (!codeFilter || this.#state.filterMatched) return false;
     const matched = matchesCodeFilter(codeFilter, content, cache);
     if (matched === false) return true;
