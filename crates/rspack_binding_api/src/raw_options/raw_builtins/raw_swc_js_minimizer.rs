@@ -77,9 +77,16 @@ impl TryFrom<RawSwcJsMinimizerRspackPluginOptions> for PluginOptions {
   type Error = rspack_error::Error;
 
   fn try_from(value: RawSwcJsMinimizerRspackPluginOptions) -> Result<Self> {
+    let mut raw_compress = value.minimizer_options.compress;
+    if let serde_json::Value::Object(ref mut compress_obj) = raw_compress
+      && !value.minimizer_options.ecma.is_null()
+      && compress_obj.get("ecma").is_none_or(|v| v.is_null())
+    {
+      compress_obj.insert("ecma".to_string(), value.minimizer_options.ecma.clone());
+    }
     let compress = try_deserialize_into::<
       BoolOrDataConfig<rspack_plugin_swc_js_minimizer::TerserCompressorOptions>,
-    >(value.minimizer_options.compress)?
+    >(raw_compress)?
     .or(|| BoolOrDataConfig::from_bool(true));
     let mangle = try_deserialize_into::<
       BoolOrDataConfig<rspack_plugin_swc_js_minimizer::MangleOptions>,

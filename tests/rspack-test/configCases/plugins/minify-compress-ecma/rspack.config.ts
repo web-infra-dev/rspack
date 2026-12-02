@@ -51,6 +51,23 @@ export default defineConfig([
   },
   {
     entry: './target.js',
+    target: ['web', 'es5'],
+    output: {
+      filename: 'override-minimizer-ecma-2022.js',
+    },
+    optimization: {
+      minimize: true,
+      minimizer: [
+        new rspack.SwcJsMinimizerRspackPlugin({
+          minimizerOptions: {
+            ecma: 2022,
+          },
+        }),
+      ],
+    },
+  },
+  {
+    entry: './target.js',
     target: ['web', 'es2022'],
     output: {
       filename: 'override-compress-es5.js',

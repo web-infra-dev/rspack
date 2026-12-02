@@ -290,15 +290,14 @@ export const SwcJsMinimizerRspackPlugin = create(
       // Cap inherited targets at ES2024, the latest explicit SWC target.
       (this.target?.esVersion && this.target.esVersion > 2024
         ? 2024
-        : this.target.esVersion) ??
+        : this.target?.esVersion) ??
       5;
     const format = {
       comments: false, // terser and swc use different default value: 'some'
       ...options?.minimizerOptions?.format,
     };
 
-    // terser defaults to 1, SWC defaults to 3
-    // Rspack uses 2 to balance the build performance and the bundle size
+    // terser defaults to 1, Rspack and SWC default to 2
     if (compress && typeof compress === 'object') {
       compress = {
         passes: 2,

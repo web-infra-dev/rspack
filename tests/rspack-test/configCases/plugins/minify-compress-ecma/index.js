@@ -24,6 +24,13 @@ it("should inherit target ecma in default compress options", () => {
 	expect(customCompressObj).toContain("()=>");
 	expect(customCompressObj).not.toContain("console.log");
 
+	const overrideMinimizerEcma2022 = fs.readFileSync(
+		path.join(__dirname, "override-minimizer-ecma-2022.js"),
+		"utf-8"
+	);
+	expect(overrideMinimizerEcma2022).toContain("catch{");
+	expect(overrideMinimizerEcma2022).not.toContain("catch(");
+
 	const overrideEs5 = fs.readFileSync(
 		path.join(__dirname, "override-compress-es5.js"),
 		"utf-8"
