@@ -403,9 +403,7 @@ impl WatcherManager {
   ) -> Option<InternedPath> {
     let norm = normalize_dir_path(dir);
     let (detach_parent, has_parent_context) = {
-      let Some(mut dw) = self.directories.get_mut(&norm) else {
-        return None;
-      };
+      let mut dw = self.directories.get_mut(&norm)?;
       if dw.has_explicit_directory_sub() {
         return None;
       }
