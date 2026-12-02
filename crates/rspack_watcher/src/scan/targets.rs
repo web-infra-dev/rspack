@@ -188,9 +188,6 @@ pub(super) async fn scan_target_list(
   .await;
   drop(_permit);
 
-  #[cfg(feature = "testing")]
-  manager.wait_target_scan_gate_before_commit(norm).await;
-
   let Ok(results) = results else {
     return Vec::new();
   };
@@ -222,19 +219,7 @@ pub(super) async fn scan_target_list(
     match stat {
       TargetStatResult::Absent => {
         if has_file && !has_missing {
-          let already_absent = dw
-            .files
-            .get(&target.path)
-            .is_some_and(|rec| rec.reported == ReportedBaseline::Absent);
-          if !already_absent {
-            let record = dw.files.entry(target.path.clone()).or_default();
-            record.time = None;
-            record.reported = ReportedBaseline::Absent;
-            events.push(ScannedEvent {
-              path: target.path,
-              kind: FsEventKind::Remove,
-            });
-          }
+          super::mark_missing_file_target(&mut dw, target.path, &mut events);
         }
       }
       TargetStatResult::Directory { mtime } => {
@@ -297,9 +282,6 @@ pub(super) async fn scan_target_list(
 
   dw.finish_target_scan(generation);
   guard.disarm();
-  drop(dw);
-  #[cfg(feature = "testing")]
-  manager.finish_target_scan_gate(norm);
 
   events
 }

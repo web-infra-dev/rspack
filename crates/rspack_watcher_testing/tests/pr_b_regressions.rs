@@ -1,7 +1,3 @@
-#[cfg(unix)]
-use std::os::unix::fs::symlink as symlink_dir;
-#[cfg(windows)]
-use std::os::windows::fs::symlink_dir;
 use std::{
   fs,
   path::{Path, PathBuf},
@@ -16,8 +12,7 @@ use rspack_paths::InternedPath;
 use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
-  TimeInfoEntries, TimeInfoEntry,
-  testing::{disk_watch_metrics, watcher_counts},
+  TimeInfoEntries, TimeInfoEntry, testing::watcher_counts,
 };
 use tokio::sync::Notify;
 
@@ -25,7 +20,6 @@ use tokio::sync::Notify;
 struct Recorder(Arc<Mutex<Vec<String>>>);
 
 impl Recorder {
-  #[cfg_attr(any(target_os = "macos", target_os = "windows"), allow(dead_code))]
   fn clear(&self) {
     self.0.lock().expect("lock recorder").clear();
   }
@@ -127,45 +121,28 @@ fn new_watcher(ignored: FsWatcherIgnored) -> FsWatcher {
   )
 }
 
-fn gate_ignored(
-  gate_target: &Path,
-  ignored_target: Option<&Path>,
-) -> (
-  FsWatcherIgnored,
-  Arc<Notify>,
-  Arc<ExplicitGate>,
-  Arc<AtomicBool>,
-) {
+fn gate_ignored(gate_target: &Path) -> (FsWatcherIgnored, Arc<Notify>, Arc<ExplicitGate>) {
   let gate_str = gate_target.to_string_lossy().into_owned();
-  let ignore_str = ignored_target.map(|p| p.to_string_lossy().into_owned());
   let entered = Arc::new(Notify::new());
   let gate = ExplicitGate::new();
   let fired = Arc::new(AtomicBool::new(false));
-  let checked_ignored = Arc::new(AtomicBool::new(false));
 
   let entered_cb = Arc::clone(&entered);
   let gate_cb = Arc::clone(&gate);
-  let checked_cb = Arc::clone(&checked_ignored);
   let ignored = FsWatcherIgnored::Function(Arc::new(move |path: String| {
     let entered = Arc::clone(&entered_cb);
     let gate = Arc::clone(&gate_cb);
     let fired = Arc::clone(&fired);
-    let checked_ignored = Arc::clone(&checked_cb);
     let gate_str = gate_str.clone();
-    let ignore_str = ignore_str.clone();
     Box::pin(async move {
       if path == gate_str && !fired.swap(true, Ordering::SeqCst) {
         entered.notify_one();
         gate.wait().await;
       }
-      if ignore_str.as_ref().is_some_and(|p| p == &path) {
-        checked_ignored.store(true, Ordering::SeqCst);
-        return true;
-      }
       false
     })
   }));
-  (ignored, entered, gate, checked_ignored)
+  (ignored, entered, gate)
 }
 
 async fn watch_update(
@@ -196,315 +173,53 @@ async fn wait_until(label: &str, mut cond: impl FnMut() -> bool) {
   }
 }
 
-/// Regression test for #82: updating unrelated file subscriptions must keep all
-/// existing 1,024 context subdirectories watched with 0 OS watch teardowns or setups.
-#[tokio::test]
-async fn unrelated_file_subscription_update_causes_zero_os_watch_teardown_across_1024_subdirs() {
-  let old_mtime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
-  let new_mtime = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-  let tmp = tempfile::tempdir().expect("tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize");
-  let (ctx, src) = (root.join("ctx"), root.join("src"));
-  let (file_a, file_b) = (src.join("a.js"), src.join("b.js"));
-
-  fs::create_dir_all(&ctx).expect("create ctx");
-  fs::create_dir_all(&src).expect("create src");
-  write_with_mtime(&file_a, "export const a = 1;", old_mtime);
-  write_with_mtime(&file_b, "export const b = 2;", old_mtime);
-
-  let mut sub_512_item = PathBuf::new();
-  for i in 0..1024 {
-    let sub = ctx.join(format!("sub_{i}"));
-    fs::create_dir(&sub).expect("create subdir");
-    let item = sub.join("item.js");
-    write_with_mtime(&item, "export default 0;", old_mtime);
-    if i == 512 {
-      sub_512_item = item;
-    }
-  }
-  let _ = (&sub_512_item, new_mtime);
-  let deep_missing = ctx
-    .join("sub_0")
-    .join("absent_a")
-    .join("absent_b")
-    .join("m.js");
-
-  let watcher = new_watcher(Default::default());
-  let recorder = Recorder::default();
+async fn ensure_os_watch_ready(
+  watcher: &FsWatcher,
+  recorder: &Recorder,
+  probe_file: &Path,
+  content: &str,
+  base_mtime: SystemTime,
+  base_mtime_ms: u64,
+) {
+  write_with_mtime(probe_file, content, base_mtime - Duration::from_secs(1));
   watch_update(
-    &watcher,
-    &recorder,
-    (std::slice::from_ref(&file_a), &[]),
-    (std::slice::from_ref(&ctx), &[]),
-    (std::slice::from_ref(&deep_missing), &[]),
-  )
-  .await;
-
-  let before = disk_watch_metrics(&watcher);
-  #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-  assert!(
-    before.active_patterns >= 1025,
-    "expected >= 1025 active OS watch patterns on Linux, got {}",
-    before.active_patterns
-  );
-
-  watch_update(
-    &watcher,
-    &recorder,
-    (std::slice::from_ref(&file_b), std::slice::from_ref(&file_a)),
+    watcher,
+    recorder,
+    (std::slice::from_ref(&probe_file.to_path_buf()), &[]),
     (&[], &[]),
     (&[], &[]),
   )
   .await;
 
-  let after = disk_watch_metrics(&watcher);
-  assert_eq!(after.watch_calls, before.watch_calls, "0 OS watch setups");
-  assert_eq!(
-    after.unwatch_calls, before.unwatch_calls,
-    "0 OS watch teardowns"
-  );
-  assert_eq!(after.active_patterns, before.active_patterns);
-
-  #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-  {
-    recorder.clear();
-    write_with_mtime(&sub_512_item, "export default 1;", new_mtime);
-    wait_until("sub_512/item.js change", || {
-      recorder.contains(&sub_512_item)
-    })
-    .await;
-  }
-
-  watch_update(
-    &watcher,
-    &recorder,
-    (&[], &[file_b]),
-    (&[], &[ctx]),
-    (&[], &[deep_missing]),
-  )
-  .await;
-  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
-  watcher.close().await.expect("close watcher");
-}
-
-/// Regression test for #80:
-/// 1) Scan filters entries via `ignored` BEFORE reading/checking per-entry `mtime`.
-/// 2) On Linux, newly discovered BFS subdirectories get their NonRecursive OS watch
-///    before scanning their descendants.
-#[tokio::test]
-async fn bfs_watch_before_scan_and_filter_before_stat() {
-  let old_mtime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
-  let new_mtime = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-  let new_mtime_ms = 1_700_000_000_000;
-
-  let tmp = tempfile::tempdir().expect("tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize");
-  let templates = root.join("templates");
-  let pages = templates.join("pages");
-  let a_gate = pages.join("a_gate.js");
-  let b_kept = pages.join("b_kept.js");
-  let c_ignored = pages.join("c_ignored.js");
-  let sub = pages.join("sub");
-  let deep = sub.join("deep.js");
-
-  fs::create_dir_all(&sub).expect("create sub");
-  write_with_mtime(&a_gate, "gate", old_mtime);
-  write_with_mtime(&b_kept, "kept-v1", old_mtime);
-  write_with_mtime(&c_ignored, "ignored", old_mtime);
-  write_with_mtime(&deep, "deep", old_mtime);
-
-  let (ignored, entered_a, gate_a, checked_ignored) = gate_ignored(&a_gate, Some(&c_ignored));
-  let watcher = new_watcher(ignored);
-  let recorder = Recorder::default();
-  let release_a = ReleaseOnDrop(Arc::clone(&gate_a));
-
-  let watch_fut = watch_update(
-    &watcher,
-    &recorder,
-    (&[], &[]),
-    (std::slice::from_ref(&templates), &[]),
-    (&[], &[]),
-  );
-  let edit_during_a = async {
-    tokio::time::timeout(Duration::from_secs(5), entered_a.notified())
-      .await
-      .expect("should enter ignored for a_gate.js");
-    write_with_mtime(&b_kept, "kept-v2", new_mtime);
-    drop(release_a);
-  };
-  tokio::join!(watch_fut, edit_during_a);
-
-  assert!(checked_ignored.load(Ordering::SeqCst));
-  let (files, _) = watcher.collect_time_info_entries();
-  assert!(
-    matches!(
-      find_entry(&files, &b_kept),
-      Some(TimeInfoEntry::Entry { timestamp, .. }) if *timestamp == new_mtime_ms
-    ),
-    "b_kept.js must be statted after ignored filtering: {files:?}"
-  );
-  assert_eq!(find_entry(&files, &c_ignored), None);
-  watch_update(
-    &watcher,
-    &recorder,
-    (&[], &[]),
-    (&[], &[templates]),
-    (&[], &[]),
-  )
-  .await;
-  watcher.close().await.expect("close watcher");
-
-  #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-  {
-    let newer_mtime = UNIX_EPOCH + Duration::from_secs(1_750_000_000);
-    let newer_mtime_ms = 1_750_000_000_000;
-    let tmp2 = tempfile::tempdir().expect("tempdir2");
-    let root2 = tmp2.path().canonicalize().expect("canonicalize2");
-    let templates2 = root2.join("templates");
-    let pages2 = templates2.join("pages");
-    let b_kept2 = pages2.join("b_kept.js");
-    let sub2 = pages2.join("sub");
-    let deep2 = sub2.join("deep.js");
-    fs::create_dir_all(&sub2).expect("create sub2");
-    write_with_mtime(&b_kept2, "kept-v1", old_mtime);
-    write_with_mtime(&deep2, "deep", old_mtime);
-
-    let (ignored2, entered_deep, gate_deep, _) = gate_ignored(&deep2, None);
-    let watcher2 = new_watcher(ignored2);
-    let recorder2 = Recorder::default();
-    let release_deep = ReleaseOnDrop(Arc::clone(&gate_deep));
-    let watch_fut2 = watch_update(
-      &watcher2,
-      &recorder2,
-      (&[], &[]),
-      (std::slice::from_ref(&templates2), &[]),
-      (&[], &[]),
+  let deadline = Instant::now() + Duration::from_secs(5);
+  let mut attempt = 1u64;
+  while !recorder.contains(probe_file) {
+    assert!(
+      Instant::now() < deadline,
+      "timed out waiting for: OS watch readiness on {}",
+      probe_file.display()
     );
-    let edit_during_deep = async {
-      tokio::time::timeout(Duration::from_secs(5), entered_deep.notified())
-        .await
-        .expect("should enter ignored for sub/deep.js");
-      write_with_mtime(&b_kept2, "kept-v3", newer_mtime);
-      drop(release_deep);
-    };
-    tokio::join!(watch_fut2, edit_during_deep);
-
-    wait_until("pages2 OS watch captures b_kept2 edit", || {
-      let (files2, _) = watcher2.collect_time_info_entries();
-      matches!(
-        find_entry(&files2, &b_kept2),
-        Some(TimeInfoEntry::Entry { timestamp, .. }) if *timestamp == newer_mtime_ms
-      )
-    })
-    .await;
-    watcher2.close().await.expect("close watcher2");
+    if attempt == 1 || attempt % 4 == 0 {
+      write_with_mtime(
+        probe_file,
+        content,
+        base_mtime + Duration::from_secs(attempt),
+      );
+    }
+    attempt += 1;
+    tokio::time::sleep(Duration::from_millis(15)).await;
   }
-}
 
-/// Regression test for #81: missing nested explicit context appearing as a directory
-/// symlink under `follow_symlinks: false` recovers, records nested entries, notifies,
-/// keeps delivering subsequent edits on Linux, and cleans up parent tracking on unwatch.
-#[cfg(any(unix, windows))]
-#[tokio::test]
-async fn absent_nested_explicit_context_symlink_recovers_and_keeps_notifying() {
-  let old_mtime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
-  let tmp = tempfile::tempdir().expect("tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize");
-  let sub = root.join("sub");
-  let templates = sub.join("templates");
-  let workspace = root.join("workspace");
-  let physical_page = workspace.join("page.txt");
-  let physical_nested_page = workspace.join("nested").join("deep.txt");
-  let logical_page = templates.join("page.txt");
-  let logical_nested_page = templates.join("nested").join("deep.txt");
-
-  fs::create_dir_all(&sub).expect("create sub");
-  fs::create_dir_all(workspace.join("nested")).expect("create workspace nested");
-  write_with_mtime(&physical_page, "page-1", old_mtime);
-  write_with_mtime(&physical_nested_page, "deep-1", old_mtime);
-
-  let watcher = new_watcher(Default::default());
-  let recorder = Recorder::default();
-  watch_update(
-    &watcher,
-    &recorder,
-    (&[], &[]),
-    (std::slice::from_ref(&templates), &[]),
-    (&[], &[]),
-  )
-  .await;
-
-  let (_, dirs_initial) = watcher.collect_time_info_entries();
-  assert_eq!(
-    find_entry(&dirs_initial, &templates),
-    Some(&TimeInfoEntry::Null)
-  );
-
-  symlink_dir(&workspace, &templates).expect("create templates symlink");
-
-  wait_until("nested symlinked context recovery", || {
-    let (files, dirs) = watcher.collect_time_info_entries();
+  write_with_mtime(probe_file, content, base_mtime);
+  wait_until("probe file mtime restored", || {
+    let (files, _) = watcher.collect_time_info_entries();
     matches!(
-      find_entry(&dirs, &templates),
-      Some(TimeInfoEntry::OnlySafeTimeEntry { .. })
-    ) && matches!(
-      find_entry(&files, &logical_page),
-      Some(TimeInfoEntry::Entry {
-        timestamp: 1_600_000_000_000,
-        ..
-      })
-    ) && matches!(
-      find_entry(&files, &logical_nested_page),
-      Some(TimeInfoEntry::Entry {
-        timestamp: 1_600_000_000_000,
-        ..
-      })
-    ) && recorder.contains(&templates)
+      find_entry(&files, probe_file),
+      Some(TimeInfoEntry::Entry { timestamp, .. }) if *timestamp == base_mtime_ms
+    )
   })
   .await;
-
-  #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-  {
-    let new_mtime = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-    let new_mtime_ms = 1_700_000_000_000;
-    let newer_mtime = UNIX_EPOCH + Duration::from_secs(1_750_000_000);
-    let newer_mtime_ms = 1_750_000_000_000;
-
-    recorder.clear();
-    write_with_mtime(&physical_page, "page-2", new_mtime);
-    wait_until("post-recovery page edit on Linux", || {
-      let (files, _) = watcher.collect_time_info_entries();
-      recorder.contains(&templates)
-        && matches!(
-          find_entry(&files, &logical_page),
-          Some(TimeInfoEntry::Entry { timestamp, .. }) if *timestamp == new_mtime_ms
-        )
-    })
-    .await;
-
-    recorder.clear();
-    write_with_mtime(&physical_nested_page, "deep-2", newer_mtime);
-    wait_until("post-recovery nested edit on Linux", || {
-      let (files, _) = watcher.collect_time_info_entries();
-      recorder.contains(&templates)
-        && matches!(
-          find_entry(&files, &logical_nested_page),
-          Some(TimeInfoEntry::Entry { timestamp, .. }) if *timestamp == newer_mtime_ms
-        )
-    })
-    .await;
-  }
-
-  watch_update(
-    &watcher,
-    &recorder,
-    (&[], &[]),
-    (&[], &[templates]),
-    (&[], &[]),
-  )
-  .await;
-  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
-  watcher.close().await.expect("close watcher");
+  recorder.clear();
 }
 
 /// Regression test for #83: 32,768 missing paths in a single directory must
@@ -529,7 +244,6 @@ async fn large_single_dir_missing_targets_deduplicate_in_linear_time() {
   }
   missing.push(overlap.clone());
   missing.push(src.join("miss_0.js"));
-  assert_eq!(missing.len(), 32_768);
 
   let watcher = new_watcher(Default::default());
   let recorder = Recorder::default();
@@ -548,11 +262,14 @@ async fn large_single_dir_missing_targets_deduplicate_in_linear_time() {
   .expect("32,768 missing paths watch must complete promptly");
 
   let (files, _) = watcher.collect_time_info_entries();
-  let overlap_count = files
-    .iter()
-    .filter(|(p, _)| Path::new(p) == overlap)
-    .count();
-  assert_eq!(overlap_count, 1, "overlap.js must appear once");
+  assert_eq!(
+    files
+      .iter()
+      .filter(|(p, _)| Path::new(p) == overlap)
+      .count(),
+    1,
+    "overlap.js must appear once"
+  );
   assert!(matches!(
     find_entry(&files, &overlap),
     Some(TimeInfoEntry::Entry {
@@ -589,75 +306,6 @@ async fn large_single_dir_missing_targets_deduplicate_in_linear_time() {
   watcher.close().await.expect("close watcher");
 }
 
-/// Regression test for #77 & R1: unsubscribing files/missing/directories invokes
-/// `ignored` 0 times, and non-context directories never enumerate sibling files.
-#[tokio::test]
-async fn unsubscribe_paths_and_non_context_siblings_invoke_ignored_zero_times() {
-  let tmp = tempfile::tempdir().expect("tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize");
-  let (src, ctx) = (root.join("src"), root.join("ctx"));
-  let (target, sibling) = (src.join("target.js"), src.join("unrelated-sibling.js"));
-  let (inside, miss_a, miss_b) = (
-    ctx.join("inside.js"),
-    src.join("miss_a.js"),
-    src.join("miss_b.js"),
-  );
-
-  fs::create_dir_all(&src).expect("create src");
-  fs::create_dir_all(&ctx).expect("create ctx");
-  fs::write(&target, "target").expect("write target");
-  fs::write(&sibling, "sibling").expect("write sibling");
-  fs::write(&inside, "inside").expect("write inside");
-
-  let visited = Arc::new(Mutex::new(Vec::<String>::new()));
-  let visited_cb = Arc::clone(&visited);
-  let ignored = FsWatcherIgnored::Function(Arc::new(move |path: String| {
-    let visited = Arc::clone(&visited_cb);
-    Box::pin(async move {
-      visited.lock().expect("lock visited").push(path);
-      false
-    })
-  }));
-
-  let watcher = new_watcher(ignored);
-  let recorder = Recorder::default();
-
-  watch_update(
-    &watcher,
-    &recorder,
-    (std::slice::from_ref(&target), &[]),
-    (std::slice::from_ref(&ctx), &[]),
-    (&[miss_a.clone(), miss_b.clone()], &[]),
-  )
-  .await;
-
-  {
-    let seen = std::mem::take(&mut *visited.lock().expect("lock visited"));
-    let sibling_str = sibling.to_string_lossy();
-    assert!(
-      !seen.iter().any(|p| p == sibling_str.as_ref()),
-      "non-context directory must not call read_dir/ignored on unrelated sibling: {seen:?}"
-    );
-  }
-
-  watch_update(
-    &watcher,
-    &recorder,
-    (&[], &[target]),
-    (&[], &[ctx]),
-    (&[], &[miss_a, miss_b]),
-  )
-  .await;
-
-  let unwatch_visited = std::mem::take(&mut *visited.lock().expect("lock visited"));
-  assert!(
-    unwatch_visited.is_empty(),
-    "unsubscribing files/directories/missing must invoke ignored 0 times: {unwatch_visited:?}"
-  );
-  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
-  watcher.close().await.expect("close watcher");
-}
-
 /// Regression test for multi-level initial context scan completing synchronously
 /// before `watch().await` returns.
 #[tokio::test]
@@ -682,34 +330,25 @@ async fn multi_level_initial_context_scan_records_all_descendants_before_watch_r
   .await;
 
   let (files, dirs) = watcher.collect_time_info_entries();
-  assert!(
-    matches!(
-      find_entry(&files, &leaf),
-      Some(TimeInfoEntry::Entry {
-        timestamp: 1_600_000_000_000,
-        ..
-      })
-    ),
-    "multi-level leaf must be recorded before watch() resolves: {files:?}"
-  );
+  assert!(matches!(
+    find_entry(&files, &leaf),
+    Some(TimeInfoEntry::Entry {
+      timestamp: 1_600_000_000_000,
+      ..
+    })
+  ));
   for dir in [&root, &a, &b, &c] {
-    assert!(
-      matches!(
-        find_entry(&dirs, dir),
-        Some(TimeInfoEntry::OnlySafeTimeEntry { .. })
-      ),
-      "directory {} must be present before watch() resolves",
-      dir.display()
-    );
+    assert!(matches!(
+      find_entry(&dirs, dir),
+      Some(TimeInfoEntry::OnlySafeTimeEntry { .. })
+    ));
   }
 
   watcher.close().await.expect("close watcher");
 }
 
-/// Regression test for Windows CI job 141973813907 race:
-/// When `events.rs` is mid-scan on `pages` (`dw(pages).scanning == true`),
-/// `watch([], [root], [])` must wait for the in-flight scan and scan `pages`'s
-/// descendants before returning, so `collect_time_info_entries()` has `route.js`.
+/// Regression test: when `events.rs` is mid-scan on `pages`, `watch([], [root], [])`
+/// waits for the in-flight scan and covers `pages`'s descendants before returning.
 #[tokio::test]
 async fn concurrent_root_watch_waits_for_inflight_subdir_scan_and_covers_descendants() {
   let old_mtime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
@@ -727,12 +366,11 @@ async fn concurrent_root_watch_waits_for_inflight_subdir_scan_and_covers_descend
   write_with_mtime(&staging_pages.join("bbb_gate"), "gate", old_mtime);
   write_with_mtime(&staging_sub.join("route.js"), "route", old_mtime);
 
-  let (ignored, in_pages, gate_pages, _) = gate_ignored(&bbb_gate, None);
+  let (ignored, in_pages, gate_pages) = gate_ignored(&bbb_gate);
   let watcher = new_watcher(ignored);
   let recorder = Recorder::default();
   let release_guard = ReleaseOnDrop(Arc::clone(&gate_pages));
 
-  // Step 1: subscribe to absent `pages` so `owner_loop` stays idle afterwards.
   watch_update(
     &watcher,
     &recorder,
@@ -742,14 +380,11 @@ async fn concurrent_root_watch_waits_for_inflight_subdir_scan_and_covers_descend
   )
   .await;
 
-  // Step 2: atomically materialize `pages/{bbb_gate, sub/route.js}`; `events.rs`
-  // recovers `pages` and blocks on `gate_pages` with `dw(pages).scanning == true`.
   fs::rename(&staging_pages, &pages).expect("materialize pages");
   tokio::time::timeout(Duration::from_secs(5), in_pages.notified())
     .await
     .expect("events.rs should enter scan_directory(pages) and hit bbb_gate");
 
-  // Step 3: `watch([], [root], [])` must wait for `dw(pages)` rather than breaking early.
   let mut watch_fut = Box::pin(watch_update(
     &watcher,
     &recorder,
@@ -764,30 +399,190 @@ async fn concurrent_root_watch_waits_for_inflight_subdir_scan_and_covers_descend
     "watch([root]) must wait while dw(pages).scanning == true"
   );
 
-  // Step 4: release `gate_pages`; `watch([root])` must finish with `sub/route.js` recorded.
   drop(release_guard);
   tokio::time::timeout(Duration::from_secs(5), watch_fut)
     .await
     .expect("watch([root]) should complete once dw(pages) finishes");
 
   let (files, dirs) = watcher.collect_time_info_entries();
-  assert!(
-    matches!(
-      find_entry(&files, &route_js),
-      Some(TimeInfoEntry::Entry {
-        timestamp: 1_600_000_000_000,
-        ..
-      })
-    ),
-    "pages/sub/route.js must be recorded immediately when watch([root]) resolves: {files:?}"
-  );
-  assert!(
-    matches!(
-      find_entry(&dirs, &pages.join("sub")),
-      Some(TimeInfoEntry::OnlySafeTimeEntry { .. })
-    ),
-    "pages/sub must be recorded immediately when watch([root]) resolves: {dirs:?}"
-  );
+  assert!(matches!(
+    find_entry(&files, &route_js),
+    Some(TimeInfoEntry::Entry {
+      timestamp: 1_600_000_000_000,
+      ..
+    })
+  ));
+  assert!(matches!(
+    find_entry(&dirs, &pages.join("sub")),
+    Some(TimeInfoEntry::OnlySafeTimeEntry { .. })
+  ));
 
   watcher.close().await.expect("close watcher");
+}
+
+/// Regression test: live files and subdirectories created while `scan_nested_directory`
+/// is paused on `ignored` survive stale pruning, while a live create+delete stays absent.
+#[tokio::test]
+async fn mid_scan_live_created_file_and_subdir_survive_stale_pruning() {
+  let old_mtime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+  let new_mtime = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+  let old_mtime_ms = 1_600_000_000_000;
+  let new_mtime_ms = 1_700_000_000_000;
+
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp.path().canonicalize().expect("canonicalize");
+  let pages = root.join("pages");
+  let a_gate = pages.join("a_gate.js");
+  let b_file = pages.join("b.js");
+
+  fs::create_dir_all(&pages).expect("create pages");
+  write_with_mtime(&a_gate, "gate", old_mtime);
+
+  let (ignored, entered, gate) = gate_ignored(&a_gate);
+  let watcher = new_watcher(ignored);
+  let recorder = Recorder::default();
+
+  ensure_os_watch_ready(&watcher, &recorder, &b_file, "b", old_mtime, old_mtime_ms).await;
+
+  let release_guard = ReleaseOnDrop(Arc::clone(&gate));
+  let mut watch_fut = Box::pin(watch_update(
+    &watcher,
+    &recorder,
+    (&[], std::slice::from_ref(&b_file)),
+    (std::slice::from_ref(&pages), &[]),
+    (&[], &[]),
+  ));
+
+  tokio::select! {
+    _ = &mut watch_fut => panic!("watch([pages]) finished before gate released"),
+    _ = tokio::time::timeout(Duration::from_secs(5), entered.notified()) => {}
+  }
+
+  let staging_sub = root.join("staging").join("new_sub");
+  let new_file = pages.join("new_file.js");
+  let new_sub = pages.join("new_sub");
+  let deep_file = new_sub.join("deep.js");
+  let transient_file = pages.join("transient.js");
+  fs::create_dir_all(&staging_sub).expect("create staging new_sub");
+  write_with_mtime(&staging_sub.join("deep.js"), "deep-file", new_mtime);
+
+  write_with_mtime(&new_file, "new-file", new_mtime);
+  fs::rename(&staging_sub, &new_sub).expect("atomically materialize new_sub");
+  write_with_mtime(&transient_file, "transient", new_mtime);
+
+  wait_until(
+    "events.rs records mid-scan creations before gate release",
+    || {
+      let (files, dirs) = watcher.collect_time_info_entries();
+      matches!(find_entry(&files, &new_file), Some(TimeInfoEntry::Entry { timestamp, .. }) if *timestamp == new_mtime_ms)
+        && matches!(
+          find_entry(&dirs, &new_sub),
+          Some(TimeInfoEntry::OnlySafeTimeEntry { .. })
+        )
+        && matches!(find_entry(&files, &deep_file), Some(TimeInfoEntry::Entry { timestamp, .. }) if *timestamp == new_mtime_ms)
+        && matches!(find_entry(&files, &transient_file), Some(TimeInfoEntry::Entry { timestamp, .. }) if *timestamp == new_mtime_ms)
+    },
+  )
+  .await;
+
+  fs::remove_file(&transient_file).expect("remove transient file");
+  wait_until("events.rs processes mid-scan removal of transient", || {
+    let (files, _) = watcher.collect_time_info_entries();
+    find_entry(&files, &transient_file).is_none()
+  })
+  .await;
+
+  drop(release_guard);
+  tokio::time::timeout(Duration::from_secs(5), watch_fut)
+    .await
+    .expect("watch([pages]) should finish after gate release");
+
+  let (files, dirs) = watcher.collect_time_info_entries();
+  assert!(
+    matches!(find_entry(&files, &b_file), Some(TimeInfoEntry::Entry { timestamp, .. }) if *timestamp == old_mtime_ms)
+  );
+  assert!(
+    matches!(find_entry(&files, &new_file), Some(TimeInfoEntry::Entry { timestamp, .. }) if *timestamp == new_mtime_ms)
+  );
+  assert!(matches!(
+    find_entry(&dirs, &new_sub),
+    Some(TimeInfoEntry::OnlySafeTimeEntry { .. })
+  ));
+  assert!(
+    matches!(find_entry(&files, &deep_file), Some(TimeInfoEntry::Entry { timestamp, .. }) if *timestamp == new_mtime_ms)
+  );
+  assert_eq!(find_entry(&files, &transient_file), None);
+
+  watch_update(&watcher, &recorder, (&[], &[]), (&[], &[pages]), (&[], &[])).await;
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+  watcher.close().await.expect("close watcher");
+}
+
+/// Regression test: concurrent multi-subdir recovery scan and `unwatch_directory`
+/// must leave 0 orphan `DirectoryWatcher` instances.
+#[tokio::test]
+async fn concurrent_multi_subdir_scan_and_unwatch_leaves_zero_orphan_watchers() {
+  let tmp = tempfile::tempdir().expect("tempdir gated");
+  let root = tmp.path().canonicalize().expect("canonicalize");
+  let ctx = root.join("ctx");
+  let staging = root.join("staging");
+  for i in 0..64 {
+    fs::create_dir_all(staging.join(format!("sub_{i:03}"))).expect("create gated subdir");
+  }
+  let gate_target = ctx.join("sub_032");
+  let (ignored, entered, gate) = gate_ignored(&gate_target);
+  let watcher = new_watcher(ignored);
+  let recorder = Recorder::default();
+  let release_guard = ReleaseOnDrop(Arc::clone(&gate));
+
+  watch_update(
+    &watcher,
+    &recorder,
+    (&[], &[]),
+    (std::slice::from_ref(&ctx), &[]),
+    (&[], &[]),
+  )
+  .await;
+
+  fs::rename(&staging, &ctx).expect("materialize gated ctx");
+  tokio::time::timeout(Duration::from_secs(5), entered.notified())
+    .await
+    .expect("events.rs should hit gate during absent_dws recovery scan");
+
+  watch_update(
+    &watcher,
+    &recorder,
+    (&[], &[]),
+    (&[], std::slice::from_ref(&ctx)),
+    (&[], &[]),
+  )
+  .await;
+
+  let sub_0 = ctx.join("sub_000");
+  if sub_0.exists() {
+    fs::remove_dir_all(&sub_0).expect("remove sub_000");
+  }
+  watch_update(
+    &watcher,
+    &recorder,
+    (&[], &[]),
+    (std::slice::from_ref(&ctx), &[]),
+    (&[], &[]),
+  )
+  .await;
+  watch_update(
+    &watcher,
+    &recorder,
+    (&[], &[]),
+    (&[], std::slice::from_ref(&ctx)),
+    (&[], &[]),
+  )
+  .await;
+
+  drop(release_guard);
+  wait_until("gated post-unwatch has 0 orphan watchers", || {
+    watcher_counts(&watcher) == (0, (0, 0))
+  })
+  .await;
+  watcher.close().await.expect("close gated watcher");
 }

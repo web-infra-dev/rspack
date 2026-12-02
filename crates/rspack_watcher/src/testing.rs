@@ -1,11 +1,7 @@
 //! Internal test support for the watcher.
 
 use std::{
-  path::Path,
-  sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
-  },
+  sync::{Arc, Mutex},
   time::{Instant, SystemTime},
 };
 
@@ -158,13 +154,8 @@ impl DirectoryAnalyzer {
 
 pub use crate::{
   directory_watcher::{DirectoryWatcher, WatcherSubKind},
-  disk_watcher::DiskWatchMetrics,
   watcher_manager::{ContextLookup, WatcherManager, normalize_dir_path},
 };
-
-pub fn disk_watch_metrics(watcher: &FsWatcher) -> DiskWatchMetrics {
-  watcher.disk_watch_counters.snapshot()
-}
 
 pub fn watcher_counts(watcher: &FsWatcher) -> (usize, (usize, usize)) {
   let directory_watchers = watcher.state.manager.directories.len();
@@ -181,77 +172,4 @@ pub fn directory_watcher_has_no_files(watcher: &FsWatcher, dir: &InternedPath) -
     .manager
     .get(dir)
     .is_some_and(|directory_watcher| directory_watcher.files.is_empty())
-}
-
-pub struct TargetScanGate {
-  entered: AtomicBool,
-  released: AtomicBool,
-  finished: AtomicBool,
-  entered_notify: tokio::sync::Notify,
-  released_notify: tokio::sync::Notify,
-  finished_notify: tokio::sync::Notify,
-}
-
-impl Default for TargetScanGate {
-  fn default() -> Self {
-    Self::new()
-  }
-}
-
-impl TargetScanGate {
-  pub fn new() -> Self {
-    Self {
-      entered: AtomicBool::new(false),
-      released: AtomicBool::new(false),
-      finished: AtomicBool::new(false),
-      entered_notify: tokio::sync::Notify::new(),
-      released_notify: tokio::sync::Notify::new(),
-      finished_notify: tokio::sync::Notify::new(),
-    }
-  }
-
-  pub(crate) async fn notify_entered_and_wait(&self) {
-    self.entered.store(true, Ordering::SeqCst);
-    self.entered_notify.notify_waiters();
-    wait_flag(&self.released, &self.released_notify).await;
-  }
-
-  pub async fn wait_entered(&self) {
-    wait_flag(&self.entered, &self.entered_notify).await;
-  }
-
-  pub fn release(&self) {
-    self.released.store(true, Ordering::SeqCst);
-    self.released_notify.notify_waiters();
-  }
-
-  pub(crate) fn mark_finished(&self) {
-    self.finished.store(true, Ordering::SeqCst);
-    self.finished_notify.notify_waiters();
-  }
-
-  pub async fn wait_finished(&self) {
-    wait_flag(&self.finished, &self.finished_notify).await;
-  }
-}
-
-async fn wait_flag(flag: &AtomicBool, notify: &tokio::sync::Notify) {
-  loop {
-    let notified = notify.notified();
-    tokio::pin!(notified);
-    notified.as_mut().enable();
-    if flag.load(Ordering::SeqCst) {
-      return;
-    }
-    notified.await;
-  }
-}
-
-pub fn arm_target_scan_gate(watcher: &FsWatcher, dir: &Path) -> Arc<TargetScanGate> {
-  let gate = Arc::new(TargetScanGate::new());
-  watcher
-    .state
-    .manager
-    .arm_target_scan_gate(&InternedPath::from(dir), Arc::clone(&gate));
-  gate
 }

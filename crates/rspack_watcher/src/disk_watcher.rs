@@ -1,5 +1,3 @@
-#[cfg(feature = "testing")]
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use notify::{
@@ -13,31 +11,21 @@ use rspack_util::fx_hash::FxHashSet as HashSet;
 
 use crate::{FsEventKind, WatchPattern, analyzer::Analyzer, trigger, watcher_manager::*};
 
-#[cfg(feature = "testing")]
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct DiskWatchMetrics {
-  pub active_patterns: usize,
-  pub watch_calls: usize,
-  pub unwatch_calls: usize,
-}
-
-#[cfg(feature = "testing")]
-#[derive(Default)]
-pub(crate) struct DiskWatchCounters {
-  active_patterns: AtomicUsize,
-  watch_calls: AtomicUsize,
-  unwatch_calls: AtomicUsize,
-}
-
-#[cfg(feature = "testing")]
-impl DiskWatchCounters {
-  pub(crate) fn snapshot(&self) -> DiskWatchMetrics {
-    DiskWatchMetrics {
-      active_patterns: self.active_patterns.load(Ordering::Relaxed),
-      watch_calls: self.watch_calls.load(Ordering::Relaxed),
-      unwatch_calls: self.unwatch_calls.load(Ordering::Relaxed),
+/// Strips trailing `/` while preserving interior redundant separators (e.g. `//`)
+/// so OS events retain the caller's path spelling.
+pub(crate) fn normalize_watch_pattern_path(path: InternedPath) -> InternedPath {
+  let bytes = path.as_os_str().as_encoded_bytes();
+  if bytes.windows(2).any(|w| w == b"//") {
+    if bytes.last() != Some(&b'/') {
+      return path;
+    }
+    let lossy = path.as_os_str().to_string_lossy();
+    let trimmed = lossy.trim_end_matches('/');
+    if !trimmed.is_empty() {
+      return InternedPath::from(trimmed);
     }
   }
+  normalize_dir_path(&path)
 }
 
 /// `DiskWatcher` is responsible for managing the underlying file system watcher
@@ -58,8 +46,6 @@ pub struct DiskWatcher {
   watched_inodes: FxHashMap<InternedPath, (u64, u64)>,
   #[cfg(target_os = "linux")]
   inode_watch_counts: FxHashMap<(u64, u64), usize>,
-  #[cfg(feature = "testing")]
-  counters: Arc<DiskWatchCounters>,
 }
 
 impl DiskWatcher {
@@ -97,8 +83,6 @@ impl DiskWatcher {
       watched_inodes: FxHashMap::default(),
       #[cfg(target_os = "linux")]
       inode_watch_counts: FxHashMap::default(),
-      #[cfg(feature = "testing")]
-      counters: Arc::new(DiskWatchCounters::default()),
     }
   }
 
@@ -134,11 +118,6 @@ impl DiskWatcher {
     (remaining > 0).then_some(inode)
   }
 
-  #[cfg(feature = "testing")]
-  pub(crate) fn counters(&self) -> Arc<DiskWatchCounters> {
-    Arc::clone(&self.counters)
-  }
-
   /// Watches the given path with the specified recursive mode.
   ///
   /// # Returns
@@ -149,17 +128,9 @@ impl DiskWatcher {
     patterns: impl Iterator<Item = WatchPattern>,
   ) -> rspack_error::Result<()> {
     let new_patterns: HashSet<WatchPattern> = patterns
-      .map(|pattern| {
-        let bytes = pattern.path.as_os_str().as_encoded_bytes();
-        let path = if bytes.windows(2).any(|w| w == b"//") && bytes.last() != Some(&b'/') {
-          pattern.path
-        } else {
-          normalize_dir_path(&pattern.path)
-        };
-        WatchPattern {
-          path,
-          mode: pattern.mode,
-        }
+      .map(|pattern| WatchPattern {
+        path: normalize_watch_pattern_path(pattern.path),
+        mode: pattern.mode,
       })
       .collect();
 
@@ -179,18 +150,15 @@ impl DiskWatcher {
       // A failed unwatch must not stop the new patterns from being watched. For example, on
       // Linux `notify` can return `EINVAL` for a subdirectory that was deleted while its parent
       // was watched recursively (https://github.com/notify-rs/notify/issues/709).
-      if let Some(watcher) = &mut self.inner {
-        #[cfg(feature = "testing")]
-        self.counters.unwatch_calls.fetch_add(1, Ordering::Relaxed);
-        if let Err(e) = watcher.unwatch(&os_dir_path(path))
-          && !matches!(e.kind, notify::ErrorKind::WatchNotFound)
-        {
-          tracing::warn!(
-            target: "rspack_watcher::disk_watcher",
-            path = ?path,
-            "failed to unwatch stale path: {e:?}",
-          );
-        }
+      if let Some(watcher) = &mut self.inner
+        && let Err(e) = watcher.unwatch(&os_dir_path(path))
+        && !matches!(e.kind, notify::ErrorKind::WatchNotFound)
+      {
+        tracing::warn!(
+          target: "rspack_watcher::disk_watcher",
+          path = ?path,
+          "failed to unwatch stale path: {e:?}",
+        );
       }
       #[cfg(target_os = "linux")]
       if let Some(shared_inode) = self.remove_linux_inode(path) {
@@ -237,20 +205,18 @@ impl DiskWatcher {
       }
 
       let os_path = os_dir_path(&pattern.path);
-      if let Some(watcher) = &mut self.inner {
-        if let Err(e) = watcher.watch(&os_path, pattern.mode) {
-          if is_path_not_found(&e) {
-            tracing::debug!(
-              target: "rspack_watcher::disk_watcher",
-              path = ?pattern.path,
-              "skipping missing path during watch: {e:?}",
-            );
-            continue;
-          }
-          return Err(rspack_error::error!(e.to_string()));
+      if let Some(watcher) = &mut self.inner
+        && let Err(e) = watcher.watch(&os_path, pattern.mode)
+      {
+        if is_path_not_found(&e) {
+          tracing::debug!(
+            target: "rspack_watcher::disk_watcher",
+            path = ?pattern.path,
+            "skipping missing path during watch: {e:?}",
+          );
+          continue;
         }
-        #[cfg(feature = "testing")]
-        self.counters.watch_calls.fetch_add(1, Ordering::Relaxed);
+        return Err(rspack_error::error!(e.to_string()));
       }
 
       #[cfg(target_os = "linux")]
@@ -260,12 +226,6 @@ impl DiskWatcher {
         .insert(pattern.path.as_path().to_path_buf());
       self.watch_patterns.insert(pattern);
     }
-
-    #[cfg(feature = "testing")]
-    self
-      .counters
-      .active_patterns
-      .store(self.watch_patterns.len(), Ordering::Relaxed);
 
     Ok(())
   }
@@ -290,22 +250,15 @@ impl DiskWatcher {
         continue;
       }
       let os_path = os_dir_path(&pattern.path);
-      if let Some(watcher) = &mut self.inner {
-        #[cfg(feature = "testing")]
-        self.counters.watch_calls.fetch_add(1, Ordering::Relaxed);
-        if watcher.watch(&os_path, pattern.mode).is_ok() {
-          #[cfg(target_os = "linux")]
-          self.record_linux_inode(&pattern.path, &os_path);
-          self.watched_paths.insert(path.as_path().to_path_buf());
-          self.watch_patterns.insert(pattern);
-        }
+      if let Some(watcher) = &mut self.inner
+        && watcher.watch(&os_path, pattern.mode).is_ok()
+      {
+        #[cfg(target_os = "linux")]
+        self.record_linux_inode(&pattern.path, &os_path);
+        self.watched_paths.insert(path.as_path().to_path_buf());
+        self.watch_patterns.insert(pattern);
       }
     }
-    #[cfg(feature = "testing")]
-    self
-      .counters
-      .active_patterns
-      .store(self.watch_patterns.len(), Ordering::Relaxed);
   }
 
   pub fn close(&mut self) {

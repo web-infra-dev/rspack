@@ -171,31 +171,8 @@ fn merge_watch_patterns(
   let mut by_path: FxHashMap<PathBuf, (InternedPath, notify::RecursiveMode)> =
     FxHashMap::with_capacity_and_hasher(explicit.len() + nested_dirs.len(), Default::default());
   for pattern in explicit {
-    let path = watcher_manager::normalize_dir_path(&pattern.path);
-    // Preserve interior separators (e.g. `//`) from explicit subscriptions so
-    // OS events keep the caller's path spelling, while still stripping trailing `/`.
     let key = pattern.path.as_path().to_path_buf();
-    let preserved = if key == path.as_path() && pattern.path != path {
-      // Only trailing slash differed (`assets/` vs `assets`), or interior `//` existed.
-      let bytes = pattern.path.as_os_str().as_encoded_bytes();
-      if bytes.windows(2).any(|w| w == b"//") {
-        let trimmed = pattern
-          .path
-          .as_os_str()
-          .to_string_lossy()
-          .trim_end_matches('/')
-          .to_string();
-        if trimmed.is_empty() {
-          path
-        } else {
-          InternedPath::from(trimmed.as_str())
-        }
-      } else {
-        path
-      }
-    } else {
-      pattern.path
-    };
+    let preserved = disk_watcher::normalize_watch_pattern_path(pattern.path);
     by_path
       .entry(key)
       .and_modify(|(_, mode)| {
@@ -243,8 +220,6 @@ pub struct FsWatcher {
   aggregated: Aggregated,
   #[cfg(feature = "testing")]
   executor_trace: testing::ExecutorTrace,
-  #[cfg(feature = "testing")]
-  disk_watch_counters: Arc<disk_watcher::DiskWatchCounters>,
 }
 
 struct FsWatcherInner {
@@ -274,8 +249,6 @@ impl FsWatcher {
     if let Some(cell) = disk_watcher_cell {
       let _ = cell.set(Arc::clone(&disk_watcher));
     }
-    #[cfg(feature = "testing")]
-    let disk_watch_counters = disk_watcher.lock().expect("lock disk watcher").counters();
     let paused = Arc::new(AtomicBool::new(false));
     let executor = Executor::new(rx, options.aggregate_timeout, Arc::clone(&paused));
     let aggregated = executor.aggregated();
@@ -299,8 +272,6 @@ impl FsWatcher {
       aggregated,
       #[cfg(feature = "testing")]
       executor_trace,
-      #[cfg(feature = "testing")]
-      disk_watch_counters,
     }
   }
 

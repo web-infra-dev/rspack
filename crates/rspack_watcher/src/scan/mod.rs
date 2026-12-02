@@ -93,6 +93,44 @@ fn watch_dirs(target: &WatchDirsTarget<'_>, dirs: &[InternedPath], manager: &Wat
   }
 }
 
+fn is_cancelled(manager: &WatcherManager, cancel: &AtomicBool) -> bool {
+  cancel.load(Ordering::Acquire) || manager.is_closed()
+}
+
+pub(super) fn mark_missing_file_target(
+  dw: &mut DirectoryWatcher,
+  path: InternedPath,
+  events: &mut Vec<ScannedEvent>,
+) {
+  let already_absent = dw
+    .files
+    .get(&path)
+    .is_some_and(|rec| rec.reported == ReportedBaseline::Absent);
+  if !already_absent {
+    let record = dw.files.entry(path.clone()).or_default();
+    record.time = None;
+    record.reported = ReportedBaseline::Absent;
+    events.push(ScannedEvent {
+      path,
+      kind: FsEventKind::Remove,
+    });
+  }
+}
+
+fn acquire_scan_state(dw: &mut DirectoryWatcher, changed_since: Option<u64>) -> ScanAcquire {
+  if dw.active_target_scans == 0 {
+    dw.live_updated_during_scan.clear();
+  }
+  ScanAcquire::Acquired {
+    generation: dw.scan_generation,
+    cancel: Arc::clone(&dw.cancel_flag),
+    nested: dw.nested_watching,
+    targets: collect_watched_targets(dw, None),
+    has_explicit_dir: dw.has_explicit_directory_sub(),
+    effective_since: changed_since.or_else(|| dw.min_directory_start_time()),
+  }
+}
+
 /// Scans a single `DirectoryWatcher` autonomously:
 /// - `nested_watching == true`: single-level `read_dir` + direct child stat,
 ///   spawning child `DirectoryWatcher`s for discovered subdirectories.
@@ -125,19 +163,7 @@ pub(crate) async fn scan_directory(
         if dw.scan_generation != expected_gen {
           ScanAcquire::Busy(None)
         } else {
-          if dw.active_target_scans == 0 {
-            dw.live_updated_during_scan.clear();
-          }
-          let targets = collect_watched_targets(&dw, None);
-          let explicit_since = changed_since.or_else(|| dw.min_directory_start_time());
-          ScanAcquire::Acquired {
-            generation: dw.scan_generation,
-            cancel: Arc::clone(&dw.cancel_flag),
-            nested: dw.nested_watching,
-            targets,
-            has_explicit_dir: dw.has_explicit_directory_sub(),
-            effective_since: explicit_since,
-          }
+          acquire_scan_state(&mut dw, changed_since)
         }
       } else if dw.scanning {
         dw.scan_again = true;
@@ -149,21 +175,8 @@ pub(crate) async fn scan_directory(
         dw.scanning = true;
         dw.scan_again = false;
         dw.scan_again_initial = false;
-        if dw.active_target_scans == 0 {
-          dw.live_updated_during_scan.clear();
-        }
         active_generation = Some(dw.scan_generation);
-
-        let targets = collect_watched_targets(&dw, None);
-        let explicit_since = changed_since.or_else(|| dw.min_directory_start_time());
-        ScanAcquire::Acquired {
-          generation: dw.scan_generation,
-          cancel: Arc::clone(&dw.cancel_flag),
-          nested: dw.nested_watching,
-          targets,
-          has_explicit_dir: dw.has_explicit_directory_sub(),
-          effective_since: explicit_since,
-        }
+        acquire_scan_state(&mut dw, changed_since)
       }
     };
 
@@ -197,7 +210,7 @@ pub(crate) async fn scan_directory(
       ScanAcquire::Busy(None) => break,
     };
 
-    if cancel.load(Ordering::Acquire) || manager.is_closed() {
+    if is_cancelled(manager, &cancel) {
       finish_scan_flag(manager, &norm, generation);
       break;
     }
@@ -296,8 +309,7 @@ fn is_parent_scan_active(
   generation: u64,
   cancel: &AtomicBool,
 ) -> bool {
-  !cancel.load(Ordering::Acquire)
-    && !manager.is_closed()
+  !is_cancelled(manager, cancel)
     && manager
       .directories
       .get(norm)
@@ -325,13 +337,13 @@ async fn scan_nested_directory(
   let paths_result = {
     let mut attempt = 0u32;
     loop {
-      if cancel.load(Ordering::Acquire) || manager.is_closed() {
+      if is_cancelled(manager, cancel) {
         return (Vec::new(), Vec::new());
       }
       let Ok(_permit) = manager.scan_semaphore.acquire().await else {
         return (Vec::new(), Vec::new());
       };
-      if cancel.load(Ordering::Acquire) || manager.is_closed() {
+      if is_cancelled(manager, cancel) {
         return (Vec::new(), Vec::new());
       }
 
@@ -354,15 +366,14 @@ async fn scan_nested_directory(
     }
   };
 
-  if cancel.load(Ordering::Acquire) || manager.is_closed() {
+  if is_cancelled(manager, cancel) {
     return (Vec::new(), Vec::new());
   }
 
   let (real_dir, dir_mtime, raw_paths) = match paths_result {
     DirPathsResult::Absent => {
       let mut events = Vec::new();
-      let still_valid = !cancel.load(Ordering::Acquire)
-        && !manager.is_closed()
+      let still_valid = !is_cancelled(manager, cancel)
         && manager
           .directories
           .get(norm)
@@ -405,7 +416,7 @@ async fn scan_nested_directory(
   // before reading per-entry mtime (#80).
   let mut accepted_paths = Vec::with_capacity(raw_paths.len());
   for path in raw_paths {
-    if cancel.load(Ordering::Acquire) || manager.is_closed() {
+    if is_cancelled(manager, cancel) {
       return (Vec::new(), Vec::new());
     }
     if !watched_set.contains(&path) && manager.is_ignored_path(path.as_ref()).await {
@@ -414,7 +425,7 @@ async fn scan_nested_directory(
     accepted_paths.push(path);
   }
 
-  if cancel.load(Ordering::Acquire) || manager.is_closed() {
+  if is_cancelled(manager, cancel) {
     return (Vec::new(), Vec::new());
   }
 
@@ -424,7 +435,7 @@ async fn scan_nested_directory(
     let Ok(_permit) = manager.scan_semaphore.acquire().await else {
       return (Vec::new(), Vec::new());
     };
-    if cancel.load(Ordering::Acquire) || manager.is_closed() {
+    if is_cancelled(manager, cancel) {
       return (Vec::new(), Vec::new());
     }
     let real_dir_arg = real_dir.clone();
@@ -436,7 +447,7 @@ async fn scan_nested_directory(
     blocking_res.unwrap_or_default()
   };
 
-  if cancel.load(Ordering::Acquire) || manager.is_closed() {
+  if is_cancelled(manager, cancel) {
     return (Vec::new(), Vec::new());
   }
 
@@ -465,11 +476,7 @@ async fn scan_nested_directory(
     let Some(mut dw) = manager.directories.get_mut(norm) else {
       return (Vec::new(), Vec::new());
     };
-    if cancel.load(Ordering::Acquire)
-      || manager.is_closed()
-      || dw.scan_generation != generation
-      || !dw.nested_watching
-    {
+    if is_cancelled(manager, cancel) || dw.scan_generation != generation || !dw.nested_watching {
       return (Vec::new(), Vec::new());
     }
     dw.exists_on_disk = true;
@@ -596,19 +603,7 @@ async fn scan_nested_directory(
         && !seen_paths.contains(&target.path)
         && !dw.live_updated_during_scan.contains(&target.path)
       {
-        let already_absent = dw
-          .files
-          .get(&target.path)
-          .is_some_and(|rec| rec.reported == ReportedBaseline::Absent);
-        if !already_absent {
-          let record = dw.files.entry(target.path.clone()).or_default();
-          record.time = None;
-          record.reported = ReportedBaseline::Absent;
-          events.push(ScannedEvent {
-            path: target.path.clone(),
-            kind: FsEventKind::Remove,
-          });
-        }
+        mark_missing_file_target(&mut dw, target.path.clone(), &mut events);
       }
     }
   }
@@ -679,18 +674,32 @@ pub(crate) async fn scan_directory_tree(
     .into_iter()
     .map(|root| (root, Vec::new(), observed))
     .collect();
-  let mut in_flight: tokio::task::JoinSet<SingleScanOutput> = tokio::task::JoinSet::new();
+  let mut wave = Vec::with_capacity(MAX_TREE_SCAN_CONCURRENCY);
 
-  while !queue.is_empty() || !in_flight.is_empty() {
+  while !queue.is_empty() {
     if manager.is_closed() {
-      in_flight.abort_all();
       break;
     }
-    while in_flight.len() < MAX_TREE_SCAN_CONCURRENCY
+    if queue.len() == 1 {
+      let (dir, ancestry, dir_observed) = queue.pop_front().expect("checked len == 1");
+      let out = scan_directory(
+        manager,
+        &dir,
+        initial,
+        dir_observed,
+        changed_since,
+        &ancestry,
+      )
+      .await;
+      enqueue_discovered_children(manager, &watch_target, out, &mut events, &mut queue);
+      continue;
+    }
+
+    while wave.len() < MAX_TREE_SCAN_CONCURRENCY
       && let Some((dir, ancestry, dir_observed)) = queue.pop_front()
     {
       let manager = Arc::clone(manager);
-      in_flight.spawn(async move {
+      wave.push(tokio::spawn(async move {
         scan_directory(
           &manager,
           &dir,
@@ -700,47 +709,58 @@ pub(crate) async fn scan_directory_tree(
           &ancestry,
         )
         .await
-      });
+      }));
     }
-    let Some(res) = in_flight.join_next().await else {
-      break;
-    };
-    let Ok(out) = res else {
-      continue;
-    };
-    events.extend(out.events);
-    if !out.child_dirs.is_empty() {
-      let active_children: Vec<(InternedPath, Vec<PathBuf>)> = out
-        .child_dirs
-        .into_iter()
-        .filter(|(child_dir, _)| {
-          !manager.is_closed()
-            && manager
-              .directories
-              .get(child_dir)
-              .is_some_and(|dw| dw.nested_watching)
-        })
-        .collect();
-      if !active_children.is_empty() {
-        let child_paths: Vec<InternedPath> =
-          active_children.iter().map(|(d, _)| d.clone()).collect();
-        watch_dirs(&watch_target, &child_paths, manager);
-        if manager.is_closed() {
-          in_flight.abort_all();
-          break;
-        }
-        for (child_dir, child_ancestry) in active_children {
-          if manager
-            .directories
-            .get(&child_dir)
-            .is_some_and(|dw| dw.nested_watching)
-          {
-            queue.push_back((child_dir, child_ancestry, false));
-          }
-        }
+    for handle in wave.drain(..) {
+      if manager.is_closed() {
+        handle.abort();
+        continue;
+      }
+      if let Ok(out) = handle.await {
+        enqueue_discovered_children(manager, &watch_target, out, &mut events, &mut queue);
       }
     }
   }
 
   events
+}
+
+fn enqueue_discovered_children(
+  manager: &WatcherManager,
+  watch_target: &WatchDirsTarget<'_>,
+  out: SingleScanOutput,
+  events: &mut Vec<ScannedEvent>,
+  queue: &mut VecDeque<(InternedPath, Vec<PathBuf>, bool)>,
+) {
+  events.extend(out.events);
+  if out.child_dirs.is_empty() || manager.is_closed() {
+    return;
+  }
+  let active_children: Vec<(InternedPath, Vec<PathBuf>)> = out
+    .child_dirs
+    .into_iter()
+    .filter(|(child_dir, _)| {
+      manager
+        .directories
+        .get(child_dir)
+        .is_some_and(|dw| dw.nested_watching)
+    })
+    .collect();
+  if active_children.is_empty() {
+    return;
+  }
+  let child_paths: Vec<InternedPath> = active_children.iter().map(|(d, _)| d.clone()).collect();
+  watch_dirs(watch_target, &child_paths, manager);
+  if manager.is_closed() {
+    return;
+  }
+  for (child_dir, child_ancestry) in active_children {
+    if manager
+      .directories
+      .get(&child_dir)
+      .is_some_and(|dw| dw.nested_watching)
+    {
+      queue.push_back((child_dir, child_ancestry, false));
+    }
+  }
 }

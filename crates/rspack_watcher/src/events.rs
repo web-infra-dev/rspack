@@ -202,26 +202,14 @@ pub(crate) async fn process_watch_event(
         } else {
           continue;
         }
-        if dir_is_symlink && let Some(parent) = DirectoryWatcher::owner(&dir) {
-          {
-            let mut parent_dw = manager.watcher_mut(&parent);
-            parent_dw.parent_watch_targets.insert(dir.clone());
-            if let Some(mtime) = dir_lstat.as_ref().and_then(metadata_mtime) {
-              parent_dw.set_file_time(&dir, mtime, true, true);
-            }
-          }
-          let mut attached = false;
-          if !manager.is_closed()
-            && let Some(mut dw) = manager.directories.get_mut(&dir)
-            && dw.has_explicit_directory_sub()
-          {
-            dw.watching_parent = true;
-            attached = true;
-          }
-          if !attached {
-            manager.detach_parent_watch(&dir);
-            continue;
-          }
+        if dir_is_symlink
+          && !manager.attach_symlink_parent_watch(
+            &dir,
+            dir_lstat.as_ref().and_then(metadata_mtime),
+            true,
+          )
+        {
+          continue;
         }
         let watch_target = disk_watcher.map_or(WatchDirsTarget::None, WatchDirsTarget::Disk);
         let scanned =
@@ -563,41 +551,24 @@ fn handle_remove_event(
       } else {
         analyzer.invalidate_path(&ancestor);
         manager.handle_directory_removed(&ancestor);
-        if let Some(dw) = manager.directories.get(&ancestor)
-          && dw.has_explicit_directory_sub()
-        {
-          for logical in dw.logical_directories() {
-            associated.push((logical, FsEventKind::Remove));
-          }
-        }
-        if let Some(ancestor_owner) = DirectoryWatcher::owner(&ancestor)
-          && let Some(parent_dw) = manager.directories.get(&ancestor_owner)
-          && parent_dw.has_missing_sub(&ancestor)
-          && !associated.iter().any(|(existing, _)| existing == &ancestor)
-        {
-          associated.push((ancestor, FsEventKind::Remove));
-        }
+        collect_ancestor_association(
+          manager,
+          &ancestor,
+          FsEventKind::Remove,
+          None,
+          &mut associated,
+        );
         continue;
       }
     }
 
-    if let Some(mut dw) = manager.directories.get_mut(&ancestor) {
-      if dw.is_active_directory() {
-        dw.last_watch_event = dw.last_watch_event.max(now);
-      }
-      if dw.has_explicit_directory_sub() {
-        for logical in dw.logical_directories() {
-          associated.push((logical, FsEventKind::Change));
-        }
-      }
-    }
-    if let Some(ancestor_owner) = DirectoryWatcher::owner(&ancestor)
-      && let Some(parent_dw) = manager.directories.get(&ancestor_owner)
-      && parent_dw.has_missing_sub(&ancestor)
-      && !associated.iter().any(|(existing, _)| existing == &ancestor)
-    {
-      associated.push((ancestor, FsEventKind::Change));
-    }
+    collect_ancestor_association(
+      manager,
+      &ancestor,
+      FsEventKind::Change,
+      Some(now),
+      &mut associated,
+    );
   }
 
   if is_scan {
@@ -685,26 +656,44 @@ fn collect_present_associations(
 
   for ancestor_path in path.ancestors().skip(1) {
     let ancestor = normalize_dir_path(&InternedPath::from(ancestor_path));
-    if let Some(mut dw) = manager.directories.get_mut(&ancestor) {
-      if dw.is_active_directory() {
-        dw.last_watch_event = dw.last_watch_event.max(now);
-      }
-      if dw.has_explicit_directory_sub() {
-        for logical in dw.logical_directories() {
-          associated.push((logical, FsEventKind::Change));
-        }
-      }
-    }
-    if let Some(ancestor_owner) = DirectoryWatcher::owner(&ancestor)
-      && let Some(parent_dw) = manager.directories.get(&ancestor_owner)
-      && parent_dw.has_missing_sub(&ancestor)
-      && !associated.iter().any(|(existing, _)| existing == &ancestor)
-    {
-      associated.push((ancestor, FsEventKind::Change));
-    }
+    collect_ancestor_association(
+      manager,
+      &ancestor,
+      FsEventKind::Change,
+      Some(now),
+      &mut associated,
+    );
   }
 
   associated
+}
+
+fn collect_ancestor_association(
+  manager: &WatcherManager,
+  ancestor: &InternedPath,
+  kind: FsEventKind,
+  now: Option<u64>,
+  associated: &mut Vec<(InternedPath, FsEventKind)>,
+) {
+  if let Some(mut dw) = manager.directories.get_mut(ancestor) {
+    if let Some(now) = now
+      && dw.is_active_directory()
+    {
+      dw.last_watch_event = dw.last_watch_event.max(now);
+    }
+    if dw.has_explicit_directory_sub() {
+      for logical in dw.logical_directories() {
+        associated.push((logical, kind));
+      }
+    }
+  }
+  if let Some(ancestor_owner) = DirectoryWatcher::owner(ancestor)
+    && let Some(parent_dw) = manager.directories.get(&ancestor_owner)
+    && parent_dw.has_missing_sub(ancestor)
+    && !associated.iter().any(|(existing, _)| existing == ancestor)
+  {
+    associated.push((ancestor.clone(), kind));
+  }
 }
 
 fn collect_scanned_discoveries(

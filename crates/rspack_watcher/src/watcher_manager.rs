@@ -2,7 +2,7 @@ use std::{
   borrow::Cow,
   path::Path,
   sync::{
-    Arc,
+    Arc, RwLock,
     atomic::{AtomicBool, Ordering},
   },
   time::SystemTime,
@@ -72,15 +72,12 @@ pub(crate) fn os_dir_path(path: &Path) -> Cow<'_, Path> {
 /// simultaneously, and never hold a shard guard across an `.await` point.
 pub struct WatcherManager {
   pub directories: Arc<InternedPathDashMap<DirectoryWatcher>>,
-  ancestor_dw_counts: InternedPathDashMap<usize>,
+  ancestor_dw_counts: RwLock<FxHashMap<InternedPath, usize>>,
   pub(crate) absent_dws: InternedPathDashSet,
   pub(crate) ignored: Arc<IgnoredMatcher>,
   pub(crate) follow_symlinks: bool,
   pub(crate) scan_semaphore: Arc<Semaphore>,
   pub(crate) closed: Arc<AtomicBool>,
-  #[cfg(feature = "testing")]
-  pub(crate) target_scan_gate:
-    std::sync::Mutex<Option<(InternedPath, Arc<crate::testing::TargetScanGate>)>>,
 }
 
 impl Default for WatcherManager {
@@ -93,14 +90,12 @@ impl WatcherManager {
   pub(crate) fn new(ignored: Arc<IgnoredMatcher>, follow_symlinks: bool) -> Self {
     Self {
       directories: Arc::new(InternedPathDashMap::default()),
-      ancestor_dw_counts: InternedPathDashMap::default(),
+      ancestor_dw_counts: RwLock::new(FxHashMap::default()),
       absent_dws: InternedPathDashSet::default(),
       ignored,
       follow_symlinks,
       scan_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_SCANS)),
       closed: Arc::new(AtomicBool::new(false)),
-      #[cfg(feature = "testing")]
-      target_scan_gate: std::sync::Mutex::new(None),
     }
   }
 
@@ -112,47 +107,6 @@ impl WatcherManager {
 
   pub(crate) fn is_closed(&self) -> bool {
     self.closed.load(Ordering::Acquire)
-  }
-
-  #[cfg(feature = "testing")]
-  pub(crate) fn arm_target_scan_gate(
-    &self,
-    dir: &InternedPath,
-    gate: Arc<crate::testing::TargetScanGate>,
-  ) {
-    let norm = normalize_dir_path(dir);
-    *self.target_scan_gate.lock().expect("target scan gate lock") = Some((norm, gate));
-  }
-
-  #[cfg(feature = "testing")]
-  pub(crate) async fn wait_target_scan_gate_before_commit(&self, norm: &InternedPath) {
-    let gate = self
-      .target_scan_gate
-      .lock()
-      .expect("target scan gate lock")
-      .as_ref()
-      .and_then(|(target_dir, gate)| (target_dir == norm).then(|| Arc::clone(gate)));
-    if let Some(gate) = gate {
-      gate.notify_entered_and_wait().await;
-    }
-  }
-
-  #[cfg(feature = "testing")]
-  pub(crate) fn finish_target_scan_gate(&self, norm: &InternedPath) {
-    let gate = {
-      let mut guard = self.target_scan_gate.lock().expect("target scan gate lock");
-      if guard
-        .as_ref()
-        .is_some_and(|(target_dir, _)| target_dir == norm)
-      {
-        guard.take().map(|(_, gate)| gate)
-      } else {
-        None
-      }
-    };
-    if let Some(gate) = gate {
-      gate.mark_finished();
-    }
   }
 
   pub(crate) fn close(&self) {
@@ -174,23 +128,37 @@ impl WatcherManager {
   }
 
   pub(crate) fn has_descendant_dw(&self, norm: &InternedPath) -> bool {
-    self.ancestor_dw_counts.contains_key(norm)
+    self
+      .ancestor_dw_counts
+      .read()
+      .expect("ancestor_dw_counts poisoned")
+      .contains_key(norm)
   }
 
   fn record_ancestor_dw_insert(&self, norm: &InternedPath) {
+    let mut counts = self
+      .ancestor_dw_counts
+      .write()
+      .expect("ancestor_dw_counts poisoned");
     for ancestor in norm.ancestors().skip(1) {
       let key = normalize_dir_path(&InternedPath::from(ancestor));
-      *self.ancestor_dw_counts.entry(key).or_insert(0) += 1;
+      *counts.entry(key).or_insert(0) += 1;
     }
   }
 
   fn record_ancestor_dw_remove(&self, norm: &InternedPath) {
+    let mut counts = self
+      .ancestor_dw_counts
+      .write()
+      .expect("ancestor_dw_counts poisoned");
     for ancestor in norm.ancestors().skip(1) {
       let key = normalize_dir_path(&InternedPath::from(ancestor));
-      self.ancestor_dw_counts.remove_if_mut(&key, |_, count| {
+      if let Some(count) = counts.get_mut(&key) {
         *count = count.saturating_sub(1);
-        *count == 0
-      });
+        if *count == 0 {
+          counts.remove(&key);
+        }
+      }
     }
   }
 
@@ -300,23 +268,44 @@ impl WatcherManager {
 
     if is_dir {
       self.absent_dws.remove(&norm);
-      if is_symlink && let Some(parent) = DirectoryWatcher::owner(&norm) {
-        {
-          let mut parent_dw = self.watcher_mut(&parent);
-          parent_dw.parent_watch_targets.insert(norm.clone());
-          if let Some(mtime) = lstat.as_ref().and_then(metadata_mtime) {
-            parent_dw.set_file_time(&norm, mtime, true, true);
-          }
-        }
-        if let Some(mut dw) = self.directories.get_mut(&norm) {
-          dw.watching_parent = true;
-        }
+      if is_symlink {
+        self.attach_symlink_parent_watch(&norm, lstat.as_ref().and_then(metadata_mtime), false);
       }
     } else {
       self.absent_dws.insert(norm.clone());
     }
 
     norm
+  }
+
+  pub(crate) fn attach_symlink_parent_watch(
+    &self,
+    norm: &InternedPath,
+    mtime: Option<SystemTime>,
+    require_explicit: bool,
+  ) -> bool {
+    let Some(parent) = DirectoryWatcher::owner(norm) else {
+      return true;
+    };
+    {
+      let mut parent_dw = self.watcher_mut(&parent);
+      parent_dw.parent_watch_targets.insert(norm.clone());
+      if let Some(mtime) = mtime {
+        parent_dw.set_file_time(norm, mtime, true, true);
+      }
+    }
+    let attached = !self.is_closed()
+      && self.directories.get_mut(norm).is_some_and(|mut dw| {
+        if require_explicit && !dw.has_explicit_directory_sub() {
+          return false;
+        }
+        dw.watching_parent = true;
+        true
+      });
+    if !attached && require_explicit {
+      self.detach_parent_watch(norm);
+    }
+    attached
   }
 
   #[cfg(feature = "testing")]
