@@ -1,6 +1,6 @@
 use rspack_core::{
   Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext, RuntimeTemplate,
-  impl_runtime_module,
+  impl_runtime_module, runtime_module_template,
 };
 
 use crate::get_chunk_runtime_requirements;
@@ -23,12 +23,7 @@ impl RuntimeModule for EnsureChunkRuntimeModule {
     &[]
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(
-      self.id().to_string(),
-      include_str!("runtime/ensure_chunk.ejs").to_string(),
-    )]
-  }
+  runtime_module_template!("runtime/ensure_chunk.ejs");
 
   async fn generate(
     &self,

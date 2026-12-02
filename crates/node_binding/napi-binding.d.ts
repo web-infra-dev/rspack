@@ -974,12 +974,6 @@ export interface JsLog {
   trace?: Array<string>
 }
 
-export interface JsModuleDescriptor {
-  identifier: string
-  name: string
-  id?: string | number | null
-}
-
 export interface JsModuleForIds {
   identifier: string
 }
@@ -993,7 +987,7 @@ export interface JsNormalModuleFactoryCreateModuleArgs {
 }
 
 export interface JsOriginRecord {
-  moduleDescriptor?: JsModuleDescriptor
+  module?: ModuleSnapshot
   loc: string
   request: string
 }
@@ -1425,13 +1419,14 @@ export interface JsStatsCompilation {
    */
   modules?: Array<ModuleSnapshot>
   moduleData?: JsStatsModuleData
+  reasonTable?: JsStatsReasonTable
   namedChunkGroups?: Array<JsStatsChunkGroup>
   warnings: Array<JsStatsError>
 }
 
 export interface JsStatsError {
   name?: string
-  moduleDescriptor?: JsModuleDescriptor
+  module?: ModuleSnapshot
   message: string
   chunkName?: string
   code?: string
@@ -1490,6 +1485,8 @@ export interface JsStatsModuleData {
   moduleRowOffsets: Uint32Array
   /** Dependency status indexed by module row (0 absent, 1 false, 2 true). */
   dependent?: Uint8Array
+  /** Reason view IDs indexed by module row. Zero means an empty reason list. */
+  reasonViewIds?: Uint8Array | Uint16Array | Uint32Array
   /**
    * Used exports indexed by snapshot index. Codes 0, 1, 2, and 3 mean
    * absent, null, false, and true. Other codes select `export_lists[code - 4]`.
@@ -1501,38 +1498,19 @@ export interface JsStatsModuleData {
   nestedModuleListIds?: Uint32Array
 }
 
-export interface JsStatsModuleIssuer {
-  moduleDescriptor: JsModuleDescriptor
-}
-
 export interface JsStatsModuleProfile {
   factory: number
   building: number
 }
 
-export interface JsStatsModuleReason {
-  moduleDescriptor?: JsModuleDescriptor
-  resolvedModuleDescriptor?: JsModuleDescriptor
-  moduleChunks?: number
-  type?: string
-  userRequest?: string
-  explanation?: string
-  active: boolean
-  loc?: string
-}
-
 export interface JsStatsModuleTrace {
-  origin: JsStatsModuleTraceModule
-  module: JsStatsModuleTraceModule
+  origin: ModuleSnapshot
+  module: ModuleSnapshot
   dependencies: Array<JsStatsModuleTraceDependency>
 }
 
 export interface JsStatsModuleTraceDependency {
   loc: string
-}
-
-export interface JsStatsModuleTraceModule {
-  moduleDescriptor: JsModuleDescriptor
 }
 
 export interface JsStatsOptimizationBailout {
@@ -1563,6 +1541,25 @@ export interface JsStatsOptions {
   source: boolean
   usedExports: boolean
   warnings: boolean
+}
+
+export interface JsStatsReasonTable {
+  modules: Array<ModuleSnapshot>
+  originChunkCounts: Uint32Array
+  originChunkCountWords: Uint32Array
+  strings: Array<string>
+  listOffsets: Uint32Array
+  originIds: Uint8Array | Uint16Array | Uint32Array
+  resolvedOriginIds: Uint8Array | Uint16Array | Uint32Array
+  typeIds: Uint8Array | Uint16Array | Uint32Array
+  requestIds: Uint8Array | Uint16Array | Uint32Array
+  explanationIds: Uint8Array | Uint16Array | Uint32Array
+  locIds: Uint8Array | Uint16Array | Uint32Array
+  viewListIds: Uint32Array
+  viewActivity: Uint32Array
+  viewOrder?: Uint32Array
+  activeWords: Uint32Array
+  order?: Uint8Array | Uint16Array | Uint32Array
 }
 
 export interface JsTap {
@@ -1664,16 +1661,18 @@ export declare function moduleSetFactoryMeta(module: Module, factoryMeta: JsFact
 export declare function moduleSize(module: Module, ty?: string | null): number
 
 export interface ModuleSnapshot {
-  type: string
-  moduleType: string
+  type?: string
+  moduleType?: string
   layer?: string
-  size: number
-  sizes: Record<string, number>
-  built: boolean
-  codeGenerated: boolean
-  buildTimeExecuted: boolean
-  cached: boolean
-  moduleDescriptor?: JsModuleDescriptor
+  size?: number
+  sizes?: Record<string, number>
+  built?: boolean
+  codeGenerated?: boolean
+  buildTimeExecuted?: boolean
+  cached?: boolean
+  identifier?: string
+  name?: string
+  id?: string | number | null
   nameForCondition?: string
   preOrderIndex?: number
   postOrderIndex?: number
@@ -1685,13 +1684,12 @@ export interface ModuleSnapshot {
   warnings?: number
   chunks?: Array<string | number> | undefined
   assets?: Array<string>
-  reasons?: Array<JsStatsModuleReason>
   providedExports?: Array<string>
   optimizationBailout?: Array<string>
   depth?: number
   source?: string | Buffer
-  issuerDescriptor?: JsModuleDescriptor
-  issuerPath?: Array<JsStatsModuleIssuer>
+  issuer?: ModuleSnapshot
+  issuerPath?: Array<ModuleSnapshot>
 }
 
 /**

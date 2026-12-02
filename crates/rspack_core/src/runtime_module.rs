@@ -238,6 +238,32 @@ pub async fn runtime_module_get_runtime_hash(
   Ok(hasher.digest(&compilation.options.output.hash_digest))
 }
 
+/// Registers the runtime module's templates and, for a template set, extracts its variables.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! runtime_module_template {
+  ($path:literal) => {
+    $crate::runtime_module_template!(source = include_str!($path));
+  };
+  (source = $source:expr) => {
+    $crate::runtime_module_template!(self, source = ($source).to_string());
+  };
+  ($this:ident, source = $source:expr) => {
+    fn template(&$this) -> Vec<(String, String)> {
+      vec![($this.id().to_string(), $source)]
+    }
+  };
+  (templates = $templates:expr) => {
+    fn template(&self) -> Vec<(String, String)> {
+      ($templates).registrations(self.id().as_str())
+    }
+
+    fn runtime_module_variables() -> &'static [&'static str] {
+      ($templates).variables()
+    }
+  };
+}
+
 #[async_trait]
 pub trait RuntimeModule:
   Module + CustomSourceRuntimeModule + AttachableRuntimeModule + NamedRuntimeModule

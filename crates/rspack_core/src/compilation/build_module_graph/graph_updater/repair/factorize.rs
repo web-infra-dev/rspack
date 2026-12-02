@@ -18,7 +18,7 @@ pub struct FactorizeTask {
   pub module_factory: Arc<dyn ModuleFactory>,
   pub original_module_identifier: Option<ModuleIdentifier>,
   pub original_module_source: Option<BoxSource>,
-  pub original_module_context: Option<Box<Context>>,
+  pub original_module_context: Option<Context>,
   pub issuer: Option<Box<str>>,
   pub issuer_layer: Option<ModuleLayer>,
   pub dependencies: Vec<DependencyRef>,
@@ -37,7 +37,7 @@ impl Task<TaskContext> for FactorizeTask {
     let mut create_data = ModuleFactoryCreateData::new(
       self.build_context,
       self.resolve_options,
-      self.original_module_context.as_deref(),
+      self.original_module_context.as_ref(),
       self.dependencies,
       self.issuer,
       self.original_module_identifier,

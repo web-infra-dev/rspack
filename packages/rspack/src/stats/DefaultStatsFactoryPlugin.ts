@@ -13,7 +13,7 @@ import type {
   JsOriginRecord,
   JsStatsAssetInfo,
   JsStatsError,
-  JsStatsModuleReason,
+  JsStatsReasonTable,
   ModuleSnapshot,
 } from '@rspack/binding';
 import type {
@@ -47,6 +47,11 @@ import {
   type StatsFactoryContext,
 } from './StatsFactory';
 import { getStatsModuleTable } from './StatsModuleTable';
+import {
+  getReasonModuleFields,
+  getReasonOriginChunkCount,
+  isReasonActive,
+} from './StatsReasonTable';
 import type {
   KnownStatsAsset,
   KnownStatsLoggingEntry,
@@ -58,6 +63,7 @@ import type {
   StatsChunkOrigin,
   StatsCompilation,
   StatsError,
+  StatsModule,
   StatsModuleReason,
   StatsModuleTraceItem,
 } from './statsFactoryUtils';
@@ -548,7 +554,7 @@ const MODULES_SORTER: Record<
         compareNumbers as Comparator,
       ),
       compareSelect(
-        (module: ModuleSnapshot) => module.moduleDescriptor?.identifier,
+        (module: ModuleSnapshot) => module.identifier,
         compareIds as Comparator,
       ),
     );
@@ -651,9 +657,9 @@ const EXTRACT_ERROR: Record<
     if (error.file) {
       object.file = error.file;
     }
-    if (error.moduleDescriptor) {
-      object.moduleIdentifier = error.moduleDescriptor.identifier;
-      object.moduleName = error.moduleDescriptor.name;
+    if (error.module) {
+      object.moduleIdentifier = error.module.identifier;
+      object.moduleName = error.module.name;
     }
     if (error.loc) {
       object.loc = error.loc;
@@ -663,8 +669,8 @@ const EXTRACT_ERROR: Record<
     if (error.chunkId) {
       object.chunkId = error.chunkId;
     }
-    if (error.moduleDescriptor) {
-      object.moduleId = error.moduleDescriptor.id;
+    if (error.module) {
+      object.moduleId = error.module.id;
     }
   },
   moduleTrace: (object, error, context, _, factory) => {
@@ -685,30 +691,127 @@ const EXTRACT_ERROR: Record<
 
 const MODULE_REASON_EXTRACTORS = {
   _: (object, reason) => {
-    if (reason.moduleDescriptor) {
-      object.moduleIdentifier = reason.moduleDescriptor.identifier;
-      object.moduleName = reason.moduleDescriptor.name;
+    if (reason.module) {
+      object.moduleIdentifier = reason.module.identifier;
+      object.moduleName = reason.module.name;
     }
     object.type = reason.type;
     object.userRequest = reason.userRequest;
-    if (reason.resolvedModuleDescriptor) {
-      object.resolvedModuleIdentifier =
-        reason.resolvedModuleDescriptor.identifier;
-      object.resolvedModule = reason.resolvedModuleDescriptor.name;
+    if (reason.resolvedModule) {
+      object.resolvedModuleIdentifier = reason.resolvedModule.identifier;
+      object.resolvedModule = reason.resolvedModule.name;
     }
     object.explanation = reason.explanation;
     object.active = reason.active;
     object.loc = reason.loc;
   },
   ids: (object, reason) => {
-    object.moduleId = reason.moduleDescriptor
-      ? reason.moduleDescriptor.id
-      : null;
-    object.resolvedModuleId = reason.resolvedModuleDescriptor
-      ? reason.resolvedModuleDescriptor.id
+    object.moduleId = reason.module ? reason.module.id : null;
+    object.resolvedModuleId = reason.resolvedModule
+      ? reason.resolvedModule.id
       : null;
   },
 } satisfies SimpleExtractors['moduleReason'];
+
+function extractPackedModuleReasons(
+  object: StatsModule,
+  table: JsStatsReasonTable,
+  viewId: number,
+  max: number,
+  includeIds: boolean,
+  includeOrphans: boolean,
+): void {
+  const {
+    activeWords,
+    explanationIds,
+    listOffsets,
+    locIds,
+    originIds,
+    requestIds,
+    resolvedOriginIds,
+    strings,
+    typeIds,
+    viewActivity,
+    viewListIds,
+    viewOrder,
+  } = table;
+  const view = viewId - 1;
+  const list = viewListIds[view];
+  const activity = viewActivity[view];
+  const order = viewOrder?.[view];
+  const start = viewId === 0 ? 0 : listOffsets[list];
+  const end = viewId === 0 ? 0 : listOffsets[list + 1];
+  let count = end - start;
+  if (!includeOrphans) {
+    for (let i = start; i < end; i++) {
+      if (getReasonOriginChunkCount(table, originIds[i]) === 0) count--;
+    }
+  }
+  // The reasons are flat. Reserve the last line for the number of omitted items.
+  if (max < 1) {
+    object.reasons = undefined;
+    object.filteredReasons = count;
+    return;
+  }
+  const length = count <= max ? count : max - 1;
+  const reasons = new Array<StatsModuleReason>(length);
+  const { identifiers, names, ids } = getReasonModuleFields(table);
+  for (let i = 0, written = 0; written < length; i++) {
+    const position = order ? table.order![order - 1 + i] : i;
+    const row = start + position;
+    const originId = originIds[row];
+    if (!includeOrphans && getReasonOriginChunkCount(table, originId) === 0)
+      continue;
+    const resolvedId = resolvedOriginIds[row];
+    const typeIndex = typeIds[row];
+    const requestIndex = requestIds[row];
+    const explanationIndex = explanationIds[row];
+    const locIndex = locIds[row];
+    const type = typeIndex ? strings[typeIndex - 1] : undefined;
+    const userRequest = requestIndex ? strings[requestIndex - 1] : undefined;
+    const explanation = explanationIndex
+      ? strings[explanationIndex - 1]
+      : undefined;
+    const loc = locIndex ? strings[locIndex - 1] : undefined;
+    const active = isReasonActive(activeWords, activity, position);
+    let reason: StatsModuleReason;
+    if (originId && resolvedId) {
+      reason = {
+        moduleIdentifier: identifiers[originId],
+        moduleName: names[originId],
+        type,
+        userRequest,
+        resolvedModuleIdentifier: identifiers[resolvedId],
+        resolvedModule: names[resolvedId],
+        explanation,
+        active,
+        loc,
+      };
+    } else {
+      reason = {} as StatsModuleReason;
+      if (originId) {
+        reason.moduleIdentifier = identifiers[originId];
+        reason.moduleName = names[originId];
+      }
+      reason.type = type;
+      reason.userRequest = userRequest;
+      if (resolvedId) {
+        reason.resolvedModuleIdentifier = identifiers[resolvedId];
+        reason.resolvedModule = names[resolvedId];
+      }
+      reason.explanation = explanation;
+      reason.active = active;
+      reason.loc = loc;
+    }
+    if (includeIds) {
+      reason.moduleId = originId ? ids[originId] : null;
+      reason.resolvedModuleId = resolvedId ? ids[resolvedId] : null;
+    }
+    reasons[written++] = reason;
+  }
+  object.reasons = reasons;
+  object.filteredReasons = count > length ? count - length : undefined;
+}
 
 const SIMPLE_EXTRACTORS: SimpleExtractors = {
   compilation: {
@@ -1299,9 +1402,9 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
         [STATS_MODULE_LIST]: moduleList,
         [STATS_MODULE_ROW]: moduleRow,
       } = context;
-      if (module.moduleDescriptor) {
-        object.identifier = module.moduleDescriptor.identifier;
-        object.name = module.moduleDescriptor.name;
+      if (module.identifier !== undefined) {
+        object.identifier = module.identifier;
+        object.name = module.name;
       }
       object.nameForCondition = module.nameForCondition;
       object.index = module.preOrderIndex;
@@ -1312,31 +1415,48 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
       object.optional = module.optional;
       object.orphan = module.orphan;
       object.dependent = moduleList?.dependent(moduleRow);
-      const { issuerDescriptor, issuerPath } = module;
-      object.issuer = issuerDescriptor?.identifier;
-      object.issuerName = issuerDescriptor?.name;
+      const { issuer, issuerPath } = module;
+      object.issuer = issuer?.identifier;
+      object.issuerName = issuer?.name;
       object.issuerPath =
-        issuerDescriptor &&
+        issuer &&
         factory.create(`${type.slice(0, -8)}.issuerPath`, issuerPath, context);
       object.failed = module.failed;
       object.errors = module.errors;
       object.warnings = module.warnings;
     },
     ids: (object, module) => {
-      if (module.moduleDescriptor) {
-        object.id = module.moduleDescriptor.id;
+      if (module.identifier !== undefined) {
+        object.id = module.id;
       }
-      object.issuerId = module.issuerDescriptor?.id;
+      object.issuerId = module.issuer?.id;
       object.chunks = module.chunks;
     },
     moduleAssets: (object, module) => {
       object.assets = module.assets;
     },
     reasons: (object, module, context, options, factory) => {
-      const { type } = context;
+      const {
+        type,
+        [STATS_MODULE_LIST]: moduleList,
+        [STATS_MODULE_ROW]: moduleRow,
+      } = context;
+      const viewId = moduleList?.reasonViewId(moduleRow);
+      const reasonTable = moduleList?.reasonTable;
+      if (reasonTable && viewId !== undefined && moduleRow === undefined) {
+        extractPackedModuleReasons(
+          object,
+          reasonTable,
+          viewId,
+          options.reasonsSpace,
+          !!options.ids,
+          !!options.orphanModules,
+        );
+        return;
+      }
       const groupsReasons = factory.create(
         `${type.slice(0, -8)}.reasons`,
-        module.reasons,
+        module.reasons ?? [],
         context,
       );
       const limited = spaceLimited(groupsReasons, options.reasonsSpace);
@@ -1386,13 +1506,13 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
   },
   moduleIssuer: {
     _: (object, module, _context, _options, _factory) => {
-      if (module.moduleDescriptor) {
-        object.identifier = module.moduleDescriptor.identifier;
-        object.name = module.moduleDescriptor.name;
+      if (module.identifier !== undefined) {
+        object.identifier = module.identifier;
+        object.name = module.name;
       }
     },
     ids: (object, module) => {
-      object.id = module.moduleDescriptor.id;
+      object.id = module.id;
     },
   },
   moduleReason: MODULE_REASON_EXTRACTORS,
@@ -1448,18 +1568,18 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
   },
   chunkOrigin: {
     _: (object, origin, _context) => {
-      const { moduleDescriptor, loc, request } = origin;
+      const { module, loc, request } = origin;
       const statsChunkOrigin = {
-        module: moduleDescriptor ? moduleDescriptor.identifier : '',
-        moduleIdentifier: moduleDescriptor ? moduleDescriptor.identifier : '',
-        moduleName: moduleDescriptor ? moduleDescriptor.name : '',
+        module: module?.identifier ?? '',
+        moduleIdentifier: module?.identifier ?? '',
+        moduleName: module?.name ?? '',
         loc,
         request,
       };
       Object.assign(object, statsChunkOrigin);
     },
     ids: (object, origin) => {
-      object.moduleId = origin.moduleDescriptor?.id;
+      object.moduleId = origin.module?.id;
     },
   },
   error: EXTRACT_ERROR,
@@ -1467,14 +1587,10 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
   moduleTraceItem: {
     _: (object, { origin, module, dependencies }, context, _, factory) => {
       const { type } = context;
-      if (origin.moduleDescriptor) {
-        object.originIdentifier = origin.moduleDescriptor.identifier;
-        object.originName = origin.moduleDescriptor.name;
-      }
-      if (module.moduleDescriptor) {
-        object.moduleIdentifier = module.moduleDescriptor.identifier;
-        object.moduleName = module.moduleDescriptor.name;
-      }
+      object.originIdentifier = origin.identifier;
+      object.originName = origin.name;
+      object.moduleIdentifier = module.identifier;
+      object.moduleName = module.name;
       object.dependencies = factory.create(
         `${type}.dependencies`,
         dependencies,
@@ -1482,8 +1598,8 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
       );
     },
     ids: (object, { origin, module }) => {
-      object.originId = origin.moduleDescriptor.id;
-      object.moduleId = module.moduleDescriptor.id;
+      object.originId = origin.id;
+      object.moduleId = module.id;
     },
   },
   moduleTraceDependency: {
@@ -1640,10 +1756,6 @@ export function createDefaultStatsJson(
   const sorters = enabledCallbacks(SORTERS, options);
   const resultSorters = enabledCallbacks(RESULT_SORTERS, options);
   const groupers = enabledCallbacks(RESULT_GROUPERS, options);
-  const includeReasonIds = extracts
-    .get('moduleReason')!
-    .includes(MODULE_REASON_EXTRACTORS.ids);
-
   const extractByType = new Map<string, StatsCallback[]>();
   type ArrayPlan = ReturnType<typeof arrayPlan>;
   const arraysByType = new Map<string, ArrayPlan>();
@@ -1736,14 +1848,7 @@ export function createDefaultStatsJson(
       }
 
       let results: any[];
-      if (plan.itemName === 'moduleReason') {
-        results = items.map((reason: JsStatsModuleReason) => {
-          const object = {} as StatsModuleReason;
-          MODULE_REASON_EXTRACTORS._(object, reason);
-          if (includeReasonIds) MODULE_REASON_EXTRACTORS.ids(object, reason);
-          return object;
-        });
-      } else if (plan.itemName === 'compilation') {
+      if (plan.itemName === 'compilation') {
         results = items.map((child: Compilation) =>
           create(plan.itemType, child, { ...context, compilation: child }),
         );

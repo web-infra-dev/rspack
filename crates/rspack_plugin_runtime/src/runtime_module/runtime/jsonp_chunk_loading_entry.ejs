@@ -1,0 +1,17 @@
+<%# Keep the original separators supplied by each fragment.
+%>
+      // object to store loaded and loading chunks
+      // undefined = chunk not loaded, null = chunk preloaded/prefetched
+      // [resolve, reject, Promise] = chunk loading, 0 = chunk loaded
+      var jsonpInstalledChunks = <% if (_with_hmr) { %><%- _hmr.state %> = <%- _hmr.state %> || <% } %><%- _initial_chunks %>;
+      <% if (_with_loading) { %>
+        <%- ENSURE_CHUNK_HANDLERS %>.j = function (chunkId, promises<%- _fetch_priority %>) {
+          <% if (_has_js) { %><%- include_template(_template_prefix + "_with_loading") %><% } else { %>jsonpInstalledChunks[chunkId] = 0;<% } %>
+        }
+        <% } %><%#
+%><% if (_with_prefetch) { %><%- include_template(_template_prefix + "_with_prefetch") %><% } %><%#
+%><% if (_with_preload) { %><%- include_template(_template_prefix + "_with_preload") %><% } %><%#
+%><% if (_with_hmr) { %><%- include_template(_template_prefix + "_with_hmr") %><%- include_template(_template_prefix + "_hmr_runtime") %><% } %><%#
+%><% if (_with_hmr_manifest) { %><%- include_template(_template_prefix + "_with_hmr_manifest") %><% } %><%#
+%><% if (_with_on_chunk_load) { %><%- include_template(_template_prefix + "_with_on_chunk_load") %><% } %><%#
+%><% if (_with_callback || _with_loading || _with_hmr) { %><%- include_template(_template_prefix + "_with_callback") %><% } %>
