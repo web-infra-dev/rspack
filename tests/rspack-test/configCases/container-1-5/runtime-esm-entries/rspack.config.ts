@@ -13,7 +13,7 @@ const runtimeRoot = require.resolve('@module-federation/runtime', {
   paths: [runtimeTools],
 });
 const publicBundlerRuntime = require.resolve(
-  '@module-federation/webpack-bundler-runtime/bundler',
+  '@module-federation/webpack-bundler-runtime',
   { paths: [runtimeTools] },
 );
 const runtimePackages = [
@@ -25,7 +25,7 @@ const runtimePackages = [
   '/@module-federation/webpack-bundler-runtime/',
 ];
 
-function checkRuntimeModules(compiler: Compiler) {
+function checkRuntimeModules(compiler: Compiler, implementation?: string) {
   compiler.hooks.compilation.tap(pluginName, (compilation) => {
     compilation.hooks.finishModules.tap(pluginName, (modules) => {
       const resources = [...modules].flatMap((module) =>
@@ -36,17 +36,20 @@ function checkRuntimeModules(compiler: Compiler) {
       const runtimeResources = resources.filter((resource) =>
         runtimePackages.some((name) => resource.includes(name)),
       );
-      expect(runtimeResources).toContainEqual(
-        expect.stringMatching(/\/webpack-bundler-runtime\/dist\/bundler\.js$/),
+      expect(runtimeResources).toContain(
+        publicBundlerRuntime.replaceAll('\\', '/'),
       );
-      expect(runtimeResources).toContainEqual(
-        expect.stringMatching(/\/runtime-tools\/dist\/bundler\.js$/),
+      expect(runtimeResources).toContain(
+        (implementation ?? runtimeTools).replaceAll('\\', '/'),
       );
       // The ordinary catalog has no full default-export ESM facade yet. Its
-      // runtime must keep the CJS root that accepts legacy default imports.
+      // default family must stay together on CJS, without a second ESM copy.
+      // An explicit runtime-tools entry remains the caller's choice.
       expect(runtimeResources).toContain(runtimeRoot.replaceAll('\\', '/'));
       expect(runtimeResources).not.toContainEqual(
-        expect.stringMatching(/\/runtime\/dist\/bundler\.js$/),
+        expect.stringMatching(
+          /\/(?:webpack-bundler-runtime|runtime|runtime-core|sdk|error-codes)\/.*\.js$/,
+        ),
       );
     });
   });
@@ -84,7 +87,7 @@ export default defineConfig(
           },
         },
       }),
-      checkRuntimeModules,
+      (compiler) => checkRuntimeModules(compiler, implementation),
     ],
   })),
 );

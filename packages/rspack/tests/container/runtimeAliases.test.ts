@@ -38,13 +38,19 @@ function createCompiler(
         type: 'module',
         exports: {
           '.': './index.cjs',
+          './bundler': './bundler.js',
           './package.json': './package.json',
           './instance': './instance.js',
           ...(interop ? { './bundler-interop': './interop.js' } : {}),
         },
       }),
     );
-    for (const file of ['index.cjs', 'interop.js', 'instance.js']) {
+    for (const file of [
+      'index.cjs',
+      'bundler.js',
+      'interop.js',
+      'instance.js',
+    ]) {
       writeFileSync(join(root, file), '');
     }
   }
@@ -58,6 +64,11 @@ function createCompiler(
 
 it('retains the historical runtime alias without the interop entry', () => {
   const compiler = createCompiler(false);
+  expect(
+    compiler.options.resolve.alias['@module-federation/runtime-tools'],
+  ).toBe(
+    join(directory, 'node_modules/@module-federation/runtime-tools/index.cjs'),
+  );
   expect(compiler.options.resolve.alias['@module-federation/runtime']).toBe(
     join(directory, 'node_modules/@module-federation/runtime/index.cjs'),
   );
@@ -68,6 +79,11 @@ it('retains the historical runtime alias without the interop entry', () => {
 
 it('limits the interop alias to the root and preserves public subpaths', async () => {
   const compiler = createCompiler(true);
+  expect(
+    compiler.options.resolve.alias['@module-federation/runtime-tools'],
+  ).toBe(
+    join(directory, 'node_modules/@module-federation/runtime-tools/bundler.js'),
+  );
   expect(compiler.options.resolve.alias['@module-federation/runtime$']).toBe(
     join(directory, 'node_modules/@module-federation/runtime/interop.js'),
   );

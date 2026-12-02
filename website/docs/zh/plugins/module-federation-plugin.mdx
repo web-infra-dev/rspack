@@ -43,7 +43,9 @@ export default {
 
 传入一个路径，作为 Module Federation 1.5 运行时部分的实现，默认为 [@module-federation/runtime-tools](https://github.com/module-federation/universe/tree/main/packages/runtime-tools)。
 
-默认引导代码优先使用所选 runtime-tools 和 webpack-bundler-runtime 包公开的 `bundler` 入口，旧版包则使用其导出的 `dist/index.js` 入口。对于 `@module-federation/runtime`，只有同一安装位置公开提供 `bundler-interop` 入口时才会使用它。该入口保留完整的具名 API 和默认运行时命名空间。旧版运行时包继续使用原有的 CommonJS 根入口，以保持旧有默认导入可用；不会改用仅含具名导出的 ESM 入口。
+当所选 `@module-federation/runtime` 包在同一安装位置公开提供 `bundler-interop` 入口时，默认引导代码会为整个运行时包族选择公开的打包入口。该入口保留完整的具名 API 和默认运行时命名空间。此时，Rspack 优先使用所选 runtime-tools 和 webpack-bundler-runtime 包公开的 `bundler` 入口，旧版包则使用其导出的 `dist/index.js` 入口。
+
+如果没有 interop 入口，这三个包均保留原有的默认根入口，既保持旧有默认导入可用，也避免将运行时实现的 CommonJS 和 ESM 两份代码同时打包。显式指定的 `implementation` 路径始终保持不变。
 
 这些公共 ESM 入口无需启用运行时组合即可被优化。对于使用条件导出的自定义包，仍然采用现有的 `require` 解析条件。如果包没有相应入口，或没有导出包元数据，则保留原有的根入口。显式指定的 `implementation` 仍然决定运行时包族；缺少可选入口时不会借用其他安装位置的运行时。支持情况由入口是否可用决定，而不是猜测包版本。
 

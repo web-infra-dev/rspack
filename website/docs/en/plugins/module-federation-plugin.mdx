@@ -43,7 +43,9 @@ export default {
 
 Provide a path as the implementation for Module Federation 1.5 runtime, which defaults to [@module-federation/runtime-tools](https://github.com/module-federation/universe/tree/main/packages/runtime-tools).
 
-The default bootstrap prefers the selected runtime-tools and webpack-bundler-runtime packages' public `bundler` entries, or their exported `dist/index.js` entries in older packages. For `@module-federation/runtime`, it selects the public `bundler-interop` entry only when that entry is available in the same installation. This entry preserves both the full named API and the default runtime namespace. Older runtime packages keep their existing CommonJS root so legacy default imports continue to work; their named-only ESM entries are not substituted.
+The default bootstrap selects public bundler entries as a family when the selected `@module-federation/runtime` package provides a public `bundler-interop` entry in the same installation. This entry preserves both the full named API and the default runtime namespace. Rspack then prefers the selected runtime-tools and webpack-bundler-runtime packages' public `bundler` entries, or their exported `dist/index.js` entries in older packages.
+
+Without the interop entry, all three packages keep their existing default root entries. This preserves legacy default imports and avoids including both CommonJS and ESM copies of the runtime implementation. An explicitly supplied `implementation` path is always preserved.
 
 These public ESM entries can be optimized without enabling runtime composition. Existing `require` resolution conditions still apply to custom packages with conditional exports. Packages without the relevant entry, or without exported package metadata, retain their existing root entry. An explicit implementation still selects the runtime package family; a missing optional entry never borrows another installation's runtime. Entry availability determines support, without a package-version guess.
 

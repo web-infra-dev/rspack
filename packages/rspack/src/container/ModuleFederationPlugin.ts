@@ -307,10 +307,9 @@ function getPaths(
     runtimeToolsPath = options.implementation;
   } else {
     try {
-      runtimeToolsPath = resolveRuntimeEntry(
-        '@module-federation/runtime-tools',
-        compiler.context,
-      ).path;
+      runtimeToolsPath = require.resolve('@module-federation/runtime-tools', {
+        paths: [compiler.context],
+      });
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'MODULE_NOT_FOUND') {
         throw new Error(
@@ -320,19 +319,32 @@ function getPaths(
       throw e;
     }
   }
-  const bundlerRuntimeEntry = resolveRuntimeEntry(
-    '@module-federation/webpack-bundler-runtime',
-    runtimeToolsPath,
-  );
   const runtimeEntry = resolveRuntimeEntry(
     '@module-federation/runtime',
     runtimeToolsPath,
   );
+  const runtimeHasInterop = runtimeEntry.publicSubpath === 'bundler-interop';
+  // Switch the family together: combining a legacy CJS runtime with an ESM
+  // bundler runtime includes both copies of their shared implementation.
+  const bundlerRuntime = runtimeHasInterop
+    ? resolveRuntimeEntry(
+        '@module-federation/webpack-bundler-runtime',
+        runtimeToolsPath,
+      ).path
+    : require.resolve('@module-federation/webpack-bundler-runtime', {
+        paths: [runtimeToolsPath],
+      });
+  if (runtimeHasInterop && !options.implementation) {
+    runtimeToolsPath = resolveRuntimeEntry(
+      '@module-federation/runtime-tools',
+      compiler.context,
+    ).path;
+  }
   return {
     runtimeTools: runtimeToolsPath,
-    bundlerRuntime: bundlerRuntimeEntry.path,
+    bundlerRuntime,
     runtime: runtimeEntry.path,
-    runtimeHasInterop: runtimeEntry.publicSubpath === 'bundler-interop',
+    runtimeHasInterop,
   };
 }
 
