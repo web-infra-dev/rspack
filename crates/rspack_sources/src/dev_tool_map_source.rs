@@ -105,7 +105,7 @@ impl MapData {
 
   fn write_counted(&self, inner: impl Write) -> io::Result<usize> {
     let mut writer = CountingWriter { inner, written: 0 };
-    simd_json::to_writer(&mut writer as &mut dyn Write, &self.map).map_err(io::Error::other)?;
+    self.map.write_json(&mut writer as &mut dyn Write)?;
     Ok(writer.written)
   }
 
@@ -264,7 +264,7 @@ impl Source for DevToolMapSource {
 
   fn to_writer(&self, writer: &mut dyn Write) -> io::Result<()> {
     if self.0.size.get().is_some() {
-      return simd_json::to_writer(writer, &self.0.map).map_err(io::Error::other);
+      return self.0.map.write_json(writer);
     }
     let written = self.0.write_counted(writer)?;
     let _ = self.0.size.set(written);
