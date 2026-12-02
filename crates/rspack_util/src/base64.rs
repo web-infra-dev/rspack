@@ -1,4 +1,8 @@
-use std::{borrow::Cow, sync::LazyLock};
+use std::{
+  borrow::Cow,
+  io::{self, Write},
+  sync::LazyLock,
+};
 
 use base64_simd::{Base64 as Raw, Error, STANDARD};
 use regex::Regex;
@@ -21,6 +25,57 @@ static BASE64: Base64 = Base64::new();
 
 pub fn encode_to_string<D: AsRef<[u8]>>(data: D) -> String {
   BASE64.0.encode_to_string(data)
+}
+
+/// Encodes bytes as standard Base64 and appends them to a string.
+/// Call [`Self::finish`] after writing to encode and pad any remaining bytes.
+pub struct StringEncoder<'a> {
+  output: &'a mut String,
+  tail: [u8; 3],
+  tail_len: usize,
+}
+
+impl<'a> StringEncoder<'a> {
+  pub fn new(output: &'a mut String) -> Self {
+    Self {
+      output,
+      tail: [0; 3],
+      tail_len: 0,
+    }
+  }
+
+  pub fn finish(self) {
+    BASE64
+      .0
+      .encode_append(&self.tail[..self.tail_len], self.output);
+  }
+}
+
+impl Write for StringEncoder<'_> {
+  fn write(&mut self, mut input: &[u8]) -> io::Result<usize> {
+    let len = input.len();
+    if self.tail_len != 0 {
+      let (head, rest) = input.split_at(input.len().min(self.tail.len() - self.tail_len));
+      let end = self.tail_len + head.len();
+      self.tail[self.tail_len..end].copy_from_slice(head);
+      self.tail_len = end;
+      if end < self.tail.len() {
+        return Ok(len);
+      }
+      BASE64.0.encode_append(self.tail, self.output);
+      input = rest;
+    }
+
+    let (complete, tail) = input.split_at(input.len() / 3 * 3);
+    BASE64.0.encode_append(complete, self.output);
+    self.tail[..tail.len()].copy_from_slice(tail);
+    self.tail_len = tail.len();
+    Ok(len)
+  }
+
+  fn flush(&mut self) -> io::Result<()> {
+    Ok(())
+  }
 }
 
 pub fn decode_to_vec<D: AsRef<[u8]>>(data: D) -> Result<Vec<u8>, Error> {
