@@ -72,6 +72,7 @@ pub(crate) use self::{
   worker_plugin::WorkerPlugin,
 };
 pub use self::{
+  esm_import_dependency_parser_plugin::ESM_SPECIFIER_TAG,
   inner_graph::{deferred_pure_check_is_impure, has_impure_deferred_pure_checks},
   r#trait::{
     BoxJavascriptParserPlugin, JavascriptParserPlugin, JavascriptParserPluginHook,

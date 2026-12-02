@@ -3,11 +3,11 @@ use std::sync::Arc;
 use camino::Utf8PathBuf;
 use rspack_core::{
   AsyncDependenciesBlock, BoxDependency, ConstDependency, DependencyRange, ImportAttributes,
-  ImportPhase,
+  ImportPhase, ModuleType,
 };
 use rspack_intern::Atom;
 use rspack_plugin_javascript::{
-  JavascriptParserPlugin,
+  ESM_SPECIFIER_TAG, JavascriptParserPlugin,
   dependency::{CommonJsRequireDependency, ImportDependency, RequireHeaderDependency},
   try_extract_magic_comment,
   utils::{
@@ -15,7 +15,7 @@ use rspack_plugin_javascript::{
     eval::{self},
   },
   visitors::{
-    CallHooksName, DestructuringAssignmentProperty, HookMemberExpression, JavascriptParser,
+    DestructuringAssignmentProperty, HookMemberExpression, JavascriptParser,
     create_traceable_error, expr_name,
   },
 };
@@ -24,14 +24,13 @@ use rspack_util::{
   swc::{AstSubRangeExt, get_swc_next_comments},
 };
 use swc_next_ecma_ast::{
-  Ast, CallExpression, ChainExpression, Expr, ExprData, GetSpan, IdentifierName,
-  IdentifierReference, ImportDeclaration, ImportExpression, PropertyKeyData, Span, Stmt,
-  UnaryExpression, VariableDeclaration, VariableDeclarator, VariableKind,
+  Ast, BindingIdentifier, CallExpression, ChainExpression, Expr, ExprData, GetSpan, IdentifierName,
+  IdentifierReference, ImportDeclaration, ImportExpression, NodeKindData, PropertyKeyData, Span,
+  Stmt, UnaryExpression, VariableDeclaration, VariableDeclarator, VariableKind,
 };
 
 static RSTEST_MOCK_FIRST_ARG_TAG: &str = "strip the import call from the first arg of mock series";
-static RSTEST_API_IMPORT_TAG: &str = "rstest test api import";
-static RSTEST_API_REQUIRE_TAG: &str = "rstest test api require";
+const RSTEST_API_TAG: &str = "rstest test api";
 
 use crate::{
   dynamic_import_origin_dependency::RstestDynamicImportOriginDependency,
@@ -53,6 +52,69 @@ pub(crate) const MOCK_TARGET_REQUEST_PREFIX: &str = "\0rstest_mock_target:\0";
 enum ModulePathType {
   DirName,
   FileName,
+}
+
+#[derive(Clone, Copy)]
+enum RstestApiBinding {
+  Esm(i32),
+  CommonJs,
+  Global,
+}
+
+fn is_api_name(name: &str) -> bool {
+  matches!(name, "rs" | "rstest")
+}
+
+fn tag_commonjs_api(
+  parser: &mut JavascriptParser,
+  declaration: VariableDeclaration,
+  local: BindingIdentifier,
+) {
+  let ast = parser.ast.ast;
+  let name = ast.get_utf8(local.name(ast));
+  if !is_api_name(name) {
+    return;
+  }
+  if declaration.kind(ast) != VariableKind::Const {
+    let semantic = parser.ast.semantic;
+    let Some(symbol) = semantic.symbol_of(local.node_id()) else {
+      return;
+    };
+    // A var initializer inside a branch may never run, even when there are no other writes.
+    if declaration.kind(ast) == VariableKind::Var {
+      let scope = semantic.scope(semantic.scope_of_symbol(symbol));
+      let body = match ast.kind_data(scope.node) {
+        NodeKindData::Program(p) => p.body(ast),
+        NodeKindData::Function(f) => f.body(ast).body(ast),
+        NodeKindData::ArrowFunctionExpression(f) => {
+          let Some(body) = f.body(ast).as_function_body(ast) else {
+            return;
+          };
+          body.body(ast)
+        }
+        NodeKindData::FunctionBody(body) => body.body(ast),
+        _ => return,
+      };
+      if !ast
+        .nodes(body)
+        .any(|stmt| stmt.node_id() == declaration.node_id())
+      {
+        return;
+      }
+    }
+    if semantic.declaration_ids(symbol).len() != 1
+      || semantic
+        .iter_references()
+        .any(|entry| entry.reference.symbol == Some(symbol) && entry.reference.flags.is_write())
+    {
+      return;
+    }
+  }
+  parser.tag_variable(
+    Atom::from(name),
+    RSTEST_API_TAG,
+    Some(RstestApiBinding::CommonJs),
+  );
 }
 
 fn string_literal_value(ast: &Ast<'_>, expr: Expr) -> Option<String> {
@@ -289,6 +351,7 @@ impl RstestParserPlugin {
           )
           .into(),
         );
+        return Some(true);
       }
     }
 
@@ -345,6 +408,7 @@ impl RstestParserPlugin {
           )
           .into(),
         );
+        return Some(true);
       }
     }
 
@@ -783,6 +847,16 @@ impl RstestParserPlugin {
     )
   }
 
+  fn api_binding(&self, parser: &mut JavascriptParser, name: &str) -> Option<RstestApiBinding> {
+    if !is_api_name(name) {
+      return None;
+    }
+    if let Some(binding) = parser.get_tag_data::<RstestApiBinding>(name, RSTEST_API_TAG) {
+      return Some(*binding);
+    }
+    (self.options.globals && !parser.is_variable_defined(name)).then_some(RstestApiBinding::Global)
+  }
+
   fn handle_rstest_method_call(
     &self,
     parser: &mut JavascriptParser,
@@ -794,22 +868,14 @@ impl RstestParserPlugin {
     let ast = parser.ast.ast;
     let ident_name_str = ast.get_utf8(ident.name(ast));
     let property_name = ast.get_utf8(prop.name(ast));
-    let ident_name = Atom::from(ident_name_str);
-    let test_api_import_source_order = parser
-      .get_tag_data::<i32>(&ident_name, RSTEST_API_IMPORT_TAG)
-      .copied();
+    let test_api_import_source_order = match self.api_binding(parser, ident_name_str)? {
+      RstestApiBinding::Esm(order) => Some(order),
+      RstestApiBinding::CommonJs | RstestApiBinding::Global => None,
+    };
 
-    // Check if this is a global variable (free variable) or an ESM import
-    let is_global = !parser.is_variable_defined(&ident_name);
-
-    // Skip global variables if globals option is disabled
-    if is_global && !self.options.globals {
-      return None;
-    }
-
-    match (ident_name_str, property_name) {
+    match property_name {
       // rs.mock
-      ("rs" | "rstest", "mock") => {
+      "mock" => {
         self.process_mock(
           parser,
           call_expr,
@@ -822,7 +888,7 @@ impl RstestParserPlugin {
         Some(false)
       }
       // rs.mockRequire
-      ("rs" | "rstest", "mockRequire") => {
+      "mockRequire" => {
         self.process_mock(
           parser,
           call_expr,
@@ -835,7 +901,7 @@ impl RstestParserPlugin {
         Some(false)
       }
       // rs.doMock
-      ("rs" | "rstest", "doMock") => {
+      "doMock" => {
         self.process_mock(
           parser,
           call_expr,
@@ -848,7 +914,7 @@ impl RstestParserPlugin {
         Some(false)
       }
       // rs.doMockRequire
-      ("rs" | "rstest", "doMockRequire") => {
+      "doMockRequire" => {
         self.process_mock(
           parser,
           call_expr,
@@ -862,11 +928,11 @@ impl RstestParserPlugin {
       }
       // rs.importActual and rs.requireActual are handled by call_member_chain hook
       // rs.importMock
-      ("rs" | "rstest", "importMock") => self.load_mock(parser, call_expr, true),
+      "importMock" => self.load_mock(parser, call_expr, true),
       // rs.requireMock
-      ("rs" | "rstest", "requireMock") => self.load_mock(parser, call_expr, false),
+      "requireMock" => self.load_mock(parser, call_expr, false),
       // rs.unmock
-      ("rs" | "rstest", "unmock") => {
+      "unmock" => {
         self.process_mock(
           parser,
           call_expr,
@@ -879,7 +945,7 @@ impl RstestParserPlugin {
         Some(true)
       }
       // rs.doUnmock
-      ("rs" | "rstest", "doUnmock") => {
+      "doUnmock" => {
         self.process_mock(
           parser,
           call_expr,
@@ -892,7 +958,7 @@ impl RstestParserPlugin {
         Some(true)
       }
       // rs.unmockRequire
-      ("rs" | "rstest", "unmockRequire") => {
+      "unmockRequire" => {
         self.process_mock(
           parser,
           call_expr,
@@ -905,7 +971,7 @@ impl RstestParserPlugin {
         Some(true)
       }
       // rs.doUnmockRequire
-      ("rs" | "rstest", "doUnmockRequire") => {
+      "doUnmockRequire" => {
         self.process_mock(
           parser,
           call_expr,
@@ -918,9 +984,9 @@ impl RstestParserPlugin {
         Some(true)
       }
       // rs.resetModules
-      ("rs" | "rstest", "resetModules") => self.reset_modules(parser, call_expr),
+      "resetModules" => self.reset_modules(parser, call_expr),
       // rs.hoisted
-      ("rs" | "rstest", "hoisted") => self.hoisted(
+      "hoisted" => self.hoisted(
         parser,
         call_expr,
         statement_span,
@@ -950,31 +1016,51 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RstestParserPlugin {
     declaration: VariableDeclaration,
   ) -> Option<bool> {
     let ast = parser.ast.ast;
-    if declaration.kind(ast) != VariableKind::Const {
+    if !matches!(
+      parser.module_type,
+      ModuleType::JsAuto | ModuleType::JsDynamic
+    ) {
       return None;
     }
-    let pattern = declarator.id(ast).as_object_pattern(ast)?;
-    let call = declarator.init(ast)?.as_call_expression(ast)?;
+    let init = declarator.init(ast)?;
+    let (call, member) = if let Some(member) = init.as_member_expression(ast) {
+      let property = member.property(ast).as_identifier_name(ast)?;
+      if member.computed(ast) || !is_api_name(ast.get_utf8(property.name(ast))) {
+        return None;
+      }
+      (member.object(ast).as_call_expression(ast)?, true)
+    } else {
+      (init.as_call_expression(ast)?, false)
+    };
     let require = call.callee(ast).as_identifier_reference(ast)?;
     let args = call.arguments(ast);
-    if args.len() != 1 || ast.get_utf8(require.name(ast)) != "require" {
+    if args.len() != 1 || ast.get_utf8(require.name(ast)) != expr_name::REQUIRE {
       return None;
     }
     let request = ast.first(args)?.as_expr(ast)?.as_string_literal(ast)?;
-    if ast.get_wtf8(request.value(ast)) != "@rstest/core" {
+    if !matches!(
+      ast.get_wtf8(request.value(ast)).as_str(),
+      Some("@rstest/core" | "rstack/test")
+    ) || parser.is_variable_defined(expr_name::REQUIRE)
+    {
       return None;
     }
-    require.call_hooks_name(parser, |_, name| (name == expr_name::REQUIRE).then_some(()))?;
-    for property in ast.nodes(pattern.properties(ast)) {
-      if let Some(key) = property.key(ast).as_identifier_name(ast)
-        && let Some(local) = property.value(ast).as_binding_identifier(ast)
-        && matches!(ast.get_utf8(key.name(ast)), "rs" | "rstest")
-        && ast.get_utf8(key.name(ast)) == ast.get_utf8(local.name(ast))
-      {
-        parser.tag_variable_without_data(
-          Atom::from(ast.get_utf8(local.name(ast))),
-          RSTEST_API_REQUIRE_TAG,
-        );
+    if member {
+      tag_commonjs_api(
+        parser,
+        declaration,
+        declarator.id(ast).as_binding_identifier(ast)?,
+      );
+    } else {
+      let pattern = declarator.id(ast).as_object_pattern(ast)?;
+      for property in ast.nodes(pattern.properties(ast)) {
+        if !property.computed(ast)
+          && let Some(key) = property.key(ast).as_identifier_name(ast)
+          && is_api_name(ast.get_utf8(key.name(ast)))
+          && let Some(local) = property.value(ast).as_binding_identifier(ast)
+        {
+          tag_commonjs_api(parser, declaration, local);
+        }
       }
     }
     None
@@ -989,12 +1075,12 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RstestParserPlugin {
     identifier_name: &Atom,
     _identifier: swc_next_ecma_ast::BindingIdentifier,
   ) -> Option<bool> {
-    if matches!(identifier_name.as_str(), "rs" | "rstest") {
+    if is_api_name(identifier_name.as_str()) {
       let source_order = parser.current_esm_import_order();
-      parser.tag_variable::<i32>(
+      parser.tag_variable(
         identifier_name.clone(),
-        RSTEST_API_IMPORT_TAG,
-        Some(source_order),
+        RSTEST_API_TAG,
+        Some(RstestApiBinding::Esm(source_order)),
       );
     }
 
@@ -1163,18 +1249,18 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RstestParserPlugin {
     _members_optionals: &[bool],
     _member_ranges: &[Span],
   ) -> Option<bool> {
-    // Explicit API bindings have a parser tag even when globals are disabled.
     if members.len() == 1
       && let Some((ident, prop_ident)) = call_member_identifiers(parser.ast.ast, call_expr)
     {
-      let var_name = parser.ast.ast.get_utf8(ident.name(parser.ast.ast));
-      if var_name == "rs" || var_name == "rstest" {
-        let is_global = for_name == var_name;
-
-        // Skip global variables if globals option is disabled
-        if is_global && !self.options.globals {
-          return None;
-        }
+      let name = parser.ast.ast.get_utf8(ident.name(parser.ast.ast));
+      let binding = self.api_binding(parser, name)?;
+      // The ESM import plugin consumes member calls on its own specifier tag.
+      let dispatch_name = match binding {
+        RstestApiBinding::Esm(_) => ESM_SPECIFIER_TAG,
+        RstestApiBinding::CommonJs => RSTEST_API_TAG,
+        RstestApiBinding::Global => name,
+      };
+      if for_name == dispatch_name {
         match members[0].as_str() {
           "requireActual" => {
             return self.process_require_actual(parser, call_expr);

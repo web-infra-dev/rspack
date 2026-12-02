@@ -272,7 +272,17 @@ export default defineConfig([
   rstestEntry('./importActualSpreadTransitive.js'),
   rstestEntry('./importActualCjsDefault.js'),
   rstestEntry('./requireActual.js'),
-  rstestEntry('./requireActualCommonJs.cjs', { globals: false }),
+  ...[false, true].map((globals) => ({
+    ...rstestEntry('./requireActualCommonJs.cjs', { globals }),
+    resolve: {
+      alias: {
+        'rstack/test$': path.resolve(
+          import.meta.dirname,
+          'node_modules/@rstest/core',
+        ),
+      },
+    },
+  })),
   rstestEntry('./doMockRequire.js'),
   rstestEntry('./unmockRequire.js'),
   {
