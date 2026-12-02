@@ -575,7 +575,7 @@ impl<'context> CssModuleParser<'context> {
           *range,
         ),
       css_module_lexer::Dependency::LocalKeyframesDecl { name, range, .. } => {
-        self.handle_optional_local_ident_declaration(self.animation(), name, *range)
+        self.handle_optional_local_ident_declaration_or_icss(self.animation(), name, *range)
       }
       css_module_lexer::Dependency::Composes {
         local_classes,
@@ -641,12 +641,14 @@ impl<'context> CssModuleParser<'context> {
           name,
           *range,
         ),
-      css_module_lexer::Dependency::LocalCounterStyleDecl { name, range, .. }
-      | css_module_lexer::Dependency::LocalFontPaletteDecl { name, range, .. } => {
+      css_module_lexer::Dependency::LocalCounterStyleDecl { name, range, .. } => {
+        self.handle_optional_local_ident_declaration_or_icss(self.custom_idents(), name, *range)
+      }
+      css_module_lexer::Dependency::LocalFontPaletteDecl { name, range, .. } => {
         self.handle_optional_local_ident_declaration(self.custom_idents(), name, *range)
       }
       css_module_lexer::Dependency::LocalContainer { name, range, .. } => self
-        .handle_optional_local_ident_usage(
+        .handle_optional_local_ident_usage_or_icss(
           self.container() && local_css_ident_declarations.has_container(name),
           name,
           *range,
@@ -977,6 +979,20 @@ impl<'context> CssModuleParser<'context> {
     self.handle_local_ident_usage(name, range)
   }
 
+  fn handle_optional_local_ident_usage_or_icss(
+    &mut self,
+    enabled: bool,
+    name: &str,
+    range: css_module_lexer::Range,
+  ) -> Result<()> {
+    if enabled {
+      self.handle_local_ident_usage(name, range)
+    } else {
+      self.add_icss_symbol(name, range, CssIcssSymbolKind::IcssReference);
+      Ok(())
+    }
+  }
+
   fn handle_local_ident_declaration(&mut self, name: &str, start: u32, end: u32) -> Result<()> {
     let name = unescape_identifier(name);
     self.add_local_declaration(name.as_ref(), (start, end).into(), LocalCssIdentKind::Ident)
@@ -1115,6 +1131,20 @@ impl<'context> CssModuleParser<'context> {
       return Ok(());
     }
     self.handle_local_ident_declaration(name, range.start, range.end)
+  }
+
+  fn handle_optional_local_ident_declaration_or_icss(
+    &mut self,
+    enabled: bool,
+    name: &str,
+    range: css_module_lexer::Range,
+  ) -> Result<()> {
+    if enabled {
+      self.handle_local_ident_declaration(name, range.start, range.end)
+    } else {
+      self.add_icss_symbol(name, range, CssIcssSymbolKind::IcssReference);
+      Ok(())
+    }
   }
 
   fn add_dependency(&mut self, dependency: impl Dependency + 'static) -> DependencyId {
