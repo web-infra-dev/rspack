@@ -918,15 +918,9 @@ impl<'context> CssModuleParser<'context> {
   }
 
   fn get_local_ident_options(&self) -> &LocalIdentOptions<'_> {
-    self.local_ident_options.get_or_init(move || {
-      LocalIdentOptions::new(
-        self.parse_context.resource_data,
-        self.parse_context.module_match_resource,
-        self.source_code.clone(),
-        self.parse_context.compiler_options,
-        self.generator_options,
-      )
-    })
+    self
+      .local_ident_options
+      .get_or_init(|| LocalIdentOptions::new(&self.parse_context, self.source_code.clone()))
   }
 
   fn handle_local_ident_usage(&mut self, name: &str, range: css_module_lexer::Range) -> Result<()> {

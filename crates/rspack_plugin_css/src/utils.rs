@@ -11,7 +11,7 @@ use rspack_core::{
   ChunkGraph, Compilation, CompiledStringTemplate, CompilerOptions, CssExportType,
   CssExportsConvention, CssModuleGeneratorOptions, CssModuleRenderCondition, Dependency,
   FileReplacements, GeneratorOptions, ImportAttributes, LocalIdentName, Module,
-  NormalModuleCreateData, PathData, PlaceholderKind, ResourceData,
+  NormalModuleCreateData, ParseContext, PathData, PlaceholderKind, ResourceData,
 };
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{HashDigest, HashFunction, HashSalt, RspackHashDigest, RspackHasher};
@@ -267,14 +267,12 @@ pub struct LocalIdentOptions<'a> {
 }
 
 impl<'a> LocalIdentOptions<'a> {
-  pub fn new(
-    resource_data: &ResourceData,
-    match_resource: Option<&ResourceData>,
-    source: Arc<str>,
-    compiler_options: &'a CompilerOptions,
-    generator_options: &'a CssModuleGeneratorOptions,
-  ) -> Self {
-    let effective_resource = match_resource.unwrap_or(resource_data);
+  pub fn new(parse_context: &ParseContext<'a>, source: Arc<str>) -> Self {
+    let resource_data = parse_context.resource_data;
+    let match_resource = parse_context.module_match_resource;
+    let compiler_options = parse_context.compiler_options;
+    let generator_options = css_generator_options(parse_context.module_generator_options);
+    let effective_resource = parse_context.effective_resource_data();
     // The shared identifier utility also normalizes Windows path separators.
     let relative_resource =
       make_paths_relative(&compiler_options.context, effective_resource.resource());
