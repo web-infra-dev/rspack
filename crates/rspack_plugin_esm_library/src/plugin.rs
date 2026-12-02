@@ -4,9 +4,7 @@ use std::{
 };
 
 use atomic_refcell::AtomicRefCell;
-use rspack_collections::{
-  Identifiable, Identifier, IdentifierIndexMap, IdentifierMap, IdentifierSet,
-};
+use rspack_collections::{Identifiable, Identifier, IdentifierIndexMap, IdentifierSet};
 use rspack_core::{
   ApplyContext, AssetInfo, AsyncModulesArtifact, BoxModule, BuildModuleGraphArtifact, ChunkUkey,
   Compilation, CompilationAdditionalChunkRuntimeRequirements,
@@ -24,7 +22,6 @@ use rspack_core::{
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
-use rspack_intern::Atom;
 use rspack_plugin_javascript::{
   JavascriptModulesRenderChunkContent, JsPlugin, RenderSource,
   dependency::{
@@ -88,9 +85,6 @@ pub struct EsmLibraryPlugin {
   pub(crate) all_dyn_targets: AtomicRefCell<IdentifierSet>,
   pub(crate) namespace_targets: AtomicRefCell<IdentifierSet>,
   pub(crate) direct_commonjs_external_dependencies: DirectCommonJsExternalDependencies,
-  /// module_id → namespace export name in the chunk, for modules whose exports
-  /// were renamed in a multi-module chunk. Written during link, read during code generation.
-  pub(crate) dyn_import_ns_map: Arc<AtomicRefCell<IdentifierMap<Atom>>>,
 }
 
 impl EsmLibraryPlugin {
@@ -100,7 +94,6 @@ impl EsmLibraryPlugin {
     Self::new_inner(
       preserve_modules,
       split_chunks,
-      Default::default(),
       Default::default(),
       Default::default(),
       Default::default(),
@@ -319,16 +312,13 @@ async fn compilation(
     .tap(render_chunk_content::new(self));
   drop(hooks);
 
-  let import_template = Arc::new(DynamicImportDependencyTemplate {
-    dyn_import_ns_map: self.dyn_import_ns_map.clone(),
-  });
   compilation.set_dependency_template(
     ImportDependencyTemplate::template_type(),
-    import_template.clone(),
+    Arc::new(DynamicImportDependencyTemplate),
   );
   compilation.set_dependency_template(
     DynamicImportSpecifierDependencyTemplate::template_type(),
-    Arc::new(ModernModuleImportSpecifierTemplate { import_template }),
+    Arc::new(ModernModuleImportSpecifierTemplate),
   );
   for template_type in [
     CommonJsRequireDependencyTemplate::template_type(),
@@ -712,7 +702,7 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
   drop(concate_modules_map);
 
   let (strict_chunks, all_dyn_targets, namespace_targets) =
-    analyze_dyn_import_targets(compilation, &concatenated_modules, &self.dyn_import_ns_map);
+    analyze_dyn_import_targets(compilation, &concatenated_modules);
   *self.strict_export_chunks.borrow_mut() = strict_chunks;
   *self.all_dyn_targets.borrow_mut() = all_dyn_targets;
   *self.namespace_targets.borrow_mut() = namespace_targets;

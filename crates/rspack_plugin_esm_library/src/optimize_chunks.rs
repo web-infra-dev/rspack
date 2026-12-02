@@ -1,6 +1,5 @@
-use std::{collections::VecDeque, sync::Arc};
+use std::collections::VecDeque;
 
-use atomic_refcell::AtomicRefCell;
 use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
@@ -559,13 +558,12 @@ pub(crate) fn mark_facade_chunks(compilation: &mut Compilation) {
 /// - namespace_targets: subset that are imported as namespace
 /// - strict_chunks: single-module or entry chunks where exports are guaranteed correct
 ///
-/// Also pre-assigns namespace object names in `dyn_import_ns_map` for scope-hoisted
+/// Also pre-assigns namespace object names in the chunk graph for scope-hoisted
 /// modules in multi-module non-strict chunks. These names are used both by the
 /// dynamic import template (during code generation) and the linker (after code generation).
 pub(crate) fn analyze_dyn_import_targets(
-  compilation: &Compilation,
+  compilation: &mut Compilation,
   concatenated_modules: &IdentifierSet,
-  dyn_import_ns_map: &Arc<AtomicRefCell<IdentifierMap<Atom>>>,
 ) -> (FxHashSet<ChunkUkey>, IdentifierSet, IdentifierSet) {
   let module_graph = compilation.get_module_graph();
   let mut all_dyn_targets = IdentifierSet::default();
@@ -684,9 +682,8 @@ pub(crate) fn analyze_dyn_import_targets(
   // so the name matches what deconflict_symbols would produce.
   // These names must be determined before code generation so the dynamic import template
   // can emit `.then(m => m.<ns_name>)`.
-  {
-    let mut ns_map = dyn_import_ns_map.borrow_mut();
-    ns_map.clear();
+  let namespace_names = {
+    let mut ns_map = IdentifierMap::default();
     let mut sorted_targets: Vec<_> = all_dyn_targets.iter().copied().collect();
     sorted_targets.sort();
 
@@ -796,7 +793,11 @@ pub(crate) fn analyze_dyn_import_targets(
       let ns_name = name_allocator.find_new_name("namespaceObject", &escaped_idents);
       ns_map.insert(*module_id, ns_name);
     }
-  }
+    ns_map
+  };
+  compilation
+    .build_chunk_graph_artifact
+    .dynamic_import_namespace_names = Some(namespace_names);
 
   (strict_chunks, all_dyn_targets, namespace_targets)
 }

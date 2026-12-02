@@ -14,7 +14,7 @@ use rspack_core::{
   UsedByExportsCondition, create_dynamic_import_referenced_exports,
   create_exports_object_referenced,
 };
-use rspack_hash::RspackHasher;
+use rspack_hash::{RspackHash, RspackHasher};
 
 use super::{ImportEagerDependency, create_resource_identifier_for_esm_dependency};
 use crate::{
@@ -254,10 +254,15 @@ impl DependencyCodeGeneration for ImportDependency {
     compilation: &Compilation,
     _runtime: Option<&RuntimeSpec>,
   ) {
-    if let Some(template) =
-      compilation.get_dependency_template(ImportDependencyTemplate::template_type())
+    if let Some(namespace_names) = &compilation
+      .build_chunk_graph_artifact
+      .dynamic_import_namespace_names
     {
-      template.update_hash(self, hasher, compilation);
+      let namespace_name = compilation
+        .get_module_graph()
+        .module_identifier_by_dependency_id(&self.id)
+        .and_then(|target| namespace_names.get(target));
+      namespace_name.as_slice().hash(hasher);
     }
   }
 

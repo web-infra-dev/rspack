@@ -3,6 +3,7 @@ use std::mem;
 use futures::Future;
 use rspack_collections::IdentifierMap;
 use rspack_error::Result;
+use rspack_intern::Atom;
 use rspack_util::{fx_hash::FxIndexMap, tracing_preset::TRACING_BENCH_TARGET};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet};
 use tracing::instrument;
@@ -26,10 +27,16 @@ pub struct BuildChunkGraphArtifact {
   pub named_chunks: HashMap<String, ChunkUkey>,
   pub(crate) code_splitter: CodeSplitter,
   pub module_idx: IdentifierMap<(u32, u32)>,
+  /// Namespace exports assigned to dynamic-import targets during chunk optimization.
+  pub dynamic_import_namespace_names: Option<IdentifierMap<Atom>>,
   pub(crate) runtime_chunks: Option<FxHashSet<ChunkUkey>>,
 }
 
 impl BuildChunkGraphArtifact {
+  pub fn get_dynamic_import_namespace_name(&self, target: &ModuleIdentifier) -> Option<&Atom> {
+    self.dynamic_import_namespace_names.as_ref()?.get(target)
+  }
+
   pub fn is_runtime_chunk(&self, chunk: &Chunk) -> bool {
     match &self.runtime_chunks {
       Some(runtime_chunks) => runtime_chunks.contains(&chunk.ukey()),
