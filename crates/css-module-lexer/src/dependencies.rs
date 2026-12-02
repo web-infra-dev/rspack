@@ -12,7 +12,7 @@ use crate::{
   },
   dependency_types::{
     Dependency, DependencyContext, DependencyListRange, Mode, Range, UrlRangeKind,
-    ValueAtRuleImportItem, ViewTransitionKind, Warning, WarningKind,
+    ValueAtRuleImportItem, Warning, WarningKind,
   },
   lexer::{FunctionKind, Token, TokenFlags, TokenKind, TokenStream},
   parser::{BlockItemKind, BlockItemProgress, RecoveryBoundary, resolve_block_item},
@@ -48,9 +48,16 @@ pub(crate) enum PropertyKind {
   FontPalette,
   Container,
   Grid,
-  ViewTransition(ViewTransitionKind),
+  ViewTransition(ViewTransitionProperty),
   Composes,
   CustomProperty,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ViewTransitionProperty {
+  Name,
+  Group,
+  Class,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1275,6 +1282,29 @@ pub(crate) fn special_value_is_candidate(
   }
 }
 
+fn is_reserved_view_transition_ident(
+  kind: ViewTransitionProperty,
+  ident: &str,
+  flags: TokenFlags,
+) -> bool {
+  let mut normalized = [0; MAX_CSS_KEYWORD_LEN];
+  let ident = if flags.has_escape() {
+    decode_css_keyword(ident, &mut normalized)
+  } else {
+    lowercase_ascii_keyword(ident, &mut normalized)
+  };
+  match ident {
+    Some("initial" | "inherit" | "unset" | "revert" | "revert-layer") => true,
+    Some("none") => matches!(
+      kind,
+      ViewTransitionProperty::Name | ViewTransitionProperty::Class
+    ),
+    Some("auto" | "match-element") => kind == ViewTransitionProperty::Name,
+    Some("normal" | "contain" | "nearest") => kind == ViewTransitionProperty::Group,
+    _ => false,
+  }
+}
+
 fn is_reserved_container_query_ident(ident: &str, flags: TokenFlags) -> bool {
   let mut lowercase = [0; MAX_CSS_KEYWORD_LEN];
   let ident = if flags.has_escape() {
@@ -2055,17 +2085,20 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     if has_mode {
       match name {
         "view-transition-name" => {
-          return (PropertyKind::ViewTransition(ViewTransitionKind::Name), None);
+          return (
+            PropertyKind::ViewTransition(ViewTransitionProperty::Name),
+            None,
+          );
         }
         "view-transition-group" => {
           return (
-            PropertyKind::ViewTransition(ViewTransitionKind::Group),
+            PropertyKind::ViewTransition(ViewTransitionProperty::Group),
             None,
           );
         }
         "view-transition-class" => {
           return (
-            PropertyKind::ViewTransition(ViewTransitionKind::Class),
+            PropertyKind::ViewTransition(ViewTransitionProperty::Class),
             None,
           );
         }
@@ -4014,31 +4047,32 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     if is_important {
       return Some(());
     }
-    let in_vt_selector = self.in_view_transition_selector();
-    if in_vt_selector {
-      if self.try_handle_view_transition_ident(
-        ident,
-        start,
-        end,
-        ViewTransitionKind::Selector,
-        false,
-      ) {
-        return Some(());
+    if self.in_view_transition_selector() {
+      if self.mode_data.is_some() {
+        let is_icss = self.selector_square_depth == 0 && self.contains_icss_symbol(ident);
+        if let Some(mode_data) = &mut self.mode_data {
+          if mode_data.is_current_local_mode() {
+            self
+              .dependency_context
+              .push_dependency(Dependency::LocalViewTransitionSelector {
+                name: ident,
+                range: Range::new(start, end),
+                is_icss,
+              });
+            if mode_data.is_pure_mode() {
+              mode_data.mark_pure_view_transition();
+            }
+          } else if is_icss {
+            self
+              .dependency_context
+              .push_dependency(Dependency::ICSSSelectorSymbol {
+                name: ident,
+                range: Range::new(start, end),
+              });
+          }
+        }
       }
-    } else if matches!(self.scope, Scope::InBlock)
-      && let ScanContext::SpecialValue(PropertyKind::ViewTransition(kind)) = self.scan_context
-    {
-      let in_mode_fn = self.balanced.len() == 1
-        && self
-          .balanced
-          .last()
-          .is_some_and(|item| item.kind.is_mode_function());
-      if (self.balanced.is_empty() || in_mode_fn)
-        && (in_mode_fn || !kind.is_reserved_ident_with_flags(ident, flags))
-        && self.try_handle_view_transition_ident(ident, start, end, kind, in_mode_fn)
-      {
-        return Some(());
-      }
+      return Some(());
     }
     // ICSS references can also occur in selectors and at-rule preludes,
     // where the scope is not necessarily a declaration block.
@@ -4067,15 +4101,6 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       }
       return Some(());
     }
-    if in_vt_selector
-      || (matches!(self.scope, Scope::InBlock)
-        && matches!(
-          self.scan_context,
-          ScanContext::SpecialValue(PropertyKind::ViewTransition(_))
-        ))
-    {
-      return Some(());
-    }
     match self.scope {
       Scope::InBlock => {
         let is_declaration_name = self.scan_context == ScanContext::DeclarationName;
@@ -4087,6 +4112,30 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         };
         if self.scan_context.scans_selectors() && self.block_nesting_level == 0 {
           mode_data.composes_local_classes.invalidate();
+        }
+        if let ScanContext::SpecialValue(PropertyKind::ViewTransition(kind)) = self.scan_context {
+          let in_mode_fn = self.balanced.len() == 1
+            && self
+              .balanced
+              .last()
+              .is_some_and(|item| item.kind.is_mode_function());
+          let is_local = if in_mode_fn {
+            mode_data.is_current_local_mode()
+          } else {
+            mode_data.is_property_local_mode()
+          };
+          if is_local
+            && (self.balanced.is_empty() || in_mode_fn)
+            && (in_mode_fn || !is_reserved_view_transition_ident(kind, ident, flags))
+          {
+            self
+              .dependency_context
+              .push_dependency(Dependency::LocalViewTransition {
+                name: ident,
+                range: Range::new(start, end),
+              });
+          }
+          return Some(());
         }
         if mode_data.is_current_local_mode()
           && self
@@ -4240,45 +4289,6 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         .rev()
         .find(|item| !item.kind.is_mode_function() && !item.kind.is_mode_class())
         .is_some_and(|last| matches!(last.kind, BalancedItemKind::ViewTransition))
-  }
-
-  fn try_handle_view_transition_ident(
-    &mut self,
-    ident: &'s str,
-    start: Pos,
-    end: Pos,
-    kind: ViewTransitionKind,
-    explicit_mode_fn: bool,
-  ) -> bool {
-    let Some(mode_data) = &mut self.mode_data else {
-      return false;
-    };
-    let is_selector = kind == ViewTransitionKind::Selector;
-    let is_local = if is_selector || explicit_mode_fn {
-      mode_data.is_current_local_mode()
-    } else {
-      mode_data.is_property_local_mode()
-    };
-    if !is_local {
-      return false;
-    }
-    // Bare `--` has no dashed-ident body; treat it as a plain ident like webpack.
-    let (name, dashed) = match dashed_ident_name(ident).filter(|name| !name.is_empty()) {
-      Some(name) => (name, true),
-      None => (ident, false),
-    };
-    self
-      .dependency_context
-      .push_dependency(Dependency::LocalViewTransition {
-        name,
-        range: Range::new(start, end),
-        kind,
-        dashed,
-      });
-    if is_selector && mode_data.is_pure_mode() {
-      mode_data.mark_pure_view_transition();
-    }
-    true
   }
 
   fn handle_class(

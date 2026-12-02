@@ -7,10 +7,7 @@ use std::{
   ops::Index,
 };
 
-use crate::{
-  css_syntax::{MAX_CSS_KEYWORD_LEN, decode_css_keyword, lowercase_ascii_keyword},
-  lexer::{Pos, TokenFlags},
-};
+use crate::lexer::Pos;
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Range {
@@ -182,48 +179,6 @@ impl<'s> ImportAttributes<'s> {
   }
 }
 
-#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
-pub enum ViewTransitionKind {
-  Name,
-  Group,
-  Class,
-  Selector,
-}
-
-impl ViewTransitionKind {
-  pub fn is_reserved_ident(self, ident: &str) -> bool {
-    let mut normalized = [0; MAX_CSS_KEYWORD_LEN];
-    let ident = if ident.contains('\\') {
-      decode_css_keyword(ident, &mut normalized)
-    } else {
-      lowercase_ascii_keyword(ident, &mut normalized)
-    };
-    self.is_reserved_normalized(ident)
-  }
-
-  pub(crate) fn is_reserved_ident_with_flags(self, ident: &str, flags: TokenFlags) -> bool {
-    let mut normalized = [0; MAX_CSS_KEYWORD_LEN];
-    let ident = if flags.has_escape() {
-      decode_css_keyword(ident, &mut normalized)
-    } else {
-      lowercase_ascii_keyword(ident, &mut normalized)
-    };
-    self.is_reserved_normalized(ident)
-  }
-
-  fn is_reserved_normalized(self, ident: Option<&str>) -> bool {
-    match ident {
-      Some("initial" | "inherit" | "unset" | "revert" | "revert-layer") => {
-        !matches!(self, Self::Selector)
-      }
-      Some("none") => matches!(self, Self::Name | Self::Class),
-      Some("auto" | "match-element") => self == Self::Name,
-      Some("normal" | "contain" | "nearest") => self == Self::Group,
-      _ => false,
-    }
-  }
-}
-
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub enum Dependency<'s> {
   Url {
@@ -311,8 +266,11 @@ pub enum Dependency<'s> {
   LocalViewTransition {
     name: &'s str,
     range: Range,
-    kind: ViewTransitionKind,
-    dashed: bool,
+  },
+  LocalViewTransitionSelector {
+    name: &'s str,
+    range: Range,
+    is_icss: bool,
   },
   LocalFunction {
     name: &'s str,

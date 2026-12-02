@@ -8,7 +8,6 @@
 
 ::view-transition-old(--only-dashed),
 ::view-transition-old(*.--only-fade),
-::view-transition-old(dashedVal),
 ::view-transition-old(raw-name.--only-fade) {
   opacity: 0.5;
 }

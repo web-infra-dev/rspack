@@ -7,7 +7,7 @@ mod parser;
 pub use dependencies::{LexDependencies, ModeData};
 pub use dependency_types::{
   Dependency, DependencyContext, DependencyIndex, DependencyListRange, ImportAttributes, Mode,
-  Range, UrlRangeKind, ViewTransitionKind, Warning, WarningKind,
+  Range, UrlRangeKind, Warning, WarningKind,
 };
 pub use lexer::{Lexer, Pos, Token, TokenFlags, TokenKind, TokenWithTrivia, Trivia};
 

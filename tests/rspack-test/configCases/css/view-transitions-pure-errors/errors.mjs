@@ -10,4 +10,5 @@ export default [
   [/invalid-wildcard\.module\.css/, /Selector is not pure/],
   [/invalid-wildcard\.module\.css/, /Selector is not pure/],
   [/invalid-wildcard\.module\.css/, /Selector is not pure/],
+  [/invalid-wildcard\.module\.css/, /Selector is not pure/],
 ];

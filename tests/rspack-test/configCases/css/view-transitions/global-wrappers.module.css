@@ -1,6 +1,18 @@
+@value localTarget: resolved-hero;
+@value shared-composed as importedComposed from "./shared.module.css";
+
+:export {
+  exportedVt: exported-hero;
+}
+
 ::view-transition-old(:global(rawHero)),
 ::view-transition-old(:global(--rawDashed)),
 ::view-transition-old(:global(.rawClass)),
+::view-transition-old(:global(.importedComposed)),
+::view-transition-old(:global(importedComposed)),
+::view-transition-old(localTarget),
+::view-transition-old(*.localTarget),
+::view-transition-old(exportedVt),
 :global(::view-transition-old(rawWrapped)) {
   opacity: 0.1;
 }

@@ -1,6 +1,11 @@
 @value --vt: hero;
 
+:export {
+  exportedVt: exported-hero;
+}
+
 .box {
   view-transition-name: --vt;
+  view-transition-group: exportedVt;
   view-transition-class: --raw-disabled;
 }
