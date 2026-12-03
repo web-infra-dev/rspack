@@ -100,15 +100,16 @@ Despite its historical name:
 pub type BoxSource = Arc<dyn Source>;
 ```
 
-| Method           | Use                     | Cost expectations                             |
-| ---------------- | ----------------------- | --------------------------------------------- |
-| `source()`       | text/binary value       | borrowed for leaves; may flatten composites   |
-| `rope(on_chunk)` | incremental text spans  | preserve borrowing; text-oriented             |
-| `buffer()`       | exact bytes             | preferred for binary data                     |
-| `size()`         | output byte length      | must match buffer/writer length               |
-| `map(options)`   | independently owned map | share an existing map or one streamed rebuild |
-| `update_hash()`  | structural hash         | cached by `CachedSource`                      |
-| `to_writer()`    | incremental byte output | preferred for emission                        |
+| Method               | Use                                     | Cost expectations                                   |
+| -------------------- | --------------------------------------- | --------------------------------------------------- |
+| `source()`           | text/binary value                       | borrowed for leaves; may flatten composites         |
+| `rope(on_chunk)`     | incremental text spans                  | preserve borrowing; text-oriented                   |
+| `buffer()`           | exact bytes                             | preferred for binary data                           |
+| `size()`             | output byte length                      | must match buffer/writer length                     |
+| `map(options)`       | independently owned map                 | share an existing map or one streamed rebuild       |
+| `index_map(options)` | independent maps with generated offsets | preserve concat boundaries for eligible column maps |
+| `update_hash()`      | structural hash                         | cached by `CachedSource`                            |
+| `to_writer()`        | incremental byte output                 | preferred for emission                              |
 
 For every implementation:
 

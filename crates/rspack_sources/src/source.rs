@@ -14,7 +14,7 @@ use simd_json::{BorrowedValue, ErrorType, prelude::*};
 use triomphe::ThinArc;
 
 use crate::{
-  CachedSource, ConcatSource, RawBufferSource, ReplaceSource, Result,
+  CachedSource, ConcatSource, IndexedSourceMap, RawBufferSource, ReplaceSource, Result,
   helpers::{Chunks, StreamChunks, decode_mappings},
 };
 
@@ -165,6 +165,12 @@ pub trait Source: StreamChunks + DynHash + AsAny + DynEq + fmt::Debug + Sync + S
 
   /// Writes the source into a writer, preferably a `std::io::BufWriter<std::io::Write>`.
   fn to_writer(&self, writer: &mut dyn std::io::Write) -> std::io::Result<()>;
+
+  /// Collect independent maps from the source tree, preserving concatenation boundaries.
+  /// Returns `None` when column mappings are disabled or fewer than two mapped sections exist.
+  fn index_map(&self, options: &MapOptions) -> Option<IndexedSourceMap> {
+    IndexedSourceMap::from_source(self.as_any(), options)
+  }
 }
 
 impl Source for BoxSource {
@@ -196,6 +202,11 @@ impl Source for BoxSource {
   #[inline]
   fn map(&self, options: &MapOptions) -> Option<SourceMap> {
     self.as_ref().map(options)
+  }
+
+  #[inline]
+  fn index_map(&self, options: &MapOptions) -> Option<IndexedSourceMap> {
+    self.as_ref().index_map(options)
   }
 
   #[inline]

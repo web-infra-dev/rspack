@@ -1,3 +1,5 @@
+use std::any::Any;
+
 use rayon::prelude::*;
 use serde::Serialize;
 
@@ -50,9 +52,7 @@ pub struct IndexedSourceMap {
 }
 
 impl IndexedSourceMap {
-  /// Collect separate maps from a source tree with at least two mapped segments.
-  /// Column mappings are required. Cached wrappers preserve their inner concat boundaries.
-  pub fn from_source(source: &dyn Source, options: &MapOptions) -> Option<Self> {
+  pub(crate) fn from_source(source: &dyn Any, options: &MapOptions) -> Option<Self> {
     if !options.columns {
       return None;
     }
@@ -111,9 +111,12 @@ fn leaves<'a>(source: &'a dyn Source, parts: &mut Vec<&'a dyn Source>) {
 
 /// Keep section boundaries only where the source graph still has independent children.
 /// Transforms such as replacements and composed loader maps stay within a single child.
-fn collect_sections(source: &dyn Source, options: &MapOptions) -> Option<Vec<SourceMapSection>> {
-  let source = unwrap_cached(source);
-  let children = source.as_any().downcast_ref::<ConcatSource>()?.children();
+fn collect_sections(source: &dyn Any, options: &MapOptions) -> Option<Vec<SourceMapSection>> {
+  let source = match source.downcast_ref::<CachedSource>() {
+    Some(cached) => unwrap_cached(cached.inner().as_ref()).as_any(),
+    None => source,
+  };
+  let children = source.downcast_ref::<ConcatSource>()?.children();
 
   let mut parts = Vec::with_capacity(children.len());
   for child in children {

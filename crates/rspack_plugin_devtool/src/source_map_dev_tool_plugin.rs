@@ -216,7 +216,7 @@ enum AssetMap {
 
 impl AssetMap {
   fn collect(source: &BoxSource, options: &MapOptions, indexed: bool) -> Option<Self> {
-    if indexed && let Some(map) = IndexedSourceMap::from_source(source.as_ref(), options) {
+    if indexed && let Some(map) = source.index_map(options) {
       return Some(Self::Indexed(map));
     }
     source.map(options).map(Self::Regular)
