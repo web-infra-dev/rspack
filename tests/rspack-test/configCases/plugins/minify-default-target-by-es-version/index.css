@@ -1,0 +1,22 @@
+.modern {
+  font-family: system-ui;
+  display: grid;
+  align-items: center;
+  justify-items: center;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+}
+
+.btn:focus,
+.btn:focus-visible {
+  outline: none;
+}
+
+.nested {
+  color: green;
+  &:hover {
+    color: yellow;
+  }
+}
