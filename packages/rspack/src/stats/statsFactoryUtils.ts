@@ -328,10 +328,23 @@ type ExtractorsByOption<T, O, C = StatsFactoryContext> = {
   ) => void;
 };
 
-type ModuleExtractors = ExtractorsByOption<
-  binding.ModuleSnapshot & { reasons?: RawStatsModuleReason[] },
-  StatsModule
->;
+// Module list entries always have their details populated by the binding.
+type ModuleListEntry = binding.ModuleSnapshot &
+  Required<
+    Pick<
+      binding.ModuleSnapshot,
+      | 'type'
+      | 'moduleType'
+      | 'size'
+      | 'sizes'
+      | 'built'
+      | 'codeGenerated'
+      | 'buildTimeExecuted'
+      | 'cached'
+    >
+  > & { reasons?: RawStatsModuleReason[] };
+
+type ModuleExtractors = ExtractorsByOption<ModuleListEntry, StatsModule>;
 
 export type PreprocessedAsset = binding.JsStatsAsset & {
   type: string;
@@ -352,10 +365,7 @@ export type SimpleExtractors = {
   >;
   module: ModuleExtractors;
   module$visible: ModuleExtractors;
-  moduleIssuer: ExtractorsByOption<
-    binding.JsStatsModuleIssuer,
-    StatsModuleIssuer
-  >;
+  moduleIssuer: ExtractorsByOption<binding.ModuleSnapshot, StatsModuleIssuer>;
   moduleReason: ExtractorsByOption<RawStatsModuleReason, StatsModuleReason>;
   chunk: ExtractorsByOption<binding.JsStatsChunk, KnownStatsChunk>;
   chunkOrigin: ExtractorsByOption<JsOriginRecord, StatsChunkOrigin>;

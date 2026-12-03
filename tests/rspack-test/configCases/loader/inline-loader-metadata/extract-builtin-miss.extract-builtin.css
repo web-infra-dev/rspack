@@ -1,0 +1,5 @@
+.builtin-miss {
+  & .child {
+    color: blue;
+  }
+}

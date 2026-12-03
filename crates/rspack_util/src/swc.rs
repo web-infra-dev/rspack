@@ -136,16 +136,19 @@ impl<'a> RspackComments<'a> {
   }
 
   pub fn has_flag(&self, pos: u32, flag: &str) -> bool {
+    let matches_flag = |line: &str| {
+      line.len() == flag.len() + 5
+        && (line.starts_with("#__") || line.starts_with("@__"))
+        && line.ends_with("__")
+        && flag == &line[3..line.len() - 2]
+    };
     self.leading.get(&pos).is_some_and(|comment_list| {
-      comment_list.iter().any(|comment| {
-        comment.kind == NextCommentKind::Block
-          && comment.text.lines().any(|line| {
-            let line = line.trim_start_matches(['*', ' ']).trim();
-            line.len() == flag.len() + 5
-              && (line.starts_with("#__") || line.starts_with("@__"))
-              && line.ends_with("__")
-              && flag == &line[3..line.len() - 2]
-          })
+      comment_list.iter().any(|comment| match comment.kind {
+        NextCommentKind::Block => comment
+          .text
+          .lines()
+          .any(|line| matches_flag(line.trim_start_matches(['*', ' ']).trim())),
+        NextCommentKind::Line => matches_flag(comment.text.trim()),
       })
     })
   }

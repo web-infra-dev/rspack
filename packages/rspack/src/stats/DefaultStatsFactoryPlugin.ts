@@ -47,7 +47,11 @@ import {
   type StatsFactoryContext,
 } from './StatsFactory';
 import { getStatsModuleTable } from './StatsModuleTable';
-import { getReasonOriginChunkCount, isReasonActive } from './StatsReasonTable';
+import {
+  getReasonModuleFields,
+  getReasonOriginChunkCount,
+  isReasonActive,
+} from './StatsReasonTable';
 import type {
   KnownStatsAsset,
   KnownStatsLoggingEntry,
@@ -550,7 +554,7 @@ const MODULES_SORTER: Record<
         compareNumbers as Comparator,
       ),
       compareSelect(
-        (module: ModuleSnapshot) => module.moduleDescriptor?.identifier,
+        (module: ModuleSnapshot) => module.identifier,
         compareIds as Comparator,
       ),
     );
@@ -653,9 +657,9 @@ const EXTRACT_ERROR: Record<
     if (error.file) {
       object.file = error.file;
     }
-    if (error.moduleDescriptor) {
-      object.moduleIdentifier = error.moduleDescriptor.identifier;
-      object.moduleName = error.moduleDescriptor.name;
+    if (error.module) {
+      object.moduleIdentifier = error.module.identifier;
+      object.moduleName = error.module.name;
     }
     if (error.loc) {
       object.loc = error.loc;
@@ -665,8 +669,8 @@ const EXTRACT_ERROR: Record<
     if (error.chunkId) {
       object.chunkId = error.chunkId;
     }
-    if (error.moduleDescriptor) {
-      object.moduleId = error.moduleDescriptor.id;
+    if (error.module) {
+      object.moduleId = error.module.id;
     }
   },
   moduleTrace: (object, error, context, _, factory) => {
@@ -687,27 +691,24 @@ const EXTRACT_ERROR: Record<
 
 const MODULE_REASON_EXTRACTORS = {
   _: (object, reason) => {
-    if (reason.moduleDescriptor) {
-      object.moduleIdentifier = reason.moduleDescriptor.identifier;
-      object.moduleName = reason.moduleDescriptor.name;
+    if (reason.module) {
+      object.moduleIdentifier = reason.module.identifier;
+      object.moduleName = reason.module.name;
     }
     object.type = reason.type;
     object.userRequest = reason.userRequest;
-    if (reason.resolvedModuleDescriptor) {
-      object.resolvedModuleIdentifier =
-        reason.resolvedModuleDescriptor.identifier;
-      object.resolvedModule = reason.resolvedModuleDescriptor.name;
+    if (reason.resolvedModule) {
+      object.resolvedModuleIdentifier = reason.resolvedModule.identifier;
+      object.resolvedModule = reason.resolvedModule.name;
     }
     object.explanation = reason.explanation;
     object.active = reason.active;
     object.loc = reason.loc;
   },
   ids: (object, reason) => {
-    object.moduleId = reason.moduleDescriptor
-      ? reason.moduleDescriptor.id
-      : null;
-    object.resolvedModuleId = reason.resolvedModuleDescriptor
-      ? reason.resolvedModuleDescriptor.id
+    object.moduleId = reason.module ? reason.module.id : null;
+    object.resolvedModuleId = reason.resolvedModule
+      ? reason.resolvedModule.id
       : null;
   },
 } satisfies SimpleExtractors['moduleReason'];
@@ -725,7 +726,6 @@ function extractPackedModuleReasons(
     explanationIds,
     listOffsets,
     locIds,
-    moduleSnapshots,
     originIds,
     requestIds,
     resolvedOriginIds,
@@ -755,14 +755,14 @@ function extractPackedModuleReasons(
   }
   const length = count <= max ? count : max - 1;
   const reasons = new Array<StatsModuleReason>(length);
+  const { identifiers, names, ids } = getReasonModuleFields(table);
   for (let i = 0, written = 0; written < length; i++) {
     const position = order ? table.order![order - 1 + i] : i;
     const row = start + position;
     const originId = originIds[row];
     if (!includeOrphans && getReasonOriginChunkCount(table, originId) === 0)
       continue;
-    const origin = moduleSnapshots[originId - 1];
-    const resolved = moduleSnapshots[resolvedOriginIds[row] - 1];
+    const resolvedId = resolvedOriginIds[row];
     const typeIndex = typeIds[row];
     const requestIndex = requestIds[row];
     const explanationIndex = explanationIds[row];
@@ -775,37 +775,37 @@ function extractPackedModuleReasons(
     const loc = locIndex ? strings[locIndex - 1] : undefined;
     const active = isReasonActive(activeWords, activity, position);
     let reason: StatsModuleReason;
-    if (origin && resolved) {
+    if (originId && resolvedId) {
       reason = {
-        moduleIdentifier: origin.identifier,
-        moduleName: origin.name,
+        moduleIdentifier: identifiers[originId],
+        moduleName: names[originId],
         type,
         userRequest,
-        resolvedModuleIdentifier: resolved.identifier,
-        resolvedModule: resolved.name,
+        resolvedModuleIdentifier: identifiers[resolvedId],
+        resolvedModule: names[resolvedId],
         explanation,
         active,
         loc,
       };
     } else {
       reason = {} as StatsModuleReason;
-      if (origin) {
-        reason.moduleIdentifier = origin.identifier;
-        reason.moduleName = origin.name;
+      if (originId) {
+        reason.moduleIdentifier = identifiers[originId];
+        reason.moduleName = names[originId];
       }
       reason.type = type;
       reason.userRequest = userRequest;
-      if (resolved) {
-        reason.resolvedModuleIdentifier = resolved.identifier;
-        reason.resolvedModule = resolved.name;
+      if (resolvedId) {
+        reason.resolvedModuleIdentifier = identifiers[resolvedId];
+        reason.resolvedModule = names[resolvedId];
       }
       reason.explanation = explanation;
       reason.active = active;
       reason.loc = loc;
     }
     if (includeIds) {
-      reason.moduleId = origin ? origin.id : null;
-      reason.resolvedModuleId = resolved ? resolved.id : null;
+      reason.moduleId = originId ? ids[originId] : null;
+      reason.resolvedModuleId = resolvedId ? ids[resolvedId] : null;
     }
     reasons[written++] = reason;
   }
@@ -1381,12 +1381,8 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
       object.moduleType = module.moduleType;
       object.layer = module.layer;
       object.size = module.size;
-      const sizes = module.sizes.map(({ sourceType, size }) => [
-        sourceType,
-        size,
-      ]);
-      sizes.sort((a, b) => -compareIds(a, b));
-      object.sizes = Object.fromEntries(sizes);
+      // The same snapshot can appear in multiple module lists.
+      object.sizes = { ...module.sizes };
       object.built = module.built;
       object.codeGenerated = module.codeGenerated;
       object.buildTimeExecuted = module.buildTimeExecuted;
@@ -1406,9 +1402,9 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
         [STATS_MODULE_LIST]: moduleList,
         [STATS_MODULE_ROW]: moduleRow,
       } = context;
-      if (module.moduleDescriptor) {
-        object.identifier = module.moduleDescriptor.identifier;
-        object.name = module.moduleDescriptor.name;
+      if (module.identifier !== undefined) {
+        object.identifier = module.identifier;
+        object.name = module.name;
       }
       object.nameForCondition = module.nameForCondition;
       object.index = module.preOrderIndex;
@@ -1419,21 +1415,21 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
       object.optional = module.optional;
       object.orphan = module.orphan;
       object.dependent = moduleList?.dependent(moduleRow);
-      const { issuerDescriptor, issuerPath } = module;
-      object.issuer = issuerDescriptor?.identifier;
-      object.issuerName = issuerDescriptor?.name;
+      const { issuer, issuerPath } = module;
+      object.issuer = issuer?.identifier;
+      object.issuerName = issuer?.name;
       object.issuerPath =
-        issuerDescriptor &&
+        issuer &&
         factory.create(`${type.slice(0, -8)}.issuerPath`, issuerPath, context);
       object.failed = module.failed;
       object.errors = module.errors;
       object.warnings = module.warnings;
     },
     ids: (object, module) => {
-      if (module.moduleDescriptor) {
-        object.id = module.moduleDescriptor.id;
+      if (module.identifier !== undefined) {
+        object.id = module.id;
       }
-      object.issuerId = module.issuerDescriptor?.id;
+      object.issuerId = module.issuer?.id;
       object.chunks = module.chunks;
     },
     moduleAssets: (object, module) => {
@@ -1510,13 +1506,13 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
   },
   moduleIssuer: {
     _: (object, module, _context, _options, _factory) => {
-      if (module.moduleDescriptor) {
-        object.identifier = module.moduleDescriptor.identifier;
-        object.name = module.moduleDescriptor.name;
+      if (module.identifier !== undefined) {
+        object.identifier = module.identifier;
+        object.name = module.name;
       }
     },
     ids: (object, module) => {
-      object.id = module.moduleDescriptor.id;
+      object.id = module.id;
     },
   },
   moduleReason: MODULE_REASON_EXTRACTORS,
@@ -1528,9 +1524,7 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
       object.entry = chunk.entry;
       object.reason = chunk.reason;
       object.size = chunk.size;
-      object.sizes = Object.fromEntries(
-        chunk.sizes.map(({ sourceType, size }) => [sourceType, size]),
-      );
+      object.sizes = { ...chunk.sizes };
       object.names = chunk.names;
       object.idHints = chunk.idHints;
       object.runtime = chunk.runtime;
@@ -1574,18 +1568,18 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
   },
   chunkOrigin: {
     _: (object, origin, _context) => {
-      const { moduleDescriptor, loc, request } = origin;
+      const { module, loc, request } = origin;
       const statsChunkOrigin = {
-        module: moduleDescriptor ? moduleDescriptor.identifier : '',
-        moduleIdentifier: moduleDescriptor ? moduleDescriptor.identifier : '',
-        moduleName: moduleDescriptor ? moduleDescriptor.name : '',
+        module: module?.identifier ?? '',
+        moduleIdentifier: module?.identifier ?? '',
+        moduleName: module?.name ?? '',
         loc,
         request,
       };
       Object.assign(object, statsChunkOrigin);
     },
     ids: (object, origin) => {
-      object.moduleId = origin.moduleDescriptor?.id;
+      object.moduleId = origin.module?.id;
     },
   },
   error: EXTRACT_ERROR,
@@ -1593,14 +1587,10 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
   moduleTraceItem: {
     _: (object, { origin, module, dependencies }, context, _, factory) => {
       const { type } = context;
-      if (origin.moduleDescriptor) {
-        object.originIdentifier = origin.moduleDescriptor.identifier;
-        object.originName = origin.moduleDescriptor.name;
-      }
-      if (module.moduleDescriptor) {
-        object.moduleIdentifier = module.moduleDescriptor.identifier;
-        object.moduleName = module.moduleDescriptor.name;
-      }
+      object.originIdentifier = origin.identifier;
+      object.originName = origin.name;
+      object.moduleIdentifier = module.identifier;
+      object.moduleName = module.name;
       object.dependencies = factory.create(
         `${type}.dependencies`,
         dependencies,
@@ -1608,8 +1598,8 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
       );
     },
     ids: (object, { origin, module }) => {
-      object.originId = origin.moduleDescriptor.id;
-      object.moduleId = module.moduleDescriptor.id;
+      object.originId = origin.id;
+      object.moduleId = module.id;
     },
   },
   moduleTraceDependency: {

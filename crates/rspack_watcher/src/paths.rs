@@ -160,7 +160,7 @@ pub(crate) struct PathManager {
   /// members. Only explicit dependencies also need an event baseline.
   /// See: https://gist.github.com/stormslowly/ed758500de6f23211fd63b39eba5ed07
   file_times: FileTimes,
-  pub(super) watchers: WatcherManager,
+  pub(super) watchers: Arc<WatcherManager>,
   /// Every directory above a registered path: a removal of one of them may
   /// have taken registered records, or a registered context, with it. Each
   /// counts the registrations directly in it plus its subdirectories here,
@@ -198,13 +198,13 @@ impl Default for PathManager {
 impl PathManager {
   /// Create a new `PathManager` with an optional ignored paths filter.
   pub fn new(ignored: FsWatcherIgnored) -> Self {
-    let watchers = WatcherManager::default();
+    let watchers = Arc::new(WatcherManager::default());
     Self {
       files: PathTracker::default(),
       directories: PathTracker::default(),
       missing: PathTracker::default(),
       ignored: IgnoredMatcher::new(ignored),
-      file_times: FileTimes(Arc::clone(&watchers.directories)),
+      file_times: FileTimes(Arc::clone(&watchers)),
       watchers,
       registered_ancestors: InternedPathDashMap::default(),
       absent_directories: InternedPathDashSet::default(),
