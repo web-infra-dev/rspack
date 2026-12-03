@@ -1,10 +1,4 @@
-use std::{
-  sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-  },
-  time::SystemTime,
-};
+use std::{sync::Arc, time::SystemTime};
 
 use rspack_paths::{InternedPath, InternedPathMap};
 use rspack_util::time::system_time_to_millis;
@@ -149,20 +143,16 @@ pub(super) async fn scan_target_list(
   manager: &Arc<WatcherManager>,
   norm: &InternedPath,
   token: ScanToken,
-  cancel: &Arc<AtomicBool>,
   targets: &[WatchedTarget],
   changed_since: Option<u64>,
   initial: bool,
 ) -> Vec<ScannedEvent> {
-  if cancel.load(Ordering::Acquire) || manager.is_closed() {
+  if manager.is_closed() {
     return Vec::new();
   }
   let Ok(_permit) = manager.scan_semaphore.acquire().await else {
     return Vec::new();
   };
-  if cancel.load(Ordering::Acquire) || manager.is_closed() {
-    return Vec::new();
-  }
 
   let mut guard = {
     let Some(mut dw) = manager.directories.get_mut(norm) else {
@@ -192,7 +182,7 @@ pub(super) async fn scan_target_list(
   let Ok(results) = results else {
     return Vec::new();
   };
-  if cancel.load(Ordering::Acquire) || manager.is_closed() {
+  if manager.is_closed() {
     return Vec::new();
   }
 
@@ -320,24 +310,11 @@ pub(crate) async fn scan_added_targets(
     if manager.is_closed() {
       break;
     }
-    let Some((token, cancel)) = manager
-      .directories
-      .get(&owner)
-      .map(|dw| (dw.scan_token(), Arc::clone(&dw.cancel_flag)))
-    else {
+    let Some(token) = manager.directories.get(&owner).map(|dw| dw.scan_token()) else {
       continue;
     };
     let targets: Vec<WatchedTarget> = target_map.into_values().collect();
-    let dir_events = scan_target_list(
-      manager,
-      &owner,
-      token,
-      &cancel,
-      &targets,
-      Some(start_ms),
-      true,
-    )
-    .await;
+    let dir_events = scan_target_list(manager, &owner, token, &targets, Some(start_ms), true).await;
     events.extend(dir_events);
   }
   events
@@ -371,15 +348,10 @@ pub(crate) async fn scan_recovered_targets(
     if manager.is_closed() {
       break;
     }
-    let Some((token, cancel)) = manager
-      .directories
-      .get(&dir)
-      .map(|dw| (dw.scan_token(), Arc::clone(&dw.cancel_flag)))
-    else {
+    let Some(token) = manager.directories.get(&dir).map(|dw| dw.scan_token()) else {
       continue;
     };
-    let dir_events =
-      scan_target_list(manager, &dir, token, &cancel, &targets, Some(0), false).await;
+    let dir_events = scan_target_list(manager, &dir, token, &targets, Some(0), false).await;
     events.extend(dir_events);
   }
   events

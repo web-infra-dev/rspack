@@ -3,14 +3,7 @@ mod directory;
 mod fs;
 mod targets;
 
-use std::{
-  collections::VecDeque,
-  path::PathBuf,
-  sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-  },
-};
+use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
 use rspack_paths::{InternedPath, InternedPathSet};
 use rspack_util::time::current_time;
@@ -19,7 +12,7 @@ pub(crate) use targets::{scan_added_targets, scan_recovered_targets};
 use tokio::sync::Notify;
 
 use self::{
-  directory::{DirectoryScanRequest, scan_watched_directory},
+  directory::{DirectoryScanOutcome, DirectoryScanRequest, scan_watched_directory},
   targets::{WatchedTarget, collect_watched_targets, scan_target_list},
 };
 use crate::{
@@ -51,7 +44,6 @@ pub(crate) struct SingleScanOutput {
 enum ScanAcquire {
   Acquired {
     token: ScanToken,
-    cancel: Arc<AtomicBool>,
     watched_dir: bool,
     watched_paths: InternedPathSet,
     targets: Vec<WatchedTarget>,
@@ -59,6 +51,13 @@ enum ScanAcquire {
     effective_since: Option<u64>,
   },
   Busy(Option<Arc<Notify>>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ScanControl {
+  Continue,
+  Restart,
+  Stop,
 }
 
 enum ScanFinish {
@@ -129,8 +128,24 @@ fn watch_active_dirs(
   }
 }
 
-pub(super) fn is_cancelled(manager: &WatcherManager, cancel: &AtomicBool) -> bool {
-  cancel.load(Ordering::Acquire) || manager.is_closed()
+pub(super) fn check_scan_control(
+  manager: &WatcherManager,
+  norm: &InternedPath,
+  token: ScanToken,
+) -> ScanControl {
+  if manager.is_closed() {
+    return ScanControl::Stop;
+  }
+  match manager.directories.get(norm) {
+    Some(dw) if dw.matches_scan_token(token) && dw.nested_watching => {
+      if dw.scan_again {
+        ScanControl::Restart
+      } else {
+        ScanControl::Continue
+      }
+    }
+    _ => ScanControl::Stop,
+  }
 }
 
 pub(super) fn mark_missing_file_target(
@@ -175,7 +190,6 @@ fn acquire_scan_state(dw: &mut DirectoryWatcher, changed_since: Option<u64>) -> 
   };
   ScanAcquire::Acquired {
     token: dw.scan_token(),
-    cancel: Arc::clone(&dw.cancel_flag),
     watched_dir,
     watched_paths,
     targets,
@@ -226,6 +240,7 @@ pub(crate) async fn scan_directory(
           ScanAcquire::Busy(Some(Arc::clone(&dw.scan_notify)))
         } else {
           dw.scan_again = true;
+          dw.scan_again_initial = false;
           ScanAcquire::Busy(None)
         }
       } else {
@@ -237,11 +252,10 @@ pub(crate) async fn scan_directory(
       }
     };
 
-    let (token, cancel, watched_dir, watched_paths, targets, has_explicit_dir, effective_since) =
+    let (token, watched_dir, watched_paths, targets, has_explicit_dir, effective_since) =
       match acquired {
         ScanAcquire::Acquired {
           token,
-          cancel,
           watched_dir,
           watched_paths,
           targets,
@@ -249,7 +263,6 @@ pub(crate) async fn scan_directory(
           effective_since,
         } => (
           token,
-          cancel,
           watched_dir,
           watched_paths,
           targets,
@@ -270,18 +283,13 @@ pub(crate) async fn scan_directory(
         ScanAcquire::Busy(None) => break,
       };
 
-    if is_cancelled(manager, &cancel) {
-      break;
-    }
-
     if watched_dir {
-      let dir_out = scan_watched_directory(
+      match scan_watched_directory(
         manager,
         DirectoryScanRequest {
           dir,
           norm: &norm,
           token,
-          cancel: &cancel,
           initial,
           observed,
           changed_since: effective_since,
@@ -290,22 +298,36 @@ pub(crate) async fn scan_directory(
           ancestry,
         },
       )
-      .await;
-      dir_read = dir_out.dir_read;
-      all_events.extend(dir_out.events);
-      all_children.extend(dir_out.child_dirs);
+      .await
+      {
+        DirectoryScanOutcome::Done {
+          events,
+          child_dirs,
+          dir_read: read,
+        } => {
+          dir_read = read;
+          all_events.extend(events);
+          all_children.extend(child_dirs);
+        }
+        DirectoryScanOutcome::Restart => {
+          let should_restart = manager.directories.get_mut(&norm).is_some_and(|mut dw| {
+            if !dw.matches_scan_token(token) || manager.is_closed() {
+              return false;
+            }
+            dw.scan_again = false;
+            dw.scan_again_initial = false;
+            true
+          });
+          if should_restart {
+            continue;
+          }
+          break;
+        }
+        DirectoryScanOutcome::Stop => break,
+      }
     } else if !targets.is_empty() {
       dir_read = false;
-      let events = scan_target_list(
-        manager,
-        &norm,
-        token,
-        &cancel,
-        &targets,
-        changed_since,
-        initial,
-      )
-      .await;
+      let events = scan_target_list(manager, &norm, token, &targets, changed_since, initial).await;
       all_events.extend(events);
     } else {
       dir_read = false;

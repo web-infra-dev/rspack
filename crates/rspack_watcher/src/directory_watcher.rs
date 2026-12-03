@@ -3,7 +3,7 @@
 use std::{
   sync::{
     Arc,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicU64, Ordering},
   },
   time::SystemTime,
 };
@@ -67,7 +67,6 @@ pub struct DirectoryWatcher {
   pub(crate) scan_again: bool,
   pub(crate) scan_again_initial: bool,
   pub(crate) scan_generation: u64,
-  pub(crate) cancel_flag: Arc<AtomicBool>,
   pub(crate) scan_notify: Arc<Notify>,
   pub(crate) live_updated_during_scan: InternedPathSet,
 }
@@ -97,7 +96,6 @@ impl DirectoryWatcher {
       scan_again: false,
       scan_again_initial: false,
       scan_generation: 0,
-      cancel_flag: Arc::new(AtomicBool::new(false)),
       scan_notify: Arc::new(Notify::new()),
       live_updated_during_scan: Default::default(),
     }
@@ -185,8 +183,6 @@ impl DirectoryWatcher {
 
   pub(crate) fn cancel_scan(&mut self) {
     self.scan_generation = self.scan_generation.wrapping_add(1);
-    self.cancel_flag.store(true, Ordering::Release);
-    self.cancel_flag = Arc::new(AtomicBool::new(false));
     self.scanning = false;
     self.active_target_scans = 0;
     self.scan_again = false;

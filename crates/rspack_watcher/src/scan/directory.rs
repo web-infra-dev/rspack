@@ -1,19 +1,20 @@
 use std::{
   path::PathBuf,
-  sync::{Arc, atomic::AtomicBool},
+  sync::Arc,
   time::{Duration, SystemTime},
 };
 
 use rspack_paths::{InternedPath, InternedPathSet};
 
 use super::{
-  ScannedEvent,
+  ScanControl, ScannedEvent,
   apply::{apply_scanned_directory, apply_scanned_file},
+  check_scan_control,
   fs::{
     DirPathsResult, EBUSY_MAX_RETRIES, ScannedEntry, ScannedEntryKind, is_retryable_ebusy,
     read_single_directory_paths, stat_accepted_entries,
   },
-  is_cancelled, mark_missing_file_target,
+  mark_missing_file_target,
 };
 use crate::{
   FsEventKind,
@@ -26,7 +27,6 @@ pub(super) struct DirectoryScanRequest<'a> {
   pub(super) dir: &'a InternedPath,
   pub(super) norm: &'a InternedPath,
   pub(super) token: ScanToken,
-  pub(super) cancel: &'a Arc<AtomicBool>,
   pub(super) initial: bool,
   pub(super) observed: bool,
   pub(super) changed_since: Option<u64>,
@@ -41,11 +41,14 @@ struct UnreadableDirOutcome {
   target_mtime: Option<SystemTime>,
 }
 
-#[derive(Default)]
-pub(super) struct DirectoryScanOutput {
-  pub(super) events: Vec<ScannedEvent>,
-  pub(super) child_dirs: Vec<(InternedPath, Vec<PathBuf>)>,
-  pub(super) dir_read: bool,
+pub(super) enum DirectoryScanOutcome {
+  Done {
+    events: Vec<ScannedEvent>,
+    child_dirs: Vec<(InternedPath, Vec<PathBuf>)>,
+    dir_read: bool,
+  },
+  Restart,
+  Stop,
 }
 
 #[derive(Default)]
@@ -60,9 +63,8 @@ fn is_parent_child_active(
   norm: &InternedPath,
   child_dir: &InternedPath,
   token: ScanToken,
-  cancel: &AtomicBool,
 ) -> bool {
-  !is_cancelled(manager, cancel)
+  !manager.is_closed()
     && manager.directories.get(norm).is_some_and(|dw| {
       dw.matches_scan_token(token)
         && dw.nested_watching
@@ -74,7 +76,6 @@ fn is_parent_child_active(
 async fn read_dir_paths_with_retry(
   manager: &Arc<WatcherManager>,
   norm: &InternedPath,
-  cancel: &Arc<AtomicBool>,
   ancestry: &[PathBuf],
 ) -> Option<DirPathsResult> {
   let follow_symlinks = manager.follow_symlinks;
@@ -83,15 +84,12 @@ async fn read_dir_paths_with_retry(
   let mut attempt = 0u32;
 
   loop {
-    if is_cancelled(manager, cancel) {
+    if manager.is_closed() {
       return None;
     }
     let Ok(_permit) = manager.scan_semaphore.acquire().await else {
       return None;
     };
-    if is_cancelled(manager, cancel) {
-      return None;
-    }
 
     let dir_arg = dir_clone.clone();
     let ancestry_arg = ancestry_clone.clone();
@@ -118,7 +116,7 @@ fn handle_unreadable_directory(
   outcome: UnreadableDirOutcome,
 ) -> Vec<ScannedEvent> {
   let mut events = Vec::new();
-  let still_valid = !is_cancelled(manager, req.cancel)
+  let still_valid = !manager.is_closed()
     && manager
       .directories
       .get(req.norm)
@@ -275,7 +273,7 @@ fn attach_discovered_children(
 ) -> Vec<(InternedPath, Vec<PathBuf>)> {
   let mut children_to_scan = Vec::with_capacity(child_dirs.len());
   for child_dir in child_dirs {
-    if !is_parent_child_active(manager, req.norm, &child_dir, req.token, req.cancel) {
+    if !is_parent_child_active(manager, req.norm, &child_dir, req.token) {
       continue;
     }
     let prev_exists = {
@@ -286,7 +284,7 @@ fn attach_discovered_children(
       child.set_nested_watching(true);
       prev
     };
-    if !is_parent_child_active(manager, req.norm, &child_dir, req.token, req.cancel) {
+    if !is_parent_child_active(manager, req.norm, &child_dir, req.token) {
       let kept_explicit = {
         if let Some(mut child) = manager.directories.get_mut(&child_dir)
           && child.has_explicit_directory_sub()
@@ -316,16 +314,10 @@ fn attach_discovered_children(
 pub(super) async fn scan_watched_directory(
   manager: &Arc<WatcherManager>,
   req: DirectoryScanRequest<'_>,
-) -> DirectoryScanOutput {
-  let Some(paths_result) =
-    read_dir_paths_with_retry(manager, req.norm, req.cancel, req.ancestry).await
-  else {
-    return DirectoryScanOutput::default();
+) -> DirectoryScanOutcome {
+  let Some(paths_result) = read_dir_paths_with_retry(manager, req.norm, req.ancestry).await else {
+    return DirectoryScanOutcome::Stop;
   };
-
-  if is_cancelled(manager, req.cancel) {
-    return DirectoryScanOutput::default();
-  }
 
   let (real_dir, dir_mtime, raw_paths) = match paths_result {
     DirPathsResult::Absent => {
@@ -338,9 +330,10 @@ pub(super) async fn scan_watched_directory(
           target_mtime: None,
         },
       );
-      return DirectoryScanOutput {
+      return DirectoryScanOutcome::Done {
         events,
-        ..Default::default()
+        child_dirs: Vec::new(),
+        dir_read: false,
       };
     }
     DirPathsResult::NotDirectory {
@@ -356,9 +349,10 @@ pub(super) async fn scan_watched_directory(
           target_mtime,
         },
       );
-      return DirectoryScanOutput {
+      return DirectoryScanOutcome::Done {
         events,
-        ..Default::default()
+        child_dirs: Vec::new(),
+        dir_read: false,
       };
     }
     DirPathsResult::Paths {
@@ -370,30 +364,49 @@ pub(super) async fn scan_watched_directory(
 
   // Filter ignored entries WITHOUT holding any DashMap lock or semaphore permit,
   // before reading per-entry mtime (#80).
-  let mut accepted_paths = Vec::with_capacity(raw_paths.len());
-  for path in raw_paths {
-    if is_cancelled(manager, req.cancel) {
-      return DirectoryScanOutput::default();
+  let accepted_paths = if manager.has_no_ignored() {
+    raw_paths
+  } else if manager.has_async_ignored() {
+    let mut accepted = Vec::with_capacity(raw_paths.len());
+    for path in raw_paths {
+      if !req.watched_paths.contains(&path) {
+        match check_scan_control(manager, req.norm, req.token) {
+          ScanControl::Continue => {}
+          ScanControl::Restart => return DirectoryScanOutcome::Restart,
+          ScanControl::Stop => return DirectoryScanOutcome::Stop,
+        }
+        if manager.is_ignored_path(path.as_ref()).await {
+          continue;
+        }
+      }
+      accepted.push(path);
     }
-    if !req.watched_paths.contains(&path) && manager.is_ignored_path(path.as_ref()).await {
-      continue;
+    accepted
+  } else {
+    let mut accepted = Vec::with_capacity(raw_paths.len());
+    for path in raw_paths {
+      if !req.watched_paths.contains(&path) && manager.is_ignored_path(path.as_ref()).await {
+        continue;
+      }
+      accepted.push(path);
     }
-    accepted_paths.push(path);
-  }
+    accepted
+  };
 
-  if is_cancelled(manager, req.cancel) {
-    return DirectoryScanOutput::default();
+  // Watchpack `doScan` L843: if another scan was requested before we start
+  // stat'ing entries, abort this pass cleanly and restart from the top.
+  match check_scan_control(manager, req.norm, req.token) {
+    ScanControl::Continue => {}
+    ScanControl::Restart => return DirectoryScanOutcome::Restart,
+    ScanControl::Stop => return DirectoryScanOutcome::Stop,
   }
 
   let accepted = if accepted_paths.is_empty() {
     Vec::new()
   } else {
     let Ok(_permit) = manager.scan_semaphore.acquire().await else {
-      return DirectoryScanOutput::default();
+      return DirectoryScanOutcome::Stop;
     };
-    if is_cancelled(manager, req.cancel) {
-      return DirectoryScanOutput::default();
-    }
     let real_dir_arg = real_dir.clone();
     let blocking_res = tokio::task::spawn_blocking(move || {
       stat_accepted_entries(real_dir_arg.as_ref(), accepted_paths)
@@ -402,10 +415,6 @@ pub(super) async fn scan_watched_directory(
     drop(_permit);
     blocking_res.unwrap_or_default()
   };
-
-  if is_cancelled(manager, req.cancel) {
-    return DirectoryScanOutput::default();
-  }
 
   let mut events = Vec::new();
   if let Some(mtime) = dir_mtime {
@@ -429,12 +438,14 @@ pub(super) async fn scan_watched_directory(
   }
 
   let diff = {
+    if manager.is_closed() {
+      return DirectoryScanOutcome::Stop;
+    }
     let Some(mut dw) = manager.directories.get_mut(req.norm) else {
-      return DirectoryScanOutput::default();
+      return DirectoryScanOutcome::Stop;
     };
-    if is_cancelled(manager, req.cancel) || !dw.matches_scan_token(req.token) || !dw.nested_watching
-    {
-      return DirectoryScanOutput::default();
+    if !dw.matches_scan_token(req.token) || !dw.nested_watching {
+      return DirectoryScanOutcome::Stop;
     }
     dw.exists_on_disk = true;
     manager.absent_dws.remove(req.norm);
@@ -450,7 +461,7 @@ pub(super) async fn scan_watched_directory(
 
   let child_dirs = attach_discovered_children(manager, &req, diff.new_child_dirs, &next_ancestry);
 
-  DirectoryScanOutput {
+  DirectoryScanOutcome::Done {
     events,
     child_dirs,
     dir_read: true,

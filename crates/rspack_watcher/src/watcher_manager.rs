@@ -225,6 +225,14 @@ impl WatcherManager {
     self.ignored.is_ignored(&path.to_string_lossy()).await
   }
 
+  pub(crate) fn has_no_ignored(&self) -> bool {
+    self.ignored.is_none()
+  }
+
+  pub(crate) fn has_async_ignored(&self) -> bool {
+    self.ignored.is_async()
+  }
+
   pub(crate) fn has_descendant_dw(&self, norm: &InternedPath) -> bool {
     self
       .ancestor_dw_counts
