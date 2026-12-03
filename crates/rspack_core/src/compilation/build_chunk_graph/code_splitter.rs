@@ -2804,12 +2804,13 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
                 continue;
               }
 
-              let mut merged = cgi.min_available_modules.as_ref().clone();
-              merged.intersect_with(modules_to_be_merged.as_ref());
-              if &merged != cgi.min_available_modules.as_ref() {
-                cgi.min_available_modules = Arc::new(merged);
-                changed = true;
+              if Arc::ptr_eq(&cgi.min_available_modules, &modules_to_be_merged)
+                || cgi.min_available_modules.is_subset(&modules_to_be_merged)
+              {
+                continue;
               }
+              Arc::make_mut(&mut cgi.min_available_modules).intersect_with(&modules_to_be_merged);
+              changed = true;
             }
           }
 
