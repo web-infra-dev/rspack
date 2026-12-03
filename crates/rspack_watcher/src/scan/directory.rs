@@ -8,22 +8,21 @@ use rspack_paths::{InternedPath, InternedPathSet};
 
 use super::{
   ScannedEvent,
-  apply::{ScannedFileUpdate, apply_scanned_directory, apply_scanned_file},
+  apply::{apply_scanned_directory, apply_scanned_file},
   fs::{
     DirPathsResult, EBUSY_MAX_RETRIES, ScannedEntry, ScannedEntryKind, is_retryable_ebusy,
     read_single_directory_paths, stat_accepted_entries,
   },
   is_cancelled, mark_missing_file_target,
-  targets::WatchedTarget,
 };
 use crate::{
   FsEventKind,
-  directory_watcher::{DirectoryWatcher, ScanToken},
+  directory_watcher::{DirectoryWatcher, ScanToken, WatcherSubKind},
   time::{mtime_accuracy, mtime_safe_time},
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
 
-pub(super) struct NestedScanRequest<'a> {
+pub(super) struct DirectoryScanRequest<'a> {
   pub(super) dir: &'a InternedPath,
   pub(super) norm: &'a InternedPath,
   pub(super) token: ScanToken,
@@ -32,7 +31,7 @@ pub(super) struct NestedScanRequest<'a> {
   pub(super) observed: bool,
   pub(super) changed_since: Option<u64>,
   pub(super) has_explicit_dir: bool,
-  pub(super) targets: &'a [WatchedTarget],
+  pub(super) watched_paths: InternedPathSet,
   pub(super) ancestry: &'a [PathBuf],
 }
 
@@ -43,7 +42,7 @@ struct UnreadableDirOutcome {
 }
 
 #[derive(Default)]
-pub(super) struct NestedScanOutput {
+pub(super) struct DirectoryScanOutput {
   pub(super) events: Vec<ScannedEvent>,
   pub(super) child_dirs: Vec<(InternedPath, Vec<PathBuf>)>,
   pub(super) dir_read: bool,
@@ -115,7 +114,7 @@ async fn read_dir_paths_with_retry(
 
 fn handle_unreadable_directory(
   manager: &WatcherManager,
-  req: &NestedScanRequest<'_>,
+  req: &DirectoryScanRequest<'_>,
   outcome: UnreadableDirOutcome,
 ) -> Vec<ScannedEvent> {
   let mut events = Vec::new();
@@ -165,7 +164,7 @@ fn handle_unreadable_directory(
 fn apply_scanned_entries(
   dw: &mut DirectoryWatcher,
   accepted: Vec<ScannedEntry>,
-  req: &NestedScanRequest<'_>,
+  req: &DirectoryScanRequest<'_>,
   events: &mut Vec<ScannedEvent>,
 ) -> ScanApplyDiff {
   let mut diff = ScanApplyDiff::default();
@@ -173,21 +172,6 @@ fn apply_scanned_entries(
 
   for entry in accepted {
     seen_paths.insert(entry.path.clone());
-    let is_file_sub = dw.has_file_sub(&entry.path);
-    let is_missing_sub = dw.has_missing_sub(&entry.path);
-    let target_since = if is_file_sub || is_missing_sub {
-      let sub_start = dw
-        .watchers
-        .get(&entry.path)
-        .and_then(|subs| subs.iter().map(|s| s.start_time).min());
-      match (sub_start, req.changed_since) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-      }
-    } else {
-      req.changed_since
-    };
-
     match entry.kind {
       ScannedEntryKind::Directory { birthtime, mtime } => {
         let subdir_norm = normalize_dir_path(&entry.path);
@@ -202,7 +186,7 @@ fn apply_scanned_entries(
           birthtime,
           mtime,
           req.initial,
-          target_since,
+          req.changed_since,
           true,
           events,
         );
@@ -222,22 +206,19 @@ fn apply_scanned_entries(
           dw.directory_safe_times.remove(&file_norm);
           diff.replaced_subdirs.push(file_norm);
         }
-        let effective_mtime = if is_file_sub {
+        let effective_mtime = if dw.has_file_sub(&entry.path) {
           target_mtime.unwrap_or(mtime)
         } else {
           mtime
         };
         apply_scanned_file(
           dw,
-          ScannedFileUpdate {
-            path: entry.path,
-            mtime: effective_mtime,
-            initial: req.initial,
-            observed: req.observed,
-            changed_since: target_since,
-            is_context_scan: true,
-            dedup_aged_files: false,
-          },
+          entry.path,
+          effective_mtime,
+          req.initial,
+          req.observed,
+          req.changed_since,
+          true,
           events,
         );
       }
@@ -267,159 +248,33 @@ fn apply_scanned_entries(
     diff.removed_subdirs.push(stale_dir);
   }
 
-  for target in req.targets {
-    if dw.has_file_sub(&target.path)
-      && !dw.has_missing_sub(&target.path)
-      && !seen_paths.contains(&target.path)
-      && !dw.live_updated_during_scan.contains(&target.path)
-    {
-      mark_missing_file_target(dw, target.path.clone(), events);
-    }
+  let missing_targets: Vec<InternedPath> = dw
+    .watchers
+    .iter()
+    .filter(|(key, subs)| {
+      *key != &dw.path
+        && subs.iter().any(|s| s.kind == WatcherSubKind::File)
+        && !subs.iter().any(|s| s.kind == WatcherSubKind::Missing)
+        && !seen_paths.contains(*key)
+        && !dw.live_updated_during_scan.contains(*key)
+    })
+    .map(|(key, _)| key.clone())
+    .collect();
+  for missing_target in missing_targets {
+    mark_missing_file_target(dw, missing_target, events);
   }
 
   diff
 }
 
-#[inline(never)]
-pub(super) async fn scan_nested_directory(
-  manager: &Arc<WatcherManager>,
-  req: NestedScanRequest<'_>,
-) -> NestedScanOutput {
-  let Some(paths_result) =
-    read_dir_paths_with_retry(manager, req.norm, req.cancel, req.ancestry).await
-  else {
-    return NestedScanOutput::default();
-  };
-
-  if is_cancelled(manager, req.cancel) {
-    return NestedScanOutput::default();
-  }
-
-  let (real_dir, dir_mtime, raw_paths) = match paths_result {
-    DirPathsResult::Absent => {
-      let events = handle_unreadable_directory(
-        manager,
-        &req,
-        UnreadableDirOutcome {
-          clear_parent_file: true,
-          exists_following_links: false,
-          target_mtime: None,
-        },
-      );
-      return NestedScanOutput {
-        events,
-        ..Default::default()
-      };
-    }
-    DirPathsResult::NotDirectory {
-      target_mtime,
-      exists_following_links,
-    } => {
-      let events = handle_unreadable_directory(
-        manager,
-        &req,
-        UnreadableDirOutcome {
-          clear_parent_file: false,
-          exists_following_links,
-          target_mtime,
-        },
-      );
-      return NestedScanOutput {
-        events,
-        ..Default::default()
-      };
-    }
-    DirPathsResult::Paths {
-      real_dir,
-      dir_mtime,
-      paths,
-    } => (real_dir, dir_mtime, paths),
-  };
-
-  let watched_set: InternedPathSet = req.targets.iter().map(|t| t.path.clone()).collect();
-
-  // Filter ignored entries WITHOUT holding any DashMap lock or semaphore permit,
-  // before reading per-entry mtime (#80).
-  let mut accepted_paths = Vec::with_capacity(raw_paths.len());
-  for path in raw_paths {
-    if is_cancelled(manager, req.cancel) {
-      return NestedScanOutput::default();
-    }
-    if !watched_set.contains(&path) && manager.is_ignored_path(path.as_ref()).await {
-      continue;
-    }
-    accepted_paths.push(path);
-  }
-
-  if is_cancelled(manager, req.cancel) {
-    return NestedScanOutput::default();
-  }
-
-  let accepted = if accepted_paths.is_empty() {
-    Vec::new()
-  } else {
-    let Ok(_permit) = manager.scan_semaphore.acquire().await else {
-      return NestedScanOutput::default();
-    };
-    if is_cancelled(manager, req.cancel) {
-      return NestedScanOutput::default();
-    }
-    let real_dir_arg = real_dir.clone();
-    let blocking_res = tokio::task::spawn_blocking(move || {
-      stat_accepted_entries(real_dir_arg.as_ref(), accepted_paths)
-    })
-    .await;
-    drop(_permit);
-    blocking_res.unwrap_or_default()
-  };
-
-  if is_cancelled(manager, req.cancel) {
-    return NestedScanOutput::default();
-  }
-
-  let mut events = Vec::new();
-  if let Some(mtime) = dir_mtime {
-    mtime_accuracy(mtime);
-    if req.initial
-      && req.has_explicit_dir
-      && req
-        .changed_since
-        .is_some_and(|since| mtime_safe_time(mtime) >= since)
-    {
-      events.push(ScannedEvent {
-        path: req.norm.clone(),
-        kind: FsEventKind::Change,
-      });
-    }
-  }
-
-  let mut next_ancestry = req.ancestry.to_vec();
-  if let Some(real) = real_dir {
-    next_ancestry.push(real);
-  }
-
-  let diff = {
-    let Some(mut dw) = manager.directories.get_mut(req.norm) else {
-      return NestedScanOutput::default();
-    };
-    if is_cancelled(manager, req.cancel) || !dw.matches_scan_token(req.token) || !dw.nested_watching
-    {
-      return NestedScanOutput::default();
-    }
-    dw.exists_on_disk = true;
-    manager.absent_dws.remove(req.norm);
-    apply_scanned_entries(&mut dw, accepted, &req, &mut events)
-  };
-
-  for stale_dir in diff.removed_subdirs {
-    manager.handle_directory_removed(&stale_dir);
-  }
-  for replaced_dir in diff.replaced_subdirs {
-    manager.handle_directory_not_dir(&replaced_dir);
-  }
-
-  let mut children_to_scan = Vec::with_capacity(diff.new_child_dirs.len());
-  for child_dir in diff.new_child_dirs {
+fn attach_discovered_children(
+  manager: &WatcherManager,
+  req: &DirectoryScanRequest<'_>,
+  child_dirs: Vec<InternedPath>,
+  next_ancestry: &[PathBuf],
+) -> Vec<(InternedPath, Vec<PathBuf>)> {
+  let mut children_to_scan = Vec::with_capacity(child_dirs.len());
+  for child_dir in child_dirs {
     if !is_parent_child_active(manager, req.norm, &child_dir, req.token, req.cancel) {
       continue;
     }
@@ -452,12 +307,152 @@ pub(super) async fn scan_nested_directory(
       continue;
     }
     manager.absent_dws.remove(&child_dir);
-    children_to_scan.push((child_dir, next_ancestry.clone()));
+    children_to_scan.push((child_dir, next_ancestry.to_vec()));
+  }
+  children_to_scan
+}
+
+#[inline(never)]
+pub(super) async fn scan_watched_directory(
+  manager: &Arc<WatcherManager>,
+  req: DirectoryScanRequest<'_>,
+) -> DirectoryScanOutput {
+  let Some(paths_result) =
+    read_dir_paths_with_retry(manager, req.norm, req.cancel, req.ancestry).await
+  else {
+    return DirectoryScanOutput::default();
+  };
+
+  if is_cancelled(manager, req.cancel) {
+    return DirectoryScanOutput::default();
   }
 
-  NestedScanOutput {
+  let (real_dir, dir_mtime, raw_paths) = match paths_result {
+    DirPathsResult::Absent => {
+      let events = handle_unreadable_directory(
+        manager,
+        &req,
+        UnreadableDirOutcome {
+          clear_parent_file: true,
+          exists_following_links: false,
+          target_mtime: None,
+        },
+      );
+      return DirectoryScanOutput {
+        events,
+        ..Default::default()
+      };
+    }
+    DirPathsResult::NotDirectory {
+      target_mtime,
+      exists_following_links,
+    } => {
+      let events = handle_unreadable_directory(
+        manager,
+        &req,
+        UnreadableDirOutcome {
+          clear_parent_file: false,
+          exists_following_links,
+          target_mtime,
+        },
+      );
+      return DirectoryScanOutput {
+        events,
+        ..Default::default()
+      };
+    }
+    DirPathsResult::Paths {
+      real_dir,
+      dir_mtime,
+      paths,
+    } => (real_dir, dir_mtime, paths),
+  };
+
+  // Filter ignored entries WITHOUT holding any DashMap lock or semaphore permit,
+  // before reading per-entry mtime (#80).
+  let mut accepted_paths = Vec::with_capacity(raw_paths.len());
+  for path in raw_paths {
+    if is_cancelled(manager, req.cancel) {
+      return DirectoryScanOutput::default();
+    }
+    if !req.watched_paths.contains(&path) && manager.is_ignored_path(path.as_ref()).await {
+      continue;
+    }
+    accepted_paths.push(path);
+  }
+
+  if is_cancelled(manager, req.cancel) {
+    return DirectoryScanOutput::default();
+  }
+
+  let accepted = if accepted_paths.is_empty() {
+    Vec::new()
+  } else {
+    let Ok(_permit) = manager.scan_semaphore.acquire().await else {
+      return DirectoryScanOutput::default();
+    };
+    if is_cancelled(manager, req.cancel) {
+      return DirectoryScanOutput::default();
+    }
+    let real_dir_arg = real_dir.clone();
+    let blocking_res = tokio::task::spawn_blocking(move || {
+      stat_accepted_entries(real_dir_arg.as_ref(), accepted_paths)
+    })
+    .await;
+    drop(_permit);
+    blocking_res.unwrap_or_default()
+  };
+
+  if is_cancelled(manager, req.cancel) {
+    return DirectoryScanOutput::default();
+  }
+
+  let mut events = Vec::new();
+  if let Some(mtime) = dir_mtime {
+    mtime_accuracy(mtime);
+    if req.initial
+      && req.has_explicit_dir
+      && req
+        .changed_since
+        .is_some_and(|since| mtime_safe_time(mtime) >= since)
+    {
+      events.push(ScannedEvent {
+        path: req.norm.clone(),
+        kind: FsEventKind::Change,
+      });
+    }
+  }
+
+  let mut next_ancestry = req.ancestry.to_vec();
+  if let Some(real) = real_dir {
+    next_ancestry.push(real);
+  }
+
+  let diff = {
+    let Some(mut dw) = manager.directories.get_mut(req.norm) else {
+      return DirectoryScanOutput::default();
+    };
+    if is_cancelled(manager, req.cancel) || !dw.matches_scan_token(req.token) || !dw.nested_watching
+    {
+      return DirectoryScanOutput::default();
+    }
+    dw.exists_on_disk = true;
+    manager.absent_dws.remove(req.norm);
+    apply_scanned_entries(&mut dw, accepted, &req, &mut events)
+  };
+
+  for stale_dir in diff.removed_subdirs {
+    manager.handle_directory_removed(&stale_dir);
+  }
+  for replaced_dir in diff.replaced_subdirs {
+    manager.handle_directory_not_dir(&replaced_dir);
+  }
+
+  let child_dirs = attach_discovered_children(manager, &req, diff.new_child_dirs, &next_ancestry);
+
+  DirectoryScanOutput {
     events,
-    child_dirs: children_to_scan,
+    child_dirs,
     dir_read: true,
   }
 }

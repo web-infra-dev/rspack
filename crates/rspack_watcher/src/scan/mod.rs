@@ -1,6 +1,6 @@
 mod apply;
+mod directory;
 mod fs;
-mod nested;
 mod targets;
 
 use std::{
@@ -19,7 +19,7 @@ pub(crate) use targets::{scan_added_targets, scan_recovered_targets};
 use tokio::sync::Notify;
 
 use self::{
-  nested::{NestedScanRequest, scan_nested_directory},
+  directory::{DirectoryScanRequest, scan_watched_directory},
   targets::{WatchedTarget, collect_watched_targets, scan_target_list},
 };
 use crate::{
@@ -52,7 +52,8 @@ enum ScanAcquire {
   Acquired {
     token: ScanToken,
     cancel: Arc<AtomicBool>,
-    nested: bool,
+    watched_dir: bool,
+    watched_paths: InternedPathSet,
     targets: Vec<WatchedTarget>,
     has_explicit_dir: bool,
     effective_since: Option<u64>,
@@ -156,11 +157,28 @@ fn acquire_scan_state(dw: &mut DirectoryWatcher, changed_since: Option<u64>) -> 
   if dw.active_target_scans == 0 {
     dw.live_updated_during_scan.clear();
   }
+  let watched_dir = dw.nested_watching;
+  let (watched_paths, targets) = if watched_dir {
+    (
+      dw.watchers
+        .keys()
+        .filter(|key| *key != &dw.path)
+        .cloned()
+        .collect(),
+      Vec::new(),
+    )
+  } else {
+    (
+      InternedPathSet::default(),
+      collect_watched_targets(dw, None),
+    )
+  };
   ScanAcquire::Acquired {
     token: dw.scan_token(),
     cancel: Arc::clone(&dw.cancel_flag),
-    nested: dw.nested_watching,
-    targets: collect_watched_targets(dw, None),
+    watched_dir,
+    watched_paths,
+    targets,
     has_explicit_dir: dw.has_explicit_directory_sub(),
     effective_since: changed_since.or_else(|| dw.min_directory_start_time()),
   }
@@ -219,44 +237,47 @@ pub(crate) async fn scan_directory(
       }
     };
 
-    let (token, cancel, nested, targets, has_explicit_dir, effective_since) = match acquired {
-      ScanAcquire::Acquired {
-        token,
-        cancel,
-        nested,
-        targets,
-        has_explicit_dir,
-        effective_since,
-      } => (
-        token,
-        cancel,
-        nested,
-        targets,
-        has_explicit_dir,
-        effective_since,
-      ),
-      ScanAcquire::Busy(Some(notify)) => {
-        let notified = notify.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        let still_scanning =
-          !manager.is_closed() && manager.directories.get(&norm).is_some_and(|dw| dw.scanning);
-        if still_scanning {
-          notified.await;
+    let (token, cancel, watched_dir, watched_paths, targets, has_explicit_dir, effective_since) =
+      match acquired {
+        ScanAcquire::Acquired {
+          token,
+          cancel,
+          watched_dir,
+          watched_paths,
+          targets,
+          has_explicit_dir,
+          effective_since,
+        } => (
+          token,
+          cancel,
+          watched_dir,
+          watched_paths,
+          targets,
+          has_explicit_dir,
+          effective_since,
+        ),
+        ScanAcquire::Busy(Some(notify)) => {
+          let notified = notify.notified();
+          tokio::pin!(notified);
+          notified.as_mut().enable();
+          let still_scanning =
+            !manager.is_closed() && manager.directories.get(&norm).is_some_and(|dw| dw.scanning);
+          if still_scanning {
+            notified.await;
+          }
+          continue;
         }
-        continue;
-      }
-      ScanAcquire::Busy(None) => break,
-    };
+        ScanAcquire::Busy(None) => break,
+      };
 
     if is_cancelled(manager, &cancel) {
       break;
     }
 
-    if nested {
-      let nested_out = scan_nested_directory(
+    if watched_dir {
+      let dir_out = scan_watched_directory(
         manager,
-        NestedScanRequest {
+        DirectoryScanRequest {
           dir,
           norm: &norm,
           token,
@@ -265,14 +286,14 @@ pub(crate) async fn scan_directory(
           observed,
           changed_since: effective_since,
           has_explicit_dir,
-          targets: &targets,
+          watched_paths,
           ancestry,
         },
       )
       .await;
-      dir_read = nested_out.dir_read;
-      all_events.extend(nested_out.events);
-      all_children.extend(nested_out.child_dirs);
+      dir_read = dir_out.dir_read;
+      all_events.extend(dir_out.events);
+      all_children.extend(dir_out.child_dirs);
     } else if !targets.is_empty() {
       dir_read = false;
       let events = scan_target_list(
@@ -283,7 +304,6 @@ pub(crate) async fn scan_directory(
         &targets,
         changed_since,
         initial,
-        false,
       )
       .await;
       all_events.extend(events);

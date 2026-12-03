@@ -11,7 +11,7 @@ use rspack_util::time::system_time_to_millis;
 
 use super::{
   ScannedEvent,
-  apply::{ScannedFileUpdate, apply_scanned_directory, apply_scanned_file},
+  apply::{apply_scanned_directory, apply_scanned_file},
   fs::metadata_birthtime,
 };
 use crate::{
@@ -153,7 +153,6 @@ pub(super) async fn scan_target_list(
   targets: &[WatchedTarget],
   changed_since: Option<u64>,
   initial: bool,
-  dedup_aged_files: bool,
 ) -> Vec<ScannedEvent> {
   if cancel.load(Ordering::Acquire) || manager.is_closed() {
     return Vec::new();
@@ -239,15 +238,12 @@ pub(super) async fn scan_target_list(
       TargetStatResult::File { mtime } => {
         apply_scanned_file(
           &mut dw,
-          ScannedFileUpdate {
-            path: target.path,
-            mtime,
-            initial,
-            observed: false,
-            changed_since: Some(since),
-            is_context_scan: false,
-            dedup_aged_files,
-          },
+          target.path,
+          mtime,
+          initial,
+          false,
+          Some(since),
+          false,
           &mut events,
         );
       }
@@ -340,7 +336,6 @@ pub(crate) async fn scan_added_targets(
       &targets,
       Some(start_ms),
       true,
-      false,
     )
     .await;
     events.extend(dir_events);
@@ -383,17 +378,8 @@ pub(crate) async fn scan_recovered_targets(
     else {
       continue;
     };
-    let dir_events = scan_target_list(
-      manager,
-      &dir,
-      token,
-      &cancel,
-      &targets,
-      Some(0),
-      false,
-      true,
-    )
-    .await;
+    let dir_events =
+      scan_target_list(manager, &dir, token, &cancel, &targets, Some(0), false).await;
     events.extend(dir_events);
   }
   events

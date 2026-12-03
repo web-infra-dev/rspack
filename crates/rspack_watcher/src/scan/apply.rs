@@ -1,25 +1,14 @@
 use std::time::SystemTime;
 
 use rspack_paths::InternedPath;
-use rspack_util::time::current_time;
 
 use super::ScannedEvent;
 use crate::{
   FsEventKind,
   directory_watcher::DirectoryWatcher,
-  time::{ReportedBaseline, mtime_accuracy, mtime_safe_time, mtime_to_millis},
+  time::{ReportedBaseline, mtime_accuracy, mtime_safe_time},
   watcher_manager::normalize_dir_path,
 };
-
-pub(super) struct ScannedFileUpdate {
-  pub(super) path: InternedPath,
-  pub(super) mtime: SystemTime,
-  pub(super) initial: bool,
-  pub(super) observed: bool,
-  pub(super) changed_since: Option<u64>,
-  pub(super) is_context_scan: bool,
-  pub(super) dedup_aged_files: bool,
-}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_scanned_directory(
@@ -60,7 +49,7 @@ pub(super) fn apply_scanned_directory(
     } else if is_missing_sub && !is_file_sub {
       newly_appeared
     } else if newly_appeared {
-      within_window
+      true
     } else {
       within_window && !same_dir_mtime
     };
@@ -106,73 +95,52 @@ pub(super) fn apply_scanned_directory(
   }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn apply_scanned_file(
   dw: &mut DirectoryWatcher,
-  input: ScannedFileUpdate,
+  path: InternedPath,
+  mtime: SystemTime,
+  initial: bool,
+  observed: bool,
+  changed_since: Option<u64>,
+  is_context_scan: bool,
   events: &mut Vec<ScannedEvent>,
 ) {
-  let is_file_sub = dw.has_file_sub(&input.path);
-  let is_missing_sub = dw.has_missing_sub(&input.path);
-  let state_updated = dw.set_file_time(&input.path, input.mtime, !input.observed, true);
-  if input.is_context_scan {
-    dw.context_files.insert(input.path.clone());
+  let is_file_sub = dw.has_file_sub(&path);
+  let is_missing_sub = dw.has_missing_sub(&path);
+  let prev_reported = dw.files.get(&path).map(|rec| rec.reported);
+  let state_updated = dw.set_file_time(&path, mtime, !observed, true);
+  if is_context_scan {
+    dw.context_files.insert(path.clone());
   }
 
-  let accuracy = mtime_accuracy(input.mtime);
-  let within_window = input
-    .changed_since
-    .is_some_and(|since| mtime_safe_time(input.mtime) >= since);
-
-  if is_file_sub {
-    let record = dw.files.entry(input.path.clone()).or_default();
-    let unchanged_aged = input.dedup_aged_files
-      && record.reported == ReportedBaseline::Present(input.mtime)
-      && mtime_to_millis(input.mtime).saturating_add(accuracy) < current_time();
-    let live_appeared =
-      !input.initial && state_updated && record.reported != ReportedBaseline::Present(input.mtime);
-    let should_emit = if input.initial {
-      within_window && !unchanged_aged
-    } else {
-      live_appeared || (within_window && state_updated && !unchanged_aged)
-    };
-    if should_emit {
-      record.reported = ReportedBaseline::Present(input.mtime);
-      events.push(ScannedEvent {
-        path: input.path,
-        kind: if live_appeared {
-          FsEventKind::Create
-        } else {
-          FsEventKind::Change
-        },
-      });
-    } else if !matches!(record.reported, ReportedBaseline::Present(_)) {
-      record.reported = ReportedBaseline::Present(input.mtime);
-    }
-  } else if is_missing_sub {
-    let should_emit = if input.initial {
-      within_window
-    } else {
-      state_updated
-    };
-    if should_emit {
-      let record = dw.files.entry(input.path.clone()).or_default();
-      record.reported = ReportedBaseline::Present(input.mtime);
-      events.push(ScannedEvent {
-        path: input.path,
-        kind: FsEventKind::Create,
-      });
-    }
+  let safe_time = dw
+    .files
+    .get(&path)
+    .and_then(|rec| rec.time)
+    .map_or_else(|| mtime_safe_time(mtime), |time| time.narrowed().safe_time);
+  let should_emit = if initial {
+    changed_since.is_some_and(|since| safe_time >= since)
   } else {
-    let should_emit = if input.initial {
-      within_window
+    state_updated
+  };
+
+  if should_emit {
+    let newly_present_file =
+      !initial && is_file_sub && !matches!(prev_reported, Some(ReportedBaseline::Present(_)));
+    let kind = if (is_missing_sub && !is_file_sub) || newly_present_file {
+      FsEventKind::Create
     } else {
-      state_updated || within_window
+      FsEventKind::Change
     };
-    if should_emit {
-      events.push(ScannedEvent {
-        path: input.path,
-        kind: FsEventKind::Change,
-      });
+    if is_file_sub || is_missing_sub {
+      dw.files.entry(path.clone()).or_default().reported = ReportedBaseline::Present(mtime);
     }
+    events.push(ScannedEvent { path, kind });
+  } else if is_file_sub
+    && let Some(record) = dw.files.get_mut(&path)
+    && !matches!(record.reported, ReportedBaseline::Present(_))
+  {
+    record.reported = ReportedBaseline::Present(mtime);
   }
 }

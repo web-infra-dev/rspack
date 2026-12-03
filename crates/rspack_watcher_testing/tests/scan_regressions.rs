@@ -369,3 +369,78 @@ async fn initial_context_scan_notifies_when_missing_dir_already_reported_before_
     );
   }
 }
+
+#[tokio::test]
+async fn adding_parent_context_does_not_replay_retained_file_modified_before_second_start() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let catalog = tmp.path().join("catalog");
+  let entry = catalog.join("entry.js");
+  let second_start = SystemTime::now();
+  let first_start = second_start - Duration::from_secs(120);
+  let mtime = second_start - Duration::from_secs(60);
+
+  write_with_mtime(&entry, "first", mtime);
+  set_dir_modified(&catalog, mtime);
+
+  let harness = ScanHarness::new(FsWatcherIgnored::None, false);
+  let catalog_p = intern(&catalog);
+  let entry_p = intern(&entry);
+
+  let first = harness
+    .update(
+      (vec![entry_p.clone()], vec![]),
+      (vec![], vec![]),
+      (vec![], vec![]),
+      first_start,
+    )
+    .await
+    .expect("register initial entry file");
+  let initial_events = harness
+    .scan_added_targets(first.added_files, first.added_missing, first_start)
+    .await;
+  assert!(
+    initial_events
+      .iter()
+      .any(|(p, kind)| p == &entry_p && *kind == FsEventKind::Change),
+    "first registration should report entry.js modified after first_start"
+  );
+
+  harness.reset();
+  let second = harness
+    .update(
+      (vec![], vec![]),
+      (vec![catalog_p.clone()], vec![]),
+      (vec![], vec![]),
+      second_start,
+    )
+    .await
+    .expect("add parent catalog context");
+  assert!(second.added_files.is_empty());
+
+  let second_start_ms = millis_since_epoch(second_start);
+  let context_events = harness
+    .scan_directory_tree(
+      second.added_directories,
+      true,
+      false,
+      Some(second_start_ms),
+      None,
+    )
+    .await;
+  assert!(
+    !context_events.iter().any(|(p, _)| p == &entry_p),
+    "initial parent context scan must not replay retained entry.js modified before second_start"
+  );
+
+  tokio::time::sleep(Duration::from_millis(10)).await;
+  fs::write(&entry, "real edit").expect("write real edit");
+  let (control_events, _) = harness
+    .scan_directory(&catalog_p, false, true, Some(second_start_ms))
+    .await;
+  assert!(
+    control_events
+      .iter()
+      .any(|(p, kind)| p == &entry_p && *kind == FsEventKind::Change),
+    "subsequent real edit after context registration must still be detected"
+  );
+}
