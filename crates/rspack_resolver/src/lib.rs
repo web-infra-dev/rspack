@@ -99,7 +99,7 @@ use crate::{
   alias_trie::AliasTrie,
   cache::{Cache, CachedPath},
   context::ResolveContext as Ctx,
-  package_json::JSONMap,
+  package_json::{ExportsKeys, ImportsExportsEntry, ImportsExportsKind, ImportsExportsMap},
   path::{PathUtil, SLASH_START},
   specifier::Specifier,
   tsconfig::{ExtendsField, ProjectReference, TsConfig, is_relative_specifier},
@@ -1925,25 +1925,17 @@ impl ResolverInner {
     &'a self,
     package_url: &'a Utf8Path,
     subpath: &'a str,
-    exports: &'a JSONValue,
+    exports: ImportsExportsEntry<'a>,
     ctx: &'a mut Ctx,
   ) -> BoxFuture<'a, ResolveResult> {
     let fut = async move {
       let conditions = &self.options.condition_names;
+      let keys = exports.keys();
       // 1. If exports is an Object with both a key starting with "." and a key not starting with ".", throw an Invalid Package Configuration error.
-      if let JSONValue::Object(map) = exports {
-        let mut has_dot = false;
-        let mut without_dot = false;
-        for key in map.keys() {
-          let starts_with_dot_or_hash = key.starts_with(['.', '#']);
-          has_dot = has_dot || starts_with_dot_or_hash;
-          without_dot = without_dot || !starts_with_dot_or_hash;
-          if has_dot && without_dot {
-            return Err(ResolveError::InvalidPackageConfig(
-              package_url.join("package.json").into(),
-            ));
-          }
-        }
+      if keys == ExportsKeys::Mixed {
+        return Err(ResolveError::InvalidPackageConfig(
+          package_url.join("package.json").into(),
+        ));
       }
       // 2. If subpath is equal to ".", then
       // Note: subpath is not prepended with a dot when passed in.
@@ -1960,30 +1952,16 @@ impl ResolverInner {
           ));
         }
         // 1. Let mainExport be undefined.
-        let main_export = match exports {
+        let main_export = match exports.kind() {
           // 2. If exports is a String or Array, or an Object containing no keys starting with ".", then
-          JSONValue::String(_) | JSONValue::Array(_) => {
+          ImportsExportsKind::String(_) | ImportsExportsKind::Array(_) => {
             // 1. Set mainExport to exports.
             Some(exports)
           }
-          // 3. Otherwise if exports is an Object containing a "." property, then
-          JSONValue::Object(map) => {
-            // 1. Set mainExport to exports["."].
-            map.get(".").map_or_else(
-              || {
-                if map
-                  .keys()
-                  .any(|key| key.starts_with("./") || key.starts_with('#'))
-                {
-                  None
-                } else {
-                  Some(exports)
-                }
-              },
-              Some,
-            )
-          }
-          JSONValue::Static(_) => None,
+          ImportsExportsKind::Map(_) if keys == ExportsKeys::Conditions => Some(exports),
+          // A subpath map can only supply the root via its "." entry.
+          ImportsExportsKind::Map(map) => map.get("."),
+          ImportsExportsKind::Invalid => None,
         };
         // 4. If mainExport is not undefined, then
         if let Some(main_export) = main_export {
@@ -2004,16 +1982,11 @@ impl ResolverInner {
             return Ok(Some(path));
           }
         }
-      }
-      // 3. Otherwise, if exports is an Object and all keys of exports start with ".", then
-      if let JSONValue::Object(exports) = exports {
-        // 1. Let matchKey be the string "./" concatenated with subpath.
-        // Note: `package_imports_exports_resolve` does not require the leading dot.
-        let match_key = &subpath;
-        // 2. Let resolved be the result of PACKAGE_IMPORTS_EXPORTS_RESOLVE( matchKey, exports, packageURL, false, conditions).
+      } else if let (ExportsKeys::Subpaths, Some(exports)) = (keys, exports.as_map()) {
+        // A non-root request can only match an explicit subpath or a pattern.
         if let Some(path) = self
           .package_imports_exports_resolve(
-            match_key,
+            subpath,
             exports,
             package_url,
             /* is_imports */ false,
@@ -2096,7 +2069,7 @@ impl ResolverInner {
   async fn package_imports_exports_resolve(
     &self,
     match_key: &str,
-    match_obj: &JSONMap<'_>,
+    match_obj: ImportsExportsMap<'_>,
     package_url: &Utf8Path,
     is_imports: bool,
     conditions: &[String],
@@ -2128,10 +2101,10 @@ impl ResolverInner {
 
     let mut best_target = None;
     let mut best_match = "";
-    let mut best_key = String::new();
+    let mut best_key = "";
     // 2. Let expansionKeys be the list of keys of matchObj containing only a single "*", sorted by the sorting function PATTERN_KEY_COMPARE which orders in descending order of specificity.
     // 3. For each key expansionKey in expansionKeys, do
-    for (expansion_key, target) in match_obj {
+    for (expansion_key, target) in match_obj.iter() {
       if expansion_key.starts_with("./") || expansion_key.starts_with('#') {
         // 1. Let patternBase be the substring of expansionKey up to but excluding the first "*" character.
         if let Some((pattern_base, pattern_trailer)) = expansion_key.split_once('*') {
@@ -2143,22 +2116,22 @@ impl ResolverInner {
                         && (pattern_trailer.is_empty()
                         || (match_key.len() >= expansion_key.len()
                         && match_key.ends_with(pattern_trailer)))
-                        && Self::pattern_key_compare(&best_key, expansion_key).is_gt()
+                        && Self::pattern_key_compare(best_key, expansion_key).is_gt()
           {
             // 1. Let target be the value of matchObj[expansionKey].
             best_target = Some(target);
             // 2. Let patternMatch be the substring of matchKey starting at the index of the length of patternBase up to the length of matchKey minus the length of patternTrailer.
             best_match = &match_key[pattern_base.len()..match_key.len() - pattern_trailer.len()];
-            best_key = expansion_key.to_string();
+            best_key = expansion_key;
           }
         } else if expansion_key.ends_with('/')
-          && match_key.starts_with(&**expansion_key)
-          && Self::pattern_key_compare(&best_key, expansion_key).is_gt()
+          && match_key.starts_with(expansion_key)
+          && Self::pattern_key_compare(best_key, expansion_key).is_gt()
         {
           // TODO: [DEP0148] DeprecationWarning: Use of deprecated folder mapping "./dist/" in the "exports" field module resolution of the package at xxx/package.json.
           best_target = Some(target);
           best_match = &match_key[expansion_key.len()..];
-          best_key = expansion_key.to_string();
+          best_key = expansion_key;
         }
       }
     }
@@ -2167,7 +2140,7 @@ impl ResolverInner {
       return self
         .package_target_resolve(
           package_url,
-          &best_key,
+          best_key,
           best_target,
           Some(best_match),
           is_imports,
@@ -2186,7 +2159,7 @@ impl ResolverInner {
     &'a self,
     package_url: &'a Utf8Path,
     target_key: &'a str,
-    target: &'a JSONValue,
+    target: ImportsExportsEntry<'a>,
     pattern_match: Option<&'a str>,
     is_imports: bool,
     conditions: &'a [String],
@@ -2219,9 +2192,9 @@ impl ResolverInner {
         Ok(target)
       }
 
-      match target {
+      match target.kind() {
         // 1. If target is a String, then
-        JSONValue::String(target) => {
+        ImportsExportsKind::String(target) => {
           // 1. If target does not start with "./", then
           if !target.starts_with("./") {
             // 1. If isImports is false, or if target starts with "../" or "/", or if target is a valid URL, then
@@ -2260,13 +2233,12 @@ impl ResolverInner {
           return Ok(Some(value));
         }
         // 2. Otherwise, if target is a non-null Object, then
-        JSONValue::Object(target) => {
+        ImportsExportsKind::Map(target) => {
           // 1. If exports contains any index property keys, as defined in ECMA-262 6.1.7 Array Index, throw an Invalid Package Configuration error.
           // 2. For each property p of target, in object insertion order as,
           for (key, target_value) in target.iter() {
-            let key = key.to_string();
             // 1. If p equals "default" or conditions contains an entry for p, then
-            if key == "default" || conditions.contains(&key) {
+            if key == "default" || conditions.iter().any(|condition| condition == key) {
               // 1. Let targetValue be the value of the p property in target.
               // 2. Let resolved be the result of PACKAGE_TARGET_RESOLVE( packageURL, targetValue, patternMatch, isImports, conditions).
               let resolved = self
@@ -2291,7 +2263,7 @@ impl ResolverInner {
           return Ok(None);
         }
         // 3. Otherwise, if target is an Array, then
-        JSONValue::Array(targets) => {
+        ImportsExportsKind::Array(targets) => {
           // 1. If _target.length is zero, return null.
           if targets.is_empty() {
             // Note: return PackagePathNotExported has the same effect as return because there are no matches.
@@ -2328,7 +2300,7 @@ impl ResolverInner {
           // 3. Return or throw the last fallback resolution null return or error.
           // Note: see `resolved.is_err() && i == targets.len()`
         }
-        JSONValue::Static(_) => {}
+        ImportsExportsKind::Invalid => {}
       }
       // 4. Otherwise, if target is null, return null.
       Ok(None)
