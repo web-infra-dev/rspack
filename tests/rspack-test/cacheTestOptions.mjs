@@ -4,7 +4,51 @@ const excludes = {
 	normal: [],
 	config: [
 		// Existing bundle/compiler assertions fail in the compatibility suite.
-		/^loader\/context-module$/
+		/^loader\/context-module$/,
+
+		// ConsumeSharedModule rebuilds its fallback dependencies on restart, so
+		// these cases cannot reach 100% module cache reuse while #16561 is reverted.
+		/^assets\/shared-by-mf$/,
+		/^chunk-ids\/stable-chunk-ids-with-duplicate-chunks$/,
+		/^concatenate-modules\/consume-shared$/,
+		/^container-1-0\/consume-module-mjs-default-export$/,
+		/^container-1-5\/async-startup-static-import$/,
+		/^container-1-5\/consume-shared-output-module-without-chunk-loading$/,
+		/^container-1-5\/consume-shared-short-ranges$/,
+		/^container-1-5\/container-entry-overridables$/,
+		/^container-1-5\/exposed-overridables$/,
+		/^container-1-5\/fallback-context$/,
+		/^container-1-5\/manifest$/,
+		/^container-1-5\/manifest-disable-assets-analyze$/,
+		/^container-1-5\/manifest-entry-filter$/,
+		/^container-1-5\/manifest-file-name$/,
+		/^container-1-5\/manifest-prefix-singleton$/,
+		/^container-1-5\/manifest-required-version-range$/,
+		/^container-1-5\/provide-sharing-extra-data$/,
+		/^container-1-5\/remote-array-share-scope$/,
+		/^container-1-5\/runtime-plugin-with-params$/,
+		/^container-1-5\/runtime-plugin-with-used-exports$/,
+		/^container-1-5\/share-strategy$/,
+		/^container-1-5\/tree-shaking-shared-infer-mode$/,
+		/^container-1-5\/tree-shaking-shared-pnpm-versions$/,
+		/^container-1-5\/tree-shaking-shared-server-mode$/,
+		/^container\/container-entry-overridables$/,
+		/^container\/eager-consumes$/,
+		/^container\/exposed-overridables$/,
+		/^resolve\/mf-by-dependency-esm$/,
+		/^sharing\/consume-module-namespace$/,
+		/^sharing\/consume-multiple-versions$/,
+		/^sharing\/consume-self-reference$/,
+		/^sharing\/no-override-loaded$/,
+		/^sharing\/share-multiple-versions$/,
+		/^sharing\/share-plugin$/,
+		/^sharing\/share-plugin-dual-mode$/,
+		/^sharing\/share-plugin-monorepo$/,
+		/^sharing\/share-plugin-secondary-entry-point$/,
+		/^sharing\/tree-shaking-shared$/,
+		/^sri\/lazy-consume-shared-fallback$/,
+		/^sri\/mf$/,
+		/^tree-shaking\/side-effects-consume-shared$/
 	]
 };
 

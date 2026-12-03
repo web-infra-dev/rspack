@@ -7,10 +7,10 @@
       "stores": 0
     },
     "|Compilation/modules": {
-      "hits": 4,
-      "misses": 0,
-      "reused": 4,
-      "stores": 0
+      "hits": 3,
+      "misses": 1,
+      "reused": 3,
+      "stores": 1
     },
     "|meta": {
       "hits": 1,
@@ -28,6 +28,12 @@
       "hits": 3,
       "misses": 0,
       "reused": 3,
+      "stores": 0
+    },
+    "|rspack.SwcJsMinimizerRspackPlugin": {
+      "hits": 1,
+      "misses": 0,
+      "reused": 1,
       "stores": 0
     }
   }
