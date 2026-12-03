@@ -1284,16 +1284,35 @@ export default {
 - **Type:** `boolean`
 - **Default:** `true`
 
-Enable or disable renaming local `@keyframes` identifiers and their `animation` or `animation-name` usages.
+`animation` controls whether Rspack renames `@keyframes` animations declared in a CSS Module.
+
+By default, Rspack updates the animation name in both the `@keyframes` rule and the `animation` or `animation-name` property that uses it in the same module. In this development build of a project named `app`, both uses of `fade` get the same prefix.
+
+```diff title="motion.module.css"
+-@keyframes fade {
++@keyframes app-motion_module_css-fade {
+   from { opacity: 0; }
+   to { opacity: 1; }
+ }
+
+ dialog {
+-  animation: fade 200ms;
++  animation: app-motion_module_css-fade 200ms;
+ }
+```
+
+If a stylesheet uses `animation: fade 200ms` and defines no `@keyframes fade` of its own, the name `fade` stays as written. To share `fade` across stylesheets, set `animation` to `false` for the CSS Module that defines it.
 
 ```js title="rspack.config.mjs"
 export default {
   module: {
-    parser: {
-      'css/auto': {
-        animation: true,
+    rules: [
+      {
+        test: /[\\/]motion\.module\.css$/,
+        type: 'css/auto',
+        parser: { animation: false },
       },
-    },
+    ],
   },
 };
 ```
