@@ -41,7 +41,7 @@ Rspack 支持以下四种 CSS 模块类型，你可以手动进行配置：
 
 当使用 `type: 'css/global'` 时，`.button` 会保持全局，而 `.title` 因为被 `:local(...)` 包裹，会被重命名。
 
-生成的 CSS 大致如下：
+以项目 `app` 为例，下面是同一段 CSS 在开发模式下使用不同文件名和模块类型时的编译结果。
 
 <Tabs>
   <Tab label="css/auto style.css">
@@ -60,11 +60,11 @@ Rspack 支持以下四种 CSS 模块类型，你可以手动进行配置：
   <Tab label="css/auto style.module.css">
 
 ```css
-._button_hash {
+.app-style_module_css-button {
   color: red;
 }
 
-._title_hash {
+.app-style_module_css-title {
   color: blue;
 }
 ```
@@ -73,11 +73,11 @@ Rspack 支持以下四种 CSS 模块类型，你可以手动进行配置：
   <Tab label="css/module style.css">
 
 ```css
-._button_hash {
+.app-style_css-button {
   color: red;
 }
 
-._title_hash {
+.app-style_css-title {
   color: blue;
 }
 ```
@@ -90,7 +90,7 @@ Rspack 支持以下四种 CSS 模块类型，你可以手动进行配置：
   color: red;
 }
 
-._title_hash {
+.app-style_css-title {
   color: blue;
 }
 ```

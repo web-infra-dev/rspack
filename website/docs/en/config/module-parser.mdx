@@ -1322,9 +1322,9 @@ export default {
 - **Type:** `boolean`
 - **Default:** `true`
 
-`container` controls whether Rspack renames local container names declared with `container` or `container-name` in a CSS Module.
+`container` controls whether Rspack renames local containers declared with `container` or `container-name` in a CSS Module.
 
-By default, Rspack renames the container and updates any `@container` queries that use its name in the same module. For example, a development build of a project named `app` produces the following CSS.
+By default, Rspack rewrites the name in both the declaration and any matching `@container` queries in the same module. For example, in a development build of a project named `app`, both occurrences of `panel` get the same prefix.
 
 ```diff title="layout.module.css"
  section {
@@ -1340,9 +1340,7 @@ By default, Rspack renames the container and updates any `@container` queries th
  }
 ```
 
-Production builds use a hash for the container name by default.
-
-If a child component queries `panel` in a separate CSS Module, its query keeps the original name and cannot match the renamed container. Set `container` to `false` to keep the name `panel` across both modules.
+If a child component uses `@container panel` in a separate CSS Module, the query keeps the original name and no longer matches the parent’s container. Set `container` to `false` so both components can use the name `panel`.
 
 ### ["css/auto"].dashedIdents
 
@@ -1351,20 +1349,19 @@ If a child component queries `panel` in a separate CSS Module, its query keeps t
 
 `dashedIdents` controls whether Rspack renames CSS custom properties declared in a CSS Module.
 
-With the default setting (`true`) and `localIdentName` set to `demo-[local]`, Rspack compiles `button.module.css` as follows.
+For example, a development build of a project named `app` produces the following CSS for `button.module.css`.
 
 ```diff title="button.module.css"
--.button {
+ button {
 -  --accent: red;
 -  color: var(--accent);
-+.demo-button {
-+  --demo-accent: red;
-+  color: var(--demo-accent);
++  --app-button_module_css-accent: red;
++  color: var(--app-button_module_css-accent);
    background: var(--surface);
  }
 ```
 
-The module declares `--accent`, so Rspack renames it in both the declaration and `var(--accent)`. If the module also contains an `@property --accent` rule, Rspack updates the name there too. The module only reads `--surface`, so that name stays the same.
+Rspack renames `--accent` in both the declaration and `var(--accent)`. If the module also contains an `@property --accent` rule, Rspack updates the name there too. The module only reads `--surface`, so that name stays the same.
 
 Set `dashedIdents` to `false` if you need to use `--accent` by its original name in another stylesheet or in JavaScript.
 

@@ -41,7 +41,7 @@ With `type: 'css/module'`, `.button` and `.title` are local selectors and are re
 
 With `type: 'css/global'`, `.button` stays global, while `.title` is renamed because it is wrapped in `:local(...)`.
 
-The generated CSS would look like this:
+The examples below show how the same CSS compiles in development for a project named `app`, depending on the filename and module type.
 
 <Tabs>
   <Tab label="css/auto style.css">
@@ -60,11 +60,11 @@ The generated CSS would look like this:
   <Tab label="css/auto style.module.css">
 
 ```css
-._button_hash {
+.app-style_module_css-button {
   color: red;
 }
 
-._title_hash {
+.app-style_module_css-title {
   color: blue;
 }
 ```
@@ -73,11 +73,11 @@ The generated CSS would look like this:
   <Tab label="css/module style.css">
 
 ```css
-._button_hash {
+.app-style_css-button {
   color: red;
 }
 
-._title_hash {
+.app-style_css-title {
   color: blue;
 }
 ```
@@ -90,7 +90,7 @@ The generated CSS would look like this:
   color: red;
 }
 
-._title_hash {
+.app-style_css-title {
   color: blue;
 }
 ```
