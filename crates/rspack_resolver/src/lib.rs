@@ -99,7 +99,7 @@ use crate::{
   alias_trie::AliasTrie,
   cache::{Cache, CachedPath},
   context::ResolveContext as Ctx,
-  package_json::JSONMap,
+  package_json::{ExportsShape, JSONMap},
   path::{PathUtil, SLASH_START},
   specifier::Specifier,
   tsconfig::{ExtendsField, ProjectReference, TsConfig, is_relative_specifier},
@@ -1925,25 +1925,16 @@ impl ResolverInner {
     &'a self,
     package_url: &'a Utf8Path,
     subpath: &'a str,
-    exports: &'a JSONValue,
+    (exports, shape): (&'a JSONValue<'a>, ExportsShape),
     ctx: &'a mut Ctx,
   ) -> BoxFuture<'a, ResolveResult> {
     let fut = async move {
       let conditions = &self.options.condition_names;
       // 1. If exports is an Object with both a key starting with "." and a key not starting with ".", throw an Invalid Package Configuration error.
-      if let JSONValue::Object(map) = exports {
-        let mut has_dot = false;
-        let mut without_dot = false;
-        for key in map.keys() {
-          let starts_with_dot_or_hash = key.starts_with(['.', '#']);
-          has_dot = has_dot || starts_with_dot_or_hash;
-          without_dot = without_dot || !starts_with_dot_or_hash;
-          if has_dot && without_dot {
-            return Err(ResolveError::InvalidPackageConfig(
-              package_url.join("package.json").into(),
-            ));
-          }
-        }
+      if shape == ExportsShape::MixedKeys {
+        return Err(ResolveError::InvalidPackageConfig(
+          package_url.join("package.json").into(),
+        ));
       }
       // 2. If subpath is equal to ".", then
       // Note: subpath is not prepended with a dot when passed in.
@@ -1969,19 +1960,9 @@ impl ResolverInner {
           // 3. Otherwise if exports is an Object containing a "." property, then
           JSONValue::Object(map) => {
             // 1. Set mainExport to exports["."].
-            map.get(".").map_or_else(
-              || {
-                if map
-                  .keys()
-                  .any(|key| key.starts_with("./") || key.starts_with('#'))
-                {
-                  None
-                } else {
-                  Some(exports)
-                }
-              },
-              Some,
-            )
+            map
+              .get(".")
+              .or_else(|| (shape == ExportsShape::Main).then_some(exports))
           }
           JSONValue::Static(_) => None,
         };

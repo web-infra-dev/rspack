@@ -2606,7 +2606,10 @@ async fn test_cases() {
     .package_exports_resolve(
       "".into(),
       case.request,
-      &case.exports_field,
+      (
+        &case.exports_field,
+        crate::ExportsShape::of(&case.exports_field),
+      ),
       &mut Ctx::default(),
     )
     .await
