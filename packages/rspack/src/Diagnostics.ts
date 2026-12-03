@@ -149,6 +149,16 @@ export function createDiagnosticArray(adm: Diagnostics): RspackError[] {
     slice(start?: number, end?: number): RspackError[] {
       return adm.values().slice(start, end);
     },
+    some(
+      predicate: (
+        value: RspackError,
+        index: number,
+        array: RspackError[],
+      ) => unknown,
+      thisArg?: any,
+    ): boolean {
+      return adm.values().some(predicate, thisArg);
+    },
 
     // reduce
     reduce(

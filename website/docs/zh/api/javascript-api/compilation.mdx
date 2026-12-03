@@ -1011,6 +1011,8 @@ class WatchLocalConfigPlugin {
 
 获取构建期间产生的警告对象列表。
 
+`compilation.errors.some()` 和 `compilation.warnings.some()` 都会将诊断列表的快照作为第三个参数传给回调。在回调中修改原列表，下次调用时才会读取这些变化。
+
 <Collapse>
   <CollapsePanel
     className="collapse-code-panel"
