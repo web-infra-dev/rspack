@@ -1398,14 +1398,30 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `true`
 
-启用或禁用对本地 CSS function 名称及其使用处的重命名，例如 `@function --fn` 和 `--fn()`。
+`function` 控制 Rspack 是否重命名 CSS Module 中通过 `@function` 定义的 CSS 函数。
+
+下面的 `@function --spacing()` 定义了一个返回 `1rem` 的函数，按钮通过 `padding: --spacing()` 将这个值用作内边距。以项目 `app` 为例，开发模式下函数定义和调用处的名称会一起更新。
+
+```diff title="space.module.css"
+-@function --spacing() {
++@function --app-space_module_css-spacing() {
+   result: 1rem;
+ }
+
+ button {
+-  padding: --spacing();
++  padding: --app-space_module_css-spacing();
+ }
+```
+
+如果另一个样式表只调用了 `--spacing()`，调用处会保留原名。将 `function` 设为 `false`，其他样式表就能按原名调用这个函数。
 
 ```js title="rspack.config.mjs"
 export default {
   module: {
     parser: {
       'css/auto': {
-        function: true,
+        function: false,
       },
     },
   },

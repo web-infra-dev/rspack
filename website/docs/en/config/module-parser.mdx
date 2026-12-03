@@ -1399,14 +1399,30 @@ export default {
 - **Type:** `boolean`
 - **Default:** `true`
 
-Enable or disable renaming local CSS function names and their usages, such as `@function --fn` and `--fn()`.
+`function` controls whether Rspack renames CSS functions defined with `@function` in a CSS Module.
+
+In this example, `@function --spacing()` defines a function that returns `1rem`. The button uses `padding: --spacing()` to set its padding to that value. In a development build of a project named `app`, Rspack updates the function name in both places.
+
+```diff title="space.module.css"
+-@function --spacing() {
++@function --app-space_module_css-spacing() {
+   result: 1rem;
+ }
+
+ button {
+-  padding: --spacing();
++  padding: --app-space_module_css-spacing();
+ }
+```
+
+If another stylesheet only calls `--spacing()`, the call keeps the original name. Set `function` to `false` to preserve function names across stylesheets.
 
 ```js title="rspack.config.mjs"
 export default {
   module: {
     parser: {
       'css/auto': {
-        function: true,
+        function: false,
       },
     },
   },
