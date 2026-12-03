@@ -58,7 +58,7 @@ it("should tree-shake if its member call and strictThisContextOnImports is false
 	});
 	await import("../statical-dynamic-import/dir4/lib").then(m2 => {
 		expect(m2.b.f()).toBe(1);
-		expect(m2.b.usedExports).toEqual(["f", "usedExports"]);
+		expect(m2.b.usedExports).toEqual(true);
 		expect(m2.usedExports).toEqual(["b", "usedExports"]);
 	});
 })
