@@ -309,7 +309,7 @@ chunk Foo:       [page.js, shared.js]
 async chunk Bar: [shared.js]
 ```
 
-The following cache group allows `Bar` to be reused for `shared.js`. `minChunks: 2` requires the module to be shared by at least two chunks, and `minSize: 0` allows even a small module to be split when comparing with `reuseExistingChunk: false`:
+The following cache group allows `Bar` to be reused for `shared.js`. `minChunks: 2` requires the module to be shared by at least two chunks, and `minSize: 0` allows even a small module to be split:
 
 ```js title="rspack.config.mjs"
 export default {
@@ -332,8 +332,6 @@ export default {
 `Bar` already contains only `shared.js`. If it is eligible for reuse, Rspack removes this module from `Foo`, which then loads `Bar` to access it.
 
 With `reuseExistingChunk: false`, Rspack creates a new chunk for `shared.js`. The emptied `Bar` may be removed, so the resulting chunk names and filenames can change.
-
-For unnamed cache groups with `reuseExistingChunk: true` (such as the built-in `default` and `defaultVendors` groups), Rspack can also reuse an existing non-entry chunk below `minSize` when that chunk already contains the exact set of modules shared across multiple chunks, since reusing it creates no extra chunk files. Constraints such as `minSizeReduction`, `minRemainingSize`, `maxAsyncRequests`, and `maxInitialRequests` still apply.
 
 #### test
 

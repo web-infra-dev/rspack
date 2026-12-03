@@ -307,7 +307,7 @@ chunk Foo:       [page.js, shared.js]
 async chunk Bar: [shared.js]
 ```
 
-可以为 `shared.js` 设置下面的缓存组，允许复用 `Bar`。其中，`minChunks: 2` 要求模块至少被两个 chunk 共享，`minSize: 0` 让较小的模块在与下方 `reuseExistingChunk: false` 对比时也能参与拆分：
+可以为 `shared.js` 设置下面的缓存组，允许复用 `Bar`。其中，`minChunks: 2` 要求模块至少被两个 chunk 共享，`minSize: 0` 让较小的模块也能参与拆分：
 
 ```js title="rspack.config.mjs"
 export default {
@@ -330,8 +330,6 @@ export default {
 `Bar` 已经只包含 `shared.js`，满足复用条件时，Rspack 会从 `Foo` 中移除这个模块，让 `Foo` 加载 `Bar` 来获取它。
 
 如果改为 `reuseExistingChunk: false`，则会创建新 chunk 来存放 `shared.js`。清空后的 `Bar` 可能被删除，因此最终的 chunk 名称和文件名也可能变化。
-
-对于启用了 `reuseExistingChunk: true` 的未命名缓存组（例如内置的 `default` 和 `defaultVendors` 组），如果某个已有的非入口 chunk 恰好包含多个 chunk 共享的全部待抽离模块，由于复用它不会产生额外的 chunk 文件，Rspack 即使在模块体积小于 `minSize` 时也可以直接复用该 chunk（`minSizeReduction`、`minRemainingSize`、`maxAsyncRequests` 和 `maxInitialRequests` 等限制仍然生效）。
 
 #### test
 
