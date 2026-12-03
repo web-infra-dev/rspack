@@ -1333,7 +1333,7 @@ export default {
 };
 ```
 
-在视图过渡中，`customIdents` 控制 Rspack 是否重命名 `view-transition-name: hero` 中的 `hero`。如果名称以 `--` 开头，例如 `--hero`，则由 [`dashedIdents`](#cssautodashedidents) 控制。Rspack 2.3.5 及更早版本会保留这两种名称。
+从 Rspack 2.3.6 开始，`customIdents` 也控制视图过渡名称，例如 `view-transition-name: hero` 中的 `hero`。对于以 `--` 开头的名称，参见 [`dashedIdents`](#cssautodashedidents)。
 
 ### ["css/auto"].container
 
@@ -1365,7 +1365,7 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `true`
 
-`dashedIdents` 控制 Rspack 是否重命名 CSS Module 中声明的自定义属性。
+`dashedIdents` 控制 Rspack 是否重命名 CSS Module 中声明的自定义属性，例如 `--accent`。从 Rspack 2.3.6 开始，这个选项也控制以 `--` 开头的视图过渡名称，例如 `view-transition-name: --hero` 中的 `--hero`。
 
 以项目 `app` 为例，`button.module.css` 在开发模式下的编译结果如下。
 
@@ -1394,8 +1394,6 @@ export default {
   },
 };
 ```
-
-对于 `view-transition-name: --hero` 这样以 `--` 开头的视图过渡名称，Rspack 也会根据 `dashedIdents` 决定是否重命名。其他名称（如 `hero`）和版本差异见 [`customIdents`](#cssautocustomidents)。
 
 ### ["css/auto"].function
 
