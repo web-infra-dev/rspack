@@ -1403,7 +1403,7 @@ export default {
 
 `grid` controls whether Rspack renames grid areas defined with `grid-template-areas` in a CSS Module.
 
-By default, Rspack updates both the area names in `grid-template-areas` and their uses in `grid-area` in the same module. Here is the development output for a project named `app`.
+Here, `grid-template-areas` defines an area named `sidebar`, and `grid-area` places the `<aside>` element in it. In a development build of a project named `app`, Rspack renames `sidebar` in both places.
 
 ```diff title="layout.module.css"
  section {
@@ -1418,9 +1418,9 @@ By default, Rspack updates both the area names in `grid-template-areas` and thei
  }
 ```
 
-Grid lines named after an area follow its new name. For example, `sidebar-end` becomes `app-layout_module_css-sidebar-end`.
+In CSS Grid, `sidebar-end` refers to the end of the `sidebar` area. When Rspack renames the area, a reference to `sidebar-end` becomes `app-layout_module_css-sidebar-end`.
 
-If a child component uses `grid-area: sidebar` in a separate CSS Module, it keeps the name `sidebar` and no longer matches the area declared by the parent. Set `grid` to `false` to share the original name across modules.
+If a child component uses `grid-area: sidebar` in a separate CSS Module, that declaration keeps the name `sidebar` and no longer matches the parent’s area. Set `grid` to `false` so both components can use `sidebar`.
 
 ### ["css/auto"].pure
 

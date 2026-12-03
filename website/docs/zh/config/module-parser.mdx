@@ -1402,7 +1402,7 @@ export default {
 
 `grid` 控制 Rspack 是否重命名 CSS Module 中通过 `grid-template-areas` 定义的网格区域。
 
-默认情况下，Rspack 会同时改写 `grid-template-areas` 中的区域名和同一模块中引用它的 `grid-area`。以项目 `app` 为例，开发模式下的编译结果如下。
+下面的 `grid-template-areas` 定义了 `sidebar` 区域，`grid-area` 将 `<aside>` 元素放在这个区域。以项目 `app` 为例，开发模式下两处 `sidebar` 都会被重命名。
 
 ```diff title="layout.module.css"
  section {
@@ -1417,9 +1417,9 @@ export default {
  }
 ```
 
-区域名改变时，由它生成的网格线名也会随之更新。例如，`sidebar-end` 会变为 `app-layout_module_css-sidebar-end`。
+在 CSS Grid 中，可以用 `sidebar-end` 指定 `sidebar` 区域的结束位置。Rspack 重命名区域时，对 `sidebar-end` 的引用也会变为 `app-layout_module_css-sidebar-end`。
 
-如果子组件在另一个 CSS Module 中使用 `grid-area: sidebar`，它会保留原名 `sidebar`，匹配不到父组件声明的区域。将 `grid` 设为 `false`，父子组件就可以共用原来的区域名。
+如果子组件在另一个 CSS Module 中写 `grid-area: sidebar`，这里的 `sidebar` 会保留原名，匹配不到父组件定义的区域。将 `grid` 设为 `false`，父子组件就可以共用 `sidebar`。
 
 ### ["css/auto"].pure
 
