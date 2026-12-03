@@ -21,5 +21,42 @@ export default devtools.map((devtool, index): RspackOptions => ({
       EXPECT_NO_SOURCES: JSON.stringify(devtool.includes('nosources')),
       EXPECT_DEBUG_ID: JSON.stringify(devtool.endsWith('-debugids')),
     }),
+    {
+      apply(compiler) {
+        const { ConcatSource, OriginalSource, SourceMapSource } =
+          compiler.rspack.sources;
+        compiler.hooks.thisCompilation.tap(
+          'SingleSectionMap',
+          (compilation) => {
+            compilation.hooks.processAssets.tap(
+              {
+                name: 'SingleSectionMap',
+                stage: rspack.Compilation.PROCESS_ASSETS_STAGE_ADDITIONS,
+              },
+              () => {
+                const mapped = new OriginalSource(
+                  'globalThis.singleSection = 1;\n',
+                  'single-section.js',
+                );
+                const unmapped = new SourceMapSource('\n', 'unmapped.js', {
+                  version: 3,
+                  sources: [],
+                  names: [],
+                  mappings: '',
+                });
+                compilation.emitAsset(
+                  `bundle${index}.origin.js`,
+                  new ConcatSource(mapped, unmapped),
+                );
+                compilation.emitAsset(
+                  `bundle${index}.offset.js`,
+                  new ConcatSource("\n'🚀'; ", mapped, unmapped),
+                );
+              },
+            );
+          },
+        );
+      },
+    },
   ],
 }));

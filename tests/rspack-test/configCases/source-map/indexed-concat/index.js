@@ -59,3 +59,39 @@ it('resolves a mapped position after a UTF-16 surrogate pair', async () => {
     consumer.destroy();
   }
 });
+
+it('uses regular maps for single sections at the origin and after raw text', async () => {
+  for (const [kind, line, column] of [
+    ['origin', 1, 0],
+    ['offset', 2, "'🚀'; ".length],
+  ]) {
+    const asset = BUNDLE_FILENAME.replace(/\.js$/, `.${kind}.js`);
+    const filename = join(__dirname, asset);
+    const map = JSON.parse(readFileSync(filename + '.map', 'utf8'));
+    expect(map.sections).toBeUndefined();
+    expect(map.file).toBe(asset);
+    if (EXPECT_NO_SOURCES) {
+      expect(map.sourcesContent).toBeUndefined();
+    } else {
+      expect(map.sourcesContent).toEqual(['globalThis.singleSection = 1;\n']);
+    }
+    if (EXPECT_DEBUG_ID) {
+      expect(map.debugId).toEqual(expect.any(String));
+      expect(readFileSync(filename, 'utf8')).toContain(`//# debugId=${map.debugId}`);
+    }
+    const consumer = await new SourceMapConsumer(map);
+    try {
+      const original = consumer.originalPositionFor({ line, column });
+      expect(original.source).toMatch(/single-section\.js$/);
+      expect(original.line).toBe(1);
+      expect(original.column).toBe(0);
+      if (column) {
+        expect(
+          consumer.originalPositionFor({ line, column: column - 1 }).source,
+        ).toBeNull();
+      }
+    } finally {
+      consumer.destroy();
+    }
+  }
+});

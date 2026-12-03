@@ -70,8 +70,16 @@ impl IndexSourceMap {
     self.sections.iter_mut().map(|section| &mut section.map)
   }
 
-  /// Serialize an index map with optional asset metadata supplied by the caller.
+  /// Serialize with optional asset metadata, using a regular map for a single section.
   pub fn to_json(&self, file: Option<&str>, debug_id: Option<&str>) -> Result<String> {
+    if let [section] = self.sections() {
+      debug_assert!(section.offset == SectionOffset::default());
+      let mut map = section.map.clone();
+      map.set_file(file.map(BytesStr::from_str_slice));
+      map.set_debug_id(debug_id.map(BytesStr::from_str_slice));
+      return Ok(map.to_json());
+    }
+
     // Include space for each section's offset and the outer map fields.
     let capacity = 64
       + file.map_or(0, str::len)
@@ -187,5 +195,9 @@ fn collect_sections(source: &dyn Any, options: &MapOptions) -> Option<Vec<Source
     }
     offset.append(end);
   }
-  (mapped_sections > 1).then_some(sections)
+  // A single section can be serialized directly only if its mappings already
+  // use asset-relative coordinates. Otherwise Source::map applies the offset.
+  (mapped_sections > 1
+    || matches!(sections.as_slice(), [section] if section.offset == SectionOffset::default()))
+  .then_some(sections)
 }
