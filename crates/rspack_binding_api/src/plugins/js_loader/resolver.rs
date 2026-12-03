@@ -11,7 +11,7 @@ use rspack_core::{
 };
 use rspack_error::Result;
 use rspack_hook::plugin_hook;
-use rspack_paths::InternedPath;
+use rspack_paths::{AssertUtf8, InternedPath};
 use rspack_util::identifier::split_at_query_mark;
 
 use super::{JsLoaderRspackPlugin, JsLoaderRspackPluginInner};
@@ -19,7 +19,7 @@ use super::{JsLoaderRspackPlugin, JsLoaderRspackPluginInner};
 #[cacheable]
 #[derive(Debug)]
 pub struct JsLoader {
-  path: String,
+  path: InternedPath,
   query: Option<Box<str>>,
   #[cacheable(with=AsOption<AsRefStr>)]
   r#type: Option<Cow<'static, str>>,
@@ -29,9 +29,10 @@ pub struct JsLoader {
 #[cacheable_dyn]
 impl Loader<RunnerContext> for JsLoader {
   fn request(&self) -> Cow<'_, str> {
+    let path = self.path.as_path().assert_utf8().as_str();
     match self.query.as_deref() {
-      Some(query) => Cow::Owned(concat_string!(&self.path, query)),
-      None => Cow::Borrowed(&self.path),
+      Some(query) => Cow::Owned(concat_string!(path, query)),
+      None => Cow::Borrowed(path),
     }
   }
 
@@ -114,10 +115,10 @@ pub(crate) async fn resolve_loader(
         Vec::new()
       };
 
-      let path = path.into_string();
-      let r#type = if path.ends_with(".mjs") {
+      let path_str = path.as_str();
+      let r#type = if path_str.ends_with(".mjs") {
         Some(Cow::Borrowed("module"))
-      } else if path.ends_with(".cjs") {
+      } else if path_str.ends_with(".cjs") {
         Some(Cow::Borrowed("commonjs"))
       } else {
         description_data.as_ref().and_then(|data| {
@@ -128,11 +129,20 @@ pub(crate) async fn resolve_loader(
       };
       // Node's module loader can misread a namespaced drive path as just the drive.
       #[cfg(windows)]
-      let path = if rspack_paths::dos_device_path_prefix_len(&path) == 0 {
-        path
+      let loader_path = if rspack_paths::dos_device_path_prefix_len(path_str) == 0 {
+        build_dependencies
+          .first()
+          .cloned()
+          .unwrap_or_else(|| InternedPath::from(path.as_path()))
       } else {
-        rspack_paths::strip_dos_device_path_prefix(&path).into_owned()
+        let stripped = rspack_paths::strip_dos_device_path_prefix(path_str);
+        InternedPath::from(&*stripped)
       };
+      #[cfg(not(windows))]
+      let loader_path = build_dependencies
+        .first()
+        .cloned()
+        .unwrap_or_else(|| InternedPath::from(path.as_path()));
 
       // Favor an explicit loader query over an aliased query (webpack issue-3320).
       let query = if let Some(query) = explicit_query {
@@ -145,7 +155,7 @@ pub(crate) async fn resolve_loader(
           .map(|ident| concat_string!("??", ident.as_str()).into_boxed_str())
       };
       Ok(Some(Arc::new(JsLoader {
-        path,
+        path: loader_path,
         query,
         r#type,
         build_dependencies,
