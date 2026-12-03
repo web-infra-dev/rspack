@@ -838,6 +838,20 @@ impl ModuleGraph {
       .flatten()
   }
 
+  pub fn get_outgoing_deps_in_source_order(
+    &self,
+    module_identifier: &ModuleIdentifier,
+  ) -> Vec<DependencyId> {
+    let mut dependencies = Vec::new();
+    for id in self.get_outgoing_deps_in_order(module_identifier) {
+      if let Some(order) = self.dependency_by_id(id).source_order() {
+        dependencies.push((order, *id));
+      }
+    }
+    dependencies.sort_by_key(|(order, _)| *order);
+    dependencies.into_iter().map(|(_, id)| id).collect()
+  }
+
   #[inline]
   pub fn connection_by_dependency_id(
     &self,
