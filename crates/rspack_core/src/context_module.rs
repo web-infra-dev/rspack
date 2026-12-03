@@ -1397,10 +1397,14 @@ impl Module for ContextModule {
     }
     if let Some(specifiers) = &self.options.context_options.referenced_specifiers {
       id += " referencedExports: ";
-      id += &specifiers
-        .iter()
-        .map(ReferencedSpecifier::to_identifier_string)
-        .join(", ");
+      if specifiers.is_empty() {
+        id += "[]";
+      } else {
+        id += &specifiers
+          .iter()
+          .map(ReferencedSpecifier::to_identifier_string)
+          .join(", ");
+      }
     }
     if let Some(import) = &self.options.context_options.glob_import {
       id += " globImport: ";
@@ -1645,10 +1649,14 @@ fn create_identifier(options: &ContextModuleOptions, resource: Option<&str>) -> 
   }
   if let Some(specifiers) = &options.context_options.referenced_specifiers {
     id += "|referencedExports: ";
-    id += &specifiers
-      .iter()
-      .map(ReferencedSpecifier::to_identifier_string)
-      .join(", ");
+    if specifiers.is_empty() {
+      id += "[]";
+    } else {
+      id += &specifiers
+        .iter()
+        .map(ReferencedSpecifier::to_identifier_string)
+        .join(", ");
+    }
   }
   if let Some(import) = &options.context_options.glob_import {
     id += "|globImport: ";

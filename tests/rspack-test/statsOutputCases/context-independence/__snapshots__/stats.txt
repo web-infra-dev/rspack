@@ -1,6 +1,6 @@
 asset main-xxx.js xx KiB [emitted] [immutable] (name: main)
 asset 270-xxx.js xx bytes [emitted] [immutable]
-runtime modules xx KiB 9 modules
+runtime modules xx KiB 8 modules
 orphan modules xx bytes [orphan] 1 module
 cacheable modules xx bytes
   modules by path ./*.js xx bytes
@@ -12,7 +12,7 @@ Rspack x.x.x compiled successfully in X s
 
 asset main-xxx.js xx KiB [emitted] [immutable] (name: main)
 asset 270-xxx.js xx bytes [emitted] [immutable]
-runtime modules xx KiB 9 modules
+runtime modules xx KiB 8 modules
 orphan modules xx bytes [orphan] 1 module
 cacheable modules xx bytes
   modules by path ./*.js xx bytes
@@ -24,7 +24,7 @@ Rspack x.x.x compiled successfully in X s
 
 asset main-xxx.js xx KiB [emitted] [immutable] (name: main)
 asset 270-xxx.js xx bytes [emitted] [immutable]
-runtime modules xx KiB 9 modules
+runtime modules xx KiB 8 modules
 orphan modules xx bytes [orphan] 1 module
 cacheable modules xx bytes
   modules by path ./*.js xx bytes
@@ -36,7 +36,7 @@ Rspack x.x.x compiled successfully in X s
 
 asset main-xxx.js xx KiB [emitted] [immutable] (name: main)
 asset 270-xxx.js xx bytes [emitted] [immutable]
-runtime modules xx KiB 9 modules
+runtime modules xx KiB 8 modules
 orphan modules xx bytes [orphan] 1 module
 cacheable modules xx bytes
   modules by path ./*.js xx bytes
@@ -48,7 +48,7 @@ Rspack x.x.x compiled successfully in X s
 
 asset main-xxx.js xx KiB [emitted] [immutable] (name: main)
 asset 270-xxx.js xx bytes [emitted] [immutable]
-runtime modules xx KiB 9 modules
+runtime modules xx KiB 8 modules
 orphan modules xx bytes [orphan] 1 module
 cacheable modules xx bytes
   modules by path ./*.js xx bytes
@@ -60,7 +60,7 @@ Rspack x.x.x compiled successfully in X s
 
 asset main-xxx.js xx KiB [emitted] [immutable] (name: main)
 asset 270-xxx.js xx bytes [emitted] [immutable]
-runtime modules xx KiB 9 modules
+runtime modules xx KiB 8 modules
 orphan modules xx bytes [orphan] 1 module
 cacheable modules xx bytes
   modules by path ./*.js xx bytes

@@ -645,6 +645,17 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
       parser.add_warning(error.into());
     }
 
+    if !is_statical && !phase.is_source() && exports.is_none() {
+      let is_unused_result = if let Some(import_then) = import_then {
+        is_unused_import_then(parser, import_then)
+      } else {
+        parser.is_unused_expression(import_call_span)
+      };
+      if is_unused_result {
+        exports = Some(vec![]);
+      }
+    }
+
     let attributes = get_attributes_from_import_expr(parser.ast.ast, node);
     let param = parser.evaluate_expression(dyn_imported);
 
@@ -938,6 +949,42 @@ fn get_attributes_from_import_expr(
   get_value_by_obj_prop(ast, options, "with")
     .and_then(|expr| expr.as_object_expression(ast))
     .map(|object| get_attributes(ast, object))
+}
+
+fn is_unused_import_then(parser: &mut JavascriptParser, import_then: CallExpression) -> bool {
+  let ast = parser.ast.ast;
+  let Some(first_arg) = ast.first(import_then.arguments(ast)) else {
+    // `import(...).then()` passes through the resolved namespace to the returned promise.
+    return parser.is_unused_expression(import_then.span(ast));
+  };
+  let Some(fulfilled_callback) = first_arg.as_expr(ast) else {
+    // Spread argument `import(...).then(...args)` may pass any callback.
+    return false;
+  };
+  match ast.expr_data(fulfilled_callback) {
+    // A 0-parameter arrow callback cannot consume the resolved namespace object
+    // (arrow functions do not bind `arguments`), and `.then()` resolves to the
+    // callback's return value instead.
+    ExprData::ArrowFunctionExpression(function) => {
+      let params = function.params(ast);
+      params.items(ast).is_empty() && params.rest(ast).is_none()
+    }
+    // A 0-parameter non-arrow callback cannot consume the resolved namespace
+    // object unless it references `arguments`.
+    ExprData::Function(function) => {
+      let params = function.params(ast);
+      params.items(ast).is_empty()
+        && params.rest(ast).is_none()
+        && !function_uses_arguments(ast, function)
+    }
+    // Non-callable nullish values (`null`, `undefined`, `void ...`) pass through
+    // the resolved namespace to the returned promise, so exports are unused only
+    // when the `.then(...)` call itself is unused.
+    _ if parser.is_unused_expression(import_then.span(ast)) => {
+      parser.evaluate_expression(fulfilled_callback).as_nullish() == Some(true)
+    }
+    _ => false,
+  }
 }
 
 fn get_fulfilled_callback_namespace_obj(

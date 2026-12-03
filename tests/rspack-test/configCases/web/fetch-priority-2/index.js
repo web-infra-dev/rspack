@@ -1,5 +1,5 @@
 it("should set fetchPriority", () => {
-	import(/* webpackFetchPriority: "high" */ "./a");
+	expect(import(/* webpackFetchPriority: "high" */ "./a")).toBeDefined();
 	expect(document.head.children).toHaveLength(4);
 	const script1 = document.head.children[2];
 	expect(script1.getAttribute("fetchpriority")).toBe("high");

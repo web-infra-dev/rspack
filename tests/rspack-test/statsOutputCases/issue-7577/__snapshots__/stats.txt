@@ -24,7 +24,7 @@ asset c-runtime~main-xxx.js xx KiB [emitted] [immutable] (name: runtime~main)
 asset c-main-xxx.js xx bytes [emitted] [immutable] (name: main)
 asset c-vendors-node_modules_vendor_js-xxx.js xx bytes [emitted] [immutable] (id hint: vendors)
 Entrypoint main xx KiB = c-runtime~main-xxx.js xx KiB c-all-c_js-xxx.js xx bytes c-main-xxx.js xx bytes
-runtime modules xx KiB 11 modules
+runtime modules xx KiB 10 modules
 cacheable modules xx bytes
   ./c.js xx bytes [built] [code generated]
   ./b.js xx bytes [built] [code generated]

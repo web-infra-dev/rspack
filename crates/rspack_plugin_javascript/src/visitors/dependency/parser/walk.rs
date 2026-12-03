@@ -452,14 +452,14 @@ impl JavascriptParser<'_> {
             this.prev_statement = None;
             this.walk_variable_declaration(decl);
           }
-          ForStatementInitData::Expr(expr) => this.walk_expression(expr),
+          ForStatementInitData::Expr(expr) => this.walk_unused_expression(expr),
         }
       }
       if let Some(test) = stmt.test(ast) {
         this.walk_expression(test)
       }
       if let Some(update) = stmt.update(ast) {
-        this.walk_expression(update)
+        this.walk_unused_expression(update)
       }
       this.walk_loop_body(stmt.body(ast));
     });
@@ -624,7 +624,7 @@ impl JavascriptParser<'_> {
   }
 
   fn walk_expression_statement(&mut self, stmt: ExpressionStatement) {
-    self.walk_expression(stmt.expression(self.ast.ast));
+    self.walk_unused_expression(stmt.expression(self.ast.ast));
   }
 
   pub fn walk_expression(&mut self, expr: Expr) {
@@ -927,7 +927,11 @@ impl JavascriptParser<'_> {
       }
     };
     // TODO: expr.arg belongs chain_expression
-    self.walk_expression(argument)
+    if expr.operator(ast) == UnaryOperator::Void {
+      self.walk_unused_expression(argument)
+    } else {
+      self.walk_expression(argument)
+    }
   }
 
   fn walk_this_expression(&mut self, expr: ThisExpression) {
@@ -952,19 +956,31 @@ impl JavascriptParser<'_> {
   fn walk_sequence_expression(&mut self, expr: SequenceExpression) {
     let ast = self.ast.ast;
     let expressions = expr.expressions(ast);
+    let is_unused = self.is_unused_expression(expr.span(ast));
+    let last_idx = expressions.len().saturating_sub(1);
     if self.is_statement_level_expression(expr.span(ast))
       && let Some(old) = self.statement_path.pop()
     {
       let prev = self.prev_statement;
-      for expression in ast.nodes(expressions) {
+      for (idx, expression) in ast.nodes(expressions).enumerate() {
         self.statement_path.push(expression.span(ast).into());
-        self.walk_expression(expression);
+        if is_unused || idx < last_idx {
+          self.walk_unused_expression(expression);
+        } else {
+          self.walk_expression(expression);
+        }
         self.prev_statement = self.statement_path.pop();
       }
       self.prev_statement = prev;
       self.statement_path.push(old);
     } else {
-      self.walk_expressions(ast.nodes(expressions));
+      for (idx, expression) in ast.nodes(expressions).enumerate() {
+        if is_unused || idx < last_idx {
+          self.walk_unused_expression(expression);
+        } else {
+          self.walk_expression(expression);
+        }
+      }
     }
   }
 
@@ -1222,6 +1238,14 @@ impl JavascriptParser<'_> {
 
   fn walk_conditional_expression(&mut self, expr: ConditionalExpression) {
     let ast = self.ast.ast;
+    let is_unused = self.is_unused_expression(expr.span(ast));
+    let walk_branch = |parser: &mut Self, branch: Expr| {
+      if is_unused {
+        parser.walk_unused_expression(branch);
+      } else {
+        parser.walk_expression(branch);
+      }
+    };
     let test = expr.test(ast);
     let consequent = expr.consequent(ast);
     let alternate = expr.alternate(ast);
@@ -1231,9 +1255,9 @@ impl JavascriptParser<'_> {
 
     if let Some(result) = result {
       if result {
-        self.walk_expression(consequent);
+        walk_branch(self, consequent);
       } else {
-        self.walk_expression(alternate);
+        walk_branch(self, alternate);
       }
     } else {
       let guard = self.collect_dependencies_in_branch_guard(|parser| {
@@ -1251,17 +1275,17 @@ impl JavascriptParser<'_> {
 
       if let Some(guard) = &guard {
         self.with_branch_guard(DependencyBranchGuard::new(guard.clone()), |this| {
-          this.walk_expression(consequent)
+          walk_branch(this, consequent)
         });
       } else {
-        self.walk_expression(consequent);
+        walk_branch(self, consequent);
       }
       if let Some(guard) = guard {
         self.with_branch_guard(DependencyBranchGuard::new(guard.not()), |this| {
-          this.walk_expression(alternate)
+          walk_branch(this, alternate)
         });
       } else {
-        self.walk_expression(alternate);
+        walk_branch(self, alternate);
       }
     }
   }
@@ -1769,7 +1793,17 @@ impl JavascriptParser<'_> {
     }
 
     if let Some(member) = callee_member {
-      self.walk_expression(member.object(ast));
+      if self.is_unused_expression(expr.span(ast))
+        && !member.computed(ast)
+        && matches!(
+          Self::property_key_name(ast, member.property(ast)),
+          Some("catch" | "finally")
+        )
+      {
+        self.walk_unused_expression(member.object(ast));
+      } else {
+        self.walk_expression(member.object(ast));
+      }
       if member.computed(ast)
         && let PropertyKeyData::Expr(property) = ast.property_key_data(member.property(ast))
       {
@@ -1835,23 +1869,32 @@ impl JavascriptParser<'_> {
 
   fn walk_logical_expression(&mut self, expr: LogicalExpression) {
     let ast = self.ast.ast;
+    let is_unused = self.is_unused_expression(expr.span(ast));
+    let walk_right = |parser: &mut Self, right: Expr| {
+      if is_unused {
+        parser.walk_unused_expression(right);
+      } else {
+        parser.walk_expression(right);
+      }
+    };
     if let Some(keep_right) = self.plugin_drive().expression_logical_operator(self, expr) {
       if keep_right {
-        self.walk_expression(expr.right(ast));
+        walk_right(self, expr.right(ast));
       }
       return;
     }
 
+    let left = expr.left(ast);
+    let right = expr.right(ast);
     let left_must_be_truthy = match expr.operator(ast) {
       LogicalOperator::And => true,
       LogicalOperator::Or => false,
       LogicalOperator::NullishCoalescing => {
-        self.walk_left_right_expression(expr.left(ast), expr.right(ast));
+        self.walk_expression(left);
+        walk_right(self, right);
         return;
       }
     };
-    let left = expr.left(ast);
-    let right = expr.right(ast);
     let guard = self.collect_dependencies_in_branch_guard(|parser| {
       parser.walk_expression(left);
       if parser
@@ -1866,10 +1909,10 @@ impl JavascriptParser<'_> {
     });
     if let Some(guard) = guard {
       self.with_branch_guard(DependencyBranchGuard::new(guard), |parser| {
-        parser.walk_expression(right);
+        walk_right(parser, right);
       });
     } else {
-      self.walk_expression(right);
+      walk_right(self, right);
     }
   }
 
@@ -1904,10 +1947,15 @@ impl JavascriptParser<'_> {
   }
 
   fn walk_await_expression(&mut self, expr: AwaitExpression) {
+    let ast = self.ast.ast;
     if self.is_top_level_scope() {
       self.plugin_drive().top_level_await_expr(self, expr);
     }
-    self.walk_expression(expr.argument(self.ast.ast));
+    if self.is_unused_expression(expr.span(ast)) {
+      self.walk_unused_expression(expr.argument(ast));
+    } else {
+      self.walk_expression(expr.argument(ast));
+    }
   }
 
   fn walk_identifier(&mut self, identifier: IdentifierReference) {
