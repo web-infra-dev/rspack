@@ -226,6 +226,7 @@ impl Source for ConcatSource {
       return None;
     }
     IndexSourceMap::from_children(self.children(), options)
+      .or_else(|| self.map(options).map(IndexSourceMap::from_regular))
   }
 
   fn to_writer(&self, writer: &mut dyn std::io::Write) -> std::io::Result<()> {

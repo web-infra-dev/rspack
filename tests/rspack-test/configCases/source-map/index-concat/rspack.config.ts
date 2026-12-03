@@ -44,6 +44,25 @@ export default devtools.map((devtool, index): RspackOptions => ({
                   names: [],
                   mappings: '',
                 });
+                const leafText = 'globalThis.leaf = 1;\n';
+                compilation.emitAsset(
+                  `bundle${index}.leaf.js`,
+                  new SourceMapSource(
+                    leafText,
+                    'leaf.js',
+                    JSON.stringify({
+                      version: 3,
+                      file: 'original-output.js',
+                      sources: ['leaf-input.js'],
+                      sourcesContent: [leafText],
+                      names: [],
+                      mappings: 'AAAA',
+                      sourceRoot: 'original/',
+                      debugId: '01234567-89ab-cdef-0123-456789abcdef',
+                      ignoreList: [0],
+                    }),
+                  ),
+                );
                 compilation.emitAsset(
                   `bundle${index}.origin.js`,
                   new ConcatSource(mapped, unmapped),

@@ -48,10 +48,12 @@ impl RawIndexMapSource {
       // Without original text to share, keep just the serialized bytes.
       return Ok(RawStringSource::from(map.to_json(Some(file), debug_id)?).boxed());
     }
-    if let [section] = map.sections() {
-      let mut map = section.map.clone();
+    if map.sections().len() == 1 {
+      let mut map = map.into_regular().expect("single section");
       map.set_file(Some(BytesStr::from_str_slice(file)));
-      map.set_debug_id(debug_id.map(BytesStr::from_str_slice));
+      if let Some(debug_id) = debug_id {
+        map.set_debug_id(Some(BytesStr::from_str_slice(debug_id)));
+      }
       return Ok(RawRegularMapSource::new(map).boxed());
     }
 

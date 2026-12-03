@@ -95,3 +95,21 @@ it('uses regular maps for single sections at the origin and after raw text', asy
     }
   }
 });
+
+it('preserves the original metadata of a single source map', () => {
+  const asset = BUNDLE_FILENAME.replace(/\.js$/, '.leaf.js');
+  const filename = join(__dirname, asset);
+  const map = JSON.parse(readFileSync(filename + '.map', 'utf8'));
+  expect(map.sections).toBeUndefined();
+  expect(map.file).toBe(asset);
+  expect(map.sourceRoot).toBe('original/');
+  expect(map.ignoreList).toEqual([0]);
+  expect(map.sourcesContent).toEqual(
+    EXPECT_NO_SOURCES ? undefined : ['globalThis.leaf = 1;\n'],
+  );
+  if (EXPECT_DEBUG_ID) {
+    expect(readFileSync(filename, 'utf8')).toContain(`//# debugId=${map.debugId}`);
+  } else {
+    expect(map.debugId).toBe('01234567-89ab-cdef-0123-456789abcdef');
+  }
+});

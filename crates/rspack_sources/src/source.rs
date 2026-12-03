@@ -166,11 +166,14 @@ pub trait Source: StreamChunks + DynHash + AsAny + DynEq + fmt::Debug + Sync + S
   /// Writes the source into a writer, preferably a `std::io::BufWriter<std::io::Write>`.
   fn to_writer(&self, writer: &mut dyn std::io::Write) -> std::io::Result<()>;
 
-  /// Collect independent maps from the source tree, preserving concatenation boundaries.
-  /// A single section at the origin can be reused as a regular map.
-  /// Returns `None` when independent sections are unavailable or column mappings are disabled.
-  fn index_map(&self, _options: &MapOptions) -> Option<IndexSourceMap> {
-    None
+  /// Collect independent maps with generated offsets.
+  /// The default implementation wraps the regular map in a section at the origin.
+  /// Returns `None` when no map is available or column mappings are disabled.
+  fn index_map(&self, options: &MapOptions) -> Option<IndexSourceMap> {
+    if !options.columns {
+      return None;
+    }
+    self.map(options).map(IndexSourceMap::from_regular)
   }
 }
 

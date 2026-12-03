@@ -111,9 +111,11 @@ pub type BoxSource = Arc<dyn Source>;
 | `update_hash()`      | structural hash                         | cached by `CachedSource`                            |
 | `to_writer()`        | incremental byte output                 | preferred for emission                              |
 
-`ConcatSource::index_map()` starts collection from its children and `CachedSource::index_map()`
-forwards to its inner source. The collector expands nested concatenations and cache wrappers in
-one traversal so section offsets and generated-only gaps are computed in bundle order.
+The default `Source::index_map()` represents an available regular map as a single section at the
+origin. `ConcatSource::index_map()` tries to preserve its child boundaries before using its regular
+map. `CachedSource::index_map()` forwards to its inner source. The collector expands nested
+concatenations and cache wrappers in bundle order to compute section offsets and generated-only
+gaps. DevTool can extract a single section's regular map before applying asset metadata.
 
 For every implementation:
 

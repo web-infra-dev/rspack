@@ -45,37 +45,81 @@ pub struct SourceMapSection {
   pub map: SourceMap,
 }
 
-/// An ordered set of independent maps for concatenated generated text.
+enum Sections {
+  Single(SourceMapSection),
+  Multiple(Vec<SourceMapSection>),
+}
+
+/// An ordered set of independent maps with their generated offsets.
 pub struct IndexSourceMap {
-  sections: Vec<SourceMapSection>,
+  sections: Sections,
 }
 
 impl IndexSourceMap {
+  pub(crate) fn from_regular(map: SourceMap) -> Self {
+    Self {
+      sections: Sections::Single(SourceMapSection {
+        offset: SectionOffset::default(),
+        map,
+      }),
+    }
+  }
+
   pub(crate) fn from_children(children: &[BoxSource], options: &MapOptions) -> Option<Self> {
-    collect_sections(children, options).map(|sections| Self { sections })
+    let mut sections = collect_sections(children, options)?;
+    if sections.len() == 1 {
+      return Some(Self::from_regular(sections.pop().expect("one section").map));
+    }
+    Some(Self {
+      sections: Sections::Multiple(sections),
+    })
   }
 
   /// Get the sections in generated order.
   pub fn sections(&self) -> &[SourceMapSection] {
-    &self.sections
+    match &self.sections {
+      Sections::Single(section) => std::slice::from_ref(section),
+      Sections::Multiple(sections) => sections,
+    }
+  }
+
+  /// Extract a single map whose mappings already use asset-relative coordinates.
+  pub fn into_regular(self) -> Option<SourceMap> {
+    match self.sections {
+      Sections::Single(section) => Some(section.map),
+      Sections::Multiple(_) => None,
+    }
   }
 
   pub(crate) fn into_sections(self) -> Vec<SourceMapSection> {
-    self.sections
+    match self.sections {
+      Sections::Single(section) => vec![section],
+      Sections::Multiple(sections) => sections,
+    }
   }
 
   /// Update metadata within each section's map without changing section positions.
   pub fn section_maps_mut(&mut self) -> impl Iterator<Item = &mut SourceMap> {
-    self.sections.iter_mut().map(|section| &mut section.map)
+    let sections = match &mut self.sections {
+      Sections::Single(section) => std::slice::from_mut(section),
+      Sections::Multiple(sections) => sections.as_mut_slice(),
+    };
+    sections.iter_mut().map(|section| &mut section.map)
   }
 
   /// Serialize with optional asset metadata, using a regular map for a single section.
   pub fn to_json(&self, file: Option<&str>, debug_id: Option<&str>) -> Result<String> {
     if let [section] = self.sections() {
-      debug_assert!(section.offset == SectionOffset::default());
+      if file.is_none() && debug_id.is_none() {
+        return Ok(section.map.to_json());
+      }
       let mut map = section.map.clone();
-      map.set_file(file.map(BytesStr::from_str_slice));
-      map.set_debug_id(debug_id.map(BytesStr::from_str_slice));
+      if let Some(file) = file {
+        map.set_file(Some(BytesStr::from_str_slice(file)));
+      }
+      if let Some(debug_id) = debug_id {
+        map.set_debug_id(Some(BytesStr::from_str_slice(debug_id)));
+      }
       return Ok(map.to_json());
     }
 
@@ -84,7 +128,7 @@ impl IndexSourceMap {
       + file.map_or(0, str::len)
       + debug_id.map_or(0, str::len)
       + self
-        .sections
+        .sections()
         .iter()
         .map(|section| 60 + section.map.json_size_hint())
         .sum::<usize>();
