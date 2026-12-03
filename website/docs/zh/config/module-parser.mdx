@@ -1302,7 +1302,10 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `true`
 
-`customIdents` 控制 Rspack 是否重命名 CSS Module 中按 CSS 语法属于 `<custom-ident>` 的名称，例如 `@counter-style thumbs` 中的 `thumbs`。对于 `view-transition-name`，`hero` 和 `--hero` 都属于这一类型。
+`customIdents` 控制 Rspack 是否重命名 CSS Module 中的计数器样式名、视图过渡名等自定义名称。CSS 将这些名称的类型定义为 `<custom-ident>`。
+
+- **计数器样式**通过 `@counter-style` 定义，可以在 `list-style-type` 或简写属性 `list-style` 中使用。
+- **视图过渡**可以在 `view-transition-name`、`view-transition-class` 和 `view-transition-group` 中使用自定义名称。在 `view-transition-name` 中，`hero` 和 `--hero` 都属于这一类型。
 
 下面的 `@counter-style thumbs` 定义了一种计数器样式，用 👍 作为列表标记。列表通过 `list-style-type: thumbs` 使用这个样式。以项目 `app` 为例，开发模式下两处 `thumbs` 都会被重命名。
 
@@ -1363,7 +1366,12 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `true`
 
-`dashedIdents` 控制 Rspack 是否重命名 CSS Module 中按 CSS 语法必须以 `--` 开头的名称。这类名称称为 `<dashed-ident>`，例如自定义属性名 `--accent`，以及 `@font-palette-values --brand` 中的字体调色板名 `--brand`。
+`dashedIdents` 控制 Rspack 是否重命名 CSS Module 中按 CSS 语法必须以 `--` 开头的名称。这类名称的类型是 `<dashed-ident>`。
+
+- **自定义属性**如 `--accent`，可以通过 `@property --accent` 注册，通过 `var(--accent)` 读取。
+- **字体调色板**通过 `@font-palette-values --brand` 定义，通过 `font-palette: --brand` 选用。
+
+CSS 也要求锚点名称（`anchor-name`）和时间线名称（`scroll-timeline-name`、`view-timeline-name`）以 `--` 开头。在 Rspack 2.3.6 中，无论此选项是否开启，这些名称都会保留原样。
 
 以项目 `app` 为例，`button.module.css` 在开发模式下的编译结果如下。
 

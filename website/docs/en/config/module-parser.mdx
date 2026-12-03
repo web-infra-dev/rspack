@@ -1303,7 +1303,10 @@ export default {
 - **Type:** `boolean`
 - **Default:** `true`
 
-`customIdents` controls how Rspack scopes names that CSS defines as `<custom-ident>` in a CSS Module. One example is `thumbs` in `@counter-style thumbs`. For `view-transition-name`, both `hero` and `--hero` are values of this type.
+`customIdents` controls how Rspack scopes custom names such as counter styles and view transition names in a CSS Module. CSS uses `<custom-ident>` for these names.
+
+- **Counter styles** are defined with `@counter-style` and used in `list-style-type` or the `list-style` shorthand.
+- **View transitions** use custom names in `view-transition-name`, `view-transition-class`, and `view-transition-group`. Both `hero` and `--hero` in `view-transition-name` are values of this type.
 
 In this example, `@counter-style thumbs` defines a counter style that uses 👍 as the list marker. The list selects that style with `list-style-type: thumbs`. In a development build of a project named `app`, Rspack renames `thumbs` in both places.
 
@@ -1364,7 +1367,12 @@ If a child component uses `@container panel` in a separate CSS Module, the query
 - **Type:** `boolean`
 - **Default:** `true`
 
-`dashedIdents` controls how Rspack scopes names in a CSS Module when the CSS syntax requires a `<dashed-ident>`. These names must start with `--`. Examples include the custom property `--accent` and the font palette `--brand` in `@font-palette-values --brand`.
+`dashedIdents` controls how Rspack scopes names in a CSS Module when the CSS syntax requires a `<dashed-ident>`. These names must start with `--`.
+
+- **Custom properties** such as `--accent` can be registered with `@property --accent` and read with `var(--accent)`.
+- **Font palettes** are defined with `@font-palette-values --brand` and selected with `font-palette: --brand`.
+
+CSS also requires dashed names for anchors (`anchor-name`) and named timelines (`scroll-timeline-name`, `view-timeline-name`). Rspack 2.3.6 preserves these names with either setting.
 
 For example, a development build of a project named `app` produces the following CSS for `button.module.css`.
 
