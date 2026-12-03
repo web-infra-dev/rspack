@@ -1398,18 +1398,16 @@ In this example, `@function --spacing()` defines a function that returns `1rem`.
  }
 ```
 
-If another stylesheet only calls `--spacing()`, the call keeps the original name. To make that call work, set `function` to `false` for the CSS Module that defines `--spacing()`.
+If another stylesheet only calls `--spacing()`, the call keeps the original name. Set `function` to `false` to preserve function names across stylesheets.
 
 ```js title="rspack.config.mjs"
 export default {
   module: {
-    rules: [
-      {
-        test: /[\\/]space\.module\.css$/,
-        type: 'css/auto',
-        parser: { function: false },
+    parser: {
+      'css/auto': {
+        function: false,
       },
-    ],
+    },
   },
 };
 ```
