@@ -1421,6 +1421,20 @@ export default {
 
 如果子组件在另一个 CSS Module 中写 `grid-area: sidebar`，这里的 `sidebar` 会保留原名，匹配不到父组件定义的区域。将 `grid` 设为 `false`，父子组件就可以共用 `sidebar`。
 
+```js title="rspack.config.mjs"
+export default {
+  module: {
+    rules: [
+      {
+        test: /[\\/]layout\.module\.css$/,
+        type: 'css/auto',
+        parser: { grid: false },
+      },
+    ],
+  },
+};
+```
+
 ### ["css/auto"].pure
 
 - **类型：** `boolean`
