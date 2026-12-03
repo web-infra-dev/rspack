@@ -37,7 +37,7 @@ export default defineConfig({
     },
   },
   plugins: [
-    new rspack.experiments.LegacyCssChunkingPlugin(),
+    new rspack.experiments.CssCompatPlugin(),
     definePlugin({
       apply(compiler) {
         compiler.hooks.done.tap('ASSERT_MAX_SIZE', (stats) => {

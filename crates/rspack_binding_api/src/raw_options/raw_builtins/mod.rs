@@ -58,7 +58,7 @@ use rspack_plugin_circular_dependencies::{
 };
 use rspack_plugin_copy::{CopyRspackPlugin, CopyRspackPluginOptions};
 use rspack_plugin_css::CssPlugin;
-use rspack_plugin_css_chunking::{CssChunkingPlugin, LegacyCssChunkingPlugin};
+use rspack_plugin_css_chunking::{CssChunkingPlugin, CssCompatPlugin};
 use rspack_plugin_devtool::{
   EvalDevToolModulePlugin, EvalSourceMapDevToolPlugin, SourceMapDevToolModuleOptionsPlugin,
   SourceMapDevToolModuleOptionsPluginOptions, SourceMapDevToolPlugin,
@@ -124,7 +124,7 @@ use self::{
   },
   raw_context_replacement::RawContextReplacementPluginOptions,
   raw_copy::RawCopyRspackPluginOptions,
-  raw_css_chunking::{RawCssChunkingPluginOptions, RawLegacyCssChunkingPluginOptions},
+  raw_css_chunking::{RawCssChunkingPluginOptions, RawCssCompatPluginOptions},
   raw_css_extract::RawCssExtractPluginOption,
   raw_dll::{RawDllEntryPluginOptions, RawLibManifestPluginOptions},
   raw_html::RawHtmlRspackPluginOptions,
@@ -267,7 +267,7 @@ pub enum BuiltinPluginName {
   ModuleInfoHeaderPlugin,
   HttpUriPlugin,
   CssChunkingPlugin,
-  LegacyCssChunkingPlugin,
+  CssCompatPlugin,
 
   // react server components
   RscServerPlugin,
@@ -974,10 +974,10 @@ impl<'a> BuiltinPlugin<'a> {
           .map_err(|report| napi::Error::from_reason(report.to_string()))?;
         plugins.push(CssChunkingPlugin::new(options.into()).boxed());
       }
-      BuiltinPluginName::LegacyCssChunkingPlugin => {
-        let options = downcast_into::<RawLegacyCssChunkingPluginOptions>(self.options)
+      BuiltinPluginName::CssCompatPlugin => {
+        let options = downcast_into::<RawCssCompatPluginOptions>(self.options)
           .map_err(|report| napi::Error::from_reason(report.to_string()))?;
-        plugins.push(LegacyCssChunkingPlugin::new(options.into()).boxed());
+        plugins.push(CssCompatPlugin::new(options.into()).boxed());
       }
       BuiltinPluginName::RscServerPlugin => {
         #[cfg(not(feature = "browser"))]

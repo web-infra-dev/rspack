@@ -578,7 +578,7 @@ export declare enum BuiltinPluginName {
   ModuleInfoHeaderPlugin = 'ModuleInfoHeaderPlugin',
   HttpUriPlugin = 'HttpUriPlugin',
   CssChunkingPlugin = 'CssChunkingPlugin',
-  LegacyCssChunkingPlugin = 'LegacyCssChunkingPlugin',
+  CssCompatPlugin = 'CssCompatPlugin',
   RscServerPlugin = 'RscServerPlugin',
   RscClientPlugin = 'RscClientPlugin',
 }
@@ -2285,6 +2285,10 @@ export interface RawCssChunkingPluginOptions {
   exclude?: RegExp
 }
 
+export interface RawCssCompatPluginOptions {
+  ignoreOrder?: boolean
+}
+
 export interface RawCssExtractPluginOption {
   filename: JsFilename
   chunkFilename: JsFilename
@@ -2732,10 +2736,6 @@ export interface RawLazyCompilationOption {
   imports: boolean
   client: string
   collectReservedExternals: (layer?: string | null) => string[]
-}
-
-export interface RawLegacyCssChunkingPluginOptions {
-  ignoreOrder?: boolean
 }
 
 export interface RawLibManifestPluginOptions {

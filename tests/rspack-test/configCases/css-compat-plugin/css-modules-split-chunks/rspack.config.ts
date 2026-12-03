@@ -34,7 +34,7 @@ export default defineConfig([
       },
     },
     plugins: [
-      new rspack.experiments.LegacyCssChunkingPlugin(),
+      new rspack.experiments.CssCompatPlugin(),
       definePlugin({
         apply(compiler) {
           compiler.hooks.done.tap('ASSERT_DEFAULT_SPLIT', (stats) => {
@@ -153,14 +153,14 @@ export default defineConfig([
     ],
   },
   {
-    name: 'named-legacy',
+    name: 'named-compat',
     target: 'web',
     mode: 'development',
     output: {
-      filename: 'named-legacy/[name].js',
-      chunkFilename: 'named-legacy/[name].js',
-      cssFilename: 'named-legacy/[name].css',
-      cssChunkFilename: 'named-legacy/[name].css',
+      filename: 'named-compat/[name].js',
+      chunkFilename: 'named-compat/[name].js',
+      cssFilename: 'named-compat/[name].css',
+      cssChunkFilename: 'named-compat/[name].css',
     },
     module: {
       rules: [
@@ -185,25 +185,25 @@ export default defineConfig([
       },
     },
     plugins: [
-      new rspack.experiments.LegacyCssChunkingPlugin(),
+      new rspack.experiments.CssCompatPlugin(),
       definePlugin({
         apply(compiler) {
-          compiler.hooks.done.tap('ASSERT_NAMED_LEGACY', (stats) => {
+          compiler.hooks.done.tap('ASSERT_NAMED_COMPAT', (stats) => {
             expect(stats.compilation.warnings).toHaveLength(0);
             const assetNames = stats.compilation.getAssets().map((a) => a.name);
             const jsAssets = assetNames
               .filter((name) => name.endsWith('.js'))
               .sort();
             expect(jsAssets).toEqual([
-              'named-legacy/main.js',
-              'named-legacy/page1.js',
-              'named-legacy/page2.js',
+              'named-compat/main.js',
+              'named-compat/page1.js',
+              'named-compat/page2.js',
             ]);
             expect(
-              stats.compilation.getAsset('named-legacy/styles.css'),
+              stats.compilation.getAsset('named-compat/styles.css'),
             ).toBeDefined();
             expect(
-              stats.compilation.getAsset('named-legacy/styles.js'),
+              stats.compilation.getAsset('named-compat/styles.js'),
             ).toBeUndefined();
           });
         },

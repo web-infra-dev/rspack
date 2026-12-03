@@ -13,23 +13,23 @@ use rspack_plugin_split_chunks::{SplitChunksPlugin, SplitChunksSeparateCssSource
 use rustc_hash::FxHashSet;
 
 #[derive(Debug, Default)]
-pub struct LegacyCssChunkingPluginOptions {
+pub struct CssCompatPluginOptions {
   pub ignore_order: bool,
 }
 
 #[plugin]
 #[derive(Debug)]
-pub struct LegacyCssChunkingPlugin {
-  options: LegacyCssChunkingPluginOptions,
+pub struct CssCompatPlugin {
+  options: CssCompatPluginOptions,
 }
 
-impl LegacyCssChunkingPlugin {
-  pub fn new(options: LegacyCssChunkingPluginOptions) -> Self {
+impl CssCompatPlugin {
+  pub fn new(options: CssCompatPluginOptions) -> Self {
     Self::new_inner(options)
   }
 }
 
-struct LegacyOrderConflict {
+struct CssCompatOrderConflict {
   chunk: ChunkUkey,
   fallback_module: ModuleIdentifier,
   reasons: Vec<(ModuleIdentifier, Option<String>, Option<String>)>,
@@ -41,7 +41,7 @@ fn sort_modules_extract_compat(
   module_ids: &[ModuleIdentifier],
   compilation: &Compilation,
   ignore_order: bool,
-) -> (Vec<ModuleIdentifier>, Vec<LegacyOrderConflict>) {
+) -> (Vec<ModuleIdentifier>, Vec<CssCompatOrderConflict>) {
   if module_ids.is_empty() {
     return (vec![], vec![]);
   }
@@ -118,7 +118,7 @@ fn sort_modules_extract_compat(
 
   let mut used_modules: IdentifierSet = Default::default();
   let mut result: Vec<ModuleIdentifier> = Vec::with_capacity(sorted_input.len());
-  let mut conflicts: Vec<LegacyOrderConflict> = Vec::new();
+  let mut conflicts: Vec<CssCompatOrderConflict> = Vec::new();
 
   while used_modules.len() < reachable_modules.len() {
     let mut success = false;
@@ -169,7 +169,7 @@ fn sort_modules_extract_compat(
           .get(&fallback_module)
           .expect("should have dep reason");
 
-        let new_conflict = LegacyOrderConflict {
+        let new_conflict = CssCompatOrderConflict {
           chunk: chunk.ukey(),
           fallback_module,
           reasons: best_match_deps
@@ -228,7 +228,7 @@ fn sort_modules_extract_compat(
 }
 
 fn build_conflict_diagnostic(
-  conflict: LegacyOrderConflict,
+  conflict: CssCompatOrderConflict,
   compilation: &Compilation,
   output_path: &str,
 ) -> Diagnostic {
@@ -244,7 +244,7 @@ fn build_conflict_diagnostic(
   let mut diagnostic = Diagnostic::warn(
     "Conflicting order".into(),
     format!(
-      "chunk {} [LegacyCssChunkingPlugin]\nConflicting order. Following module has been added:\n * {}\ndespite it was not able to fulfill desired ordering with these modules:\n{}",
+      "chunk {} [CssCompatPlugin]\nConflicting order. Following module has been added:\n * {}\ndespite it was not able to fulfill desired ordering with these modules:\n{}",
       chunk
         .name()
         .or_else(|| chunk.id().map(|id| id.as_str()))
@@ -276,7 +276,7 @@ fn build_conflict_diagnostic(
   diagnostic
 }
 
-#[plugin_hook(CompilerCompilation for LegacyCssChunkingPlugin)]
+#[plugin_hook(CompilerCompilation for CssCompatPlugin)]
 async fn compilation(
   &self,
   compilation: &mut Compilation,
@@ -301,7 +301,7 @@ async fn compilation(
   Ok(())
 }
 
-#[plugin_hook(CssModulesOrderModules for LegacyCssChunkingPlugin, tracing = false)]
+#[plugin_hook(CssModulesOrderModules for CssCompatPlugin, tracing = false)]
 async fn order_modules(
   &self,
   compilation: &Compilation,
@@ -348,14 +348,14 @@ async fn order_modules(
   }))
 }
 
-#[plugin_hook(SplitChunksSeparateCssSourceTypes for LegacyCssChunkingPlugin, tracing = false)]
+#[plugin_hook(SplitChunksSeparateCssSourceTypes for CssCompatPlugin, tracing = false)]
 async fn separate_css_source_types(&self, _compilation: &Compilation) -> Result<Option<bool>> {
   Ok(Some(true))
 }
 
-impl Plugin for LegacyCssChunkingPlugin {
+impl Plugin for CssCompatPlugin {
   fn name(&self) -> &'static str {
-    "rspack.LegacyCssChunkingPlugin"
+    "rspack.CssCompatPlugin"
   }
 
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {

@@ -1,8 +1,8 @@
-pub mod legacy;
+pub mod compat;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub use legacy::{LegacyCssChunkingPlugin, LegacyCssChunkingPluginOptions};
+pub use compat::{CssCompatPlugin, CssCompatPluginOptions};
 use rspack_collections::{
   Identifier, IdentifierIndexMap, IdentifierIndexSet, IdentifierMap, IdentifierSet,
 };

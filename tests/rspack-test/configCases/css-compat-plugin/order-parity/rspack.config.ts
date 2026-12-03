@@ -94,14 +94,14 @@ export default defineConfig([
     ],
   },
   {
-    name: 'legacy-ignore',
+    name: 'compat-ignore',
     target: 'web',
     mode: 'development',
     output: {
-      filename: 'legacy-ignore/[name].js',
-      chunkFilename: 'legacy-ignore/[name].js',
-      cssFilename: 'legacy-ignore/[name].css',
-      cssChunkFilename: 'legacy-ignore/[name].css',
+      filename: 'compat-ignore/[name].js',
+      chunkFilename: 'compat-ignore/[name].js',
+      cssFilename: 'compat-ignore/[name].css',
+      cssChunkFilename: 'compat-ignore/[name].css',
     },
     module: {
       rules: [
@@ -115,28 +115,28 @@ export default defineConfig([
       splitChunks: createSplitChunks(false),
     },
     plugins: [
-      new rspack.experiments.LegacyCssChunkingPlugin({
+      new rspack.experiments.CssCompatPlugin({
         ignoreOrder: true,
       }),
       definePlugin({
         apply(compiler) {
-          compiler.hooks.done.tap('ASSERT_LEGACY_IGNORE', (stats) => {
+          compiler.hooks.done.tap('ASSERT_COMPAT_IGNORE', (stats) => {
             expect(stats.compilation.warnings).toHaveLength(0);
             const nonConflictCss = stats.compilation
-              .getAsset('legacy-ignore/non-conflict.css')
+              .getAsset('compat-ignore/non-conflict.css')
               ?.source.source()
               .toString();
             const conflictCss = stats.compilation
-              .getAsset('legacy-ignore/conflict.css')
+              .getAsset('compat-ignore/conflict.css')
               ?.source.source()
               .toString();
             expect(nonConflictCss).toBeDefined();
             expect(conflictCss).toBeDefined();
             expect(
-              stats.compilation.getAsset('legacy-ignore/non-conflict.js'),
+              stats.compilation.getAsset('compat-ignore/non-conflict.js'),
             ).toBeUndefined();
             expect(
-              stats.compilation.getAsset('legacy-ignore/conflict.js'),
+              stats.compilation.getAsset('compat-ignore/conflict.js'),
             ).toBeUndefined();
 
             expect(extractClasses(nonConflictCss!)).toEqual(
@@ -151,14 +151,14 @@ export default defineConfig([
     ],
   },
   {
-    name: 'legacy-warn',
+    name: 'compat-warn',
     target: 'web',
     mode: 'development',
     output: {
-      filename: 'legacy-warn/[name].js',
-      chunkFilename: 'legacy-warn/[name].js',
-      cssFilename: 'legacy-warn/[name].css',
-      cssChunkFilename: 'legacy-warn/[name].css',
+      filename: 'compat-warn/[name].js',
+      chunkFilename: 'compat-warn/[name].js',
+      cssFilename: 'compat-warn/[name].css',
+      cssChunkFilename: 'compat-warn/[name].css',
     },
     module: {
       rules: [
@@ -172,34 +172,34 @@ export default defineConfig([
       splitChunks: createSplitChunks(false),
     },
     plugins: [
-      new rspack.experiments.LegacyCssChunkingPlugin({
+      new rspack.experiments.CssCompatPlugin({
         ignoreOrder: false,
       }),
       definePlugin({
         apply(compiler) {
-          compiler.hooks.done.tap('ASSERT_LEGACY_WARN', (stats) => {
+          compiler.hooks.done.tap('ASSERT_COMPAT_WARN', (stats) => {
             expect(stats.compilation.warnings).toHaveLength(2);
             expect(stats.compilation.warnings[0]?.message).toMatch(
-              /chunk conflict \[LegacyCssChunkingPlugin\][\s\S]*Conflicting order[\s\S]*cf-x\.css/,
+              /chunk conflict \[CssCompatPlugin\][\s\S]*Conflicting order[\s\S]*cf-x\.css/,
             );
             expect(stats.compilation.warnings[1]?.message).toMatch(
-              /chunk conflict \[LegacyCssChunkingPlugin\][\s\S]*Conflicting order[\s\S]*cf-a\.css/,
+              /chunk conflict \[CssCompatPlugin\][\s\S]*Conflicting order[\s\S]*cf-a\.css/,
             );
             const nonConflictCss = stats.compilation
-              .getAsset('legacy-warn/non-conflict.css')
+              .getAsset('compat-warn/non-conflict.css')
               ?.source.source()
               .toString();
             const conflictCss = stats.compilation
-              .getAsset('legacy-warn/conflict.css')
+              .getAsset('compat-warn/conflict.css')
               ?.source.source()
               .toString();
             expect(nonConflictCss).toBeDefined();
             expect(conflictCss).toBeDefined();
             expect(
-              stats.compilation.getAsset('legacy-warn/non-conflict.js'),
+              stats.compilation.getAsset('compat-warn/non-conflict.js'),
             ).toBeUndefined();
             expect(
-              stats.compilation.getAsset('legacy-warn/conflict.js'),
+              stats.compilation.getAsset('compat-warn/conflict.js'),
             ).toBeUndefined();
 
             expect(extractClasses(nonConflictCss!)).toEqual(

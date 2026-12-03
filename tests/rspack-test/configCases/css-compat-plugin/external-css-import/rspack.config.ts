@@ -35,7 +35,7 @@ export default defineConfig({
     },
   },
   plugins: [
-    new rspack.experiments.LegacyCssChunkingPlugin({
+    new rspack.experiments.CssCompatPlugin({
       ignoreOrder: false,
     }),
     definePlugin({
