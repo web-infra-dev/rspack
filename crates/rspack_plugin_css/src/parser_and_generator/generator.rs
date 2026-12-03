@@ -2,6 +2,7 @@ use std::borrow::Cow;
 
 use concat_string::concat_string;
 use once_cell::sync::OnceCell;
+use rspack_collections::IdentifierMap;
 use rspack_core::{
   ChunkGraph, Compilation, Context, CssBuildInfo, CssExportType, CssModuleRenderCondition,
   Dependency, DependencyCodeGeneration, DependencyId, DependencyType, ExternalModule,
@@ -46,7 +47,7 @@ fn get_prepared_module_id<'id>(
   target_module: &dyn Module,
   self_module_id: ModuleIdentifier,
   self_prepared_module_id: &'id OnceCell<String>,
-  imported_prepared_module_ids: &'id mut HashMap<ModuleIdentifier, String>,
+  imported_prepared_module_ids: &'id mut IdentifierMap<String>,
 ) -> &'id str {
   if target_module.identifier() == self_module_id {
     self_prepared_module_id
@@ -419,7 +420,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     definition: &CssIcssExportDependency,
     self_module_id: ModuleIdentifier,
     self_prepared_module_id: &OnceCell<String>,
-    imported_prepared_module_ids: &mut HashMap<ModuleIdentifier, String>,
+    imported_prepared_module_ids: &mut IdentifierMap<String>,
   ) -> String {
     let (target_module, target_definition) = match definition.kind {
       CssExportKind::ImportedSelector { import } => {
@@ -444,7 +445,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
 
   fn render_css_dependencies(&mut self, css_values: &HashMap<DependencyId, Option<String>>) {
     let mut local_idents = HashMap::default();
-    let mut imported_prepared_module_ids = HashMap::default();
+    let mut imported_prepared_module_ids = IdentifierMap::default();
     let prepared_module_id = &self.prepared_module_id;
     let mut init_fragments = ModuleInitFragments::default();
     let mut context = TemplateContext {
