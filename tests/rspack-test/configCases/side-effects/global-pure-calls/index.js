@@ -12,6 +12,10 @@ import { value as promise } from "./promise";
 import { value as entries } from "./entries";
 import { value as typed } from "./typed";
 import { value as mapped } from "./mapped";
+import { value as setIterable } from "./set-iterable";
+import { value as mapSpread } from "./map-spread";
+import { value as urlSearchParams } from "./url-search-params";
+import { value as mathCustom } from "./math-custom";
 import { value as innerGraph } from "./inner-graph";
 
 const content = fs.readFileSync(__filename, "utf-8");
@@ -45,8 +49,26 @@ it("should keep shadowed callees and impure arguments", () => {
 });
 
 it("should keep globals that run user code", () => {
-	expect([promise, entries, typed, mapped]).toEqual([42, 42, 42, 42]);
-	for (const module of ["./promise", "./entries", "./typed", "./mapped"]) {
+	expect([
+		promise,
+		entries,
+		typed,
+		mapped,
+		setIterable,
+		mapSpread,
+		urlSearchParams,
+		mathCustom
+	]).toEqual([42, 42, 42, 42, 42, 42, 42, 42]);
+	for (const module of [
+		"./promise",
+		"./entries",
+		"./typed",
+		"./mapped",
+		"./set-iterable",
+		"./map-spread",
+		"./url-search-params",
+		"./math-custom"
+	]) {
 		expect(content).toContain(module + ".js");
 	}
 });
@@ -64,7 +86,9 @@ it("should preserve all expected side effects including innerGraph", () => {
 		"entries",
 		"typed",
 		"mapped",
-		"inner-graph",
-		"inner-graph-math"
+		"set-iterable",
+		"map-spread",
+		"url-search-params",
+		"inner-graph"
 	]);
 });

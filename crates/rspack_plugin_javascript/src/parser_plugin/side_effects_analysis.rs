@@ -236,6 +236,10 @@ pub(super) fn may_have_side_effects(expression: Expr, ctx: SideEffectsContext<'_
 }
 
 fn is_pure_callee(expression: Expr, ctx: SideEffectsContext<'_, '_>) -> bool {
+  if is_global_ref_to(expression, ctx, "Date") {
+    return true;
+  }
+
   let ast = ctx.ast;
   match ast.expr_data(expression) {
     ExprData::MemberExpression(member) if !member.computed(ast) => {
@@ -243,7 +247,11 @@ fn is_pure_callee(expression: Expr, ctx: SideEffectsContext<'_, '_>) -> bool {
         return false;
       };
       let property = ast.get_utf8(property.name(ast));
-      match ast.expr_data(member.object(ast)) {
+      let object = member.object(ast);
+      if is_global_ref_to(object, ctx, "Math") {
+        return is_pure_math_method(property);
+      }
+      match ast.expr_data(object) {
         ExprData::StringLiteral(_) => is_pure_string_method(property),
         ExprData::TemplateLiteral(template) if template.expressions(ast).is_empty() => {
           is_pure_string_method(property)
@@ -607,6 +615,48 @@ fn is_array_of_arrays(ast: &Ast<'_>, array: ArrayExpression) -> bool {
   })
 }
 
+fn is_pure_math_method(method: &str) -> bool {
+  matches!(
+    method,
+    "abs"
+      | "acos"
+      | "acosh"
+      | "asin"
+      | "asinh"
+      | "atan"
+      | "atan2"
+      | "atanh"
+      | "cbrt"
+      | "ceil"
+      | "clz32"
+      | "cos"
+      | "cosh"
+      | "exp"
+      | "expm1"
+      | "f16round"
+      | "floor"
+      | "fround"
+      | "hypot"
+      | "imul"
+      | "log"
+      | "log10"
+      | "log1p"
+      | "log2"
+      | "max"
+      | "min"
+      | "pow"
+      | "random"
+      | "round"
+      | "sign"
+      | "sin"
+      | "sinh"
+      | "sqrt"
+      | "tan"
+      | "tanh"
+      | "trunc"
+  )
+}
+
 fn is_pure_global_function(name: &str) -> bool {
   matches!(
     name,
@@ -630,7 +680,7 @@ fn is_pure_global_function(name: &str) -> bool {
 fn is_pure_global_method(object: &str, method: &str) -> bool {
   match object {
     "Array" => matches!(method, "isArray" | "of"),
-    "Math" => true,
+    "Math" => is_pure_math_method(method),
     "Number" => matches!(
       method,
       "isFinite" | "isInteger" | "isNaN" | "isSafeInteger" | "parseFloat" | "parseInt"
@@ -665,9 +715,9 @@ fn classify_pure_global_constructor(name: &str) -> Option<PureGlobalConstructor>
     "Set" | "WeakSet" => Some(PureGlobalConstructor::OptionalArray),
     "Map" | "WeakMap" => Some(PureGlobalConstructor::OptionalArrayOfArrays),
     "URLSearchParams" => Some(PureGlobalConstructor::OptionalString),
-    "BigInt64Array" | "BigUint64Array" | "Float32Array" | "Float64Array" | "Int8Array"
-    | "Int16Array" | "Int32Array" | "Uint8Array" | "Uint8ClampedArray" | "Uint16Array"
-    | "Uint32Array" => Some(PureGlobalConstructor::OptionalNumberOrArray),
+    "BigInt64Array" | "BigUint64Array" | "Float16Array" | "Float32Array" | "Float64Array"
+    | "Int8Array" | "Int16Array" | "Int32Array" | "Uint8Array" | "Uint8ClampedArray"
+    | "Uint16Array" | "Uint32Array" => Some(PureGlobalConstructor::OptionalNumberOrArray),
     _ => None,
   }
 }
