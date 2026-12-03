@@ -26,7 +26,6 @@ use rspack_hook::{plugin, plugin_hook};
 use rspack_paths::{Utf8Path, Utf8PathBuf};
 use rspack_util::{
   asset_condition::{AssetConditions, AssetConditionsObject, match_object},
-  base64,
   fx_hash::FxIndexMap,
   node_path::NodePath,
   source_map::SourceMapKind,
@@ -38,7 +37,8 @@ use url::Url;
 use crate::{
   ModuleFilenameTemplateFn, SourceReference, default_source_map_fallback_module_filename_template,
   default_source_map_module_filename_template, generate_debug_id::generate_debug_id,
-  module_filename_helpers::ModuleFilenameHelpers, resolve_source_reference,
+  inline_source_map::inline_source_map_comment, module_filename_helpers::ModuleFilenameHelpers,
+  resolve_source_reference,
 };
 
 /// Check if a string starts with `data:`, `http:`, or `https:`
@@ -1147,14 +1147,8 @@ impl SourceMapDevToolPlugin {
           ));
         }
       };
-      let source_map_json = source_map.to_json();
-      let base64 = base64::encode_to_string(source_map_json.as_bytes());
-      let append = current_source_mapping_url_comment
-        .cow_replace(
-          "[url]",
-          &format!("data:application/json;charset=utf-8;base64,{base64}"),
-        )
-        .into_owned();
+      let append = inline_source_map_comment(&source_map, current_source_mapping_url_comment)
+        .to_rspack_result()?;
       let suffix = RawStringSource::from(append).boxed();
       let asset_append = vec![suffix.clone()];
       asset.source = Some(DevToolCodeSource::new(source.clone(), suffix).boxed());
