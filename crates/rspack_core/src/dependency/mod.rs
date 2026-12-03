@@ -337,10 +337,18 @@ pub fn should_reference_call_receiver(
     )
 }
 
-/// Resolving an import promise observes a namespace's `then` export. When all
-/// exports may be removed or their keys rewritten, keep the namespace intact
-/// unless `then` is known to be absent. A callable `then` receives the namespace
-/// and can replace the fulfilled value.
+/// A callable `then` receives the namespace and can replace the fulfilled value.
+pub fn dynamic_import_may_have_then_export(exports_info: &ExportsInfoData) -> bool {
+  !matches!(
+    exports_info
+      .get_read_only_export_info(&Atom::from("then"))
+      .provided(),
+    Some(ExportProvided::NotProvided)
+  )
+}
+
+/// When all exports may be removed or renamed, keep the namespace intact
+/// unless `then` is known to be absent.
 pub fn create_dynamic_import_referenced_exports(
   referenced_specifiers: &[ReferencedSpecifier],
   exports_type: ExportsType,
@@ -349,12 +357,7 @@ pub fn create_dynamic_import_referenced_exports(
   can_mangle: bool,
 ) -> Vec<ReferencedExport> {
   if (referenced_specifiers.is_empty() || can_mangle)
-    && !matches!(
-      exports_info
-        .get_read_only_export_info(&Atom::from("then"))
-        .provided(),
-      Some(ExportProvided::NotProvided)
-    )
+    && dynamic_import_may_have_then_export(exports_info)
   {
     return create_exports_object_referenced();
   }

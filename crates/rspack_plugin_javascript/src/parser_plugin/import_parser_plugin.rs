@@ -11,10 +11,12 @@ use rspack_util::{
   swc::{AstSubRangeExt, get_swc_next_comments},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 use swc_next_ecma_ast::{
-  ArgumentData, Ast, BindingIdentifier, BindingPattern, BindingPatternData, CallExpression, Expr,
-  ExprData, Function, GetSpan, IdentifierReference, ImportExpression, ObjectPattern, Span,
-  SymbolId, VariableDeclaration, VariableDeclarator, VariableKind, Visit, VisitWith,
+  ArgumentData, ArrayExpression, Ast, BindingIdentifier, BindingPattern, BindingPatternData,
+  CallExpression, Expr, ExprData, Function, GetSpan, IdentifierReference, ImportExpression,
+  ObjectPattern, Span, SymbolId, VariableDeclaration, VariableDeclarator, VariableKind, Visit,
+  VisitWith,
 };
 use swc_next_ecma_semantic::scope::ScopeKind;
 
@@ -173,6 +175,7 @@ fn track_dynamic_import_pattern(
   parser: &mut JavascriptParser,
   import_call: ImportExpression,
   pattern: BindingPattern,
+  can_mangle: bool,
 ) {
   let ast = parser.ast.ast;
   if get_import_phase(parser, import_call.phase(ast)).is_source() {
@@ -181,15 +184,55 @@ fn track_dynamic_import_pattern(
   match ast.binding_pattern_data(pattern) {
     BindingPatternData::BindingIdentifier(binding) => {
       tag_dynamic_import_referenced(parser, import_call, binding);
+      if can_mangle {
+        parser
+          .dynamic_import_references
+          .get_import_mut_expect(&import_call.span(ast))
+          .namespace_binding = parser.ast.semantic.symbol_of(binding.node_id());
+      }
     }
     BindingPatternData::ObjectPattern(pattern) => {
       track_destructuring_import_bindings(parser, import_call, pattern);
     }
     BindingPatternData::AssignmentPattern(pattern) => {
-      track_dynamic_import_pattern(parser, import_call, pattern.left(ast));
+      track_dynamic_import_pattern(parser, import_call, pattern.left(ast), false);
     }
     _ => {}
   }
+}
+
+fn get_promise_all_imports(
+  parser: &mut JavascriptParser,
+  call: CallExpression,
+) -> Option<ArrayExpression> {
+  if !is_unbound_promise_all(parser, call) {
+    return None;
+  }
+  let ast = parser.ast.ast;
+  let arguments = call.arguments(ast);
+  if arguments.len() != 1 {
+    return None;
+  }
+  ast.first(arguments)?.as_expr(ast)?.as_array_expression(ast)
+}
+
+fn get_literal_import(ast: &Ast<'_>, expr: Expr) -> Option<ImportExpression> {
+  let import = expr.as_import_expression(ast)?;
+  (import.phase(ast).is_none() && import.source(ast).as_string_literal(ast).is_some())
+    .then_some(import)
+}
+
+fn can_mangle_promise_all_imports(parser: &mut JavascriptParser) -> bool {
+  parser
+    .value_cache_versions
+    .get(MANGLE_EXPORTS_VALUE_DEP)
+    .is_some_and(|value| {
+      let dependencies = &mut parser.build_info.value_dependencies;
+      if dependencies.get(MANGLE_EXPORTS_VALUE_DEP) != Some(value) {
+        dependencies.insert(MANGLE_EXPORTS_VALUE_DEP.to_owned(), value.clone());
+      }
+      value == "true"
+    })
 }
 
 fn track_dynamic_imports_in_promise_all(
@@ -209,44 +252,18 @@ fn track_dynamic_imports_in_promise_all(
   let Some(promise_all) = await_expr.argument(ast).as_call_expression(ast) else {
     return;
   };
-  if !is_unbound_promise_all(parser, promise_all) {
-    return;
-  }
-  let arguments = promise_all.arguments(ast);
-  if arguments.len() != 1 {
-    return;
-  }
-  let Some(argument) = ast.first(arguments) else {
-    return;
-  };
-  let Some(imports) = argument
-    .as_expr(ast)
-    .and_then(|expr| expr.as_array_expression(ast))
-  else {
+  let Some(imports) = get_promise_all_imports(parser, promise_all) else {
     return;
   };
   let mut direct_imports = pattern.rest(ast).is_none() && parser.active_synthetic_ast.is_none();
   for argument in ast.optional_nodes(imports.elements(ast)) {
     match argument.map(|argument| ast.argument_data(argument)) {
       Some(ArgumentData::SpreadElement(_)) => return,
-      Some(ArgumentData::Expr(expr))
-        if expr.as_import_expression(ast).is_some_and(|import| {
-          import.phase(ast).is_none() && import.source(ast).as_string_literal(ast).is_some()
-        }) => {}
+      Some(ArgumentData::Expr(expr)) if get_literal_import(ast, expr).is_some() => {}
       _ => direct_imports = false,
     }
   }
-  let can_mangle = direct_imports
-    && parser
-      .value_cache_versions
-      .get(MANGLE_EXPORTS_VALUE_DEP)
-      .is_some_and(|value| {
-        let dependencies = &mut parser.build_info.value_dependencies;
-        if dependencies.get(MANGLE_EXPORTS_VALUE_DEP) != Some(value) {
-          dependencies.insert(MANGLE_EXPORTS_VALUE_DEP.to_owned(), value.clone());
-        }
-        value == "true"
-      });
+  let can_mangle = direct_imports && can_mangle_promise_all_imports(parser);
 
   for (pattern, import) in ast
     .optional_nodes(pattern.elements(ast))
@@ -261,13 +278,7 @@ fn track_dynamic_imports_in_promise_all(
     else {
       continue;
     };
-    track_dynamic_import_pattern(parser, import_call, pattern);
-    if can_mangle && let Some(binding) = pattern.as_binding_identifier(ast) {
-      parser
-        .dynamic_import_references
-        .get_import_mut_expect(&import_call.span(ast))
-        .awaited_namespace = parser.ast.semantic.symbol_of(binding.node_id());
-    }
+    track_dynamic_import_pattern(parser, import_call, pattern, can_mangle);
   }
 }
 
@@ -322,7 +333,8 @@ struct ImportReferences {
   dep_locator: Option<ImportDependencyLocator>,
   bindings: Vec<(SymbolBinding, Vec<Atom>)>,
   references: Vec<ReferencedSpecifier>,
-  awaited_namespace: Option<SymbolId>,
+  namespace_binding: Option<SymbolId>,
+  promise_all_then: bool,
   specifiers: Vec<DynamicImportSpecifierDependency>,
 }
 
@@ -418,7 +430,10 @@ fn add_import_member_reference<'p>(
     .get_import_mut_expect(&data.import_span);
   // A destructured binding called directly has no namespace receiver.
   if is_call && !members.is_empty() {
-    references.add_call_reference(names, namespace_object_as_context);
+    references.add_call_reference(
+      names,
+      namespace_object_as_context || references.promise_all_then,
+    );
   } else {
     references.add_reference(names);
   }
@@ -467,7 +482,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
         && let Some(expr) = init.as_await_expression(ast)
         && let Some(import) = expr.argument(ast).as_import_expression(ast)
       {
-        track_dynamic_import_pattern(parser, import, declarator.id(ast));
+        track_dynamic_import_pattern(parser, import, declarator.id(ast), false);
       }
       track_dynamic_imports_in_promise_all(parser, declarator);
     }
@@ -528,7 +543,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
       add_import_member_reference(parser, &data, members, members_optionals, is_call);
 
     if is_property_read
-      && references.awaited_namespace.is_some()
+      && references.namespace_binding.is_some()
       && data.export_path.is_empty()
       && let [name] = members
       && members_optionals == [false]
@@ -562,6 +577,82 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
     add_import_member_reference(parser, &data, members, members_optionals, true);
     let ast = parser.ast.ast;
     parser.walk_arguments(ast.nodes(expr.arguments(ast)));
+    Some(true)
+  }
+
+  fn call_member_chain_of_call_member_chain(
+    &self,
+    parser: &mut JavascriptParser<'p>,
+    call: CallExpression,
+    _callee_members: &[Atom],
+    inner_call: CallExpression,
+    members: &[Atom],
+    _member_ranges: &[Span],
+    for_name: &str,
+  ) -> Option<bool> {
+    if for_name != "Promise"
+      || !matches!(members, [name] if name == "then")
+      || parser.active_synthetic_ast.is_some()
+    {
+      return None;
+    }
+    let ast = parser.ast.ast;
+    let member = call.callee(ast).as_member_expression(ast)?;
+    if call.optional(ast)
+      || member.optional(ast)
+      || member.property(ast).as_identifier_name(ast).is_none()
+      || inner_call.optional(ast)
+      || inner_call
+        .callee(ast)
+        .as_member_expression(ast)?
+        .optional(ast)
+    {
+      return None;
+    }
+
+    let imports = get_promise_all_imports(parser, inner_call)?.elements(ast);
+    let arguments = call.arguments(ast);
+    let callback = ast.first(arguments)?.as_expr(ast)?;
+    let arrow = callback.as_arrow_function_expression(ast)?;
+    let parameter = ast
+      .first(arrow.params(ast).items(ast))?
+      .as_formal_parameter(ast)?;
+    let pattern = formal_parameter_pattern(ast, parameter.pattern(ast)).as_array_pattern(ast)?;
+    let elements = pattern.elements(ast);
+    if parameter.initializer(ast).is_some()
+      || pattern.rest(ast).is_some()
+      || imports.is_empty()
+      || elements.len() != imports.len()
+    {
+      return None;
+    }
+    let bindings = ast
+      .optional_nodes(elements)
+      .zip(ast.optional_nodes(imports))
+      .map(|(pattern, argument)| {
+        let pattern = pattern?;
+        pattern.as_binding_identifier(ast)?;
+        Some((pattern, get_literal_import(ast, argument?.as_expr(ast)?)?))
+      })
+      .collect::<Option<SmallVec<[_; 2]>>>()?;
+
+    // Record the imports first so the normal walk can attach their dependencies.
+    for &(_, import) in &bindings {
+      parser
+        .dynamic_import_references
+        .inner
+        .entry(import.span(ast))
+        .or_default()
+        .promise_all_then = true;
+    }
+    parser.walk_expression(Expr::CallExpression(inner_call));
+    let can_mangle = can_mangle_promise_all_imports(parser);
+    walk_fulfilled_callback(parser, callback, |parser| {
+      for (pattern, import) in bindings {
+        track_dynamic_import_pattern(parser, import, pattern, can_mangle);
+      }
+    });
+    parser.walk_arguments(ast.nodes(arguments).skip(1));
     Some(true)
   }
 
@@ -878,7 +969,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
           .first(arguments)
           .and_then(|argument| argument.as_expr(ast))
           .expect("fulfilled callback should be an expression");
-        walk_import_then_fulfilled_callback(parser, node, fulfilled_callback, ns_obj);
+        walk_fulfilled_callback(parser, fulfilled_callback, |parser| {
+          track_dynamic_import_pattern(parser, node, ns_obj, false);
+        });
         parser.walk_arguments(ast.nodes(arguments).skip(1));
       } else {
         let ast = parser.ast.ast;
@@ -905,6 +998,12 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
         .into_iter()
         .collect();
     let mut namespace_uses_are_complete = None;
+    let uses_are_complete = |parser: &JavascriptParser| {
+      !parser.dynamic_import_references.has_untracked_namespace_uses
+        // Custom import.meta expressions can refer to local bindings.
+        && parser.compiler_options.output.import_meta_name == "import.meta"
+        && !parser.ast.semantic.iter_scopes().any(|entry| entry.scope.kind == ScopeKind::With)
+    };
     for (locator, import) in parser
       .dynamic_import_references
       .take_all_import_references()
@@ -912,10 +1011,17 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
       let ImportReferences {
         bindings,
         mut references,
-        awaited_namespace,
+        namespace_binding,
+        promise_all_then,
         specifiers,
         ..
       } = import;
+      if promise_all_then
+        && (locator.dep_type != DependencyType::DynamicImport
+          || !*namespace_uses_are_complete.get_or_insert_with(|| uses_are_complete(parser)))
+      {
+        continue;
+      }
       let mut referenced_paths = ReferencedBindingPaths::default();
       for (_, path) in &bindings {
         referenced_paths.add_binding(path);
@@ -949,14 +1055,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
       let can_mangle = locator.block_idx.is_some()
         && !specifiers.is_empty()
         && specifiers.len() == references.len()
-        && awaited_namespace
+        && namespace_binding
           .is_some_and(|symbol| specifiers.len() == parser.ast.semantic.uses(symbol).len())
-        && *namespace_uses_are_complete.get_or_insert_with(|| {
-          !parser.dynamic_import_references.has_untracked_namespace_uses
-            // Custom import.meta expressions can refer to local bindings.
-            && parser.compiler_options.output.import_meta_name == "import.meta"
-            && !parser.ast.semantic.iter_scopes().any(|entry| entry.scope.kind == ScopeKind::With)
-        })
+        && *namespace_uses_are_complete.get_or_insert_with(|| uses_are_complete(parser))
         && (specifiers.len() == 1 || {
           let mut ranges = FxHashSet::default();
           specifiers.iter().all(|dep| ranges.insert(dep.range()))
@@ -977,7 +1078,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
             .downcast_mut::<ImportDependency>()
             .expect("Failed to downcast to ImportDependency");
           let import_id = *dep.id();
-          dep.set_referenced_specifiers_with_mangling(references, can_mangle);
+          dep.set_tracked_specifiers(references, can_mangle, promise_all_then);
           if can_mangle {
             let block = parser
               .get_block_mut(locator.block_idx.expect("Dynamic import block expected"))
@@ -1082,11 +1183,10 @@ fn function_uses_arguments(ast: &Ast<'_>, function: Function) -> bool {
   visitor.found
 }
 
-fn walk_import_then_fulfilled_callback(
+fn walk_fulfilled_callback(
   parser: &mut JavascriptParser,
-  import_call: ImportExpression,
   fulfilled_callback: Expr,
-  namespace_obj_arg: BindingPattern,
+  track_references: impl FnOnce(&mut JavascriptParser),
 ) {
   let ast = parser.ast.ast;
   let (params, function_id, is_function) = match ast.expr_data(fulfilled_callback) {
@@ -1112,14 +1212,7 @@ fn walk_import_then_fulfilled_callback(
 
   parser.in_semantic_scope(fulfilled_callback.node_id(), |parser| {
     parser.in_function_scope(is_function, scope_params, |parser| {
-      let ast = parser.ast.ast;
-      if let Some(ns_obj) = namespace_obj_arg.as_binding_identifier(ast) {
-        tag_dynamic_import_referenced(parser, import_call, ns_obj);
-      } else if let Some(ns_obj) = namespace_obj_arg.as_object_pattern(ast) {
-        track_destructuring_import_bindings(parser, import_call, ns_obj);
-      } else {
-        unreachable!()
-      }
+      track_references(parser);
       for (pattern, initializer) in formal_parameter_patterns_with_defaults(parser.ast.ast, params)
       {
         if let Some(initializer) = initializer {

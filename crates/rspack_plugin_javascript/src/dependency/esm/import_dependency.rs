@@ -12,7 +12,7 @@ use rspack_core::{
   ModuleGraphCacheArtifact, ModuleGraphConnection, ReferencedSpecifier, ResourceIdentifier,
   RuntimeSpec, SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedByExports,
   UsedByExportsCondition, create_dynamic_import_referenced_exports,
-  create_exports_object_referenced,
+  create_exports_object_referenced, dynamic_import_may_have_then_export,
 };
 use rspack_hash::{RspackHash, RspackHasher};
 
@@ -32,6 +32,7 @@ pub struct ImportDependency {
   #[cacheable(with=AsOption<AsVec<AsCacheable>>)]
   referenced_specifiers: Option<Vec<ReferencedSpecifier>>,
   can_mangle_specifiers: bool,
+  preserve_then_export: bool,
   attributes: Option<ImportAttributes>,
   phase: ImportPhase,
   pub comments: Vec<(bool, String)>,
@@ -59,6 +60,7 @@ impl ImportDependency {
       id: DependencyId::new(),
       referenced_specifiers: None,
       can_mangle_specifiers: false,
+      preserve_then_export: false,
       attributes,
       phase,
       resource_identifier,
@@ -70,16 +72,18 @@ impl ImportDependency {
   }
 
   pub fn set_referenced_specifiers(&mut self, referenced_specifiers: Vec<ReferencedSpecifier>) {
-    self.set_referenced_specifiers_with_mangling(referenced_specifiers, false);
+    self.set_tracked_specifiers(referenced_specifiers, false, false);
   }
 
-  pub(crate) fn set_referenced_specifiers_with_mangling(
+  pub(crate) fn set_tracked_specifiers(
     &mut self,
     referenced_specifiers: Vec<ReferencedSpecifier>,
     can_mangle_specifiers: bool,
+    preserve_then_export: bool,
   ) {
     self.referenced_specifiers = Some(referenced_specifiers);
     self.can_mangle_specifiers = can_mangle_specifiers;
+    self.preserve_then_export = preserve_then_export;
   }
 
   pub fn set_branch_guard(&mut self, guard: DependencyBranchGuard) {
@@ -159,11 +163,18 @@ impl Dependency for ImportDependency {
         && matches!(exports_type, ExportsType::Namespace)
         && module.build_meta().esm()
         && module.as_normal_module().is_some();
+      let exports_info = exports_info_artifact.get_exports_info_data(&module.identifier());
+      if self.preserve_then_export
+        && !can_mangle
+        && dynamic_import_may_have_then_export(exports_info)
+      {
+        return create_exports_object_referenced();
+      }
       create_dynamic_import_referenced_exports(
         referenced_specifiers,
         exports_type,
         exports_info_artifact,
-        exports_info_artifact.get_exports_info_data(&module.identifier()),
+        exports_info,
         can_mangle,
       )
     } else {
