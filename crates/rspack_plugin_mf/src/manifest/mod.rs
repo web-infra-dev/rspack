@@ -54,18 +54,14 @@ impl ModuleFederationManifestPlugin {
   }
 }
 fn remote_entry_type(compilation: &Compilation, container_name: &str) -> String {
-  compilation
+  match compilation
     .entries
     .get(container_name)
     .and_then(|entry| entry.options.library.as_ref())
-    .or(compilation.options.output.library.as_ref())
-    .map_or_else(
-      || "global".to_string(),
-      |library| match library.library_type.as_str() {
-        "var" => "global".to_string(),
-        other => other.to_string(),
-      },
-    )
+  {
+    Some(library) if library.library_type != "var" => library.library_type.clone(),
+    _ => "global".to_string(),
+  }
 }
 
 fn get_remote_entry_name(compilation: &Compilation, container_name: &str) -> Option<String> {
