@@ -63,6 +63,7 @@ class TestPlugin {
             'mapped.js',
             new SourceMapSource(source, 'original.js', {
               version: 3,
+              file: 'mapped.js',
               sources: ['original.js'],
               sourcesContent: [source],
               names: [],
