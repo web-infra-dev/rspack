@@ -17,6 +17,19 @@
   src: url("https://example.com/demo.woff2") format("woff2");
 }
 
+@font-face {
+  font-family: DemoFont2;
+  src: url("https://example.com/demo2.woff2") format("woff2");
+}
+
+@media (min-width: 1px) {
+  @layer condA {
+    .cond-layered {
+      color: red;
+    }
+  }
+}
+
 .cascade {
   color: red;
 }

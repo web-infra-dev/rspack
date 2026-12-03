@@ -26,3 +26,11 @@
     color: green;
   }
 }
+
+@media (min-width: 1px) {
+  @layer condA {
+    .cond-layered {
+      color: red;
+    }
+  }
+}

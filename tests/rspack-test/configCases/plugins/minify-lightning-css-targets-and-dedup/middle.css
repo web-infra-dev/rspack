@@ -6,6 +6,12 @@
   }
 }
 
+@layer condB {
+  .cond-layered {
+    color: blue;
+  }
+}
+
 .override {
   color: blue;
 }

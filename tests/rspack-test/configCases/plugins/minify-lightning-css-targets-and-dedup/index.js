@@ -29,7 +29,8 @@ it("should deduplicate non-adjacent identical rules while preserving cascade and
 	// Non-adjacent merged multi-selector style rules, @media blocks, and @font-face rules are deduplicated
 	expect(countOccurrences(css, ".fade-enter,.fade-appear{opacity:0}")).toBe(1);
 	expect(countOccurrences(css, ".col{width:100%}")).toBe(1);
-	expect(countOccurrences(css, "font-family:DemoFont")).toBe(1);
+	expect(countOccurrences(css, "font-family:DemoFont;")).toBe(1);
+	expect(countOccurrences(css, "font-family:DemoFont2;")).toBe(1);
 	expect(countOccurrences(css, ".layered{color:green}")).toBe(1);
 
 	// The last duplicate .cascade{color:red} must remain after equal-specificity .override{color:#00f}
@@ -39,6 +40,7 @@ it("should deduplicate non-adjacent identical rules while preserving cascade and
 	expect(blueIdx).toBeGreaterThan(-1);
 	expect(redIdx).toBeGreaterThan(blueIdx);
 
-	// @layer declaration order (`first` before `second`) is preserved
+	// @layer declaration order (`first` before `second`, and conditional `condA` before `condB`) is preserved
 	expect(css.indexOf("first")).toBeLessThan(css.indexOf("second"));
+	expect(css.indexOf("condA")).toBeLessThan(css.indexOf("condB"));
 });
