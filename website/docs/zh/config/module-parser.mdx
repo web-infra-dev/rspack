@@ -1399,6 +1399,20 @@ export default {
 
 如果另一个样式表只调用了 `--spacing()`，调用处会保留原名。要让其他样式表也能按原名调用这个函数，可以为定义 `--spacing()` 的 CSS Module 设置 `function: false`。
 
+```js title="rspack.config.mjs"
+export default {
+  module: {
+    rules: [
+      {
+        test: /[\\/]space\.module\.css$/,
+        type: 'css/auto',
+        parser: { function: false },
+      },
+    ],
+  },
+};
+```
+
 ### ["css/auto"].grid
 
 - **类型：** `boolean`
