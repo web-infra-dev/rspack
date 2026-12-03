@@ -43,7 +43,7 @@ export default {
 
 Provide a path as the implementation for Module Federation 1.5 runtime, which defaults to [@module-federation/runtime-tools](https://github.com/module-federation/universe/tree/main/packages/runtime-tools).
 
-By default, Rspack prefers ESM entries when the installed runtime supports them. If you set `implementation`, Rspack uses the path you provide.
+If you alias `@module-federation/webpack-bundler-runtime` with [`resolve.alias`](/config/resolve#resolvealias), the generated bootstrap uses that alias too.
 
 ### runtimePlugins
 
