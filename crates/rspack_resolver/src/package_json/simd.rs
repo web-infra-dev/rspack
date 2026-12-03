@@ -191,10 +191,11 @@ impl ExportsShape {
     let mut has_subpath = false;
     for key in keys.keys() {
       match key.as_bytes() {
-        [b'#', ..] | [b'.', b'/', ..] => {
+        [b'.'] | [b'.', b'/', ..] | [b'#', ..] => {
           has_prefixed_key = true;
           has_subpath = true;
         }
+        // Preserve the historical root fallback for keys such as ".legacy".
         [b'.', ..] => has_prefixed_key = true,
         _ => has_unprefixed_key = true,
       }
