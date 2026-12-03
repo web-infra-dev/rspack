@@ -2,7 +2,6 @@ use std::{
   ffi::c_void,
   hash::Hash,
   marker::PhantomData,
-  ptr::NonNull,
   sync::{Arc, RwLock},
 };
 
@@ -286,6 +285,20 @@ impl RegisterJsTapsInner {
     }
   }
 
+  #[inline(never)]
+  async fn call_register_if_needed(
+    &self,
+    kind: RegisterJsTapKind,
+    tap_stages: &[i32],
+  ) -> rspack_error::Result<RegisterFunctionOutput> {
+    if let Some(non_skippable_registers) = &self.non_skippable_registers
+      && !non_skippable_registers.is_non_skippable(&kind)
+    {
+      return Ok(Vec::new());
+    }
+    self.call_register(tap_stages).await
+  }
+
   pub async fn call_register(
     &self,
     used_stages: &[i32],
@@ -423,15 +436,15 @@ macro_rules! define_register {
         &self,
         hook: &$tap_hook,
       ) -> rspack_error::Result<Vec<<$tap_hook as Hook>::Tap>> {
-        if let Some(non_skippable_registers) = &self.inner.non_skippable_registers && !non_skippable_registers.is_non_skippable(&$kind) {
-          return Ok(Vec::new());
+        let js_taps = self
+          .inner
+          .call_register_if_needed($kind, hook.tap_stages())
+          .await?;
+        let mut taps = Vec::with_capacity(js_taps.len());
+        for tap in js_taps {
+          taps.push(Box::new($tap_name::new(tap)) as <$tap_hook as Hook>::Tap);
         }
-        let js_taps = self.inner.call_register(hook.tap_stages()).await?;
-        let js_taps = js_taps
-          .iter()
-          .map(|t| Box::new($tap_name::new(t.clone())) as <$tap_hook as Hook>::Tap)
-          .collect();
-        Ok(js_taps)
+        Ok(taps)
       }
     }
   };
@@ -1271,15 +1284,10 @@ impl CompilationBuildModule for CompilationBuildModuleTap {
     _compilation_id: CompilationId,
     module: &mut BoxModule,
   ) -> rspack_error::Result<()> {
-    #[allow(clippy::unwrap_used)]
-    let _ = self
+    self
       .function
-      .call_with_sync(ModuleObject::with_ptr(
-        NonNull::new(module.as_mut() as *const dyn Module as *mut dyn Module).unwrap(),
-        compiler_id,
-      ))
-      .await?;
-    Ok(())
+      .call_with_sync(ModuleObject::with_mut(module.as_mut(), compiler_id))
+      .await
   }
 
   fn stage(&self) -> i32 {
@@ -1295,11 +1303,10 @@ impl CompilationStillValidModule for CompilationStillValidModuleTap {
     _compilation_id: CompilationId,
     module: &dyn Module,
   ) -> rspack_error::Result<()> {
-    let _ = self
+    self
       .function
-      .call_with_sync(ModuleObject::with_ptr(NonNull::from(module), compiler_id))
-      .await?;
-    Ok(())
+      .call_with_sync(ModuleObject::with_ptr(module, compiler_id))
+      .await
   }
 
   fn stage(&self) -> i32 {
@@ -1315,15 +1322,10 @@ impl CompilationSucceedModule for CompilationSucceedModuleTap {
     _compilation_id: CompilationId,
     module: &mut BoxModule,
   ) -> rspack_error::Result<()> {
-    #[allow(clippy::unwrap_used)]
-    let _ = self
+    self
       .function
-      .call_with_sync(ModuleObject::with_ptr(
-        NonNull::new(module.as_mut() as *const dyn Module as *mut dyn Module).unwrap(),
-        compiler_id,
-      ))
-      .await?;
-    Ok(())
+      .call_with_sync(ModuleObject::with_mut(module.as_mut(), compiler_id))
+      .await
   }
 
   fn stage(&self) -> i32 {

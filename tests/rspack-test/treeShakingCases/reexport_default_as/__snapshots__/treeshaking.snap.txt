@@ -22,7 +22,7 @@ __webpack_require__.d(__webpack_exports__, {
 /* import */ var _foo__rspack_import_0 = __webpack_require__("./foo.js");
 
 
-(0,_foo__rspack_import_0.Select)();
+_foo__rspack_import_0.Select();
 
 
 },

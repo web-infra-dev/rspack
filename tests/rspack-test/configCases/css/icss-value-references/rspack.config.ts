@@ -11,7 +11,26 @@ export default defineConfig(
       },
       node: { __dirname: false, __filename: false },
       module: {
-        rules: [{ test: /\.css$/, type: 'css/module' }],
+        rules: [
+          {
+            oneOf: [
+              {
+                test: /no-scoping\.module\.css$/,
+                type: 'css/module',
+                parser: {
+                  animation: false,
+                  container: false,
+                  customIdents: false,
+                },
+              },
+              {
+                test: /global\.css$/,
+                type: 'css/global',
+              },
+              { test: /\.css$/, type: 'css/module' },
+            ],
+          },
+        ],
       },
       optimization: { minimize: false },
     }),

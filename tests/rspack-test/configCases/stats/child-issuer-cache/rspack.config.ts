@@ -22,14 +22,13 @@ export default {
                   .tap(
                     'ChildIssuerContract',
                     (_object, module: ModuleSnapshot, context) => {
-                      const { issuerPath, moduleDescriptor } = module;
+                      const { issuerPath, name } = module;
                       if (
                         !context.compilation.compiler.isChild() ||
                         !issuerPath?.length
                       ) {
                         return;
                       }
-                      const name = moduleDescriptor?.name;
                       assert(name === './first.js' || name === './second.js');
                       const previousPath = pathsByModule.get(name);
                       if (previousPath) {
@@ -38,14 +37,17 @@ export default {
                         pathsByModule.set(name, issuerPath);
                       }
                       assert.deepEqual(
-                        issuerPath.map(({ moduleDescriptor }) => ({
-                          identifier: path.relative(
-                            compiler.context,
-                            moduleDescriptor.identifier,
-                          ),
-                          name: moduleDescriptor.name,
-                          id: moduleDescriptor.id,
-                        })),
+                        issuerPath.map(({ identifier, name, id }) => {
+                          assert(identifier !== undefined);
+                          return {
+                            identifier: path.relative(
+                              compiler.context,
+                              identifier,
+                            ),
+                            name,
+                            id,
+                          };
+                        }),
                         [
                           {
                             identifier: 'child-entry.js',

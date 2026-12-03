@@ -100,6 +100,11 @@ export const getRawOptions = (
   const mode = options.mode;
   const experiments = options.experiments as ExperimentsWithDefaults;
   const cache = options.cache!;
+  const loaderCache =
+    cache !== false &&
+    typeof experiments.newCache === 'object' &&
+    experiments.newCache !== null &&
+    experiments.newCache.loader;
   return {
     name: options.name,
     mode,
@@ -112,6 +117,7 @@ export const getRawOptions = (
       mode,
       context: options.context!,
       experiments,
+      loaderCache,
     }),
     optimization: options.optimization as Required<Optimization>,
     stats: getRawStats(options.stats),
@@ -122,7 +128,6 @@ export const getRawOptions = (
     node: getRawNode(options.node),
     amd: options.amd ? JSON.stringify(options.amd || {}) : undefined,
     bail: options.bail!,
-    __references: {},
   };
 };
 
@@ -377,7 +382,7 @@ const getRawModuleRule = (
       };
       const uses = use(context);
 
-      return createRawModuleRuleUses(uses ?? [], `${path}.use`, options);
+      return createRawModuleRuleUses(uses ?? [], `${path}.use`, options, true);
     };
   }
 

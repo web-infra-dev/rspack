@@ -27,6 +27,13 @@ pub struct ExtractSourceMapResult {
   pub file_dependencies: Option<FxHashSet<PathBuf>>,
 }
 
+pub(crate) struct SourceMapExtraction<'a> {
+  /// A borrowed result is the entire input, unchanged.
+  pub source: Cow<'a, str>,
+  pub source_map: Option<SourceMap>,
+  pub file_dependencies: Option<FxHashSet<PathBuf>>,
+}
+
 /// Source mapping URL information
 #[derive(Debug, Default)]
 pub struct SourceMappingURL {
@@ -318,11 +325,24 @@ pub async fn extract_source_map(
   input: &str,
   resource_path: &str,
 ) -> Result<ExtractSourceMapResult, String> {
+  let result = extract_source_map_cow(fs, Cow::Borrowed(input), resource_path).await?;
+  Ok(ExtractSourceMapResult {
+    source: result.source.into_owned(),
+    source_map: result.source_map,
+    file_dependencies: result.file_dependencies,
+  })
+}
+
+pub(crate) async fn extract_source_map_cow<'a>(
+  fs: Arc<dyn ReadableFileSystem>,
+  mut input: Cow<'a, str>,
+  resource_path: &str,
+) -> Result<SourceMapExtraction<'a>, String> {
   let Some((source_mapping_url, replacement_range)) =
-    get_source_mapping_url_with_range(input).filter(|(url, _)| !url.is_empty())
+    get_source_mapping_url_with_range(&input).filter(|(url, _)| !url.is_empty())
   else {
-    return Ok(ExtractSourceMapResult {
-      source: input.to_string(),
+    return Ok(SourceMapExtraction {
+      source: input,
       source_map: None,
       file_dependencies: None,
     });
@@ -347,8 +367,8 @@ pub async fn extract_source_map(
   let content = match source_content.as_deref() {
     Some(c) => c.trim_start_matches(")]}'"),
     None => {
-      return Ok(ExtractSourceMapResult {
-        source: input.to_string(),
+      return Ok(SourceMapExtraction {
+        source: input,
         source_map: None,
         file_dependencies: if source_url.is_empty() {
           None
@@ -458,12 +478,10 @@ pub async fn extract_source_map(
   // Remove source_root as per original logic
   source_map.set_source_root(None);
 
-  // Optimize string replacement to avoid unnecessary cloning
-  let mut new_source = input.to_string();
-  new_source.replace_range(replacement_range, "");
+  input.to_mut().replace_range(replacement_range, "");
 
-  Ok(ExtractSourceMapResult {
-    source: new_source,
+  Ok(SourceMapExtraction {
+    source: input,
     source_map: Some(source_map),
     file_dependencies,
   })

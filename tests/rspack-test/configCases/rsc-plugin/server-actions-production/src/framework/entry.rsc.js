@@ -16,10 +16,15 @@ it('should preserve all server actions in production build', async () => {
     expect(serverManifest).toBeDefined();
 
     const actionIds = Object.keys(serverManifest);
-    expect(actionIds).toHaveLength(4);
+    expect(actionIds).toHaveLength(5);
 
-    // Ensure all collected actions are loadable server actions.
-    actionIds.forEach((actionId) => {
-        expect(loadServerAction(actionId)).toEqual(expect.any(Function));
-    });
+    const results = await Promise.all(
+        actionIds.map((actionId) => {
+            expect(serverManifest[actionId].name).toBe(actionId);
+            const action = loadServerAction(actionId);
+            expect(action).toEqual(expect.any(Function));
+            return action();
+        }),
+    );
+    expect(results).toContain('saved draft');
 });
