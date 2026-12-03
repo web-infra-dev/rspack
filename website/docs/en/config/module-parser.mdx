@@ -1303,19 +1303,26 @@ export default {
 - **Type:** `boolean`
 - **Default:** `true`
 
-Enable or disable renaming custom identifiers, such as local `@counter-style` and `@font-palette-values` names.
+`customIdents` controls whether Rspack renames local CSS identifiers such as counter styles (`@counter-style`) and font palettes (`@font-palette-values`) in a CSS Module.
 
-```js title="rspack.config.mjs"
-export default {
-  module: {
-    parser: {
-      'css/auto': {
-        customIdents: true,
-      },
-    },
-  },
-};
+For example, Rspack rewrites both the `@counter-style` name and its use in `list-style-type`. A development build of a project named `app` produces the following CSS.
+
+```diff title="list.module.css"
+-@counter-style thumbs {
++@counter-style app-list_module_css-thumbs {
+   system: cyclic;
+   symbols: "👍";
+ }
+
+ ul {
+-  list-style-type: thumbs;
++  list-style-type: app-list_module_css-thumbs;
+ }
 ```
+
+Set `customIdents` to `false` to keep the name `thumbs` available to other stylesheets.
+
+For view transitions, `customIdents` controls names such as `hero` in `view-transition-name: hero`. Names starting with `--`, such as `--hero`, follow [`dashedIdents`](#cssautodashedidents). Rspack 2.3.5 and earlier preserve view transition names.
 
 ### ["css/auto"].container
 
@@ -1364,6 +1371,8 @@ For example, a development build of a project named `app` produces the following
 Rspack renames `--accent` in both the declaration and `var(--accent)`. If the module also contains an `@property --accent` rule, Rspack updates the name there too. The module only reads `--surface`, so that name stays the same.
 
 Set `dashedIdents` to `false` if you need to use `--accent` by its original name in another stylesheet or in JavaScript.
+
+For view transitions, `dashedIdents` also controls names that start with `--`, such as `view-transition-name: --hero`. See [`customIdents`](#cssautocustomidents) for names such as `hero`.
 
 ```js title="rspack.config.mjs"
 export default {
