@@ -32,7 +32,7 @@ use std::{
   hash::{BuildHasherDefault, Hash},
   mem,
   sync::{
-    Arc, Weak,
+    Arc, OnceLock, Weak,
     atomic::{AtomicBool, AtomicU32, Ordering},
   },
 };
@@ -46,7 +46,7 @@ use rspack_cacheable::{
   with::{AsOption, AsPreset, AsVec},
 };
 use rspack_collections::{Identifier, IdentifierDashMap, IdentifierMap, IdentifierSet};
-use rspack_error::{Diagnostic, Result, ToStringResultToRspackResultExt};
+use rspack_error::{Diagnostic, Result, Severity, ToStringResultToRspackResultExt};
 use rspack_fs::{IntermediateFileSystem, ReadableFileSystem, WritableFileSystem};
 use rspack_hash::{RspackHashDigest, RspackHasher};
 use rspack_hook::define_hook;
@@ -236,6 +236,8 @@ pub struct Compilation {
   assets_related_in: HashMap<String, HashSet<String>>,
   pub emitted_assets: DashSet<String, BuildHasherDefault<FxHasher>>,
   diagnostics: Vec<Diagnostic>,
+  error_positions: OnceLock<Vec<usize>>,
+  warning_positions: OnceLock<Vec<usize>>,
   logging: CompilationLogging,
   pub cache: CompilerCache,
   // Compilations and retained incremental artifacts must not keep loader storage open.
@@ -396,6 +398,8 @@ impl Compilation {
       assets_related_in: Default::default(),
       emitted_assets: Default::default(),
       diagnostics: Default::default(),
+      error_positions: Default::default(),
+      warning_positions: Default::default(),
       logging,
       cache,
       loader_cache,
@@ -982,11 +986,11 @@ impl Compilation {
   }
 
   pub fn push_diagnostic(&mut self, diagnostic: Diagnostic) {
-    self.diagnostics.push(diagnostic);
+    self.diagnostics_mut().push(diagnostic);
   }
 
   pub fn extend_diagnostics(&mut self, diagnostics: impl IntoIterator<Item = Diagnostic>) {
-    self.diagnostics.extend(diagnostics);
+    self.diagnostics_mut().extend(diagnostics);
   }
 
   pub fn diagnostics(&self) -> &[Diagnostic] {
@@ -994,7 +998,25 @@ impl Compilation {
   }
 
   pub fn diagnostics_mut(&mut self) -> &mut Vec<Diagnostic> {
+    self.error_positions.take();
+    self.warning_positions.take();
     &mut self.diagnostics
+  }
+
+  /// Positions in insertion order for indexed access to errors or warnings.
+  pub fn diagnostic_positions(&self, severity: Severity) -> &[usize] {
+    let positions = match severity {
+      Severity::Error => &self.error_positions,
+      Severity::Warning => &self.warning_positions,
+    };
+    positions.get_or_init(|| {
+      self
+        .diagnostics
+        .iter()
+        .enumerate()
+        .filter_map(|(i, diagnostic)| (diagnostic.severity == severity).then_some(i))
+        .collect()
+    })
   }
 
   pub fn get_errors(&self) -> impl Iterator<Item = &Diagnostic> {
