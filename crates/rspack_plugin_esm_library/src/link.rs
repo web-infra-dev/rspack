@@ -2837,7 +2837,7 @@ var {} = {{}};
               options.ids.clone(),
               needed_namespace_objects,
               options.call,
-              !options.direct_import,
+              !options.direct_import || options.this_free,
               module.build_meta().strict_esm_module(),
               options.asi_safe,
               required,

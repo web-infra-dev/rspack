@@ -8,6 +8,11 @@
 @value v-comment-broken-v1:/* comment */;
 
 @value small: (max-width: 599px);
+@value keyframeName: globalPulse;
+
+@keyframes :global(keyframeName) {
+	from { opacity: 0; }
+}
 
 @media small {
 	abbr:hover {

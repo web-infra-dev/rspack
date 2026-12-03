@@ -3,6 +3,7 @@ use std::{
   borrow::Cow,
   fmt,
   hash::{Hash, Hasher},
+  io::{self, Write},
   sync::Arc,
 };
 
@@ -612,7 +613,7 @@ impl SourceMap {
   /// - Per-field and per-element lengths, including commas and quotes
   /// - Extra escaping overhead for `sourcesContent` and a ~10% overall safety margin
   #[inline]
-  fn json_size_hint(&self) -> usize {
+  pub fn json_size_hint(&self) -> usize {
     // Base structure overhead:
     // {"version":3,"sources":[],"sourcesContent":[],"names":[],"mappings":""}
     // ≈ 70 bytes base + optional fields
@@ -671,11 +672,16 @@ impl SourceMap {
     size + size / 10
   }
 
+  /// Serialize the source map as JSON into a writer.
+  pub fn write_json(&self, writer: impl Write) -> io::Result<()> {
+    simd_json::to_writer(writer, self).map_err(io::Error::other)
+  }
+
   /// Generate source map to a json string.
   pub fn to_json(&self) -> String {
     let mut buffer = Vec::with_capacity(self.json_size_hint());
 
-    simd_json::to_writer(&mut buffer, self).unwrap();
+    self.write_json(&mut buffer).unwrap();
 
     // SAFETY: simd_json always produces valid UTF-8 JSON
     #[allow(unsafe_code)]

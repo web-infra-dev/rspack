@@ -333,9 +333,9 @@ fn configure_swc_loader(builder: &mut CompilerBuilder) {
         ..Default::default()
       },
       effect: ModuleRuleEffect {
-        r#use: ModuleRuleUse::Array(vec![ModuleRuleUseLoader {
-          loader: "builtin:swc-loader".to_string(),
-          options: Some(
+        r#use: ModuleRuleUse::Array(vec![ModuleRuleUseLoader::new(
+          "builtin:swc-loader".to_string(),
+          Some(
             json!({
               "jsc": {
                 "parser": {
@@ -345,10 +345,8 @@ fn configure_swc_loader(builder: &mut CompilerBuilder) {
             })
             .to_string(),
           ),
-          cache: false,
-          options_cache_key: String::new(),
-          filter: None,
-        }]),
+          None,
+        )]),
         ..Default::default()
       },
       ..Default::default()

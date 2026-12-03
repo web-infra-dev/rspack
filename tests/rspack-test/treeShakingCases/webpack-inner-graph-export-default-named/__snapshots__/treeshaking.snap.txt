@@ -169,7 +169,7 @@ new def().method();
 
 
 it("should generate valid code", () => {
-	expect((0,_a__rspack_import_0["default"])()).toBe("x");
+	expect(_a__rspack_import_0["default"]()).toBe("x");
 	expect(new _d__rspack_import_3["default"]().method()).toBe("x");
 });
 

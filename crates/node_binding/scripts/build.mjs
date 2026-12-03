@@ -143,6 +143,10 @@ async function build() {
 				// allows to optimize std with current compile arguments
 				// and avoids std code generate unwind table to save size.
 				args.push("-Zbuild-std=panic_abort,std");
+				if (values.profile === "release") {
+					// Release builds are stripped without debuginfo, so skip std backtrace symbolization.
+					args.push("-Zbuild-std-features=backtrace-trace-only");
+				}
 			}
 
 			if (measureFresh) {

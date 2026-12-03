@@ -49,7 +49,7 @@ impl ExternalInterop {
 define_hook!(ExternalModuleChunkCondition: SeriesBail(
   chunk_ukey: &ChunkUkey,
   compilation: &Compilation
-) -> bool,tracing=false);
+) -> bool,tracing=false, intercept = true);
 
 #[cacheable]
 #[derive(Debug, Clone, Serialize)]

@@ -22,15 +22,14 @@ use crate::{
   package_json::{PackageJson, off_to_location},
 };
 
-#[derive(Default)]
-pub struct Cache<Fs> {
-  pub(crate) fs: Fs,
+pub struct Cache {
+  pub(crate) fs: Box<dyn FileSystem + Send + Sync>,
   paths: DashSet<CachedPath, BuildHasherDefault<IdentityHasher>>,
   tsconfigs: DashMap<PathBuf, Arc<TsConfig>, BuildHasherDefault<FxHasher>>,
 }
 
-impl<Fs: Send + Sync + FileSystem> Cache<Fs> {
-  pub fn new(fs: Fs) -> Self {
+impl Cache {
+  pub fn new(fs: Box<dyn FileSystem + Send + Sync>) -> Self {
     Self {
       fs,
       paths: DashSet::default(),
@@ -226,7 +225,7 @@ impl CachedPathImpl {
     self.parent.as_ref()
   }
 
-  async fn meta<Fs: Send + Sync + FileSystem>(&self, fs: &Fs) -> Option<FileMetadata> {
+  async fn meta(&self, fs: &(dyn FileSystem + Send + Sync)) -> Option<FileMetadata> {
     // Skip the Future state-machine + poll on cache hit. `tokio::sync::OnceCell::get`
     // is sync and bypasses constructing the `get_or_init` future entirely.
     if let Some(m) = self.meta.get() {
@@ -238,7 +237,7 @@ impl CachedPathImpl {
       .await
   }
 
-  pub async fn is_file<Fs: Send + Sync + FileSystem>(&self, fs: &Fs, ctx: &mut Ctx) -> bool {
+  pub async fn is_file(&self, fs: &(dyn FileSystem + Send + Sync), ctx: &mut Ctx) -> bool {
     if let Some(meta) = self.meta(fs).await {
       ctx.add_file_dependency(self);
       meta.is_file
@@ -248,7 +247,7 @@ impl CachedPathImpl {
     }
   }
 
-  pub async fn is_dir<Fs: Send + Sync + FileSystem>(&self, fs: &Fs, ctx: &mut Ctx) -> bool {
+  pub async fn is_dir(&self, fs: &(dyn FileSystem + Send + Sync), ctx: &mut Ctx) -> bool {
     self.meta(fs).await.map_or_else(
       || {
         ctx.add_missing_dependency(self);
@@ -258,7 +257,7 @@ impl CachedPathImpl {
     )
   }
 
-  pub async fn realpath<Fs: FileSystem + Send + Sync>(&self, fs: &Fs) -> io::Result<Utf8PathBuf> {
+  pub async fn realpath(&self, fs: &(dyn FileSystem + Send + Sync)) -> io::Result<Utf8PathBuf> {
     // Cache hit: avoid the heap-allocated `Box::pin` for the cache-miss state machine
     // by returning before delegating to the boxed recursive helper.
     if let Some(cached) = self.canonicalized.get() {
@@ -267,9 +266,9 @@ impl CachedPathImpl {
     self.realpath_uncached(fs).await
   }
 
-  fn realpath_uncached<'a, Fs: FileSystem + Send + Sync>(
+  fn realpath_uncached<'a>(
     &'a self,
-    fs: &'a Fs,
+    fs: &'a (dyn FileSystem + Send + Sync),
   ) -> BoxFuture<'a, io::Result<Utf8PathBuf>> {
     Box::pin(async move {
       self
@@ -307,24 +306,20 @@ impl CachedPathImpl {
     })
   }
 
-  pub async fn module_directory<Fs: Send + Sync + FileSystem>(
+  pub async fn module_directory(
     &self,
     module_name: &str,
-    cache: &Cache<Fs>,
+    cache: &Cache,
     ctx: &mut Ctx,
   ) -> Option<CachedPath> {
     let cached_path = cache.value(&self.path.join(module_name));
     cached_path
-      .is_dir(&cache.fs, ctx)
+      .is_dir(cache.fs.as_ref(), ctx)
       .await
       .then_some(cached_path)
   }
 
-  pub async fn cached_node_modules<Fs: Send + Sync + FileSystem>(
-    &self,
-    cache: &Cache<Fs>,
-    ctx: &mut Ctx,
-  ) -> Option<CachedPath> {
+  pub async fn cached_node_modules(&self, cache: &Cache, ctx: &mut Ctx) -> Option<CachedPath> {
     if let Some(nm) = self.node_modules.get() {
       // Replay ctx tracking from the cold path: module_directory -> is_dir calls
       // ctx.add_missing_dependency when node_modules doesn't exist on disk.
@@ -346,9 +341,9 @@ impl CachedPathImpl {
   ///
   /// * [ResolveError::JSON]
   #[cfg_attr(feature="enable_instrument", tracing::instrument(level=tracing::Level::DEBUG, skip_all, fields(path = %self.path)))]
-  pub async fn find_package_json<Fs: FileSystem + Send + Sync>(
+  pub async fn find_package_json(
     &self,
-    fs: &Fs,
+    fs: &(dyn FileSystem + Send + Sync),
     options: &ResolveOptions,
     ctx: &mut Ctx,
   ) -> Result<Option<Arc<PackageJson>>, ResolveError> {
@@ -377,9 +372,9 @@ impl CachedPathImpl {
   ///
   /// * [ResolveError::JSON]
   #[cfg_attr(feature="enable_instrument", tracing::instrument(level=tracing::Level::DEBUG, skip_all, fields(path = %self.path)))]
-  pub async fn package_json<Fs: FileSystem + Send + Sync>(
+  pub async fn package_json(
     &self,
-    fs: &Fs,
+    fs: &(dyn FileSystem + Send + Sync),
     options: &ResolveOptions,
     ctx: &mut Ctx,
   ) -> Result<Option<Arc<PackageJson>>, ResolveError> {

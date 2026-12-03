@@ -1,20 +1,18 @@
 use std::borrow::Cow;
 
 use napi::{
-  bindgen_prelude::{Either3, ToNapiValue, Uint8Array, Uint16Array, Uint32Array, check_status},
-  sys::{self, napi_env, napi_value},
+  bindgen_prelude::{Either3, Result, Uint8Array, Uint16Array, Uint32Array},
+  sys::napi_value,
 };
 use napi_derive::napi;
 use rspack_collections::{Identifier, IdentifierMap};
 use rspack_core::{
-  RuntimeSpec, StatsChunk, StatsModule, StatsReasonList, StatsReasonRequest, StatsReasonViewRequest,
+  RuntimeSpec, StatsChunk, StatsModule, StatsModuleReference, StatsReasonList, StatsReasonRequest,
+  StatsReasonViewRequest,
 };
 use rustc_hash::FxHashMap as HashMap;
 
-use super::{
-  CowStrWrapper, JsModuleDescriptor, JsModuleDescriptorWrapper, MODULE_DESCRIPTOR_REFS,
-  to_js_module_id, with_stats_handle_scope,
-};
+use super::{JsCowStr, ModuleSnapshotRegistry};
 
 pub(super) type ReasonIndices = Either3<Uint8Array, Uint16Array, Uint32Array>;
 
@@ -108,13 +106,13 @@ impl ReasonRequests {
 
 #[napi(object, object_from_js = false)]
 pub struct JsStatsReasonTable<'a> {
-  #[napi(ts_type = "Array<JsModuleDescriptor>")]
-  pub module_snapshots: Vec<ReasonSnapshotRef>,
+  #[napi(ts_type = "Array<ModuleSnapshot>")]
+  pub modules: Vec<napi_value>,
   // Indexed by snapshot ID. The bitmap distinguishes a known zero from an absent count.
   pub origin_chunk_counts: Uint32Array,
   pub origin_chunk_count_words: Uint32Array,
   #[napi(ts_type = "Array<string>")]
-  pub strings: Vec<CowStrWrapper<'a>>,
+  pub strings: Vec<JsCowStr<'a>>,
   // Row offsets, with a final offset for the end of the last list.
   pub list_offsets: Uint32Array,
   // Static reason columns indexed by reason row. Zero means absent.
@@ -141,19 +139,6 @@ pub struct JsStatsReasonTable<'a> {
   pub order: Option<ReasonIndices>,
 }
 
-pub struct ReasonSnapshotRef(Identifier);
-
-impl ToNapiValue for ReasonSnapshotRef {
-  unsafe fn to_napi_value(env: napi_env, value: Self) -> napi::Result<napi_value> {
-    let reference = MODULE_DESCRIPTOR_REFS
-      .with(|refs| refs.borrow().get(&value.0).copied())
-      .ok_or_else(|| napi::Error::from_reason("Missing stats reason module snapshot"))?;
-    let mut value = std::ptr::null_mut();
-    check_status!(unsafe { sys::napi_get_reference_value(env, reference, &mut value) })?;
-    Ok(value)
-  }
-}
-
 fn index(value: usize) -> u32 {
   u32::try_from(value).expect("packed stats reasons exceed u32")
 }
@@ -161,7 +146,7 @@ fn index(value: usize) -> u32 {
 #[derive(Default)]
 struct Tables<'a> {
   snapshot_ids: IdentifierMap<u32>,
-  snapshots: Vec<ReasonSnapshotRef>,
+  snapshots: Vec<Identifier>,
   string_ids: HashMap<Cow<'a, str>, u32>,
 }
 
@@ -171,7 +156,7 @@ impl<'a> Tables<'a> {
       return 0;
     };
     *self.snapshot_ids.entry(identifier).or_insert_with(|| {
-      self.snapshots.push(ReasonSnapshotRef(identifier));
+      self.snapshots.push(identifier);
       index(self.snapshots.len())
     })
   }
@@ -184,13 +169,14 @@ impl<'a> Tables<'a> {
 }
 
 pub(super) struct PackedReasons<'a> {
-  pub(super) table: JsStatsReasonTable<'a>,
-  seeds: Vec<Vec<JsModuleDescriptorWrapper<'a>>>,
+  table: JsStatsReasonTable<'a>,
+  snapshot_identifiers: Vec<Identifier>,
+  seeds: Vec<Vec<StatsModuleReference<'a>>>,
   module_views: std::vec::IntoIter<u32>,
 }
 
 impl<'a> PackedReasons<'a> {
-  pub(super) fn next_module(&mut self) -> (u32, Vec<JsModuleDescriptorWrapper<'a>>) {
+  pub(super) fn next_module(&mut self) -> (u32, Vec<StatsModuleReference<'a>>) {
     let view = self
       .module_views
       .next()
@@ -203,22 +189,6 @@ impl<'a> PackedReasons<'a> {
     };
     (view, seeds)
   }
-}
-
-pub(super) fn seed_descriptors(
-  env: napi_env,
-  descriptors: Vec<JsModuleDescriptorWrapper<'_>>,
-) -> napi::Result<()> {
-  for descriptor in descriptors {
-    let id = descriptor.raw().identifier.raw();
-    if !MODULE_DESCRIPTOR_REFS.with(|refs| refs.borrow().contains_key(&id)) {
-      with_stats_handle_scope(env, || {
-        unsafe { ToNapiValue::to_napi_value(env, descriptor) }?;
-        Ok(())
-      })?;
-    }
-  }
-  Ok(())
 }
 
 impl<'a> PackedReasons<'a> {
@@ -246,20 +216,7 @@ impl<'a> PackedReasons<'a> {
     for (list_id, list) in lists.into_iter().enumerate() {
       let count = list.reasons.len();
       list_offsets.push(index(origins.len()));
-      seeds.push(
-        list
-          .descriptors
-          .into_iter()
-          .map(|descriptor| {
-            JsModuleDescriptor {
-              identifier: descriptor.identifier.into(),
-              name: CowStrWrapper::new(descriptor.name),
-              id: descriptor.id.map(|id| to_js_module_id(&id)),
-            }
-            .into()
-          })
-          .collect(),
-      );
+      seeds.push(list.module_references);
       for reason in list.reasons {
         origins.push(tables.snapshot(reason.module_identifier));
         resolved_origins.push(tables.snapshot(reason.resolved_module_identifier));
@@ -310,7 +267,7 @@ impl<'a> PackedReasons<'a> {
     let mut origin_chunk_counts = vec![0; snapshot_count];
     let mut origin_chunk_count_words = vec![0; snapshot_count.div_ceil(32)];
     for (offset, snapshot) in tables.snapshots.iter().enumerate() {
-      if let Some(count) = origin_chunk_count(snapshot.0) {
+      if let Some(count) = origin_chunk_count(*snapshot) {
         let id = offset + 1;
         origin_chunk_counts[id] = count;
         origin_chunk_count_words[id / 32] |= 1 << (id % 32);
@@ -318,10 +275,10 @@ impl<'a> PackedReasons<'a> {
     }
     Self {
       table: JsStatsReasonTable {
-        module_snapshots: tables.snapshots,
+        modules: Vec::new(),
         origin_chunk_counts: Uint32Array::new(origin_chunk_counts),
         origin_chunk_count_words: Uint32Array::new(origin_chunk_count_words),
-        strings: strings.into_iter().map(CowStrWrapper::new).collect(),
+        strings: strings.into_iter().map(JsCowStr::new).collect(),
         list_offsets: Uint32Array::new(list_offsets),
         origin_ids: reason_indices(origins),
         resolved_origin_ids: reason_indices(resolved_origins),
@@ -335,8 +292,21 @@ impl<'a> PackedReasons<'a> {
         active_words: Uint32Array::new(active_words),
         order: (!order.is_empty()).then(|| reason_indices(order)),
       },
+      snapshot_identifiers: tables.snapshots,
       seeds,
       module_views: module_views.into_iter(),
     }
+  }
+
+  pub(super) fn finish(
+    mut self,
+    snapshots: &mut ModuleSnapshotRegistry<'_, 'a>,
+  ) -> Result<JsStatsReasonTable<'a>> {
+    self.table.modules = self
+      .snapshot_identifiers
+      .into_iter()
+      .map(|identifier| snapshots.get(identifier))
+      .collect::<Result<_>>()?;
+    Ok(self.table)
   }
 }

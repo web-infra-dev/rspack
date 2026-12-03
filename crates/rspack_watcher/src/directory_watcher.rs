@@ -1,9 +1,21 @@
-use std::time::SystemTime;
+#![allow(dead_code)]
+
+use std::{
+  sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+  },
+  time::SystemTime,
+};
 
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 use rspack_util::time::current_time;
+use tokio::sync::Notify;
 
-use crate::{time::*, watcher_manager::*};
+use crate::{
+  time::{FileRecord, ReportedBaseline, fs_accuracy, mtime_accuracy, mtime_to_millis},
+  watcher_manager::{normalize_dir_path, os_dir_path},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WatcherSubKind {
@@ -19,6 +31,8 @@ pub struct WatcherSubscription {
   pub start_time: u64,
 }
 
+/// Single-directory autonomous watcher state owning direct child file records,
+/// direct child directory links, and direct subscriptions rooted in `self.path`.
 pub struct DirectoryWatcher {
   pub path: InternedPath,
   pub(crate) files: InternedPathMap<FileRecord>,
@@ -31,6 +45,22 @@ pub struct DirectoryWatcher {
   pub last_watch_event: u64,
   pub context_files: InternedPathSet,
   pub parent_context: Option<InternedPath>,
+  /// Direct child directories that asked this watcher to observe them
+  /// (either absent child contexts waiting to appear or explicit directory symlinks).
+  pub(crate) parent_watch_targets: InternedPathSet,
+  /// Whether this directory watcher registered itself in its parent's `parent_watch_targets`.
+  pub(crate) watching_parent: bool,
+  /// True until the first directory scan completes for this directory.
+  pub(crate) initial_scan: bool,
+  pub(crate) initial_scan_finished: u64,
+  pub(crate) scanning: bool,
+  pub(crate) active_target_scans: u32,
+  pub(crate) scan_again: bool,
+  pub(crate) scan_again_initial: bool,
+  pub(crate) scan_generation: u64,
+  pub(crate) cancel_flag: Arc<AtomicBool>,
+  pub(crate) scan_notify: Arc<Notify>,
+  pub(crate) live_updated_during_scan: InternedPathSet,
 }
 
 impl DirectoryWatcher {
@@ -48,6 +78,18 @@ impl DirectoryWatcher {
       last_watch_event: 0,
       context_files: Default::default(),
       parent_context: None,
+      parent_watch_targets: Default::default(),
+      watching_parent: false,
+      initial_scan: true,
+      initial_scan_finished: 0,
+      scanning: false,
+      active_target_scans: 0,
+      scan_again: false,
+      scan_again_initial: false,
+      scan_generation: 0,
+      cancel_flag: Arc::new(AtomicBool::new(false)),
+      scan_notify: Arc::new(Notify::new()),
+      live_updated_during_scan: Default::default(),
     }
   }
 
@@ -62,7 +104,11 @@ impl DirectoryWatcher {
   }
 
   pub(crate) fn has_explicit_directory_sub(&self) -> bool {
-    !self.logical_directories().is_empty()
+    self.watchers.get(&self.path).is_some_and(|subs| {
+      subs
+        .iter()
+        .any(|subscription| subscription.kind == WatcherSubKind::Directory)
+    })
   }
 
   pub(crate) fn logical_directories(&self) -> Vec<InternedPath> {
@@ -80,13 +126,89 @@ impl DirectoryWatcher {
     self.has_explicit_directory_sub() || self.parent_context.is_some()
   }
 
+  pub(crate) fn has_file_sub(&self, path: &InternedPath) -> bool {
+    self
+      .watchers
+      .get(path)
+      .is_some_and(|subs| subs.iter().any(|sub| sub.kind == WatcherSubKind::File))
+  }
+
+  pub(crate) fn has_missing_sub(&self, path: &InternedPath) -> bool {
+    self
+      .watchers
+      .get(path)
+      .is_some_and(|subs| subs.iter().any(|sub| sub.kind == WatcherSubKind::Missing))
+  }
+
+  pub(crate) fn has_file_or_missing_sub(&self, path: &InternedPath) -> bool {
+    self.watchers.get(path).is_some_and(|subs| {
+      subs
+        .iter()
+        .any(|sub| matches!(sub.kind, WatcherSubKind::File | WatcherSubKind::Missing))
+    })
+  }
+
+  pub(crate) fn min_directory_start_time(&self) -> Option<u64> {
+    self
+      .watchers
+      .get(&self.path)
+      .into_iter()
+      .flatten()
+      .filter(|sub| sub.kind == WatcherSubKind::Directory)
+      .map(|sub| sub.start_time)
+      .min()
+  }
+
+  pub(crate) fn has_any_owner(&self) -> bool {
+    !self.watchers.is_empty()
+      || self.parent_context.is_some()
+      || !self.parent_watch_targets.is_empty()
+  }
+
   pub(crate) fn is_unused(&self) -> bool {
-    self.watchers.is_empty()
+    !self.has_any_owner()
       && self.files.is_empty()
       && self.directories.is_empty()
-      && self.parent_context.is_none()
-      && self.last_watch_event == 0
       && self.context_files.is_empty()
+      && self.last_watch_event == 0
+  }
+
+  pub(crate) fn cancel_scan(&mut self) {
+    self.scan_generation = self.scan_generation.wrapping_add(1);
+    self.cancel_flag.store(true, Ordering::Release);
+    self.cancel_flag = Arc::new(AtomicBool::new(false));
+    self.scanning = false;
+    self.active_target_scans = 0;
+    self.scan_again = false;
+    self.scan_again_initial = false;
+    self.live_updated_during_scan.clear();
+    self.scan_notify.notify_waiters();
+  }
+
+  pub(crate) fn is_scan_active(&self) -> bool {
+    self.scanning || self.active_target_scans > 0
+  }
+
+  pub(crate) fn record_live_update(&mut self, path: &InternedPath) {
+    if self.is_scan_active() {
+      self.live_updated_during_scan.insert(path.clone());
+    }
+  }
+
+  pub(crate) fn begin_target_scan(&mut self) {
+    if !self.scanning && self.active_target_scans == 0 {
+      self.live_updated_during_scan.clear();
+    }
+    self.active_target_scans += 1;
+  }
+
+  pub(crate) fn finish_target_scan(&mut self, generation: u64) {
+    if self.scan_generation == generation {
+      self.active_target_scans = self.active_target_scans.saturating_sub(1);
+      if !self.scanning && self.active_target_scans == 0 {
+        self.live_updated_during_scan.clear();
+      }
+    }
   }
 
   pub(crate) fn add_subscription(
@@ -97,10 +219,12 @@ impl DirectoryWatcher {
     start_time: u64,
   ) {
     let subscriptions = self.watchers.entry(key.clone()).or_default();
-    if !subscriptions
-      .iter()
-      .any(|sub| sub.kind == kind && &sub.logical_path == logical_path)
+    if let Some(existing) = subscriptions
+      .iter_mut()
+      .find(|sub| sub.kind == kind && &sub.logical_path == logical_path)
     {
+      existing.start_time = start_time;
+    } else {
       subscriptions.push(WatcherSubscription {
         kind,
         logical_path: logical_path.clone(),
@@ -177,7 +301,7 @@ impl DirectoryWatcher {
       record.time = None;
       record.reported = ReportedBaseline::Directory(dir_mtime);
     } else {
-      self.clear_file(&dir, |record| record.clear_present());
+      self.clear_file(&dir, FileRecord::clear_present);
     }
     let now = current_time();
     let birth_ms = mtime_to_millis(birthtime);
@@ -226,6 +350,7 @@ impl DirectoryWatcher {
   pub fn on_directory_removed(&mut self) -> Vec<InternedPath> {
     self.exists_on_disk = false;
     self.last_watch_event = 0;
+    self.cancel_scan();
     let removed_dirs: Vec<_> = self.directories.drain().collect();
     self.files.retain(|_, record| {
       record.clear_present();
@@ -235,5 +360,35 @@ impl DirectoryWatcher {
     self.context_files.clear();
     self.removed_times.clear();
     removed_dirs
+  }
+
+  /// Drop context-only file records when `nested_watching` transitions to false,
+  /// keeping any records still owned by explicit `watchers` or `parent_watch_targets`.
+  pub(crate) fn clear_context_only_records(&mut self) -> Vec<InternedPath> {
+    let removed_dirs: Vec<_> = self.directories.drain().collect();
+    self.directory_safe_times.clear();
+    let context_files = std::mem::take(&mut self.context_files);
+    for path in context_files {
+      if !self.watchers.contains_key(&path) && !self.parent_watch_targets.contains(&path) {
+        self.files.remove(&path);
+      }
+    }
+    self.removed_times.clear();
+    removed_dirs
+  }
+
+  pub(crate) fn reset_if_unowned(&mut self, detach_parent: &mut bool) -> bool {
+    if self.has_any_owner() {
+      return false;
+    }
+    self.files.clear();
+    self.context_files.clear();
+    self.directories.clear();
+    self.directory_safe_times.clear();
+    self.removed_times.clear();
+    self.last_watch_event = 0;
+    self.cancel_scan();
+    *detach_parent = std::mem::take(&mut self.watching_parent);
+    true
   }
 }

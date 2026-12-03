@@ -263,6 +263,15 @@ pub enum Dependency<'s> {
     name: &'s str,
     range: Range,
   },
+  LocalViewTransition {
+    name: &'s str,
+    range: Range,
+  },
+  LocalViewTransitionSelector {
+    name: &'s str,
+    range: Range,
+    is_icss: bool,
+  },
   LocalFunction {
     name: &'s str,
     range: Range,

@@ -233,7 +233,7 @@ mod windows_path_boundaries {
       restrictions: vec![Restriction::Path(PathBuf::from(restriction))],
       ..ResolveOptions::default()
     });
-    resolver.check_restrictions(Utf8Path::new(path))
+    resolver.inner.check_restrictions(Utf8Path::new(path))
   }
 
   #[tokio::test]
