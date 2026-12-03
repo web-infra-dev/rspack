@@ -282,3 +282,90 @@ async fn restored_missing_directory_with_preserved_old_mtime_emits_create() {
     assert!(create_count <= 1);
   }
 }
+
+#[tokio::test]
+async fn initial_context_scan_notifies_when_missing_dir_already_reported_before_context_watch() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp.path().to_path_buf();
+  let src = root.join("src");
+  let pages = src.join("pages");
+  let target = pages.join("restored");
+  fs::create_dir_all(&pages).expect("create pages dir");
+
+  let aged = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+  let harness = ScanHarness::new(FsWatcherIgnored::None, false);
+  let src_p = intern(&src);
+  let target_p = intern(&target);
+
+  let before_start = SystemTime::now();
+  let missing_delta = harness
+    .update(
+      (vec![], vec![]),
+      (vec![], vec![]),
+      (vec![target_p.clone()], vec![]),
+      before_start,
+    )
+    .await
+    .expect("register missing target");
+  let initial_missing = harness
+    .scan_added_targets(
+      missing_delta.added_files,
+      missing_delta.added_missing,
+      before_start,
+    )
+    .await;
+  assert!(
+    initial_missing.is_empty(),
+    "initially absent missing target should not emit Remove"
+  );
+
+  tokio::time::sleep(Duration::from_millis(25)).await;
+  let start = SystemTime::now();
+  let start_ms = millis_since_epoch(start);
+  tokio::time::sleep(Duration::from_millis(25)).await;
+
+  fs::create_dir(&target).expect("create restored directory after start");
+  set_dir_modified(&target, aged);
+  let preserves_newer_birthtime = fs::metadata(&target)
+    .and_then(|meta| meta.created())
+    .is_ok_and(|birth| birth >= start);
+
+  let pre_events = harness
+    .scan_added_targets(vec![], vec![target_p.clone()], start)
+    .await;
+
+  harness.reset();
+  let ctx_delta = harness
+    .update(
+      (vec![], vec![]),
+      (vec![src_p.clone()], vec![]),
+      (vec![], vec![]),
+      start,
+    )
+    .await
+    .expect("register ancestor context");
+  let context_events = harness
+    .scan_directory_tree(
+      ctx_delta.added_directories,
+      true,
+      false,
+      Some(start_ms),
+      None,
+    )
+    .await;
+
+  if preserves_newer_birthtime {
+    assert!(
+      pre_events
+        .iter()
+        .any(|(p, kind)| p == &target_p && *kind == FsEventKind::Create),
+      "pre-context scan should record Directory(Some(aged)) and emit Create"
+    );
+    assert!(
+      context_events
+        .iter()
+        .any(|(p, kind)| p == &target_p && *kind == FsEventKind::Create),
+      "initial context scan must still notify when missing dir already reported before context watch"
+    );
+  }
+}

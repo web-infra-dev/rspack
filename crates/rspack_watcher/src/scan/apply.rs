@@ -51,16 +51,12 @@ pub(super) fn apply_scanned_directory(
     let subdir_norm = normalize_dir_path(&path);
     let was_known_dir = dw.directories.contains(&subdir_norm);
     let newly_appeared = !was_known_dir;
-    let already_reported_dir = dw
-      .files
-      .get(&path)
-      .is_some_and(|rec| matches!(rec.reported, ReportedBaseline::Directory(Some(_))));
     let same_dir_mtime = was_known_dir
       && dw.files.get(&path).is_some_and(|rec| {
         matches!(rec.reported, ReportedBaseline::Directory(prev) if prev == mtime && prev.is_some())
       });
     let dir_changed = if initial {
-      within_window && !(is_missing_sub && already_reported_dir)
+      within_window
     } else if is_missing_sub && !is_file_sub {
       newly_appeared
     } else if newly_appeared {
