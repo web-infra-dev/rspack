@@ -1,11 +1,9 @@
-use std::any::Any;
-
 use bytes_str::BytesStr;
 use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::{
-  CachedSource, ConcatSource, MapOptions, Result, Source, SourceMap,
+  BoxSource, CachedSource, ConcatSource, MapOptions, Result, Source, SourceMap,
   helpers::get_map_with_generated_info, utf16_len,
 };
 
@@ -53,11 +51,8 @@ pub struct IndexSourceMap {
 }
 
 impl IndexSourceMap {
-  pub(crate) fn from_source(source: &dyn Any, options: &MapOptions) -> Option<Self> {
-    if !options.columns {
-      return None;
-    }
-    collect_sections(source, options).map(|sections| Self { sections })
+  pub(crate) fn from_children(children: &[BoxSource], options: &MapOptions) -> Option<Self> {
+    collect_sections(children, options).map(|sections| Self { sections })
   }
 
   /// Get the sections in generated order.
@@ -140,13 +135,7 @@ fn leaves<'a>(source: &'a dyn Source, parts: &mut Vec<&'a dyn Source>) {
 
 /// Keep section boundaries only where the source graph still has independent children.
 /// Transforms such as replacements and composed loader maps stay within a single child.
-fn collect_sections(source: &dyn Any, options: &MapOptions) -> Option<Vec<SourceMapSection>> {
-  let source = match source.downcast_ref::<CachedSource>() {
-    Some(cached) => unwrap_cached(cached.inner().as_ref()).as_any(),
-    None => source,
-  };
-  let children = source.downcast_ref::<ConcatSource>()?.children();
-
+fn collect_sections(children: &[BoxSource], options: &MapOptions) -> Option<Vec<SourceMapSection>> {
   let mut parts = Vec::with_capacity(children.len());
   for child in children {
     leaves(child.as_ref(), &mut parts);

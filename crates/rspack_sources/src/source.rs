@@ -169,8 +169,8 @@ pub trait Source: StreamChunks + DynHash + AsAny + DynEq + fmt::Debug + Sync + S
   /// Collect independent maps from the source tree, preserving concatenation boundaries.
   /// A single section at the origin can be reused as a regular map.
   /// Returns `None` when independent sections are unavailable or column mappings are disabled.
-  fn index_map(&self, options: &MapOptions) -> Option<IndexSourceMap> {
-    IndexSourceMap::from_source(self.as_any(), options)
+  fn index_map(&self, _options: &MapOptions) -> Option<IndexSourceMap> {
+    None
   }
 }
 

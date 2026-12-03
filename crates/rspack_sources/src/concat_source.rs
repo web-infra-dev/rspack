@@ -9,7 +9,8 @@ use bytes_str::BytesStr;
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::{
-  BoxSource, MapOptions, RawStringSource, Source, SourceExt, SourceMap, SourceValue,
+  BoxSource, IndexSourceMap, MapOptions, RawStringSource, Source, SourceExt, SourceMap,
+  SourceValue,
   helpers::{Chunks, GeneratedInfo, StreamChunks, get_map},
   linear_map::LinearMap,
   source::{Mapping, OriginalLocation},
@@ -218,6 +219,13 @@ impl Source for ConcatSource {
   fn map(&self, options: &MapOptions) -> Option<SourceMap> {
     let chunks = self.stream_chunks();
     get_map(chunks.as_ref(), options)
+  }
+
+  fn index_map(&self, options: &MapOptions) -> Option<IndexSourceMap> {
+    if !options.columns {
+      return None;
+    }
+    IndexSourceMap::from_children(self.children(), options)
   }
 
   fn to_writer(&self, writer: &mut dyn std::io::Write) -> std::io::Result<()> {

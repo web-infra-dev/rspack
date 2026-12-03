@@ -111,6 +111,10 @@ pub type BoxSource = Arc<dyn Source>;
 | `update_hash()`      | structural hash                         | cached by `CachedSource`                            |
 | `to_writer()`        | incremental byte output                 | preferred for emission                              |
 
+`ConcatSource::index_map()` starts collection from its children and `CachedSource::index_map()`
+forwards to its inner source. The collector expands nested concatenations and cache wrappers in
+one traversal so section offsets and generated-only gaps are computed in bundle order.
+
 For every implementation:
 
 - `size() == buffer().len() == bytes written by to_writer()`;
