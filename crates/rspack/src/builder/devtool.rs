@@ -159,7 +159,7 @@ bitflags! {
         const CHEAP     = 1 << 4;
         const MODULE    = 1 << 5;
         const NOSOURCES = 1 << 6;
-        const INDEXED   = 1 << 7;
+        const INDEX_MAP = 1 << 7;
     }
 }
 
@@ -192,8 +192,8 @@ impl DevtoolFlags {
     self.contains(DevtoolFlags::NOSOURCES)
   }
 
-  pub(crate) fn indexed(&self) -> bool {
-    self.contains(DevtoolFlags::INDEXED)
+  pub(crate) fn index_map(&self) -> bool {
+    self.contains(DevtoolFlags::INDEX_MAP)
   }
 }
 
@@ -307,7 +307,7 @@ impl From<Devtool> for DevtoolFlags {
             | Devtool::HiddenIndexSourceMap
             | Devtool::HiddenNosourcesIndexSourceMap
         ) {
-          flags |= DevtoolFlags::INDEXED;
+          flags |= DevtoolFlags::INDEX_MAP;
         }
 
         flags

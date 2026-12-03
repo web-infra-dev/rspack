@@ -162,7 +162,7 @@ pub struct SourceMapDevToolPluginOptions {
   // Decide whether to ignore source files that match the specified value in the SourceMap.
   pub ignore_list: Option<AssetConditions>,
   // Prefer indexed maps for eligible external JavaScript source maps.
-  pub indexed: bool,
+  pub index_map: bool,
   // Indicates whether SourceMaps from loaders should be used (defaults to true).
   pub module: bool,
   // Generator string or function to create identifiers of modules for the 'sources' array in the SourceMap.
@@ -308,7 +308,7 @@ pub(crate) struct MappedAsset {
 pub struct SourceMapDevToolPlugin {
   source_map_filename: Option<Filename>,
   ignore_list: Option<AssetConditions>,
-  indexed: bool,
+  index_map: bool,
   #[debug(skip)]
   source_mapping_url_comment: Option<SourceMappingUrlComment>,
   file_context: Option<String>,
@@ -337,7 +337,7 @@ impl SourceMapDevToolPlugin {
       file_context,
       filename,
       ignore_list,
-      indexed,
+      index_map,
       module,
       module_filename_template,
       namespace,
@@ -367,7 +367,7 @@ impl SourceMapDevToolPlugin {
     Self::new_inner(
       source_map_filename,
       ignore_list,
-      indexed,
+      index_map,
       source_mapping_url_comment,
       file_context,
       module_filename_template,
@@ -611,7 +611,7 @@ impl SourceMapDevToolPlugin {
       .module_filename_template
       .as_ref()
       .unwrap_or(default_module_filename_template);
-    let indexed = self.indexed && self.source_map_filename.is_some() && map_options.columns;
+    let indexed = self.index_map && self.source_map_filename.is_some() && map_options.columns;
 
     let results: Vec<Result<Option<TaskAndSourceNames>>> = match module_filename_template {
       ModuleFilenameTemplate::String(template) => rspack_parallel::scope::<

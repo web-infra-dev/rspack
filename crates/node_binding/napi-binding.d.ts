@@ -3547,7 +3547,7 @@ export interface SourceMapDevToolPluginOptions {
   fileContext?: string
   filename?: (false | null) | string
   ignoreList?: string | RegExp | (string | RegExp)[]
-  indexed?: boolean
+  indexMap?: boolean
   module?: boolean
   moduleFilenameTemplate?: string | ((info: RawModuleFilenameTemplateFnCtx) => string)
   namespace?: string
