@@ -1,14 +1,11 @@
-use std::{borrow::Cow, sync::Arc};
+use std::borrow::Cow;
 
-use atomic_refcell::AtomicRefCell;
-use rspack_collections::IdentifierMap;
 use rspack_core::{
-  Dependency, DependencyId, DependencyTemplate, ExportsType, ExternalModule,
-  FakeNamespaceObjectMode, ModuleGraph, ModuleReferenceOptions, RuntimeGlobals, TemplateContext,
-  get_exports_type_with_strict, property_access,
+  Dependency, DependencyCodeGeneration, DependencyId, DependencyTemplate, ExportsType,
+  ExternalModule, FakeNamespaceObjectMode, ModuleGraph, ModuleReferenceOptions, RuntimeGlobals,
+  TemplateContext, TemplateReplaceSource, get_exports_type_with_strict, property_access,
 };
-use rspack_intern::Atom;
-use rspack_plugin_javascript::dependency::ImportDependency;
+use rspack_plugin_javascript::dependency::{DynamicImportSpecifierDependency, ImportDependency};
 use rspack_plugin_rslib::dyn_import_external::render_dyn_import_external_module;
 
 use crate::EsmLibraryPlugin;
@@ -188,13 +185,7 @@ fn render_lazy_commonjs_external_import(
 }
 
 #[derive(Debug)]
-pub struct DynamicImportDependencyTemplate {
-  /// module_id → namespace export name in the chunk.
-  /// For modules whose exports were renamed in a multi-module chunk,
-  /// the import needs `.then(m => m.<ns_name>)` to get the correct namespace.
-  /// Written during link, read during code generation.
-  pub dyn_import_ns_map: Arc<AtomicRefCell<IdentifierMap<Atom>>>,
-}
+pub struct DynamicImportDependencyTemplate;
 
 impl DynamicImportDependencyTemplate {
   /// Renders the dynamic-import promise expression for the resolved target.
@@ -205,7 +196,6 @@ impl DynamicImportDependencyTemplate {
   /// caller finalizes with a single `source.replace` and the shared
   /// source-phase unwrap.
   fn render_import_expr(
-    &self,
     import_dep: &ImportDependency,
     source: &mut rspack_core::TemplateReplaceSource,
     code_generatable_context: &mut rspack_core::TemplateContext,
@@ -350,10 +340,10 @@ impl DynamicImportDependencyTemplate {
     }
 
     // Cross-chunk: check if the module needs namespace remapping (exports were renamed or namespace access)
-    let ns_name = {
-      let ns_map = self.dyn_import_ns_map.borrow();
-      ns_map.get(&ref_module.identifier()).cloned()
-    };
+    let ns_name = code_generatable_context
+      .compilation
+      .build_chunk_graph_artifact
+      .get_dynamic_import_namespace_name(&ref_module.identifier());
 
     if let Some(ns_name) = ns_name {
       // Module's exports were renamed in the chunk or accessed as namespace.
@@ -378,7 +368,7 @@ impl DependencyTemplate for DynamicImportDependencyTemplate {
       .downcast_ref::<ImportDependency>()
       .expect("ImportDependencyTemplate can only be applied to ImportDependency");
 
-    let Some(mut content) = self.render_import_expr(import_dep, source, code_generatable_context)
+    let Some(mut content) = Self::render_import_expr(import_dep, source, code_generatable_context)
     else {
       // The branch already wrote its replacement into `source`.
       return;
@@ -399,5 +389,52 @@ impl DependencyTemplate for DynamicImportDependencyTemplate {
     }
 
     source.replace(import_dep.range.start, import_dep.range.end, content, None);
+  }
+}
+
+#[derive(Debug)]
+pub(crate) struct ModernModuleImportSpecifierTemplate;
+
+impl DependencyTemplate for ModernModuleImportSpecifierTemplate {
+  fn render(
+    &self,
+    dep: &dyn DependencyCodeGeneration,
+    source: &mut TemplateReplaceSource,
+    context: &mut TemplateContext,
+  ) {
+    let dep = dep
+      .as_any()
+      .downcast_ref::<DynamicImportSpecifierDependency>()
+      .expect("DynamicImportSpecifierDependency expected");
+    let compilation = context.compilation;
+    let Some((target, range, name)) = dep.replacement(compilation, context.runtime) else {
+      return;
+    };
+    let Some(issuer) = dep
+      .import_id()
+      .and_then(|id| compilation.get_module_graph().get_parent_module(id))
+    else {
+      return;
+    };
+    let (Ok(issuer_chunk), Ok(target_chunk)) = (
+      EsmLibraryPlugin::get_module_chunk(*issuer, compilation),
+      EsmLibraryPlugin::get_module_chunk(target, compilation),
+    ) else {
+      return;
+    };
+    // A native cross-chunk import of a scope-hoisted module exposes the original names.
+    if issuer_chunk != target_chunk
+      && context
+        .concatenation_scope
+        .as_ref()
+        .is_some_and(|scope| scope.is_module_concatenated(&target))
+      && compilation
+        .build_chunk_graph_artifact
+        .get_dynamic_import_namespace_name(&target)
+        .is_none()
+    {
+      return;
+    }
+    source.replace(range.start, range.end, name.to_string(), None);
   }
 }

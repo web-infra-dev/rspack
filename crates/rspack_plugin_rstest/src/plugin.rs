@@ -65,7 +65,9 @@ use crate::{
   mock_method_dependency::MockMethodDependencyTemplate,
   mock_module_id_dependency::{MockModuleIdDependency, MockModuleIdDependencyTemplate},
   module_path_name_dependency::ModulePathNameDependencyTemplate,
-  parser_plugin::{MOCK_TARGET_REQUEST_PREFIX, RstestParserPlugin},
+  parser_plugin::{
+    MOCK_TARGET_REQUEST_PREFIX, RstestDynamicImportNamespacePlugin, RstestParserPlugin,
+  },
   require_resolve_origin_dependency::RstestRequireResolveOriginDependencyTemplate,
   url_dependency::RstestUrlDependencyTemplate,
 };
@@ -581,6 +583,16 @@ async fn nmf_parser(
   if module_type.is_js_like()
     && let Some(parser) = parser.downcast_mut::<JavaScriptParserAndGenerator>()
   {
+    parser.add_parser_plugin(Box::new(RstestDynamicImportNamespacePlugin));
+    if !(self.options.module_path_name
+      || self.options.inject_import_meta_rstest_origin
+      || self.options.inject_dynamic_import_origin.is_some()
+      || self.options.inject_require_resolve_origin.is_some()
+      || self.options.inject_import_meta_resolve_origin.is_some())
+    {
+      return Ok(());
+    }
+
     let inject_dynamic_import_origin = self
       .dynamic_import_origin_callee
       .get()
@@ -871,17 +883,10 @@ impl Plugin for RstestPlugin {
       .compilation
       .tap(compilation_stage_9999::new(self));
 
-    if self.options.module_path_name
-      || self.options.inject_import_meta_rstest_origin
-      || self.options.inject_dynamic_import_origin.is_some()
-      || self.options.inject_require_resolve_origin.is_some()
-      || self.options.inject_import_meta_resolve_origin.is_some()
-    {
-      ctx
-        .normal_module_factory_hooks
-        .parser
-        .tap(nmf_parser::new(self));
-    }
+    ctx
+      .normal_module_factory_hooks
+      .parser
+      .tap(nmf_parser::new(self));
 
     ctx
       .compilation_hooks

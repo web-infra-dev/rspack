@@ -151,6 +151,7 @@ impl Dependency for CommonJsRequireDependency {
         exports_type,
         exports_info_artifact,
         exports_info_artifact.get_exports_info_data(&module.identifier()),
+        false,
       )
     } else {
       create_exports_object_referenced()

@@ -337,17 +337,18 @@ pub fn should_reference_call_receiver(
     )
 }
 
-/// A fulfilled import promise observes a namespace's `then` export, even when
-/// the import result is destructured into an empty pattern. A callable `then`
-/// also receives the namespace as its receiver, so keep it intact unless the
-/// export is known to be absent.
+/// Resolving an import promise observes a namespace's `then` export. When all
+/// exports may be removed or their keys rewritten, keep the namespace intact
+/// unless `then` is known to be absent. A callable `then` receives the namespace
+/// and can replace the fulfilled value.
 pub fn create_dynamic_import_referenced_exports(
   referenced_specifiers: &[ReferencedSpecifier],
   exports_type: ExportsType,
   exports_info_artifact: &ExportsInfoArtifact,
   exports_info: &ExportsInfoData,
+  can_mangle: bool,
 ) -> Vec<ReferencedExport> {
-  if referenced_specifiers.is_empty()
+  if (referenced_specifiers.is_empty() || can_mangle)
     && !matches!(
       exports_info
         .get_read_only_export_info(&Atom::from("then"))
@@ -362,6 +363,7 @@ pub fn create_dynamic_import_referenced_exports(
     exports_type,
     exports_info_artifact,
     exports_info,
+    can_mangle,
   )
 }
 
@@ -370,6 +372,7 @@ pub fn create_referenced_exports_by_referenced_specifiers(
   exports_type: ExportsType,
   exports_info_artifact: &ExportsInfoArtifact,
   exports_info: &ExportsInfoData,
+  can_mangle_top_level: bool,
 ) -> Vec<ReferencedExport> {
   let mut refs = vec![];
   for ReferencedSpecifier {
@@ -406,9 +409,17 @@ pub fn create_referenced_exports_by_referenced_specifiers(
         return create_exports_object_referenced();
       }
     }
+    let can_mangle = can_mangle_top_level
+      && matches!(
+        names,
+        [id] if matches!(
+          exports_info.get_read_only_export_info(id).provided(),
+          Some(ExportProvided::Provided)
+        )
+      );
     refs.push(
       ReferencedExport::from(names)
-        .with_can_mangle(false)
+        .with_can_mangle(can_mangle)
         .with_can_inline(false),
     );
   }

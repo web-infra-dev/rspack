@@ -1222,6 +1222,7 @@ var {} = {{}};
     let escaped_identifiers = &concatenation_context.escaped_identifiers;
 
     let module_graph = compilation.get_module_graph();
+    let chunk_graph_artifact = &compilation.build_chunk_graph_artifact;
 
     let mut all_used_names: FxHashSet<Atom> = RESERVED_NAMES_ATOM_SET.clone();
     // Shared by the require bootstrap and deferred namespace runtime in both
@@ -1244,18 +1245,14 @@ var {} = {{}};
       all_used_names.extend(concate_info.all_used_names.iter().cloned());
     }
 
-    // Pre-reserve namespace object names from dyn_import_ns_map so other
-    // symbols don't claim these names during deconflict
+    // Reserve namespace names assigned during chunk optimization.
+    for id in chunk_link
+      .hoisted_modules
+      .iter()
+      .chain(chunk_link.decl_modules.iter())
     {
-      let ns_map = self.dyn_import_ns_map.borrow();
-      for id in chunk_link
-        .hoisted_modules
-        .iter()
-        .chain(chunk_link.decl_modules.iter())
-      {
-        if let Some(ns_name) = ns_map.get(id) {
-          all_used_names.insert(ns_name.clone());
-        }
+      if let Some(ns_name) = chunk_graph_artifact.get_dynamic_import_namespace_name(id) {
+        all_used_names.insert(ns_name.clone());
       }
     }
 
@@ -1411,12 +1408,10 @@ var {} = {{}};
         }
 
         // Handle namespaceObjectName for concatenated type
-        // If this module has a pre-assigned name from dyn_import_ns_map, use it directly
         let namespace_object_name = {
-          let pre_assigned = {
-            let ns_map = self.dyn_import_ns_map.borrow();
-            ns_map.get(id).cloned()
-          };
+          let pre_assigned = chunk_graph_artifact
+            .get_dynamic_import_namespace_name(id)
+            .cloned();
           if let Some(pre_assigned) = pre_assigned {
             name_allocator.insert(pre_assigned.clone());
             pre_assigned
@@ -2583,9 +2578,8 @@ var {} = {{}};
 
     // Link dynamic import target exports.
     // Without facade chunks, exports go directly on the source chunk.
-    // For multi-module chunks where exports may be renamed, we generate a namespace
-    // object and record it in dyn_import_ns_map so that the dyn import template
-    // can render `.then(m => m.<ns_name>)`.
+    // Multi-module chunks can expose a pre-assigned namespace object for the
+    // dynamic import template's `.then(m => m.<ns_name>)`.
     {
       let entry_chunk_ukey_set: FxHashSet<ChunkUkey> = compilation
         .build_chunk_graph_artifact
@@ -2652,10 +2646,10 @@ var {} = {{}};
 
         // Check if this module has a pre-assigned namespace name (set during optimize_chunks
         // for scope-hoisted modules in non-strict multi-module chunks).
-        let ns_name = {
-          let ns_map = self.dyn_import_ns_map.borrow();
-          ns_map.get(&dyn_target).cloned()
-        };
+        let ns_name = compilation
+          .build_chunk_graph_artifact
+          .get_dynamic_import_namespace_name(&dyn_target)
+          .cloned();
 
         if let Some(ns_name) = ns_name {
           // When a namespace object exists, consumers access this module via

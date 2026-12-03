@@ -110,20 +110,27 @@ impl Dependency for ContextElementDependency {
         exports_info_artifact,
         is_strict,
       );
-      let create_referenced_exports = if matches!(
+      let exports_info = exports_info_artifact.get_exports_info_data(&imported_module.identifier());
+      if matches!(
         self.dependency_type,
         DependencyType::ContextElement(ContextTypePrefix::Import)
       ) {
-        create_dynamic_import_referenced_exports
+        create_dynamic_import_referenced_exports(
+          referenced_specifiers,
+          exports_type,
+          exports_info_artifact,
+          exports_info,
+          false,
+        )
       } else {
-        create_referenced_exports_by_referenced_specifiers
-      };
-      create_referenced_exports(
-        referenced_specifiers,
-        exports_type,
-        exports_info_artifact,
-        exports_info_artifact.get_exports_info_data(&imported_module.identifier()),
-      )
+        create_referenced_exports_by_referenced_specifiers(
+          referenced_specifiers,
+          exports_type,
+          exports_info_artifact,
+          exports_info,
+          false,
+        )
+      }
     } else {
       create_exports_object_referenced()
     }

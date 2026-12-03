@@ -16,25 +16,26 @@ use rspack_hook::plugin_hook;
 use rustc_hash::FxHashMap;
 
 use crate::{
-  JsPlugin, JsPluginInner,
+  JsPlugin, JsPluginInner, MANGLE_EXPORTS_VALUE_DEP,
   dependency::{
     AMDRequireContextDependencyTemplate, CommonJsExportRequireDependencyTemplate,
     CommonJsExportsDependencyTemplate, CommonJsFullRequireDependencyTemplate,
     CommonJsRequireContextDependencyTemplate, CommonJsRequireDependencyTemplate,
     CommonJsSelfReferenceDependencyTemplate, CreateScriptUrlDependencyTemplate,
-    ESMAcceptDependencyTemplate, ESMCompatibilityDependencyTemplate,
-    ESMExportExpressionDependencyTemplate, ESMExportHeaderDependencyTemplate,
-    ESMExportImportedSpecifierDependencyTemplate, ESMExportSpecifierDependencyTemplate,
-    ESMImportSideEffectDependencyTemplate, ESMImportSpecifierDependencyTemplate,
-    ExportInfoDependencyTemplate, ExternalModuleDependencyTemplate,
-    ImportContextDependencyTemplate, ImportDependencyTemplate, ImportEagerDependencyTemplate,
-    ImportMetaContextDependencyTemplate, ImportMetaHotAcceptDependencyTemplate,
-    ImportMetaHotDeclineDependencyTemplate, ImportMetaResolveContextDependencyTemplate,
-    ImportMetaResolveDependencyTemplate, ImportMetaResolveHeaderDependencyTemplate,
-    ImportMetaRscDependencyTemplate, ImportWeakDependencyTemplate, IsIncludedDependencyTemplate,
-    ModuleArgumentDependencyTemplate, ModuleDecoratorDependencyTemplate,
-    ModuleHotAcceptDependencyTemplate, ModuleHotDeclineDependencyTemplate,
-    ProvideDependencyTemplate, PureExpressionDependencyTemplate, RequireContextDependencyTemplate,
+    DynamicImportSpecifierDependencyTemplate, ESMAcceptDependencyTemplate,
+    ESMCompatibilityDependencyTemplate, ESMExportExpressionDependencyTemplate,
+    ESMExportHeaderDependencyTemplate, ESMExportImportedSpecifierDependencyTemplate,
+    ESMExportSpecifierDependencyTemplate, ESMImportSideEffectDependencyTemplate,
+    ESMImportSpecifierDependencyTemplate, ExportInfoDependencyTemplate,
+    ExternalModuleDependencyTemplate, ImportContextDependencyTemplate, ImportDependencyTemplate,
+    ImportEagerDependencyTemplate, ImportMetaContextDependencyTemplate,
+    ImportMetaHotAcceptDependencyTemplate, ImportMetaHotDeclineDependencyTemplate,
+    ImportMetaResolveContextDependencyTemplate, ImportMetaResolveDependencyTemplate,
+    ImportMetaResolveHeaderDependencyTemplate, ImportMetaRscDependencyTemplate,
+    ImportWeakDependencyTemplate, IsIncludedDependencyTemplate, ModuleArgumentDependencyTemplate,
+    ModuleDecoratorDependencyTemplate, ModuleHotAcceptDependencyTemplate,
+    ModuleHotDeclineDependencyTemplate, ProvideDependencyTemplate,
+    PureExpressionDependencyTemplate, RequireContextDependencyTemplate,
     RequireEnsureDependencyTemplate, RequireHeaderDependencyTemplate,
     RequireMainDependencyTemplate, RequireResolveContextDependencyTemplate,
     RequireResolveDependencyTemplate, RequireResolveHeaderDependencyTemplate,
@@ -56,6 +57,17 @@ async fn compilation(
   compilation: &mut Compilation,
   params: &mut CompilationParams,
 ) -> Result<()> {
+  // Record the disabled state too, so turning on mangling invalidates cached imports.
+  if compilation
+    .value_cache_versions
+    .get(MANGLE_EXPORTS_VALUE_DEP)
+    .is_none()
+  {
+    compilation
+      .value_cache_versions
+      .insert(MANGLE_EXPORTS_VALUE_DEP.to_owned(), "false".to_owned());
+  }
+
   // ESMModulesPlugin
   compilation.set_dependency_factory(
     DependencyType::EsmImport,
@@ -208,6 +220,10 @@ async fn compilation(
   compilation.set_dependency_template(
     ImportDependencyTemplate::template_type(),
     Arc::new(ImportDependencyTemplate::default()),
+  );
+  compilation.set_dependency_template(
+    DynamicImportSpecifierDependencyTemplate::template_type(),
+    Arc::new(DynamicImportSpecifierDependencyTemplate),
   );
   compilation.set_dependency_template(
     ESMExportExpressionDependencyTemplate::template_type(),

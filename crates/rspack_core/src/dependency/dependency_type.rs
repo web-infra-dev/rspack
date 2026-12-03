@@ -23,6 +23,7 @@ pub enum DependencyType {
   EsmExportHeader,
   // import()
   DynamicImport,
+  DynamicImportSpecifier,
   // import() eager
   DynamicImportEager,
   // import() weak
@@ -156,6 +157,7 @@ impl DependencyType {
       DependencyType::EsmExportExpression => "esm export expression",
       DependencyType::EsmExportHeader => "esm export header",
       DependencyType::DynamicImport => "import()",
+      DependencyType::DynamicImportSpecifier => "import() specifier",
       DependencyType::DynamicImportEager => "import() eager",
       DependencyType::DynamicImportWeak => "import() weak",
       DependencyType::CjsRequire => "cjs require",

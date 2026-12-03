@@ -9,12 +9,14 @@ use serde_json::{Value, json};
 use crate::visitors::{DestructuringAssignmentProperties, JavascriptParser};
 
 pub fn gen_const_dep(
-  parser: &JavascriptParser,
+  parser: &mut JavascriptParser,
   code: Cow<str>,
   for_name: &str,
   start: u32,
   end: u32,
 ) -> Vec<DependencyCodeGenerationRef> {
+  // A replacement can introduce reads of local namespace bindings.
+  parser.mark_untracked_dynamic_import_uses();
   let code = if parser.in_short_hand {
     format!("{for_name}: {code}")
   } else {

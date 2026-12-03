@@ -1,9 +1,9 @@
 use cow_utils::CowUtils;
 use rspack_core::{
   AsyncDependenciesBlock, BoxDependency, ChunkGroupOptions, ContextDependency,
-  ContextNameSpaceObject, ContextOptions, Dependency, DependencyCategory, DependencyRange,
-  DependencyType, DynamicImportFetchPriority, DynamicImportMode, GroupOptions, ImportAttributes,
-  ReferencedSpecifier, get_context,
+  ContextNameSpaceObject, ContextOptions, DependenciesBlock, Dependency, DependencyCategory,
+  DependencyRange, DependencyType, DynamicImportFetchPriority, DynamicImportMode, GroupOptions,
+  ImportAttributes, ReferencedSpecifier, get_context,
 };
 use rspack_error::{Error, Severity, cyan};
 use rspack_util::{
@@ -12,10 +12,11 @@ use rspack_util::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use swc_next_ecma_ast::{
-  Ast, BindingIdentifier, BindingPattern, BindingPatternData, CallExpression, Expr, ExprData,
-  Function, GetSpan, IdentifierReference, ImportExpression, ObjectPattern, Span,
-  VariableDeclaration, VariableDeclarator, VariableKind, Visit, VisitWith,
+  ArgumentData, Ast, BindingIdentifier, BindingPattern, BindingPatternData, CallExpression, Expr,
+  ExprData, Function, GetSpan, IdentifierReference, ImportExpression, ObjectPattern, Span,
+  SymbolId, VariableDeclaration, VariableDeclarator, VariableKind, Visit, VisitWith,
 };
+use swc_next_ecma_semantic::scope::ScopeKind;
 
 use super::{
   JavascriptParserPlugin,
@@ -24,9 +25,10 @@ use super::{
   inner_graph::state::InnerGraphUsageOperation,
 };
 use crate::{
-  Atom, InnerGraphParserPlugin,
+  Atom, InnerGraphParserPlugin, MANGLE_EXPORTS_VALUE_DEP,
   dependency::{
-    ImportContextDependency, ImportDependency, ImportEagerDependency, ImportWeakDependency,
+    DynamicImportSpecifierDependency, ImportContextDependency, ImportDependency,
+    ImportEagerDependency, ImportWeakDependency,
   },
   magic_comment::try_extract_magic_comment,
   utils::object_properties::{get_attributes, get_value_by_obj_prop},
@@ -223,12 +225,28 @@ fn track_dynamic_imports_in_promise_all(
   else {
     return;
   };
-  if ast
-    .optional_nodes(imports.elements(ast))
-    .any(|element| element.is_some_and(|argument| argument.is_spread_element(ast)))
-  {
-    return;
+  let mut direct_imports = pattern.rest(ast).is_none() && parser.active_synthetic_ast.is_none();
+  for argument in ast.optional_nodes(imports.elements(ast)) {
+    match argument.map(|argument| ast.argument_data(argument)) {
+      Some(ArgumentData::SpreadElement(_)) => return,
+      Some(ArgumentData::Expr(expr))
+        if expr.as_import_expression(ast).is_some_and(|import| {
+          import.phase(ast).is_none() && import.source(ast).as_string_literal(ast).is_some()
+        }) => {}
+      _ => direct_imports = false,
+    }
   }
+  let can_mangle = direct_imports
+    && parser
+      .value_cache_versions
+      .get(MANGLE_EXPORTS_VALUE_DEP)
+      .is_some_and(|value| {
+        let dependencies = &mut parser.build_info.value_dependencies;
+        if dependencies.get(MANGLE_EXPORTS_VALUE_DEP) != Some(value) {
+          dependencies.insert(MANGLE_EXPORTS_VALUE_DEP.to_owned(), value.clone());
+        }
+        value == "true"
+      });
 
   for (pattern, import) in ast
     .optional_nodes(pattern.elements(ast))
@@ -244,6 +262,12 @@ fn track_dynamic_imports_in_promise_all(
       continue;
     };
     track_dynamic_import_pattern(parser, import_call, pattern);
+    if can_mangle && let Some(binding) = pattern.as_binding_identifier(ast) {
+      parser
+        .dynamic_import_references
+        .get_import_mut_expect(&import_call.span(ast))
+        .awaited_namespace = parser.ast.semantic.symbol_of(binding.node_id());
+    }
   }
 }
 
@@ -251,6 +275,14 @@ fn track_dynamic_imports_in_promise_all(
 pub struct ImportsReferencesState {
   inner: FxHashMap<Span, ImportReferences>,
   exported_bindings: Vec<SymbolBinding>,
+  has_untracked_namespace_uses: bool,
+  pub(crate) in_member_mutation: bool,
+}
+
+impl JavascriptParser<'_> {
+  pub fn mark_untracked_dynamic_import_uses(&mut self) {
+    self.dynamic_import_references.has_untracked_namespace_uses = true;
+  }
 }
 
 impl ImportsReferencesState {
@@ -290,6 +322,8 @@ struct ImportReferences {
   dep_locator: Option<ImportDependencyLocator>,
   bindings: Vec<(SymbolBinding, Vec<Atom>)>,
   references: Vec<ReferencedSpecifier>,
+  awaited_namespace: Option<SymbolId>,
+  specifiers: Vec<DynamicImportSpecifierDependency>,
 }
 
 impl ImportReferences {
@@ -365,13 +399,13 @@ struct ImportTagData {
   export_path: Vec<Atom>,
 }
 
-fn add_import_member_reference(
-  parser: &mut JavascriptParser,
+fn add_import_member_reference<'p>(
+  parser: &'p mut JavascriptParser<'_>,
   data: &ImportTagData,
   members: &[Atom],
   members_optionals: &[bool],
   is_call: bool,
-) {
+) -> &'p mut ImportReferences {
   let ids = get_non_optional_part(members, members_optionals);
   let names = data.export_path.iter().chain(ids).cloned().collect();
   let namespace_object_as_context = parser
@@ -388,6 +422,7 @@ fn add_import_member_reference(
   } else {
     references.add_reference(names);
   }
+  references
 }
 
 pub struct ImportParserPlugin;
@@ -471,7 +506,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
   fn member_chain(
     &self,
     parser: &mut JavascriptParser<'p>,
-    _expr: HookMemberExpression,
+    expr: HookMemberExpression,
     for_name: &str,
     members: &[Atom],
     members_optionals: &[bool],
@@ -484,8 +519,27 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
       .definitions_db
       .expect_get_tag_info(parser.current_tag_info?);
     let data = ImportTagData::downcast(tag_info.data.clone()?);
+    let ast = parser.ast.ast;
     let is_call = parser.in_tagged_template_tag;
-    add_import_member_reference(parser, &data, members, members_optionals, is_call);
+    let is_property_read = !is_call
+      && !parser.dynamic_import_references.in_member_mutation
+      && parser.active_synthetic_ast.is_none();
+    let references =
+      add_import_member_reference(parser, &data, members, members_optionals, is_call);
+
+    if is_property_read
+      && references.awaited_namespace.is_some()
+      && data.export_path.is_empty()
+      && let [name] = members
+      && members_optionals == [false]
+      && let Some(member) = expr.ecma()
+      && let Some(key) = member.property(ast).as_identifier_name(ast)
+    {
+      let range = key.span(ast).into();
+      references
+        .specifiers
+        .push(DynamicImportSpecifierDependency::new(range, name.clone()));
+    }
     Some(true)
   }
 
@@ -850,6 +904,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
       std::mem::take(&mut parser.dynamic_import_references.exported_bindings)
         .into_iter()
         .collect();
+    let mut namespace_uses_are_complete = None;
     for (locator, import) in parser
       .dynamic_import_references
       .take_all_import_references()
@@ -857,6 +912,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
       let ImportReferences {
         bindings,
         mut references,
+        awaited_namespace,
+        specifiers,
         ..
       } = import;
       let mut referenced_paths = ReferencedBindingPaths::default();
@@ -888,6 +945,22 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
           references.push(ReferencedSpecifier::new(path));
         }
       }
+      // Only attach specifiers when every use can be rewritten.
+      let can_mangle = locator.block_idx.is_some()
+        && !specifiers.is_empty()
+        && specifiers.len() == references.len()
+        && awaited_namespace
+          .is_some_and(|symbol| specifiers.len() == parser.ast.semantic.uses(symbol).len())
+        && *namespace_uses_are_complete.get_or_insert_with(|| {
+          !parser.dynamic_import_references.has_untracked_namespace_uses
+            // Custom import.meta expressions can refer to local bindings.
+            && parser.compiler_options.output.import_meta_name == "import.meta"
+            && !parser.ast.semantic.iter_scopes().any(|entry| entry.scope.kind == ScopeKind::With)
+        })
+        && (specifiers.len() == 1 || {
+          let mut ranges = FxHashSet::default();
+          specifiers.iter().all(|dep| ranges.insert(dep.range()))
+        });
       let dep = if let Some(block_idx) = locator.block_idx
         && let Some(block) = parser.get_block_mut(block_idx)
       {
@@ -903,7 +976,16 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
           let dep = dep
             .downcast_mut::<ImportDependency>()
             .expect("Failed to downcast to ImportDependency");
-          dep.set_referenced_specifiers(references);
+          let import_id = *dep.id();
+          dep.set_referenced_specifiers_with_mangling(references, can_mangle);
+          if can_mangle {
+            let block = parser
+              .get_block_mut(locator.block_idx.expect("Dynamic import block expected"))
+              .expect("Dynamic import block should exist");
+            for specifier in specifiers {
+              block.add_dependency(BoxDependency::new(specifier.with_import_id(import_id)).into());
+            }
+          }
         }
         DependencyType::DynamicImportEager => {
           let dep = dep
