@@ -92,4 +92,16 @@ export const boxed = Object(1);
 export const nested = Object(Boolean(String(1)));
 export const keys = Object.keys({ a: 1 });
 export const set = new Set([1]);
+export const symbols = { a: Symbol("a"), [String("b")]: [Symbol("b")] };
+export const nestedSet = new Set([Symbol()]);
+export const guarded = typeof Symbol === "function" ? Symbol("x") : "@@x";
+export const negated = !Number.isNaN(1);
+export const sum = Number("1") + parseInt("2", 10);
+export const either = Symbol.for("a") || Symbol("b");
+if (Array.isArray([])) {
+	Object(1);
+}
+export class StaticHolder {
+	static tag = Symbol("class");
+}
 export default Object(2);

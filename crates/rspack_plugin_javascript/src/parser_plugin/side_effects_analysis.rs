@@ -9,9 +9,9 @@
 // import checks stay in `side_effects_parser_plugin`.
 use rspack_util::swc::{AstSubRangeExt, PropertyKeyValue, classify_property_key};
 use swc_next_ecma_ast::{
-  ArgumentData, Ast, Class, ClassElementData, DeclData, Expr, ExprData, Function,
-  MethodDefinitionKind, ObjectPropertyKindData, PropertyKey, PropertyKeyData, PropertyKind, Stmt,
-  StmtData, UnaryOperator, VariableKind,
+  Argument, ArgumentData, ArrayExpression, Ast, Class, ClassElementData, DeclData, Expr, ExprData,
+  Function, IdentifierReference, MethodDefinitionKind, NewExpression, ObjectPropertyKindData,
+  PropertyKey, PropertyKind, Stmt, StmtData, SubRange, UnaryOperator, VariableKind,
 };
 use swc_next_ecma_semantic::Semantic;
 
@@ -22,6 +22,9 @@ pub(super) struct SideEffectsContext<'a, 'ast> {
   ast: &'a Ast<'ast>,
   semantic: &'a Semantic<'ast>,
   is_unresolved_ref_safe: bool,
+  /// Whether `semantic` covers the enclosing module scope (false for separately parsed
+  /// synthetic replacement ASTs, where unresolved names may still be shadowed at the call site).
+  has_module_semantic: bool,
   in_strict: bool,
   remaining_depth: u8,
 }
@@ -31,11 +34,13 @@ impl<'a, 'ast> SideEffectsContext<'a, 'ast> {
     ast: &'a Ast<'ast>,
     semantic: &'a Semantic<'ast>,
     is_unresolved_ref_safe: bool,
+    has_module_semantic: bool,
   ) -> Self {
     Self {
       ast,
       semantic,
       is_unresolved_ref_safe,
+      has_module_semantic,
       in_strict: false,
       remaining_depth: 4,
     }
@@ -69,12 +74,13 @@ pub(super) fn may_have_side_effects(expression: Expr, ctx: SideEffectsContext<'_
         return false;
       }
 
-      if is_unresolved_reference(identifier, ctx) {
+      if is_unresolved_reference(ctx.semantic, identifier) {
         !matches!(
           ast.get_utf8(identifier.name(ast)),
           "Infinity"
             | "NaN"
             | "Math"
+            | "Date"
             | "undefined"
             | "Object"
             | "Array"
@@ -135,6 +141,13 @@ pub(super) fn may_have_side_effects(expression: Expr, ctx: SideEffectsContext<'_
     ExprData::LogicalExpression(logical) => {
       may_have_side_effects(logical.left(ast), ctx)
         || may_have_side_effects(logical.right(ast), ctx)
+    }
+    ExprData::MemberExpression(member)
+      if !member.computed(ast)
+        && member.property(ast).as_identifier_name(ast).is_some()
+        && is_global_ref_to(member.object(ast), ctx, "Math") =>
+    {
+      false
     }
     ExprData::MemberExpression(member)
       if matches!(
@@ -223,25 +236,14 @@ pub(super) fn may_have_side_effects(expression: Expr, ctx: SideEffectsContext<'_
 }
 
 fn is_pure_callee(expression: Expr, ctx: SideEffectsContext<'_, '_>) -> bool {
-  if is_global_ref_to(expression, ctx, "Date") {
-    return true;
-  }
-
   let ast = ctx.ast;
   match ast.expr_data(expression) {
     ExprData::MemberExpression(member) if !member.computed(ast) => {
-      let PropertyKeyData::IdentifierName(property) = ast.property_key_data(member.property(ast))
-      else {
+      let Some(property) = member.property(ast).as_identifier_name(ast) else {
         return false;
       };
       let property = ast.get_utf8(property.name(ast));
-      let object = member.object(ast);
-
-      if is_global_ref_to(object, ctx, "Math") {
-        return true;
-      }
-
-      match ast.expr_data(object) {
+      match ast.expr_data(member.object(ast)) {
         ExprData::StringLiteral(_) => is_pure_string_method(property),
         ExprData::TemplateLiteral(template) if template.expressions(ast).is_empty() => {
           is_pure_string_method(property)
@@ -254,27 +256,32 @@ fn is_pure_callee(expression: Expr, ctx: SideEffectsContext<'_, '_>) -> bool {
   }
 }
 
-fn is_unresolved_reference(
-  identifier: swc_next_ecma_ast::IdentifierReference,
-  ctx: SideEffectsContext<'_, '_>,
-) -> bool {
-  ctx
-    .semantic
+fn is_unresolved_reference(semantic: &Semantic<'_>, identifier: IdentifierReference) -> bool {
+  semantic
     .reference_of(identifier.node_id())
-    .map(|reference| ctx.semantic.reference(reference))
+    .map(|reference| semantic.reference(reference))
     .is_some_and(|reference| reference.symbol.is_none())
 }
 
+fn unresolved_global_name<'a>(
+  ast: &'a Ast<'_>,
+  semantic: &Semantic<'_>,
+  identifier: IdentifierReference,
+) -> Option<&'a str> {
+  is_unresolved_reference(semantic, identifier).then(|| ast.get_utf8(identifier.name(ast)))
+}
+
+fn global_name<'a>(ast: &'a Ast<'_>, semantic: &Semantic<'_>, expression: Expr) -> Option<&'a str> {
+  let identifier = expression.as_identifier_reference(ast)?;
+  unresolved_global_name(ast, semantic, identifier)
+}
+
 fn is_global_ref_to(expression: Expr, ctx: SideEffectsContext<'_, '_>, id: &str) -> bool {
-  let ast = ctx.ast;
-  let ExprData::IdentifierReference(identifier) = ast.expr_data(expression) else {
-    return false;
-  };
-  ast.get_utf8(identifier.name(ast)) == id && is_unresolved_reference(identifier, ctx)
+  ctx.has_module_semantic && global_name(ctx.ast, ctx.semantic, expression) == Some(id)
 }
 
 fn arguments_may_have_side_effects(
-  arguments: swc_next_ecma_ast::SubRange<swc_next_ecma_ast::Argument>,
+  arguments: SubRange<Argument>,
   ctx: SideEffectsContext<'_, '_>,
 ) -> bool {
   ctx
@@ -506,4 +513,161 @@ fn is_pure_string_method(method: &str) -> bool {
       | "trimEnd"
       | "trimStart"
   )
+}
+
+// Known pure built-in global calls and constructors for module-evaluation
+// side-effect analysis.
+//
+// Calls and `new` expressions of these globals count as side-effect-free even
+// when they can throw on invalid input, such as `new WeakSet([1])` or
+// `decodeURIComponent("%")`.
+
+enum PureGlobalConstructor {
+  AnyArgs,
+  OptionalArray,
+  OptionalArrayOfArrays,
+  OptionalString,
+  OptionalNumberOrArray,
+}
+
+pub(super) fn pure_global_call_arguments(
+  ast: &Ast<'_>,
+  semantic: &Semantic<'_>,
+  expression: Expr,
+) -> Option<SubRange<Argument>> {
+  match ast.expr_data(expression) {
+    ExprData::NewExpression(new_expression) => {
+      is_pure_global_new(ast, semantic, new_expression).then(|| new_expression.arguments(ast))
+    }
+    ExprData::CallExpression(call) => {
+      is_pure_global_callee(ast, semantic, call.callee(ast)).then(|| call.arguments(ast))
+    }
+    ExprData::ChainExpression(chain) => {
+      let call = chain.expression(ast).as_call_expression(ast)?;
+      is_pure_global_callee(ast, semantic, call.callee(ast)).then(|| call.arguments(ast))
+    }
+    _ => None,
+  }
+}
+
+fn is_pure_global_callee(ast: &Ast<'_>, semantic: &Semantic<'_>, callee: Expr) -> bool {
+  match ast.expr_data(callee) {
+    ExprData::IdentifierReference(identifier) => {
+      unresolved_global_name(ast, semantic, identifier).is_some_and(is_pure_global_function)
+    }
+    ExprData::MemberExpression(member) if !member.computed(ast) => {
+      let Some(property) = member.property(ast).as_identifier_name(ast) else {
+        return false;
+      };
+      global_name(ast, semantic, member.object(ast))
+        .is_some_and(|object| is_pure_global_method(object, ast.get_utf8(property.name(ast))))
+    }
+    _ => false,
+  }
+}
+
+fn is_pure_global_new(
+  ast: &Ast<'_>,
+  semantic: &Semantic<'_>,
+  new_expression: NewExpression,
+) -> bool {
+  let Some(name) = global_name(ast, semantic, new_expression.callee(ast)) else {
+    return false;
+  };
+  let Some(kind) = classify_pure_global_constructor(name) else {
+    return false;
+  };
+  if matches!(kind, PureGlobalConstructor::AnyArgs) {
+    return true;
+  }
+  let Some(first) = ast.first(new_expression.arguments(ast)) else {
+    return true;
+  };
+  let Some(first) = first.as_expr(ast) else {
+    return false;
+  };
+  match kind {
+    PureGlobalConstructor::AnyArgs => unreachable!(),
+    PureGlobalConstructor::OptionalArray => first.as_array_expression(ast).is_some(),
+    PureGlobalConstructor::OptionalArrayOfArrays => first
+      .as_array_expression(ast)
+      .is_some_and(|array| is_array_of_arrays(ast, array)),
+    PureGlobalConstructor::OptionalString => first.as_string_literal(ast).is_some(),
+    PureGlobalConstructor::OptionalNumberOrArray => {
+      first.is_numeric_literal(ast) || first.as_array_expression(ast).is_some()
+    }
+  }
+}
+
+fn is_array_of_arrays(ast: &Ast<'_>, array: ArrayExpression) -> bool {
+  ast.optional_nodes(array.elements(ast)).all(|element| {
+    element
+      .and_then(|element| element.as_expr(ast))
+      .is_some_and(|entry| entry.as_array_expression(ast).is_some())
+  })
+}
+
+fn is_pure_global_function(name: &str) -> bool {
+  matches!(
+    name,
+    "Boolean"
+      | "Date"
+      | "Number"
+      | "Object"
+      | "String"
+      | "Symbol"
+      | "decodeURI"
+      | "decodeURIComponent"
+      | "encodeURI"
+      | "encodeURIComponent"
+      | "isFinite"
+      | "isNaN"
+      | "parseFloat"
+      | "parseInt"
+  )
+}
+
+fn is_pure_global_method(object: &str, method: &str) -> bool {
+  match object {
+    "Array" => matches!(method, "isArray" | "of"),
+    "Math" => true,
+    "Number" => matches!(
+      method,
+      "isFinite" | "isInteger" | "isNaN" | "isSafeInteger" | "parseFloat" | "parseInt"
+    ),
+    "Object" => matches!(
+      method,
+      "entries"
+        | "getOwnPropertyDescriptor"
+        | "getOwnPropertyDescriptors"
+        | "getOwnPropertyNames"
+        | "getOwnPropertySymbols"
+        | "getPrototypeOf"
+        | "hasOwn"
+        | "is"
+        | "isExtensible"
+        | "isFrozen"
+        | "isSealed"
+        | "keys"
+        | "values"
+    ),
+    "String" => matches!(method, "fromCharCode" | "fromCodePoint"),
+    "Symbol" => matches!(method, "for" | "keyFor"),
+    _ => false,
+  }
+}
+
+fn classify_pure_global_constructor(name: &str) -> Option<PureGlobalConstructor> {
+  match name {
+    "Array" | "ArrayBuffer" | "Boolean" | "DataView" | "Date" | "Error" | "EvalError"
+    | "Number" | "Object" | "RangeError" | "ReferenceError" | "RegExp" | "String"
+    | "SyntaxError" | "TypeError" | "URIError" => Some(PureGlobalConstructor::AnyArgs),
+    "Set" | "WeakSet" => Some(PureGlobalConstructor::OptionalArray),
+    "Map" | "WeakMap" => Some(PureGlobalConstructor::OptionalArrayOfArrays),
+    "URLSearchParams" => Some(PureGlobalConstructor::OptionalString),
+    "BigInt64Array" | "BigUint64Array" | "Float32Array" | "Float64Array" | "Int8Array"
+    | "Int16Array" | "Int32Array" | "Uint8Array" | "Uint8ClampedArray" | "Uint16Array"
+    | "Uint32Array" => Some(PureGlobalConstructor::OptionalNumberOrArray),
+    _ => None,
+  }
 }
