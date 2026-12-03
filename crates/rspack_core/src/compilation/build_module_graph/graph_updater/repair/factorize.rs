@@ -6,8 +6,8 @@ use rspack_sources::BoxSource;
 use super::{TaskContext, add::AddTask};
 use crate::{
   BuildContext, Context, DependencyRef, FactorizeInfo, ImportPhase, ModuleFactory,
-  ModuleFactoryCreateData, ModuleFactoryResult, ModuleIdentifier, ModuleLayer, NormalModule,
-  Resolve,
+  ModuleFactoryCreateData, ModuleFactoryResult, ModuleIdentifier, ModuleLayer,
+  ModuleRuleEffectIndices, ModuleType, NormalModule, Resolve,
   dependency::DependencyType,
   module_graph::ModuleGraphModule,
   utils::task_loop::{Task, TaskResult, TaskType},
@@ -22,6 +22,8 @@ pub struct FactorizeTask {
   pub original_module_context: Option<Context>,
   pub issuer: Option<Box<str>>,
   pub issuer_layer: Option<ModuleLayer>,
+  pub issuer_effect_indices: Option<ModuleRuleEffectIndices>,
+  pub issuer_module_type: Option<ModuleType>,
   pub dependencies: Vec<DependencyRef>,
   pub resolve_options: Option<Arc<Resolve>>,
   pub from_unlazy: bool,
@@ -43,6 +45,8 @@ impl Task<TaskContext> for FactorizeTask {
       self.issuer,
       self.original_module_identifier,
       self.issuer_layer,
+      self.issuer_effect_indices,
+      self.issuer_module_type,
     );
     let factory_result = match self.module_factory.create(&mut create_data).await {
       Ok(result) => Some(result),

@@ -131,42 +131,40 @@ impl ContextModuleFactory {
     loader_resolver_factory: Arc<ResolverFactory>,
     plugin_driver: SharedPluginDriver,
   ) -> Self {
-    let resolve_dependencies: ResolveContextModuleDependencies = Arc::new(move |options| {
-      let resolver_factory = resolver_factory.clone();
-      Box::pin(async move {
-        tracing::trace!("resolving context module path {}", options.resource);
-        if options.resource.as_str().is_empty() {
-          return Ok(vec![]);
-        }
+    let resolve_dependencies: ResolveContextModuleDependencies =
+      Arc::new(move |options, resolve_options| {
+        let resolver_factory = resolver_factory.clone();
+        Box::pin(async move {
+          tracing::trace!("resolving context module path {}", options.resource);
+          if options.resource.as_str().is_empty() {
+            return Ok(vec![]);
+          }
 
-        let resolver = &resolver_factory.get(ResolveOptionsWithDependencyType {
-          resolve_options: options
-            .resolve_options
-            .clone()
-            .map(|r| Box::new(Arc::unwrap_or_clone(r))),
-          resolve_to_context: false,
-          dependency_category: options.context_options.category,
-        });
-        let mut context_element_dependencies = vec![];
-        visit_dirs(
-          options.resource.as_str(),
-          &options.resource,
-          &mut context_element_dependencies,
-          &options,
-          &resolver.options(),
-          resolver.inner_fs(),
-        )
-        .await?;
-        context_element_dependencies.sort_by_cached_key(|d| d.user_request.clone());
+          let resolver = &resolver_factory.get(ResolveOptionsWithDependencyType {
+            resolve_options: resolve_options.map(|r| Box::new(Arc::unwrap_or_clone(r))),
+            resolve_to_context: false,
+            dependency_category: options.context_options.category,
+          });
+          let mut context_element_dependencies = vec![];
+          visit_dirs(
+            options.resource.as_str(),
+            &options.resource,
+            &mut context_element_dependencies,
+            &options,
+            &resolver.options(),
+            resolver.inner_fs(),
+          )
+          .await?;
+          context_element_dependencies.sort_by_cached_key(|d| d.user_request.clone());
 
-        tracing::trace!(
-          "resolving dependencies for {:?}",
-          context_element_dependencies
-        );
+          tracing::trace!(
+            "resolving dependencies for {:?}",
+            context_element_dependencies
+          );
 
-        Ok(context_element_dependencies)
-      })
-    });
+          Ok(context_element_dependencies)
+        })
+      });
 
     Self {
       loader_resolver_factory,
@@ -358,13 +356,13 @@ impl ContextModuleFactory {
           resource_query: resource.query,
           resource_fragment: resource.fragment,
           layer: data.issuer_layer.clone(),
-          resolve_options: data.resolve_options.clone(),
           context_options: dependency_options,
           type_prefix: dependency.type_prefix(),
         };
         let module = ContextModule::new_with_strict(
           self.resolve_dependencies.clone(),
           options.clone(),
+          data.resolve_options.clone(),
           strict,
         )
         .boxed();
@@ -383,13 +381,13 @@ impl ContextModuleFactory {
           resource_query: Default::default(),
           resource_fragment: Default::default(),
           layer: data.issuer_layer.clone(),
-          resolve_options: data.resolve_options.clone(),
           context_options: dependency_options,
           type_prefix: dependency.type_prefix(),
         };
         let module = ContextModule::new_with_strict(
           self.resolve_dependencies.clone(),
           options.clone(),
+          data.resolve_options.clone(),
           strict,
         )
         .boxed();
@@ -468,6 +466,7 @@ impl ContextModuleFactory {
         let module = ContextModule::new_with_strict(
           after_resolve_data.resolve_dependencies,
           context_module_options.clone(),
+          data.resolve_options.clone(),
           self.global_override_strict(),
         )
         .boxed();

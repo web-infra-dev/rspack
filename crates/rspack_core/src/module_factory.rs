@@ -4,7 +4,8 @@ use rspack_error::{Diagnostic, Result};
 use rspack_paths::{InternedPath, InternedPathSet};
 
 use crate::{
-  BoxModule, BuildContext, Context, DependencyRef, ModuleIdentifier, ModuleLayer, Resolve,
+  BoxModule, BuildContext, Context, DependencyRef, ModuleIdentifier, ModuleLayer,
+  ModuleRuleEffectIndices, ModuleType, Resolve,
 };
 
 #[derive(Debug)]
@@ -17,6 +18,8 @@ pub struct ModuleFactoryCreateData {
   pub issuer: Option<Box<str>>,
   pub issuer_identifier: Option<ModuleIdentifier>,
   pub issuer_layer: Option<ModuleLayer>,
+  pub issuer_effect_indices: Option<ModuleRuleEffectIndices>,
+  pub issuer_module_type: Option<ModuleType>,
 
   pub file_dependencies: InternedPathSet,
   pub context_dependencies: InternedPathSet,
@@ -26,6 +29,7 @@ pub struct ModuleFactoryCreateData {
 
 impl ModuleFactoryCreateData {
   /// Creates factory inputs from a build context and a non-empty dependency group.
+  #[allow(clippy::too_many_arguments)]
   pub fn new(
     build_context: Arc<BuildContext>,
     resolve_options: Option<Arc<Resolve>>,
@@ -34,6 +38,8 @@ impl ModuleFactoryCreateData {
     issuer: Option<Box<str>>,
     issuer_identifier: Option<ModuleIdentifier>,
     issuer_layer: Option<ModuleLayer>,
+    issuer_effect_indices: Option<ModuleRuleEffectIndices>,
+    issuer_module_type: Option<ModuleType>,
   ) -> Self {
     let dependency = &dependencies[0];
     let context = if let Some(context) = dependency.get_context()
@@ -68,6 +74,8 @@ impl ModuleFactoryCreateData {
       issuer,
       issuer_identifier,
       issuer_layer,
+      issuer_effect_indices,
+      issuer_module_type,
       file_dependencies: Default::default(),
       context_dependencies: Default::default(),
       missing_dependencies: Default::default(),
