@@ -23,8 +23,9 @@ class TestPlugin {
       replacements.set(shortHashes[0], '01234567');
       replacements.set(shortHashes[1], '012345');
     }
-    // The first hash crosses a SIMD block. The second crosses a stream buffer.
-    const prefix = `/*${'z'.repeat(12)}${oldHash}f😀`;
+    // The first hash follows empty SIMD blocks and crosses a block boundary.
+    // The second crosses a stream buffer.
+    const prefix = `/*${'z'.repeat(44)}${oldHash}f😀`;
     const shortReferences = this.mixed ? `:${shortHashes.join(':')}` : '';
     const source = `${prefix}${'z'.repeat(64 * 1024 - 3 - Buffer.byteLength(prefix))}${oldHash}${shortReferences}*/`;
     const denseSource = `${'a'.repeat(160)}${oldHash}f`;
@@ -41,9 +42,14 @@ class TestPlugin {
           stage: compiler.webpack.Compilation.PROCESS_ASSETS_STAGE_ADDITIONS,
         },
         () => {
-          const extraHashes = Array.from({ length: 64 }, (_, i) =>
-            (0xbeef0000 + i).toString(16).padStart(this.length, '0'),
-          );
+          // Use varied starting and rare bytes so the 8- and 16-byte cases
+          // also exercise the hex scan without an Aho-Corasick prefilter.
+          const extraHashes = Array.from({ length: 128 }, (_, i) => {
+            const hex = (Math.imul(i + 1, 0x9e3779b1) >>> 0)
+              .toString(16)
+              .padStart(8, '0');
+            return (hex + hex).slice(0, Math.max(8, this.length));
+          });
           compilation.emitAsset(
             `owned.${oldHash}.txt`,
             new RawSource(this.mixed ? oldHash : 'owned'),

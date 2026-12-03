@@ -5187,10 +5187,10 @@ dependencies = [
 name = "rspack_plugin_real_content_hash"
 version = "0.103.6"
 dependencies = [
+ "aho-corasick",
  "atomic_refcell",
  "derive_more",
  "indexmap",
- "memchr",
  "once_cell",
  "rayon",
  "rspack_core",
