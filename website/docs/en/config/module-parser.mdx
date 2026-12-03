@@ -1303,6 +1303,20 @@ By default, Rspack updates the animation name in both the `@keyframes` rule and 
 
 If a stylesheet uses `animation: fade 200ms` and defines no `@keyframes fade` of its own, the name `fade` stays as written. To share `fade` across stylesheets, set `animation` to `false` for the CSS Module that defines it.
 
+```js title="rspack.config.mjs"
+export default {
+  module: {
+    rules: [
+      {
+        test: /[\\/]motion\.module\.css$/,
+        type: 'css/auto',
+        parser: { animation: false },
+      },
+    ],
+  },
+};
+```
+
 ### ["css/auto"].customIdents
 
 - **Type:** `boolean`
