@@ -1790,7 +1790,19 @@ export function createDefaultStatsJson(
     };
   }
 
-  const factory = { create, createLimitedModules: create };
+  const factory = {
+    create,
+    createLimitedModules(
+      type: string,
+      modules: ModuleSnapshot[],
+      context: StatsFactoryContext,
+      space: number,
+    ) {
+      if (Number.isSafeInteger(space) && space >= 0 && space < modules.length) {
+        return create(type, modules, context, space);
+      }
+    },
+  };
   function create(
     type: string,
     data: any,
@@ -1821,27 +1833,24 @@ export function createDefaultStatsJson(
       const statsModuleList = context[STATS_MODULE_LIST];
       const moduleList =
         statsModuleList?.modules === data ? statsModuleList : undefined;
-      const groups: GroupConfig<any>[] | undefined = plan.groupers.length
-        ? []
-        : undefined;
-      if (groups) {
-        for (const group of plan.groupers) group(groups, context, options);
-      }
-
       let visibleModules: number | undefined;
       // The raw module comparator already sorts by depth first. The default
       // result sort is stable, so sorting by depth again keeps that order.
-      if (
-        moduleList &&
-        modulesSpace !== undefined &&
-        Number.isSafeInteger(modulesSpace) &&
-        modulesSpace >= 0 &&
-        modulesSpace < data.length &&
-        !groups?.length &&
-        plan.filters.length === 0 &&
-        !plan.merge &&
-        (!options.modulesSort || options.modulesSort === 'depth')
-      ) {
+      if (modulesSpace !== undefined) {
+        if (
+          !moduleList ||
+          plan.filters.length ||
+          plan.merge ||
+          (options.modulesSort && options.modulesSort !== 'depth')
+        ) {
+          return undefined;
+        }
+
+        // Grouped results must create their groups after extracting the rows.
+        const groups: GroupConfig<any>[] = [];
+        for (const group of plan.groupers) group(groups, context, options);
+        if (groups.length) return undefined;
+
         if (modulesSpace === 0) {
           return { children: undefined, filteredChildren: data.length };
         }
@@ -1922,11 +1931,12 @@ export function createDefaultStatsJson(
           filteredChildren: data.length - visibleModules,
         };
       }
-      if (groups?.length) results = smartGrouping(results, groups);
-      const output = plan.merge ? plan.merge(results) : results;
-      return modulesSpace === undefined
-        ? output
-        : spaceLimited(output, modulesSpace);
+      if (plan.groupers.length) {
+        const groups: GroupConfig<any>[] = [];
+        for (const group of plan.groupers) group(groups, context, options);
+        if (groups.length) results = smartGrouping(results, groups);
+      }
+      return plan.merge ? plan.merge(results) : results;
     } finally {
       context.type = parentType;
     }

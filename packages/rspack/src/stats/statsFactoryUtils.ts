@@ -330,7 +330,7 @@ type ExtractorsByOption<T, O, C = StatsFactoryContext> = {
         modules: binding.ModuleSnapshot[],
         context: StatsFactoryContext,
         space: number,
-      ) => ReturnType<typeof spaceLimited>;
+      ) => ReturnType<typeof spaceLimited> | undefined;
     },
   ) => void;
 };

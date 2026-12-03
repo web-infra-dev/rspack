@@ -36,5 +36,21 @@ export default {
 				  | orphan modules 192 bytes [orphan] 4 modules
 				Rspack compiled successfully
 			`);
+
+		let normalizedOptions;
+		stats.compilation.hooks.statsNormalize.tap("CaptureOptions", options => {
+			normalizedOptions = options;
+		});
+		const grouped = stats.toJson({
+			...statsOptions,
+			modulesSpace: 3,
+			excludeModules(_name, _module, scope) {
+				if (scope === "nested") normalizedOptions.groupModulesByType = true;
+				return false;
+			}
+		});
+		expect(
+			grouped.modules?.some(module => module.type === "javascript modules")
+		).toBe(true);
 	}
 };
