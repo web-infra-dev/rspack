@@ -1303,12 +1303,12 @@ export default {
 - **Type:** `boolean`
 - **Default:** `true`
 
-`customIdents` controls how Rspack scopes custom names such as counter styles and view transition names in a CSS Module. CSS uses `<custom-ident>` for these names.
+`customIdents` controls whether Rspack renames counter styles and view transition names in a CSS Module.
 
-- **Counter styles** are defined with `@counter-style` and used in `list-style-type` or the `list-style` shorthand.
-- **View transitions** use custom names in `view-transition-name`, `view-transition-class`, and `view-transition-group`. Both `hero` and `--hero` in `view-transition-name` are values of this type.
+- **Counter styles.** Define a style with `@counter-style` and use its name in `list-style-type` or `list-style`.
+- **View transitions.** Use custom names in `view-transition-name`, `view-transition-class`, or `view-transition-group`. For example, `customIdents` applies to both `hero` and `--hero` in `view-transition-name`.
 
-In this example, `@counter-style thumbs` defines a counter style that uses 👍 as the list marker. The list selects that style with `list-style-type: thumbs`. In a development build of a project named `app`, Rspack renames `thumbs` in both places.
+The `thumbs` style below uses 👍 as the list marker. In a development build of a project named `app`, Rspack adds the same prefix to `thumbs` in the definition and in `list-style-type`.
 
 ```diff title="list.module.css"
 -@counter-style thumbs {
@@ -1323,7 +1323,7 @@ In this example, `@counter-style thumbs` defines a counter style that uses 👍 
  }
 ```
 
-Set `customIdents` to `false` to keep the name `thumbs` available to other stylesheets.
+If another stylesheet needs to use `list-style-type: thumbs`, set `customIdents` to `false` to keep the original name.
 
 ```js title="rspack.config.mjs"
 export default {
@@ -1367,14 +1367,12 @@ If a child component uses `@container panel` in a separate CSS Module, the query
 - **Type:** `boolean`
 - **Default:** `true`
 
-`dashedIdents` controls how Rspack scopes names in a CSS Module when the CSS syntax requires a `<dashed-ident>`. These names must start with `--`.
+`dashedIdents` controls renaming in a CSS Module for names that must start with `--`, such as custom property names and font palette names.
 
-- **Custom properties** such as `--accent` can be registered with `@property --accent` and read with `var(--accent)`.
-- **Font palettes** are defined with `@font-palette-values --brand` and selected with `font-palette: --brand`.
+- **Custom properties.** Declare a property such as `--accent: red` and read its value with `var(--accent)`. If you register it with `@property --accent`, Rspack updates the name there too.
+- **Font palettes.** Define a palette with `@font-palette-values --brand` and apply it with `font-palette: --brand`.
 
-CSS also requires dashed names for anchors (`anchor-name`) and named timelines (`scroll-timeline-name`, `view-timeline-name`). Rspack 2.3.6 preserves these names with either setting.
-
-For example, a development build of a project named `app` produces the following CSS for `button.module.css`.
+Here is how Rspack compiles `button.module.css` in a development build of a project named `app`.
 
 ```diff title="button.module.css"
  button {
@@ -1386,9 +1384,7 @@ For example, a development build of a project named `app` produces the following
  }
 ```
 
-Rspack renames `--accent` in both the declaration and `var(--accent)`. If the module also contains an `@property --accent` rule, Rspack updates the name there too. The module only reads `--surface`, so that name stays the same.
-
-Set `dashedIdents` to `false` if you need to use `--accent` by its original name in another stylesheet or in JavaScript.
+Rspack updates both the declaration of `--accent` and its use in `var(--accent)`. The module only reads `--surface`, so its name stays the same. Set `dashedIdents` to `false` if another stylesheet or JavaScript code needs to use `--accent` by name.
 
 ```js title="rspack.config.mjs"
 export default {
@@ -1401,6 +1397,8 @@ export default {
   },
 };
 ```
+
+Anchor and timeline names also start with `--`. In Rspack 2.3.6, names in `anchor-name`, `scroll-timeline-name`, and `view-timeline-name` keep their original spelling with either setting.
 
 ### ["css/auto"].function
 
