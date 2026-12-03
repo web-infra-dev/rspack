@@ -3784,6 +3784,7 @@ impl OptimizationOptionsBuilder {
                 include: None,
                 exclude: None,
                 extract_comments: None,
+                minify_before_chunking: false,
                 minimizer_options: Default::default(),
               },
             ),

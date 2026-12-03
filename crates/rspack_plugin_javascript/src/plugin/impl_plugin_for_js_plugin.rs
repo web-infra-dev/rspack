@@ -628,37 +628,65 @@ async fn render_manifest(
   let hooks = JsPlugin::get_compilation_hooks(compilation.id());
   let hooks = hooks.read().await;
 
-  let (source, _) = compilation
-    .chunk_render_cache_artifact
-    .use_cache(
-      compilation,
-      chunk,
-      &SourceType::JavaScript,
-      &output_path,
-      || async {
-        let source = if let Some(source) = hooks
-          .render_chunk_content
-          .call(compilation, chunk_ukey, &mut asset_info, &runtime_template)
+  let render = {
+    let hooks = &*hooks;
+    let asset_info = &mut asset_info;
+    let runtime_template = &runtime_template;
+    let output_path = &output_path;
+    move || async move {
+      let source = if let Some(source) = hooks
+        .render_chunk_content
+        .call(compilation, chunk_ukey, asset_info, runtime_template)
+        .await?
+      {
+        source.source
+      } else if is_runtime_chunk && !is_hot_update {
+        self
+          .render_main(compilation, chunk_ukey, output_path, runtime_template)
           .await?
-        {
-          source.source
-        } else if is_hot_update {
-          self
-            .render_chunk(compilation, chunk_ukey, &output_path, &runtime_template)
-            .await?
-        } else if is_runtime_chunk {
-          self
-            .render_main(compilation, chunk_ukey, &output_path, &runtime_template)
-            .await?
-        } else {
-          self
-            .render_chunk(compilation, chunk_ukey, &output_path, &runtime_template)
-            .await?
-        };
-        Ok((CachedSource::new(source).boxed(), Vec::new()))
-      },
-    )
-    .await?;
+      } else {
+        self
+          .render_chunk(compilation, chunk_ukey, output_path, runtime_template)
+          .await?
+      };
+      Ok((CachedSource::new(source).boxed(), Vec::new()))
+    }
+  };
+  let (source, _) = if let Some(capture) = &hooks.factory_minification {
+    // The render cache stores the assembled source. The experiment also needs the individual
+    // factories, so collect them on every render.
+    let (source, diagnostics) = render().await?;
+    let modules = capture
+      .chunks
+      .lock()
+      .expect("factory minification chunks lock")
+      .remove(chunk_ukey);
+    if let Some(modules) = modules {
+      capture
+        .assets
+        .lock()
+        .expect("factory minification assets lock")
+        .insert(
+          output_path.clone(),
+          super::RenderedFactoryAsset {
+            source: source.clone(),
+            modules,
+          },
+        );
+    }
+    (source, diagnostics)
+  } else {
+    compilation
+      .chunk_render_cache_artifact
+      .use_cache(
+        compilation,
+        chunk,
+        &SourceType::JavaScript,
+        &output_path,
+        render,
+      )
+      .await?
+  };
 
   manifest.push(RenderManifestEntry {
     source,

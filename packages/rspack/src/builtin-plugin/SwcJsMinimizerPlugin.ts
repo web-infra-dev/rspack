@@ -24,6 +24,8 @@ export type SwcJsMinimizerRspackPluginOptions = {
   exclude?: AssetConditions;
   include?: AssetConditions;
   extractComments?: ExtractCommentsOptions | undefined;
+  /** Experimentally minify rendered module factories in parallel before final chunk assembly. */
+  minifyBeforeChunking?: boolean;
   minimizerOptions?: {
     minify?: boolean;
     ecma?: TerserEcmaVersion;
@@ -315,6 +317,11 @@ export const SwcJsMinimizerRspackPlugin = create(
       include: options?.include,
       exclude: options?.exclude,
       extractComments: getRawExtractCommentsOptions(options?.extractComments),
+      minifyBeforeChunking:
+        options?.minifyBeforeChunking === true &&
+        Object.keys(options.minimizerOptions ?? {}).every(
+          (key) => key === 'ecma',
+        ),
       minimizerOptions: {
         compress,
         mangle,

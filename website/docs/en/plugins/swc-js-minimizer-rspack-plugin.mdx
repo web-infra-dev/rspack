@@ -35,6 +35,19 @@ When `optimization.minimizer` is set, the default minimizers are disabled, so we
 
 ## Options
 
+### minifyBeforeChunking
+
+- **Type:** `boolean`
+- **Default:** `false`
+
+Enables experimental per-factory minification for production builds using the webpack runtime. SWC minifies the rendered module factories in parallel before final chunk assembly. Entry modules stay in the factory table, and the runtime and startup wrapper are emitted as generated. A group created by `optimization.concatenateModules` remains one factory and is minified as one unit.
+
+```js
+new rspack.SwcJsMinimizerRspackPlugin({ minifyBeforeChunking: true });
+```
+
+Assets that plugins replace before minification, standalone assets, and chunks with fewer than two rendered factories use the usual whole-asset minifier. Comment extraction and custom `minimizerOptions` also use whole-asset minification. You can set `minimizerOptions.ecma` with either mode.
+
 ### test
 
 - **Type:** `string | RegExp | Array<string | RegExp>`
