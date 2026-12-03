@@ -955,7 +955,7 @@ impl<'a> PureChecker<'a> {
       }
       ExprData::NewExpression(new_expression) => {
         if has_pure_comment(self.comments, expression.span(ast).start) {
-          self.arguments_are_pure(parser, ast.nodes(new_expression.arguments(ast)), None)
+          self.arguments_are_pure(parser, ast.nodes(new_expression.arguments(ast)), callees)
         } else if let Some(arguments) = self.pure_global_call_arguments(parser, expression) {
           self.arguments_are_pure(parser, ast.nodes(arguments), callees)
         } else {
@@ -975,7 +975,7 @@ impl<'a> PureChecker<'a> {
       }
       ExprData::SequenceExpression(sequence) => ast
         .nodes(sequence.expressions(ast))
-        .all(|expression| self.is_pure_expr(parser, expression, callees.as_deref_mut())),
+        .all(|expr| self.is_pure_expr(parser, expr, callees.as_deref_mut())),
       ExprData::TsAsExpression(ts) => self.is_pure_expr(parser, ts.expression(ast), callees),
       ExprData::TsSatisfiesExpression(ts) => self.is_pure_expr(parser, ts.expression(ast), callees),
       ExprData::TsTypeAssertion(ts) => self.is_pure_expr(parser, ts.expression(ast), callees),
@@ -983,68 +983,93 @@ impl<'a> PureChecker<'a> {
       ExprData::TsInstantiationExpression(ts) => {
         self.is_pure_expr(parser, ts.expression(ast), callees)
       }
-      _ => {
-        if !may_have_side_effects(expression, expr_ctx(parser, true))
-          || evaluated_expression_is_pure(parser, expression)
+      ExprData::Class(class) if self.is_module_eval() => self.is_pure_class(parser, class, callees),
+      ExprData::ObjectExpression(object) if self.is_module_eval() => {
+        ast.nodes(object.properties(ast)).all(|property| {
+          let ObjectPropertyKindData::ObjectProperty(property) =
+            ast.object_property_kind_data(property)
+          else {
+            return false;
+          };
+          if property.shorthand(ast) {
+            return true;
+          }
+          let key_is_pure = !property.computed(ast)
+            || self.is_pure_property_key(parser, property.key(ast), callees.as_deref_mut());
+          key_is_pure
+            && (property.kind(ast) != PropertyKind::Init
+              || property.method(ast)
+              || self.is_pure_expr(parser, property.value(ast), callees.as_deref_mut()))
+        })
+      }
+      ExprData::UnaryExpression(unary) if self.is_module_eval() => match unary.operator(ast) {
+        UnaryOperator::Delete => false,
+        UnaryOperator::Typeof => {
+          evaluated_expression_is_pure(parser, expression)
+            || self.is_pure_expr(parser, unary.argument(ast), callees)
+        }
+        _ => self.is_pure_expr(parser, unary.argument(ast), callees),
+      },
+      ExprData::BinaryExpression(_) if self.is_module_eval() => {
+        let mut current = expression;
+        while let Some(binary) = current.as_binary_expression(ast) {
+          if !self.is_pure_expr(parser, binary.right(ast), callees.as_deref_mut()) {
+            return false;
+          }
+          current = binary.left(ast);
+        }
+        self.is_pure_expr(parser, current, callees)
+      }
+      ExprData::LogicalExpression(_) if self.is_module_eval() => {
+        if evaluated_expression_is_pure(parser, expression) {
+          return true;
+        }
+        let mut current = expression;
+        while let Some(logical) = current.as_logical_expression(ast) {
+          if !self.is_pure_expr(parser, logical.right(ast), callees.as_deref_mut()) {
+            return false;
+          }
+          current = logical.left(ast);
+        }
+        self.is_pure_expr(parser, current, callees)
+      }
+      ExprData::ConditionalExpression(mut conditional) if self.is_module_eval() => loop {
+        let test = conditional.test(ast);
+        let eval_test = parser.evaluate_expression(test);
+        if !eval_test.could_have_side_effects()
+          && !eval_test.is_conditional()
+          && let Some(branch) = eval_test.as_bool()
         {
-          return true;
+          let chosen = if branch {
+            conditional.consequent(ast)
+          } else {
+            conditional.alternate(ast)
+          };
+          if let ExprData::ConditionalExpression(next) = ast.expr_data(chosen) {
+            conditional = next;
+            continue;
+          }
+          return self.is_pure_expr(parser, chosen, callees);
         }
-        if !self.is_module_eval() {
+        if eval_test.could_have_side_effects()
+          && !self.is_pure_expr(parser, test, callees.as_deref_mut())
+        {
           return false;
         }
-        let saved_callees_len = callees.as_ref().map(|callees| callees.len());
-        let is_pure =
-          self.is_pure_module_eval_compound_expression(parser, expression, callees.as_deref_mut());
-        if !is_pure && let (Some(callees), Some(saved_len)) = (callees, saved_callees_len) {
-          callees.truncate(saved_len);
-        }
-        is_pure
-      }
-    }
-  }
-
-  fn is_pure_module_eval_compound_expression(
-    &self,
-    parser: &mut JavascriptParser,
-    expression: Expr,
-    mut callees: Option<&mut Vec<(Atom, Span)>>,
-  ) -> bool {
-    let ast = parser.ast.ast;
-    match ast.expr_data(expression) {
-      ExprData::ObjectExpression(object) => ast.nodes(object.properties(ast)).all(|property| {
-        let ObjectPropertyKindData::ObjectProperty(property) =
-          ast.object_property_kind_data(property)
-        else {
+        if !self.is_pure_expr(parser, conditional.consequent(ast), callees.as_deref_mut()) {
           return false;
-        };
-        if property.shorthand(ast) {
-          return true;
         }
-        let key_is_pure = !property.computed(ast)
-          || self.is_pure_property_key(parser, property.key(ast), callees.as_deref_mut());
-        key_is_pure
-          && (property.kind(ast) != PropertyKind::Init
-            || property.method(ast)
-            || self.is_pure_expr(parser, property.value(ast), callees.as_deref_mut()))
-      }),
-      ExprData::UnaryExpression(unary) => {
-        unary.operator(ast) != UnaryOperator::Delete
-          && self.is_pure_expr(parser, unary.argument(ast), callees)
+        let alternate = conditional.alternate(ast);
+        if let ExprData::ConditionalExpression(next) = ast.expr_data(alternate) {
+          conditional = next;
+          continue;
+        }
+        return self.is_pure_expr(parser, alternate, callees);
+      },
+      _ => {
+        !may_have_side_effects(expression, expr_ctx(parser, true))
+          || evaluated_expression_is_pure(parser, expression)
       }
-      ExprData::BinaryExpression(binary) => {
-        self.is_pure_expr(parser, binary.left(ast), callees.as_deref_mut())
-          && self.is_pure_expr(parser, binary.right(ast), callees)
-      }
-      ExprData::LogicalExpression(logical) => {
-        self.is_pure_expr(parser, logical.left(ast), callees.as_deref_mut())
-          && self.is_pure_expr(parser, logical.right(ast), callees)
-      }
-      ExprData::ConditionalExpression(conditional) => {
-        self.is_pure_expr(parser, conditional.test(ast), callees.as_deref_mut())
-          && self.is_pure_expr(parser, conditional.consequent(ast), callees.as_deref_mut())
-          && self.is_pure_expr(parser, conditional.alternate(ast), callees)
-      }
-      _ => false,
     }
   }
 

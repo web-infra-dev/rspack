@@ -10,10 +10,3 @@ export const coerced = String({
 		return "";
 	}
 });
-
-export const abs = Math.abs({
-	valueOf() {
-		effects.push("inner-graph-math");
-		return 1;
-	}
-});

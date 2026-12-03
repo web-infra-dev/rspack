@@ -95,13 +95,40 @@ export const set = new Set([1]);
 export const symbols = { a: Symbol("a"), [String("b")]: [Symbol("b")] };
 export const nestedSet = new Set([Symbol()]);
 export const guarded = typeof Symbol === "function" ? Symbol("x") : "@@x";
+export const float16 =
+	typeof Float16Array === "function" ? new Float16Array([1, 2]) : null;
 export const negated = !Number.isNaN(1);
-export const sum = Number("1") + parseInt("2", 10);
-export const either = Symbol.for("a") || Symbol("b");
+export const sum =
+	Number("1") +
+	parseInt("2", 10) +
+	Number("3") +
+	Number("4") +
+	Number("5") +
+	Number("6");
+export const either =
+	Symbol.for("a") ||
+	Symbol("b") ||
+	Symbol("c") ||
+	Symbol("d") ||
+	Symbol("e");
+export const chainedCond =
+	local === 1
+		? Symbol("1")
+		: local === 2
+			? Symbol("2")
+			: local === 3
+				? Symbol("3")
+				: local === 4
+					? Symbol("4")
+					: Symbol("5");
 if (Array.isArray([])) {
 	Object(1);
 }
 export class StaticHolder {
 	static tag = Symbol("class");
 }
+export const StaticHolderExpr = class {
+	static tag = Symbol("class-expr");
+	static max = Math.max(1, 2);
+};
 export default Object(2);
