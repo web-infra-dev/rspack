@@ -361,12 +361,12 @@ pub(crate) async fn scan_directory_tree(
   watch_hook: Option<&dyn DirWatchHook>,
 ) -> Vec<ScannedEvent> {
   let mut events = Vec::new();
-  let mut seen_roots = InternedPathSet::default();
+  let mut visited = InternedPathSet::default();
   let deduped_roots: Vec<(InternedPath, InternedPath)> = roots
     .into_iter()
     .filter_map(|raw| {
       let norm = normalize_dir_path(&raw);
-      seen_roots.insert(norm.clone()).then_some((raw, norm))
+      visited.insert(norm.clone()).then_some((raw, norm))
     })
     .collect();
 
@@ -398,7 +398,14 @@ pub(crate) async fn scan_directory_tree(
         &ancestry,
       )
       .await;
-      enqueue_discovered_children(manager, watch_hook, out, &mut events, &mut queue);
+      enqueue_discovered_children(
+        manager,
+        watch_hook,
+        out,
+        &mut visited,
+        &mut events,
+        &mut queue,
+      );
       continue;
     }
 
@@ -425,7 +432,14 @@ pub(crate) async fn scan_directory_tree(
         continue;
       }
       if let Ok(out) = handle.await {
-        enqueue_discovered_children(manager, watch_hook, out, &mut events, &mut queue);
+        enqueue_discovered_children(
+          manager,
+          watch_hook,
+          out,
+          &mut visited,
+          &mut events,
+          &mut queue,
+        );
       }
     }
   }
@@ -437,6 +451,7 @@ fn enqueue_discovered_children(
   manager: &WatcherManager,
   watch_hook: Option<&dyn DirWatchHook>,
   out: SingleScanOutput,
+  visited: &mut InternedPathSet,
   events: &mut Vec<ScannedEvent>,
   queue: &mut VecDeque<(InternedPath, Vec<PathBuf>, bool)>,
 ) {
@@ -452,6 +467,7 @@ fn enqueue_discovered_children(
         .directories
         .get(child_dir)
         .is_some_and(|dw| dw.nested_watching)
+        && visited.insert(child_dir.clone())
     })
     .collect();
   if active_children.is_empty() {

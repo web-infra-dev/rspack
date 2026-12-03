@@ -170,3 +170,155 @@ pub fn directory_watcher_has_no_files(watcher: &FsWatcher, dir: &InternedPath) -
     .get(dir)
     .is_some_and(|directory_watcher| directory_watcher.files.is_empty())
 }
+
+pub struct ScanDelta {
+  pub added_files: Vec<InternedPath>,
+  pub added_directories: Vec<InternedPath>,
+  pub added_missing: Vec<InternedPath>,
+}
+
+pub struct DirectoryScanState {
+  pub nested_watching: bool,
+  pub has_explicit_directory_sub: bool,
+  pub parent_context: Option<InternedPath>,
+  pub scanning: bool,
+  pub scan_again: bool,
+  pub initial_scan: bool,
+  pub directories: Vec<InternedPath>,
+  pub context_files: Vec<InternedPath>,
+}
+
+#[derive(Default)]
+pub struct WatchOrderRecorder {
+  watched: Mutex<Vec<InternedPath>>,
+}
+
+impl WatchOrderRecorder {
+  pub fn watched_dirs(&self) -> Vec<InternedPath> {
+    self
+      .watched
+      .lock()
+      .expect("watch recorder poisoned")
+      .clone()
+  }
+}
+
+impl crate::scan::DirWatchHook for WatchOrderRecorder {
+  fn watch_dirs(&self, dirs: &[InternedPath]) {
+    self
+      .watched
+      .lock()
+      .expect("watch recorder poisoned")
+      .extend(dirs.iter().cloned());
+  }
+}
+
+pub struct ScanHarness {
+  state: crate::subscriptions::SubscriptionState,
+}
+
+impl ScanHarness {
+  pub fn new(ignored: crate::FsWatcherIgnored, follow_symlinks: bool) -> Self {
+    let matcher = Arc::new(crate::ignored::IgnoredMatcher::new(ignored));
+    let manager = Arc::new(WatcherManager::new(matcher, follow_symlinks));
+    Self {
+      state: crate::subscriptions::SubscriptionState::new(manager),
+    }
+  }
+
+  pub async fn update(
+    &self,
+    files: (Vec<InternedPath>, Vec<InternedPath>),
+    directories: (Vec<InternedPath>, Vec<InternedPath>),
+    missing: (Vec<InternedPath>, Vec<InternedPath>),
+    start_time: SystemTime,
+  ) -> rspack_error::Result<ScanDelta> {
+    let delta = self
+      .state
+      .update_with_start_time(files, directories, missing, start_time, false)
+      .await?;
+    Ok(ScanDelta {
+      added_files: delta.added_files,
+      added_directories: delta.added_directories,
+      added_missing: delta.added_missing,
+    })
+  }
+
+  pub async fn scan_directory(
+    &self,
+    dir: &InternedPath,
+    initial: bool,
+    observed: bool,
+    changed_since: Option<u64>,
+  ) -> (Vec<(InternedPath, FsEventKind)>, Vec<InternedPath>) {
+    let out = crate::scan::scan_directory(
+      &self.state.manager,
+      dir,
+      initial,
+      observed,
+      changed_since,
+      &[],
+    )
+    .await;
+    let events = out
+      .events
+      .into_iter()
+      .map(|event| (event.path, event.kind))
+      .collect();
+    let child_dirs = out.child_dirs.into_iter().map(|(child, _)| child).collect();
+    (events, child_dirs)
+  }
+
+  pub async fn scan_directory_tree(
+    &self,
+    roots: Vec<InternedPath>,
+    initial: bool,
+    observed: bool,
+    changed_since: Option<u64>,
+    watch_recorder: Option<&WatchOrderRecorder>,
+  ) -> Vec<(InternedPath, FsEventKind)> {
+    let hook = watch_recorder.map(|rec| rec as &dyn crate::scan::DirWatchHook);
+    crate::scan::scan_directory_tree(
+      &self.state.manager,
+      roots,
+      initial,
+      observed,
+      changed_since,
+      hook,
+    )
+    .await
+    .into_iter()
+    .map(|event| (event.path, event.kind))
+    .collect()
+  }
+
+  pub async fn scan_added_targets(
+    &self,
+    added_files: Vec<InternedPath>,
+    added_missing: Vec<InternedPath>,
+    start_time: SystemTime,
+  ) -> Vec<(InternedPath, FsEventKind)> {
+    crate::scan::scan_added_targets(&self.state.manager, added_files, added_missing, start_time)
+      .await
+      .into_iter()
+      .map(|event| (event.path, event.kind))
+      .collect()
+  }
+
+  pub fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
+    self.state.collect_time_info_entries()
+  }
+
+  pub fn directory_state(&self, dir: &InternedPath) -> Option<DirectoryScanState> {
+    self.state.manager.get(dir).map(|dw| DirectoryScanState {
+      nested_watching: dw.nested_watching,
+      has_explicit_directory_sub: dw.has_explicit_directory_sub(),
+      parent_context: dw.parent_context.clone(),
+      scanning: dw.scanning,
+      scan_again: dw.scan_again,
+      initial_scan: dw.initial_scan,
+      directories: dw.directories.iter().cloned().collect(),
+      context_files: dw.context_files.iter().cloned().collect(),
+    })
+  }
+}
