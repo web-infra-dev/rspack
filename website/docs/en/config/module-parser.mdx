@@ -1303,7 +1303,7 @@ export default {
 - **Type:** `boolean`
 - **Default:** `true`
 
-`customIdents` controls whether Rspack renames counter styles (`@counter-style`), font palettes (`@font-palette-values`), and other custom names in a CSS Module.
+`customIdents` controls how Rspack scopes names that CSS defines as `<custom-ident>` in a CSS Module. One example is `thumbs` in `@counter-style thumbs`. For `view-transition-name`, both `hero` and `--hero` are values of this type.
 
 In this example, `@counter-style thumbs` defines a counter style that uses 👍 as the list marker. The list selects that style with `list-style-type: thumbs`. In a development build of a project named `app`, Rspack renames `thumbs` in both places.
 
@@ -1333,8 +1333,6 @@ export default {
   },
 };
 ```
-
-Starting in Rspack 2.3.6, `customIdents` also controls view transition names such as `hero` in `view-transition-name: hero`. For names starting with `--`, see [`dashedIdents`](#cssautodashedidents).
 
 ### ["css/auto"].container
 
@@ -1366,7 +1364,7 @@ If a child component uses `@container panel` in a separate CSS Module, the query
 - **Type:** `boolean`
 - **Default:** `true`
 
-`dashedIdents` controls whether Rspack renames CSS custom properties such as `--accent` in a CSS Module. Starting in Rspack 2.3.6, it also controls whether Rspack renames view transition names that start with `--`, such as `--hero` in `view-transition-name: --hero`.
+`dashedIdents` controls how Rspack scopes names in a CSS Module when the CSS syntax requires a `<dashed-ident>`. These names must start with `--`. Examples include the custom property `--accent` and the font palette `--brand` in `@font-palette-values --brand`.
 
 For example, a development build of a project named `app` produces the following CSS for `button.module.css`.
 
