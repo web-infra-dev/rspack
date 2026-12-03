@@ -8,7 +8,7 @@ use crate::{
   helpers::get_map_with_generated_info, utf16_len,
 };
 
-/// A zero-based generated position in an indexed source map.
+/// A zero-based generated position in an index source map.
 #[derive(Default, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct SectionOffset {
   /// The generated line.
@@ -37,7 +37,7 @@ impl SectionOffset {
   }
 }
 
-/// A regular source map and its position within an indexed source map.
+/// A regular source map and its position within an index source map.
 #[derive(Serialize)]
 pub struct SourceMapSection {
   /// The generated position where this section starts.
@@ -47,11 +47,11 @@ pub struct SourceMapSection {
 }
 
 /// An ordered set of independent maps for concatenated generated text.
-pub struct IndexedSourceMap {
+pub struct IndexSourceMap {
   sections: Vec<SourceMapSection>,
 }
 
-impl IndexedSourceMap {
+impl IndexSourceMap {
   pub(crate) fn from_source(source: &dyn Any, options: &MapOptions) -> Option<Self> {
     if !options.columns {
       return None;
@@ -71,7 +71,7 @@ impl IndexedSourceMap {
 
   /// Serialize an index map with optional asset metadata supplied by the caller.
   pub fn to_json(&self, file: Option<&str>, debug_id: Option<&str>) -> Result<String> {
-    Ok(simd_json::to_string(&IndexedSourceMapJson {
+    Ok(simd_json::to_string(&IndexSourceMapJson {
       version: 3,
       file,
       debug_id,
@@ -82,7 +82,7 @@ impl IndexedSourceMap {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct IndexedSourceMapJson<'a> {
+struct IndexSourceMapJson<'a> {
   version: u8,
   #[serde(skip_serializing_if = "Option::is_none")]
   file: Option<&'a str>,

@@ -16,7 +16,7 @@ use rspack_core::{
   cache::CachedSourceMapDevToolPluginEntry,
   legacy_cache::persistent::occasion::SourceMapDevToolPluginCache,
   rspack_sources::{
-    BoxSource, DevToolCodeSource, DevToolMapSource, IndexedSourceMap, MapOptions, RawStringSource,
+    BoxSource, DevToolCodeSource, DevToolMapSource, IndexSourceMap, MapOptions, RawStringSource,
     Source, SourceExt, SourceMap, update_content_hash,
   },
 };
@@ -211,13 +211,13 @@ struct SourceMapTask {
 
 enum AssetMap {
   Regular(SourceMap),
-  Indexed(IndexedSourceMap),
+  Index(IndexSourceMap),
 }
 
 impl AssetMap {
   fn collect(source: &BoxSource, options: &MapOptions, indexed: bool) -> Option<Self> {
     if indexed && let Some(map) = source.index_map(options) {
-      return Some(Self::Indexed(map));
+      return Some(Self::Index(map));
     }
     source.map(options).map(Self::Regular)
   }
@@ -225,7 +225,7 @@ impl AssetMap {
   fn source_references(&self, compilation: &Compilation) -> Vec<SourceReference> {
     match self {
       Self::Regular(map) => compute_source_references(compilation, map),
-      Self::Indexed(map) => map
+      Self::Index(map) => map
         .sections()
         .iter()
         .flat_map(|section| section.map.sources())
@@ -665,7 +665,7 @@ impl SourceMapDevToolPlugin {
               let mut source_name_entries = Vec::with_capacity(source_references.len());
               let mut seen = HashSet::default();
               for source_reference in &source_references {
-                if matches!(source_map, AssetMap::Indexed(_)) && !seen.insert(source_reference) {
+                if matches!(source_map, AssetMap::Index(_)) && !seen.insert(source_reference) {
                   continue;
                 }
                 if let SourceReference::Source(sn) = source_reference
@@ -1058,9 +1058,9 @@ impl SourceMapDevToolPlugin {
         &source_references,
         debug_id.as_deref(),
       ),
-      AssetMap::Indexed(indexed) => {
+      AssetMap::Index(index_map) => {
         let mut references = source_references.as_slice();
-        for map in indexed.section_maps_mut() {
+        for map in index_map.section_maps_mut() {
           if map.sources().is_empty() {
             continue;
           }
@@ -1111,7 +1111,7 @@ impl SourceMapDevToolPlugin {
     if let Some(source_map_filename_config) = &plugin.source_map_filename {
       let dev_tool_map_source = match source_map {
         AssetMap::Regular(map) => DevToolMapSource::new(map).boxed(),
-        AssetMap::Indexed(map) => RawStringSource::from(
+        AssetMap::Index(map) => RawStringSource::from(
           map
             .to_json(Some(asset_filename_ref), debug_id.as_deref())
             .to_rspack_result()?,
