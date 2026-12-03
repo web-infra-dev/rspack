@@ -1210,7 +1210,7 @@ impl Module for ConcatenatedModule {
                 .collect::<Vec<_>>(),
               match_info.deferred_import,
               match_info.call,
-              !match_info.direct_import,
+              !match_info.direct_import || match_info.this_free,
               build_meta.strict_esm_module(),
               match_info.asi_safe,
             );

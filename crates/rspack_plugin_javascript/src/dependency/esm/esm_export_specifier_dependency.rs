@@ -24,6 +24,7 @@ pub struct ESMExportSpecifierDependency {
   value: Atom, // id
   const_value: Option<ConstValue>,
   enum_value: Option<TSEnumValue>,
+  this_free: bool,
 }
 
 impl ESMExportSpecifierDependency {
@@ -32,6 +33,7 @@ impl ESMExportSpecifierDependency {
     value: Atom,
     const_value: Option<ConstValue>,
     enum_value: Option<TSEnumValue>,
+    this_free: bool,
     range: DependencyRange,
     loc: Option<DependencyLocation>,
   ) -> Self {
@@ -40,10 +42,15 @@ impl ESMExportSpecifierDependency {
       value,
       const_value,
       enum_value,
+      this_free,
       range,
       loc,
       id: DependencyId::new(),
     }
+  }
+
+  pub(crate) fn clear_this_free(&mut self) {
+    self.this_free = false;
   }
 }
 
@@ -91,6 +98,7 @@ impl Dependency for ESMExportSpecifierDependency {
             })
             .collect()
         }),
+        this_free: self.this_free.then_some(true),
         ..Default::default()
       })]),
       priority: Some(1),

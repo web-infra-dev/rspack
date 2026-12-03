@@ -420,6 +420,7 @@ struct ParsedExportSpec<'a> {
   hidden: bool,
   inlinable: Option<&'a EvaluatedInlinableValue>,
   default_points_to_self: bool,
+  this_free: bool,
 }
 
 impl<'a> ParsedExportSpec<'a> {
@@ -439,6 +440,7 @@ impl<'a> ParsedExportSpec<'a> {
         hidden: false,
         inlinable: None,
         default_points_to_self: false,
+        this_free: false,
       },
       ExportNameOrSpec::ExportSpec(spec) => Self {
         name: &spec.name,
@@ -453,6 +455,7 @@ impl<'a> ParsedExportSpec<'a> {
         hidden: spec.hidden.unwrap_or(false),
         inlinable: spec.inlinable.as_ref(),
         default_points_to_self: spec.default_points_to_self.unwrap_or(false),
+        this_free: spec.this_free.unwrap_or(false),
       },
     }
   }
@@ -484,6 +487,7 @@ fn merge_exports_without_nested(
       hidden,
       inlinable,
       default_points_to_self,
+      this_free,
       ..
     } = ParsedExportSpec::new(export_name_or_spec, &global_export_info);
 
@@ -494,6 +498,7 @@ fn merge_exports_without_nested(
       terminal_binding,
       inlinable,
       default_points_to_self,
+      this_free,
     );
 
     changed |= set_export_target(
@@ -546,6 +551,7 @@ pub fn merge_exports(
       hidden,
       inlinable,
       default_points_to_self,
+      this_free,
     } = ParsedExportSpec::new(export_name_or_spec, &global_export_info);
 
     let export_info = exports_info
@@ -557,6 +563,7 @@ pub fn merge_exports(
       terminal_binding,
       inlinable,
       default_points_to_self,
+      this_free,
     );
 
     if let Some(exports) = exports {
@@ -610,6 +617,7 @@ fn set_export_base_info(
   terminal_binding: bool,
   inlinable: Option<&EvaluatedInlinableValue>,
   default_points_to_self: bool,
+  this_free: bool,
 ) -> bool {
   let mut changed = false;
   if let Some(provided) = export_info.provided()
@@ -641,6 +649,11 @@ fn set_export_base_info(
 
   if default_points_to_self && !export_info.default_points_to_self() {
     export_info.set_default_points_to_self(true);
+    changed = true;
+  }
+
+  if this_free && !export_info.this_free() {
+    export_info.set_this_free(true);
     changed = true;
   }
   changed

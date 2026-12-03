@@ -28,6 +28,7 @@ pub struct ModuleReferenceOptions {
   pub ids: Vec<Atom>,
   pub call: bool,
   pub direct_import: bool,
+  pub this_free: bool,
   pub deferred_import: bool,
   pub asi_safe: Option<bool>,
   pub index: usize,
@@ -206,6 +207,9 @@ impl ConcatenationScope {
     if options.direct_import {
       module_ref.push_str("_directImport");
     }
+    if options.this_free {
+      module_ref.push_str("_thisFree");
+    }
     if options.deferred_import {
       module_ref.push_str("_deferredImport");
     }
@@ -249,6 +253,12 @@ impl ConcatenationScope {
     } else {
       false
     };
+    let this_free = if let Some(stripped) = flags.strip_prefix("_thisFree") {
+      flags = stripped;
+      true
+    } else {
+      false
+    };
     let deferred_import = if let Some(stripped) = flags.strip_prefix("_deferredImport") {
       flags = stripped;
       true
@@ -275,6 +285,7 @@ impl ConcatenationScope {
       ids,
       call,
       direct_import,
+      this_free,
       deferred_import,
       asi_safe,
       index,
