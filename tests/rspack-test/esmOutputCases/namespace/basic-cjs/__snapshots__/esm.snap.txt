@@ -7,7 +7,7 @@ __webpack_require__.add({
   !*** ./foo.js ***!
   \****************/
 (__unused_rspack_module, exports) {
-exports.f = 123;
+exports.p = 123;
 
 
 },
@@ -17,8 +17,8 @@ const foo = __webpack_require__("./foo.js");
 
 
 it("should import a CommonJS namespace without capturing the object", () => {
-  expect(foo.f).toBe(123);
-  expect(foo.f).toBe(123);
+  expect(foo.p).toBe(123);
+  expect(foo.p).toBe(123);
 });
 
 export {};

@@ -51,8 +51,8 @@ it('should preserve node-commonjs externals reexports for hoisted and wrapped mo
 
 	expect(external_fs_.readFileSync).toBe(fs.readFileSync)
 	expect(external_fs_.readFile).toBe(fs.readFile)
-	expect(wrapped_0.d).toBe(fs.readFileSync)
-	expect(wrapped_0.a).toBe(fs.readFile)
+	expect(wrapped_0.Z).toBe(fs.readFileSync)
+	expect(wrapped_0.E).toBe(fs.readFile)
 
 	const hoisted = await import(/* webpackIgnore: true */ './hoisted.mjs')
 	const wrapped = await import(/* webpackIgnore: true */ './wrapped.mjs')
@@ -152,17 +152,17 @@ __webpack_require__.add({
 console.log.bind(module)
 
 __webpack_require__.d(__webpack_exports__, {
-  a: () => (/* reexport safe */ fs__rspack_import_0.readFile),
-  d: () => (/* reexport safe */ fs__rspack_import_0.readFileSync)
+  E: () => (/* reexport safe */ fs__rspack_import_0.readFile),
+  Z: () => (/* reexport safe */ fs__rspack_import_0.readFileSync)
 });
 
 
 },
 });
 const wrapped = __webpack_require__("./src/wrapped.js");
-var d = wrapped.d;
-var a = wrapped.a;
+var Z = wrapped.Z;
+var E = wrapped.E;
 
-export { a as readFileWrapped, d as readFileSyncWrapped };
+export { E as readFileWrapped, Z as readFileSyncWrapped };
 
 ```

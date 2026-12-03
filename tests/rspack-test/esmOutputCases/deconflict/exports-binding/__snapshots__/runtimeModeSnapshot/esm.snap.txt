@@ -14,7 +14,7 @@ console.log.bind(module);
 
 definePropertyGetters(exports, {
 }, {
-  a: __nested_rspack_exports__
+  A: __nested_rspack_exports__
 });
 
 
@@ -38,9 +38,9 @@ it("should preserve direct and deconflicted exports bindings", async () => {
 });
 
 const wrapped = rspackRequire("./wrapped.js");
-var a = wrapped.a;
+var A = wrapped.A;
 
-export { __nested_rspack_exports__ as beforeExport, a as wrappedExports, index_nested_rspack_exports_ as exports };
+export { A as wrappedExports, __nested_rspack_exports__ as beforeExport, index_nested_rspack_exports_ as exports };
 
 ```
 

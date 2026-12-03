@@ -10,7 +10,7 @@ use rspack_core::{
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
 use rspack_intern::Atom;
-use rspack_util::number_hash::get_number_hash_combined;
+use rspack_util::number_hash::{get_number_hash_combined_from_state, get_number_hash_state};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::utils::mangle_exports::{
@@ -24,19 +24,21 @@ const SINGLE_CHAR_SALT_LIMIT: u64 = 10;
 const PROBES_PER_MULTI_CHAR_TIER: u64 = 8;
 
 #[inline]
-fn deterministic_probe_range(salt: u64) -> usize {
-  match salt {
-    0 => 8,
-    1 => 26,
-    2..SINGLE_CHAR_SALT_LIMIT => NUMBER_OF_IDENTIFIER_START_CHARS as usize,
-    _ => {
-      let multi_char_tier = ((salt - SINGLE_CHAR_SALT_LIMIT) / PROBES_PER_MULTI_CHAR_TIER) + 1;
-      let mut range = NUMBER_OF_IDENTIFIER_START_CHARS as u64;
-      for _ in 0..multi_char_tier {
-        range = range.saturating_mul(NUMBER_OF_IDENTIFIER_CONTINUATION_CHARS as u64);
-      }
-      range.min(u32::MAX as u64) as usize
-    }
+fn deterministic_tier_range_and_probes(tier: u32) -> (usize, Option<u64>) {
+  if tier == 0 {
+    return (
+      NUMBER_OF_IDENTIFIER_START_CHARS as usize,
+      Some(SINGLE_CHAR_SALT_LIMIT),
+    );
+  }
+  let mut range = NUMBER_OF_IDENTIFIER_START_CHARS as u64;
+  for _ in 0..tier {
+    range = range.saturating_mul(NUMBER_OF_IDENTIFIER_CONTINUATION_CHARS as u64);
+  }
+  if range >= u32::MAX as u64 {
+    (u32::MAX as usize, None)
+  } else {
+    (range as usize, Some(PROBES_PER_MULTI_CHAR_TIER))
   }
 }
 
@@ -387,26 +389,33 @@ fn mangle_exports_info(
     let single_char_range = NUMBER_OF_IDENTIFIER_START_CHARS as usize;
 
     for export in mangleable_exports {
-      let mut salt = if (used_single_char_mask & ALL_SINGLE_CHARS_MASK) == ALL_SINGLE_CHARS_MASK {
-        SINGLE_CHAR_SALT_LIMIT
-      } else {
-        0
-      };
-      let atom = loop {
-        let probe_range = deterministic_probe_range(salt);
-        let id = get_number_hash_combined(export.name.as_str(), salt, probe_range);
-        salt = salt.wrapping_add(1);
-        if id < single_char_range {
-          if (used_single_char_mask & (1u64 << id)) == 0 {
-            used_single_char_mask |= 1u64 << id;
-            break single_char_atom(id);
-          }
+      let (mut tier, mut salt) =
+        if (used_single_char_mask & ALL_SINGLE_CHARS_MASK) == ALL_SINGLE_CHARS_MASK {
+          (1u32, SINGLE_CHAR_SALT_LIMIT)
         } else {
-          let name = number_to_identifier(id as u32);
-          if used_names.insert(Cow::Owned(name.clone())) {
-            break Atom::from(name);
+          (0u32, 0u64)
+        };
+      let atom = 'assign: loop {
+        let (probe_range, max_probes) = deterministic_tier_range_and_probes(tier);
+        let hash_state = get_number_hash_state(export.name.as_str(), probe_range);
+        let mut attempts = 0u64;
+        while max_probes.is_none_or(|limit| attempts < limit) {
+          let id = get_number_hash_combined_from_state(hash_state, salt);
+          salt = salt.wrapping_add(1);
+          attempts += 1;
+          if id < single_char_range {
+            if (used_single_char_mask & (1u64 << id)) == 0 {
+              used_single_char_mask |= 1u64 << id;
+              break 'assign single_char_atom(id);
+            }
+          } else {
+            let name = number_to_identifier(id as u32);
+            if used_names.insert(Cow::Owned(name.clone())) {
+              break 'assign Atom::from(name);
+            }
           }
         }
+        tier += 1;
       };
       changes.push((export.id, UsedNameItem::Str(atom)));
     }

@@ -89,14 +89,14 @@ it("should mangle when destructuring json", async () => {
 
 	const generatedJson = eval("require")(path.resolve(__dirname, "data.json.js"));
 	expect(generatedJson).toEqual({
-		"g": {
-			"a": [
-				{ "b": 1 },
+		"W": {
+			"Q": [
+				{ "X": 1 },
 				0,
 				0,
 			]
 		},
-		"f": "foo"
+		"p": "foo"
 	});
 });
 
@@ -107,9 +107,9 @@ it("should mangle when destructuring json 2", async () => {
 
 	const generatedJson = eval("require")(path.resolve(__dirname, "data.json_2.js"));
 	expect(generatedJson).toEqual({
-		"g": {
-			"a": [
-				{ "b": 1, "c": 2 },
+		"W": {
+			"Q": [
+				{ "X": 1, "Q": 2 },
 			],
 		}
 	});

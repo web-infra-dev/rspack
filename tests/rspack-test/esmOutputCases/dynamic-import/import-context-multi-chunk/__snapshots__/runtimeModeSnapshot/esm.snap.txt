@@ -12,7 +12,7 @@ makeNamespaceObject(exports);
 /* import */ var _shared__rspack_import_0 = rspackRequire(/*! ../shared */ "./shared.js");
 
 
-/* export default */ const __rspack_default_export = (_shared__rspack_import_0/* .value */.g);
+/* export default */ const __rspack_default_export = (_shared__rspack_import_0/* .value */.U);
 
 definePropertyGetters(exports, {
 }, {
@@ -40,7 +40,7 @@ makeNamespaceObject(exports);
 /* import */ var _shared__rspack_import_0 = rspackRequire(/*! ../shared */ "./shared.js");
 
 
-/* export default */ const __rspack_default_export = (_shared__rspack_import_0/* .value */.g + 1);
+/* export default */ const __rspack_default_export = (_shared__rspack_import_0/* .value */.U + 1);
 
 definePropertyGetters(exports, {
 }, {
@@ -236,7 +236,7 @@ const value = globalThis.__rspack_test_value || 42;
 
 definePropertyGetters(exports, {
 }, {
-  g: value
+  U: value
 });
 
 

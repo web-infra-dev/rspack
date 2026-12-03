@@ -7,7 +7,7 @@ __webpack_require__.add({
   !*** ./bar.js ***!
   \****************/
 (__unused_rspack_module, exports) {
-exports.g = 2
+exports.M = 2
 
 
 },
@@ -26,9 +26,9 @@ it('should have correct output for entry re-exports', async () => {
 });
 
 const bar_0 = __webpack_require__("./bar.js");
-var g = bar_0.g;
+var M = bar_0.M;
 
-export { foo_foo as foo, g as bar };
+export { M as bar, foo_foo as foo };
 
 ```
 

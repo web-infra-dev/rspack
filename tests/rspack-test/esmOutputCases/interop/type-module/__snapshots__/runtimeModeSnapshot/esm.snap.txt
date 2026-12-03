@@ -16,7 +16,7 @@ exports[exportSymbol()] = () => 'bar'
   !*** ./cjs.cjs ***!
   \*****************/
 (__unused_rspack_module, exports) {
-exports.f = () => 'foo'
+exports.p = () => 'foo'
 
 
 },
@@ -37,9 +37,9 @@ const cjs_unknown = rspackRequire("./cjs-unknown.cjs");
 var bar_0 = cjs_unknown.bar;
 
 const cjs = rspackRequire("./cjs.cjs");
-var f = cjs.f;
+var p = cjs.p;
 
-export { bar_0 as bar, f as foo };
+export { bar_0 as bar, p as foo };
 export default cjs_unknown;
 
 ```

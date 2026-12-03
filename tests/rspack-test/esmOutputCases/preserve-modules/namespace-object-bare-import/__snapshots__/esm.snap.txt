@@ -21,7 +21,7 @@ __webpack_require__.d(duplicate_package_namespaceObject, {
 // ./src/rules/duplicate-package/index.js
 
 
-const { /* CheckVersionMap */"h": CheckVersionMap } = types_namespaceObject;
+const { /* CheckVersionMap */"J": CheckVersionMap } = types_namespaceObject;
 
 const value = CheckVersionMap.major;
 
@@ -35,7 +35,7 @@ import { __webpack_require__ } from "../../runtime.mjs";
 var types_namespaceObject = {};
 __webpack_require__.r(types_namespaceObject);
 __webpack_require__.d(types_namespaceObject, { 
-  h: () => (CheckVersionMap) });
+  J: () => (CheckVersionMap) });
 
 
 // ./src/rules/duplicate-package/types.js

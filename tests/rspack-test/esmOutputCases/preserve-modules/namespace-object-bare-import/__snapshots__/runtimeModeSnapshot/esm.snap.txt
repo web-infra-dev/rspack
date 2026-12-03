@@ -21,7 +21,7 @@ definePropertyGetters(duplicate_package_namespaceObject, {
 // ./src/rules/duplicate-package/index.js
 
 
-const { /* CheckVersionMap */"h": CheckVersionMap } = types_namespaceObject;
+const { /* CheckVersionMap */"J": CheckVersionMap } = types_namespaceObject;
 
 const value = CheckVersionMap.major;
 
@@ -35,7 +35,7 @@ import { rspackRequire, definePropertyGetters, makeNamespaceObject } from "../..
 var types_namespaceObject = {};
 makeNamespaceObject(types_namespaceObject);
 definePropertyGetters(types_namespaceObject, { 
-  h: () => (CheckVersionMap) });
+  J: () => (CheckVersionMap) });
 
 
 // ./src/rules/duplicate-package/types.js

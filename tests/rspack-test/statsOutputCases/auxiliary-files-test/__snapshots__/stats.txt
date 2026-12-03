@@ -54,4 +54,4 @@ runtime modules xx KiB
     [no exports]
     [used exports unknown]
   
-Rspack compiled successfully (4547b9fbe3c2a37e)
+Rspack compiled successfully (0a44726609e08d85)
