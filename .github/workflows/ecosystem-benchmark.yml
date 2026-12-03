@@ -143,6 +143,10 @@ jobs:
           pnpm i
           RSPACK_DIR="$RSPACK_DIR" node bin/cli.js bench
 
+      - name: Compare regular and index source maps
+        timeout-minutes: 10
+        run: node .github/scripts/bench-index-source-map.mjs rspack-ecosystem-benchmark/cases/10000/rspack.config.js
+
       - name: Get HEAD SHA
         id: get-sha
         shell: bash
