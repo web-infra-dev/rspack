@@ -1424,13 +1424,11 @@ export default {
 ```js title="rspack.config.mjs"
 export default {
   module: {
-    rules: [
-      {
-        test: /[\\/]layout\.module\.css$/,
-        type: 'css/auto',
-        parser: { grid: false },
+    parser: {
+      'css/auto': {
+        grid: false,
       },
-    ],
+    },
   },
 };
 ```

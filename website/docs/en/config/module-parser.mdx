@@ -1425,13 +1425,11 @@ If a child component uses `grid-area: sidebar` in a separate CSS Module, that de
 ```js title="rspack.config.mjs"
 export default {
   module: {
-    rules: [
-      {
-        test: /[\\/]layout\.module\.css$/,
-        type: 'css/auto',
-        parser: { grid: false },
+    parser: {
+      'css/auto': {
+        grid: false,
       },
-    ],
+    },
   },
 };
 ```
