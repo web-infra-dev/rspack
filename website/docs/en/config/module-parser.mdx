@@ -1324,24 +1324,25 @@ export default {
 
 `container` controls whether Rspack renames local container names declared with `container` or `container-name` in a CSS Module.
 
-By default, Rspack renames the container and updates any `@container` queries that use its name in the same module. With `localIdentName` set to `demo-[local]`, the compiled CSS looks like this.
+By default, Rspack renames the container and updates any `@container` queries that use its name in the same module. For example, a development build of a project named `app` produces the following CSS.
 
 ```diff title="layout.module.css"
--.layout {
+ section {
 -  container: panel / inline-size;
-+.demo-layout {
-+  container: demo-panel / inline-size;
++  container: app-layout_module_css-panel / inline-size;
  }
 
 -@container panel (min-width: 400px) {
-+@container demo-panel (min-width: 400px) {
++@container app-layout_module_css-panel (min-width: 400px) {
    h2 {
      color: red;
    }
  }
 ```
 
-If a child component queries `panel` in a separate CSS Module, its query keeps the original name and cannot match `demo-panel`. Set `container` to `false` to keep the name `panel` across both modules.
+Production builds use a hash for the container name by default.
+
+If a child component queries `panel` in a separate CSS Module, its query keeps the original name and cannot match the renamed container. Set `container` to `false` to keep the name `panel` across both modules.
 
 ### ["css/auto"].dashedIdents
 
