@@ -1,9 +1,13 @@
+mod hex;
+
 use std::simd::{Simd, cmp::SimdPartialOrd};
 
 use aho_corasick::{
   AhoCorasick, AhoCorasickKind, Input, Match, MatchKind, automaton::Automaton, dfa::DFA,
 };
 use rspack_util::streaming_matcher::{LiteralMatch, MatchFinder};
+
+use self::hex::HexMatcher;
 
 pub(super) struct HashMatcher<'a> {
   patterns: &'a [&'a str],
@@ -12,6 +16,7 @@ pub(super) struct HashMatcher<'a> {
 
 enum Searcher {
   Aho(AhoCorasick),
+  Hex(Box<HexMatcher>),
   Dfa {
     matcher: Box<DFA>,
     skip_hex_prefix: bool,
@@ -23,11 +28,18 @@ impl<'a> HashMatcher<'a> {
     // Keep the existing cap on DFA construction and memory use.
     const DFA_PATTERN_BYTES_CAP: usize = 128 * 1024;
     let use_dfa = patterns.iter().map(|s| s.len()).sum::<usize>() <= DFA_PATTERN_BYTES_CAP;
-    let can_skip_hex_prefix = use_dfa
+    let can_use_simd = use_dfa
       && cfg!(any(
         all(target_arch = "aarch64", target_feature = "neon"),
         all(target_arch = "x86_64", target_feature = "sse2")
-      ))
+      ));
+    if can_use_simd && let Some(matcher) = HexMatcher::new(patterns) {
+      return Self {
+        patterns,
+        searcher: Searcher::Hex(Box::new(matcher)),
+      };
+    }
+    let can_skip_hex_prefix = can_use_simd
       && patterns.len() > 3
       && patterns
         .iter()
@@ -75,6 +87,17 @@ impl<'a> HashMatcher<'a> {
       Searcher::Dfa { matcher, .. } => matcher
         .try_replace_all_with(haystack, dst, on_match)
         .expect("DFA supports unanchored replacement"),
+      Searcher::Hex(matcher) => {
+        let mut last = 0;
+        matcher.find_matches(self.patterns, haystack.as_bytes(), 0, |found| {
+          // ASCII hex matches start and end on UTF-8 character boundaries.
+          dst.push_str(&haystack[last..found.start]);
+          replace(&haystack[found.start..found.end], dst);
+          last = found.end;
+          true
+        });
+        dst.push_str(&haystack[last..]);
+      }
     }
   }
 }
@@ -84,6 +107,7 @@ impl MatchFinder for HashMatcher<'_> {
     match &self.searcher {
       Searcher::Aho(matcher) => matcher.max_pattern_len(),
       Searcher::Dfa { matcher, .. } => matcher.max_pattern_len(),
+      Searcher::Hex(matcher) => matcher.max_pattern_len(),
     }
   }
 
@@ -106,6 +130,7 @@ impl MatchFinder for HashMatcher<'_> {
           .find_iter(Input::new(haystack).span(start..haystack.len()))
           .all(record);
       }
+      Searcher::Hex(matcher) => matcher.find_matches(self.patterns, haystack, start, on_match),
       Searcher::Dfa {
         matcher,
         skip_hex_prefix,
