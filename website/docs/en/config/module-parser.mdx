@@ -1286,7 +1286,7 @@ export default {
 
 `animation` controls whether Rspack renames `@keyframes` animations declared in a CSS Module.
 
-By default, Rspack updates references to those animations in `animation` and `animation-name` in the same module. In a development build of a project named `app`, both occurrences of `fade` get the same prefix.
+By default, Rspack updates the animation name in both the `@keyframes` rule and the `animation` or `animation-name` property that uses it in the same module. In this development build of a project named `app`, both uses of `fade` get the same prefix.
 
 ```diff title="motion.module.css"
 -@keyframes fade {
@@ -1301,7 +1301,7 @@ By default, Rspack updates references to those animations in `animation` and `an
  }
 ```
 
-A module that only references an animation keeps its original name. If you define `fade` in one CSS Module and want to use that name in another stylesheet, set `animation` to `false` for the module that defines it.
+If a stylesheet uses `animation: fade 200ms` and defines no `@keyframes fade` of its own, the name `fade` stays as written. To share `fade` across stylesheets, set `animation` to `false` for the CSS Module that defines it.
 
 ### ["css/auto"].customIdents
 

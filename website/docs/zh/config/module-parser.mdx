@@ -1285,7 +1285,7 @@ export default {
 
 `animation` 控制 Rspack 是否重命名 CSS Module 中通过 `@keyframes` 定义的动画。
 
-默认情况下，Rspack 也会更新同一模块中通过 `animation` 或 `animation-name` 引用的动画名。以项目 `app` 为例，开发模式下两处 `fade` 都会加上相同的前缀。
+默认情况下，Rspack 会同时更新 `@keyframes` 中的动画名，以及同一模块中 `animation` 或 `animation-name` 属性里用到的名字。以项目 `app` 为例，开发模式下两处 `fade` 都会加上相同的前缀。
 
 ```diff title="motion.module.css"
 -@keyframes fade {
@@ -1300,7 +1300,7 @@ export default {
  }
 ```
 
-如果模块中只引用了动画，引用处会保留原名。要让其他样式表能按原名使用 `fade`，可以在定义动画的 CSS Module 上将 `animation` 设为 `false`。
+如果样式表中只写了 `animation: fade 200ms`，没有定义 `@keyframes fade`，这里的 `fade` 会保留原名。要在多个样式表中共用 `fade`，可以为定义它的 CSS Module 设置 `animation: false`。
 
 ### ["css/auto"].customIdents
 
