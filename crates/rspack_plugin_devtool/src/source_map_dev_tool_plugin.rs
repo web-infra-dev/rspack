@@ -16,8 +16,8 @@ use rspack_core::{
   cache::CachedSourceMapDevToolPluginEntry,
   legacy_cache::persistent::occasion::SourceMapDevToolPluginCache,
   rspack_sources::{
-    BoxSource, DevToolCodeSource, DevToolMapSource, MapOptions, RawStringSource, Source, SourceExt,
-    SourceMap, update_content_hash,
+    BoxSource, DevToolCodeSource, DevToolMapSource, IndexedSourceMap, MapOptions, RawStringSource,
+    Source, SourceExt, SourceMap, update_content_hash,
   },
 };
 use rspack_error::{Result, ToStringResultToRspackResultExt, error};
@@ -36,11 +36,8 @@ use url::Url;
 
 use crate::{
   ModuleFilenameTemplateFn, SourceReference, default_source_map_fallback_module_filename_template,
-  default_source_map_module_filename_template,
-  generate_debug_id::generate_debug_id,
-  indexed_source_map::{IndexedSourceMap, Section, collect_sections},
-  inline_source_map::inline_source_map_comment,
-  module_filename_helpers::ModuleFilenameHelpers,
+  default_source_map_module_filename_template, generate_debug_id::generate_debug_id,
+  inline_source_map::inline_source_map_comment, module_filename_helpers::ModuleFilenameHelpers,
   resolve_source_reference,
 };
 
@@ -211,22 +208,23 @@ struct SourceMapTask {
 }
 
 enum AssetMap {
-  Flat(SourceMap),
-  Indexed(Vec<Section>),
+  Regular(SourceMap),
+  Indexed(IndexedSourceMap),
 }
 
 impl AssetMap {
   fn collect(source: &BoxSource, options: &MapOptions, indexed: bool) -> Option<Self> {
-    if indexed && let Some(sections) = collect_sections(source.as_ref(), options) {
-      return Some(Self::Indexed(sections));
+    if indexed && let Some(map) = IndexedSourceMap::from_source(source.as_ref(), options) {
+      return Some(Self::Indexed(map));
     }
-    source.map(options).map(Self::Flat)
+    source.map(options).map(Self::Regular)
   }
 
   fn source_references(&self, compilation: &Compilation) -> Vec<SourceReference> {
     match self {
-      Self::Flat(map) => compute_source_references(compilation, map),
-      Self::Indexed(sections) => sections
+      Self::Regular(map) => compute_source_references(compilation, map),
+      Self::Indexed(map) => map
+        .sections()
         .iter()
         .flat_map(|section| section.map.sources())
         .map(|source| resolve_source_reference(compilation, source))
@@ -728,7 +726,7 @@ impl SourceMapDevToolPlugin {
             |(plugin, compilation, output_path, f, source, asset_filename)| async move {
               let source_map = {
                 match source.map(&map_options) {
-                  Some(sm) => AssetMap::Flat(sm),
+                  Some(sm) => AssetMap::Regular(sm),
                   None => return Ok(None),
                 }
               };
@@ -1051,7 +1049,7 @@ impl SourceMapDevToolPlugin {
 
     let map_path = unresolved_source_map_path.as_deref();
     match &mut source_map {
-      AssetMap::Flat(map) => plugin.update_source_map(
+      AssetMap::Regular(map) => plugin.update_source_map(
         map,
         reference_to_source_name_mapping,
         asset_filename_ref,
@@ -1059,15 +1057,15 @@ impl SourceMapDevToolPlugin {
         &source_references,
         debug_id.as_deref(),
       ),
-      AssetMap::Indexed(sections) => {
+      AssetMap::Indexed(indexed) => {
         let mut references = source_references.as_slice();
-        for section in sections {
-          if section.map.sources().is_empty() {
+        for map in indexed.section_maps_mut() {
+          if map.sources().is_empty() {
             continue;
           }
-          let (local, rest) = references.split_at(section.map.sources().len());
+          let (local, rest) = references.split_at(map.sources().len());
           plugin.update_source_map_sources(
-            &mut section.map,
+            map,
             reference_to_source_name_mapping,
             asset_filename_ref,
             map_path,
@@ -1111,15 +1109,11 @@ impl SourceMapDevToolPlugin {
 
     if let Some(source_map_filename_config) = &plugin.source_map_filename {
       let dev_tool_map_source = match source_map {
-        AssetMap::Flat(map) => DevToolMapSource::new(map).boxed(),
-        AssetMap::Indexed(sections) => RawStringSource::from(
-          simd_json::to_string(&IndexedSourceMap {
-            version: 3,
-            file: asset_filename_ref,
-            debug_id: debug_id.as_deref(),
-            sections: &sections,
-          })
-          .to_rspack_result()?,
+        AssetMap::Regular(map) => DevToolMapSource::new(map).boxed(),
+        AssetMap::Indexed(map) => RawStringSource::from(
+          map
+            .to_json(Some(asset_filename_ref), debug_id.as_deref())
+            .to_rspack_result()?,
         )
         .boxed(),
       };
@@ -1235,7 +1229,7 @@ impl SourceMapDevToolPlugin {
           ));
         }
       };
-      let AssetMap::Flat(source_map) = source_map else {
+      let AssetMap::Regular(source_map) = source_map else {
         unreachable!("indexed source maps require an external map filename")
       };
       let append = inline_source_map_comment(&source_map, current_source_mapping_url_comment)

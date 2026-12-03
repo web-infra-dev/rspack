@@ -22,7 +22,7 @@ pub fn get_map<'a>(chunks: &dyn Chunks<'a>, options: &MapOptions) -> Option<Sour
 }
 
 /// Build a map and return the end position of the generated text from the same traversal.
-pub fn get_map_with_generated_info<'a>(
+pub(crate) fn get_map_with_generated_info<'a>(
   chunks: &dyn Chunks<'a>,
   options: &MapOptions,
 ) -> (Option<SourceMap>, GeneratedInfo) {
