@@ -223,14 +223,15 @@ pub fn expand_fn(args: HookArgs, input: syn::ItemFn) -> proc_macro::TokenStream 
     let plugin_name = syn::LitStr::new(&format!("{name}"), name.span());
     if is_async {
       quote! {
+        let __rspack_tracing_span = ::rspack_hook::__macro_helper::tracing::info_span!(
+          #tracing_name,
+          perfetto.track_name = #plugin_name,
+          perfetto.process_name = "Plugin Analysis"
+        );
         let __rspack_plugin = #name::from_inner(&self.inner);
         ::rspack_hook::__macro_helper::tracing::Instrument::instrument(
           #name::#fn_ident(&__rspack_plugin, #(#rest_args,)*),
-          ::rspack_hook::__macro_helper::tracing::info_span!(
-            #tracing_name,
-            perfetto.track_name = #plugin_name,
-            perfetto.process_name = "Plugin Analysis"
-          ),
+          __rspack_tracing_span,
         )
         .await
       }

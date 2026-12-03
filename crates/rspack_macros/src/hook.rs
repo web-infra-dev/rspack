@@ -158,10 +158,13 @@ impl DefineHookInput {
       let tracing_span_name = LitStr::new(&format!("hook:{trait_name}"), trait_name.span());
       if is_async {
         quote! {
+          let __rspack_tracing_span =
+            ::rspack_hook::__macro_helper::tracing::info_span!(#tracing_span_name);
           ::rspack_hook::__macro_helper::tracing::Instrument::instrument(
             async { #call_body },
-            ::rspack_hook::__macro_helper::tracing::info_span!(#tracing_span_name),
-          ).await
+            __rspack_tracing_span,
+          )
+          .await
         }
       } else {
         quote! {
