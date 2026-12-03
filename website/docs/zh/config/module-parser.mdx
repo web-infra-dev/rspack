@@ -1300,18 +1300,16 @@ export default {
  }
 ```
 
-如果样式表中只写了 `animation: fade 200ms`，没有定义 `@keyframes fade`，这里的 `fade` 会保留原名。要在多个样式表中共用 `fade`，可以为定义它的 CSS Module 设置 `animation: false`。
+如果样式表中只写了 `animation: fade 200ms`，没有定义 `@keyframes fade`，这里的 `fade` 会保留原名。要在多个样式表中共用 `fade`，可以将 `animation` 设为 `false`，保留动画的原名。
 
 ```js title="rspack.config.mjs"
 export default {
   module: {
-    rules: [
-      {
-        test: /[\\/]motion\.module\.css$/,
-        type: 'css/auto',
-        parser: { animation: false },
+    parser: {
+      'css/auto': {
+        animation: false,
       },
-    ],
+    },
   },
 };
 ```
