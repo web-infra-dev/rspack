@@ -1381,9 +1381,9 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `true`
 
-`function` 控制 Rspack 是否重命名 CSS Module 中通过 `@function` 定义的自定义函数。
+`function` 控制 Rspack 是否重命名 CSS Module 中通过 `@function` 定义的 CSS 函数。
 
-默认情况下，Rspack 会同时改写函数声明和同一模块中调用该函数的地方。以项目 `app` 为例，开发模式下 `--spacing()` 的编译结果如下。
+下面的 `@function --spacing()` 定义了一个返回 `1rem` 的函数，按钮通过 `padding: --spacing()` 将这个值用作内边距。以项目 `app` 为例，开发模式下函数定义和调用处的名称会一起更新。
 
 ```diff title="space.module.css"
 -@function --spacing() {
@@ -1397,7 +1397,7 @@ export default {
  }
 ```
 
-如果模块中只调用了 `--spacing()`，调用处会保留原名。要让其他样式表能按原名调用这个函数，可以在定义函数的 CSS Module 上将 `function` 设为 `false`。
+如果另一个样式表只调用了 `--spacing()`，调用处会保留原名。要让其他样式表也能按原名调用这个函数，可以为定义 `--spacing()` 的 CSS Module 设置 `function: false`。
 
 ### ["css/auto"].grid
 

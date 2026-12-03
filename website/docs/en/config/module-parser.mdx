@@ -1382,9 +1382,9 @@ export default {
 - **Type:** `boolean`
 - **Default:** `true`
 
-`function` controls whether Rspack renames custom CSS functions declared with `@function` in a CSS Module.
+`function` controls whether Rspack renames CSS functions defined with `@function` in a CSS Module.
 
-By default, Rspack rewrites both the function declaration and calls to it in the same module. Here is how `--spacing()` compiles in a development build of a project named `app`.
+In this example, `@function --spacing()` defines a function that returns `1rem`. The button uses `padding: --spacing()` to set its padding to that value. In a development build of a project named `app`, Rspack updates the function name in both places.
 
 ```diff title="space.module.css"
 -@function --spacing() {
@@ -1398,7 +1398,7 @@ By default, Rspack rewrites both the function declaration and calls to it in the
  }
 ```
 
-A module that only calls `--spacing()` keeps the original name. To call the function by that name from another stylesheet, set `function` to `false` for the module that defines it.
+If another stylesheet only calls `--spacing()`, the call keeps the original name. To make that call work, set `function` to `false` for the CSS Module that defines `--spacing()`.
 
 ### ["css/auto"].grid
 
