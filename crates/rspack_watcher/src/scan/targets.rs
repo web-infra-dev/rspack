@@ -3,12 +3,9 @@ use std::{sync::Arc, time::SystemTime};
 use rspack_paths::{InternedPath, InternedPathMap};
 use rspack_util::time::system_time_to_millis;
 
-use super::{
-  ScannedEvent,
-  apply::{apply_scanned_directory, apply_scanned_file},
-  fs::metadata_birthtime,
-};
+use super::{ScannedEvent, fs::metadata_birthtime};
 use crate::{
+  FsEventKind,
   directory_watcher::{DirectoryWatcher, WatcherSubKind},
   time::metadata_mtime,
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
@@ -205,33 +202,32 @@ pub(super) async fn scan_target_list(
     let since = changed_since.unwrap_or(target.start_time);
     match stat {
       TargetStatResult::Absent => {
-        if has_file && !has_missing {
-          super::mark_missing_file_target(&mut dw, target.path, &mut events);
+        if has_file && !has_missing && dw.mark_missing_file_target(&target.path) {
+          events.push(ScannedEvent {
+            path: target.path,
+            kind: FsEventKind::Remove,
+          });
         }
       }
       TargetStatResult::Directory { birthtime, mtime } => {
-        apply_scanned_directory(
-          &mut dw,
-          target.path,
-          birthtime,
-          mtime,
-          initial,
-          Some(since),
-          false,
-          &mut events,
-        );
+        if let (_, Some(kind)) =
+          dw.apply_scanned_directory(&target.path, birthtime, mtime, initial, Some(since), false)
+        {
+          events.push(ScannedEvent {
+            path: target.path,
+            kind,
+          });
+        }
       }
       TargetStatResult::File { mtime } => {
-        apply_scanned_file(
-          &mut dw,
-          target.path,
-          mtime,
-          initial,
-          false,
-          Some(since),
-          false,
-          &mut events,
-        );
+        if let Some(kind) =
+          dw.apply_scanned_file(&target.path, mtime, initial, false, Some(since), false)
+        {
+          events.push(ScannedEvent {
+            path: target.path,
+            kind,
+          });
+        }
       }
     }
   }

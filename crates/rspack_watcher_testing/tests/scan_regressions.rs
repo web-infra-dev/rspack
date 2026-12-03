@@ -3,7 +3,7 @@ use std::{
   path::Path,
   sync::{
     Arc,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
   },
   time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -442,5 +442,131 @@ async fn adding_parent_context_does_not_replay_retained_file_modified_before_sec
       .iter()
       .any(|(p, kind)| p == &entry_p && *kind == FsEventKind::Change),
     "subsequent real edit after context registration must still be detected"
+  );
+}
+
+#[tokio::test]
+async fn recovery_scan_does_not_remove_file_created_and_subscribed_during_scan() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let base = tmp.path().canonicalize().expect("canonicalize tempdir");
+  let watched = base.join("project");
+  let ready = base.join("prepared");
+  fs::create_dir(&watched).expect("create project dir");
+  fs::create_dir(&ready).expect("create prepared dir");
+  fs::write(ready.join("scan-marker"), b"marker").expect("write scan marker");
+
+  let generated = watched.join("generated");
+  let switch = watched.join("switch.js");
+  let new_file = generated.join("new.js");
+  let marker = generated.join("scan-marker");
+  let old_time = SystemTime::now() - Duration::from_secs(90);
+  write_with_mtime(&switch, "old", old_time);
+
+  let entered = Arc::new(Notify::new());
+  let release = Arc::new(Notify::new());
+  let paused_once = Arc::new(AtomicBool::new(false));
+  let marker_target = marker.clone();
+  let entered_cb = Arc::clone(&entered);
+  let release_cb = Arc::clone(&release);
+
+  let ignored = FsWatcherIgnored::Function(Arc::new(move |candidate: String| {
+    let pause = Path::new(&candidate) == marker_target && !paused_once.swap(true, Ordering::AcqRel);
+    let entered = Arc::clone(&entered_cb);
+    let release = Arc::clone(&release_cb);
+    Box::pin(async move {
+      if pause {
+        entered.notify_one();
+        release.notified().await;
+      }
+      false
+    })
+  }));
+
+  let harness = Arc::new(ScanHarness::new(ignored, false));
+  let switch_p = intern(&switch);
+  let generated_p = intern(&generated);
+  let new_file_p = intern(&new_file);
+  let start = SystemTime::now();
+
+  let initial = harness
+    .update(
+      (vec![switch_p.clone()], vec![]),
+      (vec![generated_p.clone()], vec![]),
+      (vec![], vec![]),
+      start,
+    )
+    .await
+    .expect("register switch and absent generated context");
+  let _ = harness
+    .scan_directory_tree(initial.added_directories, true, false, None, None)
+    .await;
+
+  fs::rename(&ready, &generated).expect("materialize generated directory");
+  let h_scan = Arc::clone(&harness);
+  let root_scan = generated_p.clone();
+  let recovery = tokio::spawn(async move {
+    h_scan
+      .scan_directory_tree(vec![root_scan], false, true, None, None)
+      .await
+  });
+
+  tokio::time::timeout(Duration::from_secs(4), entered.notified())
+    .await
+    .expect("recovery scan reaches scan-marker check after read_dir");
+
+  fs::write(&new_file, "generated").expect("create generated/new.js during recovery scan");
+  harness.reset();
+  let rebuild_delta = harness
+    .update(
+      (vec![new_file_p.clone()], vec![]),
+      (vec![], vec![]),
+      (vec![], vec![]),
+      start,
+    )
+    .await
+    .expect("subscribe generated/new.js while retaining generated context");
+  let _ = harness
+    .scan_added_targets(
+      rebuild_delta.added_files,
+      rebuild_delta.added_missing,
+      start,
+    )
+    .await;
+
+  release.notify_one();
+  let recovery_events = tokio::time::timeout(Duration::from_secs(4), recovery)
+    .await
+    .expect("recovery scan completes")
+    .expect("recovery scan join succeeds");
+
+  assert!(new_file.is_file(), "generated/new.js remains on disk");
+  assert!(
+    !recovery_events
+      .iter()
+      .any(|(path, kind)| path == &new_file_p && *kind == FsEventKind::Remove),
+    "recovery scan must not emit Remove for file created and subscribed mid-scan: {recovery_events:?}"
+  );
+
+  tokio::time::sleep(Duration::from_millis(60)).await;
+  fs::write(&new_file, "real edit").expect("edit generated/new.js");
+  let (edit_events, _) = harness
+    .scan_directory(&generated_p, false, true, None)
+    .await;
+  assert!(
+    edit_events
+      .iter()
+      .any(|(path, kind)| path == &new_file_p && *kind != FsEventKind::Remove),
+    "subsequent edit to generated/new.js must be reported: {edit_events:?}"
+  );
+
+  fs::remove_file(&new_file).expect("remove generated/new.js");
+  let (delete_events, _) = harness
+    .scan_directory(&generated_p, false, true, None)
+    .await;
+  assert!(
+    delete_events
+      .iter()
+      .any(|(path, kind)| path == &new_file_p && *kind == FsEventKind::Remove),
+    "subsequent deletion of generated/new.js must emit Remove: {delete_events:?}"
   );
 }

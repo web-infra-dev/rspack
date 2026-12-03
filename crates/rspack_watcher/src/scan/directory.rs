@@ -8,18 +8,15 @@ use rspack_paths::{InternedPath, InternedPathSet};
 use rspack_util::time::current_time;
 
 use super::{
-  ScanControl, ScannedEvent,
-  apply::{apply_scanned_directory, apply_scanned_file},
-  check_scan_control,
+  ScanControl, ScannedEvent, check_scan_control,
   fs::{
     DirPathsResult, EBUSY_MAX_RETRIES, ScannedEntry, ScannedEntryKind, is_retryable_ebusy,
     read_single_directory_paths, stat_accepted_entries,
   },
-  mark_missing_file_target,
 };
 use crate::{
   FsEventKind,
-  directory_watcher::{DirectoryWatcher, WatcherSubKind},
+  directory_watcher::DirectoryWatcher,
   time::{mtime_accuracy, mtime_safe_time},
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
@@ -181,16 +178,20 @@ fn apply_scanned_entries(
         {
           continue;
         }
-        let added = apply_scanned_directory(
-          dw,
-          entry.path,
+        let (added, event) = dw.apply_scanned_directory(
+          &entry.path,
           birthtime,
           mtime,
           req.initial,
           req.changed_since,
           true,
-          events,
         );
+        if let Some(kind) = event {
+          events.push(ScannedEvent {
+            path: entry.path,
+            kind,
+          });
+        }
         if added || req.initial {
           diff.new_child_dirs.push(subdir_norm);
         }
@@ -212,16 +213,19 @@ fn apply_scanned_entries(
         } else {
           mtime
         };
-        apply_scanned_file(
-          dw,
-          entry.path,
+        if let Some(kind) = dw.apply_scanned_file(
+          &entry.path,
           effective_mtime,
           req.initial,
           req.observed,
           req.changed_since,
           true,
-          events,
-        );
+        ) {
+          events.push(ScannedEvent {
+            path: entry.path,
+            kind,
+          });
+        }
       }
     }
   }
@@ -249,20 +253,24 @@ fn apply_scanned_entries(
     diff.removed_subdirs.push(stale_dir);
   }
 
-  let missing_targets: Vec<InternedPath> = dw
-    .watchers
+  let missing_targets: Vec<InternedPath> = req
+    .watched_paths
     .iter()
-    .filter(|(key, subs)| {
-      *key != &dw.path
-        && subs.iter().any(|s| s.kind == WatcherSubKind::File)
-        && !subs.iter().any(|s| s.kind == WatcherSubKind::Missing)
+    .filter(|key| {
+      dw.has_file_sub(key)
+        && !dw.has_missing_sub(key)
         && !seen_paths.contains(*key)
         && !dw.live_updated_during_scan.contains(*key)
     })
-    .map(|(key, _)| key.clone())
+    .cloned()
     .collect();
   for missing_target in missing_targets {
-    mark_missing_file_target(dw, missing_target, events);
+    if dw.mark_missing_file_target(&missing_target) {
+      events.push(ScannedEvent {
+        path: missing_target,
+        kind: FsEventKind::Remove,
+      });
+    }
   }
 
   diff

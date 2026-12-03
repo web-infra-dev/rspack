@@ -1,4 +1,3 @@
-mod apply;
 mod directory;
 mod fs;
 mod targets;
@@ -18,7 +17,6 @@ use self::{
 use crate::{
   FsEventKind,
   directory_watcher::DirectoryWatcher,
-  time::ReportedBaseline,
   watcher_manager::{WatcherManager, normalize_dir_path},
 };
 
@@ -145,26 +143,6 @@ pub(super) fn check_scan_control(
       }
     }
     _ => ScanControl::Stop,
-  }
-}
-
-pub(super) fn mark_missing_file_target(
-  dw: &mut DirectoryWatcher,
-  path: InternedPath,
-  events: &mut Vec<ScannedEvent>,
-) {
-  let already_absent = dw
-    .files
-    .get(&path)
-    .is_some_and(|rec| rec.reported == ReportedBaseline::Absent);
-  if !already_absent {
-    let record = dw.files.entry(path.clone()).or_default();
-    record.time = None;
-    record.reported = ReportedBaseline::Absent;
-    events.push(ScannedEvent {
-      path,
-      kind: FsEventKind::Remove,
-    });
   }
 }
 

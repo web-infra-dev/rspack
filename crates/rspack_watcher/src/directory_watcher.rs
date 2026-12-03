@@ -19,7 +19,10 @@ use rspack_util::time::current_time;
 use tokio::sync::Notify;
 
 use crate::{
-  time::{FileRecord, ReportedBaseline, fs_accuracy, mtime_accuracy, mtime_to_millis},
+  FsEventKind,
+  time::{
+    FileRecord, ReportedBaseline, fs_accuracy, mtime_accuracy, mtime_safe_time, mtime_to_millis,
+  },
   watcher_manager::{normalize_dir_path, os_dir_path},
 };
 
@@ -28,6 +31,14 @@ pub enum WatcherSubKind {
   File,
   Missing,
   Directory,
+}
+
+#[derive(Clone, Copy)]
+struct ScannedDirContext {
+  initial: bool,
+  within_window: bool,
+  is_file_sub: bool,
+  is_missing_sub: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -406,5 +417,172 @@ impl DirectoryWatcher {
     self.cancel_scan();
     *detach_parent = std::mem::take(&mut self.watching_parent);
     true
+  }
+
+  pub(crate) fn mark_missing_file_target(&mut self, path: &InternedPath) -> bool {
+    let already_absent = self
+      .files
+      .get(path)
+      .is_some_and(|rec| rec.reported == ReportedBaseline::Absent);
+    if already_absent {
+      return false;
+    }
+    let record = self.files.entry(path.clone()).or_default();
+    record.time = None;
+    record.reported = ReportedBaseline::Absent;
+    true
+  }
+
+  pub(crate) fn apply_scanned_directory(
+    &mut self,
+    path: &InternedPath,
+    birthtime: SystemTime,
+    mtime: Option<SystemTime>,
+    initial: bool,
+    changed_since: Option<u64>,
+    is_context_scan: bool,
+  ) -> (bool, Option<FsEventKind>) {
+    let is_file_sub = self.has_file_sub(path);
+    let is_missing_sub = self.has_missing_sub(path);
+    if let Some(m) = mtime {
+      mtime_accuracy(m);
+    } else {
+      mtime_accuracy(birthtime);
+    }
+
+    let effective_time = if is_file_sub || is_missing_sub {
+      mtime.map_or(birthtime, |m| m.max(birthtime))
+    } else {
+      birthtime
+    };
+    let within_window = changed_since.is_some_and(|since| mtime_safe_time(effective_time) >= since);
+
+    let ctx = ScannedDirContext {
+      initial,
+      within_window,
+      is_file_sub,
+      is_missing_sub,
+    };
+    if is_context_scan {
+      self.apply_scanned_context_directory(path, birthtime, mtime, ctx)
+    } else {
+      let event = self.apply_scanned_target_directory(path, mtime, ctx);
+      (false, event)
+    }
+  }
+
+  fn apply_scanned_context_directory(
+    &mut self,
+    path: &InternedPath,
+    birthtime: SystemTime,
+    mtime: Option<SystemTime>,
+    ctx: ScannedDirContext,
+  ) -> (bool, Option<FsEventKind>) {
+    let subdir_norm = normalize_dir_path(path);
+    let was_known_dir = self.directories.contains(&subdir_norm);
+    let newly_appeared = !was_known_dir;
+    let same_dir_mtime = was_known_dir
+      && self.files.get(path).is_some_and(|rec| {
+        matches!(rec.reported, ReportedBaseline::Directory(prev) if prev == mtime && prev.is_some())
+      });
+    let dir_changed = if ctx.initial {
+      ctx.within_window
+    } else if ctx.is_missing_sub && !ctx.is_file_sub {
+      newly_appeared
+    } else if newly_appeared {
+      true
+    } else {
+      ctx.within_window && !same_dir_mtime
+    };
+    let baseline_mtime = if dir_changed { mtime } else { None };
+    let added = self.set_directory(&subdir_norm, birthtime, baseline_mtime, ctx.initial);
+    let event = dir_changed.then_some(if ctx.is_missing_sub && !ctx.is_file_sub {
+      FsEventKind::Create
+    } else {
+      FsEventKind::Change
+    });
+    (added, event)
+  }
+
+  fn apply_scanned_target_directory(
+    &mut self,
+    path: &InternedPath,
+    mtime: Option<SystemTime>,
+    ctx: ScannedDirContext,
+  ) -> Option<FsEventKind> {
+    let prev_reported = self.files.get(path).map(|r| r.reported);
+    let was_known_dir = matches!(prev_reported, Some(ReportedBaseline::Directory(_)));
+    let already_reported_dir = matches!(prev_reported, Some(ReportedBaseline::Directory(Some(_))));
+    let dir_changed = !already_reported_dir
+      && (ctx.within_window || (!ctx.initial && !was_known_dir && ctx.is_missing_sub));
+    let record = self.files.entry(path.clone()).or_default();
+    let dir_mtime = match record.reported {
+      ReportedBaseline::Directory(existing) => existing.or(if dir_changed { mtime } else { None }),
+      _ if dir_changed => mtime,
+      _ => None,
+    };
+    record.reported = ReportedBaseline::Directory(dir_mtime);
+    record.time = None;
+    if !dir_changed {
+      return None;
+    }
+    if ctx.is_missing_sub {
+      Some(FsEventKind::Create)
+    } else if ctx.is_file_sub {
+      Some(FsEventKind::Change)
+    } else {
+      None
+    }
+  }
+
+  pub(crate) fn apply_scanned_file(
+    &mut self,
+    path: &InternedPath,
+    mtime: SystemTime,
+    initial: bool,
+    observed: bool,
+    changed_since: Option<u64>,
+    is_context_scan: bool,
+  ) -> Option<FsEventKind> {
+    let is_file_sub = self.has_file_sub(path);
+    let is_missing_sub = self.has_missing_sub(path);
+    let prev_reported = self.files.get(path).map(|rec| rec.reported);
+    let state_updated = self.set_file_time(path, mtime, !observed, true);
+    if is_context_scan {
+      self.context_files.insert(path.clone());
+    }
+
+    let safe_time = self
+      .files
+      .get(path)
+      .and_then(|rec| rec.time)
+      .map_or_else(|| mtime_safe_time(mtime), |time| time.narrowed().safe_time);
+    let should_emit = if initial {
+      changed_since.is_some_and(|since| safe_time >= since)
+    } else {
+      state_updated
+    };
+
+    if should_emit {
+      let newly_present_file =
+        !initial && is_file_sub && !matches!(prev_reported, Some(ReportedBaseline::Present(_)));
+      let kind = if (is_missing_sub && !is_file_sub) || newly_present_file {
+        FsEventKind::Create
+      } else {
+        FsEventKind::Change
+      };
+      if is_file_sub || is_missing_sub {
+        self.files.entry(path.clone()).or_default().reported = ReportedBaseline::Present(mtime);
+      }
+      Some(kind)
+    } else {
+      if is_file_sub
+        && let Some(record) = self.files.get_mut(path)
+        && !matches!(record.reported, ReportedBaseline::Present(_))
+      {
+        record.reported = ReportedBaseline::Present(mtime);
+      }
+      None
+    }
   }
 }
