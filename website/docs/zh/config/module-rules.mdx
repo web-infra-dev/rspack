@@ -1063,13 +1063,17 @@ export default {
 
 用于将指定 loader 放入 worker threads 中并行执行，被标记为 `parallel` 的 loader 会通过多线程调度运行，从而减少主线程的负担并提升构建性能。
 
-- 设置为 `true` 时，loader 会在 worker 中执行，并由 Rspack 自动选择合适的线程数量。
-- 设置为 `{ maxWorkers }` 时，可以手动控制最大 worker 的数量。
+- 设置为 `true` 时，loader 会在 worker 中执行，并由 Rspack 自动选择合适的线程数量（如果配置了 [`rspack.setGlobalOptions({ workerPool: { maxWorkers } })`](/api/javascript-api/#rspacksetglobaloptions) 或 `RSPACK_LOADER_WORKER_THREADS` 环境变量，则使用其指定的数量）。
+- 设置为 `{ maxWorkers }`（已废弃）时，Rspack 会输出废弃警告并将 `maxWorkers` 应用到全局共享的 worker pool；请改用 `parallel: true` 并通过 [`rspack.setGlobalOptions({ workerPool: { maxWorkers } })`](/api/javascript-api/#rspacksetglobaloptions) 进行配置（`RSPACK_LOADER_WORKER_THREADS` 环境变量也仍作为回退选项支持）。
 - 设置为 `false` 或省略时，该 loader 默认会在主线程中执行。
 
 使用示例和限制请参考 [并行 Loader](/guide/features/loader#parallel-loader)。
 
 ## rules[].use.parallel.maxWorkers
+
+<ApiMeta stability={Stability.Deprecated} />
+
+> 已废弃：请改用 `parallel: true` 并通过 [`rspack.setGlobalOptions({ workerPool: { maxWorkers } })`](/api/javascript-api/#rspacksetglobaloptions) 进行配置。`RSPACK_LOADER_WORKER_THREADS` 环境变量也仍作为回退选项支持。
 
 - **类型：** `number`
 - **默认值：** `Math.max(os.cpus().length - 1, 1)`
@@ -1078,9 +1082,17 @@ export default {
 
 默认情况下，Rspack 使用 `os.cpus()` 返回的逻辑 CPU 数量减一，最少为一个 worker。
 
-loader worker pool 在当前进程内共享；如果多个 loader 都配置 `parallel`，建议使用一致的 `maxWorkers` 值。
+loader worker pool 会在多个 compiler 之间共享，因此设置 `maxWorkers` 会修改全局 worker pool 线程数；建议直接使用 `parallel: true` 并配合 [`rspack.setGlobalOptions({ workerPool: { maxWorkers } })`](/api/javascript-api/#rspacksetglobaloptions)。
 
 ```js title="rspack.config.mjs"
+import { rspack } from '@rspack/core';
+
+rspack.setGlobalOptions({
+  workerPool: {
+    maxWorkers: 4,
+  },
+});
+
 export default {
   module: {
     rules: [
@@ -1089,9 +1101,7 @@ export default {
         use: [
           {
             loader: 'less-loader',
-            parallel: {
-              maxWorkers: 4,
-            },
+            parallel: true,
             options: {},
           },
         ],

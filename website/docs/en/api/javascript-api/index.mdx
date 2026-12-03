@@ -78,6 +78,46 @@ The `err` object will not include compilation errors. Those must be handled sepa
 You can provide the `rspack` function with an array of configurations. See the [MultiCompiler](/api/javascript-api/#multicompiler) section below for more information.
 :::
 
+## rspack.setGlobalOptions()
+
+Configures global options shared across Rspack compilers.
+
+```ts
+function setGlobalOptions(options: GlobalOptions): void;
+
+interface GlobalOptions {
+  /**
+   * Configuration for the shared loader worker pool.
+   */
+  workerPool?: WorkerPoolOptions;
+}
+
+interface WorkerPoolOptions {
+  /**
+   * Maximum number of worker threads used by the shared loader worker pool.
+   * Must be a positive integer.
+   * Default: Math.max(os.cpus().length - 1, 1)
+   */
+  maxWorkers?: number;
+}
+```
+
+- `workerPool.maxWorkers`: Sets the maximum number of worker threads used by the shared loader worker pool. Must be a positive integer (pass `undefined` to clear a previous setting). Defaults to `Math.max(os.cpus().length - 1, 1)`. Takes precedence over the `RSPACK_LOADER_WORKER_THREADS` environment variable and the deprecated [`rules[].use.parallel.maxWorkers`](/config/module-rules#rulesuseparallelmaxworkers) option.
+
+:::tip
+Call `rspack.setGlobalOptions()` before running a compilation that uses [`rules[].use.parallel`](/config/module-rules#rulesuseparallel), because the shared loader worker pool is lazily initialized on first use. Changing `workerPool.maxWorkers` after the worker pool has been initialized does not affect the existing pool.
+:::
+
+```js
+import { rspack } from '@rspack/core';
+
+rspack.setGlobalOptions({
+  workerPool: {
+    maxWorkers: 4,
+  },
+});
+```
+
 ## Compiler instance
 
 If you don't pass the `rspack` runner function a callback, it will return a Rspack `Compiler` instance. This instance can be used to manually trigger the Rspack runner or have it build and watch for changes, much like the [CLI](/api/cli). The `Compiler` instance provides the following methods:

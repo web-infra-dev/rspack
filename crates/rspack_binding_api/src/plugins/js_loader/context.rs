@@ -3,9 +3,7 @@ use std::sync::Arc;
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use rspack_collections::Identifiable;
-use rspack_core::{
-  CodeFilter, Content, LoaderContext, LoaderDependencies, LoaderParallelOptions, RunnerContext,
-};
+use rspack_core::{CodeFilter, Content, LoaderContext, LoaderDependencies, RunnerContext};
 use rspack_error::ToStringResultToRspackResultExt;
 use rspack_loader_runner::State as LoaderState;
 use rspack_napi::ThreadsafeOneShotRef;
@@ -14,7 +12,6 @@ use rustc_hash::FxHashMap as HashMap;
 use crate::{
   error::{JsRspackDiagnostic, RspackError},
   module::ModuleObject,
-  raw_options::RawLoaderParallelOptions,
 };
 
 #[napi(object, object_from_js = false)]
@@ -24,7 +21,7 @@ pub struct JsLoaderDescriptor {
   pub cache: bool,
   #[napi(ts_type = "string | RegExp")]
   pub code_filter: Option<Either<String, rspack_regex::RspackRegex>>,
-  pub parallel: Option<Either<bool, RawLoaderParallelOptions>>,
+  pub parallel: bool,
 }
 
 #[napi(object)]
@@ -42,15 +39,6 @@ fn into_js_code_filter(value: &CodeFilter) -> Either<String, rspack_regex::Rspac
   }
 }
 
-fn into_js_parallel(value: LoaderParallelOptions) -> Either<bool, RawLoaderParallelOptions> {
-  match value.max_workers {
-    Some(max_workers) => Either::B(RawLoaderParallelOptions {
-      max_workers: Some(max_workers),
-    }),
-    None => Either::A(true),
-  }
-}
-
 impl From<&rspack_loader_runner::LoaderItem<RunnerContext>> for JsLoaderDescriptor {
   fn from(value: &rspack_loader_runner::LoaderItem<RunnerContext>) -> Self {
     Self {
@@ -60,7 +48,7 @@ impl From<&rspack_loader_runner::LoaderItem<RunnerContext>> for JsLoaderDescript
       code_filter: value
         .filter()
         .and_then(|filter| filter.code().map(into_js_code_filter)),
-      parallel: value.parallel().map(into_js_parallel),
+      parallel: value.parallel(),
     }
   }
 }
@@ -89,7 +77,7 @@ where
         r#type: r#type.to_string(),
         cache: false,
         code_filter: None,
-        parallel: None,
+        parallel: false,
       };
     }
     Self {
@@ -97,7 +85,7 @@ where
       r#type: String::default(),
       cache: false,
       code_filter: None,
-      parallel: None,
+      parallel: false,
     }
   }
 }

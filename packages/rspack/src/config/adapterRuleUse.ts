@@ -9,10 +9,11 @@ import { getSwcLoaderOptions } from '../builtin-loader/swc';
 import type { Compilation } from '../Compilation';
 import type { Compiler } from '../Compiler';
 import type { LoaderObject } from '../loader-runner';
+import { setMaxWorkers } from '../loader-runner/service';
 import type { Logger } from '../logging/Logger';
 import type { Module } from '../Module';
 import type { ResolveRequest } from '../Resolver';
-import { isNil } from '../util';
+import { deprecate, isNil } from '../util';
 import type { InputFileSystem } from '../util/fs';
 import type Hash from '../util/hash';
 import { parseResource } from '../util/identifier';
@@ -632,18 +633,10 @@ function createRawModuleRuleUsesImpl(
       use.codeFilter,
       `${path}[${index}].codeFilter`,
     );
-    const parallel = createRawLoaderParallel(use.parallel);
     const hasLoaderMetadata =
       optionsCacheKey !== undefined ||
       codeFilter !== undefined ||
-      parallel !== undefined;
-    const metadata: RawLoaderMetadata | undefined = hasLoaderMetadata
-      ? {
-          optionsCacheKey,
-          codeFilter,
-          parallel,
-        }
-      : undefined;
+      Boolean(use.parallel);
     const { loader, ident } = resolveStringifyLoaders(
       use,
       `${path}[${index}]`,
@@ -652,6 +645,14 @@ function createRawModuleRuleUsesImpl(
       isFuncUse,
       isBuiltin,
     );
+    const parallel = createRawLoaderParallel(use.parallel);
+    const metadata: RawLoaderMetadata | undefined = hasLoaderMetadata
+      ? {
+          optionsCacheKey,
+          codeFilter,
+          parallel,
+        }
+      : undefined;
     return {
       loader,
       options: o,
@@ -677,15 +678,23 @@ function createRawLoaderParallel(
 ): RawLoaderMetadata['parallel'] {
   if (!parallel) return undefined;
   if (parallel === true) return true;
-  const { maxWorkers } = parallel;
-  if (
-    typeof maxWorkers === 'number' &&
-    maxWorkers !== 0 &&
-    !Number.isNaN(maxWorkers)
-  ) {
-    return { maxWorkers: Math.max(Math.trunc(maxWorkers), 1) };
+  if (typeof parallel === 'object') {
+    const { maxWorkers } = parallel;
+    if (maxWorkers !== undefined) {
+      deprecate(
+        '`Rule.use.parallel.maxWorkers` is deprecated. Use `parallel: true` and configure `rspack.setGlobalOptions({ workerPool: { maxWorkers } })` instead.',
+      );
+      if (
+        typeof maxWorkers === 'number' &&
+        maxWorkers !== 0 &&
+        Number.isFinite(maxWorkers)
+      ) {
+        setMaxWorkers(maxWorkers, true);
+      }
+    }
+    return true;
   }
-  return true;
+  return undefined;
 }
 
 function resolveStringifyLoaders(
