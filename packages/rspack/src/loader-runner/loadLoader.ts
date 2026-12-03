@@ -28,7 +28,6 @@ type LoaderModule = ModuleObject | Function;
 let url: undefined | typeof Url;
 const moduleCache = new Map<string, LoaderModule>();
 const modulePromiseCache = new Map<string, Promise<LoaderModule>>();
-const loaderUrlCache = new Map<string, string>();
 
 export default function loadLoader(
   loader: LoaderObject,
@@ -56,11 +55,7 @@ export default function loadLoader(
       let modulePromise = modulePromiseCache.get(cacheKey);
       if (modulePromise === undefined) {
         if (url === undefined) url = require('node:url');
-        let loaderUrl = loaderUrlCache.get(loader.path);
-        if (loaderUrl === undefined) {
-          loaderUrl = url!.pathToFileURL(loader.path).toString();
-          loaderUrlCache.set(loader.path, loaderUrl);
-        }
+        const loaderUrl = url!.pathToFileURL(cacheKey).toString();
         modulePromise = import(loaderUrl).then(
           (module: LoaderModule) => {
             moduleCache.set(cacheKey, module);
