@@ -9,7 +9,7 @@ use super::{
   fs::metadata_birthtime,
 };
 use crate::{
-  directory_watcher::{DirectoryWatcher, ScanToken, WatcherSubKind},
+  directory_watcher::{DirectoryWatcher, WatcherSubKind},
   time::metadata_mtime,
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
@@ -36,16 +36,16 @@ enum TargetStatResult {
 struct TargetScanGuard<'a> {
   manager: &'a Arc<WatcherManager>,
   norm: &'a InternedPath,
-  token: ScanToken,
+  scan_id: u64,
   active: bool,
 }
 
 impl<'a> TargetScanGuard<'a> {
-  fn new(manager: &'a Arc<WatcherManager>, norm: &'a InternedPath, token: ScanToken) -> Self {
+  fn new(manager: &'a Arc<WatcherManager>, norm: &'a InternedPath, scan_id: u64) -> Self {
     Self {
       manager,
       norm,
-      token,
+      scan_id,
       active: true,
     }
   }
@@ -60,7 +60,7 @@ impl Drop for TargetScanGuard<'_> {
     if self.active
       && let Some(mut dw) = self.manager.directories.get_mut(self.norm)
     {
-      dw.finish_target_scan(self.token);
+      dw.finish_target_scan(self.scan_id);
     }
   }
 }
@@ -142,7 +142,7 @@ fn stat_watched_target(target: &WatchedTarget, follow_symlinks: bool) -> TargetS
 pub(super) async fn scan_target_list(
   manager: &Arc<WatcherManager>,
   norm: &InternedPath,
-  token: ScanToken,
+  scan_id: u64,
   targets: &[WatchedTarget],
   changed_since: Option<u64>,
   initial: bool,
@@ -150,19 +150,16 @@ pub(super) async fn scan_target_list(
   if manager.is_closed() {
     return Vec::new();
   }
-  let Ok(_permit) = manager.scan_semaphore.acquire().await else {
-    return Vec::new();
-  };
 
   let mut guard = {
     let Some(mut dw) = manager.directories.get_mut(norm) else {
       return Vec::new();
     };
-    if !dw.matches_scan_token(token) {
+    if !dw.matches_scan_id(scan_id) {
       return Vec::new();
     }
     dw.begin_target_scan();
-    TargetScanGuard::new(manager, norm, token)
+    TargetScanGuard::new(manager, norm, scan_id)
   };
 
   let targets_owned = targets.to_vec();
@@ -177,7 +174,6 @@ pub(super) async fn scan_target_list(
       .collect::<Vec<_>>()
   })
   .await;
-  drop(_permit);
 
   let Ok(results) = results else {
     return Vec::new();
@@ -190,7 +186,7 @@ pub(super) async fn scan_target_list(
   let Some(mut dw) = manager.directories.get_mut(norm) else {
     return events;
   };
-  if !dw.matches_scan_token(token) {
+  if !dw.matches_scan_id(scan_id) {
     return events;
   }
 
@@ -240,7 +236,7 @@ pub(super) async fn scan_target_list(
     }
   }
 
-  dw.finish_target_scan(token);
+  dw.finish_target_scan(scan_id);
   guard.disarm();
 
   events
@@ -310,11 +306,12 @@ pub(crate) async fn scan_added_targets(
     if manager.is_closed() {
       break;
     }
-    let Some(token) = manager.directories.get(&owner).map(|dw| dw.scan_token()) else {
+    let Some(scan_id) = manager.directories.get(&owner).map(|dw| dw.scan_id) else {
       continue;
     };
     let targets: Vec<WatchedTarget> = target_map.into_values().collect();
-    let dir_events = scan_target_list(manager, &owner, token, &targets, Some(start_ms), true).await;
+    let dir_events =
+      scan_target_list(manager, &owner, scan_id, &targets, Some(start_ms), true).await;
     events.extend(dir_events);
   }
   events
@@ -348,10 +345,10 @@ pub(crate) async fn scan_recovered_targets(
     if manager.is_closed() {
       break;
     }
-    let Some(token) = manager.directories.get(&dir).map(|dw| dw.scan_token()) else {
+    let Some(scan_id) = manager.directories.get(&dir).map(|dw| dw.scan_id) else {
       continue;
     };
-    let dir_events = scan_target_list(manager, &dir, token, &targets, Some(0), false).await;
+    let dir_events = scan_target_list(manager, &dir, scan_id, &targets, Some(0), false).await;
     events.extend(dir_events);
   }
   events

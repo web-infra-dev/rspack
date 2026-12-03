@@ -5,6 +5,7 @@ use std::{
 };
 
 use rspack_paths::{InternedPath, InternedPathSet};
+use rspack_util::time::current_time;
 
 use super::{
   ScanControl, ScannedEvent,
@@ -18,7 +19,7 @@ use super::{
 };
 use crate::{
   FsEventKind,
-  directory_watcher::{DirectoryWatcher, ScanToken, WatcherSubKind},
+  directory_watcher::{DirectoryWatcher, WatcherSubKind},
   time::{mtime_accuracy, mtime_safe_time},
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
@@ -26,7 +27,7 @@ use crate::{
 pub(super) struct DirectoryScanRequest<'a> {
   pub(super) dir: &'a InternedPath,
   pub(super) norm: &'a InternedPath,
-  pub(super) token: ScanToken,
+  pub(super) scan_id: u64,
   pub(super) initial: bool,
   pub(super) observed: bool,
   pub(super) changed_since: Option<u64>,
@@ -62,11 +63,11 @@ fn is_parent_child_active(
   manager: &WatcherManager,
   norm: &InternedPath,
   child_dir: &InternedPath,
-  token: ScanToken,
+  scan_id: u64,
 ) -> bool {
   !manager.is_closed()
     && manager.directories.get(norm).is_some_and(|dw| {
-      dw.matches_scan_token(token)
+      dw.matches_scan_id(scan_id)
         && dw.nested_watching
         && dw.exists_on_disk
         && dw.directories.contains(child_dir)
@@ -87,9 +88,6 @@ async fn read_dir_paths_with_retry(
     if manager.is_closed() {
       return None;
     }
-    let Ok(_permit) = manager.scan_semaphore.acquire().await else {
-      return None;
-    };
 
     let dir_arg = dir_clone.clone();
     let ancestry_arg = ancestry_clone.clone();
@@ -97,7 +95,6 @@ async fn read_dir_paths_with_retry(
       read_single_directory_paths(&dir_arg, follow_symlinks, &ancestry_arg)
     })
     .await;
-    drop(_permit);
 
     match blocking_res {
       Ok(Ok(result)) => return Some(result),
@@ -120,7 +117,7 @@ fn handle_unreadable_directory(
     && manager
       .directories
       .get(req.norm)
-      .is_some_and(|dw| dw.matches_scan_token(req.token) && dw.nested_watching);
+      .is_some_and(|dw| dw.matches_scan_id(req.scan_id) && dw.nested_watching);
   if !still_valid {
     return events;
   }
@@ -129,6 +126,12 @@ fn handle_unreadable_directory(
     manager.handle_directory_removed(req.norm);
   } else {
     manager.handle_directory_not_dir(req.norm);
+  }
+  if let Some(mut dw) = manager.directories.get_mut(req.norm)
+    && !dw.scanning
+  {
+    dw.initial_scan = false;
+    dw.initial_scan_finished = current_time();
   }
 
   let is_also_missing = DirectoryWatcher::owner(req.norm)
@@ -273,7 +276,7 @@ fn attach_discovered_children(
 ) -> Vec<(InternedPath, Vec<PathBuf>)> {
   let mut children_to_scan = Vec::with_capacity(child_dirs.len());
   for child_dir in child_dirs {
-    if !is_parent_child_active(manager, req.norm, &child_dir, req.token) {
+    if !is_parent_child_active(manager, req.norm, &child_dir, req.scan_id) {
       continue;
     }
     let prev_exists = {
@@ -284,7 +287,7 @@ fn attach_discovered_children(
       child.set_nested_watching(true);
       prev
     };
-    if !is_parent_child_active(manager, req.norm, &child_dir, req.token) {
+    if !is_parent_child_active(manager, req.norm, &child_dir, req.scan_id) {
       let kept_explicit = {
         if let Some(mut child) = manager.directories.get_mut(&child_dir)
           && child.has_explicit_directory_sub()
@@ -362,7 +365,7 @@ pub(super) async fn scan_watched_directory(
     } => (real_dir, dir_mtime, paths),
   };
 
-  // Filter ignored entries WITHOUT holding any DashMap lock or semaphore permit,
+  // Filter ignored entries WITHOUT holding any DashMap lock,
   // before reading per-entry mtime (#80).
   let accepted_paths = if manager.has_no_ignored() {
     raw_paths
@@ -370,7 +373,7 @@ pub(super) async fn scan_watched_directory(
     let mut accepted = Vec::with_capacity(raw_paths.len());
     for path in raw_paths {
       if !req.watched_paths.contains(&path) {
-        match check_scan_control(manager, req.norm, req.token) {
+        match check_scan_control(manager, req.norm, req.scan_id) {
           ScanControl::Continue => {}
           ScanControl::Restart => return DirectoryScanOutcome::Restart,
           ScanControl::Stop => return DirectoryScanOutcome::Stop,
@@ -395,7 +398,7 @@ pub(super) async fn scan_watched_directory(
 
   // Watchpack `doScan` L843: if another scan was requested before we start
   // stat'ing entries, abort this pass cleanly and restart from the top.
-  match check_scan_control(manager, req.norm, req.token) {
+  match check_scan_control(manager, req.norm, req.scan_id) {
     ScanControl::Continue => {}
     ScanControl::Restart => return DirectoryScanOutcome::Restart,
     ScanControl::Stop => return DirectoryScanOutcome::Stop,
@@ -404,15 +407,11 @@ pub(super) async fn scan_watched_directory(
   let accepted = if accepted_paths.is_empty() {
     Vec::new()
   } else {
-    let Ok(_permit) = manager.scan_semaphore.acquire().await else {
-      return DirectoryScanOutcome::Stop;
-    };
     let real_dir_arg = real_dir.clone();
     let blocking_res = tokio::task::spawn_blocking(move || {
       stat_accepted_entries(real_dir_arg.as_ref(), accepted_paths)
     })
     .await;
-    drop(_permit);
     blocking_res.unwrap_or_default()
   };
 
@@ -444,7 +443,7 @@ pub(super) async fn scan_watched_directory(
     let Some(mut dw) = manager.directories.get_mut(req.norm) else {
       return DirectoryScanOutcome::Stop;
     };
-    if !dw.matches_scan_token(req.token) || !dw.nested_watching {
+    if !dw.matches_scan_id(req.scan_id) || !dw.nested_watching {
       return DirectoryScanOutcome::Stop;
     }
     dw.exists_on_disk = true;

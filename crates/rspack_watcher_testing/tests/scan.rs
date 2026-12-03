@@ -640,7 +640,7 @@ async fn overlapping_absent_root_is_rescanned_when_materialized_before_parent_di
   tokio::time::timeout(Duration::from_secs(5), async {
     while !harness
       .directory_state(&generated_p)
-      .is_some_and(|st| (st.scan_generation > 0 || !st.initial_scan) && !st.scanning)
+      .is_some_and(|st| !st.initial_scan && !st.scanning)
     {
       tokio::task::yield_now().await;
     }

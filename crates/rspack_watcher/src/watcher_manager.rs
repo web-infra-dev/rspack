@@ -13,15 +13,12 @@ use std::{
 use dashmap::mapref::one::{Ref, RefMut};
 use rspack_paths::{InternedPath, InternedPathDashMap, InternedPathDashSet};
 use rspack_util::fx_hash::FxHashMap;
-use tokio::sync::Semaphore;
 
 use crate::{
   directory_watcher::{DirectoryWatcher, WatcherSubKind},
   ignored::IgnoredMatcher,
   time::{FileRecord, FileTime, ReportedBaseline},
 };
-
-const MAX_CONCURRENT_SCANS: usize = 16;
 
 #[derive(Clone, Default)]
 pub struct DirectorySubscriptions {
@@ -96,8 +93,6 @@ pub struct WatcherManager {
   #[allow(dead_code)]
   pub(crate) follow_symlinks: bool,
   #[allow(dead_code)]
-  pub(crate) scan_semaphore: Arc<Semaphore>,
-  #[allow(dead_code)]
   pub(crate) closed: Arc<AtomicBool>,
 }
 
@@ -115,7 +110,6 @@ impl WatcherManager {
       absent_dws: InternedPathDashSet::default(),
       ignored,
       follow_symlinks,
-      scan_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_SCANS)),
       closed: Arc::new(AtomicBool::new(false)),
     }
   }

@@ -17,7 +17,7 @@ use self::{
 };
 use crate::{
   FsEventKind,
-  directory_watcher::{DirectoryWatcher, ScanToken},
+  directory_watcher::DirectoryWatcher,
   time::ReportedBaseline,
   watcher_manager::{WatcherManager, normalize_dir_path},
 };
@@ -43,7 +43,7 @@ pub(crate) struct SingleScanOutput {
 
 enum ScanAcquire {
   Acquired {
-    token: ScanToken,
+    scan_id: u64,
     watched_dir: bool,
     watched_paths: InternedPathSet,
     targets: Vec<WatchedTarget>,
@@ -70,16 +70,16 @@ enum ScanFinish {
 struct DirectoryScanGuard<'a> {
   manager: &'a WatcherManager,
   norm: &'a InternedPath,
-  token: ScanToken,
+  scan_id: u64,
   active: bool,
 }
 
 impl<'a> DirectoryScanGuard<'a> {
-  fn new(manager: &'a WatcherManager, norm: &'a InternedPath, token: ScanToken) -> Self {
+  fn new(manager: &'a WatcherManager, norm: &'a InternedPath, scan_id: u64) -> Self {
     Self {
       manager,
       norm,
-      token,
+      scan_id,
       active: true,
     }
   }
@@ -92,7 +92,7 @@ impl<'a> DirectoryScanGuard<'a> {
 impl Drop for DirectoryScanGuard<'_> {
   fn drop(&mut self) {
     if self.active {
-      finish_scan_flag(self.manager, self.norm, self.token);
+      finish_scan_flag(self.manager, self.norm, self.scan_id);
     }
   }
 }
@@ -131,13 +131,13 @@ fn watch_active_dirs(
 pub(super) fn check_scan_control(
   manager: &WatcherManager,
   norm: &InternedPath,
-  token: ScanToken,
+  scan_id: u64,
 ) -> ScanControl {
   if manager.is_closed() {
     return ScanControl::Stop;
   }
   match manager.directories.get(norm) {
-    Some(dw) if dw.matches_scan_token(token) && dw.nested_watching => {
+    Some(dw) if dw.matches_scan_id(scan_id) && dw.nested_watching => {
       if dw.scan_again {
         ScanControl::Restart
       } else {
@@ -189,7 +189,7 @@ fn acquire_scan_state(dw: &mut DirectoryWatcher, changed_since: Option<u64>) -> 
     )
   };
   ScanAcquire::Acquired {
-    token: dw.scan_token(),
+    scan_id: dw.scan_id,
     watched_dir,
     watched_paths,
     targets,
@@ -228,7 +228,7 @@ pub(crate) async fn scan_directory(
         break;
       };
       if let Some(guard) = scan_guard.as_ref() {
-        if !dw.matches_scan_token(guard.token) {
+        if !dw.matches_scan_id(guard.scan_id) {
           ScanAcquire::Busy(None)
         } else {
           acquire_scan_state(&mut dw, changed_since)
@@ -244,25 +244,23 @@ pub(crate) async fn scan_directory(
           ScanAcquire::Busy(None)
         }
       } else {
-        dw.scanning = true;
-        dw.scan_again = false;
-        dw.scan_again_initial = false;
-        scan_guard = Some(DirectoryScanGuard::new(manager, &norm, dw.scan_token()));
+        let scan_id = dw.begin_directory_scan();
+        scan_guard = Some(DirectoryScanGuard::new(manager, &norm, scan_id));
         acquire_scan_state(&mut dw, changed_since)
       }
     };
 
-    let (token, watched_dir, watched_paths, targets, has_explicit_dir, effective_since) =
+    let (scan_id, watched_dir, watched_paths, targets, has_explicit_dir, effective_since) =
       match acquired {
         ScanAcquire::Acquired {
-          token,
+          scan_id,
           watched_dir,
           watched_paths,
           targets,
           has_explicit_dir,
           effective_since,
         } => (
-          token,
+          scan_id,
           watched_dir,
           watched_paths,
           targets,
@@ -289,7 +287,7 @@ pub(crate) async fn scan_directory(
         DirectoryScanRequest {
           dir,
           norm: &norm,
-          token,
+          scan_id,
           initial,
           observed,
           changed_since: effective_since,
@@ -311,11 +309,13 @@ pub(crate) async fn scan_directory(
         }
         DirectoryScanOutcome::Restart => {
           let should_restart = manager.directories.get_mut(&norm).is_some_and(|mut dw| {
-            if !dw.matches_scan_token(token) || manager.is_closed() {
+            if !dw.matches_scan_id(scan_id) || manager.is_closed() {
               return false;
             }
-            dw.scan_again = false;
-            dw.scan_again_initial = false;
+            let next_id = dw.begin_directory_scan();
+            if let Some(guard) = scan_guard.as_mut() {
+              guard.scan_id = next_id;
+            }
             true
           });
           if should_restart {
@@ -327,20 +327,23 @@ pub(crate) async fn scan_directory(
       }
     } else if !targets.is_empty() {
       dir_read = false;
-      let events = scan_target_list(manager, &norm, token, &targets, changed_since, initial).await;
+      let events =
+        scan_target_list(manager, &norm, scan_id, &targets, changed_since, initial).await;
       all_events.extend(events);
     } else {
       dir_read = false;
     }
 
     let finish = manager.directories.get_mut(&norm).map(|mut dw| {
-      if !dw.matches_scan_token(token) {
+      if !dw.matches_scan_id(scan_id) {
         return ScanFinish::Done(None);
       }
       if dw.scan_again && !manager.is_closed() {
         let next_initial = dw.scan_again_initial;
-        dw.scan_again = false;
-        dw.scan_again_initial = false;
+        let next_id = dw.begin_directory_scan();
+        if let Some(guard) = scan_guard.as_mut() {
+          guard.scan_id = next_id;
+        }
         ScanFinish::Rerun(next_initial)
       } else {
         dw.scanning = false;
@@ -387,9 +390,9 @@ pub(crate) async fn scan_directory(
   }
 }
 
-fn finish_scan_flag(manager: &WatcherManager, norm: &InternedPath, token: ScanToken) {
+fn finish_scan_flag(manager: &WatcherManager, norm: &InternedPath, scan_id: u64) {
   let notify = manager.directories.get_mut(norm).and_then(|mut dw| {
-    if dw.matches_scan_token(token) {
+    if dw.matches_scan_id(scan_id) {
       dw.scanning = false;
       if dw.active_target_scans == 0 {
         dw.live_updated_during_scan.clear();

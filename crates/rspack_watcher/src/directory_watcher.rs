@@ -8,12 +8,10 @@ use std::{
   time::SystemTime,
 };
 
-static NEXT_WATCHER_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_SCAN_ID: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ScanToken {
-  pub(crate) watcher_id: u64,
-  pub(crate) generation: u64,
+pub(crate) fn next_scan_id() -> u64 {
+  NEXT_SCAN_ID.fetch_add(1, Ordering::Relaxed)
 }
 
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
@@ -60,13 +58,12 @@ pub struct DirectoryWatcher {
   pub(crate) watching_parent: bool,
   /// True until the first directory scan completes for this directory.
   pub(crate) initial_scan: bool,
-  pub(crate) watcher_id: u64,
+  pub(crate) scan_id: u64,
   pub(crate) initial_scan_finished: u64,
   pub(crate) scanning: bool,
   pub(crate) active_target_scans: u32,
   pub(crate) scan_again: bool,
   pub(crate) scan_again_initial: bool,
-  pub(crate) scan_generation: u64,
   pub(crate) scan_notify: Arc<Notify>,
   pub(crate) live_updated_during_scan: InternedPathSet,
 }
@@ -89,13 +86,12 @@ impl DirectoryWatcher {
       parent_watch_targets: Default::default(),
       watching_parent: false,
       initial_scan: true,
-      watcher_id: NEXT_WATCHER_ID.fetch_add(1, Ordering::Relaxed),
+      scan_id: next_scan_id(),
       initial_scan_finished: 0,
       scanning: false,
       active_target_scans: 0,
       scan_again: false,
       scan_again_initial: false,
-      scan_generation: 0,
       scan_notify: Arc::new(Notify::new()),
       live_updated_during_scan: Default::default(),
     }
@@ -182,13 +178,23 @@ impl DirectoryWatcher {
   }
 
   pub(crate) fn cancel_scan(&mut self) {
-    self.scan_generation = self.scan_generation.wrapping_add(1);
+    self.scan_id = next_scan_id();
     self.scanning = false;
     self.active_target_scans = 0;
     self.scan_again = false;
     self.scan_again_initial = false;
     self.live_updated_during_scan.clear();
     self.scan_notify.notify_waiters();
+  }
+
+  pub(crate) fn begin_directory_scan(&mut self) -> u64 {
+    if self.active_target_scans == 0 {
+      self.scan_id = next_scan_id();
+    }
+    self.scanning = true;
+    self.scan_again = false;
+    self.scan_again_initial = false;
+    self.scan_id
   }
 
   pub(crate) fn is_scan_active(&self) -> bool {
@@ -208,19 +214,12 @@ impl DirectoryWatcher {
     self.active_target_scans += 1;
   }
 
-  pub(crate) fn scan_token(&self) -> ScanToken {
-    ScanToken {
-      watcher_id: self.watcher_id,
-      generation: self.scan_generation,
-    }
+  pub(crate) fn matches_scan_id(&self, scan_id: u64) -> bool {
+    self.scan_id == scan_id
   }
 
-  pub(crate) fn matches_scan_token(&self, token: ScanToken) -> bool {
-    self.watcher_id == token.watcher_id && self.scan_generation == token.generation
-  }
-
-  pub(crate) fn finish_target_scan(&mut self, token: ScanToken) {
-    if self.matches_scan_token(token) {
+  pub(crate) fn finish_target_scan(&mut self, scan_id: u64) {
+    if self.matches_scan_id(scan_id) {
       self.active_target_scans = self.active_target_scans.saturating_sub(1);
       if !self.scanning && self.active_target_scans == 0 {
         self.live_updated_during_scan.clear();
