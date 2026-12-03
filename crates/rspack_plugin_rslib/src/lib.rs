@@ -1,4 +1,5 @@
 mod asset;
+mod css_import;
 pub mod dyn_import_external;
 mod hashbang_parser_plugin;
 mod isolated_dts;

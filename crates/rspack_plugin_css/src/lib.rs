@@ -7,4 +7,4 @@ pub mod plugin;
 pub mod runtime;
 mod utils;
 
-pub use plugin::CssPlugin;
+pub use plugin::{CssModulesRenderAutoPublicPath, CssPlugin};

@@ -1,0 +1,33 @@
+```css title=main.css
+
+/*!********************!*\
+  !*** ./reset.scss ***!
+  \********************/
+.reset{margin:0}
+
+/*!****************************!*\
+  !*** ./button.module.scss ***!
+  \****************************/
+.JfIN0L{color:blue}.t3qEOW{font-weight:bold}
+
+```
+
+```mjs title=main.mjs
+import "./main.css";
+
+// ./button.module.scss
+var button_module_namespaceObject = {
+  "x": "JfIN0L",
+  "z": "t3qEOW",
+};
+
+// ./index.ts
+
+
+function Button() {
+    return "".concat(button_module_namespaceObject.x, " ").concat(button_module_namespaceObject.z);
+}
+
+export { Button };
+
+```

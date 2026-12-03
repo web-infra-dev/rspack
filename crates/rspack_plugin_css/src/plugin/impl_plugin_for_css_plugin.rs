@@ -106,7 +106,10 @@ impl CssPlugin {
     let auto_public_path_matches: Vec<_> = AUTO_PUBLIC_PATH_MATCHER.find_iter(&content).collect();
     let source = if !auto_public_path_matches.is_empty() {
       let mut replace = ReplaceSource::new(source);
-      let relative = PublicPath::render_auto_public_path(compilation, output_path);
+      let mut relative = PublicPath::render_auto_public_path(compilation, output_path);
+      hooks
+        .render_auto_public_path
+        .call(compilation, output_path, &mut relative)?;
       for range in auto_public_path_matches {
         replace.replace(range.start as u32, range.end as u32, relative.clone(), None);
       }

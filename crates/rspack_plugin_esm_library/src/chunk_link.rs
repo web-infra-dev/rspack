@@ -250,6 +250,7 @@ pub enum ReExportFrom {
 #[derive(Debug, Hash, PartialEq, Eq, Clone)]
 pub enum RawImportSource {
   Chunk(ChunkUkey),
+  CssChunk(ChunkUkey),
   Source((String, Option<String>)),
 }
 

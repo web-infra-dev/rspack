@@ -8,24 +8,32 @@ use pathdiff::diff_paths;
 use rspack_core::{
   AssetEmittedInfo, AssetInfo, BuildModuleGraphArtifact, ChunkUkey, Compilation, CompilationAsset,
   CompilationOptimizeDependencies, CompilationParams, CompilationProcessAssets,
-  CompilerAssetEmitted, CompilerCompilation, DependencyType, ExportsInfoArtifact, ModuleType,
-  NormalModuleFactoryParser, ParserAndGenerator, ParserOptions, Plugin, RuntimeCodeTemplate,
-  SideEffectsOptimizeArtifact, get_module_directives, get_module_hashbang,
+  CompilerAssetEmitted, CompilerCompilation, DependencyType, ExportsInfoArtifact, ModuleIdentifier,
+  ModuleType, NormalModuleFactoryParser, ParserAndGenerator, ParserOptions, Plugin, PublicPath,
+  RuntimeCodeTemplate, RuntimeVariable, SideEffectsOptimizeArtifact, get_module_directives,
+  get_module_hashbang, get_undo_path,
   rspack_sources::{ConcatSource, RawStringSource, Source, SourceExt},
 };
 use rspack_error::{Diagnostic, Result, error};
+use rspack_hash::RspackHasher;
 use rspack_hook::{plugin, plugin_hook};
 use rspack_paths::{Utf8Path, Utf8PathBuf};
 use rspack_plugin_asset::AssetParserAndGenerator;
+use rspack_plugin_css::{CssModulesRenderAutoPublicPath, CssPlugin};
 use rspack_plugin_externals::EsmNodeTargetPlugin;
 use rspack_plugin_javascript::{
-  BoxJavascriptParserPlugin, JavascriptModulesRender, JsPlugin, RenderSource,
+  BoxJavascriptParserPlugin, JavascriptModulesChunkHash, JavascriptModulesEmitCssImport,
+  JavascriptModulesRender, JavascriptModulesRenderStartup, JsPlugin, RenderSource,
   parser_and_generator::JavaScriptParserAndGenerator,
 };
 use rspack_util::node_path::NodePath;
 
 use crate::{
   asset::RslibAssetParserAndGenerator,
+  css_import::{
+    RslibCssImportFormat, get_chunk_css_import_format, get_chunk_library_and_css_import_format,
+    should_emit_cjs_css_default_export,
+  },
   dyn_import_external::{
     ExportImportedDependencyTemplate, ImportDependencyTemplate, cutout_dyn_import_externals,
     cutout_star_re_export_externals,
@@ -258,11 +266,22 @@ async fn compilation(
     }),
   );
 
-  // Register render hook for hashbang and directives handling during chunk generation
+  // Register render hook for hashbang, directives, and builtin CSS imports during chunk generation
   let hooks = JsPlugin::get_compilation_hooks_mut(compilation.id());
   let mut hooks = hooks.write().await;
   hooks.render.tap(render::new(self));
+  hooks.render_startup.tap(render_startup::new(self));
+  hooks.chunk_hash.tap(js_chunk_hash::new(self));
+  hooks.emit_css_import.tap(emit_css_import::new(self));
   drop(hooks);
+
+  {
+    let css_hooks = CssPlugin::get_compilation_hooks_mut(compilation.id());
+    let mut css_hooks = css_hooks.borrow_mut();
+    css_hooks
+      .render_auto_public_path
+      .tap(css_render_auto_public_path::new(self));
+  }
 
   Ok(())
 }
@@ -275,9 +294,9 @@ async fn render(
   render_source: &mut RenderSource,
   _runtime_template: &RuntimeCodeTemplate,
 ) -> Result<()> {
-  // NOTE: This function handles hashbang and directives for non new ESM library formats.
-  // Similar logic exists in rspack_plugin_esm_library/src/render.rs for ESM format,
-  // as that plugin's render path is used instead when ESM library plugin is enabled.
+  // NOTE: This function handles hashbang, directives, and builtin CSS imports (`module` format)
+  // for non-modern-module library formats. Similar logic exists in rspack_plugin_esm_library
+  // for `modern-module` format, as that plugin's render path is used instead when enabled.
   let entry_modules = compilation
     .build_chunk_graph_artifact
     .chunk_graph
@@ -287,45 +306,63 @@ async fn render(
   }
 
   let module_graph = compilation.get_module_graph();
+  let (hashbang, directives) = entry_modules
+    .iter()
+    .find_map(|entry_module_id| {
+      let hashbang = get_module_hashbang(module_graph, entry_module_id);
+      let directives = get_module_directives(module_graph, entry_module_id);
+      (hashbang.is_some() || directives.is_some()).then_some((hashbang, directives))
+    })
+    .unwrap_or((None, None));
 
-  for entry_module_id in &entry_modules {
-    let hashbang = get_module_hashbang(module_graph, entry_module_id);
-    let directives = get_module_directives(module_graph, entry_module_id);
+  let css_imports = if matches!(
+    get_chunk_css_import_format(compilation, chunk_ukey),
+    Some(RslibCssImportFormat::EsmModule)
+  ) {
+    let css_chunks = CssPlugin::get_initial_css_chunks(chunk_ukey, compilation);
+    CssPlugin::render_chunk_css_imports(chunk_ukey, &css_chunks, compilation, true).await?
+  } else {
+    None
+  };
 
-    if hashbang.is_none() && directives.is_none() {
-      continue;
-    }
+  if hashbang.is_none() && directives.is_none() && css_imports.is_none() {
+    return Ok(());
+  }
 
+  let mut new_source = ConcatSource::default();
+  if let Some(hashbang) = hashbang {
+    new_source.add(RawStringSource::from(format!("{hashbang}\n")));
+  }
+
+  if directives.is_some() || css_imports.is_some() {
     let original_source_str = render_source.source.source().into_string_lossy();
-
-    let mut new_source = ConcatSource::default();
-
-    if let Some(hashbang) = hashbang {
-      new_source.add(RawStringSource::from(format!("{hashbang}\n")));
-    }
+    let use_strict_prefix = "\"use strict\";\n";
+    let rest = if let Some(rest) = original_source_str.strip_prefix(use_strict_prefix) {
+      new_source.add(RawStringSource::from(use_strict_prefix));
+      Some(rest)
+    } else {
+      None
+    };
 
     if let Some(directives) = directives {
-      let use_strict_prefix = "\"use strict\";\n";
-      if let Some(rest) = original_source_str.strip_prefix(use_strict_prefix) {
-        new_source.add(RawStringSource::from(use_strict_prefix));
-        for directive in directives {
-          new_source.add(RawStringSource::from(format!("{directive}\n")));
-        }
-        new_source.add(RawStringSource::from(rest));
-      } else {
-        for directive in directives {
-          new_source.add(RawStringSource::from(format!("{directive}\n")));
-        }
-        new_source.add(render_source.source.clone());
+      for directive in directives {
+        new_source.add(RawStringSource::from(format!("{directive}\n")));
       }
+    }
+    if let Some(css_imports) = css_imports {
+      new_source.add(css_imports);
+    }
+
+    if let Some(rest) = rest {
+      new_source.add(RawStringSource::from(rest));
     } else {
       new_source.add(render_source.source.clone());
     }
-
-    render_source.source = new_source.boxed();
-    break;
+  } else {
+    new_source.add(render_source.source.clone());
   }
 
+  render_source.source = new_source.boxed();
   Ok(())
 }
 
@@ -414,6 +451,91 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
     emit_isolated_dts_asset(compilation, &emit_context, dts)?;
   }
 
+  Ok(())
+}
+
+#[plugin_hook(JavascriptModulesRenderStartup for RslibPlugin, stage = 10)]
+async fn render_startup(
+  &self,
+  compilation: &Compilation,
+  chunk_ukey: &ChunkUkey,
+  module: &ModuleIdentifier,
+  render_source: &mut RenderSource,
+  runtime_template: &RuntimeCodeTemplate,
+) -> Result<()> {
+  let Some((library, format)) = get_chunk_library_and_css_import_format(compilation, chunk_ukey)
+  else {
+    return Ok(());
+  };
+  if matches!(format, RslibCssImportFormat::EsmModule) {
+    return Ok(());
+  }
+
+  let css_chunks = CssPlugin::get_initial_css_chunks(chunk_ukey, compilation);
+  let css_imports =
+    CssPlugin::render_chunk_css_imports(chunk_ukey, &css_chunks, compilation, false).await?;
+  let emit_css_default_export = should_emit_cjs_css_default_export(compilation, module, library);
+  if css_imports.is_none() && !emit_css_default_export {
+    return Ok(());
+  }
+
+  let mut source = ConcatSource::default();
+  if let Some(css_imports) = css_imports {
+    source.add(css_imports);
+  }
+  source.add(render_source.source.clone());
+  if emit_css_default_export {
+    let exports_name = runtime_template.render_runtime_variable(&RuntimeVariable::Exports);
+    match format {
+      RslibCssImportFormat::CommonJsExports => {
+        source.add(RawStringSource::from(format!(
+          "exports[\"default\"] = {exports_name};\n"
+        )));
+      }
+      RslibCssImportFormat::CommonJsModuleExports => {
+        source.add(RawStringSource::from(format!(
+          "if(!Object.prototype.hasOwnProperty.call({exports_name}, \"default\")) Object.defineProperty({exports_name}, \"default\", {{ value: {exports_name} }});\n"
+        )));
+      }
+      RslibCssImportFormat::EsmModule => unreachable!(),
+    }
+  }
+  render_source.source = source.boxed();
+  Ok(())
+}
+
+#[plugin_hook(JavascriptModulesChunkHash for RslibPlugin)]
+async fn js_chunk_hash(
+  &self,
+  compilation: &Compilation,
+  chunk_ukey: &ChunkUkey,
+  hasher: &mut RspackHasher,
+) -> Result<()> {
+  if get_chunk_css_import_format(compilation, chunk_ukey).is_some() {
+    let css_chunks = CssPlugin::get_initial_css_chunks(chunk_ukey, compilation);
+    CssPlugin::update_hash_for_css_chunks(chunk_ukey, &css_chunks, compilation, hasher);
+  }
+  Ok(())
+}
+
+#[plugin_hook(JavascriptModulesEmitCssImport for RslibPlugin, tracing = false)]
+fn emit_css_import(&self, _compilation: &Compilation, emit_css_import: &mut bool) -> Result<()> {
+  *emit_css_import = true;
+  Ok(())
+}
+
+#[plugin_hook(CssModulesRenderAutoPublicPath for RslibPlugin, tracing = false)]
+fn css_render_auto_public_path(
+  &self,
+  compilation: &Compilation,
+  output_path: &str,
+  public_path: &mut String,
+) -> Result<()> {
+  *public_path = PublicPath::ensure_ends_with_slash(get_undo_path(
+    output_path,
+    compilation.options.output.path.to_string(),
+    true,
+  ));
   Ok(())
 }
 

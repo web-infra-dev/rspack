@@ -1,0 +1,48 @@
+```css title=button_module.css
+
+/*!********************************!*\
+  !*** ./src/button.module.scss ***!
+  \********************************/
+.LWe6tW{color:blue}._6bpLcz{font-weight:bold}
+
+```
+
+```css title=reset.css
+
+/*!************************!*\
+  !*** ./src/reset.scss ***!
+  \************************/
+.reset{margin:0}
+
+```
+
+```js title=Button.js
+import "./reset.css";
+import { default as button_module_namespaceObject } from "./button.module.js";
+
+// ./src/Button.ts
+
+
+function Button() {
+    return "".concat(button_module_namespaceObject.x, " ").concat(button_module_namespaceObject.z);
+}
+
+export { Button };
+
+```
+
+```js title=button.module.js
+import "./button_module.css";
+
+// ./src/button.module.scss
+var button_module_namespaceObject = {
+  "x": "LWe6tW",
+  "z": "_6bpLcz",
+};
+
+var button_0 = button_module_namespaceObject.x;
+var primary = button_module_namespaceObject.z;
+export { button_0 as button, primary };
+export default button_module_namespaceObject;
+
+```

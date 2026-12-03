@@ -1,0 +1,61 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+
+function executeCjsWithCssHook(entryFile, dist, requiredCss) {
+  const cache = new Map();
+  const loadModule = (filePath) => {
+    const resolved = path.resolve(filePath);
+    if (cache.has(resolved)) {
+      return cache.get(resolved).exports;
+    }
+    if (resolved.endsWith('.css')) {
+      requiredCss.push(path.relative(dist, resolved).replaceAll('\\', '/'));
+      const mod = { exports: {} };
+      cache.set(resolved, mod);
+      return mod.exports;
+    }
+    const mod = { exports: {} };
+    cache.set(resolved, mod);
+    const code = fs.readFileSync(resolved, 'utf-8');
+    const localRequire = (specifier) =>
+      loadModule(path.resolve(path.dirname(resolved), specifier));
+    const fn = vm.runInNewContext(
+      `(function(exports, require, module, __filename, __dirname) {\n${code}\n})`,
+      { console },
+      { filename: resolved },
+    );
+    fn(mod.exports, localRequire, mod, resolved, path.dirname(resolved));
+    return mod.exports;
+  };
+  return loadModule(entryFile);
+}
+
+export default {
+  findBundle: () => [],
+  validate(_stats, _stderr, options) {
+    const config = Array.isArray(options) ? options[0] : options;
+    const dist = config.output.path;
+    const emitted = fs.readdirSync(dist).sort();
+    expect(emitted).toEqual(['index.cjs', 'index.css']);
+
+    const indexCjs = fs.readFileSync(path.join(dist, 'index.cjs'), 'utf-8');
+    const indexCss = fs.readFileSync(path.join(dist, 'index.css'), 'utf-8');
+
+    expect(indexCjs).toContain('require("./index.css");');
+    expect(indexCss).toContain('.reset');
+
+    const requiredCss = [];
+    const entryExports = executeCjsWithCssHook(
+      path.join(dist, 'index.cjs'),
+      dist,
+      requiredCss,
+    );
+
+    expect(requiredCss).toEqual(['index.css']);
+    const classNames = entryExports.Button().split(' ');
+    expect(classNames).toHaveLength(2);
+    expect(indexCss).toContain(`.${classNames[0]}`);
+    expect(indexCss).toContain(`.${classNames[1]}`);
+  },
+};
