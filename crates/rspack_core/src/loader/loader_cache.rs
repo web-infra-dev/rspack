@@ -5,7 +5,7 @@ use rspack_collections::Identifiable;
 use rspack_error::Result;
 use rspack_hash::{HashFunction, RspackHasher, UnorderedHasher};
 use rspack_loader_runner::{
-  Content, LoaderContext, LoaderDependencies, LoaderItem, LoaderRunnerOptions, ParseMeta,
+  Content, LoaderCacheMetadata, LoaderContext, LoaderDependencies, LoaderItem, ParseMeta,
 };
 use rspack_paths::{InternedPath, InternedPathDashMap};
 use rspack_sources::SourceMap;
@@ -97,16 +97,16 @@ impl LoaderBuildDependenciesCache {
 
 fn loader_cache_key<'a>(
   module_identifier: &str,
-  loader_options: impl Iterator<Item = Option<&'a LoaderRunnerOptions>>,
+  loader_cache_metadata: impl Iterator<Item = Option<&'a LoaderCacheMetadata>>,
 ) -> Option<String> {
   let mut hasher = RspackHasher::new(&HashFunction::Xxhash64);
   rspack_hash::rspack_hash_object!(&mut hasher, {
     "module" => module_identifier,
   });
-  for options in loader_options {
-    let options = options?;
+  for cache in loader_cache_metadata {
+    let cache = cache?;
     rspack_hash::rspack_hash_object!(&mut hasher, {
-      "loader" => &options.loader_name,
+      "loader" => &cache.loader_name,
     });
   }
   Some(format!("{:016x}", hasher.finish()))
@@ -141,7 +141,7 @@ async fn loader_cache_etag(
       .ok()?;
     rspack_hash::rspack_hash_object!(&mut hasher, {
       "rule_loader_options" => loader.options_cache_key(),
-      "loader_version" => loader.loader_version(),
+      "loader_version" => loader.loader().cache_version().unwrap_or(rspack_workspace::rspack_pkg_version!()),
       "has_loader_build_dependencies" => loader_build_dependencies_hash.is_some(),
       "loader_build_dependencies_hash" => loader_build_dependencies_hash,
     });
@@ -264,7 +264,7 @@ pub(crate) async fn before_normal_chain(
   let module_identifier = context.context.module.identifier();
   let Some(cache_key) = loader_cache_key(
     module_identifier.as_str(),
-    loaders.iter().map(|loader| loader.cache_options()),
+    loaders.iter().map(LoaderItem::cache_metadata),
   ) else {
     return Ok(LoaderCacheAction::Disabled);
   };

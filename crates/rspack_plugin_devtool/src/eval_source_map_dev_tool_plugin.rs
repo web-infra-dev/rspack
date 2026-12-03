@@ -10,7 +10,7 @@ use rspack_core::{
   Module, ModuleIdentifier, PathData, Plugin, RuntimeCodeTemplate, RuntimeGlobals,
   rspack_sources::{BoxSource, MapOptions, RawStringSource, Source, SourceExt},
 };
-use rspack_error::Result;
+use rspack_error::{Result, ToStringResultToRspackResultExt};
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
 use rspack_hook::{plugin, plugin_hook};
 use rspack_plugin_javascript::{
@@ -19,14 +19,15 @@ use rspack_plugin_javascript::{
 };
 use rspack_util::{
   asset_condition::{AssetConditions, AssetConditionsObject, match_object},
-  base64,
   fx_hash::FxDashMap,
   json_stringify_str,
 };
 
 use crate::{
   ModuleFilenameTemplate, SourceMapDevToolPluginOptions, default_eval_module_filename_template,
-  generate_debug_id::generate_debug_id, module_filename_helpers::ModuleFilenameHelpers,
+  generate_debug_id::generate_debug_id,
+  inline_source_map::{append_source_map_data_url, source_map_data_url_size_hint},
+  module_filename_helpers::ModuleFilenameHelpers,
   resolve_source_reference,
 };
 
@@ -245,15 +246,29 @@ async fn render_module_content(
       if self.debug_ids {
         map.set_debug_id(Some(generate_debug_id(&map_file, source.as_bytes()).into()));
       }
-      let source_map = map.to_json();
-      let base64 = base64::encode_to_string(&source_map);
-      let footer = format!(
-        r#"
-//# sourceMappingURL=data:application/json;charset=utf-8;base64,{base64}
-//# sourceURL=webpack-internal:///{module_id}
-"#
-      );
-      let module_content = json_stringify_str(&format!("{{{source}{footer}\n}}"));
+      let module_content = {
+        const SOURCE_MAPPING_URL_PREFIX: &str = "\n//# sourceMappingURL=";
+        const SOURCE_URL_PREFIX: &str = "\n//# sourceURL=webpack-internal:///";
+        const BODY_SUFFIX: &str = "\n\n}";
+
+        let json_size = map.json_size_hint();
+        let mut body = String::with_capacity(
+          1 + source.len()
+            + SOURCE_MAPPING_URL_PREFIX.len()
+            + source_map_data_url_size_hint(json_size)
+            + SOURCE_URL_PREFIX.len()
+            + module_id.len()
+            + BODY_SUFFIX.len(),
+        );
+        body.push('{');
+        body.push_str(&source);
+        body.push_str(SOURCE_MAPPING_URL_PREFIX);
+        append_source_map_data_url(&map, json_size, &mut body).to_rspack_result()?;
+        body.push_str(SOURCE_URL_PREFIX);
+        body.push_str(module_id);
+        body.push_str(BODY_SUFFIX);
+        json_stringify_str(&body)
+      };
       RawStringSource::from(format!(
         "eval({});",
         if compilation.options.output.trusted_types.is_some() {

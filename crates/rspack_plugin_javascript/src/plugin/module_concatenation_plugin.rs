@@ -14,7 +14,7 @@ use rspack_core::{
   DependencyId, DependencyType, ExportInfoData, ExportMode, ExportProvided, ExportsInfoArtifact,
   GetTargetResult, ImportPhase, LibIdentOptions, Logger, ModuleGraph, ModuleGraphCacheArtifact,
   ModuleGraphConnection, ModuleGraphConnectionId, ModuleGraphModule, ModuleIdentifier,
-  OptimizationBailoutItem, Plugin, ProvidedExports, RuntimeCondition, RuntimeSpec, RuntimeSpecMap,
+  OptimizationBailoutItem, Plugin, RuntimeCondition, RuntimeSpec, RuntimeSpecMap,
   SideEffectsStateArtifact, SourceType,
   concatenated_module::{
     ConcatenatedInnerModule, ConcatenatedModule, RootModuleContext, is_esm_dep_like,
@@ -636,7 +636,7 @@ impl ModuleConcatenationPlugin {
       if !is_target_active {
         continue;
       }
-      if cached_connection.can_concatenate || cached.provided_names {
+      if cached_connection.can_concatenate {
         imports.push(cached_connection.module_identifier);
         seen.insert(cached_connection.module_identifier);
       }
@@ -1299,9 +1299,9 @@ impl ModuleConcatenationPlugin {
         let exports_info = compilation
           .exports_info_artifact
           .get_exports_info_data(&module_id);
-        let provided_names = matches!(
-          exports_info.get_provided_exports(),
-          ProvidedExports::ProvidedNames(_)
+        let has_known_export_names = matches!(
+          exports_info.other_exports_info().provided(),
+          Some(ExportProvided::NotProvided)
         );
         let module = module_graph
           .module_by_identifier(&module_id)
@@ -1329,21 +1329,25 @@ impl ModuleConcatenationPlugin {
               return None;
             }
             let con = module_graph.connection_by_dependency_id(dep.id())?;
-            let module_dep = dep.as_module_dependency().expect("should be module dep");
-            let imported_names = module_dep.get_referenced_exports(
-              module_graph,
-              module_graph_cache,
-              &compilation.exports_info_artifact,
-              None,
-            );
+            let can_concatenate = has_known_export_names
+              // Empty star targets can join even when usage observes the whole namespace.
+              || ignorable_dynamic_star_export_dependencies.contains(dep.id())
+              || dep
+                .as_module_dependency()
+                .expect("should be module dep")
+                .get_referenced_exports(
+                  module_graph,
+                  module_graph_cache,
+                  &compilation.exports_info_artifact,
+                  None,
+                )
+                .iter()
+                .all(|item| !item.name.is_empty());
 
             Some(CachedOutgoingConnection {
               connection: con.clone(),
               module_identifier: *con.module_identifier(),
-              // Empty star targets can join even when usage observes the whole namespace and
-              // their side-effect-only import is inactive. Keep the exception on this edge.
-              can_concatenate: imported_names.iter().all(|item| !item.name.is_empty())
-                || ignorable_dynamic_star_export_dependencies.contains(dep.id()),
+              can_concatenate,
               active: con.is_target_active(
                 module_graph,
                 Some(&runtime),
@@ -1393,7 +1397,6 @@ impl ModuleConcatenationPlugin {
           NoRuntimeModuleCache {
             runtime,
             chunks,
-            provided_names,
             connections,
             incomings,
             number_of_chunks,
@@ -1903,7 +1906,6 @@ impl CachedIncomingConnection {
 pub struct NoRuntimeModuleCache {
   runtime: RuntimeSpec,
   chunks: Arc<SsoHashSet<ChunkUkey>>,
-  provided_names: bool,
   connections: Vec<CachedOutgoingConnection>,
   incomings: IncomingConnections,
   number_of_chunks: usize,

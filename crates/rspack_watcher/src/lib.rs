@@ -5,6 +5,8 @@ mod executor;
 mod ignored;
 mod paths;
 mod scanner;
+#[allow(dead_code)]
+mod subscriptions;
 mod time;
 mod trigger;
 mod watcher_manager;

@@ -30,14 +30,14 @@ use crate::{
   BoxRuntimeModule, BuildChunkGraphArtifact, BuildModuleGraphArtifact, Chunk, ChunkGraph,
   ChunkGroupOrderKey, ChunkGroupUkey, ChunkHashesArtifact, ChunkUkey, Compilation,
   CompilationAssets, CompilationLogging, CompilerOptions, ExportsInfoArtifact, LogType,
-  ModuleGraph, ModuleGraphCacheArtifact, ModuleId, ModuleIdentifier, ModuleIdsArtifact, ModuleRef,
+  ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, ModuleIdsArtifact, ModuleRef,
   OptimizationBailoutItem, ProvidedExports, SourceType, StealCell, UsedExports,
   compilation::build_module_graph::{ExecutedRuntimeModule, ModuleExecutor},
   new_cache::{CacheInfo, CompilerCache},
   rspack_sources::BoxSource,
 };
 
-type StatsIssuerPath<'a> = Arc<[(ModuleIdentifier, Cow<'a, str>, Option<ModuleId>)]>;
+type StatsIssuerPath<'a> = Arc<[StatsModuleReference<'a>]>;
 type StatsIssuerCache<'a> = IdentifierDashMap<StatsIssuerPath<'a>>;
 
 const STATS_ARTIFACT_FALLBACK_EXPORTS_INFO: u8 = 1 << 0;
@@ -954,7 +954,7 @@ impl Stats<'_> {
     named_chunk_groups
   }
 
-  pub fn get_errors<T>(&self, f: impl Fn(Vec<StatsError>) -> T) -> T {
+  pub fn get_errors<'a, T>(&'a self, f: impl FnOnce(Vec<StatsError<'a>>) -> T) -> T {
     let Some(module_graph) = self.module_graph() else {
       return f(vec![]);
     };
@@ -1036,7 +1036,7 @@ impl Stats<'_> {
     f(errors)
   }
 
-  pub fn get_warnings<T>(&self, f: impl Fn(Vec<StatsError>) -> T) -> T {
+  pub fn get_warnings<'a, T>(&'a self, f: impl FnOnce(Vec<StatsError<'a>>) -> T) -> T {
     let Some(module_graph) = self.module_graph() else {
       return f(vec![]);
     };
@@ -1182,9 +1182,8 @@ impl Stats<'_> {
       })
       .collect_vec();
 
-    let issuer = module_graph.get_issuer(&module.identifier());
     let issuer_path = if built || code_generated || options.cached_modules {
-      issuer.map(|issuer| {
+      module_graph.get_issuer(&identifier).map(|issuer| {
         if let Some(path) = issuer_cache.get(&issuer.identifier()) {
           return Arc::clone(path.value());
         }
@@ -1201,7 +1200,11 @@ impl Stats<'_> {
           } else {
             get_stats_module_name_and_id(current, module_ids_artifact, &self.options().context)
           };
-          suffix.push((current.identifier(), name, id));
+          suffix.push(StatsModuleReference {
+            identifier: current.identifier(),
+            name,
+            id,
+          });
           current_issuer = module_graph.get_issuer(&current.identifier());
         }
         let path: StatsIssuerPath<'a> = prefix
@@ -1220,20 +1223,6 @@ impl Stats<'_> {
     } else {
       None
     };
-    let (issuer_name, issuer_id) = issuer_path
-      .as_ref()
-      .and_then(|path| path.last())
-      .map(|(_, name, id)| (name.clone(), id.clone()))
-      .or_else(|| {
-        issuer.map(|issuer| {
-          if executed {
-            (issuer.readable_identifier(&self.options().context), None)
-          } else {
-            get_stats_module_name_and_id(issuer, module_ids_artifact, &self.options().context)
-          }
-        })
-      })
-      .unzip();
 
     let mut stats = StatsModule {
       r#type: "module",
@@ -1251,9 +1240,6 @@ impl Stats<'_> {
       id: None,
       chunks: None,
       dependent: None,
-      issuer: None,
-      issuer_name: None,
-      issuer_id: None,
       issuer_path: None,
       reason_target: None,
       reasons_depend_on_runtime: false,
@@ -1323,19 +1309,7 @@ impl Stats<'_> {
       ));
       stats.orphan = Some(orphan);
       stats.dependent = dependent;
-      stats.issuer = issuer.map(|i| i.identifier());
-      stats.issuer_name = issuer_name;
-      stats.issuer_path = Some(
-        issuer_path
-          .iter()
-          .flat_map(|path| path.iter())
-          .map(|(identifier, name, id)| StatsModuleIssuer {
-            identifier: *identifier,
-            name: name.clone(),
-            id: id.clone(),
-          })
-          .collect(),
-      );
+      stats.issuer_path = Some(issuer_path.unwrap_or_default());
       stats.failed = Some(errors > 0);
       stats.errors = Some(errors);
       stats.warnings = Some(warnings);
@@ -1347,7 +1321,6 @@ impl Stats<'_> {
       } else {
         ChunkGraph::get_module_id(module_ids_artifact, identifier).cloned()
       };
-      stats.issuer_id = issuer_id.flatten();
 
       let mut chunks: Vec<&str> = if executed {
         vec![]
@@ -1502,9 +1475,6 @@ impl Stats<'_> {
       id: None,
       chunks: None,
       dependent: None,
-      issuer: None,
-      issuer_name: None,
-      issuer_id: None,
       issuer_path: None,
       reason_target: None,
       reasons_depend_on_runtime: false,
@@ -1535,9 +1505,6 @@ impl Stats<'_> {
       stats.cacheable = Some(module.cacheable);
       stats.optional = Some(false);
       stats.orphan = Some(true);
-      stats.issuer = None;
-      stats.issuer_name = None;
-      stats.issuer_path = None;
       stats.failed = Some(false);
       stats.errors = Some(0);
       stats.warnings = Some(0);
@@ -1615,9 +1582,6 @@ impl Stats<'_> {
       id: None,
       chunks: None,
       dependent: None,
-      issuer: None,
-      issuer_name: None,
-      issuer_id: None,
       issuer_path: None,
       reason_target: None,
       reasons_depend_on_runtime: false,

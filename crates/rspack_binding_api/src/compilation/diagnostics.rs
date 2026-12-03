@@ -43,11 +43,7 @@ impl Diagnostics {
   pub fn length(&self) -> napi::Result<u32> {
     let compilation = self.as_ref()?;
 
-    let diagnostics = compilation.diagnostics();
-    let len = diagnostics
-      .iter()
-      .filter(|diagnostic| diagnostic.severity == self.severity)
-      .count();
+    let len = compilation.diagnostic_positions(self.severity).len();
     Ok(len as u32)
   }
 
@@ -70,13 +66,10 @@ impl Diagnostics {
     }
 
     let compilation = self.as_ref()?;
-    let diagnostics = compilation.diagnostics();
-    let diagnostic = diagnostics
-      .iter()
-      .filter(|diagnostic| diagnostic.severity == self.severity)
-      .nth(index as usize);
-    Ok(match diagnostic {
-      Some(diagnostic) => {
+    let positions = compilation.diagnostic_positions(self.severity);
+    Ok(match positions.get(index as usize) {
+      Some(&position) => {
+        let diagnostic = &compilation.diagnostics()[position];
         let js_rspack_error = RspackError::try_from_diagnostic(compilation, diagnostic)?;
         Either::A(js_rspack_error)
       }

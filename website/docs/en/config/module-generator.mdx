@@ -567,7 +567,17 @@ export default {
 - **Type:** `'as-is' | 'camel-case' | 'camel-case-only' | 'dashes' | 'dashes-only'`
 - **Default:** `'as-is'`
 
-Customize how CSS export names are exported to javascript modules, such as keeping them as is, transforming them to camel case, etc.
+`exportsConvention` controls which JavaScript keys a CSS Module exports for each local class.
+
+| Setting             | Export behavior                                       | Keys for `.foo-bar` | Keys for `.navItem`   |
+| ------------------- | ----------------------------------------------------- | ------------------- | --------------------- |
+| `'as-is'`           | Use the original name                                 | `foo-bar`           | `navItem`             |
+| `'camel-case'`      | Keep the original name and add a camelCase alias      | `foo-bar`, `fooBar` | `navItem`             |
+| `'camel-case-only'` | Use only the camelCase name                           | `fooBar`            | `navItem`             |
+| `'dashes'`          | Keep the original name and add a dash-separated alias | `foo-bar`           | `navItem`, `nav-item` |
+| `'dashes-only'`     | Use only the dash-separated name                      | `foo-bar`           | `nav-item`            |
+
+For example, choose `'camel-case'` to access `.foo-bar` as either `styles.fooBar` or `styles['foo-bar']`. Choose `'camel-case-only'` if you only need `styles.fooBar`.
 
 ```js title="rspack.config.mjs"
 export default {
@@ -584,14 +594,22 @@ export default {
 ### ["css/auto"].exportsOnly
 
 - **Type:** `boolean`
-- **Default:** `true` when the target has no document support, otherwise `false`.
+- **Default:** `true` for targets without `document` (such as `'node'` and `'webworker'`), otherwise `false` (such as `'web'`)
 
-If `true`, **only exports** the identifier mappings from CSS into the output JavaScript files, without embedding any stylesheets in the template. Useful if you are using CSS Modules for pre-rendering (e.g. SSR).
+With `exportsOnly: true`, Rspack skips emitting `.css` files for both plain CSS and CSS Module imports. CSS Modules still export their class names to JavaScript.
 
-If `false`, generate stylesheets and embed them in the template.
+With the default `exportType: 'link'`, the two settings produce the following output:
+
+| Import                                      | `exportsOnly: true`                 | `exportsOnly: false`                                          |
+| ------------------------------------------- | ----------------------------------- | ------------------------------------------------------------- |
+| `import './global.css'`                     | Omits the styles                    | Writes the styles to a `.css` file                            |
+| `import { title } from './card.module.css'` | Exports the class name for `.title` | Exports the class name and writes the styles to a `.css` file |
+
+For example, set `exportsOnly: false` to emit a stylesheet from a Node.js build:
 
 ```js title="rspack.config.mjs"
 export default {
+  target: 'node',
   module: {
     generator: {
       'css/auto': {

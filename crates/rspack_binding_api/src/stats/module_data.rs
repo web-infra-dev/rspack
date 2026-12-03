@@ -5,12 +5,11 @@ use napi::{
 };
 use napi_derive::napi;
 use rspack_collections::{Identifier, IdentifierMap};
-use rspack_core::{StatsModule, StatsUsedExports};
+use rspack_core::{ExtendedStatsOptions, StatsModule, StatsModuleReference, StatsUsedExports};
 
 use super::{
-  AtomVecWrapper, JsModuleDescriptorWrapper, ModuleSnapshot,
-  reason_data::{PackedReasons, ReasonIndices, reason_indices, seed_descriptors},
-  with_stats_handle_scope,
+  JsAtomVec, ModuleSnapshot, ModuleSnapshotRegistry,
+  reason_data::{PackedReasons, ReasonIndices, reason_indices},
 };
 
 /// Module lists for one stats compilation, stored in contiguous module rows.
@@ -65,6 +64,7 @@ pub struct JsStatsModuleData {
 
 pub(super) struct ModuleTable<'env> {
   env: &'env Env,
+  include_issuer_id: bool,
   modules: Array<'env>,
   top_initialized: Vec<bool>,
   snapshot_index_by_identifier: IdentifierMap<u32>,
@@ -73,7 +73,7 @@ pub(super) struct ModuleTable<'env> {
   dependent: Vec<u8>,
   reason_view_ids: Option<Vec<u32>>,
   used_exports: Option<Vec<u32>>,
-  export_lists: Vec<AtomVecWrapper>,
+  export_lists: Vec<JsAtomVec>,
   nested_module_list_ids: Option<Vec<u32>>,
 }
 
@@ -101,13 +101,14 @@ impl<'env> ModuleTable<'env> {
   pub(super) fn new<'a>(
     env: &'env Env,
     top_modules: Vec<StatsModule<'a>>,
-    used_exports: bool,
-    nested_modules: bool,
+    options: &ExtendedStatsOptions,
     reasons: Option<&mut PackedReasons<'a>>,
+    snapshots: &mut ModuleSnapshotRegistry<'_, 'a>,
   ) -> Result<Self> {
     let top_level_module_count = index(top_modules.len())?;
     let mut table = Self {
       env,
+      include_issuer_id: options.ids,
       modules: env.create_array(top_level_module_count)?,
       top_initialized: vec![false; top_modules.len()],
       snapshot_index_by_identifier: IdentifierMap::default(),
@@ -115,9 +116,9 @@ impl<'env> ModuleTable<'env> {
       module_row_offsets: vec![0, top_level_module_count],
       dependent: vec![0; top_modules.len()],
       reason_view_ids: reasons.is_some().then(|| vec![0; top_modules.len()]),
-      used_exports: used_exports.then(|| vec![0; top_modules.len()]),
+      used_exports: options.used_exports.then(|| vec![0; top_modules.len()]),
       export_lists: Vec::new(),
-      nested_module_list_ids: nested_modules.then(|| vec![0; top_modules.len()]),
+      nested_module_list_ids: options.nested_modules.then(|| vec![0; top_modules.len()]),
     };
     for (module_row, module) in top_modules.iter().enumerate() {
       if let Some(key) = snapshot_key(module) {
@@ -126,7 +127,7 @@ impl<'env> ModuleTable<'env> {
           .insert(key, index(module_row)?);
       }
     }
-    table.write_list(1, top_modules, reasons)?;
+    table.write_list(1, top_modules, reasons, snapshots)?;
     Ok(table)
   }
 
@@ -166,6 +167,7 @@ impl<'env> ModuleTable<'env> {
     list_id: u32,
     modules: Vec<StatsModule<'a>>,
     mut reasons: Option<&mut PackedReasons<'a>>,
+    snapshots: &mut ModuleSnapshotRegistry<'_, 'a>,
   ) -> Result<()> {
     let first_module_row = self.module_row_offsets[list_id as usize - 1];
     for (list_offset, module) in modules.into_iter().enumerate() {
@@ -173,6 +175,7 @@ impl<'env> ModuleTable<'env> {
         first_module_row + index(list_offset)?,
         module,
         reasons.as_deref_mut(),
+        snapshots,
       )?;
     }
     Ok(())
@@ -183,15 +186,16 @@ impl<'env> ModuleTable<'env> {
     module_row: u32,
     mut module: StatsModule<'a>,
     mut reasons: Option<&mut PackedReasons<'a>>,
+    snapshots: &mut ModuleSnapshotRegistry<'_, 'a>,
   ) -> Result<()> {
     self.dependent[module_row as usize] = module.dependent.map_or(0, |value| 1 + u8::from(value));
-    let reason_descriptors = if let Some(reasons) = &mut reasons {
-      let (view, descriptors) = reasons.next_module();
+    let reason_modules = if let Some(reasons) = &mut reasons {
+      let (view, modules) = reasons.next_module();
       self
         .reason_view_ids
         .as_mut()
         .expect("reason view column is enabled")[module_row as usize] = view;
-      descriptors
+      modules
     } else {
       Vec::new()
     };
@@ -215,16 +219,16 @@ impl<'env> ModuleTable<'env> {
     // the snapshot at the first visit to preserve descriptor registration order.
     if snapshot_index < top_level_module_count {
       if !self.top_initialized[snapshot_index as usize] {
-        self.write_snapshot(snapshot_index, module, reason_descriptors)?;
+        self.write_snapshot(snapshot_index, module, reason_modules, snapshots)?;
         self.top_initialized[snapshot_index as usize] = true;
       } else {
-        seed_descriptors(self.env.raw(), reason_descriptors)?;
+        snapshots.seed(reason_modules);
       }
     } else if snapshot_index == next_snapshot_index {
       add_index(next_snapshot_index, 1)?;
-      self.write_snapshot(snapshot_index, module, reason_descriptors)?;
+      self.write_snapshot(snapshot_index, module, reason_modules, snapshots)?;
     } else {
-      seed_descriptors(self.env.raw(), reason_descriptors)?;
+      snapshots.seed(reason_modules);
     }
 
     if let Some(children) = children {
@@ -234,7 +238,7 @@ impl<'env> ModuleTable<'env> {
         .as_mut()
         .expect("nested module lists require the nestedModules option")[module_row as usize] =
         list_id;
-      self.write_list(list_id, children, reasons)?;
+      self.write_list(list_id, children, reasons, snapshots)?;
     }
     Ok(())
   }
@@ -243,7 +247,8 @@ impl<'env> ModuleTable<'env> {
     &mut self,
     snapshot_index: u32,
     mut module: StatsModule<'a>,
-    reason_descriptors: Vec<JsModuleDescriptorWrapper<'a>>,
+    reason_modules: Vec<StatsModuleReference<'a>>,
+    snapshots: &mut ModuleSnapshotRegistry<'_, 'a>,
   ) -> Result<()> {
     let top_level_module_count = self.top_level_module_count();
     if let Some(used_exports) = &mut self.used_exports {
@@ -254,7 +259,7 @@ impl<'env> ModuleTable<'env> {
         Some(StatsUsedExports::Bool(true)) => 3,
         Some(StatsUsedExports::Vec(names)) => {
           let code = add_index(index(self.export_lists.len())?, 4)?;
-          self.export_lists.push(AtomVecWrapper::new(names));
+          self.export_lists.push(JsAtomVec::new(names));
           code
         }
       };
@@ -264,9 +269,38 @@ impl<'env> ModuleTable<'env> {
         used_exports.push(code);
       }
     }
-    with_stats_handle_scope(self.env.raw(), || {
-      let snapshot = ModuleSnapshot::from_stats(self.env.raw(), module, reason_descriptors)?;
-      self.modules.set(snapshot_index, snapshot)
+    let issuer_path = module.issuer_path.take();
+    let object = snapshots.for_module(module.identifier, module.name.take(), module.id.take())?;
+    let mut snapshot = ModuleSnapshot::from_stats(module);
+
+    // Keep the same first-use order for module, reason and issuer identities.
+    snapshots.seed(reason_modules);
+    if let Some(issuer_path) = issuer_path {
+      let mut path = Vec::with_capacity(issuer_path.len());
+      if let Some((issuer, ancestors)) = issuer_path.split_last() {
+        // Register the immediate issuer first. Its ID is gated by stats.ids.
+        let issuer = snapshots.reference(issuer.identifier, || {
+          let id = if self.include_issuer_id {
+            issuer.id.clone()
+          } else {
+            None
+          };
+          (issuer.name.clone(), id)
+        })?;
+        for ancestor in ancestors {
+          path.push(snapshots.reference(ancestor.identifier, || {
+            (ancestor.name.clone(), ancestor.id.clone())
+          })?);
+        }
+        path.push(issuer);
+        snapshot.issuer = Some(issuer);
+      }
+      snapshot.issuer_path = Some(path);
+    }
+
+    self.env.run_in_scope(|| {
+      snapshot.update(self.env.raw(), object)?;
+      self.modules.set(snapshot_index, object)
     })
   }
 
@@ -278,7 +312,7 @@ impl<'env> ModuleTable<'env> {
     } else {
       let mut array = self.env.create_array(index(self.export_lists.len())?)?;
       for (index, names) in self.export_lists.into_iter().enumerate() {
-        with_stats_handle_scope(env, || array.set(index as u32, names))?;
+        self.env.run_in_scope(|| array.set(index as u32, names))?;
       }
       Some(unsafe { ToNapiValue::to_napi_value(env, array)? })
     };

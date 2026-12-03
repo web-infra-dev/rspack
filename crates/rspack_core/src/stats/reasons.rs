@@ -1,12 +1,12 @@
-use std::{borrow::Cow, cmp::Ordering};
+use std::cmp::Ordering;
 
 use rayon::prelude::*;
 use rspack_collections::IdentifierSet;
 use rustc_hash::FxHashMap;
 
-use super::{Stats, StatsModuleReason, get_stats_module_name_and_id};
+use super::{Stats, StatsModuleReason, StatsModuleReference, get_stats_module_name_and_id};
 use crate::{
-  ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleId, ModuleIdentifier,
+  ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier,
   ModuleIdsArtifact, RuntimeSpec,
 };
 
@@ -22,15 +22,9 @@ pub struct StatsReasonViewRequest {
 }
 
 pub struct StatsReasonList<'a> {
-  pub descriptors: Vec<StatsReasonDescriptor<'a>>,
+  pub module_references: Vec<StatsModuleReference<'a>>,
   pub reasons: Vec<StatsModuleReason<'a>>,
   pub views: Vec<StatsReasonView>,
-}
-
-pub struct StatsReasonDescriptor<'a> {
-  pub identifier: ModuleIdentifier,
-  pub name: Cow<'a, str>,
-  pub id: Option<ModuleId>,
 }
 
 pub struct StatsReasonView {
@@ -165,11 +159,11 @@ impl Stats<'_> {
           .collect::<Vec<_>>();
         entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
 
-        // Descriptor registration visits all legacy rows, including rows later
+        // Module reference registration visits all legacy rows, including rows later
         // omitted from JSON. Activity sorts after both identifiers, so their
         // first occurrence is the same for every runtime view of this list.
         let mut seen = IdentifierSet::default();
-        let mut descriptors = Vec::new();
+        let mut module_references = Vec::new();
         for (reason, _) in &entries {
           for (identifier, id) in [
             (reason.module_identifier, &reason.module_id),
@@ -181,7 +175,7 @@ impl Stats<'_> {
             if let Some(identifier) = identifier
               && seen.insert(identifier)
             {
-              descriptors.push(StatsReasonDescriptor {
+              module_references.push(StatsModuleReference {
                 identifier,
                 name: reason.module_name.clone().unwrap_or_default(),
                 id: id.clone(),
@@ -239,7 +233,7 @@ impl Stats<'_> {
         }
 
         StatsReasonList {
-          descriptors,
+          module_references,
           reasons: entries.into_iter().map(|(reason, _)| reason).collect(),
           views,
         }
@@ -250,7 +244,7 @@ impl Stats<'_> {
 
 fn empty_list(request: StatsReasonRequest) -> StatsReasonList<'static> {
   StatsReasonList {
-    descriptors: Vec::new(),
+    module_references: Vec::new(),
     reasons: Vec::new(),
     views: vec![StatsReasonView {
       ids: request.views.into_iter().map(|view| view.id).collect(),

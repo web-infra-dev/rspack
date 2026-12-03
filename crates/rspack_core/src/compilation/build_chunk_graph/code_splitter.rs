@@ -287,6 +287,34 @@ impl ChunkGroupInfo {
   fn invalidate_resulting_available_modules(&mut self) {
     self.resulting_available_modules = None;
   }
+
+  fn merge_available_modules(&mut self) -> bool {
+    let mut parents = std::mem::take(&mut self.available_modules_to_be_merged).into_iter();
+    let mut changed = false;
+
+    if !self.min_available_modules_init
+      && let Some(first) = parents.next()
+    {
+      self.min_available_modules_init = true;
+      self.min_available_modules = first;
+      changed = true;
+    }
+
+    // Until a parent removes a module, keep sharing the current bitmap.
+    if let Some(parent) = parents.find(|parent| {
+      !Arc::ptr_eq(&self.min_available_modules, parent)
+        && !self.min_available_modules.is_subset(parent)
+    }) {
+      let available = Arc::make_mut(&mut self.min_available_modules);
+      available.intersect_with(&parent);
+      for parent in parents {
+        available.intersect_with(&parent);
+      }
+      changed = true;
+    }
+
+    changed
+  }
 }
 
 static NEXT_CGI_UKEY: AtomicU32 = AtomicU32::new(0);
@@ -2789,30 +2817,8 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
 
       let merge_chunk_group =
         |(info_ukey, process_block, mut cgi, new_block): (_, _, ChunkGroupInfo, _)| {
-          let mut changed = false;
           let available_modules_length = cgi.available_modules_to_be_merged.len() as u32;
-
-          if !cgi.available_modules_to_be_merged.is_empty() {
-            let available_modules_to_be_merged =
-              std::mem::take(&mut cgi.available_modules_to_be_merged);
-
-            for modules_to_be_merged in available_modules_to_be_merged {
-              if !cgi.min_available_modules_init {
-                cgi.min_available_modules_init = true;
-                cgi.min_available_modules = modules_to_be_merged;
-                changed = true;
-                continue;
-              }
-
-              let mut merged = cgi.min_available_modules.as_ref().clone();
-              merged.intersect_with(modules_to_be_merged.as_ref());
-              if &merged != cgi.min_available_modules.as_ref() {
-                cgi.min_available_modules = Arc::new(merged);
-                changed = true;
-              }
-            }
-          }
-
+          let changed = cgi.merge_available_modules();
           if changed {
             cgi.invalidate_resulting_available_modules();
           }
