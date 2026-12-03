@@ -211,130 +211,44 @@ impl TokenFlags {
   }
 }
 
-#[cfg(all(
-  target_arch = "aarch64",
-  target_feature = "neon",
-  target_endian = "little"
-))]
-#[allow(unsafe_code)]
 fn scan_string_segment(input: &[u8], quote: u8, flags: &mut TokenFlags) -> usize {
-  // SAFETY: This path is only compiled for targets with NEON enabled.
-  unsafe { scan_string_segment_neon(input, quote, flags) }
-}
+  const MAY_CONTAIN_SPECIAL: u8 = 1;
+  const NON_ASCII: u8 = 0x80;
 
-#[cfg(all(
-  target_arch = "aarch64",
-  target_feature = "neon",
-  target_endian = "little"
-))]
-#[target_feature(enable = "neon")]
-#[allow(unsafe_code)]
-fn scan_string_segment_neon(input: &[u8], quote: u8, flags: &mut TokenFlags) -> usize {
-  use std::arch::aarch64::{
-    vandq_u8, vbslq_u8, vceqq_u8, vcltq_u8, vdupq_n_u8, vget_lane_u64, vld1q_u8, vmaxvq_u8,
-    vminq_u8, vminvq_u8, vorrq_u8, vqtbl1q_u8, vreinterpret_u64_u8, vreinterpretq_u16_u8,
-    vrshrq_n_u8, vshrn_n_u16,
-  };
-
-  const fn terminator_table(quote: u8) -> [u8; 16] {
-    // The terminators occupy distinct slots after a rounded right shift.
-    // A full-byte comparison rejects other bytes that map to the same slot.
-    let terminators = [
-      quote,
-      C_REVERSE_SOLIDUS,
-      C_LINE_FEED,
-      C_CARRIAGE_RETURN,
-      C_FORM_FEED,
-    ];
-    let mut table = [C_REVERSE_SOLIDUS; 16];
-    let mut i = 0;
-    while i < terminators.len() {
-      let byte = terminators[i];
-      table[(byte.div_ceil(2) & 0xf) as usize] = byte;
-      i += 1;
-    }
-    table
-  }
-
-  const DOUBLE_QUOTE: [u8; 16] = terminator_table(C_QUOTATION_MARK);
-  const SINGLE_QUOTE: [u8; 16] = terminator_table(C_APOSTROPHE);
-  const LANES: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
-  let table = if quote == C_QUOTATION_MARK {
-    &DOUBLE_QUOTE
-  } else {
-    &SINGLE_QUOTE
-  };
-  // SAFETY: Both arrays contain 16 bytes, which is the width of each load.
-  let (table, lanes) = unsafe { (vld1q_u8(table.as_ptr()), vld1q_u8(LANES.as_ptr())) };
-  let low_nibble = vdupq_n_u8(0xf);
-  let ascii_non_null = vdupq_n_u8(0x7f);
-  // A zero minimum marks NUL, and a set high bit marks non-ASCII.
-  let mut byte_bits = vdupq_n_u8(0);
-  let mut min_bytes = ascii_non_null;
-  let mut consumed = 0;
-  let (blocks, mut tail) = input.as_chunks::<16>();
-
-  for block in blocks {
-    // SAFETY: Each block contains 16 bytes.
-    let bytes = unsafe { vld1q_u8(block.as_ptr()) };
-    let indices = vandq_u8(vrshrq_n_u8::<1>(bytes), low_nibble);
-    let matches = vceqq_u8(bytes, vqtbl1q_u8(table, indices));
-    // Pack each byte comparison into one nibble, in input order.
-    let packed = vshrn_n_u16::<4>(vreinterpretq_u16_u8(matches));
-    let stops = vget_lane_u64::<0>(vreinterpret_u64_u8(packed));
-    if stops != 0 {
-      let first = (stops.trailing_zeros() / 4) as u8;
-      // Only count flags in the bytes before the terminator.
-      let prefix = vcltq_u8(lanes, vdupq_n_u8(first));
-      let bytes = vbslq_u8(prefix, bytes, ascii_non_null);
-      byte_bits = vorrq_u8(byte_bits, bytes);
-      min_bytes = vminq_u8(min_bytes, bytes);
-      consumed += usize::from(first);
-      tail = &[];
+  let mut offset = 0;
+  let mut scanned = 0;
+  // The control-byte check covers NUL, LF, CR and FF. A hit leaves the entire
+  // block for memchr so bytes after a terminator cannot affect the flags.
+  for block in input.as_chunks::<32>().0 {
+    // A branch-free reduction over a fixed-size block lets the compiler vectorize it.
+    let summary = block.iter().fold(0, |summary, &byte| {
+      let special = u8::from(byte <= C_CARRIAGE_RETURN)
+        | u8::from(byte == quote)
+        | u8::from(byte == C_REVERSE_SOLIDUS);
+      summary | (byte & NON_ASCII) | special
+    });
+    if summary & MAY_CONTAIN_SPECIAL != 0 {
       break;
     }
-    byte_bits = vorrq_u8(byte_bits, bytes);
-    min_bytes = vminq_u8(min_bytes, bytes);
-    consumed += block.len();
+    scanned |= summary;
+    offset += block.len();
   }
-  if vminvq_u8(min_bytes) == 0 {
-    flags.mark_null();
-  }
-  if vmaxvq_u8(byte_bits) >= 0x80 {
+  if scanned & NON_ASCII != 0 {
     flags.mark_non_ascii();
   }
-  // A full block can end inside a UTF-8 code point. Scan the remaining bytes
-  // through the next ASCII terminator or EOF before returning to the lexer.
-  for &byte in tail {
-    if byte == quote || byte == C_REVERSE_SOLIDUS || is_new_line(byte) {
-      break;
-    }
-    if byte == 0 {
-      flags.mark_null();
-    } else if !byte.is_ascii() {
-      flags.mark_non_ascii();
-    }
-    consumed += 1;
-  }
-  consumed
-}
 
-#[cfg(not(all(
-  target_arch = "aarch64",
-  target_feature = "neon",
-  target_endian = "little"
-)))]
-fn scan_string_segment(input: &[u8], quote: u8, flags: &mut TokenFlags) -> usize {
-  let first_stop = memchr3(quote, C_REVERSE_SOLIDUS, C_LINE_FEED, input).unwrap_or(input.len());
-  let end = memchr2(C_CARRIAGE_RETURN, C_FORM_FEED, &input[..first_stop]).unwrap_or(first_stop);
-  let segment = &input[..end];
+  // Finish the remainder with memchr once, including any incomplete block.
+  let rest = &input[offset..];
+  let first_stop = memchr3(quote, C_REVERSE_SOLIDUS, C_LINE_FEED, rest).unwrap_or(rest.len());
+  let end = memchr2(C_CARRIAGE_RETURN, C_FORM_FEED, &rest[..first_stop]).unwrap_or(first_stop);
+  let segment = &rest[..end];
   if memchr::memchr(0, segment).is_some() {
     flags.mark_null();
   }
   if !segment.is_ascii() {
     flags.mark_non_ascii();
   }
-  end
+  offset + end
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
