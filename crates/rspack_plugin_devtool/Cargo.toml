@@ -15,6 +15,7 @@ derive_more              = { workspace = true, features = ["debug"] }
 futures                  = { workspace = true }
 itertools                = { workspace = true }
 memchr                   = { workspace = true }
+rayon                    = { workspace = true }
 regex                    = { workspace = true }
 rspack_collections       = { workspace = true }
 rspack_core              = { workspace = true }
@@ -26,6 +27,8 @@ rspack_paths             = { workspace = true }
 rspack_plugin_javascript = { workspace = true }
 rspack_util              = { workspace = true }
 rustc-hash               = { workspace = true }
+serde                    = { workspace = true, features = ["std"] }
+simd-json                = { workspace = true, features = ["serde_impl"] }
 sugar_path               = { workspace = true }
 tracing                  = { workspace = true }
 url                      = { workspace = true }

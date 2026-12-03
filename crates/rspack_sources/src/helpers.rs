@@ -18,12 +18,20 @@ use crate::{
 };
 
 pub fn get_map<'a>(chunks: &dyn Chunks<'a>, options: &MapOptions) -> Option<SourceMap> {
+  get_map_with_generated_info(chunks, options).0
+}
+
+/// Build a map and return the end position of the generated text from the same traversal.
+pub fn get_map_with_generated_info<'a>(
+  chunks: &dyn Chunks<'a>,
+  options: &MapOptions,
+) -> (Option<SourceMap>, GeneratedInfo) {
   let mut mappings_encoder = create_encoder(options.columns);
   let mut sources: Vec<BytesStr> = Vec::new();
   let mut sources_content: Vec<Option<BytesStr>> = Vec::new();
   let mut names: Vec<BytesStr> = Vec::new();
 
-  chunks.stream(
+  let end = chunks.stream(
     &MapOptions {
       columns: options.columns,
       final_source: true,
@@ -60,19 +68,22 @@ pub fn get_map<'a>(chunks: &dyn Chunks<'a>, options: &MapOptions) -> Option<Sour
   }
   let mappings = mappings_encoder.drain();
   if mappings.is_empty() {
-    return None;
+    return (None, end);
   }
-  Some(SourceMap {
-    version: 3,
-    file: None,
-    mappings: mappings.into(),
-    sources: shared_slice(sources.into_iter()),
-    sources_content: shared_slice(sources_content.into_iter()),
-    names: shared_slice(names.into_iter()),
-    source_root: None,
-    debug_id: None,
-    ignore_list: None,
-  })
+  (
+    Some(SourceMap {
+      version: 3,
+      file: None,
+      mappings: mappings.into(),
+      sources: shared_slice(sources.into_iter()),
+      sources_content: shared_slice(sources_content.into_iter()),
+      names: shared_slice(names.into_iter()),
+      source_root: None,
+      debug_id: None,
+      ignore_list: None,
+    }),
+    end,
+  )
 }
 
 /// A trait for processing source code chunks and generating source maps.
