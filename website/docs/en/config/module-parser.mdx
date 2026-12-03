@@ -1401,7 +1401,7 @@ export default {
 - **Type:** `boolean`
 - **Default:** `true`
 
-`grid` controls whether Rspack renames local grid areas and grid lines in a CSS Module.
+`grid` controls whether Rspack renames grid areas defined with `grid-template-areas` in a CSS Module.
 
 By default, Rspack updates both the area names in `grid-template-areas` and their uses in `grid-area` in the same module. Here is the development output for a project named `app`.
 
@@ -1417,6 +1417,8 @@ By default, Rspack updates both the area names in `grid-template-areas` and thei
 +  grid-area: app-layout_module_css-sidebar;
  }
 ```
+
+Grid lines named after an area follow its new name. For example, `sidebar-end` becomes `app-layout_module_css-sidebar-end`.
 
 If a child component uses `grid-area: sidebar` in a separate CSS Module, it keeps the name `sidebar` and no longer matches the area declared by the parent. Set `grid` to `false` to share the original name across modules.
 
