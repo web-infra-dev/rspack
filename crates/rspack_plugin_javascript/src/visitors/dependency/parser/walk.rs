@@ -1799,6 +1799,7 @@ impl JavascriptParser<'_> {
           Self::property_key_name(ast, member.property(ast)),
           Some("catch" | "finally")
         )
+        && Self::is_promise_producing_expr(ast, member.object(ast))
       {
         self.walk_unused_expression(member.object(ast));
       } else {
@@ -1813,6 +1814,39 @@ impl JavascriptParser<'_> {
       self.walk_expression(callee);
     }
     self.walk_arguments(ast.nodes(arguments));
+  }
+
+  fn is_promise_producing_expr(ast: &swc_next_ecma_ast::Ast<'_>, expr: Expr) -> bool {
+    match ast.expr_data(expr) {
+      ExprData::ImportExpression(_) => true,
+      ExprData::CallExpression(call) => {
+        let Some(member) = call.callee(ast).as_member_expression(ast) else {
+          return false;
+        };
+        !member.computed(ast)
+          && matches!(
+            Self::property_key_name(ast, member.property(ast)),
+            Some("then" | "catch" | "finally")
+          )
+          && Self::is_promise_producing_expr(ast, member.object(ast))
+      }
+      ExprData::ChainExpression(chain) => {
+        Self::is_promise_producing_expr(ast, chain.expression(ast))
+      }
+      ExprData::ConditionalExpression(cond) => {
+        Self::is_promise_producing_expr(ast, cond.consequent(ast))
+          && Self::is_promise_producing_expr(ast, cond.alternate(ast))
+      }
+      ExprData::LogicalExpression(logical) => {
+        Self::is_promise_producing_expr(ast, logical.left(ast))
+          && Self::is_promise_producing_expr(ast, logical.right(ast))
+      }
+      ExprData::SequenceExpression(seq) => ast
+        .nodes(seq.expressions(ast))
+        .last()
+        .is_some_and(|last| Self::is_promise_producing_expr(ast, last)),
+      _ => false,
+    }
   }
 
   fn get_member_expression_info_and_await_import(

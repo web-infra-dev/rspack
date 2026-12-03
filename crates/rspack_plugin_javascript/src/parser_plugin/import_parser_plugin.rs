@@ -1019,7 +1019,8 @@ fn get_fulfilled_callback_namespace_obj(
   None
 }
 
-/// Returns whether `function` references its own `arguments` object.
+/// Returns whether `function` references its own `arguments` object or
+/// performs a direct `eval(...)` call that could observe `arguments`.
 /// Nested non-arrow functions are skipped because they bind their own
 /// `arguments`; arrow functions are visited because they inherit it.
 fn function_uses_arguments(ast: &Ast<'_>, function: Function) -> bool {
@@ -1034,6 +1035,16 @@ fn function_uses_arguments(ast: &Ast<'_>, function: Function) -> bool {
     }
 
     fn visit_function(&mut self, _function: Function) {}
+
+    fn visit_call_expression(&mut self, call: CallExpression) {
+      if let Some(ident) = call.callee(self.ast).as_identifier_reference(self.ast)
+        && self.ast.get_utf8(ident.name(self.ast)) == "eval"
+      {
+        self.found = true;
+        return;
+      }
+      call.visit_children_with(self);
+    }
 
     fn visit_identifier_reference(&mut self, identifier: IdentifierReference) {
       if self.ast.get_utf8(identifier.name(self.ast)) == "arguments" {

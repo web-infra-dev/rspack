@@ -1,3 +1,5 @@
+import { loadWithEvalCallback } from "./eval-callback";
+
 function getEntry(query) {
 	return (globalThis.__dynamicImportUnusedLog || []).find(
 		entry => entry.query === query
@@ -81,12 +83,17 @@ it("should not collide bare and consumed dynamic context imports", async () => {
 	expect(m.value).toBe("ctx-a");
 	expect(m.usedExports).toEqual(["usedExports", "value"]);
 
-	// Also verify whole-namespace context import (`referencedExports: `) does not collide with bare (`referencedExports: []`)
+	// Also verify whole-namespace context import (`referencedExports: `) does not collide with bare (`noReferencedExports`)
 	const name2 = "b";
 	import(`./ctx2/${name2}`);
 	const m2 = await import(`./ctx2/${name2}`);
 	expect(Object.keys(m2).sort()).toEqual(["unused", "usedExports", "value"]);
 	expect(m2.usedExports).toBe(true);
+
+	// Also verify a string-named export `"[]"` does not collide with bare (`noReferencedExports`)
+	import(`./ctx3/${name}`);
+	const { "[]": bracketVal } = await import(`./ctx3/${name}`);
+	expect(bracketVal).toBe("bracket-export");
 });
 
 it("should keep all exports when dynamic import return value is consumed", async () => {
@@ -143,4 +150,14 @@ it("should keep all exports when dynamic import return value is consumed", async
 	// Rest parameter arrow callback can consume the namespace
 	const m12 = await import("./used?12").then((...args) => args[0]);
 	expect(m12.usedExports).toBe(true);
+
+	// Direct eval inside a 0-param non-arrow callback can observe arguments[0]
+	const m13 = await loadWithEvalCallback();
+	expect(m13.usedExports).toBe(true);
+
+	// Statement-level `.finally()` on an awaited conditional dynamic import calls
+	// the exported `finally` binding on the module namespace, not Promise#finally
+	globalThis.__finallyExportCalled = 0;
+	(await (cond ? import("./finally-mod?1") : import("./finally-mod?2"))).finally();
+	expect(globalThis.__finallyExportCalled).toBe(1);
 });

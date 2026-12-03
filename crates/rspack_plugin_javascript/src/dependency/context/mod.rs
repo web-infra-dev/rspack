@@ -61,7 +61,7 @@ fn create_resource_identifier_for_context_dependency(
     .as_ref()
     .map_or_default(|specifiers| {
       if specifiers.is_empty() {
-        "referencedExports: []".to_string()
+        "noReferencedExports".to_string()
       } else {
         format!(
           "referencedExports: {}",
