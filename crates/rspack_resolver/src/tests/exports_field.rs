@@ -2594,6 +2594,7 @@ async fn test_cases() {
   ];
 
   for case in test_cases {
+    let exports = package_json::ImportsExportsEntry::new(&case.exports_field);
     let resolved = Resolver::new(ResolveOptions {
       condition_names: case
         .condition_names
@@ -2606,10 +2607,7 @@ async fn test_cases() {
     .package_exports_resolve(
       "".into(),
       case.request,
-      (
-        &case.exports_field,
-        crate::ExportsShape::of(&case.exports_field),
-      ),
+      (exports, crate::ExportsShape::of(exports)),
       &mut Ctx::default(),
     )
     .await

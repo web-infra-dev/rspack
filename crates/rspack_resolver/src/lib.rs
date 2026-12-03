@@ -99,7 +99,7 @@ use crate::{
   alias_trie::AliasTrie,
   cache::{Cache, CachedPath},
   context::ResolveContext as Ctx,
-  package_json::{ExportsShape, JSONMap},
+  package_json::{ExportsShape, ImportsExportsEntry, ImportsExportsKind, ImportsExportsMap},
   path::{PathUtil, SLASH_START},
   specifier::Specifier,
   tsconfig::{ExtendsField, ProjectReference, TsConfig, is_relative_specifier},
@@ -1925,7 +1925,7 @@ impl ResolverInner {
     &'a self,
     package_url: &'a Utf8Path,
     subpath: &'a str,
-    (exports, shape): (&'a JSONValue<'a>, ExportsShape),
+    (exports, shape): (ImportsExportsEntry<'a>, ExportsShape),
     ctx: &'a mut Ctx,
   ) -> BoxFuture<'a, ResolveResult> {
     let fut = async move {
@@ -1951,16 +1951,16 @@ impl ResolverInner {
           ));
         }
         // 1. Let mainExport be undefined.
-        let main_export = match exports {
+        let main_export = match exports.kind() {
           // 2. If exports is a String or Array, or an Object containing no keys starting with ".", then
-          JSONValue::String(_) | JSONValue::Array(_) => {
+          ImportsExportsKind::String(_) | ImportsExportsKind::Array(_) => {
             // 1. Set mainExport to exports.
             Some(exports)
           }
-          JSONValue::Object(_) if shape == ExportsShape::Main => Some(exports),
+          ImportsExportsKind::Map(_) if shape == ExportsShape::Main => Some(exports),
           // A subpath map can only supply the root via its "." entry.
-          JSONValue::Object(map) => map.get("."),
-          JSONValue::Static(_) => None,
+          ImportsExportsKind::Map(map) => map.get("."),
+          ImportsExportsKind::Invalid => None,
         };
         // 4. If mainExport is not undefined, then
         if let Some(main_export) = main_export {
@@ -1981,7 +1981,7 @@ impl ResolverInner {
             return Ok(Some(path));
           }
         }
-      } else if let (ExportsShape::Subpaths, JSONValue::Object(exports)) = (shape, exports) {
+      } else if let (ExportsShape::Subpaths, Some(exports)) = (shape, exports.as_map()) {
         // A non-root request can only match an explicit subpath or a pattern.
         if let Some(path) = self
           .package_imports_exports_resolve(
@@ -2068,7 +2068,7 @@ impl ResolverInner {
   async fn package_imports_exports_resolve(
     &self,
     match_key: &str,
-    match_obj: &JSONMap<'_>,
+    match_obj: ImportsExportsMap<'_>,
     package_url: &Utf8Path,
     is_imports: bool,
     conditions: &[String],
@@ -2103,8 +2103,7 @@ impl ResolverInner {
     let mut best_key = "";
     // 2. Let expansionKeys be the list of keys of matchObj containing only a single "*", sorted by the sorting function PATTERN_KEY_COMPARE which orders in descending order of specificity.
     // 3. For each key expansionKey in expansionKeys, do
-    for (expansion_key, target) in match_obj {
-      let expansion_key: &str = expansion_key;
+    for (expansion_key, target) in match_obj.iter() {
       if expansion_key.starts_with("./") || expansion_key.starts_with('#') {
         // 1. Let patternBase be the substring of expansionKey up to but excluding the first "*" character.
         if let Some((pattern_base, pattern_trailer)) = expansion_key.split_once('*') {
@@ -2159,7 +2158,7 @@ impl ResolverInner {
     &'a self,
     package_url: &'a Utf8Path,
     target_key: &'a str,
-    target: &'a JSONValue,
+    target: ImportsExportsEntry<'a>,
     pattern_match: Option<&'a str>,
     is_imports: bool,
     conditions: &'a [String],
@@ -2192,9 +2191,9 @@ impl ResolverInner {
         Ok(target)
       }
 
-      match target {
+      match target.kind() {
         // 1. If target is a String, then
-        JSONValue::String(target) => {
+        ImportsExportsKind::String(target) => {
           // 1. If target does not start with "./", then
           if !target.starts_with("./") {
             // 1. If isImports is false, or if target starts with "../" or "/", or if target is a valid URL, then
@@ -2233,11 +2232,10 @@ impl ResolverInner {
           return Ok(Some(value));
         }
         // 2. Otherwise, if target is a non-null Object, then
-        JSONValue::Object(target) => {
+        ImportsExportsKind::Map(target) => {
           // 1. If exports contains any index property keys, as defined in ECMA-262 6.1.7 Array Index, throw an Invalid Package Configuration error.
           // 2. For each property p of target, in object insertion order as,
           for (key, target_value) in target.iter() {
-            let key: &str = key;
             // 1. If p equals "default" or conditions contains an entry for p, then
             if key == "default" || conditions.iter().any(|condition| condition == key) {
               // 1. Let targetValue be the value of the p property in target.
@@ -2264,7 +2262,7 @@ impl ResolverInner {
           return Ok(None);
         }
         // 3. Otherwise, if target is an Array, then
-        JSONValue::Array(targets) => {
+        ImportsExportsKind::Array(targets) => {
           // 1. If _target.length is zero, return null.
           if targets.is_empty() {
             // Note: return PackagePathNotExported has the same effect as return because there are no matches.
@@ -2301,7 +2299,7 @@ impl ResolverInner {
           // 3. Return or throw the last fallback resolution null return or error.
           // Note: see `resolved.is_err() && i == targets.len()`
         }
-        JSONValue::Static(_) => {}
+        ImportsExportsKind::Invalid => {}
       }
       // 4. Otherwise, if target is null, return null.
       Ok(None)

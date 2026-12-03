@@ -1,11 +1,15 @@
 #[cfg(feature = "package_json_raw_json_api")]
 mod data;
+mod imports_exports;
 mod simd;
 
 use std::fmt::Display;
 
 #[cfg(feature = "package_json_raw_json_api")]
 pub use data::PackageJsonData;
+pub(crate) use imports_exports::{
+  ExportsShape, ImportsExportsEntry, ImportsExportsKind, ImportsExportsMap,
+};
 pub use simd::*;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

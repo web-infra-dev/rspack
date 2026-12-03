@@ -31,7 +31,7 @@ use simd_json::serde::from_refborrowed_value;
 
 #[cfg(feature = "package_json_raw_json_api")]
 use super::PackageJsonData;
-use crate::package_json::{ModuleType, SideEffects};
+use super::{ExportsShape, ImportsExportsEntry, ImportsExportsMap, ModuleType, SideEffects};
 
 /// Top-level `package.json` fields the resolver never reads. They are skipped
 /// while deserializing so their (often large) sub-trees are never built into the
@@ -171,44 +171,6 @@ pub struct PackageJson {
 
   #[cfg(feature = "package_json_raw_json_api")]
   data: std::sync::OnceLock<std::sync::Arc<PackageJsonData>>,
-}
-
-/// Classifies only the top-level object. Targets and conditions are evaluated per request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ExportsShape {
-  Main,
-  Subpaths,
-  MixedKeys,
-}
-
-impl ExportsShape {
-  pub(crate) fn of(exports: &JSONValue<'_>) -> Self {
-    let JSONValue::Object(keys) = exports else {
-      return Self::Main;
-    };
-    let mut has_prefixed_key = false;
-    let mut has_unprefixed_key = false;
-    let mut has_subpath = false;
-    for key in keys.keys() {
-      match key.as_bytes() {
-        [b'.'] | [b'.', b'/', ..] | [b'#', ..] => {
-          has_prefixed_key = true;
-          has_subpath = true;
-        }
-        // Preserve the historical root fallback for keys such as ".legacy".
-        [b'.', ..] => has_prefixed_key = true,
-        _ => has_unprefixed_key = true,
-      }
-      if has_prefixed_key && has_unprefixed_key {
-        return Self::MixedKeys;
-      }
-    }
-    if has_subpath {
-      Self::Subpaths
-    } else {
-      Self::Main
-    }
-  }
 }
 
 const BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
@@ -391,10 +353,10 @@ impl PackageJson {
   pub(crate) fn exports_fields<'a>(
     &'a self,
     exports_fields: &'a [Vec<String>],
-  ) -> impl Iterator<Item = (&'a JSONValue<'a>, ExportsShape)> + 'a {
+  ) -> impl Iterator<Item = (ImportsExportsEntry<'a>, ExportsShape)> + 'a {
     exports_fields.iter().filter_map(|object_path| {
       let json_object = self.raw_json.borrow_dependent().as_object()?;
-      let exports = Self::get_value_by_paths(json_object, object_path)?;
+      let exports = ImportsExportsEntry::new(Self::get_value_by_paths(json_object, object_path)?);
       // Cache the standard projection on the exact package.json snapshot.
       let shape = match object_path.as_slice() {
         [field] if field == "exports" => *self
@@ -412,14 +374,15 @@ impl PackageJson {
   pub(crate) fn imports_fields<'a>(
     &'a self,
     imports_fields: &'a [Vec<String>],
-  ) -> impl Iterator<Item = &'a JSONMap<'a>> + 'a {
+  ) -> impl Iterator<Item = ImportsExportsMap<'a>> + 'a {
     imports_fields.iter().filter_map(|object_path| {
       self
         .raw_json
         .borrow_dependent()
         .as_object()
         .and_then(|json_object| Self::get_value_by_paths(json_object, object_path))
-        .and_then(|value| value.as_object())
+        .map(ImportsExportsEntry::new)
+        .and_then(ImportsExportsEntry::as_map)
     })
   }
 
