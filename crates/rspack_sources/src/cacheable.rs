@@ -12,9 +12,10 @@ use rkyv::{
 use triomphe::ThinArc;
 
 use crate::{
-  BoxSource, CachedSource, ConcatSource, DevToolCodeSource, DevToolMapSource, OriginalSource,
-  RawBufferSource, RawStringSource, ReplaceSource, ReplacementEnforce, Source, SourceExt,
-  SourceMap, SourceMapSource, SourceMapSourceOptions, source::shared_slice,
+  BoxSource, CachedSource, ConcatSource, DevToolCodeSource, OriginalSource, RawBufferSource,
+  RawIndexMapSource, RawRegularMapSource, RawStringSource, ReplaceSource, ReplacementEnforce,
+  Source, SourceExt, SourceMap, SourceMapSource, SourceMapSourceOptions,
+  raw_index_map_source::SectionContent, source::shared_slice,
 };
 
 /// Source map fields stored without an intermediate JSON representation.
@@ -36,6 +37,21 @@ pub struct CacheableSourceMap {
   #[rkyv(with = Map<AsStr>)]
   debug_id: Option<BytesStr>,
   ignore_list: Option<Vec<u32>>,
+}
+
+/// Encoded index map metadata and original text fields stored separately.
+#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub struct CacheableIndexMap {
+  #[rkyv(with = AsStr)]
+  json: BytesStr,
+  contents: Vec<CacheableSectionContent>,
+}
+
+#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+struct CacheableSectionContent {
+  offset: usize,
+  #[rkyv(with = Map<Map<AsStr>>)]
+  sources: Vec<Option<BytesStr>>,
 }
 
 // Archive text as strings so cache validation checks UTF-8 before restoring BytesStr.
@@ -179,8 +195,8 @@ pub enum CacheableSource {
     #[rkyv(omit_bounds)]
     inner: Box<CacheableSource>,
   },
-  /// [`DevToolMapSource`], preserving every field, including omitted empty arrays.
-  DevToolMap {
+  /// [`RawRegularMapSource`], preserving every field, including omitted empty arrays.
+  RawRegularMap {
     /// Keep map metadata from enlarging every cached source node.
     map: Box<CacheableSourceMap>,
   },
@@ -190,13 +206,33 @@ pub enum CacheableSource {
     inner: Box<CacheableSource>,
     suffix: String,
   },
+  /// [`RawIndexMapSource`] with lazily serialized original text.
+  RawIndexMap {
+    /// The compact index map data.
+    map: Box<CacheableIndexMap>,
+  },
 }
 
 /// Convert a [`Source`] trait object into a serializable [`CacheableSource`].
 pub fn to_cacheable(source: &dyn Source) -> CacheableSource {
-  if let Some(s) = source.as_any().downcast_ref::<DevToolMapSource>() {
-    return CacheableSource::DevToolMap {
+  if let Some(s) = source.as_any().downcast_ref::<RawRegularMapSource>() {
+    return CacheableSource::RawRegularMap {
       map: Box::new(s.original_map().into()),
+    };
+  }
+  if let Some(s) = source.as_any().downcast_ref::<RawIndexMapSource>() {
+    let (json, contents) = s.parts();
+    return CacheableSource::RawIndexMap {
+      map: Box::new(CacheableIndexMap {
+        json: json.clone(),
+        contents: contents
+          .iter()
+          .map(|content| CacheableSectionContent {
+            offset: content.offset,
+            sources: content.sources.slice.to_vec(),
+          })
+          .collect(),
+      }),
     };
   }
   if let Some(s) = source.as_any().downcast_ref::<DevToolCodeSource>() {
@@ -281,7 +317,18 @@ pub fn to_cacheable(source: &dyn Source) -> CacheableSource {
 /// Convert a [`CacheableSource`] back into a [`BoxSource`].
 pub fn from_cacheable(cacheable: CacheableSource) -> BoxSource {
   match cacheable {
-    CacheableSource::DevToolMap { map } => DevToolMapSource::new((*map).into()).boxed(),
+    CacheableSource::RawRegularMap { map } => RawRegularMapSource::new((*map).into()).boxed(),
+    CacheableSource::RawIndexMap { map } => {
+      let CacheableIndexMap { json, contents } = *map;
+      let contents = contents
+        .into_iter()
+        .map(|content| SectionContent {
+          offset: content.offset,
+          sources: ThinArc::from_header_and_iter((), content.sources.into_iter()),
+        })
+        .collect();
+      RawIndexMapSource::from_parts(json, contents).boxed()
+    }
     CacheableSource::DevToolCode { inner, suffix } => DevToolCodeSource::new(
       from_cacheable(*inner),
       RawStringSource::from(suffix).boxed(),

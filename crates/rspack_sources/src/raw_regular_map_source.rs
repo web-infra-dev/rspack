@@ -2,8 +2,11 @@ use std::{
   borrow::Cow,
   hash::{Hash, Hasher},
   io::{self, Write},
+  iter::once,
   sync::{Arc, OnceLock},
 };
+
+use bytes_str::BytesStr;
 
 use crate::{
   MapOptions, Source, SourceMap, SourceValue,
@@ -41,9 +44,9 @@ impl Hash for MapData {
 /// The JSON asset itself has no source map.
 #[derive(Clone)]
 #[cfg_attr(feature = "allocative", derive(rspack_allocative::Allocative))]
-pub struct DevToolMapSource(Arc<MapData>);
+pub struct RawRegularMapSource(Arc<MapData>);
 
-impl DevToolMapSource {
+impl RawRegularMapSource {
   /// Create a JSON source map asset.
   pub fn new(map: SourceMap) -> Self {
     let version = map.version.to_string();
@@ -64,9 +67,9 @@ impl DevToolMapSource {
   }
 }
 
-struct CountingWriter<W> {
-  inner: W,
-  written: usize,
+pub(crate) struct CountingWriter<W> {
+  pub(crate) inner: W,
+  pub(crate) written: usize,
 }
 
 impl<W: Write> Write for CountingWriter<W> {
@@ -81,9 +84,10 @@ impl<W: Write> Write for CountingWriter<W> {
   }
 }
 
-enum Part<'a> {
+pub(crate) enum Part<'a> {
   Raw(&'a str),
   String(&'a str),
+  SourcesContent(&'a [Option<BytesStr>]),
 }
 
 impl MapData {
@@ -108,57 +112,64 @@ impl MapData {
     self.map.write_json(&mut writer as &mut dyn Write)?;
     Ok(writer.written)
   }
+}
 
-  fn json_parts(&self) -> impl Iterator<Item = Part<'_>> {
-    use std::iter::once;
-
-    use Part::{Raw, String};
-
-    fn string_field<'a>(
-      key: &'static str,
-      value: Option<&'a str>,
-    ) -> impl Iterator<Item = Part<'a>> {
-      value.into_iter().flat_map(move |s| [Raw(key), String(s)])
-    }
-
-    fn array<'a>(items: impl Iterator<Item = Part<'a>>) -> impl Iterator<Item = Part<'a>> {
-      items
-        .enumerate()
-        .flat_map(|(i, item)| (i != 0).then_some(Raw(",")).into_iter().chain(once(item)))
-    }
-
-    let map = &self.map;
-    let sources_content = (!is_all_none(&map.sources_content)).then(|| {
-      once(Raw(",\"sourcesContent\":["))
-        .chain(array(
-          map
-            .sources_content()
-            .iter()
-            .map(|s| s.as_deref().map_or(Raw("null"), String)),
-        ))
-        .chain(once(Raw("]")))
-    });
-    [Raw("{\"version\":"), Raw(&self.version)]
+fn array<'a>(items: impl Iterator<Item = Part<'a>>) -> impl Iterator<Item = Part<'a>> {
+  items.enumerate().flat_map(|(i, item)| {
+    (i != 0)
+      .then_some(Part::Raw(","))
       .into_iter()
-      .chain(string_field(",\"file\":", map.file.as_deref()))
-      .chain(once(Raw(",\"sources\":[")))
-      .chain(array(map.sources().iter().map(|s| String(s))))
-      .chain(once(Raw("]")))
-      .chain(sources_content.into_iter().flatten())
-      .chain(once(Raw(",\"names\":[")))
-      .chain(array(map.names().iter().map(|s| String(s))))
-      .chain([Raw("],\"mappings\":"), String(&map.mappings)])
-      .chain(string_field(",\"sourceRoot\":", map.source_root.as_deref()))
-      .chain(string_field(",\"debugId\":", map.debug_id.as_deref()))
-      .chain(
-        self
-          .ignore_list
-          .as_deref()
-          .into_iter()
-          .flat_map(|s| [Raw(",\"ignoreList\":"), Raw(s)]),
-      )
-      .chain(once(Raw("}")))
+      .chain(once(item))
+  })
+}
+
+pub(crate) fn map_json_parts<'a>(
+  map: &'a SourceMap,
+  version: &'a str,
+  ignore_list: Option<&'a str>,
+) -> impl Iterator<Item = Part<'a>> {
+  use Part::{Raw, SourcesContent, String};
+
+  fn string_field<'a>(key: &'static str, value: Option<&'a str>) -> impl Iterator<Item = Part<'a>> {
+    value.into_iter().flat_map(move |s| [Raw(key), String(s)])
   }
+
+  [Raw("{\"version\":"), Raw(version)]
+    .into_iter()
+    .chain(string_field(",\"file\":", map.file.as_deref()))
+    .chain(once(Raw(",\"sources\":[")))
+    .chain(array(map.sources().iter().map(|s| String(s))))
+    .chain(once(Raw("]")))
+    .chain((!is_all_none(&map.sources_content)).then(|| SourcesContent(map.sources_content())))
+    .chain(once(Raw(",\"names\":[")))
+    .chain(array(map.names().iter().map(|s| String(s))))
+    .chain([Raw("],\"mappings\":"), String(&map.mappings)])
+    .chain(string_field(",\"sourceRoot\":", map.source_root.as_deref()))
+    .chain(string_field(",\"debugId\":", map.debug_id.as_deref()))
+    .chain(
+      ignore_list
+        .into_iter()
+        .flat_map(|s| [Raw(",\"ignoreList\":"), Raw(s)]),
+    )
+    .chain(once(Raw("}")))
+}
+
+pub(crate) fn sources_content_rope<'a>(
+  content: &'a [Option<BytesStr>],
+  on_chunk: &mut dyn FnMut(&'a str),
+) {
+  on_chunk("[");
+  for (index, source) in content.iter().enumerate() {
+    if index != 0 {
+      on_chunk(",");
+    }
+    if let Some(source) = source {
+      quoted_json(source, on_chunk);
+    } else {
+      on_chunk("null");
+    }
+  }
+  on_chunk("]");
 }
 
 fn needs_escape(b: u8) -> bool {
@@ -232,7 +243,7 @@ fn quoted_json<'a>(value: &'a str, on_chunk: &mut dyn FnMut(&'a str)) {
   on_chunk("\"");
 }
 
-impl Source for DevToolMapSource {
+impl Source for RawRegularMapSource {
   fn mapped(&self) -> bool {
     false
   }
@@ -242,10 +253,14 @@ impl Source for DevToolMapSource {
   }
 
   fn rope<'a>(&'a self, on_chunk: &mut dyn FnMut(&'a str)) {
-    for part in self.0.json_parts() {
+    for part in map_json_parts(&self.0.map, &self.0.version, self.0.ignore_list.as_deref()) {
       match part {
         Part::Raw(s) => on_chunk(s),
         Part::String(value) => quoted_json(value, on_chunk),
+        Part::SourcesContent(content) => {
+          on_chunk(",\"sourcesContent\":");
+          sources_content_rope(content, on_chunk);
+        }
       }
     }
   }
@@ -272,30 +287,30 @@ impl Source for DevToolMapSource {
   }
 }
 
-impl PartialEq for DevToolMapSource {
+impl PartialEq for RawRegularMapSource {
   fn eq(&self, other: &Self) -> bool {
     Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
   }
 }
-impl Eq for DevToolMapSource {}
+impl Eq for RawRegularMapSource {}
 
-impl Hash for DevToolMapSource {
+impl Hash for RawRegularMapSource {
   fn hash<H: Hasher>(&self, state: &mut H) {
-    "DevToolMapSource".hash(state);
+    "RawRegularMapSource".hash(state);
     self.0.hash(state);
   }
 }
 
-impl std::fmt::Debug for DevToolMapSource {
+impl std::fmt::Debug for RawRegularMapSource {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    f.debug_struct("DevToolMapSource")
+    f.debug_struct("RawRegularMapSource")
       .field("size", &self.size())
       .field("sources", &self.original_map().sources().len())
       .finish()
   }
 }
 
-impl StreamChunks for DevToolMapSource {
+impl StreamChunks for RawRegularMapSource {
   fn stream_chunks<'a>(&'a self) -> Box<dyn Chunks<'a> + 'a> {
     Box::new(RawRopeChunks(self))
   }

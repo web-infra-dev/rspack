@@ -65,6 +65,10 @@ impl IndexSourceMap {
     &self.sections
   }
 
+  pub(crate) fn into_sections(self) -> Vec<SourceMapSection> {
+    self.sections
+  }
+
   /// Update metadata within each section's map without changing section positions.
   pub fn section_maps_mut(&mut self) -> impl Iterator<Item = &mut SourceMap> {
     self.sections.iter_mut().map(|section| &mut section.map)

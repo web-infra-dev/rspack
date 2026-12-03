@@ -246,17 +246,18 @@ representation optimizations.
 
 ### Type selection
 
-| Type                | Role                     | Important behavior                                                  |
-| ------------------- | ------------------------ | ------------------------------------------------------------------- |
-| `RawStringSource`   | text leaf                | no mappings; use `from_static` for literals                         |
-| `RawBufferSource`   | binary leaf              | exact bytes; lazy lossy rope view                                   |
-| `OriginalSource`    | mapped text leaf         | lazily creates token-like or line mappings                          |
-| `SourceMapSource`   | existing/nested map      | shares one map or composes outer and inner maps                     |
-| `DevToolCodeSource` | generated code + comment | shared code and comment; no mappings; edits use ReplaceSource       |
-| `DevToolMapSource`  | external map JSON        | retains the original map and serializes JSON on demand              |
-| `ConcatSource`      | ordered composition      | flattens nested concats, merges adjacent raw strings, remaps tables |
-| `ReplaceSource`     | byte-range transform     | maintains sorted edits and repairs mappings                         |
-| `CachedSource`      | memoization wrapper      | owns cross-call memoized state                                      |
+| Type                  | Role                     | Important behavior                                                  |
+| --------------------- | ------------------------ | ------------------------------------------------------------------- |
+| `RawStringSource`     | text leaf                | no mappings; use `from_static` for literals                         |
+| `RawBufferSource`     | binary leaf              | exact bytes; lazy lossy rope view                                   |
+| `OriginalSource`      | mapped text leaf         | lazily creates token-like or line mappings                          |
+| `SourceMapSource`     | existing/nested map      | shares one map or composes outer and inner maps                     |
+| `DevToolCodeSource`   | generated code + comment | shared code and comment; no mappings; edits use ReplaceSource       |
+| `RawRegularMapSource` | external map JSON        | retains the original map and serializes JSON on demand              |
+| `RawIndexMapSource`   | external index map JSON  | retains encoded metadata and shares original text                   |
+| `ConcatSource`        | ordered composition      | flattens nested concats, merges adjacent raw strings, remaps tables |
+| `ReplaceSource`       | byte-range transform     | maintains sorted edits and repairs mappings                         |
+| `CachedSource`        | memoization wrapper      | owns cross-call memoized state                                      |
 
 Important implementation details:
 
@@ -272,13 +273,19 @@ Important implementation details:
   discarded source contents, or the entire unminified chunk alive.
   The wrapper is only for generated text. Buffer assets have no source map and pass through
   DevTool unchanged, including on cache hits. RCH scans code through rope chunks so edit offsets use the same text.
-- `DevToolMapSource` is the JSON asset itself, so `map()` returns `None`. It retains the
+- `RawRegularMapSource` is the JSON asset itself, so `map()` returns `None`. It retains the
   original `SourceMap` without interning, deduplicating, or rewriting
   `sourcesContent`. `source()`, `buffer()`, and successful `to_writer()` calls cache only the
   serialized byte length, so a later `size()` need not serialize the map again.
   Rope APIs expose borrowed JSON fragments. Hashing and scanning bare maps use the SIMD writer.
   Persistent cache stores fields directly, including empty arrays. For external `noSources` maps,
   detach remaining metadata so it cannot keep removed source contents alive.
+- `RawIndexMapSource` encodes section offsets and mapping fields once, retaining only that
+  JSON metadata and the shared `sourcesContent` arrays. The array insertion offsets refer to the
+  metadata bytes. Rope consumers borrow fragments, and the writer serializes arrays directly.
+  Persistent cache preserves this representation. Index maps without original text and index maps
+  whose filenames hash the map contents keep compact raw JSON. The compiler's filesystem write
+  still requests a contiguous buffer.
 - RCH scans the two devtool outputs (also behind ReplaceSource/CachedSource) with the bounded
   streaming matcher. Unchanged assets keep their source graph. Changed code, comments and map
   JSON are wrapped in ordinary ReplaceSource; both the hash input without own hashes and the

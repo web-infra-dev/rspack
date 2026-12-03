@@ -16,8 +16,8 @@ use rspack_core::{
   cache::CachedSourceMapDevToolPluginEntry,
   legacy_cache::persistent::occasion::SourceMapDevToolPluginCache,
   rspack_sources::{
-    BoxSource, DevToolCodeSource, DevToolMapSource, IndexSourceMap, MapOptions, RawStringSource,
-    Source, SourceExt, SourceMap, update_content_hash,
+    BoxSource, DevToolCodeSource, IndexSourceMap, MapOptions, RawIndexMapSource,
+    RawRegularMapSource, RawStringSource, Source, SourceExt, SourceMap, update_content_hash,
   },
 };
 use rspack_error::{Result, ToStringResultToRspackResultExt, error};
@@ -973,7 +973,7 @@ impl SourceMapDevToolPlugin {
       source_references,
     );
     if self.no_sources && self.source_map_filename.is_some() {
-      // External regular maps retain their metadata in DevToolMapSource.
+      // External regular maps retain their metadata in RawRegularMapSource.
       source_map.shrink_to_fit();
     }
   }
@@ -1103,16 +1103,23 @@ impl SourceMapDevToolPlugin {
     };
 
     if let Some(source_map_filename_config) = &plugin.source_map_filename {
-      let dev_tool_map_source = match source_map {
-        AssetMap::Regular(map) => DevToolMapSource::new(map).boxed(),
-        AssetMap::Index(map) => RawStringSource::from(
+      let chunk = file_to_chunk.get(asset_filename.as_ref());
+      let hash_map_contents =
+        chunk.is_some() && source_map_filename_config.has_content_hash_placeholder();
+      let map_source = match source_map {
+        AssetMap::Regular(map) => RawRegularMapSource::new(map).boxed(),
+        // Serialize once when both filename hashing and emit need the JSON.
+        AssetMap::Index(map) if hash_map_contents => RawStringSource::from(
           map
             .to_json(Some(asset_filename_ref), debug_id.as_deref())
             .to_rspack_result()?,
         )
         .boxed(),
+        AssetMap::Index(map) => {
+          RawIndexMapSource::from_index_map(map, asset_filename_ref, debug_id.as_deref())
+            .to_rspack_result()?
+        }
       };
-      let chunk = file_to_chunk.get(asset_filename.as_ref());
       let filename = match &plugin.file_context {
         Some(file_context) => Cow::Owned(
           Path::new(asset_filename.as_ref())
@@ -1123,15 +1130,14 @@ impl SourceMapDevToolPlugin {
         None => Cow::Borrowed(asset_filename.as_ref()),
       };
 
-      let content_hash_digest =
-        if chunk.is_some() && source_map_filename_config.has_content_hash_placeholder() {
-          let mut hasher = RspackHasher::from(&compilation.options.output);
-          update_content_hash(&dev_tool_map_source, &mut hasher);
-          let digest = hasher.digest(&compilation.options.output.hash_digest);
-          Some(digest)
-        } else {
-          None
-        };
+      let content_hash_digest = if hash_map_contents {
+        let mut hasher = RspackHasher::from(&compilation.options.output);
+        update_content_hash(&map_source, &mut hasher);
+        let digest = hasher.digest(&compilation.options.output.hash_digest);
+        Some(digest)
+      } else {
+        None
+      };
 
       let data = PathData::default().filename(&filename);
       let data = match chunk {
@@ -1206,8 +1212,7 @@ impl SourceMapDevToolPlugin {
         // set source map asset version to be the same as the target asset
         source_map_asset_info.version = asset.info.version.clone();
       }
-      let source_map_asset =
-        CompilationAsset::new(Some(dev_tool_map_source), source_map_asset_info);
+      let source_map_asset = CompilationAsset::new(Some(map_source), source_map_asset_info);
       Ok(MappedAsset {
         asset: (asset_filename, asset),
         source_map: Some((source_map_filename.clone(), source_map_asset)),
