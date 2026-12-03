@@ -32,6 +32,22 @@ it('resolves a mapped position after a UTF-16 surrogate pair', async () => {
   const lines = prefix.split('\n');
   const consumer = await new SourceMapConsumer(map);
   try {
+    if (EXPECT_INDEXED_MAP) {
+      const generatedOnly = map.sections.filter(
+        (section) => section.map.sources.length === 0,
+      );
+      expect(generatedOnly.length).toBeGreaterThan(0);
+      for (const section of generatedOnly) {
+        expect(section.offset.column).toBeGreaterThan(0);
+        expect(section.map.mappings).toBe('A');
+        expect(
+          consumer.originalPositionFor({
+            line: section.offset.line + 1,
+            column: section.offset.column,
+          }).source,
+        ).toBeNull();
+      }
+    }
     const original = consumer.originalPositionFor({
       line: lines.length,
       column: lines.at(-1).length,

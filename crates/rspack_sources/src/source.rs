@@ -520,13 +520,20 @@ impl SourceMap {
   }
   /// Set the shared source names.
   pub fn set_sources<T: Into<BytesStr>>(&mut self, sources: impl IntoIterator<Item = T>) {
-    self.sources = shared_slice(
+    self.set_sources_exact(
       sources
         .into_iter()
         .map(Into::into)
         .collect::<Vec<_>>()
         .into_iter(),
     );
+  }
+  /// Set the shared source names from an iterator with a known length.
+  pub fn set_sources_exact<T: Into<BytesStr>>(
+    &mut self,
+    sources: impl ExactSizeIterator<Item = T>,
+  ) {
+    self.sources = shared_slice(sources.map(Into::into));
   }
   /// Get a source name by index.
   pub fn get_source(&self, index: usize) -> Option<&str> {

@@ -205,7 +205,7 @@ struct SourceMapTask {
   pub asset_filename: Arc<str>,
   pub source: BoxSource,
   pub source_map: AssetMap,
-  pub unresolved_source_map_path: Option<Utf8PathBuf>,
+  pub unresolved_source_map_path: Option<Arc<Utf8Path>>,
   pub source_references: Vec<SourceReference>,
 }
 
@@ -266,15 +266,12 @@ impl SourceName {
 #[derive(Debug, Clone)]
 struct SourceNameWithBaseUrl {
   source_name: SourceName,
-  unresolved_source_map_path: Option<Utf8PathBuf>,
+  unresolved_source_map_path: Option<Arc<Utf8Path>>,
 }
 
 impl SourceNameWithBaseUrl {
-  fn new(source_name: String, unresolved_source_map_path: Option<Utf8PathBuf>) -> Self {
-    let source_name = SourceName::new(
-      source_name,
-      unresolved_source_map_path.as_ref().map(|p| p.as_path()),
-    );
+  fn new(source_name: String, unresolved_source_map_path: Option<Arc<Utf8Path>>) -> Self {
+    let source_name = SourceName::new(source_name, unresolved_source_map_path.as_deref());
     Self {
       source_name,
       unresolved_source_map_path,
@@ -394,7 +391,7 @@ impl SourceMapDevToolPlugin {
     compilation: &Compilation,
     output_path: &Utf8Path,
     asset_filename: &str,
-  ) -> Result<Option<Utf8PathBuf>> {
+  ) -> Result<Option<Arc<Utf8Path>>> {
     match self.source_map_filename.as_ref() {
       Some(template) => {
         let filename = match &self.file_context {
@@ -410,9 +407,9 @@ impl SourceMapDevToolPlugin {
         let data = PathData::default().filename(&filename);
         // The SourceMapDevToolPlugin 'filename' option is a plain string
         let filename = compilation.get_asset_path(template, data).await?;
-        Ok(Some(output_path.node_join(filename.as_str())))
+        Ok(Some(output_path.node_join(filename.as_str()).into()))
       }
-      None => Ok(Some(output_path.node_join(asset_filename))),
+      None => Ok(Some(output_path.node_join(asset_filename).into())),
     }
   }
 
@@ -684,7 +681,7 @@ impl SourceMapDevToolPlugin {
                   template,
                   &compilation.options.output,
                   &namespace,
-                  unresolved_source_map_path.as_ref().map(|p| p.as_path()),
+                  unresolved_source_map_path.as_deref(),
                 );
                 source_name_entries.push((
                   source_reference.clone(),
@@ -755,7 +752,7 @@ impl SourceMapDevToolPlugin {
                   f,
                   &compilation.options.output,
                   &plugin.namespace,
-                  unresolved_source_map_path.as_ref().map(|p| p.as_path()),
+                  unresolved_source_map_path.as_deref(),
                 )
                 .await?;
                 source_name_entries.push((
@@ -854,7 +851,7 @@ impl SourceMapDevToolPlugin {
             s,
             output_options,
             self.namespace.as_str(),
-            unresolved_source_map_path.as_ref().map(|p| p.as_path()),
+            unresolved_source_map_path.as_deref(),
           )
         }
         ModuleFilenameTemplate::Fn(f) => {
@@ -864,15 +861,13 @@ impl SourceMapDevToolPlugin {
             f,
             output_options,
             self.namespace.as_str(),
-            unresolved_source_map_path.as_ref().map(|p| p.as_path()),
+            unresolved_source_map_path.as_deref(),
           )
           .await?
         }
       };
-      let mut new_source_name = SourceName::new(
-        new_source_name,
-        unresolved_source_map_path.as_ref().map(|p| p.as_path()),
-      );
+      let mut new_source_name =
+        SourceName::new(new_source_name, unresolved_source_map_path.as_deref());
 
       if used_names_set.insert(new_source_name.clone()) {
         source_name_entry.source_name = new_source_name;
@@ -977,6 +972,10 @@ impl SourceMapDevToolPlugin {
       source_map_path,
       source_references,
     );
+    if self.no_sources && self.source_map_filename.is_some() {
+      // External regular maps retain their metadata in DevToolMapSource.
+      source_map.shrink_to_fit();
+    }
   }
 
   fn update_source_map_sources(
@@ -987,7 +986,7 @@ impl SourceMapDevToolPlugin {
     source_map_path: Option<&Utf8Path>,
     source_references: &[SourceReference],
   ) {
-    source_map.set_sources(source_references.iter().map(|source_reference| {
+    source_map.set_sources_exact(source_references.iter().map(|source_reference| {
       reference_to_source_name_mapping
         .get(source_reference)
         .unwrap_or_else(|| {
@@ -1021,11 +1020,6 @@ impl SourceMapDevToolPlugin {
 
     if self.no_sources {
       source_map.set_sources_content(vec![]);
-      if self.source_map_filename.is_some() {
-        // External maps retain their metadata in MappingSource. Inline maps
-        // are serialized and dropped immediately, so they need no compaction.
-        source_map.shrink_to_fit();
-      }
     }
   }
 
@@ -1039,7 +1033,7 @@ impl SourceMapDevToolPlugin {
     asset_filename: Arc<str>,
     source: BoxSource,
     mut source_map: AssetMap,
-    unresolved_source_map_path: Option<Utf8PathBuf>,
+    unresolved_source_map_path: Option<Arc<Utf8Path>>,
     source_references: Vec<SourceReference>,
   ) -> Result<MappedAsset> {
     // Generate debug ID and serialize source map

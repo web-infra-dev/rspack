@@ -1,5 +1,6 @@
 use std::any::Any;
 
+use bytes_str::BytesStr;
 use rayon::prelude::*;
 use serde::Serialize;
 
@@ -71,12 +72,28 @@ impl IndexSourceMap {
 
   /// Serialize an index map with optional asset metadata supplied by the caller.
   pub fn to_json(&self, file: Option<&str>, debug_id: Option<&str>) -> Result<String> {
-    Ok(simd_json::to_string(&IndexSourceMapJson {
-      version: 3,
-      file,
-      debug_id,
-      sections: self.sections(),
-    })?)
+    // Include space for each section's offset and the outer map fields.
+    let capacity = 64
+      + file.map_or(0, str::len)
+      + debug_id.map_or(0, str::len)
+      + self
+        .sections
+        .iter()
+        .map(|section| 60 + section.map.json_size_hint())
+        .sum::<usize>();
+    let mut buffer = Vec::with_capacity(capacity);
+    simd_json::to_writer(
+      &mut buffer,
+      &IndexSourceMapJson {
+        version: 3,
+        file,
+        debug_id,
+        sections: self.sections(),
+      },
+    )?;
+    // SAFETY: simd-json always produces valid UTF-8 JSON.
+    #[allow(unsafe_code)]
+    Ok(unsafe { String::from_utf8_unchecked(buffer) })
   }
 }
 
@@ -159,11 +176,13 @@ fn collect_sections(source: &dyn Any, options: &MapOptions) -> Option<Vec<Source
       active = true;
       mapped_sections += 1;
     } else if active {
-      // End queries into the previous child's mappings at the start of generated-only text.
-      sections.push(SourceMapSection {
-        offset,
-        map: SourceMap::new("".into(), vec![], vec![], vec![]),
-      });
+      // A same-line gap needs a generated-only segment to end the previous mapping.
+      if offset.column != 0 {
+        sections.push(SourceMapSection {
+          offset,
+          map: SourceMap::new(BytesStr::from_static("A"), vec![], vec![], vec![]),
+        });
+      }
       active = false;
     }
     offset.append(end);
