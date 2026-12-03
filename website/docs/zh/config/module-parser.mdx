@@ -1321,19 +1321,25 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `true`
 
-启用或禁用对本地 CSS container 名称及其使用处的重命名，例如 `container-name`、`container` 和 `@container`。
+`container` 控制 Rspack 是否重命名 CSS Module 中通过 `container` 或 `container-name` 声明的局部容器名。
 
-```js title="rspack.config.mjs"
-export default {
-  module: {
-    parser: {
-      'css/auto': {
-        container: true,
-      },
-    },
-  },
-};
+默认开启时，Rspack 会同时改写容器声明和同一模块中匹配该容器的 `@container` 查询。例如，项目 `app` 在开发模式下编译时，两处 `panel` 都会加上相同的前缀。
+
+```diff title="layout.module.css"
+ section {
+-  container: panel / inline-size;
++  container: app-layout_module_css-panel / inline-size;
+ }
+
+-@container panel (min-width: 400px) {
++@container app-layout_module_css-panel (min-width: 400px) {
+   h2 {
+     color: red;
+   }
+ }
 ```
+
+如果子组件在另一个 CSS Module 中使用 `@container panel`，这个查询会保留原名，匹配不到父组件的容器。将 `container` 设为 `false`，父子组件就能共用 `panel` 这个名字。
 
 ### ["css/auto"].dashedIdents
 
@@ -1342,20 +1348,19 @@ export default {
 
 `dashedIdents` 控制 Rspack 是否重命名 CSS Module 中声明的自定义属性。
 
-以 `button.module.css` 为例，保留默认值 `true` 并将 `localIdentName` 设为 `demo-[local]` 时，编译前后的 CSS 如下。
+以项目 `app` 为例，`button.module.css` 在开发模式下的编译结果如下。
 
 ```diff title="button.module.css"
--.button {
+ button {
 -  --accent: red;
 -  color: var(--accent);
-+.demo-button {
-+  --demo-accent: red;
-+  color: var(--demo-accent);
++  --app-button_module_css-accent: red;
++  color: var(--app-button_module_css-accent);
    background: var(--surface);
  }
 ```
 
-模块中声明了 `--accent`，因此 Rspack 会同时改写它的声明和 `var(--accent)` 中的引用。如果模块中还有 `@property --accent` 规则，规则里的属性名也会随之改变。`--surface` 在本模块中只有引用，因此保留原名。
+Rspack 会同时改写 `--accent` 的声明和 `var(--accent)` 中的引用。如果模块中还有 `@property --accent` 规则，规则里的属性名也会随之改变。`--surface` 在本模块中只有引用，因此保留原名。
 
 如果需要在其他样式表或 JavaScript 中按原名使用 `--accent`，可以将 `dashedIdents` 设为 `false`。
 
