@@ -1,18 +1,25 @@
-import { rspack } from '@rspack/core';
+import { rspack, type DevTool, type RspackOptions } from '@rspack/core';
 
-export default {
+const devtools = [
+  'source-map',
+  'index-source-map',
+  'index-source-map-debugids',
+  'hidden-nosources-index-source-map',
+] satisfies DevTool[];
+
+export default devtools.map((devtool, index): RspackOptions => ({
   mode: 'development',
   target: 'node',
-  cache: false,
-  devtool: 'source-map',
+  devtool,
   node: { __dirname: false },
   externals: { 'source-map': 'commonjs source-map' },
-  output: { filename: 'bundle.js' },
   plugins: [
     new rspack.DefinePlugin({
-      EXPECT_INDEXED_MAP: JSON.stringify(
-        process.env.RSPACK_EXPERIMENTAL_INDEXED_SOURCE_MAPS === '1',
-      ),
+      BUNDLE_FILENAME: JSON.stringify(`bundle${index}.js`),
+      EXPECT_INDEXED_MAP: JSON.stringify(devtool.includes('index-source-map')),
+      EXPECT_HIDDEN_MAP: JSON.stringify(devtool.startsWith('hidden-')),
+      EXPECT_NO_SOURCES: JSON.stringify(devtool.includes('nosources')),
+      EXPECT_DEBUG_ID: JSON.stringify(devtool.endsWith('-debugids')),
     }),
   ],
-};
+}));

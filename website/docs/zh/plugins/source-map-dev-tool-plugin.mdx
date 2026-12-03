@@ -142,6 +142,13 @@ https://example.com/project/sourcemaps/bundle-[hash].js.map
 
 指示是否使用 column mapping。
 
+### indexed
+
+- **类型：** `boolean`
+- **默认值：** `false`
+
+对于包含列映射的外部 source map，优先使用 indexed 格式。输出 CSS source map、模块文件名模板为函数，或产物的独立映射段不足两个时，Rspack 会使用普通 source map。
+
 ### noSources
 
 - **类型：** `boolean`

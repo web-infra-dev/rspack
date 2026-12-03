@@ -1,3 +1,3 @@
 export function mapped() {
-  return '🚀' + globalThis.__indexedMapFixtureValue;
+  const prefix = '🚀'; return prefix + globalThis.__indexedMapFixtureValue;
 }

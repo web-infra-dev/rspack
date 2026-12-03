@@ -135,7 +135,13 @@ export default {
 
 `debugids` 基于 [TC39 Debug ID 提案](https://github.com/tc39/ecma426/blob/main/proposals/debug-id.md)，为 source map 添加 `debugId`。例如，使用 `source-map-debugids` 时，Rspack 还会在对应的输出资源中添加匹配的 `//# debugId` 注释，便于错误监控工具关联构建产物与 source map。
 
-Rspack 会校验修饰符的顺序，格式必须为 `[inline-|hidden-|eval-][nosources-][cheap-[module-]]source-map[-debugids]`。其中 `inline`、`hidden` 和 `eval` 互斥，`module` 只能跟在 `cheap` 之后，`debugids` 位于末尾。
+### `index`
+
+`devtool: 'index-source-map'` 优先为 JavaScript 输出外部 indexed source map。Indexed source map 通过 `sections` 数组记录各段映射及其在生成代码中的偏移量。JavaScript 产物的独立映射段不足两个、模块文件名模板为函数，或输出 CSS source map 时，Rspack 会生成普通 source map。
+
+支持的修饰符顺序为 `[hidden-][nosources-]index-source-map[-debugids]`。
+
+其他 source map 值遵循 `[inline-|hidden-|eval-][nosources-][cheap-[module-]]source-map[-debugids]`。其中 `inline`、`hidden` 和 `eval` 互斥，`module` 只能跟在 `cheap` 之后，`debugids` 位于末尾。
 
 ## 相关配置
 

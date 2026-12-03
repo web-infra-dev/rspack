@@ -10,9 +10,9 @@ use futures::future::BoxFuture;
 use itertools::Itertools;
 use regex::Regex;
 use rspack_core::{
-  AssetInfo, CacheCount, CacheFacade, CacheOptions, CacheValue, Chunk, ChunkUkey, Compilation,
-  CompilationAsset, CompilationParams, CompilationProcessAssets, CompilerCompilation, Etag,
-  Filename, Logger, PathData, Plugin,
+  AssetInfo, CacheCount, CacheFacade, CacheValue, Chunk, ChunkUkey, Compilation, CompilationAsset,
+  CompilationParams, CompilationProcessAssets, CompilerCompilation, Etag, Filename, Logger,
+  PathData, Plugin,
   cache::CachedSourceMapDevToolPluginEntry,
   legacy_cache::persistent::occasion::SourceMapDevToolPluginCache,
   rspack_sources::{
@@ -161,6 +161,8 @@ pub struct SourceMapDevToolPluginOptions {
   pub filename: Option<String>,
   // Decide whether to ignore source files that match the specified value in the SourceMap.
   pub ignore_list: Option<AssetConditions>,
+  // Prefer indexed maps for eligible external JavaScript source maps.
+  pub indexed: bool,
   // Indicates whether SourceMaps from loaders should be used (defaults to true).
   pub module: bool,
   // Generator string or function to create identifiers of modules for the 'sources' array in the SourceMap.
@@ -306,6 +308,7 @@ pub(crate) struct MappedAsset {
 pub struct SourceMapDevToolPlugin {
   source_map_filename: Option<Filename>,
   ignore_list: Option<AssetConditions>,
+  indexed: bool,
   #[debug(skip)]
   source_mapping_url_comment: Option<SourceMappingUrlComment>,
   file_context: Option<String>,
@@ -334,6 +337,7 @@ impl SourceMapDevToolPlugin {
       file_context,
       filename,
       ignore_list,
+      indexed,
       module,
       module_filename_template,
       namespace,
@@ -363,6 +367,7 @@ impl SourceMapDevToolPlugin {
     Self::new_inner(
       source_map_filename,
       ignore_list,
+      indexed,
       source_mapping_url_comment,
       file_context,
       module_filename_template,
@@ -606,11 +611,7 @@ impl SourceMapDevToolPlugin {
       .module_filename_template
       .as_ref()
       .unwrap_or(default_module_filename_template);
-    let indexed = self.source_map_filename.is_some()
-      && map_options.columns
-      && matches!(compilation.options.cache, CacheOptions::Disabled)
-      && std::env::var_os("RSPACK_EXPERIMENTAL_INDEXED_SOURCE_MAPS")
-        .is_some_and(|value| value == "1");
+    let indexed = self.indexed && self.source_map_filename.is_some() && map_options.columns;
 
     let results: Vec<Result<Option<TaskAndSourceNames>>> = match module_filename_template {
       ModuleFilenameTemplate::String(template) => rspack_parallel::scope::<

@@ -11,16 +11,24 @@ it('resolves a mapped position after a UTF-16 surrogate pair', async () => {
     Reflect.deleteProperty(globalThis, '__indexedMapFixtureValue');
   }
 
-  const filename = join(__dirname, 'bundle.js');
+  const filename = join(__dirname, BUNDLE_FILENAME);
   const code = readFileSync(filename, 'utf8');
   const map = JSON.parse(readFileSync(filename + '.map', 'utf8'));
   expect(Array.isArray(map.sections)).toBe(EXPECT_INDEXED_MAP);
+  expect(/^\/\/# sourceMappingURL=/m.test(code)).toBe(!EXPECT_HIDDEN_MAP);
+  if (EXPECT_NO_SOURCES) {
+    for (const section of map.sections) {
+      expect(section.map.sourcesContent).toBeUndefined();
+    }
+  }
+  if (EXPECT_DEBUG_ID) {
+    expect(map.debugId).toEqual(expect.any(String));
+    expect(code).toContain(`//# debugId=${map.debugId}`);
+  }
 
-  const match = /return ['"]🚀['"] \+ globalThis\.__indexedMapFixtureValue/.exec(
-    code,
-  );
+  const match = /return prefix \+ globalThis\.__indexedMapFixtureValue/.exec(code);
   expect(match).not.toBeNull();
-  const prefix = code.slice(0, match.index + match[0].indexOf('globalThis'));
+  const prefix = code.slice(0, match.index);
   const lines = prefix.split('\n');
   const consumer = await new SourceMapConsumer(map);
   try {
@@ -30,7 +38,7 @@ it('resolves a mapped position after a UTF-16 surrogate pair', async () => {
     });
     expect(original.source).toMatch(/\/mapped\.js$/);
     expect(original.line).toBe(2);
-    expect(original.column).toBe(16);
+    expect(original.column).toBe("  const prefix = '🚀'; ".length);
   } finally {
     consumer.destroy();
   }
