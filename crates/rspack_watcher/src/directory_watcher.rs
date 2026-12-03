@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use std::{
   sync::{
     Arc,
@@ -47,20 +49,13 @@ pub struct DirectoryWatcher {
   /// (either absent child contexts waiting to appear or explicit directory symlinks).
   pub(crate) parent_watch_targets: InternedPathSet,
   /// Whether this directory watcher registered itself in its parent's `parent_watch_targets`.
-  #[allow(dead_code)]
   pub(crate) watching_parent: bool,
   /// True until the first directory scan completes for this directory.
-  #[allow(dead_code)]
   pub(crate) initial_scan: bool,
-  #[allow(dead_code)]
   pub(crate) initial_scan_finished: u64,
-  #[allow(dead_code)]
   pub(crate) scanning: bool,
-  #[allow(dead_code)]
   pub(crate) active_target_scans: u32,
-  #[allow(dead_code)]
   pub(crate) scan_again: bool,
-  #[allow(dead_code)]
   pub(crate) scan_again_initial: bool,
   pub(crate) scan_generation: u64,
   pub(crate) cancel_flag: Arc<AtomicBool>,
@@ -131,7 +126,6 @@ impl DirectoryWatcher {
     self.has_explicit_directory_sub() || self.parent_context.is_some()
   }
 
-  #[allow(dead_code)]
   pub(crate) fn has_file_sub(&self, path: &InternedPath) -> bool {
     self
       .watchers
@@ -139,7 +133,6 @@ impl DirectoryWatcher {
       .is_some_and(|subs| subs.iter().any(|sub| sub.kind == WatcherSubKind::File))
   }
 
-  #[allow(dead_code)]
   pub(crate) fn has_missing_sub(&self, path: &InternedPath) -> bool {
     self
       .watchers
@@ -147,7 +140,6 @@ impl DirectoryWatcher {
       .is_some_and(|subs| subs.iter().any(|sub| sub.kind == WatcherSubKind::Missing))
   }
 
-  #[allow(dead_code)]
   pub(crate) fn has_file_or_missing_sub(&self, path: &InternedPath) -> bool {
     self.watchers.get(path).is_some_and(|subs| {
       subs
@@ -156,7 +148,6 @@ impl DirectoryWatcher {
     })
   }
 
-  #[allow(dead_code)]
   pub(crate) fn min_directory_start_time(&self) -> Option<u64> {
     self
       .watchers
@@ -194,19 +185,16 @@ impl DirectoryWatcher {
     self.scan_notify.notify_waiters();
   }
 
-  #[allow(dead_code)]
   pub(crate) fn is_scan_active(&self) -> bool {
     self.scanning || self.active_target_scans > 0
   }
 
-  #[allow(dead_code)]
   pub(crate) fn record_live_update(&mut self, path: &InternedPath) {
     if self.is_scan_active() {
       self.live_updated_during_scan.insert(path.clone());
     }
   }
 
-  #[allow(dead_code)]
   pub(crate) fn begin_target_scan(&mut self) {
     if !self.scanning && self.active_target_scans == 0 {
       self.live_updated_during_scan.clear();
@@ -214,7 +202,6 @@ impl DirectoryWatcher {
     self.active_target_scans += 1;
   }
 
-  #[allow(dead_code)]
   pub(crate) fn finish_target_scan(&mut self, generation: u64) {
     if self.scan_generation == generation {
       self.active_target_scans = self.active_target_scans.saturating_sub(1);
@@ -377,7 +364,6 @@ impl DirectoryWatcher {
 
   /// Drop context-only file records when `nested_watching` transitions to false,
   /// keeping any records still owned by explicit `watchers` or `parent_watch_targets`.
-  #[allow(dead_code)]
   pub(crate) fn clear_context_only_records(&mut self) -> Vec<InternedPath> {
     let removed_dirs: Vec<_> = self.directories.drain().collect();
     self.directory_safe_times.clear();
@@ -391,7 +377,6 @@ impl DirectoryWatcher {
     removed_dirs
   }
 
-  #[allow(dead_code)]
   pub(crate) fn reset_if_unowned(&mut self, detach_parent: &mut bool) -> bool {
     if self.has_any_owner() {
       return false;
