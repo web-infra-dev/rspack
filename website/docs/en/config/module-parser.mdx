@@ -1303,9 +1303,9 @@ export default {
 - **Type:** `boolean`
 - **Default:** `true`
 
-`customIdents` controls whether Rspack renames local CSS identifiers such as counter styles (`@counter-style`) and font palettes (`@font-palette-values`) in a CSS Module.
+`customIdents` controls whether Rspack renames counter styles (`@counter-style`), font palettes (`@font-palette-values`), and other custom names in a CSS Module.
 
-For example, Rspack rewrites both the `@counter-style` name and its use in `list-style-type`. A development build of a project named `app` produces the following CSS.
+In this example, `@counter-style thumbs` defines a counter style that uses 👍 as the list marker. The list selects that style with `list-style-type: thumbs`. In a development build of a project named `app`, Rspack renames `thumbs` in both places.
 
 ```diff title="list.module.css"
 -@counter-style thumbs {
@@ -1322,7 +1322,7 @@ For example, Rspack rewrites both the `@counter-style` name and its use in `list
 
 Set `customIdents` to `false` to keep the name `thumbs` available to other stylesheets.
 
-For view transitions, `customIdents` controls names such as `hero` in `view-transition-name: hero`. Names starting with `--`, such as `--hero`, follow [`dashedIdents`](#cssautodashedidents). Rspack 2.3.5 and earlier preserve view transition names.
+For view transitions, `customIdents` controls whether Rspack renames `hero` in `view-transition-name: hero`. For a name starting with `--`, such as `--hero`, use [`dashedIdents`](#cssautodashedidents). Rspack 2.3.5 and earlier leave both names unchanged.
 
 ### ["css/auto"].container
 
@@ -1372,8 +1372,6 @@ Rspack renames `--accent` in both the declaration and `var(--accent)`. If the mo
 
 Set `dashedIdents` to `false` if you need to use `--accent` by its original name in another stylesheet or in JavaScript.
 
-For view transitions, `dashedIdents` also controls names that start with `--`, such as `view-transition-name: --hero`. See [`customIdents`](#cssautocustomidents) for names such as `hero`.
-
 ```js title="rspack.config.mjs"
 export default {
   module: {
@@ -1385,6 +1383,8 @@ export default {
   },
 };
 ```
+
+For view transition names starting with `--`, such as `--hero` in `view-transition-name: --hero`, `dashedIdents` also controls renaming. See [`customIdents`](#cssautocustomidents) for other names such as `hero` and for version details.
 
 ### ["css/auto"].function
 
