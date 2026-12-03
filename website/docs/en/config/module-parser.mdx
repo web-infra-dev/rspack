@@ -1401,19 +1401,24 @@ export default {
 - **Type:** `boolean`
 - **Default:** `true`
 
-Enable or disable renaming local CSS grid line and area names and their usages, such as `grid-template-areas`, `grid-area`, and `grid-row`.
+`grid` controls whether Rspack renames local grid areas and grid lines in a CSS Module.
 
-```js title="rspack.config.mjs"
-export default {
-  module: {
-    parser: {
-      'css/auto': {
-        grid: true,
-      },
-    },
-  },
-};
+By default, Rspack updates both the area names in `grid-template-areas` and their uses in `grid-area` in the same module. Here is the development output for a project named `app`.
+
+```diff title="layout.module.css"
+ section {
+   display: grid;
+-  grid-template-areas: "sidebar main";
++  grid-template-areas: "app-layout_module_css-sidebar app-layout_module_css-main";
+ }
+
+ aside {
+-  grid-area: sidebar;
++  grid-area: app-layout_module_css-sidebar;
+ }
 ```
+
+If a child component uses `grid-area: sidebar` in a separate CSS Module, it keeps the name `sidebar` and no longer matches the area declared by the parent. Set `grid` to `false` to share the original name across modules.
 
 ### ["css/auto"].pure
 
