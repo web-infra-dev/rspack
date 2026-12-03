@@ -454,6 +454,21 @@ impl ChunkGraph {
     source_type: SourceType,
     module_graph: &'module ModuleGraph,
   ) -> Vec<&'module dyn Module> {
+    self
+      .get_chunk_module_refs_by_source_type(chunk, source_type, module_graph)
+      .into_iter()
+      .map(ModuleRef::as_ref)
+      .collect()
+  }
+
+  /// Get chunk module refs by source type
+  /// returning empty vector if source type is `Runtime`
+  pub fn get_chunk_module_refs_by_source_type<'module>(
+    &self,
+    chunk: &ChunkUkey,
+    source_type: SourceType,
+    module_graph: &'module ModuleGraph,
+  ) -> Vec<&'module ModuleRef> {
     let chunk_graph_chunk = self.expect_chunk_graph_chunk(chunk);
     let source_types = &chunk_graph_chunk.source_types_by_module;
 
@@ -469,14 +484,14 @@ impl ChunkGraph {
           && let Some(module_source_types) = source_types.get(mid)
         {
           if module_source_types.contains(&source_type) {
-            module_graph.module_by_identifier(mid).map(|m| m.as_ref())
+            module_graph.module_by_identifier(mid)
           } else {
             None
           }
         } else {
           let module = module_graph.module_by_identifier(mid)?;
           if module.source_types(module_graph).contains(&source_type) {
-            Some(module.as_ref())
+            Some(module)
           } else {
             None
           }

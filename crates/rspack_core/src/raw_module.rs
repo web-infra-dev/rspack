@@ -12,10 +12,10 @@ use rspack_sources::{BoxSource, OriginalSource, RawStringSource, SourceExt};
 use rspack_util::source_map::{ModuleSourceMapConfig, SourceMapKind};
 
 use crate::{
-  BoxModule, BuildContext, BuildInfo, BuildMeta, CodeGenerationResultBuilder, Compilation,
-  ConnectionState, Context, DependenciesBlock, DependenciesBlockData, FactoryMetaStore, FreezeLock,
-  Module, ModuleCodeGenerationContext, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier,
-  ModuleType, NeedBuildContext, RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, SourceType,
+  BuildContext, BuildInfo, BuildMeta, CodeGenerationResultBuilder, Compilation, ConnectionState,
+  Context, DependenciesBlock, DependenciesBlockData, FactoryMetaStore, FreezeLock, Module,
+  ModuleCodeGenerationContext, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, ModuleType,
+  NeedBuildContext, RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, SourceType,
   impl_module_meta_info, module_declared_side_effect_free, module_update_hash,
 };
 
@@ -73,10 +73,6 @@ impl Identifiable for RawModule {
 impl DependenciesBlock for RawModule {
   fn dependencies_block(&self) -> &DependenciesBlockData {
     &self.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    &mut self.dependencies_block
   }
 }
 
@@ -159,11 +155,11 @@ impl Module for RawModule {
   }
 
   async fn build(
-    self: Box<Self>,
+    self: Arc<Self>,
     _build_context: Arc<BuildContext>,
     _compilation: Option<&Compilation>,
-  ) -> Result<BoxModule> {
-    Ok(BoxModule::new(self))
+  ) -> Result<()> {
+    Ok(())
   }
 }
 

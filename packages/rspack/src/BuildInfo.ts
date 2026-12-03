@@ -51,12 +51,13 @@ Object.defineProperty(binding.KnownBuildInfo.prototype, 'assets', {
   enumerable: true,
   configurable: true,
   get(this: binding.KnownBuildInfo): Record<string, Source> {
-    if (this[BUILD_INFO_ASSETS_SYMBOL][$assets]) {
-      return this[BUILD_INFO_ASSETS_SYMBOL][$assets];
+    const assetsBinding = this[BUILD_INFO_ASSETS_SYMBOL];
+    if (assetsBinding[$assets]) {
+      return assetsBinding[$assets];
     }
     const assets = new Proxy(Object.create(null), {
       ownKeys: () => {
-        return this[BUILD_INFO_ASSETS_SYMBOL].keys();
+        return assetsBinding.keys();
       },
       getOwnPropertyDescriptor() {
         return {
@@ -65,7 +66,7 @@ Object.defineProperty(binding.KnownBuildInfo.prototype, 'assets', {
         };
       },
     }) as Record<string, Source>;
-    Object.defineProperty(this[BUILD_INFO_ASSETS_SYMBOL], $assets, {
+    Object.defineProperty(assetsBinding, $assets, {
       enumerable: false,
       configurable: true,
       value: assets,

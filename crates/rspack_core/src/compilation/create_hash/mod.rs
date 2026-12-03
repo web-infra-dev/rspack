@@ -492,6 +492,7 @@ pub async fn runtime_modules_code_generation(compilation: &mut Compilation) -> R
               runtime: None,
               concatenation_scope: None,
               runtime_template: &mut runtime_template,
+              module: None,
             };
             let result = runtime_module
               .code_generation(&mut code_generation_context)

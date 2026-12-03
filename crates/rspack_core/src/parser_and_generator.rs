@@ -18,8 +18,8 @@ use crate::{
   CodeGenerationData, Compilation, CompilerOptions, ConcatenationScope, Context,
   DependencyCodeGenerationRef, DependencyId, DependencyLocation, DependencyRange,
   EvaluatedInlinableValue, FactoryMeta, GeneratorOptions, Module, ModuleCodeTemplate, ModuleGraph,
-  ModuleIdentifier, ModuleLayer, ModuleType, NormalModule, ParserOptions, RuntimeSpec, SourceType,
-  ValueCacheVersions,
+  ModuleIdentifier, ModuleLayer, ModuleRef, ModuleType, NormalModule, ParserOptions, RuntimeSpec,
+  SourceType, ValueCacheVersions,
 };
 
 #[derive(Debug)]
@@ -142,6 +142,7 @@ pub struct GenerateContext<'a> {
   pub module_generator_options: Option<&'a GeneratorOptions>,
   pub runtime: Option<&'a RuntimeSpec>,
   pub concatenation_scope: Option<&'a mut ConcatenationScope>,
+  pub module: Option<&'a ModuleRef>,
 }
 
 #[cacheable_dyn]
@@ -151,7 +152,7 @@ pub trait ParserAndGenerator: Send + Sync + Debug + AsAny {
   fn source_types(&self, module: &dyn Module, module_graph: &ModuleGraph) -> &[SourceType];
   /// Parse the source and return the dependencies and the ast or source
   async fn parse<'a>(
-    &mut self,
+    &self,
     parse_context: ParseContext<'a>,
   ) -> Result<TWithDiagnosticArray<ParseResult>>;
   /// Size of the original source

@@ -23,8 +23,8 @@ use rspack_cacheable::{
 };
 use rspack_core::{
   AsyncDependenciesBlock, BoxDependency, BuildInfo, BuildMeta, CompilerOptions, ConstDependency,
-  DependenciesBlock, Dependency, DependencyCodeGeneration, DependencyCodeGenerationRef,
-  DependencyId, DependencyLocation, DependencyRange, FactoryMeta, ImportMetaKnownProperties,
+  Dependency, DependencyCodeGeneration, DependencyCodeGenerationRef, DependencyId,
+  DependencyLocation, DependencyRange, FactoryMeta, ImportMetaKnownProperties,
   JavascriptParserCommonjsExportsOption, JavascriptParserOptions, ModuleIdentifier, ModuleLayer,
   ModuleType, ParseMeta, ResourceData, ResourceIdentifier, SideEffectsBailoutItemWithSpan,
   ValueCacheVersions,

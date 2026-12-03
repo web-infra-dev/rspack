@@ -26,7 +26,7 @@ use rspack_util::{
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
 pub type ModuleFilterFn =
-  Arc<dyn for<'a> Fn(CompilerId, &'a dyn Module) -> BoxFuture<'a, Result<bool>> + Send + Sync>;
+  Arc<dyn for<'a> Fn(CompilerId, &'a ModuleRef) -> BoxFuture<'a, Result<bool>> + Send + Sync>;
 
 pub(crate) fn should_assign_module_id_without_chunk(module: &dyn Module) -> bool {
   let build_meta = module.build_meta();
@@ -93,7 +93,7 @@ pub async fn get_used_module_ids_and_modules_with_async_filter(
     } else if (chunk_graph.get_number_of_module_chunks(module.identifier()) != 0
       || should_assign_module_id_without_chunk(module.as_ref()))
       && match filter {
-        Some(filter) => filter(compilation.compiler_id(), module.as_ref()).await?,
+        Some(filter) => filter(compilation.compiler_id(), module).await?,
         None => true,
       }
     {

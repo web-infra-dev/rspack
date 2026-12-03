@@ -64,8 +64,8 @@ thread_local! {
 }
 
 /// The caller must root `value` in the current handle scope for the entire borrow.
-/// Only shared access escapes; handle mutation uses Cell/RefCell, and core module
-/// mutation retains the existing loader-phase contract.
+/// Only shared access escapes; handle mutation uses RefCell, and core module
+/// mutation is gated by loader/hook write guards.
 pub(crate) unsafe fn unwrap<'a>(
   env: sys::napi_env,
   value: sys::napi_value,
@@ -114,7 +114,7 @@ pub(crate) fn to_jsobject(env: &Env, mut value: ModuleObject) -> Result<Object<'
       return Ok(None);
     };
     let object = unsafe { ToNapiValue::to_napi_value(env.raw(), &instance.reference)? };
-    if value.has_ptr() {
+    if value.has_scope() {
       instance.handle.set_direct_access(&mut value);
     }
     Ok(Some(Object::from_raw(env.raw(), object)))

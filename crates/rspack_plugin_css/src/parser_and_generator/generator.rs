@@ -519,7 +519,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       .collect::<Vec<_>>();
     self.render_ordered_css_sources(&mut walker, &mut builder, &render_conditions)?;
     Ok(json_stringify_str(
-      &builder.into_css_text(*self.module.get_source_map_kind()),
+      &builder.into_css_text(self.module.get_source_map_kind()),
     ))
   }
 
@@ -571,7 +571,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       render_conditions,
       self.css_build_info.has_charset,
     );
-    let css_text = json_stringify_str(&builder.into_css_text(*self.module.get_source_map_kind()));
+    let css_text = json_stringify_str(&builder.into_css_text(self.module.get_source_map_kind()));
     let css_expression = RUNTIME_PUBLIC_PATH_MATCHER.replace_with(&css_text, || {
       let public_path = self
         .generate_context

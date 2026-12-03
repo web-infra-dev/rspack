@@ -10,8 +10,8 @@ use rspack_core::{
   CodeGenerationDataPreservedAssetImport, CodeGenerationDataUrl,
   CodeGenerationPublicPathAutoReplace, Compilation, CompilationRenderManifest, CompilerOptions,
   DependencyType, Filename, GenerateContext, GeneratorOptions, JavascriptParserUrl,
-  ManifestAssetType, Module, ModuleArgument, ModuleGraph, NAMESPACE_OBJECT_EXPORT, NormalModule,
-  ParseContext, ParserAndGenerator, ParserOptions, PathData, Plugin, PublicPath,
+  ManifestAssetType, Module, ModuleArgument, ModuleGraph, ModuleRef, NAMESPACE_OBJECT_EXPORT,
+  NormalModule, ParseContext, ParserAndGenerator, ParserOptions, PathData, Plugin, PublicPath,
   RenderManifestEntry, ResourceData, RuntimeGlobals, RuntimeSpec, SourceType,
   rspack_sources::{BoxSource, RawStringSource, SourceExt},
 };
@@ -144,7 +144,7 @@ impl AssetParserAndGenerator {
     resource_data: &ResourceData,
     data_url: Option<&AssetGeneratorDataUrl>,
     source: &BoxSource,
-    module: &dyn Module,
+    module: &ModuleRef,
     compilation: &Compilation,
   ) -> Option<String> {
     let func_ctx = AssetGeneratorDataUrlFnCtx {
@@ -233,11 +233,12 @@ impl AssetParserAndGenerator {
   }
 
   fn get_source_file_name(&self, module: &NormalModule, compilation: &Compilation) -> String {
+    let match_resource = module.match_resource();
     let relative = make_paths_relative(
       compilation.options.context.as_ref(),
-      module
-        .match_resource()
-        .unwrap_or(module.resource_resolved_data())
+      match_resource
+        .as_deref()
+        .unwrap_or_else(|| module.resource_resolved_data())
         .resource(),
     );
     if let Some(stripped) = relative.strip_prefix("./") {
@@ -447,7 +448,7 @@ impl ParserAndGenerator for AssetParserAndGenerator {
   }
 
   async fn parse<'a>(
-    &mut self,
+    &self,
     parse_context: rspack_core::ParseContext<'a>,
   ) -> Result<rspack_error::TWithDiagnosticArray<rspack_core::ParseResult>> {
     let ParseContext {
@@ -549,7 +550,15 @@ impl ParserAndGenerator for AssetParserAndGenerator {
           let encoded_source: String;
 
           if let Some(custom_data_url) = self
-            .get_data_url(resource_data, data_url, source, module, compilation)
+            .get_data_url(
+              resource_data,
+              data_url,
+              source,
+              generate_context
+                .module
+                .expect("AssetParserAndGenerator requires ModuleRef"),
+              compilation,
+            )
             .await
           {
             encoded_source = custom_data_url;

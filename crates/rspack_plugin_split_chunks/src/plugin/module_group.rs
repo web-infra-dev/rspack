@@ -307,8 +307,7 @@ async fn process_name_requests(
         .map(|request| ChunkNameGetterFnCtx {
           module: module_graph
             .module_by_identifier(&request.module)
-            .expect("should have module")
-            .as_ref(),
+            .expect("should have module"),
           compilation,
           chunks: &request.chunks,
           cache_group_key: &cache_group.key,
@@ -1102,8 +1101,7 @@ impl SplitChunksPlugin {
 
       let module = module_graph
         .module_by_identifier(&module_identifier)
-        .expect("should have module")
-        .as_ref();
+        .expect("should have module");
       let mut used_exports_combinations = [None, None];
       let mut non_used_exports_combinations = [None, None];
 
@@ -1119,7 +1117,9 @@ impl SplitChunksPlugin {
         let is_match = if let Some(matches) = &native_matches {
           matches[cache_group_position].contains(module_index)
         } else {
-          if !is_default_module_type_filter(&cache_group.r#type) && !(cache_group.r#type)(module) {
+          if !is_default_module_type_filter(&cache_group.r#type)
+            && !(cache_group.r#type)(module.as_ref())
+          {
             continue;
           }
           if !is_default_module_layer_filter(&cache_group.layer) {
@@ -1313,7 +1313,7 @@ impl SplitChunksPlugin {
 
           merge_matched_item_into_module_group_map(
             MatchedItem {
-              module,
+              module: module.as_ref(),
               cache_group,
               cache_group_index: indexed_cache_group.cache_group_index,
               selected_chunks,

@@ -3,7 +3,6 @@ use rspack_core::BindingCell;
 
 use crate::{
   asset::AssetInfo,
-  build_info::Assets,
   compilation::{CodeGenerationResult, CodeGenerationResults, Sources},
 };
 
@@ -52,14 +51,5 @@ impl rspack_core::NapiAllocator for NapiAllocatorImpl {
   ) -> napi::Result<napi::sys::napi_value> {
     let code_generation_results = CodeGenerationResults::new(val.downgrade());
     unsafe { ToNapiValue::to_napi_value(env, code_generation_results) }
-  }
-
-  fn allocate_assets(
-    &self,
-    env: napi_env,
-    val: &BindingCell<rustc_hash::FxHashMap<String, rspack_core::CompilationAsset>>,
-  ) -> napi::Result<napi::sys::napi_value> {
-    let assets = Assets::new(val.downgrade());
-    unsafe { ToNapiValue::to_napi_value(env, assets) }
   }
 }

@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
-use rspack_core::{Compilation, Module};
+use rspack_core::{Compilation, ModuleRef};
 use rspack_error::Result;
 
 pub struct CacheGroupTestFnCtx<'a> {
   pub compilation: &'a Compilation,
-  pub module: &'a dyn Module,
+  pub module: &'a ModuleRef,
 }
 
 type CacheGroupTestFn =

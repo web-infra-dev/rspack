@@ -137,7 +137,7 @@ async fn revive_modules(
       continue;
     };
     if let Some(test) = &self.test
-      && !test(compilation.compiler_id(), module.as_ref()).await?
+      && !test(compilation.compiler_id(), module).await?
     {
       continue;
     }
@@ -198,7 +198,7 @@ async fn record_modules(
 
   for (_, module) in module_graph.modules() {
     if let Some(test) = &self.test
-      && !test(compilation.compiler_id(), module.as_ref()).await?
+      && !test(compilation.compiler_id(), module).await?
     {
       continue;
     }

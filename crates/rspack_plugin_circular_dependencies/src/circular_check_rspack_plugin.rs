@@ -4,17 +4,15 @@ use derive_more::Debug;
 use futures::future::BoxFuture;
 use itertools::Itertools;
 use rspack_core::{
-  CircularModulesInfo, Compilation, CompilationOptimizeModules, CompilerId, CompilerMake, Module,
-  ModuleIdentifier, Plugin,
+  CircularModulesInfo, Compilation, CompilationOptimizeModules, CompilerId, CompilerMake,
+  ModuleIdentifier, ModuleRef, Plugin,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
 use rspack_regex::RspackRegex;
 
 pub type CircularCheckHandlerFn = Arc<
-  dyn for<'a> Fn(CompilerId, &'a dyn Module, Vec<String>) -> BoxFuture<'a, Result<()>>
-    + Send
-    + Sync,
+  dyn for<'a> Fn(CompilerId, &'a ModuleRef, Vec<String>) -> BoxFuture<'a, Result<()>> + Send + Sync,
 >;
 
 #[derive(Debug, Default)]
@@ -89,7 +87,7 @@ impl CircularCheckRspackPlugin {
     };
 
     if let Some(callback) = &self.options.on_detected {
-      return callback(compilation.compiler_id(), module.as_ref(), paths).await;
+      return callback(compilation.compiler_id(), module, paths).await;
     }
 
     let diagnostic_factory = if self.options.fail_on_error {

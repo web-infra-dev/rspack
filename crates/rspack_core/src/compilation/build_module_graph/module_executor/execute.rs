@@ -253,7 +253,7 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
       if !build_info.cacheable {
         execute_result.cacheable = false;
       }
-      for (name, asset) in build_info.assets.as_ref() {
+      for (name, asset) in &build_info.assets {
         assets.insert(name.clone(), asset.clone());
       }
       if !has_error
@@ -428,6 +428,7 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
         runtime: None,
         concatenation_scope: None,
         runtime_template: &mut runtime_template,
+        module: None,
       };
       let result = runtime_module
         .code_generation(&mut code_generation_context)

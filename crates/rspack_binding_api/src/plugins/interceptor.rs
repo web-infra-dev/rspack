@@ -37,7 +37,7 @@ use rspack_core::{
   ContextModuleFactoryAfterResolve, ContextModuleFactoryAfterResolveHook,
   ContextModuleFactoryBeforeResolve, ContextModuleFactoryBeforeResolveHook, ExecuteModuleId,
   ExternalModuleChunkCondition, ExternalModuleChunkConditionHook, Module, ModuleFactoryCreateData,
-  ModuleId, ModuleIdentifier, ModuleIdsArtifact, NormalModuleCreateData,
+  ModuleId, ModuleIdentifier, ModuleIdsArtifact, ModuleRef, NormalModuleCreateData,
   NormalModuleFactoryAfterResolve, NormalModuleFactoryAfterResolveHook,
   NormalModuleFactoryBeforeResolve, NormalModuleFactoryBeforeResolveHook,
   NormalModuleFactoryCreateModule, NormalModuleFactoryCreateModuleHook,
@@ -94,7 +94,9 @@ use crate::{
     JsAfterEmitData, JsAfterTemplateExecutionData, JsAlterAssetTagGroupsData, JsAlterAssetTagsData,
     JsBeforeAssetTagGenerationData, JsBeforeEmitData,
   },
-  module::{JsExecuteModuleArg, JsRuntimeModule, JsRuntimeModuleArg, ModuleObject},
+  module::{
+    JsExecuteModuleArg, JsRuntimeModule, JsRuntimeModuleArg, ModuleObject, ModuleScopeGuard,
+  },
   normal_module_factory::{
     JsCreateData, JsNormalModuleFactoryCreateModuleArgs, JsResolveData, JsResolveForSchemeArgs,
     JsResolveForSchemeOutput,
@@ -1282,11 +1284,16 @@ impl CompilationBuildModule for CompilationBuildModuleTap {
     &self,
     compiler_id: CompilerId,
     _compilation_id: CompilationId,
-    module: &mut BoxModule,
+    module: &ModuleRef,
   ) -> rspack_error::Result<()> {
+    let _scope_guard = ModuleScopeGuard::new();
     self
       .function
-      .call_with_sync(ModuleObject::with_mut(module.as_mut(), compiler_id))
+      .call_with_sync(ModuleObject::with_writable_ref(
+        module,
+        compiler_id,
+        _scope_guard.gate(),
+      ))
       .await
   }
 
@@ -1301,11 +1308,16 @@ impl CompilationStillValidModule for CompilationStillValidModuleTap {
     &self,
     compiler_id: CompilerId,
     _compilation_id: CompilationId,
-    module: &dyn Module,
+    module: &ModuleRef,
   ) -> rspack_error::Result<()> {
+    let _scope_guard = ModuleScopeGuard::new();
     self
       .function
-      .call_with_sync(ModuleObject::with_ptr(module, compiler_id))
+      .call_with_sync(ModuleObject::with_scoped_ref(
+        module,
+        compiler_id,
+        _scope_guard.gate(),
+      ))
       .await
   }
 
@@ -1320,11 +1332,16 @@ impl CompilationSucceedModule for CompilationSucceedModuleTap {
     &self,
     compiler_id: CompilerId,
     _compilation_id: CompilationId,
-    module: &mut BoxModule,
+    module: &ModuleRef,
   ) -> rspack_error::Result<()> {
+    let _scope_guard = ModuleScopeGuard::new();
     self
       .function
-      .call_with_sync(ModuleObject::with_mut(module.as_mut(), compiler_id))
+      .call_with_sync(ModuleObject::with_writable_ref(
+        module,
+        compiler_id,
+        _scope_guard.gate(),
+      ))
       .await
   }
 

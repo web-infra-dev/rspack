@@ -1,15 +1,18 @@
-use std::{borrow::Cow, sync::Arc};
+use std::{
+  borrow::Cow,
+  sync::{Arc, OnceLock},
+};
 
 use async_trait::async_trait;
 use rspack_cacheable::{cacheable, cacheable_dyn, with::Unsupported};
 use rspack_collections::{Identifiable, Identifier};
 use rspack_core::{
-  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, BuildInfo, BuildMeta,
+  AsyncDependenciesBlock, BoxDependency, BuildContext, BuildInfo, BuildMeta,
   CodeGenerationResultBuilder, Compilation, Context, DependenciesBlock, DependenciesBlockData,
-  ExportsType, FactoryMetaStore, FreezeLock, LibIdentOptions, Module, ModuleCodeGenerationContext,
-  ModuleGraph, ModuleIdentifier, ModuleType, NeedBuildContext, RuntimeGlobals, RuntimeSpec,
-  SourceType, impl_module_meta_info, impl_source_map_config, module_update_hash,
-  rspack_sources::BoxSource, runtime_mode::RuntimeMode,
+  EMPTY_DEPENDENCIES_BLOCK, ExportsType, FactoryMetaStore, FreezeLock, LibIdentOptions, Module,
+  ModuleCodeGenerationContext, ModuleGraph, ModuleIdentifier, ModuleType, NeedBuildContext,
+  RuntimeGlobals, RuntimeSpec, SourceType, impl_module_meta_info, impl_source_map_config,
+  module_update_hash, rspack_sources::BoxSource, runtime_mode::RuntimeMode,
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
@@ -26,7 +29,7 @@ use crate::{ConsumeOptions, ShareScope, utils::module_identifier_namespace};
 #[derive(Debug)]
 pub struct ConsumeSharedModule {
   #[cacheable(with=Unsupported)]
-  dependencies_block: DependenciesBlockData,
+  dependencies_block: OnceLock<DependenciesBlockData>,
   identifier: ModuleIdentifier,
   lib_ident: String,
   readable_identifier: String,
@@ -91,7 +94,7 @@ impl ConsumeSharedModule {
       },
     );
     Self {
-      dependencies_block: Default::default(),
+      dependencies_block: OnceLock::new(),
       identifier: ModuleIdentifier::from(identifier.as_ref()),
       lib_ident: format!(
         "{namespace}/sharing/consume/{}/{}{}",
@@ -119,11 +122,10 @@ impl Identifiable for ConsumeSharedModule {
 
 impl DependenciesBlock for ConsumeSharedModule {
   fn dependencies_block(&self) -> &DependenciesBlockData {
-    &self.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    &mut self.dependencies_block
+    self
+      .dependencies_block
+      .get()
+      .unwrap_or(&EMPTY_DEPENDENCIES_BLOCK)
   }
 }
 
@@ -199,10 +201,10 @@ impl Module for ConsumeSharedModule {
   }
 
   async fn build(
-    mut self: Box<Self>,
+    self: Arc<Self>,
     _build_context: Arc<BuildContext>,
     _: Option<&Compilation>,
-  ) -> Result<BoxModule> {
+  ) -> Result<()> {
     let mut blocks = vec![];
     let mut dependencies = vec![];
     if let Some(fallback) = &self.options.import {
@@ -215,10 +217,14 @@ impl Module for ConsumeSharedModule {
       }
     }
 
-    Ok(BoxModule::new(self).with_dependencies(
-      dependencies.into_iter().map(Into::into).collect(),
-      blocks.into_iter().map(Into::into).collect(),
-    ))
+    self
+      .dependencies_block
+      .set(DependenciesBlockData::new(
+        dependencies.into_iter().map(Into::into).collect(),
+        blocks.into_iter().map(Into::into).collect(),
+      ))
+      .expect("ConsumeSharedModule::build must only be called once");
+    Ok(())
   }
 
   // #[tracing::instrument("ConsumeSharedModule::code_generation", skip_all, fields(identifier = ?self.identifier()))]

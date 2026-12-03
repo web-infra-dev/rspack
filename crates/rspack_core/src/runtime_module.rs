@@ -111,7 +111,7 @@ pub struct RuntimeModuleCommon {
 impl RuntimeModuleCommon {
   pub fn with_default(runtime_template: &RuntimeTemplate, type_name: &str) -> Self {
     Self {
-      source_map_kind: SourceMapKind::empty(),
+      source_map_kind: Default::default(),
       custom_source: None,
       cached_generated_code: Default::default(),
       chunk: None,
@@ -121,7 +121,7 @@ impl RuntimeModuleCommon {
 
   pub fn with_name(runtime_template: &RuntimeTemplate, name: &str) -> Self {
     Self {
-      source_map_kind: SourceMapKind::empty(),
+      source_map_kind: Default::default(),
       custom_source: None,
       cached_generated_code: Default::default(),
       chunk: None,
@@ -152,12 +152,12 @@ impl RuntimeModuleCommon {
     self.custom_source.clone()
   }
 
-  pub fn get_source_map_kind(&self) -> &SourceMapKind {
-    &self.source_map_kind
+  pub fn get_source_map_kind(&self) -> SourceMapKind {
+    self.source_map_kind.clone()
   }
 
-  pub fn set_source_map_kind(&mut self, source_map_kind: SourceMapKind) {
-    self.source_map_kind = source_map_kind;
+  pub fn set_source_map_kind(&self, source_map_kind: SourceMapKind) {
+    self.source_map_kind.set(&source_map_kind);
   }
 
   pub fn size(&self) -> f64 {

@@ -32,8 +32,10 @@ use rspack_regex::RspackRegex;
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::{
-  compiler_scoped_tsfn::CompilerScopedTsFnHandle as ThreadsafeFunction, filename::JsFilename,
-  module::ModuleObject, options::raw_resolve::RawResolveOptions,
+  compiler_scoped_tsfn::CompilerScopedTsFnHandle as ThreadsafeFunction,
+  filename::JsFilename,
+  module::{ModuleObject, ModuleScopeGuard},
+  options::raw_resolve::RawResolveOptions,
 };
 
 /// `loader` is for both JS and Rust loaders.
@@ -945,9 +947,15 @@ impl From<RawAssetGeneratorDataUrlWrapper> for AssetGeneratorDataUrl {
         let b = b.clone();
         let source = Buffer::from(source);
         // importModule can generate assets before the module enters the graph.
-        let module = ModuleObject::with_ptr(ctx.module, ctx.compilation.compiler_id());
+        let scope_guard = ModuleScopeGuard::new();
+        let module = ModuleObject::with_scoped_ref(
+          ctx.module,
+          ctx.compilation.compiler_id(),
+          scope_guard.gate(),
+        );
         let filename = ctx.filename;
         Box::pin(async move {
+          let _scope_guard = scope_guard;
           b.call_with_sync((source, RawAssetGeneratorDataUrlFnCtx { filename, module }).into())
             .await
         })

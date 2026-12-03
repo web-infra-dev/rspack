@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use napi_derive::napi;
-use rspack_core::{CompilerId, Module};
+use rspack_core::{CompilerId, ModuleRef};
 use rspack_hash::{HashDigest, HashFunction};
 use rspack_ids::{
   CompactHashedChunkIdsPluginOptions, CompactHashedModuleIdsPluginOptions,
@@ -11,7 +11,8 @@ use rspack_ids::{
 };
 
 use crate::{
-  compiler_scoped_tsfn::CompilerScopedTsFnHandle as ThreadsafeFunction, module::ModuleObject,
+  compiler_scoped_tsfn::CompilerScopedTsFnHandle as ThreadsafeFunction,
+  module::{ModuleObject, ModuleScopeGuard},
 };
 
 #[derive(Debug)]
@@ -60,11 +61,15 @@ type RawModuleFilter = ThreadsafeFunction<ModuleObject, Option<bool>>;
 fn into_module_filter(test: RawModuleFilter) -> ModuleFilterFn {
   Arc::new(
     move |compiler_id: CompilerId,
-          module: &dyn Module|
+          module: &ModuleRef|
           -> BoxFuture<'_, rspack_error::Result<bool>> {
       let test = test.clone();
-      let module = ModuleObject::with_ptr(module, compiler_id);
-      Box::pin(async move { Ok(test.call_with_sync(module).await?.unwrap_or(false)) })
+      let scope_guard = ModuleScopeGuard::new();
+      let module = ModuleObject::with_scoped_ref(module, compiler_id, scope_guard.gate());
+      Box::pin(async move {
+        let _scope_guard = scope_guard;
+        Ok(test.call_with_sync(module).await?.unwrap_or(false))
+      })
     },
   )
 }

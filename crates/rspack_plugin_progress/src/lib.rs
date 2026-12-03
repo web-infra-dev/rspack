@@ -359,7 +359,7 @@ async fn build_module(
   &self,
   _compiler_id: CompilerId,
   _compilation_id: CompilationId,
-  module: &mut BoxModule,
+  module: &BoxModule,
 ) -> Result<()> {
   self
     .active_modules
@@ -386,7 +386,7 @@ async fn succeed_module(
   &self,
   _compiler_id: CompilerId,
   _compilation_id: CompilationId,
-  module: &mut BoxModule,
+  module: &BoxModule,
 ) -> Result<()> {
   self.modules_done.fetch_add(1, Relaxed);
   self

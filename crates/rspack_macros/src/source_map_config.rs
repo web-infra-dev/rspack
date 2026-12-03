@@ -24,12 +24,12 @@ pub fn impl_source_map_config(
     #input
 
     impl #impl_generics ::rspack_util::source_map::ModuleSourceMapConfig for #name #ty_generics #where_clause {
-      fn get_source_map_kind(&self) -> &::rspack_util::source_map::SourceMapKind {
-        &self.source_map_kind
+      fn get_source_map_kind(&self) -> ::rspack_util::source_map::SourceMapKind {
+        self.source_map_kind.clone()
       }
 
-      fn set_source_map_kind(&mut self, source_map_kind: ::rspack_util::source_map::SourceMapKind) {
-        self.source_map_kind = source_map_kind;
+      fn set_source_map_kind(&self, source_map_kind: ::rspack_util::source_map::SourceMapKind) {
+        self.source_map_kind.set(&source_map_kind);
       }
     }
   }

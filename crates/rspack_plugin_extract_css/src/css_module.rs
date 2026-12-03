@@ -3,8 +3,8 @@ use std::sync::Arc;
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::{Identifiable, Identifier};
 use rspack_core::{
-  BoxModule, BuildContext, BuildInfo, BuildMeta, CodeGenerationResultBuilder, Compilation,
-  CompilerOptions, DependenciesBlock, DependenciesBlockData, FactoryMetaStore, FreezeLock, Module,
+  BuildContext, BuildInfo, BuildMeta, CodeGenerationResultBuilder, Compilation, CompilerOptions,
+  DependenciesBlock, DependenciesBlockData, FactoryMetaStore, FreezeLock, Module,
   ModuleCodeGenerationContext, ModuleExt, ModuleFactory, ModuleFactoryCreateData,
   ModuleFactoryResult, ModuleGraph, ModuleLayer, NeedBuildContext, RuntimeSpec, SourceType,
   impl_module_meta_info, impl_source_map_config, module_update_hash, rspack_sources::BoxSource,
@@ -188,12 +188,15 @@ impl Module for CssModule {
   }
 
   async fn build(
-    mut self: Box<Self>,
+    self: Arc<Self>,
     build_context: Arc<BuildContext>,
     _compilation: Option<&Compilation>,
-  ) -> Result<BoxModule> {
-    self.build_info.get_mut().hash = Some(self.compute_hash(&build_context.compiler_options));
-    Ok(BoxModule::new(self))
+  ) -> Result<()> {
+    let hash = self.compute_hash(&build_context.compiler_options);
+    self.build_info.update(|build_info| {
+      build_info.hash = Some(hash);
+    });
+    Ok(())
   }
 
   // #[tracing::instrument("ExtractCssModule::code_generation", skip_all, fields(identifier = ?self.identifier()))]
@@ -229,10 +232,6 @@ impl Identifiable for CssModule {
 impl DependenciesBlock for CssModule {
   fn dependencies_block(&self) -> &DependenciesBlockData {
     &self.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    &mut self.dependencies_block
   }
 }
 

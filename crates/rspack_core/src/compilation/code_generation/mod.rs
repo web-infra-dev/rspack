@@ -207,6 +207,7 @@ pub(crate) async fn code_generation_modules(
               runtime: Some(&job.runtime),
               concatenation_scope: job.scope.clone(),
               runtime_template: &mut runtime_template,
+              module: Some(module),
             };
             let mut codegen_result_builder =
               module.code_generation(&mut code_generation_context).await?;

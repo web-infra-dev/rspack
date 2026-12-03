@@ -1,10 +1,11 @@
-use std::sync::Arc;
+use std::sync::{Arc, atomic::AtomicBool};
 
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use rspack_collections::Identifiable;
 use rspack_core::{
-  CodeFilter, Content, LoaderContext, LoaderDependencies, LoaderParallelOptions, RunnerContext,
+  CodeFilter, Content, LoaderContext, LoaderDependencies, LoaderParallelOptions, Module, ModuleRef,
+  RunnerContext,
 };
 use rspack_error::ToStringResultToRspackResultExt;
 use rspack_loader_runner::State as LoaderState;
@@ -237,12 +238,11 @@ pub struct JsLoaderRunResult {
   pub effects: JsLoaderRunEffects,
 }
 
-impl TryFrom<&mut LoaderContext<RunnerContext>> for JsLoaderRunRequest {
-  type Error = rspack_error::Error;
-
-  fn try_from(
+impl JsLoaderRunRequest {
+  pub(crate) fn from_loader_context(
     cx: &mut rspack_core::LoaderContext<RunnerContext>,
-  ) -> std::result::Result<Self, Self::Error> {
+    writable_gate: Arc<AtomicBool>,
+  ) -> std::result::Result<Self, rspack_error::Error> {
     let content = match cx.take_content() {
       Some(Content::String(content)) => Either3::A(content),
       Some(Content::Buffer(content)) => Either3::B(content.into()),
@@ -252,13 +252,15 @@ impl TryFrom<&mut LoaderContext<RunnerContext>> for JsLoaderRunRequest {
       .take_additional_data()
       .and_then(|mut data| data.remove::<ThreadsafeOneShotRef>());
 
+    let module_ref = ModuleRef::from_arc(Arc::clone(&cx.context.module) as Arc<dyn Module>);
+
     let execution_span = cx
       .current_chain()
       .map_or(0..cx.loader_items.len(), |chain| chain.start()..chain.end());
     Ok(JsLoaderRunRequest {
       inputs: JsLoaderRunInputs {
         resource: cx.resource_data.resource().to_owned(),
-        module: ModuleObject::with_mut(cx.context.module.as_mut(), cx.context.compiler_id),
+        module: ModuleObject::with_writable_ref(&module_ref, cx.context.compiler_id, writable_gate),
         hot: cx.hot,
         loaders: cx.loader_items.iter().map(Into::into).collect(),
         loader_state: cx.state().into(),

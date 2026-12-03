@@ -32,7 +32,7 @@ impl Task<TaskContext> for BuildTask {
   async fn background_run(self: Box<Self>) -> TaskResult<TaskContext> {
     let Self {
       build_context,
-      mut module,
+      module,
       forwarded_ids,
       module_build_cache,
       force_build,
@@ -64,20 +64,20 @@ impl Task<TaskContext> for BuildTask {
       .call(
         build_context.compiler_id,
         build_context.compilation_id,
-        &mut module,
+        &module,
       )
       .await?;
 
-    let result = module.build(build_context, None).await?;
+    module.build(build_context, None).await?;
 
     if let (Some(module_build_cache), Some(build_start_time)) =
       (module_build_cache, build_start_time)
     {
-      module_build_cache.mark_pending(result.identifier(), build_start_time);
+      module_build_cache.mark_pending(module.identifier(), build_start_time);
     }
 
     Ok(vec![Box::new(BuildResultTask {
-      build_result: ModuleBuildResult::Built(result),
+      build_result: ModuleBuildResult::Built(module),
       plugin_driver,
       forwarded_ids,
     })])
@@ -109,17 +109,17 @@ impl Task<TaskContext> for BuildResultTask {
       mut forwarded_ids,
     } = *self;
     let module = match build_result {
-      ModuleBuildResult::Built(mut module) => {
+      ModuleBuildResult::Built(module) => {
         plugin_driver
           .compilation_hooks
           .succeed_module
           .call(
             context.build_context.compiler_id,
             context.build_context.compilation_id,
-            &mut module,
+            &module,
           )
           .await?;
-        ModuleRef::from(module)
+        module
       }
       ModuleBuildResult::Cached(module) => {
         plugin_driver
@@ -128,7 +128,7 @@ impl Task<TaskContext> for BuildResultTask {
           .call(
             context.build_context.compiler_id,
             context.build_context.compilation_id,
-            module.as_ref(),
+            &module,
           )
           .await?;
         module

@@ -6,13 +6,14 @@ use napi::{
 };
 use napi_derive::napi;
 use rspack_collections::IdentifierSet;
-use rspack_core::{CompilationId, CompilerId, ModuleIdentifier};
+use rspack_core::{CompilationId, CompilerId, ModuleIdentifier, ModuleRef};
 use rspack_plugin_lazy_compilation::{Backend, LazyCompilationTest, LazyCompilationTestCheck};
 use rspack_regex::RspackRegex;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::{
-  compiler_scoped_tsfn::CompilerScopedTsFnHandle as ThreadsafeFunction, module::ModuleObject,
+  compiler_scoped_tsfn::CompilerScopedTsFnHandle as ThreadsafeFunction,
+  module::{ModuleObject, ModuleScopeGuard},
 };
 
 #[derive(Debug)]
@@ -48,11 +49,16 @@ impl LazyCompilationTestCheck for LazyCompilationTestFn {
     &self,
     compiler_id: CompilerId,
     _compilation_id: CompilationId,
-    m: &dyn rspack_core::Module,
+    m: &ModuleRef,
   ) -> bool {
+    let _scope_guard = ModuleScopeGuard::new();
     let res = self
       .tsfn
-      .call_with_sync(ModuleObject::with_ptr(m, compiler_id))
+      .call_with_sync(ModuleObject::with_scoped_ref(
+        m,
+        compiler_id,
+        _scope_guard.gate(),
+      ))
       .await
       .expect("failed to invoke lazyCompilation.test");
 

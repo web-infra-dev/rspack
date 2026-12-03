@@ -23,10 +23,7 @@ pub fn concatenated_module_get_root_module(module: Object<'_>) -> Result<ModuleO
     let root = compilation
       .module_by_identifier(&module.get_root())
       .expect("Root module should exist");
-    Ok(ModuleObject::with_ref(
-      root.as_ref(),
-      compilation.compiler_id(),
-    ))
+    Ok(ModuleObject::with_ref(root, compilation.compiler_id()))
   })
 }
 #[napi(ts_args_type = "module: Module", ts_return_type = "Module[]")]
@@ -40,7 +37,7 @@ pub fn concatenated_module_get_modules(module: Object<'_>) -> Result<Vec<ModuleO
         .filter_map(|inner| {
           compilation
             .module_by_identifier(&inner.id)
-            .map(|module| ModuleObject::with_ref(module.as_ref(), compilation.compiler_id()))
+            .map(|module| ModuleObject::with_ref(module, compilation.compiler_id()))
         })
         .collect(),
     )

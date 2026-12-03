@@ -344,10 +344,7 @@ impl RspackError {
     if let Some(module_identifier) = &diagnostic.module_identifier
       && let Some(module) = compilation.module_by_identifier(module_identifier)
     {
-      error.module = Some(ModuleObject::with_ref(
-        module.as_ref(),
-        compilation.compiler_id(),
-      ));
+      error.module = Some(ModuleObject::with_ref(module, compilation.compiler_id()));
     }
     Ok(error)
   }

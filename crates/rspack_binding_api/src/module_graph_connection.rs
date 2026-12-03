@@ -81,7 +81,7 @@ impl ModuleGraphConnection {
     self.with_ref(|compilation, module_graph| {
       if let Some(connection) = module_graph.connection_by_id(&self.connection_id) {
         let module = module_graph.module_by_identifier(connection.module_identifier());
-        Ok(module.map(|m| ModuleObject::with_ref(m.as_ref(), compilation.compiler_id())))
+        Ok(module.map(|m| ModuleObject::with_ref(m, compilation.compiler_id())))
       } else {
         Err(napi::Error::from_reason(format!(
           "Unable to access ModuleGraphConnection with id = {:#?} now. The ModuleGraphConnection have been removed on the Rust side.",
@@ -96,7 +96,7 @@ impl ModuleGraphConnection {
     self.with_ref(|compilation, module_graph| {
       if let Some(connection) = module_graph.connection_by_id(&self.connection_id) {
         let module = module_graph.module_by_identifier(&connection.resolved_module);
-        Ok(module.map(|m| ModuleObject::with_ref(m.as_ref(), compilation.compiler_id())))
+        Ok(module.map(|m| ModuleObject::with_ref(m, compilation.compiler_id())))
       } else {
         Err(napi::Error::from_reason(format!(
           "Unable to access ModuleGraphConnection with id = {:#?} now. The ModuleGraphConnection have been removed on the Rust side.",
@@ -113,7 +113,7 @@ impl ModuleGraphConnection {
         Ok(match connection.original_module_identifier {
           Some(original_module_identifier) => module_graph
             .module_by_identifier(&original_module_identifier)
-            .map(|m| ModuleObject::with_ref(m.as_ref(), compilation.compiler_id())),
+            .map(|m| ModuleObject::with_ref(m, compilation.compiler_id())),
           None => None,
         })
       } else {

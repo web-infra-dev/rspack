@@ -20,7 +20,9 @@ use smallvec::SmallVec;
 use smol_str::SmolStr;
 use tokio::sync::OnceCell;
 
-use crate::{Compilation, Filename, Module, ModuleType, PublicPath, Resolve, ResourceData};
+use crate::{
+  Compilation, Filename, Module, ModuleRef, ModuleType, PublicPath, Resolve, ResourceData,
+};
 
 #[derive(Debug, Default)]
 pub struct ParserOptionsMap(HashMap<String, ParserOptions>);
@@ -1034,7 +1036,7 @@ pub struct AssetGeneratorOptions {
 
 pub struct AssetGeneratorDataUrlFnCtx<'a> {
   pub filename: String,
-  pub module: &'a dyn Module,
+  pub module: &'a ModuleRef,
   pub compilation: &'a Compilation,
 }
 

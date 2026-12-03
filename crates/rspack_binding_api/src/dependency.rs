@@ -78,7 +78,7 @@ impl Dependency {
         let parent_module = module_graph
           .get_parent_module(dependency.id())
           .and_then(|m| compilation.module_by_identifier(m))
-          .map(|m| ModuleObject::with_ref(m.as_ref(), compilation.compiler_id()));
+          .map(|m| ModuleObject::with_ref(m, compilation.compiler_id()));
         Ok(parent_module)
       })
       // Without a graph context, expose the graph property as JS undefined.

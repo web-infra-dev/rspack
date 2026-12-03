@@ -1,6 +1,10 @@
-use std::{borrow::Cow, iter, sync::Arc};
+use std::{
+  borrow::Cow,
+  iter,
+  sync::{Arc, OnceLock},
+};
 
-use rspack_cacheable::{cacheable, cacheable_dyn};
+use rspack_cacheable::{cacheable, cacheable_dyn, with::AsInner};
 use rspack_collections::{Identifiable, Identifier};
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHashDigest, RspackHasher};
@@ -11,17 +15,18 @@ use rustc_hash::FxHashMap as HashMap;
 use serde::Serialize;
 
 use crate::{
-  BoxChunkInitFragment, BoxModule, BuildContext, BuildInfo, BuildMeta, BuildMetaDefaultObject,
+  BoxChunkInitFragment, BuildContext, BuildInfo, BuildMeta, BuildMetaDefaultObject,
   BuildMetaExportsType, ChunkGraph, ChunkInitFragments, ChunkUkey,
   CodeGenerationDataChunkInitFragments, CodeGenerationDataUrl, CodeGenerationResultBuilder,
   Compilation, ConcatenationScope, Context, CssLayer, CssModuleRenderCondition, DependenciesBlock,
-  DependenciesBlockData, DependencyRef, ExportProvided, ExternalType, FactoryMetaStore, FreezeLock,
-  ImportAttributes, ImportPhase, InitFragmentExt, InitFragmentKey, InitFragmentStage,
-  LibIdentOptions, Module, ModuleArgument, ModuleCodeGenerationContext, ModuleCodeTemplate,
-  ModuleGraph, ModuleType, NAMESPACE_OBJECT_EXPORT, NeedBuildContext, NormalInitFragment,
-  RuntimeGlobals, RuntimeSpec, SourceType, StaticExportsDependency, StaticExportsSpec, UsageState,
-  UsedExports, UsedNameItem, css_module_render_conditions_identifier, extract_url_and_global,
-  impl_module_meta_info, module_update_hash, property_access,
+  DependenciesBlockData, DependencyRef, EMPTY_DEPENDENCIES_BLOCK, ExportProvided, ExternalType,
+  FactoryMetaStore, FreezeLock, ImportAttributes, ImportPhase, InitFragmentExt, InitFragmentKey,
+  InitFragmentStage, LibIdentOptions, Module, ModuleArgument, ModuleCodeGenerationContext,
+  ModuleCodeTemplate, ModuleGraph, ModuleType, NAMESPACE_OBJECT_EXPORT, NeedBuildContext,
+  NormalInitFragment, RuntimeGlobals, RuntimeSpec, SourceType, StaticExportsDependency,
+  StaticExportsSpec, UsageState, UsedExports, UsedNameItem,
+  css_module_render_conditions_identifier, extract_url_and_global, impl_module_meta_info,
+  module_update_hash, property_access,
   rspack_sources::{BoxSource, RawStringSource, SourceExt},
   to_identifier,
 };
@@ -535,7 +540,8 @@ fn resolve_external_type<'a>(
 #[cacheable]
 #[derive(Debug)]
 pub struct ExternalModule {
-  dependencies_block: DependenciesBlockData,
+  #[cacheable(with=AsInner)]
+  dependencies_block: OnceLock<DependenciesBlockData>,
   pub id: Identifier,
   pub request: ExternalRequest,
   pub external_type: ExternalType,
@@ -550,7 +556,7 @@ pub struct ExternalModule {
 }
 
 #[cacheable]
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum ExternalTypeEnum {
   Import,
   Module,
@@ -560,7 +566,7 @@ pub enum ExternalTypeEnum {
 pub type MetaExternalType = Option<ExternalTypeEnum>;
 
 #[cacheable]
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DependencyMeta {
   pub external_type: MetaExternalType,
   pub attributes: Option<ImportAttributes>,
@@ -614,7 +620,7 @@ impl ExternalModule {
     interop: Option<ExternalInterop>,
   ) -> Self {
     Self {
-      dependencies_block: Default::default(),
+      dependencies_block: OnceLock::new(),
       id: Self::create_identifier(&request, &external_type, &dependency_meta, interop),
       request,
       external_type,
@@ -638,8 +644,21 @@ impl ExternalModule {
     &self.user_request
   }
 
-  pub fn set_id(&mut self, id: Identifier) {
-    self.id = id;
+  pub fn with_id(&self, id: Identifier) -> Self {
+    Self {
+      dependencies_block: OnceLock::new(),
+      id,
+      request: self.request.clone(),
+      external_type: self.external_type.clone(),
+      user_request: self.user_request.clone(),
+      factory_meta: self.factory_meta.get().into(),
+      build_info: self.build_info.read().clone().into(),
+      build_meta: self.build_meta.read().clone().into(),
+      source_map_kind: self.source_map_kind.clone(),
+      dependency_meta: self.dependency_meta.clone(),
+      place_in_initial: self.place_in_initial,
+      interop: self.interop,
+    }
   }
 
   pub fn get_external_type(&self) -> &ExternalType {
@@ -719,23 +738,32 @@ impl ExternalModule {
     ))
   }
 
-  pub fn set_external_type(&mut self, new_type: ExternalType) {
-    if let ExternalRequest::Map(map) = &mut self.request
+  pub fn with_external_type(&self, new_type: ExternalType) -> Self {
+    let mut request = self.request.clone();
+    if let ExternalRequest::Map(map) = &mut request
       && !map.contains_key(&new_type)
-      && let Some(request) = map.get(&self.external_type).cloned()
+      && let Some(req) = map.get(&self.external_type).cloned()
     {
       // Preserve the request selected by the previous type when a plugin
       // changes how the external is rendered. Object-form externals are keyed
       // by type, so changing only the type would make `get_request` panic.
-      map.insert(new_type.clone(), request);
+      map.insert(new_type.clone(), req);
     }
-    self.external_type = new_type;
-    self.id = Self::create_identifier(
-      &self.request,
-      &self.external_type,
-      &self.dependency_meta,
-      self.interop,
-    );
+    let id = Self::create_identifier(&request, &new_type, &self.dependency_meta, self.interop);
+    Self {
+      dependencies_block: OnceLock::new(),
+      id,
+      request,
+      external_type: new_type,
+      user_request: self.user_request.clone(),
+      factory_meta: self.factory_meta.get().into(),
+      build_info: self.build_info.read().clone().into(),
+      build_meta: self.build_meta.read().clone().into(),
+      source_map_kind: self.source_map_kind.clone(),
+      dependency_meta: self.dependency_meta.clone(),
+      place_in_initial: self.place_in_initial,
+      interop: self.interop,
+    }
   }
 
   pub fn get_request(&self) -> &ExternalRequestValue {
@@ -1193,11 +1221,10 @@ impl Identifiable for ExternalModule {
 
 impl DependenciesBlock for ExternalModule {
   fn dependencies_block(&self) -> &DependenciesBlockData {
-    &self.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    &mut self.dependencies_block
+    self
+      .dependencies_block
+      .get()
+      .unwrap_or(&EMPTY_DEPENDENCIES_BLOCK)
   }
 }
 
@@ -1278,11 +1305,10 @@ impl Module for ExternalModule {
   }
 
   async fn build(
-    mut self: Box<Self>,
+    self: Arc<Self>,
     build_context: Arc<BuildContext>,
     _: Option<&Compilation>,
-  ) -> Result<BoxModule> {
-    self.build_info.get_mut().module = build_context.compiler_options.output.module;
+  ) -> Result<()> {
     let resolved_external_type = self.resolve_external_type();
     let request = match &self.request {
       ExternalRequest::Single(request) => Some(request),
@@ -1300,10 +1326,13 @@ impl Module for ExternalModule {
     };
     let mut can_mangle = false;
     let mut exports_type = BuildMetaExportsType::Dynamic;
+    let is_module_output = build_context.compiler_options.output.module;
+    let mut is_strict = true;
+    let mut has_tla = false;
 
     #[allow(clippy::collapsible_match)]
     match resolved_external_type {
-      "this" => self.build_info.get_mut().strict = false,
+      "this" => is_strict = false,
       "system" => {
         if !request.is_some_and(|r| r.has_rest()) {
           exports_type = BuildMetaExportsType::Namespace;
@@ -1311,22 +1340,22 @@ impl Module for ExternalModule {
         }
       }
       "module" => {
-        if self.build_info.get_mut().module {
+        if is_module_output {
           if !request.is_some_and(|r| r.has_rest()) {
             exports_type = BuildMetaExportsType::Namespace;
             can_mangle = true;
           }
         } else {
-          self.build_meta.get_mut().set_has_top_level_await(true);
+          has_tla = true;
           if !request.is_some_and(|r| r.has_rest()) {
             exports_type = BuildMetaExportsType::Namespace;
             can_mangle = false;
           }
         }
       }
-      "script" | "promise" => self.build_meta.get_mut().set_has_top_level_await(true),
+      "script" | "promise" => has_tla = true,
       "import" => {
-        self.build_meta.get_mut().set_has_top_level_await(true);
+        has_tla = true;
         if !request.is_some_and(|r| r.has_rest()) {
           exports_type = BuildMetaExportsType::Namespace;
           can_mangle = false;
@@ -1334,7 +1363,16 @@ impl Module for ExternalModule {
       }
       _ => {}
     }
+
+    self.build_info.update(|build_info| {
+      build_info.module = is_module_output;
+      if !is_strict {
+        build_info.strict = false;
+      }
+    });
+
     // Property-selected externals keep their existing dynamic export semantics.
+    let mut default_object = None;
     if let Some(interop) = self.interop
       && !has_property_selection
     {
@@ -1342,22 +1380,33 @@ impl Module for ExternalModule {
         ExternalInterop::EsModule => exports_type = BuildMetaExportsType::Namespace,
         ExternalInterop::Default => {
           exports_type = BuildMetaExportsType::Default;
-          self
-            .build_meta
-            .get_mut()
-            .set_default_object(BuildMetaDefaultObject::Redirect);
+          default_object = Some(BuildMetaDefaultObject::Redirect);
         }
       }
       can_mangle = false;
     }
-    self.build_meta.get_mut().set_exports_type(exports_type);
-    Ok(BoxModule::new(self).with_dependencies(
-      vec![DependencyRef::new(StaticExportsDependency::new(
-        StaticExportsSpec::True,
-        can_mangle,
-      ))],
-      Vec::new(),
-    ))
+
+    self.build_meta.update(|build_meta| {
+      if has_tla {
+        build_meta.set_has_top_level_await(true);
+      }
+      if let Some(default_object) = default_object {
+        build_meta.set_default_object(default_object);
+      }
+      build_meta.set_exports_type(exports_type);
+    });
+
+    self
+      .dependencies_block
+      .set(DependenciesBlockData::new(
+        vec![DependencyRef::new(StaticExportsDependency::new(
+          StaticExportsSpec::True,
+          can_mangle,
+        ))],
+        Vec::new(),
+      ))
+      .expect("ExternalModule::build must only be called once");
+    Ok(())
   }
 
   // #[tracing::instrument("ExternalModule::code_generation", skip_all, fields(identifier = ?self.identifier()))]
@@ -1370,6 +1419,7 @@ impl Module for ExternalModule {
       runtime,
       concatenation_scope,
       runtime_template,
+      ..
     } = code_generation_context;
 
     let mut cgr = CodeGenerationResultBuilder::default();

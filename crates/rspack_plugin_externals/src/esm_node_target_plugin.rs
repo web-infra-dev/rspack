@@ -1,5 +1,6 @@
 use rspack_core::{
-  BoxModule, DependencyType, ModuleFactoryCreateData, NormalModuleFactoryAfterFactorize, Plugin,
+  BoxModule, DependencyType, ModuleExt, ModuleFactoryCreateData, NormalModuleFactoryAfterFactorize,
+  Plugin,
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
@@ -34,7 +35,7 @@ async fn after_factorize(
   data: &mut ModuleFactoryCreateData,
   module: &mut BoxModule,
 ) -> Result<()> {
-  if let Some(external_module) = module.as_external_module_mut()
+  if let Some(external_module) = module.as_external_module()
     && external_module.get_external_type().starts_with("module")
   {
     let request = external_module.get_request().primary().to_string();
@@ -55,7 +56,9 @@ async fn after_factorize(
             .as_ref()
             .is_some_and(|types| types.iter().any(|ty| ty == "modern-module")));
       if should_downgrade {
-        external_module.set_external_type("node-commonjs".to_string());
+        *module = external_module
+          .with_external_type("node-commonjs".to_string())
+          .boxed();
       }
     }
   }

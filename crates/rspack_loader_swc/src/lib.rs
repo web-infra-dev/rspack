@@ -61,7 +61,10 @@ impl SwcLoader {
     let resource_path = loader_context
       .resource_path()
       .map_or_default(|p| p.to_path_buf());
-    loader_context.context.module.build_info_mut().isolated_dts = None;
+    loader_context
+      .context
+      .module
+      .update_build_info(|build_info| build_info.isolated_dts = None);
     let Some(content) = loader_context.take_content() else {
       return Ok(());
     };
@@ -156,7 +159,7 @@ impl SwcLoader {
       Some(filename.clone()),
       comments.clone(),
       swc_options,
-      Some(loader_context.context.source_map_kind),
+      Some(loader_context.context.source_map_kind.clone()),
       |program, unresolved_mark| {
         if !is_typescript {
           return;
@@ -248,18 +251,23 @@ impl SwcLoader {
     if let Some(isolated_dts) = isolated_dts? {
       handle_isolated_dts_diagnostics(isolated_dts.diagnostics)?;
 
-      set_build_info(
-        loader_context.context.module.build_info_mut(),
-        resource_path.as_path(),
-        loader_context.context.options.context.as_path(),
-        isolated_dts.code,
-        isolated_dts.references,
-      );
+      loader_context
+        .context
+        .module
+        .update_build_info(|build_info| {
+          set_build_info(
+            build_info,
+            resource_path.as_path(),
+            loader_context.context.options.context.as_path(),
+            isolated_dts.code,
+            isolated_dts.references,
+          );
+        });
     }
 
     if let Some(rsc) = rsc_meta.borrow_mut().take() {
-      let module = &mut loader_context.context.module;
-      module.build_info_mut().rsc = Some(Box::new(rsc));
+      let module = &loader_context.context.module;
+      module.update_build_info(|build_info| build_info.rsc = Some(Box::new(rsc)));
       if let Some(code) = to_server_entry(module)? {
         loader_context.finish_with(code);
         return Ok(());

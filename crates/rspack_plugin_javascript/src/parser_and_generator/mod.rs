@@ -1,6 +1,6 @@
 use std::{
   borrow::Cow,
-  sync::{Arc, LazyLock},
+  sync::{Arc, LazyLock, Mutex},
 };
 
 use regex::Regex;
@@ -125,7 +125,7 @@ impl ParserRuntimeRequirementsData {
 #[derive(Default)]
 pub struct JavaScriptParserAndGenerator {
   #[cacheable(with=Skip)]
-  parser_plugins: Vec<BoxJavascriptParserPlugin>,
+  parser_plugins: Mutex<Vec<BoxJavascriptParserPlugin>>,
 }
 
 impl std::fmt::Debug for JavaScriptParserAndGenerator {
@@ -171,7 +171,11 @@ impl JavaScriptParserAndGenerator {
   }
 
   pub fn add_parser_plugin(&mut self, parser_plugin: BoxJavascriptParserPlugin) {
-    self.parser_plugins.push(parser_plugin);
+    self
+      .parser_plugins
+      .get_mut()
+      .unwrap_or_else(|poisoned| poisoned.into_inner())
+      .push(parser_plugin);
   }
 
   fn source_block(
@@ -235,7 +239,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
     resource = parse_context.resource_data.resource()
   ))]
   async fn parse<'a>(
-    &mut self,
+    &self,
     parse_context: ParseContext<'a>,
   ) -> Result<TWithDiagnosticArray<ParseResult>> {
     let ParseContext {
@@ -371,30 +375,37 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
     };
     let parser_runtime_requirements = ParserRuntimeRequirementsData::new(runtime_template);
 
+    let scan_result = {
+      let mut parser_plugins = self
+        .parser_plugins
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+      scan_dependencies(
+        &source_string,
+        &parsed_ast,
+        resource_data,
+        compiler_options,
+        value_cache_versions,
+        module_type,
+        module_layer,
+        factory_meta,
+        build_meta,
+        build_info,
+        module_identifier,
+        module_parser_options,
+        &mut semicolons,
+        &mut parser_plugins,
+        parse_meta,
+        &parser_runtime_requirements,
+      )
+    };
     let ScanDependenciesResult {
       dependencies,
       blocks,
       presentational_dependencies,
       mut warning_diagnostics,
       mut side_effects_item,
-    } = match scan_dependencies(
-      &source_string,
-      &parsed_ast,
-      resource_data,
-      compiler_options,
-      value_cache_versions,
-      module_type,
-      module_layer,
-      factory_meta,
-      build_meta,
-      build_info,
-      module_identifier,
-      module_parser_options,
-      &mut semicolons,
-      &mut self.parser_plugins,
-      parse_meta,
-      &parser_runtime_requirements,
-    ) {
+    } = match scan_result {
       Ok(result) => result,
       Err(mut e) => {
         diagnostics.append(&mut e);

@@ -10,8 +10,8 @@ use napi::{
     Array, FromNapiMutRef, FromNapiValue, JsObjectValue, Object, ToNapiValue, ValidateNapiValue,
   },
 };
-use rspack_core::{CompilerId, ModuleIdentifier, WeakBindingCell};
-use rspack_napi::unknown_to_json_value;
+use rspack_core::{CompilerId, ModuleIdentifier};
+use rspack_napi::{OneShotRef, unknown_to_json_value};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{module::ModuleHandle, shared_properties::define_shared_properties, symbols};
@@ -19,24 +19,34 @@ use crate::{module::ModuleHandle, shared_properties::define_shared_properties, s
 // Record<string, Source>
 #[napi]
 pub struct Assets {
-  i: WeakBindingCell<FxHashMap<String, rspack_core::CompilationAsset>>,
+  module: Weak<ModuleHandle>,
+  compiler_id: CompilerId,
+  identifier: ModuleIdentifier,
 }
 
 impl Assets {
-  pub fn new(i: WeakBindingCell<FxHashMap<String, rspack_core::CompilationAsset>>) -> Self {
-    Self { i }
+  pub fn new(
+    module: Weak<ModuleHandle>,
+    compiler_id: CompilerId,
+    identifier: ModuleIdentifier,
+  ) -> Self {
+    Self {
+      module,
+      compiler_id,
+      identifier,
+    }
   }
 
   fn with_ref<T>(
     &self,
     f: impl FnOnce(&FxHashMap<String, rspack_core::CompilationAsset>) -> napi::Result<T>,
   ) -> napi::Result<T> {
-    match self.i.upgrade() {
-      Some(reference) => f(reference.as_ref()),
-      None => Err(napi::Error::from_reason(
-        "Unable to access assets. The assets has been dropped by Rust.".to_string(),
-      )),
+    if let Some(module) = self.module.upgrade() {
+      return module.with_local_ref(|m| f(&m.build_info().assets));
     }
+    ModuleHandle::with_module_by_id(self.compiler_id, &self.identifier, |_, m| {
+      f(&m.build_info().assets)
+    })
   }
 }
 
@@ -68,6 +78,7 @@ pub struct KnownBuildInfo {
   module: Weak<ModuleHandle>,
   compiler_id: CompilerId,
   identifier: ModuleIdentifier,
+  assets_ref: RefCell<Option<OneShotRef>>,
 }
 
 impl KnownBuildInfo {
@@ -76,6 +87,7 @@ impl KnownBuildInfo {
       module: Rc::downgrade(module),
       compiler_id: module.compiler_id,
       identifier: module.identifier,
+      assets_ref: RefCell::new(None),
     }
   }
 
@@ -95,12 +107,12 @@ impl KnownBuildInfo {
     ModuleHandle::with_module_by_id(self.compiler_id, &self.identifier, |_, module| f(module))
   }
 
-  fn with_mut<T>(
+  fn with_writable<T>(
     &self,
-    f: impl FnOnce(&mut dyn rspack_core::Module) -> napi::Result<T>,
+    f: impl FnOnce(&dyn rspack_core::Module, napi::Error) -> napi::Result<T>,
   ) -> napi::Result<T> {
     if let Some(module) = self.module.upgrade() {
-      return module.with_mut(f);
+      return module.with_writable(|m| f(m, module.not_writable_error()));
     }
     Err(napi::Error::from_reason(format!(
       "Unable to modify module with id = {}. Currently, you can only modify the module in the loader in Rspack.",
@@ -134,7 +146,21 @@ fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) ->
         // Native references do not escape this synchronous getter.
         let _borrow_scope = unsafe { napi::bindgen_prelude::NativeBorrowScope::new() };
         let wrapped_value = unsafe { KnownBuildInfo::from_napi_mut_ref(env.raw(), this.raw())? };
-        wrapped_value.with_ref(|module| Ok(module.build_info().assets.reflector()))
+        wrapped_value.with_ref(|_| Ok(()))?;
+        if let Some(assets_ref) = &*wrapped_value.assets_ref.borrow() {
+          return unsafe { ToNapiValue::to_napi_value(env.raw(), assets_ref) };
+        }
+        let assets = Assets::new(
+          wrapped_value.module.clone(),
+          wrapped_value.compiler_id,
+          wrapped_value.identifier,
+        );
+        let napi_val = unsafe { ToNapiValue::to_napi_value(env.raw(), assets)? };
+        let object = Object::from_raw(env.raw(), napi_val);
+        let one_shot = OneShotRef::new(env.raw(), object)?;
+        let result = unsafe { ToNapiValue::to_napi_value(env.raw(), &one_shot)? };
+        *wrapped_value.assets_ref.borrow_mut() = Some(one_shot);
+        Ok(result)
       })
       .with_property_attributes(PropertyAttributes::Configurable),
   );
@@ -287,8 +313,10 @@ impl ToNapiValue for BuildInfo<'_> {
               let _borrow_scope = napi::bindgen_prelude::NativeBorrowScope::new();
               let this: &mut KnownBuildInfo =
                 FromNapiMutRef::from_napi_mut_ref(env.raw(), object.raw())?;
-              this.with_mut(|module| {
-                module.build_info_mut().extras = extras;
+              this.with_writable(|module, not_writable_err| {
+                if !module.try_set_build_info_extras(extras) {
+                  return Err(not_writable_err);
+                }
                 Ok(())
               })
             })?;
