@@ -1,11 +1,10 @@
-use std::{ptr::NonNull, sync::Arc};
+use std::sync::Arc;
 
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use rspack_collections::Identifiable;
 use rspack_core::{
-  CodeFilter, Content, LoaderContext, LoaderDependencies, LoaderParallelOptions, Module,
-  RunnerContext,
+  CodeFilter, Content, LoaderContext, LoaderDependencies, LoaderParallelOptions, RunnerContext,
 };
 use rspack_error::ToStringResultToRspackResultExt;
 use rspack_loader_runner::State as LoaderState;
@@ -253,19 +252,13 @@ impl TryFrom<&mut LoaderContext<RunnerContext>> for JsLoaderRunRequest {
       .take_additional_data()
       .and_then(|mut data| data.remove::<ThreadsafeOneShotRef>());
 
-    let module = &cx.context.module;
-
     let execution_span = cx
       .current_chain()
       .map_or(0..cx.loader_items.len(), |chain| chain.start()..chain.end());
     Ok(JsLoaderRunRequest {
       inputs: JsLoaderRunInputs {
         resource: cx.resource_data.resource().to_owned(),
-        module: ModuleObject::with_ptr(
-          NonNull::new(module.as_ref() as *const dyn Module as *mut dyn Module)
-            .expect("module reference should always produce a non-null pointer"),
-          cx.context.compiler_id,
-        ),
+        module: ModuleObject::with_mut(cx.context.module.as_mut(), cx.context.compiler_id),
         hot: cx.hot,
         loaders: cx.loader_items.iter().map(Into::into).collect(),
         loader_state: cx.state().into(),
