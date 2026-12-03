@@ -1,3 +1,4 @@
+mod apply;
 mod fs;
 mod nested;
 mod targets;
@@ -23,7 +24,7 @@ use self::{
 };
 use crate::{
   FsEventKind,
-  directory_watcher::DirectoryWatcher,
+  directory_watcher::{DirectoryWatcher, ScanToken},
   time::ReportedBaseline,
   watcher_manager::{WatcherManager, normalize_dir_path},
 };
@@ -49,7 +50,7 @@ pub(crate) struct SingleScanOutput {
 
 enum ScanAcquire {
   Acquired {
-    generation: u64,
+    token: ScanToken,
     cancel: Arc<AtomicBool>,
     nested: bool,
     targets: Vec<WatchedTarget>,
@@ -69,16 +70,16 @@ enum ScanFinish {
 struct DirectoryScanGuard<'a> {
   manager: &'a WatcherManager,
   norm: &'a InternedPath,
-  generation: u64,
+  token: ScanToken,
   active: bool,
 }
 
 impl<'a> DirectoryScanGuard<'a> {
-  fn new(manager: &'a WatcherManager, norm: &'a InternedPath, generation: u64) -> Self {
+  fn new(manager: &'a WatcherManager, norm: &'a InternedPath, token: ScanToken) -> Self {
     Self {
       manager,
       norm,
-      generation,
+      token,
       active: true,
     }
   }
@@ -91,7 +92,7 @@ impl<'a> DirectoryScanGuard<'a> {
 impl Drop for DirectoryScanGuard<'_> {
   fn drop(&mut self) {
     if self.active {
-      finish_scan_flag(self.manager, self.norm, self.generation);
+      finish_scan_flag(self.manager, self.norm, self.token);
     }
   }
 }
@@ -156,7 +157,7 @@ fn acquire_scan_state(dw: &mut DirectoryWatcher, changed_since: Option<u64>) -> 
     dw.live_updated_during_scan.clear();
   }
   ScanAcquire::Acquired {
-    generation: dw.scan_generation,
+    token: dw.scan_token(),
     cancel: Arc::clone(&dw.cancel_flag),
     nested: dw.nested_watching,
     targets: collect_watched_targets(dw, None),
@@ -195,7 +196,7 @@ pub(crate) async fn scan_directory(
         break;
       };
       if let Some(guard) = scan_guard.as_ref() {
-        if dw.scan_generation != guard.generation {
+        if !dw.matches_scan_token(guard.token) {
           ScanAcquire::Busy(None)
         } else {
           acquire_scan_state(&mut dw, changed_since)
@@ -213,21 +214,21 @@ pub(crate) async fn scan_directory(
         dw.scanning = true;
         dw.scan_again = false;
         dw.scan_again_initial = false;
-        scan_guard = Some(DirectoryScanGuard::new(manager, &norm, dw.scan_generation));
+        scan_guard = Some(DirectoryScanGuard::new(manager, &norm, dw.scan_token()));
         acquire_scan_state(&mut dw, changed_since)
       }
     };
 
-    let (generation, cancel, nested, targets, has_explicit_dir, effective_since) = match acquired {
+    let (token, cancel, nested, targets, has_explicit_dir, effective_since) = match acquired {
       ScanAcquire::Acquired {
-        generation,
+        token,
         cancel,
         nested,
         targets,
         has_explicit_dir,
         effective_since,
       } => (
-        generation,
+        token,
         cancel,
         nested,
         targets,
@@ -258,7 +259,7 @@ pub(crate) async fn scan_directory(
         NestedScanRequest {
           dir,
           norm: &norm,
-          generation,
+          token,
           cancel: &cancel,
           initial,
           observed,
@@ -277,10 +278,11 @@ pub(crate) async fn scan_directory(
       let events = scan_target_list(
         manager,
         &norm,
-        generation,
+        token,
         &cancel,
         &targets,
         changed_since,
+        initial,
         false,
       )
       .await;
@@ -290,7 +292,7 @@ pub(crate) async fn scan_directory(
     }
 
     let finish = manager.directories.get_mut(&norm).map(|mut dw| {
-      if dw.scan_generation != generation {
+      if !dw.matches_scan_token(token) {
         return ScanFinish::Done(None);
       }
       if dw.scan_again && !manager.is_closed() {
@@ -343,9 +345,9 @@ pub(crate) async fn scan_directory(
   }
 }
 
-fn finish_scan_flag(manager: &WatcherManager, norm: &InternedPath, generation: u64) {
+fn finish_scan_flag(manager: &WatcherManager, norm: &InternedPath, token: ScanToken) {
   let notify = manager.directories.get_mut(norm).and_then(|mut dw| {
-    if dw.scan_generation == generation {
+    if dw.matches_scan_token(token) {
       dw.scanning = false;
       if dw.active_target_scans == 0 {
         dw.live_updated_during_scan.clear();

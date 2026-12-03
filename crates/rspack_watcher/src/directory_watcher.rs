@@ -3,10 +3,18 @@
 use std::{
   sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
   },
   time::SystemTime,
 };
+
+static NEXT_WATCHER_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ScanToken {
+  pub(crate) watcher_id: u64,
+  pub(crate) generation: u64,
+}
 
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 use rspack_util::time::current_time;
@@ -52,6 +60,7 @@ pub struct DirectoryWatcher {
   pub(crate) watching_parent: bool,
   /// True until the first directory scan completes for this directory.
   pub(crate) initial_scan: bool,
+  pub(crate) watcher_id: u64,
   pub(crate) initial_scan_finished: u64,
   pub(crate) scanning: bool,
   pub(crate) active_target_scans: u32,
@@ -81,6 +90,7 @@ impl DirectoryWatcher {
       parent_watch_targets: Default::default(),
       watching_parent: false,
       initial_scan: true,
+      watcher_id: NEXT_WATCHER_ID.fetch_add(1, Ordering::Relaxed),
       initial_scan_finished: 0,
       scanning: false,
       active_target_scans: 0,
@@ -202,8 +212,19 @@ impl DirectoryWatcher {
     self.active_target_scans += 1;
   }
 
-  pub(crate) fn finish_target_scan(&mut self, generation: u64) {
-    if self.scan_generation == generation {
+  pub(crate) fn scan_token(&self) -> ScanToken {
+    ScanToken {
+      watcher_id: self.watcher_id,
+      generation: self.scan_generation,
+    }
+  }
+
+  pub(crate) fn matches_scan_token(&self, token: ScanToken) -> bool {
+    self.watcher_id == token.watcher_id && self.scan_generation == token.generation
+  }
+
+  pub(crate) fn finish_target_scan(&mut self, token: ScanToken) {
+    if self.matches_scan_token(token) {
       self.active_target_scans = self.active_target_scans.saturating_sub(1);
       if !self.scanning && self.active_target_scans == 0 {
         self.live_updated_during_scan.clear();

@@ -310,6 +310,23 @@ impl ScanHarness {
     self.state.collect_time_info_entries()
   }
 
+  pub fn reset(&self) {
+    self.state.reset();
+  }
+
+  pub fn record_discovered_directory(
+    &self,
+    dir: &InternedPath,
+    birthtime: SystemTime,
+    mtime: Option<SystemTime>,
+    initial: bool,
+  ) -> bool {
+    self
+      .state
+      .manager
+      .record_discovered_directory(dir, birthtime, mtime, initial)
+  }
+
   pub fn directory_state(&self, dir: &InternedPath) -> Option<DirectoryScanState> {
     self.state.manager.get(dir).map(|dw| DirectoryScanState {
       nested_watching: dw.nested_watching,

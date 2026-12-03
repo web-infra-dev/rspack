@@ -7,15 +7,16 @@ use std::{
 };
 
 use rspack_paths::{InternedPath, InternedPathMap};
-use rspack_util::time::{current_time, system_time_to_millis};
+use rspack_util::time::system_time_to_millis;
 
-use super::ScannedEvent;
+use super::{
+  ScannedEvent,
+  apply::{ScannedFileUpdate, apply_scanned_directory, apply_scanned_file},
+  fs::metadata_birthtime,
+};
 use crate::{
-  FsEventKind,
-  directory_watcher::{DirectoryWatcher, WatcherSubKind},
-  time::{
-    FileTime, ReportedBaseline, metadata_mtime, mtime_accuracy, mtime_safe_time, mtime_to_millis,
-  },
+  directory_watcher::{DirectoryWatcher, ScanToken, WatcherSubKind},
+  time::metadata_mtime,
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
 
@@ -29,23 +30,28 @@ pub(super) struct WatchedTarget {
 
 enum TargetStatResult {
   Absent,
-  File { mtime: SystemTime },
-  Directory { mtime: Option<SystemTime> },
+  File {
+    mtime: SystemTime,
+  },
+  Directory {
+    birthtime: SystemTime,
+    mtime: Option<SystemTime>,
+  },
 }
 
 struct TargetScanGuard<'a> {
   manager: &'a Arc<WatcherManager>,
   norm: &'a InternedPath,
-  generation: u64,
+  token: ScanToken,
   active: bool,
 }
 
 impl<'a> TargetScanGuard<'a> {
-  fn new(manager: &'a Arc<WatcherManager>, norm: &'a InternedPath, generation: u64) -> Self {
+  fn new(manager: &'a Arc<WatcherManager>, norm: &'a InternedPath, token: ScanToken) -> Self {
     Self {
       manager,
       norm,
-      generation,
+      token,
       active: true,
     }
   }
@@ -60,7 +66,7 @@ impl Drop for TargetScanGuard<'_> {
     if self.active
       && let Some(mut dw) = self.manager.directories.get_mut(self.norm)
     {
-      dw.finish_target_scan(self.generation);
+      dw.finish_target_scan(self.token);
     }
   }
 }
@@ -112,6 +118,7 @@ fn stat_watched_target(target: &WatchedTarget, follow_symlinks: bool) -> TargetS
     };
     if follow_symlinks && target_meta.is_dir() {
       return TargetStatResult::Directory {
+        birthtime: metadata_birthtime(&target_meta),
         mtime: metadata_mtime(&target_meta),
       };
     }
@@ -123,6 +130,7 @@ fn stat_watched_target(target: &WatchedTarget, follow_symlinks: bool) -> TargetS
 
   if lstat.is_dir() {
     TargetStatResult::Directory {
+      birthtime: metadata_birthtime(&lstat),
       mtime: metadata_mtime(&lstat),
     }
   } else {
@@ -135,14 +143,16 @@ fn stat_watched_target(target: &WatchedTarget, follow_symlinks: bool) -> TargetS
 
 /// Non-context scan: NEVER calls `read_dir`; stats ONLY the explicitly
 /// subscribed targets in `targets`.
+#[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub(super) async fn scan_target_list(
   manager: &Arc<WatcherManager>,
   norm: &InternedPath,
-  generation: u64,
+  token: ScanToken,
   cancel: &Arc<AtomicBool>,
   targets: &[WatchedTarget],
   changed_since: Option<u64>,
+  initial: bool,
   dedup_aged_files: bool,
 ) -> Vec<ScannedEvent> {
   if cancel.load(Ordering::Acquire) || manager.is_closed() {
@@ -159,11 +169,11 @@ pub(super) async fn scan_target_list(
     let Some(mut dw) = manager.directories.get_mut(norm) else {
       return Vec::new();
     };
-    if dw.scan_generation != generation {
+    if !dw.matches_scan_token(token) {
       return Vec::new();
     }
     dw.begin_target_scan();
-    TargetScanGuard::new(manager, norm, generation)
+    TargetScanGuard::new(manager, norm, token)
   };
 
   let targets_owned = targets.to_vec();
@@ -191,7 +201,7 @@ pub(super) async fn scan_target_list(
   let Some(mut dw) = manager.directories.get_mut(norm) else {
     return events;
   };
-  if dw.scan_generation != generation {
+  if !dw.matches_scan_token(token) {
     return events;
   }
 
@@ -214,72 +224,37 @@ pub(super) async fn scan_target_list(
           super::mark_missing_file_target(&mut dw, target.path, &mut events);
         }
       }
-      TargetStatResult::Directory { mtime } => {
-        let changed = mtime.is_some_and(|m| {
-          mtime_accuracy(m);
-          mtime_safe_time(m) >= since
-        });
-        let record = dw.files.entry(target.path.clone()).or_default();
-        let dir_mtime = match record.reported {
-          ReportedBaseline::Directory(existing) => existing.or(if changed { mtime } else { None }),
-          _ if changed => mtime,
-          _ => None,
-        };
-        record.reported = ReportedBaseline::Directory(dir_mtime);
-        record.time = None;
-        if changed {
-          if has_missing {
-            events.push(ScannedEvent {
-              path: target.path,
-              kind: FsEventKind::Create,
-            });
-          } else if has_file {
-            events.push(ScannedEvent {
-              path: target.path,
-              kind: FsEventKind::Change,
-            });
-          }
-        }
+      TargetStatResult::Directory { birthtime, mtime } => {
+        apply_scanned_directory(
+          &mut dw,
+          target.path,
+          birthtime,
+          mtime,
+          initial,
+          Some(since),
+          false,
+          &mut events,
+        );
       }
       TargetStatResult::File { mtime } => {
-        let accuracy = mtime_accuracy(mtime);
-        let changed = mtime_safe_time(mtime) >= since;
-        if has_file {
-          let record = dw.files.entry(target.path.clone()).or_default();
-          let unchanged_aged = dedup_aged_files
-            && record.reported == ReportedBaseline::Present(mtime)
-            && mtime_to_millis(mtime).saturating_add(accuracy) < current_time();
-          if changed && !unchanged_aged {
-            record.reported = ReportedBaseline::Present(mtime);
-            record.set_time(mtime, true, true);
-            events.push(ScannedEvent {
-              path: target.path,
-              kind: FsEventKind::Change,
-            });
-          } else {
-            if !matches!(record.reported, ReportedBaseline::Present(_)) {
-              record.reported = ReportedBaseline::Present(mtime);
-            }
-            record.time.get_or_insert_with(|| FileTime::initial(mtime));
-          }
-        } else if has_missing {
-          if changed {
-            let record = dw.files.entry(target.path.clone()).or_default();
-            record.reported = ReportedBaseline::Present(mtime);
-            record.set_time(mtime, true, true);
-            events.push(ScannedEvent {
-              path: target.path,
-              kind: FsEventKind::Create,
-            });
-          } else {
-            dw.set_file_time(&target.path, mtime, true, true);
-          }
-        }
+        apply_scanned_file(
+          &mut dw,
+          ScannedFileUpdate {
+            path: target.path,
+            mtime,
+            initial,
+            observed: false,
+            changed_since: Some(since),
+            is_context_scan: false,
+            dedup_aged_files,
+          },
+          &mut events,
+        );
       }
     }
   }
 
-  dw.finish_target_scan(generation);
+  dw.finish_target_scan(token);
   guard.disarm();
 
   events
@@ -349,10 +324,10 @@ pub(crate) async fn scan_added_targets(
     if manager.is_closed() {
       break;
     }
-    let Some((generation, cancel)) = manager
+    let Some((token, cancel)) = manager
       .directories
       .get(&owner)
-      .map(|dw| (dw.scan_generation, Arc::clone(&dw.cancel_flag)))
+      .map(|dw| (dw.scan_token(), Arc::clone(&dw.cancel_flag)))
     else {
       continue;
     };
@@ -360,10 +335,11 @@ pub(crate) async fn scan_added_targets(
     let dir_events = scan_target_list(
       manager,
       &owner,
-      generation,
+      token,
       &cancel,
       &targets,
       Some(start_ms),
+      true,
       false,
     )
     .await;
@@ -400,15 +376,24 @@ pub(crate) async fn scan_recovered_targets(
     if manager.is_closed() {
       break;
     }
-    let Some((generation, cancel)) = manager
+    let Some((token, cancel)) = manager
       .directories
       .get(&dir)
-      .map(|dw| (dw.scan_generation, Arc::clone(&dw.cancel_flag)))
+      .map(|dw| (dw.scan_token(), Arc::clone(&dw.cancel_flag)))
     else {
       continue;
     };
-    let dir_events =
-      scan_target_list(manager, &dir, generation, &cancel, &targets, Some(0), true).await;
+    let dir_events = scan_target_list(
+      manager,
+      &dir,
+      token,
+      &cancel,
+      &targets,
+      Some(0),
+      false,
+      true,
+    )
+    .await;
     events.extend(dir_events);
   }
   events

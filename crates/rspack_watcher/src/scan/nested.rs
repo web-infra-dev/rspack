@@ -8,6 +8,7 @@ use rspack_paths::{InternedPath, InternedPathSet};
 
 use super::{
   ScannedEvent,
+  apply::{ScannedFileUpdate, apply_scanned_directory, apply_scanned_file},
   fs::{
     DirPathsResult, EBUSY_MAX_RETRIES, ScannedEntry, ScannedEntryKind, is_retryable_ebusy,
     read_single_directory_paths, stat_accepted_entries,
@@ -17,15 +18,15 @@ use super::{
 };
 use crate::{
   FsEventKind,
-  directory_watcher::DirectoryWatcher,
-  time::{ReportedBaseline, mtime_accuracy, mtime_safe_time},
+  directory_watcher::{DirectoryWatcher, ScanToken},
+  time::{mtime_accuracy, mtime_safe_time},
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
 
 pub(super) struct NestedScanRequest<'a> {
   pub(super) dir: &'a InternedPath,
   pub(super) norm: &'a InternedPath,
-  pub(super) generation: u64,
+  pub(super) token: ScanToken,
   pub(super) cancel: &'a Arc<AtomicBool>,
   pub(super) initial: bool,
   pub(super) observed: bool,
@@ -59,12 +60,12 @@ fn is_parent_child_active(
   manager: &WatcherManager,
   norm: &InternedPath,
   child_dir: &InternedPath,
-  generation: u64,
+  token: ScanToken,
   cancel: &AtomicBool,
 ) -> bool {
   !is_cancelled(manager, cancel)
     && manager.directories.get(norm).is_some_and(|dw| {
-      dw.scan_generation == generation
+      dw.matches_scan_token(token)
         && dw.nested_watching
         && dw.exists_on_disk
         && dw.directories.contains(child_dir)
@@ -122,7 +123,7 @@ fn handle_unreadable_directory(
     && manager
       .directories
       .get(req.norm)
-      .is_some_and(|dw| dw.scan_generation == req.generation && dw.nested_watching);
+      .is_some_and(|dw| dw.matches_scan_token(req.token) && dw.nested_watching);
   if !still_valid {
     return events;
   }
@@ -195,31 +196,18 @@ fn apply_scanned_entries(
         {
           continue;
         }
-        if let Some(m) = mtime {
-          mtime_accuracy(m);
-        }
-        let change_time = if is_missing_sub || is_file_sub {
-          mtime.unwrap_or(birthtime)
-        } else {
-          birthtime
-        };
-        let dir_changed = (!req.initial && is_missing_sub)
-          || target_since.is_some_and(|since| mtime_safe_time(change_time) >= since);
-        let baseline_mtime = if dir_changed { mtime } else { None };
-        let added = dw.set_directory(&subdir_norm, birthtime, baseline_mtime, req.initial);
+        let added = apply_scanned_directory(
+          dw,
+          entry.path,
+          birthtime,
+          mtime,
+          req.initial,
+          target_since,
+          true,
+          events,
+        );
         if added || req.initial {
           diff.new_child_dirs.push(subdir_norm);
-        }
-        if dir_changed {
-          let kind = if is_missing_sub && !is_file_sub {
-            FsEventKind::Create
-          } else {
-            FsEventKind::Change
-          };
-          events.push(ScannedEvent {
-            path: entry.path,
-            kind,
-          });
         }
       }
       ScannedEntryKind::File {
@@ -239,43 +227,19 @@ fn apply_scanned_entries(
         } else {
           mtime
         };
-        dw.set_file_time(&entry.path, effective_mtime, !req.observed, true);
-        dw.context_files.insert(entry.path.clone());
-
-        let file_changed =
-          target_since.is_some_and(|since| mtime_safe_time(effective_mtime) >= since);
-        if is_file_sub {
-          let record = dw.files.entry(entry.path.clone()).or_default();
-          let live_appeared =
-            !req.initial && record.reported != ReportedBaseline::Present(effective_mtime);
-          if file_changed || live_appeared {
-            record.reported = ReportedBaseline::Present(effective_mtime);
-            events.push(ScannedEvent {
-              path: entry.path,
-              kind: if live_appeared {
-                FsEventKind::Create
-              } else {
-                FsEventKind::Change
-              },
-            });
-          } else if !matches!(record.reported, ReportedBaseline::Present(_)) {
-            record.reported = ReportedBaseline::Present(effective_mtime);
-          }
-        } else if is_missing_sub {
-          if file_changed || !req.initial {
-            let record = dw.files.entry(entry.path.clone()).or_default();
-            record.reported = ReportedBaseline::Present(effective_mtime);
-            events.push(ScannedEvent {
-              path: entry.path,
-              kind: FsEventKind::Create,
-            });
-          }
-        } else if file_changed {
-          events.push(ScannedEvent {
+        apply_scanned_file(
+          dw,
+          ScannedFileUpdate {
             path: entry.path,
-            kind: FsEventKind::Change,
-          });
-        }
+            mtime: effective_mtime,
+            initial: req.initial,
+            observed: req.observed,
+            changed_since: target_since,
+            is_context_scan: true,
+            dedup_aged_files: false,
+          },
+          events,
+        );
       }
     }
   }
@@ -438,9 +402,7 @@ pub(super) async fn scan_nested_directory(
     let Some(mut dw) = manager.directories.get_mut(req.norm) else {
       return NestedScanOutput::default();
     };
-    if is_cancelled(manager, req.cancel)
-      || dw.scan_generation != req.generation
-      || !dw.nested_watching
+    if is_cancelled(manager, req.cancel) || !dw.matches_scan_token(req.token) || !dw.nested_watching
     {
       return NestedScanOutput::default();
     }
@@ -458,7 +420,7 @@ pub(super) async fn scan_nested_directory(
 
   let mut children_to_scan = Vec::with_capacity(diff.new_child_dirs.len());
   for child_dir in diff.new_child_dirs {
-    if !is_parent_child_active(manager, req.norm, &child_dir, req.generation, req.cancel) {
+    if !is_parent_child_active(manager, req.norm, &child_dir, req.token, req.cancel) {
       continue;
     }
     let prev_exists = {
@@ -469,7 +431,7 @@ pub(super) async fn scan_nested_directory(
       child.set_nested_watching(true);
       prev
     };
-    if !is_parent_child_active(manager, req.norm, &child_dir, req.generation, req.cancel) {
+    if !is_parent_child_active(manager, req.norm, &child_dir, req.token, req.cancel) {
       let kept_explicit = {
         if let Some(mut child) = manager.directories.get_mut(&child_dir)
           && child.has_explicit_directory_sub()

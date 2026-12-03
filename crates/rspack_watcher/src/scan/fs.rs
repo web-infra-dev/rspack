@@ -103,6 +103,13 @@ fn resolve_followed_symlink(
   }
 }
 
+pub(super) fn metadata_birthtime(meta: &std::fs::Metadata) -> SystemTime {
+  meta
+    .created()
+    .or_else(|_| meta.modified())
+    .unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
 fn stat_scanned_entry(real_dir: Option<&PathBuf>, path: InternedPath) -> Option<ScannedEntry> {
   let os_path = os_dir_path(&path);
   let own = std::fs::symlink_metadata(&os_path).ok()?;
@@ -116,10 +123,7 @@ fn stat_scanned_entry(real_dir: Option<&PathBuf>, path: InternedPath) -> Option<
   let meta = followed_dir.unwrap_or(own);
 
   if meta.is_dir() {
-    let birthtime = meta
-      .created()
-      .or_else(|_| meta.modified())
-      .unwrap_or(SystemTime::UNIX_EPOCH);
+    let birthtime = metadata_birthtime(&meta);
     let mtime = meta.modified().ok();
     Some(ScannedEntry {
       path,
