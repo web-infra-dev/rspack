@@ -780,6 +780,13 @@ impl Module for NormalModule {
     Ok(hasher.digest(&compilation.options.output.hash_digest))
   }
 
+  fn can_reuse_runtime_hash(&self, compilation: &Compilation) -> bool {
+    self.source.is_none()
+      || self
+        .parser_and_generator
+        .can_reuse_runtime_hash(self, compilation)
+  }
+
   fn name_for_condition(&self) -> Option<Box<str>> {
     // Align with https://github.com/webpack/webpack/blob/8241da7f1e75c5581ba535d127fa66aeb9eb2ac8/lib/NormalModule.js#L375
     let resource = self

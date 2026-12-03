@@ -186,6 +186,11 @@ pub trait ParserAndGenerator: Send + Sync + Debug + AsAny {
   fn has_runtime_hash(&self) -> bool {
     false
   }
+
+  /// Generators with custom hashing can opt in when skipping a call preserves behavior.
+  fn can_reuse_runtime_hash(&self, _module: &NormalModule, _compilation: &Compilation) -> bool {
+    !self.has_runtime_hash()
+  }
 }
 
 impl dyn ParserAndGenerator + '_ {

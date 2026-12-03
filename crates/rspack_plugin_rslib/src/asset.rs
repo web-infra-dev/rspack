@@ -85,4 +85,8 @@ impl ParserAndGenerator for RslibAssetParserAndGenerator {
   fn has_runtime_hash(&self) -> bool {
     self.0.has_runtime_hash()
   }
+
+  fn can_reuse_runtime_hash(&self, module: &NormalModule, compilation: &Compilation) -> bool {
+    self.0.can_reuse_runtime_hash(module, compilation)
+  }
 }

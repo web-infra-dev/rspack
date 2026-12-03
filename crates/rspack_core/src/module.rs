@@ -834,6 +834,11 @@ pub trait Module:
     runtime: Option<&RuntimeSpec>,
   ) -> Result<RspackHashDigest>;
 
+  /// Whether hashing can be skipped after computing the hash for the same runtime in this pass.
+  fn can_reuse_runtime_hash(&self, _compilation: &Compilation) -> bool {
+    false
+  }
+
   fn lib_ident(&self, _options: LibIdentOptions) -> Option<Cow<'_, str>> {
     // Align with https://github.com/webpack/webpack/blob/4b4ca3bb53f36a5b8fc6bc1bd976ed7af161bd80/lib/Module.js#L845
     None

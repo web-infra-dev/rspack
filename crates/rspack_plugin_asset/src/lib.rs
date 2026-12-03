@@ -246,6 +246,20 @@ impl AssetParserAndGenerator {
     relative
   }
 
+  fn asset_filename_template<'a>(
+    filename_override: Option<&'a Filename>,
+    asset_build_info: Option<&'a AssetBuildInfo>,
+    generator_options: Option<&'a GeneratorOptions>,
+    default_filename: &'a Filename,
+  ) -> &'a Filename {
+    // PreserveModules may set a per-module asset filename; otherwise use
+    // [Rule.generator.filename] or [output.assetModuleFilename].
+    filename_override
+      .or_else(|| asset_build_info.and_then(|asset| asset.filename.as_ref()))
+      .or_else(|| generator_options.and_then(GeneratorOptions::asset_filename))
+      .unwrap_or(default_filename)
+  }
+
   async fn get_asset_module_filename(
     &self,
     module: &NormalModule,
@@ -255,15 +269,14 @@ impl AssetParserAndGenerator {
     source_file_name: &str,
     use_output_path: bool,
   ) -> Result<(String, String, AssetInfo)> {
-    // PreserveModules may set a per-module asset filename; otherwise use
-    // [Rule.generator.filename] or [output.assetModuleFilename].
     let build_info = module.build_info();
     let asset_filename_override = module.asset_filename_override();
-    let asset_filename_template = asset_filename_override
-      .as_ref()
-      .or_else(|| build_info.asset.as_ref().and_then(|x| x.filename.as_ref()))
-      .or_else(|| module_generator_options.and_then(|x| x.asset_filename()))
-      .unwrap_or(&compilation.options.output.asset_module_filename);
+    let asset_filename_template = Self::asset_filename_template(
+      asset_filename_override.as_ref(),
+      build_info.asset.as_deref(),
+      module_generator_options,
+      &compilation.options.output.asset_module_filename,
+    );
     let path_data = PathData::default()
       .module_id_optional(
         ChunkGraph::get_module_id(&compilation.module_ids_artifact, module.id())
@@ -857,6 +870,31 @@ impl ParserAndGenerator for AssetParserAndGenerator {
 
   fn has_runtime_hash(&self) -> bool {
     true
+  }
+
+  fn can_reuse_runtime_hash(&self, module: &NormalModule, compilation: &Compilation) -> bool {
+    let build_info = module.build_info();
+    let Some(asset) = build_info.asset.as_deref() else {
+      return false;
+    };
+    if !asset.data_url.is_resource() {
+      return true;
+    }
+
+    let generator_options = module.get_generator_options(&compilation.options.module);
+    let generator_options = generator_options.as_deref();
+    let filename_override = module.asset_filename_override();
+    let filename = Self::asset_filename_template(
+      filename_override.as_ref(),
+      Some(asset),
+      generator_options,
+      &compilation.options.output.asset_module_filename,
+    );
+    filename.template().is_some()
+      && !matches!(
+        generator_options.and_then(GeneratorOptions::asset_public_path),
+        Some(PublicPath::Filename(filename)) if filename.template().is_none()
+      )
   }
 }
 
