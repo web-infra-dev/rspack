@@ -88,15 +88,7 @@ pub fn transform_sync(source: String, options: String) -> napi::Result<Transform
 }
 
 fn _minify(source: String, options: String) -> napi::Result<TransformOutput> {
-  let mut raw_options: serde_json::Value = serde_json::from_str(&options)?;
-  if let serde_json::Value::Object(ref mut opts_obj) = raw_options
-    && let Some(ecma) = opts_obj.get("ecma").cloned().filter(|v| !v.is_null())
-    && let Some(serde_json::Value::Object(compress_obj)) = opts_obj.get_mut("compress")
-    && compress_obj.get("ecma").is_none_or(|v| v.is_null())
-  {
-    compress_obj.insert("ecma".to_string(), ecma);
-  }
-  let options: JsMinifyOptions = serde_json::from_value(raw_options)?;
+  let options: JsMinifyOptions = serde_json::from_str(&options)?;
   let compiler = JavaScriptCompiler::new();
   compiler
     .minify(

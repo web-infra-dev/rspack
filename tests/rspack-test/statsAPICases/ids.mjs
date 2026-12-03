@@ -58,7 +58,7 @@ export default {
 			      files: Array [
 			        main.js,
 			      ],
-			      hash: 7062b64ae1908be9,
+			      hash: 84617a4097364ca5,
 			      id: 889,
 			      idHints: Array [],
 			      initial: true,

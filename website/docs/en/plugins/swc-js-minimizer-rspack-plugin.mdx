@@ -168,8 +168,7 @@ const defaultOptions = {
   ecma: 5, // or derived from Rspack's target configuration
   compress: {
     passes: 2,
-    ecma: 5, // defaults to minimizerOptions.ecma
-  },
+  }
   format: {
     comments: false,
   },
@@ -177,7 +176,7 @@ const defaultOptions = {
 ```
 
 :::tip Default ecma from Rspack target
-If `ecma` is not specified, `SwcJsMinimizerRspackPlugin` will automatically derive a default value from Rspack's [`target`](/config/target) configuration. Otherwise, it defaults to `5`. When `compress` is enabled, `compress.ecma` also defaults to `minimizerOptions.ecma` unless explicitly overridden.
+If `ecma` is not specified, `SwcJsMinimizerRspackPlugin` will automatically derive a default value from Rspack's [`target`](/config/target) configuration. Otherwise, it defaults to `5`.
 
 This means you can rely on your Rspack `target` configuration without manually specifying the same ecma version in the plugin options.
 :::

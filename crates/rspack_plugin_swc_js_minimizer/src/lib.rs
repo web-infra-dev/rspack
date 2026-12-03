@@ -66,7 +66,6 @@ pub struct MinimizerOptions {
   /// Internal fields for hashing only.
   /// This guaranteed these field should only be readonly.
   /// Otherwise, hash would be generated with inconsistencies.
-  pub __ecma_cache: OnceCell<String>,
   pub __compress_cache: OnceCell<BoolOrDataConfig<String>>,
   pub __mangle_cache: OnceCell<BoolOrDataConfig<String>>,
   pub __format_cache: OnceCell<String>,
@@ -74,14 +73,6 @@ pub struct MinimizerOptions {
 
 impl rspack_hash::RspackHash for MinimizerOptions {
   fn hash(&self, state: &mut RspackHasher) {
-    rspack_hash::RspackHash::hash(
-      self
-        .__ecma_cache
-        .get_or_init(|| simd_json::to_string(&self.ecma).expect("Should be able to serialize")),
-      state,
-    );
-    rspack_hash::RspackHash::hash(&self.minify, state);
-    rspack_hash::RspackHash::hash(&self.module, state);
     rspack_hash::RspackHash::hash(
       self
         .__format_cache
@@ -111,12 +102,6 @@ impl rspack_hash::RspackHash for MinimizerOptions {
 
 impl std::hash::Hash for MinimizerOptions {
   fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-    self
-      .__ecma_cache
-      .get_or_init(|| simd_json::to_string(&self.ecma).expect("Should be able to serialize"))
-      .hash(state);
-    self.minify.hash(state);
-    self.module.hash(state);
     self
       .__format_cache
       .get_or_init(|| simd_json::to_string(&self.format).expect("Should be able to serialize"))

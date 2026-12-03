@@ -297,7 +297,8 @@ export const SwcJsMinimizerRspackPlugin = create(
       ...options?.minimizerOptions?.format,
     };
 
-    // terser defaults to 1, Rspack and SWC default to 2
+    // terser defaults to 1, SWC defaults to 3
+    // Rspack uses 2 to balance the build performance and the bundle size
     if (compress && typeof compress === 'object') {
       compress = {
         passes: 2,

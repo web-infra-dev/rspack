@@ -147,10 +147,7 @@ impl JavaScriptCompiler {
             .compress
             .clone()
             .unwrap_as_option(|default| match default {
-              Some(true) | None => Some(TerserCompressorOptions {
-                ecma: opts.ecma.clone(),
-                ..Default::default()
-              }),
+              Some(true) | None => Some(Default::default()),
               _ => None,
             })
             .map(|v| v.into_config(self.cm.clone())),
