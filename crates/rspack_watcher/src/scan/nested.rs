@@ -42,6 +42,13 @@ struct UnreadableDirOutcome {
 }
 
 #[derive(Default)]
+pub(super) struct NestedScanOutput {
+  pub(super) events: Vec<ScannedEvent>,
+  pub(super) child_dirs: Vec<(InternedPath, Vec<PathBuf>)>,
+  pub(super) dir_read: bool,
+}
+
+#[derive(Default)]
 struct ScanApplyDiff {
   new_child_dirs: Vec<InternedPath>,
   removed_subdirs: Vec<InternedPath>,
@@ -313,15 +320,15 @@ fn apply_scanned_entries(
 pub(super) async fn scan_nested_directory(
   manager: &Arc<WatcherManager>,
   req: NestedScanRequest<'_>,
-) -> (Vec<ScannedEvent>, Vec<(InternedPath, Vec<PathBuf>)>) {
+) -> NestedScanOutput {
   let Some(paths_result) =
     read_dir_paths_with_retry(manager, req.norm, req.cancel, req.ancestry).await
   else {
-    return (Vec::new(), Vec::new());
+    return NestedScanOutput::default();
   };
 
   if is_cancelled(manager, req.cancel) {
-    return (Vec::new(), Vec::new());
+    return NestedScanOutput::default();
   }
 
   let (real_dir, dir_mtime, raw_paths) = match paths_result {
@@ -335,7 +342,10 @@ pub(super) async fn scan_nested_directory(
           target_mtime: None,
         },
       );
-      return (events, Vec::new());
+      return NestedScanOutput {
+        events,
+        ..Default::default()
+      };
     }
     DirPathsResult::NotDirectory {
       target_mtime,
@@ -350,7 +360,10 @@ pub(super) async fn scan_nested_directory(
           target_mtime,
         },
       );
-      return (events, Vec::new());
+      return NestedScanOutput {
+        events,
+        ..Default::default()
+      };
     }
     DirPathsResult::Paths {
       real_dir,
@@ -366,7 +379,7 @@ pub(super) async fn scan_nested_directory(
   let mut accepted_paths = Vec::with_capacity(raw_paths.len());
   for path in raw_paths {
     if is_cancelled(manager, req.cancel) {
-      return (Vec::new(), Vec::new());
+      return NestedScanOutput::default();
     }
     if !watched_set.contains(&path) && manager.is_ignored_path(path.as_ref()).await {
       continue;
@@ -375,17 +388,17 @@ pub(super) async fn scan_nested_directory(
   }
 
   if is_cancelled(manager, req.cancel) {
-    return (Vec::new(), Vec::new());
+    return NestedScanOutput::default();
   }
 
   let accepted = if accepted_paths.is_empty() {
     Vec::new()
   } else {
     let Ok(_permit) = manager.scan_semaphore.acquire().await else {
-      return (Vec::new(), Vec::new());
+      return NestedScanOutput::default();
     };
     if is_cancelled(manager, req.cancel) {
-      return (Vec::new(), Vec::new());
+      return NestedScanOutput::default();
     }
     let real_dir_arg = real_dir.clone();
     let blocking_res = tokio::task::spawn_blocking(move || {
@@ -397,7 +410,7 @@ pub(super) async fn scan_nested_directory(
   };
 
   if is_cancelled(manager, req.cancel) {
-    return (Vec::new(), Vec::new());
+    return NestedScanOutput::default();
   }
 
   let mut events = Vec::new();
@@ -423,13 +436,13 @@ pub(super) async fn scan_nested_directory(
 
   let diff = {
     let Some(mut dw) = manager.directories.get_mut(req.norm) else {
-      return (Vec::new(), Vec::new());
+      return NestedScanOutput::default();
     };
     if is_cancelled(manager, req.cancel)
       || dw.scan_generation != req.generation
       || !dw.nested_watching
     {
-      return (Vec::new(), Vec::new());
+      return NestedScanOutput::default();
     }
     dw.exists_on_disk = true;
     manager.absent_dws.remove(req.norm);
@@ -480,5 +493,9 @@ pub(super) async fn scan_nested_directory(
     children_to_scan.push((child_dir, next_ancestry.clone()));
   }
 
-  (events, children_to_scan)
+  NestedScanOutput {
+    events,
+    child_dirs: children_to_scan,
+    dir_read: true,
+  }
 }

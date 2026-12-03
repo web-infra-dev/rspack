@@ -41,6 +41,8 @@ pub(crate) struct ScannedEvent {
 }
 
 pub(crate) struct SingleScanOutput {
+  pub(crate) dir: InternedPath,
+  pub(crate) dir_read: bool,
   pub(crate) events: Vec<ScannedEvent>,
   pub(crate) child_dirs: Vec<(InternedPath, Vec<PathBuf>)>,
 }
@@ -178,6 +180,7 @@ pub(crate) async fn scan_directory(
   ancestry: &[PathBuf],
 ) -> SingleScanOutput {
   let norm = normalize_dir_path(dir);
+  let mut dir_read = false;
   let mut all_events = Vec::new();
   let mut all_children = Vec::new();
   let mut scan_guard: Option<DirectoryScanGuard<'_>> = None;
@@ -250,7 +253,7 @@ pub(crate) async fn scan_directory(
     }
 
     if nested {
-      let (events, children) = scan_nested_directory(
+      let nested_out = scan_nested_directory(
         manager,
         NestedScanRequest {
           dir,
@@ -266,9 +269,11 @@ pub(crate) async fn scan_directory(
         },
       )
       .await;
-      all_events.extend(events);
-      all_children.extend(children);
+      dir_read = nested_out.dir_read;
+      all_events.extend(nested_out.events);
+      all_children.extend(nested_out.child_dirs);
     } else if !targets.is_empty() {
+      dir_read = false;
       let events = scan_target_list(
         manager,
         &norm,
@@ -280,6 +285,8 @@ pub(crate) async fn scan_directory(
       )
       .await;
       all_events.extend(events);
+    } else {
+      dir_read = false;
     }
 
     let finish = manager.directories.get_mut(&norm).map(|mut dw| {
@@ -326,7 +333,11 @@ pub(crate) async fn scan_directory(
     break;
   }
 
+  drop(scan_guard);
+
   SingleScanOutput {
+    dir: norm,
+    dir_read,
     events: all_events,
     child_dirs: all_children,
   }
@@ -398,6 +409,9 @@ pub(crate) async fn scan_directory_tree(
         &ancestry,
       )
       .await;
+      if !out.dir_read {
+        visited.remove(&out.dir);
+      }
       enqueue_discovered_children(
         manager,
         watch_hook,
@@ -426,21 +440,30 @@ pub(crate) async fn scan_directory_tree(
         .await
       }));
     }
+    let mut wave_outputs = Vec::with_capacity(wave.len());
     for handle in wave {
       if manager.is_closed() {
         handle.abort();
         continue;
       }
       if let Ok(out) = handle.await {
-        enqueue_discovered_children(
-          manager,
-          watch_hook,
-          out,
-          &mut visited,
-          &mut events,
-          &mut queue,
-        );
+        wave_outputs.push(out);
       }
+    }
+    for out in &wave_outputs {
+      if !out.dir_read {
+        visited.remove(&out.dir);
+      }
+    }
+    for out in wave_outputs {
+      enqueue_discovered_children(
+        manager,
+        watch_hook,
+        out,
+        &mut visited,
+        &mut events,
+        &mut queue,
+      );
     }
   }
 

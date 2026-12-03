@@ -184,6 +184,7 @@ pub struct DirectoryScanState {
   pub scanning: bool,
   pub scan_again: bool,
   pub initial_scan: bool,
+  pub scan_generation: u64,
   pub directories: Vec<InternedPath>,
   pub context_files: Vec<InternedPath>,
 }
@@ -317,6 +318,7 @@ impl ScanHarness {
       scanning: dw.scanning,
       scan_again: dw.scan_again,
       initial_scan: dw.initial_scan,
+      scan_generation: dw.scan_generation,
       directories: dw.directories.iter().cloned().collect(),
       context_files: dw.context_files.iter().cloned().collect(),
     })

@@ -568,3 +568,112 @@ async fn rescan_during_a_scan() {
     ));
   }
 }
+
+#[tokio::test]
+async fn overlapping_absent_root_is_rescanned_when_materialized_before_parent_discovery() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp.path().to_path_buf();
+  let src = root.join("src");
+  let packages = src.join("packages");
+  let generated = packages.join("generated");
+  let prepared = root.join("prepared");
+  let entry = generated.join("entry.js");
+
+  fs::create_dir_all(&packages).expect("create outer and middle dirs");
+  fs::create_dir_all(&prepared).expect("create prepared dir");
+  let now = SystemTime::now();
+  write_with_mtime(&prepared.join("entry.js"), "module.exports = 1", now);
+
+  let start_time = now - Duration::from_secs(5);
+  let start_ms = millis_since_epoch(start_time);
+
+  let entered = ExplicitGate::new();
+  let gate = ExplicitGate::new();
+  let _release_guard = ReleaseOnDrop(Arc::clone(&gate));
+  let paused_once = Arc::new(AtomicBool::new(false));
+  let target_packages = packages.clone();
+  let entered_c = Arc::clone(&entered);
+  let gate_c = Arc::clone(&gate);
+
+  let ignored = FsWatcherIgnored::Function(Arc::new(move |candidate: String| {
+    let pause =
+      Path::new(&candidate) == target_packages && !paused_once.swap(true, Ordering::SeqCst);
+    let entered = Arc::clone(&entered_c);
+    let gate = Arc::clone(&gate_c);
+    Box::pin(async move {
+      if pause {
+        entered.release();
+        gate.wait().await;
+      }
+      false
+    })
+  }));
+
+  let harness = Arc::new(ScanHarness::new(ignored, false));
+  let src_p = intern(&src);
+  let generated_p = intern(&generated);
+
+  let delta = harness
+    .update(
+      (vec![], vec![]),
+      (vec![src_p.clone(), generated_p.clone()], vec![]),
+      (vec![], vec![]),
+      start_time,
+    )
+    .await
+    .expect("register outer and absent child");
+
+  let recorder = Arc::new(WatchOrderRecorder::default());
+  let h_scan = Arc::clone(&harness);
+  let r_scan = Arc::clone(&recorder);
+  let added_dirs = delta.added_directories;
+  let scan_task = tokio::spawn(async move {
+    h_scan
+      .scan_directory_tree(added_dirs, true, false, Some(start_ms), Some(&r_scan))
+      .await
+  });
+
+  tokio::time::timeout(Duration::from_secs(5), entered.wait())
+    .await
+    .expect("outer scan reaches packages check");
+
+  tokio::time::timeout(Duration::from_secs(5), async {
+    while !harness
+      .directory_state(&generated_p)
+      .is_some_and(|st| (st.scan_generation > 0 || !st.initial_scan) && !st.scanning)
+    {
+      tokio::task::yield_now().await;
+    }
+  })
+  .await
+  .expect("absent generated root completes initial pass");
+
+  fs::rename(&prepared, &generated).expect("materialize generated directory");
+  gate.release();
+
+  let events = tokio::time::timeout(Duration::from_secs(5), scan_task)
+    .await
+    .expect("tree scan finishes")
+    .expect("tree scan join succeeds");
+
+  assert!(events.contains(&(intern(&entry), FsEventKind::Change)));
+  let hook_count = recorder
+    .watched_dirs()
+    .iter()
+    .filter(|dir| *dir == &generated_p)
+    .count();
+  assert_eq!(
+    hook_count, 2,
+    "expected generated root to be hooked initially and on parent rediscovery"
+  );
+
+  let (files, dirs) = harness.collect_time_info_entries();
+  assert!(matches!(
+    find_entry(&dirs, &generated),
+    Some(TimeInfoEntry::OnlySafeTimeEntry { .. })
+  ));
+  assert!(matches!(
+    find_entry(&files, &entry),
+    Some(TimeInfoEntry::Entry { .. })
+  ));
+}
