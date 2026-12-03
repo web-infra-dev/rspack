@@ -511,20 +511,22 @@ pub(crate) fn stream_chunks_of_raw_rope<'a>(
   options: &MapOptions,
   on_chunk: OnChunk<'_, 'a>,
 ) -> GeneratedInfo {
+  if options.final_source {
+    return get_generated_rope_info(source);
+  }
+
   let mut line = 1;
   let mut column = 0;
   source.rope(&mut |chunk| {
     for text in split_into_lines(chunk) {
-      if !options.final_source {
-        on_chunk(
-          Some(TextSpan::new(text)),
-          Mapping {
-            generated_line: line,
-            generated_column: column,
-            original: None,
-          },
-        );
-      }
+      on_chunk(
+        Some(TextSpan::new(text)),
+        Mapping {
+          generated_line: line,
+          generated_column: column,
+          original: None,
+        },
+      );
       if text.ends_with('\n') {
         line += 1;
         column = 0;
@@ -536,6 +538,23 @@ pub(crate) fn stream_chunks_of_raw_rope<'a>(
   GeneratedInfo {
     generated_line: line,
     generated_column: column,
+  }
+}
+
+pub(crate) fn get_generated_rope_info(source: &dyn crate::Source) -> GeneratedInfo {
+  let mut generated_line = 1;
+  let mut generated_column = 0;
+  source.rope(&mut |text| {
+    if let Some(last) = memchr::memrchr(b'\n', text.as_bytes()) {
+      generated_line += 1 + memchr::memchr_iter(b'\n', &text.as_bytes()[..last]).count() as u32;
+      generated_column = utf16_len(&text[last + 1..]) as u32;
+    } else {
+      generated_column += utf16_len(text) as u32;
+    }
+  });
+  GeneratedInfo {
+    generated_line,
+    generated_column,
   }
 }
 

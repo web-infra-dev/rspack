@@ -113,16 +113,17 @@ fn relative_source_name_from_url(
   source_map_url.make_relative(&source_url)
 }
 
-/// Compute source references from a source map's sources list.
-fn compute_source_references(
+fn extend_source_references(
+  references: &mut Vec<SourceReference>,
   compilation: &Compilation,
   source_map: &SourceMap,
-) -> Vec<SourceReference> {
-  source_map
-    .sources()
-    .iter()
-    .map(|source| resolve_source_reference(compilation, source))
-    .collect()
+) {
+  references.extend(
+    source_map
+      .sources()
+      .iter()
+      .map(|source| resolve_source_reference(compilation, source)),
+  );
 }
 
 static URL_FORMATTING_REGEXP: LazyLock<Regex> = LazyLock::new(|| {
@@ -228,13 +229,24 @@ impl AssetMap {
 
   fn source_references(&self, compilation: &Compilation) -> Vec<SourceReference> {
     match self {
-      Self::Regular(map) => compute_source_references(compilation, map),
-      Self::Index(map) => map
-        .sections()
-        .iter()
-        .flat_map(|section| section.map.sources())
-        .map(|source| resolve_source_reference(compilation, source))
-        .collect(),
+      Self::Regular(map) => {
+        let mut references = Vec::with_capacity(map.sources().len());
+        extend_source_references(&mut references, compilation, map);
+        references
+      }
+      Self::Index(map) => {
+        let sections = map.sections();
+        let mut references = Vec::with_capacity(
+          sections
+            .iter()
+            .map(|section| section.map.sources().len())
+            .sum(),
+        );
+        for section in sections {
+          extend_source_references(&mut references, compilation, &section.map);
+        }
+        references
+      }
     }
   }
 }

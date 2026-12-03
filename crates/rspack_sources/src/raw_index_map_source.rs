@@ -124,11 +124,11 @@ impl RawIndexMapSource {
       .chain(once((&self.json[end..], None)))
   }
 
-  fn write_json(&self, mut writer: impl Write) -> io::Result<()> {
+  fn write_json(&self, writer: &mut dyn Write) -> io::Result<()> {
     for (json, content) in self.fragments() {
       writer.write_all(json.as_bytes())?;
       if let Some(content) = content {
-        simd_json::to_writer(&mut writer, content).map_err(io::Error::other)?;
+        simd_json::to_writer(&mut *writer, content).map_err(io::Error::other)?;
       }
     }
     Ok(())
