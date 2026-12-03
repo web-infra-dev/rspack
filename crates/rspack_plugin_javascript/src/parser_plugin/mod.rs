@@ -10,7 +10,6 @@ mod drive;
 mod esm_detection_parser_plugin;
 mod esm_export_dependency_parser_plugin;
 mod esm_import_dependency_parser_plugin;
-mod esm_top_level_this_plugin;
 mod import_meta_context_dependency_parser_plugin;
 mod import_meta_path;
 mod import_meta_plugin;
@@ -54,7 +53,6 @@ pub(crate) use self::{
   esm_detection_parser_plugin::ESMDetectionParserPlugin,
   esm_export_dependency_parser_plugin::ESMExportDependencyParserPlugin,
   esm_import_dependency_parser_plugin::ESMImportDependencyParserPlugin,
-  esm_top_level_this_plugin::ESMTopLevelThisParserPlugin,
   import_meta_context_dependency_parser_plugin::ImportMetaContextDependencyParserPlugin,
   import_meta_plugin::{ImportMetaDisabledPlugin, ImportMetaPlugin},
   import_parser_plugin::{ImportParserPlugin, ImportsReferencesState},

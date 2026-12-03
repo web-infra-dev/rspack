@@ -579,7 +579,6 @@ impl<'parser> JavascriptParser<'parser> {
 
     if module_type.is_js_auto() || module_type.is_js_esm() {
       let import_meta = javascript_options.import_meta();
-      plugins.push(Box::new(parser_plugin::ESMTopLevelThisParserPlugin));
       plugins.push(Box::<parser_plugin::ESMDetectionParserPlugin>::default());
       plugins.push(Box::new(
         parser_plugin::ImportMetaContextDependencyParserPlugin {
