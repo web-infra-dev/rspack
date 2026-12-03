@@ -262,12 +262,12 @@ impl SplitChunksPlugin {
           available_module_chunks,
           &chunk_index_map,
           min_chunks,
-          module_group::IntersectionPreparation {
-            dedup_depth: self.dedup_depth,
-            settings: non_used_exports_intersection_settings,
-            module_sizes: &module_sizes,
+          module_group::IntersectionPreparation::new(
+            self.dedup_depth,
+            non_used_exports_intersection_settings,
+            &module_sizes,
             compilation,
-          },
+          ),
         );
       }
 
@@ -281,12 +281,12 @@ impl SplitChunksPlugin {
           &compilation.build_chunk_graph_artifact.chunk_by_ukey,
           available_module_chunks,
           &chunk_index_map,
-          module_group::IntersectionPreparation {
-            dedup_depth: self.dedup_depth,
-            settings: used_exports_intersection_settings,
-            module_sizes: &module_sizes,
+          module_group::IntersectionPreparation::new(
+            self.dedup_depth,
+            used_exports_intersection_settings,
+            &module_sizes,
             compilation,
-          },
+          ),
         );
       }
 
@@ -566,8 +566,28 @@ impl SplitChunksPlugin {
             // can leave a tiny JavaScript module without any JavaScript in the candidate to remove.
             if !module_group.modules.is_empty() && module_group.modules.len() != old_modules_size {
               module_group.rebuild_chunks();
-              let _ = module_group.get_sizes(&module_sizes);
-              module_group_map.insert(module_group_key, module_group);
+              // A mixed-type group may have bypassed `minSize` only because all of its modules
+              // matched an existing chunk. Revalidate `minSize` once source types are dropped.
+              if !self.can_reuse_existing_chunk_for_dedup(compilation, &module_group) {
+                let min_size_violations: Vec<_> = module_group
+                  .get_sizes(&module_sizes)
+                  .iter()
+                  .filter_map(|(ty, size)| {
+                    let min_size = cache_group.min_size.get(ty).copied().unwrap_or_default();
+                    (*size < min_size).then_some(*ty)
+                  })
+                  .collect();
+                if !min_size_violations.is_empty() {
+                  let min_size_violating_modules =
+                    module_group.get_source_types_modules(&min_size_violations, &module_sizes);
+                  module_group.remove_modules(min_size_violating_modules);
+                  module_group.rebuild_chunks();
+                }
+              }
+              if !module_group.modules.is_empty() {
+                let _ = module_group.get_sizes(&module_sizes);
+                module_group_map.insert(module_group_key, module_group);
+              }
             }
             continue;
           }

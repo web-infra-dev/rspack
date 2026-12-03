@@ -1,5 +1,5 @@
 import { defineConfig, definePlugin } from '@rspack/cli';
-import type { Chunk, Compilation } from '@rspack/core';
+import type { Chunk, Compilation, RspackOptions } from '@rspack/core';
 
 function findModuleChunks(compilation: Compilation, suffix: string): Chunk[] {
   return Array.from(compilation.chunks).filter((chunk) =>
@@ -13,8 +13,8 @@ function createConfig(
   name: string,
   chunks: 'async' | 'all',
   reuseExistingChunk: boolean,
-) {
-  return defineConfig({
+): RspackOptions {
+  return {
     name,
     mode: 'production',
     target: 'web',
@@ -91,11 +91,66 @@ function createConfig(
         });
       }),
     ],
-  });
+  };
+}
+
+function createMixedRetryConfig(): RspackOptions {
+  const name = 'mixed-min-remaining-retry';
+  return {
+    name,
+    mode: 'production',
+    target: 'web',
+    entry: './mixed-entry.js',
+    output: {
+      filename: `${name}-[name].js`,
+      chunkFilename: `${name}-[name].js`,
+      cssFilename: `${name}-[name].css`,
+      cssChunkFilename: `${name}-[name].css`,
+    },
+    module: {
+      rules: [
+        {
+          test: /\.css$/,
+          type: 'css/auto',
+        },
+      ],
+    },
+    optimization: {
+      minimize: false,
+      concatenateModules: false,
+      splitChunks: {
+        chunks: 'async',
+        minSize: 500,
+        minRemainingSize: 300,
+        enforceSizeThreshold: 0,
+        cacheGroups: {
+          default: false,
+          sharedMixed: {
+            test: /(?:mixed\.js|tiny\.css)$/,
+            minChunks: 1,
+            reuseExistingChunk: true,
+          },
+        },
+      },
+    },
+    plugins: [
+      definePlugin(function () {
+        this.hooks.compilation.tap(name, (compilation) => {
+          compilation.hooks.afterSeal.tap(name, () => {
+            // Only main + MixedReuse + MixedConsumer should exist; no extra tiny CSS chunk may be created
+            expect(compilation.chunks.size).toBe(3);
+            const tinyCssChunks = findModuleChunks(compilation, '/tiny.css');
+            expect(tinyCssChunks).toHaveLength(2);
+          });
+        });
+      }),
+    ],
+  };
 }
 
 export default defineConfig([
   createConfig('async-reuse', 'async', true),
   createConfig('all-reuse', 'all', true),
   createConfig('no-reuse', 'async', false),
+  createMixedRetryConfig(),
 ]);
