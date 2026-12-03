@@ -2,14 +2,13 @@ use std::{
   borrow::Cow,
   hash::{Hash, Hasher},
   io::{self, Write},
-  iter::once,
   sync::{Arc, OnceLock},
 };
 
 use bytes_str::BytesStr;
 
 use crate::{
-  MapOptions, Source, SourceMap, SourceValue,
+  MapOptions, Result, Source, SourceMap, SourceValue,
   helpers::{Chunks, RawRopeChunks, StreamChunks},
   source::is_all_none,
 };
@@ -114,44 +113,58 @@ impl MapData {
   }
 }
 
-fn array<'a>(items: impl Iterator<Item = Part<'a>>) -> impl Iterator<Item = Part<'a>> {
-  items.enumerate().flat_map(|(i, item)| {
-    (i != 0)
-      .then_some(Part::Raw(","))
-      .into_iter()
-      .chain(once(item))
-  })
-}
-
-pub(crate) fn map_json_parts<'a>(
+pub(crate) fn visit_map_json_parts<'a>(
   map: &'a SourceMap,
   version: &'a str,
   ignore_list: Option<&'a str>,
-) -> impl Iterator<Item = Part<'a>> {
+  emit: &mut dyn FnMut(Part<'a>) -> Result<()>,
+) -> Result<()> {
   use Part::{Raw, SourcesContent, String};
 
-  fn string_field<'a>(key: &'static str, value: Option<&'a str>) -> impl Iterator<Item = Part<'a>> {
-    value.into_iter().flat_map(move |s| [Raw(key), String(s)])
+  fn string_array<'a>(
+    items: &'a [BytesStr],
+    emit: &mut dyn FnMut(Part<'a>) -> Result<()>,
+  ) -> Result<()> {
+    for (index, item) in items.iter().enumerate() {
+      if index != 0 {
+        emit(Raw(","))?;
+      }
+      emit(String(item))?;
+    }
+    Ok(())
   }
 
-  [Raw("{\"version\":"), Raw(version)]
-    .into_iter()
-    .chain(string_field(",\"file\":", map.file.as_deref()))
-    .chain(once(Raw(",\"sources\":[")))
-    .chain(array(map.sources().iter().map(|s| String(s))))
-    .chain(once(Raw("]")))
-    .chain((!is_all_none(&map.sources_content)).then(|| SourcesContent(map.sources_content())))
-    .chain(once(Raw(",\"names\":[")))
-    .chain(array(map.names().iter().map(|s| String(s))))
-    .chain([Raw("],\"mappings\":"), String(&map.mappings)])
-    .chain(string_field(",\"sourceRoot\":", map.source_root.as_deref()))
-    .chain(string_field(",\"debugId\":", map.debug_id.as_deref()))
-    .chain(
-      ignore_list
-        .into_iter()
-        .flat_map(|s| [Raw(",\"ignoreList\":"), Raw(s)]),
-    )
-    .chain(once(Raw("}")))
+  emit(Raw("{\"version\":"))?;
+  emit(Raw(version))?;
+  if let Some(file) = map.file.as_deref() {
+    emit(Raw(",\"file\":"))?;
+    emit(String(file))?;
+  }
+  emit(Raw(",\"sources\":["))?;
+  string_array(map.sources(), emit)?;
+  emit(Raw("]"))?;
+  if !is_all_none(&map.sources_content) {
+    emit(Raw(",\"sourcesContent\":"))?;
+    emit(SourcesContent(map.sources_content()))?;
+  }
+  emit(Raw(",\"names\":["))?;
+  string_array(map.names(), emit)?;
+  emit(Raw("],\"mappings\":"))?;
+  emit(String(&map.mappings))?;
+  for (key, value) in [
+    (",\"sourceRoot\":", map.source_root.as_deref()),
+    (",\"debugId\":", map.debug_id.as_deref()),
+  ] {
+    if let Some(value) = value {
+      emit(Raw(key))?;
+      emit(String(value))?;
+    }
+  }
+  if let Some(ignore_list) = ignore_list {
+    emit(Raw(",\"ignoreList\":"))?;
+    emit(Raw(ignore_list))?;
+  }
+  emit(Raw("}"))
 }
 
 pub(crate) fn sources_content_rope<'a>(
@@ -253,16 +266,20 @@ impl Source for RawRegularMapSource {
   }
 
   fn rope<'a>(&'a self, on_chunk: &mut dyn FnMut(&'a str)) {
-    for part in map_json_parts(&self.0.map, &self.0.version, self.0.ignore_list.as_deref()) {
-      match part {
-        Part::Raw(s) => on_chunk(s),
-        Part::String(value) => quoted_json(value, on_chunk),
-        Part::SourcesContent(content) => {
-          on_chunk(",\"sourcesContent\":");
-          sources_content_rope(content, on_chunk);
+    visit_map_json_parts(
+      &self.0.map,
+      &self.0.version,
+      self.0.ignore_list.as_deref(),
+      &mut |part| {
+        match part {
+          Part::Raw(s) => on_chunk(s),
+          Part::String(value) => quoted_json(value, on_chunk),
+          Part::SourcesContent(content) => sources_content_rope(content, on_chunk),
         }
-      }
-    }
+        Ok(())
+      },
+    )
+    .expect("visiting map JSON parts cannot fail");
   }
 
   fn buffer(&self) -> Cow<'_, [u8]> {

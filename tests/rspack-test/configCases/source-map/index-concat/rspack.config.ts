@@ -1,4 +1,9 @@
-import { rspack, type DevTool, type RspackOptions } from '@rspack/core';
+import {
+  rspack,
+  type Compiler,
+  type DevTool,
+  type RspackOptions,
+} from '@rspack/core';
 
 const devtools = [
   'source-map',
@@ -22,7 +27,7 @@ export default devtools.map((devtool, index): RspackOptions => ({
       EXPECT_DEBUG_ID: JSON.stringify(devtool.endsWith('-debugids')),
     }),
     {
-      apply(compiler) {
+      apply(compiler: Compiler) {
         const { ConcatSource, OriginalSource, SourceMapSource } =
           compiler.rspack.sources;
         compiler.hooks.thisCompilation.tap(
@@ -40,6 +45,7 @@ export default devtools.map((devtool, index): RspackOptions => ({
                 );
                 const unmapped = new SourceMapSource('\n', 'unmapped.js', {
                   version: 3,
+                  file: 'unmapped.js',
                   sources: [],
                   names: [],
                   mappings: '',

@@ -13,7 +13,8 @@ use crate::{
   BoxSource, IndexSourceMap, MapOptions, RawRegularMapSource, RawStringSource, Result, Source,
   SourceExt, SourceMap, SourceValue,
   helpers::{Chunks, RawRopeChunks, StreamChunks},
-  raw_regular_map_source::{CountingWriter, Part, map_json_parts, sources_content_rope},
+  index_source_map::{write_index_header, write_section_header},
+  raw_regular_map_source::{CountingWriter, Part, sources_content_rope, visit_map_json_parts},
   source::is_all_none,
 };
 
@@ -64,30 +65,18 @@ impl RawIndexMapSource {
         .map(|section| 200 + section.map.mappings().len())
         .sum::<usize>(),
     );
-    json.extend_from_slice(b"{\"version\":3,\"file\":");
-    simd_json::to_writer(&mut json, file)?;
-    if let Some(debug_id) = debug_id {
-      json.extend_from_slice(b",\"debugId\":");
-      simd_json::to_writer(&mut json, debug_id)?;
-    }
-    json.extend_from_slice(b",\"sections\":[");
+    write_index_header(&mut json, Some(file), debug_id)?;
 
     let mut contents = Vec::with_capacity(map.sections().len());
     for (index, section) in map.into_sections().into_iter().enumerate() {
-      if index != 0 {
-        json.push(b',');
-      }
-      json.extend_from_slice(b"{\"offset\":");
-      simd_json::to_writer(&mut json, &section.offset)?;
-      json.extend_from_slice(b",\"map\":");
+      write_section_header(&mut json, index, &section.offset)?;
       let map = section.map;
       let ignore_list = map.ignore_list().map(simd_json::to_string).transpose()?;
-      for part in map_json_parts(&map, "3", ignore_list.as_deref()) {
+      visit_map_json_parts(&map, "3", ignore_list.as_deref(), &mut |part| {
         match part {
           Part::Raw(value) => json.extend_from_slice(value.as_bytes()),
           Part::String(value) => simd_json::to_writer(&mut json, value)?,
           Part::SourcesContent(_) => {
-            json.extend_from_slice(b",\"sourcesContent\":");
             contents.push(SectionContent {
               offset: json.len(),
               sources: map
@@ -98,7 +87,8 @@ impl RawIndexMapSource {
             });
           }
         }
-      }
+        Ok(())
+      })?;
       json.push(b'}');
     }
     json.extend_from_slice(b"]}");

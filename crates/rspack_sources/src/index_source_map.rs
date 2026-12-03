@@ -133,30 +133,49 @@ impl IndexSourceMap {
         .map(|section| 60 + section.map.json_size_hint())
         .sum::<usize>();
     let mut buffer = Vec::with_capacity(capacity);
-    simd_json::to_writer(
-      &mut buffer,
-      &IndexSourceMapJson {
-        version: 3,
-        file,
-        debug_id,
-        sections: self.sections(),
-      },
-    )?;
-    // SAFETY: simd-json always produces valid UTF-8 JSON.
+    write_index_header(&mut buffer, file, debug_id)?;
+    for (index, section) in self.sections().iter().enumerate() {
+      write_section_header(&mut buffer, index, &section.offset)?;
+      section.map.write_json(&mut buffer)?;
+      buffer.push(b'}');
+    }
+    buffer.extend_from_slice(b"]}");
+    // SAFETY: All writes use UTF-8 strings or the JSON serializer.
     #[allow(unsafe_code)]
     Ok(unsafe { String::from_utf8_unchecked(buffer) })
   }
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct IndexSourceMapJson<'a> {
-  version: u8,
-  #[serde(skip_serializing_if = "Option::is_none")]
-  file: Option<&'a str>,
-  #[serde(skip_serializing_if = "Option::is_none")]
-  debug_id: Option<&'a str>,
-  sections: &'a [SourceMapSection],
+pub(crate) fn write_index_header(
+  buffer: &mut Vec<u8>,
+  file: Option<&str>,
+  debug_id: Option<&str>,
+) -> Result<()> {
+  buffer.extend_from_slice(b"{\"version\":3");
+  if let Some(file) = file {
+    buffer.extend_from_slice(b",\"file\":");
+    simd_json::to_writer(&mut *buffer, file)?;
+  }
+  if let Some(debug_id) = debug_id {
+    buffer.extend_from_slice(b",\"debugId\":");
+    simd_json::to_writer(&mut *buffer, debug_id)?;
+  }
+  buffer.extend_from_slice(b",\"sections\":[");
+  Ok(())
+}
+
+pub(crate) fn write_section_header(
+  buffer: &mut Vec<u8>,
+  index: usize,
+  offset: &SectionOffset,
+) -> Result<()> {
+  if index != 0 {
+    buffer.push(b',');
+  }
+  buffer.extend_from_slice(b"{\"offset\":");
+  simd_json::to_writer(&mut *buffer, offset)?;
+  buffer.extend_from_slice(b",\"map\":");
+  Ok(())
 }
 
 fn unwrap_cached(mut source: &dyn Source) -> &dyn Source {
