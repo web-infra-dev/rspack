@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 
 use concat_string::concat_string;
+use once_cell::sync::OnceCell;
 use rspack_core::{
   ChunkGraph, Compilation, Context, CssBuildInfo, CssExportType, CssModuleRenderCondition,
   Dependency, DependencyCodeGeneration, DependencyId, DependencyType, ExternalModule,
@@ -32,12 +33,31 @@ use crate::{
   },
   utils::{
     RUNTIME_PUBLIC_PATH_MATCHER, css_generator_options, css_module_export_type,
-    replace_css_module_id_placeholder,
+    prepared_css_module_id_for_local_ident, replace_css_module_id_placeholder,
   },
 };
 
 fn css_javascript_source_map_module_name(module: &dyn Module, context: &Context) -> String {
   concat_string!("css ", module.readable_identifier(context))
+}
+
+fn get_prepared_module_id<'id>(
+  compilation: &Compilation,
+  target_module: &dyn Module,
+  self_module_id: ModuleIdentifier,
+  self_prepared_module_id: &'id OnceCell<String>,
+  imported_prepared_module_ids: &'id mut HashMap<ModuleIdentifier, String>,
+) -> &'id str {
+  if target_module.identifier() == self_module_id {
+    self_prepared_module_id
+      .get_or_init(|| prepared_css_module_id_for_local_ident(compilation, target_module))
+      .as_str()
+  } else {
+    imported_prepared_module_ids
+      .entry(target_module.identifier())
+      .or_insert_with(|| prepared_css_module_id_for_local_ident(compilation, target_module))
+      .as_str()
+  }
 }
 
 fn render_dependency_template(
@@ -95,6 +115,7 @@ pub(crate) struct CssModuleGenerator<'a, 'g> {
   module_argument: Option<String>,
   css_inject_style: Option<String>,
   css_style_sheet: Option<String>,
+  prepared_module_id: OnceCell<String>,
   css_output_prepared: bool,
   used_local_idents: HashSet<DependencyId>,
   outputs_prepared: bool,
@@ -126,10 +147,22 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       module_argument: None,
       css_inject_style: None,
       css_style_sheet: None,
+      prepared_module_id: OnceCell::new(),
       css_output_prepared: false,
       used_local_idents: Default::default(),
       outputs_prepared: false,
     }
+  }
+
+  fn replace_self_module_id_placeholder<'b>(&self, local_ident: &'b str) -> Cow<'b, str> {
+    replace_css_module_id_placeholder(local_ident, || {
+      self
+        .prepared_module_id
+        .get_or_init(|| {
+          prepared_css_module_id_for_local_ident(self.generate_context.compilation, self.module)
+        })
+        .as_str()
+    })
   }
 
   fn module_argument(&mut self) -> &str {
@@ -384,6 +417,9 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     compilation: &Compilation,
     module: &dyn Module,
     definition: &CssIcssExportDependency,
+    self_module_id: ModuleIdentifier,
+    self_prepared_module_id: &OnceCell<String>,
+    imported_prepared_module_ids: &mut HashMap<ModuleIdentifier, String>,
   ) -> String {
     let (target_module, target_definition) = match definition.kind {
       CssExportKind::ImportedSelector { import } => {
@@ -393,14 +429,23 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     };
     escape_identifier(&replace_css_module_id_placeholder(
       &target_definition.value,
-      compilation,
-      target_module,
+      move || {
+        get_prepared_module_id(
+          compilation,
+          target_module,
+          self_module_id,
+          self_prepared_module_id,
+          imported_prepared_module_ids,
+        )
+      },
     ))
     .into_owned()
   }
 
   fn render_css_dependencies(&mut self, css_values: &HashMap<DependencyId, Option<String>>) {
     let mut local_idents = HashMap::default();
+    let mut imported_prepared_module_ids = HashMap::default();
+    let prepared_module_id = &self.prepared_module_id;
     let mut init_fragments = ModuleInitFragments::default();
     let mut context = TemplateContext {
       compilation: self.generate_context.compilation,
@@ -411,6 +456,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       data: self.generate_context.data,
       runtime_template: self.generate_context.runtime_template,
     };
+    let self_module_id = context.module.identifier();
     // Keep each source occurrence in parser order, including imports and URLs.
     // Grouping replacements by definition makes ReplaceSource repeatedly shift
     // its sorted replacement vector for interleaved occurrences.
@@ -424,7 +470,14 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
             let value = local_idents.entry(symbol.target).or_insert_with(|| {
               let definition =
                 css_export_dependency(context.compilation.get_module_graph(), &symbol.target);
-              Self::render_local_ident(context.compilation, context.module, definition)
+              Self::render_local_ident(
+                context.compilation,
+                context.module,
+                definition,
+                self_module_id,
+                prepared_module_id,
+                &mut imported_prepared_module_ids,
+              )
             });
             Some(value.as_str())
           }
@@ -438,7 +491,14 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
               let value = local_idents
                 .entry(*target_definition.id())
                 .or_insert_with(|| {
-                  Self::render_local_ident(context.compilation, target_module, target_definition)
+                  Self::render_local_ident(
+                    context.compilation,
+                    target_module,
+                    target_definition,
+                    self_module_id,
+                    prepared_module_id,
+                    &mut imported_prepared_module_ids,
+                  )
                 });
               Some(value.as_str())
             } else {
@@ -1093,11 +1153,7 @@ impl<'g> CssModuleGraphSink<'g> for CssModuleGenerator<'_, 'g> {
     self.used_local_idents.insert(*export.id());
     let mut resolved = CssExportValue::default();
     if requirements.css || requirements.js {
-      let text = replace_css_module_id_placeholder(
-        &export.value,
-        self.generate_context.compilation,
-        self.module,
-      );
+      let text = self.replace_self_module_id_placeholder(&export.value);
       resolved.append_text(text, requirements);
     }
     resolved
@@ -1109,10 +1165,7 @@ impl<'g> CssModuleGraphSink<'g> for CssModuleGenerator<'_, 'g> {
     text: &'g str,
     requirements: CssExportRequirements,
   ) {
-    value.append_text(
-      replace_css_module_id_placeholder(text, self.generate_context.compilation, self.module),
-      requirements,
-    );
+    value.append_text(self.replace_self_module_id_placeholder(text), requirements);
   }
 
   fn append_reference(&self, value: &mut Self::ExportValue, reference: Self::ExportValue) {
