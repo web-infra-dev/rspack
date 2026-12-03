@@ -99,7 +99,7 @@ use crate::{
   alias_trie::AliasTrie,
   cache::{Cache, CachedPath},
   context::ResolveContext as Ctx,
-  package_json::{ExportsShape, ImportsExportsEntry, ImportsExportsKind, ImportsExportsMap},
+  package_json::{ExportsKeys, ImportsExportsEntry, ImportsExportsKind, ImportsExportsMap},
   path::{PathUtil, SLASH_START},
   specifier::Specifier,
   tsconfig::{ExtendsField, ProjectReference, TsConfig, is_relative_specifier},
@@ -1925,13 +1925,14 @@ impl ResolverInner {
     &'a self,
     package_url: &'a Utf8Path,
     subpath: &'a str,
-    (exports, shape): (ImportsExportsEntry<'a>, ExportsShape),
+    exports: ImportsExportsEntry<'a>,
     ctx: &'a mut Ctx,
   ) -> BoxFuture<'a, ResolveResult> {
     let fut = async move {
       let conditions = &self.options.condition_names;
+      let keys = exports.keys();
       // 1. If exports is an Object with both a key starting with "." and a key not starting with ".", throw an Invalid Package Configuration error.
-      if shape == ExportsShape::MixedKeys {
+      if keys == ExportsKeys::Mixed {
         return Err(ResolveError::InvalidPackageConfig(
           package_url.join("package.json").into(),
         ));
@@ -1957,7 +1958,7 @@ impl ResolverInner {
             // 1. Set mainExport to exports.
             Some(exports)
           }
-          ImportsExportsKind::Map(_) if shape == ExportsShape::Main => Some(exports),
+          ImportsExportsKind::Map(_) if keys == ExportsKeys::Conditions => Some(exports),
           // A subpath map can only supply the root via its "." entry.
           ImportsExportsKind::Map(map) => map.get("."),
           ImportsExportsKind::Invalid => None,
@@ -1981,7 +1982,7 @@ impl ResolverInner {
             return Ok(Some(path));
           }
         }
-      } else if let (ExportsShape::Subpaths, Some(exports)) = (shape, exports.as_map()) {
+      } else if let (ExportsKeys::Subpaths, Some(exports)) = (keys, exports.as_map()) {
         // A non-root request can only match an explicit subpath or a pattern.
         if let Some(path) = self
           .package_imports_exports_resolve(

@@ -8,7 +8,7 @@ use std::fmt::Display;
 #[cfg(feature = "package_json_raw_json_api")]
 pub use data::PackageJsonData;
 pub(crate) use imports_exports::{
-  ExportsShape, ImportsExportsEntry, ImportsExportsKind, ImportsExportsMap,
+  ExportsKeys, ImportsExportsEntry, ImportsExportsKind, ImportsExportsMap,
 };
 pub use simd::*;
 

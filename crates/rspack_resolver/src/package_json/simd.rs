@@ -31,7 +31,7 @@ use simd_json::serde::from_refborrowed_value;
 
 #[cfg(feature = "package_json_raw_json_api")]
 use super::PackageJsonData;
-use super::{ExportsShape, ImportsExportsEntry, ImportsExportsMap, ModuleType, SideEffects};
+use super::{ExportsKeys, ImportsExportsEntry, ImportsExportsMap, ModuleType, SideEffects};
 
 /// Top-level `package.json` fields the resolver never reads. They are skipped
 /// while deserializing so their (often large) sub-trees are never built into the
@@ -167,7 +167,7 @@ pub struct PackageJson {
   pub side_effects: Option<SideEffects>,
 
   raw_json: std::sync::Arc<JSONCell>,
-  default_exports_shape: OnceLock<ExportsShape>,
+  default_exports_keys: OnceLock<ExportsKeys>,
 
   #[cfg(feature = "package_json_raw_json_api")]
   data: std::sync::OnceLock<std::sync::Arc<PackageJsonData>>,
@@ -232,7 +232,7 @@ impl PackageJson {
       r#type,
       side_effects,
       raw_json: std::sync::Arc::new(json_cell),
-      default_exports_shape: OnceLock::new(),
+      default_exports_keys: OnceLock::new(),
       #[cfg(feature = "package_json_raw_json_api")]
       data: std::sync::OnceLock::new(),
     })
@@ -353,18 +353,17 @@ impl PackageJson {
   pub(crate) fn exports_fields<'a>(
     &'a self,
     exports_fields: &'a [Vec<String>],
-  ) -> impl Iterator<Item = (ImportsExportsEntry<'a>, ExportsShape)> + 'a {
+  ) -> impl Iterator<Item = ImportsExportsEntry<'a>> + 'a {
     exports_fields.iter().filter_map(|object_path| {
       let json_object = self.raw_json.borrow_dependent().as_object()?;
       let exports = ImportsExportsEntry::new(Self::get_value_by_paths(json_object, object_path)?);
       // Cache the standard projection on the exact package.json snapshot.
-      let shape = match object_path.as_slice() {
-        [field] if field == "exports" => *self
-          .default_exports_shape
-          .get_or_init(|| ExportsShape::of(exports)),
-        _ => ExportsShape::of(exports),
-      };
-      Some((exports, shape))
+      Some(match object_path.as_slice() {
+        [field] if field == "exports" => {
+          exports.with_cached_keys(*self.default_exports_keys.get_or_init(|| exports.keys()))
+        }
+        _ => exports,
+      })
     })
   }
 

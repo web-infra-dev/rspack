@@ -2604,12 +2604,7 @@ async fn test_cases() {
       ..ResolveOptions::default()
     })
     .inner
-    .package_exports_resolve(
-      "".into(),
-      case.request,
-      (exports, crate::ExportsShape::of(exports)),
-      &mut Ctx::default(),
-    )
+    .package_exports_resolve("".into(), case.request, exports, &mut Ctx::default())
     .await
     .map(|p| p.map(|p| p.to_path_buf()));
     if let Some(expect) = case.expect {
