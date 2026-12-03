@@ -1283,19 +1283,24 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `true`
 
-启用或禁用对本地 `@keyframes` 标识符及其 `animation` 或 `animation-name` 使用处的重命名。
+`animation` 控制 Rspack 是否重命名 CSS Module 中通过 `@keyframes` 定义的动画。
 
-```js title="rspack.config.mjs"
-export default {
-  module: {
-    parser: {
-      'css/auto': {
-        animation: true,
-      },
-    },
-  },
-};
+默认情况下，Rspack 也会更新同一模块中通过 `animation` 或 `animation-name` 引用的动画名。以项目 `app` 为例，开发模式下两处 `fade` 都会加上相同的前缀。
+
+```diff title="motion.module.css"
+-@keyframes fade {
++@keyframes app-motion_module_css-fade {
+   from { opacity: 0; }
+   to { opacity: 1; }
+ }
+
+ dialog {
+-  animation: fade 200ms;
++  animation: app-motion_module_css-fade 200ms;
+ }
 ```
+
+如果模块中只引用了动画，引用处会保留原名。要让其他样式表能按原名使用 `fade`，可以在定义动画的 CSS Module 上将 `animation` 设为 `false`。
 
 ### ["css/auto"].customIdents
 
