@@ -867,7 +867,7 @@ export async function runLoaders(
       _compiler: {
         options: {
           experiments: {
-            css: true,
+            css: compiler.options.experiments.css,
           },
         },
       },
