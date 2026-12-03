@@ -153,7 +153,7 @@ impl From<SourceMapDevToolPluginOptions> for rspack_plugin_devtool::SourceMapDev
       file_context: opts.file_context,
       filename,
       ignore_list: opts.ignore_list.map(into_asset_conditions),
-      index_map: opts.index_map.unwrap_or(true),
+      index_map: opts.index_map.unwrap_or(false),
       namespace: opts.namespace,
       no_sources,
       public_path: opts.public_path,

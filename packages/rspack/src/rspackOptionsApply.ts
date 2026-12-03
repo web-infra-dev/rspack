@@ -229,7 +229,7 @@ export class RspackOptionsApply {
                 fallbackModuleFilenameTemplate:
                   options.output.devtoolFallbackModuleFilenameTemplate,
                 append: hidden ? false : undefined,
-                indexMap: true,
+                indexMap: options.devtool.includes('index-source-map'),
               }),
           moduleFilenameTemplate: options.output.devtoolModuleFilenameTemplate,
           module: moduleMaps ? true : !cheap,
