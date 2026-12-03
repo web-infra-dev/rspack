@@ -340,8 +340,4 @@ impl ParserAndGenerator for CssParserAndGenerator {
   fn has_runtime_hash(&self) -> bool {
     true
   }
-
-  fn can_reuse_runtime_hash(&self, _module: &NormalModule, _compilation: &Compilation) -> bool {
-    true
-  }
 }

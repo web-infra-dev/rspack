@@ -166,28 +166,23 @@ pub async fn create_module_hashes(
           let module = mg
             .module_by_identifier(&module_identifier)
             .expect("should have module");
-          let mut reusable = None;
-          let mut can_reuse_hash =
-            || *reusable.get_or_insert_with(|| module.can_reuse_runtime_hash(compilation));
           for runtime in chunk_graph.get_module_runtimes_iter(module_identifier, chunk_by_ukey) {
             let key = get_runtime_key(runtime);
             let hash = if colliding_runtime_keys.contains(key) {
               let cached: &mut Vec<(&RuntimeSpec, RspackHashDigest)> =
                 hashes_by_colliding_runtime.entry(key).or_default();
-              match cached
+              if let Some((_, hash)) = cached
                 .iter()
                 .find(|(previous, _)| (*previous).deref() == runtime.deref())
               {
-                Some((_, hash)) if can_reuse_hash() => hash.clone(),
-                Some(_) => module.get_runtime_hash(compilation, Some(runtime)).await?,
-                None => {
-                  let hash = module.get_runtime_hash(compilation, Some(runtime)).await?;
-                  cached.push((runtime, hash.clone()));
-                  hash
-                }
+                hash.clone()
+              } else {
+                let hash = module.get_runtime_hash(compilation, Some(runtime)).await?;
+                cached.push((runtime, hash.clone()));
+                hash
               }
             } else {
-              if hashes.get(runtime).is_some() && can_reuse_hash() {
+              if hashes.get(runtime).is_some() {
                 continue;
               }
               module.get_runtime_hash(compilation, Some(runtime)).await?

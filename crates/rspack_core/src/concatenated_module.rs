@@ -1785,15 +1785,6 @@ impl Module for ConcatenatedModule {
     Ok(hasher.digest(&compilation.options.output.hash_digest))
   }
 
-  fn can_reuse_runtime_hash(&self, compilation: &Compilation) -> bool {
-    let module_graph = compilation.get_module_graph();
-    self.modules.iter().all(|module| {
-      module_graph
-        .module_by_identifier(&module.id)
-        .is_some_and(|module| module.can_reuse_runtime_hash(compilation))
-    })
-  }
-
   fn name_for_condition(&self) -> Option<Box<str>> {
     self.root_module_ctxt.name_for_condition.clone()
   }
