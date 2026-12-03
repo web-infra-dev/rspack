@@ -1322,6 +1322,20 @@ In this example, `@counter-style thumbs` defines a counter style that uses 👍 
 
 Set `customIdents` to `false` to keep the name `thumbs` available to other stylesheets.
 
+```js title="rspack.config.mjs"
+export default {
+  module: {
+    rules: [
+      {
+        test: /[\\/]list\.module\.css$/,
+        type: 'css/auto',
+        parser: { customIdents: false },
+      },
+    ],
+  },
+};
+```
+
 For view transitions, `customIdents` controls whether Rspack renames `hero` in `view-transition-name: hero`. For a name starting with `--`, such as `--hero`, use [`dashedIdents`](#cssautodashedidents). Rspack 2.3.5 and earlier leave both names unchanged.
 
 ### ["css/auto"].container
