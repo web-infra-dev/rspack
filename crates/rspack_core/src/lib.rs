@@ -17,7 +17,7 @@ pub use artifacts::*;
 pub use binding::*;
 pub use compilation::{
   build_module_graph::{
-    ExecuteModuleId, ExecuteModuleResult, ForwardId, LazyUntil, ModuleExecutorHandle,
+    ExecuteModuleId, ExecuteModuleResult, ForwardId, LazyRole, ModuleExecutorHandle,
   },
   *,
 };
