@@ -11,7 +11,7 @@ use crate::{
     is_css_white_space_char, lowercase_ascii_keyword, strip_vendor_prefix,
   },
   dependency_types::{
-    Dependency, DependencyContext, DependencyListRange, Mode, Range, UrlRangeKind,
+    Dependency, DependencyContext, DependencyListRange, LocalIdentKind, Mode, Range, UrlRangeKind,
     ValueAtRuleImportItem, Warning, WarningKind,
   },
   lexer::{FunctionKind, Token, TokenFlags, TokenKind, TokenStream},
@@ -39,18 +39,54 @@ enum ScanContext {
   AtRule(AtRuleKind),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum PropertyKind {
+  #[default]
   Generic,
   Animation,
   ListStyle,
   ListStyleType,
   FontPalette,
   Container,
-  Grid,
-  ViewTransition(ViewTransitionProperty),
+  GridGeneric,
+  GridTemplateLike,
+  GridTemplateAreas,
+  ViewTransitionName,
+  ViewTransitionGroup,
+  ViewTransitionClass,
   Composes,
   CustomProperty,
+}
+
+const _: () = assert!(std::mem::size_of::<PropertyKind>() == 1);
+const _: () = assert!(std::mem::size_of::<ScanContext>() == 2);
+
+impl PropertyKind {
+  #[inline]
+  const fn is_grid(self) -> bool {
+    matches!(
+      self,
+      Self::GridGeneric | Self::GridTemplateLike | Self::GridTemplateAreas
+    )
+  }
+
+  #[inline]
+  const fn is_view_transition(self) -> bool {
+    matches!(
+      self,
+      Self::ViewTransitionName | Self::ViewTransitionGroup | Self::ViewTransitionClass
+    )
+  }
+
+  #[inline]
+  const fn view_transition(self) -> Option<ViewTransitionProperty> {
+    match self {
+      Self::ViewTransitionName => Some(ViewTransitionProperty::Name),
+      Self::ViewTransitionGroup => Some(ViewTransitionProperty::Group),
+      Self::ViewTransitionClass => Some(ViewTransitionProperty::Class),
+      _ => None,
+    }
+  }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +94,12 @@ pub(crate) enum ViewTransitionProperty {
   Name,
   Group,
   Class,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SelectorIdentKind {
+  Class,
+  Id,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +116,13 @@ enum AtRuleKind {
   FontPaletteValues,
   Scope,
   Other,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DashedAtRuleSpec {
+  kind: LocalIdentKind,
+  dashed_message: &'static str,
+  open_brace_message: &'static str,
 }
 
 impl ScanContext {
@@ -204,14 +253,17 @@ enum ImportDataLayer<'s> {
 struct BalancedStack(SmallVec<[BalancedItem; 3]>);
 
 impl BalancedStack {
+  #[inline]
   pub fn len(&self) -> usize {
     self.0.len()
   }
 
+  #[inline]
   pub fn last(&self) -> Option<&BalancedItem> {
     self.0.last()
   }
 
+  #[inline]
   pub fn is_empty(&self) -> bool {
     self.0.is_empty()
   }
@@ -220,6 +272,7 @@ impl BalancedStack {
     self.0.iter().rev().find(|item| !item.kind.is_mode_class())
   }
 
+  #[inline]
   pub fn push(&mut self, item: BalancedItem, mode_data: Option<&mut ModeData>) {
     if let Some(mode_data) = mode_data {
       if item.kind.is_mode_local() {
@@ -237,6 +290,7 @@ impl BalancedStack {
     self.0.push(item);
   }
 
+  #[inline]
   pub fn pop(&mut self, mode_data: Option<&mut ModeData>) -> Option<BalancedItem> {
     let item = self.0.pop()?;
     if let Some(mode_data) = mode_data {
@@ -250,6 +304,7 @@ impl BalancedStack {
     Some(item)
   }
 
+  #[inline]
   pub fn pop_without_moda_data(&mut self) -> Option<BalancedItem> {
     self.0.pop()
   }
@@ -257,10 +312,7 @@ impl BalancedStack {
   pub fn pop_mode_pseudo_class(&mut self, mode_data: &mut ModeData) {
     loop {
       if let Some(last) = self.0.last()
-        && matches!(
-          last.kind,
-          BalancedItemKind::LocalClass | BalancedItemKind::GlobalClass
-        )
+        && last.kind.is_mode_class()
       {
         mode_data.inside_mode_class -= 1;
         self.0.pop();
@@ -283,15 +335,9 @@ impl BalancedStack {
     let mut iter = self.0.iter();
     loop {
       if let Some(last) = iter.next_back() {
-        if matches!(
-          last.kind,
-          BalancedItemKind::LocalFn | BalancedItemKind::LocalClass
-        ) {
+        if last.kind.is_mode_local() {
           return Mode::Local;
-        } else if matches!(
-          last.kind,
-          BalancedItemKind::GlobalFn | BalancedItemKind::GlobalClass
-        ) {
+        } else if last.kind.is_mode_global() {
           return Mode::Global;
         }
       } else {
@@ -309,77 +355,64 @@ struct BalancedItem {
 }
 
 impl BalancedItem {
+  #[inline]
+  fn new(kind: BalancedItemKind, start: Pos, end: Pos) -> Self {
+    Self {
+      kind,
+      range: Range::new(start, end),
+      magic_comments: None,
+    }
+  }
+
+  #[inline]
   pub fn new_mode_class(local: bool, start: Pos, end: Pos) -> Self {
-    Self {
-      kind: if local {
-        BalancedItemKind::LocalClass
-      } else {
-        BalancedItemKind::GlobalClass
-      },
-      range: Range::new(start, end),
-      magic_comments: None,
-    }
+    let kind = if local {
+      BalancedItemKind::LocalClass
+    } else {
+      BalancedItemKind::GlobalClass
+    };
+    Self::new(kind, start, end)
   }
 
+  #[inline]
   pub fn new_function(kind: FunctionKind, start: Pos, end: Pos) -> Self {
-    Self {
-      kind: match kind {
-        FunctionKind::Url => BalancedItemKind::Url,
-        FunctionKind::ImageSet => BalancedItemKind::ImageSet,
-        FunctionKind::Layer => BalancedItemKind::Layer,
-        FunctionKind::Supports => BalancedItemKind::Supports,
-        FunctionKind::PaletteMix => BalancedItemKind::PaletteMix,
-        _ => BalancedItemKind::Other,
-      },
-      range: Range::new(start, end),
-      magic_comments: None,
-    }
+    let kind = if kind.tracks_balanced_function() {
+      BalancedItemKind::Function(kind)
+    } else {
+      BalancedItemKind::Other
+    };
+    Self::new(kind, start, end)
   }
 
+  #[inline]
   pub fn new_pseudo_function(kind: FunctionKind, start: Pos, end: Pos) -> Self {
-    Self {
-      kind: match kind {
-        FunctionKind::Local => BalancedItemKind::LocalFn,
-        FunctionKind::Global => BalancedItemKind::GlobalFn,
-        _ => BalancedItemKind::Other,
-      },
-      range: Range::new(start, end),
-      magic_comments: None,
-    }
+    let kind = match kind {
+      FunctionKind::Local => BalancedItemKind::LocalFn,
+      FunctionKind::Global => BalancedItemKind::GlobalFn,
+      _ => BalancedItemKind::Other,
+    };
+    Self::new(kind, start, end)
   }
 
+  #[inline]
   pub fn new_other(start: Pos, end: Pos) -> Self {
-    Self {
-      kind: BalancedItemKind::Other,
-      range: Range::new(start, end),
-      magic_comments: None,
-    }
+    Self::new(BalancedItemKind::Other, start, end)
   }
 
+  #[inline]
   pub fn new_square(start: Pos, end: Pos) -> Self {
-    Self {
-      kind: BalancedItemKind::Square,
-      range: Range::new(start, end),
-      magic_comments: None,
-    }
+    Self::new(BalancedItemKind::Square, start, end)
   }
 
+  #[inline]
   pub fn new_curly(start: Pos, end: Pos) -> Self {
-    Self {
-      kind: BalancedItemKind::Curly,
-      range: Range::new(start, end),
-      magic_comments: None,
-    }
+    Self::new(BalancedItemKind::Curly, start, end)
   }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BalancedItemKind {
-  Url,
-  ImageSet,
-  Layer,
-  Supports,
-  PaletteMix,
+  Function(FunctionKind),
   ViewTransition,
   LocalFn,
   GlobalFn,
@@ -391,20 +424,32 @@ enum BalancedItemKind {
 }
 
 impl BalancedItemKind {
-  pub fn is_mode_local(&self) -> bool {
+  #[inline]
+  pub const fn is_mode_local(self) -> bool {
     matches!(self, Self::LocalFn | Self::LocalClass)
   }
 
-  pub fn is_mode_global(&self) -> bool {
+  #[inline]
+  pub const fn is_mode_global(self) -> bool {
     matches!(self, Self::GlobalFn | Self::GlobalClass)
   }
 
-  pub fn is_mode_function(&self) -> bool {
+  #[inline]
+  pub const fn is_mode_function(self) -> bool {
     matches!(self, Self::LocalFn | Self::GlobalFn)
   }
 
-  pub fn is_mode_class(&self) -> bool {
+  #[inline]
+  pub const fn is_mode_class(self) -> bool {
     matches!(self, Self::LocalClass | Self::GlobalClass)
+  }
+
+  #[inline]
+  pub const fn is_url_like(self) -> bool {
+    matches!(
+      self,
+      Self::Function(FunctionKind::Url | FunctionKind::ImageSet)
+    )
   }
 }
 
@@ -949,15 +994,13 @@ enum SingleLocalClass {
 struct InProperty<T: ReservedValues> {
   reserved: T,
   rename: Option<Range>,
-  balanced_len: usize,
 }
 
 impl<T: ReservedValues> InProperty<T> {
-  pub fn new(reserved: T, balanced_len: usize) -> Self {
+  pub fn new(reserved: T) -> Self {
     Self {
       reserved,
       rename: None,
-      balanced_len,
     }
   }
 
@@ -975,9 +1018,9 @@ impl<T: ReservedValues> InProperty<T> {
     }
   }
 
-  pub fn take_rename(&mut self, balanced_len: usize) -> Option<Range> {
+  pub fn take_rename(&mut self, at_top_level: bool) -> Option<Range> {
     // Don't rename when we in functions
-    if balanced_len != self.balanced_len {
+    if !at_top_level {
       return None;
     }
     std::mem::take(&mut self.rename)
@@ -997,38 +1040,34 @@ struct AnimationReserved {
 impl ReservedValues for AnimationReserved {
   fn check(&mut self, ident: &str, flags: TokenFlags) -> bool {
     let mut lowercase = [0; MAX_CSS_KEYWORD_LEN];
-    let ident = if flags.has_escape() {
-      decode_css_keyword(ident, &mut lowercase)
-    } else {
-      lowercase_ascii_keyword(ident, &mut lowercase)
-    };
-    let Some(ident) = ident else {
+    let Some(ident) = normalize_keyword(ident, flags, &mut lowercase) else {
       return true;
     };
+    if is_css_wide_keyword(ident) {
+      return false;
+    }
     match ident {
-            "normal" => self.check_and_update(Self::NORMAL),
-            "reverse" => self.check_and_update(Self::REVERSE),
-            "alternate" => self.check_and_update(Self::ALTERNATE),
-            "alternate-reverse" => self.check_and_update(Self::ALTERNATE_REVERSE),
-            "forwards" => self.check_and_update(Self::FORWARDS),
-            "backwards" => self.check_and_update(Self::BACKWARDS),
-            "both" => self.check_and_update(Self::BOTH),
-            "infinite" => self.check_and_update(Self::INFINITE),
-            "paused" => self.check_and_update(Self::PAUSED),
-            "running" => self.check_and_update(Self::RUNNING),
-            "ease" => self.check_and_update(Self::EASE),
-            "ease-in" => self.check_and_update(Self::EASE_IN),
-            "ease-out" => self.check_and_update(Self::EASE_OUT),
-            "ease-in-out" => self.check_and_update(Self::EASE_IN_OUT),
-            "linear" => self.check_and_update(Self::LINEAR),
-            "step-end" => self.check_and_update(Self::STEP_END),
-            "step-start" => self.check_and_update(Self::STEP_START),
-            // keywords values
-            "none" |
-            // global values
-            "initial" | "inherit" | "unset" | "revert" | "revert-layer" => false,
-            _ => true,
-        }
+      "normal" => self.check_and_update(Self::NORMAL),
+      "reverse" => self.check_and_update(Self::REVERSE),
+      "alternate" => self.check_and_update(Self::ALTERNATE),
+      "alternate-reverse" => self.check_and_update(Self::ALTERNATE_REVERSE),
+      "forwards" => self.check_and_update(Self::FORWARDS),
+      "backwards" => self.check_and_update(Self::BACKWARDS),
+      "both" => self.check_and_update(Self::BOTH),
+      "infinite" => self.check_and_update(Self::INFINITE),
+      "paused" => self.check_and_update(Self::PAUSED),
+      "running" => self.check_and_update(Self::RUNNING),
+      "ease" => self.check_and_update(Self::EASE),
+      "ease-in" => self.check_and_update(Self::EASE_IN),
+      "ease-out" => self.check_and_update(Self::EASE_OUT),
+      "ease-in-out" => self.check_and_update(Self::EASE_IN_OUT),
+      "linear" => self.check_and_update(Self::LINEAR),
+      "step-end" => self.check_and_update(Self::STEP_END),
+      "step-start" => self.check_and_update(Self::STEP_START),
+      // keywords values
+      "none" => false,
+      _ => true,
+    }
   }
 
   fn reset(&mut self) {
@@ -1064,6 +1103,27 @@ impl AnimationReserved {
   }
 }
 
+#[inline]
+fn normalize_keyword<'a>(
+  ident: &str,
+  flags: TokenFlags,
+  buf: &'a mut [u8; MAX_CSS_KEYWORD_LEN],
+) -> Option<&'a str> {
+  if flags.has_escape() {
+    decode_css_keyword(ident, buf)
+  } else {
+    lowercase_ascii_keyword(ident, buf)
+  }
+}
+
+#[inline]
+fn is_css_wide_keyword(ident: &str) -> bool {
+  matches!(
+    ident,
+    "initial" | "inherit" | "unset" | "revert" | "revert-layer"
+  )
+}
+
 #[derive(Debug, Default)]
 struct ListStyleReserved {
   position_available: bool,
@@ -1072,87 +1132,79 @@ struct ListStyleReserved {
 impl ReservedValues for ListStyleReserved {
   fn check(&mut self, ident: &str, flags: TokenFlags) -> bool {
     let mut lowercase = [0; MAX_CSS_KEYWORD_LEN];
-    let ident = if flags.has_escape() {
-      decode_css_keyword(ident, &mut lowercase)
-    } else {
-      lowercase_ascii_keyword(ident, &mut lowercase)
-    };
-    let Some(ident) = ident else {
+    let Some(ident) = normalize_keyword(ident, flags, &mut lowercase) else {
       return true;
     };
+    if is_css_wide_keyword(ident) {
+      return false;
+    }
     match ident {
-            // https://www.w3.org/TR/css-counter-styles-3/#simple-numeric
-            "decimal"
-            | "decimal-leading-zero"
-            | "arabic-indic"
-            | "armenian"
-            | "upper-armenian"
-            | "lower-armenian"
-            | "bengali"
-            | "cambodian"
-            | "khmer"
-            | "cjk-decimal"
-            | "devanagari"
-            | "georgian"
-            | "gujarati"
-            | "gurmukhi"
-            | "hebrew"
-            | "kannada"
-            | "lao"
-            | "malayalam"
-            | "mongolian"
-            | "myanmar"
-            | "oriya"
-            | "persian"
-            | "lower-roman"
-            | "upper-roman"
-            | "tamil"
-            | "telugu"
-            | "thai"
-            | "tibetan"
-            // https://www.w3.org/TR/css-counter-styles-3/#simple-alphabetic
-            | "lower-alpha"
-            | "lower-latin"
-            | "upper-alpha"
-            | "upper-latin"
-            | "lower-greek"
-            | "hiragana"
-            | "hiragana-iroha"
-            | "katakana"
-            | "katakana-iroha"
-            // https://www.w3.org/TR/css-counter-styles-3/#simple-symbolic
-            | "disc"
-            | "circle"
-            | "square"
-            | "disclosure-open"
-            | "disclosure-closed"
-            // https://www.w3.org/TR/css-counter-styles-3/#simple-fixed
-            | "cjk-earthly-branch"
-            | "cjk-heavenly-stem"
-            // https://www.w3.org/TR/css-counter-styles-3/#complex-cjk
-            | "japanese-informal"
-            | "japanese-formal"
-            | "korean-hangul-formal"
-            | "korean-hanja-informal"
-            | "korean-hanja-formal"
-            | "simp-chinese-informal"
-            | "simp-chinese-formal"
-            | "trad-chinese-informal"
-            | "trad-chinese-formal"
-            | "ethiopic-numeric"
-            // keywords values
-            | "none"
-            // global values
-            | "initial"
-            | "inherit"
-            | "unset"
-            | "revert"
-            | "revert-layer" => false,
-            // The first position keyword in the shorthand fills the position
-            // slot. A later one can be a custom counter style name.
-            "inside" | "outside" => !std::mem::take(&mut self.position_available),
-            _ => true,
-        }
+      // https://www.w3.org/TR/css-counter-styles-3/#simple-numeric
+      "decimal"
+      | "decimal-leading-zero"
+      | "arabic-indic"
+      | "armenian"
+      | "upper-armenian"
+      | "lower-armenian"
+      | "bengali"
+      | "cambodian"
+      | "khmer"
+      | "cjk-decimal"
+      | "devanagari"
+      | "georgian"
+      | "gujarati"
+      | "gurmukhi"
+      | "hebrew"
+      | "kannada"
+      | "lao"
+      | "malayalam"
+      | "mongolian"
+      | "myanmar"
+      | "oriya"
+      | "persian"
+      | "lower-roman"
+      | "upper-roman"
+      | "tamil"
+      | "telugu"
+      | "thai"
+      | "tibetan"
+      // https://www.w3.org/TR/css-counter-styles-3/#simple-alphabetic
+      | "lower-alpha"
+      | "lower-latin"
+      | "upper-alpha"
+      | "upper-latin"
+      | "lower-greek"
+      | "hiragana"
+      | "hiragana-iroha"
+      | "katakana"
+      | "katakana-iroha"
+      // https://www.w3.org/TR/css-counter-styles-3/#simple-symbolic
+      | "disc"
+      | "circle"
+      | "square"
+      | "disclosure-open"
+      | "disclosure-closed"
+      // https://www.w3.org/TR/css-counter-styles-3/#simple-fixed
+      | "cjk-earthly-branch"
+      | "cjk-heavenly-stem"
+      // https://www.w3.org/TR/css-counter-styles-3/#complex-cjk
+      | "japanese-informal"
+      | "japanese-formal"
+      | "korean-hangul-formal"
+      | "korean-hanja-informal"
+      | "korean-hanja-formal"
+      | "simp-chinese-informal"
+      | "simp-chinese-formal"
+      | "trad-chinese-informal"
+      | "trad-chinese-formal"
+      | "ethiopic-numeric"
+      // keywords values
+      | "none" => false,
+      // The first position keyword in the shorthand fills the position
+      // slot. A later one can be a custom counter style name.
+      "inside" | "outside" => !std::mem::take(&mut self.position_available),
+      _ => true,
+    }
   }
 
   fn reset(&mut self) {}
@@ -1169,86 +1221,38 @@ impl ReservedValues for FontPaletteReserved {
   fn reset(&mut self) {}
 }
 
-#[derive(Debug, Default)]
-struct ContainerReserved;
-
-impl ReservedValues for ContainerReserved {
-  fn check(&mut self, ident: &str, flags: TokenFlags) -> bool {
-    let mut lowercase = [0; MAX_CSS_KEYWORD_LEN];
-    let ident = if flags.has_escape() {
-      decode_css_keyword(ident, &mut lowercase)
-    } else {
-      lowercase_ascii_keyword(ident, &mut lowercase)
-    };
-    let Some(ident) = ident else {
-      return true;
-    };
-    !matches!(
+fn is_reserved_container_ident(ident: &str, flags: TokenFlags) -> bool {
+  let mut lowercase = [0; MAX_CSS_KEYWORD_LEN];
+  let Some(ident) = normalize_keyword(ident, flags, &mut lowercase) else {
+    return false;
+  };
+  is_css_wide_keyword(ident)
+    || matches!(
       ident,
-      "normal"
-        | "size"
-        | "inline-size"
-        | "scroll-state"
-        | "none"
-        | "initial"
-        | "inherit"
-        | "unset"
-        | "revert"
-        | "revert-layer"
+      "normal" | "size" | "inline-size" | "scroll-state" | "none"
     )
-  }
-
-  fn reset(&mut self) {}
-}
-
-#[derive(Debug, Clone, Copy)]
-enum GridPropertyKind {
-  Generic,
-  TemplateLike,
-  TemplateAreas,
-}
-
-fn grid_property_kind(ident: &str) -> Option<GridPropertyKind> {
-  match ident {
-    "grid" | "grid-area" | "grid-column" | "grid-column-end" | "grid-column-start" | "grid-row"
-    | "grid-row-end" | "grid-row-start" => Some(GridPropertyKind::Generic),
-    "grid-template" | "grid-template-columns" | "grid-template-rows" => {
-      Some(GridPropertyKind::TemplateLike)
-    }
-    "grid-template-areas" => Some(GridPropertyKind::TemplateAreas),
-    _ => None,
-  }
 }
 
 fn is_reserved_grid_ident(ident: &str, flags: TokenFlags) -> bool {
   let mut lowercase = [0; MAX_CSS_KEYWORD_LEN];
-  let ident = if flags.has_escape() {
-    decode_css_keyword(ident, &mut lowercase)
-  } else {
-    lowercase_ascii_keyword(ident, &mut lowercase)
-  };
-  let Some(ident) = ident else {
+  let Some(ident) = normalize_keyword(ident, flags, &mut lowercase) else {
     return false;
   };
-  matches!(
-    ident,
-    "auto"
-      | "span"
-      | "auto-flow"
-      | "dense"
-      | "row"
-      | "column"
-      | "none"
-      | "subgrid"
-      | "masonry"
-      | "max-content"
-      | "min-content"
-      | "initial"
-      | "inherit"
-      | "unset"
-      | "revert"
-      | "revert-layer"
-  )
+  is_css_wide_keyword(ident)
+    || matches!(
+      ident,
+      "auto"
+        | "span"
+        | "auto-flow"
+        | "dense"
+        | "row"
+        | "column"
+        | "none"
+        | "subgrid"
+        | "masonry"
+        | "max-content"
+        | "min-content"
+    )
 }
 
 /// Decide whether a raw-scanned ident inside a special property value must be
@@ -1272,10 +1276,14 @@ pub(crate) fn special_value_is_candidate(
       ListStyleReserved::default().check(ident, TokenFlags::ascii())
     }
     PropertyKind::FontPalette => ident.starts_with("--"),
-    PropertyKind::Container => ContainerReserved.check(ident, TokenFlags::ascii()),
-    PropertyKind::Grid => !is_reserved_grid_ident(ident, TokenFlags::ascii()),
+    PropertyKind::Container => !is_reserved_container_ident(ident, TokenFlags::ascii()),
+    PropertyKind::GridGeneric
+    | PropertyKind::GridTemplateLike
+    | PropertyKind::GridTemplateAreas => !is_reserved_grid_ident(ident, TokenFlags::ascii()),
     PropertyKind::Animation
-    | PropertyKind::ViewTransition(_)
+    | PropertyKind::ViewTransitionName
+    | PropertyKind::ViewTransitionGroup
+    | PropertyKind::ViewTransitionClass
     | PropertyKind::Generic
     | PropertyKind::Composes
     | PropertyKind::CustomProperty => false,
@@ -1288,31 +1296,26 @@ fn is_reserved_view_transition_ident(
   flags: TokenFlags,
 ) -> bool {
   let mut normalized = [0; MAX_CSS_KEYWORD_LEN];
-  let ident = if flags.has_escape() {
-    decode_css_keyword(ident, &mut normalized)
-  } else {
-    lowercase_ascii_keyword(ident, &mut normalized)
+  let Some(ident) = normalize_keyword(ident, flags, &mut normalized) else {
+    return false;
   };
+  if is_css_wide_keyword(ident) {
+    return true;
+  }
   match ident {
-    Some("initial" | "inherit" | "unset" | "revert" | "revert-layer") => true,
-    Some("none") => matches!(
+    "none" => matches!(
       kind,
       ViewTransitionProperty::Name | ViewTransitionProperty::Class
     ),
-    Some("auto" | "match-element") => kind == ViewTransitionProperty::Name,
-    Some("normal" | "contain" | "nearest") => kind == ViewTransitionProperty::Group,
+    "auto" | "match-element" => kind == ViewTransitionProperty::Name,
+    "normal" | "contain" | "nearest" => kind == ViewTransitionProperty::Group,
     _ => false,
   }
 }
 
 fn is_reserved_container_query_ident(ident: &str, flags: TokenFlags) -> bool {
   let mut lowercase = [0; MAX_CSS_KEYWORD_LEN];
-  let ident = if flags.has_escape() {
-    decode_css_keyword(ident, &mut lowercase)
-  } else {
-    lowercase_ascii_keyword(ident, &mut lowercase)
-  };
-  let Some(ident) = ident else {
+  let Some(ident) = normalize_keyword(ident, flags, &mut lowercase) else {
     return false;
   };
   matches!(ident, "none" | "and" | "or" | "not")
@@ -1389,6 +1392,144 @@ impl<'s, W: HandleWarning<'s>> WarningHandler<'s, W> {
   }
 }
 
+#[derive(Debug, Default)]
+struct DeclarationState {
+  kind: PropertyKind,
+  important_pending: bool,
+  phase: DeclarationPhase,
+}
+
+#[derive(Debug, Default)]
+enum DeclarationPhase {
+  #[default]
+  None,
+  PendingCustomProperty(Range),
+  Animation(InProperty<AnimationReserved>),
+  ListStyle(InProperty<ListStyleReserved>),
+  FontPalette(InProperty<FontPaletteReserved>),
+}
+
+impl DeclarationState {
+  #[inline]
+  fn reset(&mut self) {
+    *self = Self::default();
+  }
+
+  #[inline]
+  fn has_animation(&self) -> bool {
+    matches!(self.phase, DeclarationPhase::Animation(_))
+  }
+
+  #[inline]
+  fn has_list_style(&self) -> bool {
+    matches!(self.phase, DeclarationPhase::ListStyle(_))
+  }
+
+  #[inline]
+  fn has_font_palette(&self) -> bool {
+    matches!(self.phase, DeclarationPhase::FontPalette(_))
+  }
+
+  #[inline]
+  fn animation_mut(&mut self) -> Option<&mut InProperty<AnimationReserved>> {
+    match &mut self.phase {
+      DeclarationPhase::Animation(state) => Some(state),
+      _ => None,
+    }
+  }
+
+  #[inline]
+  fn list_style_mut(&mut self) -> Option<&mut InProperty<ListStyleReserved>> {
+    match &mut self.phase {
+      DeclarationPhase::ListStyle(state) => Some(state),
+      _ => None,
+    }
+  }
+
+  #[inline]
+  fn font_palette_mut(&mut self) -> Option<&mut InProperty<FontPaletteReserved>> {
+    match &mut self.phase {
+      DeclarationPhase::FontPalette(state) => Some(state),
+      _ => None,
+    }
+  }
+
+  #[inline]
+  fn take_pending_custom_property(&mut self) -> Option<Range> {
+    let DeclarationPhase::PendingCustomProperty(range) = self.phase else {
+      return None;
+    };
+    self.phase = DeclarationPhase::None;
+    Some(range)
+  }
+}
+
+#[derive(Debug)]
+struct IcssSymbolTable<'s> {
+  symbols: FxHashSet<&'s str>,
+  filter: [u64; 16],
+  min_len: usize,
+  max_len: usize,
+}
+
+impl Default for IcssSymbolTable<'_> {
+  fn default() -> Self {
+    Self {
+      symbols: Default::default(),
+      filter: [0; 16],
+      min_len: usize::MAX,
+      max_len: 0,
+    }
+  }
+}
+
+impl<'s> IcssSymbolTable<'s> {
+  #[inline]
+  fn is_empty(&self) -> bool {
+    self.symbols.is_empty()
+  }
+
+  #[inline]
+  fn as_set(&self) -> Option<&FxHashSet<&'s str>> {
+    (!self.symbols.is_empty()).then_some(&self.symbols)
+  }
+
+  #[inline]
+  fn filter_bit(value: &str) -> (usize, u64) {
+    let bytes = value.as_bytes();
+    let len = bytes.len();
+    let first = bytes.first().copied().unwrap_or_default() as usize;
+    let middle = bytes.get(len / 2).copied().unwrap_or_default() as usize;
+    let last = bytes.last().copied().unwrap_or_default() as usize;
+    let mut hash = len.wrapping_mul(0x9e37_79b1);
+    hash ^= first.wrapping_mul(0x85eb_ca6b);
+    hash ^= middle.wrapping_mul(0xc2b2_ae35);
+    hash ^= last.wrapping_mul(0x27d4_eb2f);
+    hash ^= hash >> 16;
+    let bit = hash & 1023;
+    (bit >> 6, 1u64 << (bit & 63))
+  }
+
+  #[inline]
+  fn contains(&self, value: &str) -> bool {
+    let len = value.len();
+    if len < self.min_len || len > self.max_len {
+      return false;
+    }
+    let (word, bit) = Self::filter_bit(value);
+    self.filter[word] & bit != 0 && self.symbols.contains(value)
+  }
+
+  fn insert(&mut self, value: &'s str) {
+    let len = value.len();
+    self.min_len = self.min_len.min(len);
+    self.max_len = self.max_len.max(len);
+    let (word, bit) = Self::filter_bit(value);
+    self.filter[word] |= bit;
+    self.symbols.insert(value);
+  }
+}
+
 #[derive(Debug)]
 pub struct LexDependencies<'s, W> {
   dependency_context: DependencyContext<'s>,
@@ -1400,20 +1541,8 @@ pub struct LexDependencies<'s, W> {
   is_next_rule_prelude: bool,
   scan_context: ScanContext,
   selector_square_depth: u32,
-  selector_fast_forward_enabled: bool,
-  property_kind: PropertyKind,
-  in_animation_property: Option<InProperty<AnimationReserved>>,
-  in_list_style_property: Option<InProperty<ListStyleReserved>>,
-  in_font_palette_property: Option<InProperty<FontPaletteReserved>>,
-  in_container_property: Option<InProperty<ContainerReserved>>,
-  in_grid_property: Option<GridPropertyKind>,
-  important_pending: bool,
-  icss_symbols: FxHashSet<&'s str>,
-  icss_symbol_filter: [u64; 16],
-  icss_symbol_min_len: usize,
-  icss_symbol_max_len: usize,
-  pending_custom_property: Option<Range>,
-  pending_grid_property: Option<GridPropertyKind>,
+  declaration: DeclarationState,
+  icss_symbols: IcssSymbolTable<'s>,
   handle_warning: WarningHandler<'s, W>,
   block_item_checkpoint: Option<BlockItemCheckpoint<'s>>,
 }
@@ -1442,20 +1571,8 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       is_next_rule_prelude: true,
       scan_context: ScanContext::TopLevel,
       selector_square_depth: 0,
-      selector_fast_forward_enabled: false,
-      property_kind: PropertyKind::Generic,
-      in_animation_property: None,
-      in_list_style_property: None,
-      in_font_palette_property: None,
-      in_container_property: None,
-      in_grid_property: None,
-      important_pending: false,
-      icss_symbols: Default::default(),
-      icss_symbol_filter: [0; 16],
-      icss_symbol_min_len: usize::MAX,
-      icss_symbol_max_len: 0,
-      pending_custom_property: None,
-      pending_grid_property: None,
+      declaration: DeclarationState::default(),
+      icss_symbols: IcssSymbolTable::default(),
       handle_warning: WarningHandler {
         inner: handle_warning,
         deferred: false,
@@ -1489,7 +1606,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
 
   /// Drive dependency extraction from the forward token stream.
   pub fn lex_streaming(&mut self, source: &mut Lexer<'s>) {
-    self.selector_fast_forward_enabled = source.source_end() >= 256;
+    let selector_fast_forward_enabled = source.source_end() >= 256;
     let mode = self
       .mode_data
       .as_ref()
@@ -1500,7 +1617,12 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     let mut stream = TokenStream::from_lexer(source);
     let keep_comments = self.mode_data.as_ref().is_some_and(ModeData::is_pure_mode);
     let has_mode = self.mode_data.is_some();
-    self.lex_streaming_inner(&mut stream, keep_comments, has_mode);
+    self.lex_streaming_inner(
+      &mut stream,
+      keep_comments,
+      has_mode,
+      selector_fast_forward_enabled,
+    );
   }
 
   #[inline(always)]
@@ -1509,6 +1631,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     stream: &mut TokenStream<'_, 's>,
     keep_comments: bool,
     has_mode: bool,
+    selector_fast_forward_enabled: bool,
   ) {
     loop {
       if self.scan_context == ScanContext::BlockItem && stream.block_item.is_none() {
@@ -1521,7 +1644,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
             .mode_data
             .as_ref()
             .is_some_and(ModeData::is_property_local_mode);
-          let (property, pending_grid) = Self::classify_property(
+          let property = Self::classify_property(
             stream.slice_trusted(first.range.start, first.range.end),
             first.flags,
             has_mode,
@@ -1548,10 +1671,12 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
             self.handle_warning.deferred = true;
             stream.begin_block_item(custom, has_mode, flat_probe_start);
           }
-          self.property_kind = property;
-          self.pending_grid_property = pending_grid;
-          self.pending_custom_property =
-            (property == PropertyKind::CustomProperty).then_some(first.range);
+          self.declaration.kind = property;
+          self.declaration.phase = if property == PropertyKind::CustomProperty {
+            DeclarationPhase::PendingCustomProperty(first.range)
+          } else {
+            DeclarationPhase::None
+          };
           self.is_next_rule_prelude = false;
           self.set_scan_context(stream, ScanContext::DeclarationName);
         } else if !matches!(
@@ -1582,13 +1707,16 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       let is_important = if token.kind.is_trivia() {
         false
       } else {
-        std::mem::take(&mut self.important_pending) && token.kind == TokenKind::Ident && {
-          let mut normalized = [0; MAX_CSS_KEYWORD_LEN];
-          decode_css_keyword(
-            stream.slice_trusted(token.range.start, token.range.end),
-            &mut normalized,
-          ) == Some("important")
-        }
+        std::mem::take(&mut self.declaration.important_pending)
+          && token.kind == TokenKind::Ident
+          && {
+            let mut normalized = [0; MAX_CSS_KEYWORD_LEN];
+            normalize_keyword(
+              stream.slice_trusted(token.range.start, token.range.end),
+              token.flags,
+              &mut normalized,
+            ) == Some("important")
+          }
       };
 
       if self.scan_context == ScanContext::TopLevel
@@ -1600,7 +1728,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
 
       let scans_selectors = self.scan_context.scans_selectors();
       let consumes_subgrammar = token.kind == TokenKind::Function
-        || (token.kind == TokenKind::Ident && self.property_kind == PropertyKind::Composes);
+        || (token.kind == TokenKind::Ident && self.declaration.kind == PropertyKind::Composes);
       let mut result = Some(());
       match token.kind {
         TokenKind::Comment | TokenKind::BadComment => {
@@ -1630,7 +1758,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         }
         TokenKind::Ident
           if self.scan_context == ScanContext::DeclarationName
-            && self.property_kind != PropertyKind::Composes => {}
+            && self.declaration.kind != PropertyKind::Composes => {}
         TokenKind::Ident => {
           result = self.handle_ident(
             stream,
@@ -1655,16 +1783,26 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           } else {
             token.range.end
           };
-          result = self.handle_id(stream.lexer_mut(), token.range.start, id_end, token.flags);
+          result = self.handle_class_or_id(
+            stream.lexer_mut(),
+            SelectorIdentKind::Id,
+            token.range.start,
+            id_end,
+          );
         }
         TokenKind::Delim
           if matches!(
             self.scan_context,
-            ScanContext::SpecialValue(PropertyKind::Animation | PropertyKind::ViewTransition(_))
+            ScanContext::SpecialValue(
+              PropertyKind::Animation
+                | PropertyKind::ViewTransitionName
+                | PropertyKind::ViewTransitionGroup
+                | PropertyKind::ViewTransitionClass
+            )
           ) && self.balanced.is_empty()
             && stream.byte_at(token.range.start) == Some(b'!') =>
         {
-          self.important_pending = true;
+          self.declaration.important_pending = true;
         }
         TokenKind::Delim
           if (!has_mode || !scans_selectors)
@@ -1673,30 +1811,28 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           if self.in_view_transition_selector()
             && stream.byte_at(token.range.start) == Some(b'.') => {}
         TokenKind::Delim if stream.byte_at(token.range.start) == Some(b'#') => {
-          result = self.handle_id(
+          result = self.handle_class_or_id(
             stream.lexer_mut(),
+            SelectorIdentKind::Id,
             token.range.start,
             token.range.end,
-            token.flags,
           );
         }
         TokenKind::Delim if stream.byte_at(token.range.start) == Some(b'.') => {
           let mut class_end = token.range.end;
-          let mut class_flags = token.flags;
           let mut consumes_name = false;
           if stream.lexer().could_start_ident_at(token.range.end) {
             let next = stream.peek(keep_comments);
             if next.token.kind == TokenKind::Ident && next.token.range.start == token.range.end {
               class_end = next.token.range.end;
-              class_flags = next.token.flags;
               consumes_name = true;
             }
           }
-          result = self.handle_class(
+          result = self.handle_class_or_id(
             stream.lexer_mut(),
+            SelectorIdentKind::Class,
             token.range.start,
             class_end,
-            class_flags,
           );
           if consumes_name {
             stream.next(keep_comments);
@@ -1786,7 +1922,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         return;
       }
       match self.scan_context {
-        ScanContext::Selector | ScanContext::ScopePrelude if self.selector_fast_forward_enabled => {
+        ScanContext::Selector | ScanContext::ScopePrelude if selector_fast_forward_enabled => {
           self.fast_forward_selector(stream, keep_comments, has_mode);
         }
         ScanContext::AtRule(_)
@@ -1849,15 +1985,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           mode.composes_local_classes = composes;
         }
       }
-      self.in_animation_property = None;
-      self.in_list_style_property = None;
-      self.in_font_palette_property = None;
-      self.in_container_property = None;
-      self.in_grid_property = None;
-      self.important_pending = false;
-      self.pending_custom_property = None;
-      self.pending_grid_property = None;
-      self.property_kind = PropertyKind::Generic;
+      self.declaration.reset();
       if selected == BlockItemKind::Rule
         && self.block_nesting_level == 0
         && let Some(mode) = &mut self.mode_data
@@ -1914,10 +2042,10 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
 
   #[inline]
   fn fast_forward_generic_value(&self, stream: &mut TokenStream<'_, 's>, keep_comments: bool) {
-    let preserve_strings = matches!(
-        self.balanced.last(),
-        Some(last) if matches!(last.kind, BalancedItemKind::Url | BalancedItemKind::ImageSet)
-    );
+    let preserve_strings = self
+      .balanced
+      .last()
+      .is_some_and(|last| last.kind.is_url_like());
     let preserve_delimiters = !self.balanced.is_empty();
     if self.icss_symbols.is_empty() && !keep_comments {
       stream.fast_forward_generic_value_without_candidates_if_buffer_empty(
@@ -1937,10 +2065,10 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
 
   #[inline]
   fn fast_forward_at_rule(&self, stream: &mut TokenStream<'_, 's>, keep_comments: bool) {
-    let preserve_strings = matches!(
-        self.balanced.last(),
-        Some(last) if matches!(last.kind, BalancedItemKind::Url | BalancedItemKind::ImageSet)
-    );
+    let preserve_strings = self
+      .balanced
+      .last()
+      .is_some_and(|last| last.kind.is_url_like());
     let preserve_delimiters = !self.balanced.is_empty();
     stream.fast_forward_at_rule_if_buffer_empty(
       keep_comments,
@@ -1961,19 +2089,16 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     // An animation name may be any top-level identifier, so the raw
     // scanner usually stops immediately. Continue tokenizing directly.
     // View-transition names also need to preserve the `!important` delimiter.
-    if matches!(
-      property,
-      PropertyKind::Animation | PropertyKind::ViewTransition(_)
-    ) {
+    if property == PropertyKind::Animation || property.is_view_transition() {
       return;
     }
-    let preserve_strings = property == PropertyKind::Grid
-      || matches!(
-          self.balanced.last(),
-          Some(last) if matches!(last.kind, BalancedItemKind::Url | BalancedItemKind::ImageSet)
-      );
-    let preserve_delimiters = property == PropertyKind::Grid || !self.balanced.is_empty();
-    let icss_symbols = (!self.icss_symbols.is_empty()).then_some(&self.icss_symbols);
+    let preserve_strings = property.is_grid()
+      || self
+        .balanced
+        .last()
+        .is_some_and(|last| last.kind.is_url_like());
+    let preserve_delimiters = property.is_grid() || !self.balanced.is_empty();
+    let icss_symbols = self.icss_symbols.as_set();
     stream.fast_forward_special_value_if_buffer_empty(
       keep_comments,
       preserve_strings,
@@ -1984,73 +2109,99 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   }
 
   #[inline]
-  fn icss_symbol_filter_bit(value: &str) -> (usize, u64) {
-    let bytes = value.as_bytes();
-    let len = bytes.len();
-    let first = bytes.first().copied().unwrap_or_default() as usize;
-    let middle = bytes.get(len / 2).copied().unwrap_or_default() as usize;
-    let last = bytes.last().copied().unwrap_or_default() as usize;
-    let mut hash = len.wrapping_mul(0x9e37_79b1);
-    hash ^= first.wrapping_mul(0x85eb_ca6b);
-    hash ^= middle.wrapping_mul(0xc2b2_ae35);
-    hash ^= last.wrapping_mul(0x27d4_eb2f);
-    hash ^= hash >> 16;
-    let bit = hash & 1023;
-    (bit >> 6, 1u64 << (bit & 63))
-  }
-
-  #[inline]
   fn contains_icss_symbol(&self, value: &str) -> bool {
-    let len = value.len();
-    if len < self.icss_symbol_min_len || len > self.icss_symbol_max_len {
-      return false;
-    }
-    let (word, bit) = Self::icss_symbol_filter_bit(value);
-    self.icss_symbol_filter[word] & bit != 0 && self.icss_symbols.contains(value)
+    self.icss_symbols.contains(value)
   }
 
   fn insert_icss_symbol(&mut self, value: &'s str) {
-    let len = value.len();
-    self.icss_symbol_min_len = self.icss_symbol_min_len.min(len);
-    self.icss_symbol_max_len = self.icss_symbol_max_len.max(len);
-    let (word, bit) = Self::icss_symbol_filter_bit(value);
-    self.icss_symbol_filter[word] |= bit;
     self.icss_symbols.insert(value);
   }
 
+  #[inline]
+  fn push_local_ident(&mut self, kind: LocalIdentKind, name: &'s str, range: Range) {
+    self
+      .dependency_context
+      .push_dependency(Dependency::LocalIdent { kind, name, range });
+  }
+
+  #[inline]
+  fn push_local_ident_decl(&mut self, kind: LocalIdentKind, name: &'s str, range: Range) {
+    self
+      .dependency_context
+      .push_dependency(Dependency::LocalIdentDecl { kind, name, range });
+  }
+
+  #[inline]
+  fn push_empty_replace(&mut self, range: Range) {
+    self
+      .dependency_context
+      .push_dependency(Dependency::Replace { content: "", range });
+  }
+
+  #[inline]
+  fn warn_unexpected(&mut self, range: Range, message: &'static str) {
+    self.handle_warning.handle_warning(Warning {
+      range,
+      kind: WarningKind::Unexpected { message },
+    });
+  }
+
+  #[inline]
+  fn warn_nested_mode_pseudo(
+    &mut self,
+    stream: &TokenStream<'_, 's>,
+    start: Pos,
+    end: Pos,
+  ) -> Option<()> {
+    self.handle_warning.handle_warning(Warning {
+      range: Range::new(start, end),
+      kind: WarningKind::ExpectedNotInside {
+        pseudo: stream.slice(start, end)?,
+      },
+    });
+    Some(())
+  }
+
   fn enter_property_value(&mut self, stream: &mut TokenStream<'_, 's>) -> Option<()> {
-    match self.property_kind {
-      PropertyKind::Animation => self.enter_animation_property(),
-      PropertyKind::ListStyle | PropertyKind::ListStyleType => {
-        self.enter_list_style_property(self.property_kind == PropertyKind::ListStyle);
+    match self.declaration.kind {
+      PropertyKind::Animation => {
+        self.declaration.phase =
+          DeclarationPhase::Animation(InProperty::new(AnimationReserved::default()));
       }
-      PropertyKind::FontPalette => self.enter_font_palette_property(),
-      PropertyKind::Container => self.enter_container_property(),
-      PropertyKind::Grid => {
-        if let Some(kind) = self.pending_grid_property.take() {
-          self.enter_grid_property(kind);
-        }
+      PropertyKind::ListStyle | PropertyKind::ListStyleType => {
+        self.declaration.phase = DeclarationPhase::ListStyle(InProperty::new(ListStyleReserved {
+          position_available: self.declaration.kind == PropertyKind::ListStyle,
+        }));
+      }
+      PropertyKind::FontPalette => {
+        self.declaration.phase =
+          DeclarationPhase::FontPalette(InProperty::new(FontPaletteReserved));
       }
       PropertyKind::CustomProperty => {
         if self
           .mode_data
           .as_ref()
           .is_some_and(ModeData::is_property_local_mode)
-          && let Some(range) = self.pending_custom_property.take()
+          && let Some(range) = self.declaration.take_pending_custom_property()
         {
-          self
-            .dependency_context
-            .push_dependency(Dependency::LocalVarDecl {
-              name: dashed_ident_name(stream.lexer().slice(range.start, range.end)?)?,
-              range,
-            });
+          let name = dashed_ident_name(stream.lexer().slice(range.start, range.end)?)?;
+          self.push_local_ident_decl(LocalIdentKind::Var, name, range);
         }
+        self.declaration.phase = DeclarationPhase::None;
       }
-      PropertyKind::Generic | PropertyKind::Composes | PropertyKind::ViewTransition(_) => {}
+      PropertyKind::Container
+      | PropertyKind::GridGeneric
+      | PropertyKind::GridTemplateLike
+      | PropertyKind::GridTemplateAreas
+      | PropertyKind::Generic
+      | PropertyKind::Composes
+      | PropertyKind::ViewTransitionName
+      | PropertyKind::ViewTransitionGroup
+      | PropertyKind::ViewTransitionClass => {
+        self.declaration.phase = DeclarationPhase::None;
+      }
     }
-    self.pending_custom_property = None;
-    self.pending_grid_property = None;
-    self.set_scan_context(stream, ScanContext::for_property(self.property_kind));
+    self.set_scan_context(stream, ScanContext::for_property(self.declaration.kind));
     Some(())
   }
 
@@ -2059,89 +2210,55 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     flags: TokenFlags,
     has_mode: bool,
     property_local_mode: bool,
-  ) -> (PropertyKind, Option<GridPropertyKind>) {
+  ) -> PropertyKind {
     if dashed_ident_name_start(name).is_some() {
       return if property_local_mode {
-        (PropertyKind::CustomProperty, None)
+        PropertyKind::CustomProperty
       } else {
-        (PropertyKind::Generic, None)
+        PropertyKind::Generic
       };
     }
     let mut normalized = [0; MAX_CSS_KEYWORD_LEN];
-    let name = if flags.has_escape() {
-      let Some(name) = decode_css_keyword(name, &mut normalized) else {
-        return (PropertyKind::Generic, None);
-      };
-      name
-    } else {
-      let Some(name) = lowercase_ascii_keyword(name, &mut normalized) else {
-        return (PropertyKind::Generic, None);
-      };
-      name
+    let Some(name) = normalize_keyword(name, flags, &mut normalized) else {
+      return PropertyKind::Generic;
     };
     if matches!(name, "composes" | "compose-with") {
-      return (PropertyKind::Composes, None);
+      return PropertyKind::Composes;
     }
     if has_mode {
       match name {
-        "view-transition-name" => {
-          return (
-            PropertyKind::ViewTransition(ViewTransitionProperty::Name),
-            None,
-          );
-        }
-        "view-transition-group" => {
-          return (
-            PropertyKind::ViewTransition(ViewTransitionProperty::Group),
-            None,
-          );
-        }
-        "view-transition-class" => {
-          return (
-            PropertyKind::ViewTransition(ViewTransitionProperty::Class),
-            None,
-          );
-        }
+        "view-transition-name" => return PropertyKind::ViewTransitionName,
+        "view-transition-group" => return PropertyKind::ViewTransitionGroup,
+        "view-transition-class" => return PropertyKind::ViewTransitionClass,
         _ => {}
       }
     }
     if !property_local_mode {
-      return (PropertyKind::Generic, None);
+      return PropertyKind::Generic;
     }
     let unprefixed = strip_vendor_prefix(name).unwrap_or(name);
     if matches!(unprefixed, "animation" | "animation-name") {
-      return (PropertyKind::Animation, None);
+      return PropertyKind::Animation;
     }
-    if name == "list-style" {
-      return (PropertyKind::ListStyle, None);
+    match name {
+      "list-style" => PropertyKind::ListStyle,
+      "list-style-type" => PropertyKind::ListStyleType,
+      "font-palette" => PropertyKind::FontPalette,
+      "container" | "container-name" => PropertyKind::Container,
+      "grid" | "grid-area" | "grid-column" | "grid-column-end" | "grid-column-start"
+      | "grid-row" | "grid-row-end" | "grid-row-start" => PropertyKind::GridGeneric,
+      "grid-template" | "grid-template-columns" | "grid-template-rows" => {
+        PropertyKind::GridTemplateLike
+      }
+      "grid-template-areas" => PropertyKind::GridTemplateAreas,
+      _ => PropertyKind::Generic,
     }
-    if name == "list-style-type" {
-      return (PropertyKind::ListStyleType, None);
-    }
-    if name == "font-palette" {
-      return (PropertyKind::FontPalette, None);
-    }
-    if matches!(name, "container" | "container-name") {
-      return (PropertyKind::Container, None);
-    }
-    if let Some(grid) = grid_property_kind(name) {
-      return (PropertyKind::Grid, Some(grid));
-    }
-    (PropertyKind::Generic, None)
   }
 
   fn classify_at_rule(name: &str, flags: TokenFlags) -> AtRuleKind {
     let mut normalized = [0; MAX_CSS_KEYWORD_LEN];
-    let name = if flags.has_escape() {
-      let Some(name) = decode_css_keyword(name, &mut normalized) else {
-        return AtRuleKind::Other;
-      };
-      name
-    } else {
-      let Some(name) = lowercase_ascii_keyword(name, &mut normalized) else {
-        return AtRuleKind::Other;
-      };
-      name
+    let Some(name) = normalize_keyword(name, flags, &mut normalized) else {
+      return AtRuleKind::Other;
     };
     match name {
       "@value" => AtRuleKind::Value,
@@ -2201,52 +2318,6 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         });
     }
     Some(())
-  }
-
-  fn enter_animation_property(&mut self) {
-    self.in_animation_property = Some(InProperty::new(
-      AnimationReserved::default(),
-      self.balanced.len(),
-    ));
-  }
-
-  fn exit_animation_property(&mut self) {
-    self.in_animation_property = None;
-  }
-
-  fn enter_list_style_property(&mut self, position_available: bool) {
-    self.in_list_style_property = Some(InProperty::new(
-      ListStyleReserved { position_available },
-      self.balanced.len(),
-    ));
-  }
-
-  fn exit_list_style_property(&mut self) {
-    self.in_list_style_property = None;
-  }
-
-  fn enter_font_palette_property(&mut self) {
-    self.in_font_palette_property = Some(InProperty::new(FontPaletteReserved, self.balanced.len()));
-  }
-
-  fn exit_font_palette_property(&mut self) {
-    self.in_font_palette_property = None;
-  }
-
-  fn enter_container_property(&mut self) {
-    self.in_container_property = Some(InProperty::new(ContainerReserved, self.balanced.len()));
-  }
-
-  fn exit_container_property(&mut self) {
-    self.in_container_property = None;
-  }
-
-  fn enter_grid_property(&mut self, kind: GridPropertyKind) {
-    self.in_grid_property = Some(kind);
-  }
-
-  fn exit_grid_property(&mut self) {
-    self.in_grid_property = None;
   }
 
   fn lex_icss_import(&mut self, stream: &mut TokenStream<'_, 's>) -> Option<()> {
@@ -2677,105 +2748,151 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     Some(())
   }
 
+  fn dashed_at_rule_spec(kind: AtRuleKind) -> Option<DashedAtRuleSpec> {
+    match kind {
+      AtRuleKind::Property => Some(DashedAtRuleSpec {
+        kind: LocalIdentKind::Var,
+        dashed_message: "Expected starts with '--' during parsing of '@property'",
+        open_brace_message: "Expected '{' during parsing of '@property'",
+      }),
+      AtRuleKind::FontPaletteValues => Some(DashedAtRuleSpec {
+        kind: LocalIdentKind::FontPalette,
+        dashed_message: "Expected starts with '--' during parsing of '@font-palette-values'",
+        open_brace_message: "Expected '{' during parsing of '@font-palette-values'",
+      }),
+      _ => None,
+    }
+  }
+
+  fn enter_at_rule_mode_wrapper(
+    &mut self,
+    stream: &mut TokenStream<'_, 's>,
+    pure_global_message: &'static str,
+    expected_pseudo_message: &'static str,
+  ) -> Option<Option<(Token, bool)>> {
+    let first = stream.next_parser_token().token;
+    if first.kind != TokenKind::Colon {
+      return Some(Some((first, false)));
+    }
+    let pseudo_start = first.range.start;
+    let pseudo_name = stream.next_parser_token().token;
+    let pseudo_end = if matches!(pseudo_name.kind, TokenKind::Ident | TokenKind::Function) {
+      pseudo_name.range.end
+    } else {
+      first.range.end
+    };
+    let pseudo = stream.slice(pseudo_start, pseudo_end)?;
+    if pseudo_name.kind == TokenKind::Function {
+      self.handle_pseudo_function(stream, pseudo_start, pseudo_end)?;
+    } else if pseudo_name.kind == TokenKind::Ident {
+      self.handle_pseudo_class(stream, pseudo_start, pseudo_end)?;
+    }
+    let mode_data = self
+      .mode_data
+      .as_ref()
+      .expect("CSS Modules mode data must exist while parsing an at-rule name");
+    if mode_data.is_pure_mode()
+      && !mode_data.is_pure_check_disabled()
+      && (pseudo.eq_ignore_ascii_case(":global(") || pseudo.eq_ignore_ascii_case(":global"))
+    {
+      self.handle_warning.handle_warning(Warning {
+        range: Range::new(pseudo_start, pseudo_end),
+        kind: WarningKind::NotPure {
+          message: pure_global_message,
+        },
+      });
+    }
+    let is_function =
+      pseudo.eq_ignore_ascii_case(":local(") || pseudo.eq_ignore_ascii_case(":global(");
+    if !is_function
+      && !pseudo.eq_ignore_ascii_case(":local")
+      && !pseudo.eq_ignore_ascii_case(":global")
+    {
+      self.warn_unexpected(
+        Range::new(pseudo_start, pseudo_end),
+        expected_pseudo_message,
+      );
+      return Some(None);
+    }
+    Some(Some((stream.next_parser_token().token, is_function)))
+  }
+
+  fn exit_at_rule_mode_wrapper(
+    &mut self,
+    stream: &mut TokenStream<'_, 's>,
+    expected_rparen_message: &'static str,
+  ) -> bool {
+    let right_parenthesis = stream.peek_significant_skipping_comments(true).token;
+    if right_parenthesis.kind != TokenKind::RightParenthesis {
+      self.warn_unexpected(
+        Range::new(right_parenthesis.range.start, right_parenthesis.range.end),
+        expected_rparen_message,
+      );
+      return false;
+    }
+    stream.next_parser_token();
+    self.push_empty_replace(Range::new(
+      right_parenthesis.range.start,
+      right_parenthesis.range.end,
+    ));
+    let mode_data = self
+      .mode_data
+      .as_mut()
+      .expect("CSS Modules mode data must exist while leaving an at-rule mode function");
+    mode_data.inside_mode_function -= 1;
+    self.balanced.pop_without_moda_data();
+    true
+  }
+
+  fn expect_at_rule_open_brace(&mut self, stream: &mut TokenStream<'_, 's>, message: &'static str) {
+    let left_curly = stream.peek_significant_skipping_comments(true).token;
+    if left_curly.kind != TokenKind::LeftCurlyBracket {
+      self.warn_unexpected(
+        Range::new(left_curly.range.start, left_curly.range.end),
+        message,
+      );
+    }
+  }
+
   fn lex_local_dashed_ident_decl(
     &mut self,
     stream: &mut TokenStream<'_, 's>,
-    local_decl_dependency: impl FnOnce(&'s str, Range) -> Dependency<'s>,
-    dashed_warning: impl FnOnce(Range) -> Warning<'s>,
-    left_curly_warning: impl FnOnce(Range) -> Warning<'s>,
+    spec: DashedAtRuleSpec,
   ) -> Option<()> {
     let name_token = stream.next_parser_token().token;
     let start = name_token.range.start;
     if name_token.kind != TokenKind::Ident
       || !stream.slice(start, name_token.range.end)?.starts_with("--")
     {
-      self
-        .handle_warning
-        .handle_warning(dashed_warning(Range::new(
-          start,
-          (start + 2).min(name_token.range.end),
-        )));
+      self.warn_unexpected(
+        Range::new(start, (start + 2).min(name_token.range.end)),
+        spec.dashed_message,
+      );
       return Some(());
     }
     let end = name_token.range.end;
-    self
-      .dependency_context
-      .push_dependency(local_decl_dependency(
-        dashed_ident_name(stream.slice(start, end)?)?,
-        Range::new(start, end),
-      ));
-    let left_curly = stream.peek_significant_skipping_comments(true).token;
-    if left_curly.kind != TokenKind::LeftCurlyBracket {
-      self
-        .handle_warning
-        .handle_warning(left_curly_warning(Range::new(
-          left_curly.range.start,
-          left_curly.range.end,
-        )));
-      return Some(());
-    }
+    let name = dashed_ident_name(stream.slice(start, end)?)?;
+    self.push_local_ident_decl(spec.kind, name, Range::new(start, end));
+    self.expect_at_rule_open_brace(stream, spec.open_brace_message);
     Some(())
   }
 
   fn lex_local_keyframes_decl(&mut self, stream: &mut TokenStream<'_, 's>) -> Option<()> {
-    let mut is_function = false;
-    let first = stream.next_parser_token().token;
-    let name_token = if first.kind == TokenKind::Colon {
-      let pseudo_start = first.range.start;
-      let pseudo_name = stream.next_parser_token().token;
-      let pseudo_end = if matches!(pseudo_name.kind, TokenKind::Ident | TokenKind::Function) {
-        pseudo_name.range.end
-      } else {
-        first.range.end
-      };
-      let pseudo = stream.slice(pseudo_start, pseudo_end)?;
-      if pseudo_name.kind == TokenKind::Function {
-        self.handle_pseudo_function(stream, pseudo_start, pseudo_end)?;
-      } else if pseudo_name.kind == TokenKind::Ident {
-        self.handle_pseudo_class(stream, pseudo_start, pseudo_end)?;
-      }
-      let mode_data = self
-        .mode_data
-        .as_ref()
-        .expect("CSS Modules mode data must exist while parsing keyframes");
-      if mode_data.is_pure_mode()
-        && !mode_data.is_pure_check_disabled()
-        && (pseudo.eq_ignore_ascii_case(":global(") || pseudo.eq_ignore_ascii_case(":global"))
-      {
-        self.handle_warning.handle_warning(Warning {
-          range: Range::new(pseudo_start, pseudo_end),
-          kind: WarningKind::NotPure {
-            message: "'@keyframes :global' is not allowed in pure mode",
-          },
-        });
-      }
-      is_function =
-        pseudo.eq_ignore_ascii_case(":local(") || pseudo.eq_ignore_ascii_case(":global(");
-      if !is_function
-        && !pseudo.eq_ignore_ascii_case(":local")
-        && !pseudo.eq_ignore_ascii_case(":global")
-      {
-        self.handle_warning.handle_warning(Warning {
-                    range: Range::new(pseudo_start, pseudo_end),
-                    kind: WarningKind::Unexpected {
-                        message: "Expected ':local', ':local()', ':global', or ':global()' during parsing of '@keyframes' name",
-                    }
-                });
-        return Some(());
-      }
-      stream.next_parser_token().token
-    } else {
-      first
+    let Some((name_token, is_function)) = self.enter_at_rule_mode_wrapper(
+      stream,
+      "'@keyframes :global' is not allowed in pure mode",
+      "Expected ':local', ':local()', ':global', or ':global()' during parsing of '@keyframes' name",
+    )?
+    else {
+      return Some(());
     };
 
     let start = name_token.range.start;
     if name_token.kind != TokenKind::Ident {
-      self.handle_warning.handle_warning(Warning {
-        range: Range::new(start, start.saturating_add(2).min(stream.source_end())),
-        kind: WarningKind::Unexpected {
-          message: "Expected ident during parsing of '@keyframes' name",
-        },
-      });
+      self.warn_unexpected(
+        Range::new(start, start.saturating_add(2).min(stream.source_end())),
+        "Expected ident during parsing of '@keyframes' name",
+      );
       return Some(());
     }
     let end = name_token.range.end;
@@ -2786,12 +2903,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       .expect("CSS Modules mode data must exist while parsing keyframes")
       .is_current_local_mode()
     {
-      self
-        .dependency_context
-        .push_dependency(Dependency::LocalKeyframesDecl {
-          name,
-          range: Range::new(start, end),
-        });
+      self.push_local_ident_decl(LocalIdentKind::Keyframes, name, Range::new(start, end));
     } else if self.contains_icss_symbol(name) {
       self
         .dependency_context
@@ -2800,58 +2912,33 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           range: Range::new(start, end),
         });
     }
-    if is_function {
-      let right_parenthesis = stream.peek_significant_skipping_comments(true).token;
-      if right_parenthesis.kind != TokenKind::RightParenthesis {
-        self.handle_warning.handle_warning(Warning {
-          range: Range::new(right_parenthesis.range.start, right_parenthesis.range.end),
-          kind: WarningKind::Unexpected {
-            message: "Expected ')' during parsing of '@keyframes :local(' or '@keyframes :global('",
-          },
-        });
-        return Some(());
-      }
-      stream.next_parser_token();
-      self
-        .dependency_context
-        .push_dependency(Dependency::Replace {
-          content: "",
-          range: Range::new(right_parenthesis.range.start, right_parenthesis.range.end),
-        });
-      let mode_data = self
-        .mode_data
-        .as_mut()
-        .expect("CSS Modules mode data must exist while leaving a keyframes mode function");
-      mode_data.inside_mode_function -= 1;
-      self.balanced.pop_without_moda_data();
-    }
-    let left_curly = stream.peek_significant_skipping_comments(true).token;
-    if left_curly.kind != TokenKind::LeftCurlyBracket {
-      self.handle_warning.handle_warning(Warning {
-        range: Range::new(left_curly.range.start, left_curly.range.end),
-        kind: WarningKind::Unexpected {
-          message: "Expected '{' during parsing of '@keyframes'",
-        },
-      });
+    if is_function
+      && !self.exit_at_rule_mode_wrapper(
+        stream,
+        "Expected ')' during parsing of '@keyframes :local(' or '@keyframes :global('",
+      )
+    {
       return Some(());
     }
+    self.expect_at_rule_open_brace(stream, "Expected '{' during parsing of '@keyframes'");
     Some(())
   }
 
   fn handle_local_keyframes_dependency(&mut self, lexer: &Lexer<'s>) -> Option<()> {
-    let animation = self
-      .in_animation_property
-      .as_mut()
-      .expect("animation state must exist while handling an animation dependency");
-    if let Some(range) = animation.take_rename(self.balanced.len()) {
-      self
-        .dependency_context
-        .push_dependency(Dependency::LocalKeyframes {
-          name: lexer.slice(range.start, range.end)?,
-          range,
-        });
+    let at_top_level = self.balanced.is_empty();
+    let rename = {
+      let animation = self
+        .declaration
+        .animation_mut()
+        .expect("animation state must exist while handling an animation dependency");
+      let rename = animation.take_rename(at_top_level);
+      animation.reset_reserved();
+      rename
+    };
+    if let Some(range) = rename {
+      let name = lexer.slice(range.start, range.end)?;
+      self.push_local_ident(LocalIdentKind::Keyframes, name, range);
     }
-    animation.reset_reserved();
     Some(())
   }
 
@@ -2859,12 +2946,10 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     let name_token = stream.next_parser_token().token;
     let start = name_token.range.start;
     if name_token.kind != TokenKind::Ident {
-      self.handle_warning.handle_warning(Warning {
-        range: Range::new(start, name_token.range.end),
-        kind: WarningKind::Unexpected {
-          message: "Expected ident during parsing of '@counter-style'",
-        },
-      });
+      self.warn_unexpected(
+        Range::new(start, name_token.range.end),
+        "Expected ident during parsing of '@counter-style'",
+      );
       return Some(());
     }
     let end = name_token.range.end;
@@ -2875,12 +2960,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       .expect("CSS Modules mode data must exist while parsing a counter-style")
       .is_current_local_mode()
     {
-      self
-        .dependency_context
-        .push_dependency(Dependency::LocalCounterStyleDecl {
-          name,
-          range: Range::new(start, end),
-        });
+      self.push_local_ident_decl(LocalIdentKind::CounterStyle, name, Range::new(start, end));
     } else if self.contains_icss_symbol(name) {
       self
         .dependency_context
@@ -2889,16 +2969,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           range: Range::new(start, end),
         });
     }
-    let left_curly = stream.peek_significant_skipping_comments(true).token;
-    if left_curly.kind != TokenKind::LeftCurlyBracket {
-      self.handle_warning.handle_warning(Warning {
-        range: Range::new(left_curly.range.start, left_curly.range.end),
-        kind: WarningKind::Unexpected {
-          message: "Expected '{' during parsing of '@counter-style'",
-        },
-      });
-      return Some(());
-    }
+    self.expect_at_rule_open_brace(stream, "Expected '{' during parsing of '@counter-style'");
     Some(())
   }
 
@@ -2922,12 +2993,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       .expect("CSS Modules mode data must exist while parsing a container")
       .is_current_local_mode()
     {
-      self
-        .dependency_context
-        .push_dependency(Dependency::LocalContainer {
-          name: ident,
-          range: Range::new(start, end),
-        });
+      self.push_local_ident(LocalIdentKind::Container, ident, Range::new(start, end));
     } else if self.contains_icss_symbol(ident) {
       self
         .dependency_context
@@ -2940,55 +3006,13 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   }
 
   fn lex_local_function_decl(&mut self, stream: &mut TokenStream<'_, 's>) -> Option<()> {
-    let mut is_function = false;
-    let first = stream.next_parser_token().token;
-    let name_token = if first.kind == TokenKind::Colon {
-      let pseudo_start = first.range.start;
-      let pseudo_name = stream.next_parser_token().token;
-      let pseudo_end = if matches!(pseudo_name.kind, TokenKind::Ident | TokenKind::Function) {
-        pseudo_name.range.end
-      } else {
-        first.range.end
-      };
-      let pseudo = stream.slice(pseudo_start, pseudo_end)?;
-      if pseudo_name.kind == TokenKind::Function {
-        self.handle_pseudo_function(stream, pseudo_start, pseudo_end)?;
-      } else if pseudo_name.kind == TokenKind::Ident {
-        self.handle_pseudo_class(stream, pseudo_start, pseudo_end)?;
-      }
-      let mode_data = self
-        .mode_data
-        .as_ref()
-        .expect("CSS Modules mode data must exist while parsing a function");
-      if mode_data.is_pure_mode()
-        && !mode_data.is_pure_check_disabled()
-        && (pseudo.eq_ignore_ascii_case(":global(") || pseudo.eq_ignore_ascii_case(":global"))
-      {
-        self.handle_warning.handle_warning(Warning {
-          range: Range::new(pseudo_start, pseudo_end),
-          kind: WarningKind::NotPure {
-            message: "'@function :global' is not allowed in pure mode",
-          },
-        });
-      }
-      is_function =
-        pseudo.eq_ignore_ascii_case(":local(") || pseudo.eq_ignore_ascii_case(":global(");
-      if !is_function
-        && !pseudo.eq_ignore_ascii_case(":local")
-        && !pseudo.eq_ignore_ascii_case(":global")
-      {
-        self.handle_warning.handle_warning(Warning {
-                    range: Range::new(pseudo_start, pseudo_end),
-                    kind: WarningKind::Unexpected {
-                        message:
-                            "Expected ':local', ':local()', ':global', or ':global()' during parsing of '@function' name",
-                    },
-                });
-        return Some(());
-      }
-      stream.next_parser_token().token
-    } else {
-      first
+    let Some((name_token, is_function)) = self.enter_at_rule_mode_wrapper(
+      stream,
+      "'@function :global' is not allowed in pure mode",
+      "Expected ':local', ':local()', ':global', or ':global()' during parsing of '@function' name",
+    )?
+    else {
+      return Some(());
     };
 
     let name_range = if name_token.kind == TokenKind::Function {
@@ -3002,12 +3026,10 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     if name_token.kind != TokenKind::Ident && name_token.kind != TokenKind::Function
       || !name.starts_with("--")
     {
-      self.handle_warning.handle_warning(Warning {
-        range: Range::new(start, start.saturating_add(2).min(stream.source_end())),
-        kind: WarningKind::Unexpected {
-          message: "Expected starts with '--' during parsing of '@function' name",
-        },
-      });
+      self.warn_unexpected(
+        Range::new(start, start.saturating_add(2).min(stream.source_end())),
+        "Expected starts with '--' during parsing of '@function' name",
+      );
       return Some(());
     }
     if self
@@ -3016,38 +3038,17 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       .expect("CSS Modules mode data must exist while parsing a function")
       .is_current_local_mode()
     {
-      self
-        .dependency_context
-        .push_dependency(Dependency::LocalFunctionDecl {
-          name: dashed_ident_name(stream.slice(start, end)?)?,
-          range: Range::new(start, end),
-        });
+      let name = dashed_ident_name(stream.slice(start, end)?)?;
+      self.push_local_ident_decl(LocalIdentKind::Function, name, Range::new(start, end));
     }
 
-    if is_function {
-      let right_parenthesis = stream.peek_significant_skipping_comments(true).token;
-      if right_parenthesis.kind != TokenKind::RightParenthesis {
-        self.handle_warning.handle_warning(Warning {
-          range: Range::new(right_parenthesis.range.start, right_parenthesis.range.end),
-          kind: WarningKind::Unexpected {
-            message: "Expected ')' during parsing of '@function :local(' or '@function :global('",
-          },
-        });
-        return Some(());
-      }
-      stream.next_parser_token();
-      self
-        .dependency_context
-        .push_dependency(Dependency::Replace {
-          content: "",
-          range: Range::new(right_parenthesis.range.start, right_parenthesis.range.end),
-        });
-      let mode_data = self
-        .mode_data
-        .as_mut()
-        .expect("CSS Modules mode data must exist while leaving a function mode function");
-      mode_data.inside_mode_function -= 1;
-      self.balanced.pop_without_moda_data();
+    if is_function
+      && !self.exit_at_rule_mode_wrapper(
+        stream,
+        "Expected ')' during parsing of '@function :local(' or '@function :global('",
+      )
+    {
+      return Some(());
     }
 
     if name_token.kind == TokenKind::Function {
@@ -3055,44 +3056,36 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     }
     let left_parenthesis = stream.peek_significant_skipping_comments(true).token;
     if left_parenthesis.kind != TokenKind::LeftParenthesis {
-      self.handle_warning.handle_warning(Warning {
-        range: Range::new(left_parenthesis.range.start, left_parenthesis.range.end),
-        kind: WarningKind::Unexpected {
-          message: "Expected '(' during parsing of '@function'",
-        },
-      });
+      self.warn_unexpected(
+        Range::new(left_parenthesis.range.start, left_parenthesis.range.end),
+        "Expected '(' during parsing of '@function'",
+      );
     }
     Some(())
   }
 
   fn handle_local_counter_style_dependency(&mut self, lexer: &Lexer<'s>) -> Option<()> {
+    let at_top_level = self.balanced.is_empty();
     let list_style = self
-      .in_list_style_property
-      .as_mut()
+      .declaration
+      .list_style_mut()
       .expect("list-style state must exist while handling a counter-style dependency");
-    if let Some(range) = list_style.take_rename(self.balanced.len()) {
-      self
-        .dependency_context
-        .push_dependency(Dependency::LocalCounterStyle {
-          name: lexer.slice(range.start, range.end)?,
-          range,
-        });
+    if let Some(range) = list_style.take_rename(at_top_level) {
+      let name = lexer.slice(range.start, range.end)?;
+      self.push_local_ident(LocalIdentKind::CounterStyle, name, range);
     }
     Some(())
   }
 
   fn handle_local_font_palette_dependency(&mut self, lexer: &Lexer<'s>) -> Option<()> {
+    let at_top_level = self.balanced.is_empty();
     let font_palette = self
-      .in_font_palette_property
-      .as_mut()
+      .declaration
+      .font_palette_mut()
       .expect("font-palette state must exist while handling a font-palette dependency");
-    if let Some(range) = font_palette.take_rename(self.balanced.len()) {
-      self
-        .dependency_context
-        .push_dependency(Dependency::LocalFontPalette {
-          name: dashed_ident_name(lexer.slice(range.start, range.end)?)?,
-          range,
-        });
+    if let Some(range) = font_palette.take_rename(at_top_level) {
+      let name = dashed_ident_name(lexer.slice(range.start, range.end)?)?;
+      self.push_local_ident(LocalIdentKind::FontPalette, name, range);
     }
     Some(())
   }
@@ -3314,12 +3307,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       });
       return Some(());
     }
-    self
-      .dependency_context
-      .push_dependency(Dependency::Replace {
-        content: "",
-        range: Range::new(start, replacement_end),
-      });
+    self.push_empty_replace(Range::new(start, replacement_end));
     // This subgrammar consumes its own semicolon; synchronize through the
     // same boundary handler used by the outer parser before the next item.
     let end = stream.consumed_pos();
@@ -3331,7 +3319,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       )?;
     }
     // A final composition may omit its semicolon before the closing brace.
-    self.property_kind = PropertyKind::Generic;
+    self.declaration.reset();
     self.set_scan_context(stream, ScanContext::BlockItem);
     Some(())
   }
@@ -3426,16 +3414,16 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   ) -> Option<()> {
     let inside_url = matches!(
       self.balanced.last(),
-      Some(last) if matches!(last.kind, BalancedItemKind::Url)
+      Some(last) if matches!(last.kind, BalancedItemKind::Function(FunctionKind::Url))
     );
     let can_be_dependency = match &self.scope {
       Scope::InAtImport(import_data) => {
         !import_data.in_supports() && (inside_url || import_data.url.is_none())
       }
-      Scope::InBlock => matches!(
-        self.balanced.last(),
-        Some(last) if matches!(last.kind, BalancedItemKind::Url | BalancedItemKind::ImageSet)
-      ),
+      Scope::InBlock => self
+        .balanced
+        .last()
+        .is_some_and(|last| last.kind.is_url_like()),
       _ => false,
     };
     let mut magic_comments = can_be_dependency
@@ -3483,26 +3471,22 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         if let Some(mode_data) = &self.mode_data
           && mode_data.is_property_local_mode()
           && matches!(
-            self.in_grid_property,
-            Some(GridPropertyKind::TemplateLike | GridPropertyKind::TemplateAreas)
+            self.declaration.kind,
+            PropertyKind::GridTemplateLike | PropertyKind::GridTemplateAreas
           )
         {
           for range in parse_grid_template_area_ranges(lexer.slice(start + 1, end - 1)?, start + 1)
           {
-            self
-              .dependency_context
-              .push_dependency(Dependency::LocalGridDecl {
-                name: lexer.slice(range.start, range.end)?,
-                range,
-              });
+            let name = lexer.slice(range.start, range.end)?;
+            self.push_local_ident_decl(LocalIdentKind::Grid, name, range);
           }
         }
         let Some(last) = self.balanced.last() else {
           return Some(());
         };
         let kind = match last.kind {
-          BalancedItemKind::Url => UrlRangeKind::String,
-          BalancedItemKind::ImageSet => UrlRangeKind::Function,
+          BalancedItemKind::Function(FunctionKind::Url) => UrlRangeKind::String,
+          BalancedItemKind::Function(FunctionKind::ImageSet) => UrlRangeKind::Function,
           _ => return Some(()),
         };
         let value = lexer.slice(start + 1, end - 1)?;
@@ -3561,42 +3545,10 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         self.lex_local_container_at_rule(stream)?;
       } else if kind == AtRuleKind::Function {
         self.lex_local_function_decl(stream)?;
-      } else if kind == AtRuleKind::Property {
-        self.lex_local_dashed_ident_decl(
-          stream,
-          |name, range| Dependency::LocalPropertyDecl { name, range },
-          |range| Warning {
-            range,
-            kind: WarningKind::Unexpected {
-              message: "Expected starts with '--' during parsing of '@property'",
-            },
-          },
-          |range| Warning {
-            range,
-            kind: WarningKind::Unexpected {
-              message: "Expected '{' during parsing of '@property'",
-            },
-          },
-        )?;
       } else if kind == AtRuleKind::CounterStyle {
         self.lex_local_counter_style_decl(stream)?;
-      } else if kind == AtRuleKind::FontPaletteValues {
-        self.lex_local_dashed_ident_decl(
-          stream,
-          |name, range| Dependency::LocalFontPaletteDecl { name, range },
-          |range| Warning {
-            range,
-            kind: WarningKind::Unexpected {
-              message: "Expected starts with '--' during parsing of '@font-palette-values'",
-            },
-          },
-          |range| Warning {
-            range,
-            kind: WarningKind::Unexpected {
-              message: "Expected '{' during parsing of '@font-palette-values'",
-            },
-          },
-        )?;
+      } else if let Some(spec) = Self::dashed_at_rule_spec(kind) {
+        self.lex_local_dashed_ident_decl(stream, spec)?;
       } else {
         self.is_next_rule_prelude = kind == AtRuleKind::Scope;
         if self.is_next_rule_prelude {
@@ -3627,26 +3579,18 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     if let Some(mode_data) = &mut self.mode_data {
       mode_data.pure_selector = PureSelectorState::Global(end);
       if mode_data.is_property_local_mode() {
-        if self.in_animation_property.is_some() {
+        if self.declaration.has_animation() {
           self.handle_local_keyframes_dependency(lexer)?;
         }
-        if self.in_list_style_property.is_some() {
+        if self.declaration.has_list_style() {
           self.handle_local_counter_style_dependency(lexer)?;
         }
-        if self.in_font_palette_property.is_some() {
+        if self.declaration.has_font_palette() {
           self.handle_local_font_palette_dependency(lexer)?;
         }
       }
     }
-    self.exit_animation_property();
-    self.exit_list_style_property();
-    self.exit_font_palette_property();
-    self.exit_container_property();
-    self.exit_grid_property();
-    self.important_pending = false;
-    self.pending_custom_property = None;
-    self.pending_grid_property = None;
-    self.property_kind = PropertyKind::Generic;
+    self.declaration.reset();
     Some(())
   }
 
@@ -3854,10 +3798,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     let name = stream.slice_trusted(start, end);
     let function = stream.function_kind();
     if self.mode_data.is_some()
-      && matches!(
-        self.scan_context,
-        ScanContext::SpecialValue(PropertyKind::ViewTransition(_))
-      )
+      && matches!(self.scan_context, ScanContext::SpecialValue(prop) if prop.is_view_transition())
       && self.balanced.is_empty()
       && matches!(function, FunctionKind::Local | FunctionKind::Global)
     {
@@ -3865,12 +3806,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       if next.token.kind == TokenKind::Eof {
         return None;
       }
-      self
-        .dependency_context
-        .push_dependency(Dependency::Replace {
-          content: "",
-          range: Range::new(start, next.token.range.start),
-        });
+      self.push_empty_replace(Range::new(start, next.token.range.start));
       self.balanced.push(
         BalancedItem::new_pseudo_function(function, start, end),
         self.mode_data.as_mut(),
@@ -3938,14 +3874,19 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       return Some(());
     };
     if mode_data.is_current_local_mode() && name.starts_with("--") && end > start + 1 {
-      self
-        .dependency_context
-        .push_dependency(Dependency::LocalFunction {
-          name: dashed_ident_name(stream.slice(start, end - 1)?)?,
-          range: Range::new(start, end - 1),
-        });
+      let ident_name = dashed_ident_name(stream.slice(start, end - 1)?)?;
+      self.push_local_ident(
+        LocalIdentKind::Function,
+        ident_name,
+        Range::new(start, end - 1),
+      );
     }
-    if mode_data.is_current_local_mode() && function == FunctionKind::Var {
+    if self
+      .mode_data
+      .as_ref()
+      .is_some_and(ModeData::is_current_local_mode)
+      && function == FunctionKind::Var
+    {
       self.lex_local_var(stream)?;
     }
     Some(())
@@ -4001,31 +3942,29 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         };
         if is_empty {
           let maybe_left_parenthesis_start = function_end.saturating_sub(1);
-          self.handle_warning.handle_warning(Warning {
-            range: Range::new(maybe_left_parenthesis_start, end),
-            kind: WarningKind::Unexpected {
-              message: "':global()' or ':local()' can't be empty",
-            },
-          });
+          self.warn_unexpected(
+            Range::new(maybe_left_parenthesis_start, end),
+            "':global()' or ':local()' can't be empty",
+          );
         }
-        self
-          .dependency_context
-          .push_dependency(Dependency::Replace {
-            content: "",
-            range: Range::new(replacement_start, end),
-          });
+        self.push_empty_replace(Range::new(replacement_start, end));
       }
     }
     if let Scope::InAtImport(ref mut import_data) = self.scope {
       let not_in_supports = !import_data.in_supports();
-      if matches!(last.kind, BalancedItemKind::Url) && not_in_supports {
+      if matches!(last.kind, BalancedItemKind::Function(FunctionKind::Url)) && not_in_supports {
         import_data.url_range = Some(Range::new(last.range.start, end));
-      } else if matches!(last.kind, BalancedItemKind::Layer) && not_in_supports {
+      } else if matches!(last.kind, BalancedItemKind::Function(FunctionKind::Layer))
+        && not_in_supports
+      {
         import_data.layer = ImportDataLayer::EndLayer {
           value: lexer.slice(last.range.end, end - 1)?,
           range: Range::new(last.range.start, end),
         };
-      } else if matches!(last.kind, BalancedItemKind::Supports) {
+      } else if matches!(
+        last.kind,
+        BalancedItemKind::Function(FunctionKind::Supports)
+      ) {
         import_data.supports = ImportDataSupports::EndSupports {
           value: lexer.slice(last.range.end, end - 1)?,
           range: Range::new(last.range.start, end),
@@ -4104,7 +4043,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     match self.scope {
       Scope::InBlock => {
         let is_declaration_name = self.scan_context == ScanContext::DeclarationName;
-        if is_declaration_name && self.property_kind != PropertyKind::Composes {
+        if is_declaration_name && self.declaration.kind != PropertyKind::Composes {
           return Some(());
         }
         let Some(mode_data) = &mut self.mode_data else {
@@ -4113,7 +4052,9 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         if self.scan_context.scans_selectors() && self.block_nesting_level == 0 {
           mode_data.composes_local_classes.invalidate();
         }
-        if let ScanContext::SpecialValue(PropertyKind::ViewTransition(kind)) = self.scan_context {
+        if let ScanContext::SpecialValue(prop) = self.scan_context
+          && let Some(kind) = prop.view_transition()
+        {
           let in_mode_fn = self.balanced.len() == 1
             && self
               .balanced
@@ -4145,76 +4086,70 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           && ident.starts_with("--")
           && stream.peek_parser_token().token.kind == TokenKind::RightParenthesis
         {
-          self
-            .dependency_context
-            .push_dependency(Dependency::LocalFunction {
-              name: dashed_ident_name(stream.slice(start, end)?)?,
-              range: Range::new(start, end),
-            });
+          let name = dashed_ident_name(stream.slice(start, end)?)?;
+          self.push_local_ident(LocalIdentKind::Function, name, Range::new(start, end));
           return Some(());
         }
         if mode_data.is_property_local_mode()
           && matches!(self.scan_context, ScanContext::SpecialValue(_))
         {
-          if let Some(animation) = &mut self.in_animation_property {
-            // Not inside functions
-            if self.balanced.is_empty() {
-              animation.set_rename(stream.slice(start, end)?, flags, Range::new(start, end));
-            }
-            return Some(());
-          }
-
-          if let Some(list_style) = &mut self.in_list_style_property {
-            // Not inside functions
-            if self.balanced.is_empty() {
-              list_style.set_rename(stream.slice(start, end)?, flags, Range::new(start, end));
-            }
-            return Some(());
-          }
-
-          if let Some(font_palette) = &mut self.in_font_palette_property {
-            // Not inside functions or inside palette-mix()
-            if self.balanced.is_empty()
-              || matches!(self.balanced.last(), Some(last) if matches!(last.kind, BalancedItemKind::PaletteMix))
-            {
-              font_palette.set_rename(stream.slice(start, end)?, flags, Range::new(start, end));
-            }
-            return Some(());
-          }
-
-          if let Some(container) = &mut self.in_container_property {
-            if self.balanced.is_empty() {
-              container.set_rename(ident, flags, Range::new(start, end));
-              if let Some(range) = container.take_rename(self.balanced.len()) {
-                self
-                  .dependency_context
-                  .push_dependency(Dependency::LocalContainerDecl {
-                    name: stream.slice(range.start, range.end)?,
-                    range,
-                  });
+          match (&mut self.declaration.phase, self.declaration.kind) {
+            (DeclarationPhase::Animation(animation), _) => {
+              // Not inside functions
+              if self.balanced.is_empty() {
+                animation.set_rename(stream.slice(start, end)?, flags, Range::new(start, end));
               }
+              return Some(());
             }
-            return Some(());
-          }
-
-          if self.in_grid_property.is_some() {
-            // Bracketed explicit lines can share an implicit line's name.
-            if (self.balanced.is_empty()
-              || matches!(self.balanced.last(), Some(last) if matches!(last.kind, BalancedItemKind::Square)))
-              && !is_reserved_grid_ident(ident, flags)
-            {
-              self
-                .dependency_context
-                .push_dependency(Dependency::LocalGrid {
-                  name: ident,
-                  range: Range::new(start, end),
-                });
+            (DeclarationPhase::ListStyle(list_style), _) => {
+              // Not inside functions
+              if self.balanced.is_empty() {
+                list_style.set_rename(stream.slice(start, end)?, flags, Range::new(start, end));
+              }
+              return Some(());
             }
-            return Some(());
+            (DeclarationPhase::FontPalette(font_palette), _) => {
+              // Not inside functions or inside palette-mix()
+              if self.balanced.is_empty()
+                || matches!(
+                  self.balanced.last(),
+                  Some(last) if matches!(last.kind, BalancedItemKind::Function(FunctionKind::PaletteMix))
+                )
+              {
+                font_palette.set_rename(stream.slice(start, end)?, flags, Range::new(start, end));
+              }
+              return Some(());
+            }
+            (_, PropertyKind::Container) => {
+              if self.balanced.is_empty() && !is_reserved_container_ident(ident, flags) {
+                self.push_local_ident_decl(
+                  LocalIdentKind::Container,
+                  ident,
+                  Range::new(start, end),
+                );
+              }
+              return Some(());
+            }
+            (
+              _,
+              PropertyKind::GridGeneric
+              | PropertyKind::GridTemplateLike
+              | PropertyKind::GridTemplateAreas,
+            ) => {
+              // Bracketed explicit lines can share an implicit line's name.
+              if (self.balanced.is_empty()
+                || matches!(self.balanced.last(), Some(last) if matches!(last.kind, BalancedItemKind::Square)))
+                && !is_reserved_grid_ident(ident, flags)
+              {
+                self.push_local_ident(LocalIdentKind::Grid, ident, Range::new(start, end));
+              }
+              return Some(());
+            }
+            _ => {}
           }
         }
 
-        if is_declaration_name && self.property_kind == PropertyKind::Composes {
+        if is_declaration_name && self.declaration.kind == PropertyKind::Composes {
           if self.block_nesting_level != 1 {
             self.handle_warning.handle_warning(Warning {
               range: Range::new(start, end),
@@ -4291,44 +4226,61 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         .is_some_and(|last| matches!(last.kind, BalancedItemKind::ViewTransition))
   }
 
-  fn handle_class(
+  fn handle_class_or_id(
     &mut self,
     lexer: &mut Lexer<'s>,
+    kind: SelectorIdentKind,
     start: Pos,
     end: Pos,
-    _flags: TokenFlags,
   ) -> Option<()> {
-    let Some(mode_data) = &mut self.mode_data else {
+    let Some(mode_data) = self.mode_data.as_ref() else {
       return Some(());
     };
+    let (empty_token, invalid_message) = match kind {
+      SelectorIdentKind::Class => (".", "Invalid class selector syntax"),
+      SelectorIdentKind::Id => ("#", "Invalid id selector syntax"),
+    };
     let name = lexer.slice_trusted(start, end);
-    if name == "." {
-      self.handle_warning.handle_warning(Warning {
-        range: Range::new(start, end),
-        kind: WarningKind::Unexpected {
-          message: "Invalid class selector syntax",
-        },
-      });
+    if name == empty_token {
+      self.warn_unexpected(Range::new(start, end), invalid_message);
       return Some(());
     }
+    let range = Range::new(start, end);
     if mode_data.is_current_local_mode() {
-      self
-        .dependency_context
-        .push_dependency(Dependency::LocalClass {
+      let explicit = mode_data.is_mode_explicit();
+      let dep = match kind {
+        SelectorIdentKind::Class => Dependency::LocalClass {
           name,
-          range: Range::new(start, end),
-          explicit: mode_data.is_mode_explicit(),
-        });
+          range,
+          explicit,
+        },
+        SelectorIdentKind::Id => Dependency::LocalId {
+          name,
+          range,
+          explicit,
+        },
+      };
+      self.dependency_context.push_dependency(dep);
+      let mode_data = self
+        .mode_data
+        .as_mut()
+        .expect("CSS Modules mode data must exist while handling class or id selector");
       if self.block_nesting_level == 0 {
-        mode_data
-          .composes_local_classes
-          .find_local_class(start + 1, end);
+        match kind {
+          SelectorIdentKind::Class => {
+            mode_data
+              .composes_local_classes
+              .find_local_class(start + 1, end);
+          }
+          SelectorIdentKind::Id => {
+            mode_data.composes_local_classes.invalidate();
+          }
+        }
       }
-
       if mode_data.is_pure_mode() {
         mode_data.pure_selector = PureSelectorState::Pure;
       }
-    } else if self.selector_square_depth == 0 {
+    } else if kind == SelectorIdentKind::Class && self.selector_square_depth == 0 {
       let ident = &name[1..];
       if !ident.starts_with("--") && self.contains_icss_symbol(ident) {
         self
@@ -4337,46 +4289,6 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
             name: ident,
             range: Range::new(start + 1, end),
           });
-      }
-    }
-    Some(())
-  }
-
-  fn handle_id(
-    &mut self,
-    lexer: &mut Lexer<'s>,
-    start: Pos,
-    end: Pos,
-    _flags: TokenFlags,
-  ) -> Option<()> {
-    let Some(mode_data) = &mut self.mode_data else {
-      return Some(());
-    };
-    let name = lexer.slice_trusted(start, end);
-    if name == "#" {
-      self.handle_warning.handle_warning(Warning {
-        range: Range::new(start, end),
-        kind: WarningKind::Unexpected {
-          message: "Invalid id selector syntax",
-        },
-      });
-      return Some(());
-    }
-    if mode_data.is_current_local_mode() {
-      self
-        .dependency_context
-        .push_dependency(Dependency::LocalId {
-          name,
-          range: Range::new(start, end),
-          explicit: mode_data.is_mode_explicit(),
-        });
-
-      if self.block_nesting_level == 0 {
-        mode_data.composes_local_classes.invalidate();
-      }
-
-      if mode_data.is_pure_mode() {
-        mode_data.pure_selector = PureSelectorState::Pure;
       }
     }
     Some(())
@@ -4483,12 +4395,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         "balanced should be empty when end of selector"
       );
     }
-    self.exit_container_property();
-    self.exit_grid_property();
-    self.important_pending = false;
-    self.pending_custom_property = None;
-    self.pending_grid_property = None;
-    self.property_kind = PropertyKind::Generic;
+    self.declaration.reset();
     self.set_scan_context(stream, ScanContext::BlockItem);
     Some(())
   }
@@ -4539,34 +4446,20 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     if let Some(mode_data) = &mut self.mode_data {
       if name.eq_ignore_ascii_case(":import(") {
         self.lex_icss_import(stream);
-        self
-          .dependency_context
-          .push_dependency(Dependency::Replace {
-            content: "",
-            range: Range::new(start, stream.consumed_pos()),
-          });
+        self.push_empty_replace(Range::new(start, stream.consumed_pos()));
         return Some(());
       }
       if name.eq_ignore_ascii_case(":global(") || name.eq_ignore_ascii_case(":local(") {
-        if mode_data.is_inside_mode_function() {
-          self.handle_warning.handle_warning(Warning {
-            range: Range::new(start, end),
-            kind: WarningKind::ExpectedNotInside {
-              pseudo: stream.slice(start, end)?,
-            },
-          });
+        let is_inside_mode_function = mode_data.is_inside_mode_function();
+        if is_inside_mode_function {
+          self.warn_nested_mode_pseudo(stream, start, end)?;
         }
 
         let next = stream.peek_parser_token();
         if next.token.kind == TokenKind::Eof {
           return None;
         }
-        self
-          .dependency_context
-          .push_dependency(Dependency::Replace {
-            content: "",
-            range: Range::new(start, next.token.range.start),
-          });
+        self.push_empty_replace(Range::new(start, next.token.range.start));
       } else if self.block_nesting_level == 0 {
         mode_data.composes_local_classes.invalidate();
       }
@@ -4596,18 +4489,13 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     start: Pos,
     end: Pos,
   ) -> Option<()> {
-    let Some(mode_data) = &mut self.mode_data else {
+    let Some(mode_data) = &self.mode_data else {
       return Some(());
     };
     let name = stream.slice_trusted(start, end);
     if name.eq_ignore_ascii_case(":global") || name.eq_ignore_ascii_case(":local") {
       if mode_data.is_inside_mode_function() {
-        self.handle_warning.handle_warning(Warning {
-          range: Range::new(start, end),
-          kind: WarningKind::ExpectedNotInside {
-            pseudo: stream.slice(start, end)?,
-          },
-        });
+        self.warn_nested_mode_pseudo(stream, start, end)?;
       }
 
       let next = stream.peek_parser_token();
@@ -4621,41 +4509,28 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           _ => false,
         };
         if missing_whitespace {
-          self.handle_warning.handle_warning(Warning {
-            range: Range::new(start, end),
-            kind: WarningKind::Unexpected {
-              message: "Missing trailing whitespace",
-            },
-          });
+          self.warn_unexpected(Range::new(start, end), "Missing trailing whitespace");
         }
       }
       self.balanced.push(
         BalancedItem::new_mode_class(name.eq_ignore_ascii_case(":local"), start, end),
         self.mode_data.as_mut(),
       );
-      self
-        .dependency_context
-        .push_dependency(Dependency::Replace {
-          content: "",
-          range: Range::new(
-            start,
-            next.leading.first_comment_start.unwrap_or(next.leading.end),
-          ),
-        });
+      self.push_empty_replace(Range::new(
+        start,
+        next.leading.first_comment_start.unwrap_or(next.leading.end),
+      ));
       return Some(());
     }
     if matches!(self.scope, Scope::TopLevel) && name.eq_ignore_ascii_case(":export") {
       self.lex_icss_export(stream)?;
-      self
-        .dependency_context
-        .push_dependency(Dependency::Replace {
-          content: "",
-          range: Range::new(start, stream.consumed_pos()),
-        });
+      self.push_empty_replace(Range::new(start, stream.consumed_pos()));
       return Some(());
     }
 
-    if self.block_nesting_level == 0 {
+    if self.block_nesting_level == 0
+      && let Some(mode_data) = &mut self.mode_data
+    {
       mode_data.composes_local_classes.invalidate();
     }
     Some(())
@@ -4714,7 +4589,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
 
     if matches!(self.scope, Scope::InBlock)
       && mode_data.is_property_local_mode()
-      && self.in_animation_property.is_some()
+      && self.declaration.has_animation()
     {
       self.handle_local_keyframes_dependency(lexer)?;
     }
