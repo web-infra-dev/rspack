@@ -1321,19 +1321,26 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `true`
 
-启用或禁用对本地 CSS container 名称及其使用处的重命名，例如 `container-name`、`container` 和 `@container`。
+`container` 控制 Rspack 是否重命名 CSS Module 中通过 `container` 或 `container-name` 声明的局部容器名。
 
-```js title="rspack.config.mjs"
-export default {
-  module: {
-    parser: {
-      'css/auto': {
-        container: true,
-      },
-    },
-  },
-};
+默认情况下，Rspack 会重命名容器，并同步更新同一模块中引用该名称的 `@container` 查询。以 `localIdentName` 为 `demo-[local]` 为例，编译前后的 CSS 如下。
+
+```diff title="layout.module.css"
+-.layout {
+-  container: panel / inline-size;
++.demo-layout {
++  container: demo-panel / inline-size;
+ }
+
+-@container panel (min-width: 400px) {
++@container demo-panel (min-width: 400px) {
+   h2 {
+     color: red;
+   }
+ }
 ```
+
+如果子组件在另一个 CSS Module 中查询 `panel`，查询会保留原名，无法匹配父组件的 `demo-panel`。将 `container` 设为 `false`，两个模块就可以共用原名 `panel`。
 
 ### ["css/auto"].dashedIdents
 

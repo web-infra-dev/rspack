@@ -1322,19 +1322,26 @@ export default {
 - **Type:** `boolean`
 - **Default:** `true`
 
-Enable or disable renaming local CSS container names and their usages, such as `container-name`, `container`, and `@container`.
+`container` controls whether Rspack renames local container names declared with `container` or `container-name` in a CSS Module.
 
-```js title="rspack.config.mjs"
-export default {
-  module: {
-    parser: {
-      'css/auto': {
-        container: true,
-      },
-    },
-  },
-};
+By default, Rspack renames the container and updates any `@container` queries that use its name in the same module. With `localIdentName` set to `demo-[local]`, the compiled CSS looks like this.
+
+```diff title="layout.module.css"
+-.layout {
+-  container: panel / inline-size;
++.demo-layout {
++  container: demo-panel / inline-size;
+ }
+
+-@container panel (min-width: 400px) {
++@container demo-panel (min-width: 400px) {
+   h2 {
+     color: red;
+   }
+ }
 ```
+
+If a child component queries `panel` in a separate CSS Module, its query keeps the original name and cannot match `demo-panel`. Set `container` to `false` to keep the name `panel` across both modules.
 
 ### ["css/auto"].dashedIdents
 
