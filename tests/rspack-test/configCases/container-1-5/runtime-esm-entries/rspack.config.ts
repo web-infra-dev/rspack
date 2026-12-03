@@ -12,25 +12,26 @@ const entry = require.resolve(bundlerRuntime + '/bundler', {
 export default defineConfig(
   [false, true].map((virtualEntry) => ({
     output: { publicPath: '/' },
+    externals: {
+      remote: virtualEntry
+        ? 'commonjs ./virtualRemote.js'
+        : 'commonjs ./inlineRemote.js',
+    },
     plugins: [
       new container.ModuleFederationPlugin({
         name: 'alias' + (virtualEntry ? 'Virtual' : 'Inline'),
         filename: virtualEntry ? 'virtualRemote.js' : 'inlineRemote.js',
         implementation,
+        library: { type: 'commonjs-module' },
         exposes: { './value': './value.js' },
-        shared: {
-          'shared-value': {
-            import: './value.js',
-            version: '1.0.0',
-            requiredVersion: false,
-          },
-          ...(virtualEntry && {
-            consumer: {
-              import: false,
-              treeShaking: { mode: 'runtime-infer' },
-            },
-          }),
-        },
+        shared: virtualEntry
+          ? {
+              consumer: {
+                import: false,
+                treeShaking: { mode: 'runtime-infer' },
+              },
+            }
+          : undefined,
       }),
       (compiler: Compiler) => {
         compiler.options.resolve.alias = {
