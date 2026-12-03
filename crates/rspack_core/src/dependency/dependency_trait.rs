@@ -1,30 +1,22 @@
 use std::{
-  alloc::{Layout, LayoutError, alloc, handle_alloc_error},
   any::Any,
   fmt::{self, Debug},
   ops::{Deref, DerefMut},
-  ptr,
-  sync::{Arc, OnceLock, atomic::AtomicUsize},
+  sync::{Arc, OnceLock, UniqueArc, Weak},
 };
 
 use rspack_cacheable::{
   cacheable_dyn,
   rkyv::{
-    Archive, ArchiveUnsized, Deserialize, DeserializeUnsized, Place, Serialize, SerializeUnsized,
-    de::{FromMetadata, Metadata, Pooling, PoolingExt, SharedPointer},
-    ptr_meta::{Pointee, from_raw_parts_mut},
-    rancor::{Fallible, ResultExt, Source},
-    rc::{ArchivedRc, Flavor, RcResolver},
-    ser::{Sharing, Writer},
-    traits::LayoutRaw,
+    Archive, ArchiveUnsized, Deserialize, Place, Serialize,
+    rancor::Fallible,
+    rc::{ArcFlavor, ArchivedRc, RcResolver},
   },
 };
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_error::Diagnostic;
 use rspack_location::DependencyLocation;
 use rspack_util::ext::AsAny;
-use triomphe::{Arc as TriompheArc, UniqueArc};
-use unsize::{CoerceUnsize, Coercion};
 
 use super::{
   DependencyCategory, DependencyId, DependencyRange, DependencyType, ExportsSpec,
@@ -204,14 +196,13 @@ impl dyn Dependency + '_ {
 pub struct UniqueDependency(UniqueArc<dyn Dependency>);
 
 impl UniqueDependency {
+  #[inline(never)]
   pub fn new<D: Dependency + 'static>(dependency: D) -> Self {
-    let coercion =
-      unsafe { Coercion::<D, dyn Dependency>::new(|ptr: *const D| ptr as *const dyn Dependency) };
-    Self(UniqueArc::new(dependency).unsize(coercion))
+    Self(UniqueArc::new(dependency))
   }
 
   pub fn shareable(self) -> DependencyRef {
-    DependencyRef(self.0.shareable())
+    DependencyRef(UniqueArc::into_arc(self.0))
   }
 }
 
@@ -247,69 +238,37 @@ impl AsMut<dyn Dependency> for UniqueDependency {
   }
 }
 
-impl Archive for UniqueDependency {
-  type Archived = ArchivedRc<<dyn Dependency as ArchiveUnsized>::Archived, DependencyRefFlavor>;
-  type Resolver = RcResolver;
-
-  fn resolve(&self, resolver: Self::Resolver, out: Place<Self::Archived>) {
-    ArchivedRc::resolve_from_ref(self.as_ref(), resolver, out);
-  }
-}
-
-impl<S> Serialize<S> for UniqueDependency
-where
-  dyn Dependency: SerializeUnsized<S>,
-  S: Writer + Sharing + Fallible + ?Sized,
-  S::Error: Source,
-{
-  fn serialize(&self, serializer: &mut S) -> Result<Self::Resolver, S::Error> {
-    ArchivedRc::<
-      <dyn Dependency as ArchiveUnsized>::Archived,
-      DependencyRefFlavor,
-    >::serialize_from_ref(self.as_ref(), serializer)
-  }
-}
-
-impl<D> Deserialize<UniqueDependency, D>
-  for ArchivedRc<<dyn Dependency as ArchiveUnsized>::Archived, DependencyRefFlavor>
-where
-  <dyn Dependency as Pointee>::Metadata: Into<Metadata> + FromMetadata,
-  <dyn Dependency as ArchiveUnsized>::Archived: DeserializeUnsized<dyn Dependency, D>,
-  D: Fallible + ?Sized,
-  D::Error: Source,
-{
-  fn deserialize(&self, deserializer: &mut D) -> Result<UniqueDependency, D::Error> {
-    let metadata = self.get().deserialize_metadata();
-    let out = <DependencyRef as SharedPointer<dyn Dependency>>::alloc(metadata).into_error()?;
-    unsafe {
-      self.get().deserialize_unsized(deserializer, out)?;
-    }
-    let raw = unsafe { <DependencyRef as SharedPointer<dyn Dependency>>::from_value(out) };
-    let arc = unsafe { TriompheArc::from_raw(raw) };
-    let unique = UniqueArc::try_from(arc)
-      .unwrap_or_else(|_| unreachable!("a freshly deserialized dependency has one owner"));
-    Ok(UniqueDependency(unique))
-  }
-}
-
 /// Compatibility name for dependency construction sites. The backing allocation is a
 /// [`UniqueArc`], not a `Box`.
 pub type BoxDependency = UniqueDependency;
 
 /// A shared dependency published into the module graph.
-///
-/// This newtype also supplies rkyv with the dynamically sized allocation support that
-/// `triomphe::Arc` does not currently expose for trait objects.
-pub struct DependencyRef(TriompheArc<dyn Dependency>);
+#[repr(transparent)]
+pub struct DependencyRef(Arc<dyn Dependency>);
+
+/// A non-owning weak reference to a [`DependencyRef`].
+#[derive(Debug, Clone)]
+#[repr(transparent)]
+pub struct WeakDependencyRef(Weak<dyn Dependency>);
+
+impl WeakDependencyRef {
+  pub fn upgrade(&self) -> Option<DependencyRef> {
+    self.0.upgrade().map(DependencyRef)
+  }
+}
 
 impl DependencyRef {
   /// Parser construction may mutate a dependency until its reference is published.
   pub(crate) fn get_mut(&mut self) -> Option<&mut (dyn Dependency + 'static)> {
-    TriompheArc::get_mut(&mut self.0)
+    Arc::get_mut(&mut self.0)
   }
 
   pub fn new<D: Dependency + 'static>(dependency: D) -> Self {
     UniqueDependency::new(dependency).shareable()
+  }
+
+  pub fn downgrade(&self) -> WeakDependencyRef {
+    WeakDependencyRef(Arc::downgrade(&self.0))
   }
 }
 
@@ -341,81 +300,37 @@ impl Deref for DependencyRef {
 
 impl AsRef<dyn Dependency> for DependencyRef {
   fn as_ref(&self) -> &(dyn Dependency + 'static) {
-    &*self.0
-  }
-}
-
-pub struct DependencyRefFlavor;
-
-impl Flavor for DependencyRefFlavor {
-  const ALLOW_CYCLES: bool = false;
-}
-
-unsafe impl SharedPointer<dyn Dependency> for DependencyRef {
-  fn alloc(
-    metadata: <dyn Dependency as Pointee>::Metadata,
-  ) -> Result<*mut dyn Dependency, LayoutError> {
-    let value_layout = <dyn Dependency as LayoutRaw>::layout_raw(metadata)?;
-    let (layout, data_offset) = Layout::new::<AtomicUsize>().extend(value_layout)?;
-    let layout = layout.pad_to_align();
-    let allocation = unsafe { alloc(layout) };
-    if allocation.is_null() {
-      handle_alloc_error(layout);
-    }
-
-    unsafe {
-      ptr::write(allocation.cast::<AtomicUsize>(), AtomicUsize::new(1));
-      Ok(from_raw_parts_mut(
-        allocation.add(data_offset).cast(),
-        metadata,
-      ))
-    }
-  }
-
-  unsafe fn from_value(ptr: *mut dyn Dependency) -> *mut dyn Dependency {
-    ptr
-  }
-
-  unsafe fn drop(ptr: *mut dyn Dependency) {
-    drop(unsafe { TriompheArc::from_raw(ptr) });
+    self.0.as_ref()
   }
 }
 
 impl Archive for DependencyRef {
-  type Archived = ArchivedRc<<dyn Dependency as ArchiveUnsized>::Archived, DependencyRefFlavor>;
+  type Archived = ArchivedRc<<dyn Dependency as ArchiveUnsized>::Archived, ArcFlavor>;
   type Resolver = RcResolver;
 
   fn resolve(&self, resolver: Self::Resolver, out: Place<Self::Archived>) {
-    ArchivedRc::resolve_from_ref(self.as_ref(), resolver, out);
+    self.0.resolve(resolver, out);
   }
 }
 
 impl<S> Serialize<S> for DependencyRef
 where
-  dyn Dependency: SerializeUnsized<S>,
-  S: Writer + Sharing + Fallible + ?Sized,
-  S::Error: Source,
+  Arc<dyn Dependency>: Serialize<S>,
+  S: Fallible + ?Sized,
 {
   fn serialize(&self, serializer: &mut S) -> Result<Self::Resolver, S::Error> {
-    ArchivedRc::<
-      <dyn Dependency as ArchiveUnsized>::Archived,
-      DependencyRefFlavor,
-    >::serialize_from_ref(self.as_ref(), serializer)
+    self.0.serialize(serializer)
   }
 }
 
 impl<D> Deserialize<DependencyRef, D>
-  for ArchivedRc<<dyn Dependency as ArchiveUnsized>::Archived, DependencyRefFlavor>
+  for ArchivedRc<<dyn Dependency as ArchiveUnsized>::Archived, ArcFlavor>
 where
-  <dyn Dependency as Pointee>::Metadata: Into<Metadata> + FromMetadata,
-  <dyn Dependency as ArchiveUnsized>::Archived: DeserializeUnsized<dyn Dependency, D>,
-  D: Pooling + Fallible + ?Sized,
-  D::Error: Source,
+  Self: Deserialize<Arc<dyn Dependency>, D>,
+  D: Fallible + ?Sized,
 {
   fn deserialize(&self, deserializer: &mut D) -> Result<DependencyRef, D::Error> {
-    let raw = deserializer.deserialize_shared::<_, DependencyRef>(self.get())?;
-    let arc = unsafe { TriompheArc::from_raw(raw) };
-    let _ = TriompheArc::into_raw(arc.clone());
-    Ok(DependencyRef(arc))
+    <Self as Deserialize<Arc<dyn Dependency>, D>>::deserialize(self, deserializer)
+      .map(DependencyRef)
   }
 }

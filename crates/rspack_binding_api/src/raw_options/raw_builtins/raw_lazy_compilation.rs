@@ -1,4 +1,4 @@
-use std::{ptr::NonNull, sync::Arc};
+use std::sync::Arc;
 
 use napi::{
   Either,
@@ -6,7 +6,7 @@ use napi::{
 };
 use napi_derive::napi;
 use rspack_collections::IdentifierSet;
-use rspack_core::{CompilationId, CompilerId, Module, ModuleIdentifier};
+use rspack_core::{CompilationId, CompilerId, ModuleIdentifier};
 use rspack_plugin_lazy_compilation::{Backend, LazyCompilationTest, LazyCompilationTestCheck};
 use rspack_regex::RspackRegex;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -50,13 +50,9 @@ impl LazyCompilationTestCheck for LazyCompilationTestFn {
     _compilation_id: CompilationId,
     m: &dyn rspack_core::Module,
   ) -> bool {
-    #[allow(clippy::unwrap_used)]
     let res = self
       .tsfn
-      .call_with_sync(ModuleObject::with_ptr(
-        NonNull::new(m as *const dyn Module as *mut dyn Module).unwrap(),
-        compiler_id,
-      ))
+      .call_with_sync(ModuleObject::with_ptr(m, compiler_id))
       .await
       .expect("failed to invoke lazyCompilation.test");
 

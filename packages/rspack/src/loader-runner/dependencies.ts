@@ -1,6 +1,6 @@
-import type { JsLoaderContext } from '@rspack/binding';
+import type { JsLoaderDependencies } from '@rspack/binding';
 
-export type LoaderDependencies = JsLoaderContext['dependencies'];
+export type LoaderDependencies = JsLoaderDependencies;
 
 const DEPENDENCY_KEYS = [
   'fileDependencies',

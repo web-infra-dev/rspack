@@ -395,7 +395,7 @@ async fn optimize_dependencies(
   }
 
   let inner_start = logger.time("prepare connections");
-  let modules: Vec<_> = if !self.analyze_side_effects_free
+  let mut modules: Vec<_> = if !self.analyze_side_effects_free
     && let Some(mutations) = compilation
       .incremental
       .mutations_read(IncrementalPasses::OPTIMIZE_DEPENDENCIES)
@@ -456,20 +456,22 @@ async fn optimize_dependencies(
       module_graph.modules_len()
     ));
 
-    let mut modules = modules.into_iter().collect::<Vec<_>>();
-    modules.sort_unstable();
     modules
+      .into_iter()
+      .filter(|module| side_effects_state_map[module] == ConnectionState::Active(false))
+      .collect()
   } else {
-    let mut modules = module_graph.modules_keys().copied().collect::<Vec<_>>();
-    modules.sort_unstable();
-    modules
+    side_effects_state_map
+      .iter()
+      .filter_map(|(&module, &state)| (state == ConnectionState::Active(false)).then_some(module))
+      .collect()
   };
+  modules.sort_unstable();
   logger.time_end(inner_start);
 
   let inner_start = logger.time("find optimizable connections");
   let mut optimized_connections = modules
     .par_iter()
-    .filter(|module| side_effects_state_map[module] == ConnectionState::Active(false))
     .flat_map(|module| {
       module_graph
         .get_incoming_connections(module)

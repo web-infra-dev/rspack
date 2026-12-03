@@ -201,16 +201,7 @@ pub fn expand_fn(args: HookArgs, input: syn::ItemFn) -> proc_macro::TokenStream 
 
   let inner_ident = plugin_inner_ident(&name);
 
-  let tracing_name = syn::LitStr::new(&format!("{name}:{fn_ident}"), name.span());
-  let plugin_name = syn::LitStr::new(&format!("{name}"), name.span());
-  let tracing_annotation = tracing.is_none_or(|bool_lit| bool_lit.value).then(|| {
-    quote! {
-      #[::rspack_hook::__macro_helper::tracing::instrument(name = #tracing_name, skip_all,fields(
-        perfetto.track_name = #plugin_name,
-        perfetto.process_name = "Plugin Analysis"
-      ))]
-    }
-  });
+  let tracing_enabled = tracing.is_none_or(|bool_lit| bool_lit.value);
 
   let stage_uses_self = stage.as_ref().is_some_and(expr_uses_self);
   let stage_fn = stage.map(|stage| {
@@ -227,7 +218,35 @@ pub fn expand_fn(args: HookArgs, input: syn::ItemFn) -> proc_macro::TokenStream 
     None
   };
 
-  let call_real_fn = if is_async {
+  let run_body = if tracing_enabled {
+    let tracing_name = syn::LitStr::new(&format!("{name}:{fn_ident}"), name.span());
+    let plugin_name = syn::LitStr::new(&format!("{name}"), name.span());
+    if is_async {
+      quote! {
+        let __rspack_tracing_span = ::rspack_hook::__macro_helper::tracing::info_span!(
+          #tracing_name,
+          perfetto.track_name = #plugin_name,
+          perfetto.process_name = "Plugin Analysis"
+        );
+        let __rspack_plugin = #name::from_inner(&self.inner);
+        ::rspack_hook::__macro_helper::tracing::Instrument::instrument(
+          #name::#fn_ident(&__rspack_plugin, #(#rest_args,)*),
+          __rspack_tracing_span,
+        )
+        .await
+      }
+    } else {
+      quote! {
+        let __rspack_tracing_span = ::rspack_hook::__macro_helper::tracing::info_span!(
+          #tracing_name,
+          perfetto.track_name = #plugin_name,
+          perfetto.process_name = "Plugin Analysis"
+        );
+        let _rspack_tracing_span_guard = __rspack_tracing_span.enter();
+        #name::#fn_ident(&#name::from_inner(&self.inner), #(#rest_args,)*)
+      }
+    }
+  } else if is_async {
     quote! { #name::#fn_ident(&#name::from_inner(&self.inner), #(#rest_args,)*).await }
   } else {
     quote! { #name::#fn_ident(&#name::from_inner(&self.inner), #(#rest_args,)*) }
@@ -267,9 +286,8 @@ pub fn expand_fn(args: HookArgs, input: syn::ItemFn) -> proc_macro::TokenStream 
 
     #attr
     impl #impl_generics #trait_ for #fn_ident #ty_generics #where_clause {
-      #tracing_annotation
       #sig {
-        #call_real_fn
+        #run_body
       }
 
       #stage_fn
