@@ -13,10 +13,11 @@ use std::{
 };
 
 use rspack_paths::InternedPath;
-use rspack_util::fx_hash::FxHashSet;
+use rspack_util::{fx_hash::FxHashSet, time::system_time_to_millis};
 use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
-  TimeInfoEntries, TimeInfoEntry, testing::watcher_counts,
+  TimeInfoEntries, TimeInfoEntry,
+  testing::{DirectoryAnalyzer, watcher_counts},
 };
 use tokio::sync::Notify;
 
@@ -129,9 +130,18 @@ async fn watch_update(
     .await;
 }
 
-#[cfg(unix)]
 fn set_dir_mtime(path: &Path, mtime: SystemTime) {
-  fs::File::open(path)
+  let mut options = fs::File::options();
+  #[cfg(windows)]
+  {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    options.write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+  }
+  #[cfg(not(windows))]
+  options.read(true);
+  options
+    .open(path)
     .expect("open directory for mtime")
     .set_modified(mtime)
     .expect("set directory mtime");
@@ -602,4 +612,40 @@ async fn absent_explicit_context_appearing_as_directory_symlink_recovers_entries
   .await;
   assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
   watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn collect_time_info_entries_derives_a_context_safe_time_from_its_files() {
+  let tmp = tempfile::tempdir().expect("create context");
+  let ctx = tmp.path().canonicalize().expect("resolve context");
+  let file = ctx.join("inner");
+  let hour = Duration::from_secs(3600);
+  let file_mtime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+  let start_time = file_mtime + hour;
+  write_with_mtime(&file, "inner", file_mtime);
+  set_dir_mtime(&ctx, file_mtime - hour);
+
+  let analyzer = DirectoryAnalyzer::default();
+  let changed = analyzer
+    .register_and_scan_context(intern(&ctx), start_time)
+    .await
+    .expect("scan context");
+  assert!(
+    changed.is_empty(),
+    "unexpected initial changes: {changed:?}"
+  );
+
+  let (files, directories) = analyzer.collect_time_info_entries();
+  let Some(TimeInfoEntry::Entry { safe_time, .. }) = find_entry(&files, &file) else {
+    panic!("missing scanned file entry: {files:?}");
+  };
+  assert!(
+    (system_time_to_millis(file_mtime)..system_time_to_millis(start_time)).contains(safe_time)
+  );
+  assert_eq!(
+    find_entry(&directories, &ctx),
+    Some(&TimeInfoEntry::OnlySafeTimeEntry {
+      safe_time: *safe_time
+    })
+  );
 }

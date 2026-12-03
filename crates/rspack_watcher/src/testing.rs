@@ -89,6 +89,28 @@ impl DirectoryAnalyzer {
       .await
   }
 
+  pub async fn register_and_scan_context(
+    &self,
+    context: InternedPath,
+    start_time: SystemTime,
+  ) -> rspack_error::Result<Vec<InternedPath>> {
+    self.paths.reset();
+    self
+      .paths
+      .update_with_start_time(
+        Default::default(),
+        (vec![context], vec![]),
+        Default::default(),
+        start_time,
+      )
+      .await?;
+    Ok(self.paths.scan_contexts(start_time).await)
+  }
+
+  pub fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
+    self.paths.collect_time_info_entries()
+  }
+
   pub fn analyze(&self) -> Vec<(InternedPath, RecursiveMode)> {
     self
       .trigger
