@@ -1,5 +1,6 @@
 use std::{collections::VecDeque, sync::Arc};
 
+use rspack_error::Result;
 use rspack_util::time::current_time;
 
 use super::{
@@ -32,56 +33,68 @@ impl Task<TaskContext> for BuildTask {
   async fn background_run(self: Box<Self>) -> TaskResult<TaskContext> {
     let Self {
       build_context,
-      mut module,
+      module,
       forwarded_ids,
       module_build_cache,
       force_build,
     } = *self;
     let plugin_driver = build_context.plugin_driver.clone();
-
-    if let Some(module_build_cache) = &module_build_cache
-      && let Some(cached_module) = module_build_cache
-        .restore(
-          &module,
-          &build_context.file_system_info,
-          &build_context.value_cache_versions,
-          force_build,
-        )
-        .await?
-    {
-      return Ok(vec![Box::new(BuildResultTask {
-        build_result: ModuleBuildResult::Cached(cached_module),
-        plugin_driver,
-        forwarded_ids,
-      })]);
-    }
-
-    let build_start_time = module_build_cache.as_ref().map(|_| current_time());
-
-    plugin_driver
-      .compilation_hooks
-      .build_module
-      .call(
-        build_context.compiler_id,
-        build_context.compilation_id,
-        &mut module,
-      )
-      .await?;
-
-    let result = module.build(build_context, None).await?;
-
-    if let (Some(module_build_cache), Some(build_start_time)) =
-      (module_build_cache, build_start_time)
-    {
-      module_build_cache.mark_pending(result.identifier(), build_start_time);
-    }
+    let build_result = build_module(
+      build_context,
+      module,
+      module_build_cache.as_ref(),
+      force_build,
+    )
+    .await?;
 
     Ok(vec![Box::new(BuildResultTask {
-      build_result: ModuleBuildResult::Built(result),
+      build_result,
       plugin_driver,
       forwarded_ids,
     })])
   }
+}
+
+pub(super) async fn build_module(
+  build_context: Arc<BuildContext>,
+  mut module: BoxModule,
+  module_build_cache: Option<&ModuleBuildCache>,
+  force_build: bool,
+) -> Result<ModuleBuildResult> {
+  if let Some(module_build_cache) = module_build_cache
+    && let Some(cached_module) = module_build_cache
+      .restore(
+        &module,
+        &build_context.file_system_info,
+        &build_context.value_cache_versions,
+        force_build,
+      )
+      .await?
+  {
+    return Ok(ModuleBuildResult::Cached(cached_module));
+  }
+
+  let build_start_time = module_build_cache.map(|_| current_time());
+
+  build_context
+    .plugin_driver
+    .compilation_hooks
+    .build_module
+    .call(
+      build_context.compiler_id,
+      build_context.compilation_id,
+      &mut module,
+    )
+    .await?;
+
+  let result = module.build(build_context, None).await?;
+
+  if let (Some(module_build_cache), Some(build_start_time)) = (module_build_cache, build_start_time)
+  {
+    module_build_cache.mark_pending(result.identifier(), build_start_time);
+  }
+
+  Ok(ModuleBuildResult::Built(result))
 }
 
 #[derive(Debug)]

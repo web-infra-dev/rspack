@@ -111,6 +111,7 @@ impl Task<TaskContext> for ProcessDependenciesTask {
         dependencies,
         resolve_options: resolve_options.clone(),
         from_unlazy,
+        inline_build_context: context.inline_build_context.clone(),
       }));
     }
     Ok(res)

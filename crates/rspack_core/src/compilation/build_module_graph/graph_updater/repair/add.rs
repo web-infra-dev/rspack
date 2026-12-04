@@ -53,92 +53,110 @@ impl Task<TaskContext> for AddTask {
       return Ok(vec![]);
     }
 
-    let forwarded_ids = ForwardedIdSet::from_dependencies(&dependencies);
-
-    // reuse module if module is already added by other dependency
-    if context
-      .artifact
-      .module_graph
-      .module_graph_module_by_identifier(&module_identifier)
-      .is_some()
-    {
-      set_resolved_module(
-        &mut context.artifact.module_graph,
-        original_module_identifier,
-        dependencies,
-        module_identifier,
-      )?;
-
-      if from_unlazy {
-        context
-          .artifact
-          .affected_modules
-          .mark_as_add(&module_identifier);
-      }
-
-      if context
-        .artifact
-        .module_graph
-        .module_by_identifier(&module_identifier)
-        .is_some()
-      {
-        if context
-          .artifact
-          .module_to_lazy_make
-          .has_lazy_dependencies(&module_identifier)
-          && !forwarded_ids.is_empty()
-        {
-          if let Some(task) = process_unlazy_dependencies(
-            &context.artifact.module_to_lazy_make,
-            &mut context.artifact.module_graph,
-            forwarded_ids,
-            module_identifier,
-          ) {
-            return Ok(vec![Box::new(task)]);
-          }
-          return Ok(vec![]);
-        }
-      } else {
-        let pending_forwarded_ids = context
-          .artifact
-          .module_to_lazy_make
-          .pending_forwarded_ids(module_identifier);
-        pending_forwarded_ids.append(forwarded_ids);
-      }
-
-      return Ok(vec![]);
+    match register_module_in_graph(
+      context,
+      module_identifier,
+      original_module_identifier,
+      dependencies,
+      from_unlazy,
+      true,
+    )? {
+      RegisterModuleOutcome::Existing(tasks) => Ok(tasks),
+      RegisterModuleOutcome::Added { forwarded_ids } => Ok(vec![Box::new(BuildTask {
+        build_context,
+        module,
+        forwarded_ids,
+        module_build_cache: context.module_build_cache.clone(),
+        force_build: context.force_build_modules.contains(&module_identifier),
+      })]),
     }
+  }
+}
 
-    context
-      .artifact
-      .module_graph
-      .add_module_graph_module(*module_graph_module);
+pub(super) enum RegisterModuleOutcome {
+  /// Module was newly added to the module graph.
+  Added { forwarded_ids: ForwardedIdSet },
+  /// Module was already present in the module graph; may have produced an unlazy task.
+  Existing(Vec<Box<dyn Task<TaskContext>>>),
+}
 
-    context
-      .exports_info_artifact
-      .new_exports_info(module_identifier);
+pub(super) fn register_module_in_graph(
+  context: &mut TaskContext,
+  module_identifier: ModuleIdentifier,
+  original_module_identifier: Option<ModuleIdentifier>,
+  dependencies: Vec<DependencyRef>,
+  from_unlazy: bool,
+  forward_lazy_to_existing: bool,
+) -> Result<RegisterModuleOutcome> {
+  let forwarded_ids = ForwardedIdSet::from_dependencies(&dependencies);
+  let artifact = &mut context.artifact;
+  let module_graph = &mut artifact.module_graph;
 
+  // reuse module if module is already added by other dependency
+  if module_graph
+    .module_graph_module_by_identifier(&module_identifier)
+    .is_some()
+  {
     set_resolved_module(
-      &mut context.artifact.module_graph,
+      module_graph,
       original_module_identifier,
       dependencies,
       module_identifier,
     )?;
 
-    tracing::trace!("Module added: {module_identifier}");
-    context
-      .artifact
-      .affected_modules
-      .mark_as_add(&module_identifier);
+    if from_unlazy {
+      artifact.affected_modules.mark_as_add(&module_identifier);
+    }
 
-    Ok(vec![Box::new(BuildTask {
-      build_context,
-      module,
-      forwarded_ids,
-      module_build_cache: context.module_build_cache.clone(),
-      force_build: context.force_build_modules.contains(&module_identifier),
-    })])
+    let mut tasks: Vec<Box<dyn Task<TaskContext>>> = vec![];
+    if forward_lazy_to_existing {
+      if module_graph
+        .module_by_identifier(&module_identifier)
+        .is_some()
+      {
+        if artifact
+          .module_to_lazy_make
+          .has_lazy_dependencies(&module_identifier)
+          && !forwarded_ids.is_empty()
+          && let Some(task) = process_unlazy_dependencies(
+            &artifact.module_to_lazy_make,
+            module_graph,
+            forwarded_ids,
+            module_identifier,
+          )
+        {
+          tasks.push(Box::new(task));
+        }
+      } else if !forwarded_ids.is_empty() {
+        artifact
+          .module_to_lazy_make
+          .pending_forwarded_ids(module_identifier)
+          .append(forwarded_ids);
+      }
+    }
+
+    return Ok(RegisterModuleOutcome::Existing(tasks));
   }
+
+  let mut mgm = ModuleGraphModule::new(module_identifier);
+  mgm.set_issuer_if_unset(original_module_identifier);
+  module_graph.add_module_graph_module(mgm);
+
+  context
+    .exports_info_artifact
+    .new_exports_info(module_identifier);
+
+  set_resolved_module(
+    module_graph,
+    original_module_identifier,
+    dependencies,
+    module_identifier,
+  )?;
+
+  tracing::trace!("Module added: {module_identifier}");
+  artifact.affected_modules.mark_as_add(&module_identifier);
+
+  Ok(RegisterModuleOutcome::Added { forwarded_ids })
 }
 
 fn set_resolved_module(

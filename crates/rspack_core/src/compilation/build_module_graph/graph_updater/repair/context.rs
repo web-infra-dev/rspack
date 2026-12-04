@@ -1,6 +1,7 @@
-use std::sync::Arc;
+use std::{hash::BuildHasherDefault, sync::Arc};
 
-use rspack_collections::IdentifierSet;
+use dashmap::DashSet;
+use rspack_collections::{IdentifierHasher, IdentifierSet};
 use rspack_fs::{IntermediateFileSystem, WritableFileSystem};
 use rspack_tasks::CURRENT_COMPILER_CONTEXT;
 use rustc_hash::FxHashMap as HashMap;
@@ -8,10 +9,18 @@ use rustc_hash::FxHashMap as HashMap;
 use super::BuildModuleGraphArtifact;
 use crate::{
   BuildContext, Compilation, CompilerPlatform, DependencyTemplate, DependencyTemplateType,
-  DependencyType, ExportsInfoArtifact, ModuleFactory, ResolverFactory, RuntimeTemplate,
-  SharedPluginDriver, compilation::build_module_graph::module_build_cache::ModuleBuildCache,
-  incremental::Incremental, module_graph::ModuleGraph, new_cache::CompilerCache,
+  DependencyType, ExportsInfoArtifact, ModuleFactory, ModuleIdentifier, ResolverFactory,
+  RuntimeTemplate, SharedPluginDriver,
+  compilation::build_module_graph::module_build_cache::ModuleBuildCache, incremental::Incremental,
+  module_graph::ModuleGraph, new_cache::CompilerCache,
 };
+
+#[derive(Debug)]
+pub(crate) struct InlineBuildContext {
+  pub seen_modules: DashSet<ModuleIdentifier, BuildHasherDefault<IdentifierHasher>>,
+  pub module_build_cache: Option<ModuleBuildCache>,
+  pub force_build_modules: IdentifierSet,
+}
 
 #[derive(Debug)]
 pub struct TaskContext {
@@ -26,6 +35,7 @@ pub struct TaskContext {
   pub(crate) cache: CompilerCache,
   pub(crate) module_build_cache: Option<ModuleBuildCache>,
   pub(crate) force_build_modules: IdentifierSet,
+  pub(crate) inline_build_context: Option<Arc<InlineBuildContext>>,
 
   pub artifact: BuildModuleGraphArtifact,
   pub exports_info_artifact: ExportsInfoArtifact,
@@ -62,6 +72,7 @@ impl TaskContext {
       output_fs: compilation.output_filesystem.clone(),
       module_build_cache: artifact.module_build_cache.clone(),
       force_build_modules: Default::default(),
+      inline_build_context: None,
       cache: compilation.cache.clone(),
       artifact,
       exports_info_artifact,

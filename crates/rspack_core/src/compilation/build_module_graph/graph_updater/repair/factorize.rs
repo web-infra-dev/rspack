@@ -1,12 +1,18 @@
 use std::sync::Arc;
 
-use rspack_error::Diagnostic;
+use rspack_error::{Diagnostic, Result};
 use rspack_sources::BoxSource;
 
-use super::{TaskContext, add::AddTask};
+use super::{
+  TaskContext,
+  add::{AddTask, RegisterModuleOutcome, register_module_in_graph},
+  build::{BuildResultTask, build_module},
+  context::InlineBuildContext,
+};
 use crate::{
   BuildContext, Context, DependencyRef, FactorizeInfo, ImportPhase, ModuleFactory,
   ModuleFactoryCreateData, ModuleFactoryResult, ModuleIdentifier, ModuleLayer, Resolve,
+  compilation::build_module_graph::ForwardedIdSet,
   dependency::DependencyType,
   module_graph::ModuleGraphModule,
   utils::task_loop::{Task, TaskResult, TaskType},
@@ -24,14 +30,12 @@ pub struct FactorizeTask {
   pub dependencies: Vec<DependencyRef>,
   pub resolve_options: Option<Arc<Resolve>>,
   pub from_unlazy: bool,
+  pub(crate) inline_build_context: Option<Arc<InlineBuildContext>>,
 }
 
-#[async_trait::async_trait]
-impl Task<TaskContext> for FactorizeTask {
-  fn get_task_type(&self) -> TaskType {
-    TaskType::Background
-  }
-  async fn background_run(mut self: Box<Self>) -> TaskResult<TaskContext> {
+impl FactorizeTask {
+  pub async fn run_one(self) -> TaskResult<TaskContext> {
+    let inline_build_context = self.inline_build_context;
     // Error and result are not mutually exclusive in webpack module factorization.
     // Rspack puts results that need to be shared in both error and ok in [ModuleFactoryCreateData].
     let mut create_data = ModuleFactoryCreateData::new(
@@ -80,24 +84,113 @@ impl Task<TaskContext> for FactorizeTask {
       create_data.context_dependencies,
       create_data.missing_dependencies,
     );
-    Ok(vec![Box::new(FactorizeResultTask {
+
+    let (outcome, build_result_task) = match inline_build_context {
+      Some(inline_ctx) => {
+        try_build_inline(
+          &inline_ctx,
+          &create_data.build_context,
+          &create_data.dependencies,
+          factory_result,
+        )
+        .await?
+      }
+      None => (FactorizeOutcome::Deferred(factory_result), None),
+    };
+
+    let mut tasks: Vec<Box<dyn Task<TaskContext>>> = vec![Box::new(FactorizeResultTask {
       build_context: create_data.build_context,
       original_module_identifier: self.original_module_identifier,
-      factory_result,
+      outcome,
       dependencies: create_data.dependencies,
       factorize_info,
       from_unlazy: self.from_unlazy,
-    })])
+    })];
+    if let Some(task) = build_result_task {
+      tasks.push(task);
+    }
+    Ok(tasks)
   }
+}
+
+async fn try_build_inline(
+  inline_ctx: &InlineBuildContext,
+  build_context: &Arc<BuildContext>,
+  dependencies: &[DependencyRef],
+  factory_result: Option<ModuleFactoryResult>,
+) -> Result<(FactorizeOutcome, Option<Box<dyn Task<TaskContext>>>)> {
+  let Some(mut factory_result) = factory_result else {
+    return Ok((FactorizeOutcome::Deferred(None), None));
+  };
+
+  let should_defer = factory_result.module.as_ref().is_none_or(|module| {
+    module.as_self_module().is_some()
+      || skip_side_effect_free_esm_import_side_effect_dependencies(module, dependencies)
+  });
+  if should_defer {
+    return Ok((FactorizeOutcome::Deferred(Some(factory_result)), None));
+  }
+
+  let module = factory_result
+    .module
+    .take()
+    .expect("checked module is Some");
+  let module_identifier = module.identifier();
+
+  if !inline_ctx.seen_modules.insert(module_identifier) {
+    // Another worker already claimed this module; drop it on this worker thread.
+    drop(module);
+    return Ok((FactorizeOutcome::Deduplicated(module_identifier), None));
+  }
+
+  let plugin_driver = build_context.plugin_driver.clone();
+  let forwarded_ids = ForwardedIdSet::from_dependencies(dependencies);
+  let force_build = inline_ctx.force_build_modules.contains(&module_identifier);
+  let build_result = build_module(
+    build_context.clone(),
+    module,
+    inline_ctx.module_build_cache.as_ref(),
+    force_build,
+  )
+  .await?;
+
+  Ok((
+    FactorizeOutcome::BuiltInline(module_identifier),
+    Some(Box::new(BuildResultTask {
+      build_result,
+      plugin_driver,
+      forwarded_ids,
+    })),
+  ))
+}
+
+#[async_trait::async_trait]
+impl Task<TaskContext> for FactorizeTask {
+  fn get_task_type(&self) -> TaskType {
+    TaskType::Background
+  }
+  async fn background_run(self: Box<Self>) -> TaskResult<TaskContext> {
+    (*self).run_one().await
+  }
+}
+
+#[derive(Debug)]
+pub enum FactorizeOutcome {
+  /// Standard path: module was not built inline (failed, ignored, self-module,
+  /// side-effect-skipped, or inline build is disabled).
+  Deferred(Option<ModuleFactoryResult>),
+  /// This worker claimed and built the module inline; a paired `BuildResultTask`
+  /// carries its `forwarded_ids`.
+  BuiltInline(ModuleIdentifier),
+  /// Another worker already claimed this module; it was dropped on the worker thread.
+  Deduplicated(ModuleIdentifier),
 }
 
 #[derive(Debug)]
 pub struct FactorizeResultTask {
   pub build_context: Arc<BuildContext>,
-  //  pub dependency: DependencyId,
   pub original_module_identifier: Option<ModuleIdentifier>,
-  /// Result will be available if [crate::ModuleFactory::create] returns `Ok`.
-  pub factory_result: Option<ModuleFactoryResult>,
+  pub outcome: FactorizeOutcome,
   pub dependencies: Vec<DependencyRef>,
   pub factorize_info: FactorizeInfo,
   pub from_unlazy: bool,
@@ -112,7 +205,7 @@ impl Task<TaskContext> for FactorizeResultTask {
     let FactorizeResultTask {
       build_context,
       original_module_identifier,
-      factory_result,
+      outcome,
       dependencies,
       factorize_info,
       from_unlazy,
@@ -132,53 +225,90 @@ impl Task<TaskContext> for FactorizeResultTask {
         .remove_lazy_dependency(dep.id());
     }
 
-    let module_graph = artifact.get_module_graph_mut();
-    let Some(factory_result) = factory_result else {
-      let dep = &dependencies[0];
-      tracing::trace!("Module created with failure, but without bailout: {dep:?}");
-      // sync dependencies to mg
-      for dep in dependencies {
-        module_graph.add_dependency_ref(dep)
+    match outcome {
+      FactorizeOutcome::BuiltInline(module_identifier) => {
+        register_module_in_graph(
+          context,
+          module_identifier,
+          original_module_identifier,
+          dependencies,
+          from_unlazy,
+          false,
+        )?;
+        Ok(vec![])
       }
-      return Ok(vec![]);
-    };
+      FactorizeOutcome::Deduplicated(module_identifier) => {
+        match register_module_in_graph(
+          context,
+          module_identifier,
+          original_module_identifier,
+          dependencies,
+          from_unlazy,
+          true,
+        )? {
+          RegisterModuleOutcome::Existing(tasks) => Ok(tasks),
+          RegisterModuleOutcome::Added { forwarded_ids } => {
+            if !forwarded_ids.is_empty() {
+              context
+                .artifact
+                .module_to_lazy_make
+                .pending_forwarded_ids(module_identifier)
+                .append(forwarded_ids);
+            }
+            Ok(vec![])
+          }
+        }
+      }
+      FactorizeOutcome::Deferred(factory_result) => {
+        let module_graph = &mut context.artifact.module_graph;
+        let Some(factory_result) = factory_result else {
+          let dep = &dependencies[0];
+          tracing::trace!("Module created with failure, but without bailout: {dep:?}");
+          // sync dependencies to mg
+          for dep in dependencies {
+            module_graph.add_dependency_ref(dep)
+          }
+          return Ok(vec![]);
+        };
 
-    if let Some(module) = factory_result.module.as_ref()
-      && skip_side_effect_free_esm_import_side_effect_dependencies(module, &dependencies)
-    {
-      let dep = &dependencies[0];
-      tracing::trace!("Module make-skipped as side-effect-only import: {dep:?}");
-      for dep in dependencies {
-        module_graph.add_lazy_dependency(*dep.id());
-        module_graph.add_dependency_ref(dep)
+        if let Some(module) = factory_result.module.as_ref()
+          && skip_side_effect_free_esm_import_side_effect_dependencies(module, &dependencies)
+        {
+          let dep = &dependencies[0];
+          tracing::trace!("Module make-skipped as side-effect-only import: {dep:?}");
+          for dep in dependencies {
+            module_graph.add_lazy_dependency(*dep.id());
+            module_graph.add_dependency_ref(dep)
+          }
+          return Ok(vec![]);
+        }
+
+        let Some(module) = factory_result.module else {
+          let dep = &dependencies[0];
+          tracing::trace!("Module ignored: {dep:?}");
+          // sync dependencies to mg
+          for dep in dependencies {
+            module_graph.add_dependency_ref(dep)
+          }
+          return Ok(vec![]);
+        };
+
+        let module_identifier = module.identifier();
+        let mut mgm = ModuleGraphModule::new(module_identifier);
+        mgm.set_issuer_if_unset(original_module_identifier);
+
+        tracing::trace!("Module created: {}", &module_identifier);
+
+        Ok(vec![Box::new(AddTask {
+          build_context,
+          original_module_identifier,
+          module,
+          module_graph_module: Box::new(mgm),
+          dependencies,
+          from_unlazy,
+        })])
       }
-      return Ok(vec![]);
     }
-
-    let Some(module) = factory_result.module else {
-      let dep = &dependencies[0];
-      tracing::trace!("Module ignored: {dep:?}");
-      // sync dependencies to mg
-      for dep in dependencies {
-        module_graph.add_dependency_ref(dep)
-      }
-      return Ok(vec![]);
-    };
-
-    let module_identifier = module.identifier();
-    let mut mgm = ModuleGraphModule::new(module.identifier());
-    mgm.set_issuer_if_unset(original_module_identifier);
-
-    tracing::trace!("Module created: {}", &module_identifier);
-
-    Ok(vec![Box::new(AddTask {
-      build_context,
-      original_module_identifier,
-      module,
-      module_graph_module: Box::new(mgm),
-      dependencies,
-      from_unlazy,
-    })])
   }
 }
 

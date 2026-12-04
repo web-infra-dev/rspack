@@ -209,6 +209,9 @@ impl ModuleGraph {
 impl ModuleGraph {
   #[inline]
   pub fn is_lazy_dependency(&self, dependency: &DependencyId) -> bool {
+    if self.inner.lazy_dependencies.is_empty() {
+      return false;
+    }
     self.inner.lazy_dependencies.contains(dependency)
   }
 
@@ -219,6 +222,9 @@ impl ModuleGraph {
 
   #[inline]
   pub fn remove_lazy_dependency(&mut self, dependency: &DependencyId) -> bool {
+    if self.inner.lazy_dependencies.is_empty() {
+      return false;
+    }
     self.inner.lazy_dependencies.remove(dependency)
   }
 

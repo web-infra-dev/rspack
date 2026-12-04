@@ -5,7 +5,10 @@ pub mod factorize;
 pub mod lazy;
 pub mod process_dependencies;
 
-use rspack_collections::IdentifierSet;
+use std::{hash::BuildHasherDefault, sync::Arc};
+
+use dashmap::DashSet;
+use rspack_collections::{IdentifierHasher, IdentifierSet};
 use rspack_error::Result;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -25,6 +28,23 @@ pub async fn repair(
 ) -> (BuildModuleGraphArtifact, ExportsInfoArtifact, Result<()>) {
   let mut ctx = TaskContext::new(compilation, artifact, exports_info_artifact);
   ctx.force_build_modules = force_build_modules;
+
+  // Only enable inline factorize-to-build when the module graph starts empty (cold build),
+  // avoiding O(|M|) DashSet pre-population on incremental/HMR rebuilds.
+  if ctx
+    .artifact
+    .module_graph
+    .module_graph_modules()
+    .next()
+    .is_none()
+  {
+    ctx.inline_build_context = Some(Arc::new(context::InlineBuildContext {
+      seen_modules: DashSet::with_hasher(BuildHasherDefault::<IdentifierHasher>::default()),
+      module_build_cache: ctx.module_build_cache.clone(),
+      force_build_modules: ctx.force_build_modules.clone(),
+    }));
+  }
+
   let module_graph = &ctx.artifact.module_graph;
   let mut grouped_deps = HashMap::default();
   for (dep_id, parent_module_identifier) in build_dependencies {
@@ -61,6 +81,7 @@ pub async fn repair(
             dependencies: vec![dependency],
             resolve_options: None,
             from_unlazy: false,
+            inline_build_context: ctx.inline_build_context.clone(),
           }) as Box<dyn Task<TaskContext>>
         })
         .collect::<Vec<_>>()
