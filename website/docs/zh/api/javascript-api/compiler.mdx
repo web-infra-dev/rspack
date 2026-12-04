@@ -235,8 +235,6 @@ function createChildCompiler(
 
 启动子 Compiler 的构建流程，会进行一次完整的构建流程并生成产物。
 
-父 Compilation 会在 `afterProcessAssets` 之后、`afterSeal` 之前，汇总已完成的子 Compilation 的 `fileDependencies`、`contextDependencies`、`missingDependencies` 和 `buildDependencies`。在 `runAsChild` 回调中，可以从回调参数中的子 Compilation 读取这些集合。
-
 ```ts
 function runAsChild(
   callback(
