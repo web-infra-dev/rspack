@@ -275,20 +275,21 @@ impl HexMatcher {
               .first_chunk::<16>()
               .is_some_and(|block| hex_mask(block) == 0xffff)
           {
-            let Some(next_start) = prefilter
+            let dense = prefilter
               .dense
-              .get_or_init(|| DenseFilter::new(patterns, shortest_len, lookahead))
-              .find_matches(
+              .get_or_init(|| DenseFilter::new(patterns, shortest_len, lookahead));
+            if dense.is_selective() {
+              let Some(next_start) = dense.find_matches(
                 haystack,
                 from..dense_end,
                 |from| self.find_at(haystack, from, |_| true),
                 &mut on_match,
-              )
-            else {
-              return;
-            };
-            start = next_start;
-            continue;
+              ) else {
+                return;
+              };
+              start = next_start;
+              continue;
+            }
           }
           let scan_end = end + lookahead;
           if scan_end >= haystack.len() {

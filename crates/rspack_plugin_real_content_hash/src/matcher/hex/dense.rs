@@ -1,10 +1,21 @@
-use std::{
-  ops::Range,
-  simd::{Select, Simd, cmp::SimdPartialEq},
-};
+use std::{ops::Range, simd::Simd};
+
+#[cfg(any(
+  all(target_arch = "aarch64", target_feature = "neon"),
+  target_feature = "ssse3"
+))]
+#[path = "dense/shuffle.rs"]
+mod pair;
+#[cfg(not(any(
+  all(target_arch = "aarch64", target_feature = "neon"),
+  target_feature = "ssse3"
+)))]
+#[path = "dense/compare.rs"]
+mod pair;
 
 use rspack_util::streaming_matcher::LiteralMatch;
 
+use self::pair::PairFilter;
 use super::HEX_LENGTHS;
 
 const LANES: usize = 16;
@@ -58,6 +69,10 @@ impl DenseFilter {
     }
   }
 
+  pub(super) fn is_selective(&self) -> bool {
+    self.first.is_selective() || self.second.is_selective()
+  }
+
   /// Scan at least one block of starts with enough look-ahead for either pair.
   pub(super) fn find_matches(
     &self,
@@ -85,7 +100,10 @@ impl DenseFilter {
         && bytes[..LANES] == [bytes[0]; LANES]
         && end == [bytes[0]; LANES]
       {
-        if let Some(found) = find_at(block) {
+        if self.first.allows_repeated_byte(bytes[0])
+          && self.second.allows_repeated_byte(bytes[0])
+          && let Some(found) = find_at(block)
+        {
           let length = found.end - found.start;
           for from in (block.max(next_start)..block + LANES).step_by(length) {
             next_start = from + length;
@@ -118,43 +136,6 @@ impl DenseFilter {
     }
     Some(starts.end.max(next_start))
   }
-}
-
-struct PairFilter {
-  offset: usize,
-  low: Bytes,
-  high: Bytes,
-}
-
-impl PairFilter {
-  fn new(offset: usize, rows: &Pairs) -> Self {
-    Self {
-      offset,
-      low: Bytes::from_array(rows.map(|row| row as u8)),
-      high: Bytes::from_array(rows.map(|row| (row >> 8) as u8)),
-    }
-  }
-
-  fn candidates(&self, bytes: &[u8]) -> u16 {
-    const BIT: Bytes =
-      Bytes::from_array([1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128]);
-    let first = digits(Bytes::from_slice(&bytes[self.offset..]));
-    let second = digits(Bytes::from_slice(&bytes[self.offset + 1..]));
-    let low = self.low.swizzle_dyn(first);
-    let high = self.high.swizzle_dyn(first);
-    let row = (second & Bytes::splat(8))
-      .simd_eq(Bytes::splat(0))
-      .select(low, high);
-    (row & BIT.swizzle_dyn(second))
-      .simd_ne(Bytes::splat(0))
-      .to_bitmask() as u16
-  }
-}
-
-// Only exact verification needs to reject non-hex bytes. The filter only
-// needs the right digit for ASCII lowercase hex bytes.
-fn digits(bytes: Bytes) -> Bytes {
-  (bytes & Bytes::splat(15)) + (bytes >> Bytes::splat(6)) * Bytes::splat(9)
 }
 
 fn hex_digit(byte: u8) -> u8 {
