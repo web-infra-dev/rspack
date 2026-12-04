@@ -101,7 +101,7 @@ interface WorkerPoolOptions {
 }
 ```
 
-- `workerPool.maxWorkers`：设置共享 loader worker pool 使用的最大 worker 线程数，必须为正整数（传入 `undefined` 可清除之前的设置）。默认值为 `Math.max(os.cpus().length - 1, 1)`。该配置优先于 `RSPACK_LOADER_WORKER_THREADS` 环境变量以及已废弃的 [`rules[].use.parallel.maxWorkers`](/config/module-rules#rulesuseparallelmaxworkers) 选项。
+- `workerPool.maxWorkers`：设置共享 loader worker pool 使用的最大 worker 线程数，必须为正整数。默认值为 `Math.max(os.cpus().length - 1, 1)`。该配置优先于 `RSPACK_LOADER_WORKER_THREADS` 环境变量以及已废弃的 [`rules[].use.parallel.maxWorkers`](/config/module-rules#rulesuseparallelmaxworkers) 选项。
 
 :::tip 提示
 共享 loader worker pool 会在首次运行并行 loader 时延迟初始化，因此请在启动编译之前调用 `rspack.setGlobalOptions()`。如果在 worker pool 初始化之后再修改 `workerPool.maxWorkers`，不会影响已创建的 worker pool。

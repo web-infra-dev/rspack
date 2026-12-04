@@ -102,7 +102,7 @@ interface WorkerPoolOptions {
 }
 ```
 
-- `workerPool.maxWorkers`: Sets the maximum number of worker threads used by the shared loader worker pool. Must be a positive integer (pass `undefined` to clear a previous setting). Defaults to `Math.max(os.cpus().length - 1, 1)`. Takes precedence over the `RSPACK_LOADER_WORKER_THREADS` environment variable and the deprecated [`rules[].use.parallel.maxWorkers`](/config/module-rules#rulesuseparallelmaxworkers) option.
+- `workerPool.maxWorkers`: Sets the maximum number of worker threads used by the shared loader worker pool. Must be a positive integer. Defaults to `Math.max(os.cpus().length - 1, 1)`. Takes precedence over the `RSPACK_LOADER_WORKER_THREADS` environment variable and the deprecated [`rules[].use.parallel.maxWorkers`](/config/module-rules#rulesuseparallelmaxworkers) option.
 
 :::tip
 Call `rspack.setGlobalOptions()` before running a compilation that uses [`rules[].use.parallel`](/config/module-rules#rulesuseparallel), because the shared loader worker pool is lazily initialized on first use. Changing `workerPool.maxWorkers` after the worker pool has been initialized does not affect the existing pool.

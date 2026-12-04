@@ -32,22 +32,18 @@ export function setGlobalOptions(options: GlobalOptions): void {
       );
     }
 
-    if (Object.hasOwn(options.workerPool, 'maxWorkers')) {
-      const { maxWorkers } = options.workerPool;
-      if (maxWorkers === undefined) {
-        setMaxWorkers(undefined);
-      } else {
-        if (
-          typeof maxWorkers !== 'number' ||
-          !Number.isInteger(maxWorkers) ||
-          maxWorkers < 1
-        ) {
-          throw new RangeError(
-            `Expected \`workerPool.maxWorkers\` to be a positive integer, received ${String(maxWorkers)}.`,
-          );
-        }
-        setMaxWorkers(maxWorkers);
+    const { maxWorkers } = options.workerPool;
+    if (maxWorkers !== undefined) {
+      if (
+        typeof maxWorkers !== 'number' ||
+        !Number.isInteger(maxWorkers) ||
+        maxWorkers < 1
+      ) {
+        throw new RangeError(
+          `Expected \`workerPool.maxWorkers\` to be a positive integer, received ${String(maxWorkers)}.`,
+        );
       }
+      setMaxWorkers(maxWorkers);
     }
   }
 }
