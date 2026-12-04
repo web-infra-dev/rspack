@@ -143,7 +143,7 @@ export default {
 
 注意：使用 Rspack CLI 时，配置文件会自动被添加到 `cache.buildDependencies` 中。
 
-解析构建依赖时，Rspack 会递归遍历目录，并通过 AST 解析 JS/TS 文件以追踪传递依赖。在 TypeScript 文件中，Rspack 会跳过 `import type` 和 `export type` 声明，因为它们会在运行前被移除。对于解析到 `node_modules` 下的依赖，Rspack 会停止递归解析，并在可用时追踪对应包的 `package.json`。
+解析构建依赖时，Rspack 会递归遍历目录，并通过 AST 解析 JS/TS 文件以追踪传递依赖。对于解析到 `node_modules` 下的依赖，Rspack 会停止递归解析，并在可用时追踪对应包的 `package.json`。
 :::
 
 ### version

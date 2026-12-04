@@ -146,7 +146,7 @@ Unlike webpack, Rspack does not include any preset build dependencies by default
 
 Note: When using Rspack CLI, the config file is automatically added to `cache.buildDependencies`.
 
-When resolving build dependencies, Rspack recursively traverses directories and parses JS/TS files via AST to track transitive dependencies. In TypeScript files, Rspack skips `import type` and `export type` declarations because they are erased at runtime. For dependencies resolved under `node_modules`, recursive resolution stops and the corresponding package's `package.json` is tracked when available.
+When resolving build dependencies, Rspack recursively traverses directories and parses JS/TS files via AST to track transitive dependencies. For dependencies resolved under `node_modules`, recursive resolution stops and the corresponding package's `package.json` is tracked when available.
 :::
 
 ### version
