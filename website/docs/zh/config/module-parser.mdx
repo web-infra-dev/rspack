@@ -1212,22 +1212,22 @@ import classes, { class1, class2 } from './index.module.css';
 - **类型：** `boolean`
 - **默认值：** `true`
 
-开启或者关闭对 CSS 中的 `url` 的处理。
-
-当开启该选项 `url: true`, Rspack 将 `url` 函数中的路径解析成资源路径。
-当关闭该选项 `url: false`, Rspack 忽略 `url` 函数，保持内容不变。
+控制 Rspack 是否解析 CSS 中的资源引用，例如 `url('./logo.svg')`。
 
 ```js title="rspack.config.mjs"
 export default {
   module: {
     parser: {
-      css: {
-        url: true,
+      'css/auto': {
+        url: false,
       },
     },
   },
 };
 ```
+
+- 设置 `url: true` 时，Rspack 将 `./logo.svg` 解析为依赖。如果 `asset/resource` 规则输出的图片 URL 为 `/assets/logo.svg`，生成的 CSS 会引用 `/assets/logo.svg`。
+- 设置 `url: false` 时，Rspack 会在生成的 CSS 中保留 `./logo.svg`，跳过对该图片的解析。
 
 ### ["css/auto"].resolveImport
 

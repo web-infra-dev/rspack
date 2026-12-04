@@ -1213,22 +1213,22 @@ import classes, { class1, class2 } from './index.module.css';
 - **Type:** `boolean`
 - **Default:** `true`
 
-Allow to enable/disables handling the CSS functions url.
-
-When using `url: true`, Rspack will resolve the path in `url` function, the resolve file will be treated as an asset.
-When using `url: false`, Rspack will ignore the path in the `url` function, keep the content unchanged.
+Controls whether Rspack resolves resource references such as `url('./logo.svg')` in CSS.
 
 ```js title="rspack.config.mjs"
 export default {
   module: {
     parser: {
-      css: {
-        url: true,
+      'css/auto': {
+        url: false,
       },
     },
   },
 };
 ```
+
+- With `url: true`, Rspack resolves `./logo.svg` as a dependency. If an `asset/resource` rule emits the image at `/assets/logo.svg`, the generated CSS references `/assets/logo.svg`.
+- With `url: false`, Rspack leaves `./logo.svg` in the generated CSS without resolving the image.
 
 ### ["css/auto"].resolveImport
 
