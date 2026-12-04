@@ -80,7 +80,7 @@ catalog:
   'connect-next': '^5.0.0'
   'core-js': '3.51.0'
   'cross-env': '^10.1.0'
-  'cspell': '^10.5.2'
+  'cspell': '^10.7.0'
   'cspell-ban-words': '0.0.4'
   'css-loader': '^7.1.5'
   'csv-stringify': '^6.9.0'
