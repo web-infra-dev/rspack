@@ -139,12 +139,13 @@ export type CompilerHooks = {
 
 export const GET_COMPILER_ID = Symbol('getCompilerId');
 
+const compilerByBinding = new WeakMap<binding.JsCompiler, Compiler>();
+
 class Compiler {
   #instance?: binding.JsCompiler;
   #initial: boolean;
 
   #compilation?: Compilation;
-  #bindingCompilationMap = new WeakMap<binding.JsCompilation, Compilation>();
   #compilationParams?: CompilationParams;
 
   #builtinPlugins: binding.BuiltinPlugin[];
@@ -408,6 +409,14 @@ class Compiler {
 
   set target(target: ExtractedTargetProperties) {
     this.#target = target;
+  }
+
+  /**
+   * Note: This is not a webpack public API, maybe removed in future.
+   * @internal
+   */
+  get __internal__id(): number | undefined {
+    return this.#instance?.id;
   }
 
   /**
@@ -903,12 +912,11 @@ class Compiler {
    * @internal
    */
   __internal__create_compilation(native: binding.JsCompilation): Compilation {
-    let compilation = this.#bindingCompilationMap.get(native);
+    let compilation = Compilation.__internal__from_binding(native);
 
     if (!compilation) {
       compilation = new Compilation(this, native);
       compilation.name = this.name;
-      this.#bindingCompilationMap.set(native, compilation);
     }
 
     this.#compilation = compilation;
@@ -1002,6 +1010,8 @@ class Compiler {
         Cache.__to_binding(this.cache),
         bindingHelpers,
       );
+      this.#instance.register();
+      compilerByBinding.set(this.#instance, this);
 
       callback(null, this.#instance);
     } catch (err) {
@@ -1224,6 +1234,21 @@ class Compiler {
   __internal__get_module_execution_results_map() {
     return this.#moduleExecutionResultsMap;
   }
+
+  /**
+   * Note: This is not a webpack public API, maybe removed in future.
+   * @internal
+   */
+  static __internal__getById(id: number): Compiler | undefined {
+    return getCompilerById(id);
+  }
+}
+
+export function getCompilerById(id: number): Compiler | undefined {
+  const instanceBinding: typeof binding = require('@rspack/binding');
+  const native = instanceBinding.JsCompiler.getById(id);
+  return native ? compilerByBinding.get(native) : undefined;
 }
 
 export { Compiler };
+export { getCompilationById } from './Compilation';

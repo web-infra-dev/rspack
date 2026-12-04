@@ -573,6 +573,34 @@ impl JsCompiler {
   pub fn get_compiler_id(&self) -> External<CompilerId> {
     External::new(self.compiler.id())
   }
+
+  #[napi]
+  pub fn register(&self, reference: Reference<JsCompiler>) {
+    let weak_reference = reference.downgrade();
+    COMPILER_REFERENCES.with(|ref_cell| {
+      let mut references = ref_cell.borrow_mut();
+      references.insert(self.compiler.id(), weak_reference);
+    });
+  }
+
+  #[napi(getter)]
+  pub fn id(&self) -> u32 {
+    self.compiler.id().as_u32()
+  }
+
+  #[napi(ts_return_type = "JsCompiler | null")]
+  pub fn get_by_id<'env>(env: &'env Env, id: u32) -> Result<Option<Object<'env>>> {
+    let weak = COMPILER_REFERENCES
+      .with(|references| references.borrow().get(&CompilerId::from_u32(id)).cloned());
+    let Some(weak) = weak else {
+      return Ok(None);
+    };
+    let Some(_owner) = weak.upgrade(*env)? else {
+      return Ok(None);
+    };
+    let raw = unsafe { ToNapiValue::to_napi_value(env.raw(), weak)? };
+    Ok(Some(Object::from_raw(env.raw(), raw)))
+  }
 }
 
 struct RunGuard {

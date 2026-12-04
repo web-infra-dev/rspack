@@ -101,6 +101,7 @@ export interface WorkerRequestSyncMessage {
   sharedBuffer: SharedArrayBuffer;
   responsePort?: MessagePort;
 }
+
 export type WorkerMessage =
   | WorkerResponseMessage
   | WorkerDoneMessage
