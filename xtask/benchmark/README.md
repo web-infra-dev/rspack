@@ -10,6 +10,25 @@ The full CSS bundle benchmarks use the Bootstrap and Tailwind fixtures in
 Walltime-only bundle benchmarks follow the same pattern and live in the
 separate `walltime` benchmark target.
 
+## Measure DevTool index source maps
+
+The `devtool_index_source_map` group uses the walltime target and the same Rayon
+pool as the other walltime benchmarks. It covers a small chunk below the
+section-parallelism cutoff, one large chunk that can split its sections, balanced
+chunks that can run in parallel by asset, and a skewed workload with one outlier.
+The last three cases each have 8,192 mapped modules.
+
+Each iteration measures the process-assets pass, including source-map collection,
+source name resolution, and constructing the external map assets. The benchmark
+prepares the source trees, resets the per-asset caches, and verifies map section
+counts outside the timer. The measured pass skips the module graph, final JSON
+materialization, and filesystem writes.
+
+```bash
+cargo codspeed build -m walltime --profile codspeed -p rspack_benchmark --bench walltime
+BENCH_MODE=walltime codspeed run -m walltime -- cargo codspeed run -m walltime --bench walltime devtool_index_source_map
+```
+
 ## Prepare benchmark fixtures
 
 Some benchmark cases use fixtures from `.bench/rspack-benchcases`. Prepare them before running the full benchmark suite or any bundle-related case:
