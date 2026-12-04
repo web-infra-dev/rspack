@@ -1,10 +1,14 @@
 use std::{
+  cell::Cell,
   collections::HashSet,
-  sync::{Arc, LazyLock, Mutex, Weak},
+  sync::{
+    Arc, LazyLock, Mutex, OnceLock, Weak,
+    atomic::{AtomicBool, Ordering},
+  },
 };
 
 use async_channel::{Receiver, Sender};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::JsTask;
 
@@ -12,12 +16,19 @@ use super::JsTask;
 pub(crate) type WorkerThreadId = u32;
 
 thread_local! {
-  // One queue per JS env thread; compilers constructed by the same env share it.
+  // One queue per JS env thread; local compilers and host pools on that env share it.
   static JS_TASK_DISPATCHER: Arc<JsTaskDispatcher> = Arc::new(JsTaskDispatcher::new());
+  // Bound on first parallel loader setup so an env never splits across local and shared pools.
+  static COMPILER_DISPATCHER_SLOT: Arc<OnceLock<Arc<JsTaskDispatcher>>> = Arc::new(OnceLock::new());
+  static USES_SHARED_POOL: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
 pub(crate) fn js_task_dispatcher() -> Arc<JsTaskDispatcher> {
   JS_TASK_DISPATCHER.with(Arc::clone)
+}
+
+pub(crate) fn compiler_dispatcher_slot() -> Arc<OnceLock<Arc<JsTaskDispatcher>>> {
+  COMPILER_DISPATCHER_SLOT.with(Arc::clone)
 }
 
 /// Worker envs cannot read the owner env's thread-local queue. The main env
@@ -25,6 +36,87 @@ pub(crate) fn js_task_dispatcher() -> Arc<JsTaskDispatcher> {
 /// owning queue. This is lookup-only state: multiple owners may coexist.
 static WORKER_DISPATCHERS: LazyLock<Mutex<FxHashMap<WorkerThreadId, Weak<JsTaskDispatcher>>>> =
   LazyLock::new(Default::default);
+static SHARED_DISPATCHER: LazyLock<Mutex<Option<Weak<JsTaskDispatcher>>>> =
+  LazyLock::new(Default::default);
+static FALLBACK_POOL_USED: AtomicBool = AtomicBool::new(false);
+static LIVE_COMPILER_THREADS: LazyLock<Mutex<FxHashSet<WorkerThreadId>>> =
+  LazyLock::new(Default::default);
+
+pub(crate) fn register_shared_dispatcher() -> bool {
+  let dispatcher = js_task_dispatcher();
+  COMPILER_DISPATCHER_SLOT.with(|slot| {
+    let _ = slot.set(dispatcher.clone());
+  });
+  USES_SHARED_POOL.with(|uses_shared| uses_shared.set(Some(false)));
+  *SHARED_DISPATCHER
+    .lock()
+    .expect("shared dispatcher lock poisoned") = Some(Arc::downgrade(&dispatcher));
+  FALLBACK_POOL_USED.load(Ordering::Acquire)
+}
+
+pub(crate) fn unregister_shared_dispatcher() {
+  *SHARED_DISPATCHER
+    .lock()
+    .expect("shared dispatcher lock poisoned") = None;
+}
+
+pub(crate) fn bind_compiler_dispatcher(is_main_thread: bool) -> bool {
+  if let Some(uses_shared) = USES_SHARED_POOL.with(Cell::get) {
+    return uses_shared;
+  }
+  let shared = (!is_main_thread)
+    .then(|| {
+      SHARED_DISPATCHER
+        .lock()
+        .expect("shared dispatcher lock poisoned")
+        .as_ref()
+        .and_then(Weak::upgrade)
+    })
+    .flatten();
+  if let Some(dispatcher) = shared {
+    COMPILER_DISPATCHER_SLOT.with(|slot| {
+      let _ = slot.set(dispatcher);
+    });
+    USES_SHARED_POOL.with(|uses_shared| uses_shared.set(Some(true)));
+    true
+  } else {
+    let dispatcher = js_task_dispatcher();
+    COMPILER_DISPATCHER_SLOT.with(|slot| {
+      let _ = slot.set(dispatcher);
+    });
+    USES_SHARED_POOL.with(|uses_shared| uses_shared.set(Some(false)));
+    if !is_main_thread {
+      FALLBACK_POOL_USED.store(true, Ordering::Release);
+    }
+    false
+  }
+}
+
+pub(crate) fn register_live_compiler_thread(id: WorkerThreadId) {
+  LIVE_COMPILER_THREADS
+    .lock()
+    .expect("live compiler threads lock poisoned")
+    .insert(id);
+}
+
+pub(crate) fn unregister_live_compiler_thread(id: WorkerThreadId) {
+  LIVE_COMPILER_THREADS
+    .lock()
+    .expect("live compiler threads lock poisoned")
+    .remove(&id);
+}
+
+pub(crate) fn is_live_compiler_thread(id: WorkerThreadId) -> bool {
+  id == 0
+    || LIVE_COMPILER_THREADS
+      .lock()
+      .expect("live compiler threads lock poisoned")
+      .contains(&id)
+}
+
+pub(crate) fn is_worker_dispatcher_registered(id: WorkerThreadId) -> bool {
+  worker_dispatcher(id).is_some()
+}
 
 pub(crate) fn register_worker_dispatcher(id: WorkerThreadId, dispatcher: &Arc<JsTaskDispatcher>) {
   WORKER_DISPATCHERS

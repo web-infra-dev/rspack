@@ -2,11 +2,16 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import {
   getLoaderBuildInfo,
-  moduleGetIdentifier,
-  registerLoaderReference,
   getSerializedLoaderOptions,
+  isCompilerThreadAlive,
+  isLoaderWorkerAlive,
+  moduleGetIdentifier,
+  registerCompilerThread,
+  registerLoaderReference,
   registerLoaderWorker,
+  registerSharedLoaderPool,
   stopLoaderWorker,
+  useSharedLoaderPool,
 } from '@rspack/binding';
 import type { JsLoaderContext } from '@rspack/binding';
 import type { Tinypool } from 'tinypool';
@@ -148,9 +153,22 @@ export interface WorkerLoaderContext {
   cacheBuildInfo: boolean;
   updateCustomBuildInfo(fields: Record<string, unknown>): void;
 }
+const SHARED_POOL_MESSAGE_KEY = '__rspackSharedLoaderPool';
+const BRIDGE_CONNECT_KEY = '__rspackLoaderBridgeConnect';
+
+export function getCompilerThreadId(): number {
+  if (IS_BROWSER || process.env.WASM) return 0;
+  const { threadId } =
+    require('node:worker_threads') as typeof import('node:worker_threads');
+  return threadId;
+}
+
 let nextHandle = 1;
-let owner = 0;
+let owner = getCompilerThreadId();
+let parentOwner = 0;
 let bridge: ObjectBridge | undefined;
+const compilerBridges = new Map<number, ObjectBridge>();
+const connectingCompilerBridges = new Map<number, Promise<ObjectBridge>>();
 
 function store(value: unknown): number {
   if (nextHandle > 0xffffffff)
@@ -331,20 +349,34 @@ class ObjectBridge {
   private closed = false;
   private handles = new Map<number, object>();
 
-  constructor(private port: Port) {
+  constructor(
+    private port: Port,
+    private peerAlive?: () => boolean,
+  ) {
     port.on('message', (message: Request | Response | Control) =>
       this.receive(message),
     );
     port.on('close', () => {
-      this.closed = true;
-      for (const pending of this.pending.values())
-        pending.reject(new Error('Loader object bridge closed'));
-      this.pending.clear();
-      this.clear();
+      this.onClose();
     });
   }
 
+  get isClosed(): boolean {
+    return this.closed;
+  }
+
+  private onClose(): void {
+    if (this.closed) return;
+    this.closed = true;
+    for (const pending of this.pending.values())
+      pending.reject(new Error('Loader object bridge closed'));
+    this.pending.clear();
+    this.clear();
+  }
+
   close(): void {
+    if (this.closed) return;
+    this.onClose();
     this.port.close();
   }
 
@@ -354,6 +386,7 @@ class ObjectBridge {
   }
 
   idle(): void {
+    if (this.closed) return;
     this.clear();
     // The port delivers this after the last request using these references.
     this.port.postMessage({ type: 'idle' });
@@ -369,7 +402,7 @@ class ObjectBridge {
         return item;
       if (Buffer.isBuffer(item)) return { __rspackBuffer: item };
       if (ArrayBuffer.isView(item) || item instanceof ArrayBuffer) return item;
-      if (force && owner === 0) remoteRoots.add(item);
+      if (force && !isWorkerEnvironment()) remoteRoots.add(item);
       const remote = remoteReferences.get(item);
       if (remote) return { __rspackReference: remote };
       if (
@@ -560,12 +593,12 @@ class ObjectBridge {
           owner: ref.owner,
           args: [
             this.encode(thisArg),
-            ...args.map((arg) => this.encode(arg, owner === 0)),
+            ...args.map((arg) => this.encode(arg, !isWorkerEnvironment())),
           ],
         };
         // A callback fired later by main must leave its event loop free. During
         // a synchronous call both sides can instead pump nested requests.
-        return owner === 0 && this.depth === 0
+        return !isWorkerEnvironment() && this.depth === 0
           ? this.async(request)
           : this.sync(request);
       },
@@ -603,7 +636,13 @@ class ObjectBridge {
         this.receive(incoming.message);
         incoming = receiveMessageOnPort(this.port);
       }
-      if (!this.responses.has(id)) Atomics.wait(state, 0, 0, 10);
+      if (!this.responses.has(id)) {
+        if (this.closed || (this.peerAlive && !this.peerAlive())) {
+          this.close();
+          throw new Error('Loader object bridge closed');
+        }
+        Atomics.wait(state, 0, 0, 10);
+      }
     }
     const response = this.responses.get(id)!;
     this.responses.delete(id);
@@ -611,6 +650,9 @@ class ObjectBridge {
   }
 
   async(request: Omit<Request, 'id' | 'type'>): Promise<unknown> {
+    if (this.closed) {
+      return Promise.reject(new Error('Loader object bridge closed'));
+    }
     return new Promise((resolve, reject) => {
       const id = this.nextRequest++;
       this.pending.set(id, { resolve, reject });
@@ -746,16 +788,67 @@ class ObjectBridge {
   }
 }
 
-export function setLoaderObjectBridge(port: Port, workerId: number): void {
+export function setLoaderObjectBridge(
+  port: Port,
+  workerId: number,
+  parentThreadId: number,
+): void {
   owner = workerId;
+  parentOwner = parentThreadId;
   bridge = new ObjectBridge(port);
+}
+
+async function getWorkerBridge(
+  compilerThreadId: number,
+): Promise<ObjectBridge> {
+  if (compilerThreadId === parentOwner) return bridge!;
+  const cached = compilerBridges.get(compilerThreadId);
+  if (cached && !cached.isClosed) return cached;
+  const connecting = connectingCompilerBridges.get(compilerThreadId);
+  if (connecting) return connecting;
+
+  const connect = (async () => {
+    const { MessageChannel, postMessageToThread } =
+      require('node:worker_threads') as typeof import('node:worker_threads');
+    const { port1, port2 } = new MessageChannel();
+    const peerBridge = new ObjectBridge(port1, () =>
+      isCompilerThreadAlive(compilerThreadId),
+    );
+    port1.unref();
+    port1.once('close', () => {
+      if (compilerBridges.get(compilerThreadId) === peerBridge) {
+        compilerBridges.delete(compilerThreadId);
+      }
+    });
+    try {
+      await postMessageToThread(
+        compilerThreadId,
+        {
+          [BRIDGE_CONNECT_KEY]: true,
+          workerThreadId: owner,
+          port: port2,
+        },
+        [port2],
+      );
+      compilerBridges.set(compilerThreadId, peerBridge);
+      return peerBridge;
+    } catch (error) {
+      peerBridge.close();
+      throw error;
+    } finally {
+      connectingCompilerBridges.delete(compilerThreadId);
+    }
+  })();
+  connectingCompilerBridges.set(compilerThreadId, connect);
+  return connect;
 }
 
 export async function getWorkerLoaderContext(
   compilerId: number,
+  compilerThreadId: number,
   context: JsLoaderContext,
 ): Promise<WorkerLoaderContext> {
-  const port = bridge!;
+  const port = await getWorkerBridge(compilerThreadId);
   const idents = new Set<string>();
   for (const { loader } of context.loaderItems) {
     const { query } = parseResourceWithoutFragment(loader);
@@ -799,8 +892,12 @@ export async function getWorkerLoaderContext(
   };
 }
 
-export function clearWorkerLoaderReferences(): void {
-  bridge?.idle();
+export function clearWorkerLoaderReferences(compilerThreadId: number): void {
+  if (compilerThreadId === parentOwner) {
+    bridge?.idle();
+    return;
+  }
+  compilerBridges.get(compilerThreadId)?.idle();
 }
 
 let pool: Tinypool | undefined;
@@ -840,7 +937,10 @@ function initializeLoaderWorker(pool: Tinypool) {
         } else {
           const worker = pool.threads.find((worker) => worker.threadId === id)!;
           registerLoaderWorker(id);
-          workerBridges.set(id, new ObjectBridge(port1));
+          workerBridges.set(
+            id,
+            new ObjectBridge(port1, () => isLoaderWorkerAlive(id)),
+          );
           port1.unref();
           loaderWorkers.set(id, {
             async subscribe() {
@@ -883,7 +983,7 @@ function initializeLoaderWorker(pool: Tinypool) {
   );
   const completed = pool
     .run(
-      { port: port2, control: workerControl },
+      { port: port2, control: workerControl, parentThreadId: owner },
       { transferList: [port2, workerControl] },
     )
     .catch((error: Error) => {
@@ -949,13 +1049,55 @@ async function subscribeLoaderWorkers(): Promise<void> {
   );
 }
 
-async function startNativeLoaderWorkers(): Promise<void> {
+async function startNativeLoaderWorkersLocal(): Promise<void> {
   compiling = true;
   await initialization;
   await subscribeLoaderWorkers();
 }
 
-export function ensureNativeLoaderWorkers(options?: {
+function getWorkerExecArgv(): string[] | undefined {
+  if (
+    !process.execArgv.some((arg) => {
+      const flag = arg.split('=', 1)[0];
+      return (
+        flag === '--input-type' ||
+        flag === '--eval' ||
+        flag === '-e' ||
+        flag === '--print' ||
+        flag === '-p'
+      );
+    })
+  ) {
+    return undefined;
+  }
+  return process.execArgv.filter((arg, index, argv) => {
+    const flag = arg.split('=', 1)[0];
+    const prev = argv[index - 1];
+    if (
+      flag === '--conditions' ||
+      flag === '-C' ||
+      flag === '--import' ||
+      flag === '--loader' ||
+      flag === '--experimental-loader' ||
+      flag === '--require' ||
+      flag === '-r' ||
+      flag === '--no-warnings'
+    ) {
+      return true;
+    }
+    return (
+      prev === '--conditions' ||
+      prev === '-C' ||
+      prev === '--import' ||
+      prev === '--loader' ||
+      prev === '--experimental-loader' ||
+      prev === '--require' ||
+      prev === '-r'
+    );
+  });
+}
+
+function ensureNativeLoaderWorkersLocal(options?: {
   maxWorkers?: number;
 }): void {
   if (initialization) return;
@@ -972,12 +1114,186 @@ export function ensureNativeLoaderWorkers(options?: {
       maxThreads: count,
       concurrentTasksPerWorker: 1,
       useAtomics: false,
+      execArgv: getWorkerExecArgv(),
     });
     // Idle-thread failures are reported here; exit performs native cleanup and
     // starts a handshake for the replacement thread managed by Tinypool.
     pool.on('error', () => {});
   });
   queueWorkerInitialization();
+}
+
+type WorkerOptions = { maxWorkers?: number };
+type SharedPoolMessage =
+  | {
+      [SHARED_POOL_MESSAGE_KEY]: true;
+      type: 'ensure';
+      options?: WorkerOptions;
+      subscribe: boolean;
+    }
+  | {
+      [SHARED_POOL_MESSAGE_KEY]: true;
+      type: 'start';
+      options?: WorkerOptions;
+      replyPort: Port;
+    };
+type BridgeConnectMessage = {
+  [BRIDGE_CONNECT_KEY]: true;
+  workerThreadId: number;
+  port: Port;
+};
+
+let compilerBridgeHostInitialized = false;
+let usingSharedPool: boolean | undefined;
+let sharedWorkerOptions: WorkerOptions | undefined;
+
+function supportsCrossThreadMessaging(): boolean {
+  if (IS_BROWSER || process.env.WASM) return false;
+  const workerThreads =
+    require('node:worker_threads') as typeof import('node:worker_threads');
+  return typeof workerThreads.postMessageToThread === 'function';
+}
+
+function initMainLoaderPoolHost(): void {
+  if (IS_BROWSER || process.env.WASM) return;
+  const workerThreads =
+    require('node:worker_threads') as typeof import('node:worker_threads');
+  if (
+    !workerThreads.isMainThread ||
+    typeof workerThreads.postMessageToThread !== 'function'
+  ) {
+    return;
+  }
+  const hadFallback = registerSharedLoaderPool();
+  if (hadFallback) {
+    console.warn(
+      '[Rspack] @rspack/core was loaded on the main thread after a worker thread already initialized a local parallel loader pool. Load @rspack/core on the main thread before starting worker threads to share a single loader worker pool and avoid duplicate thread pool overhead.',
+    );
+  }
+  process.on('workerMessage', (value: unknown) => {
+    if (
+      !value ||
+      typeof value !== 'object' ||
+      !(SHARED_POOL_MESSAGE_KEY in value)
+    ) {
+      return;
+    }
+    const message = value as SharedPoolMessage;
+    if (message.type === 'ensure') {
+      ensureNativeLoaderWorkersLocal(message.options);
+      if (message.subscribe) {
+        void startNativeLoaderWorkersLocal().catch(() => {});
+      }
+      return;
+    }
+    if (message.type === 'start') {
+      void (async () => {
+        try {
+          ensureNativeLoaderWorkersLocal(message.options);
+          await startNativeLoaderWorkersLocal();
+          message.replyPort.postMessage({ ok: true });
+        } catch (error) {
+          const err = error instanceof Error ? error : new Error(String(error));
+          message.replyPort.postMessage({ error: err.message });
+        } finally {
+          message.replyPort.close();
+        }
+      })();
+    }
+  });
+}
+initMainLoaderPoolHost();
+
+function ensureCompilerBridgeHost(): void {
+  if (compilerBridgeHostInitialized) return;
+  compilerBridgeHostInitialized = true;
+  registerCompilerThread(owner);
+  process.on('workerMessage', (value: unknown) => {
+    if (!value || typeof value !== 'object' || !(BRIDGE_CONNECT_KEY in value)) {
+      return;
+    }
+    const { workerThreadId, port } = value as BridgeConnectMessage;
+    workerBridges.get(workerThreadId)?.close();
+    const peerBridge = new ObjectBridge(port, () =>
+      isLoaderWorkerAlive(workerThreadId),
+    );
+    workerBridges.set(workerThreadId, peerBridge);
+    port.unref();
+    port.once('close', () => {
+      if (workerBridges.get(workerThreadId) === peerBridge) {
+        workerBridges.delete(workerThreadId);
+      }
+    });
+  });
+}
+
+function isUsingSharedPool(): boolean {
+  if (usingSharedPool !== undefined) return usingSharedPool;
+  if (!supportsCrossThreadMessaging()) {
+    usingSharedPool = useSharedLoaderPool(true);
+    return false;
+  }
+  const { isMainThread } =
+    require('node:worker_threads') as typeof import('node:worker_threads');
+  usingSharedPool = useSharedLoaderPool(isMainThread);
+  return usingSharedPool;
+}
+
+async function startSharedNativeLoaderWorkers(): Promise<void> {
+  ensureCompilerBridgeHost();
+  const { MessageChannel, postMessageToThread } =
+    require('node:worker_threads') as typeof import('node:worker_threads');
+  const { port1, port2 } = new MessageChannel();
+  const resultPromise = new Promise<void>((resolve, reject) => {
+    port1.once('message', (response: { ok?: boolean; error?: string }) => {
+      if (response?.error) reject(new Error(response.error));
+      else resolve();
+    });
+    port1.once('close', () => {
+      reject(new Error('Main thread loader pool handshake closed'));
+    });
+  });
+  void resultPromise.catch(() => {});
+  try {
+    await postMessageToThread(
+      0,
+      {
+        [SHARED_POOL_MESSAGE_KEY]: true,
+        type: 'start',
+        options: sharedWorkerOptions,
+        replyPort: port2,
+      },
+      [port2],
+    );
+    await resultPromise;
+  } finally {
+    port1.close();
+  }
+}
+
+async function startNativeLoaderWorkers(): Promise<void> {
+  if (isUsingSharedPool()) {
+    await startSharedNativeLoaderWorkers();
+    return;
+  }
+  await startNativeLoaderWorkersLocal();
+}
+
+export function ensureNativeLoaderWorkers(options?: WorkerOptions): void {
+  if (isUsingSharedPool()) {
+    ensureCompilerBridgeHost();
+    if (!sharedWorkerOptions && options) sharedWorkerOptions = options;
+    const { postMessageToThread } =
+      require('node:worker_threads') as typeof import('node:worker_threads');
+    void postMessageToThread(0, {
+      [SHARED_POOL_MESSAGE_KEY]: true,
+      type: 'ensure',
+      options: sharedWorkerOptions ?? options,
+      subscribe: compiling,
+    }).catch(() => {});
+    return;
+  }
+  ensureNativeLoaderWorkersLocal(options);
 }
 
 let beginImport: (() => () => void) | undefined;

@@ -62,10 +62,15 @@ pub(crate) async fn loader_yield(
       .to_rspack_result()?;
     runner.call_with_promise(context).await?
   } else {
+    let dispatcher = self
+      .dispatcher
+      .get()
+      .ok_or_else(|| error!("No parallel loader workers are available"))?;
     let (result, reply) = oneshot::channel();
-    self.dispatcher.dispatch_worker(JsTask::Loader(LoaderTask {
+    dispatcher.dispatch_worker(JsTask::Loader(LoaderTask {
       context,
       compiler_id: compiler_id.as_u32(),
+      compiler_thread_id: self.compiler_thread_id,
       resolver_factory: (mode == JavaScriptExecutionMode::Strict)
         .then(|| loader_context.context.resolver_factory.clone()),
       result,

@@ -865,8 +865,11 @@ impl<'a> BuiltinPlugin<'a> {
           "_runLoader",
           options.get_named_property::<napi::Unknown>("runner")?,
         )?;
+        let compiler_thread_id = options
+          .get_named_property::<Option<u32>>("threadId")?
+          .unwrap_or(0);
         let runner_getter = JsLoaderRunnerGetter::new(&env)?;
-        plugins.push(JsLoaderRspackPlugin::new(runner_getter).boxed());
+        plugins.push(JsLoaderRspackPlugin::new(runner_getter, compiler_thread_id).boxed());
       }
       BuiltinPluginName::LazyCompilationPlugin => {
         let options = downcast_into::<RawLazyCompilationOption>(self.options)

@@ -24,3 +24,7 @@ export function registerParallelLoader(..._args: unknown[]): void {}
 export function beginWorkerImport(): () => void {
   return () => {};
 }
+
+export function getCompilerThreadId(): number {
+  return 0;
+}

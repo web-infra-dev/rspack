@@ -2,11 +2,17 @@ mod dispatcher;
 mod subscription;
 mod task;
 
-use std::{cell::RefCell, sync::Arc};
+use std::{
+  cell::{Cell, RefCell},
+  sync::Arc,
+};
 
 pub(crate) use dispatcher::{
-  JsTaskDispatcher, WorkerThreadId, js_task_dispatcher, register_worker_dispatcher,
-  unregister_worker_dispatcher, worker_dispatcher,
+  JsTaskDispatcher, WorkerThreadId, bind_compiler_dispatcher, compiler_dispatcher_slot,
+  is_live_compiler_thread, is_worker_dispatcher_registered, js_task_dispatcher,
+  register_live_compiler_thread, register_shared_dispatcher, register_worker_dispatcher,
+  unregister_live_compiler_thread, unregister_shared_dispatcher, unregister_worker_dispatcher,
+  worker_dispatcher,
 };
 use napi::bindgen_prelude::*;
 pub(crate) use subscription::JsTaskSubscription;
@@ -19,6 +25,8 @@ thread_local! {
   // slot only keeps the per-env worker subscription alive.
   static WORKER_SUBSCRIPTION: RefCell<Option<Arc<JsTaskSubscription>>> = const { RefCell::new(None) };
   static RUNNER: RefCell<Option<(TaskCallback, Option<WorkerThreadId>)>> = const { RefCell::new(None) };
+  static SHARED_POOL_REGISTERED: Cell<bool> = const { Cell::new(false) };
+  static COMPILER_THREAD_REGISTERED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Register one compiler-independent entry point in the current JS env.
@@ -26,7 +34,7 @@ thread_local! {
 pub fn register_js_task_runner(
   env: Env,
   #[napi(
-    ts_arg_type = "(task: { type: 'loader'; context: JsLoaderContext; compilerId: number; getResolver?: (options: RawResolveOptionsWithDependencyType) => JsResolver }) => Promise<JsLoaderContext>"
+    ts_arg_type = "(task: { type: 'loader'; context: JsLoaderContext; compilerId: number; compilerThreadId: number; getResolver?: (options: RawResolveOptionsWithDependencyType) => JsResolver }) => Promise<JsLoaderContext>"
   )]
   runner: Function<Unknown<'static>, Unknown<'static>>,
   worker_id: Option<u32>,
@@ -71,6 +79,55 @@ pub fn stop_loader_worker(id: u32) {
     unregister_worker_dispatcher(id);
   }
   js_task_dispatcher().stop_worker(id);
+}
+
+#[napi]
+pub fn register_shared_loader_pool(env: Env) -> napi::Result<bool> {
+  if cfg!(target_family = "wasm") || SHARED_POOL_REGISTERED.with(Cell::get) {
+    return Ok(false);
+  }
+  env.add_env_cleanup_hook((), |_| {
+    unregister_shared_dispatcher();
+  })?;
+  SHARED_POOL_REGISTERED.with(|registered| registered.set(true));
+  Ok(register_shared_dispatcher())
+}
+
+#[napi]
+pub fn use_shared_loader_pool(is_main_thread: bool) -> bool {
+  if cfg!(target_family = "wasm") {
+    return false;
+  }
+  bind_compiler_dispatcher(is_main_thread)
+}
+
+#[napi]
+pub fn register_compiler_thread(env: Env, thread_id: u32) -> napi::Result<()> {
+  if cfg!(target_family = "wasm") || thread_id == 0 || COMPILER_THREAD_REGISTERED.with(Cell::get) {
+    return Ok(());
+  }
+  register_live_compiler_thread(thread_id);
+  env.add_env_cleanup_hook((), move |_| {
+    unregister_live_compiler_thread(thread_id);
+  })?;
+  COMPILER_THREAD_REGISTERED.with(|registered| registered.set(true));
+  Ok(())
+}
+
+#[napi]
+pub fn is_compiler_thread_alive(thread_id: u32) -> bool {
+  if cfg!(target_family = "wasm") {
+    return true;
+  }
+  is_live_compiler_thread(thread_id)
+}
+
+#[napi]
+pub fn is_loader_worker_alive(thread_id: u32) -> bool {
+  if cfg!(target_family = "wasm") {
+    return true;
+  }
+  is_worker_dispatcher_registered(thread_id)
 }
 
 /// The returned holder transfers its strong reference to a JsCompiler. Worker

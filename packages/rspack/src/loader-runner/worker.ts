@@ -21,20 +21,26 @@ import {
   setWorkerImportScheduler,
 } from './service';
 
-let activeBridgeTasks = 0;
+const activeBridgeTasks = new Map<number, number>();
 
 async function executeLoader(
   context: JsLoaderContext,
   compilerId: number,
+  taskCompilerThreadId: number,
   getResolver?: (options: RawResolveOptionsWithDependencyType) => JsResolver,
 ): Promise<JsLoaderContext> {
   const nativeModule = context._module;
   const usesObjectBridge = !getResolver;
-  if (usesObjectBridge) activeBridgeTasks++;
+  const currentBridgeTasks = usesObjectBridge
+    ? (activeBridgeTasks.get(taskCompilerThreadId) ?? 0) + 1
+    : 0;
+  if (usesObjectBridge) {
+    activeBridgeTasks.set(taskCompilerThreadId, currentBridgeTasks);
+  }
   let module: ReturnType<typeof createWorkerModule> | undefined;
   try {
     const main = usesObjectBridge
-      ? await getWorkerLoaderContext(compilerId, context)
+      ? await getWorkerLoaderContext(compilerId, taskCompilerThreadId, context)
       : undefined;
     const workerModule = createWorkerModule(nativeModule!, main);
     module = workerModule;
@@ -60,8 +66,15 @@ async function executeLoader(
   } finally {
     module?.dispose();
     if (nativeModule) revokeWorkerModule(nativeModule);
-    if (usesObjectBridge && --activeBridgeTasks === 0)
-      clearWorkerLoaderReferences();
+    if (usesObjectBridge) {
+      const remaining = (activeBridgeTasks.get(taskCompilerThreadId) ?? 1) - 1;
+      if (remaining <= 0) {
+        activeBridgeTasks.delete(taskCompilerThreadId);
+        clearWorkerLoaderReferences(taskCompilerThreadId);
+      } else {
+        activeBridgeTasks.set(taskCompilerThreadId, remaining);
+      }
+    }
   }
 }
 
@@ -77,18 +90,25 @@ let initialized = false;
 export default async function initialize({
   port,
   control,
+  parentThreadId,
 }: {
   port: MessagePort;
   control: MessagePort;
+  parentThreadId: number;
 }): Promise<void> {
   const reused = initialized;
   if (!reused) {
-    setLoaderObjectBridge(port, threadId);
+    setLoaderObjectBridge(port, threadId, parentThreadId);
     setWorkerImportScheduler(beginImport);
     registerJsTaskRunner((task) => {
       switch (task.type) {
         case 'loader':
-          return executeLoader(task.context, task.compilerId, task.getResolver);
+          return executeLoader(
+            task.context,
+            task.compilerId,
+            task.compilerThreadId,
+            task.getResolver,
+          );
       }
     }, threadId);
     initialized = true;

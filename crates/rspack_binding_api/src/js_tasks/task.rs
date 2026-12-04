@@ -34,6 +34,7 @@ impl JsTask {
 pub(crate) struct LoaderTask {
   pub context: JsLoaderContext,
   pub compiler_id: u32,
+  pub compiler_thread_id: u32,
   pub resolver_factory: Option<Arc<ResolverFactory>>,
   pub result: oneshot::Sender<Result<JsLoaderContext>>,
 }
@@ -41,6 +42,7 @@ pub(crate) struct LoaderTask {
 struct JsLoaderTask {
   context: JsLoaderContext,
   compiler_id: u32,
+  compiler_thread_id: u32,
   resolver_factory: Option<Arc<ResolverFactory>>,
   cancel: CancellationToken,
 }
@@ -55,6 +57,7 @@ impl ToNapiValue for JsLoaderTask {
     task.set("type", "loader")?;
     task.set("context", val.context)?;
     task.set("compilerId", val.compiler_id)?;
+    task.set("compilerThreadId", val.compiler_thread_id)?;
     if let Some(factory) = val.resolver_factory {
       let get_resolver: Function<Unknown, JsResolver> =
         env.create_function_from_closure("getResolver", move |call| {
@@ -74,6 +77,7 @@ impl LoaderTask {
     let Self {
       context,
       compiler_id,
+      compiler_thread_id,
       resolver_factory,
       result,
     } = self;
@@ -81,6 +85,7 @@ impl LoaderTask {
       .call_with_promise(JsLoaderTask {
         context,
         compiler_id,
+        compiler_thread_id,
         resolver_factory,
         cancel,
       })

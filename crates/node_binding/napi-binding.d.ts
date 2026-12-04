@@ -628,6 +628,10 @@ export declare function getLoaderBuildInfo(compilationId: number, identifier: st
 /** Read cached V8 bytes in the calling worker env, without a main-thread RPC. */
 export declare function getSerializedLoaderOptions(owner: number, ident?: string | undefined | null): Buffer | null
 
+export declare function isCompilerThreadAlive(threadId: number): boolean
+
+export declare function isLoaderWorkerAlive(threadId: number): boolean
+
 export interface JsAddingRuntimeModule {
   name: string
   generator: () => String
@@ -3393,6 +3397,8 @@ export interface RealDependencyLocation {
   end?: SourcePosition
 }
 
+export declare function registerCompilerThread(threadId: number): void
+
 /** * this is a process level tracing, which means it would be shared by all compilers in the same process
  * only the first call would take effect, the following calls would be ignored
  * Some code is modified based on
@@ -3518,11 +3524,13 @@ export interface RegisterJsTaps {
 }
 
 /** Register one compiler-independent entry point in the current JS env. */
-export declare function registerJsTaskRunner(runner: (task: { type: 'loader'; context: JsLoaderContext; compilerId: number; getResolver?: (options: RawResolveOptionsWithDependencyType) => JsResolver }) => Promise<JsLoaderContext>, workerId?: number | undefined | null): void
+export declare function registerJsTaskRunner(runner: (task: { type: 'loader'; context: JsLoaderContext; compilerId: number; compilerThreadId: number; getResolver?: (options: RawResolveOptionsWithDependencyType) => JsResolver }) => Promise<JsLoaderContext>, workerId?: number | undefined | null): void
 
 export declare function registerLoaderReference(owner: number, ident: string, parallel: boolean, serialized?: Buffer | undefined | null, strict?: boolean | undefined | null, compilerOptions?: Buffer | undefined | null): boolean
 
 export declare function registerLoaderWorker(id: number): void
+
+export declare function registerSharedLoaderPool(): boolean
 
 export interface ResolveResult {
   path?: string
@@ -3630,3 +3638,5 @@ export interface TsconfigOptions {
    */
   references?: 'auto' | string[]
 }
+
+export declare function useSharedLoaderPool(isMainThread: boolean): boolean

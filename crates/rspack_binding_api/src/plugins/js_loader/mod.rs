@@ -26,7 +26,7 @@ use tokio::sync::OnceCell;
 use crate::{
   COMPILER_REFERENCES,
   error::RspackResultToNapiResultExt,
-  js_tasks::{JsTaskDispatcher, js_task_dispatcher},
+  js_tasks::{JsTaskDispatcher, compiler_dispatcher_slot},
 };
 
 pub type JsLoaderRunner =
@@ -109,21 +109,23 @@ impl JsLoaderRunnerGetter {
 #[plugin]
 pub(crate) struct JsLoaderRspackPlugin {
   compiler_id: once_cell::sync::OnceCell<CompilerId>,
+  pub(crate) compiler_thread_id: u32,
   pub(crate) runner_getter: JsLoaderRunnerGetter,
   /// This complex data structure is used to avoid deadlock when running loaders which contain `importModule`
   /// See: https://github.com/web-infra-dev/rspack/pull/10632
   pub(crate) runner: Mutex<Arc<tokio::sync::OnceCell<JsLoaderRunner>>>,
-  pub(crate) dispatcher: Arc<JsTaskDispatcher>,
+  pub(crate) dispatcher: Arc<std::sync::OnceLock<Arc<JsTaskDispatcher>>>,
   pub(crate) resolved_loaders: resolver::LoaderResolveCache,
 }
 
 impl JsLoaderRspackPlugin {
-  pub fn new(runner_getter: JsLoaderRunnerGetter) -> Self {
+  pub fn new(runner_getter: JsLoaderRunnerGetter, compiler_thread_id: u32) -> Self {
     Self::new_inner(
       Default::default(),
+      compiler_thread_id,
       runner_getter,
       Mutex::default(),
-      js_task_dispatcher(),
+      compiler_dispatcher_slot(),
       Default::default(),
     )
   }
