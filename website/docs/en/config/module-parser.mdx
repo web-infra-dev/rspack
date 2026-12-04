@@ -1227,8 +1227,8 @@ export default {
 };
 ```
 
-- With `url: true`, Rspack resolves `./logo.svg` as a dependency. If an `asset/resource` rule emits the image at `/assets/logo.svg`, the generated CSS references `/assets/logo.svg`.
-- With `url: false`, Rspack leaves `./logo.svg` in the generated CSS without resolving the image.
+- With `url: true`, Rspack finds the image at `./logo.svg` and updates the URL in the CSS. For example, if you use `asset/resource` to emit the image, the URL might become `/assets/logo.svg`.
+- With `url: false`, the generated CSS keeps the path `./logo.svg`. Rspack skips bundling the image for this reference.
 
 ### ["css/auto"].resolveImport
 
