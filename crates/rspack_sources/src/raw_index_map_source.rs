@@ -14,8 +14,8 @@ use crate::{
   SourceExt, SourceMap, SourceValue,
   helpers::{Chunks, RawRopeChunks, StreamChunks},
   index_source_map::{write_index_header, write_section_header},
-  raw_regular_map_source::{CountingWriter, Part, sources_content_rope, visit_map_json_parts},
   source::is_all_none,
+  source_map_json::{CountingWriter, JsonPart, sources_content_rope, visit_map_json_parts},
 };
 
 #[cfg_attr(feature = "allocative", derive(rspack_allocative::Allocative))]
@@ -74,9 +74,9 @@ impl RawIndexMapSource {
       let ignore_list = map.ignore_list().map(simd_json::to_string).transpose()?;
       visit_map_json_parts(&map, "3", ignore_list.as_deref(), &mut |part| {
         match part {
-          Part::Raw(value) => json.extend_from_slice(value.as_bytes()),
-          Part::String(value) => simd_json::to_writer(&mut json, value)?,
-          Part::SourcesContent(_) => {
+          JsonPart::Raw(value) => json.extend_from_slice(value.as_bytes()),
+          JsonPart::String(value) => simd_json::to_writer(&mut json, value)?,
+          JsonPart::SourcesContent(_) => {
             contents.push(SectionContent {
               offset: json.len(),
               sources: map

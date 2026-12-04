@@ -16,7 +16,7 @@ use rayon::prelude::*;
 use rspack_core::{
   AssetInfo, BindingCell, Compilation, CompilationId, CompilationProcessAssets, Logger, Plugin,
   rspack_sources::{
-    BoxSource, CachedSource, DevToolCodeSource, RawIndexMapSource, RawRegularMapSource,
+    BoxSource, CachedSource, RawGeneratedSource, RawIndexMapSource, RawRegularMapSource,
     RawStringSource, ReplaceSource, Source, SourceExt, SourceValue, source_content_eq,
     update_content_hash,
   },
@@ -369,7 +369,7 @@ impl<'a> AssetData<'a> {
     let is_raw_map = |source: &dyn Source| {
       source.as_any().is::<RawRegularMapSource>() || source.as_any().is::<RawIndexMapSource>()
     };
-    if inner.as_any().is::<DevToolCodeSource>() || is_raw_map(inner) {
+    if inner.as_any().is::<RawGeneratedSource>() || is_raw_map(inner) {
       let scan_source = edited.unwrap_or(inner);
       let mut matches = Vec::new();
       let mut matcher = StreamingMatcher::new(hash_ac, |found| {

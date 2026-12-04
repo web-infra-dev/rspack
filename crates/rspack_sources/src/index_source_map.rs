@@ -1,10 +1,12 @@
 use bytes_str::BytesStr;
-use rayon::prelude::*;
 use serde::Serialize;
+use smallvec::SmallVec;
 
 use crate::{
-  BoxSource, CachedSource, ConcatSource, MapOptions, Result, Source, SourceMap,
+  BoxSource, CachedSource, ConcatSource, MapOptions, OriginalSource, ReplaceSource, Result, Source,
+  SourceMap, SourceMapSource,
   helpers::{get_generated_rope_info, get_map_with_generated_info},
+  source::is_generated_only,
 };
 
 /// A zero-based generated position in an index source map.
@@ -36,66 +38,97 @@ pub struct SourceMapSection {
   pub map: SourceMap,
 }
 
-enum Sections {
-  Single(SourceMapSection),
-  Multiple(Vec<SourceMapSection>),
-}
-
 /// An ordered set of independent maps with their generated offsets.
 pub struct IndexSourceMap {
-  sections: Sections,
+  sections: SmallVec<[SourceMapSection; 1]>,
 }
 
 impl IndexSourceMap {
-  pub(crate) fn from_regular(map: SourceMap) -> Self {
-    Self {
-      sections: Sections::Single(SourceMapSection {
-        offset: SectionOffset::default(),
-        map,
-      }),
+  /// Collect independent sections from a source tree.
+  pub fn from_source(source: &dyn Source, options: &MapOptions) -> Option<Self> {
+    if !options.columns {
+      return None;
     }
+    let leaves = Self::section_sources(source)?;
+    Self::from_parts(
+      leaves.len(),
+      leaves.into_iter().map(|input| input.collect(options)),
+    )
   }
 
-  pub(crate) fn from_children(children: &[BoxSource], options: &MapOptions) -> Option<Self> {
-    let mut sections = collect_sections(children, options)?;
-    if sections.len() == 1 {
-      return Some(Self::from_regular(sections.pop().expect("one section").map));
+  /// Find independent sources in generated order without computing mappings.
+  pub fn section_sources(source: &dyn Source) -> Option<Vec<IndexSourceMapInput<'_>>> {
+    let concat = unwrap_cached(source)
+      .as_any()
+      .downcast_ref::<ConcatSource>()?;
+    section_sources(concat.children())
+  }
+
+  /// Assemble local maps and unmapped extents in generated order.
+  /// Returns `None` when the caller should use the regular map.
+  pub fn from_parts(
+    part_count: usize,
+    parts: impl IntoIterator<Item = IndexSourceMapPart>,
+  ) -> Option<Self> {
+    let mut sections = Vec::with_capacity(part_count);
+    let mut offset = SectionOffset::default();
+    let mut active = false;
+    let mut mapped_sections = 0;
+    for IndexSourceMapPart { map, end } in parts {
+      if end == SectionOffset::default() {
+        continue;
+      }
+      if let Some(map) = map {
+        sections.push(SourceMapSection { offset, map });
+        active = true;
+        mapped_sections += 1;
+      } else if active {
+        // A same-line gap needs a generated-only segment to end the previous mapping.
+        if offset.column != 0 {
+          sections.push(SourceMapSection {
+            offset,
+            map: SourceMap::new(BytesStr::from_static("A"), vec![], vec![], vec![]),
+          });
+        }
+        active = false;
+      }
+      offset.append(end);
     }
-    Some(Self {
-      sections: Sections::Multiple(sections),
-    })
+    // A single section can be serialized directly only if its mappings already
+    // use asset-relative coordinates. Otherwise Source::map applies the offset.
+    if mapped_sections < 2
+      && !matches!(sections.as_slice(), [section] if section.offset == SectionOffset::default())
+    {
+      return None;
+    }
+    let mut sections = SmallVec::from_vec(sections);
+    if sections.len() == 1 {
+      sections.shrink_to_fit();
+    }
+    Some(Self { sections })
   }
 
   /// Get the sections in generated order.
   pub fn sections(&self) -> &[SourceMapSection] {
-    match &self.sections {
-      Sections::Single(section) => std::slice::from_ref(section),
-      Sections::Multiple(sections) => sections,
-    }
+    &self.sections
   }
 
   /// Extract a single map whose mappings already use asset-relative coordinates.
-  pub fn into_regular(self) -> Option<SourceMap> {
-    match self.sections {
-      Sections::Single(section) => Some(section.map),
-      Sections::Multiple(_) => None,
+  pub fn into_regular(mut self) -> Option<SourceMap> {
+    if self.sections.len() == 1 {
+      self.sections.pop().map(|section| section.map)
+    } else {
+      None
     }
   }
 
   pub(crate) fn into_sections(self) -> Vec<SourceMapSection> {
-    match self.sections {
-      Sections::Single(section) => vec![section],
-      Sections::Multiple(sections) => sections,
-    }
+    self.sections.into_vec()
   }
 
   /// Update metadata within each section's map without changing section positions.
   pub fn section_maps_mut(&mut self) -> impl Iterator<Item = &mut SourceMap> {
-    let sections = match &mut self.sections {
-      Sections::Single(section) => std::slice::from_mut(section),
-      Sections::Multiple(sections) => sections.as_mut_slice(),
-    };
-    sections.iter_mut().map(|section| &mut section.map)
+    self.sections.iter_mut().map(|section| &mut section.map)
   }
 
   /// Serialize with optional asset metadata, using a regular map for a single section.
@@ -176,84 +209,116 @@ fn unwrap_cached(mut source: &dyn Source) -> &dyn Source {
   source
 }
 
-struct SectionCandidate<'a> {
-  source: &'a dyn Source,
-  map: Option<SourceMap>,
-  end: SectionOffset,
-}
-
-fn leaves<'a>(source: &'a dyn Source, parts: &mut Vec<SectionCandidate<'a>>) {
+fn collect_leaves<'a>(source: &'a dyn Source, leaves: &mut Vec<IndexSourceMapInput<'a>>) {
   let source = unwrap_cached(source);
   if let Some(concat) = source.as_any().downcast_ref::<ConcatSource>() {
     for child in concat.children() {
-      leaves(child.as_ref(), parts);
+      collect_leaves(child.as_ref(), leaves);
     }
   } else {
-    parts.push(SectionCandidate {
-      source,
-      map: None,
-      end: SectionOffset::default(),
-    });
+    leaves.push(IndexSourceMapInput::new(source));
   }
 }
 
-/// Keep section boundaries only where the source graph still has independent children.
-/// Transforms such as replacements and composed loader maps stay within a single child.
-fn collect_sections(children: &[BoxSource], options: &MapOptions) -> Option<Vec<SourceMapSection>> {
-  let mut parts = Vec::with_capacity(children.len());
+fn section_sources(children: &[BoxSource]) -> Option<Vec<IndexSourceMapInput<'_>>> {
+  let mut leaves = Vec::with_capacity(children.len());
   for child in children {
-    leaves(child.as_ref(), &mut parts);
+    collect_leaves(child.as_ref(), &mut leaves);
   }
-  if parts
+  (leaves
     .iter()
-    .filter(|part| part.source.mapped())
+    .filter(|input| matches!(input, IndexSourceMapInput::Streamed(_)))
     .take(2)
     .count()
-    < 2
-  {
-    return None;
-  }
+    == 2)
+    .then_some(leaves)
+}
 
-  parts.par_iter_mut().for_each(|part| {
-    let (map, end) = if part.source.mapped() {
-      get_map_with_generated_info(part.source.stream_chunks().as_ref(), options)
+/// The work needed to collect a section of an index source map.
+pub enum IndexSourceMapInput<'a> {
+  /// A known generated-only node. Only its generated extent is needed.
+  Generated(&'a dyn Source),
+  /// A node that needs to be streamed to determine its mappings and extent.
+  Streamed(&'a dyn Source),
+}
+
+/// Input sizes for estimating the work of streaming a section.
+pub struct SectionWork {
+  /// Bytes in the input code.
+  pub code_bytes: usize,
+  /// Bytes in the existing mappings to be decoded.
+  pub mapping_bytes: usize,
+  /// Number of recorded replacements.
+  pub replacements: usize,
+  /// Whether the mappings are generated from the input code.
+  pub tokenize: bool,
+}
+
+impl<'a> IndexSourceMapInput<'a> {
+  /// Plan collection without generating a map.
+  pub fn new(source: &'a dyn Source) -> Self {
+    if is_generated_only(source) {
+      Self::Generated(source)
     } else {
-      (None, get_generated_rope_info(part.source))
-    };
-    part.map = map;
-    part.end = SectionOffset {
-      line: end.generated_line - 1,
-      column: end.generated_column,
-    };
-  });
-
-  let mut sections = Vec::with_capacity(parts.len());
-  let mut offset = SectionOffset::default();
-  let mut active = false;
-  let mut mapped_sections = 0;
-  for SectionCandidate { map, end, .. } in parts {
-    if end == SectionOffset::default() {
-      continue;
+      Self::Streamed(source)
     }
-    if let Some(map) = map {
-      sections.push(SourceMapSection { offset, map });
-      active = true;
-      mapped_sections += 1;
-    } else if active {
-      // A same-line gap needs a generated-only segment to end the previous mapping.
-      if offset.column != 0 {
-        sections.push(SourceMapSection {
-          offset,
-          map: SourceMap::new(BytesStr::from_static("A"), vec![], vec![], vec![]),
-        });
-      }
-      active = false;
-    }
-    offset.append(end);
   }
-  // A single section can be serialized directly only if its mappings already
-  // use asset-relative coordinates. Otherwise Source::map applies the offset.
-  (mapped_sections > 1
-    || matches!(sections.as_slice(), [section] if section.offset == SectionOffset::default()))
-  .then_some(sections)
+
+  /// Read the sizes already available on a streamed source.
+  pub fn work_hint(&self) -> Option<SectionWork> {
+    let Self::Streamed(mut source) = *self else {
+      return None;
+    };
+    let mut replacements = 0usize;
+    loop {
+      let inner = unwrap_cached(source).as_any();
+      if let Some(replace) = inner.downcast_ref::<ReplaceSource>() {
+        replacements = replacements.saturating_add(replace.replacements().len());
+        source = replace.inner().as_ref();
+      } else if let Some(mapped) = inner.downcast_ref::<SourceMapSource>() {
+        let outer = mapped.source_map().mappings().len();
+        let inner = mapped
+          .inner_source_map()
+          .map_or(0, |map| map.mappings().len());
+        return Some(SectionWork {
+          code_bytes: mapped.value().len(),
+          mapping_bytes: outer.saturating_add(inner),
+          replacements,
+          tokenize: false,
+        });
+      } else {
+        return inner
+          .downcast_ref::<OriginalSource>()
+          .map(|original| SectionWork {
+            code_bytes: original.value().len(),
+            mapping_bytes: 0,
+            replacements,
+            tokenize: true,
+          });
+      }
+    }
+  }
+
+  /// Collect mappings and the generated extent in one traversal.
+  pub fn collect(&self, options: &MapOptions) -> IndexSourceMapPart {
+    let (map, end) = match self {
+      Self::Generated(source) => (None, get_generated_rope_info(*source)),
+      Self::Streamed(source) => {
+        get_map_with_generated_info(source.stream_chunks().as_ref(), options)
+      }
+    };
+    IndexSourceMapPart {
+      map,
+      end: SectionOffset {
+        line: end.generated_line - 1,
+        column: end.generated_column,
+      },
+    }
+  }
+}
+
+/// A local mapping and generated extent, before assigning an asset-relative offset.
+pub struct IndexSourceMapPart {
+  map: Option<SourceMap>,
+  end: SectionOffset,
 }

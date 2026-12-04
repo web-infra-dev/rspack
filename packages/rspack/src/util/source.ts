@@ -27,8 +27,36 @@ function toSourceGraph(source: Source): JsSourceFromJs {
   if (native) return { kind: 'native', handle: native };
   return (
     (source as SourceWithBinding)[toBindingSource]?.call(source) ??
+    (source instanceof webpackSources.CachedSource
+      ? toCachedConcatGraph(source)
+      : null) ??
     serializeSource(source)
   );
+}
+
+function toCachedConcatGraph(source: Source): JsSourceFromJs | null {
+  const prototype = webpackSources.CachedSource.prototype;
+  while (source instanceof webpackSources.CachedSource) {
+    // Materialized or restored cache data takes precedence over the original.
+    if (
+      Object.getPrototypeOf(source) !== prototype ||
+      source.source !== prototype.source ||
+      source.map !== prototype.map ||
+      source._cachedSource !== undefined ||
+      source._cachedBuffer !== undefined ||
+      source._cachedMaps !== undefined
+    ) {
+      return null;
+    }
+    source = source.original();
+  }
+
+  const concatPrototype = RspackConcatSource.prototype;
+  return source instanceof RspackConcatSource &&
+    source.source === concatPrototype.source &&
+    source.map === concatPrototype.map
+    ? source[toBindingSource]()
+    : null;
 }
 
 function serializeSource(source: Source): JsSourceFromJs {

@@ -14,7 +14,8 @@ use simd_json::{BorrowedValue, ErrorType, prelude::*};
 use triomphe::ThinArc;
 
 use crate::{
-  CachedSource, ConcatSource, IndexSourceMap, RawBufferSource, ReplaceSource, Result,
+  CachedSource, ConcatSource, RawBufferSource, RawGeneratedSource, RawIndexMapSource,
+  RawRegularMapSource, RawStringSource, ReplaceSource, Result,
   helpers::{Chunks, StreamChunks, decode_mappings},
 };
 
@@ -38,6 +39,25 @@ pub fn is_buffer_source(source: &dyn Source) -> bool {
     return source.replacements().is_empty() && is_buffer_source(source.inner().as_ref());
   }
   false
+}
+
+/// Recognize built-in nodes whose text can be traversed without a mapping stream.
+pub(crate) fn is_generated_only(mut source: &dyn Source) -> bool {
+  loop {
+    let inner = source.as_any();
+    if let Some(cached) = inner.downcast_ref::<CachedSource>() {
+      source = cached.inner().as_ref();
+    } else if let Some(replace) = inner.downcast_ref::<ReplaceSource>() {
+      source = replace.inner().as_ref();
+    } else {
+      let kind = inner.type_id();
+      return kind == TypeId::of::<RawStringSource>()
+        || kind == TypeId::of::<RawBufferSource>()
+        || kind == TypeId::of::<RawGeneratedSource>()
+        || kind == TypeId::of::<RawRegularMapSource>()
+        || kind == TypeId::of::<RawIndexMapSource>();
+    }
+  }
 }
 
 /// A unified representation for source content that can be either text or binary data.
@@ -165,16 +185,6 @@ pub trait Source: StreamChunks + DynHash + AsAny + DynEq + fmt::Debug + Sync + S
 
   /// Writes the source into a writer, preferably a `std::io::BufWriter<std::io::Write>`.
   fn to_writer(&self, writer: &mut dyn std::io::Write) -> std::io::Result<()>;
-
-  /// Collect independent maps with generated offsets.
-  /// The default implementation wraps the regular map in a section at the origin.
-  /// Returns `None` when no map is available or column mappings are disabled.
-  fn index_map(&self, options: &MapOptions) -> Option<IndexSourceMap> {
-    if !options.columns {
-      return None;
-    }
-    self.map(options).map(IndexSourceMap::from_regular)
-  }
 }
 
 impl Source for BoxSource {
@@ -206,11 +216,6 @@ impl Source for BoxSource {
   #[inline]
   fn map(&self, options: &MapOptions) -> Option<SourceMap> {
     self.as_ref().map(options)
-  }
-
-  #[inline]
-  fn index_map(&self, options: &MapOptions) -> Option<IndexSourceMap> {
-    self.as_ref().index_map(options)
   }
 
   #[inline]

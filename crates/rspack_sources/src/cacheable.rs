@@ -12,7 +12,7 @@ use rkyv::{
 use triomphe::ThinArc;
 
 use crate::{
-  BoxSource, CachedSource, ConcatSource, DevToolCodeSource, OriginalSource, RawBufferSource,
+  BoxSource, CachedSource, ConcatSource, OriginalSource, RawBufferSource, RawGeneratedSource,
   RawIndexMapSource, RawRegularMapSource, RawStringSource, ReplaceSource, ReplacementEnforce,
   Source, SourceExt, SourceMap, SourceMapSource, SourceMapSourceOptions,
   raw_index_map_source::SectionContent, source::shared_slice,
@@ -200,8 +200,8 @@ pub enum CacheableSource {
     /// Keep map metadata from enlarging every cached source node.
     map: Box<CacheableSourceMap>,
   },
-  /// [`DevToolCodeSource`], preserving the shared code and appended comment.
-  DevToolCode {
+  /// [`RawGeneratedSource`], preserving the shared code and appended comment.
+  RawGenerated {
     #[rkyv(omit_bounds)]
     inner: Box<CacheableSource>,
     suffix: String,
@@ -217,7 +217,7 @@ pub enum CacheableSource {
 pub fn to_cacheable(source: &dyn Source) -> CacheableSource {
   if let Some(s) = source.as_any().downcast_ref::<RawRegularMapSource>() {
     return CacheableSource::RawRegularMap {
-      map: Box::new(s.original_map().into()),
+      map: Box::new(s.source_map().into()),
     };
   }
   if let Some(s) = source.as_any().downcast_ref::<RawIndexMapSource>() {
@@ -235,8 +235,8 @@ pub fn to_cacheable(source: &dyn Source) -> CacheableSource {
       }),
     };
   }
-  if let Some(s) = source.as_any().downcast_ref::<DevToolCodeSource>() {
-    return CacheableSource::DevToolCode {
+  if let Some(s) = source.as_any().downcast_ref::<RawGeneratedSource>() {
+    return CacheableSource::RawGenerated {
       inner: Box::new(to_cacheable(s.inner().as_ref())),
       suffix: s.suffix().source().into_string_lossy().into_owned(),
     };
@@ -329,7 +329,7 @@ pub fn from_cacheable(cacheable: CacheableSource) -> BoxSource {
         .collect();
       RawIndexMapSource::from_parts(json, contents).boxed()
     }
-    CacheableSource::DevToolCode { inner, suffix } => DevToolCodeSource::new(
+    CacheableSource::RawGenerated { inner, suffix } => RawGeneratedSource::new(
       from_cacheable(*inner),
       RawStringSource::from(suffix).boxed(),
     )

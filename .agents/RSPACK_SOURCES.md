@@ -100,22 +100,21 @@ Despite its historical name:
 pub type BoxSource = Arc<dyn Source>;
 ```
 
-| Method               | Use                                     | Cost expectations                                   |
-| -------------------- | --------------------------------------- | --------------------------------------------------- |
-| `source()`           | text/binary value                       | borrowed for leaves; may flatten composites         |
-| `rope(on_chunk)`     | incremental text spans                  | preserve borrowing; text-oriented                   |
-| `buffer()`           | exact bytes                             | preferred for binary data                           |
-| `size()`             | output byte length                      | must match buffer/writer length                     |
-| `map(options)`       | independently owned map                 | share an existing map or one streamed rebuild       |
-| `index_map(options)` | independent maps with generated offsets | preserve concat boundaries for eligible column maps |
-| `update_hash()`      | structural hash                         | cached by `CachedSource`                            |
-| `to_writer()`        | incremental byte output                 | preferred for emission                              |
+| Method           | Use                     | Cost expectations                             |
+| ---------------- | ----------------------- | --------------------------------------------- |
+| `source()`       | text/binary value       | borrowed for leaves; may flatten composites   |
+| `rope(on_chunk)` | incremental text spans  | preserve borrowing; text-oriented             |
+| `buffer()`       | exact bytes             | preferred for binary data                     |
+| `size()`         | output byte length      | must match buffer/writer length               |
+| `map(options)`   | independently owned map | share an existing map or one streamed rebuild |
+| `update_hash()`  | structural hash         | cached by `CachedSource`                      |
+| `to_writer()`    | incremental byte output | preferred for emission                        |
 
-The default `Source::index_map()` represents an available regular map as a single section at the
-origin. `ConcatSource::index_map()` tries to preserve its child boundaries before using its regular
-map. `CachedSource::index_map()` forwards to its inner source. The collector expands nested
-concatenations and cache wrappers in bundle order to compute section offsets and generated-only
-gaps. DevTool can extract a single section's regular map before applying asset metadata.
+`IndexSourceMap::from_source` collects independent sections from eligible source trees. It expands
+nested concatenations and cache wrappers in bundle order to compute section offsets and
+generated-only gaps. Known generated-only nodes contribute their extent directly. Other nodes
+provide their map and extent in one stream. DevTool uses `Source::map()` for regular maps and can
+extract an origin section's regular map before applying asset metadata.
 
 For every implementation:
 
@@ -258,7 +257,7 @@ representation optimizations.
 | `RawBufferSource`     | binary leaf              | exact bytes; lazy lossy rope view                                   |
 | `OriginalSource`      | mapped text leaf         | lazily creates token-like or line mappings                          |
 | `SourceMapSource`     | existing/nested map      | shares one map or composes outer and inner maps                     |
-| `DevToolCodeSource`   | generated code + comment | shared code and comment; no mappings; edits use ReplaceSource       |
+| `RawGeneratedSource`  | generated code + comment | shared code and comment; no mappings; edits use ReplaceSource       |
 | `RawRegularMapSource` | external map JSON        | retains the original map and serializes JSON on demand              |
 | `RawIndexMapSource`   | external index map JSON  | retains encoded metadata and shares original text                   |
 | `ConcatSource`        | ordered composition      | flattens nested concats, merges adjacent raw strings, remaps tables |
@@ -270,7 +269,7 @@ Important implementation details:
 - `OriginalSource` splits potential JavaScript tokens with `memchr`; it is not an AST tokenizer.
 - `SourceMapSource` composition indexes inner mappings by line and binary-searches the closest
   preceding segment. Avoid rebuilding shared maps or eagerly splitting all `sourcesContent`.
-- `DevToolCodeSource` keeps the generated code and rendered URL/debugId comment
+- `RawGeneratedSource` keeps the generated code and rendered URL/debugId comment
   separate. It hides maps through both `map()` and `stream_chunks()`. The comment is a shared
   raw source so devtool cache entries and the emitted asset do not copy inline-map URLs.
   Both cache backends restore this wrapper, including hidden maps with an empty comment.

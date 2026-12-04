@@ -12,6 +12,7 @@ use crate::{
   SourceValue,
   helpers::{Chunks, GeneratedInfo, StreamChunks, TextSpan, get_map},
   linear_map::LinearMap,
+  source::is_generated_only,
   source_content_lines::SourceContentLines,
 };
 
@@ -478,7 +479,7 @@ impl Source for ReplaceSource {
     if replacements.is_empty() {
       return self.inner.map(options);
     }
-    if !self.mapped() {
+    if is_generated_only(self.inner.as_ref()) {
       return None;
     }
     let chunks = self.stream_chunks();

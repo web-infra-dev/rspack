@@ -1,10 +1,16 @@
 mod eval_dev_tool_module_plugin;
 mod eval_source_map_dev_tool_plugin;
 mod generate_debug_id;
+mod index_map_scheduler;
 mod inline_source_map;
 mod module_filename_helpers;
 mod source_map_dev_tool_module_options_plugin;
 mod source_map_dev_tool_plugin;
+
+/// Check if a string ends with `.css` or contains `.css?`
+fn has_css_extension(s: &str) -> bool {
+  s.ends_with(".css") || s.contains(".css?")
+}
 
 use std::sync::{Arc, LazyLock};
 

@@ -19,7 +19,6 @@ mod cached_source;
 mod concat_source;
 mod content;
 mod decoder;
-mod dev_tool_code_source;
 mod encoder;
 mod error;
 mod helpers;
@@ -27,12 +26,14 @@ mod index_source_map;
 mod line_index;
 mod linear_map;
 mod original_source;
+mod raw_generated_source;
 mod raw_index_map_source;
 mod raw_regular_map_source;
 mod raw_source;
 mod replace_source;
 mod source;
 mod source_content_lines;
+mod source_map_json;
 mod source_map_source;
 
 /// Feature for rspack persistent cache serialization/deserialization.
@@ -42,10 +43,13 @@ pub mod cacheable;
 pub use cached_source::CachedSource;
 pub use concat_source::ConcatSource;
 pub use content::{source_content_eq, update_content_hash};
-pub use dev_tool_code_source::DevToolCodeSource;
 pub use error::{Error, Result};
-pub use index_source_map::{IndexSourceMap, SectionOffset, SourceMapSection};
+pub use index_source_map::{
+  IndexSourceMap, IndexSourceMapInput, IndexSourceMapPart, SectionOffset, SectionWork,
+  SourceMapSection,
+};
 pub use original_source::OriginalSource;
+pub use raw_generated_source::RawGeneratedSource;
 pub use raw_index_map_source::RawIndexMapSource;
 pub use raw_regular_map_source::RawRegularMapSource;
 pub use raw_source::{RawBufferSource, RawStringSource};

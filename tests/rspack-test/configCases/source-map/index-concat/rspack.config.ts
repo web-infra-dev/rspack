@@ -28,7 +28,7 @@ export default devtools.map((devtool, index): RspackOptions => ({
     }),
     {
       apply(compiler: Compiler) {
-        const { ConcatSource, OriginalSource, SourceMapSource } =
+        const { CachedSource, ConcatSource, OriginalSource, SourceMapSource } =
           compiler.rspack.sources;
         compiler.hooks.thisCompilation.tap(
           'SingleSectionMap',
@@ -76,6 +76,35 @@ export default devtools.map((devtool, index): RspackOptions => ({
                 compilation.emitAsset(
                   `bundle${index}.offset.js`,
                   new ConcatSource("\n'🚀'; ", mapped, unmapped),
+                );
+                const nested = new ConcatSource(
+                  new OriginalSource('let nestedA = 1; ', 'nested-a.js'),
+                  new OriginalSource('let nestedB = 2;\n', 'nested-b.js'),
+                );
+                for (const [kind, child] of [
+                  ['nested', nested],
+                  ['cached-nested', new CachedSource(new CachedSource(nested))],
+                ] as const) {
+                  compilation.emitAsset(
+                    `bundle${index}.${kind}.js`,
+                    new ConcatSource(
+                      "'🚀'; ",
+                      child,
+                      new OriginalSource('let nestedC = 3;', 'nested-c.js'),
+                    ),
+                  );
+                }
+
+                const cached = new CachedSource(
+                  new ConcatSource(
+                    new OriginalSource('let cachedOnly = 1;', 'cached-only.js'),
+                  ),
+                );
+                cached.source();
+                cached.map({ columns: true });
+                compilation.emitAsset(
+                  `bundle${index}.restored-cache.js`,
+                  new CachedSource(nested, cached.getCachedData()),
                 );
               },
             );

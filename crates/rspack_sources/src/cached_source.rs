@@ -8,7 +8,7 @@ use std::{
 use rustc_hash::FxHasher;
 
 use crate::{
-  BoxSource, IndexSourceMap, MapOptions, RawBufferSource, Source, SourceExt, SourceMap,
+  BoxSource, MapOptions, RawBufferSource, Source, SourceExt, SourceMap,
   helpers::{
     Chunks, GeneratedInfo, StreamChunks, TextSpan, stream_and_get_source_and_map,
     stream_chunks_of_raw_rope, stream_chunks_of_source_map,
@@ -185,10 +185,6 @@ impl Source for CachedSource {
       .get_or_init_map(options)
       .as_ref()
       .map(SourceMap::as_borrowed)
-  }
-
-  fn index_map(&self, options: &MapOptions) -> Option<IndexSourceMap> {
-    self.inner.index_map(options)
   }
 
   fn to_writer(&self, writer: &mut dyn std::io::Write) -> std::io::Result<()> {

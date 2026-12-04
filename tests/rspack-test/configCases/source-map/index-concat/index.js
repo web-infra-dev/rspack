@@ -113,3 +113,40 @@ it('preserves the original metadata of a single source map', () => {
     expect(map.debugId).toBe('01234567-89ab-cdef-0123-456789abcdef');
   }
 });
+
+it('preserves each mapped leaf in nested concatenations', async () => {
+  const offsets = [
+    { line: 0, column: "'🚀'; ".length },
+    { line: 0, column: "'🚀'; let nestedA = 1; ".length },
+    { line: 1, column: 0 },
+  ];
+  const names = ['nested-a.js', 'nested-b.js', 'nested-c.js'];
+  for (const kind of ['nested', 'cached-nested']) {
+    const asset = BUNDLE_FILENAME.replace(/\.js$/, `.${kind}.js`);
+    const map = JSON.parse(readFileSync(join(__dirname, asset + '.map'), 'utf8'));
+    if (EXPECT_INDEXED_MAP) {
+      const mapped = map.sections.filter(({ map }) => map.sources.length > 0);
+      expect(mapped.map(({ offset }) => offset)).toEqual(offsets);
+      expect(mapped.map(({ map }) => map.sources.length)).toEqual([1, 1, 1]);
+    }
+    const consumer = await new SourceMapConsumer(map);
+    try {
+      for (const [index, { line, column }] of offsets.entries()) {
+        const original = consumer.originalPositionFor({ line: line + 1, column });
+        expect(original.source.split('/').at(-1)).toBe(names[index]);
+        expect(original.line).toBe(1);
+        expect(original.column).toBe(0);
+      }
+    } finally {
+      consumer.destroy();
+    }
+  }
+});
+
+it('preserves restored cached content and mappings', () => {
+  const asset = BUNDLE_FILENAME.replace(/\.js$/, '.restored-cache.js');
+  const filename = join(__dirname, asset);
+  const map = JSON.parse(readFileSync(filename + '.map', 'utf8'));
+  expect(readFileSync(filename, 'utf8')).toContain('let cachedOnly = 1;');
+  expect(map.sources).toEqual([expect.stringMatching(/cached-only\.js$/)]);
+});
