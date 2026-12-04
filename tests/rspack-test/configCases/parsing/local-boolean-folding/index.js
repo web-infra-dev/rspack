@@ -3,6 +3,12 @@ import unused from "./unused";
 import effect from "./effect";
 import { readAfterEval } from "./eval";
 import { readAfterDefine } from "./define";
+import {
+	checkShadowedWrite,
+	checkUnreachableClosureWrite,
+	readParameter
+} from "./nested-shadowing";
+import { boo, readA } from "./nested-writes";
 
 let topLevelLet = false;
 var topLevelVar = false;
@@ -46,6 +52,8 @@ it("eliminates dead branches and their side-effect-free dependency without minif
 	expect(render(() => ++calls)).toEqual([false, null, null]);
 	expect(calls).toBe(1);
 	shadowedWrite();
+	checkShadowedWrite();
+	checkUnreachableClosureWrite();
 	const source = readFileSync(__filename, "utf-8");
 	expect(source).not.toContain(["unused", "dependency", "marker"].join("-"));
 	expect(globalThis.localBooleanSideEffect).toBe(true);
@@ -84,4 +92,30 @@ it("keeps reachable writes and observes var initialization order", () => {
 	expect(readAfterRedeclaration()).toBe("redeclared");
 	expect(readAfterEval()).toBe("written");
 	expect(readAfterDefine()).toBe("written");
+});
+
+it("uses the parameter binding when it shadows an outer boolean", () => {
+	expect(readParameter(false)).toBe("false");
+	expect(readParameter(true)).toBe("true");
+});
+
+it("observes the outer write inside the closure and in a sibling closure", () => {
+	expect(readA()).toBe("initial");
+	expect(boo()).toBe("updated");
+	expect(readA()).toBe("updated");
+});
+
+it("preserves the TDZ for a closure called before the let initializer", () => {
+	function readEarly() {
+		expect(read).toThrow(ReferenceError);
+		let a = true;
+		return read();
+
+		function read() {
+			if (a) return "initialized";
+			return "false";
+		}
+	}
+
+	expect(readEarly()).toBe("initialized");
 });
