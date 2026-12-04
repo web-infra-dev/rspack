@@ -1213,17 +1213,29 @@ import classes, { class1, class2 } from './index.module.css';
 - **Type:** `boolean`
 - **Default:** `true`
 
-Allow to enable/disables handling the CSS functions url.
+Controls whether Rspack resolves resource references in CSS declarations. For example, `url()` can reference a background image or a font file in an `@font-face` rule. The option also applies to image paths written as strings in `image-set()`.
 
-When using `url: true`, Rspack will resolve the path in `url` function, the resolve file will be treated as an asset.
-When using `url: false`, Rspack will ignore the path in the `url` function, keep the content unchanged.
+```css
+.logo {
+  background-image: url('./logo.svg');
+}
+
+.banner {
+  background-image: image-set('./banner.png' 1x, './banner@2x.png' 2x);
+}
+```
+
+- With `url: true` (the default), Rspack resolves paths such as `./logo.svg` relative to the stylesheet. Depending on the [asset module type](/guide/features/asset-module), the generated CSS uses the emitted file’s URL or embeds the asset as a data URL.
+- With `url: false`, Rspack leaves paths such as `./logo.svg` unchanged in the generated CSS and skips bundling the assets referenced by these declarations.
+
+To keep the original paths in `css/auto` modules, set `url` to `false`:
 
 ```js title="rspack.config.mjs"
 export default {
   module: {
     parser: {
-      css: {
-        url: true,
+      'css/auto': {
+        url: false,
       },
     },
   },
