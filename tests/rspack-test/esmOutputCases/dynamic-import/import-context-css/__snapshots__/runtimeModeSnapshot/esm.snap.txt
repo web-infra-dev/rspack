@@ -91,7 +91,7 @@ it("should support css loading in import.meta.glob target", async () => {
 });
 
 it("should preserve fetch priority for css loading", async () => {
-	const name = "a";
+	let name = "a";
 	const value = await rspackRequire(/*! ./modules */ "./modules lazy recursive ^\\.\\/.*\\.js$ referencedExports: default")(`./${name}.js`);
 
 	expect(value.default).toBe("a");

@@ -7,7 +7,7 @@ it("should remove all ignored modules", async function() {
 	// Current module + module with runtime code to load context modules
 	expect(Object.keys(__webpack_modules__)).toHaveLength(2);
 
-	const x = "a";
+	let x = "a";
 	const locale = (await import("./locales/" + x)).default;
 
 	expect(locale).toBe("a");

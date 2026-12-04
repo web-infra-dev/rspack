@@ -6,15 +6,16 @@ use rspack_cacheable::{
 };
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
-  AsContextDependency, ConnectionState, Dependency, DependencyCategory, DependencyCodeGeneration,
-  DependencyCondition, DependencyConditionFn, DependencyDiagnosticsContext, DependencyId,
-  DependencyLocation, DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
-  ExportPresenceMode, ExportProvided, ExportsInfoArtifact, ExportsType, ForwardId,
-  ImportAttributes, ImportPhase, JavascriptParserOptions, ModuleDependency, ModuleGraph,
-  ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleReferenceOptions, ReferencedExport,
-  ResourceIdentifier, RuntimeSpec, SideEffectsStateArtifact, TemplateContext,
-  TemplateReplaceSource, UsedByExports, UsedName, create_exports_object_referenced,
-  is_this_free_export, property_access, should_reference_call_receiver, to_normal_comment,
+  AsContextDependency, CodeGenerationDataItem, ConnectionState, Dependency, DependencyCategory,
+  DependencyCodeGeneration, DependencyCondition, DependencyConditionFn,
+  DependencyDiagnosticsContext, DependencyId, DependencyLocation, DependencyRange,
+  DependencyTemplate, DependencyTemplateType, DependencyType, ExportPresenceMode, ExportProvided,
+  ExportsInfoArtifact, ExportsType, ForwardId, ImportAttributes, ImportPhase,
+  JavascriptParserOptions, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact,
+  ModuleGraphConnection, ModuleReferenceOptions, ReferencedExport, ResourceIdentifier, RuntimeSpec,
+  SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedByExports, UsedName,
+  create_exports_object_referenced, is_this_free_export, property_access,
+  should_reference_call_receiver, to_normal_comment,
 };
 use rspack_error::Diagnostic;
 use rspack_hash::{RspackHash, RspackHasher};
@@ -31,6 +32,13 @@ use crate::{
   has_impure_deferred_pure_checks, is_export_inlined,
   visitors::DestructuringAssignmentProperties,
 };
+
+#[cacheable]
+#[derive(Debug, Default, Clone)]
+pub struct OverriddenDestructuringKeyRanges(pub Vec<DependencyRange>);
+
+#[cacheable_dyn]
+impl CodeGenerationDataItem for OverriddenDestructuringKeyRanges {}
 
 #[cacheable]
 #[derive(Debug)]
@@ -761,6 +769,16 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
           key
         };
         source.replace(prop.range.start, prop.range.end, content, None);
+        if let Some(ranges) = code_generatable_context
+          .data
+          .get_mut::<OverriddenDestructuringKeyRanges>()
+        {
+          ranges.0.push(prop.range);
+        } else {
+          code_generatable_context
+            .data
+            .insert(OverriddenDestructuringKeyRanges(vec![prop.range]));
+        }
       });
     }
   }

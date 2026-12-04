@@ -1,7 +1,7 @@
 it("should keep prefetch and preload handlers for context chunks", async () => {
 	const modules = import.meta.glob("./modules/*.js");
-	const prefetchName = "a";
-	const preloadName = "b";
+	let prefetchName = "a";
+	let preloadName = "b";
 	const prefetchValue = await import(
 		/* webpackPrefetch: true */ `./modules/${prefetchName}.js`
 	);

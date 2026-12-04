@@ -45,7 +45,7 @@ return __rspack_context.r(226)});
 
 	expect(weakPkg.default.foo).toBe("weak");
 
-	const pkg = "pkg.json";
+	let pkg = "pkg.json";
 	const nested = await __rspack_context.r(266)(`./${pkg}`);
 
 	expect(nested.default.foo).toBe("context-dependency");

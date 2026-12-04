@@ -118,7 +118,7 @@ module.exports = {
 it("should wrap multi chunk context ensure calls", async () => {
 	const modules = __webpack_require__(/*! ./modules/ */ "./modules lazy ./modules/*.js");
 	const value = await modules["./modules/a.js"]();
-	const name = "b";
+	let name = "b";
 	const dynamicValue = await __webpack_require__(/*! ./modules */ "./modules lazy recursive ^\\.\\/.*\\.js$ referencedExports: default")(`./${name}.js`);
 
 	expect(value.default).toBe(42);

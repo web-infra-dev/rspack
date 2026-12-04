@@ -36,7 +36,7 @@ it("should allow async externals", async () => {
 
 	expect(weakPkg.default.foo).toBe("weak");
 
-	const pkg = "pkg.json";
+	let pkg = "pkg.json";
 	const nested = await import(`./nested/${pkg}`, {
 		with: { type: "json" }
 	});

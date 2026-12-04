@@ -257,6 +257,16 @@ impl<'ast> ScopeInfoDB<'ast> {
       .or_else(|| self.semantic_scope_owners[symbol.scope.index()].map(BindingState::Normal))
   }
 
+  /// Reads stored metadata binding state for a semantic symbol without mutating the database.
+  #[inline]
+  pub(crate) fn symbol_metadata_state(&self, symbol: SymbolId) -> Option<BindingState> {
+    let index = self.semantic_context.symbol_start as usize + symbol.index();
+    match self.symbols.get(index).copied().flatten()? {
+      state @ BindingState::Metadata(_) => Some(state),
+      _ => None,
+    }
+  }
+
   /// Updates a symbol while preserving scope-exit restoration and persistent outer writes.
   pub(super) fn set_symbol(
     &mut self,

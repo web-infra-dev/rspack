@@ -182,8 +182,8 @@ module.exports = {
 // ./index.js
 it("should keep prefetch and preload handlers for context chunks", async () => {
 	const modules = __webpack_require__(/*! ./modules/ */ "./modules lazy ./modules/*.js");
-	const prefetchName = "a";
-	const preloadName = "b";
+	let prefetchName = "a";
+	let preloadName = "b";
 	const prefetchValue = await __webpack_require__(/*! ./modules */ "./modules lazy recursive ^\\.\\/.*\\.js$ referencedExports: default?32bc")(`./${prefetchName}.js`);
 	const preloadValue = await __webpack_require__(/*! ./modules */ "./modules lazy recursive ^\\.\\/.*\\.js$ referencedExports: default?bdfa")(`./${preloadName}.js`);
 

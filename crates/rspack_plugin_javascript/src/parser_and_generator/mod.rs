@@ -7,10 +7,10 @@ use regex::Regex;
 use rspack_cacheable::{cacheable, cacheable_dyn, with::Skip};
 use rspack_core::{
   AsyncDependenciesBlockIdentifier, BuildMetaExportsType, COLLECTED_TYPESCRIPT_INFO_PARSE_META_KEY,
-  ChunkGraph, CollectedTypeScriptInfo, Compilation, DependenciesBlock, Dependency, GenerateContext,
-  Module, ModuleArgument, ModuleCodeTemplate, ModuleGraph, ModuleType, ParseContext, ParseResult,
-  ParserAndGenerator, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeVariable,
-  SideEffectsBailoutItem, SourceType, TemplateContext, TemplateReplaceSource,
+  ChunkGraph, CollectedTypeScriptInfo, Compilation, ConstDependency, DependenciesBlock, Dependency,
+  GenerateContext, Module, ModuleArgument, ModuleCodeTemplate, ModuleGraph, ModuleType,
+  ParseContext, ParseResult, ParserAndGenerator, RuntimeGlobals, RuntimeGlobalsRenderMode,
+  RuntimeVariable, SideEffectsBailoutItem, SourceType, TemplateContext, TemplateReplaceSource,
   diagnostics::map_box_diagnostics_to_module_parse_diagnostics,
   remove_bom, render_init_fragments,
   rspack_sources::{BoxSource, ReplaceSource, Source, SourceExt},
@@ -33,7 +33,7 @@ use swc_next_ecma_semantic::{AnalyzeOptions, SemanticReturn, SyntaxChecks, analy
 
 use crate::{
   BoxJavascriptParserPlugin,
-  dependency::ESMCompatibilityDependency,
+  dependency::{ESMCompatibilityDependency, OverriddenDestructuringKeyRanges},
   visitors::{ParsedJavaScriptAst, ScanDependenciesResult, scan_dependencies},
 };
 
@@ -461,6 +461,14 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
 
       if let Some(dependencies) = module.get_presentational_dependencies() {
         dependencies.iter().for_each(|dependency| {
+          if let Some(overridden) = context.data.get::<OverriddenDestructuringKeyRanges>()
+            && let Some(const_dep) = dependency.as_any().downcast_ref::<ConstDependency>()
+            && overridden.0.iter().any(|r| {
+              r.start <= const_dep.range.start && const_dep.range.end <= r.end && r.start < r.end
+            })
+          {
+            return;
+          }
           if let Some(template) = dependency
             .dependency_template()
             .and_then(|template_type| compilation.get_dependency_template(template_type))

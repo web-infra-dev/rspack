@@ -471,7 +471,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
   fn member_chain(
     &self,
     parser: &mut JavascriptParser<'p>,
-    _expr: HookMemberExpression,
+    expr: HookMemberExpression,
     for_name: &str,
     members: &[Atom],
     members_optionals: &[bool],
@@ -486,6 +486,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
     let data = ImportTagData::downcast(tag_info.data.clone()?);
     let is_call = parser.in_tagged_template_tag;
     add_import_member_reference(parser, &data, members, members_optionals, is_call);
+    if let Some(member_expr) = expr.ecma() {
+      parser.walk_computed_member_properties(Expr::MemberExpression(member_expr));
+    }
     Some(true)
   }
 
@@ -507,6 +510,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
     let data = ImportTagData::downcast(tag_info.data.clone()?);
     add_import_member_reference(parser, &data, members, members_optionals, true);
     let ast = parser.ast.ast;
+    parser.walk_computed_member_properties(expr.callee(ast));
     parser.walk_arguments(ast.nodes(expr.arguments(ast)));
     Some(true)
   }
