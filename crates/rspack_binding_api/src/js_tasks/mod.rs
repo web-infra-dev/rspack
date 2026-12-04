@@ -38,6 +38,9 @@ pub fn register_js_task_runner(
     }
     let runner = runner.create_ref()?;
     env.add_env_cleanup_hook((), move |_| {
+      if let Some(worker_id) = worker_id {
+        unregister_worker_dispatcher(worker_id);
+      }
       RUNNER.with(|slot| slot.borrow_mut().take());
       WORKER_SUBSCRIPTION.with(|slot| slot.borrow_mut().take());
     })?;
@@ -56,13 +59,17 @@ pub fn register_loader_worker(id: u32) -> napi::Result<()> {
   }
   let dispatcher = js_task_dispatcher();
   dispatcher.register_worker(id);
-  register_worker_dispatcher(id, &dispatcher);
+  if id != 0 {
+    register_worker_dispatcher(id, &dispatcher);
+  }
   Ok(())
 }
 
 #[napi]
 pub fn stop_loader_worker(id: u32) {
-  unregister_worker_dispatcher(id);
+  if id != 0 {
+    unregister_worker_dispatcher(id);
+  }
   js_task_dispatcher().stop_worker(id);
 }
 
