@@ -1319,7 +1319,7 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `true`
 
-`customIdents` 控制 Rspack 是否重命名 CSS Module 中未单独拆出解析开关（如 [`animation`](#cssautoanimation)、[`container`](#cssautocontainer)、[`grid`](#cssautogrid)）的 [`<custom-ident>`](https://www.w3.org/TR/css-values-4/#custom-idents) 标识符，例如 `@counter-style` 和 `view-transition-name`。
+`customIdents` 控制 Rspack 是否重命名 CSS Module 中未单独拆出解析开关（如 [`animation`](#cssautoanimation)、[`container`](#cssautocontainer)、[`grid`](#cssautogrid)）的 [`<custom-ident>`](https://www.w3.org/TR/css-values-4/#custom-idents) 标识符，例如 `@counter-style`、CSS 计数器（`counter-reset` / `counter()`）和 `view-transition-name`。
 
 ```js title="rspack.config.mjs"
 export default {
@@ -1363,7 +1363,7 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `true`
 
-`dashedIdents` 控制 Rspack 是否重命名 CSS Module 中未单独拆出解析开关（如 [`function`](#cssautofunction)）的 [`<dashed-ident>`](https://www.w3.org/TR/css-values-4/#dashed-idents) 标识符，例如 CSS 自定义属性（`--*`）、`@property` 和 `@font-palette-values`。
+`dashedIdents` 控制 Rspack 是否重命名 CSS Module 中未单独拆出解析开关（如 [`function`](#cssautofunction)）的 [`<dashed-ident>`](https://www.w3.org/TR/css-values-4/#dashed-idents) 标识符，例如 CSS 自定义属性（`--*`）、`@property`、`@font-palette-values`、`anchor-name`、`@position-try` 和 `scroll-timeline-name`。
 
 以项目 `app` 为例，`button.module.css` 在开发模式下的编译结果如下。
 

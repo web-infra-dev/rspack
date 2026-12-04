@@ -1332,9 +1332,9 @@ ul {
 }
 
 @counter-style my-app-style_module_css-extend-thumbs {
-	fallback: thumbs;
-	system: extends thumbs;
-	speak-as: thumbs;
+	fallback: my-app-style_module_css-thumbs;
+	system: extends my-app-style_module_css-thumbs;
+	speak-as: my-app-style_module_css-thumbs;
 }
 
 div {
@@ -1448,7 +1448,7 @@ div {
 }
 
 
-@container summary style(--cards: small) {
+@container summary style(--my-app-style_module_css-cards: small) {
 	.my-app-style_module_css-card {
 		border: thin solid silver;
 		border-radius: 0.5em;
@@ -1509,27 +1509,27 @@ div {
 	& .my-app-style_module_css-class { opacity: 0; }
 }
 
-@position-try --custom-left {
+@position-try --my-app-style_module_css-custom-left {
 	position-area: left;
 	width: 100px;
 	margin: 0 10px 0 0;
 }
 
-@position-try --custom-bottom {
+@position-try --my-app-style_module_css-custom-bottom {
 	top: anchor(bottom);
 	justify-self: anchor-center;
 	margin: 10px 0 0 0;
 	position-area: none;
 }
 
-@position-try --custom-right {
+@position-try --my-app-style_module_css-custom-right {
 	left: calc(anchor(right) + 10px);
 	align-self: anchor-center;
 	width: 100px;
 	position-area: none;
 }
 
-@position-try --custom-bottom-right {
+@position-try --my-app-style_module_css-custom-bottom-right {
 	position-area: bottom right;
 	margin: 10px 0 0 10px;
 }
@@ -1541,8 +1541,8 @@ div {
 	width: 200px;
 	margin: 0 0 10px 0;
 	position-try-fallbacks:
-		--custom-left, --custom-bottom,
-		--custom-right, --custom-bottom-right;
+		--my-app-style_module_css-custom-left, --my-app-style_module_css-custom-bottom,
+		--my-app-style_module_css-custom-right, --my-app-style_module_css-custom-bottom-right;
 }
 
 @page {
@@ -1550,12 +1550,12 @@ div {
 	margin-top: 4in;
 }
 
-@color-profile --swop5c {
+@color-profile --my-app-style_module_css-swop5c {
 	src: url("https://example.org/SWOP2006_Coated5v2.icc");
 }
 
 .my-app-style_module_css-header {
-	background-color: color(--swop5c 0% 70% 20% 0%);
+	background-color: color(--my-app-style_module_css-swop5c 0% 70% 20% 0%);
 }
 
 .my-app-style_module_css-test {
@@ -1948,10 +1948,10 @@ section {
 }
 
 .my-app-style_module_css-apply-sharp {
-	border-radius: if(style(--mode: sharp): 0px; else: revert-rule);
+	border-radius: if(style(--my-app-style_module_css-mode: sharp): 0px; else: revert-rule);
 }
 
-@color-profile --swop5c {
+@color-profile --my-app-style_module_css-swop5c {
 	src: url("https://example.org/SWOP2006_Coated5v2.icc");
 }
 
@@ -1959,7 +1959,7 @@ section {
 	src: url("https://example.org/SWOP2006_Coated5v2.icc");
 }
 
-@color-profile :local(--swop5c-local) {
+@color-profile --my-app-style_module_css-swop5c-local {
 	src: url("https://example.org/SWOP2006_Coated5v2.icc");
 }
 
@@ -1967,12 +1967,12 @@ section {
 	src: url("https://example.org/SWOP2006_Coated5v2.icc");
 }
 
-@color-profile :global(--swop5c) {
+@color-profile --swop5c {
 	src: url("https://example.org/SWOP2006_Coated5v2.icc");
 }
 
 .my-app-style_module_css-class {
-	background-color: color(--swop5c 0% 70% 20% 0%);
+	background-color: color(--my-app-style_module_css-swop5c 0% 70% 20% 0%);
 	background-color: color(local(--swop5c-local) 0% 70% 20% 0%);
 	background-color: color(:local(--swop5c-local) 0% 70% 20% 0%);
 	background-color: color(global(--swop5c) 0% 70% 20% 0%);
@@ -2011,7 +2011,7 @@ section {
 }
 
 /* Apply styles if the container is narrower than 650px */
-@container (width < 650px) and style(--themeColor: blue) {
+@container (width < 650px) and style(--my-app-style_module_css-themeColor: blue) {
 	.my-app-style_module_css-card {
 		width: 50%;
 		background-color: lightgray;

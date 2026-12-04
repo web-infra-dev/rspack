@@ -29,5 +29,6 @@ Object {
   nested1: my-app-style_module_css-nested1,
   selected: my-app-style_module_css-selected,
   special: my-app-style_module_css-special,
+  swop5c-local: --my-app-style_module_css-swop5c-local,
   transparent-local: --my-app-style_module_css-transparent-local,
 }

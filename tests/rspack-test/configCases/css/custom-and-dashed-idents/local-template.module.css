@@ -1,0 +1,11 @@
+.lt-box {
+  --lt-dash: red;
+  color: var(--lt-dash);
+  view-transition-name: --lt-dash;
+}
+
+.lt-box-rev {
+  view-transition-name: --lt-rev;
+  --lt-rev: blue;
+  color: var(--lt-rev);
+}

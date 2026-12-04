@@ -1,0 +1,45 @@
+@view-transition {
+  types: do-slide --do-slide;
+}
+
+.do-box {
+  view-transition-name: --do-vt;
+  view-transition-class: do-cls;
+  list-style: do-thumbs;
+  counter-reset: do-sec;
+  content: counter(do-sec, do-thumbs);
+
+  --do-var: 1px;
+  color: var(--do-var);
+  font-palette: --do-palette;
+  position-anchor: --do-anchor;
+  anchor-name: --do-anchor;
+  position-try-fallbacks: --do-try;
+  scroll-timeline-name: --do-tl;
+  animation-timeline: --do-tl;
+  timeline-trigger: --do-trig --do-tl;
+  animation-trigger: --do-trig;
+  background-color: color(--do-profile 0 0 0);
+}
+
+@counter-style do-thumbs {
+  system: cyclic;
+  symbols: "*";
+}
+
+@font-palette-values --do-palette {
+  font-family: Bixa;
+}
+
+@position-try --do-try {
+  top: 0;
+}
+
+@color-profile --do-profile {
+  src: url("https://example.org/do.icc");
+}
+
+::view-transition-group-children(--do-vt),
+html:active-view-transition-type(do-slide, --do-slide) {
+  opacity: 0.5;
+}

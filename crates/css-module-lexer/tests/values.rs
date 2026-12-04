@@ -33,6 +33,27 @@ fn css_modules_local_var_1() {
 }
 
 #[test]
+fn css_modules_local_var_global_mode() {
+  let input = indoc! {r#"
+        :local .box {
+            color: var(--local-prop);
+            --local-prop: red;
+        }
+        .global {
+            color: var(--global-prop);
+            --global-prop: red;
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Global);
+  assert!(warnings.is_empty());
+  assert_replace_dependency(input, &dependencies[0], "", ":local ");
+  assert_local_class_dependency(input, &dependencies[1], ".box", true);
+  assert_local_var_dependency(input, &dependencies[2], "local-prop", None);
+  assert_local_var_decl_dependency(input, &dependencies[3], "local-prop");
+  assert_eq!(dependencies.len(), 4);
+}
+
+#[test]
 fn css_modules_local_var_2() {
   let input = indoc! {r#"
         .bar {
@@ -367,8 +388,9 @@ fn css_modules_container() {
   assert_local_class_dependency(input, &dependencies[4], ".title", false);
   assert_local_class_dependency(input, &dependencies[5], ".content", false);
   assert_local_container_dependency(input, &dependencies[6], "card");
-  assert_local_class_dependency(input, &dependencies[7], ".box", false);
-  assert_eq!(dependencies.len(), 8);
+  assert_local_ident_dependency(input, &dependencies[7], LocalIdentKind::Var, "responsive");
+  assert_local_class_dependency(input, &dependencies[8], ".box", false);
+  assert_eq!(dependencies.len(), 9);
 }
 
 #[test]
@@ -521,29 +543,129 @@ fn css_modules_at_rule_3() {
 }
 
 #[test]
-fn css_modules_local_var_global_mode() {
+fn css_modules_view_transition_l2() {
   let input = indoc! {r#"
-        :local .box {
-            color: var(--local-prop);
-            --local-prop: red;
+        @view-transition {
+            navigation: auto;
+            types: slide --custom-slide none;
         }
-        .global {
-            color: var(--global-prop);
-            --global-prop: red;
+        ::view-transition-group-children(--hero),
+        html:active-view-transition-type(slide, --custom-slide) {
+            opacity: 0.5;
         }
     "#};
-  let (dependencies, warnings) = collect_dependencies(input, Mode::Global);
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
   assert!(warnings.is_empty());
-  assert_replace_dependency(input, &dependencies[0], "", ":local ");
-  assert_local_class_dependency(input, &dependencies[1], ".box", true);
-  assert_local_var_dependency(input, &dependencies[2], "local-prop", None);
-  assert_local_var_decl_dependency(input, &dependencies[3], "local-prop");
-  assert_eq!(dependencies.len(), 4);
+  assert_local_view_transition_dependency(input, &dependencies[0], "slide");
+  assert_local_view_transition_dependency(input, &dependencies[1], "--custom-slide");
+  assert_local_view_transition_selector_dependency(input, &dependencies[2], "--hero", false);
+  assert_local_view_transition_selector_dependency(input, &dependencies[3], "slide", false);
+  assert_local_view_transition_selector_dependency(
+    input,
+    &dependencies[4],
+    "--custom-slide",
+    false,
+  );
+  assert_eq!(dependencies.len(), 5);
+}
+
+#[test]
+fn css_modules_counter_style_descriptors_and_functions() {
+  let input = indoc! {r#"
+        @counter-style base-cs {
+            system: cyclic;
+            symbols: "*";
+        }
+        @counter-style derived-cs {
+            system: extends base-cs;
+            fallback: base-cs !important;
+            speak-as: base-cs;
+        }
+        @counter-style reserved-speak {
+            speak-as: words;
+            fallback: disc;
+        }
+        .item::before {
+            content: counter(sec, base-cs) counters(sec, ".", derived-cs) target-counter(attr(href url), sec, base-cs) target-counters(attr(href url), sec, ".", derived-cs);
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert!(warnings.is_empty());
+  assert_local_counter_style_decl_dependency(input, &dependencies[0], "base-cs");
+  assert_local_counter_style_decl_dependency(input, &dependencies[1], "derived-cs");
+  assert_local_counter_style_dependency(input, &dependencies[2], "base-cs");
+  assert_local_counter_style_dependency(input, &dependencies[3], "base-cs");
+  assert_local_counter_style_dependency(input, &dependencies[4], "base-cs");
+  assert_local_counter_style_decl_dependency(input, &dependencies[5], "reserved-speak");
+  assert_local_class_dependency(input, &dependencies[6], ".item", false);
+  assert_local_counter_dependency(input, &dependencies[7], "sec");
+  assert_local_counter_style_dependency(input, &dependencies[8], "base-cs");
+  assert_local_counter_dependency(input, &dependencies[9], "sec");
+  assert_local_counter_style_dependency(input, &dependencies[10], "derived-cs");
+  assert_local_counter_dependency(input, &dependencies[11], "sec");
+  assert_local_counter_style_dependency(input, &dependencies[12], "base-cs");
+  assert_local_counter_dependency(input, &dependencies[13], "sec");
+  assert_local_counter_style_dependency(input, &dependencies[14], "derived-cs");
+  assert_eq!(dependencies.len(), 15);
+}
+
+#[test]
+fn css_modules_counters() {
+  let input = indoc! {r#"
+        .box {
+            counter-reset: section 0 reversed(rev-sec) --dashed-cnt list-item page pages none !important;
+            counter-increment: section;
+            counter-set: rev-sec 2;
+            content: counter(section) counters(rev-sec, ".");
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert!(warnings.is_empty());
+  assert_local_class_dependency(input, &dependencies[0], ".box", false);
+  assert_local_counter_decl_dependency(input, &dependencies[1], "section");
+  assert_local_counter_decl_dependency(input, &dependencies[2], "rev-sec");
+  assert_local_counter_decl_dependency(input, &dependencies[3], "--dashed-cnt");
+  assert_local_counter_decl_dependency(input, &dependencies[4], "section");
+  assert_local_counter_decl_dependency(input, &dependencies[5], "rev-sec");
+  assert_local_counter_dependency(input, &dependencies[6], "section");
+  assert_local_counter_dependency(input, &dependencies[7], "rev-sec");
+  assert_eq!(dependencies.len(), 8);
+}
+
+#[test]
+fn css_modules_inherit_style_and_transition() {
+  let input = indoc! {r#"
+        .card {
+            width: inherit(--size, var(--fallback));
+            color: inherit(color);
+            border-radius: if(style(--mode: sharp): 0px; else: 4px);
+            transition-property: --size, opacity;
+            transition: --mode 0.3s ease, transform 0.2s;
+        }
+        @container style((--mode: sharp) and (--size > 10px)) {
+            .inner { color: red; }
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert!(warnings.is_empty());
+  assert_local_class_dependency(input, &dependencies[0], ".card", false);
+  assert_local_ident_dependency(input, &dependencies[1], LocalIdentKind::Var, "size");
+  assert_local_var_dependency(input, &dependencies[2], "fallback", None);
+  assert_local_ident_dependency(input, &dependencies[3], LocalIdentKind::Var, "mode");
+  assert_local_ident_dependency(input, &dependencies[4], LocalIdentKind::Var, "size");
+  assert_local_ident_dependency(input, &dependencies[5], LocalIdentKind::Var, "mode");
+  assert_local_ident_dependency(input, &dependencies[6], LocalIdentKind::Var, "mode");
+  assert_local_ident_dependency(input, &dependencies[7], LocalIdentKind::Var, "size");
+  assert_local_class_dependency(input, &dependencies[8], ".inner", false);
+  assert_eq!(dependencies.len(), 9);
 }
 
 #[test]
 fn css_modules_font_palette_mix() {
   let input = indoc! {r#"
+        @color-profile --prof {
+            src: url("p.icc");
+        }
         @font-palette-values --warm {
             font-family: Bixa;
         }
@@ -552,16 +674,152 @@ fn css_modules_font_palette_mix() {
         }
         .foo {
             font-palette: palette-mix(in lch, --warm 30%, --cool 70%);
+            font-palette: palette-mix(in --prof, --warm 40%, --cool 60%);
         }
     "#};
   let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
   assert!(warnings.is_empty());
-  assert_local_font_palette_decl_dependency(input, &dependencies[0], "warm");
-  assert_local_font_palette_decl_dependency(input, &dependencies[1], "cool");
-  assert_local_class_dependency(input, &dependencies[2], ".foo", false);
-  assert_local_font_palette_dependency(input, &dependencies[3], "warm");
-  assert_local_font_palette_dependency(input, &dependencies[4], "cool");
-  assert_eq!(dependencies.len(), 5);
+  assert_local_color_profile_decl_dependency(input, &dependencies[0], "prof");
+  assert_url_dependency(
+    input,
+    &dependencies[1],
+    "p.icc",
+    UrlRangeKind::String,
+    "\"p.icc\"",
+  );
+  assert_local_font_palette_decl_dependency(input, &dependencies[2], "warm");
+  assert_local_font_palette_decl_dependency(input, &dependencies[3], "cool");
+  assert_local_class_dependency(input, &dependencies[4], ".foo", false);
+  assert_local_font_palette_dependency(input, &dependencies[5], "warm");
+  assert_local_font_palette_dependency(input, &dependencies[6], "cool");
+  assert_local_color_profile_dependency(input, &dependencies[7], "prof");
+  assert_local_font_palette_dependency(input, &dependencies[8], "warm");
+  assert_local_font_palette_dependency(input, &dependencies[9], "cool");
+  assert_eq!(dependencies.len(), 10);
+}
+
+#[test]
+fn css_modules_anchor_and_position_try() {
+  let input = indoc! {r#"
+        @position-try --flip {
+            top: 0;
+        }
+        .box {
+            anchor-name: --a1, --a2;
+            position-anchor: --a1;
+            anchor-scope: --a2;
+            position-try-fallbacks: --flip, flip-block;
+            position-try: most-width --flip;
+            top: anchor(--a1 bottom, 0px);
+            width: anchor-size(--a2 width);
+        }
+        @container anchored(fallback: --flip) {
+            .child { opacity: 0.5; }
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert!(warnings.is_empty());
+  assert_local_position_try_decl_dependency(input, &dependencies[0], "flip");
+  assert_local_class_dependency(input, &dependencies[1], ".box", false);
+  assert_local_anchor_decl_dependency(input, &dependencies[2], "a1");
+  assert_local_anchor_decl_dependency(input, &dependencies[3], "a2");
+  assert_local_anchor_dependency(input, &dependencies[4], "a1");
+  assert_local_anchor_dependency(input, &dependencies[5], "a2");
+  assert_local_position_try_dependency(input, &dependencies[6], "flip");
+  assert_local_position_try_dependency(input, &dependencies[7], "flip");
+  assert_local_anchor_dependency(input, &dependencies[8], "a1");
+  assert_local_anchor_dependency(input, &dependencies[9], "a2");
+  assert_local_position_try_dependency(input, &dependencies[10], "flip");
+  assert_local_class_dependency(input, &dependencies[11], ".child", false);
+  assert_eq!(dependencies.len(), 12);
+}
+
+#[test]
+fn css_modules_timelines_and_triggers() {
+  let input = indoc! {r#"
+        .box {
+            scroll-timeline-name: --sc;
+            scroll-timeline: --sc-s block;
+            view-timeline-name: --vw;
+            view-timeline: --vw-s inline;
+            pointer-timeline-name: --pt;
+            pointer-timeline: --pt-s x;
+            timeline-scope: --sc, --vw;
+            animation-timeline: --sc-s, --pt;
+            timeline-trigger-name: --t1;
+            timeline-trigger-source: --vw;
+            timeline-trigger: --t2 --sc, none --pt-s;
+            event-trigger-name: --e1;
+            event-trigger: --e2 click;
+            trigger-scope: --t1, --e1;
+            animation-trigger: --t2 play, --e2 pause;
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert!(warnings.is_empty());
+  assert_local_class_dependency(input, &dependencies[0], ".box", false);
+  assert_local_timeline_decl_dependency(input, &dependencies[1], "sc");
+  assert_local_timeline_decl_dependency(input, &dependencies[2], "sc-s");
+  assert_local_timeline_decl_dependency(input, &dependencies[3], "vw");
+  assert_local_timeline_decl_dependency(input, &dependencies[4], "vw-s");
+  assert_local_timeline_decl_dependency(input, &dependencies[5], "pt");
+  assert_local_timeline_decl_dependency(input, &dependencies[6], "pt-s");
+  assert_local_timeline_dependency(input, &dependencies[7], "sc");
+  assert_local_timeline_dependency(input, &dependencies[8], "vw");
+  assert_local_timeline_dependency(input, &dependencies[9], "sc-s");
+  assert_local_timeline_dependency(input, &dependencies[10], "pt");
+  assert_local_trigger_decl_dependency(input, &dependencies[11], "t1");
+  assert_local_timeline_dependency(input, &dependencies[12], "vw");
+  assert_local_trigger_decl_dependency(input, &dependencies[13], "t2");
+  assert_local_timeline_dependency(input, &dependencies[14], "sc");
+  assert_local_timeline_dependency(input, &dependencies[15], "pt-s");
+  assert_local_trigger_decl_dependency(input, &dependencies[16], "e1");
+  assert_local_trigger_decl_dependency(input, &dependencies[17], "e2");
+  assert_local_trigger_dependency(input, &dependencies[18], "t1");
+  assert_local_trigger_dependency(input, &dependencies[19], "e1");
+  assert_local_trigger_dependency(input, &dependencies[20], "t2");
+  assert_local_trigger_dependency(input, &dependencies[21], "e2");
+  assert_eq!(dependencies.len(), 22);
+}
+
+#[test]
+fn css_modules_color_profile() {
+  let input = indoc! {r#"
+        @color-profile --swop {
+            src: url("a.icc");
+        }
+        @color-profile device-cmyk {
+            src: url("cmyk.icc");
+        }
+        .box {
+            a: color(--swop 0 1 0);
+            b: color(from red --swop r g b);
+            c: color(--swop from global 0 1 0);
+            d: color-mix(in --swop, red, blue);
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert!(warnings.is_empty());
+  assert_local_color_profile_decl_dependency(input, &dependencies[0], "swop");
+  assert_url_dependency(
+    input,
+    &dependencies[1],
+    "a.icc",
+    UrlRangeKind::String,
+    "\"a.icc\"",
+  );
+  assert_url_dependency(
+    input,
+    &dependencies[2],
+    "cmyk.icc",
+    UrlRangeKind::String,
+    "\"cmyk.icc\"",
+  );
+  assert_local_class_dependency(input, &dependencies[3], ".box", false);
+  assert_local_color_profile_dependency(input, &dependencies[4], "swop");
+  assert_local_color_profile_dependency(input, &dependencies[5], "swop");
+  assert_local_color_profile_dependency(input, &dependencies[6], "swop");
+  assert_eq!(dependencies.len(), 7);
 }
 
 #[test]
@@ -571,6 +829,10 @@ fn css_modules_global_mode_at_rule_decls() {
         @property :local(--local-prop) { syntax: "*"; }
         @font-palette-values --global-pal { font-family: Bixa; }
         @font-palette-values :local(--local-pal) { font-family: Bixa; }
+        @position-try --global-try { top: 0; }
+        @position-try :local(--local-try) { top: 0; }
+        @color-profile --global-prof { src: url("a.icc"); }
+        @color-profile :local(--local-prof) { src: url("b.icc"); }
     "#};
   let (dependencies, warnings) = collect_dependencies(input, Mode::Global);
   assert!(warnings.is_empty());
@@ -580,5 +842,25 @@ fn css_modules_global_mode_at_rule_decls() {
   assert_replace_dependency(input, &dependencies[3], "", ":local(");
   assert_local_font_palette_decl_dependency(input, &dependencies[4], "local-pal");
   assert_replace_dependency(input, &dependencies[5], "", ")");
-  assert_eq!(dependencies.len(), 6);
+  assert_replace_dependency(input, &dependencies[6], "", ":local(");
+  assert_local_position_try_decl_dependency(input, &dependencies[7], "local-try");
+  assert_replace_dependency(input, &dependencies[8], "", ")");
+  assert_url_dependency(
+    input,
+    &dependencies[9],
+    "a.icc",
+    UrlRangeKind::String,
+    "\"a.icc\"",
+  );
+  assert_replace_dependency(input, &dependencies[10], "", ":local(");
+  assert_local_color_profile_decl_dependency(input, &dependencies[11], "local-prof");
+  assert_replace_dependency(input, &dependencies[12], "", ")");
+  assert_url_dependency(
+    input,
+    &dependencies[13],
+    "b.icc",
+    UrlRangeKind::String,
+    "\"b.icc\"",
+  );
+  assert_eq!(dependencies.len(), 14);
 }

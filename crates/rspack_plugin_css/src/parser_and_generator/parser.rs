@@ -219,7 +219,7 @@ impl LocalIdentKindSet {
   }
 }
 
-const _: () = assert!((css_module_lexer::LocalIdentKind::FontPalette as u8) < 16);
+const _: () = assert!((css_module_lexer::LocalIdentKind::ColorProfile as u8) < 16);
 
 #[derive(Default)]
 struct LocalCssIdentDeclarations {
@@ -906,13 +906,18 @@ impl<'context> CssModuleParser<'context> {
   fn is_local_ident_kind_enabled(&self, kind: css_module_lexer::LocalIdentKind) -> bool {
     match kind {
       css_module_lexer::LocalIdentKind::Keyframes => self.animation(),
-      css_module_lexer::LocalIdentKind::CounterStyle => self.custom_idents(),
+      css_module_lexer::LocalIdentKind::CounterStyle
+      | css_module_lexer::LocalIdentKind::Counter => self.custom_idents(),
       css_module_lexer::LocalIdentKind::Container => self.container(),
       css_module_lexer::LocalIdentKind::Function => self.function(),
       css_module_lexer::LocalIdentKind::Grid => self.grid(),
-      css_module_lexer::LocalIdentKind::Var | css_module_lexer::LocalIdentKind::FontPalette => {
-        self.dashed_idents()
-      }
+      css_module_lexer::LocalIdentKind::Var
+      | css_module_lexer::LocalIdentKind::FontPalette
+      | css_module_lexer::LocalIdentKind::PositionTry
+      | css_module_lexer::LocalIdentKind::Anchor
+      | css_module_lexer::LocalIdentKind::Timeline
+      | css_module_lexer::LocalIdentKind::Trigger
+      | css_module_lexer::LocalIdentKind::ColorProfile => self.dashed_idents(),
     }
   }
 
