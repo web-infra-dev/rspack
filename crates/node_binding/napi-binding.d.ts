@@ -2955,6 +2955,7 @@ export interface RawOptimizationOptions {
   innerGraph: boolean
   realContentHash: boolean
   mangleExports: boolean | string
+  moduleIds: boolean | string
   inlineExports: boolean
   concatenateModules: boolean
   avoidEntryIife: boolean
