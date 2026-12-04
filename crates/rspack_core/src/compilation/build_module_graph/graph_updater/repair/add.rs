@@ -5,7 +5,6 @@ use rspack_error::Result;
 use super::{TaskContext, build::BuildTask, lazy::process_unlazy_dependencies};
 use crate::{
   BoxModule, BuildContext, DependencyRef, ModuleIdentifier, SelfModule,
-  module_declared_side_effect_free,
   module_graph::{ModuleGraph, ModuleGraphModule},
   utils::task_loop::{Task, TaskResult, TaskType},
 };
@@ -53,8 +52,6 @@ impl Task<TaskContext> for AddTask {
       return Ok(vec![]);
     }
 
-    let side_effect_free = module_declared_side_effect_free(module.as_ref()) == Some(true);
-
     // reuse module if module is already added by other dependency
     if context
       .artifact
@@ -80,7 +77,6 @@ impl Task<TaskContext> for AddTask {
           .module_to_lazy_make
           .record_pending_forwarded_ids(
             module_identifier,
-            side_effect_free,
             &dependencies,
             &context.artifact.module_graph,
           );
@@ -124,7 +120,6 @@ impl Task<TaskContext> for AddTask {
       .module_to_lazy_make
       .record_pending_forwarded_ids(
         module_identifier,
-        side_effect_free,
         &dependencies,
         &context.artifact.module_graph,
       );
