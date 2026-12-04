@@ -1213,7 +1213,22 @@ import classes, { class1, class2 } from './index.module.css';
 - **Type:** `boolean`
 - **Default:** `true`
 
-Controls whether Rspack resolves resource references such as `url('./logo.svg')` in CSS.
+Controls whether Rspack resolves resource references in CSS declarations. For example, `url()` can reference a background image or a font file in an `@font-face` rule. The option also applies to image paths written as strings in `image-set()`.
+
+```css
+.logo {
+  background-image: url('./logo.svg');
+}
+
+.banner {
+  background-image: image-set('./banner.png' 1x, './banner@2x.png' 2x);
+}
+```
+
+- With `url: true` (the default), Rspack resolves paths such as `./logo.svg` relative to the stylesheet. Depending on the [asset module type](/guide/features/asset-module), the generated CSS uses the emitted file’s URL or embeds the asset as a data URL.
+- With `url: false`, Rspack leaves paths such as `./logo.svg` unchanged in the generated CSS and skips bundling the assets referenced by these declarations.
+
+To keep the original paths in `css/auto` modules, set `url` to `false`:
 
 ```js title="rspack.config.mjs"
 export default {
@@ -1227,8 +1242,7 @@ export default {
 };
 ```
 
-- With `url: true`, Rspack resolves `./logo.svg` relative to the stylesheet. Depending on the [asset module type](/guide/features/asset-module), the generated CSS uses the emitted file’s URL or an inline data URL.
-- With `url: false`, the generated CSS keeps the path `./logo.svg`. Rspack skips bundling the image for this reference.
+Stylesheet imports such as `@import url('./theme.css')` have separate options. [`import`](#cssautoimport) controls whether Rspack processes `@import` rules. When enabled, [`resolveImport`](#cssautoresolveimport) lets you choose which imports to resolve.
 
 ### ["css/auto"].resolveImport
 
