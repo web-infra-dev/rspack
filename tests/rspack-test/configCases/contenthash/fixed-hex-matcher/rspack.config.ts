@@ -29,6 +29,8 @@ class TestPlugin {
     const shortReferences = this.mixed ? `:${shortHashes.join(':')}` : '';
     const source = `${prefix}${'z'.repeat(64 * 1024 - 3 - Buffer.byteLength(prefix))}${oldHash}${shortReferences}*/`;
     const denseSource = `${'a'.repeat(160)}${oldHash}f`;
+    const zeroPadding = '\0'.repeat(8);
+    const paddedReferences = `${shortHashes[1]}\0\0:${shortHashes[0]}${zeroPadding}`;
 
     compiler.hooks.thisCompilation.tap('Test', (compilation) => {
       const { RawSource, SourceMapSource } = compiler.webpack.sources;
@@ -63,6 +65,10 @@ class TestPlugin {
               new RawSource(oldHash),
               { contenthash: shortHashes },
             );
+            compilation.emitAsset(
+              'padded.txt',
+              new RawSource(paddedReferences),
+            );
           }
           compilation.emitAsset('dense.txt', new RawSource(denseSource));
           compilation.emitAsset(
@@ -95,6 +101,9 @@ class TestPlugin {
                 .getAsset('short.01234567.012345.txt')
                 ?.source.source(),
             ).toBe(newHash);
+            expect(compilation.getAsset('padded.txt')?.source.source()).toBe(
+              `012345\0\0:01234567${zeroPadding}`,
+            );
           }
           expect(compilation.getAsset(`owned.${newHash}.txt`)).toBeDefined();
           expect(compilation.getAsset('dense.txt')?.source.source()).toBe(

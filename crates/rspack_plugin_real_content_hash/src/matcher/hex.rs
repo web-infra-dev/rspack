@@ -9,12 +9,13 @@ use rustc_hash::FxHashMap;
 use self::shift::ShiftTable;
 use super::{hex_mask, is_lower_hex};
 
-// Buckets are visited in descending length to select the longest exact match
+// Visit widths in descending order to select the longest exact match
 // at each candidate start.
 const HEX_LENGTHS: [usize; 3] = [16, 8, 6];
 
 pub(super) struct HexMatcher {
-  ids: [FxHashMap<u128, usize>; HEX_LENGTHS.len()],
+  ids: FxHashMap<u128, (usize, usize)>,
+  active_buckets: [bool; HEX_LENGTHS.len()],
   longest_bucket: usize,
   shortest_bucket: usize,
   shifts: OnceLock<ShiftTable>,
@@ -25,12 +26,12 @@ impl HexMatcher {
     if patterns.len() < 64 {
       return None;
     }
-    let mut counts = [0; HEX_LENGTHS.len()];
+    let mut active_buckets = [false; HEX_LENGTHS.len()];
     let mut masks = Vec::with_capacity(patterns.len());
     for pattern in patterns {
       let bucket = HEX_LENGTHS.iter().position(|&len| len == pattern.len())?;
       masks.push(hex_byte_set(pattern)?);
-      counts[bucket] += 1;
+      active_buckets[bucket] = true;
     }
     // Start-byte and rare-byte filters both need at most three bytes that
     // cover all patterns. Keep dictionaries with a possible byte prefilter
@@ -45,21 +46,21 @@ impl HexMatcher {
     {
       return None;
     }
-    let longest_bucket = counts.iter().position(|&count| count != 0)?;
-    let shortest_bucket = counts.iter().rposition(|&count| count != 0)?;
-    let mut ids =
-      counts.map(|count| FxHashMap::with_capacity_and_hasher(count, Default::default()));
+    let longest_bucket = active_buckets.iter().position(|&active| active)?;
+    let shortest_bucket = active_buckets.iter().rposition(|&active| active)?;
+    let mut ids = FxHashMap::with_capacity_and_hasher(patterns.len(), Default::default());
     for (index, pattern) in patterns.iter().enumerate() {
       let bucket = HEX_LENGTHS
         .iter()
         .position(|&len| len == pattern.len())
         .expect("hex hash length was checked");
-      ids[bucket]
+      ids
         .entry(hash_key(pattern.as_bytes()))
-        .or_insert(index);
+        .or_insert((index, bucket));
     }
     Some(Self {
       ids,
+      active_buckets,
       longest_bucket,
       shortest_bucket,
       shifts: OnceLock::new(),
@@ -76,13 +77,15 @@ impl HexMatcher {
     start: usize,
     may_match: impl Fn(usize) -> bool,
   ) -> Option<LiteralMatch> {
-    for bucket in self.longest_bucket..=self.shortest_bucket {
-      if !may_match(bucket) || self.ids[bucket].is_empty() {
+    for (bucket, &length) in HEX_LENGTHS.iter().enumerate() {
+      if !may_match(bucket) || !self.active_buckets[bucket] {
         continue;
       }
-      let end = start + HEX_LENGTHS[bucket];
+      let end = start + length;
       if let Some(window) = haystack.get(start..end)
-        && let Some(&pattern) = self.ids[bucket].get(&hash_key(window))
+        && let Some(&(pattern, pattern_bucket)) = self.ids.get(&hash_key(window))
+        // A wider window can contain the zero padding of a shorter key.
+        && pattern_bucket == bucket
       {
         return Some(LiteralMatch {
           pattern,
@@ -135,16 +138,18 @@ impl HexMatcher {
         let block_mask = low | (high << LANES);
         let pairs = block_mask & (block_mask >> 1);
         let fours = pairs & (pairs >> 2);
-        let eights = fours & (fours >> 4);
-        let masks = [
-          (eights & (eights >> 8)) as u16,
-          eights as u16,
-          (fours & (pairs >> 4)) as u16,
-        ];
-        let mut candidates = masks[self.shortest_bucket];
+        // Skip blocks without a run as long as the shortest supported hash.
+        let sixes = (fours & (pairs >> 4)) as u16;
         let first_start = block_start;
         block_start += LANES;
         low = high;
+        if sixes == 0 {
+          dense_blocks = 0;
+          continue;
+        }
+        let eights = fours & (fours >> 4);
+        let masks = [(eights & (eights >> 8)) as u16, eights as u16, sixes];
+        let mut candidates = masks[self.shortest_bucket];
         if candidates == 0 {
           dense_blocks = 0;
           continue;
