@@ -626,13 +626,12 @@ impl ParserAndGenerator for AssetParserAndGenerator {
             let public_path = public_path.render(compilation, &filename).await;
             json_stringify_str(&concat_string!(public_path, original_filename))
           } else {
-            concat_string!(
+            format!(
+              r#"{} + "{}""#,
               generate_context
                 .runtime_template
                 .render_runtime_globals(&RuntimeGlobals::PUBLIC_PATH),
-              r#" + ""#,
-              original_filename,
-              r#"""#
+              original_filename
             )
           };
 
