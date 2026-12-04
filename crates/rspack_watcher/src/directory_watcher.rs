@@ -1,10 +1,7 @@
 #![allow(dead_code)]
 
 use std::{
-  sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
-  },
+  sync::atomic::{AtomicU64, Ordering},
   time::SystemTime,
 };
 
@@ -16,7 +13,6 @@ pub(crate) fn next_scan_id() -> u64 {
 
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 use rspack_util::time::current_time;
-use tokio::sync::Notify;
 
 use crate::{
   FsEventKind,
@@ -31,14 +27,6 @@ pub enum WatcherSubKind {
   File,
   Missing,
   Directory,
-}
-
-#[derive(Clone, Copy)]
-struct ScannedDirContext {
-  initial: bool,
-  within_window: bool,
-  is_file_sub: bool,
-  is_missing_sub: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,13 +57,12 @@ pub struct DirectoryWatcher {
   pub(crate) watching_parent: bool,
   /// True until the first directory scan completes for this directory.
   pub(crate) initial_scan: bool,
+  pub(crate) initial_scan_removed: InternedPathSet,
   pub(crate) scan_id: u64,
   pub(crate) initial_scan_finished: u64,
   pub(crate) scanning: bool,
-  pub(crate) active_target_scans: u32,
   pub(crate) scan_again: bool,
   pub(crate) scan_again_initial: bool,
-  pub(crate) scan_notify: Arc<Notify>,
   pub(crate) live_updated_during_scan: InternedPathSet,
 }
 
@@ -97,13 +84,12 @@ impl DirectoryWatcher {
       parent_watch_targets: Default::default(),
       watching_parent: false,
       initial_scan: true,
+      initial_scan_removed: Default::default(),
       scan_id: next_scan_id(),
       initial_scan_finished: 0,
       scanning: false,
-      active_target_scans: 0,
       scan_again: false,
       scan_again_initial: false,
-      scan_notify: Arc::new(Notify::new()),
       live_updated_during_scan: Default::default(),
     }
   }
@@ -163,6 +149,28 @@ impl DirectoryWatcher {
     })
   }
 
+  pub(crate) fn min_target_start_time(&self, path: &InternedPath) -> Option<u64> {
+    self
+      .watchers
+      .get(path)
+      .into_iter()
+      .flatten()
+      .filter(|sub| matches!(sub.kind, WatcherSubKind::File | WatcherSubKind::Missing))
+      .map(|sub| sub.start_time)
+      .min()
+  }
+
+  pub(crate) fn min_file_start_time(&self, path: &InternedPath) -> Option<u64> {
+    self
+      .watchers
+      .get(path)
+      .into_iter()
+      .flatten()
+      .filter(|sub| sub.kind == WatcherSubKind::File)
+      .map(|sub| sub.start_time)
+      .min()
+  }
+
   pub(crate) fn min_directory_start_time(&self) -> Option<u64> {
     self
       .watchers
@@ -191,51 +199,63 @@ impl DirectoryWatcher {
   pub(crate) fn cancel_scan(&mut self) {
     self.scan_id = next_scan_id();
     self.scanning = false;
-    self.active_target_scans = 0;
     self.scan_again = false;
     self.scan_again_initial = false;
     self.live_updated_during_scan.clear();
-    self.scan_notify.notify_waiters();
   }
 
   pub(crate) fn begin_directory_scan(&mut self) -> u64 {
-    if self.active_target_scans == 0 {
-      self.scan_id = next_scan_id();
-    }
+    self.scan_id = next_scan_id();
     self.scanning = true;
     self.scan_again = false;
     self.scan_again_initial = false;
+    self.live_updated_during_scan.clear();
     self.scan_id
   }
 
-  pub(crate) fn is_scan_active(&self) -> bool {
-    self.scanning || self.active_target_scans > 0
+  pub(crate) fn request_scan_again(&mut self, initial: bool) {
+    if self.scan_again {
+      if !initial {
+        self.scan_again_initial = false;
+      }
+    } else {
+      self.scan_again = true;
+      self.scan_again_initial = initial;
+    }
+  }
+
+  pub(crate) fn finish_directory_scan(
+    &mut self,
+    scan_id: u64,
+    allow_restart: bool,
+  ) -> Option<(u64, bool)> {
+    if !self.matches_scan_id(scan_id) {
+      return None;
+    }
+    if allow_restart && self.scan_again {
+      let next_initial = self.scan_again_initial;
+      let next_id = self.begin_directory_scan();
+      Some((next_id, next_initial))
+    } else {
+      self.scanning = false;
+      self.live_updated_during_scan.clear();
+      if allow_restart && self.initial_scan {
+        self.initial_scan = false;
+        self.initial_scan_removed.clear();
+        self.initial_scan_finished = current_time();
+      }
+      None
+    }
   }
 
   pub(crate) fn record_live_update(&mut self, path: &InternedPath) {
-    if self.is_scan_active() {
+    if self.scanning {
       self.live_updated_during_scan.insert(path.clone());
     }
   }
 
-  pub(crate) fn begin_target_scan(&mut self) {
-    if !self.scanning && self.active_target_scans == 0 {
-      self.live_updated_during_scan.clear();
-    }
-    self.active_target_scans += 1;
-  }
-
   pub(crate) fn matches_scan_id(&self, scan_id: u64) -> bool {
     self.scan_id == scan_id
-  }
-
-  pub(crate) fn finish_target_scan(&mut self, scan_id: u64) {
-    if self.matches_scan_id(scan_id) {
-      self.active_target_scans = self.active_target_scans.saturating_sub(1);
-      if !self.scanning && self.active_target_scans == 0 {
-        self.live_updated_during_scan.clear();
-      }
-    }
   }
 
   pub(crate) fn add_subscription(
@@ -343,6 +363,9 @@ impl DirectoryWatcher {
 
   pub fn set_missing(&mut self, item: &InternedPath, initial: bool) -> bool {
     let norm = normalize_dir_path(item);
+    if self.initial_scan {
+      self.initial_scan_removed.insert(norm.clone());
+    }
     let was_dir = self.directories.remove(&norm);
     if was_dir {
       self.directory_safe_times.remove(&norm);
@@ -386,22 +409,31 @@ impl DirectoryWatcher {
     self.directory_safe_times.clear();
     self.context_files.clear();
     self.removed_times.clear();
+    self.initial_scan_removed.clear();
     removed_dirs
   }
 
-  /// Drop context-only file records when `nested_watching` transitions to false,
-  /// keeping any records still owned by explicit `watchers` or `parent_watch_targets`.
-  pub(crate) fn clear_context_only_records(&mut self) -> Vec<InternedPath> {
+  /// Clear snapshot state when `read_dir` fails during a scan, without canceling
+  /// the active scan loop (`scanning` / `scan_again` / `scan_id`).
+  pub(crate) fn clear_for_unreadable_scan(&mut self) -> Vec<InternedPath> {
+    self.exists_on_disk = false;
+    self.last_watch_event = 0;
     let removed_dirs: Vec<_> = self.directories.drain().collect();
+    self.files.retain(|_, record| {
+      record.clear_present();
+      !record.is_empty()
+    });
     self.directory_safe_times.clear();
-    let context_files = std::mem::take(&mut self.context_files);
-    for path in context_files {
-      if !self.watchers.contains_key(&path) && !self.parent_watch_targets.contains(&path) {
-        self.files.remove(&path);
-      }
-    }
+    self.context_files.clear();
     self.removed_times.clear();
+    self.initial_scan_removed.clear();
+    self.initial_scan = false;
+    self.initial_scan_finished = current_time();
     removed_dirs
+  }
+
+  pub(crate) fn nested_child_dirs(&self) -> Vec<InternedPath> {
+    self.directories.iter().cloned().collect()
   }
 
   pub(crate) fn reset_if_unowned(&mut self, detach_parent: &mut bool) -> bool {
@@ -413,176 +445,208 @@ impl DirectoryWatcher {
     self.directories.clear();
     self.directory_safe_times.clear();
     self.removed_times.clear();
+    self.initial_scan_removed.clear();
     self.last_watch_event = 0;
     self.cancel_scan();
     *detach_parent = std::mem::take(&mut self.watching_parent);
     true
   }
 
-  pub(crate) fn mark_missing_file_target(&mut self, path: &InternedPath) -> bool {
-    let already_absent = self
-      .files
-      .get(path)
-      .is_some_and(|rec| rec.reported == ReportedBaseline::Absent);
-    if already_absent {
-      return false;
-    }
-    let record = self.files.entry(path.clone()).or_default();
-    record.time = None;
-    record.reported = ReportedBaseline::Absent;
-    true
-  }
-
-  pub(crate) fn apply_scanned_directory(
+  pub(crate) fn apply_scan_directory(
     &mut self,
-    path: &InternedPath,
+    dir: &InternedPath,
     birthtime: SystemTime,
     mtime: Option<SystemTime>,
     initial: bool,
-    changed_since: Option<u64>,
-    is_context_scan: bool,
+    min_dir_start_time: Option<u64>,
   ) -> (bool, Option<FsEventKind>) {
-    let is_file_sub = self.has_file_sub(path);
-    let is_missing_sub = self.has_missing_sub(path);
     if let Some(m) = mtime {
       mtime_accuracy(m);
-    } else {
-      mtime_accuracy(birthtime);
     }
-
-    let effective_time = if is_file_sub || is_missing_sub {
-      mtime.map_or(birthtime, |m| m.max(birthtime))
-    } else {
-      birthtime
-    };
-    let within_window = changed_since.is_some_and(|since| mtime_safe_time(effective_time) >= since);
-
-    let ctx = ScannedDirContext {
-      initial,
-      within_window,
-      is_file_sub,
-      is_missing_sub,
-    };
-    if is_context_scan {
-      self.apply_scanned_context_directory(path, birthtime, mtime, ctx)
-    } else {
-      let event = self.apply_scanned_target_directory(path, mtime, ctx);
-      (false, event)
+    let norm = normalize_dir_path(dir);
+    let added = self.set_directory(&norm, birthtime, None, initial);
+    if !added {
+      return (false, None);
     }
+    let safe_time = self
+      .directory_safe_times
+      .get(&norm)
+      .copied()
+      .unwrap_or_else(|| mtime_safe_time(birthtime));
+    let target_fires = self
+      .min_target_start_time(&norm)
+      .or_else(|| {
+        (dir != &norm)
+          .then(|| self.min_target_start_time(dir))
+          .flatten()
+      })
+      .is_some_and(|st| !initial || st <= safe_time);
+    let dir_fires = min_dir_start_time.is_some_and(|st| !initial || st <= safe_time);
+    (
+      true,
+      (target_fires || dir_fires).then_some(FsEventKind::Change),
+    )
   }
 
-  fn apply_scanned_context_directory(
-    &mut self,
-    path: &InternedPath,
-    birthtime: SystemTime,
-    mtime: Option<SystemTime>,
-    ctx: ScannedDirContext,
-  ) -> (bool, Option<FsEventKind>) {
-    let subdir_norm = normalize_dir_path(path);
-    let was_known_dir = self.directories.contains(&subdir_norm);
-    let newly_appeared = !was_known_dir;
-    let same_dir_mtime = was_known_dir
-      && self.files.get(path).is_some_and(|rec| {
-        matches!(rec.reported, ReportedBaseline::Directory(prev) if prev == mtime && prev.is_some())
-      });
-    let dir_changed = if ctx.initial {
-      ctx.within_window
-    } else if ctx.is_missing_sub && !ctx.is_file_sub {
-      newly_appeared
-    } else if newly_appeared {
-      true
-    } else {
-      ctx.within_window && !same_dir_mtime
-    };
-    let baseline_mtime = if dir_changed { mtime } else { None };
-    let added = self.set_directory(&subdir_norm, birthtime, baseline_mtime, ctx.initial);
-    let event = dir_changed.then_some(if ctx.is_missing_sub && !ctx.is_file_sub {
-      FsEventKind::Create
-    } else {
-      FsEventKind::Change
-    });
-    (added, event)
-  }
-
-  fn apply_scanned_target_directory(
-    &mut self,
-    path: &InternedPath,
-    mtime: Option<SystemTime>,
-    ctx: ScannedDirContext,
-  ) -> Option<FsEventKind> {
-    let prev_reported = self.files.get(path).map(|r| r.reported);
-    let was_known_dir = matches!(prev_reported, Some(ReportedBaseline::Directory(_)));
-    let already_reported_dir = matches!(prev_reported, Some(ReportedBaseline::Directory(Some(_))));
-    let dir_changed = !already_reported_dir
-      && (ctx.within_window || (!ctx.initial && !was_known_dir && ctx.is_missing_sub));
-    let record = self.files.entry(path.clone()).or_default();
-    let dir_mtime = match record.reported {
-      ReportedBaseline::Directory(existing) => existing.or(if dir_changed { mtime } else { None }),
-      _ if dir_changed => mtime,
-      _ => None,
-    };
-    record.reported = ReportedBaseline::Directory(dir_mtime);
-    record.time = None;
-    if !dir_changed {
-      return None;
-    }
-    if ctx.is_missing_sub {
-      Some(FsEventKind::Create)
-    } else if ctx.is_file_sub {
-      Some(FsEventKind::Change)
-    } else {
-      None
-    }
-  }
-
-  pub(crate) fn apply_scanned_file(
+  pub(crate) fn apply_scan_file(
     &mut self,
     path: &InternedPath,
     mtime: SystemTime,
     initial: bool,
-    observed: bool,
-    changed_since: Option<u64>,
-    is_context_scan: bool,
+    min_dir_start_time: Option<u64>,
   ) -> Option<FsEventKind> {
-    let is_file_sub = self.has_file_sub(path);
-    let is_missing_sub = self.has_missing_sub(path);
-    let prev_reported = self.files.get(path).map(|rec| rec.reported);
-    let state_updated = self.set_file_time(path, mtime, !observed, true);
-    if is_context_scan {
-      self.context_files.insert(path.clone());
+    let had_old = self.files.get(path).is_some_and(|rec| rec.time.is_some());
+    if !self.set_file_time(path, mtime, initial, true) {
+      return None;
     }
-
     let safe_time = self
       .files
       .get(path)
       .and_then(|rec| rec.time)
-      .map_or_else(|| mtime_safe_time(mtime), |time| time.narrowed().safe_time);
-    let should_emit = if initial {
-      changed_since.is_some_and(|since| safe_time >= since)
+      .map_or_else(|| mtime_safe_time(mtime), |ft| ft.narrowed().safe_time);
+    let target_fires = if !had_old {
+      self
+        .min_target_start_time(path)
+        .is_some_and(|st| !initial || st <= safe_time)
+    } else if !initial {
+      self.has_file_or_missing_sub(path)
     } else {
-      state_updated
+      false
     };
+    let dir_fires = min_dir_start_time.is_some_and(|st| !initial || st <= safe_time);
+    (target_fires || dir_fires).then_some(FsEventKind::Change)
+  }
 
-    if should_emit {
-      let newly_present_file =
-        !initial && is_file_sub && !matches!(prev_reported, Some(ReportedBaseline::Present(_)));
-      let kind = if (is_missing_sub && !is_file_sub) || newly_present_file {
-        FsEventKind::Create
-      } else {
-        FsEventKind::Change
-      };
-      if is_file_sub || is_missing_sub {
-        self.files.entry(path.clone()).or_default().reported = ReportedBaseline::Present(mtime);
-      }
-      Some(kind)
-    } else {
-      if is_file_sub
-        && let Some(record) = self.files.get_mut(path)
-        && !matches!(record.reported, ReportedBaseline::Present(_))
-      {
-        record.reported = ReportedBaseline::Present(mtime);
-      }
-      None
+  pub(crate) fn finish_initial_scan_and_collect_missing(
+    &mut self,
+    seen_paths: &InternedPathSet,
+  ) -> Vec<InternedPath> {
+    let finished_at = current_time();
+    self.initial_scan = false;
+    self.initial_scan_removed.clear();
+    self.initial_scan_finished = finished_at;
+
+    self
+      .watchers
+      .keys()
+      .filter(|path| {
+        *path != &self.path
+          && !seen_paths.contains(*path)
+          && !self.live_updated_during_scan.contains(*path)
+          && self.has_file_sub(path)
+          && !self.has_missing_sub(path)
+          && self
+            .min_file_start_time(path)
+            .is_some_and(|st| st <= finished_at)
+      })
+      .cloned()
+      .collect()
+  }
+
+  pub(crate) fn collect_unreadable_initial_missing(
+    &self,
+    parent_has_missing_for_self: bool,
+  ) -> Vec<InternedPath> {
+    let finished_at = self.initial_scan_finished;
+    let mut missing = Vec::new();
+    if self.has_explicit_directory_sub()
+      && !parent_has_missing_for_self
+      && self
+        .min_directory_start_time()
+        .is_some_and(|st| st <= finished_at)
+    {
+      missing.push(self.path.clone());
     }
+    for path in self.watchers.keys() {
+      if path != &self.path
+        && self.has_file_sub(path)
+        && !self.has_missing_sub(path)
+        && self
+          .min_file_start_time(path)
+          .is_some_and(|st| st <= finished_at)
+      {
+        missing.push(path.clone());
+      }
+    }
+    missing
+  }
+
+  pub(crate) fn check_target_on_attach(
+    &self,
+    target: &InternedPath,
+    kind: WatcherSubKind,
+    start_time: u64,
+  ) -> Option<FsEventKind> {
+    let norm = normalize_dir_path(target);
+    let safe_time = self
+      .files
+      .get(target)
+      .and_then(|rec| rec.time)
+      .map(|ft| ft.narrowed().safe_time)
+      .or_else(|| {
+        (start_time > 1)
+          .then(|| self.directory_safe_times.get(&norm).copied())
+          .flatten()
+      })
+      .unwrap_or(0);
+    if safe_time > 0 {
+      return (start_time > 0 && safe_time >= start_time).then_some(FsEventKind::Change);
+    }
+    if self.initial_scan {
+      return self
+        .initial_scan_removed
+        .contains(&norm)
+        .then_some(FsEventKind::Remove);
+    }
+    if !self.scanning && !self.directories.contains(&norm) {
+      let missing_on_attach = start_time <= self.initial_scan_finished
+        || self
+          .removed_times
+          .get(&norm)
+          .is_some_and(|&recorded_at| start_time <= recorded_at);
+      if missing_on_attach && kind == WatcherSubKind::File && !self.has_missing_sub(target) {
+        return Some(FsEventKind::Remove);
+      }
+    }
+    None
+  }
+
+  pub(crate) fn collect_directory_attach_events(
+    &self,
+    start_time: u64,
+    parent_has_missing_for_self: bool,
+  ) -> Vec<(InternedPath, FsEventKind)> {
+    if !self.exists_on_disk {
+      if !self.scanning && !parent_has_missing_for_self && start_time <= self.initial_scan_finished
+      {
+        return vec![(self.path.clone(), FsEventKind::Remove)];
+      }
+      return Vec::new();
+    }
+    if start_time == 0 {
+      return Vec::new();
+    }
+
+    let mut events = Vec::new();
+    let mut emitted_paths = InternedPathSet::default();
+    for (path, rec) in &self.files {
+      if let Some(ft) = rec.time
+        && ft.narrowed().safe_time >= start_time
+        && emitted_paths.insert(path.clone())
+      {
+        events.push((path.clone(), FsEventKind::Change));
+      }
+    }
+    if start_time > 1 {
+      for (dir, &safe_time) in &self.directory_safe_times {
+        if safe_time >= start_time && emitted_paths.insert(dir.clone()) {
+          events.push((dir.clone(), FsEventKind::Change));
+        }
+      }
+    }
+    if events.is_empty() && self.last_watch_event >= start_time {
+      events.push((self.path.clone(), FsEventKind::Change));
+    }
+    events
   }
 }

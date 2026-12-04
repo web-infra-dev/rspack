@@ -16,13 +16,6 @@ fn intern(path: impl AsRef<Path>) -> InternedPath {
   InternedPath::from(path.as_ref())
 }
 
-fn millis_since_epoch(time: SystemTime) -> u64 {
-  time
-    .duration_since(UNIX_EPOCH)
-    .expect("time after epoch")
-    .as_millis() as u64
-}
-
 fn write_with_mtime(path: &Path, content: &str, mtime: SystemTime) {
   if let Some(parent) = path.parent() {
     fs::create_dir_all(parent).expect("create parent dir");
@@ -80,7 +73,7 @@ async fn retired_scan_completion_does_not_clear_replacement_watcher_live_updates
 
   let h1 = Arc::clone(&harness);
   let r1 = root_p.clone();
-  let first_scan = tokio::spawn(async move { h1.scan_directory(&r1, true, false, None).await });
+  let first_scan = tokio::spawn(async move { h1.scan_directory(&r1, true).await });
   tokio::time::timeout(Duration::from_secs(5), entered[0].notified())
     .await
     .expect("first scan reaches predicate");
@@ -108,7 +101,7 @@ async fn retired_scan_completion_does_not_clear_replacement_watcher_live_updates
 
   let h2 = Arc::clone(&harness);
   let r2 = root_p.clone();
-  let second_scan = tokio::spawn(async move { h2.scan_directory(&r2, true, false, None).await });
+  let second_scan = tokio::spawn(async move { h2.scan_directory(&r2, true).await });
   tokio::time::timeout(Duration::from_secs(5), entered[1].notified())
     .await
     .expect("replacement scan reaches predicate");
@@ -165,7 +158,6 @@ async fn non_initial_context_rescan_does_not_reemit_unchanged_missing_file() {
   let optional_p = intern(&optional);
   let marker_p = intern(&marker);
   let start = SystemTime::now();
-  let start_ms = millis_since_epoch(start);
 
   harness
     .update(
@@ -177,29 +169,23 @@ async fn non_initial_context_rescan_does_not_reemit_unchanged_missing_file() {
     .await
     .expect("register context and missing file");
 
-  let (initial_events, _) = harness
-    .scan_directory(&root_p, true, false, Some(start_ms))
-    .await;
+  let (initial_events, _) = harness.scan_directory(&root_p, true).await;
   assert!(
     !initial_events.iter().any(|(p, _)| p == &optional_p),
     "initial scan must not report aged optional.js"
   );
 
-  let (first_rescan, _) = harness
-    .scan_directory(&root_p, false, false, Some(start_ms))
-    .await;
+  let (first_rescan, _) = harness.scan_directory(&root_p, false).await;
   assert!(
     !first_rescan.iter().any(|(p, _)| p == &optional_p),
-    "first non-initial rescan must not emit spurious Create for unchanged optional.js"
+    "first non-initial rescan must not emit spurious Change for unchanged optional.js"
   );
 
   fs::write(&marker, b"change").expect("write marker");
-  let (second_rescan, _) = harness
-    .scan_directory(&root_p, false, false, Some(start_ms))
-    .await;
+  let (second_rescan, _) = harness.scan_directory(&root_p, false).await;
   assert!(
     !second_rescan.iter().any(|(p, _)| p == &optional_p),
-    "second non-initial rescan must not emit spurious Create for unchanged optional.js"
+    "second non-initial rescan must not emit spurious Change for unchanged optional.js"
   );
   assert!(
     second_rescan
@@ -226,7 +212,7 @@ fn set_dir_modified(path: &Path, mtime: SystemTime) {
 }
 
 #[tokio::test]
-async fn restored_missing_directory_with_preserved_old_mtime_emits_create() {
+async fn restored_missing_directory_with_preserved_old_mtime_emits_change() {
   let tmp = tempfile::tempdir().expect("create tempdir");
   let root = tmp.path().to_path_buf();
   let src = root.join("src");
@@ -236,7 +222,6 @@ async fn restored_missing_directory_with_preserved_old_mtime_emits_create() {
   let aged = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
   tokio::time::sleep(Duration::from_millis(25)).await;
   let start = SystemTime::now();
-  let start_ms = millis_since_epoch(start);
   tokio::time::sleep(Duration::from_millis(25)).await;
 
   fs::create_dir(&restored).expect("create restored directory after start_time");
@@ -260,26 +245,21 @@ async fn restored_missing_directory_with_preserved_old_mtime_emits_create() {
     .await
     .expect("register context and restored missing directory");
 
-  let mut events = harness
-    .scan_directory_tree(delta.added_directories, true, false, Some(start_ms), None)
+  let events = harness
+    .scan_directory_tree(delta.dirs_to_scan, true, None)
     .await;
-  events.extend(
-    harness
-      .scan_added_targets(delta.added_files, delta.added_missing, start)
-      .await,
-  );
 
-  let create_count = events
+  let change_count = events
     .iter()
-    .filter(|(p, kind)| p == &restored_p && *kind == FsEventKind::Create)
+    .filter(|(p, kind)| p == &restored_p && *kind == FsEventKind::Change)
     .count();
   if preserves_newer_birthtime {
     assert_eq!(
-      create_count, 1,
-      "restored missing directory with new birthtime must emit exactly one Create event"
+      change_count, 1,
+      "restored missing directory with new birthtime must emit exactly one Change event"
     );
   } else {
-    assert!(create_count <= 1);
+    assert!(change_count <= 1);
   }
 }
 
@@ -295,6 +275,7 @@ async fn initial_context_scan_notifies_when_missing_dir_already_reported_before_
   let aged = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
   let harness = ScanHarness::new(FsWatcherIgnored::None, false);
   let src_p = intern(&src);
+  let pages_p = intern(&pages);
   let target_p = intern(&target);
 
   let before_start = SystemTime::now();
@@ -308,11 +289,7 @@ async fn initial_context_scan_notifies_when_missing_dir_already_reported_before_
     .await
     .expect("register missing target");
   let initial_missing = harness
-    .scan_added_targets(
-      missing_delta.added_files,
-      missing_delta.added_missing,
-      before_start,
-    )
+    .scan_directory_tree(missing_delta.dirs_to_scan, true, None)
     .await;
   assert!(
     initial_missing.is_empty(),
@@ -321,18 +298,18 @@ async fn initial_context_scan_notifies_when_missing_dir_already_reported_before_
 
   tokio::time::sleep(Duration::from_millis(25)).await;
   let start = SystemTime::now();
-  let start_ms = millis_since_epoch(start);
   tokio::time::sleep(Duration::from_millis(25)).await;
 
   fs::create_dir(&target).expect("create restored directory after start");
   set_dir_modified(&target, aged);
-  let preserves_newer_birthtime = fs::metadata(&target)
-    .and_then(|meta| meta.created())
-    .is_ok_and(|birth| birth >= start);
 
-  let pre_events = harness
-    .scan_added_targets(vec![], vec![target_p.clone()], start)
-    .await;
+  let (rescan_events, _) = harness.scan_directory(&pages_p, false).await;
+  assert!(
+    rescan_events
+      .iter()
+      .any(|(p, kind)| p == &target_p && *kind == FsEventKind::Change),
+    "rescan of pages must notify when missing directory appears"
+  );
 
   harness.reset();
   let ctx_delta = harness
@@ -345,29 +322,15 @@ async fn initial_context_scan_notifies_when_missing_dir_already_reported_before_
     .await
     .expect("register ancestor context");
   let context_events = harness
-    .scan_directory_tree(
-      ctx_delta.added_directories,
-      true,
-      false,
-      Some(start_ms),
-      None,
-    )
+    .scan_directory_tree(ctx_delta.dirs_to_scan, true, None)
     .await;
 
-  if preserves_newer_birthtime {
-    assert!(
-      pre_events
-        .iter()
-        .any(|(p, kind)| p == &target_p && *kind == FsEventKind::Create),
-      "pre-context scan should record Directory(Some(aged)) and emit Create"
-    );
-    assert!(
-      context_events
-        .iter()
-        .any(|(p, kind)| p == &target_p && *kind == FsEventKind::Create),
-      "initial context scan must still notify when missing dir already reported before context watch"
-    );
-  }
+  assert!(
+    context_events
+      .iter()
+      .any(|(p, kind)| p == &target_p && *kind == FsEventKind::Change),
+    "initial ancestor context attach must surface restored dir safe time >= start"
+  );
 }
 
 #[tokio::test]
@@ -396,7 +359,7 @@ async fn adding_parent_context_does_not_replay_retained_file_modified_before_sec
     .await
     .expect("register initial entry file");
   let initial_events = harness
-    .scan_added_targets(first.added_files, first.added_missing, first_start)
+    .scan_directory_tree(first.dirs_to_scan, true, None)
     .await;
   assert!(
     initial_events
@@ -416,27 +379,15 @@ async fn adding_parent_context_does_not_replay_retained_file_modified_before_sec
     .await
     .expect("add parent catalog context");
   assert!(second.added_files.is_empty());
-
-  let second_start_ms = millis_since_epoch(second_start);
-  let context_events = harness
-    .scan_directory_tree(
-      second.added_directories,
-      true,
-      false,
-      Some(second_start_ms),
-      None,
-    )
-    .await;
+  assert!(second.dirs_to_scan.is_empty());
   assert!(
-    !context_events.iter().any(|(p, _)| p == &entry_p),
-    "initial parent context scan must not replay retained entry.js modified before second_start"
+    !second.attach_events.iter().any(|(p, _)| p == &entry_p),
+    "attaching parent context must not replay retained entry.js modified before second_start"
   );
 
   tokio::time::sleep(Duration::from_millis(10)).await;
   fs::write(&entry, "real edit").expect("write real edit");
-  let (control_events, _) = harness
-    .scan_directory(&catalog_p, false, true, Some(second_start_ms))
-    .await;
+  let (control_events, _) = harness.scan_directory(&catalog_p, false).await;
   assert!(
     control_events
       .iter()
@@ -498,7 +449,7 @@ async fn recovery_scan_does_not_remove_file_created_and_subscribed_during_scan()
     .await
     .expect("register switch and absent generated context");
   let _ = harness
-    .scan_directory_tree(initial.added_directories, true, false, None, None)
+    .scan_directory_tree(initial.dirs_to_scan, true, None)
     .await;
 
   fs::rename(&ready, &generated).expect("materialize generated directory");
@@ -506,7 +457,7 @@ async fn recovery_scan_does_not_remove_file_created_and_subscribed_during_scan()
   let root_scan = generated_p.clone();
   let recovery = tokio::spawn(async move {
     h_scan
-      .scan_directory_tree(vec![root_scan], false, true, None, None)
+      .scan_directory_tree(vec![root_scan], false, None)
       .await
   });
 
@@ -525,13 +476,14 @@ async fn recovery_scan_does_not_remove_file_created_and_subscribed_during_scan()
     )
     .await
     .expect("subscribe generated/new.js while retaining generated context");
-  let _ = harness
-    .scan_added_targets(
-      rebuild_delta.added_files,
-      rebuild_delta.added_missing,
-      start,
-    )
-    .await;
+  assert!(rebuild_delta.dirs_to_scan.is_empty());
+  assert!(
+    !rebuild_delta
+      .attach_events
+      .iter()
+      .any(|(path, kind)| path == &new_file_p && *kind == FsEventKind::Remove),
+    "attach during active scan must not emit premature Remove"
+  );
 
   release.notify_one();
   let recovery_events = tokio::time::timeout(Duration::from_secs(4), recovery)
@@ -549,20 +501,16 @@ async fn recovery_scan_does_not_remove_file_created_and_subscribed_during_scan()
 
   tokio::time::sleep(Duration::from_millis(60)).await;
   fs::write(&new_file, "real edit").expect("edit generated/new.js");
-  let (edit_events, _) = harness
-    .scan_directory(&generated_p, false, true, None)
-    .await;
+  let (edit_events, _) = harness.scan_directory(&generated_p, false).await;
   assert!(
     edit_events
       .iter()
-      .any(|(path, kind)| path == &new_file_p && *kind != FsEventKind::Remove),
+      .any(|(path, kind)| path == &new_file_p && *kind == FsEventKind::Change),
     "subsequent edit to generated/new.js must be reported: {edit_events:?}"
   );
 
   fs::remove_file(&new_file).expect("remove generated/new.js");
-  let (delete_events, _) = harness
-    .scan_directory(&generated_p, false, true, None)
-    .await;
+  let (delete_events, _) = harness.scan_directory(&generated_p, false).await;
   assert!(
     delete_events
       .iter()

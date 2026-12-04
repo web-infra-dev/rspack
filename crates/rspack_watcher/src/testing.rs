@@ -175,6 +175,8 @@ pub struct ScanDelta {
   pub added_files: Vec<InternedPath>,
   pub added_directories: Vec<InternedPath>,
   pub added_missing: Vec<InternedPath>,
+  pub dirs_to_scan: Vec<InternedPath>,
+  pub attach_events: Vec<(InternedPath, FsEventKind)>,
 }
 
 pub struct DirectoryScanState {
@@ -186,7 +188,7 @@ pub struct DirectoryScanState {
   pub initial_scan: bool,
   pub scan_id: u64,
   pub directories: Vec<InternedPath>,
-  pub context_files: Vec<InternedPath>,
+  pub files: Vec<InternedPath>,
 }
 
 #[derive(Default)]
@@ -242,6 +244,8 @@ impl ScanHarness {
       added_files: delta.added_files,
       added_directories: delta.added_directories,
       added_missing: delta.added_missing,
+      dirs_to_scan: delta.dirs_to_scan,
+      attach_events: delta.attach_events,
     })
   }
 
@@ -249,24 +253,14 @@ impl ScanHarness {
     &self,
     dir: &InternedPath,
     initial: bool,
-    observed: bool,
-    changed_since: Option<u64>,
   ) -> (Vec<(InternedPath, FsEventKind)>, Vec<InternedPath>) {
-    let out = crate::scan::scan_directory(
-      &self.state.manager,
-      dir,
-      initial,
-      observed,
-      changed_since,
-      &[],
-    )
-    .await;
+    let out = crate::scan::scan_directory(&self.state.manager, dir, initial, &[]).await;
     let events = out
       .events
       .into_iter()
       .map(|event| (event.path, event.kind))
       .collect();
-    let child_dirs = out.child_dirs.into_iter().map(|(child, _)| child).collect();
+    let child_dirs = out.child_dirs.into_iter().map(|child| child.dir).collect();
     (events, child_dirs)
   }
 
@@ -274,32 +268,10 @@ impl ScanHarness {
     &self,
     roots: Vec<InternedPath>,
     initial: bool,
-    observed: bool,
-    changed_since: Option<u64>,
     watch_recorder: Option<&WatchOrderRecorder>,
   ) -> Vec<(InternedPath, FsEventKind)> {
     let hook = watch_recorder.map(|rec| rec as &dyn crate::scan::DirWatchHook);
-    crate::scan::scan_directory_tree(
-      &self.state.manager,
-      roots,
-      initial,
-      observed,
-      changed_since,
-      hook,
-    )
-    .await
-    .into_iter()
-    .map(|event| (event.path, event.kind))
-    .collect()
-  }
-
-  pub async fn scan_added_targets(
-    &self,
-    added_files: Vec<InternedPath>,
-    added_missing: Vec<InternedPath>,
-    start_time: SystemTime,
-  ) -> Vec<(InternedPath, FsEventKind)> {
-    crate::scan::scan_added_targets(&self.state.manager, added_files, added_missing, start_time)
+    crate::scan::scan_directory_tree(&self.state.manager, roots, initial, hook)
       .await
       .into_iter()
       .map(|event| (event.path, event.kind))
@@ -337,7 +309,12 @@ impl ScanHarness {
       initial_scan: dw.initial_scan,
       scan_id: dw.scan_id,
       directories: dw.directories.iter().cloned().collect(),
-      context_files: dw.context_files.iter().cloned().collect(),
+      files: dw
+        .files
+        .iter()
+        .filter(|(_, rec)| rec.time.is_some())
+        .map(|(path, _)| path.clone())
+        .collect(),
     })
   }
 }
