@@ -1,4 +1,5 @@
 import binding from '@rspack/binding';
+import { minStage } from '@rspack/lite-tapable';
 import { tryRunOrWebpackError } from '../lib/HookWebpackError';
 import type { Module } from '../Module';
 import {
@@ -557,9 +558,22 @@ export const createCompilationHooksRegisters: CreatePartialRegisters<
 
       function (queried) {
         return async function () {
+          // Match webpack's dependency collection between afterProcessAssets
+          // and afterSeal. Each child has already collected its own children.
+          if (queried.stageRange[0] === minStage) {
+            const compilation = getCompiler().__internal__get_compilation()!;
+            for (const child of compilation.children) {
+              compilation.fileDependencies.addAll(child.fileDependencies);
+              compilation.contextDependencies.addAll(child.contextDependencies);
+              compilation.missingDependencies.addAll(child.missingDependencies);
+              compilation.buildDependencies.addAll(child.buildDependencies);
+            }
+          }
           return queried.promise();
         };
       },
+
+      () => getCompiler().__internal__get_compilation()!.children.length > 0,
     ),
   };
 };

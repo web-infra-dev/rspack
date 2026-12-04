@@ -12,6 +12,7 @@ type CreateHookRegisterTaps = <T, R, A>(
   registerKind: binding.RegisterJsTapKind,
   getHook: () => liteTapable.Hook<T, R, A>,
   createTap: (queried: liteTapable.QueriedHook<T, R, A>) => any,
+  isFirstStageUsed?: () => boolean,
 ) => (stages: number[]) => binding.JsTap[];
 
 // type CompilationRegisterJsTapKeys = `registerCompilation${string}Taps`;

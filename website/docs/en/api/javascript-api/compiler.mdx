@@ -235,6 +235,8 @@ function createChildCompiler(
 
 Runs the child compiler, performing a complete compilation and generating assets.
 
+During sealing, the parent compilation collects `fileDependencies`, `contextDependencies`, `missingDependencies`, and `buildDependencies` from its completed child compilations after `afterProcessAssets` and before `afterSeal`. Inside the `runAsChild` callback, read these sets from the child compilation passed to the callback.
+
 ```ts
 function runAsChild(
   callback(

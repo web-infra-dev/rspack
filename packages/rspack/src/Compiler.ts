@@ -1067,12 +1067,8 @@ class Compiler {
 
   #updateNonSkippableRegisters() {
     const kinds: binding.RegisterJsTapKind[] = [];
-    for (const { getHook, getHookMap, registerKind } of Object.values(
-      this.#registers!,
-    )) {
-      const get = getHook ?? getHookMap;
-      const hookOrMap = get();
-      if (hookOrMap.isUsed()) {
+    for (const { isUsed, registerKind } of Object.values(this.#registers!)) {
+      if (isUsed()) {
         kinds.push(registerKind);
       }
     }
@@ -1113,12 +1109,14 @@ class Compiler {
     registerKind: binding.RegisterJsTapKind,
     getHook: () => liteTapable.Hook<T, R, A>,
     createTap: (queried: liteTapable.QueriedHook<T, R, A>) => any,
+    isFirstStageUsed?: () => boolean,
   ): (stages: number[]) => binding.JsTap[] {
     const that = new WeakRef(this);
     const getTaps = (stages: number[]) => {
       const compiler = that.deref()!;
       const hook = getHook();
-      if (!hook.isUsed()) return [];
+      const firstStageUsed = isFirstStageUsed?.() ?? false;
+      if (!firstStageUsed && !hook.isUsed()) return [];
       const breakpoints = [
         liteTapable.minStage,
         ...stages,
@@ -1130,7 +1128,7 @@ class Compiler {
         const to = breakpoints[i + 1];
         const stageRange = [from, to] as const;
         const queried = hook.queryStageRange(stageRange);
-        if (!queried.isUsed()) continue;
+        if (!queried.isUsed() && !(i === 0 && firstStageUsed)) continue;
         jsTaps.push({
           function: createTap(queried),
           stage: liteTapable.safeStage(from + 1),
@@ -1140,7 +1138,7 @@ class Compiler {
       return jsTaps;
     };
     getTaps.registerKind = registerKind;
-    getTaps.getHook = getHook;
+    getTaps.isUsed = () => getHook().isUsed() || isFirstStageUsed?.() === true;
     return getTaps;
   }
 
@@ -1179,7 +1177,7 @@ class Compiler {
       return jsTaps;
     };
     getTaps.registerKind = registerKind;
-    getTaps.getHookMap = getHookMap;
+    getTaps.isUsed = () => getHookMap().isUsed();
     return getTaps;
   }
 
