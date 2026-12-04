@@ -160,6 +160,8 @@ Performs cross-module inline optimization for:
 
 2. Exported TypeScript enums that collected by [`builtin:swc-loader collectTypeScriptInfo.exportedEnum`](/guide/builtin-loaders/swc-loader#collecttypescriptinfoexportedenum)
 
+This option also lets Rspack fold branches in ES modules when it can prove that a local boolean binding still has its initial value. This works with minification disabled.
+
 This optimization helps reduce bundle size and can improve runtime performance.
 
 A common use case is with `constants.js` files:

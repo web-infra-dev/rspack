@@ -65,6 +65,23 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for DefineParserPlugin {
         .value_dependencies
         .insert(VALUE_DEP_MAIN.to_string(), value.clone());
     }
+
+    // Expression replacements can introduce writes that are absent from the
+    // module's semantic reference table, including writes in a hoisted function.
+    let expression_roots = &self.walk_data.expression_roots;
+    if !expression_roots.is_empty()
+      && parser.can_track_local_booleans()
+      && (["import", "this", "new"]
+        .iter()
+        .any(|root| expression_roots.contains(*root))
+        || parser
+          .ast
+          .semantic
+          .iter_references()
+          .any(|entry| expression_roots.contains(parser.ast.ast.get_utf8(entry.reference.name))))
+    {
+      parser.disable_local_boolean_folding();
+    }
     None
   }
 
