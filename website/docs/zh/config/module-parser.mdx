@@ -1304,10 +1304,7 @@ export default {
 
 `customIdents` 控制 Rspack 是否重命名 CSS Module 中的计数器样式名和视图过渡名称。
 
-- 用 `@counter-style` 定义计数器样式，然后在 `list-style-type` 或 `list-style` 中引用它。
-- 视图过渡可以在 `view-transition-name`、`view-transition-class` 和 `view-transition-group` 中使用自定义名称。例如，`view-transition-name` 可以取名为 `hero` 或 `--hero`，两种写法都由 `customIdents` 控制。
-
-下面的 `thumbs` 样式用 👍 作为列表标记。以项目 `app` 为例，在开发模式下，Rspack 会给 `thumbs` 加上前缀，并在列表中使用这个新名称。
+默认情况下，Rspack 会重命名用 `@counter-style` 定义的样式，并更新同一模块中 `list-style` 或 `list-style-type` 对它的引用。以项目 `app` 为例，在开发模式下，下面两处 `thumbs` 都会加上相同的前缀。
 
 ```diff title="list.module.css"
 -@counter-style thumbs {
@@ -1322,7 +1319,7 @@ export default {
  }
 ```
 
-如果要在其他样式表中沿用 `list-style-type: thumbs`，可以将 `customIdents` 设为 `false`。
+如果需要在其他样式表中使用 `list-style-type: thumbs`，可以将 `customIdents` 设为 `false`，保留计数器样式的原名。
 
 ```js title="rspack.config.mjs"
 export default {
@@ -1335,6 +1332,8 @@ export default {
   },
 };
 ```
+
+`view-transition-name`、`view-transition-class` 和 `view-transition-group` 都接受自定义名称（[`<custom-ident>`](https://www.w3.org/TR/css-values-4/#custom-idents)），`hero` 和 `--hero` 都是合法的写法。启用 `customIdents` 时，Rspack 会把 `view-transition-name: --hero` 和 `::view-transition-old(--hero)` 中的 `--hero` 替换为同一个名称。将此选项设为 `false` 即可保留原名。
 
 ### ["css/auto"].container
 
@@ -1366,12 +1365,9 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `true`
 
-`dashedIdents` 控制 Rspack 是否重命名 CSS Module 中必须以 `--` 开头的名称，例如自定义属性名和字体调色板名。
+`dashedIdents` 控制 Rspack 是否重命名 CSS Module 中声明的自定义属性和字体调色板。两者的名称都必须以 `--` 开头（[`<dashed-ident>`](https://www.w3.org/TR/css-values-4/#dashed-idents)）。
 
-- 用 `--accent: red` 声明自定义属性，用 `var(--accent)` 读取它的值。如果还用 `@property --accent` 注册了这个属性，Rspack 也会更新注册时使用的名称。
-- 用 `@font-palette-values --brand` 定义字体调色板，再用 `font-palette: --brand` 应用它。
-
-以项目 `app` 为例，`button.module.css` 在开发模式下的编译结果如下。
+以项目 `app` 为例，在开发模式下，Rspack 会给模块中声明的 `--accent` 加上前缀，并更新 `var(--accent)` 中的引用。模块只读取了 `--surface`，因此这个名称会保留原样。
 
 ```diff title="button.module.css"
  button {
@@ -1383,7 +1379,11 @@ export default {
  }
 ```
 
-Rspack 会同时更新 `--accent` 的声明和引用。模块中只读取了 `--surface`，因此它会保留原名。如果其他样式表或 JavaScript 代码也需要使用 `--accent` 这个名字，可以将 `dashedIdents` 设为 `false`。
+如果还在同一模块中用 `@property` 注册了 `--accent`，Rspack 也会更新这条规则中的属性名。
+
+如果用 `@font-palette-values --brand` 定义了调色板，Rspack 会在生成的名称中保留 `--` 前缀，并更新 `font-palette` 中对它的引用，包括 `palette-mix()` 中的引用。
+
+如果需要在 JavaScript 中设置 `--accent`，或在其他样式表中使用 `font-palette: --brand`，可以将 `dashedIdents` 设为 `false`，保留这些名称。
 
 ```js title="rspack.config.mjs"
 export default {
@@ -1396,8 +1396,6 @@ export default {
   },
 };
 ```
-
-锚点和时间线的名称也以 `--` 开头。在 Rspack 2.3.6 中，无论这个选项如何设置，`anchor-name`、`scroll-timeline-name` 和 `view-timeline-name` 中的名称都会保留原样。
 
 ### ["css/auto"].function
 
