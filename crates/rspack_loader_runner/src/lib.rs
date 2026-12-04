@@ -16,8 +16,7 @@ pub use content::{
 pub use context::{LoaderContext, LoaderDependencies, State};
 pub use filter::LoaderFilter;
 pub use loader::{
-  DisplayWithSuffix, JavaScriptExecutionMode, Loader, LoaderExecutionKind, LoaderItem,
-  ResourceParsedData, parse_resource,
+  DisplayWithSuffix, Loader, LoaderExecutionKind, LoaderItem, ResourceParsedData, parse_resource,
 };
 pub use metadata::{LoaderCacheMetadata, LoaderMetadata, LoaderMetadataList};
 pub use plugin::LoaderRunnerPlugin;
