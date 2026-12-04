@@ -1073,7 +1073,7 @@ export default {
 
 <ApiMeta stability={Stability.Deprecated} />
 
-> 已废弃：请改用 `parallel: true` 并通过 [`rspack.setGlobalOptions({ workerPool: { maxWorkers } })`](/api/javascript-api/#rspacksetglobaloptions) 进行配置。`RSPACK_LOADER_WORKER_THREADS` 环境变量也仍作为回退选项支持。
+> 已废弃：请改用 `parallel: true`，并通过 [`rspack.setGlobalOptions({ workerPool: { maxWorkers } })`](/api/javascript-api/#rspacksetglobaloptions) 配置全局的 JavaScript worker pool，也可以使用 `RSPACK_LOADER_WORKER_THREADS` 环境变量。
 
 - **类型：** `number`
 - **默认值：** `Math.max(os.cpus().length - 1, 1)`

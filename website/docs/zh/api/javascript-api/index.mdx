@@ -1,9 +1,14 @@
+---
+description: 'Rspack JavaScript API 总览，涵盖编译器创建、监听模式、统计信息访问与编程式构建流程。'
+---
+
 import Attribution from '@components/Attribution';
 import { Collapse, CollapsePanel } from '@components/Collapse';
 import { Tab, Tabs, PackageManagerTabs } from '@theme';
 import { Stability } from '@components/ApiMeta';
 import CompilerType from '../../types/compiler.mdx';
 import WatchingType from '../../types/watching.mdx';
+import StatsType from '../../types/stats.mdx';
 
 # JavaScript API
 
@@ -120,6 +125,8 @@ rspack.setGlobalOptions({
 - `.watch(watchOptions, handler)`
 
 通常情况下，仅会创建一个主要 `Compiler` 实例，虽然可以创建一些子 compiler 来代理到特定任务。`Compiler` 基本上只是执行最低限度的功能，以维持生命周期运行的功能。它将所有的加载、打包和写入工作，都委托到注册过的插件上。
+
+`Compiler` 实例上的 `hooks` 属性，用于将一个插件注册到 `Compiler` 的生命周期中的所有钩子事件上。Rspack 使用 [`RspackOptionsApply`](https://github.com/web-infra-dev/rspack/blob/main/packages/rspack/src/rspackOptionsApply.ts) 来配置 `Compiler` 实例以及所有内置插件。
 
 > 关于 Compiler 的更多细节请参考 [Compiler API](/api/javascript-api/compiler)。
 
