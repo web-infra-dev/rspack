@@ -285,8 +285,8 @@ pub fn make_paths_relative(context: &str, identifier: &str) -> String {
 
 pub fn strip_zero_width_space_for_fragment(s: &str) -> Cow<'_, str> {
   let s = s.cow_replace("\u{200b}#", "#");
-  if s.contains("\0#") {
-    return Cow::Owned(s.replace("\0#", "#"));
+  if let Cow::Owned(unescaped) = s.cow_replace("\0#", "#") {
+    return Cow::Owned(unescaped);
   }
   s
 }
