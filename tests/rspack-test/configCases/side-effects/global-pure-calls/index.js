@@ -17,6 +17,9 @@ import { value as mapSpread } from "./map-spread";
 import { value as urlSearchParams } from "./url-search-params";
 import { value as mathCustom } from "./math-custom";
 import { value as innerGraph } from "./inner-graph";
+import { value as patternDefault } from "./pattern-default";
+import { value as patternKey } from "./pattern-key";
+import { value as switchCase } from "./switch-case";
 
 const content = fs.readFileSync(__filename, "utf-8");
 
@@ -73,6 +76,17 @@ it("should keep globals that run user code", () => {
 	}
 });
 
+it("should keep destructuring declarations and switch case tests", () => {
+	expect([patternDefault, patternKey, switchCase]).toEqual([42, 42, 42]);
+	for (const module of [
+		"./pattern-default",
+		"./pattern-key",
+		"./switch-case"
+	]) {
+		expect(content).toContain(module + ".js");
+	}
+});
+
 it("should preserve all expected side effects including innerGraph", () => {
 	expect(innerGraph()).toBe(42);
 	expect(effects).toEqual([
@@ -89,6 +103,9 @@ it("should preserve all expected side effects including innerGraph", () => {
 		"set-iterable",
 		"map-spread",
 		"url-search-params",
-		"inner-graph"
+		"inner-graph",
+		"pattern-default",
+		"pattern-key",
+		"switch-case"
 	]);
 });
