@@ -3896,6 +3896,8 @@ dependencies = [
 name = "rspack_allocative_testing"
 version = "0.103.6"
 dependencies = [
+ "bytes",
+ "bytes-str",
  "cow-utils",
  "hashlink",
  "indexmap",
