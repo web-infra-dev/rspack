@@ -305,13 +305,9 @@ impl ModuleToLazyMake {
   pub fn record_pending_forwarded_ids(
     &mut self,
     module: ModuleIdentifier,
-    side_effect_free: bool,
     dependencies: &[DependencyRef],
     module_graph: &ModuleGraph,
   ) {
-    if !side_effect_free {
-      return;
-    }
     if self
       .modules
       .get(&module)

@@ -163,6 +163,30 @@ In this case:
 - ❌ `Button` is not a named export in the barrel file—it's from `export * from './Button'`
 - ❌ Rspack must build `./Button.js` and potentially all other star re-exports to find which module exports `Button`
 
+### Nested barrel files
+
+When an imported name is not found in the barrel's named exports, Rspack builds the star re-exported modules but only requests the names that were not found from them. If a star re-exported module is itself a side-effect-free barrel file, lazy barrel applies to it as well, so its unused re-exports are still skipped.
+
+```js title="components/index.js (barrel file)"
+export * from './Button';
+export * from './forms';
+```
+
+```js title="components/forms/index.js (barrel file)"
+export { Input } from './Input';
+export { Select } from './Select';
+```
+
+```js title="src/index.js"
+import { Input } from './components';
+console.log(Input);
+```
+
+In this case:
+
+- ❌ `Button.js` and `forms/index.js` are built to find which module exports `Input`
+- ✅ Only `Input` is requested from `forms/index.js`, so `Input.js` is built and `Select.js` is skipped
+
 ## FAQ
 
 ### 1. Does lazy barrel support CommonJS?
