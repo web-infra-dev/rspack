@@ -16,6 +16,7 @@ use crate::{
 
 #[derive(Debug, Clone, Copy)]
 struct DashedAtRuleSpec {
+  allow_device_cmyk: bool,
   kind: LocalIdentKind,
   dashed_message: &'static str,
   open_brace_message: &'static str,
@@ -23,7 +24,11 @@ struct DashedAtRuleSpec {
 }
 
 enum AtRuleModeWrapper {
-  Name { token: Token, is_function: bool },
+  Name {
+    token: Token,
+    had_colon: bool,
+    is_function: bool,
+  },
   Invalid,
 }
 
@@ -155,6 +160,9 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       "@container" => AtRuleKind::Container,
       "@counter-style" => AtRuleKind::CounterStyle,
       "@font-palette-values" => AtRuleKind::FontPaletteValues,
+      "@view-transition" => AtRuleKind::ViewTransition,
+      "@position-try" => AtRuleKind::PositionTry,
+      "@color-profile" => AtRuleKind::ColorProfile,
       _ if name.strip_prefix('@').and_then(strip_vendor_prefix) == Some("keyframes") => {
         AtRuleKind::Keyframes
       }
@@ -206,16 +214,32 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   fn dashed_at_rule_spec(kind: AtRuleKind) -> Option<DashedAtRuleSpec> {
     match kind {
       AtRuleKind::Property => Some(DashedAtRuleSpec {
+        allow_device_cmyk: false,
         kind: LocalIdentKind::Var,
         dashed_message: "Expected starts with '--' during parsing of '@property'",
         open_brace_message: "Expected '{' during parsing of '@property'",
         pure_global_message: "'@property :global' is not allowed in pure mode",
       }),
       AtRuleKind::FontPaletteValues => Some(DashedAtRuleSpec {
+        allow_device_cmyk: false,
         kind: LocalIdentKind::FontPalette,
         dashed_message: "Expected starts with '--' during parsing of '@font-palette-values'",
         open_brace_message: "Expected '{' during parsing of '@font-palette-values'",
         pure_global_message: "'@font-palette-values :global' is not allowed in pure mode",
+      }),
+      AtRuleKind::PositionTry => Some(DashedAtRuleSpec {
+        allow_device_cmyk: false,
+        kind: LocalIdentKind::PositionTry,
+        dashed_message: "Expected starts with '--' during parsing of '@position-try'",
+        open_brace_message: "Expected '{' during parsing of '@position-try'",
+        pure_global_message: "'@position-try :global' is not allowed in pure mode",
+      }),
+      AtRuleKind::ColorProfile => Some(DashedAtRuleSpec {
+        allow_device_cmyk: true,
+        kind: LocalIdentKind::ColorProfile,
+        dashed_message: "Expected starts with '--' during parsing of '@color-profile'",
+        open_brace_message: "Expected '{' during parsing of '@color-profile'",
+        pure_global_message: "'@color-profile :global' is not allowed in pure mode",
       }),
       _ => None,
     }
@@ -231,6 +255,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     if first.kind != TokenKind::Colon {
       return Some(AtRuleModeWrapper::Name {
         token: first,
+        had_colon: false,
         is_function: false,
       });
     }
@@ -276,6 +301,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     }
     Some(AtRuleModeWrapper::Name {
       token: stream.next_parser_token().token,
+      had_colon: true,
       is_function,
     })
   }
@@ -329,6 +355,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   ) -> Option<()> {
     let AtRuleModeWrapper::Name {
       token: name_token,
+      had_colon,
       is_function,
     } = self.enter_at_rule_mode_wrapper(stream, spec.pure_global_message, spec.dashed_message)?
     else {
@@ -337,6 +364,18 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
 
     let start = name_token.range.start;
     let end = name_token.range.end;
+    if !is_function
+      && !had_colon
+      && spec.allow_device_cmyk
+      && name_token.kind == TokenKind::Ident
+      && stream
+        .slice(start, end)?
+        .eq_ignore_ascii_case("device-cmyk")
+    {
+      self.expect_at_rule_open_brace(stream, spec.open_brace_message);
+      return Some(());
+    }
+
     let raw_name = stream.slice(start, end)?;
     let name_start = if name_token.kind == TokenKind::Ident {
       dashed_ident_name_start(raw_name)
@@ -374,6 +413,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     let AtRuleModeWrapper::Name {
       token: name_token,
       is_function,
+      ..
     } = self.enter_at_rule_mode_wrapper(
       stream,
       "'@keyframes :global' is not allowed in pure mode",
@@ -486,6 +526,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     let AtRuleModeWrapper::Name {
       token: name_token,
       is_function,
+      ..
     } = self.enter_at_rule_mode_wrapper(
       stream,
       "'@function :global' is not allowed in pure mode",

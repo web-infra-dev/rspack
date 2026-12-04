@@ -1203,7 +1203,7 @@ export type CssModuleParserOptions = {
 
   /**
    * Enable/disable renaming of [`<custom-ident>`](https://www.w3.org/TR/css-values-4/#custom-idents)
-   * identifiers, for example `@counter-style` and `view-transition-name`.
+   * identifiers, for example `@counter-style`, CSS counters, and `view-transition-name`.
    * `animation`, `container`, and `grid` are controlled by separate options.
    * @default true
    */
@@ -1211,7 +1211,8 @@ export type CssModuleParserOptions = {
 
   /**
    * Enable/disable renaming of [`<dashed-ident>`](https://www.w3.org/TR/css-values-4/#dashed-idents)
-   * identifiers, for example CSS custom properties (`--*`), `@property`, and `@font-palette-values`.
+   * identifiers, for example CSS custom properties (`--*`), `@property`, `@font-palette-values`,
+   * `anchor-name`, `@position-try`, and `scroll-timeline-name`.
    * `function` is controlled by a separate option.
    * @default true
    */

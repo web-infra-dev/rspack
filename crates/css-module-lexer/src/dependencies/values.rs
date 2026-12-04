@@ -3,8 +3,9 @@ use super::{
   at_rules::{ImportDataLayer, ImportDataSupports, ImportPreludeNode},
   is_ascii_keyword, preceding_comment_range,
   properties::{
-    PropertyKind, is_reserved_container_ident, is_reserved_grid_ident,
-    is_reserved_view_transition_ident, parse_grid_template_area_ranges,
+    PropertyKind, is_reserved_container_ident, is_reserved_counter_ident,
+    is_reserved_counter_style_ident, is_reserved_grid_ident, is_reserved_view_transition_ident,
+    normalize_keyword, parse_grid_template_area_ranges,
   },
   state::{
     BalancedItem, BalancedItemKind, DeclarationPhase, PureSelectorState, ScanContext, Scope,
@@ -12,7 +13,9 @@ use super::{
 };
 use crate::{
   HandleWarning, Lexer, Pos,
-  css_syntax::{dashed_ident_name, dashed_ident_name_start},
+  css_syntax::{
+    MAX_CSS_KEYWORD_LEN, dashed_ident_name, dashed_ident_name_start, decode_css_keyword,
+  },
   dependency_types::{Dependency, LocalIdentKind, Range, UrlRangeKind, Warning, WarningKind},
   lexer::{FunctionKind, TokenFlags, TokenKind, TokenStream},
 };
@@ -389,8 +392,8 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       item.magic_comments = preceding_comment_range(stream.slice_trusted(0, start));
     }
     let magic_comments = item.magic_comments;
-    let at_import_top_level =
-      matches!(self.scope, Scope::InAtImport(_)) && self.balanced.is_empty();
+    let at_top_level = self.balanced.is_empty();
+    let at_import_top_level = matches!(self.scope, Scope::InAtImport(_)) && at_top_level;
     self.balanced.push(item, self.mode_data.as_mut());
 
     if let Scope::InAtImport(ref mut import_data) = self.scope {
@@ -452,6 +455,39 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
             ident_name,
             Range::new(start, end - 1),
           );
+        }
+      }
+      FunctionKind::Inherit
+        if matches!(self.scope, Scope::TopLevel | Scope::InBlock)
+          && self.is_active_local_mode() =>
+      {
+        let next = stream.peek_significant_skipping_comments(true).token;
+        if next.kind == TokenKind::Ident
+          && let Some(ident) = stream.slice(next.range.start, next.range.end)
+          && let Some(var_name) = dashed_ident_name(ident)
+        {
+          stream.next_parser_token();
+          self.push_local_ident(LocalIdentKind::Var, var_name, next.range);
+        }
+      }
+      FunctionKind::Other
+        if self.scan_context == ScanContext::SpecialValue(PropertyKind::Counter)
+          && at_top_level
+          && self.is_active_local_mode() =>
+      {
+        let mut normalized = [0; MAX_CSS_KEYWORD_LEN];
+        if decode_css_keyword(stream.slice_trusted(start, end - 1), &mut normalized)
+          == Some("reversed")
+        {
+          let next = stream.peek_significant_skipping_comments(true).token;
+          if next.kind == TokenKind::Ident
+            && let Some(ident) = stream.slice(next.range.start, next.range.end)
+            && !self.contains_icss_symbol(ident)
+            && !is_reserved_counter_ident(ident, next.flags)
+          {
+            stream.next_parser_token();
+            self.push_local_ident_decl(LocalIdentKind::Counter, ident, next.range);
+          }
         }
       }
       _ => {}
@@ -525,6 +561,81 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       }
       return Some(());
     }
+    if self.in_semantic_function()
+      && matches!(self.scope, Scope::TopLevel | Scope::InBlock)
+      && self.is_active_local_mode()
+      && let Some(last) = self.balanced.last_mut()
+      && let BalancedItemKind::Function(function) = last.kind
+      && function.is_semantic_value_function()
+    {
+      match function {
+        FunctionKind::Style => {
+          if !last.style_seen_colon()
+            && let Some(name) = dashed_ident_name(ident)
+          {
+            self.push_local_ident(LocalIdentKind::Var, name, Range::new(start, end));
+          }
+        }
+        FunctionKind::Anchored => {
+          if let Some(name) = dashed_ident_name(ident) {
+            self.push_local_ident(LocalIdentKind::PositionTry, name, Range::new(start, end));
+          }
+        }
+        FunctionKind::Counter
+        | FunctionKind::Counters
+        | FunctionKind::TargetCounter
+        | FunctionKind::TargetCounters => {
+          let (name_arg, style_arg) = function
+            .counter_arg_positions()
+            .expect("counter functions define argument positions");
+          let arg_index = last.arg_index();
+          if arg_index == name_arg && !is_reserved_counter_ident(ident, flags) {
+            self.push_local_ident(LocalIdentKind::Counter, ident, Range::new(start, end));
+          } else if arg_index == style_arg && !is_reserved_counter_style_ident(ident, flags) {
+            self.push_local_ident(LocalIdentKind::CounterStyle, ident, Range::new(start, end));
+          }
+        }
+        FunctionKind::Anchor | FunctionKind::AnchorSize => {
+          if last.arg_index() == 0
+            && let Some(name) = dashed_ident_name(ident)
+          {
+            self.push_local_ident(LocalIdentKind::Anchor, name, Range::new(start, end));
+          }
+        }
+        FunctionKind::Color => {
+          if let Some(name) = dashed_ident_name(ident) {
+            let next = stream.peek_significant_skipping_comments(true).token;
+            let mut normalized = [0; MAX_CSS_KEYWORD_LEN];
+            let followed_by_from = next.kind == TokenKind::Ident
+              && stream
+                .slice(next.range.start, next.range.end)
+                .is_some_and(|raw| {
+                  normalize_keyword(raw, next.flags, &mut normalized) == Some("from")
+                });
+            if !followed_by_from {
+              self.push_local_ident(LocalIdentKind::ColorProfile, name, Range::new(start, end));
+            }
+          }
+        }
+        FunctionKind::ColorMix | FunctionKind::PaletteMix => {
+          let mut normalized = [0; MAX_CSS_KEYWORD_LEN];
+          if normalize_keyword(ident, flags, &mut normalized) == Some("in") {
+            last.set_mix_after_in(true);
+          } else if last.mix_after_in() {
+            last.set_mix_after_in(false);
+            if let Some(name) = dashed_ident_name(ident) {
+              self.push_local_ident(LocalIdentKind::ColorProfile, name, Range::new(start, end));
+            }
+          } else if function == FunctionKind::PaletteMix
+            && let Some(name) = dashed_ident_name(ident)
+          {
+            self.push_local_ident(LocalIdentKind::FontPalette, name, Range::new(start, end));
+          }
+        }
+        _ => {}
+      }
+      return Some(());
+    }
     match self.scope {
       Scope::InBlock => {
         let is_declaration_name = self.scan_context == ScanContext::DeclarationName;
@@ -594,16 +705,72 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
               }
               return Some(());
             }
-            (_, PropertyKind::FontPalette) => {
-              // Not inside functions or inside palette-mix()
-              if (self.balanced.is_empty()
-                || matches!(
-                  self.balanced.last(),
-                  Some(last) if matches!(last.kind, BalancedItemKind::Function(FunctionKind::PaletteMix))
-                ))
-                && let Some(name) = dashed_ident_name(ident)
-              {
-                self.push_local_ident(LocalIdentKind::FontPalette, name, Range::new(start, end));
+            (DeclarationPhase::CounterStyleSystem { after_extends }, _) => {
+              if self.balanced.is_empty() {
+                let mut normalized = [0; MAX_CSS_KEYWORD_LEN];
+                if !*after_extends
+                  && normalize_keyword(ident, flags, &mut normalized) == Some("extends")
+                {
+                  *after_extends = true;
+                } else if std::mem::take(after_extends)
+                  && !is_reserved_counter_style_ident(ident, flags)
+                {
+                  self.push_local_ident(
+                    LocalIdentKind::CounterStyle,
+                    ident,
+                    Range::new(start, end),
+                  );
+                }
+              }
+              return Some(());
+            }
+            (DeclarationPhase::TimelineTrigger { seen_name }, _) => {
+              if self.balanced.is_empty() {
+                let range = Range::new(start, end);
+                if let Some(name) = dashed_ident_name(ident) {
+                  let is_decl = !*seen_name;
+                  *seen_name = true;
+                  let kind = if is_decl {
+                    LocalIdentKind::Trigger
+                  } else {
+                    LocalIdentKind::Timeline
+                  };
+                  self.push_ident(kind, name, range, is_decl);
+                } else if !*seen_name {
+                  let mut normalized = [0; MAX_CSS_KEYWORD_LEN];
+                  if normalize_keyword(ident, flags, &mut normalized) == Some("none") {
+                    *seen_name = true;
+                  }
+                }
+              }
+              return Some(());
+            }
+            (_, PropertyKind::CounterStyleFallback) => {
+              if self.balanced.is_empty() && !is_reserved_counter_style_ident(ident, flags) {
+                self.push_local_ident(LocalIdentKind::CounterStyle, ident, Range::new(start, end));
+              }
+              return Some(());
+            }
+            (_, PropertyKind::CounterStyleSpeakAs) => {
+              if self.balanced.is_empty() {
+                let mut normalized = [0; MAX_CSS_KEYWORD_LEN];
+                let is_speak_as_keyword = matches!(
+                  normalize_keyword(ident, flags, &mut normalized),
+                  Some("auto" | "bullets" | "numbers" | "words" | "spell-out")
+                );
+                if !is_speak_as_keyword && !is_reserved_counter_style_ident(ident, flags) {
+                  self.push_local_ident(
+                    LocalIdentKind::CounterStyle,
+                    ident,
+                    Range::new(start, end),
+                  );
+                }
+              }
+              return Some(());
+            }
+            (_, PropertyKind::Counter) => {
+              if self.balanced.is_empty() && !is_reserved_counter_ident(ident, flags) {
+                self.push_local_ident_decl(LocalIdentKind::Counter, ident, Range::new(start, end));
               }
               return Some(());
             }
@@ -632,7 +799,15 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
               }
               return Some(());
             }
-            _ => {}
+            (_, prop) => {
+              if self.balanced.is_empty()
+                && let Some((kind, is_decl)) = prop.dashed_ident()
+                && let Some(name) = dashed_ident_name(ident)
+              {
+                self.push_ident(kind, name, Range::new(start, end), is_decl);
+              }
+              return Some(());
+            }
           }
         }
 
@@ -701,6 +876,17 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   }
 
   pub(super) fn handle_comma(&mut self, lexer: &mut Lexer<'s>, start: Pos, end: Pos) -> Option<()> {
+    if let Some(last) = self.balanced.last_mut() {
+      last.on_comma();
+    }
+
+    if self.balanced.is_empty()
+      && matches!(self.scope, Scope::InBlock)
+      && let DeclarationPhase::TimelineTrigger { seen_name } = &mut self.declaration.phase
+    {
+      *seen_name = false;
+    }
+
     let Some(mode_data) = &mut self.mode_data else {
       return Some(());
     };

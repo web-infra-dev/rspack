@@ -1345,9 +1345,9 @@ ul {
 }
 
 @counter-style _2sAoSR {
-	fallback: thumbs;
-	system: extends thumbs;
-	speak-as: thumbs;
+	fallback: _tEP1J;
+	system: extends _tEP1J;
+	speak-as: _tEP1J;
 }
 
 div {
@@ -1461,7 +1461,7 @@ div {
 }
 
 
-@container summary style(--cards: small) {
+@container summary style(--atROOo: small) {
 	.b6OXwu {
 		border: thin solid silver;
 		border-radius: 0.5em;
@@ -1522,27 +1522,27 @@ div {
 	& .fcj_Kv { opacity: 0; }
 }
 
-@position-try --custom-left {
+@position-try --YM8Mna {
 	position-area: left;
 	width: 100px;
 	margin: 0 10px 0 0;
 }
 
-@position-try --custom-bottom {
+@position-try --ekZV20 {
 	top: anchor(bottom);
 	justify-self: anchor-center;
 	margin: 10px 0 0 0;
 	position-area: none;
 }
 
-@position-try --custom-right {
+@position-try --nwwRbQ {
 	left: calc(anchor(right) + 10px);
 	align-self: anchor-center;
 	width: 100px;
 	position-area: none;
 }
 
-@position-try --custom-bottom-right {
+@position-try --GFyb3r {
 	position-area: bottom right;
 	margin: 10px 0 0 10px;
 }
@@ -1554,8 +1554,8 @@ div {
 	width: 200px;
 	margin: 0 0 10px 0;
 	position-try-fallbacks:
-		--custom-left, --custom-bottom,
-		--custom-right, --custom-bottom-right;
+		--YM8Mna, --ekZV20,
+		--nwwRbQ, --GFyb3r;
 }
 
 @page {
@@ -1563,12 +1563,12 @@ div {
 	margin-top: 4in;
 }
 
-@color-profile --swop5c {
+@color-profile --x3p86k {
 	src: url("https://example.org/SWOP2006_Coated5v2.icc");
 }
 
 .inePMa {
-	background-color: color(--swop5c 0% 70% 20% 0%);
+	background-color: color(--x3p86k 0% 70% 20% 0%);
 }
 
 ._0YMf4L {
@@ -1961,10 +1961,10 @@ section {
 }
 
 .VR-ciu {
-	border-radius: if(style(--mode: sharp): 0px; else: revert-rule);
+	border-radius: if(style(--nxsxqh: sharp): 0px; else: revert-rule);
 }
 
-@color-profile --swop5c {
+@color-profile --x3p86k {
 	src: url("https://example.org/SWOP2006_Coated5v2.icc");
 }
 
@@ -1972,7 +1972,7 @@ section {
 	src: url("https://example.org/SWOP2006_Coated5v2.icc");
 }
 
-@color-profile :local(--swop5c-local) {
+@color-profile --_2Z6-S4 {
 	src: url("https://example.org/SWOP2006_Coated5v2.icc");
 }
 
@@ -1980,12 +1980,12 @@ section {
 	src: url("https://example.org/SWOP2006_Coated5v2.icc");
 }
 
-@color-profile :global(--swop5c) {
+@color-profile --swop5c {
 	src: url("https://example.org/SWOP2006_Coated5v2.icc");
 }
 
 .fcj_Kv {
-	background-color: color(--swop5c 0% 70% 20% 0%);
+	background-color: color(--x3p86k 0% 70% 20% 0%);
 	background-color: color(local(--swop5c-local) 0% 70% 20% 0%);
 	background-color: color(:local(--swop5c-local) 0% 70% 20% 0%);
 	background-color: color(global(--swop5c) 0% 70% 20% 0%);
@@ -2024,7 +2024,7 @@ section {
 }
 
 /* Apply styles if the container is narrower than 650px */
-@container (width < 650px) and style(--themeColor: blue) {
+@container (width < 650px) and style(--QU_xAs: blue) {
 	.b6OXwu {
 		width: 50%;
 		background-color: lightgray;

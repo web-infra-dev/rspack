@@ -184,16 +184,32 @@ impl<'s> ImportAttributes<'s> {
 pub enum LocalIdentKind {
   Keyframes,
   CounterStyle,
+  Counter,
   Container,
   Function,
   Grid,
   Var,
   FontPalette,
+  PositionTry,
+  Anchor,
+  Timeline,
+  Trigger,
+  ColorProfile,
 }
 
 impl LocalIdentKind {
   pub const fn is_dashed(self) -> bool {
-    matches!(self, Self::Function | Self::Var | Self::FontPalette)
+    matches!(
+      self,
+      Self::Function
+        | Self::Var
+        | Self::FontPalette
+        | Self::PositionTry
+        | Self::Anchor
+        | Self::Timeline
+        | Self::Trigger
+        | Self::ColorProfile
+    )
   }
 }
 
