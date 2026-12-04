@@ -538,8 +538,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
 
     let ident = member.object(ast).as_identifier_reference(ast)?;
     let binding_state = parser
-      .get_variable_info(ast.get_utf8(ident.name(ast)))?
-      .binding_state();
+      .definitions_db
+      .resolve_exact_identifier(parser.ast, ident)?;
     let settings =
       parser.get_variable_tag_data::<ESMSpecifierData>(binding_state, ESM_SPECIFIER_TAG)?;
     // Accessing a deferred namespace (`import defer * as ns`) triggers evaluation of the target module.
