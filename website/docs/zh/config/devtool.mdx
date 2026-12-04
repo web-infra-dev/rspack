@@ -11,10 +11,28 @@ import Attribution from '@components/Attribution';
 - **类型：**
 
 ```ts
-type Devtool = string | false;
+type Devtool =
+  | string
+  | false
+  | { type: 'all' | 'javascript' | 'css'; use: string | false }[];
 ```
 
 - **默认值：** development 模式为 `cheap-module-source-map`，production 模式为 `false`
+
+## 按资源类型配置 source map \{#source-maps-by-asset-type}
+
+使用数组分别配置 JavaScript 和 CSS。以下配置为 JavaScript 生成独立的 map 文件，并在每个 CSS 资源中内联 map。
+
+```js title="rspack.config.mjs"
+export default {
+  devtool: [
+    { type: 'javascript', use: 'source-map' },
+    { type: 'css', use: 'inline-source-map' },
+  ],
+};
+```
+
+`type` 匹配输出文件名。`javascript` 匹配 `.js`、`.mjs` 和 `.cjs`，`css` 匹配 `.css`，`all` 匹配这两类文件。仅为 JavaScript 生成 map 时，省略 CSS 条目即可。Rspack 按数组顺序应用配置，跳过 `use: false` 的条目。空数组禁用 source map。基于 eval 的选项作用于 JavaScript 输出。
 
 ## 推荐配置
 

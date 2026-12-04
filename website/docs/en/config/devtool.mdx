@@ -11,10 +11,28 @@ The `devtool` option controls the debugging information Rspack generates for out
 - **Type:**
 
 ```ts
-type Devtool = string | false;
+type Devtool =
+  | string
+  | false
+  | { type: 'all' | 'javascript' | 'css'; use: string | false }[];
 ```
 
 - **Default:** `cheap-module-source-map` in development mode and `false` in production mode
+
+## Source maps by asset type
+
+Use an array to configure JavaScript and CSS independently. The following configuration emits an external map for JavaScript and embeds a map in each CSS asset.
+
+```js title="rspack.config.mjs"
+export default {
+  devtool: [
+    { type: 'javascript', use: 'source-map' },
+    { type: 'css', use: 'inline-source-map' },
+  ],
+};
+```
+
+`type` matches output filenames. Use `javascript` for `.js`, `.mjs`, and `.cjs`, `css` for `.css`, or `all` for both. To emit maps only for JavaScript, omit the CSS entry. Rspack applies entries in array order and skips entries with `use: false`. An empty array disables source maps. Eval-based values apply to JavaScript output.
 
 ## Recommended configurations
 

@@ -2063,9 +2063,6 @@ export type InfrastructureLogging = {
 //#endregion
 
 //#region DevTool
-/**
- * Configuration used to control the behavior of the Source Map generation.
- */
 type DevToolPosition = 'inline-' | 'hidden-' | 'eval-' | '';
 
 type DevToolNoSources = 'nosources-' | '';
@@ -2075,10 +2072,20 @@ type DevToolCheap = 'cheap-' | 'cheap-module-' | '';
 type DevToolDebugIds = '-debugids' | '';
 
 // [inline-|hidden-|eval-][nosources-][cheap-[module-]]source-map[-debugids].
-export type DevTool =
+export type DevToolValue =
   | false
   | 'eval'
   | `${DevToolPosition}${DevToolNoSources}${DevToolCheap}source-map${DevToolDebugIds}`;
+
+export interface DevToolEntry {
+  /** The output asset type that uses this devtool value. */
+  type: 'all' | 'javascript' | 'css';
+  /** The devtool value for the selected asset type. */
+  use: DevToolValue;
+}
+
+/** Controls how source maps are generated. */
+export type DevTool = DevToolValue | DevToolEntry[];
 //#endregion
 
 //#region Node

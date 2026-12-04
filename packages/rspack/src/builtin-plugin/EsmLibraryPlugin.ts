@@ -1,6 +1,7 @@
 import { BuiltinPluginName } from '@rspack/binding';
 import type { Compiler } from '../Compiler';
 import type {
+  DevToolValue,
   OptimizationSplitChunksOptions,
   RspackOptionsNormalized,
 } from '../config';
@@ -8,6 +9,15 @@ import WebpackError from '../lib/WebpackError';
 import type { Logger } from '../logging/Logger';
 import { RemoveDuplicateModulesPlugin } from './RemoveDuplicateModulesPlugin';
 import { toRawSplitChunksOptions } from './SplitChunksPlugin';
+
+function getFallbackDevtool(devtool: DevToolValue): DevToolValue {
+  if (devtool === 'eval') {
+    return false;
+  }
+  return devtool && devtool.startsWith('eval-')
+    ? (devtool.slice('eval-'.length) as DevToolValue)
+    : devtool;
+}
 
 export function applyLimits(options: RspackOptionsNormalized, logger?: Logger) {
   // concatenateModules is not supported in ESM library mode, it has its own scope hoist algorithm
@@ -29,25 +39,26 @@ export function applyLimits(options: RspackOptionsNormalized, logger?: Logger) {
 
   // Eval devtools wrap module code in eval(), while modern-module renders it at
   // the top level. Delay this fallback until options apply so it can warn.
-  if (logger && typeof options.devtool === 'string') {
+  if (logger) {
     const previousDevtool = options.devtool;
-    let fallbackDevtool: RspackOptionsNormalized['devtool'];
-
-    if (previousDevtool === 'eval') {
-      fallbackDevtool = false;
-    } else if (
-      previousDevtool.startsWith('eval-') &&
-      previousDevtool.includes('source-map')
-    ) {
-      fallbackDevtool = previousDevtool.slice(
-        'eval-'.length,
-      ) as RspackOptionsNormalized['devtool'];
+    if (Array.isArray(previousDevtool)) {
+      const fallbackDevtool = previousDevtool.map((entry) => {
+        const use =
+          entry.type === 'css' ? entry.use : getFallbackDevtool(entry.use);
+        return use === entry.use ? entry : { ...entry, use };
+      });
+      if (
+        fallbackDevtool.some((entry, index) => entry !== previousDevtool[index])
+      ) {
+        options.devtool = fallbackDevtool;
+      }
+    } else if (typeof previousDevtool === 'string') {
+      options.devtool = getFallbackDevtool(previousDevtool);
     }
 
-    if (fallbackDevtool !== undefined) {
-      options.devtool = fallbackDevtool;
+    if (options.devtool !== previousDevtool) {
       logger.warn(
-        `\`devtool: "${previousDevtool}"\` is not supported with \`library.type: "modern-module"\` because its modules are rendered as top-level code. Rspack has changed \`devtool\` to \`${JSON.stringify(fallbackDevtool)}\`.`,
+        `\`devtool: ${JSON.stringify(previousDevtool)}\` is not supported with \`library.type: "modern-module"\` because its modules are rendered as top-level code. Rspack has changed \`devtool\` to \`${JSON.stringify(options.devtool)}\`.`,
       );
     }
   }
