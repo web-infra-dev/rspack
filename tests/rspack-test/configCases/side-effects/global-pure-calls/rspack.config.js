@@ -3,6 +3,9 @@ module.exports = [false, true].map((pureFunctions) => ({
     fs: 'node-commonjs fs',
   },
   experiments: { pureFunctions },
+  module: {
+    rules: [{ test: /[\\/]iterable\.js$/, sideEffects: false }],
+  },
   optimization: {
     sideEffects: true,
     moduleIds: 'named',

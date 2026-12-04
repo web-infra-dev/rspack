@@ -20,6 +20,10 @@ import { value as innerGraph } from "./inner-graph";
 import { value as patternDefault } from "./pattern-default";
 import { value as patternKey } from "./pattern-key";
 import { value as switchCase } from "./switch-case";
+import { value as patternGetter } from "./pattern-getter";
+import { value as patternIterator } from "./pattern-iterator";
+import { value as patternNested } from "./pattern-nested";
+import { value as patternArray } from "./pattern-array";
 
 const content = fs.readFileSync(__filename, "utf-8");
 
@@ -77,11 +81,23 @@ it("should keep globals that run user code", () => {
 });
 
 it("should keep destructuring declarations and switch case tests", () => {
-	expect([patternDefault, patternKey, switchCase]).toEqual([42, 42, 42]);
+	expect([
+		patternDefault,
+		patternKey,
+		switchCase,
+		patternGetter,
+		patternIterator,
+		patternNested,
+		patternArray
+	]).toEqual([42, 42, 42, 42, 42, 42, 42]);
 	for (const module of [
 		"./pattern-default",
 		"./pattern-key",
-		"./switch-case"
+		"./switch-case",
+		"./pattern-getter",
+		"./pattern-iterator",
+		"./pattern-nested",
+		"./pattern-array"
 	]) {
 		expect(content).toContain(module + ".js");
 	}
@@ -106,6 +122,9 @@ it("should preserve all expected side effects including innerGraph", () => {
 		"inner-graph",
 		"pattern-default",
 		"pattern-key",
-		"switch-case"
+		"switch-case",
+		"pattern-getter",
+		"pattern-iterator",
+		"pattern-nested"
 	]);
 });

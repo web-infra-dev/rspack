@@ -86,8 +86,6 @@ new Error("a", {
 });
 
 const local = Object({});
-const { [String("key")]: keyed = Object(1), ...restored } = local;
-const [first = Number("1"), ...others] = [];
 
 export const tau = Math.PI * 2;
 export const boxed = Object(1);
