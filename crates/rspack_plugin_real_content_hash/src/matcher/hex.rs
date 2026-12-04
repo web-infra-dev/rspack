@@ -1,12 +1,18 @@
+mod dense;
 mod shift;
 
 use std::{ops::Range, sync::OnceLock};
 
-use aho_corasick::packed;
+use aho_corasick::{
+  MatchKind,
+  automaton::{Automaton, Candidate, Prefilter},
+  nfa::noncontiguous::NFA,
+  packed,
+};
 use rspack_util::streaming_matcher::LiteralMatch;
 use rustc_hash::FxHashMap;
 
-use self::shift::ShiftTable;
+use self::{dense::DenseFilter, shift::ShiftTable};
 use super::{hex_mask, is_lower_hex};
 
 // Visit widths in descending order to select the longest exact match
@@ -21,11 +27,13 @@ pub(super) struct HexMatcher {
   shifts: OnceLock<ShiftTable>,
 }
 
+pub(super) struct HexPrefilter {
+  bytes: Prefilter,
+  dense: OnceLock<DenseFilter>,
+}
+
 impl HexMatcher {
-  pub(super) fn new(patterns: &[&str]) -> Option<Self> {
-    if patterns.len() < 64 {
-      return None;
-    }
+  pub(super) fn new(patterns: &[&str]) -> Option<(Self, Option<HexPrefilter>)> {
     let mut active_buckets = [false; HEX_LENGTHS.len()];
     let mut masks = Vec::with_capacity(patterns.len());
     for pattern in patterns {
@@ -33,10 +41,11 @@ impl HexMatcher {
       masks.push(hex_byte_set(pattern)?);
       active_buckets[bucket] = true;
     }
-    // Start-byte and rare-byte filters both need at most three bytes that
-    // cover all patterns. Keep dictionaries with a possible byte prefilter
-    // or a packed prefilter on Aho-Corasick.
-    if can_cover_with_three_bytes(&masks)
+    let longest_bucket = active_buckets.iter().position(|&active| active)?;
+    let shortest_bucket = active_buckets.iter().rposition(|&active| active)?;
+    // Construct the prefilter only when a byte or packed prefilter is possible.
+    // The NFA is needed to select the prefilter; searching uses HexMatcher.
+    let prefilter = if can_cover_with_three_bytes(&masks)
       || packed::Config::new()
         .match_kind(packed::MatchKind::LeftmostLongest)
         .builder()
@@ -44,10 +53,19 @@ impl HexMatcher {
         .build()
         .is_some()
     {
-      return None;
-    }
-    let longest_bucket = active_buckets.iter().position(|&active| active)?;
-    let shortest_bucket = active_buckets.iter().rposition(|&active| active)?;
+      NFA::builder()
+        .match_kind(MatchKind::LeftmostLongest)
+        .build(patterns)
+        .expect("Invalid patterns")
+        .prefilter()
+        .cloned()
+        .map(|bytes| HexPrefilter {
+          bytes,
+          dense: OnceLock::new(),
+        })
+    } else {
+      None
+    };
     let mut ids = FxHashMap::with_capacity_and_hasher(patterns.len(), Default::default());
     for (index, pattern) in patterns.iter().enumerate() {
       let bucket = HEX_LENGTHS
@@ -58,13 +76,16 @@ impl HexMatcher {
         .entry(hash_key(pattern.as_bytes()))
         .or_insert((index, bucket));
     }
-    Some(Self {
-      ids,
-      active_buckets,
-      longest_bucket,
-      shortest_bucket,
-      shifts: OnceLock::new(),
-    })
+    Some((
+      Self {
+        ids,
+        active_buckets,
+        longest_bucket,
+        shortest_bucket,
+        shifts: OnceLock::new(),
+      },
+      prefilter,
+    ))
   }
 
   pub(super) fn max_pattern_len(&self) -> usize {
@@ -207,6 +228,88 @@ impl HexMatcher {
         next_start = found.end;
         if !on_match(found) {
           return;
+        }
+      }
+    }
+  }
+
+  #[inline(never)]
+  pub(super) fn find_prefiltered_matches(
+    &self,
+    prefilter: &HexPrefilter,
+    patterns: &[&str],
+    haystack: &[u8],
+    mut start: usize,
+    mut on_match: impl FnMut(LiteralMatch) -> bool,
+  ) {
+    // Verify a batch of starts after a byte hit to amortize the prefilter
+    // when its bytes occur frequently.
+    const VERIFY_BYTES_AFTER_HIT: usize = 512;
+    let shortest_len = HEX_LENGTHS[self.shortest_bucket];
+    let lookahead = self.max_pattern_len() - 1;
+    let possible_starts = haystack.len().saturating_sub(shortest_len - 1);
+    while start < possible_starts {
+      match prefilter
+        .bytes
+        .find_in(haystack, (start..haystack.len()).into())
+      {
+        Candidate::None => return,
+        Candidate::Match(found) => {
+          start = found.end();
+          if !on_match(LiteralMatch {
+            pattern: found.pattern().as_usize(),
+            start: found.start(),
+            end: found.end(),
+          }) {
+            return;
+          }
+        }
+        Candidate::PossibleStartOfMatch(from) => {
+          let end = from + VERIFY_BYTES_AFTER_HIT;
+          // The byte prefilter makes little progress in long hex runs. Use
+          // position-specific pairs to reject candidates a block at a time.
+          let dense_end = end.min(possible_starts);
+          if from - start < 32
+            && dense_end.saturating_sub(from) >= 16
+            && haystack[from..]
+              .first_chunk::<16>()
+              .is_some_and(|block| hex_mask(block) == 0xffff)
+          {
+            let Some(next_start) = prefilter
+              .dense
+              .get_or_init(|| DenseFilter::new(patterns, shortest_len, lookahead))
+              .find_matches(
+                haystack,
+                from..dense_end,
+                |from| self.find_at(haystack, from, |_| true),
+                &mut on_match,
+              )
+            else {
+              return;
+            };
+            start = next_start;
+            continue;
+          }
+          let scan_end = end + lookahead;
+          if scan_end >= haystack.len() {
+            self.find_matches(patterns, haystack, from, on_match);
+            return;
+          }
+          let mut next_start = end;
+          let mut keep_scanning = true;
+          self.find_matches(patterns, &haystack[..scan_end], from, |found| {
+            // Only starts before end have enough look-ahead for every width.
+            if found.start >= end {
+              return false;
+            }
+            next_start = next_start.max(found.end);
+            keep_scanning = on_match(found);
+            keep_scanning
+          });
+          if !keep_scanning {
+            return;
+          }
+          start = next_start;
         }
       }
     }

@@ -2,16 +2,16 @@ import { defineConfig } from '@rspack/cli';
 import { rspack, type Compiler } from '@rspack/core';
 
 class TestPlugin {
-  private readonly length: number;
-  private readonly mixed: boolean;
-
-  constructor(length: number, mixed: boolean) {
-    this.length = length;
-    this.mixed = mixed;
-  }
+  constructor(
+    private readonly length: number,
+    private readonly mixed: boolean,
+    private readonly prefilter: boolean,
+  ) {}
 
   apply(compiler: Compiler) {
-    const oldHash = 'aabbccddaabbccdd'.slice(0, this.length);
+    const oldHash = (
+      this.prefilter ? '412378bbe721ac25' : 'aabbccddaabbccdd'
+    ).slice(0, this.length);
     const newHash = 'feedfacefeedface'.slice(0, this.length);
     const overlappingHash = `${oldHash.slice(1)}f`;
     const shortHashes = [10, 8, 6].map((length) => oldHash.slice(0, length));
@@ -26,10 +26,16 @@ class TestPlugin {
     }
     // The first hash follows empty SIMD blocks and crosses a block boundary.
     // The second crosses a stream buffer.
-    const prefix = `/*${'z'.repeat(44)}${oldHash}f😀`;
+    const beforeHash = this.prefilter
+      ? `0123456789abcdef${'z'.repeat(495)}`
+      : 'z'.repeat(44);
+    const prefix = `/*${beforeHash}${oldHash}f😀`;
     const shortReferences = this.mixed ? `:${shortHashes.join(':')}` : '';
     const source = `${prefix}${'z'.repeat(64 * 1024 - 3 - Buffer.byteLength(prefix))}${oldHash}${shortReferences}*/`;
-    const denseSource = `${'a'.repeat(160)}${oldHash}f`;
+    const densePrefix = this.prefilter
+      ? '0123456789abcdef'.repeat(256)
+      : 'a'.repeat(160);
+    const denseSource = `${densePrefix}${oldHash}f`;
     const zeroPadding = '\0'.repeat(8);
     const paddedReferences = `${shortHashes[2]}\0\0:${shortHashes[1]}${zeroPadding}`;
     const tenBytePadding = '\0'.repeat(6);
@@ -46,14 +52,16 @@ class TestPlugin {
           stage: compiler.webpack.Compilation.PROCESS_ASSETS_STAGE_ADDITIONS,
         },
         () => {
-          // Use varied starting and rare bytes so the fixed-width cases
-          // also exercise the hex scan without an Aho-Corasick prefilter.
-          const extraHashes = Array.from({ length: 128 }, (_, i) => {
-            const hex = (Math.imul(i + 1, 0x9e3779b1) >>> 0)
-              .toString(16)
-              .padStart(8, '0');
-            return (hex + hex).slice(0, Math.max(8, this.length));
-          });
+          // Exercise a rare-byte prefilter with the small dictionary and
+          // plain SIMD scanning with the larger one.
+          const extraHashes = this.prefilter
+            ? ['7ed096ab', 'c190658e4b']
+            : Array.from({ length: 128 }, (_, i) => {
+                const hex = (Math.imul(i + 1, 0x9e3779b1) >>> 0)
+                  .toString(16)
+                  .padStart(8, '0');
+                return (hex + hex).slice(0, Math.max(8, this.length));
+              });
           compilation.emitAsset(
             `owned.${oldHash}.txt`,
             new RawSource(this.mixed ? oldHash : 'owned'),
@@ -138,8 +146,9 @@ export default defineConfig(
     { length: 10, mixed: false },
     { length: 16, mixed: false },
     { length: 16, mixed: true },
+    { length: 16, mixed: true, prefilter: true },
     { length: 16, mixed: true, hashDigest: 'base64' as const },
-  ].map(({ length, mixed, hashDigest }) => ({
+  ].map(({ length, mixed, hashDigest, prefilter = false }) => ({
     mode: 'production',
     devtool: 'source-map',
     output: {
@@ -148,6 +157,6 @@ export default defineConfig(
       hashDigest,
     },
     optimization: { minimize: false, realContentHash: true },
-    plugins: [new TestPlugin(length, mixed)],
+    plugins: [new TestPlugin(length, mixed, prefilter)],
   })),
 );
