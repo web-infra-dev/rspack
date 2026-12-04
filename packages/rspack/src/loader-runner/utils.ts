@@ -16,8 +16,7 @@ export function stringifyLoaderRequest(
 ): string {
   const request = loaderPath + query;
   return (
-    (request.includes('#') ? request.replace(/#/g, '\u200b#') : request) +
-    fragment
+    (request.includes('#') ? request.replace(/#/g, '\0#') : request) + fragment
   );
 }
 

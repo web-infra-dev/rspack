@@ -325,8 +325,10 @@ const _absolutify = (context: string, request: string): string => {
 export const absolutify = makeCacheableWithContext(_absolutify);
 
 const PATH_QUERY_FRAGMENT_REGEXP =
-  /^((?:\u200b.|[^?#\u200b])*)(\?(?:\u200b.|[^#\u200b])*)?(#.*)?$/;
-const PATH_QUERY_REGEXP = /^((?:\u200b.|[^?\u200b])*)(\?.*)?$/;
+  /^((?:\0.|\u200b#|[^?#\0])*)(\?(?:\0.|\u200b#|[^#\0])*)?(#.*)?$/;
+const PATH_QUERY_REGEXP = /^((?:\0.|[^?\0])*)(\?[\s\S]*)?$/;
+// Rspack's legacy resource format uses a zero-width space only to escape a hash.
+const REQUEST_ESCAPE_REGEXP = /\0(.)|\u200b(#)/g;
 
 function _parseResource(str: string): ParsedResource {
   const prefixLength = getWindowsDosDevicePathPrefixLength(str);
@@ -336,7 +338,7 @@ function _parseResource(str: string): ParsedResource {
   if (
     !resource.includes('?') &&
     !resource.includes('#') &&
-    !resource.includes('\u200b')
+    !resource.includes('\0')
   ) {
     return { path: str, query: '', fragment: '' };
   }
@@ -347,8 +349,10 @@ function _parseResource(str: string): ParsedResource {
   if (!match) return { path: '', query: '', fragment: '' };
 
   return {
-    path: str.slice(0, prefixLength) + match[1].replace(/\u200b(.)/g, '$1'),
-    query: match[2] ? match[2].replace(/\u200b(.)/g, '$1') : '',
+    path:
+      str.slice(0, prefixLength) +
+      match[1].replace(REQUEST_ESCAPE_REGEXP, '$1$2'),
+    query: match[2] ? match[2].replace(REQUEST_ESCAPE_REGEXP, '$1$2') : '',
     fragment: match[3] || '',
   };
 }
@@ -366,8 +370,10 @@ const _parseResourceWithoutFragment = (
   const prefixLength = getWindowsDosDevicePathPrefixLength(str);
   const match = PATH_QUERY_REGEXP.exec(str.slice(prefixLength));
   return {
-    path: str.slice(0, prefixLength) + match![1].replace(/\u200b(.)/g, '$1'),
-    query: match![2] ? match![2].replace(/\u200b(.)/g, '$1') : '',
+    path:
+      str.slice(0, prefixLength) +
+      match![1].replace(REQUEST_ESCAPE_REGEXP, '$1$2'),
+    query: match![2] ? match![2].replace(REQUEST_ESCAPE_REGEXP, '$1$2') : '',
   };
 };
 export const parseResourceWithoutFragment = makeCacheable(

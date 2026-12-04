@@ -3,6 +3,7 @@ use std::{
   sync::{Arc, LazyLock, UniqueArc},
 };
 
+use cow_utils::CowUtils;
 use memchr::{memchr, memmem, memrchr};
 use rspack_error::{Result, error};
 use rspack_hook::define_hook;
@@ -303,7 +304,13 @@ impl NormalModuleFactory {
           .extend(resolve_dependencies.missing_dependencies);
 
         match resource_data {
-          Ok(ResolveResult::Resource(resource)) => UniqueArc::new(resource.into()),
+          Ok(ResolveResult::Resource(mut resource)) => {
+            // Modules expose the literal query, while the resolver preserves request escapes.
+            if let Cow::Owned(query) = resource.query.cow_replace("\0#", "#") {
+              resource.query = query;
+            }
+            UniqueArc::new(resource.into())
+          }
           Ok(ResolveResult::Ignored) => {
             let ident = format!("{}/{unresolved_resource}", data.context);
 

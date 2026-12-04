@@ -191,8 +191,13 @@ fn find_resource_delimiter(input: &str, allow_query: bool) -> usize {
     let Some(next) = next else {
       return input.len();
     };
+    let index = offset + next;
+    if bytes[next] == b'#' && index != 0 && input.as_bytes()[index - 1] == b'\0' {
+      offset = index + 1;
+      continue;
+    }
     if bytes[next] != ESCAPE_START {
-      return offset + next;
+      return index;
     }
 
     // The UTF-8 leading byte can also match other characters.
@@ -277,7 +282,11 @@ pub fn make_paths_relative(context: &str, identifier: &str) -> String {
 }
 
 pub fn strip_zero_width_space_for_fragment(s: &str) -> Cow<'_, str> {
-  s.cow_replace("\u{200b}#", "#")
+  let s = s.cow_replace("\u{200b}#", "#");
+  if s.contains("\0#") {
+    return Cow::Owned(s.replace("\0#", "#"));
+  }
+  s
 }
 
 pub fn insert_zero_width_space_for_fragment(s: &str) -> Cow<'_, str> {
