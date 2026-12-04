@@ -140,19 +140,25 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       if self.scan_context == ScanContext::BlockItem && stream.block_item.is_none() {
         let first = stream.peek(keep_comments).token;
         if first.kind == TokenKind::Ident {
-          let custom =
-            dashed_ident_name_start(stream.slice_trusted(first.range.start, first.range.end))
-              .is_some();
-          let property_local = self
-            .mode_data
-            .as_ref()
-            .is_some_and(ModeData::is_property_local_mode);
-          let property = Self::classify_property(
-            stream.slice_trusted(first.range.start, first.range.end),
-            first.flags,
-            has_mode,
-            property_local,
-          );
+          let name = stream.slice_trusted(first.range.start, first.range.end);
+          let custom = dashed_ident_name_start(name).is_some();
+          let property = if !has_mode {
+            PropertyKind::Generic
+          } else {
+            let property_local = self
+              .mode_data
+              .as_ref()
+              .is_some_and(ModeData::is_property_local_mode);
+            if custom {
+              if property_local {
+                PropertyKind::CustomProperty
+              } else {
+                PropertyKind::Generic
+              }
+            } else {
+              Self::classify_property(name, first.flags, property_local)
+            }
+          };
           let (prepared, flat_probe_start) = stream.prepare_declaration(
             first,
             custom,
@@ -544,7 +550,23 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   }
 
   #[inline]
+  fn is_active_local_mode(&self) -> bool {
+    let Some(mode_data) = &self.mode_data else {
+      return false;
+    };
+    if matches!(
+      self.scan_context,
+      ScanContext::GenericValue | ScanContext::SpecialValue(_)
+    ) {
+      mode_data.is_property_local_mode()
+    } else {
+      mode_data.is_current_local_mode()
+    }
+  }
+
+  #[inline]
   fn fast_forward_generic_value(&self, stream: &mut TokenStream<'_, 's>, keep_comments: bool) {
+    let track_local_functions = self.is_active_local_mode();
     let preserve_strings = self
       .balanced
       .last()
@@ -554,12 +576,14 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       stream.fast_forward_generic_value_without_candidates_if_buffer_empty(
         preserve_strings,
         preserve_delimiters,
+        track_local_functions,
       );
     } else {
       stream.fast_forward_generic_value_if_buffer_empty(
         keep_comments,
         preserve_strings,
         preserve_delimiters,
+        track_local_functions,
         self.icss_symbol_predicate(),
         is_css_modules_pure_magic_comment,
       );
@@ -568,6 +592,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
 
   #[inline]
   fn fast_forward_at_rule(&self, stream: &mut TokenStream<'_, 's>, keep_comments: bool) {
+    let track_local_functions = self.is_active_local_mode();
     let preserve_strings = self
       .balanced
       .last()
@@ -577,6 +602,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       keep_comments,
       preserve_strings,
       preserve_delimiters,
+      track_local_functions,
       self.icss_symbol_predicate(),
       is_css_modules_pure_magic_comment,
     );
@@ -595,6 +621,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     if property == PropertyKind::Animation || property.is_view_transition() {
       return;
     }
+    let track_local_functions = self.is_active_local_mode();
     let preserve_strings = property.is_grid()
       || self
         .balanced
@@ -606,6 +633,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       keep_comments,
       preserve_strings,
       preserve_delimiters,
+      track_local_functions,
       property,
       icss_symbols,
     );

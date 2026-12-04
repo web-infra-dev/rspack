@@ -1320,7 +1320,7 @@ export default {
 - **Type:** `boolean`
 - **Default:** `true`
 
-Enable or disable renaming custom identifiers, such as local `@counter-style` and `@font-palette-values` names.
+`customIdents` controls whether Rspack renames [`<custom-ident>`](https://www.w3.org/TR/css-values-4/#custom-idents) identifiers declared in a CSS Module that do not have a dedicated parser option (such as [`animation`](#cssautoanimation), [`container`](#cssautocontainer), or [`grid`](#cssautogrid)), for example `@counter-style` and `view-transition-name`.
 
 ```js title="rspack.config.mjs"
 export default {
@@ -1364,7 +1364,7 @@ If a child component uses `@container panel` in a separate CSS Module, the query
 - **Type:** `boolean`
 - **Default:** `true`
 
-`dashedIdents` controls whether Rspack renames CSS custom properties declared in a CSS Module.
+`dashedIdents` controls whether Rspack renames [`<dashed-ident>`](https://www.w3.org/TR/css-values-4/#dashed-idents) identifiers declared in a CSS Module that do not have a dedicated parser option (such as [`function`](#cssautofunction)), for example CSS custom properties (`--*`), `@property`, and `@font-palette-values`.
 
 For example, a development build of a project named `app` produces the following CSS for `button.module.css`.
 

@@ -7,8 +7,7 @@ use super::{
     is_reserved_view_transition_ident, parse_grid_template_area_ranges,
   },
   state::{
-    BalancedItem, BalancedItemKind, DeclarationPhase, ModeData, PureSelectorState, ScanContext,
-    Scope,
+    BalancedItem, BalancedItemKind, DeclarationPhase, PureSelectorState, ScanContext, Scope,
   },
 };
 use crate::{
@@ -361,7 +360,6 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     start: Pos,
     end: Pos,
   ) -> Option<()> {
-    let name = stream.slice_trusted(start, end);
     let function = stream.function_kind();
     if self.mode_data.is_some()
       && matches!(self.scan_context, ScanContext::SpecialValue(prop) if prop.is_view_transition())
@@ -436,24 +434,19 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       }
     }
 
-    let Some(mode_data) = &self.mode_data else {
-      return Some(());
-    };
-    if mode_data.is_current_local_mode() && name.starts_with("--") && end > start + 1 {
-      let ident_name = dashed_ident_name(stream.slice(start, end - 1)?)?;
-      self.push_local_ident(
-        LocalIdentKind::Function,
-        ident_name,
-        Range::new(start, end - 1),
-      );
-    }
-    if self
-      .mode_data
-      .as_ref()
-      .is_some_and(ModeData::is_current_local_mode)
-      && function == FunctionKind::Var
-    {
-      self.lex_local_var(stream)?;
+    match function {
+      FunctionKind::Var if self.is_active_local_mode() => {
+        self.lex_local_var(stream)?;
+      }
+      FunctionKind::Dashed if self.is_active_local_mode() && end > start + 1 => {
+        let ident_name = dashed_ident_name(stream.slice(start, end - 1)?)?;
+        self.push_local_ident(
+          LocalIdentKind::Function,
+          ident_name,
+          Range::new(start, end - 1),
+        );
+      }
+      _ => {}
     }
     Some(())
   }
@@ -592,15 +585,16 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
               }
               return Some(());
             }
-            (DeclarationPhase::FontPalette(font_palette), _) => {
+            (_, PropertyKind::FontPalette) => {
               // Not inside functions or inside palette-mix()
-              if self.balanced.is_empty()
+              if (self.balanced.is_empty()
                 || matches!(
                   self.balanced.last(),
                   Some(last) if matches!(last.kind, BalancedItemKind::Function(FunctionKind::PaletteMix))
-                )
+                ))
+                && let Some(name) = dashed_ident_name(ident)
               {
-                font_palette.set_rename(stream.slice(start, end)?, flags, Range::new(start, end));
+                self.push_local_ident(LocalIdentKind::FontPalette, name, Range::new(start, end));
               }
               return Some(());
             }

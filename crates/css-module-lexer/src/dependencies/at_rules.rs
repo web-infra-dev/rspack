@@ -17,6 +17,12 @@ struct DashedAtRuleSpec {
   kind: LocalIdentKind,
   dashed_message: &'static str,
   open_brace_message: &'static str,
+  pure_global_message: &'static str,
+}
+
+enum AtRuleModeWrapper {
+  Name { token: Token, is_function: bool },
+  Invalid,
 }
 
 #[derive(Debug)]
@@ -201,11 +207,13 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         kind: LocalIdentKind::Var,
         dashed_message: "Expected starts with '--' during parsing of '@property'",
         open_brace_message: "Expected '{' during parsing of '@property'",
+        pure_global_message: "'@property :global' is not allowed in pure mode",
       }),
       AtRuleKind::FontPaletteValues => Some(DashedAtRuleSpec {
         kind: LocalIdentKind::FontPalette,
         dashed_message: "Expected starts with '--' during parsing of '@font-palette-values'",
         open_brace_message: "Expected '{' during parsing of '@font-palette-values'",
+        pure_global_message: "'@font-palette-values :global' is not allowed in pure mode",
       }),
       _ => None,
     }
@@ -216,10 +224,13 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     stream: &mut TokenStream<'_, 's>,
     pure_global_message: &'static str,
     expected_pseudo_message: &'static str,
-  ) -> Option<Option<(Token, bool)>> {
+  ) -> Option<AtRuleModeWrapper> {
     let first = stream.next_parser_token().token;
     if first.kind != TokenKind::Colon {
-      return Some(Some((first, false)));
+      return Some(AtRuleModeWrapper::Name {
+        token: first,
+        is_function: false,
+      });
     }
     let pseudo_start = first.range.start;
     let pseudo_name = stream.next_parser_token().token;
@@ -259,14 +270,18 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         Range::new(pseudo_start, pseudo_end),
         expected_pseudo_message,
       );
-      return Some(None);
+      return Some(AtRuleModeWrapper::Invalid);
     }
-    Some(Some((stream.next_parser_token().token, is_function)))
+    Some(AtRuleModeWrapper::Name {
+      token: stream.next_parser_token().token,
+      is_function,
+    })
   }
 
   fn exit_at_rule_mode_wrapper(
     &mut self,
     stream: &mut TokenStream<'_, 's>,
+    restore_mode: bool,
     expected_rparen_message: &'static str,
   ) -> bool {
     let right_parenthesis = stream.peek_significant_skipping_comments(true).token;
@@ -282,12 +297,16 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       right_parenthesis.range.start,
       right_parenthesis.range.end,
     ));
-    let mode_data = self
-      .mode_data
-      .as_mut()
-      .expect("CSS Modules mode data must exist while leaving an at-rule mode function");
-    mode_data.inside_mode_function -= 1;
-    self.balanced.pop_without_moda_data();
+    if restore_mode {
+      self.balanced.pop(self.mode_data.as_mut());
+    } else {
+      let mode_data = self
+        .mode_data
+        .as_mut()
+        .expect("CSS Modules mode data must exist while leaving an at-rule mode function");
+      mode_data.inside_mode_function -= 1;
+      self.balanced.pop_without_moda_data();
+    }
     true
   }
 
@@ -306,26 +325,51 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     stream: &mut TokenStream<'_, 's>,
     spec: DashedAtRuleSpec,
   ) -> Option<()> {
-    let name_token = stream.next_parser_token().token;
+    let AtRuleModeWrapper::Name {
+      token: name_token,
+      is_function,
+    } = self.enter_at_rule_mode_wrapper(stream, spec.pure_global_message, spec.dashed_message)?
+    else {
+      return Some(());
+    };
+
     let start = name_token.range.start;
-    if name_token.kind != TokenKind::Ident
-      || !stream.slice(start, name_token.range.end)?.starts_with("--")
+    let end = name_token.range.end;
+    let name = if name_token.kind == TokenKind::Ident {
+      dashed_ident_name(stream.slice(start, end)?)
+    } else {
+      None
+    };
+    let Some(name) = name else {
+      self.warn_unexpected(Range::new(start, (start + 2).min(end)), spec.dashed_message);
+      return Some(());
+    };
+    if self
+      .mode_data
+      .as_ref()
+      .expect("CSS Modules mode data must exist while parsing dashed ident at-rule")
+      .is_current_local_mode()
     {
-      self.warn_unexpected(
-        Range::new(start, (start + 2).min(name_token.range.end)),
-        spec.dashed_message,
-      );
+      self.push_local_ident_decl(spec.kind, name, Range::new(start, end));
+    }
+    if is_function
+      && !self.exit_at_rule_mode_wrapper(
+        stream,
+        true,
+        "Expected ')' during parsing of ':local(' or ':global('",
+      )
+    {
       return Some(());
     }
-    let end = name_token.range.end;
-    let name = dashed_ident_name(stream.slice(start, end)?)?;
-    self.push_local_ident_decl(spec.kind, name, Range::new(start, end));
     self.expect_at_rule_open_brace(stream, spec.open_brace_message);
     Some(())
   }
 
   fn lex_local_keyframes_decl(&mut self, stream: &mut TokenStream<'_, 's>) -> Option<()> {
-    let Some((name_token, is_function)) = self.enter_at_rule_mode_wrapper(
+    let AtRuleModeWrapper::Name {
+      token: name_token,
+      is_function,
+    } = self.enter_at_rule_mode_wrapper(
       stream,
       "'@keyframes :global' is not allowed in pure mode",
       "Expected ':local', ':local()', ':global', or ':global()' during parsing of '@keyframes' name",
@@ -362,6 +406,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     if is_function
       && !self.exit_at_rule_mode_wrapper(
         stream,
+        false,
         "Expected ')' during parsing of '@keyframes :local(' or '@keyframes :global('",
       )
     {
@@ -403,13 +448,11 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   }
 
   fn lex_local_container_at_rule(&mut self, stream: &mut TokenStream<'_, 's>) -> Option<()> {
-    let name_token = stream.next_parser_token().token;
-    if name_token.kind == TokenKind::LeftParenthesis {
-      return Some(());
-    }
+    let name_token = stream.peek_significant_skipping_comments(true).token;
     if name_token.kind != TokenKind::Ident {
       return Some(());
     }
+    stream.next_parser_token();
     let start = name_token.range.start;
     let end = name_token.range.end;
     let ident = stream.slice(start, end)?;
@@ -435,7 +478,10 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   }
 
   fn lex_local_function_decl(&mut self, stream: &mut TokenStream<'_, 's>) -> Option<()> {
-    let Some((name_token, is_function)) = self.enter_at_rule_mode_wrapper(
+    let AtRuleModeWrapper::Name {
+      token: name_token,
+      is_function,
+    } = self.enter_at_rule_mode_wrapper(
       stream,
       "'@function :global' is not allowed in pure mode",
       "Expected ':local', ':local()', ':global', or ':global()' during parsing of '@function' name",
@@ -474,6 +520,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     if is_function
       && !self.exit_at_rule_mode_wrapper(
         stream,
+        false,
         "Expected ')' during parsing of '@function :local(' or '@function :global('",
       )
     {
