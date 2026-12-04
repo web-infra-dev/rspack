@@ -9,14 +9,14 @@ use crate::{
   GroupOptions, ModuleIdentifier, RuntimeSpec,
 };
 
+pub static EMPTY_DEPENDENCIES_BLOCK: DependenciesBlockData = DependenciesBlockData {
+  dependencies: Vec::new(),
+  blocks: Vec::new(),
+  block_ids: Vec::new(),
+};
+
 pub trait DependenciesBlock {
   fn dependencies_block(&self) -> &DependenciesBlockData;
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData;
-
-  fn add_block(&mut self, block: AsyncDependenciesBlockRef) {
-    self.dependencies_block_mut().add_block(block);
-  }
 
   fn get_blocks(&self) -> &[AsyncDependenciesBlockIdentifier] {
     &self.dependencies_block().block_ids
@@ -24,14 +24,6 @@ pub trait DependenciesBlock {
 
   fn get_block_refs(&self) -> &[AsyncDependenciesBlockRef] {
     &self.dependencies_block().blocks
-  }
-
-  fn add_dependency(&mut self, dependency: DependencyRef) {
-    self.dependencies_block_mut().add_dependency(dependency);
-  }
-
-  fn remove_dependency_id(&mut self, dependency: DependencyId) {
-    self.dependencies_block_mut().remove_dependency(dependency);
   }
 
   /// Returns dependency IDs in insertion order for graph lookups.
@@ -215,6 +207,18 @@ impl AsyncDependenciesBlock {
     }
   }
 
+  pub fn add_block(&mut self, block: AsyncDependenciesBlockRef) {
+    self.dependencies_block.add_block(block);
+  }
+
+  pub fn add_dependency(&mut self, dependency: DependencyRef) {
+    self.dependencies_block.add_dependency(dependency);
+  }
+
+  pub fn remove_dependency_id(&mut self, dependency: DependencyId) {
+    self.dependencies_block.remove_dependency(dependency);
+  }
+
   pub fn get_dependency_mut(&mut self, idx: usize) -> Option<&mut (dyn Dependency + 'static)> {
     self
       .dependencies_block
@@ -319,10 +323,6 @@ impl AsyncDependenciesBlock {
 impl DependenciesBlock for AsyncDependenciesBlock {
   fn dependencies_block(&self) -> &DependenciesBlockData {
     &self.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    &mut self.dependencies_block
   }
 }
 

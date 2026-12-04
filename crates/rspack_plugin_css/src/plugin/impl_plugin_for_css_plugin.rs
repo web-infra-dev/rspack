@@ -346,14 +346,15 @@ async fn normal_module_factory_module(
     return Ok(());
   }
 
-  let css_build_info = module
-    .build_info_mut()
-    .css
-    .get_or_insert_with(|| Box::new(CssBuildInfo::default()));
-  css_build_info.inherited_render_conditions = css_dependency_meta.render_conditions;
-  css_build_info.render_condition = CssModuleRenderCondition::default();
-  css_build_info.export_type = css_dependency_meta.export_type;
-  css_build_info.css_import_dependency = css_dependency_meta.is_css_import_dependency;
+  module.update_build_info(|build_info| {
+    let css_build_info = build_info
+      .css
+      .get_or_insert_with(|| Box::new(CssBuildInfo::default()));
+    css_build_info.inherited_render_conditions = css_dependency_meta.render_conditions;
+    css_build_info.render_condition = CssModuleRenderCondition::default();
+    css_build_info.export_type = css_dependency_meta.export_type;
+    css_build_info.css_import_dependency = css_dependency_meta.is_css_import_dependency;
+  });
 
   Ok(())
 }

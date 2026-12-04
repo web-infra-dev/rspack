@@ -1,14 +1,21 @@
-use std::{borrow::Cow, sync::Arc};
+use std::{
+  borrow::Cow,
+  sync::{Arc, OnceLock},
+};
 
-use rspack_cacheable::{cacheable, cacheable_dyn, with::AsVec};
+use rspack_cacheable::{
+  cacheable, cacheable_dyn,
+  with::{AsInner, AsVec},
+};
 use rspack_collections::Identifiable;
 use rspack_core::{
-  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, BuildInfo, BuildMeta, ChunkGraph,
+  AsyncDependenciesBlock, BoxDependency, BuildContext, BuildInfo, BuildMeta, ChunkGraph,
   CodeGenerationResultBuilder, Compilation, Context, DependenciesBlock, DependenciesBlockData,
-  DependencyRange, FactoryMetaStore, FreezeLock, ImportPhase, LibIdentOptions, Module,
-  ModuleArgument, ModuleCodeGenerationContext, ModuleFactoryCreateData, ModuleGraph,
-  ModuleIdentifier, ModuleLayer, ModuleType, NeedBuildContext, OutputOptions, RuntimeGlobals,
-  RuntimeSpec, SourceType, ValueCacheVersions, impl_module_meta_info, module_update_hash,
+  DependencyRange, EMPTY_DEPENDENCIES_BLOCK, FactoryMetaStore, FreezeLock, ImportPhase,
+  LibIdentOptions, Module, ModuleArgument, ModuleCodeGenerationContext, ModuleFactoryCreateData,
+  ModuleGraph, ModuleIdentifier, ModuleLayer, ModuleType, NeedBuildContext, OutputOptions,
+  RuntimeGlobals, RuntimeSpec, SourceType, ValueCacheVersions, impl_module_meta_info,
+  module_update_hash,
   rspack_sources::{BoxSource, RawStringSource},
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
@@ -63,7 +70,8 @@ pub(crate) struct LazyCompilationProxyModule {
   identifier: ModuleIdentifier,
   lib_ident: Option<String>,
 
-  dependencies_block: DependenciesBlockData,
+  #[cacheable(with=AsInner)]
+  dependencies_block: OnceLock<DependenciesBlockData>,
 
   source_map_kind: SourceMapKind,
 
@@ -84,12 +92,12 @@ pub(crate) struct LazyCompilationProxyModule {
 }
 
 impl ModuleSourceMapConfig for LazyCompilationProxyModule {
-  fn get_source_map_kind(&self) -> &SourceMapKind {
-    &self.source_map_kind
+  fn get_source_map_kind(&self) -> SourceMapKind {
+    self.source_map_kind.clone()
   }
 
-  fn set_source_map_kind(&mut self, source_map: SourceMapKind) {
-    self.source_map_kind = source_map;
+  fn set_source_map_kind(&self, source_map: SourceMapKind) {
+    self.source_map_kind.set(&source_map);
   }
 }
 
@@ -131,7 +139,7 @@ impl LazyCompilationProxyModule {
       lib_ident,
       identifier,
       source_map_kind: SourceMapKind::empty(),
-      dependencies_block: Default::default(),
+      dependencies_block: OnceLock::new(),
       context: Box::new(create_data.context.clone()),
       layer,
       dep_options,
@@ -214,10 +222,10 @@ impl Module for LazyCompilationProxyModule {
   }
 
   async fn build(
-    mut self: Box<Self>,
+    self: Arc<Self>,
     build_context: Arc<BuildContext>,
     _compilation: Option<&Compilation>,
-  ) -> Result<BoxModule> {
+  ) -> Result<()> {
     let client_dep = CommonJsRequireDependency::new(
       self.client.clone(),
       DependencyRange::new(0, 0),
@@ -264,10 +272,14 @@ impl Module for LazyCompilationProxyModule {
       }
     }
 
-    Ok(BoxModule::new(self).with_dependencies(
-      dependencies.into_iter().map(Into::into).collect(),
-      blocks.into_iter().map(Into::into).collect(),
-    ))
+    self
+      .dependencies_block
+      .set(DependenciesBlockData::new(
+        dependencies.into_iter().map(Into::into).collect(),
+        blocks.into_iter().map(Into::into).collect(),
+      ))
+      .expect("LazyCompilationProxyModule::build must only be called once");
+    Ok(())
   }
 
   // #[tracing::instrument("LazyCompilationProxyModule::code_generation", skip_all, fields(identifier = ?self.identifier()))]
@@ -402,10 +414,9 @@ impl Identifiable for LazyCompilationProxyModule {
 
 impl DependenciesBlock for LazyCompilationProxyModule {
   fn dependencies_block(&self) -> &DependenciesBlockData {
-    &self.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    &mut self.dependencies_block
+    self
+      .dependencies_block
+      .get()
+      .unwrap_or(&EMPTY_DEPENDENCIES_BLOCK)
   }
 }

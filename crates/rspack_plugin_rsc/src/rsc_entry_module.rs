@@ -1,16 +1,20 @@
-use std::{borrow::Cow, fmt::Write, sync::Arc};
+use std::{
+  borrow::Cow,
+  fmt::Write,
+  sync::{Arc, OnceLock},
+};
 
 use async_trait::async_trait;
 use cow_utils::CowUtils;
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
-  with::{AsCacheable, AsMap, AsVec},
+  with::{AsCacheable, AsInner, AsMap, AsVec},
 };
 use rspack_collections::{Identifiable, Identifier};
 use rspack_core::{
-  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, BuildInfo, BuildMeta,
-  BuildMetaExportsType, CodeGenerationResultBuilder, Compilation, Context, DependenciesBlock,
-  DependenciesBlockData, DependencyRange, FactoryMetaStore, FreezeLock, ImportPhase,
+  AsyncDependenciesBlock, BoxDependency, BuildContext, BuildInfo, BuildMeta, BuildMetaExportsType,
+  CodeGenerationResultBuilder, Compilation, Context, DependenciesBlock, DependenciesBlockData,
+  DependencyRange, EMPTY_DEPENDENCIES_BLOCK, FactoryMetaStore, FreezeLock, ImportPhase,
   LibIdentOptions, Module, ModuleCodeGenerationContext, ModuleGraph, ModuleIdentifier, ModuleLayer,
   ModuleType, NeedBuildContext, ReferencedSpecifier, RuntimeSpec, SourceType, contextify,
   impl_module_meta_info, impl_source_map_config, module_update_hash,
@@ -32,7 +36,8 @@ use crate::{
 #[cacheable]
 #[derive(Debug)]
 pub struct RscEntryModule {
-  dependencies_block: DependenciesBlockData,
+  #[cacheable(with=AsInner)]
+  dependencies_block: OnceLock<DependenciesBlockData>,
   identifier: ModuleIdentifier,
   lib_ident: String,
   client_modules: Vec<ClientModuleImport>,
@@ -75,7 +80,7 @@ impl RscEntryModule {
     };
 
     Self {
-      dependencies_block: Default::default(),
+      dependencies_block: OnceLock::new(),
       identifier,
       lib_ident,
       client_modules,
@@ -193,11 +198,10 @@ impl Identifiable for RscEntryModule {
 
 impl DependenciesBlock for RscEntryModule {
   fn dependencies_block(&self) -> &DependenciesBlockData {
-    &self.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    &mut self.dependencies_block
+    self
+      .dependencies_block
+      .get()
+      .unwrap_or(&EMPTY_DEPENDENCIES_BLOCK)
   }
 }
 
@@ -240,10 +244,10 @@ impl Module for RscEntryModule {
   }
 
   async fn build(
-    mut self: Box<Self>,
+    self: Arc<Self>,
     _build_context: Arc<BuildContext>,
     _: Option<&Compilation>,
-  ) -> Result<BoxModule> {
+  ) -> Result<()> {
     if self.is_server_side_rendering {
       // Eager: no code-split points; use ImportEagerDependency (CSS filtering done at call site).
       let all_client_modules = self.all_client_modules();
@@ -261,10 +265,14 @@ impl Module for RscEntryModule {
         }
         dependencies.push(BoxDependency::new(dep));
       }
-      Ok(
-        BoxModule::new(self)
-          .with_dependencies(dependencies.into_iter().map(Into::into).collect(), vec![]),
-      )
+      self
+        .dependencies_block
+        .set(DependenciesBlockData::new(
+          dependencies.into_iter().map(Into::into).collect(),
+          vec![],
+        ))
+        .expect("RscEntryModule::build must only be called once");
+      Ok(())
     } else {
       // Non-eager: code-split points; use AsyncDependenciesBlock + ClientReferenceDependency.
       let mut blocks = Vec::with_capacity(
@@ -352,10 +360,14 @@ impl Module for RscEntryModule {
         blocks.push(Box::new(block));
       }
 
-      Ok(BoxModule::new(self).with_dependencies(
-        dependencies.into_iter().map(Into::into).collect(),
-        blocks.into_iter().map(Into::into).collect(),
-      ))
+      self
+        .dependencies_block
+        .set(DependenciesBlockData::new(
+          dependencies.into_iter().map(Into::into).collect(),
+          blocks.into_iter().map(Into::into).collect(),
+        ))
+        .expect("RscEntryModule::build must only be called once");
+      Ok(())
     }
   }
 

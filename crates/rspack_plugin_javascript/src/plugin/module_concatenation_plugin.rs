@@ -1979,14 +1979,14 @@ async fn create_concatenated_module(
       }
     })
     .collect::<Vec<_>>();
-  let mut new_module = BoxModule::new(Box::from(ConcatenatedModule::create(
+  let new_module = BoxModule::new(ConcatenatedModule::create(
     root_module_ctxt,
     modules,
     Some(rspack_hash::HashFunction::Xxhash64),
     config.runtime.clone(),
     compilation,
-  )));
-  let build_result = new_module
+  ));
+  new_module
     .build(
       Arc::new(rspack_core::BuildContext {
         compiler_id: compilation.compiler_id(),
@@ -2006,7 +2006,6 @@ async fn create_concatenated_module(
       Some(compilation),
     )
     .await?;
-  new_module = build_result;
 
   Ok(new_module)
 }

@@ -92,17 +92,16 @@ pub fn normal_module_set_match_resource(
   module: Object<'_>,
   value: Either<String, ()>,
 ) -> Result<()> {
-  let module = unsafe { ModuleHandle::from_napi_ref(module.value().env, module.raw())? };
-  if module.type_id != std::any::TypeId::of::<rspack_core::NormalModule>() {
+  let handle = unsafe { ModuleHandle::from_napi_ref(module.value().env, module.raw())? };
+  if handle.type_id != std::any::TypeId::of::<rspack_core::NormalModule>() {
     return Err(Error::from_reason("Module is not a NormalModule"));
   }
-  let handle = module;
   if let Either::A(value) = value {
-    handle.with_mut(|module| {
-      let module = module
-        .as_normal_module_mut()
+    handle.with_writable(|module| {
+      let normal_module = module
+        .as_normal_module()
         .ok_or_else(|| Error::from_reason("Module is not a NormalModule"))?;
-      *module.match_resource_mut() = Some(Box::new(ResourceData::from(value)));
+      normal_module.set_match_resource(Some(ResourceData::from(value)));
       Ok(())
     })?;
   }

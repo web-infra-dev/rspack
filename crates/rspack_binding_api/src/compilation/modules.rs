@@ -57,7 +57,7 @@ impl Modules {
           i as u32,
           compilation
             .module_by_identifier(identifier)
-            .map(|module| ModuleObject::with_ref(module.as_ref(), compilation.compiler_id())),
+            .map(|module| ModuleObject::with_ref(module, compilation.compiler_id())),
         )?;
       }
       Ok(array)

@@ -70,8 +70,8 @@ impl ChunkGraph {
 
       Ok(
         modules
-          .iter()
-          .map(|module| ModuleObject::with_ref(module.as_ref(), compilation.compiler_id()))
+          .into_iter()
+          .map(|module| ModuleObject::with_ref(module, compilation.compiler_id()))
           .collect::<Vec<_>>(),
       )
     })
@@ -94,7 +94,7 @@ impl ChunkGraph {
         modules
           .iter()
           .filter_map(|module| module_graph.module_by_identifier(module))
-          .map(|module| ModuleObject::with_ref(module.as_ref(), compilation.compiler_id()))
+          .map(|module| ModuleObject::with_ref(module, compilation.compiler_id()))
           .collect::<Vec<_>>(),
       )
     })
@@ -148,7 +148,7 @@ impl ChunkGraph {
       let chunk_modules = compilation
         .build_chunk_graph_artifact
         .chunk_graph
-        .get_chunk_modules_by_source_type(
+        .get_chunk_module_refs_by_source_type(
           &chunk.chunk_ukey,
           SourceType::from(source_type.as_str()),
           module_graph,

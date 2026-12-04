@@ -1,4 +1,9 @@
-use std::{borrow::Cow, fmt::Write, hash::Hash, sync::Arc};
+use std::{
+  borrow::Cow,
+  fmt::Write,
+  hash::Hash,
+  sync::{Arc, OnceLock},
+};
 
 use concat_string::concat_string;
 use cow_utils::CowUtils;
@@ -8,7 +13,7 @@ use indoc::formatdoc;
 use itertools::Itertools;
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
-  with::{AsCacheable, AsOption, AsPreset, AsVec, Skip},
+  with::{AsCacheable, AsInner, AsOption, AsPreset, AsVec, Skip},
 };
 use rspack_collections::{Identifiable, Identifier};
 use rspack_error::{Result, impl_empty_diagnosable_trait};
@@ -26,17 +31,17 @@ use rspack_util::{
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::{
-  AsyncDependenciesBlock, AsyncDependenciesBlockIdentifier, BoxDependency, BoxModule, BuildContext,
-  BuildInfo, BuildMeta, BuildMetaDefaultObject, BuildMetaExportsType, ChunkGraph,
-  ChunkGroupOptions, CodeGenerationResultBuilder, Compilation, Context, ContextElementDependency,
-  DependenciesBlock, DependenciesBlockData, DependencyCategory, DependencyId, DependencyLocation,
-  DependencyRef, DynamicImportMode, ExportsType, FactoryMetaStore, FakeNamespaceObjectMode,
-  FreezeLock, GroupOptions, ImportAttributes, ImportPhase, LibIdentOptions, Module, ModuleArgument,
-  ModuleCodeGenerationContext, ModuleCodeTemplate, ModuleGraph, ModuleId, ModuleIdsArtifact,
-  ModuleLayer, ModuleType, NeedBuildContext, RealDependencyLocation, ReferencedSpecifier, Resolve,
-  RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeSpec, SourceType, contextify,
-  get_exports_type_with_strict, get_outgoing_async_modules, impl_module_meta_info,
-  module_update_hash,
+  AsyncDependenciesBlock, AsyncDependenciesBlockIdentifier, BoxDependency, BuildContext, BuildInfo,
+  BuildMeta, BuildMetaDefaultObject, BuildMetaExportsType, ChunkGraph, ChunkGroupOptions,
+  CodeGenerationResultBuilder, Compilation, Context, ContextElementDependency, DependenciesBlock,
+  DependenciesBlockData, DependencyCategory, DependencyId, DependencyLocation, DependencyRef,
+  DynamicImportMode, EMPTY_DEPENDENCIES_BLOCK, ExportsType, FactoryMetaStore,
+  FakeNamespaceObjectMode, FreezeLock, GroupOptions, ImportAttributes, ImportPhase,
+  LibIdentOptions, Module, ModuleArgument, ModuleCodeGenerationContext, ModuleCodeTemplate,
+  ModuleGraph, ModuleId, ModuleIdsArtifact, ModuleLayer, ModuleType, NeedBuildContext,
+  RealDependencyLocation, ReferencedSpecifier, Resolve, RuntimeGlobals, RuntimeGlobalsRenderMode,
+  RuntimeSpec, SourceType, contextify, get_exports_type_with_strict, get_outgoing_async_modules,
+  impl_module_meta_info, module_update_hash,
   new_cache::{FileSystemInfo, Snapshot, SnapshotValidationResult},
   property_access, to_path,
 };
@@ -272,7 +277,8 @@ pub type ResolveContextModuleDependencies = Arc<
 #[cacheable]
 #[derive(Debug)]
 pub struct ContextModule {
-  dependencies_block: DependenciesBlockData,
+  #[cacheable(with=AsInner)]
+  dependencies_block: OnceLock<DependenciesBlockData>,
   identifier: Identifier,
   options: ContextModuleOptions,
   factory_meta: FactoryMetaStore,
@@ -281,7 +287,7 @@ pub struct ContextModule {
   // Only needed before building. Cache misses build a fresh module from the factory.
   #[debug(skip)]
   #[cacheable(with=Skip)]
-  resolve_dependencies: Option<ResolveContextModuleDependencies>,
+  resolve_dependencies: parking_lot::Mutex<Option<ResolveContextModuleDependencies>>,
 }
 
 impl ContextModule {
@@ -296,7 +302,7 @@ impl ContextModule {
     }
 
     Self {
-      dependencies_block: Default::default(),
+      dependencies_block: OnceLock::new(),
       identifier: create_identifier(&options, None),
       options,
       factory_meta: Default::default(),
@@ -306,7 +312,7 @@ impl ContextModule {
         .with_default_object(BuildMetaDefaultObject::RedirectWarn)
         .into(),
       source_map_kind: SourceMapKind::empty(),
-      resolve_dependencies: Some(resolve_dependencies),
+      resolve_dependencies: parking_lot::Mutex::new(Some(resolve_dependencies)),
     }
   }
 
@@ -1316,11 +1322,10 @@ impl ContextModule {
 
 impl DependenciesBlock for ContextModule {
   fn dependencies_block(&self) -> &DependenciesBlockData {
-    &self.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    &mut self.dependencies_block
+    self
+      .dependencies_block
+      .get()
+      .unwrap_or(&EMPTY_DEPENDENCIES_BLOCK)
   }
 }
 
@@ -1463,15 +1468,20 @@ impl Module for ContextModule {
   }
 
   async fn build(
-    mut self: Box<Self>,
+    self: Arc<Self>,
     _build_context: Arc<BuildContext>,
     _: Option<&Compilation>,
-  ) -> Result<BoxModule> {
-    self.build_info.get_mut().snapshot = None;
-    let resolve_dependencies = self
-      .resolve_dependencies
-      .take()
-      .expect("context module should have a resolver before building");
+  ) -> Result<()> {
+    self
+      .build_info
+      .update(|build_info| build_info.snapshot = None);
+    let resolve_dependencies = {
+      self
+        .resolve_dependencies
+        .lock()
+        .take()
+        .expect("context module should have a resolver before building")
+    };
     let context_element_dependencies = resolve_dependencies(self.options.clone()).await?;
 
     let mut dependencies: Vec<BoxDependency> = vec![];
@@ -1558,13 +1568,19 @@ impl Module for ContextModule {
     if !self.options.resource.as_str().is_empty() {
       let mut context_dependencies: InternedPathSet = Default::default();
       context_dependencies.insert(self.options.resource.as_std_path().into());
-      self.build_info.get_mut().dependencies.context = context_dependencies;
+      self.build_info.update(|build_info| {
+        build_info.dependencies.context = context_dependencies;
+      });
     }
 
-    Ok(BoxModule::new(self).with_dependencies(
-      dependencies.into_iter().map(Into::into).collect(),
-      blocks.into_iter().map(Into::into).collect(),
-    ))
+    self
+      .dependencies_block
+      .set(DependenciesBlockData::new(
+        dependencies.into_iter().map(Into::into).collect(),
+        blocks.into_iter().map(Into::into).collect(),
+      ))
+      .expect("ContextModule::build must only be called once");
+    Ok(())
   }
 
   // #[tracing::instrument("ContextModule::code_generation", skip_all, fields(identifier = ?self.identifier()))]

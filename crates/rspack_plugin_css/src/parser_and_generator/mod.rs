@@ -214,7 +214,7 @@ impl ParserAndGenerator for CssParserAndGenerator {
   }
 
   async fn parse<'a>(
-    &mut self,
+    &self,
     parse_context: ParseContext<'a>,
   ) -> Result<TWithDiagnosticArray<ParseResult>> {
     let generator_options = css_generator_options(parse_context.module_generator_options);

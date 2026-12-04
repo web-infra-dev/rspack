@@ -5,7 +5,11 @@ use rspack_hook::plugin_hook;
 use rspack_loader_runner::State as LoaderState;
 use rustc_hash::FxHashMap as HashMap;
 
-use super::{JsLoaderRspackPlugin, JsLoaderRspackPluginInner, JsLoaderRunResult, JsLoaderRunState};
+use super::{
+  JsLoaderRspackPlugin, JsLoaderRspackPluginInner, JsLoaderRunRequest, JsLoaderRunResult,
+  JsLoaderRunState,
+};
+use crate::module::ModuleScopeGuard;
 
 impl JsLoaderRspackPlugin {
   async fn update_loaders_without_pitch(&self, list: Vec<String>) {
@@ -56,12 +60,18 @@ pub(crate) async fn loader_yield(
     .await
     .to_rspack_result()?;
 
-  let JsLoaderRunResult { mut state, effects } = runner
-    .call_async(loader_context.try_into()?)
-    .await
-    .to_rspack_result()?
-    .await
-    .to_rspack_result()?;
+  let JsLoaderRunResult { mut state, effects } = {
+    let _scope_guard = ModuleScopeGuard::new();
+    runner
+      .call_async(JsLoaderRunRequest::from_loader_context(
+        loader_context,
+        _scope_guard.gate(),
+      )?)
+      .await
+      .to_rspack_result()?
+      .await
+      .to_rspack_result()?
+  };
 
   loader_context.cacheable = state.cacheable;
   loader_context.replace_dependencies(

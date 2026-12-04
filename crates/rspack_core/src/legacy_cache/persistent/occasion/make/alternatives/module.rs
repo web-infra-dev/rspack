@@ -8,10 +8,10 @@ use rspack_sources::BoxSource;
 use rspack_util::source_map::{ModuleSourceMapConfig, SourceMapKind};
 
 use crate::{
-  BoxModule, BuildContext, BuildInfo, BuildMeta, CodeGenerationResultBuilder, Compilation, Context,
+  BuildContext, BuildInfo, BuildMeta, CodeGenerationResultBuilder, Compilation, Context,
   DependenciesBlock, DependenciesBlockData, FactoryMeta, FreezeLock, Module,
-  ModuleCodeGenerationContext, ModuleGraph, ModuleIdentifier, ModuleType, RuntimeSpec, SourceType,
-  ValueCacheVersions,
+  ModuleCodeGenerationContext, ModuleGraph, ModuleIdentifier, ModuleRef, ModuleType, RuntimeSpec,
+  SourceType, ValueCacheVersions,
 };
 
 #[cacheable]
@@ -24,9 +24,9 @@ pub struct TempModule {
 }
 
 impl TempModule {
-  pub fn transform_from(module: OwnedOrRef<crate::ModuleRef>) -> OwnedOrRef<crate::ModuleRef> {
+  pub fn transform_from(module: OwnedOrRef<ModuleRef>) -> OwnedOrRef<ModuleRef> {
     let m = module.as_ref();
-    let module = BoxModule::new(Box::new(Self {
+    let module = ModuleRef::new(Self {
       id: m.identifier(),
       build_info: BuildInfo {
         dependencies: m.build_info().dependencies.clone(),
@@ -41,20 +41,20 @@ impl TempModule {
           .collect(),
         Vec::new(),
       ),
-    }));
+    });
     module.freeze_build_info();
-    OwnedOrRef::Owned(module.into())
+    OwnedOrRef::Owned(module)
   }
 }
 
 impl_empty_diagnosable_trait!(TempModule);
 
 impl ModuleSourceMapConfig for TempModule {
-  fn get_source_map_kind(&self) -> &SourceMapKind {
+  fn get_source_map_kind(&self) -> SourceMapKind {
     unreachable!()
   }
 
-  fn set_source_map_kind(&mut self, _source_map: SourceMapKind) {
+  fn set_source_map_kind(&self, _source_map: SourceMapKind) {
     unreachable!()
   }
 }
@@ -86,8 +86,8 @@ impl Module for TempModule {
     self.build_info.extend_assets(assets);
   }
 
-  fn build_info_mut(&mut self) -> &mut BuildInfo {
-    self.build_info.get_mut()
+  fn try_update_build_info(&self, f: &mut dyn FnMut(&mut BuildInfo)) -> bool {
+    self.build_info.try_update(f).is_some()
   }
 
   fn build_meta(&self) -> crate::FreezeReadGuard<'_, BuildMeta> {
@@ -139,11 +139,11 @@ impl Module for TempModule {
   }
 
   async fn build(
-    self: Box<Self>,
+    self: Arc<Self>,
     _build_context: Arc<BuildContext>,
     _compilation: Option<&Compilation>,
-  ) -> Result<BoxModule> {
-    Ok(BoxModule::new(self))
+  ) -> Result<()> {
+    Ok(())
   }
 }
 
@@ -156,9 +156,5 @@ impl Identifiable for TempModule {
 impl DependenciesBlock for TempModule {
   fn dependencies_block(&self) -> &DependenciesBlockData {
     &self.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    &mut self.dependencies_block
   }
 }

@@ -745,7 +745,7 @@ async fn after_factorize(
   module: &mut BoxModule,
 ) -> Result<()> {
   // Check if this is an external module using the existing downcast helper
-  if let Some(external_module) = module.as_external_module_mut()
+  if let Some(external_module) = module.as_external_module()
     && external_module.resolve_external_type() == "module"
     && (external_module.get_external_type() != "modern-module"
       || data
@@ -757,7 +757,7 @@ async fn after_factorize(
     if let Some(issuer_identifier) = &data.issuer_identifier {
       let current_id = external_module.identifier();
       let new_id = Identifier::from(format!("{current_id}|{issuer_identifier}"));
-      external_module.set_id(new_id);
+      *module = BoxModule::new(external_module.with_id(new_id));
     }
   }
   Ok(())

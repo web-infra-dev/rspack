@@ -1,9 +1,11 @@
 #![allow(deprecated)]
 use std::{
   any::TypeId,
-  cell::{Cell, RefCell},
-  ptr::NonNull,
-  sync::{Arc, Weak},
+  cell::RefCell,
+  sync::{
+    Arc, Weak,
+    atomic::{AtomicBool, Ordering},
+  },
 };
 
 use napi::JsString;
@@ -11,8 +13,8 @@ use napi_derive::napi;
 use rspack_collections::Identifier;
 use rspack_core::{
   BindingCell, BuildMeta, BuildMetaDefaultObject, BuildMetaExportsType, Compilation, CompilerId,
-  FactoryMeta, LibIdentOptions, Module as _, ModuleIdentifier, RuntimeModuleCommon,
-  RuntimeModuleStage, SourceType, rspack_sources::Source,
+  FactoryMeta, LibIdentOptions, Module as _, ModuleIdentifier, ModuleRef, RuntimeModuleCommon,
+  RuntimeModuleStage, SourceType, WeakModuleRef, rspack_sources::Source,
 };
 use rspack_napi::{OneShotRef, WeakRef, napi::bindgen_prelude::*, string::JsStringExt};
 use rspack_plugin_runtime::RuntimeModuleFromJs;
@@ -121,9 +123,9 @@ pub fn module_set_factory_meta(
   module: Object<'_>,
   factory_meta: JsFactoryMeta,
 ) -> napi::Result<()> {
-  let module = unsafe { ModuleHandle::from_napi_ref(module.value().env, module.raw())? };
+  let handle = unsafe { ModuleHandle::from_napi_ref(module.value().env, module.raw())? };
   // napi-rs converts all arguments before we acquire mutable core access.
-  module.with_mut(|module| {
+  handle.with_writable(|module| {
     module.set_factory_meta(factory_meta.into());
     Ok(())
   })
@@ -269,15 +271,49 @@ struct OriginalSourceNapiRef {
   napi_ref: OneShotRef,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct ModulePointer {
-  ptr: NonNull<dyn rspack_core::Module>,
+/// Callback-scoped guard keeping a temporary weak module reference active until the callback returns.
+pub(crate) struct ModuleScopeGuard {
+  gate: Arc<AtomicBool>,
+}
+
+impl ModuleScopeGuard {
+  pub(crate) fn new() -> Self {
+    Self {
+      gate: Arc::new(AtomicBool::new(true)),
+    }
+  }
+
+  pub(crate) fn gate(&self) -> Arc<AtomicBool> {
+    Arc::clone(&self.gate)
+  }
+}
+
+impl Drop for ModuleScopeGuard {
+  fn drop(&mut self) {
+    self.gate.store(false, Ordering::Release);
+  }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ScopedModule {
+  module: WeakModuleRef,
+  gate: Arc<AtomicBool>,
   writable: bool,
+}
+
+impl ScopedModule {
+  fn is_active(&self) -> bool {
+    self.gate.load(Ordering::Acquire)
+  }
+
+  fn upgrade(&self) -> Option<ModuleRef> {
+    self.module.upgrade()
+  }
 }
 
 pub struct ModuleHandle {
   pub(crate) identifier: ModuleIdentifier,
-  pointer: Cell<Option<ModulePointer>>,
+  pub(crate) scopes: RefCell<Vec<ScopedModule>>,
   pub(crate) compiler_id: CompilerId,
   pub(crate) type_id: TypeId,
   original_source_ref: RefCell<Option<OriginalSourceNapiRef>>,
@@ -290,18 +326,22 @@ impl ModuleHandle {
       identifier: value.identifier,
       compiler_id: value.compiler_id,
       type_id: value.type_id,
-      pointer: Cell::new(value.pointer),
+      scopes: RefCell::new(value.scope.into_iter().collect()),
       original_source_ref: RefCell::new(None),
       build_info_ref: RefCell::new(None),
     }
   }
 
   pub(crate) fn set_direct_access(&self, value: &mut ModuleObject) {
-    self.pointer.set(value.pointer.take());
+    if let Some(scope) = value.scope.take() {
+      let mut scopes = self.scopes.borrow_mut();
+      scopes.retain(ScopedModule::is_active);
+      scopes.push(scope);
+    }
   }
 
   pub(crate) fn revoke_direct_access(&self) {
-    self.pointer.set(None);
+    self.scopes.borrow_mut().clear();
   }
 
   // The receiver is rooted by the active N-API callback's handle scope.
@@ -324,6 +364,30 @@ impl ModuleHandle {
       "Unable to access module with id = {} now. The module have been removed on the Rust side.",
       self.identifier
     ))
+  }
+
+  pub(crate) fn not_writable_error(&self) -> napi::Error {
+    napi::Error::from_reason(format!(
+      "Unable to modify module with id = {}. Currently, you can only modify the module in the loader in Rspack.",
+      self.identifier
+    ))
+  }
+
+  fn active_scope(&self, require_writable: bool) -> Option<ScopedModule> {
+    self
+      .scopes
+      .borrow()
+      .iter()
+      .rev()
+      .find(|scope| scope.is_active() && (!require_writable || scope.writable))
+      .cloned()
+  }
+
+  fn resolve_module(&self, compilation: &Compilation) -> Option<ModuleRef> {
+    if let Some(scope) = self.active_scope(false) {
+      return scope.upgrade();
+    }
+    compilation.module_by_identifier(&self.identifier).cloned()
   }
 
   pub(crate) fn with_module_by_id<R>(
@@ -354,7 +418,6 @@ impl ModuleHandle {
       )))
     }
   }
-
   pub(crate) fn with_compilation<R>(
     &self,
     f: impl FnOnce(&Compilation) -> napi::Result<R>,
@@ -379,15 +442,10 @@ impl ModuleHandle {
     f: impl FnOnce(&Compilation, &dyn rspack_core::Module) -> napi::Result<R>,
   ) -> napi::Result<R> {
     self.with_compilation(|compilation| {
-      if let Some(module) = compilation.module_by_identifier(&self.identifier) {
-        self.pointer.set(None);
-        f(compilation, module.as_ref())
-      } else if let Some(pointer) = self.pointer.get() {
-        // SAFETY: The caller keeps the module alive until the JS invocation has finished.
-        f(compilation, unsafe { pointer.ptr.as_ref() })
-      } else {
-        Err(self.module_removed_error())
-      }
+      let Some(module) = self.resolve_module(compilation) else {
+        return Err(self.module_removed_error());
+      };
+      f(compilation, module.as_ref())
     })
   }
 
@@ -398,27 +456,18 @@ impl ModuleHandle {
     self.with_ref(|_, module| f(module))
   }
 
-  pub(crate) fn with_mut<R>(
+  pub(crate) fn with_writable<R>(
     &self,
-    f: impl FnOnce(&mut dyn rspack_core::Module) -> napi::Result<R>,
+    f: impl FnOnce(&dyn rspack_core::Module) -> napi::Result<R>,
   ) -> napi::Result<R> {
-    let Some(mut pointer) = self.pointer.get().filter(|pointer| pointer.writable) else {
-      return Err(napi::Error::from_reason(format!(
-        "Unable to modify module with id = {}. Currently, you can only modify the module in the loader in Rspack.",
-        self.identifier
-      )));
+    let Some(scope) = self.active_scope(true) else {
+      return Err(self.not_writable_error());
     };
-    self.with_compilation(|compilation| {
-      if compilation.module_by_identifier(&self.identifier).is_some() {
-        self.pointer.set(None);
-        return Err(napi::Error::from_reason(format!(
-          "Unable to modify module with id = {}. Currently, you can only modify the module in the loader in Rspack.",
-          self.identifier
-        )));
-      }
-      // SAFETY: The caller grants mutable access for this invocation. The
-      // reference is used synchronously without calling back into JS.
-      f(unsafe { pointer.ptr.as_mut() })
+    self.with_compilation(|_| {
+      let Some(module) = scope.upgrade() else {
+        return Err(self.module_removed_error());
+      };
+      f(module.as_ref())
     })
   }
 }
@@ -436,14 +485,10 @@ impl ModuleHandle {
 
   pub fn original_source<'a>(&self, env: &'a Env) -> napi::Result<Either<Unknown<'a>, ()>> {
     self.with_compilation(|compilation| {
-      if let Some(module) = compilation.module_by_identifier(&self.identifier) {
-        self.pointer.set(None);
-        return self.original_source_from_module(env, module.as_ref());
-      }
-      if let Some(pointer) = self.pointer.get() {
-        return self.original_source_from_module(env, unsafe { pointer.ptr.as_ref() });
-      }
-      Ok(Either::B(()))
+      let Some(module) = self.resolve_module(compilation) else {
+        return Ok(Either::B(()));
+      };
+      self.original_source_from_module(env, module.as_ref())
     })
   }
 
@@ -554,14 +599,16 @@ impl ModuleHandle {
     };
 
     let source = source.try_into()?;
-    self.with_mut(|module| {
-      module.build_info_mut().assets.insert(
+    self.with_writable(|module| {
+      if !module.try_insert_build_asset(
         filename,
         rspack_core::CompilationAsset {
           source: Some(source),
           info: asset_info,
         },
-      );
+      ) {
+        return Err(self.not_writable_error());
+      }
       Ok(())
     })
   }
@@ -575,43 +622,56 @@ impl ModuleHandle {
 pub struct ModuleObject {
   pub(crate) type_id: TypeId,
   pub(crate) identifier: ModuleIdentifier,
-  pointer: Option<ModulePointer>,
+  pub(crate) scope: Option<ScopedModule>,
   pub(crate) compiler_id: CompilerId,
 }
 
-unsafe impl Send for ModuleObject {}
-unsafe impl Sync for ModuleObject {}
-
 impl ModuleObject {
-  pub fn with_ref(module: &dyn rspack_core::Module, compiler_id: CompilerId) -> Self {
+  pub fn with_ref(module: &ModuleRef, compiler_id: CompilerId) -> Self {
     Self {
       type_id: module.as_any().type_id(),
       identifier: module.identifier(),
-      pointer: None,
+      scope: None,
       compiler_id,
     }
   }
 
-  pub(crate) fn with_ptr(module: &dyn rspack_core::Module, compiler_id: CompilerId) -> Self {
-    let mut value = Self::with_ref(module, compiler_id);
-    value.pointer = Some(ModulePointer {
-      ptr: NonNull::from(module),
-      writable: false,
-    });
-    value
+  pub(crate) fn with_scoped_ref(
+    module: &ModuleRef,
+    compiler_id: CompilerId,
+    gate: Arc<AtomicBool>,
+  ) -> Self {
+    Self {
+      type_id: module.as_any().type_id(),
+      identifier: module.identifier(),
+      scope: Some(ScopedModule {
+        module: module.downgrade(),
+        gate,
+        writable: false,
+      }),
+      compiler_id,
+    }
   }
 
-  pub(crate) fn with_mut(module: &mut dyn rspack_core::Module, compiler_id: CompilerId) -> Self {
-    let mut value = Self::with_ref(module, compiler_id);
-    value.pointer = Some(ModulePointer {
-      ptr: NonNull::from(module),
-      writable: true,
-    });
-    value
+  pub(crate) fn with_writable_ref(
+    module: &ModuleRef,
+    compiler_id: CompilerId,
+    gate: Arc<AtomicBool>,
+  ) -> Self {
+    Self {
+      type_id: module.as_any().type_id(),
+      identifier: module.identifier(),
+      scope: Some(ScopedModule {
+        module: module.downgrade(),
+        gate,
+        writable: true,
+      }),
+      compiler_id,
+    }
   }
 
-  pub(crate) fn has_ptr(&self) -> bool {
-    self.pointer.is_some()
+  pub(crate) fn has_scope(&self) -> bool {
+    self.scope.is_some()
   }
 
   pub(crate) fn into_jsobject(self, env: &Env) -> Result<Object<'_>> {
@@ -647,7 +707,7 @@ impl FromNapiValue for ModuleObject {
     Ok(Self {
       type_id: handle.type_id,
       identifier: handle.identifier,
-      pointer: None,
+      scope: None,
       compiler_id: handle.compiler_id,
     })
   }

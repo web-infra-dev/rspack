@@ -63,9 +63,19 @@ impl<T> FreezeLock<T> {
   }
 
   /// Used only by field-specific APIs for metadata finalized after module build.
-  pub(crate) fn update(&self, update: impl FnOnce(&mut T)) {
+  pub fn update(&self, update: impl FnOnce(&mut T)) {
     let mut building = self.building.write();
     update(building.as_mut().expect("metadata is already frozen"));
+  }
+
+  /// Updates the mutable pre-freeze state if the metadata has not been frozen yet.
+  pub fn try_update<R>(&self, update: impl FnOnce(&mut T) -> R) -> Option<R> {
+    let mut building = self.building.write();
+    building.as_mut().map(|value| update(&mut **value))
+  }
+
+  pub fn is_frozen(&self) -> bool {
+    self.frozen.get().is_some()
   }
 
   pub fn freeze(&self) -> &Arc<T> {

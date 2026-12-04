@@ -1,17 +1,21 @@
-use std::{borrow::Cow, sync::Arc};
+use std::{
+  borrow::Cow,
+  sync::{Arc, OnceLock},
+};
 
 use async_trait::async_trait;
-use rspack_cacheable::{cacheable, cacheable_dyn};
+use rspack_cacheable::{cacheable, cacheable_dyn, with::AsInner};
 use rspack_collections::{Identifiable, Identifier};
 use rspack_core::{
-  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, BuildInfo, BuildMeta,
-  BuildMetaExportsType, ChunkGroupOptions, CodeGenerationDataItem, CodeGenerationResultBuilder,
+  AsyncDependenciesBlock, BoxDependency, BuildContext, BuildInfo, BuildMeta, BuildMetaExportsType,
+  ChunkGroupOptions, CodeGenerationDataItem, CodeGenerationResultBuilder,
   CodeGenerationRuntimeRequirementsWrite, Compilation, Context, DependenciesBlock,
-  DependenciesBlockData, Dependency, DependencyType, ExportsArgument, FactoryMetaStore, FreezeLock,
-  GroupOptions, LibIdentOptions, Module, ModuleCodeGenerationContext, ModuleCodeTemplate,
-  ModuleDependency, ModuleGraph, ModuleIdentifier, ModuleType, NeedBuildContext, RuntimeGlobals,
-  RuntimeGlobalsRenderMode, RuntimeSpec, SourceType, StaticExportsDependency, StaticExportsSpec,
-  impl_module_meta_info, impl_source_map_config, module_update_hash,
+  DependenciesBlockData, Dependency, DependencyType, EMPTY_DEPENDENCIES_BLOCK, ExportsArgument,
+  FactoryMetaStore, FreezeLock, GroupOptions, LibIdentOptions, Module, ModuleCodeGenerationContext,
+  ModuleCodeTemplate, ModuleDependency, ModuleGraph, ModuleIdentifier, ModuleType,
+  NeedBuildContext, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeSpec, SourceType,
+  StaticExportsDependency, StaticExportsSpec, impl_module_meta_info, impl_source_map_config,
+  module_update_hash,
   rspack_sources::{BoxSource, RawStringSource, SourceExt},
   runtime_mode::RuntimeMode,
 };
@@ -31,7 +35,8 @@ use crate::{
 #[cacheable]
 #[derive(Debug)]
 pub struct ContainerEntryModule {
-  dependencies_block: DependenciesBlockData,
+  #[cacheable(with=AsInner)]
+  dependencies_block: OnceLock<DependenciesBlockData>,
   identifier: ModuleIdentifier,
   lib_ident: String,
   exposes: Vec<(String, ExposeOptions)>,
@@ -57,7 +62,7 @@ impl ContainerEntryModule {
     let namespace = module_identifier_namespace(runtime_mode);
     let lib_ident = format!("{namespace}/container/entry/{name}");
     Self {
-      dependencies_block: Default::default(),
+      dependencies_block: OnceLock::new(),
       identifier: ModuleIdentifier::from(format!(
         "container entry ({}) {}",
         share_scope.key(),
@@ -94,7 +99,7 @@ impl ContainerEntryModule {
     let namespace = module_identifier_namespace(runtime_mode);
     let lib_ident = format!("{namespace}/share/container/{name}");
     Self {
-      dependencies_block: Default::default(),
+      dependencies_block: OnceLock::new(),
       identifier: ModuleIdentifier::from(format!("share container entry {name}@{version}",)),
       lib_ident,
       exposes: vec![],
@@ -135,11 +140,10 @@ impl Identifiable for ContainerEntryModule {
 
 impl DependenciesBlock for ContainerEntryModule {
   fn dependencies_block(&self) -> &DependenciesBlockData {
-    &self.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    &mut self.dependencies_block
+    self
+      .dependencies_block
+      .get()
+      .unwrap_or(&EMPTY_DEPENDENCIES_BLOCK)
   }
 }
 
@@ -185,10 +189,10 @@ impl Module for ContainerEntryModule {
   }
 
   async fn build(
-    mut self: Box<Self>,
+    self: Arc<Self>,
     _build_context: Arc<BuildContext>,
     _: Option<&Compilation>,
-  ) -> Result<BoxModule> {
+  ) -> Result<()> {
     let mut blocks = vec![];
     let mut dependencies: Vec<BoxDependency> = vec![];
 
@@ -235,10 +239,14 @@ impl Module for ContainerEntryModule {
     // I need `name` for SharedContainer logic.
     // I will add `name` field to struct.
 
-    Ok(BoxModule::new(self).with_dependencies(
-      dependencies.into_iter().map(Into::into).collect(),
-      blocks.into_iter().map(Into::into).collect(),
-    ))
+    self
+      .dependencies_block
+      .set(DependenciesBlockData::new(
+        dependencies.into_iter().map(Into::into).collect(),
+        blocks.into_iter().map(Into::into).collect(),
+      ))
+      .expect("ContainerEntryModule::build must only be called once");
+    Ok(())
   }
 
   // #[tracing::instrument("ContainerEntryModule::code_generation", skip_all, fields(identifier = ?self.identifier()))]

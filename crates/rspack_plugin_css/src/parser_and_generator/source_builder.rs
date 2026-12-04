@@ -119,7 +119,7 @@ impl CssSourceBuilder {
       .into_owned();
 
     // CSS embedded in JavaScript must not expose maps for external or hidden devtool modes.
-    if source_map_kind.contains(SourceMapKind::Inline)
+    if source_map_kind.inline()
       && let Some(mut source_map) = source.map(&MapOptions::default())
     {
       if !source_map_context.as_str().is_empty() {

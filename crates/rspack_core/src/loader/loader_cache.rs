@@ -316,9 +316,10 @@ pub(crate) async fn before_normal_chain(
       .record(CacheRecord::Reuse);
     context.add_dependencies(&entry.dependency_snapshot.dependencies);
     context.parse_meta = entry.parse_meta.clone();
-    let build_info = context.context.module.build_info_mut();
-    build_info.isolated_dts = entry.isolated_dts.clone();
-    build_info.rsc = entry.rsc.clone();
+    context.context.module.update_build_info(|build_info| {
+      build_info.isolated_dts = entry.isolated_dts.clone();
+      build_info.rsc = entry.rsc.clone();
+    });
     context.__finish_with((content, source_map, None));
     return Ok(LoaderCacheAction::Hit);
   }

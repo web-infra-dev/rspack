@@ -113,10 +113,6 @@ pub fn impl_runtime_module(
       fn dependencies_block(&self) -> &::rspack_core::DependenciesBlockData {
         unreachable!()
       }
-
-      fn dependencies_block_mut(&mut self) -> &mut ::rspack_core::DependenciesBlockData {
-        unreachable!()
-      }
     }
 
     #runtime_module_variable_provider
@@ -168,8 +164,11 @@ pub fn impl_runtime_module(
         unreachable!()
       }
 
-      fn build_info_mut(&mut self) -> &mut ::rspack_core::BuildInfo {
-        unreachable!()
+      fn try_update_build_info(
+        &self,
+        _f: &mut dyn FnMut(&mut ::rspack_core::BuildInfo),
+      ) -> bool {
+        false
       }
 
       fn build_meta(&self) -> ::rspack_core::FreezeReadGuard<'_, ::rspack_core::BuildMeta> {
@@ -196,11 +195,11 @@ pub fn impl_runtime_module(
       }
 
       async fn build(
-        self: Box<Self>,
+        self: ::std::sync::Arc<Self>,
         _build_context: ::std::sync::Arc<::rspack_core::BuildContext>,
         _compilation: Option<&::rspack_core::Compilation>,
-      ) -> ::rspack_error::Result<::rspack_core::BoxModule> {
-        Ok(::rspack_core::BoxModule::new(self))
+      ) -> ::rspack_error::Result<()> {
+        Ok(())
       }
     }
 
@@ -217,11 +216,11 @@ pub fn impl_runtime_module(
     }
 
     impl #impl_generics ::rspack_util::source_map::ModuleSourceMapConfig for #name #ty_generics #where_clause {
-      fn get_source_map_kind(&self) -> &::rspack_util::source_map::SourceMapKind {
+      fn get_source_map_kind(&self) -> ::rspack_util::source_map::SourceMapKind {
         self.common.get_source_map_kind()
       }
 
-      fn set_source_map_kind(&mut self, source_map_kind: ::rspack_util::source_map::SourceMapKind) {
+      fn set_source_map_kind(&self, source_map_kind: ::rspack_util::source_map::SourceMapKind) {
         self.common.set_source_map_kind(source_map_kind);
       }
     }

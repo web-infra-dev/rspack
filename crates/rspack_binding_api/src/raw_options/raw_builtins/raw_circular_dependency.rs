@@ -4,7 +4,7 @@ use derive_more::Debug;
 use futures::future::BoxFuture;
 use napi::{Either, bindgen_prelude::FnArgs};
 use napi_derive::napi;
-use rspack_core::{CompilerId, Module};
+use rspack_core::{CompilerId, ModuleRef};
 use rspack_plugin_circular_dependencies::{
   CircularCheckHandlerFn, CircularCheckRspackPluginOptions, CircularDependencyIgnoredConnection,
   CircularDependencyIgnoredConnectionEntry, CircularDependencyRspackPluginOptions,
@@ -13,7 +13,8 @@ use rspack_plugin_circular_dependencies::{
 use rspack_regex::RspackRegex;
 
 use crate::{
-  compiler_scoped_tsfn::CompilerScopedTsFnHandle as ThreadsafeFunction, module::ModuleObject,
+  compiler_scoped_tsfn::CompilerScopedTsFnHandle as ThreadsafeFunction,
+  module::{ModuleObject, ModuleScopeGuard},
 };
 
 fn ignore_pattern_to_entry(
@@ -149,12 +150,16 @@ impl From<RawCircularCheckRspackPluginOptions> for CircularCheckRspackPluginOpti
     let on_detected: Option<CircularCheckHandlerFn> = match value.on_detected {
       Some(callback) => Some(Arc::new(
         move |compiler_id: CompilerId,
-              module: &dyn Module,
+              module: &ModuleRef,
               paths: Vec<String>|
               -> BoxFuture<'_, rspack_error::Result<()>> {
           let callback = callback.clone();
-          let module = ModuleObject::with_ptr(module, compiler_id);
-          Box::pin(async move { callback.call_with_sync((module, paths).into()).await })
+          let scope_guard = ModuleScopeGuard::new();
+          let module = ModuleObject::with_scoped_ref(module, compiler_id, scope_guard.gate());
+          Box::pin(async move {
+            let _scope_guard = scope_guard;
+            callback.call_with_sync((module, paths).into()).await
+          })
         },
       )),
       None => None,

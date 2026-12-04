@@ -35,7 +35,7 @@ pub mod incremental;
 pub use dependencies_block::{
   AsyncDependenciesBlock, AsyncDependenciesBlockIdentifier, AsyncDependenciesBlockIdentifierMap,
   AsyncDependenciesBlockIdentifierSet, AsyncDependenciesBlockRef, DependenciesBlock,
-  DependenciesBlockData, DependencyIds,
+  DependenciesBlockData, DependencyIds, EMPTY_DEPENDENCIES_BLOCK,
 };
 mod fake_namespace_object;
 pub use fake_namespace_object::*;

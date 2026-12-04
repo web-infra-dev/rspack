@@ -1,12 +1,15 @@
-use std::{borrow::Cow, sync::Arc};
+use std::{
+  borrow::Cow,
+  sync::{Arc, OnceLock},
+};
 
 use async_trait::async_trait;
-use rspack_cacheable::{cacheable, cacheable_dyn};
+use rspack_cacheable::{cacheable, cacheable_dyn, with::AsInner};
 use rspack_collections::{Identifiable, Identifier};
 use rspack_core::{
-  BoxDependency, BoxModule, BuildContext, BuildInfo, BuildMeta, ChunkGraph,
-  CodeGenerationResultBuilder, Compilation, Context, DependenciesBlock, DependenciesBlockData,
-  Dependency, ExportsType, FactoryMetaStore, FreezeLock, LibIdentOptions, Module,
+  BoxDependency, BuildContext, BuildInfo, BuildMeta, ChunkGraph, CodeGenerationResultBuilder,
+  Compilation, Context, DependenciesBlock, DependenciesBlockData, Dependency,
+  EMPTY_DEPENDENCIES_BLOCK, ExportsType, FactoryMetaStore, FreezeLock, LibIdentOptions, Module,
   ModuleCodeGenerationContext, ModuleGraph, ModuleIdentifier, ModuleType, NeedBuildContext,
   RuntimeSpec, SourceType, impl_module_meta_info, impl_source_map_config, module_update_hash,
   rspack_sources::{BoxSource, RawStringSource, SourceExt},
@@ -29,7 +32,8 @@ use crate::{
 #[cacheable]
 #[derive(Debug)]
 pub struct RemoteModule {
-  dependencies_block: DependenciesBlockData,
+  #[cacheable(with=AsInner)]
+  dependencies_block: OnceLock<DependenciesBlockData>,
   identifier: ModuleIdentifier,
   readable_identifier: String,
   lib_ident: String,
@@ -56,7 +60,7 @@ impl RemoteModule {
     let namespace = module_identifier_namespace(runtime_mode);
     let lib_ident = format!("{namespace}/container/remote/{request}");
     Self {
-      dependencies_block: Default::default(),
+      dependencies_block: OnceLock::new(),
       identifier: ModuleIdentifier::from(format!(
         "remote ({}) {} {}",
         share_scope.key(),
@@ -90,11 +94,10 @@ impl Identifiable for RemoteModule {
 
 impl DependenciesBlock for RemoteModule {
   fn dependencies_block(&self) -> &DependenciesBlockData {
-    &self.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    &mut self.dependencies_block
+    self
+      .dependencies_block
+      .get()
+      .unwrap_or(&EMPTY_DEPENDENCIES_BLOCK)
   }
 }
 
@@ -146,10 +149,10 @@ impl Module for RemoteModule {
   }
 
   async fn build(
-    mut self: Box<Self>,
+    self: Arc<Self>,
     build_context: Arc<BuildContext>,
     _compilation: Option<&Compilation>,
-  ) -> Result<BoxModule> {
+  ) -> Result<()> {
     let mut dependencies: Vec<BoxDependency> = Vec::new();
 
     if self.external_requests.len() == 1 {
@@ -182,10 +185,14 @@ impl Module for RemoteModule {
       dependencies.push(BoxDependency::new(dep));
     }
 
-    Ok(
-      BoxModule::new(self)
-        .with_dependencies(dependencies.into_iter().map(Into::into).collect(), vec![]),
-    )
+    self
+      .dependencies_block
+      .set(DependenciesBlockData::new(
+        dependencies.into_iter().map(Into::into).collect(),
+        vec![],
+      ))
+      .expect("RemoteModule::build must only be called once");
+    Ok(())
   }
 
   // #[tracing::instrument("RemoteModule::code_generation", skip_all, fields(identifier = ?self.identifier()))]

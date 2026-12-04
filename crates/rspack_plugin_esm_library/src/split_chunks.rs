@@ -2,7 +2,7 @@ use std::hash::BuildHasherDefault;
 
 use rayon::{iter::Either, prelude::*};
 use rspack_collections::{IdentifierIndexSet, IdentifierSet};
-use rspack_core::{Compilation, Filename, Module, ModuleGraph, ModuleIdentifier, SourceType};
+use rspack_core::{Compilation, Filename, ModuleGraph, ModuleIdentifier, SourceType};
 use rspack_error::{Result, ToStringResultToRspackResultExt};
 use rspack_plugin_split_chunks::{
   CacheGroup, CacheGroupTest, CacheGroupTestFnCtx, ChunkNameGetter, ChunkNameGetterFnCtx,
@@ -134,7 +134,7 @@ fn get_module_deps(module: ModuleIdentifier, module_graph: &ModuleGraph) -> Vec<
 }
 
 async fn matches_module_to_cache_group(
-  module: &dyn Module,
+  module: &rspack_core::ModuleRef,
   compilation: &Compilation,
   cache_group: &CacheGroup,
 ) -> Result<bool> {
@@ -157,7 +157,7 @@ async fn matches_module_to_cache_group(
   }
 
   // match r#type
-  if !(cache_group.r#type)(module) {
+  if !(cache_group.r#type)(module.as_ref()) {
     return Ok(false);
   }
 
@@ -183,10 +183,9 @@ pub(crate) async fn split(groups: &[CacheGroup], compilation: &mut Compilation) 
       let s = unsafe { token.used((groups, &*compilation)) };
       s.spawn(move |(groups, compilation)| async move {
         let module_graph = compilation.get_module_graph();
-        let module: &dyn Module = module_graph
+        let module = module_graph
           .module_by_identifier(&module_identifier)
-          .expect("should have module")
-          .as_ref();
+          .expect("should have module");
         for (index, group) in groups.iter().enumerate() {
           if !matches_module_to_cache_group(module, compilation, group).await? {
             continue;
