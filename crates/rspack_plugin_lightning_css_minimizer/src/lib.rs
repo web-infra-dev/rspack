@@ -225,16 +225,11 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
             .to_rspack_result()?
         };
 
-        let minimized_source = if let Some(mut source_map) = source_map {
+        let minimized_source = if let Some(source_map) = source_map {
           SourceMapSource::new(SourceMapSourceOptions {
             value: result.code,
             name: filename,
-            source_map: SourceMap::from_json(
-              source_map
-                .to_json(None)
-                .to_rspack_result()?,
-            )
-            .expect("should be able to generate source-map"),
+            source_map: convert_source_map(source_map)?,
             original_source: Some(Box::from(input)),
             inner_source_map: input_source_map,
             remove_original_source: true,
@@ -253,6 +248,33 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
   compilation.extend_diagnostics(all_warnings.into_inner().expect("should lock"));
 
   Ok(())
+}
+
+fn convert_source_map(mut source_map: parcel_sourcemap::SourceMap) -> Result<SourceMap> {
+  let mut mappings = Vec::new();
+  source_map.write_vlq(&mut mappings).to_rspack_result()?;
+  let mappings = String::from_utf8(mappings).to_rspack_result()?;
+  Ok(SourceMap::new(
+    mappings.into(),
+    source_map
+      .get_sources()
+      .iter()
+      .cloned()
+      .map(Into::into)
+      .collect(),
+    source_map
+      .get_sources_content()
+      .iter()
+      .cloned()
+      .map(|content| Some(content.into()))
+      .collect(),
+    source_map
+      .get_names()
+      .iter()
+      .cloned()
+      .map(Into::into)
+      .collect(),
+  ))
 }
 
 impl Plugin for LightningCssMinimizerRspackPlugin {
