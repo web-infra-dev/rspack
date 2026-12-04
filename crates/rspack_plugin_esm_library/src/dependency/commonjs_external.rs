@@ -52,9 +52,8 @@ pub fn cutout_commonjs_externals(
     }
     let require_header_ranges = module
       .build_result()
-      .presentational_dependencies()
-      .into_iter()
-      .flatten()
+      .presentational_dependencies
+      .iter()
       .filter_map(|dependency| {
         dependency
           .as_any()

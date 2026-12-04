@@ -76,14 +76,12 @@ impl Module for DllModule {
   ) -> Result<BoxModule> {
     let dependencies = self
       .entries
-      .clone()
-      .into_iter()
+      .iter()
+      .cloned()
       .map(|entry| EntryDependency::new(entry, self.context.clone(), None, false))
-      .map(BoxDependency::new)
-      .collect::<Vec<_>>();
+      .map(BoxDependency::new);
 
-    self.build_result.get_mut().dependencies_block =
-      DependenciesBlockData::new(dependencies.into_iter().map(Into::into).collect(), vec![]);
+    self.build_result.get_mut().dependencies_block = DependenciesBlockData::new(dependencies, []);
     Ok(BoxModule::new(self))
   }
 

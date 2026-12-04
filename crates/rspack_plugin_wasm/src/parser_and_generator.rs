@@ -152,11 +152,7 @@ impl ParserAndGenerator for AsyncWasmParserAndGenerator {
   fn size(&self, module: &dyn Module, source_type: Option<&SourceType>) -> f64 {
     match source_type.unwrap_or(&SourceType::Wasm) {
       SourceType::JavaScript => {
-        40.0
-          + module
-            .build_result()
-            .presentational_dependencies()
-            .map_or(0.0, |i| i.len() as f64 * 10.0)
+        40.0 + module.build_result().presentational_dependencies.len() as f64 * 10.0
       }
       SourceType::Wasm => module
         .build_result()

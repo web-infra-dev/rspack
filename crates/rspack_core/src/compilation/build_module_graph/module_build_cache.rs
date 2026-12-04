@@ -73,10 +73,7 @@ impl ModuleBuildCache {
     Ok(true)
   }
 
-  /// Stores module build results built during this phase from the final module graph.
-  ///
-  /// Cache preparation is parallel. Modules, dependencies and blocks retain
-  /// shared identity.
+  /// Publishes pending build results after all modules finish cache preparation.
   pub(crate) async fn store_pending(
     &self,
     artifact: &BuildModuleGraphArtifact,
@@ -101,7 +98,7 @@ impl ModuleBuildCache {
           module
             .prepare_for_cache(file_system_info, build_start_time)
             .await?;
-          Ok(Some(module_identifier))
+          Ok(Some((module_identifier, Arc::clone(module.build_result()))))
         });
       }
     })
@@ -110,22 +107,14 @@ impl ModuleBuildCache {
     .map(|result| result.to_rspack_result().and_then(|result| result))
     .collect::<Result<Vec<_>>>()?;
 
-    let cache_entries = prepared_modules
-      .into_iter()
-      .flatten()
-      .filter_map(|module_identifier| {
-        let module = module_graph.module_by_identifier(&module_identifier)?;
-        let build_result = module.build_result();
-        build_result.freeze_build_info();
-        build_result.freeze_build_meta();
-        Some((module_identifier, Arc::clone(build_result)))
-      })
-      .collect::<Vec<_>>();
-
-    for (module_identifier, entry) in cache_entries {
-      self
-        .cache
-        .store(module_identifier.as_str(), None, CacheValue::from(entry));
+    for (module_identifier, build_result) in prepared_modules.into_iter().flatten() {
+      build_result.freeze_build_info();
+      build_result.freeze_build_meta();
+      self.cache.store(
+        module_identifier.as_str(),
+        None,
+        CacheValue::from(build_result),
+      );
     }
     Ok(())
   }

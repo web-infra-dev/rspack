@@ -62,8 +62,8 @@ pub struct ModuleBuildResult {
   pub source: Option<BoxSource>,
   pub diagnostics: Vec<Diagnostic>,
   pub error: Option<usize>,
-  pub code_generation_dependencies: Option<Vec<DependencyId>>,
-  pub presentational_dependencies: Option<Vec<DependencyCodeGenerationRef>>,
+  pub code_generation_dependencies: Vec<DependencyId>,
+  pub presentational_dependencies: Vec<DependencyCodeGenerationRef>,
   pub build_info: crate::FreezeLock<BuildInfo>,
   pub build_meta: crate::FreezeLock<BuildMeta>,
   pub parsed: bool,
@@ -84,7 +84,7 @@ impl ModuleBuildResult {
   }
 
   pub fn extend_build_assets(&self, assets: CompilationAssets) {
-    self.build_info.extend_assets(assets);
+    self.build_info.update(|info| info.assets.extend(assets));
   }
 
   pub fn set_cache_snapshot(&self, snapshot: Option<Snapshot>) {
@@ -112,20 +112,6 @@ impl ModuleBuildResult {
   pub fn mark_as_errored(&mut self, error_index: usize) {
     self.build_meta = Default::default();
     self.error = Some(error_index);
-  }
-
-  pub fn code_generation_dependencies(&self) -> Option<&[DependencyId]> {
-    self
-      .code_generation_dependencies
-      .as_deref()
-      .filter(|deps| !deps.is_empty())
-  }
-
-  pub fn presentational_dependencies(&self) -> Option<&[DependencyCodeGenerationRef]> {
-    self
-      .presentational_dependencies
-      .as_deref()
-      .filter(|deps| !deps.is_empty())
   }
 }
 
@@ -500,12 +486,6 @@ impl Default for BuildInfo {
   }
 }
 
-impl crate::FreezeLock<BuildInfo> {
-  pub fn extend_assets(&self, assets: CompilationAssets) {
-    self.update(|build_info| build_info.assets.extend(assets));
-  }
-}
-
 #[cacheable]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -852,8 +832,7 @@ pub struct ModuleCodeGenerationContext<'a> {
 #[cacheable_dyn]
 #[async_trait]
 pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
-  /// Uniquely identify a module. If two modules share the same module identifier, then they are considered as the same module.
-  /// e.g `javascript/auto|<absolute-path>/index.js` and `javascript/auto|<absolute-path>/index.js` are considered as the same.
+  /// Modules with the same identifier are considered the same module.
   fn identifier(&self) -> ModuleIdentifier;
 
   /// Defines what kind of module this is.
@@ -1157,10 +1136,8 @@ pub fn module_update_hash(
     chunk_graph.get_module_graph_hash(module, compilation, runtime),
     hasher,
   );
-  if let Some(deps) = module.build_result().presentational_dependencies() {
-    for dep in deps {
-      dep.update_hash(hasher, compilation, runtime);
-    }
+  for dep in &module.build_result().presentational_dependencies {
+    dep.update_hash(hasher, compilation, runtime);
   }
   dependencies_block_update_hash(
     module.get_dependencies(),
@@ -1284,15 +1261,15 @@ impl Debug for BoxModule {
 }
 
 impl dyn Module {
-  pub fn downcast_ref<T: Module + Any>(&self) -> Option<&T> {
+  pub fn downcast_ref<T: Module>(&self) -> Option<&T> {
     self.as_any().downcast_ref::<T>()
   }
 
-  pub fn downcast_mut<T: Module + Any>(&mut self) -> Option<&mut T> {
+  pub fn downcast_mut<T: Module>(&mut self) -> Option<&mut T> {
     self.as_any_mut().downcast_mut::<T>()
   }
 
-  pub fn is<T: Module + Any>(&self) -> bool {
+  pub fn is<T: Module>(&self) -> bool {
     self.as_any().is::<T>()
   }
 }

@@ -97,7 +97,7 @@ impl Module for DelegatedModule {
     _build_context: Arc<BuildContext>,
     _compilation: Option<&Compilation>,
   ) -> Result<BoxModule> {
-    let dependencies = vec![
+    let dependencies = [
       BoxDependency::new(DelegatedSourceDependency::new(self.source_request.clone())),
       BoxDependency::new(StaticExportsDependency::new(
         match self.delegate_data.exports.clone() {
@@ -111,8 +111,7 @@ impl Module for DelegatedModule {
       )),
     ];
     let build_result = self.build_result.get_mut();
-    build_result.dependencies_block =
-      DependenciesBlockData::new(dependencies.into_iter().map(Into::into).collect(), vec![]);
+    build_result.dependencies_block = DependenciesBlockData::new(dependencies, []);
     build_result.build_meta = self.delegate_data.build_meta.clone().into();
     Ok(BoxModule::new(self))
   }

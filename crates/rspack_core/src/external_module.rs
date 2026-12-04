@@ -10,17 +10,17 @@ use rustc_hash::FxHashMap as HashMap;
 use serde::Serialize;
 
 use crate::{
-  BoxChunkInitFragment, BoxModule, BuildContext, BuildMetaDefaultObject, BuildMetaExportsType,
-  ChunkGraph, ChunkInitFragments, ChunkUkey, CodeGenerationDataChunkInitFragments,
-  CodeGenerationDataUrl, CodeGenerationResultBuilder, Compilation, ConcatenatedModule,
-  ConcatenationScope, Context, CssLayer, CssModuleRenderCondition, DependenciesBlockData,
-  DependencyRef, ExportProvided, ExternalType, FactoryMetaStore, ImportAttributes, ImportPhase,
-  InitFragmentExt, InitFragmentKey, InitFragmentStage, LibIdentOptions, Module, ModuleArgument,
-  ModuleBuildResultState, ModuleCodeGenerationContext, ModuleCodeTemplate, ModuleGraph, ModuleType,
-  NAMESPACE_OBJECT_EXPORT, NeedBuildContext, NormalInitFragment, RuntimeGlobals, RuntimeSpec,
-  SourceType, StaticExportsDependency, StaticExportsSpec, UsageState, UsedExports, UsedNameItem,
-  css_module_render_conditions_identifier, extract_url_and_global, impl_module_state,
-  module_update_hash, property_access,
+  BoxChunkInitFragment, BoxDependency, BoxModule, BuildContext, BuildMetaDefaultObject,
+  BuildMetaExportsType, ChunkGraph, ChunkInitFragments, ChunkUkey,
+  CodeGenerationDataChunkInitFragments, CodeGenerationDataUrl, CodeGenerationResultBuilder,
+  Compilation, ConcatenatedModule, ConcatenationScope, Context, CssLayer, CssModuleRenderCondition,
+  DependenciesBlockData, ExportProvided, ExternalType, FactoryMetaStore, ImportAttributes,
+  ImportPhase, InitFragmentExt, InitFragmentKey, InitFragmentStage, LibIdentOptions, Module,
+  ModuleArgument, ModuleBuildResultState, ModuleCodeGenerationContext, ModuleCodeTemplate,
+  ModuleGraph, ModuleType, NAMESPACE_OBJECT_EXPORT, NeedBuildContext, NormalInitFragment,
+  RuntimeGlobals, RuntimeSpec, SourceType, StaticExportsDependency, StaticExportsSpec, UsageState,
+  UsedExports, UsedNameItem, css_module_render_conditions_identifier, extract_url_and_global,
+  impl_module_state, module_update_hash, property_access,
   rspack_sources::{BoxSource, RawStringSource, SourceExt},
   to_identifier,
 };
@@ -1333,11 +1333,11 @@ impl Module for ExternalModule {
     build_meta.set_exports_type(exports_type);
 
     build_result.dependencies_block = DependenciesBlockData::new(
-      vec![DependencyRef::new(StaticExportsDependency::new(
+      [BoxDependency::new(StaticExportsDependency::new(
         StaticExportsSpec::True,
         can_mangle,
       ))],
-      Vec::new(),
+      [],
     );
     Ok(BoxModule::new(self))
   }

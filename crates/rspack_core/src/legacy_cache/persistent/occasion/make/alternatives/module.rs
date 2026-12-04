@@ -5,10 +5,10 @@ use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::RspackHashDigest;
 
 use crate::{
-  BoxModule, BuildContext, BuildInfo, CodeGenerationResultBuilder, Compilation, Context,
-  DependenciesBlock, DependenciesBlockData, FactoryMeta, Module, ModuleBuildResult,
-  ModuleCodeGenerationContext, ModuleGraph, ModuleIdentifier, ModuleType, RuntimeSpec, SourceType,
-  ValueCacheVersions,
+  BoxDependency, BoxModule, BuildContext, BuildInfo, CodeGenerationResultBuilder, Compilation,
+  Context, DependenciesBlock, DependenciesBlockData, FactoryMeta, Module, ModuleBuildResult,
+  ModuleCodeGenerationContext, ModuleExt, ModuleGraph, ModuleIdentifier, ModuleType, RuntimeSpec,
+  SourceType, ValueCacheVersions,
 };
 
 #[cacheable]
@@ -29,19 +29,18 @@ impl TempModule {
       .into(),
       build_meta: m.build_result().freeze_build_meta().clone().into(),
       dependencies_block: DependenciesBlockData::new(
-        m.get_dependencies()
-          .iter()
-          .map(|dependency| super::TempDependency::transform_from(dependency.into()).into_owned())
-          .collect(),
-        Vec::new(),
+        m.get_dependency_ids()
+          .map(|id| BoxDependency::new(super::TempDependency::new(*id))),
+        [],
       ),
       ..Default::default()
     };
     build_result.freeze_build_info();
-    let module = BoxModule::new(Box::new(Self {
+    let module = Self {
       id: m.identifier(),
       build_result: Arc::new(build_result),
-    }));
+    }
+    .boxed();
     OwnedOrRef::Owned(module.into())
   }
 }

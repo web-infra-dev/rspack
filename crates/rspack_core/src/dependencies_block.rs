@@ -90,9 +90,11 @@ pub struct DependenciesBlockData {
 
 impl DependenciesBlockData {
   pub fn new(
-    mut dependencies: Vec<DependencyRef>,
-    mut blocks: Vec<AsyncDependenciesBlockRef>,
+    dependencies: impl IntoIterator<Item = BoxDependency>,
+    blocks: impl IntoIterator<Item = Box<AsyncDependenciesBlock>>,
   ) -> Self {
+    let mut dependencies: Vec<DependencyRef> = dependencies.into_iter().map(Into::into).collect();
+    let mut blocks: Vec<AsyncDependenciesBlockRef> = blocks.into_iter().map(Into::into).collect();
     // Parser spare capacity would otherwise be retained for the module's lifetime.
     dependencies.shrink_to_fit();
     blocks.shrink_to_fit();
@@ -215,10 +217,7 @@ impl AsyncDependenciesBlock {
     Self {
       id: id.into(),
       group_options: Default::default(),
-      dependencies_block: DependenciesBlockData::new(
-        dependencies.into_iter().map(Into::into).collect(),
-        Vec::new(),
-      ),
+      dependencies_block: DependenciesBlockData::new(dependencies, []),
       loc,
       parent,
       request,
@@ -251,18 +250,12 @@ pub type AsyncDependenciesBlockRef = Arc<AsyncDependenciesBlock>;
 
 impl AsyncDependenciesBlock {
   pub(crate) fn without_dependency(&self, dependency: DependencyId) -> Self {
+    let mut dependencies_block = self.dependencies_block.clone();
+    dependencies_block.remove_dependency(dependency);
     Self {
       id: self.id,
       group_options: self.group_options.clone(),
-      dependencies_block: DependenciesBlockData::new(
-        self
-          .get_dependencies()
-          .iter()
-          .filter(|value| *value.id() != dependency)
-          .cloned()
-          .collect(),
-        self.get_block_refs().to_vec(),
-      ),
+      dependencies_block,
       loc: self.loc.clone(),
       parent: self.parent,
       request: self.request.clone(),
@@ -324,41 +317,15 @@ impl AsyncDependenciesBlock {
       runtime,
     );
   }
+}
 
-  pub fn dependencies_block(&self) -> &DependenciesBlockData {
+impl DependenciesBlock for AsyncDependenciesBlock {
+  fn dependencies_block(&self) -> &DependenciesBlockData {
     &self.dependencies_block
   }
 
-  pub fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
+  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
     &mut self.dependencies_block
-  }
-
-  pub fn add_block(&mut self, block: AsyncDependenciesBlockRef) {
-    self.dependencies_block.add_block(block);
-  }
-
-  pub fn get_blocks(&self) -> &[AsyncDependenciesBlockIdentifier] {
-    &self.dependencies_block.block_ids
-  }
-
-  pub fn get_block_refs(&self) -> &[AsyncDependenciesBlockRef] {
-    &self.dependencies_block.blocks
-  }
-
-  pub fn add_dependency(&mut self, dependency: DependencyRef) {
-    self.dependencies_block.add_dependency(dependency);
-  }
-
-  pub fn remove_dependency_id(&mut self, dependency: DependencyId) {
-    self.dependencies_block.remove_dependency(dependency);
-  }
-
-  pub fn get_dependency_ids(&self) -> DependencyIds<'_> {
-    DependencyIds(self.get_dependencies().iter())
-  }
-
-  pub fn get_dependencies(&self) -> &[DependencyRef] {
-    &self.dependencies_block.dependencies
   }
 }
 

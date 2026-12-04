@@ -525,10 +525,8 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
         render_dependency_template(dependency, &mut self.css_output, &mut context);
       }
     }
-    if let Some(dependencies) = self.module.build_result().presentational_dependencies() {
-      for dependency in dependencies {
-        render_dependency_template(dependency.as_ref(), &mut self.css_output, &mut context);
-      }
+    for dependency in &self.module.build_result().presentational_dependencies {
+      render_dependency_template(dependency.as_ref(), &mut self.css_output, &mut context);
     }
     self.generate_context.concatenation_scope = context.concatenation_scope.take();
   }

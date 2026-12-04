@@ -4,7 +4,7 @@ use std::{
 };
 
 use napi_derive::napi;
-use rspack_core::{AsyncDependenciesBlockRef, CompilationId};
+use rspack_core::{AsyncDependenciesBlockRef, CompilationId, DependenciesBlock as _};
 use rspack_napi::{OneShotInstanceRef, napi::bindgen_prelude::*};
 use rustc_hash::FxHashMap as HashMap;
 

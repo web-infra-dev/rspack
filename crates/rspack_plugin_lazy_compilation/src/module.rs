@@ -242,10 +242,8 @@ impl Module for LazyCompilationProxyModule {
       }
     }
 
-    self.build_result.get_mut().dependencies_block = DependenciesBlockData::new(
-      dependencies.into_iter().map(Into::into).collect(),
-      blocks.into_iter().map(Into::into).collect(),
-    );
+    self.build_result.get_mut().dependencies_block =
+      DependenciesBlockData::new(dependencies, blocks);
     Ok(BoxModule::new(self))
   }
 

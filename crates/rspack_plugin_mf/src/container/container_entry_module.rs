@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::Identifier;
 use rspack_core::{
-  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, BuildMetaExportsType,
+  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, BuildMeta, BuildMetaExportsType,
   ChunkGroupOptions, CodeGenerationDataItem, CodeGenerationResultBuilder,
   CodeGenerationRuntimeRequirementsWrite, Compilation, Context, DependenciesBlock,
   DependenciesBlockData, Dependency, DependencyType, ExportsArgument, FactoryMetaStore,
@@ -197,18 +197,13 @@ impl Module for ContainerEntryModule {
     // I will add `name` field to struct.
 
     let build_result = self.build_result.get_mut();
-    build_result.dependencies_block = DependenciesBlockData::new(
-      dependencies.into_iter().map(Into::into).collect(),
-      blocks.into_iter().map(Into::into).collect(),
-    );
+    build_result.dependencies_block = DependenciesBlockData::new(dependencies, blocks);
     let build_info = build_result.build_info_mut();
     build_info.strict = true;
     build_info.top_level_declarations = Some(Default::default());
-    build_result.build_meta = Default::default();
-    build_result
-      .build_meta
-      .get_mut()
-      .set_exports_type(BuildMetaExportsType::Namespace);
+    build_result.build_meta = BuildMeta::default()
+      .with_exports_type(BuildMetaExportsType::Namespace)
+      .into();
     Ok(BoxModule::new(self))
   }
 

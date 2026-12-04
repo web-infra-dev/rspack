@@ -453,7 +453,6 @@ impl Module for NormalModule {
     let resolver_factory = build_context.resolver_factory.clone();
     let fs = build_context.fs.clone();
     let loader_cache = build_context.loader_cache.upgrade();
-    let source_map_kind = self.build_result.get().source_map_kind;
     let (loader_result, err) = run_loaders(
       self.loaders.clone(),
       self.loader_metadata.clone(),
@@ -469,7 +468,7 @@ impl Module for NormalModule {
         loader_cache_counters: build_context.loader_cache_counters.clone(),
         file_system_info: build_context.file_system_info.clone(),
         resolver_factory,
-        source_map_kind,
+        source_map_kind: self.build_result.get().source_map_kind,
         module: self,
       },
       fs,
@@ -482,9 +481,8 @@ impl Module for NormalModule {
     build_result.dependencies_block = Default::default();
     build_result.source = None;
     build_result.error = None;
-    build_result.code_generation_dependencies = None;
-    build_result.presentational_dependencies = None;
-    build_result.build_meta = Default::default();
+    build_result.code_generation_dependencies = Vec::new();
+    build_result.presentational_dependencies = Vec::new();
     build_result.parsed = true;
     build_result.diagnostics.extend(loader_result.diagnostics);
 
@@ -505,7 +503,6 @@ impl Module for NormalModule {
         err,
         current_loader,
       )));
-      let build_result = self.build_result.get_mut();
       let error_index = build_result.diagnostics.len();
       build_result.diagnostics.push(diagnostic);
       build_result.mark_as_errored(error_index);
@@ -514,6 +511,7 @@ impl Module for NormalModule {
       return Ok(BoxModule::new(self));
     }
 
+    build_result.build_meta = Default::default();
     let generator_options = self.get_generator_options(&build_context.compiler_options.module);
     let is_binary = generator_options
       .as_deref()
@@ -540,8 +538,6 @@ impl Module for NormalModule {
       let build_result = self.build_result.get_mut();
       build_result.parsed = false;
       build_result.source = Some(source);
-      build_result.code_generation_dependencies = Some(Vec::new());
-      build_result.presentational_dependencies = Some(Vec::new());
       let hash = self.init_build_hash(&build_context.compiler_options.output);
       self.build_result.get_mut().build_info_mut().hash = Some(hash);
       return Ok(BoxModule::new(self));
@@ -550,7 +546,6 @@ impl Module for NormalModule {
     let parser_options = self.get_parser_options(&build_context.compiler_options.module);
     let factory_meta = self.factory_meta.get();
     let build_result = self.build_result.get_mut();
-    let module_source_map_kind = build_result.source_map_kind;
     let (
       ParseResult {
         source,
@@ -576,7 +571,7 @@ impl Module for NormalModule {
           .as_deref()
           .unwrap_or_else(|| self.resource_data.resource()),
         module_match_resource: self.match_resource.as_deref(),
-        module_source_map_kind,
+        module_source_map_kind: build_result.source_map_kind,
         loaders: &self.loaders,
         resource_data: &self.resource_data,
         compiler_options: &build_context.compiler_options,
@@ -591,7 +586,6 @@ impl Module for NormalModule {
       .await?
       .split_into_parts();
 
-    let build_result = self.build_result.get_mut();
     build_result.source = Some(source);
     let diagnostics_start = build_result.diagnostics.len();
     build_result.diagnostics.extend(diagnostics);
@@ -623,13 +617,10 @@ impl Module for NormalModule {
     // Only side effects used in code_generate can stay here
     // Other side effects should be set outside use_cache
     let build_result = self.build_result.get_mut();
-    build_result.code_generation_dependencies = Some(code_generation_dependencies);
+    build_result.code_generation_dependencies = code_generation_dependencies;
     presentational_dependencies.shrink_to_fit();
-    build_result.presentational_dependencies = Some(presentational_dependencies);
-    build_result.dependencies_block = DependenciesBlockData::new(
-      dependencies.into_iter().map(Into::into).collect(),
-      blocks.into_iter().map(Into::into).collect(),
-    );
+    build_result.presentational_dependencies = presentational_dependencies;
+    build_result.dependencies_block = DependenciesBlockData::new(dependencies, blocks);
     let hash = self.init_build_hash(&build_context.compiler_options.output);
     self.build_result.get_mut().build_info_mut().hash = Some(hash);
 

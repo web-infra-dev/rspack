@@ -145,10 +145,7 @@ impl Module for ProvideSharedModule {
     }
 
     let build_result = self.build_result.get_mut();
-    build_result.dependencies_block = DependenciesBlockData::new(
-      dependencies.into_iter().map(Into::into).collect(),
-      blocks.into_iter().map(Into::into).collect(),
-    );
+    build_result.dependencies_block = DependenciesBlockData::new(dependencies, blocks);
     build_result.build_info_mut().strict = true;
     Ok(BoxModule::new(self))
   }

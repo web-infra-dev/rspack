@@ -156,8 +156,7 @@ impl Module for RemoteModule {
     }
 
     let build_result = self.build_result.get_mut();
-    build_result.dependencies_block =
-      DependenciesBlockData::new(dependencies.into_iter().map(Into::into).collect(), vec![]);
+    build_result.dependencies_block = DependenciesBlockData::new(dependencies, []);
     build_result.build_info_mut().strict = true;
     Ok(BoxModule::new(self))
   }

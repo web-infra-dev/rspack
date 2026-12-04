@@ -99,8 +99,8 @@ pub async fn code_generation(compilation: &mut Compilation, modules: IdentifierS
       .expect("should have module");
     if module
       .build_result()
-      .code_generation_dependencies()
-      .is_none()
+      .code_generation_dependencies
+      .is_empty()
     {
       no_codegen_dependencies_modules.insert(module_identifier);
     } else {

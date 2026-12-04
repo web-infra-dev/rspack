@@ -142,26 +142,18 @@ impl JavaScriptParserAndGenerator {
     module: &dyn rspack_core::Module,
     allow_empty_commonjs: bool,
   ) -> Option<Cow<'static, str>> {
+    // https://github.com/webpack/webpack/blob/b9fb99c63ca433b24233e0bbc9ce336b47872c08/lib/javascript/JavascriptGenerator.js#L65-L74
     // Only ESM eligibility may be skipped for a validated empty CommonJS candidate.
     // All other bailouts stay on the ordinary concatenation path.
-    if !allow_empty_commonjs {
-      if module.build_meta().exports_type() != BuildMetaExportsType::Namespace {
-        return Some("Module is not an ECMAScript module".into());
-      }
-
-      if let Some(deps) = module.build_result().presentational_dependencies() {
-        if !deps.iter().any(|dep| {
-          // https://github.com/webpack/webpack/blob/b9fb99c63ca433b24233e0bbc9ce336b47872c08/lib/javascript/JavascriptGenerator.js#L65-L74
-          dep
-            .as_any()
-            .downcast_ref::<ESMCompatibilityDependency>()
-            .is_some()
-        }) {
-          return Some("Module is not an ECMAScript module".into());
-        }
-      } else {
-        return Some("Module is not an ECMAScript module".into());
-      }
+    if !allow_empty_commonjs
+      && (module.build_meta().exports_type() != BuildMetaExportsType::Namespace
+        || !module
+          .build_result()
+          .presentational_dependencies
+          .iter()
+          .any(|dep| dep.as_any().is::<ESMCompatibilityDependency>()))
+    {
+      return Some("Module is not an ECMAScript module".into());
     }
 
     if let Some(bailout) = module.build_info().module_concatenation_bailout.as_deref() {
@@ -463,21 +455,19 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
         self.source_dependency(compilation, dependency.as_ref(), &mut source, &mut context)
       });
 
-      if let Some(dependencies) = module.build_result().presentational_dependencies() {
-        dependencies.iter().for_each(|dependency| {
-          if let Some(template) = dependency
-            .dependency_template()
-            .and_then(|template_type| compilation.get_dependency_template(template_type))
-          {
-            template.render(dependency.as_ref(), &mut source, &mut context)
-          } else {
-            panic!(
-              "Can not find dependency template of {:?}",
-              dependency.dependency_template()
-            );
-          }
-        });
-      };
+      for dependency in &module.build_result().presentational_dependencies {
+        if let Some(template) = dependency
+          .dependency_template()
+          .and_then(|template_type| compilation.get_dependency_template(template_type))
+        {
+          template.render(dependency.as_ref(), &mut source, &mut context)
+        } else {
+          panic!(
+            "Can not find dependency template of {:?}",
+            dependency.dependency_template()
+          );
+        }
+      }
 
       module
         .get_blocks()

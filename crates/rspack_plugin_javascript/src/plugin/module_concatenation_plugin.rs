@@ -108,14 +108,13 @@ fn get_unknown_empty_commonjs_candidates(
       // Empty replacements only remove source, including the original strict directive.
       if module
         .build_result()
-        .presentational_dependencies()
-        .is_some_and(|dependencies| {
-          dependencies.iter().any(|dependency| {
-            dependency
-              .as_any()
-              .downcast_ref::<ConstDependency>()
-              .is_some_and(|dependency| !dependency.content.is_empty())
-          })
+        .presentational_dependencies
+        .iter()
+        .any(|dependency| {
+          dependency
+            .as_any()
+            .downcast_ref::<ConstDependency>()
+            .is_some_and(|dependency| !dependency.content.is_empty())
         })
       {
         return None;

@@ -544,24 +544,19 @@ impl ConcatenatedModule {
       .iter()
       .map(|module| module.id)
       .collect::<IdentifierSet>();
-    let mut code_generation_dependencies: Option<Vec<DependencyId>> = None;
+    let mut code_generation_dependencies = Vec::new();
     for module in &modules {
-      let Some(dependencies) = module_graph
-        .module_by_identifier(&module.id)
-        .and_then(|module| module.build_result().code_generation_dependencies())
-      else {
+      let Some(module) = module_graph.module_by_identifier(&module.id) else {
         continue;
       };
-      for dependency in dependencies {
+      for dependency in &module.build_result().code_generation_dependencies {
         let references_concatenated_module = module_graph
           .module_identifier_by_dependency_id(dependency)
           .is_some_and(|module_id| concatenated_modules.contains(module_id));
         if references_concatenated_module {
           continue;
         }
-        code_generation_dependencies
-          .get_or_insert_with(Vec::new)
-          .push(*dependency);
+        code_generation_dependencies.push(*dependency);
       }
     }
     let root_module = module_graph
@@ -570,9 +565,7 @@ impl ConcatenatedModule {
     let root_build_result = root_module.build_result();
     let build_result = ModuleBuildResult {
       code_generation_dependencies,
-      presentational_dependencies: root_build_result
-        .presentational_dependencies()
-        .map(|deps| deps.to_vec()),
+      presentational_dependencies: root_build_result.presentational_dependencies.clone(),
       build_meta: root_build_result.freeze_build_meta().clone().into(),
       build_info: BuildInfo {
         cacheable: true,

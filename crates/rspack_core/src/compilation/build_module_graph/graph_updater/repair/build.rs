@@ -51,7 +51,7 @@ impl Task<TaskContext> for BuildTask {
       })]);
     }
 
-    let build_start_time = module_build_cache.as_ref().map(|_| current_time());
+    let pending_cache = module_build_cache.map(|cache| (cache, current_time()));
 
     plugin_driver
       .compilation_hooks
@@ -65,8 +65,7 @@ impl Task<TaskContext> for BuildTask {
 
     let mut result = module.build(build_context, None).await?;
 
-    if let (Some(module_build_cache), Some(build_start_time)) =
-      (module_build_cache, build_start_time)
+    if let Some((module_build_cache, build_start_time)) = pending_cache
       && result.build_result_state_mut().is_some()
     {
       module_build_cache.mark_pending(result.identifier(), build_start_time);
