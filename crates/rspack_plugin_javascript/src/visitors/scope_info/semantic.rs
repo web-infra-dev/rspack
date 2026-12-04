@@ -364,31 +364,6 @@ impl<'ast> ScopeInfoDB<'ast> {
     self.get(self.current_scope(), ast.get_utf8(identifier.name(ast)))
   }
 
-  /// Resolves an identifier by its exact semantic symbol (or caller name inside a synthetic
-  /// fragment) without falling back to an enclosing scope's same-named binding when inspecting
-  /// an unentered nested scope such as `class ns { static x = ns.value }`.
-  #[inline]
-  pub(crate) fn resolve_exact_identifier(
-    &mut self,
-    parsed: &ParsedJavaScriptAst<'_>,
-    identifier: IdentifierReference,
-  ) -> Option<BindingState> {
-    match self
-      .semantic_context
-      .identifier_resolution(parsed, identifier)
-    {
-      IdentifierResolution::Symbol(symbol) => {
-        let index = self.semantic_context.symbol_start as usize + symbol.index();
-        self.symbols[index]?.defined()
-      }
-      IdentifierResolution::Name => {
-        let ast = parsed.ast;
-        self.resolve(ast.get_utf8(identifier.name(ast)))
-      }
-      IdentifierResolution::Unresolved => None,
-    }
-  }
-
   /// Shares dynamic-name and inactive-symbol handling instead of inlining it at every use.
   #[cold]
   #[inline(never)]

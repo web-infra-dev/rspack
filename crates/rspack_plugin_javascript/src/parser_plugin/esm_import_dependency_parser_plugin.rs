@@ -7,7 +7,7 @@ use rspack_core::{
 use rspack_util::{SpanExt, swc::AstSubRangeExt};
 use swc_next_ecma_ast::{
   BinaryExpression, BinaryOperator, CallExpression, Expr, ExprData, GetSpan, ImportDeclaration,
-  PropertyKeyData, Span,
+  PropertyKeyData, ScopeId, Span,
 };
 
 use super::{
@@ -537,9 +537,26 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     }
 
     let ident = member.object(ast).as_identifier_reference(ast)?;
+    if parser.active_synthetic_ast.is_none() {
+      let symbol = parser
+        .ast
+        .semantic
+        .reference_of(ident.node_id())
+        .and_then(|reference| parser.ast.semantic.reference(reference).symbol)?;
+      if parser.ast.semantic.scope_of_symbol(symbol) != ScopeId::MODULE {
+        return None;
+      }
+    } else if parser
+      .ast
+      .semantic
+      .reference_of(ident.node_id())
+      .is_some_and(|reference| parser.ast.semantic.reference(reference).symbol.is_some())
+    {
+      return None;
+    }
     let binding_state = parser
-      .definitions_db
-      .resolve_exact_identifier(parser.ast, ident)?;
+      .get_variable_info(ast.get_utf8(ident.name(ast)))?
+      .binding_state();
     let settings =
       parser.get_variable_tag_data::<ESMSpecifierData>(binding_state, ESM_SPECIFIER_TAG)?;
     // Accessing a deferred namespace (`import defer * as ns`) triggers evaluation of the target module.
