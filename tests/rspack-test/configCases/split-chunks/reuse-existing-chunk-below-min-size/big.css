@@ -1,0 +1,24 @@
+.big {
+  padding: 1px 2px 3px 4px;
+  margin: 1px 2px 3px 4px;
+  border: 1px solid black;
+  background: white;
+  color: green;
+  font-size: 14px;
+  line-height: 20px;
+  min-width: 100px;
+  min-height: 100px;
+  max-width: 500px;
+  max-height: 500px;
+  outline: none;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  z-index: 1;
+  overflow: hidden;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+}

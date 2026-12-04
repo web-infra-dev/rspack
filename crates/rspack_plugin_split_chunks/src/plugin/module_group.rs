@@ -36,7 +36,6 @@ use crate::{
     ChunkFilter, ModuleChunkMap, ModuleSizes, is_default_module_layer_filter,
     is_default_module_type_filter,
   },
-  min_size::remove_min_size_violating_modules,
   module_group::{
     CandidateUpdate, IndexedCacheGroup, ModuleGroup, ModuleGroupKey, compare_entries,
   },
@@ -115,9 +114,25 @@ pub(super) struct IntersectionPreparation<'a> {
   pub settings: Option<(usize, Vec<&'a CacheGroup>)>,
   pub module_sizes: &'a ModuleSizes,
   pub compilation: &'a Compilation,
+  reusable_non_entry_chunks: FxHashMap<ChunkUkey, bool>,
 }
 
-impl IntersectionPreparation<'_> {
+impl<'a> IntersectionPreparation<'a> {
+  pub(super) fn new(
+    dedup_depth: u32,
+    settings: Option<(usize, Vec<&'a CacheGroup>)>,
+    module_sizes: &'a ModuleSizes,
+    compilation: &'a Compilation,
+  ) -> Self {
+    Self {
+      dedup_depth,
+      settings,
+      module_sizes,
+      compilation,
+      reusable_non_entry_chunks: FxHashMap::default(),
+    }
+  }
+
   fn use_direct_candidates(&self) -> bool {
     self.settings.as_ref().is_some_and(|(_, groups)| {
       groups
@@ -145,7 +160,7 @@ impl IntersectionPreparation<'_> {
       .unwrap_or(0)
   }
 
-  fn module_size_bound(&self, module: &ModuleIdentifier) -> u64 {
+  fn module_size_bound(&mut self, module: &ModuleIdentifier) -> u64 {
     let Some((_, groups)) = &self.settings else {
       return u64::MAX;
     };
@@ -188,9 +203,34 @@ impl IntersectionPreparation<'_> {
     // source types and duplicate used-export occurrences is a conservative
     // upper bound for an unfiltered candidate; group tests can only remove
     // contributions. min_size_bound disables pruning when chunks are filtered.
-    sizes
+    let bound = sizes
       .values()
-      .fold(0u64, |total, size| total.saturating_add(size.ceil() as u64))
+      .fold(0u64, |total, size| total.saturating_add(size.ceil() as u64));
+    if bound < self.min_size_bound()
+      && groups
+        .iter()
+        .any(|group| group.reuse_existing_chunk && matches!(group.name, ChunkNameGetter::Disabled))
+    {
+      let chunk_graph = &self.compilation.build_chunk_graph_artifact.chunk_graph;
+      let module_chunks = chunk_graph.get_module_chunks(*module);
+      if module_chunks.len() > 1
+        && module_chunks.iter().any(|&chunk| {
+          *self
+            .reusable_non_entry_chunks
+            .entry(chunk)
+            .or_insert_with(|| {
+              chunk_graph.get_number_of_entry_modules(&chunk) == 0
+                && chunk_graph
+                  .get_chunk_modules_identifier(&chunk)
+                  .iter()
+                  .all(|m| chunk_graph.get_module_chunks(*m).len() > 1)
+            })
+        })
+      {
+        return u64::MAX;
+      }
+    }
+    bound
   }
 }
 
@@ -744,7 +784,7 @@ impl Combinator {
     module_chunks: &[SsoHashSet<ChunkUkey>],
     chunk_index_map: &FxHashMap<ChunkUkey, u32>,
     min_chunks: usize,
-    intersection_preparation: IntersectionPreparation<'_>,
+    mut intersection_preparation: IntersectionPreparation<'_>,
   ) {
     let intersection_min_chunks = intersection_preparation
       .settings
@@ -811,7 +851,7 @@ impl Combinator {
     chunk_by_ukey: &ChunkByUkey,
     module_chunks: &[SsoHashSet<ChunkUkey>],
     chunk_index_map: &FxHashMap<ChunkUkey, u32>,
-    intersection_preparation: IntersectionPreparation<'_>,
+    mut intersection_preparation: IntersectionPreparation<'_>,
   ) {
     let intersection_min_chunks = intersection_preparation
       .settings
@@ -1425,6 +1465,7 @@ impl SplitChunksPlugin {
   // #[tracing::instrument(skip_all)]
   pub(crate) fn remove_all_modules_from_other_module_groups(
     &self,
+    compilation: &Compilation,
     placed_module_chunks: &ModuleChunkMap,
     module_group_map: &mut ModuleGroupMap,
     module_sizes: &ModuleSizes,
@@ -1466,7 +1507,13 @@ impl SplitChunksPlugin {
         // that the `min_chunks` and `min_size` validation is not satisfied anymore.
 
         // Validate `min_size` again
-        if remove_min_size_violating_modules(key, other_module_group, cache_group, module_sizes) {
+        if self.remove_min_size_violating_modules(
+          key,
+          other_module_group,
+          cache_group,
+          compilation,
+          module_sizes,
+        ) {
           tracing::trace!(
             "{key} is deleted for violating min_size {:#?}",
             cache_group.min_size,

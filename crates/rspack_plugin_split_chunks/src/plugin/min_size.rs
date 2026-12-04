@@ -42,76 +42,107 @@ impl ModulesContainer for ModuleGroup {
   }
 }
 
-/// Remove source types that fail either size threshold, as a whole module set.
-/// Return `true` if the `ModuleGroup` becomes empty.
-pub(crate) fn remove_min_size_violating_modules<T: std::fmt::Display>(
-  module_group_key: &T,
+/// Check whether the group violates `cache_group.min_size` directly (ignoring `reuseExistingChunk` exemption).
+pub(crate) fn violates_min_size(
   module_group: &mut ModuleGroup,
   cache_group: &CacheGroup,
   module_sizes: &ModuleSizes,
 ) -> bool {
-  module_group.rebuild_chunks();
-  let chunk_count = module_group.chunks.len() as f64;
-  // Apply minSizeReduction to the same source-type pruning path as minSize.
-  let violating_source_types: Box<[SourceType]> = module_group
-  .get_sizes(module_sizes)
-  .iter()
-  .filter_map(|(module_group_ty, module_group_ty_size)| {
-    let cache_group_ty_min_size = cache_group
-      .min_size
-      .get(module_group_ty)
-      .copied()
-      .unwrap_or_default();
-
-    let min_reduction = cache_group
-      .min_size_reduction
-      .get(module_group_ty)
-      .copied()
-      .unwrap_or_default();
-    if *module_group_ty_size < cache_group_ty_min_size
-      || (*module_group_ty_size != 0.0 && *module_group_ty_size * chunk_count < min_reduction)
-    {
-      tracing::trace!(
-        "ModuleGroup({}) has violating SourceType({:?}): size({:?}), minSize({:?}), sizeReduction({:?}), minSizeReduction({:?}), CacheGroup({})",
-        module_group_key,
-        module_group_ty,
-        module_group_ty_size,
-        cache_group_ty_min_size,
-        module_group_ty_size * chunk_count,
-        min_reduction,
-        cache_group.key,
-      );
-      Some(*module_group_ty)
-    } else {
-      None
-    }
-  })
-  .collect::<Box<[_]>>();
-
-  if violating_source_types.is_empty() {
-    return module_group.modules.is_empty();
-  }
-
-  // A group covered entirely by violating types will be discarded. Partial
-  // matches still use the original set and its removal order below.
-  if module_group.has_only_source_types(&violating_source_types) {
-    return true;
-  }
-
-  // Remove modules having violating SourceType
-  let violating_modules =
-    module_group.get_source_types_modules(&violating_source_types, module_sizes);
-
-  // question: After removing violating modules, the size of other `SourceType`s of this `ModuleGroup`
-  // may not fit again. But Webpack seems ignore this case. Not sure if it is on purpose.
-  for violating_module in violating_modules {
-    module_group.remove_module(violating_module);
-  }
-
-  module_group.modules.is_empty()
+  module_group
+    .get_sizes(module_sizes)
+    .iter()
+    .any(|(ty, size)| {
+      let min_size = cache_group.min_size.get(ty).copied().unwrap_or_default();
+      *size < min_size
+    })
 }
 
 impl SplitChunksPlugin {
+  /// Remove source types that fail either size threshold, as a whole module set.
+  /// When the group can deduplicate copies into an already-existing non-entry chunk
+  /// containing the exact module set (`reuseExistingChunk: true`), no new chunk is created,
+  /// so `minSize` is bypassed while `minSizeReduction` is still enforced.
+  /// Return `true` if the `ModuleGroup` becomes empty.
+  pub(crate) fn remove_min_size_violating_modules<T: std::fmt::Display>(
+    &self,
+    module_group_key: &T,
+    module_group: &mut ModuleGroup,
+    cache_group: &CacheGroup,
+    compilation: &Compilation,
+    module_sizes: &ModuleSizes,
+  ) -> bool {
+    loop {
+      module_group.rebuild_chunks();
+      let skip_min_size = self.can_reuse_existing_chunk_for_dedup(compilation, module_group);
+      let chunk_count = module_group.chunks.len() as f64;
+      // Apply minSizeReduction to the same source-type pruning path as minSize.
+      let violating_source_types: Box<[SourceType]> = module_group
+        .get_sizes(module_sizes)
+        .iter()
+        .filter_map(|(module_group_ty, module_group_ty_size)| {
+          let cache_group_ty_min_size = if skip_min_size {
+            0.0
+          } else {
+            cache_group
+              .min_size
+              .get(module_group_ty)
+              .copied()
+              .unwrap_or_default()
+          };
+
+          let min_reduction = cache_group
+            .min_size_reduction
+            .get(module_group_ty)
+            .copied()
+            .unwrap_or_default();
+          if *module_group_ty_size < cache_group_ty_min_size
+            || (*module_group_ty_size != 0.0 && *module_group_ty_size * chunk_count < min_reduction)
+          {
+            tracing::trace!(
+              "ModuleGroup({}) has violating SourceType({:?}): size({:?}), minSize({:?}), sizeReduction({:?}), minSizeReduction({:?}), CacheGroup({})",
+              module_group_key,
+              module_group_ty,
+              module_group_ty_size,
+              cache_group_ty_min_size,
+              module_group_ty_size * chunk_count,
+              min_reduction,
+              cache_group.key,
+            );
+            Some(*module_group_ty)
+          } else {
+            None
+          }
+        })
+        .collect::<Box<[_]>>();
+
+      if violating_source_types.is_empty() {
+        return module_group.modules.is_empty();
+      }
+
+      // A group covered entirely by violating types will be discarded. Partial
+      // matches still use the original set and its removal order below.
+      if module_group.has_only_source_types(&violating_source_types) {
+        return true;
+      }
+
+      // Remove modules having violating SourceType
+      let violating_modules =
+        module_group.get_source_types_modules(&violating_source_types, module_sizes);
+
+      // question: After removing violating modules, the size of other `SourceType`s of this `ModuleGroup`
+      // may not fit again. But Webpack seems ignore this case. Not sure if it is on purpose.
+      for violating_module in violating_modules {
+        module_group.remove_module(violating_module);
+      }
+
+      if !skip_min_size || module_group.modules.is_empty() {
+        return module_group.modules.is_empty();
+      }
+      // Removing a source type for `minSizeReduction` shrank `module_group.modules`,
+      // so re-evaluate whether the remaining modules still match a reusable chunk or `minSize`.
+    }
+  }
+
   pub(crate) fn get_min_remaining_size_violations(
     module_chunks: &ModuleChunkMap,
     source_chunk: ChunkUkey,
@@ -234,6 +265,7 @@ impl SplitChunksPlugin {
   // #[tracing::instrument(skip_all)]
   pub(crate) fn ensure_min_size_fit(
     &self,
+    compilation: &Compilation,
     module_group_map: &mut ModuleGroupMap,
     module_sizes: &ModuleSizes,
   ) {
@@ -255,10 +287,11 @@ impl SplitChunksPlugin {
         // A source type below minSize cannot become eligible by deleting
         // modules or chunks. Apply native pruning before retaining a candidate;
         // preserving its pre-pruning module set only duplicates invalid work.
-        if remove_min_size_violating_modules(
+        if self.remove_min_size_violating_modules(
           module_group_key,
           module_group,
           cache_group,
+          compilation,
           module_sizes,
         ) {
           return Some(module_group_key.clone());
