@@ -5,22 +5,21 @@ use rspack_collections::{Identifiable, Identifier};
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHashDigest, RspackHasher};
 use rspack_hook::define_hook;
-use rspack_macros::impl_source_map_config;
-use rspack_util::{json_stringify_str, source_map::SourceMapKind};
+use rspack_util::json_stringify_str;
 use rustc_hash::FxHashMap as HashMap;
 use serde::Serialize;
 
 use crate::{
-  BoxChunkInitFragment, BoxModule, BuildContext, BuildInfo, BuildMeta, BuildMetaDefaultObject,
-  BuildMetaExportsType, ChunkGraph, ChunkInitFragments, ChunkUkey,
-  CodeGenerationDataChunkInitFragments, CodeGenerationDataUrl, CodeGenerationResultBuilder,
-  Compilation, ConcatenationScope, Context, CssLayer, CssModuleRenderCondition, DependenciesBlock,
-  DependenciesBlockData, DependencyRef, ExportProvided, ExternalType, FactoryMetaStore, FreezeLock,
-  ImportAttributes, ImportPhase, InitFragmentExt, InitFragmentKey, InitFragmentStage,
-  LibIdentOptions, Module, ModuleArgument, ModuleCodeGenerationContext, ModuleCodeTemplate,
-  ModuleGraph, ModuleType, NAMESPACE_OBJECT_EXPORT, NeedBuildContext, NormalInitFragment,
-  RuntimeGlobals, RuntimeSpec, SourceType, StaticExportsDependency, StaticExportsSpec, UsageState,
-  UsedExports, UsedNameItem, css_module_render_conditions_identifier, extract_url_and_global,
+  BoxChunkInitFragment, BoxModule, BuildContext, BuildMetaDefaultObject, BuildMetaExportsType,
+  ChunkGraph, ChunkInitFragments, ChunkUkey, CodeGenerationDataChunkInitFragments,
+  CodeGenerationDataUrl, CodeGenerationResultBuilder, Compilation, ConcatenationScope, Context,
+  CssLayer, CssModuleRenderCondition, DependenciesBlockData, DependencyRef, ExportProvided,
+  ExternalType, FactoryMetaStore, ImportAttributes, ImportPhase, InitFragmentExt, InitFragmentKey,
+  InitFragmentStage, LibIdentOptions, Module, ModuleArgument, ModuleBuildResultState,
+  ModuleCodeGenerationContext, ModuleCodeTemplate, ModuleGraph, ModuleType,
+  NAMESPACE_OBJECT_EXPORT, NeedBuildContext, NormalInitFragment, RuntimeGlobals, RuntimeSpec,
+  SourceType, StaticExportsDependency, StaticExportsSpec, UsageState, UsedExports, UsedNameItem,
+  css_module_render_conditions_identifier, extract_url_and_global, impl_module_dependencies_block,
   impl_module_meta_info, module_update_hash, property_access,
   rspack_sources::{BoxSource, RawStringSource, SourceExt},
   to_identifier,
@@ -531,19 +530,16 @@ fn resolve_external_type<'a>(
   }
 }
 
-#[impl_source_map_config]
 #[cacheable]
 #[derive(Debug)]
 pub struct ExternalModule {
-  dependencies_block: DependenciesBlockData,
   pub id: Identifier,
   pub request: ExternalRequest,
   pub external_type: ExternalType,
   /// Request intended by user (without loaders from config)
   user_request: String,
   factory_meta: FactoryMetaStore,
-  build_info: FreezeLock<BuildInfo>,
-  build_meta: FreezeLock<BuildMeta>,
+  build_result: ModuleBuildResultState,
   dependency_meta: DependencyMeta,
   place_in_initial: bool,
   interop: Option<ExternalInterop>,
@@ -614,20 +610,12 @@ impl ExternalModule {
     interop: Option<ExternalInterop>,
   ) -> Self {
     Self {
-      dependencies_block: Default::default(),
       id: Self::create_identifier(&request, &external_type, &dependency_meta, interop),
       request,
       external_type,
       user_request,
       factory_meta: Default::default(),
-      build_info: BuildInfo {
-        top_level_declarations: Some(Default::default()),
-        strict: true,
-        ..Default::default()
-      }
-      .into(),
-      build_meta: Default::default(),
-      source_map_kind: SourceMapKind::empty(),
+      build_result: ModuleBuildResultState::default(),
       dependency_meta,
       place_in_initial,
       interop,
@@ -1191,15 +1179,7 @@ impl Identifiable for ExternalModule {
   }
 }
 
-impl DependenciesBlock for ExternalModule {
-  fn dependencies_block(&self) -> &DependenciesBlockData {
-    &self.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    &mut self.dependencies_block
-  }
-}
+impl_module_dependencies_block!(ExternalModule);
 
 #[cacheable_dyn]
 #[async_trait::async_trait]
@@ -1256,10 +1236,6 @@ impl Module for ExternalModule {
     }
   }
 
-  fn source(&self) -> Option<&BoxSource> {
-    None
-  }
-
   fn readable_identifier(&self, _context: &Context) -> Cow<'_, str> {
     Cow::Owned(format!(
       "external {}",
@@ -1273,8 +1249,11 @@ impl Module for ExternalModule {
     42.0
   }
 
-  async fn need_build(&self, _context: &NeedBuildContext<'_>) -> Result<bool> {
-    Ok(self.build_meta.frozen().is_none())
+  async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {
+    Ok(
+      context.force_build
+        || context.build_result.build_info().module != context.compiler_options.output.module,
+    )
   }
 
   async fn build(
@@ -1282,8 +1261,8 @@ impl Module for ExternalModule {
     build_context: Arc<BuildContext>,
     _: Option<&Compilation>,
   ) -> Result<BoxModule> {
-    self.build_info.get_mut().module = build_context.compiler_options.output.module;
-    let resolved_external_type = self.resolve_external_type();
+    let resolved_external_type =
+      resolve_external_type(self.external_type.as_str(), &self.dependency_meta);
     let request = match &self.request {
       ExternalRequest::Single(request) => Some(request),
       ExternalRequest::Map(map) => map.get(&self.external_type),
@@ -1298,12 +1277,20 @@ impl Module for ExternalModule {
         }),
       _ => request.is_some_and(|request| request.has_rest()),
     };
+    let build_result = self.build_result.get_mut();
+    build_result.build_meta = Default::default();
+    let is_module = build_context.compiler_options.output.module;
+    let build_info = build_result.build_info.get_mut();
+    build_info.top_level_declarations = Some(Default::default());
+    build_info.strict = true;
+    build_info.module = is_module;
+    let build_meta = build_result.build_meta.get_mut();
     let mut can_mangle = false;
     let mut exports_type = BuildMetaExportsType::Dynamic;
 
     #[allow(clippy::collapsible_match)]
     match resolved_external_type {
-      "this" => self.build_info.get_mut().strict = false,
+      "this" => build_info.strict = false,
       "system" => {
         if !request.is_some_and(|r| r.has_rest()) {
           exports_type = BuildMetaExportsType::Namespace;
@@ -1311,22 +1298,22 @@ impl Module for ExternalModule {
         }
       }
       "module" => {
-        if self.build_info.get_mut().module {
+        if is_module {
           if !request.is_some_and(|r| r.has_rest()) {
             exports_type = BuildMetaExportsType::Namespace;
             can_mangle = true;
           }
         } else {
-          self.build_meta.get_mut().set_has_top_level_await(true);
+          build_meta.set_has_top_level_await(true);
           if !request.is_some_and(|r| r.has_rest()) {
             exports_type = BuildMetaExportsType::Namespace;
             can_mangle = false;
           }
         }
       }
-      "script" | "promise" => self.build_meta.get_mut().set_has_top_level_await(true),
+      "script" | "promise" => build_meta.set_has_top_level_await(true),
       "import" => {
-        self.build_meta.get_mut().set_has_top_level_await(true);
+        build_meta.set_has_top_level_await(true);
         if !request.is_some_and(|r| r.has_rest()) {
           exports_type = BuildMetaExportsType::Namespace;
           can_mangle = false;
@@ -1342,22 +1329,21 @@ impl Module for ExternalModule {
         ExternalInterop::EsModule => exports_type = BuildMetaExportsType::Namespace,
         ExternalInterop::Default => {
           exports_type = BuildMetaExportsType::Default;
-          self
-            .build_meta
-            .get_mut()
-            .set_default_object(BuildMetaDefaultObject::Redirect);
+          build_meta.set_default_object(BuildMetaDefaultObject::Redirect);
         }
       }
       can_mangle = false;
     }
-    self.build_meta.get_mut().set_exports_type(exports_type);
-    Ok(BoxModule::new(self).with_dependencies(
+    build_meta.set_exports_type(exports_type);
+
+    build_result.dependencies_block = DependenciesBlockData::new(
       vec![DependencyRef::new(StaticExportsDependency::new(
         StaticExportsSpec::True,
         can_mangle,
       ))],
       Vec::new(),
-    ))
+    );
+    Ok(BoxModule::new(self))
   }
 
   // #[tracing::instrument("ExternalModule::code_generation", skip_all, fields(identifier = ?self.identifier()))]

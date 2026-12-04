@@ -1743,7 +1743,7 @@ fn seed_module_assets(compilation: &mut Compilation) -> usize {
       .get_module_graph()
       .module_by_identifier(&module_identifier)
       .expect("seeded module should exist");
-    module.extend_build_assets(
+    module.build_result().extend_build_assets(
       [(
         format!("module-assets/module-{asset_index}.txt"),
         CompilationAsset::new(

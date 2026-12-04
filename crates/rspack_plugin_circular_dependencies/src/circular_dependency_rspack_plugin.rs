@@ -153,7 +153,7 @@ fn build_module_map(compilation: &Compilation) -> IdentifierMap<GraphModule> {
   let mut module_map: IdentifierMap<GraphModule> = IdentifierMap::default();
   module_map.reserve(module_graph.modules_len());
   for (&id, module) in module_graph.modules() {
-    let mut graph_module = GraphModule::new(id, module.source().is_some());
+    let mut graph_module = GraphModule::new(id, module.build_result().source.is_some());
     // if allow async cycles, the async dependencies should not be collected to check for cycles
     for dependency_id in module_graph
       .get_outgoing_connections(&id)
@@ -164,7 +164,7 @@ fn build_module_map(compilation: &Compilation) -> IdentifierMap<GraphModule> {
         continue;
       };
       // Only include dependencies that represent a real source file.
-      if dependent_module.source().is_none() {
+      if dependent_module.build_result().source.is_none() {
         continue;
       }
       // Self dependencies are added in various ways, but don't mean anything here.

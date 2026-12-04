@@ -3,21 +3,18 @@ use std::{borrow::Cow, sync::Arc};
 use rspack_cacheable::{cacheable, cacheable_dyn, with::AsVec};
 use rspack_collections::Identifiable;
 use rspack_core::{
-  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, BuildInfo, BuildMeta, ChunkGraph,
+  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, ChunkGraph,
   CodeGenerationResultBuilder, Compilation, Context, DependenciesBlock, DependenciesBlockData,
-  DependencyRange, FactoryMetaStore, FreezeLock, ImportPhase, LibIdentOptions, Module,
-  ModuleArgument, ModuleCodeGenerationContext, ModuleFactoryCreateData, ModuleGraph,
+  DependencyRange, FactoryMetaStore, ImportPhase, LibIdentOptions, Module, ModuleArgument,
+  ModuleBuildResultState, ModuleCodeGenerationContext, ModuleFactoryCreateData, ModuleGraph,
   ModuleIdentifier, ModuleLayer, ModuleType, NeedBuildContext, OutputOptions, RuntimeGlobals,
-  RuntimeSpec, SourceType, ValueCacheVersions, impl_module_meta_info, module_update_hash,
-  rspack_sources::{BoxSource, RawStringSource},
+  RuntimeSpec, SourceType, ValueCacheVersions, impl_module_dependencies_block,
+  impl_module_meta_info, module_update_hash, rspack_sources::RawStringSource,
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
 use rspack_plugin_javascript::dependency::CommonJsRequireDependency;
-use rspack_util::{
-  json_stringify,
-  source_map::{ModuleSourceMapConfig, SourceMapKind},
-};
+use rspack_util::json_stringify;
 
 use crate::{
   dependency::{DependencyOptions, LazyCompilationDependency, ReservedExternalDependency},
@@ -55,17 +52,12 @@ pub(crate) fn has_closure_library(output: &OutputOptions) -> bool {
 #[cacheable]
 #[derive(Debug)]
 pub(crate) struct LazyCompilationProxyModule {
-  build_info: FreezeLock<BuildInfo>,
-  build_meta: FreezeLock<BuildMeta>,
   factory_meta: FactoryMetaStore,
+  build_result: ModuleBuildResultState,
 
   readable_identifier: String,
   identifier: ModuleIdentifier,
   lib_ident: Option<String>,
-
-  dependencies_block: DependenciesBlockData,
-
-  source_map_kind: SourceMapKind,
 
   context: Box<Context>,
   layer: Option<ModuleLayer>,
@@ -81,16 +73,6 @@ pub(crate) struct LazyCompilationProxyModule {
   reserved_layer_externals: Arc<[ReservedLayerExternals]>,
   #[cacheable(with=rspack_cacheable::rkyv::with::AtomicLoad<rspack_cacheable::rkyv::with::Relaxed>)]
   need_build: std::sync::atomic::AtomicBool,
-}
-
-impl ModuleSourceMapConfig for LazyCompilationProxyModule {
-  fn get_source_map_kind(&self) -> &SourceMapKind {
-    &self.source_map_kind
-  }
-
-  fn set_source_map_kind(&mut self, source_map: SourceMapKind) {
-    self.source_map_kind = source_map;
-  }
 }
 
 impl LazyCompilationProxyModule {
@@ -124,14 +106,11 @@ impl LazyCompilationProxyModule {
     };
 
     Self {
-      build_info: Default::default(),
-      build_meta: Default::default(),
       factory_meta: Default::default(),
+      build_result: ModuleBuildResultState::default(),
       readable_identifier,
       lib_ident,
       identifier,
-      source_map_kind: SourceMapKind::empty(),
-      dependencies_block: Default::default(),
       context: Box::new(create_data.context.clone()),
       layer,
       dep_options,
@@ -182,10 +161,6 @@ impl Module for LazyCompilationProxyModule {
     200f64
   }
 
-  fn source(&self) -> Option<&BoxSource> {
-    None
-  }
-
   fn readable_identifier(&self, _context: &Context) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Borrowed(&self.readable_identifier)
   }
@@ -210,7 +185,7 @@ impl Module for LazyCompilationProxyModule {
   }
 
   async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {
-    Ok(self.need_build_for_incremental(context.value_cache_versions))
+    Ok(context.force_build || self.need_build_for_incremental(context.value_cache_versions))
   }
 
   async fn build(
@@ -264,10 +239,11 @@ impl Module for LazyCompilationProxyModule {
       }
     }
 
-    Ok(BoxModule::new(self).with_dependencies(
+    self.build_result.get_mut().dependencies_block = DependenciesBlockData::new(
       dependencies.into_iter().map(Into::into).collect(),
       blocks.into_iter().map(Into::into).collect(),
-    ))
+    );
+    Ok(BoxModule::new(self))
   }
 
   // #[tracing::instrument("LazyCompilationProxyModule::code_generation", skip_all, fields(identifier = ?self.identifier()))]
@@ -400,12 +376,4 @@ impl Identifiable for LazyCompilationProxyModule {
   }
 }
 
-impl DependenciesBlock for LazyCompilationProxyModule {
-  fn dependencies_block(&self) -> &DependenciesBlockData {
-    &self.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    &mut self.dependencies_block
-  }
-}
+impl_module_dependencies_block!(LazyCompilationProxyModule);

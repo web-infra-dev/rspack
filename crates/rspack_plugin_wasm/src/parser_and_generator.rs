@@ -154,10 +154,15 @@ impl ParserAndGenerator for AsyncWasmParserAndGenerator {
       SourceType::JavaScript => {
         40.0
           + module
-            .get_presentational_dependencies()
+            .build_result()
+            .presentational_dependencies()
             .map_or(0.0, |i| i.len() as f64 * 10.0)
       }
-      SourceType::Wasm => module.source().map_or(0, |source| source.size()) as f64,
+      SourceType::Wasm => module
+        .build_result()
+        .source
+        .as_ref()
+        .map_or(0, |source| source.size()) as f64,
       _ => 0.0,
     }
   }

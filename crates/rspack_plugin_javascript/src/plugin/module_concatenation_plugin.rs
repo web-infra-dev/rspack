@@ -107,7 +107,8 @@ fn get_unknown_empty_commonjs_candidates(
       // Replacements can inject unwalked factory bindings, e.g. DefinePlugin injecting `exports`.
       // Empty replacements only remove source, including the original strict directive.
       if module
-        .get_presentational_dependencies()
+        .build_result()
+        .presentational_dependencies()
         .is_some_and(|dependencies| {
           dependencies.iter().any(|dependency| {
             dependency
@@ -1939,12 +1940,6 @@ async fn create_concatenated_module(
       .map(|id| id.to_string()),
     layer: root_module.get_layer().cloned(),
     resolve_options: root_module.get_resolve_options(&compilation.options.module),
-    code_generation_dependencies: root_module
-      .get_code_generation_dependencies()
-      .map(|deps| deps.to_vec()),
-    presentational_dependencies: root_module
-      .get_presentational_dependencies()
-      .map(|deps| deps.to_vec()),
     context: Some(compilation.options.context.clone()),
     side_effect_connection_state: root_module.get_side_effects_connection_state(
       module_graph,
@@ -1956,9 +1951,6 @@ async fn create_concatenated_module(
       &mut IdentifierMap::default(),
     ),
     factory_meta: root_module.factory_meta().into(),
-    build_meta: root_module.freeze_build_meta().clone().into(),
-    module_argument: root_module.get_module_argument(),
-    exports_argument: root_module.get_exports_argument(),
   };
   let modules = modules_set
     .iter()

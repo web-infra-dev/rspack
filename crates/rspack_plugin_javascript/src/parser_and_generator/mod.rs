@@ -149,7 +149,7 @@ impl JavaScriptParserAndGenerator {
         return Some("Module is not an ECMAScript module".into());
       }
 
-      if let Some(deps) = module.get_presentational_dependencies() {
+      if let Some(deps) = module.build_result().presentational_dependencies() {
         if !deps.iter().any(|dep| {
           // https://github.com/webpack/webpack/blob/b9fb99c63ca433b24233e0bbc9ce336b47872c08/lib/javascript/JavascriptGenerator.js#L65-L74
           dep
@@ -228,7 +228,11 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
   }
 
   fn size(&self, module: &dyn Module, _source_type: Option<&SourceType>) -> f64 {
-    module.source().map_or(0, |source| source.size()) as f64
+    module
+      .build_result()
+      .source
+      .as_ref()
+      .map_or(0, |source| source.size()) as f64
   }
 
   #[tracing::instrument("JavaScriptParser:parse", skip_all,fields(
@@ -459,7 +463,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
         self.source_dependency(compilation, dependency.as_ref(), &mut source, &mut context)
       });
 
-      if let Some(dependencies) = module.get_presentational_dependencies() {
+      if let Some(dependencies) = module.build_result().presentational_dependencies() {
         dependencies.iter().for_each(|dependency| {
           if let Some(template) = dependency
             .dependency_template()

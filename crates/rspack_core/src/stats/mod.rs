@@ -1441,7 +1441,7 @@ impl Stats<'_> {
     };
 
     if options.source {
-      stats.source = module.source();
+      stats.source = module.build_result().source.as_ref();
     }
 
     Ok(stats)

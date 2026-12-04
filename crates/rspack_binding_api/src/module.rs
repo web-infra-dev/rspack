@@ -87,13 +87,13 @@ pub fn module_get_layer(module: Object<'_>) -> napi::Result<Either<String, ()>> 
 #[napi(ts_args_type = "module: Module")]
 pub fn module_get_use_source_map(module: Object<'_>) -> napi::Result<bool> {
   let module = unsafe { ModuleHandle::from_napi_ref(module.value().env, module.raw())? };
-  module.with_local_ref(|module| Ok(module.get_source_map_kind().source_map()))
+  module.with_local_ref(|module| Ok(module.build_result().source_map_kind.source_map()))
 }
 
 #[napi(ts_args_type = "module: Module")]
 pub fn module_get_use_simple_source_map(module: Object<'_>) -> napi::Result<bool> {
   let module = unsafe { ModuleHandle::from_napi_ref(module.value().env, module.raw())? };
-  module.with_local_ref(|module| Ok(module.get_source_map_kind().simple_source_map()))
+  module.with_local_ref(|module| Ok(module.build_result().source_map_kind.simple_source_map()))
 }
 
 #[napi(ts_args_type = "module: Module")]
@@ -452,7 +452,7 @@ impl ModuleHandle {
     env: &'a Env,
     module: &dyn rspack_core::Module,
   ) -> napi::Result<Either<Unknown<'a>, ()>> {
-    let Some(original_source) = module.source() else {
+    let Some(original_source) = module.build_result().source.as_ref() else {
       *self.original_source_ref.borrow_mut() = None;
       return Ok(Either::B(()));
     };
@@ -555,7 +555,7 @@ impl ModuleHandle {
 
     let source = source.try_into()?;
     self.with_mut(|module| {
-      module.build_info_mut().assets.insert(
+      module.build_result_mut().build_info_mut().assets.insert(
         filename,
         rspack_core::CompilationAsset {
           source: Some(source),

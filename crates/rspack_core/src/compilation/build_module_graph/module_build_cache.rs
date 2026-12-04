@@ -4,15 +4,15 @@ use rspack_collections::{Identifiable, IdentifierDashMap};
 use rspack_error::{Result, ToStringResultToRspackResultExt};
 
 use crate::{
-  BoxModule, BuildModuleGraphArtifact, FileSystemInfo, ModuleGraph, ModuleIdentifier, ModuleRef,
-  NeedBuildContext, ValueCacheVersions,
+  BoxModule, BuildContext, BuildModuleGraphArtifact, FileSystemInfo, ModuleBuildResult,
+  ModuleIdentifier, NeedBuildContext,
   new_cache::{CacheFacade, CacheValue},
 };
 
-/// Cache for completed module builds, validated by each module's `need_build` implementation.
+/// Cache for completed module build results, validated by each module's `need_build` implementation.
 ///
-/// Memory entries share the built module with the graph. Persistent entries
-/// encode the same module directly, including its dependencies and build metadata.
+/// Memory entries share the build result with the graph. Persistent entries
+/// encode the build result directly, including its dependencies and build metadata.
 #[derive(Debug, Clone)]
 pub(crate) struct ModuleBuildCache {
   cache: CacheFacade,
@@ -37,40 +37,46 @@ impl ModuleBuildCache {
 
   pub(crate) async fn restore(
     &self,
-    module: &BoxModule,
-    file_system_info: &FileSystemInfo,
-    value_cache_versions: &ValueCacheVersions,
+    module: &mut BoxModule,
+    build_context: &BuildContext,
     force_build: bool,
-  ) -> Result<Option<ModuleRef>> {
+  ) -> Result<bool> {
     if !self.restore_enabled {
-      return Ok(None);
+      return Ok(false);
     }
 
     let identifier = module.identifier();
-    let Some(result) = self.cache.get::<ModuleRef>(identifier.as_str(), None) else {
-      return Ok(None);
+    let Some(result) = self
+      .cache
+      .get::<ModuleBuildResult>(identifier.as_str(), None)
+    else {
+      return Ok(false);
     };
-    if result
+    if module
       .need_build(&NeedBuildContext::new(
-        module.as_ref(),
-        file_system_info,
-        value_cache_versions,
+        result.as_arc(),
+        &build_context.file_system_info,
+        &build_context.value_cache_versions,
+        &build_context.compiler_options,
         force_build,
       ))
       .await?
     {
-      return Ok(None);
+      return Ok(false);
     }
+    let Some(state) = module.build_result_state_mut() else {
+      return Ok(false);
+    };
+    state.set_built(result.into_arc());
 
-    result.reset_for_compilation(module.factory_meta());
     self.cache.record_reuse();
-    Ok(Some(result.as_arc().as_ref().clone()))
+    Ok(true)
   }
 
-  /// Stores modules built during this phase from the final module graph.
+  /// Stores module build results built during this phase from the final module graph.
   ///
-  /// Cache preparation and cache-entry construction are parallel. Modules,
-  /// dependencies and blocks retain shared identity.
+  /// Cache preparation is parallel. Modules, dependencies and blocks retain
+  /// shared identity.
   pub(crate) async fn store_pending(
     &self,
     artifact: &BuildModuleGraphArtifact,
@@ -104,48 +110,23 @@ impl ModuleBuildCache {
     .map(|result| result.to_rspack_result().and_then(|result| result))
     .collect::<Result<Vec<_>>>()?;
 
-    let module_identifiers = prepared_modules
+    let cache_entries = prepared_modules
       .into_iter()
       .flatten()
       .filter_map(|module_identifier| {
         let module = module_graph.module_by_identifier(&module_identifier)?;
-        module.freeze_build_info();
-        Some(module_identifier)
+        let build_result = module.build_result();
+        build_result.freeze_build_info();
+        build_result.freeze_build_meta();
+        Some((module_identifier, Arc::clone(build_result)))
       })
       .collect::<Vec<_>>();
-
-    let cache_entries = rspack_parallel::scope::<_, Result<_>>(|token| {
-      for module_identifier in module_identifiers {
-        // SAFETY: the scope is awaited before the cache entries are published.
-        let task = unsafe { token.used(module_graph) };
-        task.spawn(move |module_graph| async move {
-          Ok((
-            module_identifier,
-            create_cache_entry(module_graph, module_identifier),
-          ))
-        });
-      }
-    })
-    .await
-    .into_iter()
-    .map(|result| result.to_rspack_result().and_then(|result| result))
-    .collect::<Result<Vec<_>>>()?;
 
     for (module_identifier, entry) in cache_entries {
       self
         .cache
-        .store(module_identifier.as_str(), None, CacheValue::new(entry));
+        .store(module_identifier.as_str(), None, CacheValue::from(entry));
     }
     Ok(())
   }
-}
-
-fn create_cache_entry(
-  module_graph: &ModuleGraph,
-  module_identifier: ModuleIdentifier,
-) -> ModuleRef {
-  let source_module = module_graph
-    .module_by_identifier(&module_identifier)
-    .expect("pending module should exist in the final module graph");
-  source_module.clone()
 }

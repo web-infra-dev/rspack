@@ -144,41 +144,11 @@ pub fn impl_runtime_module(
         self.name().as_str().into()
       }
 
-      fn source(&self) -> Option<&::rspack_core::rspack_sources::BoxSource> {
-        None
-      }
-
       fn factory_meta(&self) -> Option<::std::sync::Arc<::rspack_core::FactoryMeta>> {
         None
       }
 
       fn set_factory_meta(&self, v: ::rspack_core::FactoryMeta) {}
-
-      fn reset_for_compilation(&self, _: Option<::std::sync::Arc<::rspack_core::FactoryMeta>>) {}
-
-      fn build_info(&self) -> ::rspack_core::FreezeReadGuard<'_, ::rspack_core::BuildInfo> {
-        unreachable!()
-      }
-
-      fn freeze_build_info(&self) {
-        unreachable!()
-      }
-
-      fn extend_build_assets(&self, _: ::rspack_core::CompilationAssets) {
-        unreachable!()
-      }
-
-      fn build_info_mut(&mut self) -> &mut ::rspack_core::BuildInfo {
-        unreachable!()
-      }
-
-      fn build_meta(&self) -> ::rspack_core::FreezeReadGuard<'_, ::rspack_core::BuildMeta> {
-        unreachable!()
-      }
-
-      fn freeze_build_meta(&self) -> &::rspack_core::SharedBuildMeta {
-        unreachable!()
-      }
 
       async fn code_generation(
         &self,

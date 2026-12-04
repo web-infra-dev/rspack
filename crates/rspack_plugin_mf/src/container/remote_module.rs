@@ -4,17 +4,16 @@ use async_trait::async_trait;
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::{Identifiable, Identifier};
 use rspack_core::{
-  BoxDependency, BoxModule, BuildContext, BuildInfo, BuildMeta, ChunkGraph,
-  CodeGenerationResultBuilder, Compilation, Context, DependenciesBlock, DependenciesBlockData,
-  Dependency, ExportsType, FactoryMetaStore, FreezeLock, LibIdentOptions, Module,
-  ModuleCodeGenerationContext, ModuleGraph, ModuleIdentifier, ModuleType, NeedBuildContext,
-  RuntimeSpec, SourceType, impl_module_meta_info, impl_source_map_config, module_update_hash,
-  rspack_sources::{BoxSource, RawStringSource, SourceExt},
+  BoxDependency, BoxModule, BuildContext, ChunkGraph, CodeGenerationResultBuilder, Compilation,
+  Context, DependenciesBlock, DependenciesBlockData, Dependency, ExportsType, FactoryMetaStore,
+  LibIdentOptions, Module, ModuleBuildResultState, ModuleCodeGenerationContext, ModuleGraph,
+  ModuleIdentifier, ModuleType, NeedBuildContext, RuntimeSpec, SourceType,
+  impl_module_dependencies_block, impl_module_meta_info, module_update_hash,
+  rspack_sources::{RawStringSource, SourceExt},
   runtime_mode::RuntimeMode,
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHashDigest, RspackHasher};
-use rspack_util::source_map::SourceMapKind;
 
 use super::{
   fallback_dependency::FallbackDependency, federation_modules_plugin::FederationModulesPlugin,
@@ -25,11 +24,9 @@ use crate::{
   sharing::share_runtime_module::DataInitInfo, utils::module_identifier_namespace,
 };
 
-#[impl_source_map_config]
 #[cacheable]
 #[derive(Debug)]
 pub struct RemoteModule {
-  dependencies_block: DependenciesBlockData,
   identifier: ModuleIdentifier,
   readable_identifier: String,
   lib_ident: String,
@@ -39,8 +36,7 @@ pub struct RemoteModule {
   pub share_scope: ShareScope,
   pub remote_key: String,
   factory_meta: FactoryMetaStore,
-  build_info: FreezeLock<BuildInfo>,
-  build_meta: FreezeLock<BuildMeta>,
+  build_result: ModuleBuildResultState,
 }
 
 impl RemoteModule {
@@ -56,7 +52,6 @@ impl RemoteModule {
     let namespace = module_identifier_namespace(runtime_mode);
     let lib_ident = format!("{namespace}/container/remote/{request}");
     Self {
-      dependencies_block: Default::default(),
       identifier: ModuleIdentifier::from(format!(
         "remote ({}) {} {}",
         share_scope.key(),
@@ -71,13 +66,7 @@ impl RemoteModule {
       share_scope,
       remote_key,
       factory_meta: Default::default(),
-      build_info: BuildInfo {
-        strict: true,
-        ..Default::default()
-      }
-      .into(),
-      build_meta: Default::default(),
-      source_map_kind: SourceMapKind::empty(),
+      build_result: ModuleBuildResultState::default(),
     }
   }
 }
@@ -88,15 +77,7 @@ impl Identifiable for RemoteModule {
   }
 }
 
-impl DependenciesBlock for RemoteModule {
-  fn dependencies_block(&self) -> &DependenciesBlockData {
-    &self.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    &mut self.dependencies_block
-  }
-}
+impl_module_dependencies_block!(RemoteModule);
 
 #[cacheable_dyn]
 #[async_trait]
@@ -113,10 +94,6 @@ impl Module for RemoteModule {
 
   fn source_types(&self, _module_graph: &ModuleGraph) -> &[SourceType] {
     &[SourceType::Remote, SourceType::ShareInit]
-  }
-
-  fn source(&self) -> Option<&BoxSource> {
-    None
   }
 
   fn readable_identifier(&self, _context: &Context) -> Cow<'_, str> {
@@ -141,8 +118,8 @@ impl Module for RemoteModule {
     ExportsType::Dynamic
   }
 
-  async fn need_build(&self, _context: &NeedBuildContext<'_>) -> Result<bool> {
-    Ok(self.build_info.frozen().is_none())
+  async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {
+    Ok(context.force_build)
   }
 
   async fn build(
@@ -182,10 +159,11 @@ impl Module for RemoteModule {
       dependencies.push(BoxDependency::new(dep));
     }
 
-    Ok(
-      BoxModule::new(self)
-        .with_dependencies(dependencies.into_iter().map(Into::into).collect(), vec![]),
-    )
+    let build_result = self.build_result.get_mut();
+    build_result.dependencies_block =
+      DependenciesBlockData::new(dependencies.into_iter().map(Into::into).collect(), vec![]);
+    build_result.build_info_mut().strict = true;
+    Ok(BoxModule::new(self))
   }
 
   // #[tracing::instrument("RemoteModule::code_generation", skip_all, fields(identifier = ?self.identifier()))]

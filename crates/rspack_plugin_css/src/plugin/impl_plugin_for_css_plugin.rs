@@ -347,6 +347,7 @@ async fn normal_module_factory_module(
   }
 
   let css_build_info = module
+    .build_result_mut()
     .build_info_mut()
     .css
     .get_or_insert_with(|| Box::new(CssBuildInfo::default()));

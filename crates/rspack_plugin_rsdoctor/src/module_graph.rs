@@ -203,7 +203,9 @@ pub fn collect_module_original_sources(
       let resource = module.resource_resolved_data().resource().to_owned();
       let module_ukey = module_ukeys.get(module_id)?;
       let source = module
-        .source()
+        .build_result()
+        .source
+        .as_ref()
         .and_then(|s| s.map(&MapOptions::default()))
         .and_then(|s| {
           let idx = s.sources().iter().position(|s| s.eq(&resource))?;

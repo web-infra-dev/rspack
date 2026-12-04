@@ -97,7 +97,11 @@ pub async fn code_generation(compilation: &mut Compilation, modules: IdentifierS
     let module = module_graph
       .module_by_identifier(&module_identifier)
       .expect("should have module");
-    if module.get_code_generation_dependencies().is_none() {
+    if module
+      .build_result()
+      .code_generation_dependencies()
+      .is_none()
+    {
       no_codegen_dependencies_modules.insert(module_identifier);
     } else {
       has_codegen_dependencies_modules.insert(module_identifier);

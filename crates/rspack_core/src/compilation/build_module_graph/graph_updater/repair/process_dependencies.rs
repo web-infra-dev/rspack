@@ -83,7 +83,9 @@ impl Task<TaskContext> for ProcessDependenciesTask {
       module.get_resolve_options(&context.build_context.compiler_options.module);
     let mut res: Vec<Box<dyn Task<TaskContext>>> = vec![];
     for dependencies in sorted_dependencies.into_values() {
-      let original_module_source = module.as_normal_module().and_then(|m| m.source().cloned());
+      let original_module_source = module
+        .as_normal_module()
+        .and_then(|m| m.build_result().source.clone());
       let dependency = &dependencies[0];
       let dependency_type = dependency.dependency_type();
       // TODO move module_factory calculate to dependency factories
