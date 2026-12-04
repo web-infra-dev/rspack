@@ -280,6 +280,13 @@ export const getOrCreateCompilationHooks = <T>(
   return hooks;
 };
 
+/**
+ * Note: This is not a webpack public API, maybe removed in future.
+ *
+ * @internal
+ */
+export type CompilationId = number;
+
 const compilationByBinding = new WeakMap<JsCompilation, Compilation>();
 
 export class Compilation {
@@ -1198,7 +1205,7 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
    *
    * @internal
    */
-  get __internal__id(): number {
+  get __internal__id(): CompilationId {
     return this.#inner.id;
   }
 
@@ -1218,7 +1225,7 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
    *
    * @internal
    */
-  static __internal__getById(id: number): Compilation | undefined {
+  static __internal__getById(id: CompilationId): Compilation | undefined {
     const native = binding.JsCompilation.getById(id);
     return native ? compilationByBinding.get(native) : undefined;
   }
@@ -1261,7 +1268,7 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
   static PROCESS_ASSETS_STAGE_REPORT = 5000;
 }
 
-export function getCompilationById(id: number): Compilation | undefined {
+export function getCompilationById(id: CompilationId): Compilation | undefined {
   return Compilation.__internal__getById(id);
 }
 

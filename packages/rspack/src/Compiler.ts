@@ -8,8 +8,7 @@
  * https://github.com/webpack/webpack/blob/main/LICENSE
  */
 
-import { createRequire } from 'node:module';
-import type binding from '@rspack/binding';
+import binding from '@rspack/binding';
 import * as liteTapable from '@rspack/lite-tapable';
 import type { Source } from 'webpack-sources';
 import {
@@ -83,8 +82,6 @@ import { VirtualModulesPlugin } from './VirtualModulesPlugin';
 import { Watching } from './Watching';
 import type { RawOptions } from '@rspack/binding';
 
-const require = createRequire(import.meta.url);
-
 export interface AssetEmittedInfo {
   content: Buffer;
   source: Source;
@@ -138,6 +135,12 @@ export type CompilerHooks = {
 };
 
 export const GET_COMPILER_ID = Symbol('getCompilerId');
+
+/**
+ * Note: This is not a webpack public API, maybe removed in future.
+ * @internal
+ */
+export type CompilerId = number;
 
 const compilerByBinding = new WeakMap<binding.JsCompiler, Compiler>();
 
@@ -415,7 +418,7 @@ class Compiler {
    * Note: This is not a webpack public API, maybe removed in future.
    * @internal
    */
-  get __internal__id(): number | undefined {
+  get __internal__id(): CompilerId | undefined {
     return this.#instance?.id;
   }
 
@@ -974,8 +977,6 @@ class Compiler {
     this.#rawOptions.__virtual_files =
       VirtualModulesPlugin.__internal__take_virtual_files(this);
 
-    const instanceBinding: typeof binding = require('@rspack/binding');
-
     this.#registers = this.#createHooksRegisters();
 
     const inputFileSystem =
@@ -986,7 +987,7 @@ class Compiler {
     const compilerRef = new WeakRef(this);
 
     try {
-      this.#instance = new instanceBinding.JsCompiler(
+      this.#instance = new binding.JsCompiler(
         this.compilerPath,
         this.#rawOptions,
         this.#builtinPlugins,
@@ -1239,16 +1240,15 @@ class Compiler {
    * Note: This is not a webpack public API, maybe removed in future.
    * @internal
    */
-  static __internal__getById(id: number): Compiler | undefined {
+  static __internal__getById(id: CompilerId): Compiler | undefined {
     return getCompilerById(id);
   }
 }
 
-export function getCompilerById(id: number): Compiler | undefined {
-  const instanceBinding: typeof binding = require('@rspack/binding');
-  const native = instanceBinding.JsCompiler.getById(id);
+export function getCompilerById(id: CompilerId): Compiler | undefined {
+  const native = binding.JsCompiler.getById(id);
   return native ? compilerByBinding.get(native) : undefined;
 }
 
 export { Compiler };
-export { getCompilationById } from './Compilation';
+export { type CompilationId, getCompilationById } from './Compilation';
