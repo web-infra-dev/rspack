@@ -1226,7 +1226,7 @@ export default {
 };
 ```
 
-- 设置 `url: true` 时，Rspack 会按 `./logo.svg` 查找图片，并更新 CSS 中的 URL。例如，使用 `asset/resource` 输出图片后，CSS 中的路径可能变为 `/assets/logo.svg`。
+- 设置 `url: true` 时，Rspack 会相对于样式表查找 `./logo.svg`。如果图片由 `asset/resource` 处理，`output.assetModuleFilename: 'assets/[name][ext]'` 会将图片输出为 `assets/logo.svg`。当 `output.publicPath` 为 `/` 时，生成的 CSS 会引用 `url('/assets/logo.svg')`。
 - 设置 `url: false` 时，生成的 CSS 会保留路径 `./logo.svg`，Rspack 不会根据这条引用打包图片。
 
 ### ["css/auto"].resolveImport

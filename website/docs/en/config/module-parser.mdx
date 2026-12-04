@@ -1227,7 +1227,7 @@ export default {
 };
 ```
 
-- With `url: true`, Rspack finds the image at `./logo.svg` and updates the URL in the CSS. For example, if you use `asset/resource` to emit the image, the URL might become `/assets/logo.svg`.
+- With `url: true`, Rspack resolves `./logo.svg` relative to the stylesheet. For an `asset/resource` image, `output.assetModuleFilename: 'assets/[name][ext]'` emits the file as `assets/logo.svg`. With `output.publicPath: '/'`, the generated CSS references `url('/assets/logo.svg')`.
 - With `url: false`, the generated CSS keeps the path `./logo.svg`. Rspack skips bundling the image for this reference.
 
 ### ["css/auto"].resolveImport
