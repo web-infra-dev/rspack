@@ -1,6 +1,7 @@
 use std::{borrow::Cow, path::PathBuf};
 
 use asset_exports_dependency::AssetExportsDependency;
+use concat_string::concat_string;
 use rayon::prelude::*;
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
@@ -18,7 +19,9 @@ use rspack_core::{
 use rspack_error::{Diagnostic, IntoTWithDiagnosticArray, Result, error};
 use rspack_hash::{HashDigest, HashFunction, RspackHash, RspackHashDigest, RspackHasher};
 use rspack_hook::{plugin, plugin_hook};
-use rspack_util::{base64, fx_hash::FxHashSet, identifier::make_paths_relative};
+use rspack_util::{
+  base64, fx_hash::FxHashSet, identifier::make_paths_relative, json_stringify_str,
+};
 
 mod asset_exports_dependency;
 
@@ -533,14 +536,14 @@ impl ParserAndGenerator for AssetParserAndGenerator {
             generate_context
               .data
               .insert(CodeGenerationDataUrl::new(encoded_source.clone()));
-            rspack_util::json_stringify_str(&encoded_source)
+            json_stringify_str(&encoded_source)
           } else {
             format!(
               "{}({})",
               generate_context
                 .runtime_template
                 .render_runtime_globals(&RuntimeGlobals::TO_BINARY),
-              rspack_util::json_stringify_str(&encoded_source)
+              json_stringify_str(&encoded_source)
             )
           }
         } else if parsed_asset_config.is_inline() {
@@ -571,7 +574,7 @@ impl ParserAndGenerator for AssetParserAndGenerator {
             .data
             .insert(CodeGenerationDataUrl::new(encoded_source.clone()));
 
-          rspack_util::json_stringify_str(&encoded_source)
+          json_stringify_str(&encoded_source)
         } else if parsed_asset_config.is_resource() {
           let contenthash = self.hash_for_source(source, &compilation.options);
           let contenthash = contenthash.rendered(compilation.options.output.hash_digest_length);
@@ -588,33 +591,40 @@ impl ParserAndGenerator for AssetParserAndGenerator {
             )
             .await?;
 
-          let asset_path = if self.import_mode.is_preserve() {
+          let is_asset_url = generate_context.requested_source_type == SourceType::AssetUrl;
+          let asset_public_path = module_generator_options.and_then(|x| x.asset_public_path());
+          let template_public_path = if (is_asset_url || !self.import_mode.is_preserve())
+            && let Some(PublicPath::Filename(template)) = asset_public_path
+          {
+            let (public_path, another_asset_info) = self
+              .get_public_path(
+                normal_module,
+                compilation,
+                Some(contenthash),
+                &source_file_name,
+                template,
+              )
+              .await?;
+            asset_info.merge_another_asset(another_asset_info);
+            Some(public_path)
+          } else {
+            None
+          };
+
+          let asset_path = if is_asset_url {
+            String::new()
+          } else if self.import_mode.is_preserve() {
             generate_context
               .data
               .insert(CodeGenerationPublicPathAutoReplace(true));
-            let request = format!("{AUTO_PUBLIC_PATH_PLACEHOLDER}{original_filename}");
+            let request = concat_string!(AUTO_PUBLIC_PATH_PLACEHOLDER, original_filename);
             preserved_import_request = Some(request.clone());
-            rspack_util::json_stringify_str(&request)
-          } else if let Some(public_path) =
-            module_generator_options.and_then(|x| x.asset_public_path())
-          {
-            let public_path = match public_path {
-              PublicPath::Filename(template) => {
-                let (public_path, another_asset_info) = self
-                  .get_public_path(
-                    normal_module,
-                    compilation,
-                    Some(contenthash),
-                    &source_file_name,
-                    template,
-                  )
-                  .await?;
-                asset_info.merge_another_asset(another_asset_info);
-                public_path
-              }
-              PublicPath::Auto => public_path.render(compilation, &filename).await,
-            };
-            rspack_util::json_stringify_str(&format!("{public_path}{original_filename}"))
+            json_stringify_str(&request)
+          } else if let Some(public_path) = template_public_path {
+            json_stringify_str(&concat_string!(public_path, original_filename))
+          } else if let Some(public_path @ PublicPath::Auto) = asset_public_path {
+            let public_path = public_path.render(compilation, &filename).await;
+            json_stringify_str(&concat_string!(public_path, original_filename))
           } else {
             format!(
               r#"{} + "{}""#,
@@ -627,21 +637,20 @@ impl ParserAndGenerator for AssetParserAndGenerator {
 
           asset_info.set_source_filename(source_file_name);
 
-          let public_path = match module_generator_options
-            .and_then(|x| x.asset_public_path())
-            .unwrap_or_else(|| &compilation.options.output.public_path)
-          {
-            PublicPath::Filename(p) => PublicPath::render_filename(compilation, p).await,
-            PublicPath::Auto => AUTO_PUBLIC_PATH_PLACEHOLDER.to_string(),
-          };
+          let public_path =
+            match asset_public_path.unwrap_or_else(|| &compilation.options.output.public_path) {
+              PublicPath::Filename(p) => PublicPath::render_filename(compilation, p).await,
+              PublicPath::Auto => AUTO_PUBLIC_PATH_PLACEHOLDER.to_string(),
+            };
 
-          if generate_context.requested_source_type == SourceType::AssetUrl {
+          if is_asset_url {
             // `filename` includes outputPath for emission, while CSS URLs only use the original
             // filename so their public path stays independent from the output directory.
             generate_context
               .data
-              .insert(CodeGenerationDataUrl::new(format!(
-                "{public_path}{original_filename}"
+              .insert(CodeGenerationDataUrl::new(concat_string!(
+                public_path,
+                original_filename
               )));
           }
 

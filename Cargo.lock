@@ -4618,6 +4618,7 @@ name = "rspack_plugin_asset"
 version = "0.103.6"
 dependencies = [
  "async-trait",
+ "concat-string",
  "mime_guess",
  "rayon",
  "rspack_cacheable",

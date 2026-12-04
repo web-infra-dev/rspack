@@ -124,7 +124,7 @@ pub async fn code_generation(compilation: &mut Compilation, modules: IdentifierS
   Ok(())
 }
 
-pub(crate) async fn code_generation_modules(
+async fn code_generation_modules(
   compilation: &mut Compilation,
   cache_counter: Option<&CacheCount>,
   modules: IdentifierSet,
