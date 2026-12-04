@@ -336,10 +336,12 @@ impl SubscriptionState {
       }
     }
     for path in removed_files {
-      self.manager.prune_file_record(&path);
+      self.manager.prune_file_record(&path, WatcherSubKind::File);
     }
     for path in removed_missing {
-      self.manager.prune_file_record(&path);
+      self
+        .manager
+        .prune_file_record(&path, WatcherSubKind::Missing);
     }
 
     Ok(SubscriptionDelta {
@@ -412,7 +414,7 @@ pub(crate) fn collect_time_info_entries(
         missing_dir_entries.push(path.clone());
         continue;
       }
-      if (has_missing && !has_file) || !dw.initial_scan {
+      if has_missing && !has_file {
         file_timestamps.push((path_to_string(path.as_path()), TimeInfoEntry::Null));
       } else {
         untracked_files.push((dw.path.clone(), path.clone()));

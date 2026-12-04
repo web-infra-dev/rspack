@@ -36,6 +36,13 @@ pub struct WatcherSubscription {
   pub start_time: u64,
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ActiveScan {
+  pub(crate) id: u64,
+  pub(crate) scan_again: Option<bool>,
+  pub(crate) live_updated: InternedPathSet,
+}
+
 /// Single-directory autonomous watcher state owning direct child file records,
 /// direct child directory links, and direct subscriptions rooted in `self.path`.
 pub struct DirectoryWatcher {
@@ -58,12 +65,11 @@ pub struct DirectoryWatcher {
   /// True until the first directory scan completes for this directory.
   pub(crate) initial_scan: bool,
   pub(crate) initial_scan_removed: InternedPathSet,
-  pub(crate) scan_id: u64,
   pub(crate) initial_scan_finished: u64,
-  pub(crate) scanning: bool,
-  pub(crate) scan_again: bool,
-  pub(crate) scan_again_initial: bool,
-  pub(crate) live_updated_during_scan: InternedPathSet,
+  pub(crate) siblings_cleared: bool,
+  pub(crate) active_scan: Option<ActiveScan>,
+  #[cfg(feature = "testing")]
+  pub(crate) last_scan_id: u64,
 }
 
 impl DirectoryWatcher {
@@ -85,12 +91,11 @@ impl DirectoryWatcher {
       watching_parent: false,
       initial_scan: true,
       initial_scan_removed: Default::default(),
-      scan_id: next_scan_id(),
       initial_scan_finished: 0,
-      scanning: false,
-      scan_again: false,
-      scan_again_initial: false,
-      live_updated_during_scan: Default::default(),
+      siblings_cleared: false,
+      active_scan: None,
+      #[cfg(feature = "testing")]
+      last_scan_id: next_scan_id(),
     }
   }
 
@@ -196,31 +201,65 @@ impl DirectoryWatcher {
       && self.last_watch_event == 0
   }
 
+  pub(crate) fn is_scanning(&self) -> bool {
+    self.active_scan.is_some()
+  }
+
+  pub(crate) fn has_scan_again(&self) -> bool {
+    self
+      .active_scan
+      .as_ref()
+      .is_some_and(|scan| scan.scan_again.is_some())
+  }
+
+  pub(crate) fn has_initial_scan_again(&self) -> bool {
+    self
+      .active_scan
+      .as_ref()
+      .is_some_and(|scan| scan.scan_again == Some(true))
+  }
+
+  pub(crate) fn is_live_updated_during_scan(&self, path: &InternedPath) -> bool {
+    self
+      .active_scan
+      .as_ref()
+      .is_some_and(|scan| scan.live_updated.contains(path))
+  }
+
+  #[cfg(feature = "testing")]
+  pub(crate) fn scan_id(&self) -> u64 {
+    self
+      .active_scan
+      .as_ref()
+      .map_or(self.last_scan_id, |scan| scan.id)
+  }
+
   pub(crate) fn cancel_scan(&mut self) {
-    self.scan_id = next_scan_id();
-    self.scanning = false;
-    self.scan_again = false;
-    self.scan_again_initial = false;
-    self.live_updated_during_scan.clear();
+    #[cfg(feature = "testing")]
+    {
+      self.last_scan_id = next_scan_id();
+    }
+    self.active_scan = None;
   }
 
   pub(crate) fn begin_directory_scan(&mut self) -> u64 {
-    self.scan_id = next_scan_id();
-    self.scanning = true;
-    self.scan_again = false;
-    self.scan_again_initial = false;
-    self.live_updated_during_scan.clear();
-    self.scan_id
+    let id = next_scan_id();
+    #[cfg(feature = "testing")]
+    {
+      self.last_scan_id = id;
+    }
+    self.siblings_cleared = false;
+    self.active_scan = Some(ActiveScan {
+      id,
+      scan_again: None,
+      live_updated: Default::default(),
+    });
+    id
   }
 
   pub(crate) fn request_scan_again(&mut self, initial: bool) {
-    if self.scan_again {
-      if !initial {
-        self.scan_again_initial = false;
-      }
-    } else {
-      self.scan_again = true;
-      self.scan_again_initial = initial;
+    if let Some(scan) = &mut self.active_scan {
+      scan.scan_again = Some(scan.scan_again.map_or(initial, |prev| prev && initial));
     }
   }
 
@@ -229,33 +268,34 @@ impl DirectoryWatcher {
     scan_id: u64,
     allow_restart: bool,
   ) -> Option<(u64, bool)> {
-    if !self.matches_scan_id(scan_id) {
+    let active = self.active_scan.as_ref()?;
+    if active.id != scan_id {
       return None;
     }
-    if allow_restart && self.scan_again {
-      let next_initial = self.scan_again_initial;
+    if allow_restart && let Some(next_initial) = active.scan_again {
       let next_id = self.begin_directory_scan();
-      Some((next_id, next_initial))
-    } else {
-      self.scanning = false;
-      self.live_updated_during_scan.clear();
-      if allow_restart && self.initial_scan {
-        self.initial_scan = false;
-        self.initial_scan_removed.clear();
-        self.initial_scan_finished = current_time();
-      }
-      None
+      return Some((next_id, next_initial));
     }
+    self.active_scan = None;
+    if allow_restart && self.initial_scan {
+      self.initial_scan = false;
+      self.initial_scan_removed.clear();
+      self.initial_scan_finished = current_time();
+    }
+    None
   }
 
   pub(crate) fn record_live_update(&mut self, path: &InternedPath) {
-    if self.scanning {
-      self.live_updated_during_scan.insert(path.clone());
+    if let Some(scan) = &mut self.active_scan {
+      scan.live_updated.insert(path.clone());
     }
   }
 
   pub(crate) fn matches_scan_id(&self, scan_id: u64) -> bool {
-    self.scan_id == scan_id
+    self
+      .active_scan
+      .as_ref()
+      .is_some_and(|scan| scan.id == scan_id)
   }
 
   pub(crate) fn add_subscription(
@@ -314,7 +354,6 @@ impl DirectoryWatcher {
       && let Some(old) = self.files.get(path)
       && old.time.is_some_and(|time| time.mtime == mtime)
       && mtime_to_millis(mtime).saturating_add(mtime_accuracy(mtime)) < current_time()
-      && (matches!(old.reported, ReportedBaseline::Present(_)) || self.context_files.contains(path))
     {
       return false;
     }
@@ -397,9 +436,24 @@ impl DirectoryWatcher {
     std::mem::replace(&mut self.nested_watching, flag) != flag
   }
 
+  pub(crate) fn clear_non_nested_siblings(&mut self) {
+    self.context_files.clear();
+    self.siblings_cleared = true;
+    let watchers = &self.watchers;
+    let parent_targets = &self.parent_watch_targets;
+    self.files.retain(|path, _| {
+      watchers.get(path).is_some_and(|subs| {
+        subs
+          .iter()
+          .any(|sub| matches!(sub.kind, WatcherSubKind::File | WatcherSubKind::Missing))
+      }) || parent_targets.contains(path)
+    });
+  }
+
   pub fn on_directory_removed(&mut self) -> Vec<InternedPath> {
     self.exists_on_disk = false;
     self.last_watch_event = 0;
+    self.siblings_cleared = false;
     self.cancel_scan();
     let removed_dirs: Vec<_> = self.directories.drain().collect();
     self.files.retain(|_, record| {
@@ -427,6 +481,7 @@ impl DirectoryWatcher {
     self.context_files.clear();
     self.removed_times.clear();
     self.initial_scan_removed.clear();
+    self.siblings_cleared = false;
     self.initial_scan = false;
     self.initial_scan_finished = current_time();
     removed_dirs
@@ -434,6 +489,20 @@ impl DirectoryWatcher {
 
   pub(crate) fn nested_child_dirs(&self) -> Vec<InternedPath> {
     self.directories.iter().cloned().collect()
+  }
+
+  pub(crate) fn nested_attach_plan(
+    &self,
+    turned_nested: bool,
+    follow_symlinks: bool,
+  ) -> (bool, Vec<InternedPath>) {
+    let rescan_self = turned_nested && (follow_symlinks || self.siblings_cleared);
+    let subdirs = if turned_nested && !rescan_self {
+      self.nested_child_dirs()
+    } else {
+      Vec::new()
+    };
+    (rescan_self, subdirs)
   }
 
   pub(crate) fn reset_if_unowned(&mut self, detach_parent: &mut bool) -> bool {
@@ -446,6 +515,7 @@ impl DirectoryWatcher {
     self.directory_safe_times.clear();
     self.removed_times.clear();
     self.initial_scan_removed.clear();
+    self.siblings_cleared = false;
     self.last_watch_event = 0;
     self.cancel_scan();
     *detach_parent = std::mem::take(&mut self.watching_parent);
@@ -464,7 +534,7 @@ impl DirectoryWatcher {
       mtime_accuracy(m);
     }
     let norm = normalize_dir_path(dir);
-    let added = self.set_directory(&norm, birthtime, None, initial);
+    let added = self.set_directory(&norm, birthtime, mtime, initial);
     if !added {
       return (false, None);
     }
@@ -532,7 +602,7 @@ impl DirectoryWatcher {
       .filter(|path| {
         *path != &self.path
           && !seen_paths.contains(*path)
-          && !self.live_updated_during_scan.contains(*path)
+          && !self.is_live_updated_during_scan(path)
           && self.has_file_sub(path)
           && !self.has_missing_sub(path)
           && self
@@ -598,7 +668,7 @@ impl DirectoryWatcher {
         .contains(&norm)
         .then_some(FsEventKind::Remove);
     }
-    if !self.scanning && !self.directories.contains(&norm) {
+    if !self.is_scanning() && !self.directories.contains(&norm) {
       let missing_on_attach = start_time <= self.initial_scan_finished
         || self
           .removed_times
@@ -617,7 +687,9 @@ impl DirectoryWatcher {
     parent_has_missing_for_self: bool,
   ) -> Vec<(InternedPath, FsEventKind)> {
     if !self.exists_on_disk {
-      if !self.scanning && !parent_has_missing_for_self && start_time <= self.initial_scan_finished
+      if !self.is_scanning()
+        && !parent_has_missing_for_self
+        && start_time <= self.initial_scan_finished
       {
         return vec![(self.path.clone(), FsEventKind::Remove)];
       }

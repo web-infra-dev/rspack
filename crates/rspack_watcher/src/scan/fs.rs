@@ -29,6 +29,7 @@ pub(super) enum DirPathsResult {
   Unreadable,
   Paths {
     real_dir: Option<PathBuf>,
+    dir_mtime: Option<SystemTime>,
     paths: Vec<InternedPath>,
   },
 }
@@ -76,41 +77,64 @@ fn metadata_birthtime(meta: &std::fs::Metadata) -> SystemTime {
     .unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
-fn stat_scanned_entry(real_dir: Option<&PathBuf>, path: InternedPath) -> Option<ScannedEntry> {
+fn stat_scanned_entry(
+  real_dir: Option<&PathBuf>,
+  path: InternedPath,
+  follow_target_mtime: bool,
+) -> Option<ScannedEntry> {
   let os_path = os_dir_path(&path);
   let own = std::fs::symlink_metadata(&os_path).ok()?;
   let is_symlink = own.file_type().is_symlink();
 
-  let followed_dir = if is_symlink && let Some(real_dir) = real_dir {
-    resolve_followed_dir_symlink(&os_path, &path, real_dir.as_path())
-  } else {
-    None
-  };
-  let meta = followed_dir.unwrap_or(own);
-
-  if meta.is_dir() {
-    Some(ScannedEntry {
+  if is_symlink
+    && let Some(real_dir) = real_dir
+    && let Some(dir_meta) = resolve_followed_dir_symlink(&os_path, &path, real_dir.as_path())
+  {
+    return Some(ScannedEntry {
       path,
       kind: ScannedEntryKind::Directory {
-        birthtime: metadata_birthtime(&meta),
-        mtime: meta.modified().ok(),
+        birthtime: metadata_birthtime(&dir_meta),
+        mtime: dir_meta.modified().ok(),
       },
-    })
-  } else {
-    let mtime = metadata_mtime(&meta)?;
-    Some(ScannedEntry {
-      path,
-      kind: ScannedEntryKind::File { mtime },
-    })
+    });
   }
+
+  if !is_symlink && own.is_dir() {
+    return Some(ScannedEntry {
+      path,
+      kind: ScannedEntryKind::Directory {
+        birthtime: metadata_birthtime(&own),
+        mtime: own.modified().ok(),
+      },
+    });
+  }
+
+  let mtime_meta = if is_symlink && follow_target_mtime {
+    std::fs::metadata(&os_path).unwrap_or(own)
+  } else {
+    own
+  };
+  let mtime = metadata_mtime(&mtime_meta)?;
+  Some(ScannedEntry {
+    path,
+    kind: ScannedEntryKind::File { mtime },
+  })
 }
 
 pub(super) fn read_single_directory_paths(
   dir: &InternedPath,
   follow_symlinks: bool,
+  read_dir_mtime: bool,
   ancestry: &[PathBuf],
 ) -> std::io::Result<DirPathsResult> {
   let dir_os = os_dir_path(dir);
+  let dir_mtime = read_dir_mtime
+    .then(|| {
+      std::fs::metadata(&dir_os)
+        .ok()
+        .and_then(|meta| metadata_mtime(&meta))
+    })
+    .flatten();
 
   let real_dir = if follow_symlinks {
     match std::fs::canonicalize(&dir_os) {
@@ -118,6 +142,7 @@ pub(super) fn read_single_directory_paths(
         if ancestry.contains(&real) {
           return Ok(DirPathsResult::Paths {
             real_dir: None,
+            dir_mtime,
             paths: Vec::new(),
           });
         }
@@ -141,16 +166,22 @@ pub(super) fn read_single_directory_paths(
     .map(|entry| InternedPath::from(entry.path()))
     .collect();
 
-  Ok(DirPathsResult::Paths { real_dir, paths })
+  Ok(DirPathsResult::Paths {
+    real_dir,
+    dir_mtime,
+    paths,
+  })
 }
 
 pub(super) fn stat_accepted_entries(
   real_dir: Option<&PathBuf>,
   paths: Vec<InternedPath>,
+  watched_paths: &rspack_paths::InternedPathSet,
 ) -> Vec<ScannedEntry> {
   let mut entries = Vec::with_capacity(paths.len());
   for path in paths {
-    if let Some(entry) = stat_scanned_entry(real_dir, path) {
+    let follow_target_mtime = watched_paths.contains(&path);
+    if let Some(entry) = stat_scanned_entry(real_dir, path, follow_target_mtime) {
       entries.push(entry);
     }
   }

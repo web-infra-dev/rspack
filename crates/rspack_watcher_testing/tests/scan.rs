@@ -837,3 +837,48 @@ async fn upgrading_non_nested_dir_to_nested_attaches_and_scans_known_subdirs() {
     Some(TimeInfoEntry::OnlySafeTimeEntry { .. })
   ));
 }
+
+#[tokio::test]
+async fn rescan_updates_recorded_file_whose_mtime_moved_on() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp.path().to_path_buf();
+  let sub = root.join("sub");
+  let found = sub.join("found.js");
+  let initial_mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+  write_with_mtime(&found, "initial", initial_mtime);
+
+  let harness = ScanHarness::new(FsWatcherIgnored::None, false);
+  let delta = harness
+    .update(
+      (vec![], vec![]),
+      (vec![intern(&root)], vec![]),
+      (vec![], vec![]),
+      SystemTime::now(),
+    )
+    .await
+    .expect("register root context");
+  let _ = harness
+    .scan_directory_tree(delta.dirs_to_scan, true, None)
+    .await;
+
+  let moved_on =
+    SystemTime::UNIX_EPOCH + Duration::from_millis(1_700_000_000_000) + Duration::from_micros(500);
+  fs::File::options()
+    .write(true)
+    .open(&found)
+    .expect("open found")
+    .set_modified(moved_on)
+    .expect("set moved_on mtime");
+
+  let (events, _) = harness.scan_directory(&intern(&sub), false).await;
+  assert!(events.contains(&(intern(&found), FsEventKind::Change)));
+
+  let (files, _) = harness.collect_time_info_entries();
+  assert!(matches!(
+    find_entry(&files, &found),
+    Some(TimeInfoEntry::Entry {
+      timestamp: 1_700_000_000_001,
+      ..
+    })
+  ));
+}

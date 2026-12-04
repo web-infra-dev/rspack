@@ -1,13 +1,14 @@
 mod directory;
 mod fs;
+mod task;
 
 use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
-use rspack_paths::{InternedPath, InternedPathSet};
+use rspack_paths::{InternedPath, InternedPathMap};
 
-use self::directory::{
-  AlreadyScannedChild, DirectoryScanOutcome, DirectoryScanRequest, DiscoveredChild,
-  scan_watched_directory,
+use self::{
+  directory::{AlreadyScannedChild, DiscoveredChild},
+  task::ScanTask,
 };
 use crate::{
   FsEventKind,
@@ -34,52 +35,14 @@ pub(crate) struct SingleScanOutput {
   pub(crate) already_scanned_children: Vec<AlreadyScannedChild>,
 }
 
-enum ScanAcquire {
-  Acquired {
-    scan_id: u64,
-    nested_watching: bool,
-    watched_paths: InternedPathSet,
-  },
-  Coalesced,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ScanControl {
-  Continue,
-  Restart,
-  Stop,
-}
-
-/// Ensures `dw.scanning` is always cleared even if the scanning future is
-/// dropped or aborted mid-await.
-struct DirectoryScanGuard<'a> {
-  manager: &'a WatcherManager,
-  norm: &'a InternedPath,
-  scan_id: u64,
-  active: bool,
-}
-
-impl<'a> DirectoryScanGuard<'a> {
-  fn new(manager: &'a WatcherManager, norm: &'a InternedPath, scan_id: u64) -> Self {
+impl SingleScanOutput {
+  pub(super) fn empty(dir: InternedPath) -> Self {
     Self {
-      manager,
-      norm,
-      scan_id,
-      active: true,
-    }
-  }
-
-  fn disarm(&mut self) {
-    self.active = false;
-  }
-}
-
-impl Drop for DirectoryScanGuard<'_> {
-  fn drop(&mut self) {
-    if self.active
-      && let Some(mut dw) = self.manager.directories.get_mut(self.norm)
-    {
-      dw.finish_directory_scan(self.scan_id, false);
+      dir,
+      dir_read: false,
+      events: Vec::new(),
+      child_dirs: Vec::new(),
+      already_scanned_children: Vec::new(),
     }
   }
 }
@@ -87,7 +50,7 @@ impl Drop for DirectoryScanGuard<'_> {
 /// Reserved extension point for polling mode (`poll` timers reschedule
 /// `scan_directory(initial = false)` from here without OS watchers).
 #[inline]
-fn on_scan_finished(_dir: &InternedPath) {}
+pub(super) fn on_scan_finished(_dir: &InternedPath) {}
 
 fn watch_dirs_if_present(
   hook: Option<&dyn DirWatchHook>,
@@ -110,166 +73,19 @@ fn watch_dirs_if_present(
   }
 }
 
-pub(super) fn check_scan_control(
-  manager: &WatcherManager,
-  norm: &InternedPath,
-  scan_id: u64,
-) -> ScanControl {
-  if manager.is_closed() {
-    return ScanControl::Stop;
-  }
-  match manager.directories.get(norm) {
-    Some(dw) if dw.matches_scan_id(scan_id) => {
-      if dw.scan_again {
-        ScanControl::Restart
-      } else {
-        ScanControl::Continue
-      }
-    }
-    _ => ScanControl::Stop,
-  }
-}
-
 /// Scans a single `DirectoryWatcher` autonomously via single-level `read_dir` +
 /// `lstat`, matching Watchpack's `doScan(initial)` state machine.
 #[inline(never)]
 pub(crate) async fn scan_directory(
   manager: &Arc<WatcherManager>,
   dir: &InternedPath,
-  mut initial: bool,
+  initial: bool,
   ancestry: &[PathBuf],
 ) -> SingleScanOutput {
   let norm = normalize_dir_path(dir);
-  let mut dir_read = false;
-  let mut all_events = Vec::new();
-  let mut all_children = Vec::new();
-  let mut all_already_scanned = Vec::new();
-  let mut scan_guard: Option<DirectoryScanGuard<'_>> = None;
-
-  loop {
-    if manager.is_closed() {
-      break;
-    }
-
-    let acquired = {
-      let Some(mut dw) = manager.directories.get_mut(&norm) else {
-        break;
-      };
-      let scan_id = if let Some(guard) = scan_guard.as_ref() {
-        if !dw.matches_scan_id(guard.scan_id) {
-          None
-        } else {
-          Some(guard.scan_id)
-        }
-      } else if dw.scanning {
-        dw.request_scan_again(initial);
-        None
-      } else {
-        let scan_id = dw.begin_directory_scan();
-        scan_guard = Some(DirectoryScanGuard::new(manager, &norm, scan_id));
-        Some(scan_id)
-      };
-
-      match scan_id {
-        Some(scan_id) => {
-          let watched_paths = dw
-            .watchers
-            .keys()
-            .filter(|key| *key != &dw.path)
-            .cloned()
-            .collect();
-          ScanAcquire::Acquired {
-            scan_id,
-            nested_watching: dw.nested_watching,
-            watched_paths,
-          }
-        }
-        None => ScanAcquire::Coalesced,
-      }
-    };
-
-    let (scan_id, nested_watching, watched_paths) = match acquired {
-      ScanAcquire::Acquired {
-        scan_id,
-        nested_watching,
-        watched_paths,
-      } => (scan_id, nested_watching, watched_paths),
-      ScanAcquire::Coalesced => break,
-    };
-
-    match scan_watched_directory(
-      manager,
-      DirectoryScanRequest {
-        norm: &norm,
-        scan_id,
-        initial,
-        nested_watching,
-        watched_paths,
-        ancestry,
-      },
-    )
-    .await
-    {
-      DirectoryScanOutcome::Done {
-        events,
-        child_dirs,
-        already_scanned_children,
-        dir_read: read,
-      } => {
-        dir_read = read;
-        all_events.extend(events);
-        all_children.extend(child_dirs);
-        all_already_scanned.extend(already_scanned_children);
-      }
-      DirectoryScanOutcome::Restart => {
-        let restarted = manager.directories.get_mut(&norm).is_some_and(|mut dw| {
-          if !dw.matches_scan_id(scan_id) || manager.is_closed() {
-            return false;
-          }
-          let next_id = dw.begin_directory_scan();
-          if let Some(guard) = scan_guard.as_mut() {
-            guard.scan_id = next_id;
-          }
-          true
-        });
-        if restarted {
-          // Preserve `initial` on early restart just like Watchpack's `doScan(initial)`.
-          continue;
-        }
-        break;
-      }
-      DirectoryScanOutcome::Stop => break,
-    }
-
-    let rerun = manager.directories.get_mut(&norm).and_then(|mut dw| {
-      dw.finish_directory_scan(scan_id, !manager.is_closed())
-        .map(|(next_id, next_initial)| {
-          if let Some(guard) = scan_guard.as_mut() {
-            guard.scan_id = next_id;
-          }
-          next_initial
-        })
-    });
-
-    if let Some(next_initial) = rerun {
-      initial = next_initial;
-      continue;
-    }
-    if let Some(guard) = scan_guard.as_mut() {
-      guard.disarm();
-    }
-    on_scan_finished(&norm);
-    break;
-  }
-
-  drop(scan_guard);
-
-  SingleScanOutput {
-    dir: norm,
-    dir_read,
-    events: all_events,
-    child_dirs: all_children,
-    already_scanned_children: all_already_scanned,
+  match ScanTask::request(manager, norm.clone(), initial) {
+    Some(task) => task.run(ancestry).await,
+    None => SingleScanOutput::empty(norm),
   }
 }
 
@@ -283,12 +99,19 @@ pub(crate) async fn scan_directory_tree(
   watch_hook: Option<&dyn DirWatchHook>,
 ) -> Vec<ScannedEvent> {
   let mut events = Vec::new();
-  let mut visited = InternedPathSet::default();
-  let deduped_roots: Vec<InternedPath> = roots
-    .into_iter()
-    .map(|raw| normalize_dir_path(&raw))
-    .filter(|norm| visited.insert(norm.clone()))
-    .collect();
+  let mut visited = InternedPathMap::default();
+  let mut deduped_roots = Vec::with_capacity(roots.len());
+  for raw in roots {
+    let norm = normalize_dir_path(&raw);
+    if !visited.contains_key(&norm) {
+      let is_nested = manager
+        .directories
+        .get(&norm)
+        .is_some_and(|dw| dw.nested_watching);
+      visited.insert(norm.clone(), is_nested);
+      deduped_roots.push(norm);
+    }
+  }
 
   watch_dirs_if_present(watch_hook, &deduped_roots, manager);
   if manager.is_closed() {
@@ -366,7 +189,7 @@ fn enqueue_discovered_children(
   manager: &WatcherManager,
   watch_hook: Option<&dyn DirWatchHook>,
   out: SingleScanOutput,
-  visited: &mut InternedPathSet,
+  visited: &mut InternedPathMap<bool>,
   events: &mut Vec<ScannedEvent>,
   queue: &mut VecDeque<(InternedPath, Vec<PathBuf>, bool)>,
 ) {
@@ -381,9 +204,10 @@ fn enqueue_discovered_children(
       .directories
       .get(&already.dir)
       .is_some_and(|dw| dw.nested_watching);
-    if !active || !visited.insert(already.dir.clone()) {
+    if !active || visited.get(&already.dir).copied() == Some(true) {
       continue;
     }
+    visited.insert(already.dir.clone(), true);
     events.extend(already.attach_events);
     if !already.nested_subdirs.is_empty() {
       let (sub_dirs_to_scan, sub_events) = manager.attach_existing_nested_subdirs(
@@ -408,11 +232,16 @@ fn enqueue_discovered_children(
   let active_children: Vec<DiscoveredChild> = pending_children
     .into_iter()
     .filter(|child| {
-      manager
+      let active = manager
         .directories
         .get(&child.dir)
-        .is_some_and(|dw| dw.nested_watching)
-        && visited.insert(child.dir.clone())
+        .is_some_and(|dw| dw.nested_watching);
+      if active && visited.get(&child.dir).copied() != Some(true) {
+        visited.insert(child.dir.clone(), true);
+        true
+      } else {
+        false
+      }
     })
     .collect();
   if active_children.is_empty() {

@@ -283,12 +283,29 @@ impl WatcherManager {
     }
   }
 
-  pub(crate) fn prune_file_record(&self, path: &InternedPath) {
+  pub(crate) fn prune_file_record(&self, path: &InternedPath, removed_kind: WatcherSubKind) {
     let Some(dir) = DirectoryWatcher::owner(path) else {
       return;
     };
+    let below_context = removed_kind == WatcherSubKind::File
+      && path.ancestors().skip(1).any(|ancestor| {
+        self
+          .directories
+          .get(&normalize_dir_path(&InternedPath::from(ancestor)))
+          .is_some_and(|dw| dw.has_explicit_directory_sub())
+      });
     let mut detach_parent = false;
-    self.mutate_and_prune(&dir, &mut |dw| dw.reset_if_unowned(&mut detach_parent));
+    self.mutate_and_prune(&dir, &mut |dw| {
+      if removed_kind == WatcherSubKind::File
+        && !dw.has_file_sub(path)
+        && dw.has_missing_sub(path)
+        && !below_context
+        && !dw.is_active_directory()
+      {
+        dw.clear_file(path, |record| record.time = None);
+      }
+      dw.reset_if_unowned(&mut detach_parent)
+    });
     if detach_parent {
       self.absent_dws.remove(&dir);
       self.detach_parent_watch(&dir);
@@ -324,12 +341,9 @@ impl WatcherManager {
         (true, Vec::new(), Vec::new())
       } else {
         let events = dw.collect_directory_attach_events(start_time, parent_has_missing);
-        let nested_subdirs = if turned_nested {
-          dw.nested_child_dirs()
-        } else {
-          Vec::new()
-        };
-        (false, events, nested_subdirs)
+        let (rescan_self, nested_subdirs) =
+          dw.nested_attach_plan(turned_nested, self.follow_symlinks);
+        (rescan_self, events, nested_subdirs)
       }
     };
 
@@ -373,22 +387,17 @@ impl WatcherManager {
             (true, Vec::new(), Vec::new())
           } else {
             let child_events = child.collect_directory_attach_events(start_time, false);
-            let next_children = if turned_nested {
-              child.nested_child_dirs()
-            } else {
-              Vec::new()
-            };
-            (false, child_events, next_children)
+            let (rescan_self, next_children) =
+              child.nested_attach_plan(turned_nested, self.follow_symlinks);
+            (rescan_self, child_events, next_children)
           }
         };
         self.absent_dws.remove(&child_dir);
+        events.extend(child_events);
         if scan_child {
           dirs_to_scan.push(child_dir);
-        } else {
-          events.extend(child_events);
-          if !next_children.is_empty() {
-            worklist.push((child_dir, next_children));
-          }
+        } else if !next_children.is_empty() {
+          worklist.push((child_dir, next_children));
         }
       }
     }
@@ -535,7 +544,9 @@ impl WatcherManager {
       if dw.is_active_directory() {
         return false;
       }
-      dw.set_nested_watching(false);
+      if dw.set_nested_watching(false) {
+        dw.clear_non_nested_siblings();
+      }
       dw.cancel_scan();
       removed_subdirs = dw.nested_child_dirs();
       if dw.has_any_owner() {
@@ -589,7 +600,9 @@ impl WatcherManager {
       self.mutate_and_prune(&norm, &mut |dw| {
         dw.parent_context = None;
         if !dw.has_explicit_directory_sub() {
-          dw.set_nested_watching(false);
+          if dw.set_nested_watching(false) {
+            dw.clear_non_nested_siblings();
+          }
           dw.cancel_scan();
           detach_parent = std::mem::take(&mut dw.watching_parent);
           let subdirs = dw.nested_child_dirs();
@@ -736,11 +749,11 @@ impl WatcherManager {
     let dir = DirectoryWatcher::owner(path)?;
     let mut dw = self.watcher_mut(&dir);
     dw.add_subscription(path, kind, path, start_time);
-    if dw.scanning {
+    if dw.is_scanning() {
       let initial = dw.initial_scan;
       dw.request_scan_again(initial);
     }
-    let needs_initial_scan = dw.initial_scan && !dw.scanning;
+    let needs_initial_scan = dw.initial_scan && !dw.is_scanning();
     let event = dw
       .check_target_on_attach(path, kind, start_time)
       .map(|event_kind| (path.clone(), event_kind));

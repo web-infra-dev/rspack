@@ -304,10 +304,10 @@ impl ScanHarness {
       nested_watching: dw.nested_watching,
       has_explicit_directory_sub: dw.has_explicit_directory_sub(),
       parent_context: dw.parent_context.clone(),
-      scanning: dw.scanning,
-      scan_again: dw.scan_again,
+      scanning: dw.is_scanning(),
+      scan_again: dw.has_scan_again(),
       initial_scan: dw.initial_scan,
-      scan_id: dw.scan_id,
+      scan_id: dw.scan_id(),
       directories: dw.directories.iter().cloned().collect(),
       files: dw
         .files
