@@ -15,7 +15,17 @@ export function readParameter(a) {
 	return "false";
 }
 
-export function checkShadowedWrite() {
+export function checkBlockShadowing() {
+	let a = false;
+	{
+		let a = false;
+		a = true;
+		if (!a) throw new Error("shadowed binding was not updated");
+	}
+	if (a) throw new Error(unused);
+}
+
+export function checkClosureShadowing() {
 	let a = false;
 	function writeInner() {
 		let a = false;

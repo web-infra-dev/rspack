@@ -1,102 +1,49 @@
 import { readFileSync } from "node:fs";
-import unused from "./unused";
-import effect from "./effect";
-import { readAfterEval } from "./eval";
-import { readAfterDefine } from "./define";
 import {
-	checkShadowedWrite,
+	readAcrossLetInitialization,
+	readAcrossVarInitialization,
+	readAfterDestructuring,
+	readAfterLoopWrite,
+	readAfterVarRedeclaration,
+	readConditionallyInitialized,
+	readLoopAssignment
+} from "./control-flow";
+import { readAfterDefine } from "./define";
+import { readAfterEval } from "./eval";
+import { render } from "./foldable";
+import {
+	checkBlockShadowing,
+	checkClosureShadowing,
 	checkUnreachableClosureWrite,
 	readParameter
 } from "./nested-shadowing";
 import { boo, readA } from "./nested-writes";
 
-let topLevelLet = false;
-var topLevelVar = false;
-if (topLevelLet || topLevelVar) {
-	throw new Error(unused);
-}
+it("prunes the unused dependency only when local boolean folding is enabled", () => {
+	const source = readFileSync(__filename, "utf-8");
+	const marker = ["unused", "dependency", "marker"].join("-");
+	expect(source.includes(marker)).toBe(!FOLD_LOCAL_BOOLEANS);
+});
 
-function render(isOpen) {
-	let show = false;
-	if (DESKTOP) {
-		show = true;
-	}
-	if (isOpen() && show) {
-		throw new Error(unused);
-	}
-	const showShortcut = false;
-	var showPanel = false;
-	return [
-		show && unused,
-		showShortcut ? unused : null,
-		showPanel ? unused : null
-	];
-}
-
-function shadowedWrite() {
-	let flag = false;
-	{
-		let flag = false;
-		flag = true;
-		if (!flag) throw new Error("shadowed binding was not updated");
-	}
-	if (flag) throw new Error(unused);
-}
-
-if (topLevelVar) {
-	throw new Error(effect);
-}
-
-it("eliminates dead branches and their side-effect-free dependency without minification", () => {
+it("keeps the left operand and module side effects", () => {
 	let calls = 0;
 	expect(render(() => ++calls)).toEqual([false, null, null]);
 	expect(calls).toBe(1);
-	shadowedWrite();
-	checkShadowedWrite();
-	checkUnreachableClosureWrite();
-	const source = readFileSync(__filename, "utf-8");
-	expect(source).not.toContain(["unused", "dependency", "marker"].join("-"));
-	expect(globalThis.localBooleanSideEffect).toBe(true);
+	const key = FOLD_LOCAL_BOOLEANS
+		? "localBooleanFoldingEffect"
+		: "localBooleanControlEffect";
+	expect(globalThis[key]).toBe(true);
 });
 
-it("keeps reachable writes and observes var initialization order", () => {
-	function readEarly() {
-		const before = read();
-		var flag = false;
-		return [before, read()];
-
-		function read() {
-			return flag === false ? "initialized" : "uninitialized";
-		}
-	}
-
-	function readAfterWrite() {
-		let flag = false;
-		function enable() {
-			({ flag } = { flag: true });
-		}
-		enable();
-		return flag ? "written" : "initial";
-	}
-
-	function readAfterRedeclaration() {
-		var flag = false;
-		{
-			var flag = true;
-		}
-		return flag ? "redeclared" : "initial";
-	}
-
-	expect(readEarly()).toEqual(["uninitialized", "initialized"]);
-	expect(readAfterWrite()).toBe("written");
-	expect(readAfterRedeclaration()).toBe("redeclared");
-	expect(readAfterEval()).toBe("written");
-	expect(readAfterDefine()).toBe("written");
-});
-
-it("uses the parameter binding when it shadows an outer boolean", () => {
+it("keeps shadowed bindings independent", () => {
+	checkBlockShadowing();
+	checkClosureShadowing();
 	expect(readParameter(false)).toBe("false");
 	expect(readParameter(true)).toBe("true");
+});
+
+it("ignores closure writes in unreachable branches", () => {
+	checkUnreachableClosureWrite();
 });
 
 it("observes the outer write inside the closure and in a sibling closure", () => {
@@ -105,17 +52,30 @@ it("observes the outer write inside the closure and in a sibling closure", () =>
 	expect(readA()).toBe("updated");
 });
 
-it("preserves the TDZ for a closure called before the let initializer", () => {
-	function readEarly() {
-		expect(read).toThrow(ReferenceError);
-		let a = true;
-		return read();
+it("preserves TDZ and var hoisting for early closure reads", () => {
+	expect(readAcrossLetInitialization()).toEqual(["ReferenceError", "initialized"]);
+	expect(readAcrossVarInitialization()).toEqual(["uninitialized", "initialized"]);
+});
 
-		function read() {
-			if (a) return "initialized";
-			return "false";
-		}
-	}
+it("handles an initializer that executes only on some paths", () => {
+	expect(readConditionallyInitialized(false)).toBe("uninitialized");
+	expect(readConditionallyInitialized(true)).toBe("initialized");
+});
 
-	expect(readEarly()).toBe("initialized");
+it("observes writes from one loop iteration in the next", () => {
+	expect(readAfterLoopWrite()).toEqual([1]);
+});
+
+it("observes for-of assignment targets", () => {
+	expect(readLoopAssignment()).toEqual(["on", "off", "on"]);
+});
+
+it("observes destructuring writes and var redeclarations", () => {
+	expect(readAfterDestructuring()).toBe("written");
+	expect(readAfterVarRedeclaration()).toBe("redeclared");
+});
+
+it("observes writes introduced by eval and DefinePlugin", () => {
+	expect(readAfterEval()).toBe("written");
+	expect(readAfterDefine()).toBe("written");
 });
