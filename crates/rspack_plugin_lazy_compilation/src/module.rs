@@ -1,15 +1,14 @@
 use std::{borrow::Cow, sync::Arc};
 
 use rspack_cacheable::{cacheable, cacheable_dyn, with::AsVec};
-use rspack_collections::Identifiable;
 use rspack_core::{
   AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, ChunkGraph,
   CodeGenerationResultBuilder, Compilation, Context, DependenciesBlock, DependenciesBlockData,
   DependencyRange, FactoryMetaStore, ImportPhase, LibIdentOptions, Module, ModuleArgument,
   ModuleBuildResultState, ModuleCodeGenerationContext, ModuleFactoryCreateData, ModuleGraph,
   ModuleIdentifier, ModuleLayer, ModuleType, NeedBuildContext, OutputOptions, RuntimeGlobals,
-  RuntimeSpec, SourceType, ValueCacheVersions, impl_module_dependencies_block,
-  impl_module_meta_info, module_update_hash, rspack_sources::RawStringSource,
+  RuntimeSpec, SourceType, ValueCacheVersions, impl_module_state, module_update_hash,
+  rspack_sources::RawStringSource,
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
@@ -139,7 +138,11 @@ impl_empty_diagnosable_trait!(LazyCompilationProxyModule);
 #[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for LazyCompilationProxyModule {
-  impl_module_meta_info!();
+  impl_module_state!();
+
+  fn identifier(&self) -> ModuleIdentifier {
+    self.identifier
+  }
 
   fn source_types(&self, _module_graph: &ModuleGraph) -> &[SourceType] {
     &SOURCE_TYPE
@@ -369,11 +372,3 @@ impl Module for LazyCompilationProxyModule {
     Ok(hasher.digest(&compilation.options.output.hash_digest))
   }
 }
-
-impl Identifiable for LazyCompilationProxyModule {
-  fn identifier(&self) -> rspack_collections::Identifier {
-    self.identifier
-  }
-}
-
-impl_module_dependencies_block!(LazyCompilationProxyModule);

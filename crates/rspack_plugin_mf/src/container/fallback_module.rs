@@ -2,13 +2,13 @@ use std::{borrow::Cow, sync::Arc};
 
 use async_trait::async_trait;
 use rspack_cacheable::{cacheable, cacheable_dyn};
-use rspack_collections::{Identifiable, Identifier};
+use rspack_collections::Identifier;
 use rspack_core::{
   BoxDependency, BoxModule, BuildContext, ChunkGraph, ChunkUkey, CodeGenerationResultBuilder,
   Compilation, Context, DependenciesBlock, DependenciesBlockData, FactoryMetaStore,
   LibIdentOptions, Module, ModuleArgument, ModuleBuildResultState, ModuleCodeGenerationContext,
   ModuleGraph, ModuleIdentifier, ModuleType, NeedBuildContext, RuntimeGlobals, RuntimeSpec,
-  SourceType, impl_module_dependencies_block, impl_module_meta_info, module_update_hash,
+  SourceType, impl_module_state, module_update_hash,
   rspack_sources::{RawStringSource, SourceExt},
   runtime_mode::RuntimeMode,
 };
@@ -54,18 +54,14 @@ impl FallbackModule {
   }
 }
 
-impl Identifiable for FallbackModule {
-  fn identifier(&self) -> Identifier {
-    self.identifier
-  }
-}
-
-impl_module_dependencies_block!(FallbackModule);
-
 #[cacheable_dyn]
 #[async_trait]
 impl Module for FallbackModule {
-  impl_module_meta_info!();
+  impl_module_state!();
+
+  fn identifier(&self) -> Identifier {
+    self.identifier
+  }
 
   fn size(&self, _source_type: Option<&SourceType>) -> f64 {
     self.requests.len() as f64 * 5.0 + 42.0

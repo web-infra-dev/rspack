@@ -1,7 +1,9 @@
 use std::{borrow::Cow, cell::OnceCell, path::Path, sync::LazyLock};
 
 use regex::Regex;
-use rspack_core::{ChunkGraph, Compilation, OutputOptions, contextify, runtime_mode::RuntimeMode};
+use rspack_core::{
+  ChunkGraph, Compilation, NormalModule, OutputOptions, contextify, runtime_mode::RuntimeMode,
+};
 use rspack_error::Result;
 use rspack_hash::{RspackHash, RspackHasher};
 use rspack_paths::Utf8Path;
@@ -138,7 +140,7 @@ impl ModuleFilenameHelpers {
         let short_identifier = module.readable_identifier(context).to_string();
         let identifier = contextify(context, module_identifier);
         // Readable identifiers may contain display-only prefixes such as `css `.
-        let resource_identifier = match module.as_normal_module() {
+        let resource_identifier = match module.downcast_ref::<NormalModule>() {
           Some(normal_module) => contextify(context, normal_module.user_request()),
           None => short_identifier.clone(),
         };
@@ -146,7 +148,7 @@ impl ModuleFilenameHelpers {
           ChunkGraph::get_module_id(&compilation.module_ids_artifact, *module_identifier)
             .map_or_default(|s| s.to_string());
         let resolved_path = module
-          .as_normal_module()
+          .downcast_ref::<NormalModule>()
           .and_then(|module| module.resource_resolved_data().path());
         let absolute_resource_path = resolved_path.map_or_else(
           || module_identifier.rsplit('!').next().unwrap_or_default(),
@@ -450,7 +452,7 @@ impl<'a> ModuleFilenameTemplateStringCtx<'a> {
           .module_by_identifier(module_identifier)
           .expect("source reference should resolve to a module");
         if let Some(resource) = module
-          .as_normal_module()
+          .downcast_ref::<NormalModule>()
           .map(|module| module.resource_resolved_data())
           .filter(|resource| resource.path().is_some())
         {
@@ -533,7 +535,7 @@ impl<'a> ModuleFilenameTemplateStringCtx<'a> {
             .unwrap_or_else(|| {
               panic!("failed to find a module for the given identifier '{module_identifier}'")
             });
-          match module.as_normal_module() {
+          match module.downcast_ref::<NormalModule>() {
             Some(normal_module) => Cow::Owned(contextify(context, normal_module.user_request())),
             None => module.readable_identifier(context),
           }

@@ -10,7 +10,7 @@ use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{AsCacheable, AsOption, AsPreset, AsVec, Skip},
 };
-use rspack_collections::{Identifiable, Identifier};
+use rspack_collections::Identifier;
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHashDigest, RspackHasher};
 use rspack_paths::{InternedPathSet, Utf8PathBuf};
@@ -31,8 +31,8 @@ use crate::{
   ModuleBuildResultState, ModuleCodeGenerationContext, ModuleCodeTemplate, ModuleGraph, ModuleId,
   ModuleIdsArtifact, ModuleLayer, ModuleType, NeedBuildContext, RealDependencyLocation,
   ReferencedSpecifier, Resolve, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeSpec, SourceType,
-  contextify, get_exports_type_with_strict, get_outgoing_async_modules,
-  impl_module_dependencies_block, impl_module_meta_info, module_update_hash,
+  contextify, get_exports_type_with_strict, get_outgoing_async_modules, impl_module_state,
+  module_update_hash,
   new_cache::{FileSystemInfo, Snapshot, SnapshotValidationResult},
   property_access, to_path,
 };
@@ -1302,12 +1302,14 @@ impl ContextModule {
   }
 }
 
-impl_module_dependencies_block!(ContextModule);
-
 #[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for ContextModule {
-  impl_module_meta_info!();
+  impl_module_state!();
+
+  fn identifier(&self) -> Identifier {
+    self.identifier
+  }
 
   fn module_type(&self) -> &ModuleType {
     &ModuleType::JsAuto
@@ -1579,12 +1581,6 @@ impl Module for ContextModule {
 }
 
 impl_empty_diagnosable_trait!(ContextModule);
-
-impl Identifiable for ContextModule {
-  fn identifier(&self) -> Identifier {
-    self.identifier
-  }
-}
 
 fn create_identifier(options: &ContextModuleOptions, resource: Option<&str>) -> Identifier {
   let mut id = resource

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use atomic_refcell::AtomicRefCell;
 use derive_more::Debug;
 use futures::future::BoxFuture;
-use rspack_collections::{Identifiable, IdentifierMap};
+use rspack_collections::IdentifierMap;
 use rspack_core::{
   BoxDependency, ChunkByUkey, ChunkNamedIdArtifact, ChunkUkey, Compilation, CompilationChunkIds,
   CompilationParams, CompilationRuntimeRequirementInTree, CompilerCompilation, CompilerDone,

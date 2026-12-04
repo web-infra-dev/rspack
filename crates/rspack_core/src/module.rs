@@ -11,7 +11,7 @@ use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{As, AsInner, AsInnerConverter, AsMap, AsOption, AsPreset, AsVec},
 };
-use rspack_collections::{Identifiable, Identifier, IdentifierMap, IdentifierSet};
+use rspack_collections::{Identifier, IdentifierMap, IdentifierSet};
 use rspack_error::{Diagnosable, Diagnostic, Result};
 use rspack_fs::ReadableFileSystem;
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher, write_u64_hex};
@@ -26,13 +26,12 @@ use swc_core::atoms::Wtf8Atom;
 use crate::{
   BindingCell, ChunkGraph, ChunkUkey, CodeGenerationResultBuilder, CollectedTypeScriptInfo,
   Compilation, CompilationAsset, CompilationAssets, CompilationId, CompilerId, CompilerOptions,
-  ConcatenationScope, ConnectionState, Context, ContextModule, CssExportType, CssExportsConvention,
+  ConcatenationScope, ConnectionState, Context, CssExportType, CssExportsConvention,
   DependenciesBlock, DependenciesBlockData, DependencyCodeGenerationRef, DependencyId,
-  ExportProvided, ExportsInfoArtifact, ExternalModule, FileSystemInfo, Filename, GetTargetResult,
-  ImportPhase, LoaderCache, ModuleCodeTemplate, ModuleGraph, ModuleGraphCacheArtifact, ModuleLayer,
-  ModuleOptions, ModuleType, NormalModule, OptimizationBailoutItem, RawModule, Resolve,
-  ResolverFactory, RuntimeSpec, SelfModule, SharedPluginDriver, SideEffectsStateArtifact, Snapshot,
-  SourceType, TypeReexportPresenceMode, concatenated_module::ConcatenatedModule,
+  ExportProvided, ExportsInfoArtifact, FileSystemInfo, Filename, GetTargetResult, ImportPhase,
+  LoaderCache, ModuleCodeTemplate, ModuleGraph, ModuleGraphCacheArtifact, ModuleLayer,
+  ModuleOptions, ModuleType, OptimizationBailoutItem, Resolve, ResolverFactory, RuntimeSpec,
+  SharedPluginDriver, SideEffectsStateArtifact, Snapshot, SourceType, TypeReexportPresenceMode,
   dependencies_block::dependencies_block_update_hash, get_target,
   value_cache_versions::ValueCacheVersions,
 };
@@ -174,12 +173,10 @@ impl ModuleBuildResultState {
   }
 
   pub fn finish(&mut self) {
-    match std::mem::take(self) {
-      Self::Unbuilt => *self = Self::Built(Arc::default()),
-      Self::Building(build_result) | Self::Built(build_result) => {
-        *self = Self::Built(build_result);
-      }
-    }
+    *self = match std::mem::take(self) {
+      Self::Unbuilt => Self::Built(Arc::default()),
+      Self::Building(build_result) | Self::Built(build_result) => Self::Built(build_result),
+    };
   }
 
   pub fn set_built(&mut self, build_result: Arc<ModuleBuildResult>) {
@@ -854,9 +851,11 @@ pub struct ModuleCodeGenerationContext<'a> {
 
 #[cacheable_dyn]
 #[async_trait]
-pub trait Module:
-  Debug + Send + Sync + Any + AsAny + Identifiable + DependenciesBlock + Diagnosable
-{
+pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
+  /// Uniquely identify a module. If two modules share the same module identifier, then they are considered as the same module.
+  /// e.g `javascript/auto|<absolute-path>/index.js` and `javascript/auto|<absolute-path>/index.js` are considered as the same.
+  fn identifier(&self) -> ModuleIdentifier;
+
   /// Defines what kind of module this is.
   fn module_type(&self) -> &ModuleType;
 
@@ -1215,12 +1214,6 @@ impl AsRef<dyn Module> for ModuleRef {
   }
 }
 
-impl Identifiable for ModuleRef {
-  fn identifier(&self) -> Identifier {
-    self.0.identifier()
-  }
-}
-
 impl BoxModule {
   /// Create a new BoxModule from a boxed Module trait object.
   pub fn new(module: Box<dyn Module>) -> Self {
@@ -1290,14 +1283,6 @@ impl Debug for BoxModule {
   }
 }
 
-impl Identifiable for BoxModule {
-  /// Uniquely identify a module. If two modules share the same module identifier, then they are considered as the same module.
-  /// e.g `javascript/auto|<absolute-path>/index.js` and `javascript/auto|<absolute-path>/index.js` are considered as the same.
-  fn identifier(&self) -> Identifier {
-    self.0.as_ref().identifier()
-  }
-}
-
 impl dyn Module {
   pub fn downcast_ref<T: Module + Any>(&self) -> Option<&T> {
     self.as_any().downcast_ref::<T>()
@@ -1306,25 +1291,14 @@ impl dyn Module {
   pub fn downcast_mut<T: Module + Any>(&mut self) -> Option<&mut T> {
     self.as_any_mut().downcast_mut::<T>()
   }
+
+  pub fn is<T: Module + Any>(&self) -> bool {
+    self.as_any().is::<T>()
+  }
 }
 
 #[macro_export]
-macro_rules! impl_module_dependencies_block {
-  ($ty:ty) => {
-    impl $crate::DependenciesBlock for $ty {
-      fn dependencies_block(&self) -> &$crate::DependenciesBlockData {
-        &self.build_result.get().dependencies_block
-      }
-
-      fn dependencies_block_mut(&mut self) -> &mut $crate::DependenciesBlockData {
-        &mut self.build_result.get_mut().dependencies_block
-      }
-    }
-  };
-}
-
-#[macro_export]
-macro_rules! impl_module_meta_info {
+macro_rules! impl_module_state {
   () => {
     fn factory_meta(&self) -> Option<std::sync::Arc<$crate::FactoryMeta>> {
       self.factory_meta.get()
@@ -1344,47 +1318,6 @@ macro_rules! impl_module_meta_info {
   };
 }
 
-macro_rules! impl_module_downcast_helpers {
-  ($ty:ty, $ident:ident) => {
-    impl dyn Module {
-      ::paste::paste! {
-        pub fn [<as_ $ident>](&self) -> Option<&$ty> {
-          self.as_any().downcast_ref::<$ty>()
-        }
-
-        pub fn [<as_ $ident _mut>](&mut self) -> Option<&mut $ty> {
-          self.as_any_mut().downcast_mut::<$ty>()
-        }
-
-        pub fn [<try_as_ $ident>](&self) -> Result<&$ty> {
-          self.[<as_ $ident>]().ok_or_else(|| {
-            ::rspack_error::error!(
-              "Failed to cast module to a {}",
-              stringify!($ty)
-            )
-          })
-        }
-
-        pub fn [<try_as_ $ident _mut>](&mut self) -> Result<&mut $ty> {
-          self.[<as_ $ident _mut>]().ok_or_else(|| {
-            ::rspack_error::error!(
-              "Failed to cast module to a {}",
-              stringify!($ty)
-            )
-          })
-        }
-      }
-    }
-  };
-}
-
-impl_module_downcast_helpers!(NormalModule, normal_module);
-impl_module_downcast_helpers!(RawModule, raw_module);
-impl_module_downcast_helpers!(ContextModule, context_module);
-impl_module_downcast_helpers!(ExternalModule, external_module);
-impl_module_downcast_helpers!(SelfModule, self_module);
-impl_module_downcast_helpers!(ConcatenatedModule, concatenated_module);
-
 pub struct LibIdentOptions<'me> {
   pub context: &'me str,
 }
@@ -1394,14 +1327,14 @@ mod test {
   use std::{borrow::Cow, sync::Arc};
 
   use rspack_cacheable::cacheable;
-  use rspack_collections::{Identifiable, Identifier};
+  use rspack_collections::Identifier;
   use rspack_error::{Result, impl_empty_diagnosable_trait};
   use rspack_hash::RspackHashDigest;
 
   use super::{BoxModule, Module};
   use crate::{
-    BuildContext, CodeGenerationResultBuilder, Compilation, Context, DependenciesBlock,
-    ModuleCodeGenerationContext, ModuleExt, ModuleGraph, ModuleType, RuntimeSpec, SourceType,
+    BuildContext, CodeGenerationResultBuilder, Compilation, Context, ModuleCodeGenerationContext,
+    ModuleExt, ModuleGraph, ModuleType, RuntimeSpec, SourceType,
   };
 
   #[cacheable]
@@ -1414,26 +1347,15 @@ mod test {
 
   macro_rules! impl_noop_trait_module_type {
     ($ident: ident) => {
-      impl Identifiable for $ident {
-        fn identifier(&self) -> Identifier {
-          self.0.clone().into()
-        }
-      }
-
       impl_empty_diagnosable_trait!($ident);
-
-      impl DependenciesBlock for $ident {
-        fn dependencies_block(&self) -> &$crate::DependenciesBlockData {
-          unreachable!()
-        }
-        fn dependencies_block_mut(&mut self) -> &mut $crate::DependenciesBlockData {
-          unreachable!()
-        }
-      }
 
       #[::rspack_cacheable::cacheable_dyn]
       #[::async_trait::async_trait]
       impl Module for $ident {
+        fn identifier(&self) -> Identifier {
+          self.0.clone().into()
+        }
+
         fn module_type(&self) -> &ModuleType {
           unreachable!()
         }
@@ -1492,11 +1414,15 @@ mod test {
     let a: BoxModule = ExternalModule(String::from("a")).boxed();
     let b: BoxModule = RawModule(String::from("a")).boxed();
 
+    assert!(a.is::<ExternalModule>());
+    assert!(b.is::<RawModule>());
     assert!(a.downcast_ref::<ExternalModule>().is_some());
     assert!(b.downcast_ref::<RawModule>().is_some());
 
     let a = a.as_ref();
     let b = b.as_ref();
+    assert!(a.is::<ExternalModule>());
+    assert!(b.is::<RawModule>());
     assert!(a.downcast_ref::<ExternalModule>().is_some());
     assert!(b.downcast_ref::<RawModule>().is_some());
   }

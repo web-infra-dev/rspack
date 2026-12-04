@@ -1,7 +1,10 @@
 #![allow(clippy::ref_option_ref)]
 use std::sync::Arc;
 
-use rspack_core::{ChunkGraph, Compilation, Module, ModuleGraph, ModuleId, ModuleIdentifier};
+use rspack_core::{
+  ChunkGraph, Compilation, ConcatenatedModule, Module, ModuleGraph, ModuleId, ModuleIdentifier,
+  NormalModule,
+};
 use rspack_error::Result;
 use rspack_util::fx_hash::{FxIndexMap, FxIndexSet};
 use rustc_hash::FxHashMap;
@@ -122,7 +125,7 @@ fn build_server_manifest_per_entry(
       let Some(module) = module_graph.module_by_identifier(module_identifier) else {
         return Ok(());
       };
-      let Some(normal_module) = module.as_normal_module() else {
+      let Some(normal_module) = module.downcast_ref::<NormalModule>() else {
         return Ok(());
       };
 
@@ -187,7 +190,7 @@ fn build_server_manifest_per_entry(
         None => continue,
       };
 
-    if let Some(concatenated_module) = module.as_concatenated_module() {
+    if let Some(concatenated_module) = module.downcast_ref::<ConcatenatedModule>() {
       for inner_module in concatenated_module.get_modules() {
         record_module(&inner_module.id, module_id)?;
       }
@@ -224,7 +227,7 @@ pub fn build_server_consumer_module_map(
     let Some(module) = module_graph.module_by_identifier(module_identifier) else {
       return;
     };
-    let Some(normal_module) = module.as_normal_module() else {
+    let Some(normal_module) = module.downcast_ref::<NormalModule>() else {
       return;
     };
 
@@ -264,7 +267,7 @@ pub fn build_server_consumer_module_map(
       continue;
     };
 
-    if let Some(concatenated_module) = module.as_concatenated_module() {
+    if let Some(concatenated_module) = module.downcast_ref::<ConcatenatedModule>() {
       for inner_module in concatenated_module.get_modules() {
         record_module(&inner_module.id, &module_id);
       }

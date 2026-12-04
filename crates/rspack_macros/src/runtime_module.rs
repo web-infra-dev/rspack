@@ -102,28 +102,16 @@ pub fn impl_runtime_module(
       }
     }
 
-    impl #impl_generics rspack_collections::Identifiable for #name #ty_generics #where_clause {
-      fn identifier(&self) -> rspack_collections::Identifier {
-        use rspack_core::NamedRuntimeModule;
-        self.name()
-      }
-    }
-
-    impl #impl_generics ::rspack_core::DependenciesBlock for #name #ty_generics #where_clause {
-      fn dependencies_block(&self) -> &::rspack_core::DependenciesBlockData {
-        unreachable!()
-      }
-
-      fn dependencies_block_mut(&mut self) -> &mut ::rspack_core::DependenciesBlockData {
-        unreachable!()
-      }
-    }
-
     #runtime_module_variable_provider
 
     #[rspack_cacheable::cacheable_dyn]
     #[async_trait::async_trait]
     impl #impl_generics ::rspack_core::Module for #name #ty_generics #where_clause {
+      fn identifier(&self) -> ::rspack_core::ModuleIdentifier {
+        use rspack_core::NamedRuntimeModule;
+        self.name()
+      }
+
       fn module_type(&self) -> &::rspack_core::ModuleType {
         &::rspack_core::ModuleType::Runtime
       }

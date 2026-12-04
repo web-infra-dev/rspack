@@ -4,8 +4,8 @@ use async_trait::async_trait;
 
 use super::*;
 use crate::{
-  CacheValue, Etag, ModuleCodeGenerationContext, MultiItemCache, compilation::pass::PassExt,
-  get_runtime_key, logger::Logger,
+  CacheValue, ConcatenatedModule, Etag, ModuleCodeGenerationContext, MultiItemCache,
+  compilation::pass::PassExt, get_runtime_key, logger::Logger,
 };
 
 const CODE_GENERATION_CACHE_NAME: &str = "Compilation/codeGeneration";
@@ -227,7 +227,7 @@ async fn code_generation_modules(
             codegen_result_builder
               .runtime_requirements_mut()
               .extend(*runtime_template.runtime_requirements());
-            if module.as_concatenated_module().is_some() {
+            if module.is::<ConcatenatedModule>() {
               // Concatenated modules are special here: `job.hash` already
               // fingerprints the generated module bodies, so we only need
               // to fold in the remaining codegen metadata.

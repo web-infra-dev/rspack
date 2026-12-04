@@ -33,11 +33,10 @@ impl FixBuildMeta {
   pub fn fix_artifact(self, artifact: &mut BuildModuleGraphArtifact) {
     let module_graph = artifact.get_module_graph();
     for (id, build_meta) in self.origin_module_build_meta {
-      if let Some(module) = module_graph.module_by_identifier(&id) {
-        let build_result = module.build_result();
-        if build_result.error().is_some() {
-          build_result.restore_build_meta(build_meta);
-        }
+      if let Some(module) = module_graph.module_by_identifier(&id)
+        && module.build_result().error().is_some()
+      {
+        module.build_result().restore_build_meta(build_meta);
       }
     }
   }

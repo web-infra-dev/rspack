@@ -4,7 +4,7 @@ use rustc_hash::FxHashMap as HashMap;
 
 use super::{TaskContext, factorize::FactorizeTask};
 use crate::{
-  ContextDependency, DependencyId, Module, ModuleIdentifier,
+  ContextDependency, DependencyId, Module, ModuleIdentifier, NormalModule,
   utils::task_loop::{Task, TaskResult, TaskType},
 };
 
@@ -84,7 +84,7 @@ impl Task<TaskContext> for ProcessDependenciesTask {
     let mut res: Vec<Box<dyn Task<TaskContext>>> = vec![];
     for dependencies in sorted_dependencies.into_values() {
       let original_module_source = module
-        .as_normal_module()
+        .downcast_ref::<NormalModule>()
         .and_then(|m| m.build_result().source.clone());
       let dependency = &dependencies[0];
       let dependency_type = dependency.dependency_type();
@@ -107,7 +107,7 @@ impl Task<TaskContext> for ProcessDependenciesTask {
         original_module_context: module.get_context().cloned(),
         original_module_source,
         issuer: module
-          .as_normal_module()
+          .downcast_ref::<NormalModule>()
           .and_then(|module| module.name_for_condition()),
         issuer_layer: module.get_layer().cloned(),
         dependencies,

@@ -3,9 +3,9 @@ use std::sync::Arc;
 use atomic_refcell::AtomicRefCell;
 use rspack_cacheable::{cacheable, cacheable_dyn, with::Skip};
 use rspack_core::{
-  BuildModuleGraphArtifact, CodeGenerationDataItem, CommonJsExternalRequireKind, Dependency,
-  DependencyCodeGeneration, DependencyId, DependencyRange, DependencyTemplate, TemplateContext,
-  TemplateReplaceSource,
+  BuildModuleGraphArtifact, CodeGenerationDataItem, CommonJsExternalRequireKind, DependenciesBlock,
+  Dependency, DependencyCodeGeneration, DependencyId, DependencyRange, DependencyTemplate,
+  ExternalModule, TemplateContext, TemplateReplaceSource,
 };
 use rspack_plugin_javascript::dependency::{
   CommonJsExportRequireDependency, CommonJsExportRequireDependencyTemplate,
@@ -115,7 +115,7 @@ pub fn cutout_commonjs_externals(
       }
       let Some(external_module) = module_graph
         .get_module_by_dependency_id(&dependency_id)
-        .and_then(|module| module.as_external_module())
+        .and_then(|module| module.downcast_ref::<ExternalModule>())
       else {
         continue;
       };
@@ -158,7 +158,7 @@ fn get_direct_external_require(
   let module_graph = context.compilation.get_module_graph();
   let external_module = module_graph
     .get_module_by_dependency_id(dependency_id)
-    .and_then(|module| module.as_external_module())?;
+    .and_then(|module| module.downcast_ref::<ExternalModule>())?;
 
   Some((
     external_module.try_get_request()?.primary().to_string(),

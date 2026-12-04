@@ -11,8 +11,8 @@ use napi_derive::napi;
 use rspack_collections::Identifier;
 use rspack_core::{
   BindingCell, BuildMeta, BuildMetaDefaultObject, BuildMetaExportsType, Compilation, CompilerId,
-  FactoryMeta, LibIdentOptions, Module as _, ModuleIdentifier, RuntimeModuleCommon,
-  RuntimeModuleStage, SourceType, rspack_sources::Source,
+  DependenciesBlock as _, FactoryMeta, LibIdentOptions, Module as _, ModuleIdentifier,
+  NormalModule, RuntimeModuleCommon, RuntimeModuleStage, SourceType, rspack_sources::Source,
 };
 use rspack_napi::{OneShotRef, WeakRef, napi::bindgen_prelude::*, string::JsStringExt};
 use rspack_plugin_runtime::RuntimeModuleFromJs;
@@ -100,7 +100,7 @@ pub fn module_get_use_simple_source_map(module: Object<'_>) -> napi::Result<bool
 pub fn module_get_factory_meta(module: Object<'_>) -> napi::Result<JsFactoryMeta> {
   let module = unsafe { ModuleHandle::from_napi_ref(module.value().env, module.raw())? };
   module.with_local_ref(|module| {
-    Ok(match module.as_normal_module() {
+    Ok(match module.downcast_ref::<NormalModule>() {
       Some(normal_module) => match normal_module.factory_meta() {
         Some(meta) => JsFactoryMeta {
           side_effect_free: meta.side_effect_free,

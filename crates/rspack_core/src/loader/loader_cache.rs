@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use rspack_cacheable::{cacheable, with::AsMap};
-use rspack_collections::Identifiable;
 use rspack_error::Result;
 use rspack_hash::{HashFunction, RspackHasher, UnorderedHasher};
 use rspack_loader_runner::{

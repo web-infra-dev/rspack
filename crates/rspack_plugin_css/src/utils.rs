@@ -10,7 +10,7 @@ use regex::Regex;
 use rspack_core::{
   ChunkGraph, Compilation, CompiledStringTemplate, CompilerOptions, CssExportType,
   CssExportsConvention, CssModuleGeneratorOptions, CssModuleRenderCondition, Dependency,
-  FileReplacements, GeneratorOptions, ImportAttributes, LocalIdentName, Module,
+  FileReplacements, GeneratorOptions, ImportAttributes, LocalIdentName, Module, NormalModule,
   NormalModuleCreateData, ParseContext, PathData, PlaceholderKind, ResourceData,
 };
 use rspack_error::{Diagnostic, Error, Severity};
@@ -51,7 +51,7 @@ pub(crate) fn source_order_to_i32(source_order: u32) -> i32 {
 
 pub(crate) fn css_module_export_type(module: &dyn Module) -> Option<CssExportType> {
   let build_info = module.build_info();
-  if let Some(parser_and_generator) = module.as_normal_module().and_then(|module| {
+  if let Some(parser_and_generator) = module.downcast_ref::<NormalModule>().and_then(|module| {
     module
       .parser_and_generator()
       .downcast_ref::<CssParserAndGenerator>()
@@ -90,7 +90,7 @@ pub(crate) fn css_module_is_import_dependency(module: &dyn Module) -> bool {
 
 pub(crate) fn css_module_resource(module: &dyn Module) -> Option<&str> {
   module
-    .as_normal_module()
+    .downcast_ref::<NormalModule>()
     .map(|module| module.resource_resolved_data().resource())
 }
 
@@ -448,7 +448,7 @@ fn css_module_id_for_local_ident<'a>(
   module: &dyn Module,
 ) -> Cow<'a, str> {
   if compilation.options.optimization.module_ids.is_named()
-    && let Some(normal_module) = module.as_normal_module()
+    && let Some(normal_module) = module.downcast_ref::<NormalModule>()
   {
     let source_resource = local_ident_source_resource(
       normal_module.resource_resolved_data(),

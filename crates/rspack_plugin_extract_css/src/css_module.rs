@@ -1,13 +1,12 @@
 use std::sync::Arc;
 
 use rspack_cacheable::{cacheable, cacheable_dyn};
-use rspack_collections::{Identifiable, Identifier};
+use rspack_collections::Identifier;
 use rspack_core::{
   BoxModule, BuildContext, CodeGenerationResultBuilder, Compilation, CompilerOptions,
   FactoryMetaStore, Module, ModuleBuildResultState, ModuleCodeGenerationContext, ModuleExt,
   ModuleFactory, ModuleFactoryCreateData, ModuleFactoryResult, ModuleGraph, ModuleLayer,
-  NeedBuildContext, RuntimeSpec, SourceType, impl_module_dependencies_block, impl_module_meta_info,
-  module_update_hash,
+  NeedBuildContext, RuntimeSpec, SourceType, impl_module_state, module_update_hash,
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
@@ -85,7 +84,11 @@ impl CssModule {
 #[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for CssModule {
-  impl_module_meta_info!();
+  impl_module_state!();
+
+  fn identifier(&self) -> Identifier {
+    self.identifier__
+  }
 
   fn readable_identifier(&self, context: &rspack_core::Context) -> std::borrow::Cow<'_, str> {
     let index_suffix = if self.identifier_index > 0 {
@@ -195,14 +198,6 @@ impl Module for CssModule {
     self.module_layer.as_ref()
   }
 }
-
-impl Identifiable for CssModule {
-  fn identifier(&self) -> rspack_collections::Identifier {
-    self.identifier__
-  }
-}
-
-impl_module_dependencies_block!(CssModule);
 
 #[derive(Debug)]
 pub(crate) struct CssModuleFactory;

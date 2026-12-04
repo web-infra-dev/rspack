@@ -1,7 +1,7 @@
 use std::{borrow::Cow, iter, sync::Arc};
 
 use rspack_cacheable::{cacheable, cacheable_dyn};
-use rspack_collections::{Identifiable, Identifier};
+use rspack_collections::Identifier;
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHashDigest, RspackHasher};
 use rspack_hook::define_hook;
@@ -12,15 +12,15 @@ use serde::Serialize;
 use crate::{
   BoxChunkInitFragment, BoxModule, BuildContext, BuildMetaDefaultObject, BuildMetaExportsType,
   ChunkGraph, ChunkInitFragments, ChunkUkey, CodeGenerationDataChunkInitFragments,
-  CodeGenerationDataUrl, CodeGenerationResultBuilder, Compilation, ConcatenationScope, Context,
-  CssLayer, CssModuleRenderCondition, DependenciesBlockData, DependencyRef, ExportProvided,
-  ExternalType, FactoryMetaStore, ImportAttributes, ImportPhase, InitFragmentExt, InitFragmentKey,
-  InitFragmentStage, LibIdentOptions, Module, ModuleArgument, ModuleBuildResultState,
-  ModuleCodeGenerationContext, ModuleCodeTemplate, ModuleGraph, ModuleType,
+  CodeGenerationDataUrl, CodeGenerationResultBuilder, Compilation, ConcatenatedModule,
+  ConcatenationScope, Context, CssLayer, CssModuleRenderCondition, DependenciesBlockData,
+  DependencyRef, ExportProvided, ExternalType, FactoryMetaStore, ImportAttributes, ImportPhase,
+  InitFragmentExt, InitFragmentKey, InitFragmentStage, LibIdentOptions, Module, ModuleArgument,
+  ModuleBuildResultState, ModuleCodeGenerationContext, ModuleCodeTemplate, ModuleGraph, ModuleType,
   NAMESPACE_OBJECT_EXPORT, NeedBuildContext, NormalInitFragment, RuntimeGlobals, RuntimeSpec,
   SourceType, StaticExportsDependency, StaticExportsSpec, UsageState, UsedExports, UsedNameItem,
-  css_module_render_conditions_identifier, extract_url_and_global, impl_module_dependencies_block,
-  impl_module_meta_info, module_update_hash, property_access,
+  css_module_render_conditions_identifier, extract_url_and_global, impl_module_state,
+  module_update_hash, property_access,
   rspack_sources::{BoxSource, RawStringSource, SourceExt},
   to_identifier,
 };
@@ -944,12 +944,12 @@ impl ExternalModule {
                       continue;
                     }
 
-                    if let Some(m) = m.as_concatenated_module() {
+                    if let Some(m) = m.downcast_ref::<ConcatenatedModule>() {
                       for m in m.get_modules() {
                         if let Some(external_module) = module_graph
                           .module_by_identifier(&m.id)
                           .expect("should have module")
-                          .as_external_module()
+                          .downcast_ref::<ExternalModule>()
                           && external_module.resolve_external_type() == "module"
                         {
                           safe_to_optimize = false;
@@ -1173,18 +1173,14 @@ if(typeof {global} !== "undefined") return resolve();
   }
 }
 
-impl Identifiable for ExternalModule {
-  fn identifier(&self) -> Identifier {
-    self.id
-  }
-}
-
-impl_module_dependencies_block!(ExternalModule);
-
 #[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for ExternalModule {
-  impl_module_meta_info!();
+  impl_module_state!();
+
+  fn identifier(&self) -> Identifier {
+    self.id
+  }
 
   fn get_concatenation_bailout_reason(
     &self,
@@ -1442,7 +1438,7 @@ pub async fn module_chunk_condition(
   chunk_ukey: &ChunkUkey,
   compilation: &Compilation,
 ) -> Result<Option<bool>> {
-  if let Some(external_module) = module.as_external_module() {
+  if let Some(external_module) = module.downcast_ref::<ExternalModule>() {
     external_module
       .chunk_condition_with_hooks(chunk_ukey, compilation)
       .await

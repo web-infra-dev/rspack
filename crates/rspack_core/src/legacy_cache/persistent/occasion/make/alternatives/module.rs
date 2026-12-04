@@ -1,7 +1,6 @@
 use std::{borrow::Cow, sync::Arc};
 
 use rspack_cacheable::{cacheable, cacheable_dyn, utils::OwnedOrRef};
-use rspack_collections::Identifiable;
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::RspackHashDigest;
 
@@ -52,6 +51,10 @@ impl_empty_diagnosable_trait!(TempModule);
 #[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for TempModule {
+  fn identifier(&self) -> ModuleIdentifier {
+    self.id
+  }
+
   fn factory_meta(&self) -> Option<Arc<FactoryMeta>> {
     unreachable!()
   }
@@ -106,21 +109,5 @@ impl Module for TempModule {
     _compilation: Option<&Compilation>,
   ) -> Result<BoxModule> {
     Ok(BoxModule::new(self))
-  }
-}
-
-impl Identifiable for TempModule {
-  fn identifier(&self) -> rspack_collections::Identifier {
-    self.id
-  }
-}
-
-impl DependenciesBlock for TempModule {
-  fn dependencies_block(&self) -> &DependenciesBlockData {
-    &self.build_result.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    unreachable!()
   }
 }

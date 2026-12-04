@@ -39,7 +39,7 @@ pub fn cutout_star_re_export_externals(
         continue;
       };
 
-      let Some(external_module) = module.as_external_module() else {
+      let Some(external_module) = module.downcast_ref::<ExternalModule>() else {
         continue;
       };
       if external_module.resolve_external_type() != "module" {
@@ -154,24 +154,27 @@ pub fn cutout_dyn_import_externals(
               continue;
             };
 
-            if import_module.as_external_module().is_some_and(|external| {
-              if cutout_all_externals {
-                return true;
-              }
-              if !output_module {
-                return true;
-              }
-              matches!(
-                external.resolve_external_type(),
-                "import"
-                  | "module"
-                  | "commonjs"
-                  | "commonjs2"
-                  | "commonjs-module"
-                  | "commonjs-static"
-                  | "node-commonjs"
-              )
-            }) {
+            if import_module
+              .downcast_ref::<ExternalModule>()
+              .is_some_and(|external| {
+                if cutout_all_externals {
+                  return true;
+                }
+                if !output_module {
+                  return true;
+                }
+                matches!(
+                  external.resolve_external_type(),
+                  "import"
+                    | "module"
+                    | "commonjs"
+                    | "commonjs2"
+                    | "commonjs-module"
+                    | "commonjs-static"
+                    | "node-commonjs"
+                )
+              })
+            {
               // remove connection of dyn-import external module
               connections_to_disable.push(*block_dep_id);
             }
@@ -255,7 +258,7 @@ impl DependencyTemplate for ImportDependencyTemplate {
       .expect("should be import dependency");
     let mg = code_generatable_context.compilation.get_module_graph();
     let ref_module = mg.get_module_by_dependency_id(&dep.id);
-    if let Some(external) = ref_module.and_then(|m| m.as_external_module()) {
+    if let Some(external) = ref_module.and_then(|m| m.downcast_ref::<ExternalModule>()) {
       render_dyn_import_external_module(dep, external, source);
       return;
     }
@@ -290,7 +293,7 @@ impl DependencyTemplate for ExportImportedDependencyTemplate {
       && let Some(module) = module
         .and_then(|mid| mg.module_by_identifier(mid))
         .and_then(|m| {
-          m.as_external_module()
+          m.downcast_ref::<ExternalModule>()
             .filter(|&m| m.resolve_external_type() == "module")
         })
       // TODO: should cache calculate results for this

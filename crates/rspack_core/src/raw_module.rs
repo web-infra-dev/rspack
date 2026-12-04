@@ -1,7 +1,7 @@
 use std::{borrow::Cow, sync::Arc};
 
 use rspack_cacheable::{cacheable, cacheable_dyn};
-use rspack_collections::{Identifiable, IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
 use rspack_sources::{OriginalSource, RawStringSource, SourceExt};
@@ -10,8 +10,8 @@ use crate::{
   BoxModule, BuildContext, CodeGenerationResultBuilder, Compilation, ConnectionState, Context,
   FactoryMetaStore, Module, ModuleBuildResultState, ModuleCodeGenerationContext, ModuleGraph,
   ModuleGraphCacheArtifact, ModuleIdentifier, ModuleType, NeedBuildContext, RuntimeGlobals,
-  RuntimeSpec, SideEffectsStateArtifact, SourceType, impl_module_dependencies_block,
-  impl_module_meta_info, module_declared_side_effect_free, module_update_hash,
+  RuntimeSpec, SideEffectsStateArtifact, SourceType, impl_module_state,
+  module_declared_side_effect_free, module_update_hash,
 };
 
 #[cacheable]
@@ -45,18 +45,14 @@ impl RawModule {
   }
 }
 
-impl Identifiable for RawModule {
-  fn identifier(&self) -> ModuleIdentifier {
-    self.identifier
-  }
-}
-
-impl_module_dependencies_block!(RawModule);
-
 #[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for RawModule {
-  impl_module_meta_info!();
+  impl_module_state!();
+
+  fn identifier(&self) -> ModuleIdentifier {
+    self.identifier
+  }
 
   fn module_type(&self) -> &ModuleType {
     &ModuleType::JsAuto

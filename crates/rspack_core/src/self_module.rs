@@ -2,15 +2,14 @@ use std::{borrow::Cow, sync::Arc};
 
 use async_trait::async_trait;
 use rspack_cacheable::{cacheable, cacheable_dyn};
-use rspack_collections::{Identifiable, Identifier};
+use rspack_collections::Identifier;
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::RspackHashDigest;
 
 use crate::{
   BoxModule, BuildContext, ChunkUkey, CodeGenerationResultBuilder, Compilation, Context,
   FactoryMetaStore, LibIdentOptions, Module, ModuleBuildResultState, ModuleCodeGenerationContext,
-  ModuleGraph, ModuleIdentifier, ModuleType, RuntimeSpec, SourceType,
-  impl_module_dependencies_block, impl_module_meta_info,
+  ModuleGraph, ModuleIdentifier, ModuleType, RuntimeSpec, SourceType, impl_module_state,
 };
 
 #[cacheable]
@@ -34,18 +33,14 @@ impl SelfModule {
   }
 }
 
-impl Identifiable for SelfModule {
-  fn identifier(&self) -> Identifier {
-    self.identifier
-  }
-}
-
-impl_module_dependencies_block!(SelfModule);
-
 #[cacheable_dyn]
 #[async_trait]
 impl Module for SelfModule {
-  impl_module_meta_info!();
+  impl_module_state!();
+
+  fn identifier(&self) -> Identifier {
+    self.identifier
+  }
 
   fn size(&self, _source_type: Option<&SourceType>) -> f64 {
     self.identifier.len() as f64

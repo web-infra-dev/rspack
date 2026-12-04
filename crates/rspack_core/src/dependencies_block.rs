@@ -6,7 +6,7 @@ use rspack_hash::{RspackHash, RspackHasher};
 
 use crate::{
   BoxDependency, Compilation, Dependency, DependencyId, DependencyLocation, DependencyRef,
-  GroupOptions, ModuleIdentifier, RuntimeSpec,
+  GroupOptions, Module, ModuleIdentifier, RuntimeSpec,
 };
 
 pub trait DependenciesBlock {
@@ -42,6 +42,16 @@ pub trait DependenciesBlock {
   /// Returns the dependency objects owned by this block in insertion order.
   fn get_dependencies(&self) -> &[DependencyRef] {
     &self.dependencies_block().dependencies
+  }
+}
+
+impl<T: Module + ?Sized> DependenciesBlock for T {
+  fn dependencies_block(&self) -> &DependenciesBlockData {
+    &self.build_result().dependencies_block
+  }
+
+  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
+    &mut self.build_result_mut().dependencies_block
   }
 }
 
@@ -314,15 +324,41 @@ impl AsyncDependenciesBlock {
       runtime,
     );
   }
-}
 
-impl DependenciesBlock for AsyncDependenciesBlock {
-  fn dependencies_block(&self) -> &DependenciesBlockData {
+  pub fn dependencies_block(&self) -> &DependenciesBlockData {
     &self.dependencies_block
   }
 
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
+  pub fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
     &mut self.dependencies_block
+  }
+
+  pub fn add_block(&mut self, block: AsyncDependenciesBlockRef) {
+    self.dependencies_block.add_block(block);
+  }
+
+  pub fn get_blocks(&self) -> &[AsyncDependenciesBlockIdentifier] {
+    &self.dependencies_block.block_ids
+  }
+
+  pub fn get_block_refs(&self) -> &[AsyncDependenciesBlockRef] {
+    &self.dependencies_block.blocks
+  }
+
+  pub fn add_dependency(&mut self, dependency: DependencyRef) {
+    self.dependencies_block.add_dependency(dependency);
+  }
+
+  pub fn remove_dependency_id(&mut self, dependency: DependencyId) {
+    self.dependencies_block.remove_dependency(dependency);
+  }
+
+  pub fn get_dependency_ids(&self) -> DependencyIds<'_> {
+    DependencyIds(self.get_dependencies().iter())
+  }
+
+  pub fn get_dependencies(&self) -> &[DependencyRef] {
+    &self.dependencies_block.dependencies
   }
 }
 

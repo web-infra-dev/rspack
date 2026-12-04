@@ -2,14 +2,14 @@ use std::{borrow::Cow, sync::Arc};
 
 use async_trait::async_trait;
 use rspack_cacheable::{cacheable, cacheable_dyn};
-use rspack_collections::{Identifiable, Identifier};
+use rspack_collections::Identifier;
 use rspack_core::{
   BoxDependency, BoxModule, BuildContext, CodeGenerationResultBuilder, Compilation, Context,
   DependenciesBlock, DependenciesBlockData, FactoryMetaStore, LibIdentOptions, Module,
   ModuleArgument, ModuleBuildResultState, ModuleCodeGenerationContext, ModuleDependency,
   ModuleGraph, ModuleId, ModuleType, NeedBuildContext, RuntimeSpec, SourceType,
-  StaticExportsDependency, StaticExportsSpec, ValueCacheVersions, impl_module_dependencies_block,
-  impl_module_meta_info, module_update_hash,
+  StaticExportsDependency, StaticExportsSpec, ValueCacheVersions, impl_module_state,
+  module_update_hash,
   rspack_sources::{BoxSource, OriginalSource, RawStringSource},
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
@@ -57,7 +57,16 @@ impl DelegatedModule {
 #[cacheable_dyn]
 #[async_trait]
 impl Module for DelegatedModule {
-  impl_module_meta_info!();
+  impl_module_state!();
+
+  fn identifier(&self) -> Identifier {
+    format!(
+      "delegated {} from {}",
+      self.request.as_ref().map_or_default(|r| r.to_string()),
+      self.source_request
+    )
+    .into()
+  }
 
   fn module_type(&self) -> &ModuleType {
     &ModuleType::JsDynamic
@@ -197,18 +206,5 @@ impl Module for DelegatedModule {
     Ok(hasher.digest(&compilation.options.output.hash_digest))
   }
 }
-
-impl Identifiable for DelegatedModule {
-  fn identifier(&self) -> Identifier {
-    format!(
-      "delegated {} from {}",
-      self.request.as_ref().map_or_default(|r| r.to_string()),
-      self.source_request
-    )
-    .into()
-  }
-}
-
-impl_module_dependencies_block!(DelegatedModule);
 
 impl_empty_diagnosable_trait!(DelegatedModule);

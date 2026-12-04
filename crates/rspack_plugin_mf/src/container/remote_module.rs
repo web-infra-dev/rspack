@@ -2,13 +2,13 @@ use std::{borrow::Cow, sync::Arc};
 
 use async_trait::async_trait;
 use rspack_cacheable::{cacheable, cacheable_dyn};
-use rspack_collections::{Identifiable, Identifier};
+use rspack_collections::Identifier;
 use rspack_core::{
   BoxDependency, BoxModule, BuildContext, ChunkGraph, CodeGenerationResultBuilder, Compilation,
   Context, DependenciesBlock, DependenciesBlockData, Dependency, ExportsType, FactoryMetaStore,
   LibIdentOptions, Module, ModuleBuildResultState, ModuleCodeGenerationContext, ModuleGraph,
-  ModuleIdentifier, ModuleType, NeedBuildContext, RuntimeSpec, SourceType,
-  impl_module_dependencies_block, impl_module_meta_info, module_update_hash,
+  ModuleIdentifier, ModuleType, NeedBuildContext, RuntimeSpec, SourceType, impl_module_state,
+  module_update_hash,
   rspack_sources::{RawStringSource, SourceExt},
   runtime_mode::RuntimeMode,
 };
@@ -71,18 +71,14 @@ impl RemoteModule {
   }
 }
 
-impl Identifiable for RemoteModule {
-  fn identifier(&self) -> Identifier {
-    self.identifier
-  }
-}
-
-impl_module_dependencies_block!(RemoteModule);
-
 #[cacheable_dyn]
 #[async_trait]
 impl Module for RemoteModule {
-  impl_module_meta_info!();
+  impl_module_state!();
+
+  fn identifier(&self) -> Identifier {
+    self.identifier
+  }
 
   fn size(&self, _source_type: Option<&SourceType>) -> f64 {
     6.0

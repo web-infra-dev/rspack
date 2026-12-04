@@ -13,7 +13,7 @@ use rspack_cacheable::{
   with::{As, AsOption, AsPreset, AsVec},
 };
 use rspack_collections::{
-  Identifiable, Identifier, IdentifierIndexMap, IdentifierIndexSet, IdentifierMap, IdentifierSet,
+  Identifier, IdentifierIndexMap, IdentifierIndexSet, IdentifierMap, IdentifierSet,
 };
 use rspack_error::{Diagnosable, Diagnostic, Result, ToStringResultToRspackResultExt};
 use rspack_hash::{HashDigest, HashFunction, RspackHash, RspackHashDigest, RspackHasher};
@@ -40,12 +40,11 @@ use crate::{
   ImportedByDeferModulesArtifact, InitFragment, InitFragmentStage, LibIdentOptions, Module,
   ModuleBuildResult, ModuleBuildResultState, ModuleCodeGenerationContext, ModuleGraph,
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, ModuleLayer, ModuleOptions,
-  ModuleStaticCache, ModuleType, NAMESPACE_OBJECT_EXPORT, Resolve, RuntimeCondition,
+  ModuleStaticCache, ModuleType, NAMESPACE_OBJECT_EXPORT, NormalModule, Resolve, RuntimeCondition,
   RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, SourceType, URLStaticMode, UsageState,
   UsedName, UsedNameItem, analyze_module_scope, escape_identifier, fast_set, filter_runtime,
-  get_runtime_key, impl_module_dependencies_block, merge_runtime_condition,
-  merge_runtime_condition_non_false, module_update_hash, property_access, property_name,
-  render_make_deferred_namespace_mode_from_exports_type,
+  get_runtime_key, merge_runtime_condition, merge_runtime_condition_non_false, module_update_hash,
+  property_access, property_name, render_make_deferred_namespace_mode_from_exports_type,
   reserved_names::RESERVED_NAMES_ATOM_SET,
   subtract_runtime_condition, to_normal_comment,
   utils::{SourceSizeCache, SourceSizeCacheSerde},
@@ -629,15 +628,6 @@ impl ConcatenatedModule {
   }
 }
 
-impl Identifiable for ConcatenatedModule {
-  #[inline]
-  fn identifier(&self) -> ModuleIdentifier {
-    self.id
-  }
-}
-
-impl_module_dependencies_block!(ConcatenatedModule);
-
 pub fn render_imports(source: &str, attr: Option<&str>, import_spec: &ImportSpec) -> String {
   let atoms = &import_spec.atoms;
   let default_import = import_spec.default_import.as_ref();
@@ -701,6 +691,11 @@ pub fn render_imports(source: &str, attr: Option<&str>, import_spec: &ImportSpec
 #[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for ConcatenatedModule {
+  #[inline]
+  fn identifier(&self) -> ModuleIdentifier {
+    self.id
+  }
+
   fn module_type(&self) -> &ModuleType {
     // https://github.com/webpack/webpack/blob/1f99ad6367f2b8a6ef17cce0e058f7a67fb7db18/lib/optimize/ConcatenatedModule.js#L688
     &ModuleType::JsEsm
@@ -804,6 +799,7 @@ impl Module for ConcatenatedModule {
     }
 
     let build_result = self.build_result.get_mut();
+    let build_info = build_result.build_info.get_mut();
     for m in self.modules.iter() {
       let module = module_graph
         .module_by_identifier(&m.id)
@@ -812,7 +808,7 @@ impl Module for ConcatenatedModule {
 
       // populate cacheable
       if !module_build_info.cacheable {
-        build_result.build_info_mut().cacheable = false;
+        build_info.cacheable = false;
       }
 
       // populate blocks
@@ -826,20 +822,19 @@ impl Module for ConcatenatedModule {
 
       // populate topLevelDeclarations
       if let Some(decls) = &module_build_info.top_level_declarations
-        && let Some(top_level_declarations) =
-          &mut build_result.build_info_mut().top_level_declarations
+        && let Some(top_level_declarations) = &mut build_info.top_level_declarations
       {
         top_level_declarations.extend(decls.iter().cloned());
       } else {
-        build_result.build_info_mut().top_level_declarations = None;
+        build_info.top_level_declarations = None;
       }
 
       if module_build_info.need_create_require {
-        build_result.build_info_mut().need_create_require = true;
+        build_info.need_create_require = true;
       }
 
       // populate assets
-      build_result.build_info_mut().assets.extend(
+      build_info.assets.extend(
         module_build_info
           .assets
           .iter()
@@ -2234,7 +2229,7 @@ impl ConcatenatedModule {
 
       let jsx = module
         .as_ref()
-        .as_normal_module()
+        .downcast_ref::<NormalModule>()
         .and_then(|normal_module| normal_module.get_parser_options(&compilation.options.module))
         .and_then(|options| {
           options

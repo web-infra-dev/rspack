@@ -8,7 +8,7 @@ use std::{
 
 use derive_more::Debug;
 use rspack_cacheable::{cacheable, cacheable_dyn, with::As};
-use rspack_collections::{Identifiable, IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_error::{Diagnosable, Diagnostic, Result, error};
 use rspack_fs::ReadableFileSystem;
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
@@ -32,8 +32,8 @@ use crate::{
   RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, SnapshotValidationResult, SourceType,
   ValueCacheVersions, contextify, contextify_source_map, contextify_source_url,
   diagnostics::ModuleBuildError,
-  get_context, impl_module_dependencies_block, impl_module_meta_info,
-  module_analyzed_side_effect_free, module_declared_side_effect_free, module_update_hash,
+  get_context, impl_module_state, module_analyzed_side_effect_free,
+  module_declared_side_effect_free, module_update_hash,
   new_cache::{FileSystemInfo, Snapshot},
   utils::{SourceSizeCache, SourceSizeCacheSerde},
 };
@@ -251,10 +251,6 @@ impl NormalModule {
     &*self.parser_and_generator
   }
 
-  pub fn parser_and_generator_mut(&mut self) -> &mut dyn ParserAndGenerator {
-    &mut *self.parser_and_generator
-  }
-
   #[tracing::instrument(
     "NormalModule:build_hash", skip_all,fields(
       resource = self.resource_data.resource()
@@ -330,19 +326,15 @@ impl NormalModule {
   }
 }
 
-impl Identifiable for NormalModule {
+#[cacheable_dyn]
+#[async_trait::async_trait]
+impl Module for NormalModule {
+  impl_module_state!();
+
   #[inline]
   fn identifier(&self) -> ModuleIdentifier {
     self.id
   }
-}
-
-impl_module_dependencies_block!(NormalModule);
-
-#[cacheable_dyn]
-#[async_trait::async_trait]
-impl Module for NormalModule {
-  impl_module_meta_info!();
 
   fn module_type(&self) -> &ModuleType {
     &self.module_type
@@ -381,11 +373,8 @@ impl Module for NormalModule {
   }
 
   async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {
-    if context.force_build {
-      return Ok(true);
-    }
     let build_result = context.build_result;
-    if build_result.error.is_some() {
+    if context.force_build || build_result.error.is_some() {
       return Ok(true);
     }
 
@@ -489,23 +478,21 @@ impl Module for NormalModule {
     .await;
     self = loader_result.context.module;
 
-    {
-      let build_result = self.build_result.get_mut();
-      build_result.dependencies_block = Default::default();
-      build_result.source = None;
-      build_result.error = None;
-      build_result.code_generation_dependencies = None;
-      build_result.presentational_dependencies = None;
-      build_result.build_meta = Default::default();
-      build_result.parsed = true;
-      build_result.diagnostics.extend(loader_result.diagnostics);
+    let build_result = self.build_result.get_mut();
+    build_result.dependencies_block = Default::default();
+    build_result.source = None;
+    build_result.error = None;
+    build_result.code_generation_dependencies = None;
+    build_result.presentational_dependencies = None;
+    build_result.build_meta = Default::default();
+    build_result.parsed = true;
+    build_result.diagnostics.extend(loader_result.diagnostics);
 
-      let build_info = build_result.build_info_mut();
-      build_info.snapshot = None;
-      build_info.optimization_bailouts.clear();
-      build_info.cacheable = loader_result.cacheable;
-      build_info.dependencies = loader_result.dependencies;
-    }
+    let build_info = build_result.build_info_mut();
+    build_info.snapshot = None;
+    build_info.optimization_bailouts.clear();
+    build_info.cacheable = loader_result.cacheable;
+    build_info.dependencies = loader_result.dependencies;
 
     if let Some(err) = err {
       let current_loader = loader_result.current_loader.map(|current_loader| {
@@ -562,7 +549,8 @@ impl Module for NormalModule {
 
     let parser_options = self.get_parser_options(&build_context.compiler_options.module);
     let factory_meta = self.factory_meta.get();
-    let module_source_map_kind = self.build_result.get().source_map_kind;
+    let build_result = self.build_result.get_mut();
+    let module_source_map_kind = build_result.source_map_kind;
     let (
       ParseResult {
         source,
@@ -573,53 +561,48 @@ impl Module for NormalModule {
         side_effects_bailout,
       },
       diagnostics,
-    ) = {
-      let build_result = self.build_result.get_mut();
-      self
-        .parser_and_generator
-        .parse(ParseContext {
-          source: source.clone(),
-          module_context: &self.context,
-          module_identifier: self.id,
-          module_parser_options: parser_options.as_deref(),
-          module_generator_options: generator_options.as_deref(),
-          module_type: &self.module_type,
-          module_layer: self.layer.as_ref(),
-          module_user_request: self
-            .user_request
-            .as_deref()
-            .unwrap_or_else(|| self.resource_data.resource()),
-          module_match_resource: self.match_resource.as_deref(),
-          module_source_map_kind,
-          loaders: &self.loaders,
-          resource_data: &self.resource_data,
-          compiler_options: &build_context.compiler_options,
-          value_cache_versions: &build_context.value_cache_versions,
-          additional_data: loader_result.additional_data,
-          factory_meta: factory_meta.as_deref(),
-          build_info: build_result.build_info.get_mut(),
-          build_meta: build_result.build_meta.get_mut(),
-          parse_meta: loader_result.parse_meta,
-          runtime_template: &build_context.runtime_template,
-        })
-        .await?
-        .split_into_parts()
-    };
+    ) = self
+      .parser_and_generator
+      .parse(ParseContext {
+        source: source.clone(),
+        module_context: &self.context,
+        module_identifier: self.id,
+        module_parser_options: parser_options.as_deref(),
+        module_generator_options: generator_options.as_deref(),
+        module_type: &self.module_type,
+        module_layer: self.layer.as_ref(),
+        module_user_request: self
+          .user_request
+          .as_deref()
+          .unwrap_or_else(|| self.resource_data.resource()),
+        module_match_resource: self.match_resource.as_deref(),
+        module_source_map_kind,
+        loaders: &self.loaders,
+        resource_data: &self.resource_data,
+        compiler_options: &build_context.compiler_options,
+        value_cache_versions: &build_context.value_cache_versions,
+        additional_data: loader_result.additional_data,
+        factory_meta: factory_meta.as_deref(),
+        build_info: build_result.build_info.get_mut(),
+        build_meta: build_result.build_meta.get_mut(),
+        parse_meta: loader_result.parse_meta,
+        runtime_template: &build_context.runtime_template,
+      })
+      .await?
+      .split_into_parts();
 
+    let build_result = self.build_result.get_mut();
+    build_result.source = Some(source);
+    let diagnostics_start = build_result.diagnostics.len();
+    build_result.diagnostics.extend(diagnostics);
+    if let Some(offset) = build_result.diagnostics[diagnostics_start..]
+      .iter()
+      .position(|diagnostic| diagnostic.is_error())
     {
-      let build_result = self.build_result.get_mut();
-      build_result.source = Some(source);
-      let diagnostics_start = build_result.diagnostics.len();
-      build_result.diagnostics.extend(diagnostics);
-      if let Some(offset) = build_result.diagnostics[diagnostics_start..]
-        .iter()
-        .position(|diagnostic| diagnostic.is_error())
-      {
-        build_result.mark_as_errored(diagnostics_start + offset);
-        let hash = self.init_build_hash(&build_context.compiler_options.output);
-        self.build_result.get_mut().build_info_mut().hash = Some(hash);
-        return Ok(BoxModule::new(self));
-      }
+      build_result.mark_as_errored(diagnostics_start + offset);
+      let hash = self.init_build_hash(&build_context.compiler_options.output);
+      self.build_result.get_mut().build_info_mut().hash = Some(hash);
+      return Ok(BoxModule::new(self));
     }
 
     if let Some(side_effects_bailout) = side_effects_bailout {

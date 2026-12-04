@@ -6,14 +6,14 @@ use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{AsCacheable, AsMap, AsVec},
 };
-use rspack_collections::{Identifiable, Identifier};
+use rspack_collections::Identifier;
 use rspack_core::{
   AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, BuildMetaExportsType,
   CodeGenerationResultBuilder, Compilation, Context, DependenciesBlockData, DependencyRange,
   FactoryMetaStore, ImportPhase, LibIdentOptions, Module, ModuleBuildResultState,
   ModuleCodeGenerationContext, ModuleGraph, ModuleIdentifier, ModuleLayer, ModuleType,
-  NeedBuildContext, ReferencedSpecifier, RuntimeSpec, SourceType, contextify,
-  impl_module_dependencies_block, impl_module_meta_info, module_update_hash,
+  NeedBuildContext, ReferencedSpecifier, RuntimeSpec, SourceType, contextify, impl_module_state,
+  module_update_hash,
   rspack_sources::{RawStringSource, SourceExt},
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
@@ -172,18 +172,14 @@ impl RscEntryModule {
   }
 }
 
-impl Identifiable for RscEntryModule {
-  fn identifier(&self) -> Identifier {
-    self.identifier
-  }
-}
-
-impl_module_dependencies_block!(RscEntryModule);
-
 #[cacheable_dyn]
 #[async_trait]
 impl Module for RscEntryModule {
-  impl_module_meta_info!();
+  impl_module_state!();
+
+  fn identifier(&self) -> Identifier {
+    self.identifier
+  }
 
   fn size(&self, _source_type: Option<&SourceType>) -> f64 {
     42.0

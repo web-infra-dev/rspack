@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use rspack_collections::{Identifiable, IdentifierDashMap};
+use rspack_collections::IdentifierDashMap;
 use rspack_error::{Result, ToStringResultToRspackResultExt};
 
 use crate::{

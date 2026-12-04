@@ -5,7 +5,7 @@ use itertools::Itertools;
 use rspack_collections::{Identifier, IdentifierMap};
 use rspack_core::{
   CircularModulesInfo, Compilation, CompilationOptimizeModules, DependencyType, ModuleIdentifier,
-  Plugin,
+  NormalModule, Plugin,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
@@ -282,7 +282,7 @@ impl CircularDependencyRspackPlugin {
 
       let Some(module) = compilation
         .module_by_identifier(module_id)
-        .and_then(|m| m.as_normal_module())
+        .and_then(|m| m.downcast_ref::<NormalModule>())
       else {
         continue;
       };

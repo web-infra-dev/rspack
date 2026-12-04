@@ -29,8 +29,8 @@ pub use reasons::{StatsReasonList, StatsReasonRequest, StatsReasonViewRequest};
 use crate::{
   BoxRuntimeModule, BuildChunkGraphArtifact, BuildModuleGraphArtifact, Chunk, ChunkGraph,
   ChunkGroupOrderKey, ChunkGroupUkey, ChunkHashesArtifact, ChunkUkey, Compilation,
-  CompilationAssets, CompilationLogging, CompilerOptions, ExportsInfoArtifact, LogType,
-  ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, ModuleIdsArtifact, ModuleRef,
+  CompilationAssets, CompilationLogging, CompilerOptions, ConcatenatedModule, ExportsInfoArtifact,
+  LogType, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, ModuleIdsArtifact, ModuleRef,
   OptimizationBailoutItem, ProvidedExports, SourceType, StealCell, UsedExports,
   compilation::build_module_graph::{ExecutedRuntimeModule, ModuleExecutor},
   new_cache::{CacheInfo, CompilerCache},
@@ -500,7 +500,7 @@ impl Stats<'_> {
     let module_graph = build_module_graph_artifact.get_module_graph();
     let mut concatenated_modules = IdentifierSet::default();
     for (_, m) in module_graph.modules() {
-      let Some(m) = m.as_concatenated_module() else {
+      let Some(m) = m.downcast_ref::<ConcatenatedModule>() else {
         continue;
       };
       concatenated_modules.extend(m.get_modules().iter().map(|inner_module| inner_module.id));
@@ -1414,7 +1414,7 @@ impl Stats<'_> {
     stats.depth = module_graph.get_depth(&identifier);
 
     if options.nested_modules
-      && let Some(module) = module.as_concatenated_module()
+      && let Some(module) = module.downcast_ref::<ConcatenatedModule>()
     {
       let mut modules: Vec<StatsModule> = module
         .get_modules()

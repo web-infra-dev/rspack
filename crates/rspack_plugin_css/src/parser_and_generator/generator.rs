@@ -5,8 +5,8 @@ use once_cell::sync::OnceCell;
 use rspack_collections::IdentifierMap;
 use rspack_core::{
   ChunkGraph, Compilation, Context, CssBuildInfo, CssExportType, CssModuleRenderCondition,
-  Dependency, DependencyCodeGeneration, DependencyId, DependencyType, ExternalModule,
-  GenerateContext, Module, ModuleArgument, ModuleIdentifier, ModuleInitFragments,
+  DependenciesBlock, Dependency, DependencyCodeGeneration, DependencyId, DependencyType,
+  ExternalModule, GenerateContext, Module, ModuleArgument, ModuleIdentifier, ModuleInitFragments,
   RESERVED_IDENTIFIER, RuntimeGlobals, SourceType, TemplateContext, UsageState, UsedNameItem,
   css_module_render_conditions_identifier,
   rspack_sources::{BoxSource, OriginalSource, RawStringSource, ReplaceSource, Source, SourceExt},

@@ -523,7 +523,7 @@ impl ParserAndGenerator for AssetParserAndGenerator {
       .expect("should have asset build info in generate phase");
     let parsed_asset_config = &asset_build_info.data_url;
     let normal_module = module
-      .as_normal_module()
+      .downcast_ref::<NormalModule>()
       .expect("module should be a NormalModule in AssetParserAndGenerator");
     let module_generator_options = generate_context.module_generator_options;
 
