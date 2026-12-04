@@ -2,7 +2,7 @@ import { setMaxWorkers } from './loader-runner/service';
 
 export interface WorkerPoolOptions {
   /**
-   * Maximum number of worker threads used by the shared loader worker pool.
+   * Maximum number of worker threads used by the shared JavaScript worker pool.
    * Must be a positive integer.
    * @default Math.max(os.cpus().length - 1, 1)
    */
@@ -11,7 +11,7 @@ export interface WorkerPoolOptions {
 
 export interface GlobalOptions {
   /**
-   * Configuration for the shared loader worker pool.
+   * Configuration for the shared JavaScript worker pool.
    */
   workerPool?: WorkerPoolOptions;
 }

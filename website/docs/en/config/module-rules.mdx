@@ -1080,11 +1080,11 @@ For usage examples and limitations, see [Parallel loader](/guide/features/loader
 - **Type:** `number`
 - **Default:** `Math.max(os.cpus().length - 1, 1)`
 
-Limits the maximum number of worker threads used by the shared loader worker pool when `parallel` is configured as an object. Use a positive integer.
+Limits the maximum number of worker threads used by the shared JavaScript worker pool when `parallel` is configured as an object. Use a positive integer.
 
 By default, Rspack uses the number of logical CPUs reported by `os.cpus()` minus one, with a minimum of one worker.
 
-The loader worker pool is shared across compilers, so configuring `maxWorkers` sets the global worker pool count. Prefer configuring [`rspack.setGlobalOptions({ workerPool: { maxWorkers } })`](/api/javascript-api/#rspacksetglobaloptions) with `parallel: true`.
+The JavaScript worker pool is shared across compilers, so configuring `maxWorkers` sets the global worker pool count. Prefer configuring [`rspack.setGlobalOptions({ workerPool: { maxWorkers } })`](/api/javascript-api/#rspacksetglobaloptions) with `parallel: true`.
 
 ```js title="rspack.config.mjs"
 import { rspack } from '@rspack/core';
