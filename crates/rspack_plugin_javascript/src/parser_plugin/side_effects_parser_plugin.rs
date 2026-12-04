@@ -1169,8 +1169,46 @@ impl<'a> PureChecker<'a> {
           ExportsWriteScope::Initializer,
           callees.as_deref_mut(),
         )
-      })
+      }) && self.is_pure_binding_pattern(parser, declarator.id(ast), callees.as_deref_mut())
     })
+  }
+
+  fn is_pure_binding_pattern(
+    &self,
+    parser: &mut JavascriptParser,
+    pattern: BindingPattern,
+    mut callees: Option<&mut Vec<(Atom, Span)>>,
+  ) -> bool {
+    let ast = parser.ast.ast;
+    match ast.binding_pattern_data(pattern) {
+      BindingPatternData::BindingIdentifier(_) => true,
+      BindingPatternData::BindingRestElement(rest) => {
+        self.is_pure_binding_pattern(parser, rest.argument(ast), callees)
+      }
+      BindingPatternData::AssignmentPattern(assignment) => {
+        self.is_pure_binding_pattern(parser, assignment.left(ast), callees.as_deref_mut())
+          && self.is_pure_expr(parser, assignment.right(ast), callees)
+      }
+      BindingPatternData::ArrayPattern(array) => {
+        ast
+          .optional_nodes(array.elements(ast))
+          .flatten()
+          .all(|element| self.is_pure_binding_pattern(parser, element, callees.as_deref_mut()))
+          && array
+            .rest(ast)
+            .is_none_or(|rest| self.is_pure_binding_pattern(parser, rest.argument(ast), callees))
+      }
+      BindingPatternData::ObjectPattern(object) => {
+        ast.nodes(object.properties(ast)).all(|property| {
+          (!property.computed(ast)
+            || self.is_pure_property_key(parser, property.key(ast), callees.as_deref_mut()))
+            && self.is_pure_binding_pattern(parser, property.value(ast), callees.as_deref_mut())
+        }) && object
+          .rest(ast)
+          .is_none_or(|rest| self.is_pure_binding_pattern(parser, rest.argument(ast), callees))
+      }
+      BindingPatternData::SimpleAssignmentTarget(target) => target.is_identifier_reference(ast),
+    }
   }
 }
 
@@ -1446,6 +1484,11 @@ impl SideEffectsParserPlugin {
       ),
       NodeKindData::SwitchStatement(statement) => {
         checker.is_pure_expr(parser, statement.discriminant(ast), Some(&mut callees))
+          && ast.nodes(statement.cases(ast)).all(|case| {
+            case
+              .test(ast)
+              .is_none_or(|test| checker.is_pure_expr(parser, test, Some(&mut callees)))
+          })
       }
       NodeKindData::Class(statement) => {
         checker.is_pure_class(parser, statement, Some(&mut callees))
