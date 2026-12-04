@@ -14,14 +14,15 @@ class TestPlugin {
     const oldHash = 'aabbccddaabbccdd'.slice(0, this.length);
     const newHash = 'feedfacefeedface'.slice(0, this.length);
     const overlappingHash = `${oldHash.slice(1)}f`;
-    const shortHashes = [oldHash.slice(0, 8), oldHash.slice(0, 6)];
+    const shortHashes = [10, 8, 6].map((length) => oldHash.slice(0, length));
     const replacements = new Map([
       [oldHash, newHash],
       [overlappingHash, 'ffffffffffffffff'.slice(0, this.length)],
     ]);
     if (this.mixed) {
-      replacements.set(shortHashes[0], '01234567');
-      replacements.set(shortHashes[1], '012345');
+      for (const hash of shortHashes) {
+        replacements.set(hash, '0123456789'.slice(0, hash.length));
+      }
     }
     // The first hash follows empty SIMD blocks and crosses a block boundary.
     // The second crosses a stream buffer.
@@ -30,7 +31,8 @@ class TestPlugin {
     const source = `${prefix}${'z'.repeat(64 * 1024 - 3 - Buffer.byteLength(prefix))}${oldHash}${shortReferences}*/`;
     const denseSource = `${'a'.repeat(160)}${oldHash}f`;
     const zeroPadding = '\0'.repeat(8);
-    const paddedReferences = `${shortHashes[1]}\0\0:${shortHashes[0]}${zeroPadding}`;
+    const paddedReferences = `${shortHashes[2]}\0\0:${shortHashes[1]}${zeroPadding}`;
+    const tenBytePadding = '\0'.repeat(6);
 
     compiler.hooks.thisCompilation.tap('Test', (compilation) => {
       const { RawSource, SourceMapSource } = compiler.webpack.sources;
@@ -44,7 +46,7 @@ class TestPlugin {
           stage: compiler.webpack.Compilation.PROCESS_ASSETS_STAGE_ADDITIONS,
         },
         () => {
-          // Use varied starting and rare bytes so the 8- and 16-byte cases
+          // Use varied starting and rare bytes so the fixed-width cases
           // also exercise the hex scan without an Aho-Corasick prefilter.
           const extraHashes = Array.from({ length: 128 }, (_, i) => {
             const hex = (Math.imul(i + 1, 0x9e3779b1) >>> 0)
@@ -68,6 +70,10 @@ class TestPlugin {
             compilation.emitAsset(
               'padded.txt',
               new RawSource(paddedReferences),
+            );
+            compilation.emitAsset(
+              'padded-ten.txt',
+              new RawSource(`${shortHashes[0]}${tenBytePadding}`),
             );
           }
           compilation.emitAsset('dense.txt', new RawSource(denseSource));
@@ -93,17 +99,20 @@ class TestPlugin {
         () => {
           let expected = source.replaceAll(oldHash, newHash);
           if (this.mixed) {
-            expected = expected
-              .replaceAll(shortHashes[0], '01234567')
-              .replaceAll(shortHashes[1], '012345');
+            for (const hash of shortHashes) {
+              expected = expected.replaceAll(hash, replacements.get(hash)!);
+            }
             expect(
               compilation
-                .getAsset('short.01234567.012345.txt')
+                .getAsset('short.0123456789.01234567.012345.txt')
                 ?.source.source(),
             ).toBe(newHash);
             expect(compilation.getAsset('padded.txt')?.source.source()).toBe(
               `012345\0\0:01234567${zeroPadding}`,
             );
+            expect(
+              compilation.getAsset('padded-ten.txt')?.source.source(),
+            ).toBe(`0123456789${tenBytePadding}`);
           }
           expect(compilation.getAsset(`owned.${newHash}.txt`)).toBeDefined();
           expect(compilation.getAsset('dense.txt')?.source.source()).toBe(
@@ -126,6 +135,7 @@ class TestPlugin {
 export default defineConfig(
   [
     { length: 8, mixed: false },
+    { length: 10, mixed: false },
     { length: 16, mixed: false },
     { length: 16, mixed: true },
     { length: 16, mixed: true, hashDigest: 'base64' as const },

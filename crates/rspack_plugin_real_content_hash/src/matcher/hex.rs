@@ -11,7 +11,7 @@ use super::{hex_mask, is_lower_hex};
 
 // Visit widths in descending order to select the longest exact match
 // at each candidate start.
-const HEX_LENGTHS: [usize; 3] = [16, 8, 6];
+const HEX_LENGTHS: [usize; 4] = [16, 10, 8, 6];
 
 pub(super) struct HexMatcher {
   ids: FxHashMap<u128, (usize, usize)>,
@@ -148,7 +148,12 @@ impl HexMatcher {
           continue;
         }
         let eights = fours & (fours >> 4);
-        let masks = [(eights & (eights >> 8)) as u16, eights as u16, sixes];
+        let masks = [
+          (eights & (eights >> 8)) as u16,
+          (eights & (pairs >> 8)) as u16,
+          eights as u16,
+          sixes,
+        ];
         let mut candidates = masks[self.shortest_bucket];
         if candidates == 0 {
           dense_blocks = 0;
@@ -248,6 +253,11 @@ fn hash_key(bytes: &[u8]) -> u128 {
       u64::from_ne_bytes([a, b, c, d, e, f, 0, 0]).into()
     }
     8 => u64::from_ne_bytes(bytes.try_into().expect("8-byte hash")).into(),
+    10 => {
+      let mut key = [0; 16];
+      key[..10].copy_from_slice(bytes);
+      u128::from_ne_bytes(key)
+    }
     16 => u128::from_ne_bytes(bytes.try_into().expect("16-byte hash")),
     _ => unreachable!("unsupported hex hash length"),
   }
