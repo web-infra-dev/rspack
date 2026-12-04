@@ -2,17 +2,25 @@ import { defineConfig } from '@rspack/cli';
 import { rspack, type Compiler } from '@rspack/core';
 
 class TestPlugin {
-  constructor(
-    private readonly length: number,
-    private readonly mixed: boolean,
-    private readonly prefilter: boolean,
-  ) {}
+  private readonly length: number;
+  private readonly mixed: boolean;
+  private readonly prefilter: boolean;
+
+  constructor(length: number, mixed: boolean, prefilter: boolean) {
+    this.length = length;
+    this.mixed = mixed;
+    this.prefilter = prefilter;
+  }
 
   apply(compiler: Compiler) {
     const oldHash = (
       this.prefilter ? '412378bbe721ac25' : 'aabbccddaabbccdd'
     ).slice(0, this.length);
     const newHash = 'feedfacefeedface'.slice(0, this.length);
+    new rspack.DefinePlugin({
+      ENTRY_CONTENT_HASH: JSON.stringify(oldHash),
+      ENTRY_REPLACEMENT_HASH: JSON.stringify(newHash),
+    }).apply(compiler);
     const overlappingHash = `${oldHash.slice(1)}f`;
     const shortHashes = [10, 8, 6].map((length) => oldHash.slice(0, length));
     const replacements = new Map([
@@ -148,11 +156,11 @@ export default defineConfig(
     { length: 16, mixed: true },
     { length: 16, mixed: true, prefilter: true },
     { length: 16, mixed: true, hashDigest: 'base64' as const },
-  ].map(({ length, mixed, hashDigest, prefilter = false }) => ({
+  ].map(({ length, mixed, hashDigest, prefilter = false }, index) => ({
     mode: 'production',
     devtool: 'source-map',
     output: {
-      filename: `main.[contenthash:${length}].js`,
+      filename: `bundle${index}.[contenthash:${length}].js`,
       sourceMapFilename: `[file].[contenthash:${length}].map`,
       hashDigest,
     },
