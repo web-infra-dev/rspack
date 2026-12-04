@@ -1,0 +1,55 @@
+{
+  "repository": "https://github.com/module-federation/core",
+  "pullRequest": "https://github.com/module-federation/core/pull/5358",
+  "commit": "b8fe89dbc4f6e3ef6e259b80717a34c8f7ccc899",
+  "artifacts": [
+    {
+      "name": "@module-federation/error-codes",
+      "version": "2.9.7",
+      "file": "error-codes.tgz",
+      "url": "https://pkg.pr.new/module-federation/core/@module-federation/error-codes@b8fe89d",
+      "integrity": "sha512-QCJzoKmS88GW18hEhNDwpAy07LIZ9QJsBJ2l+Pjv/ly/eIXofOTPO0nEFl839VUM66Hbk0JXmH42/qS1/Ll5DA==",
+      "bytes": 10063
+    },
+    {
+      "name": "@module-federation/runtime",
+      "version": "2.9.7",
+      "file": "runtime.tgz",
+      "url": "https://pkg.pr.new/module-federation/core/@module-federation/runtime@b8fe89d",
+      "integrity": "sha512-wmzf5HbT1Xt1iYCtuQ5PrU0WUreWhUcgNC9MWjBjo7KffNWOirIjS4E43JKVWZkZZuJ2mumOJn9Z1s7hKT1L0g==",
+      "bytes": 8020
+    },
+    {
+      "name": "@module-federation/runtime-core",
+      "version": "2.9.7",
+      "file": "runtime-core.tgz",
+      "url": "https://pkg.pr.new/module-federation/core/@module-federation/runtime-core@b8fe89d",
+      "integrity": "sha512-+g7K241cegS3GWrZR68krywlA7X4YsuOYEXoHjgApQjV8MBmmZif7Db7AZR6mQjuutfQ5QCbbSLqh6CB8WvsfQ==",
+      "bytes": 178278
+    },
+    {
+      "name": "@module-federation/runtime-tools",
+      "version": "2.9.7",
+      "file": "runtime-tools.tgz",
+      "url": "https://pkg.pr.new/module-federation/core/@module-federation/runtime-tools@b8fe89d",
+      "integrity": "sha512-S9xDGC2XvXgfJuOhXC4iBxifus03/DygCuMsd4Z654Jk3IIjsa6Z8ilS4AbhiN33Zgtl4elyJe40HjraOR41cQ==",
+      "bytes": 3878
+    },
+    {
+      "name": "@module-federation/sdk",
+      "version": "2.9.7",
+      "file": "sdk.tgz",
+      "url": "https://pkg.pr.new/module-federation/core/@module-federation/sdk@b8fe89d",
+      "integrity": "sha512-Geygwct9L/j2Q9lCeMA52wLDorE2VlWL6mOZ1SQ7wvcfi8Q6Hl8+QU/oiGB0qvMkGnW4iHtKoYLvl8lrQRIbew==",
+      "bytes": 80107
+    },
+    {
+      "name": "@module-federation/webpack-bundler-runtime",
+      "version": "2.9.7",
+      "file": "webpack-bundler-runtime.tgz",
+      "url": "https://pkg.pr.new/module-federation/core/@module-federation/webpack-bundler-runtime@b8fe89d",
+      "integrity": "sha512-yfSWZJsRTbD5xhPLK7vKAslwKYPqJOUtp2iDd79EA3swLsNGDEXCwXVOb7j7dsjSg2Q55hY9L4mgCOFzkX+/3A==",
+      "bytes": 55574
+    }
+  ]
+}
