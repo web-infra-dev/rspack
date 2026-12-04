@@ -2,7 +2,10 @@ use std::ops::Range;
 
 use rspack_util::streaming_matcher::LiteralMatch;
 
+use super::HexScan;
+
 const PREFIX: u8 = 1 << 7;
+const MAX_UNPRODUCTIVE_STEPS: usize = 32;
 
 /// Wu–Manber shifts computed from a fixed-length prefix of each pattern.
 /// The high bit records which grams can also start a pattern.
@@ -38,15 +41,16 @@ impl ShiftTable {
     }
   }
 
-  /// Report matches whose starts are in the given range, using the full
-  /// haystack for verification. Return false when the callback stops scanning.
+  /// Report matches starting in the given range. If shifts stop skipping
+  /// starts, report the first unchecked position so a caller can resume there.
   pub(super) fn find_matches(
     &self,
     haystack: &[u8],
     starts: Range<usize>,
+    unproductive_steps: &mut usize,
     find_at: impl Fn(usize) -> Option<LiteralMatch>,
     mut on_match: impl FnMut(LiteralMatch) -> bool,
-  ) -> bool {
+  ) -> HexScan {
     let limit = starts
       .end
       .min(haystack.len().saturating_sub(self.prefix_len - 1));
@@ -54,22 +58,30 @@ impl ShiftTable {
     while start < limit {
       let end = start + self.prefix_len;
       let shift = self.entries[gram_index(&haystack[end - self.gram_len..end])] & !PREFIX;
-      if shift != 0 {
+      if shift > 1 {
         start += usize::from(shift);
+        *unproductive_steps = 0;
         continue;
       }
-      if self.entries[gram_index(&haystack[start..start + self.gram_len])] & PREFIX != 0
+      if shift == 0
+        && self.entries[gram_index(&haystack[start..start + self.gram_len])] & PREFIX != 0
         && let Some(found) = find_at(start)
       {
         start = found.end;
+        *unproductive_steps = 0;
         if !on_match(found) {
-          return false;
+          return HexScan::Stopped;
         }
-      } else {
-        start += 1;
+        continue;
+      }
+
+      start += 1;
+      *unproductive_steps += 1;
+      if *unproductive_steps >= MAX_UNPRODUCTIVE_STEPS {
+        return HexScan::StalledAt(start);
       }
     }
-    true
+    HexScan::Complete
   }
 }
 

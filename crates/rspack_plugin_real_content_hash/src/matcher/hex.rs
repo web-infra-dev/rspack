@@ -1,19 +1,13 @@
-mod dense;
 mod shift;
 
 use std::{ops::Range, sync::OnceLock};
 
-use aho_corasick::{
-  MatchKind,
-  automaton::{Automaton, Candidate, Prefilter},
-  nfa::noncontiguous::NFA,
-  packed,
-};
+use aho_corasick::{AhoCorasick, packed};
 use rspack_util::streaming_matcher::LiteralMatch;
 use rustc_hash::FxHashMap;
 
-use self::{dense::DenseFilter, shift::ShiftTable};
-use super::{hex_mask, is_lower_hex};
+use self::shift::ShiftTable;
+use super::{build_aho, can_build_dfa, find_aho_matches, hex_mask, is_lower_hex};
 
 // Visit widths in descending order to select the longest exact match
 // at each candidate start.
@@ -25,15 +19,19 @@ pub(super) struct HexMatcher {
   longest_bucket: usize,
   shortest_bucket: usize,
   shifts: OnceLock<ShiftTable>,
+  aho: OnceLock<AhoCorasick>,
 }
 
-pub(super) struct HexPrefilter {
-  bytes: Prefilter,
-  dense: OnceLock<DenseFilter>,
+pub(super) enum HexScan {
+  Complete,
+  Stopped,
+  StalledAt(usize),
 }
 
-impl HexMatcher {
-  pub(super) fn new(patterns: &[&str]) -> Option<(Self, Option<HexPrefilter>)> {
+pub(super) struct HexWidths([bool; HEX_LENGTHS.len()]);
+
+impl HexWidths {
+  pub(super) fn select(patterns: &[&str]) -> Option<(Self, bool)> {
     let mut active_buckets = [false; HEX_LENGTHS.len()];
     let mut masks = Vec::with_capacity(patterns.len());
     for pattern in patterns {
@@ -41,31 +39,29 @@ impl HexMatcher {
       masks.push(hex_byte_set(pattern)?);
       active_buckets[bucket] = true;
     }
-    let longest_bucket = active_buckets.iter().position(|&active| active)?;
-    let shortest_bucket = active_buckets.iter().rposition(|&active| active)?;
-    // Construct the prefilter only when a byte or packed prefilter is possible.
-    // The NFA is needed to select the prefilter; searching uses HexMatcher.
-    let prefilter = if can_cover_with_three_bytes(&masks)
+
+    let may_have_prefilter = can_cover_with_three_bytes(&masks)
       || packed::Config::new()
         .match_kind(packed::MatchKind::LeftmostLongest)
         .builder()
         .extend(patterns.iter().copied())
         .build()
-        .is_some()
-    {
-      NFA::builder()
-        .match_kind(MatchKind::LeftmostLongest)
-        .build(patterns)
-        .expect("Invalid patterns")
-        .prefilter()
-        .cloned()
-        .map(|bytes| HexPrefilter {
-          bytes,
-          dense: OnceLock::new(),
-        })
-    } else {
-      None
-    };
+        .is_some();
+    Some((Self(active_buckets), may_have_prefilter))
+  }
+}
+
+impl HexMatcher {
+  pub(super) fn new(patterns: &[&str], widths: &HexWidths) -> Self {
+    let active_buckets = widths.0;
+    let longest_bucket = active_buckets
+      .iter()
+      .position(|&active| active)
+      .expect("Nonempty dictionary");
+    let shortest_bucket = active_buckets
+      .iter()
+      .rposition(|&active| active)
+      .expect("Nonempty dictionary");
     let mut ids = FxHashMap::with_capacity_and_hasher(patterns.len(), Default::default());
     for (index, pattern) in patterns.iter().enumerate() {
       let bucket = HEX_LENGTHS
@@ -76,16 +72,14 @@ impl HexMatcher {
         .entry(hash_key(pattern.as_bytes()))
         .or_insert((index, bucket));
     }
-    Some((
-      Self {
-        ids,
-        active_buckets,
-        longest_bucket,
-        shortest_bucket,
-        shifts: OnceLock::new(),
-      },
-      prefilter,
-    ))
+    Self {
+      ids,
+      active_buckets,
+      longest_bucket,
+      shortest_bucket,
+      shifts: OnceLock::new(),
+      aho: OnceLock::new(),
+    }
   }
 
   pub(super) fn max_pattern_len(&self) -> usize {
@@ -125,14 +119,16 @@ impl HexMatcher {
     patterns: &[&str],
     haystack: &[u8],
     starts: Range<usize>,
+    unproductive_steps: &mut usize,
     on_match: impl FnMut(LiteralMatch) -> bool,
-  ) -> bool {
+  ) -> HexScan {
     self
       .shifts
       .get_or_init(|| ShiftTable::new(patterns, HEX_LENGTHS[self.shortest_bucket]))
       .find_matches(
         haystack,
         starts,
+        unproductive_steps,
         |from| self.find_at(haystack, from, |_| true),
         on_match,
       )
@@ -145,7 +141,26 @@ impl HexMatcher {
     start: usize,
     mut on_match: impl FnMut(LiteralMatch) -> bool,
   ) {
+    if let HexScan::StalledAt(from) = self.scan(patterns, haystack, start, &mut on_match)
+      && haystack.len() - from >= HEX_LENGTHS[self.shortest_bucket]
+    {
+      // Reuse the fallback dictionary without changing the path for other inputs.
+      let aho = self
+        .aho
+        .get_or_init(|| build_aho(patterns, can_build_dfa(patterns)));
+      find_aho_matches(aho, haystack, from, on_match);
+    }
+  }
+
+  pub(super) fn scan(
+    &self,
+    patterns: &[&str],
+    haystack: &[u8],
+    start: usize,
+    mut on_match: impl FnMut(LiteralMatch) -> bool,
+  ) -> HexScan {
     const LANES: usize = 16;
+    const DENSE_BLOCKS_BEFORE_SHIFT: usize = 4;
     let shortest_len = HEX_LENGTHS[self.shortest_bucket];
     let (blocks, _) = haystack[start..].as_chunks::<LANES>();
     let mut next_start = start;
@@ -153,6 +168,7 @@ impl HexMatcher {
     if let Some((first, rest)) = blocks.split_first() {
       let mut low = hex_mask(first);
       let mut dense_blocks = 0;
+      let mut unproductive_steps = 0;
       for block in rest {
         let high = hex_mask(block);
         // The second block supplies look-ahead for windows crossing the boundary.
@@ -181,23 +197,26 @@ impl HexMatcher {
           continue;
         }
 
-        // Use shifts to skip impossible starts inside dense blocks. Later
-        // sparse blocks can still benefit from the SIMD filter.
+        // After a few dense blocks, try shifts to skip impossible starts.
         if candidates.count_ones() > 8 {
           dense_blocks += 1;
-          if dense_blocks >= 4 {
-            if !self.scan_dense_block(
+          if dense_blocks >= DENSE_BLOCKS_BEFORE_SHIFT {
+            if dense_blocks == DENSE_BLOCKS_BEFORE_SHIFT {
+              unproductive_steps = 0;
+            }
+            match self.scan_dense_block(
               patterns,
               haystack,
               first_start.max(next_start)..block_start,
+              &mut unproductive_steps,
               |found| {
                 next_start = found.end;
                 on_match(found)
               },
             ) {
-              return;
+              HexScan::Complete => continue,
+              outcome => return outcome,
             }
-            continue;
           }
         } else {
           dense_blocks = 0;
@@ -212,7 +231,7 @@ impl HexMatcher {
           {
             next_start = found.end;
             if !on_match(found) {
-              return;
+              return HexScan::Stopped;
             }
           }
         }
@@ -227,93 +246,11 @@ impl HexMatcher {
       {
         next_start = found.end;
         if !on_match(found) {
-          return;
+          return HexScan::Stopped;
         }
       }
     }
-  }
-
-  #[inline(never)]
-  pub(super) fn find_prefiltered_matches(
-    &self,
-    prefilter: &HexPrefilter,
-    patterns: &[&str],
-    haystack: &[u8],
-    mut start: usize,
-    mut on_match: impl FnMut(LiteralMatch) -> bool,
-  ) {
-    // Verify a batch of starts after a byte hit to amortize the prefilter
-    // when its bytes occur frequently.
-    const VERIFY_BYTES_AFTER_HIT: usize = 512;
-    let shortest_len = HEX_LENGTHS[self.shortest_bucket];
-    let lookahead = self.max_pattern_len() - 1;
-    let possible_starts = haystack.len().saturating_sub(shortest_len - 1);
-    while start < possible_starts {
-      match prefilter
-        .bytes
-        .find_in(haystack, (start..haystack.len()).into())
-      {
-        Candidate::None => return,
-        Candidate::Match(found) => {
-          start = found.end();
-          if !on_match(LiteralMatch {
-            pattern: found.pattern().as_usize(),
-            start: found.start(),
-            end: found.end(),
-          }) {
-            return;
-          }
-        }
-        Candidate::PossibleStartOfMatch(from) => {
-          let end = from + VERIFY_BYTES_AFTER_HIT;
-          // The byte prefilter makes little progress in long hex runs. Use
-          // position-specific pairs to reject candidates a block at a time.
-          let dense_end = end.min(possible_starts);
-          if from - start < 32
-            && dense_end.saturating_sub(from) >= 16
-            && haystack[from..]
-              .first_chunk::<16>()
-              .is_some_and(|block| hex_mask(block) == 0xffff)
-          {
-            let dense = prefilter
-              .dense
-              .get_or_init(|| DenseFilter::new(patterns, shortest_len, lookahead));
-            if dense.is_selective() {
-              let Some(next_start) = dense.find_matches(
-                haystack,
-                from..dense_end,
-                |from| self.find_at(haystack, from, |_| true),
-                &mut on_match,
-              ) else {
-                return;
-              };
-              start = next_start;
-              continue;
-            }
-          }
-          let scan_end = end + lookahead;
-          if scan_end >= haystack.len() {
-            self.find_matches(patterns, haystack, from, on_match);
-            return;
-          }
-          let mut next_start = end;
-          let mut keep_scanning = true;
-          self.find_matches(patterns, &haystack[..scan_end], from, |found| {
-            // Only starts before end have enough look-ahead for every width.
-            if found.start >= end {
-              return false;
-            }
-            next_start = next_start.max(found.end);
-            keep_scanning = on_match(found);
-            keep_scanning
-          });
-          if !keep_scanning {
-            return;
-          }
-          start = next_start;
-        }
-      }
-    }
+    HexScan::Complete
   }
 }
 

@@ -1,13 +1,22 @@
+mod adaptive;
 mod hex;
 
-use std::simd::{Simd, cmp::SimdPartialOrd};
+use std::{
+  ops::Range,
+  simd::{Simd, cmp::SimdPartialOrd},
+};
 
 use aho_corasick::{
-  AhoCorasick, AhoCorasickKind, Input, Match, MatchKind, automaton::Automaton, dfa::DFA,
+  AhoCorasick, AhoCorasickKind, Input, Match, MatchKind,
+  automaton::{Automaton, Candidate},
+  dfa::DFA,
 };
 use rspack_util::streaming_matcher::{LiteralMatch, MatchFinder};
 
-use self::hex::{HexMatcher, HexPrefilter};
+use self::{
+  adaptive::{AdaptiveMatcher, MIN_ADAPTIVE_BYTES},
+  hex::{HexMatcher, HexWidths},
+};
 
 pub(super) struct HashMatcher<'a> {
   patterns: &'a [&'a str],
@@ -17,41 +26,51 @@ pub(super) struct HashMatcher<'a> {
 enum Searcher {
   Aho(AhoCorasick),
   Hex(Box<HexMatcher>),
+  Adaptive(Box<AdaptiveMatcher>),
   Dfa {
     matcher: Box<DFA>,
     skip_hex_prefix: bool,
   },
-  PrefilteredHex(Box<HexMatcher>, Box<HexPrefilter>),
 }
 
 impl<'a> HashMatcher<'a> {
   pub(super) fn new(patterns: &'a [&'a str]) -> Self {
-    let can_use_simd = cfg!(any(
-      all(target_arch = "aarch64", target_feature = "neon"),
-      all(target_arch = "x86_64", target_feature = "sse2")
-    ));
-    if can_use_simd && let Some((matcher, prefilter)) = HexMatcher::new(patterns) {
-      let matcher = Box::new(matcher);
-      let searcher = match prefilter {
-        Some(prefilter) => Searcher::PrefilteredHex(matcher, Box::new(prefilter)),
-        None => Searcher::Hex(matcher),
+    if patterns.len() > 1
+      && let Some((widths, may_have_prefilter)) = HexWidths::select(patterns)
+    {
+      let searcher = if !may_have_prefilter {
+        Searcher::Hex(Box::new(HexMatcher::new(patterns, &widths)))
+      } else if can_build_dfa(patterns) {
+        let matcher = build_dfa(patterns);
+        let first = patterns[0].as_bytes();
+        // Exact prefilters such as Packed and memmem can confirm a known match.
+        // Only a byte prefilter reports it as a possible start.
+        if matcher.prefilter().is_some_and(|prefilter| {
+          matches!(
+            prefilter.find_in(first, (0..first.len()).into()),
+            Candidate::PossibleStartOfMatch(_)
+          )
+        }) {
+          Searcher::Adaptive(Box::new(AdaptiveMatcher::new(matcher, widths)))
+        } else {
+          Searcher::Dfa {
+            matcher: Box::new(matcher),
+            skip_hex_prefix: false,
+          }
+        }
+      } else {
+        Searcher::Aho(build_aho(patterns, false))
       };
       return Self { patterns, searcher };
     }
-    // Keep the cap on DFA construction and memory use.
-    const DFA_PATTERN_BYTES_CAP: usize = 128 * 1024;
-    let use_dfa = patterns.iter().map(|s| s.len()).sum::<usize>() <= DFA_PATTERN_BYTES_CAP;
-    let can_skip_hex_prefix = can_use_simd
-      && use_dfa
+    let use_dfa = can_build_dfa(patterns);
+    let can_skip_hex_prefix = use_dfa
       && patterns.len() > 3
       && patterns
         .iter()
         .all(|pattern| pattern.len() >= 8 && pattern.bytes().all(is_lower_hex));
     let searcher = if can_skip_hex_prefix {
-      let matcher = DFA::builder()
-        .match_kind(MatchKind::LeftmostLongest)
-        .build(patterns)
-        .expect("Invalid patterns");
+      let matcher = build_dfa(patterns);
       // Starting/rare-byte prefilters can still be useful for large dictionaries
       // if they share a few bytes. Defer to the automaton's actual selection.
       let skip_hex_prefix = matcher.prefilter().is_none();
@@ -60,13 +79,7 @@ impl<'a> HashMatcher<'a> {
         skip_hex_prefix,
       }
     } else {
-      Searcher::Aho(
-        AhoCorasick::builder()
-          .match_kind(MatchKind::LeftmostLongest)
-          .kind(use_dfa.then_some(AhoCorasickKind::DFA))
-          .build(patterns)
-          .expect("Invalid patterns"),
-      )
+      Searcher::Aho(build_aho(patterns, use_dfa))
     };
     Self { patterns, searcher }
   }
@@ -90,7 +103,11 @@ impl<'a> HashMatcher<'a> {
       Searcher::Dfa { matcher, .. } => matcher
         .try_replace_all_with(haystack, dst, on_match)
         .expect("DFA supports unanchored replacement"),
-      Searcher::Hex(_) | Searcher::PrefilteredHex(..) => {
+      Searcher::Adaptive(matcher) if haystack.len() < MIN_ADAPTIVE_BYTES => matcher
+        .dfa()
+        .try_replace_all_with(haystack, dst, on_match)
+        .expect("DFA supports unanchored replacement"),
+      Searcher::Hex(_) | Searcher::Adaptive(_) => {
         let mut last = 0;
         self.find_matches(haystack.as_bytes(), 0, |found| {
           // ASCII hex matches start and end on UTF-8 character boundaries.
@@ -110,7 +127,8 @@ impl MatchFinder for HashMatcher<'_> {
     match &self.searcher {
       Searcher::Aho(matcher) => matcher.max_pattern_len(),
       Searcher::Dfa { matcher, .. } => matcher.max_pattern_len(),
-      Searcher::Hex(matcher) | Searcher::PrefilteredHex(matcher, _) => matcher.max_pattern_len(),
+      Searcher::Hex(matcher) => matcher.max_pattern_len(),
+      Searcher::Adaptive(matcher) => matcher.dfa().max_pattern_len(),
     }
   }
 
@@ -118,24 +136,13 @@ impl MatchFinder for HashMatcher<'_> {
     &self,
     haystack: &[u8],
     start: usize,
-    mut on_match: impl FnMut(LiteralMatch) -> bool,
+    on_match: impl FnMut(LiteralMatch) -> bool,
   ) {
-    let record = |found: Match| {
-      on_match(LiteralMatch {
-        pattern: found.pattern().as_usize(),
-        start: found.start(),
-        end: found.end(),
-      })
-    };
     match &self.searcher {
-      Searcher::Aho(matcher) => {
-        matcher
-          .find_iter(Input::new(haystack).span(start..haystack.len()))
-          .all(record);
-      }
+      Searcher::Aho(matcher) => find_aho_matches(matcher, haystack, start, on_match),
       Searcher::Hex(matcher) => matcher.find_matches(self.patterns, haystack, start, on_match),
-      Searcher::PrefilteredHex(matcher, prefilter) => {
-        matcher.find_prefiltered_matches(prefilter, self.patterns, haystack, start, on_match)
+      Searcher::Adaptive(matcher) => {
+        matcher.find_matches(self.patterns, haystack, start, on_match);
       }
       Searcher::Dfa {
         matcher,
@@ -148,12 +155,61 @@ impl MatchFinder for HashMatcher<'_> {
         } else {
           start
         };
-        matcher
-          .try_find_iter(Input::new(haystack).span(start..haystack.len()))
-          .expect("DFA supports unanchored search")
-          .all(record);
+        find_dfa_matches(matcher, haystack, start..haystack.len(), on_match);
       }
     }
+  }
+}
+
+fn can_build_dfa(patterns: &[&str]) -> bool {
+  // Bound DFA construction and memory use as in the ordinary Aho path.
+  const DFA_PATTERN_BYTES_CAP: usize = 128 * 1024;
+  patterns.iter().map(|s| s.len()).sum::<usize>() <= DFA_PATTERN_BYTES_CAP
+}
+
+fn build_aho(patterns: &[&str], use_dfa: bool) -> AhoCorasick {
+  AhoCorasick::builder()
+    .match_kind(MatchKind::LeftmostLongest)
+    .kind(use_dfa.then_some(AhoCorasickKind::DFA))
+    .build(patterns)
+    .expect("Invalid patterns")
+}
+
+fn build_dfa(patterns: &[&str]) -> DFA {
+  DFA::builder()
+    .match_kind(MatchKind::LeftmostLongest)
+    .build(patterns)
+    .expect("Invalid patterns")
+}
+
+fn find_dfa_matches(
+  matcher: &DFA,
+  haystack: &[u8],
+  span: Range<usize>,
+  mut on_match: impl FnMut(LiteralMatch) -> bool,
+) {
+  matcher
+    .try_find_iter(Input::new(haystack).span(span))
+    .expect("DFA supports unanchored search")
+    .all(|found| on_match(literal_match(found)));
+}
+
+fn find_aho_matches(
+  matcher: &AhoCorasick,
+  haystack: &[u8],
+  start: usize,
+  mut on_match: impl FnMut(LiteralMatch) -> bool,
+) {
+  matcher
+    .find_iter(Input::new(haystack).span(start..haystack.len()))
+    .all(|found| on_match(literal_match(found)));
+}
+
+fn literal_match(found: Match) -> LiteralMatch {
+  LiteralMatch {
+    pattern: found.pattern().as_usize(),
+    start: found.start(),
+    end: found.end(),
   }
 }
 

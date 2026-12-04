@@ -39,10 +39,11 @@ class TestPlugin {
       : 'z'.repeat(44);
     const prefix = `/*${beforeHash}${oldHash}f😀`;
     const shortReferences = this.mixed ? `:${shortHashes.join(':')}` : '';
-    const source = `${prefix}${'z'.repeat(64 * 1024 - 3 - Buffer.byteLength(prefix))}${oldHash}${shortReferences}*/`;
+    const padding = this.prefilter ? 'z' : '0';
+    const source = `${prefix}${padding.repeat(64 * 1024 - 3 - Buffer.byteLength(prefix))}${oldHash}${shortReferences}*/`;
     const densePrefix = this.prefilter
       ? '0123456789abcdef'.repeat(256)
-      : 'a'.repeat(160);
+      : '0'.repeat(256);
     const denseSource = `${densePrefix}${oldHash}f`;
     const zeroPadding = '\0'.repeat(8);
     const paddedReferences = `${shortHashes[2]}\0\0:${shortHashes[1]}${zeroPadding}`;
@@ -70,6 +71,15 @@ class TestPlugin {
                   .padStart(8, '0');
                 return (hex + hex).slice(0, Math.max(8, this.length));
               });
+          if (!this.prefilter) {
+            const shortestLength = this.mixed ? 6 : this.length;
+            // A run of zeroes has a zero shift and a possible prefix, but
+            // matches neither pattern. The next hash must still be replaced.
+            extraHashes.push(
+              '0000' + 'd'.repeat(shortestLength - 4),
+              'e'.repeat(shortestLength - 4) + '0000',
+            );
+          }
           compilation.emitAsset(
             `owned.${oldHash}.txt`,
             new RawSource(this.mixed ? oldHash : 'owned'),
