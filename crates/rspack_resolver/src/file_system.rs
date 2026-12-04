@@ -199,6 +199,23 @@ impl FileSystem for FileSystemOs {
   }
 
   async fn symlink_metadata(&self, path: &Path) -> io::Result<FileMetadata> {
+    cfg_if! {
+        if #[cfg(feature = "yarn_pnp")] {
+            if self.options.enable_pnp {
+                return match VPath::from(path)? {
+                    VPath::Zip(info) => self
+                        .pnp_lru
+                        .file_type(info.physical_base_path(), info.zip_path)
+                        .map(FileMetadata::from),
+                    VPath::Virtual(info) => {
+                        fs::symlink_metadata(info.physical_base_path()).map(FileMetadata::from)
+                    }
+                    VPath::Native(path) => fs::symlink_metadata(path).map(FileMetadata::from),
+                }
+            }
+        }
+    }
+
     fs::symlink_metadata(path).map(FileMetadata::from)
   }
 
