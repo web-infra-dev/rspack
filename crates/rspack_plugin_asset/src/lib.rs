@@ -1,6 +1,7 @@
 use std::{borrow::Cow, path::PathBuf};
 
 use asset_exports_dependency::AssetExportsDependency;
+use concat_string::concat_string;
 use rayon::prelude::*;
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
@@ -616,21 +617,22 @@ impl ParserAndGenerator for AssetParserAndGenerator {
             generate_context
               .data
               .insert(CodeGenerationPublicPathAutoReplace(true));
-            let request = format!("{AUTO_PUBLIC_PATH_PLACEHOLDER}{original_filename}");
+            let request = concat_string!(AUTO_PUBLIC_PATH_PLACEHOLDER, original_filename);
             preserved_import_request = Some(request.clone());
             json_stringify_str(&request)
           } else if let Some(public_path) = template_public_path {
-            json_stringify_str(&format!("{public_path}{original_filename}"))
+            json_stringify_str(&concat_string!(public_path, original_filename))
           } else if let Some(public_path @ PublicPath::Auto) = asset_public_path {
             let public_path = public_path.render(compilation, &filename).await;
-            json_stringify_str(&format!("{public_path}{original_filename}"))
+            json_stringify_str(&concat_string!(public_path, original_filename))
           } else {
-            format!(
-              r#"{} + "{}""#,
+            concat_string!(
               generate_context
                 .runtime_template
                 .render_runtime_globals(&RuntimeGlobals::PUBLIC_PATH),
-              original_filename
+              r#" + ""#,
+              original_filename,
+              r#"""#
             )
           };
 
@@ -647,8 +649,9 @@ impl ParserAndGenerator for AssetParserAndGenerator {
             // filename so their public path stays independent from the output directory.
             generate_context
               .data
-              .insert(CodeGenerationDataUrl::new(format!(
-                "{public_path}{original_filename}"
+              .insert(CodeGenerationDataUrl::new(concat_string!(
+                public_path,
+                original_filename
               )));
           }
 
