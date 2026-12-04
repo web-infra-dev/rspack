@@ -82,8 +82,8 @@ pub struct AfterResolveData {
   pub resolve_dependencies: ResolveContextModuleDependencies,
 }
 
-define_hook!(ContextModuleFactoryBeforeResolve: SeriesWaterfall(data: BeforeResolveResult) -> BeforeResolveResult);
-define_hook!(ContextModuleFactoryAfterResolve: SeriesWaterfall(data: AfterResolveResult) -> AfterResolveResult);
+define_hook!(ContextModuleFactoryBeforeResolve: SeriesWaterfall(data: BeforeResolveResult) -> BeforeResolveResult, intercept = true);
+define_hook!(ContextModuleFactoryAfterResolve: SeriesWaterfall(data: AfterResolveResult) -> AfterResolveResult, intercept = true);
 
 #[derive(Debug, Default)]
 pub struct ContextModuleFactoryHooks {
@@ -341,9 +341,9 @@ impl ContextModuleFactory {
           dependency_options.context = context.clone();
         } else if !specifier.starts_with('.')
           && !specifier.starts_with('/')
-          && let Some(request) = parse_resource(&specifier)
           && let ContextModulePattern::Glob(patterns) = &dependency_options.pattern
         {
+          let request = parse_resource(&specifier);
           dependency_options.pattern =
             ContextModulePattern::Glob(resolve_context_module_glob_alias(
               patterns,
@@ -458,17 +458,14 @@ impl ContextModuleFactory {
         data.dependencies = after_resolve_data.dependencies.take();
 
         if after_resolve_data.resource != context_module_options.resource {
-          if let Some(parsed_resource) = parse_resource(after_resolve_data.resource.as_str()) {
-            if let Some(query) = parsed_resource.query {
-              context_module_options.resource_query = query;
-            }
-            if let Some(fragment) = parsed_resource.fragment {
-              context_module_options.resource_fragment = fragment;
-            }
-            context_module_options.resource = parsed_resource.path;
-          } else {
-            context_module_options.resource = after_resolve_data.resource;
+          let parsed_resource = parse_resource(after_resolve_data.resource.as_str());
+          if let Some(query) = parsed_resource.query {
+            context_module_options.resource_query = query;
           }
+          if let Some(fragment) = parsed_resource.fragment {
+            context_module_options.resource_fragment = fragment;
+          }
+          context_module_options.resource = parsed_resource.path;
         }
         if !matches!(&after_resolve_data.pattern, ContextModulePattern::Glob(_)) {
           context_module_options.context_options.context = after_resolve_data.context;

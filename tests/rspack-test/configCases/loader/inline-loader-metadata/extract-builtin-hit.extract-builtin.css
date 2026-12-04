@@ -1,0 +1,6 @@
+/* BUILTIN_NESTING_MARKER */
+.builtin-hit {
+  & .child {
+    color: red;
+  }
+}

@@ -8,7 +8,6 @@ Object {
   class-local-scope: my-app-style_module_css-class-local-scope,
   class-with-composes: my-app-style_module_css-class-with-composes my-app-style_module_css-local-class global-class global-class-other my-app-shared_css-local-my-shared-class,
   container: my-app-style_module_css-container,
-  extend-thumbs: my-app-style_module_css-extend-thumbs,
   foo: my-app-style_module_css-foo,
   hash: my-app-style_module_css-hash,
   header: my-app-style_module_css-header,
@@ -36,6 +35,5 @@ Object {
   progress: --my-app-style_module_css-progress,
   selected: my-app-style_module_css-selected,
   special: my-app-style_module_css-special,
-  thumbs: my-app-style_module_css-thumbs,
   transparent-local: --my-app-style_module_css-transparent-local,
 }

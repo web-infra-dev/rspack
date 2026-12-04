@@ -12,7 +12,7 @@ use rspack_collections::Identifier;
 use rspack_core::{
   BindingCell, BuildMeta, BuildMetaDefaultObject, BuildMetaExportsType, Compilation, CompilerId,
   FactoryMeta, LibIdentOptions, Module as _, ModuleIdentifier, RuntimeModuleCommon,
-  RuntimeModuleStage, SourceType, internal, rspack_sources::Source,
+  RuntimeModuleStage, SourceType, rspack_sources::Source,
 };
 use rspack_napi::{OneShotRef, WeakRef, napi::bindgen_prelude::*, string::JsStringExt};
 use rspack_plugin_runtime::RuntimeModuleFromJs;
@@ -59,13 +59,13 @@ pub fn module_get_identifier<'env>(env: &'env Env, module: Object<'env>) -> Resu
 #[napi(ts_args_type = "module: Module")]
 pub fn module_get_type<'env>(env: &'env Env, module: Object<'env>) -> Result<JsString<'env>> {
   let module = unsafe { ModuleHandle::from_napi_ref(module.value().env, module.raw())? };
-  module.with_ref(|_, module| env.create_string(module.module_type().as_str()))
+  module.with_local_ref(|module| env.create_string(module.module_type().as_str()))
 }
 
 #[napi(ts_args_type = "module: Module")]
 pub fn module_get_context(module: Object<'_>) -> napi::Result<Either<String, ()>> {
   let module = unsafe { ModuleHandle::from_napi_ref(module.value().env, module.raw())? };
-  module.with_ref(|_, module| {
+  module.with_local_ref(|module| {
     Ok(match module.get_context() {
       Some(ctx) => Either::A(ctx.to_string()),
       None => Either::B(()),
@@ -76,7 +76,7 @@ pub fn module_get_context(module: Object<'_>) -> napi::Result<Either<String, ()>
 #[napi(ts_args_type = "module: Module")]
 pub fn module_get_layer(module: Object<'_>) -> napi::Result<Either<String, ()>> {
   let module = unsafe { ModuleHandle::from_napi_ref(module.value().env, module.raw())? };
-  module.with_ref(|_, module| {
+  module.with_local_ref(|module| {
     Ok(match module.get_layer() {
       Some(layer) => Either::A(layer.to_owned()),
       None => Either::B(()),
@@ -87,19 +87,19 @@ pub fn module_get_layer(module: Object<'_>) -> napi::Result<Either<String, ()>> 
 #[napi(ts_args_type = "module: Module")]
 pub fn module_get_use_source_map(module: Object<'_>) -> napi::Result<bool> {
   let module = unsafe { ModuleHandle::from_napi_ref(module.value().env, module.raw())? };
-  module.with_ref(|_, module| Ok(module.get_source_map_kind().source_map()))
+  module.with_local_ref(|module| Ok(module.get_source_map_kind().source_map()))
 }
 
 #[napi(ts_args_type = "module: Module")]
 pub fn module_get_use_simple_source_map(module: Object<'_>) -> napi::Result<bool> {
   let module = unsafe { ModuleHandle::from_napi_ref(module.value().env, module.raw())? };
-  module.with_ref(|_, module| Ok(module.get_source_map_kind().simple_source_map()))
+  module.with_local_ref(|module| Ok(module.get_source_map_kind().simple_source_map()))
 }
 
 #[napi(ts_args_type = "module: Module")]
 pub fn module_get_factory_meta(module: Object<'_>) -> napi::Result<JsFactoryMeta> {
   let module = unsafe { ModuleHandle::from_napi_ref(module.value().env, module.raw())? };
-  module.with_ref(|_, module| {
+  module.with_local_ref(|module| {
     Ok(match module.as_normal_module() {
       Some(normal_module) => match normal_module.factory_meta() {
         Some(meta) => JsFactoryMeta {
@@ -123,8 +123,10 @@ pub fn module_set_factory_meta(
 ) -> napi::Result<()> {
   let module = unsafe { ModuleHandle::from_napi_ref(module.value().env, module.raw())? };
   // napi-rs converts all arguments before we acquire mutable core access.
-  module.as_mut()?.set_factory_meta(factory_meta.into());
-  Ok(())
+  module.with_mut(|module| {
+    module.set_factory_meta(factory_meta.into());
+    Ok(())
+  })
 }
 
 #[napi(ts_args_type = "module: Module", ts_return_type = "BuildInfo")]
@@ -134,12 +136,11 @@ pub fn module_get_build_info<'env>(
 ) -> napi::Result<Object<'env>> {
   let mut this = module;
   let raw_env = env.raw();
-  let reference = unsafe { ModuleHandle::from_napi_ref(raw_env, this.raw())? };
+  let reference = unsafe { module_bridge::retain_handle(raw_env, this.raw())? };
   if let Some(r) = &*reference.build_info_ref.borrow() {
     return r.as_object(env);
   }
-  let mut build_info =
-    BuildInfo::new(reference.compiler_id, reference.identifier).get_jsobject(env)?;
+  let mut build_info = BuildInfo::new(&reference).get_jsobject(env)?;
   this.set_property(
     env.symbol_for(symbols::MODULE_BUILD_INFO_SYMBOL)?,
     build_info,
@@ -158,8 +159,8 @@ pub fn module_set_build_info(
 ) -> napi::Result<()> {
   let mut this = module;
   let raw_env = env.raw();
-  let reference = unsafe { ModuleHandle::from_napi_ref(raw_env, this.raw())? };
-  let new_build_info = BuildInfo::new(reference.compiler_id, reference.identifier);
+  let reference = unsafe { module_bridge::retain_handle(raw_env, this.raw())? };
+  let new_build_info = BuildInfo::new(&reference);
   let mut new_instance = new_build_info.get_jsobject(env)?;
 
   let names = input_object.get_all_property_names(
@@ -257,19 +258,6 @@ pub fn module_emit_file(
   module.emit_file(env, filename, source, info)
 }
 
-// ## Clarify Access Methods for napi Module to Rust Module
-// Primary access: Query compilation.module_graph using module_identifier
-// Fallback for unregistered modules: Access via raw pointer when modules aren't yet stored in compilation.module_graph (e.g., during loader execution phase)
-//
-// ## Clarify napi Module Lifecycle
-// Created when accessed via JavaScript API
-// Lifecycle ends upon triggering revoked_modules hook
-//
-// ## Behavior When napi Module Lifecycle Ends
-// When JavaScript API accesses napi module properties after lifecycle termination:
-// module_identifier query in compilation.module_graph returns undefined
-// Raw pointer stored in napi module becomes None
-// Throw an Error to the JavaScript side
 struct OriginalSourceNapiRef {
   // Only retain a weak pointer for identity comparison. Holding another BoxSource here would
   // increment its Arc strong count and keep the native source alive after the Module replaces it.
@@ -281,25 +269,39 @@ struct OriginalSourceNapiRef {
   napi_ref: OneShotRef,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ModulePointer {
+  ptr: NonNull<dyn rspack_core::Module>,
+  writable: bool,
+}
+
 pub struct ModuleHandle {
   pub(crate) identifier: ModuleIdentifier,
-  pub(crate) ptr: Cell<Option<NonNull<dyn rspack_core::Module>>>,
+  pointer: Cell<Option<ModulePointer>>,
   pub(crate) compiler_id: CompilerId,
   pub(crate) type_id: TypeId,
   original_source_ref: RefCell<Option<OriginalSourceNapiRef>>,
-  pub(crate) build_info_ref: RefCell<Option<WeakRef>>,
+  build_info_ref: RefCell<Option<WeakRef>>,
 }
 
 impl ModuleHandle {
-  pub(crate) fn new(value: &ModuleObject) -> Self {
+  pub(crate) fn new(value: ModuleObject) -> Self {
     Self {
       identifier: value.identifier,
       compiler_id: value.compiler_id,
       type_id: value.type_id,
-      ptr: Cell::new(value.ptr),
+      pointer: Cell::new(value.pointer),
       original_source_ref: RefCell::new(None),
       build_info_ref: RefCell::new(None),
     }
+  }
+
+  pub(crate) fn set_direct_access(&self, value: &mut ModuleObject) {
+    self.pointer.set(value.pointer.take());
+  }
+
+  pub(crate) fn revoke_direct_access(&self) {
+    self.pointer.set(None);
   }
 
   // The receiver is rooted by the active N-API callback's handle scope.
@@ -322,6 +324,35 @@ impl ModuleHandle {
       "Unable to access module with id = {} now. The module have been removed on the Rust side.",
       self.identifier
     ))
+  }
+
+  pub(crate) fn with_module_by_id<R>(
+    compiler_id: CompilerId,
+    identifier: &ModuleIdentifier,
+    f: impl FnOnce(&Compilation, &dyn rspack_core::Module) -> napi::Result<R>,
+  ) -> napi::Result<R> {
+    let compiler_reference = COMPILER_REFERENCES.with(|ref_cell| {
+      let references = ref_cell.borrow();
+      references.get(&compiler_id).cloned()
+    });
+
+    let Some(this) = compiler_reference
+      .as_ref()
+      .and_then(|compiler_reference| compiler_reference.get())
+    else {
+      return Err(napi::Error::from_reason(format!(
+        "Unable to access module with id = {identifier} now. The Compiler has been garbage collected by JavaScript."
+      )));
+    };
+
+    let compilation = &this.compiler.compilation;
+    if let Some(module) = compilation.module_by_identifier(identifier) {
+      f(compilation, module.as_ref())
+    } else {
+      Err(napi::Error::from_reason(format!(
+        "Unable to access module with id = {identifier} now. The module have been removed on the Rust side."
+      )))
+    }
   }
 
   pub(crate) fn with_compilation<R>(
@@ -347,35 +378,48 @@ impl ModuleHandle {
     &self,
     f: impl FnOnce(&Compilation, &dyn rspack_core::Module) -> napi::Result<R>,
   ) -> napi::Result<R> {
-    let module_identifier = self.identifier;
-    let module_ptr = self.ptr.get();
     self.with_compilation(|compilation| {
-      if let Some(module) = compilation.module_by_identifier(&module_identifier) {
+      if let Some(module) = compilation.module_by_identifier(&self.identifier) {
+        self.pointer.set(None);
         f(compilation, module.as_ref())
-      } else if let Some(ptr) = module_ptr {
-        // SAFETY:
-        // We need to make users aware in the documentation that values obtained within the JS hook callback should not be used outside the scope of the callback.
-        // We do not guarantee that the memory pointed to by the pointer remains valid when used outside the scope.
-        f(compilation, unsafe { ptr.as_ref() })
+      } else if let Some(pointer) = self.pointer.get() {
+        // SAFETY: The caller keeps the module alive until the JS invocation has finished.
+        f(compilation, unsafe { pointer.ptr.as_ref() })
       } else {
         Err(self.module_removed_error())
       }
     })
   }
 
-  pub(crate) fn as_mut(&self) -> napi::Result<&'static mut dyn rspack_core::Module> {
-    match self.ptr.get() {
-      Some(mut ptr) => {
-        // SAFETY:
-        // We need to make users aware in the documentation that values obtained within the JS hook callback should not be used outside the scope of the callback.
-        // We do not guarantee that the memory pointed to by the pointer remains valid when used outside the scope.
-        Ok(unsafe { ptr.as_mut() })
-      }
-      None => Err(napi::Error::from_reason(format!(
+  pub(crate) fn with_local_ref<R>(
+    &self,
+    f: impl FnOnce(&dyn rspack_core::Module) -> napi::Result<R>,
+  ) -> napi::Result<R> {
+    self.with_ref(|_, module| f(module))
+  }
+
+  pub(crate) fn with_mut<R>(
+    &self,
+    f: impl FnOnce(&mut dyn rspack_core::Module) -> napi::Result<R>,
+  ) -> napi::Result<R> {
+    let Some(mut pointer) = self.pointer.get().filter(|pointer| pointer.writable) else {
+      return Err(napi::Error::from_reason(format!(
         "Unable to modify module with id = {}. Currently, you can only modify the module in the loader in Rspack.",
         self.identifier
-      ))),
-    }
+      )));
+    };
+    self.with_compilation(|compilation| {
+      if compilation.module_by_identifier(&self.identifier).is_some() {
+        self.pointer.set(None);
+        return Err(napi::Error::from_reason(format!(
+          "Unable to modify module with id = {}. Currently, you can only modify the module in the loader in Rspack.",
+          self.identifier
+        )));
+      }
+      // SAFETY: The caller grants mutable access for this invocation. The
+      // reference is used synchronously without calling back into JS.
+      f(unsafe { pointer.ptr.as_mut() })
+    })
   }
 }
 
@@ -391,34 +435,23 @@ impl ModuleHandle {
   }
 
   pub fn original_source<'a>(&self, env: &'a Env) -> napi::Result<Either<Unknown<'a>, ()>> {
-    let compiler_reference = COMPILER_REFERENCES.with(|ref_cell| {
-      let references = ref_cell.borrow();
-      references.get(&self.compiler_id).cloned()
-    });
-
-    let compilation = {
-      let Some(this) = compiler_reference
-        .as_ref()
-        .and_then(|compiler_reference| compiler_reference.get())
-      else {
-        return Err(self.compiler_garbage_collected_error());
-      };
-      &this.compiler.compilation
-    };
-
-    let module = {
+    self.with_compilation(|compilation| {
       if let Some(module) = compilation.module_by_identifier(&self.identifier) {
-        module.as_ref()
-      } else if let Some(ptr) = self.ptr.get() {
-        // SAFETY:
-        // We need to make users aware in the documentation that values obtained within the JS hook callback should not be used outside the scope of the callback.
-        // We do not guarantee that the memory pointed to by the pointer remains valid when used outside the scope.
-        unsafe { ptr.as_ref() }
-      } else {
-        return Ok(Either::B(()));
+        self.pointer.set(None);
+        return self.original_source_from_module(env, module.as_ref());
       }
-    };
+      if let Some(pointer) = self.pointer.get() {
+        return self.original_source_from_module(env, unsafe { pointer.ptr.as_ref() });
+      }
+      Ok(Either::B(()))
+    })
+  }
 
+  fn original_source_from_module<'a>(
+    &self,
+    env: &'a Env,
+    module: &dyn rspack_core::Module,
+  ) -> napi::Result<Either<Unknown<'a>, ()>> {
     let Some(original_source) = module.source() else {
       *self.original_source_ref.borrow_mut() = None;
       return Ok(Either::B(()));
@@ -445,7 +478,7 @@ impl ModuleHandle {
   }
 
   pub fn name_for_condition(&self) -> napi::Result<Either<String, ()>> {
-    self.with_ref(|_, module| {
+    self.with_local_ref(|module| {
       Ok(match module.name_for_condition() {
         Some(s) => Either::A(s.to_string()),
         None => Either::B(()),
@@ -455,47 +488,30 @@ impl ModuleHandle {
 
   pub fn blocks(&self) -> napi::Result<Vec<AsyncDependenciesBlockWrapper>> {
     self.with_ref(|compilation, module| {
-      let Some(module_graph) = compilation.try_get_module_graph() else {
-        return Err(napi::Error::from_reason(
-          "Module.blocks is unavailable while the module graph is under construction (e.g. inside a loader during compilation.rebuildModule)",
-        ));
-      };
-      let blocks = module.get_blocks();
       Ok(
-        blocks
+        module
+          .get_block_refs()
           .iter()
-          .filter_map(|block_id| {
-            module_graph
-              .block_by_id(block_id)
-              .map(|block| AsyncDependenciesBlockWrapper::new(block, compilation))
-          })
-          .collect::<Vec<_>>(),
+          .map(|block| AsyncDependenciesBlockWrapper::new(block.clone(), Some(compilation.id())))
+          .collect(),
       )
     })
   }
 
   pub fn dependencies(&self) -> napi::Result<Vec<DependencyWrapper>> {
     self.with_ref(|compilation, module| {
-      let Some(module_graph) = compilation.try_get_module_graph() else {
-        return Err(napi::Error::from_reason(
-          "Module.dependencies is unavailable while the module graph is under construction (e.g. inside a loader during compilation.rebuildModule)",
-        ));
-      };
-      // Only expose dependencies that are still present in the current graph.
-      let dependencies = module.get_dependency_ids();
       Ok(
-        dependencies
-          .filter_map(|dependency_id| {
-            internal::try_dependency_ref_by_id(module_graph, dependency_id)
-              .map(|dep| DependencyWrapper::from_graph(dep, compilation.id()))
-          })
-          .collect::<Vec<_>>(),
+        module
+          .get_dependencies()
+          .iter()
+          .map(|dep| DependencyWrapper::new(dep.clone(), Some(compilation.id())))
+          .collect(),
       )
     })
   }
 
   pub fn size(&self, ty: Option<String>) -> napi::Result<f64> {
-    self.with_ref(|_, module| {
+    self.with_local_ref(|module| {
       let ty = ty.map(|s| SourceType::from(s.as_str()));
       Ok(module.size(ty.as_ref()))
     })
@@ -506,7 +522,7 @@ impl ModuleHandle {
     env: &'a Env,
     options: JsLibIdentOptions,
   ) -> napi::Result<Option<JsString<'a>>> {
-    self.with_ref(|_, module| {
+    self.with_local_ref(|module| {
       Ok(
         match module.lib_ident(LibIdentOptions {
           context: &options.context,
@@ -538,19 +554,18 @@ impl ModuleHandle {
     };
 
     let source = source.try_into()?;
-    let module = self.as_mut()?;
-    module.build_info_mut().assets.insert(
-      filename,
-      rspack_core::CompilationAsset {
-        source: Some(source),
-        info: asset_info,
-      },
-    );
-    Ok(())
+    self.with_mut(|module| {
+      module.build_info_mut().assets.insert(
+        filename,
+        rspack_core::CompilationAsset {
+          source: Some(source),
+          info: asset_info,
+        },
+      );
+      Ok(())
+    })
   }
 }
-
-pub(crate) use module_bridge::with_module_instance;
 
 // The difference between ModuleObject and ModuleHandle is:
 // ModuleObject maintains a cache to ensure that the corresponding instance of the same Module is unique on the JS side.
@@ -560,7 +575,7 @@ pub(crate) use module_bridge::with_module_instance;
 pub struct ModuleObject {
   pub(crate) type_id: TypeId,
   pub(crate) identifier: ModuleIdentifier,
-  pub(crate) ptr: Option<NonNull<dyn rspack_core::Module>>,
+  pointer: Option<ModulePointer>,
   pub(crate) compiler_id: CompilerId,
 }
 
@@ -572,20 +587,35 @@ impl ModuleObject {
     Self {
       type_id: module.as_any().type_id(),
       identifier: module.identifier(),
-      ptr: None,
+      pointer: None,
       compiler_id,
     }
   }
 
-  pub fn with_ptr(module_ptr: NonNull<dyn rspack_core::Module>, compiler_id: CompilerId) -> Self {
-    let module = unsafe { module_ptr.as_ref() };
+  pub(crate) fn with_ptr(module: &dyn rspack_core::Module, compiler_id: CompilerId) -> Self {
+    let mut value = Self::with_ref(module, compiler_id);
+    value.pointer = Some(ModulePointer {
+      ptr: NonNull::from(module),
+      writable: false,
+    });
+    value
+  }
 
-    Self {
-      type_id: module.as_any().type_id(),
-      identifier: module.identifier(),
-      ptr: Some(module_ptr),
-      compiler_id,
-    }
+  pub(crate) fn with_mut(module: &mut dyn rspack_core::Module, compiler_id: CompilerId) -> Self {
+    let mut value = Self::with_ref(module, compiler_id);
+    value.pointer = Some(ModulePointer {
+      ptr: NonNull::from(module),
+      writable: true,
+    });
+    value
+  }
+
+  pub(crate) fn has_ptr(&self) -> bool {
+    self.pointer.is_some()
+  }
+
+  pub(crate) fn into_jsobject(self, env: &Env) -> Result<Object<'_>> {
+    module_bridge::to_jsobject(env, self)
   }
 
   pub fn cleanup_by_compiler_id(compiler_id: &CompilerId) {
@@ -607,7 +637,7 @@ impl ModuleObject {
 impl ToNapiValue for ModuleObject {
   unsafe fn to_napi_value(env: sys::napi_env, val: Self) -> Result<sys::napi_value> {
     let env = unsafe { Env::from_raw(env) };
-    module_bridge::to_jsobject(&env, val)
+    val.into_jsobject(&env).map(|object| object.raw())
   }
 }
 
@@ -617,7 +647,7 @@ impl FromNapiValue for ModuleObject {
     Ok(Self {
       type_id: handle.type_id,
       identifier: handle.identifier,
-      ptr: handle.ptr.get(),
+      pointer: None,
       compiler_id: handle.compiler_id,
     })
   }

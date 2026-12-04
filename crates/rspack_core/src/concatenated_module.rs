@@ -1210,7 +1210,7 @@ impl Module for ConcatenatedModule {
                 .collect::<Vec<_>>(),
               match_info.deferred_import,
               match_info.call,
-              !match_info.direct_import,
+              !match_info.direct_import || match_info.this_free,
               build_meta.strict_esm_module(),
               match_info.asi_safe,
             );
@@ -1820,8 +1820,8 @@ impl Module for ConcatenatedModule {
     }
   }
 
-  fn get_context(&self) -> Option<Box<Context>> {
-    self.root_module_ctxt.context.clone().map(Box::new)
+  fn get_context(&self) -> Option<&Context> {
+    self.root_module_ctxt.context.as_ref()
   }
 
   // Port from https://github.com/webpack/webpack/blob/main/lib/ConcatenatedModule.js#L1120

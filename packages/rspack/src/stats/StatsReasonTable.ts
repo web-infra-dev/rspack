@@ -1,14 +1,48 @@
-import type { JsModuleDescriptor, JsStatsReasonTable } from '@rspack/binding';
+import type { JsStatsReasonTable, ModuleSnapshot } from '@rspack/binding';
 
 export interface RawStatsModuleReason {
   active: boolean;
-  moduleDescriptor?: JsModuleDescriptor;
-  resolvedModuleDescriptor?: JsModuleDescriptor;
+  module?: ModuleSnapshot;
+  resolvedModule?: ModuleSnapshot;
   moduleChunks?: number;
   type?: string;
   userRequest?: string;
   explanation?: string;
   loc?: string;
+}
+
+type ReasonModuleFields = {
+  identifiers: ModuleSnapshot['identifier'][];
+  names: ModuleSnapshot['name'][];
+  ids: ModuleSnapshot['id'][];
+};
+
+const reasonModuleFieldsByTable = new WeakMap<
+  JsStatsReasonTable,
+  ReasonModuleFields
+>();
+
+export function getReasonModuleFields(
+  table: JsStatsReasonTable,
+): ReasonModuleFields {
+  let fields = reasonModuleFieldsByTable.get(table);
+  if (fields) return fields;
+
+  // Reasons can refer to both full and identity-only snapshots. Read each
+  // snapshot once so the per-reason loop uses the same property layout.
+  const length = table.modules.length + 1;
+  const identifiers = new Array<ModuleSnapshot['identifier']>(length);
+  const names = new Array<ModuleSnapshot['name']>(length);
+  const ids = new Array<ModuleSnapshot['id']>(length);
+  for (let index = 1; index < length; index++) {
+    const snapshot = table.modules[index - 1];
+    identifiers[index] = snapshot.identifier;
+    names[index] = snapshot.name;
+    ids[index] = snapshot.id;
+  }
+  fields = { identifiers, names, ids };
+  reasonModuleFieldsByTable.set(table, fields);
+  return fields;
 }
 
 export function getReasonOriginChunkCount(
@@ -41,7 +75,7 @@ function decodeRawReasons(
     explanationIds,
     listOffsets,
     locIds,
-    moduleSnapshots,
+    modules,
     originIds,
     requestIds,
     resolvedOriginIds,
@@ -71,9 +105,8 @@ function decodeRawReasons(
     const reason: RawStatsModuleReason = {
       active: isReasonActive(activeWords, activity, position),
     };
-    if (origin) reason.moduleDescriptor = moduleSnapshots[origin - 1];
-    if (resolved)
-      reason.resolvedModuleDescriptor = moduleSnapshots[resolved - 1];
+    if (origin) reason.module = modules[origin - 1];
+    if (resolved) reason.resolvedModule = modules[resolved - 1];
     const moduleChunks = getReasonOriginChunkCount(table, origin);
     if (moduleChunks !== undefined) reason.moduleChunks = moduleChunks;
     if (type) reason.type = strings[type - 1];

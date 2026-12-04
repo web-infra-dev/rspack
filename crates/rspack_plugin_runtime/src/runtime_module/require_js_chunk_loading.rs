@@ -1,5 +1,3 @@
-use std::sync::LazyLock;
-
 use rspack_core::{
   BooleanMatcher, Chunk, Compilation, RuntimeCodeTemplate, RuntimeGlobals, RuntimeModule,
   RuntimeModuleGenerateContext, RuntimeModuleRuntimeRequirements, RuntimeModuleStage,
@@ -10,73 +8,22 @@ use rspack_plugin_javascript::impl_plugin_for_js_plugin::chunk_has_js;
 use super::utils::{
   get_initial_chunk_ids, get_output_dir, javascript_hmr_runtime_data, stringify_chunks,
 };
-use crate::{
-  extract_runtime_globals_from_ejs, extract_runtime_module_variables_from_ejs,
-  get_chunk_runtime_requirements,
-};
+use crate::{define_runtime_module_templates, get_chunk_runtime_requirements};
 
-static REQUIRE_CHUNK_LOADING_TEMPLATE: &str = include_str!("runtime/require_chunk_loading.ejs");
-static REQUIRE_CHUNK_LOADING_WITH_LOADING_TEMPLATE: &str =
-  include_str!("runtime/require_chunk_loading_with_loading.ejs");
-static REQUIRE_CHUNK_LOADING_WITH_LOADING_MATCHER_TEMPLATE: &str =
-  include_str!("runtime/require_chunk_loading_with_loading_matcher.ejs");
-static REQUIRE_CHUNK_LOADING_WITH_ON_CHUNK_LOAD_TEMPLATE: &str =
-  include_str!("runtime/require_chunk_loading_with_on_chunk_load.ejs");
-static REQUIRE_CHUNK_LOADING_WITH_EXTERNAL_INSTALL_CHUNK_TEMPLATE: &str =
-  include_str!("runtime/require_chunk_loading_with_external_install_chunk.ejs");
-static REQUIRE_CHUNK_LOADING_WITH_HMR_TEMPLATE: &str =
-  include_str!("runtime/require_chunk_loading_with_hmr.ejs");
-static REQUIRE_CHUNK_LOADING_WITH_HMR_MANIFEST_TEMPLATE: &str =
-  include_str!("runtime/require_chunk_loading_with_hmr_manifest.ejs");
-static JAVASCRIPT_HOT_MODULE_REPLACEMENT_TEMPLATE: &str =
-  include_str!("runtime/javascript_hot_module_replacement.ejs");
-static RUNTIME_MODULE_VARIABLES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
-  let mut variables = extract_runtime_module_variables_from_ejs(&[
-    REQUIRE_CHUNK_LOADING_TEMPLATE,
-    REQUIRE_CHUNK_LOADING_WITH_LOADING_TEMPLATE,
-    REQUIRE_CHUNK_LOADING_WITH_LOADING_MATCHER_TEMPLATE,
-    REQUIRE_CHUNK_LOADING_WITH_ON_CHUNK_LOAD_TEMPLATE,
-    REQUIRE_CHUNK_LOADING_WITH_EXTERNAL_INSTALL_CHUNK_TEMPLATE,
-    REQUIRE_CHUNK_LOADING_WITH_HMR_TEMPLATE,
-    REQUIRE_CHUNK_LOADING_WITH_HMR_MANIFEST_TEMPLATE,
-    JAVASCRIPT_HOT_MODULE_REPLACEMENT_TEMPLATE,
-  ]);
-  variables.push("requireInstalledChunks");
-  variables.push("__rspack_hmr_s_require");
-  variables
-});
-
-static REQUIRE_CHUNK_LOADING_RUNTIME_REQUIREMENTS: LazyLock<RuntimeModuleRuntimeRequirements> =
-  LazyLock::new(|| extract_runtime_globals_from_ejs(REQUIRE_CHUNK_LOADING_TEMPLATE));
-static REQUIRE_CHUNK_LOADING_WITH_LOADING_RUNTIME_REQUIREMENTS: LazyLock<
-  RuntimeModuleRuntimeRequirements,
-> = LazyLock::new(|| extract_runtime_globals_from_ejs(REQUIRE_CHUNK_LOADING_WITH_LOADING_TEMPLATE));
-static REQUIRE_CHUNK_LOADING_WITH_LOADING_MATCHER_RUNTIME_REQUIREMENTS: LazyLock<
-  RuntimeModuleRuntimeRequirements,
-> = LazyLock::new(|| {
-  extract_runtime_globals_from_ejs(REQUIRE_CHUNK_LOADING_WITH_LOADING_MATCHER_TEMPLATE)
-});
-static REQUIRE_CHUNK_LOADING_WITH_ON_CHUNK_LOAD_RUNTIME_REQUIREMENTS: LazyLock<
-  RuntimeModuleRuntimeRequirements,
-> = LazyLock::new(|| {
-  extract_runtime_globals_from_ejs(REQUIRE_CHUNK_LOADING_WITH_ON_CHUNK_LOAD_TEMPLATE)
-});
-static REQUIRE_CHUNK_LOADING_WITH_EXTERNAL_INSTALL_CHUNK_RUNTIME_REQUIREMENTS: LazyLock<
-  RuntimeModuleRuntimeRequirements,
-> = LazyLock::new(|| {
-  extract_runtime_globals_from_ejs(REQUIRE_CHUNK_LOADING_WITH_EXTERNAL_INSTALL_CHUNK_TEMPLATE)
-});
-static REQUIRE_CHUNK_LOADING_WITH_HMR_RUNTIME_REQUIREMENTS: LazyLock<
-  RuntimeModuleRuntimeRequirements,
-> = LazyLock::new(|| extract_runtime_globals_from_ejs(REQUIRE_CHUNK_LOADING_WITH_HMR_TEMPLATE));
-static REQUIRE_CHUNK_LOADING_WITH_HMR_MANIFEST_RUNTIME_REQUIREMENTS: LazyLock<
-  RuntimeModuleRuntimeRequirements,
-> = LazyLock::new(|| {
-  extract_runtime_globals_from_ejs(REQUIRE_CHUNK_LOADING_WITH_HMR_MANIFEST_TEMPLATE)
-});
-static JAVASCRIPT_HOT_MODULE_REPLACEMENT_RUNTIME_REQUIREMENTS: LazyLock<
-  RuntimeModuleRuntimeRequirements,
-> = LazyLock::new(|| extract_runtime_globals_from_ejs(JAVASCRIPT_HOT_MODULE_REPLACEMENT_TEMPLATE));
+define_runtime_module_templates! {
+  entry: "runtime/require_chunk_loading_entry.ejs",
+  fragments: {
+    install: "runtime/require_chunk_loading.ejs",
+    with_loading: "runtime/require_chunk_loading_with_loading.ejs",
+    with_loading_matcher: "runtime/require_chunk_loading_with_loading_matcher.ejs",
+    with_on_chunk_load: "runtime/require_chunk_loading_with_on_chunk_load.ejs",
+    with_external_install_chunk: "runtime/require_chunk_loading_with_external_install_chunk.ejs",
+    with_hmr: "runtime/require_chunk_loading_with_hmr.ejs",
+    with_hmr_manifest: "runtime/require_chunk_loading_with_hmr_manifest.ejs",
+    hmr_runtime: "runtime/javascript_hot_module_replacement.ejs",
+  },
+  extra_variables: ["requireInstalledChunks", "__rspack_hmr_s_require"],
+}
 
 #[impl_runtime_module]
 #[derive(Debug)]
@@ -120,40 +67,39 @@ impl RequireChunkLoadingRuntimeModule {
   }
 
   pub fn get_runtime_requirements_basic() -> RuntimeGlobals {
-    REQUIRE_CHUNK_LOADING_RUNTIME_REQUIREMENTS.dependencies
+    TEMPLATES.install.requirements().dependencies
   }
 
   pub fn get_runtime_requirements_with_loading() -> RuntimeGlobals {
-    REQUIRE_CHUNK_LOADING_WITH_LOADING_RUNTIME_REQUIREMENTS.dependencies
-      | REQUIRE_CHUNK_LOADING_WITH_LOADING_MATCHER_RUNTIME_REQUIREMENTS.dependencies
+    TEMPLATES.with_loading.requirements().dependencies
+      | TEMPLATES.with_loading_matcher.requirements().dependencies
   }
 
   pub fn get_runtime_requirements_with_on_chunk_load() -> RuntimeGlobals {
-    REQUIRE_CHUNK_LOADING_WITH_ON_CHUNK_LOAD_RUNTIME_REQUIREMENTS.dependencies
+    TEMPLATES.with_on_chunk_load.requirements().dependencies
   }
 
   pub fn get_runtime_requirements_with_hmr() -> RuntimeGlobals {
-    REQUIRE_CHUNK_LOADING_WITH_HMR_RUNTIME_REQUIREMENTS.dependencies
-      | JAVASCRIPT_HOT_MODULE_REPLACEMENT_RUNTIME_REQUIREMENTS.dependencies
+    TEMPLATES.with_hmr.requirements().dependencies
+      | TEMPLATES.hmr_runtime.requirements().dependencies
       | RuntimeGlobals::HMR_RUNTIME_STATE_PREFIX
   }
 
   pub fn get_runtime_requirements_with_hmr_manifest() -> RuntimeGlobals {
-    REQUIRE_CHUNK_LOADING_WITH_HMR_MANIFEST_RUNTIME_REQUIREMENTS.dependencies
+    TEMPLATES.with_hmr_manifest.requirements().dependencies
   }
 
   pub fn get_runtime_requirements_with_external_install_chunk() -> RuntimeGlobals {
-    REQUIRE_CHUNK_LOADING_WITH_EXTERNAL_INSTALL_CHUNK_RUNTIME_REQUIREMENTS.dependencies
+    TEMPLATES
+      .with_external_install_chunk
+      .requirements()
+      .dependencies
   }
 }
 
 #[allow(clippy::enum_variant_names)]
 #[async_trait::async_trait]
 impl RuntimeModule for RequireChunkLoadingRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    RUNTIME_MODULE_VARIABLES.as_slice()
-  }
-
   fn runtime_requirements(&self, compilation: &Compilation) -> RuntimeModuleRuntimeRequirements {
     let Some(chunk_ukey) = self.chunk() else {
       return RuntimeModuleRuntimeRequirements::default();
@@ -178,7 +124,7 @@ impl RuntimeModule for RequireChunkLoadingRuntimeModule {
     }
     if runtime_requirements.contains(RuntimeGlobals::HMR_DOWNLOAD_UPDATE_HANDLERS) {
       dependencies.insert(Self::get_runtime_requirements_with_hmr());
-      weak.insert(JAVASCRIPT_HOT_MODULE_REPLACEMENT_RUNTIME_REQUIREMENTS.weak);
+      weak.insert(TEMPLATES.hmr_runtime.requirements().weak);
     }
     if runtime_requirements.contains(RuntimeGlobals::HMR_DOWNLOAD_MANIFEST) {
       dependencies.insert(Self::get_runtime_requirements_with_hmr_manifest());
@@ -192,19 +138,7 @@ impl RuntimeModule for RequireChunkLoadingRuntimeModule {
     }
   }
 
-  runtime_module_template!(
-    source = include_str!("runtime/require_chunk_loading_entry.ejs"),
-    fragments = {
-      "install" => REQUIRE_CHUNK_LOADING_TEMPLATE,
-      "with_loading" => REQUIRE_CHUNK_LOADING_WITH_LOADING_TEMPLATE,
-      "with_loading_matcher" => REQUIRE_CHUNK_LOADING_WITH_LOADING_MATCHER_TEMPLATE,
-      "with_on_chunk_load" => REQUIRE_CHUNK_LOADING_WITH_ON_CHUNK_LOAD_TEMPLATE,
-      "with_external_install_chunk" => REQUIRE_CHUNK_LOADING_WITH_EXTERNAL_INSTALL_CHUNK_TEMPLATE,
-      "with_hmr" => REQUIRE_CHUNK_LOADING_WITH_HMR_TEMPLATE,
-      "with_hmr_manifest" => REQUIRE_CHUNK_LOADING_WITH_HMR_MANIFEST_TEMPLATE,
-      "hmr_runtime" => JAVASCRIPT_HOT_MODULE_REPLACEMENT_TEMPLATE,
-    }
-  );
+  runtime_module_template!(templates = TEMPLATES);
 
   async fn generate(
     &self,

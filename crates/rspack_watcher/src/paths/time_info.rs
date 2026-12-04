@@ -1,7 +1,7 @@
 use std::{ffi::OsStr, path::Path, sync::Arc, time::SystemTime};
 
 use dashmap::mapref::one::MappedRefMut;
-use rspack_paths::{InternedPath, InternedPathDashMap, InternedPathIndexSet};
+use rspack_paths::{InternedPath, InternedPathIndexSet};
 use rspack_util::{fx_hash::FxHashMap, time::current_time};
 
 use super::PathManager;
@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// File records live with their parent watcher, including explicitly watched files outside a context.
-pub(super) struct FileTimes(pub(super) Arc<InternedPathDashMap<DirectoryWatcher>>);
+pub(super) struct FileTimes(pub(super) Arc<WatcherManager>);
 
 impl FileTimes {
   #[cfg(test)]
@@ -25,7 +25,10 @@ impl FileTimes {
   }
 
   pub(super) fn snapshot(&self, path: &InternedPath) -> Option<FileRecordSnapshot> {
-    let watcher = self.0.get(&DirectoryWatcher::owner_or_self(path))?;
+    let watcher = self
+      .0
+      .directories
+      .get(&DirectoryWatcher::owner_or_self(path))?;
     watcher.files.get(path).map(|record| FileRecordSnapshot {
       time: record.time,
       reported: record.reported,
@@ -45,18 +48,18 @@ impl FileTimes {
     let owner = DirectoryWatcher::owner_or_self(path);
     self
       .0
-      .entry(owner.clone())
-      .or_insert_with(|| DirectoryWatcher::new(owner))
+      .watcher_mut(&owner)
       .map(|watcher| watcher.files.entry(path.clone()).or_default())
   }
 
   pub(super) fn clear(&self, path: &InternedPath, clear: impl FnOnce(&mut FileRecord)) {
-    self
-      .0
-      .remove_if_mut(&DirectoryWatcher::owner_or_self(path), |_, watcher| {
+    let owner = DirectoryWatcher::owner_or_self(path);
+    let mut clear = Some(clear);
+    self.0.update_watcher(&owner, |watcher| {
+      if let Some(clear) = clear.take() {
         watcher.clear_file(path, clear);
-        watcher.is_unused()
-      });
+      }
+    });
   }
 }
 

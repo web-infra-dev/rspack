@@ -346,7 +346,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for NodeStuffPlugin {
       {
         return None;
       }
-      let resource = parse_resource(parser.resource_data.path()?.as_str())?;
+      let resource = parse_resource(parser.resource_data.path()?.as_str());
       Some(eval::evaluate_to_string(
         resource.path.to_string(),
         start,

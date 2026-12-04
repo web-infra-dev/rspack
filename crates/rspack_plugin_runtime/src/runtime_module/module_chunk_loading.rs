@@ -1,5 +1,3 @@
-use std::sync::LazyLock;
-
 use rspack_core::{
   BooleanMatcher, Chunk, ChunkGroupOrderKey, Compilation, RuntimeCodeTemplate, RuntimeGlobals,
   RuntimeModule, RuntimeModuleGenerateContext, RuntimeModuleRuntimeRequirements,
@@ -12,72 +10,25 @@ use super::utils::{
   get_initial_chunk_ids, get_output_dir, javascript_hmr_runtime_data, stringify_chunks,
 };
 use crate::{
-  LinkPrefetchData, LinkPreloadData, RuntimePlugin, extract_runtime_globals_from_ejs,
-  extract_runtime_module_variables_from_ejs, get_chunk_runtime_requirements,
+  LinkPrefetchData, LinkPreloadData, RuntimePlugin, define_runtime_module_templates,
+  get_chunk_runtime_requirements,
 };
 
-static MODULE_CHUNK_LOADING_TEMPLATE: &str = include_str!("runtime/module_chunk_loading.ejs");
-static MODULE_CHUNK_LOADING_WITH_LOADING_TEMPLATE: &str =
-  include_str!("runtime/module_chunk_loading_with_loading.ejs");
-static MODULE_CHUNK_LOADING_WITH_PREFETCH_TEMPLATE: &str =
-  include_str!("runtime/module_chunk_loading_with_prefetch.ejs");
-static MODULE_CHUNK_LOADING_WITH_PREFETCH_LINK_TEMPLATE: &str =
-  include_str!("runtime/module_chunk_loading_with_prefetch_link.ejs");
-static MODULE_CHUNK_LOADING_WITH_PRELOAD_TEMPLATE: &str =
-  include_str!("runtime/module_chunk_loading_with_preload.ejs");
-static MODULE_CHUNK_LOADING_WITH_PRELOAD_LINK_TEMPLATE: &str =
-  include_str!("runtime/module_chunk_loading_with_preload_link.ejs");
-static MODULE_CHUNK_LOADING_WITH_HMR_TEMPLATE: &str =
-  include_str!("runtime/module_chunk_loading_with_hmr.ejs");
-static MODULE_CHUNK_LOADING_WITH_HMR_MANIFEST_TEMPLATE: &str =
-  include_str!("runtime/module_chunk_loading_with_hmr_manifest.ejs");
-static JAVASCRIPT_HOT_MODULE_REPLACEMENT_TEMPLATE: &str =
-  include_str!("runtime/javascript_hot_module_replacement.ejs");
-static RUNTIME_MODULE_VARIABLES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
-  let mut variables = extract_runtime_module_variables_from_ejs(&[
-    MODULE_CHUNK_LOADING_TEMPLATE,
-    MODULE_CHUNK_LOADING_WITH_LOADING_TEMPLATE,
-    MODULE_CHUNK_LOADING_WITH_PREFETCH_TEMPLATE,
-    MODULE_CHUNK_LOADING_WITH_PREFETCH_LINK_TEMPLATE,
-    MODULE_CHUNK_LOADING_WITH_PRELOAD_TEMPLATE,
-    MODULE_CHUNK_LOADING_WITH_PRELOAD_LINK_TEMPLATE,
-    MODULE_CHUNK_LOADING_WITH_HMR_TEMPLATE,
-    MODULE_CHUNK_LOADING_WITH_HMR_MANIFEST_TEMPLATE,
-    JAVASCRIPT_HOT_MODULE_REPLACEMENT_TEMPLATE,
-  ]);
-  variables.push("moduleInstalledChunks");
-  variables.push("__rspack_hmr_s_module");
-  variables
-});
-
-static MODULE_CHUNK_LOADING_BASIC_RUNTIME_REQUIREMENTS: LazyLock<RuntimeModuleRuntimeRequirements> =
-  LazyLock::new(|| extract_runtime_globals_from_ejs(MODULE_CHUNK_LOADING_TEMPLATE));
-static MODULE_CHUNK_LOADING_WITH_LOADING_RUNTIME_REQUIREMENTS: LazyLock<
-  RuntimeModuleRuntimeRequirements,
-> = LazyLock::new(|| extract_runtime_globals_from_ejs(MODULE_CHUNK_LOADING_WITH_LOADING_TEMPLATE));
-static MODULE_CHUNK_LOADING_WITH_PREFETCH_RUNTIME_REQUIREMENTS: LazyLock<
-  RuntimeModuleRuntimeRequirements,
-> = LazyLock::new(|| {
-  extract_runtime_globals_from_ejs(MODULE_CHUNK_LOADING_WITH_PREFETCH_TEMPLATE)
-    | extract_runtime_globals_from_ejs(MODULE_CHUNK_LOADING_WITH_PREFETCH_LINK_TEMPLATE)
-});
-static MODULE_CHUNK_LOADING_WITH_PRELOAD_RUNTIME_REQUIREMENTS: LazyLock<
-  RuntimeModuleRuntimeRequirements,
-> = LazyLock::new(|| {
-  extract_runtime_globals_from_ejs(MODULE_CHUNK_LOADING_WITH_PRELOAD_TEMPLATE)
-    | extract_runtime_globals_from_ejs(MODULE_CHUNK_LOADING_WITH_PRELOAD_LINK_TEMPLATE)
-});
-static MODULE_CHUNK_LOADING_WITH_HMR_RUNTIME_REQUIREMENTS: LazyLock<
-  RuntimeModuleRuntimeRequirements,
-> = LazyLock::new(|| extract_runtime_globals_from_ejs(MODULE_CHUNK_LOADING_WITH_HMR_TEMPLATE));
-static MODULE_CHUNK_LOADING_WITH_HMR_MANIFEST_RUNTIME_REQUIREMENTS: LazyLock<
-  RuntimeModuleRuntimeRequirements,
-> = LazyLock::new(|| {
-  extract_runtime_globals_from_ejs(MODULE_CHUNK_LOADING_WITH_HMR_MANIFEST_TEMPLATE)
-});
-static JAVASCRIPT_HOT_MODULE_REPLACEMENT_RUNTIME_REQUIREMENTS: LazyLock<
-  RuntimeModuleRuntimeRequirements,
-> = LazyLock::new(|| extract_runtime_globals_from_ejs(JAVASCRIPT_HOT_MODULE_REPLACEMENT_TEMPLATE));
+define_runtime_module_templates! {
+  entry: "runtime/module_chunk_loading_entry.ejs",
+  fragments: {
+    install: "runtime/module_chunk_loading.ejs",
+    with_loading: "runtime/module_chunk_loading_with_loading.ejs",
+    with_prefetch: "runtime/module_chunk_loading_with_prefetch.ejs",
+    with_prefetch_link: "runtime/module_chunk_loading_with_prefetch_link.ejs",
+    with_preload: "runtime/module_chunk_loading_with_preload.ejs",
+    with_preload_link: "runtime/module_chunk_loading_with_preload_link.ejs",
+    with_hmr: "runtime/module_chunk_loading_with_hmr.ejs",
+    with_hmr_manifest: "runtime/module_chunk_loading_with_hmr_manifest.ejs",
+    hmr_runtime: "runtime/javascript_hot_module_replacement.ejs",
+  },
+  extra_variables: ["moduleInstalledChunks", "__rspack_hmr_s_module"],
+}
 
 #[impl_runtime_module]
 #[derive(Debug)]
@@ -95,24 +46,26 @@ impl ModuleChunkLoadingRuntimeModule {
   }
 
   pub fn get_runtime_requirements_basic() -> RuntimeGlobals {
-    MODULE_CHUNK_LOADING_BASIC_RUNTIME_REQUIREMENTS.dependencies
+    TEMPLATES.install.requirements().dependencies
   }
   pub fn get_runtime_requirements_with_loading() -> RuntimeGlobals {
-    MODULE_CHUNK_LOADING_WITH_LOADING_RUNTIME_REQUIREMENTS.dependencies
+    TEMPLATES.with_loading.requirements().dependencies
   }
   pub fn get_runtime_requirements_with_prefetch() -> RuntimeGlobals {
-    MODULE_CHUNK_LOADING_WITH_PREFETCH_RUNTIME_REQUIREMENTS.dependencies
+    (TEMPLATES.with_prefetch.requirements() | TEMPLATES.with_prefetch_link.requirements())
+      .dependencies
   }
   pub fn get_runtime_requirements_with_preload() -> RuntimeGlobals {
-    MODULE_CHUNK_LOADING_WITH_PRELOAD_RUNTIME_REQUIREMENTS.dependencies
+    (TEMPLATES.with_preload.requirements() | TEMPLATES.with_preload_link.requirements())
+      .dependencies
   }
   pub fn get_runtime_requirements_with_hmr() -> RuntimeGlobals {
-    MODULE_CHUNK_LOADING_WITH_HMR_RUNTIME_REQUIREMENTS.dependencies
-      | JAVASCRIPT_HOT_MODULE_REPLACEMENT_RUNTIME_REQUIREMENTS.dependencies
+    TEMPLATES.with_hmr.requirements().dependencies
+      | TEMPLATES.hmr_runtime.requirements().dependencies
       | RuntimeGlobals::HMR_RUNTIME_STATE_PREFIX
   }
   pub fn get_runtime_requirements_with_hmr_manifest() -> RuntimeGlobals {
-    MODULE_CHUNK_LOADING_WITH_HMR_MANIFEST_RUNTIME_REQUIREMENTS.dependencies
+    TEMPLATES.with_hmr_manifest.requirements().dependencies
   }
 }
 
@@ -147,10 +100,6 @@ impl ModuleChunkLoadingRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for ModuleChunkLoadingRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    RUNTIME_MODULE_VARIABLES.as_slice()
-  }
-
   fn runtime_requirements(&self, compilation: &Compilation) -> RuntimeModuleRuntimeRequirements {
     let Some(chunk_ukey) = self.chunk() else {
       return RuntimeModuleRuntimeRequirements::default();
@@ -171,19 +120,21 @@ impl RuntimeModule for ModuleChunkLoadingRuntimeModule {
     }
     if runtime_requirements.contains(RuntimeGlobals::HMR_DOWNLOAD_UPDATE_HANDLERS) {
       dependencies.insert(Self::get_runtime_requirements_with_hmr() | RuntimeGlobals::MODULE_CACHE);
-      weak.insert(JAVASCRIPT_HOT_MODULE_REPLACEMENT_RUNTIME_REQUIREMENTS.weak);
+      weak.insert(TEMPLATES.hmr_runtime.requirements().weak);
     }
     if runtime_requirements.contains(RuntimeGlobals::HMR_DOWNLOAD_MANIFEST) {
       dependencies.insert(Self::get_runtime_requirements_with_hmr_manifest());
       define.insert(RuntimeGlobals::HMR_DOWNLOAD_MANIFEST);
     }
     if runtime_requirements.contains(RuntimeGlobals::PREFETCH_CHUNK_HANDLERS) {
-      let requirements = *MODULE_CHUNK_LOADING_WITH_PREFETCH_RUNTIME_REQUIREMENTS;
+      let requirements =
+        TEMPLATES.with_prefetch.requirements() | TEMPLATES.with_prefetch_link.requirements();
       dependencies.insert(requirements.dependencies);
       weak.insert(requirements.weak);
     }
     if runtime_requirements.contains(RuntimeGlobals::PRELOAD_CHUNK_HANDLERS) {
-      let requirements = *MODULE_CHUNK_LOADING_WITH_PRELOAD_RUNTIME_REQUIREMENTS;
+      let requirements =
+        TEMPLATES.with_preload.requirements() | TEMPLATES.with_preload_link.requirements();
       dependencies.insert(requirements.dependencies);
       weak.insert(requirements.weak);
     }
@@ -195,20 +146,7 @@ impl RuntimeModule for ModuleChunkLoadingRuntimeModule {
     }
   }
 
-  runtime_module_template!(
-    source = include_str!("runtime/module_chunk_loading_entry.ejs"),
-    fragments = {
-      "install" => MODULE_CHUNK_LOADING_TEMPLATE,
-      "with_loading" => MODULE_CHUNK_LOADING_WITH_LOADING_TEMPLATE,
-      "with_prefetch" => MODULE_CHUNK_LOADING_WITH_PREFETCH_TEMPLATE,
-      "with_prefetch_link" => MODULE_CHUNK_LOADING_WITH_PREFETCH_LINK_TEMPLATE,
-      "with_preload" => MODULE_CHUNK_LOADING_WITH_PRELOAD_TEMPLATE,
-      "with_preload_link" => MODULE_CHUNK_LOADING_WITH_PRELOAD_LINK_TEMPLATE,
-      "with_hmr" => MODULE_CHUNK_LOADING_WITH_HMR_TEMPLATE,
-      "with_hmr_manifest" => MODULE_CHUNK_LOADING_WITH_HMR_MANIFEST_TEMPLATE,
-      "hmr_runtime" => JAVASCRIPT_HOT_MODULE_REPLACEMENT_TEMPLATE,
-    }
-  );
+  runtime_module_template!(templates = TEMPLATES);
 
   async fn generate(
     &self,
@@ -273,7 +211,7 @@ impl RuntimeModule for ModuleChunkLoadingRuntimeModule {
     let cross_origin_loading = &compilation.options.output.cross_origin_loading;
     let link_prefetch = if with_prefetch && has_js {
       let code = runtime_template.render(
-        &format!("{}_with_prefetch_link", self.id()),
+        &TEMPLATES.with_prefetch_link.key(self.id().as_str()),
         Some(serde_json::json!({
           "_cross_origin": cross_origin_loading.to_string(),
         })),
@@ -292,7 +230,7 @@ impl RuntimeModule for ModuleChunkLoadingRuntimeModule {
 
     let link_preload = if with_preload && has_js {
       let code = runtime_template.render(
-        &format!("{}_with_preload_link", self.id()),
+        &TEMPLATES.with_preload_link.key(self.id().as_str()),
         Some(serde_json::json!({
           "_cross_origin": cross_origin_loading.to_string(),
         })),

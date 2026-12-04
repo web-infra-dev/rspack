@@ -1,10 +1,12 @@
 use std::sync::Arc;
 
-use rspack_core::{BuildMetaExportsType, ExportsArgument, ModuleArgument, ModuleType};
+use rspack_core::{
+  BuildMetaExportsType, ConstDependency, ExportsArgument, ModuleArgument, ModuleType,
+};
 use rspack_util::{SpanExt, swc::AstSubRangeExt};
 use swc_next_ecma_ast::{
   AwaitExpression, CallExpression, ForOfStatement, GetSpan, Program, Span, StmtData,
-  UnaryExpression, VariableDeclaration,
+  ThisExpression, UnaryExpression, VariableDeclaration,
 };
 
 use super::{JavascriptParserPlugin, javascript_meta_info_plugin::has_top_level_using_declaration};
@@ -147,6 +149,21 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMDetectionParserPlugin {
       return Some(true);
     }
     None
+  }
+
+  fn this(
+    &self,
+    parser: &mut JavascriptParser<'p>,
+    expr: ThisExpression,
+    _for_name: &str,
+  ) -> Option<bool> {
+    (parser.is_esm && parser.is_top_level_this()).then(|| {
+      parser.add_presentational_dependency(Arc::new(ConstDependency::new(
+        expr.span(parser.ast.ast).into(),
+        "undefined".into(),
+      )));
+      true
+    })
   }
 }
 

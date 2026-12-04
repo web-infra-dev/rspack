@@ -238,7 +238,7 @@ pub async fn runtime_module_get_runtime_hash(
   Ok(hasher.digest(&compilation.options.output.hash_digest))
 }
 
-/// Registers the entry template under the runtime module's ID, with optional fragments.
+/// Registers the runtime module's templates and, for a template set, extracts its variables.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! runtime_module_template {
@@ -246,17 +246,20 @@ macro_rules! runtime_module_template {
     $crate::runtime_module_template!(source = include_str!($path));
   };
   (source = $source:expr) => {
-    fn template(&self) -> Vec<(String, String)> {
-      vec![(self.id().to_string(), ($source).to_string())]
+    $crate::runtime_module_template!(self, source = ($source).to_string());
+  };
+  ($this:ident, source = $source:expr) => {
+    fn template(&$this) -> Vec<(String, String)> {
+      vec![($this.id().to_string(), $source)]
     }
   };
-  (source = $source:expr, fragments = { $($name:literal => $fragment:expr),+ $(,)? }) => {
+  (templates = $templates:expr) => {
     fn template(&self) -> Vec<(String, String)> {
-      let id = self.id();
-      vec![
-        (id.to_string(), ($source).to_string()),
-        $((format!("{}_{}", id, $name), ($fragment).to_string()),)+
-      ]
+      ($templates).registrations(self.id().as_str())
+    }
+
+    fn runtime_module_variables() -> &'static [&'static str] {
+      ($templates).variables()
     }
   };
 }

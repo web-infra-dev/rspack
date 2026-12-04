@@ -646,14 +646,11 @@ impl FileReplacements {
       };
     }
 
-    let Some(ResourceParsedData {
+    let ResourceParsedData {
       path: file,
       query,
       fragment,
-    }) = parse_resource(filename)
-    else {
-      return Self::default();
-    };
+    } = parse_resource(filename);
 
     let ext = file
       .extension()

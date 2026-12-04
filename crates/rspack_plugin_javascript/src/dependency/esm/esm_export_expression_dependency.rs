@@ -46,6 +46,7 @@ pub struct ESMExportExpressionDependency {
   prefix: String,
   declaration: Option<DeclarationId>,
   const_value: Option<ConstValue>,
+  this_free: bool,
   loc: Option<DependencyLocation>,
 }
 
@@ -56,6 +57,7 @@ impl ESMExportExpressionDependency {
     prefix: String,
     declaration: Option<DeclarationId>,
     const_value: Option<ConstValue>,
+    this_free: bool,
     loc: Option<DependencyLocation>,
   ) -> Self {
     Self {
@@ -64,9 +66,14 @@ impl ESMExportExpressionDependency {
       range_stmt,
       declaration,
       const_value,
+      this_free,
       prefix,
       loc,
     }
+  }
+
+  pub(crate) fn clear_this_free(&mut self) {
+    self.this_free = false;
   }
 }
 
@@ -97,6 +104,7 @@ impl Dependency for ESMExportExpressionDependency {
           .const_value
           .as_ref()
           .and_then(|const_value| const_value.as_inlinable().cloned()),
+        this_free: self.this_free.then_some(true),
         ..Default::default()
       })]),
       priority: Some(1),
