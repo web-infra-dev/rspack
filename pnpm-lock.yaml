@@ -383,8 +383,8 @@ catalogs:
       specifier: 9.0.0
       version: 9.0.0
     emnapi:
-      specifier: 2.0.0-beta.5
-      version: 2.0.0-beta.5
+      specifier: 2.0.0-beta.3
+      version: 2.0.0-beta.3
     enhanced-resolve:
       specifier: 5.27.2
       version: 5.27.2
@@ -698,7 +698,7 @@ importers:
         version: 2.0.0-beta.3
       '@napi-rs/cli':
         specifier: 'catalog:'
-        version: 3.10.12(@emnapi/core@2.0.0-beta.3)(@emnapi/runtime@2.0.0-beta.3)(@types/node@20.19.43)(emnapi@2.0.0-beta.5)(supports-color@8.1.1)
+        version: 3.10.12(@emnapi/core@2.0.0-beta.3)(@emnapi/runtime@2.0.0-beta.3)(@types/node@20.19.43)(emnapi@2.0.0-beta.3)(supports-color@8.1.1)
       '@napi-rs/wasm-runtime':
         specifier: 'catalog:'
         version: 1.2.7(@emnapi/core@2.0.0-beta.3)(@emnapi/runtime@2.0.0-beta.3)
@@ -707,7 +707,7 @@ importers:
         version: 20.19.43
       emnapi:
         specifier: 'catalog:'
-        version: 2.0.0-beta.5(node-addon-api@7.1.1)
+        version: 2.0.0-beta.3(node-addon-api@7.1.1)
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
@@ -765,13 +765,13 @@ importers:
         version: 2.0.0-beta.3
       '@napi-rs/cli':
         specifier: 'catalog:'
-        version: 3.10.12(@emnapi/core@2.0.0-beta.3)(@emnapi/runtime@2.0.0-beta.3)(@types/node@20.19.43)(emnapi@2.0.0-beta.5)(supports-color@8.1.1)
+        version: 3.10.12(@emnapi/core@2.0.0-beta.3)(@emnapi/runtime@2.0.0-beta.3)(@types/node@20.19.43)(emnapi@2.0.0-beta.3)(supports-color@8.1.1)
       '@napi-rs/wasm-runtime':
         specifier: 'catalog:'
         version: 1.2.7(@emnapi/core@2.0.0-beta.3)(@emnapi/runtime@2.0.0-beta.3)
       emnapi:
         specifier: 'catalog:'
-        version: 2.0.0-beta.5(node-addon-api@7.1.1)
+        version: 2.0.0-beta.3(node-addon-api@7.1.1)
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
@@ -5460,8 +5460,8 @@ packages:
   elliptic@6.6.1:
     resolution: {integrity: sha512-RaddvvMatK2LJHqFJ+YA4WysVN5Ita9E35botqIYspQ4TkRAlCicdzKOjlyv/1Za5RyTNn7di//eEV0uTAfe3g==}
 
-  emnapi@2.0.0-beta.5:
-    resolution: {integrity: sha512-ur3XijK1GgkdDGWLBtbVzZa029/hZ6Vy8JGUzrl/PpsmZ6GsCHiqZmRjC5pycQ+D77w/ut5f7O5XVaduf7rj3Q==}
+  emnapi@2.0.0-beta.3:
+    resolution: {integrity: sha512-Qf19h1+9LJgSYHMnQ2Us11AlAH9OaRlg9d3LBrP+4VirfbTcy3W9+muJUPFmmKx8K5kqfS58XuYY9wAJJXIAzQ==}
     peerDependencies:
       node-addon-api: '>= 6.1.0'
     peerDependenciesMeta:
@@ -9269,7 +9269,7 @@ snapshots:
       '@module-federation/runtime': 2.9.5
       '@module-federation/sdk': 2.9.5
 
-  '@napi-rs/cli@3.10.12(@emnapi/core@2.0.0-beta.3)(@emnapi/runtime@2.0.0-beta.3)(@types/node@20.19.43)(emnapi@2.0.0-beta.5)(supports-color@8.1.1)':
+  '@napi-rs/cli@3.10.12(@emnapi/core@2.0.0-beta.3)(@emnapi/runtime@2.0.0-beta.3)(@types/node@20.19.43)(emnapi@2.0.0-beta.3)(supports-color@8.1.1)':
     dependencies:
       '@inquirer/prompts': 8.7.5(@types/node@20.19.43)
       '@napi-rs/cross-toolchain': 1.0.5(supports-color@8.1.1)
@@ -9286,7 +9286,7 @@ snapshots:
     optionalDependencies:
       '@emnapi/core': 2.0.0-beta.3
       '@emnapi/runtime': 2.0.0-beta.3
-      emnapi: 2.0.0-beta.5(node-addon-api@7.1.1)
+      emnapi: 2.0.0-beta.3(node-addon-api@7.1.1)
     transitivePeerDependencies:
       - '@napi-rs/cross-toolchain-arm64-target-aarch64'
       - '@napi-rs/cross-toolchain-arm64-target-armv7'
@@ -12016,7 +12016,7 @@ snapshots:
       minimalistic-assert: 1.0.1
       minimalistic-crypto-utils: 1.0.1
 
-  emnapi@2.0.0-beta.5(node-addon-api@7.1.1):
+  emnapi@2.0.0-beta.3(node-addon-api@7.1.1):
     optionalDependencies:
       node-addon-api: 7.1.1
 

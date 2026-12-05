@@ -86,7 +86,7 @@ catalog:
   'csv-stringify': '^6.9.0'
   'date-fns': '^4.4.0'
   'diff': '9.0.0'
-  'emnapi': '2.0.0-beta.5'
+  'emnapi': '2.0.0-beta.3'
   'enhanced-resolve': '5.27.2'
   'es5-ext': '^0.10.64'
   'execa': '^10.2.1'
