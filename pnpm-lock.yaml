@@ -485,8 +485,8 @@ catalogs:
       specifier: 0.8.1
       version: 0.8.1
     playwright:
-      specifier: 1.65.1
-      version: 1.65.1
+      specifier: 1.65.2
+      version: 1.65.2
     postcss:
       specifier: ^8.5.33
       version: 8.5.33
@@ -1134,7 +1134,7 @@ importers:
         version: 0.12.6(@module-federation/runtime-tools@2.9.4)(core-js@3.51.0)(jsdom@31.0.1)
       '@rstest/playwright':
         specifier: 'catalog:'
-        version: 0.12.6(@rstest/core@0.12.6)(playwright@1.65.1)
+        version: 0.12.6(@rstest/core@0.12.6)(playwright@1.65.2)
       '@swc/helpers':
         specifier: 'catalog:'
         version: 0.5.24
@@ -1155,7 +1155,7 @@ importers:
         version: 11.4.1
       playwright:
         specifier: 'catalog:'
-        version: 1.65.1
+        version: 1.65.2
       postcss:
         specifier: 'catalog:'
         version: 8.5.33
@@ -1200,10 +1200,10 @@ importers:
         version: 0.12.6(@module-federation/runtime-tools@2.9.4)(core-js@3.51.0)(jsdom@31.0.1)
       '@rstest/playwright':
         specifier: 'catalog:'
-        version: 0.12.6(@rstest/core@0.12.6)(playwright@1.65.1)
+        version: 0.12.6(@rstest/core@0.12.6)(playwright@1.65.2)
       playwright:
         specifier: 'catalog:'
-        version: 1.65.1
+        version: 1.65.2
       rstack:
         specifier: 'catalog:'
         version: 0.9.5(@microsoft/api-extractor@7.60.2)(@module-federation/runtime-tools@2.9.4)(@rspress/core@2.1.5)(core-js@3.51.0)(jiti@2.7.0)(jsdom@31.0.1)(typescript@6.0.3)
@@ -6761,13 +6761,13 @@ packages:
     resolution: {integrity: sha512-NPE8TDbzl/3YQYY7CSS228s3g2ollTFnc+Qi3tqmqJp9Vg2ovUpixcJEo2HJScN2Ez+kEaal6y70c0ehqJBJeA==}
     engines: {node: '>=10'}
 
-  playwright-core@1.65.1:
-    resolution: {integrity: sha512-hqPpz7blSMPxWVdoeE1yiBSzXsKiVOd2k+kjCvmUywD2GPO2Dd9HfcWnq9NN0GHbNZDFgZ9JfBFr+X5/BLo0qw==}
+  playwright-core@1.65.2:
+    resolution: {integrity: sha512-aHu9F46Mx5ha9iiB+VLZMUUtex3PBw4am9MHptc0IXaJhz++6YXsH96eEyThwCwMkIUiB8TdZcwXqnb3xKDzmA==}
     engines: {node: '>=20'}
     hasBin: true
 
-  playwright@1.65.1:
-    resolution: {integrity: sha512-vJ1FuoOrNwOKHUIVEvSt3jT1L+wjjDpwhwIstKtfvTh8XIG4FG4bIFuvNdMxi81LGfAhUgUZleVFaOLY4RIUUw==}
+  playwright@1.65.2:
+    resolution: {integrity: sha512-Bfg9lfUnqknFzjWrvz2GMckl656TWYwDHiR+T8MQK1V+Sp1D+ODuxpcsnMQ31BYH+LBiKs6kXRMInesqO8F41w==}
     engines: {node: '>=20'}
     hasBin: true
 
@@ -10059,10 +10059,10 @@ snapshots:
       - '@module-federation/runtime-tools'
       - core-js
 
-  '@rstest/playwright@0.12.6(@rstest/core@0.12.6)(playwright@1.65.1)':
+  '@rstest/playwright@0.12.6(@rstest/core@0.12.6)(playwright@1.65.2)':
     dependencies:
       '@rstest/core': 0.12.6(@module-federation/runtime-tools@2.9.4)(core-js@3.51.0)(jsdom@31.0.1)
-      playwright: 1.65.1
+      playwright: 1.65.2
 
   '@rushstack/node-core-library@5.25.3(@types/node@20.19.43)':
     dependencies:
@@ -13542,11 +13542,11 @@ snapshots:
     dependencies:
       find-up: 5.0.0
 
-  playwright-core@1.65.1: {}
+  playwright-core@1.65.2: {}
 
-  playwright@1.65.1:
+  playwright@1.65.2:
     dependencies:
-      playwright-core: 1.65.1
+      playwright-core: 1.65.2
 
   points-on-curve@0.2.0: {}
 
