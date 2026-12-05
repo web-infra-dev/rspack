@@ -37,6 +37,9 @@ use crate::{
 static REGEX_IS_MODULES: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(r"\.module(s)?\.[^.]+$").expect("Invalid regex"));
 
+pub(crate) const CSS_CONCATENATION_BAILOUT_REASON: &str =
+  "CSS module is not configured with exportsOnly or exportType";
+
 pub(crate) static CSS_MODULE_SOURCE_TYPE_LIST: &[SourceType; 1] = &[SourceType::Css];
 
 pub(crate) static CSS_MODULE_AND_JS_SOURCE_TYPE_LIST: &[SourceType; 2] =
@@ -298,7 +301,7 @@ impl ParserAndGenerator for CssParserAndGenerator {
     let build_info = module.build_info();
     let export_type = self.effective_export_type(&build_info);
     if !self.exports_only && export_type.is_none() {
-      return Some("CSS module is not configured with exportsOnly or exportType".into());
+      return Some(CSS_CONCATENATION_BAILOUT_REASON.into());
     }
 
     if export_type == Some(CssExportType::Style)

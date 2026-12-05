@@ -417,14 +417,14 @@ impl<'a> ConcatenationBindingResolver<'a> {
           }
         }
 
-        if info.namespace_export_symbol.is_some() {
+        if info.namespace_export_symbol.is_some()
+          && let Some(used_name) = used_name
+        {
           return ConcatenationBindingPlan {
             info_id: info.module,
             export_name,
             reexport_deferred: None,
-            target: ConcatenationBindingTarget::NamespaceExport(
-              used_name.expect("should have export name"),
-            ),
+            target: ConcatenationBindingTarget::NamespaceExport(used_name),
           };
         }
 
