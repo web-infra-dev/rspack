@@ -1424,7 +1424,12 @@ impl Module for ContextModule {
     ))
   }
 
-  async fn prepare_for_cache(
+  fn restore_build_result(&mut self, build_result: Arc<ModuleBuildResult>) {
+    self.resolve_dependencies = None;
+    self.build_result.set_built(build_result);
+  }
+
+  async fn prepare_build_cache(
     &self,
     file_system_info: &FileSystemInfo,
     build_start_time: u64,

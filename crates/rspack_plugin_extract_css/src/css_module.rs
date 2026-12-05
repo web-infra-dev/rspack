@@ -3,7 +3,7 @@ use std::sync::Arc;
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::Identifier;
 use rspack_core::{
-  BoxModule, BuildContext, CodeGenerationResultBuilder, Compilation, CompilerOptions,
+  BoxModule, BuildContext, CodeGenerationResultBuilder, Compilation, CompilerOptions, Etag,
   FactoryMetaStore, Module, ModuleBuildResultState, ModuleCodeGenerationContext, ModuleExt,
   ModuleFactory, ModuleFactoryCreateData, ModuleFactoryResult, ModuleGraph, ModuleLayer,
   NeedBuildContext, RuntimeSpec, SourceType, impl_module_state, module_update_hash,
@@ -50,6 +50,9 @@ impl CssModule {
     )
     .into();
 
+    let mut build_result = ModuleBuildResultState::default();
+    build_result.get_mut().build_info_mut().strict = true;
+
     Self {
       identifier: dep.identifier.clone(),
       content: dep.content.clone(),
@@ -61,7 +64,7 @@ impl CssModule {
       source_map: dep.source_map.clone(),
       identifier_index: dep.identifier_index,
       factory_meta: Default::default(),
-      build_result: ModuleBuildResultState::default(),
+      build_result,
       identifier__,
     }
   }
@@ -148,18 +151,23 @@ impl Module for CssModule {
     false
   }
 
+  fn build_cache_etag(&self, options: &CompilerOptions) -> Option<Etag> {
+    let mut hasher = RspackHasher::from(&options.output);
+    self.content.hash(&mut hasher);
+    self.source_map.hash(&mut hasher);
+    self.css_layer.hash(&mut hasher);
+    self.supports.hash(&mut hasher);
+    self.media.hash(&mut hasher);
+    self.module_layer.hash(&mut hasher);
+    self._context.hash(&mut hasher);
+    Some(Etag::from(
+      hasher.digest(&options.output.hash_digest).encoded(),
+    ))
+  }
+
   async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {
-    if context.force_build {
-      return Ok(true);
-    }
     let build_info = context.build_result.build_info();
-    let Some(cached_hash) = &build_info.hash else {
-      return Ok(true);
-    };
-    if !build_info.cacheable {
-      return Ok(true);
-    }
-    Ok(cached_hash != &self.compute_hash(context.compiler_options))
+    Ok(context.force_build || !build_info.cacheable || build_info.hash.is_none())
   }
 
   async fn build(
@@ -168,10 +176,7 @@ impl Module for CssModule {
     _compilation: Option<&Compilation>,
   ) -> Result<BoxModule> {
     let hash = self.compute_hash(&build_context.compiler_options);
-    let build_info = self.build_result.get_mut().build_info_mut();
-    build_info.cacheable = true;
-    build_info.strict = true;
-    build_info.hash = Some(hash);
+    self.build_result.get_mut().build_info_mut().hash = Some(hash);
     Ok(BoxModule::new(self))
   }
 

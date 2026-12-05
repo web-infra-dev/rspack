@@ -138,6 +138,14 @@ pub fn impl_runtime_module(
 
       fn set_factory_meta(&self, v: ::rspack_core::FactoryMeta) {}
 
+      fn build_result(&self) -> &::std::sync::Arc<::rspack_core::ModuleBuildResult> {
+        unreachable!()
+      }
+
+      fn build_result_state_mut(&mut self) -> &mut ::rspack_core::ModuleBuildResultState {
+        unreachable!()
+      }
+
       async fn code_generation(
         &self,
         code_generation_context: &mut ::rspack_core::ModuleCodeGenerationContext,

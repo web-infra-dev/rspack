@@ -5,10 +5,10 @@ use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::Identifier;
 use rspack_core::{
   AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, CodeGenerationResultBuilder,
-  Compilation, Context, DependenciesBlock, DependenciesBlockData, FactoryMetaStore,
-  LibIdentOptions, Module, ModuleBuildResultState, ModuleCodeGenerationContext, ModuleGraph,
-  ModuleIdentifier, ModuleType, NeedBuildContext, RuntimeGlobals, RuntimeSpec, SourceType,
-  impl_module_state, module_update_hash, runtime_mode::RuntimeMode,
+  Compilation, CompilerOptions, Context, DependenciesBlock, DependenciesBlockData, Etag,
+  FactoryMetaStore, LibIdentOptions, Module, ModuleBuildResultState, ModuleCodeGenerationContext,
+  ModuleGraph, ModuleIdentifier, ModuleType, NeedBuildContext, RuntimeGlobals, RuntimeSpec,
+  SourceType, impl_module_state, module_update_hash, runtime_mode::RuntimeMode,
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHashDigest, RspackHasher};
@@ -123,6 +123,10 @@ impl Module for ProvideSharedModule {
 
   fn lib_ident(&self, _options: LibIdentOptions) -> Option<Cow<'_, str>> {
     Some(self.lib_ident.as_str().into())
+  }
+
+  fn build_cache_etag(&self, _options: &CompilerOptions) -> Option<Etag> {
+    Some(Etag::new(if self.eager { "1" } else { "0" }))
   }
 
   async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {

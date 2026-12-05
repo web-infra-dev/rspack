@@ -6,6 +6,7 @@ use rspack_core::{
   DependencyType, ImportAttributes, ImportPhase, ModuleDependency, ModuleLayer, Resolve,
 };
 use rspack_error::Diagnostic;
+use rspack_hash::{RspackHash, RspackHasher};
 use rspack_paths::InternedPathSet;
 
 #[cacheable]
@@ -22,6 +23,28 @@ pub struct DependencyOptions {
   pub context_dependencies: InternedPathSet,
   pub missing_dependencies: InternedPathSet,
   pub diagnostics: Vec<Diagnostic>,
+}
+
+impl DependencyOptions {
+  pub fn hash_for_cache(&self, hasher: &mut RspackHasher) {
+    self.request.hash(hasher);
+    self.phase.as_str().hash(hasher);
+    if let Some(attributes) = &self.attributes {
+      true.hash(hasher);
+      let mut entries: Vec<_> = attributes.iter().collect();
+      entries.sort_unstable();
+      entries.hash(hasher);
+    } else {
+      false.hash(hasher);
+    }
+    self.issuer.hash(hasher);
+    self.issuer_layer.hash(hasher);
+    std::hash::Hash::hash(&self.resolve_options, hasher);
+    self.file_dependencies.hash(hasher);
+    self.context_dependencies.hash(hasher);
+    self.missing_dependencies.hash(hasher);
+    self.diagnostics.is_empty().hash(hasher);
+  }
 }
 
 #[cacheable]

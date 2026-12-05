@@ -67,6 +67,7 @@ impl PassExt for BuildModuleGraphPhasePass {
         .store_pending(
           &compilation.build_module_graph_artifact,
           &compilation.file_system_info,
+          &compilation.options,
         )
         .await?;
     }

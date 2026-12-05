@@ -63,11 +63,9 @@ impl Task<TaskContext> for BuildTask {
       )
       .await?;
 
-    let mut result = module.build(build_context, None).await?;
+    let result = module.build(build_context, None).await?;
 
-    if let Some((module_build_cache, build_start_time)) = pending_cache
-      && result.build_result_state_mut().is_some()
-    {
+    if let Some((module_build_cache, build_start_time)) = pending_cache {
       module_build_cache.mark_pending(result.identifier(), build_start_time);
     }
 

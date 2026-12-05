@@ -4,8 +4,8 @@ use rspack_collections::IdentifierDashMap;
 use rspack_error::{Result, ToStringResultToRspackResultExt};
 
 use crate::{
-  BoxModule, BuildContext, BuildModuleGraphArtifact, FileSystemInfo, ModuleBuildResult,
-  ModuleIdentifier, NeedBuildContext,
+  BoxModule, BuildContext, BuildModuleGraphArtifact, CompilerOptions, FileSystemInfo,
+  ModuleBuildResult, ModuleIdentifier, NeedBuildContext,
   new_cache::{CacheFacade, CacheValue},
 };
 
@@ -46,9 +46,10 @@ impl ModuleBuildCache {
     }
 
     let identifier = module.identifier();
+    let etag = module.build_cache_etag(&build_context.compiler_options);
     let Some(result) = self
       .cache
-      .get::<ModuleBuildResult>(identifier.as_str(), None)
+      .get::<ModuleBuildResult>(identifier.as_str(), etag)
     else {
       return Ok(false);
     };
@@ -64,10 +65,7 @@ impl ModuleBuildCache {
     {
       return Ok(false);
     }
-    let Some(state) = module.build_result_state_mut() else {
-      return Ok(false);
-    };
-    state.set_built(result.into_arc());
+    module.restore_build_result(result.into_arc());
 
     self.cache.record_reuse();
     Ok(true)
@@ -78,6 +76,7 @@ impl ModuleBuildCache {
     &self,
     artifact: &BuildModuleGraphArtifact,
     file_system_info: &FileSystemInfo,
+    compiler_options: &CompilerOptions,
   ) -> Result<()> {
     let pending = self
       .pending
@@ -90,16 +89,23 @@ impl ModuleBuildCache {
     let prepared_modules = rspack_parallel::scope::<_, Result<_>>(|token| {
       for (module_identifier, build_start_time) in pending {
         // SAFETY: the scope is awaited before the module graph is mutated.
-        let task = unsafe { token.used((module_graph, file_system_info)) };
-        task.spawn(move |(module_graph, file_system_info)| async move {
-          let Some(module) = module_graph.module_by_identifier(&module_identifier) else {
-            return Ok(None);
-          };
-          module
-            .prepare_for_cache(file_system_info, build_start_time)
-            .await?;
-          Ok(Some((module_identifier, Arc::clone(module.build_result()))))
-        });
+        let task = unsafe { token.used((module_graph, file_system_info, compiler_options)) };
+        task.spawn(
+          move |(module_graph, file_system_info, compiler_options)| async move {
+            let Some(module) = module_graph.module_by_identifier(&module_identifier) else {
+              return Ok(None);
+            };
+            module
+              .prepare_build_cache(file_system_info, build_start_time)
+              .await?;
+            let etag = module.build_cache_etag(compiler_options);
+            Ok(Some((
+              module_identifier,
+              etag,
+              Arc::clone(module.build_result()),
+            )))
+          },
+        );
       }
     })
     .await
@@ -107,12 +113,12 @@ impl ModuleBuildCache {
     .map(|result| result.to_rspack_result().and_then(|result| result))
     .collect::<Result<Vec<_>>>()?;
 
-    for (module_identifier, build_result) in prepared_modules.into_iter().flatten() {
+    for (module_identifier, etag, build_result) in prepared_modules.into_iter().flatten() {
       build_result.freeze_build_info();
       build_result.freeze_build_meta();
       self.cache.store(
         module_identifier.as_str(),
-        None,
+        etag,
         CacheValue::from(build_result),
       );
     }

@@ -34,13 +34,15 @@ impl RawModule {
     readable_identifier: String,
     runtime_requirements: RuntimeGlobals,
   ) -> Self {
+    let mut build_result = ModuleBuildResultState::default();
+    build_result.get_mut().build_info_mut().strict = true;
     Self {
       source_str,
       identifier,
       readable_identifier,
       runtime_requirements,
       factory_meta: Default::default(),
-      build_result: ModuleBuildResultState::default(),
+      build_result,
     }
   }
 }
@@ -120,17 +122,14 @@ impl Module for RawModule {
   }
 
   async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {
-    Ok(context.force_build)
+    Ok(context.force_build || !context.build_result.build_info().cacheable)
   }
 
   async fn build(
-    mut self: Box<Self>,
+    self: Box<Self>,
     _build_context: Arc<BuildContext>,
     _compilation: Option<&Compilation>,
   ) -> Result<BoxModule> {
-    let build_info = self.build_result.get_mut().build_info_mut();
-    build_info.cacheable = true;
-    build_info.strict = true;
     Ok(BoxModule::new(self))
   }
 }

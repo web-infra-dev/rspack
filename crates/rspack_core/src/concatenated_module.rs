@@ -525,7 +525,7 @@ impl ConcatenatedModule {
       modules,
       runtime,
       cached_source_sizes: SourceSizeCache::default(),
-      build_result: ModuleBuildResultState::Building(Arc::new(build_result)),
+      build_result: ModuleBuildResultState::Unbuilt(Arc::new(build_result)),
     }
   }
 
@@ -706,8 +706,8 @@ impl Module for ConcatenatedModule {
     self.build_result.get()
   }
 
-  fn build_result_state_mut(&mut self) -> Option<&mut ModuleBuildResultState> {
-    Some(&mut self.build_result)
+  fn build_result_state_mut(&mut self) -> &mut ModuleBuildResultState {
+    &mut self.build_result
   }
 
   fn source_types(&self, _module_graph: &ModuleGraph) -> &[SourceType] {

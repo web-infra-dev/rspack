@@ -2,7 +2,7 @@ use std::{
   any::Any,
   borrow::Cow,
   fmt::{Debug, Display, Formatter},
-  sync::{Arc, LazyLock, Weak},
+  sync::{Arc, Weak},
 };
 
 use async_trait::async_trait;
@@ -32,7 +32,7 @@ use crate::{
   LoaderCache, ModuleCodeTemplate, ModuleGraph, ModuleGraphCacheArtifact, ModuleLayer,
   ModuleOptions, ModuleType, OptimizationBailoutItem, Resolve, ResolverFactory, RuntimeSpec,
   SharedPluginDriver, SideEffectsStateArtifact, Snapshot, SourceType, TypeReexportPresenceMode,
-  dependencies_block::dependencies_block_update_hash, get_target,
+  dependencies_block::dependencies_block_update_hash, get_target, new_cache::Etag,
   value_cache_versions::ValueCacheVersions,
 };
 
@@ -115,38 +115,30 @@ impl ModuleBuildResult {
   }
 }
 
-static EMPTY_BUILD_RESULT: LazyLock<Arc<ModuleBuildResult>> = LazyLock::new(|| {
-  let result = ModuleBuildResult::default();
-  result.build_info.freeze();
-  result.build_meta.freeze();
-  Arc::new(result)
-});
-
 /// Lifecycle state of a module's build result across factory setup, build, and cache sharing.
 #[cacheable]
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub enum ModuleBuildResultState {
-  #[default]
-  Unbuilt,
-  Building(Arc<ModuleBuildResult>),
+  Unbuilt(Arc<ModuleBuildResult>),
   Built(Arc<ModuleBuildResult>),
+}
+
+impl Default for ModuleBuildResultState {
+  fn default() -> Self {
+    Self::Unbuilt(Arc::default())
+  }
 }
 
 impl ModuleBuildResultState {
   pub fn get(&self) -> &Arc<ModuleBuildResult> {
     match self {
-      Self::Unbuilt => &EMPTY_BUILD_RESULT,
-      Self::Building(build_result) | Self::Built(build_result) => build_result,
+      Self::Unbuilt(build_result) | Self::Built(build_result) => build_result,
     }
   }
 
   pub fn get_mut(&mut self) -> &mut ModuleBuildResult {
-    if matches!(self, Self::Unbuilt) {
-      *self = Self::Building(Arc::default());
-    }
     match self {
-      Self::Unbuilt => unreachable!(),
-      Self::Building(build_result) | Self::Built(build_result) => Arc::get_mut(build_result)
+      Self::Unbuilt(build_result) | Self::Built(build_result) => Arc::get_mut(build_result)
         .expect("module build result must be uniquely owned before publishing"),
     }
   }
@@ -154,15 +146,14 @@ impl ModuleBuildResultState {
   pub fn built(&self) -> Option<&Arc<ModuleBuildResult>> {
     match self {
       Self::Built(build_result) => Some(build_result),
-      _ => None,
+      Self::Unbuilt(_) => None,
     }
   }
 
   pub fn finish(&mut self) {
-    *self = match std::mem::take(self) {
-      Self::Unbuilt => Self::Built(Arc::default()),
-      Self::Building(build_result) | Self::Built(build_result) => Self::Built(build_result),
-    };
+    if let Self::Unbuilt(build_result) = self {
+      *self = Self::Built(Arc::clone(build_result));
+    }
   }
 
   pub fn set_built(&mut self, build_result: Arc<ModuleBuildResult>) {
@@ -859,19 +850,16 @@ pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
 
   fn set_factory_meta(&self, factory_meta: FactoryMeta);
 
-  fn build_result(&self) -> &Arc<ModuleBuildResult> {
-    &EMPTY_BUILD_RESULT
-  }
+  fn build_result(&self) -> &Arc<ModuleBuildResult>;
 
-  fn build_result_state_mut(&mut self) -> Option<&mut ModuleBuildResultState> {
-    None
-  }
+  fn build_result_state_mut(&mut self) -> &mut ModuleBuildResultState;
 
   fn build_result_mut(&mut self) -> &mut ModuleBuildResult {
-    self
-      .build_result_state_mut()
-      .expect("module does not have a build result")
-      .get_mut()
+    self.build_result_state_mut().get_mut()
+  }
+
+  fn restore_build_result(&mut self, build_result: Arc<ModuleBuildResult>) {
+    self.build_result_state_mut().set_built(build_result);
   }
 
   fn build_info(&self) -> crate::FreezeReadGuard<'_, BuildInfo> {
@@ -988,6 +976,11 @@ pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
     ConnectionState::Active(true)
   }
 
+  /// Returns a cache validation token derived from build inputs not encoded in `identifier()`.
+  fn build_cache_etag(&self, _options: &CompilerOptions) -> Option<Etag> {
+    None
+  }
+
   /// Checks cached build state against fresh factory inputs without updating the cached result.
   /// Returning true rejects the cached build result and builds the factory-created module instead.
   async fn need_build(&self, _context: &NeedBuildContext<'_>) -> Result<bool> {
@@ -995,7 +988,7 @@ pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
   }
 
   /// Prepare module-specific validity data before build information is frozen and cached.
-  async fn prepare_for_cache(
+  async fn prepare_build_cache(
     &self,
     _file_system_info: &FileSystemInfo,
     _build_start_time: u64,
@@ -1203,9 +1196,7 @@ impl BoxModule {
     compilation: Option<&Compilation>,
   ) -> Result<BoxModule> {
     let mut module = self.0.build(build_context, compilation).await?;
-    if let Some(state) = module.build_result_state_mut() {
-      state.finish();
-    }
+    module.build_result_state_mut().finish();
     Ok(module)
   }
 }
@@ -1289,8 +1280,8 @@ macro_rules! impl_module_state {
       self.build_result.get()
     }
 
-    fn build_result_state_mut(&mut self) -> Option<&mut $crate::ModuleBuildResultState> {
-      Some(&mut self.build_result)
+    fn build_result_state_mut(&mut self) -> &mut $crate::ModuleBuildResultState {
+      &mut self.build_result
     }
   };
 }
@@ -1377,6 +1368,14 @@ mod test {
         }
 
         fn set_factory_meta(&self, _: crate::FactoryMeta) {
+          unreachable!()
+        }
+
+        fn build_result(&self) -> &Arc<crate::ModuleBuildResult> {
+          unreachable!()
+        }
+
+        fn build_result_state_mut(&mut self) -> &mut crate::ModuleBuildResultState {
           unreachable!()
         }
       }

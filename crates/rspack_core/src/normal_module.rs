@@ -379,7 +379,7 @@ impl Module for NormalModule {
     }
 
     let build_info = build_result.build_info();
-    if !build_info.cacheable || build_info.import_phase != self.build_info().import_phase {
+    if !build_info.cacheable {
       return Ok(true);
     }
 
@@ -403,7 +403,7 @@ impl Module for NormalModule {
     ))
   }
 
-  async fn prepare_for_cache(
+  async fn prepare_build_cache(
     &self,
     file_system_info: &FileSystemInfo,
     build_start_time: u64,

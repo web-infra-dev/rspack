@@ -7,8 +7,8 @@ use rspack_hash::RspackHashDigest;
 use crate::{
   BoxDependency, BoxModule, BuildContext, BuildInfo, CodeGenerationResultBuilder, Compilation,
   Context, DependenciesBlock, DependenciesBlockData, FactoryMeta, Module, ModuleBuildResult,
-  ModuleCodeGenerationContext, ModuleExt, ModuleGraph, ModuleIdentifier, ModuleType, RuntimeSpec,
-  SourceType, ValueCacheVersions,
+  ModuleBuildResultState, ModuleCodeGenerationContext, ModuleExt, ModuleGraph, ModuleIdentifier,
+  ModuleType, RuntimeSpec, SourceType, ValueCacheVersions,
 };
 
 #[cacheable]
@@ -64,6 +64,10 @@ impl Module for TempModule {
 
   fn build_result(&self) -> &Arc<ModuleBuildResult> {
     &self.build_result
+  }
+
+  fn build_result_state_mut(&mut self) -> &mut ModuleBuildResultState {
+    unreachable!()
   }
 
   fn source_types(&self, _module_graph: &ModuleGraph) -> &[SourceType] {
