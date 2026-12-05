@@ -14,6 +14,17 @@ function plugin(compiler: Compiler) {
       ]);
       expect(chunkGroups.filter((i) => i.isInitial()).length).toEqual(2);
 
+      for (const chunkGroup of chunkGroups) {
+        expect(
+          chunkGroup.parentsIterable.map((parent) => parent.name).sort(),
+        ).toEqual(
+          chunkGroup
+            .getParents()
+            .map((parent) => parent.name)
+            .sort(),
+        );
+      }
+
       const namedChunkGroups = compilation.namedChunkGroups;
       expect(namedChunkGroups.size).toBe(2);
       expect(namedChunkGroups.has('a')).toBe(true);

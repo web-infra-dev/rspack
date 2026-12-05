@@ -113,6 +113,18 @@ impl ChunkGroup {
   }
 
   #[napi(getter, ts_return_type = "ChunkGroup[]")]
+  pub fn parents_iterable(&self) -> napi::Result<Vec<ChunkGroupWrapper>> {
+    self.with_ref(|compilation, chunk_group| {
+      Ok(
+        chunk_group
+          .parents_iterable()
+          .map(|ukey| ChunkGroupWrapper::new(*ukey, compilation))
+          .collect::<Vec<_>>(),
+      )
+    })
+  }
+
+  #[napi(getter, ts_return_type = "ChunkGroup[]")]
   pub fn children_iterable(&self) -> napi::Result<Vec<ChunkGroupWrapper>> {
     self.with_ref(|compilation, chunk_group| {
       Ok(

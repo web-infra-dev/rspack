@@ -11,6 +11,7 @@ type Entrypoint = {
     request?: string;
     loc?: string | RealDependencyLocation;
   }>;
+  readonly parentsIterable: ChunkGroup[]; // returns the parent chunk groups
   readonly childrenIterable: ChunkGroup[];
   isInitial(): boolean; // whether this chunk group will be loaded on initial page load
   getFiles(): string[]; // the files contained this chunk group
