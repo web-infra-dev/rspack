@@ -1384,24 +1384,7 @@ impl Module for ContextModule {
         .map(ReferencedSpecifier::to_identifier_string)
         .join(", ");
     }
-    if let Some(glob) = self.options.context_options.glob.as_deref() {
-      if let Some(import) = &glob.import {
-        id += " globImport: ";
-        id += import;
-      }
-      if glob.exhaustive {
-        id += " globExhaustive";
-      }
-      append_context_identifier(
-        &mut id,
-        &self.options.context_options.pattern,
-        glob,
-        " context: ",
-      );
-      if !glob.case_sensitive {
-        id += " globCaseInsensitive";
-      }
-    }
+    append_glob_options(&mut id, &self.options.context_options, ' ');
     Some(Cow::Owned(id))
   }
 
@@ -1635,24 +1618,7 @@ fn create_identifier(options: &ContextModuleOptions, resource: Option<&str>) -> 
       .map(ReferencedSpecifier::to_identifier_string)
       .join(", ");
   }
-  if let Some(glob) = options.context_options.glob.as_deref() {
-    if let Some(import) = &glob.import {
-      id += "|globImport: ";
-      id += import;
-    }
-    if glob.exhaustive {
-      id += "|globExhaustive";
-    }
-    append_context_identifier(
-      &mut id,
-      &options.context_options.pattern,
-      glob,
-      "|context: ",
-    );
-    if !glob.case_sensitive {
-      id += "|globCaseInsensitive";
-    }
-  }
+  append_glob_options(&mut id, &options.context_options, '|');
 
   if let Some(GroupOptions::ChunkGroup(group)) = &options.context_options.group_options {
     if let Some(chunk_name) = &group.name {
@@ -1691,18 +1657,28 @@ fn create_identifier(options: &ContextModuleOptions, resource: Option<&str>) -> 
   id.into()
 }
 
-fn append_context_identifier(
-  id: &mut String,
-  pattern: &ContextModulePattern,
-  glob: &ContextGlobOptions,
-  prefix: &str,
-) {
-  if !matches!(pattern, ContextModulePattern::Glob(_)) {
-    return;
-  }
-  let Some(context) = context_identifier(&glob.compiler_context, &glob.context) else {
+fn append_glob_options(id: &mut String, options: &ContextOptions, separator: char) {
+  let Some(glob) = &options.glob else {
     return;
   };
-  id.push_str(prefix);
-  id.push_str(&context);
+  if let Some(import) = &glob.import {
+    id.push(separator);
+    id.push_str("globImport: ");
+    id.push_str(import);
+  }
+  if glob.exhaustive {
+    id.push(separator);
+    id.push_str("globExhaustive");
+  }
+  if matches!(options.pattern, ContextModulePattern::Glob(_))
+    && let Some(context) = context_identifier(&glob.compiler_context, &glob.context)
+  {
+    id.push(separator);
+    id.push_str("context: ");
+    id.push_str(&context);
+  }
+  if !glob.case_sensitive {
+    id.push(separator);
+    id.push_str("globCaseInsensitive");
+  }
 }
