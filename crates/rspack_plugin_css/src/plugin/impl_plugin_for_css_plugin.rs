@@ -443,18 +443,22 @@ async fn runtime_requirements_in_tree(
   // The link runtime is only used by the jsonp and import chunk loading
   // runtimes; other runtimes only get the style-sheet/inject runtimes below.
   if link_runtime_enabled {
-    if all_runtime_requirements.contains(RuntimeGlobals::HAS_CSS_MODULES)
-      && all_runtime_requirements.intersects(
-        RuntimeGlobals::HMR_DOWNLOAD_UPDATE_HANDLERS | RuntimeGlobals::ENSURE_CHUNK_HANDLERS,
-      )
-      || hmr_needs_css_runtime
-    {
+    let has_async_css = all_runtime_requirements
+      .contains(RuntimeGlobals::HAS_CSS_MODULES | RuntimeGlobals::ENSURE_CHUNK_HANDLERS)
+      && CssLoadingRuntimeModule::chunk_has_async_css(
+        compilation,
+        chunk_ukey,
+        all_runtime_requirements,
+      );
+    let has_hmr_css = all_runtime_requirements
+      .contains(RuntimeGlobals::HAS_CSS_MODULES | RuntimeGlobals::HMR_DOWNLOAD_UPDATE_HANDLERS)
+      || hmr_needs_css_runtime;
+
+    if has_async_css || has_hmr_css {
       runtime_requirements_mut.extend(CssLoadingRuntimeModule::get_runtime_requirements_basic());
     }
 
-    if all_runtime_requirements
-      .contains(RuntimeGlobals::HAS_CSS_MODULES | RuntimeGlobals::ENSURE_CHUNK_HANDLERS)
-    {
+    if has_async_css {
       runtime_requirements_mut
         .extend(CssLoadingRuntimeModule::get_runtime_requirements_with_loading());
       if all_runtime_requirements.contains(RuntimeGlobals::PREFETCH_CHUNK_HANDLERS) {
@@ -467,10 +471,7 @@ async fn runtime_requirements_in_tree(
       }
     }
 
-    if all_runtime_requirements
-      .contains(RuntimeGlobals::HAS_CSS_MODULES | RuntimeGlobals::HMR_DOWNLOAD_UPDATE_HANDLERS)
-      || hmr_needs_css_runtime
-    {
+    if has_hmr_css {
       runtime_requirements_mut.extend(CssLoadingRuntimeModule::get_runtime_requirements_with_hmr());
     }
   }

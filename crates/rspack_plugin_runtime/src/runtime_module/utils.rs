@@ -1,8 +1,8 @@
 use std::fmt::Write as _;
 
 use rspack_core::{
-  Chunk, ChunkLoading, ChunkLoadingType, ChunkUkey, Compilation, ConcatenationPart, PathData,
-  RuntimeCodeTemplate, RuntimeVariable, SourceType,
+  Chunk, ChunkGroupByUkey, ChunkLoading, ChunkLoadingType, ChunkUkey, Compilation,
+  ConcatenationPart, PathData, RuntimeCodeTemplate, RuntimeVariable, SourceType,
   chunk_graph_chunk::{ChunkId, ChunkIdSet},
   get_js_chunk_filename_template, get_undo_path,
 };
@@ -103,6 +103,77 @@ pub fn chunk_has_css(chunk: &ChunkUkey, compilation: &Compilation) -> bool {
     .build_chunk_graph_artifact
     .chunk_graph
     .has_chunk_module_by_source_type(chunk, SourceType::Css, compilation.get_module_graph())
+}
+
+// Collect chunks reachable through async chunk groups without excluding chunks that are also
+// present in an initial group. CSS loading can receive these shared chunk ids from import().
+fn get_chunks_in_async_groups(
+  chunk: &Chunk,
+  chunk_group_by_ukey: &ChunkGroupByUkey,
+) -> FxIndexSet<ChunkUkey> {
+  let mut initial_groups = chunk
+    .get_sorted_groups_iter(chunk_group_by_ukey)
+    .copied()
+    .collect::<FxIndexSet<_>>();
+  let mut async_groups = FxIndexSet::default();
+  let mut index = 0;
+
+  while let Some(group_ukey) = initial_groups.get_index(index).copied() {
+    index += 1;
+    let group = chunk_group_by_ukey.expect_get(&group_ukey);
+    for child_ukey in &group.children {
+      let child_group = chunk_group_by_ukey.expect_get(child_ukey);
+      if child_group.is_initial() && !initial_groups.contains(child_ukey) {
+        initial_groups.insert(*child_ukey);
+      } else {
+        async_groups.insert(*child_ukey);
+      }
+    }
+  }
+
+  let mut chunks = FxIndexSet::default();
+  index = 0;
+  while let Some(group_ukey) = async_groups.get_index(index).copied() {
+    index += 1;
+    let group = chunk_group_by_ukey.expect_get(&group_ukey);
+    chunks.extend(group.chunks.iter().copied());
+    async_groups.extend(group.children.iter().copied());
+  }
+
+  chunks
+}
+
+pub fn get_css_chunk_loading_chunks(
+  chunk: &Chunk,
+  compilation: &Compilation,
+  include_entries: bool,
+) -> FxIndexSet<ChunkUkey> {
+  let mut chunks = get_chunks_in_async_groups(
+    chunk,
+    &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
+  );
+  if include_entries {
+    chunks.extend(
+      compilation
+        .build_chunk_graph_artifact
+        .chunk_graph
+        .get_runtime_chunk_dependent_chunks_iterable(
+          &chunk.ukey(),
+          &compilation.build_chunk_graph_artifact.chunk_by_ukey,
+          &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
+        ),
+    );
+  }
+  for entrypoint in chunk.get_all_referenced_async_entrypoints(
+    &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
+  ) {
+    let entrypoint = compilation
+      .build_chunk_graph_artifact
+      .chunk_group_by_ukey
+      .expect_get(&entrypoint);
+    chunks.insert(entrypoint.get_entrypoint_chunk());
+  }
+  chunks
 }
 
 pub async fn get_output_dir(
