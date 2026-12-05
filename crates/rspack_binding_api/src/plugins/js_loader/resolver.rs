@@ -31,12 +31,7 @@ impl Loader<RunnerContext> for JsLoader {
   fn request(&self) -> Cow<'_, str> {
     let path = self.path.as_path().assert_utf8().as_str();
     match self.query.as_deref() {
-      Some(query) => {
-        let mut request = String::with_capacity(path.len() + query.len());
-        request.push_str(path);
-        request.push_str(query);
-        Cow::Owned(request)
-      }
+      Some(query) => Cow::Owned(concat_string!(path, query)),
       None => Cow::Borrowed(path),
     }
   }
