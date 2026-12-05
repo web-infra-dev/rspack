@@ -136,6 +136,7 @@ pub fn ns_member_dep_is_impure(
       if matches!(export_info.provided(), Some(ExportProvided::Unknown) | None) {
         return true;
       }
+      // Follow named re-exports (e.g. ESM `export { bar } from "./cjs"`) to check the target.
       if export_info.target_is_set() && !export_info.target().is_empty() {
         let Some(GetTargetResult::Target(target)) = get_target(
           export_info,
