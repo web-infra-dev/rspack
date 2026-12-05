@@ -2,7 +2,7 @@ const fs = require("fs")
 const path = require("path")
 
 try {
-	import("./module.js");
+	module.exports = import("./module.js");
 } catch (_err) {
 	// Nothing
 }

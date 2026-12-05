@@ -1,11 +1,8 @@
-runtime modules xx KiB 12 modules
+runtime modules xx KiB 10 modules
+orphan modules xx bytes [orphan] 4 modules
 cacheable modules xx bytes
   ./index.js xx bytes [built] [code generated]
   ./chunk.js xx bytes [built] [code generated] [2 warnings]
-  ./chunk-a.js xx bytes [built] [code generated]
-  ./chunk-b.js xx bytes [built] [code generated]
-  ./chunk-c.js xx bytes [built] [code generated]
-  ./chunk-d.js xx bytes [built] [code generated]
 
 WARNING in ./chunk.js
   ⚠ Module parse warning:

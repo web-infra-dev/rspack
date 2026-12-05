@@ -645,6 +645,15 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
       parser.add_warning(error.into());
     }
 
+    if !is_statical
+      && !phase.is_source()
+      && exports.is_none()
+      && import_then.is_none()
+      && parser.is_unused_dynamic_import(import_call_span)
+    {
+      exports = Some(vec![]);
+    }
+
     let attributes = get_attributes_from_import_expr(parser.ast.ast, node);
     let param = parser.evaluate_expression(dyn_imported);
 

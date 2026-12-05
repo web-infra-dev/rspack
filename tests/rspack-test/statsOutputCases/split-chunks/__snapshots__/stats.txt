@@ -31,33 +31,33 @@ default:
 
 all-chunks:
   Entrypoint main xx KiB = all-chunks/main.js
-  Entrypoint a xx KiB = all-chunks/a.js
-  Entrypoint b xx bytes = all-chunks/b.js
-  Entrypoint c xx bytes = all-chunks/c.js
+  Entrypoint a xx KiB = all-chunks/async-a.js xx bytes all-chunks/a.js xx KiB
+  Entrypoint b xx KiB = all-chunks/async-b.js xx bytes all-chunks/b.js xx KiB
+  Entrypoint c xx KiB = all-chunks/async-c.js xx bytes all-chunks/c.js xx KiB
   chunk (runtime: a, main) all-chunks/async-g.js (async-g) xx bytes <{341}> <{724}> [rendered]
     > ./g ./a.js 6:1-48
     ./g.js xx bytes [built] [code generated]
-  chunk (runtime: a) all-chunks/a.js (a) xx bytes (javascript) xx KiB (runtime) >{138}< [entry] [rendered]
+  chunk (runtime: a) all-chunks/a.js (a) xx KiB ={724}= >{138}< [entry] [rendered]
     > ./a a
-    ./a.js xx bytes [built] [code generated]
-  chunk (runtime: b) all-chunks/b.js (b) xx bytes [entry] [rendered]
+  chunk (runtime: b) all-chunks/b.js (b) xx KiB ={701}= [entry] [rendered]
+    > ./b b
+  chunk (runtime: b, main) all-chunks/async-b.js (async-b) (id hint: ) xx bytes <{889}> ={364}= [initial] [rendered]
+    > ./b ./index.js 2:1-48
     > ./b b
     ./b.js xx bytes [built] [code generated]
-  chunk (runtime: main) all-chunks/async-b.js (async-b) xx bytes <{889}> [rendered]
-    > ./b ./index.js 2:1-48
-    ./b.js xx bytes [built] [code generated]
-  chunk (runtime: main) all-chunks/async-a.js (async-a) xx bytes <{889}> >{138}< [rendered]
+  chunk (runtime: a, main) all-chunks/async-a.js (async-a) (id hint: ) xx bytes <{889}> ={341}= >{138}< [initial] [rendered]
     > ./a ./index.js 1:1-48
+    > ./a a
     ./a.js xx bytes [built] [code generated]
-  chunk (runtime: main) all-chunks/async-c.js (async-c) xx bytes <{889}> [rendered]
+  chunk (runtime: c, main) all-chunks/async-c.js (async-c) (id hint: ) xx bytes <{889}> ={907}= [initial] [rendered]
     > ./c ./index.js 3:1-48
+    > ./c c
     ./c.js xx bytes [built] [code generated]
   chunk (runtime: main) all-chunks/main.js (main) xx bytes (javascript) xx KiB (runtime) >{701}< >{724}< >{742}< [entry] [rendered]
     > ./ main
     ./index.js xx bytes [built] [code generated]
-  chunk (runtime: c) all-chunks/c.js (c) xx bytes [entry] [rendered]
+  chunk (runtime: c) all-chunks/c.js (c) xx KiB ={742}= [entry] [rendered]
     > ./c c
-    ./c.js xx bytes [built] [code generated]
   all-chunks (Rspack x.x.x) compiled successfully
 
 manual:
@@ -118,64 +118,64 @@ manual:
 
 name-too-long:
   Entrypoint main xx KiB = name-too-long/main.js
-  Entrypoint aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa xx KiB = name-too-long/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.js
-  Entrypoint bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb xx bytes = name-too-long/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.js
-  Entrypoint cccccccccccccccccccccccccccccc xx bytes = name-too-long/cccccccccccccccccccccccccccccc.js
+  Entrypoint aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa xx KiB = name-too-long/async-a.js xx bytes name-too-long/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.js xx KiB
+  Entrypoint bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb xx KiB = name-too-long/async-b.js xx bytes name-too-long/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.js xx KiB
+  Entrypoint cccccccccccccccccccccccccccccc xx KiB = name-too-long/async-c.js xx bytes name-too-long/cccccccccccccccccccccccccccccc.js xx KiB
   chunk (runtime: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, main) name-too-long/async-g.js (async-g) xx bytes <{706}> <{724}> [rendered]
     > ./g ./a.js 6:1-48
     ./g.js xx bytes [built] [code generated]
-  chunk (runtime: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb) name-too-long/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.js (bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb) xx bytes [entry] [rendered]
+  chunk (runtime: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb) name-too-long/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.js (bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb) xx KiB ={701}= [entry] [rendered]
+    > ./b bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  chunk (runtime: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, main) name-too-long/async-b.js (async-b) (id hint: ) xx bytes <{889}> ={340}= [initial] [rendered]
+    > ./b ./index.js 2:1-48
     > ./b bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
     ./b.js xx bytes [built] [code generated]
-  chunk (runtime: main) name-too-long/async-b.js (async-b) xx bytes <{889}> [rendered]
-    > ./b ./index.js 2:1-48
-    ./b.js xx bytes [built] [code generated]
-  chunk (runtime: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) name-too-long/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.js (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) xx bytes (javascript) xx KiB (runtime) >{138}< [entry] [rendered]
+  chunk (runtime: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) name-too-long/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.js (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) xx KiB ={724}= >{138}< [entry] [rendered]
+    > ./a aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  chunk (runtime: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, main) name-too-long/async-a.js (async-a) (id hint: ) xx bytes <{889}> ={706}= >{138}< [initial] [rendered]
+    > ./a ./index.js 1:1-48
     > ./a aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     ./a.js xx bytes [built] [code generated]
-  chunk (runtime: main) name-too-long/async-a.js (async-a) xx bytes <{889}> >{138}< [rendered]
-    > ./a ./index.js 1:1-48
-    ./a.js xx bytes [built] [code generated]
-  chunk (runtime: main) name-too-long/async-c.js (async-c) xx bytes <{889}> [rendered]
+  chunk (runtime: cccccccccccccccccccccccccccccc, main) name-too-long/async-c.js (async-c) (id hint: ) xx bytes <{889}> ={894}= [initial] [rendered]
     > ./c ./index.js 3:1-48
+    > ./c cccccccccccccccccccccccccccccc
     ./c.js xx bytes [built] [code generated]
   chunk (runtime: main) name-too-long/main.js (main) xx bytes (javascript) xx KiB (runtime) >{701}< >{724}< >{742}< [entry] [rendered]
     > ./ main
     ./index.js xx bytes [built] [code generated]
-  chunk (runtime: cccccccccccccccccccccccccccccc) name-too-long/cccccccccccccccccccccccccccccc.js (cccccccccccccccccccccccccccccc) xx bytes [entry] [rendered]
+  chunk (runtime: cccccccccccccccccccccccccccccc) name-too-long/cccccccccccccccccccccccccccccc.js (cccccccccccccccccccccccccccccc) xx KiB ={742}= [entry] [rendered]
     > ./c cccccccccccccccccccccccccccccc
-    ./c.js xx bytes [built] [code generated]
   name-too-long (Rspack x.x.x) compiled successfully
 
 custom-chunks-filter:
   Entrypoint main xx KiB = custom-chunks-filter/main.js
   Entrypoint a xx KiB = custom-chunks-filter/a.js
-  Entrypoint b xx bytes = custom-chunks-filter/b.js
-  Entrypoint c xx bytes = custom-chunks-filter/c.js
+  Entrypoint b xx KiB = custom-chunks-filter/async-b.js xx bytes custom-chunks-filter/b.js xx KiB
+  Entrypoint c xx KiB = custom-chunks-filter/async-c.js xx bytes custom-chunks-filter/c.js xx KiB
   chunk (runtime: a, main) custom-chunks-filter/async-g.js (async-g) xx bytes <{341}> <{724}> [rendered]
     > ./g ./a.js 6:1-48
     ./g.js xx bytes [built] [code generated]
   chunk (runtime: a) custom-chunks-filter/a.js (a) xx bytes (javascript) xx KiB (runtime) >{138}< [entry] [rendered]
     > ./a a
     ./a.js xx bytes [built] [code generated]
-  chunk (runtime: b) custom-chunks-filter/b.js (b) xx bytes [entry] [rendered]
+  chunk (runtime: b) custom-chunks-filter/b.js (b) xx KiB ={701}= [entry] [rendered]
     > ./b b
-    ./b.js xx bytes [built] [code generated]
-  chunk (runtime: main) custom-chunks-filter/async-b.js (async-b) xx bytes <{889}> [rendered]
+  chunk (runtime: b, main) custom-chunks-filter/async-b.js (async-b) (id hint: ) xx bytes <{889}> ={364}= [initial] [rendered]
     > ./b ./index.js 2:1-48
+    > ./b b
     ./b.js xx bytes [built] [code generated]
   chunk (runtime: main) custom-chunks-filter/async-a.js (async-a) xx bytes <{889}> >{138}< [rendered]
     > ./a ./index.js 1:1-48
     ./a.js xx bytes [built] [code generated]
-  chunk (runtime: main) custom-chunks-filter/async-c.js (async-c) xx bytes <{889}> [rendered]
+  chunk (runtime: c, main) custom-chunks-filter/async-c.js (async-c) (id hint: ) xx bytes <{889}> ={907}= [initial] [rendered]
     > ./c ./index.js 3:1-48
+    > ./c c
     ./c.js xx bytes [built] [code generated]
   chunk (runtime: main) custom-chunks-filter/main.js (main) xx bytes (javascript) xx KiB (runtime) >{701}< >{724}< >{742}< [entry] [rendered]
     > ./ main
     ./index.js xx bytes [built] [code generated]
-  chunk (runtime: c) custom-chunks-filter/c.js (c) xx bytes [entry] [rendered]
+  chunk (runtime: c) custom-chunks-filter/c.js (c) xx KiB ={742}= [entry] [rendered]
     > ./c c
-    ./c.js xx bytes [built] [code generated]
   custom-chunks-filter (Rspack x.x.x) compiled successfully
 
 custom-chunks-filter-in-cache-groups:

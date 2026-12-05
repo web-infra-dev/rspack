@@ -521,6 +521,7 @@ pub struct JavascriptParser<'parser> {
   pub(crate) semicolons: &'parser mut FxHashSet<u32>,
   pub(crate) statement_path: Vec<StatementPath>,
   pub(crate) prev_statement: Option<StatementPath>,
+  pub(crate) unused_import_span: Option<Span>,
   pub is_esm: bool,
   pub(crate) destructuring_assignment_properties: DestructuringAssignmentPropertiesMap,
   pub(crate) dynamic_import_references: ImportsReferencesState,
@@ -746,6 +747,7 @@ impl<'parser> JavascriptParser<'parser> {
       statement_path: Default::default(),
       current_tag_info: None,
       prev_statement: None,
+      unused_import_span: None,
       inner_graph: InnerGraphState::new(),
       parse_meta,
       local_modules: Default::default(),
@@ -1025,6 +1027,10 @@ impl<'parser> JavascriptParser<'parser> {
       return false;
     };
     curr_path.span() == expr_span
+  }
+
+  pub fn is_unused_dynamic_import(&self, expr_span: Span) -> bool {
+    self.is_statement_level_expression(expr_span) || self.unused_import_span == Some(expr_span)
   }
 
   pub fn get_module_layer(&self) -> Option<&ModuleLayer> {

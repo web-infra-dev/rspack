@@ -60,13 +60,17 @@ fn create_resource_identifier_for_context_dependency(
     .referenced_specifiers
     .as_ref()
     .map_or_default(|specifiers| {
-      format!(
-        "referencedExports: {}",
-        specifiers
-          .iter()
-          .map(ReferencedSpecifier::to_identifier_string)
-          .join(", ")
-      )
+      if specifiers.is_empty() {
+        "noReferencedExports".to_string()
+      } else {
+        format!(
+          "referencedExports: {}",
+          specifiers
+            .iter()
+            .map(ReferencedSpecifier::to_identifier_string)
+            .join(", ")
+        )
+      }
     });
   let glob_import = options
     .glob_import

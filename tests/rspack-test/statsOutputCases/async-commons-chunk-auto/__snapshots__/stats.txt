@@ -110,13 +110,16 @@ all:
   Entrypoint a xx KiB = all/267.js xx bytes all/a.js xx KiB
   Entrypoint b xx KiB = all/16.js xx bytes all/b.js xx KiB
   Entrypoint c xx KiB = all/269.js xx bytes all/c.js xx KiB
-  chunk (runtime: b) all/16.js (id hint: vendors) xx bytes [initial] [rendered] split chunk (cache group: vendors)
+  chunk (runtime: b, main) all/16.js (id hint: vendors) xx bytes [initial] [rendered] split chunk (cache group: vendors)
+    > ./b ./index.js 2:1-48
     > ./b b
     ./b.js xx bytes [built] [code generated]
-  chunk (runtime: a) all/267.js (id hint: vendors) xx bytes [initial] [rendered] split chunk (cache group: vendors)
+  chunk (runtime: a, main) all/267.js (id hint: vendors) xx bytes [initial] [rendered] split chunk (cache group: vendors)
+    > ./a ./index.js 1:1-48
     > ./a a
     ./a.js xx bytes [built] [code generated]
-  chunk (runtime: c) all/269.js (id hint: vendors) xx bytes [initial] [rendered] split chunk (cache group: vendors)
+  chunk (runtime: c, main) all/269.js (id hint: vendors) xx bytes [initial] [rendered] split chunk (cache group: vendors)
+    > ./c ./index.js 3:1-48
     > ./c c
     ./c.js xx bytes [built] [code generated]
   chunk (runtime: main) all/310.js (id hint: vendors) xx bytes [initial] [rendered] split chunk (cache group: vendors)
@@ -126,15 +129,6 @@ all:
     > ./a a
   chunk (runtime: b) all/b.js (b) xx KiB [entry] [rendered]
     > ./b b
-  chunk (runtime: main) all/635.js (id hint: vendors) xx bytes [rendered] split chunk (cache group: vendors)
-    > ./b ./index.js 2:1-48
-    ./b.js xx bytes [built] [code generated]
-  chunk (runtime: main) all/648.js (id hint: vendors) xx bytes [rendered] split chunk (cache group: vendors)
-    > ./a ./index.js 1:1-48
-    ./a.js xx bytes [built] [code generated]
-  chunk (runtime: main) all/650.js (id hint: vendors) xx bytes [rendered] split chunk (cache group: vendors)
-    > ./c ./index.js 3:1-48
-    ./c.js xx bytes [built] [code generated]
   chunk (runtime: a, main) all/73.js (id hint: vendors) xx bytes [rendered] split chunk (cache group: vendors)
     > ./g ./a.js 6:1-48
     ./g.js xx bytes [built] [code generated]

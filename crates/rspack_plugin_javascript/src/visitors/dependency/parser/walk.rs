@@ -624,7 +624,24 @@ impl JavascriptParser<'_> {
   }
 
   fn walk_expression_statement(&mut self, stmt: ExpressionStatement) {
-    self.walk_expression(stmt.expression(self.ast.ast));
+    let ast = self.ast.ast;
+    let expr = stmt.expression(ast);
+    let mut inner = expr;
+    loop {
+      match ast.expr_data(inner) {
+        ExprData::AwaitExpression(e) => inner = e.argument(ast),
+        ExprData::UnaryExpression(e) if e.operator(ast) == UnaryOperator::Void => {
+          inner = e.argument(ast);
+        }
+        _ => break,
+      }
+    }
+    let prev = matches!(ast.expr_data(inner), ExprData::ImportExpression(_))
+      .then(|| self.unused_import_span.replace(inner.span(ast)));
+    self.walk_expression(expr);
+    if let Some(prev) = prev {
+      self.unused_import_span = prev;
+    }
   }
 
   pub fn walk_expression(&mut self, expr: Expr) {
