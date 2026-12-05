@@ -981,8 +981,7 @@ pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
     None
   }
 
-  /// Checks cached build state against fresh factory inputs without updating the cached result.
-  /// Returning true rejects the cached build result and builds the factory-created module instead.
+  /// Returns whether this factory-created module must rebuild given the cached `context.build_result`.
   async fn need_build(&self, _context: &NeedBuildContext<'_>) -> Result<bool> {
     Ok(true)
   }

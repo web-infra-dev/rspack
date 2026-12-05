@@ -24,11 +24,13 @@ pub struct SelfModule {
 impl SelfModule {
   pub fn new(module_identifier: ModuleIdentifier) -> Self {
     let identifier = format!("self {module_identifier}");
+    let mut build_result = ModuleBuildResultState::default();
+    build_result.get_mut().build_info_mut().strict = true;
     Self {
       identifier: ModuleIdentifier::from(identifier.as_str()),
       readable_identifier: identifier,
       factory_meta: Default::default(),
-      build_result: ModuleBuildResultState::default(),
+      build_result,
     }
   }
 }
@@ -87,11 +89,10 @@ impl Module for SelfModule {
   }
 
   async fn build(
-    mut self: Box<Self>,
+    self: Box<Self>,
     _build_context: Arc<BuildContext>,
     _compilation: Option<&Compilation>,
   ) -> Result<BoxModule> {
-    self.build_result.get_mut().build_info_mut().strict = true;
     Ok(BoxModule::new(self))
   }
 }

@@ -122,6 +122,13 @@ impl LazyCompilationProxyModule {
     }
   }
 
+  fn other_layer_externals(&self) -> impl Iterator<Item = &ReservedLayerExternals> {
+    self
+      .reserved_layer_externals
+      .iter()
+      .filter(|externals| Some(&externals.layer) != self.layer.as_ref())
+  }
+
   pub fn invalid(&self) {
     self
       .need_build
@@ -199,11 +206,9 @@ impl Module for LazyCompilationProxyModule {
       if closure_library {
         self.layer.hash(&mut hasher);
         self.reserved_externals.hash(&mut hasher);
-        for externals in self.reserved_layer_externals.iter() {
-          if self.layer.as_ref() != Some(&externals.layer) {
-            externals.layer.hash(&mut hasher);
-            externals.requests.hash(&mut hasher);
-          }
+        for externals in self.other_layer_externals() {
+          externals.layer.hash(&mut hasher);
+          externals.requests.hash(&mut hasher);
         }
       }
     }
@@ -256,10 +261,7 @@ impl Module for LazyCompilationProxyModule {
           self.layer.clone(),
         )));
       }
-      for externals in self.reserved_layer_externals.iter() {
-        if self.layer.as_ref() == Some(&externals.layer) {
-          continue;
-        }
+      for externals in self.other_layer_externals() {
         for request in externals.requests.iter() {
           dependencies.push(BoxDependency::new(ReservedExternalDependency::new(
             request.clone(),

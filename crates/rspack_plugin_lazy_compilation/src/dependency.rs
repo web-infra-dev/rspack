@@ -29,13 +29,11 @@ impl DependencyOptions {
   pub fn hash_for_cache(&self, hasher: &mut RspackHasher) {
     self.request.hash(hasher);
     self.phase.as_str().hash(hasher);
+    self.attributes.is_some().hash(hasher);
     if let Some(attributes) = &self.attributes {
-      true.hash(hasher);
       let mut entries: Vec<_> = attributes.iter().collect();
       entries.sort_unstable();
       entries.hash(hasher);
-    } else {
-      false.hash(hasher);
     }
     self.issuer.hash(hasher);
     self.issuer_layer.hash(hasher);
