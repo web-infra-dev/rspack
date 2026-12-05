@@ -165,11 +165,6 @@ pub(crate) enum ReportedBaseline {
   Absent,
 }
 
-pub(crate) struct FileRecordSnapshot {
-  pub(crate) time: Option<FileTime>,
-  pub(crate) reported: ReportedBaseline,
-}
-
 #[derive(Default)]
 pub(crate) struct FileRecord {
   /// Last observation exported by `collect_time_info_entries`.
