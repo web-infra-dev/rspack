@@ -26,7 +26,8 @@ use crate::{
   },
   parser_plugin::{DEFAULT_STAR_JS_WORD, JavascriptParserPlugin},
   side_effects_parser_plugin::{
-    is_pure_class, is_pure_class_member, is_pure_expression, is_pure_function,
+    is_pure_class_for_inner_graph, is_pure_class_member_for_inner_graph,
+    is_pure_expression_for_inner_graph, is_pure_function,
   },
   visitors::{
     ExportedVariableInfo, HookMemberExpression, JavascriptParser, TagInfoData,
@@ -109,6 +110,7 @@ impl InnerGraphParserPlugin {
   pub fn infer_dependency_usage(
     state: &mut InnerGraphState,
     deferred_pure_checks_by_symbol: &[Vec<UsedByExportsDeferredPureCheck>],
+    ns_deps_by_symbol: Vec<Vec<DependencyId>>,
   ) -> Vec<(InnerGraphUsageOperation, Arc<UsedByExports>)> {
     let mut non_terminal = state
       .symbols
@@ -214,7 +216,7 @@ impl InnerGraphParserPlugin {
     }
 
     let mut finalized = vec![];
-    for (index, symbol) in state.symbols.iter_mut().enumerate() {
+    for ((index, symbol), ns_deps) in state.symbols.iter_mut().enumerate().zip(ns_deps_by_symbol) {
       if symbol.usages.is_empty() {
         continue;
       }
@@ -238,13 +240,25 @@ impl InnerGraphParserPlugin {
                 }
               }
             }
-            UsedByExports::set(finalized_set)
+            if ns_deps.is_empty() {
+              UsedByExports::set(finalized_set)
+            } else {
+              UsedByExports::ns_member(finalized_set, ns_deps)
+            }
           }
           InnerGraphMapValue::True => UsedByExports::bool(true),
-          InnerGraphMapValue::Nil => UsedByExports::bool(false),
+          InnerGraphMapValue::Nil => {
+            if ns_deps.is_empty() {
+              UsedByExports::bool(false)
+            } else {
+              UsedByExports::ns_member(HashSet::default(), ns_deps)
+            }
+          }
         }
-      } else {
+      } else if ns_deps.is_empty() {
         UsedByExports::bool(false)
+      } else {
+        UsedByExports::ns_member(HashSet::default(), ns_deps)
       }
       .with_deferred_pure_checks(deferred_pure_checks);
       // One payload per top level symbol: several dependencies can refer to the same
@@ -268,11 +282,16 @@ impl InnerGraphParserPlugin {
     }
 
     let mut deferred_pure_checks_by_symbol = vec![Vec::new(); state.symbols.len()];
-    if state
+    let mut ns_deps_by_symbol = vec![Vec::new(); state.symbols.len()];
+    let has_depend_on_pure = state
       .symbols
       .iter()
-      .any(|symbol_data| !symbol_data.depend_on_pure.is_empty())
-    {
+      .any(|symbol_data| !symbol_data.depend_on_pure.is_empty());
+    let has_ns_member_spans = state
+      .symbols
+      .iter()
+      .any(|symbol_data| !symbol_data.ns_member_spans.is_empty());
+    if has_depend_on_pure || has_ns_member_spans {
       let mut dep_by_span: HashMap<(u32, u32), (DependencyId, Atom)> = dependencies
         .iter()
         .filter_map(|dep| {
@@ -287,44 +306,69 @@ impl InnerGraphParserPlugin {
 
       let mut always_used_symbols = Vec::new();
 
-      for (symbol, symbol_data) in state.symbols.iter().enumerate() {
-        // A single UsedByExports edge cannot safely describe a pure
-        // expression whose purity depends on multiple imported callees. Keep
-        // the expression conservative until the dependency model can encode
-        // the combined condition.
-        if symbol_data.depend_on_pure.len() > 1 {
-          always_used_symbols.push(symbol);
-          continue;
-        }
-        let mut deferred_pure_checks = Vec::new();
-        for (_name, span) in &symbol_data.depend_on_pure {
-          if let Some((dep_id, import_name)) = dep_by_span.remove(&(span.real_lo(), span.real_hi()))
-          {
-            deferred_pure_checks.push(UsedByExportsDeferredPureCheck {
-              dep_id,
-              atom: import_name,
-            });
-          } else {
-            always_used_symbols.push(symbol);
-            deferred_pure_checks.clear();
-            break;
+      if has_ns_member_spans {
+        for (symbol, symbol_data) in state.symbols.iter().enumerate() {
+          if symbol_data.ns_member_spans.is_empty() {
+            continue;
+          }
+          let mut ns_deps = Vec::with_capacity(symbol_data.ns_member_spans.len());
+          for span in &symbol_data.ns_member_spans {
+            if let Some((dep_id, _)) = dep_by_span.get(&(span.real_lo(), span.real_hi())) {
+              ns_deps.push(*dep_id);
+            } else {
+              always_used_symbols.push(symbol);
+              ns_deps.clear();
+              break;
+            }
+          }
+          if !ns_deps.is_empty() {
+            ns_deps_by_symbol[symbol] = ns_deps;
           }
         }
+      }
 
-        if !deferred_pure_checks.is_empty() {
-          deferred_pure_checks_by_symbol[symbol] = deferred_pure_checks;
+      if has_depend_on_pure {
+        for (symbol, symbol_data) in state.symbols.iter().enumerate() {
+          // A single UsedByExports edge cannot safely describe a pure
+          // expression whose purity depends on multiple imported callees. Keep
+          // the expression conservative until the dependency model can encode
+          // the combined condition.
+          if symbol_data.depend_on_pure.len() > 1 {
+            always_used_symbols.push(symbol);
+            continue;
+          }
+          let mut deferred_pure_checks = Vec::new();
+          for (_name, span) in &symbol_data.depend_on_pure {
+            if let Some((dep_id, import_name)) =
+              dep_by_span.remove(&(span.real_lo(), span.real_hi()))
+            {
+              deferred_pure_checks.push(UsedByExportsDeferredPureCheck {
+                dep_id,
+                atom: import_name,
+              });
+            } else {
+              always_used_symbols.push(symbol);
+              deferred_pure_checks.clear();
+              break;
+            }
+          }
+
+          if !deferred_pure_checks.is_empty() {
+            deferred_pure_checks_by_symbol[symbol] = deferred_pure_checks;
+          }
         }
       }
 
       for symbol in always_used_symbols {
         state.symbols[symbol].graph = Some(InnerGraphMapValue::True);
         deferred_pure_checks_by_symbol[symbol].clear();
+        ns_deps_by_symbol[symbol].clear();
       }
     }
 
     let mut import_dependency_usage = HashMap::default();
     for (operation, used_by_exports) in
-      Self::infer_dependency_usage(state, &deferred_pure_checks_by_symbol)
+      Self::infer_dependency_usage(state, &deferred_pure_checks_by_symbol, ns_deps_by_symbol)
     {
       match operation {
         InnerGraphUsageOperation::PureExpression(dep_idx) => {
@@ -500,28 +544,33 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
       return None;
     }
 
-    if let NodeKindData::Class(class_decl) = parser.ast.ast.kind_data(stmt.node_id())
-      && is_pure_class(
+    if let NodeKindData::Class(class_decl) = parser.ast.ast.kind_data(stmt.node_id()) {
+      let mut ns_member_spans = Vec::new();
+      if is_pure_class_for_inner_graph(
         parser,
         self.analyze_pure_annotation,
         class_decl,
         parser.ast.comments,
         None,
-      )
-    {
-      let ast = parser.ast.ast;
-      let identifier = class_decl.id(ast);
-      let name = identifier.map_or_else(
-        || DEFAULT_STAR_JS_WORD.as_str(),
-        |ident| ast.get_utf8(ident.name(ast)),
-      );
-      let class_variable = Self::tag_top_level_symbol(parser, name, identifier);
-      parser.inner_graph.class_with_top_level_symbol.insert(
-        parser.active_synthetic_ast,
-        class_decl.node_id(),
-        class_variable,
-      );
-      return Some(true);
+        &mut ns_member_spans,
+      ) {
+        let ast = parser.ast.ast;
+        let identifier = class_decl.id(ast);
+        let name = identifier.map_or_else(
+          || DEFAULT_STAR_JS_WORD.as_str(),
+          |ident| ast.get_utf8(ident.name(ast)),
+        );
+        let class_variable = Self::tag_top_level_symbol(parser, name, identifier);
+        for span in ns_member_spans {
+          class_variable.add_ns_member_span(&mut parser.inner_graph, span);
+        }
+        parser.inner_graph.class_with_top_level_symbol.insert(
+          parser.active_synthetic_ast,
+          class_decl.node_id(),
+          class_variable,
+        );
+        return Some(true);
+      }
     }
 
     None
@@ -542,20 +591,26 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
 
       if let ExportDefaultDeclarationKindData::Class(class) =
         ast.export_default_declaration_kind_data(declaration)
-        && is_pure_class(
+      {
+        let mut ns_member_spans = Vec::new();
+        if is_pure_class_for_inner_graph(
           parser,
           self.analyze_pure_annotation,
           class,
           parser.ast.comments,
           None,
-        )
-      {
-        let variable = Self::tag_top_level_symbol(parser, &*DEFAULT_STAR_JS_WORD, None);
-        parser.inner_graph.class_with_top_level_symbol.insert(
-          parser.active_synthetic_ast,
-          class.node_id(),
-          variable,
-        );
+          &mut ns_member_spans,
+        ) {
+          let variable = Self::tag_top_level_symbol(parser, &*DEFAULT_STAR_JS_WORD, None);
+          for span in ns_member_spans {
+            variable.add_ns_member_span(&mut parser.inner_graph, span);
+          }
+          parser.inner_graph.class_with_top_level_symbol.insert(
+            parser.active_synthetic_ast,
+            class.node_id(),
+            variable,
+          );
+        }
       } else if let ExportDefaultDeclarationKindData::Function(function) =
         ast.export_default_declaration_kind_data(declaration)
         && is_pure_function(parser, function)
@@ -571,16 +626,21 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
         ast.export_default_declaration_kind_data(declaration)
       {
         let mut callees = vec![];
-        if is_pure_expression(
+        let mut ns_member_spans = vec![];
+        if is_pure_expression_for_inner_graph(
           parser,
           self.analyze_pure_annotation,
           export_part,
           parser.ast.comments,
           Some(&mut callees),
+          &mut ns_member_spans,
         ) {
           let variable = Self::tag_top_level_symbol(parser, &*DEFAULT_STAR_JS_WORD, None);
           for (name, span) in callees {
             variable.add_depend_on(&mut parser.inner_graph, name, span);
+          }
+          for span in ns_member_spans {
+            variable.add_ns_member_span(&mut parser.inner_graph, span);
           }
           let export_node = export_decl.node_id();
           parser.inner_graph.statement_with_top_level_symbol.insert(
@@ -635,17 +695,22 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
     {
       let name = ast.get_utf8(identifier.name(ast));
       let mut callees = vec![];
+      let mut ns_member_spans = vec![];
 
       if let Some(class) = init.as_class(ast)
-        && is_pure_class(
+        && is_pure_class_for_inner_graph(
           parser,
           self.analyze_pure_annotation,
           class,
           parser.ast.comments,
           None,
+          &mut ns_member_spans,
         )
       {
         let v = Self::tag_top_level_symbol(parser, name, Some(identifier));
+        for span in ns_member_spans {
+          v.add_ns_member_span(&mut parser.inner_graph, span);
+        }
 
         parser.inner_graph.class_with_top_level_symbol.insert(
           parser.active_synthetic_ast,
@@ -653,17 +718,21 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
           v,
         );
       } else if !init.is_class(ast)
-        && is_pure_expression(
+        && is_pure_expression_for_inner_graph(
           parser,
           self.analyze_pure_annotation,
           init,
           parser.ast.comments,
           Some(&mut callees),
+          &mut ns_member_spans,
         )
       {
         let v = Self::tag_top_level_symbol(parser, name, Some(identifier));
         for (symbol, span) in callees {
           v.add_depend_on(&mut parser.inner_graph, symbol, span);
+        }
+        for span in ns_member_spans {
+          v.add_ns_member_span(&mut parser.inner_graph, span);
         }
 
         parser.inner_graph.decl_with_top_level_symbol.insert(
@@ -748,12 +817,14 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
       return None;
     }
 
-    let is_pure_super_class = is_pure_expression(
+    let mut ns_member_spans = Vec::new();
+    let is_pure_super_class = is_pure_expression_for_inner_graph(
       parser,
       self.analyze_pure_annotation,
       super_class,
       parser.ast.comments,
       None,
+      &mut ns_member_spans,
     );
 
     if let Some(v) = parser
@@ -842,12 +913,14 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
     if !parser.inner_graph.is_enabled() || !parser.is_top_level_scope() {
       return None;
     }
-    let pure_member = is_pure_class_member(
+    let mut ns_member_spans = Vec::new();
+    let pure_member = is_pure_class_member_for_inner_graph(
       parser,
       self.analyze_pure_annotation,
       element,
       parser.ast.comments,
       None,
+      &mut ns_member_spans,
     );
     if let Some(v) = parser
       .inner_graph
