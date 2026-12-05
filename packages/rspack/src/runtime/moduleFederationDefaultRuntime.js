@@ -52,38 +52,58 @@ export default function () {
         __module_federation_bundler_runtime__[key];
     }
 
-    // Check emitted runtime data, not configuration: issuerLayer is only a
-    // compiler filter, and unused configurations do not need a new runtime.
-    if (
-      runtimeRequire.federation.bundlerRuntime.supportsSharedIdentity !== true
-    ) {
-      const unsupportedIdentity = (shareKey, reason) => {
-        throw new Error(
-          `Module Federation shared "${shareKey}" ${reason}. Use an implementation whose bundlerRuntime.supportsSharedIdentity is true; the installed runtime cannot preserve this shared identity.`,
-        );
-      };
-      for (const stages of Object.values(
-        initializeSharingScopeToInitDataMapping,
-      )) {
-        for (const stage of stages) {
-          if (stage && typeof stage === 'object' && stage.layer != null) {
+    // The compiler selects this optional list from emitted providers/consumers.
+    // [] enables declared dispatch without providers; undefined stays legacy.
+    const supportsSharedIdentity =
+      runtimeRequire.federation.bundlerRuntime.supportsSharedIdentity === true;
+    const unsupportedIdentity = (shareKey, reason) => {
+      throw new Error(
+        `Module Federation shared "${shareKey}" ${reason}. Use an implementation whose bundlerRuntime.supportsSharedIdentity is true; the installed runtime cannot preserve this shared identity.`,
+      );
+    };
+    const declaredShareScopes =
+      runtimeRequire.initializeSharingData?.declaredShareScopes;
+    if (declaredShareScopes !== undefined) {
+      if (!supportsSharedIdentity) {
+        // Preserve precise diagnostics on the rejection path without scanning
+        // provider and consumer records on every supported runtime startup.
+        for (const stages of Object.values(
+          initializeSharingScopeToInitDataMapping,
+        )) {
+          for (const stage of stages) {
+            if (stage && typeof stage === 'object' && stage.layer != null) {
+              unsupportedIdentity(
+                stage.name,
+                `uses provider layer "${stage.layer}"`,
+              );
+            }
+          }
+        }
+        for (const data of Object.values(
+          consumesLoadingModuleToConsumeDataMapping,
+        )) {
+          if (data.layer != null) {
             unsupportedIdentity(
-              stage.name,
-              `uses provider layer "${stage.layer}"`,
+              data.shareKey,
+              `uses consumer layer "${data.layer}"`,
             );
           }
         }
+        throw new Error(
+          'Module Federation layered sharing requires an implementation whose bundlerRuntime.supportsSharedIdentity is true; the installed runtime cannot preserve this shared identity.',
+        );
       }
-      for (const data of Object.values(
-        consumesLoadingModuleToConsumeDataMapping,
-      )) {
-        if (data.layer != null) {
-          unsupportedIdentity(
-            data.shareKey,
-            `uses consumer layer "${data.layer}"`,
-          );
-        }
+      if (
+        runtimeRequire.federation.bundlerRuntime.supportsDeclaredShareScopes !==
+        true
+      ) {
+        throw new Error(
+          'Module Federation declared share scopes require an implementation whose bundlerRuntime.supportsDeclaredShareScopes is true. Upgrade the aligned Module Federation runtime family; the installed runtime cannot preserve this sharing contract.',
+        );
       }
+      runtimeRequire.federation.declaredShareScopes = declaredShareScopes;
+    }
+    if (!supportsSharedIdentity) {
       for (const [shareKey, entries] of Object.entries(
         __module_federation_share_fallbacks__ || {},
       )) {
