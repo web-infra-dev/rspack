@@ -135,7 +135,13 @@ Used only together with `cheap`, as in `cheap-module-source-map`. It processes s
 
 The `debugids` modifier adds a `debugId` to the source map following the [TC39 Debug ID proposal](https://github.com/tc39/ecma426/blob/main/proposals/debug-id.md). For example, with `source-map-debugids`, Rspack also adds a matching `//# debugId` comment to the corresponding output asset so error monitoring tools can associate the build artifact with its source map.
 
-Rspack validates modifier order. Values must match `[inline-|hidden-|eval-][nosources-][cheap-[module-]]source-map[-debugids]`. The `inline`, `hidden`, and `eval` modifiers are mutually exclusive, `module` can only follow `cheap`, and `debugids` must appear at the end.
+### `index`
+
+`devtool: 'index-source-map'` prefers indexed maps for external JavaScript source maps. An indexed map stores separate mappings and their generated offsets in a `sections` array. Rspack emits a regular map when the asset has fewer than two independent mapped sections, when using a function as the module filename template, or when emitting a CSS source map.
+
+The supported order is `[hidden-][nosources-]index-source-map[-debugids]`.
+
+Other source map values follow `[inline-|hidden-|eval-][nosources-][cheap-[module-]]source-map[-debugids]`. The `inline`, `hidden`, and `eval` modifiers are mutually exclusive, `module` can only follow `cheap`, and `debugids` must appear at the end.
 
 ## Related options
 

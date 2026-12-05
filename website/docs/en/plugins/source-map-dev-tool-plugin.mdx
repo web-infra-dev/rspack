@@ -140,6 +140,13 @@ Indicates whether loaders should generate source maps.
 
 Indicates whether column mappings should be used.
 
+### indexMap
+
+- **Type:** `boolean`
+- **Default:** `false`
+
+Prefers indexed maps for external source maps with column mappings. Rspack uses a regular map for CSS, for a function-valued module filename template, or when the asset has fewer than two independent mapped sections.
+
 ### noSources
 
 - **Type:** `boolean`

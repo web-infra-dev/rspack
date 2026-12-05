@@ -1071,6 +1071,7 @@ impl CompilerOptionsBuilder {
         namespace: output_builder.devtool_namespace.clone(),
         no_sources,
         ignore_list: None,
+        index_map: devtool_flags.index_map(),
         file_context: None,
         public_path: None,
         source_root: None,

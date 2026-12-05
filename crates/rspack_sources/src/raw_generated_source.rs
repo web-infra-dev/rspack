@@ -9,18 +9,17 @@ use crate::{
   helpers::{Chunks, RawRopeChunks, StreamChunks},
 };
 
-/// Generated code emitted by DevTool, with an optional
-/// rendered sourceMappingURL/debugId suffix. Clones share both code and suffix.
-/// No complete rendered string is retained by this wrapper.
+/// Generated text with a shared suffix. Both sources are retained separately
+/// and exposed as generated-only text.
 #[derive(Clone)]
 #[cfg_attr(feature = "allocative", derive(rspack_allocative::Allocative))]
-pub struct DevToolCodeSource {
+pub struct RawGeneratedSource {
   inner: BoxSource,
   suffix: BoxSource,
 }
 
-impl DevToolCodeSource {
-  /// Wrap generated text after DevTool has collected its source map.
+impl RawGeneratedSource {
+  /// Wrap generated text and its suffix.
   pub fn new(inner: BoxSource, suffix: BoxSource) -> Self {
     let suffix = if suffix.as_any().is::<RawStringSource>() {
       suffix
@@ -41,7 +40,7 @@ impl DevToolCodeSource {
   }
 }
 
-impl Source for DevToolCodeSource {
+impl Source for RawGeneratedSource {
   fn mapped(&self) -> bool {
     false
   }
@@ -69,7 +68,7 @@ impl Source for DevToolCodeSource {
     let mut bytes = Vec::with_capacity(self.size());
     self
       .to_writer(&mut bytes)
-      .expect("write devtool code to Vec");
+      .expect("write generated source to Vec");
     Cow::Owned(bytes)
   }
 
@@ -87,31 +86,31 @@ impl Source for DevToolCodeSource {
   }
 }
 
-impl Hash for DevToolCodeSource {
+impl Hash for RawGeneratedSource {
   fn hash<H: Hasher>(&self, state: &mut H) {
-    "DevToolCodeSource".hash(state);
+    "RawGeneratedSource".hash(state);
     self.inner.as_ref().hash(state);
     self.suffix.as_ref().hash(state);
   }
 }
 
-impl PartialEq for DevToolCodeSource {
+impl PartialEq for RawGeneratedSource {
   fn eq(&self, other: &Self) -> bool {
     self.inner.as_ref() == other.inner.as_ref() && self.suffix.as_ref() == other.suffix.as_ref()
   }
 }
-impl Eq for DevToolCodeSource {}
+impl Eq for RawGeneratedSource {}
 
-impl std::fmt::Debug for DevToolCodeSource {
+impl std::fmt::Debug for RawGeneratedSource {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    f.debug_struct("DevToolCodeSource")
+    f.debug_struct("RawGeneratedSource")
       .field("inner", &self.inner)
       .field("suffix", &self.suffix)
       .finish()
   }
 }
 
-impl StreamChunks for DevToolCodeSource {
+impl StreamChunks for RawGeneratedSource {
   fn stream_chunks<'a>(&'a self) -> Box<dyn Chunks<'a> + 'a> {
     Box::new(RawRopeChunks(self))
   }

@@ -13,6 +13,14 @@ pub enum Devtool {
   CheapModuleSourceMap,
   /// Use source-map to generate source map.
   SourceMap,
+  /// Prefer indexed source maps.
+  IndexSourceMap,
+  /// Prefer indexed source maps without embedding source content.
+  NosourcesIndexSourceMap,
+  /// Prefer indexed source maps without adding a bundle reference.
+  HiddenIndexSourceMap,
+  /// Prefer indexed source maps without embedding source content or adding a bundle reference.
+  HiddenNosourcesIndexSourceMap,
   /// Use inline-cheap-source-map to generate source map.
   InlineCheapSourceMap,
   /// Use inline-cheap-module-source-map to generate source map.
@@ -68,6 +76,10 @@ impl std::str::FromStr for Devtool {
       "cheap-source-map" => Ok(Devtool::CheapSourceMap),
       "cheap-module-source-map" => Ok(Devtool::CheapModuleSourceMap),
       "source-map" => Ok(Devtool::SourceMap),
+      "index-source-map" => Ok(Devtool::IndexSourceMap),
+      "nosources-index-source-map" => Ok(Devtool::NosourcesIndexSourceMap),
+      "hidden-index-source-map" => Ok(Devtool::HiddenIndexSourceMap),
+      "hidden-nosources-index-source-map" => Ok(Devtool::HiddenNosourcesIndexSourceMap),
       "inline-cheap-source-map" => Ok(Devtool::InlineCheapSourceMap),
       "inline-cheap-module-source-map" => Ok(Devtool::InlineCheapModuleSourceMap),
       "inline-source-map" => Ok(Devtool::InlineSourceMap),
@@ -107,6 +119,10 @@ impl std::fmt::Display for Devtool {
       Devtool::CheapSourceMap => "cheap-source-map",
       Devtool::CheapModuleSourceMap => "cheap-module-source-map",
       Devtool::SourceMap => "source-map",
+      Devtool::IndexSourceMap => "index-source-map",
+      Devtool::NosourcesIndexSourceMap => "nosources-index-source-map",
+      Devtool::HiddenIndexSourceMap => "hidden-index-source-map",
+      Devtool::HiddenNosourcesIndexSourceMap => "hidden-nosources-index-source-map",
       Devtool::InlineCheapSourceMap => "inline-cheap-source-map",
       Devtool::InlineCheapModuleSourceMap => "inline-cheap-module-source-map",
       Devtool::InlineSourceMap => "inline-source-map",
@@ -143,6 +159,7 @@ bitflags! {
         const CHEAP     = 1 << 4;
         const MODULE    = 1 << 5;
         const NOSOURCES = 1 << 6;
+        const INDEX_MAP = 1 << 7;
     }
 }
 
@@ -174,6 +191,10 @@ impl DevtoolFlags {
   pub(crate) fn nosources(&self) -> bool {
     self.contains(DevtoolFlags::NOSOURCES)
   }
+
+  pub(crate) fn index_map(&self) -> bool {
+    self.contains(DevtoolFlags::INDEX_MAP)
+  }
 }
 
 impl From<Devtool> for DevtoolFlags {
@@ -187,6 +208,8 @@ impl From<Devtool> for DevtoolFlags {
 
         match devtool {
           Devtool::HiddenSourceMap
+          | Devtool::HiddenIndexSourceMap
+          | Devtool::HiddenNosourcesIndexSourceMap
           | Devtool::HiddenCheapSourceMap
           | Devtool::HiddenCheapModuleSourceMap
           | Devtool::HiddenNosourcesSourceMap
@@ -259,6 +282,8 @@ impl From<Devtool> for DevtoolFlags {
 
         match devtool {
           Devtool::NosourcesSourceMap
+          | Devtool::NosourcesIndexSourceMap
+          | Devtool::HiddenNosourcesIndexSourceMap
           | Devtool::NosourcesCheapSourceMap
           | Devtool::NosourcesCheapModuleSourceMap
           | Devtool::InlineNosourcesSourceMap
@@ -273,6 +298,16 @@ impl From<Devtool> for DevtoolFlags {
             flags |= DevtoolFlags::NOSOURCES;
           }
           _ => {}
+        }
+
+        if matches!(
+          devtool,
+          Devtool::IndexSourceMap
+            | Devtool::NosourcesIndexSourceMap
+            | Devtool::HiddenIndexSourceMap
+            | Devtool::HiddenNosourcesIndexSourceMap
+        ) {
+          flags |= DevtoolFlags::INDEX_MAP;
         }
 
         flags

@@ -16,8 +16,8 @@ use rspack_core::{
   cache::CachedSourceMapDevToolPluginEntry,
   legacy_cache::persistent::occasion::SourceMapDevToolPluginCache,
   rspack_sources::{
-    BoxSource, DevToolCodeSource, DevToolMapSource, MapOptions, RawStringSource, Source, SourceExt,
-    SourceMap, update_content_hash,
+    BoxSource, IndexSourceMap, MapOptions, RawGeneratedSource, RawIndexMapSource,
+    RawRegularMapSource, RawStringSource, Source, SourceExt, SourceMap, update_content_hash,
   },
 };
 use rspack_error::{Result, ToStringResultToRspackResultExt, error};
@@ -36,19 +36,21 @@ use url::Url;
 
 use crate::{
   ModuleFilenameTemplateFn, SourceReference, default_source_map_fallback_module_filename_template,
-  default_source_map_module_filename_template, generate_debug_id::generate_debug_id,
-  inline_source_map::inline_source_map_comment, module_filename_helpers::ModuleFilenameHelpers,
+  default_source_map_module_filename_template,
+  generate_debug_id::generate_debug_id,
+  has_css_extension,
+  index_map_scheduler::{
+    collect_index_with_outlier_split, estimate_outlier_min_bytes,
+    has_fewer_map_sources_than_workers, plan_index_maps,
+  },
+  inline_source_map::inline_source_map_comment,
+  module_filename_helpers::ModuleFilenameHelpers,
   resolve_source_reference,
 };
 
 /// Check if a string starts with `data:`, `http:`, or `https:`
 fn is_schema_source(s: &str) -> bool {
   s.starts_with("data:") || s.starts_with("http:") || s.starts_with("https:")
-}
-
-/// Check if a string ends with `.css` or contains `.css?`
-fn has_css_extension(s: &str) -> bool {
-  s.ends_with(".css") || s.contains(".css?")
 }
 
 pub(super) fn starts_with_url_scheme(s: &str) -> bool {
@@ -113,16 +115,17 @@ fn relative_source_name_from_url(
   source_map_url.make_relative(&source_url)
 }
 
-/// Compute source references from a source map's sources list.
-fn compute_source_references(
+fn extend_source_references(
+  references: &mut Vec<SourceReference>,
   compilation: &Compilation,
   source_map: &SourceMap,
-) -> Vec<SourceReference> {
-  source_map
-    .sources()
-    .iter()
-    .map(|source| resolve_source_reference(compilation, source))
-    .collect()
+) {
+  references.extend(
+    source_map
+      .sources()
+      .iter()
+      .map(|source| resolve_source_reference(compilation, source)),
+  );
 }
 
 static URL_FORMATTING_REGEXP: LazyLock<Regex> = LazyLock::new(|| {
@@ -161,6 +164,8 @@ pub struct SourceMapDevToolPluginOptions {
   pub filename: Option<String>,
   // Decide whether to ignore source files that match the specified value in the SourceMap.
   pub ignore_list: Option<AssetConditions>,
+  // Prefer indexed maps for eligible external JavaScript source maps.
+  pub index_map: bool,
   // Indicates whether SourceMaps from loaders should be used (defaults to true).
   pub module: bool,
   // Generator string or function to create identifiers of modules for the 'sources' array in the SourceMap.
@@ -202,9 +207,46 @@ enum SourceMappingUrlCommentRef<'a> {
 struct SourceMapTask {
   pub asset_filename: Arc<str>,
   pub source: BoxSource,
-  pub source_map: SourceMap,
-  pub unresolved_source_map_path: Option<Utf8PathBuf>,
+  pub source_map: AssetMap,
+  pub unresolved_source_map_path: Option<Arc<Utf8Path>>,
   pub source_references: Vec<SourceReference>,
+}
+
+enum AssetMap {
+  Regular(SourceMap),
+  Index(IndexSourceMap),
+}
+
+impl AssetMap {
+  fn from_index(map: IndexSourceMap) -> Self {
+    if map.sections().len() == 1 {
+      return Self::Regular(map.into_regular().expect("single map"));
+    }
+    Self::Index(map)
+  }
+
+  fn source_references(&self, compilation: &Compilation) -> Vec<SourceReference> {
+    match self {
+      Self::Regular(map) => {
+        let mut references = Vec::with_capacity(map.sources().len());
+        extend_source_references(&mut references, compilation, map);
+        references
+      }
+      Self::Index(map) => {
+        let sections = map.sections();
+        let mut references = Vec::with_capacity(
+          sections
+            .iter()
+            .map(|section| section.map.sources().len())
+            .sum(),
+        );
+        for section in sections {
+          extend_source_references(&mut references, compilation, &section.map);
+        }
+        references
+      }
+    }
+  }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -238,15 +280,12 @@ impl SourceName {
 #[derive(Debug, Clone)]
 struct SourceNameWithBaseUrl {
   source_name: SourceName,
-  unresolved_source_map_path: Option<Utf8PathBuf>,
+  unresolved_source_map_path: Option<Arc<Utf8Path>>,
 }
 
 impl SourceNameWithBaseUrl {
-  fn new(source_name: String, unresolved_source_map_path: Option<Utf8PathBuf>) -> Self {
-    let source_name = SourceName::new(
-      source_name,
-      unresolved_source_map_path.as_ref().map(|p| p.as_path()),
-    );
+  fn new(source_name: String, unresolved_source_map_path: Option<Arc<Utf8Path>>) -> Self {
+    let source_name = SourceName::new(source_name, unresolved_source_map_path.as_deref());
     Self {
       source_name,
       unresolved_source_map_path,
@@ -280,6 +319,7 @@ pub(crate) struct MappedAsset {
 pub struct SourceMapDevToolPlugin {
   source_map_filename: Option<Filename>,
   ignore_list: Option<AssetConditions>,
+  index_map: bool,
   #[debug(skip)]
   source_mapping_url_comment: Option<SourceMappingUrlComment>,
   file_context: Option<String>,
@@ -308,6 +348,7 @@ impl SourceMapDevToolPlugin {
       file_context,
       filename,
       ignore_list,
+      index_map,
       module,
       module_filename_template,
       namespace,
@@ -337,6 +378,7 @@ impl SourceMapDevToolPlugin {
     Self::new_inner(
       source_map_filename,
       ignore_list,
+      index_map,
       source_mapping_url_comment,
       file_context,
       module_filename_template,
@@ -363,7 +405,7 @@ impl SourceMapDevToolPlugin {
     compilation: &Compilation,
     output_path: &Utf8Path,
     asset_filename: &str,
-  ) -> Result<Option<Utf8PathBuf>> {
+  ) -> Result<Option<Arc<Utf8Path>>> {
     match self.source_map_filename.as_ref() {
       Some(template) => {
         let filename = match &self.file_context {
@@ -379,9 +421,9 @@ impl SourceMapDevToolPlugin {
         let data = PathData::default().filename(&filename);
         // The SourceMapDevToolPlugin 'filename' option is a plain string
         let filename = compilation.get_asset_path(template, data).await?;
-        Ok(Some(output_path.node_join(filename.as_str())))
+        Ok(Some(output_path.node_join(filename.as_str()).into()))
       }
-      None => Ok(Some(output_path.node_join(asset_filename))),
+      None => Ok(Some(output_path.node_join(asset_filename).into())),
     }
   }
 
@@ -580,30 +622,70 @@ impl SourceMapDevToolPlugin {
       .module_filename_template
       .as_ref()
       .unwrap_or(default_module_filename_template);
+    let indexed = self.index_map && self.source_map_filename.is_some() && map_options.columns;
 
     let results: Vec<Result<Option<TaskAndSourceNames>>> = match module_filename_template {
       ModuleFilenameTemplate::String(template) => rspack_parallel::scope::<
         _,
         Result<Option<TaskAndSourceNames>>,
       >(|token| {
-        for (asset_filename, asset) in compilation_assets {
-          let source = match asset.get_source() {
-            Some(s) => s.clone(),
-            None => continue,
-          };
+        let workers = if indexed {
+          rayon::current_num_threads()
+        } else {
+          1
+        };
+        let few_assets =
+          workers > 1 && has_fewer_map_sources_than_workers(&compilation_assets, workers);
 
+        let outlier_min_bytes = (workers > 1 && !few_assets)
+          .then(|| estimate_outlier_min_bytes(&compilation_assets, workers));
+
+        let mut maps = if few_assets {
+          plan_index_maps(&compilation_assets, map_options, workers)
+        } else {
+          Vec::new()
+        }
+        .into_iter()
+        .peekable();
+
+        for (index, (asset_filename, asset)) in compilation_assets.into_iter().enumerate() {
+          let Some(source) = asset.get_source().cloned() else {
+            continue;
+          };
+          let plan = maps.next_if(|(job, _)| *job == index).map(|(_, plan)| plan);
           let map_options = map_options.clone();
-          let s = unsafe { token.used((self, compilation, file_to_chunk, output_path, template)) };
+          let use_index_map = indexed && !has_css_extension(&asset_filename);
+          let outlier_min_bytes = outlier_min_bytes.filter(|_| use_index_map);
+          let s = unsafe {
+            token.used((
+              self,
+              compilation,
+              file_to_chunk,
+              output_path,
+              template,
+              plan,
+            ))
+          };
           s.spawn(
-            |(plugin, compilation, file_to_chunk, output_path, template)| async move {
-              let source_map = {
-                match source.map(&map_options) {
-                  Some(sm) => sm,
-                  None => return Ok(None),
+            move |(plugin, compilation, file_to_chunk, output_path, template, plan)| async move {
+              let index_map = match (plan, outlier_min_bytes) {
+                (Some(plan), _) => plan.collect(&map_options),
+                (None, Some(min_bytes)) => {
+                  collect_index_with_outlier_split(source.as_ref(), &map_options, min_bytes)
                 }
+                (None, None) if use_index_map => {
+                  IndexSourceMap::from_source(source.as_ref(), &map_options)
+                }
+                (None, None) => None,
+              };
+              let source_map = index_map
+                .map(AssetMap::from_index)
+                .or_else(|| source.map(&map_options).map(AssetMap::Regular));
+              let Some(source_map) = source_map else {
+                return Ok(None);
               };
 
-              let source_references = compute_source_references(compilation, &source_map);
+              let source_references = source_map.source_references(compilation);
 
               let asset_filename: Arc<str> = Arc::from(asset_filename);
               let unresolved_source_map_path = plugin
@@ -627,7 +709,11 @@ impl SourceMapDevToolPlugin {
               let namespace = compilation.get_path(&filename, path_data).await?;
 
               let mut source_name_entries = Vec::with_capacity(source_references.len());
+              let mut seen = HashSet::default();
               for source_reference in &source_references {
+                if matches!(source_map, AssetMap::Index(_)) && !seen.insert(source_reference) {
+                  continue;
+                }
                 if let SourceReference::Source(sn) = source_reference
                   && is_schema_source(sn.as_ref())
                 {
@@ -644,7 +730,7 @@ impl SourceMapDevToolPlugin {
                   template,
                   &compilation.options.output,
                   &namespace,
-                  unresolved_source_map_path.as_ref().map(|p| p.as_path()),
+                  unresolved_source_map_path.as_deref(),
                 );
                 source_name_entries.push((
                   source_reference.clone(),
@@ -687,12 +773,12 @@ impl SourceMapDevToolPlugin {
             |(plugin, compilation, output_path, f, source, asset_filename)| async move {
               let source_map = {
                 match source.map(&map_options) {
-                  Some(sm) => sm,
+                  Some(sm) => AssetMap::Regular(sm),
                   None => return Ok(None),
                 }
               };
 
-              let source_references = compute_source_references(compilation, &source_map);
+              let source_references = source_map.source_references(compilation);
               let unresolved_source_map_path = plugin
                 .get_unresolved_source_map_path(compilation, output_path, &asset_filename)
                 .await?;
@@ -715,7 +801,7 @@ impl SourceMapDevToolPlugin {
                   f,
                   &compilation.options.output,
                   &plugin.namespace,
-                  unresolved_source_map_path.as_ref().map(|p| p.as_path()),
+                  unresolved_source_map_path.as_deref(),
                 )
                 .await?;
                 source_name_entries.push((
@@ -814,7 +900,7 @@ impl SourceMapDevToolPlugin {
             s,
             output_options,
             self.namespace.as_str(),
-            unresolved_source_map_path.as_ref().map(|p| p.as_path()),
+            unresolved_source_map_path.as_deref(),
           )
         }
         ModuleFilenameTemplate::Fn(f) => {
@@ -824,15 +910,13 @@ impl SourceMapDevToolPlugin {
             f,
             output_options,
             self.namespace.as_str(),
-            unresolved_source_map_path.as_ref().map(|p| p.as_path()),
+            unresolved_source_map_path.as_deref(),
           )
           .await?
         }
       };
-      let mut new_source_name = SourceName::new(
-        new_source_name,
-        unresolved_source_map_path.as_ref().map(|p| p.as_path()),
-      );
+      let mut new_source_name =
+        SourceName::new(new_source_name, unresolved_source_map_path.as_deref());
 
       if used_names_set.insert(new_source_name.clone()) {
         source_name_entry.source_name = new_source_name;
@@ -926,9 +1010,32 @@ impl SourceMapDevToolPlugin {
     source_references: &[SourceReference],
     debug_id: Option<&str>,
   ) {
-    // Update source_map with deduplicated source names
     source_map.set_file(Some(asset_filename.to_owned().into()));
-    source_map.set_sources(source_references.iter().map(|source_reference| {
+    if let Some(debug_id) = debug_id {
+      source_map.set_debug_id(Some(debug_id.to_owned().into()));
+    }
+    self.update_source_map_sources(
+      source_map,
+      reference_to_source_name_mapping,
+      asset_filename,
+      source_map_path,
+      source_references,
+    );
+    if self.no_sources && self.source_map_filename.is_some() {
+      // External regular maps retain their metadata in RawRegularMapSource.
+      source_map.shrink_to_fit();
+    }
+  }
+
+  fn update_source_map_sources(
+    &self,
+    source_map: &mut SourceMap,
+    reference_to_source_name_mapping: &ReferenceToSourceNameMapping,
+    asset_filename: &str,
+    source_map_path: Option<&Utf8Path>,
+    source_references: &[SourceReference],
+  ) {
+    source_map.set_sources_exact(source_references.iter().map(|source_reference| {
       reference_to_source_name_mapping
         .get(source_reference)
         .unwrap_or_else(|| {
@@ -960,17 +1067,8 @@ impl SourceMapDevToolPlugin {
       source_map.set_source_root(Some(source_root.to_string().into()));
     }
 
-    if let Some(debug_id) = debug_id {
-      source_map.set_debug_id(Some(debug_id.to_owned().into()));
-    }
-
     if self.no_sources {
       source_map.set_sources_content(vec![]);
-      if self.source_map_filename.is_some() {
-        // External maps retain their metadata in MappingSource. Inline maps
-        // are serialized and dropped immediately, so they need no compaction.
-        source_map.shrink_to_fit();
-      }
     }
   }
 
@@ -983,8 +1081,8 @@ impl SourceMapDevToolPlugin {
     reference_to_source_name_mapping: &ReferenceToSourceNameMapping,
     asset_filename: Arc<str>,
     source: BoxSource,
-    mut source_map: SourceMap,
-    unresolved_source_map_path: Option<Utf8PathBuf>,
+    mut source_map: AssetMap,
+    unresolved_source_map_path: Option<Arc<Utf8Path>>,
     source_references: Vec<SourceReference>,
   ) -> Result<MappedAsset> {
     // Generate debug ID and serialize source map
@@ -993,14 +1091,34 @@ impl SourceMapDevToolPlugin {
       .then(|| generate_debug_id(&asset_filename, &source.buffer()));
     let asset_filename_ref = asset_filename.as_ref();
 
-    plugin.update_source_map(
-      &mut source_map,
-      reference_to_source_name_mapping,
-      asset_filename_ref,
-      unresolved_source_map_path.as_ref().map(|p| p.as_path()),
-      &source_references,
-      debug_id.as_deref(),
-    );
+    let map_path = unresolved_source_map_path.as_deref();
+    match &mut source_map {
+      AssetMap::Regular(map) => plugin.update_source_map(
+        map,
+        reference_to_source_name_mapping,
+        asset_filename_ref,
+        map_path,
+        &source_references,
+        debug_id.as_deref(),
+      ),
+      AssetMap::Index(index_map) => {
+        let mut references = source_references.as_slice();
+        for map in index_map.section_maps_mut() {
+          if map.sources().is_empty() {
+            continue;
+          }
+          let (local, rest) = references.split_at(map.sources().len());
+          plugin.update_source_map_sources(
+            map,
+            reference_to_source_name_mapping,
+            asset_filename_ref,
+            map_path,
+            local,
+          );
+          references = rest;
+        }
+      }
+    }
 
     let mut asset = compilation
       .assets()
@@ -1034,8 +1152,23 @@ impl SourceMapDevToolPlugin {
     };
 
     if let Some(source_map_filename_config) = &plugin.source_map_filename {
-      let dev_tool_map_source = DevToolMapSource::new(source_map);
       let chunk = file_to_chunk.get(asset_filename.as_ref());
+      let hash_map_contents =
+        chunk.is_some() && source_map_filename_config.has_content_hash_placeholder();
+      let map_source = match source_map {
+        AssetMap::Regular(map) => RawRegularMapSource::new(map).boxed(),
+        // Serialize once when both filename hashing and emit need the JSON.
+        AssetMap::Index(map) if hash_map_contents => RawStringSource::from(
+          map
+            .to_json(Some(asset_filename_ref), debug_id.as_deref())
+            .to_rspack_result()?,
+        )
+        .boxed(),
+        AssetMap::Index(map) => {
+          RawIndexMapSource::from_index_map(map, asset_filename_ref, debug_id.as_deref())
+            .to_rspack_result()?
+        }
+      };
       let filename = match &plugin.file_context {
         Some(file_context) => Cow::Owned(
           Path::new(asset_filename.as_ref())
@@ -1046,15 +1179,14 @@ impl SourceMapDevToolPlugin {
         None => Cow::Borrowed(asset_filename.as_ref()),
       };
 
-      let content_hash_digest =
-        if chunk.is_some() && source_map_filename_config.has_content_hash_placeholder() {
-          let mut hasher = RspackHasher::from(&compilation.options.output);
-          update_content_hash(&dev_tool_map_source, &mut hasher);
-          let digest = hasher.digest(&compilation.options.output.hash_digest);
-          Some(digest)
-        } else {
-          None
-        };
+      let content_hash_digest = if hash_map_contents {
+        let mut hasher = RspackHasher::from(&compilation.options.output);
+        update_content_hash(&map_source, &mut hasher);
+        let digest = hasher.digest(&compilation.options.output.hash_digest);
+        Some(digest)
+      } else {
+        None
+      };
 
       let data = PathData::default().filename(&filename);
       let data = match chunk {
@@ -1115,12 +1247,12 @@ impl SourceMapDevToolPlugin {
         suffix.push_str(&current_source_mapping_url_comment);
         let suffix = RawStringSource::from(suffix).boxed();
         let asset_append = vec![suffix.clone()];
-        asset.source = Some(DevToolCodeSource::new(source.clone(), suffix).boxed());
+        asset.source = Some(RawGeneratedSource::new(source.clone(), suffix).boxed());
         asset.info.related.source_map = Some(source_map_filename.clone());
         asset_append
       } else {
         asset.source = Some(
-          DevToolCodeSource::new(source.clone(), RawStringSource::from_static("").boxed()).boxed(),
+          RawGeneratedSource::new(source.clone(), RawStringSource::from_static("").boxed()).boxed(),
         );
         Vec::new()
       };
@@ -1129,8 +1261,7 @@ impl SourceMapDevToolPlugin {
         // set source map asset version to be the same as the target asset
         source_map_asset_info.version = asset.info.version.clone();
       }
-      let source_map_asset =
-        CompilationAsset::new(Some(dev_tool_map_source.boxed()), source_map_asset_info);
+      let source_map_asset = CompilationAsset::new(Some(map_source), source_map_asset_info);
       Ok(MappedAsset {
         asset: (asset_filename, asset),
         source_map: Some((source_map_filename.clone(), source_map_asset)),
@@ -1147,11 +1278,14 @@ impl SourceMapDevToolPlugin {
           ));
         }
       };
+      let AssetMap::Regular(source_map) = source_map else {
+        unreachable!("indexed source maps require an external map filename")
+      };
       let append = inline_source_map_comment(&source_map, current_source_mapping_url_comment)
         .to_rspack_result()?;
       let suffix = RawStringSource::from(append).boxed();
       let asset_append = vec![suffix.clone()];
-      asset.source = Some(DevToolCodeSource::new(source.clone(), suffix).boxed());
+      asset.source = Some(RawGeneratedSource::new(source.clone(), suffix).boxed());
       Ok(MappedAsset {
         asset: (asset_filename, asset),
         asset_append,

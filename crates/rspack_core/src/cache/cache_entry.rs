@@ -2,7 +2,7 @@ use rspack_cacheable::{
   cacheable,
   with::{AsCacheable, AsOption, AsPreset, AsTuple2, AsVec},
 };
-use rspack_sources::{BoxSource, DevToolCodeSource, RawStringSource, SourceExt, is_buffer_source};
+use rspack_sources::{BoxSource, RawGeneratedSource, RawStringSource, SourceExt, is_buffer_source};
 
 use crate::{AssetInfo, CompilationAsset};
 
@@ -78,7 +78,7 @@ impl CachedSourceMapDevToolPluginEntry {
     } else {
       source.clone()
     };
-    let source = DevToolCodeSource::new(code, suffix).boxed();
+    let source = RawGeneratedSource::new(code, suffix).boxed();
 
     let source_asset = CompilationAsset::new(Some(source), (*asset.info).clone());
     let source_map = self.source_map.as_ref().map(|(filename, source)| {

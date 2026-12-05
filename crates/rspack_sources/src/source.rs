@@ -14,7 +14,8 @@ use simd_json::{BorrowedValue, ErrorType, prelude::*};
 use triomphe::ThinArc;
 
 use crate::{
-  CachedSource, ConcatSource, RawBufferSource, ReplaceSource, Result,
+  CachedSource, ConcatSource, RawBufferSource, RawGeneratedSource, RawIndexMapSource,
+  RawRegularMapSource, RawStringSource, ReplaceSource, Result,
   helpers::{Chunks, StreamChunks, decode_mappings},
 };
 
@@ -38,6 +39,25 @@ pub fn is_buffer_source(source: &dyn Source) -> bool {
     return source.replacements().is_empty() && is_buffer_source(source.inner().as_ref());
   }
   false
+}
+
+/// Recognize built-in nodes whose text can be traversed without a mapping stream.
+pub(crate) fn is_generated_only(mut source: &dyn Source) -> bool {
+  loop {
+    let inner = source.as_any();
+    if let Some(cached) = inner.downcast_ref::<CachedSource>() {
+      source = cached.inner().as_ref();
+    } else if let Some(replace) = inner.downcast_ref::<ReplaceSource>() {
+      source = replace.inner().as_ref();
+    } else {
+      let kind = inner.type_id();
+      return kind == TypeId::of::<RawStringSource>()
+        || kind == TypeId::of::<RawBufferSource>()
+        || kind == TypeId::of::<RawGeneratedSource>()
+        || kind == TypeId::of::<RawRegularMapSource>()
+        || kind == TypeId::of::<RawIndexMapSource>();
+    }
+  }
 }
 
 /// A unified representation for source content that can be either text or binary data.
@@ -509,13 +529,20 @@ impl SourceMap {
   }
   /// Set the shared source names.
   pub fn set_sources<T: Into<BytesStr>>(&mut self, sources: impl IntoIterator<Item = T>) {
-    self.sources = shared_slice(
+    self.set_sources_exact(
       sources
         .into_iter()
         .map(Into::into)
         .collect::<Vec<_>>()
         .into_iter(),
     );
+  }
+  /// Set the shared source names from an iterator with a known length.
+  pub fn set_sources_exact<T: Into<BytesStr>>(
+    &mut self,
+    sources: impl ExactSizeIterator<Item = T>,
+  ) {
+    self.sources = shared_slice(sources.map(Into::into));
   }
   /// Get a source name by index.
   pub fn get_source(&self, index: usize) -> Option<&str> {

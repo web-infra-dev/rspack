@@ -16,8 +16,9 @@ use rayon::prelude::*;
 use rspack_core::{
   AssetInfo, BindingCell, Compilation, CompilationId, CompilationProcessAssets, Logger, Plugin,
   rspack_sources::{
-    BoxSource, CachedSource, DevToolCodeSource, DevToolMapSource, RawStringSource, ReplaceSource,
-    SourceExt, SourceValue, source_content_eq, update_content_hash,
+    BoxSource, CachedSource, RawGeneratedSource, RawIndexMapSource, RawRegularMapSource,
+    RawStringSource, ReplaceSource, Source, SourceExt, SourceValue, source_content_eq,
+    update_content_hash,
   },
 };
 use rspack_error::{Diagnostic, Result, ToStringResultToRspackResultExt};
@@ -365,7 +366,10 @@ impl<'a> AssetData<'a> {
         break;
       }
     }
-    if inner.as_any().is::<DevToolCodeSource>() || inner.as_any().is::<DevToolMapSource>() {
+    let is_raw_map = |source: &dyn Source| {
+      source.as_any().is::<RawRegularMapSource>() || source.as_any().is::<RawIndexMapSource>()
+    };
+    if inner.as_any().is::<RawGeneratedSource>() || is_raw_map(inner) {
       let scan_source = edited.unwrap_or(inner);
       let mut matches = Vec::new();
       let mut matcher = StreamingMatcher::new(hash_ac, |found| {
@@ -377,7 +381,7 @@ impl<'a> AssetData<'a> {
         }
         matches.push(found);
       });
-      if scan_source.as_any().is::<DevToolMapSource>() {
+      if is_raw_map(scan_source) {
         scan_source
           .to_writer(&mut matcher)
           .expect("scan devtool map");

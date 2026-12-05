@@ -15,6 +15,8 @@ use crate::groups::{
 
 #[path = "walltime_groups/mod.rs"]
 mod groups;
+#[path = "../stages/index_source_map.rs"]
+mod index_source_map;
 
 fn configure_rayon_for_benchmark(_: &mut Criterion) {
   rspack_benchmark::configure_rayon_for_benchmark();
@@ -89,4 +91,4 @@ impl Drop for NativeOutputCleanup {
 
 criterion_group!(benchmark_setup, configure_rayon_for_benchmark);
 criterion_group!(walltime_benches, threejs_10x_bundle_benchmark);
-criterion_main!(benchmark_setup, walltime_benches);
+criterion_main!(benchmark_setup, walltime_benches, index_source_map::stage);

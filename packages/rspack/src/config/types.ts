@@ -2089,7 +2089,8 @@ type DevToolDebugIds = '-debugids' | '';
 export type DevTool =
   | false
   | 'eval'
-  | `${DevToolPosition}${DevToolNoSources}${DevToolCheap}source-map${DevToolDebugIds}`;
+  | `${DevToolPosition}${DevToolNoSources}${DevToolCheap}source-map${DevToolDebugIds}`
+  | `${'' | 'hidden-'}${DevToolNoSources}index-source-map${DevToolDebugIds}`;
 //#endregion
 
 //#region Node

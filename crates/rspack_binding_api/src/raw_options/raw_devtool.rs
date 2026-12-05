@@ -110,6 +110,7 @@ pub struct SourceMapDevToolPluginOptions {
   pub filename: Option<RawFilename>,
   #[napi(ts_type = "string | RegExp | (string | RegExp)[]")]
   pub ignore_list: Option<RawAssetConditions>,
+  pub index_map: Option<bool>,
   pub module: Option<bool>,
   #[napi(ts_type = "string | ((info: RawModuleFilenameTemplateFnCtx) => string)")]
   pub module_filename_template: Option<RawModuleFilenameTemplate>,
@@ -152,6 +153,7 @@ impl From<SourceMapDevToolPluginOptions> for rspack_plugin_devtool::SourceMapDev
       file_context: opts.file_context,
       filename,
       ignore_list: opts.ignore_list.map(into_asset_conditions),
+      index_map: opts.index_map.unwrap_or(false),
       namespace: opts.namespace,
       no_sources,
       public_path: opts.public_path,
