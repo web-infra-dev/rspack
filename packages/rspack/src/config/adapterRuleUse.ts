@@ -17,7 +17,6 @@ import { deprecate, isNil } from '../util';
 import type { InputFileSystem } from '../util/fs';
 import type Hash from '../util/hash';
 import { parseResource } from '../util/identifier';
-import type { RspackOptionsNormalized } from './normalization';
 import type {
   Environment,
   Falsy,
@@ -757,25 +756,4 @@ function resolveStringifyLoaders(
     loader: obj.path + obj.query + obj.fragment,
     ident: definedIdent,
   };
-}
-
-export function isUseSourceMap(
-  devtool: RspackOptionsNormalized['devtool'],
-): boolean {
-  if (!devtool) {
-    return false;
-  }
-  return (
-    devtool.includes('source-map') &&
-    (devtool.includes('module') || !devtool.includes('cheap'))
-  );
-}
-
-export function isUseSimpleSourceMap(
-  devtool: RspackOptionsNormalized['devtool'],
-): boolean {
-  if (!devtool) {
-    return false;
-  }
-  return devtool.includes('source-map') && !isUseSourceMap(devtool);
 }

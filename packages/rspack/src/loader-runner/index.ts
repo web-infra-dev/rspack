@@ -34,7 +34,6 @@ import type { Compilation } from '../Compilation';
 import type { Compiler } from '../Compiler';
 import {
   type Diagnostic,
-  isUseSimpleSourceMap,
   type LoaderContext,
   type ResolveCallback,
 } from '../config/adapterRuleUse';
@@ -654,31 +653,26 @@ export async function runLoaders(
     sourceMap?,
     assetInfo?,
   ) {
-    let source: Source | undefined;
-    if (sourceMap) {
-      if (
-        typeof sourceMap === 'string' &&
-        (loaderContext.sourceMap ||
-          (compiler.options.devtool &&
-            isUseSimpleSourceMap(compiler.options.devtool)))
-      ) {
-        source = new OriginalSource(
-          content,
-          makePathsRelative(contextDirectory!, sourceMap, compiler),
-        );
-      }
-
-      if (loaderContext.sourceMap) {
-        source = new SourceMapSource(
-          content,
-          name,
-          makePathsRelative(contextDirectory!, sourceMap, compiler),
-        );
-      }
+    let source: Source;
+    if (sourceMap && loaderContext.sourceMap) {
+      source = new SourceMapSource(
+        content,
+        name,
+        makePathsRelative(contextDirectory!, sourceMap, compiler),
+      );
+    } else if (
+      typeof sourceMap === 'string' &&
+      sourceMap &&
+      loaderContext._module.useSimpleSourceMap
+    ) {
+      source = new OriginalSource(
+        content,
+        makePathsRelative(contextDirectory!, sourceMap, compiler),
+      );
     } else {
       source = new RawSource(content);
     }
-    loaderContext._module.emitFile(name, source!, assetInfo);
+    loaderContext._module.emitFile(name, source, assetInfo);
   };
   loaderContext.fs = compiler.inputFileSystem!;
   loaderContext.experiments = {

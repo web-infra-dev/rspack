@@ -1,7 +1,7 @@
 use rspack_collections::IdentifierMap;
 use rspack_core::{
   BoxModule, ChunkUkey, Compilation, CompilationBuildModule, CompilationId, CompilationParams,
-  CompilationRuntimeModule, CompilerCompilation, CompilerId, ModuleIdentifier, Plugin,
+  CompilationRuntimeModule, CompilerCompilation, CompilerId, ModuleIdentifier, ModuleType, Plugin,
   RuntimeModule,
 };
 use rspack_error::Result;
@@ -13,15 +13,29 @@ pub struct SourceMapDevToolModuleOptionsPluginOptions {
   pub source_map_kind: SourceMapKind,
 }
 
+#[derive(Debug)]
+pub enum DevToolAssetType {
+  JavaScript,
+  Css,
+}
+
 #[plugin]
 #[derive(Debug)]
 pub struct SourceMapDevToolModuleOptionsPlugin {
   source_map_kind: SourceMapKind,
+  asset_type: Option<DevToolAssetType>,
 }
 
 impl SourceMapDevToolModuleOptionsPlugin {
   pub fn new(options: SourceMapDevToolModuleOptionsPluginOptions) -> Self {
-    Self::new_inner(options.source_map_kind)
+    Self::new_inner(options.source_map_kind, None)
+  }
+
+  pub fn new_with_asset_type(
+    source_map_kind: SourceMapKind,
+    asset_type: Option<DevToolAssetType>,
+  ) -> Self {
+    Self::new_inner(source_map_kind, asset_type)
   }
 }
 
@@ -55,7 +69,19 @@ async fn build_module(
   _compilation_id: CompilationId,
   module: &mut BoxModule,
 ) -> Result<()> {
-  module.set_source_map_kind(self.source_map_kind);
+  let matches_asset_type = match &self.asset_type {
+    None => true,
+    Some(asset_type) => {
+      let is_css = matches!(
+        module.module_type(),
+        ModuleType::Css | ModuleType::CssAuto | ModuleType::CssGlobal | ModuleType::CssModule
+      );
+      is_css == matches!(asset_type, DevToolAssetType::Css)
+    }
+  };
+  if matches_asset_type {
+    module.set_source_map_kind(self.source_map_kind);
+  }
   Ok(())
 }
 
@@ -80,15 +106,17 @@ impl Plugin for SourceMapDevToolModuleOptionsPlugin {
   }
 
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
-    ctx.compiler_hooks.compilation.tap(compilation::new(self));
+    if !matches!(self.asset_type, Some(DevToolAssetType::Css)) {
+      ctx.compiler_hooks.compilation.tap(compilation::new(self));
+      ctx
+        .compilation_hooks
+        .runtime_module
+        .tap(runtime_module::new(self));
+    }
     ctx
       .compilation_hooks
       .build_module
       .tap(build_module::new(self));
-    ctx
-      .compilation_hooks
-      .runtime_module
-      .tap(runtime_module::new(self));
     Ok(())
   }
 }

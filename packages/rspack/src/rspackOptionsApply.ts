@@ -11,6 +11,7 @@ import fs from 'node:fs';
 
 import type {
   Compiler,
+  DevToolEntry,
   OptimizationRuntimeChunkNormalized,
   RspackOptionsNormalized,
   RspackPluginFunction,
@@ -83,6 +84,12 @@ import { DefaultStatsFactoryPlugin } from './stats/DefaultStatsFactoryPlugin';
 import { DefaultStatsPresetPlugin } from './stats/DefaultStatsPresetPlugin';
 import { DefaultStatsPrinterPlugin } from './stats/DefaultStatsPrinterPlugin';
 import { assertNotNill } from './util/assertNotNil';
+
+const devtoolAssetTests: Record<DevToolEntry['type'], RegExp> = {
+  all: /\.((c|m)?js|css)($|\?)/i,
+  javascript: /\.(c|m)?js($|\?)/i,
+  css: /\.css($|\?)/i,
+};
 
 export class RspackOptionsApply {
   process(options: RspackOptionsNormalized, compiler: Compiler) {
@@ -209,19 +216,30 @@ export class RspackOptionsApply {
       new NoEmitOnErrorsPlugin().apply(compiler);
     }
 
-    if (options.devtool) {
-      if (options.devtool.includes('source-map')) {
-        const hidden = options.devtool.includes('hidden');
-        const inline = options.devtool.includes('inline');
-        const evalWrapped = options.devtool.includes('eval');
-        const cheap = options.devtool.includes('cheap');
-        const moduleMaps = options.devtool.includes('module');
-        const noSources = options.devtool.includes('nosources');
-        const debugIds = options.devtool.includes('debugids');
+    const devtools: DevToolEntry[] = Array.isArray(options.devtool)
+      ? options.devtool
+      : options.devtool
+        ? [{ type: 'all', use: options.devtool }]
+        : [];
+    for (const { type, use } of devtools) {
+      if (!use) {
+        continue;
+      }
+      const evalWrapped = use.includes('eval');
+      if (evalWrapped && type === 'css') {
+        continue;
+      }
+      if (use.includes('source-map')) {
+        const hidden = use.includes('hidden');
+        const inline = use.includes('inline');
+        const cheap = use.includes('cheap');
+        const moduleMaps = use.includes('module');
+        const noSources = use.includes('nosources');
+        const debugIds = use.includes('debugids');
         const Plugin = evalWrapped
           ? EvalSourceMapDevToolPlugin
           : SourceMapDevToolPlugin;
-        new Plugin({
+        const pluginOptions = {
           ...(evalWrapped
             ? {}
             : {
@@ -232,13 +250,15 @@ export class RspackOptionsApply {
               }),
           moduleFilenameTemplate: options.output.devtoolModuleFilenameTemplate,
           module: moduleMaps ? true : !cheap,
-          test: evalWrapped ? undefined : /\.((c|m)?js|css)($|\?)/i,
+          test: evalWrapped ? undefined : devtoolAssetTests[type],
+          devtoolAssetType: type === 'all' ? undefined : type,
           columns: !cheap,
           noSources: noSources,
           namespace: options.output.devtoolNamespace,
           debugIds: debugIds,
-        }).apply(compiler);
-      } else if (options.devtool.includes('eval')) {
+        };
+        new Plugin(pluginOptions).apply(compiler);
+      } else if (evalWrapped) {
         new EvalDevToolModulePlugin({
           moduleFilenameTemplate: options.output.devtoolModuleFilenameTemplate,
           namespace: options.output.devtoolNamespace,

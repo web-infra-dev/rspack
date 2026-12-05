@@ -7,7 +7,8 @@ use napi::{
 use napi_derive::napi;
 use rspack_core::PathData;
 use rspack_plugin_devtool::{
-  Append, EvalDevToolModulePluginOptions, ModuleFilenameTemplate, ModuleFilenameTemplateFnCtx,
+  Append, DevToolAssetType, EvalDevToolModulePluginOptions, ModuleFilenameTemplate,
+  ModuleFilenameTemplateFnCtx, SourceMapDevToolModuleOptionsPlugin,
 };
 
 use crate::{
@@ -124,6 +125,29 @@ pub struct SourceMapDevToolPluginOptions {
   #[napi(ts_type = "string | RegExp | (string | RegExp)[]")]
   pub exclude: Option<RawAssetConditions>,
   pub debug_ids: Option<bool>,
+  #[napi(skip_typescript)]
+  pub devtool_asset_type: Option<String>,
+}
+
+impl SourceMapDevToolPluginOptions {
+  pub fn into_options_with_module_plugin(
+    self,
+  ) -> (
+    SourceMapDevToolModuleOptionsPlugin,
+    rspack_plugin_devtool::SourceMapDevToolPluginOptions,
+  ) {
+    let asset_type = match self.devtool_asset_type.as_deref() {
+      Some("javascript") => Some(DevToolAssetType::JavaScript),
+      Some("css") => Some(DevToolAssetType::Css),
+      _ => None,
+    };
+    let options: rspack_plugin_devtool::SourceMapDevToolPluginOptions = self.into();
+    let module_options_plugin = SourceMapDevToolModuleOptionsPlugin::new_with_asset_type(
+      options.module_source_map_kind(),
+      asset_type,
+    );
+    (module_options_plugin, options)
+  }
 }
 
 impl From<SourceMapDevToolPluginOptions> for rspack_plugin_devtool::SourceMapDevToolPluginOptions {
