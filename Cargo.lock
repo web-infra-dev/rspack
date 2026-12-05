@@ -5078,7 +5078,6 @@ version = "0.103.6"
 dependencies = [
  "futures",
  "regex",
- "rspack_collections",
  "rspack_core",
  "rspack_error",
  "rspack_hash",
