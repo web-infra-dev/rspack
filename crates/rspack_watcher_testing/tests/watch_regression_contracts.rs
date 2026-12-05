@@ -298,53 +298,54 @@ async fn unwatching_missing_paths_under_context_invokes_ignored_zero_times() {
     let dir = context.join(format!("g{group}"));
     fs::create_dir_all(&dir).expect("create group dir");
     for item in 0..32 {
-      missing.push(dir.join(format!("m{item}.js")));
+      missing.push(intern(dir.join(format!("m{item}.js"))));
     }
   }
 
-  let recording = Arc::new(AtomicBool::new(false));
   let calls = Arc::new(AtomicUsize::new(0));
-  let rec_flag = Arc::clone(&recording);
   let call_counter = Arc::clone(&calls);
-  let ignored = FsWatcherIgnored::Function(Arc::new(move |_path: String| {
-    let rec = Arc::clone(&rec_flag);
-    let cnt = Arc::clone(&call_counter);
-    Box::pin(async move {
-      if rec.load(Ordering::SeqCst) {
-        cnt.fetch_add(1, Ordering::SeqCst);
-      }
-      false
-    })
+  let ignored = FsWatcherIgnored::Function(Arc::new(move |_| {
+    call_counter.fetch_add(1, Ordering::Relaxed);
+    Box::pin(async { false })
   }));
 
-  let watcher = FsWatcher::new(
-    FsWatcherOptions {
-      aggregate_timeout: Some(15),
-      follow_symlinks: false,
-      ..Default::default()
-    },
-    ignored,
+  // Native events also call `ignored`. Drive the subscription changes in isolation.
+  let analyzer = DirectoryAnalyzer::new(ignored, false);
+  analyzer
+    .register_and_scan_context(intern(&context), SystemTime::now())
+    .await
+    .expect("scan context");
+  analyzer
+    .update(
+      (vec![intern(&retained)], vec![]),
+      Default::default(),
+      (missing.clone(), vec![]),
+    )
+    .await
+    .expect("register files");
+  let (registered, _) = analyzer.collect_time_info_entries();
+  assert!(
+    missing
+      .iter()
+      .all(|path| find_entry(&registered, path.as_ref()) == Some(&TimeInfoEntry::Null))
   );
-  let recorder = Recorder::default();
+  assert!(calls.swap(0, Ordering::Relaxed) > 0);
 
-  watch_update(
-    &watcher,
-    &recorder,
-    (std::slice::from_ref(&retained), &[]),
-    (std::slice::from_ref(&context), &[]),
-    (&missing, &[]),
-  )
-  .await;
-
-  recording.store(true, Ordering::SeqCst);
-  watch_update(&watcher, &recorder, (&[], &[]), (&[], &[]), (&[], &missing)).await;
-  let unwatch_calls = calls.load(Ordering::SeqCst);
+  analyzer
+    .update(
+      Default::default(),
+      Default::default(),
+      (vec![], missing.clone()),
+    )
+    .await
+    .expect("unwatch missing paths");
+  let unwatch_calls = calls.load(Ordering::Relaxed);
   assert_eq!(
     unwatch_calls, 0,
     "unwatching missing paths must invoke ignored 0 times, got {unwatch_calls}"
   );
 
-  let (files, _) = watcher.collect_time_info_entries();
+  let (files, _) = analyzer.collect_time_info_entries();
   assert!(matches!(
     find_entry(&files, &retained),
     Some(TimeInfoEntry::Entry {
@@ -352,18 +353,21 @@ async fn unwatching_missing_paths_under_context_invokes_ignored_zero_times() {
       ..
     })
   ));
-  assert!(missing.iter().all(|p| find_entry(&files, p).is_none()));
+  assert!(
+    missing
+      .iter()
+      .all(|p| find_entry(&files, p.as_ref()).is_none())
+  );
 
-  watch_update(
-    &watcher,
-    &recorder,
-    (&[], &[retained]),
-    (&[], &[context]),
-    (&[], &[]),
-  )
-  .await;
-  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
-  watcher.close().await.expect("close watcher");
+  analyzer
+    .update(
+      (vec![], vec![intern(retained)]),
+      (vec![], vec![intern(context)]),
+      Default::default(),
+    )
+    .await
+    .expect("remove remaining subscriptions");
+  assert_eq!(analyzer.watcher_counts(), (0, (0, 0)));
 }
 
 /// Regression contract for #78: unwatching a `files` subscription on a path
