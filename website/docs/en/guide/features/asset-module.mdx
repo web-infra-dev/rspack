@@ -8,7 +8,7 @@ Rspack's built-in asset modules let you import images, fonts, and other files wi
 
 ## Import an image
 
-To display `src/logo.png` on a page, add a rule that handles PNG imports as `asset/resource`:
+To display `src/logo.png` on a page, add a rule that handles PNG imports as [`asset/resource`](#file-urls):
 
 ```js title="rspack.config.mjs"
 export default {
@@ -48,13 +48,17 @@ const logoUrl = new URL('./logo.png', import.meta.url).href;
 
 ## Asset types \{#choose-an-asset-module-type}
 
-| What you need                           | Rule `type`      | Default export       | Separate file        |
-| --------------------------------------- | ---------------- | -------------------- | -------------------- |
-| Load an image or font by URL            | `asset/resource` | File URL             | Yes                  |
-| Embed an icon                           | `asset/inline`   | Data URL             | No                   |
-| Inline small files and emit larger ones | `asset`          | Data URL or file URL | Above the size limit |
-| Read text, such as SVG markup           | `asset/source`   | String               | No                   |
-| Read binary data                        | `asset/bytes`    | `Uint8Array`         | No                   |
+The `type` in a module rule determines what you get when you import a file. For example, Rspack can emit an image as a separate file or embed its contents in your code.
+
+### File URLs
+
+With `asset/resource`, Rspack emits the file in the output directory and exports its URL as a string. The `logoUrl` in the first example is one such URL. When you assign it to an image's `src`, the browser requests the image at that address.
+
+To compress PNG images before emitting them, configure `ImageMinimizerPlugin.loader` from [image-minimizer-webpack-plugin](https://github.com/webpack/image-minimizer-webpack-plugin) and its compression options in the PNG rule's `use` array. `asset/resource` emits the compressed image.
+
+### Data URLs
+
+With `asset/inline`, importing a PNG gives you a string that starts with `data:image/png;base64,`. This URL contains the image data itself. You can use it as `img.src` without emitting a separate file or making another request.
 
 ### Inline small assets
 
@@ -86,19 +90,46 @@ console.log(photo); // URL of the emitted image
 
 To set the limit for all `asset` rules, use [`module.parser.asset.dataUrlCondition`](/config/module-parser#assetdataurlcondition). Inlined files use Base64 encoding by default. To change the encoding, see [`generator.dataUrl.encoding`](/config/module-generator#assetdataurlencoding).
 
-### Import text or bytes
+### Import text
 
-To read the contents of a file for a single import, use the `text` or `bytes` import attribute. Rspack provides default rules for both:
+Use `with { type: 'text' }` to read a file as text. Rspack handles this import as `asset/source` by default and exports a string containing the file's original text, such as the markup of an SVG. You can use this without configuring an SVG rule.
 
 ```js
 import svgText from './logo.svg' with { type: 'text' };
-import bytes from './data.bin' with { type: 'bytes' };
 
 console.log(svgText); // "<svg ..."
-console.log(bytes.byteLength);
 ```
 
-If your project uses `?raw` to import source text, configure [`oneOf`](/config/module-rules#rulesoneof) on the SVG rule. In the first branch, match `?raw` imports with `resourceQuery: /raw/` and set `type: 'asset/source'`. In the second branch, set `type: 'asset/resource'` so ordinary imports return the file URL.
+### Import bytes
+
+Use `with { type: 'bytes' }` to read a binary file. Rspack handles this import as `asset/bytes` by default and exports a `Uint8Array` containing the original bytes. You can read its length or access individual bytes by index.
+
+```js
+import bytes from './data.bin' with { type: 'bytes' };
+
+console.log(bytes.byteLength);
+console.log(bytes[0]);
+```
+
+### Example with `?raw`
+
+Use [`oneOf`](/config/module-rules#rulesoneof) to support two ways of importing the same SVG:
+
+```js title="rspack.config.mjs"
+export default {
+  module: {
+    rules: [
+      {
+        test: /\.svg$/i,
+        oneOf: [
+          { resourceQuery: /^\?raw$/, type: 'asset/source' },
+          { type: 'asset/resource' },
+        ],
+      },
+    ],
+  },
+};
+```
 
 ```js
 import logoUrl from './logo.svg'; // Image URL
@@ -158,13 +189,49 @@ Use [`generator.outputPath`](/config/module-generator#assetresourceoutputpath) t
 
 ## Loader migration \{#migrate-from-asset-loaders}
 
-If your project uses one of these loaders, replace it in the matching rule:
+### `file-loader`
 
-| Existing loader                     | Replacement                                                                           |
-| ----------------------------------- | ------------------------------------------------------------------------------------- |
-| `file-loader`                       | `type: 'asset/resource'`                                                              |
-| `url-loader` with all files inlined | `type: 'asset/inline'`                                                                |
-| `url-loader` with a size limit      | `type: 'asset'` with `parser.dataUrlCondition.maxSize` set to the same limit in bytes |
-| `raw-loader`                        | `type: 'asset/source'`                                                                |
+Replace `file-loader` with `asset/resource` to keep emitting files and importing their URLs.
 
-To compress PNG images before emitting them, configure `ImageMinimizerPlugin.loader` from [image-minimizer-webpack-plugin](https://github.com/webpack/image-minimizer-webpack-plugin) and its compression options in the PNG rule's `use` array. `asset/resource` emits the compressed image.
+```diff title="rspack.config.mjs"
+  {
+    test: /\.png$/i,
+-   use: 'file-loader',
++   type: 'asset/resource',
+  }
+```
+
+### `url-loader`
+
+To inline every matching image, use `asset/inline`:
+
+```diff title="rspack.config.mjs"
+  {
+    test: /\.png$/i,
+-   use: 'url-loader',
++   type: 'asset/inline',
+  }
+```
+
+If the rule uses `limit`, use `asset` and set `maxSize` to the same number of bytes:
+
+```diff title="rspack.config.mjs"
+  {
+    test: /\.png$/i,
+-   use: { loader: 'url-loader', options: { limit: 4096 } },
++   type: 'asset',
++   parser: { dataUrlCondition: { maxSize: 4096 } },
+  }
+```
+
+### `raw-loader`
+
+Replace `raw-loader` with `asset/source` to keep importing the file contents as a string.
+
+```diff title="rspack.config.mjs"
+  {
+    test: /\.txt$/i,
+-   use: 'raw-loader',
++   type: 'asset/source',
+  }
+```
