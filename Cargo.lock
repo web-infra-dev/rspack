@@ -288,12 +288,6 @@ dependencies = [
 
 [[package]]
 name = "base64"
-version = "0.22.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
-
-[[package]]
-name = "base64"
 version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
@@ -393,15 +387,6 @@ dependencies = [
  "cc",
  "cfg-if",
  "constant_time_eq",
-]
-
-[[package]]
-name = "block-buffer"
-version = "0.10.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71"
-dependencies = [
- "generic-array",
 ]
 
 [[package]]
@@ -938,15 +923,6 @@ checksum = "417bef24afe1460300965a25ff4a24b8b45ad011948302ec221e8a0a81eb2c79"
 
 [[package]]
 name = "cpufeatures"
-version = "0.2.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "16b80225097f2e5ae4e7179dd2266824648f3e2f49d9134d584b76389d31c4c3"
-dependencies = [
- "libc",
-]
-
-[[package]]
-name = "cpufeatures"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
@@ -1150,16 +1126,6 @@ checksum = "7a81dae078cea95a014a339291cec439d2f232ebe854a9d672b796c6afafa9b7"
 
 [[package]]
 name = "crypto-common"
-version = "0.1.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1bfb12502f3fc46cca1bb51ac28df9d618d813cdc3d2f25b9fe775a34af26bb3"
-dependencies = [
- "generic-array",
- "typenum",
-]
-
-[[package]]
-name = "crypto-common"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
@@ -1336,22 +1302,12 @@ checksum = "524cbf6897b527295dff137cec09ecf3a05f4fddffd7dfcd1585403449e74198"
 
 [[package]]
 name = "digest"
-version = "0.10.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
-dependencies = [
- "block-buffer 0.10.4",
- "crypto-common 0.1.6",
-]
-
-[[package]]
-name = "digest"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
- "block-buffer 0.12.1",
- "crypto-common 0.2.2",
+ "block-buffer",
+ "crypto-common",
 ]
 
 [[package]]
@@ -1731,16 +1687,6 @@ dependencies = [
  "log",
  "rustversion",
  "windows",
-]
-
-[[package]]
-name = "generic-array"
-version = "0.14.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a"
-dependencies = [
- "typenum",
- "version_check",
 ]
 
 [[package]]
@@ -2636,11 +2582,11 @@ checksum = "4facc753ae494aeb6e3c22f839b158aebd4f9270f55cd3c79906c45476c47ab4"
 
 [[package]]
 name = "md4"
-version = "0.10.2"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7da5ac363534dce5fabf69949225e174fbf111a498bf0ff794c8ea1fba9f3dda"
+checksum = "bd76fb0fd6b2e4be62a73f8e0858ca97f81babcb1af322dcaca196f735f17f80"
 dependencies = [
- "digest 0.10.7",
+ "digest",
 ]
 
 [[package]]
@@ -4411,7 +4357,7 @@ dependencies = [
  "rspack_paths",
  "rspack_util",
  "serde",
- "sha2 0.10.9",
+ "sha2",
  "simd-json",
  "smol_str",
  "swc_config",
@@ -4587,7 +4533,7 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2",
  "stacker",
  "sugar_path",
  "swc",
@@ -4839,7 +4785,7 @@ dependencies = [
 name = "rspack_plugin_devtool"
 version = "0.103.6"
 dependencies = [
- "base64 0.22.1",
+ "base64",
  "base64-simd 0.8.0",
  "cow-utils",
  "derive_more",
@@ -5474,7 +5420,7 @@ dependencies = [
  "rspack_util",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2",
  "tokio",
  "tracing",
  "url",
@@ -5547,7 +5493,7 @@ dependencies = [
  "rspack_util",
  "rustc-hash",
  "serde_json",
- "sha2 0.10.9",
+ "sha2",
  "tokio",
  "tracing",
  "url",
@@ -6045,19 +5991,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.3.1",
- "digest 0.11.3",
-]
-
-[[package]]
-name = "sha2"
-version = "0.10.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.2.16",
- "digest 0.10.7",
+ "cpufeatures",
+ "digest",
 ]
 
 [[package]]
@@ -6067,8 +6002,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.3.1",
- "digest 0.11.3",
+ "cpufeatures",
+ "digest",
 ]
 
 [[package]]
@@ -6375,12 +6310,12 @@ checksum = "b7401a30af6cb5818bb64852270bb722533397edcfc7344954a38f420819ece2"
 
 [[package]]
 name = "swc"
-version = "83.0.3"
+version = "83.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dddd7ecb5a7973f159ac832752132e6ef7e85377564a7726c0bd15ebbae1c41f"
+checksum = "15aff128ade89a25e98c830d5e3c92dd2700cd11372f1a1361bcdd77b41b2174"
 dependencies = [
  "anyhow",
- "base64 0.23.1",
+ "base64",
  "bytes-str",
  "dashmap",
  "either",
@@ -6482,7 +6417,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6482ee2ea8b218d2f870caf5a6d496b3fcd3f61a2950a840b3a00c36a1804913"
 dependencies = [
  "anyhow",
- "base64 0.23.1",
+ "base64",
  "bytes-str",
  "once_cell",
  "pathdiff",
@@ -6535,9 +6470,9 @@ dependencies = [
 
 [[package]]
 name = "swc_core"
-version = "85.2.0"
+version = "85.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4bbf1881228ac1012a3ca8f1a2fd2e8e697b71e44b4f180dec621e845e45e310"
+checksum = "d5b8135c3f55aba201b42ee989b861626fdd7e695bd8ff5220749f3eda34bfbe"
 dependencies = [
  "par-core",
  "swc",
@@ -7013,7 +6948,7 @@ checksum = "2a6e72972f6dbc1e4e291e0eb31df96d159c63be742bbbeb13c53590cf34e3e6"
 dependencies = [
  "anyhow",
  "hex",
- "sha2 0.11.3",
+ "sha2",
  "testing",
  "tracing",
 ]
@@ -7209,7 +7144,7 @@ version = "58.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "81e904e9e75708fb511ac8612d308e98ef125ab47040b0429cc84acc3de7befd"
 dependencies = [
- "base64 0.23.1",
+ "base64",
  "bytes-str",
  "indexmap",
  "once_cell",
@@ -7236,11 +7171,11 @@ checksum = "3f4e0ba7a208207ba895c195710994a81b04ce1b899c8efdcf632855a0f2939d"
 dependencies = [
  "ansi_term",
  "anyhow",
- "base64 0.23.1",
+ "base64",
  "hex",
  "serde",
  "serde_json",
- "sha2 0.11.3",
+ "sha2",
  "swc_common",
  "swc_ecma_ast",
  "swc_ecma_codegen",
