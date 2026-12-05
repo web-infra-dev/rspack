@@ -84,8 +84,7 @@ type LoaderObjectOptions = string | (object & { ident?: unknown }) | null;
 function stringifyLoaderRequest(path: string, query: string, fragment: string) {
   const request = path + query;
   return (
-    (request.includes('#') ? request.replace(/#/g, '\u200b#') : request) +
-    fragment
+    (request.includes('#') ? request.replace(/#/g, '\0#') : request) + fragment
   );
 }
 

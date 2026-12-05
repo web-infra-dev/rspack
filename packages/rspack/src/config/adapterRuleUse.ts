@@ -16,7 +16,10 @@ import type { ResolveRequest } from '../Resolver';
 import { deprecate, isNil } from '../util';
 import type { InputFileSystem } from '../util/fs';
 import type Hash from '../util/hash';
-import { parseResource } from '../util/identifier';
+import {
+  parseResource,
+  parseResourceWithoutFragment,
+} from '../util/identifier';
 import type { RspackOptionsNormalized } from './normalization';
 import type {
   Environment,
@@ -705,7 +708,11 @@ function resolveStringifyLoaders(
   isFuncUse: boolean,
   isBuiltin: boolean,
 ): { loader: string; ident?: string } {
-  const obj = parseResource(use.loader);
+  // When options replace a JS loader's query, keep hashes in the loader path.
+  const obj =
+    !isBuiltin && !isNil(use.options)
+      ? parseResourceWithoutFragment(use.loader)
+      : parseResource(use.loader);
   let ident = use.ident;
   let declaredOptionlessIdent: string | undefined;
   let definedIdent: string | undefined;
@@ -754,7 +761,7 @@ function resolveStringifyLoaders(
   }
 
   return {
-    loader: obj.path + obj.query + obj.fragment,
+    loader: obj.path + obj.query + ('fragment' in obj ? obj.fragment : ''),
     ident: definedIdent,
   };
 }
