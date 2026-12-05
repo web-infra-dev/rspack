@@ -106,8 +106,11 @@ impl<'a> SubscriptionView<'a> {
 }
 
 pub(crate) struct SubscriptionDelta {
+  #[cfg_attr(not(feature = "testing"), allow(dead_code))]
   pub(crate) added_files: Vec<InternedPath>,
+  #[cfg_attr(not(feature = "testing"), allow(dead_code))]
   pub(crate) added_directories: Vec<InternedPath>,
+  #[cfg_attr(not(feature = "testing"), allow(dead_code))]
   pub(crate) added_missing: Vec<InternedPath>,
   pub(crate) dirs_to_scan: Vec<InternedPath>,
   pub(crate) attach_events: Vec<(InternedPath, FsEventKind)>,
