@@ -201,14 +201,10 @@ impl Module for LazyCompilationProxyModule {
       let closure_library = has_closure_library(&options.output);
       std::hash::Hash::hash(&closure_library, &mut hasher);
       if closure_library {
-        let layer_externals: Vec<_> = self
-          .other_layer_externals()
-          .map(|externals| (&externals.layer, &externals.requests))
-          .collect();
-        std::hash::Hash::hash(
-          &(&self.layer, &self.reserved_externals, &layer_externals),
-          &mut hasher,
-        );
+        std::hash::Hash::hash(&(&self.layer, &self.reserved_externals), &mut hasher);
+        for externals in self.other_layer_externals() {
+          std::hash::Hash::hash(&(&externals.layer, &externals.requests), &mut hasher);
+        }
       }
     }
     Some(Etag::from(format!("{:016x}", hasher.finish())))

@@ -181,9 +181,7 @@ impl NormalModule {
     let user_request =
       (user_request != resource_data.resource()).then(|| user_request.into_boxed_str());
     let mut build_result = ModuleBuildResultState::default();
-    if import_phase != ImportPhase::Evaluation {
-      build_result.get_mut().build_info_mut().import_phase = import_phase;
-    }
+    build_result.get_mut().build_info_mut().import_phase = import_phase;
     Self {
       id,
       context: context.unwrap_or_else(|| get_context(&resource_data)),

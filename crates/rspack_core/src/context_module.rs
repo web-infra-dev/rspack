@@ -284,16 +284,12 @@ impl ContextModule {
     strict: Option<bool>,
   ) -> Self {
     let mut build_result = ModuleBuildResultState::default();
-    {
-      let build_result = build_result.get_mut();
-      if strict == Some(true) {
-        build_result.build_info_mut().strict = true;
-      }
-      build_result.build_meta = BuildMeta::default()
-        .with_exports_type(BuildMetaExportsType::Default)
-        .with_default_object(BuildMetaDefaultObject::RedirectWarn)
-        .into();
-    }
+    let result = build_result.get_mut();
+    result.build_info_mut().strict = strict.unwrap_or(false);
+    result.build_meta = BuildMeta::default()
+      .with_exports_type(BuildMetaExportsType::Default)
+      .with_default_object(BuildMetaDefaultObject::RedirectWarn)
+      .into();
 
     Self {
       identifier: create_identifier(&options, None),

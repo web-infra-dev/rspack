@@ -63,18 +63,7 @@ impl ContainerEntryModule {
       exposes,
       share_scope,
       factory_meta: Default::default(),
-      build_result: ModuleBuildResultState::new(ModuleBuildResult {
-        build_info: BuildInfo {
-          strict: true,
-          top_level_declarations: Some(Default::default()),
-          ..Default::default()
-        }
-        .into(),
-        build_meta: BuildMeta::default()
-          .with_exports_type(BuildMetaExportsType::Namespace)
-          .into(),
-        ..Default::default()
-      }),
+      build_result: Self::initial_build_result(),
       enhanced,
       request: None,
       version: None,
@@ -97,24 +86,28 @@ impl ContainerEntryModule {
       exposes: vec![],
       share_scope: ShareScope::Multiple(vec![]),
       factory_meta: Default::default(),
-      build_result: ModuleBuildResultState::new(ModuleBuildResult {
-        build_info: BuildInfo {
-          strict: true,
-          top_level_declarations: Some(Default::default()),
-          ..Default::default()
-        }
-        .into(),
-        build_meta: BuildMeta::default()
-          .with_exports_type(BuildMetaExportsType::Namespace)
-          .into(),
-        ..Default::default()
-      }),
+      build_result: Self::initial_build_result(),
       enhanced: false,
       request: Some(request),
       version: Some(version),
       dependency_type: DependencyType::ShareContainerEntry,
       name,
     }
+  }
+
+  fn initial_build_result() -> ModuleBuildResultState {
+    ModuleBuildResultState::new(ModuleBuildResult {
+      build_info: BuildInfo {
+        strict: true,
+        top_level_declarations: Some(Default::default()),
+        ..Default::default()
+      }
+      .into(),
+      build_meta: BuildMeta::default()
+        .with_exports_type(BuildMetaExportsType::Namespace)
+        .into(),
+      ..Default::default()
+    })
   }
 
   pub fn exposes(&self) -> &[(String, ExposeOptions)] {

@@ -2,7 +2,8 @@ import path from 'node:path';
 import { defineConfig, definePlugin } from '@rspack/cli';
 import { CssExtractRspackPlugin } from '@rspack/core';
 
-const cssFiles: string[] = [];
+const pluginName = 'CssEtagBoundaryTest';
+let firstCssFile: string | undefined;
 let step = 0;
 
 export default defineConfig({
@@ -26,26 +27,24 @@ export default defineConfig({
     definePlugin((compiler) => {
       const currentStep = step++;
       let cssReused = false;
-      compiler.hooks.compilation.tap('CssEtagBoundaryTest', (compilation) => {
-        compilation.hooks.stillValidModule.tap(
-          'CssEtagBoundaryTest',
-          (module) => {
-            if (module.identifier().startsWith('css|')) cssReused = true;
-          },
-        );
+      compiler.hooks.compilation.tap(pluginName, (compilation) => {
+        compilation.hooks.stillValidModule.tap(pluginName, (module) => {
+          if (module.identifier().startsWith('css|')) cssReused = true;
+        });
       });
-      compiler.hooks.done.tap('CssEtagBoundaryTest', (stats) => {
+      compiler.hooks.done.tap(pluginName, (stats) => {
         expect(stats.hasErrors()).toBe(false);
         expect(cssReused).toBe(currentStep === 1);
         const cssFile = Object.keys(stats.compilation.assets).find((name) =>
           name.endsWith('.css'),
         );
         expect(cssFile).toBeDefined();
-        cssFiles.push(cssFile!);
-        if (currentStep === 1) {
-          expect(cssFiles[1]).toBe(cssFiles[0]);
+        if (currentStep === 0) {
+          firstCssFile = cssFile;
+        } else if (currentStep === 1) {
+          expect(cssFile).toBe(firstCssFile);
         } else if (currentStep === 2) {
-          expect(cssFiles[2]).not.toBe(cssFiles[0]);
+          expect(cssFile).not.toBe(firstCssFile);
         }
       });
     }),
