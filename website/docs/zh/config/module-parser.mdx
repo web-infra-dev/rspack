@@ -879,6 +879,31 @@ export default {
 
 :::
 
+### javascript.strictThisContextOnExports
+
+<PropertyType
+  type="boolean"
+  defaultValueList={[{ defaultValue: 'undefined' }]}
+/>
+
+控制直接调用匹配模块导出的函数时，是否保留 `(0, fn)()` 包装。
+
+调用导入的函数时，Rspack 会生成 `(0, module.fn)()`，使函数内的 `this` 不会指向该模块的 exports 对象。不使用 `this` 的函数不需要这层包装，Rspack 会去掉它：
+
+```js title="index.js"
+import { format } from './utils';
+
+format(value);
+```
+
+```js
+// format 使用了 this
+(0, _utils__rspack_import_0.format)(value);
+
+// format 没有使用 this
+_utils__rspack_import_0.format(value);
+```
+
 ### javascript.jsx
 
 <ApiMeta stability={Stability.Experimental} addedVersion="1.5.7" />

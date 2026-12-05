@@ -880,6 +880,31 @@ export default {
 
 :::
 
+### javascript.strictThisContextOnExports
+
+<PropertyType
+  type="boolean"
+  defaultValueList={[{ defaultValue: 'undefined' }]}
+/>
+
+Controls whether direct calls to functions exported by the matched modules keep the `(0, fn)()` wrapper.
+
+When calling an imported function, Rspack emits `(0, module.fn)()` so that `this` inside the function is not the exports object of the module. Functions that do not use `this` do not need the wrapper, so Rspack drops it for them:
+
+```js title="index.js"
+import { format } from './utils';
+
+format(value);
+```
+
+```js
+// format uses this
+(0, _utils__rspack_import_0.format)(value);
+
+// format does not use this
+_utils__rspack_import_0.format(value);
+```
+
 ### javascript.jsx
 
 <ApiMeta stability={Stability.Experimental} addedVersion="1.5.7" />

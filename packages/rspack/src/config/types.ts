@@ -1423,6 +1423,8 @@ export type JavascriptParserOptions = {
   /** Handle the this context correctly according to the spec for namespace objects. */
   strictThisContextOnImports?: boolean;
 
+  strictThisContextOnExports?: boolean;
+
   /** Configure Worker parsing and URL generation. */
   worker?: JavascriptParserWorkerOptions;
 
