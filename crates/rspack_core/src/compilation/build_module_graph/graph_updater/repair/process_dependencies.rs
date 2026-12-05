@@ -81,6 +81,11 @@ impl Task<TaskContext> for ProcessDependenciesTask {
 
     let resolve_options =
       module.get_resolve_options(&context.build_context.compiler_options.module);
+    let issuer_normal_module = resolve_options
+      .as_ref()
+      .and_then(|_| module.downcast_ref::<NormalModule>());
+    let issuer_effect_indices = issuer_normal_module.map(|m| m.effect_indices().clone());
+    let issuer_module_type = issuer_normal_module.map(|m| *m.module_type());
     let mut res: Vec<Box<dyn Task<TaskContext>>> = vec![];
     for dependencies in sorted_dependencies.into_values() {
       let original_module_source = module
@@ -110,6 +115,8 @@ impl Task<TaskContext> for ProcessDependenciesTask {
           .downcast_ref::<NormalModule>()
           .and_then(|module| module.name_for_condition()),
         issuer_layer: module.get_layer().cloned(),
+        issuer_effect_indices: issuer_effect_indices.clone(),
+        issuer_module_type,
         dependencies,
         resolve_options: resolve_options.clone(),
         from_unlazy,

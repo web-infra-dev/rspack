@@ -51,7 +51,7 @@ use rspack_error::Diagnostic;
 use rspack_hash::RspackHasher;
 use rspack_hook::{Hook, Interceptor};
 use rspack_napi::threadsafe_function::DynThreadsafeFunction;
-use rspack_paths::Utf8PathBuf;
+use rspack_paths::{Utf8Path, Utf8PathBuf};
 use rspack_plugin_html::{
   AfterEmitData, AfterTemplateExecutionData, AlterAssetTagGroupsData, AlterAssetTagsData,
   BeforeAssetTagGenerationData, BeforeEmitData, HtmlPluginAfterEmit, HtmlPluginAfterEmitHook,
@@ -1786,10 +1786,22 @@ impl NormalModuleFactoryResolveForScheme for NormalModuleFactoryResolveForScheme
         scheme: scheme.to_string(),
       })
       .await?;
-    resource_data.set_resource(new_resource_data.resource);
-    resource_data.set_path_optional(new_resource_data.path.map(Utf8PathBuf::from));
-    resource_data.set_query_optional(new_resource_data.query);
-    resource_data.set_fragment_optional(new_resource_data.fragment);
+    let changed = resource_data.resource() != new_resource_data.resource
+      || resource_data.path().map(Utf8Path::as_str) != new_resource_data.path.as_deref()
+      || resource_data.query() != new_resource_data.query.as_deref()
+      || resource_data.fragment() != new_resource_data.fragment.as_deref();
+    if changed {
+      let path = new_resource_data
+        .path
+        .map(Utf8PathBuf::from)
+        .or_else(|| resource_data.path().map(Utf8Path::to_owned));
+      resource_data.set_resource(
+        Some(new_resource_data.resource),
+        path,
+        new_resource_data.query,
+        new_resource_data.fragment,
+      );
+    }
     Ok(bail)
   }
 

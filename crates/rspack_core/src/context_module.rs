@@ -241,7 +241,6 @@ pub struct ContextModuleOptions {
   pub resource_fragment: String,
   pub context_options: ContextOptions,
   pub layer: Option<ModuleLayer>,
-  pub resolve_options: Option<Arc<Resolve>>,
   pub type_prefix: ContextTypePrefix,
 }
 
@@ -258,7 +257,10 @@ struct ContextBlockInfo {
 }
 
 pub type ResolveContextModuleDependencies = Arc<
-  dyn Fn(ContextModuleOptions) -> BoxFuture<'static, Result<Vec<ContextElementDependency>>>
+  dyn Fn(
+      ContextModuleOptions,
+      Option<Arc<Resolve>>,
+    ) -> BoxFuture<'static, Result<Vec<ContextElementDependency>>>
     + Send
     + Sync,
 >;
@@ -274,12 +276,15 @@ pub struct ContextModule {
   #[debug(skip)]
   #[cacheable(with=Skip)]
   resolve_dependencies: Option<ResolveContextModuleDependencies>,
+  #[cacheable(with=Skip)]
+  resolve_options: Option<Arc<Resolve>>,
 }
 
 impl ContextModule {
   pub(crate) fn new_with_strict(
     resolve_dependencies: ResolveContextModuleDependencies,
     options: ContextModuleOptions,
+    resolve_options: Option<Arc<Resolve>>,
     strict: Option<bool>,
   ) -> Self {
     let mut build_result = ModuleBuildResultState::default();
@@ -296,6 +301,7 @@ impl ContextModule {
       factory_meta: Default::default(),
       build_result,
       resolve_dependencies: Some(resolve_dependencies),
+      resolve_options,
     }
   }
 
@@ -1447,7 +1453,9 @@ impl Module for ContextModule {
       .resolve_dependencies
       .take()
       .expect("context module should have a resolver before building");
-    let context_element_dependencies = resolve_dependencies(self.options.clone()).await?;
+    let resolve_options = self.resolve_options.take();
+    let context_element_dependencies =
+      resolve_dependencies(self.options.clone(), resolve_options).await?;
 
     let mut dependencies: Vec<BoxDependency> = vec![];
     let mut blocks = vec![];

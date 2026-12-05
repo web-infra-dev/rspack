@@ -31,7 +31,7 @@ pub use statistics::{CacheCounters, CacheInfo, CacheRecord};
 
 use crate::{
   CompilerOptions, InfrastructureLogSink, InfrastructureLogger, MaxMemoryGenerations,
-  cache::CacheCodec,
+  cache::{CacheCodec, ProjectRootTable},
 };
 
 /// Creates cache storage independently of a compiler's namespace.
@@ -59,7 +59,22 @@ pub fn create_cache(
     crate::CacheOptions::Persistent(options) => options,
   };
 
-  let codec = Arc::new(CacheCodec::new(None));
+  let project_root_table = options
+    .portable
+    .as_ref()
+    .map(|portable| {
+      ProjectRootTable::new(
+        portable
+          .project_roots
+          .iter()
+          .map(|(name, path)| (name.as_str(), path.clone())),
+        Some(logger.clone()),
+      )
+    })
+    .transpose()
+    .expect("portable project roots should already be validated")
+    .map(Arc::new);
+  let codec = Arc::new(CacheCodec::new(project_root_table));
   let file_system_info = FileSystemInfo::new(
     input_filesystem,
     logger.get_child("rspack.FileSystemInfo"),

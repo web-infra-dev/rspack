@@ -7,6 +7,8 @@ pub enum Error {
   DynCheckBytesNotRegister,
   NoContext,
   UnsupportedField,
+  MissingProjectRoot(String),
+  InvalidRootedPath(&'static str),
 }
 
 impl std::fmt::Display for Error {
@@ -24,6 +26,12 @@ impl std::fmt::Display for Error {
       }
       Self::UnsupportedField => {
         write!(f, "unsupported field")
+      }
+      Self::MissingProjectRoot(root) => {
+        write!(f, "missing project root '{root}' in cache context")
+      }
+      Self::InvalidRootedPath(msg) => {
+        write!(f, "invalid rooted path: {msg}")
       }
     }
   }

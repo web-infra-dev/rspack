@@ -73,6 +73,7 @@ import type {
   ParserOptionsByModuleType,
   Path,
   Performance,
+  PersistentCacheOptions,
   Plugins,
   PublicPath,
   Resolve,
@@ -307,7 +308,10 @@ export const getNormalizedRspackOptions = (
             maxAge: cache.maxAge,
             maxMemoryGenerations: cache.maxMemoryGenerations,
             ...(hasMaxVersions ? { maxVersions: cache.maxVersions } : {}),
-            portable: cache.portable,
+            portable: getNormalizedPortableCacheOptions(
+              cache.portable,
+              context,
+            ),
             readonly: cache.readonly,
             buildDependencies: nestedArray(cache.buildDependencies, (deps) =>
               deps.map((d) => path.resolve(context, d)),
@@ -507,6 +511,23 @@ const getNormalizedNewCacheOptions = (
   return newCache;
 };
 
+const getNormalizedPortableCacheOptions = (
+  portable: PersistentCacheOptions['portable'],
+  context: string,
+): false | { projectRoots: Record<string, string> } | undefined => {
+  if (portable === undefined) return undefined;
+  if (portable === false) return false;
+  if (portable === true) return { projectRoots: {} };
+  return {
+    projectRoots: Object.fromEntries(
+      Object.entries(portable.projectRoots ?? {}).map(([name, root]) => [
+        name,
+        path.resolve(context, root),
+      ]),
+    ),
+  };
+};
+
 const getNormalizedSnapshot = (snapshot?: SnapshotOptions): SnapshotOptions =>
   nestedConfig(snapshot, (snapshot) => ({
     immutablePaths: optionalNestedArray(snapshot.immutablePaths, (p) => [...p]),
@@ -671,7 +692,11 @@ export type CacheNormalized =
         directory?: string;
         location?: string;
       };
-      portable?: boolean;
+      portable?:
+        | false
+        | {
+            projectRoots: Record<string, string>;
+          };
       readonly?: boolean;
     };
 

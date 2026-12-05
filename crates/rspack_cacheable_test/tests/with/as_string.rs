@@ -2,8 +2,7 @@ use std::path::PathBuf;
 
 use rspack_cacheable::{
   Error, enable_cacheable as cacheable,
-  utils::PortablePath,
-  with::{As, AsString, AsStringConverter},
+  with::{AsPreset, AsString, AsStringConverter},
 };
 
 #[cacheable(with=AsString)]
@@ -31,7 +30,7 @@ impl AsStringConverter for Regex {
 #[cacheable]
 #[derive(Debug, PartialEq, Eq)]
 struct Module {
-  #[cacheable(with=As<PortablePath>)]
+  #[cacheable(with=AsPreset)]
   path: PathBuf,
   #[cacheable(with=AsString)]
   regex: Regex,

@@ -1,22 +1,15 @@
-use std::{
-  any::Any,
-  borrow::Cow,
-  fmt::Debug,
-  path::{Path, PathBuf},
-  sync::Arc,
-};
+use std::{any::Any, borrow::Cow, fmt::Debug, sync::Arc};
 
 use anymap::CloneAny;
 use once_cell::sync::OnceCell;
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
   rkyv::string::ArchivedString,
-  utils::PortablePath,
-  with::{As, AsInterned, AsInternedConverter, AsOption, AsPreset, Skip},
+  with::{AsInterned, AsInternedConverter, AsPreset, Skip},
 };
 use rspack_error::{Error, Result, ToStringResultToRspackResultExt};
 use rspack_hash::{RspackHash, RspackHasher};
-use rspack_paths::{Utf8Path, Utf8PathBuf};
+use rspack_paths::{AssertUtf8, InternedPath, Utf8Path, Utf8PathBuf};
 use rspack_resolver::{PackageJson, PackageJsonData};
 use rspack_util::identifier::format_resolved_resource;
 use rustc_hash::FxHashMap;
@@ -130,204 +123,259 @@ impl Debug for Content {
 }
 
 #[cacheable]
+#[derive(Debug, Clone)]
+struct PathResource {
+  path: InternedPath,
+  query: Option<String>,
+  fragment: Option<String>,
+  // An initialized None lets resource() borrow the path directly.
+  #[cacheable(with=Skip)]
+  resource: OnceCell<Option<String>>,
+}
+
+impl PathResource {
+  fn new(path: InternedPath, query: Option<String>, fragment: Option<String>) -> Self {
+    Self {
+      path,
+      query,
+      fragment,
+      resource: OnceCell::new(),
+    }
+  }
+
+  fn path(&self) -> &Utf8Path {
+    self.path.as_path().assert_utf8()
+  }
+
+  fn resource(&self) -> &str {
+    let path = self.path().as_str();
+    self
+      .resource
+      .get_or_init(|| {
+        match derive_resource(path, self.query.as_deref(), self.fragment.as_deref()) {
+          Cow::Borrowed(_) => None,
+          Cow::Owned(resource) => Some(resource),
+        }
+      })
+      .as_deref()
+      .unwrap_or(path)
+  }
+}
+
+#[cacheable]
 #[derive(Debug, Clone, Default)]
-pub struct ResourceData {
-  resource: ResourceString,
-  /// Absolute resource path only
-  #[cacheable(with=AsOption<AsPreset>)]
-  resource_path: Option<Utf8PathBuf>,
-  /// Resource query with `?` prefix
-  resource_query: Option<String>,
-  /// Resource fragment with `#` prefix
-  resource_fragment: Option<String>,
-  resource_description: Option<DescriptionData>,
-  mimetype: Option<String>,
-  parameters: Option<String>,
-  encoding: Option<String>,
-  encoded_content: Option<String>,
-  context: Option<String>,
+struct RawResource {
+  resource: String,
+  path: Option<String>,
+  query: Option<String>,
+  fragment: Option<String>,
 }
 
 #[cacheable]
 #[derive(Debug, Clone)]
-enum ResourceString {
-  Explicit(String),
-  // An initialized None lets resource() borrow the path directly.
-  Derived(#[cacheable(with=Skip)] OnceCell<Option<String>>),
+enum ResourceInner {
+  Path(PathResource),
+  Raw(Box<RawResource>),
 }
 
-impl Default for ResourceString {
+#[cacheable]
+#[derive(Debug, Clone)]
+pub struct ResourceData {
+  inner: ResourceInner,
+  description: Option<DescriptionData>,
+  context: Option<String>,
+  mimetype: Option<String>,
+  parameters: Option<String>,
+  encoding: Option<String>,
+  encoded_content: Option<String>,
+}
+
+impl Default for ResourceData {
   fn default() -> Self {
-    Self::Explicit(String::new())
+    Self {
+      inner: ResourceInner::Raw(Box::default()),
+      description: None,
+      context: None,
+      mimetype: None,
+      parameters: None,
+      encoding: None,
+      encoded_content: None,
+    }
   }
 }
 
-impl ResourceString {
-  fn invalidate_derived(&mut self) {
-    if let Self::Derived(derived) = self {
-      derived.take();
+fn derive_resource<'a>(path: &'a str, query: Option<&str>, fragment: Option<&str>) -> Cow<'a, str> {
+  let query = query.unwrap_or_default();
+  let fragment = fragment.unwrap_or_default();
+  if query.is_empty() && fragment.is_empty() && !path.contains('#') {
+    Cow::Borrowed(path)
+  } else {
+    Cow::Owned(format_resolved_resource(path, query, fragment))
+  }
+}
+
+impl ResourceInner {
+  fn new(
+    resource: Option<String>,
+    path: Option<Utf8PathBuf>,
+    query: Option<String>,
+    fragment: Option<String>,
+  ) -> Self {
+    if let Some(p) = &path
+      && p.is_absolute()
+    {
+      let is_path = match &resource {
+        None => get_scheme(p.as_str()).is_none(),
+        Some(res) => {
+          get_scheme(res).is_none()
+            && res == derive_resource(p.as_str(), query.as_deref(), fragment.as_deref()).as_ref()
+        }
+      };
+      if is_path {
+        return Self::Path(PathResource::new(p.as_path().into(), query, fragment));
+      }
     }
+
+    let resource = resource.unwrap_or_else(|| {
+      path.as_deref().map_or_else(String::new, |p| {
+        derive_resource(p.as_str(), query.as_deref(), fragment.as_deref()).into_owned()
+      })
+    });
+    Self::Raw(Box::new(RawResource {
+      resource,
+      path: path.map(Utf8PathBuf::into_string),
+      query,
+      fragment,
+    }))
   }
 }
 
 impl From<String> for ResourceData {
   fn from(resource: String) -> Self {
+    if get_scheme(&resource).is_data() {
+      return Self::new(Some(resource), None, None, None);
+    }
     let parsed = parse_resource(&resource);
-    Self::new(Some(resource), parsed.path, parsed.query, parsed.fragment)
+    Self::new(
+      Some(resource),
+      Some(parsed.path),
+      parsed.query,
+      parsed.fragment,
+    )
   }
 }
 
 impl ResourceData {
   pub fn new(
     resource: Option<String>,
-    path: Utf8PathBuf,
+    path: Option<Utf8PathBuf>,
     query: Option<String>,
     fragment: Option<String>,
   ) -> Self {
     Self {
-      resource: resource.map_or_else(
-        || ResourceString::Derived(OnceCell::new()),
-        ResourceString::Explicit,
-      ),
-      resource_path: Some(path),
-      resource_query: query,
-      resource_fragment: fragment,
+      inner: ResourceInner::new(resource, path, query, fragment),
       ..Default::default()
     }
   }
 
-  pub fn set_context(&mut self, context: Option<String>) {
-    self.context = context;
+  pub fn set_resource(
+    &mut self,
+    resource: Option<String>,
+    path: Option<Utf8PathBuf>,
+    query: Option<String>,
+    fragment: Option<String>,
+  ) {
+    self.inner = ResourceInner::new(resource, path, query, fragment);
+  }
+
+  pub fn set_resource_str(&mut self, resource: String) {
+    self.inner = Self::from(resource).inner;
+  }
+
+  pub fn resource(&self) -> &str {
+    match &self.inner {
+      ResourceInner::Path(path) => path.resource(),
+      ResourceInner::Raw(raw) => &raw.resource,
+    }
+  }
+
+  pub fn path(&self) -> Option<&Utf8Path> {
+    match &self.inner {
+      ResourceInner::Path(path) => Some(path.path()),
+      ResourceInner::Raw(raw) => raw.path.as_deref().map(Utf8Path::new),
+    }
+  }
+
+  pub fn query(&self) -> Option<&str> {
+    match &self.inner {
+      ResourceInner::Path(path) => path.query.as_deref(),
+      ResourceInner::Raw(raw) => raw.query.as_deref(),
+    }
+  }
+
+  pub fn fragment(&self) -> Option<&str> {
+    match &self.inner {
+      ResourceInner::Path(path) => path.fragment.as_deref(),
+      ResourceInner::Raw(raw) => raw.fragment.as_deref(),
+    }
+  }
+
+  pub fn get_scheme(&self) -> Scheme {
+    match &self.inner {
+      ResourceInner::Path(_) => Scheme::None,
+      ResourceInner::Raw(raw) => raw
+        .path
+        .as_deref()
+        .map_or_else(|| get_scheme(&raw.resource), get_scheme),
+    }
+  }
+
+  pub fn description(&self) -> Option<&DescriptionData> {
+    self.description.as_ref()
+  }
+
+  pub fn set_description(&mut self, description: Option<DescriptionData>) {
+    self.description = description;
   }
 
   pub fn context(&self) -> Option<&str> {
     self.context.as_deref()
   }
 
-  pub fn get_scheme(&self) -> Scheme {
-    self
-      .path()
-      .map_or(Scheme::None, |path| get_scheme(path.as_str()))
-  }
-
-  pub fn resource(&self) -> &str {
-    let derived = match &self.resource {
-      ResourceString::Explicit(resource) => return resource,
-      ResourceString::Derived(derived) => derived,
-    };
-    let path = self.path().map_or("", Utf8Path::as_str);
-    derived
-      .get_or_init(|| {
-        let query = self.query().unwrap_or_default();
-        let fragment = self.fragment().unwrap_or_default();
-        if query.is_empty() && fragment.is_empty() && !path.contains('#') {
-          None
-        } else {
-          Some(format_resolved_resource(path, query, fragment))
-        }
-      })
-      .as_deref()
-      .unwrap_or(path)
-  }
-
-  pub fn set_resource(&mut self, v: String) {
-    self.resource = ResourceString::Explicit(v);
-  }
-
-  pub fn path(&self) -> Option<&Utf8Path> {
-    self.resource_path.as_deref()
-  }
-
-  pub fn set_path<P: Into<Utf8PathBuf>>(&mut self, v: P) {
-    let new_path = v.into();
-    if let Some(path) = self.path()
-      && path != new_path
-    {
-      self.resource_path = Some(new_path);
-      self.resource.invalidate_derived();
-    }
-  }
-
-  pub fn set_path_optional<P: Into<Utf8PathBuf>>(&mut self, v: Option<P>) {
-    if let Some(v) = v {
-      self.set_path(v);
-    }
-  }
-
-  pub fn query(&self) -> Option<&str> {
-    self.resource_query.as_deref()
-  }
-
-  pub fn set_query(&mut self, v: String) {
-    self.set_query_optional(Some(v));
-  }
-
-  pub fn set_query_optional(&mut self, v: Option<String>) {
-    self.resource_query = v;
-    self.resource.invalidate_derived();
-  }
-
-  pub fn fragment(&self) -> Option<&str> {
-    self.resource_fragment.as_deref()
-  }
-
-  pub fn set_fragment(&mut self, v: String) {
-    self.set_fragment_optional(Some(v));
-  }
-
-  pub fn set_fragment_optional(&mut self, v: Option<String>) {
-    self.resource_fragment = v;
-    self.resource.invalidate_derived();
-  }
-
-  pub fn description(&self) -> Option<&DescriptionData> {
-    self.resource_description.as_ref()
-  }
-
-  pub fn set_description_optional(&mut self, v: Option<DescriptionData>) {
-    self.resource_description = v;
+  pub fn set_context(&mut self, context: Option<String>) {
+    self.context = context;
   }
 
   pub fn mimetype(&self) -> Option<&str> {
     self.mimetype.as_deref()
   }
 
-  pub fn set_mimetype(&mut self, v: String) {
-    self.mimetype = Some(v);
+  pub fn set_mimetype(&mut self, mimetype: Option<String>) {
+    self.mimetype = mimetype;
   }
 
   pub fn parameters(&self) -> Option<&str> {
     self.parameters.as_deref()
   }
 
-  pub fn set_parameters(&mut self, v: String) {
-    self.parameters = Some(v);
+  pub fn set_parameters(&mut self, parameters: Option<String>) {
+    self.parameters = parameters;
   }
 
   pub fn encoding(&self) -> Option<&str> {
     self.encoding.as_deref()
   }
 
-  pub fn set_encoding(&mut self, v: String) {
-    self.encoding = Some(v);
+  pub fn set_encoding(&mut self, encoding: Option<String>) {
+    self.encoding = encoding;
   }
 
   pub fn encoded_content(&self) -> Option<&str> {
     self.encoded_content.as_deref()
   }
 
-  pub fn set_encoded_content(&mut self, v: String) {
-    self.encoded_content = Some(v);
-  }
-
-  pub fn update_resource_data(&mut self, new_resource: String) {
-    if self.resource_path.is_some() {
-      let parsed = parse_resource(&new_resource);
-      self.set_path(parsed.path);
-      self.set_query_optional(parsed.query);
-      self.set_fragment_optional(parsed.fragment);
-    }
-    self.set_resource(new_resource);
+  pub fn set_encoded_content(&mut self, encoded_content: Option<String>) {
+    self.encoded_content = encoded_content;
   }
 }
 
@@ -337,8 +385,7 @@ impl ResourceData {
 #[derive(Debug, Clone)]
 pub struct DescriptionData {
   /// Path to package.json
-  #[cacheable(with=As<PortablePath>)]
-  path: PathBuf,
+  path: InternedPath,
 
   /// Raw package.json
   #[cacheable(with=AsInterned<AsPreset>)]
@@ -369,22 +416,22 @@ impl AsInternedConverter for DescriptionJson {
 }
 
 impl DescriptionData {
-  pub fn new(path: PathBuf, json: Arc<serde_json::Value>) -> Self {
+  pub fn new(path: impl Into<InternedPath>, json: Arc<serde_json::Value>) -> Self {
     Self {
-      path,
+      path: path.into(),
       json: DescriptionJson::Owned(json),
     }
   }
 
   pub fn from_package_json(package: &PackageJson) -> Self {
     Self {
-      path: package.directory().to_path_buf(),
+      path: InternedPath::from(package.directory()),
       json: DescriptionJson::Package(Arc::clone(package.description_data())),
     }
   }
 
-  pub fn path(&self) -> &Path {
-    &self.path
+  pub fn path(&self) -> &Utf8Path {
+    self.path.as_path().assert_utf8()
   }
 
   pub fn json(&self) -> &serde_json::Value {
@@ -423,7 +470,7 @@ impl DescriptionData {
     }
   }
 
-  pub fn into_parts(self) -> (PathBuf, Arc<serde_json::Value>) {
+  pub fn into_parts(self) -> (InternedPath, Arc<serde_json::Value>) {
     let json = match self.json {
       DescriptionJson::Package(package) => Arc::clone(package.json()),
       DescriptionJson::Owned(json) => json,

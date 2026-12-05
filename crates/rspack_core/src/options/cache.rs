@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use rspack_cacheable::{cacheable, utils::PortablePath, with::As};
+use rspack_cacheable::{cacheable, with::AsPreset};
 use rspack_paths::Utf8PathBuf;
 
 #[derive(Debug, Clone)]
@@ -23,11 +23,17 @@ pub type BuildDepsOptions = Vec<PathBuf>;
 #[derive(Debug, Clone, Hash)]
 pub enum StorageOptions {
   FileSystem {
-    #[cacheable(with=As<PortablePath>)]
+    #[cacheable(with=AsPreset)]
     directory: Utf8PathBuf,
-    #[cacheable(with=As<PortablePath>)]
+    #[cacheable(with=AsPreset)]
     location: Utf8PathBuf,
   },
+}
+
+/// Portable cache configuration mapping logical root names to physical paths.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PortableCacheOptions {
+  pub project_roots: Vec<(String, Utf8PathBuf)>,
 }
 
 /// Options shared by the cache backends.
@@ -36,7 +42,7 @@ pub struct PersistentCacheOptions {
   pub build_dependencies: BuildDepsOptions,
   pub version: String,
   pub storage: StorageOptions,
-  pub portable: bool,
+  pub portable: Option<PortableCacheOptions>,
   pub readonly: bool,
   /// Filesystem cache max age in seconds.
   pub max_age: u64,

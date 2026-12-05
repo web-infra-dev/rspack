@@ -1,11 +1,11 @@
-use rspack_cacheable::{cacheable, utils::PortablePath, with::As};
+use rspack_cacheable::cacheable;
 use rspack_regex::RspackRegex;
 
 /// Use string or regex to match path
 #[cacheable]
 #[derive(Debug, Clone, Hash)]
 pub enum PathMatcher {
-  String(#[cacheable(with=As<PortablePath>)] String),
+  String(String),
   Regexp(RspackRegex),
 }
 

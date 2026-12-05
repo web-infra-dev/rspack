@@ -20,7 +20,6 @@ inventory               = { workspace = true }
 json                    = { workspace = true }
 lightningcss            = { workspace = true }
 once_cell               = { workspace = true }
-regex                   = { workspace = true }
 rkyv                    = { workspace = true, features = ["triomphe-0_1"] }
 rspack-allocative       = { workspace = true, optional = true }
 rspack_cacheable_macros = { workspace = true }
@@ -30,7 +29,6 @@ rustc-hash              = { workspace = true }
 serde_json              = { workspace = true }
 simd-json               = { workspace = true }
 smol_str                = { workspace = true }
-sugar_path              = { workspace = true }
 swc_core                = { workspace = true, features = ["ecma_ast"] }
 ustr                    = { workspace = true }
 xxhash-rust             = { workspace = true, features = ["const_xxh64", "xxh3"] }

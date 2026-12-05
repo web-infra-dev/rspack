@@ -1,12 +1,20 @@
 mod raw_storage;
 
+use std::collections::HashMap;
+
 use napi::{
   Either,
   bindgen_prelude::{FromNapiValue, JsObjectValue, Object, TypeName, ValidateNapiValue},
 };
 use napi_derive::napi;
 use raw_storage::RawStorageOptions;
-use rspack_core::{CacheOptions, PersistentCacheOptions};
+use rspack_core::{CacheOptions, PersistentCacheOptions, PortableCacheOptions};
+
+#[derive(Debug)]
+#[napi(object)]
+pub struct RawPortableCacheOptions {
+  pub project_roots: Option<HashMap<String, String>>,
+}
 
 #[derive(Debug)]
 #[napi(object)]
@@ -16,7 +24,7 @@ pub struct RawCacheOptionsPersistent {
   pub max_age: u32,
   pub max_memory_generations: Option<u32>,
   pub storage: Option<RawStorageOptions>,
-  pub portable: Option<bool>,
+  pub portable: Option<RawPortableCacheOptions>,
   pub readonly: Option<bool>,
 }
 
@@ -25,6 +33,29 @@ impl TryFrom<RawCacheOptionsPersistent> for PersistentCacheOptions {
 
   fn try_from(value: RawCacheOptionsPersistent) -> rspack_error::Result<Self> {
     let storage = value.storage.unwrap_or_default().normalize()?;
+    let portable = value
+      .portable
+      .map(|portable| -> rspack_error::Result<PortableCacheOptions> {
+        let mut project_roots: Vec<(String, String)> = portable
+          .project_roots
+          .unwrap_or_default()
+          .into_iter()
+          .collect();
+        project_roots.sort_by(|(a, _), (b, _)| a.cmp(b));
+        rspack_core::cache::ProjectRootTable::new(
+          project_roots
+            .iter()
+            .map(|(name, path)| (name.as_str(), path.as_str())),
+          None,
+        )?;
+        Ok(PortableCacheOptions {
+          project_roots: project_roots
+            .into_iter()
+            .map(|(name, path)| (name, path.into()))
+            .collect(),
+        })
+      })
+      .transpose()?;
     Ok(Self {
       build_dependencies: value
         .build_dependencies
@@ -34,7 +65,7 @@ impl TryFrom<RawCacheOptionsPersistent> for PersistentCacheOptions {
         .collect(),
       version: value.version.unwrap_or_default(),
       storage,
-      portable: value.portable.unwrap_or_default(),
+      portable,
       readonly: value.readonly.unwrap_or_default(),
       max_age: value.max_age.into(),
       max_memory_generations: value.max_memory_generations.into(),

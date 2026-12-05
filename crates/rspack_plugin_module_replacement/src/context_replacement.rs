@@ -89,45 +89,46 @@ async fn cmf_after_resolve(&self, mut result: AfterResolveResult) -> Result<Afte
     }
     if let Some(new_content_create_context_map) = &self.new_content_create_context_map {
       let new_content_create_context_map = Arc::new(new_content_create_context_map.clone());
-      data.resolve_dependencies = Arc::new(move |options: ContextModuleOptions| {
-        let new_content_create_context_map = new_content_create_context_map.clone();
-        Box::pin(async move {
-          let deps = new_content_create_context_map
-            .iter()
-            .map(|(key, value)| {
-              let request = format!(
-                "{}{}{}",
-                value,
-                options.resource_query.clone(),
-                options.resource_fragment.clone(),
-              );
+      data.resolve_dependencies =
+        Arc::new(move |options: ContextModuleOptions, _resolve_options| {
+          let new_content_create_context_map = new_content_create_context_map.clone();
+          Box::pin(async move {
+            let deps = new_content_create_context_map
+              .iter()
+              .map(|(key, value)| {
+                let request = format!(
+                  "{}{}{}",
+                  value,
+                  options.resource_query.clone(),
+                  options.resource_fragment.clone(),
+                );
 
-              let resource_identifier = ContextElementDependency::create_resource_identifier(
-                options.resource.as_str(),
-                &request,
-                options.context_options.attributes.as_ref(),
-              );
-              ContextElementDependency {
-                id: DependencyId::new(),
-                weak: matches!(
-                  options.context_options.mode,
-                  ContextMode::AsyncWeak | ContextMode::Weak
-                ),
-                request,
-                user_request: key.clone(),
-                category: options.context_options.category,
-                context: options.resource.clone().into(),
-                layer: options.layer.clone(),
-                resource_identifier,
-                attributes: options.context_options.attributes.clone(),
-                referenced_specifiers: options.context_options.referenced_specifiers.clone(),
-                dependency_type: DependencyType::ContextElement(options.type_prefix),
-              }
-            })
-            .collect::<Vec<_>>();
-          Ok(deps)
-        })
-      });
+                let resource_identifier = ContextElementDependency::create_resource_identifier(
+                  options.resource.as_str(),
+                  &request,
+                  options.context_options.attributes.as_ref(),
+                );
+                ContextElementDependency {
+                  id: DependencyId::new(),
+                  weak: matches!(
+                    options.context_options.mode,
+                    ContextMode::AsyncWeak | ContextMode::Weak
+                  ),
+                  request,
+                  user_request: key.clone(),
+                  category: options.context_options.category,
+                  context: options.resource.clone().into(),
+                  layer: options.layer.clone(),
+                  resource_identifier,
+                  attributes: options.context_options.attributes.clone(),
+                  referenced_specifiers: options.context_options.referenced_specifiers.clone(),
+                  dependency_type: DependencyType::ContextElement(options.type_prefix),
+                }
+              })
+              .collect::<Vec<_>>();
+            Ok(deps)
+          })
+        });
     }
     // if let Some(new_content_callback) = &self.new_content_callback {
     //   new_content_callback(&mut result).await?;

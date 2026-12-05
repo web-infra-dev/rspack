@@ -1,9 +1,8 @@
-use std::sync::Arc;
-
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   AsContextDependency, AsDependencyCodeGeneration, Dependency, DependencyCategory, DependencyId,
-  DependencyType, ImportAttributes, ImportPhase, ModuleDependency, ModuleLayer, Resolve,
+  DependencyType, ImportAttributes, ImportPhase, ModuleDependency, ModuleLayer,
+  ModuleRuleEffectIndices, ModuleType,
 };
 use rspack_error::Diagnostic;
 use rspack_paths::InternedPathSet;
@@ -16,7 +15,8 @@ pub struct DependencyOptions {
   pub attributes: Option<ImportAttributes>,
   pub issuer: Option<Box<str>>,
   pub issuer_layer: Option<ModuleLayer>,
-  pub resolve_options: Option<Arc<Resolve>>,
+  pub issuer_effect_indices: Option<ModuleRuleEffectIndices>,
+  pub issuer_module_type: Option<ModuleType>,
 
   pub file_dependencies: InternedPathSet,
   pub context_dependencies: InternedPathSet,

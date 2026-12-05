@@ -2,8 +2,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use rspack_cacheable::{
   enable_cacheable as cacheable,
-  utils::PortablePath,
-  with::{As, AsVec},
+  with::{AsPreset, AsVec},
 };
 use rustc_hash::FxHashSet;
 
@@ -17,7 +16,7 @@ struct Module {
 #[derive(Debug, PartialEq, Eq)]
 struct App {
   modules: FxHashSet<Module>,
-  #[cacheable(with=AsVec<As<PortablePath>>)]
+  #[cacheable(with=AsVec<AsPreset>)]
   paths: Vec<PathBuf>,
   sizes: Vec<u32>,
   #[cacheable(with=AsVec)]
