@@ -281,6 +281,8 @@ export declare class JsCompilation {
   addInclude(args: [string, EntryDependency, JsEntryOptions | undefined][], callback: (errMsg: Error | null, results: [string | null, Module][]) => void): void
   get codeGenerationResults(): CodeGenerationResults
   createStatsWarnings(warnings: Array<RspackError>, colored?: boolean | undefined | null): JsStatsError[]
+  get id(): number
+  static getById(id: number): JsCompilation | null
 }
 
 export declare class JsCompiler {
@@ -293,6 +295,9 @@ export declare class JsCompiler {
   close(): Promise<void>
   getVirtualFileStore(): VirtualFileStore | null
   getCompilerId(): ExternalObject<CompilerId>
+  register(): void
+  get id(): number
+  static getById(id: number): JsCompiler | null
 }
 
 export declare class JsContextModuleFactoryAfterResolveData {
