@@ -8,7 +8,7 @@ import { PackageManagerTabs } from '@theme';
 
 [Rstest](https://rstest.rs/) is a JavaScript testing framework powered by Rspack. It runs tests through Rspack's bundling pipeline, and its official adapter can reuse module resolution, transforms, and plugins from an existing Rspack configuration.
 
-This guide covers unit testing with Rstest and end-to-end testing with [`@rstest/playwright`](https://rstest.rs/guide/advanced/playwright).
+This guide covers unit testing with Rstest and end-to-end testing with [`@rstest/playwright`](https://rstest.rs/guide/basic/e2e-testing).
 
 ## Set up Rstest
 
@@ -95,7 +95,7 @@ See the [Rstest documentation](https://rstest.rs/guide/) for test APIs, mocking,
 
 ## End-to-end testing
 
-[`@rstest/playwright`](https://rstest.rs/guide/advanced/playwright) is Rstest's Playwright integration. It provides Playwright-style assertions and fixtures for testing local, preview, or deployed applications while sharing Rstest's runner, configuration, and reporting workflow with unit tests.
+[`@rstest/playwright`](https://rstest.rs/guide/basic/e2e-testing) is Rstest's Playwright integration. It provides Playwright-style assertions and fixtures for testing local, preview, or deployed applications while sharing Rstest's runner, configuration, and reporting workflow with unit tests.
 
 :::tip
 
@@ -149,4 +149,4 @@ End-to-end tests use the Rstest runner, so they can live alongside unit tests an
 pnpm run test
 ```
 
-For more fixtures, browser options, tracing, and debugging, see [Rstest - Playwright](https://rstest.rs/guide/advanced/playwright).
+For more fixtures, browser options, tracing, and debugging, see [Rstest - Playwright](https://rstest.rs/guide/basic/e2e-testing).
