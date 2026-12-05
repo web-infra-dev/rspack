@@ -74,7 +74,7 @@ impl From<&SourceMap> for CacheableSourceMap {
       sources: map.sources().to_vec(),
       sources_content: map.sources_content().to_vec(),
       names: map.names().to_vec(),
-      mappings: map.mappings.clone(),
+      mappings: map.mappings.encoded().clone(),
       source_root: map.source_root.clone(),
       debug_id: map.debug_id.clone(),
       ignore_list: map.ignore_list().map(<[u32]>::to_vec),
@@ -90,7 +90,7 @@ impl From<CacheableSourceMap> for SourceMap {
       sources: shared_slice(map.sources.into_iter()),
       sources_content: shared_slice(map.sources_content.into_iter()),
       names: shared_slice(map.names.into_iter()),
-      mappings: map.mappings,
+      mappings: map.mappings.into(),
       source_root: map.source_root,
       debug_id: map.debug_id,
       ignore_list: map
