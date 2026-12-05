@@ -1,5 +1,13 @@
 import path from 'node:path';
 import { defineConfig, definePlugin } from '@rspack/cli';
+import { NormalModule, type Module } from '@rspack/core';
+
+function isDepModule(module: Module) {
+  return (
+    module instanceof NormalModule &&
+    path.basename(module.resource) === 'dep.js'
+  );
+}
 
 let step = 0;
 
@@ -17,11 +25,7 @@ export default defineConfig({
             compilation.hooks.buildModule.tap(
               'NormalModuleSizeBeforeBuildTest',
               (module) => {
-                if (
-                  'resource' in module &&
-                  module.resource &&
-                  path.basename(module.resource) === 'dep.js'
-                ) {
+                if (isDepModule(module)) {
                   expect(module.size('javascript')).toBe(1);
                   queriedBeforeBuild = true;
                 }
@@ -30,11 +34,7 @@ export default defineConfig({
             compilation.hooks.stillValidModule.tap(
               'NormalModuleSizeBeforeBuildTest',
               (module) => {
-                if (
-                  'resource' in module &&
-                  module.resource &&
-                  path.basename(module.resource) === 'dep.js'
-                ) {
+                if (isDepModule(module)) {
                   restored = true;
                 }
               },
@@ -42,12 +42,7 @@ export default defineConfig({
             compilation.hooks.finishModules.tap(
               'NormalModuleSizeBeforeBuildTest',
               (modules) => {
-                const depModule = [...modules].find(
-                  (module) =>
-                    'resource' in module &&
-                    module.resource &&
-                    path.basename(module.resource) === 'dep.js',
-                );
+                const depModule = [...modules].find(isDepModule);
                 expect(depModule).toBeDefined();
                 expect(depModule!.size('javascript')).toBeGreaterThan(200);
               },
