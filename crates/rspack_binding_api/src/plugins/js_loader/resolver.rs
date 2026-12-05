@@ -146,10 +146,7 @@ pub(crate) async fn resolve_loader(
         InternedPath::from(&*stripped)
       };
       #[cfg(not(windows))]
-      let loader_path = build_dependencies
-        .first()
-        .cloned()
-        .unwrap_or_else(|| InternedPath::from(path));
+      let loader_path = InternedPath::from(path);
 
       // favor explicit loader query over aliased query, see webpack issue-3320
       let query = if let Some(rest) = rest
