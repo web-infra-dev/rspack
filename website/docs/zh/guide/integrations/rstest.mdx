@@ -8,7 +8,7 @@ import { PackageManagerTabs } from '@theme';
 
 [Rstest](https://rstest.rs/) 是一个基于 Rspack 的 JavaScript 测试框架。它通过 Rspack 的打包流程运行测试，并可借助官方适配器复用现有 Rspack 配置中的模块解析、代码转换和插件。
 
-本指南介绍如何使用 Rstest 编写单元测试，以及如何通过 [`@rstest/playwright`](https://rstest.rs/zh/guide/advanced/playwright) 编写端到端测试。
+本指南介绍如何使用 Rstest 编写单元测试，以及如何通过 [`@rstest/playwright`](https://rstest.rs/zh/guide/basic/e2e-testing) 编写端到端测试。
 
 ## 配置 Rstest
 
@@ -95,7 +95,7 @@ pnpm run test -- -t 'adds two numbers'
 
 ## 端到端测试
 
-[`@rstest/playwright`](https://rstest.rs/zh/guide/advanced/playwright) 是 Rstest 提供的 Playwright 集成包。它提供 Playwright 风格的断言和 fixtures，可测试本地、预览或已部署的应用，并与单元测试共用 Rstest 的运行器、配置和报告流程。
+[`@rstest/playwright`](https://rstest.rs/zh/guide/basic/e2e-testing) 是 Rstest 提供的 Playwright 集成包。它提供 Playwright 风格的断言和 fixtures，可测试本地、预览或已部署的应用，并与单元测试共用 Rstest 的运行器、配置和报告流程。
 
 :::tip
 
@@ -149,4 +149,4 @@ test('home page', async ({ page, serve }) => {
 pnpm run test
 ```
 
-更多 fixtures、浏览器配置、Trace 和调试方式，请参阅 [Rstest：Playwright](https://rstest.rs/zh/guide/advanced/playwright)。
+更多 fixtures、浏览器配置、Trace 和调试方式，请参阅 [Rstest：Playwright](https://rstest.rs/zh/guide/basic/e2e-testing)。
