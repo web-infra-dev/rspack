@@ -2296,6 +2296,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
       .common_js_require_references
       .get_require_mut_expect(&data.require_span)
       .add_reference(ids.to_vec());
+    if let Some(member_expr) = _expr.ecma() {
+      parser.walk_computed_member_properties(Expr::MemberExpression(member_expr));
+    }
     Some(true)
   }
 
@@ -2359,6 +2362,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
           && !direct_import,
       );
     let ast = parser.ast.ast;
+    parser.walk_computed_member_properties(expr.callee(ast));
     parser.walk_arguments(ast.nodes(expr.arguments(ast)));
     Some(true)
   }

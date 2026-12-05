@@ -6,7 +6,7 @@ it("should support css loading in import.meta.glob target", async () => {
 });
 
 it("should preserve fetch priority for css loading", async () => {
-	const name = "a";
+	let name = "a";
 	const value = await import(
 		/* webpackFetchPriority: "high" */ `./modules/${name}.js`
 	);

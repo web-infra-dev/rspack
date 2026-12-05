@@ -103,7 +103,7 @@ module.exports = {
 });
 // ./index.js
 it("should support lazy import context", async () => {
-	const name = "a";
+	let name = "a";
 	const value = await rspackRequire(/*! ./modules */ "./modules lazy recursive ^\\.\\/.*\\.js$ referencedExports: default")(`./${name}.js`);
 
 	expect(value.default).toBe("a");

@@ -20,7 +20,8 @@ use crate::{
   dependency::DependencyBranchGuard,
   parser_plugin::{
     CREATE_REQUIRE_EVALUATED_TAG, CREATE_REQUIRE_SPECIFIER_TAG, CREATED_REQUIRE_IDENTIFIER_TAG,
-    CreatedRequireTagData, JavascriptParserPlugin, is_create_require_namespace_member,
+    CreatedRequireTagData, INLINABLE_CONST_TAG, JavascriptParserPlugin,
+    is_create_require_namespace_member,
   },
   utils::eval::{BasicEvaluatedExpression, DependencyData, eval_member_expression_with_info},
   visitors::{
@@ -1338,6 +1339,7 @@ impl JavascriptParser<'_> {
             return;
           }
           self.walk_call_expression(expr_info.call);
+          self.walk_computed_member_properties(Expr::MemberExpression(expr));
           return;
         }
       }
@@ -1371,6 +1373,7 @@ impl JavascriptParser<'_> {
         .import_call(self, call, None, Some((&members, false)))
         .unwrap_or_default()
       {
+        self.walk_computed_member_properties(Expr::MemberExpression(expr));
         return;
       }
     }
@@ -1722,6 +1725,7 @@ impl JavascriptParser<'_> {
           .import_call(self, call, None, Some((&members, true)))
           .unwrap_or_default()
         {
+          self.walk_computed_member_properties(callee);
           self.walk_arguments(ast.nodes(arguments));
           return;
         }
@@ -1798,7 +1802,7 @@ impl JavascriptParser<'_> {
         .iter()
         .rev()
         .take_while(|member| !member.optional)
-        .map(|member| member.atom(ast))
+        .map(|member| member.atom(self))
         .collect();
       return (None, Some((call, members, await_expr)));
     }
@@ -1914,6 +1918,9 @@ impl JavascriptParser<'_> {
     let ast = self.ast.ast;
     let drive = self.plugin_drive();
     identifier.call_hooks_name(self, |this, for_name| {
+      if for_name == INLINABLE_CONST_TAG {
+        return None;
+      }
       drive.identifier(this, identifier.span(ast), for_name)
     });
   }
@@ -1921,6 +1928,9 @@ impl JavascriptParser<'_> {
   fn walk_identifier_name(&mut self, name: &str, span: Span) {
     let drive = self.plugin_drive();
     self.call_hooks_name(name, |this, for_name| {
+      if for_name == INLINABLE_CONST_TAG {
+        return None;
+      }
       drive.identifier(this, span, for_name)
     });
   }

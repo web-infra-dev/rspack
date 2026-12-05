@@ -58,7 +58,10 @@ pub(crate) use self::{
   import_meta_plugin::{ImportMetaDisabledPlugin, ImportMetaPlugin},
   import_parser_plugin::{ImportParserPlugin, ImportsReferencesState},
   initialize_evaluating::InitializeEvaluating,
-  inline_const::{ConstValue, ConstValuePlugin},
+  inline_const::{
+    ConstValue, ConstValueData, ConstValuePlugin, INLINABLE_CONST_TAG,
+    is_same_function_const_access,
+  },
   inner_graph::{connection_active_used_by_exports, plugin::*, runtime_condition_used_by_exports},
   javascript_meta_info_plugin::JavascriptMetaInfoPlugin,
   node_stuff_plugin::NodeStuffPlugin,

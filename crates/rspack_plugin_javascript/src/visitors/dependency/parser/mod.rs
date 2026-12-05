@@ -24,10 +24,10 @@ use rspack_cacheable::{
 use rspack_core::{
   AsyncDependenciesBlock, BoxDependency, BuildInfo, BuildMeta, CompilerOptions, ConstDependency,
   DependenciesBlock, Dependency, DependencyCodeGeneration, DependencyCodeGenerationRef,
-  DependencyId, DependencyLocation, DependencyRange, FactoryMeta, ImportMetaKnownProperties,
-  JavascriptParserCommonjsExportsOption, JavascriptParserOptions, ModuleIdentifier, ModuleLayer,
-  ModuleType, ParseMeta, ResourceData, ResourceIdentifier, SideEffectsBailoutItemWithSpan,
-  ValueCacheVersions,
+  DependencyId, DependencyLocation, DependencyRange, EvaluatedInlinableValue, FactoryMeta,
+  ImportMetaKnownProperties, JavascriptParserCommonjsExportsOption, JavascriptParserOptions,
+  ModuleIdentifier, ModuleLayer, ModuleType, ParseMeta, ResourceData, ResourceIdentifier,
+  SideEffectsBailoutItemWithSpan, ValueCacheVersions,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_util::fx_hash::FxIndexSet;
@@ -46,9 +46,10 @@ use crate::{
   dependency::{DependencyBranchGuard, local_module::LocalModule},
   parser_and_generator::ParserRuntimeRequirementsData,
   parser_plugin::{
-    self, CreatedRequireReferencesState, ImportsReferencesState, InnerGraphParserPlugin,
-    JavaScriptParserPluginDrive, JavascriptParserPlugin, NESTED_IDENTIFIER_TAG, NestedRequireData,
-    RequireReferencesState, inner_graph::state::InnerGraphState,
+    self, ConstValueData, CreatedRequireReferencesState, INLINABLE_CONST_TAG,
+    ImportsReferencesState, InnerGraphParserPlugin, JavaScriptParserPluginDrive,
+    JavascriptParserPlugin, NESTED_IDENTIFIER_TAG, NestedRequireData, RequireReferencesState,
+    inner_graph::state::InnerGraphState, is_same_function_const_access,
   },
   utils::eval::{self, BasicEvaluatedExpression},
   visitors::{
@@ -179,6 +180,7 @@ type RawMembers = SmallVec<[RawMember; 2]>;
 
 /// Keep each segment together until its root needs member hooks. Spans and
 /// owned names are only read when materializing the parallel hook arguments.
+#[derive(Clone, Copy)]
 struct RawMember {
   property: PropertyKeyData,
   object: Expr,
@@ -186,11 +188,21 @@ struct RawMember {
 }
 
 impl RawMember {
-  fn atom(&self, ast: &Ast<'_>) -> Atom {
+  fn atom(&self, parser: &JavascriptParser<'_>) -> Atom {
+    let ast = parser.ast.ast;
     match self.property {
       PropertyKeyData::IdentifierName(identifier) => Atom::from(ast.get_utf8(identifier.name(ast))),
-      property => member_property_key_data_to_atom(ast, property)
-        .expect("validated computed member property should convert to an atom"),
+      PropertyKeyData::Expr(expr) => {
+        if let Some(atom) = member_property_to_atom(ast, expr) {
+          atom
+        } else if let ExprData::IdentifierReference(ident) = ast.expr_data(expr)
+          && let Some(atom) = parser.resolve_const_identifier_atom(ident)
+        {
+          atom
+        } else {
+          unreachable!("validated computed member property should convert to an atom")
+        }
+      }
     }
   }
 }
@@ -202,14 +214,15 @@ struct RawExtractedMemberExpressionChainData {
 
 /// Preserve extraction order (outermost first) for consumers that reverse it.
 fn materialize_members(
-  ast: &Ast<'_>,
+  parser: &JavascriptParser<'_>,
   members: RawMembers,
 ) -> (AtomMembers, OptionalMembers, MemberRanges) {
+  let ast = parser.ast.ast;
   let mut atoms = AtomMembers::with_capacity(members.len());
   let mut optionals = OptionalMembers::with_capacity(members.len());
   let mut ranges = MemberRanges::with_capacity(members.len());
   for member in members {
-    atoms.push(member.atom(ast));
+    atoms.push(member.atom(parser));
     optionals.push(member.optional);
     ranges.push(member.object.span(ast));
   }
@@ -1045,7 +1058,7 @@ impl<'parser> JavascriptParser<'parser> {
     Some(self.definitions_db.expect_get_variable(state))
   }
 
-  fn get_tag_data_by_id<Data: TagInfoData>(
+  pub(crate) fn get_tag_data_by_id<Data: TagInfoData>(
     &self,
     tag_info_id: TagInfoId,
     tag: &'static str,
@@ -1353,27 +1366,30 @@ impl<'parser> JavascriptParser<'parser> {
         } else {
           (callee, RawMembers::new())
         };
-        let NameInfo {
-          name: resolved_root,
-          info: root_info,
-        } = self.get_name_info_from_root(root)?;
+        let root_info = {
+          let NameInfo {
+            name: resolved_root,
+            info: root_info,
+          } = self.get_name_info_from_root(root)?;
+          root_info.map_or_else(
+            || ExportedVariableInfo::Name(Atom::from(resolved_root)),
+            |i| ExportedVariableInfo::VariableInfo(i.binding_state()),
+          )
+        };
 
         let root_members = root_members
           .iter()
           .rev()
-          .map(|member| member.atom(ast))
+          .map(|member| member.atom(self))
           .collect();
         let (mut members, mut members_optionals, mut member_ranges) =
-          materialize_members(ast, members);
+          materialize_members(self, members);
         members.reverse();
         members_optionals.reverse();
         member_ranges.reverse();
         Some(MemberExpressionInfo::Call(CallExpressionInfo {
           call: expr,
-          root_info: root_info.map_or_else(
-            || ExportedVariableInfo::Name(Atom::from(resolved_root)),
-            |i| ExportedVariableInfo::VariableInfo(i.binding_state()),
-          ),
+          root_info,
           callee_members: root_members,
           members,
           members_optionals,
@@ -1386,23 +1402,35 @@ impl<'parser> JavascriptParser<'parser> {
         if !allowed_types.contains(AllowedMemberTypes::Expression) {
           return None;
         }
-        let NameInfo {
-          name: resolved_root,
-          info: root_info,
-        } = self.get_name_info_from_root(object)?;
+        let root_info = {
+          let NameInfo {
+            name: resolved_root,
+            info: root_info,
+          } = self.get_name_info_from_root(object)?;
+          root_info.map_or_else(
+            || ExportedVariableInfo::Name(Atom::from(resolved_root)),
+            |i| ExportedVariableInfo::VariableInfo(i.binding_state()),
+          )
+        };
 
         let (mut members, mut members_optionals, mut member_ranges) =
-          materialize_members(ast, members);
+          materialize_members(self, members);
+        let resolved_root = match &root_info {
+          ExportedVariableInfo::Name(name) => name.as_str(),
+          ExportedVariableInfo::VariableInfo(state) => self
+            .definitions_db
+            .expect_get_variable(*state)
+            .name
+            .expect("member expression root variable should have a name")
+            .as_str(),
+        };
         let name = object_and_members_to_name(resolved_root, &members);
         members.reverse();
         members_optionals.reverse();
         member_ranges.reverse();
         Some(MemberExpressionInfo::Expression(ExpressionExpressionInfo {
           name,
-          root_info: root_info.map_or_else(
-            || ExportedVariableInfo::Name(Atom::from(resolved_root)),
-            |i| ExportedVariableInfo::VariableInfo(i.binding_state()),
-          ),
+          root_info,
           members,
           members_optionals,
           member_ranges,
@@ -1438,12 +1466,122 @@ impl<'parser> JavascriptParser<'parser> {
   pub fn extract_member_expression_chain(&self, expr: Expr) -> ExtractedMemberExpressionChainData {
     let RawExtractedMemberExpressionChainData { object, members } =
       self.extract_member_expression_chain_raw(expr);
-    let (members, members_optionals, member_ranges) = materialize_members(self.ast.ast, members);
+    let (members, members_optionals, member_ranges) = materialize_members(self, members);
     ExtractedMemberExpressionChainData {
       object,
       members,
       members_optionals,
       member_ranges,
+    }
+  }
+
+  fn has_const_member_target_root(&self, mut object: Expr) -> bool {
+    if self.active_synthetic_ast.is_some() {
+      return false;
+    }
+    let ast = self.ast.ast;
+    let semantic = self.ast.semantic;
+    loop {
+      match ast.expr_data(object) {
+        ExprData::MemberExpression(member) => {
+          if member.optional(ast) {
+            return false;
+          }
+          object = member.object(ast);
+        }
+        ExprData::ChainExpression(_) => return false,
+        ExprData::IdentifierReference(ident) => {
+          return semantic
+            .reference_of(ident.node_id())
+            .and_then(|r| semantic.reference(r).symbol)
+            .and_then(|sym| self.definitions_db.symbol_metadata_state(sym))
+            .is_some_and(|state| self.definitions_db.expect_get_variable(state).is_tagged());
+        }
+        ExprData::AwaitExpression(await_expr) => {
+          return await_expr.argument(ast).is_import_expression(ast);
+        }
+        ExprData::CallExpression(call) => {
+          let ExprData::IdentifierReference(callee) = ast.expr_data(call.callee(ast)) else {
+            return false;
+          };
+          return match semantic
+            .reference_of(callee.node_id())
+            .and_then(|r| semantic.reference(r).symbol)
+          {
+            None => ast.get_utf8(callee.name(ast)) == "require",
+            Some(sym) => self
+              .definitions_db
+              .symbol_metadata_state(sym)
+              .and_then(|state| self.definitions_db.expect_get_variable(state).tag_info)
+              .is_some_and(|tag_id| {
+                self.definitions_db.expect_get_tag_info(tag_id).tag
+                  == parser_plugin::CREATE_REQUIRE_SPECIFIER_TAG
+              }),
+          };
+        }
+        _ => return false,
+      }
+    }
+  }
+
+  pub(crate) fn resolve_const_identifier_atom(&self, ident: IdentifierReference) -> Option<Atom> {
+    if self.active_synthetic_ast.is_some() {
+      return None;
+    }
+    let ast = self.ast.ast;
+    let semantic = self.ast.semantic;
+    let ref_id = semantic.reference_of(ident.node_id())?;
+    let reference = semantic.reference(ref_id);
+    let symbol_id = reference.symbol?;
+    let state = self.definitions_db.symbol_metadata_state(symbol_id)?;
+    let data = self.get_variable_tag_data::<ConstValueData>(state, INLINABLE_CONST_TAG)?;
+    if data.symbol != Some(symbol_id) {
+      return None;
+    }
+    let evaluated = data.evaluated.as_ref()?;
+    if !is_same_function_const_access(
+      self,
+      data.symbol,
+      data.init_hi,
+      ident.span(ast).real_lo(),
+      reference.scope,
+    ) {
+      return None;
+    }
+    Some(match evaluated {
+      EvaluatedInlinableValue::String(s) => s.clone(),
+      EvaluatedInlinableValue::Number(n) => {
+        Atom::from(rspack_util::ryu_js::Buffer::new().format(*n))
+      }
+      EvaluatedInlinableValue::Boolean(b) => Atom::from(if *b { "true" } else { "false" }),
+      EvaluatedInlinableValue::Null => Atom::from("null"),
+      EvaluatedInlinableValue::Undefined => Atom::from("undefined"),
+    })
+  }
+
+  pub(crate) fn walk_computed_member_properties(&mut self, expr: Expr) {
+    let ast = self.ast.ast;
+    let mut object = expr;
+    let mut props: SmallVec<[Expr; 2]> = SmallVec::new();
+    loop {
+      match ast.expr_data(object) {
+        ExprData::MemberExpression(member) => {
+          if member.computed(ast)
+            && let PropertyKeyData::Expr(prop_expr) = ast.property_key_data(member.property(ast))
+            && matches!(ast.expr_data(prop_expr), ExprData::IdentifierReference(_))
+          {
+            props.push(prop_expr);
+          }
+          object = member.object(ast);
+        }
+        ExprData::ChainExpression(chain) => {
+          object = chain.expression(ast);
+        }
+        _ => break,
+      }
+    }
+    for prop in props.into_iter().rev() {
+      self.walk_expression(prop);
     }
   }
 
@@ -1458,13 +1596,22 @@ impl<'parser> JavascriptParser<'parser> {
     loop {
       match ast.expr_data(object) {
         ExprData::MemberExpression(expr) => {
+          let optional = in_optional_chain || expr.optional(ast);
           let property = expr.property(ast);
           let property_data = if expr.computed(ast) {
             let property_data = ast.property_key_data(property);
-            if !member_property_key_data_can_be_atom(ast, property_data) {
+            if member_property_key_data_can_be_atom(ast, property_data) {
+              property_data
+            } else if !optional
+              && let PropertyKeyData::Expr(prop_expr) = property_data
+              && let ExprData::IdentifierReference(ident) = ast.expr_data(prop_expr)
+              && self.has_const_member_target_root(expr.object(ast))
+              && self.resolve_const_identifier_atom(ident).is_some()
+            {
+              property_data
+            } else {
               break;
             }
-            property_data
           } else if let Some(identifier) = property.as_identifier_name(ast) {
             PropertyKeyData::IdentifierName(identifier)
           } else {
@@ -1474,7 +1621,7 @@ impl<'parser> JavascriptParser<'parser> {
           members.push(RawMember {
             property: property_data,
             object: member_object,
-            optional: in_optional_chain || expr.optional(ast),
+            optional,
           });
           object = member_object;
           in_optional_chain = false;
