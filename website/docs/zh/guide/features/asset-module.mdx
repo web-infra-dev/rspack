@@ -8,7 +8,7 @@ description: '使用 Rspack 资源模块在 JavaScript 和 CSS 中引用文件�
 
 ## 导入图片 \{#import-an-image}
 
-要在页面上显示 `src/logo.png`，先添加一条规则，让 Rspack 按 [`asset/resource`](#file-urls) 类型处理导入的 PNG 文件：
+以页面上的 `src/logo.png` 为例。在 [`module.rules`](/config/module-rules) 中添加一条 [`asset/resource`](#file-urls) 规则，让 Rspack 将导入的 PNG 图片输出为独立文件：
 
 ```js title="rspack.config.mjs"
 export default {
@@ -28,7 +28,7 @@ logo.src = logoUrl;
 document.body.append(logo);
 ```
 
-Rspack 会将图片输出到产物目录。默认导入的 `logoUrl` 就是浏览器加载这张图片时使用的 URL。
+构建后，`logoUrl` 指向产物目录中的图片。文件名和 URL 前缀可以在[资源输出](#configure-output-filenames-and-urls)中配置。
 
 ## URL 引用 \{#reference-an-asset-by-url}
 
@@ -40,7 +40,7 @@ Rspack 的[内置 CSS 支持](/guide/languages/css#built-in-css-support)会根�
 }
 ```
 
-在 JavaScript 中，也可以用 `new URL()` 引用相对于当前模块的文件。Rspack 默认按 `asset/resource` 类型处理这种方式引用的本地文件，因此下面的示例无需配置 PNG 规则：
+在 JavaScript 中，`new URL()` 可以引用相对于当前模块的文件。Rspack 默认将这样引用的本地图片输出为独立文件，无需添加 PNG 规则。使用 `.href` 即可取得完整的 URL 字符串：
 
 ```js title="src/index.js"
 const logoUrl = new URL('./logo.png', import.meta.url).href;
@@ -48,21 +48,31 @@ const logoUrl = new URL('./logo.png', import.meta.url).href;
 
 ## 资源类型 \{#choose-an-asset-module-type}
 
-`module.rules` 中的 `type` 决定了导入一个文件时会得到什么。以图片为例，可以把它输出为独立文件，也可以把图片内容直接嵌入代码。
+显示图片通常需要 URL，解析 SVG 源码需要字符串，解码二进制文件则需要原始字节。规则中的 [`type`](/config/module-rules#rulestype) 决定 Rspack 导出哪种值。
 
 ### 文件 URL \{#file-urls}
 
-使用 `asset/resource` 时，Rspack 将文件复制到产物目录，并导出指向该文件的 URL 字符串。上面的 `logoUrl` 就是这样的 URL。将它赋给图片的 `src` 后，浏览器会用这个地址请求图片。
+`asset/resource` 导出文件的 URL。浏览器通过这个 URL 加载图片或字体，也可以单独缓存该文件。
 
-要在输出 PNG 图片前压缩它，可以在 PNG 规则的 `use` 中配置 [image-minimizer-webpack-plugin](https://github.com/webpack/image-minimizer-webpack-plugin) 提供的 `ImageMinimizerPlugin.loader` 和压缩选项。`asset/resource` 会输出压缩后的图片。
+如果图片需要压缩，可以在同一条规则的 `use` 中配置 [image-minimizer-webpack-plugin](https://github.com/webpack/image-minimizer-webpack-plugin) 的 `ImageMinimizerPlugin.loader` 和压缩选项。Rspack 会将处理后的图片写入产物目录。
 
 ### Data URL \{#data-urls}
 
-使用 `asset/inline` 时，导入 PNG 图片会得到一个以 `data:image/png;base64,` 开头的字符串。这个 URL 已经包含了图片数据，可以直接赋给 `img.src`。Rspack 无需为它生成独立文件，浏览器也无需再发起图片请求。
+使用 `asset/inline` 可以将图片嵌入代码。例如，把开头的 PNG 规则改为：
+
+```diff
+  {
+    test: /\.png$/i,
+-   type: 'asset/resource',
++   type: 'asset/inline',
+  }
+```
+
+同一个 `import logoUrl from './logo.png'` 现在得到的是包含图片数据的 URL。对于 PNG，这个字符串默认以 `data:image/png;base64,` 开头。浏览器可以直接显示图片，无需发起单独的请求。编码方式由 [`generator.dataUrl.encoding`](/config/module-generator#assetdataurlencoding) 控制。
 
 ### 内联小文件 \{#inline-small-assets}
 
-使用 `type: 'asset'` 时，Rspack 默认内联大小不超过 8096 字节的文件。要把 PNG 文件的内联阈值调低到 4 KiB，可以修改 PNG 规则：
+使用 `type: 'asset'` 时，Rspack 默认内联不超过 8096 字节的文件，并将更大的文件单独输出。下面的 PNG 规则把阈值调整为 4 KiB：
 
 ```js title="rspack.config.mjs"
 export default {
@@ -88,11 +98,11 @@ console.log(icon); // "data:image/png;base64,..."
 console.log(photo); // 输出图片的 URL
 ```
 
-所有 `asset` 规则的默认阈值都可以通过 [`module.parser.asset.dataUrlCondition`](/config/module-parser#assetdataurlcondition) 设置。内联文件默认使用 Base64 编码，修改编码方式可参考 [`generator.dataUrl.encoding`](/config/module-generator#assetdataurlencoding)。
+这条规则只影响 PNG 文件。[`module.parser.asset.dataUrlCondition`](/config/module-parser#assetdataurlcondition) 可以设置所有 `asset` 规则共用的默认阈值。
 
 ### 导入文本 \{#import-text}
 
-使用 `with { type: 'text' }` 导入文件时，Rspack 默认按 `asset/source` 处理这次导入。导出的字符串包含文件的原始文本，例如 SVG 的标记。无需额外配置 SVG 规则。
+`with { type: 'text' }` 让 Rspack 将这次导入按 `asset/source` 处理。下面的导入无需配置 SVG 规则。`svgText` 是包含 `<svg>` 等标签的源码字符串。
 
 ```js
 import svgText from './logo.svg' with { type: 'text' };
@@ -102,18 +112,18 @@ console.log(svgText); // "<svg ..."
 
 ### 导入字节 \{#import-bytes}
 
-使用 `with { type: 'bytes' }` 导入文件时，Rspack 默认按 `asset/bytes` 处理这次导入。导出的 `Uint8Array` 包含文件的原始字节，可以直接读取长度或按下标访问。
+`with { type: 'bytes' }` 让 Rspack 将这次导入按 `asset/bytes` 处理，导出包含原始字节的 `Uint8Array`。假设 `signature.bin` 保存了四个字节 `89 50 4E 47`（十六进制）：
 
 ```js
-import bytes from './data.bin' with { type: 'bytes' };
+import bytes from './signature.bin' with { type: 'bytes' };
 
-console.log(bytes.byteLength);
-console.log(bytes[0]);
+console.log(bytes.byteLength); // 4
+console.log(bytes[0]); // 137
 ```
 
 ### 示例：`?raw` \{#example-with-raw}
 
-下面的 SVG 规则使用 [`oneOf`](/config/module-rules#rulesoneof) 为同一文件提供两种导入方式：
+下面的 [`oneOf`](/config/module-rules#rulesoneof) 规则让普通 SVG 导入返回图片 URL，加上 `?raw` 则返回源码。
 
 ```js title="rspack.config.mjs"
 export default {
@@ -138,7 +148,7 @@ import logoText from './logo.svg?raw'; // SVG 源码
 
 ## 资源输出 \{#configure-output-filenames-and-urls}
 
-使用 [`output.assetModuleFilename`](/config/output#outputassetmodulefilename) 设置输出文件名，使用 [`output.publicPath`](/config/output#outputpublicpath) 设置访问 URL 的前缀。例如，要让浏览器从 `/app/` 下加载图片：
+[`output.assetModuleFilename`](/config/output#outputassetmodulefilename) 设置文件在产物目录中的名称，可以包含子目录。[`output.publicPath`](/config/output#outputpublicpath) 设置浏览器访问文件时使用的 URL 前缀。
 
 ```js title="rspack.config.mjs"
 export default {
@@ -152,11 +162,11 @@ export default {
 };
 ```
 
-在这个配置下，导入 `./logo.png` 会在产物目录内生成 `images/logo.png`，导入得到的字符串为 `"/app/images/logo.png"`。
+导入 `./logo.png` 后，可以在产物目录中找到 `images/logo.png`。页面上使用的 `logoUrl` 是 `"/app/images/logo.png"`。
 
 ### 按资源配置 \{#customize-output-for-specific-assets}
 
-通过 [`module.generator["asset/resource"].filename`](/config/module-generator#assetresourcefilename) 可以为所有 `asset/resource` 模块覆盖 `output.assetModuleFilename`。如果只有 PNG 图片需要单独设置文件名或 URL 前缀，可以在匹配 PNG 的规则上配置 [`generator`](/config/module-rules#rulesgenerator)：
+假设字体由应用提供，图片从 CDN 加载。先用 [`module.generator["asset/resource"].filename`](/config/module-generator#assetresourcefilename) 为这类模块设置默认文件名，再用 PNG 规则的 [`generator`](/config/module-rules#rulesgenerator) 单独设置图片的目录和 URL 前缀。
 
 ```js title="rspack.config.mjs"
 export default {
@@ -185,9 +195,23 @@ export default {
 | `./regular.woff2` | `assets/regular.woff2` | `/app/assets/regular.woff2`               |
 | `./logo.png`      | `images/logo.png`      | `https://cdn.example.com/images/logo.png` |
 
-如果只想在磁盘上多加一层目录，可以设置 [`generator.outputPath`](/config/module-generator#assetresourceoutputpath)，资源的访问 URL 保持不变。在 SSR 场景中，如果客户端构建已经输出了资源文件，可以在服务端构建中将 [`generator.emit`](/config/module-generator#assetresourceemit) 设为 `false`，这样仍能导出资源 URL，也能避免重复生成文件。
+如果图片需要写入单独的部署目录，可以在上面的 PNG 规则中添加 `outputPath`：
+
+```diff
+  generator: {
+    filename: 'images/[name][ext]',
+    publicPath: 'https://cdn.example.com/',
++   outputPath: 'client/',
+  },
+```
+
+此时图片写入 `client/images/logo.png`。[`generator.outputPath`](/config/module-generator#assetresourceoutputpath) 只影响磁盘路径，浏览器仍从 `https://cdn.example.com/images/logo.png` 加载图片。
+
+在 SSR 应用中，客户端和服务端构建可能会导入同一张图片。客户端构建负责输出图片时，在服务端的图片规则中将 [`generator.emit`](/config/module-generator#assetresourceemit) 设为 `false`，即可只导出 URL。
 
 ## Loader 迁移 \{#migrate-from-asset-loaders}
+
+迁移已有的 `module.rules` 规则时，保留文件匹配条件，将 `use` 替换为对应的 `type`。
 
 ### `file-loader`
 

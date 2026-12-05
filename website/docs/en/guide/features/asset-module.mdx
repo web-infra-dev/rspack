@@ -8,7 +8,7 @@ Rspack's built-in asset modules let you import images, fonts, and other files wi
 
 ## Import an image
 
-To display `src/logo.png` on a page, add a rule that handles PNG imports as [`asset/resource`](#file-urls):
+To display `src/logo.png` on a page, add an [`asset/resource`](#file-urls) rule to [`module.rules`](/config/module-rules) to emit imported PNG images as separate files:
 
 ```js title="rspack.config.mjs"
 export default {
@@ -28,7 +28,7 @@ logo.src = logoUrl;
 document.body.append(logo);
 ```
 
-Rspack emits a copy of the image in the output directory. The default import, `logoUrl`, is the URL the browser uses to load that file.
+After the build, `logoUrl` points to the emitted image. See [asset output](#configure-output-filenames-and-urls) to customize its filename and URL.
 
 ## URL references \{#reference-an-asset-by-url}
 
@@ -40,7 +40,7 @@ In a stylesheet processed by Rspack's [built-in CSS support](/guide/languages/cs
 }
 ```
 
-In JavaScript, you can also use `new URL()` with a path relative to the current module. Rspack handles local files referenced this way as `asset/resource` by default, so this example works without a PNG rule:
+In JavaScript, `new URL()` resolves a path relative to the current module. Rspack emits local images referenced this way as separate files by default, so you can omit the PNG rule. Use `.href` to get the full URL string:
 
 ```js title="src/index.js"
 const logoUrl = new URL('./logo.png', import.meta.url).href;
@@ -48,21 +48,31 @@ const logoUrl = new URL('./logo.png', import.meta.url).href;
 
 ## Asset types \{#choose-an-asset-module-type}
 
-The `type` in a module rule determines what you get when you import a file. For example, Rspack can emit an image as a separate file or embed its contents in your code.
+Choose the module type based on how you'll use the file. An image element needs a URL, an SVG parser needs markup, and a binary decoder needs bytes. The rule's [`type`](/config/module-rules#rulestype) determines which value Rspack exports.
 
 ### File URLs
 
-With `asset/resource`, Rspack emits the file in the output directory and exports its URL as a string. The `logoUrl` in the first example is one such URL. When you assign it to an image's `src`, the browser requests the image at that address.
+`asset/resource` exports the URL of an emitted file. The browser can use that URL to load an image or font and cache the file separately.
 
-To compress PNG images before emitting them, configure `ImageMinimizerPlugin.loader` from [image-minimizer-webpack-plugin](https://github.com/webpack/image-minimizer-webpack-plugin) and its compression options in the PNG rule's `use` array. `asset/resource` emits the compressed image.
+If an image needs compression, configure `ImageMinimizerPlugin.loader` from [image-minimizer-webpack-plugin](https://github.com/webpack/image-minimizer-webpack-plugin) with your compression options in the same rule's `use` array. Rspack emits the processed image.
 
 ### Data URLs
 
-With `asset/inline`, importing a PNG gives you a string that starts with `data:image/png;base64,`. This URL contains the image data itself. You can use it as `img.src` without emitting a separate file or making another request.
+Use `asset/inline` to embed an image in your code. For example, change the PNG rule from the first example:
+
+```diff
+  {
+    test: /\.png$/i,
+-   type: 'asset/resource',
++   type: 'asset/inline',
+  }
+```
+
+The same `import logoUrl from './logo.png'` now gives you a URL containing the image data. For a PNG, the string starts with `data:image/png;base64,` by default. The browser can display the image without a separate request. To change the encoding, use [`generator.dataUrl.encoding`](/config/module-generator#assetdataurlencoding).
 
 ### Inline small assets
 
-With `type: 'asset'`, files up to and including 8096 bytes are inlined by default. To lower the limit to 4 KiB for PNG imports, change the PNG rule:
+With `type: 'asset'`, Rspack embeds files up to and including 8096 bytes by default and emits larger files separately. This PNG rule sets the limit to 4 KiB:
 
 ```js title="rspack.config.mjs"
 export default {
@@ -88,11 +98,11 @@ console.log(icon); // "data:image/png;base64,..."
 console.log(photo); // URL of the emitted image
 ```
 
-To set the limit for all `asset` rules, use [`module.parser.asset.dataUrlCondition`](/config/module-parser#assetdataurlcondition). Inlined files use Base64 encoding by default. To change the encoding, see [`generator.dataUrl.encoding`](/config/module-generator#assetdataurlencoding).
+This rule applies only to PNG files. Set [`module.parser.asset.dataUrlCondition`](/config/module-parser#assetdataurlcondition) to share a default limit across `asset` rules.
 
 ### Import text
 
-Use `with { type: 'text' }` to read a file as text. Rspack handles this import as `asset/source` by default and exports a string containing the file's original text, such as the markup of an SVG. You can use this without configuring an SVG rule.
+The `with { type: 'text' }` attribute tells Rspack to handle this import as `asset/source`. The `svgText` string contains the SVG markup, including the `<svg>` element. This works without an SVG rule.
 
 ```js
 import svgText from './logo.svg' with { type: 'text' };
@@ -102,18 +112,18 @@ console.log(svgText); // "<svg ..."
 
 ### Import bytes
 
-Use `with { type: 'bytes' }` to read a binary file. Rspack handles this import as `asset/bytes` by default and exports a `Uint8Array` containing the original bytes. You can read its length or access individual bytes by index.
+The `with { type: 'bytes' }` attribute tells Rspack to handle this import as `asset/bytes`. It exports a `Uint8Array` containing the original bytes. For example, suppose `signature.bin` contains the four hexadecimal bytes `89 50 4E 47`:
 
 ```js
-import bytes from './data.bin' with { type: 'bytes' };
+import bytes from './signature.bin' with { type: 'bytes' };
 
-console.log(bytes.byteLength);
-console.log(bytes[0]);
+console.log(bytes.byteLength); // 4
+console.log(bytes[0]); // 137
 ```
 
 ### Example with `?raw`
 
-Use [`oneOf`](/config/module-rules#rulesoneof) to support two ways of importing the same SVG:
+With this [`oneOf`](/config/module-rules#rulesoneof) rule, a plain SVG import returns the image URL. Append `?raw` to read its markup.
 
 ```js title="rspack.config.mjs"
 export default {
@@ -138,7 +148,7 @@ import logoText from './logo.svg?raw'; // SVG markup
 
 ## Asset output \{#configure-output-filenames-and-urls}
 
-Use [`output.assetModuleFilename`](/config/output#outputassetmodulefilename) to name emitted files and [`output.publicPath`](/config/output#outputpublicpath) to set their URL prefix. For example, to serve images under `/app/`:
+[`output.assetModuleFilename`](/config/output#outputassetmodulefilename) sets the filename within the output directory and can include subdirectories. [`output.publicPath`](/config/output#outputpublicpath) sets the URL prefix the browser uses to request the file.
 
 ```js title="rspack.config.mjs"
 export default {
@@ -152,11 +162,11 @@ export default {
 };
 ```
 
-With this configuration, importing `./logo.png` writes `images/logo.png` inside the output directory and returns `"/app/images/logo.png"`.
+Import `./logo.png` and you'll find `images/logo.png` in the output directory. The `logoUrl` used on the page is `"/app/images/logo.png"`.
 
 ### Per-asset settings \{#customize-output-for-specific-assets}
 
-Set [`module.generator["asset/resource"].filename`](/config/module-generator#assetresourcefilename) to override `output.assetModuleFilename` for all modules of that type. To give only PNG files a different name or URL prefix, set [`generator`](/config/module-rules#rulesgenerator) on the PNG rule:
+Suppose the app serves fonts and a CDN serves images. Set a shared filename template with [`module.generator["asset/resource"].filename`](/config/module-generator#assetresourcefilename), then override the directory and URL prefix in the PNG rule's [`generator`](/config/module-rules#rulesgenerator).
 
 ```js title="rspack.config.mjs"
 export default {
@@ -185,9 +195,23 @@ export default {
 | `./regular.woff2` | `assets/regular.woff2`       | `/app/assets/regular.woff2`               |
 | `./logo.png`      | `images/logo.png`            | `https://cdn.example.com/images/logo.png` |
 
-Use [`generator.outputPath`](/config/module-generator#assetresourceoutputpath) to add a directory prefix on disk while keeping the same URL. In an SSR build where the client build already emits the files, set [`generator.emit`](/config/module-generator#assetresourceemit) to `false` to export their URLs without writing a second copy.
+If images need their own deployment directory, add `outputPath` to the PNG rule above:
+
+```diff
+  generator: {
+    filename: 'images/[name][ext]',
+    publicPath: 'https://cdn.example.com/',
++   outputPath: 'client/',
+  },
+```
+
+The image is now written to `client/images/logo.png`. [`generator.outputPath`](/config/module-generator#assetresourceoutputpath) affects the disk path only, so the browser still loads `https://cdn.example.com/images/logo.png`.
+
+In an SSR app with separate client and server builds, the client build can emit the images. Set [`generator.emit`](/config/module-generator#assetresourceemit) to `false` in the server's image rule to keep importing their URLs without writing duplicate files.
 
 ## Loader migration \{#migrate-from-asset-loaders}
+
+In your existing `module.rules` entry, keep the file match condition and replace `use` with the appropriate `type`.
 
 ### `file-loader`
 
