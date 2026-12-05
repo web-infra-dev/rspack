@@ -6,8 +6,9 @@ use derive_more::Debug;
 use futures::future::join_all;
 use rspack_core::{
   ChunkGraph, ChunkInitFragments, ChunkUkey, Compilation,
-  CompilationAdditionalModuleRuntimeRequirements, CompilationParams, CompilerCompilation, Filename,
-  Module, ModuleIdentifier, PathData, Plugin, RuntimeCodeTemplate, RuntimeGlobals,
+  CompilationAdditionalModuleRuntimeRequirements, CompilationParams, CompilerCompilation,
+  ConcatenatedModule, Filename, Module, ModuleIdentifier, NormalModule, PathData, Plugin,
+  RuntimeCodeTemplate, RuntimeGlobals,
   rspack_sources::{BoxSource, MapOptions, RawStringSource, Source, SourceExt},
 };
 use rspack_error::{Result, ToStringResultToRspackResultExt};
@@ -120,19 +121,22 @@ async fn render_module_content(
   };
 
   if module
-    .as_normal_module()
+    .downcast_ref::<NormalModule>()
     .is_some_and(|m| !match_object(&condition_object, m.resource_resolved_data().resource()))
   {
     return Ok(());
   }
 
-  if module.as_concatenated_module().is_some_and(|c| {
-    let mg = compilation.get_module_graph();
-    let root_id = c.get_root();
-    mg.module_by_identifier(&root_id)
-      .and_then(|m| m.as_normal_module())
-      .is_some_and(|m| !match_object(&condition_object, m.resource_resolved_data().resource()))
-  }) {
+  if module
+    .downcast_ref::<ConcatenatedModule>()
+    .is_some_and(|c| {
+      let mg = compilation.get_module_graph();
+      let root_id = c.get_root();
+      mg.module_by_identifier(&root_id)
+        .and_then(|m| m.downcast_ref::<NormalModule>())
+        .is_some_and(|m| !match_object(&condition_object, m.resource_resolved_data().resource()))
+    })
+  {
     return Ok(());
   }
 

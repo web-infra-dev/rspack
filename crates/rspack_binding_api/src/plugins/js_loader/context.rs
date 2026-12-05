@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
-use rspack_collections::Identifiable;
 use rspack_core::{CodeFilter, Content, LoaderContext, LoaderDependencies, RunnerContext};
 use rspack_error::ToStringResultToRspackResultExt;
 use rspack_loader_runner::State as LoaderState;

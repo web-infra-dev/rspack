@@ -6,9 +6,9 @@ use rspack_collections::IdentifierSet;
 use rspack_core::{
   AsyncDependenciesBlockIdentifier, BoxDependency, ChunkGraph, ChunkGroup, ChunkGroupUkey,
   ChunkUkey, Compilation, CompilationAfterProcessAssets, CompilationParams, CompilerCompilation,
-  CompilerFailed, CompilerFinishMake, CompilerId, CompilerMake, CrossOriginLoading,
-  DependenciesBlock, DependencyId, DependencyType, EntryDependency, Logger, ModuleGraph, ModuleId,
-  ModuleIdentifier, Plugin,
+  CompilerFailed, CompilerFinishMake, CompilerId, CompilerMake, ConcatenatedModule,
+  CrossOriginLoading, DependenciesBlock, DependencyId, DependencyType, EntryDependency, Logger,
+  ModuleGraph, ModuleId, ModuleIdentifier, Plugin,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
@@ -297,7 +297,7 @@ fn record_chunk_group(
         continue;
       };
 
-      if let Some(concatenated_module) = module.as_concatenated_module() {
+      if let Some(concatenated_module) = module.downcast_ref::<ConcatenatedModule>() {
         record_module(
           module_loading,
           module_id,

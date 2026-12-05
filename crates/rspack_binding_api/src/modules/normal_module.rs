@@ -1,5 +1,5 @@
 use napi::{Env, JsString, Result, bindgen_prelude::*};
-use rspack_core::ResourceData;
+use rspack_core::{NormalModule, ResourceData};
 use rspack_error::Diagnosable;
 
 use crate::{
@@ -9,7 +9,7 @@ use crate::{
 
 impl ModuleHandle {
   fn with_normal<R>(&self, f: impl FnOnce(&rspack_core::NormalModule) -> Result<R>) -> Result<R> {
-    self.with_local_ref(|module| match module.as_normal_module() {
+    self.with_local_ref(|module| match module.downcast_ref::<NormalModule>() {
       Some(module) => f(module),
       None => Err(Error::from_reason("Module is not a NormalModule")),
     })
@@ -105,7 +105,7 @@ pub fn normal_module_set_match_resource(
   if let Either::A(value) = value {
     handle.with_mut(|module| {
       let module = module
-        .as_normal_module_mut()
+        .downcast_mut::<NormalModule>()
         .ok_or_else(|| Error::from_reason("Module is not a NormalModule"))?;
       *module.match_resource_mut() = Some(Box::new(ResourceData::from(value)));
       Ok(())

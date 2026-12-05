@@ -1,8 +1,7 @@
 use std::sync::LazyLock;
 
-use rspack_collections::Identifiable;
 use rspack_core::{
-  ChunkGraph, Compilation, DependenciesBlock, ModuleId, RuntimeGlobals, RuntimeModule,
+  ChunkGraph, Compilation, DependenciesBlock, Module, ModuleId, RuntimeGlobals, RuntimeModule,
   RuntimeModuleGenerateContext, RuntimeModuleRuntimeRequirements, RuntimeModuleStage,
   RuntimeTemplate, SourceType, impl_runtime_module, runtime_module_template,
 };

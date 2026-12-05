@@ -5,8 +5,8 @@ use once_cell::sync::OnceCell;
 use rspack_collections::IdentifierMap;
 use rspack_core::{
   ChunkGraph, Compilation, Context, CssBuildInfo, CssExportType, CssModuleRenderCondition,
-  Dependency, DependencyCodeGeneration, DependencyId, DependencyType, ExternalModule,
-  GenerateContext, Module, ModuleArgument, ModuleIdentifier, ModuleInitFragments,
+  DependenciesBlock, Dependency, DependencyCodeGeneration, DependencyId, DependencyType,
+  ExternalModule, GenerateContext, Module, ModuleArgument, ModuleIdentifier, ModuleInitFragments,
   RESERVED_IDENTIFIER, RuntimeGlobals, SourceType, TemplateContext, UsageState, UsedNameItem,
   css_module_render_conditions_identifier,
   rspack_sources::{BoxSource, OriginalSource, RawStringSource, ReplaceSource, Source, SourceExt},
@@ -244,7 +244,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       _ => self.generate_js_exports()?,
     };
     self.store_unused_local_idents();
-    if self.module.get_source_map_kind().enabled() {
+    if self.module.build_result().source_map_kind.enabled() {
       let source_name = css_javascript_source_map_module_name(
         self.module,
         &self.generate_context.compilation.options.context,
@@ -525,10 +525,8 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
         render_dependency_template(dependency, &mut self.css_output, &mut context);
       }
     }
-    if let Some(dependencies) = self.module.get_presentational_dependencies() {
-      for dependency in dependencies {
-        render_dependency_template(dependency.as_ref(), &mut self.css_output, &mut context);
-      }
+    for dependency in &self.module.build_result().presentational_dependencies {
+      render_dependency_template(dependency.as_ref(), &mut self.css_output, &mut context);
     }
     self.generate_context.concatenation_scope = context.concatenation_scope.take();
   }
@@ -580,7 +578,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       .collect::<Vec<_>>();
     self.render_ordered_css_sources(&mut walker, &mut builder, &render_conditions)?;
     Ok(json_stringify_str(
-      &builder.into_css_text(*self.module.get_source_map_kind()),
+      &builder.into_css_text(self.module.build_result().source_map_kind),
     ))
   }
 
@@ -632,7 +630,8 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       render_conditions,
       self.css_build_info.has_charset,
     );
-    let css_text = json_stringify_str(&builder.into_css_text(*self.module.get_source_map_kind()));
+    let css_text =
+      json_stringify_str(&builder.into_css_text(self.module.build_result().source_map_kind));
     let css_expression = RUNTIME_PUBLIC_PATH_MATCHER.replace_with(&css_text, || {
       let public_path = self
         .generate_context
@@ -649,7 +648,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
   fn css_source_builder(&self, with_charset: bool) -> CssSourceBuilder {
     CssSourceBuilder::new(
       with_charset,
-      !self.module.get_source_map_kind().no_sources(),
+      !self.module.build_result().source_map_kind.no_sources(),
       self.generate_context.compilation.options.context.clone(),
     )
   }
@@ -947,7 +946,9 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     };
     let mut child = self.child_generator(
       target
-        .source()
+        .build_result()
+        .source
+        .as_ref()
         .expect("CSS module should have a source")
         .clone(),
       target,
@@ -1255,7 +1256,7 @@ impl<'g> CssModuleGraphSink<'g> for CssSourceSink<'_, '_, 'g> {
     module: &'g dyn Module,
     _include_import_sources: bool,
   ) -> Result<Option<Self::State>> {
-    Ok(module.source().is_some().then_some(()))
+    Ok(module.build_result().source.is_some().then_some(()))
   }
 
   fn leave_import(
@@ -1271,7 +1272,9 @@ impl<'g> CssModuleGraphSink<'g> for CssSourceSink<'_, '_, 'g> {
       .expect("imported CSS module should have build info");
     let mut child = self.generator.child_generator(
       module
-        .source()
+        .build_result()
+        .source
+        .as_ref()
         .expect("imported CSS module should have a source")
         .clone(),
       module,
@@ -1336,7 +1339,7 @@ impl<'g> CssModuleGraphSink<'g> for CssStyleSink<'_, '_, 'g> {
       }
       return Ok(None);
     }
-    if module.source().is_none() {
+    if module.build_result().source.is_none() {
       // `css-import` external modules have no source or JavaScript output. Their
       // generated `@import` rule is only emitted into the chunk CSS asset, which
       // `exportType: "style"` never loads, so inject it as a style element here
@@ -1381,7 +1384,9 @@ impl<'g> CssModuleGraphSink<'g> for CssStyleSink<'_, '_, 'g> {
       .expect("imported CSS module should have build info");
     let mut child = self.generator.child_generator(
       module
-        .source()
+        .build_result()
+        .source
+        .as_ref()
         .expect("imported CSS module should have a source")
         .clone(),
       module,
