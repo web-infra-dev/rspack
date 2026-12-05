@@ -64,9 +64,9 @@ impl<'a> FlagDependencyExportsState<'a> {
     // collect the exports specs from all modules and their dependencies
     // and then merge the exports specs to exports info data
     // and collect the dependencies which will be used to backtrack when target exports info is changed
+    let initial_module_count = modules.len();
     let mut batch = modules;
-    let mut dependencies: IdentifierMap<IdentifierSet> =
-      IdentifierMap::with_capacity_and_hasher(batch.len(), Default::default());
+    let mut dependencies: Option<IdentifierMap<IdentifierSet>> = None;
     while !batch.is_empty() {
       let modules = std::mem::take(&mut batch);
 
@@ -74,20 +74,15 @@ impl<'a> FlagDependencyExportsState<'a> {
       let module_exports_specs = modules
         .into_par_iter()
         .map(|module_id| {
-          let exports_specs = collect_module_exports_specs(
+          collect_module_exports_specs(
             &module_id,
             self.mg,
             self.mg_cache,
             self.exports_info_artifact,
           )
-          .unwrap_or_default();
-          (module_id, exports_specs)
+          .map(|exports_specs| (module_id, exports_specs))
         })
         .collect::<Vec<_>>();
-
-      let mut changed_modules =
-        IdentifierSet::with_capacity_and_hasher(module_exports_specs.len(), Default::default());
-
       // partition the exports specs into two parts:
       // 1. if the exports info data do not have `redirect_to` and exports specs do not have nested `exports`,
       // then the merging only affect the exports info data itself and can be done parallelly
@@ -100,7 +95,18 @@ impl<'a> FlagDependencyExportsState<'a> {
       // 2. exports from an esm reexport and the target is a commonjs module which should create a interop `default` export
       let (non_nested_specs, has_nested_specs): (Vec<_>, Vec<_>) = module_exports_specs
         .into_iter()
+        .flatten()
         .partition(|(_mid, (_, has_nested_exports))| !*has_nested_exports);
+      let spec_count = non_nested_specs.len() + has_nested_specs.len();
+      if spec_count == 0 {
+        break;
+      }
+
+      let dependencies = dependencies.get_or_insert_with(|| {
+        IdentifierMap::with_capacity_and_hasher(initial_module_count, Default::default())
+      });
+      let mut changed_modules =
+        IdentifierSet::with_capacity_and_hasher(spec_count, Default::default());
 
       // parallelize the merging of exports specs to exports info data
       let non_nested_tasks = non_nested_specs
@@ -253,7 +259,7 @@ fn collect_module_exports_specs(
   // because the `get_exports` of each dependency will only be called once
   // mg_cache.freeze();
   let mut has_nested_exports = false;
-  let mut res = Vec::with_capacity(all_dependencies.len());
+  let mut specs = None;
   for id in all_dependencies.iter().copied() {
     let Some(exports_spec) =
       mg.dependency_by_id(&id)
@@ -262,10 +268,12 @@ fn collect_module_exports_specs(
       continue;
     };
     has_nested_exports |= exports_spec.has_nested_exports();
-    res.push((id, exports_spec));
+    specs
+      .get_or_insert_with(|| Vec::with_capacity(all_dependencies.len()))
+      .push((id, exports_spec));
   }
   // mg_cache.unfreeze();
-  Some((res, has_nested_exports))
+  specs.map(|specs| (specs, has_nested_exports))
 }
 
 /// Merge exports specs to exports info data
