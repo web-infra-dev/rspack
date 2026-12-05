@@ -255,22 +255,22 @@ impl WatcherManager {
       .is_some_and(|dw| dw.has_missing_sub(norm))
   }
 
+  // Walk `parent_context` without a fixed depth cap so >=256-level trees still
+  // inherit ancestor `start_time`; strict length decrease guards against cycles.
   pub(crate) fn min_ancestor_dir_start_time(&self, norm: &InternedPath) -> Option<u64> {
     let mut min_start: Option<u64> = None;
     let mut current = Some(norm.clone());
-    let mut depth = 0usize;
     while let Some(dir) = current {
-      if depth >= 256 {
-        break;
-      }
-      depth += 1;
       let Some(dw) = self.directories.get(&dir) else {
         break;
       };
       if let Some(st) = dw.min_directory_start_time() {
         min_start = Some(min_start.map_or(st, |prev| prev.min(st)));
       }
-      current = dw.parent_context.clone();
+      let next = dw.parent_context.as_ref();
+      current = next
+        .filter(|p| p.as_os_str().len() < dir.as_os_str().len())
+        .cloned();
     }
     min_start
   }
