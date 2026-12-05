@@ -1,5 +1,5 @@
 ---
-description: 'Use Rspack asset modules to reference files from JavaScript and CSS, inline small assets, and import text or bytes.'
+description: 'Use Rspack asset modules to reference files from JavaScript and CSS, inline small assets, import text or bytes, and configure output filenames and URLs.'
 ---
 
 # Asset modules
@@ -104,6 +104,57 @@ If your project uses `?raw` to import source text, configure [`oneOf`](/config/m
 import logoUrl from './logo.svg'; // Image URL
 import logoText from './logo.svg?raw'; // SVG markup
 ```
+
+## Asset output \{#configure-output-filenames-and-urls}
+
+Use [`output.assetModuleFilename`](/config/output#outputassetmodulefilename) to name emitted files and [`output.publicPath`](/config/output#outputpublicpath) to set their URL prefix. For example, to serve images under `/app/`:
+
+```js title="rspack.config.mjs"
+export default {
+  module: {
+    rules: [{ test: /\.png$/i, type: 'asset/resource' }],
+  },
+  output: {
+    assetModuleFilename: 'images/[name][ext]',
+    publicPath: '/app/',
+  },
+};
+```
+
+With this configuration, importing `./logo.png` writes `images/logo.png` inside the output directory and returns `"/app/images/logo.png"`.
+
+### Per-asset settings \{#customize-output-for-specific-assets}
+
+Set [`module.generator["asset/resource"].filename`](/config/module-generator#assetresourcefilename) to override `output.assetModuleFilename` for all modules of that type. To give only PNG files a different name or URL prefix, set [`generator`](/config/module-rules#rulesgenerator) on the PNG rule:
+
+```js title="rspack.config.mjs"
+export default {
+  output: { publicPath: '/app/' },
+  module: {
+    generator: {
+      'asset/resource': { filename: 'assets/[name][ext]' },
+    },
+    rules: [
+      { test: /\.woff2$/i, type: 'asset/resource' },
+      {
+        test: /\.png$/i,
+        type: 'asset/resource',
+        generator: {
+          filename: 'images/[name][ext]',
+          publicPath: 'https://cdn.example.com/',
+        },
+      },
+    ],
+  },
+};
+```
+
+| Import            | File in the output directory | Exported URL                              |
+| ----------------- | ---------------------------- | ----------------------------------------- |
+| `./regular.woff2` | `assets/regular.woff2`       | `/app/assets/regular.woff2`               |
+| `./logo.png`      | `images/logo.png`            | `https://cdn.example.com/images/logo.png` |
+
+Use [`generator.outputPath`](/config/module-generator#assetresourceoutputpath) to add a directory prefix on disk while keeping the same URL. In an SSR build where the client build already emits the files, set [`generator.emit`](/config/module-generator#assetresourceemit) to `false` to export their URLs without writing a second copy.
 
 ## Loader migration \{#migrate-from-asset-loaders}
 

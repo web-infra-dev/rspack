@@ -1,5 +1,5 @@
 ---
-description: '使用 Rspack 资源模块在 JavaScript 和 CSS 中引用文件、内联小文件，以及导入文本或字节。'
+description: '使用 Rspack 资源模块在 JavaScript 和 CSS 中引用文件、内联小文件、导入文本或字节，并配置输出文件名和访问 URL。'
 ---
 
 # 资源模块
@@ -104,6 +104,57 @@ console.log(bytes.byteLength);
 import logoUrl from './logo.svg'; // 图片的 URL
 import logoText from './logo.svg?raw'; // SVG 源码
 ```
+
+## 资源输出 \{#configure-output-filenames-and-urls}
+
+使用 [`output.assetModuleFilename`](/config/output#outputassetmodulefilename) 设置输出文件名，使用 [`output.publicPath`](/config/output#outputpublicpath) 设置访问 URL 的前缀。例如，要让浏览器从 `/app/` 下加载图片：
+
+```js title="rspack.config.mjs"
+export default {
+  module: {
+    rules: [{ test: /\.png$/i, type: 'asset/resource' }],
+  },
+  output: {
+    assetModuleFilename: 'images/[name][ext]',
+    publicPath: '/app/',
+  },
+};
+```
+
+在这个配置下，导入 `./logo.png` 会在产物目录内生成 `images/logo.png`，导入得到的字符串为 `"/app/images/logo.png"`。
+
+### 按资源配置 \{#customize-output-for-specific-assets}
+
+通过 [`module.generator["asset/resource"].filename`](/config/module-generator#assetresourcefilename) 可以为所有 `asset/resource` 模块覆盖 `output.assetModuleFilename`。如果只有 PNG 图片需要单独设置文件名或 URL 前缀，可以在匹配 PNG 的规则上配置 [`generator`](/config/module-rules#rulesgenerator)：
+
+```js title="rspack.config.mjs"
+export default {
+  output: { publicPath: '/app/' },
+  module: {
+    generator: {
+      'asset/resource': { filename: 'assets/[name][ext]' },
+    },
+    rules: [
+      { test: /\.woff2$/i, type: 'asset/resource' },
+      {
+        test: /\.png$/i,
+        type: 'asset/resource',
+        generator: {
+          filename: 'images/[name][ext]',
+          publicPath: 'https://cdn.example.com/',
+        },
+      },
+    ],
+  },
+};
+```
+
+| 导入的文件        | 产物目录中的文件       | 导出的 URL                                |
+| ----------------- | ---------------------- | ----------------------------------------- |
+| `./regular.woff2` | `assets/regular.woff2` | `/app/assets/regular.woff2`               |
+| `./logo.png`      | `images/logo.png`      | `https://cdn.example.com/images/logo.png` |
+
+如果只想在磁盘上多加一层目录，可以设置 [`generator.outputPath`](/config/module-generator#assetresourceoutputpath)，资源的访问 URL 保持不变。在 SSR 场景中，如果客户端构建已经输出了资源文件，可以在服务端构建中将 [`generator.emit`](/config/module-generator#assetresourceemit) 设为 `false`，这样仍能导出资源 URL，也能避免重复生成文件。
 
 ## Loader 迁移 \{#migrate-from-asset-loaders}
 
