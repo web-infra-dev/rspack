@@ -17,16 +17,16 @@ packages:
 
 # Test-only paired runtime preview. Remove with the fixtures after its release.
 overrides:
-  '@module-federation/runtime-core@2.9.5>@module-federation/error-codes:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-aebc0ab/error-codes.tgz
-  '@module-federation/runtime-core@2.9.5>@module-federation/sdk:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-aebc0ab/sdk.tgz
-  '@module-federation/runtime-tools@2.9.5>@module-federation/runtime:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-aebc0ab/runtime.tgz
-  '@module-federation/runtime-tools@2.9.5>@module-federation/webpack-bundler-runtime:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-aebc0ab/webpack-bundler-runtime.tgz
-  '@module-federation/runtime@2.9.5>@module-federation/error-codes:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-aebc0ab/error-codes.tgz
-  '@module-federation/runtime@2.9.5>@module-federation/runtime-core:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-aebc0ab/runtime-core.tgz
-  '@module-federation/runtime@2.9.5>@module-federation/sdk:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-aebc0ab/sdk.tgz
-  '@module-federation/webpack-bundler-runtime@2.9.5>@module-federation/error-codes:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-aebc0ab/error-codes.tgz
-  '@module-federation/webpack-bundler-runtime@2.9.5>@module-federation/runtime:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-aebc0ab/runtime.tgz
-  '@module-federation/webpack-bundler-runtime@2.9.5>@module-federation/sdk:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-aebc0ab/sdk.tgz
+  '@module-federation/runtime-core@2.9.7>@module-federation/error-codes:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-b8fe89d/error-codes.tgz
+  '@module-federation/runtime-core@2.9.7>@module-federation/sdk:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-b8fe89d/sdk.tgz
+  '@module-federation/runtime-tools@2.9.7>@module-federation/runtime:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-b8fe89d/runtime.tgz
+  '@module-federation/runtime-tools@2.9.7>@module-federation/webpack-bundler-runtime:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-b8fe89d/webpack-bundler-runtime.tgz
+  '@module-federation/runtime@2.9.7>@module-federation/error-codes:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-b8fe89d/error-codes.tgz
+  '@module-federation/runtime@2.9.7>@module-federation/runtime-core:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-b8fe89d/runtime-core.tgz
+  '@module-federation/runtime@2.9.7>@module-federation/sdk:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-b8fe89d/sdk.tgz
+  '@module-federation/webpack-bundler-runtime@2.9.7>@module-federation/error-codes:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-b8fe89d/error-codes.tgz
+  '@module-federation/webpack-bundler-runtime@2.9.7>@module-federation/runtime:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-b8fe89d/runtime.tgz
+  '@module-federation/webpack-bundler-runtime@2.9.7>@module-federation/sdk:prod': file:./tests/rspack-test/fixtures/module-federation-runtime-b8fe89d/sdk.tgz
 
 catalogMode: prefer
 
