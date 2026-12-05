@@ -7,7 +7,7 @@ use rspack_core::{
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
 
-use crate::loaders::action_entry_loader::{ACTION_ENTRY_LOADER_IDENTIFIER, ActionEntryLoader};
+use crate::loaders::action_entry_loader::{ACTION_ENTRY_LOADER_REQUEST, ActionEntryLoader};
 
 #[plugin]
 #[derive(Debug)]
@@ -48,8 +48,8 @@ pub(crate) async fn resolve_loader(
   _data: &mut ModuleFactoryCreateData,
 ) -> Result<Option<BoxLoader>> {
   let loader_request = &l.loader;
-  if loader_request.starts_with(ACTION_ENTRY_LOADER_IDENTIFIER) {
-    let loader = Arc::new(ActionEntryLoader::new().with_identifier(loader_request.clone()));
+  if loader_request.starts_with(ACTION_ENTRY_LOADER_REQUEST) {
+    let loader = Arc::new(ActionEntryLoader::new().with_request(loader_request.clone()));
     return Ok(Some(loader));
   }
   Ok(None)

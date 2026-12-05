@@ -1,4 +1,7 @@
-use std::sync::{LazyLock, Mutex};
+use std::{
+  borrow::Cow,
+  sync::{LazyLock, Mutex},
+};
 
 use async_trait::async_trait;
 use rspack_cacheable::{cacheable, cacheable_dyn};
@@ -13,8 +16,8 @@ pub struct SimpleLoader;
 #[cacheable_dyn]
 #[async_trait]
 impl Loader<RunnerContext> for SimpleLoader {
-  fn identifier(&self) -> Identifier {
-    SIMPLE_LOADER_IDENTIFIER.into()
+  fn request(&self) -> Cow<'_, str> {
+    Cow::Borrowed(SIMPLE_LOADER_REQUEST)
   }
 
   async fn run(&self, loader_context: &mut LoaderContext<RunnerContext>) -> Result<()> {
@@ -26,15 +29,15 @@ impl Loader<RunnerContext> for SimpleLoader {
     Ok(())
   }
 }
-pub const SIMPLE_LOADER_IDENTIFIER: &str = "builtin:test-simple-loader";
+pub const SIMPLE_LOADER_REQUEST: &str = "builtin:test-simple-loader";
 
 #[cacheable]
 pub struct SimpleAsyncLoader;
 #[cacheable_dyn]
 #[async_trait]
 impl Loader<RunnerContext> for SimpleAsyncLoader {
-  fn identifier(&self) -> Identifier {
-    SIMPLE_ASYNC_LOADER_IDENTIFIER.into()
+  fn request(&self) -> Cow<'_, str> {
+    Cow::Borrowed(SIMPLE_ASYNC_LOADER_REQUEST)
   }
 
   async fn run(&self, loader_context: &mut LoaderContext<RunnerContext>) -> Result<()> {
@@ -45,15 +48,15 @@ impl Loader<RunnerContext> for SimpleAsyncLoader {
     Ok(())
   }
 }
-pub const SIMPLE_ASYNC_LOADER_IDENTIFIER: &str = "builtin:test-simple-async-loader";
+pub const SIMPLE_ASYNC_LOADER_REQUEST: &str = "builtin:test-simple-async-loader";
 
 #[cacheable]
 pub struct PitchingLoader;
 #[cacheable_dyn]
 #[async_trait]
 impl Loader<RunnerContext> for PitchingLoader {
-  fn identifier(&self) -> Identifier {
-    PITCHING_LOADER_IDENTIFIER.into()
+  fn request(&self) -> Cow<'_, str> {
+    Cow::Borrowed(PITCHING_LOADER_REQUEST)
   }
 
   async fn pitch(&self, loader_context: &mut LoaderContext<RunnerContext>) -> Result<()> {
@@ -69,15 +72,15 @@ impl Loader<RunnerContext> for PitchingLoader {
     Ok(())
   }
 }
-pub const PITCHING_LOADER_IDENTIFIER: &str = "builtin:test-pitching-loader";
+pub const PITCHING_LOADER_REQUEST: &str = "builtin:test-pitching-loader";
 
 #[cacheable]
 pub struct PassthroughLoader;
 #[cacheable_dyn]
 #[async_trait]
 impl Loader<RunnerContext> for PassthroughLoader {
-  fn identifier(&self) -> Identifier {
-    PASS_THROUGH_LOADER_IDENTIFIER.into()
+  fn request(&self) -> Cow<'_, str> {
+    Cow::Borrowed(PASS_THROUGH_LOADER_REQUEST)
   }
 
   async fn run(&self, loader_context: &mut LoaderContext<RunnerContext>) -> Result<()> {
@@ -86,15 +89,15 @@ impl Loader<RunnerContext> for PassthroughLoader {
     Ok(())
   }
 }
-pub const PASS_THROUGH_LOADER_IDENTIFIER: &str = "builtin:test-passthrough-loader";
+pub const PASS_THROUGH_LOADER_REQUEST: &str = "builtin:test-passthrough-loader";
 
 #[cacheable]
 pub struct NoPassthroughLoader;
 #[cacheable_dyn]
 #[async_trait]
 impl Loader<RunnerContext> for NoPassthroughLoader {
-  fn identifier(&self) -> Identifier {
-    NO_PASS_THROUGH_LOADER_IDENTIFIER.into()
+  fn request(&self) -> Cow<'_, str> {
+    Cow::Borrowed(NO_PASS_THROUGH_LOADER_REQUEST)
   }
 
   async fn run(&self, loader_context: &mut LoaderContext<RunnerContext>) -> Result<()> {
@@ -103,7 +106,7 @@ impl Loader<RunnerContext> for NoPassthroughLoader {
     Ok(())
   }
 }
-pub const NO_PASS_THROUGH_LOADER_IDENTIFIER: &str = "builtin:test-no-passthrough-loader";
+pub const NO_PASS_THROUGH_LOADER_REQUEST: &str = "builtin:test-no-passthrough-loader";
 
 // Keep counts across rebuilds without sharing them between compilers or resources.
 static DEPENDENCY_LOADER_RUNS: LazyLock<Mutex<FxHashMap<(CompilerId, Identifier), usize>>> =
@@ -114,8 +117,8 @@ pub struct DependencyLoader;
 #[cacheable_dyn]
 #[async_trait]
 impl Loader<RunnerContext> for DependencyLoader {
-  fn identifier(&self) -> Identifier {
-    DEPENDENCY_LOADER_IDENTIFIER.into()
+  fn request(&self) -> Cow<'_, str> {
+    Cow::Borrowed(DEPENDENCY_LOADER_REQUEST)
   }
 
   async fn run(&self, loader_context: &mut LoaderContext<RunnerContext>) -> Result<()> {
@@ -184,4 +187,4 @@ impl Loader<RunnerContext> for DependencyLoader {
     Ok(())
   }
 }
-pub const DEPENDENCY_LOADER_IDENTIFIER: &str = "builtin:test-dependency-loader";
+pub const DEPENDENCY_LOADER_REQUEST: &str = "builtin:test-dependency-loader";

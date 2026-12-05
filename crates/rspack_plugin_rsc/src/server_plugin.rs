@@ -27,7 +27,7 @@ use crate::{
   constants::{CSS_REGEX, LAYERS_NAMES},
   coordinator::Coordinator,
   hot_reloader::track_server_component_changes,
-  loaders::action_entry_loader::ACTION_ENTRY_LOADER_IDENTIFIER,
+  loaders::action_entry_loader::ACTION_ENTRY_LOADER_REQUEST,
   manifest_runtime_module::RscManifestRuntimeModule,
   plugin_state::{
     ActionIdNamePair, ClientModuleImport, ClientModulesByServerEntry, CssImportsByServerEntry,
@@ -640,11 +640,7 @@ impl RscServerPlugin {
     #[allow(clippy::unwrap_used)]
     serializer.append_pair("actions", &simd_json::to_string(&actions).unwrap());
     serializer.append_pair("from-client", &from_client.to_string());
-    let action_entry_loader = format!(
-      "{}?{}!",
-      ACTION_ENTRY_LOADER_IDENTIFIER,
-      serializer.finish()
-    );
+    let action_entry_loader = format!("{}?{}!", ACTION_ENTRY_LOADER_REQUEST, serializer.finish());
 
     // Inject the entry to the server compiler
     let layer = LAYERS_NAMES.react_server_components.to_string();

@@ -1,10 +1,7 @@
 use std::sync::Arc;
 
-use rspack_cacheable::cacheable;
-
 use crate::LoaderFilter;
 
-#[cacheable]
 #[derive(Debug, Default)]
 pub struct LoaderCacheMetadata {
   /// Loader name used as part of the cache key.
@@ -13,7 +10,6 @@ pub struct LoaderCacheMetadata {
   pub options_cache_key: String,
 }
 
-#[cacheable]
 #[derive(Debug, Default)]
 pub struct LoaderMetadata {
   pub cache: Option<LoaderCacheMetadata>,

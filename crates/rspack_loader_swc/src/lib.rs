@@ -7,7 +7,7 @@ mod plugin;
 mod rsc_transforms;
 mod transformer;
 
-use std::{cell::RefCell, default::Default, path::Path, rc::Rc, sync::Arc};
+use std::{borrow::Cow, cell::RefCell, default::Default, path::Path, rc::Rc, sync::Arc};
 
 use isolated_dts::{handle_isolated_dts_diagnostics, set_build_info};
 use options::SwcCompilerOptionsWithAdditional;
@@ -36,7 +36,7 @@ use crate::{
 #[cacheable]
 #[derive(Debug)]
 pub struct SwcLoader {
-  identifier: Identifier,
+  request: Identifier,
   #[cacheable(with=AsInterned)]
   options_with_additional: Arc<SwcCompilerOptionsWithAdditional>,
 }
@@ -44,16 +44,16 @@ pub struct SwcLoader {
 impl SwcLoader {
   pub fn new(raw_options: &str) -> Result<Self, serde_json::Error> {
     Ok(Self {
-      identifier: SWC_LOADER_IDENTIFIER.into(),
+      request: SWC_LOADER_REQUEST.into(),
       options_with_additional: Arc::new(raw_options.try_into()?),
     })
   }
 
   /// Panics:
-  /// Panics if `identifier` passed in is not starting with `builtin:swc-loader`.
-  pub fn with_identifier(mut self, identifier: Identifier) -> Self {
-    assert!(identifier.starts_with(SWC_LOADER_IDENTIFIER));
-    self.identifier = identifier;
+  /// Panics if `request` passed in is not starting with `builtin:swc-loader`.
+  pub fn with_request(mut self, request: Identifier) -> Self {
+    assert!(request.starts_with(SWC_LOADER_REQUEST));
+    self.request = request;
     self
   }
 
@@ -107,10 +107,10 @@ impl SwcLoader {
       if swc_options.config.jsc.target.is_some() && swc_options.config.env.is_some() {
         loader_context.emit_diagnostic(
           Diagnostic::warn(
-            SWC_LOADER_IDENTIFIER.to_string(),
+            SWC_LOADER_REQUEST.to_string(),
             "`env` and `jsc.target` cannot be set together. Remove one of them.".into(),
           )
-          .with_title(SWC_LOADER_IDENTIFIER),
+          .with_title(SWC_LOADER_REQUEST),
         );
       }
 
@@ -246,7 +246,7 @@ impl SwcLoader {
     for diagnostic in diagnostics {
       loader_context.emit_diagnostic(
         Diagnostic::from(Error::warning(format!("\n{}", diagnostic.trim_end())))
-          .with_title(SWC_LOADER_IDENTIFIER),
+          .with_title(SWC_LOADER_REQUEST),
       );
     }
 
@@ -317,13 +317,13 @@ impl SwcLoader {
   }
 }
 
-pub const SWC_LOADER_IDENTIFIER: &str = "builtin:swc-loader";
+pub const SWC_LOADER_REQUEST: &str = "builtin:swc-loader";
 
 #[cacheable_dyn]
 #[async_trait::async_trait]
 impl Loader<RunnerContext> for SwcLoader {
-  fn identifier(&self) -> Identifier {
-    self.identifier
+  fn request(&self) -> Cow<'_, str> {
+    Cow::Borrowed(self.request.as_str())
   }
 
   fn etag(&self, context: &RunnerContext, hasher: &mut RspackHasher) {
