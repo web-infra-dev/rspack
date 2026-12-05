@@ -316,11 +316,11 @@ fn get_origin_exports(used_by_exports: Option<&UsedByExports>) -> Vec<Option<Vec
       .iter()
       .map(|export| Some(vec![export.to_string()]))
       .collect::<Vec<_>>(),
-    Some(UsedByExportsCondition::NsMember { origin_exports, .. }) => {
-      if origin_exports.is_empty() {
+    Some(UsedByExportsCondition::NsMember { exports, .. }) => {
+      if exports.is_empty() {
         vec![None]
       } else {
-        origin_exports
+        exports
           .iter()
           .map(|export| Some(vec![export.to_string()]))
           .collect::<Vec<_>>()

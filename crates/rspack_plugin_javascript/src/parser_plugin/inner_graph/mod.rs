@@ -214,13 +214,12 @@ pub(crate) fn runtime_condition_used_by_exports(
 
   match used_by_exports.condition() {
     UsedByExportsCondition::Bool(used) => RuntimeCondition::Boolean(*used),
-    UsedByExportsCondition::Set(origin_exports)
-    | UsedByExportsCondition::NsMember { origin_exports, .. } => {
+    UsedByExportsCondition::Set(exports) | UsedByExportsCondition::NsMember { exports, .. } => {
       let exports_info = compilation
         .exports_info_artifact
         .get_exports_info_data(module_identifier);
       filter_runtime(runtime, |cur_runtime| {
-        origin_exports.iter().any(|name| {
+        exports.iter().any(|name| {
           exports_info.get_used(
             &compilation.exports_info_artifact,
             std::slice::from_ref(name),
@@ -247,16 +246,17 @@ pub fn connection_active_used_by_exports(
   {
     return true;
   }
-  let origin_exports = match used_by_exports.condition() {
-    UsedByExportsCondition::Set(origin_exports)
-    | UsedByExportsCondition::NsMember { origin_exports, .. } => origin_exports,
+  let exports = match used_by_exports.condition() {
+    UsedByExportsCondition::Set(exports) | UsedByExportsCondition::NsMember { exports, .. } => {
+      exports
+    }
     UsedByExportsCondition::Bool(used) => return *used,
   };
   let module_identifier = mg
     .get_parent_module(&connection.dependency_id)
     .expect("should have parent module");
   let exports_info = exports_info_artifact.get_exports_info_data(module_identifier);
-  origin_exports.iter().any(|name| {
+  exports.iter().any(|name| {
     exports_info
       .named_exports(name)
       .unwrap_or_else(|| exports_info.other_exports_info())

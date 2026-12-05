@@ -275,12 +275,9 @@ impl UsedByExports {
     }
   }
 
-  pub fn ns_member(origin_exports: HashSet<Atom>, ns_deps: Vec<DependencyId>) -> Self {
+  pub fn ns_member(exports: HashSet<Atom>, ns_deps: Vec<DependencyId>) -> Self {
     Self {
-      condition: UsedByExportsCondition::NsMember {
-        origin_exports,
-        ns_deps,
-      },
+      condition: UsedByExportsCondition::NsMember { exports, ns_deps },
       deferred_pure_checks: Vec::new(),
     }
   }
@@ -318,7 +315,7 @@ pub enum UsedByExportsCondition {
   Bool(bool),
   NsMember {
     #[cacheable(with=AsVec<AsPreset>)]
-    origin_exports: HashSet<Atom>,
+    exports: HashSet<Atom>,
     #[cacheable(with=AsVec)]
     ns_deps: Vec<DependencyId>,
   },
