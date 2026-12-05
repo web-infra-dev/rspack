@@ -110,7 +110,7 @@ impl InnerGraphParserPlugin {
   pub fn infer_dependency_usage(
     state: &mut InnerGraphState,
     deferred_pure_checks_by_symbol: &[Vec<UsedByExportsDeferredPureCheck>],
-    ns_deps_by_symbol: &mut [Vec<DependencyId>],
+    ns_deps_by_symbol: Vec<Vec<DependencyId>>,
   ) -> Vec<(InnerGraphUsageOperation, Arc<UsedByExports>)> {
     let mut non_terminal = state
       .symbols
@@ -216,12 +216,11 @@ impl InnerGraphParserPlugin {
     }
 
     let mut finalized = vec![];
-    for (index, symbol) in state.symbols.iter_mut().enumerate() {
+    for ((index, symbol), ns_deps) in state.symbols.iter_mut().enumerate().zip(ns_deps_by_symbol) {
       if symbol.usages.is_empty() {
         continue;
       }
       let mut deferred_pure_checks = deferred_pure_checks_by_symbol[index].clone();
-      let ns_deps = std::mem::take(&mut ns_deps_by_symbol[index]);
       let usage = symbol.graph.as_ref();
       let used_by_exports = if let Some(usage) = usage {
         match usage {
@@ -368,11 +367,9 @@ impl InnerGraphParserPlugin {
     }
 
     let mut import_dependency_usage = HashMap::default();
-    for (operation, used_by_exports) in Self::infer_dependency_usage(
-      state,
-      &deferred_pure_checks_by_symbol,
-      &mut ns_deps_by_symbol,
-    ) {
+    for (operation, used_by_exports) in
+      Self::infer_dependency_usage(state, &deferred_pure_checks_by_symbol, ns_deps_by_symbol)
+    {
       match operation {
         InnerGraphUsageOperation::PureExpression(dep_idx) => {
           let Some(dep) = dependencies.get_mut(dep_idx) else {
