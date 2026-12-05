@@ -160,6 +160,8 @@ export default {
 
 2. 由 [`builtin:swc-loader collectTypeScriptInfo.exportedEnum`](/guide/builtin-loaders/swc-loader#collecttypescriptinfoexportedenum) 收集的导出 TypeScript 枚举
 
+开启此选项后，如果 Rspack 能证明 ES 模块中的局部布尔绑定仍为初始值，就可以折叠对应的分支。关闭代码压缩时，此优化仍然生效。
+
 这个优化有助于减少产物体积并可以提升运行时性能。
 
 常见的使用场景是 `constants.js` 文件：

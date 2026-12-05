@@ -137,8 +137,12 @@ impl JavascriptParser<'_> {
 
   pub fn walk_module_items(&mut self, statements: SubRange<Stmt>) {
     let ast = self.ast.ast;
+    let track_local_booleans = self.can_track_local_booleans();
     for statement in ast.nodes(statements) {
       self.walk_module_item(statement);
+      if track_local_booleans {
+        self.record_local_booleans(statement);
+      }
     }
   }
 
@@ -188,6 +192,10 @@ impl JavascriptParser<'_> {
   }
 
   pub fn walk_statements(&mut self, statements: SubRange<Stmt>) {
+    self.walk_statement_list(statements, false);
+  }
+
+  fn walk_statement_list(&mut self, statements: SubRange<Stmt>, track_local_booleans: bool) {
     let ast = self.ast.ast;
     // A nested statement list can be part of an expression (e.g. a function
     // on the right of an assignment). Its last statement is only local to it.
@@ -207,6 +215,9 @@ impl JavascriptParser<'_> {
         continue;
       }
       self.walk_statement(statement);
+      if track_local_booleans {
+        self.record_local_booleans(statement);
+      }
       if self.terminated.is_some() {
         only_function_declaration = true;
       }
@@ -1497,7 +1508,7 @@ impl JavascriptParser<'_> {
       this.prev_statement = prev;
       this.block_pre_walk_statements(statements);
       this.prev_statement = prev;
-      this.walk_statements(statements);
+      this.walk_statement_list(statements, this.can_track_local_booleans());
     });
   }
 

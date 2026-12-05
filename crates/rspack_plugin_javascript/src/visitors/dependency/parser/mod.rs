@@ -2,6 +2,7 @@ use rspack_intern::AtomRef;
 use rspack_util::{SpanExt, swc::AstSubRangeExt};
 mod call_hooks_name;
 pub mod estree;
+mod local_boolean;
 mod location_advancer;
 mod walk;
 mod walk_block_pre;
@@ -507,6 +508,7 @@ pub struct JavascriptParser<'parser> {
   pub(crate) plugin_drive: &'parser JavaScriptParserPluginDrive,
   // ===== states =======
   pub(crate) definitions_db: ScopeInfoDB<'parser>,
+  local_booleans: local_boolean::LocalBooleans,
   /// Root Rspack scope created with the module AST; used to decide whether a
   /// mutated binding is top-level for ESM export value-binding eligibility.
   pub(crate) top_level_definitions: ScopeInfoId,
@@ -724,6 +726,7 @@ impl<'parser> JavascriptParser<'parser> {
       is_esm: matches!(module_type, ModuleType::JsEsm),
       in_tagged_template_tag: false,
       definitions_db,
+      local_booleans: Default::default(),
       top_level_definitions,
       plugin_drive,
       resource_data,
@@ -1863,6 +1866,13 @@ impl<'parser> JavascriptParser<'parser> {
           evaluate(self, name)
         };
         result.or_else(|| {
+          if let Some(value) = self.evaluate_local_boolean(ident) {
+            return Some(eval::evaluate_to_boolean(
+              value,
+              span.real_lo(),
+              span.real_hi(),
+            ));
+          }
           // Hooks can change binding state, but not this AST's resolution.
           let state = self
             .definitions_db

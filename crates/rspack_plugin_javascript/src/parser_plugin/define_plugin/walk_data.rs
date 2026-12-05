@@ -6,7 +6,7 @@ use std::{
 use itertools::Itertools as _;
 use regex::Regex;
 use rspack_error::Diagnostic;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Map, Value, json};
 use swc_next_ecma_ast::Span;
 
@@ -198,6 +198,7 @@ impl ObjectDefineRecord {
 #[derive(Debug, Default)]
 pub struct WalkData {
   pub tiling_definitions: FxHashMap<String, String>,
+  pub expression_roots: FxHashSet<String>,
   pub diagnostics: Vec<Diagnostic>,
   pub can_rename: FxHashMap<Arc<str>, Option<Arc<str>>>,
   pub define_record: FxHashMap<Arc<str>, DefineRecord>,
@@ -220,6 +221,16 @@ impl WalkData {
   ) {
     definitions.for_each(|(key, value)| {
       let name = format!("{prefix}{key}");
+      if value.as_str().is_some_and(|code| {
+        let code = code.trim();
+        code != "undefined" && serde_json::from_str::<Value>(code).is_err()
+      }) {
+        let key = TYPEOF_OPERATOR_REGEXP
+          .find(&name)
+          .map_or(name.as_str(), |prefix| &name[prefix.end()..]);
+        let root = key.split_once('.').map_or(key, |(root, _)| root);
+        self.expression_roots.insert(root.to_string());
+      }
       let value_str = value.to_string();
       if let Some(prev) = self.tiling_definitions.get(&name)
         && !prev.eq(&value_str)

@@ -170,6 +170,7 @@ pub fn statement_if<'p>(
     };
 
     let span = branch_to_remove.span(ast);
+    scanner.record_local_boolean_dead_branch(span);
     scanner.add_presentational_dependency(Arc::new(ConstDependency::new(
       (span.real_lo(), span.real_hi()).into(),
       replacement.into_boxed_str(),
