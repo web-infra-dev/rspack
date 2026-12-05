@@ -211,6 +211,46 @@ impl TokenFlags {
   }
 }
 
+fn scan_string_segment(input: &[u8], quote: u8, flags: &mut TokenFlags) -> usize {
+  const MAY_CONTAIN_SPECIAL: u8 = 1;
+  const NON_ASCII: u8 = 0x80;
+
+  let mut offset = 0;
+  let mut scanned = 0;
+  // The control-byte check covers NUL, LF, CR and FF. A hit leaves the entire
+  // block for memchr so bytes after a terminator cannot affect the flags.
+  for block in input.as_chunks::<32>().0 {
+    // A branch-free reduction over a fixed-size block lets the compiler vectorize it.
+    let summary = block.iter().fold(0, |summary, &byte| {
+      let special = u8::from(byte <= C_CARRIAGE_RETURN)
+        | u8::from(byte == quote)
+        | u8::from(byte == C_REVERSE_SOLIDUS);
+      summary | (byte & NON_ASCII) | special
+    });
+    if summary & MAY_CONTAIN_SPECIAL != 0 {
+      break;
+    }
+    scanned |= summary;
+    offset += block.len();
+  }
+  if scanned & NON_ASCII != 0 {
+    flags.mark_non_ascii();
+  }
+
+  // Finish the remainder with memchr once, including any incomplete block.
+  let rest = &input[offset..];
+  let first_stop = memchr3(quote, C_REVERSE_SOLIDUS, C_LINE_FEED, rest).unwrap_or(rest.len());
+  let end = memchr2(C_CARRIAGE_RETURN, C_FORM_FEED, &rest[..first_stop]).unwrap_or(first_stop);
+  let segment = &rest[..end];
+  if memchr::memchr(0, segment).is_some() {
+    flags.mark_null();
+  }
+  if !segment.is_ascii() {
+    flags.mark_non_ascii();
+  }
+  offset + end
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Trivia {
   pub range: Range,
@@ -1357,29 +1397,8 @@ impl<'s> Lexer<'s> {
       if end == self.value.len() {
         return (TokenKind::BadString, end, start + 1, end, flags);
       }
-      // Bulk search: skip ordinary string content with a vectorized search
-      // for the next quote, escape, or line feed.
-      let rest = &self.value[end..];
-      let end_rel = memchr3(quote, C_REVERSE_SOLIDUS, C_LINE_FEED, rest).unwrap_or(rest.len());
-      // A carriage return or form feed ends the string before any later
-      // quote, escape, or line feed, so report it at its exact position.
-      let segment_end =
-        memchr2(C_CARRIAGE_RETURN, C_FORM_FEED, &rest[..end_rel]).unwrap_or(end_rel);
-      // Null and non-ASCII bytes inside the skipped run only affect token
-      // flags; their exact positions do not matter. Only the bytes before a
-      // terminating carriage return or form feed belong to the string.
-      if memchr::memchr(b'\0', &rest[..segment_end]).is_some() {
-        flags.mark_null();
-      }
-      if !rest[..segment_end].is_ascii() {
-        flags.mark_non_ascii();
-      }
-      end += segment_end;
-      if segment_end != end_rel {
-        return (TokenKind::BadString, end, start + 1, end, flags);
-      }
-      // end now points at a quote, escape, line feed, or EOF. The scalar
-      // loop handles it with the original per-byte logic.
+      // The scalar loop handles the next quote, escape, or newline.
+      end += scan_string_segment(&self.value[end..], quote, &mut flags);
     }
   }
 
