@@ -649,3 +649,96 @@ async fn collect_time_info_entries_derives_a_context_safe_time_from_its_files() 
     })
   );
 }
+
+#[tokio::test]
+async fn unwatching_directory_while_keeping_sibling_file_detects_pre_register_changes() {
+  let aged = SystemTime::now() - Duration::from_secs(60);
+  let aged_ms = system_time_to_millis(aged);
+
+  for existing_before_round3 in [true, false] {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path().canonicalize().expect("canonicalize");
+    let inputs = root.join("inputs");
+    let keep = inputs.join("keep.txt");
+    let setting = inputs.join("setting.txt");
+    let setting_str = setting.to_string_lossy().into_owned();
+    fs::create_dir(&inputs).expect("create inputs");
+    write_with_mtime(&keep, "KEEP", aged);
+    if existing_before_round3 {
+      write_with_mtime(&setting, "OLD", aged);
+    }
+
+    let watcher = FsWatcher::new(Default::default(), Default::default());
+    let recorder = Recorder::default();
+
+    watch_update(
+      &watcher,
+      &recorder,
+      (std::slice::from_ref(&keep), &[]),
+      (std::slice::from_ref(&inputs), &[]),
+      (&[], &[]),
+    )
+    .await;
+    watch_update(
+      &watcher,
+      &recorder,
+      (&[], &[]),
+      (&[], std::slice::from_ref(&inputs)),
+      (&[], &[]),
+    )
+    .await;
+
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    recorder.0.lock().expect("lock recorder").clear();
+    let round3_start = SystemTime::now();
+    let round3_start_ms = system_time_to_millis(round3_start);
+    tokio::time::sleep(Duration::from_millis(60)).await;
+
+    fs::write(&setting, "NEW").expect("write NEW");
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    assert!(
+      !recorder.contains(&setting_str),
+      "unsubscribed sibling file must not emit watcher events before registration (existing={existing_before_round3})"
+    );
+
+    let (added_files, added_missing) = if existing_before_round3 {
+      (vec![intern(&setting)], Vec::new())
+    } else {
+      (Vec::new(), vec![intern(&setting)])
+    };
+    watcher
+      .watch(
+        (added_files.into_iter(), std::iter::empty()),
+        (std::iter::empty(), std::iter::empty()),
+        (added_missing.into_iter(), std::iter::empty()),
+        round3_start,
+        Box::new(recorder.clone()),
+        Box::new(recorder.clone()),
+      )
+      .await;
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !recorder.contains(&setting_str) {
+      assert!(
+        Instant::now() < deadline,
+        "registering pre-updated sibling file must emit change event (existing={existing_before_round3})"
+      );
+      tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+
+    let (files, _) = watcher.collect_time_info_entries();
+    assert!(
+      matches!(
+        find_entry(&files, &setting),
+        Some(TimeInfoEntry::Entry {
+          safe_time,
+          timestamp,
+          ..
+        }) if *safe_time >= round3_start_ms && *timestamp > aged_ms
+      ),
+      "registered sibling file must carry the updated timestamp (existing={existing_before_round3}, files={files:?})"
+    );
+    watcher.close().await.expect("close watcher");
+  }
+}
