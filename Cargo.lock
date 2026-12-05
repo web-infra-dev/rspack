@@ -5700,7 +5700,6 @@ dependencies = [
 name = "rspack_util"
 version = "0.103.6"
 dependencies = [
- "aho-corasick",
  "anyhow",
  "base64-simd 0.8.0",
  "bitflags 2.13.2",
