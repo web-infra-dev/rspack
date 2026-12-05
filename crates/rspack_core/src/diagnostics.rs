@@ -103,15 +103,12 @@ impl ModuleParseError {
       if loaders.is_empty() {
         help = format!("{help}\nYou may need an appropriate loader to handle this file type.");
       } else {
-        let s = loaders
+        let requests = loaders
           .iter()
-          .map(|l| {
-            let l = l.request();
-            format!("\n * {l}")
-          })
-          .join("");
+          .map(|loader| loader.request())
+          .format("\n * ");
         help = format!(
-          "{help}\nFile was processed with these loaders:{s}\nYou may need an additional loader to handle the result of these loaders."
+          "\nFile was processed with these loaders:\n * {requests}\nYou may need an additional loader to handle the result of these loaders."
         );
       }
     } else {
