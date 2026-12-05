@@ -167,7 +167,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsPlugin {
   fn member(
     &self,
     parser: &mut JavascriptParser<'p>,
-    expr: HookMemberExpression,
+    _expr: HookMemberExpression,
     for_name: &str,
   ) -> Option<bool> {
     self.observe_factory_binding(parser, for_name);
@@ -177,10 +177,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsPlugin {
         RuntimeGlobals::MODULE_ID,
       )));
       parser.build_info.module_concatenation_bailout = Some(for_name.to_string());
-      if let Some(member_expr) = expr.ecma() {
-        parser
-          .walk_computed_member_properties(swc_next_ecma_ast::Expr::MemberExpression(member_expr));
-      }
       return Some(true);
     }
 
@@ -189,10 +185,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsPlugin {
         RuntimeGlobals::MODULE_LOADED,
       )));
       parser.build_info.module_concatenation_bailout = Some(for_name.to_string());
-      if let Some(member_expr) = expr.ecma() {
-        parser
-          .walk_computed_member_properties(swc_next_ecma_ast::Expr::MemberExpression(member_expr));
-      }
       return Some(true);
     }
 

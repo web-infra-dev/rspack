@@ -2,11 +2,10 @@ use rspack_cacheable::cacheable;
 use rspack_core::EvaluatedInlinableValue;
 use rspack_util::{SpanExt, ryu_js, swc::AstSubRangeExt};
 use swc_next_ecma_ast::{
-  Ast, BindingIdentifier, BindingPattern, BindingPatternData, Decl, DeclData,
-  ExportDefaultDeclarationKindData, Expr, ExprData, Function, FunctionType, GetSpan, NodeKindData,
-  ScopeId, StmtData, SymbolId, VariableDeclaration, VariableDeclarator, VariableKind,
+  BindingIdentifier, BindingPattern, BindingPatternData, Expr, ExprData, GetSpan, NodeKindData,
+  ScopeId, SymbolId, VariableDeclaration, VariableDeclarator, VariableKind,
 };
-use swc_next_ecma_semantic::{Semantic, SymbolFlags};
+use swc_next_ecma_semantic::{Semantic, scope::ScopeKind};
 
 use super::JavascriptParserPlugin;
 use crate::{
@@ -67,19 +66,29 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstValuePlugin {
     start: u32,
     end: u32,
   ) -> Option<BasicEvaluatedExpression<'p>> {
-    if for_name != INLINABLE_CONST_TAG {
+    if for_name != INLINABLE_CONST_TAG || parser.active_synthetic_ast.is_some() {
       return None;
     }
     let tag_id = parser.current_tag_info?;
-    let (evaluated, symbol, init_hi) = {
+    let (inlinable, evaluated, symbol, init_hi) = {
       let data = parser.get_tag_data_by_id::<ConstValueData>(tag_id, INLINABLE_CONST_TAG)?;
-      (data.evaluated.clone()?, data.symbol, data.init_hi)
+      (
+        data.value.as_inlinable().cloned(),
+        data.evaluated.clone(),
+        data.symbol,
+        data.init_hi,
+      )
     };
     let ref_scope = parser.definitions_db.semantic_context.scope;
-    if !is_valid_const_access(parser, symbol, init_hi, start, ref_scope) {
-      return None;
-    }
-    Some(match evaluated {
+    let value = if is_same_function_scope(parser.ast.semantic, symbol, ref_scope) {
+      if start < init_hi {
+        return None;
+      }
+      evaluated?
+    } else {
+      inlinable?
+    };
+    Some(match value {
       EvaluatedInlinableValue::Null => evaluate_to_null(start, end),
       EvaluatedInlinableValue::Undefined => evaluate_to_undefined(start, end),
       EvaluatedInlinableValue::Boolean(v) => evaluate_to_boolean(v, start, end),
@@ -104,57 +113,56 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstValuePlugin {
     let init = declarator.init(ast)?;
     let pattern = declarator.id(ast);
 
-    if parser.is_top_level_scope() {
-      if let Some(name) = pattern.as_binding_identifier(ast) {
-        let symbol = parser.ast.semantic.symbol_of(name.node_id());
-        let init_hi = init.span(ast).real_hi();
-        let evaluated = if self.inline {
-          eval_const_init(parser, init, true)
-        } else {
-          None
-        };
-        let value = if let Some(v) = &evaluated
-          && is_short_inlinable_value(v)
-        {
-          ConstValue::Inlinable(v.clone())
-        } else {
-          ConstValue::NoInlinable
-        };
-        tag_const_identifier(
-          parser,
-          name,
-          ConstValueData {
-            value,
-            evaluated,
-            symbol,
-            init_hi,
-          },
-        );
-      } else {
+    let Some(name) = pattern.as_binding_identifier(ast) else {
+      if parser.is_top_level_scope() {
         tag_const_pattern(parser, pattern);
       }
       return None;
-    }
+    };
 
-    if !self.inline {
-      return None;
-    }
-
-    let name = pattern.as_binding_identifier(ast)?;
-    if !can_const_init_evaluate(parser, init, false, 8) {
-      return None;
-    }
     let semantic = parser.ast.semantic;
-    let symbol_id = semantic.symbol_of(name.node_id())?;
+    let symbol = semantic.symbol_of(name.node_id());
+    let in_switch = symbol.is_some_and(|sym| {
+      matches!(
+        ast.kind_data(semantic.scope(semantic.scope_of_symbol(sym)).node),
+        NodeKindData::SwitchStatement(_)
+      )
+    });
+
+    if parser.is_top_level_scope() {
+      let init_hi = init.span(ast).real_hi();
+      let evaluated = if self.inline && !in_switch {
+        eval_const_init(parser, init, true)
+      } else {
+        None
+      };
+      let value = if let Some(v) = &evaluated
+        && is_short_inlinable_value(v)
+      {
+        ConstValue::Inlinable(v.clone())
+      } else {
+        ConstValue::NoInlinable
+      };
+      tag_const_identifier(
+        parser,
+        name,
+        ConstValueData {
+          value,
+          evaluated,
+          symbol,
+          init_hi,
+        },
+      );
+      return None;
+    }
+
+    if !self.inline || in_switch || !can_const_init_evaluate(parser, init, false, 8) {
+      return None;
+    }
+
+    let symbol_id = symbol?;
     let uses = semantic.uses(symbol_id);
     if uses.is_empty() || semantic.declarations(symbol_id).len() != 1 {
-      return None;
-    }
-    let symbol_scope = semantic.scope_of_symbol(symbol_id);
-    if matches!(
-      ast.kind_data(semantic.scope(symbol_scope).node),
-      NodeKindData::SwitchStatement(_)
-    ) {
       return None;
     }
     if uses.iter().any(|&r| semantic.reference(r).flags.is_write()) {
@@ -244,15 +252,18 @@ fn can_const_init_evaluate(
     }
     ExprData::LogicalExpression(l) => {
       can_const_init_evaluate(parser, l.left(ast), is_top_level, depth - 1)
+        && can_const_init_evaluate(parser, l.right(ast), is_top_level, depth - 1)
     }
     ExprData::ConditionalExpression(c) => {
       can_const_init_evaluate(parser, c.test(ast), is_top_level, depth - 1)
+        && can_const_init_evaluate(parser, c.consequent(ast), is_top_level, depth - 1)
+        && can_const_init_evaluate(parser, c.alternate(ast), is_top_level, depth - 1)
     }
     ExprData::TemplateLiteral(t) => ast
       .nodes(t.expressions(ast))
       .all(|e| can_const_init_evaluate(parser, e, is_top_level, depth - 1)),
-    ExprData::TaggedTemplateExpression(_) => true,
-    ExprData::ArrayExpression(_)
+    ExprData::TaggedTemplateExpression(_)
+    | ExprData::ArrayExpression(_)
     | ExprData::CallExpression(_)
     | ExprData::ChainExpression(_)
     | ExprData::MemberExpression(_) => is_top_level,
@@ -266,15 +277,7 @@ fn tag_const_identifier(
   data: ConstValueData,
 ) {
   let ast = parser.ast.ast;
-  let name_str = ast.get_utf8(ident.name(ast));
-  if data.evaluated.is_some()
-    && data
-      .symbol
-      .is_some_and(|sym| !parser.ast.semantic.uses(sym).is_empty())
-  {
-    parser.definitions_db.record_const_member_name(name_str);
-  }
-  let name = Atom::from(name_str);
+  let name = Atom::from(ast.get_utf8(ident.name(ast)));
   let resolution = parser.definitions_db.resolve_binding(parser.ast, ident);
   parser.tag_variable_resolved(
     name,
@@ -326,38 +329,19 @@ fn tag_const_pattern(parser: &mut JavascriptParser, pattern: BindingPattern) {
   }
 }
 
-pub(crate) fn is_valid_const_access(
-  parser: &JavascriptParser<'_>,
+#[inline]
+pub(crate) fn is_same_function_scope(
+  semantic: &Semantic<'_>,
   symbol: Option<SymbolId>,
-  init_hi: u32,
-  ref_lo: u32,
   ref_scope: ScopeId,
 ) -> bool {
-  if parser.active_synthetic_ast.is_some() {
-    return false;
-  }
   let Some(symbol_id) = symbol else {
     return false;
   };
-  if ref_lo < init_hi {
-    return false;
-  }
-  let ast = parser.ast.ast;
-  let semantic = parser.ast.semantic;
   let decl_scope = semantic.scope_of_symbol(symbol_id);
-  if !semantic.scope(ref_scope).flags.strict
-    && decl_scope != semantic.scope(ref_scope).hoist_target
-    && parser.source.contains("eval")
-  {
-    return false;
-  }
   let mut cur = ref_scope;
   while cur != decl_scope {
-    if let NodeKindData::Function(func) = ast.kind_data(semantic.scope(cur).node)
-      && func.function_type(ast) == FunctionType::FunctionDeclaration
-      && (decl_scope != ScopeId::MODULE
-        || !is_top_level_const_safe_for_hoisted_fn(parser, func, init_hi))
-    {
+    if semantic.scope(cur).kind != ScopeKind::Block {
       return false;
     }
     let Some(parent) = semantic.scope(cur).parent else {
@@ -368,120 +352,17 @@ pub(crate) fn is_valid_const_access(
   true
 }
 
-fn is_hoisted_function_exported(ast: &Ast<'_>, semantic: &Semantic<'_>, func: Function) -> bool {
-  let Some(fn_id) = func.id(ast) else {
-    return true;
-  };
-  let Some(fn_sym) = semantic.symbol_of(fn_id.node_id()) else {
-    return true;
-  };
-  if semantic
-    .symbol(fn_sym)
-    .flags
-    .contains(SymbolFlags::EXPORTED)
-  {
-    return true;
-  }
-  semantic.uses(fn_sym).iter().any(|&ref_id| {
-    matches!(
-      ast.kind_data(semantic.reference(ref_id).node),
-      NodeKindData::IdentifierName(_)
-    )
-  })
-}
-
-fn is_pure_top_level_decl(parser: &JavascriptParser<'_>, decl: Decl, init_hi: u32) -> bool {
-  let ast = parser.ast.ast;
-  match ast.decl_data(decl) {
-    DeclData::Function(_)
-    | DeclData::TsInterfaceDeclaration(_)
-    | DeclData::TsTypeAliasDeclaration(_) => true,
-    DeclData::VariableDeclaration(var_decl) => {
-      for declarator in ast.nodes(var_decl.declarators(ast)) {
-        if declarator.span(ast).real_lo() >= init_hi {
-          break;
-        }
-        let Some(ident) = declarator.id(ast).as_binding_identifier(ast) else {
-          return false;
-        };
-        if let Some(init) = declarator.init(ast) {
-          let is_literal_or_fn = matches!(
-            ast.expr_data(init),
-            ExprData::StringLiteral(_)
-              | ExprData::NumericLiteral(_)
-              | ExprData::BigIntLiteral(_)
-              | ExprData::BooleanLiteral(_)
-              | ExprData::NullLiteral(_)
-              | ExprData::RegExpLiteral(_)
-              | ExprData::Function(_)
-              | ExprData::ArrowFunctionExpression(_)
-          );
-          if is_literal_or_fn {
-            continue;
-          }
-          let is_evaluated_const = parser
-            .ast
-            .semantic
-            .symbol_of(ident.node_id())
-            .and_then(|sym| parser.definitions_db.symbol_metadata_state(sym))
-            .and_then(|state| {
-              parser.get_variable_tag_data::<ConstValueData>(state, INLINABLE_CONST_TAG)
-            })
-            .is_some_and(|data| data.evaluated.is_some());
-          if !is_evaluated_const {
-            return false;
-          }
-        }
-      }
-      true
-    }
-    _ => false,
-  }
-}
-
-fn is_top_level_const_safe_for_hoisted_fn(
+#[inline]
+pub(crate) fn is_same_function_const_access(
   parser: &JavascriptParser<'_>,
-  func: Function,
+  symbol: Option<SymbolId>,
   init_hi: u32,
+  ref_lo: u32,
+  ref_scope: ScopeId,
 ) -> bool {
-  let ast = parser.ast.ast;
-  let mut has_import = false;
-  for stmt in ast.nodes(ast.root_program().body(ast)) {
-    if stmt.span(ast).real_lo() >= init_hi {
-      break;
-    }
-    match ast.stmt_data(stmt) {
-      StmtData::ImportDeclaration(_) | StmtData::ExportAllDeclaration(_) => {
-        has_import = true;
-      }
-      StmtData::ExportNamedDeclaration(export) => {
-        if export.source(ast).is_some() {
-          has_import = true;
-        }
-        if let Some(decl) = export.declaration(ast)
-          && !is_pure_top_level_decl(parser, decl, init_hi)
-        {
-          return false;
-        }
-      }
-      StmtData::ExportDefaultDeclaration(export) => {
-        if !matches!(
-          ast.export_default_declaration_kind_data(export.declaration(ast)),
-          ExportDefaultDeclarationKindData::Function(_)
-        ) {
-          return false;
-        }
-      }
-      StmtData::Declaration(decl) => {
-        if !is_pure_top_level_decl(parser, decl, init_hi) {
-          return false;
-        }
-      }
-      StmtData::EmptyStatement(_) | StmtData::TsNamespaceExportDeclaration(_) => {}
-      _ => return false,
-    }
-  }
-  !(has_import && is_hoisted_function_exported(ast, parser.ast.semantic, func))
+  parser.active_synthetic_ast.is_none()
+    && ref_lo >= init_hi
+    && is_same_function_scope(parser.ast.semantic, symbol, ref_scope)
 }
 
 fn to_local_evaluated_value(

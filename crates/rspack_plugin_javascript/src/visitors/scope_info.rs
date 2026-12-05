@@ -137,29 +137,6 @@ pub struct ScopeInfoDB<'ast> {
   scope_activations: Vec<SemanticScopeId>,
   /// Scope-exit undo log of (global symbol index, previous state, owning Rspack scope).
   overrides: Vec<(SymbolBinding, Option<BindingState>, ScopeInfoId)>,
-  /// Length-bucketed 256-bit name filter of active bindings with an evaluated `INLINABLE_CONST_TAG`.
-  const_member_bloom: [u64; 4],
-  /// Sparse undo stack for scopes that actually modified `const_member_bloom`.
-  const_bloom_overrides: Vec<(ScopeInfoId, [u64; 4])>,
-}
-
-#[inline]
-fn const_bloom_slot(name: &str) -> (usize, u64) {
-  let bytes = name.as_bytes();
-  let len = bytes.len();
-  let first = bytes.first().copied().unwrap_or(0) as u32;
-  let word = len.saturating_sub(1).min(3);
-  let hash = if word == 0 {
-    first & 63
-  } else {
-    let last = bytes.last().copied().unwrap_or(0) as u32;
-    first
-      .wrapping_mul(31)
-      .wrapping_add(last)
-      .wrapping_add(len as u32)
-      & 63
-  };
-  (word, 1u64 << hash)
 }
 
 impl Default for ScopeInfoDB<'_> {
@@ -182,43 +159,7 @@ impl<'ast> ScopeInfoDB<'ast> {
       semantic_scope_owners: Vec::new(),
       scope_activations: Vec::new(),
       overrides: Vec::new(),
-      const_member_bloom: [0; 4],
-      const_bloom_overrides: Vec::new(),
     }
-  }
-
-  #[inline]
-  pub(crate) fn record_const_member_name(&mut self, name: &str) {
-    let (word, bit) = const_bloom_slot(name);
-    if (self.const_member_bloom[word] & bit) == 0 {
-      let current = self.current_scope();
-      if self.expect_get_scope(current).parent.is_some()
-        && self
-          .const_bloom_overrides
-          .last()
-          .is_none_or(|&(scope, _)| scope != current)
-      {
-        self
-          .const_bloom_overrides
-          .push((current, self.const_member_bloom));
-      }
-      self.const_member_bloom[word] |= bit;
-    }
-  }
-
-  #[inline(always)]
-  pub(crate) fn has_any_const_member(&self) -> bool {
-    (self.const_member_bloom[0]
-      | self.const_member_bloom[1]
-      | self.const_member_bloom[2]
-      | self.const_member_bloom[3])
-      != 0
-  }
-
-  #[inline(always)]
-  pub(crate) fn may_have_const_member_name(&self, name: &str) -> bool {
-    let (word, bit) = const_bloom_slot(name);
-    (self.const_member_bloom[word] & bit) != 0
   }
 
   fn _create(&mut self, parent: Option<ScopeInfoId>) -> ScopeInfoId {
@@ -281,17 +222,6 @@ impl<'ast> ScopeInfoDB<'ast> {
     let overrides_start = scope.overrides_start;
     let activations_start = scope.activations_start;
     self.current = scope.parent;
-    if self
-      .const_bloom_overrides
-      .last()
-      .is_some_and(|&(scope_id, _)| scope_id == id)
-    {
-      self.const_member_bloom = self
-        .const_bloom_overrides
-        .pop()
-        .expect("checked non-empty")
-        .1;
-    }
     for key in &defined {
       if let Some(stack) = self.bindings.get_mut(key)
         && let Some(top) = stack.last()

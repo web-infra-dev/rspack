@@ -49,7 +49,7 @@ use crate::{
     self, ConstValueData, CreatedRequireReferencesState, INLINABLE_CONST_TAG,
     ImportsReferencesState, InnerGraphParserPlugin, JavaScriptParserPluginDrive,
     JavascriptParserPlugin, NESTED_IDENTIFIER_TAG, NestedRequireData, RequireReferencesState,
-    inner_graph::state::InnerGraphState, is_valid_const_access,
+    inner_graph::state::InnerGraphState, is_same_function_const_access,
   },
   utils::eval::{self, BasicEvaluatedExpression},
   visitors::{
@@ -227,21 +227,6 @@ fn materialize_members(
     ranges.push(member.object.span(ast));
   }
   (atoms, optionals, ranges)
-}
-
-fn member_chain_has_optional_object(ast: &Ast<'_>, mut object: Expr) -> bool {
-  loop {
-    match ast.expr_data(object) {
-      ExprData::MemberExpression(member) => {
-        if member.optional(ast) {
-          return true;
-        }
-        object = member.object(ast);
-      }
-      ExprData::ChainExpression(_) => return true,
-      _ => return false,
-    }
-  }
 }
 
 #[derive(Debug)]
@@ -1490,19 +1475,59 @@ impl<'parser> JavascriptParser<'parser> {
     }
   }
 
-  #[inline]
-  pub(crate) fn resolve_const_identifier_atom(&self, ident: IdentifierReference) -> Option<Atom> {
-    let ast = self.ast.ast;
-    let name = ast.get_utf8(ident.name(ast));
-    if !self.definitions_db.may_have_const_member_name(name) || self.active_synthetic_ast.is_some()
-    {
-      return None;
+  fn has_const_member_target_root(&self, mut object: Expr) -> bool {
+    if self.active_synthetic_ast.is_some() {
+      return false;
     }
-    self.resolve_const_identifier_atom_slow(ident)
+    let ast = self.ast.ast;
+    let semantic = self.ast.semantic;
+    loop {
+      match ast.expr_data(object) {
+        ExprData::MemberExpression(member) => {
+          if member.optional(ast) {
+            return false;
+          }
+          object = member.object(ast);
+        }
+        ExprData::ChainExpression(_) => return false,
+        ExprData::IdentifierReference(ident) => {
+          return semantic
+            .reference_of(ident.node_id())
+            .and_then(|r| semantic.reference(r).symbol)
+            .and_then(|sym| self.definitions_db.symbol_metadata_state(sym))
+            .is_some_and(|state| self.definitions_db.expect_get_variable(state).is_tagged());
+        }
+        ExprData::AwaitExpression(await_expr) => {
+          return await_expr.argument(ast).is_import_expression(ast);
+        }
+        ExprData::CallExpression(call) => {
+          let ExprData::IdentifierReference(callee) = ast.expr_data(call.callee(ast)) else {
+            return false;
+          };
+          return match semantic
+            .reference_of(callee.node_id())
+            .and_then(|r| semantic.reference(r).symbol)
+          {
+            None => ast.get_utf8(callee.name(ast)) == "require",
+            Some(sym) => self
+              .definitions_db
+              .symbol_metadata_state(sym)
+              .and_then(|state| self.definitions_db.expect_get_variable(state).tag_info)
+              .is_some_and(|tag_id| {
+                self.definitions_db.expect_get_tag_info(tag_id).tag
+                  == parser_plugin::CREATE_REQUIRE_SPECIFIER_TAG
+              }),
+          };
+        }
+        _ => return false,
+      }
+    }
   }
 
-  #[inline(never)]
-  fn resolve_const_identifier_atom_slow(&self, ident: IdentifierReference) -> Option<Atom> {
+  pub(crate) fn resolve_const_identifier_atom(&self, ident: IdentifierReference) -> Option<Atom> {
+    if self.active_synthetic_ast.is_some() {
+      return None;
+    }
     let ast = self.ast.ast;
     let semantic = self.ast.semantic;
     let ref_id = semantic.reference_of(ident.node_id())?;
@@ -1514,7 +1539,7 @@ impl<'parser> JavascriptParser<'parser> {
       return None;
     }
     let evaluated = data.evaluated.as_ref()?;
-    if !is_valid_const_access(
+    if !is_same_function_const_access(
       self,
       data.symbol,
       data.init_hi,
@@ -1535,9 +1560,6 @@ impl<'parser> JavascriptParser<'parser> {
   }
 
   pub(crate) fn walk_computed_member_properties(&mut self, expr: Expr) {
-    if !self.definitions_db.has_any_const_member() {
-      return;
-    }
     let ast = self.ast.ast;
     let mut object = expr;
     let mut props: SmallVec<[Expr; 2]> = SmallVec::new();
@@ -1583,8 +1605,8 @@ impl<'parser> JavascriptParser<'parser> {
             } else if !optional
               && let PropertyKeyData::Expr(prop_expr) = property_data
               && let ExprData::IdentifierReference(ident) = ast.expr_data(prop_expr)
+              && self.has_const_member_target_root(expr.object(ast))
               && self.resolve_const_identifier_atom(ident).is_some()
-              && !member_chain_has_optional_object(ast, expr.object(ast))
             {
               property_data
             } else {
