@@ -11,9 +11,8 @@ use rspack_util::fx_hash::FxHashSet;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::{
-  EventBatch, FsEventKind, FsWatcher, FsWatcherIgnored, ResolvedEvents, TimeInfoEntries,
-  analyzer::Analyzer, disk_watcher::handle_event, paths::PathManager, scanner::Scanner,
-  trigger::Trigger,
+  EventBatch, FsEventKind, FsWatcher, ResolvedEvents, TimeInfoEntries, analyzer::Analyzer,
+  disk_watcher::handle_event, paths::PathManager, scanner::Scanner, trigger::Trigger,
 };
 
 /// Recorded under the aggregate-set lock to preserve acceptance and snapshot order.
@@ -59,13 +58,7 @@ pub struct DirectoryAnalyzer {
 
 impl Default for DirectoryAnalyzer {
   fn default() -> Self {
-    Self::new(FsWatcherIgnored::default(), true)
-  }
-}
-
-impl DirectoryAnalyzer {
-  pub fn new(ignored: FsWatcherIgnored, follow_symlinks: bool) -> Self {
-    let paths = Arc::new(PathManager::new(ignored).with_follow_symlinks(follow_symlinks));
+    let paths = Arc::new(PathManager::default().with_follow_symlinks(true));
     let (tx, events) = unbounded_channel();
     let trigger = Arc::new(Trigger::new(Arc::clone(&paths), tx));
     let scan_tx = trigger.backfill_sender();
@@ -76,11 +69,9 @@ impl DirectoryAnalyzer {
       events,
     }
   }
+}
 
-  pub fn watcher_counts(&self) -> (usize, (usize, usize)) {
-    path_manager_counts(&self.paths)
-  }
-
+impl DirectoryAnalyzer {
   pub async fn update(
     &self,
     files: (Vec<InternedPath>, Vec<InternedPath>),
@@ -164,11 +155,8 @@ pub use crate::{
   watcher_manager::{ContextLookup, WatcherManager, normalize_dir_path},
 };
 pub fn watcher_counts(watcher: &FsWatcher) -> (usize, (usize, usize)) {
-  path_manager_counts(&watcher.path_manager)
-}
-
-fn path_manager_counts(paths: &PathManager) -> (usize, (usize, usize)) {
-  (paths.watchers.directories.len(), paths.index_sizes())
+  let directory_watchers = watcher.path_manager.watchers.directories.len();
+  (directory_watchers, watcher.path_manager.index_sizes())
 }
 
 pub fn context_index_len(watcher: &FsWatcher) -> usize {
