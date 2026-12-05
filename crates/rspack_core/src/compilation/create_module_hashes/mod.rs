@@ -1,3 +1,5 @@
+use std::ops::Deref;
+
 use async_trait::async_trait;
 
 use super::*;
@@ -120,22 +122,71 @@ pub async fn create_module_hashes(
   compilation: &mut Compilation,
   modules: IdentifierSet,
 ) -> Result<()> {
+  if modules.is_empty() {
+    return Ok(());
+  }
+
   let mg = compilation.get_module_graph();
   let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
   let chunk_by_ukey = &compilation.build_chunk_graph_artifact.chunk_by_ukey;
   let compilation_ref = &*compilation;
 
+  // Distinct runtime sets can share a key, e.g. ["a", "b"] and ["a_b"].
+  // For those keys, cache hashes by runtime members and keep the last hash
+  // written to the artifact, as when hashing each chunk in order.
+  let mut runtimes_by_key = HashMap::default();
+  let mut colliding_runtime_keys = HashSet::default();
+  for chunk in chunk_by_ukey.values() {
+    let runtime = chunk.runtime();
+    let key = get_runtime_key(runtime);
+    if runtimes_by_key
+      .insert(key, runtime)
+      .is_some_and(|previous| previous.deref() != runtime.deref())
+    {
+      colliding_runtime_keys.insert(key);
+    }
+  }
+
+  let colliding_runtime_keys = &colliding_runtime_keys;
   let results = rspack_parallel::scope::<_, Result<_>>(|token| {
     for module_identifier in modules {
-      let s = unsafe { token.used((compilation_ref, &mg, chunk_graph, chunk_by_ukey)) };
+      let s = unsafe {
+        token.used((
+          compilation_ref,
+          &mg,
+          chunk_graph,
+          chunk_by_ukey,
+          colliding_runtime_keys,
+        ))
+      };
       s.spawn(
-        move |(compilation, mg, chunk_graph, chunk_by_ukey)| async move {
+        move |(compilation, mg, chunk_graph, chunk_by_ukey, colliding_runtime_keys)| async move {
           let mut hashes = RuntimeSpecMap::new();
+          let mut hashes_by_colliding_runtime = HashMap::default();
           let module = mg
             .module_by_identifier(&module_identifier)
             .expect("should have module");
           for runtime in chunk_graph.get_module_runtimes_iter(module_identifier, chunk_by_ukey) {
-            let hash = module.get_runtime_hash(compilation, Some(runtime)).await?;
+            let key = get_runtime_key(runtime);
+            let hash = if colliding_runtime_keys.contains(key) {
+              let cached: &mut Vec<(&RuntimeSpec, RspackHashDigest)> =
+                hashes_by_colliding_runtime.entry(key).or_default();
+              if let Some((_, hash)) = cached
+                .iter()
+                .find(|(previous, _)| (*previous).deref() == runtime.deref())
+              {
+                hash.clone()
+              } else {
+                let hash = module.get_runtime_hash(compilation, Some(runtime)).await?;
+                cached.push((runtime, hash.clone()));
+                hash
+              }
+            } else {
+              if hashes.get(runtime).is_some() {
+                continue;
+              }
+              module.get_runtime_hash(compilation, Some(runtime)).await?
+            };
             hashes.set(runtime.clone(), hash);
           }
           Ok((module_identifier, hashes))
