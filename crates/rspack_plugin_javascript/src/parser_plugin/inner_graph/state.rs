@@ -27,12 +27,20 @@ impl TopLevelSymbol {
     let symbol = &mut state.symbols[self.index()];
     symbol.depend_on_pure.insert((depend_on, span));
   }
+
+  pub(crate) fn add_ns_member_span(self, state: &mut InnerGraphState, span: Span) {
+    let symbol = &mut state.symbols[self.index()];
+    if !symbol.ns_member_spans.contains(&span) {
+      symbol.ns_member_spans.push(span);
+    }
+  }
 }
 
 #[derive(Debug, Clone)]
 pub(super) struct TopLevelSymbolData {
   pub(super) name: Atom,
   pub(super) depend_on_pure: HashSet<(Atom, Span)>,
+  pub(super) ns_member_spans: Vec<Span>,
   /// Dependency operations whose usage is determined by this symbol.
   pub(super) usages: Vec<InnerGraphUsageOperation>,
   /// None distinguishes a missing graph entry from an explicitly unused symbol.
@@ -125,6 +133,7 @@ impl InnerGraphState {
       symbols: vec![TopLevelSymbolData {
         name: Atom::new(""),
         depend_on_pure: Default::default(),
+        ns_member_spans: Vec::new(),
         usages: Vec::new(),
         graph: None,
       }],
@@ -141,6 +150,7 @@ impl InnerGraphState {
     self.symbols.push(TopLevelSymbolData {
       name,
       depend_on_pure: Default::default(),
+      ns_member_spans: Vec::new(),
       usages: Vec::new(),
       graph: None,
     });

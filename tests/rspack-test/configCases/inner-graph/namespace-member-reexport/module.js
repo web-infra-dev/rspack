@@ -2,6 +2,7 @@ import * as internal from "./internal";
 import * as deepNs from "./two-level";
 import { namedObj } from "./named";
 import * as dynNs from "./dynamic";
+import * as cjsStarNs from "./cjs-star-bridge";
 
 const wrap = fn => fn;
 const getKey = () => "dyn";
@@ -19,7 +20,9 @@ export function useLocal() {
 
 export default internal.defaultExport;
 
-// Multi-level member access, named import member access, and dynamic computed keys must remain conservative.
+// Multi-level member access, named import member access, dynamic computed keys,
+// and ESM -> CJS star re-export bridges must remain conservative.
 export const twoLevel = deepNs.nested.sub;
 export const fromNamed = namedObj.prop;
 export const dynamicKey = dynNs[getKey()];
+export const fromCjsStarBridge = cjsStarNs.fromCjsStarBridge;

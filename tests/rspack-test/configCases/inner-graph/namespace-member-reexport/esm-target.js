@@ -1,0 +1,10 @@
+export const directA = 1;
+export const directB = 2;
+export const computedStr = 3;
+export const computedTpl = 4;
+export const pureWrapped = 5;
+export const localBinding = 6;
+export const defaultExport = 7;
+export const nested = { sub: 8 };
+export const namedObj = { prop: 9 };
+export const __usedExports = __webpack_exports_info__.usedExports;

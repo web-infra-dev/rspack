@@ -19,10 +19,10 @@ use swc_next_ecma_ast::{
   ArgumentData, ArrowFunctionBodyData, ArrowFunctionExpression, Ast, BindingPattern,
   BindingPatternData, CallExpression, Class, ClassElement, ClassElementData, CommentKind, Decl,
   DeclData, ExportDefaultDeclarationKindData, Expr, ExprData, ForStatementInitData,
-  FormalParameterItemData, FormalParameterPatternData, Function, GetSpan, MethodDefinitionKind,
-  ModuleExportName, ModuleExportNameData, NodeKindData, Program, PropertyKey, PropertyKeyData,
-  ScopeId, SourceType, Span, Stmt, StmtData, VariableDeclaration as AstVariableDeclaration,
-  VariableKind,
+  FormalParameterItemData, FormalParameterPatternData, Function, GetSpan, MemberExpression,
+  MethodDefinitionKind, ModuleExportName, ModuleExportNameData, NodeKindData, Program, PropertyKey,
+  PropertyKeyData, ScopeId, SourceType, Span, Stmt, StmtData,
+  VariableDeclaration as AstVariableDeclaration, VariableKind,
 };
 use swc_next_ecma_semantic::Semantic;
 
@@ -691,18 +691,20 @@ fn arguments_are_pure(
   arguments: swc_next_ecma_ast::SubRange<swc_next_ecma_ast::Argument>,
   comments: &RspackComments<'_>,
   mut callees: Option<&mut Vec<(Atom, Span)>>,
+  mut ns_member_spans: Option<&mut Vec<Span>>,
 ) -> bool {
   let ast = parser.ast.ast;
   for argument in ast.nodes(arguments) {
     let ArgumentData::Expr(expression) = ast.argument_data(argument) else {
       return false;
     };
-    if !is_pure_expression(
+    if !is_pure_expression_impl(
       parser,
       analyze_side_effects_free,
       expression,
       comments,
       callees.as_deref_mut(),
+      ns_member_spans.as_deref_mut(),
     ) {
       return false;
     }
@@ -717,6 +719,7 @@ fn is_pure_call_expression(
   call: CallExpression,
   comments: &RspackComments<'_>,
   callees: Option<&mut Vec<(Atom, Span)>>,
+  ns_member_spans: Option<&mut Vec<Span>>,
 ) -> bool {
   let ast = parser.ast.ast;
   let callee = call.callee(ast);
@@ -729,6 +732,7 @@ fn is_pure_call_expression(
       call.arguments(ast),
       comments,
       callees,
+      ns_member_spans,
     );
   }
 
@@ -748,6 +752,7 @@ fn is_pure_call_expression(
           call.arguments(ast),
           comments,
           callees,
+          ns_member_spans,
         );
       }
       ExplicitSideEffectsFreeCallee::Deferred => {
@@ -761,6 +766,7 @@ fn is_pure_call_expression(
           call.arguments(ast),
           comments,
           Some(callees),
+          ns_member_spans,
         );
       }
       ExplicitSideEffectsFreeCallee::Invalid => return false,
@@ -775,11 +781,81 @@ fn is_pure_call_expression(
         call.arguments(ast),
         comments,
         Some(callees),
+        ns_member_spans,
       );
     }
   }
 
   !may_have_side_effects(expression, expr_ctx(parser, false))
+}
+
+fn is_non_deferred_esm_namespace_member_access(
+  parser: &mut JavascriptParser,
+  member: MemberExpression,
+) -> bool {
+  let ast = parser.ast.ast;
+  if member.optional(ast) {
+    return false;
+  }
+  let is_static_key = if member.computed(ast) {
+    let PropertyKeyData::Expr(key_expr) = ast.property_key_data(member.property(ast)) else {
+      return false;
+    };
+    match ast.expr_data(key_expr) {
+      ExprData::StringLiteral(_)
+      | ExprData::NumericLiteral(_)
+      | ExprData::BooleanLiteral(_)
+      | ExprData::BigIntLiteral(_)
+      | ExprData::NullLiteral(_) => true,
+      ExprData::TemplateLiteral(template) => {
+        template.expressions(ast).is_empty() && template.quasis(ast).len() == 1
+      }
+      _ => false,
+    }
+  } else {
+    member.property(ast).as_identifier_name(ast).is_some()
+  };
+  if !is_static_key {
+    return false;
+  }
+
+  let Some(ident) = member.object(ast).as_identifier_reference(ast) else {
+    return false;
+  };
+  if parser.active_synthetic_ast.is_none() {
+    let Some(symbol) = parser
+      .ast
+      .semantic
+      .reference_of(ident.node_id())
+      .and_then(|reference| parser.ast.semantic.reference(reference).symbol)
+    else {
+      return false;
+    };
+    if parser.ast.semantic.scope_of_symbol(symbol) != top_level_scope(ast) {
+      return false;
+    }
+  } else if parser
+    .ast
+    .semantic
+    .reference_of(ident.node_id())
+    .is_some_and(|reference| parser.ast.semantic.reference(reference).symbol.is_some())
+  {
+    return false;
+  }
+
+  let Some(binding_state) = parser
+    .get_variable_info(ast.get_utf8(ident.name(ast)))
+    .map(|info| info.binding_state())
+  else {
+    return false;
+  };
+  let Some(settings) =
+    parser.get_variable_tag_data::<ESMSpecifierData>(binding_state, ESM_SPECIFIER_TAG)
+  else {
+    return false;
+  };
+
+  settings.namespace_import && settings.ids.is_empty() && !settings.phase.is_defer()
 }
 
 fn is_pure_property_key(
@@ -813,7 +889,44 @@ pub fn is_pure_expression(
   analyze_side_effects_free: bool,
   expression: Expr,
   comments: &RspackComments<'_>,
+  callees: Option<&mut Vec<(Atom, Span)>>,
+) -> bool {
+  is_pure_expression_impl(
+    parser,
+    analyze_side_effects_free,
+    expression,
+    comments,
+    callees,
+    None,
+  )
+}
+
+pub(crate) fn is_pure_expression_for_inner_graph(
+  parser: &mut JavascriptParser,
+  analyze_side_effects_free: bool,
+  expression: Expr,
+  comments: &RspackComments<'_>,
+  callees: Option<&mut Vec<(Atom, Span)>>,
+  ns_member_spans: &mut Vec<Span>,
+) -> bool {
+  is_pure_expression_impl(
+    parser,
+    analyze_side_effects_free,
+    expression,
+    comments,
+    callees,
+    Some(ns_member_spans),
+  )
+}
+
+#[inline(never)]
+fn is_pure_expression_impl(
+  parser: &mut JavascriptParser,
+  analyze_side_effects_free: bool,
+  expression: Expr,
+  comments: &RspackComments<'_>,
   mut callees: Option<&mut Vec<(Atom, Span)>>,
+  mut ns_member_spans: Option<&mut Vec<Span>>,
 ) -> bool {
   if let Some(result) = parser.plugin_drive().is_pure(parser, expression) {
     return result;
@@ -826,12 +939,13 @@ pub fn is_pure_expression(
         let ArgumentData::Expr(element) = ast.argument_data(element) else {
           return false;
         };
-        if !is_pure_expression(
+        if !is_pure_expression_impl(
           parser,
           analyze_side_effects_free,
           element,
           comments,
           callees.as_deref_mut(),
+          ns_member_spans.as_deref_mut(),
         ) {
           return false;
         }
@@ -845,6 +959,7 @@ pub fn is_pure_expression(
       call,
       comments,
       callees,
+      ns_member_spans,
     ),
     ExprData::NewExpression(new_expression) => {
       if has_pure_comment(comments, expression.span(ast).start) {
@@ -854,64 +969,84 @@ pub fn is_pure_expression(
           new_expression.arguments(ast),
           comments,
           None,
+          ns_member_spans,
         )
       } else {
         !may_have_side_effects(expression, expr_ctx(parser, false))
       }
     }
-    ExprData::ParenthesizedExpression(parenthesized) => is_pure_expression(
+    ExprData::ParenthesizedExpression(parenthesized) => is_pure_expression_impl(
       parser,
       analyze_side_effects_free,
       parenthesized.expression(ast),
       comments,
       callees,
+      ns_member_spans,
     ),
     ExprData::SequenceExpression(sequence) => {
       ast.nodes(sequence.expressions(ast)).all(|expression| {
-        is_pure_expression(
+        is_pure_expression_impl(
           parser,
           analyze_side_effects_free,
           expression,
           comments,
           callees.as_deref_mut(),
+          ns_member_spans.as_deref_mut(),
         )
       })
     }
-    ExprData::TsAsExpression(ts) => is_pure_expression(
+    ExprData::TsAsExpression(ts) => is_pure_expression_impl(
       parser,
       analyze_side_effects_free,
       ts.expression(ast),
       comments,
       callees,
+      ns_member_spans,
     ),
-    ExprData::TsSatisfiesExpression(ts) => is_pure_expression(
+    ExprData::TsSatisfiesExpression(ts) => is_pure_expression_impl(
       parser,
       analyze_side_effects_free,
       ts.expression(ast),
       comments,
       callees,
+      ns_member_spans,
     ),
-    ExprData::TsTypeAssertion(ts) => is_pure_expression(
+    ExprData::TsTypeAssertion(ts) => is_pure_expression_impl(
       parser,
       analyze_side_effects_free,
       ts.expression(ast),
       comments,
       callees,
+      ns_member_spans,
     ),
-    ExprData::TsNonNullExpression(ts) => is_pure_expression(
+    ExprData::TsNonNullExpression(ts) => is_pure_expression_impl(
       parser,
       analyze_side_effects_free,
       ts.expression(ast),
       comments,
       callees,
+      ns_member_spans,
     ),
-    ExprData::TsInstantiationExpression(ts) => is_pure_expression(
+    ExprData::TsInstantiationExpression(ts) => is_pure_expression_impl(
       parser,
       analyze_side_effects_free,
       ts.expression(ast),
       comments,
       callees,
+      ns_member_spans,
     ),
+    ExprData::MemberExpression(member) => {
+      if let Some(ns_member_spans) = ns_member_spans
+        && is_non_deferred_esm_namespace_member_access(parser, member)
+      {
+        ns_member_spans.push(expression.span(ast));
+        true
+      } else if !may_have_side_effects(expression, expr_ctx(parser, true)) {
+        true
+      } else {
+        evaluated_expression_is_pure(parser, expression)
+      }
+    }
     _ => {
       if !may_have_side_effects(expression, expr_ctx(parser, true)) {
         true
@@ -967,7 +1102,43 @@ pub fn is_pure_class_member(
   analyze_side_effects_free: bool,
   member: ClassElement,
   comments: &RspackComments<'_>,
+  callees: Option<&mut Vec<(Atom, Span)>>,
+) -> bool {
+  is_pure_class_member_impl(
+    parser,
+    analyze_side_effects_free,
+    member,
+    comments,
+    callees,
+    None,
+  )
+}
+
+pub(crate) fn is_pure_class_member_for_inner_graph(
+  parser: &mut JavascriptParser,
+  analyze_side_effects_free: bool,
+  member: ClassElement,
+  comments: &RspackComments<'_>,
+  callees: Option<&mut Vec<(Atom, Span)>>,
+  ns_member_spans: &mut Vec<Span>,
+) -> bool {
+  is_pure_class_member_impl(
+    parser,
+    analyze_side_effects_free,
+    member,
+    comments,
+    callees,
+    Some(ns_member_spans),
+  )
+}
+
+fn is_pure_class_member_impl(
+  parser: &mut JavascriptParser,
+  analyze_side_effects_free: bool,
+  member: ClassElement,
+  comments: &RspackComments<'_>,
   mut callees: Option<&mut Vec<(Atom, Span)>>,
+  ns_member_spans: Option<&mut Vec<Span>>,
 ) -> bool {
   let ast = parser.ast.ast;
   match ast.class_element_data(member) {
@@ -997,7 +1168,14 @@ pub fn is_pure_class_member(
       }
       !property.r#static(ast)
         || property.value(ast).is_none_or(|value| {
-          is_pure_expression(parser, analyze_side_effects_free, value, comments, callees)
+          is_pure_expression_impl(
+            parser,
+            analyze_side_effects_free,
+            value,
+            comments,
+            callees,
+            ns_member_spans,
+          )
         })
     }
     ClassElementData::StaticBlock(_) => false,
@@ -1010,16 +1188,53 @@ pub fn is_pure_class(
   analyze_side_effects_free: bool,
   class: Class,
   comments: &RspackComments<'_>,
+  callees: Option<&mut Vec<(Atom, Span)>>,
+) -> bool {
+  is_pure_class_impl(
+    parser,
+    analyze_side_effects_free,
+    class,
+    comments,
+    callees,
+    None,
+  )
+}
+
+pub(crate) fn is_pure_class_for_inner_graph(
+  parser: &mut JavascriptParser,
+  analyze_side_effects_free: bool,
+  class: Class,
+  comments: &RspackComments<'_>,
+  callees: Option<&mut Vec<(Atom, Span)>>,
+  ns_member_spans: &mut Vec<Span>,
+) -> bool {
+  is_pure_class_impl(
+    parser,
+    analyze_side_effects_free,
+    class,
+    comments,
+    callees,
+    Some(ns_member_spans),
+  )
+}
+
+fn is_pure_class_impl(
+  parser: &mut JavascriptParser,
+  analyze_side_effects_free: bool,
+  class: Class,
+  comments: &RspackComments<'_>,
   mut callees: Option<&mut Vec<(Atom, Span)>>,
+  mut ns_member_spans: Option<&mut Vec<Span>>,
 ) -> bool {
   let ast = parser.ast.ast;
   if let Some(super_class) = class.super_class(ast)
-    && !is_pure_expression(
+    && !is_pure_expression_impl(
       parser,
       analyze_side_effects_free,
       super_class,
       comments,
       callees.as_deref_mut(),
+      ns_member_spans.as_deref_mut(),
     )
   {
     return false;
@@ -1053,12 +1268,13 @@ pub fn is_pure_class(
           callees.as_deref_mut(),
         ) && (!property.r#static(ast)
           || property.value(ast).is_none_or(|value| {
-            is_pure_expression(
+            is_pure_expression_impl(
               parser,
               analyze_side_effects_free,
               value,
               comments,
               callees.as_deref_mut(),
+              ns_member_spans.as_deref_mut(),
             )
           }))
       }

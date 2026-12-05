@@ -13,7 +13,7 @@ use rspack_intern::Atom;
 use rspack_paths::Utf8PathBuf;
 use rspack_plugin_javascript::{
   dependency::{ESMExportImportedSpecifierDependency, ESMImportSpecifierDependency, URLDependency},
-  has_impure_deferred_pure_checks,
+  has_impure_deferred_pure_checks, has_impure_ns_member_deps,
 };
 use rspack_plugin_json::create_object_for_exports_info;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -316,6 +316,16 @@ fn get_origin_exports(used_by_exports: Option<&UsedByExports>) -> Vec<Option<Vec
       .iter()
       .map(|export| Some(vec![export.to_string()]))
       .collect::<Vec<_>>(),
+    Some(UsedByExportsCondition::NsMember { exports, .. }) => {
+      if exports.is_empty() {
+        vec![None]
+      } else {
+        exports
+          .iter()
+          .map(|export| Some(vec![export.to_string()]))
+          .collect::<Vec<_>>()
+      }
+    }
   }
 }
 
@@ -688,6 +698,7 @@ fn dependency_has_impure_deferred_pure_checks(
     })
     .is_some_and(|used_by_exports| {
       has_impure_deferred_pure_checks(module_graph, exports_info_artifact, used_by_exports)
+        || has_impure_ns_member_deps(module_graph, exports_info_artifact, used_by_exports)
     })
 }
 
