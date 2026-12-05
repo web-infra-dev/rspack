@@ -2172,7 +2172,7 @@ fn add_concatenated_module(
     chunk_graph.replace_module(&root_module_id, &new_module.identifier());
   }
 
-  module_graph.add_module(new_module);
+  module_graph.add_module(new_module.finish());
   compilation.build_chunk_graph_artifact.chunk_graph = chunk_graph;
 }
 

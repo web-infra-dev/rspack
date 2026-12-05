@@ -349,7 +349,9 @@ impl Module for NormalModule {
   }
 
   fn size(&self, source_type: Option<&SourceType>) -> f64 {
-    if let Some(source_type) = source_type {
+    if let Some(source_type) = source_type
+      && self.build_result.built().is_some()
+    {
       // Fast-path: lock-free builtin slots / tiny fallback map for custom source types.
       if let Some(size) = self.cached_source_sizes.get(source_type) {
         return size;
@@ -429,6 +431,21 @@ impl Module for NormalModule {
     build_context: Arc<BuildContext>,
     _compilation: Option<&Compilation>,
   ) -> Result<BoxModule> {
+    self.cached_source_sizes = SourceSizeCache::default();
+    {
+      let build_result = self.build_result.get_mut();
+      build_result.dependencies_block = Default::default();
+      build_result.error = None;
+      build_result.diagnostics.clear();
+      build_result.code_generation_dependencies.clear();
+      build_result.presentational_dependencies.clear();
+      // so does webpack
+      build_result.parsed = true;
+      let build_info = build_result.build_info_mut();
+      build_info.snapshot = None;
+      build_info.optimization_bailouts.clear();
+    }
+
     let no_parse = if let Some(no_parse) = build_context.compiler_options.module.no_parse.as_ref() {
       no_parse.try_match(self.request()).await?
     } else {
@@ -478,21 +495,14 @@ impl Module for NormalModule {
     self = loader_result.context.module;
 
     let build_result = self.build_result.get_mut();
-    build_result.dependencies_block = Default::default();
-    build_result.source = None;
-    build_result.error = None;
-    build_result.code_generation_dependencies = Vec::new();
-    build_result.presentational_dependencies = Vec::new();
-    build_result.parsed = true;
     build_result.diagnostics.extend(loader_result.diagnostics);
 
     let build_info = build_result.build_info_mut();
-    build_info.snapshot = None;
-    build_info.optimization_bailouts.clear();
     build_info.cacheable = loader_result.cacheable;
     build_info.dependencies = loader_result.dependencies;
 
     if let Some(err) = err {
+      build_result.source = None;
       let current_loader = loader_result.current_loader.map(|current_loader| {
         contextify(
           build_context.compiler_options.context.as_path(),
@@ -511,7 +521,6 @@ impl Module for NormalModule {
       return Ok(BoxModule::new(self));
     }
 
-    build_result.build_meta = Default::default();
     let generator_options = self.get_generator_options(&build_context.compiler_options.module);
     let is_binary = generator_options
       .as_deref()
@@ -538,6 +547,8 @@ impl Module for NormalModule {
       let build_result = self.build_result.get_mut();
       build_result.parsed = false;
       build_result.source = Some(source);
+      build_result.code_generation_dependencies.clear();
+      build_result.presentational_dependencies.clear();
       let hash = self.init_build_hash(&build_context.compiler_options.output);
       self.build_result.get_mut().build_info_mut().hash = Some(hash);
       return Ok(BoxModule::new(self));

@@ -98,12 +98,11 @@ impl ModuleBuildCache {
             module
               .prepare_build_cache(file_system_info, build_start_time)
               .await?;
+            let Some(build_result) = module.build_result().built() else {
+              return Ok(None);
+            };
             let etag = module.build_cache_etag(compiler_options);
-            Ok(Some((
-              module_identifier,
-              etag,
-              Arc::clone(module.build_result()),
-            )))
+            Ok(Some((module_identifier, etag, Arc::clone(build_result))))
           },
         );
       }

@@ -284,8 +284,15 @@ impl ContextModule {
     strict: Option<bool>,
   ) -> Self {
     let mut build_result = ModuleBuildResultState::default();
-    if strict == Some(true) {
-      build_result.get_mut().build_info_mut().strict = true;
+    {
+      let build_result = build_result.get_mut();
+      if strict == Some(true) {
+        build_result.build_info_mut().strict = true;
+      }
+      build_result.build_meta = BuildMeta::default()
+        .with_exports_type(BuildMetaExportsType::Default)
+        .with_default_object(BuildMetaDefaultObject::RedirectWarn)
+        .into();
     }
 
     Self {
@@ -1543,10 +1550,6 @@ impl Module for ContextModule {
       context_dependencies.insert(self.options.resource.as_std_path().into());
       build_result.build_info_mut().dependencies.context = context_dependencies;
     }
-    build_result.build_meta = BuildMeta::default()
-      .with_exports_type(BuildMetaExportsType::Default)
-      .with_default_object(BuildMetaDefaultObject::RedirectWarn)
-      .into();
 
     Ok(BoxModule::new(self))
   }

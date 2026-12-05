@@ -5,10 +5,11 @@ use rspack_cacheable::{cacheable, cacheable_dyn, with::Unsupported};
 use rspack_collections::Identifier;
 use rspack_core::{
   AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, CodeGenerationResultBuilder,
-  Compilation, Context, DependenciesBlock, DependenciesBlockData, ExportsType, FactoryMetaStore,
-  LibIdentOptions, Module, ModuleBuildResultState, ModuleCodeGenerationContext, ModuleGraph,
-  ModuleIdentifier, ModuleType, NeedBuildContext, RuntimeGlobals, RuntimeSpec, SourceType,
-  impl_module_state, module_update_hash, runtime_mode::RuntimeMode,
+  Compilation, CompilerOptions, Context, DependenciesBlock, DependenciesBlockData, Etag,
+  ExportsType, FactoryMetaStore, LibIdentOptions, Module, ModuleBuildResultState,
+  ModuleCodeGenerationContext, ModuleGraph, ModuleIdentifier, ModuleType, NeedBuildContext,
+  RuntimeGlobals, RuntimeSpec, SourceType, impl_module_state, module_update_hash,
+  runtime_mode::RuntimeMode,
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
@@ -169,6 +170,10 @@ impl Module for ConsumeSharedModule {
       exports_info_artifact,
       strict,
     )
+  }
+
+  fn build_cache_etag(&self, _options: &CompilerOptions) -> Option<Etag> {
+    self.options.import.as_deref().map(Etag::from)
   }
 
   async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {

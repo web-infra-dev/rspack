@@ -4,13 +4,13 @@ use async_trait::async_trait;
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::Identifier;
 use rspack_core::{
-  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, BuildMeta, BuildMetaExportsType,
-  ChunkGroupOptions, CodeGenerationDataItem, CodeGenerationResultBuilder,
+  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, BuildInfo, BuildMeta,
+  BuildMetaExportsType, ChunkGroupOptions, CodeGenerationDataItem, CodeGenerationResultBuilder,
   CodeGenerationRuntimeRequirementsWrite, Compilation, Context, DependenciesBlock,
   DependenciesBlockData, Dependency, DependencyType, ExportsArgument, FactoryMetaStore,
-  GroupOptions, LibIdentOptions, Module, ModuleBuildResultState, ModuleCodeGenerationContext,
-  ModuleCodeTemplate, ModuleDependency, ModuleGraph, ModuleIdentifier, ModuleType,
-  NeedBuildContext, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeSpec, SourceType,
+  GroupOptions, LibIdentOptions, Module, ModuleBuildResult, ModuleBuildResultState,
+  ModuleCodeGenerationContext, ModuleCodeTemplate, ModuleDependency, ModuleGraph, ModuleIdentifier,
+  ModuleType, NeedBuildContext, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeSpec, SourceType,
   StaticExportsDependency, StaticExportsSpec, impl_module_state, module_update_hash,
   rspack_sources::{RawStringSource, SourceExt},
   runtime_mode::RuntimeMode,
@@ -63,7 +63,18 @@ impl ContainerEntryModule {
       exposes,
       share_scope,
       factory_meta: Default::default(),
-      build_result: ModuleBuildResultState::default(),
+      build_result: ModuleBuildResultState::new(ModuleBuildResult {
+        build_info: BuildInfo {
+          strict: true,
+          top_level_declarations: Some(Default::default()),
+          ..Default::default()
+        }
+        .into(),
+        build_meta: BuildMeta::default()
+          .with_exports_type(BuildMetaExportsType::Namespace)
+          .into(),
+        ..Default::default()
+      }),
       enhanced,
       request: None,
       version: None,
@@ -86,7 +97,18 @@ impl ContainerEntryModule {
       exposes: vec![],
       share_scope: ShareScope::Multiple(vec![]),
       factory_meta: Default::default(),
-      build_result: ModuleBuildResultState::default(),
+      build_result: ModuleBuildResultState::new(ModuleBuildResult {
+        build_info: BuildInfo {
+          strict: true,
+          top_level_declarations: Some(Default::default()),
+          ..Default::default()
+        }
+        .into(),
+        build_meta: BuildMeta::default()
+          .with_exports_type(BuildMetaExportsType::Namespace)
+          .into(),
+        ..Default::default()
+      }),
       enhanced: false,
       request: Some(request),
       version: Some(version),
@@ -196,14 +218,8 @@ impl Module for ContainerEntryModule {
     // I need `name` for SharedContainer logic.
     // I will add `name` field to struct.
 
-    let build_result = self.build_result.get_mut();
-    build_result.dependencies_block = DependenciesBlockData::new(dependencies, blocks);
-    let build_info = build_result.build_info_mut();
-    build_info.strict = true;
-    build_info.top_level_declarations = Some(Default::default());
-    build_result.build_meta = BuildMeta::default()
-      .with_exports_type(BuildMetaExportsType::Namespace)
-      .into();
+    self.build_result.get_mut().dependencies_block =
+      DependenciesBlockData::new(dependencies, blocks);
     Ok(BoxModule::new(self))
   }
 

@@ -525,7 +525,7 @@ impl ConcatenatedModule {
       modules,
       runtime,
       cached_source_sizes: SourceSizeCache::default(),
-      build_result: ModuleBuildResultState::Unbuilt(Arc::new(build_result)),
+      build_result: ModuleBuildResultState::new(build_result),
     }
   }
 
@@ -702,11 +702,11 @@ impl Module for ConcatenatedModule {
     self.root_module_ctxt.factory_meta.set(Some(Arc::new(v)));
   }
 
-  fn build_result(&self) -> &Arc<ModuleBuildResult> {
-    self.build_result.get()
+  fn build_result(&self) -> &ModuleBuildResultState {
+    &self.build_result
   }
 
-  fn build_result_state_mut(&mut self) -> &mut ModuleBuildResultState {
+  fn build_result_mut(&mut self) -> &mut ModuleBuildResultState {
     &mut self.build_result
   }
 

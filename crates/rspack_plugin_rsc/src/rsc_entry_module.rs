@@ -71,6 +71,17 @@ impl RscEntryModule {
       None
     };
 
+    let mut build_result = ModuleBuildResultState::default();
+    {
+      let result = build_result.get_mut();
+      let build_info = result.build_info_mut();
+      build_info.strict = true;
+      build_info.top_level_declarations = Some(Default::default());
+      result.build_meta = BuildMeta::default()
+        .with_exports_type(BuildMetaExportsType::Namespace)
+        .into();
+    }
+
     Self {
       identifier,
       lib_ident,
@@ -81,7 +92,7 @@ impl RscEntryModule {
       name,
       is_server_side_rendering,
       factory_meta: Default::default(),
-      build_result: ModuleBuildResultState::default(),
+      build_result,
       layer,
     }
   }
@@ -323,14 +334,8 @@ impl Module for RscEntryModule {
       (dependencies, blocks)
     };
 
-    let build_result = self.build_result.get_mut();
-    build_result.dependencies_block = DependenciesBlockData::new(dependencies, blocks);
-    let build_info = build_result.build_info_mut();
-    build_info.strict = true;
-    build_info.top_level_declarations = Some(Default::default());
-    build_result.build_meta = BuildMeta::default()
-      .with_exports_type(BuildMetaExportsType::Namespace)
-      .into();
+    self.build_result.get_mut().dependencies_block =
+      DependenciesBlockData::new(dependencies, blocks);
     Ok(BoxModule::new(self))
   }
 

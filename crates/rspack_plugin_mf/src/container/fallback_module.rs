@@ -43,13 +43,15 @@ impl FallbackModule {
         .expect("should have at one more requests in FallbackModule"),
       requests_len_minus_one
     );
+    let mut build_result = ModuleBuildResultState::default();
+    build_result.get_mut().build_info_mut().strict = true;
     Self {
       identifier: ModuleIdentifier::from(identifier.as_str()),
       readable_identifier: identifier,
       lib_ident,
       requests,
       factory_meta: Default::default(),
-      build_result: ModuleBuildResultState::default(),
+      build_result,
     }
   }
 }
@@ -109,9 +111,7 @@ impl Module for FallbackModule {
       .map(FallbackItemDependency::new)
       .map(BoxDependency::new);
 
-    let build_result = self.build_result.get_mut();
-    build_result.dependencies_block = DependenciesBlockData::new(dependencies, []);
-    build_result.build_info_mut().strict = true;
+    self.build_result.get_mut().dependencies_block = DependenciesBlockData::new(dependencies, []);
     Ok(BoxModule::new(self))
   }
 

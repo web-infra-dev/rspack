@@ -153,13 +153,18 @@ impl Module for CssModule {
 
   fn build_cache_etag(&self, options: &CompilerOptions) -> Option<Etag> {
     let mut hasher = RspackHasher::from(&options.output);
-    self.content.hash(&mut hasher);
-    self.source_map.hash(&mut hasher);
-    self.css_layer.hash(&mut hasher);
-    self.supports.hash(&mut hasher);
-    self.media.hash(&mut hasher);
-    self.module_layer.hash(&mut hasher);
-    self._context.hash(&mut hasher);
+    std::hash::Hash::hash(
+      &(
+        &self.content,
+        &self.source_map,
+        &self.css_layer,
+        &self.supports,
+        &self.media,
+        &self.module_layer,
+        &self._context,
+      ),
+      &mut hasher,
+    );
     Some(Etag::from(
       hasher.digest(&options.output.hash_digest).encoded(),
     ))

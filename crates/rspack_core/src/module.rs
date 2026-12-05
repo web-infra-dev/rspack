@@ -2,14 +2,14 @@ use std::{
   any::Any,
   borrow::Cow,
   fmt::{Debug, Display, Formatter},
-  sync::{Arc, Weak},
+  sync::{Arc, UniqueArc, Weak},
 };
 
 use async_trait::async_trait;
 use json::JsonValue;
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
-  with::{As, AsInner, AsInnerConverter, AsMap, AsOption, AsPreset, AsVec},
+  with::{As, AsInner, AsInnerConverter, AsMap, AsOption, AsPreset, AsVec, Unsupported},
 };
 use rspack_collections::{Identifier, IdentifierMap, IdentifierSet};
 use rspack_error::{Diagnosable, Diagnostic, Result};
@@ -115,49 +115,88 @@ impl ModuleBuildResult {
   }
 }
 
-/// Lifecycle state of a module's build result across factory setup, build, and cache sharing.
 #[cacheable]
 #[derive(Debug)]
-pub enum ModuleBuildResultState {
-  Unbuilt(Arc<ModuleBuildResult>),
+enum ModuleBuildResultInner {
+  Unbuilt(#[cacheable(with=Unsupported)] UniqueArc<ModuleBuildResult>),
   Built(Arc<ModuleBuildResult>),
 }
 
+/// Lifecycle state of a module's build result across factory setup, build, and cache sharing.
+#[cacheable]
+#[derive(Debug)]
+pub struct ModuleBuildResultState(ModuleBuildResultInner);
+
 impl Default for ModuleBuildResultState {
   fn default() -> Self {
-    Self::Unbuilt(Arc::default())
+    Self::new(ModuleBuildResult::default())
   }
 }
 
 impl ModuleBuildResultState {
-  pub fn get(&self) -> &Arc<ModuleBuildResult> {
-    match self {
-      Self::Unbuilt(build_result) | Self::Built(build_result) => build_result,
+  pub fn new(build_result: ModuleBuildResult) -> Self {
+    Self(ModuleBuildResultInner::Unbuilt(UniqueArc::new(
+      build_result,
+    )))
+  }
+
+  pub fn get(&self) -> &ModuleBuildResult {
+    match &self.0 {
+      ModuleBuildResultInner::Unbuilt(build_result) => build_result,
+      ModuleBuildResultInner::Built(build_result) => build_result,
     }
   }
 
   pub fn get_mut(&mut self) -> &mut ModuleBuildResult {
-    match self {
-      Self::Unbuilt(build_result) | Self::Built(build_result) => Arc::get_mut(build_result)
-        .expect("module build result must be uniquely owned before publishing"),
+    match &mut self.0 {
+      ModuleBuildResultInner::Unbuilt(build_result) => build_result,
+      ModuleBuildResultInner::Built(_) => {
+        panic!("module build result cannot be mutated after publishing")
+      }
     }
   }
 
-  pub fn built(&self) -> Option<&Arc<ModuleBuildResult>> {
-    match self {
-      Self::Built(build_result) => Some(build_result),
-      Self::Unbuilt(_) => None,
+  pub(crate) fn built(&self) -> Option<&Arc<ModuleBuildResult>> {
+    match &self.0 {
+      ModuleBuildResultInner::Built(build_result) => Some(build_result),
+      ModuleBuildResultInner::Unbuilt(_) => None,
     }
   }
 
-  pub fn finish(&mut self) {
-    if let Self::Unbuilt(build_result) = self {
-      *self = Self::Built(Arc::clone(build_result));
+  pub(crate) fn finish(&mut self) {
+    if matches!(self.0, ModuleBuildResultInner::Built(_)) {
+      return;
+    }
+    let slot = std::ptr::from_mut(&mut self.0);
+    // SAFETY: `UniqueArc::into_arc` is infallible and cannot unwind, so `slot` is
+    // immediately overwritten with a valid `Built` value before anything can observe it.
+    unsafe {
+      let next = match slot.read() {
+        ModuleBuildResultInner::Unbuilt(build_result) => {
+          ModuleBuildResultInner::Built(UniqueArc::into_arc(build_result))
+        }
+        built => built,
+      };
+      slot.write(next);
     }
   }
 
-  pub fn set_built(&mut self, build_result: Arc<ModuleBuildResult>) {
-    *self = Self::Built(build_result);
+  pub(crate) fn set_built(&mut self, build_result: Arc<ModuleBuildResult>) {
+    self.0 = ModuleBuildResultInner::Built(build_result);
+  }
+}
+
+impl std::ops::Deref for ModuleBuildResultState {
+  type Target = ModuleBuildResult;
+
+  fn deref(&self) -> &Self::Target {
+    self.get()
+  }
+}
+
+impl std::ops::DerefMut for ModuleBuildResultState {
+  fn deref_mut(&mut self) -> &mut Self::Target {
+    self.get_mut()
   }
 }
 
@@ -850,16 +889,12 @@ pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
 
   fn set_factory_meta(&self, factory_meta: FactoryMeta);
 
-  fn build_result(&self) -> &Arc<ModuleBuildResult>;
+  fn build_result(&self) -> &ModuleBuildResultState;
 
-  fn build_result_state_mut(&mut self) -> &mut ModuleBuildResultState;
-
-  fn build_result_mut(&mut self) -> &mut ModuleBuildResult {
-    self.build_result_state_mut().get_mut()
-  }
+  fn build_result_mut(&mut self) -> &mut ModuleBuildResultState;
 
   fn restore_build_result(&mut self, build_result: Arc<ModuleBuildResult>) {
-    self.build_result_state_mut().set_built(build_result);
+    self.build_result_mut().set_built(build_result);
   }
 
   fn build_info(&self) -> crate::FreezeReadGuard<'_, BuildInfo> {
@@ -1163,12 +1198,6 @@ pub struct BoxModule(Box<dyn Module>);
 #[repr(transparent)]
 pub struct ModuleRef(Arc<dyn Module>);
 
-impl From<BoxModule> for ModuleRef {
-  fn from(module: BoxModule) -> Self {
-    Self(Arc::from(module.0))
-  }
-}
-
 impl std::ops::Deref for ModuleRef {
   type Target = dyn Module;
 
@@ -1194,9 +1223,12 @@ impl BoxModule {
     build_context: Arc<BuildContext>,
     compilation: Option<&Compilation>,
   ) -> Result<BoxModule> {
-    let mut module = self.0.build(build_context, compilation).await?;
-    module.build_result_state_mut().finish();
-    Ok(module)
+    self.0.build(build_context, compilation).await
+  }
+
+  pub fn finish(mut self) -> ModuleRef {
+    self.build_result_mut().finish();
+    ModuleRef(Arc::from(self.0))
   }
 }
 
@@ -1275,11 +1307,11 @@ macro_rules! impl_module_state {
       self.factory_meta.set(Some(std::sync::Arc::new(v)));
     }
 
-    fn build_result(&self) -> &std::sync::Arc<$crate::ModuleBuildResult> {
-      self.build_result.get()
+    fn build_result(&self) -> &$crate::ModuleBuildResultState {
+      &self.build_result
     }
 
-    fn build_result_state_mut(&mut self) -> &mut $crate::ModuleBuildResultState {
+    fn build_result_mut(&mut self) -> &mut $crate::ModuleBuildResultState {
       &mut self.build_result
     }
   };
@@ -1370,11 +1402,11 @@ mod test {
           unreachable!()
         }
 
-        fn build_result(&self) -> &Arc<crate::ModuleBuildResult> {
+        fn build_result(&self) -> &crate::ModuleBuildResultState {
           unreachable!()
         }
 
-        fn build_result_state_mut(&mut self) -> &mut crate::ModuleBuildResultState {
+        fn build_result_mut(&mut self) -> &mut crate::ModuleBuildResultState {
           unreachable!()
         }
       }

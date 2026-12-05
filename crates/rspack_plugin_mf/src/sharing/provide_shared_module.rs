@@ -58,6 +58,8 @@ impl ProvideSharedModule {
     let scopes_key = share_scope.key();
     let namespace = module_identifier_namespace(runtime_mode);
     let identifier = format!("provide shared module ({scopes_key}) {name}@{version} = {request}");
+    let mut build_result = ModuleBuildResultState::default();
+    build_result.get_mut().build_info_mut().strict = true;
     Self {
       identifier: ModuleIdentifier::from(identifier.as_ref()),
       lib_ident: format!("{namespace}/sharing/provide/{scopes_key}/{name}"),
@@ -72,7 +74,7 @@ impl ProvideSharedModule {
       strict_version,
       tree_shaking_mode,
       factory_meta: Default::default(),
-      build_result: ModuleBuildResultState::default(),
+      build_result,
     }
   }
 
@@ -148,9 +150,8 @@ impl Module for ProvideSharedModule {
       blocks.push(Box::new(block));
     }
 
-    let build_result = self.build_result.get_mut();
-    build_result.dependencies_block = DependenciesBlockData::new(dependencies, blocks);
-    build_result.build_info_mut().strict = true;
+    self.build_result.get_mut().dependencies_block =
+      DependenciesBlockData::new(dependencies, blocks);
     Ok(BoxModule::new(self))
   }
 

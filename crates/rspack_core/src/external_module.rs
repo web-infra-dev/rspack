@@ -609,13 +609,17 @@ impl ExternalModule {
     place_in_initial: bool,
     interop: Option<ExternalInterop>,
   ) -> Self {
+    let mut build_result = ModuleBuildResultState::default();
+    let build_info = build_result.get_mut().build_info_mut();
+    build_info.top_level_declarations = Some(Default::default());
+    build_info.strict = true;
     Self {
       id: Self::create_identifier(&request, &external_type, &dependency_meta, interop),
       request,
       external_type,
       user_request,
       factory_meta: Default::default(),
-      build_result: ModuleBuildResultState::default(),
+      build_result,
       dependency_meta,
       place_in_initial,
       interop,
@@ -1274,11 +1278,8 @@ impl Module for ExternalModule {
       _ => request.is_some_and(|request| request.has_rest()),
     };
     let build_result = self.build_result.get_mut();
-    build_result.build_meta = Default::default();
     let is_module = build_context.compiler_options.output.module;
     let build_info = build_result.build_info.get_mut();
-    build_info.top_level_declarations = Some(Default::default());
-    build_info.strict = true;
     build_info.module = is_module;
     let build_meta = build_result.build_meta.get_mut();
     let mut can_mangle = false;

@@ -45,7 +45,7 @@ impl Task<TaskContext> for BuildTask {
         .await?
     {
       return Ok(vec![Box::new(BuildResultTask {
-        build_result: BuildTaskResult::Cached(ModuleRef::from(module)),
+        build_result: BuildTaskResult::Cached(module.finish()),
         plugin_driver,
         forwarded_ids,
       })]);
@@ -112,7 +112,7 @@ impl Task<TaskContext> for BuildResultTask {
             &mut module,
           )
           .await?;
-        ModuleRef::from(module)
+        module.finish()
       }
       BuildTaskResult::Cached(module) => {
         plugin_driver

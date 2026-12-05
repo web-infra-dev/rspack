@@ -51,6 +51,8 @@ impl RemoteModule {
     let readable_identifier = format!("remote {request}");
     let namespace = module_identifier_namespace(runtime_mode);
     let lib_ident = format!("{namespace}/container/remote/{request}");
+    let mut build_result = ModuleBuildResultState::default();
+    build_result.get_mut().build_info_mut().strict = true;
     Self {
       identifier: ModuleIdentifier::from(format!(
         "remote ({}) {} {}",
@@ -66,7 +68,7 @@ impl RemoteModule {
       share_scope,
       remote_key,
       factory_meta: Default::default(),
-      build_result: ModuleBuildResultState::default(),
+      build_result,
     }
   }
 }
@@ -155,9 +157,7 @@ impl Module for RemoteModule {
       dependencies.push(BoxDependency::new(dep));
     }
 
-    let build_result = self.build_result.get_mut();
-    build_result.dependencies_block = DependenciesBlockData::new(dependencies, []);
-    build_result.build_info_mut().strict = true;
+    self.build_result.get_mut().dependencies_block = DependenciesBlockData::new(dependencies, []);
     Ok(BoxModule::new(self))
   }
 

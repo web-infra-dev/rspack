@@ -15,7 +15,7 @@ use crate::{
 #[derive(Debug)]
 pub struct TempModule {
   id: ModuleIdentifier,
-  build_result: Arc<ModuleBuildResult>,
+  build_result: ModuleBuildResultState,
 }
 
 impl TempModule {
@@ -38,10 +38,10 @@ impl TempModule {
     build_result.freeze_build_info();
     let module = Self {
       id: m.identifier(),
-      build_result: Arc::new(build_result),
+      build_result: ModuleBuildResultState::new(build_result),
     }
     .boxed();
-    OwnedOrRef::Owned(module.into())
+    OwnedOrRef::Owned(module.finish())
   }
 }
 
@@ -62,12 +62,12 @@ impl Module for TempModule {
     unreachable!()
   }
 
-  fn build_result(&self) -> &Arc<ModuleBuildResult> {
+  fn build_result(&self) -> &ModuleBuildResultState {
     &self.build_result
   }
 
-  fn build_result_state_mut(&mut self) -> &mut ModuleBuildResultState {
-    unreachable!()
+  fn build_result_mut(&mut self) -> &mut ModuleBuildResultState {
+    &mut self.build_result
   }
 
   fn source_types(&self, _module_graph: &ModuleGraph) -> &[SourceType] {

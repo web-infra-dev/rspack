@@ -196,20 +196,19 @@ impl Module for LazyCompilationProxyModule {
 
   fn build_cache_etag(&self, options: &CompilerOptions) -> Option<Etag> {
     let mut hasher = RspackHasher::new(&HashFunction::Xxhash64);
-    self.client.hash(&mut hasher);
-    self.active.hash(&mut hasher);
-    if self.active {
-      self.dep_options.hash_for_cache(&mut hasher);
-    } else {
+    std::hash::Hash::hash(&(&self.client, self.active), &mut hasher);
+    if !self.active {
       let closure_library = has_closure_library(&options.output);
-      closure_library.hash(&mut hasher);
+      std::hash::Hash::hash(&closure_library, &mut hasher);
       if closure_library {
-        self.layer.hash(&mut hasher);
-        self.reserved_externals.hash(&mut hasher);
-        for externals in self.other_layer_externals() {
-          externals.layer.hash(&mut hasher);
-          externals.requests.hash(&mut hasher);
-        }
+        let layer_externals: Vec<_> = self
+          .other_layer_externals()
+          .map(|externals| (&externals.layer, &externals.requests))
+          .collect();
+        std::hash::Hash::hash(
+          &(&self.layer, &self.reserved_externals, &layer_externals),
+          &mut hasher,
+        );
       }
     }
     Some(Etag::from(format!("{:016x}", hasher.finish())))
@@ -218,8 +217,8 @@ impl Module for LazyCompilationProxyModule {
   async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {
     Ok(
       context.force_build
-        || self.need_build.load(std::sync::atomic::Ordering::Relaxed)
-        || (self.active && !self.dep_options.diagnostics.is_empty()),
+        || self.active
+        || self.need_build.load(std::sync::atomic::Ordering::Relaxed),
     )
   }
 
