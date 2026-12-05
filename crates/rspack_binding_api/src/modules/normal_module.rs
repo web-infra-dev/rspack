@@ -59,8 +59,13 @@ pub fn normal_module_get_raw_request<'env>(
 pub fn normal_module_get_resource_resolve_data(
   module: Object<'_>,
 ) -> Result<ReadonlyResourceDataWrapper> {
-  let module = unsafe { ModuleHandle::from_napi_ref(module.value().env, module.raw())? };
-  module.with_normal(|module| Ok(module.resource_resolved_data().clone().into()))
+  let handle = unsafe { ModuleHandle::from_napi_ref(module.value().env, module.raw())? };
+  handle.with_normal(|module| {
+    Ok(ReadonlyResourceDataWrapper::new(
+      module.resource_resolved_data().clone(),
+      handle.compiler_id,
+    ))
+  })
 }
 
 #[napi(ts_args_type = "module: Module")]
