@@ -577,9 +577,10 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       .cloned()
       .collect::<Vec<_>>();
     self.render_ordered_css_sources(&mut walker, &mut builder, &render_conditions)?;
-    Ok(json_stringify_str(
-      &builder.into_css_text(self.module.build_result().source_map_kind),
-    ))
+    Ok(json_stringify_str(&builder.into_css_text(
+      self.module.build_result().source_map_kind,
+      &self.generate_context.compilation.options.context,
+    )))
   }
 
   fn render_ordered_css_sources(
@@ -630,8 +631,10 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       render_conditions,
       self.css_build_info.has_charset,
     );
-    let css_text =
-      json_stringify_str(&builder.into_css_text(self.module.build_result().source_map_kind));
+    let css_text = json_stringify_str(&builder.into_css_text(
+      self.module.build_result().source_map_kind,
+      &self.generate_context.compilation.options.context,
+    ));
     let css_expression = RUNTIME_PUBLIC_PATH_MATCHER.replace_with(&css_text, || {
       let public_path = self
         .generate_context
@@ -649,7 +652,6 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     CssSourceBuilder::new(
       with_charset,
       !self.module.build_result().source_map_kind.no_sources(),
-      self.generate_context.compilation.options.context.clone(),
     )
   }
 

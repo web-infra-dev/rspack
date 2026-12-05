@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use rspack_core::{
   BoxDependency, ContextDependency, ContextMode, ContextOptions, DependencyCategory,
-  JavascriptParserUrl, RuntimeGlobals, RuntimeRequirementsDependency, get_context,
+  JavascriptParserUrl, RuntimeGlobals, RuntimeRequirementsDependency,
 };
 use rspack_util::{SpanExt, swc::AstSubRangeExt};
 use swc_next_ecma_ast::{
@@ -207,8 +207,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for URLPlugin {
       exclude: magic_comment_options.get_exclude(),
       category: DependencyCategory::Url,
       request,
-      context: get_context(parser.resource_data).to_string(),
-      compiler_context: parser.compiler_options.context.clone(),
       replaces: result.replaces,
       start: expr.span(ast).real_lo(),
       end: expr.span(ast).real_hi(),
