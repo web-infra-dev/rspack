@@ -517,7 +517,7 @@ module.exports = "data:,";
     let request = if !resolved_loaders.is_empty() {
       let s = resolved_loaders
         .iter()
-        .map(|i| i.loader.identifier().as_str())
+        .map(|i| i.loader.request())
         .collect::<Vec<_>>()
         .join("!");
       format!("{s}!{}", resource_data.resource())
@@ -733,11 +733,11 @@ fn stringify_resolved_loaders_and_resource<'a>(
   if !loaders.is_empty() {
     let mut s = String::new();
     for resolved in loaders {
-      let identifier = resolved.loader.identifier();
-      if let Some((_type, ident)) = identifier.split_once('|') {
+      let request = resolved.loader.request();
+      if let Some((_type, ident)) = request.split_once('|') {
         s.push_str(ident);
       } else {
-        s.push_str(identifier.as_str());
+        s.push_str(&request);
       }
       s.push('!');
     }

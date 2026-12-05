@@ -1,4 +1,5 @@
 use std::{
+  borrow::Cow,
   fmt::Display,
   ops::Deref,
   sync::{
@@ -10,7 +11,6 @@ use std::{
 use async_trait::async_trait;
 use derive_more::Debug;
 use rspack_cacheable::cacheable_dyn;
-use rspack_collections::Identifier;
 use rspack_error::Result;
 use rspack_hash::RspackHasher;
 use rspack_paths::{InternedPath, Utf8Path, Utf8PathBuf};
@@ -26,10 +26,10 @@ pub enum LoaderExecutionKind {
 
 #[derive(Debug)]
 pub struct LoaderItem<Context: Send> {
-  #[debug("{}", loader.identifier())]
+  #[debug("{}", loader.request())]
   loader: Arc<dyn Loader<Context>>,
-  /// Loader identifier
-  request: Identifier,
+  /// Loader request
+  request: String,
   /// An absolute path or a virtual path for represent the loader.
   /// The absolute path is used to represent a loader stayed on the JS side.
   /// `$` split chain may be used to represent a composed loader chain from the JS side.
@@ -71,8 +71,8 @@ impl<C: Send> LoaderItem<C> {
   }
 
   #[inline]
-  pub fn request(&self) -> Identifier {
-    self.request
+  pub fn request(&self) -> &str {
+    &self.request
   }
 
   #[inline]
@@ -223,7 +223,7 @@ impl<C: Send> LoaderItem<C> {
 
 impl<C: Send> Display for LoaderItem<C> {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    write!(f, "{}", self.loader.identifier())
+    write!(f, "{}", self.request)
   }
 }
 
@@ -275,8 +275,8 @@ pub trait Loader<Context = ()>: Send + Sync
 where
   Context: Send,
 {
-  /// Returns the unique identifier for this loader
-  fn identifier(&self) -> Identifier;
+  /// Returns the request string for this loader
+  fn request(&self) -> Cow<'_, str>;
 
   async fn run(&self, loader_context: &mut LoaderContext<Context>) -> Result<()> {
     // If loader does not implement normal stage,
@@ -323,45 +323,22 @@ impl<C: Send> From<Arc<dyn Loader<C>>> for LoaderItem<C> {
 
 impl<C: Send> LoaderItem<C> {
   pub(crate) fn new(loader: Arc<dyn Loader<C>>, metadata: Option<Arc<LoaderMetadata>>) -> Self {
-    let ident = &**loader.identifier();
+    let request = loader.request().into_owned();
     let execution_kind = loader.execution_kind();
-    if let Some(r#type) = loader.r#type() {
-      let ResourceParsedData {
-        path,
-        query,
-        fragment,
-      } = parse_resource(ident);
-      let ty = r#type.to_string();
-      return Self {
-        loader,
-        request: ident.into(),
-        path,
-        query,
-        fragment,
-        data: serde_json::Value::Null,
-        r#type: ty,
-        metadata,
-        execution_kind,
-        pitch_executed: AtomicBool::new(false),
-        normal_executed: AtomicBool::new(false),
-        filter_matched: AtomicBool::new(false),
-        finish_called: AtomicBool::new(false),
-      };
-    }
-    let ident = loader.identifier();
     let ResourceParsedData {
       path,
       query,
       fragment,
-    } = parse_resource(&ident);
+    } = parse_resource(&request);
+    let r#type = loader.r#type().map_or_default(str::to_owned);
     Self {
       loader,
-      request: ident,
+      request,
       path,
       query,
       fragment,
       data: serde_json::Value::Null,
-      r#type: String::default(),
+      r#type,
       metadata,
       execution_kind,
       pitch_executed: AtomicBool::new(false),
@@ -393,10 +370,9 @@ pub fn parse_resource(resource: &str) -> ResourceParsedData {
 
 #[cfg(test)]
 pub(crate) mod test {
-  use std::{path::PathBuf, sync::Arc};
+  use std::{borrow::Cow, path::PathBuf, sync::Arc};
 
   use rspack_cacheable::{cacheable, cacheable_dyn};
-  use rspack_collections::Identifier;
 
   use super::{Loader, LoaderItem};
 
@@ -406,7 +382,7 @@ pub(crate) mod test {
   #[cacheable_dyn]
   #[async_trait::async_trait]
   impl Loader<()> for Custom {
-    fn identifier(&self) -> Identifier {
+    fn request(&self) -> Cow<'_, str> {
       "/rspack/custom-loader-1/index.js?foo=1#baz".into()
     }
   }
@@ -417,7 +393,7 @@ pub(crate) mod test {
   #[cacheable_dyn]
   #[async_trait::async_trait]
   impl Loader<()> for Custom2 {
-    fn identifier(&self) -> Identifier {
+    fn request(&self) -> Cow<'_, str> {
       "/rspack/custom-loader-2/index.js?bar=2#baz".into()
     }
   }
@@ -428,7 +404,7 @@ pub(crate) mod test {
   #[cacheable_dyn]
   #[async_trait::async_trait]
   impl Loader<()> for Builtin {
-    fn identifier(&self) -> Identifier {
+    fn request(&self) -> Cow<'_, str> {
       "builtin:test-loader".into()
     }
   }
@@ -439,7 +415,7 @@ pub(crate) mod test {
   #[cacheable_dyn]
   #[async_trait::async_trait]
   impl Loader<()> for PosixNonLenBlankUnicode {
-    fn identifier(&self) -> Identifier {
+    fn request(&self) -> Cow<'_, str> {
       "/a/b/c.js?{\"c\": \"\u{200b}#foo\"}".into()
     }
   }
@@ -449,7 +425,7 @@ pub(crate) mod test {
   #[cacheable_dyn]
   #[async_trait::async_trait]
   impl Loader<()> for WinNonLenBlankUnicode {
-    fn identifier(&self) -> Identifier {
+    fn request(&self) -> Cow<'_, str> {
       "\\a\\b\\c.js?{\"c\": \"\u{200b}#foo\"}".into()
     }
   }

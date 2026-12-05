@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize, Serializer, ser::SerializeMap};
 
 use crate::{
   constants::LAYERS_NAMES,
-  loaders::action_entry_loader::{ACTION_ENTRY_LOADER_IDENTIFIER, parse_action_entries},
+  loaders::action_entry_loader::{ACTION_ENTRY_LOADER_REQUEST, parse_action_entries},
   plugin_state::{PluginState, ServerEntryState},
   utils::{ChunkModules, get_module_resource},
 };
@@ -130,7 +130,7 @@ fn build_server_manifest_per_entry(
       };
 
       let request = normal_module.request();
-      if !request.starts_with(ACTION_ENTRY_LOADER_IDENTIFIER) {
+      if !request.starts_with(ACTION_ENTRY_LOADER_REQUEST) {
         return Ok(());
       }
 

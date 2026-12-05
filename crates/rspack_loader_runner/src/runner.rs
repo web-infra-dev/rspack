@@ -339,10 +339,9 @@ impl<Context: Send> LoaderResult<Context> {
 
 #[cfg(test)]
 mod test {
-  use std::{cell::RefCell, sync::Arc};
+  use std::{borrow::Cow, cell::RefCell, sync::Arc};
 
   use rspack_cacheable::{cacheable, cacheable_dyn};
-  use rspack_collections::Identifier;
   use rspack_error::{Diagnostic, Result};
   use rspack_fs::{NativeFileSystem, ReadableFileSystem};
   use rspack_sources::SourceMap;
@@ -387,7 +386,7 @@ mod test {
     #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Pitching {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/pitching-loader1".into()
       }
 
@@ -403,7 +402,7 @@ mod test {
     #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Pitching2 {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/pitching-loader2".into()
       }
 
@@ -419,7 +418,7 @@ mod test {
     #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/normal-loader1".into()
       }
 
@@ -435,7 +434,7 @@ mod test {
     #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal2 {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/normal-loader2".into()
       }
 
@@ -451,7 +450,7 @@ mod test {
     #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for PitchNormalBase {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/pitch-normal-base-loader".into()
       }
 
@@ -472,7 +471,7 @@ mod test {
     #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for PitchNormal {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/pitch-normal-loader".into()
       }
 
@@ -494,7 +493,7 @@ mod test {
     #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for PitchNormal2 {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/pitch-normal-2-loader".into()
       }
 
@@ -574,7 +573,7 @@ mod test {
     #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/normal-loader1".into()
       }
 
@@ -597,7 +596,7 @@ mod test {
     #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal2 {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/normal-loader2".into()
       }
 
@@ -634,7 +633,7 @@ mod test {
     #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/normal-loader1".into()
       }
 
@@ -653,7 +652,7 @@ mod test {
     #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal2 {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/normal-loader2".into()
       }
 

@@ -5,38 +5,48 @@ use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{AsOption, AsRefStr},
 };
-use rspack_collections::Identifier;
 use rspack_core::{
   BoxLoader, Context, Loader, LoaderExecutionKind, ModuleFactoryCreateData, ModuleRuleUseLoader,
   NormalModuleFactoryResolveLoader, ResolveResult, Resolver, Resource, RunnerContext,
 };
 use rspack_error::Result;
 use rspack_hook::plugin_hook;
-use rspack_paths::{InternedPath, Utf8Path};
+use rspack_paths::{AssertUtf8, InternedPath, Utf8Path};
 use rspack_util::identifier::split_at_query_mark;
 
 use super::{JsLoaderRspackPlugin, JsLoaderRspackPluginInner};
 
 #[cacheable]
 #[derive(Debug)]
-pub struct JsLoader(
-  pub Identifier,
-  /* LoaderType */ #[cacheable(with=AsOption<AsRefStr>)] pub Option<Cow<'static, str>>,
-  pub Vec<InternedPath>,
-);
+pub struct JsLoader {
+  path: InternedPath,
+  query: Option<Box<str>>,
+  #[cacheable(with=AsOption<AsRefStr>)]
+  r#type: Option<Cow<'static, str>>,
+  build_dependencies: Vec<InternedPath>,
+}
 
 #[cacheable_dyn]
 impl Loader<RunnerContext> for JsLoader {
-  fn identifier(&self) -> Identifier {
-    self.0
+  fn request(&self) -> Cow<'_, str> {
+    let path = self.path.as_path().assert_utf8().as_str();
+    match self.query.as_deref() {
+      Some(query) => {
+        let mut request = String::with_capacity(path.len() + query.len());
+        request.push_str(path);
+        request.push_str(query);
+        Cow::Owned(request)
+      }
+      None => Cow::Borrowed(path),
+    }
   }
 
   fn r#type(&self) -> Option<&str> {
-    self.1.as_deref()
+    self.r#type.as_deref()
   }
 
   fn build_dependencies(&self) -> &[InternedPath] {
-    &self.2
+    &self.build_dependencies
   }
 
   fn execution_kind(&self) -> LoaderExecutionKind {
@@ -46,22 +56,22 @@ impl Loader<RunnerContext> for JsLoader {
 
 #[cfg(feature = "test-loader")]
 pub fn get_builtin_test_loader(builtin: &str) -> Option<BoxLoader> {
-  if builtin.starts_with(rspack_loader_testing::SIMPLE_ASYNC_LOADER_IDENTIFIER) {
+  if builtin.starts_with(rspack_loader_testing::SIMPLE_ASYNC_LOADER_REQUEST) {
     return Some(Arc::new(rspack_loader_testing::SimpleAsyncLoader));
   }
-  if builtin.starts_with(rspack_loader_testing::SIMPLE_LOADER_IDENTIFIER) {
+  if builtin.starts_with(rspack_loader_testing::SIMPLE_LOADER_REQUEST) {
     return Some(Arc::new(rspack_loader_testing::SimpleLoader));
   }
-  if builtin.starts_with(rspack_loader_testing::PITCHING_LOADER_IDENTIFIER) {
+  if builtin.starts_with(rspack_loader_testing::PITCHING_LOADER_REQUEST) {
     return Some(Arc::new(rspack_loader_testing::PitchingLoader));
   }
-  if builtin.starts_with(rspack_loader_testing::PASS_THROUGH_LOADER_IDENTIFIER) {
+  if builtin.starts_with(rspack_loader_testing::PASS_THROUGH_LOADER_REQUEST) {
     return Some(Arc::new(rspack_loader_testing::PassthroughLoader));
   }
-  if builtin.starts_with(rspack_loader_testing::NO_PASS_THROUGH_LOADER_IDENTIFIER) {
+  if builtin.starts_with(rspack_loader_testing::NO_PASS_THROUGH_LOADER_REQUEST) {
     return Some(Arc::new(rspack_loader_testing::NoPassthroughLoader));
   }
-  if builtin.starts_with(rspack_loader_testing::DEPENDENCY_LOADER_IDENTIFIER) {
+  if builtin.starts_with(rspack_loader_testing::DEPENDENCY_LOADER_REQUEST) {
     return Some(Arc::new(rspack_loader_testing::DependencyLoader));
   }
   None
@@ -128,32 +138,37 @@ pub(crate) async fn resolve_loader(
         })
       };
       #[cfg(windows)]
-      let stripped_path = {
+      let loader_path = {
         // Node's module loader may interpret a namespaced drive path as only
         // its drive component. Filesystem access and cache versioning above
         // still use the original namespaced path.
-        rspack_paths::strip_dos_device_path_prefix(path)
+        let stripped = rspack_paths::strip_dos_device_path_prefix(path);
+        InternedPath::from(&*stripped)
       };
-      #[cfg(windows)]
-      let path = stripped_path.as_ref();
+      #[cfg(not(windows))]
+      let loader_path = build_dependencies
+        .first()
+        .cloned()
+        .unwrap_or_else(|| InternedPath::from(path));
 
       // favor explicit loader query over aliased query, see webpack issue-3320
-      let identifier = if let Some(rest) = rest
+      let query = if let Some(rest) = rest
         && !rest.is_empty()
       {
-        concat_string!(path, rest).into()
+        Some(rest.into())
       } else if !query.is_empty() {
-        concat_string!(path, query).into()
-      } else if let Some(ident) = &l.ident {
-        concat_string!(path, "??", ident.as_str()).into()
+        Some(query.into())
       } else {
-        path.into()
+        l.ident
+          .as_ref()
+          .map(|ident| concat_string!("??", ident.as_str()).into_boxed_str())
       };
-      Ok(Some(Arc::new(JsLoader(
-        identifier,
+      Ok(Some(Arc::new(JsLoader {
+        path: loader_path,
+        query,
         r#type,
         build_dependencies,
-      ))))
+      })))
     }
     ResolveResult::Ignored => Ok(None),
   }

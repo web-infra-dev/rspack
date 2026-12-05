@@ -7,7 +7,10 @@ use std::{
 };
 
 use derive_more::Debug;
-use rspack_cacheable::{cacheable, cacheable_dyn, with::As};
+use rspack_cacheable::{
+  cacheable, cacheable_dyn,
+  with::{As, Skip},
+};
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_error::{Diagnosable, Diagnostic, Result, error};
 use rspack_fs::ReadableFileSystem;
@@ -112,6 +115,7 @@ pub struct NormalModule {
   /// Loaders for the module
   #[debug(skip)]
   loaders: Vec<BoxLoader>,
+  #[cacheable(with=Skip)]
   loader_metadata: Option<LoaderMetadataList>,
 
   /// Matched rule effects used to resolve parser, generator, and resolve options.
@@ -127,7 +131,7 @@ pub struct NormalModule {
   factory_meta: FactoryMetaStore,
   build_result: ModuleBuildResultState,
   /// A seal-stage override, excluded from reusable build state.
-  #[cacheable(with=rspack_cacheable::with::Skip)]
+  #[cacheable(with=Skip)]
   asset_filename_override: std::sync::RwLock<Option<crate::Filename>>,
 }
 
@@ -422,7 +426,7 @@ impl Module for NormalModule {
     perfetto.process_name = "Rspack Build Detail",
     module.resource = self.resource_resolved_data().resource(),
     module.identifier = self.identifier().as_str(),
-    module.loaders = ?self.loaders.iter().map(|l| l.identifier().as_str()).collect::<Vec<_>>())
+    module.loaders = ?self.loaders.iter().map(|l| l.request()).collect::<Vec<_>>())
   )]
   async fn build(
     mut self: Box<Self>,
@@ -470,7 +474,7 @@ impl Module for NormalModule {
     let loader_cache = build_context.loader_cache.upgrade();
     let (loader_result, err) = run_loaders(
       self.loaders.clone(),
-      self.loader_metadata.clone(),
+      self.loader_metadata.take(),
       self.resource_data.clone(),
       Some(plugin.clone()),
       RunnerContext {

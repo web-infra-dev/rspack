@@ -1694,7 +1694,7 @@ pub struct FuncUseCtx {
 
 #[derive(Debug)]
 pub struct ModuleRuleUseLoaderInner {
-  /// Loader identifier with query and fragments
+  /// Loader request with query and fragments
   /// Loader ident or query will be appended if it exists.
   pub loader: String,
   /// Loader options

@@ -106,7 +106,7 @@ impl ModuleParseError {
         let s = loaders
           .iter()
           .map(|l| {
-            let l = l.identifier().to_string();
+            let l = l.request();
             format!("\n * {l}")
           })
           .join("");
