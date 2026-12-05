@@ -1,5 +1,3 @@
-mod legacy;
-
 use std::{
   borrow::Cow,
   path::Path,
@@ -21,12 +19,14 @@ use crate::{
   time::{FileTime, ReportedBaseline},
 };
 
+#[cfg(feature = "testing")]
 #[derive(Clone, Default)]
 pub struct DirectorySubscriptions {
   pub explicit: bool,
   pub parent: Option<InternedPath>,
 }
 
+#[cfg(feature = "testing")]
 pub trait ContextLookup {
   fn subscriptions(&self, path: &InternedPath) -> DirectorySubscriptions;
   fn logical_directories(&self, path: &InternedPath) -> Vec<InternedPath> {
@@ -64,21 +64,6 @@ pub(crate) fn os_dir_path(path: &Path) -> Cow<'_, Path> {
   Cow::Borrowed(path)
 }
 
-pub(crate) enum MemberRemoval {
-  /// Remove member completely (deleted from disk or unregistered below unwatched context).
-  Clear { record_removed_time: bool },
-  /// Keep `files` record because the path itself remains registered.
-  KeepRegisteredFile,
-  /// Detach parent context link from a still-explicitly-watched directory.
-  DetachParentContext,
-}
-
-#[derive(Default)]
-pub(crate) struct RemovedMembers {
-  pub file: bool,
-  pub directory: bool,
-}
-
 pub(crate) struct FileAttachOutcome {
   pub dir: InternedPath,
   pub needs_initial_scan: bool,
@@ -100,13 +85,9 @@ pub(crate) struct DirAttachOutcome {
 pub struct WatcherManager {
   pub directories: Arc<InternedPathDashMap<DirectoryWatcher>>,
   ancestor_dw_counts: RwLock<FxHashMap<InternedPath, usize>>,
-  #[allow(dead_code)]
   pub(crate) absent_dws: InternedPathDashSet,
-  #[allow(dead_code)]
   pub(crate) ignored: Arc<IgnoredMatcher>,
-  #[allow(dead_code)]
   pub(crate) follow_symlinks: bool,
-  #[allow(dead_code)]
   pub(crate) closed: Arc<AtomicBool>,
 }
 
@@ -202,13 +183,41 @@ impl WatcherManager {
   }
 }
 
-/// Autonomous lifecycle APIs staged for PR C-3 (`scan/`) and PR C-4 (`events.rs` + `FsWatcher`).
-#[allow(dead_code)]
 impl WatcherManager {
   #[cfg(feature = "testing")]
   pub(crate) fn with_follow_symlinks(mut self, follow_symlinks: bool) -> Self {
     self.follow_symlinks = follow_symlinks;
     self
+  }
+
+  #[cfg(feature = "testing")]
+  pub fn unwatch_file(&self, path: &InternedPath, kind: WatcherSubKind) {
+    if let Some(dir) = DirectoryWatcher::owner(path) {
+      self.update_watcher(&dir, |watcher| {
+        watcher.remove_subscription(path, kind, path)
+      });
+    }
+  }
+
+  #[cfg(feature = "testing")]
+  pub fn watch_directory(&self, dir: &InternedPath, start_time: u64) -> InternedPath {
+    let norm = normalize_dir_path(dir);
+    let mut watcher = self.watcher_mut(&norm);
+    watcher.add_subscription(&norm, WatcherSubKind::Directory, dir, start_time);
+    watcher.set_nested_watching(true);
+    watcher.exists_on_disk = os_dir_path(&norm).is_dir();
+    norm
+  }
+
+  #[cfg(feature = "testing")]
+  pub fn unwatch_directory(&self, dir: &InternedPath) {
+    self.update_watcher(dir, |watcher| {
+      let watcher_path = watcher.path.clone();
+      watcher.remove_subscription(&watcher_path, WatcherSubKind::Directory, dir);
+      if !watcher.is_active_directory() {
+        watcher.set_nested_watching(false);
+      }
+    });
   }
 
   pub(crate) fn is_closed(&self) -> bool {
@@ -310,10 +319,6 @@ impl WatcherManager {
       self.absent_dws.remove(&dir);
       self.detach_parent_watch(&dir);
     }
-  }
-
-  pub(crate) fn register_directory(&self, dir: &InternedPath, start_time: u64) -> InternedPath {
-    self.attach_directory(dir, start_time).norm
   }
 
   pub(crate) fn attach_directory(&self, dir: &InternedPath, start_time: u64) -> DirAttachOutcome {
@@ -764,6 +769,7 @@ impl WatcherManager {
     })
   }
 
+  #[cfg(feature = "testing")]
   pub fn watch_file(
     &self,
     path: &InternedPath,
@@ -772,14 +778,9 @@ impl WatcherManager {
   ) -> Option<InternedPath> {
     self.attach_file(path, kind, start_time).map(|o| o.dir)
   }
-
-  pub(crate) fn is_explicit_context(&self, path: &InternedPath) -> bool {
-    self
-      .get(path)
-      .is_some_and(|watcher| watcher.has_explicit_directory_sub())
-  }
 }
 
+#[cfg(feature = "testing")]
 impl ContextLookup for WatcherManager {
   fn subscriptions(&self, path: &InternedPath) -> DirectorySubscriptions {
     self
