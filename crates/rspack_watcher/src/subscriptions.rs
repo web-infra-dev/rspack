@@ -380,10 +380,7 @@ pub(crate) fn collect_time_info_entries(
 
   for entry in manager.directories.iter() {
     let dw = entry.value();
-    let mut local_safe_time = dw.last_watch_event;
-    for &removed_at in dw.removed_times.values() {
-      local_safe_time = local_safe_time.max(removed_at);
-    }
+    let mut local_safe_time = dw.latest_directory_event_time();
 
     let mut exported_files = InternedPathSet::default();
     for (path, rec) in &dw.files {

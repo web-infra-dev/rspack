@@ -518,3 +518,160 @@ async fn recovery_scan_does_not_remove_file_created_and_subscribed_during_scan()
     "subsequent deletion of generated/new.js must emit Remove: {delete_events:?}"
   );
 }
+
+#[tokio::test]
+async fn first_directory_subscription_catches_pre_register_sibling_removal() {
+  let aged = SystemTime::now() - Duration::from_secs(60);
+
+  for remove_empty_subdir in [false, true] {
+    let tmp = tempfile::tempdir().expect("create tempdir");
+    let root = tmp.path().canonicalize().expect("canonicalize tempdir");
+    let templates = root.join("templates");
+    let keep = templates.join("keep.txt");
+    let template_file = templates.join("a.html");
+    let empty_subdir = templates.join("sub");
+    fs::create_dir(&templates).expect("create templates");
+    write_with_mtime(&keep, "keep", aged);
+    if remove_empty_subdir {
+      fs::create_dir(&empty_subdir).expect("create templates/sub");
+    } else {
+      write_with_mtime(&template_file, "<a>hello</a>", aged);
+    }
+
+    let harness = ScanHarness::new(FsWatcherIgnored::None, false);
+    let templates_p = intern(&templates);
+    let keep_p = intern(&keep);
+    let initial = harness
+      .update(
+        (vec![keep_p], vec![]),
+        (vec![], vec![]),
+        (vec![], vec![]),
+        aged,
+      )
+      .await
+      .expect("register keep.txt");
+    let _ = harness
+      .scan_directory_tree(initial.dirs_to_scan, true, None)
+      .await;
+
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    let round2_start = SystemTime::now();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    if remove_empty_subdir {
+      fs::remove_dir(&empty_subdir).expect("remove templates/sub");
+    } else {
+      fs::remove_file(&template_file).expect("remove templates/a.html");
+    }
+    let _ = harness.scan_directory(&templates_p, false).await;
+
+    harness.reset();
+    let attach = harness
+      .update(
+        (vec![], vec![]),
+        (vec![templates_p.clone()], vec![]),
+        (vec![], vec![]),
+        round2_start,
+      )
+      .await
+      .expect("attach templates directory");
+    assert!(
+      attach
+        .attach_events
+        .iter()
+        .any(|(path, kind)| path == &templates_p && *kind == FsEventKind::Change),
+      "first directory subscription must emit Change after pre-register removal (remove_empty_subdir={remove_empty_subdir}): {:?}",
+      attach.attach_events
+    );
+  }
+}
+
+#[tokio::test]
+async fn bulk_removal_eviction_still_reports_pre_register_file_removal() {
+  let aged = SystemTime::now() - Duration::from_secs(60);
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp.path().canonicalize().expect("canonicalize tempdir");
+  let dir = root.join("dir");
+  let keep = dir.join("keep.txt");
+  let target = dir.join("target.txt");
+  let never = dir.join("never-existed.txt");
+  fs::create_dir(&dir).expect("create dir");
+  write_with_mtime(&keep, "keep", aged);
+  write_with_mtime(&target, "target", aged);
+  let extras: Vec<_> = (0..1024)
+    .map(|idx| {
+      let path = dir.join(format!("extra-{idx}.txt"));
+      write_with_mtime(&path, "extra", aged);
+      path
+    })
+    .collect();
+
+  let harness = ScanHarness::new(FsWatcherIgnored::None, false);
+  let dir_p = intern(&dir);
+  let keep_p = intern(&keep);
+  let target_p = intern(&target);
+  let never_p = intern(&never);
+  let initial = harness
+    .update(
+      (vec![keep_p], vec![]),
+      (vec![], vec![]),
+      (vec![], vec![]),
+      aged,
+    )
+    .await
+    .expect("register keep.txt");
+  let _ = harness
+    .scan_directory_tree(initial.dirs_to_scan, true, None)
+    .await;
+
+  tokio::time::sleep(Duration::from_millis(40)).await;
+  let round2_start = SystemTime::now();
+  tokio::time::sleep(Duration::from_millis(20)).await;
+
+  fs::remove_file(&target).expect("remove target.txt");
+  for extra in &extras {
+    fs::remove_file(extra).expect("remove extra sibling");
+  }
+  let _ = harness.scan_directory(&dir_p, false).await;
+
+  harness.reset();
+  let round2 = harness
+    .update(
+      (vec![target_p.clone()], vec![]),
+      (vec![], vec![]),
+      (vec![], vec![]),
+      round2_start,
+    )
+    .await
+    .expect("attach target.txt after bulk eviction");
+  assert!(
+    round2
+      .attach_events
+      .iter()
+      .any(|(path, kind)| path == &target_p && *kind == FsEventKind::Remove),
+    "first file subscription must still emit Remove after removed_times eviction: {:?}",
+    round2.attach_events
+  );
+
+  tokio::time::sleep(Duration::from_millis(40)).await;
+  let round3_start = SystemTime::now();
+  tokio::time::sleep(Duration::from_millis(10)).await;
+  harness.reset();
+  let round3 = harness
+    .update(
+      (vec![never_p.clone()], vec![]),
+      (vec![], vec![]),
+      (vec![], vec![]),
+      round3_start,
+    )
+    .await
+    .expect("attach never-existed.txt in later round");
+  assert!(
+    !round3
+      .attach_events
+      .iter()
+      .any(|(path, kind)| path == &never_p && *kind == FsEventKind::Remove),
+    "later build after eviction must not emit spurious Remove for nonexistent file: {:?}",
+    round3.attach_events
+  );
+}

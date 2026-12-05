@@ -51,6 +51,7 @@ pub struct DirectoryWatcher {
   pub directories: InternedPathSet,
   pub directory_safe_times: InternedPathMap<u64>,
   pub removed_times: InternedPathMap<u64>,
+  pub(crate) removed_evicted_until: u64,
   pub watchers: InternedPathMap<Vec<WatcherSubscription>>,
   pub nested_watching: bool,
   pub exists_on_disk: bool,
@@ -81,6 +82,7 @@ impl DirectoryWatcher {
       directories: Default::default(),
       directory_safe_times: Default::default(),
       removed_times: Default::default(),
+      removed_evicted_until: 0,
       watchers: Default::default(),
       nested_watching: false,
       last_watch_event: 0,
@@ -189,6 +191,13 @@ impl DirectoryWatcher {
     !self.watchers.is_empty()
       || self.parent_context.is_some()
       || !self.parent_watch_targets.is_empty()
+  }
+
+  pub(crate) fn latest_directory_event_time(&self) -> u64 {
+    self.removed_times.values().copied().fold(
+      self.last_watch_event.max(self.removed_evicted_until),
+      u64::max,
+    )
   }
 
   pub(crate) fn is_unused(&self) -> bool {
@@ -414,13 +423,22 @@ impl DirectoryWatcher {
         record.clear_present();
       });
     }
-    if had_record && !initial {
+    if (had_record || was_dir) && !initial {
       let now = current_time();
       if self.removed_times.len() >= 1024 {
-        self
-          .removed_times
-          .retain(|_, &mut recorded_at| recorded_at >= now.saturating_sub(600_000));
+        let cutoff = now.saturating_sub(600_000);
+        self.removed_times.retain(|_, &mut recorded_at| {
+          if recorded_at >= cutoff {
+            true
+          } else {
+            self.removed_evicted_until = self.removed_evicted_until.max(recorded_at);
+            false
+          }
+        });
         if self.removed_times.len() >= 1024 {
+          for &recorded_at in self.removed_times.values() {
+            self.removed_evicted_until = self.removed_evicted_until.max(recorded_at);
+          }
           self.removed_times.clear();
         }
       }
@@ -445,6 +463,7 @@ impl DirectoryWatcher {
     self.directory_safe_times.clear();
     self.context_files.clear();
     self.removed_times.clear();
+    self.removed_evicted_until = 0;
     self.initial_scan_removed.clear();
     removed_dirs
   }
@@ -462,6 +481,7 @@ impl DirectoryWatcher {
     self.directory_safe_times.clear();
     self.context_files.clear();
     self.removed_times.clear();
+    self.removed_evicted_until = 0;
     self.initial_scan_removed.clear();
     self.initial_scan = false;
     self.initial_scan_finished = current_time();
@@ -495,6 +515,7 @@ impl DirectoryWatcher {
     self.directories.clear();
     self.directory_safe_times.clear();
     self.removed_times.clear();
+    self.removed_evicted_until = 0;
     self.initial_scan_removed.clear();
     self.last_watch_event = 0;
     self.cancel_scan();
@@ -650,6 +671,7 @@ impl DirectoryWatcher {
     }
     if !self.is_scanning() && !self.directories.contains(&norm) {
       let missing_on_attach = start_time <= self.initial_scan_finished
+        || start_time <= self.removed_evicted_until
         || self
           .removed_times
           .get(&norm)
@@ -696,7 +718,7 @@ impl DirectoryWatcher {
         }
       }
     }
-    if events.is_empty() && self.last_watch_event >= start_time {
+    if events.is_empty() && self.latest_directory_event_time() >= start_time {
       events.push((self.path.clone(), FsEventKind::Change));
     }
     events
