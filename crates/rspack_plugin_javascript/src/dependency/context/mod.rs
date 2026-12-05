@@ -1,7 +1,6 @@
 use rspack_core::{
   ContextDependency, ContextMode, ContextModulePattern, ContextOptions, DependencyRange,
   GroupOptions, ReferencedSpecifier, ResourceIdentifier, TemplateContext, TemplateReplaceSource,
-  context_identifier,
 };
 
 mod amd_require_context_dependency;
@@ -37,9 +36,7 @@ fn create_resource_identifier_for_context_dependency(
   context: Option<&str>,
   options: &ContextOptions,
 ) -> ResourceIdentifier {
-  let context = context
-    .and_then(|context| context_identifier(&options.compiler_context, context))
-    .unwrap_or_default();
+  let context = context.unwrap_or_default();
   let request = &options.request;
   let recursive = options.recursive.to_string();
   let pattern = match &options.pattern {
@@ -68,19 +65,24 @@ fn create_resource_identifier_for_context_dependency(
           .join(", ")
       )
     });
-  let glob_import = options
-    .glob_import
-    .as_ref()
-    .map_or_default(|import| format!("globImport: {import}"));
-  let glob_exhaustive = if options.glob_exhaustive {
-    "globExhaustive"
-  } else {
-    ""
-  };
-  let glob_case_sensitive = if options.glob_case_sensitive {
-    ""
-  } else {
-    " globCaseInsensitive"
+  let (glob_import, glob_exhaustive, glob_case_sensitive) = match options.glob.as_deref() {
+    Some(glob) => (
+      glob
+        .import
+        .as_ref()
+        .map_or_default(|import| format!("globImport: {import}")),
+      if glob.exhaustive {
+        "globExhaustive"
+      } else {
+        ""
+      },
+      if glob.case_sensitive {
+        ""
+      } else {
+        " globCaseInsensitive"
+      },
+    ),
+    None => (String::new(), "", ""),
   };
   let mut group_options = String::new();
 

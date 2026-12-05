@@ -16,7 +16,7 @@ use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
 use super::dll_entry_dependency::DllEntryDependency;
 
 #[cacheable]
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct DllModule {
   // TODO: it should be set to EntryDependency.loc
   name: String,
@@ -41,9 +41,10 @@ impl DllModule {
 
     Self {
       name: name.clone(),
+      factory_meta: Default::default(),
+      build_result: Default::default(),
       entries: entries.clone(),
       context: context.clone(),
-      ..Default::default()
     }
   }
 }

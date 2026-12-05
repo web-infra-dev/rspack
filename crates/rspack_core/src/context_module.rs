@@ -162,6 +162,19 @@ impl From<Option<RspackRegex>> for ContextModulePattern {
 
 #[cacheable]
 #[derive(Debug, Clone)]
+pub struct ContextGlobOptions {
+  /// The parser-derived request context (the importer directory or the explicit `base`).
+  /// Remains the matching coordinate even when context module factory hooks relocate the scan request.
+  pub context: Context,
+  /// The compiler `options.context`, used for root-relative (`/`) glob patterns and identifier formatting.
+  pub compiler_context: Context,
+  pub import: Option<String>,
+  pub exhaustive: bool,
+  pub case_sensitive: bool,
+}
+
+#[cacheable]
+#[derive(Debug, Clone)]
 pub struct ContextOptions {
   pub mode: ContextMode,
   pub recursive: bool,
@@ -171,14 +184,6 @@ pub struct ContextOptions {
   pub category: DependencyCategory,
   /// The context request passed to the resolver.
   pub request: String,
-  /// The base directory used to resolve relative context requests. For glob patterns, this is the
-  /// parser-derived request context (the importer directory or the explicit `base`) and remains
-  /// the matching coordinate even when context module factory hooks relocate the scan request.
-  pub context: String,
-  /// The compiler `options.context`. Root-relative glob patterns are resolved from this directory.
-  /// This value is stable for the lifetime of a compilation and must not be changed by context
-  /// module factory hooks.
-  pub compiler_context: Context,
   pub namespace_object: ContextNameSpaceObject,
   pub group_options: Option<GroupOptions>,
   pub replaces: Vec<(String, u32, u32)>,
@@ -186,9 +191,7 @@ pub struct ContextOptions {
   pub end: u32,
   #[cacheable(with=AsOption<AsVec<AsCacheable>>)]
   pub referenced_specifiers: Option<Vec<ReferencedSpecifier>>,
-  pub glob_import: Option<String>,
-  pub glob_exhaustive: bool,
-  pub glob_case_sensitive: bool,
+  pub glob: Option<Box<ContextGlobOptions>>,
   pub attributes: Option<ImportAttributes>,
   pub phase: Option<ImportPhase>,
 }
@@ -203,17 +206,13 @@ impl Default for ContextOptions {
       exclude: None,
       category: DependencyCategory::Unknown,
       request: String::new(),
-      context: String::new(),
-      compiler_context: Context::default(),
       namespace_object: ContextNameSpaceObject::Unset,
       group_options: None,
       replaces: Vec::new(),
       start: 0,
       end: 0,
       referenced_specifiers: None,
-      glob_import: None,
-      glob_exhaustive: false,
-      glob_case_sensitive: true,
+      glob: None,
       attributes: None,
       phase: None,
     }
@@ -610,7 +609,9 @@ impl ContextModule {
     self
       .options
       .context_options
-      .glob_import
+      .glob
+      .as_deref()?
+      .import
       .as_deref()
       .filter(|import| *import != "*")
       .map(|import| property_access([import], 0))
@@ -1383,16 +1384,23 @@ impl Module for ContextModule {
         .map(ReferencedSpecifier::to_identifier_string)
         .join(", ");
     }
-    if let Some(import) = &self.options.context_options.glob_import {
-      id += " globImport: ";
-      id += import;
-    }
-    if self.options.context_options.glob_exhaustive {
-      id += " globExhaustive";
-    }
-    append_context_identifier(&mut id, &self.options.context_options, " context: ");
-    if !self.options.context_options.glob_case_sensitive {
-      id += " globCaseInsensitive";
+    if let Some(glob) = self.options.context_options.glob.as_deref() {
+      if let Some(import) = &glob.import {
+        id += " globImport: ";
+        id += import;
+      }
+      if glob.exhaustive {
+        id += " globExhaustive";
+      }
+      append_context_identifier(
+        &mut id,
+        &self.options.context_options.pattern,
+        glob,
+        " context: ",
+      );
+      if !glob.case_sensitive {
+        id += " globCaseInsensitive";
+      }
     }
     Some(Cow::Owned(id))
   }
@@ -1627,16 +1635,23 @@ fn create_identifier(options: &ContextModuleOptions, resource: Option<&str>) -> 
       .map(ReferencedSpecifier::to_identifier_string)
       .join(", ");
   }
-  if let Some(import) = &options.context_options.glob_import {
-    id += "|globImport: ";
-    id += import;
-  }
-  if options.context_options.glob_exhaustive {
-    id += "|globExhaustive";
-  }
-  append_context_identifier(&mut id, &options.context_options, "|context: ");
-  if !options.context_options.glob_case_sensitive {
-    id += "|globCaseInsensitive";
+  if let Some(glob) = options.context_options.glob.as_deref() {
+    if let Some(import) = &glob.import {
+      id += "|globImport: ";
+      id += import;
+    }
+    if glob.exhaustive {
+      id += "|globExhaustive";
+    }
+    append_context_identifier(
+      &mut id,
+      &options.context_options.pattern,
+      glob,
+      "|context: ",
+    );
+    if !glob.case_sensitive {
+      id += "|globCaseInsensitive";
+    }
   }
 
   if let Some(GroupOptions::ChunkGroup(group)) = &options.context_options.group_options {
@@ -1676,11 +1691,16 @@ fn create_identifier(options: &ContextModuleOptions, resource: Option<&str>) -> 
   id.into()
 }
 
-fn append_context_identifier(id: &mut String, options: &ContextOptions, prefix: &str) {
-  if !matches!(options.pattern, ContextModulePattern::Glob(_)) {
+fn append_context_identifier(
+  id: &mut String,
+  pattern: &ContextModulePattern,
+  glob: &ContextGlobOptions,
+  prefix: &str,
+) {
+  if !matches!(pattern, ContextModulePattern::Glob(_)) {
     return;
   }
-  let Some(context) = context_identifier(&options.compiler_context, &options.context) else {
+  let Some(context) = context_identifier(&glob.compiler_context, &glob.context) else {
     return;
   };
   id.push_str(prefix);
