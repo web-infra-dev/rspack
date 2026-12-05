@@ -3362,6 +3362,7 @@ export interface RawSwcJsMinimizerRspackPluginOptions {
   include?: string | RegExp | (string | RegExp)[]
   exclude?: string | RegExp | (string | RegExp)[]
   extractComments?: RawExtractComments
+  minifyBeforeChunking?: boolean
   minimizerOptions: RawSwcJsMinimizerOptions
 }
 

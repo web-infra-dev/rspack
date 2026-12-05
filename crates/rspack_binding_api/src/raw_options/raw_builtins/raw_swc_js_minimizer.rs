@@ -27,6 +27,7 @@ pub struct RawSwcJsMinimizerRspackPluginOptions {
   #[napi(ts_type = "string | RegExp | (string | RegExp)[]")]
   pub exclude: Option<RawAssetConditions>,
   pub extract_comments: Option<RawExtractComments>,
+  pub minify_before_chunking: Option<bool>,
   pub minimizer_options: RawSwcJsMinimizerOptions,
 }
 
@@ -92,6 +93,7 @@ impl TryFrom<RawSwcJsMinimizerRspackPluginOptions> for PluginOptions {
 
     Ok(Self {
       extract_comments: into_extract_comments(value.extract_comments),
+      minify_before_chunking: value.minify_before_chunking.unwrap_or(false),
       test: value.test.map(into_asset_conditions),
       include: value.include.map(into_asset_conditions),
       exclude: value.exclude.map(into_asset_conditions),

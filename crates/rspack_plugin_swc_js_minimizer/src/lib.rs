@@ -11,7 +11,7 @@ use rayon::prelude::*;
 use regex::Regex;
 use rspack_core::{
   AssetInfo, CacheValue, ChunkUkey, Compilation, CompilationAsset, CompilationParams,
-  CompilationProcessAssets, CompilerCompilation, Etag, Logger, Plugin,
+  CompilationProcessAssets, CompilerCompilation, Etag, Logger, Mode, Plugin,
   cache::{CachedExtractedComments, CachedMinimizeEntry},
   diagnostics::MinifyError,
   legacy_cache::persistent::occasion::minimize::MinimizeCacheKey,
@@ -19,12 +19,16 @@ use rspack_core::{
     BoxSource, ConcatSource, MapOptions, RawStringSource, SourceExt, SourceMapSource,
     SourceMapSourceOptions,
   },
+  runtime_mode::RuntimeMode,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hash::RspackHasher;
 use rspack_hook::{plugin, plugin_hook};
 use rspack_javascript_compiler::JavaScriptCompiler;
-use rspack_plugin_javascript::{ExtractedCommentsInfo, JavascriptModulesChunkHash, JsPlugin};
+use rspack_plugin_javascript::{
+  ExtractedCommentsInfo, JavascriptModulesChunkHash, JavascriptModulesInlineInRuntimeBailout,
+  JsPlugin,
+};
 use rspack_regex::RspackRegex;
 use rspack_util::{
   asset_condition::AssetConditions,
@@ -40,6 +44,8 @@ pub use swc_ecma_minifier::option::{
   terser::{TerserCompressorOptions, TerserEcmaVersion},
 };
 
+mod module_factories;
+
 const PLUGIN_NAME: &str = "rspack.SwcJsMinimizerRspackPlugin";
 
 static JAVASCRIPT_ASSET_REGEXP: LazyLock<Regex> =
@@ -52,6 +58,8 @@ pub struct PluginOptions {
   pub exclude: Option<AssetConditions>,
   pub extract_comments: Option<ExtractComments>,
   pub minimizer_options: MinimizerOptions,
+  #[rspack_hash(skip)]
+  pub minify_before_chunking: bool,
 }
 
 #[derive(Debug, Default)]
@@ -194,6 +202,13 @@ impl SwcJsMinimizerRspackPlugin {
     let options_hash = hasher.finish();
     Self::new_inner(options, options_hash)
   }
+
+  fn minifies_module_factories(&self, compilation: &Compilation) -> bool {
+    self.options.minify_before_chunking
+      && self.options.extract_comments.is_none()
+      && compilation.options.mode == Mode::Production
+      && compilation.options.experiments.runtime_mode == RuntimeMode::Webpack
+  }
 }
 
 #[plugin_hook(CompilerCompilation for SwcJsMinimizerRspackPlugin)]
@@ -205,7 +220,22 @@ async fn compilation(
   let hooks = JsPlugin::get_compilation_hooks_mut(compilation.id());
   let mut hooks = hooks.write().await;
   hooks.chunk_hash.tap(js_chunk_hash::new(self));
+  if self.minifies_module_factories(compilation) {
+    hooks
+      .factory_minification
+      .get_or_insert_with(Default::default);
+    hooks
+      .inline_in_runtime_bailout
+      .tap(inline_in_runtime_bailout::new(self));
+  }
   Ok(())
+}
+
+#[plugin_hook(JavascriptModulesInlineInRuntimeBailout for SwcJsMinimizerRspackPlugin)]
+async fn inline_in_runtime_bailout(&self, _compilation: &Compilation) -> Result<Option<String>> {
+  Ok(Some(
+    "module factories are minified before chunk assembly".to_string(),
+  ))
 }
 
 #[plugin_hook(JavascriptModulesChunkHash for SwcJsMinimizerRspackPlugin)]
@@ -216,11 +246,18 @@ async fn js_chunk_hash(
   hasher: &mut RspackHasher,
 ) -> Result<()> {
   rspack_hash::RspackHash::hash(&self.options, hasher);
+  if self.options.minify_before_chunking {
+    rspack_hash::RspackHash::hash(&"minifyBeforeChunking", hasher);
+  }
   Ok(())
 }
 
 #[plugin_hook(CompilationProcessAssets for SwcJsMinimizerRspackPlugin, stage = Compilation::PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE)]
 async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
+  if self.minifies_module_factories(compilation) {
+    module_factories::process_assets(compilation, &self.options).await;
+  }
+
   let options = &self.options;
   let minimizer_options = &self.options.minimizer_options;
 

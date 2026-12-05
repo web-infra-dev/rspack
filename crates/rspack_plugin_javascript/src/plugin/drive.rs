@@ -1,11 +1,14 @@
 #![allow(clippy::too_many_arguments)]
 
+use std::sync::Mutex;
+
 use rspack_core::{
   AssetInfo, Chunk, ChunkInitFragments, ChunkUkey, Compilation, Module, ModuleIdentifier,
   ModuleRef, RuntimeCodeTemplate, RuntimeGlobals, rspack_sources::BoxSource,
 };
 use rspack_hash::RspackHasher;
 use rspack_hook::define_hook;
+use rspack_util::fx_hash::FxHashMap;
 #[cfg(allocative)]
 use rspack_util::rspack_allocative;
 
@@ -49,6 +52,27 @@ pub struct JavascriptModulesPluginHooks {
   pub strict_runtime_bailout: JavascriptModulesStrictRuntimeBailoutHook,
   #[cfg_attr(allocative, allocative(skip))]
   pub use_source_map: JavascriptModulesUseSourceMapHook,
+  #[cfg_attr(allocative, allocative(skip))]
+  pub factory_minification: Option<FactoryMinification>,
+}
+
+#[derive(Debug, Default)]
+pub struct FactoryMinification {
+  pub(crate) chunks: Mutex<FxHashMap<ChunkUkey, RenderedModuleFactories>>,
+  pub assets: Mutex<FxHashMap<String, RenderedFactoryAsset>>,
+}
+
+#[derive(Debug)]
+pub struct RenderedModuleFactories {
+  pub table: BoxSource,
+  pub factories: Vec<BoxSource>,
+  pub strict: bool,
+}
+
+#[derive(Debug)]
+pub struct RenderedFactoryAsset {
+  pub source: BoxSource,
+  pub modules: RenderedModuleFactories,
 }
 
 #[derive(Debug)]

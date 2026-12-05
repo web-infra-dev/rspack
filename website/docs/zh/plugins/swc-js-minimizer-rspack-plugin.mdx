@@ -35,6 +35,19 @@ export default {
 
 ## 选项
 
+### minifyBeforeChunking
+
+- **类型：** `boolean`
+- **默认值：** `false`
+
+在使用 webpack runtime 的生产构建中，开启实验性的模块工厂压缩。SWC 并行压缩渲染后的模块工厂，再组装最终的 chunk。入口模块保留在工厂表中，runtime 和启动包装代码直接输出。`optimization.concatenateModules` 形成的合并模块仍是一个工厂，作为整体压缩。
+
+```js
+new rspack.SwcJsMinimizerRspackPlugin({ minifyBeforeChunking: true });
+```
+
+插件在压缩前替换的资源、独立资源以及少于两个模块工厂的 chunk 沿用整文件压缩。提取注释和自定义 `minimizerOptions` 时也使用整文件压缩。`minimizerOptions.ecma` 适用于两种模式。
+
 ### test
 
 - **类型：** `string | RegExp | Array<string | RegExp>`

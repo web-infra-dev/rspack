@@ -10,7 +10,8 @@ use rspack_core::{
   chunk_graph_chunk::ChunkIdSet,
   get_undo_path, render_runtime_module_source,
   rspack_sources::{
-    BoxSource, ConcatSource, OriginalSource, RawStringSource, ReplaceSource, Source, SourceExt,
+    BoxSource, CachedSource, ConcatSource, OriginalSource, RawStringSource, ReplaceSource, Source,
+    SourceExt,
   },
   runtime_mode::RuntimeMode,
 };
@@ -24,7 +25,7 @@ pub use crate::runtime_context::{
   render_runtime_context_declaration, render_runtime_context_require_assignment,
   should_export_rspack_runtime_globals,
 };
-use crate::{JavascriptModulesPluginHooks, RenderSource};
+use crate::{JavascriptModulesPluginHooks, RenderSource, RenderedModuleFactories};
 
 pub fn startup_awaits_entries(compilation: &Compilation, chunk_ukey: &ChunkUkey) -> bool {
   let output = &compilation.options.output;
@@ -164,6 +165,12 @@ pub async fn render_chunk_modules(
     chunk_init_fragments.extend(fragments);
     module_sources.push(source);
   }
+
+  let factories_for_minification = hooks
+    .factory_minification
+    .as_ref()
+    .filter(|_| module_sources.len() > 1 && !compilation.hot)
+    .map(|capture| (capture, module_sources.clone()));
   let module_sources = module_sources
     .into_par_iter()
     .fold(ConcatSource::default, |mut output, source| {
@@ -177,7 +184,24 @@ pub async fn render_chunk_modules(
   sources.add(ConcatSource::new(module_sources));
   sources.add(RawStringSource::from_static("\n}"));
 
-  Ok(Some((sources.boxed(), chunk_init_fragments)))
+  let mut table = sources.boxed();
+  if let Some((capture, factories)) = factories_for_minification {
+    // Keep the table boundary when chunk formats and the runtime flatten their ConcatSources.
+    table = CachedSource::new(table).boxed();
+    capture
+      .chunks
+      .lock()
+      .expect("factory minification chunks lock")
+      .insert(
+        *chunk_ukey,
+        RenderedModuleFactories {
+          table: table.clone(),
+          factories,
+          strict: all_strict,
+        },
+      );
+  }
+  Ok(Some((table, chunk_init_fragments)))
 }
 
 #[allow(clippy::too_many_arguments)]
