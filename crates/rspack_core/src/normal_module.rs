@@ -474,7 +474,7 @@ impl Module for NormalModule {
     let loader_cache = build_context.loader_cache.upgrade();
     let (loader_result, err) = run_loaders(
       self.loaders.clone(),
-      self.loader_metadata.take(),
+      self.loader_metadata.clone(),
       self.resource_data.clone(),
       Some(plugin.clone()),
       RunnerContext {
