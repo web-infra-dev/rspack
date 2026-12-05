@@ -519,3 +519,66 @@ fn css_modules_at_rule_3() {
   assert_local_class_dependency(input, &dependencies[2], ".img", false);
   assert_eq!(dependencies.len(), 3);
 }
+
+#[test]
+fn css_modules_local_var_global_mode() {
+  let input = indoc! {r#"
+        :local .box {
+            color: var(--local-prop);
+            --local-prop: red;
+        }
+        .global {
+            color: var(--global-prop);
+            --global-prop: red;
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Global);
+  assert!(warnings.is_empty());
+  assert_replace_dependency(input, &dependencies[0], "", ":local ");
+  assert_local_class_dependency(input, &dependencies[1], ".box", true);
+  assert_local_var_dependency(input, &dependencies[2], "local-prop", None);
+  assert_local_var_decl_dependency(input, &dependencies[3], "local-prop");
+  assert_eq!(dependencies.len(), 4);
+}
+
+#[test]
+fn css_modules_font_palette_mix() {
+  let input = indoc! {r#"
+        @font-palette-values --warm {
+            font-family: Bixa;
+        }
+        @font-palette-values --cool {
+            font-family: Bixa;
+        }
+        .foo {
+            font-palette: palette-mix(in lch, --warm 30%, --cool 70%);
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert!(warnings.is_empty());
+  assert_local_font_palette_decl_dependency(input, &dependencies[0], "warm");
+  assert_local_font_palette_decl_dependency(input, &dependencies[1], "cool");
+  assert_local_class_dependency(input, &dependencies[2], ".foo", false);
+  assert_local_font_palette_dependency(input, &dependencies[3], "warm");
+  assert_local_font_palette_dependency(input, &dependencies[4], "cool");
+  assert_eq!(dependencies.len(), 5);
+}
+
+#[test]
+fn css_modules_global_mode_at_rule_decls() {
+  let input = indoc! {r#"
+        @property --global-prop { syntax: "*"; }
+        @property :local(--local-prop) { syntax: "*"; }
+        @font-palette-values --global-pal { font-family: Bixa; }
+        @font-palette-values :local(--local-pal) { font-family: Bixa; }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Global);
+  assert!(warnings.is_empty());
+  assert_replace_dependency(input, &dependencies[0], "", ":local(");
+  assert_local_var_decl_dependency(input, &dependencies[1], "local-prop");
+  assert_replace_dependency(input, &dependencies[2], "", ")");
+  assert_replace_dependency(input, &dependencies[3], "", ":local(");
+  assert_local_font_palette_decl_dependency(input, &dependencies[4], "local-pal");
+  assert_replace_dependency(input, &dependencies[5], "", ")");
+  assert_eq!(dependencies.len(), 6);
+}
