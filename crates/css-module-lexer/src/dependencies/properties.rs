@@ -2,7 +2,7 @@ use rustc_hash::FxHashSet;
 
 use super::{
   LexDependencies,
-  state::{DeclarationPhase, ModeData, PureSelectorState, ScanContext},
+  state::{AtRuleBlockKind, DeclarationPhase, ModeData, PureSelectorState, ScanContext},
 };
 use crate::{
   HandleWarning, Lexer, Pos,
@@ -21,7 +21,10 @@ pub(crate) enum PropertyKind {
   Animation,
   ListStyle,
   ListStyleType,
-  FontPalette,
+  CounterStyleFallback,
+  CounterStyleSystem,
+  CounterStyleSpeakAs,
+  Counter,
   Container,
   GridGeneric,
   GridTemplateLike,
@@ -29,6 +32,17 @@ pub(crate) enum PropertyKind {
   ViewTransitionName,
   ViewTransitionGroup,
   ViewTransitionClass,
+  ViewTransitionTypes,
+  TransitionProperty,
+  FontPalette,
+  PositionTry,
+  AnchorDecl,
+  AnchorRef,
+  TimelineDecl,
+  TimelineRef,
+  TriggerDecl,
+  TriggerRef,
+  TimelineTriggerShorthand,
   Composes,
   CustomProperty,
 }
@@ -36,6 +50,14 @@ pub(crate) enum PropertyKind {
 const _: () = assert!(std::mem::size_of::<PropertyKind>() == 1);
 
 impl PropertyKind {
+  #[inline]
+  pub(super) const fn is_counter_style_descriptor(self) -> bool {
+    matches!(
+      self,
+      Self::CounterStyleFallback | Self::CounterStyleSystem | Self::CounterStyleSpeakAs
+    )
+  }
+
   #[inline]
   pub(super) const fn is_grid(self) -> bool {
     matches!(
@@ -48,7 +70,10 @@ impl PropertyKind {
   pub(super) const fn is_view_transition(self) -> bool {
     matches!(
       self,
-      Self::ViewTransitionName | Self::ViewTransitionGroup | Self::ViewTransitionClass
+      Self::ViewTransitionName
+        | Self::ViewTransitionGroup
+        | Self::ViewTransitionClass
+        | Self::ViewTransitionTypes
     )
   }
 
@@ -58,6 +83,23 @@ impl PropertyKind {
       Self::ViewTransitionName => Some(ViewTransitionProperty::Name),
       Self::ViewTransitionGroup => Some(ViewTransitionProperty::Group),
       Self::ViewTransitionClass => Some(ViewTransitionProperty::Class),
+      Self::ViewTransitionTypes => Some(ViewTransitionProperty::Types),
+      _ => None,
+    }
+  }
+
+  #[inline]
+  pub(super) const fn dashed_ident(self) -> Option<(LocalIdentKind, bool)> {
+    match self {
+      Self::TransitionProperty => Some((LocalIdentKind::Var, false)),
+      Self::FontPalette => Some((LocalIdentKind::FontPalette, false)),
+      Self::PositionTry => Some((LocalIdentKind::PositionTry, false)),
+      Self::AnchorDecl => Some((LocalIdentKind::Anchor, true)),
+      Self::AnchorRef => Some((LocalIdentKind::Anchor, false)),
+      Self::TimelineDecl => Some((LocalIdentKind::Timeline, true)),
+      Self::TimelineRef => Some((LocalIdentKind::Timeline, false)),
+      Self::TriggerDecl => Some((LocalIdentKind::Trigger, true)),
+      Self::TriggerRef => Some((LocalIdentKind::Trigger, false)),
       _ => None,
     }
   }
@@ -68,6 +110,7 @@ pub(crate) enum ViewTransitionProperty {
   Name,
   Group,
   Class,
+  Types,
 }
 
 #[derive(Debug)]
@@ -204,23 +247,12 @@ pub(super) fn is_css_wide_keyword(ident: &str) -> bool {
   )
 }
 
-#[derive(Debug, Default)]
-pub(super) struct ListStyleReserved {
-  pub(super) position_available: bool,
-}
-
-impl ReservedValues for ListStyleReserved {
-  fn check(&mut self, ident: &str, flags: TokenFlags) -> bool {
-    let mut lowercase = [0; MAX_CSS_KEYWORD_LEN];
-    let Some(ident) = normalize_keyword(ident, flags, &mut lowercase) else {
-      return true;
-    };
-    if is_css_wide_keyword(ident) {
-      return false;
-    }
-    match ident {
-      // https://www.w3.org/TR/css-counter-styles-3/#simple-numeric
-      "decimal"
+#[inline]
+fn is_reserved_counter_style_keyword(ident: &str) -> bool {
+  matches!(
+    ident,
+    // https://www.w3.org/TR/css-counter-styles-3/#simple-numeric
+    "decimal"
       | "decimal-leading-zero"
       | "arabic-indic"
       | "armenian"
@@ -279,7 +311,41 @@ impl ReservedValues for ListStyleReserved {
       | "trad-chinese-formal"
       | "ethiopic-numeric"
       // keywords values
-      | "none" => false,
+      | "none"
+  )
+}
+
+pub(super) fn is_reserved_counter_style_ident(ident: &str, flags: TokenFlags) -> bool {
+  let mut lowercase = [0; MAX_CSS_KEYWORD_LEN];
+  let Some(ident) = normalize_keyword(ident, flags, &mut lowercase) else {
+    return false;
+  };
+  is_css_wide_keyword(ident) || is_reserved_counter_style_keyword(ident)
+}
+
+pub(super) fn is_reserved_counter_ident(ident: &str, flags: TokenFlags) -> bool {
+  let mut lowercase = [0; MAX_CSS_KEYWORD_LEN];
+  let Some(ident) = normalize_keyword(ident, flags, &mut lowercase) else {
+    return false;
+  };
+  is_css_wide_keyword(ident) || matches!(ident, "none" | "list-item" | "page" | "pages")
+}
+
+#[derive(Debug, Default)]
+pub(super) struct ListStyleReserved {
+  pub(super) position_available: bool,
+}
+
+impl ReservedValues for ListStyleReserved {
+  fn check(&mut self, ident: &str, flags: TokenFlags) -> bool {
+    let mut lowercase = [0; MAX_CSS_KEYWORD_LEN];
+    let Some(ident) = normalize_keyword(ident, flags, &mut lowercase) else {
+      return true;
+    };
+    if is_css_wide_keyword(ident) || is_reserved_counter_style_keyword(ident) {
+      return false;
+    }
+    match ident {
       // The first position keyword in the shorthand fills the position
       // slot. A later one can be a custom counter style name.
       "inside" | "outside" => !std::mem::take(&mut self.position_available),
@@ -344,15 +410,29 @@ pub(crate) fn special_value_is_candidate(
       // Keep position keywords so the shorthand parser can track their order.
       ListStyleReserved::default().check(ident, TokenFlags::ascii())
     }
-    PropertyKind::FontPalette => ident.starts_with("--"),
+    PropertyKind::TransitionProperty
+    | PropertyKind::FontPalette
+    | PropertyKind::PositionTry
+    | PropertyKind::AnchorDecl
+    | PropertyKind::AnchorRef
+    | PropertyKind::TimelineDecl
+    | PropertyKind::TimelineRef
+    | PropertyKind::TriggerDecl
+    | PropertyKind::TriggerRef => ident.starts_with("--"),
     PropertyKind::Container => !is_reserved_container_ident(ident, TokenFlags::ascii()),
     PropertyKind::GridGeneric
     | PropertyKind::GridTemplateLike
     | PropertyKind::GridTemplateAreas => !is_reserved_grid_ident(ident, TokenFlags::ascii()),
     PropertyKind::Animation
+    | PropertyKind::CounterStyleFallback
+    | PropertyKind::CounterStyleSystem
+    | PropertyKind::CounterStyleSpeakAs
+    | PropertyKind::Counter
     | PropertyKind::ViewTransitionName
     | PropertyKind::ViewTransitionGroup
     | PropertyKind::ViewTransitionClass
+    | PropertyKind::ViewTransitionTypes
+    | PropertyKind::TimelineTriggerShorthand
     | PropertyKind::Generic
     | PropertyKind::Composes
     | PropertyKind::CustomProperty => false,
@@ -374,7 +454,7 @@ pub(super) fn is_reserved_view_transition_ident(
   match ident {
     "none" => matches!(
       kind,
-      ViewTransitionProperty::Name | ViewTransitionProperty::Class
+      ViewTransitionProperty::Name | ViewTransitionProperty::Class | ViewTransitionProperty::Types
     ),
     "auto" | "match-element" => kind == ViewTransitionProperty::Name,
     "normal" | "contain" | "nearest" => kind == ViewTransitionProperty::Group,
@@ -428,6 +508,14 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           position_available: self.declaration.kind == PropertyKind::ListStyle,
         }));
       }
+      PropertyKind::CounterStyleSystem => {
+        self.declaration.phase = DeclarationPhase::CounterStyleSystem {
+          after_extends: false,
+        };
+      }
+      PropertyKind::TimelineTriggerShorthand => {
+        self.declaration.phase = DeclarationPhase::TimelineTrigger { seen_name: false };
+      }
       PropertyKind::CustomProperty => {
         if self
           .mode_data
@@ -440,8 +528,10 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         }
         self.declaration.phase = DeclarationPhase::None;
       }
-      PropertyKind::FontPalette
-      | PropertyKind::Container
+      PropertyKind::Container
+      | PropertyKind::CounterStyleFallback
+      | PropertyKind::CounterStyleSpeakAs
+      | PropertyKind::Counter
       | PropertyKind::GridGeneric
       | PropertyKind::GridTemplateLike
       | PropertyKind::GridTemplateAreas
@@ -449,7 +539,17 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       | PropertyKind::Composes
       | PropertyKind::ViewTransitionName
       | PropertyKind::ViewTransitionGroup
-      | PropertyKind::ViewTransitionClass => {
+      | PropertyKind::ViewTransitionClass
+      | PropertyKind::ViewTransitionTypes
+      | PropertyKind::TransitionProperty
+      | PropertyKind::FontPalette
+      | PropertyKind::PositionTry
+      | PropertyKind::AnchorDecl
+      | PropertyKind::AnchorRef
+      | PropertyKind::TimelineDecl
+      | PropertyKind::TimelineRef
+      | PropertyKind::TriggerDecl
+      | PropertyKind::TriggerRef => {
         self.declaration.phase = DeclarationPhase::None;
       }
     }
@@ -461,6 +561,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     name: &str,
     flags: TokenFlags,
     property_local_mode: bool,
+    current_at_rule_block: Option<AtRuleBlockKind>,
   ) -> PropertyKind {
     let mut normalized = [0; MAX_CSS_KEYWORD_LEN];
     let Some(name) = normalize_keyword(name, flags, &mut normalized) else {
@@ -471,11 +572,62 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       "view-transition-name" => return PropertyKind::ViewTransitionName,
       "view-transition-group" => return PropertyKind::ViewTransitionGroup,
       "view-transition-class" => return PropertyKind::ViewTransitionClass,
+      "types" => {
+        return if current_at_rule_block == Some(AtRuleBlockKind::ViewTransition) {
+          PropertyKind::ViewTransitionTypes
+        } else {
+          PropertyKind::Generic
+        };
+      }
+      "fallback" => {
+        return if property_local_mode
+          && current_at_rule_block == Some(AtRuleBlockKind::CounterStyle)
+        {
+          PropertyKind::CounterStyleFallback
+        } else {
+          PropertyKind::Generic
+        };
+      }
+      "system" => {
+        return if property_local_mode
+          && current_at_rule_block == Some(AtRuleBlockKind::CounterStyle)
+        {
+          PropertyKind::CounterStyleSystem
+        } else {
+          PropertyKind::Generic
+        };
+      }
+      "speak-as" => {
+        return if property_local_mode
+          && current_at_rule_block == Some(AtRuleBlockKind::CounterStyle)
+        {
+          PropertyKind::CounterStyleSpeakAs
+        } else {
+          PropertyKind::Generic
+        };
+      }
       "animation" | "animation-name" => PropertyKind::Animation,
+      "transition" | "transition-property" => PropertyKind::TransitionProperty,
       "list-style" => PropertyKind::ListStyle,
       "list-style-type" => PropertyKind::ListStyleType,
+      "counter-reset" | "counter-increment" | "counter-set" => PropertyKind::Counter,
       "font-palette" => PropertyKind::FontPalette,
       "container" | "container-name" => PropertyKind::Container,
+      "position-try" | "position-try-fallbacks" => PropertyKind::PositionTry,
+      "anchor-name" => PropertyKind::AnchorDecl,
+      "position-anchor" | "anchor-scope" => PropertyKind::AnchorRef,
+      "scroll-timeline-name"
+      | "scroll-timeline"
+      | "view-timeline-name"
+      | "view-timeline"
+      | "pointer-timeline-name"
+      | "pointer-timeline" => PropertyKind::TimelineDecl,
+      "animation-timeline" | "timeline-scope" | "timeline-trigger-source" => {
+        PropertyKind::TimelineRef
+      }
+      "timeline-trigger-name" | "event-trigger-name" | "event-trigger" => PropertyKind::TriggerDecl,
+      "trigger-scope" | "animation-trigger" => PropertyKind::TriggerRef,
+      "timeline-trigger" => PropertyKind::TimelineTriggerShorthand,
       "grid" | "grid-area" | "grid-column" | "grid-column-end" | "grid-column-start"
       | "grid-row" | "grid-row-end" | "grid-row-start" => PropertyKind::GridGeneric,
       "grid-template" | "grid-template-columns" | "grid-template-rows" => {
@@ -488,6 +640,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         }
         return match strip_vendor_prefix(name) {
           Some("animation" | "animation-name") => PropertyKind::Animation,
+          Some("transition" | "transition-property") => PropertyKind::TransitionProperty,
           _ => PropertyKind::Generic,
         };
       }

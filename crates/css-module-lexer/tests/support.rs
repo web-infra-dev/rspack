@@ -272,6 +272,80 @@ define_ident_decl_assert!(
 );
 define_ident_assert!(assert_local_grid_dependency, LocalIdentKind::Grid);
 define_ident_decl_assert!(assert_local_grid_decl_dependency, LocalIdentKind::Grid);
+define_ident_assert!(assert_local_counter_dependency, LocalIdentKind::Counter);
+define_ident_decl_assert!(
+  assert_local_counter_decl_dependency,
+  LocalIdentKind::Counter
+);
+define_ident_assert!(
+  assert_local_position_try_dependency,
+  LocalIdentKind::PositionTry
+);
+define_ident_decl_assert!(
+  assert_local_position_try_decl_dependency,
+  LocalIdentKind::PositionTry
+);
+define_ident_assert!(assert_local_anchor_dependency, LocalIdentKind::Anchor);
+define_ident_decl_assert!(assert_local_anchor_decl_dependency, LocalIdentKind::Anchor);
+define_ident_assert!(assert_local_timeline_dependency, LocalIdentKind::Timeline);
+define_ident_decl_assert!(
+  assert_local_timeline_decl_dependency,
+  LocalIdentKind::Timeline
+);
+define_ident_assert!(assert_local_trigger_dependency, LocalIdentKind::Trigger);
+define_ident_decl_assert!(
+  assert_local_trigger_decl_dependency,
+  LocalIdentKind::Trigger
+);
+define_ident_assert!(
+  assert_local_color_profile_dependency,
+  LocalIdentKind::ColorProfile
+);
+define_ident_decl_assert!(
+  assert_local_color_profile_decl_dependency,
+  LocalIdentKind::ColorProfile
+);
+
+pub(crate) fn assert_local_view_transition_dependency(
+  input: &str,
+  dependency: &Dependency,
+  name: &str,
+) {
+  let Dependency::LocalViewTransition {
+    name: actual_name,
+    range,
+  } = dependency
+  else {
+    panic!("unexpected dependency: {dependency:?}");
+  };
+  assert_eq!(*actual_name, name);
+  assert_eq!(
+    Lexer::slice_range(input, range).expect("test setup must produce the expected value"),
+    name
+  );
+}
+
+pub(crate) fn assert_local_view_transition_selector_dependency(
+  input: &str,
+  dependency: &Dependency,
+  name: &str,
+  is_icss: bool,
+) {
+  let Dependency::LocalViewTransitionSelector {
+    name: actual_name,
+    range,
+    is_icss: actual_is_icss,
+  } = dependency
+  else {
+    panic!("unexpected dependency: {dependency:?}");
+  };
+  assert_eq!(*actual_name, name);
+  assert_eq!(*actual_is_icss, is_icss);
+  assert_eq!(
+    Lexer::slice_range(input, range).expect("test setup must produce the expected value"),
+    name
+  );
+}
 
 pub(crate) fn assert_composes_dependency(
   input: &str,

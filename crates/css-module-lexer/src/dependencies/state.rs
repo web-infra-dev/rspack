@@ -50,8 +50,18 @@ pub(super) enum AtRuleKind {
   Property,
   CounterStyle,
   FontPaletteValues,
+  ViewTransition,
+  PositionTry,
+  ColorProfile,
   Scope,
   Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AtRuleBlockKind {
+  Other,
+  CounterStyle,
+  ViewTransition,
 }
 
 impl ScanContext {
@@ -82,6 +92,11 @@ impl BalancedStack {
   #[inline]
   pub(super) fn last(&self) -> Option<&BalancedItem> {
     self.0.last()
+  }
+
+  #[inline]
+  pub(super) fn last_mut(&mut self) -> Option<&mut BalancedItem> {
+    self.0.last_mut()
   }
 
   #[inline]
@@ -171,6 +186,7 @@ impl BalancedStack {
 #[derive(Debug)]
 pub(super) struct BalancedItem {
   pub(super) kind: BalancedItemKind,
+  state: u8,
   pub(super) range: Range,
   pub(super) magic_comments: Option<Range>,
 }
@@ -180,6 +196,7 @@ impl BalancedItem {
   pub(super) fn new(kind: BalancedItemKind, start: Pos, end: Pos) -> Self {
     Self {
       kind,
+      state: 0,
       range: Range::new(start, end),
       magic_comments: None,
     }
@@ -216,11 +233,6 @@ impl BalancedItem {
   }
 
   #[inline]
-  pub(super) fn new_other(start: Pos, end: Pos) -> Self {
-    Self::new(BalancedItemKind::Other, start, end)
-  }
-
-  #[inline]
   pub(super) fn new_square(start: Pos, end: Pos) -> Self {
     Self::new(BalancedItemKind::Square, start, end)
   }
@@ -228,6 +240,51 @@ impl BalancedItem {
   #[inline]
   pub(super) fn new_curly(start: Pos, end: Pos) -> Self {
     Self::new(BalancedItemKind::Curly, start, end)
+  }
+
+  #[inline]
+  pub(super) const fn style_seen_colon(&self) -> bool {
+    self.state != 0
+  }
+
+  #[inline]
+  pub(super) fn mark_style_colon(&mut self) {
+    self.state = 1;
+  }
+
+  #[inline]
+  pub(super) const fn mix_after_in(&self) -> bool {
+    self.state != 0
+  }
+
+  #[inline]
+  pub(super) fn set_mix_after_in(&mut self, after_in: bool) {
+    self.state = u8::from(after_in);
+  }
+
+  #[inline]
+  pub(super) const fn arg_index(&self) -> u8 {
+    self.state
+  }
+
+  #[inline]
+  pub(super) fn on_comma(&mut self) {
+    match self.kind {
+      BalancedItemKind::Function(
+        FunctionKind::Counter
+        | FunctionKind::Counters
+        | FunctionKind::TargetCounter
+        | FunctionKind::TargetCounters
+        | FunctionKind::Anchor
+        | FunctionKind::AnchorSize,
+      ) => {
+        self.state = self.state.saturating_add(1);
+      }
+      BalancedItemKind::Function(FunctionKind::ColorMix | FunctionKind::PaletteMix) => {
+        self.state = 0;
+      }
+      _ => {}
+    }
   }
 }
 
@@ -271,6 +328,11 @@ impl BalancedItemKind {
       self,
       Self::Function(FunctionKind::Url | FunctionKind::ImageSet)
     )
+  }
+
+  #[inline]
+  pub(super) const fn is_semantic_function(self) -> bool {
+    matches!(self, Self::Function(function) if function.is_semantic_value_function())
   }
 }
 
@@ -558,6 +620,12 @@ pub(super) enum DeclarationPhase {
   PendingCustomProperty(Range),
   Animation(InProperty<AnimationReserved>),
   ListStyle(InProperty<ListStyleReserved>),
+  CounterStyleSystem {
+    after_extends: bool,
+  },
+  TimelineTrigger {
+    seen_name: bool,
+  },
 }
 
 impl DeclarationState {

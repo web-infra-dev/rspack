@@ -2,8 +2,8 @@ use super::{
   LexDependencies,
   at_rules::{ImportDataLayer, ImportDataSupports},
   state::{
-    AtRuleKind, BalancedItem, BalancedItemKind, PureSelectorState, ScanContext, Scope,
-    SelectorIdentKind, SingleLocalClass,
+    AtRuleBlockKind, AtRuleKind, BalancedItem, BalancedItemKind, PureSelectorState, ScanContext,
+    Scope, SelectorIdentKind, SingleLocalClass,
   },
   trivia_only,
 };
@@ -21,9 +21,21 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     start: Pos,
     end: Pos,
   ) -> Option<()> {
+    let kind = match self.balanced.last() {
+      Some(item)
+        if item.kind == BalancedItemKind::Function(FunctionKind::Style)
+          && !item.style_seen_colon() =>
+      {
+        BalancedItemKind::Function(FunctionKind::Style)
+      }
+      Some(item) if item.kind == BalancedItemKind::Function(FunctionKind::Anchored) => {
+        BalancedItemKind::Function(FunctionKind::Anchored)
+      }
+      _ => BalancedItemKind::Other,
+    };
     self
       .balanced
-      .push(BalancedItem::new_other(start, end), self.mode_data.as_mut());
+      .push(BalancedItem::new(kind, start, end), self.mode_data.as_mut());
     Some(())
   }
 
@@ -229,6 +241,12 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       self.set_scan_context(stream, ScanContext::BlockItem);
       return Some(());
     }
+    let block_kind = match self.scan_context {
+      ScanContext::AtRule(AtRuleKind::CounterStyle) => AtRuleBlockKind::CounterStyle,
+      ScanContext::AtRule(AtRuleKind::ViewTransition) => AtRuleBlockKind::ViewTransition,
+      _ => AtRuleBlockKind::Other,
+    };
+    self.at_rule_block_stack.push(block_kind);
     if let Some(mode_data) = &mut self.mode_data {
       if let Some(pure_global_start) = mode_data
         .pure_selector
@@ -307,6 +325,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         self.block_nesting_level -= 1;
       }
       if let Some(mode_data) = &mut self.mode_data {
+        self.at_rule_block_stack.pop();
         mode_data.clear_pure_ignore_pending();
         mode_data.exit_block(self.block_nesting_level);
       }
@@ -354,17 +373,24 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       }
     }
     let mut item = BalancedItem::new_pseudo_function(function, start, end);
-    if function == FunctionKind::Other && start > 0 && stream.byte_at(start - 1) == Some(b':') {
+    if function == FunctionKind::Other {
       let mut normalized = [0; MAX_CSS_KEYWORD_LEN];
-      if matches!(
-        decode_css_keyword(stream.slice_trusted(start + 1, end - 1), &mut normalized),
-        Some(
-          "view-transition-group"
-            | "view-transition-image-pair"
-            | "view-transition-old"
-            | "view-transition-new"
-        )
-      ) {
+      if start > 0 && stream.byte_at(start - 1) == Some(b':') {
+        if matches!(
+          decode_css_keyword(stream.slice_trusted(start + 1, end - 1), &mut normalized),
+          Some(
+            "view-transition-group"
+              | "view-transition-group-children"
+              | "view-transition-image-pair"
+              | "view-transition-old"
+              | "view-transition-new"
+          )
+        ) {
+          item.kind = BalancedItemKind::ViewTransition;
+        }
+      } else if decode_css_keyword(stream.slice_trusted(start + 1, end - 1), &mut normalized)
+        == Some("active-view-transition-type")
+      {
         item.kind = BalancedItemKind::ViewTransition;
       }
     }

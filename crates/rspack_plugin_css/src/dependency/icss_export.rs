@@ -25,9 +25,11 @@ pub struct CssIcssReference {
 pub enum CssExportKind {
   /// Plain `@value`, `:export`, global compose literal, or alias-collision wrapper.
   Value,
-  /// Local `.class`, `#id`, `@keyframes`, `@counter-style`, `@container`, or grid identifier.
+  /// Local `.class`, `#id`, `@keyframes`, `@counter-style`, counter, view-transition,
+  /// `@container`, or grid identifier.
   LocalIdent,
-  /// Local `--custom-property`, `@property`, `@function`, or `@font-palette-values`.
+  /// Local `--custom-property`, `@property`, `@function`, `@font-palette-values`,
+  /// `@position-try`, anchor, timeline/trigger, or `@color-profile` dashed identifier.
   LocalDashedIdent,
   /// `.class` or `#id` selector bound to an imported ICSS value.
   /// Resolves to `import`'s scoped `LocalIdent` when the target is one; otherwise

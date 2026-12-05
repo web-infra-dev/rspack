@@ -294,6 +294,42 @@ impl<'s> Lexer<'s> {
     Some(start + boundary)
   }
 
+  /// Return true when `color-mix(` begins with `in --...` or contains escapes/comments
+  /// that need full semantic tokenization instead of raw fast-forwarding.
+  #[inline]
+  fn color_mix_has_custom_profile(&self, mut pos: usize) -> bool {
+    while self.value.get(pos).is_some_and(|b| is_white_space(*b)) {
+      pos += 1;
+    }
+    let Some(&first) = self.value.get(pos) else {
+      return false;
+    };
+    if matches!(first, C_SOLIDUS | C_REVERSE_SOLIDUS) {
+      return true;
+    }
+    let Some(&second) = self.value.get(pos + 1) else {
+      return false;
+    };
+    if !matches!(first, b'i' | b'I') || !matches!(second, b'n' | b'N') {
+      return false;
+    }
+    pos += 2;
+    let Some(&after_in) = self.value.get(pos) else {
+      return false;
+    };
+    if !is_white_space(after_in) {
+      return matches!(after_in, C_SOLIDUS | C_REVERSE_SOLIDUS);
+    }
+    pos += 1;
+    while self.value.get(pos).is_some_and(|b| is_white_space(*b)) {
+      pos += 1;
+    }
+    matches!(
+      self.value.get(pos).copied(),
+      Some(C_HYPHEN_MINUS | C_REVERSE_SOLIDUS | C_SOLIDUS)
+    )
+  }
+
   /// Skip value text that cannot produce a dependency or change the block
   /// structure. Delimiters of ordinary functions are tracked without
   /// manufacturing tokens, and the scanner stops before dependency-bearing
@@ -451,6 +487,7 @@ impl<'s> Lexer<'s> {
         let is_dependency_function = is_function
           && if options.track_local_functions {
             function.is_dependency()
+              && (function != FunctionKind::ColorMix || self.color_mix_has_custom_profile(end + 1))
           } else {
             function.is_url_dependency()
           };
@@ -1976,7 +2013,18 @@ pub(crate) enum FunctionKind {
   Layer,
   Supports,
   PaletteMix,
+  Style,
+  Counter,
+  Counters,
+  TargetCounter,
+  TargetCounters,
+  Anchor,
+  AnchorSize,
+  Color,
+  ColorMix,
+  Anchored,
   Var,
+  Inherit,
   Local,
   Global,
   Dashed,
@@ -1998,6 +2046,17 @@ impl FunctionKind {
       Some("supports") => Self::Supports,
       Some("palette-mix") => Self::PaletteMix,
       Some("var") => Self::Var,
+      Some("inherit") => Self::Inherit,
+      Some("style") => Self::Style,
+      Some("counter") => Self::Counter,
+      Some("counters") => Self::Counters,
+      Some("target-counter") => Self::TargetCounter,
+      Some("target-counters") => Self::TargetCounters,
+      Some("anchor") => Self::Anchor,
+      Some("anchor-size") => Self::AnchorSize,
+      Some("color") => Self::Color,
+      Some("color-mix") => Self::ColorMix,
+      Some("anchored") => Self::Anchored,
       Some("local") => Self::Local,
       Some("global") => Self::Global,
       Some(name) if strip_vendor_prefix(name) == Some("image-set") => Self::ImageSet,
@@ -2015,7 +2074,40 @@ impl FunctionKind {
   fn is_dependency(self) -> bool {
     matches!(
       self,
-      Self::Url | Self::ImageSet | Self::PaletteMix | Self::Var | Self::Dashed
+      Self::Url
+        | Self::ImageSet
+        | Self::PaletteMix
+        | Self::Style
+        | Self::Counter
+        | Self::Counters
+        | Self::TargetCounter
+        | Self::TargetCounters
+        | Self::Anchor
+        | Self::AnchorSize
+        | Self::Color
+        | Self::ColorMix
+        | Self::Anchored
+        | Self::Var
+        | Self::Inherit
+        | Self::Dashed
+    )
+  }
+
+  #[inline]
+  pub(crate) const fn is_semantic_value_function(self) -> bool {
+    matches!(
+      self,
+      Self::PaletteMix
+        | Self::Style
+        | Self::Counter
+        | Self::Counters
+        | Self::TargetCounter
+        | Self::TargetCounters
+        | Self::Anchor
+        | Self::AnchorSize
+        | Self::Color
+        | Self::ColorMix
+        | Self::Anchored
     )
   }
 
@@ -2023,8 +2115,19 @@ impl FunctionKind {
   pub(crate) const fn tracks_balanced_function(self) -> bool {
     matches!(
       self,
-      Self::Url | Self::ImageSet | Self::Layer | Self::Supports | Self::PaletteMix
-    )
+      Self::Url | Self::ImageSet | Self::Layer | Self::Supports
+    ) || self.is_semantic_value_function()
+  }
+
+  #[inline]
+  pub(crate) const fn counter_arg_positions(self) -> Option<(u8, u8)> {
+    match self {
+      Self::Counter => Some((0, 1)),
+      Self::Counters => Some((0, 2)),
+      Self::TargetCounter => Some((1, 2)),
+      Self::TargetCounters => Some((1, 3)),
+      _ => None,
+    }
   }
 }
 

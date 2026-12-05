@@ -1937,7 +1937,7 @@ section {
 	src: url("https://example.org/SWOP2006_Coated5v2.icc");
 }
 
-@color-profile :local(--swop5c-local) {
+@color-profile --_2Z6-S4 {
 	src: url("https://example.org/SWOP2006_Coated5v2.icc");
 }
 
@@ -1945,7 +1945,7 @@ section {
 	src: url("https://example.org/SWOP2006_Coated5v2.icc");
 }
 
-@color-profile :global(--swop5c) {
+@color-profile --swop5c {
 	src: url("https://example.org/SWOP2006_Coated5v2.icc");
 }
 
