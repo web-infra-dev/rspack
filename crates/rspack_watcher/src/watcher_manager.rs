@@ -545,7 +545,7 @@ impl WatcherManager {
         return false;
       }
       if dw.set_nested_watching(false) {
-        dw.clear_non_nested_siblings();
+        dw.context_files.clear();
       }
       dw.cancel_scan();
       removed_subdirs = dw.nested_child_dirs();
@@ -601,7 +601,7 @@ impl WatcherManager {
         dw.parent_context = None;
         if !dw.has_explicit_directory_sub() {
           if dw.set_nested_watching(false) {
-            dw.clear_non_nested_siblings();
+            dw.context_files.clear();
           }
           dw.cancel_scan();
           detach_parent = std::mem::take(&mut dw.watching_parent);

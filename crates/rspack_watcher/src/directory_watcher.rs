@@ -66,7 +66,6 @@ pub struct DirectoryWatcher {
   pub(crate) initial_scan: bool,
   pub(crate) initial_scan_removed: InternedPathSet,
   pub(crate) initial_scan_finished: u64,
-  pub(crate) siblings_cleared: bool,
   pub(crate) active_scan: Option<ActiveScan>,
   #[cfg(feature = "testing")]
   pub(crate) last_scan_id: u64,
@@ -92,7 +91,6 @@ impl DirectoryWatcher {
       initial_scan: true,
       initial_scan_removed: Default::default(),
       initial_scan_finished: 0,
-      siblings_cleared: false,
       active_scan: None,
       #[cfg(feature = "testing")]
       last_scan_id: next_scan_id(),
@@ -248,7 +246,6 @@ impl DirectoryWatcher {
     {
       self.last_scan_id = id;
     }
-    self.siblings_cleared = false;
     self.active_scan = Some(ActiveScan {
       id,
       scan_again: None,
@@ -436,24 +433,9 @@ impl DirectoryWatcher {
     std::mem::replace(&mut self.nested_watching, flag) != flag
   }
 
-  pub(crate) fn clear_non_nested_siblings(&mut self) {
-    self.context_files.clear();
-    self.siblings_cleared = true;
-    let watchers = &self.watchers;
-    let parent_targets = &self.parent_watch_targets;
-    self.files.retain(|path, _| {
-      watchers.get(path).is_some_and(|subs| {
-        subs
-          .iter()
-          .any(|sub| matches!(sub.kind, WatcherSubKind::File | WatcherSubKind::Missing))
-      }) || parent_targets.contains(path)
-    });
-  }
-
   pub fn on_directory_removed(&mut self) -> Vec<InternedPath> {
     self.exists_on_disk = false;
     self.last_watch_event = 0;
-    self.siblings_cleared = false;
     self.cancel_scan();
     let removed_dirs: Vec<_> = self.directories.drain().collect();
     self.files.retain(|_, record| {
@@ -481,7 +463,6 @@ impl DirectoryWatcher {
     self.context_files.clear();
     self.removed_times.clear();
     self.initial_scan_removed.clear();
-    self.siblings_cleared = false;
     self.initial_scan = false;
     self.initial_scan_finished = current_time();
     removed_dirs
@@ -496,7 +477,7 @@ impl DirectoryWatcher {
     turned_nested: bool,
     follow_symlinks: bool,
   ) -> (bool, Vec<InternedPath>) {
-    let rescan_self = turned_nested && (follow_symlinks || self.siblings_cleared);
+    let rescan_self = turned_nested && follow_symlinks;
     let subdirs = if turned_nested && !rescan_self {
       self.nested_child_dirs()
     } else {
@@ -515,7 +496,6 @@ impl DirectoryWatcher {
     self.directory_safe_times.clear();
     self.removed_times.clear();
     self.initial_scan_removed.clear();
-    self.siblings_cleared = false;
     self.last_watch_event = 0;
     self.cancel_scan();
     *detach_parent = std::mem::take(&mut self.watching_parent);
