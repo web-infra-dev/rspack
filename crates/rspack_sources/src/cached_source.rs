@@ -84,6 +84,10 @@ impl CachedSource {
     &self.inner
   }
 
+  pub(crate) fn cached_columns_map(&self) -> Option<&Option<SourceMap>> {
+    self.cache.columns_map.get()
+  }
+
   fn get_or_init_chunks(&self) -> &[&str] {
     self.cache.chunks.get_or_init(|| {
       let mut chunks = Vec::new();

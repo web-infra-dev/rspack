@@ -147,7 +147,7 @@ impl MapData {
       .chain(sources_content.into_iter().flatten())
       .chain(once(Raw(",\"names\":[")))
       .chain(array(map.names().iter().map(|s| String(s))))
-      .chain([Raw("],\"mappings\":"), String(&map.mappings)])
+      .chain([Raw("],\"mappings\":"), String(map.mappings())])
       .chain(string_field(",\"sourceRoot\":", map.source_root.as_deref()))
       .chain(string_field(",\"debugId\":", map.debug_id.as_deref()))
       .chain(

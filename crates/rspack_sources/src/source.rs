@@ -1,21 +1,28 @@
+mod json;
+
 use std::{
   any::{Any, TypeId},
   borrow::Cow,
   fmt,
   hash::{Hash, Hasher},
   io::{self, Write},
-  sync::Arc,
+  sync::{Arc, OnceLock},
 };
 
 use bytes::Bytes;
 use bytes_str::BytesStr;
 use serde::{Serialize, Serializer};
-use simd_json::{BorrowedValue, ErrorType, prelude::*};
+use simd_json::{
+  BorrowedValue, ErrorType,
+  prelude::{TypedScalarValue, ValueAsArray, ValueAsObject, ValueAsScalar, ValueIntoString},
+};
 use triomphe::ThinArc;
 
 use crate::{
   CachedSource, ConcatSource, RawBufferSource, ReplaceSource, Result,
-  helpers::{Chunks, StreamChunks, decode_mappings},
+  decoder::MappingsDecoder,
+  encoder::{MappingsEncoder, create_encoder},
+  helpers::{Chunks, StreamChunks, encode_mappings},
 };
 
 /// An alias for `Box<dyn Source>`.
@@ -374,6 +381,320 @@ fn serialize_ignore_list<S: Serializer>(
   value.as_ref().map(|list| &list.slice).serialize(serializer)
 }
 
+/// A source map's VLQ string or ordered generated mapping positions.
+#[derive(Clone)]
+pub struct SourceMapMappings(MappingStorage);
+
+#[derive(Clone)]
+enum MappingStorage {
+  Encoded(BytesStr),
+  EncodedVlq(BytesStr),
+  Decoded(Arc<DecodedMappings>),
+  Compact(Arc<CompactMappings>),
+}
+
+struct DecodedMappings {
+  mappings: Vec<MappingToken>,
+  encoded: OnceLock<BytesStr>,
+}
+
+// A valid source or name index addresses a string table entry. Reserve
+// u32::MAX for an absent entry, keeping each token to six words.
+pub(crate) struct MappingToken {
+  pub(crate) generated_line: u32,
+  pub(crate) generated_column: u32,
+  pub(crate) source_index: u32,
+  pub(crate) original_line: u32,
+  pub(crate) original_column: u32,
+  pub(crate) name_index: u32,
+}
+
+impl MappingToken {
+  fn is_redundant(previous: Option<&Self>, mapping: &Mapping) -> bool {
+    let active = previous.filter(|token| {
+      token.generated_line == mapping.generated_line && token.source_index != u32::MAX
+    });
+    // Preserve the full VLQ encoder's redundant-segment filter.
+    match (active, mapping.original) {
+      (None, None) => true,
+      (Some(token), None) => token.generated_column == mapping.generated_column,
+      (Some(token), Some(original)) => {
+        token.source_index == original.source_index
+          && token.original_line == original.original_line
+          && token.original_column == original.original_column
+          && token.name_index == u32::MAX
+          && original.name_index.is_none()
+      }
+      (None, Some(_)) => false,
+    }
+  }
+
+  fn mapping(&self) -> Mapping {
+    Mapping {
+      generated_line: self.generated_line,
+      generated_column: self.generated_column,
+      original: (self.source_index != u32::MAX).then(|| OriginalLocation {
+        source_index: self.source_index,
+        original_line: self.original_line,
+        original_column: self.original_column,
+        name_index: (self.name_index != u32::MAX).then_some(self.name_index),
+      }),
+    }
+  }
+}
+
+impl From<Mapping> for MappingToken {
+  fn from(mapping: Mapping) -> Self {
+    let original = mapping.original;
+    Self {
+      generated_line: mapping.generated_line,
+      generated_column: mapping.generated_column,
+      source_index: original.map_or(u32::MAX, |location| location.source_index),
+      original_line: original.map_or(0, |location| location.original_line),
+      original_column: original.map_or(0, |location| location.original_column),
+      name_index: original
+        .and_then(|location| location.name_index)
+        .unwrap_or(u32::MAX),
+    }
+  }
+}
+
+#[derive(Default)]
+pub(crate) struct DecodedMappingsBuilder {
+  tokens: Vec<MappingToken>,
+}
+
+impl DecodedMappingsBuilder {
+  #[inline]
+  pub(crate) fn push(&mut self, mapping: Mapping) {
+    if !MappingToken::is_redundant(self.tokens.last(), &mapping) {
+      self.tokens.push(mapping.into());
+    }
+  }
+
+  pub(crate) fn finish(self) -> SourceMapMappings {
+    if self.tokens.is_empty() {
+      return BytesStr::new().into();
+    }
+    SourceMapMappings(MappingStorage::Decoded(Arc::new(DecodedMappings {
+      mappings: self.tokens,
+      encoded: OnceLock::new(),
+    })))
+  }
+}
+
+// Chunk maps generally have narrow columns and local table ids. A line
+// delta also fits when the chunk has more than u16::MAX lines.
+pub(crate) struct CompactMapping {
+  pub(crate) line_delta: u16,
+  pub(crate) generated_column: u16,
+  pub(crate) source_index: u16,
+  pub(crate) original_line: u16,
+  pub(crate) original_column: u16,
+  pub(crate) name_index: u16,
+}
+
+impl CompactMapping {
+  fn new(token: &MappingToken, line: u32) -> Option<Self> {
+    let compact_index = |index| {
+      if index == u32::MAX {
+        Some(u16::MAX)
+      } else {
+        u16::try_from(index).ok().filter(|&index| index != u16::MAX)
+      }
+    };
+    Some(Self {
+      line_delta: u16::try_from(token.generated_line.checked_sub(line)?).ok()?,
+      generated_column: u16::try_from(token.generated_column).ok()?,
+      source_index: compact_index(token.source_index)?,
+      original_line: u16::try_from(token.original_line).ok()?,
+      original_column: u16::try_from(token.original_column).ok()?,
+      name_index: compact_index(token.name_index)?,
+    })
+  }
+}
+
+struct CompactMappingIter<'a> {
+  tokens: std::slice::Iter<'a, CompactMapping>,
+  line: u32,
+}
+
+impl<'a> CompactMappingIter<'a> {
+  fn new(tokens: &'a [CompactMapping]) -> Self {
+    Self {
+      tokens: tokens.iter(),
+      line: 1,
+    }
+  }
+}
+
+impl Iterator for CompactMappingIter<'_> {
+  type Item = Mapping;
+
+  #[inline]
+  fn next(&mut self) -> Option<Mapping> {
+    let token = self.tokens.next()?;
+    self.line += u32::from(token.line_delta);
+    Some(Mapping {
+      generated_line: self.line,
+      generated_column: u32::from(token.generated_column),
+      original: (token.source_index != u16::MAX).then(|| OriginalLocation {
+        source_index: u32::from(token.source_index),
+        original_line: u32::from(token.original_line),
+        original_column: u32::from(token.original_column),
+        name_index: (token.name_index != u16::MAX).then_some(u32::from(token.name_index)),
+      }),
+    })
+  }
+}
+
+struct CompactMappings {
+  tokens: Box<[CompactMapping]>,
+  encoded: OnceLock<BytesStr>,
+}
+
+#[derive(Default)]
+pub(crate) struct CompactMappingsBuilder {
+  tokens: Vec<CompactMapping>,
+  last: Option<MappingToken>,
+  fallback: Option<MappingsEncoder>,
+}
+
+impl CompactMappingsBuilder {
+  pub(crate) fn push(&mut self, mapping: Mapping) {
+    if let Some(encoder) = &mut self.fallback {
+      encoder.encode(&mapping);
+      return;
+    }
+    if MappingToken::is_redundant(self.last.as_ref(), &mapping) {
+      return;
+    }
+    let token = MappingToken::from(mapping);
+    let line = self.last.as_ref().map_or(1, |last| last.generated_line);
+    if let Some(compact) = CompactMapping::new(&token, line) {
+      self.tokens.push(compact);
+      self.last = Some(token);
+      return;
+    }
+    // A wide location would require a second representation for the whole
+    // chunk. Resume normal VLQ encoding to keep that case compact.
+    let mut encoder = create_encoder(true);
+    CompactMappingIter::new(&std::mem::take(&mut self.tokens))
+      .for_each(|mapping| encoder.encode(&mapping));
+    encoder.encode(&mapping);
+    self.fallback = Some(encoder);
+  }
+
+  pub(crate) fn finish(self) -> SourceMapMappings {
+    if let Some(mut encoder) = self.fallback {
+      return SourceMapMappings::from_encoder(encoder.drain());
+    }
+    if self.tokens.is_empty() {
+      return BytesStr::new().into();
+    }
+    SourceMapMappings(MappingStorage::Compact(Arc::new(CompactMappings {
+      tokens: self.tokens.into_boxed_slice(),
+      encoded: OnceLock::new(),
+    })))
+  }
+}
+
+impl SourceMapMappings {
+  /// Use only for text from a mappings encoder, whose alphabet is JSON-safe.
+  pub(crate) fn from_encoder(encoded: String) -> Self {
+    Self(MappingStorage::EncodedVlq(encoded.into()))
+  }
+
+  /// Keep ordered code-generator positions in memory for composition.
+  ///
+  /// Lines are one-based, columns are zero-based UTF-16 offsets, and source
+  /// and name indices must refer to entries in the map's string tables.
+  pub fn from_decoded(mappings: impl Iterator<Item = Mapping>) -> Self {
+    let (lower, upper) = mappings.size_hint();
+    let mut builder = DecodedMappingsBuilder {
+      tokens: Vec::with_capacity(upper.unwrap_or(lower)),
+    };
+    mappings.for_each(|mapping| builder.push(mapping));
+    builder.finish()
+  }
+
+  pub(crate) fn is_empty(&self) -> bool {
+    match &self.0 {
+      MappingStorage::Encoded(mappings) | MappingStorage::EncodedVlq(mappings) => {
+        mappings.is_empty()
+      }
+      MappingStorage::Decoded(decoded) => decoded.mappings.is_empty(),
+      MappingStorage::Compact(compact) => compact.tokens.is_empty(),
+    }
+  }
+
+  pub(crate) fn encoded(&self) -> &BytesStr {
+    match &self.0 {
+      MappingStorage::Encoded(mappings) | MappingStorage::EncodedVlq(mappings) => mappings,
+      MappingStorage::Compact(compact) => compact
+        .encoded
+        .get_or_init(|| encode_mappings(CompactMappingIter::new(&compact.tokens)).into()),
+      MappingStorage::Decoded(decoded) => decoded
+        .encoded
+        .get_or_init(|| encode_mappings(decoded.mappings.iter().map(MappingToken::mapping)).into()),
+    }
+  }
+}
+
+impl Serialize for SourceMapMappings {
+  fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    serializer.serialize_str(self.encoded())
+  }
+}
+
+impl PartialEq for SourceMapMappings {
+  fn eq(&self, other: &Self) -> bool {
+    self.encoded() == other.encoded()
+  }
+}
+
+impl Eq for SourceMapMappings {}
+
+impl From<BytesStr> for SourceMapMappings {
+  fn from(encoded: BytesStr) -> Self {
+    Self(MappingStorage::Encoded(encoded))
+  }
+}
+
+impl From<String> for SourceMapMappings {
+  fn from(encoded: String) -> Self {
+    BytesStr::from_string(encoded).into()
+  }
+}
+
+enum MappingIter<'a> {
+  Encoded(MappingsDecoder<'a>),
+  Decoded(std::slice::Iter<'a, MappingToken>),
+  Compact(CompactMappingIter<'a>),
+}
+
+impl Iterator for MappingIter<'_> {
+  type Item = Mapping;
+
+  #[inline]
+  fn next(&mut self) -> Option<Mapping> {
+    match self {
+      Self::Encoded(decoder) => decoder.next(),
+      Self::Decoded(mappings) => mappings.next().map(MappingToken::mapping),
+      Self::Compact(mappings) => mappings.next(),
+    }
+  }
+
+  #[inline]
+  fn for_each<F: FnMut(Mapping)>(self, f: F) {
+    match self {
+      Self::Encoded(decoder) => decoder.for_each(f),
+      Self::Decoded(mappings) => mappings.map(MappingToken::mapping).for_each(f),
+      Self::Compact(mappings) => mappings.for_each(f),
+    }
+  }
+}
+
 /// A source map owning shared UTF-8 text independently of its generating Source.
 /// Cloning shares immutable text and field arrays; setters replace individual fields.
 #[derive(Clone, Serialize, PartialEq, Eq)]
@@ -391,7 +712,7 @@ pub struct SourceMap {
   pub(crate) sources_content: Option<ThinArc<(), Option<BytesStr>>>,
   #[serde(serialize_with = "serialize_shared_slice")]
   pub(crate) names: Option<ThinArc<(), BytesStr>>,
-  pub(crate) mappings: BytesStr,
+  pub(crate) mappings: SourceMapMappings,
   #[serde(rename = "sourceRoot", skip_serializing_if = "Option::is_none")]
   pub(crate) source_root: Option<BytesStr>,
   #[serde(rename = "debugId", skip_serializing_if = "Option::is_none")]
@@ -413,6 +734,16 @@ impl SourceMap {
   /// Create a source map from shared UTF-8 text.
   pub fn new(
     mappings: BytesStr,
+    sources: Vec<BytesStr>,
+    sources_content: Vec<Option<BytesStr>>,
+    names: Vec<BytesStr>,
+  ) -> Self {
+    Self::new_with_mappings(mappings.into(), sources, sources_content, names)
+  }
+
+  /// Create a source map with mappings supplied by a code generator.
+  pub fn new_with_mappings(
+    mappings: SourceMapMappings,
     sources: Vec<BytesStr>,
     sources_content: Vec<Option<BytesStr>>,
     names: Vec<BytesStr>,
@@ -495,13 +826,38 @@ impl SourceMap {
     self.ignore_list =
       ignore_list.map(|list| ThinArc::from_header_and_iter((), list.iter().copied()));
   }
+  pub(crate) fn numeric_mappings(&self) -> Option<&[MappingToken]> {
+    if let MappingStorage::Decoded(decoded) = &self.mappings.0 {
+      Some(&decoded.mappings)
+    } else {
+      None
+    }
+  }
+
+  pub(crate) fn compact_mappings(&self) -> Option<&[CompactMapping]> {
+    if let MappingStorage::Compact(compact) = &self.mappings.0 {
+      Some(&compact.tokens)
+    } else {
+      None
+    }
+  }
+
   /// Get the decoded mappings.
   pub fn decoded_mappings(&self) -> impl Iterator<Item = Mapping> + '_ {
-    decode_mappings(self)
+    match &self.mappings.0 {
+      MappingStorage::Encoded(mappings) | MappingStorage::EncodedVlq(mappings) => {
+        MappingIter::Encoded(MappingsDecoder::new(mappings))
+      }
+      MappingStorage::Compact(compact) => {
+        MappingIter::Compact(CompactMappingIter::new(&compact.tokens))
+      }
+      MappingStorage::Decoded(decoded) => MappingIter::Decoded(decoded.mappings.iter()),
+    }
   }
+
   /// Get the encoded mappings.
   pub fn mappings(&self) -> &str {
-    &self.mappings
+    self.mappings.encoded()
   }
   /// Get the shared source names.
   pub fn sources(&self) -> &[BytesStr] {
@@ -550,7 +906,17 @@ impl SourceMap {
     {
       shrink_string(text);
     }
-    shrink_string(&mut self.mappings);
+    match &mut self.mappings.0 {
+      MappingStorage::Encoded(mappings) | MappingStorage::EncodedVlq(mappings) => {
+        shrink_string(mappings)
+      }
+      MappingStorage::Decoded(_) | MappingStorage::Compact(_) => {
+        let mut mappings = self.mappings.encoded().clone();
+        self.mappings = BytesStr::new().into();
+        shrink_string(&mut mappings);
+        self.mappings = SourceMapMappings(MappingStorage::EncodedVlq(mappings));
+      }
+    }
     let copy = |text: &BytesStr| BytesStr::from_str_slice(text);
     shrink_shared_slice(&mut self.sources, shrink_string, copy);
     shrink_shared_slice(&mut self.names, shrink_string, copy);
@@ -648,7 +1014,7 @@ impl SourceMap {
 
     // mappings string (usually the largest part)
     // VLQ mappings rarely need escaping, add small overhead
-    size += self.mappings.len() + 14; // "mappings":"...",
+    size += self.mappings().len() + 14; // "mappings":"...",
 
     // sourceRoot field
     if let Some(source_root) = &self.source_root {
@@ -676,19 +1042,6 @@ impl SourceMap {
   pub fn write_json(&self, writer: impl Write) -> io::Result<()> {
     simd_json::to_writer(writer, self).map_err(io::Error::other)
   }
-
-  /// Generate source map to a json string.
-  pub fn to_json(&self) -> String {
-    let mut buffer = Vec::with_capacity(self.json_size_hint());
-
-    self.write_json(&mut buffer).unwrap();
-
-    // SAFETY: simd_json always produces valid UTF-8 JSON
-    #[allow(unsafe_code)]
-    unsafe {
-      String::from_utf8_unchecked(buffer)
-    }
-  }
 }
 
 impl std::fmt::Debug for SourceMap {
@@ -709,7 +1062,7 @@ impl std::fmt::Debug for SourceMap {
 impl Hash for SourceMap {
   fn hash<H: Hasher>(&self, state: &mut H) {
     self.file.hash(state);
-    self.mappings.hash(state);
+    self.mappings.encoded().hash(state);
     self.sources().hash(state);
     self.sources_content().hash(state);
     self.names().hash(state);
@@ -744,7 +1097,7 @@ fn deserialize_source_map_tape(
       optional_tape_source_contents(sources_content, storage)?.into_iter(),
     ),
     names: shared_slice(optional_tape_strings(names, storage)?.into_iter()),
-    mappings,
+    mappings: mappings.into(),
     source_root: optional_tape_string(source_root, storage)?,
     debug_id: optional_tape_string(debug_id, storage)?,
     ignore_list: optional_tape_u32s(ignore_list)?
@@ -838,7 +1191,7 @@ fn deserialize_source_map(value: &BorrowedValue<'_>, storage: &Bytes) -> Result<
       optional_source_contents_field(object, "sourcesContent", storage)?.into_iter(),
     ),
     names: shared_slice(optional_string_array_field(object, "names", storage)?.into_iter()),
-    mappings: text(mappings),
+    mappings: text(mappings).into(),
     source_root: optional_string_field(object, "sourceRoot")?.map(text),
     debug_id: optional_string_field(object, "debugId")?.map(text),
     ignore_list: optional_u32_array_field(object, "ignoreList")?

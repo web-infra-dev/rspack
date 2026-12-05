@@ -139,8 +139,21 @@ impl Source for SourceMapSource {
   }
 
   fn map(&self, options: &MapOptions) -> Option<SourceMap> {
-    if self.inner_source_map.is_none() {
+    let Some(inner_map) = &self.inner_source_map else {
       return Some(self.source_map.as_borrowed());
+    };
+    if options.columns
+      && self.remove_original_source
+      && self.source_map.sources().len() == 1
+      && self.source_map.sources()[0] == self.name
+      && let Some(input) = self
+        .original_source
+        .as_ref()
+        .or_else(|| self.source_map.get_source_content(0))
+      && let Some(map) =
+        crate::compose_source_maps::compose(&self.value, input, inner_map, &self.source_map)
+    {
+      return Some(map);
     }
     let chunks = self.stream_chunks();
     get_map(chunks.as_ref(), options)
