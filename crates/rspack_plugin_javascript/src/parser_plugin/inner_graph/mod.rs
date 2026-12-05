@@ -91,9 +91,11 @@ pub fn has_impure_deferred_pure_checks(
     })
 }
 
-fn is_native_esm_namespace_module(module: &dyn Module) -> bool {
-  module.build_meta().exports_type() == BuildMetaExportsType::Namespace
-    && module.as_external_module().is_none()
+fn is_esm_namespace_module(module: &dyn Module) -> bool {
+  matches!(
+    module.build_meta().exports_type(),
+    BuildMetaExportsType::Namespace | BuildMetaExportsType::Flagged
+  ) && module.as_external_module().is_none()
 }
 
 pub fn ns_member_dep_is_impure(
@@ -117,7 +119,7 @@ pub fn ns_member_dep_is_impure(
   let Some(ref_module) = module_graph.module_by_identifier(ref_module_id) else {
     return true;
   };
-  if !is_native_esm_namespace_module(ref_module.as_ref()) {
+  if !is_esm_namespace_module(ref_module.as_ref()) {
     return true;
   }
 
@@ -147,15 +149,24 @@ pub fn ns_member_dep_is_impure(
         let Some(target_module) = module_graph.module_by_identifier(&target.module) else {
           return true;
         };
-        if !is_native_esm_namespace_module(target_module.as_ref()) {
+        if !is_esm_namespace_module(target_module.as_ref()) {
           return true;
         }
-        if target
-          .export
-          .as_ref()
-          .is_some_and(|exports| exports.len() > 1)
-        {
-          return true;
+        match target.export.as_deref() {
+          None | Some([]) => {}
+          Some([target_atom]) if target_atom != "__esModule" => {
+            let target_exports_info = exports_info_artifact.get_exports_info_data(&target.module);
+            let target_export_info = target_exports_info.get_read_only_export_info(target_atom);
+            if matches!(
+              target_export_info.provided(),
+              Some(ExportProvided::Unknown) | None
+            ) || (target_export_info.target_is_set() && !target_export_info.target().is_empty())
+            {
+              return true;
+            }
+          }
+          Some([_]) => {}
+          Some(_) => return true,
         }
       }
       false
