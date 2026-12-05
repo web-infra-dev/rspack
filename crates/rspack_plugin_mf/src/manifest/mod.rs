@@ -30,7 +30,7 @@ use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
 use rspack_util::fx_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use utils::{
-  collect_entry_files, collect_expose_requirements, compose_id_with_separator,
+  ExposeInfo, collect_entry_files, collect_expose_requirements, compose_id_with_separator,
   ensure_configured_remotes, ensure_shared_entry, filter_assets, is_hot_file, record_shared_usage,
   strip_ext,
 };
@@ -287,10 +287,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
         })
     };
 
-    let mut exposes_map: HashMap<String, StatsExpose> = HashMap::default();
-    let mut expose_chunk_keys: HashMap<String, rspack_core::ChunkUkey> = HashMap::default();
-    let mut expose_fallback_chunk_keys: HashMap<String, rspack_core::ChunkUkey> =
-      HashMap::default();
+    let mut exposes_map: HashMap<String, ExposeInfo> = HashMap::default();
     let mut shared_map: HashMap<String, StatsShared> = HashMap::default();
     let mut consumed_singletons: HashMap<String, bool> = HashMap::default();
     let mut shared_usage_links: Vec<(String, String)> = Vec::new();
@@ -339,16 +336,20 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           };
           let id_comp = compose_id_with_separator(&container_name, &expose_name);
           let expose_file_key = strip_ext(import);
-          exposes_map
-            .entry(expose_file_key.clone())
-            .or_insert(StatsExpose {
+          let expose = exposes_map.entry(expose_key.clone()).or_insert(ExposeInfo {
+            stats: StatsExpose {
               path: expose_key.clone(),
               file: String::new(),
               id: id_comp,
               name: expose_name.clone(),
               requires: Vec::new(),
               assets: StatsAssetsGroup::default(),
-            });
+            },
+            import: String::new(),
+            chunk: None,
+            fallback_chunk: None,
+          });
+          expose.import = expose_file_key;
 
           if let Some(block_id) = blocks.get(index)
             && let Some(chunk_group) = compilation
@@ -385,7 +386,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
                 })
               })
             {
-              expose_chunk_keys.insert(expose_file_key.clone(), *chunk_key);
+              expose.chunk = Some(*chunk_key);
             }
 
             if let Some(chunk_key) = chunk_group.chunks.iter().find(|chunk_key| {
@@ -396,7 +397,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
                 .and_then(|chunk| chunk.name())
                 .is_some()
             }) {
-              expose_fallback_chunk_keys.insert(expose_file_key, *chunk_key);
+              expose.fallback_chunk = Some(*chunk_key);
             }
           }
         }
@@ -504,8 +505,8 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
     }
 
     let mut expose_module_paths: HashMap<String, String> = HashMap::default();
-    for expose_key in exposes_map.keys() {
-      if let Some(module_id) = module_ids_by_name.get(expose_key)
+    for (expose_key, expose) in &exposes_map {
+      if let Some(module_id) = module_ids_by_name.get(&expose.import)
         && let Some(module) = module_graph.module_by_identifier(module_id)
         && let Some(path) = module_source_path(module, compilation)
       {
@@ -572,9 +573,11 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
       }
     }
 
-    for (expose_file_key, expose) in exposes_map.iter_mut() {
-      let chunk_keys = expose_chunk_keys
-        .get(expose_file_key)
+    for (expose_key, expose) in exposes_map.iter_mut() {
+      let expose_file_key = &expose.import;
+      let chunk_keys = expose
+        .chunk
+        .as_ref()
         .or_else(|| {
           compilation
             .build_chunk_graph_artifact
@@ -590,11 +593,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
               (!chunks.is_empty()).then(|| chunks.iter().copied().collect())
             })
         })
-        .or_else(|| {
-          expose_fallback_chunk_keys
-            .get(expose_file_key)
-            .map(|chunk_key| vec![*chunk_key])
-        })
+        .or_else(|| expose.fallback_chunk.map(|chunk_key| vec![chunk_key]))
         .unwrap_or_default();
 
       let mut assets = empty_assets_group();
@@ -613,16 +612,21 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           collect_assets_from_chunk(compilation, &chunk_key, &entry_files),
         );
       }
-      if let Some(path) = expose_module_paths.get(expose_file_key) {
-        expose.file = path.clone();
+      if let Some(path) = expose_module_paths.get(expose_key) {
+        expose.stats.file = path.clone();
       }
-      expose.assets = assets;
+      expose.stats.assets = assets;
     }
 
     // Finish protecting every expose before filtering assets shared between them.
     for expose in exposes_map.values_mut() {
-      filter_assets(&mut expose.assets, &entry_files, &shared_asset_files, true);
-      normalize_assets_group(&mut expose.assets);
+      filter_assets(
+        &mut expose.stats.assets,
+        &entry_files,
+        &shared_asset_files,
+        true,
+      );
+      normalize_assets_group(&mut expose.stats.assets);
     }
 
     if let Some(module_id) = container_entry_module
@@ -643,6 +647,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 
       normalize_assets_group(&mut entry_assets);
       for expose in exposes_map.values_mut() {
+        let expose = &mut expose.stats;
         let is_empty = expose.assets.js.sync.is_empty()
           && expose.assets.js.r#async.is_empty()
           && expose.assets.css.sync.is_empty()
@@ -655,7 +660,6 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 
     let module_graph = compilation.get_module_graph();
     let mut remote_list = Vec::new();
-    let provided_remote_alias_map = self.options.remote_alias_map.clone();
     for module_id in remote_module_ids {
       let Some(module) = compilation.module_by_identifier(&module_id) else {
         continue;
@@ -673,7 +677,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
         }
       };
       let (entry, federation_container_name) =
-        if let Some(target) = provided_remote_alias_map.get(&alias) {
+        if let Some(target) = self.options.remote_alias_map.get(&alias) {
           let remote_container_name = if target.name.is_empty() {
             alias.clone()
           } else {
@@ -708,7 +712,10 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
       });
     }
 
-    let exposes = exposes_map.values().cloned().collect::<Vec<_>>();
+    let exposes = exposes_map
+      .into_values()
+      .map(|expose| expose.stats)
+      .collect::<Vec<_>>();
     let shared = shared_map
       .into_values()
       .map(|mut v| {
@@ -716,7 +723,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
         if let Some(singleton) = consumed_singletons.get(&v.name) {
           v.singleton = Some(*singleton);
         }
-        v.usedIn.sort();
+        v.usedIn.sort_unstable();
         v.usedIn.dedup();
         v
       })
@@ -736,8 +743,8 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
     name: container_name.clone(),
     metaData: meta,
     shared,
-    remotes: remote_list.clone(),
-    exposes: exposes.clone(),
+    remotes: remote_list,
+    exposes,
   };
   // emit stats
   let stats_json = serde_json::to_string_pretty(&stats_root).expect("serialize stats");
@@ -748,17 +755,18 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
       Default::default(),
     ),
   );
-  // Build manifest from stats
-  let mut manifest_meta = stats_root.metaData.clone();
+  // Stats have been serialized, so the manifest can reuse their owned data.
+  let mut manifest_meta = stats_root.metaData;
   if let Some(build_info) = &mut manifest_meta.build_info {
     build_info.target = None;
     build_info.plugins = None;
   }
   let manifest = ManifestRoot {
-    id: stats_root.id.clone(),
-    name: stats_root.name.clone(),
+    id: stats_root.id,
+    name: stats_root.name,
     metaData: manifest_meta,
-    exposes: exposes
+    exposes: stats_root
+      .exposes
       .into_iter()
       .map(|e| ManifestExpose {
         id: e.id,
@@ -779,7 +787,8 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
         assets: s.assets,
       })
       .collect(),
-    remotes: remote_list
+    remotes: stats_root
+      .remotes
       .into_iter()
       .map(|r| ManifestRemote {
         federationContainerName: r.federationContainerName,
