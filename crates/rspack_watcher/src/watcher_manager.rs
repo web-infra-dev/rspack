@@ -18,7 +18,7 @@ use crate::{
   FsEventKind,
   directory_watcher::{DirectoryWatcher, WatcherSubKind},
   ignored::IgnoredMatcher,
-  time::{FileTime, ReportedBaseline, probe_directory},
+  time::{FileTime, ReportedBaseline, disk_mtime, probe_directory},
 };
 
 #[derive(Clone, Default)]
@@ -369,6 +369,13 @@ impl WatcherManager {
 
     while let Some((p, children)) = worklist.pop() {
       for child_dir in children {
+        let child_mtime = (start_time > 1
+          && self
+            .directories
+            .get(&child_dir)
+            .is_some_and(|dw| !dw.initial_scan && dw.exists_on_disk))
+        .then(|| disk_mtime(&child_dir))
+        .flatten();
         let (scan_child, child_events, next_children) = {
           let mut child = self.watcher_mut(&child_dir);
           let was_initial = child.initial_scan;
@@ -379,7 +386,8 @@ impl WatcherManager {
           if was_initial || !prev_exists {
             (true, Vec::new(), Vec::new())
           } else {
-            let child_events = child.collect_directory_attach_events(start_time, false, None);
+            let child_events =
+              child.collect_directory_attach_events(start_time, false, child_mtime);
             let (rescan_self, next_children) =
               child.nested_attach_plan(turned_nested, self.follow_symlinks);
             (rescan_self, child_events, next_children)

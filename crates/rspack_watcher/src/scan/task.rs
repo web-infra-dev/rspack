@@ -1,4 +1,4 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc, time::SystemTime};
 
 use rspack_paths::{InternedPath, InternedPathSet};
 
@@ -19,7 +19,6 @@ pub(super) enum ScanControl {
 pub(super) struct ScanRoundConfig {
   pub(super) initial: bool,
   pub(super) nested_watching: bool,
-  pub(super) has_explicit_dir: bool,
   pub(super) watched_paths: InternedPathSet,
 }
 
@@ -84,7 +83,6 @@ impl<'a> ScanTask<'a> {
     Some(ScanRoundConfig {
       initial: self.initial,
       nested_watching: dw.nested_watching,
-      has_explicit_dir: dw.has_explicit_directory_sub(),
       watched_paths,
     })
   }
@@ -158,14 +156,19 @@ impl<'a> ScanTask<'a> {
   }
 
   #[inline(never)]
-  pub(super) async fn run(mut self, ancestry: &[PathBuf]) -> SingleScanOutput {
+  pub(super) async fn run(
+    mut self,
+    ancestry: &[PathBuf],
+    initial_dir_mtime: Option<SystemTime>,
+  ) -> SingleScanOutput {
     let mut out = SingleScanOutput::empty(self.norm.clone());
+    let mut known_dir_mtime = initial_dir_mtime;
 
     loop {
       let Some(config) = self.snapshot() else {
         break;
       };
-      match scan_watched_directory(&self, config, ancestry).await {
+      match scan_watched_directory(&self, config, ancestry, known_dir_mtime.take()).await {
         DirectoryScanOutcome::Done {
           events,
           child_dirs,

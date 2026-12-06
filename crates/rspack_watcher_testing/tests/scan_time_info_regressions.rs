@@ -213,3 +213,130 @@ async fn initial_context_scan_new_empty_subdir_advances_context_safe_time() {
     "parent context safe_time ({safe_time}) must reflect new empty subdir past start ({start_ms})"
   );
 }
+
+#[tokio::test]
+async fn nested_context_scan_deletion_advances_root_safe_time() {
+  let aged = SystemTime::now() - Duration::from_secs(60);
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp.path().canonicalize().expect("canonicalize tempdir");
+  let templates = root.join("templates");
+  let sub = templates.join("sub");
+  let keep = templates.join("keep.txt");
+  let page = sub.join("page.html");
+  fs::create_dir_all(&sub).expect("create templates/sub");
+  write_with_mtime(&keep, "keep", aged);
+  write_with_mtime(&page, "page", aged);
+  set_dir_modified(&sub, aged);
+  set_dir_modified(&templates, aged);
+
+  tokio::time::sleep(Duration::from_millis(40)).await;
+  let start = SystemTime::now();
+  tokio::time::sleep(Duration::from_millis(40)).await;
+  fs::write(&keep, "updated").expect("update keep.txt");
+
+  tokio::time::sleep(Duration::from_millis(80)).await;
+  let read_at = SystemTime::now();
+  let read_at_ms = system_time_to_millis(read_at);
+  tokio::time::sleep(Duration::from_millis(40)).await;
+
+  fs::remove_file(&page).expect("remove templates/sub/page.html");
+
+  let harness = ScanHarness::new(FsWatcherIgnored::None, false);
+  let templates_p = intern(&templates);
+  let sub_p = intern(&sub);
+  let delta = harness
+    .update(
+      (vec![], vec![]),
+      (vec![templates_p.clone()], vec![]),
+      (vec![], vec![]),
+      start,
+    )
+    .await
+    .expect("register templates context");
+  let events = harness
+    .scan_directory_tree(delta.dirs_to_scan, true, None)
+    .await;
+  assert!(
+    events
+      .iter()
+      .any(|(path, kind)| path == &sub_p && *kind == FsEventKind::Change),
+    "nested subdir deletion during initial scan must emit Change: {events:?}"
+  );
+
+  let (_, dirs) = harness.collect_time_info_entries();
+  let safe_time = context_safe_time(&dirs, &templates);
+  assert!(
+    safe_time >= read_at_ms,
+    "root context safe_time ({safe_time}) must advance past read_at ({read_at_ms})"
+  );
+}
+
+#[tokio::test]
+async fn warm_nested_subdir_attach_deletion_advances_root_safe_time() {
+  let aged = SystemTime::now() - Duration::from_secs(60);
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp.path().canonicalize().expect("canonicalize tempdir");
+  let templates = root.join("templates");
+  let sub = templates.join("sub");
+  let keep = sub.join("keep.txt");
+  let page = sub.join("page.html");
+  fs::create_dir_all(&sub).expect("create templates/sub");
+  write_with_mtime(&keep, "keep", aged);
+  write_with_mtime(&page, "page", aged);
+  set_dir_modified(&sub, aged);
+  set_dir_modified(&templates, aged);
+
+  let harness = ScanHarness::new(FsWatcherIgnored::None, false);
+  let templates_p = intern(&templates);
+  let sub_p = intern(&sub);
+  let keep_p = intern(&keep);
+  let initial = harness
+    .update(
+      (vec![keep_p], vec![]),
+      (vec![], vec![]),
+      (vec![], vec![]),
+      aged,
+    )
+    .await
+    .expect("register templates/sub/keep.txt");
+  let _ = harness
+    .scan_directory_tree(initial.dirs_to_scan, true, None)
+    .await;
+
+  tokio::time::sleep(Duration::from_millis(40)).await;
+  let round2_start = SystemTime::now();
+  let round2_start_ms = system_time_to_millis(round2_start);
+  tokio::time::sleep(Duration::from_millis(40)).await;
+
+  fs::remove_file(&page).expect("remove templates/sub/page.html");
+
+  harness.reset();
+  let delta = harness
+    .update(
+      (vec![], vec![]),
+      (vec![templates_p.clone()], vec![]),
+      (vec![], vec![]),
+      round2_start,
+    )
+    .await
+    .expect("register templates context");
+  let mut events = delta.attach_events;
+  events.extend(
+    harness
+      .scan_directory_tree(delta.dirs_to_scan, true, None)
+      .await,
+  );
+  assert!(
+    events
+      .iter()
+      .any(|(path, kind)| path == &sub_p && *kind == FsEventKind::Change),
+    "warm nested subdir deletion must emit Change: {events:?}"
+  );
+
+  let (_, dirs) = harness.collect_time_info_entries();
+  let safe_time = context_safe_time(&dirs, &templates);
+  assert!(
+    safe_time >= round2_start_ms,
+    "root context safe_time ({safe_time}) must advance past round2_start ({round2_start_ms})"
+  );
+}
