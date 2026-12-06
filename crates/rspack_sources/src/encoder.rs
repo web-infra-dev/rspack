@@ -5,7 +5,7 @@ const B64_CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0
 const INITIAL_MAPPINGS_CAPACITY: usize = 512;
 
 #[inline(always)]
-fn encode_vlq(out: &mut Vec<u8>, a: u32, b: u32) {
+pub fn encode_vlq(out: &mut Vec<u8>, a: u32, b: u32) {
   if a == b {
     out.push(b'A');
     return;
@@ -17,7 +17,7 @@ fn encode_vlq(out: &mut Vec<u8>, a: u32, b: u32) {
     ((b - a) << 1) + 1
   };
 
-  if num < 0b10_0000 {
+  if num < 0b100000 {
     out.push(B64_CHARS[num as usize]);
     return;
   }
@@ -35,54 +35,40 @@ fn encode_vlq(out: &mut Vec<u8>, a: u32, b: u32) {
   }
 }
 
-/// A streaming Base64 VLQ encoder for full-column or line-only mappings.
-pub struct MappingsEncoder(Encoder);
-
-enum Encoder {
+pub(crate) enum MappingsEncoder {
   Full(FullMappingsEncoder),
   LinesOnly(LinesOnlyMappingsEncoder),
 }
 
 impl MappingsEncoder {
-  /// Start a new mappings stream with or without column information.
-  #[inline]
-  pub fn new(columns: bool) -> Self {
-    Self(if columns {
-      Encoder::Full(FullMappingsEncoder::new())
-    } else {
-      Encoder::LinesOnly(LinesOnlyMappingsEncoder::new())
-    })
-  }
-
-  /// Append the next mapping in generated order.
   #[inline(always)]
   pub fn encode(&mut self, mapping: &Mapping) {
-    match &mut self.0 {
-      Encoder::Full(enc) => enc.encode(mapping),
-      Encoder::LinesOnly(enc) => enc.encode(mapping),
+    match self {
+      MappingsEncoder::Full(enc) => enc.encode(mapping),
+      MappingsEncoder::LinesOnly(enc) => enc.encode(mapping),
     }
   }
 
-  /// Take the mappings text produced so far.
   #[inline]
   pub fn drain(&mut self) -> String {
-    let mut mappings = match &mut self.0 {
-      Encoder::Full(enc) => enc.drain(),
-      Encoder::LinesOnly(enc) => enc.drain(),
+    let mut mappings = match self {
+      MappingsEncoder::Full(enc) => enc.drain(),
+      MappingsEncoder::LinesOnly(enc) => enc.drain(),
     };
     mappings.shrink_to_fit();
     mappings
   }
 }
 
-/// Encode mappings in generated order with column information.
-pub fn encode_mappings(mappings: impl Iterator<Item = Mapping>) -> String {
-  let mut encoder = MappingsEncoder::new(true);
-  mappings.for_each(|mapping| encoder.encode(&mapping));
-  encoder.drain()
+pub fn create_encoder(columns: bool) -> MappingsEncoder {
+  if columns {
+    MappingsEncoder::Full(FullMappingsEncoder::new())
+  } else {
+    MappingsEncoder::LinesOnly(LinesOnlyMappingsEncoder::new())
+  }
 }
 
-struct FullMappingsEncoder {
+pub(crate) struct FullMappingsEncoder {
   current_line: u32,
   current_column: u32,
   current_original_line: u32,
@@ -212,7 +198,7 @@ impl FullMappingsEncoder {
   }
 }
 
-struct LinesOnlyMappingsEncoder {
+pub(crate) struct LinesOnlyMappingsEncoder {
   last_written_line: u32,
   current_line: u32,
   current_source_index: u32,

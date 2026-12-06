@@ -6,11 +6,12 @@ use std::{
 use bytes_str::BytesStr;
 
 use crate::{
-  MapOptions, Mapping, OriginalLocation, Source, SourceMap, SourceValue,
+  MapOptions, Source, SourceMap, SourceValue,
   helpers::{
     Chunks, GeneratedInfo, StreamChunks, TextSpan, get_generated_source_info, get_map,
     split_into_lines, split_into_potential_tokens,
   },
+  source_map::{Mapping, OriginalLocation},
 };
 
 /// Represents source code, it will create source map for the source code,

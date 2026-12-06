@@ -46,11 +46,9 @@ The graph can be a DAG because `BoxSource` is `Arc<dyn Source>`. Build mutable `
 `ReplaceSource` values first, then box/share/cache them. `CachedSource` assumes its inner graph will
 not change and has no invalidation mechanism.
 
-This crate owns source representation, transformation, map streaming, and source-local caching.
-`rspack_sourcemap` owns the map data, VLQ codec, JSON serialization, and serialized map cache format.
-`rspack_sources` re-exports its source map types and mapping helpers for Source callers.
-Output filenames, devtool policy, source-map comments, filesystem lookup, asset cache policy,
-and JavaScript conversion belong to callers.
+This crate owns source representation, transformation, map streaming, encoding/decoding, and
+source-local caching. Output filenames, devtool policy, source-map comments, filesystem lookup,
+asset cache policy, and JavaScript conversion belong to callers.
 
 ## 2. Hard invariants
 

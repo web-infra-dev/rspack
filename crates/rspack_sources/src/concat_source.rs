@@ -9,10 +9,10 @@ use bytes_str::BytesStr;
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::{
-  BoxSource, MapOptions, Mapping, OriginalLocation, RawStringSource, Source, SourceExt, SourceMap,
-  SourceValue,
+  BoxSource, MapOptions, RawStringSource, Source, SourceExt, SourceMap, SourceValue,
   helpers::{Chunks, GeneratedInfo, StreamChunks, get_map},
   linear_map::LinearMap,
+  source_map::{Mapping, OriginalLocation},
 };
 
 /// Concatenate multiple [Source]s to a single [Source].

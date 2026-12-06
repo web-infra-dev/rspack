@@ -1,9 +1,9 @@
 use std::{error, fmt, result};
 
-/// An alias for [std::result::Result<T, rspack_sourcemap::Error>].
+/// An alias for [std::result::Result<T, rspack_sources::Error>].
 pub type Result<T> = result::Result<T, Error>;
 
-/// Error parsing or writing a source map.
+/// Error for this crate.
 #[derive(Debug)]
 pub enum Error {
   /// a JSON parsing related failure
