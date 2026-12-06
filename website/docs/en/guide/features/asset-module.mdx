@@ -204,7 +204,7 @@ import logoText from './logo.svg?raw'; // SVG markup
 
 ### Compress images
 
-If an image needs compression, configure `ImageMinimizerPlugin.loader` from [image-minimizer-webpack-plugin](https://github.com/webpack/image-minimizer-webpack-plugin) with your compression options in the PNG rule's `use` array. Rspack emits the processed image.
+For existing projects, configure `ImageMinimizerPlugin.loader` from [image-minimizer-webpack-plugin](https://github.com/webpack/image-minimizer-webpack-plugin) with your compression options in the PNG rule's `use` array. Rspack emits the processed image. The plugin is deprecated upstream. Image support in its successor, [minimizer-webpack-plugin](https://github.com/webpack/minimizer-webpack-plugin#images), requires webpack hooks that Rspack does not support yet.
 
 ## Asset output
 

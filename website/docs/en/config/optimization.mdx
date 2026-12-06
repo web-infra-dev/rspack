@@ -331,12 +331,14 @@ Customize the minimizer. By default, [`rspack.SwcJsMinimizerRspackPlugin`](/plug
 
 When `optimization.minimizer` is specified, the default minimizers will be disabled.
 
+This example uses `minimizer-webpack-plugin@5.6.1`.
+
 ```js title="rspack.config.mjs"
-import TerserPlugin from 'terser-webpack-plugin';
+import MinimizerPlugin from 'minimizer-webpack-plugin';
 
 export default {
   optimization: {
-    minimizer: [new TerserPlugin()],
+    minimizer: [new MinimizerPlugin()],
   },
 };
 ```

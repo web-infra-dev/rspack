@@ -204,7 +204,7 @@ import logoText from './logo.svg?raw'; // SVG 源码
 
 ### 压缩图片 \{#compress-images}
 
-如果你希望在构建时压缩 PNG 图片，可以在 PNG 规则的 `use` 中配置 [image-minimizer-webpack-plugin](https://github.com/webpack/image-minimizer-webpack-plugin) 提供的 `ImageMinimizerPlugin.loader` 和压缩选项。Rspack 会将压缩后的图片写入产物目录。
+已有项目可以在 PNG 规则的 `use` 中配置 [image-minimizer-webpack-plugin](https://github.com/webpack/image-minimizer-webpack-plugin) 提供的 `ImageMinimizerPlugin.loader` 和压缩选项。Rspack 会将压缩后的图片写入产物目录。上游已弃用此插件，其后继插件 [minimizer-webpack-plugin](https://github.com/webpack/minimizer-webpack-plugin#images) 的图片压缩功能依赖 Rspack 尚未支持的 webpack 钩子。
 
 ## 资源输出 \{#asset-output}
 

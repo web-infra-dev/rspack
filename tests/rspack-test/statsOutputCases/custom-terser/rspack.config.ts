@@ -1,5 +1,5 @@
 import { defineConfig } from '@rspack/cli';
-import TerserPlugin from 'terser-webpack-plugin';
+import MinimizerPlugin from 'minimizer-webpack-plugin';
 
 export default defineConfig({
   mode: 'production',
@@ -10,8 +10,8 @@ export default defineConfig({
   optimization: {
     minimize: true,
     minimizer: [
-      new TerserPlugin({
-        terserOptions: {
+      new MinimizerPlugin({
+        minimizerOptions: {
           mangle: false,
           output: {
             beautify: true,

@@ -98,17 +98,6 @@ export const CommunityPluginCompatibleTable: React.FC = () => {
       description: i18n[lang]['pnp-webpack-plugin-desc'],
     },
     {
-      name: 'compression-webpack-plugin',
-      url: 'https://github.com/webpack/compression-webpack-plugin',
-      status: CompatibleStatus.Compatible,
-    },
-    {
-      name: 'css-minimizer-webpack-plugin',
-      url: 'https://github.com/webpack/css-minimizer-webpack-plugin',
-      status: CompatibleStatus.Compatible,
-      description: i18n[lang]['css-minimizer-webpack-plugin-desc'],
-    },
-    {
       name: 'eslint-webpack-plugin',
       url: 'https://github.com/webpack-contrib/eslint-webpack-plugin',
       status: CompatibleStatus.Alternative,
@@ -132,20 +121,10 @@ export const CommunityPluginCompatibleTable: React.FC = () => {
       description: i18n[lang]['mini-css-extract-plugin-desc'],
     },
     {
-      name: 'terser-webpack-plugin',
-      url: 'https://webpack.js.org/plugins/terser-webpack-plugin',
-      status: CompatibleStatus.Compatible,
-      description: i18n[lang]['terser-webpack-plugin-desc'],
-    },
-    {
-      name: 'html-minimizer-webpack-plugin',
-      url: 'https://github.com/webpack/html-minimizer-webpack-plugin',
-      status: CompatibleStatus.Compatible,
-    },
-    {
-      name: 'json-minimizer-webpack-plugin',
-      url: 'https://github.com/webpack/json-minimizer-webpack-plugin',
-      status: CompatibleStatus.Compatible,
+      name: 'minimizer-webpack-plugin',
+      url: 'https://github.com/webpack/minimizer-webpack-plugin',
+      status: CompatibleStatus.PartiallyCompatible,
+      description: i18n[lang]['minimizer-webpack-plugin-desc'],
     },
     {
       name: 'stylelint-webpack-plugin',
@@ -248,11 +227,6 @@ export const CommunityPluginCompatibleTable: React.FC = () => {
       url: 'https://www.npmjs.com/package/progress-bar-webpack-plugin',
       status: CompatibleStatus.Alternative,
       description: i18n[lang]['progress-plugin-desc'],
-    },
-    {
-      name: 'image-minimizer-webpack-plugin',
-      url: 'https://www.npmjs.com/package/image-minimizer-webpack-plugin',
-      status: CompatibleStatus.Compatible,
     },
     {
       name: 'webpack-manifest-plugin',

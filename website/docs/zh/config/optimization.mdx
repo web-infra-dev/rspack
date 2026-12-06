@@ -331,12 +331,14 @@ export default {
 
 当设置了 `optimization.minimizer` 时，默认的压缩器会被禁用。
 
+此示例使用 `minimizer-webpack-plugin@5.6.1`。
+
 ```js title="rspack.config.mjs"
-import TerserPlugin from 'terser-webpack-plugin';
+import MinimizerPlugin from 'minimizer-webpack-plugin';
 
 export default {
   optimization: {
-    minimizer: [new TerserPlugin()],
+    minimizer: [new MinimizerPlugin()],
   },
 };
 ```

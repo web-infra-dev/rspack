@@ -52,13 +52,9 @@ Loader 的处理范围和转换方式都会影响构建性能。可以通过缩�
 
 插件会在构建的不同阶段执行任务。可以借助性能分析工具定位耗时较长的插件，再考虑调整配置或使用更快的替代方案。
 
-### terser-webpack-plugin
+### minimizer-webpack-plugin
 
-[terser-webpack-plugin](https://github.com/webpack/terser-webpack-plugin) 基于 Terser 来压缩 JavaScript 代码，可以将 Terser 替换为更快的 SWC minimizer，使用 Rspack 内置的 [SwcJsMinimizerRspackPlugin](/plugins/swc-js-minimizer-rspack-plugin) 即可。
-
-### css-minimizer-webpack-plugin
-
-[css-minimizer-webpack-plugin](https://github.com/webpack/css-minimizer-webpack-plugin) 基于 cssnano 等压缩工具来压缩 CSS 代码，可以将 cssnano 替换为更快的 Lightning CSS minimizer，使用 Rspack 内置的 [LightningCssMinimizerRspackPlugin](/plugins/lightning-css-minimizer-rspack-plugin) 即可。
+如果性能分析显示 [minimizer-webpack-plugin](https://github.com/webpack/minimizer-webpack-plugin) 在 Terser 或 cssnano 上耗时较长，可以尝试使用 Rspack 内置的 [SwcJsMinimizerRspackPlugin](/zh/plugins/swc-js-minimizer-rspack-plugin) 压缩 JavaScript，或使用 [LightningCssMinimizerRspackPlugin](/zh/plugins/lightning-css-minimizer-rspack-plugin) 压缩 CSS。
 
 ### html-webpack-plugin
 
