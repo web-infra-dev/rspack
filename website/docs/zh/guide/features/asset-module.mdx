@@ -212,9 +212,9 @@ export default {
 
 导入 `./logo.png` 后，可以在产物目录中找到 `images/logo.png`。页面上使用的 `logoUrl` 是 `"/app/images/logo.png"`。
 
-### 按资源配置 \{#customize-output-for-specific-assets}
+### 默认文件名 \{#customize-output-for-specific-assets}
 
-假设字体由应用提供，图片从 CDN 加载。先用 [`module.generator["asset/resource"].filename`](/config/module-generator#assetresourcefilename) 为这类模块设置默认文件名，再用 PNG 规则的 [`generator`](/config/module-rules#rulesgenerator) 单独设置图片的目录和 URL 前缀。
+假设项目同时导入了图片 `logo.png` 和字体 `regular.woff2`，两者都使用 `asset/resource`。可以用 [`module.generator["asset/resource"].filename`](/config/module-generator#assetresourcefilename) 为这类模块设置统一的文件名模板。下面的 `assets/[name][ext]` 会保留原文件名和扩展名，并将文件写入产物目录下的 `assets/`。
 
 ```js title="rspack.config.mjs"
 export default {
@@ -225,17 +225,28 @@ export default {
     },
     rules: [
       { test: /\.woff2$/i, type: 'asset/resource' },
-      {
-        test: /\.png$/i,
-        type: 'asset/resource',
-        generator: {
-          filename: 'images/[name][ext]',
-          publicPath: 'https://cdn.example.com/',
-        },
-      },
+      { test: /\.png$/i, type: 'asset/resource' },
     ],
   },
 };
+```
+
+这时，导入图片得到 `/app/assets/logo.png`，导入字体得到 `/app/assets/regular.woff2`。两个 URL 的 `/app/` 前缀都来自 `output.publicPath`。
+
+### 从 CDN 加载图片 \{#serve-images-from-a-cdn}
+
+如果图片需要部署到 CDN，而字体仍由应用提供，只需修改上例中匹配 PNG 的规则。在这条规则的 [`generator`](/config/module-rules#rulesgenerator) 中，用 `filename` 指定图片在产物目录中的路径，用 `publicPath` 指定图片 URL 的前缀。
+
+```diff
+- { test: /\.png$/i, type: 'asset/resource' },
++ {
++   test: /\.png$/i,
++   type: 'asset/resource',
++   generator: {
++     filename: 'images/[name][ext]',
++     publicPath: 'https://cdn.example.com/',
++   },
++ },
 ```
 
 | 导入的文件        | 产物目录中的文件       | 导出的 URL                                |
@@ -243,7 +254,11 @@ export default {
 | `./regular.woff2` | `assets/regular.woff2` | `/app/assets/regular.woff2`               |
 | `./logo.png`      | `images/logo.png`      | `https://cdn.example.com/images/logo.png` |
 
-如果图片需要写入单独的部署目录，可以在上面的 PNG 规则中添加 `outputPath`：
+部署时，将产物中的 `images/` 目录上传到 CDN，使表中的图片 URL 能访问到对应文件。
+
+### 自定义输出目录 \{#change-the-output-directory}
+
+假设部署脚本从产物目录的 `client/` 子目录收集待上传的图片。可以在 PNG 规则中添加 [`generator.outputPath`](/config/module-generator#assetresourceoutputpath)，把这个目录加到图片的磁盘路径前：
 
 ```diff
   generator: {
@@ -253,6 +268,18 @@ export default {
   },
 ```
 
-此时图片写入 `client/images/logo.png`。[`generator.outputPath`](/config/module-generator#assetresourceoutputpath) 只影响磁盘路径，浏览器仍从 `https://cdn.example.com/images/logo.png` 加载图片。
+构建后，部署脚本可以在 `client/images/logo.png` 找到图片。导入图片得到的 URL 仍是 `https://cdn.example.com/images/logo.png`。
 
-在 SSR 应用中，客户端和服务端构建可能会导入同一张图片。客户端构建负责输出图片时，在服务端的图片规则中将 [`generator.emit`](/config/module-generator#assetresourceemit) 设为 `false`，即可只导出 URL。
+### SSR 构建 \{#ssr-builds}
+
+在 SSR 应用中，客户端和服务端可能都会导入 `logo.png`。客户端构建负责输出图片时，可以给**服务端构建**的 PNG 规则添加 [`generator.emit: false`](/config/module-generator#assetresourceemit)，并沿用客户端的 `filename` 和 `publicPath`：
+
+```diff
+  generator: {
+    filename: 'images/[name][ext]',
+    publicPath: 'https://cdn.example.com/',
++   emit: false,
+  },
+```
+
+服务端导入 `logo.png` 时仍会得到相同的 CDN 地址，可以用它生成 `<img src="…">`。图片文件只由客户端构建生成一次。

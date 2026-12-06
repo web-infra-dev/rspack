@@ -212,9 +212,9 @@ export default {
 
 Import `./logo.png` and you'll find `images/logo.png` in the output directory. The `logoUrl` used on the page is `"/app/images/logo.png"`.
 
-### Per-asset settings \{#customize-output-for-specific-assets}
+### Default filenames \{#customize-output-for-specific-assets}
 
-Suppose the app serves fonts and a CDN serves images. Set a shared filename template with [`module.generator["asset/resource"].filename`](/config/module-generator#assetresourcefilename), then override the directory and URL prefix in the PNG rule's [`generator`](/config/module-rules#rulesgenerator).
+Suppose a project imports an image, `logo.png`, and a font, `regular.woff2`, both as `asset/resource`. Use [`module.generator["asset/resource"].filename`](/config/module-generator#assetresourcefilename) to set a shared filename template for modules of this type. The template `assets/[name][ext]` keeps the original filename and extension and places each file in the `assets/` subdirectory of the output directory.
 
 ```js title="rspack.config.mjs"
 export default {
@@ -225,17 +225,28 @@ export default {
     },
     rules: [
       { test: /\.woff2$/i, type: 'asset/resource' },
-      {
-        test: /\.png$/i,
-        type: 'asset/resource',
-        generator: {
-          filename: 'images/[name][ext]',
-          publicPath: 'https://cdn.example.com/',
-        },
-      },
+      { test: /\.png$/i, type: 'asset/resource' },
     ],
   },
 };
+```
+
+The image import now returns `/app/assets/logo.png`, and the font import returns `/app/assets/regular.woff2`. Both URLs get their `/app/` prefix from `output.publicPath`.
+
+### Serve images from a CDN
+
+To serve images from a CDN while keeping fonts on the app's server, change only the PNG rule from the example above. In the rule's [`generator`](/config/module-rules#rulesgenerator), set `filename` to choose where images are written and `publicPath` to set their URL prefix.
+
+```diff
+- { test: /\.png$/i, type: 'asset/resource' },
++ {
++   test: /\.png$/i,
++   type: 'asset/resource',
++   generator: {
++     filename: 'images/[name][ext]',
++     publicPath: 'https://cdn.example.com/',
++   },
++ },
 ```
 
 | Import            | File in the output directory | Exported URL                              |
@@ -243,7 +254,11 @@ export default {
 | `./regular.woff2` | `assets/regular.woff2`       | `/app/assets/regular.woff2`               |
 | `./logo.png`      | `images/logo.png`            | `https://cdn.example.com/images/logo.png` |
 
-If images need their own deployment directory, add `outputPath` to the PNG rule above:
+When deploying, upload the emitted `images/` directory to the CDN so the image is available at the URL shown above.
+
+### Change the output directory
+
+Suppose your deployment script collects images from a `client/` subdirectory before uploading them. Add [`generator.outputPath`](/config/module-generator#assetresourceoutputpath) to the PNG rule to prepend that directory to the image's path on disk:
 
 ```diff
   generator: {
@@ -253,6 +268,18 @@ If images need their own deployment directory, add `outputPath` to the PNG rule 
   },
 ```
 
-The image is now written to `client/images/logo.png`. [`generator.outputPath`](/config/module-generator#assetresourceoutputpath) affects the disk path only, so the browser still loads `https://cdn.example.com/images/logo.png`.
+After the build, the script can find the file at `client/images/logo.png`. Importing it still returns `https://cdn.example.com/images/logo.png`.
 
-In an SSR app with separate client and server builds, the client build can emit the images. Set [`generator.emit`](/config/module-generator#assetresourceemit) to `false` in the server's image rule to keep importing their URLs without writing duplicate files.
+### SSR builds
+
+In an SSR app, both the client and server may import `logo.png`. If the client build emits the image, add [`generator.emit: false`](/config/module-generator#assetresourceemit) to the PNG rule in the **server build**. Use the same `filename` and `publicPath` as the client:
+
+```diff
+  generator: {
+    filename: 'images/[name][ext]',
+    publicPath: 'https://cdn.example.com/',
++   emit: false,
+  },
+```
+
+The server can use the same CDN URL in the `<img src="…">` it renders. Only the client build writes the image file.
