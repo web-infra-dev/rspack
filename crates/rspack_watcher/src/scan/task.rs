@@ -1,4 +1,4 @@
-use std::{path::PathBuf, sync::Arc, time::SystemTime};
+use std::{path::PathBuf, sync::Arc};
 
 use rspack_paths::{InternedPath, InternedPathSet};
 
@@ -156,19 +156,14 @@ impl<'a> ScanTask<'a> {
   }
 
   #[inline(never)]
-  pub(super) async fn run(
-    mut self,
-    ancestry: &[PathBuf],
-    initial_dir_mtime: Option<SystemTime>,
-  ) -> SingleScanOutput {
+  pub(super) async fn run(mut self, ancestry: &[PathBuf]) -> SingleScanOutput {
     let mut out = SingleScanOutput::empty(self.norm.clone());
-    let mut known_dir_mtime = initial_dir_mtime;
 
     loop {
       let Some(config) = self.snapshot() else {
         break;
       };
-      match scan_watched_directory(&self, config, ancestry, known_dir_mtime.take()).await {
+      match scan_watched_directory(&self, config, ancestry).await {
         DirectoryScanOutcome::Done {
           events,
           child_dirs,

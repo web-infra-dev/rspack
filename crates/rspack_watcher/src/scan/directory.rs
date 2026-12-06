@@ -25,7 +25,6 @@ pub(crate) struct DiscoveredChild {
   pub(crate) dir: InternedPath,
   pub(super) ancestry: Vec<PathBuf>,
   pub(super) initial: bool,
-  pub(super) dir_mtime: Option<SystemTime>,
 }
 
 pub(crate) struct AlreadyScannedChild {
@@ -308,7 +307,6 @@ fn attach_discovered_children(
           dir: child_dir,
           ancestry: next_ancestry.to_vec(),
           initial: true,
-          dir_mtime: child_mtime,
         });
       } else {
         already_scanned.push(AlreadyScannedChild {
@@ -324,7 +322,6 @@ fn attach_discovered_children(
         dir: child_dir,
         ancestry: next_ancestry.to_vec(),
         initial: was_initial,
-        dir_mtime: child_mtime,
       });
     }
   }
@@ -337,12 +334,11 @@ pub(super) async fn scan_watched_directory(
   task: &ScanTask<'_>,
   config: ScanRoundConfig,
   ancestry: &[PathBuf],
-  known_dir_mtime: Option<SystemTime>,
 ) -> DirectoryScanOutcome {
   let manager = task.manager();
   let dir = task.dir();
   let follow_symlinks = manager.follow_symlinks && config.nested_watching;
-  let read_dir_mtime = config.initial && config.nested_watching && known_dir_mtime.is_none();
+  let read_dir_mtime = config.initial && config.nested_watching;
   let Some(paths_result) =
     read_dir_paths_with_retry(manager, dir, follow_symlinks, read_dir_mtime, ancestry).await
   else {
@@ -355,7 +351,7 @@ pub(super) async fn scan_watched_directory(
       real_dir,
       dir_mtime,
       paths,
-    } => (real_dir, known_dir_mtime.or(dir_mtime), paths),
+    } => (real_dir, dir_mtime, paths),
   };
 
   // Filter ignored entries without holding any DashMap lock before reading per-entry mtime.

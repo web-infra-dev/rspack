@@ -2,7 +2,7 @@ mod directory;
 mod fs;
 mod task;
 
-use std::{collections::VecDeque, path::PathBuf, sync::Arc, time::SystemTime};
+use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
 use rspack_paths::{InternedPath, InternedPathMap};
 
@@ -75,7 +75,6 @@ fn watch_dirs_if_present(
 
 /// Scans a single `DirectoryWatcher` autonomously via single-level `read_dir` +
 /// `lstat`, matching Watchpack's `doScan(initial)` state machine.
-#[cfg(feature = "testing")]
 #[inline(never)]
 pub(crate) async fn scan_directory(
   manager: &Arc<WatcherManager>,
@@ -83,20 +82,9 @@ pub(crate) async fn scan_directory(
   initial: bool,
   ancestry: &[PathBuf],
 ) -> SingleScanOutput {
-  scan_directory_with_mtime(manager, dir, initial, ancestry, None).await
-}
-
-#[inline(never)]
-async fn scan_directory_with_mtime(
-  manager: &Arc<WatcherManager>,
-  dir: &InternedPath,
-  initial: bool,
-  ancestry: &[PathBuf],
-  dir_mtime: Option<SystemTime>,
-) -> SingleScanOutput {
   let norm = normalize_dir_path(dir);
   match ScanTask::request(manager, norm.clone(), initial) {
-    Some(task) => task.run(ancestry, dir_mtime).await,
+    Some(task) => task.run(ancestry).await,
     None => SingleScanOutput::empty(norm),
   }
 }
@@ -132,9 +120,9 @@ pub(crate) async fn scan_directory_tree(
 
   const MAX_TREE_SCAN_CONCURRENCY: usize = 8;
 
-  let mut queue: VecDeque<(InternedPath, Vec<PathBuf>, bool, Option<SystemTime>)> = deduped_roots
+  let mut queue: VecDeque<(InternedPath, Vec<PathBuf>, bool)> = deduped_roots
     .into_iter()
-    .map(|norm| (norm, Vec::new(), initial, None))
+    .map(|norm| (norm, Vec::new(), initial))
     .collect();
 
   while !queue.is_empty() {
@@ -142,8 +130,8 @@ pub(crate) async fn scan_directory_tree(
       break;
     }
     if queue.len() == 1 {
-      let (dir, ancestry, dir_initial, dir_mtime) = queue.pop_front().expect("checked len == 1");
-      let out = scan_directory_with_mtime(manager, &dir, dir_initial, &ancestry, dir_mtime).await;
+      let (dir, ancestry, dir_initial) = queue.pop_front().expect("checked len == 1");
+      let out = scan_directory(manager, &dir, dir_initial, &ancestry).await;
       if !out.dir_read {
         visited.remove(&out.dir);
       }
@@ -160,11 +148,11 @@ pub(crate) async fn scan_directory_tree(
 
     let mut wave = Vec::with_capacity(MAX_TREE_SCAN_CONCURRENCY);
     while wave.len() < MAX_TREE_SCAN_CONCURRENCY
-      && let Some((dir, ancestry, dir_initial, dir_mtime)) = queue.pop_front()
+      && let Some((dir, ancestry, dir_initial)) = queue.pop_front()
     {
       let manager = Arc::clone(manager);
       wave.push(tokio::spawn(async move {
-        scan_directory_with_mtime(&manager, &dir, dir_initial, &ancestry, dir_mtime).await
+        scan_directory(&manager, &dir, dir_initial, &ancestry).await
       }));
     }
     let mut wave_outputs = Vec::with_capacity(wave.len());
@@ -203,7 +191,7 @@ fn enqueue_discovered_children(
   out: SingleScanOutput,
   visited: &mut InternedPathMap<bool>,
   events: &mut Vec<ScannedEvent>,
-  queue: &mut VecDeque<(InternedPath, Vec<PathBuf>, bool, Option<SystemTime>)>,
+  queue: &mut VecDeque<(InternedPath, Vec<PathBuf>, bool)>,
 ) {
   events.extend(out.events);
   if manager.is_closed() {
@@ -235,7 +223,6 @@ fn enqueue_discovered_children(
           dir: sub_dir,
           ancestry: already.ancestry.clone(),
           initial: true,
-          dir_mtime: None,
         });
       }
     }
@@ -272,7 +259,7 @@ fn enqueue_discovered_children(
       .get(&child.dir)
       .is_some_and(|dw| dw.nested_watching)
     {
-      queue.push_back((child.dir, child.ancestry, child.initial, child.dir_mtime));
+      queue.push_back((child.dir, child.ancestry, child.initial));
     }
   }
 }
