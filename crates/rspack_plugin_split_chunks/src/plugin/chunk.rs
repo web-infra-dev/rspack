@@ -37,6 +37,19 @@ impl SplitChunksPlugin {
       .map(|module| chunk_graph.get_module_chunks(*module).clone())
       .collect::<Vec<_>>()
   }
+  pub(crate) fn can_reuse_existing_chunk_for_dedup(
+    &self,
+    compilation: &Compilation,
+    module_group: &ModuleGroup,
+  ) -> bool {
+    module_group.chunk_name.is_none()
+      && module_group.cache_group_reuse_existing_chunk
+      && module_group.chunks.len() > 1
+      && self
+        .find_the_best_reusable_chunk(compilation, module_group)
+        .is_some()
+  }
+
   /// Affected by `splitChunks.cacheGroups.{cacheGroup}.reuseExistingChunk`
   ///
   /// If there is a code splitting chunk that the contains the same modules as the current `ModuleGroup`,
@@ -44,8 +57,8 @@ impl SplitChunksPlugin {
   /// for the current `ModuleGroup`.
   pub(crate) fn find_the_best_reusable_chunk(
     &self,
-    compilation: &mut Compilation,
-    module_group: &mut ModuleGroup,
+    compilation: &Compilation,
+    module_group: &ModuleGroup,
   ) -> Option<ChunkUkey> {
     let candidates = module_group.chunks.iter().filter_map(|chunk| {
       let chunk = compilation

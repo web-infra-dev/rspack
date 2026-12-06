@@ -262,12 +262,12 @@ impl SplitChunksPlugin {
           available_module_chunks,
           &chunk_index_map,
           min_chunks,
-          module_group::IntersectionPreparation {
-            dedup_depth: self.dedup_depth,
-            settings: non_used_exports_intersection_settings,
-            module_sizes: &module_sizes,
+          module_group::IntersectionPreparation::new(
+            self.dedup_depth,
+            non_used_exports_intersection_settings,
+            &module_sizes,
             compilation,
-          },
+          ),
         );
       }
 
@@ -281,12 +281,12 @@ impl SplitChunksPlugin {
           &compilation.build_chunk_graph_artifact.chunk_by_ukey,
           available_module_chunks,
           &chunk_index_map,
-          module_group::IntersectionPreparation {
-            dedup_depth: self.dedup_depth,
-            settings: used_exports_intersection_settings,
-            module_sizes: &module_sizes,
+          module_group::IntersectionPreparation::new(
+            self.dedup_depth,
+            used_exports_intersection_settings,
+            &module_sizes,
             compilation,
-          },
+          ),
         );
       }
 
@@ -306,7 +306,7 @@ impl SplitChunksPlugin {
       module_group_map
         .par_iter_mut()
         .for_each(|(_, module_group)| module_group.prepare_modules_for_sizes_and_compare());
-      self.ensure_min_size_fit(&mut module_group_map, &module_sizes);
+      self.ensure_min_size_fit(compilation, &mut module_group_map, &module_sizes);
 
       while let Some((module_group_key, mut module_group)) =
         self.find_best_module_group(&mut module_group_map, &module_sizes)
@@ -441,10 +441,11 @@ impl SplitChunksPlugin {
 
           // Max-request pruning and chunk conditions can change the module subset, so size checks
           // performed before selecting `used_chunks` are no longer sufficient.
-          if min_size::remove_min_size_violating_modules(
+          if self.remove_min_size_violating_modules(
             &module_group_key,
             &mut module_group,
             cache_group,
+            compilation,
             &module_sizes,
           ) {
             tracing::trace!(
@@ -499,6 +500,21 @@ impl SplitChunksPlugin {
           continue;
         }
 
+        // A group below `minSize` is only kept when reusing an existing chunk actually removes
+        // copies from at least one other chunk. If max-request or chunk-condition pruning leaves
+        // no consumer chunks (`used_chunks`), skip it instead of mutating the destination chunk.
+        if is_reuse_existing_chunk_with_all_modules && used_chunks.is_empty() {
+          drop(used_chunks);
+          if min_size::violates_min_size(&mut module_group, cache_group, &module_sizes) {
+            tracing::trace!(
+              "ModuleGroup({module_group_key}) is skipped because all consumer chunks were pruned and it violates min_size {:#?}",
+              cache_group.min_size,
+            );
+            continue;
+          }
+          used_chunks = Cow::Owned(FxHashSet::default());
+        }
+
         if removed_unused_sources
           && let ModuleChunkMap::ByModule(placements) = &mut placed_module_chunks
         {
@@ -550,8 +566,28 @@ impl SplitChunksPlugin {
             // can leave a tiny JavaScript module without any JavaScript in the candidate to remove.
             if !module_group.modules.is_empty() && module_group.modules.len() != old_modules_size {
               module_group.rebuild_chunks();
-              let _ = module_group.get_sizes(&module_sizes);
-              module_group_map.insert(module_group_key, module_group);
+              // A mixed-type group may have bypassed `minSize` only because all of its modules
+              // matched an existing chunk. Revalidate `minSize` once source types are dropped.
+              if !self.can_reuse_existing_chunk_for_dedup(compilation, &module_group) {
+                let min_size_violations: Vec<_> = module_group
+                  .get_sizes(&module_sizes)
+                  .iter()
+                  .filter_map(|(ty, size)| {
+                    let min_size = cache_group.min_size.get(ty).copied().unwrap_or_default();
+                    (*size < min_size).then_some(*ty)
+                  })
+                  .collect();
+                if !min_size_violations.is_empty() {
+                  let min_size_violating_modules =
+                    module_group.get_source_types_modules(&min_size_violations, &module_sizes);
+                  module_group.remove_modules(min_size_violating_modules);
+                  module_group.rebuild_chunks();
+                }
+              }
+              if !module_group.modules.is_empty() {
+                let _ = module_group.get_sizes(&module_sizes);
+                module_group_map.insert(module_group_key, module_group);
+              }
             }
             continue;
           }
@@ -607,6 +643,7 @@ impl SplitChunksPlugin {
         self.split_from_original_chunks(&used_chunks, new_chunk, compilation);
 
         self.remove_all_modules_from_other_module_groups(
+          compilation,
           &placed_module_chunks,
           &mut module_group_map,
           &module_sizes,
