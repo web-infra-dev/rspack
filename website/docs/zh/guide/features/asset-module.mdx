@@ -48,31 +48,75 @@ const logoUrl = new URL('./logo.png', import.meta.url).href;
 
 ## 资源类型 \{#choose-an-asset-module-type}
 
-显示图片通常需要 URL，解析 SVG 源码需要字符串，解码二进制文件则需要原始字节。规则中的 [`type`](/config/module-rules#rulestype) 决定 Rspack 导出哪种值。
+以下示例分别展示五种资源模块类型。可以根据代码需要的导入值，为匹配的文件选择 [`type`](/config/module-rules#rulestype)。
 
-### 文件 URL \{#file-urls}
+### `asset`
 
-`asset/resource` 导出文件的 URL。浏览器通过这个 URL 加载图片或字体，也可以单独缓存该文件。
+Rspack 根据文件大小选择导出方式。默认情况下，不超过 8096 字节的 PNG 图片会转成包含图片数据的 Data URL。更大的图片会单独输出，导入时得到文件 URL。两种 URL 都可以直接赋给 `img.src`。
 
-如果图片需要压缩，可以在同一条规则的 `use` 中配置 [image-minimizer-webpack-plugin](https://github.com/webpack/image-minimizer-webpack-plugin) 的 `ImageMinimizerPlugin.loader` 和压缩选项。Rspack 会将处理后的图片写入产物目录。
-
-### Data URL \{#data-urls}
-
-使用 `asset/inline` 可以将图片嵌入代码。例如，把开头的 PNG 规则改为：
-
-```diff
-  {
-    test: /\.png$/i,
--   type: 'asset/resource',
-+   type: 'asset/inline',
-  }
+```js title="rspack.config.mjs"
+export default {
+  module: {
+    rules: [{ test: /\.png$/i, type: 'asset' }],
+  },
+};
 ```
 
-同一个 `import logoUrl from './logo.png'` 现在得到的是包含图片数据的 URL。对于 PNG，这个字符串默认以 `data:image/png;base64,` 开头。浏览器可以直接显示图片，无需发起单独的请求。编码方式由 [`generator.dataUrl.encoding`](/config/module-generator#assetdataurlencoding) 控制。
+### `asset/source`
+
+将文件内容作为字符串导出。例如，`import message from './message.txt'` 得到的是文件里的文字。Rspack 会把文本包含在模块中，无需另外输出 `.txt` 文件。
+
+```js title="rspack.config.mjs"
+export default {
+  module: {
+    rules: [{ test: /\.txt$/i, type: 'asset/source' }],
+  },
+};
+```
+
+### `asset/resource` \{#file-urls}
+
+将文件输出到产物目录，并导出文件的 URL。使用下面的规则时，`import logoUrl from './logo.png'` 得到图片地址，浏览器可以用它加载并单独缓存图片。
+
+```js title="rspack.config.mjs"
+export default {
+  module: {
+    rules: [{ test: /\.png$/i, type: 'asset/resource' }],
+  },
+};
+```
+
+### `asset/inline` \{#data-urls}
+
+将文件内容嵌入代码，导出 Data URL。使用下面的规则时，`import logoUrl from './logo.png'` 得到的字符串默认以 `data:image/png;base64,` 开头。浏览器可以直接显示图片，无需单独请求文件。
+
+```js title="rspack.config.mjs"
+export default {
+  module: {
+    rules: [{ test: /\.png$/i, type: 'asset/inline' }],
+  },
+};
+```
+
+编码方式可以通过 [`generator.dataUrl.encoding`](/config/module-generator#assetdataurlencoding) 配置。
+
+### `asset/bytes`
+
+将文件的原始字节作为 `Uint8Array` 导出。例如，`import bytes from './data.bin'` 后，可以用 `bytes.byteLength` 读取文件的字节数，用 `bytes[0]` 读取第一个字节。
+
+```js title="rspack.config.mjs"
+export default {
+  module: {
+    rules: [{ test: /\.bin$/i, type: 'asset/bytes' }],
+  },
+};
+```
+
+## 使用示例 \{#usage-examples}
 
 ### 内联小文件 \{#inline-small-assets}
 
-使用 `type: 'asset'` 时，Rspack 默认内联不超过 8096 字节的文件，并将更大的文件单独输出。下面的 PNG 规则把阈值调整为 4 KiB：
+下面的 `asset` 规则将 PNG 图片的内联阈值调整为 4 KiB：
 
 ```js title="rspack.config.mjs"
 export default {
@@ -121,7 +165,7 @@ console.log(bytes.byteLength); // 4
 console.log(bytes[0]); // 137
 ```
 
-### 示例：`?raw` \{#example-with-raw}
+### 自定义 `?raw` \{#example-with-raw}
 
 下面的 [`oneOf`](/config/module-rules#rulesoneof) 规则让普通 SVG 导入返回图片 URL，加上 `?raw` 则返回源码。
 
@@ -145,6 +189,10 @@ export default {
 import logoUrl from './logo.svg'; // 图片的 URL
 import logoText from './logo.svg?raw'; // SVG 源码
 ```
+
+### 压缩图片 \{#compress-images}
+
+如果图片需要压缩，可以在PNG 规则的 `use` 中配置 [image-minimizer-webpack-plugin](https://github.com/webpack/image-minimizer-webpack-plugin) 的 `ImageMinimizerPlugin.loader` 和压缩选项。Rspack 会将处理后的图片写入产物目录。
 
 ## 资源输出 \{#configure-output-filenames-and-urls}
 
@@ -208,54 +256,3 @@ export default {
 此时图片写入 `client/images/logo.png`。[`generator.outputPath`](/config/module-generator#assetresourceoutputpath) 只影响磁盘路径，浏览器仍从 `https://cdn.example.com/images/logo.png` 加载图片。
 
 在 SSR 应用中，客户端和服务端构建可能会导入同一张图片。客户端构建负责输出图片时，在服务端的图片规则中将 [`generator.emit`](/config/module-generator#assetresourceemit) 设为 `false`，即可只导出 URL。
-
-## Loader 迁移 \{#migrate-from-asset-loaders}
-
-迁移已有的 `module.rules` 规则时，保留文件匹配条件，将 `use` 替换为对应的 `type`。
-
-### `file-loader`
-
-将原规则中的 `file-loader` 替换为 `asset/resource`，导入时仍然得到输出文件的 URL。
-
-```diff title="rspack.config.mjs"
-  {
-    test: /\.png$/i,
--   use: 'file-loader',
-+   type: 'asset/resource',
-  }
-```
-
-### `url-loader`
-
-对于始终内联图片的规则，使用 `asset/inline`：
-
-```diff title="rspack.config.mjs"
-  {
-    test: /\.png$/i,
--   use: 'url-loader',
-+   type: 'asset/inline',
-  }
-```
-
-如果原规则使用了 `limit`，可以用 `asset` 保留按大小内联的行为，并把原阈值（字节数）填入 `maxSize`：
-
-```diff title="rspack.config.mjs"
-  {
-    test: /\.png$/i,
--   use: { loader: 'url-loader', options: { limit: 4096 } },
-+   type: 'asset',
-+   parser: { dataUrlCondition: { maxSize: 4096 } },
-  }
-```
-
-### `raw-loader`
-
-将 `raw-loader` 替换为 `asset/source`，现有导入仍会得到文件的文本内容。
-
-```diff title="rspack.config.mjs"
-  {
-    test: /\.txt$/i,
--   use: 'raw-loader',
-+   type: 'asset/source',
-  }
-```
