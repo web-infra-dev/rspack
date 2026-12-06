@@ -62,18 +62,6 @@ export default {
 };
 ```
 
-### `asset/source`
-
-With `asset/source`, Rspack exports the file contents as a string. The rule below applies to `.txt` files. Importing one gives you its text without emitting a separate file.
-
-```js title="rspack.config.mjs"
-export default {
-  module: {
-    rules: [{ test: /\.txt$/i, type: 'asset/source' }],
-  },
-};
-```
-
 ### `asset/resource` \{#file-urls}
 
 With `asset/resource`, Rspack writes the matching file to the output directory and exports its URL. This is the PNG rule used in [Import an image](#import-an-image).
@@ -99,6 +87,18 @@ export default {
 ```
 
 To change the encoding, use [`generator.dataUrl.encoding`](/config/module-generator#assetdataurlencoding).
+
+### `asset/source`
+
+With `asset/source`, Rspack exports the file contents as a string. The rule below applies to `.txt` files. Importing one gives you its text without emitting a separate file.
+
+```js title="rspack.config.mjs"
+export default {
+  module: {
+    rules: [{ test: /\.txt$/i, type: 'asset/source' }],
+  },
+};
+```
 
 ### `asset/bytes`
 

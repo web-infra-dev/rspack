@@ -62,18 +62,6 @@ export default {
 };
 ```
 
-### `asset/source`
-
-`asset/source` 将文件内容作为字符串导出。使用下面的规则导入 `.txt` 文件时，你会直接得到文件中的文字，Rspack 无需额外生成文本文件。
-
-```js title="rspack.config.mjs"
-export default {
-  module: {
-    rules: [{ test: /\.txt$/i, type: 'asset/source' }],
-  },
-};
-```
-
 ### `asset/resource` \{#file-urls}
 
 使用 `asset/resource` 时，Rspack 会将匹配的文件写入产物目录，并导出对应的 URL。[导入图片](#import-an-image)一节使用的就是下面这条规则。
@@ -99,6 +87,18 @@ export default {
 ```
 
 你可以通过 [`generator.dataUrl.encoding`](/config/module-generator#assetdataurlencoding) 更改编码方式。
+
+### `asset/source`
+
+`asset/source` 将文件内容作为字符串导出。使用下面的规则导入 `.txt` 文件时，你会直接得到文件中的文字，Rspack 无需额外生成文本文件。
+
+```js title="rspack.config.mjs"
+export default {
+  module: {
+    rules: [{ test: /\.txt$/i, type: 'asset/source' }],
+  },
+};
+```
 
 ### `asset/bytes`
 
