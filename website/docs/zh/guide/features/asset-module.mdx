@@ -273,10 +273,14 @@ export default {
 如果你的部署脚本从 `client/` 子目录收集图片，可以给 PNG 规则添加 [`generator.outputPath`](/config/module-generator#assetresourceoutputpath)。Rspack 会把 `client/` 加在图片输出路径的开头：
 
 ```diff
-  generator: {
-    filename: 'images/[name][ext]',
-    publicPath: 'https://cdn.example.com/',
-+   outputPath: 'client/',
+  {
+    test: /\.png$/i,
+    type: 'asset/resource',
+    generator: {
+      filename: 'images/[name][ext]',
+      publicPath: 'https://cdn.example.com/',
++     outputPath: 'client/',
+    },
   },
 ```
 
