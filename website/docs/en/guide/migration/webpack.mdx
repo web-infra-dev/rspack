@@ -545,9 +545,9 @@ If [url-loader](https://github.com/webpack-contrib/url-loader) always embeds mat
  };
 ```
 
-If the rule uses `limit`, use `asset` and set `maxSize` to the same number of bytes:
+If the rule uses `limit`, use `asset` and set [`maxSize`](/config/module-parser#assetdataurlcondition) to the same number of bytes:
 
-```diff title="rspack.config.cjs"
+```diff title="rspack.config.js"
  module.exports = {
    module: {
      rules: [
