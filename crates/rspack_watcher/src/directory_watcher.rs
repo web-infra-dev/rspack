@@ -553,7 +553,7 @@ impl DirectoryWatcher {
       mtime_accuracy(m);
     }
     let norm = normalize_dir_path(dir);
-    let added = self.set_directory(&norm, birthtime, mtime, initial);
+    let added = self.set_directory(&norm, birthtime, None, initial);
     if !added {
       return (false, None);
     }
@@ -582,10 +582,16 @@ impl DirectoryWatcher {
     if dir_fires {
       self.record_observed_dir_time(FileTime::from_safe_time(safe_time));
     }
-    (
-      true,
-      (target_fires || dir_fires).then_some(FsEventKind::Change),
-    )
+    let emitted = target_fires || dir_fires;
+    if emitted
+      && let Some(m) = mtime
+      && self.watchers.contains_key(&norm)
+      && let Some(record) = self.files.get_mut(&norm)
+      && let ReportedBaseline::Directory(existing) = record.reported
+    {
+      record.reported = ReportedBaseline::Directory(existing.or(Some(m)));
+    }
+    (true, emitted.then_some(FsEventKind::Change))
   }
 
   pub(crate) fn apply_scan_file(
