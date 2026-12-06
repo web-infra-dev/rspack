@@ -543,13 +543,28 @@ module.exports = {
 
 如果原规则使用了 `limit`，可以用 `asset` 保留按大小内联的行为，并把原阈值（字节数）填入 `maxSize`：
 
-```diff title="rspack.config.mjs"
-  {
-    test: /\.png$/i,
--   use: { loader: 'url-loader', options: { limit: 4096 } },
-+   type: 'asset',
-+   parser: { dataUrlCondition: { maxSize: 4096 } },
-  }
+```diff title="rspack.config.cjs"
+ module.exports = {
+   module: {
+     rules: [
+       {
+         test: /\.png$/i,
+-        use: {
+-          loader: 'url-loader',
+-          options: {
+-            limit: 4096,
+-          },
+-        },
++        type: 'asset',
++        parser: {
++          dataUrlCondition: {
++            maxSize: 4096,
++          },
++        },
+       },
+     ],
+   },
+ };
 ```
 
 ### raw-loader

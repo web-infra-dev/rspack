@@ -547,13 +547,28 @@ If [url-loader](https://github.com/webpack-contrib/url-loader) always embeds mat
 
 If the rule uses `limit`, use `asset` and set `maxSize` to the same number of bytes:
 
-```diff title="rspack.config.mjs"
-  {
-    test: /\.png$/i,
--   use: { loader: 'url-loader', options: { limit: 4096 } },
-+   type: 'asset',
-+   parser: { dataUrlCondition: { maxSize: 4096 } },
-  }
+```diff title="rspack.config.cjs"
+ module.exports = {
+   module: {
+     rules: [
+       {
+         test: /\.png$/i,
+-        use: {
+-          loader: 'url-loader',
+-          options: {
+-            limit: 4096,
+-          },
+-        },
++        type: 'asset',
++        parser: {
++          dataUrlCondition: {
++            maxSize: 4096,
++          },
++        },
+       },
+     ],
+   },
+ };
 ```
 
 ### raw-loader
