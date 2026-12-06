@@ -2,6 +2,10 @@ use std::fmt;
 
 const PAGE_BITS: usize = 10;
 const PAGE_SIZE: usize = 1 << PAGE_BITS;
+// Array lengths in type positions must be literals: allocative reflection
+// instantiates drop-glue instances carrying the unevaluated `PAGE_SIZE` const,
+// which collide with the evaluated form in monomorphized symbol names.
+const _: () = assert!(PAGE_SIZE == 1024);
 const PAGE_MASK: usize = PAGE_SIZE - 1;
 // Lets slightly out-of-order inserts during a build stay in the flat prefix.
 const FLAT_SLACK: usize = 16 * PAGE_SIZE;
@@ -19,7 +23,7 @@ pub struct DenseStorageStats {
 
 struct Page<V> {
   live: usize,
-  slots: Box<[Option<V>; PAGE_SIZE]>,
+  slots: Box<[Option<V>; 1024]>,
 }
 
 impl<V> Page<V> {
@@ -166,7 +170,7 @@ impl<V> PagedSlots<V> {
       slots: self.flat.capacity() + pages * PAGE_SIZE,
       bytes: self.flat.capacity() * std::mem::size_of::<Option<V>>()
         + self.pages.capacity() * std::mem::size_of::<Option<Page<V>>>()
-        + pages * std::mem::size_of::<[Option<V>; PAGE_SIZE]>(),
+        + pages * std::mem::size_of::<[Option<V>; 1024]>(),
     }
   }
 
