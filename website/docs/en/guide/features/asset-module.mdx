@@ -8,7 +8,7 @@ Rspack's built-in asset modules let you import images, fonts, and other files wi
 
 ## Import an image
 
-To display `src/logo.png` on a page, add an [`asset/resource`](#file-urls) rule to [`module.rules`](/config/module-rules) to emit imported PNG images as separate files:
+Add an [`asset/resource`](#file-urls) rule to [`module.rules`](/config/module-rules) to emit imported PNG images as separate files:
 
 ```js title="rspack.config.mjs"
 export default {
@@ -18,7 +18,7 @@ export default {
 };
 ```
 
-Import the image from JavaScript and use its URL as the image source:
+In `src/index.js`, import `logo.png` from the same directory and assign the returned URL to the image element's `src`:
 
 ```js title="src/index.js"
 import logoUrl from './logo.png';
