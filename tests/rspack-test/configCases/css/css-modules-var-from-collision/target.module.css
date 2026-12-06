@@ -1,0 +1,11 @@
+.foo {
+	color: blue;
+}
+
+:root {
+	--foo: red;
+}
+
+.foo {
+	background: green;
+}

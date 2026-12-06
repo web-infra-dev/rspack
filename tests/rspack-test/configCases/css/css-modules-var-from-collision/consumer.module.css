@@ -1,0 +1,6 @@
+.box {
+	color: var(--foo from "./target.module.css");
+	background-color: var(--foo from "./plain.css");
+	border-color: var(--global-var from global);
+	outline-color: var(--missing from "./target.module.css");
+}

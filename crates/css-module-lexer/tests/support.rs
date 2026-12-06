@@ -155,6 +155,7 @@ pub(crate) fn assert_local_var_dependency(
     range,
     from: actual_from,
     from_is_global,
+    from_end,
   } = dependency
   else {
     panic!("unexpected dependency");
@@ -166,6 +167,14 @@ pub(crate) fn assert_local_var_dependency(
     Lexer::slice_range(input, range).expect("test setup must produce the expected value"),
     format!("--{name}")
   );
+  if let Some(expected_from) = from {
+    assert!(*from_end > range.end);
+    let from_clause = Lexer::slice_range(input, &Range::new(range.end, *from_end))
+      .expect("test setup must produce the expected from clause");
+    assert!(from_clause.ends_with(expected_from));
+  } else {
+    assert_eq!(*from_end, range.end);
+  }
 }
 
 pub(crate) fn assert_local_ident_dependency(
