@@ -255,7 +255,7 @@ fn attach_discovered_children(
       if !was_initial && prev_exists {
         let attach_events = if let Some(min_st) = min_dir_start_time {
           child
-            .collect_directory_attach_events(min_st, false)
+            .collect_directory_attach_events(min_st, false, None)
             .into_iter()
             .map(|(path, kind)| ScannedEvent { path, kind })
             .collect()

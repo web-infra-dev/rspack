@@ -675,3 +675,94 @@ async fn bulk_removal_eviction_still_reports_pre_register_file_removal() {
     round3.attach_events
   );
 }
+
+#[tokio::test]
+async fn missing_directory_renamed_with_newer_mtime_emits_change() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp.path().to_path_buf();
+  let staged = root.join("staged");
+  let generated = root.join("generated");
+  fs::create_dir(&staged).expect("create staging dir before build");
+
+  tokio::time::sleep(Duration::from_millis(40)).await;
+  let start = SystemTime::now();
+  tokio::time::sleep(Duration::from_millis(40)).await;
+
+  let now = SystemTime::now();
+  write_with_mtime(&staged.join("index.txt"), "new", now);
+  set_dir_modified(&staged, now);
+  fs::rename(&staged, &generated).expect("rename staging dir into target");
+
+  let harness = ScanHarness::new(FsWatcherIgnored::None, false);
+  let generated_p = intern(&generated);
+  let delta = harness
+    .update(
+      (vec![], vec![]),
+      (vec![], vec![]),
+      (vec![generated_p.clone()], vec![]),
+      start,
+    )
+    .await
+    .expect("register missing directory");
+  let events = harness
+    .scan_directory_tree(delta.dirs_to_scan, true, None)
+    .await;
+  assert!(
+    events
+      .iter()
+      .any(|(path, kind)| path == &generated_p && *kind == FsEventKind::Change),
+    "renamed directory with newer mtime must emit Change for missing target: {events:?}"
+  );
+}
+
+#[tokio::test]
+async fn promoting_file_only_directory_checks_directory_own_mtime() {
+  let aged = SystemTime::now() - Duration::from_secs(60);
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp.path().canonicalize().expect("canonicalize tempdir");
+  let templates = root.join("templates");
+  let keep = templates.join("keep.txt");
+  fs::create_dir(&templates).expect("create templates dir");
+  write_with_mtime(&keep, "keep", aged);
+  set_dir_modified(&templates, aged);
+
+  let harness = ScanHarness::new(FsWatcherIgnored::None, false);
+  let templates_p = intern(&templates);
+  let keep_p = intern(&keep);
+  let initial = harness
+    .update(
+      (vec![keep_p], vec![]),
+      (vec![], vec![]),
+      (vec![], vec![]),
+      aged,
+    )
+    .await
+    .expect("register keep.txt");
+  let _ = harness
+    .scan_directory_tree(initial.dirs_to_scan, true, None)
+    .await;
+
+  tokio::time::sleep(Duration::from_millis(40)).await;
+  let round2_start = SystemTime::now();
+  tokio::time::sleep(Duration::from_millis(40)).await;
+  set_dir_modified(&templates, SystemTime::now());
+
+  harness.reset();
+  let attach = harness
+    .update(
+      (vec![], vec![]),
+      (vec![templates_p.clone()], vec![]),
+      (vec![], vec![]),
+      round2_start,
+    )
+    .await
+    .expect("promote templates to context directory");
+  assert!(
+    attach
+      .attach_events
+      .iter()
+      .any(|(path, kind)| path == &templates_p && *kind == FsEventKind::Change),
+    "promoting file-only dir after updating own mtime must emit Change: {:?}",
+    attach.attach_events
+  );
+}

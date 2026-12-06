@@ -544,6 +544,14 @@ impl DirectoryWatcher {
       .get(&norm)
       .copied()
       .unwrap_or_else(|| mtime_safe_time(birthtime));
+    let target_safe_time = if initial
+      && let Some(m) = mtime
+      && (self.has_missing_sub(&norm) || (dir != &norm && self.has_missing_sub(dir)))
+    {
+      safe_time.max(mtime_safe_time(m))
+    } else {
+      safe_time
+    };
     let target_fires = self
       .min_target_start_time(&norm)
       .or_else(|| {
@@ -551,7 +559,7 @@ impl DirectoryWatcher {
           .then(|| self.min_target_start_time(dir))
           .flatten()
       })
-      .is_some_and(|st| !initial || st <= safe_time);
+      .is_some_and(|st| !initial || st <= target_safe_time);
     let dir_fires = min_dir_start_time.is_some_and(|st| !initial || st <= safe_time);
     (
       true,
@@ -687,6 +695,7 @@ impl DirectoryWatcher {
     &self,
     start_time: u64,
     parent_has_missing_for_self: bool,
+    dir_mtime: Option<SystemTime>,
   ) -> Vec<(InternedPath, FsEventKind)> {
     if !self.exists_on_disk {
       if !self.is_scanning()
@@ -718,8 +727,15 @@ impl DirectoryWatcher {
         }
       }
     }
-    if events.is_empty() && self.latest_directory_event_time() >= start_time {
-      events.push((self.path.clone(), FsEventKind::Change));
+    if events.is_empty() {
+      let own_dir_changed = start_time > 1
+        && dir_mtime.is_some_and(|mtime| {
+          mtime_accuracy(mtime);
+          mtime_safe_time(mtime) >= start_time
+        });
+      if self.latest_directory_event_time() >= start_time || own_dir_changed {
+        events.push((self.path.clone(), FsEventKind::Change));
+      }
     }
     events
   }

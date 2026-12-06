@@ -18,7 +18,7 @@ use crate::{
   FsEventKind,
   directory_watcher::{DirectoryWatcher, WatcherSubKind},
   ignored::IgnoredMatcher,
-  time::{FileTime, ReportedBaseline},
+  time::{FileTime, ReportedBaseline, probe_directory},
 };
 
 #[derive(Clone, Default)]
@@ -320,15 +320,7 @@ impl WatcherManager {
   pub(crate) fn attach_directory(&self, dir: &InternedPath, start_time: u64) -> DirAttachOutcome {
     let norm = normalize_dir_path(dir);
     let os_path = os_dir_path(&norm);
-    let lstat = std::fs::symlink_metadata(&os_path).ok();
-    let is_symlink = lstat.as_ref().is_some_and(|m| m.file_type().is_symlink());
-    let is_dir = lstat.as_ref().is_some_and(|m| {
-      if is_symlink {
-        os_path.is_dir()
-      } else {
-        m.is_dir()
-      }
-    });
+    let (is_dir, is_symlink, dir_mtime) = probe_directory(&os_path);
     let parent_has_missing = self.parent_has_missing_sub(&norm);
 
     let (needs_initial_scan, events, nested_subdirs) = {
@@ -341,7 +333,7 @@ impl WatcherManager {
       if dw.initial_scan {
         (true, Vec::new(), Vec::new())
       } else {
-        let events = dw.collect_directory_attach_events(start_time, parent_has_missing);
+        let events = dw.collect_directory_attach_events(start_time, parent_has_missing, dir_mtime);
         let (rescan_self, nested_subdirs) =
           dw.nested_attach_plan(turned_nested, self.follow_symlinks);
         (rescan_self, events, nested_subdirs)
@@ -387,7 +379,7 @@ impl WatcherManager {
           if was_initial || !prev_exists {
             (true, Vec::new(), Vec::new())
           } else {
-            let child_events = child.collect_directory_attach_events(start_time, false);
+            let child_events = child.collect_directory_attach_events(start_time, false, None);
             let (rescan_self, next_children) =
               child.nested_attach_plan(turned_nested, self.follow_symlinks);
             (rescan_self, child_events, next_children)
