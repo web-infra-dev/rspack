@@ -17,7 +17,8 @@ use rspack_util::time::current_time;
 use crate::{
   FsEventKind,
   time::{
-    FileRecord, ReportedBaseline, fs_accuracy, mtime_accuracy, mtime_safe_time, mtime_to_millis,
+    FileRecord, FileTime, ReportedBaseline, fs_accuracy, mtime_accuracy, mtime_safe_time,
+    mtime_to_millis,
   },
   watcher_manager::{normalize_dir_path, os_dir_path},
 };
@@ -56,6 +57,7 @@ pub struct DirectoryWatcher {
   pub nested_watching: bool,
   pub exists_on_disk: bool,
   pub last_watch_event: u64,
+  pub(crate) observed_dir_time: Option<FileTime>,
   pub context_files: InternedPathSet,
   pub parent_context: Option<InternedPath>,
   /// Direct child directories that asked this watcher to observe them
@@ -86,6 +88,7 @@ impl DirectoryWatcher {
       watchers: Default::default(),
       nested_watching: false,
       last_watch_event: 0,
+      observed_dir_time: None,
       context_files: Default::default(),
       parent_context: None,
       parent_watch_targets: Default::default(),
@@ -193,11 +196,22 @@ impl DirectoryWatcher {
       || !self.parent_watch_targets.is_empty()
   }
 
+  pub(crate) fn record_observed_dir_time(&mut self, dir_time: FileTime) {
+    if self
+      .observed_dir_time
+      .is_none_or(|prev| dir_time.narrowed().safe_time >= prev.narrowed().safe_time)
+    {
+      self.observed_dir_time = Some(dir_time);
+    }
+  }
+
   pub(crate) fn latest_directory_event_time(&self) -> u64 {
-    self.removed_times.values().copied().fold(
-      self.last_watch_event.max(self.removed_evicted_until),
-      u64::max,
-    )
+    let base = self.last_watch_event.max(self.removed_evicted_until).max(
+      self
+        .observed_dir_time
+        .map_or(0, |ft| ft.narrowed().safe_time),
+    );
+    self.removed_times.values().copied().fold(base, u64::max)
   }
 
   pub(crate) fn is_unused(&self) -> bool {
@@ -206,6 +220,7 @@ impl DirectoryWatcher {
       && self.directories.is_empty()
       && self.context_files.is_empty()
       && self.last_watch_event == 0
+      && self.observed_dir_time.is_none()
   }
 
   pub(crate) fn is_scanning(&self) -> bool {
@@ -454,6 +469,7 @@ impl DirectoryWatcher {
   pub fn on_directory_removed(&mut self) -> Vec<InternedPath> {
     self.exists_on_disk = false;
     self.last_watch_event = 0;
+    self.observed_dir_time = None;
     self.cancel_scan();
     let removed_dirs: Vec<_> = self.directories.drain().collect();
     self.files.retain(|_, record| {
@@ -473,6 +489,7 @@ impl DirectoryWatcher {
   pub(crate) fn clear_for_unreadable_scan(&mut self) -> Vec<InternedPath> {
     self.exists_on_disk = false;
     self.last_watch_event = 0;
+    self.observed_dir_time = None;
     let removed_dirs: Vec<_> = self.directories.drain().collect();
     self.files.retain(|_, record| {
       record.clear_present();
@@ -518,6 +535,7 @@ impl DirectoryWatcher {
     self.removed_evicted_until = 0;
     self.initial_scan_removed.clear();
     self.last_watch_event = 0;
+    self.observed_dir_time = None;
     self.cancel_scan();
     *detach_parent = std::mem::take(&mut self.watching_parent);
     true
@@ -561,6 +579,9 @@ impl DirectoryWatcher {
       })
       .is_some_and(|st| !initial || st <= target_safe_time);
     let dir_fires = min_dir_start_time.is_some_and(|st| !initial || st <= safe_time);
+    if dir_fires {
+      self.record_observed_dir_time(FileTime::from_safe_time(safe_time));
+    }
     (
       true,
       (target_fires || dir_fires).then_some(FsEventKind::Change),
@@ -692,7 +713,7 @@ impl DirectoryWatcher {
   }
 
   pub(crate) fn collect_directory_attach_events(
-    &self,
+    &mut self,
     start_time: u64,
     parent_has_missing_for_self: bool,
     dir_mtime: Option<SystemTime>,
@@ -720,19 +741,29 @@ impl DirectoryWatcher {
         events.push((path.clone(), FsEventKind::Change));
       }
     }
+    let mut max_subdir_safe_time = 0u64;
     if start_time > 1 {
       for (dir, &safe_time) in &self.directory_safe_times {
         if safe_time >= start_time && emitted_paths.insert(dir.clone()) {
+          max_subdir_safe_time = max_subdir_safe_time.max(safe_time);
           events.push((dir.clone(), FsEventKind::Change));
         }
       }
     }
+    if max_subdir_safe_time > 0 {
+      self.record_observed_dir_time(FileTime::from_safe_time(max_subdir_safe_time));
+    }
     if events.is_empty() {
-      let own_dir_changed = start_time > 1
-        && dir_mtime.is_some_and(|mtime| {
-          mtime_accuracy(mtime);
-          mtime_safe_time(mtime) >= start_time
-        });
+      let mut own_dir_changed = false;
+      if start_time > 1
+        && let Some(mtime) = dir_mtime
+      {
+        let dir_time = FileTime::initial(mtime);
+        if dir_time.safe_time >= start_time {
+          self.record_observed_dir_time(dir_time);
+          own_dir_changed = true;
+        }
+      }
       if self.latest_directory_event_time() >= start_time || own_dir_changed {
         events.push((self.path.clone(), FsEventKind::Change));
       }

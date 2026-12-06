@@ -13,7 +13,7 @@ use super::{
 use crate::{
   FsEventKind,
   directory_watcher::DirectoryWatcher,
-  time::{mtime_accuracy, mtime_safe_time},
+  time::FileTime,
   watcher_manager::{WatcherManager, normalize_dir_path},
 };
 
@@ -416,11 +416,13 @@ pub(super) async fn scan_watched_directory(
     if config.initial
       && let Some(mtime) = dir_mtime
     {
-      mtime_accuracy(mtime);
-      if dw
-        .min_directory_start_time()
-        .is_some_and(|st| mtime_safe_time(mtime) >= st)
-      {
+      let dir_time = FileTime::initial(mtime);
+      let effective_start = match (dw.min_directory_start_time(), min_dir_start_time) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+      };
+      if effective_start.is_some_and(|st| st > 0 && dir_time.safe_time >= st) {
+        dw.record_observed_dir_time(dir_time);
         events.push(ScannedEvent {
           path: dir.clone(),
           kind: FsEventKind::Change,

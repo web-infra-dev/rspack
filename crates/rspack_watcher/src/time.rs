@@ -138,6 +138,14 @@ impl FileTime {
     }
   }
 
+  pub(crate) fn from_safe_time(safe_time: u64) -> Self {
+    Self {
+      mtime: UNIX_EPOCH,
+      safe_time,
+      accuracy: 0,
+    }
+  }
+
   pub(crate) fn to_time_info_entry(self) -> TimeInfoEntry {
     let time = self.narrowed();
     TimeInfoEntry::Entry {

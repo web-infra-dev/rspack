@@ -545,7 +545,7 @@ impl WatcherManager {
       if dw.has_any_owner() {
         return false;
       }
-      if defer_prune && dw.last_watch_event > 0 {
+      if defer_prune && (dw.last_watch_event > 0 || dw.observed_dir_time.is_some()) {
         deferred = Some(norm.clone());
         return false;
       }
