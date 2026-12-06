@@ -12,24 +12,20 @@ repository.workspace    = true
 version.workspace       = true
 
 [features]
-allocative       = ["dep:rspack-allocative"]
+allocative       = ["dep:rspack-allocative", "rspack_sourcemap/allocative"]
 codspeed         = []
-rspack_cacheable = ["dep:rkyv"]
+rspack_cacheable = ["dep:rkyv", "rspack_sourcemap/rspack_cacheable"]
 
 [dependencies]
 bytes             = { workspace = true }
 bytes-str         = { workspace = true }
-itoa              = { workspace = true }
-json-escape-simd  = { workspace = true }
 memchr            = { workspace = true, features = ["std"] }
 rkyv              = { workspace = true, optional = true }
 rspack-allocative = { workspace = true, optional = true }
+rspack_sourcemap  = { workspace = true }
 rustc-hash        = { workspace = true, features = ["std"] }
-serde             = { workspace = true, features = ["rc", "std"] }
-simd-json         = { workspace = true, features = ["runtime-detection", "serde_impl", "swar-number-parsing"] }
 simd-utf16-len    = { workspace = true }
 static_assertions = { workspace = true }
-triomphe          = { workspace = true }
 
 [dev-dependencies]
 regex     = { workspace = true }

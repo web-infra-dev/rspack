@@ -250,6 +250,7 @@ rspack_plugin_wasm                     = { version = "=0.103.6", path = "crates/
 rspack_plugin_worker                   = { version = "=0.103.6", path = "crates/rspack_plugin_worker", default-features = false }
 rspack_regex                           = { version = "=0.103.6", path = "crates/rspack_regex", default-features = false }
 rspack_resolver                        = { version = "=0.103.6", path = "crates/rspack_resolver", default-features = false, features = ["package_json_raw_json_api", "yarn_pnp"] }
+rspack_sourcemap                       = { version = "=0.103.6", path = "crates/rspack_sourcemap", default-features = false }
 rspack_sources                         = { version = "=0.103.6", path = "crates/rspack_sources", default-features = false, features = ["rspack_cacheable"] }
 rspack_storage                         = { version = "=0.103.6", path = "crates/rspack_storage", default-features = false }
 rspack_swc_plugin_import               = { version = "=0.103.6", path = "crates/swc_plugin_import", default-features = false }

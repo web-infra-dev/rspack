@@ -18,11 +18,8 @@
 mod cached_source;
 mod concat_source;
 mod content;
-mod decoder;
 mod dev_tool_code_source;
 mod dev_tool_map_source;
-mod encoder;
-mod error;
 mod helpers;
 mod line_index;
 mod linear_map;
@@ -42,14 +39,14 @@ pub use concat_source::ConcatSource;
 pub use content::{source_content_eq, update_content_hash};
 pub use dev_tool_code_source::DevToolCodeSource;
 pub use dev_tool_map_source::DevToolMapSource;
-pub use error::{Error, Result};
 pub use original_source::OriginalSource;
 pub use raw_source::{RawBufferSource, RawStringSource};
 pub use replace_source::{ReplaceSource, Replacement, ReplacementEnforce};
-pub use source::{
-  BoxSource, MapOptions, Mapping, OriginalLocation, Source, SourceExt, SourceMap, SourceValue,
-  is_buffer_source,
+pub use rspack_sourcemap::{
+  Error, Mapping, OriginalLocation, Result, SourceMap, decode_mappings, encode_mappings, m,
+  mappings,
 };
+pub use source::{BoxSource, MapOptions, Source, SourceExt, SourceValue, is_buffer_source};
 pub use source_map_source::{SourceMapSource, SourceMapSourceOptions, WithoutOriginalOptions};
 
 /// Reexport `StreamChunks` related types.
@@ -59,4 +56,4 @@ pub mod stream_chunks {
   };
 }
 
-pub use helpers::{decode_mappings, encode_mappings, utf8_column_to_utf16_column, utf16_len};
+pub use helpers::{utf8_column_to_utf16_column, utf16_len};

@@ -1,0 +1,29 @@
+[package]
+authors.workspace       = true
+categories.workspace    = true
+description             = "Source map data and serialization for Rspack"
+documentation.workspace = true
+edition.workspace       = true
+keywords                = ["rspack", "sourcemap"]
+license.workspace       = true
+name                    = "rspack_sourcemap"
+repository.workspace    = true
+version.workspace       = true
+
+[features]
+allocative       = ["dep:rspack-allocative"]
+rspack_cacheable = ["dep:rkyv"]
+
+[dependencies]
+bytes             = { workspace = true }
+bytes-str         = { workspace = true }
+itoa              = { workspace = true }
+json-escape-simd  = { workspace = true }
+rkyv              = { workspace = true, optional = true }
+rspack-allocative = { workspace = true, optional = true }
+serde             = { workspace = true, features = ["rc", "std"] }
+simd-json         = { workspace = true, features = ["runtime-detection", "serde_impl", "swar-number-parsing"] }
+triomphe          = { workspace = true }
+
+[lints]
+workspace = true

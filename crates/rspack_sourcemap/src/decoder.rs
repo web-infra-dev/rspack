@@ -44,6 +44,7 @@ pub(crate) struct MappingsDecoder<'a> {
 }
 
 impl<'a> MappingsDecoder<'a> {
+  #[inline]
   pub fn new(mappings: &'a str) -> Self {
     Self {
       mappings_iter: mappings.as_bytes().iter(),
@@ -60,6 +61,7 @@ impl<'a> MappingsDecoder<'a> {
 impl Iterator for MappingsDecoder<'_> {
   type Item = Mapping;
 
+  #[inline]
   fn next(&mut self) -> Option<Self::Item> {
     for c in &mut self.mappings_iter {
       let value = B64[*c as usize];

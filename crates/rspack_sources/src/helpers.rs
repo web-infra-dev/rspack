@@ -5,20 +5,16 @@ use std::{
 };
 
 use bytes_str::BytesStr;
+use rspack_sourcemap::MappingsEncoder;
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::{
-  MapOptions, SourceMap,
-  decoder::MappingsDecoder,
-  encoder::create_encoder,
-  line_index::LineIndex,
-  linear_map::LinearMap,
-  source::{Mapping, OriginalLocation, shared_slice},
+  MapOptions, Mapping, OriginalLocation, SourceMap, line_index::LineIndex, linear_map::LinearMap,
   source_content_lines::SourceContentLines,
 };
 
 pub fn get_map<'a>(chunks: &dyn Chunks<'a>, options: &MapOptions) -> Option<SourceMap> {
-  let mut mappings_encoder = create_encoder(options.columns);
+  let mut mappings_encoder = MappingsEncoder::new(options.columns);
   let mut sources: Vec<BytesStr> = Vec::new();
   let mut sources_content: Vec<Option<BytesStr>> = Vec::new();
   let mut names: Vec<BytesStr> = Vec::new();
@@ -62,17 +58,12 @@ pub fn get_map<'a>(chunks: &dyn Chunks<'a>, options: &MapOptions) -> Option<Sour
   if mappings.is_empty() {
     return None;
   }
-  Some(SourceMap {
-    version: 3,
-    file: None,
-    mappings: mappings.into(),
-    sources: shared_slice(sources.into_iter()),
-    sources_content: shared_slice(sources_content.into_iter()),
-    names: shared_slice(names.into_iter()),
-    source_root: None,
-    debug_id: None,
-    ignore_list: None,
-  })
+  Some(SourceMap::new(
+    mappings.into(),
+    sources,
+    sources_content,
+    names,
+  ))
 }
 
 /// A trait for processing source code chunks and generating source maps.
@@ -308,18 +299,6 @@ pub struct GeneratedInfo {
   pub generated_line: u32,
   /// Generated column
   pub generated_column: u32,
-}
-
-/// Decodes the given mappings string into an iterator of `Mapping` items.
-pub fn decode_mappings<'a>(source_map: &'a SourceMap) -> impl Iterator<Item = Mapping> + 'a {
-  MappingsDecoder::new(source_map.mappings())
-}
-
-/// Encodes the given iterator of `Mapping` items into a `String`.
-pub fn encode_mappings(mappings: impl Iterator<Item = Mapping>) -> String {
-  let mut encoder = create_encoder(true);
-  mappings.for_each(|mapping| encoder.encode(&mapping));
-  encoder.drain()
 }
 
 /// Compute the number of UTF-16 code units for a UTF-8 string, using SIMD.
@@ -1386,7 +1365,7 @@ pub fn stream_and_get_source_and_map<'source, 'chunk>(
   on_source: OnSource<'_>,
   on_name: OnName<'_>,
 ) -> (GeneratedInfo, Option<SourceMap>) {
-  let mut mappings_encoder = create_encoder(options.columns);
+  let mut mappings_encoder = MappingsEncoder::new(options.columns);
   let mut sources: Vec<BytesStr> = Vec::new();
   let mut sources_content: Vec<Option<BytesStr>> = Vec::new();
   let mut names: Vec<BytesStr> = Vec::new();
@@ -1428,17 +1407,12 @@ pub fn stream_and_get_source_and_map<'source, 'chunk>(
   let map = if mappings.is_empty() {
     None
   } else {
-    Some(SourceMap {
-      version: 3,
-      file: None,
-      mappings: mappings.into(),
-      sources: shared_slice(sources.into_iter()),
-      sources_content: shared_slice(sources_content.into_iter()),
-      names: shared_slice(names.into_iter()),
-      source_root: None,
-      debug_id: None,
-      ignore_list: None,
-    })
+    Some(SourceMap::new(
+      mappings.into(),
+      sources,
+      sources_content,
+      names,
+    ))
   };
   (generated_info, map)
 }
