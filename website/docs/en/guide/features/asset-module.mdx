@@ -125,7 +125,7 @@ console.log(bytes[0]); // 137
 
 ### Inline small assets
 
-This `asset` rule sets the inline size limit to 4 KiB for PNG images:
+This `asset` rule uses [`parser.dataUrlCondition.maxSize`](/config/module-parser#assetdataurlcondition) to set the inline size limit to 4 KiB for PNG images:
 
 ```js title="rspack.config.mjs"
 export default {

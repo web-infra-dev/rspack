@@ -125,7 +125,7 @@ console.log(bytes[0]); // 137
 
 ### 内联小文件 \{#inline-small-assets}
 
-下面的 `asset` 规则将 PNG 图片的内联阈值调整为 4 KiB：
+下面的 `asset` 规则通过 [`parser.dataUrlCondition.maxSize`](/config/module-parser#assetdataurlcondition) 将 PNG 图片的内联阈值设为 4 KiB：
 
 ```js title="rspack.config.mjs"
 export default {
