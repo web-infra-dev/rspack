@@ -11,7 +11,7 @@ use std::{
 };
 
 use dashmap::mapref::one::{Ref, RefMut};
-use rspack_paths::{InternedPath, InternedPathDashMap, InternedPathDashSet};
+use rspack_paths::{InternedPath, InternedPathDashMap, InternedPathDashSet, InternedPathSet};
 use rspack_util::fx_hash::FxHashMap;
 
 use crate::{
@@ -255,22 +255,23 @@ impl WatcherManager {
       .is_some_and(|dw| dw.has_missing_sub(norm))
   }
 
-  // Walk `parent_context` without a fixed depth cap so >=256-level trees still
-  // inherit ancestor `start_time`; strict length decrease guards against cycles.
+  // Walk `parent_context` without path-length heuristics (Windows `InternedPath`
+  // can keep `.\` spellings); track visited nodes on deep chains to break cycles.
   pub(crate) fn min_ancestor_dir_start_time(&self, norm: &InternedPath) -> Option<u64> {
-    let mut min_start: Option<u64> = None;
-    let mut current = Some(norm.clone());
+    let (mut min_start, mut current, mut steps) = (None::<u64>, Some(norm.clone()), 0usize);
+    let mut visited: Option<InternedPathSet> = None;
     while let Some(dir) = current {
       let Some(dw) = self.directories.get(&dir) else {
         break;
       };
+      if steps >= 64 && !visited.get_or_insert_default().insert(dir) {
+        break;
+      }
       if let Some(st) = dw.min_directory_start_time() {
         min_start = Some(min_start.map_or(st, |prev| prev.min(st)));
       }
-      let next = dw.parent_context.as_ref();
-      current = next
-        .filter(|p| p.as_os_str().len() < dir.as_os_str().len())
-        .cloned();
+      current = dw.parent_context.clone();
+      steps += 1;
     }
     min_start
   }
