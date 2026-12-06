@@ -121,6 +121,30 @@ console.log(bytes.byteLength); // 4
 console.log(bytes[0]); // 137
 ```
 
+## Import attributes
+
+Rspack supports the TC39 [Import Text](https://github.com/tc39/proposal-import-text) and [Import Bytes](https://github.com/tc39/proposal-import-bytes) proposals by default. Use a `with` clause on an individual import to read a file as text or bytes without configuring a rule for its extension.
+
+### Import text
+
+Rspack treats an import with `type: 'text'` as `asset/source` by default. In this example, `svgText` is a string containing the SVG markup.
+
+```js
+import svgText from './logo.svg' with { type: 'text' };
+
+console.log(svgText); // "<svg ..."
+```
+
+### Import bytes
+
+Rspack treats an import with `type: 'bytes'` as `asset/bytes` by default. In this example, `bytes` is a `Uint8Array` containing the original bytes of the file.
+
+```js
+import bytes from './data.bin' with { type: 'bytes' };
+
+console.log(bytes instanceof Uint8Array); // true
+```
+
 ## Usage examples
 
 ### Inline small assets
@@ -152,26 +176,6 @@ console.log(photo); // URL of the emitted image
 ```
 
 To set a default limit for all `asset` rules, use [`module.parser.asset.dataUrlCondition`](/config/module-parser#assetdataurlcondition).
-
-### Import text
-
-To read a file as text for a single import, use `with { type: 'text' }`. Rspack handles that import as `asset/source` by default, so you can read the SVG markup without configuring an SVG rule.
-
-```js
-import svgText from './logo.svg' with { type: 'text' };
-
-console.log(svgText); // "<svg ..."
-```
-
-### Import bytes
-
-You can also use `with { type: 'bytes' }` to read the original bytes for a single import. Rspack handles that import as `asset/bytes` by default, so no `.bin` rule is needed.
-
-```js
-import bytes from './data.bin' with { type: 'bytes' };
-
-console.log(bytes instanceof Uint8Array); // true
-```
 
 ### Configure `?raw` \{#example-with-raw}
 

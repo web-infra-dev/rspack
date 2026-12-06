@@ -121,6 +121,30 @@ console.log(bytes.byteLength); // 4
 console.log(bytes[0]); // 137
 ```
 
+## 导入属性 \{#import-attributes}
+
+Rspack 默认支持 TC39 的 [Import Text](https://github.com/tc39/proposal-import-text) 和 [Import Bytes](https://github.com/tc39/proposal-import-bytes) 提案。你可以在 `import` 语句中使用 `with` 指定本次导入需要文本还是原始字节，无需为文件扩展名额外配置规则。
+
+### 导入文本 \{#import-text}
+
+使用 `with { type: 'text' }` 时，Rspack 默认按 `asset/source` 处理这次导入。下面的 `svgText` 是包含 SVG 源码的字符串。
+
+```js
+import svgText from './logo.svg' with { type: 'text' };
+
+console.log(svgText); // "<svg ..."
+```
+
+### 导入字节 \{#import-bytes}
+
+使用 `with { type: 'bytes' }` 时，Rspack 默认按 `asset/bytes` 处理这次导入。下面的 `bytes` 是包含文件原始字节的 `Uint8Array`。
+
+```js
+import bytes from './data.bin' with { type: 'bytes' };
+
+console.log(bytes instanceof Uint8Array); // true
+```
+
 ## 使用示例 \{#usage-examples}
 
 ### 内联小文件 \{#inline-small-assets}
@@ -152,26 +176,6 @@ console.log(photo); // 输出图片的 URL
 ```
 
 如果你希望所有 `asset` 规则共用一个默认阈值，可以设置 [`module.parser.asset.dataUrlCondition`](/config/module-parser#assetdataurlcondition)。
-
-### 导入文本 \{#import-text}
-
-如果你只想在某一次导入中读取文件的文本内容，可以使用 `with { type: 'text' }`。Rspack 默认按 `asset/source` 处理这次导入，因此下面的示例可以直接读取 SVG 源码，无需额外配置 SVG 规则。
-
-```js
-import svgText from './logo.svg' with { type: 'text' };
-
-console.log(svgText); // "<svg ..."
-```
-
-### 导入字节 \{#import-bytes}
-
-你也可以在导入时使用 `with { type: 'bytes' }` 读取原始字节。Rspack 默认按 `asset/bytes` 处理这次导入，无需配置 `.bin` 规则。
-
-```js
-import bytes from './data.bin' with { type: 'bytes' };
-
-console.log(bytes instanceof Uint8Array); // true
-```
 
 ### 自定义 `?raw` \{#example-with-raw}
 
