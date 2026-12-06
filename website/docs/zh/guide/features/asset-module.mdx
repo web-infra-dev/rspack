@@ -8,7 +8,7 @@ description: '使用 Rspack 资源模块在 JavaScript 和 CSS 中引用文件�
 
 ## 导入图片 \{#import-an-image}
 
-以导入 PNG 图片为例，你可以在 [`module.rules`](/config/module-rules) 中添加一条 [`asset/resource`](#file-urls) 规则，让 Rspack 将图片输出为独立文件：
+以导入 PNG 图片为例，你可以在 [`module.rules`](/config/module-rules) 中添加一条 [`asset/resource`](#assetresource) 规则，让 Rspack 将图片输出为独立文件：
 
 ```js title="rspack.config.mjs"
 export default {
@@ -28,9 +28,11 @@ logo.src = logoUrl;
 document.body.append(logo);
 ```
 
-`logoUrl` 是浏览器加载这张图片时使用的 URL。你可以在[资源输出](#configure-output-filenames-and-urls)一节了解如何设置文件名和 URL 前缀。
+`logoUrl` 是浏览器加载这张图片时使用的 URL。你可以在[资源输出](#asset-output)一节了解如何设置文件名和 URL 前缀。
 
-## URL 引用 \{#reference-an-asset-by-url}
+<span id="reference-an-asset-by-url" />
+
+## URL 引用 \{#url-references}
 
 Rspack 的[内置 CSS 支持](/guide/languages/css#built-in-css-support)会根据样式表所在的目录解析 `url()` 中的相对路径。下面的样式引用了与 `style.css` 同目录的 `logo.png`。
 
@@ -46,7 +48,9 @@ Rspack 的[内置 CSS 支持](/guide/languages/css#built-in-css-support)会根�
 const logoUrl = new URL('./logo.png', import.meta.url).href;
 ```
 
-## 资源类型 \{#choose-an-asset-module-type}
+<span id="choose-an-asset-module-type" />
+
+## 资源类型 \{#asset-types}
 
 你可以根据代码需要的导入值，为匹配的文件选择相应的 [`type`](/config/module-rules#rulestype)。下面的五个示例各自使用一种模块类型。
 
@@ -62,7 +66,9 @@ export default {
 };
 ```
 
-### `asset/resource` \{#file-urls}
+<span id="file-urls" />
+
+### `asset/resource`
 
 使用 `asset/resource` 时，Rspack 会将匹配的文件写入产物目录，并导出对应的 URL。[导入图片](#import-an-image)一节使用的就是下面这条规则。
 
@@ -74,7 +80,9 @@ export default {
 };
 ```
 
-### `asset/inline` \{#data-urls}
+<span id="data-urls" />
+
+### `asset/inline`
 
 `asset/inline` 将文件内容嵌入代码，并以 Data URL 字符串的形式导出。在下面的示例中，导入 PNG 图片得到的字符串默认以 `data:image/png;base64,` 开头，Rspack 无需输出单独的图片文件。
 
@@ -177,7 +185,9 @@ console.log(photo); // 输出图片的 URL
 
 如果你希望所有 `asset` 规则共用一个默认阈值，可以设置 [`module.parser.asset.dataUrlCondition`](/config/module-parser#assetdataurlcondition)。
 
-### 自定义 `?raw` \{#example-with-raw}
+<span id="example-with-raw" />
+
+### 自定义 `?raw` \{#configure-raw}
 
 下面的 [`oneOf`](/config/module-rules#rulesoneof) 规则支持两种 SVG 导入方式。你可以直接导入文件，得到图片 URL，也可以在文件名后加上 `?raw`，读取 SVG 源码。
 
@@ -206,7 +216,9 @@ import logoText from './logo.svg?raw'; // SVG 源码
 
 如果你希望在构建时压缩 PNG 图片，可以在 PNG 规则的 `use` 中配置 [image-minimizer-webpack-plugin](https://github.com/webpack/image-minimizer-webpack-plugin) 提供的 `ImageMinimizerPlugin.loader` 和压缩选项。Rspack 会将压缩后的图片写入产物目录。
 
-## 资源输出 \{#configure-output-filenames-and-urls}
+<span id="configure-output-filenames-and-urls" />
+
+## 资源输出 \{#asset-output}
 
 你可以通过 [`output.assetModuleFilename`](/config/output#outputassetmodulefilename) 指定输出文件名，也可以在文件名中包含子目录。[`output.publicPath`](/config/output#outputpublicpath) 设置浏览器访问文件时使用的 URL 前缀。
 
@@ -224,7 +236,9 @@ export default {
 
 使用这份配置时，Rspack 会将 `logo.png` 写入产物目录下的 `images/`。在 JavaScript 中导入这张图片，得到的 URL 是 `"/app/images/logo.png"`。
 
-### 默认文件名 \{#customize-output-for-specific-assets}
+<span id="customize-output-for-specific-assets" />
+
+### 默认文件名 \{#default-filenames}
 
 假设你的项目通过 `asset/resource` 导入图片 `logo.png` 和字体 `regular.woff2`。你可以用 [`module.generator["asset/resource"].filename`](/config/module-generator#assetresourcefilename) 为它们设置统一的文件名模板。在下面的示例中，Rspack 使用 `assets/[name][ext]` 保留文件的原名和扩展名，并将文件写入 `assets/` 子目录。
 
