@@ -601,6 +601,9 @@ impl DirectoryWatcher {
     initial: bool,
     min_dir_start_time: Option<u64>,
   ) -> Option<FsEventKind> {
+    if self.nested_watching {
+      self.context_files.insert(path.clone());
+    }
     let had_old = self.files.get(path).is_some_and(|rec| rec.time.is_some());
     if !self.set_file_time(path, mtime, initial, true) {
       return None;

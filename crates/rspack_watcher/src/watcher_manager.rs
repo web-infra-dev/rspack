@@ -583,7 +583,7 @@ impl WatcherManager {
     let mut parent_detach = false;
     self.mutate_and_prune(&parent, &mut |dw| {
       dw.parent_watch_targets.remove(child);
-      if !dw.has_file_or_missing_sub(child) && !dw.context_files.contains(child) {
+      if !dw.nested_watching && !dw.has_file_or_missing_sub(child) {
         dw.files.remove(child);
       }
       dw.reset_if_unowned(&mut parent_detach)
