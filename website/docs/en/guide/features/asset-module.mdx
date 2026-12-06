@@ -40,7 +40,7 @@ In a stylesheet processed by Rspack's [built-in CSS support](/guide/languages/cs
 }
 ```
 
-In JavaScript, `new URL()` resolves a path relative to the current module. Rspack emits local images referenced this way as separate files by default, so you can omit the PNG rule. Use `.href` to get the full URL string:
+In JavaScript, use `new URL()` with `import.meta.url` to reference a file relative to the current module. Rspack emits local assets referenced this way as separate files by default, without an extra asset rule. Use `.href` to get the full URL string:
 
 ```js title="src/index.js"
 const logoUrl = new URL('./logo.png', import.meta.url).href;

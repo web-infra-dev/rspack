@@ -40,7 +40,7 @@ Rspack 的[内置 CSS 支持](/guide/languages/css#built-in-css-support)会根�
 }
 ```
 
-在 JavaScript 中，`new URL()` 可以引用相对于当前模块的文件。Rspack 默认将这样引用的本地图片输出为独立文件，无需添加 PNG 规则。使用 `.href` 即可取得完整的 URL 字符串：
+在 JavaScript 中，可以用 `new URL()` 和 `import.meta.url` 引用相对于当前模块的文件。Rspack 默认将这样引用的本地资源输出为独立文件，无需额外配置资源规则。使用 `.href` 即可取得完整的 URL 字符串：
 
 ```js title="src/index.js"
 const logoUrl = new URL('./logo.png', import.meta.url).href;
