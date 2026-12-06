@@ -522,7 +522,7 @@ module.exports = {
 
 ### url-loader
 
-将 [url-loader](https://github.com/webpack-contrib/url-loader) 迁移为 [资源模块](/guide/features/asset-module) 的 `asset/inline` 类型。
+如果 [url-loader](https://github.com/webpack-contrib/url-loader) 始终内联匹配的文件，可以替换为 [`asset/inline`](/guide/features/asset-module#choose-an-asset-module-type)。
 
 ```diff title="rspack.config.js"
  module.exports = {
@@ -536,6 +536,32 @@ module.exports = {
 +        test: /\.(png|jpe?g|gif)$/i,
 +        type: "asset/inline",
 +      },
+     ],
+   },
+ };
+```
+
+如果原规则使用了 `limit`，可以用 `asset` 保留按大小内联的行为，并把原阈值（字节数）填入 `maxSize`：
+
+```diff title="rspack.config.cjs"
+ module.exports = {
+   module: {
+     rules: [
+       {
+         test: /\.png$/i,
+-        use: {
+-          loader: 'url-loader',
+-          options: {
+-            limit: 4096,
+-          },
+-        },
++        type: 'asset',
++        parser: {
++          dataUrlCondition: {
++            maxSize: 4096,
++          },
++        },
+       },
      ],
    },
  };

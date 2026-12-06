@@ -526,7 +526,7 @@ Migrate [file-loader](https://github.com/webpack-contrib/file-loader) to [Asset 
 
 ### url-loader
 
-Migrate [url-loader](https://github.com/webpack-contrib/url-loader) to [Asset Modules](/guide/features/asset-module) with `asset/inline`.
+If [url-loader](https://github.com/webpack-contrib/url-loader) always embeds matching files, replace it with [`asset/inline`](/guide/features/asset-module#choose-an-asset-module-type).
 
 ```diff title="rspack.config.js"
  module.exports = {
@@ -540,6 +540,32 @@ Migrate [url-loader](https://github.com/webpack-contrib/url-loader) to [Asset Mo
 +        test: /\.(png|jpe?g|gif)$/i,
 +        type: "asset/inline",
 +      },
+     ],
+   },
+ };
+```
+
+If the rule uses `limit`, use `asset` and set `maxSize` to the same number of bytes:
+
+```diff title="rspack.config.cjs"
+ module.exports = {
+   module: {
+     rules: [
+       {
+         test: /\.png$/i,
+-        use: {
+-          loader: 'url-loader',
+-          options: {
+-            limit: 4096,
+-          },
+-        },
++        type: 'asset',
++        parser: {
++          dataUrlCondition: {
++            maxSize: 4096,
++          },
++        },
+       },
      ],
    },
  };
