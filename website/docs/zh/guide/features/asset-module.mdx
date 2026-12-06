@@ -8,7 +8,7 @@ description: '使用 Rspack 资源模块在 JavaScript 和 CSS 中引用文件�
 
 ## 导入图片 \{#import-an-image}
 
-在 [`module.rules`](/config/module-rules) 中添加一条 [`asset/resource`](#file-urls) 规则，让 Rspack 将导入的 PNG 图片输出为独立文件：
+以导入 PNG 图片为例，你可以在 [`module.rules`](/config/module-rules) 中添加一条 [`asset/resource`](#file-urls) 规则，让 Rspack 将图片输出为独立文件：
 
 ```js title="rspack.config.mjs"
 export default {
