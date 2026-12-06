@@ -245,7 +245,6 @@ impl JavaScriptCompiler {
             names: Default::default(),
           },
           input_source_map: None,
-          defer_source_map_encoding: opts.defer_source_map_encoding,
           minify: opts.minify,
           comments: Some(&comments),
           preamble: &opts.format.preamble,
@@ -314,10 +313,6 @@ pub struct JsMinifyOptions {
   #[serde(default = "true_as_default")]
   /// Indicates whether to inline the source content in the source map.
   pub inline_sources_content: bool,
-
-  /// Keep generated mappings unencoded for a caller that will compose them.
-  #[serde(skip)]
-  pub defer_source_map_encoding: bool,
 }
 
 const fn true_as_default() -> bool {

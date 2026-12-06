@@ -146,11 +146,6 @@ A bare `SourceMapSource` without an inner map shares its supplied map and theref
 not normalize it for `columns: false`. Wrapping or combining it forces the specialized streaming
 paths.
 
-`Source::map()` streams newly collected mappings into VLQ for emission. The SWC minimizer uses
-`map_for_composition()` to collect its input as compact numeric tokens that the composer can
-borrow directly. This operation reuses an existing cached map and leaves a cold top-level map
-cache unpopulated, so temporary composition tokens do not outlive the composition.
-
 ### Retained memory and two-stage streaming
 
 webpack-sources' `CachedSource` retains a flattened `_cachedSource`. Rspack instead stores borrowed

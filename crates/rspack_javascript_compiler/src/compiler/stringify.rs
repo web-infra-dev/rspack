@@ -3,7 +3,7 @@ use std::{borrow::Cow, sync::Arc};
 use bytes_str::BytesStr;
 use rspack_error::Result;
 use rspack_sources::{
-  MapOptions, Mapping, OriginalLocation, Source, SourceMap, SourceMapMappings, SourceMapSource,
+  MapOptions, Mapping, OriginalLocation, Source, SourceMap, SourceMapSource,
   SourceMapSourceOptions, encode_mappings,
 };
 use rspack_util::source_map::SourceMapKind;
@@ -78,7 +78,6 @@ pub struct PrintOptions<'a> {
   pub target: EsVersion,
   pub source_map_config: SourceMapConfig,
   pub input_source_map: Option<SourceMap>,
-  pub defer_source_map_encoding: bool,
   pub minify: bool,
   pub comments: Option<&'a dyn Comments>,
   pub preamble: &'a str,
@@ -94,7 +93,6 @@ impl JavaScriptCompiler {
       target,
       mut source_map_config,
       input_source_map,
-      defer_source_map_encoding,
       minify,
       comments,
       preamble,
@@ -153,7 +151,6 @@ impl JavaScriptCompiler {
         input_source_map,
         &source_map_config,
         &src,
-        defer_source_map_encoding,
       )
     } else {
       None
@@ -173,7 +170,6 @@ fn build_rspack_source_map(
   input_source_map: Option<SourceMap>,
   config: &SourceMapConfig,
   generated_code: &str,
-  defer_source_map_encoding: bool,
 ) -> Option<SourceMap> {
   let mut builder = RspackSourceMapBuilder::default();
 
@@ -256,11 +252,7 @@ fn build_rspack_source_map(
     })
   });
 
-  let mappings = if defer_source_map_encoding {
-    SourceMapMappings::from_decoded(mappings)
-  } else {
-    encode_mappings(mappings).into()
-  };
+  let mappings = encode_mappings(mappings);
   let intermediate_map = builder.into_source_map(mappings);
   if let Some(input_source_map) = input_source_map {
     let name = intermediate_map
@@ -314,9 +306,9 @@ impl<'a> RspackSourceMapBuilder<'a> {
     index
   }
 
-  fn into_source_map(self, mappings: SourceMapMappings) -> SourceMap {
-    let mut source_map = SourceMap::new_with_mappings(
-      mappings,
+  fn into_source_map(self, mappings: String) -> SourceMap {
+    let mut source_map = SourceMap::new(
+      mappings.into(),
       ordered_texts(self.source_indices),
       self.sources_content,
       ordered_texts(self.name_indices),

@@ -22,7 +22,6 @@ bytes-str         = { workspace = true }
 itoa              = { workspace = true }
 json-escape-simd  = { workspace = true }
 memchr            = { workspace = true, features = ["std"] }
-rayon             = { workspace = true }
 rkyv              = { workspace = true, optional = true }
 rspack-allocative = { workspace = true, optional = true }
 rustc-hash        = { workspace = true, features = ["std"] }

@@ -5599,7 +5599,6 @@ dependencies = [
  "itoa",
  "json-escape-simd",
  "memchr",
- "rayon",
  "regex",
  "rkyv 0.8.18",
  "rspack-allocative",

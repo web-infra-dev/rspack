@@ -16,8 +16,8 @@ use rspack_core::{
   diagnostics::MinifyError,
   legacy_cache::persistent::occasion::minimize::MinimizeCacheKey,
   rspack_sources::{
-    BoxSource, ConcatSource, RawStringSource, SourceExt, SourceMapSource, SourceMapSourceOptions,
-    map_for_composition,
+    BoxSource, ConcatSource, MapOptions, RawStringSource, SourceExt, SourceMapSource,
+    SourceMapSourceOptions,
   },
 };
 use rspack_error::{Diagnostic, Result};
@@ -334,7 +334,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           counter.miss();
         }
         let input = original_source.source().into_string_lossy().into_owned();
-        let input_source_map = map_for_composition(original_source);
+        let input_source_map = original_source.map(&MapOptions::default());
 
         let js_minify_options = rspack_javascript_compiler::minify::JsMinifyOptions {
           minify: minimizer_options.minify.unwrap_or(true),
@@ -343,7 +343,6 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           format: minimizer_options.format.clone(),
           ecma: minimizer_options.ecma.clone(),
           source_map: BoolOrDataConfig::from_bool(input_source_map.is_some()),
-          defer_source_map_encoding: true,
           inline_sources_content: true, /* Using true so original_source can be None in SourceMapSource */
           module: is_module,
           ..Default::default()

@@ -8,8 +8,9 @@ use bytes_str::BytesStr;
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::{
-  MapOptions, SourceMap, SourceMapMappings,
-  encoder::{MappingsEncoder, create_encoder},
+  MapOptions, SourceMap,
+  decoder::MappingsDecoder,
+  encoder::create_encoder,
   line_index::LineIndex,
   linear_map::LinearMap,
   source::{Mapping, OriginalLocation, shared_slice},
@@ -17,33 +18,20 @@ use crate::{
 };
 
 pub fn get_map<'a>(chunks: &dyn Chunks<'a>, options: &MapOptions) -> Option<SourceMap> {
-  collect_map(
-    chunks,
-    options.columns,
-    create_encoder(options.columns),
-    |encoder: &mut MappingsEncoder, mapping| encoder.encode(&mapping),
-    |mut encoder| SourceMapMappings::from_encoder(encoder.drain()),
-  )
-}
-
-pub(crate) fn collect_map<'a, T>(
-  chunks: &dyn Chunks<'a>,
-  columns: bool,
-  mut mappings: T,
-  mut push: impl FnMut(&mut T, Mapping),
-  finish: impl FnOnce(T) -> SourceMapMappings,
-) -> Option<SourceMap> {
+  let mut mappings_encoder = create_encoder(options.columns);
   let mut sources: Vec<BytesStr> = Vec::new();
   let mut sources_content: Vec<Option<BytesStr>> = Vec::new();
   let mut names: Vec<BytesStr> = Vec::new();
 
   chunks.stream(
     &MapOptions {
-      columns,
+      columns: options.columns,
       final_source: true,
     },
     // on_chunk
-    &mut |_, mapping| push(&mut mappings, mapping),
+    &mut |_, mapping| {
+      mappings_encoder.encode(&mapping);
+    },
     // on_source
     &mut |source_index, source, source_content| {
       let source_index = source_index as usize;
@@ -70,16 +58,21 @@ pub(crate) fn collect_map<'a, T>(
   if !sources_content.is_empty() {
     sources_content.resize(sources.len(), None);
   }
-  let mappings = finish(mappings);
+  let mappings = mappings_encoder.drain();
   if mappings.is_empty() {
     return None;
   }
-  Some(SourceMap::new_with_mappings(
-    mappings,
-    sources,
-    sources_content,
-    names,
-  ))
+  Some(SourceMap {
+    version: 3,
+    file: None,
+    mappings: mappings.into(),
+    sources: shared_slice(sources.into_iter()),
+    sources_content: shared_slice(sources_content.into_iter()),
+    names: shared_slice(names.into_iter()),
+    source_root: None,
+    debug_id: None,
+    ignore_list: None,
+  })
 }
 
 /// A trait for processing source code chunks and generating source maps.
@@ -319,7 +312,7 @@ pub struct GeneratedInfo {
 
 /// Decodes the given mappings string into an iterator of `Mapping` items.
 pub fn decode_mappings<'a>(source_map: &'a SourceMap) -> impl Iterator<Item = Mapping> + 'a {
-  source_map.decoded_mappings()
+  MappingsDecoder::new(source_map.mappings())
 }
 
 /// Encodes the given iterator of `Mapping` items into a `String`.
@@ -547,18 +540,22 @@ pub fn stream_chunks_of_source_map<'chunk>(
     MapOptions {
       columns: true,
       final_source: true,
+      ..
     } => stream_chunks_of_source_map_final(source, source_map, on_chunk, on_source, on_name),
     MapOptions {
       columns: true,
       final_source: false,
+      ..
     } => stream_chunks_of_source_map_full(source, source_map, on_chunk, on_source, on_name),
     MapOptions {
       columns: false,
       final_source: true,
+      ..
     } => stream_chunks_of_source_map_lines_final(source, source_map, on_chunk, on_source, on_name),
     MapOptions {
       columns: false,
       final_source: false,
+      ..
     } => stream_chunks_of_source_map_lines_full(source, source_map, on_chunk, on_source, on_name),
   }
 }
@@ -638,7 +635,9 @@ fn stream_chunks_of_source_map_final<'chunk, 'source>(
       );
     }
   };
-  source_map.decoded_mappings().for_each(&mut on_mapping);
+  for mapping in source_map.decoded_mappings() {
+    on_mapping(mapping);
+  }
   result
 }
 
@@ -772,7 +771,9 @@ fn stream_chunks_of_source_map_full<'chunk>(
     }
   };
 
-  source_map.decoded_mappings().for_each(&mut on_mapping);
+  for mapping in source_map.decoded_mappings() {
+    on_mapping(mapping);
+  }
   on_mapping(Mapping {
     generated_line: final_line,
     generated_column: final_column,
@@ -822,7 +823,9 @@ fn stream_chunks_of_source_map_lines_final<'chunk, 'source>(
       on_chunk(None, mapping);
     }
   };
-  source_map.decoded_mappings().for_each(&mut on_mapping);
+  for mapping in source_map.decoded_mappings() {
+    on_mapping(mapping);
+  }
   result
 }
 
@@ -881,7 +884,9 @@ fn stream_chunks_of_source_map_lines_full<'chunk>(
       current_generated_line += 1;
     }
   };
-  source_map.decoded_mappings().for_each(&mut on_mapping);
+  for mapping in source_map.decoded_mappings() {
+    on_mapping(mapping);
+  }
   while current_generated_line as usize <= lines.len() {
     let chunk = &lines[current_generated_line as usize - 1];
     on_chunk(
@@ -912,71 +917,10 @@ fn stream_chunks_of_source_map_lines_full<'chunk>(
   }
 }
 
-struct InnerMapping {
-  generated_column: u32,
-  original: Option<OriginalLocation>,
-  chunk: std::ops::Range<u32>,
-}
-
-enum InnerMappings {
-  Flat {
-    line_starts: Vec<usize>,
-    mappings: Vec<InnerMapping>,
-  },
-  PerLine(Vec<Vec<InnerMapping>>),
-}
-
-impl InnerMappings {
-  fn push(&mut self, source: &str, chunk: &str, mapping: Mapping) {
-    let line = mapping.generated_line as usize;
-    // The non-final stream yields slices of the same intermediate source.
-    // Keep offsets so every segment can share the single source reference.
-    let span = if chunk.is_empty() {
-      0..0
-    } else {
-      let start = chunk.as_ptr().addr() - source.as_ptr().addr();
-      let end = start + chunk.len();
-      debug_assert!(end <= source.len());
-      start as u32..end as u32
-    };
-    let entry = InnerMapping {
-      generated_column: mapping.generated_column,
-      original: mapping.original,
-      chunk: span,
-    };
-    match self {
-      Self::Flat {
-        line_starts,
-        mappings,
-      } => {
-        if line_starts.len() < line {
-          line_starts.resize(line, mappings.len());
-        }
-        mappings.push(entry);
-      }
-      Self::PerLine(lines) => {
-        if lines.len() < line {
-          lines.resize_with(line, Vec::new);
-        }
-        lines[line - 1].push(entry);
-      }
-    }
-  }
-
-  fn line(&self, line: usize) -> Option<&[InnerMapping]> {
-    let index = line.checked_sub(1)?;
-    match self {
-      Self::Flat {
-        line_starts,
-        mappings,
-      } => {
-        let start = *line_starts.get(index)?;
-        let end = line_starts.get(line).copied().unwrap_or(mappings.len());
-        Some(&mappings[start..end])
-      }
-      Self::PerLine(lines) => lines.get(index).map(Vec::as_slice),
-    }
-  }
+#[derive(Debug)]
+struct SourceMapLineData<'a> {
+  pub mappings_data: Vec<i64>,
+  pub chunks: Vec<TextSpan<'a>>,
 }
 
 type InnerSourceIndexValueMapping = LinearMap<(BytesStr, Option<BytesStr>)>;
@@ -1012,51 +956,28 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
   let inner_name_index_mapping: RefCell<LinearMap<i64>> = RefCell::new(LinearMap::default());
   let inner_name_index_value_mapping: RefCell<LinearMap<BytesStr>> =
     RefCell::new(LinearMap::default());
-  // With one outer source the inner map is streamed once in generated
-  // order. Keep its line slices in a single storage buffer. Multiple outer
-  // sources can match the same inner name and append to earlier lines.
-  let use_flat_index = source_map.sources().len() == 1;
-  let inner_mappings = RefCell::new(if use_flat_index {
-    InnerMappings::Flat {
-      line_starts: Vec::new(),
-      mappings: Vec::new(),
+  let inner_source_map_line_data: RefCell<Vec<SourceMapLineData>> = RefCell::new(Vec::new());
+
+  let find_inner_mapping = |line: i64, column: i64| -> Option<u32> {
+    let inner_source_map_line_data = inner_source_map_line_data.borrow();
+    if line as usize > inner_source_map_line_data.len() {
+      return None;
     }
-  } else {
-    InnerMappings::PerLine(Vec::new())
-  });
-  let previous_lookup = std::cell::Cell::new(None::<(i64, usize)>);
-  let find_inner_mapping = |mappings: &[InnerMapping], line: i64, column: i64| -> Option<usize> {
-    let mut start = 0;
-    let mut end = mappings.len();
-    if use_flat_index {
-      // Keep the forward scan short so reordered positions use binary search.
-      if let Some((previous_line, index)) = previous_lookup.get()
-        && previous_line == line
-        && i64::from(mappings[index].generated_column) <= column
-      {
-        start = index + 1;
-      }
-      let scan_end = (start + 8).min(end);
-      while start < scan_end && i64::from(mappings[start].generated_column) <= column {
-        start += 1;
-      }
-      if start != scan_end {
-        end = start;
-      }
-    }
-    while start < end {
-      let middle = (start + end) >> 1;
-      if i64::from(mappings[middle].generated_column) <= column {
-        start = middle + 1;
+    let mappings_data = &inner_source_map_line_data[line as usize - 1].mappings_data;
+    let mut l = 0;
+    let mut r = mappings_data.len() / 5;
+    while l < r {
+      let m = (l + r) >> 1;
+      if mappings_data[m * 5] <= column {
+        l = m + 1;
       } else {
-        end = middle;
+        r = m;
       }
     }
-    let index = start.checked_sub(1)?;
-    if use_flat_index {
-      previous_lookup.set(Some((line, index)));
+    if l == 0 {
+      return None;
     }
-    Some(index)
+    Some(l as u32 - 1)
   };
 
   stream_chunks_of_source_map(
@@ -1088,21 +1009,23 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
         let source_index = source_index as u32;
 
         // Check if there is a mapping in the inner source
-        let inner_mappings = inner_mappings.borrow();
-        if let Some(inner_mapping) = inner_mappings
-          .line(original_line as usize)
-          .and_then(|line| {
-            find_inner_mapping(line, original_line, original_column).map(|i| &line[i])
-          })
-        {
-          if let Some(original) = inner_mapping.original {
-            let inner_source_index = original.source_index;
-            let inner_original_line = i64::from(original.original_line);
-            let mut inner_original_column = i64::from(original.original_column);
-            let mut inner_name_index = original.name_index.map_or(-1, i64::from);
+        if let Some(idx) = find_inner_mapping(original_line, original_column) {
+          let idx = idx as usize;
+          let SourceMapLineData {
+            mappings_data,
+            chunks,
+          } = &inner_source_map_line_data.borrow()[original_line as usize - 1];
+          let mi = idx * 5;
+          let inner_source_index = mappings_data[mi + 1];
+          let inner_original_line = mappings_data[mi + 2];
+          let mut inner_original_column = mappings_data[mi + 3];
+          let mut inner_name_index = mappings_data[mi + 4];
+          if inner_source_index >= 0 {
+            let inner_source_index = inner_source_index as u32;
             // Check for an identity mapping
             // where we are allowed to adjust the original column
-            let inner_generated_column = i64::from(inner_mapping.generated_column);
+            let inner_chunk = chunks[idx];
+            let inner_generated_column = mappings_data[mi];
             let location_in_chunk = original_column - inner_generated_column;
             if location_in_chunk > 0 {
               let inner_source_content_lines = inner_source_content_lines.borrow_mut();
@@ -1127,13 +1050,16 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
                     let end = start + location_in_chunk as usize;
                     lines.substring(start, end)
                   });
-                if let Some(original_chunk) = original_chunk
-                  && let Some(source) = *inner_source.borrow()
-                  && source[inner_mapping.chunk.start as usize..inner_mapping.chunk.end as usize]
-                    .starts_with(original_chunk)
-                {
-                  inner_original_column += location_in_chunk;
-                  inner_name_index = -1;
+                if let Some(original_chunk) = original_chunk {
+                  if original_chunk.len() <= inner_chunk.len()
+                    && inner_chunk
+                      .as_str()
+                      .get(..original_chunk.len())
+                      .is_some_and(|slice| slice == original_chunk)
+                  {
+                    inner_original_column += location_in_chunk;
+                    inner_name_index = -1;
+                  }
                 }
               }
             }
@@ -1367,14 +1293,49 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
           TextSpan::new(source_content.as_str()),
           inner_source_map,
           &mut |chunk, mapping| {
-            // The non-final stream supplies a generated span.
-            inner_mappings.borrow_mut().push(
-              source_content,
-              chunk
-                .expect("non-final mappings include their generated spans")
-                .as_str(),
-              mapping,
+            let mut inner_source_map_line_data = inner_source_map_line_data.borrow_mut();
+            let inner_source_map_line_data_len = inner_source_map_line_data.len();
+            let mapping_generated_line_len = mapping.generated_line as usize;
+            if inner_source_map_line_data_len <= mapping_generated_line_len {
+              inner_source_map_line_data
+                .reserve(mapping_generated_line_len - inner_source_map_line_data_len + 1);
+              while inner_source_map_line_data.len() <= mapping_generated_line_len {
+                inner_source_map_line_data.push(SourceMapLineData {
+                  mappings_data: Default::default(),
+                  chunks: vec![],
+                });
+              }
+            }
+            let data = &mut inner_source_map_line_data[mapping.generated_line as usize - 1];
+            data.mappings_data.reserve(5);
+            data.mappings_data.push(mapping.generated_column as i64);
+            data.mappings_data.push(
+              mapping
+                .original
+                .as_ref()
+                .map_or(-1, |original| original.source_index as i64),
             );
+            data.mappings_data.push(
+              mapping
+                .original
+                .as_ref()
+                .map_or(-1, |original| original.original_line as i64),
+            );
+            data.mappings_data.push(
+              mapping
+                .original
+                .as_ref()
+                .map_or(-1, |original| original.original_column as i64),
+            );
+            data.mappings_data.push(
+              mapping
+                .original
+                .and_then(|original| original.name_index)
+                .map(Into::into)
+                .unwrap_or(-1),
+            );
+            // SAFETY: final_source is false
+            data.chunks.push(chunk.unwrap());
           },
           &mut |i, source, source_content| {
             inner_source_contents

@@ -35,35 +35,6 @@ pub fn encode_vlq(out: &mut Vec<u8>, a: u32, b: u32) {
   }
 }
 
-#[inline(always)]
-fn vlq_delta(a: u32, b: u32) -> u32 {
-  (a.abs_diff(b) << 1) | u32::from(a < b)
-}
-
-#[inline]
-fn append_deltas(out: &mut Vec<u8>, deltas: [u32; 4]) {
-  // A u32 occupies at most seven Base64 VLQ digits. Reserve once for the
-  // whole segment and commit the new length after all four fields.
-  out.reserve(4 * 7);
-  let start = out.len();
-  let mut index = 0;
-  let spare = out.spare_capacity_mut();
-  for mut delta in deltas {
-    while delta >= 32 {
-      spare[index].write(B64_CHARS[((delta & 31) | 32) as usize]);
-      index += 1;
-      delta >>= 5;
-    }
-    spare[index].write(B64_CHARS[delta as usize]);
-    index += 1;
-  }
-  // SAFETY: The loop initialized every byte in start..start + index.
-  #[allow(unsafe_code)]
-  unsafe {
-    out.set_len(start + index);
-  }
-}
-
 pub(crate) enum MappingsEncoder {
   Full(FullMappingsEncoder),
   LinesOnly(LinesOnlyMappingsEncoder),
@@ -112,10 +83,6 @@ pub(crate) struct FullMappingsEncoder {
 
 impl FullMappingsEncoder {
   pub fn new() -> Self {
-    Self::with_capacity(INITIAL_MAPPINGS_CAPACITY)
-  }
-
-  pub(crate) fn with_capacity(capacity: usize) -> Self {
     Self {
       current_line: 1,
       current_column: 0,
@@ -126,14 +93,14 @@ impl FullMappingsEncoder {
       active_mapping: false,
       active_name: false,
       initial: true,
-      mappings: Vec::with_capacity(capacity),
+      mappings: Vec::with_capacity(INITIAL_MAPPINGS_CAPACITY),
     }
   }
 }
 
 impl FullMappingsEncoder {
   #[inline(always)]
-  pub(crate) fn encode(&mut self, mapping: &Mapping) {
+  fn encode(&mut self, mapping: &Mapping) {
     if self.active_mapping && self.current_line == mapping.generated_line {
       // A mapping is still active
       if mapping.original.as_ref().is_some_and(|original| {
@@ -171,25 +138,44 @@ impl FullMappingsEncoder {
       self.mappings.push(b',');
     }
 
+    encode_vlq(
+      &mut self.mappings,
+      mapping.generated_column,
+      self.current_column,
+    );
+    self.current_column = mapping.generated_column;
     if let Some(original) = &mapping.original {
       self.active_mapping = true;
-      let generated = vlq_delta(mapping.generated_column, self.current_column);
-      let source = vlq_delta(original.source_index, self.current_source_index);
-      let line = vlq_delta(original.original_line, self.current_original_line);
-      let column = vlq_delta(original.original_column, self.current_original_column);
-      if generated | source | line | column < 32 {
-        self.mappings.extend_from_slice(&[
-          B64_CHARS[generated as usize],
-          B64_CHARS[source as usize],
-          B64_CHARS[line as usize],
-          B64_CHARS[column as usize],
-        ]);
+      if original.source_index == self.current_source_index {
+        self.mappings.push(b'A');
       } else {
-        append_deltas(&mut self.mappings, [generated, source, line, column]);
+        encode_vlq(
+          &mut self.mappings,
+          original.source_index,
+          self.current_source_index,
+        );
+        self.current_source_index = original.source_index;
       }
-      self.current_source_index = original.source_index;
-      self.current_original_line = original.original_line;
-      self.current_original_column = original.original_column;
+      if original.original_line == self.current_original_line {
+        self.mappings.push(b'A');
+      } else {
+        encode_vlq(
+          &mut self.mappings,
+          original.original_line,
+          self.current_original_line,
+        );
+        self.current_original_line = original.original_line;
+      }
+      if original.original_column == self.current_original_column {
+        self.mappings.push(b'A');
+      } else {
+        encode_vlq(
+          &mut self.mappings,
+          original.original_column,
+          self.current_original_column,
+        );
+        self.current_original_column = original.original_column;
+      }
       if let Some(name_index) = original.name_index {
         encode_vlq(&mut self.mappings, name_index, self.current_name_index);
         self.current_name_index = name_index;
@@ -198,19 +184,13 @@ impl FullMappingsEncoder {
         self.active_name = false;
       }
     } else {
-      encode_vlq(
-        &mut self.mappings,
-        mapping.generated_column,
-        self.current_column,
-      );
       self.active_mapping = false;
     }
-    self.current_column = mapping.generated_column;
   }
 
   #[allow(unsafe_code)]
   #[inline]
-  pub(crate) fn drain(&mut self) -> String {
+  fn drain(&mut self) -> String {
     unsafe {
       // SAFETY: The `mappings` field in the source map consists solely of ASCII characters.
       String::from_utf8_unchecked(std::mem::take(&mut self.mappings))
