@@ -1,6 +1,6 @@
 use std::{
   fs,
-  path::Path,
+  path::{Path, PathBuf},
   sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -52,6 +52,27 @@ impl Drop for ReleaseOnDrop {
   fn drop(&mut self) {
     self.0.release();
   }
+}
+
+fn pause_once_on(target: PathBuf) -> (FsWatcherIgnored, Arc<ExplicitGate>, Arc<ExplicitGate>) {
+  let entered = ExplicitGate::new();
+  let gate = ExplicitGate::new();
+  let paused_once = Arc::new(AtomicBool::new(false));
+  let entered_c = Arc::clone(&entered);
+  let gate_c = Arc::clone(&gate);
+  let ignored = FsWatcherIgnored::Function(Arc::new(move |candidate: String| {
+    let pause = Path::new(&candidate) == target && !paused_once.swap(true, Ordering::SeqCst);
+    let entered = Arc::clone(&entered_c);
+    let gate = Arc::clone(&gate_c);
+    Box::pin(async move {
+      if pause {
+        entered.release();
+        gate.wait().await;
+      }
+      false
+    })
+  }));
+  (ignored, entered, gate)
 }
 
 fn intern(path: impl AsRef<Path>) -> InternedPath {
@@ -176,29 +197,34 @@ async fn basic_scan_for_non_recursive_context() {
 }
 
 #[tokio::test]
-async fn basic_scan_for_recursive_context_without_watching_sub_context() {
+async fn recursive_context_scan_discovers_implicit_and_explicit_subdirs() {
   let tmp = tempfile::tempdir().expect("create tempdir");
   let root = tmp.path().to_path_buf();
   let aged = SystemTime::now() - Duration::from_secs(3600);
-  let future_start = SystemTime::now() + Duration::from_secs(60);
+  let now = SystemTime::now();
 
   let a_js = root.join("a.js");
   let sub = root.join("sub");
   let b_js = sub.join("b.js");
+  let leaf = sub.join("leaf");
+  let c_js = leaf.join("c.js");
+
   write_with_mtime(&a_js, "a", aged);
-  write_with_mtime(&b_js, "b", aged);
+  write_with_mtime(&b_js, "b", now);
+  write_with_mtime(&c_js, "c", aged);
 
   let root_p = intern(&root);
   let sub_p = intern(&sub);
+  let leaf_p = intern(&leaf);
 
-  // Part A: single-level `scan_directory` scans only `root` and returns `sub` to enqueue.
+  // Single-level `scan_directory` scans only `root` and returns `sub` to enqueue.
   let single_harness = ScanHarness::new(FsWatcherIgnored::None, false);
   let _ = single_harness
     .update(
       (vec![], vec![]),
       (vec![root_p.clone()], vec![]),
       (vec![], vec![]),
-      future_start,
+      now + Duration::from_secs(60),
     )
     .await
     .expect("register root context");
@@ -221,68 +247,7 @@ async fn basic_scan_for_recursive_context_without_watching_sub_context() {
   assert!(!sub_state.has_explicit_directory_sub);
   assert_eq!(sub_state.parent_context.as_ref(), Some(&root_p));
 
-  // Part B: `scan_directory_tree` with no explicit sub-context and `watch_recorder = None`.
-  let tree_harness = ScanHarness::new(FsWatcherIgnored::None, false);
-  let delta = tree_harness
-    .update(
-      (vec![], vec![]),
-      (vec![root_p.clone()], vec![]),
-      (vec![], vec![]),
-      future_start,
-    )
-    .await
-    .expect("register root context");
-
-  let tree_events = tree_harness
-    .scan_directory_tree(delta.dirs_to_scan, true, None)
-    .await;
-  assert!(tree_events.is_empty(), "unexpected events: {tree_events:?}");
-
-  let (tree_files, tree_dirs) = tree_harness.collect_time_info_entries();
-  assert!(matches!(
-    find_entry(&tree_files, &a_js),
-    Some(TimeInfoEntry::Entry { .. })
-  ));
-  assert!(matches!(
-    find_entry(&tree_files, &b_js),
-    Some(TimeInfoEntry::Entry { .. })
-  ));
-  assert!(matches!(
-    find_entry(&tree_dirs, &root),
-    Some(TimeInfoEntry::OnlySafeTimeEntry { .. })
-  ));
-  assert!(matches!(
-    find_entry(&tree_dirs, &sub),
-    Some(TimeInfoEntry::OnlySafeTimeEntry { .. })
-  ));
-
-  let tree_sub_state = tree_harness.directory_state(&sub_p).expect("sub dw exists");
-  assert_eq!(tree_sub_state.parent_context.as_ref(), Some(&root_p));
-  assert!(!tree_sub_state.has_explicit_directory_sub);
-  assert!(!tree_sub_state.initial_scan);
-}
-
-#[tokio::test]
-async fn basic_scan_for_recursive_context_with_watching_sub_context() {
-  let tmp = tempfile::tempdir().expect("create tempdir");
-  let root = tmp.path().to_path_buf();
-  let aged = SystemTime::now() - Duration::from_secs(3600);
-  let now = SystemTime::now();
-
-  let a_js = root.join("a.js");
-  let sub = root.join("sub");
-  let b_js = sub.join("b.js");
-  let leaf = sub.join("leaf");
-  let c_js = leaf.join("c.js");
-
-  write_with_mtime(&a_js, "a", aged);
-  write_with_mtime(&b_js, "b", now);
-  write_with_mtime(&c_js, "c", aged);
-
-  let root_p = intern(&root);
-  let sub_p = intern(&sub);
-  let leaf_p = intern(&leaf);
-
+  // Full tree scan with parent (`root`), explicit sub-context (`sub`), and implicit `leaf`.
   let start_time = now - Duration::from_secs(5);
   let harness = ScanHarness::new(FsWatcherIgnored::None, false);
   let delta = harness
@@ -331,30 +296,18 @@ async fn basic_scan_for_recursive_context_with_watching_sub_context() {
   assert!(!leaf_state.initial_scan);
 
   let (files, dirs) = harness.collect_time_info_entries();
-  assert!(matches!(
-    find_entry(&files, &a_js),
-    Some(TimeInfoEntry::Entry { .. })
-  ));
-  assert!(matches!(
-    find_entry(&files, &b_js),
-    Some(TimeInfoEntry::Entry { .. })
-  ));
-  assert!(matches!(
-    find_entry(&files, &c_js),
-    Some(TimeInfoEntry::Entry { .. })
-  ));
-  assert!(matches!(
-    find_entry(&dirs, &root),
-    Some(TimeInfoEntry::OnlySafeTimeEntry { .. })
-  ));
-  assert!(matches!(
-    find_entry(&dirs, &sub),
-    Some(TimeInfoEntry::OnlySafeTimeEntry { .. })
-  ));
-  assert!(matches!(
-    find_entry(&dirs, &leaf),
-    Some(TimeInfoEntry::OnlySafeTimeEntry { .. })
-  ));
+  for file in [&a_js, &b_js, &c_js] {
+    assert!(matches!(
+      find_entry(&files, file),
+      Some(TimeInfoEntry::Entry { .. })
+    ));
+  }
+  for dir in [&root, &sub, &leaf] {
+    assert!(matches!(
+      find_entry(&dirs, dir),
+      Some(TimeInfoEntry::OnlySafeTimeEntry { .. })
+    ));
+  }
 
   let b_changes = events
     .iter()
@@ -373,34 +326,15 @@ async fn basic_scan_for_recursive_context_with_watching_sub_context() {
 
 #[tokio::test]
 async fn rescan_during_a_scan() {
-  // Part A: coalesced `initial = false` rescan sets `scan_again` and re-runs immediately.
-  {
+  for second_initial in [false, true] {
     let tmp = tempfile::tempdir().expect("create tempdir");
     let root = tmp.path().to_path_buf();
     let aged = SystemTime::now() - Duration::from_secs(3600);
     let a_js = root.join("a.js");
     write_with_mtime(&a_js, "a", aged);
 
-    let entered = ExplicitGate::new();
-    let gate = ExplicitGate::new();
+    let (ignored, entered, gate) = pause_once_on(a_js.clone());
     let _release_guard = ReleaseOnDrop(Arc::clone(&gate));
-    let paused_once = Arc::new(AtomicBool::new(false));
-    let target_a = a_js.clone();
-    let entered_c = Arc::clone(&entered);
-    let gate_c = Arc::clone(&gate);
-
-    let ignored = FsWatcherIgnored::Function(Arc::new(move |p: String| {
-      let pause = Path::new(&p) == target_a && !paused_once.swap(true, Ordering::SeqCst);
-      let entered = Arc::clone(&entered_c);
-      let gate = Arc::clone(&gate_c);
-      Box::pin(async move {
-        if pause {
-          entered.release();
-          gate.wait().await;
-        }
-        false
-      })
-    }));
 
     let harness = Arc::new(ScanHarness::new(ignored, false));
     let root_p = intern(&root);
@@ -423,7 +357,6 @@ async fn rescan_during_a_scan() {
     tokio::time::timeout(Duration::from_secs(5), entered.wait())
       .await
       .expect("scan 1 enters ignored callback");
-
     assert!(
       harness
         .directory_state(&root_p)
@@ -436,10 +369,10 @@ async fn rescan_during_a_scan() {
 
     let (events2, children2) = tokio::time::timeout(
       Duration::from_secs(2),
-      harness.scan_directory(&root_p, false),
+      harness.scan_directory(&root_p, second_initial),
     )
     .await
-    .expect("non-initial rescan during active scan returns without blocking");
+    .expect("coalesced rescan during active scan returns without blocking");
     assert!(events2.is_empty());
     assert!(children2.is_empty());
     assert!(
@@ -472,93 +405,6 @@ async fn rescan_during_a_scan() {
       Some(TimeInfoEntry::Entry { .. })
     ));
   }
-
-  // Part B: concurrent `initial = true` scan coalesces non-blockingly via `scan_again`.
-  {
-    let tmp = tempfile::tempdir().expect("create tempdir");
-    let root = tmp.path().to_path_buf();
-    let aged = SystemTime::now() - Duration::from_secs(3600);
-    let a_js = root.join("a.js");
-    write_with_mtime(&a_js, "a", aged);
-
-    let entered = ExplicitGate::new();
-    let gate = ExplicitGate::new();
-    let _release_guard = ReleaseOnDrop(Arc::clone(&gate));
-    let paused_once = Arc::new(AtomicBool::new(false));
-    let target_a = a_js.clone();
-    let entered_c = Arc::clone(&entered);
-    let gate_c = Arc::clone(&gate);
-
-    let ignored = FsWatcherIgnored::Function(Arc::new(move |p: String| {
-      let pause = Path::new(&p) == target_a && !paused_once.swap(true, Ordering::SeqCst);
-      let entered = Arc::clone(&entered_c);
-      let gate = Arc::clone(&gate_c);
-      Box::pin(async move {
-        if pause {
-          entered.release();
-          gate.wait().await;
-        }
-        false
-      })
-    }));
-
-    let harness = Arc::new(ScanHarness::new(ignored, false));
-    let root_p = intern(&root);
-    let past_start = SystemTime::now() - Duration::from_secs(5);
-
-    harness
-      .update(
-        (vec![], vec![]),
-        (vec![root_p.clone()], vec![]),
-        (vec![], vec![]),
-        past_start,
-      )
-      .await
-      .expect("register root context");
-
-    let h1 = Arc::clone(&harness);
-    let r1 = root_p.clone();
-    let scan1 = tokio::spawn(async move { h1.scan_directory(&r1, true).await });
-
-    tokio::time::timeout(Duration::from_secs(5), entered.wait())
-      .await
-      .expect("scan 1 enters ignored callback");
-
-    let during_wait = root.join("during_wait.js");
-    write_with_mtime(&during_wait, "during_wait", SystemTime::now());
-
-    let (events2, children2) = tokio::time::timeout(
-      Duration::from_secs(2),
-      harness.scan_directory(&root_p, true),
-    )
-    .await
-    .expect("concurrent initial scan coalesces without blocking");
-    assert!(events2.is_empty());
-    assert!(children2.is_empty());
-    assert!(
-      harness
-        .directory_state(&root_p)
-        .expect("root dw exists")
-        .scan_again
-    );
-
-    gate.release();
-
-    let (events1, _) = tokio::time::timeout(Duration::from_secs(5), scan1)
-      .await
-      .expect("scan 1 completes")
-      .expect("scan 1 join succeeds");
-
-    assert!(events1.contains(&(intern(&during_wait), FsEventKind::Change)));
-    let state = harness.directory_state(&root_p).expect("root dw exists");
-    assert!(!state.scanning);
-    assert!(!state.scan_again);
-    let (files, _) = harness.collect_time_info_entries();
-    assert!(matches!(
-      find_entry(&files, &during_wait),
-      Some(TimeInfoEntry::Entry { .. })
-    ));
-  }
 }
 
 #[tokio::test]
@@ -578,27 +424,8 @@ async fn overlapping_absent_root_is_rescanned_when_materialized_before_parent_di
 
   let start_time = now - Duration::from_secs(5);
 
-  let entered = ExplicitGate::new();
-  let gate = ExplicitGate::new();
+  let (ignored, entered, gate) = pause_once_on(packages.clone());
   let _release_guard = ReleaseOnDrop(Arc::clone(&gate));
-  let paused_once = Arc::new(AtomicBool::new(false));
-  let target_packages = packages.clone();
-  let entered_c = Arc::clone(&entered);
-  let gate_c = Arc::clone(&gate);
-
-  let ignored = FsWatcherIgnored::Function(Arc::new(move |candidate: String| {
-    let pause =
-      Path::new(&candidate) == target_packages && !paused_once.swap(true, Ordering::SeqCst);
-    let entered = Arc::clone(&entered_c);
-    let gate = Arc::clone(&gate_c);
-    Box::pin(async move {
-      if pause {
-        entered.release();
-        gate.wait().await;
-      }
-      false
-    })
-  }));
 
   let harness = Arc::new(ScanHarness::new(ignored, false));
   let src_p = intern(&src);
@@ -835,50 +662,5 @@ async fn upgrading_non_nested_dir_to_nested_attaches_and_scans_known_subdirs() {
   assert!(matches!(
     find_entry(&dirs, &sub),
     Some(TimeInfoEntry::OnlySafeTimeEntry { .. })
-  ));
-}
-
-#[tokio::test]
-async fn rescan_updates_recorded_file_whose_mtime_moved_on() {
-  let tmp = tempfile::tempdir().expect("create tempdir");
-  let root = tmp.path().to_path_buf();
-  let sub = root.join("sub");
-  let found = sub.join("found.js");
-  let initial_mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
-  write_with_mtime(&found, "initial", initial_mtime);
-
-  let harness = ScanHarness::new(FsWatcherIgnored::None, false);
-  let delta = harness
-    .update(
-      (vec![], vec![]),
-      (vec![intern(&root)], vec![]),
-      (vec![], vec![]),
-      SystemTime::now(),
-    )
-    .await
-    .expect("register root context");
-  let _ = harness
-    .scan_directory_tree(delta.dirs_to_scan, true, None)
-    .await;
-
-  let moved_on =
-    SystemTime::UNIX_EPOCH + Duration::from_millis(1_700_000_000_000) + Duration::from_micros(500);
-  fs::File::options()
-    .write(true)
-    .open(&found)
-    .expect("open found")
-    .set_modified(moved_on)
-    .expect("set moved_on mtime");
-
-  let (events, _) = harness.scan_directory(&intern(&sub), false).await;
-  assert!(events.contains(&(intern(&found), FsEventKind::Change)));
-
-  let (files, _) = harness.collect_time_info_entries();
-  assert!(matches!(
-    find_entry(&files, &found),
-    Some(TimeInfoEntry::Entry {
-      timestamp: 1_700_000_000_001,
-      ..
-    })
   ));
 }

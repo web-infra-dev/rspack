@@ -9,11 +9,89 @@ use std::{
 };
 
 use rspack_paths::InternedPath;
+use rspack_util::time::system_time_to_millis;
 use rspack_watcher::{FsEventKind, FsWatcherIgnored, TimeInfoEntry, testing::ScanHarness};
 use tokio::sync::Notify;
 
 fn intern(path: impl AsRef<Path>) -> InternedPath {
   InternedPath::from(path.as_ref())
+}
+
+fn has_event(
+  events: &[(InternedPath, FsEventKind)],
+  path: &InternedPath,
+  kind: FsEventKind,
+) -> bool {
+  events.iter().any(|(p, k)| p == path && *k == kind)
+}
+
+async fn attach_and_scan(
+  harness: &ScanHarness,
+  files: Vec<InternedPath>,
+  dirs: Vec<InternedPath>,
+  missing: Vec<InternedPath>,
+  start: SystemTime,
+) -> (
+  Vec<(InternedPath, FsEventKind)>,
+  Vec<(InternedPath, FsEventKind)>,
+) {
+  let delta = harness
+    .update((files, vec![]), (dirs, vec![]), (missing, vec![]), start)
+    .await
+    .expect("update watched paths");
+  let scanned = harness
+    .scan_directory_tree(delta.dirs_to_scan, true, None)
+    .await;
+  (delta.attach_events, scanned)
+}
+
+async fn scan_context(
+  harness: &ScanHarness,
+  dir: InternedPath,
+  start: SystemTime,
+) -> (
+  Vec<(InternedPath, FsEventKind)>,
+  Vec<(InternedPath, FsEventKind)>,
+) {
+  attach_and_scan(harness, vec![], vec![dir], vec![], start).await
+}
+
+async fn scan_file(
+  harness: &ScanHarness,
+  file: InternedPath,
+  start: SystemTime,
+) -> (
+  Vec<(InternedPath, FsEventKind)>,
+  Vec<(InternedPath, FsEventKind)>,
+) {
+  attach_and_scan(harness, vec![file], vec![], vec![], start).await
+}
+
+async fn tick_start(before_ms: u64, after_ms: u64) -> SystemTime {
+  tokio::time::sleep(Duration::from_millis(before_ms)).await;
+  let ts = SystemTime::now();
+  tokio::time::sleep(Duration::from_millis(after_ms)).await;
+  ts
+}
+
+fn assert_context_safe_time_ge(harness: &ScanHarness, dir: &Path, floor: SystemTime, label: &str) {
+  let (_, dirs) = harness.collect_time_info_entries();
+  let (_, entry) = dirs
+    .iter()
+    .find(|(path, _)| Path::new(path) == dir)
+    .unwrap_or_else(|| panic!("missing context entry for {}: {dirs:?}", dir.display()));
+  let safe_time = match entry {
+    TimeInfoEntry::OnlySafeTimeEntry { safe_time } => *safe_time,
+    other => panic!(
+      "expected OnlySafeTimeEntry for {}, got {other:?}",
+      dir.display()
+    ),
+  };
+  let floor_ms = system_time_to_millis(floor);
+  assert!(
+    safe_time >= floor_ms,
+    "{label} safe_time ({safe_time}) must advance past {floor_ms}"
+  );
 }
 
 fn write_with_mtime(path: &Path, content: &str, mtime: SystemTime) {
@@ -157,19 +235,15 @@ async fn non_initial_context_rescan_does_not_reemit_unchanged_missing_file() {
   let root_p = intern(&root);
   let optional_p = intern(&optional);
   let marker_p = intern(&marker);
-  let start = SystemTime::now();
 
-  harness
-    .update(
-      (vec![], vec![]),
-      (vec![root_p.clone()], vec![]),
-      (vec![optional_p.clone()], vec![]),
-      start,
-    )
-    .await
-    .expect("register context and missing file");
-
-  let (initial_events, _) = harness.scan_directory(&root_p, true).await;
+  let (_, initial_events) = attach_and_scan(
+    &harness,
+    vec![],
+    vec![root_p.clone()],
+    vec![optional_p.clone()],
+    SystemTime::now(),
+  )
+  .await;
   assert!(
     !initial_events.iter().any(|(p, _)| p == &optional_p),
     "initial scan must not report aged optional.js"
@@ -188,9 +262,7 @@ async fn non_initial_context_rescan_does_not_reemit_unchanged_missing_file() {
     "second non-initial rescan must not emit spurious Change for unchanged optional.js"
   );
   assert!(
-    second_rescan
-      .iter()
-      .any(|(p, kind)| p == &marker_p && *kind == FsEventKind::Change),
+    has_event(&second_rescan, &marker_p, FsEventKind::Change),
     "new marker.js should still be discovered"
   );
 }
@@ -235,19 +307,14 @@ async fn restored_missing_directory_with_preserved_old_mtime_emits_change() {
   let src_p = intern(&src);
   let restored_p = intern(&restored);
 
-  let delta = harness
-    .update(
-      (vec![], vec![]),
-      (vec![src_p.clone()], vec![]),
-      (vec![restored_p.clone()], vec![]),
-      start,
-    )
-    .await
-    .expect("register context and restored missing directory");
-
-  let events = harness
-    .scan_directory_tree(delta.dirs_to_scan, true, None)
-    .await;
+  let (_, events) = attach_and_scan(
+    &harness,
+    vec![],
+    vec![src_p],
+    vec![restored_p.clone()],
+    start,
+  )
+  .await;
 
   let change_count = events
     .iter()
@@ -278,19 +345,14 @@ async fn initial_context_scan_notifies_when_missing_dir_already_reported_before_
   let pages_p = intern(&pages);
   let target_p = intern(&target);
 
-  let before_start = SystemTime::now();
-  let missing_delta = harness
-    .update(
-      (vec![], vec![]),
-      (vec![], vec![]),
-      (vec![target_p.clone()], vec![]),
-      before_start,
-    )
-    .await
-    .expect("register missing target");
-  let initial_missing = harness
-    .scan_directory_tree(missing_delta.dirs_to_scan, true, None)
-    .await;
+  let (_, initial_missing) = attach_and_scan(
+    &harness,
+    vec![],
+    vec![],
+    vec![target_p.clone()],
+    SystemTime::now(),
+  )
+  .await;
   assert!(
     initial_missing.is_empty(),
     "initially absent missing target should not emit Remove"
@@ -305,30 +367,14 @@ async fn initial_context_scan_notifies_when_missing_dir_already_reported_before_
 
   let (rescan_events, _) = harness.scan_directory(&pages_p, false).await;
   assert!(
-    rescan_events
-      .iter()
-      .any(|(p, kind)| p == &target_p && *kind == FsEventKind::Change),
+    has_event(&rescan_events, &target_p, FsEventKind::Change),
     "rescan of pages must notify when missing directory appears"
   );
 
   harness.reset();
-  let ctx_delta = harness
-    .update(
-      (vec![], vec![]),
-      (vec![src_p.clone()], vec![]),
-      (vec![], vec![]),
-      start,
-    )
-    .await
-    .expect("register ancestor context");
-  let context_events = harness
-    .scan_directory_tree(ctx_delta.dirs_to_scan, true, None)
-    .await;
-
+  let (_, context_events) = attach_and_scan(&harness, vec![], vec![src_p], vec![], start).await;
   assert!(
-    context_events
-      .iter()
-      .any(|(p, kind)| p == &target_p && *kind == FsEventKind::Change),
+    has_event(&context_events, &target_p, FsEventKind::Change),
     "initial ancestor context attach must surface restored dir safe time >= start"
   );
 }
@@ -349,22 +395,10 @@ async fn adding_parent_context_does_not_replay_retained_file_modified_before_sec
   let catalog_p = intern(&catalog);
   let entry_p = intern(&entry);
 
-  let first = harness
-    .update(
-      (vec![entry_p.clone()], vec![]),
-      (vec![], vec![]),
-      (vec![], vec![]),
-      first_start,
-    )
-    .await
-    .expect("register initial entry file");
-  let initial_events = harness
-    .scan_directory_tree(first.dirs_to_scan, true, None)
-    .await;
+  let (_, initial_events) =
+    attach_and_scan(&harness, vec![entry_p.clone()], vec![], vec![], first_start).await;
   assert!(
-    initial_events
-      .iter()
-      .any(|(p, kind)| p == &entry_p && *kind == FsEventKind::Change),
+    has_event(&initial_events, &entry_p, FsEventKind::Change),
     "first registration should report entry.js modified after first_start"
   );
 
@@ -389,9 +423,7 @@ async fn adding_parent_context_does_not_replay_retained_file_modified_before_sec
   fs::write(&entry, "real edit").expect("write real edit");
   let (control_events, _) = harness.scan_directory(&catalog_p, false).await;
   assert!(
-    control_events
-      .iter()
-      .any(|(p, kind)| p == &entry_p && *kind == FsEventKind::Change),
+    has_event(&control_events, &entry_p, FsEventKind::Change),
     "subsequent real edit after context registration must still be detected"
   );
 }
@@ -439,18 +471,14 @@ async fn recovery_scan_does_not_remove_file_created_and_subscribed_during_scan()
   let new_file_p = intern(&new_file);
   let start = SystemTime::now();
 
-  let initial = harness
-    .update(
-      (vec![switch_p.clone()], vec![]),
-      (vec![generated_p.clone()], vec![]),
-      (vec![], vec![]),
-      start,
-    )
-    .await
-    .expect("register switch and absent generated context");
-  let _ = harness
-    .scan_directory_tree(initial.dirs_to_scan, true, None)
-    .await;
+  let _ = attach_and_scan(
+    &harness,
+    vec![switch_p],
+    vec![generated_p.clone()],
+    vec![],
+    start,
+  )
+  .await;
 
   fs::rename(&ready, &generated).expect("materialize generated directory");
   let h_scan = Arc::clone(&harness);
@@ -478,10 +506,11 @@ async fn recovery_scan_does_not_remove_file_created_and_subscribed_during_scan()
     .expect("subscribe generated/new.js while retaining generated context");
   assert!(rebuild_delta.dirs_to_scan.is_empty());
   assert!(
-    !rebuild_delta
-      .attach_events
-      .iter()
-      .any(|(path, kind)| path == &new_file_p && *kind == FsEventKind::Remove),
+    !has_event(
+      &rebuild_delta.attach_events,
+      &new_file_p,
+      FsEventKind::Remove
+    ),
     "attach during active scan must not emit premature Remove"
   );
 
@@ -493,9 +522,7 @@ async fn recovery_scan_does_not_remove_file_created_and_subscribed_during_scan()
 
   assert!(new_file.is_file(), "generated/new.js remains on disk");
   assert!(
-    !recovery_events
-      .iter()
-      .any(|(path, kind)| path == &new_file_p && *kind == FsEventKind::Remove),
+    !has_event(&recovery_events, &new_file_p, FsEventKind::Remove),
     "recovery scan must not emit Remove for file created and subscribed mid-scan: {recovery_events:?}"
   );
 
@@ -503,18 +530,14 @@ async fn recovery_scan_does_not_remove_file_created_and_subscribed_during_scan()
   fs::write(&new_file, "real edit").expect("edit generated/new.js");
   let (edit_events, _) = harness.scan_directory(&generated_p, false).await;
   assert!(
-    edit_events
-      .iter()
-      .any(|(path, kind)| path == &new_file_p && *kind == FsEventKind::Change),
+    has_event(&edit_events, &new_file_p, FsEventKind::Change),
     "subsequent edit to generated/new.js must be reported: {edit_events:?}"
   );
 
   fs::remove_file(&new_file).expect("remove generated/new.js");
   let (delete_events, _) = harness.scan_directory(&generated_p, false).await;
   assert!(
-    delete_events
-      .iter()
-      .any(|(path, kind)| path == &new_file_p && *kind == FsEventKind::Remove),
+    has_event(&delete_events, &new_file_p, FsEventKind::Remove),
     "subsequent deletion of generated/new.js must emit Remove: {delete_events:?}"
   );
 }
@@ -540,23 +563,9 @@ async fn first_directory_subscription_catches_pre_register_sibling_removal() {
 
     let harness = ScanHarness::new(FsWatcherIgnored::None, false);
     let templates_p = intern(&templates);
-    let keep_p = intern(&keep);
-    let initial = harness
-      .update(
-        (vec![keep_p], vec![]),
-        (vec![], vec![]),
-        (vec![], vec![]),
-        aged,
-      )
-      .await
-      .expect("register keep.txt");
-    let _ = harness
-      .scan_directory_tree(initial.dirs_to_scan, true, None)
-      .await;
+    let _ = scan_file(&harness, intern(&keep), aged).await;
 
-    tokio::time::sleep(Duration::from_millis(40)).await;
-    let round2_start = SystemTime::now();
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    let round2_start = tick_start(40, 20).await;
 
     if remove_empty_subdir {
       fs::remove_dir(&empty_subdir).expect("remove templates/sub");
@@ -566,22 +575,10 @@ async fn first_directory_subscription_catches_pre_register_sibling_removal() {
     let _ = harness.scan_directory(&templates_p, false).await;
 
     harness.reset();
-    let attach = harness
-      .update(
-        (vec![], vec![]),
-        (vec![templates_p.clone()], vec![]),
-        (vec![], vec![]),
-        round2_start,
-      )
-      .await
-      .expect("attach templates directory");
+    let (attach_events, _) = scan_context(&harness, templates_p.clone(), round2_start).await;
     assert!(
-      attach
-        .attach_events
-        .iter()
-        .any(|(path, kind)| path == &templates_p && *kind == FsEventKind::Change),
-      "first directory subscription must emit Change after pre-register removal (remove_empty_subdir={remove_empty_subdir}): {:?}",
-      attach.attach_events
+      has_event(&attach_events, &templates_p, FsEventKind::Change),
+      "first directory subscription must emit Change after pre-register removal (remove_empty_subdir={remove_empty_subdir}): {attach_events:?}"
     );
   }
 }
@@ -608,25 +605,11 @@ async fn bulk_removal_eviction_still_reports_pre_register_file_removal() {
 
   let harness = ScanHarness::new(FsWatcherIgnored::None, false);
   let dir_p = intern(&dir);
-  let keep_p = intern(&keep);
   let target_p = intern(&target);
   let never_p = intern(&never);
-  let initial = harness
-    .update(
-      (vec![keep_p], vec![]),
-      (vec![], vec![]),
-      (vec![], vec![]),
-      aged,
-    )
-    .await
-    .expect("register keep.txt");
-  let _ = harness
-    .scan_directory_tree(initial.dirs_to_scan, true, None)
-    .await;
+  let _ = scan_file(&harness, intern(&keep), aged).await;
 
-  tokio::time::sleep(Duration::from_millis(40)).await;
-  let round2_start = SystemTime::now();
-  tokio::time::sleep(Duration::from_millis(20)).await;
+  let round2_start = tick_start(40, 20).await;
 
   fs::remove_file(&target).expect("remove target.txt");
   for extra in &extras {
@@ -635,44 +618,18 @@ async fn bulk_removal_eviction_still_reports_pre_register_file_removal() {
   let _ = harness.scan_directory(&dir_p, false).await;
 
   harness.reset();
-  let round2 = harness
-    .update(
-      (vec![target_p.clone()], vec![]),
-      (vec![], vec![]),
-      (vec![], vec![]),
-      round2_start,
-    )
-    .await
-    .expect("attach target.txt after bulk eviction");
+  let (round2_attach, _) = scan_file(&harness, target_p.clone(), round2_start).await;
   assert!(
-    round2
-      .attach_events
-      .iter()
-      .any(|(path, kind)| path == &target_p && *kind == FsEventKind::Remove),
-    "first file subscription must still emit Remove after removed_times eviction: {:?}",
-    round2.attach_events
+    has_event(&round2_attach, &target_p, FsEventKind::Remove),
+    "first file subscription must still emit Remove after removed_times eviction: {round2_attach:?}"
   );
 
-  tokio::time::sleep(Duration::from_millis(40)).await;
-  let round3_start = SystemTime::now();
-  tokio::time::sleep(Duration::from_millis(10)).await;
+  let round3_start = tick_start(40, 10).await;
   harness.reset();
-  let round3 = harness
-    .update(
-      (vec![never_p.clone()], vec![]),
-      (vec![], vec![]),
-      (vec![], vec![]),
-      round3_start,
-    )
-    .await
-    .expect("attach never-existed.txt in later round");
+  let (round3_attach, _) = scan_file(&harness, never_p.clone(), round3_start).await;
   assert!(
-    !round3
-      .attach_events
-      .iter()
-      .any(|(path, kind)| path == &never_p && *kind == FsEventKind::Remove),
-    "later build after eviction must not emit spurious Remove for nonexistent file: {:?}",
-    round3.attach_events
+    !has_event(&round3_attach, &never_p, FsEventKind::Remove),
+    "later build after eviction must not emit spurious Remove for nonexistent file: {round3_attach:?}"
   );
 }
 
@@ -684,9 +641,7 @@ async fn missing_directory_renamed_with_newer_mtime_emits_change() {
   let generated = root.join("generated");
   fs::create_dir(&staged).expect("create staging dir before build");
 
-  tokio::time::sleep(Duration::from_millis(40)).await;
-  let start = SystemTime::now();
-  tokio::time::sleep(Duration::from_millis(40)).await;
+  let start = tick_start(40, 40).await;
 
   let now = SystemTime::now();
   write_with_mtime(&staged.join("index.txt"), "new", now);
@@ -695,74 +650,145 @@ async fn missing_directory_renamed_with_newer_mtime_emits_change() {
 
   let harness = ScanHarness::new(FsWatcherIgnored::None, false);
   let generated_p = intern(&generated);
-  let delta = harness
-    .update(
-      (vec![], vec![]),
-      (vec![], vec![]),
-      (vec![generated_p.clone()], vec![]),
-      start,
-    )
-    .await
-    .expect("register missing directory");
-  let events = harness
-    .scan_directory_tree(delta.dirs_to_scan, true, None)
-    .await;
+  let (_, events) =
+    attach_and_scan(&harness, vec![], vec![], vec![generated_p.clone()], start).await;
   assert!(
-    events
-      .iter()
-      .any(|(path, kind)| path == &generated_p && *kind == FsEventKind::Change),
+    has_event(&events, &generated_p, FsEventKind::Change),
     "renamed directory with newer mtime must emit Change for missing target: {events:?}"
   );
 }
 
 #[tokio::test]
-async fn promoting_file_only_directory_checks_directory_own_mtime() {
+async fn context_scan_deletion_advances_root_safe_time() {
+  let aged = SystemTime::now() - Duration::from_secs(60);
+
+  for nested in [false, true] {
+    let tmp = tempfile::tempdir().expect("create tempdir");
+    let root = tmp.path().canonicalize().expect("canonicalize tempdir");
+    let templates = root.join("templates");
+    let sub = templates.join("sub");
+    let keep = templates.join("keep.txt");
+    let page = if nested { &sub } else { &templates }.join("page.html");
+    if nested {
+      fs::create_dir_all(&sub).expect("create templates/sub");
+    } else {
+      fs::create_dir(&templates).expect("create templates");
+    }
+    write_with_mtime(&keep, "keep", aged);
+    write_with_mtime(&page, "page", aged);
+    if nested {
+      set_dir_modified(&sub, aged);
+    }
+    set_dir_modified(&templates, aged);
+
+    let start = tick_start(40, 40).await;
+    if nested {
+      fs::write(&keep, "updated").expect("update keep.txt");
+      tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+
+    let read_at = tick_start(40, 40).await;
+    fs::remove_file(&page).expect("remove page.html");
+
+    let harness = ScanHarness::new(FsWatcherIgnored::None, false);
+    let templates_p = intern(&templates);
+    let expected_changed = if nested {
+      intern(&sub)
+    } else {
+      templates_p.clone()
+    };
+    let (_, events) = scan_context(&harness, templates_p, start).await;
+    assert!(
+      has_event(&events, &expected_changed, FsEventKind::Change),
+      "context scan deletion must emit Change (nested={nested}): {events:?}"
+    );
+    assert_context_safe_time_ge(&harness, &templates, read_at, "root context");
+  }
+}
+
+#[tokio::test]
+async fn promoting_file_only_directory_advances_context_safe_time() {
   let aged = SystemTime::now() - Duration::from_secs(60);
   let tmp = tempfile::tempdir().expect("create tempdir");
   let root = tmp.path().canonicalize().expect("canonicalize tempdir");
   let templates = root.join("templates");
   let keep = templates.join("keep.txt");
-  fs::create_dir(&templates).expect("create templates dir");
+  fs::create_dir(&templates).expect("create templates");
   write_with_mtime(&keep, "keep", aged);
   set_dir_modified(&templates, aged);
 
   let harness = ScanHarness::new(FsWatcherIgnored::None, false);
   let templates_p = intern(&templates);
-  let keep_p = intern(&keep);
-  let initial = harness
-    .update(
-      (vec![keep_p], vec![]),
-      (vec![], vec![]),
-      (vec![], vec![]),
-      aged,
-    )
-    .await
-    .expect("register keep.txt");
-  let _ = harness
-    .scan_directory_tree(initial.dirs_to_scan, true, None)
-    .await;
+  let _ = scan_file(&harness, intern(&keep), aged).await;
 
-  tokio::time::sleep(Duration::from_millis(40)).await;
-  let round2_start = SystemTime::now();
-  tokio::time::sleep(Duration::from_millis(40)).await;
+  let round2_start = tick_start(40, 40).await;
   set_dir_modified(&templates, SystemTime::now());
 
   harness.reset();
-  let attach = harness
-    .update(
-      (vec![], vec![]),
-      (vec![templates_p.clone()], vec![]),
-      (vec![], vec![]),
-      round2_start,
-    )
-    .await
-    .expect("promote templates to context directory");
+  let (attach_events, _) = scan_context(&harness, templates_p.clone(), round2_start).await;
   assert!(
-    attach
-      .attach_events
-      .iter()
-      .any(|(path, kind)| path == &templates_p && *kind == FsEventKind::Change),
-    "promoting file-only dir after updating own mtime must emit Change: {:?}",
-    attach.attach_events
+    has_event(&attach_events, &templates_p, FsEventKind::Change),
+    "promoting file-only directory must emit Change: {attach_events:?}"
   );
+  assert_context_safe_time_ge(&harness, &templates, round2_start, "promoted context");
+}
+
+#[tokio::test]
+async fn warm_nested_subdir_attach_deletion_advances_root_safe_time() {
+  let aged = SystemTime::now() - Duration::from_secs(60);
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp.path().canonicalize().expect("canonicalize tempdir");
+  let templates = root.join("templates");
+  let sub = templates.join("sub");
+  let keep = sub.join("keep.txt");
+  let page = sub.join("page.html");
+  fs::create_dir_all(&sub).expect("create templates/sub");
+  write_with_mtime(&keep, "keep", aged);
+  write_with_mtime(&page, "page", aged);
+  set_dir_modified(&sub, aged);
+  set_dir_modified(&templates, aged);
+
+  let harness = ScanHarness::new(FsWatcherIgnored::None, false);
+  let templates_p = intern(&templates);
+  let sub_p = intern(&sub);
+  let _ = scan_file(&harness, intern(&keep), aged).await;
+
+  let round2_start = tick_start(40, 40).await;
+  fs::remove_file(&page).expect("remove templates/sub/page.html");
+
+  harness.reset();
+  let (mut events, scanned) = scan_context(&harness, templates_p, round2_start).await;
+  events.extend(scanned);
+  assert!(
+    has_event(&events, &sub_p, FsEventKind::Change),
+    "warm nested subdir deletion must emit Change: {events:?}"
+  );
+  assert_context_safe_time_ge(&harness, &templates, round2_start, "root context");
+}
+
+#[tokio::test]
+async fn initial_context_scan_new_empty_subdir_advances_context_safe_time() {
+  let aged = SystemTime::now() - Duration::from_secs(60);
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp.path().canonicalize().expect("canonicalize tempdir");
+  let templates = root.join("templates");
+  let keep = templates.join("keep.txt");
+  let sub = templates.join("sub");
+  fs::create_dir(&templates).expect("create templates");
+  write_with_mtime(&keep, "keep", aged);
+  set_dir_modified(&templates, aged);
+
+  let start = tick_start(40, 40).await;
+  fs::create_dir(&sub).expect("create empty subdir");
+  set_dir_modified(&templates, aged);
+
+  let harness = ScanHarness::new(FsWatcherIgnored::None, false);
+  let templates_p = intern(&templates);
+  let sub_p = intern(&sub);
+  let (_, events) = scan_context(&harness, templates_p, start).await;
+  assert!(
+    has_event(&events, &sub_p, FsEventKind::Change),
+    "new empty subdir during initial scan must emit Change: {events:?}"
+  );
+  assert_context_safe_time_ge(&harness, &templates, start, "parent context");
 }
