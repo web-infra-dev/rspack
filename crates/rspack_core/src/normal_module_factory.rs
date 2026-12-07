@@ -514,15 +514,18 @@ module.exports = "data:,";
       all_loaders
     };
 
-    let request = if !resolved_loaders.is_empty() {
-      let s = resolved_loaders
-        .iter()
-        .map(|i| i.loader.request())
-        .collect::<Vec<_>>()
-        .join("!");
-      format!("{s}!{}", resource_data.resource())
-    } else {
-      resource_data.resource().to_owned()
+    let resource = resource_data.resource();
+    let request = match resolved_loaders.as_slice() {
+      [] => resource.to_owned(),
+      [loader] => [loader.loader.request().as_ref(), "!", resource].concat(),
+      loaders => {
+        let s = loaders
+          .iter()
+          .map(|i| i.loader.request())
+          .collect::<Vec<_>>()
+          .join("!");
+        format!("{s}!{resource}")
+      }
     };
     let has_metadata = resolved_loaders
       .iter()
