@@ -919,8 +919,9 @@ fn stream_chunks_of_source_map_lines_full<'chunk>(
 
 #[derive(Debug)]
 struct SourceMapLineData<'a> {
-  pub mappings_data: Vec<i64>,
-  pub chunks: Vec<TextSpan<'a>>,
+  mappings: Vec<Mapping>,
+  chunks: Vec<TextSpan<'a>>,
+  columns_are_sorted: bool,
 }
 
 type InnerSourceIndexValueMapping = LinearMap<(BytesStr, Option<BytesStr>)>;
@@ -958,27 +959,41 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
     RefCell::new(LinearMap::default());
   let inner_source_map_line_data: RefCell<Vec<SourceMapLineData>> = RefCell::new(Vec::new());
 
-  let find_inner_mapping = |line: i64, column: i64| -> Option<u32> {
-    let inner_source_map_line_data = inner_source_map_line_data.borrow();
-    if line as usize > inner_source_map_line_data.len() {
-      return None;
-    }
-    let mappings_data = &inner_source_map_line_data[line as usize - 1].mappings_data;
-    let mut l = 0;
-    let mut r = mappings_data.len() / 5;
-    while l < r {
-      let m = (l + r) >> 1;
-      if mappings_data[m * 5] <= column {
-        l = m + 1;
-      } else {
-        r = m;
+  let mut cursor_line = 0;
+  let mut cursor_next = 0;
+  let mut cursor_column = 0;
+  let mut find_inner_mapping =
+    |line_data: &SourceMapLineData<'_>, line: i64, column: i64| -> Option<usize> {
+      let mappings = &line_data.mappings;
+      let column = column as u32;
+      let mut next = 0;
+      let mut end = mappings.len();
+      // Resume after the last hit only when it is still at or before this query.
+      // Keep the scan bounded so far jumps can still use binary search.
+      if line == cursor_line && column >= cursor_column && line_data.columns_are_sorted {
+        next = cursor_next;
+        let stop = (next + 8).min(end);
+        while next < stop && mappings[next].generated_column <= column {
+          next += 1;
+        }
+        if next < stop {
+          end = next;
+        }
       }
-    }
-    if l == 0 {
-      return None;
-    }
-    Some(l as u32 - 1)
-  };
+      while next < end {
+        let middle = (next + end) >> 1;
+        if mappings[middle].generated_column <= column {
+          next = middle + 1;
+        } else {
+          end = middle;
+        }
+      }
+      let hit = next.checked_sub(1)?;
+      cursor_line = line;
+      cursor_next = next;
+      cursor_column = mappings[hit].generated_column;
+      Some(hit)
+    };
 
   stream_chunks_of_source_map(
     options,
@@ -1009,58 +1024,46 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
         let source_index = source_index as u32;
 
         // Check if there is a mapping in the inner source
-        if let Some(idx) = find_inner_mapping(original_line, original_column) {
-          let idx = idx as usize;
-          let SourceMapLineData {
-            mappings_data,
-            chunks,
-          } = &inner_source_map_line_data.borrow()[original_line as usize - 1];
-          let mi = idx * 5;
-          let inner_source_index = mappings_data[mi + 1];
-          let inner_original_line = mappings_data[mi + 2];
-          let mut inner_original_column = mappings_data[mi + 3];
-          let mut inner_name_index = mappings_data[mi + 4];
-          if inner_source_index >= 0 {
-            let inner_source_index = inner_source_index as u32;
+        let inner_lines = inner_source_map_line_data.borrow();
+        if let Some(line_data) = (original_line as usize)
+          .checked_sub(1)
+          .and_then(|row| inner_lines.get(row))
+          && let Some(idx) = find_inner_mapping(line_data, original_line, original_column)
+        {
+          let inner_mapping = line_data.mappings[idx];
+          if let Some(original) = inner_mapping.original {
+            let inner_source_index = original.source_index;
+            let inner_original_line = i64::from(original.original_line);
+            let mut inner_original_column = i64::from(original.original_column);
+            let mut inner_name_index = original.name_index.map_or(-1, i64::from);
             // Check for an identity mapping
             // where we are allowed to adjust the original column
-            let inner_chunk = chunks[idx];
-            let inner_generated_column = mappings_data[mi];
-            let location_in_chunk = original_column - inner_generated_column;
-            if location_in_chunk > 0 {
-              let inner_source_content_lines = inner_source_content_lines.borrow_mut();
-              let original_source_lines = match inner_source_content_lines.get(&inner_source_index)
-              {
-                Some(once_cell) => once_cell.get_or_init(|| {
+            let location_in_chunk = original_column - i64::from(inner_mapping.generated_column);
+            let content_lines = (location_in_chunk > 0
+              || (inner_name_index < 0 && name_index >= 0))
+              .then(|| inner_source_content_lines.borrow());
+            let original_source_line = content_lines.as_ref().and_then(|lines| {
+              lines
+                .get(&inner_source_index)?
+                .get_or_init(|| {
                   let inner_source_contents = inner_source_contents.borrow();
-                  match inner_source_contents.get(&inner_source_index) {
-                    Some(Some(source_content)) => {
-                      Some(SourceContentLines::new(source_content.clone()))
-                    }
-                    _ => None,
-                  }
-                }),
-                None => &None,
-              };
-              if let Some(original_source_lines) = original_source_lines {
-                let original_chunk = original_source_lines
-                  .get(inner_original_line as usize - 1)
-                  .map(|lines| {
-                    let start = inner_original_column as usize;
-                    let end = start + location_in_chunk as usize;
-                    lines.substring(start, end)
-                  });
-                if let Some(original_chunk) = original_chunk {
-                  if original_chunk.len() <= inner_chunk.len()
-                    && inner_chunk
-                      .as_str()
-                      .get(..original_chunk.len())
-                      .is_some_and(|slice| slice == original_chunk)
-                  {
-                    inner_original_column += location_in_chunk;
-                    inner_name_index = -1;
-                  }
-                }
+                  inner_source_contents
+                    .get(&inner_source_index)?
+                    .as_ref()
+                    .map(|content| SourceContentLines::new(content.clone()))
+                })
+                .as_ref()
+                .map(|lines| lines.get(inner_original_line as usize - 1))
+            });
+            if location_in_chunk > 0
+              && let Some(Some(original_line)) = original_source_line
+            {
+              let start = inner_original_column as usize;
+              let end = start + location_in_chunk as usize;
+              let original_chunk = original_line.substring(start, end);
+              if line_data.chunks[idx].as_str().starts_with(original_chunk) {
+                inner_original_column += location_in_chunk;
+                inner_name_index = -1;
               }
             }
 
@@ -1119,53 +1122,30 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
                 }
                 inner_name_index_mapping.insert(inner_name_index, final_name_index);
               }
-            } else if name_index >= 0 {
+            } else if name_index >= 0
+              && let Some(original_source_line) = original_source_line
+            {
               let name_index = name_index as u32;
-              // when we don't have an inner name,
-              // but we have an outer name
-              // it can be used when inner original code equals to the name
-              let inner_source_content_lines = inner_source_content_lines.borrow_mut();
-              let original_source_lines = match inner_source_content_lines.get(&inner_source_index)
-              {
-                Some(once_cell) => once_cell.get_or_init(|| {
-                  let inner_source_contents = inner_source_contents.borrow();
-                  match inner_source_contents.get(&inner_source_index) {
-                    Some(Some(source_content)) => {
-                      Some(SourceContentLines::new(source_content.clone()))
-                    }
-                    _ => None,
+              // An outer name can be used when it matches the original code.
+              let name_index_value_mapping = name_index_value_mapping.borrow();
+              let name = name_index_value_mapping.get(&name_index).unwrap();
+              let original_name = original_source_line.map_or("", |line| {
+                let start = inner_original_column as usize;
+                line.substring(start, start + name.len())
+              });
+              if name.as_str() == original_name {
+                let mut name_index_mapping = name_index_mapping.borrow_mut();
+                final_name_index = name_index_mapping.get(&name_index).copied().unwrap_or(-2);
+                if final_name_index == -2 {
+                  let mut global_index = name_mapping.get(name).copied();
+                  if global_index.is_none() {
+                    let len = name_mapping.len() as u32;
+                    name_mapping.insert(name.clone(), len);
+                    on_name(len, name);
+                    global_index = Some(len);
                   }
-                }),
-                None => &None,
-              };
-              if let Some(original_source_lines) = original_source_lines {
-                let name_index_value_mapping = name_index_value_mapping.borrow();
-                let name = name_index_value_mapping.get(&name_index).unwrap();
-                let original_name = original_source_lines
-                  .get(inner_original_line as usize - 1)
-                  .map_or("", |i| {
-                    let start = inner_original_column as usize;
-                    let end = start + name.len();
-                    i.substring(start, end)
-                  });
-                if name.as_str() == original_name {
-                  let mut name_index_mapping = name_index_mapping.borrow_mut();
-                  final_name_index = name_index_mapping.get(&name_index).copied().unwrap_or(-2);
-                  if final_name_index == -2 {
-                    if let Some(name) = name_index_value_mapping.get(&name_index) {
-                      let mut global_index = name_mapping.get(name).copied();
-                      if global_index.is_none() {
-                        let len = name_mapping.len() as u32;
-                        name_mapping.insert(name.clone(), len);
-                        on_name(len, name);
-                        global_index = Some(len);
-                      }
-                      final_name_index = global_index.unwrap() as i64;
-                    } else {
-                      final_name_index = -1;
-                    }
-                    name_index_mapping.insert(name_index, final_name_index);
-                  }
+                  final_name_index = global_index.unwrap() as i64;
+                  name_index_mapping.insert(name_index, final_name_index);
                 }
               }
             }
@@ -1301,39 +1281,18 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
                 .reserve(mapping_generated_line_len - inner_source_map_line_data_len + 1);
               while inner_source_map_line_data.len() <= mapping_generated_line_len {
                 inner_source_map_line_data.push(SourceMapLineData {
-                  mappings_data: Default::default(),
+                  mappings: vec![],
                   chunks: vec![],
+                  columns_are_sorted: true,
                 });
               }
             }
             let data = &mut inner_source_map_line_data[mapping.generated_line as usize - 1];
-            data.mappings_data.reserve(5);
-            data.mappings_data.push(mapping.generated_column as i64);
-            data.mappings_data.push(
-              mapping
-                .original
-                .as_ref()
-                .map_or(-1, |original| original.source_index as i64),
-            );
-            data.mappings_data.push(
-              mapping
-                .original
-                .as_ref()
-                .map_or(-1, |original| original.original_line as i64),
-            );
-            data.mappings_data.push(
-              mapping
-                .original
-                .as_ref()
-                .map_or(-1, |original| original.original_column as i64),
-            );
-            data.mappings_data.push(
-              mapping
-                .original
-                .and_then(|original| original.name_index)
-                .map(Into::into)
-                .unwrap_or(-1),
-            );
+            data.columns_are_sorted &= data
+              .mappings
+              .last()
+              .is_none_or(|previous| previous.generated_column <= mapping.generated_column);
+            data.mappings.push(mapping);
             // SAFETY: final_source is false
             data.chunks.push(chunk.unwrap());
           },
