@@ -355,8 +355,9 @@ module.exports = "data:,";
     let effect_indices = if let Some(match_resource_data) = &mut match_resource_data
       && let Some((module, module_type)) = match_ext(match_resource_data.resource())
     {
+      let module = module.to_owned();
       match_module_type = Some(module_type.into());
-      match_resource_data.set_resource(module.into());
+      match_resource_data.set_resource_str(module);
 
       ModuleRuleEffectIndices::new()
     } else {
@@ -861,7 +862,7 @@ impl NormalModuleCreateData {
   pub fn update_resource_data(&mut self, new_resource: String) {
     Arc::get_mut(&mut self.resource_resolve_data)
       .expect("shared resource resolve data cannot be mutated after module creation")
-      .update_resource_data(new_resource);
+      .set_resource_str(new_resource);
   }
 }
 

@@ -31,13 +31,7 @@ async fn normal_module_factory_resolve_for_scheme(
       .assert_utf8();
     let query = url.query().map(|q| format!("?{q}"));
     let fragment = url.fragment().map(|f| format!("#{f}"));
-    let resource = format!(
-      "{}{}{}",
-      path,
-      query.as_deref().unwrap_or(""),
-      fragment.as_deref().unwrap_or("")
-    );
-    *resource_data = ResourceData::new(Some(resource), path, query, fragment);
+    *resource_data = ResourceData::new(None, Some(path), query, fragment);
     return Ok(Some(true));
   }
   Ok(None)

@@ -1,8 +1,6 @@
-use std::borrow::Cow;
-
 use async_recursion::async_recursion;
 use rspack_error::Result;
-use rspack_loader_runner::ResourceData;
+use rspack_loader_runner::{DescriptionData, ResourceData, Scheme, get_scheme};
 use rspack_paths::Utf8Path;
 
 use crate::{
@@ -19,25 +17,116 @@ pub struct MatchContext<'ctx> {
   pub attributes: Option<&'ctx ImportAttributes>,
 }
 
+#[derive(Clone)]
+struct RuleAsResource {
+  path: String,
+  resource: String,
+}
+
+#[derive(Clone)]
+struct MatchResourceData<'ctx> {
+  base: &'ctx ResourceData,
+  as_override: Option<RuleAsResource>,
+}
+
+impl<'ctx> MatchResourceData<'ctx> {
+  fn new(base: &'ctx ResourceData) -> Self {
+    Self {
+      base,
+      as_override: None,
+    }
+  }
+
+  fn resource(&self) -> &str {
+    self
+      .as_override
+      .as_ref()
+      .map_or_else(|| self.base.resource(), |r| &r.resource)
+  }
+
+  fn path(&self) -> Option<&Utf8Path> {
+    self
+      .as_override
+      .as_ref()
+      .map_or_else(|| self.base.path(), |r| Some(Utf8Path::new(&r.path)))
+  }
+
+  fn query(&self) -> Option<&str> {
+    self.base.query()
+  }
+
+  fn fragment(&self) -> Option<&str> {
+    self.base.fragment()
+  }
+
+  fn mimetype(&self) -> Option<&str> {
+    self.base.mimetype()
+  }
+
+  fn description(&self) -> Option<&DescriptionData> {
+    self.base.description()
+  }
+
+  fn get_scheme(&self) -> Scheme {
+    self
+      .as_override
+      .as_ref()
+      .map_or_else(|| self.base.get_scheme(), |r| get_scheme(&r.path))
+  }
+
+  fn apply_rule_as(&mut self, template: &Filename) {
+    let Some(resource_path) = self.path().map(Utf8Path::as_str) else {
+      return;
+    };
+    let Some(compiled) = template.compiled_template() else {
+      return;
+    };
+    let path = compiled.render_with(|placeholder| match placeholder.kind() {
+      PlaceholderKind::ResourcePath => Some(resource_path.into()),
+      _ => None,
+    });
+    let mut resource = path.clone();
+    if let Some(query) = self.query() {
+      resource.push_str(query);
+    }
+    if let Some(fragment) = self.fragment() {
+      resource.push_str(fragment);
+    }
+    self.as_override = Some(RuleAsResource { path, resource });
+  }
+
+  fn as_data_ref(&self) -> DataRef<'_> {
+    match &self.as_override {
+      Some(overridden) => DataRef::Resource {
+        resource: &overridden.resource,
+        path: Some(&overridden.path),
+        query: self.query(),
+        fragment: self.fragment(),
+      },
+      None => DataRef::Str(self.base.resource()),
+    }
+  }
+}
+
 pub async fn module_rules_matcher<'ctx>(
   rules: &[ModuleRule],
   ctx: &MatchContext<'ctx>,
   matched_rules: &mut ModuleRuleEffectIndices,
 ) -> Result<()> {
   let matched_rules_len = matched_rules.len();
-  let mut resource_data = Cow::Borrowed(ctx.resource_data);
+  let mut resource_data = MatchResourceData::new(ctx.resource_data);
   if let Some(result) = module_rules_matcher_sync(rules, ctx, &mut resource_data, matched_rules) {
     return result;
   }
   matched_rules.truncate(matched_rules_len);
-  resource_data = Cow::Borrowed(ctx.resource_data);
+  resource_data = MatchResourceData::new(ctx.resource_data);
   module_rules_matcher_async(rules, ctx, &mut resource_data, matched_rules).await
 }
 
 fn module_rules_matcher_sync<'ctx>(
   rules: &[ModuleRule],
   ctx: &MatchContext<'ctx>,
-  resource_data: &mut Cow<'ctx, ResourceData>,
+  resource_data: &mut MatchResourceData<'ctx>,
   matched_rules: &mut ModuleRuleEffectIndices,
 ) -> Option<Result<()>> {
   for rule in rules {
@@ -53,38 +142,13 @@ fn module_rules_matcher_sync<'ctx>(
 async fn module_rules_matcher_async<'ctx>(
   rules: &[ModuleRule],
   ctx: &MatchContext<'ctx>,
-  resource_data: &mut Cow<'ctx, ResourceData>,
+  resource_data: &mut MatchResourceData<'ctx>,
   matched_rules: &mut ModuleRuleEffectIndices,
 ) -> Result<()> {
   for rule in rules {
     module_rule_matcher_async(rule, ctx, resource_data, matched_rules).await?;
   }
   Ok(())
-}
-
-fn create_rule_as_resource(
-  template: &Filename,
-  resource_data: &ResourceData,
-) -> Option<ResourceData> {
-  let resource_path = resource_data.path()?.as_str();
-  let path = template
-    .compiled_template()?
-    .render_with(|placeholder| match placeholder.kind() {
-      PlaceholderKind::ResourcePath => Some(resource_path.into()),
-      _ => None,
-    });
-  let mut resource = path.clone();
-  if let Some(query) = resource_data.query() {
-    resource.push_str(query);
-  }
-  if let Some(fragment) = resource_data.fragment() {
-    resource.push_str(fragment);
-  }
-  // Preserve metadata in the matching resource without changing the resource used for loading.
-  let mut match_resource_data = resource_data.clone();
-  match_resource_data.set_path(path);
-  match_resource_data.set_resource(resource);
-  Some(match_resource_data)
 }
 
 macro_rules! ensure_sync_matched {
@@ -130,10 +194,10 @@ async fn check_optional_async(
 }
 
 /// Append matched effect indices and report whether the rule matched.
-pub async fn module_rule_matcher<'ctx>(
+async fn module_rule_matcher<'ctx>(
   module_rule: &ModuleRule,
   ctx: &MatchContext<'ctx>,
-  resource_data: &mut Cow<'ctx, ResourceData>,
+  resource_data: &mut MatchResourceData<'ctx>,
   matched_rules: &mut ModuleRuleEffectIndices,
 ) -> Result<bool> {
   let matched_rules_len = matched_rules.len();
@@ -149,7 +213,7 @@ pub async fn module_rule_matcher<'ctx>(
 fn module_rule_matcher_sync<'ctx>(
   module_rule: &ModuleRule,
   ctx: &MatchContext<'ctx>,
-  resource_data: &mut Cow<'ctx, ResourceData>,
+  resource_data: &mut MatchResourceData<'ctx>,
   matched_rules: &mut ModuleRuleEffectIndices,
 ) -> Option<Result<bool>> {
   let matcher = &module_rule.matcher;
@@ -266,10 +330,8 @@ fn module_rule_matcher_sync<'ctx>(
   }
 
   matched_rules.push(module_rule.effect);
-  if let Some(template) = &module_rule.r#as
-    && let Some(match_resource_data) = create_rule_as_resource(template, resource_data)
-  {
-    *resource_data = Cow::Owned(match_resource_data);
+  if let Some(template) = &module_rule.r#as {
+    resource_data.apply_rule_as(template);
   }
 
   if let Some(rules) = &module_rule.rules {
@@ -305,16 +367,12 @@ fn module_rule_matcher_sync<'ctx>(
 async fn module_rule_matcher_async<'ctx>(
   module_rule: &ModuleRule,
   ctx: &MatchContext<'ctx>,
-  resource_data: &mut Cow<'ctx, ResourceData>,
+  resource_data: &mut MatchResourceData<'ctx>,
   matched_rules: &mut ModuleRuleEffectIndices,
 ) -> Result<bool> {
   let matcher = &module_rule.matcher;
   if let Some(test_rule) = &matcher.rspack_resource {
-    let input = match &*resource_data {
-      Cow::Borrowed(resource_data) => resource_data.resource().into(),
-      // A virtual path can contain delimiters. Pass its known parts directly.
-      Cow::Owned(resource_data) => DataRef::Resource(resource_data),
-    };
+    let input = resource_data.as_data_ref();
     if !test_rule.try_match(input).await? {
       return Ok(false);
     }
@@ -441,10 +499,8 @@ async fn module_rule_matcher_async<'ctx>(
   }
 
   matched_rules.push(module_rule.effect);
-  if let Some(template) = &module_rule.r#as
-    && let Some(match_resource_data) = create_rule_as_resource(template, resource_data)
-  {
-    *resource_data = Cow::Owned(match_resource_data);
+  if let Some(template) = &module_rule.r#as {
+    resource_data.apply_rule_as(template);
   }
 
   if let Some(rules) = &module_rule.rules {

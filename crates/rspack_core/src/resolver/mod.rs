@@ -90,11 +90,11 @@ impl From<Resource> for ResourceData {
   fn from(resource: Resource) -> Self {
     let mut resource_data = Self::new(
       None,
-      resource.path,
+      Some(resource.path),
       Some(resource.query),
       Some(resource.fragment),
     );
-    resource_data.set_description_optional(resource.description_data);
+    resource_data.set_description(resource.description_data);
     resource_data
   }
 }

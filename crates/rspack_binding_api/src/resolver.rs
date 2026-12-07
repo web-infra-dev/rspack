@@ -40,7 +40,7 @@ impl From<rspack_core::Resource> for ResolveRequest {
       query: value.query,
       fragment: value.fragment,
       description_file_data: description_file_data.map(std::sync::Arc::unwrap_or_clone),
-      description_file_path: description_file_path.map(|path| path.into_string()),
+      description_file_path: description_file_path.map(|path| path.as_str().to_owned()),
       file_dependencies: vec![],
       missing_dependencies: vec![],
     }
