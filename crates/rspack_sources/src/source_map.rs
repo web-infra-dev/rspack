@@ -101,6 +101,11 @@ pub struct SourceMap {
   pub(crate) ignore_list: Option<ThinArc<(), u32>>,
 }
 
+#[inline]
+fn write_string(out: &mut Vec<u8>, value: &str) {
+  simd_json::to_writer(out, value).expect("write JSON string to a Vec");
+}
+
 fn write_array<T>(out: &mut Vec<u8>, items: &[T], mut write_item: impl FnMut(&mut Vec<u8>, &T)) {
   out.push(b'[');
   for (index, item) in items.iter().enumerate() {
@@ -393,17 +398,17 @@ impl SourceMap {
     out.extend_from_slice(number.format(self.version).as_bytes());
     if let Some(file) = &self.file {
       out.extend_from_slice(b",\"file\":");
-      json_escape_simd::escape_into(file, &mut out);
+      write_string(&mut out, file);
     }
     out.extend_from_slice(b",\"sources\":");
     write_array(&mut out, self.sources(), |out, source| {
-      json_escape_simd::escape_into(source, out);
+      write_string(out, source);
     });
     if !is_all_none(&self.sources_content) {
       out.extend_from_slice(b",\"sourcesContent\":");
       write_array(&mut out, self.sources_content(), |out, content| {
         if let Some(content) = content {
-          json_escape_simd::escape_into(content, out);
+          write_string(out, content);
         } else {
           out.extend_from_slice(b"null");
         }
@@ -411,17 +416,17 @@ impl SourceMap {
     }
     out.extend_from_slice(b",\"names\":");
     write_array(&mut out, self.names(), |out, name| {
-      json_escape_simd::escape_into(name, out);
+      write_string(out, name);
     });
     out.extend_from_slice(b",\"mappings\":");
-    json_escape_simd::escape_into(self.mappings(), &mut out);
+    write_string(&mut out, self.mappings());
     if let Some(source_root) = self.source_root() {
       out.extend_from_slice(b",\"sourceRoot\":");
-      json_escape_simd::escape_into(source_root, &mut out);
+      write_string(&mut out, source_root);
     }
     if let Some(debug_id) = self.get_debug_id() {
       out.extend_from_slice(b",\"debugId\":");
-      json_escape_simd::escape_into(debug_id, &mut out);
+      write_string(&mut out, debug_id);
     }
     if let Some(ignore_list) = self.ignore_list() {
       out.extend_from_slice(b",\"ignoreList\":");
@@ -430,7 +435,7 @@ impl SourceMap {
       });
     }
     out.push(b'}');
-    // SAFETY: The field literals and numbers are ASCII, and escape_into writes valid UTF-8 JSON.
+    // SAFETY: The field literals and numbers are ASCII, and simd_json writes UTF-8 JSON.
     #[allow(unsafe_code)]
     unsafe {
       String::from_utf8_unchecked(out)
