@@ -26,8 +26,7 @@ use crate::{
   },
   parser_plugin::{DEFAULT_STAR_JS_WORD, JavascriptParserPlugin},
   side_effects_parser_plugin::{
-    is_pure_class_for_inner_graph, is_pure_class_member, is_pure_expression_for_inner_graph,
-    is_pure_function,
+    is_pure_class, is_pure_class_member, is_pure_expression, is_pure_function,
   },
   visitors::{
     ExportedVariableInfo, HookMemberExpression, JavascriptParser, TagInfoData,
@@ -502,7 +501,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
     }
 
     if let NodeKindData::Class(class_decl) = parser.ast.ast.kind_data(stmt.node_id())
-      && is_pure_class_for_inner_graph(
+      && is_pure_class(
         parser,
         self.analyze_pure_annotation,
         class_decl,
@@ -543,7 +542,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
 
       if let ExportDefaultDeclarationKindData::Class(class) =
         ast.export_default_declaration_kind_data(declaration)
-        && is_pure_class_for_inner_graph(
+        && is_pure_class(
           parser,
           self.analyze_pure_annotation,
           class,
@@ -572,7 +571,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
         ast.export_default_declaration_kind_data(declaration)
       {
         let mut callees = vec![];
-        if is_pure_expression_for_inner_graph(
+        if is_pure_expression(
           parser,
           self.analyze_pure_annotation,
           export_part,
@@ -638,7 +637,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
       let mut callees = vec![];
 
       if let Some(class) = init.as_class(ast)
-        && is_pure_class_for_inner_graph(
+        && is_pure_class(
           parser,
           self.analyze_pure_annotation,
           class,
@@ -654,7 +653,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
           v,
         );
       } else if !init.is_class(ast)
-        && is_pure_expression_for_inner_graph(
+        && is_pure_expression(
           parser,
           self.analyze_pure_annotation,
           init,
@@ -749,7 +748,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
       return None;
     }
 
-    let is_pure_super_class = is_pure_expression_for_inner_graph(
+    let is_pure_super_class = is_pure_expression(
       parser,
       self.analyze_pure_annotation,
       super_class,

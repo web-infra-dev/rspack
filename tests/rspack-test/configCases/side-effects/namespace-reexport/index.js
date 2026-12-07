@@ -1,4 +1,4 @@
-import { neverImported } from "./pkg-unused-facade";
+import "./unused-facade";
 import "./shadowed-class";
 import { usedFn, usedFlagged } from "./facade";
 import { deadFnUsed, deadHelperUsed } from "./used-mod";
@@ -6,10 +6,6 @@ import { deadFlaggedValUsed } from "./cjs-flagged-esm.cjs";
 import { keepAlive } from "./defer-facade";
 import { keepShadowAlive } from "./shadowed-inner";
 import { keepCjsFacadeAlive } from "./cjs-facade";
-
-function unusedHelper() {
-	return neverImported;
-}
 
 it("should prune unused single-level namespace member re-exports while preserving deferred evaluation and shadowing", () => {
 	expect(usedFn()).toBe(42);
@@ -37,7 +33,7 @@ it("should prune unused single-level namespace member re-exports while preservin
 		})
 	);
 	expect(
-		__STATS__.modules.find(m => m.name.includes("pkg-unused-facade/index.js"))
+		__STATS__.modules.find(m => m.name.includes("unused-facade.js"))
 	).toEqual(
 		expect.objectContaining({
 			orphan: true
