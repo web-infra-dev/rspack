@@ -555,18 +555,14 @@ impl ModuleHandle {
 
     let source = source.try_into()?;
     self.with_mut(|module| {
-      module
-        .build_result_mut()
-        .build_info_mut()
-        .assets
-        .get_mut()
-        .insert(
-          filename,
-          rspack_core::CompilationAsset {
-            source: Some(source),
-            info: asset_info,
-          },
-        );
+      let assets = module.build_result_mut().build_info_mut().assets.get_mut();
+      assets.insert(
+        filename,
+        rspack_core::CompilationAsset {
+          source: Some(source),
+          info: asset_info,
+        },
+      );
       Ok(())
     })
   }

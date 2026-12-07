@@ -26,7 +26,6 @@ pub struct TaskContext {
   pub dependency_templates: HashMap<DependencyTemplateType, Arc<dyn DependencyTemplate>>,
   pub(crate) cache: CompilerCache,
   pub(crate) module_build_cache: Option<ModuleBuildCache>,
-  /// Force-built modules mapped to their previous build metadata for failed-rebuild recovery.
   pub(crate) force_build_modules: IdentifierMap<BuildMeta>,
 
   pub artifact: BuildModuleGraphArtifact,

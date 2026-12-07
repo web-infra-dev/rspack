@@ -25,13 +25,13 @@ use swc_core::atoms::Wtf8Atom;
 
 use crate::{
   BindingCell, ChunkGraph, ChunkUkey, CodeGenerationResultBuilder, CollectedTypeScriptInfo,
-  Compilation, CompilationAsset, CompilationAssets, CompilationId, CompilerId, CompilerOptions,
-  ConcatenationScope, ConnectionState, Context, CssExportType, CssExportsConvention,
-  DependenciesBlock, DependenciesBlockData, DependencyCodeGenerationRef, DependencyId,
-  ExportProvided, ExportsInfoArtifact, FileSystemInfo, Filename, GetTargetResult, ImportPhase,
-  LoaderCache, ModuleCodeTemplate, ModuleGraph, ModuleGraphCacheArtifact, ModuleLayer,
-  ModuleOptions, ModuleType, OptimizationBailoutItem, Resolve, ResolverFactory, RuntimeSpec,
-  SharedPluginDriver, SideEffectsStateArtifact, Snapshot, SourceType, TypeReexportPresenceMode,
+  Compilation, CompilationAssets, CompilationId, CompilerId, CompilerOptions, ConcatenationScope,
+  ConnectionState, Context, CssExportType, CssExportsConvention, DependenciesBlock,
+  DependenciesBlockData, DependencyCodeGenerationRef, DependencyId, ExportProvided,
+  ExportsInfoArtifact, FileSystemInfo, Filename, GetTargetResult, ImportPhase, LoaderCache,
+  ModuleCodeTemplate, ModuleGraph, ModuleGraphCacheArtifact, ModuleLayer, ModuleOptions,
+  ModuleType, OptimizationBailoutItem, Resolve, ResolverFactory, RuntimeSpec, SharedPluginDriver,
+  SideEffectsStateArtifact, Snapshot, SourceType, TypeReexportPresenceMode,
   dependencies_block::dependencies_block_update_hash, get_target, new_cache::Etag,
   value_cache_versions::ValueCacheVersions,
 };
@@ -423,9 +423,7 @@ pub struct BuildInfo {
   pub module_argument: ModuleArgument,
   pub exports_argument: ExportsArgument,
   pub dependencies: crate::LoaderDependencies,
-  /// Snapshot used by full `need_build` validation. Populated asynchronously
-  /// after `succeed_module` when the module build cache is enabled; other
-  /// builds leave it unset to avoid snapshot creation overhead.
+  /// Snapshot used by `need_build` when validating a cached module.
   #[cacheable(with=AsInner)]
   pub snapshot: once_cell::sync::OnceCell<Snapshot>,
   pub value_dependencies: HashMap<String, String>,
@@ -453,7 +451,7 @@ pub struct BuildInfo {
   pub optimization_bailouts: Vec<OptimizationBailoutItem>,
   pub module_concatenation_bailout: Option<String>,
   #[cacheable(with=AsInner)]
-  pub assets: BindingCell<crate::FreezeLock<HashMap<String, CompilationAsset>>>,
+  pub assets: BindingCell<crate::FreezeLock<CompilationAssets>>,
   pub module: bool,
   pub inline_exports: bool,
   pub type_reexports_presence: TypeReexportPresenceMode,
@@ -1179,9 +1177,8 @@ impl<T: Module> ModuleExt for T {
 #[repr(transparent)]
 pub struct BoxModule(Box<dyn Module>);
 
-/// A built module owned by the module graph.
-/// Build results are shared with the build cache through `Arc<ModuleBuildResult>`
-/// and are immutable once finalized; obtaining mutable access to a built module is not supported.
+/// A built module shared by the module graph. After publication, the executor
+/// merges imported assets and the module build cache initializes the snapshot.
 #[cacheable]
 #[derive(Debug, Clone)]
 #[repr(transparent)]

@@ -10,22 +10,20 @@ use napi::{
     Array, FromNapiMutRef, FromNapiValue, JsObjectValue, Object, ToNapiValue, ValidateNapiValue,
   },
 };
-use rspack_core::{CompilerId, FreezeLock, ModuleIdentifier, WeakBindingCell};
+use rspack_core::{CompilationAssets, CompilerId, FreezeLock, ModuleIdentifier, WeakBindingCell};
 use rspack_napi::unknown_to_json_value;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 
 use crate::{module::ModuleHandle, shared_properties::define_shared_properties, symbols};
 
 // Record<string, Source>
 #[napi]
 pub struct Assets {
-  i: WeakBindingCell<FreezeLock<FxHashMap<String, rspack_core::CompilationAsset>>>,
+  i: WeakBindingCell<FreezeLock<CompilationAssets>>,
 }
 
 impl Assets {
-  pub fn new(
-    i: WeakBindingCell<FreezeLock<FxHashMap<String, rspack_core::CompilationAsset>>>,
-  ) -> Self {
+  pub fn new(i: WeakBindingCell<FreezeLock<CompilationAssets>>) -> Self {
     Self { i }
   }
 

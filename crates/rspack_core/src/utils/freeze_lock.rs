@@ -6,13 +6,8 @@ use rspack_cacheable::{
   rkyv::{Archive, Deserialize, Place, Serialize, boxed::ArchivedBox, rancor::Fallible},
 };
 
-/// Value with independent build and publication lifetimes.
-///
-/// Inspired by [rustc's `FreezeLock`], adapted for cacheable build assets.
-///
-/// Building owns a `Box<T>`; freezing moves it into `OnceLock<Box<T>>` so reads
-/// after publication do not acquire the build lock. Restored cache values are
-/// already frozen and cannot be made mutable again.
+/// A lock with lock-free reads after freezing, based on [rustc's `FreezeLock`].
+/// Deserialized values start frozen.
 ///
 /// [rustc's `FreezeLock`]: https://github.com/rust-lang/rust/blob/main/compiler/rustc_data_structures/src/sync/freeze.rs
 pub struct FreezeLock<T> {

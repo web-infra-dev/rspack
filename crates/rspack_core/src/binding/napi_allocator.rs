@@ -5,7 +5,7 @@ use rustc_hash::FxHashMap;
 
 use super::BindingCell;
 use crate::{
-  AssetInfo, CodeGenerationResult, CodeGenerationResults, CompilationAsset, FreezeLock, SourceType,
+  AssetInfo, CodeGenerationResult, CodeGenerationResults, CompilationAssets, FreezeLock, SourceType,
 };
 
 thread_local! {
@@ -36,7 +36,7 @@ pub trait NapiAllocator {
   fn allocate_assets(
     &self,
     env: napi_env,
-    val: &BindingCell<FreezeLock<FxHashMap<String, CompilationAsset>>>,
+    val: &BindingCell<FreezeLock<CompilationAssets>>,
   ) -> napi::Result<napi_value>;
 }
 
