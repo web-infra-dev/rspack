@@ -16,7 +16,7 @@ use crate::{
   BoxSource, CachedSource, ConcatSource, DevToolCodeSource, DevToolMapSource, OriginalSource,
   RawBufferSource, RawStringSource, ReplaceSource, ReplacementEnforce, Source, SourceExt,
   SourceMap, SourceMapSource, SourceMapSourceOptions,
-  mappings::{Mapping, MappingSlice, Mappings},
+  mappings::{Mapping, Mappings},
   source::{SourceMapFields, shared_slice},
 };
 
@@ -33,7 +33,7 @@ pub struct CacheableSourceMap {
   #[rkyv(with = Map<AsStr>)]
   names: Vec<BytesStr>,
   #[rkyv(with = Map<AsMappingSlice>)]
-  mappings: Option<MappingSlice>,
+  mappings: Option<Mappings>,
   #[rkyv(with = Map<AsStr>)]
   source_root: Option<BytesStr>,
   #[rkyv(with = Map<AsStr>)]
@@ -51,33 +51,32 @@ pub struct CacheableDevToolMap {
 // Archive the mapping array directly, sharing it until the cache writer runs.
 struct AsMappingSlice;
 
-impl ArchiveWith<MappingSlice> for AsMappingSlice {
+impl ArchiveWith<Mappings> for AsMappingSlice {
   type Archived = ArchivedVec<<Mapping as Archive>::Archived>;
   type Resolver = VecResolver;
 
-  fn resolve_with(field: &MappingSlice, resolver: Self::Resolver, out: Place<Self::Archived>) {
+  fn resolve_with(field: &Mappings, resolver: Self::Resolver, out: Place<Self::Archived>) {
     ArchivedVec::resolve_from_len(field.slice.len(), resolver, out);
   }
 }
 
-impl<S> SerializeWith<MappingSlice, S> for AsMappingSlice
+impl<S> SerializeWith<Mappings, S> for AsMappingSlice
 where
   S: Writer + Allocator + Fallible + ?Sized,
 {
-  fn serialize_with(field: &MappingSlice, serializer: &mut S) -> Result<Self::Resolver, S::Error> {
+  fn serialize_with(field: &Mappings, serializer: &mut S) -> Result<Self::Resolver, S::Error> {
     ArchivedVec::serialize_from_slice(&field.slice, serializer)
   }
 }
 
-impl<D> DeserializeWith<ArchivedVec<<Mapping as Archive>::Archived>, MappingSlice, D>
-  for AsMappingSlice
+impl<D> DeserializeWith<ArchivedVec<<Mapping as Archive>::Archived>, Mappings, D> for AsMappingSlice
 where
   D: Fallible + ?Sized,
 {
   fn deserialize_with(
     field: &ArchivedVec<<Mapping as Archive>::Archived>,
     _: &mut D,
-  ) -> Result<MappingSlice, D::Error> {
+  ) -> Result<Mappings, D::Error> {
     Ok(ThinArc::from_header_and_iter(
       (),
       field
@@ -116,7 +115,7 @@ impl<D: Fallible + ?Sized> DeserializeWith<ArchivedString, BytesStr, D> for AsSt
 }
 
 impl CacheableSourceMap {
-  fn from_parts(fields: &SourceMapFields, mappings: Option<MappingSlice>) -> Self {
+  fn from_parts(fields: &SourceMapFields, mappings: Option<Mappings>) -> Self {
     Self {
       version: fields.version,
       file: fields.file.clone(),
@@ -130,7 +129,7 @@ impl CacheableSourceMap {
     }
   }
 
-  fn into_parts(self) -> (SourceMapFields, Option<MappingSlice>) {
+  fn into_parts(self) -> (SourceMapFields, Option<Mappings>) {
     let fields = SourceMapFields {
       version: self.version,
       file: self.file,
@@ -149,17 +148,14 @@ impl CacheableSourceMap {
 
 impl From<&SourceMap> for CacheableSourceMap {
   fn from(map: &SourceMap) -> Self {
-    Self::from_parts(&map.fields, map.mappings.entries.clone())
+    Self::from_parts(&map.fields, map.mappings.clone())
   }
 }
 
 impl From<CacheableSourceMap> for SourceMap {
   fn from(map: CacheableSourceMap) -> Self {
     let (fields, mappings) = map.into_parts();
-    SourceMap {
-      fields,
-      mappings: Mappings { entries: mappings },
-    }
+    SourceMap { fields, mappings }
   }
 }
 

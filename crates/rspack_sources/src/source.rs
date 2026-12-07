@@ -15,8 +15,10 @@ use triomphe::ThinArc;
 
 use crate::{
   CachedSource, ConcatSource, Mapping, RawBufferSource, ReplaceSource, Result,
-  helpers::{Chunks, StreamChunks, decode_mappings},
-  mappings::{Mappings, MappingsBuilder},
+  helpers::{Chunks, StreamChunks},
+  mappings::{
+    Mappings, MappingsBuilder, encode_mapping_segments, mappings_from_vlq, mappings_hash,
+  },
 };
 
 /// An alias for `Box<dyn Source>`.
@@ -371,11 +373,24 @@ pub(crate) struct SourceMapFields {
 }
 
 /// A source map owning shared immutable text and decoded mappings.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct SourceMap {
   pub(crate) fields: SourceMapFields,
-  pub(crate) mappings: Mappings,
+  pub(crate) mappings: Option<Mappings>,
 }
+
+impl PartialEq for SourceMap {
+  fn eq(&self, other: &Self) -> bool {
+    self.fields == other.fields
+      && match (&self.mappings, &other.mappings) {
+        (None, None) => true,
+        (Some(left), Some(right)) => left.ptr() == right.ptr() || left.slice == right.slice,
+        _ => false,
+      }
+  }
+}
+
+impl Eq for SourceMap {}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -419,7 +434,7 @@ impl SourceMap {
     names: Vec<BytesStr>,
   ) -> Self {
     Self::with_mappings(
-      Mappings::from_vlq(&mappings),
+      mappings_from_vlq(&mappings),
       sources,
       sources_content,
       names,
@@ -435,7 +450,7 @@ impl SourceMap {
     names: Vec<BytesStr>,
   ) -> Self {
     Self::with_mappings(
-      Mappings::from_decoded_mappings(mappings.into_iter()),
+      MappingsBuilder::collect(mappings, false),
       sources,
       sources_content,
       names,
@@ -451,7 +466,7 @@ impl SourceMap {
     names: Vec<BytesStr>,
   ) -> Self {
     Self::with_mappings(
-      MappingsBuilder::from_ordered_segments(mappings.into_iter()),
+      MappingsBuilder::collect(mappings, true),
       sources,
       sources_content,
       names,
@@ -459,7 +474,7 @@ impl SourceMap {
   }
 
   pub(crate) fn with_mappings(
-    mappings: Mappings,
+    mappings: Option<Mappings>,
     sources: Vec<BytesStr>,
     sources_content: Vec<Option<BytesStr>>,
     names: Vec<BytesStr>,
@@ -546,11 +561,15 @@ impl SourceMap {
   }
   /// Get the decoded mappings.
   pub fn decoded_mappings(&self) -> impl Iterator<Item = Mapping> + '_ {
-    decode_mappings(self)
+    self.mapping_entries().iter().copied()
+  }
+
+  pub(crate) fn mapping_entries(&self) -> &[Mapping] {
+    self.mappings.as_ref().map_or(&[], |entries| &entries.slice)
   }
   /// Encode the mappings as a VLQ string, ending at the last segment.
   pub fn mappings(&self) -> String {
-    self.mappings.encode()
+    encode_mapping_segments(self.mapping_entries())
   }
   /// Get the shared source names.
   pub fn sources(&self) -> &[BytesStr] {
@@ -662,7 +681,7 @@ impl SourceMap {
   pub fn json_size_hint(&self) -> usize {
     self
       .fields
-      .json_size_hint_with_mappings(self.mappings.size_hint())
+      .json_size_hint_with_mappings(self.mapping_entries().len().saturating_mul(6))
   }
 
   /// Serialize the source map as JSON into a writer.
@@ -813,7 +832,9 @@ impl std::fmt::Debug for SourceMap {
 
 impl Hash for SourceMap {
   fn hash<H: Hasher>(&self, state: &mut H) {
-    self.fields.hash_with_mappings(state, &self.mappings);
+    self
+      .fields
+      .hash_with_mappings(state, mappings_hash(self.mappings.as_ref()));
   }
 }
 
@@ -848,7 +869,7 @@ fn deserialize_source_map_tape(
       ignore_list: optional_tape_u32s(ignore_list)?
         .map(|items| ThinArc::from_header_and_iter((), items.into_iter())),
     },
-    mappings: Mappings::from_vlq(mappings),
+    mappings: mappings_from_vlq(mappings),
   })
 }
 
@@ -944,7 +965,7 @@ fn deserialize_source_map(value: &BorrowedValue<'_>, storage: &Bytes) -> Result<
       ignore_list: optional_u32_array_field(object, "ignoreList")?
         .map(|items| ThinArc::from_header_and_iter((), items.into_iter())),
     },
-    mappings: Mappings::from_vlq(mappings),
+    mappings: mappings_from_vlq(mappings),
   })
 }
 

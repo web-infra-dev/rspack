@@ -1,4 +1,4 @@
-use std::hash::{Hash, Hasher};
+use std::hash::Hasher;
 
 use rustc_hash::FxHasher;
 use triomphe::ThinArc;
@@ -6,12 +6,7 @@ use zerocopy::{Immutable, IntoBytes};
 
 use crate::{decoder::MappingsDecoder, encoder::MappingsEncoder, line_index::LineIndex};
 
-pub(crate) type MappingSlice = ThinArc<(), Mapping>;
-
-#[derive(Clone, Default)]
-pub(crate) struct Mappings {
-  pub(crate) entries: Option<MappingSlice>,
-}
+pub(crate) type Mappings = ThinArc<(), Mapping>;
 
 /// A generated position and its optional original position in a source map.
 ///
@@ -71,72 +66,31 @@ impl Mapping {
   }
 }
 
-impl Mappings {
-  pub(crate) fn from_vlq(text: &str) -> Self {
-    Self::from_entries(MappingsDecoder::new(text).collect())
-  }
-
-  pub(crate) fn from_decoded_mappings(mappings: impl Iterator<Item = Mapping>) -> Self {
-    let mut builder = MappingsBuilder::new(true);
-    mappings.for_each(|mapping| builder.push(mapping));
-    builder.finish()
-  }
-
-  fn from_entries(entries: Vec<Mapping>) -> Self {
-    Self {
-      entries: (!entries.is_empty())
-        .then(|| ThinArc::from_header_and_iter((), entries.into_iter())),
-    }
-  }
-
-  pub(crate) fn iter(&self) -> impl Iterator<Item = Mapping> + '_ {
-    self.entries().iter().copied()
-  }
-
-  pub(crate) fn is_empty(&self) -> bool {
-    self.entries.is_none()
-  }
-
-  fn entries(&self) -> &[Mapping] {
-    self.entries.as_ref().map_or(&[], |entries| &entries.slice)
-  }
-
-  pub(crate) fn encode(&self) -> String {
-    if self.is_empty() {
-      return String::new();
-    }
-    let mut encoder = MappingsEncoder::new();
-    self
-      .iter()
-      .for_each(|mapping| encoder.encode_segment(&mapping));
-    encoder.drain()
-  }
-
-  pub(crate) fn size_hint(&self) -> usize {
-    self.entries().len().saturating_mul(6)
-  }
+pub(crate) fn mappings_from_vlq(text: &str) -> Option<Mappings> {
+  share_mappings(MappingsDecoder::new(text).collect())
 }
 
-impl PartialEq for Mappings {
-  fn eq(&self, other: &Self) -> bool {
-    match (&self.entries, &other.entries) {
-      (None, None) => true,
-      (Some(left), Some(right)) => left.ptr() == right.ptr() || left.slice == right.slice,
-      _ => false,
-    }
-  }
+fn share_mappings(entries: Vec<Mapping>) -> Option<Mappings> {
+  (!entries.is_empty()).then(|| ThinArc::from_header_and_iter((), entries.into_iter()))
 }
 
-impl Eq for Mappings {}
-
-impl Hash for Mappings {
-  fn hash<H: Hasher>(&self, state: &mut H) {
-    let mut hash = FxHasher::default();
-    if let Some(entries) = &self.entries {
-      hash.write(entries.slice.as_bytes());
-    }
-    hash.finish().hash(state);
+pub(crate) fn encode_mapping_segments(entries: &[Mapping]) -> String {
+  if entries.is_empty() {
+    return String::new();
   }
+  let mut encoder = MappingsEncoder::new();
+  for mapping in entries {
+    encoder.encode_segment(mapping);
+  }
+  encoder.drain()
+}
+
+pub(crate) fn mappings_hash(mappings: Option<&Mappings>) -> u64 {
+  let mut hash = FxHasher::default();
+  if let Some(mappings) = mappings {
+    hash.write(mappings.slice.as_bytes());
+  }
+  hash.finish()
 }
 
 pub(crate) struct MappingsBuilder {
@@ -154,12 +108,17 @@ impl MappingsBuilder {
     }
   }
 
-  pub(crate) fn from_ordered_segments(mappings: impl Iterator<Item = Mapping>) -> Mappings {
+  pub(crate) fn collect(
+    mappings: impl IntoIterator<Item = Mapping>,
+    preserve_segments: bool,
+  ) -> Option<Mappings> {
     let mut builder = Self {
-      preserve_segments: true,
+      preserve_segments,
       ..Self::new(true)
     };
-    mappings.for_each(|mapping| builder.push(mapping));
+    for mapping in mappings {
+      builder.push(mapping);
+    }
     builder.finish()
   }
 
@@ -200,8 +159,8 @@ impl MappingsBuilder {
     self.entries.push(mapping);
   }
 
-  pub(crate) fn finish(self) -> Mappings {
-    Mappings::from_entries(self.entries)
+  pub(crate) fn finish(self) -> Option<Mappings> {
+    share_mappings(self.entries)
   }
 }
 
@@ -213,8 +172,10 @@ pub(crate) struct MappingLookupTable<'a> {
 }
 
 impl<'a> MappingLookupTable<'a> {
-  pub(crate) fn new(text: &'a str, mappings: &'a Mappings) -> Option<Self> {
-    let entries = &mappings.entries.as_ref()?.slice;
+  pub(crate) fn new(text: &'a str, entries: &'a [Mapping]) -> Option<Self> {
+    if entries.is_empty() {
+      return None;
+    }
     let mapping_count = u32::try_from(entries.len()).ok()?;
     if text.is_empty() || text.len() > u32::MAX as usize || !text.is_ascii() {
       return None;

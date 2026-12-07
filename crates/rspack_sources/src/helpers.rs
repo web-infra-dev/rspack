@@ -57,9 +57,9 @@ pub fn get_map<'a>(chunks: &dyn Chunks<'a>, options: &MapOptions) -> Option<Sour
   if !sources_content.is_empty() {
     sources_content.resize(sources.len(), None);
   }
-  let mappings = mappings.finish();
-  (!mappings.is_empty())
-    .then(|| SourceMap::with_mappings(mappings, sources, sources_content, names))
+  mappings
+    .finish()
+    .map(|mappings| SourceMap::with_mappings(Some(mappings), sources, sources_content, names))
 }
 
 /// A trait for processing source code chunks and generating source maps.
@@ -299,7 +299,7 @@ pub struct GeneratedInfo {
 
 /// Iterates over the source map's decoded mappings.
 pub fn decode_mappings<'a>(source_map: &'a SourceMap) -> impl Iterator<Item = Mapping> + 'a {
-  source_map.mappings.iter()
+  source_map.decoded_mappings()
 }
 
 /// Encodes the given iterator of `Mapping` items into a `String`.
@@ -1243,7 +1243,7 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
           && options.columns
           && source_map.sources().len() == 1
           && let Some(table) =
-            MappingLookupTable::new(source_content.as_str(), &inner_source_map.mappings)
+            MappingLookupTable::new(source_content.as_str(), inner_source_map.mapping_entries())
         {
           for (i, source) in inner_source_map.sources().iter().enumerate() {
             on_inner_source(
@@ -1349,9 +1349,9 @@ pub fn stream_and_get_source_and_map<'source, 'chunk>(
   if !sources_content.is_empty() {
     sources_content.resize(sources.len(), None);
   }
-  let mappings = mappings.finish();
-  let map = (!mappings.is_empty())
-    .then(|| SourceMap::with_mappings(mappings, sources, sources_content, names));
+  let map = mappings
+    .finish()
+    .map(|mappings| SourceMap::with_mappings(Some(mappings), sources, sources_content, names));
   (generated_info, map)
 }
 
