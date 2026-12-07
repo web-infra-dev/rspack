@@ -24,13 +24,9 @@ inputs:
 runs:
   using: composite
   steps:
-    # Self-hosted runners keep no cargo registry cache, so every job fetches
-    # the crates.io index from scratch. Over HTTP/2 those fetches intermittently
-    # fail with `[92] Stream error in the HTTP/2 framing layer (PROTOCOL_ERROR)`
-    # and cargo can sit there for tens of minutes without output. Falling back
-    # to HTTP/1.1 avoids the multiplexed streams, and extra retries ride out
-    # the remaining flakiness.
+    # Cargo fetches on self-hosted macOS runners intermittently hit HTTP/2 stream errors.
     - name: Configure cargo network
+      if: ${{ runner.os == 'macOS' && runner.environment == 'self-hosted' }}
       shell: bash
       run: |
         echo "CARGO_HTTP_MULTIPLEXING=false" >> "$GITHUB_ENV"
