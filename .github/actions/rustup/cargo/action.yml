@@ -24,32 +24,38 @@ runs:
         cache-all-crates: 'true'
 
     - name: Set Cargo registry cache paths and weekly prefix
-      id: registry
       if: ${{ runner.environment == 'self-hosted' }}
       shell: bash
       run: |
-        echo "home=${CARGO_HOME:-~/.cargo}" >> "$GITHUB_OUTPUT"
-        echo "prefix=cargo-registry-v2-${RUNNER_OS}-$(date -u +%G-W%V)-" >> "$GITHUB_OUTPUT"
+        cargo_home=${CARGO_HOME:-~/.cargo}
+        if [[ "$RUNNER_OS" == "Windows" ]]; then
+          cargo_home=$(cygpath -am "${CARGO_HOME:-$USERPROFILE/.cargo}")
+        elif [[ "$cargo_home" != /* ]]; then
+          cargo_home="$PWD/$cargo_home"
+        fi
+        # The cache action reads its path again in the post-job step.
+        echo "RSPACK_CARGO_REGISTRY_CACHE_PATH=$cargo_home/registry" >> "$GITHUB_ENV"
+        echo "RSPACK_CARGO_REGISTRY_CACHE_PREFIX=cargo-registry-v2-${RUNNER_OS}-$(date -u +%G-W%V)-" >> "$GITHUB_ENV"
 
     - name: Cache Cargo registry
       if: ${{ runner.environment == 'self-hosted' && inputs.save-if == 'true' && !github.event.pull_request.head.repo.fork }}
       uses: lynx-infra/cache@3c8b52290f86bc0144a2ea7d695c8d63f4962791 # refresh-action-archive
       with:
         path: |
-          ${{ steps.registry.outputs.home }}/registry/index
-          ${{ steps.registry.outputs.home }}/registry/cache
-        key: ${{ steps.registry.outputs.prefix }}${{ hashFiles('Cargo.lock') }}
-        restore-keys: ${{ steps.registry.outputs.prefix }}
+          ${{ env.RSPACK_CARGO_REGISTRY_CACHE_PATH }}/index
+          ${{ env.RSPACK_CARGO_REGISTRY_CACHE_PATH }}/cache
+        key: ${{ env.RSPACK_CARGO_REGISTRY_CACHE_PREFIX }}${{ hashFiles('Cargo.lock') }}
+        restore-keys: ${{ env.RSPACK_CARGO_REGISTRY_CACHE_PREFIX }}
 
     - name: Restore Cargo registry (read-only)
       if: ${{ runner.environment == 'self-hosted' && (inputs.save-if != 'true' || github.event.pull_request.head.repo.fork) }}
       uses: ./.github/actions/cache/restore
       with:
         path: |
-          ${{ steps.registry.outputs.home }}/registry/index
-          ${{ steps.registry.outputs.home }}/registry/cache
-        key: ${{ steps.registry.outputs.prefix }}${{ hashFiles('Cargo.lock') }}
-        restore-keys: ${{ steps.registry.outputs.prefix }}
+          ${{ env.RSPACK_CARGO_REGISTRY_CACHE_PATH }}/index
+          ${{ env.RSPACK_CARGO_REGISTRY_CACHE_PATH }}/cache
+        key: ${{ env.RSPACK_CARGO_REGISTRY_CACHE_PREFIX }}${{ hashFiles('Cargo.lock') }}
+        restore-keys: ${{ env.RSPACK_CARGO_REGISTRY_CACHE_PREFIX }}
 
     - name: Setup sccache env
       if: ${{ runner.environment == 'self-hosted' }}
