@@ -2,7 +2,7 @@ use rspack_core::DependencyId;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use swc_next_ecma_ast::{NodeId, Span};
 
-use crate::Atom;
+use crate::{Atom, visitors::ScopeInfoId};
 
 /// A module-local index allocated by InnerGraph, independent of semantic symbol IDs.
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
@@ -27,20 +27,13 @@ impl TopLevelSymbol {
     let symbol = &mut state.symbols[self.index()];
     symbol.depend_on_pure.insert((depend_on, span));
   }
-
-  pub(crate) fn add_ns_member_span(self, state: &mut InnerGraphState, span: Span) {
-    let symbol = &mut state.symbols[self.index()];
-    if !symbol.ns_member_spans.contains(&span) {
-      symbol.ns_member_spans.push(span);
-    }
-  }
 }
 
 #[derive(Debug, Clone)]
 pub(super) struct TopLevelSymbolData {
   pub(super) name: Atom,
   pub(super) depend_on_pure: HashSet<(Atom, Span)>,
-  pub(super) ns_member_spans: Vec<Span>,
+  pub(super) ns_deps: Vec<DependencyId>,
   /// Dependency operations whose usage is determined by this symbol.
   pub(super) usages: Vec<InnerGraphUsageOperation>,
   /// None distinguishes a missing graph entry from an explicitly unused symbol.
@@ -120,6 +113,7 @@ pub(crate) struct InnerGraphState {
   /// Dense symbol data and usage state; slot zero is the global symbol.
   pub(super) symbols: Vec<TopLevelSymbolData>,
   current_top_level_symbol: Option<TopLevelSymbol>,
+  pure_expression_scope: Option<ScopeInfoId>,
   enable: bool,
   pub(super) statement_with_top_level_symbol: NodeMetadata<TopLevelSymbol>,
   pub(super) statement_pure_part: NodeMetadata<Span>,
@@ -133,7 +127,7 @@ impl InnerGraphState {
       symbols: vec![TopLevelSymbolData {
         name: Atom::new(""),
         depend_on_pure: Default::default(),
-        ns_member_spans: Vec::new(),
+        ns_deps: Vec::new(),
         usages: Vec::new(),
         graph: None,
       }],
@@ -150,7 +144,7 @@ impl InnerGraphState {
     self.symbols.push(TopLevelSymbolData {
       name,
       depend_on_pure: Default::default(),
-      ns_member_spans: Vec::new(),
+      ns_deps: Vec::new(),
       usages: Vec::new(),
       graph: None,
     });
@@ -171,6 +165,15 @@ impl InnerGraphState {
 
   pub(crate) fn set_top_level_symbol(&mut self, symbol: Option<TopLevelSymbol>) {
     self.current_top_level_symbol = symbol;
+    self.pure_expression_scope = None;
+  }
+
+  pub(crate) fn set_pure_expression_scope(&mut self, scope: ScopeInfoId) {
+    self.pure_expression_scope = Some(scope);
+  }
+
+  pub(crate) fn is_in_pure_expression_scope(&self, scope: ScopeInfoId) -> bool {
+    self.is_enabled() && self.pure_expression_scope == Some(scope)
   }
 
   pub(crate) fn get_top_level_symbol(&self) -> Option<TopLevelSymbol> {

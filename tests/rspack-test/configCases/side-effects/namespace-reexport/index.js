@@ -23,6 +23,7 @@ it("should prune unused ESM and __esModule namespace member re-exports while pre
 	expect(globalThis.__deferredNamespaceEvaluated).toBe(true);
 	expect(globalThis.__shadowedClassGetterCalled).toBe(2);
 	expect(globalThis.__cjsGetterCount).toBe(7);
+	expect(globalThis.__lazyWrapperEvaluated).toBeUndefined();
 	delete globalThis.__deferredNamespaceEvaluated;
 	delete globalThis.__shadowedClassGetterCalled;
 	delete globalThis.__cjsGetterCount;

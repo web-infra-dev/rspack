@@ -14,4 +14,12 @@ const fn = /*#__PURE__*/ makeFn();
 export const unusedPureCallWithCjsArg = /*#__PURE__*/ fn(cjsNs.value);
 const unexportedPureCallWithCjsArg = /*#__PURE__*/ fn(cjsNs.value);
 
+const recordLazyWrapper = () => {
+	globalThis.__lazyWrapperEvaluated = true;
+};
+export const unusedArrayWithLazyCjs = [
+	/*#__PURE__*/ recordLazyWrapper(),
+	() => cjsNs.value
+];
+
 export const keepCjsFacadeAlive = "ok";
