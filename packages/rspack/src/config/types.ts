@@ -1192,15 +1192,16 @@ export type CssModuleParserOptions = {
 
   /**
    * Enable/disable renaming of [`<custom-ident>`](https://www.w3.org/TR/css-values-4/#custom-idents)
-   * identifiers without a dedicated parser option (such as `@counter-style` and `view-transition-name`).
+   * identifiers, for example `@counter-style` and `view-transition-name`.
+   * `animation`, `container`, and `grid` are controlled by separate options.
    * @default true
    */
   customIdents?: boolean;
 
   /**
    * Enable/disable renaming of [`<dashed-ident>`](https://www.w3.org/TR/css-values-4/#dashed-idents)
-   * identifiers without a dedicated parser option (such as custom properties, `@property`,
-   * and `@font-palette-values`).
+   * identifiers, for example CSS custom properties (`--*`), `@property`, and `@font-palette-values`.
+   * `function` is controlled by a separate option.
    * @default true
    */
   dashedIdents?: boolean;
