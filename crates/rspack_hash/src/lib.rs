@@ -2,7 +2,6 @@ use std::{
   fmt,
   hash::{Hash, Hasher},
   mem::MaybeUninit,
-  ptr, slice,
   sync::Arc,
 };
 
@@ -393,12 +392,7 @@ impl<'a> BufferedRspackHasher<'a> {
         return;
       }
     }
-    // SAFETY: The flush/bypass checks above guarantee `self.len + bytes.len() <= self.buf.len()`,
-    // and `bytes` is a valid readable slice that cannot overlap with the stack-owned `self.buf`.
-    unsafe {
-      let dst = self.buf.as_mut_ptr().add(self.len).cast::<u8>();
-      copy_bytes_into_buffer(bytes.as_ptr(), dst, bytes.len());
-    }
+    self.buf[self.len..self.len + bytes.len()].write_copy_of_slice(bytes);
     self.len += bytes.len();
   }
 
@@ -407,7 +401,7 @@ impl<'a> BufferedRspackHasher<'a> {
   pub fn flush(&mut self) {
     if self.len > 0 {
       // SAFETY: `self.buf[..self.len]` was initialized before advancing `self.len`.
-      let initialized = unsafe { slice::from_raw_parts(self.buf.as_ptr().cast::<u8>(), self.len) };
+      let initialized = unsafe { self.buf[..self.len].assume_init_ref() };
       self.hasher.write(initialized);
       self.len = 0;
     }
@@ -418,45 +412,6 @@ impl Drop for BufferedRspackHasher<'_> {
   #[inline]
   fn drop(&mut self) {
     self.flush();
-  }
-}
-
-/// Copies `len` non-overlapping bytes from `src` to `dst`, specializing common digest and u64 widths.
-///
-/// # Safety
-///
-/// Caller must ensure `src` is valid for reading `len` bytes, `dst` is valid for writing `len`
-/// bytes, and the two regions do not overlap.
-#[inline(always)]
-unsafe fn copy_bytes_into_buffer(src: *const u8, dst: *mut u8, len: usize) {
-  unsafe {
-    match len {
-      8 => {
-        dst
-          .cast::<u64>()
-          .write_unaligned(src.cast::<u64>().read_unaligned());
-      }
-      16 => {
-        dst
-          .cast::<u128>()
-          .write_unaligned(src.cast::<u128>().read_unaligned());
-      }
-      32 => {
-        let src = src.cast::<u128>();
-        let dst = dst.cast::<u128>();
-        dst.write_unaligned(src.read_unaligned());
-        dst.add(1).write_unaligned(src.add(1).read_unaligned());
-      }
-      64 => {
-        let src = src.cast::<u128>();
-        let dst = dst.cast::<u128>();
-        dst.write_unaligned(src.read_unaligned());
-        dst.add(1).write_unaligned(src.add(1).read_unaligned());
-        dst.add(2).write_unaligned(src.add(2).read_unaligned());
-        dst.add(3).write_unaligned(src.add(3).read_unaligned());
-      }
-      _ => ptr::copy_nonoverlapping(src, dst, len),
-    }
   }
 }
 
