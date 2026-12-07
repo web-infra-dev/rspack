@@ -138,8 +138,10 @@ fn has_many_mappings(mappings: &str) -> bool {
 }
 
 // This grouping and `SourceMap::encode_large_map` are adapted from Rolldown's
-// parallel source map encoder. See this crate's LICENSE for the MIT notice.
+// parallel source map encoder.
 // https://github.com/rolldown/rolldown/blob/68f81dd36696de00b823628357e18f7a3032a284/crates/rolldown/src/utils/process_code_and_sourcemap.rs#L233-L384
+// Copyright (c) 2024-present VoidZero Inc. & Contributors
+// The adapted portions are licensed under the MIT terms in this crate's LICENSE.
 fn encode_string_chunks<T: Sync>(
   items: &[T],
   parallel_threshold: usize,
