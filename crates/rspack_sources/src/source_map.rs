@@ -2,6 +2,7 @@ use std::{
   borrow::Cow,
   hash::{Hash, Hasher},
   io::{self, Write},
+  mem::MaybeUninit,
 };
 
 use bytes::Bytes;
@@ -105,35 +106,36 @@ pub struct SourceMap {
 const ESCAPE_CHUNK_SIZE: usize = 16 * 1024;
 
 #[inline]
-fn escape_into_scratch(value: &str, scratch: &mut Vec<u8>) {
-  scratch.clear();
+fn escape_into_output(value: &str, out: &mut Vec<u8>, initialized_capacity: &mut usize) {
   // escape-simd 0.1.1 reserves 6 * len + 35 and views all spare capacity
-  // as &mut [u8]. Initialize the whole allocation on growth so the library
-  // neither reallocates nor receives uninitialized bytes.
-  let capacity = value.len() * 6 + 35;
-  if scratch.capacity() < capacity {
-    scratch.reserve_exact(capacity);
-    scratch.resize(scratch.capacity(), 0);
-    scratch.clear();
+  // as &mut [u8]. Initialize the spare bytes before calling it after any
+  // allocation or growth. String chunks bound the reserve calculation.
+  out.reserve(value.len() * 6 + 35);
+  if out.capacity() != *initialized_capacity {
+    out.spare_capacity_mut().fill(MaybeUninit::new(0));
+    *initialized_capacity = out.capacity();
   }
-  json_escape_simd::escape_into(value, scratch);
+  json_escape_simd::escape_into(value, out);
 }
 
-fn write_string(out: &mut Vec<u8>, mut value: &str, scratch: &mut Vec<u8>) {
-  if value.len() <= ESCAPE_CHUNK_SIZE {
-    escape_into_scratch(value, scratch);
-    out.extend_from_slice(scratch);
-    return;
-  }
+fn write_quoted_string(out: &mut Vec<u8>, value: &str, initialized_capacity: &mut usize) {
+  let (first, mut rest) = value.split_at(value.floor_char_boundary(ESCAPE_CHUNK_SIZE));
+  escape_into_output(first, out, initialized_capacity);
 
-  out.push(b'"');
-  while !value.is_empty() {
-    let (chunk, rest) = value.split_at(value.floor_char_boundary(ESCAPE_CHUNK_SIZE));
-    escape_into_scratch(chunk, scratch);
-    out.extend_from_slice(&scratch[1..scratch.len() - 1]);
-    value = rest;
+  while !rest.is_empty() {
+    let (chunk, tail) = rest.split_at(rest.floor_char_boundary(ESCAPE_CHUNK_SIZE));
+
+    // Overlap the new opening quote with the last content byte of the
+    // previous chunk. Restore that byte after escaping to join the two
+    // quoted chunks in place.
+    let next = out.len() - 2;
+    let last_byte = out[next];
+    out.truncate(next);
+    escape_into_output(chunk, out, initialized_capacity);
+    out[next] = last_byte;
+
+    rest = tail;
   }
-  out.push(b'"');
 }
 
 fn write_array<T>(out: &mut Vec<u8>, items: &[T], mut write_item: impl FnMut(&mut Vec<u8>, &T)) {
@@ -423,23 +425,25 @@ impl SourceMap {
   /// Generate a source map as a JSON string.
   pub fn to_json(&self) -> String {
     let mut out = Vec::with_capacity(self.json_size_hint());
-    let mut scratch = Vec::new();
+    let mut initialized_capacity = 0;
+    let mut write_string =
+      |out: &mut Vec<u8>, value: &str| write_quoted_string(out, value, &mut initialized_capacity);
     let mut number = itoa::Buffer::new();
     out.extend_from_slice(b"{\"version\":");
     out.extend_from_slice(number.format(self.version).as_bytes());
     if let Some(file) = &self.file {
       out.extend_from_slice(b",\"file\":");
-      write_string(&mut out, file, &mut scratch);
+      write_string(&mut out, file);
     }
     out.extend_from_slice(b",\"sources\":");
     write_array(&mut out, self.sources(), |out, source| {
-      write_string(out, source, &mut scratch);
+      write_string(out, source);
     });
     if !is_all_none(&self.sources_content) {
       out.extend_from_slice(b",\"sourcesContent\":");
       write_array(&mut out, self.sources_content(), |out, content| {
         if let Some(content) = content {
-          write_string(out, content, &mut scratch);
+          write_string(out, content);
         } else {
           out.extend_from_slice(b"null");
         }
@@ -447,17 +451,17 @@ impl SourceMap {
     }
     out.extend_from_slice(b",\"names\":");
     write_array(&mut out, self.names(), |out, name| {
-      write_string(out, name, &mut scratch);
+      write_string(out, name);
     });
     out.extend_from_slice(b",\"mappings\":");
-    write_string(&mut out, self.mappings(), &mut scratch);
+    write_string(&mut out, self.mappings());
     if let Some(source_root) = self.source_root() {
       out.extend_from_slice(b",\"sourceRoot\":");
-      write_string(&mut out, source_root, &mut scratch);
+      write_string(&mut out, source_root);
     }
     if let Some(debug_id) = self.get_debug_id() {
       out.extend_from_slice(b",\"debugId\":");
-      write_string(&mut out, debug_id, &mut scratch);
+      write_string(&mut out, debug_id);
     }
     if let Some(ignore_list) = self.ignore_list() {
       out.extend_from_slice(b",\"ignoreList\":");
