@@ -77,10 +77,10 @@ pub struct ModuleFederationManifestPlugin {
 }
 impl ModuleFederationManifestPlugin {
   pub fn new(options: ModuleFederationManifestPluginOptions) -> Self {
-    Self::new_enhanced(options.into())
+    Self::with_options(options.into())
   }
 
-  pub fn new_enhanced(options: EnhancedModuleFederationManifestPluginOptions) -> Self {
+  pub fn with_options(options: EnhancedModuleFederationManifestPluginOptions) -> Self {
     Self::new_inner(options)
   }
 }

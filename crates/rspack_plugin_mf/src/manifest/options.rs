@@ -76,6 +76,7 @@ impl From<ModuleFederationManifestPluginOptions> for EnhancedModuleFederationMan
 
 /// Manifest expose metadata with an optional compilation layer.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct EnhancedManifestExposeOption {
   pub path: String,
   pub name: String,
@@ -83,6 +84,7 @@ pub struct EnhancedManifestExposeOption {
 }
 
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct EnhancedManifestSharedOption {
   pub name: String,
   pub version: Option<String>,
@@ -92,7 +94,9 @@ pub struct EnhancedManifestSharedOption {
   pub singleton: Option<bool>,
 }
 
+/// Start with `Default::default()` and set the fields the plugin needs.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct EnhancedModuleFederationManifestPluginOptions {
   pub name: Option<String>,
   pub global_name: Option<String>,
