@@ -1,6 +1,6 @@
 use std::slice::Iter;
 
-use crate::mappings::Token;
+use crate::Mapping;
 
 const COM: u8 = 0x40; // END_SEGMENT_BIT
 const SEM: u8 = COM | 0x01; // NEXT_LINE
@@ -58,7 +58,7 @@ impl<'a> MappingsDecoder<'a> {
 }
 
 impl Iterator for MappingsDecoder<'_> {
-  type Item = Token;
+  type Item = Mapping;
 
   fn next(&mut self) -> Option<Self::Item> {
     for c in &mut self.mappings_iter {
@@ -67,7 +67,7 @@ impl Iterator for MappingsDecoder<'_> {
         continue;
       }
       if (value & COM) != 0 {
-        let token = Token::from_vlq_fields(
+        let mapping = Mapping::from_vlq_fields(
           self.generated_line,
           self.current_data,
           self.current_data_pos,
@@ -79,8 +79,8 @@ impl Iterator for MappingsDecoder<'_> {
           self.generated_line += 1;
           self.current_data[0] = 0;
         }
-        if token.is_some() {
-          return token;
+        if mapping.is_some() {
+          return mapping;
         }
       } else if self.current_value_pos >= i64::BITS as usize {
         // An overlong VLQ invalidates this segment. Continue at its delimiter.
@@ -112,7 +112,7 @@ impl Iterator for MappingsDecoder<'_> {
     }
 
     // A mappings string can end immediately after the last segment.
-    Token::from_vlq_fields(
+    Mapping::from_vlq_fields(
       self.generated_line,
       self.current_data,
       std::mem::take(&mut self.current_data_pos),

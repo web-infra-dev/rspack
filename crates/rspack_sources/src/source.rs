@@ -14,7 +14,7 @@ use simd_json::{BorrowedValue, ErrorType, prelude::*};
 use triomphe::ThinArc;
 
 use crate::{
-  CachedSource, ConcatSource, RawBufferSource, ReplaceSource, Result,
+  CachedSource, ConcatSource, Mapping, RawBufferSource, ReplaceSource, Result,
   helpers::{Chunks, StreamChunks, decode_mappings},
   mappings::{Mappings, MappingsBuilder},
 };
@@ -536,7 +536,7 @@ impl SourceMap {
   pub fn decoded_mappings(&self) -> impl Iterator<Item = Mapping> + '_ {
     decode_mappings(self)
   }
-  /// Encode the mappings as a VLQ string.
+  /// Encode the mappings as a VLQ string, ending at the last segment.
   pub fn mappings(&self) -> String {
     self.mappings.encode()
   }
@@ -1035,17 +1035,6 @@ fn optional_u32_array_field(
   Ok(Some(items))
 }
 
-/// Represent a [Mapping] information of source map.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Mapping {
-  /// Generated line.
-  pub generated_line: u32,
-  /// Generated column.
-  pub generated_column: u32,
-  /// Original position information.
-  pub original: Option<OriginalLocation>,
-}
-
 /// Represent original position information of a [Mapping].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct OriginalLocation {
@@ -1069,16 +1058,16 @@ macro_rules! m {
     let ol: i64 = $ol;
     let oc: i64 = $oc;
     let ni: i64 = $ni;
-    $crate::Mapping {
-      generated_line: gl as u32,
-      generated_column: gc as u32,
-      original: (si >= 0).then(|| $crate::OriginalLocation {
+    $crate::Mapping::new(
+      gl as u32,
+      gc as u32,
+      (si >= 0).then(|| $crate::OriginalLocation {
         source_index: si as u32,
         original_line: ol as u32,
         original_column: oc as u32,
         name_index: (ni >= 0).then(|| ni as u32),
       }),
-    }
+    )
   }};
 }
 
@@ -1142,7 +1131,7 @@ mod tests {
     RawBufferSource::from("a".as_bytes()).hash(&mut state);
     (&RawStringSource::from("h") as &dyn Source).hash(&mut state);
     ReplaceSource::new(RawStringSource::from("i").boxed()).hash(&mut state);
-    assert_eq!(format!("{:x}", state.finish()), "3631c17a524cf810");
+    assert_eq!(format!("{:x}", state.finish()), "d15d7c897ea65fa");
   }
 
   #[test]
@@ -1166,7 +1155,7 @@ mod tests {
       SourceMapSource::new(WithoutOriginalOptions {
         value: "c",
         name: "",
-        source_map: SourceMap::from_json("{\"mappings\": \";\"}".to_string()).unwrap(),
+        source_map: SourceMap::from_json("{\"mappings\": \"\"}".to_string()).unwrap(),
       })
     );
     assert_eq!(

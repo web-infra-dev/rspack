@@ -44,11 +44,12 @@ pub use content::{source_content_eq, update_content_hash};
 pub use dev_tool_code_source::DevToolCodeSource;
 pub use dev_tool_map_source::DevToolMapSource;
 pub use error::{Error, Result};
+pub use mappings::Mapping;
 pub use original_source::OriginalSource;
 pub use raw_source::{RawBufferSource, RawStringSource};
 pub use replace_source::{ReplaceSource, Replacement, ReplacementEnforce};
 pub use source::{
-  BoxSource, MapOptions, Mapping, OriginalLocation, Source, SourceExt, SourceMap, SourceValue,
+  BoxSource, MapOptions, OriginalLocation, Source, SourceExt, SourceMap, SourceValue,
   is_buffer_source,
 };
 pub use source_map_source::{SourceMapSource, SourceMapSourceOptions, WithoutOriginalOptions};

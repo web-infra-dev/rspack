@@ -189,16 +189,16 @@ fn build_rspack_source_map(
     }
 
     if pos == BytePos(u32::MAX) {
-      return Some(Mapping {
-        generated_line: lc.line + 1,
-        generated_column: lc.col,
-        original: Some(OriginalLocation {
+      return Some(Mapping::new(
+        lc.line + 1,
+        lc.col,
+        Some(OriginalLocation {
           source_index: cur_src_id,
           original_line: 1,
           original_column: 0,
           name_index: None,
         }),
-      });
+      ));
     }
 
     let file = match cur_file {
@@ -239,16 +239,16 @@ fn build_rspack_source_map(
       .map(|name| builder.add_name(name));
 
     prev_dst_line = lc.line;
-    Some(Mapping {
-      generated_line: lc.line + 1,
-      generated_column: lc.col,
-      original: Some(OriginalLocation {
+    Some(Mapping::new(
+      lc.line + 1,
+      lc.col,
+      Some(OriginalLocation {
         source_index: cur_src_id,
         original_line,
         original_column,
         name_index,
       }),
-    })
+    ))
   });
 
   let map = SourceMap::from_mappings(mappings, Vec::new(), Vec::new(), Vec::new());

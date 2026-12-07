@@ -9,10 +9,9 @@ use bytes_str::BytesStr;
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::{
-  BoxSource, MapOptions, RawStringSource, Source, SourceExt, SourceMap, SourceValue,
+  BoxSource, MapOptions, Mapping, RawStringSource, Source, SourceExt, SourceMap, SourceValue,
   helpers::{Chunks, GeneratedInfo, StreamChunks, get_map},
   linear_map::LinearMap,
-  source::{Mapping, OriginalLocation},
 };
 
 /// Concatenate multiple [Source]s to a single [Source].
@@ -299,74 +298,29 @@ impl<'source> Chunks<'source> for ConcatSourceChunks<'source> {
             if mapping.generated_line != 1 || mapping.generated_column != 0 {
               on_chunk(
                 None,
-                Mapping {
-                  generated_line: current_line_offset + 1,
-                  generated_column: current_column_offset,
-                  original: None,
-                },
+                Mapping::unmapped(current_line_offset + 1, current_column_offset),
               );
             }
             need_to_close_mapping = false;
           }
-          let result_source_index = mapping.original.as_ref().and_then(|original| {
-            source_index_mapping
+          let original = mapping.original().and_then(|mut original| {
+            original.source_index = source_index_mapping
               .borrow()
               .get(&original.source_index)
-              .copied()
+              .copied()?;
+            original.name_index = original
+              .name_index
+              .and_then(|name_index| name_index_mapping.borrow().get(&name_index).copied());
+            Some(original)
           });
-          let result_name_index = mapping
-            .original
-            .as_ref()
-            .and_then(|original| original.name_index)
-            .and_then(|name_index| name_index_mapping.borrow().get(&name_index).copied());
-          last_mapping_line = if result_source_index.is_none() {
-            0
-          } else {
+          last_mapping_line = if original.is_some() {
             mapping.generated_line
-          };
-          if options.final_source {
-            if let (Some(result_source_index), Some(original)) =
-              (result_source_index, &mapping.original)
-            {
-              on_chunk(
-                None,
-                Mapping {
-                  generated_line: line,
-                  generated_column: column,
-                  original: Some(OriginalLocation {
-                    source_index: result_source_index,
-                    original_line: original.original_line,
-                    original_column: original.original_column,
-                    name_index: result_name_index,
-                  }),
-                },
-              );
-            }
-          } else if let (Some(result_source_index), Some(original)) =
-            (result_source_index, &mapping.original)
-          {
-            on_chunk(
-              chunk,
-              Mapping {
-                generated_line: line,
-                generated_column: column,
-                original: Some(OriginalLocation {
-                  source_index: result_source_index,
-                  original_line: original.original_line,
-                  original_column: original.original_column,
-                  name_index: result_name_index,
-                }),
-              },
-            );
           } else {
-            on_chunk(
-              chunk,
-              Mapping {
-                generated_line: line,
-                generated_column: column,
-                original: None,
-              },
-            );
+            0
+          };
+          if !options.final_source || original.is_some() {
+            let chunk = if options.final_source { None } else { chunk };
+            on_chunk(chunk, Mapping::new(line, column, original));
           }
         },
         &mut |i, source, source_content| {
@@ -397,11 +351,7 @@ impl<'source> Chunks<'source> for ConcatSourceChunks<'source> {
       if need_to_close_mapping && (generated_line != 1 || generated_column != 0) {
         on_chunk(
           None,
-          Mapping {
-            generated_line: current_line_offset + 1,
-            generated_column: current_column_offset,
-            original: None,
-          },
+          Mapping::unmapped(current_line_offset + 1, current_column_offset),
         );
         need_to_close_mapping = false;
       }

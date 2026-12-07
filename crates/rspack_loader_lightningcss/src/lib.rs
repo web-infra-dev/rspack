@@ -281,16 +281,16 @@ impl LightningCssLoader {
     if let Some(parcel_source_map) = parcel_source_map {
       let mappings = parcel_source_map.get_mappings().into_iter().map(|mapping| {
         // Parcel source map uses 0-based line numbers, while Rspack source map uses 1-based
-        Mapping {
-          generated_line: mapping.generated_line + 1,
-          generated_column: mapping.generated_column,
-          original: mapping.original.map(|original| OriginalLocation {
+        Mapping::new(
+          mapping.generated_line + 1,
+          mapping.generated_column,
+          mapping.original.map(|original| OriginalLocation {
             source_index: original.source,
             original_line: original.original_line + 1,
             original_column: original.original_column,
             name_index: original.name,
           }),
-        }
+        )
       });
 
       let mut posix_context = loader_context

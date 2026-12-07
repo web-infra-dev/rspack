@@ -110,7 +110,7 @@ impl FullMappingsEncoder {
   fn encode(&mut self, mapping: &Mapping) {
     if self.active_mapping && self.current_line == mapping.generated_line {
       // A mapping is still active
-      if mapping.original.as_ref().is_some_and(|original| {
+      if mapping.original().is_some_and(|original| {
         original.source_index == self.current_source_index
           && original.original_line == self.current_original_line
           && original.original_column == self.current_original_column
@@ -120,14 +120,14 @@ impl FullMappingsEncoder {
         // avoid repeating the same original mapping
         return;
       }
-      if mapping.original.is_none() && mapping.generated_column == self.current_column {
+      if !mapping.has_original() && mapping.generated_column == self.current_column {
         // avoid shadowing the active mapping with a generated-only mapping
         // at the same position, consumers would resolve it to nothing
         return;
       }
     } else {
       // No mapping is active
-      if mapping.original.is_none() {
+      if !mapping.has_original() {
         // avoid writing unnecessary generated mappings
         return;
       }
@@ -156,7 +156,7 @@ impl FullMappingsEncoder {
       self.current_column,
     );
     self.current_column = mapping.generated_column;
-    if let Some(original) = &mapping.original {
+    if let Some(original) = mapping.original() {
       self.active_mapping = true;
       if original.source_index == self.current_source_index {
         self.mappings.push(b'A');
@@ -200,10 +200,6 @@ impl FullMappingsEncoder {
     }
   }
 
-  pub(crate) fn append_empty_lines(&mut self, count: usize) {
-    self.mappings.extend(std::iter::repeat_n(b';', count));
-  }
-
   pub(crate) fn hash_output(&mut self, state: &mut impl std::hash::Hasher) {
     state.write(&self.mappings);
     self.mappings.clear();
@@ -242,7 +238,7 @@ impl LinesOnlyMappingsEncoder {
 impl LinesOnlyMappingsEncoder {
   #[inline(always)]
   fn encode(&mut self, mapping: &Mapping) {
-    if let Some(original) = &mapping.original {
+    if let Some(original) = mapping.original() {
       if self.last_written_line == mapping.generated_line {
         // avoid writing multiple original mappings per line
         return;

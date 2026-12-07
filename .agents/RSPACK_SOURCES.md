@@ -126,8 +126,9 @@ For every implementation:
 - `on_source(index, name, content)` for local source-table entries;
 - `on_name(index, name)` for local name-table entries.
 
-`Mapping` uses one-based lines and zero-based UTF-16 columns. The generated span can be `None` when
-only mapping metadata is needed, and a mapping can have no original location.
+`Mapping` uses one-based lines and zero-based UTF-16 columns. Construct it with `Mapping::new` or
+`Mapping::unmapped` and read the optional original location with `original()`. The generated span
+can be `None` when only mapping metadata is needed.
 
 `MapOptions` selects four specialized paths:
 
@@ -201,10 +202,11 @@ to the scalar's starting byte.
 Source maps mainly come from parsed JSON or a `Source` graph. `SourceMap` owns UTF-8
 `bytes_str::BytesStr` fields independently of those inputs:
 
-- Native and imported maps share an array of 24-byte tokens with absolute coordinates and
-  source/name indices. Imported VLQ is decoded up front. The Rust `mappings()` accessor returns an
+- Native and imported maps share an array of 24-byte `Mapping` values with absolute coordinates and
+  source/name indices. Imported VLQ is decoded up front, and serialization ends at the last
+  segment. The Rust `mappings()` accessor returns an
   owned encoding, and JSON serialization encodes on demand. External `.map` assets keep the
-  encoded field for borrowed rope reads and release their token array. `CachedSource` retains
+  encoded field for borrowed rope reads and release their mapping array. `CachedSource` retains
   maps collected for output and composition so later reads can reuse them.
 
 - `from_bytes` parses the input Vec mutably, then transfers it to `Bytes::from_owner` while
@@ -282,8 +284,8 @@ Important implementation details:
   `sourcesContent`. `source()`, `buffer()`, and successful `to_writer()` calls cache only the
   serialized byte length, so a later `size()` need not serialize the map again.
   Rope APIs expose borrowed JSON fragments. Hashing and scanning bare maps use the SIMD writer.
-  Persistent cache stores token arrays for calculation maps and encoded mappings for emitted
-  JSON assets. For external `noSources` maps, detach remaining metadata so it cannot keep
+  Persistent cache stores arrays of `Mapping` values for calculation maps and encoded mappings
+  for emitted JSON assets. For external `noSources` maps, detach remaining metadata so it cannot keep
   removed source contents alive.
 - RCH scans the two devtool outputs (also behind ReplaceSource/CachedSource) with the bounded
   streaming matcher. Unchanged assets keep their source graph. Changed code, comments and map

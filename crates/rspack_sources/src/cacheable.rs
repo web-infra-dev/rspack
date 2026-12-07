@@ -16,7 +16,7 @@ use crate::{
   BoxSource, CachedSource, ConcatSource, DevToolCodeSource, DevToolMapSource, OriginalSource,
   RawBufferSource, RawStringSource, ReplaceSource, ReplacementEnforce, Source, SourceExt,
   SourceMap, SourceMapSource, SourceMapSourceOptions,
-  mappings::{Mappings, Token, TokenSlice},
+  mappings::{Mapping, MappingSlice, Mappings},
   source::shared_slice,
 };
 
@@ -32,9 +32,8 @@ pub struct CacheableSourceMap {
   sources_content: Vec<Option<BytesStr>>,
   #[rkyv(with = Map<AsStr>)]
   names: Vec<BytesStr>,
-  #[rkyv(with = Map<AsTokenSlice>)]
-  mappings: Option<TokenSlice>,
-  trailing_lines: usize,
+  #[rkyv(with = Map<AsMappingSlice>)]
+  mappings: Option<MappingSlice>,
   #[rkyv(with = Map<AsStr>)]
   source_root: Option<BytesStr>,
   #[rkyv(with = Map<AsStr>)]
@@ -49,40 +48,41 @@ pub struct CacheableDevToolMap {
   mappings: BytesStr,
 }
 
-// Archive the token array directly, sharing it until the cache writer runs.
-struct AsTokenSlice;
+// Archive the mapping array directly, sharing it until the cache writer runs.
+struct AsMappingSlice;
 
-impl ArchiveWith<TokenSlice> for AsTokenSlice {
-  type Archived = ArchivedVec<<Token as Archive>::Archived>;
+impl ArchiveWith<MappingSlice> for AsMappingSlice {
+  type Archived = ArchivedVec<<Mapping as Archive>::Archived>;
   type Resolver = VecResolver;
 
-  fn resolve_with(field: &TokenSlice, resolver: Self::Resolver, out: Place<Self::Archived>) {
+  fn resolve_with(field: &MappingSlice, resolver: Self::Resolver, out: Place<Self::Archived>) {
     ArchivedVec::resolve_from_len(field.slice.len(), resolver, out);
   }
 }
 
-impl<S> SerializeWith<TokenSlice, S> for AsTokenSlice
+impl<S> SerializeWith<MappingSlice, S> for AsMappingSlice
 where
   S: Writer + Allocator + Fallible + ?Sized,
 {
-  fn serialize_with(field: &TokenSlice, serializer: &mut S) -> Result<Self::Resolver, S::Error> {
+  fn serialize_with(field: &MappingSlice, serializer: &mut S) -> Result<Self::Resolver, S::Error> {
     ArchivedVec::serialize_from_slice(&field.slice, serializer)
   }
 }
 
-impl<D> DeserializeWith<ArchivedVec<<Token as Archive>::Archived>, TokenSlice, D> for AsTokenSlice
+impl<D> DeserializeWith<ArchivedVec<<Mapping as Archive>::Archived>, MappingSlice, D>
+  for AsMappingSlice
 where
   D: Fallible + ?Sized,
 {
   fn deserialize_with(
-    field: &ArchivedVec<<Token as Archive>::Archived>,
+    field: &ArchivedVec<<Mapping as Archive>::Archived>,
     _: &mut D,
-  ) -> Result<TokenSlice, D::Error> {
+  ) -> Result<MappingSlice, D::Error> {
     Ok(ThinArc::from_header_and_iter(
       Default::default(),
       field
         .iter()
-        .map(|token| rkyv::deserialize::<Token, Infallible>(token).always_ok()),
+        .map(|mapping| rkyv::deserialize::<Mapping, Infallible>(mapping).always_ok()),
     ))
   }
 }
@@ -123,8 +123,7 @@ impl From<&SourceMap> for CacheableSourceMap {
       sources: map.sources().to_vec(),
       sources_content: map.sources_content().to_vec(),
       names: map.names().to_vec(),
-      mappings: map.mappings.tokens.clone(),
-      trailing_lines: map.mappings.trailing_lines,
+      mappings: map.mappings.entries.clone(),
       source_root: map.source_root.clone(),
       debug_id: map.debug_id.clone(),
       ignore_list: map.ignore_list().map(<[u32]>::to_vec),
@@ -141,8 +140,7 @@ impl From<CacheableSourceMap> for SourceMap {
       sources_content: shared_slice(map.sources_content.into_iter()),
       names: shared_slice(map.names.into_iter()),
       mappings: Mappings {
-        tokens: map.mappings,
-        trailing_lines: map.trailing_lines,
+        entries: map.mappings,
       },
       source_root: map.source_root,
       debug_id: map.debug_id,

@@ -8,12 +8,11 @@ use bytes_str::BytesStr;
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::{
-  MapOptions, SourceMap,
+  MapOptions, Mapping, OriginalLocation, SourceMap,
   encoder::create_encoder,
   line_index::LineIndex,
   linear_map::LinearMap,
-  mappings::{MappingsBuilder, TokenLookupTable},
-  source::{Mapping, OriginalLocation},
+  mappings::{MappingLookupTable, MappingsBuilder},
   source_content_lines::SourceContentLines,
 };
 
@@ -444,14 +443,7 @@ pub fn stream_chunks_of_raw_source<'chunk>(
   let mut line = 1;
   let mut last_line = None;
   for l in split_into_lines(source.as_str()) {
-    on_chunk(
-      Some(source.subspan(l)),
-      Mapping {
-        generated_line: line,
-        generated_column: 0,
-        original: None,
-      },
-    );
+    on_chunk(Some(source.subspan(l)), Mapping::unmapped(line, 0));
     line += 1;
     last_line = Some(l);
   }
@@ -493,14 +485,7 @@ pub(crate) fn stream_chunks_of_raw_rope<'a>(
   source.rope(&mut |chunk| {
     for text in split_into_lines(chunk) {
       if !options.final_source {
-        on_chunk(
-          Some(TextSpan::new(text)),
-          Mapping {
-            generated_line: line,
-            generated_column: column,
-            original: None,
-          },
-        );
+        on_chunk(Some(TextSpan::new(text)), Mapping::unmapped(line, column));
       }
       if text.ends_with('\n') {
         line += 1;
@@ -602,25 +587,11 @@ fn stream_chunks_of_source_map_final<'chunk, 'source>(
     {
       return;
     }
-    if let Some(original) = mapping.original {
-      on_chunk(
-        None,
-        Mapping {
-          generated_line: mapping.generated_line,
-          generated_column: mapping.generated_column,
-          original: Some(original),
-        },
-      );
+    if mapping.has_original() {
+      on_chunk(None, mapping);
       mapping_active_line = mapping.generated_line;
     } else if mapping_active_line == mapping.generated_line {
-      on_chunk(
-        None,
-        Mapping {
-          generated_line: mapping.generated_line,
-          generated_column: mapping.generated_column,
-          original: None,
-        },
-      );
+      on_chunk(None, mapping);
     }
   };
   for mapping in source_map.decoded_mappings() {
@@ -693,11 +664,7 @@ fn stream_chunks_of_source_map_full<'chunk>(
       if !chunk.is_empty() {
         on_chunk(
           Some(source.subspan(chunk)),
-          Mapping {
-            generated_line: mapping_line,
-            generated_column: mapping_column,
-            original: active_mapping_original,
-          },
+          Mapping::new(mapping_line, mapping_column, active_mapping_original),
         )
       }
       mapping_active = false;
@@ -707,11 +674,7 @@ fn stream_chunks_of_source_map_full<'chunk>(
         let chunk = line.substring(current_generated_column as usize, usize::MAX);
         on_chunk(
           Some(source.subspan(chunk)),
-          Mapping {
-            generated_line: current_generated_line,
-            generated_column: current_generated_column,
-            original: None,
-          },
+          Mapping::unmapped(current_generated_line, current_generated_column),
         );
       }
       current_generated_line += 1;
@@ -723,11 +686,7 @@ fn stream_chunks_of_source_map_full<'chunk>(
         let chunk = line.line;
         on_chunk(
           Some(source.subspan(chunk)),
-          Mapping {
-            generated_line: current_generated_line,
-            generated_column: 0,
-            original: None,
-          },
+          Mapping::unmapped(current_generated_line, 0),
         );
       }
       current_generated_line += 1;
@@ -741,16 +700,12 @@ fn stream_chunks_of_source_map_full<'chunk>(
         );
         on_chunk(
           Some(source.subspan(chunk)),
-          Mapping {
-            generated_line: current_generated_line,
-            generated_column: current_generated_column,
-            original: None,
-          },
+          Mapping::unmapped(current_generated_line, current_generated_column),
         )
       }
       current_generated_column = mapping.generated_column;
     }
-    if let Some(original) = mapping.original.filter(|_| {
+    if let Some(original) = mapping.original().filter(|_| {
       mapping.generated_line < final_line
         || (mapping.generated_line == final_line && mapping.generated_column < final_column)
     }) {
@@ -762,11 +717,7 @@ fn stream_chunks_of_source_map_full<'chunk>(
   for mapping in source_map.decoded_mappings() {
     on_mapping(mapping);
   }
-  on_mapping(Mapping {
-    generated_line: final_line,
-    generated_column: final_column,
-    original: None,
-  });
+  on_mapping(Mapping::unmapped(final_line, final_column));
   GeneratedInfo {
     generated_line: final_line,
     generated_column: final_column,
@@ -802,11 +753,12 @@ fn stream_chunks_of_source_map_lines_final<'chunk, 'source>(
   let mut current_generated_line = 1;
 
   let mut on_mapping = |mut mapping: Mapping| {
-    if let Some(original) = mapping.original.as_mut().filter(|_| {
-      current_generated_line <= mapping.generated_line && mapping.generated_line <= final_line
-    }) {
+    if mapping.has_original()
+      && current_generated_line <= mapping.generated_line
+      && mapping.generated_line <= final_line
+    {
       mapping.generated_column = 0;
-      original.name_index = None;
+      mapping.clear_name();
       current_generated_line = mapping.generated_line + 1;
       on_chunk(None, mapping);
     }
@@ -840,7 +792,7 @@ fn stream_chunks_of_source_map_lines_full<'chunk>(
   }
   let mut current_generated_line = 1;
   let mut on_mapping = |mut mapping: Mapping| {
-    if mapping.original.is_none()
+    if !mapping.has_original()
       || mapping.generated_line < current_generated_line
       || mapping.generated_line as usize > lines.len()
     {
@@ -851,26 +803,16 @@ fn stream_chunks_of_source_map_lines_full<'chunk>(
         let chunk = &lines[current_generated_line as usize - 1];
         on_chunk(
           Some(source.subspan(chunk)),
-          Mapping {
-            generated_line: current_generated_line,
-            generated_column: 0,
-            original: None,
-          },
+          Mapping::unmapped(current_generated_line, 0),
         );
       }
       current_generated_line += 1;
     }
-    if let Some(original) = mapping
-      .original
-      .as_mut()
-      .filter(|_| mapping.generated_line as usize <= lines.len())
-    {
-      let chunk = &lines[current_generated_line as usize - 1];
-      mapping.generated_column = 0;
-      original.name_index = None;
-      on_chunk(Some(source.subspan(chunk)), mapping);
-      current_generated_line += 1;
-    }
+    let chunk = &lines[current_generated_line as usize - 1];
+    mapping.generated_column = 0;
+    mapping.clear_name();
+    on_chunk(Some(source.subspan(chunk)), mapping);
+    current_generated_line += 1;
   };
   for mapping in source_map.decoded_mappings() {
     on_mapping(mapping);
@@ -879,11 +821,7 @@ fn stream_chunks_of_source_map_lines_full<'chunk>(
     let chunk = &lines[current_generated_line as usize - 1];
     on_chunk(
       Some(source.subspan(chunk)),
-      Mapping {
-        generated_line: current_generated_line,
-        generated_column: 0,
-        original: None,
-      },
+      Mapping::unmapped(current_generated_line, 0),
     );
     current_generated_line += 1;
   }
@@ -906,13 +844,12 @@ fn stream_chunks_of_source_map_lines_full<'chunk>(
 }
 
 struct InnerMapping<'a> {
-  column: u32,
-  original: Option<OriginalLocation>,
+  mapping: Mapping,
   chunk: &'a str,
 }
 
 enum InnerLookup<'a> {
-  Tokens(TokenLookupTable<'a>),
+  Indexed(MappingLookupTable<'a>),
   Lines(Vec<Vec<InnerMapping<'a>>>),
 }
 
@@ -955,12 +892,16 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
     let line = u32::try_from(line).ok()?;
     let column = u32::try_from(column).ok()?;
     match &*inner_lookup.borrow() {
-      InnerLookup::Tokens(table) => table.lookup(line, column),
+      InnerLookup::Indexed(table) => table.lookup(line, column),
       InnerLookup::Lines(lines) => {
         let mappings = lines.get(line.checked_sub(1)? as usize)?;
-        let index = mappings.partition_point(|mapping| mapping.column <= column);
-        let mapping = &mappings[index.checked_sub(1)?];
-        Some((mapping.column, mapping.original?, mapping.chunk))
+        let index = mappings.partition_point(|entry| entry.mapping.generated_column <= column);
+        let entry = &mappings[index.checked_sub(1)?];
+        Some((
+          entry.mapping.generated_column,
+          entry.mapping.original()?,
+          entry.chunk,
+        ))
       }
     }
   };
@@ -970,21 +911,11 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
     TextSpan::new(source),
     source_map,
     &mut |chunk, mapping| {
-      let source_index = mapping
-        .original
-        .as_ref()
-        .map_or(-1, |o| o.source_index as i64);
-      let original_line = mapping
-        .original
-        .as_ref()
-        .map_or(-1, |o| o.original_line as i64);
-      let original_column = mapping
-        .original
-        .as_ref()
-        .map_or(-1, |o| o.original_column as i64);
-      let name_index = mapping
-        .original
-        .as_ref()
+      let original = mapping.original();
+      let source_index = original.map_or(-1, |o| o.source_index as i64);
+      let original_line = original.map_or(-1, |o| o.original_line as i64);
+      let original_column = original.map_or(-1, |o| o.original_column as i64);
+      let name_index = original
         .and_then(|o| o.name_index)
         .map(|i| i as i64)
         .unwrap_or(-1);
@@ -1140,16 +1071,16 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
           }
           on_chunk(
             chunk,
-            Mapping {
-              generated_line: mapping.generated_line,
-              generated_column: mapping.generated_column,
-              original: (source_index >= 0).then_some(OriginalLocation {
+            Mapping::new(
+              mapping.generated_line,
+              mapping.generated_column,
+              (source_index >= 0).then_some(OriginalLocation {
                 source_index: source_index as u32,
                 original_line: inner_original_line as u32,
                 original_column: inner_original_column as u32,
                 name_index: (final_name_index >= 0).then_some(final_name_index as u32),
               }),
-            },
+            ),
           );
           return;
         }
@@ -1158,11 +1089,7 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
         if remove_inner_source {
           on_chunk(
             chunk,
-            Mapping {
-              generated_line: mapping.generated_line,
-              generated_column: mapping.generated_column,
-              original: None,
-            },
+            Mapping::unmapped(mapping.generated_line, mapping.generated_column),
           );
           return;
         } else {
@@ -1195,11 +1122,7 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
         // no source, so we make it a generated chunk
         on_chunk(
           chunk,
-          Mapping {
-            generated_line: mapping.generated_line,
-            generated_column: mapping.generated_column,
-            original: None,
-          },
+          Mapping::unmapped(mapping.generated_line, mapping.generated_column),
         );
       } else {
         // Pass through the chunk with mapping
@@ -1226,16 +1149,16 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
         }
         on_chunk(
           chunk,
-          Mapping {
-            generated_line: mapping.generated_line,
-            generated_column: mapping.generated_column,
-            original: (final_source_index >= 0).then_some(OriginalLocation {
+          Mapping::new(
+            mapping.generated_line,
+            mapping.generated_column,
+            (final_source_index >= 0).then_some(OriginalLocation {
               source_index: final_source_index as u32,
               original_line: original_line as u32,
               original_column: original_column as u32,
               name_index: (final_name_index >= 0).then_some(final_name_index as u32),
             }),
-          },
+          ),
         );
       }
     },
@@ -1275,7 +1198,7 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
           && options.columns
           && source_map.sources().len() == 1
           && let Some(table) =
-            TokenLookupTable::new(source_content.as_str(), &inner_source_map.mappings)
+            MappingLookupTable::new(source_content.as_str(), &inner_source_map.mappings)
         {
           for (i, source) in inner_source_map.sources().iter().enumerate() {
             on_inner_source(
@@ -1287,7 +1210,7 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
           for (i, name) in inner_source_map.names().iter().enumerate() {
             on_inner_name(i as u32, name);
           }
-          *inner_lookup.borrow_mut() = InnerLookup::Tokens(table);
+          *inner_lookup.borrow_mut() = InnerLookup::Indexed(table);
           return;
         }
         let mut map_lines = Vec::new();
@@ -1304,8 +1227,7 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
               map_lines.resize_with(line + 1, Vec::new);
             }
             map_lines[line].push(InnerMapping {
-              column: mapping.generated_column,
-              original: mapping.original,
+              mapping,
               // final_source is false, so every callback includes a chunk.
               chunk: chunk.unwrap().as_str(),
             });
@@ -1438,211 +1360,211 @@ mod tests {
       vec![
         (
           "var ",
-          Mapping {
-            generated_line: 1,
-            generated_column: 0,
-            original: Some(OriginalLocation {
+          Mapping::new(
+            1,
+            0,
+            Some(OriginalLocation {
               source_index: 0,
               original_line: 1,
               original_column: 0,
               name_index: None
-            })
-          }
+            }),
+          )
         ),
         (
           "i18n = ",
-          Mapping {
-            generated_line: 1,
-            generated_column: 4,
-            original: Some(OriginalLocation {
+          Mapping::new(
+            1,
+            4,
+            Some(OriginalLocation {
               source_index: 0,
               original_line: 1,
               original_column: 4,
               name_index: Some(0)
-            })
-          }
+            }),
+          )
         ),
         (
           "JSON.",
-          Mapping {
-            generated_line: 1,
-            generated_column: 11,
-            original: Some(OriginalLocation {
+          Mapping::new(
+            1,
+            11,
+            Some(OriginalLocation {
               source_index: 0,
               original_line: 1,
               original_column: 11,
               name_index: Some(1)
-            })
-          }
+            }),
+          )
         ),
         (
           "parse",
-          Mapping {
-            generated_line: 1,
-            generated_column: 16,
-            original: Some(OriginalLocation {
+          Mapping::new(
+            1,
+            16,
+            Some(OriginalLocation {
               source_index: 0,
               original_line: 1,
               original_column: 16,
               name_index: None
-            })
-          }
+            }),
+          )
         ),
         (
           "(",
-          Mapping {
-            generated_line: 1,
-            generated_column: 21,
-            original: Some(OriginalLocation {
+          Mapping::new(
+            1,
+            21,
+            Some(OriginalLocation {
               source_index: 0,
               original_line: 1,
               original_column: 21,
               name_index: None
-            })
-          }
+            }),
+          )
         ),
         (
           "'{\"魑魅魍魉\":{\"en-US\":\"Evil spirits\",\"zh-CN\":\"魑魅魍魉\"}}');\n",
-          Mapping {
-            generated_line: 1,
-            generated_column: 22,
-            original: Some(OriginalLocation {
+          Mapping::new(
+            1,
+            22,
+            Some(OriginalLocation {
               source_index: 0,
               original_line: 1,
               original_column: 22,
               name_index: None
-            })
-          }
+            }),
+          )
         ),
         (
           "var ",
-          Mapping {
-            generated_line: 2,
-            generated_column: 0,
-            original: Some(OriginalLocation {
+          Mapping::new(
+            2,
+            0,
+            Some(OriginalLocation {
               source_index: 0,
               original_line: 2,
               original_column: 0,
               name_index: None
-            })
-          }
+            }),
+          )
         ),
         (
           "__webpack_exports___ = ",
-          Mapping {
-            generated_line: 2,
-            generated_column: 4,
-            original: Some(OriginalLocation {
+          Mapping::new(
+            2,
+            4,
+            Some(OriginalLocation {
               source_index: 0,
               original_line: 2,
               original_column: 4,
               name_index: Some(2)
-            })
-          }
+            }),
+          )
         ),
         (
           "i18n",
-          Mapping {
-            generated_line: 2,
-            generated_column: 27,
-            original: Some(OriginalLocation {
+          Mapping::new(
+            2,
+            27,
+            Some(OriginalLocation {
               source_index: 0,
               original_line: 2,
               original_column: 27,
               name_index: Some(0)
-            })
-          }
+            }),
+          )
         ),
         (
           "[",
-          Mapping {
-            generated_line: 2,
-            generated_column: 31,
-            original: Some(OriginalLocation {
+          Mapping::new(
+            2,
+            31,
+            Some(OriginalLocation {
               source_index: 0,
               original_line: 2,
               original_column: 31,
               name_index: None
-            })
-          }
+            }),
+          )
         ),
         (
           "\"魑魅魍魉\"]",
-          Mapping {
-            generated_line: 2,
-            generated_column: 32,
-            original: Some(OriginalLocation {
+          Mapping::new(
+            2,
+            32,
+            Some(OriginalLocation {
               source_index: 0,
               original_line: 2,
               original_column: 32,
               name_index: None
-            })
-          }
+            }),
+          )
         ),
         (
           ";\n",
-          Mapping {
-            generated_line: 2,
-            generated_column: 39,
-            original: Some(OriginalLocation {
+          Mapping::new(
+            2,
+            39,
+            Some(OriginalLocation {
               source_index: 0,
               original_line: 2,
               original_column: 39,
               name_index: None
-            })
-          }
+            }),
+          )
         ),
         (
           "export { ",
-          Mapping {
-            generated_line: 3,
-            generated_column: 0,
-            original: Some(OriginalLocation {
+          Mapping::new(
+            3,
+            0,
+            Some(OriginalLocation {
               source_index: 0,
               original_line: 3,
               original_column: 0,
               name_index: None
-            })
-          }
+            }),
+          )
         ),
         (
           "__webpack_exports___ as ",
-          Mapping {
-            generated_line: 3,
-            generated_column: 9,
-            original: Some(OriginalLocation {
+          Mapping::new(
+            3,
+            9,
+            Some(OriginalLocation {
               source_index: 0,
               original_line: 3,
               original_column: 9,
               name_index: Some(2)
-            })
-          }
+            }),
+          )
         ),
         (
           "魑魅魍魉",
-          Mapping {
-            generated_line: 3,
-            generated_column: 33,
-            original: Some(OriginalLocation {
+          Mapping::new(
+            3,
+            33,
+            Some(OriginalLocation {
               source_index: 0,
               original_line: 3,
               original_column: 33,
               name_index: Some(3)
-            })
-          }
+            }),
+          )
         ),
         (
           " };",
-          Mapping {
-            generated_line: 3,
-            generated_column: 37,
-            original: Some(OriginalLocation {
+          Mapping::new(
+            3,
+            37,
+            Some(OriginalLocation {
               source_index: 0,
               original_line: 3,
               original_column: 37,
               name_index: None
-            })
-          }
+            }),
+          )
         )
       ]
     );

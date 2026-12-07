@@ -7,111 +7,172 @@ use triomphe::ThinArc;
 use twox_hash::XxHash64;
 
 use crate::{
-  Mapping, OriginalLocation,
+  OriginalLocation,
   decoder::MappingsDecoder,
   encoder::{FullMappingsEncoder, MappingsEncoder, create_encoder},
   line_index::LineIndex,
 };
 
-pub(crate) type TokenSlice = ThinArc<OnceLock<u64>, Token>;
+pub(crate) type MappingSlice = ThinArc<OnceLock<u64>, Mapping>;
 
 #[derive(Clone, Default)]
 pub(crate) struct Mappings {
-  pub(crate) tokens: Option<TokenSlice>,
-  pub(crate) trailing_lines: usize,
+  pub(crate) entries: Option<MappingSlice>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// A generated position and its optional original position in a source map.
+///
+/// Lines are one-based. Columns count UTF-16 code units from zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(
   feature = "rspack_cacheable",
   derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
 )]
 #[repr(C)]
-pub(crate) struct Token {
-  dst_line: u32,
-  dst_col: u32,
-  src_line: u32,
-  src_col: u32,
-  source_id: u32,
-  name_id: u32,
+pub struct Mapping {
+  /// Generated line.
+  pub generated_line: u32,
+  /// Generated column.
+  pub generated_column: u32,
+  original_line: u32,
+  original_column: u32,
+  source_index: u32,
+  name_index: u32,
 }
 
-static_assertions::assert_eq_size!([u32; 6], Token);
+static_assertions::assert_eq_size!([u32; 6], Mapping);
 
-const INVALID_ID: u32 = u32::MAX;
+const INVALID_INDEX: u32 = u32::MAX;
 
-impl From<Mapping> for Token {
-  fn from(mapping: Mapping) -> Self {
-    let original = mapping.original;
-    Self {
-      dst_line: mapping.generated_line,
-      dst_col: mapping.generated_column,
-      src_line: original.map_or(0, |location| location.original_line),
-      src_col: original.map_or(0, |location| location.original_column),
-      source_id: original.map_or(INVALID_ID, |location| location.source_index),
-      name_id: original
-        .and_then(|location| location.name_index)
-        .unwrap_or(INVALID_ID),
+impl Mapping {
+  /// Create a mapping. Source and name indices reserve `u32::MAX` for absence.
+  #[inline]
+  pub fn new(
+    generated_line: u32,
+    generated_column: u32,
+    original: Option<OriginalLocation>,
+  ) -> Self {
+    match original {
+      Some(original) if original.source_index != INVALID_INDEX => Self {
+        generated_line,
+        generated_column,
+        original_line: original.original_line,
+        original_column: original.original_column,
+        source_index: original.source_index,
+        name_index: original.name_index.unwrap_or(INVALID_INDEX),
+      },
+      _ => Self::unmapped(generated_line, generated_column),
     }
   }
-}
 
-impl Token {
+  /// Create a segment with no original source location.
   #[inline]
-  pub(crate) fn from_vlq_fields(
-    dst_line: u32,
-    [dst_col, source_id, src_line, src_col, name_id]: [u32; 5],
-    fields: usize,
-  ) -> Option<Self> {
-    let (source_id, src_line, src_col, name_id) = match fields {
-      1 => (INVALID_ID, 0, 0, INVALID_ID),
-      4 => (source_id, src_line, src_col, INVALID_ID),
-      5 => (source_id, src_line, src_col, name_id),
-      _ => return None,
-    };
-    Some(Self {
-      dst_line,
-      dst_col,
-      src_line,
-      src_col,
-      source_id,
-      name_id,
+  pub const fn unmapped(generated_line: u32, generated_column: u32) -> Self {
+    Self {
+      generated_line,
+      generated_column,
+      original_line: 0,
+      original_column: 0,
+      source_index: INVALID_INDEX,
+      name_index: INVALID_INDEX,
+    }
+  }
+
+  /// Return the original location if this segment maps to a source.
+  #[inline]
+  pub fn original(&self) -> Option<OriginalLocation> {
+    if !self.has_original() {
+      return None;
+    }
+    Some(OriginalLocation {
+      source_index: self.source_index,
+      original_line: self.original_line,
+      original_column: self.original_column,
+      name_index: self.name_index(),
     })
   }
 
-  fn mapping(self) -> Mapping {
-    Mapping {
-      generated_line: self.dst_line,
-      generated_column: self.dst_col,
-      original: self.original_location(),
+  /// Replace the original location, or remove it with `None`.
+  #[inline]
+  pub fn set_original(&mut self, original: Option<OriginalLocation>) {
+    *self = Self::new(self.generated_line, self.generated_column, original);
+  }
+
+  #[inline]
+  pub(crate) fn has_original(&self) -> bool {
+    self.source_index != INVALID_INDEX
+  }
+
+  #[inline]
+  pub(crate) fn clear_name(&mut self) {
+    self.name_index = INVALID_INDEX;
+  }
+
+  #[inline]
+  pub(crate) fn name_index(&self) -> Option<u32> {
+    (self.has_original() && self.name_index != INVALID_INDEX).then_some(self.name_index)
+  }
+
+  #[inline]
+  pub(crate) fn set_name_index(&mut self, name_index: Option<u32>) {
+    if self.has_original() {
+      self.name_index = name_index.unwrap_or(INVALID_INDEX);
     }
   }
 
-  fn original_location(self) -> Option<OriginalLocation> {
-    (self.source_id != INVALID_ID).then_some(OriginalLocation {
-      source_index: self.source_id,
-      original_line: self.src_line,
-      original_column: self.src_col,
-      name_index: (self.name_id != INVALID_ID).then_some(self.name_id),
+  #[inline]
+  pub(crate) fn with_generated_position(mut self, line: u32, column: u32) -> Self {
+    self.generated_line = line;
+    self.generated_column = column;
+    self
+  }
+
+  #[inline]
+  pub(crate) fn advance_original_column(&mut self, columns: u32) {
+    self.original_column += columns;
+  }
+
+  #[inline]
+  pub(crate) fn from_vlq_fields(
+    generated_line: u32,
+    [
+      generated_column,
+      source_index,
+      original_line,
+      original_column,
+      name_index,
+    ]: [u32; 5],
+    fields: usize,
+  ) -> Option<Self> {
+    let (source_index, original_line, original_column, name_index) = match fields {
+      1 => (INVALID_INDEX, 0, 0, INVALID_INDEX),
+      4 => (source_index, original_line, original_column, INVALID_INDEX),
+      5 => (source_index, original_line, original_column, name_index),
+      _ => return None,
+    };
+    Some(Self {
+      generated_line,
+      generated_column,
+      original_line,
+      original_column,
+      source_index,
+      name_index,
     })
   }
 
   fn fits_legacy_vlq(self) -> bool {
     const MAX_DELTA: u32 = i32::MAX as u32;
-    self.dst_col <= MAX_DELTA
-      && self.src_line <= MAX_DELTA
-      && self.src_col <= MAX_DELTA
-      && (self.source_id == INVALID_ID || self.source_id <= MAX_DELTA)
-      && (self.name_id == INVALID_ID || self.name_id <= MAX_DELTA)
+    self.generated_column <= MAX_DELTA
+      && self.original_line <= MAX_DELTA
+      && self.original_column <= MAX_DELTA
+      && (self.source_index == INVALID_INDEX || self.source_index <= MAX_DELTA)
+      && (self.name_index == INVALID_INDEX || self.name_index <= MAX_DELTA)
   }
 }
 
 impl Mappings {
   pub(crate) fn from_vlq(text: &str) -> Self {
-    Self {
-      trailing_lines: text.bytes().rev().take_while(|&byte| byte == b';').count(),
-      ..Self::from_tokens(MappingsDecoder::new(text).collect())
-    }
+    Self::from_entries(MappingsDecoder::new(text).collect())
   }
 
   pub(crate) fn from_mappings(mappings: impl Iterator<Item = Mapping>) -> Self {
@@ -120,24 +181,23 @@ impl Mappings {
     builder.finish()
   }
 
-  fn from_tokens(tokens: Vec<Token>) -> Self {
+  fn from_entries(entries: Vec<Mapping>) -> Self {
     Self {
-      tokens: (!tokens.is_empty())
-        .then(|| ThinArc::from_header_and_iter(OnceLock::new(), tokens.into_iter())),
-      trailing_lines: 0,
+      entries: (!entries.is_empty())
+        .then(|| ThinArc::from_header_and_iter(OnceLock::new(), entries.into_iter())),
     }
   }
 
   pub(crate) fn iter(&self) -> impl Iterator<Item = Mapping> + '_ {
-    self.tokens().iter().copied().map(Token::mapping)
+    self.entries().iter().copied()
   }
 
   pub(crate) fn is_empty(&self) -> bool {
-    self.tokens.is_none() && self.trailing_lines == 0
+    self.entries.is_none()
   }
 
-  fn tokens(&self) -> &[Token] {
-    self.tokens.as_ref().map_or(&[], |tokens| &tokens.slice)
+  fn entries(&self) -> &[Mapping] {
+    self.entries.as_ref().map_or(&[], |entries| &entries.slice)
   }
 
   pub(crate) fn encode(&self) -> String {
@@ -148,7 +208,6 @@ impl Mappings {
     self
       .iter()
       .for_each(|mapping| encoder.encode_segment(&mapping));
-    encoder.append_empty_lines(self.trailing_lines);
     encoder.drain()
   }
 
@@ -159,31 +218,21 @@ impl Mappings {
       encoder.encode_segment(&mapping);
       encoder.hash_output(&mut hash);
     });
-    const EMPTY_LINES: &[u8; 256] = &[b';'; 256];
-    for _ in 0..self.trailing_lines / EMPTY_LINES.len() {
-      hash.write(EMPTY_LINES);
-    }
-    hash.write(&EMPTY_LINES[..self.trailing_lines % EMPTY_LINES.len()]);
     hash.finish()
   }
 
   pub(crate) fn size_hint(&self) -> usize {
-    self
-      .tokens()
-      .len()
-      .saturating_mul(6)
-      .saturating_add(self.trailing_lines)
+    self.entries().len().saturating_mul(6)
   }
 }
 
 impl PartialEq for Mappings {
   fn eq(&self, other: &Self) -> bool {
-    self.trailing_lines == other.trailing_lines
-      && match (&self.tokens, &other.tokens) {
-        (None, None) => true,
-        (Some(left), Some(right)) => left.ptr() == right.ptr() || left.slice == right.slice,
-        _ => false,
-      }
+    match (&self.entries, &other.entries) {
+      (None, None) => true,
+      (Some(left), Some(right)) => left.ptr() == right.ptr() || left.slice == right.slice,
+      _ => false,
+    }
   }
 }
 
@@ -191,18 +240,16 @@ impl Eq for Mappings {}
 
 impl Hash for Mappings {
   fn hash<H: Hasher>(&self, state: &mut H) {
-    // The shared token array always travels with its trailing line count.
-    let hash = match &self.tokens {
-      Some(tokens) => *tokens.header.header.get_or_init(|| self.encoded_hash()),
-      None if self.trailing_lines == 0 => XxHash64::oneshot(0, b""),
-      None => self.encoded_hash(),
+    let hash = match &self.entries {
+      Some(entries) => *entries.header.header.get_or_init(|| self.encoded_hash()),
+      None => XxHash64::oneshot(0, b""),
     };
     hash.hash(state);
   }
 }
 
 enum MappingsBuffer {
-  Tokens(Vec<Token>),
+  Entries(Vec<Mapping>),
   Vlq(MappingsEncoder),
 }
 
@@ -217,7 +264,7 @@ impl MappingsBuilder {
     Self {
       columns,
       preserve_segments: false,
-      buffer: MappingsBuffer::Tokens(Vec::new()),
+      buffer: MappingsBuffer::Entries(Vec::new()),
     }
   }
 
@@ -231,84 +278,80 @@ impl MappingsBuilder {
   }
 
   pub(crate) fn push(&mut self, mut mapping: Mapping) {
-    let tokens = match &mut self.buffer {
-      MappingsBuffer::Tokens(tokens) => tokens,
+    let entries = match &mut self.buffer {
+      MappingsBuffer::Entries(entries) => entries,
       MappingsBuffer::Vlq(encoder) => {
         encoder.encode_mapping(&mapping, self.preserve_segments);
         return;
       }
     };
 
-    let last = tokens.last();
+    let last = entries.last();
     if self.columns && !self.preserve_segments {
       let active =
-        last.filter(|last| last.dst_line == mapping.generated_line && last.source_id != INVALID_ID);
-      match (active, mapping.original) {
-        (None, None) => return,
-        (Some(last), None) if last.dst_col == mapping.generated_column => return,
-        (Some(last), Some(original))
-          if last.source_id == original.source_index
-            && last.src_line == original.original_line
-            && last.src_col == original.original_column
-            && last.name_id == INVALID_ID
-            && original.name_index.is_none() =>
+        last.filter(|last| last.generated_line == mapping.generated_line && last.has_original());
+      if let Some(last) = active {
+        if !mapping.has_original() && last.generated_column == mapping.generated_column {
+          return;
+        }
+        if last.source_index == mapping.source_index
+          && last.original_line == mapping.original_line
+          && last.original_column == mapping.original_column
+          && last.name_index == INVALID_INDEX
+          && mapping.name_index == INVALID_INDEX
         {
           return;
         }
-        _ => (),
+      } else if !mapping.has_original() {
+        return;
       }
     } else if !self.columns {
-      let Some(original) = &mut mapping.original else {
-        return;
-      };
-      if last.is_some_and(|last| last.dst_line == mapping.generated_line) {
+      if !mapping.has_original()
+        || last.is_some_and(|last| last.generated_line == mapping.generated_line)
+      {
         return;
       }
       mapping.generated_column = 0;
-      original.original_column = 0;
-      original.name_index = None;
+      mapping.original_column = 0;
+      mapping.clear_name();
     }
 
-    let token = Token::from(mapping);
     // The legacy encoder advances generated lines and uses 31-bit delta magnitudes.
     // Keep its behavior for callers constructing out-of-domain positions directly.
-    if token.dst_line < last.map_or(1, |last| last.dst_line)
-      || !token.fits_legacy_vlq()
-      || mapping.original.is_some_and(|original| {
-        original.source_index == INVALID_ID || original.name_index == Some(INVALID_ID)
-      })
+    if mapping.generated_line < last.map_or(1, |last| last.generated_line)
+      || !mapping.fits_legacy_vlq()
     {
       let mut encoder = create_encoder(self.columns);
-      for token in tokens.iter().copied() {
-        encoder.encode_mapping(&token.mapping(), self.preserve_segments);
+      for entry in entries.iter() {
+        encoder.encode_mapping(entry, self.preserve_segments);
       }
       encoder.encode_mapping(&mapping, self.preserve_segments);
       self.buffer = MappingsBuffer::Vlq(encoder);
       return;
     }
 
-    tokens.push(token);
+    entries.push(mapping);
   }
 
   pub(crate) fn finish(self) -> Mappings {
     match self.buffer {
-      MappingsBuffer::Tokens(tokens) => Mappings::from_tokens(tokens),
+      MappingsBuffer::Entries(entries) => Mappings::from_entries(entries),
       MappingsBuffer::Vlq(mut encoder) => Mappings::from_vlq(&encoder.drain()),
     }
   }
 }
 
-/// Index the existing tokens by generated line so each lookup can search columns directly.
-pub(crate) struct TokenLookupTable<'a> {
-  tokens: &'a [Token],
+/// Index the existing entries by generated line so each lookup can search columns directly.
+pub(crate) struct MappingLookupTable<'a> {
+  entries: &'a [Mapping],
   lines: LineIndex<'a>,
   line_offsets: Vec<u32>,
 }
 
-impl<'a> TokenLookupTable<'a> {
+impl<'a> MappingLookupTable<'a> {
   pub(crate) fn new(text: &'a str, mappings: &'a Mappings) -> Option<Self> {
-    let tokens = &mappings.tokens.as_ref()?.slice;
-    let token_count = u32::try_from(tokens.len()).ok()?;
+    let entries = &mappings.entries.as_ref()?.slice;
+    let mapping_count = u32::try_from(entries.len()).ok()?;
     if text.is_empty() || text.len() > u32::MAX as usize || !text.is_ascii() {
       return None;
     }
@@ -317,9 +360,9 @@ impl<'a> TokenLookupTable<'a> {
     let mut prev_line = 0;
     let mut prev_column = 0;
     let mut line_len = 0;
-    for (index, token) in tokens.iter().enumerate() {
-      let line = token.dst_line;
-      let column = token.dst_col;
+    for (index, mapping) in entries.iter().enumerate() {
+      let line = mapping.generated_line;
+      let column = mapping.generated_column;
       if line != prev_line {
         if line <= prev_line {
           return None;
@@ -336,9 +379,9 @@ impl<'a> TokenLookupTable<'a> {
       prev_line = line;
       prev_column = column;
     }
-    line_offsets.push(token_count);
+    line_offsets.push(mapping_count);
     Some(Self {
-      tokens,
+      entries,
       lines,
       line_offsets,
     })
@@ -349,16 +392,16 @@ impl<'a> TokenLookupTable<'a> {
     let start = *self.line_offsets.get(line_idx)? as usize;
     let end = *self.line_offsets.get(line_idx + 1)? as usize;
     let text = self.lines.get(line_idx)?.line;
-    let tokens = &self.tokens[start..end];
-    let next = tokens.partition_point(|token| token.dst_col <= column);
-    let token = *tokens.get(next.checked_sub(1)?)?;
-    let end_col = tokens
+    let entries = &self.entries[start..end];
+    let next = entries.partition_point(|mapping| mapping.generated_column <= column);
+    let mapping = *entries.get(next.checked_sub(1)?)?;
+    let end_col = entries
       .get(next)
-      .map_or(text.len(), |token| token.dst_col as usize);
+      .map_or(text.len(), |mapping| mapping.generated_column as usize);
     Some((
-      token.dst_col,
-      token.original_location()?,
-      &text[token.dst_col as usize..end_col],
+      mapping.generated_column,
+      mapping.original()?,
+      &text[mapping.generated_column as usize..end_col],
     ))
   }
 }

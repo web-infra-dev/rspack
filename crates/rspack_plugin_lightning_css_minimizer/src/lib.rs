@@ -257,15 +257,17 @@ fn convert_source_map(source_map: parcel_sourcemap::SourceMap) -> SourceMap {
   for line in mappings.chunk_by_mut(|left, right| left.generated_line == right.generated_line) {
     line.sort_by_key(|mapping| mapping.generated_column);
   }
-  let mappings = mappings.into_iter().map(|mapping| Mapping {
-    generated_line: mapping.generated_line + 1,
-    generated_column: mapping.generated_column,
-    original: mapping.original.map(|location| OriginalLocation {
-      source_index: location.source,
-      original_line: location.original_line + 1,
-      original_column: location.original_column,
-      name_index: location.name,
-    }),
+  let mappings = mappings.into_iter().map(|mapping| {
+    Mapping::new(
+      mapping.generated_line + 1,
+      mapping.generated_column,
+      mapping.original.map(|location| OriginalLocation {
+        source_index: location.source,
+        original_line: location.original_line + 1,
+        original_column: location.original_column,
+        name_index: location.name,
+      }),
+    )
   });
   SourceMap::from_ordered_segments(
     mappings,
