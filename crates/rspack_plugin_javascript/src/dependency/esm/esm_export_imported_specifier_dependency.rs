@@ -1,4 +1,4 @@
-use std::hash::BuildHasherDefault;
+use std::{borrow::Cow, cell::OnceCell, hash::BuildHasherDefault};
 
 use indexmap::IndexMap;
 use rspack_cacheable::{
@@ -38,6 +38,8 @@ use super::{
 use crate::{Atom, connection_active_inline_value_for_esm_export_imported_specifier};
 
 const DYNAMIC_REEXPORT_RUNTIME_THRESHOLD: usize = 16;
+
+pub(crate) type StarExportAssignments = (Vec<Atom>, Vec<usize>);
 
 // Create __rspack_context.d(__rspack_exports, {}).
 // case1: `import { a } from 'a'; export { a }`
@@ -134,6 +136,7 @@ impl ESMExportImportedSpecifierDependency {
         module_graph_cache,
         exports_info_artifact,
         runtime,
+        None,
       )
     })
   }
@@ -144,6 +147,7 @@ impl ESMExportImportedSpecifierDependency {
     module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
     runtime: Option<&RuntimeSpec>,
+    shared_star_assignments: Option<&OnceCell<StarExportAssignments>>,
   ) -> ExportMode {
     let id = &self.id;
     let name = self.name.clone();
@@ -251,13 +255,18 @@ impl ESMExportImportedSpecifierDependency {
       checked,
       ignored_exports,
       hidden,
-    } = self.get_star_reexports(
+    } = self.get_star_reexports_with_assignments(
       module_graph,
-      module_graph_cache,
       exports_info_artifact,
       runtime,
       parent_module,
       imported_module_identifier,
+      self.get_other_star_export_assignments(
+        module_graph,
+        module_graph_cache,
+        exports_info_artifact,
+        shared_star_assignments,
+      ),
     );
 
     let Some(exports) = exports else {
@@ -309,6 +318,30 @@ impl ESMExportImportedSpecifierDependency {
     parent_module: &ModuleIdentifier,
     imported_module_identifier: &ModuleIdentifier,
   ) -> StarReexportsInfo {
+    self.get_star_reexports_with_assignments(
+      module_graph,
+      exports_info_artifact,
+      runtime,
+      parent_module,
+      imported_module_identifier,
+      self.get_other_star_export_assignments(
+        module_graph,
+        module_graph_cache,
+        exports_info_artifact,
+        None,
+      ),
+    )
+  }
+
+  fn get_star_reexports_with_assignments(
+    &self,
+    module_graph: &ModuleGraph,
+    exports_info_artifact: &ExportsInfoArtifact,
+    runtime: Option<&RuntimeSpec>,
+    parent_module: &ModuleIdentifier,
+    imported_module_identifier: &ModuleIdentifier,
+    star_assignments: Option<(Cow<'_, StarExportAssignments>, usize)>,
+  ) -> StarReexportsInfo {
     let exports_info = exports_info_artifact.get_exports_info_data(parent_module);
     let imported_exports_info =
       exports_info_artifact.get_exports_info_data(imported_module_identifier);
@@ -328,20 +361,22 @@ impl ESMExportImportedSpecifierDependency {
       e
     };
 
-    let hidden_exports = self
-      .discover_active_exports_from_other_star_exports(
-        module_graph,
-        module_graph_cache,
-        exports_info_artifact,
-      )
-      .map(|other_star_exports| {
-        other_star_exports
-          .names
+    let hidden_exports = star_assignments.map(|(assignments, index)| {
+      let names_slice = assignments.1[index - 1];
+      match assignments {
+        Cow::Borrowed((names, _)) => names
+          .iter()
+          .take(names_slice)
+          .filter(|name| !ignored_exports.contains(*name))
+          .cloned()
+          .collect::<HashSet<_>>(),
+        Cow::Owned((names, _)) => names
           .into_iter()
-          .take(other_star_exports.names_slice)
+          .take(names_slice)
           .filter(|name| !ignored_exports.contains(name))
-          .collect::<HashSet<_>>()
-      });
+          .collect::<HashSet<_>>(),
+      }
+    });
 
     if !no_extra_exports && !no_extra_imports {
       return StarReexportsInfo {
@@ -462,62 +497,71 @@ impl ESMExportImportedSpecifierDependency {
     module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
   ) -> Option<DiscoverActiveExportsFromOtherStarExportsRet> {
-    if let Some(other_star_exports) = &self.other_star_exports {
-      if other_star_exports.is_empty() {
-        return None;
-      }
-    } else {
+    let (assignments, dependency_index) = self.get_other_star_export_assignments(
+      module_graph,
+      module_graph_cache,
+      exports_info_artifact,
+      None,
+    )?;
+    let (names, dependency_indices) = assignments.into_owned();
+    Some(DiscoverActiveExportsFromOtherStarExportsRet {
+      names,
+      names_slice: dependency_indices[dependency_index - 1],
+      dependency_indices,
+      dependency_index,
+    })
+  }
+
+  fn get_other_star_export_assignments<'a>(
+    &self,
+    module_graph: &ModuleGraph,
+    module_graph_cache: &ModuleGraphCacheArtifact,
+    exports_info_artifact: &ExportsInfoArtifact,
+    shared_star_assignments: Option<&'a OnceCell<StarExportAssignments>>,
+  ) -> Option<(Cow<'a, StarExportAssignments>, usize)> {
+    let other_star_exports = self.other_star_exports.as_ref()?;
+    let dependency_index = other_star_exports.len();
+    if dependency_index == 0 {
       return None;
     }
-    let i = self.other_star_exports.as_ref()?.len();
 
     if let Some((module_identifier, all_star_exports)) = self.all_star_exports(module_graph)
       && !all_star_exports.is_empty()
     {
-      let (names, dependency_indices) = module_graph_cache.cached_determine_export_assignments(
-        DetermineExportAssignmentsKey::All(module_identifier),
-        || {
-          determine_export_assignments(
-            module_graph,
-            exports_info_artifact,
-            &module_identifier,
-            all_star_exports,
-            None,
-          )
-        },
-      );
-
-      return Some(DiscoverActiveExportsFromOtherStarExportsRet {
-        names,
-        names_slice: dependency_indices[i - 1],
-        dependency_indices,
-        dependency_index: i,
-      });
+      let compute = || {
+        determine_export_assignments(
+          module_graph,
+          exports_info_artifact,
+          &module_identifier,
+          all_star_exports,
+          None,
+        )
+      };
+      let assignments = match shared_star_assignments {
+        Some(assignments) => Cow::Borrowed(assignments.get_or_init(compute)),
+        None => Cow::Owned(module_graph_cache.cached_determine_export_assignments(
+          DetermineExportAssignmentsKey::All(module_identifier),
+          compute,
+        )),
+      };
+      return Some((assignments, dependency_index));
     }
 
-    if let Some(other_star_exports) = &self.other_star_exports {
-      let (names, dependency_indices) = module_graph_cache.cached_determine_export_assignments(
-        DetermineExportAssignmentsKey::Other(self.id),
-        || {
-          determine_export_assignments(
-            module_graph,
-            exports_info_artifact,
-            module_graph
-              .get_parent_module(&self.id)
-              .expect("should have parent module"),
-            other_star_exports,
-            Some(self.id),
-          )
-        },
-      );
-      return Some(DiscoverActiveExportsFromOtherStarExportsRet {
-        names,
-        names_slice: dependency_indices[i - 1],
-        dependency_indices,
-        dependency_index: i,
-      });
-    }
-    None
+    let assignments = module_graph_cache.cached_determine_export_assignments(
+      DetermineExportAssignmentsKey::Other(self.id),
+      || {
+        determine_export_assignments(
+          module_graph,
+          exports_info_artifact,
+          module_graph
+            .get_parent_module(&self.id)
+            .expect("should have parent module"),
+          other_star_exports,
+          Some(self.id),
+        )
+      },
+    );
+    Some((Cow::Owned(assignments), dependency_index))
   }
 
   pub fn add_export_fragments(&self, ctxt: &mut TemplateContext, mode: ExportMode) {
@@ -1248,43 +1292,25 @@ impl DependencyCodeGeneration for ESMExportImportedSpecifierDependency {
   }
 }
 
-#[cacheable_dyn]
-impl Dependency for ESMExportImportedSpecifierDependency {
-  fn id(&self) -> &DependencyId {
-    &self.id
-  }
-
-  fn loc(&self) -> Option<DependencyLocation> {
-    self.loc.clone()
-  }
-
-  fn range(&self) -> Option<DependencyRange> {
-    Some(self.range)
-  }
-
-  fn category(&self) -> &DependencyCategory {
-    &DependencyCategory::Esm
-  }
-
-  fn dependency_type(&self) -> &DependencyType {
-    &DependencyType::EsmExportImportedSpecifier
-  }
-
-  fn get_phase(&self) -> ImportPhase {
-    self.phase
-  }
-
-  fn get_attributes(&self) -> Option<&ImportAttributes> {
-    self.attributes.as_ref()
-  }
-
-  fn get_exports(
+impl ESMExportImportedSpecifierDependency {
+  pub(crate) fn get_exports_with_star_assignments(
     &self,
     mg: &ModuleGraph,
     module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
+    star_assignments: &OnceCell<StarExportAssignments>,
   ) -> Option<ExportsSpec> {
-    let mode = self.get_mode(mg, None, module_graph_cache, exports_info_artifact);
+    let mode = self.get_mode_inner(
+      mg,
+      module_graph_cache,
+      exports_info_artifact,
+      None,
+      Some(star_assignments),
+    );
+    self.get_exports_from_mode(mg, mode)
+  }
+
+  fn get_exports_from_mode(&self, mg: &ModuleGraph, mode: ExportMode) -> Option<ExportsSpec> {
     match mode {
       ExportMode::Missing | ExportMode::LazyMake => None,
       ExportMode::Unused(_) => {
@@ -1409,6 +1435,47 @@ impl Dependency for ESMExportImportedSpecifierDependency {
         })
       }
     }
+  }
+}
+
+#[cacheable_dyn]
+impl Dependency for ESMExportImportedSpecifierDependency {
+  fn id(&self) -> &DependencyId {
+    &self.id
+  }
+
+  fn loc(&self) -> Option<DependencyLocation> {
+    self.loc.clone()
+  }
+
+  fn range(&self) -> Option<DependencyRange> {
+    Some(self.range)
+  }
+
+  fn category(&self) -> &DependencyCategory {
+    &DependencyCategory::Esm
+  }
+
+  fn dependency_type(&self) -> &DependencyType {
+    &DependencyType::EsmExportImportedSpecifier
+  }
+
+  fn get_phase(&self) -> ImportPhase {
+    self.phase
+  }
+
+  fn get_attributes(&self) -> Option<&ImportAttributes> {
+    self.attributes.as_ref()
+  }
+
+  fn get_exports(
+    &self,
+    mg: &ModuleGraph,
+    module_graph_cache: &ModuleGraphCacheArtifact,
+    exports_info_artifact: &ExportsInfoArtifact,
+  ) -> Option<ExportsSpec> {
+    let mode = self.get_mode(mg, None, module_graph_cache, exports_info_artifact);
+    self.get_exports_from_mode(mg, mode)
   }
 
   fn get_module_evaluation_side_effects_state(
