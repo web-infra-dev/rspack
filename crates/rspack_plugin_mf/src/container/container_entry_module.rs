@@ -117,11 +117,8 @@ impl ContainerEntryModule {
         strict: true,
         top_level_declarations: Some(Default::default()),
         ..Default::default()
-      }
-      .into(),
-      build_meta: BuildMeta::default()
-        .with_exports_type(BuildMetaExportsType::Namespace)
-        .into(),
+      },
+      build_meta: BuildMeta::default().with_exports_type(BuildMetaExportsType::Namespace),
       ..Default::default()
     })
   }

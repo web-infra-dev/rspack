@@ -199,31 +199,55 @@ impl ComposesOrderState {
   }
 }
 
+#[derive(Default, Clone, Copy)]
+struct LocalIdentKindSet(u16);
+
+impl LocalIdentKindSet {
+  #[inline]
+  const fn mask(kind: css_module_lexer::LocalIdentKind) -> u16 {
+    1u16 << (kind as u16)
+  }
+
+  #[inline]
+  fn insert(&mut self, kind: css_module_lexer::LocalIdentKind) {
+    self.0 |= Self::mask(kind);
+  }
+
+  #[inline]
+  const fn contains(self, kind: css_module_lexer::LocalIdentKind) -> bool {
+    (self.0 & Self::mask(kind)) != 0
+  }
+}
+
+const _: () = assert!((css_module_lexer::LocalIdentKind::FontPalette as u8) < 16);
+
 #[derive(Default)]
 struct LocalCssIdentDeclarations {
-  keyframes: FxHashSet<SmolStr>,
-  custom_idents: FxHashSet<SmolStr>,
-  containers: FxHashSet<SmolStr>,
-  functions: FxHashSet<SmolStr>,
-  grids: FxHashSet<SmolStr>,
-  vars: FxHashSet<SmolStr>,
+  entries: FxHashMap<SmolStr, LocalIdentKindSet>,
 }
 
 impl LocalCssIdentDeclarations {
-  fn has_keyframes(&self, name: &str) -> bool {
-    self.keyframes.contains(&normalize_ident_name(name))
+  fn insert(&mut self, name: &str, kind: css_module_lexer::LocalIdentKind) {
+    let name = unescape_identifier(name);
+    if let Some(kinds) = self.entries.get_mut(name.as_ref()) {
+      kinds.insert(kind);
+    } else {
+      let mut kinds = LocalIdentKindSet::default();
+      kinds.insert(kind);
+      self.entries.insert(SmolStr::new(name.as_ref()), kinds);
+    }
   }
 
-  fn has_custom_ident(&self, name: &str) -> bool {
-    self.custom_idents.contains(&normalize_ident_name(name))
+  fn has(&self, name: &str, kind: css_module_lexer::LocalIdentKind) -> bool {
+    let name = unescape_identifier(name);
+    self.has_unescaped(name.as_ref(), kind)
   }
 
-  fn has_container(&self, name: &str) -> bool {
-    self.containers.contains(&normalize_ident_name(name))
-  }
-
-  fn has_function(&self, name: &str) -> bool {
-    self.functions.contains(&normalize_ident_name(name))
+  fn has_unescaped(&self, name: &str, kind: css_module_lexer::LocalIdentKind) -> bool {
+    self
+      .entries
+      .get(name)
+      .is_some_and(|kinds| kinds.contains(kind))
   }
 }
 
@@ -232,10 +256,6 @@ fn is_custom_property_name(value: &str) -> bool {
     && value
       .bytes()
       .all(|c| !c.is_ascii_whitespace() && !matches!(c, b')' | b'(' | b'"' | b'\''))
-}
-
-fn normalize_ident_name(name: &str) -> SmolStr {
-  SmolStr::new(unescape_identifier(name).as_ref())
 }
 
 fn raw_magic_comments<'a>(source: &str, comments: &'a str) -> Vec<RawMagicComment<'a>> {
@@ -417,31 +437,10 @@ impl<'context> CssModuleParser<'context> {
 
     for dependency in deps {
       match dependency {
-        css_module_lexer::Dependency::LocalKeyframesDecl { name, .. } if self.animation() => {
-          declarations.keyframes.insert(normalize_ident_name(name));
-        }
-        css_module_lexer::Dependency::LocalCounterStyleDecl { name, .. }
-        | css_module_lexer::Dependency::LocalFontPaletteDecl { name, .. }
-          if self.custom_idents() =>
+        css_module_lexer::Dependency::LocalIdentDecl { kind, name, .. }
+          if self.is_local_ident_kind_enabled(*kind) =>
         {
-          declarations
-            .custom_idents
-            .insert(normalize_ident_name(name));
-        }
-        css_module_lexer::Dependency::LocalContainerDecl { name, .. } if self.container() => {
-          declarations.containers.insert(normalize_ident_name(name));
-        }
-        css_module_lexer::Dependency::LocalFunctionDecl { name, .. } if self.function() => {
-          declarations.functions.insert(normalize_ident_name(name));
-        }
-        css_module_lexer::Dependency::LocalGridDecl { name, .. } if self.grid() => {
-          declarations.grids.insert(normalize_ident_name(name));
-        }
-        css_module_lexer::Dependency::LocalVarDecl { name, .. }
-        | css_module_lexer::Dependency::LocalPropertyDecl { name, .. }
-          if self.dashed_idents() =>
-        {
-          declarations.vars.insert(normalize_ident_name(name));
+          declarations.insert(name, *kind);
         }
         css_module_lexer::Dependency::ICSSExportValue { prop, .. }
         | css_module_lexer::Dependency::ICSSImportValue { prop, .. }
@@ -451,7 +450,7 @@ impl<'context> CssModuleParser<'context> {
           let name = prop
             .strip_prefix("--")
             .expect("custom property was checked above");
-          declarations.vars.insert(normalize_ident_name(name));
+          declarations.insert(name, css_module_lexer::LocalIdentKind::Var);
         }
         _ => {}
       }
@@ -572,15 +571,6 @@ impl<'context> CssModuleParser<'context> {
         let (_prefix, name) = name.split_at(1);
         self.handle_local_class_or_id_declaration(name, range.start + 1, range.end)
       }
-      css_module_lexer::Dependency::LocalKeyframes { name, range, .. } => self
-        .handle_optional_local_ident_usage(
-          self.animation() && local_css_ident_declarations.has_keyframes(name),
-          name,
-          *range,
-        ),
-      css_module_lexer::Dependency::LocalKeyframesDecl { name, range, .. } => {
-        self.handle_optional_local_ident_declaration_or_icss(self.animation(), name, *range)
-      }
       css_module_lexer::Dependency::Composes {
         local_classes,
         names,
@@ -638,19 +628,6 @@ impl<'context> CssModuleParser<'context> {
         self.add_icss_symbol(name, *range, CssIcssSymbolKind::IcssSelectorReference);
         Ok(())
       }
-      css_module_lexer::Dependency::LocalCounterStyle { name, range, .. }
-      | css_module_lexer::Dependency::LocalFontPalette { name, range, .. } => self
-        .handle_optional_local_ident_usage(
-          self.custom_idents() && local_css_ident_declarations.has_custom_ident(name),
-          name,
-          *range,
-        ),
-      css_module_lexer::Dependency::LocalCounterStyleDecl { name, range, .. } => {
-        self.handle_optional_local_ident_declaration_or_icss(self.custom_idents(), name, *range)
-      }
-      css_module_lexer::Dependency::LocalFontPaletteDecl { name, range, .. } => {
-        self.handle_optional_local_ident_declaration(self.custom_idents(), name, *range)
-      }
       css_module_lexer::Dependency::LocalViewTransition { name, range } => {
         self.handle_local_view_transition(name, *range)
       }
@@ -659,29 +636,39 @@ impl<'context> CssModuleParser<'context> {
         range,
         is_icss,
       } => self.handle_local_view_transition_selector(name, *range, *is_icss),
-      css_module_lexer::Dependency::LocalContainer { name, range, .. } => self
-        .handle_optional_local_ident_usage_or_icss(
-          self.container() && local_css_ident_declarations.has_container(name),
+      css_module_lexer::Dependency::LocalIdent { kind, name, range } => match kind {
+        css_module_lexer::LocalIdentKind::Grid => {
+          self.handle_local_grid_usage(name, *range, local_css_ident_declarations)
+        }
+        css_module_lexer::LocalIdentKind::Container => self
+          .handle_optional_local_ident_usage_or_icss(
+            self.container() && local_css_ident_declarations.has(name, *kind),
+            name,
+            *range,
+          ),
+        kind if kind.is_dashed() => self.handle_optional_local_dashed_ident_usage(
+          self.is_local_ident_kind_enabled(*kind) && local_css_ident_declarations.has(name, *kind),
           name,
           *range,
         ),
-      css_module_lexer::Dependency::LocalContainerDecl { name, range, .. } => {
-        self.handle_optional_local_ident_declaration(self.container(), name, *range)
-      }
-      css_module_lexer::Dependency::LocalFunction { name, range, .. } => self
-        .handle_optional_local_dashed_ident_usage(
-          self.function() && local_css_ident_declarations.has_function(name),
+        _ => self.handle_optional_local_ident_usage(
+          self.is_local_ident_kind_enabled(*kind) && local_css_ident_declarations.has(name, *kind),
           name,
           *range,
         ),
-      css_module_lexer::Dependency::LocalFunctionDecl { name, range, .. } => {
-        self.handle_optional_local_dashed_ident_declaration(self.function(), name, *range)
-      }
-      css_module_lexer::Dependency::LocalGrid { name, range, .. } => {
-        self.handle_local_grid_usage(name, *range, &local_css_ident_declarations.grids)
-      }
-      css_module_lexer::Dependency::LocalGridDecl { name, range, .. } => {
-        self.handle_optional_local_ident_declaration(self.grid(), name, *range)
+      },
+      css_module_lexer::Dependency::LocalIdentDecl { kind, name, range } => {
+        let enabled = self.is_local_ident_kind_enabled(*kind);
+        match kind {
+          css_module_lexer::LocalIdentKind::Keyframes
+          | css_module_lexer::LocalIdentKind::CounterStyle => {
+            self.handle_optional_local_ident_declaration_or_icss(enabled, name, *range)
+          }
+          kind if kind.is_dashed() => {
+            self.handle_optional_local_dashed_ident_declaration(enabled, name, *range)
+          }
+          _ => self.handle_optional_local_ident_declaration(enabled, name, *range),
+        }
       }
       css_module_lexer::Dependency::LocalVar {
         name,
@@ -699,10 +686,6 @@ impl<'context> CssModuleParser<'context> {
           *from_is_global,
           local_css_ident_declarations,
         )
-      }
-      css_module_lexer::Dependency::LocalVarDecl { name, range, .. }
-      | css_module_lexer::Dependency::LocalPropertyDecl { name, range, .. } => {
-        self.handle_optional_local_dashed_ident_declaration(self.dashed_idents(), name, *range)
       }
     }
   }
@@ -920,6 +903,19 @@ impl<'context> CssModuleParser<'context> {
     self.parser_options.grid.expect("should have grid")
   }
 
+  fn is_local_ident_kind_enabled(&self, kind: css_module_lexer::LocalIdentKind) -> bool {
+    match kind {
+      css_module_lexer::LocalIdentKind::Keyframes => self.animation(),
+      css_module_lexer::LocalIdentKind::CounterStyle => self.custom_idents(),
+      css_module_lexer::LocalIdentKind::Container => self.container(),
+      css_module_lexer::LocalIdentKind::Function => self.function(),
+      css_module_lexer::LocalIdentKind::Grid => self.grid(),
+      css_module_lexer::LocalIdentKind::Var | css_module_lexer::LocalIdentKind::FontPalette => {
+        self.dashed_idents()
+      }
+    }
+  }
+
   fn pure(&self) -> bool {
     self.parser_options.pure.unwrap_or(false)
   }
@@ -946,13 +942,15 @@ impl<'context> CssModuleParser<'context> {
     &mut self,
     name: &str,
     range: css_module_lexer::Range,
-    areas: &FxHashSet<SmolStr>,
+    local_css_ident_declarations: &LocalCssIdentDeclarations,
   ) -> Result<()> {
     if !self.grid() {
       return Ok(());
     }
     let name = unescape_identifier(name);
-    if areas.contains(name.as_ref()) {
+    if local_css_ident_declarations
+      .has_unescaped(name.as_ref(), css_module_lexer::LocalIdentKind::Grid)
+    {
       return self.add_local_symbol(name.as_ref(), range, LocalCssIdentKind::Ident);
     }
     let Some((area, suffix)) = name.rsplit_once('-') else {
@@ -963,7 +961,7 @@ impl<'context> CssModuleParser<'context> {
       "end" => CssIcssSymbolKind::LocalGridEnd,
       _ => return Ok(()),
     };
-    if areas.contains(area) {
+    if local_css_ident_declarations.has_unescaped(area, css_module_lexer::LocalIdentKind::Grid) {
       let target = self.ensure_local_definition(area, LocalCssIdentKind::Ident, false);
       self.add_dependency(CssIcssSymbolDependency::new(
         target,
@@ -1043,7 +1041,10 @@ impl<'context> CssModuleParser<'context> {
       return Ok(());
     }
 
-    if from.is_none() && !local_css_ident_declarations.vars.contains(name.as_ref()) {
+    if from.is_none()
+      && !local_css_ident_declarations
+        .has_unescaped(name.as_ref(), css_module_lexer::LocalIdentKind::Var)
+    {
       return Ok(());
     }
 
@@ -1109,16 +1110,7 @@ impl<'context> CssModuleParser<'context> {
     name: &str,
     range: css_module_lexer::Range,
   ) -> Result<bool> {
-    if let Some(dashed_name) = name.strip_prefix("--").filter(|name| !name.is_empty()) {
-      if self.dashed_idents() {
-        self.add_local_declaration(
-          dashed_name,
-          (range.start, range.end).into(),
-          LocalCssIdentKind::DashedIdent,
-        )?;
-        return Ok(true);
-      }
-    } else if self.custom_idents() {
+    if self.custom_idents() {
       self.add_local_declaration(
         name,
         (range.start, range.end).into(),
@@ -1166,7 +1158,7 @@ impl<'context> CssModuleParser<'context> {
         (range.start, range.end).into(),
         CssIcssSymbolKind::IcssSelectorReference,
       ));
-      has_import && (self.custom_idents() || self.dashed_idents())
+      has_import && self.custom_idents()
     } else {
       self.add_local_view_transition(unescaped.as_ref(), range)?
     };
@@ -1277,6 +1269,9 @@ impl<'context> CssModuleParser<'context> {
       let Some(dep) = self.definition(id) else {
         return false;
       };
+      if dep.kind == CssExportKind::LocalIdent {
+        return false;
+      }
       if dep.kind == CssExportKind::LocalDashedIdent
         || dep.value.starts_with("--")
         || dep

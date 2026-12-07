@@ -1350,7 +1350,7 @@ async fn prepare_for_module_assets(compiler: &mut Compiler) -> Result<()> {
   run_runtime_requirements_pass(compiler).await?;
   run_create_hash_pass(compiler).await?;
   for (_, module) in compiler.compilation.get_module_graph().modules() {
-    if !module.build_info().assets.is_empty() {
+    if !module.build_info().assets.read().is_empty() {
       assert!(
         compiler
           .compilation
@@ -1689,7 +1689,7 @@ fn count_module_assets(compilation: &Compilation) -> usize {
   compilation
     .get_module_graph()
     .modules()
-    .map(|(_, module)| module.build_info().assets.len())
+    .map(|(_, module)| module.build_info().assets.read().len())
     .sum()
 }
 
