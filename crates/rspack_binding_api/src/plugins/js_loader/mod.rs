@@ -9,7 +9,7 @@ use std::{
 
 pub use context::{
   JsLoaderDependencies, JsLoaderDescriptor, JsLoaderRunEffects, JsLoaderRunRequest,
-  JsLoaderRunResult, JsLoaderRunState,
+  JsLoaderRunResult, JsLoaderRunState, JsWorkerLoaderRunRequest,
 };
 use napi::{
   bindgen_prelude::*,
@@ -24,7 +24,11 @@ use rspack_hook::{plugin, plugin_hook};
 use rustc_hash::FxHashSet;
 use tokio::sync::{OnceCell, RwLock};
 
-use crate::{COMPILER_REFERENCES, error::RspackResultToNapiResultExt};
+use crate::{
+  COMPILER_REFERENCES,
+  error::RspackResultToNapiResultExt,
+  js_tasks::{WorkerThreadId, compiler_pool_owner_slot},
+};
 
 pub type JsLoaderRunner = ThreadsafeFunction<
   JsLoaderRunRequest,
@@ -113,19 +117,32 @@ impl JsLoaderRunnerGetter {
 #[plugin]
 pub(crate) struct JsLoaderRspackPlugin {
   compiler_id: once_cell::sync::OnceCell<CompilerId>,
+  pub(crate) compiler_thread_id: u32,
+  pub(crate) compiler_loader_options: Option<Box<[u8]>>,
+  pub(crate) experiments_css: Option<bool>,
   pub(crate) runner_getter: JsLoaderRunnerGetter,
   /// This complex data structure is used to avoid deadlock when running loaders which contain `importModule`
   /// See: https://github.com/web-infra-dev/rspack/pull/10632
   pub(crate) runner: Mutex<Arc<tokio::sync::OnceCell<JsLoaderRunner>>>,
+  pub(crate) pool_owner: Arc<std::sync::OnceLock<WorkerThreadId>>,
   pub(crate) loaders_without_pitch: RwLock<FxHashSet<String>>,
 }
 
 impl JsLoaderRspackPlugin {
-  pub fn new(runner_getter: JsLoaderRunnerGetter) -> Self {
+  pub fn new(
+    runner_getter: JsLoaderRunnerGetter,
+    compiler_thread_id: u32,
+    compiler_loader_options: Option<Box<[u8]>>,
+    experiments_css: Option<bool>,
+  ) -> Self {
     Self::new_inner(
       Default::default(),
+      compiler_thread_id,
+      compiler_loader_options,
+      experiments_css,
       runner_getter,
       Mutex::default(),
+      compiler_pool_owner_slot(),
       RwLock::new(FxHashSet::default()),
     )
   }

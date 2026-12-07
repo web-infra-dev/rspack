@@ -1,27 +1,8 @@
-export enum RequestType {
-  AddDependency = 'AddDependency',
-  AddContextDependency = 'AddContextDependency',
-  AddMissingDependency = 'AddMissingDependency',
-  AddBuildDependency = 'AddBuildDependency',
-  GetDependencies = 'GetDependencies',
-  GetContextDependencies = 'GetContextDependencies',
-  GetMissingDependencies = 'GetMissingDependencies',
-  ClearDependencies = 'ClearDependencies',
-  Resolve = 'Resolve',
-  GetResolve = 'GetResolve',
-  GetLogger = 'GetLogger',
-  EmitError = 'EmitError',
-  EmitWarning = 'EmitWarning',
-  EmitFile = 'EmitFile',
-  EmitDiagnostic = 'EmitDiagnostic',
-  SetCacheable = 'SetCacheable',
-  ImportModule = 'ImportModule',
-  UpdateLoaderObjects = 'UpdateLoaderObjects',
-  UpdateBuildInfo = 'UpdateBuildInfo',
-  CompilationGetPath = 'CompilationGetPath',
-  CompilationGetPathWithInfo = 'CompilationGetPathWithInfo',
-  CompilationGetAssetPath = 'CompilationGetAssetPath',
-  CompilationGetAssetPathWithInfo = 'CompilationGetAssetPathWithInfo',
+import type { JsLoaderRunState } from '@rspack/binding';
+import type { Compiler } from '../Compiler';
+
+export function readAdditionalData(state: JsLoaderRunState): unknown {
+  return state.additionalData;
 }
 
 export function setMaxWorkers(
@@ -33,6 +14,47 @@ export function getMaxWorkers(): number | undefined {
   return undefined;
 }
 
-export function run(): Promise<never> {
-  return Promise.reject(new Error('Not support browser'));
+export function writeMainAdditionalData(
+  state: JsLoaderRunState,
+  value: unknown,
+  _needsSerialization: boolean,
+): void {
+  state.additionalData = value ?? undefined;
+  state.additionalDataSerialized = undefined;
+}
+
+export function serializeLoaderOptionsForParallel(
+  _value: unknown,
+  _loaderRequest: string,
+  _rootKey?: string,
+): { serialized?: Buffer; error?: string } {
+  return {};
+}
+
+export function serializeCompilerLoaderOptionsForParallel(
+  _loaderOptions: Record<string, unknown> | undefined,
+): { serialized?: Buffer; unserializableKeys?: string[]; error?: string } {
+  return {};
+}
+
+export function hasParallelLoaders(_compiler: Compiler): boolean {
+  return false;
+}
+
+export function warnUnserializableBuildInfo(
+  _compiler: Compiler,
+  _buildInfo: Record<string, unknown>,
+  _loaderRequest?: string,
+): void {}
+
+export function reportUnserializableCompilerLoaderOptions(
+  _compiler: Compiler,
+  _keys: string[],
+  _error?: string,
+): void {}
+
+export function registerParallelLoader(_compiler: Compiler): void {}
+
+export function getCompilerThreadId(): number {
+  return 0;
 }

@@ -57,7 +57,6 @@ export type LoaderObjectOptions =
 export interface LoaderOptionsResolver {
   parseCache?: object;
   resolveIdent?: (ident: string) => LoaderObjectOptions | undefined;
-  defineIdentOptions?: (loader: LoaderObject, ident: string) => void;
 }
 
 export class LoaderObject {
@@ -97,22 +96,17 @@ export class LoaderObject {
     if (typeof this.options === 'string' && this.options[0] === '?') {
       const ident = this.options.slice(1);
       this.ident = ident;
-      if (optionsResolver.defineIdentOptions) {
-        this.options = undefined;
-        optionsResolver.defineIdentOptions(this, ident);
-      } else {
-        if (ident === '[[missing ident]]') {
-          throw new Error(
-            'No ident is provided by referenced loader. ' +
-              'When using a function for Rule.use in config you need to ' +
-              "provide an 'ident' property for referenced loader options.",
-          );
-        }
-        if (!optionsResolver.resolveIdent) {
-          throw new Error('Invalid ident is provided by referenced loader');
-        }
-        this.options = optionsResolver.resolveIdent(ident);
+      if (ident === '[[missing ident]]') {
+        throw new Error(
+          'No ident is provided by referenced loader. ' +
+            'When using a function for Rule.use in config you need to ' +
+            "provide an 'ident' property for referenced loader options.",
+        );
       }
+      if (!optionsResolver.resolveIdent) {
+        throw new Error('Invalid ident is provided by referenced loader');
+      }
+      this.options = optionsResolver.resolveIdent(ident);
     }
 
     // CHANGE: `rspack_core` returns empty string for `undefined` type.
@@ -263,7 +257,7 @@ export type NativeImportModuleFn = (
   callback: (err?: Error | null, res?: JsExecuteModuleResult) => void,
 ) => void;
 
-export interface InitCommonLoaderContextOptions {
+export type InitCommonLoaderContextOptions = {
   resource: string;
   hot: boolean;
   mode: Mode | undefined;
@@ -275,11 +269,22 @@ export interface InitCommonLoaderContextOptions {
   effects: JsLoaderRunEffects;
   getResolver: (options?: ResolveOptionsWithDependencyType) => Resolver;
   importModuleNative: NativeImportModuleFn;
-  takeModuleExecutionResult: (id: number) => unknown;
   getModuleIdentifier: () => string;
   onImportTraceStart?: () => void;
   onImportTraceEnd?: () => void;
-}
+} & (
+  | {
+      takeModuleExecutionResult: (id: number) => unknown;
+      takeModuleExecutionResultAsync?: undefined;
+    }
+  | {
+      takeModuleExecutionResult?: undefined;
+      takeModuleExecutionResultAsync: (
+        id: number,
+        isError: boolean,
+      ) => Promise<unknown>;
+    }
+);
 
 export function initCommonLoaderContext(
   loaderContext: LoaderContext,
@@ -297,6 +302,7 @@ export function initCommonLoaderContext(
     getResolver,
     importModuleNative,
     takeModuleExecutionResult,
+    takeModuleExecutionResultAsync,
     getModuleIdentifier,
     onImportTraceStart,
     onImportTraceEnd,
@@ -405,14 +411,7 @@ export function initCommonLoaderContext(
         }
         endImportTrace();
 
-        if (result.errors.length > 0) {
-          let executionError: unknown;
-          try {
-            executionError = takeModuleExecutionResult(result.id);
-          } catch (takeErr) {
-            onError(takeErr);
-            return;
-          }
+        const deliverExecutionError = (executionError: unknown) => {
           if (executionError != null) {
             onError(executionError);
           } else if (result.errors.length === 1) {
@@ -425,10 +424,35 @@ export function initCommonLoaderContext(
             (error as RspackError).hideStack = true;
             onError(error);
           }
+        };
+
+        if (result.errors.length > 0) {
+          if (takeModuleExecutionResultAsync) {
+            takeModuleExecutionResultAsync(result.id, true).then(
+              deliverExecutionError,
+              onError,
+            );
+            return;
+          }
+          let executionError: unknown;
+          try {
+            executionError = takeModuleExecutionResult!(result.id);
+          } catch (takeErr) {
+            onError(takeErr);
+            return;
+          }
+          deliverExecutionError(executionError);
         } else {
+          if (takeModuleExecutionResultAsync) {
+            takeModuleExecutionResultAsync(result.id, false).then(
+              onDone,
+              onError,
+            );
+            return;
+          }
           let exports: unknown;
           try {
-            exports = takeModuleExecutionResult(result.id);
+            exports = takeModuleExecutionResult!(result.id);
           } catch (takeErr) {
             onError(takeErr);
             return;
@@ -682,14 +706,8 @@ export interface ExecuteLoaderChainOptions {
   loaderChainEnd: number;
   getDependencies: () => LoaderDependenciesState | undefined;
   loadLoader: (loader: LoaderObject) => Promise<void>;
-  readAdditionalData?: (state: JsLoaderRunState) => unknown;
-  writeAdditionalData?: (state: JsLoaderRunState, value: unknown) => void;
-  shouldMarkExecuted?: (loader: LoaderObject) => boolean;
-  executeLoader?: (
-    loader: LoaderObject,
-    fn: Function,
-    args: any[],
-  ) => Promise<any[]>;
+  readAdditionalData: (state: JsLoaderRunState) => unknown;
+  writeAdditionalData: (state: JsLoaderRunState, value: unknown) => void;
   onLoaderStart?: (loader: LoaderObject) => string | undefined;
   onLoaderEnd?: (loaderName: string | undefined) => void;
 }
@@ -704,12 +722,8 @@ export async function executeLoaderChain({
   loaderChainEnd,
   getDependencies,
   loadLoader,
-  readAdditionalData = (s) => s.additionalData,
-  writeAdditionalData = (s, v) => {
-    s.additionalData = v || undefined;
-  },
-  shouldMarkExecuted = () => true,
-  executeLoader,
+  readAdditionalData,
+  writeAdditionalData,
   onLoaderStart,
   onLoaderEnd,
 }: ExecuteLoaderChainOptions): Promise<void> {
@@ -718,9 +732,6 @@ export async function executeLoaderChain({
     fn: Function,
     args: any[],
   ) => {
-    if (executeLoader) {
-      return executeLoader(currentLoaderObject, fn, args);
-    }
     const loaderName = onLoaderStart?.(currentLoaderObject);
     if (loaderState === JsLoaderState.Normal) {
       convertArgs(args, !!currentLoaderObject.raw);
@@ -745,9 +756,7 @@ export async function executeLoaderChain({
           if (!fn) {
             (effects.loadersWithoutPitch ??= []).push(currentLoaderObject.path);
           }
-          if (!fn || shouldMarkExecuted(currentLoaderObject)) {
-            currentLoaderObject.pitchExecuted = true;
-          }
+          currentLoaderObject.pitchExecuted = true;
           if (!fn) continue;
 
           getDependencies()?.resetChanges();
@@ -803,9 +812,7 @@ export async function executeLoaderChain({
           try {
             await loadLoader(currentLoaderObject);
             const fn = currentLoaderObject.normal;
-            if (!fn || shouldMarkExecuted(currentLoaderObject)) {
-              currentLoaderObject.normalExecuted = true;
-            }
+            currentLoaderObject.normalExecuted = true;
             if (!fn) continue;
 
             // Parse source map lazily only when a JavaScript loader consumes it.
@@ -850,5 +857,6 @@ export async function executeLoaderChain({
     state.content = null;
     state.sourceMap = undefined;
     state.additionalData = undefined;
+    state.additionalDataSerialized = undefined;
   }
 }

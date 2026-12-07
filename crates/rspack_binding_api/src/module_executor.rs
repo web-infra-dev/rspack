@@ -1,6 +1,6 @@
 use napi::{Env, JsValue, ValueType, bindgen_prelude::*};
 use napi_derive::napi;
-use rspack_core::{ModuleExecutorHandle, ModuleIdentifier};
+use rspack_core::{ModuleExecutorHandle, ModuleIdentifier, PublicPath};
 use rspack_tasks::within_compiler_context;
 
 use crate::{
@@ -8,8 +8,48 @@ use crate::{
   compiler_scoped_tsfn::CompilerScopedTsFnManager,
   error::ErrorCode,
   filename::JsFilename,
-  utils::{CallbackError, callbackify},
+  utils::{CallbackError, CallbackResult, callbackify},
 };
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_import_module<Cleanup>(
+  handle: ModuleExecutorHandle,
+  request: String,
+  layer: Option<String>,
+  public_path: Option<PublicPath>,
+  base_uri: Option<String>,
+  original_module: String,
+  original_module_context: Option<String>,
+  callback: Function<'static>,
+  cleanup: Option<Cleanup>,
+) -> Result<(), ErrorCode>
+where
+  Cleanup: FnOnce(&Env, &mut CallbackResult<JsExecuteModuleResult>) + 'static,
+{
+  let compiler_context = handle.compiler_context().clone();
+  callbackify(
+    callback,
+    within_compiler_context(compiler_context, async move {
+      let res = handle
+        .import_module(
+          request,
+          layer,
+          public_path,
+          base_uri,
+          original_module_context.map(rspack_core::Context::from),
+          ModuleIdentifier::from(original_module),
+        )
+        .await
+        .map_err(|error| CallbackError::from_diagnostic(error, false))?;
+
+      Ok(
+        JsExecuteModuleResult::try_from(res)
+          .map_err(|err| napi::Error::new(err.status.into(), err.reason))?,
+      )
+    }),
+    cleanup,
+  )
+}
 
 #[allow(clippy::too_many_arguments)]
 #[napi(
@@ -42,30 +82,19 @@ pub fn import_module<'a>(
   } else {
     (None, None)
   };
-  let handle = (**handle).clone();
-  let compiler_context = handle.compiler_context().clone();
-  callbackify(
+  run_import_module(
+    (**handle).clone(),
+    request,
+    layer,
+    public_path,
+    base_uri,
+    original_module,
+    original_module_context,
     callback,
-    within_compiler_context(compiler_context, async move {
-      let res = handle
-        .import_module(
-          request,
-          layer,
-          public_path,
-          base_uri,
-          original_module_context.map(rspack_core::Context::from),
-          ModuleIdentifier::from(original_module),
-        )
-        .await
-        .map_err(|error| CallbackError::from_diagnostic(error, false))?;
-
-      Ok(
-        JsExecuteModuleResult::try_from(res)
-          .map_err(|err| napi::Error::new(err.status.into(), err.reason))?,
-      )
-    }),
-    Some(move |_: &Env, _: &mut _| {
-      drop(tsfn_manager);
-    }),
+    Some(
+      move |_: &Env, _: &mut CallbackResult<JsExecuteModuleResult>| {
+        drop(tsfn_manager);
+      },
+    ),
   )
 }

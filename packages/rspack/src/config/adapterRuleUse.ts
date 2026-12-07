@@ -9,7 +9,11 @@ import { getSwcLoaderOptions } from '../builtin-loader/swc';
 import type { Compilation } from '../Compilation';
 import type { Compiler } from '../Compiler';
 import type { LoaderObject } from '../loader-runner';
-import { setMaxWorkers } from '../loader-runner/service';
+import {
+  registerParallelLoader,
+  serializeLoaderOptionsForParallel,
+  setMaxWorkers,
+} from '../loader-runner/service';
 import type { Logger } from '../logging/Logger';
 import type { Module } from '../Module';
 import type { ResolveRequest } from '../Resolver';
@@ -633,10 +637,38 @@ function createRawModuleRuleUsesImpl(
       use.codeFilter,
       `${path}[${index}].codeFilter`,
     );
+    if (use.parallel && (!use.options || typeof use.options !== 'object')) {
+      throw new Error(
+        `\`Rule.use.parallel\` requires \`Rule.use.options\` to be an object.\nHowever the received value is \`${use.options}\` under option path \`${path}[${index}]\`\nInternally, parallelism is provided by passing \`Rule.use.ident\` to the loader as an identifier to ident the parallelism option\nYou can either replace the \`Rule.use.loader\` with \`Rule.use.options = {}\` or remove \`Rule.use.parallel\`.`,
+      );
+    }
+    let parallel = createRawLoaderParallel(use.parallel);
+    let optionsSerialized: Buffer | undefined;
+    if (parallel !== undefined) {
+      if (!isBuiltin) {
+        const serialized = serializeLoaderOptionsForParallel(
+          use.options,
+          use.loader,
+        );
+        if (serialized.error !== undefined) {
+          parallel = undefined;
+          options.compiler
+            .getInfrastructureLogger('rspack.RuleSet')
+            .warn(
+              `${serialized.error}\nRspack has changed \`parallel\` to \`false\` for this loader.`,
+            );
+        } else {
+          optionsSerialized = serialized.serialized;
+        }
+      }
+      if (parallel !== undefined) {
+        registerParallelLoader(options.compiler);
+      }
+    }
     const hasLoaderMetadata =
       optionsCacheKey !== undefined ||
       codeFilter !== undefined ||
-      Boolean(use.parallel);
+      parallel !== undefined;
     const { loader, ident } = resolveStringifyLoaders(
       use,
       `${path}[${index}]`,
@@ -645,12 +677,12 @@ function createRawModuleRuleUsesImpl(
       isFuncUse,
       isBuiltin,
     );
-    const parallel = createRawLoaderParallel(use.parallel);
     const metadata: RawLoaderMetadata | undefined = hasLoaderMetadata
       ? {
           optionsCacheKey,
           codeFilter,
           parallel,
+          optionsSerialized,
         }
       : undefined;
     return {
@@ -728,14 +760,6 @@ function resolveStringifyLoaders(
     obj.query = `??${(ident = use.options.ident)}`;
   else if (typeof use.options === 'object') obj.query = `??${(ident = path)}`;
   else obj.query = `?${JSON.stringify(use.options)}`;
-
-  const parallelism = use.parallel;
-
-  if (!!parallelism && (!use.options || typeof use.options !== 'object')) {
-    throw new Error(
-      `\`Rule.use.parallel\` requires \`Rule.use.options\` to be an object.\nHowever the received value is \`${use.options}\` under option path \`${path}\`\nInternally, parallelism is provided by passing \`Rule.use.ident\` to the loader as an identifier to ident the parallelism option\nYou can either replace the \`Rule.use.loader\` with \`Rule.use.options = {}\` or remove \`Rule.use.parallel\`.`,
-    );
-  }
 
   if (use.options && typeof use.options === 'object') {
     if (!ident) ident = '[[missing ident]]';

@@ -156,6 +156,11 @@ impl<C: Send> LoaderItem<C> {
   }
 
   #[inline]
+  pub fn metadata(&self) -> Option<&Arc<LoaderMetadata>> {
+    self.metadata.as_ref()
+  }
+
+  #[inline]
   pub fn filter_matched(&self) -> bool {
     self.filter().is_some() && self.filter_matched.load(Ordering::Relaxed)
   }

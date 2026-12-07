@@ -8,6 +8,7 @@ import {
   BUILD_INFO_FILE_DEPENDENCIES_SYMBOL,
   BUILD_INFO_MISSING_DEPENDENCIES_SYMBOL,
   COMMIT_CUSTOM_FIELDS_SYMBOL,
+  MODULE_BUILD_INFO_SYMBOL,
 } from './util/symbols';
 
 const $assets: unique symbol = Symbol('assets');
@@ -116,9 +117,45 @@ const knownBuildInfoFields: Set<string> = new Set([
   'buildDependencies',
 ]);
 
-export const commitCustomFieldsToRust = (buildInfo: binding.BuildInfo) => {
+const dirtyBuildInfoModules = new WeakSet<binding.Module>();
+
+export const markBuildInfoDirty = (module: binding.Module): void => {
+  dirtyBuildInfoModules.add(module);
+};
+
+export const isBuildInfoDirty = (module: binding.Module): boolean => {
+  return dirtyBuildInfoModules.has(module);
+};
+
+export const clearBuildInfoDirty = (module: binding.Module): void => {
+  dirtyBuildInfoModules.delete(module);
+};
+
+export const flushDirtyBuildInfo = (
+  module: binding.Module,
+  onBeforeCommit?: (buildInfo: binding.BuildInfo) => void,
+): void => {
+  if (!isBuildInfoDirty(module)) {
+    return;
+  }
+  const buildInfo = Reflect.get(module, MODULE_BUILD_INFO_SYMBOL) as
+    binding.BuildInfo | undefined;
+  clearBuildInfoDirty(module);
+  if (buildInfo) {
+    onBeforeCommit?.(buildInfo);
+    commitCustomFieldsToRust(buildInfo, true);
+  }
+};
+
+export const commitCustomFieldsToRust = (
+  buildInfo: binding.BuildInfo,
+  force = false,
+) => {
   // Sync custom buildInfo fields to the Rust side for later persistent caching by Rust.
-  if (Object.keys(buildInfo).some((key) => !knownBuildInfoFields.has(key))) {
+  if (
+    force ||
+    Object.keys(buildInfo).some((key) => !knownBuildInfoFields.has(key))
+  ) {
     buildInfo[COMMIT_CUSTOM_FIELDS_SYMBOL]();
   }
 };
@@ -136,16 +173,4 @@ export const pickCustomBuildInfoFields = (
     }
   }
   return custom;
-};
-
-export const replaceCustomBuildInfoFields = (
-  buildInfo: Record<string, unknown>,
-  custom: Record<string, unknown>,
-) => {
-  for (const key of Object.keys(buildInfo)) {
-    if (!knownBuildInfoFields.has(key) && !Object.hasOwn(custom, key)) {
-      delete buildInfo[key];
-    }
-  }
-  Object.assign(buildInfo, custom);
 };

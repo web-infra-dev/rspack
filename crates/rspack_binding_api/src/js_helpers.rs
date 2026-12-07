@@ -1,7 +1,92 @@
+use std::cell::RefCell;
+
 use napi::{Env, JsValue, bindgen_prelude::*};
 use rspack_napi::WeakRef;
 
 use crate::{module_bridge::ModuleKind, symbols};
+
+struct WorkerJsHelperRefs {
+  create_module: ObjectRef<false>,
+  create_description_file_data: ObjectRef<false>,
+}
+
+thread_local! {
+  static WORKER_JS_HELPERS: RefCell<Option<WorkerJsHelperRefs>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn register_worker_js_helpers(env: &Env, helpers: JsHelpers<'_>) -> napi::Result<()> {
+  WORKER_JS_HELPERS.with(|slot| {
+    if slot.borrow().is_some() {
+      return Ok(());
+    }
+    let create_module = helpers.create_module.coerce_to_object()?.create_ref()?;
+    let create_description_file_data = match helpers
+      .create_description_file_data
+      .coerce_to_object()
+      .and_then(|object| object.create_ref())
+    {
+      Ok(reference) => reference,
+      Err(error) => {
+        let _ = create_module.unref(env);
+        return Err(error);
+      }
+    };
+    if let Err(error) = env.add_env_cleanup_hook(env.raw(), |raw_env| {
+      let removed = WORKER_JS_HELPERS.with(|slot| slot.borrow_mut().take());
+      if let Some(refs) = removed {
+        let env = Env::from(raw_env);
+        let _ = refs.create_module.unref(&env);
+        let _ = refs.create_description_file_data.unref(&env);
+      }
+    }) {
+      let _ = create_module.unref(env);
+      let _ = create_description_file_data.unref(env);
+      return Err(error);
+    }
+    *slot.borrow_mut() = Some(WorkerJsHelperRefs {
+      create_module,
+      create_description_file_data,
+    });
+    Ok(())
+  })
+}
+
+pub(crate) fn has_worker_js_helpers() -> bool {
+  WORKER_JS_HELPERS.with(|slot| slot.borrow().is_some())
+}
+
+pub(crate) fn create_worker_module<'env>(
+  env: &'env Env,
+  kind: ModuleKind,
+) -> napi::Result<Object<'env>> {
+  let function_obj = WORKER_JS_HELPERS.with(|slot| {
+    let borrow = slot.borrow();
+    let refs = borrow.as_ref().ok_or_else(|| {
+      napi::Error::from_reason("Worker JS helpers have not been registered in this thread")
+    })?;
+    refs.create_module.get_value(env)
+  })?;
+  let function = unsafe {
+    Function::<FnArgs<(ModuleKind,)>, Object<'env>>::from_napi_value(env.raw(), function_obj.raw())?
+  };
+  function.call((kind,).into())
+}
+
+pub(crate) fn create_worker_description_file_data<'env>(
+  env: &'env Env,
+  read: Function<'_, Option<String>, napi::sys::napi_value>,
+) -> napi::Result<Object<'env>> {
+  let function_obj = WORKER_JS_HELPERS.with(|slot| {
+    let borrow = slot.borrow();
+    let refs = borrow.as_ref().ok_or_else(|| {
+      napi::Error::from_reason("Worker JS helpers have not been registered in this thread")
+    })?;
+    refs.create_description_file_data.get_value(env)
+  })?;
+  let function =
+    unsafe { Function::<_, Object<'env>>::from_napi_value(env.raw(), function_obj.raw())? };
+  function.call(read)
+}
 
 #[napi(object)]
 pub struct JsHelpers<'env> {

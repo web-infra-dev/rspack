@@ -22,11 +22,11 @@ mod raw_size_limits;
 mod raw_sri;
 mod raw_swc_js_minimizer;
 
-use std::cell::RefCell;
+use std::{cell::RefCell, sync::Arc};
 
 use napi::{
-  Either, Env, Unknown, ValueType,
-  bindgen_prelude::{ClassInstance, FromNapiValue, JsObjectValue, Object},
+  Either, Env, JsValue, Unknown, ValueType,
+  bindgen_prelude::{Buffer, ClassInstance, FromNapiValue, JsObjectValue, Object},
 };
 use napi_derive::napi;
 use raw_dll::{RawDllReferenceAgencyPluginOptions, RawFlagAllModulesAsUsedPluginOptions};
@@ -848,11 +848,31 @@ impl<'a> BuiltinPlugin<'a> {
         plugins.push(CircularModulesInfoPlugin::default().boxed())
       }
       BuiltinPluginName::JsLoaderRspackPlugin => {
+        let options = self.options.coerce_to_object()?;
         // Set the compiler._runLoader property on the JsObject to ensure that the runLoader
         // is not garbage collected by JS while the stats Object holds a reference to JsLoaderPlugin.
-        compiler_object.set_named_property("_runLoader", self.options)?;
+        compiler_object.set_named_property(
+          "_runLoader",
+          options.get_named_property::<napi::Unknown>("runner")?,
+        )?;
+        let compiler_thread_id = options
+          .get_named_property::<Option<u32>>("threadId")?
+          .unwrap_or(0);
+        crate::js_tasks::ensure_compiler_thread_registered(&env, compiler_thread_id)?;
+        let loader_options = options
+          .get_named_property::<Option<Buffer>>("loaderOptionsSerialized")?
+          .map(|bytes| Box::<[u8]>::from(bytes.as_ref()));
+        let experiments_css = options.get_named_property::<Option<bool>>("experimentsCss")?;
         let loader_runner_getter = JsLoaderRunnerGetter::new(&env)?;
-        plugins.push(JsLoaderRspackPlugin::new(loader_runner_getter).boxed());
+        plugins.push(
+          JsLoaderRspackPlugin::new(
+            loader_runner_getter,
+            compiler_thread_id,
+            loader_options,
+            experiments_css,
+          )
+          .boxed(),
+        );
       }
       BuiltinPluginName::LazyCompilationPlugin => {
         let options = downcast_into::<RawLazyCompilationOption>(self.options)

@@ -115,6 +115,13 @@ unsafe extern "C" fn finalize(_env: sys::napi_env, data: *mut c_void, _hint: *mu
 }
 
 pub(crate) fn to_jsobject(env: &Env, mut value: ModuleObject) -> Result<Object<'_>> {
+  if value.is_worker() {
+    let kind = ModuleKind::from(value.type_id);
+    let handle = Rc::new(ModuleHandle::new(value));
+    let object = crate::js_helpers::create_worker_module(env, kind)?;
+    wrap(env, object, &handle)?;
+    return Ok(object);
+  }
   let cached = MODULE_INSTANCE_REFS.with_borrow(|instances| -> Result<Option<_>> {
     let Some(instance) = instances
       .get(&value.compiler_id)

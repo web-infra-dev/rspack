@@ -1,5 +1,10 @@
 import binding from '@rspack/binding';
+import { flushDirtyBuildInfo } from '../BuildInfo';
 import { tryRunOrWebpackError } from '../lib/HookWebpackError';
+import {
+  hasParallelLoaders,
+  warnUnserializableBuildInfo,
+} from '../loader-runner/service';
 import type { Module } from '../Module';
 import {
   __from_binding_runtime_globals,
@@ -176,7 +181,20 @@ export const createCompilationHooksRegisters: CreatePartialRegisters<
 
       function (queried) {
         return function (module: Module) {
-          return queried.call(module);
+          const result = queried.call(module);
+          const compiler = getCompiler();
+          const parallel = hasParallelLoaders(compiler);
+          if (compiler.options?.cache || parallel) {
+            flushDirtyBuildInfo(module, (buildInfo) => {
+              if (parallel) {
+                warnUnserializableBuildInfo(
+                  compiler,
+                  buildInfo as unknown as Record<string, unknown>,
+                );
+              }
+            });
+          }
+          return result;
         };
       },
     ),

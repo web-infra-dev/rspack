@@ -594,6 +594,8 @@ export declare enum BuiltinPluginName {
 
 export declare function cleanupGlobalTrace(): void
 
+export declare function closeJsTaskPool(ownerThreadId: number): void
+
 export declare function concatenatedModuleGetModules(module: Module): Module[]
 
 export declare function concatenatedModuleGetRootModule(module: Module): Module
@@ -620,6 +622,8 @@ export declare function externalModuleGetUserRequest(module: Module): string
 export declare function formatDiagnostic(diagnostic: JsDiagnostic): ExternalObject<'Diagnostic'>
 
 export declare function importModule(handle: ExternalObject<'ModuleExecutorHandle'>, request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error | null, res?: JsExecuteModuleResult) => void): void
+
+export declare function isCompilerThreadAlive(threadId: number): boolean
 
 export interface JsAddingRuntimeModule {
   name: string
@@ -947,6 +951,7 @@ export interface JsLoaderDescriptor {
   cache: boolean
   codeFilter?: string | RegExp
   parallel: boolean
+  optionsSerialized?: Buffer
 }
 
 export interface JsLoaderItemState {
@@ -972,6 +977,7 @@ export interface JsLoaderRunInputs {
   loaderChainStart: number
   loaderChainEnd: number
   moduleExecutor?: ExternalObject<'ModuleExecutorHandle'>
+  additionalDataNeedsSerialization: boolean
 }
 
 export interface JsLoaderRunRequest {
@@ -988,6 +994,7 @@ export interface JsLoaderRunState {
   /** Content maybe empty in pitching stage */
   content: string | Buffer | null
   additionalData?: any
+  additionalDataSerialized?: Buffer
   sourceMap?: Buffer
   cacheable: boolean
   dependencies: JsLoaderDependencies
@@ -1612,6 +1619,37 @@ export interface JsTap {
 export interface JsVirtualFile {
   path: string
   content: string
+}
+
+export interface JsWorkerLoaderOutputOptions {
+  environment: RawEnvironment
+  hashSalt?: string
+  hashFunction: string
+  hashDigest: string
+  hashDigestLength: number
+}
+
+export interface JsWorkerLoaderRunInputs {
+  compilerId: CompilerId
+  compilationId: CompilationId
+  compilerThreadId: number
+  resource: string
+  hot: Readonly<boolean>
+  mode: 'development' | 'production' | 'none'
+  experimentsCss?: boolean
+  rootContext: string
+  loaderOptionsSerialized?: Buffer
+  outputOptions: JsWorkerLoaderOutputOptions
+  _module: Module
+  loaders: Array<JsLoaderDescriptor>
+  loaderState: Readonly<JsLoaderState>
+  loaderChainStart: number
+  loaderChainEnd: number
+}
+
+export interface JsWorkerLoaderRunRequest {
+  inputs: JsWorkerLoaderRunInputs
+  state: JsLoaderRunState
 }
 
 export interface KnownAssetInfo {
@@ -2820,6 +2858,7 @@ export interface RawLoaderMetadata {
   optionsCacheKey?: string
   codeFilter?: string | RegExp
   parallel?: boolean
+  optionsSerialized?: Buffer
 }
 
 export interface RawManifestExposeOption {
@@ -3558,6 +3597,10 @@ export interface RegisterJsTaps {
   registerRsdoctorPluginAssetsTaps: (stages: Array<number>) => Array<{ function: ((arg: JsRsdoctorAssetPatch) => Promise<boolean | undefined>); stage: number; }>
 }
 
+export declare function registerSharedJsTaskPool(): boolean
+
+export declare function resolveJsTaskPoolOwner(threadId: number, allowShared: boolean): number
+
 export interface ResolveResult {
   path?: string
   error?: string
@@ -3597,6 +3640,8 @@ export interface SourcePosition {
   line: number
   column?: number
 }
+
+export declare function subscribeJsTasks(ownerThreadId: number, runner: (task: { type: 'loader'; request: JsWorkerLoaderRunRequest; getResolver: (options?: RawResolveOptionsWithDependencyType) => JsResolver; importModule: (request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error, res?: JsExecuteModuleResult) => void) => void; dispose: () => void }) => Promise<JsLoaderRunResult>, helpers: JsHelpers): void
 
 export declare function sync(path: string, request: string): ResolveResult
 

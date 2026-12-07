@@ -50,7 +50,7 @@ export function getLogTypesBitFlag(types: LogTypeEnum[]) {
 
 export type LogTypeEnum = (typeof LogType)[keyof typeof LogType];
 
-const LOG_SYMBOL = Symbol('webpack logger raw log method');
+export const LOG_SYMBOL = Symbol('webpack logger raw log method');
 const TIMERS_SYMBOL = Symbol('webpack logger times');
 const TIMERS_AGGREGATES_SYMBOL = Symbol('webpack logger aggregated times');
 

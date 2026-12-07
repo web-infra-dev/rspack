@@ -2,14 +2,17 @@ use std::{
   any::Any,
   borrow::Cow,
   fmt::{Debug, Display, Formatter},
-  sync::{Arc, UniqueArc, Weak},
+  sync::{
+    Arc, UniqueArc, Weak,
+    atomic::{AtomicU64, Ordering},
+  },
 };
 
 use async_trait::async_trait;
 use json::JsonValue;
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
-  with::{As, AsInner, AsInnerConverter, AsMap, AsOption, AsPreset, AsVec, Unsupported},
+  with::{As, AsInner, AsInnerConverter, AsMap, AsOption, AsPreset, AsVec, Skip, Unsupported},
 };
 use rspack_collections::{Identifier, IdentifierMap, IdentifierSet};
 use rspack_error::{Diagnosable, Diagnostic, Result};
@@ -464,6 +467,8 @@ pub struct BuildInfo {
   /// while other properties are stored in KnownBuildInfo.
   #[cacheable(with=AsPreset)]
   pub extras: serde_json::Map<String, serde_json::Value>,
+  #[cacheable(with=Skip)]
+  pub extras_version: u64,
   #[cacheable(with=AsVec)]
   pub deferred_pure_checks: HashSet<DeferredPureCheck>,
 }
@@ -501,11 +506,18 @@ impl Default for BuildInfo {
       import_phase: ImportPhase::Evaluation,
       isolated_dts: None,
       extras: Default::default(),
+      extras_version: 0,
       deferred_pure_checks: HashSet::default(),
     }
   }
 }
 
+impl BuildInfo {
+  pub fn bump_extras_version(&mut self) {
+    static NEXT_EXTRAS_VERSION: AtomicU64 = AtomicU64::new(1);
+    self.extras_version = NEXT_EXTRAS_VERSION.fetch_add(1, Ordering::Relaxed);
+  }
+}
 #[cacheable]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
