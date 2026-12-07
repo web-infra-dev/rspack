@@ -2003,6 +2003,14 @@ impl FunctionKind {
   fn is_dependency(self) -> bool {
     matches!(self, Self::Url | Self::ImageSet | Self::Var | Self::Dashed)
   }
+
+  #[inline]
+  pub(crate) const fn tracks_balanced_function(self) -> bool {
+    matches!(
+      self,
+      Self::Url | Self::ImageSet | Self::Layer | Self::Supports | Self::PaletteMix
+    )
+  }
 }
 
 /// Compact metadata shared by lookahead, raw scanning and rule replay.

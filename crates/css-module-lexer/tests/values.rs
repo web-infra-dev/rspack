@@ -84,7 +84,7 @@ fn css_modules_property() {
     "#};
   let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
   assert!(warnings.is_empty());
-  assert_local_property_decl_dependency(input, &dependencies[0], "my-color");
+  assert_local_var_decl_dependency(input, &dependencies[0], "my-color");
   assert_local_class_dependency(input, &dependencies[1], ".class", false);
   assert_local_var_dependency(input, &dependencies[2], "my-color", None);
 }
