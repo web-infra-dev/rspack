@@ -1,11 +1,8 @@
 use std::{
-  borrow::Cow,
   hash::{Hash, Hasher},
   sync::OnceLock,
 };
 
-use bytes_str::BytesStr;
-use serde::{Serialize, Serializer};
 use triomphe::ThinArc;
 use twox_hash::XxHash64;
 
@@ -16,17 +13,12 @@ use crate::{
   line_index::LineIndex,
 };
 
-#[derive(Clone)]
-pub(crate) enum Mappings {
-  Empty,
-  Vlq(BytesStr),
-  Tokens(ThinArc<DecodedMappingsCache, Token>),
-}
+pub(crate) type TokenSlice = ThinArc<OnceLock<u64>, Token>;
 
-#[derive(Default)]
-pub(crate) struct DecodedMappingsCache {
-  token_hash: OnceLock<u64>,
-  cached_vlq: OnceLock<Box<BytesStr>>,
+#[derive(Clone, Default)]
+pub(crate) struct Mappings {
+  pub(crate) tokens: Option<TokenSlice>,
+  pub(crate) trailing_lines: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -65,17 +57,43 @@ impl From<Mapping> for Token {
 }
 
 impl Token {
+  #[inline]
+  pub(crate) fn from_vlq_fields(
+    dst_line: u32,
+    [dst_col, source_id, src_line, src_col, name_id]: [u32; 5],
+    fields: usize,
+  ) -> Option<Self> {
+    let (source_id, src_line, src_col, name_id) = match fields {
+      1 => (INVALID_ID, 0, 0, INVALID_ID),
+      4 => (source_id, src_line, src_col, INVALID_ID),
+      5 => (source_id, src_line, src_col, name_id),
+      _ => return None,
+    };
+    Some(Self {
+      dst_line,
+      dst_col,
+      src_line,
+      src_col,
+      source_id,
+      name_id,
+    })
+  }
+
   fn mapping(self) -> Mapping {
     Mapping {
       generated_line: self.dst_line,
       generated_column: self.dst_col,
-      original: (self.source_id != INVALID_ID).then_some(OriginalLocation {
-        source_index: self.source_id,
-        original_line: self.src_line,
-        original_column: self.src_col,
-        name_index: (self.name_id != INVALID_ID).then_some(self.name_id),
-      }),
+      original: self.original_location(),
     }
+  }
+
+  fn original_location(self) -> Option<OriginalLocation> {
+    (self.source_id != INVALID_ID).then_some(OriginalLocation {
+      source_index: self.source_id,
+      original_line: self.src_line,
+      original_column: self.src_col,
+      name_index: (self.name_id != INVALID_ID).then_some(self.name_id),
+    })
   }
 
   fn fits_legacy_vlq(self) -> bool {
@@ -88,34 +106,14 @@ impl Token {
   }
 }
 
-pub(crate) enum MappingIter<'a> {
-  Empty,
-  Vlq(MappingsDecoder<'a>),
-  Tokens(std::slice::Iter<'a, Token>),
-}
-
-impl Iterator for MappingIter<'_> {
-  type Item = Mapping;
-
-  #[inline]
-  fn next(&mut self) -> Option<Mapping> {
-    match self {
-      Self::Empty => None,
-      Self::Vlq(iter) => iter.next(),
-      Self::Tokens(iter) => iter.next().copied().map(Token::mapping),
-    }
-  }
-
-  fn for_each<F: FnMut(Mapping)>(self, f: F) {
-    match self {
-      Self::Empty => (),
-      Self::Vlq(iter) => iter.for_each(f),
-      Self::Tokens(iter) => iter.copied().map(Token::mapping).for_each(f),
-    }
-  }
-}
-
 impl Mappings {
+  pub(crate) fn from_vlq(text: &str) -> Self {
+    Self {
+      trailing_lines: text.bytes().rev().take_while(|&byte| byte == b';').count(),
+      ..Self::from_tokens(MappingsDecoder::new(text).collect())
+    }
+  }
+
   pub(crate) fn from_mappings(mappings: impl Iterator<Item = Mapping>) -> Self {
     let mut builder = MappingsBuilder::new(true);
     mappings.for_each(|mapping| builder.push(mapping));
@@ -123,116 +121,69 @@ impl Mappings {
   }
 
   fn from_tokens(tokens: Vec<Token>) -> Self {
-    if tokens.is_empty() {
-      return Self::Empty;
+    Self {
+      tokens: (!tokens.is_empty())
+        .then(|| ThinArc::from_header_and_iter(OnceLock::new(), tokens.into_iter())),
+      trailing_lines: 0,
     }
-    Self::Tokens(ThinArc::from_header_and_iter(
-      DecodedMappingsCache::default(),
-      tokens.into_iter(),
-    ))
   }
 
-  pub(crate) fn iter(&self) -> MappingIter<'_> {
-    match self {
-      Self::Empty => MappingIter::Empty,
-      Self::Vlq(text) => MappingIter::Vlq(MappingsDecoder::new(text)),
-      Self::Tokens(tokens) => MappingIter::Tokens(tokens.slice.iter()),
-    }
+  pub(crate) fn iter(&self) -> impl Iterator<Item = Mapping> + '_ {
+    self.tokens().iter().copied().map(Token::mapping)
   }
 
   pub(crate) fn is_empty(&self) -> bool {
-    matches!(self, Self::Empty)
+    self.tokens.is_none() && self.trailing_lines == 0
   }
 
-  fn cache(&self) -> Option<&DecodedMappingsCache> {
-    match self {
-      Self::Tokens(tokens) => Some(&tokens.header.header),
-      _ => None,
+  fn tokens(&self) -> &[Token] {
+    self.tokens.as_ref().map_or(&[], |tokens| &tokens.slice)
+  }
+
+  pub(crate) fn encode(&self) -> String {
+    if self.is_empty() {
+      return String::new();
     }
-  }
-
-  fn encode(&self) -> String {
     let mut encoder = FullMappingsEncoder::new();
     self
       .iter()
       .for_each(|mapping| encoder.encode_segment(&mapping));
+    encoder.append_empty_lines(self.trailing_lines);
     encoder.drain()
   }
 
-  pub(crate) fn encoded(&self) -> Cow<'_, str> {
-    match self {
-      Self::Empty => Cow::Borrowed(""),
-      Self::Vlq(text) => Cow::Borrowed(text),
-      _ => {
-        if let Some(encoded) = self.cache().and_then(|cache| cache.cached_vlq.get()) {
-          Cow::Borrowed(encoded)
-        } else {
-          Cow::Owned(self.encode())
-        }
-      }
+  fn encoded_hash(&self) -> u64 {
+    let mut hash = XxHash64::default();
+    let mut encoder = FullMappingsEncoder::new();
+    self.iter().for_each(|mapping| {
+      encoder.encode_segment(&mapping);
+      encoder.hash_output(&mut hash);
+    });
+    const EMPTY_LINES: &[u8; 256] = &[b';'; 256];
+    for _ in 0..self.trailing_lines / EMPTY_LINES.len() {
+      hash.write(EMPTY_LINES);
     }
-  }
-
-  pub(crate) fn as_vlq(&self) -> &str {
-    match self {
-      Self::Empty => "",
-      Self::Vlq(text) => text,
-      _ => self
-        .cache()
-        .expect("token mappings have a cache")
-        .cached_vlq
-        .get_or_init(|| Box::new(self.encode().into())),
-    }
-  }
-
-  pub(crate) fn make_vlq(&mut self) {
-    if let Some(cache) = self.cache() {
-      let text = cache
-        .cached_vlq
-        .get()
-        .map_or_else(|| self.encode().into(), |text| (**text).clone());
-      *self = Self::from(text);
-    }
+    hash.write(&EMPTY_LINES[..self.trailing_lines % EMPTY_LINES.len()]);
+    hash.finish()
   }
 
   pub(crate) fn size_hint(&self) -> usize {
-    match self {
-      Self::Empty => 0,
-      Self::Vlq(text) => text.len(),
-      Self::Tokens(tokens) => tokens.slice.len().saturating_mul(6),
-    }
-  }
-}
-
-impl From<BytesStr> for Mappings {
-  fn from(text: BytesStr) -> Self {
-    if text.is_empty() {
-      Self::Empty
-    } else {
-      Self::Vlq(text)
-    }
-  }
-}
-
-impl Serialize for Mappings {
-  fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(&self.encoded())
+    self
+      .tokens()
+      .len()
+      .saturating_mul(6)
+      .saturating_add(self.trailing_lines)
   }
 }
 
 impl PartialEq for Mappings {
   fn eq(&self, other: &Self) -> bool {
-    match (self, other) {
-      (Self::Empty, Self::Empty) => true,
-      (Self::Vlq(left), Self::Vlq(right)) => left == right,
-      (Self::Tokens(left), Self::Tokens(right)) => {
-        left.ptr() == right.ptr() || left.slice == right.slice
+    self.trailing_lines == other.trailing_lines
+      && match (&self.tokens, &other.tokens) {
+        (None, None) => true,
+        (Some(left), Some(right)) => left.ptr() == right.ptr() || left.slice == right.slice,
+        _ => false,
       }
-      (Self::Empty, _) | (_, Self::Empty) => false,
-      (Self::Vlq(_), Self::Tokens(_)) | (Self::Tokens(_), Self::Vlq(_)) => {
-        self.encoded() == other.encoded()
-      }
-    }
   }
 }
 
@@ -240,24 +191,11 @@ impl Eq for Mappings {}
 
 impl Hash for Mappings {
   fn hash<H: Hasher>(&self, state: &mut H) {
-    // Hash the same VLQ bytes for both representations. Decoded maps feed a
-    // reusable encoder buffer to the hasher without retaining a second copy.
-    let hash = match self {
-      Self::Vlq(text) => XxHash64::oneshot(0, text.as_bytes()),
-      Self::Empty => XxHash64::oneshot(0, b""),
-      _ => *self
-        .cache()
-        .expect("token mappings have a cache")
-        .token_hash
-        .get_or_init(|| {
-          let mut hash = XxHash64::default();
-          let mut encoder = FullMappingsEncoder::new();
-          self.iter().for_each(|mapping| {
-            encoder.encode_segment(&mapping);
-            encoder.hash_output(&mut hash);
-          });
-          hash.finish()
-        }),
+    // The shared token array always travels with its trailing line count.
+    let hash = match &self.tokens {
+      Some(tokens) => *tokens.header.header.get_or_init(|| self.encoded_hash()),
+      None if self.trailing_lines == 0 => XxHash64::oneshot(0, b""),
+      None => self.encoded_hash(),
     };
     hash.hash(state);
   }
@@ -271,7 +209,6 @@ enum MappingsBuffer {
 pub(crate) struct MappingsBuilder {
   columns: bool,
   preserve_segments: bool,
-  last: Option<Mapping>,
   buffer: MappingsBuffer,
 }
 
@@ -280,7 +217,6 @@ impl MappingsBuilder {
     Self {
       columns,
       preserve_segments: false,
-      last: None,
       buffer: MappingsBuffer::Tokens(Vec::new()),
     }
   }
@@ -303,15 +239,19 @@ impl MappingsBuilder {
       }
     };
 
+    let last = tokens.last();
     if self.columns && !self.preserve_segments {
-      let active = self
-        .last
-        .filter(|last| last.generated_line == mapping.generated_line && last.original.is_some());
+      let active =
+        last.filter(|last| last.dst_line == mapping.generated_line && last.source_id != INVALID_ID);
       match (active, mapping.original) {
         (None, None) => return,
-        (Some(last), None) if last.generated_column == mapping.generated_column => return,
+        (Some(last), None) if last.dst_col == mapping.generated_column => return,
         (Some(last), Some(original))
-          if original.name_index.is_none() && last.original == Some(original) =>
+          if last.source_id == original.source_index
+            && last.src_line == original.original_line
+            && last.src_col == original.original_column
+            && last.name_id == INVALID_ID
+            && original.name_index.is_none() =>
         {
           return;
         }
@@ -321,10 +261,7 @@ impl MappingsBuilder {
       let Some(original) = &mut mapping.original else {
         return;
       };
-      if self
-        .last
-        .is_some_and(|last| last.generated_line == mapping.generated_line)
-      {
+      if last.is_some_and(|last| last.dst_line == mapping.generated_line) {
         return;
       }
       mapping.generated_column = 0;
@@ -335,7 +272,7 @@ impl MappingsBuilder {
     let token = Token::from(mapping);
     // The legacy encoder advances generated lines and uses 31-bit delta magnitudes.
     // Keep its behavior for callers constructing out-of-domain positions directly.
-    if token.dst_line < self.last.map_or(1, |last| last.generated_line)
+    if token.dst_line < last.map_or(1, |last| last.dst_line)
       || !token.fits_legacy_vlq()
       || mapping.original.is_some_and(|original| {
         original.source_index == INVALID_ID || original.name_index == Some(INVALID_ID)
@@ -351,13 +288,12 @@ impl MappingsBuilder {
     }
 
     tokens.push(token);
-    self.last = Some(mapping);
   }
 
   pub(crate) fn finish(self) -> Mappings {
     match self.buffer {
       MappingsBuffer::Tokens(tokens) => Mappings::from_tokens(tokens),
-      MappingsBuffer::Vlq(mut encoder) => Mappings::from(BytesStr::from(encoder.drain())),
+      MappingsBuffer::Vlq(mut encoder) => Mappings::from_vlq(&encoder.drain()),
     }
   }
 }
@@ -371,10 +307,7 @@ pub(crate) struct TokenLookupTable<'a> {
 
 impl<'a> TokenLookupTable<'a> {
   pub(crate) fn new(text: &'a str, mappings: &'a Mappings) -> Option<Self> {
-    let Mappings::Tokens(tokens) = mappings else {
-      return None;
-    };
-    let tokens = &tokens.slice;
+    let tokens = &mappings.tokens.as_ref()?.slice;
     let token_count = u32::try_from(tokens.len()).ok()?;
     if text.is_empty() || text.len() > u32::MAX as usize || !text.is_ascii() {
       return None;
@@ -411,7 +344,7 @@ impl<'a> TokenLookupTable<'a> {
     })
   }
 
-  pub(crate) fn lookup_token(&self, line: u32, column: u32) -> Option<(Mapping, &'a str)> {
+  pub(crate) fn lookup(&self, line: u32, column: u32) -> Option<(u32, OriginalLocation, &'a str)> {
     let line_idx = line.checked_sub(1)? as usize;
     let start = *self.line_offsets.get(line_idx)? as usize;
     let end = *self.line_offsets.get(line_idx + 1)? as usize;
@@ -422,6 +355,10 @@ impl<'a> TokenLookupTable<'a> {
     let end_col = tokens
       .get(next)
       .map_or(text.len(), |token| token.dst_col as usize);
-    Some((token.mapping(), &text[token.dst_col as usize..end_col]))
+    Some((
+      token.dst_col,
+      token.original_location()?,
+      &text[token.dst_col as usize..end_col],
+    ))
   }
 }

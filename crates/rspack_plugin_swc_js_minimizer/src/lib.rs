@@ -334,7 +334,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           counter.miss();
         }
         let input = original_source.source().into_string_lossy().into_owned();
-        let input_source_map = original_source.map(&MapOptions::for_composition());
+        let input_source_map = original_source.map(&MapOptions::default());
 
         let js_minify_options = rspack_javascript_compiler::minify::JsMinifyOptions {
           minify: minimizer_options.minify.unwrap_or(true),

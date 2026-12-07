@@ -1,6 +1,6 @@
 use std::slice::Iter;
 
-use crate::{Mapping, OriginalLocation};
+use crate::mappings::Token;
 
 const COM: u8 = 0x40; // END_SEGMENT_BIT
 const SEM: u8 = COM | 0x01; // NEXT_LINE
@@ -58,7 +58,7 @@ impl<'a> MappingsDecoder<'a> {
 }
 
 impl Iterator for MappingsDecoder<'_> {
-  type Item = Mapping;
+  type Item = Token;
 
   fn next(&mut self) -> Option<Self::Item> {
     for c in &mut self.mappings_iter {
@@ -67,39 +67,24 @@ impl Iterator for MappingsDecoder<'_> {
         continue;
       }
       if (value & COM) != 0 {
-        let mut mapping = Mapping {
-          generated_line: self.generated_line,
-          generated_column: self.current_data[0],
-          original: None,
-        };
-        let current_data_pos = self.current_data_pos;
+        let token = Token::from_vlq_fields(
+          self.generated_line,
+          self.current_data,
+          self.current_data_pos,
+        );
         self.current_data_pos = 0;
+        self.current_value = 0;
+        self.current_value_pos = 0;
         if value == SEM {
           self.generated_line += 1;
           self.current_data[0] = 0;
         }
-        match current_data_pos {
-          1 => return Some(mapping),
-          4 => {
-            mapping.original = Some(OriginalLocation {
-              source_index: self.current_data[1],
-              original_line: self.current_data[2],
-              original_column: self.current_data[3],
-              name_index: None,
-            });
-            return Some(mapping);
-          }
-          5 => {
-            mapping.original = Some(OriginalLocation {
-              source_index: self.current_data[1],
-              original_line: self.current_data[2],
-              original_column: self.current_data[3],
-              name_index: Some(self.current_data[4]),
-            });
-            return Some(mapping);
-          }
-          _ => (),
-        };
+        if token.is_some() {
+          return token;
+        }
+      } else if self.current_value_pos >= i64::BITS as usize {
+        // An overlong VLQ invalidates this segment. Continue at its delimiter.
+        self.current_data_pos = self.current_data.len() + 1;
       } else if (value & CONTINUATION_BIT) == 0 {
         // last sextet
         let current_value = if self.current_value_pos == 0 {
@@ -126,44 +111,11 @@ impl Iterator for MappingsDecoder<'_> {
       }
     }
 
-    // end current segment
-    let current_data_pos = self.current_data_pos;
-    self.current_data_pos = 0;
-    match current_data_pos {
-      1 => {
-        return Some(Mapping {
-          generated_line: self.generated_line,
-          generated_column: self.current_data[0],
-          original: None,
-        });
-      }
-      4 => {
-        return Some(Mapping {
-          generated_line: self.generated_line,
-          generated_column: self.current_data[0],
-          original: Some(OriginalLocation {
-            source_index: self.current_data[1],
-            original_line: self.current_data[2],
-            original_column: self.current_data[3],
-            name_index: None,
-          }),
-        });
-      }
-      5 => {
-        return Some(Mapping {
-          generated_line: self.generated_line,
-          generated_column: self.current_data[0],
-          original: Some(OriginalLocation {
-            source_index: self.current_data[1],
-            original_line: self.current_data[2],
-            original_column: self.current_data[3],
-            name_index: Some(self.current_data[4]),
-          }),
-        });
-      }
-      _ => (),
-    }
-
-    None
+    // A mappings string can end immediately after the last segment.
+    Token::from_vlq_fields(
+      self.generated_line,
+      self.current_data,
+      std::mem::take(&mut self.current_data_pos),
+    )
   }
 }

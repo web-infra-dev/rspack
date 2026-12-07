@@ -200,6 +200,10 @@ impl FullMappingsEncoder {
     }
   }
 
+  pub(crate) fn append_empty_lines(&mut self, count: usize) {
+    self.mappings.extend(std::iter::repeat_n(b';', count));
+  }
+
   pub(crate) fn hash_output(&mut self, state: &mut impl std::hash::Hasher) {
     state.write(&self.mappings);
     self.mappings.clear();

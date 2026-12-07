@@ -3,8 +3,8 @@
 
 use bytes_str::BytesStr;
 use rkyv::{
-  Archive, Deserialize, Place,
-  rancor::{Fallible, Source as RkyvSource},
+  Archive, Place,
+  rancor::{Fallible, Infallible, ResultExt, Source as RkyvSource},
   ser::{Allocator, Writer},
   string::{ArchivedString, StringResolver},
   vec::{ArchivedVec, VecResolver},
@@ -16,7 +16,7 @@ use crate::{
   BoxSource, CachedSource, ConcatSource, DevToolCodeSource, DevToolMapSource, OriginalSource,
   RawBufferSource, RawStringSource, ReplaceSource, ReplacementEnforce, Source, SourceExt,
   SourceMap, SourceMapSource, SourceMapSourceOptions,
-  mappings::{DecodedMappingsCache, Mappings, Token},
+  mappings::{Mappings, Token, TokenSlice},
   source::shared_slice,
 };
 
@@ -32,7 +32,9 @@ pub struct CacheableSourceMap {
   sources_content: Vec<Option<BytesStr>>,
   #[rkyv(with = Map<AsStr>)]
   names: Vec<BytesStr>,
-  mappings: CacheableMappings,
+  #[rkyv(with = Map<AsTokenSlice>)]
+  mappings: Option<TokenSlice>,
+  trailing_lines: usize,
   #[rkyv(with = Map<AsStr>)]
   source_root: Option<BytesStr>,
   #[rkyv(with = Map<AsStr>)]
@@ -41,80 +43,46 @@ pub struct CacheableSourceMap {
 }
 
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
-enum CacheableMappings {
-  Empty,
-  Vlq(#[rkyv(with = AsStr)] BytesStr),
-  Tokens(#[rkyv(with = AsTokenSlice)] ThinArc<DecodedMappingsCache, Token>),
-}
-
-impl From<&Mappings> for CacheableMappings {
-  fn from(mappings: &Mappings) -> Self {
-    match mappings {
-      Mappings::Empty => Self::Empty,
-      Mappings::Vlq(text) => Self::Vlq(text.clone()),
-      Mappings::Tokens(tokens) => Self::Tokens(tokens.clone()),
-    }
-  }
-}
-
-impl From<CacheableMappings> for Mappings {
-  fn from(mappings: CacheableMappings) -> Self {
-    match mappings {
-      CacheableMappings::Empty => Self::Empty,
-      CacheableMappings::Vlq(text) => text.into(),
-      CacheableMappings::Tokens(tokens) => Self::Tokens(tokens),
-    }
-  }
+pub struct CacheableDevToolMap {
+  map: CacheableSourceMap,
+  #[rkyv(with = AsStr)]
+  mappings: BytesStr,
 }
 
 // Archive the token array directly, sharing it until the cache writer runs.
 struct AsTokenSlice;
 
-impl ArchiveWith<ThinArc<DecodedMappingsCache, Token>> for AsTokenSlice {
+impl ArchiveWith<TokenSlice> for AsTokenSlice {
   type Archived = ArchivedVec<<Token as Archive>::Archived>;
   type Resolver = VecResolver;
 
-  fn resolve_with(
-    field: &ThinArc<DecodedMappingsCache, Token>,
-    resolver: Self::Resolver,
-    out: Place<Self::Archived>,
-  ) {
+  fn resolve_with(field: &TokenSlice, resolver: Self::Resolver, out: Place<Self::Archived>) {
     ArchivedVec::resolve_from_len(field.slice.len(), resolver, out);
   }
 }
 
-impl<S> SerializeWith<ThinArc<DecodedMappingsCache, Token>, S> for AsTokenSlice
+impl<S> SerializeWith<TokenSlice, S> for AsTokenSlice
 where
   S: Writer + Allocator + Fallible + ?Sized,
 {
-  fn serialize_with(
-    field: &ThinArc<DecodedMappingsCache, Token>,
-    serializer: &mut S,
-  ) -> Result<Self::Resolver, S::Error> {
+  fn serialize_with(field: &TokenSlice, serializer: &mut S) -> Result<Self::Resolver, S::Error> {
     ArchivedVec::serialize_from_slice(&field.slice, serializer)
   }
 }
 
-impl<D>
-  DeserializeWith<
-    ArchivedVec<<Token as Archive>::Archived>,
-    ThinArc<DecodedMappingsCache, Token>,
-    D,
-  > for AsTokenSlice
+impl<D> DeserializeWith<ArchivedVec<<Token as Archive>::Archived>, TokenSlice, D> for AsTokenSlice
 where
   D: Fallible + ?Sized,
 {
   fn deserialize_with(
     field: &ArchivedVec<<Token as Archive>::Archived>,
-    deserializer: &mut D,
-  ) -> Result<ThinArc<DecodedMappingsCache, Token>, D::Error> {
-    let tokens = field
-      .iter()
-      .map(|token| token.deserialize(deserializer))
-      .collect::<Result<Vec<Token>, _>>()?;
+    _: &mut D,
+  ) -> Result<TokenSlice, D::Error> {
     Ok(ThinArc::from_header_and_iter(
       Default::default(),
-      tokens.into_iter(),
+      field
+        .iter()
+        .map(|token| rkyv::deserialize::<Token, Infallible>(token).always_ok()),
     ))
   }
 }
@@ -155,7 +123,8 @@ impl From<&SourceMap> for CacheableSourceMap {
       sources: map.sources().to_vec(),
       sources_content: map.sources_content().to_vec(),
       names: map.names().to_vec(),
-      mappings: (&map.mappings).into(),
+      mappings: map.mappings.tokens.clone(),
+      trailing_lines: map.mappings.trailing_lines,
       source_root: map.source_root.clone(),
       debug_id: map.debug_id.clone(),
       ignore_list: map.ignore_list().map(<[u32]>::to_vec),
@@ -171,7 +140,10 @@ impl From<CacheableSourceMap> for SourceMap {
       sources: shared_slice(map.sources.into_iter()),
       sources_content: shared_slice(map.sources_content.into_iter()),
       names: shared_slice(map.names.into_iter()),
-      mappings: map.mappings.into(),
+      mappings: Mappings {
+        tokens: map.mappings,
+        trailing_lines: map.trailing_lines,
+      },
       source_root: map.source_root,
       debug_id: map.debug_id,
       ignore_list: map
@@ -263,7 +235,7 @@ pub enum CacheableSource {
   /// [`DevToolMapSource`], preserving every field, including omitted empty arrays.
   DevToolMap {
     /// Keep map metadata from enlarging every cached source node.
-    map: Box<CacheableSourceMap>,
+    map: Box<CacheableDevToolMap>,
   },
   /// [`DevToolCodeSource`], preserving the shared code and appended comment.
   DevToolCode {
@@ -276,8 +248,12 @@ pub enum CacheableSource {
 /// Convert a [`Source`] trait object into a serializable [`CacheableSource`].
 pub fn to_cacheable(source: &dyn Source) -> CacheableSource {
   if let Some(s) = source.as_any().downcast_ref::<DevToolMapSource>() {
+    let (map, mappings) = s.parts();
     return CacheableSource::DevToolMap {
-      map: Box::new(s.original_map().into()),
+      map: Box::new(CacheableDevToolMap {
+        map: map.into(),
+        mappings: mappings.clone(),
+      }),
     };
   }
   if let Some(s) = source.as_any().downcast_ref::<DevToolCodeSource>() {
@@ -362,7 +338,9 @@ pub fn to_cacheable(source: &dyn Source) -> CacheableSource {
 /// Convert a [`CacheableSource`] back into a [`BoxSource`].
 pub fn from_cacheable(cacheable: CacheableSource) -> BoxSource {
   match cacheable {
-    CacheableSource::DevToolMap { map } => DevToolMapSource::new((*map).into()).boxed(),
+    CacheableSource::DevToolMap { map } => {
+      DevToolMapSource::from_parts(map.map.into(), map.mappings).boxed()
+    }
     CacheableSource::DevToolCode { inner, suffix } => DevToolCodeSource::new(
       from_cacheable(*inner),
       RawStringSource::from(suffix).boxed(),

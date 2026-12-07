@@ -355,15 +355,6 @@ mod tests {
     let mut hasher = twox_hash::XxHash64::default();
     sms1.hash(&mut hasher);
     assert_eq!(format!("{:x}", hasher.finish()), "c2d18fb5a2c493c0");
-
-    let tokens = sms1.map(&MapOptions::for_composition()).unwrap();
-    let vlq = SourceMap::from_json(tokens.to_json()).unwrap();
-    assert_eq!(tokens, vlq);
-    let mut token_hash = twox_hash::XxHash64::default();
-    let mut vlq_hash = twox_hash::XxHash64::default();
-    tokens.hash(&mut token_hash);
-    vlq.hash(&mut vlq_hash);
-    assert_eq!(token_hash.finish(), vlq_hash.finish());
   }
 
   #[test]

@@ -288,13 +288,6 @@ impl<T: Source + 'static> SourceExt for T {
   }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MapUsage {
-  Cached,
-  Composition,
-  Output,
-}
-
 /// Options for [Source::map].
 #[derive(Debug, Clone)]
 pub struct MapOptions {
@@ -302,7 +295,6 @@ pub struct MapOptions {
   pub columns: bool,
   /// Whether the source will have changes, internal used for `ReplaceSource`, etc.
   pub(crate) final_source: bool,
-  pub(crate) usage: MapUsage,
 }
 
 impl Default for MapOptions {
@@ -310,7 +302,6 @@ impl Default for MapOptions {
     Self {
       columns: true,
       final_source: false,
-      usage: MapUsage::Cached,
     }
   }
 }
@@ -321,20 +312,6 @@ impl MapOptions {
     Self {
       columns,
       ..Default::default()
-    }
-  }
-  /// Collect a map for serialization without populating intermediate map caches.
-  pub fn for_output(columns: bool) -> Self {
-    Self {
-      usage: MapUsage::Output,
-      ..Self::new(columns)
-    }
-  }
-  /// Collect a temporary full map for composing another map.
-  pub fn for_composition() -> Self {
-    Self {
-      usage: MapUsage::Composition,
-      ..Self::default()
     }
   }
 }
@@ -381,51 +358,43 @@ fn shrink_shared_slice<T>(
   }
 }
 
-fn serialize_shared_slice<T: Serialize, S: Serializer>(
-  value: &Option<ThinArc<(), T>>,
-  serializer: S,
-) -> std::result::Result<S::Ok, S::Error> {
-  value
-    .as_ref()
-    .map_or(&[][..], |items| &items.slice)
-    .serialize(serializer)
-}
-
-fn serialize_ignore_list<S: Serializer>(
-  value: &Option<ThinArc<(), u32>>,
-  serializer: S,
-) -> std::result::Result<S::Ok, S::Error> {
-  value.as_ref().map(|list| &list.slice).serialize(serializer)
-}
-
-/// A source map owning shared UTF-8 text independently of its generating Source.
-/// Cloning shares immutable text and field arrays; setters replace individual fields.
-#[derive(Clone, Serialize, PartialEq, Eq)]
+/// A source map owning shared immutable text and decoded mappings.
+#[derive(Clone, PartialEq, Eq)]
 pub struct SourceMap {
   pub(crate) version: u8,
-  #[serde(skip_serializing_if = "Option::is_none")]
   pub(crate) file: Option<BytesStr>,
-  #[serde(serialize_with = "serialize_shared_slice")]
   pub(crate) sources: Option<ThinArc<(), BytesStr>>,
-  #[serde(
-    rename = "sourcesContent",
-    skip_serializing_if = "is_all_none",
-    serialize_with = "serialize_shared_slice"
-  )]
   pub(crate) sources_content: Option<ThinArc<(), Option<BytesStr>>>,
-  #[serde(serialize_with = "serialize_shared_slice")]
   pub(crate) names: Option<ThinArc<(), BytesStr>>,
   pub(crate) mappings: Mappings,
-  #[serde(rename = "sourceRoot", skip_serializing_if = "Option::is_none")]
   pub(crate) source_root: Option<BytesStr>,
-  #[serde(rename = "debugId", skip_serializing_if = "Option::is_none")]
   pub(crate) debug_id: Option<BytesStr>,
-  #[serde(
-    rename = "ignoreList",
-    skip_serializing_if = "Option::is_none",
-    serialize_with = "serialize_ignore_list"
-  )]
   pub(crate) ignore_list: Option<ThinArc<(), u32>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SourceMapJson<'a> {
+  version: u8,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  file: Option<&'a str>,
+  sources: &'a [BytesStr],
+  #[serde(skip_serializing_if = "Option::is_none")]
+  sources_content: Option<&'a [Option<BytesStr>]>,
+  names: &'a [BytesStr],
+  mappings: &'a str,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  source_root: Option<&'a str>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  debug_id: Option<&'a str>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  ignore_list: Option<&'a [u32]>,
+}
+
+impl Serialize for SourceMap {
+  fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    self.json_view(&self.mappings()).serialize(serializer)
+  }
 }
 
 impl SourceMap {
@@ -434,14 +403,19 @@ impl SourceMap {
     self.clone()
   }
 
-  /// Create a source map from shared UTF-8 text.
+  /// Create a source map by decoding VLQ mappings from UTF-8 text.
   pub fn new(
     mappings: BytesStr,
     sources: Vec<BytesStr>,
     sources_content: Vec<Option<BytesStr>>,
     names: Vec<BytesStr>,
   ) -> Self {
-    Self::with_mappings(mappings.into(), sources, sources_content, names)
+    Self::with_mappings(
+      Mappings::from_vlq(&mappings),
+      sources,
+      sources_content,
+      names,
+    )
   }
 
   /// Create a map from ordered generated positions without encoding them as VLQ.
@@ -562,9 +536,9 @@ impl SourceMap {
   pub fn decoded_mappings(&self) -> impl Iterator<Item = Mapping> + '_ {
     decode_mappings(self)
   }
-  /// Get the encoded mappings.
-  pub fn mappings(&self) -> &str {
-    self.mappings.as_vlq()
+  /// Encode the mappings as a VLQ string.
+  pub fn mappings(&self) -> String {
+    self.mappings.encode()
   }
   /// Get the shared source names.
   pub fn sources(&self) -> &[BytesStr] {
@@ -611,9 +585,6 @@ impl SourceMap {
       .chain(self.source_root.iter_mut())
       .chain(self.debug_id.iter_mut())
     {
-      shrink_string(text);
-    }
-    if let Mappings::Vlq(text) = &mut self.mappings {
       shrink_string(text);
     }
     let copy = |text: &BytesStr| BytesStr::from_str_slice(text);
@@ -679,6 +650,10 @@ impl SourceMap {
   /// - Extra escaping overhead for `sourcesContent` and a ~10% overall safety margin
   #[inline]
   pub fn json_size_hint(&self) -> usize {
+    self.json_size_hint_with_mappings(self.mappings.size_hint())
+  }
+
+  fn json_size_hint_with_mappings(&self, mappings_len: usize) -> usize {
     // Base structure overhead:
     // {"version":3,"sources":[],"sourcesContent":[],"names":[],"mappings":""}
     // ≈ 70 bytes base + optional fields
@@ -713,7 +688,7 @@ impl SourceMap {
 
     // mappings string (usually the largest part)
     // VLQ mappings rarely need escaping, add small overhead
-    size += self.mappings.size_hint() + 14; // "mappings":"...",
+    size += mappings_len + 14; // "mappings":"...",
 
     // sourceRoot field
     if let Some(source_root) = &self.source_root {
@@ -739,14 +714,42 @@ impl SourceMap {
 
   /// Serialize the source map as JSON into a writer.
   pub fn write_json(&self, writer: impl Write) -> io::Result<()> {
-    simd_json::to_writer(writer, self).map_err(io::Error::other)
+    self.write_json_with_mappings(writer, &self.mappings())
+  }
+
+  pub(crate) fn write_json_with_mappings(
+    &self,
+    writer: impl Write,
+    mappings: &str,
+  ) -> io::Result<()> {
+    simd_json::to_writer(writer, &self.json_view(mappings)).map_err(io::Error::other)
+  }
+
+  fn json_view<'a>(&'a self, mappings: &'a str) -> SourceMapJson<'a> {
+    SourceMapJson {
+      version: self.version,
+      file: self.file(),
+      sources: self.sources(),
+      sources_content: (!is_all_none(&self.sources_content)).then(|| self.sources_content()),
+      names: self.names(),
+      mappings,
+      source_root: self.source_root(),
+      debug_id: self.get_debug_id(),
+      ignore_list: self.ignore_list(),
+    }
   }
 
   /// Generate source map to a json string.
   pub fn to_json(&self) -> String {
-    let mut buffer = Vec::with_capacity(self.json_size_hint());
+    self.to_json_with_mappings(&self.mappings())
+  }
 
-    self.write_json(&mut buffer).unwrap();
+  pub(crate) fn to_json_with_mappings(&self, mappings: &str) -> String {
+    let mut buffer = Vec::with_capacity(self.json_size_hint_with_mappings(mappings.len()));
+
+    self
+      .write_json_with_mappings(&mut buffer, mappings)
+      .unwrap();
 
     // SAFETY: simd_json always produces valid UTF-8 JSON
     #[allow(unsafe_code)]
@@ -805,7 +808,6 @@ fn deserialize_source_map_tape(
   ] = fields;
   let mappings = mappings
     .and_then(|value| value.into_string())
-    .map(|text| shared_string(storage, text))
     .ok_or_else(|| simd_json::Error::generic(ErrorType::ExpectedString))?;
   Ok(SourceMap {
     version: 3,
@@ -815,7 +817,7 @@ fn deserialize_source_map_tape(
       optional_tape_source_contents(sources_content, storage)?.into_iter(),
     ),
     names: shared_slice(optional_tape_strings(names, storage)?.into_iter()),
-    mappings: mappings.into(),
+    mappings: Mappings::from_vlq(mappings),
     source_root: optional_tape_string(source_root, storage)?,
     debug_id: optional_tape_string(debug_id, storage)?,
     ignore_list: optional_tape_u32s(ignore_list)?
@@ -909,7 +911,7 @@ fn deserialize_source_map(value: &BorrowedValue<'_>, storage: &Bytes) -> Result<
       optional_source_contents_field(object, "sourcesContent", storage)?.into_iter(),
     ),
     names: shared_slice(optional_string_array_field(object, "names", storage)?.into_iter()),
-    mappings: text(mappings).into(),
+    mappings: Mappings::from_vlq(mappings),
     source_root: optional_string_field(object, "sourceRoot")?.map(text),
     debug_id: optional_string_field(object, "debugId")?.map(text),
     ignore_list: optional_u32_array_field(object, "ignoreList")?

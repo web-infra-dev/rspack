@@ -3,8 +3,7 @@ use std::{borrow::Cow, sync::Arc};
 use bytes_str::BytesStr;
 use rspack_error::Result;
 use rspack_sources::{
-  MapOptions, Mapping, OriginalLocation, Source, SourceMap, SourceMapSource,
-  SourceMapSourceOptions, encode_mappings,
+  MapOptions, Mapping, OriginalLocation, Source, SourceMap, SourceMapSource, SourceMapSourceOptions,
 };
 use rspack_util::source_map::SourceMapKind;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -87,15 +86,6 @@ pub struct PrintOptions<'a> {
 
 impl JavaScriptCompiler {
   pub fn print(&self, node: &SwcProgram, options: PrintOptions<'_>) -> Result<TransformOutput> {
-    self.print_with_mappings(node, options, false)
-  }
-
-  pub(crate) fn print_with_mappings(
-    &self,
-    node: &SwcProgram,
-    options: PrintOptions<'_>,
-    for_composition: bool,
-  ) -> Result<TransformOutput> {
     let PrintOptions {
       source_len,
       source_map,
@@ -160,7 +150,6 @@ impl JavaScriptCompiler {
         input_source_map,
         &source_map_config,
         &src,
-        for_composition,
       )
     } else {
       None
@@ -180,7 +169,6 @@ fn build_rspack_source_map(
   input_source_map: Option<SourceMap>,
   config: &SourceMapConfig,
   generated_code: &str,
-  for_composition: bool,
 ) -> Option<SourceMap> {
   let mut builder = RspackSourceMapBuilder::default();
 
@@ -263,16 +251,7 @@ fn build_rspack_source_map(
     })
   });
 
-  let map = if input_source_map.is_some() || for_composition {
-    SourceMap::from_mappings(mappings, Vec::new(), Vec::new(), Vec::new())
-  } else {
-    SourceMap::new(
-      encode_mappings(mappings).into(),
-      Vec::new(),
-      Vec::new(),
-      Vec::new(),
-    )
-  };
+  let map = SourceMap::from_mappings(mappings, Vec::new(), Vec::new(), Vec::new());
   let intermediate_map = builder.finish(map);
   if let Some(input_source_map) = input_source_map {
     let name = intermediate_map

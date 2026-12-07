@@ -392,7 +392,7 @@ impl SourceMapDevToolPlugin {
     output_path: &Utf8Path,
     compilation_assets: Vec<(String, &CompilationAsset)>,
   ) -> Result<Vec<MappedAsset>> {
-    let map_options = MapOptions::for_output(self.columns);
+    let map_options = MapOptions::new(self.columns);
 
     let (tasks, mut reference_to_source_name_mapping) = self
       .collect_tasks(

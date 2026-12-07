@@ -201,11 +201,11 @@ to the scalar's starting byte.
 Source maps mainly come from parsed JSON or a `Source` graph. `SourceMap` owns UTF-8
 `bytes_str::BytesStr` fields independently of those inputs:
 
-- External maps keep their original VLQ text. Numeric maps use one shared array of 24-byte
-  tokens with absolute coordinates and source/name indices. The Rust `mappings()` accessor caches VLQ
-  only when requested. JSON serialization can borrow existing VLQ or encode a temporary copy.
-  DevTool's final collection writes VLQ without populating intermediate map caches.
-  A map collected for one composition can read those caches without populating them.
+- Native and imported maps share an array of 24-byte tokens with absolute coordinates and
+  source/name indices. Imported VLQ is decoded up front. The Rust `mappings()` accessor returns an
+  owned encoding, and JSON serialization encodes on demand. External `.map` assets keep the
+  encoded field for borrowed rope reads and release their token array. `CachedSource` retains
+  maps collected for output and composition so later reads can reuse them.
 
 - `from_bytes` parses the input Vec mutably, then transfers it to `Bytes::from_owner` while
   retaining the borrowed tape. It directly constructs owning `BytesStr` slices with `slice_ref`,
@@ -218,7 +218,7 @@ Source maps mainly come from parsed JSON or a `Source` graph. `SourceMap` owns U
   forward references; collectors clone only when retaining text in deduplication tables, maps,
   or caches. Joined source-root paths may be temporary, so references cannot escape the callback.
   Resulting maps own their handles without copying source contents or retaining a Source graph.
-- all fields live directly in `SourceMap`, which derives `Serialize`. Clones and `as_borrowed`
+- Map fields live in `SourceMap`, which serializes through a borrowed JSON view. Clones and `as_borrowed`
   clone text/array handles; setters replace individual fields without copying unchanged text.
   Nonempty immutable arrays use `ThinArc<(), T>`, with elements and metadata in one allocation;
   empty `sources`, `sourcesContent`, and `names` fields do not allocate. Builders freeze their Vecs by moving handles, while
@@ -282,8 +282,9 @@ Important implementation details:
   `sourcesContent`. `source()`, `buffer()`, and successful `to_writer()` calls cache only the
   serialized byte length, so a later `size()` need not serialize the map again.
   Rope APIs expose borrowed JSON fragments. Hashing and scanning bare maps use the SIMD writer.
-  Persistent cache stores fields directly, including encoded mappings and numeric token arrays. For external `noSources` maps,
-  detach remaining metadata so it cannot keep removed source contents alive.
+  Persistent cache stores token arrays for calculation maps and encoded mappings for emitted
+  JSON assets. For external `noSources` maps, detach remaining metadata so it cannot keep
+  removed source contents alive.
 - RCH scans the two devtool outputs (also behind ReplaceSource/CachedSource) with the bounded
   streaming matcher. Unchanged assets keep their source graph. Changed code, comments and map
   JSON are wrapped in ordinary ReplaceSource; both the hash input without own hashes and the

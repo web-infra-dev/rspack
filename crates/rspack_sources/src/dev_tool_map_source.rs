@@ -5,6 +5,8 @@ use std::{
   sync::{Arc, OnceLock},
 };
 
+use bytes_str::BytesStr;
+
 use crate::{
   MapOptions, Source, SourceMap, SourceValue,
   helpers::{Chunks, RawRopeChunks, StreamChunks},
@@ -13,7 +15,8 @@ use crate::{
 
 #[cfg_attr(feature = "allocative", derive(rspack_allocative::Allocative))]
 pub(crate) struct MapData {
-  pub(crate) map: SourceMap,
+  map: SourceMap,
+  mappings: BytesStr,
   version: String,
   ignore_list: Option<String>,
   size: OnceLock<usize>,
@@ -22,19 +25,19 @@ pub(crate) struct MapData {
 // The serialized length is a cache, not part of the source's identity.
 impl PartialEq for MapData {
   fn eq(&self, other: &Self) -> bool {
-    self.map == other.map
+    self.map == other.map && self.mappings == other.mappings
   }
 }
 impl Eq for MapData {}
 
 impl Hash for MapData {
   fn hash<H: Hasher>(&self, state: &mut H) {
-    self.map.hash_with_mappings(state, self.map.mappings());
+    self.map.hash_with_mappings(state, self.mappings.as_str());
   }
 }
 
-/// A complete external source map JSON asset emitted by DevTool. Retains its
-/// original SourceMap instead of another complete JSON string.
+/// An external source map JSON asset. Keeps the encoded mappings and shares
+/// the source metadata so rope readers can borrow both without flattening JSON.
 ///
 /// Content APIs serialize on demand; streaming APIs borrow fragments without
 /// flattening the JSON asset. RCH wraps edited JSON in ReplaceSource without retaining a flat string.
@@ -46,13 +49,18 @@ pub struct DevToolMapSource(Arc<MapData>);
 impl DevToolMapSource {
   /// Create a JSON source map asset.
   pub fn new(mut map: SourceMap) -> Self {
-    map.mappings.make_vlq();
+    let mappings = std::mem::take(&mut map.mappings).encode().into();
+    Self::from_parts(map, mappings)
+  }
+
+  pub(crate) fn from_parts(map: SourceMap, mappings: BytesStr) -> Self {
     let version = map.version.to_string();
     let ignore_list = map
       .ignore_list()
       .map(|list| simd_json::to_string(list).expect("serialize ignoreList"));
     let data = MapData {
       map,
+      mappings,
       version,
       ignore_list,
       size: OnceLock::new(),
@@ -60,8 +68,9 @@ impl DevToolMapSource {
     Self(Arc::new(data))
   }
 
-  pub(crate) fn original_map(&self) -> &SourceMap {
-    &self.0.map
+  #[cfg(feature = "rspack_cacheable")]
+  pub(crate) fn parts(&self) -> (&SourceMap, &BytesStr) {
+    (&self.0.map, &self.0.mappings)
   }
 }
 
@@ -91,7 +100,7 @@ impl MapData {
   fn to_json(&self) -> String {
     // Reuse the capacity estimate and concrete Vec writer so emission needs
     // only one SIMD serialization pass. Retain the length, never the JSON.
-    let json = self.map.to_json();
+    let json = self.map.to_json_with_mappings(&self.mappings);
     let _ = self.size.set(json.len());
     json
   }
@@ -106,7 +115,9 @@ impl MapData {
 
   fn write_counted(&self, inner: impl Write) -> io::Result<usize> {
     let mut writer = CountingWriter { inner, written: 0 };
-    self.map.write_json(&mut writer as &mut dyn Write)?;
+    self
+      .map
+      .write_json_with_mappings(&mut writer as &mut dyn Write, &self.mappings)?;
     Ok(writer.written)
   }
 
@@ -148,7 +159,7 @@ impl MapData {
       .chain(sources_content.into_iter().flatten())
       .chain(once(Raw(",\"names\":[")))
       .chain(array(map.names().iter().map(|s| String(s))))
-      .chain([Raw("],\"mappings\":"), String(map.mappings())])
+      .chain([Raw("],\"mappings\":"), String(&self.mappings)])
       .chain(string_field(",\"sourceRoot\":", map.source_root.as_deref()))
       .chain(string_field(",\"debugId\":", map.debug_id.as_deref()))
       .chain(
@@ -265,7 +276,10 @@ impl Source for DevToolMapSource {
 
   fn to_writer(&self, writer: &mut dyn Write) -> io::Result<()> {
     if self.0.size.get().is_some() {
-      return self.0.map.write_json(writer);
+      return self
+        .0
+        .map
+        .write_json_with_mappings(writer, &self.0.mappings);
     }
     let written = self.0.write_counted(writer)?;
     let _ = self.0.size.set(written);
@@ -291,7 +305,7 @@ impl std::fmt::Debug for DevToolMapSource {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("DevToolMapSource")
       .field("size", &self.size())
-      .field("sources", &self.original_map().sources().len())
+      .field("sources", &self.0.map.sources().len())
       .finish()
   }
 }
