@@ -1364,8 +1364,8 @@ export default {
 - **Type:** `boolean`
 - **Default:** `true`
 
-`customIdents` controls whether Rspack renames [`<custom-ident>`](https://www.w3.org/TR/css-values-4/#custom-idents) identifiers declared in a CSS Module，for example `@counter-style` and `view-transition-name`.
-[`animation`](#cssautoanimation), [`container`](#cssautocontainer) and [`grid`](#cssautogrid)) are controlled by separate options.
+`customIdents` controls whether Rspack renames [`<custom-ident>`](https://www.w3.org/TR/css-values-4/#custom-idents) identifiers declared in a CSS Module, for example `@counter-style` and `view-transition-name`.
+[`animation`](#cssautoanimation), [`container`](#cssautocontainer), and [`grid`](#cssautogrid) are controlled by separate options.
 
 ```js title="rspack.config.mjs"
 export default {
@@ -1410,7 +1410,7 @@ If a child component uses `@container panel` in a separate CSS Module, the query
 - **Default:** `true`
 
 `dashedIdents` controls whether Rspack renames [`<dashed-ident>`](https://www.w3.org/TR/css-values-4/#dashed-idents) identifiers declared in a CSS Module, for example CSS custom properties (`--*`), `@property`, and `@font-palette-values`.
-[`function`](#cssautofunction) is controlled by separate option.
+[`function`](#cssautofunction) is controlled by a separate option.
 
 For example, a development build of a project named `app` produces the following CSS for `button.module.css`.
 
