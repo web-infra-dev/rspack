@@ -3,33 +3,35 @@ use std::{fmt, ops::Deref, sync::OnceLock};
 use parking_lot::{MappedRwLockReadGuard, RwLock, RwLockReadGuard};
 use rspack_cacheable::{
   Error,
-  rkyv::{
-    Archive, Deserialize, Place, Serialize,
-    rancor::Fallible,
-    rc::{ArchivedRc, Flavor},
-  },
+  rkyv::{Archive, Deserialize, Place, Serialize, boxed::ArchivedBox, rancor::Fallible},
 };
-use triomphe::{Arc, UniqueArc};
 
-/// Metadata with independent build and publication lifetimes.
+/// Value with independent build and publication lifetimes.
 ///
-/// Inspired by [rustc's `FreezeLock`], adapted for shared, cacheable metadata.
+/// Inspired by [rustc's `FreezeLock`], adapted for cacheable build assets.
 ///
-/// Building owns a `UniqueArc`; freezing converts it to an `Arc` without moving
-/// the value. Reads after publication do not acquire the build lock. Restored
-/// cache values are already frozen and cannot be made mutable again.
+/// Building owns a `Box<T>`; freezing moves it into `OnceLock<Box<T>>` so reads
+/// after publication do not acquire the build lock. Restored cache values are
+/// already frozen and cannot be made mutable again.
 ///
 /// [rustc's `FreezeLock`]: https://github.com/rust-lang/rust/blob/main/compiler/rustc_data_structures/src/sync/freeze.rs
 pub struct FreezeLock<T> {
-  frozen: OnceLock<Arc<T>>,
-  building: RwLock<Option<UniqueArc<T>>>,
+  frozen: OnceLock<Box<T>>,
+  building: RwLock<Option<Box<T>>>,
 }
 
 impl<T> FreezeLock<T> {
   pub fn new(value: T) -> Self {
     Self {
       frozen: OnceLock::new(),
-      building: RwLock::new(Some(UniqueArc::new(value))),
+      building: RwLock::new(Some(Box::new(value))),
+    }
+  }
+
+  fn from_frozen(value: Box<T>) -> Self {
+    Self {
+      frozen: OnceLock::from(value),
+      building: RwLock::new(None),
     }
   }
 
@@ -49,10 +51,6 @@ impl<T> FreezeLock<T> {
     }
   }
 
-  pub fn frozen(&self) -> Option<&T> {
-    self.frozen.get().map(|value| &**value)
-  }
-
   /// Exclusive access while constructing the containing module.
   pub fn get_mut(&mut self) -> &mut T {
     self
@@ -68,24 +66,14 @@ impl<T> FreezeLock<T> {
     update(building.as_mut().expect("metadata is already frozen"));
   }
 
-  pub fn freeze(&self) -> &Arc<T> {
+  pub fn freeze(&self) -> &T {
     if let Some(value) = self.frozen.get() {
       return value;
     }
     let mut building = self.building.write();
-    self.frozen.get_or_init(|| {
-      building
-        .take()
-        .expect("metadata must be initialized")
-        .shareable()
-    })
-  }
-
-  /// Publish metadata retained from a successful build after a failed rebuild.
-  pub(crate) fn freeze_with(&self, value: Arc<T>) {
-    let mut building = self.building.write();
-    assert!(self.frozen.set(value).is_ok(), "metadata is already frozen");
-    building.take();
+    self
+      .frozen
+      .get_or_init(|| building.take().expect("metadata must be initialized"))
   }
 }
 
@@ -101,15 +89,6 @@ impl<T> From<T> for FreezeLock<T> {
   }
 }
 
-impl<T> From<Arc<T>> for FreezeLock<T> {
-  fn from(value: Arc<T>) -> Self {
-    Self {
-      frozen: OnceLock::from(value),
-      building: RwLock::new(None),
-    }
-  }
-}
-
 impl<T: fmt::Debug> fmt::Debug for FreezeLock<T> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     self.read().fmt(f)
@@ -121,27 +100,6 @@ pub struct FreezeReadGuard<'a, T: ?Sized>(FreezeRead<'a, T>);
 enum FreezeRead<'a, T: ?Sized> {
   Building(MappedRwLockReadGuard<'a, T>),
   Frozen(&'a T),
-}
-
-impl<'a, T: ?Sized> FreezeReadGuard<'a, T> {
-  pub fn map<U: ?Sized>(self, map: impl FnOnce(&T) -> &U) -> FreezeReadGuard<'a, U> {
-    FreezeReadGuard(match self.0 {
-      FreezeRead::Building(value) => FreezeRead::Building(MappedRwLockReadGuard::map(value, map)),
-      FreezeRead::Frozen(value) => FreezeRead::Frozen(map(value)),
-    })
-  }
-
-  pub fn try_map<U: ?Sized>(
-    self,
-    map: impl FnOnce(&T) -> Option<&U>,
-  ) -> Option<FreezeReadGuard<'a, U>> {
-    Some(FreezeReadGuard(match self.0 {
-      FreezeRead::Building(value) => {
-        FreezeRead::Building(MappedRwLockReadGuard::try_map(value, map).ok()?)
-      }
-      FreezeRead::Frozen(value) => FreezeRead::Frozen(map(value)?),
-    }))
-  }
 }
 
 impl<T: ?Sized> Deref for FreezeReadGuard<'_, T> {
@@ -162,8 +120,8 @@ impl<T: fmt::Debug + ?Sized> fmt::Debug for FreezeReadGuard<'_, T> {
 }
 
 impl<T: Archive> Archive for FreezeLock<T> {
-  type Archived = <Arc<T> as Archive>::Archived;
-  type Resolver = <Arc<T> as Archive>::Resolver;
+  type Archived = <Box<T> as Archive>::Archived;
+  type Resolver = <Box<T> as Archive>::Resolver;
 
   fn resolve(&self, resolver: Self::Resolver, out: Place<Self::Archived>) {
     self
@@ -176,7 +134,7 @@ impl<T: Archive> Archive for FreezeLock<T> {
 
 impl<T: Archive, S> Serialize<S> for FreezeLock<T>
 where
-  Arc<T>: Serialize<S>,
+  Box<T>: Serialize<S>,
   S: Fallible<Error = Error> + ?Sized,
 {
   fn serialize(&self, serializer: &mut S) -> Result<Self::Resolver, S::Error> {
@@ -190,12 +148,14 @@ where
   }
 }
 
-impl<T: Archive, F: Flavor, D> Deserialize<FreezeLock<T>, D> for ArchivedRc<T::Archived, F>
+impl<T: Archive, D> Deserialize<FreezeLock<T>, D> for ArchivedBox<T::Archived>
 where
-  Self: Deserialize<Arc<T>, D>,
+  Self: Deserialize<Box<T>, D>,
   D: Fallible + ?Sized,
 {
   fn deserialize(&self, deserializer: &mut D) -> Result<FreezeLock<T>, D::Error> {
-    Ok(<Self as Deserialize<Arc<T>, D>>::deserialize(self, deserializer)?.into())
+    Ok(FreezeLock::from_frozen(
+      <Self as Deserialize<Box<T>, D>>::deserialize(self, deserializer)?,
+    ))
   }
 }

@@ -42,7 +42,6 @@ mod topological_sort;
 pub use compile_boolean_matcher::*;
 pub use concatenated_module_visitor::*;
 pub use concatenation_scope::*;
-pub use freeze_lock::{FreezeLock, FreezeReadGuard};
 pub use memory_gc::MemoryGCStorage;
 pub use rspack_parallel::{FutureConsumer, RayonConsumer};
 pub use steal_cell::StealCell;
@@ -51,7 +50,7 @@ pub use steal_cell::StealCell;
 pub use self::codspeed::*;
 pub use self::{
   comment::*, extract_source_map::*, extract_url_and_global::*, fast_actions::*,
-  file_counter::FileCounter, find_graph_roots::*, identifier::*, module_rules::*,
+  file_counter::FileCounter, find_graph_roots::*, freeze_lock::*, identifier::*, module_rules::*,
   property_access::*, property_name::*, remove_bom::*, runtime::*, source::*, source_size_cache::*,
   template::*, to_path::to_path, topological_sort::*,
 };

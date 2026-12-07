@@ -57,7 +57,9 @@ impl rspack_core::NapiAllocator for NapiAllocatorImpl {
   fn allocate_assets(
     &self,
     env: napi_env,
-    val: &BindingCell<rustc_hash::FxHashMap<String, rspack_core::CompilationAsset>>,
+    val: &BindingCell<
+      rspack_core::FreezeLock<rustc_hash::FxHashMap<String, rspack_core::CompilationAsset>>,
+    >,
   ) -> napi::Result<napi::sys::napi_value> {
     let assets = Assets::new(val.downgrade());
     unsafe { ToNapiValue::to_napi_value(env, assets) }

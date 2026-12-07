@@ -1,12 +1,11 @@
-mod fix_build_meta;
 mod fix_issuers;
 
-use rspack_collections::IdentifierSet;
+use rspack_collections::{IdentifierMap, IdentifierSet};
 use rustc_hash::FxHashSet as HashSet;
 
-use self::{fix_build_meta::FixBuildMeta, fix_issuers::FixIssuers};
+use self::fix_issuers::FixIssuers;
 use super::{BuildModuleGraphArtifact, UpdateParam, expand_module_executor_results};
-use crate::{BuildDependency, Compilation, internal};
+use crate::{BuildDependency, BuildMeta, Compilation, internal};
 
 /// Cutout module graph.
 ///
@@ -15,7 +14,12 @@ use crate::{BuildDependency, Compilation, internal};
 #[derive(Debug, Default)]
 pub struct Cutout {
   fix_issuers: FixIssuers,
-  fix_build_meta: FixBuildMeta,
+}
+
+#[derive(Debug)]
+pub struct CutoutResult {
+  pub build_dependencies: HashSet<BuildDependency>,
+  pub force_build_modules: IdentifierMap<BuildMeta>,
 }
 
 impl Cutout {
@@ -30,12 +34,12 @@ impl Cutout {
     compilation: &Compilation,
     artifact: &mut BuildModuleGraphArtifact,
     params: Vec<UpdateParam>,
-    force_build_modules: &mut IdentifierSet,
-  ) -> HashSet<BuildDependency> {
+  ) -> CutoutResult {
     // the entry dependencies after update module graph
     let mut next_entry_dependencies = HashSet::default();
     // whether to clean up useless entry dependencies
     let mut clean_entry_dependencies = false;
+    let mut force_build_modules = IdentifierSet::default();
     let mut force_build_deps = HashSet::default();
 
     let module_graph = artifact.get_module_graph();
@@ -82,18 +86,26 @@ impl Cutout {
 
     // Propagate producer invalidation forward to generated module-executor results
     // without rebuilding sibling producers, preserving rebuild locality.
-    expand_module_executor_results(module_graph, force_build_modules, false);
+    expand_module_executor_results(module_graph, &mut force_build_modules, false);
 
     // analyze force_build_module and force_build_deps
     self
       .fix_issuers
-      .analyze_force_build_modules(artifact, force_build_modules);
+      .analyze_force_build_modules(artifact, &force_build_modules);
     self
       .fix_issuers
       .analyze_force_build_dependencies(artifact, &force_build_deps);
-    self
-      .fix_build_meta
-      .analyze_force_build_modules(artifact, force_build_modules);
+    // Preserve previous build meta for force-built modules so a failed rebuild
+    // keeps its importing state.
+    let force_build_modules: IdentifierMap<BuildMeta> = force_build_modules
+      .into_iter()
+      .map(|module_identifier| {
+        let module = module_graph
+          .module_by_identifier(&module_identifier)
+          .expect("should have module");
+        (module_identifier, *module.build_meta())
+      })
+      .collect();
 
     // Entry deps have no parent — their connection is the only edge back to
     // the target. Snapshot those targets before revoke deletes the edge, so
@@ -122,7 +134,7 @@ impl Cutout {
     }
 
     // do revoke module and collect deps
-    for id in force_build_modules.iter() {
+    for id in force_build_modules.keys() {
       build_deps.extend(artifact.revoke_module(id));
     }
 
@@ -158,7 +170,7 @@ impl Cutout {
 
     // only return available build_deps
     let module_graph = artifact.get_module_graph();
-    build_deps
+    let build_deps = build_deps
       .into_iter()
       .filter(|(dep_id, _)| {
         let Some(dep) = internal::try_dependency_by_id(module_graph, dep_id) else {
@@ -166,17 +178,15 @@ impl Cutout {
         };
         dep.as_module_dependency().is_some() || dep.as_context_dependency().is_some()
       })
-      .collect()
+      .collect();
+    CutoutResult {
+      build_dependencies: build_deps,
+      force_build_modules,
+    }
   }
 
   /// Fix artifact, the last step to incrementally update MakeArtifact.
   pub fn fix_artifact(self, artifact: &mut BuildModuleGraphArtifact) -> IdentifierSet {
-    let Self {
-      fix_issuers,
-      fix_build_meta,
-    } = self;
-    let revoked_modules = fix_issuers.fix_artifact(artifact);
-    fix_build_meta.fix_artifact(artifact);
-    revoked_modules
+    self.fix_issuers.fix_artifact(artifact)
   }
 }

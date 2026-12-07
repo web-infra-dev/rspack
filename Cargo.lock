@@ -4286,7 +4286,6 @@ dependencies = [
  "swc_next_ecma_semantic",
  "tokio",
  "tracing",
- "triomphe",
  "urlencoding",
  "ustr-fxhash",
 ]

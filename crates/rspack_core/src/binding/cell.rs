@@ -29,8 +29,8 @@ mod napi_binding {
   use rustc_hash::FxHashMap;
 
   use crate::{
-    AssetInfo, CodeGenerationResult, CodeGenerationResults, CompilationAsset, SourceType,
-    with_thread_local_allocator,
+    AssetInfo, CodeGenerationResult, CodeGenerationResults, CompilationAsset, FreezeLock,
+    SourceType, with_thread_local_allocator,
   };
 
   pub struct WeakBindingCell<T: ?Sized> {
@@ -124,8 +124,8 @@ mod napi_binding {
           }
           HeapVariant::Assets(assets) => {
             let binding_cell = BindingCell {
-              ptr: assets.as_ref() as *const FxHashMap<String, CompilationAsset>
-                as *mut FxHashMap<String, CompilationAsset>,
+              ptr: assets.as_ref() as *const FreezeLock<FxHashMap<String, CompilationAsset>>
+                as *mut FreezeLock<FxHashMap<String, CompilationAsset>>,
               heap: heap.clone(),
             };
             let napi_val = allocator.allocate_assets(raw_env, &binding_cell)?;
@@ -166,7 +166,7 @@ mod napi_binding {
     CodeGenerationResults(Box<CodeGenerationResults>),
     CodeGenerationResult(Box<CodeGenerationResult>),
     Sources(Box<FxHashMap<SourceType, BoxSource>>),
-    Assets(Box<FxHashMap<String, CompilationAsset>>),
+    Assets(Box<FreezeLock<FxHashMap<String, CompilationAsset>>>),
   }
 
   #[derive(Debug)]
@@ -278,11 +278,11 @@ mod napi_binding {
     }
   }
 
-  impl BindingCell<FxHashMap<String, CompilationAsset>> {
-    pub fn new(assets: FxHashMap<String, CompilationAsset>) -> Self {
+  impl BindingCell<FreezeLock<FxHashMap<String, CompilationAsset>>> {
+    pub fn new(assets: FreezeLock<FxHashMap<String, CompilationAsset>>) -> Self {
       let boxed = Box::new(assets);
-      let ptr = boxed.as_ref() as *const FxHashMap<String, CompilationAsset>
-        as *mut FxHashMap<String, CompilationAsset>;
+      let ptr = boxed.as_ref() as *const FreezeLock<FxHashMap<String, CompilationAsset>>
+        as *mut FreezeLock<FxHashMap<String, CompilationAsset>>;
       let heap = Arc::new(Heap {
         variant: HeapVariant::Assets(boxed),
         jsobject: Default::default(),
@@ -291,10 +291,10 @@ mod napi_binding {
     }
   }
 
-  impl From<FxHashMap<String, CompilationAsset>>
-    for BindingCell<FxHashMap<String, CompilationAsset>>
+  impl From<FreezeLock<FxHashMap<String, CompilationAsset>>>
+    for BindingCell<FreezeLock<FxHashMap<String, CompilationAsset>>>
   {
-    fn from(assets: FxHashMap<String, CompilationAsset>) -> Self {
+    fn from(assets: FreezeLock<FxHashMap<String, CompilationAsset>>) -> Self {
       Self::new(assets)
     }
   }
@@ -436,7 +436,12 @@ mod napi_binding {
         CodeGenerationResult
       );
       deserialize_variant!(type_id, boxed, HeapVariant::Sources, FxHashMap<SourceType, BoxSource>);
-      deserialize_variant!(type_id, boxed, HeapVariant::Assets, FxHashMap<String, CompilationAsset>);
+      deserialize_variant!(
+        type_id,
+        boxed,
+        HeapVariant::Assets,
+        FreezeLock<FxHashMap<String, CompilationAsset>>
+      );
 
       unreachable!()
     }

@@ -10,7 +10,7 @@ use napi::{
     Array, FromNapiMutRef, FromNapiValue, JsObjectValue, Object, ToNapiValue, ValidateNapiValue,
   },
 };
-use rspack_core::{CompilerId, ModuleIdentifier, WeakBindingCell};
+use rspack_core::{CompilerId, FreezeLock, ModuleIdentifier, WeakBindingCell};
 use rspack_napi::unknown_to_json_value;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -19,11 +19,13 @@ use crate::{module::ModuleHandle, shared_properties::define_shared_properties, s
 // Record<string, Source>
 #[napi]
 pub struct Assets {
-  i: WeakBindingCell<FxHashMap<String, rspack_core::CompilationAsset>>,
+  i: WeakBindingCell<FreezeLock<FxHashMap<String, rspack_core::CompilationAsset>>>,
 }
 
 impl Assets {
-  pub fn new(i: WeakBindingCell<FxHashMap<String, rspack_core::CompilationAsset>>) -> Self {
+  pub fn new(
+    i: WeakBindingCell<FreezeLock<FxHashMap<String, rspack_core::CompilationAsset>>>,
+  ) -> Self {
     Self { i }
   }
 
@@ -32,7 +34,10 @@ impl Assets {
     f: impl FnOnce(&FxHashMap<String, rspack_core::CompilationAsset>) -> napi::Result<T>,
   ) -> napi::Result<T> {
     match self.i.upgrade() {
-      Some(reference) => f(reference.as_ref()),
+      Some(reference) => {
+        let assets = reference.as_ref().read();
+        f(&assets)
+      }
       None => Err(napi::Error::from_reason(
         "Unable to access assets. The assets has been dropped by Rust.".to_string(),
       )),
