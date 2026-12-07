@@ -56,7 +56,7 @@ pub(crate) fn css_module_export_type(module: &dyn Module) -> Option<CssExportTyp
       .parser_and_generator()
       .downcast_ref::<CssParserAndGenerator>()
   }) {
-    parser_and_generator.effective_export_type(&build_info)
+    parser_and_generator.effective_export_type(build_info)
   } else {
     build_info.css.as_deref().and_then(|css| css.export_type)
   }
