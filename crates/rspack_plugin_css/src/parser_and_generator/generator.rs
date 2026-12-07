@@ -569,7 +569,12 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       return;
     };
     let compilation = self.generate_context.compilation;
+    let runtime = self.generate_context.runtime;
     let graph = compilation.get_module_graph();
+    let exports_info = compilation
+      .exports_info_artifact
+      .get_exports_info_optional(&self.module.identifier())
+      .map(|info| info.as_data(&compilation.exports_info_artifact));
     let idents = local_names
       .values()
       .filter(|id| !self.used_local_idents.contains(id))
@@ -579,6 +584,21 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
           && resolve_imported_local_ident(compilation, import).is_some()
         {
           return None;
+        }
+        // A same-named class or @value keeps the public export slot while
+        // `var(--name from ...)` still resolves to this dashed ident and marks
+        // that export name as used.
+        if dep.kind == CssExportKind::LocalDashedIdent {
+          let export_name = css_export_name(self.module, &dep.name);
+          let is_used = exports_info.as_ref().is_none_or(|info| {
+            info
+              .get_read_only_export_info(&Atom::from(export_name.as_str()))
+              .get_used(runtime)
+              != UsageState::Unused
+          });
+          if is_used {
+            return None;
+          }
         }
         Some(dep.value.clone())
       })

@@ -9,3 +9,19 @@
 .foo {
 	background: green;
 }
+
+.bar {
+	color: purple;
+}
+
+:root {
+	--bar: orange;
+}
+
+.unused-both {
+	color: gray;
+}
+
+:root {
+	--unused-both: pink;
+}
