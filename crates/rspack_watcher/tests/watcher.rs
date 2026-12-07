@@ -1442,6 +1442,14 @@ fn a_scan_updates_a_recorded_file_whose_mtime_moved_on() {
   std::thread::sleep(std::time::Duration::from_millis(500));
   hide.store(false, Ordering::SeqCst);
 
+  let _rx = helper.watch(
+    e!(),
+    (
+      std::iter::empty(),
+      vec![InternedPath::from("ctx")].into_iter(),
+    ),
+    e!(),
+  );
   let _rx = helper.watch(e!(), f!("ctx/sub"), e!());
   let (file_timestamps, _) = helper.collect_time_info_entries();
   let TimeInfoEntry::Entry { timestamp, .. } =
