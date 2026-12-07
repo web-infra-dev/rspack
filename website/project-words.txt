@@ -38,6 +38,7 @@ commmonjs
 cpuprofile
 CRACO
 cssextractrspackplugin
+cssmodules
 dail
 darwin
 deconflict

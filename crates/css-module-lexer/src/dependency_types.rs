@@ -179,6 +179,24 @@ impl<'s> ImportAttributes<'s> {
   }
 }
 
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
+pub enum LocalIdentKind {
+  Keyframes,
+  CounterStyle,
+  Container,
+  Function,
+  Grid,
+  Var,
+  FontPalette,
+}
+
+impl LocalIdentKind {
+  pub const fn is_dashed(self) -> bool {
+    matches!(self, Self::Function | Self::Var | Self::FontPalette)
+  }
+}
+
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub enum Dependency<'s> {
   Url {
@@ -223,43 +241,13 @@ pub enum Dependency<'s> {
     /// Whether `from` is the unquoted `global` keyword rather than a request.
     from_is_global: bool,
   },
-  LocalVarDecl {
+  LocalIdent {
+    kind: LocalIdentKind,
     name: &'s str,
     range: Range,
   },
-  LocalPropertyDecl {
-    name: &'s str,
-    range: Range,
-  },
-  LocalKeyframes {
-    name: &'s str,
-    range: Range,
-  },
-  LocalKeyframesDecl {
-    name: &'s str,
-    range: Range,
-  },
-  LocalCounterStyle {
-    name: &'s str,
-    range: Range,
-  },
-  LocalCounterStyleDecl {
-    name: &'s str,
-    range: Range,
-  },
-  LocalFontPalette {
-    name: &'s str,
-    range: Range,
-  },
-  LocalFontPaletteDecl {
-    name: &'s str,
-    range: Range,
-  },
-  LocalContainer {
-    name: &'s str,
-    range: Range,
-  },
-  LocalContainerDecl {
+  LocalIdentDecl {
+    kind: LocalIdentKind,
     name: &'s str,
     range: Range,
   },
@@ -271,22 +259,6 @@ pub enum Dependency<'s> {
     name: &'s str,
     range: Range,
     is_icss: bool,
-  },
-  LocalFunction {
-    name: &'s str,
-    range: Range,
-  },
-  LocalFunctionDecl {
-    name: &'s str,
-    range: Range,
-  },
-  LocalGrid {
-    name: &'s str,
-    range: Range,
-  },
-  LocalGridDecl {
-    name: &'s str,
-    range: Range,
   },
   Composes {
     local_classes: DependencyListRange<&'s str>,

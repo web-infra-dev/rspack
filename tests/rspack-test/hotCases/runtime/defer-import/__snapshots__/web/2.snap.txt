@@ -8,7 +8,7 @@
 - Bundle: async_js.chunk.CURRENT_HASH.js
 - Bundle: bundle.js
 - Manifest: main.LAST_HASH.hot-update.json, size: 28
-- Update: main.LAST_HASH.hot-update.js, size: 33018
+- Update: main.LAST_HASH.hot-update.js, size: 33049
 
 ## Manifest
 
@@ -170,7 +170,7 @@ __webpack_require__.a = (module, body, hasAwait, useModuleExports) => {
 			});
 		}
 		var promise = new Promise((resolve) => {
-			fn = () => (resolve(getResult));
+			fn = () => (queue || ((queue = []).d = 0), resolve(getResult));
 			fn.r = 0;
 			var fnQueue = (q) => (q !== queue && !depQueues.has(q) && (depQueues.add(q), q && !q.d && (fn.r++, q.push(fn))));
 			currentDeps.map((dep) => (dep[rspackDefer] || dep[rspackQueues](fnQueue)));

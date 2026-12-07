@@ -11,8 +11,10 @@ const deps = (paths) =>
 
 async function waitFor(predicate) {
 	const deadline = Date.now() + 5000;
-	while (!predicate() && Date.now() < deadline) await sleep(10);
-	expect(predicate()).toBe(true);
+	while (!predicate()) {
+		expect(Date.now() < deadline).toBe(true);
+		await sleep(10);
+	}
 }
 
 /** @type {import("@rspack/test-tools").TCompilerCaseConfig} */

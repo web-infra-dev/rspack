@@ -1130,10 +1130,10 @@ div {
 }
 
 .again-again-global {
-	color: var(--_1Yn-0i);
+	color: var(--foo-prop);
 
 	.again-again-global {
-		color: var(--_1Yn-0i);
+		color: var(--foo-prop);
 	}
 }
 
@@ -1463,12 +1463,12 @@ div {
 	}
 }
 
-@font-palette-values r07wcT {
+@font-palette-values --r07wcT {
 	font-family: Bixa;
 }
 
 .eB2iHs {
-	font-palette: r07wcT;
+	font-palette: --r07wcT;
 }
 
 @keyframes _48kaEr { /* ... */ }
