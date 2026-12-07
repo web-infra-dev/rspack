@@ -1516,9 +1516,7 @@ export default {
 - **Type:** `boolean`
 - **Default:** `false`
 
-Enable strict pure mode for CSS Modules. When enabled, every selector in a CSS Module must contain at least one local class or id selector.
-
-For `css/auto`, this check only applies to files that are treated as CSS Modules.
+With `pure` enabled, each selector in a CSS Module must contain at least one local class or ID. This helps catch accidental global selectors in component styles at build time.
 
 ```js title="rspack.config.mjs"
 export default {
@@ -1531,6 +1529,28 @@ export default {
   },
 };
 ```
+
+For example, in `article.module.css`, a bare `h1` causes a `Selector is not pure` error. Using `:global(.title)` on its own causes the same error because `.title` is a global class.
+
+```diff title="article.module.css"
+  /* To style only headings inside an article, use .article h1. */
+- h1 {
++ .article h1 {
+    color: navy;
+  }
+```
+
+To skip the `pure` check for a CSS rule, add `/* cssmodules-pure-ignore */` immediately before it. The comment applies to the entire rule, including all selectors in a comma-separated list.
+
+```css title="article.module.css"
+/* cssmodules-pure-ignore */
+h1,
+h2 {
+  color: navy;
+}
+```
+
+To skip the `pure` check for the entire file, add `/* cssmodules-pure-no-check */` at the top of the file.
 
 ### css
 
