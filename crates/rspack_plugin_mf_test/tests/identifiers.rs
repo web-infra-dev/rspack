@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 
-use rspack_collections::Identifiable;
-use rspack_core::{Context, runtime_mode::RuntimeMode};
+use rspack_core::{Context, Module, runtime_mode::RuntimeMode};
 use rspack_plugin_mf::{
   ConsumeSharedModule, ConsumeVersion, EnhancedConsumeOptions, ProvideSharedModule, ProvideVersion,
   ShareScope,
