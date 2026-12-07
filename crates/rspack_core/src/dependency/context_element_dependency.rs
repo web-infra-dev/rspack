@@ -6,7 +6,7 @@ use rspack_util::json_stringify;
 
 use super::AffectType;
 use crate::{
-  AsContextDependency, AsDependencyCodeGeneration, Context, ContextNameSpaceObject,
+  AsContextDependency, AsDependencyCodeGeneration, Context, ContextModule, ContextNameSpaceObject,
   ContextTypePrefix, Dependency, DependencyCategory, DependencyId, DependencyType,
   ExportsInfoArtifact, ImportAttributes, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact,
   ModuleLayer, ReferencedExport, ReferencedSpecifier, ResourceIdentifier, RuntimeSpec,
@@ -86,7 +86,7 @@ impl Dependency for ContextElementDependency {
       let Some(parent_module) = module_graph
         .get_parent_module(&self.id)
         .and_then(|id| module_graph.module_by_identifier(id))
-        .and_then(|m| m.as_context_module())
+        .and_then(|m| m.downcast_ref::<ContextModule>())
       else {
         return create_exports_object_referenced();
       };

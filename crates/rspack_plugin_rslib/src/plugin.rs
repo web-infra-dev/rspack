@@ -9,8 +9,8 @@ use rspack_core::{
   AssetEmittedInfo, AssetInfo, BuildModuleGraphArtifact, ChunkUkey, Compilation, CompilationAsset,
   CompilationOptimizeDependencies, CompilationParams, CompilationProcessAssets,
   CompilerAssetEmitted, CompilerCompilation, DependencyType, ExportsInfoArtifact, ModuleType,
-  NormalModuleFactoryParser, ParserAndGenerator, ParserOptions, Plugin, RuntimeCodeTemplate,
-  SideEffectsOptimizeArtifact, get_module_directives, get_module_hashbang,
+  NormalModule, NormalModuleFactoryParser, ParserAndGenerator, ParserOptions, Plugin,
+  RuntimeCodeTemplate, SideEffectsOptimizeArtifact, get_module_directives, get_module_hashbang,
   rspack_sources::{ConcatSource, RawStringSource, Source, SourceExt},
 };
 use rspack_error::{Diagnostic, Result, error};
@@ -395,7 +395,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
     if let Some(isolated_dts) = module.build_info().isolated_dts.as_deref() {
       dts_outputs.push(isolated_dts.clone());
     }
-    if let Some(normal_module) = module.as_normal_module()
+    if let Some(normal_module) = module.downcast_ref::<NormalModule>()
       && let Some(resource_path) = normal_module.resource_resolved_data().path()
     {
       module_resources.push(resource_path.node_normalize());

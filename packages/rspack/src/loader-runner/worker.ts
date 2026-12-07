@@ -261,6 +261,8 @@ async function loaderImpl(
   loaderContext._compiler = {
     ...loaderContext._compiler,
     rspack: {
+      version: WEBPACK_VERSION,
+      rspackVersion: RSPACK_VERSION,
       // @ts-expect-error: some properties are missing.
       experiments: {
         swc,
@@ -268,6 +270,8 @@ async function loaderImpl(
     },
     // @ts-expect-error: some properties are missing.
     webpack: {
+      version: WEBPACK_VERSION,
+      rspackVersion: RSPACK_VERSION,
       util: {
         createHash,
         cleverMerge,

@@ -1,8 +1,5 @@
-use rspack_cacheable::cacheable;
-
 use crate::CodeFilter;
 
-#[cacheable]
 #[derive(Debug)]
 pub struct LoaderFilter {
   code: Option<CodeFilter>,

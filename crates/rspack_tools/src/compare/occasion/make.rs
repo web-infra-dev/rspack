@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 pub use rspack_core::legacy_cache::persistent::occasion::make::SCOPE;
 use rspack_core::{
-  BuildInfo, DependencyId,
+  BuildInfo, DependenciesBlock, DependencyId,
   build_module_graph::BuildModuleGraphArtifact,
   cache::CacheCodec,
   legacy_cache::persistent::{

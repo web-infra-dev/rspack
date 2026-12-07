@@ -156,12 +156,12 @@ impl ModuleExecutor {
     for (original_module_identifier, assets) in module_assets {
       // recursive import module may not exist the module, just skip it
       if let Some(module) = mg.module_by_identifier(&original_module_identifier) {
-        module.extend_build_assets(assets);
+        module.build_result().extend_build_assets(assets);
       }
     }
 
     for (_, module) in self.make_artifact.get_module_graph().modules() {
-      module.freeze_build_info();
+      module.build_result().freeze_build_info();
     }
 
     let diagnostics = self.make_artifact.diagnostics();

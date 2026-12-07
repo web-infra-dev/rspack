@@ -51,7 +51,9 @@ impl DependencyDiagnosticsContext {
   pub fn module_source(&self, module: &dyn Module) -> Option<Arc<str>> {
     self.get_or_init_module_source(|| {
       module
-        .source()
+        .build_result()
+        .source
+        .as_ref()
         .map(|source| source.source().into_string_lossy().into())
     })
   }

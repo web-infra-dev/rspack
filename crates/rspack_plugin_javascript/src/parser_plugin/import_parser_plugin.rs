@@ -3,7 +3,7 @@ use rspack_core::{
   AsyncDependenciesBlock, BoxDependency, ChunkGroupOptions, ContextDependency,
   ContextNameSpaceObject, ContextOptions, Dependency, DependencyCategory, DependencyRange,
   DependencyType, DynamicImportFetchPriority, DynamicImportMode, GroupOptions, ImportAttributes,
-  ReferencedSpecifier, get_context,
+  ReferencedSpecifier,
 };
 use rspack_error::{Error, Severity, cyan};
 use rspack_util::{
@@ -776,8 +776,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
           exclude,
           category: DependencyCategory::Esm,
           request,
-          context: get_context(parser.resource_data).to_string(),
-          compiler_context: parser.compiler_options.context.clone(),
           namespace_object: if parser.build_meta.strict_esm_module() {
             ContextNameSpaceObject::Strict
           } else {
@@ -793,9 +791,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
           start: import_call_span.real_lo(),
           end: import_call_span.real_hi(),
           referenced_specifiers: None,
-          glob_import: None,
-          glob_exhaustive: false,
-          glob_case_sensitive: true,
+          glob: None,
           attributes,
           phase: Some(phase),
         },

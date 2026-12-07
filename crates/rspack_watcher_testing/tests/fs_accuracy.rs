@@ -59,7 +59,9 @@ fn assert_accuracy(watcher: &FsWatcher, path: &InternedPath, expected: u64) -> u
 async fn watcher_accuracy_is_shared_between_instances_and_isolated_from_cache() {
   let temp = tempfile::tempdir().expect("create fixture");
   let base = temp.path().canonicalize().expect("resolve fixture");
-  let coarse = InternedPath::from(base.join("coarse"));
+  let coarse_dir = base.join("coarse-dir");
+  fs::create_dir(&coarse_dir).expect("create coarse dir");
+  let coarse = InternedPath::from(coarse_dir.join("coarse"));
   fs::write(&coarse, "coarse").expect("create coarse file");
   let round = UNIX_EPOCH + Duration::from_millis(1_700_000_000_000);
   fs::File::options()
@@ -132,7 +134,9 @@ async fn watcher_accuracy_is_shared_between_instances_and_isolated_from_cache() 
     (Duration::from_micros(1500), 10, 2),
     (Duration::ZERO, 10, 0),
   ] {
-    let path = InternedPath::from(base.join(format!("fine-{}", offset.as_nanos())));
+    let fine_dir = base.join(format!("fine-{}", offset.as_nanos()));
+    fs::create_dir(&fine_dir).expect("create fine dir");
+    let path = InternedPath::from(fine_dir.join("file"));
     fs::write(&path, "fine").expect("create fine file");
     let mtime = round + offset;
     fs::File::options()

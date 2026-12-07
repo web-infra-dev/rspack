@@ -5,11 +5,11 @@ use std::{
 };
 
 use regex::Regex;
-use rspack_collections::{Identifiable, IdentifierSet};
+use rspack_collections::IdentifierSet;
 use rspack_core::{
   BoxDependency, BoxModule, CacheOptions, Compilation, CompilationParams, CompilerCompilation,
   CompilerFinishMake, Dependency, DependencyId, DependencyType, EntryOptions,
-  ModuleFactoryCreateData, NormalModuleCreateData, NormalModuleFactoryModule, Plugin,
+  ModuleFactoryCreateData, NormalModule, NormalModuleCreateData, NormalModuleFactoryModule, Plugin,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
@@ -329,7 +329,7 @@ impl ProvideSharedPlugin {
         continue;
       }
       let (Some(normal_module), Some(dependency)) = (
-        module.as_normal_module(),
+        module.as_any().downcast_ref::<NormalModule>(),
         graph.dependency_by_id(&dep_id).as_module_dependency(),
       ) else {
         continue;

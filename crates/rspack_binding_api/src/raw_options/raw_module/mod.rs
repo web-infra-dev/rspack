@@ -22,10 +22,10 @@ use rspack_core::{
   JavascriptParserCreateRequire, JavascriptParserOptions, JavascriptParserOrder,
   JavascriptParserUrl, JavascriptParserWorkerOptions, JavascriptParserWorkerUrl,
   JsonGeneratorOptions, JsonParserOptions, LoaderCacheMetadata, LoaderFilter, LoaderMetadata,
-  LoaderParallelOptions, LoaderReferenceMap, ModuleNoParseRule, ModuleNoParseRules,
-  ModuleNoParseTestFn, ModuleOptions, ModuleRule, ModuleRuleEffect, ModuleRuleEnforce,
-  ModuleRuleMatcher, ModuleRuleUse, ModuleRuleUseLoader, ModuleRuleUseLoaderInner, OverrideStrict,
-  ParseOption, ParserOptions, ParserOptionsMap, TypeReexportPresenceMode,
+  LoaderReferenceMap, ModuleNoParseRule, ModuleNoParseRules, ModuleNoParseTestFn, ModuleOptions,
+  ModuleRule, ModuleRuleEffect, ModuleRuleEnforce, ModuleRuleMatcher, ModuleRuleUse,
+  ModuleRuleUseLoader, ModuleRuleUseLoaderInner, OverrideStrict, ParseOption, ParserOptions,
+  ParserOptionsMap, TypeReexportPresenceMode,
 };
 use rspack_error::error;
 use rspack_regex::RspackRegex;
@@ -52,19 +52,13 @@ pub struct RawModuleRuleUse {
   pub metadata: Option<RawLoaderMetadata>,
 }
 
-#[napi(object)]
-#[derive(Debug, Clone, Copy)]
-pub struct RawLoaderParallelOptions {
-  pub max_workers: Option<u32>,
-}
-
 #[napi(object, object_to_js = false)]
 #[derive(Debug)]
 pub struct RawLoaderMetadata {
   pub options_cache_key: Option<String>,
   #[napi(ts_type = "string | RegExp")]
   pub code_filter: Option<Either<String, RspackRegex>>,
-  pub parallel: Option<Either<bool, RawLoaderParallelOptions>>,
+  pub parallel: Option<bool>,
 }
 
 pub(crate) fn into_loader_filter(value: Either<String, RspackRegex>) -> LoaderFilter {
@@ -73,18 +67,6 @@ pub(crate) fn into_loader_filter(value: Either<String, RspackRegex>) -> LoaderFi
     Either::B(value) => CodeFilter::Regexp(value),
   };
   LoaderFilter::new(Some(code))
-}
-
-fn into_loader_parallel(
-  value: Either<bool, RawLoaderParallelOptions>,
-) -> Option<LoaderParallelOptions> {
-  match value {
-    Either::A(false) => None,
-    Either::A(true) => Some(LoaderParallelOptions { max_workers: None }),
-    Either::B(options) => Some(LoaderParallelOptions {
-      max_workers: options.max_workers,
-    }),
-  }
 }
 
 fn into_loader_metadata(loader: &str, value: RawLoaderMetadata) -> Option<Arc<LoaderMetadata>> {
@@ -96,8 +78,8 @@ fn into_loader_metadata(loader: &str, value: RawLoaderMetadata) -> Option<Arc<Lo
     }
   });
   let filter = value.code_filter.map(into_loader_filter);
-  let parallel = value.parallel.and_then(into_loader_parallel);
-  if cache.is_none() && filter.is_none() && parallel.is_none() {
+  let parallel = value.parallel.unwrap_or(false);
+  if cache.is_none() && filter.is_none() && !parallel {
     return None;
   }
   Some(Arc::new(LoaderMetadata {
