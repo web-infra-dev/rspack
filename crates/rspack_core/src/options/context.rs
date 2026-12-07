@@ -12,7 +12,7 @@ use rspack_paths::{AssertUtf8, Utf8Path, Utf8PathBuf};
 use crate::{contextify, parse_resource};
 
 #[cacheable]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Context {
   #[cacheable(with=AsPreset)]
   inner: Atom,

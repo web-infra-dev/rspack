@@ -3,7 +3,7 @@ use rspack_error::{Error, Result};
 use rspack_paths::Utf8Path;
 use sugar_path::SugarPath;
 
-use crate::SWC_LOADER_IDENTIFIER;
+use crate::SWC_LOADER_REQUEST;
 
 pub(crate) fn set_build_info(
   build_info: &mut BuildInfo,
@@ -37,7 +37,7 @@ pub(crate) fn handle_isolated_dts_diagnostics(diagnostics: Vec<String>) -> Resul
   };
 
   let mut error = Error::error("Failed to generate declaration files.".to_string());
-  error.code = Some(SWC_LOADER_IDENTIFIER.to_string());
+  error.code = Some(SWC_LOADER_REQUEST.to_string());
   error.source_error = Some(Box::new(create_isolated_dts_error(first)));
   let remaining = diagnostics.collect::<Vec<_>>();
   if !remaining.is_empty() {
@@ -49,6 +49,6 @@ pub(crate) fn handle_isolated_dts_diagnostics(diagnostics: Vec<String>) -> Resul
 
 fn create_isolated_dts_error(diagnostic: String) -> Error {
   let mut error = Error::error(diagnostic);
-  error.code = Some(SWC_LOADER_IDENTIFIER.to_string());
+  error.code = Some(SWC_LOADER_REQUEST.to_string());
   error
 }

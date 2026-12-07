@@ -1,5 +1,7 @@
 use rspack_collections::IdentifierSet;
-use rspack_core::{Compilation, CssExportType, Dependency, DependencyId, DependencyType, Module};
+use rspack_core::{
+  Compilation, CssExportType, DependenciesBlock, Dependency, DependencyId, DependencyType, Module,
+};
 use rspack_error::Result;
 use rustc_hash::FxHashSet;
 

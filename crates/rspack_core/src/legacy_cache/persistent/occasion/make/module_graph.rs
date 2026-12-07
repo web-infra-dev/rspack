@@ -114,7 +114,7 @@ pub fn save_module_graph(
             .into_iter()
             .map(|(dep, _, factorize_info, lazy)| {
               (
-                TempDependency::transform_from(dep),
+                DependencyRef::new(TempDependency::new(*dep.as_ref().id())).into(),
                 None,
                 factorize_info,
                 lazy,

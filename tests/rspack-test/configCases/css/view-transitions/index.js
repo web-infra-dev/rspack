@@ -17,19 +17,20 @@ it("should scope view-transition declarations, selectors, reserved keywords, and
     "card-class": "demo-card-class",
     "fade-in": "demo-fade-in",
     "selector-only": "demo-selector-only",
-    theme: "--demo-theme",
-    "group-dashed": "--demo-group-dashed",
-    fade: "--demo-fade",
-    "selector-only-dashed": "--demo-selector-only-dashed",
+    "--theme": "demo---theme",
+    "--group-dashed": "demo---group-dashed",
+    "--fade": "demo---fade",
+    "--selector-only-dashed": "demo---selector-only-dashed",
     "local-wrapped": "demo-local-wrapped",
-    "local-dashed": "--demo-local-dashed",
+    "--local-dashed": "demo---local-dashed",
     "local-class": "demo-local-class",
-    "local-dashed-class": "--demo-local-dashed-class",
+    "--local-dashed-class": "demo---local-dashed-class",
     "local-space": "demo-local-space",
     "local-after-global": "demo-local-after-global",
     "scoped-vt": "demo-scoped-vt",
     "--": "demo---",
     "collision-ident": "demo-collision-ident",
+    "--collision-ident": "demo---collision-ident",
   });
 
   for (const excluded of [
@@ -37,6 +38,12 @@ it("should scope view-transition declarations, selectors, reserved keywords, and
     "root",
     "shared-vt",
     "global-in-pure",
+    "theme",
+    "group-dashed",
+    "fade",
+    "selector-only-dashed",
+    "local-dashed",
+    "local-dashed-class",
     "none",
     "auto",
     "match-element",
@@ -77,15 +84,15 @@ it("should scope view-transition declarations, selectors, reserved keywords, and
     "::view-transition-new(demo-selector-only)",
     "::view-transition-old(*.demo-card-class)",
     "color: var(--theme);",
-    "view-transition-name: --demo-theme;",
-    "view-transition-group: --demo-group-dashed;",
-    "view-transition-class: --demo-fade;",
-    "::view-transition-old(*.--demo-fade)",
-    "::view-transition-old(--demo-selector-only-dashed)",
+    "view-transition-name: demo---theme;",
+    "view-transition-group: demo---group-dashed;",
+    "view-transition-class: demo---fade;",
+    "::view-transition-old(*.demo---fade)",
+    "::view-transition-old(demo---selector-only-dashed)",
     "::view-transition-old(demo-local-wrapped)",
-    "::view-transition-old(--demo-local-dashed)",
+    "::view-transition-old(demo---local-dashed)",
     "::view-transition-old(.demo-local-class)",
-    "::view-transition-old(.--demo-local-dashed-class)",
+    "::view-transition-old(.demo---local-dashed-class)",
     "::view-transition-new(demo-local-space)",
     "::view-transition-old(global-in-pure .demo-local-after-global)",
     "view-transition-name: root;",
@@ -95,7 +102,7 @@ it("should scope view-transition declarations, selectors, reserved keywords, and
     "view-transition-name: demo---;",
     "::view-transition-old(demo---)",
     "::view-transition-old(*.demo---)",
-    "view-transition-name: --demo-collision-ident;",
+    "view-transition-name: demo---collision-ident;",
     "animation-duration: 450ms;",
     "animation-name: none;",
     "::view-transition-old(rawHero)",
@@ -106,6 +113,8 @@ it("should scope view-transition declarations, selectors, reserved keywords, and
     expect(css).toContain(snippet);
   }
   expect(css).not.toContain("var(--demo-theme)");
+  expect(css).not.toContain("var(demo---theme)");
+  expect(css).not.toContain("--demo-theme");
 });
 
 it("should resolve local and imported @value / :import view-transition references", () => {
@@ -114,7 +123,7 @@ it("should resolve local and imported @value / :import view-transition reference
     localDashed: "--resolved-dashed",
     importedHero: "demo-shared-hero",
     importedComposed: "demo-shared-composed demo-shared-box",
-    importedDashed: "--demo-shared-dashed",
+    importedDashed: "demo---shared-dashed",
   });
   expect(styles).not.toHaveProperty("resolved-hero");
   expect(styles).not.toHaveProperty("resolved-dashed");
@@ -127,12 +136,12 @@ it("should resolve local and imported @value / :import view-transition reference
     "view-transition-class: cls-a cls-b;",
     "view-transition-class: hero;",
     "view-transition-name: demo-shared-hero;",
-    "view-transition-class: --demo-shared-dashed;",
+    "view-transition-class: demo---shared-dashed;",
     "::view-transition-old(demo-shared-hero)",
     "::view-transition-new(demo-shared-composed)",
     "::view-transition-old(*.demo-shared-hero)",
     "::view-transition-old(*.demo-shared-composed)",
-    "::view-transition-old(*.--demo-shared-dashed)",
+    "::view-transition-old(*.demo---shared-dashed)",
     "::view-transition-old(.demo-shared-composed)",
     "::view-transition-old(demo-shared-composed)",
     "::view-transition-old(resolved-hero)",
@@ -162,20 +171,29 @@ it("should resolve local and imported @value / :import view-transition reference
   }
 });
 
-it("should gate dashed and custom view-transition names independently", () => {
+it("should gate view-transition names solely by customIdents", () => {
   expect(dashedOnly).toMatchObject({
-    "only-fade": "--demo-only-fade",
-    "only-dashed": "--demo-only-dashed",
     dashedVal: "--only-value-dashed",
   });
-  expect(dashedOnly).not.toHaveProperty("only-value-dashed");
-  expect(dashedOnly).not.toHaveProperty("raw-name");
+  for (const excluded of [
+    "only-fade",
+    "--only-fade",
+    "only-dashed",
+    "--only-dashed",
+    "only-value-dashed",
+    "raw-name",
+  ]) {
+    expect(dashedOnly).not.toHaveProperty(excluded);
+  }
 
   expect(customOnly).toMatchObject({
     "only-custom": "demo-only-custom",
     "only-custom-class": "demo-only-custom-class",
+    "--raw-dashed": "demo---raw-dashed",
+    "--raw-dashed-class": "demo---raw-dashed-class",
   });
   expect(customOnly).not.toHaveProperty("raw-dashed");
+  expect(customOnly).not.toHaveProperty("raw-dashed-class");
 
   expect(disabled["--vt"]).toBe("hero");
   expect(disabled.exportedVt).toBe("exported-hero");
@@ -184,21 +202,25 @@ it("should gate dashed and custom view-transition names independently", () => {
   for (const snippet of [
     "view-transition-name: raw-name;",
     "view-transition-group: --only-value-dashed;",
-    "view-transition-class: --demo-only-fade;",
-    "::view-transition-old(--demo-only-dashed)",
-    "::view-transition-old(*.--demo-only-fade)",
-    "::view-transition-old(raw-name.--demo-only-fade)",
-    "view-transition-name: --raw-dashed;",
+    "view-transition-class: --only-fade;",
+    "::view-transition-old(--only-dashed)",
+    "::view-transition-old(*.--only-fade)",
+    "::view-transition-old(raw-name.--only-fade)",
+    "view-transition-name: demo---raw-dashed;",
     "view-transition-class: demo-only-custom-class;",
     "::view-transition-old(demo-only-custom)",
     "::view-transition-old(*.demo-only-custom-class)",
-    "::view-transition-old(demo-only-custom.--raw-dashed-class)",
+    "::view-transition-old(demo-only-custom.demo---raw-dashed-class)",
     "view-transition-name: hero;",
     "view-transition-group: exported-hero;",
     "view-transition-class: --raw-disabled;",
   ]) {
     expect(css).toContain(snippet);
   }
+  expect(css).not.toContain("--demo-only-fade");
+  expect(css).not.toContain("--demo-only-dashed");
+  expect(css).not.toContain("demo---only-fade");
+  expect(css).not.toContain("demo---only-dashed");
   expect(css).not.toContain("--vt");
   expect(css).not.toContain("--demo-only-value-dashed");
 });
