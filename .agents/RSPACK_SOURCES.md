@@ -262,7 +262,7 @@ representation optimizations.
 | `OriginalSource`    | mapped text leaf         | lazily creates token-like or line mappings                          |
 | `SourceMapSource`   | existing/nested map      | shares one map or composes outer and inner maps                     |
 | `DevToolCodeSource` | generated code + comment | shared code and comment; no mappings; edits use ReplaceSource       |
-| `DevToolMapSource`  | external map JSON        | owns the map metadata and VLQ, then serializes JSON on demand        |
+| `DevToolMapSource`  | external map JSON        | owns the map metadata and VLQ, then serializes JSON on demand       |
 | `ConcatSource`      | ordered composition      | flattens nested concats, merges adjacent raw strings, remaps tables |
 | `ReplaceSource`     | byte-range transform     | maintains sorted edits and repairs mappings                         |
 | `CachedSource`      | memoization wrapper      | owns cross-call memoized state                                      |
