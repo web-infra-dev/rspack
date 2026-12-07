@@ -2,11 +2,12 @@ use std::{
   borrow::Cow,
   hash::{Hash, Hasher},
   io::{self, Write},
-  mem::MaybeUninit,
 };
 
 use bytes::Bytes;
 use bytes_str::BytesStr;
+use memchr::memchr2;
+use rayon::prelude::*;
 use serde::{Serialize, Serializer};
 use simd_json::{BorrowedValue, ErrorType, prelude::*};
 use triomphe::ThinArc;
@@ -102,51 +103,78 @@ pub struct SourceMap {
   pub(crate) ignore_list: Option<ThinArc<(), u32>>,
 }
 
-// Limit each escape_into call so its worst-case reservation stays small on all targets.
-const ESCAPE_CHUNK_SIZE: usize = 16 * 1024;
+const SOURCE_CHUNK_SIZE: usize = 256;
+const PARALLEL_MAPPINGS_COUNT: usize = 32_768;
 
-#[inline]
-fn escape_into_output(value: &str, out: &mut Vec<u8>, initialized_capacity: &mut usize) {
-  // escape-simd 0.1.1 reserves 6 * len + 35 and views all spare capacity
-  // as &mut [u8]. Initialize the spare bytes before calling it after any
-  // allocation or growth. String chunks bound the reserve calculation.
-  out.reserve(value.len() * 6 + 35);
-  if out.capacity() != *initialized_capacity {
-    out.spare_capacity_mut().fill(MaybeUninit::new(0));
-    *initialized_capacity = out.capacity();
-  }
-  json_escape_simd::escape_into(value, out);
+fn write_quoted_string(out: &mut Vec<u8>, value: &str) {
+  simd_json::to_writer(out, value).expect("serialize source map string into Vec");
 }
 
-fn write_quoted_string(out: &mut Vec<u8>, value: &str, initialized_capacity: &mut usize) {
-  let (first, mut rest) = value.split_at(value.floor_char_boundary(ESCAPE_CHUNK_SIZE));
-  escape_into_output(first, out, initialized_capacity);
-
-  while !rest.is_empty() {
-    let (chunk, tail) = rest.split_at(rest.floor_char_boundary(ESCAPE_CHUNK_SIZE));
-
-    // Overlap the new opening quote with the last content byte of the
-    // previous chunk. Restore that byte after escaping to join the two
-    // quoted chunks in place.
-    let next = out.len() - 2;
-    let last_byte = out[next];
-    out.truncate(next);
-    escape_into_output(chunk, out, initialized_capacity);
-    out[next] = last_byte;
-
-    rest = tail;
+fn has_many_mappings(mappings: &str) -> bool {
+  let bytes = mappings.as_bytes();
+  // Each nonempty segment needs a byte and, except for the first, a separator.
+  if bytes.len() < 2 * PARALLEL_MAPPINGS_COUNT - 1 || memchr2(b',', b';', bytes).is_none() {
+    return false;
   }
-}
 
-fn write_array<T>(out: &mut Vec<u8>, items: &[T], mut write_item: impl FnMut(&mut Vec<u8>, &T)) {
-  out.push(b'[');
-  for (index, item) in items.iter().enumerate() {
-    if index != 0 {
-      out.push(b',');
+  let separator = |byte| u32::from(byte == b',') | u32::from(byte == b';');
+  let mut count = 1 - separator(bytes[bytes.len() - 1]) as usize;
+  // Count segments ending at a separator, skipping empty lines and segments.
+  // Scan in blocks so the sum can vectorize and stop at the threshold.
+  for (current, next) in bytes[..bytes.len() - 1]
+    .chunks(4096)
+    .zip(bytes[1..].chunks(4096))
+  {
+    count += current
+      .iter()
+      .zip(next)
+      .map(|(&byte, &next)| (1 - separator(byte)) & separator(next))
+      .sum::<u32>() as usize;
+    if count >= PARALLEL_MAPPINGS_COUNT {
+      return true;
     }
-    write_item(out, item);
   }
-  out.push(b']');
+  false
+}
+
+// This grouping and `SourceMap::encode_large_map` are adapted from Rolldown's
+// parallel source map encoder. See this crate's LICENSE for the MIT notice.
+// https://github.com/rolldown/rolldown/blob/68f81dd36696de00b823628357e18f7a3032a284/crates/rolldown/src/utils/process_code_and_sourcemap.rs#L233-L384
+fn encode_string_chunks<T: Sync>(
+  items: &[T],
+  parallel_threshold: usize,
+  as_str: impl Fn(&T) -> Option<&str> + Sync,
+) -> Vec<Vec<u8>> {
+  let encode_chunk = |(chunk_index, chunk): (usize, &[T])| {
+    let raw_len: usize = chunk
+      .iter()
+      .map(|item| as_str(item).map_or(4, str::len))
+      .sum();
+    let mut out = Vec::with_capacity(raw_len + raw_len / 8 + chunk.len() * 3 + 1);
+    for (index, item) in chunk.iter().enumerate() {
+      if index != 0 || chunk_index != 0 {
+        out.push(b',');
+      }
+      if let Some(value) = as_str(item) {
+        write_quoted_string(&mut out, value);
+      } else {
+        out.extend_from_slice(b"null");
+      }
+    }
+    out
+  };
+
+  if items.is_empty() {
+    Vec::new()
+  } else if items.len() >= parallel_threshold {
+    items
+      .par_chunks(SOURCE_CHUNK_SIZE)
+      .enumerate()
+      .map(encode_chunk)
+      .collect()
+  } else {
+    vec![encode_chunk((0, items))]
+  }
 }
 
 impl SourceMap {
@@ -424,58 +452,137 @@ impl SourceMap {
 
   /// Generate a source map as a JSON string.
   pub fn to_json(&self) -> String {
-    let mut out = Vec::with_capacity(self.json_size_hint());
-    let mut initialized_capacity = 0;
-    let mut write_string =
-      |out: &mut Vec<u8>, value: &str| write_quoted_string(out, value, &mut initialized_capacity);
-    let mut number = itoa::Buffer::new();
-    out.extend_from_slice(b"{\"version\":");
-    out.extend_from_slice(number.format(self.version).as_bytes());
-    if let Some(file) = &self.file {
-      out.extend_from_slice(b",\"file\":");
-      write_string(&mut out, file);
-    }
-    out.extend_from_slice(b",\"sources\":");
-    write_array(&mut out, self.sources(), |out, source| {
-      write_string(out, source);
-    });
-    if !is_all_none(&self.sources_content) {
-      out.extend_from_slice(b",\"sourcesContent\":");
-      write_array(&mut out, self.sources_content(), |out, content| {
-        if let Some(content) = content {
-          write_string(out, content);
-        } else {
-          out.extend_from_slice(b"null");
-        }
-      });
-    }
-    out.extend_from_slice(b",\"names\":");
-    write_array(&mut out, self.names(), |out, name| {
-      write_string(out, name);
-    });
-    out.extend_from_slice(b",\"mappings\":");
-    write_string(&mut out, self.mappings());
-    if let Some(source_root) = self.source_root() {
-      out.extend_from_slice(b",\"sourceRoot\":");
-      write_string(&mut out, source_root);
-    }
-    if let Some(debug_id) = self.get_debug_id() {
-      out.extend_from_slice(b",\"debugId\":");
-      write_string(&mut out, debug_id);
-    }
-    if let Some(ignore_list) = self.ignore_list() {
-      out.extend_from_slice(b",\"ignoreList\":");
-      write_array(&mut out, ignore_list, |out, index| {
-        out.extend_from_slice(number.format(*index).as_bytes());
-      });
-    }
-    out.push(b'}');
-    let out = out.into_boxed_slice().into_vec();
-    // SAFETY: The field literals and numbers are ASCII, and escape_into writes UTF-8 JSON.
+    let out = if self.sources().len() >= SOURCE_CHUNK_SIZE || has_many_mappings(self.mappings()) {
+      self.encode_large_map()
+    } else {
+      let mut out = Vec::with_capacity(self.json_size_hint());
+      self
+        .write_json(&mut out)
+        .expect("serialize source map into Vec");
+      out.into_boxed_slice().into_vec()
+    };
+
+    // SAFETY: Both paths write UTF-8 JSON.
     #[allow(unsafe_code)]
     unsafe {
       String::from_utf8_unchecked(out)
     }
+  }
+
+  fn encode_large_map(&self) -> Vec<u8> {
+    let has_sources_content = !is_all_none(&self.sources_content);
+    let mappings = self.mappings();
+    let (escaped_mappings, (names, (sources, sources_content))) = rayon::join(
+      || {
+        // Generated VLQ can be copied directly. Maps from JSON can contain
+        // arbitrary strings, so check whether they need escaping first.
+        let escape_flags = mappings.bytes().fold(0, |flags, byte| {
+          flags | u8::from(matches!(byte, 0..=0x1f | b'"' | b'\\'))
+        });
+        (escape_flags != 0).then(|| {
+          let mut out = Vec::with_capacity(mappings.len() + 2);
+          write_quoted_string(&mut out, mappings);
+          out
+        })
+      },
+      || {
+        rayon::join(
+          || {
+            encode_string_chunks(self.names(), 2 * SOURCE_CHUNK_SIZE, |name| {
+              Some(name.as_str())
+            })
+          },
+          || {
+            rayon::join(
+              || {
+                encode_string_chunks(self.sources(), SOURCE_CHUNK_SIZE, |source| {
+                  Some(source.as_str())
+                })
+              },
+              || {
+                if has_sources_content {
+                  encode_string_chunks(self.sources_content(), SOURCE_CHUNK_SIZE, Option::as_deref)
+                } else {
+                  Vec::new()
+                }
+              },
+            )
+          },
+        )
+      },
+    );
+
+    let mut prefix = Vec::with_capacity(256);
+    let mut number = itoa::Buffer::new();
+    prefix.extend_from_slice(b"{\"version\":");
+    prefix.extend_from_slice(number.format(self.version).as_bytes());
+    if let Some(file) = self.file() {
+      prefix.extend_from_slice(b",\"file\":");
+      write_quoted_string(&mut prefix, file);
+    }
+
+    let mut suffix = Vec::with_capacity(128);
+    if let Some(source_root) = self.source_root() {
+      suffix.extend_from_slice(b",\"sourceRoot\":");
+      write_quoted_string(&mut suffix, source_root);
+    }
+    if let Some(debug_id) = self.get_debug_id() {
+      suffix.extend_from_slice(b",\"debugId\":");
+      write_quoted_string(&mut suffix, debug_id);
+    }
+    if let Some(ignore_list) = self.ignore_list() {
+      suffix.extend_from_slice(b",\"ignoreList\":");
+      simd_json::to_writer(&mut suffix, ignore_list).expect("serialize ignoreList into Vec");
+    }
+    suffix.push(b'}');
+
+    let sources_header = b",\"sources\":[";
+    let contents_header = if has_sources_content {
+      b"],\"sourcesContent\":[".as_slice()
+    } else {
+      b""
+    };
+    let names_header = b"],\"names\":[";
+    let mappings_header = b"],\"mappings\":";
+    let mappings_len = escaped_mappings
+      .as_ref()
+      .map_or(mappings.len() + 2, Vec::len);
+    let total_len = prefix.len()
+      + sources_header.len()
+      + sources.iter().map(Vec::len).sum::<usize>()
+      + contents_header.len()
+      + sources_content.iter().map(Vec::len).sum::<usize>()
+      + names_header.len()
+      + names.iter().map(Vec::len).sum::<usize>()
+      + mappings_header.len()
+      + mappings_len
+      + suffix.len();
+
+    let mut out = Vec::with_capacity(total_len);
+    out.extend_from_slice(&prefix);
+    out.extend_from_slice(sources_header);
+    for chunk in sources {
+      out.extend_from_slice(&chunk);
+    }
+    out.extend_from_slice(contents_header);
+    for chunk in sources_content {
+      out.extend_from_slice(&chunk);
+    }
+    out.extend_from_slice(names_header);
+    for chunk in names {
+      out.extend_from_slice(&chunk);
+    }
+    out.extend_from_slice(mappings_header);
+    if let Some(escaped_mappings) = escaped_mappings {
+      out.extend_from_slice(&escaped_mappings);
+    } else {
+      out.push(b'"');
+      out.extend_from_slice(mappings.as_bytes());
+      out.push(b'"');
+    }
+    out.extend_from_slice(&suffix);
+    debug_assert_eq!(out.len(), total_len);
+    out
   }
 }
 
