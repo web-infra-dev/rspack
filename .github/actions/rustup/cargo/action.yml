@@ -23,6 +23,26 @@ runs:
         cache-workspace-crates: 'true'
         cache-all-crates: 'true'
 
+    - name: Cache Cargo registry on macOS
+      if: ${{ runner.os == 'macOS' && runner.environment == 'self-hosted' && inputs.save-if == 'true' && !github.event.pull_request.head.repo.fork }}
+      uses: lynx-infra/cache@3c8b52290f86bc0144a2ea7d695c8d63f4962791 # refresh-action-archive
+      with:
+        path: |
+          ${{ env.CARGO_HOME }}/registry/index
+          ${{ env.CARGO_HOME }}/registry/cache
+        key: cargo-registry-macos-v1-${{ hashFiles('Cargo.lock') }}
+        restore-keys: cargo-registry-macos-v1-
+
+    - name: Restore Cargo registry on macOS (read-only)
+      if: ${{ runner.os == 'macOS' && runner.environment == 'self-hosted' && (inputs.save-if != 'true' || github.event.pull_request.head.repo.fork) }}
+      uses: ./.github/actions/cache/restore
+      with:
+        path: |
+          ${{ env.CARGO_HOME }}/registry/index
+          ${{ env.CARGO_HOME }}/registry/cache
+        key: cargo-registry-macos-v1-${{ hashFiles('Cargo.lock') }}
+        restore-keys: cargo-registry-macos-v1-
+
     - name: Setup sccache env
       if: ${{ runner.environment == 'self-hosted' }}
       shell: bash

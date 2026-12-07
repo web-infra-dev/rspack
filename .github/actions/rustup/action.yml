@@ -29,6 +29,7 @@ runs:
       if: ${{ runner.os == 'macOS' && runner.environment == 'self-hosted' }}
       shell: bash
       run: |
+        echo "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" >> "$GITHUB_ENV"
         echo "CARGO_HTTP_MULTIPLEXING=false" >> "$GITHUB_ENV"
         echo "CARGO_NET_RETRY=10" >> "$GITHUB_ENV"
 
