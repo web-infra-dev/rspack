@@ -151,7 +151,7 @@ async fn emit(&self, compilation: &mut Compilation) -> Result<()> {
           ident.into_owned(),
           DllManifestContentItem {
             id: id.map(|id| id.to_owned()),
-            build_meta: module.build_meta().clone(),
+            build_meta: *module.build_meta(),
             exports: provided_exports,
           },
         );

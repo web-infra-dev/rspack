@@ -30,7 +30,7 @@ export default defineConfig({
         test: /dashed-only\.module\.css$/,
         type: 'css/module',
         parser: {
-          pure: true,
+          pure: false,
           customIdents: false,
           dashedIdents: true,
         },

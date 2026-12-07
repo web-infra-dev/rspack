@@ -566,7 +566,7 @@ impl ConcatenatedModule {
     let build_result = ModuleBuildResult {
       code_generation_dependencies,
       presentational_dependencies: root_build_result.presentational_dependencies.clone(),
-      build_meta: root_build_result.freeze_build_meta().clone().into(),
+      build_meta: root_build_result.build_meta,
       build_info: BuildInfo {
         cacheable: true,
         strict: true,
@@ -574,8 +574,7 @@ impl ConcatenatedModule {
         exports_argument: root_module.get_exports_argument(),
         top_level_declarations: Some(Default::default()),
         ..Default::default()
-      }
-      .into(),
+      },
       ..Default::default()
     };
     Self::new(
@@ -792,7 +791,7 @@ impl Module for ConcatenatedModule {
     }
 
     let build_result = self.build_result.get_mut();
-    let build_info = build_result.build_info.get_mut();
+    let build_info = &mut build_result.build_info;
     for m in self.modules.iter() {
       let module = module_graph
         .module_by_identifier(&m.id)
@@ -827,15 +826,16 @@ impl Module for ConcatenatedModule {
       }
 
       // populate assets
-      build_info.assets.extend(
+      build_info.assets.get_mut().extend(
         module_build_info
           .assets
+          .read()
           .iter()
           .map(|(name, asset)| (name.clone(), asset.clone())),
       );
     }
     // Created during seal, after the build module graph phase freezes other modules.
-    build_result.freeze_build_info();
+    build_result.freeze_build_assets();
     Ok(BoxModule::new(self))
   }
 

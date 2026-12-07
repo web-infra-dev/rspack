@@ -112,7 +112,7 @@ impl Module for DelegatedModule {
     ];
     let build_result = self.build_result.get_mut();
     build_result.dependencies_block = DependenciesBlockData::new(dependencies, []);
-    build_result.build_meta = self.delegate_data.build_meta.clone().into();
+    build_result.build_meta = self.delegate_data.build_meta;
     Ok(BoxModule::new(self))
   }
 

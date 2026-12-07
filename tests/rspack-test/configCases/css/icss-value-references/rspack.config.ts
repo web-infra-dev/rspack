@@ -21,6 +21,7 @@ export default defineConfig(
                   animation: false,
                   container: false,
                   customIdents: false,
+                  dashedIdents: false,
                 },
               },
               {

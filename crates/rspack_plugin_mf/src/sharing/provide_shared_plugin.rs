@@ -414,27 +414,9 @@ impl ProvideSharedPlugin {
     {
       return;
     }
-    if let Some(version) = version {
-      let mut resolved_provide_map = self.resolved_provide_map.write().await;
-      insert_resolved_config(
-        &mut resolved_provide_map,
-        lookup_key,
-        VersionedProvideOptions {
-          config_id,
-          original_request: key.to_string(),
-          version_inferred: false,
-          request: Some(resource.to_string()),
-          layer: layer.clone(),
-          share_key: share_key.to_string(),
-          share_scope: share_scope.clone(),
-          version: version.to_owned(),
-          eager,
-          singleton,
-          strict_version,
-          required_version,
-          tree_shaking_mode: tree_shaking_mode.clone(),
-        },
-      );
+    let version_inferred = version.is_none();
+    let version = if let Some(version) = version {
+      version.to_owned()
     } else if let Some(description) = resource_data.description() {
       let version = description
         .json()
@@ -444,35 +426,18 @@ impl ProvideSharedPlugin {
         .map(|v| v.to_string())
         .or_else(|| Self::find_parent_package_version(description.path(), share_key));
 
-      if let Some(version) = version {
-        let mut resolved_provide_map = self.resolved_provide_map.write().await;
-        insert_resolved_config(
-          &mut resolved_provide_map,
-          lookup_key,
-          VersionedProvideOptions {
-            config_id,
-            original_request: key.to_string(),
-            version_inferred: true,
-            request: Some(resource.to_string()),
-            layer: layer.clone(),
-            share_key: share_key.to_string(),
-            share_scope: share_scope.clone(),
-            version: ProvideVersion::Version(version),
-            eager,
-            singleton,
-            strict_version,
-            required_version,
-            tree_shaking_mode: tree_shaking_mode.clone(),
-          },
-        );
-      } else {
-        add_diagnostic(Diagnostic::warn(
-          title.to_string(),
-          format!(
-            "{error_header} No version in description file (usually package.json). Add version to description file {}, or manually specify version in shared config. shared module {key} -> {resource}",
-            description.path().display()
-          ),
-        ));
+      match version {
+        Some(version) => ProvideVersion::Version(version),
+        None => {
+          add_diagnostic(Diagnostic::warn(
+            title.to_string(),
+            format!(
+              "{error_header} No version in description file (usually package.json). Add version to description file {}, or manually specify version in shared config. shared module {key} -> {resource}",
+              description.path().display()
+            ),
+          ));
+          ProvideVersion::False
+        }
       }
     } else {
       add_diagnostic(Diagnostic::warn(
@@ -481,7 +446,29 @@ impl ProvideSharedPlugin {
           "{error_header} No description file (usually package.json) found. Add description file with name and version, or manually specify version in shared config. shared module {key} -> {resource}"
         ),
       ));
-    }
+      ProvideVersion::False
+    };
+
+    let mut resolved_provide_map = self.resolved_provide_map.write().await;
+    insert_resolved_config(
+      &mut resolved_provide_map,
+      lookup_key,
+      VersionedProvideOptions {
+        config_id,
+        original_request: key.to_string(),
+        version_inferred,
+        request: Some(resource.to_string()),
+        layer,
+        share_key: share_key.to_string(),
+        share_scope: share_scope.clone(),
+        version,
+        eager,
+        singleton,
+        strict_version,
+        required_version,
+        tree_shaking_mode,
+      },
+    );
   }
 }
 
