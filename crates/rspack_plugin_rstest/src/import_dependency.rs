@@ -214,7 +214,21 @@ fn module_namespace_promise_rstest(
         json_stringify_str(&fallback_error),
       )
     } else {
-      format!("{require}(\"{request}\")")
+      // Rstest can supply an unresolved import through a runtime mock.
+      let cache = runtime_template.render_runtime_globals(&RuntimeGlobals::MODULE_CACHE);
+      let factories = runtime_template.render_runtime_globals(&RuntimeGlobals::MODULE_FACTORIES);
+      let has_own = runtime_template.render_runtime_globals(&RuntimeGlobals::HAS_OWN_PROPERTY);
+      let missing = runtime_template.throw_missing_module_error_block(request);
+      let load = runtime_template.basic_function(
+        "id",
+        &format!(
+          "if ({has_own}({cache}, id) || {has_own}({factories}, id)) {{ return {require}(id); }}\n{missing}"
+        ),
+      );
+      format!(
+        "Promise.resolve({}).then({load})",
+        json_stringify_str(request)
+      )
     };
   };
 

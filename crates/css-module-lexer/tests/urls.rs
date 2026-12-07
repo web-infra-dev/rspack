@@ -67,18 +67,34 @@ fn dependency_css_module_names_preserve_css_escapes() {
   assert!(warnings.is_empty());
   let declaration = dependencies
     .iter()
-    .find(|dependency| matches!(dependency, Dependency::LocalKeyframesDecl { .. }))
+    .find(|dependency| {
+      matches!(
+        dependency,
+        Dependency::LocalIdentDecl {
+          kind: LocalIdentKind::Keyframes,
+          ..
+        }
+      )
+    })
     .expect("test setup must produce the expected value");
-  let Dependency::LocalKeyframesDecl { name, range } = declaration else {
+  let Dependency::LocalIdentDecl { name, range, .. } = declaration else {
     unreachable!();
   };
   assert_eq!(*name, r"sl\69 de");
   assert_eq!(Lexer::slice_range(input, range), Some(r"sl\69 de"));
   let usage = dependencies
     .iter()
-    .find(|dependency| matches!(dependency, Dependency::LocalKeyframes { .. }))
+    .find(|dependency| {
+      matches!(
+        dependency,
+        Dependency::LocalIdent {
+          kind: LocalIdentKind::Keyframes,
+          ..
+        }
+      )
+    })
     .expect("test setup must produce the expected value");
-  let Dependency::LocalKeyframes { name, range } = usage else {
+  let Dependency::LocalIdent { name, range, .. } = usage else {
     unreachable!();
   };
   assert_eq!(*name, r"sl\69 de");
@@ -89,9 +105,17 @@ fn dependency_css_module_names_preserve_css_escapes() {
   assert!(warnings.is_empty());
   let declaration = dependencies
     .iter()
-    .find(|dependency| matches!(dependency, Dependency::LocalVarDecl { .. }))
+    .find(|dependency| {
+      matches!(
+        dependency,
+        Dependency::LocalIdentDecl {
+          kind: LocalIdentKind::Var,
+          ..
+        }
+      )
+    })
     .expect("test setup must produce the expected value");
-  let Dependency::LocalVarDecl { name, range } = declaration else {
+  let Dependency::LocalIdentDecl { name, range, .. } = declaration else {
     unreachable!();
   };
   assert_eq!(*name, r"v\61 r");

@@ -1,0 +1,615 @@
+use smallvec::SmallVec;
+
+use super::{
+  LexDependencies,
+  properties::{is_reserved_container_query_ident, normalize_keyword},
+  state::{AtRuleKind, PureSelectorState, ScanContext, Scope},
+};
+use crate::{
+  HandleWarning, Lexer, Pos,
+  css_syntax::{MAX_CSS_KEYWORD_LEN, dashed_ident_name, strip_vendor_prefix},
+  dependency_types::{Dependency, LocalIdentKind, Range, Warning, WarningKind},
+  lexer::{Token, TokenFlags, TokenKind, TokenStream},
+};
+
+#[derive(Debug, Clone, Copy)]
+struct DashedAtRuleSpec {
+  kind: LocalIdentKind,
+  dashed_message: &'static str,
+  open_brace_message: &'static str,
+  pure_global_message: &'static str,
+}
+
+enum AtRuleModeWrapper {
+  Name { token: Token, is_function: bool },
+  Invalid,
+}
+
+#[derive(Debug)]
+pub(super) struct ImportData<'s> {
+  pub(super) start: Pos,
+  pub(super) magic_comments: Option<&'s str>,
+  pub(super) prelude: ImportPrelude<'s>,
+  pub(super) url: Option<&'s str>,
+  pub(super) url_flags: TokenFlags,
+  pub(super) url_range: Option<Range>,
+  pub(super) supports: ImportDataSupports<'s>,
+  pub(super) layer: ImportDataLayer<'s>,
+}
+
+impl ImportData<'_> {
+  pub(super) fn new(start: Pos) -> Self {
+    Self {
+      start,
+      magic_comments: None,
+      prelude: ImportPrelude::default(),
+      url: None,
+      url_flags: TokenFlags::ascii(),
+      url_range: None,
+      supports: ImportDataSupports::None,
+      layer: ImportDataLayer::None,
+    }
+  }
+
+  pub(super) fn in_supports(&self) -> bool {
+    matches!(self.supports, ImportDataSupports::InSupports { .. })
+  }
+
+  pub(super) fn layer_range(&self) -> Option<&Range> {
+    let ImportDataLayer::EndLayer { range, .. } = &self.layer else {
+      return None;
+    };
+    Some(range)
+  }
+
+  pub(super) fn supports_range(&self) -> Option<&Range> {
+    let ImportDataSupports::EndSupports { range, .. } = &self.supports else {
+      return None;
+    };
+    Some(range)
+  }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct ImportPrelude<'s>(SmallVec<[ImportPreludeNode<'s>; 2]>);
+
+impl<'s> ImportPrelude<'s> {
+  pub(super) fn push(&mut self, node: ImportPreludeNode<'s>) {
+    self.0.push(node);
+  }
+
+  pub(super) fn is_empty(&self) -> bool {
+    self.0.is_empty()
+  }
+
+  pub(super) fn icss_import_url(&self) -> Option<(&'s str, &Range)> {
+    let [ImportPreludeNode::IcssUrlCandidate { name, range }] = self.0.as_slice() else {
+      return None;
+    };
+    Some((name, range))
+  }
+
+  pub(super) fn first_non_url_before(&self, url_range: &Range) -> Option<&Range> {
+    self.0.iter().find_map(|node| {
+      let range = node.range();
+      if range.start >= url_range.start || matches!(node, ImportPreludeNode::Url { .. }) {
+        None
+      } else {
+        Some(range)
+      }
+    })
+  }
+}
+
+#[derive(Debug)]
+pub(super) enum ImportPreludeNode<'s> {
+  IcssUrlCandidate { name: &'s str, range: Range },
+  Url { range: Range },
+  Layer { range: Range },
+  Supports { range: Range },
+  Other { range: Range },
+}
+
+impl ImportPreludeNode<'_> {
+  fn range(&self) -> &Range {
+    match self {
+      Self::IcssUrlCandidate { range, .. }
+      | Self::Url { range }
+      | Self::Layer { range }
+      | Self::Supports { range }
+      | Self::Other { range } => range,
+    }
+  }
+}
+
+#[derive(Debug)]
+pub(super) enum ImportDataSupports<'s> {
+  None,
+  InSupports,
+  EndSupports { value: &'s str, range: Range },
+}
+
+#[derive(Debug)]
+pub(super) enum ImportDataLayer<'s> {
+  None,
+  EndLayer { value: &'s str, range: Range },
+}
+
+impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
+  fn classify_at_rule(name: &str, flags: TokenFlags) -> AtRuleKind {
+    let mut normalized = [0; MAX_CSS_KEYWORD_LEN];
+    let Some(name) = normalize_keyword(name, flags, &mut normalized) else {
+      return AtRuleKind::Other;
+    };
+    match name {
+      "@value" => AtRuleKind::Value,
+      "@scope" => AtRuleKind::Scope,
+      "@import" => AtRuleKind::Import,
+      "@charset" => AtRuleKind::Charset,
+      "@function" => AtRuleKind::Function,
+      "@property" => AtRuleKind::Property,
+      "@namespace" => AtRuleKind::Namespace,
+      "@keyframes" => AtRuleKind::Keyframes,
+      "@container" => AtRuleKind::Container,
+      "@counter-style" => AtRuleKind::CounterStyle,
+      "@font-palette-values" => AtRuleKind::FontPaletteValues,
+      _ if name.strip_prefix('@').and_then(strip_vendor_prefix) == Some("keyframes") => {
+        AtRuleKind::Keyframes
+      }
+      _ => AtRuleKind::Other,
+    }
+  }
+
+  pub(super) fn get_media(&self, lexer: &Lexer<'s>, start: Pos, end: Pos) -> Option<&'s str> {
+    let media = lexer.slice(start, end)?;
+    let bytes = media.as_bytes();
+    let mut position = 0;
+    loop {
+      while position < bytes.len() && bytes[position].is_ascii_whitespace() {
+        position += 1;
+      }
+      if position + 1 < bytes.len() && bytes[position] == b'/' && bytes[position + 1] == b'*' {
+        let Some(relative_end) = media[position + 2..].find("*/") else {
+          break;
+        };
+        position += relative_end + 4;
+        continue;
+      }
+      break;
+    }
+    if position == bytes.len() {
+      return None;
+    }
+    Some(media)
+  }
+
+  fn lex_charset_at_rule(&mut self, stream: &mut TokenStream<'_, 's>, start: Pos) -> Option<()> {
+    let string = stream.next_parser_token().token;
+    if string.kind != TokenKind::QuotedString {
+      return Some(());
+    }
+
+    let next = stream.next_parser_token().token;
+    if next.kind == TokenKind::Semicolon {
+      self
+        .dependency_context
+        .push_dependency(Dependency::Charset {
+          value: stream.slice(string.value_range.start, string.value_range.end)?,
+          range: Range::new(start, next.range.end),
+        });
+    }
+    Some(())
+  }
+
+  fn dashed_at_rule_spec(kind: AtRuleKind) -> Option<DashedAtRuleSpec> {
+    match kind {
+      AtRuleKind::Property => Some(DashedAtRuleSpec {
+        kind: LocalIdentKind::Var,
+        dashed_message: "Expected starts with '--' during parsing of '@property'",
+        open_brace_message: "Expected '{' during parsing of '@property'",
+        pure_global_message: "'@property :global' is not allowed in pure mode",
+      }),
+      AtRuleKind::FontPaletteValues => Some(DashedAtRuleSpec {
+        kind: LocalIdentKind::FontPalette,
+        dashed_message: "Expected starts with '--' during parsing of '@font-palette-values'",
+        open_brace_message: "Expected '{' during parsing of '@font-palette-values'",
+        pure_global_message: "'@font-palette-values :global' is not allowed in pure mode",
+      }),
+      _ => None,
+    }
+  }
+
+  fn enter_at_rule_mode_wrapper(
+    &mut self,
+    stream: &mut TokenStream<'_, 's>,
+    pure_global_message: &'static str,
+    expected_pseudo_message: &'static str,
+  ) -> Option<AtRuleModeWrapper> {
+    let first = stream.next_parser_token().token;
+    if first.kind != TokenKind::Colon {
+      return Some(AtRuleModeWrapper::Name {
+        token: first,
+        is_function: false,
+      });
+    }
+    let pseudo_start = first.range.start;
+    let pseudo_name = stream.next_parser_token().token;
+    let pseudo_end = if matches!(pseudo_name.kind, TokenKind::Ident | TokenKind::Function) {
+      pseudo_name.range.end
+    } else {
+      first.range.end
+    };
+    let pseudo = stream.slice(pseudo_start, pseudo_end)?;
+    if pseudo_name.kind == TokenKind::Function {
+      self.handle_pseudo_function(stream, pseudo_start, pseudo_end)?;
+    } else if pseudo_name.kind == TokenKind::Ident {
+      self.handle_pseudo_class(stream, pseudo_start, pseudo_end)?;
+    }
+    let mode_data = self
+      .mode_data
+      .as_ref()
+      .expect("CSS Modules mode data must exist while parsing an at-rule name");
+    if mode_data.is_pure_mode()
+      && !mode_data.is_pure_check_disabled()
+      && (pseudo.eq_ignore_ascii_case(":global(") || pseudo.eq_ignore_ascii_case(":global"))
+    {
+      self.handle_warning.handle_warning(Warning {
+        range: Range::new(pseudo_start, pseudo_end),
+        kind: WarningKind::NotPure {
+          message: pure_global_message,
+        },
+      });
+    }
+    let is_function =
+      pseudo.eq_ignore_ascii_case(":local(") || pseudo.eq_ignore_ascii_case(":global(");
+    if !is_function
+      && !pseudo.eq_ignore_ascii_case(":local")
+      && !pseudo.eq_ignore_ascii_case(":global")
+    {
+      self.warn_unexpected(
+        Range::new(pseudo_start, pseudo_end),
+        expected_pseudo_message,
+      );
+      return Some(AtRuleModeWrapper::Invalid);
+    }
+    Some(AtRuleModeWrapper::Name {
+      token: stream.next_parser_token().token,
+      is_function,
+    })
+  }
+
+  fn exit_at_rule_mode_wrapper(
+    &mut self,
+    stream: &mut TokenStream<'_, 's>,
+    restore_mode: bool,
+    expected_rparen_message: &'static str,
+  ) -> bool {
+    let right_parenthesis = stream.peek_significant_skipping_comments(true).token;
+    if right_parenthesis.kind != TokenKind::RightParenthesis {
+      self.warn_unexpected(
+        Range::new(right_parenthesis.range.start, right_parenthesis.range.end),
+        expected_rparen_message,
+      );
+      return false;
+    }
+    stream.next_parser_token();
+    self.push_empty_replace(Range::new(
+      right_parenthesis.range.start,
+      right_parenthesis.range.end,
+    ));
+    if restore_mode {
+      self.balanced.pop(self.mode_data.as_mut());
+    } else {
+      let mode_data = self
+        .mode_data
+        .as_mut()
+        .expect("CSS Modules mode data must exist while leaving an at-rule mode function");
+      mode_data.inside_mode_function -= 1;
+      self.balanced.pop_without_moda_data();
+    }
+    true
+  }
+
+  fn expect_at_rule_open_brace(&mut self, stream: &mut TokenStream<'_, 's>, message: &'static str) {
+    let left_curly = stream.peek_significant_skipping_comments(true).token;
+    if left_curly.kind != TokenKind::LeftCurlyBracket {
+      self.warn_unexpected(
+        Range::new(left_curly.range.start, left_curly.range.end),
+        message,
+      );
+    }
+  }
+
+  fn lex_local_dashed_ident_decl(
+    &mut self,
+    stream: &mut TokenStream<'_, 's>,
+    spec: DashedAtRuleSpec,
+  ) -> Option<()> {
+    let AtRuleModeWrapper::Name {
+      token: name_token,
+      is_function,
+    } = self.enter_at_rule_mode_wrapper(stream, spec.pure_global_message, spec.dashed_message)?
+    else {
+      return Some(());
+    };
+
+    let start = name_token.range.start;
+    let end = name_token.range.end;
+    let name = if name_token.kind == TokenKind::Ident {
+      dashed_ident_name(stream.slice(start, end)?)
+    } else {
+      None
+    };
+    let Some(name) = name else {
+      self.warn_unexpected(Range::new(start, (start + 2).min(end)), spec.dashed_message);
+      return Some(());
+    };
+    if self
+      .mode_data
+      .as_ref()
+      .expect("CSS Modules mode data must exist while parsing dashed ident at-rule")
+      .is_current_local_mode()
+    {
+      self.push_local_ident_decl(spec.kind, name, Range::new(start, end));
+    }
+    if is_function
+      && !self.exit_at_rule_mode_wrapper(
+        stream,
+        true,
+        "Expected ')' during parsing of ':local(' or ':global('",
+      )
+    {
+      return Some(());
+    }
+    self.expect_at_rule_open_brace(stream, spec.open_brace_message);
+    Some(())
+  }
+
+  fn lex_local_keyframes_decl(&mut self, stream: &mut TokenStream<'_, 's>) -> Option<()> {
+    let AtRuleModeWrapper::Name {
+      token: name_token,
+      is_function,
+    } = self.enter_at_rule_mode_wrapper(
+      stream,
+      "'@keyframes :global' is not allowed in pure mode",
+      "Expected ':local', ':local()', ':global', or ':global()' during parsing of '@keyframes' name",
+    )?
+    else {
+      return Some(());
+    };
+
+    let start = name_token.range.start;
+    if name_token.kind != TokenKind::Ident {
+      self.warn_unexpected(
+        Range::new(start, start.saturating_add(2).min(stream.source_end())),
+        "Expected ident during parsing of '@keyframes' name",
+      );
+      return Some(());
+    }
+    let end = name_token.range.end;
+    let name = stream.slice(start, end)?;
+    if self
+      .mode_data
+      .as_ref()
+      .expect("CSS Modules mode data must exist while parsing keyframes")
+      .is_current_local_mode()
+    {
+      self.push_local_ident_decl(LocalIdentKind::Keyframes, name, Range::new(start, end));
+    } else if self.contains_icss_symbol(name) {
+      self
+        .dependency_context
+        .push_dependency(Dependency::ICSSSymbol {
+          name,
+          range: Range::new(start, end),
+        });
+    }
+    if is_function
+      && !self.exit_at_rule_mode_wrapper(
+        stream,
+        false,
+        "Expected ')' during parsing of '@keyframes :local(' or '@keyframes :global('",
+      )
+    {
+      return Some(());
+    }
+    self.expect_at_rule_open_brace(stream, "Expected '{' during parsing of '@keyframes'");
+    Some(())
+  }
+
+  fn lex_local_counter_style_decl(&mut self, stream: &mut TokenStream<'_, 's>) -> Option<()> {
+    let name_token = stream.next_parser_token().token;
+    let start = name_token.range.start;
+    if name_token.kind != TokenKind::Ident {
+      self.warn_unexpected(
+        Range::new(start, name_token.range.end),
+        "Expected ident during parsing of '@counter-style'",
+      );
+      return Some(());
+    }
+    let end = name_token.range.end;
+    let name = stream.slice(start, end)?;
+    if self
+      .mode_data
+      .as_ref()
+      .expect("CSS Modules mode data must exist while parsing a counter-style")
+      .is_current_local_mode()
+    {
+      self.push_local_ident_decl(LocalIdentKind::CounterStyle, name, Range::new(start, end));
+    } else if self.contains_icss_symbol(name) {
+      self
+        .dependency_context
+        .push_dependency(Dependency::ICSSSymbol {
+          name,
+          range: Range::new(start, end),
+        });
+    }
+    self.expect_at_rule_open_brace(stream, "Expected '{' during parsing of '@counter-style'");
+    Some(())
+  }
+
+  fn lex_local_container_at_rule(&mut self, stream: &mut TokenStream<'_, 's>) -> Option<()> {
+    let name_token = stream.peek_significant_skipping_comments(true).token;
+    if name_token.kind != TokenKind::Ident {
+      return Some(());
+    }
+    stream.next_parser_token();
+    let start = name_token.range.start;
+    let end = name_token.range.end;
+    let ident = stream.slice(start, end)?;
+    if is_reserved_container_query_ident(ident, name_token.flags) {
+      return Some(());
+    }
+    if self
+      .mode_data
+      .as_ref()
+      .expect("CSS Modules mode data must exist while parsing a container")
+      .is_current_local_mode()
+    {
+      self.push_local_ident(LocalIdentKind::Container, ident, Range::new(start, end));
+    } else if self.contains_icss_symbol(ident) {
+      self
+        .dependency_context
+        .push_dependency(Dependency::ICSSSymbol {
+          name: ident,
+          range: Range::new(start, end),
+        });
+    }
+    Some(())
+  }
+
+  fn lex_local_function_decl(&mut self, stream: &mut TokenStream<'_, 's>) -> Option<()> {
+    let AtRuleModeWrapper::Name {
+      token: name_token,
+      is_function,
+    } = self.enter_at_rule_mode_wrapper(
+      stream,
+      "'@function :global' is not allowed in pure mode",
+      "Expected ':local', ':local()', ':global', or ':global()' during parsing of '@function' name",
+    )?
+    else {
+      return Some(());
+    };
+
+    let name_range = if name_token.kind == TokenKind::Function {
+      name_token.value_range
+    } else {
+      name_token.range
+    };
+    let start = name_range.start;
+    let end = name_range.end;
+    let name = stream.slice_trusted(start, end);
+    if name_token.kind != TokenKind::Ident && name_token.kind != TokenKind::Function
+      || !name.starts_with("--")
+    {
+      self.warn_unexpected(
+        Range::new(start, start.saturating_add(2).min(stream.source_end())),
+        "Expected starts with '--' during parsing of '@function' name",
+      );
+      return Some(());
+    }
+    if self
+      .mode_data
+      .as_ref()
+      .expect("CSS Modules mode data must exist while parsing a function")
+      .is_current_local_mode()
+    {
+      let name = dashed_ident_name(stream.slice(start, end)?)?;
+      self.push_local_ident_decl(LocalIdentKind::Function, name, Range::new(start, end));
+    }
+
+    if is_function
+      && !self.exit_at_rule_mode_wrapper(
+        stream,
+        false,
+        "Expected ')' during parsing of '@function :local(' or '@function :global('",
+      )
+    {
+      return Some(());
+    }
+
+    if name_token.kind == TokenKind::Function {
+      return Some(());
+    }
+    let left_parenthesis = stream.peek_significant_skipping_comments(true).token;
+    if left_parenthesis.kind != TokenKind::LeftParenthesis {
+      self.warn_unexpected(
+        Range::new(left_parenthesis.range.start, left_parenthesis.range.end),
+        "Expected '(' during parsing of '@function'",
+      );
+    }
+    Some(())
+  }
+
+  pub(super) fn handle_at_keyword(
+    &mut self,
+    stream: &mut TokenStream<'_, 's>,
+    start: Pos,
+    end: Pos,
+    flags: TokenFlags,
+  ) -> Option<()> {
+    let name = stream.slice_trusted(start, end);
+    let kind = Self::classify_at_rule(name, flags);
+    self.set_scan_context(stream, ScanContext::AtRule(kind));
+    if kind == AtRuleKind::Namespace {
+      self.scope = Scope::AtNamespaceInvalid;
+      self.handle_warning.handle_warning(Warning {
+        range: Range::new(start, end),
+        kind: WarningKind::NamespaceNotSupportedInBundledCss,
+      });
+    } else if kind == AtRuleKind::Import {
+      if !self.allow_import_at_rule {
+        self.scope = Scope::AtImportInvalid;
+        self.handle_warning.handle_warning(Warning {
+          range: Range::new(start, end),
+          kind: WarningKind::NotPrecededAtImport,
+        });
+        return Some(());
+      }
+      self.scope = Scope::InAtImport(ImportData::new(start));
+    } else if kind == AtRuleKind::Charset {
+      self.lex_charset_at_rule(stream, start)?;
+      self.set_scan_context(stream, ScanContext::TopLevel);
+      self.is_next_rule_prelude = true;
+    } else if self.mode_data.is_some() {
+      let mut can_contain_rules = true;
+      if kind == AtRuleKind::Value {
+        self.lex_value_at_rule(stream, start)?;
+        can_contain_rules = false;
+        self.set_scan_context(stream, ScanContext::TopLevel);
+        self.is_next_rule_prelude = true;
+      } else if kind == AtRuleKind::Keyframes {
+        self.lex_local_keyframes_decl(stream)?;
+      } else if kind == AtRuleKind::Container {
+        self.lex_local_container_at_rule(stream)?;
+      } else if kind == AtRuleKind::Function {
+        self.lex_local_function_decl(stream)?;
+      } else if kind == AtRuleKind::CounterStyle {
+        self.lex_local_counter_style_decl(stream)?;
+      } else if let Some(spec) = Self::dashed_at_rule_spec(kind) {
+        self.lex_local_dashed_ident_decl(stream, spec)?;
+      } else {
+        self.is_next_rule_prelude = kind == AtRuleKind::Scope;
+        if self.is_next_rule_prelude {
+          self.set_scan_context(stream, ScanContext::ScopePrelude);
+        }
+      }
+
+      let mode_data = self
+        .mode_data
+        .as_mut()
+        .expect("CSS Modules mode data must exist while handling an at-rule");
+      if can_contain_rules && self.block_nesting_level == 0 {
+        mode_data.composes_local_classes.find_at_keyword();
+      }
+
+      if mode_data.is_pure_mode() {
+        mode_data.pure_selector = if kind == AtRuleKind::Value {
+          PureSelectorState::Global(stream.consumed_pos())
+        } else {
+          PureSelectorState::Pure
+        };
+      }
+    }
+    Some(())
+  }
+}

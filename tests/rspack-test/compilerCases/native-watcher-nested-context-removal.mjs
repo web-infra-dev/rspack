@@ -11,8 +11,10 @@ const deps = (paths) =>
 
 async function waitFor(predicate) {
 	const deadline = Date.now() + 5000;
-	while (!predicate() && Date.now() < deadline) await sleep(10);
-	expect(predicate()).toBe(true);
+	while (!predicate()) {
+		expect(Date.now() < deadline).toBe(true);
+		await sleep(10);
+	}
 }
 
 const scenarios = [
@@ -112,9 +114,6 @@ export default scenarios.map((scenario) => ({
 			if (scenario.populated) fs.rmSync(child, { recursive: true });
 			else fs.rmdirSync(child);
 			fs.unlinkSync(ignored);
-			await waitFor(() =>
-				nativeBatches.some((batch) => batch.changes.includes(source)),
-			);
 			const expectedEvents = [
 				...(scenario.dependency ? [{ kind: "remove", file: child }] : []),
 				...(scenario.insideDependency
@@ -142,21 +141,43 @@ export default scenarios.map((scenario) => ({
 							.map((event) => JSON.stringify(event)),
 					),
 				].sort();
-			for (const events of [nativeEvents, shimEvents]) {
-				expect(normalize(events)).toEqual(normalize(expectedEvents));
-			}
-			expect(
-				[...new Set(nativeBatches.flatMap((batch) => batch.changes))].sort(),
-			).toEqual([source, ...(scenario.populated ? [child] : [])].sort());
-			expect([
-				...new Set(nativeBatches.flatMap((batch) => batch.removals)),
-			]).toEqual([
+			const expectedRaw = normalize(expectedEvents);
+			const expectedChanges = [source, ...(scenario.populated ? [child] : [])];
+			const expectedRemovals = [
 				...(scenario.dependency ? [child] : []),
 				...(scenario.insideDependency ? [inside] : []),
-			]);
+			];
+			let changes = new Set();
+			let removals = new Set();
+			// The first aggregate pauses the watcher. A later deletion can
+			// still deliver raw events and leave its dependencies pending.
+			await waitFor(() => {
+				if (!nativeBatches.some((batch) => batch.changes.includes(source)))
+					return false;
+				const raw = normalize(nativeEvents);
+				if (!expectedRaw.every((event) => raw.includes(event))) return false;
+				const batches = [...nativeBatches, handle.getInfo()];
+				changes = new Set(batches.flatMap((batch) => [...batch.changes]));
+				removals = new Set(batches.flatMap((batch) => [...batch.removals]));
+				return (
+					expectedChanges.every((file) => changes.has(file)) &&
+					expectedRemovals.every((file) => removals.has(file))
+				);
+			});
+			for (const events of [nativeEvents, shimEvents]) {
+				expect(normalize(events)).toEqual(expectedRaw);
+			}
+			expect([...changes].sort()).toEqual(expectedChanges.sort());
+			expect([...removals].sort()).toEqual(expectedRemovals.sort());
 			for (const batch of nativeBatches) {
-				if (batch.changes.includes(source))
-					expect(normalize(batch.raw)).toEqual(normalize(expectedEvents));
+				if (batch.changes.includes(source)) {
+					expect(
+						batch.raw.some(({ file }) => file === child || file === inside),
+					).toBe(true);
+				}
+				for (const file of batch.removals) {
+					expect(batch.raw).toContainEqual({ kind: "remove", file });
+				}
 			}
 		} finally {
 			handle.close();

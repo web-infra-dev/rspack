@@ -25,13 +25,13 @@ use swc_core::atoms::Wtf8Atom;
 
 use crate::{
   BindingCell, ChunkGraph, ChunkUkey, CodeGenerationResultBuilder, CollectedTypeScriptInfo,
-  Compilation, CompilationAsset, CompilationAssets, CompilationId, CompilerId, CompilerOptions,
-  ConcatenationScope, ConnectionState, Context, CssExportType, CssExportsConvention,
-  DependenciesBlock, DependenciesBlockData, DependencyCodeGenerationRef, DependencyId,
-  ExportProvided, ExportsInfoArtifact, FileSystemInfo, Filename, GetTargetResult, ImportPhase,
-  LoaderCache, ModuleCodeTemplate, ModuleGraph, ModuleGraphCacheArtifact, ModuleLayer,
-  ModuleOptions, ModuleType, OptimizationBailoutItem, Resolve, ResolverFactory, RuntimeSpec,
-  SharedPluginDriver, SideEffectsStateArtifact, Snapshot, SourceType, TypeReexportPresenceMode,
+  Compilation, CompilationAssets, CompilationId, CompilerId, CompilerOptions, ConcatenationScope,
+  ConnectionState, Context, CssExportType, CssExportsConvention, DependenciesBlock,
+  DependenciesBlockData, DependencyCodeGenerationRef, DependencyId, ExportProvided,
+  ExportsInfoArtifact, FileSystemInfo, Filename, GetTargetResult, ImportPhase, LoaderCache,
+  ModuleCodeTemplate, ModuleGraph, ModuleGraphCacheArtifact, ModuleLayer, ModuleOptions,
+  ModuleType, OptimizationBailoutItem, Resolve, ResolverFactory, RuntimeSpec, SharedPluginDriver,
+  SideEffectsStateArtifact, Snapshot, SourceType, TypeReexportPresenceMode,
   dependencies_block::dependencies_block_update_hash, get_target, new_cache::Etag,
   value_cache_versions::ValueCacheVersions,
 };
@@ -64,45 +64,23 @@ pub struct ModuleBuildResult {
   pub error: Option<usize>,
   pub code_generation_dependencies: Vec<DependencyId>,
   pub presentational_dependencies: Vec<DependencyCodeGenerationRef>,
-  pub build_info: crate::FreezeLock<BuildInfo>,
-  pub build_meta: crate::FreezeLock<BuildMeta>,
+  pub build_info: BuildInfo,
+  pub build_meta: BuildMeta,
   pub parsed: bool,
   pub source_map_kind: SourceMapKind,
 }
 
 impl ModuleBuildResult {
-  pub fn build_info(&self) -> crate::FreezeReadGuard<'_, BuildInfo> {
-    self.build_info.read()
+  pub fn build_info(&self) -> &BuildInfo {
+    &self.build_info
   }
 
   pub fn build_info_mut(&mut self) -> &mut BuildInfo {
-    self.build_info.get_mut()
+    &mut self.build_info
   }
 
-  pub fn freeze_build_info(&self) {
-    self.build_info.freeze();
-  }
-
-  pub fn extend_build_assets(&self, assets: CompilationAssets) {
-    self.build_info.update(|info| info.assets.extend(assets));
-  }
-
-  pub fn set_cache_snapshot(&self, snapshot: Option<Snapshot>) {
-    self
-      .build_info
-      .update(|build_info| build_info.snapshot = snapshot);
-  }
-
-  pub fn build_meta(&self) -> crate::FreezeReadGuard<'_, BuildMeta> {
-    self.build_meta.read()
-  }
-
-  pub fn freeze_build_meta(&self) -> &SharedBuildMeta {
-    self.build_meta.freeze()
-  }
-
-  pub(crate) fn restore_build_meta(&self, build_meta: SharedBuildMeta) {
-    self.build_meta.freeze_with(build_meta);
+  pub fn build_meta(&self) -> &BuildMeta {
+    &self.build_meta
   }
 
   pub fn error(&self) -> Option<&Diagnostic> {
@@ -112,6 +90,17 @@ impl ModuleBuildResult {
   pub fn mark_as_errored(&mut self, error_index: usize) {
     self.build_meta = Default::default();
     self.error = Some(error_index);
+  }
+
+  pub fn freeze_build_assets(&self) {
+    self.build_info.assets.freeze();
+  }
+
+  pub fn extend_build_assets(&self, assets: CompilationAssets) {
+    self
+      .build_info
+      .assets
+      .update(|build_assets| build_assets.extend(assets));
   }
 }
 
@@ -425,7 +414,7 @@ pub struct AssetBuildInfo {
 }
 
 #[cacheable]
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct BuildInfo {
   /// Whether the result is cacheable, i.e shared between builds.
   pub cacheable: bool,
@@ -434,10 +423,9 @@ pub struct BuildInfo {
   pub module_argument: ModuleArgument,
   pub exports_argument: ExportsArgument,
   pub dependencies: crate::LoaderDependencies,
-  /// Snapshot used by full `need_build` validation. Modules populate this when
-  /// the module build cache is enabled; other builds leave it empty to avoid
-  /// snapshot creation overhead.
-  pub snapshot: Option<Snapshot>,
+  /// Snapshot used by `need_build` when validating a cached module.
+  #[cacheable(with=AsInner)]
+  pub snapshot: once_cell::sync::OnceCell<Snapshot>,
   pub value_dependencies: HashMap<String, String>,
   #[cacheable(with=AsVec<AsPreset>)]
   pub esm_named_exports: HashSet<Atom>,
@@ -462,7 +450,8 @@ pub struct BuildInfo {
   /// Bailouts produced during module builds, before compilation-specific optimizations.
   pub optimization_bailouts: Vec<OptimizationBailoutItem>,
   pub module_concatenation_bailout: Option<String>,
-  pub assets: BindingCell<HashMap<String, CompilationAsset>>,
+  #[cacheable(with=AsInner)]
+  pub assets: BindingCell<crate::FreezeLock<CompilationAssets>>,
   pub module: bool,
   pub inline_exports: bool,
   pub type_reexports_presence: TypeReexportPresenceMode,
@@ -487,7 +476,7 @@ impl Default for BuildInfo {
       module_argument: Default::default(),
       exports_argument: Default::default(),
       dependencies: Default::default(),
-      snapshot: None,
+      snapshot: once_cell::sync::OnceCell::new(),
       value_dependencies: HashMap::default(),
       esm_named_exports: HashSet::default(),
       mutated_bindings: HashSet::default(),
@@ -682,7 +671,7 @@ impl ExportsArgument {
 }
 
 #[cacheable]
-#[derive(Debug, Default, Clone, Serialize, rspack_hash::RspackHash)]
+#[derive(Debug, Default, Clone, Copy, Serialize, rspack_hash::RspackHash)]
 #[serde(rename_all = "camelCase")]
 pub struct BuildMeta {
   #[serde(skip_serializing_if = "Option::is_none")]
@@ -846,8 +835,6 @@ impl From<Option<Arc<FactoryMeta>>> for FactoryMetaStore {
   }
 }
 
-pub type SharedBuildMeta = triomphe::Arc<BuildMeta>;
-
 pub type ModuleIdentifier = Identifier;
 pub type ResourceIdentifier = Identifier;
 
@@ -897,11 +884,11 @@ pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
     self.build_result_mut().set_built(build_result);
   }
 
-  fn build_info(&self) -> crate::FreezeReadGuard<'_, BuildInfo> {
+  fn build_info(&self) -> &BuildInfo {
     self.build_result().build_info()
   }
 
-  fn build_meta(&self) -> crate::FreezeReadGuard<'_, BuildMeta> {
+  fn build_meta(&self) -> &BuildMeta {
     self.build_result().build_meta()
   }
 
@@ -923,7 +910,7 @@ pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
     module_graph_cache.cached_get_exports_type((self.identifier(), strict), || {
       get_exports_type_impl(
         self.identifier(),
-        &self.build_meta(),
+        self.build_meta(),
         module_graph,
         exports_info_artifact,
         strict,
@@ -1021,7 +1008,7 @@ pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
     Ok(true)
   }
 
-  /// Prepare module-specific validity data before build information is frozen and cached.
+  /// Prepare module-specific validity data after `succeed_module` and module publication.
   async fn prepare_build_cache(
     &self,
     _file_system_info: &FileSystemInfo,
@@ -1190,9 +1177,8 @@ impl<T: Module> ModuleExt for T {
 #[repr(transparent)]
 pub struct BoxModule(Box<dyn Module>);
 
-/// A built module shared by the module graph and the in-memory build cache.
-/// Build metadata has its own publication boundary. Shared modules only expose
-/// field-specific updates; obtaining mutable access to the whole module is not supported.
+/// A built module shared by the module graph. After publication, the executor
+/// merges imported assets and the module build cache initializes the snapshot.
 #[cacheable]
 #[derive(Debug, Clone)]
 #[repr(transparent)]

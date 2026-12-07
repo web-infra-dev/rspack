@@ -555,7 +555,8 @@ impl ModuleHandle {
 
     let source = source.try_into()?;
     self.with_mut(|module| {
-      module.build_result_mut().build_info_mut().assets.insert(
+      let assets = module.build_result_mut().build_info_mut().assets.get_mut();
+      assets.insert(
         filename,
         rspack_core::CompilationAsset {
           source: Some(source),

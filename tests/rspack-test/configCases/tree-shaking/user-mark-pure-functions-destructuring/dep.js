@@ -1,10 +1,18 @@
+import { payload } from './payload';
+
 const lib = {
-  fromObject: () => { unreachable(); },
+  fromObject: (v) => {
+    unreachable(v);
+  },
 };
-const tuple = [() => { unreachable(); }];
+const tuple = [
+  (v) => {
+    unreachable(v);
+  },
+];
 
 const { fromObject } = lib;
 const [fromArray] = tuple;
 
-fromObject();
-fromArray();
+export const fromObjectResult = fromObject(payload);
+export const fromArrayResult = fromArray(payload);

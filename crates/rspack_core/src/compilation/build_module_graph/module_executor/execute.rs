@@ -253,7 +253,7 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
       if !build_info.cacheable {
         execute_result.cacheable = false;
       }
-      for (name, asset) in build_info.assets.as_ref() {
+      for (name, asset) in build_info.assets.read().iter() {
         assets.insert(name.clone(), asset.clone());
       }
       if !has_error
