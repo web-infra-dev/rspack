@@ -65,6 +65,22 @@ pub(crate) fn disk_mtime(path: &InternedPath) -> Option<SystemTime> {
     .and_then(|metadata| metadata_mtime(&metadata))
 }
 
+pub(crate) fn probe_directory(path: &Path) -> (bool, bool, Option<SystemTime>) {
+  let Some(lstat) = std::fs::symlink_metadata(path).ok() else {
+    return (false, false, None);
+  };
+  let is_symlink = lstat.file_type().is_symlink();
+  let meta = if is_symlink {
+    std::fs::metadata(path).ok()
+  } else {
+    Some(lstat)
+  };
+  let Some(meta) = meta.filter(std::fs::Metadata::is_dir) else {
+    return (false, is_symlink, None);
+  };
+  (true, is_symlink, metadata_mtime(&meta))
+}
+
 pub(crate) fn path_to_string(path: &Path) -> String {
   path
     .to_str()
@@ -118,6 +134,14 @@ impl FileTime {
     Self {
       mtime,
       safe_time: current_time(),
+      accuracy: 0,
+    }
+  }
+
+  pub(crate) fn from_safe_time(safe_time: u64) -> Self {
+    Self {
+      mtime: UNIX_EPOCH,
+      safe_time,
       accuracy: 0,
     }
   }

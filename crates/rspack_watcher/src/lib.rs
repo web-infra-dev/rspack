@@ -4,6 +4,8 @@ mod disk_watcher;
 mod executor;
 mod ignored;
 mod paths;
+#[allow(dead_code)]
+mod scan;
 mod scanner;
 #[allow(dead_code)]
 mod subscriptions;

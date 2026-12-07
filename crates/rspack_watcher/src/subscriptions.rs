@@ -2,14 +2,14 @@ use std::{ops::Deref, path::PathBuf, sync::Arc, time::SystemTime};
 
 use dashmap::setref::multiple::RefMulti;
 use rspack_error::Result;
-use rspack_paths::{InternedPath, InternedPathDashSet};
+use rspack_paths::{InternedPath, InternedPathDashSet, InternedPathSet};
 use rspack_util::{
   fx_hash::{FxHashMap, FxHashSet},
   time::system_time_to_millis,
 };
 
 use crate::{
-  TimeInfoEntries, TimeInfoEntry,
+  FsEventKind, TimeInfoEntries, TimeInfoEntry,
   directory_watcher::WatcherSubKind,
   time::{FileTime, ReportedBaseline, disk_mtime, metadata_mtime, mtime_safe_time, path_to_string},
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
@@ -109,6 +109,8 @@ pub(crate) struct SubscriptionDelta {
   pub(crate) added_files: Vec<InternedPath>,
   pub(crate) added_directories: Vec<InternedPath>,
   pub(crate) added_missing: Vec<InternedPath>,
+  pub(crate) dirs_to_scan: Vec<InternedPath>,
+  pub(crate) attach_events: Vec<(InternedPath, FsEventKind)>,
   pub(crate) deferred_prune: Vec<InternedPath>,
 }
 
@@ -235,6 +237,10 @@ impl SubscriptionState {
       }
     }
 
+    let mut dirs_to_scan = Vec::new();
+    let mut seen_scan_dirs = InternedPathSet::default();
+    let mut attach_events = Vec::new();
+
     let mut added_files = Vec::new();
     for path in files.0 {
       let path = absolutize_path(path, &mut base_dir);
@@ -246,9 +252,17 @@ impl SubscriptionState {
       }
       if self.files.all.insert(path.clone()) {
         self.files.added.insert(path.clone());
-        self
+        if let Some(outcome) = self
           .manager
-          .watch_file(&path, WatcherSubKind::File, start_ms);
+          .attach_file(&path, WatcherSubKind::File, start_ms)
+        {
+          if outcome.needs_initial_scan && seen_scan_dirs.insert(outcome.dir.clone()) {
+            dirs_to_scan.push(outcome.dir);
+          }
+          if let Some(event) = outcome.event {
+            attach_events.push(event);
+          }
+        }
         if seed_file_mtimes && let Some(mtime) = disk_mtime(&path) {
           self.manager.set_file_time_if_absent(&path, mtime);
         }
@@ -266,7 +280,25 @@ impl SubscriptionState {
       }
       if self.directories.all.insert(path.clone()) {
         self.directories.added.insert(path.clone());
-        self.manager.register_directory(&path, start_ms);
+        let outcome = self.manager.attach_directory(&path, start_ms);
+        attach_events.extend(outcome.events);
+        if outcome.needs_initial_scan {
+          if seen_scan_dirs.insert(outcome.norm.clone()) {
+            dirs_to_scan.push(outcome.norm);
+          }
+        } else if !outcome.nested_subdirs.is_empty() {
+          let (sub_dirs_to_scan, sub_events) = self.manager.attach_existing_nested_subdirs(
+            &outcome.norm,
+            outcome.nested_subdirs,
+            start_ms,
+          );
+          attach_events.extend(sub_events);
+          for sub in sub_dirs_to_scan {
+            if seen_scan_dirs.insert(sub.clone()) {
+              dirs_to_scan.push(sub);
+            }
+          }
+        }
         added_directories.push(path);
       }
     }
@@ -282,9 +314,17 @@ impl SubscriptionState {
       }
       if self.missing.all.insert(path.clone()) {
         self.missing.added.insert(path.clone());
-        self
+        if let Some(outcome) = self
           .manager
-          .watch_file(&path, WatcherSubKind::Missing, start_ms);
+          .attach_file(&path, WatcherSubKind::Missing, start_ms)
+        {
+          if outcome.needs_initial_scan && seen_scan_dirs.insert(outcome.dir.clone()) {
+            dirs_to_scan.push(outcome.dir);
+          }
+          if let Some(event) = outcome.event {
+            attach_events.push(event);
+          }
+        }
         added_missing.push(path);
       }
     }
@@ -308,6 +348,8 @@ impl SubscriptionState {
       added_files,
       added_directories,
       added_missing,
+      dirs_to_scan,
+      attach_events,
       deferred_prune,
     })
   }
@@ -332,18 +374,26 @@ pub(crate) fn collect_time_info_entries(
     FxHashMap::with_capacity_and_hasher(dir_count, Default::default());
   let mut dw_safe_times: Vec<(InternedPath, u64)> = Vec::with_capacity(dir_count);
   let mut missing_dir_entries: Vec<InternedPath> = Vec::new();
+  let mut non_nested_dirs: Vec<InternedPath> = Vec::new();
   let mut untracked_files: Vec<(InternedPath, InternedPath)> = Vec::new();
   let mut has_absent_summary = false;
 
   for entry in manager.directories.iter() {
     let dw = entry.value();
-    let mut local_safe_time = dw.last_watch_event;
-    for &removed_at in dw.removed_times.values() {
-      local_safe_time = local_safe_time.max(removed_at);
+    let mut local_safe_time = dw.latest_directory_event_time();
+
+    let mut exported_files = InternedPathSet::default();
+    for (path, rec) in &dw.files {
+      if let Some(ft) = rec.time {
+        let ft = ft.narrowed();
+        local_safe_time = local_safe_time.max(ft.safe_time);
+        file_timestamps.push((path_to_string(path.as_path()), ft.to_time_info_entry()));
+        exported_files.insert(path.clone());
+      }
     }
 
     for (path, subs) in &dw.watchers {
-      if path == &dw.path {
+      if path == &dw.path || exported_files.contains(path) {
         continue;
       }
       let has_file = subs.iter().any(|s| s.kind == WatcherSubKind::File);
@@ -351,45 +401,26 @@ pub(crate) fn collect_time_info_entries(
       if !has_file && !has_missing {
         continue;
       }
-      let record = dw.files.get(path);
-      let info = match record {
-        Some(rec) if matches!(rec.reported, ReportedBaseline::Directory(_)) => {
-          missing_dir_entries.push(path.clone());
-          continue;
-        }
-        Some(rec) if rec.time.is_some() => {
-          let ft = rec.time.expect("checked is_some").narrowed();
-          local_safe_time = local_safe_time.max(ft.safe_time);
-          ft.to_time_info_entry()
-        }
-        _ if has_missing && !has_file => TimeInfoEntry::Null,
-        _ => {
-          untracked_files.push((dw.path.clone(), path.clone()));
-          continue;
-        }
-      };
-      file_timestamps.push((path_to_string(path.as_path()), info));
-    }
-
-    for path in &dw.context_files {
-      if dw.has_file_or_missing_sub(path) {
+      let norm = normalize_dir_path(path);
+      if dw.directories.contains(&norm)
+        || dw
+          .files
+          .get(path)
+          .is_some_and(|rec| matches!(rec.reported, ReportedBaseline::Directory(_)))
+      {
+        missing_dir_entries.push(path.clone());
         continue;
       }
-      if let Some(ft) = dw.files.get(path).and_then(|rec| rec.time) {
-        let ft = ft.narrowed();
-        local_safe_time = local_safe_time.max(ft.safe_time);
-        file_timestamps.push((path_to_string(path.as_path()), ft.to_time_info_entry()));
+      if has_missing && !has_file {
+        file_timestamps.push((path_to_string(path.as_path()), TimeInfoEntry::Null));
+      } else {
+        untracked_files.push((dw.path.clone(), path.clone()));
       }
     }
 
-    for path in &dw.parent_watch_targets {
-      if dw.has_file_or_missing_sub(path) || dw.context_files.contains(path) {
-        continue;
-      }
-      if let Some(ft) = dw.files.get(path).and_then(|rec| rec.time) {
-        let ft = ft.narrowed();
-        local_safe_time = local_safe_time.max(ft.safe_time);
-        file_timestamps.push((path_to_string(path.as_path()), ft.to_time_info_entry()));
+    if !dw.nested_watching {
+      for subdir in &dw.directories {
+        non_nested_dirs.push(subdir.clone());
       }
     }
 
@@ -457,14 +488,24 @@ pub(crate) fn collect_time_info_entries(
     }
   }
 
+  let mut seen_existence_dirs = InternedPathSet::default();
   for path in missing_dir_entries {
     let norm = normalize_dir_path(&path);
     let suppress = dir_summaries
       .get(&norm)
       .is_some_and(|summary| summary.logical_dirs.contains(&path) && !summary.file_exists_on_disk);
-    if !suppress {
+    if !suppress && seen_existence_dirs.insert(path.clone()) {
       file_timestamps.push((
         path_to_string(path.as_path()),
+        TimeInfoEntry::ExistenceOnlyTimeEntry,
+      ));
+    }
+  }
+
+  for subdir in non_nested_dirs {
+    if !dir_summaries.contains_key(&subdir) && seen_existence_dirs.insert(subdir.clone()) {
+      file_timestamps.push((
+        path_to_string(subdir.as_path()),
         TimeInfoEntry::ExistenceOnlyTimeEntry,
       ));
     }
