@@ -4,7 +4,7 @@ const {
 } = require('@rspack/core');
 
 const legacyImplementation =
-  require.resolve('@module-federation/runtime-tools');
+  require.resolve('@module-federation/runtime-tools-legacy');
 const pairedImplementation =
   require.resolve('@module-federation/runtime-tools-layers');
 const { bundlerRuntime } = require(
