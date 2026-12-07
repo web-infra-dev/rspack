@@ -1,11 +1,10 @@
-#![allow(unused)]
 use std::sync::Mutex;
 
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 use rspack_util::fx_hash::FxHashMap;
 
 use super::{Analyzer, WatchPattern};
-use crate::{paths::PathAccessor, watcher_manager::os_dir_path};
+use crate::{subscriptions::SubscriptionView, watcher_manager::os_dir_path};
 
 /// `WatcherDirectoriesAnalyzer` analyzes the path register and determines
 ///
@@ -32,7 +31,7 @@ struct DirectoryAnalyzerState {
 }
 
 impl Analyzer for WatcherDirectoriesAnalyzer {
-  fn analyze<'a>(&self, path_accessor: PathAccessor<'a>) -> Vec<WatchPattern> {
+  fn analyze<'a>(&self, path_accessor: SubscriptionView<'a>) -> Vec<WatchPattern> {
     let mut state = self.state.lock().expect("directory analyzer lock poisoned");
     let invalidated = std::mem::take(
       &mut *self
@@ -197,32 +196,33 @@ fn has_symlink_ancestor(
 
 #[cfg(test)]
 mod tests {
+  use std::time::SystemTime;
+
   use super::*;
-  use crate::paths::PathManager;
+  use crate::subscriptions::SubscriptionState;
 
   #[tokio::test]
   async fn test_find_watch_directories() {
     let current_dir = std::env::current_dir().expect("Failed to get current directory");
-    let path_manager = PathManager::default();
+    let state = SubscriptionState::default();
     let files = (
       vec![
         current_dir.join("Cargo.toml").into(),
         current_dir.join("src/lib.rs").into(),
-      ]
-      .into_iter(),
-      vec![].into_iter(),
+      ],
+      vec![],
     );
 
-    let dirs = (
-      vec![current_dir.join("src").into()].into_iter(),
-      vec![].into_iter(),
-    );
+    let dirs = (vec![current_dir.join("src").into()], vec![]);
 
-    let missing = (vec![].into_iter(), vec![].into_iter());
+    let missing = (vec![], vec![]);
 
-    path_manager.update(files, dirs, missing).await.unwrap();
+    state
+      .update_with_start_time(files, dirs, missing, SystemTime::now(), false)
+      .await
+      .unwrap();
     let analyzer = WatcherDirectoriesAnalyzer::default();
-    let watch_patterns = analyzer.analyze(path_manager.access());
+    let watch_patterns = analyzer.analyze(state.view());
 
     assert_eq!(watch_patterns.len(), 2);
     assert!(watch_patterns.contains(&{
@@ -242,29 +242,30 @@ mod tests {
     let current_dir = std::env::current_dir().expect("Failed to get current directory");
     let dir_0 = InternedPath::from(current_dir.join("src"));
 
-    let path_manager = PathManager::default();
+    let state = SubscriptionState::default();
     let files = (
       vec![
         current_dir.join("Cargo.toml").into(),
         current_dir.join("src/a/b/c/d.rs").into(),
-      ]
-      .into_iter(),
-      vec![].into_iter(),
+      ],
+      vec![],
     );
     let dirs = (
       vec![
         current_dir.join("src").into(),
         current_dir.join("src/b/c/d/e").into(),
-      ]
-      .into_iter(),
-      vec![].into_iter(),
+      ],
+      vec![],
     );
-    let missing = (vec![].into_iter(), vec![].into_iter());
+    let missing = (vec![], vec![]);
 
-    path_manager.update(files, dirs, missing).await.unwrap();
+    state
+      .update_with_start_time(files, dirs, missing, SystemTime::now(), false)
+      .await
+      .unwrap();
 
     let analyzer = WatcherDirectoriesAnalyzer::default();
-    let watch_patterns = analyzer.analyze(path_manager.access());
+    let watch_patterns = analyzer.analyze(state.view());
 
     assert_eq!(watch_patterns.len(), 3);
     assert!(watch_patterns.contains(&WatchPattern {
