@@ -358,6 +358,7 @@ pub fn utf8_column_to_utf16_column(line: &str, utf8_column: usize) -> Option<usi
 pub struct PotentialTokens<'a> {
   #[cfg_attr(allocative, allocative(skip))]
   text: &'a str,
+  remaining_line_len: usize,
 }
 
 impl<'a> Iterator for PotentialTokens<'a> {
@@ -370,29 +371,25 @@ impl<'a> Iterator for PotentialTokens<'a> {
     }
 
     let bytes = self.text.as_bytes();
-    let mut split_idx = bytes.len();
-
-    let primary = memchr::memchr3(b'\n', b';', b'{', bytes);
-    let limit = primary.unwrap_or(bytes.len());
-    let closing_brace = memchr::memchr(b'}', &bytes[..limit]);
-
-    if let Some(boundary) = closing_brace.or(primary) {
-      split_idx = boundary;
-
-      for &b in &bytes[boundary..] {
-        match b {
-          b';' | b' ' | b'{' | b'}' | b'\r' | b'\t' => split_idx += 1,
-          b'\n' => {
-            split_idx += 1;
-            break;
-          }
-          _ => break,
-        }
-      }
+    // Reuse the newline boundary while consuming multiple tokens from one line.
+    if self.remaining_line_len == 0 {
+      self.remaining_line_len =
+        memchr::memchr(b'\n', bytes).map_or(bytes.len(), |newline| newline + 1);
     }
-
+    let line = &bytes[..self.remaining_line_len];
+    let split_idx = if let Some(boundary) = memchr::memchr3(b';', b'{', b'}', line) {
+      let delimiters = line[boundary..]
+        .iter()
+        .take_while(|&&byte| matches!(byte, b';' | b' ' | b'{' | b'}' | b'\r' | b'\t' | b'\n'))
+        .count();
+      boundary + delimiters
+    } else {
+      self.remaining_line_len
+    };
+    // SAFETY: split_idx follows an ASCII delimiter or is the end of the input.
     let text = unsafe { self.text.get_unchecked(..split_idx) };
     self.text = unsafe { self.text.get_unchecked(split_idx..) };
+    self.remaining_line_len -= split_idx;
 
     Some(text)
   }
@@ -400,7 +397,10 @@ impl<'a> Iterator for PotentialTokens<'a> {
 
 // /[^\n;{}]+[;{} \r\t]*\n?|[;{} \r\t]+\n?|\n/g
 pub fn split_into_potential_tokens<'a>(text: &'a str) -> PotentialTokens<'a> {
-  PotentialTokens { text }
+  PotentialTokens {
+    text,
+    remaining_line_len: 0,
+  }
 }
 
 /// Split the string with a needle, each string will contain the needle.
