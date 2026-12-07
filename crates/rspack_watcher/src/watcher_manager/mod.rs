@@ -7,7 +7,6 @@ use std::{
     Arc, Mutex, RwLock,
     atomic::{AtomicBool, Ordering},
   },
-  time::SystemTime,
 };
 
 use dashmap::mapref::one::{Ref, RefMut};
@@ -17,11 +16,8 @@ use rspack_util::fx_hash::{FxHashMap, FxHashSet};
 #[cfg(feature = "testing")]
 use crate::directory_watcher::WatcherSubKind;
 use crate::{
-  FsEventKind,
-  directory_watcher::DirectoryWatcher,
-  ignored::IgnoredMatcher,
+  FsEventKind, directory_watcher::DirectoryWatcher, ignored::IgnoredMatcher,
   subscriptions::LogicalKey,
-  time::{FileTime, ReportedBaseline},
 };
 
 #[cfg(feature = "testing")]
@@ -291,16 +287,6 @@ impl WatcherManager {
       steps += 1;
     }
     min_start
-  }
-
-  pub(crate) fn set_file_time_if_absent(&self, path: &InternedPath, mtime: SystemTime) {
-    let owner = DirectoryWatcher::owner_or_self(path);
-    let mut dw = self.watcher_mut(&owner);
-    let record = dw.files.entry(path.clone()).or_default();
-    if !matches!(record.reported, ReportedBaseline::Present(_)) {
-      record.reported = ReportedBaseline::Present(mtime);
-    }
-    record.time.get_or_insert_with(|| FileTime::initial(mtime));
   }
 
   pub(crate) fn active_nested_directories(&self) -> Vec<InternedPath> {

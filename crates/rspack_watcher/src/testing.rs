@@ -81,7 +81,7 @@ impl DirectoryAnalyzer {
     self.state.reset();
     self
       .state
-      .update_with_start_time(files, contexts, missing, SystemTime::now(), false)
+      .update_with_start_time(files, contexts, missing, SystemTime::now())
       .await?;
     Ok(())
   }
@@ -99,7 +99,6 @@ impl DirectoryAnalyzer {
         (vec![context], vec![]),
         Default::default(),
         start_time,
-        false,
       )
       .await?;
     let mut changed: Vec<InternedPath> = delta
@@ -326,7 +325,7 @@ impl ScanHarness {
   ) -> rspack_error::Result<ScanDelta> {
     let delta = self
       .state
-      .update_with_start_time(files, directories, missing, start_time, false)
+      .update_with_start_time(files, directories, missing, start_time)
       .await?;
     Ok(ScanDelta {
       added_files: delta.added_files,

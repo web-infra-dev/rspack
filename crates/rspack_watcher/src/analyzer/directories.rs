@@ -390,7 +390,7 @@ mod tests {
     let missing = (vec![], vec![]);
 
     state
-      .update_with_start_time(files, dirs, missing, SystemTime::now(), false)
+      .update_with_start_time(files, dirs, missing, SystemTime::now())
       .await
       .unwrap();
     let analyzer = WatcherDirectoriesAnalyzer::default();
@@ -432,7 +432,7 @@ mod tests {
     let missing = (vec![], vec![]);
 
     state
-      .update_with_start_time(files, dirs, missing, SystemTime::now(), false)
+      .update_with_start_time(files, dirs, missing, SystemTime::now())
       .await
       .unwrap();
 

@@ -483,7 +483,7 @@ impl FsWatcherInner {
   ) -> Result<()> {
     let delta = self
       .state
-      .update_with_start_time(files, directories, missing, start_time, false)
+      .update_with_start_time(files, directories, missing, start_time)
       .await?;
 
     let explicit_patterns = self.analyzer.analyze(self.state.view());

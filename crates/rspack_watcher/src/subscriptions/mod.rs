@@ -17,7 +17,6 @@ use crate::{
   FsEventKind, TimeInfoEntries,
   directory_watcher::WatcherSubKind,
   link_resolver::LinkResolver,
-  time::disk_mtime,
   watcher_manager::{WatcherManager, normalize_dir_path},
 };
 
@@ -383,13 +382,11 @@ impl SubscriptionState {
     targets
   }
 
-  #[allow(clippy::too_many_arguments)]
   fn attach_file_targets(
     &self,
     targets: &[ResolvedTarget],
     logical_path: &InternedPath,
     start_ms: u64,
-    seed_file_mtimes: bool,
     seen_scan_dirs: &mut InternedPathSet,
     dirs_to_scan: &mut Vec<InternedPath>,
     attach_events: &mut Vec<(InternedPath, FsEventKind)>,
@@ -413,14 +410,6 @@ impl SubscriptionState {
           attach_events.push(event);
         }
       }
-      if seed_file_mtimes
-        && resolved.kind == WatcherSubKind::File
-        && let Some(mtime) = disk_mtime(&resolved.target)
-      {
-        self
-          .manager
-          .set_file_time_if_absent(&resolved.target, mtime);
-      }
     }
   }
 
@@ -437,7 +426,6 @@ impl SubscriptionState {
     directories: (Vec<InternedPath>, Vec<InternedPath>),
     missing: (Vec<InternedPath>, Vec<InternedPath>),
     start_time: SystemTime,
-    seed_file_mtimes: bool,
   ) -> Result<SubscriptionDelta> {
     let start_ms = system_time_to_millis(start_time);
     let mut base_dir: Option<PathBuf> = None;
@@ -518,7 +506,6 @@ impl SubscriptionState {
           &targets,
           &path,
           start_ms,
-          seed_file_mtimes,
           &mut seen_scan_dirs,
           &mut dirs_to_scan,
           &mut attach_events,
@@ -577,7 +564,6 @@ impl SubscriptionState {
               std::slice::from_ref(resolved),
               &path,
               start_ms,
-              false,
               &mut seen_scan_dirs,
               &mut dirs_to_scan,
               &mut attach_events,
@@ -616,7 +602,6 @@ impl SubscriptionState {
           &targets,
           &path,
           start_ms,
-          false,
           &mut seen_scan_dirs,
           &mut dirs_to_scan,
           &mut attach_events,

@@ -104,10 +104,6 @@ impl DirectoryWatcher {
       .map(|parent| normalize_dir_path(&InternedPath::from(parent)))
   }
 
-  pub(crate) fn owner_or_self(path: &InternedPath) -> InternedPath {
-    Self::owner(path).unwrap_or_else(|| normalize_dir_path(path))
-  }
-
   pub(crate) fn has_explicit_directory_sub(&self) -> bool {
     self.watchers.get(&self.path).is_some_and(|subs| {
       subs
