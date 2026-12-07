@@ -56,6 +56,8 @@ export default {
 				return paths;
 			});
 			fs.rmdirSync(child);
+			// Deliver the removal even on platforms that only watch the directory's contents.
+			native.triggerEvent("remove", child);
 			await waitFor(() => removals.every((paths) => paths.size > 0));
 			for (const paths of removals) expect([...paths]).toEqual([child]);
 		} finally {
