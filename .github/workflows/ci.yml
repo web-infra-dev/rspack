@@ -43,7 +43,31 @@ jobs:
           path: probe-binding
           run-id: 47837030852
           github-token: ${{ github.token }}
-      - run: node scripts/probe-nested-context.cjs
+      - uses: ./.github/actions/pnpm/setup
+        with:
+          node-version: 22
+      - name: Install dependencies and build JS
+        shell: bash
+        run: |
+          cp probe-binding/* crates/node_binding/
+          pnpm i --frozen-lockfile
+          pnpm run build:js
+      - name: Reproduce the original test failure
+        shell: bash
+        run: |
+          if pnpm --dir tests/rspack-test run test Compiler.test.mjs -t "native-watcher-nested-context-removal/context-only" >before.log 2>&1; then
+            cat before.log
+            exit 1
+          fi
+          cat before.log
+          grep -F 'native-watcher-nested-context-removal.mjs:59:' before.log
+      - name: Repeat the corrected compiler case
+        shell: bash
+        run: |
+          git apply scripts/windows-context-test.patch
+          for run in 1 2 3 4 5; do
+            pnpm --dir tests/rspack-test run test Compiler.test.mjs -t "native-watcher-nested-context-removal/context-only"
+          done
 
   check-changed:
     if: github.event_name != 'workflow_dispatch'

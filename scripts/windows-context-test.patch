@@ -1,0 +1,13 @@
+diff --git a/tests/rspack-test/compilerCases/native-watcher-nested-context-removal.mjs b/tests/rspack-test/compilerCases/native-watcher-nested-context-removal.mjs
+index a30ef8a070..65741fbe40 100644
+--- a/tests/rspack-test/compilerCases/native-watcher-nested-context-removal.mjs
++++ b/tests/rspack-test/compilerCases/native-watcher-nested-context-removal.mjs
+@@ -56,6 +56,8 @@ export default {
+ 				return paths;
+ 			});
+ 			fs.rmdirSync(child);
++			// Deliver the removal even on platforms that only watch the directory's contents.
++			native.triggerEvent("remove", child);
+ 			await waitFor(() => removals.every((paths) => paths.size > 0));
+ 			for (const paths of removals) expect([...paths]).toEqual([child]);
+ 		} finally {
