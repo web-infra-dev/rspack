@@ -125,12 +125,6 @@ pub async fn update_module_graph(
   .await;
   if result.is_ok() {
     let revoked_modules = cutout.fix_artifact(&mut artifact);
-    let module_graph = artifact.get_module_graph();
-    for id in artifact.affected_modules.active() {
-      if let Some(module) = module_graph.module_by_identifier(id) {
-        module.build_result().freeze_build_meta();
-      }
-    }
     if !revoked_modules.is_empty() {
       result = revoked_modules_hook
         .call(compilation, &revoked_modules)

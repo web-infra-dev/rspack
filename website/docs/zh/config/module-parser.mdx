@@ -1515,9 +1515,7 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `false`
 
-为 CSS Modules 启用严格 pure 模式。启用后，CSS Module 中的每个选择器都必须至少包含一个本地 class 或 id 选择器。
-
-对于 `css/auto`，该检查只会应用到被识别为 CSS Modules 的文件。
+启用 `pure` 后，CSS Module 中的每个选择器都必须包含至少一个局部类名或局部 ID。这有助于在构建时发现组件样式中误写的全局选择器。
 
 ```js title="rspack.config.mjs"
 export default {
@@ -1530,6 +1528,28 @@ export default {
   },
 };
 ```
+
+例如，在 `article.module.css` 中，单独写 `h1` 会触发 `Selector is not pure` 错误。单独使用 `:global(.title)` 也会触发同样的错误，因为这里的 `.title` 是全局类名。
+
+```diff title="article.module.css"
+  /* 如果只想为文章内的标题设置样式，可以写成 .article h1。 */
+- h1 {
++ .article h1 {
+    color: navy;
+  }
+```
+
+要跳过某条 CSS 规则的 `pure` 检查，请在该规则前添加 `/* cssmodules-pure-ignore */`。这条注释对整条规则生效，包括其中用逗号分隔的所有选择器。
+
+```css title="article.module.css"
+/* cssmodules-pure-ignore */
+h1,
+h2 {
+  color: navy;
+}
+```
+
+要跳过整个文件的 `pure` 检查，请在文件顶部添加 `/* cssmodules-pure-no-check */`。
 
 ### css
 
