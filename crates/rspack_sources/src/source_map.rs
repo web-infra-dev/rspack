@@ -6,7 +6,6 @@ use std::{
 
 use bytes::Bytes;
 use bytes_str::BytesStr;
-use memchr::memchr2;
 use rayon::prelude::*;
 use serde::{Serialize, Serializer};
 use simd_json::{BorrowedValue, ErrorType, prelude::*};
@@ -104,37 +103,10 @@ pub struct SourceMap {
 }
 
 const SOURCE_CHUNK_SIZE: usize = 256;
-const PARALLEL_MAPPINGS_COUNT: usize = 32_768;
+const PARALLEL_NAMES_THRESHOLD: usize = 2 * SOURCE_CHUNK_SIZE;
 
 fn write_quoted_string(out: &mut Vec<u8>, value: &str) {
   simd_json::to_writer(out, value).expect("serialize source map string into Vec");
-}
-
-fn has_many_mappings(mappings: &str) -> bool {
-  let bytes = mappings.as_bytes();
-  // Each nonempty segment needs a byte and, except for the first, a separator.
-  if bytes.len() < 2 * PARALLEL_MAPPINGS_COUNT - 1 || memchr2(b',', b';', bytes).is_none() {
-    return false;
-  }
-
-  let separator = |byte| u32::from(byte == b',') | u32::from(byte == b';');
-  let mut count = 1 - separator(bytes[bytes.len() - 1]) as usize;
-  // Count segments ending at a separator, skipping empty lines and segments.
-  // Scan in blocks so the sum can vectorize and stop at the threshold.
-  for (current, next) in bytes[..bytes.len() - 1]
-    .chunks(4096)
-    .zip(bytes[1..].chunks(4096))
-  {
-    count += current
-      .iter()
-      .zip(next)
-      .map(|(&byte, &next)| (1 - separator(byte)) & separator(next))
-      .sum::<u32>() as usize;
-    if count >= PARALLEL_MAPPINGS_COUNT {
-      return true;
-    }
-  }
-  false
 }
 
 // This grouping and `SourceMap::encode_large_map` are adapted from Rolldown's
@@ -454,7 +426,12 @@ impl SourceMap {
 
   /// Generate a source map as a JSON string.
   pub fn to_json(&self) -> String {
-    let out = if self.sources().len() >= SOURCE_CHUNK_SIZE || has_many_mappings(self.mappings()) {
+    // Only the string arrays can be split across workers. Checking their
+    // lengths avoids scanning the already encoded mappings before writing.
+    let encode_in_parallel = self.sources().len() >= SOURCE_CHUNK_SIZE
+      || self.sources_content().len() >= SOURCE_CHUNK_SIZE
+      || self.names().len() >= PARALLEL_NAMES_THRESHOLD;
+    let out = if encode_in_parallel {
       self.encode_large_map()
     } else {
       let mut out = Vec::with_capacity(self.json_size_hint());
@@ -490,7 +467,7 @@ impl SourceMap {
       || {
         rayon::join(
           || {
-            encode_string_chunks(self.names(), 2 * SOURCE_CHUNK_SIZE, |name| {
+            encode_string_chunks(self.names(), PARALLEL_NAMES_THRESHOLD, |name| {
               Some(name.as_str())
             })
           },
