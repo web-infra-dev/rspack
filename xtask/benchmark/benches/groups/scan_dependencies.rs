@@ -4,7 +4,6 @@ use std::{
   fs,
   path::{Path, PathBuf},
   process::Command,
-  sync::Arc,
 };
 
 use criterion::{BatchSize, black_box};
@@ -12,26 +11,22 @@ use rspack::builder::{Builder as _, NodeOptionBuilder};
 use rspack_benchmark::Criterion;
 use rspack_core::{
   BuildInfo, BuildMeta, Compiler, CompilerOptions, Mode, ModuleIdentifier, ModuleType,
-  Optimization, ParseMeta, ResolvedModuleOptions, ResolvedModuleOptionsCacheKey, ResourceData,
-  RuntimeTemplate, SideEffectOption,
+  Optimization, ParseMeta, ParserOptions, ResourceData, RuntimeTemplate, SideEffectOption,
 };
 use rspack_plugin_javascript::{
   BoxJavascriptParserPlugin,
-  parser_and_generator::ParserRuntimeRequirementsData,
+  parser_and_generator::{AstScanner, ParserRuntimeRequirementsData},
   visitors::{
     ParsedJavaScriptAst, ScanDependenciesResult, scan_dependencies as run_scan_dependencies,
-    semicolon::InsertedSemicolons,
   },
 };
 use rspack_tasks::within_compiler_context_for_testing_sync;
+use rspack_util::swc::RspackComments;
 use rustc_hash::FxHashSet;
-use swc_experimental_allocator::Allocator;
-use swc_experimental_ecma_ast::{Comments, EsVersion, Program, VisitWith};
-use swc_experimental_ecma_parser::{
-  EsSyntax, Lexer, Parser, StringSource, Syntax, unstable::Capturing,
-};
-use swc_experimental_ecma_semantic::resolver::resolver;
-use swc_experimental_ecma_transforms_base::remove_paren::remove_paren;
+use swc_next_allocator::Allocator;
+use swc_next_ecma_ast::{Lang, SourceType as SwcSourceType};
+use swc_next_ecma_parser::{CommentMode, Options, Parser, TokenParserConfig};
+use swc_next_ecma_semantic::{AnalyzeOptions, SyntaxChecks, analyze};
 
 const THREE_MODULE_BENCHMARK_ID: &str = "rust@scan_dependencies@three_module";
 const THREE_MODULE_RESOURCE_PATH: &str = "/node_modules/three/build/three.module.js";
@@ -45,12 +40,12 @@ struct ScanDependenciesBenchmarkCaseSpec {
   module_type: ModuleType,
 }
 
-struct PreparedScanDependenciesBenchmarkCase {
+struct PreparedScanDependenciesBenchmarkCase<'a> {
   benchmark_id: &'static str,
   source_text: String,
-  compiler_options: Arc<CompilerOptions>,
+  compiler_options: &'a CompilerOptions,
   initial_semicolons: FxHashSet<u32>,
-  module_options: Arc<ResolvedModuleOptions>,
+  parser_options: &'a ParserOptions,
   parsed_ast: ParsedJavaScriptAst<'static>,
   module_identifier: ModuleIdentifier,
   module_type: ModuleType,
@@ -93,7 +88,7 @@ fn register_scan_dependencies_benchmarks(c: &mut Criterion) {
 
 fn register_scan_dependencies_benchmark_case(
   c: &mut Criterion,
-  benchmark_case: &PreparedScanDependenciesBenchmarkCase,
+  benchmark_case: &PreparedScanDependenciesBenchmarkCase<'_>,
 ) {
   c.bench_function(benchmark_case.benchmark_id, |b| {
     b.iter_batched_ref(
@@ -135,7 +130,7 @@ fn load_scan_dependencies_benchmark_specs() -> Vec<ScanDependenciesBenchmarkCase
 fn prepare_scan_dependencies_benchmark_case(
   compiler: &Compiler,
   case_spec: ScanDependenciesBenchmarkCaseSpec,
-) -> PreparedScanDependenciesBenchmarkCase {
+) -> PreparedScanDependenciesBenchmarkCase<'_> {
   let ScanDependenciesBenchmarkCaseSpec {
     benchmark_id,
     source_text,
@@ -146,34 +141,27 @@ fn prepare_scan_dependencies_benchmark_case(
     parsed_ast,
     semicolons,
   } = parse_benchmark_program(resource_path, &source_text, &module_type);
-  let compiler_options = compiler.options.clone();
   let parser_options = compiler
     .options
     .module
     .parser
     .as_ref()
     .and_then(|parser_map| parser_map.get("javascript"))
-    .cloned()
     .expect("scan_dependencies benchmark compiler should include javascript parser options");
-  let module_options = Arc::new(ResolvedModuleOptions::new(
-    ResolvedModuleOptionsCacheKey::new(&[], module_type),
-    Some(parser_options),
-    None,
-  ));
 
   let runtime_template =
-    RuntimeTemplate::new(compiler_options.clone()).create_module_code_template();
+    RuntimeTemplate::new(compiler.options.clone()).create_module_code_template();
 
   PreparedScanDependenciesBenchmarkCase {
     benchmark_id,
     source_text,
-    compiler_options,
+    compiler_options: &compiler.options,
     initial_semicolons: semicolons,
-    module_options,
+    parser_options,
     parsed_ast,
     module_identifier: resource_path.into(),
     module_type,
-    resource_data: ResourceData::new_with_resource(resource_path.to_string()),
+    resource_data: ResourceData::from(resource_path.to_owned()),
     parser_runtime_requirements: ParserRuntimeRequirementsData::new(&runtime_template),
   }
 }
@@ -185,52 +173,61 @@ fn parse_benchmark_program(
 ) -> PreparedScanDependenciesProgram {
   let source_text = Box::leak(source_text.to_string().into_boxed_str());
   let allocator = Box::leak(Box::new(Allocator::default()));
-  let comments = Box::leak(Box::new(Comments::new_in(allocator)));
-  let parser_lexer = Lexer::new(
+  let parse_return = Parser::init(
     allocator,
-    Syntax::Es(EsSyntax {
-      jsx: resource_path.ends_with(".jsx"),
-      allow_return_outside_function: matches!(
-        module_type,
-        ModuleType::JsDynamic | ModuleType::JsAuto
-      ),
-      explicit_resource_management: true,
-      import_attributes: true,
-      ..Default::default()
-    }),
-    EsVersion::EsNext,
-    StringSource::new(source_text),
-    Some(comments),
-  );
-  let parser_lexer = Capturing::new(parser_lexer);
-  let mut parser = Parser::new_from(allocator, parser_lexer);
-  let mut program = match module_type {
-    ModuleType::JsEsm => parser
-      .parse_module()
-      .map(|module| Program::Module(allocator.boxed(module))),
-    ModuleType::JsDynamic => parser
-      .parse_commonjs()
-      .map(|script| Program::Script(allocator.boxed(script))),
-    _ => parser.parse_program(),
-  }
-  .expect("scan_dependencies benchmark source should parse");
-  let parse_errors = parser.take_errors();
+    source_text,
+    Options {
+      source_type: match module_type {
+        ModuleType::JsEsm => SwcSourceType::Module,
+        ModuleType::JsDynamic => SwcSourceType::CommonJs,
+        _ => SwcSourceType::Unambiguous,
+      },
+      lang: if resource_path.ends_with(".jsx") {
+        Lang::Jsx
+      } else {
+        Lang::Js
+      },
+      preserve_parens: false,
+      comments: CommentMode::Flat,
+    },
+    TokenParserConfig,
+  )
+  .parse();
   assert!(
-    parse_errors.is_empty(),
-    "scan_dependencies benchmark source should parse without recoverable errors"
+    parse_return.diagnostics.is_empty(),
+    "scan_dependencies benchmark source should parse without diagnostics: {:#?}",
+    parse_return.diagnostics
   );
-  let tokens = parser.input().iter.tokens().to_vec();
-  drop(parser);
+  let tokens = parse_return.tokens;
+  let semantic_return = analyze(
+    parse_return.ast,
+    AnalyzeOptions {
+      check_syntax: SyntaxChecks::all(),
+    },
+  );
+  assert!(
+    semantic_return.diagnostics.is_empty(),
+    "scan_dependencies benchmark source should pass semantic analysis: {:#?}",
+    semantic_return.diagnostics
+  );
+  let (ast, semantic) = semantic_return.semantic.into_parts();
+  let ast = Box::leak(Box::new(ast));
+  // SAFETY: Benchmark iterations only read handles from this retained AST and never mutate it.
+  let ast = unsafe { ast.ast() };
+  let comments = Box::leak(Box::new(RspackComments::from_ast(ast)));
+  let semantic = Box::leak(Box::new(semantic));
+  let program = ast.root_program();
 
   let mut semicolons = FxHashSet::default();
-  remove_paren(&mut program, allocator, Some(comments));
-  let program = Box::leak(Box::new(program));
-  let semantic = Box::leak(Box::new(resolver(program)));
-  program.visit_with(&mut InsertedSemicolons::new(&mut semicolons, &tokens));
+  let scan_diagnostics = AstScanner::new(&mut semicolons, &tokens).scan(ast);
+  assert!(
+    scan_diagnostics.is_empty(),
+    "scan_dependencies benchmark source should pass AST scanning: {scan_diagnostics:#?}"
+  );
 
   PreparedScanDependenciesProgram {
     parsed_ast: ParsedJavaScriptAst {
-      allocator,
+      ast,
       comments,
       semantic,
       program,
@@ -239,7 +236,7 @@ fn parse_benchmark_program(
   }
 }
 
-impl PreparedScanDependenciesBenchmarkCase {
+impl PreparedScanDependenciesBenchmarkCase<'_> {
   fn build_iteration_state(&self) -> ScanDependenciesIterationState {
     ScanDependenciesIterationState {
       semicolons: self.initial_semicolons.clone(),
@@ -255,22 +252,15 @@ impl PreparedScanDependenciesBenchmarkCase {
       &self.source_text,
       &self.parsed_ast,
       &self.resource_data,
-      self.compiler_options.as_ref(),
+      self.compiler_options,
+      &Default::default(),
       &self.module_type,
       None,
       None,
       &mut iteration_state.build_meta,
       &mut iteration_state.build_info,
       self.module_identifier,
-      self.module_options.parser_options(),
-      self
-        .module_options
-        .parser_options_computed(|options| {
-          options
-            .get_javascript()
-            .map(|javascript_options| javascript_options.import_meta())
-        })
-        .expect("scan_dependencies benchmark compiler should include import_meta parser options"),
+      Some(self.parser_options),
       &mut iteration_state.semicolons,
       &mut iteration_state.parser_plugins,
       std::mem::take(&mut iteration_state.parse_meta),

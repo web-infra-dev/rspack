@@ -1,6 +1,6 @@
 use rspack_error::{Result, error};
-use rspack_hash::{HashFunction, RspackHasher};
 use rustc_hash::FxHashSet;
+use xxhash_rust::xxh64::xxh64;
 
 pub(crate) const FULL_IDENTIFIER_LENGTH: usize = 11;
 pub(crate) const FULL_LOWERCASE_ALPHANUMERIC_LENGTH: usize = 13;
@@ -29,20 +29,15 @@ pub(crate) fn validate_min_length(
   Ok(())
 }
 
-pub(crate) fn hash_identifier(identifier: &str) -> [u8; FULL_IDENTIFIER_LENGTH] {
-  encode_identifier_hash(hash(identifier))
+pub(crate) fn hash_identifier(identifier: &str, salt: u32) -> [u8; FULL_IDENTIFIER_LENGTH] {
+  encode_identifier_hash(xxh64(identifier.as_bytes(), u64::from(salt)))
 }
 
 pub(crate) fn hash_lowercase_alphanumeric(
   identifier: &str,
+  salt: u32,
 ) -> [u8; FULL_LOWERCASE_ALPHANUMERIC_LENGTH] {
-  encode_lowercase_alphanumeric_hash(hash(identifier))
-}
-
-fn hash(identifier: &str) -> u64 {
-  let mut hasher = RspackHasher::new(&HashFunction::Xxhash64);
-  hasher.write(identifier.as_bytes());
-  hasher.finish()
+  encode_lowercase_alphanumeric_hash(xxh64(identifier.as_bytes(), u64::from(salt)))
 }
 
 fn encode_identifier_hash(mut hash: u64) -> [u8; FULL_IDENTIFIER_LENGTH] {
@@ -69,9 +64,12 @@ fn encode_lowercase_alphanumeric_hash(mut hash: u64) -> [u8; FULL_LOWERCASE_ALPH
   identifier
 }
 
+pub(crate) const MAX_REHASH_ATTEMPTS: usize = 1024;
+
 pub(crate) struct CompactHashedIdAssigner {
   min_length: usize,
   used_ids: FxHashSet<String>,
+  used_hashes: FxHashSet<String>,
 }
 
 impl CompactHashedIdAssigner {
@@ -79,12 +77,33 @@ impl CompactHashedIdAssigner {
     Self {
       min_length,
       used_ids,
+      used_hashes: FxHashSet::default(),
     }
   }
 
-  pub(crate) fn assign(&mut self, hash: &[u8]) -> Option<String> {
-    // SAFETY: The hash encoders only emit ASCII characters.
-    let hash = unsafe { std::str::from_utf8_unchecked(hash) };
+  pub(crate) fn assign<const N: usize>(
+    &mut self,
+    key: &str,
+    hash: [u8; N],
+    rehash: impl Fn(&str) -> [u8; N],
+  ) -> Option<String> {
+    let mut hash = hash;
+    for salt in 1..=MAX_REHASH_ATTEMPTS {
+      // SAFETY: The hash encoders only emit ASCII characters.
+      let hash_str = unsafe { std::str::from_utf8_unchecked(&hash) };
+      // Identical keys produce identical hashes whose prefixes are all taken already.
+      // Rehash with a salt instead of spending one extra character per duplicate.
+      if self.used_hashes.insert(hash_str.to_owned())
+        && let Some(id) = self.assign_prefix(hash_str)
+      {
+        return Some(id);
+      }
+      hash = rehash(&format!("{key}\0{salt}"));
+    }
+    None
+  }
+
+  fn assign_prefix(&mut self, hash: &str) -> Option<String> {
     let id = (self.min_length..=hash.len()).find_map(|length| {
       let candidate = &hash[..length];
       if self.used_ids.contains(candidate) {

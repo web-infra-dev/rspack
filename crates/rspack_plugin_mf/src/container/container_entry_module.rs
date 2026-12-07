@@ -2,22 +2,22 @@ use std::{borrow::Cow, sync::Arc};
 
 use async_trait::async_trait;
 use rspack_cacheable::{cacheable, cacheable_dyn};
-use rspack_collections::{Identifiable, Identifier};
+use rspack_collections::Identifier;
 use rspack_core::{
   AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, BuildInfo, BuildMeta,
   BuildMetaExportsType, ChunkGroupOptions, CodeGenerationDataItem, CodeGenerationResultBuilder,
   CodeGenerationRuntimeRequirementsWrite, Compilation, Context, DependenciesBlock,
-  DependenciesBlockData, Dependency, DependencyType, ExportsArgument, FactoryMetaStore, FreezeLock,
-  GroupOptions, LibIdentOptions, Module, ModuleCodeGenerationContext, ModuleCodeTemplate,
-  ModuleDependency, ModuleGraph, ModuleIdentifier, ModuleType, RuntimeGlobals,
-  RuntimeGlobalsRenderMode, RuntimeSpec, SourceType, StaticExportsDependency, StaticExportsSpec,
-  impl_module_meta_info, impl_source_map_config, module_update_hash,
-  rspack_sources::{BoxSource, RawStringSource, SourceExt},
+  DependenciesBlockData, Dependency, DependencyType, ExportsArgument, FactoryMetaStore,
+  GroupOptions, LibIdentOptions, Module, ModuleBuildResult, ModuleBuildResultState,
+  ModuleCodeGenerationContext, ModuleCodeTemplate, ModuleDependency, ModuleGraph, ModuleIdentifier,
+  ModuleType, NeedBuildContext, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeSpec, SourceType,
+  StaticExportsDependency, StaticExportsSpec, impl_module_state, module_update_hash,
+  rspack_sources::{RawStringSource, SourceExt},
   runtime_mode::RuntimeMode,
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHashDigest, RspackHasher};
-use rspack_util::{json_stringify_str, source_map::SourceMapKind};
+use rspack_util::json_stringify_str;
 
 use super::{
   container_exposed_dependency::ContainerExposedDependency, container_plugin::ExposeOptions,
@@ -27,18 +27,15 @@ use crate::{
   utils::{json_stringify, module_identifier_namespace, module_require_scope_name},
 };
 
-#[impl_source_map_config]
 #[cacheable]
 #[derive(Debug)]
 pub struct ContainerEntryModule {
-  dependencies_block: DependenciesBlockData,
   identifier: ModuleIdentifier,
   lib_ident: String,
   exposes: Vec<(String, ExposeOptions)>,
   share_scope: ShareScope,
   factory_meta: FactoryMetaStore,
-  build_info: FreezeLock<BuildInfo>,
-  build_meta: FreezeLock<BuildMeta>,
+  build_result: ModuleBuildResultState,
   enhanced: bool,
   request: Option<String>,
   version: Option<String>,
@@ -57,7 +54,6 @@ impl ContainerEntryModule {
     let namespace = module_identifier_namespace(runtime_mode);
     let lib_ident = format!("{namespace}/container/entry/{name}");
     Self {
-      dependencies_block: Default::default(),
       identifier: ModuleIdentifier::from(format!(
         "container entry ({}) {}",
         share_scope.key(),
@@ -67,20 +63,11 @@ impl ContainerEntryModule {
       exposes,
       share_scope,
       factory_meta: Default::default(),
-      build_info: BuildInfo {
-        strict: true,
-        top_level_declarations: Some(Default::default()),
-        ..Default::default()
-      }
-      .into(),
-      build_meta: BuildMeta::default()
-        .with_exports_type(BuildMetaExportsType::Namespace)
-        .into(),
+      build_result: Self::initial_build_result(),
       enhanced,
       request: None,
       version: None,
       dependency_type: DependencyType::ContainerEntry,
-      source_map_kind: SourceMapKind::empty(),
       name,
     }
   }
@@ -94,28 +81,30 @@ impl ContainerEntryModule {
     let namespace = module_identifier_namespace(runtime_mode);
     let lib_ident = format!("{namespace}/share/container/{name}");
     Self {
-      dependencies_block: Default::default(),
-      identifier: ModuleIdentifier::from(format!("share container entry {}@{}", &name, &version,)),
+      identifier: ModuleIdentifier::from(format!("share container entry {name}@{version}",)),
       lib_ident,
       exposes: vec![],
       share_scope: ShareScope::Multiple(vec![]),
       factory_meta: Default::default(),
-      build_info: BuildInfo {
-        strict: true,
-        top_level_declarations: Some(Default::default()),
-        ..Default::default()
-      }
-      .into(),
-      build_meta: BuildMeta::default()
-        .with_exports_type(BuildMetaExportsType::Namespace)
-        .into(),
+      build_result: Self::initial_build_result(),
       enhanced: false,
       request: Some(request),
       version: Some(version),
       dependency_type: DependencyType::ShareContainerEntry,
-      source_map_kind: SourceMapKind::empty(),
       name,
     }
+  }
+
+  fn initial_build_result() -> ModuleBuildResultState {
+    ModuleBuildResultState::new(ModuleBuildResult {
+      build_info: BuildInfo {
+        strict: true,
+        top_level_declarations: Some(Default::default()),
+        ..Default::default()
+      },
+      build_meta: BuildMeta::default().with_exports_type(BuildMetaExportsType::Namespace),
+      ..Default::default()
+    })
   }
 
   pub fn exposes(&self) -> &[(String, ExposeOptions)] {
@@ -127,28 +116,16 @@ impl ContainerEntryModule {
   }
 }
 
-impl Identifiable for ContainerEntryModule {
-  fn identifier(&self) -> Identifier {
-    self.identifier
-  }
-}
-
-impl DependenciesBlock for ContainerEntryModule {
-  fn dependencies_block(&self) -> &DependenciesBlockData {
-    &self.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    &mut self.dependencies_block
-  }
-}
-
 #[cacheable_dyn]
 #[async_trait]
 impl Module for ContainerEntryModule {
-  impl_module_meta_info!();
+  impl_module_state!();
 
-  fn size(&self, _source_type: Option<&SourceType>, _compilation: Option<&Compilation>) -> f64 {
+  fn identifier(&self) -> Identifier {
+    self.identifier
+  }
+
+  fn size(&self, _source_type: Option<&SourceType>) -> f64 {
     42.0
   }
 
@@ -164,10 +141,6 @@ impl Module for ContainerEntryModule {
     &[SourceType::JavaScript, SourceType::Expose]
   }
 
-  fn source(&self) -> Option<&BoxSource> {
-    None
-  }
-
   fn readable_identifier(&self, _context: &Context) -> Cow<'_, str> {
     if self.dependency_type == DependencyType::ShareContainerEntry {
       "share container entry".into()
@@ -178,6 +151,10 @@ impl Module for ContainerEntryModule {
 
   fn lib_ident(&self, _options: LibIdentOptions) -> Option<Cow<'_, str>> {
     Some(self.lib_ident.as_str().into())
+  }
+
+  async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {
+    Ok(context.force_build)
   }
 
   async fn build(
@@ -231,10 +208,9 @@ impl Module for ContainerEntryModule {
     // I need `name` for SharedContainer logic.
     // I will add `name` field to struct.
 
-    Ok(BoxModule::new(self).with_dependencies(
-      dependencies.into_iter().map(Into::into).collect(),
-      blocks.into_iter().map(Into::into).collect(),
-    ))
+    self.build_result.get_mut().dependencies_block =
+      DependenciesBlockData::new(dependencies, blocks);
+    Ok(BoxModule::new(self))
   }
 
   // #[tracing::instrument("ContainerEntryModule::code_generation", skip_all, fields(identifier = ?self.identifier()))]

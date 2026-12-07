@@ -11,7 +11,6 @@
 import { createRequire } from 'node:module';
 import type binding from '@rspack/binding';
 import * as liteTapable from '@rspack/lite-tapable';
-import type Watchpack from 'watchpack';
 import type { Source } from 'webpack-sources';
 import {
   createRealContentHashPluginHooksRegisters,
@@ -73,6 +72,7 @@ import { unsupported } from './util';
 import { assertNotNill } from './util/assertNotNil';
 import { checkVersion } from './util/bindingVersionCheck';
 import type {
+  ExistenceOnlyTimeEntry,
   InputFileSystem,
   IntermediateFileSystem,
   OutputFileSystem,
@@ -179,10 +179,13 @@ class Compiler {
   records: Record<string, any[]>;
   modifiedFiles?: ReadonlySet<string>;
   removedFiles?: ReadonlySet<string>;
-  fileTimestamps?: ReadonlyMap<string, FileSystemInfoEntry | 'ignore' | null>;
+  fileTimestamps?: ReadonlyMap<
+    string,
+    FileSystemInfoEntry | ExistenceOnlyTimeEntry | 'ignore' | null
+  >;
   contextTimestamps?: ReadonlyMap<
     string,
-    FileSystemInfoEntry | 'ignore' | null
+    FileSystemInfoEntry | ExistenceOnlyTimeEntry | 'ignore' | null
   >;
   fsStartTime?: number;
 
@@ -270,25 +273,6 @@ class Compiler {
       additionalPass: new liteTapable.AsyncSeriesHook([]),
     };
 
-    // Wrap hooks with a Proxy to provide helpful error messages when
-    // webpack plugins try to access hooks that don't exist in rspack
-    const availableCompilerHooks = Object.keys(this.hooks);
-    this.hooks = new Proxy(this.hooks, {
-      get(target, prop, receiver) {
-        const value = Reflect.get(target, prop, receiver);
-        if (value === undefined && typeof prop === 'string') {
-          const hooksList = availableCompilerHooks.join(', ');
-          throw new Error(
-            `Compiler.hooks.${prop} is not supported in rspack. ` +
-              `This typically happens when using webpack plugins that rely on webpack-specific hooks. ` +
-              `Consider using an rspack-compatible alternative or removing the incompatible plugin.\n\n` +
-              `Available compiler hooks: ${hooksList}`,
-          );
-        }
-        return value;
-      },
-    });
-
     const compilerRuntimeGlobals = createCompilerRuntimeGlobals(options);
     const compilerFn = function (...params: Parameters<typeof rspackFn>) {
       return rspackFn(...params);
@@ -314,7 +298,7 @@ class Compiler {
     this.context = context;
     this.cache = new Cache();
 
-    this.compilerPath = '';
+    this.compilerPath = options.name || '';
 
     this.running = false;
 
@@ -430,7 +414,7 @@ class Compiler {
   getCache(name: string): CacheFacade {
     return new CacheFacade(
       this.cache,
-      `${this.compilerPath}${name}`,
+      `${this.compilerPath}|${name}`,
       this.options.output.hashFunction as string,
     );
   }
@@ -534,7 +518,7 @@ class Compiler {
    * @returns a compiler watcher
    */
   watch(
-    watchOptions: Watchpack.WatchOptions,
+    watchOptions: WatchOptions,
     handler: liteTapable.Callback<Error, Stats>,
   ): Watching {
     if (this.running) {
@@ -710,7 +694,7 @@ class Compiler {
     compilerName: string,
     compilerIndex: number,
     outputOptions: OutputNormalized,
-    plugins: (RspackPluginInstance | Falsy)[],
+    plugins?: (RspackPluginInstance | Falsy)[],
   ): Compiler {
     const options: RspackOptionsNormalized = {
       ...this.options,
@@ -731,7 +715,11 @@ class Compiler {
     childCompiler.contextTimestamps = this.contextTimestamps;
     childCompiler.fsStartTime = this.fsStartTime;
     childCompiler.cache = this.cache;
-    childCompiler.compilerPath = `${this.compilerPath}${compilerName}|${compilerIndex}|`;
+    childCompiler.compilerPath = [
+      this.compilerPath,
+      compilerName,
+      compilerIndex,
+    ].join('|');
 
     const relativeCompilerName = makePathsRelative(
       this.context,
@@ -842,7 +830,7 @@ class Compiler {
     };
 
     this.hooks.shutdown.callAsync((err) => {
-      if (err) return instanceCallback(err);
+      if (err || this.isChild()) return instanceCallback(err);
       this.cache.shutdown(instanceCallback);
     });
   }
@@ -955,9 +943,6 @@ class Compiler {
 
     const { options } = this;
     this.#rawOptions = getRawOptions(options, this);
-    this.#rawOptions.__references = Object.fromEntries(
-      this.#ruleSet.builtinReferences.entries(),
-    );
 
     this.#rawOptions.__virtual_files =
       VirtualModulesPlugin.__internal__take_virtual_files(this);
@@ -1072,7 +1057,10 @@ class Compiler {
         kinds.push(registerKind);
       }
     }
-    if (this.#nonSkippableRegisters.join() !== kinds.join()) {
+    if (
+      this.#nonSkippableRegisters.length !== kinds.length ||
+      this.#nonSkippableRegisters.some((kind, index) => kind !== kinds[index])
+    ) {
       this.#getInstance((_error, instance) => {
         instance!.setNonSkippableRegisters(kinds);
         this.#nonSkippableRegisters = kinds;

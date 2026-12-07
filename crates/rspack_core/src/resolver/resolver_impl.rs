@@ -5,6 +5,7 @@ use std::{
   sync::Arc,
 };
 
+use futures::future::BoxFuture;
 use parking_lot::RwLock;
 use rspack_cacheable::cacheable;
 use rspack_error::{Error, Severity, cyan, yellow};
@@ -86,6 +87,24 @@ impl ResolveInnerOptions<'_> {
   pub fn modules(&self) -> impl Iterator<Item = &String> {
     match self {
       Self::RspackResolver(options) => options.modules.iter(),
+    }
+  }
+
+  /// Whether a `resolve.alias` key applies to `request`, using the resolver's
+  /// matching rules: `key$` matches exactly, other keys match `key` or `key/...`.
+  pub fn has_alias_for(&self, request: &str) -> bool {
+    match self {
+      Self::RspackResolver(options) => {
+        options
+          .alias
+          .iter()
+          .any(|(key, _)| match key.strip_suffix('$') {
+            Some(key) => request == key,
+            None => request
+              .strip_prefix(key.as_str())
+              .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\'])),
+          })
+      }
     }
   }
 }
@@ -180,7 +199,7 @@ impl Resolver {
         fragment: r.fragment().unwrap_or_default().to_string(),
         description_data: r
           .package_json()
-          .map(|d| DescriptionData::new(d.directory().to_path_buf(), Arc::clone(d.raw_json()))),
+          .map(|d| DescriptionData::from_package_json(d)),
       })),
       Err(rspack_resolver::ResolveError::Ignored(_)) => Ok(ResolveResult::Ignored),
       Err(error) => Err(ResolveInnerError::RspackResolver(error)),
@@ -211,7 +230,7 @@ impl Resolver {
         fragment: r.fragment().unwrap_or_default().to_string(),
         description_data: r
           .package_json()
-          .map(|d| DescriptionData::new(d.directory().to_path_buf(), Arc::clone(d.raw_json()))),
+          .map(|d| DescriptionData::from_package_json(d)),
       })),
       Err(rspack_resolver::ResolveError::Ignored(_)) => Ok(ResolveResult::Ignored),
       Err(error) => Err(ResolveInnerError::RspackResolver(error)),
@@ -220,25 +239,30 @@ impl Resolver {
   }
 
   /// Resolve a specifier to a given path.
-  pub async fn resolve_with_context(
-    &self,
-    path: &Path,
-    request: &str,
-  ) -> (
-    Result<ResolveResult, ResolveInnerError>,
-    ResolveDependencies,
-  ) {
-    let cache = self.cache.read().clone();
-    match cache {
-      Some(cache) => {
-        cache
-          .use_cache(self.options_key, path, request, || {
-            self.resolve_with_context_impl(path, request)
-          })
-          .await
+  pub fn resolve_with_context<'a>(
+    &'a self,
+    path: &'a Path,
+    request: &'a str,
+  ) -> BoxFuture<
+    'a,
+    (
+      Result<ResolveResult, ResolveInnerError>,
+      ResolveDependencies,
+    ),
+  > {
+    Box::pin(async move {
+      let cache = self.cache.read().clone();
+      match cache {
+        Some(cache) => {
+          cache
+            .use_cache(self.options_key, path, request, || {
+              self.resolve_with_context_impl(path, request)
+            })
+            .await
+        }
+        None => self.resolve_with_context_impl(path, request).await,
       }
-      None => self.resolve_with_context_impl(path, request).await,
-    }
+    })
   }
 
   pub fn inner_fs(&self) -> Arc<dyn ReadableFileSystem> {
@@ -467,13 +491,8 @@ fn map_resolver_error(is_recursion: bool, args: &ResolveArgs<'_>) -> Error {
     args
       .span
       .as_ref()
-      .map(|span| span.start as usize)
-      .unwrap_or_default(),
-    args
-      .span
-      .as_ref()
-      .map(|span| span.end as usize)
-      .unwrap_or_default(),
+      .map_or_default(|span| span.start as usize),
+    args.span.as_ref().map_or_default(|span| span.end as usize),
     "Module not found".to_string(),
     message,
   );

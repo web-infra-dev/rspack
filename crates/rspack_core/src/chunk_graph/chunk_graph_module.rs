@@ -15,8 +15,9 @@ use ustr::Ustr;
 
 use crate::{
   AsyncDependenciesBlockIdentifier, ChunkByUkey, ChunkGraph, ChunkGroup, ChunkGroupByUkey,
-  ChunkGroupUkey, ChunkUkey, Compilation, Module, ModuleGraph, ModuleIdentifier, ModuleIdsArtifact,
-  RuntimeGlobals, RuntimeSpec, RuntimeSpecMap, RuntimeSpecSet, for_each_runtime, get_runtime_key,
+  ChunkGroupUkey, ChunkUkey, Compilation, ExternalModule, Module, ModuleGraph, ModuleIdentifier,
+  ModuleIdsArtifact, RuntimeGlobals, RuntimeSpec, RuntimeSpecMap, RuntimeSpecSet, for_each_runtime,
+  get_runtime_key,
 };
 
 pub type ModuleIdMap<V> =
@@ -71,6 +72,10 @@ impl ModuleId {
 
   pub fn as_str(&self) -> &str {
     self.0.as_str()
+  }
+
+  pub fn precomputed_hash(&self) -> u64 {
+    self.0.precomputed_hash()
   }
 }
 
@@ -147,16 +152,6 @@ impl ChunkGraph {
   ) -> bool {
     let chunk_graph_chunk = self.expect_chunk_graph_chunk(&chunk_ukey);
     chunk_graph_chunk.modules.contains(module_identifier)
-  }
-
-  pub fn is_any_module_in_chunk<'a>(
-    &self,
-    mut module_identifiers: impl Iterator<Item = &'a ModuleIdentifier>,
-    chunk_ukey: ChunkUkey,
-  ) -> bool {
-    let chunk_graph_chunk = self.expect_chunk_graph_chunk(&chunk_ukey);
-    module_identifiers
-      .any(|module_identifier| chunk_graph_chunk.modules.contains(module_identifier))
   }
 
   pub(crate) fn expect_chunk_graph_module_mut(
@@ -366,7 +361,7 @@ impl ChunkGraph {
         );
         let is_commonjs_external = mg
           .module_by_identifier(module_identifier)
-          .and_then(|module| module.as_external_module())
+          .and_then(|module| module.downcast_ref::<ExternalModule>())
           .is_some_and(|external| {
             crate::CommonJsExternalRequireKind::from_external_type(external.resolve_external_type())
               .is_some()

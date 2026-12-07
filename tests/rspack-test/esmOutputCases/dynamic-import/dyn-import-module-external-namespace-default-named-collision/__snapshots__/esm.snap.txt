@@ -15,7 +15,7 @@ it('should keep named reexports distinct from default imports in module-external
 	expect(b.shared).toBe('b')
 	expect(b.namedFoo).toBe('named-foo')
 	expect(b.namedFoo).not.toBe('default-foo')
-})
+});
 
 export {};
 
@@ -47,10 +47,7 @@ __webpack_require__.o = (obj, prop) => (Object.prototype.hasOwnProperty.call(obj
 (() => {
 // define __esModule on exports
 __webpack_require__.r = (exports) => {
-	if(typeof Symbol !== 'undefined' && Symbol.toStringTag) {
-		Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' });
-	}
-	Object.defineProperty(exports, '__esModule', { value: true });
+	Object.defineProperties(exports, { [Symbol.toStringTag]: { value: 'Module' }, __esModule: { value: true } });
 };
 })();
 
@@ -93,7 +90,7 @@ const shared = 'a'
 // ./b.js
 
 
-const b_shared = 'b'
+const b_shared = 'b';
 
 
 

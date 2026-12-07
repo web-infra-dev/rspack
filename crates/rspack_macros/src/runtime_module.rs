@@ -102,28 +102,16 @@ pub fn impl_runtime_module(
       }
     }
 
-    impl #impl_generics rspack_collections::Identifiable for #name #ty_generics #where_clause {
-      fn identifier(&self) -> rspack_collections::Identifier {
-        use rspack_core::NamedRuntimeModule;
-        self.name()
-      }
-    }
-
-    impl #impl_generics ::rspack_core::DependenciesBlock for #name #ty_generics #where_clause {
-      fn dependencies_block(&self) -> &::rspack_core::DependenciesBlockData {
-        unreachable!()
-      }
-
-      fn dependencies_block_mut(&mut self) -> &mut ::rspack_core::DependenciesBlockData {
-        unreachable!()
-      }
-    }
-
     #runtime_module_variable_provider
 
     #[rspack_cacheable::cacheable_dyn]
     #[async_trait::async_trait]
     impl #impl_generics ::rspack_core::Module for #name #ty_generics #where_clause {
+      fn identifier(&self) -> ::rspack_core::ModuleIdentifier {
+        use rspack_core::NamedRuntimeModule;
+        self.name()
+      }
+
       fn module_type(&self) -> &::rspack_core::ModuleType {
         &::rspack_core::ModuleType::Runtime
       }
@@ -134,8 +122,7 @@ pub fn impl_runtime_module(
 
       fn size(
         &self,
-        _source_type: Option<&::rspack_core::SourceType>,
-        _compilation: Option<&::rspack_core::Compilation>,
+        _source_type: Option<&::rspack_core::SourceType>
       ) -> f64 {
         self.common.size()
       }
@@ -145,39 +132,17 @@ pub fn impl_runtime_module(
         self.name().as_str().into()
       }
 
-      fn source(&self) -> Option<&::rspack_core::rspack_sources::BoxSource> {
-        None
-      }
-
       fn factory_meta(&self) -> Option<::std::sync::Arc<::rspack_core::FactoryMeta>> {
         None
       }
 
       fn set_factory_meta(&self, v: ::rspack_core::FactoryMeta) {}
 
-      fn reset_for_compilation(&self, _: Option<::std::sync::Arc<::rspack_core::FactoryMeta>>) {}
-
-      fn build_info(&self) -> ::rspack_core::FreezeReadGuard<'_, ::rspack_core::BuildInfo> {
+      fn build_result(&self) -> &::rspack_core::ModuleBuildResultState {
         unreachable!()
       }
 
-      fn freeze_build_info(&self) {
-        unreachable!()
-      }
-
-      fn extend_build_assets(&self, _: ::rspack_core::CompilationAssets) {
-        unreachable!()
-      }
-
-      fn build_info_mut(&mut self) -> &mut ::rspack_core::BuildInfo {
-        unreachable!()
-      }
-
-      fn build_meta(&self) -> ::rspack_core::FreezeReadGuard<'_, ::rspack_core::BuildMeta> {
-        unreachable!()
-      }
-
-      fn freeze_build_meta(&self) -> &::rspack_core::SharedBuildMeta {
+      fn build_result_mut(&mut self) -> &mut ::rspack_core::ModuleBuildResultState {
         unreachable!()
       }
 
@@ -191,9 +156,9 @@ pub fn impl_runtime_module(
       async fn get_runtime_hash(
         &self,
         compilation: &::rspack_core::Compilation,
-        runtime: Option<&::rspack_core::RuntimeSpec>,
+        _runtime: Option<&::rspack_core::RuntimeSpec>,
       ) -> rspack_error::Result<::rspack_hash::RspackHashDigest> {
-        ::rspack_core::runtime_module_get_runtime_hash(self, &self.common, compilation, runtime).await
+        ::rspack_core::runtime_module_get_runtime_hash(self, &self.common, compilation).await
       }
 
       async fn build(

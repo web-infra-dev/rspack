@@ -1,8 +1,8 @@
 use derive_more::Debug;
 use rspack_collections::IdentifierSet;
 use rspack_core::{
-  Compilation, DependencyId, Module, ModuleGraph, ModuleIdentifier, RscMeta, RscModuleType,
-  RuntimeSpec, module_declared_side_effect_free,
+  Compilation, DependencyId, Module, ModuleGraph, ModuleIdentifier, NormalModule, RscMeta,
+  RscModuleType, RuntimeSpec, module_declared_side_effect_free,
 };
 use rspack_intern::{Atom, IndexAtomMap, IndexAtomSet};
 use rspack_plugin_javascript::dependency::{
@@ -54,34 +54,43 @@ pub struct ComponentInfo {
   pub action_imports: Vec<(String, Vec<ActionIdNamePair>)>,
 }
 
-pub fn collect_component_info_from_entry_dependency(
+/// Collects component info from every dependency of an entry.
+///
+/// An entry can have more than one module, e.g. `entry: { main: ['./polyfill.js', './entry.js'] }`
+/// or modules added by Rsbuild's `source.preEntry`. Client components, server actions and CSS
+/// reachable from any of them belong to the entry, so all of them are traversed with shared
+/// visited sets.
+pub fn collect_component_info_from_entry_dependencies<'a>(
   compilation: &Compilation,
   runtime: &RuntimeSpec,
-  dependency_id: &DependencyId,
+  dependency_ids: impl IntoIterator<Item = &'a DependencyId>,
 ) -> ComponentInfo {
   let module_graph = compilation.get_module_graph();
-  let Some(resolved_module) = module_graph
-    .get_resolved_module(dependency_id)
-    .and_then(|identifier| compilation.module_by_identifier(identifier))
-  else {
-    return ComponentInfo::default();
-  };
 
   let mut component_info = ComponentInfo::default();
   let mut visited_client_modules = IdentifierSet::default();
   let mut visited_server_components = VisitedServerComponents::default();
 
-  traverse_module(
-    compilation,
-    runtime,
-    resolved_module.as_ref(),
-    &[],
-    None,
-    false,
-    &mut visited_client_modules,
-    &mut visited_server_components,
-    &mut component_info,
-  );
+  for dependency_id in dependency_ids {
+    let Some(resolved_module) = module_graph
+      .get_resolved_module(dependency_id)
+      .and_then(|identifier| compilation.module_by_identifier(identifier))
+    else {
+      continue;
+    };
+
+    traverse_module(
+      compilation,
+      runtime,
+      resolved_module.as_ref(),
+      &[],
+      None,
+      false,
+      &mut visited_client_modules,
+      &mut visited_server_components,
+      &mut component_info,
+    );
+  }
 
   component_info
 }
@@ -422,24 +431,19 @@ fn add_client_import(
 }
 
 // Gives { id: name } record of actions from the build info.
-fn get_actions_from_build_info(
-  module: &dyn Module,
-) -> Option<rspack_core::FreezeReadGuard<'_, IndexAtomMap<Atom>>> {
-  let rsc = get_module_rsc_information(module)?;
-  Some(rsc.map(|rsc| &rsc.action_ids))
+fn get_actions_from_build_info(module: &dyn Module) -> Option<&IndexAtomMap<Atom>> {
+  Some(&get_module_rsc_information(module)?.action_ids)
 }
 
-fn get_module_rsc_information(
-  module: &dyn Module,
-) -> Option<rspack_core::FreezeReadGuard<'_, RscMeta>> {
-  module.build_info().try_map(|info| info.rsc.as_deref())
+fn get_module_rsc_information(module: &dyn Module) -> Option<&RscMeta> {
+  module.build_info().rsc.as_deref()
 }
 
 fn is_client_component_entry_module(module: &dyn Module) -> bool {
   let rsc = get_module_rsc_information(module);
   let has_client_directive = matches!(rsc, Some(rsc) if rsc.module_type == RscModuleType::Client);
   let is_action_layer_entry = is_action_client_layer_module(module);
-  let is_image = if let Some(module) = module.as_normal_module() {
+  let is_image = if let Some(module) = module.downcast_ref::<NormalModule>() {
     IMAGE_REGEX.is_match(module.resource_resolved_data().resource())
   } else {
     false
@@ -464,8 +468,7 @@ fn get_assumed_source_type<'a>(module: &dyn Module, source_type: &'a str) -> &'a
   let is_cjs = rsc.as_ref().is_some_and(|rsc| rsc.is_cjs);
   let client_refs: &[Wtf8Atom] = rsc
     .as_ref()
-    .map(|rsc| rsc.client_refs.as_slice())
-    .unwrap_or_default();
+    .map_or_default(|rsc| rsc.client_refs.as_slice());
 
   // It's tricky to detect the type of a client boundary, but we should always
   // use the `module` type when we can, to support `export *` and `export from`

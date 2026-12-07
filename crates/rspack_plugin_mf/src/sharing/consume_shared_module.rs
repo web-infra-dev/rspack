@@ -2,18 +2,18 @@ use std::{borrow::Cow, sync::Arc};
 
 use async_trait::async_trait;
 use rspack_cacheable::{cacheable, cacheable_dyn, with::Unsupported};
-use rspack_collections::{Identifiable, Identifier};
+use rspack_collections::Identifier;
 use rspack_core::{
-  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, BuildInfo, BuildMeta,
-  CodeGenerationResultBuilder, Compilation, Context, DependenciesBlock, DependenciesBlockData,
-  ExportsType, FactoryMetaStore, FreezeLock, LibIdentOptions, Module, ModuleCodeGenerationContext,
-  ModuleGraph, ModuleIdentifier, ModuleType, RuntimeGlobals, RuntimeSpec, SourceType,
-  impl_module_meta_info, impl_source_map_config, module_update_hash, rspack_sources::BoxSource,
+  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, CodeGenerationResultBuilder,
+  Compilation, CompilerOptions, Context, DependenciesBlock, DependenciesBlockData, Etag,
+  ExportsType, FactoryMetaStore, LibIdentOptions, Module, ModuleBuildResultState,
+  ModuleCodeGenerationContext, ModuleGraph, ModuleIdentifier, ModuleType, NeedBuildContext,
+  RuntimeGlobals, RuntimeSpec, SourceType, impl_module_state, module_update_hash,
   runtime_mode::RuntimeMode,
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
-use rspack_util::{json_stringify, json_stringify_str, source_map::SourceMapKind};
+use rspack_util::{json_stringify, json_stringify_str};
 
 use super::{
   consume_shared_fallback_dependency::ConsumeSharedFallbackDependency,
@@ -21,20 +21,19 @@ use super::{
 };
 use crate::{ConsumeOptions, ShareScope, utils::module_identifier_namespace};
 
-#[impl_source_map_config]
 #[cacheable]
 #[derive(Debug)]
 pub struct ConsumeSharedModule {
   #[cacheable(with=Unsupported)]
-  dependencies_block: DependenciesBlockData,
+  build_result: ModuleBuildResultState,
   identifier: ModuleIdentifier,
   lib_ident: String,
   readable_identifier: String,
   context: Context,
   options: ConsumeOptions,
+  // Preserve the original configuration key when a prefix share is expanded.
+  configured_share_key: Option<String>,
   factory_meta: FactoryMetaStore,
-  build_info: FreezeLock<BuildInfo>,
-  build_meta: FreezeLock<BuildMeta>,
 }
 
 impl ConsumeSharedModule {
@@ -42,13 +41,28 @@ impl ConsumeSharedModule {
     &self.options.share_scope
   }
 
+  pub(crate) fn options(&self) -> &ConsumeOptions {
+    &self.options
+  }
+
+  pub(crate) fn configured_share_key(&self) -> &str {
+    self
+      .configured_share_key
+      .as_deref()
+      .unwrap_or(&self.options.share_key)
+  }
+
+  pub(crate) fn set_configured_share_key(&mut self, key: String) {
+    self.configured_share_key = Some(key);
+  }
+
   pub fn new(context: Context, options: ConsumeOptions, runtime_mode: RuntimeMode) -> Self {
     let scopes_key = options.share_scope.key();
     let namespace = module_identifier_namespace(runtime_mode);
     let identifier = format!(
       "consume shared module ({}) {}@{}{}{}{}{}",
-      &scopes_key,
-      &options.share_key,
+      scopes_key,
+      options.share_key,
       options
         .required_version
         .as_ref()
@@ -66,8 +80,7 @@ impl ConsumeSharedModule {
       options
         .import_resolved
         .as_ref()
-        .map(|f| format!(" (fallback: {f})"))
-        .unwrap_or_default(),
+        .map_or_default(|f| format!(" (fallback: {f})")),
       if options.eager {
         " (eager)"
       } else {
@@ -75,51 +88,33 @@ impl ConsumeSharedModule {
       },
     );
     Self {
-      dependencies_block: Default::default(),
+      build_result: ModuleBuildResultState::default(),
       identifier: ModuleIdentifier::from(identifier.as_ref()),
       lib_ident: format!(
         "{namespace}/sharing/consume/{}/{}{}",
-        &scopes_key,
-        &options.share_key,
-        options
-          .import
-          .as_ref()
-          .map(|r| format!("/{r}"))
-          .unwrap_or_default()
+        scopes_key,
+        options.share_key,
+        options.import.as_ref().map_or_default(|r| format!("/{r}"))
       ),
       readable_identifier: identifier,
       context,
       options,
+      configured_share_key: None,
       factory_meta: Default::default(),
-      build_info: Default::default(),
-      build_meta: Default::default(),
-      source_map_kind: SourceMapKind::empty(),
     }
-  }
-}
-
-impl Identifiable for ConsumeSharedModule {
-  fn identifier(&self) -> Identifier {
-    self.identifier
-  }
-}
-
-impl DependenciesBlock for ConsumeSharedModule {
-  fn dependencies_block(&self) -> &DependenciesBlockData {
-    &self.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    &mut self.dependencies_block
   }
 }
 
 #[cacheable_dyn]
 #[async_trait]
 impl Module for ConsumeSharedModule {
-  impl_module_meta_info!();
+  impl_module_state!();
 
-  fn size(&self, _source_type: Option<&SourceType>, _compilation: Option<&Compilation>) -> f64 {
+  fn identifier(&self) -> Identifier {
+    self.identifier
+  }
+
+  fn size(&self, _source_type: Option<&SourceType>) -> f64 {
     42.0
   }
 
@@ -131,10 +126,6 @@ impl Module for ConsumeSharedModule {
     &[SourceType::ConsumeShared]
   }
 
-  fn source(&self) -> Option<&BoxSource> {
-    None
-  }
-
   fn readable_identifier(&self, _context: &Context) -> Cow<'_, str> {
     self.readable_identifier.as_str().into()
   }
@@ -143,8 +134,8 @@ impl Module for ConsumeSharedModule {
     Some(self.lib_ident.as_str().into())
   }
 
-  fn get_context(&self) -> Option<Box<Context>> {
-    Some(Box::new(self.context.clone()))
+  fn get_context(&self) -> Option<&Context> {
+    Some(&self.context)
   }
 
   fn get_exports_type(
@@ -181,6 +172,14 @@ impl Module for ConsumeSharedModule {
     )
   }
 
+  fn build_cache_etag(&self, _options: &CompilerOptions) -> Option<Etag> {
+    self.options.import.as_deref().map(Etag::from)
+  }
+
+  async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {
+    Ok(context.force_build)
+  }
+
   async fn build(
     mut self: Box<Self>,
     _build_context: Arc<BuildContext>,
@@ -198,10 +197,9 @@ impl Module for ConsumeSharedModule {
       }
     }
 
-    Ok(BoxModule::new(self).with_dependencies(
-      dependencies.into_iter().map(Into::into).collect(),
-      blocks.into_iter().map(Into::into).collect(),
-    ))
+    self.build_result.get_mut().dependencies_block =
+      DependenciesBlockData::new(dependencies, blocks);
+    Ok(BoxModule::new(self))
   }
 
   // #[tracing::instrument("ConsumeSharedModule::code_generation", skip_all, fields(identifier = ?self.identifier()))]

@@ -1,4 +1,4 @@
-#![feature(box_patterns)]
+#![feature(deref_patterns)]
 
 mod collect_ts_info;
 mod isolated_dts;
@@ -7,19 +7,18 @@ mod plugin;
 mod rsc_transforms;
 mod transformer;
 
-use std::{cell::RefCell, default::Default, path::Path, rc::Rc, sync::Arc};
+use std::{borrow::Cow, cell::RefCell, default::Default, path::Path, rc::Rc, sync::Arc};
 
 use isolated_dts::{handle_isolated_dts_diagnostics, set_build_info};
 use options::SwcCompilerOptionsWithAdditional;
 pub use options::SwcLoaderJsOptions;
 pub use plugin::SwcLoaderPlugin;
-use rspack_cacheable::{cacheable, cacheable_dyn};
+use rspack_cacheable::{cacheable, cacheable_dyn, with::AsInterned};
 use rspack_core::{COLLECTED_TYPESCRIPT_INFO_PARSE_META_KEY, Mode, Module, RscMeta, RunnerContext};
 use rspack_error::{Diagnostic, Error, Result, SerdeResultToRspackResultExt};
+use rspack_hash::RspackHasher;
 use rspack_javascript_compiler::{JavaScriptCompiler, TransformOutput};
 use rspack_loader_runner::{Identifier, Loader, LoaderContext};
-#[cfg(allocative)]
-use rspack_util::allocative;
 pub use rspack_workspace::rspack_swc_core_version;
 use sugar_path::SugarPath;
 use swc_config::{merge::Merge, types::MergingOption};
@@ -36,35 +35,38 @@ use crate::{
 
 #[cacheable]
 #[derive(Debug)]
-#[cfg_attr(allocative, derive(allocative::Allocative))]
 pub struct SwcLoader {
-  identifier: Identifier,
-  #[cfg_attr(allocative, allocative(skip))]
-  options_with_additional: SwcCompilerOptionsWithAdditional,
+  request: Identifier,
+  #[cacheable(with=AsInterned)]
+  options_with_additional: Arc<SwcCompilerOptionsWithAdditional>,
 }
 
 impl SwcLoader {
   pub fn new(raw_options: &str) -> Result<Self, serde_json::Error> {
     Ok(Self {
-      identifier: SWC_LOADER_IDENTIFIER.into(),
-      options_with_additional: raw_options.try_into()?,
+      request: SWC_LOADER_REQUEST.into(),
+      options_with_additional: Arc::new(raw_options.try_into()?),
     })
   }
 
   /// Panics:
-  /// Panics if `identifier` passed in is not starting with `builtin:swc-loader`.
-  pub fn with_identifier(mut self, identifier: Identifier) -> Self {
-    assert!(identifier.starts_with(SWC_LOADER_IDENTIFIER));
-    self.identifier = identifier;
+  /// Panics if `request` passed in is not starting with `builtin:swc-loader`.
+  pub fn with_request(mut self, request: Identifier) -> Self {
+    assert!(request.starts_with(SWC_LOADER_REQUEST));
+    self.request = request;
     self
   }
 
   fn loader_impl(&self, loader_context: &mut LoaderContext<RunnerContext>) -> Result<()> {
     let resource_path = loader_context
       .resource_path()
-      .map(|p| p.to_path_buf())
-      .unwrap_or_default();
-    loader_context.context.module.build_info_mut().isolated_dts = None;
+      .map_or_default(|p| p.to_path_buf());
+    loader_context
+      .context
+      .module
+      .build_result_mut()
+      .build_info_mut()
+      .isolated_dts = None;
     let Some(content) = loader_context.take_content() else {
       return Ok(());
     };
@@ -103,10 +105,13 @@ impl SwcLoader {
       swc_options.source_file_name = Some(resource_path.as_str().to_string());
 
       if swc_options.config.jsc.target.is_some() && swc_options.config.env.is_some() {
-        loader_context.emit_diagnostic(Diagnostic::warn(
-          SWC_LOADER_IDENTIFIER.to_string(),
-          "`env` and `jsc.target` cannot be used together".to_string(),
-        ));
+        loader_context.emit_diagnostic(
+          Diagnostic::warn(
+            SWC_LOADER_REQUEST.to_string(),
+            "`env` and `jsc.target` cannot be set together. Remove one of them.".into(),
+          )
+          .with_title(SWC_LOADER_REQUEST),
+        );
       }
 
       #[cfg(feature = "plugin")]
@@ -239,14 +244,21 @@ impl SwcLoader {
     )?;
 
     for diagnostic in diagnostics {
-      loader_context.emit_diagnostic(Error::warning(diagnostic).into());
+      loader_context.emit_diagnostic(
+        Diagnostic::from(Error::warning(format!("\n{}", diagnostic.trim_end())))
+          .with_title(SWC_LOADER_REQUEST),
+      );
     }
 
     if let Some(isolated_dts) = isolated_dts? {
       handle_isolated_dts_diagnostics(isolated_dts.diagnostics)?;
 
       set_build_info(
-        loader_context.context.module.build_info_mut(),
+        loader_context
+          .context
+          .module
+          .build_result_mut()
+          .build_info_mut(),
         resource_path.as_path(),
         loader_context.context.options.context.as_path(),
         isolated_dts.code,
@@ -256,7 +268,7 @@ impl SwcLoader {
 
     if let Some(rsc) = rsc_meta.borrow_mut().take() {
       let module = &mut loader_context.context.module;
-      module.build_info_mut().rsc = Some(Box::new(rsc));
+      module.build_result_mut().build_info_mut().rsc = Some(Box::new(rsc));
       if let Some(code) = to_server_entry(module)? {
         loader_context.finish_with(code);
         return Ok(());
@@ -279,7 +291,7 @@ impl SwcLoader {
           .sources()
           .iter()
           .map(|source| {
-            let source_path = Path::new(source.as_ref());
+            let source_path = Path::new(source.as_str());
             if source_path.is_relative() {
               source_path
                 .absolutize_with(resource_dir.as_std_path())
@@ -305,13 +317,19 @@ impl SwcLoader {
   }
 }
 
-pub const SWC_LOADER_IDENTIFIER: &str = "builtin:swc-loader";
+pub const SWC_LOADER_REQUEST: &str = "builtin:swc-loader";
 
 #[cacheable_dyn]
 #[async_trait::async_trait]
 impl Loader<RunnerContext> for SwcLoader {
-  fn identifier(&self) -> Identifier {
-    self.identifier
+  fn request(&self) -> Cow<'_, str> {
+    Cow::Borrowed(self.request.as_str())
+  }
+
+  fn etag(&self, context: &RunnerContext, hasher: &mut RspackHasher) {
+    rspack_hash::rspack_hash_object!(hasher, {
+      "source_map_kind" => context.source_map_kind.bits(),
+    });
   }
 
   #[tracing::instrument("loader:builtin-swc", skip_all, fields(

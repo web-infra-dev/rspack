@@ -77,12 +77,12 @@ Preserve these contracts:
    arbitrary bytes; text-oriented rope composition may use lossy UTF-8.
 6. **Line-only maps are a separate mode.** They retain at most the useful mapping for each generated
    line and omit names. Do not build a full map and discard columns afterward.
-7. **Generated-only content is valid.** The common map builder returns `None` when encoded mappings
-   are empty; this says nothing about whether content exists.
-8. **Borrowed `'static` views must retain their owner.** The lifetime extensions in `SourceMap`,
-   `CachedSource`, and `SourceContentLines` depend on explicit owner relationships.
-9. **`Source` remains `Send + Sync`; `ObjectPool` does not.** Use one scratch pool per worker or
-   thread, never one shared pool behind a global lock.
+7. **Generated-only content is valid.** When `Source::mapped()` returns `false`, a caller
+   can skip map generation because the result is always `None`. Streamed chunks must still advance the
+   generated position when the source is composed with mapped content.
+8. **Borrowed `'static` views must retain their owner.** The lifetime extensions in
+   `CachedSource` and `SourceContentLines` depend on explicit owner relationships.
+9. **`Source` remains `Send + Sync`.** Temporary UTF-16 indices are local to each mapping stream.
 10. **Hashing and equality describe the canonical source graph, not rendered output.**
     Persistent-cache restoration must reconstruct the same graph, including intentional
     normalization and transparent wrappers.
@@ -100,16 +100,15 @@ Despite its historical name:
 pub type BoxSource = Arc<dyn Source>;
 ```
 
-| Method                      | Use                                       | Cost expectations                           |
-| --------------------------- | ----------------------------------------- | ------------------------------------------- |
-| `source()`                  | text/binary value                         | borrowed for leaves; may flatten composites |
-| `rope(on_chunk)`            | incremental text spans                    | preserve borrowing; text-oriented           |
-| `buffer()`                  | exact bytes                               | preferred for binary data                   |
-| `size()`                    | output byte length                        | must match buffer/writer length             |
-| `map(pool, options)`        | map borrowing from `self`                 | direct borrow or one streamed rebuild       |
-| `map_static(pool, options)` | map that outlives the local source borrow | retains an `Arc` owner                      |
-| `update_hash()`             | structural hash                           | cached by `CachedSource`                    |
-| `to_writer()`               | incremental byte output                   | preferred for emission                      |
+| Method           | Use                     | Cost expectations                             |
+| ---------------- | ----------------------- | --------------------------------------------- |
+| `source()`       | text/binary value       | borrowed for leaves; may flatten composites   |
+| `rope(on_chunk)` | incremental text spans  | preserve borrowing; text-oriented             |
+| `buffer()`       | exact bytes             | preferred for binary data                     |
+| `size()`         | output byte length      | must match buffer/writer length               |
+| `map(options)`   | independently owned map | share an existing map or one streamed rebuild |
+| `update_hash()`  | structural hash         | cached by `CachedSource`                      |
+| `to_writer()`    | incremental byte output | preferred for emission                        |
 
 For every implementation:
 
@@ -143,7 +142,7 @@ only mapping metadata is needed, and a mapping can have no original location.
 mutability. `get_map` sets it to `true`. `ReplaceSource` requests `false` because it must split
 actual spans.
 
-A bare `SourceMapSource` without an inner map directly borrows its supplied map and therefore does
+A bare `SourceMapSource` without an inner map shares its supplied map and therefore does
 not normalize it for `columns: false`. Wrapping or combining it forces the specialized streaming
 paths.
 
@@ -190,17 +189,52 @@ calculation handle.
 - known non-ASCII and unknown use `simd_utf16_len` directly; its ASCII fast path avoids a separate scan;
 - a subspan of known non-ASCII becomes unknown because the slice may be ASCII-only.
 
-`WithUtf16` converts UTF-16 columns back to valid UTF-8 byte boundaries. It builds a pooled byte
-index only for non-ASCII lines; four-byte scalars occupy two UTF-16 columns.
+`LineIndex` scans a whole source once. A known-ASCII `TextSpan` uses a newline-only scan;
+otherwise SSE2 or NEON finds newlines in ASCII blocks and scalar code indexes UTF-8 characters.
+It stores compact line starts and indexes only lines containing non-ASCII characters. Line views
+convert UTF-16 columns back to valid UTF-8 byte boundaries.
+Four-byte scalars occupy two UTF-16 columns, and a column inside the surrogate pair rounds down
+to the scalar's starting byte.
 
 ### `SourceMap`
 
-Source maps mainly come from parsed JSON or a `Source` graph. `SourceMap` uses `Cow` fields to reuse
-strings owned by these inputs instead of cloning them:
+Source maps mainly come from parsed JSON or a `Source` graph. `SourceMap` owns UTF-8
+`bytes_str::BytesStr` fields independently of those inputs:
 
-- `from_bytes` retains the JSON buffer that parsed fields borrow from;
-- computed maps borrow strings from the source graph, and `into_static(owner)` retains that owner;
-- `as_borrowed` creates a cheap borrowed view.
+- `from_bytes` parses the input Vec mutably, then transfers it to `Bytes::from_owner` while
+  retaining the borrowed tape. It directly constructs owning `BytesStr` slices with `slice_ref`,
+  without intermediate range arrays. A local raw slice separates the parser borrow from the
+  Vec header; the tape is dropped before its owner on return and unwind. Do not replace
+  `from_owner` with `Bytes::from(Vec)`: a Box conversion can invalidate the tape's references.
+  Duplicate known fields use the DOM fallback to preserve simd-json's duplicate-key behavior.
+  Escaped strings share the input allocation too.
+- `OnSource` and `OnName` borrow `BytesStr` handles for each callback. Leaves and transforms
+  forward references; collectors clone only when retaining text in deduplication tables, maps,
+  or caches. Joined source-root paths may be temporary, so references cannot escape the callback.
+  Resulting maps own their handles without copying source contents or retaining a Source graph.
+- all fields live directly in `SourceMap`, which derives `Serialize`. Clones and `as_borrowed`
+  clone text/array handles; setters replace individual fields without copying unchanged text.
+  Nonempty immutable arrays use `ThinArc<(), T>`, with elements and metadata in one allocation;
+  empty `sources`, `sourcesContent`, and `names` fields do not allocate. Builders freeze their Vecs by moving handles, while
+  infallible exact-size iterators can initialize the shared array directly. Fallible parsing
+  reserves the tape array's known length before collecting. Text bytes remain shared. Serialize
+  and hash the slices,
+  preserving the array representation and excluding ThinArc's internal length/header from hashes.
+- `set_sources_content` only replaces the shared contents array, including for an empty vector.
+  `shrink_to_fit` explicitly compacts every text field to its visible contents, so a small JSON
+  slice need not retain a much larger input allocation. It consumes text through Bytes' public
+  Vec conversion and shrinks the Vec before freezing it again. Ordinary uniquely owned buffers
+  and field arrays can be reused; shared arrays use copy-on-write, while shared/static/from_owner
+  text may be copied even if already compact. Other maps keep their existing storage. External
+  noSources maps retained in `MappingSource` compact after clearing; inline/eval maps serialize
+  and drop the temporary map without compaction. Do not infer Bytes' private layout via transmute.
+
+There is no SourceMap lifetime extension or Source owner. `map()` returns an owned map;
+generated text can be released when its Source is otherwise no longer referenced.
+`sources_content` entries use `Option<BytesStr>`: `None` is missing content (JSON `null`),
+while `Some("")` is an explicitly empty source. Preserve this distinction through parsing,
+streaming, serialization, and persistent cache. Omit `sourcesContent` only when all entries
+are missing; map builders keep present arrays aligned with `sources`.
 
 ## 4. Source types and file map
 
@@ -211,21 +245,53 @@ representation optimizations.
 
 ### Type selection
 
-| Type              | Role                 | Important behavior                                                  |
-| ----------------- | -------------------- | ------------------------------------------------------------------- |
-| `RawStringSource` | text leaf            | no mappings; use `from_static` for literals                         |
-| `RawBufferSource` | binary leaf          | exact bytes; lazy lossy rope view                                   |
-| `OriginalSource`  | mapped text leaf     | lazily creates token-like or line mappings                          |
-| `SourceMapSource` | existing/nested map  | directly borrows one map or composes outer and inner maps           |
-| `ConcatSource`    | ordered composition  | flattens nested concats, merges adjacent raw strings, remaps tables |
-| `ReplaceSource`   | byte-range transform | maintains sorted edits and repairs mappings                         |
-| `CachedSource`    | memoization wrapper  | owns cross-call memoized state                                      |
+| Type                | Role                     | Important behavior                                                  |
+| ------------------- | ------------------------ | ------------------------------------------------------------------- |
+| `RawStringSource`   | text leaf                | no mappings; use `from_static` for literals                         |
+| `RawBufferSource`   | binary leaf              | exact bytes; lazy lossy rope view                                   |
+| `OriginalSource`    | mapped text leaf         | lazily creates token-like or line mappings                          |
+| `SourceMapSource`   | existing/nested map      | shares one map or composes outer and inner maps                     |
+| `DevToolCodeSource` | generated code + comment | shared code and comment; no mappings; edits use ReplaceSource       |
+| `DevToolMapSource`  | external map JSON        | retains the original map and serializes JSON on demand              |
+| `ConcatSource`      | ordered composition      | flattens nested concats, merges adjacent raw strings, remaps tables |
+| `ReplaceSource`     | byte-range transform     | maintains sorted edits and repairs mappings                         |
+| `CachedSource`      | memoization wrapper      | owns cross-call memoized state                                      |
 
 Important implementation details:
 
 - `OriginalSource` splits potential JavaScript tokens with `memchr`; it is not an AST tokenizer.
 - `SourceMapSource` composition indexes inner mappings by line and binary-searches the closest
-  preceding segment. Avoid cloning maps or eagerly splitting all `sourcesContent`.
+  preceding segment. Avoid rebuilding shared maps or eagerly splitting all `sourcesContent`.
+- `DevToolCodeSource` keeps the generated code and rendered URL/debugId comment
+  separate. It hides maps through both `map()` and `stream_chunks()`. The comment is a shared
+  raw source so devtool cache entries and the emitted asset do not copy inline-map URLs.
+  Both cache backends restore this wrapper, including hidden maps with an empty comment.
+  For inline maps, `noSources` maps, and minimized assets, retain only the generated text
+  and comment on both cache hits and misses. Otherwise the code can keep an inlined map,
+  discarded source contents, or the entire unminified chunk alive.
+  The wrapper is only for generated text. Buffer assets have no source map and pass through
+  DevTool unchanged, including on cache hits. RCH scans code through rope chunks so edit offsets use the same text.
+- `DevToolMapSource` is the JSON asset itself, so `map()` returns `None`. It retains the
+  original `SourceMap` without interning, deduplicating, or rewriting
+  `sourcesContent`. `source()`, `buffer()`, and successful `to_writer()` calls cache only the
+  serialized byte length, so a later `size()` need not serialize the map again.
+  Rope APIs expose borrowed JSON fragments. Hashing and scanning bare maps use the SIMD writer.
+  Persistent cache stores fields directly, including empty arrays. For external `noSources` maps,
+  detach remaining metadata so it cannot keep removed source contents alive.
+- RCH scans the two devtool outputs (also behind ReplaceSource/CachedSource) with the bounded
+  streaming matcher. Unchanged assets keep their source graph. Changed code, comments and map
+  JSON are wrapped in ordinary ReplaceSource; both the hash input without own hashes and the
+  final output are derived from the original scanned source. ReplaceSource uses u32 offsets;
+  edits outside that range retain the flat-string fallback instead of truncating offsets.
+  Content hashing writes raw strings and buffers directly to the hasher and buffers small writes
+  from other sources; bare maps retain SIMD writing.
+  Content equality streams one source through `to_writer()` and compares each write against the
+  other source’s `buffer()`, which may materialize one whole asset.
+  Source structural hashing remains separate. RCH deduplicates
+  devtool text outputs and their edit/cache wrappers with raw strings by content; unrelated
+  sources keep their structural equality. RCH records this distinction when preparing hash inputs.
+  Ordinary cache/edit wrappers around a raw string remain distinct graphs. Binary sources are not scanned for text replacements.
+  ReplaceSource's JSON writer currently uses rope rather than the bare map's SIMD writer.
 - `ConcatSource::add` uses `&mut self` and `Mutex::get_mut`; reads lazily optimize children. Mapping
   shifts generated positions and remaps child-local indices into global deduplicated tables.
 - `ReplaceSource` ranges are half-open byte ranges. Edits are ordered by
@@ -302,9 +368,9 @@ cache.
 
 The same owner-retention pattern appears in other narrowly scoped `unsafe` paths:
 
-- `SourceMap::from_bytes` keeps the parsed byte buffer alive;
-- `SourceMap::into_static` keeps the owning `BoxSource` alive;
-- `SourceContentLines` stores line views while retaining the backing `Cow<str>`;
+- `SourceMap::from_bytes` keeps the parsed tape and its Vec owner together until all strings
+  have become independently owning `BytesStr` slices;
+- `SourceContentLines` stores line views while retaining the backing `BytesStr`;
 - hot unchecked string slicing relies on validated UTF-8 byte boundaries.
 
 Any change to these paths must explain:
@@ -318,5 +384,8 @@ Completed sources are `Send + Sync`. Lazy shared state uses `OnceLock`; `ConcatS
 synchronous. Parallelize at the module/asset level using Rspack's existing parallel abstractions,
 not inside one mapping stream.
 
-`ObjectPool` reuses large `Vec<usize>` buffers for UTF-16 indices. It uses `RefCell`, does not pool
-requests below 64 elements, and retains peak capacities. Keep one bounded pool per worker/thread.
+`LineIndex` owns source-wide line starts and keeps non-ASCII character offsets in a line-indexed
+vector of boxed slices. The vector stays empty when the entire source is ASCII.
+Offsets use `u32`, following Rspack's assumption that source files fit in 4 GiB.
+Mapping streams drop the index after use rather
+than retaining line-sized buffers in a pool.

@@ -1,4 +1,4 @@
-use std::ptr::NonNull;
+use std::sync::Arc;
 
 use napi::{
   Either,
@@ -6,10 +6,10 @@ use napi::{
 };
 use napi_derive::napi;
 use rspack_collections::IdentifierSet;
-use rspack_core::{CompilationId, CompilerId, Module, ModuleIdentifier};
+use rspack_core::{CompilationId, CompilerId, ModuleIdentifier};
 use rspack_plugin_lazy_compilation::{Backend, LazyCompilationTest, LazyCompilationTestCheck};
 use rspack_regex::RspackRegex;
-use rustc_hash::FxHashSet as HashSet;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::{
   compiler_scoped_tsfn::CompilerScopedTsFnHandle as ThreadsafeFunction, module::ModuleObject,
@@ -50,13 +50,9 @@ impl LazyCompilationTestCheck for LazyCompilationTestFn {
     _compilation_id: CompilationId,
     m: &dyn rspack_core::Module,
   ) -> bool {
-    #[allow(clippy::unwrap_used)]
     let res = self
       .tsfn
-      .call_with_sync(ModuleObject::with_ptr(
-        NonNull::new(m as *const dyn Module as *mut dyn Module).unwrap(),
-        compiler_id,
-      ))
+      .call_with_sync(ModuleObject::with_ptr(m, compiler_id))
       .await
       .expect("failed to invoke lazyCompilation.test");
 
@@ -87,16 +83,19 @@ pub struct RawModuleInfo {
 
 #[napi(object, object_to_js = false)]
 pub struct RawLazyCompilationOption {
-  pub current_active_modules: ThreadsafeFunction<(), HashSet<String>>,
+  pub take_newly_active_modules: ThreadsafeFunction<(), HashSet<String>>,
   pub test: Option<RawLazyCompilationTest>,
   pub entries: bool,
   pub imports: bool,
   pub client: String,
-  pub reserved_externals: Vec<String>,
+  #[napi(ts_type = "(layer?: string | null) => string[]")]
+  pub collect_reserved_externals: ThreadsafeFunction<Option<String>, Vec<String>>,
 }
 
 pub(crate) struct JsBackend {
-  current_active_modules: ThreadsafeFunction<(), HashSet<String>>,
+  take_newly_active_modules: ThreadsafeFunction<(), HashSet<String>>,
+  collect_reserved_externals: ThreadsafeFunction<Option<String>, Vec<String>>,
+  reserved_externals_by_layer: HashMap<Option<String>, Arc<[String]>>,
 }
 
 impl std::fmt::Debug for JsBackend {
@@ -108,15 +107,35 @@ impl std::fmt::Debug for JsBackend {
 impl From<&RawLazyCompilationOption> for JsBackend {
   fn from(value: &RawLazyCompilationOption) -> Self {
     Self {
-      current_active_modules: value.current_active_modules.clone(),
+      take_newly_active_modules: value.take_newly_active_modules.clone(),
+      collect_reserved_externals: value.collect_reserved_externals.clone(),
+      reserved_externals_by_layer: Default::default(),
     }
   }
 }
 
 impl Backend for JsBackend {
-  async fn current_active_modules(&mut self) -> rspack_error::Result<IdentifierSet> {
+  async fn collect_reserved_externals(
+    &mut self,
+    layer: Option<String>,
+  ) -> rspack_error::Result<Arc<[String]>> {
+    if let Some(requests) = self.reserved_externals_by_layer.get(&layer) {
+      return Ok(requests.clone());
+    }
+    let requests: Arc<[String]> = self
+      .collect_reserved_externals
+      .call_with_sync(layer.clone())
+      .await?
+      .into();
+    self
+      .reserved_externals_by_layer
+      .insert(layer, requests.clone());
+    Ok(requests)
+  }
+
+  async fn take_newly_active_modules(&mut self) -> rspack_error::Result<IdentifierSet> {
     let active_modules = self
-      .current_active_modules
+      .take_newly_active_modules
       .call_with_sync(())
       .await
       .expect("channel should have result");

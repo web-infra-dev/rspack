@@ -14,14 +14,13 @@ use rspack_core::{
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleReferenceOptions, ReferencedExport,
   ResourceIdentifier, RuntimeSpec, SideEffectsStateArtifact, TemplateContext,
   TemplateReplaceSource, UsedByExports, UsedName, create_exports_object_referenced,
-  property_access, to_normal_comment,
+  is_this_free_export, property_access, should_reference_call_receiver, to_normal_comment,
 };
 use rspack_error::Diagnostic;
 use rspack_hash::{RspackHash, RspackHasher};
 use rspack_util::json_stringify_str;
 
 use super::{
-  create_resource_identifier_for_esm_dependency,
   esm_import_dependency::esm_import_dependency_get_linking_error, esm_import_dependency_apply,
 };
 use crate::{
@@ -81,10 +80,9 @@ impl ESMImportSpecifierDependency {
     referenced_properties_in_destructuring: Option<DestructuringAssignmentProperties>,
     phase: ImportPhase,
     attributes: Option<ImportAttributes>,
+    resource_identifier: ResourceIdentifier,
     loc: Option<DependencyLocation>,
   ) -> Self {
-    let resource_identifier =
-      create_resource_identifier_for_esm_dependency(&request, phase, attributes.as_ref());
     Self {
       id: DependencyId::new(),
       request,
@@ -110,9 +108,28 @@ impl ESMImportSpecifierDependency {
     }
   }
 
+  fn is_this_free_call(&self, ids: &[Atom], compilation: &rspack_core::Compilation) -> bool {
+    if compilation.hot || !self.call || !self.direct_import {
+      return false;
+    }
+    let module_graph = compilation.get_module_graph();
+    module_graph
+      .module_identifier_by_dependency_id(&self.id)
+      .is_some_and(|module| {
+        is_this_free_export(
+          compilation
+            .exports_info_artifact
+            .get_exports_info_data(module),
+          ids,
+          module_graph,
+          &compilation.exports_info_artifact,
+        )
+      })
+  }
+
   pub fn get_ids<'a>(&'a self, mg: &'a ModuleGraph) -> &'a [Atom] {
     mg.get_dep_meta_if_existing(&self.id)
-      .map_or_else(|| self.ids.as_slice(), |meta| meta.ids.as_slice())
+      .map_or(self.ids.as_slice(), |meta| meta.ids.as_slice())
   }
 
   pub fn imported_name(&self) -> &Atom {
@@ -234,20 +251,6 @@ impl Dependency for ESMImportSpecifierDependency {
     module_graph: &ModuleGraph,
     module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
-  ) -> Option<Vec<Diagnostic>> {
-    self.get_diagnostics_with_context(
-      module_graph,
-      module_graph_cache,
-      exports_info_artifact,
-      &DependencyDiagnosticsContext::default(),
-    )
-  }
-
-  fn get_diagnostics_with_context(
-    &self,
-    module_graph: &ModuleGraph,
-    module_graph_cache: &ModuleGraphCacheArtifact,
-    exports_info_artifact: &ExportsInfoArtifact,
     diagnostics_context: &DependencyDiagnosticsContext,
   ) -> Option<Vec<Diagnostic>> {
     let module = module_graph.get_parent_module(&self.id)?;
@@ -291,8 +294,6 @@ impl Dependency for ESMImportSpecifierDependency {
       return self.get_referenced_exports_in_destructuring(None);
     }
 
-    let mut namespace_object_as_context = self.namespace_object_as_context;
-
     let module = module_graph
       .get_module_by_dependency_id(&self.id)
       .expect("should have module");
@@ -309,16 +310,6 @@ impl Dependency for ESMImportSpecifierDependency {
       exports_info_artifact,
       strict,
     );
-
-    // Force enable namespace object as context for json module, it's a common case:
-    // import json from "./array.json"; json.map(d => d * 2);
-    if matches!(
-      exports_type,
-      ExportsType::DefaultOnly | ExportsType::DefaultWithNamed
-    ) && module.build_info().json_data.is_some()
-    {
-      namespace_object_as_context = true;
-    }
 
     if let Some(id) = ids.first()
       && id == "default"
@@ -337,12 +328,21 @@ impl Dependency for ESMImportSpecifierDependency {
       }
     }
 
-    if namespace_object_as_context && self.call {
-      if ids.len() == 1 {
-        return create_exports_object_referenced();
-      }
+    if self.call
+      && !self.direct_import
+      && (self.namespace_object_as_context
+        || should_reference_call_receiver(
+          ids,
+          exports_type,
+          exports_info_artifact,
+          exports_info_artifact.get_exports_info_data(&module.identifier()),
+        ))
+    {
       // remove last one
       ids = &ids[..ids.len().saturating_sub(1)];
+      if ids.is_empty() {
+        return create_exports_object_referenced();
+      }
     }
     self.get_referenced_exports_in_destructuring(Some(ids))
   }
@@ -404,6 +404,11 @@ impl DependencyCodeGeneration for ESMImportSpecifierDependency {
     let exports_info = compilation
       .exports_info_artifact
       .get_exports_info_data(&module.identifier());
+    if self.is_this_free_call(ids, compilation) {
+      self.range.hash(hasher);
+      ids.hash(hasher);
+      true.hash(hasher);
+    }
     if let Some(UsedName::Inlined(inlined)) =
       exports_info.get_used_name(&compilation.exports_info_artifact, runtime, ids)
     {
@@ -487,6 +492,7 @@ impl ESMImportSpecifierDependencyTemplate {
             ids: ids.to_vec(),
             call: dep.call,
             direct_import: dep.direct_import,
+            this_free: dep.is_this_free_call(ids, compilation),
             deferred_import: dep.phase.is_defer(),
             ..Default::default()
           },
@@ -502,6 +508,7 @@ impl ESMImportSpecifierDependencyTemplate {
         dep.phase,
         code_generatable_context.runtime,
       );
+      let this_free = dep.is_this_free_call(ids, code_generatable_context.compilation);
       esm_import_dependency_apply(dep, dep.source_order, dep.phase, code_generatable_context);
       let TemplateContext {
         compilation,
@@ -514,7 +521,7 @@ impl ESMImportSpecifierDependencyTemplate {
       runtime_template.export_from_import(
         compilation,
         init_fragments,
-        module.identifier(),
+        *module,
         *runtime,
         true,
         &dep.request,
@@ -522,7 +529,7 @@ impl ESMImportSpecifierDependencyTemplate {
         ids,
         &dep.id,
         dep.call,
-        !dep.direct_import,
+        !dep.direct_import || this_free,
         Some(dep.shorthand || dep.asi_safe),
         dep.phase,
       )
@@ -540,6 +547,10 @@ impl ESMImportSpecifierDependencyTemplate {
     let Some(con) = connection else {
       return;
     };
+    if ids.is_empty() {
+      source.replace_static(dep.range.start, dep.range.end, " true", None);
+      return;
+    }
     let TemplateContext {
       runtime,
       module: self_module,
@@ -693,7 +704,6 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
       source.replace(dep.range.start, dep.range.end, export_expr, None);
     }
 
-    let module_graph = code_generatable_context.compilation.get_module_graph();
     if let Some(referenced_properties) = &dep.referenced_properties_in_destructuring {
       let mut prefixed_ids = ids.to_vec();
 
@@ -702,17 +712,14 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
       };
 
       if ids.first().is_some_and(|id| id == "default") {
-        let self_module = module_graph
-          .get_parent_module(&dep.id)
-          .and_then(|id| module_graph.module_by_identifier(id))
-          .expect("should have parent module");
         let exports_type = module.get_exports_type(
           module_graph,
-          &code_generatable_context
-            .compilation
-            .module_graph_cache_artifact,
-          &code_generatable_context.compilation.exports_info_artifact,
-          self_module.build_meta().strict_esm_module(),
+          &compilation.module_graph_cache_artifact,
+          &compilation.exports_info_artifact,
+          code_generatable_context
+            .module
+            .build_meta()
+            .strict_esm_module(),
         );
         if matches!(
           exports_type,
@@ -723,19 +730,15 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
         }
       }
 
+      let exports_info = compilation
+        .exports_info_artifact
+        .get_exports_info_data(&module.identifier());
       referenced_properties.traverse_on_enter(&mut |stack| {
         let prop = stack.last().expect("should have last");
         let mut concated_ids = prefixed_ids.clone();
         concated_ids.extend(stack.iter().map(|p| p.id.clone()));
-        let Some(new_name) = code_generatable_context
-          .compilation
-          .exports_info_artifact
-          .get_exports_info_data(&module.identifier())
-          .get_used_name(
-            &code_generatable_context.compilation.exports_info_artifact,
-            code_generatable_context.runtime,
-            &concated_ids,
-          )
+        let Some(new_name) = exports_info
+          .get_used_name(&compilation.exports_info_artifact, runtime, &concated_ids)
           .and_then(|used| match used {
             UsedName::Normal(names) => names.last().cloned(),
             UsedName::Inlined(inlined) => {
@@ -751,7 +754,7 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
         }
 
         let comment = to_normal_comment(prop.id.as_str());
-        let key = format!("{comment}{new_name}");
+        let key = format!("{comment}{}", json_stringify_str(new_name.as_str()));
         let content = if prop.shorthand {
           format!("{key}: {}", prop.id)
         } else {

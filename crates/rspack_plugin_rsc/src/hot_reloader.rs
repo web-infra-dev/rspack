@@ -25,28 +25,27 @@ pub fn track_server_component_changes(
     visited_modules.clear();
 
     let changed_server_components = changed_server_components_per_entry
-      .entry(entry_name.clone())
+      .entry(entry_name)
       .or_default();
 
-    let Some(entry_dependency_id) = entry_data.dependencies.first() else {
-      continue;
-    };
-    let Some(resolved_module) = module_graph
-      .get_resolved_module(entry_dependency_id)
-      .and_then(|identifier| compilation.module_by_identifier(identifier))
-    else {
-      continue;
-    };
+    for entry_dependency_id in &entry_data.dependencies {
+      let Some(resolved_module) = module_graph
+        .get_resolved_module(entry_dependency_id)
+        .and_then(|identifier| compilation.module_by_identifier(identifier))
+      else {
+        continue;
+      };
 
-    collect_changed_server_components(
-      compilation,
-      module_graph,
-      resolved_module.as_ref(),
-      prev_server_component_hashes,
-      &mut visited_modules,
-      &mut cur_server_component_hashes,
-      changed_server_components,
-    )
+      collect_changed_server_components(
+        compilation,
+        module_graph,
+        resolved_module.as_ref(),
+        prev_server_component_hashes,
+        &mut visited_modules,
+        &mut cur_server_component_hashes,
+        changed_server_components,
+      )
+    }
   }
 
   *prev_server_component_hashes = cur_server_component_hashes;
@@ -82,7 +81,7 @@ fn collect_changed_server_components(
     let Some(module) = compilation.module_by_identifier(&module_identifier) else {
       return;
     };
-    let Some(source) = module.source() else {
+    let Some(source) = module.build_result().source.as_ref() else {
       return;
     };
     let mut hasher = FxHasher::default();

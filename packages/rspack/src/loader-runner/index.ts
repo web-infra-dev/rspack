@@ -10,8 +10,11 @@
 import querystring from 'node:querystring';
 import {
   formatDiagnostic,
-  type JsLoaderContext,
-  type JsLoaderItem,
+  type JsLoaderDescriptor,
+  type JsLoaderItemState,
+  type JsLoaderRunEffects,
+  type JsLoaderRunRequest,
+  type JsLoaderRunResult,
   JsLoaderState,
   JsRspackSeverity,
 } from '@rspack/binding';
@@ -30,13 +33,12 @@ import {
 import type { Compilation } from '../Compilation';
 import type { Compiler } from '../Compiler';
 import {
-  BUILTIN_LOADER_PREFIX,
   type Diagnostic,
   isUseSimpleSourceMap,
-  isUseSourceMap,
   type LoaderContext,
   type ResolveCallback,
 } from '../config/adapterRuleUse';
+import type { Logger } from '../logging/Logger';
 import { NormalModule } from '../NormalModule';
 import type { ResolveContext } from '../Resolver';
 import { NonErrorEmittedError, type RspackError } from '../RspackError';
@@ -58,8 +60,12 @@ import {
 } from '../util/identifier';
 import { memoize } from '../util/memoize';
 import { ModuleError, ModuleWarning } from './ModuleError';
-import { LoaderCache, type LoaderCacheEntry } from './cache';
-import { LoaderDependenciesState } from './dependencies';
+import {
+  createCodeFilterTextCache,
+  invalidateCodeFilterTextCache,
+  matchesCodeFilter,
+} from './codeFilter';
+import { hasDependencyChanges, LoaderDependenciesState } from './dependencies';
 import * as pool from './service';
 import { type HandleIncomingRequest, RequestType } from './service';
 import {
@@ -68,14 +74,18 @@ import {
   loadLoader,
   runSyncOrAsync,
 } from './utils';
+import { MODULE_BUILD_INFO_SYMBOL } from '../util/symbols';
 
 const LOADER_PROCESS_NAME = 'Loader Analysis';
+const IS_WASM = Boolean(process.env.WASM);
 
 type LoaderObjectOptions = string | (object & { ident?: unknown }) | null;
 
 function stringifyLoaderRequest(path: string, query: string, fragment: string) {
+  const request = path + query;
   return (
-    path.replace(/#/g, '\u200b#') + query.replace(/#/g, '\u200b#') + fragment
+    (request.includes('#') ? request.replace(/#/g, '\u200b#') : request) +
+    fragment
   );
 }
 
@@ -90,14 +100,19 @@ export class LoaderObject {
   pitch?: Function | null;
   raw?: boolean | null;
   type?: 'module' | 'commonjs';
-  parallel?: boolean | { maxWorkers?: number };
-  /**
-   * @internal This field is rspack internal. Do not edit.
-   */
-  loaderItem: JsLoaderItem;
+  parallel: boolean;
+  #descriptor: JsLoaderDescriptor;
+  #state: JsLoaderItemState;
 
-  constructor(loaderItem: JsLoaderItem, compiler: Compiler) {
-    const splittedRequest = parseResourceWithoutFragment(loaderItem.loader);
+  constructor(
+    descriptor: JsLoaderDescriptor,
+    state: JsLoaderItemState,
+    compiler: Compiler,
+  ) {
+    const splittedRequest = parseResourceWithoutFragment(
+      descriptor.loader,
+      compiler._lastCompilation,
+    );
     this.path = splittedRequest.path;
     this.fragment = '';
     this.options = splittedRequest.query
@@ -117,39 +132,44 @@ export class LoaderObject {
             "provide an 'ident' property for referenced loader options.",
         );
       }
-      this.options = compiler.__internal__ruleSet.references.get(ident) as
-        LoaderObjectOptions | undefined;
-      if (this.options === undefined) {
+      if (!compiler.__internal__ruleSet.references.has(ident)) {
         throw new Error('Invalid ident is provided by referenced loader');
       }
+      this.options = compiler.__internal__ruleSet.references.get(ident) as
+        LoaderObjectOptions | undefined;
       this.ident = ident;
     }
 
     // CHANGE: `rspack_core` returns empty string for `undefined` type.
     // Comply to webpack test case: tests/webpack-test/cases/loaders/cjs-loader-type/index.js
     this.type =
-      loaderItem.type === ''
+      descriptor.type === ''
         ? undefined
-        : (loaderItem.type as LoaderObject['type']);
-    if (this.options === null) this.query = '';
+        : (descriptor.type as LoaderObject['type']);
+    if (this.ident) this.query = `??${this.ident}`;
+    else if (this.options === null) this.query = '';
     else if (this.options === undefined) this.query = '';
     else if (typeof this.options === 'string') this.query = `?${this.options}`;
-    else if (this.ident) this.query = `??${this.ident}`;
     else if (this.options.ident) this.query = `??${this.options.ident}`;
     else this.query = `?${JSON.stringify(this.options)}`;
 
     this.request = stringifyLoaderRequest(this.path, this.query, this.fragment);
-    this.parallel = this.ident
-      ? (compiler.__internal__ruleSet.references.get(
-          `${this.ident}$$parallelism`,
-        ) as LoaderObject['parallel'])
-      : false;
-    this.loaderItem = loaderItem;
-    this.loaderItem.data = this.loaderItem.data ?? {};
+    this.parallel = descriptor.parallel ?? false;
+    this.#descriptor = descriptor;
+    this.#state = state;
+    this.#state.data = this.#state.data ?? {};
+  }
+
+  get data() {
+    return this.#state.data;
+  }
+
+  set data(value: JsLoaderItemState['data']) {
+    this.#state.data = value;
   }
 
   get pitchExecuted() {
-    return this.loaderItem.pitchExecuted;
+    return this.#state.pitchExecuted;
   }
 
   set pitchExecuted(value: boolean) {
@@ -157,11 +177,11 @@ export class LoaderObject {
       throw new Error('pitchExecuted should be true');
     }
 
-    this.loaderItem.pitchExecuted = true;
+    this.#state.pitchExecuted = true;
   }
 
   get normalExecuted() {
-    return this.loaderItem.normalExecuted;
+    return this.#state.normalExecuted;
   }
 
   set normalExecuted(value: boolean) {
@@ -169,29 +189,48 @@ export class LoaderObject {
       throw new Error('normalExecuted should be true');
     }
 
-    this.loaderItem.normalExecuted = true;
+    this.#state.normalExecuted = true;
   }
 
-  set noPitch(value: boolean) {
+  /**
+   * @internal This field is rspack internal. Do not edit.
+   */
+  get cache() {
+    return this.#descriptor.cache;
+  }
+
+  /**
+   * @internal This field is rspack internal. Do not edit.
+   */
+  get codeFilter() {
+    return this.#descriptor.codeFilter;
+  }
+
+  /**
+   * @internal This field is rspack internal. Do not edit.
+   */
+  get filterMatched() {
+    return this.#state.filterMatched;
+  }
+
+  set filterMatched(value: boolean) {
     if (!value) {
-      throw new Error('noPitch should be true');
+      throw new Error('filterMatched should be true');
     }
-    this.loaderItem.noPitch = true;
+
+    this.#state.filterMatched = true;
   }
 
-  shouldYield() {
-    return this.request.startsWith(BUILTIN_LOADER_PREFIX);
-  }
-
-  static __from_binding(
-    loaderItem: JsLoaderItem,
-    compiler: Compiler,
-  ): LoaderObject {
-    return new this(loaderItem, compiler);
-  }
-
-  static __to_binding(loader: LoaderObject): JsLoaderItem {
-    return loader.loaderItem;
+  shouldSkipNormal(
+    content: unknown,
+    cache: ReturnType<typeof createCodeFilterTextCache>,
+  ) {
+    const codeFilter = this.#descriptor.codeFilter;
+    if (!codeFilter || this.#state.filterMatched) return false;
+    const matched = matchesCodeFilter(codeFilter, content, cache);
+    if (matched === false) return true;
+    if (matched) this.#state.filterMatched = true;
+    return false;
   }
 }
 
@@ -235,12 +274,13 @@ function getCurrentLoader(
 
 export async function runLoaders(
   compiler: Compiler,
-  context: JsLoaderContext,
-): Promise<JsLoaderContext> {
-  const loaderState = context.loaderState;
+  { inputs, state }: JsLoaderRunRequest,
+): Promise<JsLoaderRunResult> {
+  const effects: JsLoaderRunEffects = {};
+  const { hot, resource, loaderState, loaderChainStart, loaderChainEnd } =
+    inputs;
   const pitch = loaderState === JsLoaderState.Pitching;
 
-  const { resource } = context;
   const traceData = JavaScriptTracer.isEnabled()
     ? {
         uuid: JavaScriptTracer.uuid(),
@@ -268,49 +308,57 @@ export async function runLoaders(
     : undefined;
   const contextDirectory = resourcePath ? dirname(resourcePath) : null;
 
-  // execution state
-  const dependencies = new LoaderDependenciesState(context.dependencies);
-  const loaderCache = context.__internal__loaderCache
-    ? new LoaderCache(context, dependencies)
-    : undefined;
+  const { addedDependencies, removedDependencies } = state;
+  let dependencies: LoaderDependenciesState | undefined;
+  const getDependencyState = () =>
+    (dependencies ??= new LoaderDependenciesState(
+      state.dependencies,
+      addedDependencies,
+      removedDependencies,
+    ));
+
+  // Changes from an earlier loader stage must be merged even if this one adds none.
+  if (hasDependencyChanges(addedDependencies, removedDependencies)) {
+    getDependencyState();
+  }
 
   /// Construct `loaderContext`
   const loaderContext = {} as LoaderContext;
 
-  loaderContext.loaders = context.loaderItems.map((item) => {
-    return LoaderObject.__from_binding(item, compiler);
+  loaderContext.loaders = inputs.loaders.map((descriptor, index) => {
+    return new LoaderObject(descriptor, state.items[index], compiler);
   });
 
-  loaderContext.hot = context.hot;
+  loaderContext.hot = hot;
   loaderContext.context = contextDirectory;
   loaderContext.resourcePath = resourcePath!;
   loaderContext.resourceQuery = resourceQuery!;
   loaderContext.resourceFragment = resourceFragment!;
   loaderContext.dependency = loaderContext.addDependency =
     function addDependency(file) {
-      dependencies.addFile(file);
+      getDependencyState().addFile(file);
     };
   loaderContext.addContextDependency = function addContextDependency(context) {
-    dependencies.addContext(context);
+    getDependencyState().addContext(context);
   };
   loaderContext.addMissingDependency = function addMissingDependency(context) {
-    dependencies.addMissing(context);
+    getDependencyState().addMissing(context);
   };
   loaderContext.addBuildDependency = function addBuildDependency(file) {
-    dependencies.addBuild(file);
+    getDependencyState().addBuild(file);
   };
   loaderContext.getDependencies = function getDependencies() {
-    return dependencies.fileDependencies();
+    return getDependencyState().fileDependencies();
   };
   loaderContext.getContextDependencies = function getContextDependencies() {
-    return dependencies.contextDependencies();
+    return getDependencyState().contextDependencies();
   };
   loaderContext.getMissingDependencies = function getMissingDependencies() {
-    return dependencies.missingDependencies();
+    return getDependencyState().missingDependencies();
   };
   loaderContext.clearDependencies = function clearDependencies() {
-    dependencies.clearDependencies();
-    context.cacheable = true;
+    getDependencyState().clearDependencies();
+    state.cacheable = true;
   };
 
   loaderContext.importModule = function importModule(
@@ -422,10 +470,10 @@ export async function runLoaders(
     enumerable: true,
     get: () => {
       if (loaderContext.resourcePath === undefined) return undefined;
-      return (
-        loaderContext.resourcePath.replace(/#/g, '\u200b#') +
-        loaderContext.resourceQuery.replace(/#/g, '\u200b#') +
-        loaderContext.resourceFragment
+      return stringifyLoaderRequest(
+        loaderContext.resourcePath,
+        loaderContext.resourceQuery,
+        loaderContext.resourceFragment,
       );
     },
     set: (value) => {
@@ -487,13 +535,13 @@ export async function runLoaders(
       const entry = loaderContext.loaders[loaderContext.loaderIndex];
       return entry.options && typeof entry.options === 'object'
         ? entry.options
-        : entry.query;
+        : entry.ident && entry.options === undefined
+          ? ''
+          : entry.query;
     },
   });
   loaderContext.version = 2;
-  loaderContext.sourceMap = compiler.options.devtool
-    ? isUseSourceMap(compiler.options.devtool)
-    : (context._module.useSourceMap ?? false);
+  loaderContext.sourceMap = inputs._module.useSourceMap;
   loaderContext.mode = compiler.options.mode;
   Object.assign(loaderContext, compiler.options.loader);
 
@@ -581,8 +629,7 @@ export async function runLoaders(
         loaderContext.loaders[loaderContext.loaderIndex],
       ),
     });
-    error.module = loaderContext._module;
-    compiler._lastCompilation!.__internal__pushRspackDiagnostic({
+    (effects.diagnostics ??= []).push({
       error,
       severity: JsRspackSeverity.Error,
     });
@@ -596,8 +643,7 @@ export async function runLoaders(
         loaderContext.loaders[loaderContext.loaderIndex],
       ),
     });
-    warning.module = loaderContext._module;
-    compiler._lastCompilation!.__internal__pushRspackDiagnostic({
+    (effects.diagnostics ??= []).push({
       error: warning,
       severity: JsRspackSeverity.Warn,
     });
@@ -642,7 +688,7 @@ export async function runLoaders(
           diagnostic.severity === 'warning'
             ? `ModuleWarning: ${diagnostic.message}`
             : `ModuleError: ${diagnostic.message}`,
-        moduleIdentifier: context._module.identifier(),
+        moduleIdentifier: inputs._module.identifier(),
       });
       compiler._lastCompilation!.__internal__pushDiagnostic(
         formatDiagnostic(d),
@@ -679,7 +725,7 @@ export async function runLoaders(
 
   loaderContext._compiler = compiler;
   loaderContext._compilation = compiler._lastCompilation!;
-  loaderContext._module = context._module;
+  loaderContext._module = inputs._module;
 
   loaderContext.getOptions = () => {
     const loader = getCurrentLoader(loaderContext);
@@ -706,30 +752,30 @@ export async function runLoaders(
     return options;
   };
 
-  /// Sync with `context`
+  /// Sync with `state`
   Object.defineProperty(loaderContext, 'loaderIndex', {
     enumerable: true,
-    get: () => context.loaderIndex,
-    set: (loaderIndex) => (context.loaderIndex = loaderIndex),
+    get: () => state.loaderIndex,
+    set: (loaderIndex) => (state.loaderIndex = loaderIndex),
   });
   Object.defineProperty(loaderContext, 'cacheable', {
     enumerable: true,
     get: () => (cacheable?: boolean) => {
       if (cacheable === false) {
-        context.cacheable = cacheable;
+        state.cacheable = cacheable;
       }
     },
   });
   Object.defineProperty(loaderContext, 'data', {
     enumerable: true,
-    get: () => loaderContext.loaders[loaderContext.loaderIndex].loaderItem.data,
+    get: () => loaderContext.loaders[loaderContext.loaderIndex].data,
     set: (data) =>
-      (loaderContext.loaders[loaderContext.loaderIndex].loaderItem.data = data),
+      (loaderContext.loaders[loaderContext.loaderIndex].data = data),
   });
 
   /// Rspack private
   loaderContext.__internal__setParseMeta = (key: string, value: string) => {
-    context.__internal__parseMeta[key] = value;
+    (effects.parseMeta ??= {})[key] = value;
   };
 
   let compilation: Compilation | undefined = compiler._lastCompilation;
@@ -747,13 +793,48 @@ export async function runLoaders(
       );
     }
   }
-  dependencies.mergeChanges();
+  dependencies?.mergeChanges();
+
+  const enableParallelism = (
+    currentLoaderObject: LoaderObject | null | undefined,
+  ) => {
+    // A buffer backed by WASM linear memory retains the entire backing store
+    // after crossing the worker boundary, so a cached loader must stay on the
+    // main thread to avoid copying the whole WASM memory through N-API.
+    if (IS_WASM && currentLoaderObject?.cache) return false;
+
+    return Boolean(currentLoaderObject?.parallel);
+  };
+
+  const getWorkerLoaderSpan = () => {
+    let start = loaderContext.loaderIndex;
+    let end = start + 1;
+
+    if (loaderState === JsLoaderState.Pitching) {
+      while (
+        end < loaderChainEnd &&
+        enableParallelism(loaderContext.loaders[end])
+      ) {
+        end++;
+      }
+    } else {
+      while (
+        start > loaderChainStart &&
+        enableParallelism(loaderContext.loaders[start - 1])
+      ) {
+        start--;
+      }
+    }
+
+    return { start, end };
+  };
 
   const getWorkerLoaderContext = () => {
     const normalModule =
       loaderContext._module instanceof NormalModule
         ? loaderContext._module
         : undefined;
+    const workerLoaderSpan = getWorkerLoaderSpan();
     const workerLoaderContext = {
       version: loaderContext.version,
       hot: loaderContext.hot,
@@ -766,13 +847,19 @@ export async function runLoaders(
       sourceMap: loaderContext.sourceMap,
       rootContext: loaderContext.rootContext,
       loaderIndex: loaderContext.loaderIndex,
-      loaders: loaderContext.loaders.map((item) => {
+      loaderChainStart: workerLoaderSpan.start,
+      loaderChainEnd: workerLoaderSpan.end,
+      loaders: loaderContext.loaders.map((item, index) => {
         let options = item.options;
         // Do not pass options into worker, if it's not prepared to be executed
         // in the worker thread.
         //
         // Aligns yielding strategy within the worker.
-        if (!item.parallel || item.request.startsWith(BUILTIN_LOADER_PREFIX)) {
+        if (
+          !enableParallelism(item) ||
+          index < workerLoaderSpan.start ||
+          index >= workerLoaderSpan.end
+        ) {
           options = undefined;
         }
         return {
@@ -780,8 +867,11 @@ export async function runLoaders(
           options,
           pitch: undefined,
           normal: undefined,
+          data: item.data,
           normalExecuted: item.normalExecuted,
           pitchExecuted: item.pitchExecuted,
+          codeFilter: item.codeFilter,
+          filterMatched: item.filterMatched,
         };
       }),
 
@@ -791,7 +881,7 @@ export async function runLoaders(
       _compiler: {
         options: {
           experiments: {
-            css: true,
+            css: compiler.options.experiments.css,
           },
         },
       },
@@ -829,6 +919,7 @@ export async function runLoaders(
   const getWorkerLoaderHandlers = function (): {
     handleIncomingRequest: HandleIncomingRequest;
   } {
+    let loggers: Logger[] | undefined;
     return {
       handleIncomingRequest(requestType, ...args) {
         switch (requestType) {
@@ -861,16 +952,6 @@ export async function runLoaders(
             loaderContext.clearDependencies();
             break;
           }
-          case RequestType.BeginDependencyChanges: {
-            // Commit dependencies from preceding uncached worker loaders before
-            // starting the per-loader state needed by a cached loader.
-            dependencies.mergeChanges();
-            break;
-          }
-          case RequestType.MergeDependencyChanges: {
-            dependencies.mergeChanges();
-            break;
-          }
           case RequestType.Resolve: {
             return new Promise((resolve, reject) => {
               loaderContext.resolve(
@@ -896,8 +977,10 @@ export async function runLoaders(
             });
           }
           case RequestType.GetLogger: {
-            const [type, name, arg] = args;
-            (loaderContext.getLogger(name) as any)[type](...arg);
+            const [id, name, method, logArgs] = args;
+            loggers ??= [];
+            const logger = (loggers[id] ??= loaderContext.getLogger(name));
+            (logger as any)[method](...logArgs);
             break;
           }
           case RequestType.EmitError: {
@@ -936,17 +1019,19 @@ export async function runLoaders(
           }
           case RequestType.UpdateLoaderObjects: {
             const updates = args[0];
-            loaderContext.loaders = loaderContext.loaders.map((item, index) => {
+            for (const [index, item] of loaderContext.loaders.entries()) {
               const update = updates[index];
-              item.loaderItem.data = update.data;
+              item.data = update.data;
               if (update.pitchExecuted) {
                 item.pitchExecuted = true;
               }
               if (update.normalExecuted) {
                 item.normalExecuted = true;
               }
-              return item;
-            });
+              if (update.filterMatched) {
+                item.filterMatched = true;
+              }
+            }
             break;
           }
           case RequestType.UpdateBuildInfo: {
@@ -959,19 +1044,6 @@ export async function runLoaders(
               );
             }
             break;
-          }
-          case RequestType.LoaderCacheGet: {
-            const [loaderIndex, content, additionalData] = args;
-            return loaderCache?.workerGet(loaderIndex, content, additionalData);
-          }
-          case RequestType.LoaderCacheStore: {
-            const [loaderIndex, content, sourceMap, additionalData] = args;
-            return loaderCache?.workerStore(
-              loaderIndex,
-              content,
-              sourceMap,
-              additionalData,
-            );
           }
           case RequestType.CompilationGetPath: {
             const filename = args[0];
@@ -1019,28 +1091,16 @@ export async function runLoaders(
     };
   };
 
-  const enableParallelism = (currentLoaderObject: any) => {
-    // A buffer backed by WASM linear memory retains the entire backing store
-    // after crossing the worker boundary, so a cached loader must stay on the
-    // main thread to avoid copying the whole WASM memory through N-API.
-    if (process.env.WASM && currentLoaderObject?.loaderItem.cache) return false;
-
-    return currentLoaderObject?.parallel;
-  };
-
   const isomorphoicRun = async (fn: Function, args: any[]) => {
     const currentLoaderObject = getCurrentLoader(loaderContext);
     const parallelism = enableParallelism(currentLoaderObject);
     let loaderName: string | undefined;
 
-    if (traceData || parallelism) {
-      loaderName = extractLoaderName(currentLoaderObject!.request);
-    }
-
     if (traceData) {
+      loaderName = extractLoaderName(currentLoaderObject!.request);
       JavaScriptTracer.startAsync({
-        name: loaderName!,
-        trackName: loaderName!,
+        name: loaderName,
+        trackName: loaderName,
         processName: LOADER_PROCESS_NAME,
         uuid: traceData.uuid,
         args: traceData.args,
@@ -1051,16 +1111,13 @@ export async function runLoaders(
     if (parallelism) {
       result =
         (await pool.run(
-          loaderName!,
+          currentLoaderObject!.request,
           {
             loaderContext: getWorkerLoaderContext(),
             loaderState,
             args,
           },
           getWorkerLoaderHandlers(),
-          typeof currentLoaderObject?.parallel === 'object'
-            ? currentLoaderObject.parallel
-            : undefined,
         )) || [];
     } else {
       if (loaderState === JsLoaderState.Normal)
@@ -1084,12 +1141,11 @@ export async function runLoaders(
   try {
     switch (loaderState) {
       case JsLoaderState.Pitching: {
-        while (loaderContext.loaderIndex < loaderContext.loaders.length) {
+        while (loaderContext.loaderIndex < loaderChainEnd) {
           const currentLoaderObject =
             loaderContext.loaders[loaderContext.loaderIndex];
           const parallelism = enableParallelism(currentLoaderObject);
 
-          if (currentLoaderObject.shouldYield()) break;
           if (currentLoaderObject.pitchExecuted) {
             loaderContext.loaderIndex += 1;
             continue;
@@ -1097,6 +1153,9 @@ export async function runLoaders(
 
           await loadLoader(currentLoaderObject, compiler);
           const fn = currentLoaderObject.pitch;
+          if (!fn) {
+            (effects.loadersWithoutPitch ??= []).push(currentLoaderObject.path);
+          }
           // If parallelism is enabled,
           // we delegate the current loader to use the runner in worker.
           if (!parallelism || !fn) {
@@ -1104,29 +1163,29 @@ export async function runLoaders(
           }
           if (!fn) continue;
 
-          dependencies.resetChanges();
+          dependencies?.resetChanges();
           let args: any[];
           try {
             args = await isomorphoicRun(fn, [
               loaderContext.remainingRequest,
               loaderContext.previousRequest,
-              currentLoaderObject.loaderItem.data,
+              currentLoaderObject.data,
             ]);
           } finally {
-            dependencies.mergeChanges();
+            dependencies?.mergeChanges();
           }
 
           const hasArg = args.some((value: any) => value !== undefined);
 
           if (hasArg) {
             const [content, sourceMap, additionalData] = args;
-            context.content = isNil(content)
+            state.content = isNil(content)
               ? null
               : typeof content === 'string'
                 ? content
                 : toBuffer(content);
-            context.sourceMap = serializeObject(sourceMap);
-            context.additionalData = additionalData || undefined;
+            state.sourceMap = serializeObject(sourceMap);
+            state.additionalData = additionalData || undefined;
             break;
           }
         }
@@ -1135,44 +1194,30 @@ export async function runLoaders(
       }
       case JsLoaderState.Normal: {
         let content: Parameters<typeof toBuffer>[0] | null | undefined =
-          context.content;
-        const rawSourceMap = context.sourceMap;
+          state.content;
+        const rawSourceMap = state.sourceMap;
         let sourceMap: string | object | undefined;
         let sourceMapParsed = false;
-        let additionalData = context.additionalData;
+        let additionalData = state.additionalData;
+        const codeFilterTextCache = createCodeFilterTextCache();
 
-        while (loaderContext.loaderIndex >= 0) {
+        while (loaderContext.loaderIndex >= loaderChainStart) {
           const currentLoaderObject =
             loaderContext.loaders[loaderContext.loaderIndex];
-          const parallelism = enableParallelism(currentLoaderObject);
-
-          if (currentLoaderObject.shouldYield()) break;
           if (currentLoaderObject.normalExecuted) {
             loaderContext.loaderIndex--;
             continue;
           }
+          if (
+            currentLoaderObject.shouldSkipNormal(content, codeFilterTextCache)
+          ) {
+            currentLoaderObject.normalExecuted = true;
+            loaderContext.loaderIndex--;
+            continue;
+          }
 
-          dependencies.resetChanges();
+          const parallelism = enableParallelism(currentLoaderObject);
           try {
-            const cached: LoaderCacheEntry | null | undefined =
-              !parallelism &&
-              currentLoaderObject.loaderItem.cache &&
-              loaderCache
-                ? await loaderCache.get(
-                    loaderContext.loaderIndex,
-                    content,
-                    additionalData,
-                  )
-                : undefined;
-            if (cached) {
-              currentLoaderObject.normalExecuted = true;
-              content = cached.content;
-              sourceMap = JsSourceMap.__from_binding(cached.sourceMap);
-              sourceMapParsed = true;
-              loaderContext.loaderIndex--;
-              continue;
-            }
-
             await loadLoader(currentLoaderObject, compiler);
             const fn = currentLoaderObject.normal;
             // If parallelism is enabled,
@@ -1193,30 +1238,22 @@ export async function runLoaders(
               sourceMap,
               additionalData,
             ]);
-
-            if (cached === null) {
-              await loaderCache?.store(
-                loaderContext.loaderIndex,
-                content,
-                JsSourceMap.__to_binding(sourceMap),
-                additionalData,
-              );
-            }
+            invalidateCodeFilterTextCache(codeFilterTextCache);
           } finally {
-            dependencies.mergeChanges();
+            dependencies?.mergeChanges();
           }
         }
 
-        context.content = isNil(content)
+        state.content = isNil(content)
           ? null
           : typeof content === 'string'
             ? content
             : toBuffer(content);
-        context.sourceMap = sourceMapParsed
+        state.sourceMap = sourceMapParsed
           ? JsSourceMap.__to_binding(sourceMap)
           : rawSourceMap;
         // Rust has no consumer after the chain finishes; avoid creating an unused JS reference.
-        context.additionalData =
+        state.additionalData =
           loaderContext.loaderIndex < 0
             ? undefined
             : additionalData || undefined;
@@ -1226,21 +1263,19 @@ export async function runLoaders(
       default:
         throw new Error(`Unexpected loader runner state: ${loaderState}`);
     }
-
-    // update loader state
-    context.loaderItems = loaderContext.loaders.map((item) =>
-      LoaderObject.__to_binding(item),
-    );
   } catch (e) {
     if (typeof e !== 'object' || e === null) {
       const error = new Error(
         `(Emitted value instead of an instance of Error) ${e}`,
       );
       error.name = 'NonErrorEmittedError';
-      context.__internal__error = error;
+      effects.error = error;
     } else {
-      context.__internal__error = e as RspackError;
+      effects.error = e as RspackError;
     }
+    state.content = null;
+    state.sourceMap = undefined;
+    state.additionalData = undefined;
   }
   if (traceData) {
     JavaScriptTracer.endAsync({
@@ -1250,9 +1285,16 @@ export async function runLoaders(
     });
   }
 
-  if (compiler.options?.cache) {
-    commitCustomFieldsToRust(context._module.buildInfo);
+  if (
+    compiler.options?.cache &&
+    Object.hasOwn(inputs._module, MODULE_BUILD_INFO_SYMBOL)
+  ) {
+    commitCustomFieldsToRust(inputs._module.buildInfo);
   }
 
-  return context;
+  if (dependencies) {
+    state.addedDependencies = dependencies.added;
+    state.removedDependencies = dependencies.removed;
+  }
+  return { state, effects };
 }

@@ -4,10 +4,7 @@ use std::{
 };
 
 use atomic_refcell::AtomicRefCell;
-use regex::Regex;
-use rspack_collections::{
-  Identifiable, Identifier, IdentifierIndexMap, IdentifierMap, IdentifierSet,
-};
+use rspack_collections::{Identifier, IdentifierIndexMap, IdentifierMap, IdentifierSet};
 use rspack_core::{
   ApplyContext, AssetInfo, AsyncModulesArtifact, BoxModule, BuildModuleGraphArtifact, ChunkUkey,
   Compilation, CompilationAdditionalChunkRuntimeRequirements,
@@ -15,12 +12,13 @@ use rspack_core::{
   CompilationAfterCodeGeneration, CompilationConcatenationScope, CompilationFinishModules,
   CompilationOptimizeChunkModules, CompilationOptimizeChunks, CompilationOptimizeDependencies,
   CompilationParams, CompilationProcessAssets, CompilationRuntimeRequirementInTree,
-  CompilerCompilation, ConcatenatedModuleInfo, ConcatenationScope, DependencyType,
-  ExportsInfoArtifact, ExternalModuleInfo, GetTargetResult, JavascriptParserUrl, Logger,
-  ModuleFactoryCreateData, ModuleGraph, ModuleIdentifier, ModuleInfo, ModuleType,
-  NormalModuleFactoryAfterFactorize, NormalModuleFactoryParser, ParserAndGenerator, ParserOptions,
-  Plugin, REQUIRE_SCOPE_GLOBALS, RuntimeCodeTemplate, RuntimeGlobals, RuntimeModule,
-  SideEffectsOptimizeArtifact, SideEffectsStateArtifact, get_target, is_esm_dep_like,
+  CompilerCompilation, ConcatenatedModuleInfo, ConcatenationScope, DependenciesBlock,
+  DependencyType, ExportsInfoArtifact, ExternalModule, ExternalModuleInfo, GetTargetResult,
+  JavascriptParserUrl, Logger, Module, ModuleFactoryCreateData, ModuleGraph, ModuleIdentifier,
+  ModuleInfo, ModuleType, NormalModuleFactoryAfterFactorize, NormalModuleFactoryParser,
+  ParserAndGenerator, ParserOptions, Plugin, REQUIRE_SCOPE_GLOBALS, RuntimeCodeTemplate,
+  RuntimeGlobals, RuntimeModule, SideEffectsOptimizeArtifact, SideEffectsStateArtifact, get_target,
+  is_esm_dep_like,
   rspack_sources::{ReplaceSource, Source},
 };
 use rspack_error::{Diagnostic, Result};
@@ -39,7 +37,10 @@ use rspack_plugin_rslib::{
   worker_external::{ExternalWorkerDependencyTemplate, cutout_worker_externals},
 };
 use rspack_plugin_split_chunks::CacheGroup;
-use rspack_util::fx_hash::{FxHashMap, FxHashSet};
+use rspack_util::{
+  fx_hash::{FxHashMap, FxHashSet},
+  placeholder::PlaceholderFinder,
+};
 use sugar_path::SugarPath;
 use tokio::sync::RwLock;
 
@@ -91,6 +92,8 @@ pub struct EsmLibraryPlugin {
 }
 
 impl EsmLibraryPlugin {
+  pub(crate) const DIAGNOSTIC_TITLE: &str = "EsmLibraryPlugin";
+
   pub fn new(preserve_modules: Option<PathBuf>, split_chunks: Option<Vec<CacheGroup>>) -> Self {
     Self::new_inner(
       preserve_modules,
@@ -550,8 +553,8 @@ async fn additional_tree_runtime_requirements(
   Ok(())
 }
 
-static RSPACK_ESM_CHUNK_PLACEHOLDER_RE: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r##"__RSPACK_ESM_CHUNK_[^'"\\]+"##).expect("should have regex"));
+static RSPACK_ESM_CHUNK_PLACEHOLDER: LazyLock<PlaceholderFinder> =
+  LazyLock::new(|| PlaceholderFinder::new("__RSPACK_ESM_CHUNK_"));
 
 #[plugin_hook(CompilationProcessAssets for EsmLibraryPlugin, stage = Compilation::PROCESS_ASSETS_STAGE_AFTER_OPTIMIZE_HASH)]
 async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
@@ -586,13 +589,15 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 
       let chunk_ids_to_ukey = self.chunk_ids_to_ukey.borrow();
 
-      for captures in RSPACK_ESM_CHUNK_PLACEHOLDER_RE.find_iter(&content) {
-        let chunk_id = captures
-          .as_str()
-          .strip_prefix("__RSPACK_ESM_CHUNK_")
-          .expect("should have correct prefix");
-        let start = captures.range().start as u32;
-        let end = captures.range().end as u32;
+      for (range, chunk_id) in RSPACK_ESM_CHUNK_PLACEHOLDER.find_all(&content, |rest| {
+        let len = rest
+          .bytes()
+          .take_while(|b| !matches!(b, b'\'' | b'"' | b'\\'))
+          .count();
+        (len > 0).then(|| (len, &rest[..len]))
+      }) {
+        let start = range.start as u32;
+        let end = range.end as u32;
         let Some(chunk) = chunk_ids_to_ukey.get(chunk_id).map(|chunk_ukey| {
           compilation
             .build_chunk_graph_artifact
@@ -677,14 +682,17 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
 
   let extracted_tla_shared = extract_tla_shared_modules(compilation);
   if extracted_tla_shared {
-    compilation.push_diagnostic(rspack_error::Diagnostic::warn(
-      "EsmLibraryPlugin".into(),
-      "Top-level await with shared modules caused a circular dependency between async and \
+    compilation.push_diagnostic(
+      rspack_error::Diagnostic::warn(
+        EsmLibraryPlugin::DIAGNOSTIC_TITLE.into(),
+        "Top-level await with shared modules caused a circular dependency between async and \
        parent chunks. The shared modules have been extracted into separate chunks to break \
        the cycle. After bundling, the execution order of top-level await may differ from the \
        original source, which could lead to incorrect runtime behavior."
-        .into(),
-    ));
+          .into(),
+      )
+      .with_title(EsmLibraryPlugin::DIAGNOSTIC_TITLE),
+    );
   }
 
   ensure_entry_exports(compilation);
@@ -736,7 +744,7 @@ async fn after_factorize(
   module: &mut BoxModule,
 ) -> Result<()> {
   // Check if this is an external module using the existing downcast helper
-  if let Some(external_module) = module.as_external_module_mut()
+  if let Some(external_module) = module.downcast_mut::<ExternalModule>()
     && external_module.resolve_external_type() == "module"
     && (external_module.get_external_type() != "modern-module"
       || data
@@ -767,7 +775,7 @@ async fn optimize_chunk_modules(&self, compilation: &mut Compilation) -> Result<
   let modules_map = self.concatenated_modules_map.read().await;
 
   for (id, module) in mg.modules() {
-    if module.as_external_module().is_some() {
+    if module.is::<ExternalModule>() {
       let id_str = id.as_str();
       if modules_map[id].is_external()
         && let Some(pipe_pos) = id_str.rfind('|')

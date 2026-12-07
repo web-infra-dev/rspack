@@ -1,38 +1,29 @@
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::collections::BTreeMap;
 
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   Chunk, ChunkGraph, CodeGenerationDataItem, Compilation, ModuleIdentifier, RuntimeGlobals,
   RuntimeModule, RuntimeModuleGenerateContext, RuntimeModuleRuntimeRequirements,
-  RuntimeModuleStage, RuntimeTemplate, SourceType, impl_runtime_module,
+  RuntimeModuleStage, RuntimeTemplate, SourceType, impl_runtime_module, runtime_module_template,
 };
-use rspack_plugin_runtime::{
-  extract_runtime_globals_from_ejs, extract_runtime_module_variables_from_ejs,
-};
+use rspack_plugin_runtime::define_runtime_module_templates;
 use rspack_util::json_stringify_str;
 
 use super::consume_shared_plugin::ConsumeVersion;
 use crate::{
   ShareScope,
-  utils::{json_stringify, runtime_require_scope_name, runtime_require_scope_requirement},
+  utils::{json_stringify, runtime_require_scope_requirement},
 };
 
-static CONSUMES_COMMON_TEMPLATE: &str = include_str!("./consumesCommon.ejs");
-static CONSUMES_INITIAL_TEMPLATE: &str = include_str!("./consumesInitial.ejs");
-static CONSUMES_LOADING_TEMPLATE: &str = include_str!("./consumesLoading.ejs");
-static CONSUMES_RUNTIME_REQUIREMENTS: LazyLock<RuntimeModuleRuntimeRequirements> =
-  LazyLock::new(|| extract_runtime_globals_from_ejs(CONSUMES_COMMON_TEMPLATE));
-static CONSUMES_INITIAL_RUNTIME_REQUIREMENTS: LazyLock<RuntimeModuleRuntimeRequirements> =
-  LazyLock::new(|| extract_runtime_globals_from_ejs(CONSUMES_INITIAL_TEMPLATE));
-static CONSUMES_LOADING_RUNTIME_REQUIREMENTS: LazyLock<RuntimeModuleRuntimeRequirements> =
-  LazyLock::new(|| extract_runtime_globals_from_ejs(CONSUMES_LOADING_TEMPLATE));
-static RUNTIME_MODULE_VARIABLES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
-  extract_runtime_module_variables_from_ejs(&[
-    CONSUMES_COMMON_TEMPLATE,
-    CONSUMES_INITIAL_TEMPLATE,
-    CONSUMES_LOADING_TEMPLATE,
-  ])
-});
+define_runtime_module_templates! {
+  entry: "./consumes.ejs",
+  fragments: {
+    common: "./consumesCommon.ejs",
+    initial: "./consumesInitial.ejs",
+    loading: "./consumesLoading.ejs",
+  },
+  extra_variables: [],
+}
 
 #[impl_runtime_module]
 #[derive(Debug)]
@@ -44,61 +35,25 @@ impl ConsumeSharedRuntimeModule {
   pub fn new(runtime_template: &RuntimeTemplate, enhanced: bool) -> Self {
     Self::with_name(runtime_template, "consumes_loading", enhanced)
   }
-
-  fn get_template_id(&self, template_id: TemplateId) -> String {
-    match template_id {
-      TemplateId::Common => format!("{}_consumesCommon", self.id()),
-      TemplateId::Initial => format!("{}_consumesInitial", self.id()),
-      TemplateId::Loading => format!("{}_consumesLoading", self.id()),
-    }
-  }
-}
-
-enum TemplateId {
-  Common,
-  Initial,
-  Loading,
 }
 
 #[async_trait::async_trait]
 impl RuntimeModule for ConsumeSharedRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    RUNTIME_MODULE_VARIABLES.as_slice()
-  }
+  runtime_module_template!(templates = TEMPLATES);
 
-  fn runtime_requirements(
-    &self,
-    compilation: &Compilation,
-  ) -> rspack_core::RuntimeModuleRuntimeRequirements {
-    let dependencies = CONSUMES_RUNTIME_REQUIREMENTS.dependencies
-      | CONSUMES_INITIAL_RUNTIME_REQUIREMENTS.dependencies
-      | CONSUMES_LOADING_RUNTIME_REQUIREMENTS.dependencies
-      | runtime_require_scope_requirement(compilation);
-    rspack_core::RuntimeModuleRuntimeRequirements {
-      dependencies,
-      ..Default::default()
-    }
+  fn runtime_requirements(&self, compilation: &Compilation) -> RuntimeModuleRuntimeRequirements {
+    let mut requirements = TEMPLATES.entry.requirements()
+      | TEMPLATES.common.requirements()
+      | TEMPLATES.initial.requirements()
+      | TEMPLATES.loading.requirements();
+    requirements
+      .dependencies
+      .insert(runtime_require_scope_requirement(compilation));
+    requirements
   }
 
   fn stage(&self) -> RuntimeModuleStage {
     RuntimeModuleStage::Attach
-  }
-
-  fn template(&self) -> Vec<(String, String)> {
-    vec![
-      (
-        self.get_template_id(TemplateId::Common),
-        CONSUMES_COMMON_TEMPLATE.to_string(),
-      ),
-      (
-        self.get_template_id(TemplateId::Initial),
-        CONSUMES_INITIAL_TEMPLATE.to_string(),
-      ),
-      (
-        self.get_template_id(TemplateId::Loading),
-        CONSUMES_LOADING_TEMPLATE.to_string(),
-      ),
-    ]
   }
 
   async fn generate(
@@ -227,34 +182,22 @@ impl RuntimeModule for ConsumeSharedRuntimeModule {
     } else {
       json_stringify(&initial_consumes)
     };
-    let require_name = runtime_require_scope_name(runtime_template);
-    let mut source = format!(
-      r#"
-{require_name}.consumesLoadingData = {{ chunkMapping: {chunk_mapping}, moduleIdToConsumeDataMapping: {module_id_to_consume_data_mapping}, initialConsumes: {initial_consumes_json} }};
-"#,
-    );
-    if self.enhanced {
-      if ChunkGraph::get_chunk_runtime_requirements(compilation, &chunk_ukey)
-        .contains(RuntimeGlobals::ENSURE_CHUNK_HANDLERS)
-      {
-        source += &format!(
-          "{ensure_chunk_handlers}.consumes = {ensure_chunk_handlers}.consumes || function() {{ throw new Error(\"should have {ensure_chunk_handlers}.consumes\") }}",
-          ensure_chunk_handlers =
-            runtime_template.render_runtime_globals(&RuntimeGlobals::ENSURE_CHUNK_HANDLERS)
-        );
-      }
-      return Ok(source);
-    }
-    source += &runtime_template.render(&self.get_template_id(TemplateId::Common), None)?;
-    if !initial_consumes.is_empty() {
-      source += &runtime_template.render(&self.get_template_id(TemplateId::Initial), None)?;
-    }
-    if ChunkGraph::get_chunk_runtime_requirements(compilation, &chunk_ukey)
-      .contains(RuntimeGlobals::ENSURE_CHUNK_HANDLERS)
-    {
-      source += &runtime_template.render(&self.get_template_id(TemplateId::Loading), None)?;
-    }
-    Ok(source)
+    let with_loading = ChunkGraph::get_chunk_runtime_requirements(compilation, &chunk_ukey)
+      .contains(RuntimeGlobals::ENSURE_CHUNK_HANDLERS);
+
+    // Keep the original line endings of the generated fallback factories.
+    runtime_template.render_preserving_line_endings(
+      self.id(),
+      Some(serde_json::json!({
+        "_template_prefix": self.id().as_str(),
+        "_chunk_mapping": chunk_mapping,
+        "_module_id_to_consume_data_mapping": module_id_to_consume_data_mapping,
+        "_initial_consumes": initial_consumes_json,
+        "_enhanced": enhanced,
+        "_with_initial": !initial_consumes.is_empty(),
+        "_with_loading": with_loading,
+      })),
+    )
   }
 }
 

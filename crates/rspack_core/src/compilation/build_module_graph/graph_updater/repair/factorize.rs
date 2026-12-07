@@ -6,7 +6,8 @@ use rspack_sources::BoxSource;
 use super::{TaskContext, add::AddTask};
 use crate::{
   BuildContext, Context, DependencyRef, FactorizeInfo, ImportPhase, ModuleFactory,
-  ModuleFactoryCreateData, ModuleFactoryResult, ModuleIdentifier, ModuleLayer, Resolve,
+  ModuleFactoryCreateData, ModuleFactoryResult, ModuleIdentifier, ModuleLayer, NormalModule,
+  Resolve,
   dependency::DependencyType,
   module_graph::ModuleGraphModule,
   utils::task_loop::{Task, TaskResult, TaskType},
@@ -18,7 +19,7 @@ pub struct FactorizeTask {
   pub module_factory: Arc<dyn ModuleFactory>,
   pub original_module_identifier: Option<ModuleIdentifier>,
   pub original_module_source: Option<BoxSource>,
-  pub original_module_context: Option<Box<Context>>,
+  pub original_module_context: Option<Context>,
   pub issuer: Option<Box<str>>,
   pub issuer_layer: Option<ModuleLayer>,
   pub dependencies: Vec<DependencyRef>,
@@ -37,7 +38,7 @@ impl Task<TaskContext> for FactorizeTask {
     let mut create_data = ModuleFactoryCreateData::new(
       self.build_context,
       self.resolve_options,
-      self.original_module_context.as_deref(),
+      self.original_module_context.as_ref(),
       self.dependencies,
       self.issuer,
       self.original_module_identifier,
@@ -125,6 +126,11 @@ impl Task<TaskContext> for FactorizeResultTask {
       // Some dependencies do not come from the process_dependencies task,
       // so add all dependencies here.
       artifact.affected_dependencies.mark_as_add(dep.id());
+      // Clear any previous deferral before the failure path returns; otherwise
+      // code generation would suppress the runtime error for a now-missing target.
+      artifact
+        .get_module_graph_mut()
+        .remove_lazy_dependency(dep.id());
     }
 
     let module_graph = artifact.get_module_graph_mut();
@@ -143,10 +149,8 @@ impl Task<TaskContext> for FactorizeResultTask {
     {
       let dep = &dependencies[0];
       tracing::trace!("Module make-skipped as side-effect-only import: {dep:?}");
-      for dep in &dependencies {
-        dep.set_lazy();
-      }
       for dep in dependencies {
+        module_graph.add_lazy_dependency(*dep.id());
         module_graph.add_dependency_ref(dep)
       }
       return Ok(vec![]);
@@ -161,6 +165,7 @@ impl Task<TaskContext> for FactorizeResultTask {
       }
       return Ok(vec![]);
     };
+
     let module_identifier = module.identifier();
     let mut mgm = ModuleGraphModule::new(module.identifier());
     mgm.set_issuer_if_unset(original_module_identifier);
@@ -182,7 +187,7 @@ fn skip_side_effect_free_esm_import_side_effect_dependencies(
   module: &crate::BoxModule,
   dependencies: &[DependencyRef],
 ) -> bool {
-  module.as_normal_module().is_some()
+  module.is::<NormalModule>()
     && module.factory_meta().and_then(|meta| meta.side_effect_free) == Some(true)
     && dependencies.iter().all(|dep| {
       dep.dependency_type() == &DependencyType::EsmImport

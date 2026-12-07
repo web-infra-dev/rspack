@@ -6,7 +6,7 @@ use std::{
 use cow_utils::CowUtils;
 use regex::Regex;
 use rspack_collections::{IdentifierMap, IdentifierSet};
-use rspack_core::{Compilation, Filename, Module, SourceType};
+use rspack_core::{Compilation, Filename, Module, NormalModule, SourceType};
 use rspack_util::fx_hash::{FxHashMap, FxHashSet};
 use sugar_path::SugarPath;
 
@@ -97,7 +97,7 @@ fn has_js_output(module: &dyn Module, module_graph: &rspack_core::ModuleGraph) -
 /// Returns the absolute path of a module's resource, supporting both
 /// `NormalModule` and the synthetic `CssModule` from extract-css.
 fn module_resource_path(module: &dyn Module) -> Option<PathBuf> {
-  if let Some(normal_module) = module.as_normal_module() {
+  if let Some(normal_module) = module.downcast_ref::<NormalModule>() {
     return normal_module
       .resource_resolved_data()
       .path()
@@ -180,10 +180,10 @@ pub async fn preserve_modules(
     // emits at the right location AND any JS / CSS references to it pick
     // up the new path during code generation.
     if is_asset {
-      let filename = Filename::from(file_path_str.clone());
+      let filename = Filename::from(file_path_str);
       let module_graph = compilation.get_module_graph();
       if let Some(module) = module_graph.module_by_identifier(&module_id)
-        && let Some(normal_module) = module.as_normal_module()
+        && let Some(normal_module) = module.downcast_ref::<NormalModule>()
       {
         normal_module.set_asset_filename_override(filename);
       }

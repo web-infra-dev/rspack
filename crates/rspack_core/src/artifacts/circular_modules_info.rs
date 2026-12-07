@@ -108,7 +108,7 @@ impl CycleGraph {
   fn build(module_graph: &ModuleGraph) -> Self {
     let mut modules = module_graph
       .modules()
-      .filter_map(|(&id, module)| module.source().is_some().then_some(id))
+      .filter_map(|(&id, module)| module.build_result().source.is_some().then_some(id))
       .collect::<Vec<_>>();
     modules.sort_unstable();
 
@@ -422,10 +422,8 @@ fn should_ignore_dependency_type(ty: DependencyType) -> bool {
     | DependencyType::CreateScriptUrl
     | DependencyType::CssUrl
     | DependencyType::CssImport
-    | DependencyType::CssCompose
-    | DependencyType::CssExport
-    | DependencyType::CssLocalIdent
-    | DependencyType::CssSelfReferenceLocalIdent
+    | DependencyType::CssIcssImport
+    | DependencyType::CssIcssExport
     | DependencyType::ExtractCSS
     // Build-time or metadata-only dependencies.
     | DependencyType::ExportInfoApi

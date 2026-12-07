@@ -17,10 +17,6 @@ use rspack_cacheable::{
 use serde::Serialize;
 use ustr::Ustr;
 
-pub trait Identifiable {
-  fn identifier(&self) -> Identifier;
-}
-
 pub type IdentifierHasher = ustr::IdentityHasher;
 
 /// A standard `HashMap` using `Ustr` as the key type with a custom `Hasher` that
@@ -40,7 +36,6 @@ pub type IdentifierLinkedSet = LinkedHashSet<Identifier, BuildHasherDefault<Iden
 
 #[cacheable(with=Custom, hashable)]
 #[derive(Debug, Default, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize)]
-#[cfg_attr(allocative, derive(allocative::Allocative))]
 pub struct Identifier(Ustr);
 
 impl Deref for Identifier {

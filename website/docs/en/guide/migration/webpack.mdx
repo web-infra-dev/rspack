@@ -416,7 +416,7 @@ For optimal performance and consistency, we recommend the following migrations w
 
 ### babel-loader
 
-Migrate [babel-loader](https://github.com/babel/babel-loader) to [builtin:swc-loader](/guide/features/builtin-swc-loader) to use Rspack's built-in SWC transform for better performance.
+Migrate [babel-loader](https://github.com/babel/babel-loader) to [builtin:swc-loader](/guide/builtin-loaders/swc-loader) to use Rspack's built-in SWC transform for better performance.
 
 If you need custom transformation logic using Babel plugins, you can retain `babel-loader`, but it is recommended to limit its use to fewer files to prevent significant performance degradation.
 
@@ -483,7 +483,7 @@ module.exports = {
 
 ### swc-loader
 
-When migrating external [swc-loader](https://swc.rs/docs/usage/swc-loader) to [builtin:swc-loader](/guide/features/builtin-swc-loader), only the loader name changes to `builtin:swc-loader`; all the options remain exactly the same as your original `swc-loader` config.
+When migrating external [swc-loader](https://swc.rs/docs/usage/swc-loader) to [builtin:swc-loader](/guide/builtin-loaders/swc-loader), only the loader name changes to `builtin:swc-loader`; all the options remain exactly the same as your original `swc-loader` config.
 
 ```js title="rspack.config.js"
 module.exports = {
@@ -526,7 +526,7 @@ Migrate [file-loader](https://github.com/webpack-contrib/file-loader) to [Asset 
 
 ### url-loader
 
-Migrate [url-loader](https://github.com/webpack-contrib/url-loader) to [Asset Modules](/guide/features/asset-module) with `asset/inline`.
+If [url-loader](https://github.com/webpack-contrib/url-loader) always embeds matching files, replace it with [`asset/inline`](/guide/features/asset-module#assetinline).
 
 ```diff title="rspack.config.js"
  module.exports = {
@@ -540,6 +540,32 @@ Migrate [url-loader](https://github.com/webpack-contrib/url-loader) to [Asset Mo
 +        test: /\.(png|jpe?g|gif)$/i,
 +        type: "asset/inline",
 +      },
+     ],
+   },
+ };
+```
+
+If the rule uses `limit`, use `asset` and set [`maxSize`](/config/module-parser#assetdataurlcondition) to the same number of bytes:
+
+```diff title="rspack.config.js"
+ module.exports = {
+   module: {
+     rules: [
+       {
+         test: /\.png$/i,
+-        use: {
+-          loader: 'url-loader',
+-          options: {
+-            limit: 4096,
+-          },
+-        },
++        type: 'asset',
++        parser: {
++          dataUrlCondition: {
++            maxSize: 4096,
++          },
++        },
+       },
      ],
    },
  };

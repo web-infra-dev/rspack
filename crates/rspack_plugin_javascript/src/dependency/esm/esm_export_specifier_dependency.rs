@@ -24,6 +24,7 @@ pub struct ESMExportSpecifierDependency {
   value: Atom, // id
   const_value: Option<ConstValue>,
   enum_value: Option<TSEnumValue>,
+  this_free: bool,
 }
 
 impl ESMExportSpecifierDependency {
@@ -32,6 +33,7 @@ impl ESMExportSpecifierDependency {
     value: Atom,
     const_value: Option<ConstValue>,
     enum_value: Option<TSEnumValue>,
+    this_free: bool,
     range: DependencyRange,
     loc: Option<DependencyLocation>,
   ) -> Self {
@@ -40,10 +42,15 @@ impl ESMExportSpecifierDependency {
       value,
       const_value,
       enum_value,
+      this_free,
       range,
       loc,
       id: DependencyId::new(),
     }
+  }
+
+  pub(crate) fn clear_this_free(&mut self) {
+    self.this_free = false;
   }
 }
 
@@ -91,6 +98,7 @@ impl Dependency for ESMExportSpecifierDependency {
             })
             .collect()
         }),
+        this_free: self.this_free.then_some(true),
         ..Default::default()
       })]),
       priority: Some(1),
@@ -118,7 +126,7 @@ impl Dependency for ESMExportSpecifierDependency {
     rspack_core::AffectType::False
   }
 
-  fn lazy(&self) -> Option<LazyUntil> {
+  fn lazy_until(&self) -> Option<LazyUntil> {
     Some(LazyUntil::Local(self.name.clone()))
   }
 }
@@ -169,11 +177,6 @@ impl DependencyTemplate for ESMExportSpecifierDependencyTemplate {
       scope.register_export(dep.name.clone(), dep.value.to_string());
       return;
     }
-    let module_graph = compilation.get_module_graph();
-    let module = module_graph
-      .module_by_identifier(&module.identifier())
-      .expect("should have module graph module");
-
     // remove the enum decl export if all the enum members are inlined
     if let Some(enum_value) = &dep.enum_value {
       let all_enum_member_inlined = enum_value.iter().all(|(enum_key, enum_member)| {
@@ -214,7 +217,17 @@ impl DependencyTemplate for ESMExportSpecifierDependencyTemplate {
     let is_circular_module = compilation
       .circular_modules
       .is_circular_module(&module.identifier());
-    let binding = if matches!(is_circular_module, Some(false)) && dep.const_value.is_some() {
+    let is_mutated = module.build_info().mutated_bindings.contains(&dep.value);
+    let is_deferred = compilation.get_module_graph().is_deferred(
+      &compilation.imported_by_defer_modules_artifact,
+      &module.identifier(),
+    );
+    let has_direct_eval = module.build_info().has_direct_eval;
+    let binding = if matches!(is_circular_module, Some(false))
+      && !is_mutated
+      && !is_deferred
+      && !has_direct_eval
+    {
       ESMExportBinding::Value(dep.value.clone())
     } else {
       ESMExportBinding::Getter(dep.value.clone())

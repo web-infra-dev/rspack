@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use rspack_collections::IdentifierMap;
 use rspack_error::Result;
@@ -8,7 +8,7 @@ use rspack_tasks::within_compiler_context;
 use rustc_hash::FxHashSet;
 
 use crate::{
-  ChunkGraph, ChunkKind, Compilation, Compiler, RuntimeSpec,
+  ChunkGraph, ChunkKind, Compilation, Compiler, RuntimeModuleRecord, RuntimeSpec,
   chunk_graph_chunk::ChunkIdMap,
   chunk_graph_module::{ModuleIdMap, ModuleIdSet},
   compilation::build_module_graph::ModuleExecutor,
@@ -40,12 +40,12 @@ impl Compiler {
           .plugin_driver
           .compiler_hooks
           .failed
-          .call(&self.compilation)
+          .call(&self.compilation, &e)
           .await;
         failed.and(Err(e))
       }
     };
-    self.store_cache_metadata();
+    self.store_cache_metadata(result.is_ok());
     result
   }
 
@@ -86,10 +86,28 @@ impl Compiler {
         self.resolver_factory.clone(),
         self.loader_resolver_factory.clone(),
         records,
-        Incremental::new_hot(self.options.incremental),
+        if !self
+          .options
+          .incremental
+          .passes
+          .contains(IncrementalPasses::BUILD_MODULE_GRAPH)
+          || self.compilation.exports_info_artifact.has_checkpoint()
+        {
+          Incremental::new_hot(self.options.incremental)
+        } else {
+          // Module graph recovery needs the checkpoint created after finishModules.
+          // A fatal make/finishMake error can stop before it, unlike module diagnostics.
+          self.incremental_artifacts.reset();
+          Incremental::new_cold(self.options.incremental)
+        },
         Some(ModuleExecutor::default()),
         compilation_logging,
         self.new_cache.clone(),
+        self
+          .loader_cache
+          .load()
+          .as_ref()
+          .map_or_default(Arc::downgrade),
         modified_files,
         removed_files,
         self.input_filesystem.clone(),
@@ -98,13 +116,19 @@ impl Compiler {
         true,
         self.compiler_context.clone(),
       );
-      next_compilation.hot_index = self.compilation.hot_index + 1;
+      next_compilation.hot_index = self.compilation.hot_index;
 
+      // Cycle errors have incomplete dependencies, so keep the fresh executor
+      // when the previous compilation encountered a cycle.
       if next_compilation
         .incremental
         .mutations_readable(IncrementalPasses::BUILD_MODULE_GRAPH)
+        && self
+          .compilation
+          .module_executor
+          .as_ref()
+          .is_some_and(|executor| !executor.has_build_cycle)
       {
-        // reuse module executor
         next_compilation.module_executor = std::mem::take(&mut self.compilation.module_executor);
       }
 
@@ -120,7 +144,6 @@ impl Compiler {
       // FOR BINDING SAFETY:
       // Update `compilation` for each rebuild.
       // Make sure `thisCompilation` hook was called before any other hooks that leverage `JsCompilation`.
-      self.cache.before_compile(&mut self.compilation).await;
       self.compile().await?;
     }
 
@@ -134,7 +157,7 @@ impl Compiler {
     self.cache.after_compile(&self.compilation).await;
 
     #[cfg(allocative)]
-    crate::utils::snapshot_allocative("rebuild");
+    crate::utils::snapshot_allocative("rebuild", self)?;
 
     Ok(())
   }
@@ -143,7 +166,7 @@ impl Compiler {
 #[derive(Debug)]
 pub struct CompilationRecords {
   pub runtimes: RuntimeSpec,
-  pub runtime_modules: IdentifierMap<RspackHashDigest>,
+  pub runtime_modules: IdentifierMap<RuntimeModuleRecord>,
   pub chunks: ChunkIdMap<(RuntimeSpec, ModuleIdSet)>,
   pub modules: ModuleIdMap<ChunkIdMap<RspackHashDigest>>,
   pub hash: Option<RspackHashDigest>,
@@ -195,18 +218,23 @@ impl CompilationRecords {
       .collect()
   }
 
-  fn record_runtime_modules(compilation: &Compilation) -> IdentifierMap<RspackHashDigest> {
+  fn record_runtime_modules(compilation: &Compilation) -> IdentifierMap<RuntimeModuleRecord> {
     compilation
       .runtime_modules
-      .keys()
-      .map(|identifier| {
+      .iter()
+      .map(|(identifier, module)| {
         (
           *identifier,
-          compilation
-            .runtime_modules_hash
-            .get(identifier)
-            .expect("should have runtime module hash")
-            .clone(),
+          RuntimeModuleRecord {
+            hash: compilation
+              .runtime_modules_hash
+              .get(identifier)
+              .expect("should have runtime module hash")
+              .clone(),
+            update_data: module.get_update_data(compilation),
+            // Retain loading metadata, but custom sources still need a full update.
+            has_custom_source: module.get_custom_source().is_some(),
+          },
         )
       })
       .collect()

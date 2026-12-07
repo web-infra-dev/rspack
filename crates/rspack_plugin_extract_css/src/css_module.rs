@@ -1,13 +1,12 @@
 use std::sync::Arc;
 
 use rspack_cacheable::{cacheable, cacheable_dyn};
-use rspack_collections::{Identifiable, Identifier};
+use rspack_collections::Identifier;
 use rspack_core::{
-  BoxModule, BuildContext, BuildInfo, BuildMeta, CodeGenerationResultBuilder, Compilation,
-  CompilerOptions, DependenciesBlock, DependenciesBlockData, FactoryMetaStore, FreezeLock, Module,
-  ModuleCodeGenerationContext, ModuleExt, ModuleFactory, ModuleFactoryCreateData,
-  ModuleFactoryResult, ModuleGraph, ModuleLayer, RuntimeSpec, SourceType, impl_module_meta_info,
-  impl_source_map_config, module_update_hash, rspack_sources::BoxSource,
+  BoxModule, BuildContext, CodeGenerationResultBuilder, Compilation, CompilerOptions, Etag,
+  FactoryMetaStore, Module, ModuleBuildResultState, ModuleCodeGenerationContext, ModuleExt,
+  ModuleFactory, ModuleFactoryCreateData, ModuleFactoryResult, ModuleGraph, ModuleLayer,
+  NeedBuildContext, RuntimeSpec, SourceType, impl_module_state, module_update_hash,
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
@@ -18,7 +17,6 @@ use crate::{
   plugin::{MODULE_TYPE, SOURCE_TYPE},
 };
 
-#[impl_source_map_config]
 #[cacheable]
 #[derive(Debug)]
 pub(crate) struct CssModule {
@@ -33,10 +31,7 @@ pub(crate) struct CssModule {
   pub(crate) identifier_index: u32,
 
   factory_meta: FactoryMetaStore,
-  build_info: FreezeLock<BuildInfo>,
-  build_meta: FreezeLock<BuildMeta>,
-
-  dependencies_block: DependenciesBlockData,
+  build_result: ModuleBuildResultState,
 
   identifier__: Identifier,
 }
@@ -55,6 +50,9 @@ impl CssModule {
     )
     .into();
 
+    let mut build_result = ModuleBuildResultState::default();
+    build_result.get_mut().build_info_mut().strict = true;
+
     Self {
       identifier: dep.identifier.clone(),
       content: dep.content.clone(),
@@ -65,17 +63,8 @@ impl CssModule {
       supports: dep.supports.clone(),
       source_map: dep.source_map.clone(),
       identifier_index: dep.identifier_index,
-      dependencies_block: Default::default(),
       factory_meta: Default::default(),
-      build_info: BuildInfo {
-        cacheable: dep.cacheable,
-        strict: true,
-        dependencies: dep.dependencies.clone(),
-        ..Default::default()
-      }
-      .into(),
-      build_meta: Default::default(),
-      source_map_kind: rspack_util::source_map::SourceMapKind::empty(),
+      build_result,
       identifier__,
     }
   }
@@ -98,7 +87,11 @@ impl CssModule {
 #[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for CssModule {
-  impl_module_meta_info!();
+  impl_module_state!();
+
+  fn identifier(&self) -> Identifier {
+    self.identifier__
+  }
 
   fn readable_identifier(&self, context: &rspack_core::Context) -> std::borrow::Cow<'_, str> {
     let index_suffix = if self.identifier_index > 0 {
@@ -142,12 +135,8 @@ impl Module for CssModule {
       .map(|resource| split_at_query_mark(resource).0.into())
   }
 
-  fn size(&self, _source_type: Option<&SourceType>, _compilation: Option<&Compilation>) -> f64 {
+  fn size(&self, _source_type: Option<&SourceType>) -> f64 {
     self.content.len() as f64
-  }
-
-  fn source(&self) -> Option<&BoxSource> {
-    None
   }
 
   fn module_type(&self) -> &rspack_core::ModuleType {
@@ -162,12 +151,37 @@ impl Module for CssModule {
     false
   }
 
+  fn build_cache_etag(&self, options: &CompilerOptions) -> Option<Etag> {
+    let mut hasher = RspackHasher::from(&options.output);
+    std::hash::Hash::hash(
+      &(
+        &self.content,
+        &self.source_map,
+        &self.css_layer,
+        &self.supports,
+        &self.media,
+        &self.module_layer,
+        &self._context,
+      ),
+      &mut hasher,
+    );
+    Some(Etag::from(
+      hasher.digest(&options.output.hash_digest).encoded(),
+    ))
+  }
+
+  async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {
+    let build_info = context.build_result.build_info();
+    Ok(context.force_build || !build_info.cacheable || build_info.hash.is_none())
+  }
+
   async fn build(
     mut self: Box<Self>,
     build_context: Arc<BuildContext>,
     _compilation: Option<&Compilation>,
   ) -> Result<BoxModule> {
-    self.build_info.get_mut().hash = Some(self.compute_hash(&build_context.compiler_options));
+    let hash = self.compute_hash(&build_context.compiler_options);
+    self.build_result.get_mut().build_info_mut().hash = Some(hash);
     Ok(BoxModule::new(self))
   }
 
@@ -186,28 +200,12 @@ impl Module for CssModule {
   ) -> Result<RspackHashDigest> {
     let mut hasher = RspackHasher::from(&compilation.options.output);
     module_update_hash(self, &mut hasher, compilation, runtime);
-    self.build_info.read().hash.hash(&mut hasher);
+    self.build_info().hash.hash(&mut hasher);
     Ok(hasher.digest(&compilation.options.output.hash_digest))
   }
 
   fn get_layer(&self) -> Option<&ModuleLayer> {
     self.module_layer.as_ref()
-  }
-}
-
-impl Identifiable for CssModule {
-  fn identifier(&self) -> rspack_collections::Identifier {
-    self.identifier__
-  }
-}
-
-impl DependenciesBlock for CssModule {
-  fn dependencies_block(&self) -> &DependenciesBlockData {
-    &self.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    &mut self.dependencies_block
   }
 }
 

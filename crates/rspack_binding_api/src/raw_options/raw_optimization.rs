@@ -1,5 +1,7 @@
 use napi_derive::napi;
-use rspack_core::{MangleExportsOption, Optimization, SideEffectOption, UsedExportsOption};
+use rspack_core::{
+  MangleExportsOption, ModuleIdsOption, Optimization, SideEffectOption, UsedExportsOption,
+};
 
 use super::WithBool;
 
@@ -15,6 +17,8 @@ pub struct RawOptimizationOptions {
   pub real_content_hash: bool,
   #[napi(ts_type = "boolean | string")]
   pub mangle_exports: WithBool<String>,
+  #[napi(ts_type = "boolean | string")]
+  pub module_ids: WithBool<String>,
   pub inline_exports: bool,
   pub concatenate_modules: bool,
   pub avoid_entry_iife: bool,
@@ -38,6 +42,15 @@ impl_from_with_bool!(UsedExportsOption);
 impl_from_with_bool!(MangleExportsOption);
 impl_from_with_bool!(SideEffectOption);
 
+impl From<WithBool<String>> for ModuleIdsOption {
+  fn from(value: WithBool<String>) -> Self {
+    match value {
+      WithBool::Value(s) => Self::from(s.as_str()),
+      WithBool::True | WithBool::False => Self::False,
+    }
+  }
+}
+
 impl TryFrom<RawOptimizationOptions> for Optimization {
   type Error = rspack_error::Error;
 
@@ -48,6 +61,7 @@ impl TryFrom<RawOptimizationOptions> for Optimization {
       used_exports: value.used_exports.into(),
       inner_graph: value.inner_graph,
       mangle_exports: value.mangle_exports.into(),
+      module_ids: value.module_ids.into(),
       inline_exports: value.inline_exports,
       concatenate_modules: value.concatenate_modules,
       avoid_entry_iife: value.avoid_entry_iife,

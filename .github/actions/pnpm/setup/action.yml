@@ -20,12 +20,24 @@ runs:
 
     - name: Install Node.js
       if: ${{ !startsWith(runner.name, 'rspack-darwin-') }}
-      uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
       with:
         node-version: ${{ inputs.node-version }}
 
+    # pnpm/action-setup's self-update cannot locate pnpm.exe on Windows.
+    - name: Install pnpm on Windows
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        npm install --global --prefix "$RUNNER_TEMP/pnpm" "$(node -p "require('./package.json').packageManager")"
+        cygpath -w "$RUNNER_TEMP/pnpm" >> "$GITHUB_PATH"
+
     - name: Install pnpm
-      uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+      if: runner.os != 'Windows'
+      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      env:
+        # Mirrors may omit platform packages required by pnpm's self-update.
+        PNPM_CONFIG_REGISTRY: https://registry.npmjs.org
       with:
         # E2E containers mount the tool cache to access Node.js and pnpm.
         dest: ${{ runner.tool_cache }}/pnpm

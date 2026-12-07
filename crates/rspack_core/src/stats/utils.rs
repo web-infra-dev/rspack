@@ -7,8 +7,8 @@ use rspack_util::fx_hash::FxHashMap;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::{
-  Stats, StatsChunkGroup, StatsErrorModuleTraceDependency, StatsErrorModuleTraceModule,
-  StatsModule, StatsModuleTrace,
+  Stats, StatsChunkGroup, StatsErrorModuleTraceDependency, StatsModule, StatsModuleReference,
+  StatsModuleTrace,
 };
 use crate::{
   BoxRuntimeModule, Chunk, ChunkByUkey, ChunkGraph, ChunkGroup, ChunkGroupByUkey,
@@ -36,7 +36,24 @@ pub fn sort_modules(modules: &mut [StatsModule]) {
     {
       a_name.len().cmp(&b_name.len())
     } else {
-      a.name.cmp(&b.name)
+      a.name.cmp(&b.name).then_with(|| {
+        let a_runtime = matches!(a.module_type, crate::ModuleType::Runtime);
+        let b_runtime = matches!(b.module_type, crate::ModuleType::Runtime);
+        a_runtime.cmp(&b_runtime).then_with(|| {
+          // Keep runtime instances ordered even when chunk IDs are unavailable.
+          if a_runtime {
+            a.identifier
+              .as_ref()
+              .map(|id| id.as_str())
+              .cmp(&b.identifier.as_ref().map(|id| id.as_str()))
+              .then_with(|| a.chunks.cmp(&b.chunks))
+              .then_with(|| a.build_time_executed.cmp(&b.build_time_executed))
+              .then_with(|| a.size.total_cmp(&b.size))
+          } else {
+            Ordering::Equal
+          }
+        })
+      })
     }
   });
 }
@@ -300,13 +317,13 @@ pub fn get_module_trace<'a>(
     let Some(current_module) = module_graph.module_by_identifier(&module_identifier) else {
       break;
     };
-    let origin_stats_module = StatsErrorModuleTraceModule {
+    let origin_stats_module = StatsModuleReference {
       identifier: origin_module.identifier(),
       name: origin_module.readable_identifier(context),
       id: ChunkGraph::get_module_id(module_ids_artifact, origin_module.identifier()).cloned(),
     };
 
-    let current_stats_module = StatsErrorModuleTraceModule {
+    let current_stats_module = StatsModuleReference {
       identifier: current_module.identifier(),
       name: current_module.readable_identifier(context),
       id: ChunkGraph::get_module_id(module_ids_artifact, current_module.identifier()).cloned(),
@@ -345,7 +362,7 @@ pub fn get_chunk_modules_size(
         + m
           .source_types(module_graph)
           .iter()
-          .fold(0.0, |acc, t| acc + m.size(Some(t), None))
+          .fold(0.0, |acc, t| acc + m.size(Some(t)))
     })
 }
 
@@ -364,7 +381,7 @@ pub fn get_chunk_modules_sizes(
     let module = module_graph.module_by_identifier(identifier);
     if let Some(module) = module {
       for source_type in module.source_types(module_graph) {
-        let size = module.size(Some(source_type), None);
+        let size = module.size(Some(source_type));
         sizes
           .entry(*source_type)
           .and_modify(|s| *s += size)
@@ -408,7 +425,7 @@ fn get_runtime_module_size(
   let Some(runtime_module) = runtime_modules.get(identifier) else {
     return 0f64;
   };
-  let size = runtime_module.size(Some(&SourceType::Runtime), None);
+  let size = runtime_module.size(Some(&SourceType::Runtime));
   if size == 0f64 {
     runtime_modules_code_generation_source
       .get(identifier)

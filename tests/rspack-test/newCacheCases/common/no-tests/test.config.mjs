@@ -1,8 +1,8 @@
 export default {
 	noTests: true,
 	afterExecute(options) {
-		expect(options.cache.type).toBe("persistent");
-		expect(options.experiments.newCache.codeGeneration).toBe(false);
+		// User cache configuration wins over the suite defaults.
+		expect(options.cache).toBe(false);
 		expect(options.plugins.find(plugin => plugin.name === "CountBuildsPlugin").builds).toBe(2);
 	}
 };

@@ -1,16 +1,17 @@
 #![allow(clippy::too_many_arguments)]
 
-use std::{borrow::Cow, sync::Arc};
+use std::borrow::Cow;
 
 use derive_more::Debug;
 use futures::future::join_all;
 use rspack_core::{
   ChunkGraph, ChunkInitFragments, ChunkUkey, Compilation,
-  CompilationAdditionalModuleRuntimeRequirements, CompilationParams, CompilerCompilation, Filename,
-  Module, ModuleIdentifier, PathData, Plugin, RuntimeCodeTemplate, RuntimeGlobals,
-  rspack_sources::{BoxSource, MapOptions, ObjectPool, RawStringSource, Source, SourceExt},
+  CompilationAdditionalModuleRuntimeRequirements, CompilationParams, CompilerCompilation,
+  ConcatenatedModule, Filename, Module, ModuleIdentifier, NormalModule, PathData, Plugin,
+  RuntimeCodeTemplate, RuntimeGlobals,
+  rspack_sources::{BoxSource, MapOptions, RawStringSource, Source, SourceExt},
 };
-use rspack_error::Result;
+use rspack_error::{Result, ToStringResultToRspackResultExt};
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
 use rspack_hook::{plugin, plugin_hook};
 use rspack_plugin_javascript::{
@@ -19,16 +20,16 @@ use rspack_plugin_javascript::{
 };
 use rspack_util::{
   asset_condition::{AssetConditions, AssetConditionsObject, match_object},
-  base64,
   fx_hash::FxDashMap,
-  identifier::make_paths_absolute,
   json_stringify_str,
 };
 
 use crate::{
-  ModuleFilenameTemplate, SourceMapDevToolPluginOptions, SourceReference,
-  default_eval_module_filename_template, generate_debug_id::generate_debug_id,
+  ModuleFilenameTemplate, SourceMapDevToolPluginOptions, default_eval_module_filename_template,
+  generate_debug_id::generate_debug_id,
+  inline_source_map::{append_source_map_data_url, source_map_data_url_size_hint},
   module_filename_helpers::ModuleFilenameHelpers,
+  resolve_source_reference,
 };
 
 const EVAL_SOURCE_MAP_DEV_TOOL_PLUGIN_NAME: &str = "rspack.EvalSourceMapDevToolPlugin";
@@ -120,19 +121,22 @@ async fn render_module_content(
   };
 
   if module
-    .as_normal_module()
+    .downcast_ref::<NormalModule>()
     .is_some_and(|m| !match_object(&condition_object, m.resource_resolved_data().resource()))
   {
     return Ok(());
   }
 
-  if module.as_concatenated_module().is_some_and(|c| {
-    let mg = compilation.get_module_graph();
-    let root_id = c.get_root();
-    mg.module_by_identifier(&root_id)
-      .and_then(|m| m.as_normal_module())
-      .is_some_and(|m| !match_object(&condition_object, m.resource_resolved_data().resource()))
-  }) {
+  if module
+    .downcast_ref::<ConcatenatedModule>()
+    .is_some_and(|c| {
+      let mg = compilation.get_module_graph();
+      let root_id = c.get_root();
+      mg.module_by_identifier(&root_id)
+        .and_then(|m| m.downcast_ref::<NormalModule>())
+        .is_some_and(|m| !match_object(&condition_object, m.resource_resolved_data().resource()))
+    })
+  {
     return Ok(());
   }
 
@@ -140,32 +144,15 @@ async fn render_module_content(
   if let Some(cached_source) = self.cache.get(module_hash) {
     render_source.source = cached_source.value().clone();
     return Ok(());
-  } else if let Some(mut map) = origin_source
-    .clone()
-    .map(&ObjectPool::default(), &MapOptions::new(self.columns))
-  {
+  } else if let Some(mut map) = origin_source.clone().map(&MapOptions::new(self.columns)) {
     let source = {
       let source = origin_source.source().into_string_lossy();
 
       {
-        let modules = map.sources().iter().map(|source| {
-          if let Some(stripped) = source
-            .strip_prefix("webpack://")
-            .or_else(|| source.strip_prefix("rspack://"))
-          {
-            let source = make_paths_absolute(compilation.options.context.as_str(), stripped);
-            let identifier = ModuleIdentifier::from(source.as_str());
-            match compilation
-              .get_module_graph()
-              .module_by_identifier(&identifier)
-            {
-              Some(module) => SourceReference::Module(module.identifier()),
-              None => SourceReference::Source(Arc::from(source)),
-            }
-          } else {
-            SourceReference::Source(Arc::from(source.as_ref()))
-          }
-        });
+        let modules = map
+          .sources()
+          .iter()
+          .map(|source| resolve_source_reference(compilation, source));
         let path_data = PathData::default()
           .chunk(chunk.ukey(), compilation)
           .chunk_id_optional(chunk.id().map(|id| id.as_str()))
@@ -243,7 +230,7 @@ async fn render_module_content(
         map.set_sources_content(vec![]);
       }
 
-      map.set_source_root(self.source_root.as_ref().map(|s| Cow::Borrowed(s.as_str())));
+      map.set_source_root(self.source_root.as_ref().map(|s| s.clone().into()));
 
       let module_ids = &compilation.module_ids_artifact;
       // align with https://github.com/webpack/webpack/blob/3919c844eca394d73ca930e4fc5506fb86e2b094/lib/EvalSourceMapDevToolPlugin.js#L171
@@ -258,23 +245,34 @@ async fn render_module_content(
       } else {
         module_id.to_owned()
       };
-      map.set_file(Some(Cow::Owned(map_file.clone())));
+      map.set_file(Some(map_file.clone().into()));
 
       if self.debug_ids {
-        map.set_debug_id(Some(Cow::Owned(generate_debug_id(
-          &map_file,
-          source.as_bytes(),
-        ))));
+        map.set_debug_id(Some(generate_debug_id(&map_file, source.as_bytes()).into()));
       }
-      let source_map = map.to_json();
-      let base64 = base64::encode_to_string(&source_map);
-      let footer = format!(
-        r#"
-//# sourceMappingURL=data:application/json;charset=utf-8;base64,{base64}
-//# sourceURL=webpack-internal:///{module_id}
-"#
-      );
-      let module_content = json_stringify_str(&format!("{{{source}{footer}\n}}"));
+      let module_content = {
+        const SOURCE_MAPPING_URL_PREFIX: &str = "\n//# sourceMappingURL=";
+        const SOURCE_URL_PREFIX: &str = "\n//# sourceURL=webpack-internal:///";
+        const BODY_SUFFIX: &str = "\n\n}";
+
+        let json_size = map.json_size_hint();
+        let mut body = String::with_capacity(
+          1 + source.len()
+            + SOURCE_MAPPING_URL_PREFIX.len()
+            + source_map_data_url_size_hint(json_size)
+            + SOURCE_URL_PREFIX.len()
+            + module_id.len()
+            + BODY_SUFFIX.len(),
+        );
+        body.push('{');
+        body.push_str(&source);
+        body.push_str(SOURCE_MAPPING_URL_PREFIX);
+        append_source_map_data_url(&map, json_size, &mut body).to_rspack_result()?;
+        body.push_str(SOURCE_URL_PREFIX);
+        body.push_str(module_id);
+        body.push_str(BODY_SUFFIX);
+        json_stringify_str(&body)
+      };
       RawStringSource::from(format!(
         "eval({});",
         if compilation.options.output.trusted_types.is_some() {

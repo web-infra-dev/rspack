@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 
-use css_module_lexer::{Dependency, Lexer, Mode, Range, Warning, collect_dependencies};
+use css_module_lexer::{
+  Dependency, Lexer, LocalIdentKind, Mode, Range, Warning, collect_dependencies,
+};
 use indoc::indoc;
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
@@ -42,7 +44,11 @@ impl LocalByDefault {
           );
           index = range.end;
         }
-        Dependency::LocalKeyframes { name, range } => {
+        Dependency::LocalIdent {
+          kind: LocalIdentKind::Keyframes,
+          name,
+          range,
+        } => {
           if local_alias.contains(*name) {
             continue;
           }
@@ -54,7 +60,11 @@ impl LocalByDefault {
           );
           index = range.end;
         }
-        Dependency::LocalKeyframesDecl { range, .. } => {
+        Dependency::LocalIdentDecl {
+          kind: LocalIdentKind::Keyframes,
+          range,
+          ..
+        } => {
           result += Lexer::slice_range(input, &Range::new(index, range.start))
             .expect("test setup must produce the expected value");
           add_local(
@@ -464,6 +474,30 @@ fn localize_animation() {
   test(
     ".foo { animation: 0s ease 0s 1 normal none test running; }",
     ":local(.foo) { animation: 0s ease 0s 1 normal none :local(test) running; }",
+  );
+}
+
+#[test]
+fn localize_animation_before_important() {
+  test(
+    ".foo { animation: spin 1s linear infinite !important; }",
+    ":local(.foo) { animation: :local(spin) 1s linear infinite !important; }",
+  );
+  test(
+    ".foo { animation-name: spin !important; }",
+    ":local(.foo) { animation-name: :local(spin) !important; }",
+  );
+  test(
+    ".foo { animation-name: spin ! important; }",
+    ":local(.foo) { animation-name: :local(spin) ! important; }",
+  );
+  test(
+    ".foo { animation-name: spin ! /* comment */ important; }",
+    ":local(.foo) { animation-name: :local(spin) ! /* comment */ important; }",
+  );
+  test(
+    ".foo { animation-name: important; }",
+    ":local(.foo) { animation-name: :local(important); }",
   );
 }
 

@@ -49,7 +49,7 @@ pub fn cutout_worker_externals(
         let Some(module) = mg.module_by_identifier(connection.module_identifier()) else {
           continue;
         };
-        let Some(external_module) = module.as_external_module() else {
+        let Some(external_module) = module.downcast_ref::<ExternalModule>() else {
           continue;
         };
 
@@ -98,9 +98,8 @@ impl DependencyTemplate for ExternalWorkerDependencyTemplate {
     let compilation = code_generatable_context.compilation;
     let module_graph = compilation.get_module_graph();
     let external_module = module_graph
-      .module_identifier_by_dependency_id(worker_dependency.id())
-      .and_then(|module_id| module_graph.module_by_identifier(module_id))
-      .and_then(|module| module.as_external_module());
+      .get_module_by_dependency_id(worker_dependency.id())
+      .and_then(|module| module.downcast_ref::<ExternalModule>());
 
     if let Some(external_module) = external_module
       && should_cutout_worker_external(

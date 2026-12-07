@@ -1,6 +1,8 @@
+use std::fmt::Write;
+
 use rspack_core::{
   ContextDependency, ContextMode, ContextModulePattern, ContextOptions, DependencyRange,
-  GroupOptions, ResourceIdentifier, TemplateContext, TemplateReplaceSource, context_identifier,
+  GroupOptions, ReferencedSpecifier, ResourceIdentifier, TemplateContext, TemplateReplaceSource,
 };
 
 mod amd_require_context_dependency;
@@ -36,81 +38,80 @@ fn create_resource_identifier_for_context_dependency(
   context: Option<&str>,
   options: &ContextOptions,
 ) -> ResourceIdentifier {
-  let context = context
-    .and_then(|context| context_identifier(&options.compiler_context, context))
-    .unwrap_or_default();
-  let request = &options.request;
-  let recursive = options.recursive.to_string();
-  let pattern = match &options.pattern {
-    ContextModulePattern::RegExp(r) => r.to_source_string(),
-    ContextModulePattern::Glob(g) => ContextModulePattern::glob_patterns_to_string(g),
-    ContextModulePattern::None => String::new(),
-  };
-  let include = options
-    .include
-    .as_ref()
-    .map(|x| x.to_source_string())
-    .unwrap_or_default();
-  let exclude = options
-    .exclude
-    .as_ref()
-    .map(|x| x.to_source_string())
-    .unwrap_or_default();
-  let mode = options.mode.as_str();
-  let referenced_exports = options
-    .referenced_specifiers
-    .as_ref()
-    .map(|specifiers| {
-      specifiers
-        .iter()
-        .map(|specifier| {
-          let s = specifier.names.iter().join(".");
-          if specifier.namespace_object_as_context && specifier.is_call {
-            format!("*.{s}()")
-          } else {
-            s
-          }
-        })
-        .join(", ")
-    })
-    .unwrap_or_default();
-  let glob_import = options
-    .glob_import
-    .as_ref()
-    .map(|import| format!("globImport: {import}"))
-    .unwrap_or_default();
-  let glob_exhaustive = if options.glob_exhaustive {
-    "globExhaustive"
-  } else {
-    ""
-  };
-  let glob_case_sensitive = if options.glob_case_sensitive {
-    ""
-  } else {
-    " globCaseInsensitive"
-  };
-  let mut group_options = String::new();
-
+  let mut id = String::new();
+  id += "context";
+  if let Some(context) = context {
+    id += context;
+  }
+  id += "|ctx request";
+  id += &options.request;
+  id += if options.recursive { " true" } else { " false" };
+  match &options.pattern {
+    ContextModulePattern::RegExp(r) => {
+      id += " ";
+      id += &r.to_source_string();
+    }
+    ContextModulePattern::Glob(g) if !g.is_empty() => {
+      id += " ";
+      id += &ContextModulePattern::glob_patterns_to_string(g);
+    }
+    ContextModulePattern::Glob(_) | ContextModulePattern::None => {}
+  }
+  if let Some(include) = &options.include {
+    id += " include: ";
+    id += &include.to_source_string();
+  }
+  if let Some(exclude) = &options.exclude {
+    id += " exclude: ";
+    id += &exclude.to_source_string();
+  }
+  id += " ";
+  id += options.mode.as_str();
   if let Some(GroupOptions::ChunkGroup(group)) = &options.group_options {
     if let Some(chunk_name) = &group.name {
-      group_options += chunk_name;
+      id += " chunkName:";
+      if !chunk_name.is_empty() {
+        id += " ";
+        id += chunk_name;
+      }
     }
-    group_options += " {";
+    id += " groupOptions: {";
     if let Some(o) = group.prefetch_order {
-      group_options.push_str(&format!("prefetchOrder: {o},"));
+      write!(id, "prefetchOrder: {o},").expect("infallible write to String");
     }
     if let Some(o) = group.preload_order {
-      group_options.push_str(&format!("preloadOrder: {o},"));
+      write!(id, "preloadOrder: {o},").expect("infallible write to String");
     }
     if let Some(o) = group.fetch_priority {
-      group_options.push_str(&format!("fetchPriority: {o},"));
+      write!(id, "fetchPriority: {o},").expect("infallible write to String");
     }
-    group_options += "}";
+    id += "}";
   }
-
-  let id = format!(
-    "context{context}|ctx request{request} {recursive} {pattern} {include} {exclude} {mode} {group_options} {referenced_exports} {glob_import} {glob_exhaustive}{glob_case_sensitive}",
-  );
+  if let Some(specifiers) = &options.referenced_specifiers {
+    id += " referencedExports:";
+    if !specifiers.is_empty() {
+      id += " ";
+      id += &specifiers
+        .iter()
+        .map(ReferencedSpecifier::to_identifier_string)
+        .join(", ");
+    }
+  }
+  if let Some(glob) = &options.glob {
+    if let Some(import) = &glob.import {
+      id += " globImport:";
+      if !import.is_empty() {
+        id += " ";
+        id += import;
+      }
+    }
+    if glob.exhaustive {
+      id += " globExhaustive";
+    }
+    if !glob.case_sensitive {
+      id += " globCaseInsensitive";
+    }
+  }
   id.into()
 }
 
@@ -180,11 +181,6 @@ fn context_dependency_template_as_id(
     source.replace(*start, *end, content.clone(), None);
   }
 
-  source.replace(
-    range.start,
-    range.start,
-    format!("{}.resolve(", &expr),
-    None,
-  );
+  source.replace(range.start, range.start, format!("{expr}.resolve("), None);
   source.replace_static(range.end, range.end, ")", None);
 }

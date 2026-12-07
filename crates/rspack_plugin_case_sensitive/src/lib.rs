@@ -3,7 +3,9 @@
 use cow_utils::CowUtils;
 use itertools::Itertools;
 use rspack_collections::{Identifier, IdentifierSet};
-use rspack_core::{Compilation, CompilationSeal, CompilerEmit, Logger, ModuleGraph, Plugin};
+use rspack_core::{
+  Compilation, CompilationSeal, CompilerEmit, Logger, ModuleGraph, NormalModule, Plugin,
+};
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
 use rustc_hash::{FxBuildHasher, FxHashMap as HashMap, FxHashSet as HashSet};
@@ -62,7 +64,7 @@ async fn seal(&self, compilation: &Compilation, diagnostics: &mut Vec<Diagnostic
 
   for (_, module) in module_graph.modules() {
     // Ignore `data:` URLs, because it's not a real path
-    if let Some(normal_module) = module.as_normal_module()
+    if let Some(normal_module) = module.downcast_ref::<NormalModule>()
       && normal_module
         .resource_resolved_data()
         .encoded_content()
@@ -119,7 +121,7 @@ async fn emit(&self, compilation: &mut Compilation) -> Result<()> {
   }
 
   // Found conflict: multiple filenames with same lowercase representation but different casing
-  for (_lower_key, filenames) in case_map.iter() {
+  for filenames in case_map.values() {
     // Only report conflict if there are multiple unique filenames (different casing)
     if filenames.len() > 1 {
       diagnostics.push(Diagnostic::warn(

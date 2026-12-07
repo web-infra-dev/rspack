@@ -1,10 +1,11 @@
-use napi::bindgen_prelude::{Either3, JsValuesTupleIntoVec};
+use napi::bindgen_prelude::Either3;
 use rspack_core::{AdditionalData, LoaderContext, NormalModuleLoaderStartYielding, RunnerContext};
 use rspack_error::{Result, ToStringResultToRspackResultExt};
 use rspack_hook::plugin_hook;
 use rspack_loader_runner::State as LoaderState;
+use rustc_hash::FxHashMap as HashMap;
 
-use super::{JsLoaderContext, JsLoaderRspackPlugin, JsLoaderRspackPluginInner};
+use super::{JsLoaderRspackPlugin, JsLoaderRspackPluginInner, JsLoaderRunResult, JsLoaderRunState};
 
 impl JsLoaderRspackPlugin {
   async fn update_loaders_without_pitch(&self, list: Vec<String>) {
@@ -20,18 +21,29 @@ pub(crate) async fn loader_yield(
   &self,
   loader_context: &mut LoaderContext<RunnerContext>,
 ) -> Result<()> {
-  // Keep pitch capability discovery on the JS side of the runtime boundary.
-  // A loader known not to have a pitch function does not need a JS callback.
-  if loader_context.state() == LoaderState::Pitching
-    && self
-      .loaders_without_pitch
-      .read()
-      .await
-      .contains(loader_context.current_loader().path().as_str())
-  {
-    loader_context.current_loader().set_pitch_executed();
-    loader_context.loader_index += 1;
-    return Ok(());
+  let is_pitching = loader_context.state() == LoaderState::Pitching;
+  // Skip a JavaScript execution span when no remaining loader needs pitching.
+  if is_pitching {
+    let loaders_without_pitch = self.loaders_without_pitch.read().await;
+    let end = loader_context
+      .current_chain()
+      .expect("pitching requires a current execution chain")
+      .end();
+    let start = loader_context.loader_index as usize;
+    let needs_pitch = loader_context.loader_items[start..end]
+      .iter()
+      .enumerate()
+      .any(|(offset, loader)| {
+        !loader_context.loader_items[start + offset].pitch_executed()
+          && !loaders_without_pitch.contains(loader.path().as_str())
+      });
+    if !needs_pitch {
+      for loader in &mut loader_context.loader_items[start..end] {
+        loader.set_pitch_executed();
+      }
+      loader_context.loader_index = end as i32;
+      return Ok(());
+    }
   }
 
   let runner = self.runner.lock().expect("should get lock").clone();
@@ -44,39 +56,47 @@ pub(crate) async fn loader_yield(
     .await
     .to_rspack_result()?;
 
-  let new_cx = runner
+  let JsLoaderRunResult { mut state, effects } = runner
     .call_async(loader_context.try_into()?)
     .await
     .to_rspack_result()?
     .await
     .to_rspack_result()?;
 
-  if loader_context.state() == LoaderState::Pitching {
-    let list = collect_loaders_without_pitch(loader_context, &new_cx);
-    if !list.is_empty() {
-      self.update_loaders_without_pitch(list).await;
-    }
+  loader_context.cacheable = state.cacheable;
+  loader_context.replace_dependencies(
+    std::mem::take(&mut state.dependencies).into(),
+    std::mem::take(&mut state.added_dependencies).into(),
+    std::mem::take(&mut state.removed_dependencies).into(),
+  );
+  for diagnostic in effects.diagnostics.into_iter().flatten() {
+    loader_context.emit_diagnostic(diagnostic.into());
   }
 
-  merge_loader_context(loader_context, new_cx)?;
-
-  Ok(())
-}
-
-pub(crate) fn merge_loader_context(
-  to: &mut LoaderContext<RunnerContext>,
-  mut from: JsLoaderContext,
-) -> Result<()> {
-  to.cacheable = from.cacheable;
-  to.replace_dependencies(from.dependencies.into());
-
-  if let Some(error) = from.error {
+  if let Some(error) = effects.error {
     if let Some(diagnostic) = error.rust_diagnostic.as_ref() {
       return Err(diagnostic.error.clone());
     }
     return Err(error.with_parent_error_name("ModuleBuildError").into());
   }
 
+  apply_successful_run(loader_context, state, effects.parse_meta)?;
+
+  if is_pitching
+    && let Some(list) = effects.loaders_without_pitch
+    && !list.is_empty()
+  {
+    self.update_loaders_without_pitch(list).await;
+  }
+
+  Ok(())
+}
+
+pub(crate) fn apply_successful_run(
+  to: &mut LoaderContext<RunnerContext>,
+  mut from: JsLoaderRunState,
+  parse_meta: Option<HashMap<String, String>>,
+) -> Result<()> {
   let content = match from.content {
     Either3::A(content) => Some(rspack_core::Content::String(content)),
     Either3::B(content) => Some(rspack_core::Content::Buffer(content.into())),
@@ -98,13 +118,16 @@ pub(crate) fn merge_loader_context(
   to.loader_items = to
     .loader_items
     .drain(..)
-    .zip(from.loader_items.drain(..))
+    .zip(from.items.drain(..))
     .map(|(mut to, from)| {
       if from.normal_executed {
         to.set_normal_executed()
       }
       if from.pitch_executed {
         to.set_pitch_executed()
+      }
+      if from.filter_matched {
+        to.set_filter_matched();
       }
       to.set_data(from.data);
       // JS loader should always be considered as finished
@@ -114,24 +137,11 @@ pub(crate) fn merge_loader_context(
     .collect();
   to.loader_index = from.loader_index;
   to.parse_meta.extend(
-    from
-      .parse_meta
+    parse_meta
       .into_iter()
+      .flatten()
       .map(|(k, v)| (k, Box::new(v) as _)),
   );
 
   Ok(())
-}
-
-fn collect_loaders_without_pitch(
-  ctx: &LoaderContext<RunnerContext>,
-  js_ctx: &JsLoaderContext,
-) -> Vec<String> {
-  let mut list = Vec::new();
-  for (js_loader_item, loader_item) in js_ctx.loader_items.iter().zip(ctx.loader_items.iter()) {
-    if js_loader_item.no_pitch {
-      list.push(loader_item.path().to_string());
-    }
-  }
-  list
 }

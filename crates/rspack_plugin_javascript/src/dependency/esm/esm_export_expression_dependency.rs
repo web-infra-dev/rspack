@@ -5,7 +5,7 @@ use rspack_core::{
   AsContextDependency, AsModuleDependency, DEFAULT_EXPORT, Dependency, DependencyCodeGeneration,
   DependencyId, DependencyLocation, DependencyRange, DependencyTemplate, DependencyTemplateType,
   DependencyType, ESMExportBinding, ESMExportInitFragment, ExportNameOrSpec, ExportSpec,
-  ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, ForwardId, ModuleGraph,
+  ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, ForwardId, LazyUntil, ModuleGraph,
   ModuleGraphCacheArtifact, SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource,
   UsedName, property_access, rspack_sources::ReplacementEnforce,
 };
@@ -46,6 +46,7 @@ pub struct ESMExportExpressionDependency {
   prefix: String,
   declaration: Option<DeclarationId>,
   const_value: Option<ConstValue>,
+  this_free: bool,
   loc: Option<DependencyLocation>,
 }
 
@@ -56,6 +57,7 @@ impl ESMExportExpressionDependency {
     prefix: String,
     declaration: Option<DeclarationId>,
     const_value: Option<ConstValue>,
+    this_free: bool,
     loc: Option<DependencyLocation>,
   ) -> Self {
     Self {
@@ -64,9 +66,14 @@ impl ESMExportExpressionDependency {
       range_stmt,
       declaration,
       const_value,
+      this_free,
       prefix,
       loc,
     }
+  }
+
+  pub(crate) fn clear_this_free(&mut self) {
+    self.this_free = false;
   }
 }
 
@@ -97,6 +104,7 @@ impl Dependency for ESMExportExpressionDependency {
           .const_value
           .as_ref()
           .and_then(|const_value| const_value.as_inlinable().cloned()),
+        this_free: self.this_free.then_some(true),
         ..Default::default()
       })]),
       priority: Some(1),
@@ -126,6 +134,10 @@ impl Dependency for ESMExportExpressionDependency {
 
   fn forward_id(&self) -> ForwardId {
     ForwardId::Id(JS_DEFAULT_KEYWORD.clone())
+  }
+
+  fn lazy_until(&self) -> Option<LazyUntil> {
+    Some(LazyUntil::Local(JS_DEFAULT_KEYWORD.clone()))
   }
 }
 
@@ -203,6 +215,22 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
         )
         && let UsedName::Normal(used) = used
       {
+        let local = Atom::from(name);
+        let is_mutated = module.build_info().mutated_bindings.contains(&local);
+        let is_deferred = compilation.get_module_graph().is_deferred(
+          &compilation.imported_by_defer_modules_artifact,
+          &module_identifier,
+        );
+        let has_direct_eval = module.build_info().has_direct_eval;
+        let binding = if matches!(is_circular_module, Some(false))
+          && !is_mutated
+          && !is_deferred
+          && !has_direct_eval
+        {
+          ESMExportBinding::Value(Atom::from(format!("/* export default binding */ {name}")))
+        } else {
+          ESMExportBinding::Getter(Atom::from(format!("/* export default binding */ {name}")))
+        };
         init_fragments.push(Box::new(ESMExportInitFragment::new(
           module.get_exports_argument(),
           vec![(
@@ -212,7 +240,7 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
               .collect_vec()
               .join("")
               .into(),
-            ESMExportBinding::Getter(Atom::from(format!("/* export default binding */ {name}"))),
+            binding,
           )],
           is_circular_module,
         )));
@@ -246,11 +274,17 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
       {
         if let UsedName::Normal(used) = used {
           if supports_const {
-            let binding = if matches!(is_circular_module, Some(false)) {
-              ESMExportBinding::Value(DEFAULT_EXPORT.into())
-            } else {
-              ESMExportBinding::Getter(DEFAULT_EXPORT.into())
-            };
+            let is_deferred = compilation.get_module_graph().is_deferred(
+              &compilation.imported_by_defer_modules_artifact,
+              &module_identifier,
+            );
+            let has_direct_eval = module.build_info().has_direct_eval;
+            let binding =
+              if matches!(is_circular_module, Some(false)) && !is_deferred && !has_direct_eval {
+                ESMExportBinding::Value(DEFAULT_EXPORT.into())
+              } else {
+                ESMExportBinding::Getter(DEFAULT_EXPORT.into())
+              };
             init_fragments.push(Box::new(ESMExportInitFragment::new(
               module.get_exports_argument(),
               vec![(

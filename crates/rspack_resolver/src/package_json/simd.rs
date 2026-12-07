@@ -6,6 +6,7 @@ use std::{
   fmt::{Debug, Formatter},
   marker::PhantomData,
   path::{Path, PathBuf},
+  sync::OnceLock,
 };
 
 use camino::Utf8Path;
@@ -28,7 +29,9 @@ pub use simd_json::BorrowedValue as JSONValue;
 #[cfg(feature = "package_json_raw_json_api")]
 use simd_json::serde::from_refborrowed_value;
 
-use crate::package_json::{ModuleType, SideEffects};
+#[cfg(feature = "package_json_raw_json_api")]
+use super::PackageJsonData;
+use super::{ExportsKeys, ImportsExportsEntry, ImportsExportsMap, ModuleType, SideEffects};
 
 /// Top-level `package.json` fields the resolver never reads. They are skipped
 /// while deserializing so their (often large) sub-trees are never built into the
@@ -164,9 +167,10 @@ pub struct PackageJson {
   pub side_effects: Option<SideEffects>,
 
   raw_json: std::sync::Arc<JSONCell>,
+  default_exports_keys: OnceLock<ExportsKeys>,
 
   #[cfg(feature = "package_json_raw_json_api")]
-  serde_json: std::sync::Arc<serde_json::Value>,
+  data: std::sync::OnceLock<std::sync::Arc<PackageJsonData>>,
 }
 
 const BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
@@ -221,12 +225,6 @@ impl PackageJson {
     let side_effects = json_object
       .and_then(|object| object.get("sideEffects"))
       .and_then(|field| SideEffects::try_from(field).ok());
-    #[cfg(feature = "package_json_raw_json_api")]
-    let serde_json = json_object.map_or_else(
-      || std::sync::Arc::new(serde_json::Value::Null),
-      Self::serde_json_from,
-    );
-
     Ok(Self {
       path: InternedPath::new(&path),
       realpath,
@@ -234,8 +232,9 @@ impl PackageJson {
       r#type,
       side_effects,
       raw_json: std::sync::Arc::new(json_cell),
+      default_exports_keys: OnceLock::new(),
       #[cfg(feature = "package_json_raw_json_api")]
-      serde_json,
+      data: std::sync::OnceLock::new(),
     })
   }
 
@@ -259,11 +258,7 @@ impl PackageJson {
 
     let mut value = fields.get(paths[0].as_str())?;
     for key in paths.iter().skip(1) {
-      if let Some(inner_value) = value.as_object().and_then(|o| o.get(key.as_str())) {
-        value = inner_value;
-      } else {
-        return None;
-      }
+      value = value.as_object().and_then(|o| o.get(key.as_str()))?;
     }
     Some(value)
   }
@@ -279,7 +274,40 @@ impl PackageJson {
   /// `dependencies` and `devDependencies`, `peerDependencies`, `optionalDependencies`.
   #[cfg(feature = "package_json_raw_json_api")]
   pub fn raw_json(&self) -> &std::sync::Arc<serde_json::Value> {
-    &self.serde_json
+    self
+      .data
+      .get_or_init(|| {
+        let json = self.raw_json.borrow_dependent().as_object().map_or_else(
+          || std::sync::Arc::new(serde_json::Value::Null),
+          Self::serde_json_from,
+        );
+        std::sync::Arc::new(PackageJsonData::from_json(json))
+      })
+      .json()
+  }
+
+  /// Metadata that can outlive the resolver cache without retaining its input buffer.
+  #[cfg(feature = "package_json_raw_json_api")]
+  pub fn description_data(&self) -> &std::sync::Arc<PackageJsonData> {
+    self.data.get_or_init(|| {
+      std::sync::Arc::new(self.raw_json.borrow_dependent().as_object().map_or_else(
+        || PackageJsonData::from_json(std::sync::Arc::new(serde_json::Value::Null)),
+        PackageJsonData::from_object,
+      ))
+    })
+  }
+
+  /// Reads and caches the selected top-level field without materializing other fields.
+  /// An empty path returns the same complete value as [`Self::raw_json`].
+  #[cfg(feature = "package_json_raw_json_api")]
+  pub fn raw_json_at<'a>(
+    &self,
+    path: impl IntoIterator<Item = &'a str>,
+  ) -> Option<std::borrow::Cow<'_, serde_json::Value>> {
+    self
+      .description_data()
+      .get(path)
+      .map(std::borrow::Cow::Borrowed)
   }
 
   /// Directory to `package.json`
@@ -325,13 +353,17 @@ impl PackageJson {
   pub(crate) fn exports_fields<'a>(
     &'a self,
     exports_fields: &'a [Vec<String>],
-  ) -> impl Iterator<Item = &'a JSONValue<'a>> + 'a {
+  ) -> impl Iterator<Item = ImportsExportsEntry<'a>> + 'a {
     exports_fields.iter().filter_map(|object_path| {
-      self
-        .raw_json
-        .borrow_dependent()
-        .as_object()
-        .and_then(|json_object| Self::get_value_by_paths(json_object, object_path))
+      let json_object = self.raw_json.borrow_dependent().as_object()?;
+      let exports = ImportsExportsEntry::new(Self::get_value_by_paths(json_object, object_path)?);
+      // Cache the standard projection on the exact package.json snapshot.
+      Some(match object_path.as_slice() {
+        [field] if field == "exports" => {
+          exports.with_cached_keys(*self.default_exports_keys.get_or_init(|| exports.keys()))
+        }
+        _ => exports,
+      })
     })
   }
 
@@ -341,14 +373,15 @@ impl PackageJson {
   pub(crate) fn imports_fields<'a>(
     &'a self,
     imports_fields: &'a [Vec<String>],
-  ) -> impl Iterator<Item = &'a JSONMap<'a>> + 'a {
+  ) -> impl Iterator<Item = ImportsExportsMap<'a>> + 'a {
     imports_fields.iter().filter_map(|object_path| {
       self
         .raw_json
         .borrow_dependent()
         .as_object()
         .and_then(|json_object| Self::get_value_by_paths(json_object, object_path))
-        .and_then(|value| value.as_object())
+        .map(ImportsExportsEntry::new)
+        .and_then(ImportsExportsEntry::as_map)
     })
   }
 

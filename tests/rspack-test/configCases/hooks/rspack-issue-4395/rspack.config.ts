@@ -4,9 +4,9 @@ const config = {
   plugins: [
     definePlugin({
       apply(compiler) {
-        compiler.hooks.make.tap('child', (base) => {
-          const child = base.createChildCompiler('child', {}, []);
-          child.runAsChild(() => {});
+        compiler.hooks.make.tapAsync('child', (base, callback) => {
+          const child = base.createChildCompiler('child', {});
+          child.runAsChild((error) => callback(error));
         });
       },
     }),

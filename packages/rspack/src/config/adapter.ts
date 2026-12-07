@@ -100,6 +100,11 @@ export const getRawOptions = (
   const mode = options.mode;
   const experiments = options.experiments as ExperimentsWithDefaults;
   const cache = options.cache!;
+  const loaderCache =
+    cache !== false &&
+    typeof experiments.newCache === 'object' &&
+    experiments.newCache !== null &&
+    experiments.newCache.loader;
   return {
     name: options.name,
     mode,
@@ -112,6 +117,7 @@ export const getRawOptions = (
       mode,
       context: options.context!,
       experiments,
+      loaderCache,
     }),
     optimization: options.optimization as Required<Optimization>,
     stats: getRawStats(options.stats),
@@ -122,7 +128,6 @@ export const getRawOptions = (
     node: getRawNode(options.node),
     amd: options.amd ? JSON.stringify(options.amd || {}) : undefined,
     bail: options.bail!,
-    __references: {},
   };
 };
 
@@ -172,34 +177,6 @@ function getRawCache(cache: CacheNormalized): RawOptions['cache'] {
     }
     return value;
   };
-  if (cache.type === 'filesystem') {
-    const toRawTimeout = (name: string, value: number) => {
-      if (!Number.isSafeInteger(value) || value < 0) {
-        throw new Error(
-          `Invalid Rspack configuration: "${name}" must be a non-negative safe integer in milliseconds, get \`${value}\`.`,
-        );
-      }
-      return value;
-    };
-    return {
-      type: cache.type,
-      buildDependencies: Object.values(cache.buildDependencies!).flat(),
-      cacheDirectory: cache.cacheDirectory!,
-      cacheLocation: cache.cacheLocation!,
-      version: cache.version!,
-      readonly: cache.readonly!,
-      maxMemoryGenerations: toRawMemoryGenerations(cache.maxMemoryGenerations!),
-      idleTimeout: toRawTimeout('cache.idleTimeout', cache.idleTimeout!),
-      idleTimeoutForInitialStore: toRawTimeout(
-        'cache.idleTimeoutForInitialStore',
-        cache.idleTimeoutForInitialStore!,
-      ),
-      idleTimeoutAfterLargeChanges: toRawTimeout(
-        'cache.idleTimeoutAfterLargeChanges',
-        cache.idleTimeoutAfterLargeChanges!,
-      ),
-    };
-  }
   return {
     type: cache.type,
     buildDependencies: cache.buildDependencies,
@@ -208,8 +185,8 @@ function getRawCache(cache: CacheNormalized): RawOptions['cache'] {
     maxMemoryGenerations: toRawMemoryGenerations(cache.maxMemoryGenerations!),
     storage: {
       type: cache.storage.type,
-      // Raw `directory` expects the final cache path; normalized `directory` is only the base.
-      directory: cache.storage.location!,
+      directory: cache.storage.directory!,
+      location: cache.storage.location!,
     },
     portable: cache.portable,
     readonly: cache.readonly,
@@ -243,7 +220,10 @@ function getRawOutputEnvironment(
     module: Boolean(environment.module),
     optionalChaining: Boolean(environment.optionalChaining),
     logicalAssignment: Boolean(environment.logicalAssignment),
+    spread: Boolean(environment.spread),
+    symbol: Boolean(environment.symbol),
     templateLiteral: Boolean(environment.templateLiteral),
+    topLevelAwait: Boolean(environment.topLevelAwait),
     importMetaDirnameAndFilename: Boolean(
       environment.importMetaDirnameAndFilename,
     ),
@@ -402,11 +382,12 @@ const getRawModuleRule = (
       };
       const uses = use(context);
 
-      return createRawModuleRuleUses(uses ?? [], `${path}.use`, options);
+      return createRawModuleRuleUses(uses ?? [], `${path}.use`, options, true);
     };
   }
 
   const rawModuleRule: RawModuleRule = {
+    as: rule.as,
     test: rule.test ? getRawRuleSetCondition(rule.test) : undefined,
     include: rule.include ? getRawRuleSetCondition(rule.include) : undefined,
     exclude: rule.exclude ? getRawRuleSetCondition(rule.exclude) : undefined,
@@ -499,9 +480,11 @@ const getRawModuleRule = (
     delete rawModuleRule.resourceQuery;
     delete rawModuleRule.resourceFragment;
 
-    rawModuleRule.rspackResource = getRawRuleSetCondition(
-      (resourceQueryFragment) => {
-        const { path, query, fragment } = parseResource(resourceQueryFragment);
+    rawModuleRule.rspackResource = {
+      type: RawRuleSetConditionType.func,
+      func: (resource: string | ReturnType<typeof parseResource>) => {
+        const { path, query, fragment } =
+          typeof resource === 'string' ? parseResource(resource) : resource;
 
         if (rule.test && !tryMatch(path, rule.test)) {
           return false;
@@ -523,7 +506,7 @@ const getRawModuleRule = (
 
         return true;
       },
-    );
+    };
   }
   return rawModuleRule;
 };
@@ -680,6 +663,7 @@ function getRawJavascriptParserOptions(
     dynamicImportFetchPriority: parser.dynamicImportFetchPriority,
     importMeta: getRawImportMeta(parser.importMeta),
     url: parser.url?.toString(),
+    dynamicUrl: parser.dynamicUrl,
     exprContextCritical: parser.exprContextCritical,
     unknownContextCritical: parser.unknownContextCritical,
     wrappedContextCritical: parser.wrappedContextCritical,
@@ -950,6 +934,7 @@ function getRawCssGeneratorOptions(
 ): RawCssGeneratorOptions {
   return {
     exportsOnly: options.exportsOnly,
+    runtimePublicPath: options.runtimePublicPath,
     esModule: options.esModule,
   };
 }
@@ -965,6 +950,7 @@ function getRawCssAutoOrModuleGeneratorOptions(
     localIdentHashSalt: options.localIdentHashSalt,
     exportsConvention: options.exportsConvention,
     exportsOnly: options.exportsOnly,
+    runtimePublicPath: options.runtimePublicPath,
     esModule: options.esModule,
   };
 }

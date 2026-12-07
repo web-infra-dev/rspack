@@ -22,15 +22,14 @@ use crate::{
   package_json::{PackageJson, off_to_location},
 };
 
-#[derive(Default)]
-pub struct Cache<Fs> {
-  pub(crate) fs: Fs,
+pub struct Cache {
+  pub(crate) fs: Box<dyn FileSystem + Send + Sync>,
   paths: DashSet<CachedPath, BuildHasherDefault<IdentityHasher>>,
   tsconfigs: DashMap<PathBuf, Arc<TsConfig>, BuildHasherDefault<FxHasher>>,
 }
 
-impl<Fs: Send + Sync + FileSystem> Cache<Fs> {
-  pub fn new(fs: Fs) -> Self {
+impl Cache {
+  pub fn new(fs: Box<dyn FileSystem + Send + Sync>) -> Self {
     Self {
       fs,
       paths: DashSet::default(),
@@ -58,14 +57,15 @@ impl<Fs: Send + Sync + FileSystem> Cache<Fs> {
     data
   }
 
-  pub async fn tsconfig<F, Fut>(
+  pub async fn tsconfig<'a, F, Fut>(
     &self,
     root: bool,
     path: &Utf8Path,
+    ctx: &'a mut Ctx,
     callback: F, // callback for modifying tsconfig with `extends`
   ) -> Result<Arc<TsConfig>, ResolveError>
   where
-    F: FnOnce(TsConfig) -> Fut + Send,
+    F: FnOnce(TsConfig, &'a mut Ctx) -> Fut + Send,
     Fut: Send + Future<Output = Result<TsConfig, ResolveError>>,
   {
     // Like TypeScript, resolve the config file against cwd before deriving
@@ -77,6 +77,11 @@ impl<Fs: Send + Sync + FileSystem> Cache<Fs> {
     };
     let path = path.as_ref();
     if let Some(tsconfig_ref) = self.tsconfigs.get(path.as_std_path()) {
+      if ctx.file_dependencies.is_some() {
+        for dependency in &tsconfig_ref.file_dependencies {
+          ctx.add_file_dependency(dependency.as_path());
+        }
+      }
       return Ok(Arc::clone(tsconfig_ref.value()));
     }
     let meta = self.fs.metadata(path.as_std_path()).await.ok();
@@ -94,6 +99,7 @@ impl<Fs: Send + Sync + FileSystem> Cache<Fs> {
       .read_to_string(tsconfig_path.as_std_path())
       .await
       .map_err(|_| ResolveError::TsconfigNotFound(path.as_std_path().to_path_buf()))?;
+    ctx.add_file_dependency(tsconfig_path.as_std_path());
     let mut tsconfig =
       TsConfig::parse(root, &tsconfig_path, &mut tsconfig_string).map_err(|error| {
         ResolveError::from_serde_json_error(
@@ -102,7 +108,7 @@ impl<Fs: Send + Sync + FileSystem> Cache<Fs> {
           Some(tsconfig_string),
         )
       })?;
-    tsconfig = callback(tsconfig).await?;
+    tsconfig = callback(tsconfig, ctx).await?;
     let tsconfig = Arc::new(tsconfig.build());
     self
       .tsconfigs
@@ -219,7 +225,7 @@ impl CachedPathImpl {
     self.parent.as_ref()
   }
 
-  async fn meta<Fs: Send + Sync + FileSystem>(&self, fs: &Fs) -> Option<FileMetadata> {
+  async fn meta(&self, fs: &(dyn FileSystem + Send + Sync)) -> Option<FileMetadata> {
     // Skip the Future state-machine + poll on cache hit. `tokio::sync::OnceCell::get`
     // is sync and bypasses constructing the `get_or_init` future entirely.
     if let Some(m) = self.meta.get() {
@@ -227,11 +233,20 @@ impl CachedPathImpl {
     }
     *self
       .meta
-      .get_or_init(|| async { fs.metadata(self.path.as_std_path()).await.ok() })
+      .get_or_init(|| async {
+        let symlink_meta = fs.symlink_metadata(self.path.as_std_path()).await.ok()?;
+        if symlink_meta.is_symlink {
+          let mut target_meta = fs.metadata(self.path.as_std_path()).await.ok()?;
+          target_meta.is_symlink = true;
+          Some(target_meta)
+        } else {
+          Some(symlink_meta)
+        }
+      })
       .await
   }
 
-  pub async fn is_file<Fs: Send + Sync + FileSystem>(&self, fs: &Fs, ctx: &mut Ctx) -> bool {
+  pub async fn is_file(&self, fs: &(dyn FileSystem + Send + Sync), ctx: &mut Ctx) -> bool {
     if let Some(meta) = self.meta(fs).await {
       ctx.add_file_dependency(self);
       meta.is_file
@@ -241,7 +256,7 @@ impl CachedPathImpl {
     }
   }
 
-  pub async fn is_dir<Fs: Send + Sync + FileSystem>(&self, fs: &Fs, ctx: &mut Ctx) -> bool {
+  pub async fn is_dir(&self, fs: &(dyn FileSystem + Send + Sync), ctx: &mut Ctx) -> bool {
     self.meta(fs).await.map_or_else(
       || {
         ctx.add_missing_dependency(self);
@@ -251,7 +266,7 @@ impl CachedPathImpl {
     )
   }
 
-  pub async fn realpath<Fs: FileSystem + Send + Sync>(&self, fs: &Fs) -> io::Result<Utf8PathBuf> {
+  pub async fn realpath(&self, fs: &(dyn FileSystem + Send + Sync)) -> io::Result<Utf8PathBuf> {
     // Cache hit: avoid the heap-allocated `Box::pin` for the cache-miss state machine
     // by returning before delegating to the boxed recursive helper.
     if let Some(cached) = self.canonicalized.get() {
@@ -260,19 +275,22 @@ impl CachedPathImpl {
     self.realpath_uncached(fs).await
   }
 
-  fn realpath_uncached<'a, Fs: FileSystem + Send + Sync>(
+  fn realpath_uncached<'a>(
     &'a self,
-    fs: &'a Fs,
+    fs: &'a (dyn FileSystem + Send + Sync),
   ) -> BoxFuture<'a, io::Result<Utf8PathBuf>> {
     Box::pin(async move {
       self
         .canonicalized
         .get_or_try_init(|| async move {
-          if fs
-            .symlink_metadata(self.path.as_std_path())
-            .await
-            .is_ok_and(|m| m.is_symlink)
-          {
+          let is_symlink = match self.meta(fs).await {
+            Some(m) => m.is_symlink,
+            None => fs
+              .symlink_metadata(self.path.as_std_path())
+              .await
+              .is_ok_and(|m| m.is_symlink),
+          };
+          if is_symlink {
             return fs
               .canonicalize(self.path.as_std_path())
               .await
@@ -300,24 +318,20 @@ impl CachedPathImpl {
     })
   }
 
-  pub async fn module_directory<Fs: Send + Sync + FileSystem>(
+  pub async fn module_directory(
     &self,
     module_name: &str,
-    cache: &Cache<Fs>,
+    cache: &Cache,
     ctx: &mut Ctx,
   ) -> Option<CachedPath> {
     let cached_path = cache.value(&self.path.join(module_name));
     cached_path
-      .is_dir(&cache.fs, ctx)
+      .is_dir(cache.fs.as_ref(), ctx)
       .await
       .then_some(cached_path)
   }
 
-  pub async fn cached_node_modules<Fs: Send + Sync + FileSystem>(
-    &self,
-    cache: &Cache<Fs>,
-    ctx: &mut Ctx,
-  ) -> Option<CachedPath> {
+  pub async fn cached_node_modules(&self, cache: &Cache, ctx: &mut Ctx) -> Option<CachedPath> {
     if let Some(nm) = self.node_modules.get() {
       // Replay ctx tracking from the cold path: module_directory -> is_dir calls
       // ctx.add_missing_dependency when node_modules doesn't exist on disk.
@@ -339,9 +353,9 @@ impl CachedPathImpl {
   ///
   /// * [ResolveError::JSON]
   #[cfg_attr(feature="enable_instrument", tracing::instrument(level=tracing::Level::DEBUG, skip_all, fields(path = %self.path)))]
-  pub async fn find_package_json<Fs: FileSystem + Send + Sync>(
+  pub async fn find_package_json(
     &self,
-    fs: &Fs,
+    fs: &(dyn FileSystem + Send + Sync),
     options: &ResolveOptions,
     ctx: &mut Ctx,
   ) -> Result<Option<Arc<PackageJson>>, ResolveError> {
@@ -370,9 +384,9 @@ impl CachedPathImpl {
   ///
   /// * [ResolveError::JSON]
   #[cfg_attr(feature="enable_instrument", tracing::instrument(level=tracing::Level::DEBUG, skip_all, fields(path = %self.path)))]
-  pub async fn package_json<Fs: FileSystem + Send + Sync>(
+  pub async fn package_json(
     &self,
-    fs: &Fs,
+    fs: &(dyn FileSystem + Send + Sync),
     options: &ResolveOptions,
     ctx: &mut Ctx,
   ) -> Result<Option<Arc<PackageJson>>, ResolveError> {

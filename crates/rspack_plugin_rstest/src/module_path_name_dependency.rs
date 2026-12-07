@@ -2,7 +2,7 @@ use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   AsContextDependency, AsModuleDependency, DependencyCodeGeneration, DependencyTemplate,
   DependencyTemplateType, DependencyType, InitFragmentExt, InitFragmentKey, InitFragmentStage,
-  NormalInitFragment, TemplateContext, TemplateReplaceSource,
+  NormalInitFragment, NormalModule, TemplateContext, TemplateReplaceSource,
 };
 use rspack_util::json_stringify;
 
@@ -58,7 +58,7 @@ impl DependencyTemplate for ModulePathNameDependencyTemplate {
       ..
     } = code_generatable_context;
 
-    let m = module.as_normal_module();
+    let m = module.downcast_ref::<NormalModule>();
     if let Some(m) = m {
       let resource_path = m.resource_resolved_data().path();
 

@@ -9,13 +9,21 @@ use serde::Serialize;
 
 use crate::resource_data::JsResourceData;
 
-#[napi(object)]
+#[napi(object, object_from_js = false)]
 pub struct JsResolveForSchemeArgs {
   pub resource_data: JsResourceData,
   pub scheme: String,
 }
 
-pub type JsResolveForSchemeOutput = (Option<bool>, JsResourceData);
+#[napi(object, object_to_js = false)]
+pub struct JsResourceDataUpdate {
+  pub resource: String,
+  pub path: Option<String>,
+  pub query: Option<String>,
+  pub fragment: Option<String>,
+}
+
+pub type JsResolveForSchemeOutput = (Option<bool>, JsResourceDataUpdate);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,6 +54,7 @@ impl ToNapiValue for &ContextInfo {
 #[serde(rename_all = "camelCase")]
 #[napi(object)]
 pub struct JsCreateData {
+  pub context: Option<String>,
   pub request: String,
   pub user_request: String,
   pub resource: String,
@@ -54,21 +63,21 @@ pub struct JsCreateData {
 impl From<&NormalModuleCreateData> for JsCreateData {
   fn from(value: &NormalModuleCreateData) -> Self {
     Self {
+      context: value.context.clone(),
       request: value.request.clone(),
       user_request: value.user_request.clone(),
-      resource: value.resource_resolve_data.resource().to_owned(),
+      resource: value.resource_resolve_data().resource().to_owned(),
     }
   }
 }
 
 impl JsCreateData {
   pub fn update_nmf_data(self, create_data: &mut NormalModuleCreateData) {
+    create_data.context = self.context;
     create_data.request = self.request;
     create_data.user_request = self.user_request;
-    if create_data.resource_resolve_data.resource() != self.resource {
-      create_data
-        .resource_resolve_data
-        .update_resource_data(self.resource);
+    if create_data.resource_resolve_data().resource() != self.resource {
+      create_data.update_resource_data(self.resource);
     }
   }
 }
@@ -97,8 +106,7 @@ impl JsResolveData {
         issuer: data
           .issuer
           .as_ref()
-          .map(|issuer| issuer.to_string())
-          .unwrap_or_default(),
+          .map_or_default(|issuer| issuer.to_string()),
         issuer_layer: data.issuer_layer.clone(),
       },
       attributes: data
@@ -111,11 +119,7 @@ impl JsResolveData {
             .map(|(key, value)| (key.to_owned(), value.to_owned()))
             .collect()
         }),
-      create_data: create_data.map(|create_data| JsCreateData {
-        request: create_data.request.clone(),
-        user_request: create_data.user_request.clone(),
-        resource: create_data.resource_resolve_data.resource().to_owned(),
-      }),
+      create_data: create_data.map(JsCreateData::from),
     }
   }
 
@@ -135,7 +139,7 @@ impl JsResolveData {
   }
 }
 
-#[napi(object)]
+#[napi(object, object_from_js = false)]
 pub struct JsNormalModuleFactoryCreateModuleArgs {
   pub dependency_type: String,
   pub raw_request: String,

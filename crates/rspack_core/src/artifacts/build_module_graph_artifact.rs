@@ -5,12 +5,12 @@ use rspack_error::Diagnostic;
 use rustc_hash::FxHashSet;
 
 use crate::{
-  ArtifactExt, BuildDependency, DependencyId, DependencyRef, FactorizationArtifact, FactorizeInfo,
-  ModuleGraph, ModuleIdentifier, SideEffectsStateArtifact,
-  compilation::build_module_graph::ModuleToLazyMake,
+  ArtifactExt, BuildDependency, DependencyId, FactorizationArtifact, FactorizeInfo, ModuleGraph,
+  ModuleIdentifier, SideEffectsStateArtifact,
+  compilation::build_module_graph::{ModuleToLazyMake, module_build_cache::ModuleBuildCache},
   incremental::IncrementalPasses,
   incremental_info::IncrementalInfo,
-  utils::{FileCounter, ResourceId},
+  utils::FileCounter,
 };
 
 /// Make Artifact, including all side effects of the make stage.
@@ -29,6 +29,8 @@ pub struct BuildModuleGraphArtifact {
   ///
   /// This field is empty on the initial compilation.
   pub issuer_update_modules: IdentifierSet,
+  /// Main-graph cache session for the current build; never recovered or persisted.
+  pub(crate) module_build_cache: Option<ModuleBuildCache>,
 
   // data
   /// Module graph data
@@ -62,6 +64,7 @@ impl BuildModuleGraphArtifact {
       affected_modules: Default::default(),
       affected_dependencies: Default::default(),
       issuer_update_modules: Default::default(),
+      module_build_cache: None,
       module_graph: Default::default(),
       factorization_artifact: Default::default(),
       side_effects_state_artifact: Default::default(),
@@ -83,15 +86,6 @@ impl BuildModuleGraphArtifact {
     &mut self.module_graph
   }
 
-  /// Add a dependency that has not been factorized in the current build.
-  ///
-  /// Replacing a dependency with the same id must also discard the previous
-  /// dependency's factorization result.
-  pub(crate) fn add_unfactorized_dependency(&mut self, dependency: DependencyRef) {
-    self.revoke_factorization(dependency.id());
-    self.module_graph.add_dependency_ref(dependency);
-  }
-
   pub fn factorize_info(&self, dep_id: &DependencyId) -> Option<&FactorizeInfo> {
     self.factorization_artifact.get(dep_id)
   }
@@ -104,16 +98,15 @@ impl BuildModuleGraphArtifact {
       self.make_failed_dependencies.insert(owner_dep_id);
     }
 
-    let resource_id = ResourceId::from(owner_dep_id);
     self
       .file_dependencies
-      .add_files(&resource_id, factorize_info.file_dependencies());
+      .add_dependency_files(owner_dep_id, factorize_info.file_dependencies());
     self
       .context_dependencies
-      .add_files(&resource_id, factorize_info.context_dependencies());
+      .add_dependency_files(owner_dep_id, factorize_info.context_dependencies());
     self
       .missing_dependencies
-      .add_files(&resource_id, factorize_info.missing_dependencies());
+      .add_dependency_files(owner_dep_id, factorize_info.missing_dependencies());
 
     self.factorization_artifact.insert(factorize_info);
   }
@@ -122,16 +115,15 @@ impl BuildModuleGraphArtifact {
     let (owner_dep_id, factorize_info) = self.factorization_artifact.revoke(dep_id)?;
     self.make_failed_dependencies.remove(&owner_dep_id);
 
-    let resource_id = ResourceId::from(owner_dep_id);
     self
       .file_dependencies
-      .remove_files(&resource_id, factorize_info.file_dependencies());
+      .remove_dependency_files(owner_dep_id, factorize_info.file_dependencies());
     self
       .context_dependencies
-      .remove_files(&resource_id, factorize_info.context_dependencies());
+      .remove_dependency_files(owner_dep_id, factorize_info.context_dependencies());
     self
       .missing_dependencies
-      .remove_files(&resource_id, factorize_info.missing_dependencies());
+      .remove_dependency_files(owner_dep_id, factorize_info.missing_dependencies());
 
     Some(factorize_info.related_dep_ids().to_vec())
   }
@@ -157,20 +149,18 @@ impl BuildModuleGraphArtifact {
       .expect("should have module");
     // clean module build info
     let build_info = module.build_info();
-    let resource_id = ResourceId::from(module_identifier);
     self
       .file_dependencies
-      .remove_files(&resource_id, &build_info.dependencies.file);
+      .remove_module_files(*module_identifier, &build_info.dependencies.file);
     self
       .context_dependencies
-      .remove_files(&resource_id, &build_info.dependencies.context);
+      .remove_module_files(*module_identifier, &build_info.dependencies.context);
     self
       .missing_dependencies
-      .remove_files(&resource_id, &build_info.dependencies.missing);
+      .remove_module_files(*module_identifier, &build_info.dependencies.missing);
     self
       .build_dependencies
-      .remove_files(&resource_id, &build_info.dependencies.build);
-    drop(build_info);
+      .remove_module_files(*module_identifier, &build_info.dependencies.build);
     self.make_failed_module.remove(module_identifier);
 
     // clean incoming & all_dependencies(outgoing) factorize info
@@ -280,6 +270,7 @@ impl ArtifactExt for BuildModuleGraphArtifact {
   fn recover(incremental: &crate::incremental::Incremental, new: &mut Self, old: &mut Self) {
     if incremental.mutations_readable(Self::PASS) {
       std::mem::swap(new, old);
+      new.module_build_cache = None;
       new.get_module_graph_mut().reset();
       new.side_effects_state_artifact = Default::default();
     }

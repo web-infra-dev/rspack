@@ -9,8 +9,8 @@ use rspack_hook::{plugin, plugin_hook};
 
 use crate::{
   compact_hashed_id::{
-    CompactHashedIdAssigner, FULL_IDENTIFIER_LENGTH, hash_identifier, normalize_min_length,
-    validate_min_length,
+    CompactHashedIdAssigner, FULL_IDENTIFIER_LENGTH, MAX_REHASH_ATTEMPTS, hash_identifier,
+    normalize_min_length, validate_min_length,
   },
   id_helpers::{
     compare_modules_by_pre_order_index_or_identifier, get_full_module_name,
@@ -21,12 +21,14 @@ use crate::{
 #[derive(Debug, Clone, Default)]
 pub struct CompactHashedModuleIdsPluginOptions {
   pub min_length: Option<usize>,
+  pub salt: Option<u32>,
 }
 
 #[plugin]
 #[derive(Debug)]
 pub struct CompactHashedModuleIdsPlugin {
   min_length: usize,
+  salt: u32,
 }
 
 impl Default for CompactHashedModuleIdsPlugin {
@@ -37,7 +39,10 @@ impl Default for CompactHashedModuleIdsPlugin {
 
 impl CompactHashedModuleIdsPlugin {
   pub fn new(options: CompactHashedModuleIdsPluginOptions) -> Self {
-    Self::new_inner(normalize_min_length(options.min_length))
+    Self::new_inner(
+      normalize_min_length(options.min_length),
+      options.salt.unwrap_or_default(),
+    )
   }
 }
 
@@ -77,23 +82,25 @@ async fn module_ids(
     .filter_map(|identifier| module_graph.module_by_identifier(&identifier))
     .collect::<Vec<_>>();
 
+  let hash_name = |name: &str| hash_identifier(name, self.salt);
   let mut modules_with_hashes = modules
     .into_par_iter()
     .map(|module| {
       let name = get_full_module_name(module, context);
-      (module, hash_identifier(&name))
+      let hash = hash_name(&name);
+      (module, hash, name)
     })
     .collect::<Vec<_>>();
 
-  modules_with_hashes.sort_unstable_by(|(a, _), (b, _)| {
+  modules_with_hashes.sort_unstable_by(|(a, _, _), (b, _, _)| {
     compare_modules_by_pre_order_index_or_identifier(module_graph, &a.identifier(), &b.identifier())
   });
 
   let mut id_assigner = CompactHashedIdAssigner::new(self.min_length, used_ids);
-  for (module, hash) in modules_with_hashes {
-    let Some(module_id) = id_assigner.assign(&hash) else {
+  for (module, hash, name) in modules_with_hashes {
+    let Some(module_id) = id_assigner.assign(&name, hash, hash_name) else {
       return Err(error!(
-        "Unable to assign a unique compact-hashed id to module '{}' after using all {FULL_IDENTIFIER_LENGTH} hash characters",
+        "Unable to assign a unique compact-hashed id to module '{}' after {MAX_REHASH_ATTEMPTS} rehash attempts",
         module.identifier()
       ));
     };

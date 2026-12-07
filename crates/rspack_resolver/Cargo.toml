@@ -12,17 +12,15 @@ readme               = "README.md"
 repository.workspace = true
 version.workspace    = true
 
-[lib]
-doctest = false
-
 [lints]
 workspace = true
 
 [dependencies]
-dashmap    = { workspace = true }
-serde      = { workspace = true, features = ["derive"] }            # derive for Deserialize from package.json
-serde_json = { workspace = true, features = ["preserve_order"] }    # preserve_order: package_json.exports requires order such as `["require", "import", "default"]`
-tracing    = { workspace = true, features = ["attributes", "std"] }
+dashmap           = { workspace = true }
+rspack-allocative = { workspace = true, optional = true }
+serde             = { workspace = true, features = ["derive"] }            # derive for Deserialize from package.json
+serde_json        = { workspace = true, features = ["preserve_order"] }    # preserve_order: package_json.exports requires order such as `["require", "import", "default"]`
+tracing           = { workspace = true, features = ["attributes", "std"] }
 
 simd-json = { workspace = true }
 
@@ -32,6 +30,7 @@ cow-utils           = { workspace = true }
 dunce               = { workspace = true }                           # Normalize Windows paths to the most compatible format, avoiding UNC where possible
 indexmap            = { workspace = true, features = ["serde"] }
 json-strip-comments = { workspace = true }
+memchr              = { workspace = true }
 rspack_paths        = { workspace = true, default-features = false } # no cacheable: it pulls swc_core, which breaks wasm32-unknown-unknown
 rustc-hash          = { workspace = true, features = ["std"] }
 thiserror           = { workspace = true }
@@ -53,10 +52,12 @@ tokio = { workspace = true, features = ["sync", "macros"] }
 [dev-dependencies]
 normalize-path = { workspace = true }
 regex          = { workspace = true }
+tempfile       = { workspace = true }
 vfs            = { workspace = true } # for testing with in memory file system
 
 [features]
-default = ["yarn_pnp"]
+allocative = ["dep:rspack-allocative", "rspack-allocative/pnp"]
+default    = ["yarn_pnp"]
 ## Enables the [PackageJson::raw_json] API,
 ## which returns the `package.json` with `serde_json::Value`.
 package_json_raw_json_api = []
@@ -66,5 +67,10 @@ yarn_pnp = ["pnp", "arc-swap"]
 enable_instrument = []
 
 [package.metadata.docs.rs]
-all-features = true
+# Exclude allocative, which depends on version-specific nightly reflection APIs.
+features     = ["document-features", "enable_instrument", "package_json_raw_json_api", "yarn_pnp"]
 rustdoc-args = ["--cfg", "docsrs"]
+
+[package.metadata.cargo-shear]
+# The allocative compiler driver injects enum derives that use this dependency.
+ignored = ["rspack-allocative"]

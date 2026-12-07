@@ -1,9 +1,10 @@
 mod rebuild;
 use std::sync::{Arc, atomic::AtomicU32};
 
+use arc_swap::ArcSwapOption;
 use futures::future::join_all;
 use rspack_cacheable::cacheable;
-use rspack_error::Result;
+use rspack_error::{Error, Result};
 use rspack_fs::{IntermediateFileSystem, ReadableFileSystem, WritableFileSystem};
 use rspack_hook::define_hook;
 use rspack_paths::{InternedPath, Utf8Path, Utf8PathBuf};
@@ -25,7 +26,7 @@ use crate::{
   incremental::{Incremental, IncrementalPasses},
   legacy_cache::{Cache as LegacyCache, create_cache as create_legacy_cache},
   logger::Logger,
-  new_cache::{Cache, CacheFacade, CacheValue, CompilerCache},
+  new_cache::{Cache, CacheFacade, CacheValue, CompilerCache, LoaderCache, create_loader_cache},
   trim_dir,
 };
 
@@ -36,22 +37,22 @@ struct Meta {
 }
 
 // should be SyncHook, but rspack need call js hook
-define_hook!(CompilerThisCompilation: Series(compilation: &mut Compilation, params: &mut CompilationParams));
+define_hook!(CompilerThisCompilation: Series(compilation: &mut Compilation, params: &mut CompilationParams), intercept = true);
 // should be SyncHook, but rspack need call js hook
-define_hook!(CompilerCompilation: Series(compilation: &mut Compilation, params: &mut CompilationParams));
+define_hook!(CompilerCompilation: Series(compilation: &mut Compilation, params: &mut CompilationParams), intercept = true);
 // should be AsyncParallelHook
-define_hook!(CompilerMake: Series(compilation: &mut Compilation));
-define_hook!(CompilerFinishMake: Series(compilation: &mut Compilation));
-define_hook!(CompilerAfterCompile: Series(compilation: &mut Compilation));
+define_hook!(CompilerMake: Series(compilation: &mut Compilation), intercept = true);
+define_hook!(CompilerFinishMake: Series(compilation: &mut Compilation), intercept = true);
+define_hook!(CompilerAfterCompile: Series(compilation: &mut Compilation), intercept = true);
 // should be SyncBailHook, but rspack need call js hook
-define_hook!(CompilerShouldEmit: SeriesBail(compilation: &mut Compilation) -> bool);
+define_hook!(CompilerShouldEmit: SeriesBail(compilation: &mut Compilation) -> bool, intercept = true);
 define_hook!(CompilerShouldRecord: SeriesBail(compilation: &mut Compilation) -> bool);
-define_hook!(CompilerEmit: Series(compilation: &mut Compilation));
-define_hook!(CompilerAfterEmit: Series(compilation: &mut Compilation));
-define_hook!(CompilerAssetEmitted: Series(compilation: &Compilation, filename: &str, info: &AssetEmittedInfo));
+define_hook!(CompilerEmit: Series(compilation: &mut Compilation), intercept = true);
+define_hook!(CompilerAfterEmit: Series(compilation: &mut Compilation), intercept = true);
+define_hook!(CompilerAssetEmitted: Series(compilation: &Compilation, filename: &str, info: &AssetEmittedInfo), intercept = true);
 define_hook!(CompilerClose: Series(compilation: &Compilation));
 define_hook!(CompilerDone: Series(compilation: &Compilation));
-define_hook!(CompilerFailed: Series(compilation: &Compilation));
+define_hook!(CompilerFailed: Series(compilation: &Compilation, error: &Error));
 
 #[derive(Debug, Default)]
 pub struct CompilerHooks {
@@ -112,6 +113,7 @@ pub struct Compiler {
   pub cache: Box<dyn LegacyCache>,
   incremental_artifacts: IncrementalArtifacts,
   new_cache: CompilerCache,
+  loader_cache: ArcSwapOption<LoaderCache>,
   /// emitted asset versions
   /// the key of HashMap is filename, the value of HashMap is version
   pub emitted_asset_versions: HashMap<String, String>,
@@ -150,6 +152,7 @@ impl Compiler {
     let buildtime_plugin_driver =
       PluginDriver::new(options.clone(), buildtime_plugins, resolver_factory.clone());
     let new_cache = CompilerCache::new(cache, compiler_path.clone());
+    let loader_cache = create_loader_cache(&options, &new_cache);
     let cache = create_legacy_cache(
       &compiler_path,
       options.clone(),
@@ -178,6 +181,7 @@ impl Compiler {
         Some(module_executor),
         compilation_logging,
         new_cache.clone(),
+        loader_cache.as_ref().map_or_default(Arc::downgrade),
         Default::default(),
         Default::default(),
         input_filesystem.clone(),
@@ -196,6 +200,7 @@ impl Compiler {
       cache,
       incremental_artifacts: IncrementalArtifacts::default(),
       new_cache,
+      loader_cache: ArcSwapOption::new(loader_cache),
       emitted_asset_versions: Default::default(),
       input_filesystem,
       platform,
@@ -212,20 +217,24 @@ impl Compiler {
     self.new_cache.facade(name)
   }
 
-  fn store_cache_metadata(&mut self) {
+  fn store_cache_metadata(&mut self, build_succeeded: bool) {
     if self.new_cache.has_file_cache() {
-      if let CacheOptions::FileSystem(options) = &self.options.cache {
-        self.compilation.build_dependencies.extend(
-          options
-            .build_dependencies
-            .iter()
-            .map(|path| InternedPath::from(path.as_path())),
-        );
+      // A fatal error can leave the module graph artifact unavailable.
+      if build_succeeded {
+        if let CacheOptions::Persistent(options) = &self.options.cache {
+          self.compilation.build_dependencies.extend(
+            options
+              .build_dependencies
+              .iter()
+              .map(|path| InternedPath::from(path.as_path())),
+          );
+        }
+        let (build_dependencies, _, _, _) = self.compilation.build_dependencies();
+        self
+          .new_cache
+          .store_build_dependencies(build_dependencies.cloned().collect());
       }
-      let (build_dependencies, _, _, _) = self.compilation.build_dependencies();
-      self
-        .new_cache
-        .store_build_dependencies(build_dependencies.cloned().collect());
+
       self.get_cache("meta").store(
         "state",
         None,
@@ -257,25 +266,27 @@ impl Compiler {
           .plugin_driver
           .compiler_hooks
           .failed
-          .call(&self.compilation)
+          .call(&self.compilation, &e)
           .await;
         failed.and(Err(e))
       }
     };
-    self.store_cache_metadata();
+    self.store_cache_metadata(result.is_ok());
     result
   }
 
   #[instrument("Compiler:build",target=TRACING_BENCH_TARGET, skip_all)]
   async fn build_inner(&mut self) -> Result<()> {
-    if self.new_cache.has_file_cache()
-      && let Some(restored) = self.get_cache("meta").get::<Meta>("state", None)
-    {
-      let current = self.compiler_context.dependency_id();
-      if current < restored.max_dependency_id {
-        self
-          .compiler_context
-          .set_dependency_id(restored.max_dependency_id);
+    if self.new_cache.has_file_cache() {
+      let meta_cache = self.get_cache("meta");
+      if let Some(restored) = meta_cache.get::<Meta>("state", None) {
+        let current = self.compiler_context.dependency_id();
+        if current == 0 {
+          self
+            .compiler_context
+            .set_dependency_id(restored.max_dependency_id);
+          meta_cache.record_reuse();
+        }
       }
     }
     // TODO: clear the outdated cache entries in resolver,
@@ -308,6 +319,11 @@ impl Compiler {
         Some(Default::default()),
         compilation_logging,
         self.new_cache.clone(),
+        self
+          .loader_cache
+          .load()
+          .as_ref()
+          .map_or_default(Arc::downgrade),
         Default::default(),
         Default::default(),
         self.input_filesystem.clone(),
@@ -317,8 +333,6 @@ impl Compiler {
         self.compiler_context.clone(),
       ),
     );
-    self.cache.before_compile(&mut self.compilation).await;
-
     self.compile().await?;
     self
       .plugin_driver
@@ -329,7 +343,7 @@ impl Compiler {
     self.compile_done().await?;
     self.cache.after_compile(&self.compilation).await;
     #[cfg(allocative)]
-    crate::utils::snapshot_allocative("build");
+    crate::utils::snapshot_allocative("build", self)?;
 
     Ok(())
   }
@@ -350,12 +364,20 @@ impl Compiler {
       .this_compilation
       .call(&mut self.compilation, &mut compilation_params)
       .await?;
+    // The binding registers the JS `thisCompilation` taps with `cache = false,
+    // skip = false`, so this call always waits for the JS thread to answer. No
+    // JS read of the previous assets that started before the swap is still in
+    // progress, so they can be freed now.
+    self.incremental_artifacts.free_previous_assets();
     self
       .plugin_driver
       .compiler_hooks
       .compilation
       .call(&mut self.compilation, &mut compilation_params)
       .await?;
+
+    // Validate snapshots after the compilation hooks can write virtual files.
+    self.cache.before_compile(&mut self.compilation).await;
 
     let logger = self.compilation.get_logger("rspack.Compiler");
     let start = logger.time("seal compilation");
@@ -368,10 +390,6 @@ impl Compiler {
       )
       .await?;
     logger.time_end(start);
-
-    if let Some(cache) = &self.compilation.resolver_cache {
-      cache.log(&self.compilation.get_logger("rspack.ResolverCache"));
-    }
 
     // Consume plugin driver diagnostic
     let plugin_driver_diagnostics = self.plugin_driver.take_diagnostic();
@@ -646,15 +664,22 @@ impl Compiler {
   }
 
   pub async fn close(&self) -> Result<()> {
-    self
+    let result = self
       .plugin_driver
       .compiler_hooks
       .close
       .call(&self.compilation)
-      .await?;
+      .await;
 
     self.cache.close().await;
-    Ok(())
+    let loader_cache = self.loader_cache.swap(None);
+    if let Some(loader_cache) = loader_cache {
+      // The last owner's Drop flushes and joins the filesystem cache worker.
+      tokio::task::spawn_blocking(move || drop(loader_cache))
+        .await
+        .expect("loader cache drop should complete");
+    }
+    result
   }
 }
 

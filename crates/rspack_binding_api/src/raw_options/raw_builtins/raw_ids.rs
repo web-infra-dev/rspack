@@ -1,4 +1,4 @@
-use std::{ptr::NonNull, sync::Arc};
+use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use napi_derive::napi;
@@ -63,11 +63,7 @@ fn into_module_filter(test: RawModuleFilter) -> ModuleFilterFn {
           module: &dyn Module|
           -> BoxFuture<'_, rspack_error::Result<bool>> {
       let test = test.clone();
-      let module = ModuleObject::with_ptr(
-        NonNull::new(module as *const dyn Module as *mut dyn Module)
-          .expect("module pointer should not be null"),
-        compiler_id,
-      );
+      let module = ModuleObject::with_ptr(module, compiler_id);
       Box::pin(async move { Ok(test.call_with_sync(module).await?.unwrap_or(false)) })
     },
   )
@@ -77,12 +73,14 @@ fn into_module_filter(test: RawModuleFilter) -> ModuleFilterFn {
 #[napi(object, object_to_js = false)]
 pub struct RawCompactHashedModuleIdsPluginOptions {
   pub min_length: Option<u32>,
+  pub salt: Option<u32>,
 }
 
 impl From<RawCompactHashedModuleIdsPluginOptions> for CompactHashedModuleIdsPluginOptions {
   fn from(value: RawCompactHashedModuleIdsPluginOptions) -> Self {
     Self {
       min_length: value.min_length.map(|n| n as usize),
+      salt: value.salt,
     }
   }
 }
@@ -91,14 +89,22 @@ impl From<RawCompactHashedModuleIdsPluginOptions> for CompactHashedModuleIdsPlug
 #[napi(object, object_to_js = false)]
 pub struct RawCompactHashedChunkIdsPluginOptions {
   pub min_length: Option<u32>,
+  pub salt: Option<u32>,
 }
 
 impl From<RawCompactHashedChunkIdsPluginOptions> for CompactHashedChunkIdsPluginOptions {
   fn from(value: RawCompactHashedChunkIdsPluginOptions) -> Self {
     Self {
       min_length: value.min_length.map(|n| n as usize),
+      salt: value.salt,
     }
   }
+}
+
+#[derive(Debug)]
+#[napi(object, object_to_js = false)]
+pub struct RawDeterministicChunkIdsPluginOptions {
+  pub salt: Option<u32>,
 }
 
 #[derive(Debug)]

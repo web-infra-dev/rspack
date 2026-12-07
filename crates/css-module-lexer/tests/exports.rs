@@ -1,6 +1,102 @@
 use crate::{scope::*, support::*};
 
 #[test]
+fn value_references_in_global_at_rule_names() {
+  let local_input =
+    "@value animName: pulseAnim; @keyframes :global(animName) { from { opacity: 0; } }";
+  let (dependencies, warnings) = collect_dependencies(local_input, Mode::Local);
+  assert!(warnings.is_empty(), "{warnings:?}");
+  assert!(!dependencies.iter().any(|dep| matches!(
+    dep,
+    Dependency::LocalIdentDecl {
+      kind: LocalIdentKind::Keyframes,
+      ..
+    }
+  )));
+  let local_positions: Vec<_> = dependencies
+    .iter()
+    .filter_map(|dep| match dep {
+      Dependency::ICSSSymbol {
+        name: "animName",
+        range,
+      } => Some(range.start as usize),
+      _ => None,
+    })
+    .collect();
+  assert_eq!(
+    local_positions,
+    [local_input
+      .rfind("animName")
+      .expect("animName keyframe reference must exist")]
+  );
+
+  let global_input = indoc! {r#"
+    @value animName: pulseAnim;
+    @value counterName: globalCounter;
+    @value containerName: globalContainer;
+    @-webkit-keyframes animName { from { opacity: 0; } }
+    @keyframes animName { to { opacity: 1; } }
+    @counter-style counterName { system: cyclic; symbols: "*"; }
+    @counter-style plainCounter { system: cyclic; symbols: "+"; }
+    @container containerName (min-width: 400px) { .box { color: red; } }
+  "#};
+  let (dependencies, warnings) = collect_dependencies(global_input, Mode::Global);
+  assert!(warnings.is_empty(), "{warnings:?}");
+  assert!(!dependencies.iter().any(|dep| {
+    matches!(
+      dep,
+      Dependency::LocalIdentDecl {
+        kind: LocalIdentKind::Keyframes | LocalIdentKind::CounterStyle,
+        ..
+      } | Dependency::LocalIdent {
+        kind: LocalIdentKind::Container,
+        ..
+      }
+    )
+  }));
+  let global_refs: Vec<_> = dependencies
+    .iter()
+    .filter_map(|dep| match dep {
+      Dependency::ICSSSymbol { name, range } => {
+        Some((*name, range.start as usize, range.end as usize))
+      }
+      _ => None,
+    })
+    .collect();
+  let first_anim = global_input
+    .match_indices("animName")
+    .nth(1)
+    .expect("first animName prelude must exist")
+    .0;
+  let second_anim = global_input
+    .rfind("animName")
+    .expect("second animName prelude must exist");
+  let counter_pos = global_input
+    .rfind("counterName")
+    .expect("counterName prelude must exist");
+  let container_pos = global_input
+    .rfind("containerName")
+    .expect("containerName prelude must exist");
+  assert_eq!(
+    global_refs,
+    vec![
+      ("animName", first_anim, first_anim + "animName".len()),
+      ("animName", second_anim, second_anim + "animName".len()),
+      (
+        "counterName",
+        counter_pos,
+        counter_pos + "counterName".len()
+      ),
+      (
+        "containerName",
+        container_pos,
+        container_pos + "containerName".len()
+      ),
+    ]
+  );
+}
+
+#[test]
 fn icss_export_unexpected() {
   let input = ":export {\n/sl/ash;";
   let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
@@ -113,7 +209,7 @@ fn icss_export() {
 fn value_at_rule_export() {
   let input = indoc! {r#"
         @value primary: red;
-        @value spacing calc(10px * 2);
+        @value spacing calc(base * 2) "base" /* base */ base;
         .button {
           color: primary;
           margin: spacing;
@@ -123,17 +219,33 @@ fn value_at_rule_export() {
   assert!(warnings.is_empty());
   assert_icss_export_value_dependency(input, &dependencies[0], "primary", "red");
   assert_replace_dependency(input, &dependencies[1], "", "@value primary: red;");
-  assert_icss_export_value_dependency(input, &dependencies[2], "spacing", "calc(10px * 2)");
+  assert_icss_export_value_dependency(
+    input,
+    &dependencies[2],
+    "spacing",
+    r#"calc(base * 2) "base" /* base */ base"#,
+  );
   assert_replace_dependency(
     input,
     &dependencies[3],
     "",
-    "@value spacing calc(10px * 2);",
+    r#"@value spacing calc(base * 2) "base" /* base */ base;"#,
   );
   assert_local_class_dependency(input, &dependencies[4], ".button", false);
   assert_icss_symbol_dependency(input, &dependencies[5], "primary", "primary");
   assert_icss_symbol_dependency(input, &dependencies[6], "spacing", "spacing");
   assert_eq!(dependencies.len(), 7);
+  let Dependency::ICSSExportValue {
+    value, identifiers, ..
+  } = &dependencies[2]
+  else {
+    panic!("expected @value export");
+  };
+  assert_eq!(
+    dependencies.value_at_rule_identifiers(*identifiers),
+    &[Range::new(5, 9), Range::new(33, 37)]
+  );
+  assert_eq!(&value[33..37], "base");
 }
 
 #[test]
@@ -198,6 +310,13 @@ fn value_at_rule_preserves_unicode_byte_offsets() {
   assert!(warnings.is_empty());
   assert_icss_export_value_dependency(declaration, &dependencies[0], "café", "red");
   assert_eq!(dependencies.len(), 2);
+  let Dependency::ICSSExportValue { identifiers, .. } = &dependencies[0] else {
+    panic!("expected @value export");
+  };
+  assert_eq!(
+    dependencies.value_at_rule_identifiers(*identifiers),
+    &[Range::new(0, 3)]
+  );
 
   let import = r#"@value café from "./café.module.css";"#;
   let (dependencies, warnings) = collect_dependencies(import, Mode::Local);
@@ -387,21 +506,6 @@ fn value_at_rule_import() {
   assert_icss_symbol_dependency(input, &dependencies[19], "green", "green");
   assert_icss_symbol_dependency(input, &dependencies[20], "ink", "ink");
   assert_icss_symbol_dependency(input, &dependencies[21], "white", "white");
-  let value_import_items = dependencies
-    .value_at_rule_import_items()
-    .iter()
-    .map(|item| (item.local_name(), item.import_name()))
-    .collect::<Vec<_>>();
-  assert_eq!(
-    value_import_items,
-    [
-      ("red", "red"),
-      ("sky", "blue"),
-      ("green", "green"),
-      ("ink", "black"),
-      ("white", "white"),
-    ]
-  );
   assert_eq!(dependencies.len(), 22);
 }
 

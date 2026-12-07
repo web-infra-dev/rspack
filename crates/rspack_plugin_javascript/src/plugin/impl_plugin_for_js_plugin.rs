@@ -1,13 +1,13 @@
 use std::sync::Arc;
 
 use rspack_core::{
-  AssetInfo, CachedConstDependencyTemplate, ChunkGraph, ChunkKind, ChunkUkey, Compilation,
+  AssetInfo, CachedConstDependencyTemplate, Chunk, ChunkGraph, ChunkKind, ChunkUkey, Compilation,
   CompilationAdditionalTreeRuntimeRequirements, CompilationChunkHash, CompilationContentHash,
   CompilationId, CompilationParams, CompilationRenderManifest, CompilerCompilation,
   ConstDependencyTemplate, DependencyType, IgnoreErrorModuleFactory, ManifestAssetType,
-  ModuleGraph, ModuleIdentifier, ModuleType, ParserAndGenerator, PathData, Plugin,
-  RenderManifestEntry, RuntimeGlobals, RuntimeModule, RuntimeRequirementsDependencyTemplate,
-  SelfModuleFactory, SourceType, get_js_chunk_filename_template,
+  ModuleGraph, ModuleIdentifier, ModuleType, PathData, Plugin, RenderManifestEntry, RuntimeGlobals,
+  RuntimeModule, RuntimeRequirementsDependencyTemplate, SelfModuleFactory, SourceType,
+  get_js_chunk_filename_template,
   rspack_sources::{BoxSource, CachedSource, SourceExt},
 };
 use rspack_error::{Diagnostic, Result};
@@ -40,6 +40,7 @@ use crate::{
     RequireResolveDependencyTemplate, RequireResolveHeaderDependencyTemplate,
     URLContextDependencyTemplate, URLDependencyTemplate, WorkerDependencyTemplate,
     amd_define_dependency::AMDDefineDependencyTemplate,
+    amd_exports_dependency::AMDExportsDependencyTemplate,
     amd_require_array_dependency::AMDRequireArrayDependencyTemplate,
     amd_require_dependency::AMDRequireDependencyTemplate,
     amd_require_item_dependency::AMDRequireItemDependencyTemplate,
@@ -413,6 +414,10 @@ async fn compilation(
     Arc::new(ModuleArgumentDependencyTemplate::default()),
   );
   compilation.set_dependency_template(
+    AMDExportsDependencyTemplate::template_type(),
+    Arc::new(AMDExportsDependencyTemplate::default()),
+  );
+  compilation.set_dependency_template(
     PureExpressionDependencyTemplate::template_type(),
     Arc::new(PureExpressionDependencyTemplate::default()),
   );
@@ -471,6 +476,11 @@ async fn chunk_hash(
   chunk_ukey: &ChunkUkey,
   hasher: &mut RspackHasher,
 ) -> Result<()> {
+  if let Some(metadata) = compilation.runtime_proxy_metadata_artifact.get(chunk_ukey)
+    && metadata.runtime_module_bridge != Default::default()
+  {
+    (metadata.runtime_module_bridge, metadata.context_fields()).hash(hasher);
+  }
   self.get_chunk_hash(chunk_ukey, compilation, hasher).await?;
   if compilation
     .build_chunk_graph_artifact
@@ -500,6 +510,11 @@ async fn content_hash(
     .entry(SourceType::JavaScript)
     .or_insert_with(|| RspackHasher::from(&compilation.options.output));
 
+  if let Some(metadata) = compilation.runtime_proxy_metadata_artifact.get(chunk_ukey)
+    && metadata.runtime_module_bridge != Default::default()
+  {
+    (metadata.runtime_module_bridge, metadata.context_fields()).hash(hasher);
+  }
   if !chunk.has_runtime(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey) {
     chunk.id().hash(hasher);
   }
@@ -580,9 +595,9 @@ async fn render_manifest(
   let is_runtime_chunk =
     chunk.has_runtime(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey);
 
-  if !is_hot_update && !is_js_entry_chunk(chunk_ukey, compilation) {
+  if !is_hot_update && !is_js_entry_chunk(chunk, compilation) {
     let has_js = chunk_has_js(chunk_ukey, compilation)
-      || (is_runtime_chunk && chunk_has_required_runtime(chunk_ukey, compilation));
+      || (is_runtime_chunk && chunk_has_required_runtime(chunk, compilation));
     if !has_js {
       return Ok(());
     }
@@ -675,21 +690,12 @@ impl Plugin for JsPlugin {
       .render_manifest
       .tap(render_manifest::new(self));
 
-    ctx.register_parser_and_generator_builder(ModuleType::JsAuto, {
-      Box::new(move |options| {
-        Box::new(JavaScriptParserAndGenerator::new(options)) as Box<dyn ParserAndGenerator>
-      })
-    });
-    ctx.register_parser_and_generator_builder(ModuleType::JsEsm, {
-      Box::new(move |options| {
-        Box::new(JavaScriptParserAndGenerator::new(options)) as Box<dyn ParserAndGenerator>
-      })
-    });
-    ctx.register_parser_and_generator_builder(ModuleType::JsDynamic, {
-      Box::new(move |options| {
-        Box::new(JavaScriptParserAndGenerator::new(options)) as Box<dyn ParserAndGenerator>
-      })
-    });
+    for module_type in [ModuleType::JsAuto, ModuleType::JsEsm, ModuleType::JsDynamic] {
+      ctx.register_parser_and_generator_builder(
+        module_type,
+        Box::new(|_, _| Box::<JavaScriptParserAndGenerator>::default()),
+      );
+    }
 
     Ok(())
   }
@@ -721,11 +727,7 @@ pub(super) fn module_has_js(
     })
 }
 
-fn is_js_entry_chunk(chunk_ukey: &ChunkUkey, compilation: &Compilation) -> bool {
-  let chunk = compilation
-    .build_chunk_graph_artifact
-    .chunk_by_ukey
-    .expect_get(chunk_ukey);
+fn is_js_entry_chunk(chunk: &Chunk, compilation: &Compilation) -> bool {
   let module_graph = compilation.get_module_graph();
   // ESM optimizations can move both the entry module and its chunk graph entry
   // connection. The original entrypoint still needs to emit its re-exports.
@@ -735,7 +737,7 @@ fn is_js_entry_chunk(chunk_ukey: &ChunkUkey, compilation: &Compilation) -> bool 
       .chunk_group_by_ukey
       .expect_get(group_ukey);
     group.is_initial()
-      && group.get_entrypoint_chunk() == *chunk_ukey
+      && group.get_entrypoint_chunk() == chunk.ukey()
       && group
         .name()
         .and_then(|name| compilation.entries.get(name))
@@ -765,27 +767,24 @@ pub fn chunk_has_js(chunk_ukey: &ChunkUkey, compilation: &Compilation) -> bool {
   chunk_graph.has_chunk_module_by_source_type(chunk_ukey, SourceType::JavaScript, module_graph)
 }
 
-fn chunk_has_required_runtime(chunk_ukey: &ChunkUkey, compilation: &Compilation) -> bool {
+fn chunk_has_required_runtime(chunk: &Chunk, compilation: &Compilation) -> bool {
+  let chunk_ukey = chunk.ukey();
   let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
   if chunk_graph
-    .get_chunk_runtime_modules_iterable(chunk_ukey)
+    .get_chunk_runtime_modules_iterable(&chunk_ukey)
     .next()
     .is_none()
   {
     return false;
   }
 
-  let chunk = compilation
-    .build_chunk_graph_artifact
-    .chunk_by_ukey
-    .expect_get(chunk_ukey);
   for group_ukey in chunk.groups() {
     let chunk_group = compilation
       .build_chunk_graph_artifact
       .chunk_group_by_ukey
       .expect_get(group_ukey);
     for other_chunk_ukey in &chunk_group.chunks {
-      if other_chunk_ukey != chunk_ukey && chunk_has_js(other_chunk_ukey, compilation) {
+      if *other_chunk_ukey != chunk_ukey && chunk_has_js(other_chunk_ukey, compilation) {
         return true;
       }
     }

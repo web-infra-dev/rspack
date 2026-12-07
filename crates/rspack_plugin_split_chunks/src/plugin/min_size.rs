@@ -1,6 +1,6 @@
 use rayon::prelude::*;
 use rspack_collections::IdentifierSet;
-use rspack_core::{ChunkUkey, ModuleIdentifier, SourceType};
+use rspack_core::{ChunkUkey, Compilation, ModuleIdentifier, SourceType};
 
 use super::ModuleGroupMap;
 use crate::{
@@ -42,14 +42,17 @@ impl ModulesContainer for ModuleGroup {
   }
 }
 
-/// Return `true` if the `ModuleGroup` become empty.
+/// Remove source types that fail either size threshold, as a whole module set.
+/// Return `true` if the `ModuleGroup` becomes empty.
 pub(crate) fn remove_min_size_violating_modules<T: std::fmt::Display>(
   module_group_key: &T,
   module_group: &mut ModuleGroup,
   cache_group: &CacheGroup,
   module_sizes: &ModuleSizes,
 ) -> bool {
-  // Find out what `SourceType`'s size is not fit the min_size
+  module_group.rebuild_chunks();
+  let chunk_count = module_group.chunks.len() as f64;
+  // Apply minSizeReduction to the same source-type pruning path as minSize.
   let violating_source_types: Box<[SourceType]> = module_group
   .get_sizes(module_sizes)
   .iter()
@@ -60,14 +63,23 @@ pub(crate) fn remove_min_size_violating_modules<T: std::fmt::Display>(
       .copied()
       .unwrap_or_default();
 
-    if *module_group_ty_size < cache_group_ty_min_size {
+    let min_reduction = cache_group
+      .min_size_reduction
+      .get(module_group_ty)
+      .copied()
+      .unwrap_or_default();
+    if *module_group_ty_size < cache_group_ty_min_size
+      || (*module_group_ty_size != 0.0 && *module_group_ty_size * chunk_count < min_reduction)
+    {
       tracing::trace!(
-        "ModuleGroup({}) have violating SourceType({:?}). Reason: module_group_ty_size({:?}) < CacheGroup({}).min_size({:?})",
+        "ModuleGroup({}) has violating SourceType({:?}): size({:?}), minSize({:?}), sizeReduction({:?}), minSizeReduction({:?}), CacheGroup({})",
         module_group_key,
         module_group_ty,
         module_group_ty_size,
-        cache_group.key,
         cache_group_ty_min_size,
+        module_group_ty_size * chunk_count,
+        min_reduction,
+        cache_group.key,
       );
       Some(*module_group_ty)
     } else {
@@ -100,6 +112,47 @@ pub(crate) fn remove_min_size_violating_modules<T: std::fmt::Display>(
 }
 
 impl SplitChunksPlugin {
+  pub(crate) fn get_min_remaining_size_violations(
+    module_chunks: &ModuleChunkMap,
+    source_chunk: ChunkUkey,
+    compilation: &Compilation,
+    module_sizes: &ModuleSizes,
+    min_remaining_size: &SplitChunkSizes,
+  ) -> Vec<SourceType> {
+    let mut remaining_sizes = SplitChunkSizes::empty();
+    for module in compilation
+      .build_chunk_graph_artifact
+      .chunk_graph
+      .get_chunk_modules_identifier(&source_chunk)
+    {
+      // Named groups can have different source chunks for each module. Only exclude modules
+      // actually moving out of this chunk after request limits and chunk conditions are applied.
+      if module_chunks
+        .get(module)
+        .is_some_and(|chunks| chunks.contains(&source_chunk))
+      {
+        continue;
+      }
+      for (ty, size) in module_sizes
+        .get(module)
+        .expect("should have module size")
+        .iter()
+      {
+        *remaining_sizes.entry(*ty).or_default() += size;
+      }
+    }
+
+    min_remaining_size
+      .iter()
+      .filter_map(|(ty, min_size)| {
+        remaining_sizes
+          .get(ty)
+          .is_some_and(|size| *size != 0.0 && size < min_size)
+          .then_some(*ty)
+      })
+      .collect()
+  }
+
   pub(crate) fn check_min_size_reduction(
     sizes: &SplitChunkSizes,
     min_size_reduction: &SplitChunkSizes,
@@ -189,7 +242,7 @@ impl SplitChunksPlugin {
       .filter_map(|(module_group_key, module_group)| {
         let cache_group = module_group.get_cache_group(&self.cache_groups);
         // Fast path
-        if cache_group.min_size.is_empty() {
+        if cache_group.min_size.is_empty() && cache_group.min_size_reduction.is_empty() {
           let _ = module_group.get_sizes(module_sizes);
           tracing::debug!(
             "ModuleGroup({}) skips `minSize` checking. Reason: min_size of CacheGroup({}) is empty",
@@ -199,24 +252,33 @@ impl SplitChunksPlugin {
           return None;
         }
 
+        // A source type below minSize cannot become eligible by deleting
+        // modules or chunks. Apply native pruning before retaining a candidate;
+        // preserving its pre-pruning module set only duplicates invalid work.
         if remove_min_size_violating_modules(
           module_group_key,
           module_group,
           cache_group,
           module_sizes,
         ) {
-          Some(module_group_key.clone())
+          return Some(module_group_key.clone());
+        }
+        let chunks_len = module_group.chunks.len();
+        if Self::check_min_size_reduction(
+          module_group.get_sizes(module_sizes),
+          &cache_group.min_size_reduction,
+          chunks_len,
+        ) {
+          return None;
+        }
+        // A mixed-type candidate can recover when a later placement removes
+        // the source type that fails minSizeReduction. Keep the candidate itself.
+        if module_group.can_recover(cache_group, module_sizes, chunks_len) {
+          module_group.set_selectable(false);
+          module_group.mark_placement_changed();
+          None
         } else {
-          let chunks_len = module_group.chunks.len();
-          if !Self::check_min_size_reduction(
-            module_group.get_sizes(module_sizes),
-            &cache_group.min_size_reduction,
-            chunks_len,
-          ) {
-            Some(module_group_key.clone())
-          } else {
-            None
-          }
+          Some(module_group_key.clone())
         }
       })
       .collect::<Vec<_>>();

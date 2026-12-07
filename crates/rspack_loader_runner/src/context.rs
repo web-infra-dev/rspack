@@ -7,8 +7,8 @@ use rspack_paths::{InternedPath, InternedPathSet, Utf8Path};
 use rspack_sources::SourceMap;
 
 use crate::{
-  AdditionalData, Content, LoaderItem, LoaderRunnerPlugin, ParseMeta, ResourceData,
-  loader::LoaderItemList,
+  AdditionalData, Content, LoaderChain, LoaderItem, LoaderRunnerPlugin, ParseMeta, ResourceData,
+  chain::LoaderChains, loader::LoaderItemList,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -60,16 +60,18 @@ pub struct LoaderContext<Context: Send> {
   pub parse_meta: ParseMeta,
 
   pub(crate) content: Option<Content>,
-  pub(crate) source_map: Option<Box<SourceMap<'static>>>,
+  pub(crate) source_map: Option<Box<SourceMap>>,
   pub(crate) additional_data: Option<AdditionalData>,
 
   pub cacheable: bool,
   /// Dependencies committed by resource processing and preceding loaders.
   pub(crate) dependencies: LoaderDependencies,
-  /// Dependencies added by the current native loader. A dependency remains
-  /// here even when it was already present in `dependencies`.
+  /// Dependencies added by the current loader (pitch) or root chain (normal).
+  /// Repeated registrations remain here even after merging into `dependencies`.
   pub(crate) added_dependencies: LoaderDependencies,
-  /// Dependencies removed by the current native loader.
+  /// Dependencies removed by the current loader (pitch) or root chain (normal).
+  /// A later addition takes precedence for the effective set, but retains the
+  /// removal record so the chain is not cached.
   pub(crate) removed_dependencies: LoaderDependencies,
 
   pub diagnostics: Vec<Diagnostic>,
@@ -78,11 +80,26 @@ pub struct LoaderContext<Context: Send> {
   pub(crate) state: State,
   pub loader_index: i32,
   pub loader_items: Vec<LoaderItem<Context>>,
+  pub(crate) loader_chains: LoaderChains,
   #[debug(skip)]
   pub plugin: Option<Arc<dyn LoaderRunnerPlugin<Context = Context>>>,
 }
 
 impl<Context: Send> LoaderContext<Context> {
+  #[inline]
+  pub fn current_root_chain(&self) -> Option<&LoaderChain> {
+    self
+      .loader_chains
+      .root_chain(usize::try_from(self.loader_index).ok()?)
+  }
+
+  #[inline]
+  pub fn current_chain(&self) -> Option<&LoaderChain> {
+    self
+      .loader_chains
+      .execution_chain(usize::try_from(self.loader_index).ok()?)
+  }
+
   fn effective_dependency_set<'a>(
     existing: &'a InternedPathSet,
     added: &InternedPathSet,
@@ -166,17 +183,18 @@ impl<Context: Send> LoaderContext<Context> {
     self.removed_dependencies = Default::default();
   }
 
+  /// Update the effective dependencies while retaining the chain's change records.
   #[doc(hidden)]
   pub fn merge_dependency_changes(&mut self) {
     macro_rules! merge_dependencies {
       ($field:ident) => {{
-        for dependency in self.removed_dependencies.$field.drain() {
-          self.dependencies.$field.remove(&dependency);
+        for dependency in &self.removed_dependencies.$field {
+          self.dependencies.$field.remove(dependency);
         }
         self
           .dependencies
           .$field
-          .extend(self.added_dependencies.$field.drain());
+          .extend(self.added_dependencies.$field.iter().cloned());
       }};
     }
 
@@ -187,9 +205,15 @@ impl<Context: Send> LoaderContext<Context> {
   }
 
   #[doc(hidden)]
-  pub fn replace_dependencies(&mut self, dependencies: LoaderDependencies) {
+  pub fn replace_dependencies(
+    &mut self,
+    dependencies: LoaderDependencies,
+    added: LoaderDependencies,
+    removed: LoaderDependencies,
+  ) {
     self.dependencies = dependencies;
-    self.reset_dependency_changes();
+    self.added_dependencies = added;
+    self.removed_dependencies = removed;
   }
 
   #[doc(hidden)]
@@ -210,25 +234,21 @@ impl<Context: Send> LoaderContext<Context> {
 
   pub fn add_file_dependency(&mut self, dependency: impl Into<InternedPath>) {
     let dependency = dependency.into();
-    self.removed_dependencies.file.remove(&dependency);
     self.added_dependencies.file.insert(dependency);
   }
 
   pub fn add_context_dependency(&mut self, dependency: impl Into<InternedPath>) {
     let dependency = dependency.into();
-    self.removed_dependencies.context.remove(&dependency);
     self.added_dependencies.context.insert(dependency);
   }
 
   pub fn add_missing_dependency(&mut self, dependency: impl Into<InternedPath>) {
     let dependency = dependency.into();
-    self.removed_dependencies.missing.remove(&dependency);
     self.added_dependencies.missing.insert(dependency);
   }
 
   pub fn add_build_dependency(&mut self, dependency: impl Into<InternedPath>) {
     let dependency = dependency.into();
-    self.removed_dependencies.build.remove(&dependency);
     self.added_dependencies.build.insert(dependency);
   }
 
@@ -325,7 +345,7 @@ impl<Context: Send> LoaderContext<Context> {
     self.content.as_ref()
   }
 
-  pub fn source_map(&self) -> Option<&SourceMap<'static>> {
+  pub fn source_map(&self) -> Option<&SourceMap> {
     self.source_map.as_deref()
   }
 
@@ -337,7 +357,7 @@ impl<Context: Send> LoaderContext<Context> {
     self.content.take()
   }
 
-  pub fn take_source_map(&mut self) -> Option<SourceMap<'static>> {
+  pub fn take_source_map(&mut self) -> Option<SourceMap> {
     self.source_map.take().map(|source_map| *source_map)
   }
 
@@ -345,13 +365,7 @@ impl<Context: Send> LoaderContext<Context> {
     self.additional_data.take()
   }
 
-  pub fn take_all(
-    &mut self,
-  ) -> (
-    Option<Content>,
-    Option<SourceMap<'static>>,
-    Option<AdditionalData>,
-  ) {
+  pub fn take_all(&mut self) -> (Option<Content>, Option<SourceMap>, Option<AdditionalData>) {
     (
       self.content.take(),
       self.take_source_map(),
@@ -387,7 +401,7 @@ impl<Context: Send> LoaderContext<Context> {
 
 pub struct LoaderPatch {
   pub(crate) content: Option<Content>,
-  pub(crate) source_map: Option<SourceMap<'static>>,
+  pub(crate) source_map: Option<SourceMap>,
   pub(crate) additional_data: Option<AdditionalData>,
 }
 
@@ -404,11 +418,11 @@ where
   }
 }
 
-impl<T> From<(T, SourceMap<'static>)> for LoaderPatch
+impl<T> From<(T, SourceMap)> for LoaderPatch
 where
   T: Into<Content>,
 {
-  fn from(value: (T, SourceMap<'static>)) -> Self {
+  fn from(value: (T, SourceMap)) -> Self {
     Self {
       content: Some(value.0.into()),
       source_map: Some(value.1),
@@ -417,11 +431,11 @@ where
   }
 }
 
-impl<T> From<(T, Option<SourceMap<'static>>)> for LoaderPatch
+impl<T> From<(T, Option<SourceMap>)> for LoaderPatch
 where
   T: Into<Content>,
 {
-  fn from(value: (T, Option<SourceMap<'static>>)) -> Self {
+  fn from(value: (T, Option<SourceMap>)) -> Self {
     Self {
       content: Some(value.0.into()),
       source_map: value.1,
@@ -430,11 +444,11 @@ where
   }
 }
 
-impl<T> From<(T, SourceMap<'static>, AdditionalData)> for LoaderPatch
+impl<T> From<(T, SourceMap, AdditionalData)> for LoaderPatch
 where
   T: Into<Content>,
 {
-  fn from(value: (T, SourceMap<'static>, AdditionalData)) -> Self {
+  fn from(value: (T, SourceMap, AdditionalData)) -> Self {
     Self {
       content: Some(value.0.into()),
       source_map: Some(value.1),
@@ -443,11 +457,11 @@ where
   }
 }
 
-impl<T> From<(T, Option<SourceMap<'static>>, Option<AdditionalData>)> for LoaderPatch
+impl<T> From<(T, Option<SourceMap>, Option<AdditionalData>)> for LoaderPatch
 where
   T: Into<Content>,
 {
-  fn from(value: (T, Option<SourceMap<'static>>, Option<AdditionalData>)) -> Self {
+  fn from(value: (T, Option<SourceMap>, Option<AdditionalData>)) -> Self {
     Self {
       content: Some(value.0.into()),
       source_map: value.1,
@@ -469,11 +483,11 @@ where
   }
 }
 
-impl<T> From<(Option<T>, SourceMap<'static>)> for LoaderPatch
+impl<T> From<(Option<T>, SourceMap)> for LoaderPatch
 where
   T: Into<Content>,
 {
-  fn from(value: (Option<T>, SourceMap<'static>)) -> Self {
+  fn from(value: (Option<T>, SourceMap)) -> Self {
     Self {
       content: value.0.map(|c| c.into()),
       source_map: Some(value.1),
@@ -482,11 +496,11 @@ where
   }
 }
 
-impl<T> From<(Option<T>, Option<SourceMap<'static>>)> for LoaderPatch
+impl<T> From<(Option<T>, Option<SourceMap>)> for LoaderPatch
 where
   T: Into<Content>,
 {
-  fn from(value: (Option<T>, Option<SourceMap<'static>>)) -> Self {
+  fn from(value: (Option<T>, Option<SourceMap>)) -> Self {
     Self {
       content: value.0.map(|c| c.into()),
       source_map: value.1,
@@ -495,11 +509,11 @@ where
   }
 }
 
-impl<T> From<(Option<T>, SourceMap<'static>, AdditionalData)> for LoaderPatch
+impl<T> From<(Option<T>, SourceMap, AdditionalData)> for LoaderPatch
 where
   T: Into<Content>,
 {
-  fn from(value: (Option<T>, SourceMap<'static>, AdditionalData)) -> Self {
+  fn from(value: (Option<T>, SourceMap, AdditionalData)) -> Self {
     Self {
       content: value.0.map(|c| c.into()),
       source_map: Some(value.1),
@@ -508,22 +522,11 @@ where
   }
 }
 
-impl<T>
-  From<(
-    Option<T>,
-    Option<SourceMap<'static>>,
-    Option<AdditionalData>,
-  )> for LoaderPatch
+impl<T> From<(Option<T>, Option<SourceMap>, Option<AdditionalData>)> for LoaderPatch
 where
   T: Into<Content>,
 {
-  fn from(
-    value: (
-      Option<T>,
-      Option<SourceMap<'static>>,
-      Option<AdditionalData>,
-    ),
-  ) -> Self {
+  fn from(value: (Option<T>, Option<SourceMap>, Option<AdditionalData>)) -> Self {
     Self {
       content: value.0.map(|c| c.into()),
       source_map: value.1,

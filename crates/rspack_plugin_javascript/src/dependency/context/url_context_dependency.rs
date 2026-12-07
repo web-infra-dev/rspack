@@ -70,6 +70,7 @@ impl Dependency for URLContextDependency {
     _module_graph: &ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _exports_info_artifact: &ExportsInfoArtifact,
+    _context: &rspack_core::DependencyDiagnosticsContext,
   ) -> Option<Vec<Diagnostic>> {
     if let Some(critical) = self.critical() {
       return Some(vec![critical]);
@@ -85,10 +86,6 @@ impl ContextDependency for URLContextDependency {
 
   fn options(&self) -> &ContextOptions {
     &self.options
-  }
-
-  fn get_context(&self) -> Option<&str> {
-    None
   }
 
   fn resource_identifier(&self) -> &str {

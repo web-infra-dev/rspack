@@ -13,6 +13,11 @@ export type {
 } from './Compilation';
 export { Compilation } from './Compilation';
 export { Compiler, type CompilerHooks } from './Compiler';
+export {
+  type GlobalOptions,
+  setGlobalOptions,
+  type WorkerPoolOptions,
+} from './globalOptions';
 export type { MultiCompilerOptions, MultiRspackOptions } from './MultiCompiler';
 export { MultiCompiler } from './MultiCompiler';
 export { rspackVersion, version };
@@ -51,6 +56,7 @@ export { RuntimeGlobals } from './RuntimeGlobals';
 export { RuntimeModule } from './RuntimeModule';
 export type {
   StatsAsset,
+  StatsCacheInfo,
   StatsChunk,
   StatsCompilation,
   StatsError,
@@ -73,7 +79,7 @@ export const WebpackError = Error;
 
 export type { Watching } from './Watching';
 
-import * as sources from 'webpack-sources';
+import * as sources from './sources';
 
 export { sources };
 
@@ -194,6 +200,7 @@ export const electron: Electron = { ElectronTargetPlugin };
 import {
   CompactHashedChunkIdsPlugin,
   CompactHashedModuleIdsPlugin,
+  DeterministicChunkIdsPlugin,
   DeterministicModuleIdsPlugin,
   HashedModuleIdsPlugin,
   SyncModuleIdsPlugin,
@@ -206,6 +213,7 @@ interface Ids {
   CompatHashedChunkIdsPlugin: typeof CompactHashedChunkIdsPlugin;
   /** @deprecated Use `CompactHashedModuleIdsPlugin` instead. */
   CompatHashedModuleIdsPlugin: typeof CompactHashedModuleIdsPlugin;
+  DeterministicChunkIdsPlugin: typeof DeterministicChunkIdsPlugin;
   DeterministicModuleIdsPlugin: typeof DeterministicModuleIdsPlugin;
   HashedModuleIdsPlugin: typeof HashedModuleIdsPlugin;
 }
@@ -215,6 +223,7 @@ export const ids: Ids = {
   CompactHashedModuleIdsPlugin,
   CompatHashedChunkIdsPlugin: CompactHashedChunkIdsPlugin,
   CompatHashedModuleIdsPlugin: CompactHashedModuleIdsPlugin,
+  DeterministicChunkIdsPlugin,
   DeterministicModuleIdsPlugin,
   HashedModuleIdsPlugin,
 };
@@ -375,6 +384,7 @@ export type {
   CssExtractRspackLoaderOptions,
   CssExtractRspackPluginOptions,
   EvalDevToolModulePluginOptions,
+  EvalSourceMapDevToolPluginOptions,
   HtmlRspackPluginOptions,
   LightningCssMinimizerRspackPluginOptions,
   RsdoctorPluginData,

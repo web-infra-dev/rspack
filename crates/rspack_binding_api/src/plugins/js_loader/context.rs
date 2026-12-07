@@ -1,76 +1,90 @@
-use std::{ptr::NonNull, sync::Arc};
+use std::sync::Arc;
 
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
-use rspack_collections::Identifiable;
-use rspack_core::{Content, LoaderContext, LoaderDependencies, Module, RunnerContext};
+use rspack_core::{CodeFilter, Content, LoaderContext, LoaderDependencies, RunnerContext};
 use rspack_error::ToStringResultToRspackResultExt;
 use rspack_loader_runner::State as LoaderState;
 use rspack_napi::ThreadsafeOneShotRef;
 use rustc_hash::FxHashMap as HashMap;
 
-use super::cache::JsLoaderCacheObject;
-use crate::{error::RspackError, module::ModuleObject};
+use crate::{
+  error::{JsRspackDiagnostic, RspackError},
+  module::ModuleObject,
+};
 
-#[napi(object)]
-#[derive(Hash)]
-pub struct JsLoaderItem {
+#[napi(object, object_from_js = false)]
+pub struct JsLoaderDescriptor {
   pub loader: String,
   pub r#type: String,
   pub cache: bool,
-
-  // data
-  pub data: serde_json::Value,
-
-  // status
-  pub normal_executed: bool,
-  pub pitch_executed: bool,
-
-  pub no_pitch: bool,
+  #[napi(ts_type = "string | RegExp")]
+  pub code_filter: Option<Either<String, rspack_regex::RspackRegex>>,
+  pub parallel: bool,
 }
 
-impl From<&rspack_loader_runner::LoaderItem<RunnerContext>> for JsLoaderItem {
+#[napi(object)]
+pub struct JsLoaderItemState {
+  pub data: serde_json::Value,
+  pub normal_executed: bool,
+  pub pitch_executed: bool,
+  pub filter_matched: bool,
+}
+
+fn into_js_code_filter(value: &CodeFilter) -> Either<String, rspack_regex::RspackRegex> {
+  match value {
+    CodeFilter::String(value) => Either::A(value.clone()),
+    CodeFilter::Regexp(value) => Either::B(value.clone()),
+  }
+}
+
+impl From<&rspack_loader_runner::LoaderItem<RunnerContext>> for JsLoaderDescriptor {
   fn from(value: &rspack_loader_runner::LoaderItem<RunnerContext>) -> Self {
-    JsLoaderItem {
+    Self {
       loader: value.request().to_string(),
       r#type: value.r#type().to_string(),
       cache: value.cache(),
-
-      data: value.data().clone(),
-      normal_executed: value.normal_executed(),
-      pitch_executed: value.pitch_executed(),
-
-      no_pitch: false,
+      code_filter: value
+        .filter()
+        .and_then(|filter| filter.code().map(into_js_code_filter)),
+      parallel: value.parallel(),
     }
   }
 }
 
-impl<C> From<&Arc<dyn rspack_core::Loader<C>>> for JsLoaderItem
+impl From<&rspack_loader_runner::LoaderItem<RunnerContext>> for JsLoaderItemState {
+  fn from(value: &rspack_loader_runner::LoaderItem<RunnerContext>) -> Self {
+    Self {
+      data: value.data().clone(),
+      normal_executed: value.normal_executed(),
+      pitch_executed: value.pitch_executed(),
+      filter_matched: value.filter_matched(),
+    }
+  }
+}
+
+impl<C> From<&Arc<dyn rspack_core::Loader<C>>> for JsLoaderDescriptor
 where
   C: Send,
 {
   fn from(loader: &Arc<dyn rspack_core::Loader<C>>) -> Self {
-    let identifier = loader.identifier();
+    let request = loader.request();
 
-    if let Some((r#type, ident)) = identifier.split_once('|') {
+    if let Some((r#type, loader)) = request.split_once('|') {
       return Self {
-        loader: ident.to_string(),
-        data: serde_json::Value::Null,
+        loader: loader.to_string(),
         r#type: r#type.to_string(),
         cache: false,
-        pitch_executed: false,
-        normal_executed: false,
-        no_pitch: false,
+        code_filter: None,
+        parallel: false,
       };
     }
     Self {
-      loader: identifier.to_string(),
-      data: serde_json::Value::Null,
+      loader: request.into_owned(),
       r#type: String::default(),
       cache: false,
-      pitch_executed: false,
-      normal_executed: false,
-      no_pitch: false,
+      code_filter: None,
+      parallel: false,
     }
   }
 }
@@ -94,21 +108,12 @@ impl From<LoaderState> for JsLoaderState {
 }
 
 #[napi(object)]
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct JsLoaderDependencies {
   pub file_dependencies: Vec<String>,
   pub context_dependencies: Vec<String>,
   pub missing_dependencies: Vec<String>,
   pub build_dependencies: Vec<String>,
-}
-
-impl JsLoaderDependencies {
-  pub(super) fn is_empty(&self) -> bool {
-    self.file_dependencies.is_empty()
-      && self.context_dependencies.is_empty()
-      && self.missing_dependencies.is_empty()
-      && self.build_dependencies.is_empty()
-  }
 }
 
 impl From<&LoaderDependencies> for JsLoaderDependencies {
@@ -169,38 +174,57 @@ impl From<JsLoaderDependencies> for LoaderDependencies {
   }
 }
 
-#[napi(object)]
-pub struct JsLoaderContext {
+#[napi(object, object_from_js = false)]
+pub struct JsLoaderRunInputs {
   pub resource: String,
   #[napi(js_name = "_module", ts_type = "Module")]
   pub module: ModuleObject,
   #[napi(ts_type = "Readonly<boolean>")]
   pub hot: bool,
+  pub loaders: Vec<JsLoaderDescriptor>,
+  #[napi(ts_type = "Readonly<JsLoaderState>")]
+  pub loader_state: JsLoaderState,
+  pub loader_chain_start: u32,
+  pub loader_chain_end: u32,
+}
 
+#[napi(object)]
+pub struct JsLoaderRunState {
   /// Content maybe empty in pitching stage
   pub content: Either3<String, Buffer, Null>,
   #[napi(ts_type = "any")]
   pub additional_data: Option<ThreadsafeOneShotRef>,
-  #[napi(js_name = "__internal__parseMeta")]
-  pub parse_meta: HashMap<String, String>,
   pub source_map: Option<Buffer>,
   pub cacheable: bool,
   pub dependencies: JsLoaderDependencies,
+  pub added_dependencies: JsLoaderDependencies,
+  pub removed_dependencies: JsLoaderDependencies,
 
-  pub loader_items: Vec<JsLoaderItem>,
+  pub items: Vec<JsLoaderItemState>,
   pub loader_index: i32,
-  #[napi(ts_type = "Readonly<JsLoaderState>")]
-  pub loader_state: JsLoaderState,
-  #[napi(js_name = "__internal__error")]
-  pub error: Option<RspackError>,
-  #[napi(
-    js_name = "__internal__loaderCache",
-    ts_type = "JsLoaderCache | undefined"
-  )]
-  pub loader_cache: Option<JsLoaderCacheObject>,
 }
 
-impl TryFrom<&mut LoaderContext<RunnerContext>> for JsLoaderContext {
+#[napi(object, object_to_js = false)]
+pub struct JsLoaderRunEffects {
+  pub error: Option<RspackError>,
+  pub diagnostics: Option<Vec<JsRspackDiagnostic>>,
+  pub parse_meta: Option<HashMap<String, String>>,
+  pub loaders_without_pitch: Option<Vec<String>>,
+}
+
+#[napi(object, object_from_js = false)]
+pub struct JsLoaderRunRequest {
+  pub inputs: JsLoaderRunInputs,
+  pub state: JsLoaderRunState,
+}
+
+#[napi(object, object_to_js = false)]
+pub struct JsLoaderRunResult {
+  pub state: JsLoaderRunState,
+  pub effects: JsLoaderRunEffects,
+}
+
+impl TryFrom<&mut LoaderContext<RunnerContext>> for JsLoaderRunRequest {
   type Error = rspack_error::Error;
 
   fn try_from(
@@ -215,47 +239,33 @@ impl TryFrom<&mut LoaderContext<RunnerContext>> for JsLoaderContext {
       .take_additional_data()
       .and_then(|mut data| data.remove::<ThreadsafeOneShotRef>());
 
-    let module = &cx.context.module;
-
-    #[allow(clippy::unwrap_used)]
-    Ok(JsLoaderContext {
-      resource: cx.resource_data.resource().to_owned(),
-      module: ModuleObject::with_ptr(
-        NonNull::new(module.as_ref() as *const dyn Module as *mut dyn Module).unwrap(),
-        cx.context.compiler_id,
-      ),
-      hot: cx.hot,
-      content,
-      // Since js side only set parse meta, and can't read it, so we can use Default here to only bring the
-      // set values from js side to rust side.
-      parse_meta: Default::default(),
-      additional_data,
-      source_map: cx
-        .source_map()
-        .map(|v| v.to_json())
-        .map(|v| v.into_bytes().into()),
-      cacheable: cx.cacheable,
-      dependencies: cx.dependencies().as_ref().into(),
-
-      loader_items: cx.loader_items.iter().map(Into::into).collect(),
-      loader_index: cx.loader_index,
-      loader_state: cx.state().into(),
-      error: None,
-      loader_cache: cx
-        .loader_items
-        .iter()
-        .any(|loader| loader.cache())
-        .then(|| {
-          JsLoaderCacheObject::new(
-            cx.context.loader_cache.clone(),
-            cx.context.file_system_info.clone(),
-            module.identifier().to_string(),
-            cx.loader_items
-              .iter()
-              .map(|loader| loader.cache_options().cloned().unwrap_or_default())
-              .collect(),
-          )
-        }),
+    let execution_span = cx
+      .current_chain()
+      .map_or(0..cx.loader_items.len(), |chain| chain.start()..chain.end());
+    Ok(JsLoaderRunRequest {
+      inputs: JsLoaderRunInputs {
+        resource: cx.resource_data.resource().to_owned(),
+        module: ModuleObject::with_mut(cx.context.module.as_mut(), cx.context.compiler_id),
+        hot: cx.hot,
+        loaders: cx.loader_items.iter().map(Into::into).collect(),
+        loader_state: cx.state().into(),
+        loader_chain_start: execution_span.start as u32,
+        loader_chain_end: execution_span.end as u32,
+      },
+      state: JsLoaderRunState {
+        content,
+        additional_data,
+        source_map: cx
+          .source_map()
+          .map(|v| v.to_json())
+          .map(|v| v.into_bytes().into()),
+        cacheable: cx.cacheable,
+        dependencies: cx.dependencies().as_ref().into(),
+        added_dependencies: cx.added_dependencies().into(),
+        removed_dependencies: cx.removed_dependencies().into(),
+        items: cx.loader_items.iter().map(Into::into).collect(),
+        loader_index: cx.loader_index,
+      },
     })
   }
 }

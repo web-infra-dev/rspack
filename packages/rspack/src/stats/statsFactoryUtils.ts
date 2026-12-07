@@ -5,6 +5,7 @@ import type { Compilation } from '../Compilation';
 import type { StatsOptions } from '../config';
 import { compareIds, compareSelect } from '../util/comparators';
 import type { StatsFactory, StatsFactoryContext } from './StatsFactory';
+import type { RawStatsModuleReason } from './StatsReasonTable';
 
 export type KnownStatsChunkGroup = {
   name?: string;
@@ -252,6 +253,13 @@ export type KnownStatsChunkOrigin = {
 
 export type StatsChunkOrigin = KnownStatsChunkOrigin & Record<string, any>;
 
+export type StatsCacheInfo = {
+  hits: number;
+  misses: number;
+  reused: number;
+  stores: number;
+};
+
 export type KnownStatsCompilation = {
   /**
    * webpack version.
@@ -262,6 +270,7 @@ export type KnownStatsCompilation = {
   rspackVersion?: string;
   name?: string;
   hash?: string;
+  cacheInfo?: Record<string, StatsCacheInfo>;
   env?: any;
   time?: number;
   builtAt?: number;
@@ -309,15 +318,33 @@ export type KnownStatsLoggingEntry = {
   time?: number | undefined;
 };
 
-type ExtractorsByOption<T, O> = {
+type ExtractorsByOption<T, O, C = StatsFactoryContext> = {
   [x: string]: (
     object: O,
     data: T,
-    context: StatsFactoryContext,
+    context: C,
     options: any,
-    factory: StatsFactory,
+    factory: Pick<StatsFactory, 'create'>,
   ) => void;
 };
+
+// Module list entries always have their details populated by the binding.
+type ModuleListEntry = binding.ModuleSnapshot &
+  Required<
+    Pick<
+      binding.ModuleSnapshot,
+      | 'type'
+      | 'moduleType'
+      | 'size'
+      | 'sizes'
+      | 'built'
+      | 'codeGenerated'
+      | 'buildTimeExecuted'
+      | 'cached'
+    >
+  > & { reasons?: RawStatsModuleReason[] };
+
+type ModuleExtractors = ExtractorsByOption<ModuleListEntry, StatsModule>;
 
 export type PreprocessedAsset = binding.JsStatsAsset & {
   type: string;
@@ -336,16 +363,10 @@ export type SimpleExtractors = {
     },
     StatsChunkGroup
   >;
-  module: ExtractorsByOption<binding.JsStatsModule, StatsModule>;
-  module$visible: ExtractorsByOption<binding.JsStatsModule, StatsModule>;
-  moduleIssuer: ExtractorsByOption<
-    binding.JsStatsModuleIssuer,
-    StatsModuleIssuer
-  >;
-  moduleReason: ExtractorsByOption<
-    binding.JsStatsModuleReason,
-    StatsModuleReason
-  >;
+  module: ModuleExtractors;
+  module$visible: ModuleExtractors;
+  moduleIssuer: ExtractorsByOption<binding.ModuleSnapshot, StatsModuleIssuer>;
+  moduleReason: ExtractorsByOption<RawStatsModuleReason, StatsModuleReason>;
   chunk: ExtractorsByOption<binding.JsStatsChunk, KnownStatsChunk>;
   chunkOrigin: ExtractorsByOption<JsOriginRecord, StatsChunkOrigin>;
   error: ExtractorsByOption<binding.JsStatsError, StatsError>;
@@ -697,7 +718,7 @@ export const errorsSpaceLimit = (errors: StatsError[], max: number) => {
         const error = errors[i++];
         result.push({
           ...error,
-          details: error.details!.split('\n').slice(0, -overLimit).join('\n'),
+          details: splitted.slice(0, -overLimit).join('\n'),
           filteredDetails: overLimit,
         });
         filtered = errors.length - i;

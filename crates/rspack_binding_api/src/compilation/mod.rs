@@ -5,7 +5,7 @@ mod diagnostics;
 pub mod entries;
 mod modules;
 
-use std::{cell::RefCell, ptr::NonNull};
+use std::{cell::RefCell, ptr::NonNull, sync::Arc};
 
 use chunks::Chunks;
 pub use code_generation_results::*;
@@ -14,7 +14,6 @@ use diagnostics::Diagnostics;
 use entries::JsEntries;
 use modules::Modules;
 use napi_derive::napi;
-use rspack_collections::IdentifierSet;
 use rspack_core::{
   BindingCell, Compilation, CompilationId, DependencyRef, EntryOptions, ExportsInfoArtifact,
   ModuleIdentifier, OptimizationBailoutItem, Reflector, rspack_sources::BoxSource,
@@ -41,7 +40,7 @@ use crate::{
   path_data::{JsPathData, PathWithInfo},
   source::{JsSourceFromJs, JsSourceToJs},
   stats::{JsStats, JsStatsOptimizationBailout, create_stats_warnings},
-  utils::callbackify,
+  utils::{CallbackError, callbackify},
   with_compilation,
 };
 
@@ -120,7 +119,7 @@ fn with_module_graph<R>(
 #[napi]
 impl JsCompilation {
   #[napi(
-    ts_args_type = r#"filename: string, newSourceOrFunction: JsSource | ((source: JsSource) => JsSource), assetInfoUpdateOrFunction?: AssetInfo | ((assetInfo: AssetInfo) => AssetInfo | undefined)"#
+    ts_args_type = r#"filename: string, newSourceOrFunction: JsSourceFromJs | ((source: JsSource) => JsSourceFromJs), assetInfoUpdateOrFunction?: AssetInfo | ((assetInfo: AssetInfo) => AssetInfo | undefined)"#
   )]
   pub fn update_asset(
     &mut self,
@@ -229,6 +228,23 @@ impl JsCompilation {
       .transpose()
   }
 
+  #[napi]
+  pub fn get_asset_native_source(
+    &self,
+    name: String,
+  ) -> Result<Option<crate::source::JsNativeSource>> {
+    Ok(
+      self
+        .as_ref()?
+        .assets()
+        .get(&name)
+        .and_then(|asset| asset.source.as_ref())
+        .map(|source| crate::source::JsNativeSource {
+          inner: Arc::clone(source),
+        }),
+    )
+  }
+
   #[napi(getter)]
   pub fn modules(&self) -> Modules {
     Modules::new(self.id)
@@ -335,7 +351,7 @@ impl JsCompilation {
     )
   }
 
-  #[napi(ts_args_type = "name: string, source: JsSource")]
+  #[napi(ts_args_type = "name: string, source: JsSourceFromJs")]
   pub fn set_asset_source(&mut self, name: String, source: JsSourceFromJs) -> Result<()> {
     let compilation = self.as_mut()?;
 
@@ -383,7 +399,7 @@ impl JsCompilation {
   }
 
   #[napi(
-    ts_args_type = "filename: string, source: JsSource, assetInfo?: AssetInfo | undefined | null"
+    ts_args_type = "filename: string, source: JsSourceFromJs, assetInfo?: AssetInfo | undefined | null"
   )]
   pub fn emit_asset(
     &mut self,
@@ -609,7 +625,7 @@ impl JsCompilation {
   ) -> Result<PathWithInfo> {
     let compilation = self.as_ref()?;
     let filename: rspack_core::Filename = filename.into();
-    let mut asset_info = asset_info.map(Into::into).unwrap_or_default();
+    let mut asset_info = asset_info.map_or_default(Into::into);
 
     #[allow(clippy::disallowed_methods)]
     let path = futures::executor::block_on(
@@ -694,9 +710,6 @@ impl JsCompilation {
     let compilation = self
       .as_mut()
       .map_err(|err| napi::Error::new(err.status.into(), err.reason))?;
-    let exports_info_artifact = self
-      .exports_info_artifact_mut()
-      .map_err(|err| napi::Error::new(err.status.into(), err.reason))?;
     let compiler_context = compilation.compiler_context.clone();
     callbackify(
       f,
@@ -708,12 +721,13 @@ impl JsCompilation {
             module_identifiers
               .into_iter()
               .map(ModuleIdentifier::from)
-              .collect::<IdentifierSet>(),
-            exports_info_artifact,
+              .collect(),
             |modules| {
               modules
                 .into_iter()
-                .map(|module| ModuleObject::with_ref(module.as_ref(), compiler_id))
+                .map(|module| {
+                  module.map(|module| ModuleObject::with_ref(module.as_ref(), compiler_id))
+                })
                 .collect::<Vec<_>>()
             },
           )
@@ -730,12 +744,13 @@ impl JsCompilation {
   #[napi(
     ts_args_type = "request: string, layer: string | undefined, public_path: JsFilename | undefined, base_uri: string | undefined, original_module: string, original_module_context: string | undefined | null, callback: (...args: any[]) => any"
   )]
-  pub fn import_module(
+  pub fn import_module<'a>(
     &self,
+    env: &'a Env,
     reference: Reference<JsCompilation>,
     request: String,
     layer: Option<String>,
-    public_path: Option<JsFilename>,
+    public_path: Option<Unknown<'a>>,
     base_uri: Option<String>,
     original_module: String,
     original_module_context: Option<String>,
@@ -744,6 +759,31 @@ impl JsCompilation {
     let compilation = self
       .as_ref()
       .map_err(|err| napi::Error::new(err.status.into(), err.reason))?;
+    let public_path = if let Some(public_path) = public_path {
+      let mut compiler_reference = COMPILER_REFERENCES.with(|ref_cell| {
+        let references = ref_cell.borrow();
+        references.get(&compilation.compiler_id()).cloned()
+      });
+      let js_compiler = compiler_reference
+        .as_mut()
+        .and_then(|reference| reference.get_mut())
+        .ok_or_else(|| {
+          napi::Error::new(
+            napi::Status::GenericFailure.into(),
+            "Unable to importModule now. The Compiler has been garbage collected by JavaScript.",
+          )
+        })?;
+      // Convert function-valued public paths in their owning compiler's scope so
+      // their callbacks are released when the compiler closes.
+      Some(
+        js_compiler
+          .compiler_scoped_tsfn_manager
+          .scope(|| unsafe { JsFilename::from_napi_value(env.raw(), public_path.raw()) })
+          .map_err(|err| napi::Error::new(err.status.into(), err.reason))?,
+      )
+    } else {
+      None
+    };
     let compiler_context = compilation.compiler_context.clone();
     callbackify(
       callback,
@@ -761,7 +801,8 @@ impl JsCompilation {
             original_module_context.map(rspack_core::Context::from),
             ModuleIdentifier::from(original_module),
           )
-          .await;
+          .await
+          .map_err(|error| CallbackError::from_diagnostic(error, false))?;
 
         let js_result = JsExecuteModuleResult {
           cacheable: res.cacheable,

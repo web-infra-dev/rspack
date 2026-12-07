@@ -20,10 +20,6 @@ struct SystemLibraryPluginParsed<'a> {
   name: Option<&'a str>,
 }
 
-#[derive(Debug, Default)]
-#[allow(dead_code)]
-struct SystemLibraryJavascriptModulesPluginPlugin;
-
 #[plugin]
 #[derive(Debug, Default)]
 pub struct SystemLibraryPlugin;
@@ -121,7 +117,7 @@ async fn render(
     .filter_map(|identifier| {
       module_graph
         .module_by_identifier(identifier)
-        .and_then(|module| module.as_external_module())
+        .and_then(|module| module.downcast_ref::<ExternalModule>())
         .and_then(|m| (m.get_external_type() == "system").then_some(m))
     })
     .collect::<Vec<&ExternalModule>>();

@@ -1,6 +1,6 @@
-import type { JsLoaderContext } from '@rspack/binding';
+import type { JsLoaderDependencies } from '@rspack/binding';
 
-export type LoaderDependencies = JsLoaderContext['dependencies'];
+export type LoaderDependencies = JsLoaderDependencies;
 
 const DEPENDENCY_KEYS = [
   'fileDependencies',
@@ -8,6 +8,14 @@ const DEPENDENCY_KEYS = [
   'missingDependencies',
   'buildDependencies',
 ] as const;
+
+export const hasDependencyChanges = (
+  added: LoaderDependencies,
+  removed: LoaderDependencies,
+): boolean =>
+  DEPENDENCY_KEYS.some(
+    (key) => added[key].length > 0 || removed[key].length > 0,
+  );
 
 type DependencyKey = (typeof DEPENDENCY_KEYS)[number];
 
@@ -36,13 +44,23 @@ const arraysFrom = (sets: DependencySets): LoaderDependencies => ({
 
 export class LoaderDependenciesState {
   readonly existing: LoaderDependencies;
-  readonly #existingSets: DependencySets;
-  readonly #addedSets = createSets();
-  readonly #removedSets = createSets();
+  readonly #existingSets: Partial<DependencySets> = {};
+  readonly #addedSets: DependencySets;
+  readonly #removedSets: DependencySets;
 
-  constructor(existing: LoaderDependencies) {
+  constructor(
+    existing: LoaderDependencies,
+    added?: LoaderDependencies,
+    removed?: LoaderDependencies,
+  ) {
     this.existing = existing;
-    this.#existingSets = setsFrom(existing);
+    this.#addedSets = added ? setsFrom(added) : createSets();
+    this.#removedSets = removed ? setsFrom(removed) : createSets();
+  }
+
+  #getExisting(key: DependencyKey): Set<string> {
+    // Avoid copying existing dependencies into sets when they pass through unchanged.
+    return (this.#existingSets[key] ??= new Set(this.existing[key]));
   }
 
   get added(): LoaderDependencies {
@@ -61,13 +79,14 @@ export class LoaderDependenciesState {
   }
 
   mergeChanges() {
+    // Keep the change records until the root chain finishes on the Rust side.
     for (const key of DEPENDENCY_KEYS) {
       const added = this.#addedSets[key];
       const removed = this.#removedSets[key];
       if (added.size === 0 && removed.size === 0) {
         continue;
       }
-      const existing = this.#existingSets[key];
+      const existing = this.#getExisting(key);
       for (const dependency of removed) {
         existing.delete(dependency);
       }
@@ -80,7 +99,6 @@ export class LoaderDependenciesState {
         target.push(dependency);
       }
     }
-    this.resetChanges();
   }
 
   addDependencies(dependencies: LoaderDependencies) {
@@ -126,14 +144,14 @@ export class LoaderDependenciesState {
   }
 
   private add(key: DependencyKey, dependency: string) {
-    this.#removedSets[key].delete(dependency);
+    // Additions win in get(), but keep removals to prevent caching this chain.
     this.#addedSets[key].add(dependency);
   }
 
   private get(key: DependencyKey) {
     const removed = this.#removedSets[key];
     const dependencies = new Set<string>();
-    for (const dependency of this.#existingSets[key]) {
+    for (const dependency of this.#getExisting(key)) {
       if (!removed.has(dependency)) {
         dependencies.add(dependency);
       }
@@ -146,8 +164,7 @@ export class LoaderDependenciesState {
 
   private clear(key: DependencyKey) {
     const removed = this.#removedSets[key];
-    removed.clear();
-    for (const dependency of this.#existingSets[key]) {
+    for (const dependency of this.#getExisting(key)) {
       removed.add(dependency);
     }
     this.#addedSets[key].clear();

@@ -1,0 +1,5 @@
+@import './cjs-dep.module.css';
+
+.cjs {
+  color: orange;
+}

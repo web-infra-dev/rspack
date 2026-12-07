@@ -16,7 +16,7 @@ it('should handle three modules in one chunk with conflicting exports', async ()
 	expect(c).toHaveProperty('default', 'c')
 	expect(c).toHaveProperty('name', 'module-c')
 	expect(c).toHaveProperty('id', 3)
-})
+});
 
 export {};
 
@@ -93,10 +93,7 @@ var hasOwnProperty = (obj, prop) => (Object.prototype.hasOwnProperty.call(obj, p
 // rspack/runtime/make_namespace_object
 // define __esModule on exports
 var makeNamespaceObject = (exports) => {
-	if(typeof Symbol !== 'undefined' && Symbol.toStringTag) {
-		Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' });
-	}
-	Object.defineProperty(exports, '__esModule', { value: true });
+	Object.defineProperties(exports, { [Symbol.toStringTag]: { value: 'Module' }, __esModule: { value: true } });
 };;
 export { makeNamespaceObject };
 
