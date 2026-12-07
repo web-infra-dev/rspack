@@ -3,7 +3,7 @@ use std::{borrow::Cow, sync::Arc};
 use bytes_str::BytesStr;
 use rspack_error::Result;
 use rspack_sources::{
-  MapOptions, Mapping, OriginalLocation, Source, SourceMap, SourceMapSource, SourceMapSourceOptions,
+  MapOptions, Mapping, Source, SourceMap, SourceMapSource, SourceMapSourceOptions,
 };
 use rspack_util::source_map::SourceMapKind;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -189,16 +189,14 @@ fn build_rspack_source_map(
     }
 
     if pos == BytePos(u32::MAX) {
-      return Some(Mapping::new(
-        lc.line + 1,
-        lc.col,
-        Some(OriginalLocation {
-          source_index: cur_src_id,
-          original_line: 1,
-          original_column: 0,
-          name_index: None,
-        }),
-      ));
+      return Some(Mapping {
+        generated_line: lc.line + 1,
+        generated_column: lc.col,
+        source_index: cur_src_id,
+        original_line: 1,
+        original_column: 0,
+        name_index: Mapping::INVALID_INDEX,
+      });
     }
 
     let file = match cur_file {
@@ -239,16 +237,14 @@ fn build_rspack_source_map(
       .map(|name| builder.add_name(name));
 
     prev_dst_line = lc.line;
-    Some(Mapping::new(
-      lc.line + 1,
-      lc.col,
-      Some(OriginalLocation {
-        source_index: cur_src_id,
-        original_line,
-        original_column,
-        name_index,
-      }),
-    ))
+    Some(Mapping {
+      generated_line: lc.line + 1,
+      generated_column: lc.col,
+      source_index: cur_src_id,
+      original_line,
+      original_column,
+      name_index: name_index.unwrap_or(Mapping::INVALID_INDEX),
+    })
   });
 
   let map = SourceMap::from_mappings(mappings, Vec::new(), Vec::new(), Vec::new());

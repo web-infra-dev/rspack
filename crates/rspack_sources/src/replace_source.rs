@@ -705,16 +705,16 @@ impl<'source> Chunks<'source> for ReplaceSourceChunks<'source> {
           // Partially skip over chunk
           chunk_pos = replacement_end - pos;
           let chunk_utf16_pos = chunk.slice_to(chunk_pos as usize).utf16_len();
-          if let Some(original) = mapping.original() {
+          if mapping.has_original() {
             if self.is_original_source
               || check_original_content(
-                original.source_index,
-                original.original_line,
-                original.original_column,
+                mapping.source_index,
+                mapping.original_line,
+                mapping.original_column,
                 chunk.slice_to(chunk_pos as usize).as_str(),
               )
             {
-              mapping.advance_original_column(chunk_utf16_pos as u32);
+              mapping.original_column += chunk_utf16_pos as u32;
             }
           }
           pos += chunk_pos;
@@ -743,10 +743,11 @@ impl<'source> Chunks<'source> for ReplaceSourceChunks<'source> {
             } else {
               0
             };
-            let mut emitted = mapping.with_generated_position(
-              line as u32,
-              (i64::from(mapping.generated_column) + column_offset) as u32,
-            );
+            let mut emitted = Mapping {
+              generated_line: line as u32,
+              generated_column: (i64::from(mapping.generated_column) + column_offset) as u32,
+              ..mapping
+            };
             if !self.is_original_source {
               emitted.set_name_index(
                 mapping
@@ -758,16 +759,16 @@ impl<'source> Chunks<'source> for ReplaceSourceChunks<'source> {
             mapping.generated_column += chunk_slice_utf16_offset;
             chunk_pos += offset;
             pos = next_replacement_pos;
-            if let Some(original) = mapping.original() {
+            if mapping.has_original() {
               if self.is_original_source
                 || check_original_content(
-                  original.source_index,
-                  original.original_line,
-                  original.original_column,
+                  mapping.source_index,
+                  mapping.original_line,
+                  mapping.original_column,
                   chunk_slice.as_str(),
                 )
               {
-                mapping.advance_original_column(chunk_slice_utf16_offset);
+                mapping.original_column += chunk_slice_utf16_offset;
               }
             }
           }
@@ -799,10 +800,11 @@ impl<'source> Chunks<'source> for ReplaceSourceChunks<'source> {
             } else {
               0
             };
-            let mut emitted = mapping.with_generated_position(
-              line as u32,
-              (i64::from(mapping.generated_column) + column_offset) as u32,
-            );
+            let mut emitted = Mapping {
+              generated_line: line as u32,
+              generated_column: (i64::from(mapping.generated_column) + column_offset) as u32,
+              ..mapping
+            };
             emitted.set_name_index(replacement_name_index);
             on_chunk(Some(content_chunk), emitted);
             // Only the first chunk has name assigned
@@ -869,16 +871,16 @@ impl<'source> Chunks<'source> for ReplaceSourceChunks<'source> {
             let line = mapping.generated_line as i64 + generated_line_offset;
             let skipped = chunk.slice(chunk_pos as usize, (chunk_pos + offset as u32) as usize);
             let utf16_offset = skipped.utf16_len() as i64;
-            if let Some(original) = mapping.original() {
+            if mapping.has_original() {
               if self.is_original_source
                 || check_original_content(
-                  original.source_index,
-                  original.original_line,
-                  original.original_column,
+                  mapping.source_index,
+                  mapping.original_line,
+                  mapping.original_column,
                   skipped.as_str(),
                 )
               {
-                mapping.advance_original_column(utf16_offset as u32);
+                mapping.original_column += utf16_offset as u32;
               }
             }
 
@@ -908,10 +910,11 @@ impl<'source> Chunks<'source> for ReplaceSourceChunks<'source> {
           } else {
             0
           };
-          let mut emitted = mapping.with_generated_position(
-            line as u32,
-            (i64::from(mapping.generated_column) + column_offset) as u32,
-          );
+          let mut emitted = Mapping {
+            generated_line: line as u32,
+            generated_column: (i64::from(mapping.generated_column) + column_offset) as u32,
+            ..mapping
+          };
           if !self.is_original_source {
             emitted.set_name_index(
               mapping
@@ -957,15 +960,16 @@ impl<'source> Chunks<'source> for ReplaceSourceChunks<'source> {
         let content_chunk = TextSpan::with_ascii(content_line, content_is_ascii);
         on_chunk(
           Some(content_chunk),
-          Mapping::unmapped(
-            line as u32,
-            ((result.generated_column as i64)
+          Mapping {
+            generated_line: line as u32,
+            generated_column: ((result.generated_column as i64)
               + if line == generated_column_offset_line {
                 generated_column_offset
               } else {
                 0
               }) as u32,
-          ),
+            ..Mapping::UNMAPPED
+          },
         );
 
         // Handle line and column offset updates
@@ -1045,8 +1049,8 @@ mod tests {
 
   use super::*;
   use crate::{
-    OriginalLocation, OriginalSource, RawStringSource, ReplacementEnforce, SourceExt,
-    SourceMapSource, SourceMapSourceOptions, source_map_source::WithoutOriginalOptions,
+    OriginalSource, RawStringSource, ReplacementEnforce, SourceExt, SourceMapSource,
+    SourceMapSourceOptions, source_map_source::WithoutOriginalOptions,
   };
 
   fn with_readable_mappings(sourcemap: &SourceMap) -> String {
@@ -1065,21 +1069,21 @@ mod tests {
             format!("\n{}", token.generated_line)
           },
           token.generated_column,
-          token
-            .original()
-            .and_then(|original| sourcemap.get_source(original.source_index as usize))
+          sourcemap
+            .get_source(token.source_index as usize)
             .map_or("".to_owned(), |source| format!(" [{source}]")),
+          if token.has_original() {
+            token.original_line
+          } else {
+            !0
+          },
+          if token.has_original() {
+            token.original_column
+          } else {
+            !0
+          },
           token
-            .original()
-            .map(|original| original.original_line)
-            .unwrap_or(!0),
-          token
-            .original()
-            .map(|original| original.original_column)
-            .unwrap_or(!0),
-          token
-            .original()
-            .and_then(|original| original.name_index)
+            .name_index()
             .and_then(|name_index| sourcemap.get_name(name_index as usize))
             .map_or("".to_owned(), |source| format!(" ({source})")),
         )
@@ -1671,34 +1675,58 @@ return <div>{data.foo}</div>
       vec![
         (
           "hello, ",
-          Mapping::new(
-            1,
-            0,
-            Some(OriginalLocation {
-              source_index: 0,
-              original_line: 1,
-              original_column: 0,
-              name_index: None
-            }),
-          )
+          Mapping {
+            generated_line: 1,
+            generated_column: 0,
+            source_index: 0,
+            original_line: 1,
+            original_column: 0,
+            name_index: Mapping::INVALID_INDEX
+          }
         ),
         (
           "world!",
-          Mapping::new(
-            1,
-            7,
-            Some(OriginalLocation {
-              source_index: 0,
-              original_line: 1,
-              original_column: 7,
-              name_index: None
-            }),
-          )
+          Mapping {
+            generated_line: 1,
+            generated_column: 7,
+            source_index: 0,
+            original_line: 1,
+            original_column: 7,
+            name_index: Mapping::INVALID_INDEX
+          }
         ),
-        ("\n", Mapping::unmapped(1, 13)),
-        ("你好，世界！\n", Mapping::unmapped(2, 0)),
-        ("こんにちは、世界！\n", Mapping::unmapped(3, 0)),
-        ("안녕하세요, 세계! \n", Mapping::unmapped(4, 0))
+        (
+          "\n",
+          Mapping {
+            generated_line: 1,
+            generated_column: 13,
+            ..Mapping::UNMAPPED
+          }
+        ),
+        (
+          "你好，世界！\n",
+          Mapping {
+            generated_line: 2,
+            generated_column: 0,
+            ..Mapping::UNMAPPED
+          }
+        ),
+        (
+          "こんにちは、世界！\n",
+          Mapping {
+            generated_line: 3,
+            generated_column: 0,
+            ..Mapping::UNMAPPED
+          }
+        ),
+        (
+          "안녕하세요, 세계! \n",
+          Mapping {
+            generated_line: 4,
+            generated_column: 0,
+            ..Mapping::UNMAPPED
+          }
+        )
       ]
     );
   }

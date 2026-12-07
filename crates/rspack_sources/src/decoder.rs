@@ -67,7 +67,7 @@ impl Iterator for MappingsDecoder<'_> {
         continue;
       }
       if (value & COM) != 0 {
-        let mapping = Mapping::from_vlq_fields(
+        let mapping = decode_segment(
           self.generated_line,
           self.current_data,
           self.current_data_pos,
@@ -112,10 +112,43 @@ impl Iterator for MappingsDecoder<'_> {
     }
 
     // A mappings string can end immediately after the last segment.
-    Mapping::from_vlq_fields(
+    decode_segment(
       self.generated_line,
       self.current_data,
       std::mem::take(&mut self.current_data_pos),
     )
   }
+}
+
+#[inline]
+fn decode_segment(
+  generated_line: u32,
+  [
+    generated_column,
+    source_index,
+    original_line,
+    original_column,
+    name_index,
+  ]: [u32; 5],
+  fields: usize,
+) -> Option<Mapping> {
+  let (source_index, original_line, original_column, name_index) = match fields {
+    1 => (Mapping::INVALID_INDEX, 0, 0, Mapping::INVALID_INDEX),
+    4 => (
+      source_index,
+      original_line,
+      original_column,
+      Mapping::INVALID_INDEX,
+    ),
+    5 => (source_index, original_line, original_column, name_index),
+    _ => return None,
+  };
+  Some(Mapping {
+    generated_line,
+    generated_column,
+    original_line,
+    original_column,
+    source_index,
+    name_index,
+  })
 }

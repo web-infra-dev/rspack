@@ -21,8 +21,7 @@ use rspack_cacheable::{cacheable, cacheable_dyn, with::Skip};
 use rspack_core::{
   Loader, LoaderContext, RunnerContext,
   rspack_sources::{
-    MapOptions, Mapping, OriginalLocation, Source, SourceMap, SourceMapSource,
-    SourceMapSourceOptions,
+    MapOptions, Mapping, Source, SourceMap, SourceMapSource, SourceMapSourceOptions,
   },
 };
 use rspack_error::{Diagnostic, Result, ToStringResultToRspackResultExt};
@@ -281,16 +280,21 @@ impl LightningCssLoader {
     if let Some(parcel_source_map) = parcel_source_map {
       let mappings = parcel_source_map.get_mappings().into_iter().map(|mapping| {
         // Parcel source map uses 0-based line numbers, while Rspack source map uses 1-based
-        Mapping::new(
-          mapping.generated_line + 1,
-          mapping.generated_column,
-          mapping.original.map(|original| OriginalLocation {
-            source_index: original.source,
-            original_line: original.original_line + 1,
-            original_column: original.original_column,
-            name_index: original.name,
-          }),
-        )
+        let mut result = Mapping {
+          generated_line: mapping.generated_line + 1,
+          generated_column: mapping.generated_column,
+          ..Mapping::UNMAPPED
+        };
+        if let Some(original) = mapping
+          .original
+          .filter(|original| original.source != Mapping::INVALID_INDEX)
+        {
+          result.source_index = original.source;
+          result.original_line = original.original_line + 1;
+          result.original_column = original.original_column;
+          result.name_index = original.name.unwrap_or(Mapping::INVALID_INDEX);
+        }
+        result
       });
 
       let mut posix_context = loader_context

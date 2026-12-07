@@ -1035,19 +1035,6 @@ fn optional_u32_array_field(
   Ok(Some(items))
 }
 
-/// Represent original position information of a [Mapping].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct OriginalLocation {
-  /// Source index.
-  pub source_index: u32,
-  /// Original line.
-  pub original_line: u32,
-  /// Original column.
-  pub original_column: u32,
-  /// Name index.
-  pub name_index: Option<u32>,
-}
-
 /// An convenient way to create a [Mapping].
 #[macro_export]
 macro_rules! m {
@@ -1058,16 +1045,20 @@ macro_rules! m {
     let ol: i64 = $ol;
     let oc: i64 = $oc;
     let ni: i64 = $ni;
-    $crate::Mapping::new(
-      gl as u32,
-      gc as u32,
-      (si >= 0).then(|| $crate::OriginalLocation {
-        source_index: si as u32,
-        original_line: ol as u32,
-        original_column: oc as u32,
-        name_index: (ni >= 0).then(|| ni as u32),
-      }),
-    )
+    let mut mapping = $crate::Mapping {
+      generated_line: gl as u32,
+      generated_column: gc as u32,
+      ..$crate::Mapping::UNMAPPED
+    };
+    if si >= 0 && si as u32 != $crate::Mapping::INVALID_INDEX {
+      mapping.source_index = si as u32;
+      mapping.original_line = ol as u32;
+      mapping.original_column = oc as u32;
+      if ni >= 0 {
+        mapping.name_index = ni as u32;
+      }
+    }
+    mapping
   }};
 }
 

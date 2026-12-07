@@ -110,13 +110,13 @@ impl FullMappingsEncoder {
   fn encode(&mut self, mapping: &Mapping) {
     if self.active_mapping && self.current_line == mapping.generated_line {
       // A mapping is still active
-      if mapping.original().is_some_and(|original| {
-        original.source_index == self.current_source_index
-          && original.original_line == self.current_original_line
-          && original.original_column == self.current_original_column
-          && !self.active_name
-          && original.name_index.is_none()
-      }) {
+      if mapping.has_original()
+        && mapping.source_index == self.current_source_index
+        && mapping.original_line == self.current_original_line
+        && mapping.original_column == self.current_original_column
+        && !self.active_name
+        && mapping.name_index == Mapping::INVALID_INDEX
+      {
         // avoid repeating the same original mapping
         return;
       }
@@ -156,41 +156,45 @@ impl FullMappingsEncoder {
       self.current_column,
     );
     self.current_column = mapping.generated_column;
-    if let Some(original) = mapping.original() {
+    if mapping.has_original() {
       self.active_mapping = true;
-      if original.source_index == self.current_source_index {
+      if mapping.source_index == self.current_source_index {
         self.mappings.push(b'A');
       } else {
         encode_vlq(
           &mut self.mappings,
-          original.source_index,
+          mapping.source_index,
           self.current_source_index,
         );
-        self.current_source_index = original.source_index;
+        self.current_source_index = mapping.source_index;
       }
-      if original.original_line == self.current_original_line {
+      if mapping.original_line == self.current_original_line {
         self.mappings.push(b'A');
       } else {
         encode_vlq(
           &mut self.mappings,
-          original.original_line,
+          mapping.original_line,
           self.current_original_line,
         );
-        self.current_original_line = original.original_line;
+        self.current_original_line = mapping.original_line;
       }
-      if original.original_column == self.current_original_column {
+      if mapping.original_column == self.current_original_column {
         self.mappings.push(b'A');
       } else {
         encode_vlq(
           &mut self.mappings,
-          original.original_column,
+          mapping.original_column,
           self.current_original_column,
         );
-        self.current_original_column = original.original_column;
+        self.current_original_column = mapping.original_column;
       }
-      if let Some(name_index) = original.name_index {
-        encode_vlq(&mut self.mappings, name_index, self.current_name_index);
-        self.current_name_index = name_index;
+      if mapping.name_index != Mapping::INVALID_INDEX {
+        encode_vlq(
+          &mut self.mappings,
+          mapping.name_index,
+          self.current_name_index,
+        );
+        self.current_name_index = mapping.name_index;
         self.active_name = true;
       } else {
         self.active_name = false;
@@ -238,7 +242,7 @@ impl LinesOnlyMappingsEncoder {
 impl LinesOnlyMappingsEncoder {
   #[inline(always)]
   fn encode(&mut self, mapping: &Mapping) {
-    if let Some(original) = mapping.original() {
+    if mapping.has_original() {
       if self.last_written_line == mapping.generated_line {
         // avoid writing multiple original mappings per line
         return;
@@ -254,34 +258,34 @@ impl LinesOnlyMappingsEncoder {
 
       self.current_line = mapping.generated_line;
 
-      if original.source_index == self.current_source_index {
-        if original.original_line == self.current_original_line + 1 {
-          self.current_original_line = original.original_line;
+      if mapping.source_index == self.current_source_index {
+        if mapping.original_line == self.current_original_line + 1 {
+          self.current_original_line = mapping.original_line;
           self.mappings.extend(b"AACA");
         } else {
           self.mappings.extend(b"AA");
           encode_vlq(
             &mut self.mappings,
-            original.original_line,
+            mapping.original_line,
             self.current_original_line,
           );
-          self.current_original_line = original.original_line;
+          self.current_original_line = mapping.original_line;
           self.mappings.push(b'A');
         }
       } else {
         self.mappings.extend(b"A");
         encode_vlq(
           &mut self.mappings,
-          original.source_index,
+          mapping.source_index,
           self.current_source_index,
         );
-        self.current_source_index = original.source_index;
+        self.current_source_index = mapping.source_index;
         encode_vlq(
           &mut self.mappings,
-          original.original_line,
+          mapping.original_line,
           self.current_original_line,
         );
-        self.current_original_line = original.original_line;
+        self.current_original_line = mapping.original_line;
         self.mappings.push(b'A');
       }
     }

@@ -126,9 +126,10 @@ For every implementation:
 - `on_source(index, name, content)` for local source-table entries;
 - `on_name(index, name)` for local name-table entries.
 
-`Mapping` uses one-based lines and zero-based UTF-16 columns. Construct it with `Mapping::new` or
-`Mapping::unmapped` and read the optional original location with `original()`. The generated span
-can be `None` when only mapping metadata is needed.
+`Mapping` uses one-based lines and zero-based UTF-16 columns. Construct it with a struct literal.
+Use `Mapping::UNMAPPED` in struct update syntax for generated-only segments and
+`Mapping::INVALID_INDEX` for an absent source or name. The generated span can be `None` when
+only mapping metadata is needed.
 
 `MapOptions` selects four specialized paths:
 

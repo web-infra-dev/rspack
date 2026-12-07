@@ -7,7 +7,6 @@ use triomphe::ThinArc;
 use twox_hash::XxHash64;
 
 use crate::{
-  OriginalLocation,
   decoder::MappingsDecoder,
   encoder::{FullMappingsEncoder, MappingsEncoder, create_encoder},
   line_index::LineIndex,
@@ -34,130 +33,47 @@ pub struct Mapping {
   pub generated_line: u32,
   /// Generated column.
   pub generated_column: u32,
-  original_line: u32,
-  original_column: u32,
-  source_index: u32,
-  name_index: u32,
+  /// Original line, or zero for an unmapped segment.
+  pub original_line: u32,
+  /// Original column.
+  pub original_column: u32,
+  /// Source table index, or [`Self::INVALID_INDEX`] for an unmapped segment.
+  pub source_index: u32,
+  /// Name table index, or [`Self::INVALID_INDEX`] when there is no name.
+  pub name_index: u32,
 }
 
 static_assertions::assert_eq_size!([u32; 6], Mapping);
 
-const INVALID_INDEX: u32 = u32::MAX;
-
 impl Mapping {
-  /// Create a mapping. Source and name indices reserve `u32::MAX` for absence.
-  #[inline]
-  pub fn new(
-    generated_line: u32,
-    generated_column: u32,
-    original: Option<OriginalLocation>,
-  ) -> Self {
-    match original {
-      Some(original) if original.source_index != INVALID_INDEX => Self {
-        generated_line,
-        generated_column,
-        original_line: original.original_line,
-        original_column: original.original_column,
-        source_index: original.source_index,
-        name_index: original.name_index.unwrap_or(INVALID_INDEX),
-      },
-      _ => Self::unmapped(generated_line, generated_column),
-    }
-  }
+  /// The sentinel for an absent source or name table index.
+  pub const INVALID_INDEX: u32 = u32::MAX;
 
-  /// Create a segment with no original source location.
-  #[inline]
-  pub const fn unmapped(generated_line: u32, generated_column: u32) -> Self {
-    Self {
-      generated_line,
-      generated_column,
-      original_line: 0,
-      original_column: 0,
-      source_index: INVALID_INDEX,
-      name_index: INVALID_INDEX,
-    }
-  }
-
-  /// Return the original location if this segment maps to a source.
-  #[inline]
-  pub fn original(&self) -> Option<OriginalLocation> {
-    if !self.has_original() {
-      return None;
-    }
-    Some(OriginalLocation {
-      source_index: self.source_index,
-      original_line: self.original_line,
-      original_column: self.original_column,
-      name_index: self.name_index(),
-    })
-  }
-
-  /// Replace the original location, or remove it with `None`.
-  #[inline]
-  pub fn set_original(&mut self, original: Option<OriginalLocation>) {
-    *self = Self::new(self.generated_line, self.generated_column, original);
-  }
+  /// Original fields for a generated-only segment. Set the generated position using struct update.
+  pub const UNMAPPED: Self = Self {
+    generated_line: 0,
+    generated_column: 0,
+    original_line: 0,
+    original_column: 0,
+    source_index: Self::INVALID_INDEX,
+    name_index: Self::INVALID_INDEX,
+  };
 
   #[inline]
   pub(crate) fn has_original(&self) -> bool {
-    self.source_index != INVALID_INDEX
-  }
-
-  #[inline]
-  pub(crate) fn clear_name(&mut self) {
-    self.name_index = INVALID_INDEX;
+    self.source_index != Mapping::INVALID_INDEX
   }
 
   #[inline]
   pub(crate) fn name_index(&self) -> Option<u32> {
-    (self.has_original() && self.name_index != INVALID_INDEX).then_some(self.name_index)
+    (self.has_original() && self.name_index != Mapping::INVALID_INDEX).then_some(self.name_index)
   }
 
   #[inline]
   pub(crate) fn set_name_index(&mut self, name_index: Option<u32>) {
     if self.has_original() {
-      self.name_index = name_index.unwrap_or(INVALID_INDEX);
+      self.name_index = name_index.unwrap_or(Mapping::INVALID_INDEX);
     }
-  }
-
-  #[inline]
-  pub(crate) fn with_generated_position(mut self, line: u32, column: u32) -> Self {
-    self.generated_line = line;
-    self.generated_column = column;
-    self
-  }
-
-  #[inline]
-  pub(crate) fn advance_original_column(&mut self, columns: u32) {
-    self.original_column += columns;
-  }
-
-  #[inline]
-  pub(crate) fn from_vlq_fields(
-    generated_line: u32,
-    [
-      generated_column,
-      source_index,
-      original_line,
-      original_column,
-      name_index,
-    ]: [u32; 5],
-    fields: usize,
-  ) -> Option<Self> {
-    let (source_index, original_line, original_column, name_index) = match fields {
-      1 => (INVALID_INDEX, 0, 0, INVALID_INDEX),
-      4 => (source_index, original_line, original_column, INVALID_INDEX),
-      5 => (source_index, original_line, original_column, name_index),
-      _ => return None,
-    };
-    Some(Self {
-      generated_line,
-      generated_column,
-      original_line,
-      original_column,
-      source_index,
-      name_index,
-    })
   }
 
   fn fits_legacy_vlq(self) -> bool {
@@ -165,8 +81,8 @@ impl Mapping {
     self.generated_column <= MAX_DELTA
       && self.original_line <= MAX_DELTA
       && self.original_column <= MAX_DELTA
-      && (self.source_index == INVALID_INDEX || self.source_index <= MAX_DELTA)
-      && (self.name_index == INVALID_INDEX || self.name_index <= MAX_DELTA)
+      && (self.source_index == Mapping::INVALID_INDEX || self.source_index <= MAX_DELTA)
+      && (self.name_index == Mapping::INVALID_INDEX || self.name_index <= MAX_DELTA)
   }
 }
 
@@ -297,8 +213,8 @@ impl MappingsBuilder {
         if last.source_index == mapping.source_index
           && last.original_line == mapping.original_line
           && last.original_column == mapping.original_column
-          && last.name_index == INVALID_INDEX
-          && mapping.name_index == INVALID_INDEX
+          && last.name_index == Mapping::INVALID_INDEX
+          && mapping.name_index == Mapping::INVALID_INDEX
         {
           return;
         }
@@ -313,7 +229,7 @@ impl MappingsBuilder {
       }
       mapping.generated_column = 0;
       mapping.original_column = 0;
-      mapping.clear_name();
+      mapping.name_index = Mapping::INVALID_INDEX;
     }
 
     // The legacy encoder advances generated lines and uses 31-bit delta magnitudes.
@@ -387,7 +303,7 @@ impl<'a> MappingLookupTable<'a> {
     })
   }
 
-  pub(crate) fn lookup(&self, line: u32, column: u32) -> Option<(u32, OriginalLocation, &'a str)> {
+  pub(crate) fn lookup(&self, line: u32, column: u32) -> Option<(Mapping, &'a str)> {
     let line_idx = line.checked_sub(1)? as usize;
     let start = *self.line_offsets.get(line_idx)? as usize;
     let end = *self.line_offsets.get(line_idx + 1)? as usize;
@@ -395,13 +311,12 @@ impl<'a> MappingLookupTable<'a> {
     let entries = &self.entries[start..end];
     let next = entries.partition_point(|mapping| mapping.generated_column <= column);
     let mapping = *entries.get(next.checked_sub(1)?)?;
+    if !mapping.has_original() {
+      return None;
+    }
     let end_col = entries
       .get(next)
       .map_or(text.len(), |mapping| mapping.generated_column as usize);
-    Some((
-      mapping.generated_column,
-      mapping.original()?,
-      &text[mapping.generated_column as usize..end_col],
-    ))
+    Some((mapping, &text[mapping.generated_column as usize..end_col]))
   }
 }

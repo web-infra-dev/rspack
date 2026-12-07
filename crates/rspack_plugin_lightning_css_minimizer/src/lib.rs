@@ -15,7 +15,7 @@ use rspack_core::{
   ChunkUkey, Compilation, CompilationChunkHash, CompilationProcessAssets, Plugin,
   diagnostics::MinifyError,
   rspack_sources::{
-    MapOptions, Mapping, OriginalLocation, RawStringSource, SourceExt, SourceMap, SourceMapSource,
+    MapOptions, Mapping, RawStringSource, SourceExt, SourceMap, SourceMapSource,
     SourceMapSourceOptions,
   },
 };
@@ -258,16 +258,21 @@ fn convert_source_map(source_map: parcel_sourcemap::SourceMap) -> SourceMap {
     line.sort_by_key(|mapping| mapping.generated_column);
   }
   let mappings = mappings.into_iter().map(|mapping| {
-    Mapping::new(
-      mapping.generated_line + 1,
-      mapping.generated_column,
-      mapping.original.map(|location| OriginalLocation {
-        source_index: location.source,
-        original_line: location.original_line + 1,
-        original_column: location.original_column,
-        name_index: location.name,
-      }),
-    )
+    let mut result = Mapping {
+      generated_line: mapping.generated_line + 1,
+      generated_column: mapping.generated_column,
+      ..Mapping::UNMAPPED
+    };
+    if let Some(original) = mapping
+      .original
+      .filter(|original| original.source != Mapping::INVALID_INDEX)
+    {
+      result.source_index = original.source;
+      result.original_line = original.original_line + 1;
+      result.original_column = original.original_column;
+      result.name_index = original.name.unwrap_or(Mapping::INVALID_INDEX);
+    }
+    result
   });
   SourceMap::from_ordered_segments(
     mappings,
