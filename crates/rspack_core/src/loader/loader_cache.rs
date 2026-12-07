@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use rspack_cacheable::{cacheable, with::AsMap};
-use rspack_collections::Identifiable;
 use rspack_error::Result;
 use rspack_hash::{HashFunction, RspackHasher, UnorderedHasher};
 use rspack_loader_runner::{
@@ -316,7 +315,7 @@ pub(crate) async fn before_normal_chain(
       .record(CacheRecord::Reuse);
     context.add_dependencies(&entry.dependency_snapshot.dependencies);
     context.parse_meta = entry.parse_meta.clone();
-    let build_info = context.context.module.build_info_mut();
+    let build_info = context.context.module.build_result_mut().build_info_mut();
     build_info.isolated_dts = entry.isolated_dts.clone();
     build_info.rsc = entry.rsc.clone();
     context.__finish_with((content, source_map, None));

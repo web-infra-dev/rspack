@@ -2,20 +2,20 @@ use std::{borrow::Cow, sync::Arc};
 
 use async_trait::async_trait;
 use rspack_cacheable::{cacheable, cacheable_dyn, with::Unsupported};
-use rspack_collections::{Identifiable, Identifier};
+use rspack_collections::Identifier;
 use rspack_core::{
-  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, BuildInfo, BuildMeta,
-  CodeGenerationResultBuilder, Compilation, Context, DependenciesBlock, DependenciesBlockData,
-  ExportsType, FactoryMetaStore, FreezeLock, LibIdentOptions, Module, ModuleCodeGenerationContext,
-  ModuleGraph, ModuleIdentifier, ModuleLayer, ModuleType, NeedBuildContext, NormalModule,
-  RuntimeGlobals, RuntimeSpec, SourceType, impl_module_meta_info, impl_source_map_config,
+  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, CodeGenerationResultBuilder,
+  Compilation, CompilerOptions, Context, DependenciesBlock, DependenciesBlockData, Etag,
+  ExportsType, FactoryMetaStore, LibIdentOptions, Module, ModuleBuildResultState,
+  ModuleCodeGenerationContext, ModuleGraph, ModuleIdentifier, ModuleLayer, ModuleType,
+  NeedBuildContext, NormalModule, RuntimeGlobals, RuntimeSpec, SourceType, impl_module_state,
   module_update_hash,
-  rspack_sources::{BoxSource, RawStringSource, SourceExt},
+  rspack_sources::{RawStringSource, SourceExt},
   runtime_mode::RuntimeMode,
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
-use rspack_util::{identifier::absolute_to_request, json_stringify_str, source_map::SourceMapKind};
+use rspack_util::{identifier::absolute_to_request, json_stringify_str};
 
 use super::{
   consume_shared_fallback_dependency::ConsumeSharedFallbackDependency,
@@ -26,12 +26,11 @@ use crate::{
   utils::{json_stringify, module_identifier_namespace},
 };
 
-#[impl_source_map_config]
 #[cacheable]
 #[derive(Debug)]
 pub struct ConsumeSharedModule {
   #[cacheable(with=Unsupported)]
-  dependencies_block: DependenciesBlockData,
+  build_result: ModuleBuildResultState,
   identifier: ModuleIdentifier,
   lib_ident: String,
   readable_identifier: String,
@@ -40,8 +39,6 @@ pub struct ConsumeSharedModule {
   // Preserve the original configuration key when a prefix share is expanded.
   configured_share_key: Option<String>,
   factory_meta: FactoryMetaStore,
-  build_info: FreezeLock<BuildInfo>,
-  build_meta: FreezeLock<BuildMeta>,
 }
 
 impl ConsumeSharedModule {
@@ -126,7 +123,7 @@ impl ConsumeSharedModule {
     // External manifest readers parse it by token position.
     let identifier = format!("{readable_identifier} [identity:{identity_key}]");
     Self {
-      dependencies_block: Default::default(),
+      build_result: ModuleBuildResultState::default(),
       identifier: ModuleIdentifier::from(identifier.as_ref()),
       lib_ident: if options.layer.is_none() && matches!(&options.share_scope, ShareScope::Single(_))
       {
@@ -147,33 +144,18 @@ impl ConsumeSharedModule {
       options,
       configured_share_key: None,
       factory_meta: Default::default(),
-      build_info: Default::default(),
-      build_meta: Default::default(),
-      source_map_kind: SourceMapKind::empty(),
     }
-  }
-}
-
-impl Identifiable for ConsumeSharedModule {
-  fn identifier(&self) -> Identifier {
-    self.identifier
-  }
-}
-
-impl DependenciesBlock for ConsumeSharedModule {
-  fn dependencies_block(&self) -> &DependenciesBlockData {
-    &self.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    &mut self.dependencies_block
   }
 }
 
 #[cacheable_dyn]
 #[async_trait]
 impl Module for ConsumeSharedModule {
-  impl_module_meta_info!();
+  impl_module_state!();
+
+  fn identifier(&self) -> Identifier {
+    self.identifier
+  }
 
   fn size(&self, _source_type: Option<&SourceType>) -> f64 {
     42.0
@@ -185,10 +167,6 @@ impl Module for ConsumeSharedModule {
 
   fn source_types(&self, _module_graph: &ModuleGraph) -> &[SourceType] {
     &[SourceType::ConsumeShared]
-  }
-
-  fn source(&self) -> Option<&BoxSource> {
-    None
   }
 
   fn readable_identifier(&self, _context: &Context) -> Cow<'_, str> {
@@ -241,8 +219,12 @@ impl Module for ConsumeSharedModule {
     )
   }
 
-  async fn need_build(&self, _context: &NeedBuildContext<'_>) -> Result<bool> {
-    Ok(self.build_info.frozen().is_none())
+  fn build_cache_etag(&self, _options: &CompilerOptions) -> Option<Etag> {
+    self.options.import.as_deref().map(Etag::from)
+  }
+
+  async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {
+    Ok(context.force_build)
   }
 
   async fn build(
@@ -265,10 +247,9 @@ impl Module for ConsumeSharedModule {
       }
     }
 
-    Ok(BoxModule::new(self).with_dependencies(
-      dependencies.into_iter().map(Into::into).collect(),
-      blocks.into_iter().map(Into::into).collect(),
-    ))
+    self.build_result.get_mut().dependencies_block =
+      DependenciesBlockData::new(dependencies, blocks);
+    Ok(BoxModule::new(self))
   }
 
   // #[tracing::instrument("ConsumeSharedModule::code_generation", skip_all, fields(identifier = ?self.identifier()))]

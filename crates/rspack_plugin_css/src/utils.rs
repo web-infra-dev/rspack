@@ -1,6 +1,5 @@
 use std::{
   borrow::Cow,
-  hash::{Hash, Hasher},
   path::Path,
   sync::{Arc, LazyLock},
 };
@@ -11,8 +10,8 @@ use regex::Regex;
 use rspack_core::{
   ChunkGraph, Compilation, CompiledStringTemplate, CompilerOptions, CssExportType,
   CssExportsConvention, CssModuleGeneratorOptions, CssModuleRenderCondition, Dependency,
-  FileReplacements, GeneratorOptions, ImportAttributes, LocalIdentName, Module,
-  NormalModuleCreateData, PathData, PlaceholderKind, ResourceData,
+  FileReplacements, GeneratorOptions, ImportAttributes, LocalIdentName, Module, NormalModule,
+  NormalModuleCreateData, ParseContext, PathData, PlaceholderKind, ResourceData,
 };
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{HashDigest, HashFunction, HashSalt, RspackHashDigest, RspackHasher};
@@ -20,7 +19,6 @@ use rspack_util::{
   identifier::{make_paths_relative, split_at_query_mark},
   placeholder::PlaceholderFinder,
 };
-use rustc_hash::FxHasher;
 
 use crate::{
   dependency::{CssIcssImportDependency, CssImportDependency},
@@ -53,7 +51,7 @@ pub(crate) fn source_order_to_i32(source_order: u32) -> i32 {
 
 pub(crate) fn css_module_export_type(module: &dyn Module) -> Option<CssExportType> {
   let build_info = module.build_info();
-  if let Some(parser_and_generator) = module.as_normal_module().and_then(|module| {
+  if let Some(parser_and_generator) = module.downcast_ref::<NormalModule>().and_then(|module| {
     module
       .parser_and_generator()
       .downcast_ref::<CssParserAndGenerator>()
@@ -92,7 +90,7 @@ pub(crate) fn css_module_is_import_dependency(module: &dyn Module) -> bool {
 
 pub(crate) fn css_module_resource(module: &dyn Module) -> Option<&str> {
   module
-    .as_normal_module()
+    .downcast_ref::<NormalModule>()
     .map(|module| module.resource_resolved_data().resource())
 }
 
@@ -150,10 +148,13 @@ struct LocalIdentRenderCache {
   compiled_template: Arc<CompiledStringTemplate<'static>>,
   /// Replacement values for the filename placeholders of the local ident template.
   file_replacements: FileReplacements,
+  /// Context-relative source resource path for `[hash]` / `[fullhash]` when it differs from `relative_resource`.
+  relative_resource_for_hash: Option<String>,
   /// `[contenthash]` of the module source, empty unless the template uses it.
   content_hash: String,
-  /// Prepared module ID placeholder shared by all local ident template renders.
+  /// Prepared module ID (or placeholder) shared by all local ident template renders.
   module_id: Cow<'static, str>,
+  needs_deferred_module_id: bool,
   chunk_name: String,
   folder: String,
 }
@@ -178,7 +179,7 @@ impl LocalIdentRenderCache {
   }
 
   fn has_id_placeholder(&self) -> bool {
-    self.compiled_template.has_placeholder(PlaceholderKind::Id)
+    self.needs_deferred_module_id
   }
 
   fn new(options: &LocalIdentOptions<'_>) -> Self {
@@ -188,6 +189,28 @@ impl LocalIdentRenderCache {
       .template
       .compiled_template()
       .expect("CSS local ident name should be a string template");
+    let has_hash = compiled_template.has_placeholder(PlaceholderKind::Hash)
+      || compiled_template.has_placeholder(PlaceholderKind::FullHash);
+    let has_id = compiled_template.has_placeholder(PlaceholderKind::Id);
+    let is_named_module_ids = options.compiler_options.optimization.module_ids.is_named();
+    let relative_source_resource = options
+      .source_resource
+      .filter(|_| has_hash || (has_id && is_named_module_ids))
+      .map(|source_resource| {
+        make_paths_relative(&options.compiler_options.context, source_resource)
+      });
+    let (module_id, needs_deferred_module_id) = if has_id && is_named_module_ids {
+      let source_resource = relative_source_resource
+        .as_deref()
+        .unwrap_or(&options.relative_resource);
+      (
+        Cow::Owned(prepare_css_module_id(source_resource).into_owned()),
+        false,
+      )
+    } else {
+      (PathData::prepare_id(CSS_MODULE_ID_PLACEHOLDER), has_id)
+    };
+    let relative_resource_for_hash = relative_source_resource.filter(|_| has_hash);
     let content_hash = if compiled_template.has_placeholder(PlaceholderKind::ContentHash) {
       let mut hasher = RspackHasher::new(&output.hash_function);
       hasher.write(options.source.as_bytes());
@@ -222,17 +245,41 @@ impl LocalIdentRenderCache {
     Self {
       compiled_template,
       file_replacements,
+      relative_resource_for_hash,
       content_hash,
-      module_id: PathData::prepare_id(CSS_MODULE_ID_PLACEHOLDER),
+      module_id,
+      needs_deferred_module_id,
       chunk_name,
       folder,
     }
   }
 }
 
+fn local_ident_source_resource<'a>(
+  resource_data: &'a ResourceData,
+  match_resource: Option<&'a ResourceData>,
+) -> &'a str {
+  if let Some(match_resource) = match_resource {
+    // Align with css-loader / webpack: keep `matchResource` verbatim so inline
+    // `!=!` virtual modules (e.g. vue-loader / astroturf) do not collide.
+    return match_resource.resource();
+  }
+  if resource_data.get_scheme().is_none()
+    && let Some(path) = resource_data.path()
+    && !path.as_str().is_empty()
+  {
+    // Use `resourcePath` without query/fragment so delivery-only queries
+    // (e.g. `?inline`) and multi-export-type imports share class names.
+    return path.as_str();
+  }
+  // Keep scheme URIs (e.g. `data:`) and query-only virtual modules verbatim.
+  resource_data.resource()
+}
+
 #[derive(Debug, Clone)]
 pub struct LocalIdentOptions<'a> {
   relative_resource: String,
+  source_resource: Option<&'a str>,
   source: Arc<str>,
   /// With `[local]` in the template, `[hash]` shares one digest across local names.
   hash_without_local: OnceCell<RspackHashDigest>,
@@ -247,15 +294,18 @@ pub struct LocalIdentOptions<'a> {
 }
 
 impl<'a> LocalIdentOptions<'a> {
-  pub fn new(
-    resource_data: &ResourceData,
-    source: Arc<str>,
-    compiler_options: &'a CompilerOptions,
-    generator_options: &'a CssModuleGeneratorOptions,
-  ) -> Self {
+  pub fn new(parse_context: &ParseContext<'a>, source: Arc<str>) -> Self {
+    let resource_data = parse_context.resource_data;
+    let match_resource = parse_context.module_match_resource;
+    let compiler_options = parse_context.compiler_options;
+    let generator_options = css_generator_options(parse_context.module_generator_options);
+    let effective_resource = parse_context.effective_resource_data();
     // The shared identifier utility also normalizes Windows path separators.
     let relative_resource =
-      make_paths_relative(&compiler_options.context, resource_data.resource());
+      make_paths_relative(&compiler_options.context, effective_resource.resource());
+    let source_resource = local_ident_source_resource(resource_data, match_resource);
+    let source_resource =
+      (source_resource != effective_resource.resource()).then_some(source_resource);
 
     let local_ident_name = generator_options
       .local_ident_name
@@ -277,6 +327,7 @@ impl<'a> LocalIdentOptions<'a> {
 
     Self {
       relative_resource,
+      source_resource,
       source,
       hash_without_local: OnceCell::new(),
       render_cache: OnceCell::new(),
@@ -289,14 +340,14 @@ impl<'a> LocalIdentOptions<'a> {
     }
   }
 
-  fn hash_ident(&self, local: Option<&str>) -> RspackHashDigest {
+  fn hash_ident(&self, relative_resource: &str, local: Option<&str>) -> RspackHashDigest {
     let output = &self.compiler_options.output;
     let mut hasher =
       RspackHasher::with_salt(&self.local_ident_hash_function, self.local_ident_hash_salt);
     if !output.unique_name.is_empty() {
       hasher.write(output.unique_name.as_bytes());
     }
-    hasher.write(self.relative_resource.as_bytes());
+    hasher.write(relative_resource.as_bytes());
     if let Some(local) = local {
       hasher.write(local.as_bytes());
     }
@@ -311,16 +362,20 @@ impl<'a> LocalIdentOptions<'a> {
     let has_local = cache.has_local_placeholder();
     let has_hash = cache.has_hash_placeholder();
     let has_full_hash = cache.has_full_hash_placeholder();
+    let hash_relative_resource = cache
+      .relative_resource_for_hash
+      .as_deref()
+      .unwrap_or(&self.relative_resource);
     // `[fullhash]` always includes the local name, even with `[local]` in the template.
-    let local_hash =
-      (has_full_hash || (has_hash && !has_local)).then(|| self.hash_ident(Some(local)));
+    let local_hash = (has_full_hash || (has_hash && !has_local))
+      .then(|| self.hash_ident(hash_relative_resource, Some(local)));
     let local_ident_hash = local_hash.as_ref().map_or("", |hash| {
       hash.rendered(self.local_ident_hash_digest_length)
     });
     let hash = if has_hash && has_local {
       self
         .hash_without_local
-        .get_or_init(|| self.hash_ident(None))
+        .get_or_init(|| self.hash_ident(hash_relative_resource, None))
         .rendered(self.local_ident_hash_digest_length)
     } else {
       local_ident_hash
@@ -353,72 +408,63 @@ impl<'a> LocalIdentOptions<'a> {
   }
 }
 
-pub fn replace_css_module_id_placeholder<'a>(
+pub(crate) fn replace_css_module_id_placeholder<'a, 'id>(
   local_ident: &'a str,
-  compilation: &Compilation,
-  module: &dyn Module,
+  get_prepared_module_id: impl FnOnce() -> &'id str,
 ) -> Cow<'a, str> {
-  if let Some(custom_property_ident) = local_ident.strip_prefix("--") {
-    return match replace_css_module_id_placeholder(custom_property_ident, compilation, module) {
-      Cow::Borrowed(_) => Cow::Borrowed(local_ident),
-      Cow::Owned(replaced) => Cow::Owned(format!("--{replaced}")),
+  let mut prefix_len = 0;
+  while local_ident[prefix_len..].starts_with("--") {
+    prefix_len += 2;
+  }
+  let body = &local_ident[prefix_len..];
+  let replaced =
+    CSS_MODULE_ID_MATCHER.replace_with(body, || Cow::Borrowed(get_prepared_module_id()));
+  let Cow::Owned(replaced) = replaced else {
+    return Cow::Borrowed(local_ident);
+  };
+  let normalized = LEADING_DIGIT_REGEX.replace(&replaced, "_${1}");
+  if prefix_len == 0 {
+    return match normalized {
+      Cow::Borrowed(_) => Cow::Owned(replaced),
+      Cow::Owned(normalized) => Cow::Owned(normalized),
     };
   }
-
-  let local_ident = CSS_MODULE_ID_MATCHER.replace_with(local_ident, || {
-    let module_id = css_module_id_for_local_ident(compilation, module);
-    Cow::Owned(prepare_css_module_id(&module_id).into_owned())
-  });
-  let Cow::Owned(local_ident) = local_ident else {
-    return local_ident;
-  };
-  Cow::Owned(
-    LEADING_DIGIT_REGEX
-      .replace(&local_ident, "_${1}")
-      .into_owned(),
-  )
+  let mut result = String::with_capacity(prefix_len + normalized.len());
+  result.push_str(&local_ident[..prefix_len]);
+  result.push_str(&normalized);
+  Cow::Owned(result)
 }
 
-fn css_module_id_for_local_ident(compilation: &Compilation, module: &dyn Module) -> String {
-  let module_id = ChunkGraph::get_module_id(&compilation.module_ids_artifact, module.identifier())
-    .expect("css module should have module id when rendering local ident");
-  let module_id = module_id.as_str();
+pub(crate) fn prepared_css_module_id_for_local_ident(
+  compilation: &Compilation,
+  module: &dyn Module,
+) -> String {
+  let module_id = css_module_id_for_local_ident(compilation, module);
+  prepare_css_module_id(&module_id).into_owned()
+}
 
-  let needs_stable_long_id = module
-    .build_info()
-    .css
-    .as_deref()
-    .is_some_and(|css_build_info| css_build_info.has_render_conditions());
-  if !needs_stable_long_id {
-    return module_id.to_string();
+fn css_module_id_for_local_ident<'a>(
+  compilation: &'a Compilation,
+  module: &dyn Module,
+) -> Cow<'a, str> {
+  if compilation.options.optimization.module_ids.is_named()
+    && let Some(normal_module) = module.downcast_ref::<NormalModule>()
+  {
+    let source_resource = local_ident_source_resource(
+      normal_module.resource_resolved_data(),
+      normal_module.match_resource(),
+    );
+    return Cow::Owned(make_paths_relative(
+      &compilation.options.context,
+      source_resource,
+    ));
   }
 
-  let module_id = module_id.split('?').next().unwrap_or(module_id);
-  let full_name = module
-    .as_normal_module()
-    .and_then(|module| {
-      module
-        .resource_resolved_data()
-        .path()
-        .map(|path| path.as_str())
-    })
-    .unwrap_or_else(|| module.identifier().as_str());
-  let full_name = make_paths_relative(&compilation.options.context, full_name);
-  let hash = get_css_module_id_hash(full_name, 4);
-  let mut stable_id = String::with_capacity(module_id.len() + 1 + hash.len());
-  stable_id.push_str(module_id);
-  stable_id.push('?');
-  stable_id.push_str(&hash);
-  stable_id
-}
-
-fn get_css_module_id_hash(value: impl Hash, length: usize) -> String {
-  let mut hasher = FxHasher::default();
-  value.hash(&mut hasher);
-  let hash = hasher.finish();
-  let mut hash = format!("{hash:x}");
-  hash.truncate(length);
-  hash
+  Cow::Borrowed(
+    ChunkGraph::get_module_id(&compilation.module_ids_artifact, module.identifier())
+      .expect("css module should have module id when rendering local ident")
+      .as_str(),
+  )
 }
 
 static PREPARE_CSS_MODULE_ID_START_REGEX: LazyLock<Regex> =

@@ -128,7 +128,7 @@ pub async fn update_module_graph(
     let module_graph = artifact.get_module_graph();
     for id in artifact.affected_modules.active() {
       if let Some(module) = module_graph.module_by_identifier(id) {
-        module.freeze_build_meta();
+        module.build_result().freeze_build_meta();
       }
     }
     if !revoked_modules.is_empty() {

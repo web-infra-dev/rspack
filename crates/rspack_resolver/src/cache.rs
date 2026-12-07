@@ -233,7 +233,16 @@ impl CachedPathImpl {
     }
     *self
       .meta
-      .get_or_init(|| async { fs.metadata(self.path.as_std_path()).await.ok() })
+      .get_or_init(|| async {
+        let symlink_meta = fs.symlink_metadata(self.path.as_std_path()).await.ok()?;
+        if symlink_meta.is_symlink {
+          let mut target_meta = fs.metadata(self.path.as_std_path()).await.ok()?;
+          target_meta.is_symlink = true;
+          Some(target_meta)
+        } else {
+          Some(symlink_meta)
+        }
+      })
       .await
   }
 
@@ -274,11 +283,14 @@ impl CachedPathImpl {
       self
         .canonicalized
         .get_or_try_init(|| async move {
-          if fs
-            .symlink_metadata(self.path.as_std_path())
-            .await
-            .is_ok_and(|m| m.is_symlink)
-          {
+          let is_symlink = match self.meta(fs).await {
+            Some(m) => m.is_symlink,
+            None => fs
+              .symlink_metadata(self.path.as_std_path())
+              .await
+              .is_ok_and(|m| m.is_symlink),
+          };
+          if is_symlink {
             return fs
               .canonicalize(self.path.as_std_path())
               .await

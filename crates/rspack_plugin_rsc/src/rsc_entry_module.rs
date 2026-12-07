@@ -6,21 +6,21 @@ use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{AsCacheable, AsMap, AsVec},
 };
-use rspack_collections::{Identifiable, Identifier};
+use rspack_collections::Identifier;
 use rspack_core::{
-  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, BuildInfo, BuildMeta,
-  BuildMetaExportsType, CodeGenerationResultBuilder, Compilation, Context, DependenciesBlock,
-  DependenciesBlockData, DependencyRange, FactoryMetaStore, FreezeLock, ImportPhase,
-  LibIdentOptions, Module, ModuleCodeGenerationContext, ModuleGraph, ModuleIdentifier, ModuleLayer,
-  ModuleType, NeedBuildContext, ReferencedSpecifier, RuntimeSpec, SourceType, contextify,
-  impl_module_meta_info, impl_source_map_config, module_update_hash,
-  rspack_sources::{BoxSource, RawStringSource, SourceExt},
+  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, BuildMeta, BuildMetaExportsType,
+  CodeGenerationResultBuilder, Compilation, Context, DependenciesBlockData, DependencyRange,
+  FactoryMetaStore, ImportPhase, LibIdentOptions, Module, ModuleBuildResultState,
+  ModuleCodeGenerationContext, ModuleGraph, ModuleIdentifier, ModuleLayer, ModuleType,
+  NeedBuildContext, ReferencedSpecifier, RuntimeSpec, SourceType, contextify, impl_module_state,
+  module_update_hash,
+  rspack_sources::{RawStringSource, SourceExt},
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHashDigest, RspackHasher};
 use rspack_intern::{Atom, IndexAtomSet};
 use rspack_plugin_javascript::dependency::ImportEagerDependency;
-use rspack_util::{fx_hash::FxIndexSet, source_map::SourceMapKind};
+use rspack_util::fx_hash::FxIndexSet;
 
 use crate::{
   client_reference_dependency::ClientReferenceDependency,
@@ -28,11 +28,9 @@ use crate::{
   plugin_state::{ClientModuleImport, ClientModulesByServerEntry, CssImportsByServerEntry},
 };
 
-#[impl_source_map_config]
 #[cacheable]
 #[derive(Debug)]
 pub struct RscEntryModule {
-  dependencies_block: DependenciesBlockData,
   identifier: ModuleIdentifier,
   lib_ident: String,
   client_modules: Vec<ClientModuleImport>,
@@ -45,8 +43,7 @@ pub struct RscEntryModule {
   /// When true, client modules are loaded eagerly (not as code-split points).
   is_server_side_rendering: bool,
   factory_meta: FactoryMetaStore,
-  build_info: FreezeLock<BuildInfo>,
-  build_meta: FreezeLock<BuildMeta>,
+  build_result: ModuleBuildResultState,
   layer: Option<ModuleLayer>,
 }
 
@@ -74,8 +71,16 @@ impl RscEntryModule {
       None
     };
 
+    let mut build_result = ModuleBuildResultState::default();
+    let result = build_result.get_mut();
+    let build_info = result.build_info_mut();
+    build_info.strict = true;
+    build_info.top_level_declarations = Some(Default::default());
+    result.build_meta = BuildMeta::default()
+      .with_exports_type(BuildMetaExportsType::Namespace)
+      .into();
+
     Self {
-      dependencies_block: Default::default(),
       identifier,
       lib_ident,
       client_modules,
@@ -85,16 +90,7 @@ impl RscEntryModule {
       name,
       is_server_side_rendering,
       factory_meta: Default::default(),
-      build_info: BuildInfo {
-        strict: true,
-        top_level_declarations: Some(Default::default()),
-        ..Default::default()
-      }
-      .into(),
-      build_meta: BuildMeta::default()
-        .with_exports_type(BuildMetaExportsType::Namespace)
-        .into(),
-      source_map_kind: SourceMapKind::empty(),
+      build_result,
       layer,
     }
   }
@@ -185,26 +181,14 @@ impl RscEntryModule {
   }
 }
 
-impl Identifiable for RscEntryModule {
-  fn identifier(&self) -> Identifier {
-    self.identifier
-  }
-}
-
-impl DependenciesBlock for RscEntryModule {
-  fn dependencies_block(&self) -> &DependenciesBlockData {
-    &self.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    &mut self.dependencies_block
-  }
-}
-
 #[cacheable_dyn]
 #[async_trait]
 impl Module for RscEntryModule {
-  impl_module_meta_info!();
+  impl_module_state!();
+
+  fn identifier(&self) -> Identifier {
+    self.identifier
+  }
 
   fn size(&self, _source_type: Option<&SourceType>) -> f64 {
     42.0
@@ -216,10 +200,6 @@ impl Module for RscEntryModule {
 
   fn source_types(&self, _module_graph: &ModuleGraph) -> &[SourceType] {
     &[SourceType::JavaScript]
-  }
-
-  fn source(&self) -> Option<&BoxSource> {
-    None
   }
 
   fn readable_identifier(&self, _context: &Context) -> Cow<'_, str> {
@@ -234,9 +214,9 @@ impl Module for RscEntryModule {
     self.layer.as_ref()
   }
 
-  async fn need_build(&self, _context: &NeedBuildContext<'_>) -> Result<bool> {
+  async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {
     // The identifier includes all inputs used to build this generated entry.
-    Ok(self.build_meta.frozen().is_none())
+    Ok(context.force_build)
   }
 
   async fn build(
@@ -244,7 +224,7 @@ impl Module for RscEntryModule {
     _build_context: Arc<BuildContext>,
     _: Option<&Compilation>,
   ) -> Result<BoxModule> {
-    if self.is_server_side_rendering {
+    let (dependencies, blocks) = if self.is_server_side_rendering {
       // Eager: no code-split points; use ImportEagerDependency (CSS filtering done at call site).
       let all_client_modules = self.all_client_modules();
       let mut dependencies: Vec<BoxDependency> = Vec::with_capacity(all_client_modules.len());
@@ -261,10 +241,7 @@ impl Module for RscEntryModule {
         }
         dependencies.push(BoxDependency::new(dep));
       }
-      Ok(
-        BoxModule::new(self)
-          .with_dependencies(dependencies.into_iter().map(Into::into).collect(), vec![]),
-      )
+      (dependencies, vec![])
     } else {
       // Non-eager: code-split points; use AsyncDependenciesBlock + ClientReferenceDependency.
       let mut blocks = Vec::with_capacity(
@@ -352,11 +329,12 @@ impl Module for RscEntryModule {
         blocks.push(Box::new(block));
       }
 
-      Ok(BoxModule::new(self).with_dependencies(
-        dependencies.into_iter().map(Into::into).collect(),
-        blocks.into_iter().map(Into::into).collect(),
-      ))
-    }
+      (dependencies, blocks)
+    };
+
+    self.build_result.get_mut().dependencies_block =
+      DependenciesBlockData::new(dependencies, blocks);
+    Ok(BoxModule::new(self))
   }
 
   // RscEntryModule is the bridge injected by the Server Compiler into the

@@ -40,23 +40,18 @@ impl Task<TaskContext> for BuildTask {
     let plugin_driver = build_context.plugin_driver.clone();
 
     if let Some(module_build_cache) = &module_build_cache
-      && let Some(cached_module) = module_build_cache
-        .restore(
-          &module,
-          &build_context.file_system_info,
-          &build_context.value_cache_versions,
-          force_build,
-        )
+      && module_build_cache
+        .restore(&mut module, &build_context, force_build)
         .await?
     {
       return Ok(vec![Box::new(BuildResultTask {
-        build_result: ModuleBuildResult::Cached(cached_module),
+        build_result: BuildTaskResult::Cached(module.finish()),
         plugin_driver,
         forwarded_ids,
       })]);
     }
 
-    let build_start_time = module_build_cache.as_ref().map(|_| current_time());
+    let pending_cache = module_build_cache.map(|cache| (cache, current_time()));
 
     plugin_driver
       .compilation_hooks
@@ -70,14 +65,12 @@ impl Task<TaskContext> for BuildTask {
 
     let result = module.build(build_context, None).await?;
 
-    if let (Some(module_build_cache), Some(build_start_time)) =
-      (module_build_cache, build_start_time)
-    {
+    if let Some((module_build_cache, build_start_time)) = pending_cache {
       module_build_cache.mark_pending(result.identifier(), build_start_time);
     }
 
     Ok(vec![Box::new(BuildResultTask {
-      build_result: ModuleBuildResult::Built(result),
+      build_result: BuildTaskResult::Built(result),
       plugin_driver,
       forwarded_ids,
     })])
@@ -85,14 +78,14 @@ impl Task<TaskContext> for BuildTask {
 }
 
 #[derive(Debug)]
-pub(super) enum ModuleBuildResult {
+pub(super) enum BuildTaskResult {
   Built(BoxModule),
   Cached(ModuleRef),
 }
 
 #[derive(Debug)]
 pub(super) struct BuildResultTask {
-  pub build_result: ModuleBuildResult,
+  pub build_result: BuildTaskResult,
   pub plugin_driver: SharedPluginDriver,
   pub forwarded_ids: ForwardedIdSet,
 }
@@ -109,7 +102,7 @@ impl Task<TaskContext> for BuildResultTask {
       mut forwarded_ids,
     } = *self;
     let module = match build_result {
-      ModuleBuildResult::Built(mut module) => {
+      BuildTaskResult::Built(mut module) => {
         plugin_driver
           .compilation_hooks
           .succeed_module
@@ -119,9 +112,9 @@ impl Task<TaskContext> for BuildResultTask {
             &mut module,
           )
           .await?;
-        ModuleRef::from(module)
+        module.finish()
       }
-      ModuleBuildResult::Cached(module) => {
+      BuildTaskResult::Cached(module) => {
         plugin_driver
           .compilation_hooks
           .still_valid_module

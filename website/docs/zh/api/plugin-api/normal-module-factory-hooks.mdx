@@ -189,6 +189,10 @@ compiler.hooks.compilation.tap(
 );
 ```
 
+有包信息时，`createData.resourceResolveData.descriptionFileData` 通过 Proxy 按需提供数据。读取 `data.name` 只会转换 `name` 字段。如果字段是对象或数组，首次读取时会一并转换其内容，同一份快照会复用这个值。`NormalModule.resourceResolveData.descriptionFileData` 的行为相同。
+
+只需要字段名时，可以使用 `Reflect.ownKeys(data)`。`Object.keys(data)` 还会查询属性描述符，因此也会读取字段值。在 Node.js 中，用 `console.log(data)` 或 `console.dir(data)` 打印快照会读取其余字段的值。调用 `structuredClone` 或向 Worker 发送快照前，先用展开语法得到普通对象，例如 `worker.postMessage({ ...data })`。
+
 ## `resolveForScheme`
 
 `HookMap<AsyncSeriesBailHook<[ResourceDataWithData], true | void>>`

@@ -7,15 +7,15 @@ use std::{
 
 use rayon::prelude::*;
 use rspack_collections::{
-  Identifiable, IdentifierDashMap, IdentifierIndexSet, IdentifierMap, IdentifierSet, SsoHashSet,
+  IdentifierDashMap, IdentifierIndexSet, IdentifierMap, IdentifierSet, SsoHashSet,
 };
 use rspack_core::{
-  BoxModule, ChunkUkey, Compilation, CompilationOptimizeChunkModules, ConstDependency, Dependency,
-  DependencyId, DependencyType, ExportInfoData, ExportMode, ExportProvided, ExportsInfoArtifact,
-  GetTargetResult, ImportPhase, LibIdentOptions, Logger, ModuleGraph, ModuleGraphCacheArtifact,
-  ModuleGraphConnection, ModuleGraphConnectionId, ModuleGraphModule, ModuleIdentifier,
-  OptimizationBailoutItem, Plugin, RuntimeCondition, RuntimeSpec, RuntimeSpecMap,
-  SideEffectsStateArtifact, SourceType,
+  BoxModule, ChunkUkey, Compilation, CompilationOptimizeChunkModules, ConstDependency,
+  DependenciesBlock, Dependency, DependencyId, DependencyType, ExportInfoData, ExportMode,
+  ExportProvided, ExportsInfoArtifact, GetTargetResult, ImportPhase, LibIdentOptions, Logger,
+  ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleGraphConnectionId,
+  ModuleGraphModule, ModuleIdentifier, NormalModule, OptimizationBailoutItem, Plugin,
+  RuntimeCondition, RuntimeSpec, RuntimeSpecMap, SideEffectsStateArtifact, SourceType,
   concatenated_module::{
     ConcatenatedInnerModule, ConcatenatedModule, RootModuleContext, is_esm_dep_like,
   },
@@ -107,14 +107,14 @@ fn get_unknown_empty_commonjs_candidates(
       // Replacements can inject unwalked factory bindings, e.g. DefinePlugin injecting `exports`.
       // Empty replacements only remove source, including the original strict directive.
       if module
-        .get_presentational_dependencies()
-        .is_some_and(|dependencies| {
-          dependencies.iter().any(|dependency| {
-            dependency
-              .as_any()
-              .downcast_ref::<ConstDependency>()
-              .is_some_and(|dependency| !dependency.content.is_empty())
-          })
+        .build_result()
+        .presentational_dependencies
+        .iter()
+        .any(|dependency| {
+          dependency
+            .as_any()
+            .downcast_ref::<ConstDependency>()
+            .is_some_and(|dependency| !dependency.content.is_empty())
         })
       {
         return None;
@@ -1099,7 +1099,7 @@ impl ModuleConcatenationPlugin {
 
         // Custom generators retain their own bailout checks; this exception belongs to JS only.
         let bailout = if can_concatenate_unknown_empty_commonjs
-          && let Some(generator) = m.as_normal_module().and_then(|module| {
+          && let Some(generator) = m.downcast_ref::<NormalModule>().and_then(|module| {
             module
               .parser_and_generator()
               .as_any()
@@ -1939,12 +1939,6 @@ async fn create_concatenated_module(
       .map(|id| id.to_string()),
     layer: root_module.get_layer().cloned(),
     resolve_options: root_module.get_resolve_options(&compilation.options.module),
-    code_generation_dependencies: root_module
-      .get_code_generation_dependencies()
-      .map(|deps| deps.to_vec()),
-    presentational_dependencies: root_module
-      .get_presentational_dependencies()
-      .map(|deps| deps.to_vec()),
     context: Some(compilation.options.context.clone()),
     side_effect_connection_state: root_module.get_side_effects_connection_state(
       module_graph,
@@ -1956,9 +1950,6 @@ async fn create_concatenated_module(
       &mut IdentifierMap::default(),
     ),
     factory_meta: root_module.factory_meta().into(),
-    build_meta: root_module.freeze_build_meta().clone().into(),
-    module_argument: root_module.get_module_argument(),
-    exports_argument: root_module.get_exports_argument(),
   };
   let modules = modules_set
     .iter()
@@ -2181,7 +2172,7 @@ fn add_concatenated_module(
     chunk_graph.replace_module(&root_module_id, &new_module.identifier());
   }
 
-  module_graph.add_module(new_module);
+  module_graph.add_module(new_module.finish());
   compilation.build_chunk_graph_artifact.chunk_graph = chunk_graph;
 }
 

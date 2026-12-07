@@ -265,21 +265,15 @@ async fn finish_modules(
   exports_info_artifact: &mut ExportsInfoArtifact,
   side_effects_state_artifact: &mut SideEffectsStateArtifact,
 ) -> Result<()> {
-  let modules: IdentifierSet = compilation
-    .get_module_graph()
-    .modules()
-    .map(|(id, _)| *id)
-    .collect();
+  side_effects_state_artifact.clear();
+  if !self.analyze_side_effects_free {
+    return Ok(());
+  }
 
   let module_graph = compilation.get_module_graph();
-  let mut deferred_side_effect_states = Vec::new();
-  for module_identifier in &modules {
-    let Some(module) = module_graph.module_by_identifier(module_identifier) else {
-      continue;
-    };
-
+  for (module_identifier, module) in module_graph.modules() {
     let build_info = module.build_info();
-    if !self.analyze_side_effects_free || build_info.deferred_pure_checks.is_empty() {
+    if build_info.deferred_pure_checks.is_empty() {
       continue;
     }
 
@@ -299,19 +293,10 @@ async fn finish_modules(
           )
         });
 
-    deferred_side_effect_states.push((
-      *module_identifier,
-      baseline_side_effect_free && !has_impure_deferred_check,
-      has_impure_deferred_check,
-    ));
-  }
-
-  side_effects_state_artifact.clear();
-  for (module_id, side_effect_free, has_impure_deferred_check) in deferred_side_effect_states {
     side_effects_state_artifact.insert(
-      module_id,
+      *module_identifier,
       SideEffectsState {
-        side_effect_free,
+        side_effect_free: baseline_side_effect_free && !has_impure_deferred_check,
         optimization_bailouts_to_add: if has_impure_deferred_check {
           vec![OptimizationBailoutItem::Message(String::from(
             CALL_WITH_SIDE_EFFECTS_BAILOUT,

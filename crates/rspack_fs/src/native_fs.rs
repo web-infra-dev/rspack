@@ -210,6 +210,24 @@ impl ReadableFileSystem for NativeFileSystem {
   }
   #[instrument(skip(self), level = "debug")]
   async fn symlink_metadata(&self, path: &Utf8Path) -> Result<FileMetadata> {
+    if self.options.pnp {
+      let path = path.as_std_path();
+      return match VPath::from(path)? {
+        VPath::Zip(info) => self
+          .pnp_lru
+          .file_type(info.physical_base_path(), info.zip_path)
+          .map(FileMetadata::from)
+          .to_fs_result(),
+        VPath::Virtual(info) => {
+          let meta = fs::symlink_metadata(info.physical_base_path())?;
+          FileMetadata::try_from(meta)
+        }
+        VPath::Native(path) => {
+          let meta = fs::symlink_metadata(path)?;
+          FileMetadata::try_from(meta)
+        }
+      };
+    }
     let meta = fs::symlink_metadata(path)?;
     meta.try_into()
   }

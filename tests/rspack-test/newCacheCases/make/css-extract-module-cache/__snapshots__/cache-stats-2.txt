@@ -7,8 +7,8 @@
       "stores": 2
     },
     "|Compilation/modules": {
-      "hits": 6,
-      "misses": 0,
+      "hits": 5,
+      "misses": 1,
       "reused": 4,
       "stores": 2
     },

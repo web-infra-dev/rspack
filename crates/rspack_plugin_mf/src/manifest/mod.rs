@@ -22,8 +22,8 @@ pub use options::{
 };
 use rspack_collections::IdentifierSet;
 use rspack_core::{
-  Compilation, CompilationAsset, CompilationProcessAssets, ModuleIdentifier, ModuleType, Plugin,
-  PublicPath,
+  Compilation, CompilationAsset, CompilationProcessAssets, DependenciesBlock, ModuleIdentifier,
+  ModuleType, Plugin, PublicPath,
   rspack_sources::{RawStringSource, SourceExt},
 };
 use rspack_error::Result;

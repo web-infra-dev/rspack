@@ -566,8 +566,7 @@ impl ModuleGraph {
     }
   }
 
-  pub fn add_module(&mut self, module: impl Into<ModuleRef>) {
-    let module = module.into();
+  pub fn add_module(&mut self, module: ModuleRef) {
     self.inner.modules.insert(module.identifier(), module);
   }
 
