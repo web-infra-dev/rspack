@@ -768,75 +768,19 @@ impl Chunk {
     // SAFETY: module identifier is unique
     modules.sort_unstable_by_key(|m| m.as_str());
 
-    let mut buf = [std::mem::MaybeUninit::<u8>::uninit(); 512];
-    let mut buf_len = 0usize;
-    for module_identifier in modules {
-      if let Some(hash) = compilation
-        .code_generation_results
-        .get_hash(&module_identifier, Some(&self.runtime))
-      {
-        let digest = hash.encoded().as_bytes();
-        let module_id = ChunkGraph::get_module_id(module_ids, module_identifier);
-        let needed = digest.len() + if module_id.is_some() { 8 } else { 0 };
-        if buf_len + needed > buf.len() {
-          if buf_len > 0 {
-            // SAFETY: `buf[..buf_len]` was initialized before advancing `buf_len`.
-            let initialized =
-              unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), buf_len) };
-            hasher.write(initialized);
-            buf_len = 0;
-          }
-          if needed > buf.len() {
-            hasher.write(digest);
-            if let Some(module_id) = module_id {
-              hasher.write(&module_id.precomputed_hash().to_le_bytes());
-            }
-            continue;
-          }
-        }
-        // SAFETY: `buf_len + needed <= buf.len()` is guaranteed by the flush check above,
-        // and `digest` does not overlap with the stack-allocated `buf`.
-        unsafe {
-          let dst = buf.as_mut_ptr().add(buf_len).cast::<u8>();
-          match digest.len() {
-            16 => {
-              dst
-                .cast::<u128>()
-                .write_unaligned(digest.as_ptr().cast::<u128>().read_unaligned());
-            }
-            32 => {
-              let src = digest.as_ptr().cast::<u128>();
-              let dst128 = dst.cast::<u128>();
-              dst128.write_unaligned(src.read_unaligned());
-              dst128.add(1).write_unaligned(src.add(1).read_unaligned());
-            }
-            64 => {
-              let src = digest.as_ptr().cast::<u128>();
-              let dst128 = dst.cast::<u128>();
-              dst128.write_unaligned(src.read_unaligned());
-              dst128.add(1).write_unaligned(src.add(1).read_unaligned());
-              dst128.add(2).write_unaligned(src.add(2).read_unaligned());
-              dst128.add(3).write_unaligned(src.add(3).read_unaligned());
-            }
-            len => std::ptr::copy_nonoverlapping(digest.as_ptr(), dst, len),
-          }
-          buf_len += digest.len();
-          if let Some(module_id) = module_id {
-            buf
-              .as_mut_ptr()
-              .add(buf_len)
-              .cast::<[u8; 8]>()
-              .write(module_id.precomputed_hash().to_le_bytes());
-            buf_len += 8;
+    hasher.with_buffered_writer(|writer| {
+      for module_identifier in modules {
+        if let Some(hash) = compilation
+          .code_generation_results
+          .get_hash(&module_identifier, Some(&self.runtime))
+        {
+          writer.write(hash.encoded().as_bytes());
+          if let Some(module_id) = ChunkGraph::get_module_id(module_ids, module_identifier) {
+            writer.write(&module_id.precomputed_hash().to_le_bytes());
           }
         }
       }
-    }
-    if buf_len > 0 {
-      // SAFETY: `buf[..buf_len]` was initialized before advancing `buf_len`.
-      let initialized = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), buf_len) };
-      hasher.write(initialized);
-    }
+    });
 
     if !runtime_modules.is_empty() {
       for (runtime_module_identifier, _) in

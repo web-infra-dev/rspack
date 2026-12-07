@@ -1,6 +1,8 @@
 use std::{
   fmt,
   hash::{Hash, Hasher},
+  mem::MaybeUninit,
+  ptr, slice,
   sync::Arc,
 };
 
@@ -262,6 +264,16 @@ impl RspackHasher {
     }
   }
 
+  /// Runs `f` with a stack-buffered writer that batches small writes into `self`.
+  #[inline]
+  pub fn with_buffered_writer<R>(
+    &mut self,
+    f: impl FnOnce(&mut BufferedRspackHasher<'_>) -> R,
+  ) -> R {
+    let mut writer = BufferedRspackHasher::new(self);
+    f(&mut writer)
+  }
+
   pub(crate) fn new_xxh3() -> Self {
     Self::Xxh3(Box::default())
   }
@@ -334,6 +346,116 @@ impl Hasher for RspackHasher {
       RspackHasher::Xxh3(hasher) => hasher.update(bytes),
       RspackHasher::MD4(hasher) => hasher.update(bytes),
       RspackHasher::SHA256(hasher) => hasher.update(bytes),
+    }
+  }
+}
+
+const BUFFERED_HASHER_CAPACITY: usize = 512;
+
+/// Scoped stack-buffered writer for batching small writes into a [`RspackHasher`].
+///
+/// Buffered bytes are automatically flushed when the buffer fills or when the writer is dropped.
+pub struct BufferedRspackHasher<'a> {
+  hasher: &'a mut RspackHasher,
+  buf: [MaybeUninit<u8>; BUFFERED_HASHER_CAPACITY],
+  len: usize,
+}
+
+impl fmt::Debug for BufferedRspackHasher<'_> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("BufferedRspackHasher")
+      .field("hasher", &self.hasher)
+      .field("buffered_len", &self.len)
+      .finish()
+  }
+}
+
+impl<'a> BufferedRspackHasher<'a> {
+  #[inline]
+  fn new(hasher: &'a mut RspackHasher) -> Self {
+    Self {
+      hasher,
+      buf: [MaybeUninit::uninit(); BUFFERED_HASHER_CAPACITY],
+      len: 0,
+    }
+  }
+
+  /// Buffers `bytes`, flushing to the underlying hasher only when capacity is exceeded.
+  #[inline]
+  pub fn write(&mut self, bytes: &[u8]) {
+    if bytes.is_empty() {
+      return;
+    }
+    if bytes.len() > self.buf.len() - self.len {
+      self.flush();
+      if bytes.len() > self.buf.len() {
+        self.hasher.write(bytes);
+        return;
+      }
+    }
+    // SAFETY: The flush/bypass checks above guarantee `self.len + bytes.len() <= self.buf.len()`,
+    // and `bytes` is a valid readable slice that cannot overlap with the stack-owned `self.buf`.
+    unsafe {
+      let dst = self.buf.as_mut_ptr().add(self.len).cast::<u8>();
+      copy_bytes_into_buffer(bytes.as_ptr(), dst, bytes.len());
+    }
+    self.len += bytes.len();
+  }
+
+  /// Flushes any buffered bytes into the underlying [`RspackHasher`].
+  #[inline]
+  pub fn flush(&mut self) {
+    if self.len > 0 {
+      // SAFETY: `self.buf[..self.len]` was initialized before advancing `self.len`.
+      let initialized = unsafe { slice::from_raw_parts(self.buf.as_ptr().cast::<u8>(), self.len) };
+      self.hasher.write(initialized);
+      self.len = 0;
+    }
+  }
+}
+
+impl Drop for BufferedRspackHasher<'_> {
+  #[inline]
+  fn drop(&mut self) {
+    self.flush();
+  }
+}
+
+/// Copies `len` non-overlapping bytes from `src` to `dst`, specializing common digest and u64 widths.
+///
+/// # Safety
+///
+/// Caller must ensure `src` is valid for reading `len` bytes, `dst` is valid for writing `len`
+/// bytes, and the two regions do not overlap.
+#[inline(always)]
+unsafe fn copy_bytes_into_buffer(src: *const u8, dst: *mut u8, len: usize) {
+  unsafe {
+    match len {
+      8 => {
+        dst
+          .cast::<u64>()
+          .write_unaligned(src.cast::<u64>().read_unaligned());
+      }
+      16 => {
+        dst
+          .cast::<u128>()
+          .write_unaligned(src.cast::<u128>().read_unaligned());
+      }
+      32 => {
+        let src = src.cast::<u128>();
+        let dst = dst.cast::<u128>();
+        dst.write_unaligned(src.read_unaligned());
+        dst.add(1).write_unaligned(src.add(1).read_unaligned());
+      }
+      64 => {
+        let src = src.cast::<u128>();
+        let dst = dst.cast::<u128>();
+        dst.write_unaligned(src.read_unaligned());
+        dst.add(1).write_unaligned(src.add(1).read_unaligned());
+        dst.add(2).write_unaligned(src.add(2).read_unaligned());
+        dst.add(3).write_unaligned(src.add(3).read_unaligned());
+      }
+      _ => ptr::copy_nonoverlapping(src, dst, len),
     }
   }
 }
