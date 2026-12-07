@@ -11,8 +11,8 @@ use ustr::Ustr;
 
 use crate::{
   ChunkGraph, ChunkGroupByUkey, ChunkGroupOrderKey, ChunkGroupUkey, ChunkHashesArtifact, ChunkUkey,
-  Compilation, EntryOptions, Filename, ModuleIdsArtifact, RenderManifestEntry, RuntimeSpec,
-  SourceType,
+  Compilation, EntryOptions, Filename, ModuleIdentifier, ModuleIdsArtifact, RenderManifestEntry,
+  RuntimeSpec, SourceType,
   chunk_graph_chunk::{ChunkId, IndexChunkIdMap},
   compare_chunk_group, sort_group_by_index,
 };
@@ -739,65 +739,124 @@ impl Chunk {
 
   pub fn update_hash(&self, hasher: &mut RspackHasher, compilation: &Compilation) {
     self.id().hash(hasher);
-    let runtime_modules = compilation
-      .build_chunk_graph_artifact
-      .chunk_graph
-      .get_chunk_runtime_modules_iterable(&self.ukey)
-      .copied()
-      .collect::<IdentifierSet>();
+    let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
+    let cgc = chunk_graph.expect_chunk_graph_chunk(&self.ukey);
+    let runtime_modules = cgc.runtime_modules();
 
     let module_ids: &ModuleIdsArtifact = &compilation.module_ids_artifact;
-    let modules = compilation
-      .build_chunk_graph_artifact
-      .chunk_graph
-      .get_ordered_chunk_modules_identifier(&self.ukey);
-    // 16-byte default codegen digest + 8-byte module_id precomputed hash.
-    let mut hashes = Vec::with_capacity(modules.len() * 24);
+    let mut modules: Vec<ModuleIdentifier> = Vec::with_capacity(cgc.modules().len());
+    if runtime_modules.is_empty() {
+      modules.extend(cgc.modules().iter().copied());
+    } else if runtime_modules.len() <= 16 {
+      modules.extend(
+        cgc
+          .modules()
+          .iter()
+          .copied()
+          .filter(|mid| !runtime_modules.contains(mid)),
+      );
+    } else {
+      let runtime_module_set: IdentifierSet = runtime_modules.iter().copied().collect();
+      modules.extend(
+        cgc
+          .modules()
+          .iter()
+          .copied()
+          .filter(|mid| !runtime_module_set.contains(mid)),
+      );
+    }
+    // SAFETY: module identifier is unique
+    modules.sort_unstable_by_key(|m| m.as_str());
+
+    let mut buf = [std::mem::MaybeUninit::<u8>::uninit(); 512];
+    let mut buf_len = 0usize;
     for module_identifier in modules {
-      if runtime_modules.contains(&module_identifier) {
-        continue;
-      }
       if let Some(hash) = compilation
         .code_generation_results
         .get_hash(&module_identifier, Some(&self.runtime))
       {
         let digest = hash.encoded().as_bytes();
-        if digest.len() == 16 {
-          // Fast path for default xxhash64 + hex digests
-          hashes.extend_from_slice(digest);
-        } else {
-          hashes.extend_from_slice(digest);
+        let module_id = ChunkGraph::get_module_id(module_ids, module_identifier);
+        let needed = digest.len() + if module_id.is_some() { 8 } else { 0 };
+        if buf_len + needed > buf.len() {
+          if buf_len > 0 {
+            // SAFETY: `buf[..buf_len]` was initialized before advancing `buf_len`.
+            let initialized =
+              unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), buf_len) };
+            hasher.write(initialized);
+            buf_len = 0;
+          }
+          if needed > buf.len() {
+            hasher.write(digest);
+            if let Some(module_id) = module_id {
+              hasher.write(&module_id.precomputed_hash().to_le_bytes());
+            }
+            continue;
+          }
         }
-        if let Some(module_id) = ChunkGraph::get_module_id(module_ids, module_identifier) {
-          hashes.extend_from_slice(&module_id.precomputed_hash().to_le_bytes());
+        // SAFETY: `buf_len + needed <= buf.len()` is guaranteed by the flush check above,
+        // and `digest` does not overlap with the stack-allocated `buf`.
+        unsafe {
+          let dst = buf.as_mut_ptr().add(buf_len).cast::<u8>();
+          match digest.len() {
+            16 => {
+              dst
+                .cast::<u128>()
+                .write_unaligned(digest.as_ptr().cast::<u128>().read_unaligned());
+            }
+            32 => {
+              let src = digest.as_ptr().cast::<u128>();
+              let dst128 = dst.cast::<u128>();
+              dst128.write_unaligned(src.read_unaligned());
+              dst128.add(1).write_unaligned(src.add(1).read_unaligned());
+            }
+            64 => {
+              let src = digest.as_ptr().cast::<u128>();
+              let dst128 = dst.cast::<u128>();
+              dst128.write_unaligned(src.read_unaligned());
+              dst128.add(1).write_unaligned(src.add(1).read_unaligned());
+              dst128.add(2).write_unaligned(src.add(2).read_unaligned());
+              dst128.add(3).write_unaligned(src.add(3).read_unaligned());
+            }
+            len => std::ptr::copy_nonoverlapping(digest.as_ptr(), dst, len),
+          }
+          buf_len += digest.len();
+          if let Some(module_id) = module_id {
+            buf
+              .as_mut_ptr()
+              .add(buf_len)
+              .cast::<[u8; 8]>()
+              .write(module_id.precomputed_hash().to_le_bytes());
+            buf_len += 8;
+          }
         }
       }
     }
-    hasher.write(&hashes);
+    if buf_len > 0 {
+      // SAFETY: `buf[..buf_len]` was initialized before advancing `buf_len`.
+      let initialized = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), buf_len) };
+      hasher.write(initialized);
+    }
 
-    for (runtime_module_identifier, _) in compilation
-      .build_chunk_graph_artifact
-      .chunk_graph
-      .get_chunk_runtime_modules_in_order(&self.ukey, compilation)
-    {
-      let hash = compilation
-        .runtime_modules_hash
-        .get(runtime_module_identifier)
-        .unwrap_or_else(|| {
-          panic!(
-            "Runtime module ({runtime_module_identifier}) should have hash result when updating chunk hash."
-          );
-        });
-      hash.hash(hasher);
+    if !runtime_modules.is_empty() {
+      for (runtime_module_identifier, _) in
+        chunk_graph.get_chunk_runtime_modules_in_order(&self.ukey, compilation)
+      {
+        let hash = compilation
+          .runtime_modules_hash
+          .get(runtime_module_identifier)
+          .unwrap_or_else(|| {
+            panic!(
+              "Runtime module ({runtime_module_identifier}) should have hash result when updating chunk hash."
+            );
+          });
+        hash.hash(hasher);
+      }
     }
 
     "entry".hash(hasher);
-    for (module, chunk_group) in compilation
-      .build_chunk_graph_artifact
-      .chunk_graph
-      .get_chunk_entry_modules_with_chunk_group_iterable(&self.ukey)
-    {
-      ChunkGraph::get_module_id(&compilation.module_ids_artifact, *module).hash(hasher);
+    for (module, chunk_group) in cgc.entry_modules() {
+      ChunkGraph::get_module_id(module_ids, *module).hash(hasher);
       if let Some(chunk_group) = compilation
         .build_chunk_graph_artifact
         .chunk_group_by_ukey
