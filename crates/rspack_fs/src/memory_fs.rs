@@ -242,7 +242,10 @@ impl WritableFileSystem for MemoryFileSystem {
     // create file
     let p = file.parent().expect("should have parent dir");
     if !self.contains_dir(p)? {
-      return Err(new_error("parent dir not exist"));
+      return Err(Error::new(
+        std::io::ErrorKind::NotFound,
+        "parent dir not exist",
+      ));
     }
 
     let mut files = self.files.lock().expect("should get lock");

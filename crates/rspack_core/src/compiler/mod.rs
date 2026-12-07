@@ -1,5 +1,8 @@
 mod rebuild;
-use std::sync::{Arc, atomic::AtomicU32};
+use std::{
+  io::ErrorKind,
+  sync::{Arc, atomic::AtomicU32},
+};
 
 use arc_swap::ArcSwapOption;
 use futures::future::join_all;
@@ -10,9 +13,9 @@ use rspack_hook::define_hook;
 use rspack_paths::{InternedPath, Utf8Path, Utf8PathBuf};
 use rspack_sources::BoxSource;
 use rspack_tasks::{CompilerContext, within_compiler_context};
-use rspack_util::{node_path::NodePath, tracing_preset::TRACING_BENCH_TARGET};
+use rspack_util::{fx_hash::FxDashMap, node_path::NodePath, tracing_preset::TRACING_BENCH_TARGET};
 use rustc_hash::FxHashMap as HashMap;
-use tokio::sync::Semaphore;
+use tokio::sync::{OnceCell, Semaphore};
 use tracing::instrument;
 
 pub use self::rebuild::CompilationRecords;
@@ -96,6 +99,8 @@ impl CompilerId {
 
 // bounds open file descriptors during emit, same limit as webpack's Compiler.emitAssets
 const EMIT_ASSETS_CONCURRENCY_LIMIT: usize = 15;
+
+type OutputDirectories = FxDashMap<Utf8PathBuf, Arc<OnceCell<()>>>;
 
 #[derive(Debug)]
 pub struct Compiler {
@@ -463,6 +468,7 @@ impl Compiler {
       .passes_enabled(IncrementalPasses::EMIT_ASSETS);
 
     let emit_limit = Arc::new(Semaphore::new(EMIT_ASSETS_CONCURRENCY_LIMIT));
+    let output_directories = OutputDirectories::default();
     let emit_results = rspack_parallel::scope(|token| {
       self
         .compilation
@@ -483,16 +489,20 @@ impl Compiler {
           }
 
           // SAFETY: await immediately and trust caller to poll future entirely
-          let s = unsafe { token.used((&self, filename, asset, output_path)) };
+          let s = unsafe { token.used((&self, filename, asset, output_path, &output_directories)) };
 
           let emit_limit = emit_limit.clone();
-          s.spawn(|(this, filename, asset, output_path)| async move {
-            let _permit = emit_limit
-              .acquire()
-              .await
-              .expect("emit limit semaphore should not be closed");
-            this.emit_asset(output_path, filename, asset).await
-          });
+          s.spawn(
+            |(this, filename, asset, output_path, output_directories)| async move {
+              let _permit = emit_limit
+                .acquire()
+                .await
+                .expect("emit limit semaphore should not be closed");
+              this
+                .emit_asset(output_path, filename, asset, output_directories)
+                .await
+            },
+          );
         })
     })
     .await;
@@ -515,17 +525,25 @@ impl Compiler {
     output_path: &Utf8Path,
     filename: &str,
     asset: &CompilationAsset,
+    output_directories: &OutputDirectories,
   ) -> Result<()> {
     if let Some(source) = asset.get_source() {
       let (target_file, query) = filename.split_once('?').unwrap_or((filename, ""));
       let file_path = output_path.node_join(target_file);
-      self
-        .output_filesystem
-        .create_dir_all(
-          file_path
-            .parent()
-            .unwrap_or_else(|| panic!("The parent of {file_path} can't found")),
-        )
+      let parent = file_path
+        .parent()
+        .unwrap_or_else(|| panic!("The parent of {file_path} can't found"));
+      let directory = match output_directories.get(parent) {
+        Some(directory) => Arc::clone(directory.value()),
+        None => Arc::clone(
+          output_directories
+            .entry(parent.to_owned())
+            .or_default()
+            .value(),
+        ),
+      };
+      directory
+        .get_or_try_init(|| self.output_filesystem.create_dir_all(parent))
         .await?;
 
       let content = source.buffer();
@@ -542,39 +560,39 @@ impl Compiler {
             .any(|hash| target_file.contains(hash));
       }
 
-      let stat = self
-        .output_filesystem
-        .stat(file_path.as_path().as_ref())
-        .await
-        .ok();
-
-      let need_write = if !self.options.output.compare_before_emit {
-        // write when compare_before_emit is false
-        true
-      } else if !stat.as_ref().is_some_and(|stat| stat.is_file) {
-        // write when not exists or not a file
-        true
-      } else if immutable {
-        // do not write when asset is immutable and the file exists
-        false
-      } else if (content.len() as u64) == stat.as_ref().unwrap_or_else(|| unreachable!()).size {
-        match self
+      let existing_file = if self.options.output.compare_before_emit {
+        self
           .output_filesystem
-          .read_file(file_path.as_path().as_ref())
+          .stat(&file_path)
           .await
-        {
-          // write when content is different
-          Ok(c) => content != c,
-          // write when file can not be read
-          Err(_) => true,
-        }
+          .ok()
+          .filter(|stat| stat.is_file)
       } else {
-        // write if content length is different
-        true
+        None
+      };
+
+      let need_write = match existing_file {
+        Some(_) if immutable => false,
+        Some(stat) if content.len() as u64 == stat.size => {
+          match self.output_filesystem.read_file(&file_path).await {
+            Ok(previous) => content != previous,
+            Err(_) => true,
+          }
+        }
+        _ => true,
       };
 
       if need_write {
-        self.output_filesystem.write(&file_path, &content).await?;
+        let result = self.output_filesystem.write(&file_path, &content).await;
+        if let Err(rspack_fs::Error::Io(error)) = &result
+          && error.kind() == ErrorKind::NotFound
+        {
+          // A hook or another process may remove the directory after it was prepared.
+          self.output_filesystem.create_dir_all(parent).await?;
+          self.output_filesystem.write(&file_path, &content).await?;
+        } else {
+          result?;
+        }
         self.compilation.emitted_assets.insert(filename.to_string());
       }
 
