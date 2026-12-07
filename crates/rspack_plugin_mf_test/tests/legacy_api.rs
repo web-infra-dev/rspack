@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
-use rspack_collections::Identifiable;
-use rspack_core::{Context, LibraryOptions, runtime_mode::RuntimeMode};
+use rspack_core::{Context, LibraryOptions, Module, runtime_mode::RuntimeMode};
 use rspack_plugin_mf::{
   CollectSharedEntryPlugin, CollectSharedEntryPluginOptions, ConsumeOptions, ConsumeSharedModule,
   ConsumeSharedPlugin, ConsumeSharedPluginOptions, OptimizeSharedConfig, ProvideOptions,
