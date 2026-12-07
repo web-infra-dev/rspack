@@ -26,6 +26,8 @@ runs:
     - name: Set Cargo registry cache paths and weekly prefix
       if: ${{ runner.environment == 'self-hosted' }}
       shell: bash
+      env:
+        CACHE_TASK: ${{ inputs.key }}
       run: |
         cargo_home=${CARGO_HOME:-~/.cargo}
         if [[ "$RUNNER_OS" == "Windows" ]]; then
@@ -35,7 +37,12 @@ runs:
         fi
         # The cache action reads its path again in the post-job step.
         echo "RSPACK_CARGO_REGISTRY_CACHE_PATH=$cargo_home/registry" >> "$GITHUB_ENV"
-        echo "RSPACK_CARGO_REGISTRY_CACHE_PREFIX=cargo-registry-v2-${RUNNER_OS}-$(date -u +%G-W%V)-" >> "$GITHUB_ENV"
+        # Matrix task keys can contain JSON runner labels, including commas.
+        task_key=$CACHE_TASK
+        if [[ ! $task_key =~ ^[a-zA-Z0-9._-]{1,128}$ ]]; then
+          task_key="@$(printf '%s' "$task_key" | git hash-object --stdin)"
+        fi
+        echo "RSPACK_CARGO_REGISTRY_CACHE_PREFIX=cargo-registry-v3-${RUNNER_OS}-$(date -u +%G-W%V)-${task_key}/" >> "$GITHUB_ENV"
 
     - name: Cache Cargo registry
       if: ${{ runner.environment == 'self-hosted' && inputs.save-if == 'true' && !github.event.pull_request.head.repo.fork }}
