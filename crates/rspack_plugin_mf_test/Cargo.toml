@@ -11,6 +11,5 @@ version.workspace = true
 workspace = true
 
 [dev-dependencies]
-rspack_collections = { workspace = true }
-rspack_core        = { workspace = true }
-rspack_plugin_mf   = { workspace = true }
+rspack_core      = { workspace = true }
+rspack_plugin_mf = { workspace = true }
