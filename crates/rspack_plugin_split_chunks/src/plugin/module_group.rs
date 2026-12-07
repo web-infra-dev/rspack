@@ -39,7 +39,7 @@ use crate::{
   min_size::remove_min_size_violating_modules,
   module_group::{
     CandidateUpdate, IndexedCacheGroup, ModuleGroup, ModuleGroupKey, RelativeModuleKeys,
-    compare_entries,
+    compare_entries, compare_tied_entries,
   },
   options::{
     cache_group::CacheGroup,
@@ -887,24 +887,42 @@ impl SplitChunksPlugin {
     &self,
     module_group_map: &mut ModuleGroupMap,
     module_sizes: &ModuleSizes,
-    relative_keys: &RelativeModuleKeys,
+    relative_keys: &RelativeModuleKeys<'_>,
+    use_ranks: bool,
   ) -> Option<(ModuleGroupKey, ModuleGroup)> {
     let mut best_entry_index = module_group_map
       .iter()
       .position(|(_, group)| group.selectable())?;
-    for entry_index in best_entry_index + 1..module_group_map.len() {
-      let [(entry_key, entry), (best_entry_key, best_entry)] = module_group_map
-        .get_disjoint_indices_mut([entry_index, best_entry_index])
-        .expect("entry indices should be valid and unique");
-      if entry.selectable()
-        && compare_entries(
-          (entry_key, entry),
-          (best_entry_key, best_entry),
-          module_sizes,
-          relative_keys,
-        ) > 0f64
-      {
-        best_entry_index = entry_index;
+    let mut ties = smallvec::SmallVec::<[usize; 8]>::new();
+    for index in best_entry_index + 1..module_group_map.len() {
+      let [(_, entry), (_, best)] = module_group_map
+        .get_disjoint_indices_mut([index, best_entry_index])
+        .expect("candidate indices should be valid and unique");
+      if !entry.selectable() {
+        continue;
+      }
+      let order = compare_entries(entry, best, module_sizes);
+      if order > 0.0 {
+        best_entry_index = index;
+        ties.clear();
+      } else if order == 0.0 {
+        ties.push(index);
+      }
+    }
+    if ties.is_empty() {
+      return module_group_map.swap_remove_index(best_entry_index);
+    }
+    let ranks = if use_ranks {
+      relative_keys.local_ranks()
+    } else {
+      None
+    };
+    for index in ties {
+      let [entry, best] = module_group_map
+        .get_disjoint_indices_mut([index, best_entry_index])
+        .expect("candidate indices should be valid and unique");
+      if compare_tied_entries(entry, best, relative_keys, ranks).is_gt() {
+        best_entry_index = index;
       }
     }
 
@@ -1432,7 +1450,7 @@ impl SplitChunksPlugin {
     placed_module_chunks: &ModuleChunkMap,
     module_group_map: &mut ModuleGroupMap,
     module_sizes: &ModuleSizes,
-    relative_keys: &RelativeModuleKeys,
+    relative_keys: &RelativeModuleKeys<'_>,
   ) {
     // remove all modules from other entries and update size
     let placed_chunk_mask = placed_module_chunks.chunk_mask();
@@ -1500,7 +1518,7 @@ impl SplitChunksPlugin {
     other_module_group: &mut ModuleGroup,
     placed_module_chunks: &ModuleChunkMap,
     module_sizes: &ModuleSizes,
-    relative_keys: &RelativeModuleKeys,
+    relative_keys: &RelativeModuleKeys<'_>,
     duplicated_modules: &mut Vec<ModuleIdentifier>,
   ) -> bool {
     duplicated_modules.clear();

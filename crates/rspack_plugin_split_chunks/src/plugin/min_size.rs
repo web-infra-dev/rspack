@@ -240,10 +240,10 @@ impl SplitChunksPlugin {
     let invalidated_module_groups = module_group_map
       .par_iter_mut()
       .filter_map(|(module_group_key, module_group)| {
+        module_group.prepare_for_selection(module_sizes);
         let cache_group = module_group.get_cache_group(&self.cache_groups);
         // Fast path
         if cache_group.min_size.is_empty() && cache_group.min_size_reduction.is_empty() {
-          let _ = module_group.get_sizes(module_sizes);
           tracing::debug!(
             "ModuleGroup({}) skips `minSize` checking. Reason: min_size of CacheGroup({}) is empty",
             module_group_key,

@@ -1,7 +1,7 @@
 use std::{
   cmp::Ordering,
   fmt,
-  sync::{Arc, LazyLock},
+  sync::{Arc, LazyLock, OnceLock},
 };
 
 use derive_more::Debug;
@@ -35,17 +35,96 @@ impl<'a> IndexedCacheGroup<'a> {
   }
 }
 
-pub(crate) struct RelativeModuleKeys {
+pub(super) struct LocalModuleRanks {
+  by_index: Vec<u32>,
+  by_rank: Vec<ModuleIdentifier>,
+}
+
+pub(crate) struct RelativeModuleKeys<'a> {
   context: Context,
+  modules: &'a [ModuleIdentifier],
+  indices: &'a IdentifierMap<usize>,
+  local_ranks: OnceLock<Option<LocalModuleRanks>>,
   keys: LazyLock<IdentifierDashMap<Arc<str>>>,
 }
 
-impl RelativeModuleKeys {
-  pub(crate) fn new(context: Context) -> Self {
+impl<'a> RelativeModuleKeys<'a> {
+  pub(crate) fn new(
+    context: Context,
+    modules: &'a [ModuleIdentifier],
+    indices: &'a IdentifierMap<usize>,
+  ) -> Self {
     Self {
       context,
+      modules,
+      indices,
+      local_ranks: OnceLock::new(),
       keys: LazyLock::new(IdentifierDashMap::default),
     }
+  }
+
+  pub(super) fn local_ranks(&self) -> Option<&LocalModuleRanks> {
+    self
+      .local_ranks
+      .get_or_init(|| self.build_local_ranks())
+      .as_ref()
+  }
+
+  fn build_local_ranks(&self) -> Option<LocalModuleRanks> {
+    u32::try_from(self.modules.len()).ok()?;
+    let context = self.context.as_str();
+    let path = std::path::Path::new(context);
+    if !path.is_absolute()
+      || context.contains(['!', '|', '?'])
+      || path
+        .components()
+        .any(|component| component == std::path::Component::ParentDir)
+    {
+      return None;
+    }
+    #[cfg(windows)]
+    if !matches!(path.components().next(), Some(std::path::Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::Disk(_)))
+    {
+      return None;
+    }
+
+    let root = context.trim_end_matches(std::path::is_separator);
+    let mut names = Vec::with_capacity(self.modules.len());
+    for (index, module) in self.modules.iter().enumerate() {
+      let Some(suffix) = module
+        .as_str()
+        .strip_prefix(root)
+        .and_then(|path| path.strip_prefix(std::path::is_separator))
+      else {
+        continue;
+      };
+      #[cfg(windows)]
+      let suffix = suffix.replace('\\', "/");
+      if suffix
+        .split('/')
+        .any(|part| matches!(part, "" | "." | ".."))
+        || suffix
+          .as_bytes()
+          .iter()
+          .any(|b| matches!(b, b'!' | b'|' | b'?' | b':'))
+      {
+        continue;
+      }
+      names.push((suffix, index));
+    }
+    if names.is_empty() {
+      return None;
+    }
+    names.sort_unstable_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    let mut by_index = vec![u32::MAX; self.modules.len()];
+    let mut by_rank = Vec::with_capacity(names.len());
+    for (rank, equal) in (0u32..).zip(names.chunk_by(|a, b| a.0 == b.0)) {
+      by_rank.push(self.modules[equal[0].1]);
+      for (_, index) in equal {
+        by_index[*index] = rank;
+      }
+    }
+    Some(LocalModuleRanks { by_index, by_rank })
   }
 
   fn get(&self, module: ModuleIdentifier) -> Arc<str> {
@@ -62,16 +141,28 @@ impl RelativeModuleKeys {
   }
 }
 
-#[derive(Debug, Default)]
-struct ModulesForCompare {
-  identifiers: Vec<ModuleIdentifier>,
-  relative_identifiers: Option<Vec<Arc<str>>>,
+#[derive(Debug)]
+enum SortedModules {
+  Ranks(Vec<u32>),
+  Names(Vec<Arc<str>>),
 }
 
-impl ModulesForCompare {
-  fn prepare(&mut self, modules: Vec<ModuleIdentifier>) {
-    if self.identifiers.is_empty() && self.relative_identifiers.is_none() {
-      self.identifiers = modules;
+impl SortedModules {
+  fn compare(&self, other: &Self, keys: &RelativeModuleKeys<'_>) -> Ordering {
+    let compare_names = |ranks: &[u32], names: &[Arc<str>]| {
+      let table = keys
+        .local_ranks()
+        .expect("ranks have already been assigned");
+      ranks
+        .iter()
+        .map(|&rank| keys.get(table.by_rank[rank as usize]))
+        .cmp(names.iter().cloned())
+    };
+    match (self, other) {
+      (Self::Ranks(a), Self::Ranks(b)) => a.cmp(b),
+      (Self::Names(a), Self::Names(b)) => a.cmp(b),
+      (Self::Ranks(a), Self::Names(b)) => compare_names(a, b),
+      (Self::Names(a), Self::Ranks(b)) => compare_names(b, a).reverse(),
     }
   }
 }
@@ -159,8 +250,8 @@ pub(crate) struct ModuleGroup {
   /// remove chunks, so retaining the original bits can add false positives but never false
   /// negatives to cleanup filtering.
   chunk_mask: u64,
-  modules_for_compare: ModulesForCompare,
-  pending_initial_sizes: bool,
+  modules_for_compare: Option<SortedModules>,
+  accounted_removals: usize,
   has_modules_without_source_types: bool,
   removed: Vec<ModuleIdentifier>,
   sizes: SplitChunkSizes,
@@ -249,9 +340,9 @@ impl ModuleGroup {
       sizes: Default::default(),
       chunks: Default::default(),
       chunk_mask: 0,
-      modules_for_compare: Default::default(),
+      modules_for_compare: None,
       chunk_name,
-      pending_initial_sizes: false,
+      accounted_removals: 0,
       has_modules_without_source_types: false,
       removed: Default::default(),
       size_reduction: 0.0,
@@ -281,7 +372,6 @@ impl ModuleGroup {
   }
 
   pub fn has_only_source_types(&self, source_types: &[SourceType]) -> bool {
-    debug_assert!(!self.pending_initial_sizes);
     // Size keys are never removed. They conservatively cover every remaining
     // module, including after partial removals, without rescanning the modules.
     !self.has_modules_without_source_types && self.sizes.keys().all(|ty| source_types.contains(ty))
@@ -464,7 +554,7 @@ impl ModuleGroup {
     placed: &ModuleChunkMap,
     cache: &CacheGroup,
     module_sizes: &ModuleSizes,
-    relative_keys: &RelativeModuleKeys,
+    relative_keys: &RelativeModuleKeys<'_>,
     scratch: &mut Vec<ModuleIdentifier>,
   ) -> CandidateUpdate {
     let minimum = (cache.min_chunks as usize).max(1);
@@ -667,29 +757,57 @@ impl ModuleGroup {
       .extend(module_chunks.values().flatten().copied());
   }
 
-  pub fn prepare_modules_for_sizes_and_compare(&mut self) {
+  pub fn prepare_for_selection(&mut self, module_sizes: &ModuleSizes) {
     self.chunk_mask = chunk_mask(self.chunks.iter());
-    let modules = self.modules.iter().copied().collect::<Vec<_>>();
-    self.pending_initial_sizes = !modules.is_empty();
-    self.modules_for_compare.prepare(modules);
+    let mut sizes = SizeAccumulator {
+      sizes: &mut self.sizes,
+      cached: None,
+    };
+    let mut total_size = 0.0;
+    for module in &self.modules {
+      let source_sizes = module_sizes.get(module).expect("should have module size");
+      self.has_modules_without_source_types |= source_sizes.is_empty();
+      for (ty, s) in source_sizes.iter() {
+        *sizes.get(*ty) += s;
+        total_size += s;
+      }
+    }
+    sizes.finish();
+    if self.uses_shared_module_chunks() {
+      self.size_reduction = total_size;
+    }
   }
 
-  fn sorted_relative_identifiers(
+  pub(super) fn initial_module_count(&self) -> usize {
+    self.modules.len() + self.removed.len()
+  }
+
+  fn sorted_initial_modules(
     &mut self,
-    module_sizes: &ModuleSizes,
-    relative_keys: &RelativeModuleKeys,
-  ) -> &[Arc<str>] {
-    if self.pending_initial_sizes {
-      self.get_sizes(module_sizes);
-    }
-    let snapshot = &mut self.modules_for_compare;
-    snapshot.relative_identifiers.get_or_insert_with(|| {
-      let mut identifiers = std::mem::take(&mut snapshot.identifiers)
-        .into_iter()
-        .map(|module| relative_keys.get(module))
-        .collect::<Vec<_>>();
-      identifiers.sort_unstable();
-      identifiers
+    relative_keys: &RelativeModuleKeys<'_>,
+    ranks: Option<&LocalModuleRanks>,
+  ) -> &SortedModules {
+    self.modules_for_compare.get_or_insert_with(|| {
+      let original = self.modules.iter().chain(&self.removed);
+      let count = self.modules.len() + self.removed.len();
+      if let Some(ranks) = ranks {
+        let mut sorted = Vec::with_capacity(count);
+        if original.clone().all(|id| {
+          let rank = ranks.by_index[relative_keys.indices[id]];
+          if rank == u32::MAX {
+            return false;
+          }
+          sorted.push(rank);
+          true
+        }) {
+          sorted.sort_unstable();
+          return SortedModules::Ranks(sorted);
+        }
+      }
+      let mut sorted = Vec::with_capacity(count);
+      sorted.extend(original.map(|&id| relative_keys.get(id)));
+      sorted.sort_unstable();
+      SortedModules::Names(sorted)
     })
   }
 
@@ -722,7 +840,7 @@ impl ModuleGroup {
   }
 
   pub fn get_sizes(&mut self, module_sizes: &ModuleSizes) -> &SplitChunkSizes {
-    if !self.pending_initial_sizes && self.removed.is_empty() {
+    if self.accounted_removals == self.removed.len() {
       return &self.sizes;
     }
     let mut sizes = SizeAccumulator {
@@ -730,32 +848,20 @@ impl ModuleGroup {
       cached: None,
     };
     let mut total_size = self.size_reduction;
-    if self.pending_initial_sizes {
-      // The comparison snapshot is captured before any module is removed and
-      // before the first size comparison. It also supplies the initial size
-      // accumulation in the original iteration order without a second copy.
-      debug_assert!(!self.modules_for_compare.identifiers.is_empty());
-      for module in &self.modules_for_compare.identifiers {
-        let module_sizes = module_sizes.get(module).expect("should have module size");
-        self.has_modules_without_source_types |= module_sizes.is_empty();
-        for (ty, s) in module_sizes.iter() {
-          let size = sizes.get(*ty);
-          *size += s;
-          total_size += s;
-        }
+    for module in &self.removed[self.accounted_removals..] {
+      let module_sizes = module_sizes.get(module).expect("should have module size");
+      for (ty, s) in module_sizes.iter() {
+        let size = sizes.get(*ty);
+        *size -= s;
+        *size = size.max(0.0);
+        total_size -= s;
       }
-      self.pending_initial_sizes = false;
     }
-    if !self.removed.is_empty() {
-      for module in self.removed.drain(..) {
-        let module_sizes = module_sizes.get(&module).expect("should have module size");
-        for (ty, s) in module_sizes.iter() {
-          let size = sizes.get(*ty);
-          *size -= s;
-          *size = size.max(0.0);
-          total_size -= s;
-        }
-      }
+    if self.modules_for_compare.is_some() {
+      self.removed.clear();
+      self.accounted_removals = 0;
+    } else {
+      self.accounted_removals = self.removed.len();
     }
 
     sizes.finish();
@@ -790,10 +896,9 @@ fn get_named_group_size_reduction(
 }
 
 pub(crate) fn compare_entries(
-  (a_key, a): (&ModuleGroupKey, &mut ModuleGroup),
-  (b_key, b): (&ModuleGroupKey, &mut ModuleGroup),
+  a: &mut ModuleGroup,
+  b: &mut ModuleGroup,
   module_sizes: &ModuleSizes,
-  relative_keys: &RelativeModuleKeys,
 ) -> f64 {
   // 1. by priority
   // no need to compare priority anymore because we already pick all cache groups with same priority
@@ -823,21 +928,22 @@ pub(crate) fn compare_entries(
     return index_diff;
   }
 
-  // 5. by number of modules (to be able to compare by identifier)
+  // 5. by number of modules
   let modules_a_len = a.modules.len();
   let modules_b_len = b.modules.len();
-  let diff = modules_a_len as f64 - modules_b_len as f64;
-  if diff != 0f64 {
-    return diff;
-  }
+  modules_a_len as f64 - modules_b_len as f64
+}
 
-  match a
-    .sorted_relative_identifiers(module_sizes, relative_keys)
-    .cmp(b.sorted_relative_identifiers(module_sizes, relative_keys))
+pub(crate) fn compare_tied_entries(
+  (a_key, a): (&ModuleGroupKey, &mut ModuleGroup),
+  (b_key, b): (&ModuleGroupKey, &mut ModuleGroup),
+  relative_keys: &RelativeModuleKeys<'_>,
+  ranks: Option<&LocalModuleRanks>,
+) -> Ordering {
+  a.sorted_initial_modules(relative_keys, ranks)
+    .compare(
+      b.sorted_initial_modules(relative_keys, ranks),
+      relative_keys,
+    )
     .then_with(|| a_key.cmp(b_key))
-  {
-    Ordering::Less => -1.0,
-    Ordering::Equal => 0.0,
-    Ordering::Greater => 1.0,
-  }
 }
