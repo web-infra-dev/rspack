@@ -124,6 +124,7 @@ export declare class ChunkGroup {
   get name(): string | undefined
   get origins(): Array<JsChunkGroupOrigin>
   get childrenIterable(): ChunkGroup[]
+  get parentsIterable(): ChunkGroup[]
   isInitial(): boolean
   getParents(): ChunkGroup[]
   getRuntimeChunk(): Chunk
