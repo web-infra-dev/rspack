@@ -202,7 +202,10 @@ impl Task<TaskContext> for BuildResultTask {
     }
 
     let module_identifier = module.identifier();
-
+    let result = module.build_result();
+    if result.error().is_none() || !context.force_build_modules.contains(&module_identifier) {
+      result.freeze_build_meta();
+    }
     module_graph.add_module(module);
 
     let mut tasks: Vec<Box<dyn Task<TaskContext>>> = vec![];
