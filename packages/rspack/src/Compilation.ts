@@ -11,6 +11,7 @@
 import type {
   AssetInfo,
   ChunkGroup,
+  CompilationId,
   Dependency,
   ExternalObject,
   JsAsset,
@@ -22,6 +23,12 @@ import type {
 import binding from '@rspack/binding';
 
 export type { AssetInfo } from '@rspack/binding';
+/**
+ * Note: This is not a webpack public API, maybe removed in future.
+ *
+ * @internal
+ */
+export type { CompilationId } from '@rspack/binding';
 
 import * as liteTapable from '@rspack/lite-tapable';
 import type { Source } from 'webpack-sources';
@@ -279,13 +286,6 @@ export const getOrCreateCompilationHooks = <T>(
   }
   return hooks;
 };
-
-/**
- * Note: This is not a webpack public API, maybe removed in future.
- *
- * @internal
- */
-export type CompilationId = number;
 
 const compilationByBinding = new WeakMap<JsCompilation, Compilation>();
 

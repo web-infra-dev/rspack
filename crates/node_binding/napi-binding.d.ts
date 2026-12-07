@@ -59,7 +59,8 @@ export type JsSourceFromJs =
 	| { kind: "concat"; children: JsSourceFromJs[] }
 	| { kind: "replace"; original: JsSourceFromJs; replacements: JsReplaceSourceEdit[]; fallback: () => JsSourceFromJs }
 
-export type CompilerId = void;
+export type CompilerId = number;
+export type CompilationId = number;
 /* -- banner.d.ts end -- */
 
 /* -- napi-rs generated below -- */
@@ -281,7 +282,7 @@ export declare class JsCompilation {
   addInclude(args: [string, EntryDependency, JsEntryOptions | undefined][], callback: (errMsg: Error | null, results: [string | null, Module][]) => void): void
   get codeGenerationResults(): CodeGenerationResults
   createStatsWarnings(warnings: Array<RspackError>, colored?: boolean | undefined | null): JsStatsError[]
-  static getById(id: number): JsCompilation | null
+  static getById(id: CompilationId): JsCompilation | null
 }
 
 export declare class JsCompiler {
@@ -294,7 +295,7 @@ export declare class JsCompiler {
   close(): Promise<void>
   getVirtualFileStore(): VirtualFileStore | null
   getCompilerId(): ExternalObject<CompilerId>
-  static getById(id: number): JsCompiler | null
+  static getById(id: CompilerId): JsCompiler | null
 }
 
 export declare class JsContextModuleFactoryAfterResolveData {

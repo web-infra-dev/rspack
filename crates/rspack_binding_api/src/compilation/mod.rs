@@ -1120,7 +1120,10 @@ impl JsCompilation {
     create_stats_warnings(env, compilation, warnings, colored)
   }
 
-  #[napi(ts_return_type = "JsCompilation | null")]
+  #[napi(
+    ts_args_type = "id: CompilationId",
+    ts_return_type = "JsCompilation | null"
+  )]
   pub fn get_by_id<'env>(env: &'env Env, id: u32) -> Result<Option<Object<'env>>> {
     let weak =
       COMPILATION_INSTANCE_REFS.with(|refs| refs.borrow().get(&CompilationId(id)).cloned());

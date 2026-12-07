@@ -80,7 +80,7 @@ import type {
 import { makePathsRelative } from './util/identifier';
 import { VirtualModulesPlugin } from './VirtualModulesPlugin';
 import { Watching } from './Watching';
-import type { RawOptions } from '@rspack/binding';
+import type { CompilerId, RawOptions } from '@rspack/binding';
 
 export interface AssetEmittedInfo {
   content: Buffer;
@@ -135,12 +135,6 @@ export type CompilerHooks = {
 };
 
 export const GET_COMPILER_ID = Symbol('getCompilerId');
-
-/**
- * Note: This is not a webpack public API, maybe removed in future.
- * @internal
- */
-export type CompilerId = number;
 
 const compilerByBinding = new WeakMap<binding.JsCompiler, Compiler>();
 
@@ -1234,4 +1228,9 @@ export function getCompilerById(id: CompilerId): Compiler | undefined {
 }
 
 export { Compiler };
+/**
+ * Note: This is not a webpack public API, maybe removed in future.
+ * @internal
+ */
+export type { CompilerId } from '@rspack/binding';
 export { type CompilationId, getCompilationById } from './Compilation';

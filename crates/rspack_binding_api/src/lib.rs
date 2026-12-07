@@ -574,7 +574,7 @@ impl JsCompiler {
     External::new(self.compiler.id())
   }
 
-  #[napi(ts_return_type = "JsCompiler | null")]
+  #[napi(ts_args_type = "id: CompilerId", ts_return_type = "JsCompiler | null")]
   pub fn get_by_id<'env>(env: &'env Env, id: u32) -> Result<Option<Object<'env>>> {
     let weak = COMPILER_REFERENCES
       .with(|references| references.borrow().get(&CompilerId::from_u32(id)).cloned());
