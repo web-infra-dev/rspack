@@ -29,7 +29,24 @@ permissions:
   pull-requests: write
 
 jobs:
+  probe-windows-context:
+    name: Verify nested context notifications on Windows
+    runs-on: windows-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/download-artifact@65a9edc5881444af0b9093a5e628f2fe47ea3b2
+        with:
+          name: bindings-x86_64-pc-windows-msvc
+          path: probe-binding
+          run-id: 47837030852
+          github-token: ${{ github.token }}
+      - run: node scripts/probe-nested-context.cjs
+
   check-changed:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ${{ fromJSON(vars.CI_LINUX_MINI_RUNNER || '"ubuntu-latest"') }}
     name: Check Source Changed
     outputs:
