@@ -1,7 +1,7 @@
 import { neverImported } from "./pkg-unused-facade";
 import "./shadowed-class";
 import { usedFn, usedFlagged } from "./facade";
-import { deadFnUsed } from "./used-mod";
+import { deadFnUsed, deadHelperUsed } from "./used-mod";
 import { deadFlaggedValUsed } from "./cjs-flagged-esm.cjs";
 import { keepAlive } from "./defer-facade";
 import { keepShadowAlive } from "./shadowed-inner";
@@ -15,13 +15,14 @@ it("should prune unused ESM and __esModule namespace member re-exports while pre
 	expect(usedFn()).toBe(42);
 	expect(usedFlagged).toBe(100);
 	expect(deadFnUsed).toBe(false);
+	expect(deadHelperUsed).toBe(false);
 	expect(deadFlaggedValUsed).toBe(false);
 	expect(keepAlive).toBe("ok");
 	expect(keepShadowAlive).toBe("alive");
 	expect(keepCjsFacadeAlive).toBe("ok");
 	expect(globalThis.__deferredNamespaceEvaluated).toBe(true);
 	expect(globalThis.__shadowedClassGetterCalled).toBe(2);
-	expect(globalThis.__cjsGetterCount).toBe(5);
+	expect(globalThis.__cjsGetterCount).toBe(7);
 	delete globalThis.__deferredNamespaceEvaluated;
 	delete globalThis.__shadowedClassGetterCalled;
 	delete globalThis.__cjsGetterCount;

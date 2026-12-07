@@ -9,4 +9,9 @@ const unusedLocalCjs = cjsNs.value;
 export { unusedLocalCjs as _unusedAlias };
 const trulyUnexportedLocalCjs = cjsNs.value;
 
+const makeFn = () => x => x;
+const fn = /*#__PURE__*/ makeFn();
+export const unusedPureCallWithCjsArg = /*#__PURE__*/ fn(cjsNs.value);
+const unexportedPureCallWithCjsArg = /*#__PURE__*/ fn(cjsNs.value);
+
 export const keepCjsFacadeAlive = "ok";

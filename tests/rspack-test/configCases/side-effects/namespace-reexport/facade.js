@@ -7,3 +7,6 @@ export const deadFromUsedMod = usedMod.deadFn;
 export const deadFromUnusedMod = unusedMod.deadModuleFn;
 export const usedFlagged = flaggedMod.usedVal;
 export const deadFromFlaggedMod = flaggedMod.deadVal;
+
+const localFn = /*#__PURE__*/ usedMod.deadHelper();
+export const deadFromLocalCall = /*#__PURE__*/ localFn(usedMod.deadFn);
