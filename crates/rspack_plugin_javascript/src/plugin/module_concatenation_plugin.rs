@@ -13,7 +13,7 @@ use rspack_core::{
   BoxModule, ChunkUkey, Compilation, CompilationOptimizeChunkModules, ConstDependency,
   DependenciesBlock, Dependency, DependencyId, DependencyType, ExportInfoData, ExportMode,
   ExportProvided, ExportsInfoArtifact, GetTargetResult, ImportPhase, LibIdentOptions, Logger,
-  ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleGraphConnectionId,
+  ModuleExt, ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleGraphConnectionId,
   ModuleGraphModule, ModuleIdentifier, NormalModule, OptimizationBailoutItem, Plugin,
   RuntimeCondition, RuntimeSpec, RuntimeSpecMap, SideEffectsStateArtifact, SourceType,
   concatenated_module::{
@@ -1970,13 +1970,14 @@ async fn create_concatenated_module(
       }
     })
     .collect::<Vec<_>>();
-  let mut new_module = BoxModule::new(Box::from(ConcatenatedModule::create(
+  let mut new_module = ConcatenatedModule::create(
     root_module_ctxt,
     modules,
     Some(rspack_hash::HashFunction::Xxhash64),
     config.runtime.clone(),
     compilation,
-  )));
+  )
+  .boxed();
   let build_result = new_module
     .build(
       Arc::new(rspack_core::BuildContext {

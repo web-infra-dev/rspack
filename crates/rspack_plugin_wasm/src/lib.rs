@@ -1,3 +1,5 @@
+#![feature(unique_rc_arc, arbitrary_self_types)]
+
 mod dependency;
 mod loading_plugin;
 mod parser_and_generator;

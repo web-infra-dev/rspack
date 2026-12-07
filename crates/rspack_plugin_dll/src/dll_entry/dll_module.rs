@@ -1,4 +1,7 @@
-use std::{borrow::Cow, sync::Arc};
+use std::{
+  borrow::Cow,
+  sync::{Arc, UniqueArc},
+};
 
 use async_trait::async_trait;
 use rspack_cacheable::{cacheable, cacheable_dyn};
@@ -71,18 +74,21 @@ impl Module for DllModule {
   }
 
   async fn build(
-    mut self: Box<Self>,
+    mut self: UniqueArc<Self>,
     _build_context: Arc<BuildContext>,
     _compilation: Option<&Compilation>,
   ) -> Result<BoxModule> {
-    let dependencies = self
-      .entries
-      .iter()
-      .cloned()
-      .map(|entry| EntryDependency::new(entry, self.context.clone(), None, false))
-      .map(BoxDependency::new);
+    {
+      let this = &mut *self;
+      let dependencies = this
+        .entries
+        .iter()
+        .cloned()
+        .map(|entry| EntryDependency::new(entry, this.context.clone(), None, false))
+        .map(BoxDependency::new);
 
-    self.build_result.get_mut().dependencies_block = DependenciesBlockData::new(dependencies, []);
+      this.build_result.get_mut().dependencies_block = DependenciesBlockData::new(dependencies, []);
+    }
     Ok(BoxModule::new(self))
   }
 

@@ -1,3 +1,5 @@
+#![feature(unique_rc_arc, arbitrary_self_types)]
+
 mod chunk_versions;
 mod hot_module_replacement;
 

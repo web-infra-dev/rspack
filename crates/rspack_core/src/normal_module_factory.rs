@@ -154,7 +154,7 @@ impl NormalModuleFactory {
     let plugin_driver = &self.plugin_driver;
     let loader_resolver = self.get_loader_resolver();
 
-    let mut match_resource_data = None;
+    let mut match_resource_data: Option<Box<ResourceData>> = None;
     let mut match_module_type = None;
     let mut inline_loaders = vec![];
     let mut no_pre_auto_loaders = false;
@@ -191,7 +191,7 @@ impl NormalModuleFactory {
             }
           };
 
-          match_resource_data = Some(ResourceData::from(match_resource));
+          match_resource_data = Some(Box::new(ResourceData::from(match_resource)));
 
           // e.g. ./index.js!=!
           let whole_matched = full_matched;
@@ -365,7 +365,7 @@ module.exports = "data:,";
       //TODO: with contextScheme
       self
         .match_rule_effects(
-          if let Some(match_resource_data) = match_resource_data.as_ref() {
+          if let Some(match_resource_data) = match_resource_data.as_deref() {
             match_resource_data
           } else {
             &resource_data
@@ -417,7 +417,7 @@ module.exports = "data:,";
             Cow::Borrowed(array_use.as_slice())
           }
           ModuleRuleUse::Func(func_use) => {
-            let resource_data_for_rules = match_resource_data.as_ref().unwrap_or(&resource_data);
+            let resource_data_for_rules = match_resource_data.as_deref().unwrap_or(&resource_data);
             let context = FuncUseCtx {
               // align with webpack https://github.com/webpack/webpack/blob/899f06934391baede59da3dcd35b5ef51c675dbe/lib/NormalModuleFactory.js#L576
               resource: resource_data_for_rules.path().map(|x| x.to_string()),
@@ -628,7 +628,7 @@ module.exports = "data:,";
     {
       module
     } else {
-      NormalModule::new(
+      NormalModule::new_boxed(
         create_data.request.clone(),
         create_data.user_request.clone(),
         create_data.raw_request.clone(),
@@ -644,7 +644,6 @@ module.exports = "data:,";
         resolved_extract_source_map,
         dependency_phase,
       )
-      .boxed()
     };
 
     self

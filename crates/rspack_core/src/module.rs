@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use json::JsonValue;
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
-  with::{As, AsInner, AsInnerConverter, AsMap, AsOption, AsPreset, AsVec, Unsupported},
+  with::{As, AsMap, AsOption, AsPreset, AsVec, Unsupported},
 };
 use rspack_collections::{Identifier, IdentifierMap, IdentifierSet};
 use rspack_error::{Diagnosable, Diagnostic, Result};
@@ -880,7 +880,7 @@ pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
   /// The actual build of the module, which will be called by the `Compilation`.
   /// Build can also returns the dependencies of the module, which will be used by the `Compilation` to build the dependency graph.
   async fn build(
-    self: Box<Self>,
+    self: UniqueArc<Self>,
     _build_context: Arc<BuildContext>,
     _compilation: Option<&Compilation>,
   ) -> Result<BoxModule>;
@@ -1180,15 +1180,16 @@ pub trait ModuleExt {
 }
 
 impl<T: Module> ModuleExt for T {
+  #[inline]
   fn boxed(self) -> BoxModule {
-    BoxModule(Box::new(self))
+    let slot = UniqueArc::new(std::mem::MaybeUninit::<T>::uninit());
+    BoxModule(UniqueArc::write(slot, self))
   }
 }
 
-/// A newtype wrapper around `Box<dyn Module>` for improved type safety.
-#[cacheable(with=AsInner)]
+/// A newtype wrapper around `UniqueArc<dyn Module>` for unique ownership while a module is being constructed.
 #[repr(transparent)]
-pub struct BoxModule(Box<dyn Module>);
+pub struct BoxModule(UniqueArc<dyn Module>);
 
 /// A built module shared by the module graph and the in-memory build cache.
 /// Build metadata has its own publication boundary. Shared modules only expose
@@ -1213,8 +1214,8 @@ impl AsRef<dyn Module> for ModuleRef {
 }
 
 impl BoxModule {
-  /// Create a new BoxModule from a boxed Module trait object.
-  pub fn new(module: Box<dyn Module>) -> Self {
+  /// Create a new BoxModule from a uniquely owned Module trait object.
+  pub fn new(module: UniqueArc<dyn Module>) -> Self {
     BoxModule(module)
   }
 
@@ -1228,51 +1229,39 @@ impl BoxModule {
 
   pub fn finish(mut self) -> ModuleRef {
     self.build_result_mut().finish();
-    ModuleRef(Arc::from(self.0))
-  }
-}
-
-impl AsInnerConverter for BoxModule {
-  type Inner = Box<dyn Module>;
-
-  fn to_inner(&self) -> &Self::Inner {
-    &self.0
-  }
-
-  fn from_inner(data: Self::Inner) -> Self {
-    BoxModule(data)
+    ModuleRef(UniqueArc::into_arc(self.0))
   }
 }
 
 impl std::ops::Deref for BoxModule {
-  type Target = Box<dyn Module>;
+  type Target = dyn Module;
 
   fn deref(&self) -> &Self::Target {
-    &self.0
+    &*self.0
   }
 }
 
 impl std::ops::DerefMut for BoxModule {
   fn deref_mut(&mut self) -> &mut Self::Target {
-    &mut self.0
+    &mut *self.0
   }
 }
 
-impl From<Box<dyn Module>> for BoxModule {
-  fn from(inner: Box<dyn Module>) -> Self {
+impl From<UniqueArc<dyn Module>> for BoxModule {
+  fn from(inner: UniqueArc<dyn Module>) -> Self {
     BoxModule(inner)
   }
 }
 
 impl AsRef<dyn Module> for BoxModule {
   fn as_ref(&self) -> &dyn Module {
-    self.0.as_ref()
+    &*self.0
   }
 }
 
 impl AsMut<dyn Module> for BoxModule {
   fn as_mut(&mut self) -> &mut dyn Module {
-    self.0.as_mut()
+    &mut *self.0
   }
 }
 
@@ -1323,7 +1312,10 @@ pub struct LibIdentOptions<'me> {
 
 #[cfg(test)]
 mod test {
-  use std::{borrow::Cow, sync::Arc};
+  use std::{
+    borrow::Cow,
+    sync::{Arc, UniqueArc},
+  };
 
   use rspack_cacheable::cacheable;
   use rspack_collections::Identifier;
@@ -1372,7 +1364,7 @@ mod test {
         }
 
         async fn build(
-          self: Box<Self>,
+          self: UniqueArc<Self>,
           _build_context: Arc<BuildContext>,
           _compilation: Option<&Compilation>,
         ) -> Result<BoxModule> {

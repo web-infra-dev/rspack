@@ -1,3 +1,5 @@
+#![feature(unique_rc_arc, arbitrary_self_types)]
+
 mod client_plugin;
 mod client_reference_dependency;
 mod component_info;

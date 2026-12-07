@@ -1,3 +1,5 @@
+#![feature(unique_rc_arc, arbitrary_self_types)]
+
 mod asset;
 mod config;
 mod html;

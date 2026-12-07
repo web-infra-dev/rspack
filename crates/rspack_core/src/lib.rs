@@ -1,4 +1,4 @@
-#![feature(unique_rc_arc)]
+#![feature(unique_rc_arc, arbitrary_self_types)]
 
 use std::{fmt, sync::Arc};
 

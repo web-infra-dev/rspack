@@ -1,4 +1,7 @@
-use std::{borrow::Cow, sync::Arc};
+use std::{
+  borrow::Cow,
+  sync::{Arc, UniqueArc},
+};
 
 use async_trait::async_trait;
 use rspack_cacheable::{cacheable, cacheable_dyn};
@@ -100,18 +103,21 @@ impl Module for FallbackModule {
   }
 
   async fn build(
-    mut self: Box<Self>,
+    mut self: UniqueArc<Self>,
     _build_context: Arc<BuildContext>,
     _: Option<&Compilation>,
   ) -> Result<BoxModule> {
-    let dependencies = self
-      .requests
-      .iter()
-      .cloned()
-      .map(FallbackItemDependency::new)
-      .map(BoxDependency::new);
+    {
+      let this = &mut *self;
+      let dependencies = this
+        .requests
+        .iter()
+        .cloned()
+        .map(FallbackItemDependency::new)
+        .map(BoxDependency::new);
 
-    self.build_result.get_mut().dependencies_block = DependenciesBlockData::new(dependencies, []);
+      this.build_result.get_mut().dependencies_block = DependenciesBlockData::new(dependencies, []);
+    }
     Ok(BoxModule::new(self))
   }
 

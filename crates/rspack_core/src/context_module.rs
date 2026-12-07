@@ -1,4 +1,9 @@
-use std::{borrow::Cow, fmt::Write, hash::Hash, sync::Arc};
+use std::{
+  borrow::Cow,
+  fmt::Write,
+  hash::Hash,
+  sync::{Arc, UniqueArc},
+};
 
 use concat_string::concat_string;
 use cow_utils::CowUtils;
@@ -1439,7 +1444,7 @@ impl Module for ContextModule {
   }
 
   async fn build(
-    mut self: Box<Self>,
+    mut self: UniqueArc<Self>,
     _build_context: Arc<BuildContext>,
     _: Option<&Compilation>,
   ) -> Result<BoxModule> {
@@ -1530,12 +1535,15 @@ impl Module for ContextModule {
         .collect();
     }
 
-    let build_result = self.build_result.get_mut();
-    build_result.dependencies_block = DependenciesBlockData::new(dependencies, blocks);
-    if !self.options.resource.as_str().is_empty() {
-      let mut context_dependencies: InternedPathSet = Default::default();
-      context_dependencies.insert(self.options.resource.as_std_path().into());
-      build_result.build_info_mut().dependencies.context = context_dependencies;
+    {
+      let this = &mut *self;
+      let build_result = this.build_result.get_mut();
+      build_result.dependencies_block = DependenciesBlockData::new(dependencies, blocks);
+      if !this.options.resource.as_str().is_empty() {
+        let mut context_dependencies: InternedPathSet = Default::default();
+        context_dependencies.insert(this.options.resource.as_std_path().into());
+        build_result.build_info_mut().dependencies.context = context_dependencies;
+      }
     }
 
     Ok(BoxModule::new(self))

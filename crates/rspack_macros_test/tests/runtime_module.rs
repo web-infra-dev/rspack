@@ -1,3 +1,5 @@
+#![feature(unique_rc_arc, arbitrary_self_types)]
+
 use std::marker::PhantomData;
 
 use rspack_core::{RuntimeModule, RuntimeModuleGenerateContext};

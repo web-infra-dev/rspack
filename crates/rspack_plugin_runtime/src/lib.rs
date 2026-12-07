@@ -1,3 +1,5 @@
+#![feature(unique_rc_arc, arbitrary_self_types)]
+
 mod helpers;
 pub use helpers::*;
 mod runtime_module_template;

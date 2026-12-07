@@ -1,7 +1,7 @@
 use std::{
   borrow::Cow,
   sync::{
-    Arc,
+    Arc, UniqueArc,
     atomic::{AtomicUsize, Ordering},
   },
 };
@@ -208,6 +208,63 @@ impl NormalModule {
       build_result,
       asset_filename_override: Default::default(),
     }
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  pub(crate) fn new_boxed(
+    request: String,
+    user_request: String,
+    raw_request: String,
+    module_type: impl Into<ModuleType>,
+    layer: Option<ModuleLayer>,
+    parser_and_generator: Box<dyn ParserAndGenerator>,
+    effect_indices: ModuleRuleEffectIndices,
+    match_resource: Option<Box<ResourceData>>,
+    resource_data: Arc<ResourceData>,
+    loaders: Vec<BoxLoader>,
+    loader_metadata: Option<LoaderMetadataList>,
+    context: Option<Context>,
+    extract_source_map: Option<bool>,
+    import_phase: ImportPhase,
+  ) -> BoxModule {
+    let module_type = module_type.into();
+    let id = ModuleIdentifier::from(
+      Self::create_id(&module_type, layer.as_ref(), &request, import_phase).as_ref(),
+    );
+    let request = (request != id.as_str()).then(|| request.into_boxed_str());
+    let user_request =
+      (user_request != resource_data.resource()).then(|| user_request.into_boxed_str());
+    let context = context.unwrap_or_else(|| get_context(&resource_data));
+    let raw_request = raw_request.into_boxed_str();
+    let debug_id = DEBUG_ID.fetch_add(1, Ordering::Relaxed);
+    let mut build_result = ModuleBuildResultState::default();
+    build_result.get_mut().build_info_mut().import_phase = import_phase;
+    let slot = UniqueArc::new(std::mem::MaybeUninit::<Self>::uninit());
+    BoxModule::new(UniqueArc::write(
+      slot,
+      Self {
+        id,
+        context,
+        request,
+        user_request,
+        raw_request,
+        module_type,
+        layer,
+        parser_and_generator,
+        effect_indices,
+        match_resource,
+        resource_data,
+        loaders,
+        loader_metadata,
+        debug_id,
+        extract_source_map,
+
+        cached_source_sizes: SourceSizeCache::default(),
+        factory_meta: Default::default(),
+        build_result,
+        asset_filename_override: Default::default(),
+      },
+    ))
   }
 
   pub fn id(&self) -> ModuleIdentifier {
@@ -429,7 +486,7 @@ impl Module for NormalModule {
     module.loaders = ?self.loaders.iter().map(|l| l.request()).collect::<Vec<_>>())
   )]
   async fn build(
-    mut self: Box<Self>,
+    mut self: UniqueArc<Self>,
     build_context: Arc<BuildContext>,
     _compilation: Option<&Compilation>,
   ) -> Result<BoxModule> {
@@ -558,7 +615,6 @@ impl Module for NormalModule {
 
     let parser_options = self.get_parser_options(&build_context.compiler_options.module);
     let factory_meta = self.factory_meta.get();
-    let build_result = self.build_result.get_mut();
     let (
       ParseResult {
         source,
@@ -569,36 +625,41 @@ impl Module for NormalModule {
         side_effects_bailout,
       },
       diagnostics,
-    ) = self
-      .parser_and_generator
-      .parse(ParseContext {
-        source: source.clone(),
-        module_context: &self.context,
-        module_identifier: self.id,
-        module_parser_options: parser_options.as_deref(),
-        module_generator_options: generator_options.as_deref(),
-        module_type: &self.module_type,
-        module_layer: self.layer.as_ref(),
-        module_user_request: self
-          .user_request
-          .as_deref()
-          .unwrap_or_else(|| self.resource_data.resource()),
-        module_match_resource: self.match_resource.as_deref(),
-        module_source_map_kind: build_result.source_map_kind,
-        loaders: &self.loaders,
-        resource_data: &self.resource_data,
-        compiler_options: &build_context.compiler_options,
-        value_cache_versions: &build_context.value_cache_versions,
-        additional_data: loader_result.additional_data,
-        factory_meta: factory_meta.as_deref(),
-        build_info: build_result.build_info.get_mut(),
-        build_meta: build_result.build_meta.get_mut(),
-        parse_meta: loader_result.parse_meta,
-        runtime_template: &build_context.runtime_template,
-      })
-      .await?
-      .split_into_parts();
+    ) = {
+      let this = &mut *self;
+      let build_result = this.build_result.get_mut();
+      this
+        .parser_and_generator
+        .parse(ParseContext {
+          source: source.clone(),
+          module_context: &this.context,
+          module_identifier: this.id,
+          module_parser_options: parser_options.as_deref(),
+          module_generator_options: generator_options.as_deref(),
+          module_type: &this.module_type,
+          module_layer: this.layer.as_ref(),
+          module_user_request: this
+            .user_request
+            .as_deref()
+            .unwrap_or_else(|| this.resource_data.resource()),
+          module_match_resource: this.match_resource.as_deref(),
+          module_source_map_kind: build_result.source_map_kind,
+          loaders: &this.loaders,
+          resource_data: &this.resource_data,
+          compiler_options: &build_context.compiler_options,
+          value_cache_versions: &build_context.value_cache_versions,
+          additional_data: loader_result.additional_data,
+          factory_meta: factory_meta.as_deref(),
+          build_info: build_result.build_info.get_mut(),
+          build_meta: build_result.build_meta.get_mut(),
+          parse_meta: loader_result.parse_meta,
+          runtime_template: &build_context.runtime_template,
+        })
+        .await?
+        .split_into_parts()
+    };
 
+    let build_result = self.build_result.get_mut();
     build_result.source = Some(source);
     let diagnostics_start = build_result.diagnostics.len();
     build_result.diagnostics.extend(diagnostics);

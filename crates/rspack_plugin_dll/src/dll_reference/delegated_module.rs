@@ -1,4 +1,7 @@
-use std::{borrow::Cow, sync::Arc};
+use std::{
+  borrow::Cow,
+  sync::{Arc, UniqueArc},
+};
 
 use async_trait::async_trait;
 use rspack_cacheable::{cacheable, cacheable_dyn};
@@ -93,7 +96,7 @@ impl Module for DelegatedModule {
   }
 
   async fn build(
-    mut self: Box<Self>,
+    mut self: UniqueArc<Self>,
     _build_context: Arc<BuildContext>,
     _compilation: Option<&Compilation>,
   ) -> Result<BoxModule> {
@@ -110,9 +113,10 @@ impl Module for DelegatedModule {
         false,
       )),
     ];
+    let build_meta = self.delegate_data.build_meta.clone().into();
     let build_result = self.build_result.get_mut();
     build_result.dependencies_block = DependenciesBlockData::new(dependencies, []);
-    build_result.build_meta = self.delegate_data.build_meta.clone().into();
+    build_result.build_meta = build_meta;
     Ok(BoxModule::new(self))
   }
 
