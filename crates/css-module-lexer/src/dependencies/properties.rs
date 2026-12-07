@@ -7,8 +7,8 @@ use super::{
 use crate::{
   HandleWarning, Lexer, Pos,
   css_syntax::{
-    MAX_CSS_KEYWORD_LEN, dashed_ident_name, dashed_ident_name_start, decode_css_keyword,
-    lowercase_ascii_keyword, strip_vendor_prefix,
+    MAX_CSS_KEYWORD_LEN, dashed_ident_name, decode_css_keyword, lowercase_ascii_keyword,
+    strip_vendor_prefix,
   },
   dependency_types::{LocalIdentKind, Range},
   lexer::{TokenFlags, TokenStream},
@@ -290,17 +290,6 @@ impl ReservedValues for ListStyleReserved {
   fn reset(&mut self) {}
 }
 
-#[derive(Debug, Default)]
-pub(super) struct FontPaletteReserved;
-
-impl ReservedValues for FontPaletteReserved {
-  fn check(&mut self, ident: &str, _flags: TokenFlags) -> bool {
-    ident.starts_with("--")
-  }
-
-  fn reset(&mut self) {}
-}
-
 pub(super) fn is_reserved_container_ident(ident: &str, flags: TokenFlags) -> bool {
   let mut lowercase = [0; MAX_CSS_KEYWORD_LEN];
   let Some(ident) = normalize_keyword(ident, flags, &mut lowercase) else {
@@ -439,10 +428,6 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           position_available: self.declaration.kind == PropertyKind::ListStyle,
         }));
       }
-      PropertyKind::FontPalette => {
-        self.declaration.phase =
-          DeclarationPhase::FontPalette(InProperty::new(FontPaletteReserved));
-      }
       PropertyKind::CustomProperty => {
         if self
           .mode_data
@@ -455,7 +440,8 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         }
         self.declaration.phase = DeclarationPhase::None;
       }
-      PropertyKind::Container
+      PropertyKind::FontPalette
+      | PropertyKind::Container
       | PropertyKind::GridGeneric
       | PropertyKind::GridTemplateLike
       | PropertyKind::GridTemplateAreas
@@ -474,39 +460,18 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   pub(super) fn classify_property(
     name: &str,
     flags: TokenFlags,
-    has_mode: bool,
     property_local_mode: bool,
   ) -> PropertyKind {
-    if dashed_ident_name_start(name).is_some() {
-      return if property_local_mode {
-        PropertyKind::CustomProperty
-      } else {
-        PropertyKind::Generic
-      };
-    }
     let mut normalized = [0; MAX_CSS_KEYWORD_LEN];
     let Some(name) = normalize_keyword(name, flags, &mut normalized) else {
       return PropertyKind::Generic;
     };
-    if matches!(name, "composes" | "compose-with") {
-      return PropertyKind::Composes;
-    }
-    if has_mode {
-      match name {
-        "view-transition-name" => return PropertyKind::ViewTransitionName,
-        "view-transition-group" => return PropertyKind::ViewTransitionGroup,
-        "view-transition-class" => return PropertyKind::ViewTransitionClass,
-        _ => {}
-      }
-    }
-    if !property_local_mode {
-      return PropertyKind::Generic;
-    }
-    let unprefixed = strip_vendor_prefix(name).unwrap_or(name);
-    if matches!(unprefixed, "animation" | "animation-name") {
-      return PropertyKind::Animation;
-    }
-    match name {
+    let kind = match name {
+      "composes" | "compose-with" => return PropertyKind::Composes,
+      "view-transition-name" => return PropertyKind::ViewTransitionName,
+      "view-transition-group" => return PropertyKind::ViewTransitionGroup,
+      "view-transition-class" => return PropertyKind::ViewTransitionClass,
+      "animation" | "animation-name" => PropertyKind::Animation,
       "list-style" => PropertyKind::ListStyle,
       "list-style-type" => PropertyKind::ListStyleType,
       "font-palette" => PropertyKind::FontPalette,
@@ -517,7 +482,20 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         PropertyKind::GridTemplateLike
       }
       "grid-template-areas" => PropertyKind::GridTemplateAreas,
-      _ => PropertyKind::Generic,
+      _ => {
+        if !property_local_mode {
+          return PropertyKind::Generic;
+        }
+        return match strip_vendor_prefix(name) {
+          Some("animation" | "animation-name") => PropertyKind::Animation,
+          _ => PropertyKind::Generic,
+        };
+      }
+    };
+    if property_local_mode {
+      kind
+    } else {
+      PropertyKind::Generic
     }
   }
 
@@ -552,19 +530,6 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     Some(())
   }
 
-  pub(super) fn handle_local_font_palette_dependency(&mut self, lexer: &Lexer<'s>) -> Option<()> {
-    let at_top_level = self.balanced.is_empty();
-    let font_palette = self
-      .declaration
-      .font_palette_mut()
-      .expect("font-palette state must exist while handling a font-palette dependency");
-    if let Some(range) = font_palette.take_rename(at_top_level) {
-      let name = dashed_ident_name(lexer.slice(range.start, range.end)?)?;
-      self.push_local_ident(LocalIdentKind::FontPalette, name, range);
-    }
-    Some(())
-  }
-
   pub(super) fn finish_property_value(&mut self, lexer: &mut Lexer<'s>, end: Pos) -> Option<()> {
     if let Some(mode_data) = &mut self.mode_data {
       mode_data.pure_selector = PureSelectorState::Global(end);
@@ -574,9 +539,6 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         }
         if self.declaration.has_list_style() {
           self.handle_local_counter_style_dependency(lexer)?;
-        }
-        if self.declaration.has_font_palette() {
-          self.handle_local_font_palette_dependency(lexer)?;
         }
       }
     }

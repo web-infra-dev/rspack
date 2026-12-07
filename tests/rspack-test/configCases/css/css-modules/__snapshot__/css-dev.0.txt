@@ -1130,10 +1130,10 @@ div {
 }
 
 .again-again-global {
-	color: var(--my-app-style_module_css-foo-prop);
+	color: var(--foo-prop);
 
 	.again-again-global {
-		color: var(--my-app-style_module_css-foo-prop);
+		color: var(--foo-prop);
 	}
 }
 
@@ -1463,12 +1463,12 @@ div {
 	}
 }
 
-@font-palette-values my-app-style_module_css-identifier {
+@font-palette-values --my-app-style_module_css-identifier {
 	font-family: Bixa;
 }
 
 .my-app-style_module_css-my-class {
-	font-palette: my-app-style_module_css-identifier;
+	font-palette: --my-app-style_module_css-identifier;
 }
 
 @keyframes my-app-style_module_css-foo-kf { /* ... */ }

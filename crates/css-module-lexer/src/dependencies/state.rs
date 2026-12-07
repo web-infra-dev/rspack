@@ -3,9 +3,7 @@ use smallvec::SmallVec;
 
 use super::{
   at_rules::ImportData,
-  properties::{
-    AnimationReserved, FontPaletteReserved, InProperty, ListStyleReserved, PropertyKind,
-  },
+  properties::{AnimationReserved, InProperty, ListStyleReserved, PropertyKind},
 };
 use crate::{
   HandleWarning, Lexer, Pos,
@@ -560,7 +558,6 @@ pub(super) enum DeclarationPhase {
   PendingCustomProperty(Range),
   Animation(InProperty<AnimationReserved>),
   ListStyle(InProperty<ListStyleReserved>),
-  FontPalette(InProperty<FontPaletteReserved>),
 }
 
 impl DeclarationState {
@@ -580,11 +577,6 @@ impl DeclarationState {
   }
 
   #[inline]
-  pub(super) fn has_font_palette(&self) -> bool {
-    matches!(self.phase, DeclarationPhase::FontPalette(_))
-  }
-
-  #[inline]
   pub(super) fn animation_mut(&mut self) -> Option<&mut InProperty<AnimationReserved>> {
     match &mut self.phase {
       DeclarationPhase::Animation(state) => Some(state),
@@ -596,14 +588,6 @@ impl DeclarationState {
   pub(super) fn list_style_mut(&mut self) -> Option<&mut InProperty<ListStyleReserved>> {
     match &mut self.phase {
       DeclarationPhase::ListStyle(state) => Some(state),
-      _ => None,
-    }
-  }
-
-  #[inline]
-  pub(super) fn font_palette_mut(&mut self) -> Option<&mut InProperty<FontPaletteReserved>> {
-    match &mut self.phase {
-      DeclarationPhase::FontPalette(state) => Some(state),
       _ => None,
     }
   }

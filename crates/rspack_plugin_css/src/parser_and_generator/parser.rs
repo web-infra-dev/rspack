@@ -646,11 +646,6 @@ impl<'context> CssModuleParser<'context> {
             name,
             *range,
           ),
-        css_module_lexer::LocalIdentKind::FontPalette => self.handle_optional_local_ident_usage(
-          self.custom_idents() && local_css_ident_declarations.has(name, *kind),
-          name,
-          *range,
-        ),
         kind if kind.is_dashed() => self.handle_optional_local_dashed_ident_usage(
           self.is_local_ident_kind_enabled(*kind) && local_css_ident_declarations.has(name, *kind),
           name,
@@ -668,9 +663,6 @@ impl<'context> CssModuleParser<'context> {
           css_module_lexer::LocalIdentKind::Keyframes
           | css_module_lexer::LocalIdentKind::CounterStyle => {
             self.handle_optional_local_ident_declaration_or_icss(enabled, name, *range)
-          }
-          css_module_lexer::LocalIdentKind::FontPalette => {
-            self.handle_optional_local_ident_declaration(enabled, name, *range)
           }
           kind if kind.is_dashed() => {
             self.handle_optional_local_dashed_ident_declaration(enabled, name, *range)
@@ -914,12 +906,13 @@ impl<'context> CssModuleParser<'context> {
   fn is_local_ident_kind_enabled(&self, kind: css_module_lexer::LocalIdentKind) -> bool {
     match kind {
       css_module_lexer::LocalIdentKind::Keyframes => self.animation(),
-      css_module_lexer::LocalIdentKind::CounterStyle
-      | css_module_lexer::LocalIdentKind::FontPalette => self.custom_idents(),
+      css_module_lexer::LocalIdentKind::CounterStyle => self.custom_idents(),
       css_module_lexer::LocalIdentKind::Container => self.container(),
       css_module_lexer::LocalIdentKind::Function => self.function(),
       css_module_lexer::LocalIdentKind::Grid => self.grid(),
-      css_module_lexer::LocalIdentKind::Var => self.dashed_idents(),
+      css_module_lexer::LocalIdentKind::Var | css_module_lexer::LocalIdentKind::FontPalette => {
+        self.dashed_idents()
+      }
     }
   }
 
@@ -1117,16 +1110,7 @@ impl<'context> CssModuleParser<'context> {
     name: &str,
     range: css_module_lexer::Range,
   ) -> Result<bool> {
-    if let Some(dashed_name) = name.strip_prefix("--").filter(|name| !name.is_empty()) {
-      if self.dashed_idents() {
-        self.add_local_declaration(
-          dashed_name,
-          (range.start, range.end).into(),
-          LocalCssIdentKind::DashedIdent,
-        )?;
-        return Ok(true);
-      }
-    } else if self.custom_idents() {
+    if self.custom_idents() {
       self.add_local_declaration(
         name,
         (range.start, range.end).into(),
@@ -1174,7 +1158,7 @@ impl<'context> CssModuleParser<'context> {
         (range.start, range.end).into(),
         CssIcssSymbolKind::IcssSelectorReference,
       ));
-      has_import && (self.custom_idents() || self.dashed_idents())
+      has_import && self.custom_idents()
     } else {
       self.add_local_view_transition(unescaped.as_ref(), range)?
     };
@@ -1285,6 +1269,9 @@ impl<'context> CssModuleParser<'context> {
       let Some(dep) = self.definition(id) else {
         return false;
       };
+      if dep.kind == CssExportKind::LocalIdent {
+        return false;
+      }
       if dep.kind == CssExportKind::LocalDashedIdent
         || dep.value.starts_with("--")
         || dep
