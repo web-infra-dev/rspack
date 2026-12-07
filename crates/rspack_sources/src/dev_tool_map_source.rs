@@ -7,6 +7,8 @@ use std::{
 
 use bytes_str::BytesStr;
 
+#[cfg(feature = "rspack_cacheable")]
+use crate::cacheable::CacheableDevToolMap;
 use crate::{
   MapOptions, Source, SourceMap, SourceValue,
   helpers::{Chunks, RawRopeChunks, StreamChunks},
@@ -53,27 +55,24 @@ impl DevToolMapSource {
   pub fn new(map: SourceMap) -> Self {
     let mappings = map.mappings().into();
     drop(map.mappings);
-    Self::from_parts(map.fields, mappings)
+    Self(Arc::new(MapData::new(map.fields, mappings)))
   }
+}
 
-  pub(crate) fn from_parts(fields: SourceMapFields, mappings: BytesStr) -> Self {
-    let version = fields.version.to_string();
-    let ignore_list = fields
-      .ignore_list()
-      .map(|list| simd_json::to_string(list).expect("serialize ignoreList"));
-    let data = MapData {
-      fields,
-      mappings,
-      version,
-      ignore_list,
-      size: OnceLock::new(),
-    };
-    Self(Arc::new(data))
+#[cfg(feature = "rspack_cacheable")]
+impl From<&DevToolMapSource> for CacheableDevToolMap {
+  fn from(source: &DevToolMapSource) -> Self {
+    Self {
+      fields: (&source.0.fields).into(),
+      mappings: source.0.mappings.clone(),
+    }
   }
+}
 
-  #[cfg(feature = "rspack_cacheable")]
-  pub(crate) fn parts(&self) -> (&SourceMapFields, &BytesStr) {
-    (&self.0.fields, &self.0.mappings)
+#[cfg(feature = "rspack_cacheable")]
+impl From<CacheableDevToolMap> for DevToolMapSource {
+  fn from(map: CacheableDevToolMap) -> Self {
+    Self(Arc::new(MapData::new(map.fields.into(), map.mappings)))
   }
 }
 
@@ -100,6 +99,20 @@ enum Part<'a> {
 }
 
 impl MapData {
+  fn new(fields: SourceMapFields, mappings: BytesStr) -> Self {
+    let version = fields.version.to_string();
+    let ignore_list = fields
+      .ignore_list()
+      .map(|list| simd_json::to_string(list).expect("serialize ignoreList"));
+    Self {
+      fields,
+      mappings,
+      version,
+      ignore_list,
+      size: OnceLock::new(),
+    }
+  }
+
   fn to_json(&self) -> String {
     // Reuse the capacity estimate and concrete Vec writer so emission needs
     // only one SIMD serialization pass. Retain the length, never the JSON.

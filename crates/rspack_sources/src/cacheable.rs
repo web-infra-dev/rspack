@@ -20,9 +20,8 @@ use crate::{
   source::{SourceMapFields, shared_slice},
 };
 
-/// Source map fields stored without an intermediate JSON representation.
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
-pub struct CacheableSourceMap {
+pub(crate) struct CacheableSourceMapFields {
   version: u8,
   #[rkyv(with = Map<AsStr>)]
   file: Option<BytesStr>,
@@ -32,8 +31,6 @@ pub struct CacheableSourceMap {
   sources_content: Vec<Option<BytesStr>>,
   #[rkyv(with = Map<AsStr>)]
   names: Vec<BytesStr>,
-  #[rkyv(with = Map<AsMappingSlice>)]
-  mappings: Option<Mappings>,
   #[rkyv(with = Map<AsStr>)]
   source_root: Option<BytesStr>,
   #[rkyv(with = Map<AsStr>)]
@@ -41,11 +38,20 @@ pub struct CacheableSourceMap {
   ignore_list: Option<Vec<u32>>,
 }
 
+/// Source map fields and decoded mappings stored without an intermediate JSON representation.
+#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub struct CacheableSourceMap {
+  fields: CacheableSourceMapFields,
+  #[rkyv(with = Map<AsMappingSlice>)]
+  mappings: Option<Mappings>,
+}
+
+/// Metadata and VLQ mappings for an external source map asset.
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct CacheableDevToolMap {
-  map: CacheableSourceMap,
+  pub(crate) fields: CacheableSourceMapFields,
   #[rkyv(with = AsStr)]
-  mappings: BytesStr,
+  pub(crate) mappings: BytesStr,
 }
 
 // Archive the mapping array directly, sharing it until the cache writer runs.
@@ -114,48 +120,53 @@ impl<D: Fallible + ?Sized> DeserializeWith<ArchivedString, BytesStr, D> for AsSt
   }
 }
 
-impl CacheableSourceMap {
-  fn from_parts(fields: &SourceMapFields, mappings: Option<Mappings>) -> Self {
+impl From<&SourceMapFields> for CacheableSourceMapFields {
+  fn from(fields: &SourceMapFields) -> Self {
     Self {
       version: fields.version,
       file: fields.file.clone(),
       sources: fields.sources().to_vec(),
       sources_content: fields.sources_content().to_vec(),
       names: fields.names().to_vec(),
-      mappings,
       source_root: fields.source_root.clone(),
       debug_id: fields.debug_id.clone(),
       ignore_list: fields.ignore_list().map(<[u32]>::to_vec),
     }
   }
+}
 
-  fn into_parts(self) -> (SourceMapFields, Option<Mappings>) {
-    let fields = SourceMapFields {
-      version: self.version,
-      file: self.file,
-      sources: shared_slice(self.sources.into_iter()),
-      sources_content: shared_slice(self.sources_content.into_iter()),
-      names: shared_slice(self.names.into_iter()),
-      source_root: self.source_root,
-      debug_id: self.debug_id,
-      ignore_list: self
+impl From<CacheableSourceMapFields> for SourceMapFields {
+  fn from(fields: CacheableSourceMapFields) -> Self {
+    Self {
+      version: fields.version,
+      file: fields.file,
+      sources: shared_slice(fields.sources.into_iter()),
+      sources_content: shared_slice(fields.sources_content.into_iter()),
+      names: shared_slice(fields.names.into_iter()),
+      source_root: fields.source_root,
+      debug_id: fields.debug_id,
+      ignore_list: fields
         .ignore_list
         .map(|items| ThinArc::from_header_and_iter((), items.into_iter())),
-    };
-    (fields, self.mappings)
+    }
   }
 }
 
 impl From<&SourceMap> for CacheableSourceMap {
   fn from(map: &SourceMap) -> Self {
-    Self::from_parts(&map.fields, map.mappings.clone())
+    Self {
+      fields: (&map.fields).into(),
+      mappings: map.mappings.clone(),
+    }
   }
 }
 
 impl From<CacheableSourceMap> for SourceMap {
   fn from(map: CacheableSourceMap) -> Self {
-    let (fields, mappings) = map.into_parts();
-    SourceMap { fields, mappings }
+    SourceMap {
+      fields: map.fields.into(),
+      mappings: map.mappings,
+    }
   }
 }
 
@@ -254,12 +265,8 @@ pub enum CacheableSource {
 /// Convert a [`Source`] trait object into a serializable [`CacheableSource`].
 pub fn to_cacheable(source: &dyn Source) -> CacheableSource {
   if let Some(s) = source.as_any().downcast_ref::<DevToolMapSource>() {
-    let (fields, mappings) = s.parts();
     return CacheableSource::DevToolMap {
-      map: Box::new(CacheableDevToolMap {
-        map: CacheableSourceMap::from_parts(fields, None),
-        mappings: mappings.clone(),
-      }),
+      map: Box::new(s.into()),
     };
   }
   if let Some(s) = source.as_any().downcast_ref::<DevToolCodeSource>() {
@@ -344,10 +351,7 @@ pub fn to_cacheable(source: &dyn Source) -> CacheableSource {
 /// Convert a [`CacheableSource`] back into a [`BoxSource`].
 pub fn from_cacheable(cacheable: CacheableSource) -> BoxSource {
   match cacheable {
-    CacheableSource::DevToolMap { map } => {
-      let (fields, _) = map.map.into_parts();
-      DevToolMapSource::from_parts(fields, map.mappings).boxed()
-    }
+    CacheableSource::DevToolMap { map } => DevToolMapSource::from(*map).boxed(),
     CacheableSource::DevToolCode { inner, suffix } => DevToolCodeSource::new(
       from_cacheable(*inner),
       RawStringSource::from(suffix).boxed(),

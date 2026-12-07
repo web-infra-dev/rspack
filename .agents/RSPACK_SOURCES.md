@@ -286,9 +286,9 @@ Important implementation details:
   backing storage. `source()`, `buffer()`, and successful `to_writer()` calls cache only the
   serialized byte length, so a later `size()` need not serialize the map again.
   Rope APIs expose borrowed JSON fragments. Hashing and scanning bare maps use the SIMD writer.
-  Persistent cache stores arrays of `Mapping` values for calculation maps and encoded mappings
-  for emitted JSON assets. For external `noSources` maps, detach remaining metadata so it cannot keep
-  removed source contents alive.
+  Persistent cache shares a metadata schema. It stores arrays of `Mapping` values for calculation
+  maps and saves metadata with VLQ for emitted JSON assets. For external `noSources` maps,
+  detach the remaining metadata to release discarded source contents.
 - RCH scans the two devtool outputs (also behind ReplaceSource/CachedSource) with the bounded
   streaming matcher. Unchanged assets keep their source graph. Changed code, comments and map
   JSON are wrapped in ordinary ReplaceSource; both the hash input without own hashes and the
