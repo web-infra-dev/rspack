@@ -1162,17 +1162,38 @@ impl<'a> PureChecker<'a> {
       return false;
     }
     ast.nodes(variable.declarators(ast)).all(|declarator| {
-      matches!(
-        ast.binding_pattern_data(declarator.id(ast)),
-        BindingPatternData::BindingIdentifier(_)
-      ) && declarator.init(ast).is_none_or(|initializer| {
-        self.is_pure_expr_with_exports(
-          parser,
-          initializer,
-          ExportsWriteScope::Initializer,
-          callees.as_deref_mut(),
-        )
-      })
+      let init = declarator.init(ast);
+      let pure_binding = match ast.binding_pattern_data(declarator.id(ast)) {
+        BindingPatternData::BindingIdentifier(_) => true,
+        BindingPatternData::ArrayPattern(array) => {
+          init.is_some_and(|initializer| initializer.as_array_expression(ast).is_some())
+            && ast
+              .optional_nodes(array.elements(ast))
+              .flatten()
+              .all(|element| {
+                matches!(
+                  ast.binding_pattern_data(element),
+                  BindingPatternData::BindingIdentifier(_)
+                )
+              })
+            && array.rest(ast).is_none_or(|rest| {
+              matches!(
+                ast.binding_pattern_data(rest.argument(ast)),
+                BindingPatternData::BindingIdentifier(_)
+              )
+            })
+        }
+        _ => false,
+      };
+      pure_binding
+        && init.is_none_or(|initializer| {
+          self.is_pure_expr_with_exports(
+            parser,
+            initializer,
+            ExportsWriteScope::Initializer,
+            callees.as_deref_mut(),
+          )
+        })
     })
   }
 }

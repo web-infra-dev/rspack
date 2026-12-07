@@ -24,12 +24,17 @@ import { value as patternGetter } from "./pattern-getter";
 import { value as patternIterator } from "./pattern-iterator";
 import { value as patternNested } from "./pattern-nested";
 import { value as patternArray } from "./pattern-array";
+import { value as patternArrayDefault } from "./pattern-array-default";
+import { value as patternArrayRest } from "./pattern-array-rest";
+import { value as patternArraySpread } from "./pattern-array-spread";
 
 const content = fs.readFileSync(__filename, "utf-8");
 
 it("should treat calls to pure globals as side effect free", () => {
 	expect(calls).toBe(42);
 	expect(content).not.toContain("./calls" + ".js");
+	expect(patternArray).toBe(42);
+	expect(content).not.toContain("./pattern-array" + ".js");
 });
 
 it("should keep shadowed callees and impure arguments", () => {
@@ -88,8 +93,10 @@ it("should keep destructuring declarations and switch case tests", () => {
 		patternGetter,
 		patternIterator,
 		patternNested,
-		patternArray
-	]).toEqual([42, 42, 42, 42, 42, 42, 42]);
+		patternArrayDefault,
+		patternArrayRest,
+		patternArraySpread
+	]).toEqual([42, 42, 42, 42, 42, 42, 42, 42, 42]);
 	for (const module of [
 		"./pattern-default",
 		"./pattern-key",
@@ -97,7 +104,9 @@ it("should keep destructuring declarations and switch case tests", () => {
 		"./pattern-getter",
 		"./pattern-iterator",
 		"./pattern-nested",
-		"./pattern-array"
+		"./pattern-array-default",
+		"./pattern-array-rest",
+		"./pattern-array-spread"
 	]) {
 		expect(content).toContain(module + ".js");
 	}
@@ -125,6 +134,9 @@ it("should preserve all expected side effects including innerGraph", () => {
 		"switch-case",
 		"pattern-getter",
 		"pattern-iterator",
-		"pattern-nested"
+		"pattern-nested",
+		"pattern-array-default",
+		"pattern-array-rest",
+		"pattern-array-spread"
 	]);
 });
