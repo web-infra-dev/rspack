@@ -101,9 +101,39 @@ pub struct SourceMap {
   pub(crate) ignore_list: Option<ThinArc<(), u32>>,
 }
 
+// Limit each escape_into call so its worst-case reservation stays small on all targets.
+const ESCAPE_CHUNK_SIZE: usize = 16 * 1024;
+
 #[inline]
-fn write_string(out: &mut Vec<u8>, value: &str) {
-  simd_json::to_writer(out, value).expect("write JSON string to a Vec");
+fn escape_into_scratch(value: &str, scratch: &mut Vec<u8>) {
+  scratch.clear();
+  // escape-simd 0.1.1 reserves 6 * len + 35 and views all spare capacity
+  // as &mut [u8]. Initialize the whole allocation on growth so the library
+  // neither reallocates nor receives uninitialized bytes.
+  let capacity = value.len() * 6 + 35;
+  if scratch.capacity() < capacity {
+    scratch.reserve_exact(capacity);
+    scratch.resize(scratch.capacity(), 0);
+    scratch.clear();
+  }
+  json_escape_simd::escape_into(value, scratch);
+}
+
+fn write_string(out: &mut Vec<u8>, mut value: &str, scratch: &mut Vec<u8>) {
+  if value.len() <= ESCAPE_CHUNK_SIZE {
+    escape_into_scratch(value, scratch);
+    out.extend_from_slice(scratch);
+    return;
+  }
+
+  out.push(b'"');
+  while !value.is_empty() {
+    let (chunk, rest) = value.split_at(value.floor_char_boundary(ESCAPE_CHUNK_SIZE));
+    escape_into_scratch(chunk, scratch);
+    out.extend_from_slice(&scratch[1..scratch.len() - 1]);
+    value = rest;
+  }
+  out.push(b'"');
 }
 
 fn write_array<T>(out: &mut Vec<u8>, items: &[T], mut write_item: impl FnMut(&mut Vec<u8>, &T)) {
@@ -393,22 +423,23 @@ impl SourceMap {
   /// Generate a source map as a JSON string.
   pub fn to_json(&self) -> String {
     let mut out = Vec::with_capacity(self.json_size_hint());
+    let mut scratch = Vec::new();
     let mut number = itoa::Buffer::new();
     out.extend_from_slice(b"{\"version\":");
     out.extend_from_slice(number.format(self.version).as_bytes());
     if let Some(file) = &self.file {
       out.extend_from_slice(b",\"file\":");
-      write_string(&mut out, file);
+      write_string(&mut out, file, &mut scratch);
     }
     out.extend_from_slice(b",\"sources\":");
     write_array(&mut out, self.sources(), |out, source| {
-      write_string(out, source);
+      write_string(out, source, &mut scratch);
     });
     if !is_all_none(&self.sources_content) {
       out.extend_from_slice(b",\"sourcesContent\":");
       write_array(&mut out, self.sources_content(), |out, content| {
         if let Some(content) = content {
-          write_string(out, content);
+          write_string(out, content, &mut scratch);
         } else {
           out.extend_from_slice(b"null");
         }
@@ -416,17 +447,17 @@ impl SourceMap {
     }
     out.extend_from_slice(b",\"names\":");
     write_array(&mut out, self.names(), |out, name| {
-      write_string(out, name);
+      write_string(out, name, &mut scratch);
     });
     out.extend_from_slice(b",\"mappings\":");
-    write_string(&mut out, self.mappings());
+    write_string(&mut out, self.mappings(), &mut scratch);
     if let Some(source_root) = self.source_root() {
       out.extend_from_slice(b",\"sourceRoot\":");
-      write_string(&mut out, source_root);
+      write_string(&mut out, source_root, &mut scratch);
     }
     if let Some(debug_id) = self.get_debug_id() {
       out.extend_from_slice(b",\"debugId\":");
-      write_string(&mut out, debug_id);
+      write_string(&mut out, debug_id, &mut scratch);
     }
     if let Some(ignore_list) = self.ignore_list() {
       out.extend_from_slice(b",\"ignoreList\":");
@@ -435,7 +466,8 @@ impl SourceMap {
       });
     }
     out.push(b'}');
-    // SAFETY: The field literals and numbers are ASCII, and simd_json writes UTF-8 JSON.
+    let out = out.into_boxed_slice().into_vec();
+    // SAFETY: The field literals and numbers are ASCII, and escape_into writes UTF-8 JSON.
     #[allow(unsafe_code)]
     unsafe {
       String::from_utf8_unchecked(out)
