@@ -27,10 +27,7 @@ impl Assets {
     Self { i }
   }
 
-  fn with_ref<T>(
-    &self,
-    f: impl FnOnce(&FxHashMap<String, rspack_core::CompilationAsset>) -> napi::Result<T>,
-  ) -> napi::Result<T> {
+  fn with_ref<T>(&self, f: impl FnOnce(&CompilationAssets) -> napi::Result<T>) -> napi::Result<T> {
     match self.i.upgrade() {
       Some(reference) => {
         let assets = reference.as_ref().read();
