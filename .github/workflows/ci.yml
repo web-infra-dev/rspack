@@ -64,7 +64,8 @@ jobs:
       - name: Repeat the corrected compiler case
         shell: bash
         run: |
-          git apply scripts/windows-context-test.patch
+          git fetch --depth=1 origin 6f3b475f83d98e8a1dca9a413b05a955d390dcc5
+          git restore --source=FETCH_HEAD -- tests/rspack-test/compilerCases/native-watcher-nested-context-removal.mjs
           for run in 1 2 3 4 5; do
             pnpm --dir tests/rspack-test run test Compiler.test.mjs -t "native-watcher-nested-context-removal/context-only"
           done
