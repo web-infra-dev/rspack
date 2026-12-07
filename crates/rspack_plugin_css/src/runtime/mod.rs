@@ -227,7 +227,7 @@ impl RuntimeModule for CssLoadingRuntimeModule {
         return Ok(String::new());
       }
 
-      let (create_link, link_prefetch, link_preload) = if with_link_runtime {
+      let (create_link, link_prefetch, link_preload, full_link_loader) = if with_link_runtime {
         let runtime_hooks = RuntimePlugin::get_compilation_hooks(compilation.id());
         let create_link_raw = runtime_template.render(
           &TEMPLATES.create_link.key(self.id().as_str()),
@@ -248,7 +248,7 @@ impl RuntimeModule for CssLoadingRuntimeModule {
           .call(
             compilation,
             CreateLinkData {
-              code: create_link_raw,
+              code: create_link_raw.clone(),
               chunk,
             },
           )
@@ -308,9 +308,16 @@ impl RuntimeModule for CssLoadingRuntimeModule {
           None
         };
 
-        (Some(create_link), link_prefetch, link_preload)
+        // Custom link code can access the loader parameters and locals.
+        let full_link_loader = with_hmr || create_link != create_link_raw;
+        (
+          Some(create_link),
+          link_prefetch,
+          link_preload,
+          full_link_loader,
+        )
       } else {
-        (None, None, None)
+        (None, None, None, false)
       };
 
       let hmr = (with_link_runtime && with_hmr).then(|| {
@@ -337,6 +344,7 @@ impl RuntimeModule for CssLoadingRuntimeModule {
           "_with_link_runtime": with_link_runtime,
           "_unique_name": unique_name,
           "_create_link": create_link,
+          "_full_link_loader": full_link_loader,
           "_chunk_load_timeout": compilation.options.output.chunk_load_timeout.to_string(),
           "_with_loading": with_loading,
           "_css_matcher": has_css_matcher.render("chunkId"),
