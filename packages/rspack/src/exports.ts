@@ -13,6 +13,11 @@ export type {
 } from './Compilation';
 export { Compilation } from './Compilation';
 export { Compiler, type CompilerHooks } from './Compiler';
+export {
+  type GlobalOptions,
+  setGlobalOptions,
+  type WorkerPoolOptions,
+} from './globalOptions';
 export type { MultiCompilerOptions, MultiRspackOptions } from './MultiCompiler';
 export { MultiCompiler } from './MultiCompiler';
 export { rspackVersion, version };

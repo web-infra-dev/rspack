@@ -1694,7 +1694,7 @@ pub struct FuncUseCtx {
 
 #[derive(Debug)]
 pub struct ModuleRuleUseLoaderInner {
-  /// Loader identifier with query and fragments
+  /// Loader request with query and fragments
   /// Loader ident or query will be appended if it exists.
   pub loader: String,
   /// Loader options
@@ -1770,8 +1770,8 @@ impl ModuleRuleUseLoader {
   }
 
   #[inline]
-  pub fn parallel(&self) -> Option<rspack_loader_runner::LoaderParallelOptions> {
-    self.metadata.as_deref().and_then(|meta| meta.parallel)
+  pub fn parallel(&self) -> bool {
+    self.metadata.as_deref().is_some_and(|meta| meta.parallel)
   }
 }
 

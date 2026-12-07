@@ -5,8 +5,8 @@ use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
   ChunkGroupUkey, ChunkKind, ChunkUkey, Compilation, ConcatenationNameAllocator, DependenciesBlock,
-  DependencyType, ExportProvided, ModuleIdentifier, UsageState, get_cached_readable_identifier,
-  incremental::Mutation, split_readable_identifier,
+  DependencyType, ExportProvided, ExternalModule, ModuleIdentifier, UsageState,
+  get_cached_readable_identifier, incremental::Mutation, split_readable_identifier,
 };
 use rspack_intern::Atom;
 use rspack_util::{
@@ -646,7 +646,7 @@ pub(crate) fn analyze_dyn_import_targets(
     let Some(module) = module_graph.module_by_identifier(module_id) else {
       continue;
     };
-    if module.as_external_module().is_some() {
+    if module.is::<ExternalModule>() {
       continue;
     }
 
@@ -669,7 +669,7 @@ pub(crate) fn analyze_dyn_import_targets(
       .filter(|m| {
         module_graph
           .module_by_identifier(m)
-          .is_some_and(|mod_| mod_.as_external_module().is_none())
+          .is_some_and(|mod_| !mod_.is::<ExternalModule>())
       })
       .count();
 
@@ -701,7 +701,7 @@ pub(crate) fn analyze_dyn_import_targets(
       let Some(module) = module_graph.module_by_identifier(module_id) else {
         continue;
       };
-      if module.as_external_module().is_some() {
+      if module.is::<ExternalModule>() {
         continue;
       }
       let chunk_ukey = match EsmLibraryPlugin::get_module_chunk(*module_id, compilation) {
@@ -765,7 +765,7 @@ pub(crate) fn analyze_dyn_import_targets(
       let Some(module) = module_graph.module_by_identifier(module_id) else {
         continue;
       };
-      if module.as_external_module().is_some() {
+      if module.is::<ExternalModule>() {
         continue;
       }
       let chunk_ukey = match EsmLibraryPlugin::get_module_chunk(*module_id, compilation) {

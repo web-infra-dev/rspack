@@ -3,9 +3,9 @@ use rspack_core::{
   AsContextDependency, AsyncDependenciesBlockIdentifier, ChunkGraph, Compilation, Dependency,
   DependencyCategory, DependencyCodeGeneration, DependencyCondition, DependencyId, DependencyRange,
   DependencyTemplate, DependencyTemplateType, DependencyType, ExportsInfoArtifact, ExportsType,
-  FakeNamespaceObjectMode, ImportAttributes, ImportPhase, ModuleCodeTemplate, ModuleDependency,
-  ModuleGraph, ModuleGraphCacheArtifact, ReferencedExport, RuntimeGlobals, TemplateContext,
-  TemplateReplaceSource, get_exports_type_with_strict,
+  ExternalModule, FakeNamespaceObjectMode, ImportAttributes, ImportPhase, ModuleCodeTemplate,
+  ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ReferencedExport, RuntimeGlobals,
+  TemplateContext, TemplateReplaceSource, get_exports_type_with_strict,
 };
 use rspack_plugin_javascript::dependency::ImportDependency;
 use rspack_util::json_stringify_str;
@@ -255,7 +255,7 @@ fn module_namespace_promise_rstest(
     compilation
       .get_module_graph()
       .get_module_by_dependency_id(dep_id)
-      .is_some_and(|m| m.as_external_module().is_some())
+      .is_some_and(|m| m.is::<ExternalModule>())
   };
 
   let header = if weak {

@@ -3,8 +3,7 @@ use std::sync::Arc;
 use rspack_fs::ReadableFileSystem;
 pub use rspack_loader_runner::{
   CodeFilter, Content, Loader, LoaderCacheMetadata, LoaderContext, LoaderDependencies,
-  LoaderExecutionKind, LoaderFilter, LoaderMetadata, LoaderMetadataList, LoaderParallelOptions,
-  run_loaders,
+  LoaderExecutionKind, LoaderFilter, LoaderMetadata, LoaderMetadataList, run_loaders,
 };
 use rspack_util::source_map::SourceMapKind;
 

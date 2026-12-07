@@ -905,11 +905,22 @@ export type RuleSetLoaderWithOptions = {
    * with `parallel` are scheduled across multiple threads, reducing pressure on the main thread and improving
    * overall build performance.
    * - When set to `true`, the loader runs in a worker. Rspack automatically selects an appropriate number of
-   * worker threads.
-   * - When set to `{ maxWorkers }`, you can explicitly define the maximum number of workers to use.
+   * worker threads (configurable via `rspack.setGlobalOptions({ workerPool: { maxWorkers } })` or the
+   * `RSPACK_LOADER_WORKER_THREADS` environment variable).
+   * - When set to `{ maxWorkers }` (deprecated), Rspack emits a deprecation warning and applies `maxWorkers`
+   * globally to the shared worker pool; use `parallel: true` and configure
+   * `rspack.setGlobalOptions({ workerPool: { maxWorkers } })` instead (`RSPACK_LOADER_WORKER_THREADS` also
+   * remains supported as an environment variable fallback).
    * - When set to `false` or omitted, the loader runs on the main thread.
    */
-  parallel?: boolean | { maxWorkers?: number };
+  parallel?:
+    | boolean
+    | {
+        /**
+         * @deprecated Use `parallel: true` and configure `rspack.setGlobalOptions({ workerPool: { maxWorkers } })` instead. The `RSPACK_LOADER_WORKER_THREADS` environment variable also remains supported as a fallback.
+         */
+        maxWorkers?: number;
+      };
 
   /**
    * Cache this loader in `experiments.newCache`.

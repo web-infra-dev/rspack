@@ -16,11 +16,11 @@ use rspack_collections::IdentifierSet;
 use rspack_core::{
   AssignRuntimeIdsPass, AsyncModulesArtifact, CacheOptions, ChunkByUkey, ChunkContentHash,
   ChunkGraph, ChunkNamedIdArtifact, ChunkUkey, CodeGenerationJob, CodeGenerationPass, Compilation,
-  CompilationAsset, CompilationAssets, Compiler, CreateChunkAssetsPass, CreateHashPass,
-  CreateModuleAssetsPass, CreateModuleHashesPass, DEFAULT_DELIMITER, LogType, MangleExportsOption,
-  Mode, ModuleCodeGenerationContext, ModuleIdsArtifact, Optimization, OptimizeCodeGenerationPass,
-  OutputOptions, ProcessAssetsPass, RuntimeRequirementsPass, SideEffectsOptimizeArtifact,
-  SourceType, UsedExportsOption, build_chunk_graph,
+  CompilationAsset, CompilationAssets, Compiler, ConcatenatedModule, CreateChunkAssetsPass,
+  CreateHashPass, CreateModuleAssetsPass, CreateModuleHashesPass, DEFAULT_DELIMITER, LogType,
+  MangleExportsOption, Mode, ModuleCodeGenerationContext, ModuleIdsArtifact, Optimization,
+  OptimizeCodeGenerationPass, OutputOptions, ProcessAssetsPass, RuntimeRequirementsPass,
+  SideEffectsOptimizeArtifact, SourceType, UsedExportsOption, build_chunk_graph,
   build_module_graph::pass::BuildModuleGraphPhasePass,
   incremental::IncrementalOptions,
   legacy_cache::Cache,
@@ -1072,7 +1072,9 @@ pub(crate) fn concatenate_module_code_generation_benchmark(c: &mut Criterion, rt
     .get_module_graph()
     .modules()
     .filter_map(|(module_identifier, module)| {
-      module.as_concatenated_module().map(|_| *module_identifier)
+      module
+        .is::<ConcatenatedModule>()
+        .then_some(*module_identifier)
     })
     .collect::<Vec<_>>();
   assert!(
@@ -1743,7 +1745,7 @@ fn seed_module_assets(compilation: &mut Compilation) -> usize {
       .get_module_graph()
       .module_by_identifier(&module_identifier)
       .expect("seeded module should exist");
-    module.extend_build_assets(
+    module.build_result().extend_build_assets(
       [(
         format!("module-assets/module-{asset_index}.txt"),
         CompilationAsset::new(

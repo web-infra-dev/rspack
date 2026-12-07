@@ -6,30 +6,50 @@ import { extractLoaderName } from './utils';
 
 const require = createRequire(import.meta.url);
 
+let maxWorkers: number | undefined;
+let deprecatedMaxWorkers: number | undefined;
+
+export function setMaxWorkers(
+  value: number | undefined,
+  deprecated = false,
+): void {
+  const normalized =
+    value === undefined ? undefined : Math.max(Math.trunc(value), 1);
+  if (deprecated) {
+    deprecatedMaxWorkers = normalized;
+    return;
+  }
+  maxWorkers = normalized;
+}
+
+export function getMaxWorkers(): number | undefined {
+  return maxWorkers ?? deprecatedMaxWorkers;
+}
+
 let pool: Promise<Tinypool> | undefined;
-const ensureLoaderWorkerPool = async (workerOptions?: {
-  maxWorkers?: number;
-}) => {
+const ensureLoaderWorkerPool = async () => {
   if (pool) {
     return pool;
   }
   return (pool = import('tinypool').then(({ Tinypool }) => {
     const cpus = require('node:os').cpus().length;
     const availableThreads = Math.max(cpus - 1, 1);
-    const maxWorkers = workerOptions?.maxWorkers
-      ? Math.max(workerOptions.maxWorkers, 1)
-      : undefined;
+    const configuredMaxWorkers = getMaxWorkers();
     const maxWorkersFromEnv = parseInt(
       process.env.RSPACK_LOADER_WORKER_THREADS || '',
       10,
     );
+    const resolvedMaxWorkers =
+      configuredMaxWorkers ||
+      (maxWorkersFromEnv > 0 ? maxWorkersFromEnv : undefined) ||
+      availableThreads;
 
     const pool = new Tinypool({
       filename: path.resolve(import.meta.dirname, 'worker.js'),
       useAtomics: false,
 
-      maxThreads: maxWorkers || maxWorkersFromEnv || availableThreads,
-      minThreads: maxWorkers || maxWorkersFromEnv || availableThreads,
+      maxThreads: resolvedMaxWorkers,
+      minThreads: resolvedMaxWorkers,
       concurrentTasksPerWorker: 1,
     });
 
@@ -355,9 +375,8 @@ export const run = async (
   options: RunOptions & {
     handleIncomingRequest: HandleIncomingRequest;
   },
-  workerOptions?: { maxWorkers?: number },
 ) =>
-  ensureLoaderWorkerPool(workerOptions).then((pool) => {
+  ensureLoaderWorkerPool().then((pool) => {
     const { port1: mainPort, port2: workerPort } = new MessageChannel();
     let mainSyncPort: MessagePort | undefined;
     return new Promise<WorkerArgs>((resolve, reject) => {

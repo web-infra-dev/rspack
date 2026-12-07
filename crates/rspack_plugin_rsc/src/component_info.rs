@@ -1,8 +1,8 @@
 use derive_more::Debug;
 use rspack_collections::IdentifierSet;
 use rspack_core::{
-  Compilation, DependencyId, Module, ModuleGraph, ModuleIdentifier, RscMeta, RscModuleType,
-  RuntimeSpec, module_declared_side_effect_free,
+  Compilation, DependencyId, Module, ModuleGraph, ModuleIdentifier, NormalModule, RscMeta,
+  RscModuleType, RuntimeSpec, module_declared_side_effect_free,
 };
 use rspack_intern::{Atom, IndexAtomMap, IndexAtomSet};
 use rspack_plugin_javascript::dependency::{
@@ -448,7 +448,7 @@ fn is_client_component_entry_module(module: &dyn Module) -> bool {
   let rsc = get_module_rsc_information(module);
   let has_client_directive = matches!(rsc, Some(rsc) if rsc.module_type == RscModuleType::Client);
   let is_action_layer_entry = is_action_client_layer_module(module);
-  let is_image = if let Some(module) = module.as_normal_module() {
+  let is_image = if let Some(module) = module.downcast_ref::<NormalModule>() {
     IMAGE_REGEX.is_match(module.resource_resolved_data().resource())
   } else {
     false
