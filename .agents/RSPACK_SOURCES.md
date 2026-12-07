@@ -31,7 +31,7 @@ parser / loader / code generator
               |
               +----> source / buffer / writer ----> emitted asset
               |
-              +----> StreamChunks ----> VLQ encoder ----> source map
+              +----> StreamChunks ----> numeric map or VLQ output
 ```
 
 Content requests enter at the root. Leaves emit borrowed text and local mapping events; transforms
@@ -201,6 +201,12 @@ to the scalar's starting byte.
 Source maps mainly come from parsed JSON or a `Source` graph. `SourceMap` owns UTF-8
 `bytes_str::BytesStr` fields independently of those inputs:
 
+- External maps keep their original VLQ text. Numeric maps use one shared array of 24-byte
+  tokens with absolute coordinates and source/name indices. The Rust `mappings()` accessor caches VLQ
+  only when requested. JSON serialization can borrow existing VLQ or encode a temporary copy.
+  DevTool's final collection writes VLQ without populating intermediate map caches.
+  A map collected for one composition can read those caches without populating them.
+
 - `from_bytes` parses the input Vec mutably, then transfers it to `Bytes::from_owner` while
   retaining the borrowed tape. It directly constructs owning `BytesStr` slices with `slice_ref`,
   without intermediate range arrays. A local raw slice separates the parser borrow from the
@@ -276,7 +282,7 @@ Important implementation details:
   `sourcesContent`. `source()`, `buffer()`, and successful `to_writer()` calls cache only the
   serialized byte length, so a later `size()` need not serialize the map again.
   Rope APIs expose borrowed JSON fragments. Hashing and scanning bare maps use the SIMD writer.
-  Persistent cache stores fields directly, including empty arrays. For external `noSources` maps,
+  Persistent cache stores fields directly, including encoded mappings and numeric token arrays. For external `noSources` maps,
   detach remaining metadata so it cannot keep removed source contents alive.
 - RCH scans the two devtool outputs (also behind ReplaceSource/CachedSource) with the bounded
   streaming matcher. Unchanged assets keep their source graph. Changed code, comments and map

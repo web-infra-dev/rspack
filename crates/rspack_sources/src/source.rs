@@ -16,6 +16,7 @@ use triomphe::ThinArc;
 use crate::{
   CachedSource, ConcatSource, RawBufferSource, ReplaceSource, Result,
   helpers::{Chunks, StreamChunks, decode_mappings},
+  mappings::{Mappings, MappingsBuilder},
 };
 
 /// An alias for `Box<dyn Source>`.
@@ -287,6 +288,13 @@ impl<T: Source + 'static> SourceExt for T {
   }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MapUsage {
+  Cached,
+  Composition,
+  Output,
+}
+
 /// Options for [Source::map].
 #[derive(Debug, Clone)]
 pub struct MapOptions {
@@ -294,6 +302,7 @@ pub struct MapOptions {
   pub columns: bool,
   /// Whether the source will have changes, internal used for `ReplaceSource`, etc.
   pub(crate) final_source: bool,
+  pub(crate) usage: MapUsage,
 }
 
 impl Default for MapOptions {
@@ -301,6 +310,7 @@ impl Default for MapOptions {
     Self {
       columns: true,
       final_source: false,
+      usage: MapUsage::Cached,
     }
   }
 }
@@ -311,6 +321,20 @@ impl MapOptions {
     Self {
       columns,
       ..Default::default()
+    }
+  }
+  /// Collect a map for serialization without populating intermediate map caches.
+  pub fn for_output(columns: bool) -> Self {
+    Self {
+      usage: MapUsage::Output,
+      ..Self::new(columns)
+    }
+  }
+  /// Collect a temporary full map for composing another map.
+  pub fn for_composition() -> Self {
+    Self {
+      usage: MapUsage::Composition,
+      ..Self::default()
     }
   }
 }
@@ -391,7 +415,7 @@ pub struct SourceMap {
   pub(crate) sources_content: Option<ThinArc<(), Option<BytesStr>>>,
   #[serde(serialize_with = "serialize_shared_slice")]
   pub(crate) names: Option<ThinArc<(), BytesStr>>,
-  pub(crate) mappings: BytesStr,
+  pub(crate) mappings: Mappings,
   #[serde(rename = "sourceRoot", skip_serializing_if = "Option::is_none")]
   pub(crate) source_root: Option<BytesStr>,
   #[serde(rename = "debugId", skip_serializing_if = "Option::is_none")]
@@ -413,6 +437,45 @@ impl SourceMap {
   /// Create a source map from shared UTF-8 text.
   pub fn new(
     mappings: BytesStr,
+    sources: Vec<BytesStr>,
+    sources_content: Vec<Option<BytesStr>>,
+    names: Vec<BytesStr>,
+  ) -> Self {
+    Self::with_mappings(mappings.into(), sources, sources_content, names)
+  }
+
+  /// Create a map from ordered generated positions without encoding them as VLQ.
+  pub fn from_mappings(
+    mappings: impl IntoIterator<Item = Mapping>,
+    sources: Vec<BytesStr>,
+    sources_content: Vec<Option<BytesStr>>,
+    names: Vec<BytesStr>,
+  ) -> Self {
+    Self::with_mappings(
+      Mappings::from_mappings(mappings.into_iter()),
+      sources,
+      sources_content,
+      names,
+    )
+  }
+
+  /// Create a map from ordered segments, preserving generated-only and repeated segments.
+  pub fn from_ordered_segments(
+    mappings: impl IntoIterator<Item = Mapping>,
+    sources: Vec<BytesStr>,
+    sources_content: Vec<Option<BytesStr>>,
+    names: Vec<BytesStr>,
+  ) -> Self {
+    Self::with_mappings(
+      MappingsBuilder::from_ordered_segments(mappings.into_iter()),
+      sources,
+      sources_content,
+      names,
+    )
+  }
+
+  pub(crate) fn with_mappings(
+    mappings: Mappings,
     sources: Vec<BytesStr>,
     sources_content: Vec<Option<BytesStr>>,
     names: Vec<BytesStr>,
@@ -501,7 +564,7 @@ impl SourceMap {
   }
   /// Get the encoded mappings.
   pub fn mappings(&self) -> &str {
-    &self.mappings
+    self.mappings.as_vlq()
   }
   /// Get the shared source names.
   pub fn sources(&self) -> &[BytesStr] {
@@ -550,7 +613,9 @@ impl SourceMap {
     {
       shrink_string(text);
     }
-    shrink_string(&mut self.mappings);
+    if let Mappings::Vlq(text) = &mut self.mappings {
+      shrink_string(text);
+    }
     let copy = |text: &BytesStr| BytesStr::from_str_slice(text);
     shrink_shared_slice(&mut self.sources, shrink_string, copy);
     shrink_shared_slice(&mut self.names, shrink_string, copy);
@@ -648,7 +713,7 @@ impl SourceMap {
 
     // mappings string (usually the largest part)
     // VLQ mappings rarely need escaping, add small overhead
-    size += self.mappings.len() + 14; // "mappings":"...",
+    size += self.mappings.size_hint() + 14; // "mappings":"...",
 
     // sourceRoot field
     if let Some(source_root) = &self.source_root {
@@ -706,15 +771,21 @@ impl std::fmt::Debug for SourceMap {
   }
 }
 
-impl Hash for SourceMap {
-  fn hash<H: Hasher>(&self, state: &mut H) {
+impl SourceMap {
+  pub(crate) fn hash_with_mappings<H: Hasher>(&self, state: &mut H, mappings: impl Hash) {
     self.file.hash(state);
-    self.mappings.hash(state);
+    mappings.hash(state);
     self.sources().hash(state);
     self.sources_content().hash(state);
     self.names().hash(state);
     self.source_root.hash(state);
     self.ignore_list().hash(state);
+  }
+}
+
+impl Hash for SourceMap {
+  fn hash<H: Hasher>(&self, state: &mut H) {
+    self.hash_with_mappings(state, &self.mappings);
   }
 }
 
@@ -744,7 +815,7 @@ fn deserialize_source_map_tape(
       optional_tape_source_contents(sources_content, storage)?.into_iter(),
     ),
     names: shared_slice(optional_tape_strings(names, storage)?.into_iter()),
-    mappings,
+    mappings: mappings.into(),
     source_root: optional_tape_string(source_root, storage)?,
     debug_id: optional_tape_string(debug_id, storage)?,
     ignore_list: optional_tape_u32s(ignore_list)?
@@ -838,7 +909,7 @@ fn deserialize_source_map(value: &BorrowedValue<'_>, storage: &Bytes) -> Result<
       optional_source_contents_field(object, "sourcesContent", storage)?.into_iter(),
     ),
     names: shared_slice(optional_string_array_field(object, "names", storage)?.into_iter()),
-    mappings: text(mappings),
+    mappings: text(mappings).into(),
     source_root: optional_string_field(object, "sourceRoot")?.map(text),
     debug_id: optional_string_field(object, "debugId")?.map(text),
     ignore_list: optional_u32_array_field(object, "ignoreList")?
@@ -1069,7 +1140,7 @@ mod tests {
     RawBufferSource::from("a".as_bytes()).hash(&mut state);
     (&RawStringSource::from("h") as &dyn Source).hash(&mut state);
     ReplaceSource::new(RawStringSource::from("i").boxed()).hash(&mut state);
-    assert_eq!(format!("{:x}", state.finish()), "1f41150b3252c34b");
+    assert_eq!(format!("{:x}", state.finish()), "3631c17a524cf810");
   }
 
   #[test]

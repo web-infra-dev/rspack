@@ -26,6 +26,7 @@ mod error;
 mod helpers;
 mod line_index;
 mod linear_map;
+mod mappings;
 mod original_source;
 mod raw_source;
 mod replace_source;

@@ -49,6 +49,13 @@ impl MappingsEncoder {
     }
   }
 
+  pub(crate) fn encode_mapping(&mut self, mapping: &Mapping, preserve_segments: bool) {
+    match self {
+      MappingsEncoder::Full(encoder) if preserve_segments => encoder.encode_segment(mapping),
+      _ => self.encode(mapping),
+    }
+  }
+
   #[inline]
   pub fn drain(&mut self) -> String {
     let mut mappings = match self {
@@ -126,6 +133,11 @@ impl FullMappingsEncoder {
       }
     }
 
+    self.encode_segment(mapping);
+  }
+
+  #[inline]
+  pub(crate) fn encode_segment(&mut self, mapping: &Mapping) {
     if self.current_line < mapping.generated_line {
       let count = (mapping.generated_line - self.current_line) as usize;
       self.mappings.extend(std::iter::repeat_n(b';', count));
@@ -188,9 +200,14 @@ impl FullMappingsEncoder {
     }
   }
 
+  pub(crate) fn hash_output(&mut self, state: &mut impl std::hash::Hasher) {
+    state.write(&self.mappings);
+    self.mappings.clear();
+  }
+
   #[allow(unsafe_code)]
   #[inline]
-  fn drain(&mut self) -> String {
+  pub(crate) fn drain(&mut self) -> String {
     unsafe {
       // SAFETY: The `mappings` field in the source map consists solely of ASCII characters.
       String::from_utf8_unchecked(std::mem::take(&mut self.mappings))

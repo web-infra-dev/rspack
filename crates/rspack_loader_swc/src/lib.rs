@@ -70,6 +70,12 @@ impl SwcLoader {
     let Some(content) = loader_context.take_content() else {
       return Ok(());
     };
+    let source_map_enabled = loader_context.context.source_map_kind.enabled();
+    let input_source_map = if source_map_enabled {
+      loader_context.source_map().cloned()
+    } else {
+      None
+    };
     let swc_options = {
       let mut swc_options = self.options_with_additional.swc_options.clone();
       if let Some(resource_specific_jsc) = self
@@ -94,11 +100,7 @@ impl SwcLoader {
           .merge(MergingOption::from(Some(transform)));
       }
 
-      if loader_context.context.source_map_kind.enabled() {
-        if let Some(pre_source_map) = loader_context.source_map() {
-          swc_options.config.input_source_map = Some(InputSourceMap::Str(pre_source_map.to_json()))
-        }
-      } else {
+      if !source_map_enabled || input_source_map.is_some() {
         swc_options.config.input_source_map = Some(InputSourceMap::Bool(false));
       }
       swc_options.filename = resource_path.as_str().to_string();
@@ -156,12 +158,13 @@ impl SwcLoader {
       code,
       mut map,
       diagnostics,
-    } = javascript_compiler.transform(
+    } = javascript_compiler.transform_with_input_source_map(
       source,
       Some(filename.clone()),
       comments.clone(),
       swc_options,
       Some(loader_context.context.source_map_kind),
+      input_source_map,
       |program, unresolved_mark| {
         if !is_typescript {
           return;

@@ -84,6 +84,35 @@ impl JavaScriptCompiler {
     P: Pass + 'a,
     S: Into<String>,
   {
+    self.transform_with_input_source_map(
+      source,
+      filename,
+      comments,
+      options,
+      module_source_map_kind,
+      None,
+      inspect_parsed_ast,
+      before_pass,
+    )
+  }
+
+  /// Transform JavaScript with a source map already supplied by the loader chain.
+  #[allow(clippy::too_many_arguments)]
+  pub fn transform_with_input_source_map<'a, S, P>(
+    &self,
+    source: S,
+    filename: Option<Arc<FileName>>,
+    comments: std::rc::Rc<SingleThreadedComments>,
+    options: SwcOptions,
+    module_source_map_kind: Option<SourceMapKind>,
+    source_map: Option<RspackSourceMap>,
+    inspect_parsed_ast: impl FnOnce(&Program, Mark),
+    before_pass: impl FnOnce(&Program) -> P + 'a,
+  ) -> Result<TransformOutput>
+  where
+    P: Pass + 'a,
+    S: Into<String>,
+  {
     let fm = self.cm.new_source_file(
       filename.unwrap_or_else(|| Arc::new(FileName::Anon)),
       source.into(),
@@ -91,7 +120,12 @@ impl JavaScriptCompiler {
     let javascript_transformer =
       JavaScriptTransformer::new(self.cm.clone(), fm, comments, self, options)?;
 
-    javascript_transformer.transform(inspect_parsed_ast, before_pass, module_source_map_kind)
+    javascript_transformer.transform(
+      inspect_parsed_ast,
+      before_pass,
+      module_source_map_kind,
+      source_map,
+    )
   }
 
   pub fn emit_isolated_dts(
@@ -320,6 +354,7 @@ impl<'a> JavaScriptTransformer<'a> {
     inspect_parsed_ast: impl FnOnce(&Program, Mark),
     before_pass: impl FnOnce(&Program) -> P + 'a,
     module_source_map_kind: Option<SourceMapKind>,
+    source_map: Option<RspackSourceMap>,
   ) -> Result<TransformOutput>
   where
     P: Pass + 'a,
@@ -337,7 +372,10 @@ impl<'a> JavaScriptTransformer<'a> {
       names: Default::default(),
     };
 
-    let input_source_map = self.input_source_map(&built_input.input_source_map)?;
+    let input_source_map = match source_map {
+      Some(map) => Some(map),
+      None => self.input_source_map(&built_input.input_source_map)?,
+    };
 
     let diagnostics = self.transform_with_built_input(&mut built_input, inspect_parsed_ast)?;
     let ascii_only = built_input

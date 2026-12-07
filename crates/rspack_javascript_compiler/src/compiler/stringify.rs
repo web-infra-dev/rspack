@@ -87,6 +87,15 @@ pub struct PrintOptions<'a> {
 
 impl JavaScriptCompiler {
   pub fn print(&self, node: &SwcProgram, options: PrintOptions<'_>) -> Result<TransformOutput> {
+    self.print_with_mappings(node, options, false)
+  }
+
+  pub(crate) fn print_with_mappings(
+    &self,
+    node: &SwcProgram,
+    options: PrintOptions<'_>,
+    for_composition: bool,
+  ) -> Result<TransformOutput> {
     let PrintOptions {
       source_len,
       source_map,
@@ -151,6 +160,7 @@ impl JavaScriptCompiler {
         input_source_map,
         &source_map_config,
         &src,
+        for_composition,
       )
     } else {
       None
@@ -170,6 +180,7 @@ fn build_rspack_source_map(
   input_source_map: Option<SourceMap>,
   config: &SourceMapConfig,
   generated_code: &str,
+  for_composition: bool,
 ) -> Option<SourceMap> {
   let mut builder = RspackSourceMapBuilder::default();
 
@@ -252,8 +263,17 @@ fn build_rspack_source_map(
     })
   });
 
-  let mappings = encode_mappings(mappings);
-  let intermediate_map = builder.into_source_map(mappings);
+  let map = if input_source_map.is_some() || for_composition {
+    SourceMap::from_mappings(mappings, Vec::new(), Vec::new(), Vec::new())
+  } else {
+    SourceMap::new(
+      encode_mappings(mappings).into(),
+      Vec::new(),
+      Vec::new(),
+      Vec::new(),
+    )
+  };
+  let intermediate_map = builder.finish(map);
   if let Some(input_source_map) = input_source_map {
     let name = intermediate_map
       .get_source(0)
@@ -306,13 +326,10 @@ impl<'a> RspackSourceMapBuilder<'a> {
     index
   }
 
-  fn into_source_map(self, mappings: String) -> SourceMap {
-    let mut source_map = SourceMap::new(
-      mappings.into(),
-      ordered_texts(self.source_indices),
-      self.sources_content,
-      ordered_texts(self.name_indices),
-    );
+  fn finish(self, mut source_map: SourceMap) -> SourceMap {
+    source_map.set_sources(ordered_texts(self.source_indices));
+    source_map.set_sources_content(self.sources_content);
+    source_map.set_names(ordered_texts(self.name_indices));
     if !self.ignore_list.is_empty() {
       let mut ignore_list = self.ignore_list.into_iter().collect::<Vec<_>>();
       ignore_list.sort_unstable();

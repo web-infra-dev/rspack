@@ -15,7 +15,8 @@ use rspack_core::{
   ChunkUkey, Compilation, CompilationChunkHash, CompilationProcessAssets, Plugin,
   diagnostics::MinifyError,
   rspack_sources::{
-    MapOptions, RawStringSource, SourceExt, SourceMap, SourceMapSource, SourceMapSourceOptions,
+    MapOptions, Mapping, OriginalLocation, RawStringSource, SourceExt, SourceMap, SourceMapSource,
+    SourceMapSourceOptions,
   },
 };
 use rspack_error::{Diagnostic, Result, ToStringResultToRspackResultExt};
@@ -120,7 +121,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 
       if let Some(original_source) = original.get_source() {
         let input = original_source.source().into_string_lossy().into_owned();
-        let input_source_map = original_source.map(&MapOptions::default());
+        let input_source_map = original_source.map(&MapOptions::for_composition());
 
         let mut parser_flags = ParserFlags::empty();
         parser_flags.set(
@@ -229,7 +230,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           SourceMapSource::new(SourceMapSourceOptions {
             value: result.code,
             name: filename,
-            source_map: convert_source_map(source_map)?,
+            source_map: convert_source_map(source_map),
             original_source: Some(Box::from(input)),
             inner_source_map: input_source_map,
             remove_original_source: true,
@@ -250,12 +251,24 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
   Ok(())
 }
 
-fn convert_source_map(mut source_map: parcel_sourcemap::SourceMap) -> Result<SourceMap> {
-  let mut mappings = Vec::new();
-  source_map.write_vlq(&mut mappings).to_rspack_result()?;
-  let mappings = String::from_utf8(mappings).to_rspack_result()?;
-  Ok(SourceMap::new(
-    mappings.into(),
+fn convert_source_map(source_map: parcel_sourcemap::SourceMap) -> SourceMap {
+  let mut mappings = source_map.get_mappings();
+  // Match Parcel's stable ordering within each generated line.
+  for line in mappings.chunk_by_mut(|left, right| left.generated_line == right.generated_line) {
+    line.sort_by_key(|mapping| mapping.generated_column);
+  }
+  let mappings = mappings.into_iter().map(|mapping| Mapping {
+    generated_line: mapping.generated_line + 1,
+    generated_column: mapping.generated_column,
+    original: mapping.original.map(|location| OriginalLocation {
+      source_index: location.source,
+      original_line: location.original_line + 1,
+      original_column: location.original_column,
+      name_index: location.name,
+    }),
+  });
+  SourceMap::from_ordered_segments(
+    mappings,
     source_map
       .get_sources()
       .iter()
@@ -274,7 +287,7 @@ fn convert_source_map(mut source_map: parcel_sourcemap::SourceMap) -> Result<Sou
       .cloned()
       .map(Into::into)
       .collect(),
-  ))
+  )
 }
 
 impl Plugin for LightningCssMinimizerRspackPlugin {

@@ -13,7 +13,7 @@ use crate::{
     Chunks, GeneratedInfo, StreamChunks, TextSpan, stream_and_get_source_and_map,
     stream_chunks_of_raw_rope, stream_chunks_of_source_map,
   },
-  source::SourceValue,
+  source::{MapUsage, SourceValue},
 };
 
 #[derive(Default)]
@@ -181,6 +181,16 @@ impl Source for CachedSource {
   }
 
   fn map(&self, options: &MapOptions) -> Option<SourceMap> {
+    if options.usage != MapUsage::Cached {
+      let mut map = match self.map_cache(options).get() {
+        Some(cached) => cached.clone(),
+        None => self.inner.map(options),
+      }?;
+      if options.usage == MapUsage::Output {
+        map.mappings.make_vlq();
+      }
+      return Some(map);
+    }
     self
       .get_or_init_map(options)
       .as_ref()
@@ -242,6 +252,9 @@ impl<'source> Chunks<'source> for CachedSourceChunks<'source> {
         stream_chunks_of_source_map(options, source, map, on_chunk, on_source, on_name)
       }
       Some(None) => stream_chunks_of_raw_rope(self.cache_source.inner.as_ref(), options, on_chunk),
+      None if options.usage != MapUsage::Cached => self
+        .get_or_init_chunks()
+        .stream(options, on_chunk, on_source, on_name),
       None => {
         let (generated_info, map) = stream_and_get_source_and_map(
           options,

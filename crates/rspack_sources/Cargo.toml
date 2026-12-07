@@ -28,10 +28,10 @@ simd-json         = { workspace = true, features = ["runtime-detection", "serde_
 simd-utf16-len    = { workspace = true }
 static_assertions = { workspace = true }
 triomphe          = { workspace = true }
+twox-hash         = { workspace = true, features = ["xxhash64"] }
 
 [dev-dependencies]
 regex     = { workspace = true }
-twox-hash = { workspace = true, features = ["xxhash64"] }
 
 [lints]
 workspace = true

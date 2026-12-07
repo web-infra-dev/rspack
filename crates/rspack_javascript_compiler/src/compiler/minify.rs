@@ -252,7 +252,9 @@ impl JavaScriptCompiler {
           inline_script: opts.format.inline_script,
         };
 
-        self.print(&program, print_options).map_err(|e| e.into())
+        self
+          .print_with_mappings(&program, print_options, true)
+          .map_err(|e| e.into())
       })
     })
   }

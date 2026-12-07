@@ -29,7 +29,7 @@ impl Eq for MapData {}
 
 impl Hash for MapData {
   fn hash<H: Hasher>(&self, state: &mut H) {
-    self.map.hash(state);
+    self.map.hash_with_mappings(state, self.map.mappings());
   }
 }
 
@@ -45,7 +45,8 @@ pub struct DevToolMapSource(Arc<MapData>);
 
 impl DevToolMapSource {
   /// Create a JSON source map asset.
-  pub fn new(map: SourceMap) -> Self {
+  pub fn new(mut map: SourceMap) -> Self {
+    map.mappings.make_vlq();
     let version = map.version.to_string();
     let ignore_list = map
       .ignore_list()
@@ -147,7 +148,7 @@ impl MapData {
       .chain(sources_content.into_iter().flatten())
       .chain(once(Raw(",\"names\":[")))
       .chain(array(map.names().iter().map(|s| String(s))))
-      .chain([Raw("],\"mappings\":"), String(&map.mappings)])
+      .chain([Raw("],\"mappings\":"), String(map.mappings())])
       .chain(string_field(",\"sourceRoot\":", map.source_root.as_deref()))
       .chain(string_field(",\"debugId\":", map.debug_id.as_deref()))
       .chain(

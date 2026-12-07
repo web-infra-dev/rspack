@@ -673,8 +673,8 @@ impl<'source> Chunks<'source> for ReplaceSourceChunks<'source> {
 
     let result = self.chunks.stream(
       &MapOptions {
-        columns: options.columns,
         final_source: false,
+        ..*options
       },
       &mut |chunk, mut mapping| {
         // SAFETY: final_source is false in ReplaceSource

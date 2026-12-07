@@ -279,7 +279,7 @@ impl LightningCssLoader {
       .to_rspack_result_with_message(|e| format!("failed to generate css: {e}"))?;
 
     if let Some(parcel_source_map) = parcel_source_map {
-      let mappings = encode_mappings(parcel_source_map.get_mappings().iter().map(|mapping| {
+      let mappings = parcel_source_map.get_mappings().into_iter().map(|mapping| {
         // Parcel source map uses 0-based line numbers, while Rspack source map uses 1-based
         Mapping {
           generated_line: mapping.generated_line + 1,
@@ -291,7 +291,7 @@ impl LightningCssLoader {
             name_index: original.name,
           }),
         }
-      }));
+      });
 
       let mut posix_context = loader_context
         .context
@@ -303,36 +303,45 @@ impl LightningCssLoader {
       }
       let posix_context = posix_context.into_owned();
 
-      let rspack_source_map = SourceMap::new(
-        mappings.into(),
-        // Parcel stores sources relative to project_root, while Rspack source maps
-        // use absolute module paths for downstream loader/plugin handling.
-        parcel_source_map
-          .get_sources()
-          .iter()
-          .map(|source| {
-            (if source.starts_with('/') || source.contains(':') {
-              source.clone()
-            } else {
-              let mut absolute_source = String::with_capacity(posix_context.len() + source.len());
-              absolute_source.push_str(&posix_context);
-              absolute_source.push_str(source);
-              absolute_source
-            })
-            .into()
+      // Parcel stores sources relative to project_root, while Rspack source maps
+      // use absolute module paths for downstream loader/plugin handling.
+      let sources = parcel_source_map
+        .get_sources()
+        .iter()
+        .map(|source| {
+          (if source.starts_with('/') || source.contains(':') {
+            source.clone()
+          } else {
+            let mut absolute_source = String::with_capacity(posix_context.len() + source.len());
+            absolute_source.push_str(&posix_context);
+            absolute_source.push_str(source);
+            absolute_source
           })
-          .collect::<Vec<_>>(),
-        parcel_source_map
-          .get_sources_content()
-          .iter()
-          .map(|source_content| Some(source_content.clone().into()))
-          .collect::<Vec<_>>(),
-        parcel_source_map
-          .get_names()
-          .iter()
-          .map(|name| name.clone().into())
-          .collect::<Vec<_>>(),
-      );
+          .into()
+        })
+        .collect::<Vec<_>>();
+      let sources_content = parcel_source_map
+        .get_sources_content()
+        .iter()
+        .map(|source_content| Some(source_content.clone().into()))
+        .collect::<Vec<_>>();
+      let names = parcel_source_map
+        .get_names()
+        .iter()
+        .map(|name| name.clone().into())
+        .collect::<Vec<_>>();
+
+      let inner_source_map = loader_context.take_source_map();
+      let rspack_source_map = if inner_source_map.is_some() {
+        SourceMap::from_mappings(mappings, sources, sources_content, names)
+      } else {
+        SourceMap::new(
+          encode_mappings(mappings).into(),
+          sources,
+          sources_content,
+          names,
+        )
+      };
 
       let posix_name = filename.cow_replace("\\", "/");
       let source_map_source = SourceMapSource::new(SourceMapSourceOptions {
@@ -340,7 +349,7 @@ impl LightningCssLoader {
         name: posix_name,
         source_map: rspack_source_map,
         original_source: None,
-        inner_source_map: loader_context.take_source_map(),
+        inner_source_map,
         remove_original_source: false,
       });
       let source_map = source_map_source.map(&MapOptions::default());
