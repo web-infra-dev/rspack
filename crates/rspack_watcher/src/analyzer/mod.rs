@@ -1,21 +1,33 @@
 use rspack_paths::InternedPath;
 
-use crate::{WatchPattern, paths::PathAccessor};
+use crate::{WatchPattern, subscriptions::SubscriptionView};
 
+#[cfg(any(
+  test,
+  feature = "testing",
+  not(any(target_os = "macos", target_os = "windows"))
+))]
 mod directories;
+#[cfg(any(
+  test,
+  all(
+    not(feature = "testing"),
+    any(target_os = "macos", target_os = "windows")
+  )
+))]
 mod root;
 
-/// The `Analyzer` trait defines an interface for analyzing a [`PathAccessor`]
+/// The `Analyzer` trait defines an interface for analyzing a [`SubscriptionView`]
 /// and producing a set of [`WatchPattern`]s to be watched by the file system watcher.
 pub(crate) trait Analyzer: Default {
-  /// Analyze the given [`PathRegister`] and return a list of [`WatchTarget`]s.
+  /// Analyze the given [`SubscriptionView`] and return a list of [`WatchPattern`]s.
   ///
   /// # Arguments
-  /// * `path_accessor` - A reference to a [`PathAccessor`] that provides access to the current state of paths, directories, and missing paths.
+  /// * `path_accessor` - A reference to a [`SubscriptionView`] that provides access to the current state of paths, directories, and missing paths.
   ///
   /// # Returns
   /// A vector of [`WatchPattern`]s representing the paths and their watch modes.
-  fn analyze<'a>(&self, path_accessor: PathAccessor<'a>) -> Vec<WatchPattern>;
+  fn analyze<'a>(&self, path_accessor: SubscriptionView<'a>) -> Vec<WatchPattern>;
 
   fn invalidate_path(&self, _path: &InternedPath) {}
 

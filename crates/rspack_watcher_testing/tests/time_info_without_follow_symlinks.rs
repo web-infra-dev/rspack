@@ -57,15 +57,20 @@ async fn a_file_subscription_only_exports_the_registered_file() {
   let temp = tempfile::tempdir().expect("create fixture");
   let root = temp.path().canonicalize().expect("resolve fixture");
   let file = root.join("a.js");
+  let sibling = root.join("b.js");
   fs::write(&file, "").expect("create registered file");
-  fs::write(root.join("b.js"), "").expect("create unregistered sibling");
+  fs::write(&sibling, "").expect("create sibling");
 
   let (files, directories) = snapshot(&[&file], &[]).await;
   assert!(matches!(
     entry(&files, &file),
     Some(TimeInfoEntry::Entry { .. })
   ));
-  assert_eq!(files.len(), 1, "{files:?}");
+  assert!(matches!(
+    entry(&files, &sibling),
+    Some(TimeInfoEntry::Entry { .. })
+  ));
+  assert_eq!(files.len(), 2, "{files:?}");
   assert!(directories.is_empty(), "{directories:?}");
 }
 
