@@ -1440,6 +1440,7 @@ impl SplitChunksPlugin {
           .may_have_chunks_in_mask(placed_chunk_mask)
           .then_some(index)
       })
+      .take(PARALLEL_MODULE_GROUP_THRESHOLD)
       .collect::<Vec<_>>();
     let keys_of_invalid_group = if candidates.len() < PARALLEL_MODULE_GROUP_THRESHOLD {
       let mut duplicated_modules = Vec::new();
