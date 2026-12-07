@@ -177,10 +177,11 @@ pub(super) fn stat_accepted_entries(
   real_dir: Option<&PathBuf>,
   paths: Vec<InternedPath>,
   watched_paths: &rspack_paths::InternedPathSet,
+  follow_symlinks: bool,
 ) -> Vec<ScannedEntry> {
   let mut entries = Vec::with_capacity(paths.len());
   for path in paths {
-    let follow_target_mtime = watched_paths.contains(&path);
+    let follow_target_mtime = !follow_symlinks && watched_paths.contains(&path);
     if let Some(entry) = stat_scanned_entry(real_dir, path, follow_target_mtime) {
       entries.push(entry);
     }

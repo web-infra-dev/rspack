@@ -112,8 +112,7 @@ impl DirectoryWatcher {
         *path != &self.path
           && !seen_paths.contains(*path)
           && !self.is_live_updated_during_scan(path)
-          && self.has_file_sub(path)
-          && !self.has_missing_sub(path)
+          && self.has_unmasked_file_sub(path)
           && self
             .min_file_start_time(path)
             .is_some_and(|st| st <= finished_at)
@@ -138,8 +137,7 @@ impl DirectoryWatcher {
     }
     for path in self.watchers.keys() {
       if path != &self.path
-        && self.has_file_sub(path)
-        && !self.has_missing_sub(path)
+        && self.has_unmasked_file_sub(path)
         && self
           .min_file_start_time(path)
           .is_some_and(|st| st <= finished_at)
@@ -154,6 +152,7 @@ impl DirectoryWatcher {
     &self,
     target: &InternedPath,
     kind: WatcherSubKind,
+    logical_path: &InternedPath,
     start_time: u64,
   ) -> Option<FsEventKind> {
     let norm = normalize_dir_path(target);
@@ -184,7 +183,10 @@ impl DirectoryWatcher {
           .removed_times
           .get(&norm)
           .is_some_and(|&recorded_at| start_time <= recorded_at);
-      if missing_on_attach && kind == WatcherSubKind::File && !self.has_missing_sub(target) {
+      if missing_on_attach
+        && kind == WatcherSubKind::File
+        && !self.has_missing_sub_for_logical(target, logical_path)
+      {
         return Some(FsEventKind::Remove);
       }
     }

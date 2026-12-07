@@ -6,7 +6,7 @@ use std::{
   time::{SystemTime, UNIX_EPOCH},
 };
 
-use associations::{collect_present_associations, collect_scanned_discoveries};
+use associations::{collect_present_associations, collect_scanned_discoveries, push_unique_raw};
 use remove::handle_remove_event;
 use rspack_paths::InternedPath;
 use rspack_util::time::current_time;
@@ -259,12 +259,11 @@ pub(crate) async fn process_watch_event(
           ev_kind,
           None,
         );
-        if !assoc.is_empty() {
-          recovered_events.push(FsEvent {
-            path: ev.path,
-            kind: ev_kind,
-          });
-          extra_associated.extend(assoc);
+        if !assoc.dependencies.is_empty() {
+          for raw_ev in assoc.raw {
+            push_unique_raw(&mut recovered_events, raw_ev.path, raw_ev.kind);
+          }
+          extra_associated.extend(assoc.dependencies);
         }
       }
       if !scan_new_subdir {
@@ -291,7 +290,7 @@ pub(crate) async fn process_watch_event(
     }
   }
 
-  let mut associated = collect_present_associations(
+  let mut assoc = collect_present_associations(
     manager,
     path,
     &norm,
@@ -300,30 +299,25 @@ pub(crate) async fn process_watch_event(
     effective_kind,
     (!matches!(origin, EventOrigin::Scan)).then_some(now),
   );
-  let has_direct_association = !associated.is_empty();
-  associated.extend(extra_associated);
+  assoc.dependencies.extend(extra_associated);
 
   if matches!(origin, EventOrigin::Scan) {
     analyzer.invalidate_path(path);
-    for (dep_path, _) in &associated {
+    for (dep_path, _) in &assoc.dependencies {
       analyzer.invalidate_path(dep_path);
     }
   }
 
-  let raw = has_direct_association.then(|| FsEvent {
-    path: path.clone(),
-    kind: effective_kind,
-  });
-
-  (!associated.is_empty() || !recovered_events.is_empty()).then(|| ResolvedEvents {
-    dependencies: associated
+  (!assoc.dependencies.is_empty() || !recovered_events.is_empty()).then(|| ResolvedEvents {
+    dependencies: assoc
+      .dependencies
       .into_iter()
       .map(|(dep_path, dep_kind)| FsEvent {
         path: dep_path,
         kind: dep_kind,
       })
       .collect(),
-    raw,
+    raw: assoc.raw,
     recovered: recovered_events,
     context_removal: None,
   })
@@ -421,7 +415,7 @@ fn update_present_entry(
     }
 
     // 1. Watched file/missing deduplication & baseline advance.
-    let watched_mtime = if is_watched_path && !is_dir && is_symlink {
+    let watched_mtime = if !manager.follow_symlinks && is_watched_path && !is_dir && is_symlink {
       disk_mtime(path).or(mtime)
     } else {
       mtime

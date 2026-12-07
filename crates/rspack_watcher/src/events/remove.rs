@@ -1,12 +1,11 @@
 use std::sync::Arc;
 
-use rspack_paths::InternedPath;
+use rspack_paths::{InternedPath, InternedPathSet};
 
-use super::associations::collect_ancestor_association;
+use super::associations::{collect_ancestor_association, push_unique_event, push_unique_raw};
 use crate::{
-  FsEvent, FsEventKind, ResolvedEvents,
+  EventBatch, FsEvent, FsEventKind, ResolvedEvents,
   analyzer::{Analyzer, RecommendedAnalyzer},
-  directory_watcher::DirectoryWatcher,
   time::ReportedBaseline,
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
@@ -24,14 +23,19 @@ pub(super) fn handle_remove_event(
 ) -> Option<ResolvedEvents> {
   let mut was_file = false;
   let mut was_dir = false;
-  let mut is_file_or_missing = false;
+  let mut direct_logical_deps = Vec::new();
 
   if let Some(owner_dir) = owner {
     manager.update_watcher(owner_dir, |dw| {
       was_dir = dw.directories.contains(norm);
       was_file =
         dw.context_files.contains(path) || dw.files.get(path).is_some_and(|rec| rec.time.is_some());
-      is_file_or_missing = dw.has_file_or_missing_sub(path);
+      let is_file_or_missing = dw.has_file_or_missing_sub(path);
+      direct_logical_deps = if initial_missing {
+        dw.initial_missing_logical_paths(path)
+      } else {
+        dw.file_or_missing_logical_paths(path, true, true)
+      };
       dw.set_missing(path, initial_missing);
       if !is_scan {
         dw.record_live_update(path);
@@ -70,16 +74,26 @@ pub(super) fn handle_remove_event(
   }
 
   let mut associated = Vec::new();
+  let mut raw: EventBatch = Vec::new();
+  let mut explicit_dir_deps = InternedPathSet::default();
+  let mut direct_file_deps = InternedPathSet::default();
+
   if let Some(dw) = manager.directories.get(norm)
     && dw.has_explicit_directory_sub()
   {
     for logical in dw.logical_directories() {
-      associated.push((logical, FsEventKind::Remove));
+      explicit_dir_deps.insert(logical.clone());
+      push_unique_event(&mut associated, logical.clone(), FsEventKind::Remove);
+      push_unique_raw(&mut raw, logical, FsEventKind::Remove);
     }
   }
-  if is_file_or_missing && !associated.iter().any(|(existing, _)| existing == path) {
-    associated.push((path.clone(), FsEventKind::Remove));
+  for logical in direct_logical_deps {
+    direct_file_deps.insert(logical.clone());
+    push_unique_event(&mut associated, logical.clone(), FsEventKind::Remove);
+    push_unique_raw(&mut raw, logical, FsEventKind::Remove);
   }
+
+  let mut file_or_missing_deps = direct_file_deps.clone();
 
   // Because `lstat(path)` failed, check ancestors on disk ONLY until we reach
   // the first existing ancestor (then switch to pure in-memory propagation).
@@ -95,9 +109,12 @@ pub(super) fn handle_remove_event(
         collect_ancestor_association(
           manager,
           &ancestor,
+          path,
           FsEventKind::Remove,
           None,
           &mut associated,
+          None,
+          Some(&mut file_or_missing_deps),
         );
         continue;
       }
@@ -106,9 +123,12 @@ pub(super) fn handle_remove_event(
     collect_ancestor_association(
       manager,
       &ancestor,
+      path,
       FsEventKind::Change,
       Some(now),
       &mut associated,
+      None,
+      None,
     );
   }
 
@@ -124,24 +144,23 @@ pub(super) fn handle_remove_event(
       .iter()
       .any(|(dep, dep_kind)| *dep_kind == FsEventKind::Change && normalize_dir_path(dep) != *norm))
   .then(|| path.clone());
-  let context_only_removal = context_removal.is_some() && !is_file_or_missing;
   if context_removal.is_some() {
     associated.retain_mut(|(dep, dep_kind)| {
-      let dep_is_file = DirectoryWatcher::owner(dep)
-        .and_then(|o| manager.directories.get(&o))
-        .is_some_and(|dw| dw.has_file_or_missing_sub(dep));
-      if *dep_kind == FsEventKind::Remove && !dep_is_file {
+      if *dep_kind == FsEventKind::Remove
+        && !file_or_missing_deps.contains(dep)
+        && !(explicit_dir_deps.contains(dep) && normalize_dir_path(dep) != *norm)
+      {
         *dep_kind = FsEventKind::Change;
         return normalize_dir_path(dep) != *norm;
       }
       true
     });
+    raw.retain(|ev| {
+      direct_file_deps.contains(&ev.path)
+        || !explicit_dir_deps.contains(&ev.path)
+        || normalize_dir_path(&ev.path) != *norm
+    });
   }
-
-  let raw = (!associated.is_empty() && !context_only_removal).then(|| FsEvent {
-    path: path.clone(),
-    kind: FsEventKind::Remove,
-  });
 
   (!associated.is_empty()).then(|| ResolvedEvents {
     dependencies: associated

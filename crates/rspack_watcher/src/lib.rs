@@ -4,6 +4,7 @@ mod disk_watcher;
 mod events;
 mod executor;
 mod ignored;
+mod link_resolver;
 mod scan;
 mod subscriptions;
 mod time;
@@ -81,7 +82,7 @@ pub(crate) type EventBatch = Vec<FsEvent>;
 
 pub(crate) struct ResolvedEvents {
   pub dependencies: EventBatch,
-  pub raw: Option<FsEvent>,
+  pub raw: EventBatch,
   pub recovered: EventBatch,
   pub context_removal: Option<InternedPath>,
 }

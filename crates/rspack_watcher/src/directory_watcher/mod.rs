@@ -153,6 +153,71 @@ impl DirectoryWatcher {
     })
   }
 
+  pub(crate) fn has_missing_sub_for_logical(
+    &self,
+    target: &InternedPath,
+    logical_path: &InternedPath,
+  ) -> bool {
+    self.watchers.get(target).is_some_and(|subs| {
+      subs
+        .iter()
+        .any(|sub| sub.kind == WatcherSubKind::Missing && &sub.logical_path == logical_path)
+    })
+  }
+
+  pub(crate) fn file_or_missing_logical_paths(
+    &self,
+    target: &InternedPath,
+    include_file: bool,
+    include_missing: bool,
+  ) -> Vec<InternedPath> {
+    let Some(subs) = self.watchers.get(target) else {
+      return Vec::new();
+    };
+    let mut logicals = Vec::new();
+    for sub in subs {
+      let matched = match sub.kind {
+        WatcherSubKind::File => include_file,
+        WatcherSubKind::Missing => include_missing,
+        WatcherSubKind::Directory => false,
+      };
+      if matched && !logicals.contains(&sub.logical_path) {
+        logicals.push(sub.logical_path.clone());
+      }
+    }
+    logicals
+  }
+
+  pub(crate) fn initial_missing_logical_paths(&self, target: &InternedPath) -> Vec<InternedPath> {
+    let Some(subs) = self.watchers.get(target) else {
+      return Vec::new();
+    };
+    let mut logicals = Vec::new();
+    for sub in subs {
+      if sub.kind == WatcherSubKind::File
+        && !subs.iter().any(|other| {
+          other.kind == WatcherSubKind::Missing && other.logical_path == sub.logical_path
+        })
+        && !logicals.contains(&sub.logical_path)
+      {
+        logicals.push(sub.logical_path.clone());
+      }
+    }
+    logicals
+  }
+
+  pub(crate) fn has_unmasked_file_sub(&self, target: &InternedPath) -> bool {
+    let Some(subs) = self.watchers.get(target) else {
+      return false;
+    };
+    subs.iter().any(|sub| {
+      sub.kind == WatcherSubKind::File
+        && !subs.iter().any(|other| {
+          other.kind == WatcherSubKind::Missing && other.logical_path == sub.logical_path
+        })
+    })
+  }
+
   pub(crate) fn min_target_start_time(&self, path: &InternedPath) -> Option<u64> {
     self
       .watchers

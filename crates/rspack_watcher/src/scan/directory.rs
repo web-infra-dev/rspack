@@ -395,8 +395,14 @@ pub(super) async fn scan_watched_directory(
   } else {
     let real_dir_arg = real_dir.clone();
     let watched_paths = config.watched_paths;
+    let follow_symlinks = manager.follow_symlinks;
     tokio::task::spawn_blocking(move || {
-      stat_accepted_entries(real_dir_arg.as_ref(), accepted_paths, &watched_paths)
+      stat_accepted_entries(
+        real_dir_arg.as_ref(),
+        accepted_paths,
+        &watched_paths,
+        follow_symlinks,
+      )
     })
     .await
     .unwrap_or_default()

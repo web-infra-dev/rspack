@@ -56,7 +56,13 @@ pub struct DirectoryAnalyzer {
 
 impl Default for DirectoryAnalyzer {
   fn default() -> Self {
-    let manager = Arc::new(WatcherManager::default().with_follow_symlinks(true));
+    Self::with_follow_symlinks(false)
+  }
+}
+
+impl DirectoryAnalyzer {
+  pub fn with_follow_symlinks(follow_symlinks: bool) -> Self {
+    let manager = Arc::new(WatcherManager::default().with_follow_symlinks(follow_symlinks));
     let state = Arc::new(SubscriptionState::new(Arc::clone(&manager)));
     let (tx, events) = unbounded_channel();
     let trigger = Arc::new(Trigger::new(manager, tx, None));
@@ -66,9 +72,6 @@ impl Default for DirectoryAnalyzer {
       events,
     }
   }
-}
-
-impl DirectoryAnalyzer {
   pub async fn update(
     &self,
     files: (Vec<InternedPath>, Vec<InternedPath>),
@@ -167,7 +170,9 @@ impl DirectoryAnalyzer {
             if seen_initial_dirs.insert(dir.clone()) {
               initial_scan_dirs.push(dir);
             }
-          } else if let Some(ev_kind) = dw.check_target_on_attach(&path, kind, start_ms.max(1)) {
+          } else if let Some(ev_kind) =
+            dw.check_target_on_attach(&path, kind, &path, start_ms.max(1))
+          {
             events.push((path, ev_kind));
           }
         }

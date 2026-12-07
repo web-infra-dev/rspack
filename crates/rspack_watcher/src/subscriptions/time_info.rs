@@ -83,6 +83,9 @@ pub(crate) fn collect_time_info_entries(
 
     if dw.is_active_directory() {
       let mut logical_dirs = dw.logical_directories();
+      if manager.follow_symlinks {
+        logical_dirs.retain(|logical| normalize_dir_path(logical) == dw.path);
+      }
       if (dw.parent_context.is_some() || logical_dirs.is_empty())
         && !logical_dirs.contains(&dw.path)
       {
@@ -144,9 +147,10 @@ pub(crate) fn collect_time_info_entries(
   let mut seen_existence_dirs = InternedPathSet::default();
   for path in missing_dir_entries {
     let norm = normalize_dir_path(&path);
-    let suppress = dir_summaries
-      .get(&norm)
-      .is_some_and(|summary| summary.logical_dirs.contains(&path) && !summary.file_exists_on_disk);
+    let suppress = dir_summaries.get(&norm).is_some_and(|summary| {
+      (manager.follow_symlinks || summary.logical_dirs.contains(&path))
+        && !summary.file_exists_on_disk
+    });
     if !suppress && seen_existence_dirs.insert(path.clone()) {
       file_timestamps.push((
         path_to_string(path.as_path()),
