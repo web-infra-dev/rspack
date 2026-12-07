@@ -1120,11 +1120,6 @@ impl JsCompilation {
     create_stats_warnings(env, compilation, warnings, colored)
   }
 
-  #[napi(getter)]
-  pub fn id(&self) -> u32 {
-    self.id.0
-  }
-
   #[napi(ts_return_type = "JsCompilation | null")]
   pub fn get_by_id<'env>(env: &'env Env, id: u32) -> Result<Option<Object<'env>>> {
     let weak =

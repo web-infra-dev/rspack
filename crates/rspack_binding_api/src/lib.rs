@@ -574,20 +574,6 @@ impl JsCompiler {
     External::new(self.compiler.id())
   }
 
-  #[napi]
-  pub fn register(&self, reference: Reference<JsCompiler>) {
-    let weak_reference = reference.downgrade();
-    COMPILER_REFERENCES.with(|ref_cell| {
-      let mut references = ref_cell.borrow_mut();
-      references.insert(self.compiler.id(), weak_reference);
-    });
-  }
-
-  #[napi(getter)]
-  pub fn id(&self) -> u32 {
-    self.compiler.id().as_u32()
-  }
-
   #[napi(ts_return_type = "JsCompiler | null")]
   pub fn get_by_id<'env>(env: &'env Env, id: u32) -> Result<Option<Object<'env>>> {
     let weak = COMPILER_REFERENCES

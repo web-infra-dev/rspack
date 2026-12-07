@@ -20,7 +20,7 @@ import {
 import { canInherentFromParent } from './builtin-plugin/base';
 import type { Chunk } from './Chunk';
 import type { CompilationParams } from './Compilation';
-import { Compilation } from './Compilation';
+import { Compilation, getCompilationByBinding } from './Compilation';
 import { ContextModuleFactory } from './ContextModuleFactory';
 import { bindingHelpers } from './util/bindingHelpers';
 import type {
@@ -412,14 +412,6 @@ class Compiler {
 
   set target(target: ExtractedTargetProperties) {
     this.#target = target;
-  }
-
-  /**
-   * Note: This is not a webpack public API, maybe removed in future.
-   * @internal
-   */
-  get __internal__id(): CompilerId | undefined {
-    return this.#instance?.id;
   }
 
   /**
@@ -915,7 +907,7 @@ class Compiler {
    * @internal
    */
   __internal__create_compilation(native: binding.JsCompilation): Compilation {
-    let compilation = Compilation.__internal__from_binding(native);
+    let compilation = getCompilationByBinding(native);
 
     if (!compilation) {
       compilation = new Compilation(this, native);
@@ -1011,7 +1003,6 @@ class Compiler {
         Cache.__to_binding(this.cache),
         bindingHelpers,
       );
-      this.#instance.register();
       compilerByBinding.set(this.#instance, this);
 
       callback(null, this.#instance);
@@ -1234,14 +1225,6 @@ class Compiler {
    */
   __internal__get_module_execution_results_map() {
     return this.#moduleExecutionResultsMap;
-  }
-
-  /**
-   * Note: This is not a webpack public API, maybe removed in future.
-   * @internal
-   */
-  static __internal__getById(id: CompilerId): Compiler | undefined {
-    return getCompilerById(id);
   }
 }
 

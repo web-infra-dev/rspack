@@ -1205,36 +1205,6 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
    *
    * @internal
    */
-  get __internal__id(): CompilationId {
-    return this.#inner.id;
-  }
-
-  /**
-   * Note: This is not a webpack public API, maybe removed in future.
-   *
-   * @internal
-   */
-  static __internal__from_binding(
-    native: JsCompilation,
-  ): Compilation | undefined {
-    return compilationByBinding.get(native);
-  }
-
-  /**
-   * Note: This is not a webpack public API, maybe removed in future.
-   *
-   * @internal
-   */
-  static __internal__getById(id: CompilationId): Compilation | undefined {
-    const native = binding.JsCompilation.getById(id);
-    return native ? compilationByBinding.get(native) : undefined;
-  }
-
-  /**
-   * Note: This is not a webpack public API, maybe removed in future.
-   *
-   * @internal
-   */
   __internal_getInner() {
     return this.#inner;
   }
@@ -1268,8 +1238,15 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
   static PROCESS_ASSETS_STAGE_REPORT = 5000;
 }
 
+export function getCompilationByBinding(
+  native: JsCompilation,
+): Compilation | undefined {
+  return compilationByBinding.get(native);
+}
+
 export function getCompilationById(id: CompilationId): Compilation | undefined {
-  return Compilation.__internal__getById(id);
+  const native = binding.JsCompilation.getById(id);
+  return native ? compilationByBinding.get(native) : undefined;
 }
 
 export const originalCreateStatsFactory =
