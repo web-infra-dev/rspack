@@ -113,8 +113,7 @@ impl ModuleBuildCache {
     .collect::<Result<Vec<_>>>()?;
 
     for (module_identifier, etag, build_result) in prepared_modules.into_iter().flatten() {
-      build_result.freeze_build_info();
-      build_result.freeze_build_meta();
+      build_result.freeze_build_assets();
       self.cache.store(
         module_identifier.as_str(),
         etag,

@@ -76,9 +76,7 @@ impl RscEntryModule {
     let build_info = result.build_info_mut();
     build_info.strict = true;
     build_info.top_level_declarations = Some(Default::default());
-    result.build_meta = BuildMeta::default()
-      .with_exports_type(BuildMetaExportsType::Namespace)
-      .into();
+    result.build_meta = BuildMeta::default().with_exports_type(BuildMetaExportsType::Namespace);
 
     Self {
       identifier,

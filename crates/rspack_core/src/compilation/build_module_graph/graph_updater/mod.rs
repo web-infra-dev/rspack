@@ -6,7 +6,10 @@ use rspack_error::Result;
 use rspack_paths::InternedPathSet;
 use rustc_hash::FxHashSet;
 
-use self::{cutout::Cutout, repair::repair};
+use self::{
+  cutout::{Cutout, CutoutResult},
+  repair::repair,
+};
 use super::BuildModuleGraphArtifact;
 use crate::{Compilation, DependencyId, ExportsInfoArtifact, ModuleGraph};
 
@@ -96,23 +99,27 @@ pub async fn update_module_graph(
     .map(|cache| cache.begin_build());
   let mut cutout = Cutout::default();
 
-  let mut force_build_modules = IdentifierSet::default();
-  let build_dependencies =
-    cutout.cutout_artifact(compilation, &mut artifact, params, &mut force_build_modules);
+  let CutoutResult {
+    build_dependencies,
+    force_build_modules,
+  } = cutout.cutout_artifact(compilation, &mut artifact, params);
 
   let revoked_modules_hook = &compilation.plugin_driver.compilation_hooks.revoked_modules;
   // Notify only about modules removed by this cutout, before repair can create
   // new wrappers for the same identifiers. The cumulative affected set still
   // includes modules that were already rebuilt by earlier graph updates.
-  if let Err(error) = revoked_modules_hook
-    .call(compilation, &force_build_modules)
-    .await
-  {
-    return ModuleGraphUpdateResult {
-      artifact,
-      exports_info_artifact,
-      result: Err(error),
-    };
+  if !force_build_modules.is_empty() {
+    let revoked_modules: IdentifierSet = force_build_modules.keys().copied().collect();
+    if let Err(error) = revoked_modules_hook
+      .call(compilation, &revoked_modules)
+      .await
+    {
+      return ModuleGraphUpdateResult {
+        artifact,
+        exports_info_artifact,
+        result: Err(error),
+      };
+    }
   }
 
   let (mut artifact, exports_info_artifact, mut result) = repair(
