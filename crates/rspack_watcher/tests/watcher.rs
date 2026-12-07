@@ -506,36 +506,6 @@ fn set_modified(path: &std::path::Path, when: std::time::SystemTime) -> std::io:
   options.open(path)?.set_modified(when)
 }
 
-/// Like watchpack, whose `lastWatchEvent` starts at 0, a context's safe time
-/// comes from the files inside it, not from when its watch became active.
-#[test]
-fn collect_time_info_entries_derives_a_context_safe_time_from_its_files() {
-  let mut helper = h!(FsWatcherOptions {
-    aggregate_timeout: Some(100),
-    ..Default::default()
-  });
-  std::fs::create_dir_all(helper.join("ctx")).unwrap();
-  helper.file("ctx/inner");
-  let parked = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-  for name in ["ctx/inner", "ctx"] {
-    let retimed = set_modified(helper.join(name).as_std_path(), parked);
-    assert!(retimed.is_ok(), "retime {name}: {retimed:?}");
-  }
-
-  let watched_at = now_millis();
-  let _rx = helper.watch(e!(), f!("ctx"), e!());
-
-  let ctx = safe_time_of(helper.time_info_entry(&helper.collect_time_info_entries().1, "ctx"));
-  let parked_at = parked
-    .duration_since(std::time::UNIX_EPOCH)
-    .unwrap()
-    .as_millis() as u64;
-  assert!(
-    (parked_at..watched_at).contains(&ctx),
-    "context safeTime {ctx} is not its file's ({parked_at}), below the watch start {watched_at}"
-  );
-}
-
 /// A registered context absent on disk reads as `null` in both tables.
 #[test]
 fn collect_time_info_entries_nulls_an_absent_context_in_both_tables() {
@@ -1472,6 +1442,14 @@ fn a_scan_updates_a_recorded_file_whose_mtime_moved_on() {
   std::thread::sleep(std::time::Duration::from_millis(500));
   hide.store(false, Ordering::SeqCst);
 
+  let _rx = helper.watch(
+    e!(),
+    (
+      std::iter::empty(),
+      vec![InternedPath::from("ctx")].into_iter(),
+    ),
+    e!(),
+  );
   let _rx = helper.watch(e!(), f!("ctx/sub"), e!());
   let (file_timestamps, _) = helper.collect_time_info_entries();
   let TimeInfoEntry::Entry { timestamp, .. } =

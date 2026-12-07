@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 
 let index = -1;
 let content = 0;
+const buildInputWarnings: string[] = [];
 
 const buildDependency = path.join(import.meta.dirname, 'other.config.js');
 const libFileA = path.join(import.meta.dirname, 'node_modules/lib/src/a.js');
@@ -23,7 +24,10 @@ export default defineConfig({
   context: import.meta.dirname,
   cache: {
     type: 'persistent',
-    buildDependencies: [buildDependency],
+    buildDependencies: [
+      buildDependency,
+      path.join(import.meta.dirname, 'build-input.ts'),
+    ],
     snapshot: {
       immutablePaths: [path.join(import.meta.dirname, 'immutable')],
       unmanagedPaths: [path.join(import.meta.dirname, 'node_modules/lib')],
@@ -32,6 +36,18 @@ export default defineConfig({
   plugins: [
     definePlugin({
       apply(compiler) {
+        compiler.hooks.infrastructureLog.tap(
+          'TypeOnlyBuildDependencies',
+          (name, type, args) => {
+            if (
+              name === 'rspack.cache/rspack.FileSystemInfo' &&
+              type === 'warn' &&
+              args[0].includes('@example/')
+            ) {
+              buildInputWarnings.push(args[0]);
+            }
+          },
+        );
         compiler.hooks.beforeCompile.tapPromise(
           'Test Plugin',
           async function () {
@@ -42,6 +58,11 @@ export default defineConfig({
               return;
             }
             if (index === 0) {
+              expect(buildInputWarnings).toEqual([
+                expect.stringContaining(
+                  "BuildDependencies: can't resolve @example/runtime",
+                ),
+              ]);
               await fs.writeFile(projectDep, String(content));
             } else if (index === 1) {
               await fs.writeFile(libFileA, String(content));

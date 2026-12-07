@@ -195,7 +195,7 @@ export const foo = 42;
 
 ## NO_SIDE_EFFECTS 注解
 
-`/*#__NO_SIDE_EFFECTS__*/` 是一项遵循社区[规范](https://github.com/javascript-compiler-hints/compiler-notations-spec/blob/main/no-side-effects-notation-spec.md) 的特性。与 `/*#__PURE__*/` 标记在调用方不同，`/*#__NO_SIDE_EFFECTS__*/` 用于标记**函数的定义**，声明该函数在被调用时不会产生副作用。
+`/*#__NO_SIDE_EFFECTS__*/` 是一项遵循社区[规范](https://github.com/javascript-compiler-hints/compiler-notations-spec/blob/main/no-side-effects-notation/no-side-effects-notation-spec.md) 的特性。与 `/*#__PURE__*/` 标记在调用方不同，`/*#__NO_SIDE_EFFECTS__*/` 用于标记**函数的定义**，声明该函数在被调用时不会产生副作用。
 相比 `/*#__PURE__*/`，它的优势在于只需在定义处标记一次，所有调用都会受益。
 
 该功能目前处于实验阶段，由 `experiments.pureFunctions` 控制；该选项在生产模式下默认开启。它还依赖 [optimization.sideEffects](/config/optimization#optimizationsideeffects) 为 `true`（sideEffects 在生产模式下默认值为 `true`）：
@@ -208,7 +208,7 @@ export default {
 };
 ```
 
-你可以将该注解放在函数声明、函数表达式、箭头函数或导出语句之前，更多请参考社区[规范](https://github.com/javascript-compiler-hints/compiler-notations-spec/blob/main/no-side-effects-notation-spec.md)：
+你可以将该注解放在函数声明、函数表达式、箭头函数或导出语句之前，更多请参考社区[规范](https://github.com/javascript-compiler-hints/compiler-notations-spec/blob/main/no-side-effects-notation/no-side-effects-notation-spec.md)：
 
 ```js
 /*#__NO_SIDE_EFFECTS__*/

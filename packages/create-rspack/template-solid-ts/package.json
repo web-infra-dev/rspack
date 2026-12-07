@@ -15,7 +15,7 @@
   "devDependencies": {
     "@rspack/cli": "workspace:*",
     "@rspack/core": "workspace:*",
-    "@rspack/dev-server": "^2.2.2",
+    "@rspack/dev-server": "^2.2.3",
     "solid-loader": "^1.0.1",
     "typescript": "^6.0.3"
   }

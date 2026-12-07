@@ -100,7 +100,7 @@ export class LoaderObject {
   pitch?: Function | null;
   raw?: boolean | null;
   type?: 'module' | 'commonjs';
-  parallel?: boolean | { maxWorkers?: number };
+  parallel: boolean;
   #descriptor: JsLoaderDescriptor;
   #state: JsLoaderItemState;
 
@@ -795,18 +795,32 @@ export async function runLoaders(
   }
   dependencies?.mergeChanges();
 
+  const enableParallelism = (
+    currentLoaderObject: LoaderObject | null | undefined,
+  ) => {
+    // A buffer backed by WASM linear memory retains the entire backing store
+    // after crossing the worker boundary, so a cached loader must stay on the
+    // main thread to avoid copying the whole WASM memory through N-API.
+    if (IS_WASM && currentLoaderObject?.cache) return false;
+
+    return Boolean(currentLoaderObject?.parallel);
+  };
+
   const getWorkerLoaderSpan = () => {
     let start = loaderContext.loaderIndex;
     let end = start + 1;
 
     if (loaderState === JsLoaderState.Pitching) {
-      while (end < loaderChainEnd && loaderContext.loaders[end]?.parallel) {
+      while (
+        end < loaderChainEnd &&
+        enableParallelism(loaderContext.loaders[end])
+      ) {
         end++;
       }
     } else {
       while (
         start > loaderChainStart &&
-        loaderContext.loaders[start - 1]?.parallel
+        enableParallelism(loaderContext.loaders[start - 1])
       ) {
         start--;
       }
@@ -842,7 +856,7 @@ export async function runLoaders(
         //
         // Aligns yielding strategy within the worker.
         if (
-          !item.parallel ||
+          !enableParallelism(item) ||
           index < workerLoaderSpan.start ||
           index >= workerLoaderSpan.end
         ) {
@@ -867,7 +881,7 @@ export async function runLoaders(
       _compiler: {
         options: {
           experiments: {
-            css: true,
+            css: compiler.options.experiments.css,
           },
         },
       },
@@ -1077,15 +1091,6 @@ export async function runLoaders(
     };
   };
 
-  const enableParallelism = (currentLoaderObject: any) => {
-    // A buffer backed by WASM linear memory retains the entire backing store
-    // after crossing the worker boundary, so a cached loader must stay on the
-    // main thread to avoid copying the whole WASM memory through N-API.
-    if (IS_WASM && currentLoaderObject?.cache) return false;
-
-    return currentLoaderObject?.parallel;
-  };
-
   const isomorphoicRun = async (fn: Function, args: any[]) => {
     const currentLoaderObject = getCurrentLoader(loaderContext);
     const parallelism = enableParallelism(currentLoaderObject);
@@ -1113,9 +1118,6 @@ export async function runLoaders(
             args,
           },
           getWorkerLoaderHandlers(),
-          typeof currentLoaderObject?.parallel === 'object'
-            ? currentLoaderObject.parallel
-            : undefined,
         )) || [];
     } else {
       if (loaderState === JsLoaderState.Normal)

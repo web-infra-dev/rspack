@@ -12,9 +12,11 @@ pub struct DependencyVisitor {
 impl Visit for DependencyVisitor {
   /// handle `import .. from "..."`
   fn visit_import_decl(&mut self, node: &ImportDecl) {
-    self
-      .requests
-      .push(node.src.value.to_string_lossy().to_string());
+    if !node.type_only {
+      self
+        .requests
+        .push(node.src.value.to_string_lossy().to_string());
+    }
   }
 
   /// handle `import("...")` and `require("...")`
@@ -36,14 +38,18 @@ impl Visit for DependencyVisitor {
 
   /// handle `export * from "..."`
   fn visit_export_all(&mut self, node: &ExportAll) {
-    self
-      .requests
-      .push(node.src.value.to_string_lossy().to_string());
+    if !node.type_only {
+      self
+        .requests
+        .push(node.src.value.to_string_lossy().to_string());
+    }
   }
 
   /// handle `export .. from "..."`
   fn visit_named_export(&mut self, node: &swc_core::ecma::ast::NamedExport) {
-    if let Some(src) = &node.src {
+    if !node.type_only
+      && let Some(src) = &node.src
+    {
       self.requests.push(src.value.to_string_lossy().to_string());
     }
   }

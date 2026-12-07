@@ -12,10 +12,10 @@ use super::context::{ExecutorTaskContext, ImportModuleMeta};
 use crate::{
   Chunk, ChunkGraph, ChunkKind, ChunkUkey, CodeGenerationDataAssetInfo, CodeGenerationDataFilename,
   CodeGenerationResult, CodeGenerationResultBuilder, Compilation, CompilationAsset,
-  CompilationAssets, EntryOptions, Entrypoint, ModuleCodeGenerationContext, ModuleType, PublicPath,
-  RuntimeSpec, SourceType,
+  CompilationAssets, DependenciesBlock, EntryOptions, Entrypoint, ModuleCodeGenerationContext,
+  ModuleType, NormalModule, PublicPath, RuntimeSpec, SourceType,
   compilation::{
-    code_generation::code_generation_modules,
+    code_generation::code_generation,
     create_module_hashes::create_module_hashes,
     runtime_requirements::{
       process_chunks_runtime_requirements, process_modules_runtime_requirements,
@@ -259,7 +259,7 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
       if !has_error
         && make_failed_module.contains(&m)
         && module
-          .as_normal_module()
+          .downcast_ref::<NormalModule>()
           .is_none_or(|module| module.error().is_some())
       {
         let diagnostics = module
@@ -392,7 +392,7 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
 
     create_module_hashes(&mut compilation, modules.clone()).await?;
 
-    code_generation_modules(&mut compilation, None, modules.clone()).await?;
+    code_generation(&mut compilation, modules.clone()).await?;
     let plugin_driver = compilation.plugin_driver.clone();
     process_modules_runtime_requirements(&mut compilation, modules.clone(), plugin_driver.clone())
       .await?;

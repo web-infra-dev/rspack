@@ -23,9 +23,10 @@ impl FixBuildMeta {
       let module = module_graph
         .module_by_identifier(module_identifier)
         .expect("should have module");
-      self
-        .origin_module_build_meta
-        .insert(*module_identifier, module.freeze_build_meta().clone());
+      self.origin_module_build_meta.insert(
+        *module_identifier,
+        module.build_result().freeze_build_meta().clone(),
+      );
     }
   }
 
@@ -33,10 +34,9 @@ impl FixBuildMeta {
     let module_graph = artifact.get_module_graph();
     for (id, build_meta) in self.origin_module_build_meta {
       if let Some(module) = module_graph.module_by_identifier(&id)
-        && let Some(module) = module.as_normal_module()
-        && module.error().is_some()
+        && module.build_result().error().is_some()
       {
-        module.restore_build_meta(build_meta);
+        module.build_result().restore_build_meta(build_meta);
       }
     }
   }

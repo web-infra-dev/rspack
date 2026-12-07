@@ -2,39 +2,37 @@ use std::{
   any::Any,
   borrow::Cow,
   fmt::{Debug, Display, Formatter},
-  sync::{Arc, Weak},
+  sync::{Arc, UniqueArc, Weak},
 };
 
 use async_trait::async_trait;
 use json::JsonValue;
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
-  with::{As, AsInner, AsInnerConverter, AsMap, AsOption, AsPreset, AsVec},
+  with::{As, AsInner, AsInnerConverter, AsMap, AsOption, AsPreset, AsVec, Unsupported},
 };
-use rspack_collections::{Identifiable, Identifier, IdentifierMap, IdentifierSet};
-use rspack_error::{Diagnosable, Result};
+use rspack_collections::{Identifier, IdentifierMap, IdentifierSet};
+use rspack_error::{Diagnosable, Diagnostic, Result};
 use rspack_fs::ReadableFileSystem;
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher, write_u64_hex};
 use rspack_intern::{Atom, AtomSet, IndexAtomMap};
 use rspack_sources::BoxSource;
-use rspack_util::{ext::AsAny, fx_hash::FxIndexMap, source_map::ModuleSourceMapConfig};
+use rspack_util::{ext::AsAny, fx_hash::FxIndexMap, source_map::SourceMapKind};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::Serialize;
 use smol_str::SmolStr;
 use swc_core::atoms::Wtf8Atom;
 
 use crate::{
-  AsyncDependenciesBlockRef, BindingCell, ChunkGraph, ChunkUkey, CodeGenerationResultBuilder,
-  CollectedTypeScriptInfo, Compilation, CompilationAsset, CompilationAssets, CompilationId,
-  CompilerId, CompilerOptions, ConcatenationScope, ConnectionState, Context, ContextModule,
-  CssExportType, CssExportsConvention, DependenciesBlock, DependenciesBlockData,
-  DependencyCodeGenerationRef, DependencyId, DependencyRef, ExportProvided, ExportsInfoArtifact,
-  ExternalModule, FileSystemInfo, Filename, GetTargetResult, ImportPhase, LoaderCache,
-  ModuleCodeTemplate, ModuleGraph, ModuleGraphCacheArtifact, ModuleLayer, ModuleOptions,
-  ModuleType, NormalModule, OptimizationBailoutItem, RawModule, Resolve, ResolverFactory,
-  RuntimeSpec, SelfModule, SharedPluginDriver, SideEffectsStateArtifact, Snapshot, SourceType,
-  TypeReexportPresenceMode, concatenated_module::ConcatenatedModule,
-  dependencies_block::dependencies_block_update_hash, get_target,
+  BindingCell, ChunkGraph, ChunkUkey, CodeGenerationResultBuilder, CollectedTypeScriptInfo,
+  Compilation, CompilationAsset, CompilationAssets, CompilationId, CompilerId, CompilerOptions,
+  ConcatenationScope, ConnectionState, Context, CssExportType, CssExportsConvention,
+  DependenciesBlock, DependenciesBlockData, DependencyCodeGenerationRef, DependencyId,
+  ExportProvided, ExportsInfoArtifact, FileSystemInfo, Filename, GetTargetResult, ImportPhase,
+  LoaderCache, ModuleCodeTemplate, ModuleGraph, ModuleGraphCacheArtifact, ModuleLayer,
+  ModuleOptions, ModuleType, OptimizationBailoutItem, Resolve, ResolverFactory, RuntimeSpec,
+  SharedPluginDriver, SideEffectsStateArtifact, Snapshot, SourceType, TypeReexportPresenceMode,
+  dependencies_block::dependencies_block_update_hash, get_target, new_cache::Etag,
   value_cache_versions::ValueCacheVersions,
 };
 
@@ -55,26 +53,175 @@ pub struct BuildContext {
   pub fs: Arc<dyn ReadableFileSystem>,
 }
 
-/// Context used to decide whether a previously built module is still valid.
+/// Build outputs and build metadata shared via `Arc` between a [`Module`] and `ModuleBuildCache`.
+#[cacheable]
+#[derive(Debug, Default)]
+pub struct ModuleBuildResult {
+  pub dependencies_block: DependenciesBlockData,
+  #[cacheable(with=AsOption<AsPreset>)]
+  pub source: Option<BoxSource>,
+  pub diagnostics: Vec<Diagnostic>,
+  pub error: Option<usize>,
+  pub code_generation_dependencies: Vec<DependencyId>,
+  pub presentational_dependencies: Vec<DependencyCodeGenerationRef>,
+  pub build_info: crate::FreezeLock<BuildInfo>,
+  pub build_meta: crate::FreezeLock<BuildMeta>,
+  pub parsed: bool,
+  pub source_map_kind: SourceMapKind,
+}
+
+impl ModuleBuildResult {
+  pub fn build_info(&self) -> crate::FreezeReadGuard<'_, BuildInfo> {
+    self.build_info.read()
+  }
+
+  pub fn build_info_mut(&mut self) -> &mut BuildInfo {
+    self.build_info.get_mut()
+  }
+
+  pub fn freeze_build_info(&self) {
+    self.build_info.freeze();
+  }
+
+  pub fn extend_build_assets(&self, assets: CompilationAssets) {
+    self.build_info.update(|info| info.assets.extend(assets));
+  }
+
+  pub fn set_cache_snapshot(&self, snapshot: Option<Snapshot>) {
+    self
+      .build_info
+      .update(|build_info| build_info.snapshot = snapshot);
+  }
+
+  pub fn build_meta(&self) -> crate::FreezeReadGuard<'_, BuildMeta> {
+    self.build_meta.read()
+  }
+
+  pub fn freeze_build_meta(&self) -> &SharedBuildMeta {
+    self.build_meta.freeze()
+  }
+
+  pub(crate) fn restore_build_meta(&self, build_meta: SharedBuildMeta) {
+    self.build_meta.freeze_with(build_meta);
+  }
+
+  pub fn error(&self) -> Option<&Diagnostic> {
+    self.error.map(|index| &self.diagnostics[index])
+  }
+
+  pub fn mark_as_errored(&mut self, error_index: usize) {
+    self.build_meta = Default::default();
+    self.error = Some(error_index);
+  }
+}
+
+#[cacheable]
+#[derive(Debug)]
+enum ModuleBuildResultInner {
+  Unbuilt(#[cacheable(with=Unsupported)] UniqueArc<ModuleBuildResult>),
+  Built(Arc<ModuleBuildResult>),
+}
+
+/// Lifecycle state of a module's build result across factory setup, build, and cache sharing.
+#[cacheable]
+#[derive(Debug)]
+pub struct ModuleBuildResultState(ModuleBuildResultInner);
+
+impl Default for ModuleBuildResultState {
+  fn default() -> Self {
+    Self::new(ModuleBuildResult::default())
+  }
+}
+
+impl ModuleBuildResultState {
+  pub fn new(build_result: ModuleBuildResult) -> Self {
+    Self(ModuleBuildResultInner::Unbuilt(UniqueArc::new(
+      build_result,
+    )))
+  }
+
+  pub fn get(&self) -> &ModuleBuildResult {
+    match &self.0 {
+      ModuleBuildResultInner::Unbuilt(build_result) => build_result,
+      ModuleBuildResultInner::Built(build_result) => build_result,
+    }
+  }
+
+  pub fn get_mut(&mut self) -> &mut ModuleBuildResult {
+    match &mut self.0 {
+      ModuleBuildResultInner::Unbuilt(build_result) => build_result,
+      ModuleBuildResultInner::Built(_) => {
+        panic!("module build result cannot be mutated after publishing")
+      }
+    }
+  }
+
+  pub(crate) fn built(&self) -> Option<&Arc<ModuleBuildResult>> {
+    match &self.0 {
+      ModuleBuildResultInner::Built(build_result) => Some(build_result),
+      ModuleBuildResultInner::Unbuilt(_) => None,
+    }
+  }
+
+  pub(crate) fn finish(&mut self) {
+    if matches!(self.0, ModuleBuildResultInner::Built(_)) {
+      return;
+    }
+    let slot = std::ptr::from_mut(&mut self.0);
+    // SAFETY: `UniqueArc::into_arc` is infallible and cannot unwind, so `slot` is
+    // immediately overwritten with a valid `Built` value before anything can observe it.
+    unsafe {
+      let next = match slot.read() {
+        ModuleBuildResultInner::Unbuilt(build_result) => {
+          ModuleBuildResultInner::Built(UniqueArc::into_arc(build_result))
+        }
+        built => built,
+      };
+      slot.write(next);
+    }
+  }
+
+  pub(crate) fn set_built(&mut self, build_result: Arc<ModuleBuildResult>) {
+    self.0 = ModuleBuildResultInner::Built(build_result);
+  }
+}
+
+impl std::ops::Deref for ModuleBuildResultState {
+  type Target = ModuleBuildResult;
+
+  fn deref(&self) -> &Self::Target {
+    self.get()
+  }
+}
+
+impl std::ops::DerefMut for ModuleBuildResultState {
+  fn deref_mut(&mut self) -> &mut Self::Target {
+    self.get_mut()
+  }
+}
+
+/// Context used to decide whether a previously built module result is still valid.
 pub struct NeedBuildContext<'a> {
-  /// The module created by the factory for this compilation, before building.
-  pub fresh_module: &'a dyn Module,
+  pub build_result: &'a ModuleBuildResult,
   pub file_system_info: &'a FileSystemInfo,
   pub value_cache_versions: &'a ValueCacheVersions,
+  pub compiler_options: &'a CompilerOptions,
   pub force_build: bool,
 }
 
 impl<'a> NeedBuildContext<'a> {
   pub fn new(
-    fresh_module: &'a dyn Module,
+    build_result: &'a ModuleBuildResult,
     file_system_info: &'a FileSystemInfo,
     value_cache_versions: &'a ValueCacheVersions,
+    compiler_options: &'a CompilerOptions,
     force_build: bool,
   ) -> Self {
     Self {
-      fresh_module,
+      build_result,
       file_system_info,
       value_cache_versions,
+      compiler_options,
       force_build,
     }
   }
@@ -366,12 +513,6 @@ impl Default for BuildInfo {
       extras: Default::default(),
       deferred_pure_checks: HashSet::default(),
     }
-  }
-}
-
-impl crate::FreezeLock<BuildInfo> {
-  pub fn extend_assets(&self, assets: CompilationAssets) {
-    self.update(|build_info| build_info.assets.extend(assets));
   }
 }
 
@@ -720,26 +861,15 @@ pub struct ModuleCodeGenerationContext<'a> {
 
 #[cacheable_dyn]
 #[async_trait]
-pub trait Module:
-  Debug
-  + Send
-  + Sync
-  + Any
-  + AsAny
-  + Identifiable
-  + DependenciesBlock
-  + Diagnosable
-  + ModuleSourceMapConfig
-{
+pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
+  /// Modules with the same identifier are considered the same module.
+  fn identifier(&self) -> ModuleIdentifier;
+
   /// Defines what kind of module this is.
   fn module_type(&self) -> &ModuleType;
 
   /// Defines what kind of code generation results this module can generate.
   fn source_types(&self, module_graph: &ModuleGraph) -> &[SourceType];
-
-  /// The source of the module. This could be optional, modules like the `NormalModule` can have the corresponding source.
-  /// However, modules that is created from "nowhere" (e.g. `ExternalModule` and `MissingModule`) does not have its source.
-  fn source(&self) -> Option<&BoxSource>;
 
   /// User readable identifier of the module.
   fn readable_identifier(&self, _context: &Context) -> Cow<'_, str>;
@@ -759,23 +889,21 @@ pub trait Module:
 
   fn set_factory_meta(&self, factory_meta: FactoryMeta);
 
-  /// Refresh factory metadata and clear compilation-specific state on cache reuse.
-  fn reset_for_compilation(&self, factory_meta: Option<Arc<FactoryMeta>>);
+  fn build_result(&self) -> &ModuleBuildResultState;
 
-  fn build_info(&self) -> crate::FreezeReadGuard<'_, BuildInfo>;
+  fn build_result_mut(&mut self) -> &mut ModuleBuildResultState;
 
-  /// Finalize build information after loader assets and the cache snapshot.
-  fn freeze_build_info(&self);
+  fn restore_build_result(&mut self, build_result: Arc<ModuleBuildResult>) {
+    self.build_result_mut().set_built(build_result);
+  }
 
-  /// Merge assets from loader execution before build information is frozen.
-  fn extend_build_assets(&self, assets: CompilationAssets);
+  fn build_info(&self) -> crate::FreezeReadGuard<'_, BuildInfo> {
+    self.build_result().build_info()
+  }
 
-  fn build_info_mut(&mut self) -> &mut BuildInfo;
-
-  fn build_meta(&self) -> crate::FreezeReadGuard<'_, BuildMeta>;
-
-  /// Publish build metadata after failed-rebuild recovery has finished.
-  fn freeze_build_meta(&self) -> &triomphe::Arc<BuildMeta>;
+  fn build_meta(&self) -> crate::FreezeReadGuard<'_, BuildMeta> {
+    self.build_result().build_meta()
+  }
 
   fn get_exports_argument(&self) -> ExportsArgument {
     self.build_info().exports_argument
@@ -839,18 +967,6 @@ pub trait Module:
     None
   }
 
-  /// Code generation dependencies of the module, which means the code generation of this module
-  /// depends on the code generation results of dependencies which are returned by this function.
-  /// e.g `Css` module may rely on the code generation result of `CssUrlDependency` to re-direct
-  /// the url of the referenced assets.
-  fn get_code_generation_dependencies(&self) -> Option<&[DependencyId]> {
-    None
-  }
-
-  fn get_presentational_dependencies(&self) -> Option<&[DependencyCodeGenerationRef]> {
-    None
-  }
-
   fn get_concatenation_bailout_reason(
     &self,
     _mg: &ModuleGraph,
@@ -895,14 +1011,18 @@ pub trait Module:
     ConnectionState::Active(true)
   }
 
-  /// Checks build state and fresh factory inputs without updating the cached module.
-  /// Returning true rejects the cached build and builds the factory-created module instead.
+  /// Returns a cache validation token derived from build inputs not encoded in `identifier()`.
+  fn build_cache_etag(&self, _options: &CompilerOptions) -> Option<Etag> {
+    None
+  }
+
+  /// Returns whether this factory-created module must rebuild given the cached `context.build_result`.
   async fn need_build(&self, _context: &NeedBuildContext<'_>) -> Result<bool> {
     Ok(true)
   }
 
   /// Prepare module-specific validity data before build information is frozen and cached.
-  async fn prepare_for_cache(
+  async fn prepare_build_cache(
     &self,
     _file_system_info: &FileSystemInfo,
     _build_start_time: u64,
@@ -1043,10 +1163,8 @@ pub fn module_update_hash(
     chunk_graph.get_module_graph_hash(module, compilation, runtime),
     hasher,
   );
-  if let Some(deps) = module.get_presentational_dependencies() {
-    for dep in deps {
-      dep.update_hash(hasher, compilation, runtime);
-    }
+  for dep in &module.build_result().presentational_dependencies {
+    dep.update_hash(hasher, compilation, runtime);
   }
   dependencies_block_update_hash(
     module.get_dependencies(),
@@ -1080,12 +1198,6 @@ pub struct BoxModule(Box<dyn Module>);
 #[repr(transparent)]
 pub struct ModuleRef(Arc<dyn Module>);
 
-impl From<BoxModule> for ModuleRef {
-  fn from(module: BoxModule) -> Self {
-    Self(Arc::from(module.0))
-  }
-}
-
 impl std::ops::Deref for ModuleRef {
   type Target = dyn Module;
 
@@ -1100,23 +1212,7 @@ impl AsRef<dyn Module> for ModuleRef {
   }
 }
 
-impl Identifiable for ModuleRef {
-  fn identifier(&self) -> Identifier {
-    self.0.identifier()
-  }
-}
-
 impl BoxModule {
-  /// Installs a module's complete build output before it is published into the graph.
-  pub fn with_dependencies(
-    mut self,
-    dependencies: Vec<DependencyRef>,
-    blocks: Vec<AsyncDependenciesBlockRef>,
-  ) -> Self {
-    *self.dependencies_block_mut() = DependenciesBlockData::new(dependencies, blocks);
-    self
-  }
-
   /// Create a new BoxModule from a boxed Module trait object.
   pub fn new(module: Box<dyn Module>) -> Self {
     BoxModule(module)
@@ -1128,6 +1224,11 @@ impl BoxModule {
     compilation: Option<&Compilation>,
   ) -> Result<BoxModule> {
     self.0.build(build_context, compilation).await
+  }
+
+  pub fn finish(mut self) -> ModuleRef {
+    self.build_result_mut().finish();
+    ModuleRef(Arc::from(self.0))
   }
 }
 
@@ -1181,26 +1282,22 @@ impl Debug for BoxModule {
   }
 }
 
-impl Identifiable for BoxModule {
-  /// Uniquely identify a module. If two modules share the same module identifier, then they are considered as the same module.
-  /// e.g `javascript/auto|<absolute-path>/index.js` and `javascript/auto|<absolute-path>/index.js` are considered as the same.
-  fn identifier(&self) -> Identifier {
-    self.0.as_ref().identifier()
-  }
-}
-
 impl dyn Module {
-  pub fn downcast_ref<T: Module + Any>(&self) -> Option<&T> {
+  pub fn downcast_ref<T: Module>(&self) -> Option<&T> {
     self.as_any().downcast_ref::<T>()
   }
 
-  pub fn downcast_mut<T: Module + Any>(&mut self) -> Option<&mut T> {
+  pub fn downcast_mut<T: Module>(&mut self) -> Option<&mut T> {
     self.as_any_mut().downcast_mut::<T>()
+  }
+
+  pub fn is<T: Module>(&self) -> bool {
+    self.as_any().is::<T>()
   }
 }
 
 #[macro_export]
-macro_rules! impl_module_meta_info {
+macro_rules! impl_module_state {
   () => {
     fn factory_meta(&self) -> Option<std::sync::Arc<$crate::FactoryMeta>> {
       self.factory_meta.get()
@@ -1210,76 +1307,15 @@ macro_rules! impl_module_meta_info {
       self.factory_meta.set(Some(std::sync::Arc::new(v)));
     }
 
-    fn reset_for_compilation(&self, factory_meta: Option<std::sync::Arc<$crate::FactoryMeta>>) {
-      self.factory_meta.set(factory_meta);
+    fn build_result(&self) -> &$crate::ModuleBuildResultState {
+      &self.build_result
     }
 
-    fn build_info(&self) -> $crate::FreezeReadGuard<'_, $crate::BuildInfo> {
-      self.build_info.read()
-    }
-
-    fn freeze_build_info(&self) {
-      self.build_info.freeze();
-    }
-
-    fn extend_build_assets(&self, assets: $crate::CompilationAssets) {
-      self.build_info.extend_assets(assets);
-    }
-
-    fn build_info_mut(&mut self) -> &mut $crate::BuildInfo {
-      self.build_info.get_mut()
-    }
-
-    fn build_meta(&self) -> $crate::FreezeReadGuard<'_, $crate::BuildMeta> {
-      self.build_meta.read()
-    }
-
-    fn freeze_build_meta(&self) -> &$crate::SharedBuildMeta {
-      self.build_meta.freeze()
+    fn build_result_mut(&mut self) -> &mut $crate::ModuleBuildResultState {
+      &mut self.build_result
     }
   };
 }
-
-macro_rules! impl_module_downcast_helpers {
-  ($ty:ty, $ident:ident) => {
-    impl dyn Module {
-      ::paste::paste! {
-        pub fn [<as_ $ident>](&self) -> Option<&$ty> {
-          self.as_any().downcast_ref::<$ty>()
-        }
-
-        pub fn [<as_ $ident _mut>](&mut self) -> Option<&mut $ty> {
-          self.as_any_mut().downcast_mut::<$ty>()
-        }
-
-        pub fn [<try_as_ $ident>](&self) -> Result<&$ty> {
-          self.[<as_ $ident>]().ok_or_else(|| {
-            ::rspack_error::error!(
-              "Failed to cast module to a {}",
-              stringify!($ty)
-            )
-          })
-        }
-
-        pub fn [<try_as_ $ident _mut>](&mut self) -> Result<&mut $ty> {
-          self.[<as_ $ident _mut>]().ok_or_else(|| {
-            ::rspack_error::error!(
-              "Failed to cast module to a {}",
-              stringify!($ty)
-            )
-          })
-        }
-      }
-    }
-  };
-}
-
-impl_module_downcast_helpers!(NormalModule, normal_module);
-impl_module_downcast_helpers!(RawModule, raw_module);
-impl_module_downcast_helpers!(ContextModule, context_module);
-impl_module_downcast_helpers!(ExternalModule, external_module);
-impl_module_downcast_helpers!(SelfModule, self_module);
-impl_module_downcast_helpers!(ConcatenatedModule, concatenated_module);
 
 pub struct LibIdentOptions<'me> {
   pub context: &'me str,
@@ -1290,16 +1326,14 @@ mod test {
   use std::{borrow::Cow, sync::Arc};
 
   use rspack_cacheable::cacheable;
-  use rspack_collections::{Identifiable, Identifier};
+  use rspack_collections::Identifier;
   use rspack_error::{Result, impl_empty_diagnosable_trait};
   use rspack_hash::RspackHashDigest;
-  use rspack_sources::BoxSource;
-  use rspack_util::source_map::{ModuleSourceMapConfig, SourceMapKind};
 
   use super::{BoxModule, Module};
   use crate::{
-    BuildContext, CodeGenerationResultBuilder, Compilation, Context, DependenciesBlock,
-    ModuleCodeGenerationContext, ModuleExt, ModuleGraph, ModuleType, RuntimeSpec, SourceType,
+    BuildContext, CodeGenerationResultBuilder, Compilation, Context, ModuleCodeGenerationContext,
+    ModuleExt, ModuleGraph, ModuleType, RuntimeSpec, SourceType,
   };
 
   #[cacheable]
@@ -1312,35 +1346,20 @@ mod test {
 
   macro_rules! impl_noop_trait_module_type {
     ($ident: ident) => {
-      impl Identifiable for $ident {
-        fn identifier(&self) -> Identifier {
-          self.0.clone().into()
-        }
-      }
-
       impl_empty_diagnosable_trait!($ident);
-
-      impl DependenciesBlock for $ident {
-        fn dependencies_block(&self) -> &$crate::DependenciesBlockData {
-          unreachable!()
-        }
-        fn dependencies_block_mut(&mut self) -> &mut $crate::DependenciesBlockData {
-          unreachable!()
-        }
-      }
 
       #[::rspack_cacheable::cacheable_dyn]
       #[::async_trait::async_trait]
       impl Module for $ident {
+        fn identifier(&self) -> Identifier {
+          self.0.clone().into()
+        }
+
         fn module_type(&self) -> &ModuleType {
           unreachable!()
         }
 
         fn source_types(&self, _module_graph: &ModuleGraph) -> &[SourceType] {
-          unreachable!()
-        }
-
-        fn source(&self) -> Option<&BoxSource> {
           unreachable!()
         }
 
@@ -1379,44 +1398,15 @@ mod test {
           unreachable!()
         }
 
-        fn reset_for_compilation(&self, _: Option<std::sync::Arc<crate::FactoryMeta>>) {
-          unreachable!()
-        }
-
-        fn build_info(&self) -> crate::FreezeReadGuard<'_, crate::BuildInfo> {
-          unreachable!()
-        }
-
-        fn freeze_build_info(&self) {
-          unreachable!()
-        }
-
-        fn extend_build_assets(&self, _: crate::CompilationAssets) {
-          unreachable!()
-        }
-
-        fn build_info_mut(&mut self) -> &mut crate::BuildInfo {
-          unreachable!()
-        }
-
-        fn build_meta(&self) -> crate::FreezeReadGuard<'_, crate::BuildMeta> {
-          unreachable!()
-        }
-
-        fn freeze_build_meta(&self) -> &crate::SharedBuildMeta {
-          unreachable!()
-        }
-
         fn set_factory_meta(&self, _: crate::FactoryMeta) {
           unreachable!()
         }
-      }
 
-      impl ModuleSourceMapConfig for $ident {
-        fn get_source_map_kind(&self) -> &SourceMapKind {
+        fn build_result(&self) -> &crate::ModuleBuildResultState {
           unreachable!()
         }
-        fn set_source_map_kind(&mut self, _source_map: SourceMapKind) {
+
+        fn build_result_mut(&mut self) -> &mut crate::ModuleBuildResultState {
           unreachable!()
         }
       }
@@ -1431,11 +1421,15 @@ mod test {
     let a: BoxModule = ExternalModule(String::from("a")).boxed();
     let b: BoxModule = RawModule(String::from("a")).boxed();
 
+    assert!(a.is::<ExternalModule>());
+    assert!(b.is::<RawModule>());
     assert!(a.downcast_ref::<ExternalModule>().is_some());
     assert!(b.downcast_ref::<RawModule>().is_some());
 
     let a = a.as_ref();
     let b = b.as_ref();
+    assert!(a.is::<ExternalModule>());
+    assert!(b.is::<RawModule>());
     assert!(a.downcast_ref::<ExternalModule>().is_some());
     assert!(b.downcast_ref::<RawModule>().is_some());
   }

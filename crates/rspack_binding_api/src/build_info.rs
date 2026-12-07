@@ -288,7 +288,7 @@ impl ToNapiValue for BuildInfo<'_> {
               let this: &mut KnownBuildInfo =
                 FromNapiMutRef::from_napi_mut_ref(env.raw(), object.raw())?;
               this.with_mut(|module| {
-                module.build_info_mut().extras = extras;
+                module.build_result_mut().build_info_mut().extras = extras;
                 Ok(())
               })
             })?;

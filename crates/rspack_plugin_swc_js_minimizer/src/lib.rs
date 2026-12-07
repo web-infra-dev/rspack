@@ -254,7 +254,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
   });
   let enter_span = tracing::Span::current();
 
-  compilation
+  let mut assets = compilation
     .assets_mut()
     .par_iter_mut()
     .filter(|(filename, original)| {
@@ -263,6 +263,19 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 
       !(!is_matched || original.get_info().minimized.unwrap_or(false))
     })
+    .map(|(filename, original)| {
+      let size = original.get_source().map_or(0, |source| source.size());
+      (size, filename, original)
+    })
+    .collect::<Vec<_>>();
+  assets.par_sort_unstable_by(|(a_size, a_name, _), (b_size, b_name, _)| {
+    b_size.cmp(a_size).then_with(|| a_name.cmp(b_name))
+  });
+
+  assets
+    .into_iter()
+    .map(|(_, asset_filename, original)| (asset_filename, original))
+    .par_bridge()
     .try_for_each_with(tx,|tx, (asset_filename, original)| -> Result<()>  {
       let _guard = enter_span.enter();
       let filename = asset_filename.split('?').next().expect("Should have filename");
