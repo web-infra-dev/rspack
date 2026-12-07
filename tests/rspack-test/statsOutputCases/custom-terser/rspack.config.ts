@@ -11,11 +11,14 @@ export default defineConfig({
     minimize: true,
     minimizer: [
       new MinimizerPlugin({
-        minimizerOptions: {
-          mangle: false,
-          output: {
-            beautify: true,
-            comments: false,
+        minify: {
+          implementation: MinimizerPlugin.terserMinify,
+          options: {
+            mangle: false,
+            output: {
+              beautify: true,
+              comments: false,
+            },
           },
         },
       }),

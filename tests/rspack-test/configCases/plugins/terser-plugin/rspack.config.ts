@@ -30,9 +30,12 @@ export default defineConfig({
       }),
       new MinimizerPlugin({
         parallel: false,
-        minimizerOptions: {
-          compress: {
-            passes: 2,
+        minify: {
+          implementation: MinimizerPlugin.terserMinify,
+          options: {
+            compress: {
+              passes: 2,
+            },
           },
         },
         extractComments: false,
