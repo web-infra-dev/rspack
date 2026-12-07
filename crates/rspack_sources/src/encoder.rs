@@ -35,47 +35,7 @@ pub fn encode_vlq(out: &mut Vec<u8>, a: u32, b: u32) {
   }
 }
 
-pub(crate) enum MappingsEncoder {
-  Full(FullMappingsEncoder),
-  LinesOnly(LinesOnlyMappingsEncoder),
-}
-
-impl MappingsEncoder {
-  #[inline(always)]
-  pub fn encode(&mut self, mapping: &Mapping) {
-    match self {
-      MappingsEncoder::Full(enc) => enc.encode(mapping),
-      MappingsEncoder::LinesOnly(enc) => enc.encode(mapping),
-    }
-  }
-
-  pub(crate) fn encode_mapping(&mut self, mapping: &Mapping, preserve_segments: bool) {
-    match self {
-      MappingsEncoder::Full(encoder) if preserve_segments => encoder.encode_segment(mapping),
-      _ => self.encode(mapping),
-    }
-  }
-
-  #[inline]
-  pub fn drain(&mut self) -> String {
-    let mut mappings = match self {
-      MappingsEncoder::Full(enc) => enc.drain(),
-      MappingsEncoder::LinesOnly(enc) => enc.drain(),
-    };
-    mappings.shrink_to_fit();
-    mappings
-  }
-}
-
-pub fn create_encoder(columns: bool) -> MappingsEncoder {
-  if columns {
-    MappingsEncoder::Full(FullMappingsEncoder::new())
-  } else {
-    MappingsEncoder::LinesOnly(LinesOnlyMappingsEncoder::new())
-  }
-}
-
-pub(crate) struct FullMappingsEncoder {
+pub(crate) struct MappingsEncoder {
   current_line: u32,
   current_column: u32,
   current_original_line: u32,
@@ -88,7 +48,7 @@ pub(crate) struct FullMappingsEncoder {
   mappings: Vec<u8>,
 }
 
-impl FullMappingsEncoder {
+impl MappingsEncoder {
   pub fn new() -> Self {
     Self {
       current_line: 1,
@@ -105,9 +65,9 @@ impl FullMappingsEncoder {
   }
 }
 
-impl FullMappingsEncoder {
+impl MappingsEncoder {
   #[inline(always)]
-  fn encode(&mut self, mapping: &Mapping) {
+  pub(crate) fn encode(&mut self, mapping: &Mapping) {
     if self.active_mapping && self.current_line == mapping.generated_line {
       // A mapping is still active
       if mapping.has_original()
@@ -212,88 +172,6 @@ impl FullMappingsEncoder {
   #[allow(unsafe_code)]
   #[inline]
   pub(crate) fn drain(&mut self) -> String {
-    unsafe {
-      // SAFETY: The `mappings` field in the source map consists solely of ASCII characters.
-      String::from_utf8_unchecked(std::mem::take(&mut self.mappings))
-    }
-  }
-}
-
-pub(crate) struct LinesOnlyMappingsEncoder {
-  last_written_line: u32,
-  current_line: u32,
-  current_source_index: u32,
-  current_original_line: u32,
-  mappings: Vec<u8>,
-}
-
-impl LinesOnlyMappingsEncoder {
-  pub fn new() -> Self {
-    Self {
-      last_written_line: 0,
-      current_line: 1,
-      current_source_index: 0,
-      current_original_line: 1,
-      mappings: Vec::with_capacity(INITIAL_MAPPINGS_CAPACITY),
-    }
-  }
-}
-
-impl LinesOnlyMappingsEncoder {
-  #[inline(always)]
-  fn encode(&mut self, mapping: &Mapping) {
-    if mapping.has_original() {
-      if self.last_written_line == mapping.generated_line {
-        // avoid writing multiple original mappings per line
-        return;
-      }
-      self.last_written_line = mapping.generated_line;
-
-      let line_delta = mapping.generated_line - self.current_line;
-      if line_delta > 0 {
-        self
-          .mappings
-          .extend(std::iter::repeat_n(b';', line_delta as usize));
-      }
-
-      self.current_line = mapping.generated_line;
-
-      if mapping.source_index == self.current_source_index {
-        if mapping.original_line == self.current_original_line + 1 {
-          self.current_original_line = mapping.original_line;
-          self.mappings.extend(b"AACA");
-        } else {
-          self.mappings.extend(b"AA");
-          encode_vlq(
-            &mut self.mappings,
-            mapping.original_line,
-            self.current_original_line,
-          );
-          self.current_original_line = mapping.original_line;
-          self.mappings.push(b'A');
-        }
-      } else {
-        self.mappings.extend(b"A");
-        encode_vlq(
-          &mut self.mappings,
-          mapping.source_index,
-          self.current_source_index,
-        );
-        self.current_source_index = mapping.source_index;
-        encode_vlq(
-          &mut self.mappings,
-          mapping.original_line,
-          self.current_original_line,
-        );
-        self.current_original_line = mapping.original_line;
-        self.mappings.push(b'A');
-      }
-    }
-  }
-
-  #[allow(unsafe_code)]
-  #[inline]
-  fn drain(&mut self) -> String {
     unsafe {
       // SAFETY: The `mappings` field in the source map consists solely of ASCII characters.
       String::from_utf8_unchecked(std::mem::take(&mut self.mappings))

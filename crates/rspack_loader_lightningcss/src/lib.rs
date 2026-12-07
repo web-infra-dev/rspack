@@ -307,7 +307,7 @@ impl LightningCssLoader {
       }
       let posix_context = posix_context.into_owned();
 
-      let rspack_source_map = SourceMap::from_mappings(
+      let rspack_source_map = SourceMap::from_decoded_mappings(
         mappings,
         // Parcel stores sources relative to project_root, while Rspack source maps
         // use absolute module paths for downstream loader/plugin handling.

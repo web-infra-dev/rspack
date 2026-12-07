@@ -136,7 +136,7 @@ impl<'source> Chunks<'source> for OriginalSourceChunks<'source> {
       let mut line = 1;
       let mut column = 0;
       for token in split_into_potential_tokens(self.0.value.as_ref()) {
-        let is_end_of_line = token.as_bytes().last() == Some(&b'\n');
+        let is_end_of_line = token.ends_with("\n");
         if is_end_of_line && token.len() == 1 {
           if !options.final_source {
             on_chunk(

@@ -418,15 +418,16 @@ impl SourceMap {
     )
   }
 
-  /// Create a map from ordered generated positions without encoding them as VLQ.
-  pub fn from_mappings(
+  /// Create a map from decoded mappings in generated order, omitting redundant segments.
+  /// Skip segments on line zero or before the last accepted generated line.
+  pub fn from_decoded_mappings(
     mappings: impl IntoIterator<Item = Mapping>,
     sources: Vec<BytesStr>,
     sources_content: Vec<Option<BytesStr>>,
     names: Vec<BytesStr>,
   ) -> Self {
     Self::with_mappings(
-      Mappings::from_mappings(mappings.into_iter()),
+      Mappings::from_decoded_mappings(mappings.into_iter()),
       sources,
       sources_content,
       names,
@@ -434,6 +435,7 @@ impl SourceMap {
   }
 
   /// Create a map from ordered segments, preserving generated-only and repeated segments.
+  /// Skip segments on line zero or before the last accepted generated line.
   pub fn from_ordered_segments(
     mappings: impl IntoIterator<Item = Mapping>,
     sources: Vec<BytesStr>,

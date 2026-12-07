@@ -247,7 +247,7 @@ fn build_rspack_source_map(
     })
   });
 
-  let map = SourceMap::from_mappings(mappings, Vec::new(), Vec::new(), Vec::new());
+  let map = SourceMap::from_decoded_mappings(mappings, Vec::new(), Vec::new(), Vec::new());
   let intermediate_map = builder.finish(map);
   if let Some(input_source_map) = input_source_map {
     let name = intermediate_map

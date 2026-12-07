@@ -6,11 +6,7 @@ use std::{
 use triomphe::ThinArc;
 use twox_hash::XxHash64;
 
-use crate::{
-  decoder::MappingsDecoder,
-  encoder::{FullMappingsEncoder, MappingsEncoder, create_encoder},
-  line_index::LineIndex,
-};
+use crate::{decoder::MappingsDecoder, encoder::MappingsEncoder, line_index::LineIndex};
 
 pub(crate) type MappingSlice = ThinArc<OnceLock<u64>, Mapping>;
 
@@ -75,15 +71,6 @@ impl Mapping {
       self.name_index = name_index.unwrap_or(Mapping::INVALID_INDEX);
     }
   }
-
-  fn fits_legacy_vlq(self) -> bool {
-    const MAX_DELTA: u32 = i32::MAX as u32;
-    self.generated_column <= MAX_DELTA
-      && self.original_line <= MAX_DELTA
-      && self.original_column <= MAX_DELTA
-      && (self.source_index == Mapping::INVALID_INDEX || self.source_index <= MAX_DELTA)
-      && (self.name_index == Mapping::INVALID_INDEX || self.name_index <= MAX_DELTA)
-  }
 }
 
 impl Mappings {
@@ -91,7 +78,7 @@ impl Mappings {
     Self::from_entries(MappingsDecoder::new(text).collect())
   }
 
-  pub(crate) fn from_mappings(mappings: impl Iterator<Item = Mapping>) -> Self {
+  pub(crate) fn from_decoded_mappings(mappings: impl Iterator<Item = Mapping>) -> Self {
     let mut builder = MappingsBuilder::new(true);
     mappings.for_each(|mapping| builder.push(mapping));
     builder.finish()
@@ -120,7 +107,7 @@ impl Mappings {
     if self.is_empty() {
       return String::new();
     }
-    let mut encoder = FullMappingsEncoder::new();
+    let mut encoder = MappingsEncoder::new();
     self
       .iter()
       .for_each(|mapping| encoder.encode_segment(&mapping));
@@ -129,7 +116,7 @@ impl Mappings {
 
   fn encoded_hash(&self) -> u64 {
     let mut hash = XxHash64::default();
-    let mut encoder = FullMappingsEncoder::new();
+    let mut encoder = MappingsEncoder::new();
     self.iter().for_each(|mapping| {
       encoder.encode_segment(&mapping);
       encoder.hash_output(&mut hash);
@@ -164,15 +151,10 @@ impl Hash for Mappings {
   }
 }
 
-enum MappingsBuffer {
-  Entries(Vec<Mapping>),
-  Vlq(MappingsEncoder),
-}
-
 pub(crate) struct MappingsBuilder {
   columns: bool,
   preserve_segments: bool,
-  buffer: MappingsBuffer,
+  entries: Vec<Mapping>,
 }
 
 impl MappingsBuilder {
@@ -180,7 +162,7 @@ impl MappingsBuilder {
     Self {
       columns,
       preserve_segments: false,
-      buffer: MappingsBuffer::Entries(Vec::new()),
+      entries: Vec::new(),
     }
   }
 
@@ -194,15 +176,10 @@ impl MappingsBuilder {
   }
 
   pub(crate) fn push(&mut self, mut mapping: Mapping) {
-    let entries = match &mut self.buffer {
-      MappingsBuffer::Entries(entries) => entries,
-      MappingsBuffer::Vlq(encoder) => {
-        encoder.encode_mapping(&mapping, self.preserve_segments);
-        return;
-      }
-    };
-
-    let last = entries.last();
+    let last = self.entries.last();
+    if mapping.generated_line < last.map_or(1, |last| last.generated_line) {
+      return;
+    }
     if self.columns && !self.preserve_segments {
       let active =
         last.filter(|last| last.generated_line == mapping.generated_line && last.has_original());
@@ -232,28 +209,11 @@ impl MappingsBuilder {
       mapping.name_index = Mapping::INVALID_INDEX;
     }
 
-    // The legacy encoder advances generated lines and uses 31-bit delta magnitudes.
-    // Keep its behavior for callers constructing out-of-domain positions directly.
-    if mapping.generated_line < last.map_or(1, |last| last.generated_line)
-      || !mapping.fits_legacy_vlq()
-    {
-      let mut encoder = create_encoder(self.columns);
-      for entry in entries.iter() {
-        encoder.encode_mapping(entry, self.preserve_segments);
-      }
-      encoder.encode_mapping(&mapping, self.preserve_segments);
-      self.buffer = MappingsBuffer::Vlq(encoder);
-      return;
-    }
-
-    entries.push(mapping);
+    self.entries.push(mapping);
   }
 
   pub(crate) fn finish(self) -> Mappings {
-    match self.buffer {
-      MappingsBuffer::Entries(entries) => Mappings::from_entries(entries),
-      MappingsBuffer::Vlq(mut encoder) => Mappings::from_vlq(&encoder.drain()),
-    }
+    Mappings::from_entries(self.entries)
   }
 }
 
