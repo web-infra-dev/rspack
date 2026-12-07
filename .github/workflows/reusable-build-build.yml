@@ -96,7 +96,11 @@ jobs:
         run: rustup target add ${{ inputs.target }}
 
       - name: Run Cargo codegen
-        run: cargo codegen
+        run: |
+          if [[ "$RUNNER_OS" == "macOS" && "$RUNNER_ENVIRONMENT" == "self-hosted" ]]; then
+            export CARGO_HTTP_MULTIPLEXING=false
+          fi
+          cargo codegen
 
       - name: Trim paths
         run: echo 'CARGO_PROFILE_RELEASE_TRIM_PATHS=object' >> "$GITHUB_ENV"
