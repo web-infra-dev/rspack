@@ -52,12 +52,22 @@ impl PersistentCache {
     intermediate_filesystem: Arc<dyn IntermediateFileSystem>,
     compilation_logging: CompilationLogging,
   ) -> Self {
-    let portable_project_root = if option.portable {
-      Some(compiler_options.context.as_path().to_path_buf())
-    } else {
-      None
-    };
-    let codec = Arc::new(CacheCodec::new(portable_project_root));
+    let project_root_table = option
+      .portable
+      .as_ref()
+      .map(|portable| {
+        crate::cache::ProjectRootTable::new(
+          portable
+            .project_roots
+            .iter()
+            .map(|(name, path)| (name.as_str(), path.clone())),
+          None,
+        )
+      })
+      .transpose()
+      .expect("portable project roots should already be validated")
+      .map(Arc::new);
+    let codec = Arc::new(CacheCodec::new(project_root_table));
     // Each compiler path owns exactly one storage directory.
     let cache_directory = {
       let mut hasher = DefaultHasher::new();

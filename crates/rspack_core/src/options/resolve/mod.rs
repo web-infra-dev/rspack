@@ -1,18 +1,12 @@
-mod alias_value_cacheable;
 mod clever_merge;
 mod value_type;
 
 use std::borrow::Cow;
 
-use rspack_cacheable::{
-  cacheable,
-  with::{AsCacheable, AsMap, AsPreset, AsRefStr, AsTuple2, AsVec},
-};
 use rspack_paths::Utf8PathBuf;
 use rspack_regex::RspackRegex;
 use rspack_util::fx_hash::FxLinkedHashMap;
 
-use self::alias_value_cacheable::AsAliasValue;
 use crate::DependencyCategory;
 
 pub type AliasMap = rspack_resolver::AliasValue;
@@ -23,13 +17,10 @@ pub type AliasMap = rspack_resolver::AliasValue;
 // and undefined is equal to {}, false is equal to [].
 // I've never seen a requirement that needs to support arrays, so for now I only
 // support false here for simplicity.
-#[cacheable]
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub enum Alias {
   OverwriteToNoAlias,
-  MergeAlias(
-    #[cacheable(with=AsVec<AsTuple2<AsCacheable, AsVec<AsAliasValue>>>)] rspack_resolver::Alias,
-  ),
+  MergeAlias(rspack_resolver::Alias),
 }
 
 impl Default for Alias {
@@ -53,7 +44,6 @@ impl value_type::GetValueType for Alias {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub enum Restriction {
   Path(String),
@@ -79,7 +69,6 @@ pub(super) type Modules = Vec<String>;
 pub(super) type Roots = Vec<String>;
 pub(super) type Restrictions = Vec<Restriction>;
 
-#[cacheable]
 #[derive(Debug, Clone, Default, Hash, PartialEq, Eq)]
 pub struct Resolve {
   /// Tried detect file with this extension.
@@ -131,7 +120,6 @@ pub struct Resolve {
   /// Field names from the description file (usually package.json) which are used to provide internal request of a package (requests starting with # are considered as internal).
   pub imports_fields: Option<ImportsFields>,
   /// Configure resolve options by the type of module request.
-  #[cacheable(omit_bounds)]
   pub by_dependency: Option<ByDependency>,
   /// The JSON files to use for descriptions
   /// Default is [`package.json`]
@@ -147,14 +135,12 @@ pub struct Resolve {
 /// Tsconfig Options
 ///
 /// Derived from [tsconfig-paths-webpack-plugin](https://github.com/dividab/tsconfig-paths-webpack-plugin#options)
-#[cacheable]
 #[derive(Debug, Clone, Hash, PartialEq, Eq, Default)]
 pub struct TsconfigOptions {
   /// Allows you to specify where to find the TypeScript configuration file.
   /// You may provide
   /// * a relative path to the configuration file. It will be resolved relative to cwd.
   /// * an absolute path to the configuration file.
-  #[cacheable(with=AsPreset)]
   pub config_file: Utf8PathBuf,
 
   /// Support for TypeScript Project References.
@@ -170,7 +156,6 @@ impl From<TsconfigOptions> for rspack_resolver::TsconfigOptions {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Hash, PartialEq, Eq, Default)]
 pub enum TsconfigReferences {
   #[default]
@@ -178,7 +163,7 @@ pub enum TsconfigReferences {
   /// Use the `references` field from tsconfig read from `config_file`.
   Auto,
   /// Manually provided relative or absolute path.
-  Paths(#[cacheable(with=AsVec<AsPreset>)] Vec<Utf8PathBuf>),
+  Paths(Vec<Utf8PathBuf>),
 }
 
 impl From<TsconfigReferences> for rspack_resolver::TsconfigReferences {
@@ -232,11 +217,8 @@ impl Resolve {
 
 type DependencyCategoryStr = Cow<'static, str>;
 
-#[cacheable]
 #[derive(Debug, Clone, Default, Hash, PartialEq, Eq)]
-pub struct ByDependency(
-  #[cacheable(with=AsMap<AsRefStr>)] FxLinkedHashMap<DependencyCategoryStr, Resolve>,
-);
+pub struct ByDependency(FxLinkedHashMap<DependencyCategoryStr, Resolve>);
 
 impl FromIterator<(DependencyCategoryStr, Resolve)> for ByDependency {
   fn from_iter<I: IntoIterator<Item = (DependencyCategoryStr, Resolve)>>(i: I) -> Self {

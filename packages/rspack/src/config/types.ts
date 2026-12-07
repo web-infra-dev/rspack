@@ -2205,6 +2205,17 @@ export type CacheStorageOptions = {
 /**
  * Persistent cache options.
  */
+/**
+ * Portable cache options mapping logical root names to physical paths.
+ */
+export type PortableCacheOptions = {
+  /**
+   * Mapping from logical root names to physical paths used for portable cache re-rooting.
+   * Defaults to `{}` when `portable` is enabled without explicit roots.
+   */
+  projectRoots?: Record<string, string>;
+};
+
 export type PersistentCacheOptions = {
   /**
    * Cache type.
@@ -2252,10 +2263,10 @@ export type PersistentCacheOptions = {
   storage?: CacheStorageOptions;
   /**
    * Enable portable cache mode. When enabled, the generated cache content can be shared across different platforms and paths within the same project.
-   * @description Portable cache makes the cache platform-independent by converting platform-specific data (e.g., absolute paths to relative paths) during serialization and deserialization.
+   * @description Portable cache makes the cache platform-independent by converting absolute paths relative to configured project roots during serialization and deserialization.
    * @default false
    */
-  portable?: boolean;
+  portable?: boolean | PortableCacheOptions;
   /**
    * Enable read-only mode. When enabled, the cache will only be read from disk and never written to.
    * @description This is useful for CI environments where you want to use a pre-warmed cache without modifying it.

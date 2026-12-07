@@ -32,10 +32,10 @@ async fn resolve_for_scheme(
     let parameters = captures.get(2).map_or_default(|i| i.as_str()).to_owned();
     let encoding = captures.get(3).map_or_default(|i| i.as_str()).to_owned();
     let encoded_content = captures.get(4).map_or_default(|i| i.as_str()).to_owned();
-    resource_data.set_mimetype(mimetype);
-    resource_data.set_parameters(parameters);
-    resource_data.set_encoding(encoding);
-    resource_data.set_encoded_content(encoded_content);
+    resource_data.set_mimetype(Some(mimetype));
+    resource_data.set_parameters(Some(parameters));
+    resource_data.set_encoding(Some(encoding));
+    resource_data.set_encoded_content(Some(encoded_content));
     return Ok(None);
   }
   Ok(None)

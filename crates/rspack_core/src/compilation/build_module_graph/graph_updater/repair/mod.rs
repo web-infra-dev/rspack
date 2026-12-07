@@ -57,6 +57,8 @@ pub async fn repair(
             original_module_source: None,
             issuer: None,
             issuer_layer: None,
+            issuer_effect_indices: None,
+            issuer_module_type: None,
             original_module_context: None,
             dependencies: vec![dependency],
             resolve_options: None,

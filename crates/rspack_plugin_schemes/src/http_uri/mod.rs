@@ -14,6 +14,7 @@ use rspack_core::{
 use rspack_error::{Result, error};
 use rspack_fs::{ReadableFileSystem, WritableFileSystem};
 use rspack_hook::{plugin, plugin_hook};
+use rspack_paths::Utf8PathBuf;
 use rspack_util::asset_condition::{AssetCondition, AssetConditions};
 use url::Url;
 
@@ -120,18 +121,16 @@ impl HttpUriPlugin {
     let resolved_result = get_info(url.as_str(), &self.options, &self.http_cache).await?;
 
     let context = get_resource_context(&resolved_result.entry.resolved);
+    resource_data.set_resource(
+      Some(url.to_string()),
+      Some(Utf8PathBuf::from(
+        url.origin().ascii_serialization() + url.path(),
+      )),
+      url.query().map(str::to_owned),
+      url.fragment().map(str::to_owned),
+    );
     resource_data.set_context(context);
-    resource_data.set_resource(url.to_string());
-    resource_data.set_path(url.origin().ascii_serialization() + url.path());
-    if let Some(query) = url.query() {
-      resource_data.set_query(query.to_string());
-    }
-    if let Some(fragment) = url.fragment() {
-      resource_data.set_fragment(fragment.to_string());
-    }
-    if let Some(mime) = mimetype {
-      resource_data.set_mimetype(mime);
-    }
+    resource_data.set_mimetype(mimetype);
     Ok(true)
   }
 }

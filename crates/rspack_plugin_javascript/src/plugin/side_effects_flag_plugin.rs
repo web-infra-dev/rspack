@@ -222,14 +222,14 @@ async fn nmf_module(
     .and_then(SideEffects::from_value);
   let inherited;
   let (side_effects, package_path) = if let Some(side_effects) = &direct {
-    (side_effects, package_path.assert_utf8())
+    (side_effects, package_path)
   } else {
     // A named package owns its metadata boundary even when it omits sideEffects.
     if description.get(["name"]).is_some() || side_effects_value.is_some() {
       return Ok(());
     }
 
-    let description_root = package_path.assert_utf8();
+    let description_root = package_path;
     // Check the resolved file so symlinked packages have the same answer for all imports.
     if !resource_path
       .components()

@@ -59,7 +59,19 @@ impl ModuleFactory for LazyCompilationDependencyFactory {
 
     data.issuer = options.issuer.clone();
     data.issuer_layer = options.issuer_layer.clone();
-    data.resolve_options = options.resolve_options.clone();
+    data.resolve_options = options
+      .issuer_effect_indices
+      .as_ref()
+      .zip(options.issuer_module_type)
+      .and_then(|(effect_indices, module_type)| {
+        data
+          .build_context
+          .compiler_options
+          .module
+          .get_rule_options(effect_indices, module_type)
+          .resolve
+          .clone()
+      });
     data
       .file_dependencies
       .extend(options.file_dependencies.iter().cloned());

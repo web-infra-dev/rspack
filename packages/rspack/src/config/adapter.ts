@@ -188,7 +188,11 @@ function getRawCache(cache: CacheNormalized): RawOptions['cache'] {
       directory: cache.storage.directory!,
       location: cache.storage.location!,
     },
-    portable: cache.portable,
+    portable: cache.portable
+      ? {
+          projectRoots: cache.portable.projectRoots,
+        }
+      : undefined,
     readonly: cache.readonly,
   };
 }

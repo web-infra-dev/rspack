@@ -7,24 +7,53 @@ use std::{
 use rspack_cacheable::{cacheable, with::AsPreset};
 use rspack_intern::Atom;
 use rspack_loader_runner::ResourceData;
-use rspack_paths::{AssertUtf8, Utf8Path, Utf8PathBuf};
+use rspack_paths::{AssertUtf8, InternedPath, Utf8Path, Utf8PathBuf};
 
 use crate::{contextify, parse_resource};
 
 #[cacheable]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum ContextInner {
+  Path(InternedPath),
+  Raw(#[cacheable(with=AsPreset)] Atom),
+}
+
+#[cacheable]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Context {
-  #[cacheable(with=AsPreset)]
-  inner: Atom,
+  inner: ContextInner,
 }
 
 impl Context {
   pub fn new(inner: Atom) -> Self {
-    Self { inner }
+    if Utf8Path::new(inner.as_str()).is_absolute() {
+      Self {
+        inner: ContextInner::Path(InternedPath::from(inner.as_str())),
+      }
+    } else {
+      Self {
+        inner: ContextInner::Raw(inner),
+      }
+    }
+  }
+
+  fn from_str(s: &str) -> Self {
+    if Utf8Path::new(s).is_absolute() {
+      Self {
+        inner: ContextInner::Path(InternedPath::from(s)),
+      }
+    } else {
+      Self {
+        inner: ContextInner::Raw(Atom::from(s)),
+      }
+    }
   }
 
   pub fn as_str(&self) -> &str {
-    self.as_ref()
+    match &self.inner {
+      ContextInner::Path(path) => path.as_path().assert_utf8().as_str(),
+      ContextInner::Raw(raw) => raw.as_str(),
+    }
   }
 
   pub fn as_path(&self) -> &Utf8Path {
@@ -34,19 +63,19 @@ impl Context {
 
 impl AsRef<Utf8Path> for Context {
   fn as_ref(&self) -> &Utf8Path {
-    Utf8Path::new(self.inner.as_str())
+    self.as_path()
   }
 }
 
 impl AsRef<Path> for Context {
   fn as_ref(&self) -> &Path {
-    Path::new(self.inner.as_str())
+    Path::new(self.as_str())
   }
 }
 
 impl AsRef<str> for Context {
   fn as_ref(&self) -> &str {
-    &self.inner
+    self.as_str()
   }
 }
 
@@ -54,35 +83,39 @@ impl Deref for Context {
   type Target = str;
 
   fn deref(&self) -> &Self::Target {
-    &self.inner
+    self.as_str()
   }
 }
 
 impl From<String> for Context {
   fn from(v: String) -> Self {
-    Self { inner: v.into() }
+    if Utf8Path::new(&v).is_absolute() {
+      Self {
+        inner: ContextInner::Path(InternedPath::from(v.as_str())),
+      }
+    } else {
+      Self {
+        inner: ContextInner::Raw(v.into()),
+      }
+    }
   }
 }
 
 impl From<&str> for Context {
   fn from(v: &str) -> Self {
-    Self { inner: v.into() }
+    Self::from_str(v)
   }
 }
 
 impl From<Utf8PathBuf> for Context {
   fn from(v: Utf8PathBuf) -> Self {
-    Self {
-      inner: v.as_str().into(),
-    }
+    Self::from_str(v.as_str())
   }
 }
 
 impl From<&Utf8Path> for Context {
   fn from(v: &Utf8Path) -> Self {
-    Self {
-      inner: v.as_str().into(),
-    }
+    Self::from_str(v.as_str())
   }
 }
 
@@ -100,13 +133,13 @@ impl From<&Path> for Context {
 
 impl fmt::Display for Context {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    write!(f, "{}", self.inner)
+    write!(f, "{}", self.as_str())
   }
 }
 
 impl Context {
   pub fn shorten(&self, request: &str) -> String {
-    contextify(self.inner.as_str(), request)
+    contextify(self.as_str(), request)
   }
 }
 

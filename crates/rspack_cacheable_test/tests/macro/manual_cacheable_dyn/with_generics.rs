@@ -3,11 +3,7 @@ use rspack_cacheable::{
 };
 
 struct Context;
-impl CacheableContext for Context {
-  fn project_root(&self) -> Option<&std::path::Path> {
-    None
-  }
-}
+impl CacheableContext for Context {}
 
 trait Animal<T = ()>: rspack_cacheable::r#dyn::SerializeDyn {
   fn color(&self) -> &str;

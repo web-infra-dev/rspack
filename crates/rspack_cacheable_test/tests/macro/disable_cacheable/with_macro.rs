@@ -1,10 +1,10 @@
 use std::path::PathBuf;
 
-use rspack_cacheable::{disable_cacheable, utils::PortablePath, with::As};
+use rspack_cacheable::{disable_cacheable, with::AsPreset};
 
 #[disable_cacheable]
 struct FileInfo {
-  #[cacheable(with=As<PortablePath>)]
+  #[cacheable(with=AsPreset)]
   path: PathBuf,
 }
 

@@ -4149,7 +4149,6 @@ dependencies = [
  "json",
  "lightningcss",
  "once_cell",
- "regex",
  "rkyv 0.8.18",
  "rspack-allocative",
  "rspack_cacheable_macros",
@@ -4159,7 +4158,6 @@ dependencies = [
  "serde_json",
  "simd-json",
  "smol_str",
- "sugar_path",
  "swc_core",
  "ustr-fxhash",
  "xxhash-rust",
@@ -5653,21 +5651,6 @@ dependencies = [
 name = "rspack_tasks"
 version = "0.103.6"
 dependencies = [
- "tokio",
-]
-
-[[package]]
-name = "rspack_tools"
-version = "0.103.6"
-dependencies = [
- "clap",
- "itertools 0.14.0",
- "rspack_cacheable",
- "rspack_core",
- "rspack_error",
- "rspack_fs",
- "rspack_paths",
- "rustc-hash",
  "tokio",
 ]
 

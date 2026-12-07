@@ -10,7 +10,7 @@ use rayon::prelude::*;
 use regex::Regex;
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
-  with::{As, AsOption, AsPreset, AsVec},
+  with::{As, AsOption, AsPreset, AsVec, Skip},
 };
 use rspack_collections::{
   Identifier, IdentifierIndexMap, IdentifierIndexSet, IdentifierMap, IdentifierSet,
@@ -74,6 +74,7 @@ pub struct RootModuleContext {
   pub readable_identifier: String,
   pub name_for_condition: Option<Box<str>>,
   pub lib_indent: Option<String>,
+  #[cacheable(with=Skip)]
   pub resolve_options: Option<Arc<Resolve>>,
   pub context: Option<Context>,
   pub layer: Option<ModuleLayer>,

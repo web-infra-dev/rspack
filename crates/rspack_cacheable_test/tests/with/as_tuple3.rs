@@ -2,8 +2,7 @@ use std::path::PathBuf;
 
 use rspack_cacheable::{
   enable_cacheable as cacheable,
-  utils::PortablePath,
-  with::{As, AsCacheable, AsTuple3},
+  with::{AsCacheable, AsPreset, AsTuple3},
 };
 
 #[cacheable]
@@ -12,7 +11,7 @@ struct Data {
   param1: (u32, u32, u32),
   #[cacheable(with=AsTuple3)]
   param2: (u32, u32, u32),
-  #[cacheable(with=AsTuple3<AsCacheable, AsCacheable, As<PortablePath>>)]
+  #[cacheable(with=AsTuple3<AsCacheable, AsCacheable, AsPreset>)]
   param3: (u32, u32, PathBuf),
 }
 

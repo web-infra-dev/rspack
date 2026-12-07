@@ -9,11 +9,7 @@ use std::{
 use dashmap::{DashMap, DashSet};
 use hashlink::{LinkedHashMap, LinkedHashSet};
 use indexmap::{IndexMap, IndexSet};
-use rspack_cacheable::{
-  ContextGuard, Error as CacheableError, cacheable,
-  utils::PortableString,
-  with::{Custom, CustomConverter},
-};
+use rspack_cacheable::{cacheable, with::AsPreset};
 use serde::Serialize;
 use ustr::Ustr;
 
@@ -34,9 +30,9 @@ pub type IdentifierIndexSet = IndexSet<Identifier, BuildHasherDefault<Identifier
 pub type IdentifierDashSet = DashSet<Identifier, BuildHasherDefault<IdentifierHasher>>;
 pub type IdentifierLinkedSet = LinkedHashSet<Identifier, BuildHasherDefault<IdentifierHasher>>;
 
-#[cacheable(with=Custom, hashable)]
+#[cacheable(hashable)]
 #[derive(Debug, Default, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize)]
-pub struct Identifier(Ustr);
+pub struct Identifier(#[cacheable(with=AsPreset)] Ustr);
 
 impl Deref for Identifier {
   type Target = Ustr;
@@ -94,16 +90,5 @@ impl fmt::Display for Identifier {
   /// The result of `to_string` should be the same as the result of [fmt::Display::fmt].
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     write!(f, "{}", self.to_string())
-  }
-}
-
-// for Identifier
-impl CustomConverter for Identifier {
-  type Target = PortableString;
-  fn serialize(&self, guard: &ContextGuard) -> Result<Self::Target, CacheableError> {
-    Ok(PortableString::new(self.as_str(), guard.project_root()))
-  }
-  fn deserialize(data: Self::Target, guard: &ContextGuard) -> Result<Self, CacheableError> {
-    Ok(Self::from(data.into_path_string(guard.project_root())))
   }
 }
