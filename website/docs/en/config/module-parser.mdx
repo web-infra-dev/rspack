@@ -1242,53 +1242,85 @@ export default {
 };
 ```
 
-### ["css/auto"].resolveImport
+### ["css/auto"].import
 
-<ApiMeta addedVersion="1.7.2" />
-
-- **Type:** `boolean | ((context: { url: string, media: string | undefined, resourcePath: string, supports: string | undefined, layer: string | undefined }) => boolean)`
+- **Type:** `boolean`
 - **Default:** `true`
 
-Whether to resolve `@import` syntax.
-
-- `true`: enable processing of `@import` rules (default).
-- `false`: disable processing of `@import` rules.
-- `function`: only process `@import` rules that satisfy the condition.
+Controls whether Rspack processes CSS `@import` rules. With `import: false`, Rspack leaves the rules in the generated CSS and skips resolving the stylesheets they reference.
 
 ```js title="rspack.config.mjs"
 export default {
   module: {
     parser: {
       'css/auto': {
-        resolveImport: ({ url }) => {
-          return url.includes('style.css');
-        },
+        import: false,
       },
     },
   },
 };
 ```
 
-### ["css/auto"].import
+Leave `import` enabled to choose which stylesheets to bundle with [`resolveImport`](#cssautoresolveimport).
 
-- **Type:** `boolean`
+### ["css/auto"].resolveImport
+
+<ApiMeta addedVersion="1.7.2" />
+
+- **Type:**
+
+```ts
+type CssParserResolveImport =
+  | boolean
+  | ((context: {
+      // The URL in this @import rule, such as "./theme.css".
+      url: string;
+      // The file path of the stylesheet containing this @import rule.
+      resourcePath: string;
+      // The media query that limits when the import applies, such as "print".
+      media: string | undefined;
+      // The condition inside supports(...), such as "display: grid".
+      supports: string | undefined;
+      // The CSS cascade layer specified by @import. layer(theme) gives "theme",
+      // an anonymous layer (layer) gives "", and omitting layer gives undefined.
+      layer: string | undefined;
+    }) => boolean);
+```
+
 - **Default:** `true`
 
-Whether to handle CSS `@import` at-rules.
+When [`import`](#cssautoimport) is enabled, `resolveImport` controls which imported stylesheets Rspack resolves at build time.
 
-- `true`: resolve and process `@import` rules (default).
-- `false`: leave `@import` rules unchanged in the generated CSS.
+- `true` (default): Resolve all imports.
+- `false`: Keep all `@import` rules in the generated CSS.
+- A function: Rspack calls the function for each `@import` it processes. Return `true` to have Rspack resolve the URL and bundle the referenced local stylesheet. Return `false` to keep the `@import` in the generated CSS so the browser can load the stylesheet.
+
+For example, with `import: false`, both rules below remain in the generated CSS:
+
+```css title="index.css"
+@import './layers.css';
+@import './theme.css';
+```
+
+To bundle only `layers.css`, leave `import` enabled and match its URL:
 
 ```js title="rspack.config.mjs"
 export default {
   module: {
     parser: {
       'css/auto': {
-        import: true,
+        resolveImport: ({ url }) => url === './layers.css',
       },
     },
   },
 };
+```
+
+If `layers.css` contains `@layer reset, theme;`, the generated CSS includes that declaration and keeps the import of `theme.css` for the browser to load:
+
+```css
+@layer reset, theme;
+@import './theme.css';
 ```
 
 ### ["css/auto"].animation
