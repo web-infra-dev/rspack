@@ -1094,42 +1094,7 @@ pub fn is_pure_class_member(
   analyze_side_effects_free: bool,
   member: ClassElement,
   comments: &RspackComments<'_>,
-  callees: Option<&mut Vec<(Atom, Span)>>,
-) -> bool {
-  is_pure_class_member_impl(
-    parser,
-    analyze_side_effects_free,
-    member,
-    comments,
-    callees,
-    false,
-  )
-}
-
-pub(crate) fn is_pure_class_member_for_inner_graph(
-  parser: &mut JavascriptParser,
-  analyze_side_effects_free: bool,
-  member: ClassElement,
-  comments: &RspackComments<'_>,
-  callees: Option<&mut Vec<(Atom, Span)>>,
-) -> bool {
-  is_pure_class_member_impl(
-    parser,
-    analyze_side_effects_free,
-    member,
-    comments,
-    callees,
-    true,
-  )
-}
-
-fn is_pure_class_member_impl(
-  parser: &mut JavascriptParser,
-  analyze_side_effects_free: bool,
-  member: ClassElement,
-  comments: &RspackComments<'_>,
   mut callees: Option<&mut Vec<(Atom, Span)>>,
-  allow_ns_member: bool,
 ) -> bool {
   let ast = parser.ast.ast;
   match ast.class_element_data(member) {
@@ -1159,13 +1124,12 @@ fn is_pure_class_member_impl(
       }
       !property.r#static(ast)
         || property.value(ast).is_none_or(|value| {
-          is_pure_expression_impl(
+          is_pure_expression_for_inner_graph(
             parser,
             analyze_side_effects_free,
             value,
             comments,
             callees,
-            allow_ns_member,
           )
         })
     }

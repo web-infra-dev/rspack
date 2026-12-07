@@ -73,9 +73,7 @@ pub(crate) use self::{
   worker_plugin::WorkerPlugin,
 };
 pub use self::{
-  inner_graph::{
-    deferred_pure_check_is_impure, has_impure_deferred_pure_checks, has_impure_ns_member_deps,
-  },
+  inner_graph::{deferred_pure_check_is_impure, has_impure_deferred_pure_checks},
   r#trait::{
     BoxJavascriptParserPlugin, JavascriptParserPlugin, JavascriptParserPluginHook,
     JavascriptParserPluginHooks,

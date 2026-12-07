@@ -1,3 +1,5 @@
+globalThis.__cjsTopLevelEvaluated = true;
+
 Object.defineProperty(module.exports, "value", {
 	enumerable: true,
 	get() {

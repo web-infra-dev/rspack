@@ -26,8 +26,8 @@ use crate::{
   },
   parser_plugin::{DEFAULT_STAR_JS_WORD, JavascriptParserPlugin},
   side_effects_parser_plugin::{
-    is_pure_class_for_inner_graph, is_pure_class_member_for_inner_graph,
-    is_pure_expression_for_inner_graph, is_pure_function,
+    is_pure_class_for_inner_graph, is_pure_class_member, is_pure_expression_for_inner_graph,
+    is_pure_function,
   },
   visitors::{
     ExportedVariableInfo, HookMemberExpression, JavascriptParser, TagInfoData,
@@ -92,11 +92,8 @@ impl InnerGraphParserPlugin {
         .inner_graph
         .statement_pure_part
         .get(parser.active_synthetic_ast, node)
-        .copied()
       {
-        parser
-          .inner_graph
-          .set_pure_expression_scope(parser.definitions_db.current_scope());
+        let pure_part: &Span = pure_part;
         let pure_part_start = pure_part.real_lo();
         let pure_part_end = pure_part.real_hi();
         let dep = PureExpressionDependency::new(
@@ -146,9 +143,7 @@ impl InnerGraphParserPlugin {
                 if dep_symbol.index() == key {
                   continue;
                 }
-                if !deferred_pure_checks_by_symbol[dep_symbol.index()].is_empty()
-                  || !state.symbols[dep_symbol.index()].ns_deps.is_empty()
-                {
+                if !deferred_pure_checks_by_symbol[dep_symbol.index()].is_empty() {
                   new_set.insert(InnerGraphMapSetValue::TopLevel(dep_symbol));
                 }
                 match state.symbols[dep_symbol.index()].graph.as_ref() {
@@ -220,13 +215,12 @@ impl InnerGraphParserPlugin {
     }
 
     let mut finalized = vec![];
-    for index in 0..state.symbols.len() {
-      if state.symbols[index].usages.is_empty() {
+    for (index, symbol) in state.symbols.iter_mut().enumerate() {
+      if symbol.usages.is_empty() {
         continue;
       }
       let mut deferred_pure_checks = deferred_pure_checks_by_symbol[index].clone();
-      let mut ns_deps = state.symbols[index].ns_deps.clone();
-      let usage = state.symbols[index].graph.as_ref();
+      let usage = symbol.graph.as_ref();
       let used_by_exports = if let Some(usage) = usage {
         match usage {
           InnerGraphMapValue::Set(set) => {
@@ -239,42 +233,25 @@ impl InnerGraphParserPlugin {
                       .iter()
                       .cloned(),
                   );
-                  for &dep_id in &state.symbols[dep_symbol.index()].ns_deps {
-                    if !ns_deps.contains(&dep_id) {
-                      ns_deps.push(dep_id);
-                    }
-                  }
                 }
                 InnerGraphMapSetValue::Str(export_name) => {
                   finalized_set.insert(export_name.clone());
                 }
               }
             }
-            if ns_deps.is_empty() {
-              UsedByExports::set(finalized_set)
-            } else {
-              UsedByExports::ns_member(finalized_set, ns_deps)
-            }
+            UsedByExports::set(finalized_set)
           }
           InnerGraphMapValue::True => UsedByExports::bool(true),
-          InnerGraphMapValue::Nil => {
-            if ns_deps.is_empty() {
-              UsedByExports::bool(false)
-            } else {
-              UsedByExports::ns_member(HashSet::default(), ns_deps)
-            }
-          }
+          InnerGraphMapValue::Nil => UsedByExports::bool(false),
         }
-      } else if ns_deps.is_empty() {
-        UsedByExports::bool(false)
       } else {
-        UsedByExports::ns_member(HashSet::default(), ns_deps)
+        UsedByExports::bool(false)
       }
       .with_deferred_pure_checks(deferred_pure_checks);
       // One payload per top level symbol: several dependencies can refer to the same
       // symbol and used to each clone the heap allocated export set.
       let used_by_exports = Arc::new(used_by_exports);
-      for cb in state.symbols[index].usages.drain(..) {
+      for cb in symbol.usages.drain(..) {
         finalized.push((cb, Arc::clone(&used_by_exports)));
       }
     }
@@ -343,7 +320,6 @@ impl InnerGraphParserPlugin {
       for symbol in always_used_symbols {
         state.symbols[symbol].graph = Some(InnerGraphMapValue::True);
         deferred_pure_checks_by_symbol[symbol].clear();
-        state.symbols[symbol].ns_deps.clear();
       }
     }
 
@@ -431,19 +407,6 @@ impl InnerGraphParserPlugin {
       // attaching UsedByExports (or attaching UsedByExports::Bool(true)).
     }
     // When inner graph is disabled, dependencies keep their default unconditional behavior.
-  }
-
-  pub fn on_ns_member_usage(parser: &mut JavascriptParser, dep_id: DependencyId) {
-    if parser
-      .inner_graph
-      .is_in_pure_expression_scope(parser.definitions_db.current_scope())
-      && let Some(symbol) = parser.inner_graph.get_top_level_symbol()
-    {
-      let ns_deps = &mut parser.inner_graph.symbols[symbol.index()].ns_deps;
-      if !ns_deps.contains(&dep_id) {
-        ns_deps.push(dep_id);
-      }
-    }
   }
 
   /// Reuses semantic declaration identity; synthetic export names use the scoped name lookup.
@@ -747,11 +710,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
         .inner_graph
         .statement_pure_part
         .get(parser.active_synthetic_ast, stmt_node)
-        .copied()
       {
-        parser
-          .inner_graph
-          .set_pure_expression_scope(parser.definitions_db.current_scope());
+        let pure_part: &Span = pure_part;
         let pure_part_start = pure_part.real_lo();
         let pure_part_end = pure_part.real_hi();
         let dep = PureExpressionDependency::new(
@@ -804,9 +764,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
       && is_pure_super_class
     {
       parser.inner_graph.set_top_level_symbol(Some(*v));
-      parser
-        .inner_graph
-        .set_pure_expression_scope(parser.definitions_db.current_scope());
 
       let expr_span = super_class.span(parser.ast.ast);
 
@@ -886,7 +843,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
     if !parser.inner_graph.is_enabled() || !parser.is_top_level_scope() {
       return None;
     }
-    let pure_member = is_pure_class_member_for_inner_graph(
+    let pure_member = is_pure_class_member(
       parser,
       self.analyze_pure_annotation,
       element,
@@ -905,9 +862,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
           ClassElementData::MethodDefinition(_) | ClassElementData::TsMethodDefinition(_)
         ) && class_member_is_static(parser, element)
         {
-          parser
-            .inner_graph
-            .set_pure_expression_scope(parser.definitions_db.current_scope());
           let dep = PureExpressionDependency::new(
             DependencyRange::new(expr_span.real_lo(), expr_span.real_hi()),
             *parser.module_identifier,
@@ -957,9 +911,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
           | ExprData::NullLiteral(_)
           | ExprData::RegExpLiteral(_)
       ) {
-        parser
-          .inner_graph
-          .set_pure_expression_scope(parser.definitions_db.current_scope());
         let init_span = init.span(ast);
         let dep = PureExpressionDependency::new(
           DependencyRange::new(init_span.real_lo(), init_span.real_hi()),

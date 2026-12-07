@@ -11,7 +11,7 @@ function unusedHelper() {
 	return neverImported;
 }
 
-it("should prune unused ESM and __esModule namespace member re-exports while preserving CJS getters and deferred evaluation", () => {
+it("should prune unused single-level namespace member re-exports while preserving deferred evaluation and shadowing", () => {
 	expect(usedFn()).toBe(42);
 	expect(usedFlagged).toBe(100);
 	expect(deadFnUsed).toBe(false);
@@ -22,10 +22,11 @@ it("should prune unused ESM and __esModule namespace member re-exports while pre
 	expect(keepCjsFacadeAlive).toBe("ok");
 	expect(globalThis.__deferredNamespaceEvaluated).toBe(true);
 	expect(globalThis.__shadowedClassGetterCalled).toBe(2);
-	expect(globalThis.__cjsGetterCount).toBe(7);
-	expect(globalThis.__lazyWrapperEvaluated).toBeUndefined();
+	expect(globalThis.__cjsTopLevelEvaluated).toBe(true);
+	expect(globalThis.__cjsGetterCount).toBeUndefined();
 	delete globalThis.__deferredNamespaceEvaluated;
 	delete globalThis.__shadowedClassGetterCalled;
+	delete globalThis.__cjsTopLevelEvaluated;
 	delete globalThis.__cjsGetterCount;
 
 	expect(

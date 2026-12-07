@@ -449,11 +449,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     } else {
       member_expr.span(ast)
     };
-    let is_single_level_ns_member = settings.namespace_import
-      && settings.ids.is_empty()
-      && !settings.phase.is_defer()
-      && members.len() == 1
-      && !members_optionals.first().copied().unwrap_or(true);
     let mut ids = settings.ids;
     ids.extend(non_optional_members.iter().cloned());
     let range = DependencyRange::from(span);
@@ -492,9 +487,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       parser,
       InnerGraphUsageOperation::ESMImportSpecifier(dep_idx),
     );
-    if is_single_level_ns_member {
-      InnerGraphParserPlugin::on_ns_member_usage(parser, dep_id);
-    }
 
     Some(true)
   }
