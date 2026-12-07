@@ -1,14 +1,12 @@
-use std::{
-  hash::{Hash, Hasher},
-  sync::OnceLock,
-};
+use std::hash::{Hash, Hasher};
 
+use rustc_hash::FxHasher;
 use triomphe::ThinArc;
-use twox_hash::XxHash64;
+use zerocopy::{Immutable, IntoBytes};
 
 use crate::{decoder::MappingsDecoder, encoder::MappingsEncoder, line_index::LineIndex};
 
-pub(crate) type MappingSlice = ThinArc<OnceLock<u64>, Mapping>;
+pub(crate) type MappingSlice = ThinArc<(), Mapping>;
 
 #[derive(Clone, Default)]
 pub(crate) struct Mappings {
@@ -18,7 +16,7 @@ pub(crate) struct Mappings {
 /// A generated position and its optional original position in a source map.
 ///
 /// Lines are one-based. Columns count UTF-16 code units from zero.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Immutable, IntoBytes)]
 #[cfg_attr(
   feature = "rspack_cacheable",
   derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
@@ -87,7 +85,7 @@ impl Mappings {
   fn from_entries(entries: Vec<Mapping>) -> Self {
     Self {
       entries: (!entries.is_empty())
-        .then(|| ThinArc::from_header_and_iter(OnceLock::new(), entries.into_iter())),
+        .then(|| ThinArc::from_header_and_iter((), entries.into_iter())),
     }
   }
 
@@ -114,16 +112,6 @@ impl Mappings {
     encoder.drain()
   }
 
-  fn encoded_hash(&self) -> u64 {
-    let mut hash = XxHash64::default();
-    let mut encoder = MappingsEncoder::new();
-    self.iter().for_each(|mapping| {
-      encoder.encode_segment(&mapping);
-      encoder.hash_output(&mut hash);
-    });
-    hash.finish()
-  }
-
   pub(crate) fn size_hint(&self) -> usize {
     self.entries().len().saturating_mul(6)
   }
@@ -143,11 +131,11 @@ impl Eq for Mappings {}
 
 impl Hash for Mappings {
   fn hash<H: Hasher>(&self, state: &mut H) {
-    let hash = match &self.entries {
-      Some(entries) => *entries.header.header.get_or_init(|| self.encoded_hash()),
-      None => XxHash64::oneshot(0, b""),
-    };
-    hash.hash(state);
+    let mut hash = FxHasher::default();
+    if let Some(entries) = &self.entries {
+      hash.write(entries.slice.as_bytes());
+    }
+    hash.finish().hash(state);
   }
 }
 

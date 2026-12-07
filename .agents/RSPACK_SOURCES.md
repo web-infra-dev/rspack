@@ -209,6 +209,7 @@ Source maps mainly come from parsed JSON or a `Source` graph. `SourceMap` owns U
   owned encoding, and JSON serialization encodes on demand. External `.map` assets keep the
   encoded field for borrowed rope reads and release their mapping array. `CachedSource` retains
   maps collected for output and composition so later reads can reuse them.
+  The structural hash reads the contiguous mapping array as bytes.
 
 - `from_bytes` parses the input Vec mutably, then transfers it to `Bytes::from_owner` while
   retaining the borrowed tape. It directly constructs owning `BytesStr` slices with `slice_ref`,
@@ -261,7 +262,7 @@ representation optimizations.
 | `OriginalSource`    | mapped text leaf         | lazily creates token-like or line mappings                          |
 | `SourceMapSource`   | existing/nested map      | shares one map or composes outer and inner maps                     |
 | `DevToolCodeSource` | generated code + comment | shared code and comment; no mappings; edits use ReplaceSource       |
-| `DevToolMapSource`  | external map JSON        | retains the original map and serializes JSON on demand              |
+| `DevToolMapSource`  | external map JSON        | owns the map metadata and VLQ, then serializes JSON on demand        |
 | `ConcatSource`      | ordered composition      | flattens nested concats, merges adjacent raw strings, remaps tables |
 | `ReplaceSource`     | byte-range transform     | maintains sorted edits and repairs mappings                         |
 | `CachedSource`      | memoization wrapper      | owns cross-call memoized state                                      |
@@ -280,9 +281,9 @@ Important implementation details:
   discarded source contents, or the entire unminified chunk alive.
   The wrapper is only for generated text. Buffer assets have no source map and pass through
   DevTool unchanged, including on cache hits. RCH scans code through rope chunks so edit offsets use the same text.
-- `DevToolMapSource` is the JSON asset itself, so `map()` returns `None`. It retains the
-  original `SourceMap` without interning, deduplicating, or rewriting
-  `sourcesContent`. `source()`, `buffer()`, and successful `to_writer()` calls cache only the
+- `DevToolMapSource` is the JSON asset itself, so `map()` returns `None`. It takes ownership of
+  `SourceMapFields` and encodes the mappings as VLQ once. The shared field arrays retain their
+  backing storage. `source()`, `buffer()`, and successful `to_writer()` calls cache only the
   serialized byte length, so a later `size()` need not serialize the map again.
   Rope APIs expose borrowed JSON fragments. Hashing and scanning bare maps use the SIMD writer.
   Persistent cache stores arrays of `Mapping` values for calculation maps and encoded mappings

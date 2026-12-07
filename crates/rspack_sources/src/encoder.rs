@@ -164,11 +164,6 @@ impl MappingsEncoder {
     }
   }
 
-  pub(crate) fn hash_output(&mut self, state: &mut impl std::hash::Hasher) {
-    state.write(&self.mappings);
-    self.mappings.clear();
-  }
-
   #[allow(unsafe_code)]
   #[inline]
   pub(crate) fn drain(&mut self) -> String {

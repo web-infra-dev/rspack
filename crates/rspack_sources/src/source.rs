@@ -316,7 +316,7 @@ impl MapOptions {
   }
 }
 
-pub(crate) fn is_all_none(val: &Option<ThinArc<(), Option<BytesStr>>>) -> bool {
+fn is_all_none(val: &Option<ThinArc<(), Option<BytesStr>>>) -> bool {
   val
     .as_ref()
     .is_none_or(|items| items.slice.iter().all(Option::is_none))
@@ -358,42 +358,50 @@ fn shrink_shared_slice<T>(
   }
 }
 
-/// A source map owning shared immutable text and decoded mappings.
 #[derive(Clone, PartialEq, Eq)]
-pub struct SourceMap {
+pub(crate) struct SourceMapFields {
   pub(crate) version: u8,
   pub(crate) file: Option<BytesStr>,
   pub(crate) sources: Option<ThinArc<(), BytesStr>>,
   pub(crate) sources_content: Option<ThinArc<(), Option<BytesStr>>>,
   pub(crate) names: Option<ThinArc<(), BytesStr>>,
-  pub(crate) mappings: Mappings,
   pub(crate) source_root: Option<BytesStr>,
   pub(crate) debug_id: Option<BytesStr>,
   pub(crate) ignore_list: Option<ThinArc<(), u32>>,
 }
 
+/// A source map owning shared immutable text and decoded mappings.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SourceMap {
+  pub(crate) fields: SourceMapFields,
+  pub(crate) mappings: Mappings,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SourceMapJson<'a> {
+pub(crate) struct SourceMapJson<'a> {
   version: u8,
   #[serde(skip_serializing_if = "Option::is_none")]
-  file: Option<&'a str>,
-  sources: &'a [BytesStr],
+  pub(crate) file: Option<&'a str>,
+  pub(crate) sources: &'a [BytesStr],
   #[serde(skip_serializing_if = "Option::is_none")]
-  sources_content: Option<&'a [Option<BytesStr>]>,
-  names: &'a [BytesStr],
-  mappings: &'a str,
+  pub(crate) sources_content: Option<&'a [Option<BytesStr>]>,
+  pub(crate) names: &'a [BytesStr],
+  pub(crate) mappings: &'a str,
   #[serde(skip_serializing_if = "Option::is_none")]
-  source_root: Option<&'a str>,
+  pub(crate) source_root: Option<&'a str>,
   #[serde(skip_serializing_if = "Option::is_none")]
-  debug_id: Option<&'a str>,
+  pub(crate) debug_id: Option<&'a str>,
   #[serde(skip_serializing_if = "Option::is_none")]
   ignore_list: Option<&'a [u32]>,
 }
 
 impl Serialize for SourceMap {
   fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-    self.json_view(&self.mappings()).serialize(serializer)
+    self
+      .fields
+      .json_view(&self.mappings())
+      .serialize(serializer)
   }
 }
 
@@ -457,15 +465,17 @@ impl SourceMap {
     names: Vec<BytesStr>,
   ) -> Self {
     Self {
-      version: 3,
-      file: None,
+      fields: SourceMapFields {
+        version: 3,
+        file: None,
+        sources: shared_slice(sources.into_iter()),
+        sources_content: shared_slice(sources_content.into_iter()),
+        names: shared_slice(names.into_iter()),
+        source_root: None,
+        debug_id: None,
+        ignore_list: None,
+      },
       mappings,
-      sources: shared_slice(sources.into_iter()),
-      sources_content: shared_slice(sources_content.into_iter()),
-      names: shared_slice(names.into_iter()),
-      source_root: None,
-      debug_id: None,
-      ignore_list: None,
     }
   }
 
@@ -519,19 +529,19 @@ impl SourceMap {
 
   /// Get the file field.
   pub fn file(&self) -> Option<&str> {
-    self.file.as_deref()
+    self.fields.file.as_deref()
   }
   /// Set the file field.
   pub fn set_file(&mut self, file: Option<BytesStr>) {
-    self.file = file;
+    self.fields.file = file;
   }
   /// Get the ignoreList field.
   pub fn ignore_list(&self) -> Option<&[u32]> {
-    self.ignore_list.as_ref().map(|list| &list.slice)
+    self.fields.ignore_list()
   }
   /// Set the ignoreList field.
   pub fn set_ignore_list(&mut self, ignore_list: Option<Cow<'_, [u32]>>) {
-    self.ignore_list =
+    self.fields.ignore_list =
       ignore_list.map(|list| ThinArc::from_header_and_iter((), list.iter().copied()));
   }
   /// Get the decoded mappings.
@@ -544,11 +554,11 @@ impl SourceMap {
   }
   /// Get the shared source names.
   pub fn sources(&self) -> &[BytesStr] {
-    self.sources.as_ref().map_or(&[], |items| &items.slice)
+    self.fields.sources()
   }
   /// Set the shared source names.
   pub fn set_sources<T: Into<BytesStr>>(&mut self, sources: impl IntoIterator<Item = T>) {
-    self.sources = shared_slice(
+    self.fields.sources = shared_slice(
       sources
         .into_iter()
         .map(Into::into)
@@ -562,14 +572,11 @@ impl SourceMap {
   }
   /// Get the shared source contents. Missing content is None; empty text is Some("").
   pub fn sources_content(&self) -> &[Option<BytesStr>] {
-    self
-      .sources_content
-      .as_ref()
-      .map_or(&[], |items| &items.slice)
+    self.fields.sources_content()
   }
   /// Set the shared source contents.
   pub fn set_sources_content(&mut self, sources_content: Vec<Option<BytesStr>>) {
-    self.sources_content = shared_slice(sources_content.into_iter());
+    self.fields.sources_content = shared_slice(sources_content.into_iter());
   }
 
   /// Compact text storage to the visible contents without changing map data.
@@ -581,20 +588,21 @@ impl SourceMap {
   /// Prefer this for long-lived maps after removing or replacing fields; maps
   /// that are immediately serialized and dropped do not need compaction.
   pub fn shrink_to_fit(&mut self) {
-    for text in self
+    let fields = &mut self.fields;
+    for text in fields
       .file
       .iter_mut()
-      .chain(self.source_root.iter_mut())
-      .chain(self.debug_id.iter_mut())
+      .chain(fields.source_root.iter_mut())
+      .chain(fields.debug_id.iter_mut())
     {
       shrink_string(text);
     }
     let copy = |text: &BytesStr| BytesStr::from_str_slice(text);
-    shrink_shared_slice(&mut self.sources, shrink_string, copy);
-    shrink_shared_slice(&mut self.names, shrink_string, copy);
-    if !is_all_none(&self.sources_content) {
+    shrink_shared_slice(&mut fields.sources, shrink_string, copy);
+    shrink_shared_slice(&mut fields.names, shrink_string, copy);
+    if !is_all_none(&fields.sources_content) {
       shrink_shared_slice(
-        &mut self.sources_content,
+        &mut fields.sources_content,
         |content| {
           if let Some(text) = content {
             shrink_string(text);
@@ -610,7 +618,7 @@ impl SourceMap {
   }
   /// Get the shared names.
   pub fn names(&self) -> &[BytesStr] {
-    self.names.as_ref().map_or(&[], |items| &items.slice)
+    self.fields.names()
   }
   /// Get a name by index.
   pub fn get_name(&self, index: usize) -> Option<&str> {
@@ -618,7 +626,7 @@ impl SourceMap {
   }
   /// Set the shared names.
   pub fn set_names<T: Into<BytesStr>>(&mut self, names: impl IntoIterator<Item = T>) {
-    self.names = shared_slice(
+    self.fields.names = shared_slice(
       names
         .into_iter()
         .map(Into::into)
@@ -628,19 +636,19 @@ impl SourceMap {
   }
   /// Get the source root.
   pub fn source_root(&self) -> Option<&str> {
-    self.source_root.as_deref()
+    self.fields.source_root.as_deref()
   }
   /// Set the source root.
   pub fn set_source_root(&mut self, source_root: Option<BytesStr>) {
-    self.source_root = source_root;
+    self.fields.source_root = source_root;
   }
   /// Set the debug identifier.
   pub fn set_debug_id(&mut self, debug_id: Option<BytesStr>) {
-    self.debug_id = debug_id;
+    self.fields.debug_id = debug_id;
   }
   /// Get the debug identifier.
   pub fn get_debug_id(&self) -> Option<&str> {
-    self.debug_id.as_deref()
+    self.fields.debug_id.as_deref()
   }
 
   /// Estimate the JSON string size for pre-allocation.
@@ -652,7 +660,40 @@ impl SourceMap {
   /// - Extra escaping overhead for `sourcesContent` and a ~10% overall safety margin
   #[inline]
   pub fn json_size_hint(&self) -> usize {
-    self.json_size_hint_with_mappings(self.mappings.size_hint())
+    self
+      .fields
+      .json_size_hint_with_mappings(self.mappings.size_hint())
+  }
+
+  /// Serialize the source map as JSON into a writer.
+  pub fn write_json(&self, writer: impl Write) -> io::Result<()> {
+    self.fields.write_json(writer, &self.mappings())
+  }
+
+  /// Generate source map to a json string.
+  pub fn to_json(&self) -> String {
+    self.fields.to_json(&self.mappings())
+  }
+}
+
+impl SourceMapFields {
+  pub(crate) fn sources(&self) -> &[BytesStr] {
+    self.sources.as_ref().map_or(&[], |items| &items.slice)
+  }
+
+  pub(crate) fn sources_content(&self) -> &[Option<BytesStr>] {
+    self
+      .sources_content
+      .as_ref()
+      .map_or(&[], |items| &items.slice)
+  }
+
+  pub(crate) fn names(&self) -> &[BytesStr] {
+    self.names.as_ref().map_or(&[], |items| &items.slice)
+  }
+
+  pub(crate) fn ignore_list(&self) -> Option<&[u32]> {
+    self.ignore_list.as_ref().map(|list| &list.slice)
   }
 
   fn json_size_hint_with_mappings(&self, mappings_len: usize) -> usize {
@@ -714,50 +755,44 @@ impl SourceMap {
     size + size / 10
   }
 
-  /// Serialize the source map as JSON into a writer.
-  pub fn write_json(&self, writer: impl Write) -> io::Result<()> {
-    self.write_json_with_mappings(writer, &self.mappings())
-  }
-
-  pub(crate) fn write_json_with_mappings(
-    &self,
-    writer: impl Write,
-    mappings: &str,
-  ) -> io::Result<()> {
+  pub(crate) fn write_json(&self, writer: impl Write, mappings: &str) -> io::Result<()> {
     simd_json::to_writer(writer, &self.json_view(mappings)).map_err(io::Error::other)
   }
 
-  fn json_view<'a>(&'a self, mappings: &'a str) -> SourceMapJson<'a> {
+  pub(crate) fn json_view<'a>(&'a self, mappings: &'a str) -> SourceMapJson<'a> {
     SourceMapJson {
       version: self.version,
-      file: self.file(),
+      file: self.file.as_deref(),
       sources: self.sources(),
       sources_content: (!is_all_none(&self.sources_content)).then(|| self.sources_content()),
       names: self.names(),
       mappings,
-      source_root: self.source_root(),
-      debug_id: self.get_debug_id(),
+      source_root: self.source_root.as_deref(),
+      debug_id: self.debug_id.as_deref(),
       ignore_list: self.ignore_list(),
     }
   }
 
-  /// Generate source map to a json string.
-  pub fn to_json(&self) -> String {
-    self.to_json_with_mappings(&self.mappings())
-  }
-
-  pub(crate) fn to_json_with_mappings(&self, mappings: &str) -> String {
+  pub(crate) fn to_json(&self, mappings: &str) -> String {
     let mut buffer = Vec::with_capacity(self.json_size_hint_with_mappings(mappings.len()));
 
-    self
-      .write_json_with_mappings(&mut buffer, mappings)
-      .unwrap();
+    self.write_json(&mut buffer, mappings).unwrap();
 
     // SAFETY: simd_json always produces valid UTF-8 JSON
     #[allow(unsafe_code)]
     unsafe {
       String::from_utf8_unchecked(buffer)
     }
+  }
+
+  pub(crate) fn hash_with_mappings<H: Hasher>(&self, state: &mut H, mappings: impl Hash) {
+    self.file.hash(state);
+    mappings.hash(state);
+    self.sources().hash(state);
+    self.sources_content().hash(state);
+    self.names().hash(state);
+    self.source_root.hash(state);
+    self.ignore_list().hash(state);
   }
 }
 
@@ -776,21 +811,9 @@ impl std::fmt::Debug for SourceMap {
   }
 }
 
-impl SourceMap {
-  pub(crate) fn hash_with_mappings<H: Hasher>(&self, state: &mut H, mappings: impl Hash) {
-    self.file.hash(state);
-    mappings.hash(state);
-    self.sources().hash(state);
-    self.sources_content().hash(state);
-    self.names().hash(state);
-    self.source_root.hash(state);
-    self.ignore_list().hash(state);
-  }
-}
-
 impl Hash for SourceMap {
   fn hash<H: Hasher>(&self, state: &mut H) {
-    self.hash_with_mappings(state, &self.mappings);
+    self.fields.hash_with_mappings(state, &self.mappings);
   }
 }
 
@@ -812,18 +835,20 @@ fn deserialize_source_map_tape(
     .and_then(|value| value.into_string())
     .ok_or_else(|| simd_json::Error::generic(ErrorType::ExpectedString))?;
   Ok(SourceMap {
-    version: 3,
-    file: optional_tape_string(file, storage)?,
-    sources: shared_slice(optional_tape_strings(sources, storage)?.into_iter()),
-    sources_content: shared_slice(
-      optional_tape_source_contents(sources_content, storage)?.into_iter(),
-    ),
-    names: shared_slice(optional_tape_strings(names, storage)?.into_iter()),
+    fields: SourceMapFields {
+      version: 3,
+      file: optional_tape_string(file, storage)?,
+      sources: shared_slice(optional_tape_strings(sources, storage)?.into_iter()),
+      sources_content: shared_slice(
+        optional_tape_source_contents(sources_content, storage)?.into_iter(),
+      ),
+      names: shared_slice(optional_tape_strings(names, storage)?.into_iter()),
+      source_root: optional_tape_string(source_root, storage)?,
+      debug_id: optional_tape_string(debug_id, storage)?,
+      ignore_list: optional_tape_u32s(ignore_list)?
+        .map(|items| ThinArc::from_header_and_iter((), items.into_iter())),
+    },
     mappings: Mappings::from_vlq(mappings),
-    source_root: optional_tape_string(source_root, storage)?,
-    debug_id: optional_tape_string(debug_id, storage)?,
-    ignore_list: optional_tape_u32s(ignore_list)?
-      .map(|items| ThinArc::from_header_and_iter((), items.into_iter())),
   })
 }
 
@@ -906,18 +931,20 @@ fn deserialize_source_map(value: &BorrowedValue<'_>, storage: &Bytes) -> Result<
   let mappings = required_string_field(object, "mappings")?;
   let text = |text| shared_string(storage, text);
   Ok(SourceMap {
-    version: 3,
-    file: optional_string_field(object, "file")?.map(text),
-    sources: shared_slice(optional_string_array_field(object, "sources", storage)?.into_iter()),
-    sources_content: shared_slice(
-      optional_source_contents_field(object, "sourcesContent", storage)?.into_iter(),
-    ),
-    names: shared_slice(optional_string_array_field(object, "names", storage)?.into_iter()),
+    fields: SourceMapFields {
+      version: 3,
+      file: optional_string_field(object, "file")?.map(text),
+      sources: shared_slice(optional_string_array_field(object, "sources", storage)?.into_iter()),
+      sources_content: shared_slice(
+        optional_source_contents_field(object, "sourcesContent", storage)?.into_iter(),
+      ),
+      names: shared_slice(optional_string_array_field(object, "names", storage)?.into_iter()),
+      source_root: optional_string_field(object, "sourceRoot")?.map(text),
+      debug_id: optional_string_field(object, "debugId")?.map(text),
+      ignore_list: optional_u32_array_field(object, "ignoreList")?
+        .map(|items| ThinArc::from_header_and_iter((), items.into_iter())),
+    },
     mappings: Mappings::from_vlq(mappings),
-    source_root: optional_string_field(object, "sourceRoot")?.map(text),
-    debug_id: optional_string_field(object, "debugId")?.map(text),
-    ignore_list: optional_u32_array_field(object, "ignoreList")?
-      .map(|items| ThinArc::from_header_and_iter((), items.into_iter())),
   })
 }
 
@@ -1124,7 +1151,7 @@ mod tests {
     RawBufferSource::from("a".as_bytes()).hash(&mut state);
     (&RawStringSource::from("h") as &dyn Source).hash(&mut state);
     ReplaceSource::new(RawStringSource::from("i").boxed()).hash(&mut state);
-    assert_eq!(format!("{:x}", state.finish()), "d15d7c897ea65fa");
+    assert_eq!(format!("{:x}", state.finish()), "bc646f4b190a080c");
   }
 
   #[test]

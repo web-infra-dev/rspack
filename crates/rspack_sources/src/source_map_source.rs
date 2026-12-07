@@ -354,7 +354,7 @@ mod tests {
 
     let mut hasher = twox_hash::XxHash64::default();
     sms1.hash(&mut hasher);
-    assert_eq!(format!("{:x}", hasher.finish()), "c2d18fb5a2c493c0");
+    assert_eq!(format!("{:x}", hasher.finish()), "a0906c28c451fc04");
   }
 
   #[test]

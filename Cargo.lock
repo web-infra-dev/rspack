@@ -5607,6 +5607,7 @@ dependencies = [
  "static_assertions",
  "triomphe",
  "twox-hash",
+ "zerocopy",
 ]
 
 [[package]]
