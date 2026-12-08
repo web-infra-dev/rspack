@@ -218,14 +218,7 @@ export default {
 };
 ```
 
-使用内存缓存时，同一进程内的多个 compiler 可以共享 loader 转换结果。使用持久化缓存时，只要 [`cache.storage.directory`](/config/cache#storagedirectory) 和 [`cache.version`](/config/cache#version) 一致，同一进程内的多个 compiler 可以共享，后续构建也可以跨进程复用这些结果。
-
-:::tip
-
-- Loader 缓存不会自动追踪 `mode`、`target` 等 compiler 配置。如果 loader 的输出依赖这类设置，应通过 `use.options` 显式传入，或不要为该 loader 开启 `cache: true`。
-- 确保 loader 选项可无损 JSON 序列化，否则 Rspack 不会缓存该 loader 的结果（例如选项包含函数、`Date` 或 `RegExp` 时）。
-
-:::
+使用内存缓存时，同一进程内的多个 compiler 可以共享 loader 转换结果。对于持久化缓存，当 [`cache.storage.directory`](/config/cache#storagedirectory) 和 [`cache.version`](/config/cache#version) 一致，同一进程内的多个 compiler 可以共享，后续构建也可以跨进程复用这些结果。
 
 ### 何时使用 loader 缓存 \{#when-to-use-loader-caching}
 
