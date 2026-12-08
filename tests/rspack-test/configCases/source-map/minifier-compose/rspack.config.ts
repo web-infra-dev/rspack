@@ -4,6 +4,8 @@ import { rspack } from '@rspack/core';
 export default defineConfig(
   [false, true].map((columns) => ({
     devtool: columns ? 'source-map' : 'cheap-module-source-map',
+    externals: ['source-map'],
+    externalsType: 'commonjs',
     optimization: {
       minimize: true,
       minimizer: [
@@ -28,18 +30,22 @@ export default defineConfig(
                   const filename = columns
                     ? 'minifier-input-columns.js'
                     : 'minifier-input-lines.js';
-                  const original = 'globalThis.second = 2;\n';
+                  const first = 'globalThis.text = "😀"; globalThis.first = 1;';
+                  const second = 'globalThis.second = 2;';
+                  const original = first + '\n' + second;
                   compilation.emitAsset(
                     filename,
                     new rspack.sources.SourceMapSource(
-                      'globalThis.first = 1;\n' + original,
+                      'unmapped();\n' + first + '\ngap();\n' + second,
                       filename,
                       {
                         version: 3,
-                        sources: ['original.js'],
-                        sourcesContent: [original],
+                        sources: ['unused.js', 'original.js', 'original.js'],
+                        sourcesContent: ['', original, original],
+                        ignoreList: [2],
                         names: [],
-                        mappings: ';AAAA',
+                        // Input lines 2 and 4 use different IDs for the same source.
+                        mappings: ';ACAA;;ACCA',
                       },
                     ),
                   );

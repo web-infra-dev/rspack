@@ -3,6 +3,7 @@ use std::sync::Arc;
 mod combined_source_map;
 pub mod minify;
 pub mod parse;
+mod source_map_builder;
 pub mod stringify;
 pub mod transform;
 

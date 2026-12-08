@@ -4411,6 +4411,7 @@ dependencies = [
  "anyhow",
  "bytes-str",
  "indoc",
+ "memchr",
  "rspack_error",
  "rspack_sources",
  "rspack_util",

@@ -1,13 +1,12 @@
-use std::{borrow::Cow, sync::Arc};
+use std::sync::Arc;
 
-use bytes_str::BytesStr;
 use rspack_error::Result;
 use rspack_sources::{
   MapOptions, Mapping, OriginalLocation, Source, SourceMap, SourceMapSource,
   SourceMapSourceOptions, encode_mappings,
 };
 use rspack_util::source_map::SourceMapKind;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use swc_core::{
   common::{
     BytePos, FileName, LineCol, SourceFile, SourceMap as SwcSourceMap,
@@ -26,7 +25,10 @@ use swc_core::{
   },
 };
 
-use super::{JavaScriptCompiler, TransformOutput, combined_source_map::build_combined_source_map};
+use super::{
+  JavaScriptCompiler, TransformOutput, combined_source_map::build_combined_source_map,
+  source_map_builder::SourceMapBuilder,
+};
 
 #[derive(Default, Clone, Debug)]
 pub struct SourceMapConfig {
@@ -209,7 +211,7 @@ fn build_rspack_source_map(
   config: &SourceMapConfig,
   generated_code: &str,
 ) -> Option<SourceMap> {
-  let mut builder = RspackSourceMapBuilder::default();
+  let mut builder = SourceMapBuilder::default();
 
   let mut cur_file: Option<Lrc<SourceFile>> = None;
   let mut cur_src_id = 0u32;
@@ -249,7 +251,7 @@ fn build_rspack_source_map(
         }
 
         cur_src_id = builder.add_source(
-          Cow::Owned(config.file_name_to_source(&file.name)),
+          config.file_name_to_source(&file.name).into(),
           config
             .inline_sources_content(&file.name)
             .then(|| file.src.clone()),
@@ -308,64 +310,6 @@ fn build_rspack_source_map(
   } else {
     Some(intermediate_map)
   }
-}
-
-#[derive(Default)]
-struct RspackSourceMapBuilder<'a> {
-  sources_content: Vec<Option<BytesStr>>,
-  source_indices: FxHashMap<Cow<'a, str>, u32>,
-  name_indices: FxHashMap<Cow<'a, str>, u32>,
-  ignore_list: FxHashSet<u32>,
-}
-
-impl<'a> RspackSourceMapBuilder<'a> {
-  fn add_source(&mut self, source: Cow<'a, str>, source_content: Option<BytesStr>) -> u32 {
-    if let Some(index) = self.source_indices.get(source.as_ref()) {
-      return *index;
-    }
-
-    let index = self.source_indices.len() as u32;
-    self.sources_content.push(source_content);
-    self.source_indices.insert(source, index);
-    index
-  }
-
-  fn add_to_ignore_list(&mut self, source_index: u32) {
-    self.ignore_list.insert(source_index);
-  }
-
-  fn add_name(&mut self, name: &'a str) -> u32 {
-    if let Some(index) = self.name_indices.get(name) {
-      return *index;
-    }
-
-    let index = self.name_indices.len() as u32;
-    self.name_indices.insert(Cow::Borrowed(name), index);
-    index
-  }
-
-  fn into_source_map(self, mappings: String) -> SourceMap {
-    let mut source_map = SourceMap::new(
-      mappings.into(),
-      ordered_texts(self.source_indices),
-      self.sources_content,
-      ordered_texts(self.name_indices),
-    );
-    if !self.ignore_list.is_empty() {
-      let mut ignore_list = self.ignore_list.into_iter().collect::<Vec<_>>();
-      ignore_list.sort_unstable();
-      source_map.set_ignore_list(Some(Cow::Owned(ignore_list)));
-    }
-    source_map
-  }
-}
-
-fn ordered_texts(entries: FxHashMap<Cow<'_, str>, u32>) -> Vec<BytesStr> {
-  let mut ordered = vec![BytesStr::new(); entries.len()];
-  for (value, index) in entries {
-    ordered[index as usize] = value.into_owned().into();
-  }
-  ordered
 }
 
 #[derive(Default)]
