@@ -314,4 +314,81 @@ mod unix_top_level_follow_symlinks_regressions {
     }
     assert_eq!(total_alias_callbacks, alias_count);
   }
+
+  #[tokio::test]
+  async fn removing_file_subscription_preserves_shared_directory_hop_binding() {
+    let temp = tempfile::tempdir().expect("create tempdir");
+    let root = temp
+      .path()
+      .canonicalize()
+      .expect("canonicalize tempdir")
+      .assert_utf8();
+
+    let real_dir = root.join("real");
+    fs::create_dir_all(&real_dir).expect("create real dir");
+    fs::write(real_dir.join("a.js"), "v1").expect("write a.js");
+    let link_dir = root.join("link");
+    symlink(&real_dir, &link_dir).expect("symlink link -> real");
+
+    let link_path = InternedPath::from(link_dir.as_path());
+    let link_str = to_str(link_dir.as_path());
+
+    let watcher = Arc::new(FsWatcher::new(
+      FsWatcherOptions {
+        follow_symlinks: true,
+        aggregate_timeout: Some(30),
+        ..Default::default()
+      },
+      FsWatcherIgnored::None,
+    ));
+    let (agg_tx, mut agg_rx) = mpsc::unbounded_channel();
+
+    watcher
+      .watch(
+        (std::iter::once(link_path.clone()), std::iter::empty()),
+        (std::iter::once(link_path.clone()), std::iter::empty()),
+        (std::iter::empty(), std::iter::empty()),
+        SystemTime::now(),
+        Box::new(TestAggregate(agg_tx.clone())),
+        Box::new(RawNoop),
+      )
+      .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    while agg_rx.try_recv().is_ok() {}
+
+    watcher
+      .watch(
+        (std::iter::empty(), std::iter::once(link_path.clone())),
+        (std::iter::empty(), std::iter::empty()),
+        (std::iter::empty(), std::iter::empty()),
+        SystemTime::now(),
+        Box::new(TestAggregate(agg_tx)),
+        Box::new(RawNoop),
+      )
+      .await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    while agg_rx.try_recv().is_ok() {}
+
+    fs::remove_file(&link_dir).expect("unlink directory symlink");
+
+    let mut saw_unlink = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline {
+      let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+      match tokio::time::timeout(remaining, agg_rx.recv()).await {
+        Ok(Some(batch)) if batch.deleted.contains(&link_str) => {
+          saw_unlink = true;
+          break;
+        }
+        Ok(Some(_)) => {}
+        Ok(None) | Err(_) => break,
+      }
+    }
+
+    watcher.close().await.expect("close watcher");
+    assert!(
+      saw_unlink,
+      "unlinking symlink must still notify remaining directory subscription after file subscription is removed"
+    );
+  }
 }

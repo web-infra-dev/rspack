@@ -6,6 +6,8 @@ use crate::watcher_manager::normalize_dir_path;
 const MASK_FILE: u8 = 1;
 const MASK_MISSING: u8 = 2;
 const MASK_DIR: u8 = 4;
+const MASK_DIR_HOP: u8 = 8;
+const MASK_FILE_LEVEL: u8 = MASK_FILE | MASK_DIR_HOP;
 
 #[derive(Clone, Copy, Default)]
 struct SubTimes {
@@ -13,6 +15,7 @@ struct SubTimes {
   file: u64,
   missing: u64,
   dir: u64,
+  dir_hop: u64,
 }
 
 impl SubTimes {
@@ -21,6 +24,7 @@ impl SubTimes {
       WatcherSubKind::File => MASK_FILE,
       WatcherSubKind::Missing => MASK_MISSING,
       WatcherSubKind::Directory => MASK_DIR,
+      WatcherSubKind::DirectoryHop => MASK_DIR_HOP,
     }
   }
 
@@ -32,6 +36,7 @@ impl SubTimes {
       WatcherSubKind::File => self.file = start_time,
       WatcherSubKind::Missing => self.missing = start_time,
       WatcherSubKind::Directory => self.dir = start_time,
+      WatcherSubKind::DirectoryHop => self.dir_hop = start_time,
     }
     added
   }
@@ -53,6 +58,7 @@ pub(crate) struct TargetSubMap {
   file_count: usize,
   missing_count: usize,
   dir_count: usize,
+  dir_hop_count: usize,
 }
 
 impl TargetSubMap {
@@ -61,6 +67,7 @@ impl TargetSubMap {
       WatcherSubKind::File => &mut self.file_count,
       WatcherSubKind::Missing => &mut self.missing_count,
       WatcherSubKind::Directory => &mut self.dir_count,
+      WatcherSubKind::DirectoryHop => &mut self.dir_hop_count,
     };
     *slot = slot.saturating_add_signed(delta);
   }
@@ -122,6 +129,7 @@ impl TargetSubscriptions {
           file_count: 0,
           missing_count: 0,
           dir_count: 0,
+          dir_hop_count: 0,
         };
         map.insert(prev.kind, prev.logical_path, prev.start_time);
         map.insert(kind, logical_path.clone(), start_time);
@@ -144,8 +152,8 @@ impl TargetSubscriptions {
 
   pub(crate) fn has_file(&self) -> bool {
     match self {
-      Self::Single(sub) => sub.kind == WatcherSubKind::File,
-      Self::Many(map) => map.file_count > 0,
+      Self::Single(sub) => sub.kind.is_file_level(),
+      Self::Many(map) => map.file_count > 0 || map.dir_hop_count > 0,
     }
   }
 
@@ -226,8 +234,8 @@ impl TargetSubscriptions {
     include_file: bool,
     include_missing: bool,
   ) -> Vec<InternedPath> {
-    let want =
-      (if include_file { MASK_FILE } else { 0 }) | (if include_missing { MASK_MISSING } else { 0 });
+    let want = (if include_file { MASK_FILE_LEVEL } else { 0 })
+      | (if include_missing { MASK_MISSING } else { 0 });
     self.logical_paths_matching(want)
   }
 
@@ -255,6 +263,9 @@ impl TargetSubscriptions {
         if (want & MASK_DIR) != 0 && map.dir_count > 0 {
           active |= MASK_DIR;
         }
+        if (want & MASK_DIR_HOP) != 0 && map.dir_hop_count > 0 {
+          active |= MASK_DIR_HOP;
+        }
         if active == 0 {
           return Vec::new();
         }
@@ -271,18 +282,20 @@ impl TargetSubscriptions {
   #[inline(never)]
   pub(crate) fn initial_missing_logical_paths(&self) -> Vec<InternedPath> {
     match self {
-      Self::Single(sub) => (sub.kind == WatcherSubKind::File)
+      Self::Single(sub) => sub
+        .kind
+        .is_file_level()
         .then(|| sub.logical_path.clone())
         .into_iter()
         .collect(),
       Self::Many(map) => {
-        if map.file_count == 0 {
+        if map.file_count == 0 && map.dir_hop_count == 0 {
           return Vec::new();
         }
         map
           .entries
           .iter()
-          .filter(|(_, sub)| (sub.mask & (MASK_FILE | MASK_MISSING)) == MASK_FILE)
+          .filter(|(_, sub)| (sub.mask & MASK_FILE_LEVEL) != 0 && (sub.mask & MASK_MISSING) == 0)
           .map(|(logical, _)| logical.clone())
           .collect()
       }
@@ -292,9 +305,9 @@ impl TargetSubscriptions {
   #[inline(never)]
   pub(crate) fn has_unmasked_file(&self) -> bool {
     match self {
-      Self::Single(sub) => sub.kind == WatcherSubKind::File,
+      Self::Single(sub) => sub.kind.is_file_level(),
       Self::Many(map) => {
-        if map.file_count == 0 {
+        if map.file_count == 0 && map.dir_hop_count == 0 {
           return false;
         }
         if map.missing_count == 0 {
@@ -303,7 +316,7 @@ impl TargetSubscriptions {
         map
           .entries
           .values()
-          .any(|sub| (sub.mask & (MASK_FILE | MASK_MISSING)) == MASK_FILE)
+          .any(|sub| (sub.mask & MASK_FILE_LEVEL) != 0 && (sub.mask & MASK_MISSING) == 0)
       }
     }
   }
@@ -334,11 +347,11 @@ impl TargetSubscriptions {
   }
 
   pub(crate) fn min_target_start_time(&self) -> Option<u64> {
-    self.min_start_time(MASK_FILE | MASK_MISSING)
+    self.min_start_time(MASK_FILE_LEVEL | MASK_MISSING)
   }
 
   pub(crate) fn min_file_start_time(&self) -> Option<u64> {
-    self.min_start_time(MASK_FILE)
+    self.min_start_time(MASK_FILE_LEVEL)
   }
 
   pub(crate) fn min_directory_start_time(&self) -> Option<u64> {
@@ -360,6 +373,9 @@ impl TargetSubscriptions {
         if (want & MASK_DIR) != 0 && map.dir_count > 0 {
           active |= MASK_DIR;
         }
+        if (want & MASK_DIR_HOP) != 0 && map.dir_hop_count > 0 {
+          active |= MASK_DIR_HOP;
+        }
         if active == 0 {
           return None;
         }
@@ -369,6 +385,7 @@ impl TargetSubscriptions {
             (MASK_FILE, sub.file),
             (MASK_MISSING, sub.missing),
             (MASK_DIR, sub.dir),
+            (MASK_DIR_HOP, sub.dir_hop),
           ] {
             if (active & bit) != 0 && (sub.mask & bit) != 0 {
               best = Some(best.map_or(time, |prev| prev.min(time)));

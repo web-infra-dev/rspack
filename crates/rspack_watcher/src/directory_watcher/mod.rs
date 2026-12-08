@@ -27,6 +27,13 @@ pub enum WatcherSubKind {
   File,
   Missing,
   Directory,
+  DirectoryHop,
+}
+
+impl WatcherSubKind {
+  pub(crate) fn is_file_level(self) -> bool {
+    matches!(self, Self::File | Self::DirectoryHop)
+  }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

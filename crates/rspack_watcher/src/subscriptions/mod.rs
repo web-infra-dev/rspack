@@ -270,7 +270,7 @@ impl SubscriptionState {
       match sub_kind {
         WatcherSubKind::File => logical.files.remove(logical_path),
         WatcherSubKind::Missing => logical.missing.remove(logical_path),
-        WatcherSubKind::Directory => None,
+        WatcherSubKind::Directory | WatcherSubKind::DirectoryHop => None,
       }
     };
     let Some(res) = removed else {
@@ -279,7 +279,7 @@ impl SubscriptionState {
     let tracker = match sub_kind {
       WatcherSubKind::File => &self.files,
       WatcherSubKind::Missing => &self.missing,
-      WatcherSubKind::Directory => unreachable!(),
+      WatcherSubKind::Directory | WatcherSubKind::DirectoryHop => unreachable!(),
     };
     for target in res.as_slice(logical_path) {
       tracker.remove_target(target);
@@ -316,7 +316,7 @@ impl SubscriptionState {
       self.files.remove_target(&hop);
       self
         .manager
-        .remove_file_subscription(&hop, WatcherSubKind::File, logical_path);
+        .remove_file_subscription(&hop, WatcherSubKind::DirectoryHop, logical_path);
       removed_file_targets.insert(hop);
     }
   }
@@ -384,7 +384,7 @@ impl SubscriptionState {
     dirs_to_scan: &mut Vec<InternedPath>,
   ) -> Option<FsEventKind> {
     let tracker = match sub_kind {
-      WatcherSubKind::File => &self.files,
+      WatcherSubKind::File | WatcherSubKind::DirectoryHop => &self.files,
       WatcherSubKind::Missing => &self.missing,
       WatcherSubKind::Directory => unreachable!(),
     };
@@ -418,7 +418,7 @@ impl SubscriptionState {
         match sub_kind {
           WatcherSubKind::File => logical.files.contains_key(&path),
           WatcherSubKind::Missing => logical.missing.contains_key(&path),
-          WatcherSubKind::Directory => false,
+          WatcherSubKind::Directory | WatcherSubKind::DirectoryHop => false,
         }
       };
       if already_watched || self.manager.is_ignored_path(path.as_ref()).await {
@@ -431,7 +431,7 @@ impl SubscriptionState {
         let map = match sub_kind {
           WatcherSubKind::File => &mut logical.files,
           WatcherSubKind::Missing => &mut logical.missing,
-          WatcherSubKind::Directory => unreachable!(),
+          WatcherSubKind::Directory | WatcherSubKind::DirectoryHop => unreachable!(),
         };
         match map.entry(path.clone()) {
           Entry::Vacant(slot) => {
@@ -608,7 +608,7 @@ impl SubscriptionState {
         for hop in hops.iter() {
           if let Some(ev_kind) = self.attach_file_target(
             hop,
-            WatcherSubKind::File,
+            WatcherSubKind::DirectoryHop,
             &path,
             start_ms,
             &mut seen_scan_dirs,

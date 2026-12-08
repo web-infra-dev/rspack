@@ -27,7 +27,7 @@ impl WatcherManager {
     let Some(dir) = DirectoryWatcher::owner(path) else {
       return;
     };
-    let below_context = removed_kind == WatcherSubKind::File
+    let below_context = removed_kind.is_file_level()
       && path.ancestors().skip(1).any(|ancestor| {
         self
           .directories
@@ -36,7 +36,7 @@ impl WatcherManager {
       });
     let mut detach_parent = false;
     self.mutate_and_prune(&dir, &mut |dw| {
-      if removed_kind == WatcherSubKind::File
+      if removed_kind.is_file_level()
         && !dw.has_file_sub(path)
         && dw.has_missing_sub(path)
         && !below_context

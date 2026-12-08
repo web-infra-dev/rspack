@@ -183,7 +183,7 @@ impl DirectoryWatcher {
           .get(&norm)
           .is_some_and(|&recorded_at| start_time <= recorded_at);
       if missing_on_attach
-        && kind == WatcherSubKind::File
+        && kind.is_file_level()
         && !self.has_missing_sub_for_logical(target, logical_path)
       {
         return Some(FsEventKind::Remove);
