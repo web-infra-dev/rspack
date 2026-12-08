@@ -362,6 +362,21 @@ Choose a distinct string property name, such as `metadataPlugin` in this example
 
 When persistent caching is enabled, Rspack saves this data as JSON. Use values that JSON supports, such as strings, numbers, arrays, and plain objects. Function properties are omitted, and functions in arrays become `null`, so the plugin cannot call them after a later build restores the module from the disk cache.
 
+## Loader cache compatibility
+
+Loader caching stores a loader's transform results based on its version, input, options, and dependencies. When these remain unchanged, Rspack can reuse the results across builds or compilers to avoid repeating expensive transformations. See [Loader cache](/guide/features/loader#loader-cache) for configuration and usage.
+
+Top-level `cache.buildDependencies` does not invalidate loader caching. Add external files that affect the output with [`this.addDependency()`](/api/loader-api/context#thisadddependency) or [`this.addBuildDependency()`](/api/loader-api/context#thisaddbuilddependency).
+
+The following actions prevent Rspack from caching a loader's output:
+
+- Calling [`this.cacheable(false)`](/api/loader-api/context#thiscacheable).
+- Calling [`this.emitFile()`](/api/loader-api/context#thisemitfile) or writing custom fields to `this._module.buildInfo`.
+- Calling [`this.emitWarning()`](/api/loader-api/context#thisemitwarning) or [`this.emitError()`](/api/loader-api/context#thisemiterror) during the normal phase.
+- Receiving or outputting [`additionalData`](/api/loader-api/context#thiscallback).
+
+If your loader defines a [pitch function](#pitching-loader), note that loader caching only caches the normal phase. The pitch phase is not cached and always runs, while a cache hit skips the normal phase and reuses its output. In addition, only dependencies added during the normal phase invalidate loader caching when their contents change, so add them again in the normal phase even if the pitch function already added them.
+
 ## Publishing loaders
 
 ### Declaring peer dependencies
