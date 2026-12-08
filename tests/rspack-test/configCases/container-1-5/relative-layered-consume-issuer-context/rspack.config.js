@@ -15,8 +15,7 @@ module.exports = {
   },
   plugins: [
     new ModuleFederationPlugin({
-      implementation:
-        require.resolve('@module-federation/runtime-tools-layers'),
+      implementation: require.resolve('@module-federation/runtime-tools'),
       name: 'relative_layered_host',
       manifest: true,
     }),
