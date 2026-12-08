@@ -268,8 +268,29 @@ impl<'text> LineIndex<'text> {
 }
 
 impl<'text> IndexedLine<'text, '_> {
+  /// Slice by UTF-16 columns, rejecting ranges beyond the line ending.
+  #[inline]
+  #[allow(unsafe_code)]
+  pub(crate) fn checked_substring(&self, start: usize, end: usize) -> Option<&'text str> {
+    if start > end {
+      return None;
+    }
+    if self.wide.is_some() {
+      return (end <= self.end_column()).then(|| self.substring(start, end));
+    }
+
+    // Only the last two byte positions can be inside a line ending.
+    match self.line.len().checked_sub(end)? {
+      0 if self.line.ends_with('\n') => return None,
+      1 if self.line.ends_with("\r\n") => return None,
+      _ => {}
+    }
+    // SAFETY: The line is ASCII, and both offsets were checked above.
+    Some(unsafe { self.line.get_unchecked(start..end) })
+  }
+
   /// Return the UTF-16 column at the end of the line, excluding its line ending.
-  pub(crate) fn end_column(&self) -> usize {
+  fn end_column(&self) -> usize {
     let content = self
       .line
       .strip_suffix("\r\n")
