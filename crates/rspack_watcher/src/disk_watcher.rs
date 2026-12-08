@@ -4,7 +4,9 @@ use notify::{
   Event, EventKind, RecommendedWatcher, Watcher,
   event::{ModifyKind, RenameMode},
 };
-use rspack_paths::InternedPath;
+#[cfg(target_os = "linux")]
+use rspack_paths::Utf8Path as Path;
+use rspack_paths::{AssertUtf8, InternedPath};
 #[cfg(target_os = "linux")]
 use rspack_util::fx_hash::FxHashMap;
 use rspack_util::fx_hash::FxHashSet as HashSet;
@@ -66,7 +68,7 @@ impl DiskWatcher {
   }
 
   #[cfg(target_os = "linux")]
-  fn record_linux_inode(&mut self, path: &InternedPath, os_path: &std::path::Path) {
+  fn record_linux_inode(&mut self, path: &InternedPath, os_path: &Path) {
     use std::os::unix::fs::MetadataExt;
     if let Ok(meta) = std::fs::metadata(os_path) {
       let inode = (meta.dev(), meta.ino());
@@ -131,7 +133,7 @@ impl DiskWatcher {
       // Linux `notify` can return `EINVAL` for a subdirectory that was deleted while its parent
       // was watched recursively (https://github.com/notify-rs/notify/issues/709).
       if let Some(watcher) = &mut self.inner
-        && let Err(e) = watcher.unwatch(&os_dir_path(path))
+        && let Err(e) = watcher.unwatch(os_dir_path(path).as_std_path())
         && !matches!(e.kind, notify::ErrorKind::WatchNotFound)
       {
         tracing::warn!(
@@ -179,7 +181,7 @@ impl DiskWatcher {
       let os_path = os_dir_path(&pattern.path);
       if let Some(watcher) = &mut self.inner {
         watcher
-          .watch(&os_path, pattern.mode)
+          .watch(os_path.as_std_path(), pattern.mode)
           .map_err(|e| rspack_error::error!(e.to_string()))?;
       }
 
@@ -209,7 +211,7 @@ impl DiskWatcher {
       }
       let os_path = os_dir_path(&pattern.path);
       if let Some(watcher) = &mut self.inner
-        && watcher.watch(&os_path, pattern.mode).is_ok()
+        && watcher.watch(os_path.as_std_path(), pattern.mode).is_ok()
       {
         #[cfg(target_os = "linux")]
         self.record_linux_inode(&pattern.path, &os_path);
@@ -250,7 +252,12 @@ pub(crate) fn handle_event(event: Event, trigger: &trigger::Trigger) {
     return;
   }
 
-  for (index, path) in event.paths.into_iter().map(InternedPath::from).enumerate() {
+  for (index, path) in event
+    .paths
+    .into_iter()
+    .map(|p| InternedPath::from(p.assert_utf8()))
+    .enumerate()
+  {
     let kind = match event.kind {
       EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(RenameMode::To)) => {
         FsEventKind::Create
@@ -288,7 +295,9 @@ pub(crate) fn handle_event(event: Event, trigger: &trigger::Trigger) {
 mod tests {
   use std::sync::Arc;
 
-  use rspack_paths::InternedPath;
+  #[cfg(target_os = "linux")]
+  use rspack_paths::Utf8Path as Path;
+  use rspack_paths::{AssertUtf8, InternedPath};
   use tokio::sync::mpsc;
 
   use super::*;
@@ -304,7 +313,7 @@ mod tests {
   #[test]
   fn test_watch_removes_stale_patterns() {
     let temp_dir = tempfile::TempDir::new().unwrap();
-    let base = temp_dir.path().canonicalize().unwrap();
+    let base = temp_dir.path().canonicalize().unwrap().assert_utf8();
 
     let dir_a = base.join("a");
     let dir_b = base.join("b");
@@ -365,7 +374,7 @@ mod tests {
   #[test]
   fn test_watch_continues_after_unwatch_of_deleted_subdirectory() {
     let temp_dir = tempfile::TempDir::new().unwrap();
-    let base = temp_dir.path().canonicalize().unwrap();
+    let base = temp_dir.path().canonicalize().unwrap().assert_utf8();
 
     let dir = base.join("dir");
     let other = base.join("other");

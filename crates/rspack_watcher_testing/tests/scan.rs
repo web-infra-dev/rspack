@@ -1,6 +1,5 @@
 use std::{
   fs,
-  path::{Path, PathBuf},
   sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -8,7 +7,7 @@ use std::{
   time::{Duration, SystemTime},
 };
 
-use rspack_paths::InternedPath;
+use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path, Utf8PathBuf as PathBuf};
 use rspack_watcher::{
   FsEventKind, FsWatcherIgnored, TimeInfoEntries, TimeInfoEntry,
   testing::{ScanHarness, WatchOrderRecorder},
@@ -102,7 +101,7 @@ fn find_entry<'a>(entries: &'a TimeInfoEntries, target: &Path) -> Option<&'a Tim
 #[tokio::test]
 async fn basic_scan_for_non_recursive_context() {
   let tmp = tempfile::tempdir().expect("create tempdir");
-  let root = tmp.path().to_path_buf();
+  let root = tmp.path().assert_utf8().to_path_buf();
   let aged = SystemTime::now() - Duration::from_secs(3600);
   let now = SystemTime::now();
 
@@ -199,7 +198,7 @@ async fn basic_scan_for_non_recursive_context() {
 #[tokio::test]
 async fn recursive_context_scan_discovers_implicit_and_explicit_subdirs() {
   let tmp = tempfile::tempdir().expect("create tempdir");
-  let root = tmp.path().to_path_buf();
+  let root = tmp.path().assert_utf8().to_path_buf();
   let aged = SystemTime::now() - Duration::from_secs(3600);
   let now = SystemTime::now();
 
@@ -328,7 +327,7 @@ async fn recursive_context_scan_discovers_implicit_and_explicit_subdirs() {
 async fn rescan_during_a_scan() {
   for second_initial in [false, true] {
     let tmp = tempfile::tempdir().expect("create tempdir");
-    let root = tmp.path().to_path_buf();
+    let root = tmp.path().assert_utf8().to_path_buf();
     let aged = SystemTime::now() - Duration::from_secs(3600);
     let a_js = root.join("a.js");
     write_with_mtime(&a_js, "a", aged);
@@ -410,7 +409,7 @@ async fn rescan_during_a_scan() {
 #[tokio::test]
 async fn overlapping_absent_root_is_rescanned_when_materialized_before_parent_discovery() {
   let tmp = tempfile::tempdir().expect("create tempdir");
-  let root = tmp.path().to_path_buf();
+  let root = tmp.path().assert_utf8().to_path_buf();
   let src = root.join("src");
   let packages = src.join("packages");
   let generated = packages.join("generated");
@@ -499,7 +498,7 @@ async fn overlapping_absent_root_is_rescanned_when_materialized_before_parent_di
 #[tokio::test]
 async fn attach_check_reports_outdated_and_missing_without_rescan() {
   let tmp = tempfile::tempdir().expect("create tempdir");
-  let root = tmp.path().to_path_buf();
+  let root = tmp.path().assert_utf8().to_path_buf();
   let now = SystemTime::now();
   let aged = now - Duration::from_secs(3600);
 
@@ -582,7 +581,7 @@ async fn attach_check_reports_outdated_and_missing_without_rescan() {
 #[tokio::test]
 async fn initial_scan_of_unreadable_directory_emits_initial_missing_for_file_and_dir_only() {
   let tmp = tempfile::tempdir().expect("create tempdir");
-  let root = tmp.path().to_path_buf();
+  let root = tmp.path().assert_utf8().to_path_buf();
   let absent_ctx = root.join("absent_ctx");
   let absent_file = absent_ctx.join("a.js");
   let absent_missing = absent_ctx.join("m.js");
@@ -611,7 +610,7 @@ async fn initial_scan_of_unreadable_directory_emits_initial_missing_for_file_and
 #[tokio::test]
 async fn upgrading_non_nested_dir_to_nested_attaches_and_scans_known_subdirs() {
   let tmp = tempfile::tempdir().expect("create tempdir");
-  let root = tmp.path().to_path_buf();
+  let root = tmp.path().assert_utf8().to_path_buf();
   let now = SystemTime::now();
   let aged = now - Duration::from_secs(3600);
 

@@ -1,7 +1,4 @@
-use std::{
-  path::PathBuf,
-  sync::{Arc, LazyLock},
-};
+use std::sync::{Arc, LazyLock};
 
 use atomic_refcell::AtomicRefCell;
 use rspack_collections::{Identifier, IdentifierIndexMap, IdentifierMap, IdentifierSet};
@@ -24,6 +21,7 @@ use rspack_core::{
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
 use rspack_intern::Atom;
+use rspack_paths::{Utf8PathBuf as PathBuf, Utf8PathExt};
 use rspack_plugin_javascript::{
   JavascriptModulesRenderChunkContent, JsPlugin, RenderSource,
   dependency::{
@@ -41,7 +39,6 @@ use rspack_util::{
   fx_hash::{FxHashMap, FxHashSet},
   placeholder::PlaceholderFinder,
 };
-use sugar_path::SugarPath;
 use tokio::sync::RwLock;
 
 use crate::{
@@ -581,7 +578,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
       }
 
       let mut replace_source = ReplaceSource::new(source.clone());
-      let output_path = compilation.options.output.path.as_std_path();
+      let output_path = &compilation.options.output.path;
       let mut self_path = output_path.join(asset_name);
 
       // only use the path, pop filename
@@ -637,9 +634,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
         }
         let chunk_path = output_path.join(js_files.first().expect("have at least one file"));
         let relative = chunk_path.relative(self_path.as_path());
-        let relative = relative
-          .to_slash()
-          .expect("should have correct to_str for chunk path");
+        let relative = relative.to_slash();
 
         // change relative path to unix style
         let import_str = if relative.starts_with("./") || relative.starts_with("../") {

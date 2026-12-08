@@ -2847,12 +2847,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "610a5acd306ec67f907abe5567859a3c693fb9886eb1f012ab8f2a47bef3db51"
 
 [[package]]
-name = "normalize-path"
-version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e857aae9abb198222e6111f38464b2c4e2466b5d55f80f5334ced249148d5e1"
-
-[[package]]
 name = "normpath"
 version = "1.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3965,6 +3959,7 @@ dependencies = [
  "rspack_fs",
  "rspack_hash",
  "rspack_javascript_compiler",
+ "rspack_paths",
  "rspack_plugin_javascript",
  "rspack_plugin_split_chunks",
  "rspack_regex",
@@ -4278,7 +4273,6 @@ dependencies = [
  "simdutf8",
  "smallvec",
  "smol_str",
- "sugar_path",
  "swc_core",
  "swc_next_allocator",
  "swc_next_ecma_ast",
@@ -4296,6 +4290,7 @@ version = "0.103.6"
 dependencies = [
  "html-escape",
  "rspack-allocative",
+ "rspack_paths",
  "rustc-hash",
  "serde_json",
 ]
@@ -4412,6 +4407,7 @@ dependencies = [
  "bytes-str",
  "indoc",
  "rspack_error",
+ "rspack_paths",
  "rspack_sources",
  "rspack_util",
  "rspack_workspace",
@@ -4527,7 +4523,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "stacker",
- "sugar_path",
  "swc",
  "swc_config",
  "swc_core",
@@ -4639,6 +4634,7 @@ dependencies = [
  "rspack_cacheable",
  "rspack_intern",
  "rustc-hash",
+ "sugar_path",
  "ustr-fxhash",
 ]
 
@@ -4655,6 +4651,7 @@ dependencies = [
  "rspack_error",
  "rspack_hash",
  "rspack_hook",
+ "rspack_paths",
  "rspack_util",
  "tracing",
  "urlencoding",
@@ -4700,6 +4697,7 @@ dependencies = [
  "rspack_core",
  "rspack_error",
  "rspack_hook",
+ "rspack_paths",
  "rspack_regex",
  "rustc-hash",
  "tracing",
@@ -4723,7 +4721,6 @@ dependencies = [
  "rspack_paths",
  "rspack_util",
  "rustc-hash",
- "sugar_path",
  "tracing",
 ]
 
@@ -4748,6 +4745,7 @@ dependencies = [
  "rspack_hook",
  "rspack_intern",
  "rspack_parallel",
+ "rspack_paths",
  "rspack_plugin_javascript",
  "rspack_plugin_runtime",
  "rspack_util",
@@ -4795,7 +4793,6 @@ dependencies = [
  "rspack_plugin_javascript",
  "rspack_util",
  "rustc-hash",
- "sugar_path",
  "tracing",
  "url",
 ]
@@ -4874,13 +4871,13 @@ dependencies = [
  "rspack_hook",
  "rspack_intern",
  "rspack_parallel",
+ "rspack_paths",
  "rspack_plugin_javascript",
  "rspack_plugin_rslib",
  "rspack_plugin_runtime",
  "rspack_plugin_split_chunks",
  "rspack_util",
  "serde_json",
- "sugar_path",
  "tokio",
  "tracing",
 ]
@@ -4965,7 +4962,6 @@ dependencies = [
  "serde",
  "serde_json",
  "simd-json",
- "sugar_path",
  "swc_core",
  "swc_html",
  "swc_html_minifier",
@@ -5027,7 +5023,6 @@ dependencies = [
  "serde_json",
  "simd-utf16-len",
  "smallvec",
- "sugar_path",
  "swc_next_allocator",
  "swc_next_ecma_ast",
  "swc_next_ecma_parser",
@@ -5081,6 +5076,7 @@ dependencies = [
  "rspack_error",
  "rspack_hash",
  "rspack_hook",
+ "rspack_paths",
  "rspack_plugin_esm_library",
  "rspack_plugin_javascript",
  "rspack_plugin_remove_duplicate_modules",
@@ -5504,6 +5500,7 @@ dependencies = [
  "rspack_hash",
  "rspack_hook",
  "rspack_javascript_compiler",
+ "rspack_paths",
  "rspack_plugin_javascript",
  "rspack_regex",
  "rspack_util",
@@ -5573,7 +5570,6 @@ dependencies = [
  "indexmap",
  "json-strip-comments",
  "memchr",
- "normalize-path",
  "pnp",
  "regex",
  "rspack-allocative",
@@ -5644,6 +5640,7 @@ dependencies = [
  "glob",
  "insta",
  "rspack_javascript_compiler",
+ "rspack_paths",
  "rustc-hash",
  "swc_core",
 ]
@@ -5725,7 +5722,6 @@ dependencies = [
  "signal-hook",
  "simd-json",
  "smallvec",
- "sugar_path",
  "swc_core",
  "swc_next_ecma_ast",
  "swc_plugin_runner",
@@ -9179,6 +9175,7 @@ dependencies = [
  "anyhow",
  "cargo_toml",
  "clap",
+ "rspack_paths",
  "serde_json",
 ]
 

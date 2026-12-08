@@ -809,22 +809,22 @@ impl JsCompilation {
           file_dependencies: res
             .file_dependencies
             .into_iter()
-            .map(|dependency| dependency.to_string_lossy().into_owned())
+            .map(|dependency| dependency.as_str().to_owned())
             .collect(),
           context_dependencies: res
             .context_dependencies
             .into_iter()
-            .map(|dependency| dependency.to_string_lossy().into_owned())
+            .map(|dependency| dependency.as_str().to_owned())
             .collect(),
           build_dependencies: res
             .build_dependencies
             .into_iter()
-            .map(|dependency| dependency.to_string_lossy().into_owned())
+            .map(|dependency| dependency.as_str().to_owned())
             .collect(),
           missing_dependencies: res
             .missing_dependencies
             .into_iter()
-            .map(|dependency| dependency.to_string_lossy().into_owned())
+            .map(|dependency| dependency.as_str().to_owned())
             .collect(),
           id: res.id,
           errors: res

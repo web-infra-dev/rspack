@@ -1,12 +1,9 @@
-use std::{
-  collections::{HashMap, HashSet},
-  path::Path,
-};
+use std::collections::{HashMap, HashSet};
 
 use rspack_hash::{
   HashDigest, HashFunction, HashSalt, RspackHash, RspackHashDigest, RspackHasher, write_u64_hex,
 };
-use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
+use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet, Utf8Path as Path};
 
 #[test]
 fn encodes_base64_with_standard_padding() {

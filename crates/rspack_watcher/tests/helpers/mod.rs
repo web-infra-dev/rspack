@@ -2,7 +2,6 @@
 
 use std::{
   mem::ManuallyDrop,
-  path::PathBuf,
   sync::{
     Arc, Condvar, Mutex,
     mpsc::{Receiver, Sender},
@@ -10,7 +9,7 @@ use std::{
   time::SystemTime,
 };
 
-use rspack_paths::{InternedPath, Utf8PathBuf};
+use rspack_paths::{AssertUtf8, InternedPath, Utf8PathBuf};
 use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsWatcher, TimeInfoEntries, TimeInfoEntry,
@@ -25,7 +24,7 @@ pub struct TestHelper {
   ///
   /// on macOS, TempDir::path() returns a path with symlink (/var -> /private/var),
   /// which causes issues when matching paths. Therefore, we use the canonicalized path.
-  canonicalized_temp_dir: PathBuf,
+  canonicalized_temp_dir: Utf8PathBuf,
   /// File system watcher instance
   watcher: Arc<RwLock<FsWatcher>>,
 }
@@ -137,7 +136,7 @@ impl TestHelper {
   /// Creates a new `TestHelper` instance
   pub fn new(watcher: impl FnOnce() -> FsWatcher) -> Self {
     let temp_dir = TempDir::new().expect("Failed to create temp dir");
-    let canonicalized_temp_dir = temp_dir.path().canonicalize().unwrap();
+    let canonicalized_temp_dir = temp_dir.path().canonicalize().unwrap().assert_utf8();
     let watcher = watcher();
     Self {
       temp_dir: ManuallyDrop::new(temp_dir),
@@ -147,7 +146,7 @@ impl TestHelper {
   }
 
   pub fn join(&self, name: &str) -> Utf8PathBuf {
-    Utf8PathBuf::from(self.canonicalized_temp_dir.join(name).to_str().unwrap())
+    self.canonicalized_temp_dir.join(name)
   }
 
   pub fn file(&self, name: &str) {
@@ -288,11 +287,11 @@ impl TestHelper {
       ($expr:expr) => {{
         let left = $expr
           .0
-          .map(|p| InternedPath::from(self.canonicalized_temp_dir.join(p)))
+          .map(|p| InternedPath::from(self.canonicalized_temp_dir.join(p.as_path())))
           .collect::<Vec<_>>();
         let right = $expr
           .1
-          .map(|p| InternedPath::from(self.canonicalized_temp_dir.join(p)))
+          .map(|p| InternedPath::from(self.canonicalized_temp_dir.join(p.as_path())))
           .collect::<Vec<_>>();
         (left, right)
       }};

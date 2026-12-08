@@ -1,7 +1,7 @@
 use std::{collections::HashSet, fs, time::Duration};
 
 use notify::{Event, EventKind, RecursiveMode, event::Flag};
-use rspack_paths::InternedPath;
+use rspack_paths::{AssertUtf8, InternedPath};
 use rspack_watcher::{FsEventKind, testing::DirectoryAnalyzer};
 use tempfile::TempDir;
 
@@ -31,7 +31,11 @@ async fn next_events(analyzer: &mut DirectoryAnalyzer) -> Vec<(InternedPath, FsE
 #[tokio::test]
 async fn test_shared_pattern_survives_until_the_last_dependency_is_removed() {
   let temp = TempDir::new().expect("create fixture");
-  let base = temp.path().canonicalize().expect("resolve fixture");
+  let base = temp
+    .path()
+    .canonicalize()
+    .expect("resolve fixture")
+    .assert_utf8();
   let a = InternedPath::from(base.join("a.js"));
   let b = InternedPath::from(base.join("b.js"));
   fs::write(&a, "a").expect("create a.js");
@@ -72,7 +76,11 @@ async fn test_shared_pattern_survives_until_the_last_dependency_is_removed() {
 #[tokio::test]
 async fn test_path_stays_watched_while_another_subscription_set_references_it() {
   let temp = TempDir::new().expect("create fixture");
-  let base = temp.path().canonicalize().expect("resolve fixture");
+  let base = temp
+    .path()
+    .canonicalize()
+    .expect("resolve fixture")
+    .assert_utf8();
   let path = InternedPath::from(base.join("a.js"));
   let analyzer = DirectoryAnalyzer::default();
   let expected = vec![(InternedPath::from(base), RecursiveMode::NonRecursive)];
@@ -97,7 +105,11 @@ async fn test_path_stays_watched_while_another_subscription_set_references_it() 
 #[tokio::test]
 async fn test_invalidation_recomputes_the_existing_ancestor_and_watch_mode() {
   let temp = TempDir::new().expect("create fixture");
-  let base = temp.path().canonicalize().expect("resolve fixture");
+  let base = temp
+    .path()
+    .canonicalize()
+    .expect("resolve fixture")
+    .assert_utf8();
   let parent = InternedPath::from(base.join("new"));
   let nested = InternedPath::from(base.join("new/nested"));
   let missing = InternedPath::from(base.join("new/nested/a.js"));
@@ -130,7 +142,11 @@ async fn test_invalidation_recomputes_the_existing_ancestor_and_watch_mode() {
 #[tokio::test]
 async fn test_missing_to_files_migration_refreshes_the_pattern() {
   let temp = TempDir::new().expect("create fixture");
-  let base = temp.path().canonicalize().expect("resolve fixture");
+  let base = temp
+    .path()
+    .canonicalize()
+    .expect("resolve fixture")
+    .assert_utf8();
   let parent = InternedPath::from(base.join("new"));
   let path = InternedPath::from(base.join("new/a.js"));
   let analyzer = DirectoryAnalyzer::default();
@@ -155,7 +171,11 @@ async fn test_missing_to_files_migration_refreshes_the_pattern() {
 #[tokio::test]
 async fn test_missing_to_context_migration_refreshes_the_pattern() {
   let temp = TempDir::new().expect("create fixture");
-  let base = temp.path().canonicalize().expect("resolve fixture");
+  let base = temp
+    .path()
+    .canonicalize()
+    .expect("resolve fixture")
+    .assert_utf8();
   let context = InternedPath::from(base.join("ctx"));
   let analyzer = DirectoryAnalyzer::default();
 
@@ -178,7 +198,11 @@ async fn test_missing_to_context_migration_refreshes_the_pattern() {
 #[tokio::test]
 async fn test_inferred_context_removal_refreshes_the_pattern() {
   let temp = TempDir::new().expect("create fixture");
-  let base = temp.path().canonicalize().expect("resolve fixture");
+  let base = temp
+    .path()
+    .canonicalize()
+    .expect("resolve fixture")
+    .assert_utf8();
   let context = InternedPath::from(base.join("ctx"));
   let child = InternedPath::from(base.join("ctx/a.js"));
   fs::create_dir(&context).expect("create context");
@@ -196,7 +220,7 @@ async fn test_inferred_context_removal_refreshes_the_pattern() {
   fs::remove_dir_all(&context).expect("remove context");
   analyzer.on_native_event(
     Event::new(EventKind::Remove(notify::event::RemoveKind::File))
-      .add_path(child.as_ref().to_path_buf()),
+      .add_path(child.as_std_path().to_path_buf()),
   );
   assert!(
     next_events(&mut analyzer)
@@ -215,7 +239,11 @@ async fn test_inferred_context_removal_refreshes_the_pattern() {
 
 async fn assert_scan_appearance_refreshes_context(background_scan: bool) {
   let temp = TempDir::new().expect("create fixture");
-  let base = temp.path().canonicalize().expect("resolve fixture");
+  let base = temp
+    .path()
+    .canonicalize()
+    .expect("resolve fixture")
+    .assert_utf8();
   let context = InternedPath::from(base.join("ctx"));
   let child = InternedPath::from(base.join("ctx/a.js"));
   let mut analyzer = DirectoryAnalyzer::default();
@@ -260,7 +288,11 @@ async fn test_background_scan_refreshes_the_context() {
 #[tokio::test]
 async fn test_scanner_remembers_a_removal_until_the_file_is_unregistered() {
   let temp = TempDir::new().expect("create fixture");
-  let base = temp.path().canonicalize().expect("resolve fixture");
+  let base = temp
+    .path()
+    .canonicalize()
+    .expect("resolve fixture")
+    .assert_utf8();
   let gone = InternedPath::from(base.join("gone.js"));
   let present = InternedPath::from(base.join("present.js"));
   fs::write(&present, "").expect("create present file");
@@ -310,7 +342,11 @@ async fn test_scanner_remembers_a_removal_until_the_file_is_unregistered() {
 async fn test_rescan_invalidates_before_empty_paths_and_unsupported_kind_returns() {
   for include_path in [false, true] {
     let temp = TempDir::new().expect("create fixture");
-    let base = temp.path().canonicalize().expect("resolve fixture");
+    let base = temp
+      .path()
+      .canonicalize()
+      .expect("resolve fixture")
+      .assert_utf8();
     let context = InternedPath::from(base.join("ctx"));
     fs::create_dir(&context).expect("create context");
     let analyzer = DirectoryAnalyzer::default();
@@ -326,7 +362,7 @@ async fn test_rescan_invalidates_before_empty_paths_and_unsupported_kind_returns
 
     let mut event = Event::new(EventKind::Other).set_flag(Flag::Rescan);
     if include_path {
-      event = event.add_path(context.as_ref().to_path_buf());
+      event = event.add_path(context.as_std_path().to_path_buf());
     }
     analyzer.on_native_event(event);
     analyzer
@@ -342,13 +378,17 @@ async fn test_rescan_invalidates_before_empty_paths_and_unsupported_kind_returns
 
 #[cfg(unix)]
 mod symlinks {
-  use std::path::PathBuf;
+  use rspack_paths::Utf8PathBuf as PathBuf;
 
   use super::*;
 
   fn external_link() -> (TempDir, PathBuf, PathBuf) {
     let temp = TempDir::new().expect("create fixture");
-    let base = temp.path().canonicalize().expect("resolve fixture");
+    let base = temp
+      .path()
+      .canonicalize()
+      .expect("resolve fixture")
+      .assert_utf8();
     let project = base.join("project");
     let target = base.join("external");
     fs::create_dir(&project).expect("create project");
@@ -547,11 +587,17 @@ mod symlinks {
 #[tokio::test]
 async fn nested_contexts_route_unscanned_children_after_either_unsubscribes() {
   let temp = TempDir::new().expect("create fixture");
-  let outer = InternedPath::from(temp.path().canonicalize().expect("resolve fixture"));
+  let outer = InternedPath::from(
+    temp
+      .path()
+      .canonicalize()
+      .expect("resolve fixture")
+      .assert_utf8(),
+  );
   let inner = InternedPath::from(outer.join("inner"));
   fs::create_dir(&inner).expect("create nested context");
   let event = Event::new(EventKind::Remove(notify::event::RemoveKind::File))
-    .add_path(inner.join("unscanned/child.js"));
+    .add_path(inner.join("unscanned/child.js").into_std_path_buf());
 
   for (unregistered, remaining) in [(&inner, &outer), (&outer, &inner)] {
     let mut analyzer = DirectoryAnalyzer::default();

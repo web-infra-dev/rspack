@@ -1,10 +1,9 @@
 use std::{
-  path::Path,
   sync::atomic::{AtomicU64, Ordering},
   time::{SystemTime, UNIX_EPOCH},
 };
 
-use rspack_paths::InternedPath;
+use rspack_paths::{InternedPath, Utf8Path as Path};
 use rspack_util::time::current_time;
 
 use crate::{TimeInfoEntry, watcher_manager::os_dir_path};
@@ -79,12 +78,6 @@ pub(crate) fn probe_directory(path: &Path) -> (bool, bool, Option<SystemTime>) {
     return (false, is_symlink, None);
   };
   (true, is_symlink, metadata_mtime(&meta))
-}
-
-pub(crate) fn path_to_string(path: &Path) -> String {
-  path
-    .to_str()
-    .map_or_else(|| path.to_string_lossy().into_owned(), str::to_owned)
 }
 
 /// One value of watchpack's `files` map, as written by `setFileTime`: the mtime

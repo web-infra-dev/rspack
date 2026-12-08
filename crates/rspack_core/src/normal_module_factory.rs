@@ -7,9 +7,9 @@ use memchr::{memchr, memmem, memrchr};
 use rspack_error::{Result, error};
 use rspack_hook::define_hook;
 use rspack_loader_runner::{Loader, LoaderMetadata, LoaderMetadataList, Scheme, get_scheme};
+use rspack_paths::Utf8PathExt;
 use rspack_util::identifier::{split_resource, strip_zero_width_space_for_fragment};
 use smallvec::SmallVec;
-use sugar_path::SugarPath;
 
 use crate::{
   BoxLoader, BoxModule, CompilerOptions, Context, Dependency, DependencyCategory, DependencyType,
@@ -182,10 +182,9 @@ impl NormalModuleFactory {
                 .context
                 .as_path()
                 .join(resource)
-                .as_std_path()
                 .absolutize()
-                .to_string_lossy()
                 .into_owned()
+                .into_string()
             } else {
               resource.to_owned()
             }

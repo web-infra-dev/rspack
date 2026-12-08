@@ -1,7 +1,8 @@
-use std::{fs, path::Path};
+use std::fs;
 
 use cargo_toml::{Inheritable, Manifest, SemVer};
 use clap::Args;
+use rspack_paths::{AssertUtf8, Utf8Path as Path};
 
 #[derive(Debug, Args)]
 pub struct ReleaseCheckCmd;
@@ -26,7 +27,7 @@ fn run_inner() -> anyhow::Result<()> {
 
   for entry in fs::read_dir(crates_dir)? {
     let entry = entry?;
-    let path = entry.path();
+    let path = entry.path().assert_utf8();
 
     if path.is_dir() {
       let cargo_toml_path = path.join("Cargo.toml");
@@ -42,18 +43,14 @@ fn run_inner() -> anyhow::Result<()> {
               }
             } else if !has_package_field(&package, field) {
               diagnostics.push(anyhow::anyhow!(
-                "Missing required field: {} in {}",
-                field,
-                cargo_toml_path.display(),
+                "Missing required field: {field} in {cargo_toml_path}",
               ));
             }
           }
           if !has_optional {
             let msg = optional_fields.join(",");
             let error = anyhow::anyhow!(
-              "You have at least have one of these fields {} section in {}",
-              msg,
-              cargo_toml_path.display()
+              "You have at least have one of these fields {msg} section in {cargo_toml_path}"
             );
             diagnostics.push(error);
           }
