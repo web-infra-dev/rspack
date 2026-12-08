@@ -20,7 +20,7 @@ import type {
   RawSourceMap,
   ResolveCallback,
 } from '../config/adapterRuleUse';
-import type { Mode } from '../config/types';
+import type { Loader, Mode } from '../config/types';
 import type { ResolveContext, Resolver } from '../Resolver';
 import type { ResolveOptionsWithDependencyType } from '../ResolverFactory';
 import { NonErrorEmittedError, type RspackError } from '../RspackError';
@@ -269,6 +269,7 @@ export interface InitCommonLoaderContextOptions {
   mode: Mode | undefined;
   sourceMap: boolean;
   rootContext: string;
+  loaderOptions?: Loader;
   loaders: LoaderObject[];
   state: JsLoaderRunState;
   effects: JsLoaderRunEffects;
@@ -289,6 +290,7 @@ export function initCommonLoaderContext(
     mode,
     sourceMap,
     rootContext,
+    loaderOptions,
     loaders,
     state,
     effects,
@@ -330,7 +332,6 @@ export function initCommonLoaderContext(
   target.hot = hot;
   target.mode = mode;
   target.sourceMap = sourceMap;
-  target.rootContext = rootContext;
   target.context = contextDirectory;
   target.resourcePath = resourcePath!;
   target.resourceQuery = resourceQuery!;
@@ -501,6 +502,10 @@ export function initCommonLoaderContext(
           : entry.query;
     },
   });
+
+  Object.assign(target, loaderOptions);
+
+  target.rootContext = rootContext;
 
   const getResolveContext = (): ResolveContext => ({
     fileDependencies: {

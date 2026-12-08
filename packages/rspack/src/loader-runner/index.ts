@@ -105,8 +105,6 @@ export async function runLoaders(
     return compiler._lastCompilation!.resolverFactory.get('normal');
   });
 
-  Object.assign(loaderContext, compiler.options.loader);
-
   const { contextDirectory, getDependencies } = initCommonLoaderContext(
     loaderContext,
     loaderContext,
@@ -116,6 +114,7 @@ export async function runLoaders(
       mode: compiler.options.mode,
       sourceMap: inputs._module.useSourceMap,
       rootContext: compiler.context,
+      loaderOptions: compiler.options.loader,
       loaders,
       state,
       effects,
