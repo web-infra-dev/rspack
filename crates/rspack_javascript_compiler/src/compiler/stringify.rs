@@ -26,7 +26,7 @@ use swc_core::{
   },
 };
 
-use super::{JavaScriptCompiler, TransformOutput};
+use super::{JavaScriptCompiler, TransformOutput, combined_source_map::build_combined_source_map};
 
 #[derive(Default, Clone, Debug)]
 pub struct SourceMapConfig {
@@ -181,7 +181,7 @@ impl JavaScriptCompiler {
         previous_unnamed = unnamed;
         Some((dst.line + 1, dst.col, line, column, name))
       });
-      super::merge_source_map::merge_source_map(map, &file.src, &src, mappings)
+      build_combined_source_map(map, &file.src, &src, mappings)
     } else {
       build_rspack_source_map(
         &source_map,

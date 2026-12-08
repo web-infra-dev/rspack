@@ -112,7 +112,7 @@ impl<'a> TextLines<'a> {
 
 /// Trace codegen positions while the outer map is still numeric. Source and
 /// name IDs are assigned in output order, so unused modules do not enter the map.
-pub(super) fn merge_source_map<'a>(
+pub(super) fn build_combined_source_map<'a>(
   input: &'a SourceMap,
   intermediate: &str,
   generated: &str,
