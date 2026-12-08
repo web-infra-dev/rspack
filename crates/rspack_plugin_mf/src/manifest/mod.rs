@@ -5,12 +5,13 @@ mod data;
 mod options;
 mod utils;
 
-use std::{cmp::Ordering, path::Path};
+use std::cmp::Ordering;
 
 use asset::{
   collect_assets_for_module, collect_assets_from_chunk, collect_usage_files_for_module,
   empty_assets_group, merge_assets_group, module_source_path, normalize_assets_group,
 };
+use camino::Utf8Path as Path;
 use data::{
   BasicStatsMetaData, ManifestExpose, ManifestRemote, ManifestRoot, ManifestShared,
   RemoteEntryMeta, StatsAssetsGroup, StatsExpose, StatsRemote, StatsShared, StatsSharedRequirement,
@@ -181,10 +182,7 @@ fn expose_chunk_name_candidates(
   push_expose_chunk_name_candidates(&mut candidates, expose_name);
   push_expose_chunk_name_candidates(&mut candidates, expose_key);
 
-  if let Some(file_stem) = Path::new(import)
-    .file_stem()
-    .and_then(|file_stem| file_stem.to_str())
-  {
+  if let Some(file_stem) = Path::new(import).file_stem() {
     push_expose_chunk_name_candidates(&mut candidates, file_stem);
   }
 
@@ -404,7 +402,7 @@ fn emit_manifest_assets(
               .entry(format!("./{stripped}"))
               .or_insert(module_identifier);
           }
-          if let Some(file_name) = Path::new(&stripped).file_name().and_then(|f| f.to_str()) {
+          if let Some(file_name) = Path::new(&stripped).file_name() {
             module_ids_by_name
               .entry(file_name.to_string())
               .or_insert(module_identifier);

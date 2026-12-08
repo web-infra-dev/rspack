@@ -44,7 +44,7 @@ where
     let address = ptr::from_ref(field.0.header()).addr();
     let pos = match serializer.start_sharing(address) {
       SharingState::Started => {
-        // InternedPath stores the complete slice from OsStr::as_encoded_bytes().
+        // InternedPath stores valid UTF-8 bytes.
         let pos = With::<_, AsVec>::cast(&field.0.items()).serialize_unsized(serializer)?;
         serializer.finish_sharing(address, pos)?;
         pos
@@ -64,6 +64,8 @@ where
 {
   #[inline]
   fn deserialize_with(field: &ArchivedInternedPath, _deserializer: &mut D) -> Result<InternedPath> {
-    Ok(InternedPath::from_bytes(field.as_slice()))
+    let path = std::str::from_utf8(field.as_slice())
+      .map_err(|_| Error::MessageError("invalid UTF-8 interned path"))?;
+    Ok(InternedPath::from_bytes(path.as_bytes()))
   }
 }

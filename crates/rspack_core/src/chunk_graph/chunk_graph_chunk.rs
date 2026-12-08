@@ -100,6 +100,14 @@ impl ChunkGraphChunk {
   pub fn modules(&self) -> &IdentifierSet {
     &self.modules
   }
+
+  pub(crate) fn runtime_modules(&self) -> &[ModuleIdentifier] {
+    &self.runtime_modules
+  }
+
+  pub(crate) fn entry_modules(&self) -> &IdentifierLinkedMap<ChunkGroupUkey> {
+    &self.entry_modules
+  }
 }
 
 fn get_modules_size<'a>(

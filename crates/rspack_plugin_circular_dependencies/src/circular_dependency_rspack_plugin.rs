@@ -327,10 +327,10 @@ impl CircularDependencyRspackPlugin {
       Diagnostic::warn
     };
 
-    let cwd = std::env::current_dir()
-      .expect("cwd should be available")
-      .to_string_lossy()
-      .to_string();
+    let cwd = rspack_paths::AssertUtf8::assert_utf8(
+      std::env::current_dir().expect("cwd should be available"),
+    )
+    .into_string();
 
     // remove the root path here.
     let cycle_without_root: Vec<String> = cycle

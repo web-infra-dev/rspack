@@ -1,10 +1,12 @@
 mod time_info;
 
-use std::{ops::Deref, path::PathBuf, sync::Arc, time::SystemTime};
+use std::{ops::Deref, sync::Arc, time::SystemTime};
 
 use dashmap::setref::multiple::RefMulti;
 use rspack_error::Result;
-use rspack_paths::{InternedPath, InternedPathDashSet, InternedPathSet};
+use rspack_paths::{
+  AssertUtf8, InternedPath, InternedPathDashSet, InternedPathSet, Utf8PathBuf as PathBuf,
+};
 use rspack_util::time::system_time_to_millis;
 use time_info::collect_time_info_entries;
 
@@ -360,6 +362,8 @@ fn absolutize_path(path: InternedPath, base_dir: &mut Option<PathBuf>) -> Intern
   if path.is_absolute() {
     return path;
   }
-  let dir = base_dir.get_or_insert_with(|| std::env::current_dir().unwrap_or_default());
-  InternedPath::from(dir.join(path.as_ref()))
+  let dir = base_dir.get_or_insert_with(|| {
+    std::env::current_dir().map_or_else(|_| PathBuf::new(), AssertUtf8::assert_utf8)
+  });
+  InternedPath::from(dir.join(path.as_path()))
 }

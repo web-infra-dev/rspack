@@ -19,6 +19,8 @@ from [`incremental`](/config/incremental).
 We are developing a faster and more stable cache implementation that will replace the existing one in the future. To try it early, enable [`experiments.newCache`](/config/experiments#experimentsnewcache).
 :::
 
+Rspack can also cache loader transforms. See [loader caching](/guide/features/loader#loader-cache).
+
 - **Type:**
 
 ```ts
@@ -125,7 +127,7 @@ export default {
 - **Type:** `string[]`
 - **Default:** `[]`
 
-`cache.buildDependencies` is an array of file or directory paths treated as build dependencies. Rspack tracks these paths and invalidates the persistent cache when any tracked build dependency changes.
+`cache.buildDependencies` is an array of file or directory paths treated as build dependencies. Rspack tracks these paths and invalidates the persistent cache when any tracked build dependency changes or is removed. It does not invalidate [loader caching](/guide/features/loader#loader-cache).
 
 ```js title="rspack.config.mjs"
 import { join } from 'node:path';

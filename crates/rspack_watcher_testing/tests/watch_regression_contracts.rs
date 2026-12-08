@@ -4,7 +4,6 @@ use std::os::unix::fs::symlink as symlink_dir;
 use std::os::windows::fs::symlink_dir;
 use std::{
   fs,
-  path::{Path, PathBuf},
   sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -12,7 +11,7 @@ use std::{
   time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use rspack_paths::InternedPath;
+use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path, Utf8PathBuf as PathBuf};
 use rspack_util::{fx_hash::FxHashSet, time::system_time_to_millis};
 use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
@@ -149,7 +148,7 @@ fn set_dir_mtime(path: &Path, mtime: SystemTime) {
 
 #[cfg(unix)]
 async fn wait_for_recorded_path(recorder: &Recorder, path: &Path, label: &str) {
-  let target = path.to_string_lossy().into_owned();
+  let target = path.as_str().to_owned();
   let deadline = Instant::now() + Duration::from_secs(5);
   while !recorder.contains(&target) {
     assert!(
@@ -181,7 +180,11 @@ async fn moving_intermediate_directory_and_unwatching_nested_context_clears_desc
 
   for linked in [false, true] {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let root = tmp.path().canonicalize().expect("canonicalize");
+    let root = tmp
+      .path()
+      .canonicalize()
+      .expect("canonicalize")
+      .assert_utf8();
     let templates = root.join("templates");
     let packages = templates.join("packages");
     let docs = packages.join("docs");
@@ -286,7 +289,11 @@ async fn moving_intermediate_directory_and_unwatching_nested_context_clears_desc
 #[tokio::test]
 async fn unwatching_missing_paths_under_context_invokes_ignored_zero_times() {
   let tmp = tempfile::tempdir().expect("tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
   let context = root.join("src");
   let retained = root.join("index.js");
   let old_mtime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
@@ -374,7 +381,11 @@ async fn unwatching_missing_paths_under_context_invokes_ignored_zero_times() {
 async fn unwatching_file_while_retaining_missing_in_symlinked_package_keeps_timestamp() {
   let old_mtime = UNIX_EPOCH + Duration::from_millis(1_600_000_000_125);
   let tmp = tempfile::tempdir().expect("tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
   let templates = root.join("templates");
   let workspace = root.join("workspace-pkg");
   let pkg = templates.join("pkg");
@@ -447,14 +458,18 @@ async fn saving_nested_context_file_during_initial_scan_ignored_records_new_mtim
   let new_mtime = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
   let new_mtime_ms = 1_700_000_000_000;
   let tmp = tempfile::tempdir().expect("tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
   let templates = root.join("templates");
   let pages = templates.join("pages");
   let home = pages.join("home.html");
   fs::create_dir_all(&pages).expect("create pages");
   write_with_mtime(&home, "version-1", old_mtime);
 
-  let home_str = home.to_string_lossy().into_owned();
+  let home_str = home.as_str().to_owned();
   let entered = Arc::new(Notify::new());
   let gate = ExplicitGate::new();
   let fired = Arc::new(AtomicBool::new(false));
@@ -540,7 +555,11 @@ async fn saving_nested_context_file_during_initial_scan_ignored_records_new_mtim
 async fn absent_explicit_context_appearing_as_directory_symlink_recovers_entries() {
   let old_mtime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
   let tmp = tempfile::tempdir().expect("tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
   let workspace_templates = root.join("workspace-templates");
   let physical_page = workspace_templates.join("page.txt");
   let templates = root.join("templates");
@@ -577,7 +596,7 @@ async fn absent_explicit_context_appearing_as_directory_symlink_recovers_entries
 
   symlink_dir(&workspace_templates, &templates).expect("create templates directory symlink");
 
-  let templates_str = templates.to_string_lossy().into_owned();
+  let templates_str = templates.as_str().to_owned();
   let deadline = Instant::now() + Duration::from_secs(5);
   loop {
     let (files, dirs) = watcher.collect_time_info_entries();
@@ -617,7 +636,11 @@ async fn absent_explicit_context_appearing_as_directory_symlink_recovers_entries
 #[tokio::test]
 async fn collect_time_info_entries_derives_a_context_safe_time_from_its_files() {
   let tmp = tempfile::tempdir().expect("create context");
-  let ctx = tmp.path().canonicalize().expect("resolve context");
+  let ctx = tmp
+    .path()
+    .canonicalize()
+    .expect("resolve context")
+    .assert_utf8();
   let file = ctx.join("inner");
   let hour = Duration::from_secs(3600);
   let file_mtime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
@@ -657,11 +680,15 @@ async fn unwatching_directory_while_keeping_sibling_file_detects_pre_register_ch
 
   for existing_before_round3 in [true, false] {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let root = tmp.path().canonicalize().expect("canonicalize");
+    let root = tmp
+      .path()
+      .canonicalize()
+      .expect("canonicalize")
+      .assert_utf8();
     let inputs = root.join("inputs");
     let keep = inputs.join("keep.txt");
     let setting = inputs.join("setting.txt");
-    let setting_str = setting.to_string_lossy().into_owned();
+    let setting_str = setting.as_str().to_owned();
     fs::create_dir(&inputs).expect("create inputs");
     write_with_mtime(&keep, "KEEP", aged);
     if existing_before_round3 {
