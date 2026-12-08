@@ -33,11 +33,17 @@ pub(crate) struct LogicalKey {
   pub(crate) path: InternedPath,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileTargetKind {
+  File,
+  Missing,
+}
+
 #[derive(Debug, Clone)]
-struct ResolvedTarget {
-  target: InternedPath,
-  kind: WatcherSubKind,
-  is_dir_target: bool,
+enum ResolvedTarget {
+  Directory(InternedPath),
+  File(InternedPath),
+  Missing(InternedPath),
 }
 
 #[derive(Debug, Default)]
@@ -298,23 +304,28 @@ impl SubscriptionState {
       return;
     };
     for resolved in targets {
-      if resolved.is_dir_target {
-        self.directories.remove_target(&resolved.target);
-        self
-          .manager
-          .remove_directory_subscription(&resolved.target, logical_path);
-        removed_dir_targets.push(resolved.target);
-      } else {
-        let tracker = match resolved.kind {
-          WatcherSubKind::File => &self.files,
-          WatcherSubKind::Missing => &self.missing,
-          WatcherSubKind::Directory => unreachable!(),
-        };
-        tracker.remove_target(&resolved.target);
-        self
-          .manager
-          .remove_file_subscription(&resolved.target, resolved.kind, logical_path);
-        removed_file_targets.push((resolved.target, resolved.kind));
+      match resolved {
+        ResolvedTarget::Directory(target) => {
+          self.directories.remove_target(&target);
+          self
+            .manager
+            .remove_directory_subscription(&target, logical_path);
+          removed_dir_targets.push(target);
+        }
+        ResolvedTarget::File(target) => {
+          self.files.remove_target(&target);
+          self
+            .manager
+            .remove_file_subscription(&target, WatcherSubKind::File, logical_path);
+          removed_file_targets.push((target, WatcherSubKind::File));
+        }
+        ResolvedTarget::Missing(target) => {
+          self.missing.remove_target(&target);
+          self
+            .manager
+            .remove_file_subscription(&target, WatcherSubKind::Missing, logical_path);
+          removed_file_targets.push((target, WatcherSubKind::Missing));
+        }
       }
     }
   }
@@ -323,24 +334,15 @@ impl SubscriptionState {
     &self,
     resolver: &mut Option<LinkResolver>,
     logical_path: &InternedPath,
-    kind: WatcherSubKind,
-  ) -> Vec<ResolvedTarget> {
+  ) -> Vec<InternedPath> {
     let Some(resolver) = resolver.as_mut() else {
-      return vec![ResolvedTarget {
-        target: logical_path.clone(),
-        kind,
-        is_dir_target: false,
-      }];
+      return vec![logical_path.clone()];
     };
     let resolved = resolver.resolve(logical_path);
     let mut targets = Vec::with_capacity(resolved.len());
     for inner in resolved.iter() {
       if inner == logical_path || !self.manager.is_ignored_path(inner.as_ref()).await {
-        targets.push(ResolvedTarget {
-          target: inner.clone(),
-          kind,
-          is_dir_target: false,
-        });
+        targets.push(inner.clone());
       }
     }
     targets
@@ -352,11 +354,7 @@ impl SubscriptionState {
     logical_path: &InternedPath,
   ) -> Vec<ResolvedTarget> {
     let Some(resolver) = resolver.as_mut() else {
-      return vec![ResolvedTarget {
-        target: logical_path.clone(),
-        kind: WatcherSubKind::Directory,
-        is_dir_target: true,
-      }];
+      return vec![ResolvedTarget::Directory(logical_path.clone())];
     };
     let norm_logical = normalize_dir_path(logical_path);
     let resolved = resolver.resolve(logical_path);
@@ -365,50 +363,40 @@ impl SubscriptionState {
       let accepted = *inner == norm_logical || !self.manager.is_ignored_path(inner.as_ref()).await;
       if accepted {
         if idx == 0 {
-          targets.push(ResolvedTarget {
-            target: inner.clone(),
-            kind: WatcherSubKind::Directory,
-            is_dir_target: true,
-          });
+          targets.push(ResolvedTarget::Directory(inner.clone()));
         } else {
-          targets.push(ResolvedTarget {
-            target: inner.clone(),
-            kind: WatcherSubKind::File,
-            is_dir_target: false,
-          });
+          targets.push(ResolvedTarget::File(inner.clone()));
         }
       }
     }
     targets
   }
 
-  fn attach_file_targets(
+  #[allow(clippy::too_many_arguments)]
+  fn attach_file_target(
     &self,
-    targets: &[ResolvedTarget],
+    target: &InternedPath,
+    kind: FileTargetKind,
     logical_path: &InternedPath,
     start_ms: u64,
     seen_scan_dirs: &mut InternedPathSet,
     dirs_to_scan: &mut Vec<InternedPath>,
     attach_events: &mut Vec<(InternedPath, FsEventKind)>,
   ) {
-    for resolved in targets {
-      let tracker = match resolved.kind {
-        WatcherSubKind::File => &self.files,
-        WatcherSubKind::Missing => &self.missing,
-        WatcherSubKind::Directory => unreachable!(),
-      };
-      tracker.add_target(&resolved.target);
-      if let Some(outcome) =
-        self
-          .manager
-          .attach_file(&resolved.target, resolved.kind, logical_path, start_ms)
-      {
-        if outcome.needs_initial_scan && seen_scan_dirs.insert(outcome.dir.clone()) {
-          dirs_to_scan.push(outcome.dir);
-        }
-        if let Some(event) = outcome.event {
-          attach_events.push(event);
-        }
+    let (tracker, sub_kind) = match kind {
+      FileTargetKind::File => (&self.files, WatcherSubKind::File),
+      FileTargetKind::Missing => (&self.missing, WatcherSubKind::Missing),
+    };
+    tracker.add_target(target);
+    if let Some(outcome) = self
+      .manager
+      .attach_file(target, sub_kind, logical_path, start_ms)
+    {
+      if outcome.needs_initial_scan && seen_scan_dirs.insert(outcome.dir.clone()) {
+        dirs_to_scan.push(outcome.dir);
+      }
+      if let Some(event) = outcome.event {
+        attach_events.push(event);
       }
     }
   }
@@ -487,9 +475,7 @@ impl SubscriptionState {
       if self.manager.is_ignored_path(path.as_ref()).await {
         continue;
       }
-      let targets = self
-        .resolve_file_targets(&mut resolver, &path, WatcherSubKind::File)
-        .await;
+      let targets = self.resolve_file_targets(&mut resolver, &path).await;
       if self.logical_files.insert(path.clone()) {
         self
           .resolutions
@@ -500,16 +486,19 @@ impl SubscriptionState {
               kind: LogicalKind::File,
               path: path.clone(),
             },
-            targets.clone(),
+            targets.iter().cloned().map(ResolvedTarget::File).collect(),
           );
-        self.attach_file_targets(
-          &targets,
-          &path,
-          start_ms,
-          &mut seen_scan_dirs,
-          &mut dirs_to_scan,
-          &mut attach_events,
-        );
+        for target in &targets {
+          self.attach_file_target(
+            target,
+            FileTargetKind::File,
+            &path,
+            start_ms,
+            &mut seen_scan_dirs,
+            &mut dirs_to_scan,
+            &mut attach_events,
+          );
+        }
         added_files.push(path);
       }
     }
@@ -536,38 +525,51 @@ impl SubscriptionState {
             targets.clone(),
           );
         for resolved in &targets {
-          if resolved.is_dir_target {
-            self.directories.add_target(&resolved.target);
-            let outcome = self
-              .manager
-              .attach_directory(&resolved.target, &path, start_ms);
-            attach_events.extend(outcome.events);
-            if outcome.needs_initial_scan {
-              if seen_scan_dirs.insert(outcome.norm.clone()) {
-                dirs_to_scan.push(outcome.norm);
-              }
-            } else if !outcome.nested_subdirs.is_empty() {
-              let (sub_dirs_to_scan, sub_events) = self.manager.attach_existing_nested_subdirs(
-                &outcome.norm,
-                outcome.nested_subdirs,
-                start_ms,
-              );
-              attach_events.extend(sub_events);
-              for sub in sub_dirs_to_scan {
-                if seen_scan_dirs.insert(sub.clone()) {
-                  dirs_to_scan.push(sub);
+          match resolved {
+            ResolvedTarget::Directory(target) => {
+              self.directories.add_target(target);
+              let outcome = self.manager.attach_directory(target, &path, start_ms);
+              attach_events.extend(outcome.events);
+              if outcome.needs_initial_scan {
+                if seen_scan_dirs.insert(outcome.norm.clone()) {
+                  dirs_to_scan.push(outcome.norm);
+                }
+              } else if !outcome.nested_subdirs.is_empty() {
+                let (sub_dirs_to_scan, sub_events) = self.manager.attach_existing_nested_subdirs(
+                  &outcome.norm,
+                  outcome.nested_subdirs,
+                  start_ms,
+                );
+                attach_events.extend(sub_events);
+                for sub in sub_dirs_to_scan {
+                  if seen_scan_dirs.insert(sub.clone()) {
+                    dirs_to_scan.push(sub);
+                  }
                 }
               }
             }
-          } else {
-            self.attach_file_targets(
-              std::slice::from_ref(resolved),
-              &path,
-              start_ms,
-              &mut seen_scan_dirs,
-              &mut dirs_to_scan,
-              &mut attach_events,
-            );
+            ResolvedTarget::File(target) => {
+              self.attach_file_target(
+                target,
+                FileTargetKind::File,
+                &path,
+                start_ms,
+                &mut seen_scan_dirs,
+                &mut dirs_to_scan,
+                &mut attach_events,
+              );
+            }
+            ResolvedTarget::Missing(target) => {
+              self.attach_file_target(
+                target,
+                FileTargetKind::Missing,
+                &path,
+                start_ms,
+                &mut seen_scan_dirs,
+                &mut dirs_to_scan,
+                &mut attach_events,
+              );
+            }
           }
         }
         added_directories.push(path);
@@ -583,9 +585,7 @@ impl SubscriptionState {
       if self.manager.is_ignored_path(path.as_ref()).await {
         continue;
       }
-      let targets = self
-        .resolve_file_targets(&mut resolver, &path, WatcherSubKind::Missing)
-        .await;
+      let targets = self.resolve_file_targets(&mut resolver, &path).await;
       if self.logical_missing.insert(path.clone()) {
         self
           .resolutions
@@ -596,16 +596,23 @@ impl SubscriptionState {
               kind: LogicalKind::Missing,
               path: path.clone(),
             },
-            targets.clone(),
+            targets
+              .iter()
+              .cloned()
+              .map(ResolvedTarget::Missing)
+              .collect(),
           );
-        self.attach_file_targets(
-          &targets,
-          &path,
-          start_ms,
-          &mut seen_scan_dirs,
-          &mut dirs_to_scan,
-          &mut attach_events,
-        );
+        for target in &targets {
+          self.attach_file_target(
+            target,
+            FileTargetKind::Missing,
+            &path,
+            start_ms,
+            &mut seen_scan_dirs,
+            &mut dirs_to_scan,
+            &mut attach_events,
+          );
+        }
         added_missing.push(path);
       }
     }
