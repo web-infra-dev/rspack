@@ -10,7 +10,10 @@ use std::{
 use dashmap::setref::multiple::RefMulti;
 use rspack_error::Result;
 use rspack_paths::{InternedPath, InternedPathDashMap, InternedPathDashSet, InternedPathSet};
-use rspack_util::{fx_hash::FxHashMap, time::system_time_to_millis};
+use rspack_util::{
+  fx_hash::{FxHashMap, FxHashSet},
+  time::system_time_to_millis,
+};
 use time_info::collect_time_info_entries;
 
 use crate::{
@@ -286,8 +289,8 @@ impl SubscriptionState {
     kind: LogicalKind,
     logical_set: &InternedPathDashSet,
     logical_path: &InternedPath,
-    removed_dir_targets: &mut Vec<InternedPath>,
-    removed_file_targets: &mut Vec<(InternedPath, WatcherSubKind)>,
+    removed_dir_targets: &mut InternedPathSet,
+    removed_file_targets: &mut FxHashSet<(InternedPath, WatcherSubKind)>,
   ) {
     if logical_set.remove(logical_path).is_none() {
       return;
@@ -310,21 +313,21 @@ impl SubscriptionState {
           self
             .manager
             .remove_directory_subscription(&target, logical_path);
-          removed_dir_targets.push(target);
+          removed_dir_targets.insert(target);
         }
         ResolvedTarget::File(target) => {
           self.files.remove_target(&target);
           self
             .manager
             .remove_file_subscription(&target, WatcherSubKind::File, logical_path);
-          removed_file_targets.push((target, WatcherSubKind::File));
+          removed_file_targets.insert((target, WatcherSubKind::File));
         }
         ResolvedTarget::Missing(target) => {
           self.missing.remove_target(&target);
           self
             .manager
             .remove_file_subscription(&target, WatcherSubKind::Missing, logical_path);
-          removed_file_targets.push((target, WatcherSubKind::Missing));
+          removed_file_targets.insert((target, WatcherSubKind::Missing));
         }
       }
     }
@@ -425,8 +428,8 @@ impl SubscriptionState {
       .collect();
     let defer_dir_prune = !added_dir_candidates.is_empty();
 
-    let mut removed_dir_targets = Vec::new();
-    let mut removed_file_targets = Vec::new();
+    let mut removed_dir_targets = InternedPathSet::default();
+    let mut removed_file_targets = FxHashSet::default();
 
     for path in files.1 {
       let path = absolutize_path(path, &mut base_dir);

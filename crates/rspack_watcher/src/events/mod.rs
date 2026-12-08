@@ -6,13 +6,13 @@ use std::{
   time::{SystemTime, UNIX_EPOCH},
 };
 
-use associations::{collect_present_associations, collect_scanned_discoveries, push_unique_raw};
+use associations::{UniqueRaw, collect_present_associations, collect_scanned_discoveries};
 use remove::handle_remove_event;
 use rspack_paths::InternedPath;
 use rspack_util::time::current_time;
 
 use crate::{
-  EventBatch, FsEvent, FsEventKind, ResolvedEvents,
+  FsEvent, FsEventKind, ResolvedEvents,
   analyzer::{Analyzer, RecommendedAnalyzer},
   directory_watcher::DirectoryWatcher,
   disk_watcher::DiskWatcher,
@@ -82,7 +82,7 @@ pub(crate) async fn process_watch_event(
 
   let replaced_on_disk = kind == FsEventKind::Remove && exists && !dangling_explicit_dir;
   let now = current_time();
-  let mut recovered_events: EventBatch = Vec::new();
+  let mut recovered_events = UniqueRaw::default();
 
   if effective_kind == FsEventKind::Remove {
     if matches!(origin, EventOrigin::Scan)
@@ -261,7 +261,7 @@ pub(crate) async fn process_watch_event(
         );
         if !assoc.dependencies.is_empty() {
           for raw_ev in assoc.raw {
-            push_unique_raw(&mut recovered_events, raw_ev.path, raw_ev.kind);
+            recovered_events.push(raw_ev.path, raw_ev.kind);
           }
           extra_associated.extend(assoc.dependencies);
         }
@@ -308,18 +308,21 @@ pub(crate) async fn process_watch_event(
     }
   }
 
-  (!assoc.dependencies.is_empty() || !recovered_events.is_empty()).then(|| ResolvedEvents {
-    dependencies: assoc
-      .dependencies
-      .into_iter()
-      .map(|(dep_path, dep_kind)| FsEvent {
-        path: dep_path,
-        kind: dep_kind,
-      })
-      .collect(),
-    raw: assoc.raw,
-    recovered: recovered_events,
-    context_removal: None,
+  (!assoc.dependencies.is_empty() || !recovered_events.is_empty()).then(|| {
+    let recovered = recovered_events.into_vec();
+    ResolvedEvents {
+      dependencies: assoc
+        .dependencies
+        .into_iter()
+        .map(|(dep_path, dep_kind)| FsEvent {
+          path: dep_path,
+          kind: dep_kind,
+        })
+        .collect(),
+      raw: assoc.raw,
+      recovered,
+      context_removal: None,
+    }
   })
 }
 

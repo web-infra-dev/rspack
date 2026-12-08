@@ -3,7 +3,6 @@ use rspack_util::fx_hash::{FxHashMap, FxHashSet};
 
 use crate::{
   TimeInfoEntries, TimeInfoEntry,
-  directory_watcher::WatcherSubKind,
   time::{FileTime, ReportedBaseline, disk_mtime, metadata_mtime, mtime_safe_time, path_to_string},
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
@@ -49,8 +48,8 @@ pub(crate) fn collect_time_info_entries(
       if path == &dw.path || exported_files.contains(path) {
         continue;
       }
-      let has_file = subs.iter().any(|s| s.kind == WatcherSubKind::File);
-      let has_missing = subs.iter().any(|s| s.kind == WatcherSubKind::Missing);
+      let has_file = subs.has_file();
+      let has_missing = subs.has_missing();
       if !has_file && !has_missing {
         continue;
       }

@@ -127,13 +127,10 @@ impl DirectoryWatcher {
   ) -> Vec<InternedPath> {
     let finished_at = self.initial_scan_finished;
     let mut missing = Vec::new();
-    let has_unmasked_dir = self.watchers.get(&self.path).is_some_and(|subs| {
-      subs.iter().any(|sub| {
-        sub.kind == WatcherSubKind::Directory
-          && sub.start_time <= finished_at
-          && !parent_missing_logicals.contains(&normalize_dir_path(&sub.logical_path))
-      })
-    });
+    let has_unmasked_dir = self
+      .watchers
+      .get(&self.path)
+      .is_some_and(|subs| subs.has_unmasked_directory(finished_at, parent_missing_logicals));
     if has_unmasked_dir {
       missing.push(self.path.clone());
     }

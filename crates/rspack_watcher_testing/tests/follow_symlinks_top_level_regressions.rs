@@ -142,4 +142,102 @@ mod unix_top_level_follow_symlinks_regressions {
       "same logical missing must still suppress matching directory removal: {same_logical_missing:?}"
     );
   }
+
+  #[tokio::test]
+  async fn batch_unsubscribe_shared_directory_symlink_keeps_remaining_subscriber_active() {
+    let temp = tempfile::tempdir().expect("create tempdir");
+    let root = temp.path().canonicalize().expect("canonicalize tempdir");
+    let real = root.join("package");
+    let alias = root.join("workspace-package");
+    fs::create_dir(&real).expect("create package");
+    symlink(&real, &alias).expect("symlink workspace-package -> package");
+
+    let count = 2048usize;
+    let mut alias_files = Vec::with_capacity(count);
+    for idx in 0..count {
+      fs::write(real.join(format!("{idx}.js")), "0").expect("write shared file");
+      alias_files.push(InternedPath::from(alias.join(format!("{idx}.js"))));
+    }
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    let watcher = FsWatcher::new(
+      FsWatcherOptions {
+        follow_symlinks: true,
+        aggregate_timeout: Some(30),
+        ..Default::default()
+      },
+      FsWatcherIgnored::None,
+    );
+    let (agg_tx, mut agg_rx) = mpsc::unbounded_channel();
+    watcher
+      .watch(
+        (alias_files.iter().cloned(), std::iter::empty()),
+        (std::iter::empty(), std::iter::empty()),
+        (std::iter::empty(), std::iter::empty()),
+        SystemTime::now(),
+        Box::new(TestAggregate(agg_tx.clone())),
+        Box::new(RawNoop),
+      )
+      .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    while agg_rx.try_recv().is_ok() {}
+
+    let removed_tail = alias_files[1..].to_vec();
+    watcher
+      .watch(
+        (std::iter::empty(), removed_tail.into_iter()),
+        (std::iter::empty(), std::iter::empty()),
+        (std::iter::empty(), std::iter::empty()),
+        SystemTime::now(),
+        Box::new(TestAggregate(agg_tx.clone())),
+        Box::new(RawNoop),
+      )
+      .await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    while agg_rx.try_recv().is_ok() {}
+
+    fs::write(real.join("1.js"), "1").expect("edit unsubscribed file");
+    assert!(
+      tokio::time::timeout(Duration::from_millis(300), agg_rx.recv())
+        .await
+        .is_err(),
+      "unsubscribed shared symlink file must not notify"
+    );
+
+    let kept_logical = to_str(&alias.join("0.js"));
+    fs::write(real.join("0.js"), "1").expect("edit kept file");
+    let mut got_kept = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline {
+      match tokio::time::timeout(Duration::from_millis(300), agg_rx.recv()).await {
+        Ok(Some(batch)) if batch.changed.contains(&kept_logical) => {
+          got_kept = true;
+          break;
+        }
+        Ok(Some(_)) => {}
+        Ok(None) | Err(_) => break,
+      }
+    }
+    assert!(
+      got_kept,
+      "kept subscriber must continue receiving changes after batch unsubscribe"
+    );
+
+    watcher
+      .watch(
+        (std::iter::empty(), std::iter::once(alias_files[0].clone())),
+        (std::iter::empty(), std::iter::empty()),
+        (std::iter::empty(), std::iter::empty()),
+        SystemTime::now(),
+        Box::new(TestAggregate(agg_tx)),
+        Box::new(RawNoop),
+      )
+      .await;
+    assert_eq!(
+      rspack_watcher::testing::watcher_counts(&watcher),
+      (0, (0, 0))
+    );
+
+    watcher.close().await.expect("close watcher");
+  }
 }

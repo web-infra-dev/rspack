@@ -7,24 +7,116 @@ use crate::{
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
 
+const SMALL_UNIQUE_LIMIT: usize = 16;
+
 pub(super) struct PresentAssociations {
   pub(super) dependencies: Vec<(InternedPath, FsEventKind)>,
   pub(super) raw: EventBatch,
 }
 
-pub(super) fn push_unique_event(
-  events: &mut Vec<(InternedPath, FsEventKind)>,
-  path: InternedPath,
-  kind: FsEventKind,
-) {
-  if !events.iter().any(|(existing, _)| existing == &path) {
-    events.push((path, kind));
+#[derive(Default)]
+pub(super) struct UniqueEvents {
+  items: Vec<(InternedPath, FsEventKind)>,
+  seen: Option<InternedPathSet>,
+}
+
+impl UniqueEvents {
+  pub(super) fn push(&mut self, path: InternedPath, kind: FsEventKind) {
+    if let Some(seen) = &mut self.seen {
+      if seen.insert(path.clone()) {
+        self.items.push((path, kind));
+      }
+      return;
+    }
+    if self.items.iter().any(|(existing, _)| existing == &path) {
+      return;
+    }
+    if self.items.len() >= SMALL_UNIQUE_LIMIT {
+      let mut seen: InternedPathSet = self.items.iter().map(|(p, _)| p.clone()).collect();
+      seen.insert(path.clone());
+      self.seen = Some(seen);
+    }
+    self.items.push((path, kind));
+  }
+
+  pub(super) fn retain_mut(&mut self, mut f: impl FnMut(&mut (InternedPath, FsEventKind)) -> bool) {
+    self.items.retain_mut(|item| f(item));
+    self.seen = None;
+  }
+
+  pub(super) fn any(&self, f: impl FnMut(&(InternedPath, FsEventKind)) -> bool) -> bool {
+    self.items.iter().any(f)
+  }
+
+  pub(super) fn is_empty(&self) -> bool {
+    self.items.is_empty()
+  }
+
+  pub(super) fn iter(&self) -> std::slice::Iter<'_, (InternedPath, FsEventKind)> {
+    self.items.iter()
+  }
+
+  pub(super) fn into_vec(self) -> Vec<(InternedPath, FsEventKind)> {
+    self.items
   }
 }
 
-pub(super) fn push_unique_raw(raw: &mut EventBatch, path: InternedPath, kind: FsEventKind) {
-  if !raw.iter().any(|existing| existing.path == path) {
-    raw.push(FsEvent { path, kind });
+#[derive(Default)]
+pub(super) struct UniqueRaw {
+  items: EventBatch,
+  seen: Option<InternedPathSet>,
+}
+
+impl UniqueRaw {
+  pub(super) fn push(&mut self, path: InternedPath, kind: FsEventKind) {
+    if let Some(seen) = &mut self.seen {
+      if seen.insert(path.clone()) {
+        self.items.push(FsEvent { path, kind });
+      }
+      return;
+    }
+    if self.items.iter().any(|existing| existing.path == path) {
+      return;
+    }
+    if self.items.len() >= SMALL_UNIQUE_LIMIT {
+      let mut seen: InternedPathSet = self.items.iter().map(|ev| ev.path.clone()).collect();
+      seen.insert(path.clone());
+      self.seen = Some(seen);
+    }
+    self.items.push(FsEvent { path, kind });
+  }
+
+  pub(super) fn is_empty(&self) -> bool {
+    self.items.is_empty()
+  }
+
+  pub(super) fn retain(&mut self, mut f: impl FnMut(&FsEvent) -> bool) {
+    self.items.retain(|ev| f(ev));
+    self.seen = None;
+  }
+
+  pub(super) fn into_vec(self) -> EventBatch {
+    self.items
+  }
+}
+
+pub(super) fn collect_scanned_discoveries(
+  manager: &WatcherManager,
+  scanned: Vec<ScannedEvent>,
+  recovered: &mut UniqueRaw,
+  extra_associated: &mut Vec<(InternedPath, FsEventKind)>,
+) {
+  for ev in scanned {
+    let norm = normalize_dir_path(&ev.path);
+    let is_dir = manager.directories.contains_key(&norm);
+    let assoc =
+      collect_present_associations(manager, &ev.path, &norm, is_dir, false, ev.kind, None);
+    if !assoc.dependencies.is_empty() {
+      for raw_ev in assoc.raw {
+        recovered.push(raw_ev.path, raw_ev.kind);
+      }
+      extra_associated.extend(assoc.dependencies);
+    }
   }
 }
 
@@ -39,8 +131,8 @@ pub(super) fn collect_present_associations(
   kind: FsEventKind,
   watch_event_time: Option<u64>,
 ) -> PresentAssociations {
-  let mut dependencies = Vec::new();
-  let mut raw = Vec::new();
+  let mut dependencies = UniqueEvents::default();
+  let mut raw = UniqueRaw::default();
   let effective_dir = is_dir || (is_symlink && os_dir_path(path).is_dir());
 
   if effective_dir && let Some(mut dw) = manager.directories.get_mut(norm) {
@@ -49,9 +141,9 @@ pub(super) fn collect_present_associations(
     }
     if dw.has_explicit_directory_sub() {
       for logical in dw.logical_directories() {
-        push_unique_event(&mut dependencies, logical, kind);
+        dependencies.push(logical, kind);
       }
-      push_unique_raw(&mut raw, path.clone(), kind);
+      raw.push(path.clone(), kind);
     }
   }
 
@@ -60,8 +152,8 @@ pub(super) fn collect_present_associations(
   {
     let include_file = !(effective_dir && !is_symlink);
     for logical in dw.file_or_missing_logical_paths(path, include_file, true) {
-      push_unique_event(&mut dependencies, logical.clone(), kind);
-      push_unique_raw(&mut raw, logical, kind);
+      dependencies.push(logical.clone(), kind);
+      raw.push(logical, kind);
     }
   }
 
@@ -79,7 +171,10 @@ pub(super) fn collect_present_associations(
     );
   }
 
-  PresentAssociations { dependencies, raw }
+  PresentAssociations {
+    dependencies: dependencies.into_vec(),
+    raw: raw.into_vec(),
+  }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -89,8 +184,8 @@ pub(super) fn collect_ancestor_association(
   source_path: &InternedPath,
   kind: FsEventKind,
   now: Option<u64>,
-  dependencies: &mut Vec<(InternedPath, FsEventKind)>,
-  mut raw: Option<&mut EventBatch>,
+  dependencies: &mut UniqueEvents,
+  mut raw: Option<&mut UniqueRaw>,
   mut missing_deps: Option<&mut InternedPathSet>,
 ) {
   if let Some(mut dw) = manager.directories.get_mut(ancestor) {
@@ -101,12 +196,12 @@ pub(super) fn collect_ancestor_association(
     }
     if dw.has_explicit_directory_sub() {
       for logical in dw.logical_directories() {
-        push_unique_event(dependencies, logical, kind);
+        dependencies.push(logical, kind);
       }
       if kind == FsEventKind::Change
         && let Some(raw) = raw.as_deref_mut()
       {
-        push_unique_raw(raw, source_path.clone(), kind);
+        raw.push(source_path.clone(), kind);
       }
     }
   }
@@ -117,30 +212,10 @@ pub(super) fn collect_ancestor_association(
       if let Some(deps) = missing_deps.as_deref_mut() {
         deps.insert(logical.clone());
       }
-      push_unique_event(dependencies, logical.clone(), kind);
+      dependencies.push(logical.clone(), kind);
       if let Some(raw) = raw.as_deref_mut() {
-        push_unique_raw(raw, logical, kind);
+        raw.push(logical, kind);
       }
-    }
-  }
-}
-
-pub(super) fn collect_scanned_discoveries(
-  manager: &WatcherManager,
-  scanned: Vec<ScannedEvent>,
-  recovered: &mut EventBatch,
-  extra_associated: &mut Vec<(InternedPath, FsEventKind)>,
-) {
-  for ev in scanned {
-    let norm = normalize_dir_path(&ev.path);
-    let is_dir = manager.directories.contains_key(&norm);
-    let assoc =
-      collect_present_associations(manager, &ev.path, &norm, is_dir, false, ev.kind, None);
-    if !assoc.dependencies.is_empty() {
-      for raw_ev in assoc.raw {
-        push_unique_raw(recovered, raw_ev.path, raw_ev.kind);
-      }
-      extra_associated.extend(assoc.dependencies);
     }
   }
 }
