@@ -95,39 +95,24 @@ impl ESMExportImportedSpecifierDependency {
   }
 
   // Because it is shared by multiply ESMExportImportedSpecifierDependency, so put it to `BuildInfo`
-  pub fn active_exports<'a>(
-    &self,
-    module_graph: &'a ModuleGraph,
-  ) -> rspack_core::FreezeReadGuard<'a, HashSet<Atom>> {
-    let build_info = module_graph
+  pub fn active_exports<'a>(&self, module_graph: &'a ModuleGraph) -> &'a HashSet<Atom> {
+    &module_graph
       .get_parent_module(&self.id)
       .and_then(|ident| module_graph.module_by_identifier(ident))
       .expect("should have mgm")
-      .build_info();
-    build_info.map(|info| &info.esm_named_exports)
+      .build_info()
+      .esm_named_exports
   }
 
   // Because it is shared by multiply ESMExportImportedSpecifierDependency, so put it to `BuildInfo`
   pub fn all_star_exports<'a>(
     &self,
     module_graph: &'a ModuleGraph,
-  ) -> Option<(
-    ModuleIdentifier,
-    rspack_core::FreezeReadGuard<'a, Vec<DependencyId>>,
-  )> {
+  ) -> Option<(ModuleIdentifier, &'a [DependencyId])> {
     let module = module_graph
       .get_parent_module(&self.id)
-      .and_then(|ident| module_graph.module_by_identifier(ident));
-
-    if let Some(module) = module {
-      let build_info = module.build_info();
-      Some((
-        module.identifier(),
-        build_info.map(|info| &info.all_star_exports),
-      ))
-    } else {
-      None
-    }
+      .and_then(|ident| module_graph.module_by_identifier(ident))?;
+    Some((module.identifier(), &module.build_info().all_star_exports))
   }
 
   pub fn get_ids<'a>(&'a self, mg: &'a ModuleGraph) -> &'a [Atom] {
@@ -496,7 +481,7 @@ impl ESMExportImportedSpecifierDependency {
             module_graph,
             exports_info_artifact,
             &module_identifier,
-            &all_star_exports,
+            all_star_exports,
             None,
           )
         },

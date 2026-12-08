@@ -412,11 +412,12 @@ impl ParserAndGenerator for AssetParserAndGenerator {
   }
 
   fn size(&self, module: &dyn Module, source_type: Option<&SourceType>) -> f64 {
-    let original_source_size = module.source().map_or(0, |source| source.size()) as f64;
+    let source = module.build_result().source.as_ref();
+    let original_source_size = source.map_or(0, |source| source.size()) as f64;
     match source_type.unwrap_or(&SourceType::Asset) {
       SourceType::Asset => original_source_size,
       SourceType::JavaScript | SourceType::AssetUrl => {
-        if module.source().is_none() {
+        if source.is_none() {
           return 0.0;
         }
 
@@ -522,7 +523,7 @@ impl ParserAndGenerator for AssetParserAndGenerator {
       .expect("should have asset build info in generate phase");
     let parsed_asset_config = &asset_build_info.data_url;
     let normal_module = module
-      .as_normal_module()
+      .downcast_ref::<NormalModule>()
       .expect("module should be a NormalModule in AssetParserAndGenerator");
     let module_generator_options = generate_context.module_generator_options;
 

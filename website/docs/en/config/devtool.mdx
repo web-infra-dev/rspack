@@ -32,7 +32,7 @@ export default {
 };
 ```
 
-`type` matches output filenames. Use `javascript` for `.js`, `.mjs`, and `.cjs`, `css` for `.css`, or `all` for both. To emit maps only for JavaScript, omit the CSS entry. Rspack applies entries in array order and skips entries with `use: false`. An empty array disables source maps. Eval-based values apply to JavaScript output.
+`type` matches output filenames. Use `javascript` for `.js`, `.mjs`, and `.cjs`, `css` for `.css`, or `all` for both. To emit maps only for JavaScript, omit the CSS entry. Entries are evaluated in order. For each asset type, the last applicable entry wins. Set `use: false` to disable maps for that type, or use an empty array to disable all maps. Eval-based values in an array apply only to JavaScript.
 
 ## Recommended configurations
 

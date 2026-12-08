@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use rspack_cacheable::{cacheable, with::AsMap};
-use rspack_collections::Identifiable;
 use rspack_error::Result;
 use rspack_hash::{HashFunction, RspackHasher, UnorderedHasher};
 use rspack_loader_runner::{
@@ -249,7 +248,7 @@ pub(crate) async fn before_normal_chain(
   let existing_dependencies = context.existing_dependencies();
   if context.additional_data().is_some()
     || !context.parse_meta.is_empty()
-    || !context.context.module.build_info().assets.is_empty()
+    || !context.context.module.build_info().assets.read().is_empty()
     || !context.context.module.build_info().extras.is_empty()
     || context.context.module.build_info().isolated_dts.is_some()
     || context.context.module.build_info().rsc.is_some()
@@ -316,7 +315,7 @@ pub(crate) async fn before_normal_chain(
       .record(CacheRecord::Reuse);
     context.add_dependencies(&entry.dependency_snapshot.dependencies);
     context.parse_meta = entry.parse_meta.clone();
-    let build_info = context.context.module.build_info_mut();
+    let build_info = context.context.module.build_result_mut().build_info_mut();
     build_info.isolated_dts = entry.isolated_dts.clone();
     build_info.rsc = entry.rsc.clone();
     context.__finish_with((content, source_map, None));
@@ -344,7 +343,7 @@ pub(crate) async fn after_normal_chain(
   if matches!(&context.context.options.cache, CacheOptions::Persistent(options) if options.readonly)
     || !context.cacheable
     || context.diagnostics.len() != state.diagnostics_len
-    || !context.context.module.build_info().assets.is_empty()
+    || !context.context.module.build_info().assets.read().is_empty()
     || !context.context.module.build_info().extras.is_empty()
     || context.additional_data().is_some()
   {

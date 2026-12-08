@@ -7,8 +7,9 @@ use napi::{
 use napi_derive::napi;
 use rspack_core::PathData;
 use rspack_plugin_devtool::{
-  Append, DevToolAssetType, EvalDevToolModulePluginOptions, ModuleFilenameTemplate,
-  ModuleFilenameTemplateFnCtx, SourceMapDevToolModuleOptionsPlugin,
+  Append, EvalDevToolModulePluginOptions, ModuleFilenameTemplate, ModuleFilenameTemplateFnCtx,
+  SourceMapDevToolModuleOptionsPlugin, SourceMapDevToolModuleOptionsPluginOptions,
+  SourceMapModuleFilter,
 };
 
 use crate::{
@@ -126,26 +127,35 @@ pub struct SourceMapDevToolPluginOptions {
   pub exclude: Option<RawAssetConditions>,
   pub debug_ids: Option<bool>,
   #[napi(skip_typescript)]
-  pub devtool_asset_type: Option<String>,
+  pub module_filter: Option<RawSourceMapModuleFilter>,
+}
+
+#[napi(string_enum, skip_typescript)]
+pub enum RawSourceMapModuleFilter {
+  #[napi(value = "non-css")]
+  NonCss,
+  #[napi(value = "css")]
+  Css,
 }
 
 impl SourceMapDevToolPluginOptions {
-  pub fn into_options_with_module_plugin(
+  pub fn into_module_plugin_and_options(
     self,
   ) -> (
     SourceMapDevToolModuleOptionsPlugin,
     rspack_plugin_devtool::SourceMapDevToolPluginOptions,
   ) {
-    let asset_type = match self.devtool_asset_type.as_deref() {
-      Some("javascript") => Some(DevToolAssetType::JavaScript),
-      Some("css") => Some(DevToolAssetType::Css),
-      _ => None,
+    let module_filter = match self.module_filter {
+      Some(RawSourceMapModuleFilter::NonCss) => SourceMapModuleFilter::NonCss,
+      Some(RawSourceMapModuleFilter::Css) => SourceMapModuleFilter::Css,
+      None => SourceMapModuleFilter::All,
     };
     let options: rspack_plugin_devtool::SourceMapDevToolPluginOptions = self.into();
-    let module_options_plugin = SourceMapDevToolModuleOptionsPlugin::new_with_asset_type(
-      options.module_source_map_kind(),
-      asset_type,
-    );
+    let module_options_plugin =
+      SourceMapDevToolModuleOptionsPlugin::new(SourceMapDevToolModuleOptionsPluginOptions {
+        source_map_kind: options.module_source_map_kind(),
+        module_filter,
+      });
     (module_options_plugin, options)
   }
 }

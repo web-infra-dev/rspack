@@ -5,7 +5,7 @@ use std::sync::Arc;
 use rspack_core::{
   BoxDependency, ConstDependency, Context, ContextDependency, ContextMode, ContextModulePattern,
   ContextOptions, DependencyCategory, DependencyRange, DependencyType, ImportMetaKnownProperties,
-  ModuleType, ReferencedSpecifier, RuntimeGlobals, RuntimeRequirementsDependency, get_context,
+  ModuleType, ReferencedSpecifier, RuntimeGlobals, RuntimeRequirementsDependency,
 };
 use rspack_error::{Diagnostic, Severity};
 use rspack_intern::AtomRef;
@@ -1469,8 +1469,6 @@ fn create_commonjs_require_context_dependency(
     pattern: context_reg_exp(&result.reg, "", None, parser).into(),
     category: DependencyCategory::CommonJS,
     request,
-    context: get_context(parser.resource_data).to_string(),
-    compiler_context: parser.compiler_options.context.clone(),
     replaces: result.replaces,
     start: span.real_lo(),
     end: span.real_hi(),
@@ -1518,8 +1516,6 @@ fn create_require_resolve_context_dependency(
     pattern: context_reg_exp(&result.reg, "", None, parser).into(),
     category: DependencyCategory::CommonJS,
     request,
-    context: get_context(parser.resource_data).to_string(),
-    compiler_context: parser.compiler_options.context.clone(),
     replaces: result.replaces,
     start,
     end,
@@ -2004,8 +2000,6 @@ impl CommonJsImportsParserPlugin {
         recursive: true,
         pattern: ContextModulePattern::None,
         request: ".".to_string(),
-        context: get_context(parser.resource_data).to_string(),
-        compiler_context: parser.compiler_options.context.clone(),
         start,
         end,
         ..Default::default()

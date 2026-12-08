@@ -905,11 +905,22 @@ export type RuleSetLoaderWithOptions = {
    * with `parallel` are scheduled across multiple threads, reducing pressure on the main thread and improving
    * overall build performance.
    * - When set to `true`, the loader runs in a worker. Rspack automatically selects an appropriate number of
-   * worker threads.
-   * - When set to `{ maxWorkers }`, you can explicitly define the maximum number of workers to use.
+   * worker threads (configurable via `rspack.setGlobalOptions({ workerPool: { maxWorkers } })` or the
+   * `RSPACK_LOADER_WORKER_THREADS` environment variable).
+   * - When set to `{ maxWorkers }` (deprecated), Rspack emits a deprecation warning and applies `maxWorkers`
+   * globally to the shared worker pool; use `parallel: true` and configure
+   * `rspack.setGlobalOptions({ workerPool: { maxWorkers } })` instead (`RSPACK_LOADER_WORKER_THREADS` also
+   * remains supported as an environment variable fallback).
    * - When set to `false` or omitted, the loader runs on the main thread.
    */
-  parallel?: boolean | { maxWorkers?: number };
+  parallel?:
+    | boolean
+    | {
+        /**
+         * @deprecated Use `parallel: true` and configure `rspack.setGlobalOptions({ workerPool: { maxWorkers } })` instead. The `RSPACK_LOADER_WORKER_THREADS` environment variable also remains supported as a fallback.
+         */
+        maxWorkers?: number;
+      };
 
   /**
    * Cache this loader in `experiments.newCache`.
@@ -1180,13 +1191,17 @@ export type CssModuleParserOptions = {
   container?: boolean;
 
   /**
-   * Enable/disable renaming of custom identifiers.
+   * Enable/disable renaming of [`<custom-ident>`](https://www.w3.org/TR/css-values-4/#custom-idents)
+   * identifiers, for example `@counter-style` and `view-transition-name`.
+   * `animation`, `container`, and `grid` are controlled by separate options.
    * @default true
    */
   customIdents?: boolean;
 
   /**
-   * Enable/disable renaming of dashed identifiers, e.g. custom properties.
+   * Enable/disable renaming of [`<dashed-ident>`](https://www.w3.org/TR/css-values-4/#dashed-idents)
+   * identifiers, for example CSS custom properties (`--*`), `@property`, and `@font-palette-values`.
+   * `function` is controlled by a separate option.
    * @default true
    */
   dashedIdents?: boolean;

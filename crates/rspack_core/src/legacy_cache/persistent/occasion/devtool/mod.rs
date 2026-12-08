@@ -63,9 +63,15 @@ impl CacheKey {
   }
 }
 
+#[derive(Debug)]
+struct CachedAsset {
+  entry: Option<CachedSourceMapDevToolPluginEntry>,
+  used: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct SourceMapDevToolPluginCache {
-  entries: FxHashMap<CacheKey, Option<CachedSourceMapDevToolPluginEntry>>,
+  entries: FxHashMap<CacheKey, CachedAsset>,
   pending_writes: Vec<CacheKey>,
   pending_removes: Vec<CacheKey>,
 }
@@ -89,11 +95,10 @@ impl SourceMapDevToolPluginCache {
   )> {
     let cache_key = Self::cache_key(filename, asset)?;
 
-    self
-      .entries
-      .get_mut(&cache_key)
-      .and_then(Option::take)?
-      .restore(asset, detach_source)
+    let cached = self.entries.get_mut(&cache_key)?;
+    let restored = cached.entry.take()?.restore(asset, detach_source);
+    cached.used = restored.is_some();
+    restored
   }
 
   pub fn store<'a>(
@@ -107,19 +112,6 @@ impl SourceMapDevToolPluginCache {
       ),
     >,
   ) {
-    self.pending_writes.clear();
-    self.pending_removes.clear();
-
-    let pending_removes = &mut self.pending_removes;
-    self.entries.retain(|key, entry| {
-      if entry.is_some() {
-        pending_removes.push(key.clone());
-        false
-      } else {
-        true
-      }
-    });
-
     for item in items {
       let Some((cache_key, cache_entry)) = Self::cache_entry(item) else {
         continue;
@@ -127,25 +119,40 @@ impl SourceMapDevToolPluginCache {
 
       match self.entries.entry(cache_key) {
         std::collections::hash_map::Entry::Occupied(mut occupied) => {
-          occupied.insert(Some(cache_entry));
+          if !occupied.get().used {
+            self.pending_writes.push(occupied.key().clone());
+          }
+          occupied.insert(CachedAsset {
+            entry: Some(cache_entry),
+            used: true,
+          });
         }
         std::collections::hash_map::Entry::Vacant(vacant) => {
-          let cache_key = vacant.key().clone();
-          vacant.insert(Some(cache_entry));
-          self.pending_writes.push(cache_key);
+          self.pending_writes.push(vacant.key().clone());
+          vacant.insert(CachedAsset {
+            entry: Some(cache_entry),
+            used: true,
+          });
         }
       }
     }
+  }
 
-    let pending_removes = &mut self.pending_removes;
-    self.entries.retain(|key, entry| {
-      if entry.is_none() {
-        pending_removes.push(key.clone());
-        false
-      } else {
-        true
+  pub fn finish_compilation(&mut self) {
+    // Multiple source map plugins can record disjoint sets of assets.
+    // Wait for all of them before evicting entries unused by this compilation.
+    self.entries.retain(|key, cached| {
+      if std::mem::take(&mut cached.used) && cached.entry.is_some() {
+        return true;
       }
+      self.pending_removes.push(key.clone());
+      false
     });
+  }
+
+  pub fn clear_pending_changes(&mut self) {
+    self.pending_writes.clear();
+    self.pending_removes.clear();
   }
 
   fn cache_entry(
@@ -209,7 +216,7 @@ impl Occasion for SourceMapDevToolPluginOccasion {
             return None;
           }
         };
-        let entry = cache_item.entries.get(key)?.as_ref()?;
+        let entry = cache_item.entries.get(key)?.entry.as_ref()?;
         let storage_entry = Entry {
           append: entry.asset_append().to_vec(),
           source_map: entry
@@ -241,7 +248,7 @@ impl Occasion for SourceMapDevToolPluginOccasion {
   #[tracing::instrument(name = "Cache::Occasion::SourceMap::recovery", skip_all)]
   async fn recovery(&self, storage: &dyn Storage) -> Result<SourceMapDevToolPluginCache> {
     let items = storage.load(SCOPE).await?;
-    let entries = items
+    let entries: FxHashMap<CacheKey, CachedAsset> = items
       .into_par_iter()
       .filter_map(|(key, value)| {
         let key = match self.codec.decode::<CacheKey>(&key) {
@@ -254,12 +261,15 @@ impl Occasion for SourceMapDevToolPluginOccasion {
         match self.codec.decode::<Entry>(&value) {
           Ok(entry) => Some((
             key,
-            Some(CachedSourceMapDevToolPluginEntry::from_parts(
-              entry.append,
-              entry
-                .source_map
-                .map(|source_map| (source_map.filename, source_map.source)),
-            )),
+            CachedAsset {
+              entry: Some(CachedSourceMapDevToolPluginEntry::from_parts(
+                entry.append,
+                entry
+                  .source_map
+                  .map(|source_map| (source_map.filename, source_map.source)),
+              )),
+              used: false,
+            },
           )),
           Err(err) => {
             tracing::warn!("source map persistent cache decode failed: {:?}", err);
@@ -267,7 +277,7 @@ impl Occasion for SourceMapDevToolPluginOccasion {
           }
         }
       })
-      .collect::<FxHashMap<CacheKey, Option<CachedSourceMapDevToolPluginEntry>>>();
+      .collect();
 
     tracing::debug!(
       "recovered {} source map persistent cache entries",

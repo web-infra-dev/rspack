@@ -4,7 +4,7 @@ use either::Either;
 use rspack_core::{
   BoxDependency, BuildMetaDefaultObject, ContextDependency, ContextMode, ContextOptions,
   Dependency, DependencyCategory, DependencyCodeGenerationRef, RuntimeGlobals,
-  RuntimeRequirementsDependency, get_context,
+  RuntimeRequirementsDependency,
 };
 use rspack_intern::Atom;
 use rspack_util::{SpanExt, swc::AstSubRangeExt};
@@ -242,8 +242,6 @@ impl AMDDefineDependencyParserPlugin {
       pattern: context_reg_exp(&result.reg, "", Some(call_span.into()), parser).into(),
       category: DependencyCategory::Amd,
       request,
-      context: get_context(parser.resource_data).to_string(),
-      compiler_context: parser.compiler_options.context.clone(),
       replaces: result.replaces,
       start: call_span.real_lo(),
       end: call_span.real_hi(),

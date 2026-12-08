@@ -7,6 +7,8 @@ use crate::{module_bridge::ModuleKind, symbols};
 pub struct JsHelpers<'env> {
   #[napi(ts_type = "(kind: ModuleKind) => Module")]
   pub create_module: Function<'env>,
+  #[napi(ts_type = "(read: { (): string[]; (key: string): unknown }) => object")]
+  pub create_description_file_data: Function<'env>,
   #[napi(ts_type = "<T>(source: ReadonlyArray<T>, target: T[], commands: Uint32Array) => void")]
   pub apply_indexed_array_updates: Function<'env>,
   #[napi(ts_type = "<T>(array: T[], removedIndices: Uint32Array) => void")]
@@ -17,6 +19,7 @@ pub struct JsHelpers<'env> {
 /// and release native borrows before invoking these synchronous helpers.
 pub(crate) struct JsHelperRefs {
   create_module: WeakRef,
+  create_description_file_data: WeakRef,
   apply_indexed_array_updates: WeakRef,
   swap_remove_array_elements: WeakRef,
 }
@@ -29,6 +32,10 @@ impl JsHelperRefs {
   ) -> napi::Result<Self> {
     let references = Self {
       create_module: WeakRef::new(env.raw(), &mut helpers.create_module.coerce_to_object()?)?,
+      create_description_file_data: WeakRef::new(
+        env.raw(),
+        &mut helpers.create_description_file_data.coerce_to_object()?,
+      )?,
       apply_indexed_array_updates: WeakRef::new(
         env.raw(),
         &mut helpers.apply_indexed_array_updates.coerce_to_object()?,
@@ -58,6 +65,20 @@ impl JsHelperRefs {
       )?
     };
     function.call((kind,).into())
+  }
+
+  pub(crate) fn create_description_file_data<'env>(
+    &self,
+    env: &'env Env,
+    read: Function<'_, Option<String>, napi::sys::napi_value>,
+  ) -> napi::Result<Object<'env>> {
+    let function = unsafe {
+      Function::<_, Object>::from_napi_value(
+        env.raw(),
+        ToNapiValue::to_napi_value(env.raw(), &self.create_description_file_data)?,
+      )?
+    };
+    function.call(read)
   }
 
   pub(crate) fn swap_remove_array_elements(

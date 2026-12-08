@@ -37,6 +37,10 @@ impl Engine for SimdBase64 {
     STANDARD.internal_decode(input, output, estimate)
   }
 
+  fn padding(&self) -> base64::alphabet::Symbol {
+    STANDARD.padding()
+  }
+
   fn config(&self) -> &Self::Config {
     STANDARD.config()
   }

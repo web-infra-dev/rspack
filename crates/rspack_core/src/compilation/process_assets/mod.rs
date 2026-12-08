@@ -21,6 +21,9 @@ impl PassExt for ProcessAssetsPass {
   }
 
   async fn after_pass(&self, compilation: &mut Compilation, cache: &mut dyn Cache) -> Result<()> {
+    if let Some(source_map_cache) = &mut compilation.source_map_dev_tool_plugin_cache {
+      source_map_cache.finish_compilation();
+    }
     cache.after_process_assets(compilation).await;
     Ok(())
   }

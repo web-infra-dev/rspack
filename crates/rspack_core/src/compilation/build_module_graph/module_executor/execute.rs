@@ -12,8 +12,8 @@ use super::context::{ExecutorTaskContext, ImportModuleMeta};
 use crate::{
   Chunk, ChunkGraph, ChunkKind, ChunkUkey, CodeGenerationDataAssetInfo, CodeGenerationDataFilename,
   CodeGenerationResult, CodeGenerationResultBuilder, Compilation, CompilationAsset,
-  CompilationAssets, EntryOptions, Entrypoint, ModuleCodeGenerationContext, ModuleType, PublicPath,
-  RuntimeSpec, SourceType,
+  CompilationAssets, DependenciesBlock, EntryOptions, Entrypoint, ModuleCodeGenerationContext,
+  ModuleType, NormalModule, PublicPath, RuntimeSpec, SourceType,
   compilation::{
     code_generation::code_generation,
     create_module_hashes::create_module_hashes,
@@ -253,13 +253,13 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
       if !build_info.cacheable {
         execute_result.cacheable = false;
       }
-      for (name, asset) in build_info.assets.as_ref() {
+      for (name, asset) in build_info.assets.read().iter() {
         assets.insert(name.clone(), asset.clone());
       }
       if !has_error
         && make_failed_module.contains(&m)
         && module
-          .as_normal_module()
+          .downcast_ref::<NormalModule>()
           .is_none_or(|module| module.error().is_some())
       {
         let diagnostics = module

@@ -257,10 +257,9 @@ impl NormalModuleFactory {
       }
     }
 
-    let resource = unresolved_resource.to_owned();
     let resource_data = if !scheme.is_none() {
       // resource with scheme
-      let mut resource_data = UniqueArc::new(ResourceData::from(resource));
+      let mut resource_data = UniqueArc::new(ResourceData::from(unresolved_resource.to_owned()));
       plugin_driver
         .normal_module_factory_hooks
         .resolve_for_scheme
@@ -270,7 +269,7 @@ impl NormalModuleFactory {
     } else if !context_scheme.is_none()
       // resource within scheme
       && let Some(resource_data) = {
-        let mut resource_data = UniqueArc::new(ResourceData::from(resource.clone()));
+        let mut resource_data = UniqueArc::new(ResourceData::from(unresolved_resource.to_owned()));
         let handled = plugin_driver
           .normal_module_factory_hooks
           .resolve_in_scheme
@@ -283,8 +282,8 @@ impl NormalModuleFactory {
       resource_data
     } else {
       // resource without scheme and without path
-      if resource.is_empty() || resource.starts_with(QUESTION_MARK) {
-        UniqueArc::new(ResourceData::from(resource))
+      if unresolved_resource.is_empty() || unresolved_resource.starts_with(QUESTION_MARK) {
+        UniqueArc::new(ResourceData::from(unresolved_resource.to_owned()))
       } else {
         // resource without scheme and with path
         let resolve_args = ResolveArgs {
@@ -295,7 +294,7 @@ impl NormalModuleFactory {
           } else {
             data.context.clone()
           },
-          specifier: &resource,
+          specifier: unresolved_resource,
           dependency_type: &dependency_type,
           dependency_category: &dependency_category,
           span: dependency_range,
@@ -315,7 +314,7 @@ impl NormalModuleFactory {
         match resource_data {
           Ok(ResolveResult::Resource(resource)) => UniqueArc::new(resource.into()),
           Ok(ResolveResult::Ignored) => {
-            let ident = format!("{}/{}", data.context, resource);
+            let ident = format!("{}/{unresolved_resource}", data.context);
 
             let raw_module = if matches!(
               dependency_type,
@@ -514,15 +513,18 @@ module.exports = "data:,";
       all_loaders
     };
 
-    let request = if !resolved_loaders.is_empty() {
-      let s = resolved_loaders
-        .iter()
-        .map(|i| i.loader.identifier().as_str())
-        .collect::<Vec<_>>()
-        .join("!");
-      format!("{s}!{}", resource_data.resource())
-    } else {
-      resource_data.resource().to_owned()
+    let resource = resource_data.resource();
+    let request = match resolved_loaders.as_slice() {
+      [] => resource.to_owned(),
+      [loader] => [loader.loader.request().as_ref(), "!", resource].concat(),
+      loaders => {
+        let s = loaders
+          .iter()
+          .map(|i| i.loader.request())
+          .collect::<Vec<_>>()
+          .join("!");
+        format!("{s}!{resource}")
+      }
     };
     let has_metadata = resolved_loaders
       .iter()
@@ -733,11 +735,11 @@ fn stringify_resolved_loaders_and_resource<'a>(
   if !loaders.is_empty() {
     let mut s = String::new();
     for resolved in loaders {
-      let identifier = resolved.loader.identifier();
-      if let Some((_type, ident)) = identifier.split_once('|') {
+      let request = resolved.loader.request();
+      if let Some((_type, ident)) = request.split_once('|') {
         s.push_str(ident);
       } else {
-        s.push_str(identifier.as_str());
+        s.push_str(&request);
       }
       s.push('!');
     }

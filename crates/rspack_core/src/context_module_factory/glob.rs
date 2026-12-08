@@ -275,34 +275,31 @@ pub(super) struct ContextModuleGlobMatcher<'a> {
 impl<'a> ContextModuleGlobMatcher<'a> {
   pub(super) fn new(options: &'a ContextModuleOptions) -> Option<Self> {
     let context_options = &options.context_options;
+    let glob = context_options.glob.as_deref()?;
     let patterns = context_options
       .pattern
       .glob_patterns()?
       .iter()
       .map(|pattern| parse_context_module_glob_pattern(pattern))
       .collect::<Vec<_>>();
-    let positive_pattern_bases = if context_options.glob_case_sensitive {
+    let positive_pattern_bases = if glob.case_sensitive {
       Vec::new()
     } else {
       patterns
         .iter()
         .filter(|pattern| !pattern.negative)
         .map(|pattern| {
-          absolute_context_module_glob_pattern_base(
-            pattern,
-            &context_options.context,
-            &context_options.compiler_context,
-          )
+          absolute_context_module_glob_pattern_base(pattern, &glob.context, &glob.compiler_context)
         })
         .collect()
     };
     Some(Self {
       patterns,
       positive_pattern_bases,
-      context: &context_options.context,
-      compiler_context: &context_options.compiler_context,
-      exhaustive: context_options.glob_exhaustive,
-      case_sensitive: context_options.glob_case_sensitive,
+      context: &glob.context,
+      compiler_context: &glob.compiler_context,
+      exhaustive: glob.exhaustive,
+      case_sensitive: glob.case_sensitive,
     })
   }
 

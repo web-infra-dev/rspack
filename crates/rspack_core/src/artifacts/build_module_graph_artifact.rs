@@ -161,7 +161,6 @@ impl BuildModuleGraphArtifact {
     self
       .build_dependencies
       .remove_module_files(*module_identifier, &build_info.dependencies.build);
-    drop(build_info);
     self.make_failed_module.remove(module_identifier);
 
     // clean incoming & all_dependencies(outgoing) factorize info

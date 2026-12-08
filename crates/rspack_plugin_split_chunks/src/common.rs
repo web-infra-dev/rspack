@@ -264,15 +264,16 @@ pub fn get_module_sizes<T: ParallelIterator<Item = ModuleIdentifier>>(
       let module = module_graph
         .module_by_identifier(&module)
         .expect("should have module");
-      let sizes = module
-        .source_types(module_graph)
-        .iter()
-        .map(|ty| (*ty, module.size(Some(ty))))
-        .collect::<FxHashMap<_, _>>();
-      (
-        module.identifier(),
-        ModuleSourceSizes(sizes.into_iter().collect()),
-      )
+      let sizes = match module.source_types(module_graph) {
+        [ty] => SmallVec::from_buf([(*ty, module.size(Some(ty)))]),
+        types => types
+          .iter()
+          .map(|ty| (*ty, module.size(Some(ty))))
+          .collect::<FxHashMap<_, _>>()
+          .into_iter()
+          .collect(),
+      };
+      (module.identifier(), ModuleSourceSizes(sizes))
     })
     .collect::<IdentifierMap<_>>()
 }

@@ -391,6 +391,24 @@ impl DescriptionData {
     self.json.to_inner()
   }
 
+  pub fn is_object(&self) -> bool {
+    match &self.json {
+      DescriptionJson::Package(package) => package.is_object(),
+      DescriptionJson::Owned(json) => json.is_object(),
+    }
+  }
+
+  pub fn keys(&self) -> Vec<&str> {
+    match &self.json {
+      DescriptionJson::Package(package) => package.keys(),
+      DescriptionJson::Owned(json) => json
+        .as_object()
+        .into_iter()
+        .flat_map(|object| object.keys().map(String::as_str))
+        .collect(),
+    }
+  }
+
   /// Reads only the requested property, leaving unrelated fields unmaterialized.
   pub fn get<'a>(
     &self,

@@ -32,7 +32,7 @@ export default {
 };
 ```
 
-`type` 匹配输出文件名。`javascript` 匹配 `.js`、`.mjs` 和 `.cjs`，`css` 匹配 `.css`，`all` 匹配这两类文件。仅为 JavaScript 生成 map 时，省略 CSS 条目即可。Rspack 按数组顺序应用配置，跳过 `use: false` 的条目。空数组禁用 source map。基于 eval 的选项作用于 JavaScript 输出。
+`type` 匹配输出文件名。`javascript` 匹配 `.js`、`.mjs` 和 `.cjs`，`css` 匹配 `.css`，`all` 匹配这两类文件。仅为 JavaScript 生成 map 时，省略 CSS 条目即可。Rspack 按数组顺序处理条目，每种资源类型采用最后一条适用的配置。设置 `use: false` 可禁用该类型的 map，空数组可禁用所有 map。数组中基于 eval 的配置只作用于 JavaScript。
 
 ## 推荐配置
 

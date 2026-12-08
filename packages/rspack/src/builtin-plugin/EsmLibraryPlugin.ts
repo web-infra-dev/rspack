@@ -6,15 +6,16 @@ import type {
   RspackOptionsNormalized,
 } from '../config';
 import WebpackError from '../lib/WebpackError';
+import { isEvalDevtool, resolveDevtoolByAssetType } from '../config/devtool';
 import type { Logger } from '../logging/Logger';
 import { RemoveDuplicateModulesPlugin } from './RemoveDuplicateModulesPlugin';
 import { toRawSplitChunksOptions } from './SplitChunksPlugin';
 
-function getFallbackDevtool(devtool: DevToolValue): DevToolValue {
+function getModernModuleDevtool(devtool: DevToolValue): DevToolValue {
   if (devtool === 'eval') {
     return false;
   }
-  return devtool && devtool.startsWith('eval-')
+  return devtool && isEvalDevtool(devtool)
     ? (devtool.slice('eval-'.length) as DevToolValue)
     : devtool;
 }
@@ -42,18 +43,16 @@ export function applyLimits(options: RspackOptionsNormalized, logger?: Logger) {
   if (logger) {
     const previousDevtool = options.devtool;
     if (Array.isArray(previousDevtool)) {
-      const fallbackDevtool = previousDevtool.map((entry) => {
-        const use =
-          entry.type === 'css' ? entry.use : getFallbackDevtool(entry.use);
-        return use === entry.use ? entry : { ...entry, use };
-      });
-      if (
-        fallbackDevtool.some((entry, index) => entry !== previousDevtool[index])
-      ) {
-        options.devtool = fallbackDevtool;
+      const { javascript, css } = resolveDevtoolByAssetType(previousDevtool);
+      const fallback = getModernModuleDevtool(javascript);
+      if (fallback !== javascript) {
+        options.devtool = [
+          { type: 'javascript', use: fallback },
+          { type: 'css', use: css },
+        ];
       }
     } else if (typeof previousDevtool === 'string') {
-      options.devtool = getFallbackDevtool(previousDevtool);
+      options.devtool = getModernModuleDevtool(previousDevtool);
     }
 
     if (options.devtool !== previousDevtool) {

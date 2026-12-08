@@ -6,7 +6,8 @@ use rspack_sources::BoxSource;
 use super::{TaskContext, add::AddTask};
 use crate::{
   BuildContext, Context, DependencyRef, FactorizeInfo, ImportPhase, ModuleFactory,
-  ModuleFactoryCreateData, ModuleFactoryResult, ModuleIdentifier, ModuleLayer, Resolve,
+  ModuleFactoryCreateData, ModuleFactoryResult, ModuleIdentifier, ModuleLayer, NormalModule,
+  Resolve,
   dependency::DependencyType,
   module_graph::ModuleGraphModule,
   utils::task_loop::{Task, TaskResult, TaskType},
@@ -186,7 +187,7 @@ fn skip_side_effect_free_esm_import_side_effect_dependencies(
   module: &crate::BoxModule,
   dependencies: &[DependencyRef],
 ) -> bool {
-  module.as_normal_module().is_some()
+  module.is::<NormalModule>()
     && module.factory_meta().and_then(|meta| meta.side_effect_free) == Some(true)
     && dependencies.iter().all(|dep| {
       dep.dependency_type() == &DependencyType::EsmImport

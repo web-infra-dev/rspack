@@ -3,8 +3,9 @@ import type { DevTool } from '@rspack/core';
 
 const cases: {
   devtool: DevTool;
-  js: boolean | 'eval';
+  js: boolean | 'cheap' | 'eval';
   css: boolean | 'inline';
+  modernModule?: boolean;
 }[] = [
   {
     devtool: [{ type: 'javascript', use: 'source-map' }],
@@ -36,24 +37,81 @@ const cases: {
     css: true,
   },
   { devtool: [{ type: 'all', use: 'source-map' }], js: true, css: true },
+  {
+    devtool: [
+      { type: 'all', use: 'source-map' },
+      { type: 'javascript', use: false },
+    ],
+    js: false,
+    css: true,
+  },
+  {
+    devtool: [
+      { type: 'all', use: 'source-map' },
+      { type: 'css', use: 'inline-nosources-cheap-source-map' },
+      { type: 'css', use: 'inline-nosources-cheap-source-map' },
+    ],
+    js: true,
+    css: 'inline',
+  },
+  {
+    devtool: [
+      { type: 'javascript', use: 'eval-source-map' },
+      { type: 'all', use: 'source-map' },
+    ],
+    js: true,
+    css: true,
+  },
+  {
+    devtool: [
+      { type: 'css', use: 'source-map' },
+      { type: 'css', use: 'eval' },
+      { type: 'all', use: 'eval-source-map' },
+    ],
+    js: 'eval',
+    css: true,
+  },
+  {
+    devtool: [{ type: 'all', use: 'eval-source-map' }],
+    js: true,
+    css: false,
+    modernModule: true,
+  },
+  {
+    devtool: [{ type: 'javascript', use: 'cheap-source-map' }],
+    js: 'cheap',
+    css: false,
+  },
   { devtool: [], js: false, css: false },
 ];
 
 export default defineConfig(
-  cases.map(({ devtool, js, css }, index) => {
-    const jsFile = `bundle${index}.js`;
+  cases.map(({ devtool, js, css, modernModule }, index) => {
+    const jsFile = `bundle${index}.${modernModule ? 'mjs' : 'js'}`;
     const cssFile = `bundle${index}.css`;
     return {
       mode: 'development',
       target: 'web',
       devtool,
-      output: { cssFilename: cssFile },
+      output: {
+        filename: jsFile,
+        module: modernModule,
+        cssFilename: cssFile,
+        library: modernModule ? { type: 'modern-module' } : undefined,
+      },
+      optimization: modernModule ? { runtimeChunk: false } : undefined,
+      ignoreWarnings: modernModule
+        ? [/is not supported with .library.type: "modern-module"./]
+        : undefined,
       module: {
         rules: [
           {
             test: /index\.js$/,
             loader: './check-source-map-loader.js',
-            options: { sourceMap: Boolean(js) },
+            options: {
+              sourceMap: js === true || js === 'eval',
+              emitAuxiliaryAsset: true,
+            },
           },
           {
             test: /\.css$/,
@@ -67,12 +125,20 @@ export default defineConfig(
         definePlugin((compiler) => {
           compiler.hooks.afterEmit.tap('CheckDevtool', (compilation) => {
             expect(Boolean(compilation.getAsset(`${jsFile}.map`))).toBe(
-              js === true,
+              js === true || js === 'cheap',
             );
             expect(Boolean(compilation.getAsset(`${cssFile}.map`))).toBe(
               css === true,
             );
 
+            const auxiliaryAsset = compilation.getAsset(
+              'loader-output.txt?name=.js',
+            )!;
+            expect(auxiliaryAsset.source.source().toString()).toBe(
+              'loader output',
+            );
+            expect(auxiliaryAsset.info.related?.sourceMap).toBeUndefined();
+            expect(Boolean(auxiliaryAsset.source.map())).toBe(Boolean(js));
             const jsSource = compilation.getAsset(jsFile)!.source.source();
             const cssSource = compilation.getAsset(cssFile)!.source.source();
             expect(String(jsSource).includes('sourceMappingURL=')).toBe(
@@ -81,10 +147,11 @@ export default defineConfig(
             expect(String(cssSource).includes('sourceMappingURL=')).toBe(
               Boolean(css),
             );
-            if (js === 'eval') {
-              expect(String(jsSource)).toContain('eval(');
-            }
+            expect(String(jsSource).includes('eval(')).toBe(js === 'eval');
             if (css === 'inline') {
+              expect(
+                String(cssSource).match(/sourceMappingURL=/g),
+              ).toHaveLength(1);
               const encodedMap = String(cssSource).match(
                 /sourceMappingURL=data:application\/json[^,]*,([^*]+)\*\//,
               )![1];
