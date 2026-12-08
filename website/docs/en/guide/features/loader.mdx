@@ -194,7 +194,7 @@ When multiple loaders within the same rule have `parallel` enabled, Rspack execu
 
 For more details, see [rules[].use.parallel](/config/module-rules#rulesuseparallel).
 
-## Loader cache
+## Cache \{#loader-cache}
 
 Rspack supports caching the transform results of individual loaders. To enable loader caching, set [`cache: true`](/config/module-rules#rulesusecache) on a loader in `module.rules[].use`, along with the top-level [`cache`](/config/cache) and the `loader` stage of [`experiments.newCache`](/config/experiments#experimentsnewcache) (enabled by default when `experiments.newCache: true`):
 
