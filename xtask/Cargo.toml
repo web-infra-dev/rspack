@@ -8,7 +8,7 @@ license.workspace       = true
 name                    = "xtask"
 publish                 = false
 repository.workspace    = true
-version                 = "0.103.6"
+version                 = "0.103.7"
 
 [dependencies]
 anyhow     = { workspace = true }
