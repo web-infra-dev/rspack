@@ -205,11 +205,7 @@ Rspack 支持缓存单个 loader 的转换结果。要启用 loader 缓存，请
 - **配置变更**：Rspack CLI 会将配置文件加入 `cache.buildDependencies`，因此即使只修改 `output.filename` 这类无关选项，也会使持久化缓存失效。
 - **多 compiler 构建（如 SSR）**：SSR 场景下不同 compiler 实例的配置不同（例如 `target` 不同），即使使用同一个缓存存储目录，也无法互相复用持久化缓存。
 
-建议优先为转换开销较大的 loader（如 `babel-loader`、`less-loader` 或 `sass-loader`）开启 `cache: true`。
-
-对于自带缓存的 loader（如 `babel-loader` 的 `cacheDirectory`），建议关闭其内置缓存，改用 Rspack 的 loader 缓存以获得更好的性能，并避免重复缓存。
-
-使用内存缓存时，同一进程内的多个 compiler 可以共享 loader 转换结果。对于持久化缓存，当 [`cache.storage.directory`](/config/cache#storagedirectory) 和 [`cache.version`](/config/cache#version) 一致，同一进程内的多个 compiler 可以共享，后续构建也可以复用这些结果。例如，以下这个 SSR 场景：
+使用内存缓存（`cache.type = 'memory'`）时，同一进程内的多个 compiler 可以共享 loader 转换结果。对于持久化缓存，当 [`cache.storage.directory`](/config/cache#storagedirectory) 和 [`cache.version`](/config/cache#version) 一致，同一进程内的多个 compiler 可以共享，后续构建也可以复用这些结果。例如，以下这个 SSR 场景：
 
 ```js title="rspack.config.mjs"
 const shared = {
@@ -249,5 +245,9 @@ export default [
   },
 ];
 ```
+
+建议优先为转换开销较大的 loader（如 `babel-loader`、`less-loader` 或 `sass-loader`）开启 `cache: true`。
+
+对于自带缓存的 loader（如 `babel-loader` 的 `cacheDirectory`），建议关闭其内置缓存，改用 Rspack 的 loader 缓存以获得更好的性能，并避免重复缓存。
 
 如果你在编写 loader，请参见 [让 loader 支持缓存](/api/loader-api/writing-loaders#loader-cache-compatibility)。

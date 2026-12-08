@@ -203,11 +203,7 @@ Persistent cache stores full module build results per compiler, while loader cac
 - **Configuration changes**: Rspack CLI adds the configuration file to `cache.buildDependencies`, so changing even an unrelated option such as `output.filename` invalidates the persistent cache.
 - **Multi-compiler builds (such as SSR)**: Different compiler instances in an SSR setup have different configurations (such as `target`), so they cannot reuse each other's persistent cache even when using the same cache storage directory.
 
-Enable `cache: true` mainly for expensive loaders such as `babel-loader`, `less-loader`, or `sass-loader`.
-
-For loaders with their own built-in cache (such as `babel-loader`'s `cacheDirectory`), disable that cache and use Rspack's loader caching instead for better performance and to avoid redundant caching.
-
-With memory caching, compilers in the same process can share loader results. With persistent caching, compilers in the same process can share results and later builds can reuse them across processes when [`cache.storage.directory`](/config/cache#storagedirectory) and [`cache.version`](/config/cache#version) match. The following is a SSR example:
+With memory caching (`cache.type = 'memory'`), compilers in the same process can share loader results. With persistent caching, compilers in the same process can share results and later builds can reuse them across processes when [`cache.storage.directory`](/config/cache#storagedirectory) and [`cache.version`](/config/cache#version) match. The following is a SSR example:
 
 ```js title="rspack.config.mjs"
 const shared = {
@@ -247,5 +243,9 @@ export default [
   },
 ];
 ```
+
+Enable `cache: true` mainly for expensive loaders such as `babel-loader`, `less-loader`, or `sass-loader`.
+
+For loaders with their own built-in cache (such as `babel-loader`'s `cacheDirectory`), disable that cache and use Rspack's loader caching instead for better performance and to avoid redundant caching.
 
 For loader authors, see [loader cache compatibility](/api/loader-api/writing-loaders#loader-cache-compatibility).
