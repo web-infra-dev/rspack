@@ -1163,7 +1163,7 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
               let name = &outer_names[name_index as usize];
               let original_name = original_source_line.map_or("", |line| {
                 let start = inner_original_column as usize;
-                line.substring(start, start + name.len())
+                line.substring(start, start + utf16_len(name))
               });
               if name.as_str() == original_name {
                 let mut name_index_mapping = name_index_mapping.borrow_mut();
