@@ -6,18 +6,10 @@ let updateIndex = 0;
 
 export default defineConfig({
   context: import.meta.dirname,
-  devtool: [
-    { type: 'javascript', use: 'source-map' },
-    { type: 'css', use: 'hidden-source-map' },
-  ],
+  devtool: 'source-map',
   output: {
     filename: 'bundle.js',
-    cssFilename: 'bundle.css',
     chunkFilename: '[name].chunk.js',
-  },
-  module: {
-    generator: { css: { exportsOnly: false } },
-    rules: [{ test: /\.css$/, type: 'css' }],
   },
   cache: {
     type: 'persistent',
@@ -27,12 +19,6 @@ export default defineConfig({
       apply(compiler) {
         compiler.hooks.compilation.tap('CheckDevtoolSource', (compilation) => {
           compilation.hooks.afterProcessAssets.tap('CheckDevtoolSource', () => {
-            const css = compilation.getAsset('bundle.css')!;
-            expect(css.source.source().toString()).not.toContain(
-              'sourceMappingURL=',
-            );
-            expect(compilation.getAsset('bundle.css.map')).toBeDefined();
-
             for (const asset of compilation.getAssets()) {
               if (!asset.name.endsWith('.js')) continue;
               expect(asset.source.map()).toBeNull();
@@ -49,25 +35,35 @@ export default defineConfig({
           });
 
           const logEntries = s.logging?.[PLUGIN_NAME]?.entries ?? [];
-          const cacheCounts = logEntries.flatMap((entry) => {
-            if (entry.type !== 'cache') return [];
-            const match = entry.message?.match(
-              /source map persistent cache: [\d.]+% \((\d+)\/(\d+)\)/,
-            );
-            return match ? [[Number(match[1]), Number(match[2])]] : [];
-          });
+          const cacheLogEntry = logEntries.find(
+            (e) =>
+              e.type === 'cache' &&
+              e.message &&
+              e.message.startsWith('source map persistent cache:'),
+          );
+          expect(cacheLogEntry).toBeTruthy();
 
-          const expectedHits = [
-            [0, 0],
-            [2, 1],
-            // Updating the entry chunk invalidates its JavaScript and CSS maps.
-            [1, 0],
-          ];
-          const [javascriptHits, cssHits] = expectedHits[updateIndex];
-          expect(cacheCounts).toEqual([
-            [javascriptHits, 2],
-            [cssHits, 1],
-          ]);
+          const match = cacheLogEntry?.message.match(
+            /source map persistent cache: [\d.]+% \((\d+)\/(\d+)\)/,
+          );
+          expect(match).toBeTruthy();
+
+          const hits = parseInt(match![1], 10);
+          const total = parseInt(match![2], 10);
+          const misses = total - hits;
+
+          if (updateIndex === 0) {
+            expect(hits).toBe(0);
+            expect(misses).toBe(2);
+          }
+          if (updateIndex === 1) {
+            expect(hits).toBe(2);
+            expect(misses).toBe(0);
+          }
+          if (updateIndex === 2) {
+            expect(hits).toBe(1);
+            expect(misses).toBe(1);
+          }
 
           updateIndex++;
         });

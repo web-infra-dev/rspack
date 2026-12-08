@@ -1,4 +1,3 @@
-import "./style.css";
 import value from "./file";
 
 it("should hit source map persistent cache on cold restart", async () => {

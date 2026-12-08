@@ -17,13 +17,7 @@ impl Cache for MemoryCache {
   }
 
   fn store_hot_cache(&mut self, compilation: &mut Compilation) {
-    self.source_map_dev_tool_plugin_cache = compilation
-      .source_map_dev_tool_plugin_cache
-      .take()
-      .map(|mut cache| {
-        cache.clear_pending_changes();
-        cache
-      });
+    self.source_map_dev_tool_plugin_cache = compilation.source_map_dev_tool_plugin_cache.take();
   }
 
   async fn before_process_assets(&mut self, compilation: &mut Compilation) {
