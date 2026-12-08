@@ -353,6 +353,7 @@ impl<'a> JavaScriptTransformer<'a> {
       target,
       source_map_config,
       input_source_map,
+      single_source_file: None,
       minify,
       comments: Some(&self.comments as &dyn Comments),
       preamble: &built_input.output.preamble,
