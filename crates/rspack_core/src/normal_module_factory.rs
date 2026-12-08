@@ -464,9 +464,13 @@ module.exports = "data:,";
         )
       }
 
-      let mut resolved_normal_loaders = Vec::with_capacity(normal_len);
+      // With matchResource, inline loaders follow the normal loaders.
+      if match_resource_data.is_none() {
+        all_loaders.append(&mut resolved_inline_loaders);
+      }
+
       for l in normal_loaders.iter().flat_map(|loaders| loaders.iter()) {
-        resolved_normal_loaders.push(
+        all_loaders.push(
           resolve_each_with_metadata(
             plugin_driver,
             &self.options.context,
@@ -479,13 +483,7 @@ module.exports = "data:,";
         )
       }
 
-      if match_resource_data.is_some() {
-        all_loaders.extend(resolved_normal_loaders);
-        all_loaders.extend(resolved_inline_loaders);
-      } else {
-        all_loaders.extend(resolved_inline_loaders);
-        all_loaders.extend(resolved_normal_loaders);
-      }
+      all_loaders.extend(resolved_inline_loaders);
 
       for l in pre_loaders.iter().flat_map(|loaders| loaders.iter()) {
         all_loaders.push(
