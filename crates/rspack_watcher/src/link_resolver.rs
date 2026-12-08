@@ -12,24 +12,31 @@ const MAX_SYMLINK_DEPTH: usize = 64;
 /// Resolves logical paths through symlinks into `[real_target, ...hops]`,
 /// matching Watchpack's `LinkResolver` with cycle protection and per-`watch()` caching.
 #[derive(Default)]
-pub(crate) struct LinkResolver {
+pub struct LinkResolver {
   cache: InternedPathMap<Arc<[InternedPath]>>,
   visiting: InternedPathSet,
+  loop_cuts: usize,
 }
 
 impl LinkResolver {
-  pub(crate) fn resolve(&mut self, path: &InternedPath) -> Arc<[InternedPath]> {
+  pub fn resolve(&mut self, path: &InternedPath) -> Arc<[InternedPath]> {
     let norm = normalize_dir_path(path);
     if let Some(cached) = self.cache.get(&norm) {
       return Arc::clone(cached);
     }
     if self.visiting.len() >= MAX_SYMLINK_DEPTH || !self.visiting.insert(norm.clone()) {
+      self.loop_cuts += 1;
       return Arc::from([norm]);
     }
 
+    let cuts_before = self.loop_cuts;
     let result = self.resolve_uncached(&norm);
     self.visiting.remove(&norm);
-    self.cache.insert(norm, Arc::clone(&result));
+    // Avoid caching partial results computed while cutting a symlink loop;
+    // only the outermost frame (or non-loop paths) observes all hops in the cycle.
+    if self.loop_cuts == cuts_before || self.visiting.is_empty() {
+      self.cache.insert(norm, Arc::clone(&result));
+    }
     result
   }
 
@@ -79,10 +86,16 @@ impl LinkResolver {
         Arc::from(merged)
       }
       Err(_) => {
-        let mut merged = Vec::with_capacity(parent_resolved.len());
+        let mut merged = Vec::with_capacity(parent_resolved.len() + 1);
         let mut seen = InternedPathSet::default();
         seen.insert(real_file.clone());
         merged.push(real_file);
+        // When parent resolution stopped at a symlink (e.g. a loop entry),
+        // `parent_resolved[0]` is itself a link that contributes to this path.
+        let loop_entry = &parent_resolved[0];
+        if std::fs::read_link(os_dir_path(loop_entry)).is_ok() && seen.insert(loop_entry.clone()) {
+          merged.push(loop_entry.clone());
+        }
         for hop in parent_resolved.iter().skip(1) {
           if seen.insert(hop.clone()) {
             merged.push(hop.clone());
@@ -95,6 +108,7 @@ impl LinkResolver {
 
   /// Evaluates `link_content` segment-by-segment so each symlink component is resolved
   /// before any following `..` (`Component::ParentDir`) is applied.
+  #[cfg(not(windows))]
   fn resolve_link_target(
     &mut self,
     base: &InternedPath,
@@ -143,6 +157,59 @@ impl LinkResolver {
     }
 
     (current, hops)
+  }
+
+  #[cfg(windows)]
+  fn resolve_link_target(
+    &mut self,
+    base: &InternedPath,
+    link_content: &Path,
+  ) -> (InternedPath, Vec<InternedPath>) {
+    let normalized = normalize_dir_path(&InternedPath::from(lexical_join_and_normalize(
+      base.as_path(),
+      link_content,
+    )));
+    let resolved = self.resolve(&normalized);
+    (resolved[0].clone(), resolved[1..].to_vec())
+  }
+}
+
+#[cfg(windows)]
+fn lexical_join_and_normalize(base: &Path, rel: &Path) -> PathBuf {
+  let path = if rel.is_absolute() {
+    rel.to_path_buf()
+  } else {
+    let mut joined = base.to_path_buf();
+    joined.push(rel);
+    joined
+  };
+  let mut parts: Vec<Component<'_>> = Vec::new();
+  for comp in path.components() {
+    match comp {
+      Component::Prefix(_) | Component::RootDir => {
+        if matches!(comp, Component::Prefix(_)) {
+          parts.clear();
+        }
+        parts.push(comp);
+      }
+      Component::CurDir => {}
+      Component::ParentDir => {
+        if matches!(parts.last(), Some(Component::Normal(_))) {
+          parts.pop();
+        } else if !matches!(
+          parts.last(),
+          Some(Component::RootDir | Component::Prefix(_))
+        ) {
+          parts.push(comp);
+        }
+      }
+      Component::Normal(_) => parts.push(comp),
+    }
+  }
+  if parts.is_empty() {
+    PathBuf::from(".")
+  } else {
+    parts.into_iter().collect()
   }
 }
 
