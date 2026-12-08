@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 
-use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
+use rspack_paths::{InternedPath, InternedPathDashSet, InternedPathMap, InternedPathSet};
 use rspack_util::fx_hash::FxHashMap;
 
 use super::{Analyzer, WatchPattern};
@@ -24,46 +24,85 @@ struct InvalidatedPaths {
 }
 
 #[derive(Default)]
-struct DirectoryAnalyzerState {
-  paths: InternedPathMap<Option<WatchPattern>>,
-  file_paths: InternedPathMap<Option<WatchPattern>>,
-  dir_paths: InternedPathMap<Option<WatchPattern>>,
-  patterns: FxHashMap<WatchPattern, usize>,
-  symlink_dependent_paths: InternedPathSet,
-  symlink_dependent_dirs: InternedPathSet,
+struct PathWatchBucket {
+  entries: InternedPathMap<Option<WatchPattern>>,
+  symlink_dependent: InternedPathSet,
 }
 
-impl DirectoryAnalyzerState {
-  fn remove_pattern(
+#[derive(Default)]
+struct DirectoryAnalyzerState {
+  files: PathWatchBucket,
+  dirs: PathWatchBucket,
+  patterns: FxHashMap<WatchPattern, usize>,
+}
+
+impl PathWatchBucket {
+  fn collect_dirty(
+    &self,
+    sets: &[(
+      &InternedPathDashSet,
+      &InternedPathDashSet,
+      &InternedPathDashSet,
+    )],
+    invalidated: &InvalidatedPaths,
+    is_registered: impl Fn(&InternedPath) -> bool,
+  ) -> InternedPathSet {
+    let mut dirty = self.symlink_dependent.clone();
+    for &(_, added, removed) in sets {
+      dirty.extend(added.iter().map(|path| path.clone()));
+      for path in removed.iter() {
+        if !is_registered(&path) && self.entries.contains_key(&*path) {
+          dirty.insert(path.clone());
+        }
+      }
+    }
+    if invalidated.all || !invalidated.paths.is_empty() {
+      for &(all, _, _) in sets {
+        for path in all.iter() {
+          let path = path.clone();
+          if invalidated.all
+            || path
+              .ancestors()
+              .any(|ancestor| invalidated.paths.contains(&InternedPath::from(ancestor)))
+          {
+            dirty.insert(path);
+          }
+        }
+      }
+    }
+    dirty
+  }
+
+  fn replace(
+    &mut self,
     patterns: &mut FxHashMap<WatchPattern, usize>,
-    map: &mut InternedPathMap<Option<WatchPattern>>,
-    path: &InternedPath,
+    path: InternedPath,
+    next: Option<(Option<WatchPattern>, bool)>,
   ) {
-    if let Some(Some(pattern)) = map.remove(path) {
+    self.symlink_dependent.remove(&path);
+    if let Some(Some(pattern)) = self.entries.remove(&path) {
       let count = patterns.get_mut(&pattern).expect("watch requirement");
       *count -= 1;
       if *count == 0 {
         patterns.remove(&pattern);
       }
     }
-  }
-
-  fn insert_pattern(
-    patterns: &mut FxHashMap<WatchPattern, usize>,
-    map: &mut InternedPathMap<Option<WatchPattern>>,
-    path: InternedPath,
-    pattern: Option<WatchPattern>,
-  ) {
-    if let Some(pattern) = &pattern {
-      *patterns.entry(pattern.clone()).or_default() += 1;
+    if let Some((pattern, recheck)) = next {
+      if recheck {
+        self.symlink_dependent.insert(path.clone());
+      }
+      if let Some(pattern) = &pattern {
+        *patterns.entry(pattern.clone()).or_default() += 1;
+      }
+      self.entries.insert(path, pattern);
     }
-    map.insert(path, pattern);
   }
 }
 
 impl Analyzer for WatcherDirectoriesAnalyzer {
   fn analyze<'a>(&self, path_accessor: SubscriptionView<'a>) -> Vec<WatchPattern> {
-    let mut state = self.state.lock().expect("directory analyzer lock poisoned");
+    let mut state_guard = self.state.lock().expect("directory analyzer lock poisoned");
+    let state = &mut *state_guard;
     let invalidated = std::mem::take(
       &mut *self
         .invalidated
@@ -71,76 +110,61 @@ impl Analyzer for WatcherDirectoriesAnalyzer {
         .expect("directory invalidation lock poisoned"),
     );
 
-    if path_accessor.follow_symlinks() {
-      return analyze_with_follow_symlinks(&mut state, path_accessor, invalidated);
-    }
+    let follow_symlinks = path_accessor.follow_symlinks();
+    let (all_files, _, _) = path_accessor.files();
+    let (all_dirs, _, _) = path_accessor.directories();
+    let (all_missing, _, _) = path_accessor.missing();
+    let is_file_registered =
+      |path: &InternedPath| all_files.contains(path) || all_missing.contains(path);
 
-    let subscriptions = [
-      path_accessor.files(),
-      path_accessor.directories(),
-      path_accessor.missing(),
-    ];
-    let is_registered =
-      |path: &InternedPath| subscriptions.iter().any(|(all, _, _)| all.contains(path));
-    let mut dirty = state.symlink_dependent_paths.clone();
-    for (_, added, removed) in subscriptions {
-      dirty.extend(added.iter().map(|path| path.clone()));
-      for path in removed.iter() {
-        if !is_registered(&path) && state.paths.contains_key(&*path) {
-          dirty.insert(path.clone());
-        }
-      }
-    }
-    if invalidated.all || !invalidated.paths.is_empty() {
-      for path in path_accessor.all() {
-        if invalidated.all
-          || path
-            .ancestors()
-            .any(|ancestor| invalidated.paths.contains(&InternedPath::from(ancestor)))
-        {
-          dirty.insert(path);
-        }
-      }
-    }
+    let dirty_files = state.files.collect_dirty(
+      &[path_accessor.files(), path_accessor.missing()],
+      &invalidated,
+      is_file_registered,
+    );
+    let dirty_dirs =
+      state
+        .dirs
+        .collect_dirty(&[path_accessor.directories()], &invalidated, |path| {
+          all_dirs.contains(path)
+        });
 
     let mut resolutions = InternedPathMap::default();
     let mut symlink_ancestors = InternedPathMap::default();
-    for path in dirty {
-      state.symlink_dependent_paths.remove(&path);
-      if let Some(Some(pattern)) = state.paths.remove(&path) {
-        let count = state.patterns.get_mut(&pattern).expect("watch requirement");
-        *count -= 1;
-        if *count == 0 {
-          state.patterns.remove(&pattern);
-        }
-      }
-      if is_registered(&path) {
-        let pattern =
-          find_existing_directory(path.clone(), &mut resolutions, &mut symlink_ancestors).map(
+
+    for path in dirty_files {
+      let next = is_file_registered(&path).then(|| {
+        if follow_symlinks {
+          find_parent_watch_pattern(&path, &mut resolutions, &mut symlink_ancestors)
+            .map_or((None, false), |(pattern, recheck)| (Some(pattern), recheck))
+        } else {
+          find_existing_directory(path.clone(), &mut resolutions, &mut symlink_ancestors).map_or(
+            (None, false),
             |(dir, depth, recheck, non_directory_symlink)| {
-              if recheck
-                || (non_directory_symlink
-                  && (path_accessor.directories().0.contains(&path)
-                    || path_accessor.missing().0.contains(&path)))
-              {
-                state.symlink_dependent_paths.insert(path.clone());
-              }
-              WatchPattern {
-                path: dir,
-                mode: if depth >= DIRECTORY_WATCH_DEPTH {
-                  notify::RecursiveMode::Recursive
-                } else {
-                  notify::RecursiveMode::NonRecursive
-                },
-              }
+              let recheck = recheck || (non_directory_symlink && all_missing.contains(&path));
+              (Some(watch_pattern(dir, depth)), recheck)
             },
-          );
-        if let Some(pattern) = &pattern {
-          *state.patterns.entry(pattern.clone()).or_default() += 1;
+          )
         }
-        state.paths.insert(path, pattern);
-      }
+      });
+      state.files.replace(&mut state.patterns, path, next);
     }
+
+    for path in dirty_dirs {
+      let next = all_dirs.contains(&path).then(|| {
+        find_existing_directory(path.clone(), &mut resolutions, &mut symlink_ancestors).map_or(
+          (None, false),
+          |(dir, depth, recheck, non_directory_symlink)| {
+            (
+              Some(watch_pattern(dir, depth)),
+              recheck || non_directory_symlink,
+            )
+          },
+        )
+      });
+      state.dirs.replace(&mut state.patterns, path, next);
+    }
+
     state.patterns.keys().cloned().collect()
   }
 
@@ -173,140 +197,25 @@ impl Analyzer for WatcherDirectoriesAnalyzer {
   }
 }
 
+fn watch_pattern(dir: InternedPath, depth: u32) -> WatchPattern {
+  WatchPattern {
+    path: dir,
+    mode: if depth >= DIRECTORY_WATCH_DEPTH {
+      notify::RecursiveMode::Recursive
+    } else {
+      notify::RecursiveMode::NonRecursive
+    },
+  }
+}
+
 fn find_parent_watch_pattern(
   path: &InternedPath,
   resolutions: &mut InternedPathMap<Option<(InternedPath, u32, bool, bool)>>,
   symlink_ancestors: &mut InternedPathMap<bool>,
 ) -> Option<(WatchPattern, bool)> {
   let parent = path.parent()?;
-  find_existing_directory(InternedPath::from(parent), resolutions, symlink_ancestors).map(
-    |(dir, depth, recheck, _)| {
-      let parent_depth = depth + 1;
-      (
-        WatchPattern {
-          path: dir,
-          mode: if parent_depth >= DIRECTORY_WATCH_DEPTH {
-            notify::RecursiveMode::Recursive
-          } else {
-            notify::RecursiveMode::NonRecursive
-          },
-        },
-        recheck,
-      )
-    },
-  )
-}
-
-fn analyze_with_follow_symlinks(
-  state: &mut DirectoryAnalyzerState,
-  path_accessor: SubscriptionView<'_>,
-  invalidated: InvalidatedPaths,
-) -> Vec<WatchPattern> {
-  let (all_files, added_files, removed_files) = path_accessor.files();
-  let (all_dirs, added_dirs, removed_dirs) = path_accessor.directories();
-  let (all_missing, added_missing, removed_missing) = path_accessor.missing();
-
-  let is_file_registered =
-    |path: &InternedPath| all_files.contains(path) || all_missing.contains(path);
-
-  let mut dirty_files = state.symlink_dependent_paths.clone();
-  for (_, added, removed) in [
-    (all_files, added_files, removed_files),
-    (all_missing, added_missing, removed_missing),
-  ] {
-    dirty_files.extend(added.iter().map(|path| path.clone()));
-    for path in removed.iter() {
-      if !is_file_registered(&path) && state.file_paths.contains_key(&*path) {
-        dirty_files.insert(path.clone());
-      }
-    }
-  }
-
-  let mut dirty_dirs = state.symlink_dependent_dirs.clone();
-  dirty_dirs.extend(added_dirs.iter().map(|path| path.clone()));
-  for path in removed_dirs.iter() {
-    if !all_dirs.contains(&*path) && state.dir_paths.contains_key(&*path) {
-      dirty_dirs.insert(path.clone());
-    }
-  }
-
-  if invalidated.all || !invalidated.paths.is_empty() {
-    for path in all_files
-      .iter()
-      .chain(all_missing.iter())
-      .map(|p| p.clone())
-    {
-      if invalidated.all
-        || path
-          .ancestors()
-          .any(|ancestor| invalidated.paths.contains(&InternedPath::from(ancestor)))
-      {
-        dirty_files.insert(path);
-      }
-    }
-    for path in all_dirs.iter().map(|p| p.clone()) {
-      if invalidated.all
-        || path
-          .ancestors()
-          .any(|ancestor| invalidated.paths.contains(&InternedPath::from(ancestor)))
-      {
-        dirty_dirs.insert(path);
-      }
-    }
-  }
-
-  let mut resolutions = InternedPathMap::default();
-  let mut symlink_ancestors = InternedPathMap::default();
-
-  for path in dirty_files {
-    state.symlink_dependent_paths.remove(&path);
-    DirectoryAnalyzerState::remove_pattern(&mut state.patterns, &mut state.file_paths, &path);
-    if is_file_registered(&path) {
-      let pattern = find_parent_watch_pattern(&path, &mut resolutions, &mut symlink_ancestors).map(
-        |(pattern, recheck)| {
-          if recheck {
-            state.symlink_dependent_paths.insert(path.clone());
-          }
-          pattern
-        },
-      );
-      DirectoryAnalyzerState::insert_pattern(
-        &mut state.patterns,
-        &mut state.file_paths,
-        path,
-        pattern,
-      );
-    }
-  }
-
-  for path in dirty_dirs {
-    state.symlink_dependent_dirs.remove(&path);
-    DirectoryAnalyzerState::remove_pattern(&mut state.patterns, &mut state.dir_paths, &path);
-    if all_dirs.contains(&path) {
-      let pattern = find_existing_directory(path.clone(), &mut resolutions, &mut symlink_ancestors)
-        .map(|(dir, depth, recheck, non_directory_symlink)| {
-          if recheck || non_directory_symlink {
-            state.symlink_dependent_dirs.insert(path.clone());
-          }
-          WatchPattern {
-            path: dir,
-            mode: if depth >= DIRECTORY_WATCH_DEPTH {
-              notify::RecursiveMode::Recursive
-            } else {
-              notify::RecursiveMode::NonRecursive
-            },
-          }
-        });
-      DirectoryAnalyzerState::insert_pattern(
-        &mut state.patterns,
-        &mut state.dir_paths,
-        path,
-        pattern,
-      );
-    }
-  }
-
-  state.patterns.keys().cloned().collect()
+  find_existing_directory(InternedPath::from(parent), resolutions, symlink_ancestors)
+    .map(|(dir, depth, recheck, _)| (watch_pattern(dir, depth + 1), recheck))
 }
 
 const DIRECTORY_WATCH_DEPTH: u32 = 2;

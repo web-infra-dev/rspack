@@ -4,21 +4,18 @@ use std::{
   borrow::Cow,
   path::Path,
   sync::{
-    Arc, Mutex, RwLock,
+    Arc, RwLock,
     atomic::{AtomicBool, Ordering},
   },
 };
 
 use dashmap::mapref::one::{Ref, RefMut};
 use rspack_paths::{InternedPath, InternedPathDashMap, InternedPathDashSet, InternedPathSet};
-use rspack_util::fx_hash::{FxHashMap, FxHashSet};
+use rspack_util::fx_hash::FxHashMap;
 
 #[cfg(feature = "testing")]
 use crate::directory_watcher::WatcherSubKind;
-use crate::{
-  FsEventKind, directory_watcher::DirectoryWatcher, ignored::IgnoredMatcher,
-  subscriptions::LogicalKey,
-};
+use crate::{FsEventKind, directory_watcher::DirectoryWatcher, ignored::IgnoredMatcher};
 
 #[cfg(feature = "testing")]
 #[derive(Clone, Default)]
@@ -87,8 +84,6 @@ pub struct WatcherManager {
   pub directories: Arc<InternedPathDashMap<DirectoryWatcher>>,
   ancestor_dw_counts: RwLock<FxHashMap<InternedPath, usize>>,
   pub(crate) absent_dws: InternedPathDashSet,
-  #[allow(dead_code)]
-  pub(crate) dirty_resolutions: Mutex<FxHashSet<LogicalKey>>,
   pub(crate) ignored: Arc<IgnoredMatcher>,
   pub(crate) follow_symlinks: bool,
   pub(crate) closed: Arc<AtomicBool>,
@@ -106,7 +101,6 @@ impl WatcherManager {
       directories: Arc::new(InternedPathDashMap::default()),
       ancestor_dw_counts: RwLock::new(FxHashMap::default()),
       absent_dws: InternedPathDashSet::default(),
-      dirty_resolutions: Mutex::new(FxHashSet::default()),
       ignored,
       follow_symlinks,
       closed: Arc::new(AtomicBool::new(false)),

@@ -66,40 +66,31 @@ impl LinkResolver {
         let (target, link_hops) = self.resolve_link_target(&parent_resolved[0], &link_content);
 
         let mut merged = Vec::with_capacity(2 + link_hops.len() + parent_resolved.len());
-        let mut seen = InternedPathSet::default();
-        seen.insert(target.clone());
         merged.push(target);
 
         for hop in link_hops {
-          if seen.insert(hop.clone()) {
-            merged.push(hop);
-          }
+          push_unique(&mut merged, hop);
         }
-        if seen.insert(real_file.clone()) {
-          merged.push(real_file);
-        }
+        push_unique(&mut merged, real_file);
         for hop in parent_resolved.iter().skip(1) {
-          if seen.insert(hop.clone()) {
-            merged.push(hop.clone());
-          }
+          push_unique(&mut merged, hop.clone());
         }
         Arc::from(merged)
       }
       Err(_) => {
+        if parent_resolved.len() == 1 && self.loop_cuts == 0 {
+          return Arc::from([real_file]);
+        }
         let mut merged = Vec::with_capacity(parent_resolved.len() + 1);
-        let mut seen = InternedPathSet::default();
-        seen.insert(real_file.clone());
         merged.push(real_file);
         // When parent resolution stopped at a symlink (e.g. a loop entry),
         // `parent_resolved[0]` is itself a link that contributes to this path.
         let loop_entry = &parent_resolved[0];
-        if std::fs::read_link(os_dir_path(loop_entry)).is_ok() && seen.insert(loop_entry.clone()) {
-          merged.push(loop_entry.clone());
+        if self.loop_cuts > 0 && std::fs::read_link(os_dir_path(loop_entry)).is_ok() {
+          push_unique(&mut merged, loop_entry.clone());
         }
         for hop in parent_resolved.iter().skip(1) {
-          if seen.insert(hop.clone()) {
-            merged.push(hop.clone());
-          }
+          push_unique(&mut merged, hop.clone());
         }
         Arc::from(merged)
       }
@@ -117,7 +108,6 @@ impl LinkResolver {
     let mut current = base.clone();
     let mut prefix_root: Option<PathBuf> = None;
     let mut hops = Vec::new();
-    let mut seen = InternedPathSet::default();
 
     for comp in link_content.components() {
       match comp {
@@ -148,9 +138,7 @@ impl LinkResolver {
           let step = self.resolve(&next);
           current = step[0].clone();
           for hop in step.iter().skip(1) {
-            if seen.insert(hop.clone()) {
-              hops.push(hop.clone());
-            }
+            push_unique(&mut hops, hop.clone());
           }
         }
       }
@@ -210,6 +198,12 @@ fn lexical_join_and_normalize(base: &Path, rel: &Path) -> PathBuf {
     PathBuf::from(".")
   } else {
     parts.into_iter().collect()
+  }
+}
+
+fn push_unique(out: &mut Vec<InternedPath>, path: InternedPath) {
+  if !out.contains(&path) {
+    out.push(path);
   }
 }
 

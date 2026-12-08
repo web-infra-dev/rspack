@@ -196,25 +196,8 @@ impl TargetSubscriptions {
     }
   }
 
-  #[inline(never)]
   pub(crate) fn logical_directories(&self) -> Vec<InternedPath> {
-    match self {
-      Self::Single(sub) => (sub.kind == WatcherSubKind::Directory)
-        .then(|| sub.logical_path.clone())
-        .into_iter()
-        .collect(),
-      Self::Many(map) => {
-        if map.dir_count == 0 {
-          return Vec::new();
-        }
-        map
-          .entries
-          .iter()
-          .filter(|(_, sub)| (sub.mask & MASK_DIR) != 0)
-          .map(|(logical, _)| logical.clone())
-          .collect()
-      }
-    }
+    self.logical_paths_matching(MASK_DIR)
   }
 
   #[inline(never)]
@@ -238,40 +221,47 @@ impl TargetSubscriptions {
     }
   }
 
-  #[inline(never)]
   pub(crate) fn file_or_missing_logical_paths(
     &self,
     include_file: bool,
     include_missing: bool,
   ) -> Vec<InternedPath> {
+    let want =
+      (if include_file { MASK_FILE } else { 0 }) | (if include_missing { MASK_MISSING } else { 0 });
+    self.logical_paths_matching(want)
+  }
+
+  #[inline(never)]
+  fn logical_paths_matching(&self, want: u8) -> Vec<InternedPath> {
+    if want == 0 {
+      return Vec::new();
+    }
     match self {
       Self::Single(sub) => {
-        let matched = match sub.kind {
-          WatcherSubKind::File => include_file,
-          WatcherSubKind::Missing => include_missing,
-          WatcherSubKind::Directory => false,
-        };
-        if matched {
+        if (SubTimes::bit(sub.kind) & want) != 0 {
           vec![sub.logical_path.clone()]
         } else {
           Vec::new()
         }
       }
       Self::Many(map) => {
-        let mut want = 0u8;
-        if include_file && map.file_count > 0 {
-          want |= MASK_FILE;
+        let mut active = 0u8;
+        if (want & MASK_FILE) != 0 && map.file_count > 0 {
+          active |= MASK_FILE;
         }
-        if include_missing && map.missing_count > 0 {
-          want |= MASK_MISSING;
+        if (want & MASK_MISSING) != 0 && map.missing_count > 0 {
+          active |= MASK_MISSING;
         }
-        if want == 0 {
+        if (want & MASK_DIR) != 0 && map.dir_count > 0 {
+          active |= MASK_DIR;
+        }
+        if active == 0 {
           return Vec::new();
         }
         map
           .entries
           .iter()
-          .filter(|(_, sub)| (sub.mask & want) != 0)
+          .filter(|(_, sub)| (sub.mask & active) != 0)
           .map(|(logical, _)| logical.clone())
           .collect()
       }
@@ -344,57 +334,45 @@ impl TargetSubscriptions {
   }
 
   pub(crate) fn min_target_start_time(&self) -> Option<u64> {
-    match self {
-      Self::Single(sub) => {
-        matches!(sub.kind, WatcherSubKind::File | WatcherSubKind::Missing).then_some(sub.start_time)
-      }
-      Self::Many(map) => {
-        if map.file_count == 0 && map.missing_count == 0 {
-          return None;
-        }
-        let mut best: Option<u64> = None;
-        for sub in map.entries.values() {
-          if (sub.mask & MASK_FILE) != 0 {
-            best = Some(best.map_or(sub.file, |prev| prev.min(sub.file)));
-          }
-          if (sub.mask & MASK_MISSING) != 0 {
-            best = Some(best.map_or(sub.missing, |prev| prev.min(sub.missing)));
-          }
-        }
-        best
-      }
-    }
+    self.min_start_time(MASK_FILE | MASK_MISSING)
   }
 
   pub(crate) fn min_file_start_time(&self) -> Option<u64> {
-    match self {
-      Self::Single(sub) => (sub.kind == WatcherSubKind::File).then_some(sub.start_time),
-      Self::Many(map) => {
-        if map.file_count == 0 {
-          return None;
-        }
-        let mut best: Option<u64> = None;
-        for sub in map.entries.values() {
-          if (sub.mask & MASK_FILE) != 0 {
-            best = Some(best.map_or(sub.file, |prev| prev.min(sub.file)));
-          }
-        }
-        best
-      }
-    }
+    self.min_start_time(MASK_FILE)
   }
 
   pub(crate) fn min_directory_start_time(&self) -> Option<u64> {
+    self.min_start_time(MASK_DIR)
+  }
+
+  #[inline(never)]
+  fn min_start_time(&self, want: u8) -> Option<u64> {
     match self {
-      Self::Single(sub) => (sub.kind == WatcherSubKind::Directory).then_some(sub.start_time),
+      Self::Single(sub) => ((SubTimes::bit(sub.kind) & want) != 0).then_some(sub.start_time),
       Self::Many(map) => {
-        if map.dir_count == 0 {
+        let mut active = 0u8;
+        if (want & MASK_FILE) != 0 && map.file_count > 0 {
+          active |= MASK_FILE;
+        }
+        if (want & MASK_MISSING) != 0 && map.missing_count > 0 {
+          active |= MASK_MISSING;
+        }
+        if (want & MASK_DIR) != 0 && map.dir_count > 0 {
+          active |= MASK_DIR;
+        }
+        if active == 0 {
           return None;
         }
         let mut best: Option<u64> = None;
         for sub in map.entries.values() {
-          if (sub.mask & MASK_DIR) != 0 {
-            best = Some(best.map_or(sub.dir, |prev| prev.min(sub.dir)));
+          for (bit, time) in [
+            (MASK_FILE, sub.file),
+            (MASK_MISSING, sub.missing),
+            (MASK_DIR, sub.dir),
+          ] {
+            if (active & bit) != 0 && (sub.mask & bit) != 0 {
+              best = Some(best.map_or(time, |prev| prev.min(time)));
+            }
           }
         }
         best
