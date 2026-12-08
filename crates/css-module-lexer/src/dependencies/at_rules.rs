@@ -7,7 +7,9 @@ use super::{
 };
 use crate::{
   HandleWarning, Lexer, Pos,
-  css_syntax::{MAX_CSS_KEYWORD_LEN, dashed_ident_name, strip_vendor_prefix},
+  css_syntax::{
+    MAX_CSS_KEYWORD_LEN, dashed_ident_name, dashed_ident_name_start, strip_vendor_prefix,
+  },
   dependency_types::{Dependency, LocalIdentKind, Range, Warning, WarningKind},
   lexer::{Token, TokenFlags, TokenKind, TokenStream},
 };
@@ -335,20 +337,23 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
 
     let start = name_token.range.start;
     let end = name_token.range.end;
-    let name = if name_token.kind == TokenKind::Ident {
-      dashed_ident_name(stream.slice(start, end)?)
+    let raw_name = stream.slice(start, end)?;
+    let name_start = if name_token.kind == TokenKind::Ident {
+      dashed_ident_name_start(raw_name)
     } else {
       None
     };
-    let Some(name) = name else {
+    let Some(name_start) = name_start else {
       self.warn_unexpected(Range::new(start, (start + 2).min(end)), spec.dashed_message);
       return Some(());
     };
-    if self
-      .mode_data
-      .as_ref()
-      .expect("CSS Modules mode data must exist while parsing dashed ident at-rule")
-      .is_current_local_mode()
+    let name = raw_name.get(name_start..)?;
+    if !name.is_empty()
+      && self
+        .mode_data
+        .as_ref()
+        .expect("CSS Modules mode data must exist while parsing dashed ident at-rule")
+        .is_current_local_mode()
     {
       self.push_local_ident_decl(spec.kind, name, Range::new(start, end));
     }
@@ -512,8 +517,8 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       .as_ref()
       .expect("CSS Modules mode data must exist while parsing a function")
       .is_current_local_mode()
+      && let Some(name) = dashed_ident_name(stream.slice(start, end)?)
     {
-      let name = dashed_ident_name(stream.slice(start, end)?)?;
       self.push_local_ident_decl(LocalIdentKind::Function, name, Range::new(start, end));
     }
 

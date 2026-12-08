@@ -22,7 +22,7 @@ use super::walker::{CssExportRequirements, CssModuleGraphSink, CssModuleGraphWal
 use crate::{
   css_exports::{
     css_export_dependency, css_export_name, find_css_export_target, find_export,
-    resolve_imported_local_ident,
+    resolve_imported_local_dashed_ident, resolve_imported_local_ident,
   },
   css_syntax::{escape_identifier, unescape_identifier},
   dependency::{
@@ -443,6 +443,30 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     .into_owned()
   }
 
+  fn render_local_ident_cached<'c>(
+    local_idents: &'c mut HashMap<DependencyId, String>,
+    compilation: &Compilation,
+    target_module: &dyn Module,
+    target_definition: &CssIcssExportDependency,
+    self_module_id: ModuleIdentifier,
+    self_prepared_module_id: &OnceCell<String>,
+    imported_prepared_module_ids: &mut IdentifierMap<String>,
+  ) -> &'c str {
+    local_idents
+      .entry(*target_definition.id())
+      .or_insert_with(|| {
+        Self::render_local_ident(
+          compilation,
+          target_module,
+          target_definition,
+          self_module_id,
+          self_prepared_module_id,
+          imported_prepared_module_ids,
+        )
+      })
+      .as_str()
+  }
+
   fn render_css_dependencies(&mut self, css_values: &HashMap<DependencyId, Option<String>>) {
     let mut local_idents = HashMap::default();
     let mut imported_prepared_module_ids = IdentifierMap::default();
@@ -468,19 +492,17 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
           | CssIcssSymbolKind::LocalReference
           | CssIcssSymbolKind::LocalGridStart
           | CssIcssSymbolKind::LocalGridEnd => {
-            let value = local_idents.entry(symbol.target).or_insert_with(|| {
-              let definition =
-                css_export_dependency(context.compilation.get_module_graph(), &symbol.target);
-              Self::render_local_ident(
-                context.compilation,
-                context.module,
-                definition,
-                self_module_id,
-                prepared_module_id,
-                &mut imported_prepared_module_ids,
-              )
-            });
-            Some(value.as_str())
+            let definition =
+              css_export_dependency(context.compilation.get_module_graph(), &symbol.target);
+            Some(Self::render_local_ident_cached(
+              &mut local_idents,
+              context.compilation,
+              context.module,
+              definition,
+              self_module_id,
+              prepared_module_id,
+              &mut imported_prepared_module_ids,
+            ))
           }
           CssIcssSymbolKind::IcssReference => {
             css_values.get(&symbol.target).and_then(Option::as_deref)
@@ -489,22 +511,33 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
             if let Some((target_module, target_definition)) =
               resolve_imported_local_ident(context.compilation, symbol.target)
             {
-              let value = local_idents
-                .entry(*target_definition.id())
-                .or_insert_with(|| {
-                  Self::render_local_ident(
-                    context.compilation,
-                    target_module,
-                    target_definition,
-                    self_module_id,
-                    prepared_module_id,
-                    &mut imported_prepared_module_ids,
-                  )
-                });
-              Some(value.as_str())
+              Some(Self::render_local_ident_cached(
+                &mut local_idents,
+                context.compilation,
+                target_module,
+                target_definition,
+                self_module_id,
+                prepared_module_id,
+                &mut imported_prepared_module_ids,
+              ))
             } else {
               css_values.get(&symbol.target).and_then(Option::as_deref)
             }
+          }
+          CssIcssSymbolKind::IcssDashedReference => {
+            resolve_imported_local_dashed_ident(context.compilation, symbol.target).map(
+              |(target_module, target_definition)| {
+                Self::render_local_ident_cached(
+                  &mut local_idents,
+                  context.compilation,
+                  target_module,
+                  target_definition,
+                  self_module_id,
+                  prepared_module_id,
+                  &mut imported_prepared_module_ids,
+                )
+              },
+            )
           }
         };
         if let Some(value) = value {
@@ -536,7 +569,12 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       return;
     };
     let compilation = self.generate_context.compilation;
+    let runtime = self.generate_context.runtime;
     let graph = compilation.get_module_graph();
+    let exports_info = compilation
+      .exports_info_artifact
+      .get_exports_info_optional(&self.module.identifier())
+      .map(|info| info.as_data(&compilation.exports_info_artifact));
     let idents = local_names
       .values()
       .filter(|id| !self.used_local_idents.contains(id))
@@ -546,6 +584,21 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
           && resolve_imported_local_ident(compilation, import).is_some()
         {
           return None;
+        }
+        // A same-named class or @value keeps the public export slot while
+        // `var(--name from ...)` still resolves to this dashed ident and marks
+        // that export name as used.
+        if dep.kind == CssExportKind::LocalDashedIdent {
+          let export_name = css_export_name(self.module, &dep.name);
+          let is_used = exports_info.as_ref().is_none_or(|info| {
+            info
+              .get_read_only_export_info(&Atom::from(export_name.as_str()))
+              .get_used(runtime)
+              != UsageState::Unused
+          });
+          if is_used {
+            return None;
+          }
         }
         Some(dep.value.clone())
       })
