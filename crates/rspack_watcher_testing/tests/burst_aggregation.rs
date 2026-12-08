@@ -3,6 +3,7 @@ use std::{
   time::{Duration, Instant, SystemTime},
 };
 
+use rspack_paths::AssertUtf8;
 use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsEventKind, FsWatcher, FsWatcherOptions,
@@ -27,11 +28,15 @@ fn run_burst(last_gap: Duration) {
     .build()
     .expect("create caller runtime");
   let temp = tempfile::tempdir().expect("create fixture");
-  let base = temp.path().canonicalize().expect("resolve fixture");
+  let base = temp
+    .path()
+    .canonicalize()
+    .expect("resolve fixture")
+    .assert_utf8();
   let names = ["a", "b", "c", "d", "e", "f", "g"];
   let expected_files = names
     .iter()
-    .map(|name| base.join(name).to_string_lossy().into_owned())
+    .map(|name| base.join(name).into_string())
     .collect::<FxHashSet<_>>();
   let watcher = FsWatcher::new(
     FsWatcherOptions {
@@ -138,7 +143,7 @@ fn run_burst(last_gap: Duration) {
       for (path, _) in events {
         let (_, began, _) = writes
           .iter()
-          .find(|(name, _, _)| base.join(name).to_str() == Some(path.as_str()))
+          .find(|(name, _, _)| base.join(name).as_str() == path.as_str())
           .expect("accepted event names a written file");
         assert!(at >= *began, "event was accepted before the write started");
       }

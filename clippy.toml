@@ -14,3 +14,12 @@ disallowed-methods = [
   { path = "pollster::block_on", reason = "block_on can cause deadlock easily" },
   { path = "napi::tokio_runtime::block_on", reason = "block_on can cause deadlock easily", allow-invalid = true },
 ]
+
+disallowed-types = [
+  { path = "std::path::Path", reason = "Use `rspack_paths::Utf8Path` instead; non-UTF-8 paths are not supported." },
+  { path = "std::path::PathBuf", reason = "Use `rspack_paths::Utf8PathBuf` instead; non-UTF-8 paths are not supported." },
+  { path = "std::path::Component", reason = "Use `rspack_paths::Utf8Component` instead; non-UTF-8 paths are not supported." },
+  { path = "std::path::Components", reason = "Use `rspack_paths::Utf8Components` instead; non-UTF-8 paths are not supported." },
+  { path = "std::path::Prefix", reason = "Use `rspack_paths::Utf8Prefix` instead; non-UTF-8 paths are not supported." },
+  { path = "std::path::PrefixComponent", reason = "Use `rspack_paths::Utf8PrefixComponent` instead; non-UTF-8 paths are not supported." },
+]

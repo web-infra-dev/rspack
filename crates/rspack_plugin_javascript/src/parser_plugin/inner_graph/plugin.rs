@@ -766,7 +766,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
 
       let expr_span = super_class.span(parser.ast.ast);
 
-      let dep = PureExpressionDependency::new(
+      let dep = PureExpressionDependency::new_super_class(
         DependencyRange::new(expr_span.real_lo(), expr_span.real_hi()),
         *parser.module_identifier,
       );

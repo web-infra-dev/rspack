@@ -1,9 +1,9 @@
 use std::{
   fs,
-  path::Path,
   time::{Duration, SystemTime},
 };
 
+use rspack_paths::{AssertUtf8, Utf8Path as Path};
 use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{EventAggregateHandler, EventHandler, FsWatcher, FsWatcherOptions};
 use tempfile::TempDir;
@@ -37,7 +37,11 @@ fn write_old(path: &Path, content: &str) {
 
 async fn assert_rename_result(operation: &str) {
   let temp = TempDir::new().expect("create fixture");
-  let base = temp.path().canonicalize().expect("resolve fixture");
+  let base = temp
+    .path()
+    .canonicalize()
+    .expect("resolve fixture")
+    .assert_utf8();
   let file = base.join("index.js");
   let backup = base.join("backup.js");
   let replacement = base.join("replacement.js");
@@ -76,7 +80,7 @@ async fn assert_rename_result(operation: &str) {
   }
   assert_eq!(
     removal.expect("watcher should observe the rename source removal"),
-    Some(file.to_string_lossy().into_owned())
+    Some(file.as_str().to_owned())
   );
   match operation {
     "replace" => fs::rename(&replacement, &file).expect("install replacement"),
@@ -98,7 +102,7 @@ async fn assert_rename_result(operation: &str) {
   let (changed, removed) = batch
     .expect("rename should produce an aggregated batch")
     .expect("aggregate handler should remain active");
-  let file = file.to_string_lossy().into_owned();
+  let file = file.into_string();
   if operation == "remove" {
     assert!(
       removed.contains(&file),

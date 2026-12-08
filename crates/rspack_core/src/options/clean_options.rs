@@ -1,8 +1,8 @@
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use rspack_error::Result;
-use rspack_paths::Utf8PathBuf;
+use rspack_paths::{Utf8Path, Utf8PathBuf};
 use rspack_regex::RspackRegex;
 
 pub type KeepFunc = Arc<dyn Fn(String) -> BoxFuture<'static, Result<bool>> + Send + Sync>;
@@ -32,10 +32,7 @@ impl CleanOptions {
   pub async fn keep(&self, path: &str) -> bool {
     match self {
       Self::CleanAll(value) => !value,
-      Self::KeepPath(value) => {
-        let path = PathBuf::from(path);
-        path.starts_with(value)
-      }
+      Self::KeepPath(value) => Utf8Path::new(path).starts_with(value),
       Self::KeepRegex(value) => value.test(path),
       Self::KeepFunc(value) => value(path.to_owned())
         .await
