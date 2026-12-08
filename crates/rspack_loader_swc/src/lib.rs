@@ -7,7 +7,7 @@ mod plugin;
 mod rsc_transforms;
 mod transformer;
 
-use std::{borrow::Cow, cell::RefCell, default::Default, path::Path, rc::Rc, sync::Arc};
+use std::{borrow::Cow, cell::RefCell, default::Default, rc::Rc, sync::Arc};
 
 use isolated_dts::{handle_isolated_dts_diagnostics, set_build_info};
 use options::SwcCompilerOptionsWithAdditional;
@@ -19,8 +19,8 @@ use rspack_error::{Diagnostic, Error, Result, SerdeResultToRspackResultExt};
 use rspack_hash::RspackHasher;
 use rspack_javascript_compiler::{JavaScriptCompiler, TransformOutput};
 use rspack_loader_runner::{Identifier, Loader, LoaderContext};
+use rspack_paths::{Utf8Path as Path, Utf8PathExt};
 pub use rspack_workspace::rspack_swc_core_version;
-use sugar_path::SugarPath;
 use swc_config::{merge::Merge, types::MergingOption};
 use swc_core::{
   base::config::{InputSourceMap, TransformConfig},
@@ -294,9 +294,9 @@ impl SwcLoader {
             let source_path = Path::new(source.as_str());
             if source_path.is_relative() {
               source_path
-                .absolutize_with(resource_dir.as_std_path())
-                .to_string_lossy()
+                .absolutize_with(resource_dir)
                 .into_owned()
+                .into_string()
             } else {
               source.to_string()
             }

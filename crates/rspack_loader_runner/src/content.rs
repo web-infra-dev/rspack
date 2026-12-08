@@ -1,10 +1,4 @@
-use std::{
-  any::Any,
-  borrow::Cow,
-  fmt::Debug,
-  path::{Path, PathBuf},
-  sync::Arc,
-};
+use std::{any::Any, borrow::Cow, fmt::Debug, sync::Arc};
 
 use anymap::CloneAny;
 use once_cell::sync::OnceCell;
@@ -338,7 +332,7 @@ impl ResourceData {
 pub struct DescriptionData {
   /// Path to package.json
   #[cacheable(with=As<PortablePath>)]
-  path: PathBuf,
+  path: Utf8PathBuf,
 
   /// Raw package.json
   #[cacheable(with=AsInterned<AsPreset>)]
@@ -369,7 +363,7 @@ impl AsInternedConverter for DescriptionJson {
 }
 
 impl DescriptionData {
-  pub fn new(path: PathBuf, json: Arc<serde_json::Value>) -> Self {
+  pub fn new(path: Utf8PathBuf, json: Arc<serde_json::Value>) -> Self {
     Self {
       path,
       json: DescriptionJson::Owned(json),
@@ -383,7 +377,7 @@ impl DescriptionData {
     }
   }
 
-  pub fn path(&self) -> &Path {
+  pub fn path(&self) -> &Utf8Path {
     &self.path
   }
 
@@ -423,7 +417,7 @@ impl DescriptionData {
     }
   }
 
-  pub fn into_parts(self) -> (PathBuf, Arc<serde_json::Value>) {
+  pub fn into_parts(self) -> (Utf8PathBuf, Arc<serde_json::Value>) {
     let json = match self.json {
       DescriptionJson::Package(package) => Arc::clone(package.json()),
       DescriptionJson::Owned(json) => json,

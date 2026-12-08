@@ -19,9 +19,9 @@ use swc_next_ecma_ast::{
   Argument, ArrowFunctionBodyData, ArrowFunctionExpression, Ast, BindingPattern,
   BindingPatternData, CallExpression, Class, ClassElement, ClassElementData, CommentKind, Decl,
   DeclData, ExportDefaultDeclarationKindData, Expr, ExprData, ForStatementInitData,
-  FormalParameterItemData, FormalParameterPatternData, Function, GetSpan, MethodDefinitionKind,
-  ModuleExportName, ModuleExportNameData, NodeKindData, ObjectPropertyKindData, Program,
-  PropertyKey, PropertyKeyData, PropertyKind, ScopeId, SourceType, Span, Stmt, StmtData, SubRange,
+  FormalParameterItemData, FormalParameterPatternData, Function, GetSpan, ModuleExportName,
+  ModuleExportNameData, NodeKindData, ObjectPropertyKindData, Program, PropertyKey,
+  PropertyKeyData, PropertyKind, ScopeId, SourceType, Span, Stmt, StmtData, SubRange,
   UnaryOperator, VariableDeclaration as AstVariableDeclaration, VariableKind,
 };
 use swc_next_ecma_semantic::Semantic;
@@ -1114,20 +1114,9 @@ impl<'a> PureChecker<'a> {
       return false;
     }
 
-    for member in ast.nodes(class.body(ast).body(ast)) {
-      let pure = match ast.class_element_data(member) {
-        ClassElementData::MethodDefinition(method) => {
-          (method.kind(ast) != MethodDefinitionKind::Constructor
-            || class.super_class(ast).is_none())
-            && self.is_pure_property_key(parser, method.key(ast), callees.as_deref_mut())
-        }
-        _ => self.is_pure_class_member(parser, member, callees.as_deref_mut()),
-      };
-      if !pure {
-        return false;
-      }
-    }
-    true
+    ast
+      .nodes(class.body(ast).body(ast))
+      .all(|member| self.is_pure_class_member(parser, member, callees.as_deref_mut()))
   }
 
   fn is_pure_decl(

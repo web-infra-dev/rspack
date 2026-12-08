@@ -1,6 +1,5 @@
 use std::{
   fs,
-  path::Path,
   sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -8,7 +7,7 @@ use std::{
   time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use rspack_paths::InternedPath;
+use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
 use rspack_util::time::system_time_to_millis;
 use rspack_watcher::{FsEventKind, FsWatcherIgnored, TimeInfoEntry, testing::ScanHarness};
 use tokio::sync::Notify;
@@ -79,13 +78,10 @@ fn assert_context_safe_time_ge(harness: &ScanHarness, dir: &Path, floor: SystemT
   let (_, entry) = dirs
     .iter()
     .find(|(path, _)| Path::new(path) == dir)
-    .unwrap_or_else(|| panic!("missing context entry for {}: {dirs:?}", dir.display()));
+    .unwrap_or_else(|| panic!("missing context entry for {dir}: {dirs:?}"));
   let safe_time = match entry {
     TimeInfoEntry::OnlySafeTimeEntry { safe_time } => *safe_time,
-    other => panic!(
-      "expected OnlySafeTimeEntry for {}, got {other:?}",
-      dir.display()
-    ),
+    other => panic!("expected OnlySafeTimeEntry for {dir}, got {other:?}"),
   };
   let floor_ms = system_time_to_millis(floor);
   assert!(
@@ -110,7 +106,7 @@ fn write_with_mtime(path: &Path, content: &str, mtime: SystemTime) {
 #[tokio::test]
 async fn retired_scan_completion_does_not_clear_replacement_watcher_live_updates() {
   let tmp = tempfile::tempdir().expect("create tempdir");
-  let root = tmp.path().to_path_buf();
+  let root = tmp.path().assert_utf8().to_path_buf();
   let marker = root.join("scan-marker");
   let live_child = root.join("live-child");
   fs::write(&marker, b"ready").expect("write marker");
@@ -216,7 +212,7 @@ async fn retired_scan_completion_does_not_clear_replacement_watcher_live_updates
   let (_, dirs) = harness.collect_time_info_entries();
   assert!(
     dirs.iter().any(|(name, entry)| {
-      name == &leaf_p.to_string_lossy() && matches!(entry, TimeInfoEntry::OnlySafeTimeEntry { .. })
+      name == leaf_p.as_str() && matches!(entry, TimeInfoEntry::OnlySafeTimeEntry { .. })
     }),
     "live child directory created during replacement scan must be preserved"
   );
@@ -225,7 +221,7 @@ async fn retired_scan_completion_does_not_clear_replacement_watcher_live_updates
 #[tokio::test]
 async fn non_initial_context_rescan_does_not_reemit_unchanged_missing_file() {
   let tmp = tempfile::tempdir().expect("create tempdir");
-  let root = tmp.path().to_path_buf();
+  let root = tmp.path().assert_utf8().to_path_buf();
   let optional = root.join("optional.js");
   let marker = root.join("marker.js");
   let aged = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
@@ -286,7 +282,7 @@ fn set_dir_modified(path: &Path, mtime: SystemTime) {
 #[tokio::test]
 async fn restored_missing_directory_with_preserved_old_mtime_emits_change() {
   let tmp = tempfile::tempdir().expect("create tempdir");
-  let root = tmp.path().to_path_buf();
+  let root = tmp.path().assert_utf8().to_path_buf();
   let src = root.join("src");
   let restored = src.join("restored");
   fs::create_dir_all(&src).expect("create src dir");
@@ -333,7 +329,7 @@ async fn restored_missing_directory_with_preserved_old_mtime_emits_change() {
 #[tokio::test]
 async fn initial_context_scan_notifies_when_missing_dir_already_reported_before_context_watch() {
   let tmp = tempfile::tempdir().expect("create tempdir");
-  let root = tmp.path().to_path_buf();
+  let root = tmp.path().assert_utf8().to_path_buf();
   let src = root.join("src");
   let pages = src.join("pages");
   let target = pages.join("restored");
@@ -382,7 +378,7 @@ async fn initial_context_scan_notifies_when_missing_dir_already_reported_before_
 #[tokio::test]
 async fn adding_parent_context_does_not_replay_retained_file_modified_before_second_start() {
   let tmp = tempfile::tempdir().expect("create tempdir");
-  let catalog = tmp.path().join("catalog");
+  let catalog = tmp.path().assert_utf8().join("catalog");
   let entry = catalog.join("entry.js");
   let second_start = SystemTime::now();
   let first_start = second_start - Duration::from_secs(120);
@@ -431,7 +427,11 @@ async fn adding_parent_context_does_not_replay_retained_file_modified_before_sec
 #[tokio::test]
 async fn recovery_scan_does_not_remove_file_created_and_subscribed_during_scan() {
   let tmp = tempfile::tempdir().expect("create tempdir");
-  let base = tmp.path().canonicalize().expect("canonicalize tempdir");
+  let base = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
   let watched = base.join("project");
   let ready = base.join("prepared");
   fs::create_dir(&watched).expect("create project dir");
@@ -548,7 +548,11 @@ async fn first_directory_subscription_catches_pre_register_sibling_removal() {
 
   for remove_empty_subdir in [false, true] {
     let tmp = tempfile::tempdir().expect("create tempdir");
-    let root = tmp.path().canonicalize().expect("canonicalize tempdir");
+    let root = tmp
+      .path()
+      .canonicalize()
+      .expect("canonicalize tempdir")
+      .assert_utf8();
     let templates = root.join("templates");
     let keep = templates.join("keep.txt");
     let template_file = templates.join("a.html");
@@ -587,7 +591,11 @@ async fn first_directory_subscription_catches_pre_register_sibling_removal() {
 async fn bulk_removal_eviction_still_reports_pre_register_file_removal() {
   let aged = SystemTime::now() - Duration::from_secs(60);
   let tmp = tempfile::tempdir().expect("create tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
   let dir = root.join("dir");
   let keep = dir.join("keep.txt");
   let target = dir.join("target.txt");
@@ -636,7 +644,7 @@ async fn bulk_removal_eviction_still_reports_pre_register_file_removal() {
 #[tokio::test]
 async fn missing_directory_renamed_with_newer_mtime_emits_change() {
   let tmp = tempfile::tempdir().expect("create tempdir");
-  let root = tmp.path().to_path_buf();
+  let root = tmp.path().assert_utf8().to_path_buf();
   let staged = root.join("staged");
   let generated = root.join("generated");
   fs::create_dir(&staged).expect("create staging dir before build");
@@ -664,7 +672,11 @@ async fn context_scan_deletion_advances_root_safe_time() {
 
   for nested in [false, true] {
     let tmp = tempfile::tempdir().expect("create tempdir");
-    let root = tmp.path().canonicalize().expect("canonicalize tempdir");
+    let root = tmp
+      .path()
+      .canonicalize()
+      .expect("canonicalize tempdir")
+      .assert_utf8();
     let templates = root.join("templates");
     let sub = templates.join("sub");
     let keep = templates.join("keep.txt");
@@ -710,7 +722,11 @@ async fn context_scan_deletion_advances_root_safe_time() {
 async fn promoting_file_only_directory_advances_context_safe_time() {
   let aged = SystemTime::now() - Duration::from_secs(60);
   let tmp = tempfile::tempdir().expect("create tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
   let templates = root.join("templates");
   let keep = templates.join("keep.txt");
   fs::create_dir(&templates).expect("create templates");
@@ -737,7 +753,11 @@ async fn promoting_file_only_directory_advances_context_safe_time() {
 async fn warm_nested_subdir_attach_deletion_advances_root_safe_time() {
   let aged = SystemTime::now() - Duration::from_secs(60);
   let tmp = tempfile::tempdir().expect("create tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
   let templates = root.join("templates");
   let sub = templates.join("sub");
   let keep = sub.join("keep.txt");
@@ -770,7 +790,11 @@ async fn warm_nested_subdir_attach_deletion_advances_root_safe_time() {
 async fn initial_context_scan_new_empty_subdir_advances_context_safe_time() {
   let aged = SystemTime::now() - Duration::from_secs(60);
   let tmp = tempfile::tempdir().expect("create tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
   let templates = root.join("templates");
   let keep = templates.join("keep.txt");
   let sub = templates.join("sub");

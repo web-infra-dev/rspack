@@ -1516,7 +1516,7 @@ impl Module for ContextModule {
     build_result.dependencies_block = DependenciesBlockData::new(dependencies, blocks);
     if !self.options.resource.as_str().is_empty() {
       let mut context_dependencies: InternedPathSet = Default::default();
-      context_dependencies.insert(self.options.resource.as_std_path().into());
+      context_dependencies.insert(self.options.resource.as_path().into());
       build_result.build_info_mut().dependencies.context = context_dependencies;
     }
 

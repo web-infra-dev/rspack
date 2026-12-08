@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use rspack_cacheable::{cacheable, utils::PortablePath, with::As};
 use rspack_paths::Utf8PathBuf;
 
@@ -16,7 +14,7 @@ pub enum CacheOptions {
   Persistent(PersistentCacheOptions),
 }
 
-pub type BuildDepsOptions = Vec<PathBuf>;
+pub type BuildDepsOptions = Vec<Utf8PathBuf>;
 
 /// Storage options shared by the cache backends.
 #[cacheable]

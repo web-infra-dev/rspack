@@ -14,7 +14,7 @@ async fn should_respect_regexp_restriction() {
   let resolver1 = Resolver::new(ResolveOptions {
     extensions: vec![".js".into()],
     restrictions: vec![Restriction::Fn(Arc::new(move |path| {
-      path.as_os_str().to_str().is_some_and(|s| re.is_match(s))
+      re.is_match(path.as_str())
     }))],
     ..ResolveOptions::default()
   });
@@ -32,7 +32,7 @@ async fn should_try_to_find_alternative_1() {
     extensions: vec![".js".into(), ".css".into()],
     main_files: vec!["index".into()],
     restrictions: vec![Restriction::Fn(Arc::new(move |path| {
-      path.as_os_str().to_str().is_some_and(|s| re.is_match(s))
+      re.is_match(path.as_str())
     }))],
     ..ResolveOptions::default()
   });
@@ -93,7 +93,7 @@ async fn should_try_to_find_alternative_2() {
     extensions: vec![".js".into(), ".css".into()],
     main_fields: vec!["main".into(), "style".into()],
     restrictions: vec![Restriction::Fn(Arc::new(move |path| {
-      path.as_os_str().to_str().is_some_and(|s| re.is_match(s))
+      re.is_match(path.as_str())
     }))],
     ..ResolveOptions::default()
   });
@@ -111,7 +111,7 @@ async fn should_try_to_find_alternative_3() {
     extensions: vec![".js".into()],
     main_fields: vec!["main".into(), "module".into(), "style".into()],
     restrictions: vec![Restriction::Fn(Arc::new(move |path| {
-      path.as_os_str().to_str().is_some_and(|s| re.is_match(s))
+      re.is_match(path.as_str())
     }))],
     ..ResolveOptions::default()
   });
@@ -130,7 +130,7 @@ async fn should_try_to_find_alternative_4() {
     main_fields: vec!["main".into()],
     extension_alias: vec![(".js".into(), vec![".js".into(), ".jsx".into()])],
     restrictions: vec![Restriction::Fn(Arc::new(move |path| {
-      path.as_os_str().to_str().is_some_and(|s| re.is_match(s))
+      re.is_match(path.as_str())
     }))],
     ..ResolveOptions::default()
   });
@@ -145,7 +145,7 @@ async fn should_try_to_find_alternative_4() {
 /// `MemoryFS` always separates with `/`, so these run on non-Windows only.
 #[cfg(not(target_os = "windows"))]
 mod path_boundaries {
-  use std::path::PathBuf;
+  use camino::Utf8PathBuf as PathBuf;
 
   use super::super::memory_fs::MemoryFS;
   use crate::{ResolveOptions, ResolverGeneric, Restriction};
@@ -222,9 +222,7 @@ mod path_boundaries {
 /// check is driven directly, the way upstream drives its plugin.
 #[cfg(target_os = "windows")]
 mod windows_path_boundaries {
-  use std::path::PathBuf;
-
-  use camino::Utf8Path;
+  use camino::{Utf8Path, Utf8PathBuf as PathBuf};
 
   use crate::{ResolveOptions, Resolver, Restriction};
 
@@ -291,32 +289,32 @@ mod windows_path_boundaries {
 /// A restriction has to hold for the path the resolver returns, not for the
 /// spelling a candidate happened to have while it was being selected.
 mod escaping_the_restriction {
-  use std::{
-    fs, io,
-    path::{Path, PathBuf},
-  };
+  use std::{fs, io};
+
+  use camino::{Utf8Path as Path, Utf8PathBuf as PathBuf};
+  use rspack_paths::AssertUtf8;
 
   use crate::{ResolveError, ResolveOptions, Resolver, Restriction};
 
   fn symlink<P: AsRef<Path>, Q: AsRef<Path>>(original: P, link: Q) -> io::Result<()> {
     #[cfg(target_family = "unix")]
-    return std::os::unix::fs::symlink(original, link);
+    return std::os::unix::fs::symlink(original.as_ref(), link.as_ref());
     #[cfg(target_family = "windows")]
-    return std::os::windows::fs::symlink_file(original, link);
+    return std::os::windows::fs::symlink_file(original.as_ref(), link.as_ref());
   }
 
   /// `allowed/{link,rel-link}.js` point at `outside/secret.js`.
   /// `None` when the platform refuses to create symlinks.
   fn fixture(name: &str) -> Option<PathBuf> {
-    let root = std::env::temp_dir().join(name);
+    let root = std::env::temp_dir().assert_utf8().join(name);
     _ = fs::remove_dir_all(&root);
     fs::create_dir_all(root.join("allowed")).ok()?;
     fs::create_dir_all(root.join("outside")).ok()?;
     // `/var` is a symlink on macOS, so the restriction has to name the real
     // directory. Windows answers with a `\\?\` path, where `join` collapses the
     // `..` these tests are about and the resolver cannot take it as a specifier.
-    let canonical = root.canonicalize().ok()?;
-    let canonical = canonical.to_str()?;
+    let canonical = root.canonicalize_utf8().ok()?;
+    let canonical = canonical.as_str();
     let root = PathBuf::from(canonical.strip_prefix(r"\\?\").unwrap_or(canonical));
     fs::write(root.join("outside/secret.js"), "").ok()?;
     fs::write(root.join("allowed/real.js"), "").ok()?;
@@ -378,7 +376,7 @@ mod escaping_the_restriction {
       return;
     };
     let escaping = root.join("allowed/../outside/secret.js");
-    let escaping = escaping.to_str().unwrap();
+    let escaping = escaping.as_str();
     assert_eq!(
       resolve(&root, escaping).await,
       Err(ResolveError::NotFound(escaping.to_string()))
@@ -391,7 +389,7 @@ mod escaping_the_restriction {
       return;
     };
     let escaping = root.join("allowed/../outside/secret.js");
-    let escaping = escaping.to_str().unwrap();
+    let escaping = escaping.as_str();
     assert_eq!(
       resolve_with(&root, escaping, false).await,
       Err(ResolveError::NotFound(escaping.to_string()))

@@ -44,9 +44,7 @@ impl ReadonlyResourceData {
     self.with_ref(|resource_data| {
       resource_data
         .description()
-        .map(|data| unsafe {
-          ToNapiValue::to_napi_value(env.raw(), data.path().to_string_lossy().as_ref())
-        })
+        .map(|data| unsafe { ToNapiValue::to_napi_value(env.raw(), data.path().as_str()) })
         .transpose()
     })
   }
@@ -192,7 +190,7 @@ impl JsResourceData {
         .map(|data| JsDescriptionFileData::new(data, compiler_id)),
       description_file_path: value
         .description()
-        .map(|data| data.path().to_string_lossy().into_owned()),
+        .map(|data| data.path().as_str().to_owned()),
     }
   }
 }
