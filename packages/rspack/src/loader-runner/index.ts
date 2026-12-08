@@ -105,6 +105,8 @@ export async function runLoaders(
     return compiler._lastCompilation!.resolverFactory.get('normal');
   });
 
+  Object.assign(loaderContext, compiler.options.loader);
+
   const { contextDirectory, getDependencies } = initCommonLoaderContext(
     loaderContext,
     loaderContext,
@@ -168,8 +170,6 @@ export async function runLoaders(
         : undefined,
     },
   );
-
-  Object.assign(loaderContext, compiler.options.loader);
 
   loaderContext.getLogger = function getLogger(name) {
     return compiler._lastCompilation!.getLogger(
