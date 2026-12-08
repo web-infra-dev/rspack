@@ -198,7 +198,7 @@ For more details, see [rules[].use.parallel](/config/module-rules#rulesuseparall
 
 Rspack supports caching the transform results of individual loaders. To enable loader caching, set [`cache: true`](/config/module-rules#rulesusecache) on a loader in `module.rules[].use`, along with the top-level [`cache`](/config/cache) and [`experiments.newCache.loader: true`](/config/experiments#experimentsnewcache).
 
-Persistent cache stores full module build results per compiler, while loader caching stores loader transform results independently and invalidates only when the loader's version, input, options, or dependencies change. As a result, as long as the loader's version, input, options, and dependencies match, Rspack can still reuse cached loader transforms in the following scenarios where the persistent cache is invalidated or cannot be shared:
+Persistent cache stores full module build results per compiler, while loader caching stores loader transform results independently and invalidates only when the loader's version, input, options, or dependencies change. As a result, Rspack can still reuse cached loader transforms in the following scenarios where the persistent cache is invalidated or cannot be shared:
 
 - **Configuration changes**: Rspack CLI adds the configuration file to `cache.buildDependencies`, so changing even an unrelated option such as `output.filename` invalidates the persistent cache.
 - **Multi-compiler builds (such as SSR)**: Different compiler instances in an SSR setup have different configurations (such as `target`), so they cannot reuse each other's persistent cache even when using the same cache storage directory.
