@@ -309,30 +309,6 @@ impl ESMExportImportedSpecifierDependency {
     ExportMode::NormalReexport(ExportModeNormalReexport { items })
   }
 
-  pub fn get_star_reexports(
-    &self,
-    module_graph: &ModuleGraph,
-    module_graph_cache: &ModuleGraphCacheArtifact,
-    exports_info_artifact: &ExportsInfoArtifact,
-    runtime: Option<&RuntimeSpec>,
-    parent_module: &ModuleIdentifier,
-    imported_module_identifier: &ModuleIdentifier,
-  ) -> StarReexportsInfo {
-    self.get_star_reexports_with_assignments(
-      module_graph,
-      exports_info_artifact,
-      runtime,
-      parent_module,
-      imported_module_identifier,
-      self.get_other_star_export_assignments(
-        module_graph,
-        module_graph_cache,
-        exports_info_artifact,
-        None,
-      ),
-    )
-  }
-
   fn get_star_reexports_with_assignments(
     &self,
     module_graph: &ModuleGraph,
@@ -362,20 +338,13 @@ impl ESMExportImportedSpecifierDependency {
     };
 
     let hidden_exports = star_assignments.map(|(assignments, index)| {
-      let names_slice = assignments.1[index - 1];
-      match assignments {
-        Cow::Borrowed((names, _)) => names
-          .iter()
-          .take(names_slice)
-          .filter(|name| !ignored_exports.contains(*name))
-          .cloned()
-          .collect::<HashSet<_>>(),
-        Cow::Owned((names, _)) => names
-          .into_iter()
-          .take(names_slice)
-          .filter(|name| !ignored_exports.contains(name))
-          .collect::<HashSet<_>>(),
-      }
+      let (names, dependency_indices) = assignments.as_ref();
+      names
+        .iter()
+        .take(dependency_indices[index - 1])
+        .filter(|name| !ignored_exports.contains(*name))
+        .cloned()
+        .collect::<HashSet<_>>()
     });
 
     if !no_extra_exports && !no_extra_imports {
@@ -489,27 +458,6 @@ impl ESMExportImportedSpecifierDependency {
       checked: Some(checked),
       hidden,
     }
-  }
-
-  pub fn discover_active_exports_from_other_star_exports(
-    &self,
-    module_graph: &ModuleGraph,
-    module_graph_cache: &ModuleGraphCacheArtifact,
-    exports_info_artifact: &ExportsInfoArtifact,
-  ) -> Option<DiscoverActiveExportsFromOtherStarExportsRet> {
-    let (assignments, dependency_index) = self.get_other_star_export_assignments(
-      module_graph,
-      module_graph_cache,
-      exports_info_artifact,
-      None,
-    )?;
-    let (names, dependency_indices) = assignments.into_owned();
-    Some(DiscoverActiveExportsFromOtherStarExportsRet {
-      names,
-      names_slice: dependency_indices[dependency_index - 1],
-      dependency_indices,
-      dependency_index,
-    })
   }
 
   fn get_other_star_export_assignments<'a>(
@@ -1103,6 +1051,88 @@ impl ESMExportImportedSpecifierDependency {
     should_error: bool,
     diagnostics_context: &DependencyDiagnosticsContext,
   ) -> Option<Vec<Diagnostic>> {
+    if !ids.is_empty() || self.name.is_some() {
+      return None;
+    }
+    let (assignments, dependency_index) = self.get_other_star_export_assignments(
+      module_graph,
+      module_graph_cache,
+      exports_info_artifact,
+      None,
+    )?;
+    let (names, dependency_indices) = assignments.as_ref();
+    let previous_names_end = dependency_indices[dependency_index - 1];
+    if previous_names_end == 0 {
+      return None;
+    }
+    let (_, dependencies) = self.all_star_exports(module_graph)?;
+    if dependencies.is_empty() {
+      return None;
+    }
+    let own_names =
+      HashSet::from_iter(&names[previous_names_end..dependency_indices[dependency_index]]);
+    let active_exports = self.active_exports(module_graph);
+    let imported_module = module_graph
+      .get_module_by_dependency_id(&self.id)?
+      .identifier();
+    let exports_info = exports_info_artifact.get_exports_info_data(&imported_module);
+    let mut conflicts: IndexMap<&str, Vec<&Atom>, BuildHasherDefault<FxHasher>> =
+      IndexMap::default();
+    for export_info in exports_info.exports().values() {
+      if !matches!(export_info.provided(), Some(ExportProvided::Provided)) {
+        continue;
+      }
+      let Some(name) = export_info.name() else {
+        continue;
+      };
+      if name == "default" || active_exports.contains(name) || own_names.contains(&name) {
+        continue;
+      }
+
+      let Some(name_index) = names.iter().position(|candidate| candidate == name) else {
+        continue;
+      };
+      // Each index is the exclusive end of the names assigned to that star.
+      let conflicting_index = dependency_indices.partition_point(|&end| end <= name_index);
+      let Some(conflicting_dependency) = dependencies
+        .get(conflicting_index)
+        .and_then(|id| module_graph.dependency_by_id(id).as_module_dependency())
+      else {
+        continue;
+      };
+      let Some(target) = get_terminal_binding(export_info, module_graph, exports_info_artifact)
+      else {
+        continue;
+      };
+      let Some(conflicting_module) =
+        module_graph.get_module_by_dependency_id(conflicting_dependency.id())
+      else {
+        continue;
+      };
+      if conflicting_module.identifier() == imported_module {
+        continue;
+      }
+      let exports_info =
+        exports_info_artifact.get_exports_info_data(&conflicting_module.identifier());
+      let Some(conflicting_export_info) = exports_info.named_exports(name) else {
+        continue;
+      };
+      let Some(conflicting_target) =
+        get_terminal_binding(conflicting_export_info, module_graph, exports_info_artifact)
+      else {
+        continue;
+      };
+      if target != conflicting_target {
+        conflicts
+          .entry(conflicting_dependency.request())
+          .or_default()
+          .push(name);
+      }
+    }
+    if conflicts.is_empty() {
+      return None;
+    }
+
     let create_error = |message: String| {
       let (severity, title) = if should_error {
         (Severity::Error, "ESModulesLinkingError")
@@ -1135,111 +1165,25 @@ impl ESMExportImportedSpecifierDependency {
       diagnostic
     };
 
-    if ids.is_empty()
-      && self.name.is_none()
-      && let Some(potential_conflicts) = self.discover_active_exports_from_other_star_exports(
-        module_graph,
-        module_graph_cache,
-        exports_info_artifact,
-      )
-      && potential_conflicts.names_slice > 0
-    {
-      let own_names = HashSet::from_iter(
-        &potential_conflicts.names[potential_conflicts.names_slice
-          ..potential_conflicts.dependency_indices[potential_conflicts.dependency_index]],
-      );
-      let imported_module = module_graph.get_module_by_dependency_id(&self.id)?;
-      let exports_info = exports_info_artifact.get_exports_info_data(&imported_module.identifier());
-      let mut conflicts: IndexMap<&str, Vec<&Atom>, BuildHasherDefault<FxHasher>> =
-        IndexMap::default();
-      for export_info in exports_info.exports().values() {
-        if !matches!(export_info.provided(), Some(ExportProvided::Provided)) {
-          continue;
-        }
-        let Some(name) = export_info.name() else {
-          continue;
-        };
-        if name == "default" {
-          continue;
-        }
-        if self.active_exports(module_graph).contains(name) {
-          continue;
-        }
-        if own_names.contains(&name) {
-          continue;
-        }
-
-        let dependencies = if let Some((_, all_star_exports)) = self.all_star_exports(module_graph)
-        {
-          all_star_exports
-            .iter()
-            .map(|id| module_graph.dependency_by_id(id))
-            .filter_map(|dep| dep.as_module_dependency())
+    Some(
+      conflicts
+        .into_iter()
+        .map(|(request, exports)| {
+          let label = if exports.len() > 1 { "names" } else { "name" };
+          let names = exports
+            .into_iter()
+            .map(|name| format!("'{name}'"))
             .collect::<Vec<_>>()
-        } else {
-          Vec::new()
-        };
-        let Some(conflicting_dependency) = find_dependency_for_name(
-          potential_conflicts.names.iter().enumerate(),
-          potential_conflicts.dependency_indices.iter(),
-          name,
-          dependencies.iter().copied(),
-        ) else {
-          continue;
-        };
-        let Some(target) = get_terminal_binding(export_info, module_graph, exports_info_artifact)
-        else {
-          continue;
-        };
-        let Some(conflicting_module) =
-          module_graph.get_module_by_dependency_id(conflicting_dependency.id())
-        else {
-          continue;
-        };
-        if conflicting_module.identifier() == imported_module.identifier() {
-          continue;
-        }
-        let exports_info =
-          exports_info_artifact.get_exports_info_data(&conflicting_module.identifier());
-        let Some(conflicting_export_info) = exports_info.named_exports(name) else {
-          continue;
-        };
-        let Some(conflicting_target) =
-          get_terminal_binding(conflicting_export_info, module_graph, exports_info_artifact)
-        else {
-          continue;
-        };
-        if target == conflicting_target {
-          continue;
-        }
-        if let Some(list) = conflicts.get_mut(conflicting_dependency.request()) {
-          list.push(name);
-        } else {
-          conflicts.insert(conflicting_dependency.request(), vec![name]);
-        }
-      }
-      if !conflicts.is_empty() {
-        return Some(conflicts.iter().map(|(request, exports)| {
-          let msg = format!(
-            "The requested module '{}' contains conflicting star exports for the {} {} with the previous requested module '{request}'",
+            .join(", ");
+          create_error(format!(
+            "The requested module '{}' contains conflicting star exports for the {label} {names} \
+             with the previous requested module '{request}'",
             self.request(),
-            if exports.len() > 1 { "names" } else { "name" },
-            exports.iter().map(|e| format!("'{e}'")).collect::<Vec<_>>().join(", "),
-          );
-          create_error(msg)
-        }).collect());
-      }
-    }
-    None
+          ))
+        })
+        .collect(),
+    )
   }
-}
-
-#[derive(Debug)]
-pub struct DiscoverActiveExportsFromOtherStarExportsRet {
-  names: Vec<Atom>,
-  names_slice: usize,
-  pub dependency_indices: Vec<usize>,
-  pub dependency_index: usize,
 }
 
 #[cacheable_dyn]
@@ -1318,7 +1262,6 @@ impl ESMExportImportedSpecifierDependency {
         unreachable!()
       }
       ExportMode::EmptyStar(mode) => Some(ExportsSpec {
-        exports: ExportsOfExportsSpec::Names(vec![]),
         hide_export: mode.hidden,
         dependencies: Some(vec![
           *mg
@@ -1327,25 +1270,12 @@ impl ESMExportImportedSpecifierDependency {
         ]),
         ..Default::default()
       }),
-      ExportMode::ReexportDynamicDefault(mode) => {
+      ExportMode::ReexportDynamicDefault(ExportModeReexportDynamicDefault { name })
+      | ExportMode::ReexportNamedDefault(ExportModeReexportNamedDefault { name, .. }) => {
         let from = mg.connection_by_dependency_id(self.id());
         Some(ExportsSpec {
           exports: ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
-            name: mode.name,
-            export: Some(rspack_core::Nullable::Value(vec![Atom::from("default")])),
-            from: from.cloned(),
-            ..Default::default()
-          })]),
-          priority: Some(1),
-          dependencies: Some(vec![*from.expect("should have module").module_identifier()]),
-          ..Default::default()
-        })
-      }
-      ExportMode::ReexportNamedDefault(mode) => {
-        let from = mg.connection_by_dependency_id(self.id());
-        Some(ExportsSpec {
-          exports: ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
-            name: mode.name,
+            name,
             export: Some(rspack_core::Nullable::Value(vec![Atom::from("default")])),
             from: from.cloned(),
             ..Default::default()
@@ -1404,7 +1334,6 @@ impl ESMExportImportedSpecifierDependency {
               .map(|item| {
                 ExportNameOrSpec::ExportSpec(ExportSpec {
                   name: item.name,
-                  from: from.cloned(),
                   export: Some(rspack_core::Nullable::Value(item.ids)),
                   hidden: Some(item.hidden),
                   ..Default::default()
@@ -1412,6 +1341,7 @@ impl ESMExportImportedSpecifierDependency {
               })
               .collect::<Vec<_>>(),
           ),
+          from: from.cloned(),
           dependencies: Some(vec![*from.expect("should have module").module_identifier()]),
           ..Default::default()
         })
@@ -1766,26 +1696,6 @@ fn determine_export_assignments(
   }
 
   (names.into_iter().collect(), dependency_indices)
-}
-
-fn find_dependency_for_name<'a>(
-  names: impl Iterator<Item = (usize, &'a Atom)>,
-  mut dependency_indices: impl Iterator<Item = &'a usize>,
-  name: &Atom,
-  mut dependencies: impl Iterator<Item = &'a dyn ModuleDependency>,
-) -> Option<&'a dyn ModuleDependency> {
-  let mut idx = *dependency_indices.next()?;
-  let mut dependency = dependencies.next();
-  for (i, n) in names {
-    while i >= idx {
-      dependency = dependencies.next();
-      idx = *dependency_indices.next()?;
-    }
-    if n == name {
-      return dependency;
-    }
-  }
-  None
 }
 
 #[cacheable]
