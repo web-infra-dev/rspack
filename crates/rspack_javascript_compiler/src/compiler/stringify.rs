@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
+use bytes_str::BytesStr;
 use rspack_error::Result;
 use rspack_sources::{
   MapOptions, Mapping, OriginalLocation, Source, SourceMap, SourceMapSource,
   SourceMapSourceOptions, encode_mappings,
 };
-use rspack_util::source_map::SourceMapKind;
+use rspack_util::{fx_hash::FxIndexSet, source_map::SourceMapKind};
 use rustc_hash::FxHashMap;
 use swc_core::{
   common::{
@@ -25,10 +26,7 @@ use swc_core::{
   },
 };
 
-use super::{
-  JavaScriptCompiler, TransformOutput, combined_source_map::build_combined_source_map,
-  source_map_builder::SourceMapBuilder,
-};
+use super::{JavaScriptCompiler, TransformOutput, source_map_builder::SourceMapBuilder};
 
 #[derive(Default, Clone, Debug)]
 pub struct SourceMapConfig {
@@ -156,7 +154,9 @@ impl JavaScriptCompiler {
     {
       let mut converter = SourceMapPositionConverter::default();
       let mut previous_unnamed = None;
-      let mappings = src_map_buf.iter().filter_map(|&(pos, dst)| {
+      let mut names = FxIndexSet::default();
+      let mut mappings = Vec::with_capacity(src_map_buf.len());
+      mappings.extend(src_map_buf.into_iter().filter_map(|(pos, dst)| {
         if pos.is_reserved_for_comments() || (pos.is_dummy() && dst.line == 0 && dst.col == 0) {
           return None;
         }
@@ -175,9 +175,21 @@ impl JavaScriptCompiler {
           return None;
         }
         previous_unnamed = unnamed;
-        Some((dst.line + 1, dst.col, line, column, name))
-      });
-      build_combined_source_map(map, &file.src, &src, mappings)
+        Some(Mapping {
+          generated_line: dst.line + 1,
+          generated_column: dst.col,
+          original: Some(OriginalLocation {
+            source_index: 0,
+            original_line: line,
+            original_column: column,
+            name_index: name.map(|name| names.insert_full(name).0 as u32),
+          }),
+        })
+      }));
+      Some(map.build_combined_source_map(
+        mappings.into_iter(),
+        names.into_iter().map(BytesStr::from_str_slice),
+      ))
     } else {
       build_rspack_source_map(
         &source_map,

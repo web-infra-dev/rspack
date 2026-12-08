@@ -11,8 +11,14 @@ async function checkSourceMap(code: string, mapJson: string) {
   const map = JSON.parse(mapJson);
   expect(map.ignoreList).toBeUndefined();
   await SourceMapConsumer.with(map, null, (consumer) => {
-    expect(consumer.sources).toEqual([expect.stringMatching(/original\.js$/)]);
-    const [source] = consumer.sources;
+    expect(consumer.sources).toEqual([
+      expect.stringMatching(/unused\.js$/),
+      expect.stringMatching(/original\.js$/),
+      expect.stringMatching(/original\.js$/),
+    ]);
+    expect(map.sourcesContent).toEqual(['', original, original]);
+    expect(map.names.slice(0, 2)).toEqual(['inner', 'unusedName']);
+    const [, source] = consumer.sources;
     expect(consumer.sourceContentFor(source)).toBe(original);
 
     const position = (token: string) => {
@@ -22,16 +28,24 @@ async function checkSourceMap(code: string, mapJson: string) {
     };
     expect(position('unmapped').source).toBeNull();
     expect(position('gap').source).toBeNull();
-    expect(position('globalThis').name).toBe('globalThis');
+    // The first token on input line 2 starts at column 5. Earlier queries
+    // clamp to it, and later queries keep its original column and name.
+    expect(position('globalThis')).toMatchObject({
+      source,
+      line: 1,
+      column: 0,
+      name: 'inner',
+    });
     expect(position('first')).toMatchObject({
       source,
       line: 1,
-      column: first.indexOf('first'),
+      column: 0,
+      name: 'inner',
     });
     expect(position('second')).toMatchObject({
       source,
       line: 2,
-      column: second.indexOf('second'),
+      column: 0,
     });
   });
 }
@@ -48,9 +62,9 @@ export default defineConfig(
         sources: ['unused.js', 'original.js', 'original.js'],
         sourcesContent: ['', original, original],
         ignoreList: [2],
-        names: [],
+        names: ['inner', 'unusedName'],
         // Input lines 2 and 4 use different IDs for the same source.
-        mappings: ';ACAA;;ACCA',
+        mappings: ';KCAAA;;ACCA',
       },
     );
     return {

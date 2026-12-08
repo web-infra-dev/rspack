@@ -3,8 +3,7 @@ use std::sync::Arc;
 use criterion::black_box;
 use rspack_benchmark::Criterion;
 use rspack_javascript_compiler::{
-  JavaScriptCompiler, benchmark_build_combined_source_map,
-  benchmark_source_map_position_conversion,
+  JavaScriptCompiler, benchmark_source_map_position_conversion,
   minify::{BoolOrDataConfig, JsMinifyOptions},
 };
 use rspack_sources::{MapOptions, SourceMap};
@@ -132,31 +131,14 @@ fn benchmark_combined_source_map(c: &mut Criterion) {
     )
     .expect("SWC should minify the React bundle");
   let outer_map = output.map.expect("SWC should emit an outer source map");
-  let outer_positions = outer_map
-    .decoded_mappings()
-    .filter_map(|mapping| {
-      let original = mapping.original?;
-      Some((
-        mapping.generated_line,
-        mapping.generated_column,
-        original.original_line,
-        original.original_column,
-        original
-          .name_index
-          .and_then(|id| outer_map.get_name(id as usize)),
-      ))
-    })
-    .collect::<Vec<_>>();
-
+  let outer_positions = outer_map.decoded_mappings().collect::<Vec<_>>();
   let compose = || {
-    benchmark_build_combined_source_map(
-      &input_map,
-      &code,
-      &output.code,
+    input_map.build_combined_source_map(
       outer_positions.iter().copied(),
+      outer_map.names().iter().cloned(),
     )
   };
-  let map = compose().expect("React bundle source maps should compose");
+  let map = compose();
   assert!(
     map
       .decoded_mappings()

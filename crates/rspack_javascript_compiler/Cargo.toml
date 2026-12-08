@@ -16,7 +16,6 @@ codspeed = []
 anyhow              = { workspace = true }
 bytes-str           = { workspace = true }
 indoc               = { workspace = true }
-memchr              = { workspace = true }
 rustc-hash          = { workspace = true }
 serde               = { workspace = true, features = ["derive"] }
 swc_config          = { workspace = true }

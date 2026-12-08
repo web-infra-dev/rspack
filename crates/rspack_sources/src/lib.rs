@@ -16,6 +16,7 @@
 )]
 
 mod cached_source;
+mod combined_source_map;
 mod concat_source;
 mod content;
 mod decoder;
