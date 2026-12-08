@@ -92,6 +92,10 @@ impl CompilerId {
   pub fn as_u32(&self) -> u32 {
     self.0
   }
+
+  pub fn from_u32(id: u32) -> Self {
+    Self(id)
+  }
 }
 
 // bounds open file descriptors during emit, same limit as webpack's Compiler.emitAssets
