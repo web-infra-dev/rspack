@@ -161,6 +161,30 @@ impl DirectoryWatcher {
     })
   }
 
+  pub(crate) fn missing_logical_paths(&self, target: &InternedPath) -> InternedPathSet {
+    self
+      .watchers
+      .get(target)
+      .into_iter()
+      .flatten()
+      .filter(|sub| sub.kind == WatcherSubKind::Missing)
+      .map(|sub| normalize_dir_path(&sub.logical_path))
+      .collect()
+  }
+
+  pub(crate) fn has_missing_sub_for_normalized_logical(
+    &self,
+    target: &InternedPath,
+    logical_path: &InternedPath,
+  ) -> bool {
+    let norm_logical = normalize_dir_path(logical_path);
+    self.watchers.get(target).is_some_and(|subs| {
+      subs.iter().any(|sub| {
+        sub.kind == WatcherSubKind::Missing && normalize_dir_path(&sub.logical_path) == norm_logical
+      })
+    })
+  }
+
   pub(crate) fn file_or_missing_logical_paths(
     &self,
     target: &InternedPath,

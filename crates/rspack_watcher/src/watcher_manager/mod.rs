@@ -262,10 +262,22 @@ impl WatcherManager {
       .contains_key(norm)
   }
 
-  pub(crate) fn parent_has_missing_sub(&self, norm: &InternedPath) -> bool {
+  pub(crate) fn parent_missing_logical_paths(&self, norm: &InternedPath) -> InternedPathSet {
     DirectoryWatcher::owner(norm)
       .and_then(|parent| self.directories.get(&parent))
-      .is_some_and(|dw| dw.has_missing_sub(norm))
+      .map_or_else(InternedPathSet::default, |dw| {
+        dw.missing_logical_paths(norm)
+      })
+  }
+
+  pub(crate) fn parent_has_missing_sub_for_logical(
+    &self,
+    norm: &InternedPath,
+    logical_dir: &InternedPath,
+  ) -> bool {
+    DirectoryWatcher::owner(norm)
+      .and_then(|parent| self.directories.get(&parent))
+      .is_some_and(|dw| dw.has_missing_sub_for_normalized_logical(norm, logical_dir))
   }
 
   // Walk `parent_context` without path-length heuristics (Windows `InternedPath`

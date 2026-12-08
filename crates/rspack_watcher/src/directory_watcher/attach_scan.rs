@@ -123,16 +123,18 @@ impl DirectoryWatcher {
 
   pub(crate) fn collect_unreadable_initial_missing(
     &self,
-    parent_has_missing_for_self: bool,
+    parent_missing_logicals: &InternedPathSet,
   ) -> Vec<InternedPath> {
     let finished_at = self.initial_scan_finished;
     let mut missing = Vec::new();
-    if self.has_explicit_directory_sub()
-      && !parent_has_missing_for_self
-      && self
-        .min_directory_start_time()
-        .is_some_and(|st| st <= finished_at)
-    {
+    let has_unmasked_dir = self.watchers.get(&self.path).is_some_and(|subs| {
+      subs.iter().any(|sub| {
+        sub.kind == WatcherSubKind::Directory
+          && sub.start_time <= finished_at
+          && !parent_missing_logicals.contains(&normalize_dir_path(&sub.logical_path))
+      })
+    });
+    if has_unmasked_dir {
       missing.push(self.path.clone());
     }
     for path in self.watchers.keys() {

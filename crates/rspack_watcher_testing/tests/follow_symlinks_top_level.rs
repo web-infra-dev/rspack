@@ -706,4 +706,68 @@ mod unix_top_level_follow_symlinks {
 
     harness.close().await;
   }
+
+  #[tokio::test]
+  async fn top_level_directory_symlink_resolves_parent_dir_after_symlink() {
+    let (_temp, root) = setup_fixture();
+    fs::create_dir_all(root.join("real/deep")).expect("create real/deep");
+    fs::create_dir_all(root.join("real/views")).expect("create real/views");
+    fs::create_dir(root.join("views")).expect("create decoy views");
+    let real = root.join("real/views/entry.js");
+    let decoy = root.join("views/entry.js");
+    fs::write(&real, "real").expect("write real");
+    fs::write(&decoy, "decoy").expect("write decoy");
+
+    let via = root.join("via");
+    symlink("real/deep", &via).expect("symlink via");
+    let context = root.join("context");
+    symlink("via/../views", &context).expect("symlink context");
+    assert_eq!(
+      context.canonicalize().expect("canonicalize context"),
+      root.join("real/views")
+    );
+
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let mut harness = WatchHarness::new(true, FsWatcherIgnored::None);
+    let context_ip = InternedPath::from(context.clone());
+    let context_str = to_str(context_ip.as_path());
+    let (mut rx, _) = harness
+      .watch_set(vec![], vec![context_ip], vec![], SystemTime::now())
+      .await;
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !harness
+      .watcher
+      .collect_time_info_entries()
+      .0
+      .iter()
+      .any(|(k, _)| k.ends_with("/entry.js"))
+    {
+      assert!(
+        tokio::time::Instant::now() < deadline,
+        "initial scan did not finish"
+      );
+      tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    while rx.try_recv().is_ok() {}
+
+    fs::write(&real, "real edit").expect("edit real");
+    let batch = wait_for_batch(&mut rx, |b| b.changed.contains(&context_str)).await;
+    assert!(batch.changed.contains(&context_str), "{batch:?}");
+
+    fs::write(&decoy, "unrelated edit").expect("edit decoy");
+    assert!(
+      tokio::time::timeout(Duration::from_millis(350), rx.recv())
+        .await
+        .is_err(),
+      "decoy edits must not notify context"
+    );
+
+    fs::remove_file(&via).expect("unlink via hop");
+    let batch = wait_for_batch(&mut rx, |b| b.deleted.contains(&context_str)).await;
+    assert!(batch.deleted.contains(&context_str), "{batch:?}");
+
+    harness.close().await;
+  }
 }

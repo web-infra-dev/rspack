@@ -90,14 +90,14 @@ async fn read_dir_paths_with_retry(
 fn handle_unreadable_directory(task: &ScanTask<'_>, initial: bool) -> DirectoryScanOutcome {
   let manager = task.manager();
   let dir = task.dir();
-  let parent_has_missing = manager.parent_has_missing_sub(dir);
+  let parent_missing_logicals = manager.parent_missing_logical_paths(dir);
   let Some((removed_subdirs, events)) = task.commit(|dw| {
     let removed_subdirs = dw.clear_for_unreadable_scan();
     if dw.has_explicit_directory_sub() {
       manager.absent_dws.insert(dir.clone());
     }
     let events = if initial {
-      dw.collect_unreadable_initial_missing(parent_has_missing)
+      dw.collect_unreadable_initial_missing(&parent_missing_logicals)
         .into_iter()
         .map(|path| ScannedEvent {
           path,

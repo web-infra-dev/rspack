@@ -43,8 +43,9 @@ impl LinkResolver {
 
     let real_file = if parent_resolved[0] != parent_path {
       if let Some(file_name) = norm.file_name() {
-        let joined = lexical_join_and_normalize(parent_resolved[0].as_path(), Path::new(file_name));
-        normalize_dir_path(&InternedPath::from(joined))
+        normalize_dir_path(&InternedPath::from(
+          parent_resolved[0].as_path().join(file_name),
+        ))
       } else {
         norm.clone()
       }
@@ -55,23 +56,16 @@ impl LinkResolver {
     match std::fs::read_link(os_dir_path(&real_file)) {
       Ok(link_content) => {
         let link_content = strip_windows_verbatim(link_content);
-        let resolved_link = if link_content.is_absolute() {
-          lexical_normalize(&link_content)
-        } else {
-          lexical_join_and_normalize(parent_resolved[0].as_path(), &link_content)
-        };
-        let resolved_link = normalize_dir_path(&InternedPath::from(resolved_link));
-        let link_resolved = self.resolve(&resolved_link);
+        let (target, link_hops) = self.resolve_link_target(&parent_resolved[0], &link_content);
 
-        let mut merged = Vec::with_capacity(1 + link_resolved.len() + parent_resolved.len());
+        let mut merged = Vec::with_capacity(2 + link_hops.len() + parent_resolved.len());
         let mut seen = InternedPathSet::default();
-        let target = link_resolved[0].clone();
         seen.insert(target.clone());
         merged.push(target);
 
-        for hop in link_resolved.iter().skip(1) {
+        for hop in link_hops {
           if seen.insert(hop.clone()) {
-            merged.push(hop.clone());
+            merged.push(hop);
           }
         }
         if seen.insert(real_file.clone()) {
@@ -98,6 +92,58 @@ impl LinkResolver {
       }
     }
   }
+
+  /// Evaluates `link_content` segment-by-segment so each symlink component is resolved
+  /// before any following `..` (`Component::ParentDir`) is applied.
+  fn resolve_link_target(
+    &mut self,
+    base: &InternedPath,
+    link_content: &Path,
+  ) -> (InternedPath, Vec<InternedPath>) {
+    let mut current = base.clone();
+    let mut prefix_root: Option<PathBuf> = None;
+    let mut hops = Vec::new();
+    let mut seen = InternedPathSet::default();
+
+    for comp in link_content.components() {
+      match comp {
+        Component::Prefix(prefix) => {
+          let buf = PathBuf::from(prefix.as_os_str());
+          prefix_root = Some(buf.clone());
+          current = normalize_dir_path(&InternedPath::from(buf));
+        }
+        Component::RootDir => {
+          let mut root = prefix_root.take().unwrap_or_else(|| {
+            let mut base_prefix = PathBuf::new();
+            if let Some(Component::Prefix(p)) = base.as_path().components().next() {
+              base_prefix.push(p.as_os_str());
+            }
+            base_prefix
+          });
+          root.push(Component::RootDir.as_os_str());
+          current = normalize_dir_path(&InternedPath::from(root));
+        }
+        Component::CurDir => {}
+        Component::ParentDir => {
+          if let Some(parent) = current.parent() {
+            current = normalize_dir_path(&InternedPath::from(parent));
+          }
+        }
+        Component::Normal(seg) => {
+          let next = normalize_dir_path(&InternedPath::from(current.as_path().join(seg)));
+          let step = self.resolve(&next);
+          current = step[0].clone();
+          for hop in step.iter().skip(1) {
+            if seen.insert(hop.clone()) {
+              hops.push(hop.clone());
+            }
+          }
+        }
+      }
+    }
+
+    (current, hops)
+  }
 }
 
 fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
@@ -112,44 +158,4 @@ fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
     }
   }
   path
-}
-
-fn lexical_join_and_normalize(base: &Path, rel: &Path) -> PathBuf {
-  if rel.is_absolute() {
-    return lexical_normalize(rel);
-  }
-  let mut joined = base.to_path_buf();
-  joined.push(rel);
-  lexical_normalize(&joined)
-}
-
-fn lexical_normalize(path: &Path) -> PathBuf {
-  let mut parts: Vec<Component<'_>> = Vec::new();
-  for comp in path.components() {
-    match comp {
-      Component::Prefix(_) | Component::RootDir => {
-        if matches!(comp, Component::Prefix(_)) {
-          parts.clear();
-        }
-        parts.push(comp);
-      }
-      Component::CurDir => {}
-      Component::ParentDir => {
-        if matches!(parts.last(), Some(Component::Normal(_))) {
-          parts.pop();
-        } else if !matches!(
-          parts.last(),
-          Some(Component::RootDir | Component::Prefix(_))
-        ) {
-          parts.push(comp);
-        }
-      }
-      Component::Normal(_) => parts.push(comp),
-    }
-  }
-  if parts.is_empty() {
-    PathBuf::from(".")
-  } else {
-    parts.into_iter().collect()
-  }
 }

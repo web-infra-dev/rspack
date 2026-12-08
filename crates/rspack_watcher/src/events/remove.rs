@@ -78,10 +78,19 @@ pub(super) fn handle_remove_event(
   let mut explicit_dir_deps = InternedPathSet::default();
   let mut direct_file_deps = InternedPathSet::default();
 
+  let parent_missing_logicals = if initial_missing {
+    manager.parent_missing_logical_paths(norm)
+  } else {
+    InternedPathSet::default()
+  };
+
   if let Some(dw) = manager.directories.get(norm)
     && dw.has_explicit_directory_sub()
   {
     for logical in dw.logical_directories() {
+      if initial_missing && parent_missing_logicals.contains(&normalize_dir_path(&logical)) {
+        continue;
+      }
       explicit_dir_deps.insert(logical.clone());
       push_unique_event(&mut associated, logical.clone(), FsEventKind::Remove);
       push_unique_raw(&mut raw, logical, FsEventKind::Remove);

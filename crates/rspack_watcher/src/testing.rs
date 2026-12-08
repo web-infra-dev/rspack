@@ -179,7 +179,7 @@ impl DirectoryAnalyzer {
 
       for dir in added_dirs {
         let norm = normalize_dir_path(&dir);
-        let parent_missing = manager.parent_has_missing_sub(&norm);
+        let parent_missing = manager.parent_has_missing_sub_for_logical(&norm, &dir);
         if let Some(mut dw) = manager.directories.get_mut(&norm) {
           dw.add_subscription(&norm, WatcherSubKind::Directory, &dir, start_ms);
           if dw.initial_scan && !dw.is_scanning() {

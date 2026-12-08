@@ -61,7 +61,7 @@ impl WatcherManager {
     let norm = normalize_dir_path(target_dir);
     let os_path = os_dir_path(&norm);
     let (is_dir, is_symlink, dir_mtime) = probe_directory(&os_path);
-    let parent_has_missing = self.parent_has_missing_sub(&norm);
+    let parent_has_missing = self.parent_has_missing_sub_for_logical(&norm, logical_dir);
 
     let (needs_initial_scan, events, nested_subdirs) = {
       let mut dw = self.watcher_mut(&norm);
