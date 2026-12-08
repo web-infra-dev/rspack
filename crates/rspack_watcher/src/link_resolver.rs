@@ -7,8 +7,6 @@ use rspack_paths::{
 
 use crate::watcher_manager::{normalize_dir_path, os_dir_path};
 
-const MAX_SYMLINK_DEPTH: usize = 64;
-
 /// Resolves logical paths through symlinks into `[real_target, ...hops]`,
 /// matching Watchpack's `LinkResolver` with cycle protection and per-`watch()` caching.
 #[derive(Default)]
@@ -24,7 +22,7 @@ impl LinkResolver {
     if let Some(cached) = self.cache.get(&norm) {
       return Arc::clone(cached);
     }
-    if self.visiting.len() >= MAX_SYMLINK_DEPTH || !self.visiting.insert(norm.clone()) {
+    if !self.visiting.insert(norm.clone()) {
       self.loop_cuts += 1;
       return Arc::from([norm]);
     }

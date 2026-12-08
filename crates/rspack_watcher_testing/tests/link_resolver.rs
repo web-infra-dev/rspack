@@ -206,4 +206,40 @@ mod unix_link_resolver_tests {
       ]
     );
   }
+
+  #[test]
+  fn resolves_symlink_above_deeply_nested_directories() {
+    let temp = tempfile::tempdir().expect("create tempdir");
+    let root = temp
+      .path()
+      .canonicalize()
+      .expect("canonicalize tempdir")
+      .assert_utf8();
+
+    let real = root.join("real");
+    let link = root.join("link");
+    let mut nested = real.clone();
+    let mut logical = link.clone();
+    for depth in 1..=70 {
+      let dir = format!("d{depth:02}");
+      nested = nested.join(&dir);
+      logical = logical.join(&dir);
+    }
+    fs::create_dir_all(&nested).expect("create deeply nested real dirs");
+    let real_file = nested.join("file.js");
+    fs::write(&real_file, "ok").expect("write nested file.js");
+    symlink(&real, &link).expect("symlink link -> real");
+
+    let logical_file = InternedPath::from(logical.join("file.js"));
+    let expected = [InternedPath::from(real_file), InternedPath::from(link)];
+
+    let mut resolver = LinkResolver::default();
+    let first = resolver.resolve(&logical_file);
+    assert_no_duplicates(&first);
+    assert_eq!(first.as_ref(), &expected);
+
+    let second = resolver.resolve(&logical_file);
+    assert_no_duplicates(&second);
+    assert_eq!(second.as_ref(), &expected);
+  }
 }
