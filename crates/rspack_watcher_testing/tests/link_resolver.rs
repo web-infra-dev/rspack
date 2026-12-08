@@ -1,0 +1,209 @@
+use std::fs;
+
+use rspack_paths::{AssertUtf8, InternedPath};
+use rspack_watcher::testing::LinkResolver;
+
+#[test]
+fn treats_path_below_regular_file_as_no_link() {
+  let temp = tempfile::tempdir().expect("create tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
+  let a_file = root.join("a-file");
+  fs::write(&a_file, "file").expect("write regular file");
+
+  let target = InternedPath::from(a_file.join("below"));
+  let resolved = LinkResolver::default().resolve(&target);
+  assert_eq!(resolved.as_ref(), &[target]);
+}
+
+#[cfg(unix)]
+mod unix_link_resolver_tests {
+  use std::{fs, os::unix::fs::symlink};
+
+  use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
+  use rspack_util::fx_hash::FxHashSet;
+  use rspack_watcher::testing::LinkResolver;
+
+  fn assert_no_duplicates(items: &[InternedPath]) {
+    let unique: FxHashSet<&InternedPath> = items.iter().collect();
+    assert_eq!(unique.len(), items.len(), "duplicate entries: {items:?}");
+  }
+
+  fn sorted_paths(items: &[InternedPath]) -> Vec<InternedPath> {
+    let mut out = items.to_vec();
+    out.sort_by(|a, b| a.as_path().cmp(b.as_path()));
+    out
+  }
+
+  fn canonical(path: &Path) -> InternedPath {
+    InternedPath::from(
+      path
+        .as_std_path()
+        .canonicalize()
+        .expect("canonicalize path")
+        .assert_utf8(),
+    )
+  }
+
+  #[test]
+  fn resolves_parent_dir_after_symlink_on_unix() {
+    let temp = tempfile::tempdir().expect("create tempdir");
+    let root = temp
+      .path()
+      .canonicalize()
+      .expect("canonicalize tempdir")
+      .assert_utf8();
+    fs::create_dir_all(root.join("real/deep")).expect("create real/deep");
+    fs::create_dir_all(root.join("w")).expect("create w");
+
+    let real_f = root.join("real/f");
+    let decoy_f = root.join("w/f");
+    fs::write(&real_f, "real").expect("write real/f");
+    fs::write(&decoy_f, "decoy").expect("write w/f");
+
+    let sub = root.join("w/sub");
+    symlink("../real/deep", &sub).expect("symlink w/sub");
+    let link = root.join("w/link");
+    symlink("sub/../f", &link).expect("symlink w/link");
+
+    let resolved = LinkResolver::default().resolve(&InternedPath::from(link.clone()));
+    assert_no_duplicates(&resolved);
+    assert_eq!(resolved[0], canonical(&link));
+    assert_eq!(resolved[0], InternedPath::from(real_f));
+    assert!(
+      resolved.contains(&InternedPath::from(sub)),
+      "missing intermediate hop w/sub: {resolved:?}"
+    );
+    assert!(
+      resolved.contains(&InternedPath::from(link)),
+      "missing w/link hop: {resolved:?}"
+    );
+    assert!(
+      !resolved.contains(&InternedPath::from(decoy_f)),
+      "must not touch lexical w/f: {resolved:?}"
+    );
+  }
+
+  #[test]
+  fn stops_at_symlink_loop_without_duplicates() {
+    let temp = tempfile::tempdir().expect("create tempdir");
+    let root = temp
+      .path()
+      .canonicalize()
+      .expect("canonicalize tempdir")
+      .assert_utf8();
+    let loop_a = root.join("loop-a");
+    let loop_b = root.join("loop-b");
+    symlink("loop-b", &loop_a).expect("symlink loop-a");
+    symlink("loop-a", &loop_b).expect("symlink loop-b");
+
+    let resolved = LinkResolver::default().resolve(&InternedPath::from(loop_a.clone()));
+    assert_no_duplicates(&resolved);
+    assert!(resolved.contains(&InternedPath::from(loop_a)));
+    assert!(resolved.contains(&InternedPath::from(loop_b)));
+  }
+
+  #[test]
+  fn keeps_loop_entry_for_path_below_symlink_loop() {
+    let temp = tempfile::tempdir().expect("create tempdir");
+    let root = temp
+      .path()
+      .canonicalize()
+      .expect("canonicalize tempdir")
+      .assert_utf8();
+    let loop_a = root.join("loop-a");
+    let loop_b = root.join("loop-b");
+    symlink("loop-b", &loop_a).expect("symlink loop-a");
+    symlink("loop-a", &loop_b).expect("symlink loop-b");
+
+    let x = InternedPath::from(loop_a.join("x"));
+    let y = InternedPath::from(loop_a.join("x/y"));
+    let expected_hops = sorted_paths(&[InternedPath::from(loop_a), InternedPath::from(loop_b)]);
+
+    let mut resolver = LinkResolver::default();
+    let resolved_x = resolver.resolve(&x);
+    assert_eq!(resolved_x[0], x);
+    assert_no_duplicates(&resolved_x);
+    assert_eq!(sorted_paths(&resolved_x[1..]), expected_hops);
+
+    let resolved_y = resolver.resolve(&y);
+    assert_eq!(resolved_y[0], y);
+    assert_no_duplicates(&resolved_y);
+    assert_eq!(sorted_paths(&resolved_y[1..]), expected_hops);
+    assert!(
+      !resolved_y[1..].contains(&x),
+      "non-symlink child must not be recorded as a hop: {resolved_y:?}"
+    );
+  }
+
+  #[test]
+  fn does_not_cache_incomplete_results_inside_symlink_loop() {
+    let temp = tempfile::tempdir().expect("create tempdir");
+    let root = temp
+      .path()
+      .canonicalize()
+      .expect("canonicalize tempdir")
+      .assert_utf8();
+    let cyc_a = root.join("cyc-a");
+    let cyc_b = root.join("cyc-b");
+    let cyc_c = root.join("cyc-c");
+    symlink("cyc-b", &cyc_a).expect("symlink cyc-a");
+    symlink("cyc-c", &cyc_b).expect("symlink cyc-b");
+    symlink("cyc-a", &cyc_c).expect("symlink cyc-c");
+
+    let mut resolver = LinkResolver::default();
+    let _ = resolver.resolve(&InternedPath::from(cyc_a.clone()));
+    let resolved_c = resolver.resolve(&InternedPath::from(cyc_c.clone()));
+    assert_no_duplicates(&resolved_c);
+    for path in [&cyc_a, &cyc_b, &cyc_c] {
+      assert!(
+        resolved_c.contains(&InternedPath::from(path.clone())),
+        "missing {path:?} in cached-safe cycle result: {resolved_c:?}"
+      );
+    }
+  }
+
+  #[test]
+  fn resolves_two_hop_and_dangling_symlink_chains() {
+    let temp = tempfile::tempdir().expect("create tempdir");
+    let root = temp
+      .path()
+      .canonicalize()
+      .expect("canonicalize tempdir")
+      .assert_utf8();
+    fs::create_dir_all(root.join("src")).expect("create src");
+    fs::create_dir_all(root.join("vendor/pkg_v1")).expect("create vendor/pkg_v1");
+    fs::create_dir_all(root.join("store")).expect("create store");
+
+    let real = root.join("store/real.js");
+    fs::write(&real, "ok").expect("write real.js");
+    let hop2 = root.join("vendor/pkg_v1/entry.js");
+    symlink(&real, &hop2).expect("symlink hop2");
+    let hop1 = root.join("src/link_dir");
+    symlink(root.join("vendor/pkg_v1"), &hop1).expect("symlink hop1");
+
+    let mut resolver = LinkResolver::default();
+    let two_hop = resolver.resolve(&InternedPath::from(hop1.join("entry.js")));
+    assert_no_duplicates(&two_hop);
+    assert_eq!(two_hop[0], InternedPath::from(real));
+    assert_eq!(
+      sorted_paths(&two_hop[1..]),
+      sorted_paths(&[InternedPath::from(hop1), InternedPath::from(hop2)])
+    );
+
+    let dangling = root.join("dangling");
+    let missing_target = root.join("missing_target.js");
+    symlink(&missing_target, &dangling).expect("symlink dangling");
+    let dangling_res = resolver.resolve(&InternedPath::from(dangling.clone()));
+    assert_eq!(
+      dangling_res.as_ref(),
+      &[
+        InternedPath::from(missing_target),
+        InternedPath::from(dangling)
+      ]
+    );
+  }
+}
