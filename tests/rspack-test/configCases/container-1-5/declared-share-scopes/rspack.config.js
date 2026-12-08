@@ -50,7 +50,7 @@ function sharedProvider(name, layer, paired) {
         // compiled record. The unlayered control retains its legacy contract.
         shareScope: paired ? 'container' : ['second', 'first', 'second'],
         implementation: paired
-          ? require.resolve('@module-federation/runtime-tools-layers')
+          ? require.resolve('@module-federation/runtime-tools')
           : undefined,
         exposes: { './inspect': './inspect.js' },
       }),
@@ -123,7 +123,7 @@ module.exports = cases.flatMap(
           implementation:
             scopes === undefined
               ? undefined
-              : require.resolve('@module-federation/runtime-tools-layers'),
+              : require.resolve('@module-federation/runtime-tools'),
           exposes: { './provider': './provider.js' },
           remoteType: 'commonjs-module',
           remotes: {

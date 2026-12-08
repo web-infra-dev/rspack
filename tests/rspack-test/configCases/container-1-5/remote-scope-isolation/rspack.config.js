@@ -15,8 +15,7 @@ module.exports = {
   plugins: [
     new container.ModuleFederationPlugin({
       name: 'remote-scope-isolation',
-      implementation:
-        require.resolve('@module-federation/runtime-tools-layers'),
+      implementation: require.resolve('@module-federation/runtime-tools'),
       remoteType: 'promise',
       remotes: {
         ordered: { external, shareScope: ['secondary', 'primary'] },
