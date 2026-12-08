@@ -1,8 +1,5 @@
 mod rebuild;
-use std::{
-  io::ErrorKind,
-  sync::{Arc, atomic::AtomicU32},
-};
+use std::sync::{Arc, atomic::AtomicU32};
 
 use arc_swap::ArcSwapOption;
 use futures::future::join_all;
@@ -543,7 +540,13 @@ impl Compiler {
         ),
       };
       directory
-        .get_or_try_init(|| self.output_filesystem.create_dir_all(parent))
+        .get_or_try_init(|| async {
+          self.output_filesystem.create_dir_all(parent).await?;
+          // Share in-flight creation only. An assetEmitted hook can move the
+          // directory before later assets begin emitting.
+          output_directories.remove(parent);
+          Ok::<(), rspack_fs::Error>(())
+        })
         .await?;
 
       let content = source.buffer();
@@ -583,16 +586,7 @@ impl Compiler {
       };
 
       if need_write {
-        let result = self.output_filesystem.write(&file_path, &content).await;
-        if let Err(rspack_fs::Error::Io(error)) = &result
-          && error.kind() == ErrorKind::NotFound
-        {
-          // A hook or another process may remove the directory after it was prepared.
-          self.output_filesystem.create_dir_all(parent).await?;
-          self.output_filesystem.write(&file_path, &content).await?;
-        } else {
-          result?;
-        }
+        self.output_filesystem.write(&file_path, &content).await?;
         self.compilation.emitted_assets.insert(filename.to_string());
       }
 
