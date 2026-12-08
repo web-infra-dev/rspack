@@ -61,8 +61,7 @@ impl SpanStack {
       if !duplicate {
         let current = self
           .current()
-          .map(|inner| inner.id.clone().into_u64())
-          .unwrap_or(0);
+          .map_or(0, |inner| inner.id.clone().into_u64());
         CURRENT_ID.with(|id| id.set(current));
       }
       return !duplicate;

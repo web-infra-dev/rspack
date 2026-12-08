@@ -120,7 +120,7 @@ textwrap            = { version = "0.16.1", default-features = false }
 thiserror           = { version = "2.0.21", default-features = false, features = ["std"] }
 tokio               = { version = "1.54.1", default-features = false, features = ["rt"] }
 tracing             = { package = "rspack_tracing", version = "=0.103.7", path = "crates/rspack_tracing", default-features = false }
-tracing-subscriber  = { version = "0.3.23", default-features = false, features = ["env-filter", "fmt", "registry"] }
+tracing-subscriber  = { version = "0.3.23", default-features = false, features = ["fmt", "registry"] }
 triomphe            = { version = "0.1.17", default-features = false, features = ["std"] }
 trybuild            = { version = "1.0.126", default-features = false, features = ["diff"] }
 turbo-persistence   = { package = "rspack-turbo-persistence", version = "0.1.1", default-features = false }

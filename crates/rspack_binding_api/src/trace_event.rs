@@ -80,7 +80,7 @@ pub(super) fn register_global_trace(
       if let Some(subscriber) = tracer.setup(&output) {
         let filter = Filter::parse(filter).unwrap_or_else(|_| {
           panic!(
-            "Parse tracing directive syntax failed, for details about the directive syntax you could refer https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html#directives"
+            "Parse tracing filter failed. Supported directives are `level`, `target`, and `target=level`, separated by commas."
           )
         });
         tracing::init(subscriber, filter);
