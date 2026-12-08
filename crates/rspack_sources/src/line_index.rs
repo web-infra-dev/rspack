@@ -268,6 +268,24 @@ impl<'text> LineIndex<'text> {
 }
 
 impl<'text> IndexedLine<'text, '_> {
+  /// Return the UTF-16 column at the end of the line, excluding its line ending.
+  pub(crate) fn end_column(&self) -> usize {
+    let content = self
+      .line
+      .strip_suffix("\r\n")
+      .or_else(|| self.line.strip_suffix('\n'))
+      .unwrap_or(self.line);
+    let Some(last_wide) = self.wide.and_then(|wide| wide.last()) else {
+      return content.len();
+    };
+
+    // Only ASCII follows the last indexed character.
+    let byte_start = last_wide.byte_start as usize;
+    let byte_len = content.as_bytes()[byte_start].leading_ones() as usize;
+    let utf16_len = if byte_len == 4 { 2 } else { 1 };
+    last_wide.utf16_start as usize + utf16_len + (content.len() - byte_start - byte_len)
+  }
+
   /// Slice by UTF-16 columns, rounding a position inside a surrogate pair down
   /// to the start of its UTF-8 character.
   #[inline(always)]

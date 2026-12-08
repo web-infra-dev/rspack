@@ -1100,9 +1100,10 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
               && let Some(Some(original_line)) = original_source_line
             {
               let start = inner_original_column as usize;
-              let end = start + location_in_chunk as usize;
-              let original_chunk = original_line.substring(start, end);
-              if line_data.chunks[idx].starts_with(original_chunk) {
+              if let Some(end) = start.checked_add(location_in_chunk as usize)
+                && end <= original_line.end_column()
+                && line_data.chunks[idx].starts_with(original_line.substring(start, end))
+              {
                 inner_original_column += location_in_chunk;
                 inner_name_index = -1;
               }
