@@ -642,7 +642,9 @@ async fn assert_context_removal(
   changed_contexts: &[&InternedPath],
   removed_dependency: bool,
 ) {
-  analyzer.on_native_event(Event::new(EventKind::Remove(kind)).add_path(path.as_ref().to_owned()));
+  analyzer.on_native_event(
+    Event::new(EventKind::Remove(kind)).add_path(path.as_std_path().to_path_buf()),
+  );
   let batch = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
     .await
     .expect("the watcher should report the removal");
@@ -671,7 +673,13 @@ async fn removing_nested_context_members_reports_each_path_and_its_affected_depe
   use notify::event::RemoveKind;
 
   let temp = TempDir::new().expect("create fixture");
-  let parent = InternedPath::from(temp.path().canonicalize().expect("resolve fixture"));
+  let parent = InternedPath::from(
+    temp
+      .path()
+      .canonicalize()
+      .expect("resolve fixture")
+      .assert_utf8(),
+  );
   let child = InternedPath::from(parent.join("child"));
   let inside = InternedPath::from(child.join("inside.js"));
   for (files, missing) in [
