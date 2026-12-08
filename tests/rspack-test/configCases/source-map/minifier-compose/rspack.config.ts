@@ -4,7 +4,9 @@ import { SourceMapConsumer } from 'source-map';
 
 const first = 'globalThis.text = "😀"; globalThis.first = 1;';
 const second = 'globalThis.second = 2;';
-const original = [first, second].join('\n');
+const descending = 'abc();after();';
+const duplicate = 'abc; exact();';
+const original = [first, second, descending, duplicate].join('\n');
 
 async function checkSourceMap(code: string, mapJson: string) {
   const [generatedLine] = code.split('\n', 1);
@@ -42,6 +44,8 @@ async function checkSourceMap(code: string, mapJson: string) {
       column: 0,
       name: 'inner',
     });
+    expect(position('after')).toMatchObject({ source, line: 3, column: 5 });
+    expect(position('exact')).toMatchObject({ source, line: 4, column: 3 });
     expect(position('second')).toMatchObject({
       source,
       line: 2,
@@ -54,7 +58,9 @@ export default defineConfig(
   (['source-map', 'cheap-module-source-map'] as const).map((devtool) => {
     const filename = `minifier-input-${devtool}.js`;
     const input = new rspack.sources.SourceMapSource(
-      ['unmapped();', first, 'gap();', second].join('\n'),
+      ['unmapped();', first, 'gap();', second, descending, duplicate].join(
+        '\n',
+      ),
       filename,
       {
         version: 3,
@@ -64,7 +70,9 @@ export default defineConfig(
         ignoreList: [2],
         names: ['inner', 'unusedName'],
         // Input lines 2 and 4 use different IDs for the same source.
-        mappings: ';KCAAA;;ACCA',
+        // Line 5 has columns [0, 10, 5]; the query at 6 takes column 5.
+        // Line 6 repeats column 5, mapping to 3 then 5; an exact hit takes 3.
+        mappings: ';KCAAA;;ACCA;AACA,UAAU,LAAL;AACL,UAAU,LAAP,AAAE',
       },
     );
     return {

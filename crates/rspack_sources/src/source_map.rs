@@ -399,7 +399,7 @@ impl SourceMap {
     let mut inner = Vec::with_capacity(self.mappings().len() / 5);
     inner.extend(self.decoded_mappings());
     let mut encoder = FullMappingsEncoder::new();
-    remap_tokens(&inner, outer, self.names().len() as u32, |token| {
+    remap_tokens(&mut inner, outer, self.names().len() as u32, |token| {
       encoder.encode_segment(&token);
     });
 
@@ -428,13 +428,17 @@ impl SourceMap {
 /// Specialize Rolldown's `collapse_sourcemaps` to a chain of two maps.
 /// Index its tokens by generated line once, then trace the outer map in order.
 fn remap_tokens(
-  inner: &[Mapping],
+  inner: &mut [Mapping],
   outer: impl Iterator<Item = Mapping>,
   name_offset: u32,
   mut emit: impl FnMut(Mapping),
 ) {
   let mut rows: Vec<&[Mapping]> = vec![&[]; inner.last().map_or(0, |m| m.generated_line as usize)];
-  for row in inner.chunk_by(|a, b| a.generated_line == b.generated_line) {
+  for row in inner.chunk_by_mut(|a, b| a.generated_line == b.generated_line) {
+    if !row.is_sorted_by_key(|mapping| mapping.generated_column) {
+      // Preserve the order of equal columns for exact-match lookups.
+      row.sort_by_key(|mapping| mapping.generated_column);
+    }
     rows[row[0].generated_line as usize - 1] = row;
   }
 
