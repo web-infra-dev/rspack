@@ -10,9 +10,9 @@ use rspack_hook::define_hook;
 use rspack_paths::{InternedPath, Utf8Path, Utf8PathBuf};
 use rspack_sources::BoxSource;
 use rspack_tasks::{CompilerContext, within_compiler_context};
-use rspack_util::{fx_hash::FxDashMap, node_path::NodePath, tracing_preset::TRACING_BENCH_TARGET};
+use rspack_util::{node_path::NodePath, tracing_preset::TRACING_BENCH_TARGET};
 use rustc_hash::FxHashMap as HashMap;
-use tokio::sync::{OnceCell, Semaphore};
+use tokio::sync::Semaphore;
 use tracing::instrument;
 
 pub use self::rebuild::CompilationRecords;
@@ -96,8 +96,6 @@ impl CompilerId {
 
 // bounds open file descriptors during emit, same limit as webpack's Compiler.emitAssets
 const EMIT_ASSETS_CONCURRENCY_LIMIT: usize = 15;
-
-type OutputDirectories = FxDashMap<Utf8PathBuf, Arc<OnceCell<()>>>;
 
 #[derive(Debug)]
 pub struct Compiler {
@@ -458,6 +456,8 @@ impl Compiler {
       .call(&mut self.compilation)
       .await?;
 
+    self.output_filesystem.create_dir_all(output_path).await?;
+
     let mut new_emitted_asset_versions = HashMap::default();
     let emit_assets_incremental = self
       .compilation
@@ -465,7 +465,6 @@ impl Compiler {
       .passes_enabled(IncrementalPasses::EMIT_ASSETS);
 
     let emit_limit = Arc::new(Semaphore::new(EMIT_ASSETS_CONCURRENCY_LIMIT));
-    let output_directories = OutputDirectories::default();
     let emit_results = rspack_parallel::scope(|token| {
       self
         .compilation
@@ -486,20 +485,16 @@ impl Compiler {
           }
 
           // SAFETY: await immediately and trust caller to poll future entirely
-          let s = unsafe { token.used((&self, filename, asset, output_path, &output_directories)) };
+          let s = unsafe { token.used((&self, filename, asset, output_path)) };
 
           let emit_limit = emit_limit.clone();
-          s.spawn(
-            |(this, filename, asset, output_path, output_directories)| async move {
-              let _permit = emit_limit
-                .acquire()
-                .await
-                .expect("emit limit semaphore should not be closed");
-              this
-                .emit_asset(output_path, filename, asset, output_directories)
-                .await
-            },
-          );
+          s.spawn(|(this, filename, asset, output_path)| async move {
+            let _permit = emit_limit
+              .acquire()
+              .await
+              .expect("emit limit semaphore should not be closed");
+            this.emit_asset(output_path, filename, asset).await
+          });
         })
     })
     .await;
@@ -522,32 +517,14 @@ impl Compiler {
     output_path: &Utf8Path,
     filename: &str,
     asset: &CompilationAsset,
-    output_directories: &OutputDirectories,
   ) -> Result<()> {
     if let Some(source) = asset.get_source() {
       let (target_file, query) = filename.split_once('?').unwrap_or((filename, ""));
       let file_path = output_path.node_join(target_file);
-      let parent = file_path
-        .parent()
-        .unwrap_or_else(|| panic!("The parent of {file_path} can't found"));
-      let directory = match output_directories.get(parent) {
-        Some(directory) => Arc::clone(directory.value()),
-        None => Arc::clone(
-          output_directories
-            .entry(parent.to_owned())
-            .or_default()
-            .value(),
-        ),
-      };
-      directory
-        .get_or_try_init(|| async {
-          self.output_filesystem.create_dir_all(parent).await?;
-          // Share in-flight creation only. An assetEmitted hook can move the
-          // directory before later assets begin emitting.
-          output_directories.remove(parent);
-          Ok::<(), rspack_fs::Error>(())
-        })
-        .await?;
+      if target_file.contains(['/', '\\']) {
+        let parent = file_path.parent().unwrap_or(&file_path);
+        self.output_filesystem.create_dir_all(parent).await?;
+      }
 
       let content = source.buffer();
 

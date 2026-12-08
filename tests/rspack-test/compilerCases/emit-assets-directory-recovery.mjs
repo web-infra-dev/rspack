@@ -2,8 +2,6 @@ import path from "node:path";
 import { createFsFromVolume, Volume } from "memfs";
 import { sources } from "@rspack/core";
 
-const CONCURRENCY_LIMIT = 15;
-
 function options(context) {
 	return {
 		entry: "./a",
@@ -18,18 +16,47 @@ function options(context) {
 /** @type {import('@rspack/test-tools').TCompilerCaseConfig[]} */
 export default [
 	{
-		description: "should recreate the output directory for later assets after it is moved",
+		description: "should recreate a nested directory for overlapping assets after it is moved",
 		options,
 		async build(context, compiler) {
 			const outputFileSystem = createFsFromVolume(new Volume());
+			const output = context.getDist();
 			const nested = context.getDist("nested");
 			const archived = context.getDist("archived");
-			const files = Array.from({ length: CONCURRENCY_LIMIT + 1 }, (_, i) => `${i}.txt`);
+			const files = ["first.txt", "second.txt"];
+			outputFileSystem.mkdirSync(output, { recursive: true });
+
+			let signalDirectoryMoved;
+			const directoryMoved = new Promise(resolve => {
+				signalDirectoryMoved = resolve;
+			});
+			const mkdir = outputFileSystem.mkdir.bind(outputFileSystem);
+			const mkdirCalls = [];
+			let nestedMkdirStarted = false;
+			outputFileSystem.mkdir = (directory, callback) => {
+				mkdirCalls.push(directory);
+				if (directory !== nested) {
+					mkdir(directory, callback);
+					return;
+				}
+				if (nestedMkdirStarted) {
+					directoryMoved.then(() => mkdir(directory, callback));
+					return;
+				}
+				nestedMkdirStarted = true;
+				// Give both asset tasks time to reach directory preparation.
+				setTimeout(() => mkdir(directory, callback), 50);
+			};
+
 			const writeFile = outputFileSystem.writeFile.bind(outputFileSystem);
+			let writeStarted = false;
 			outputFileSystem.writeFile = (filename, content, callback) => {
-				writeFile(filename, content, error => {
-					callback(error?.code === "ENOENT" ? new Error("missing output directory") : error);
-				});
+				if (writeStarted) {
+					directoryMoved.then(() => writeFile(filename, content, callback));
+					return;
+				}
+				writeStarted = true;
+				writeFile(filename, content, callback);
 			};
 			compiler.outputFileSystem = outputFileSystem;
 
@@ -42,27 +69,23 @@ export default [
 				});
 			});
 
-			// Keep every emit slot occupied until the first batch has been moved.
-			const pending = [];
 			let moved = false;
-			compiler.hooks.assetEmitted.tapAsync("MoveOutputDirectory", (_file, _info, done) => {
-				if (moved) return done();
-				pending.push(done);
-				if (pending.length === CONCURRENCY_LIMIT) {
-					outputFileSystem.renameSync(nested, archived);
-					moved = true;
-					for (const complete of pending) complete();
-				}
+			compiler.hooks.assetEmitted.tap("MoveOutputDirectory", () => {
+				if (moved) return;
+				outputFileSystem.renameSync(nested, archived);
+				moved = true;
+				signalDirectoryMoved();
 			});
 
 			await new Promise((resolve, reject) => {
 				compiler.run(error => error ? reject(error) : resolve());
 			});
+			expect(mkdirCalls).toEqual([output, nested, nested]);
 			const archivedFiles = outputFileSystem.readdirSync(archived);
 			const remainingFiles = outputFileSystem.readdirSync(nested);
-			expect(archivedFiles).toHaveLength(CONCURRENCY_LIMIT);
+			expect(archivedFiles).toHaveLength(1);
 			expect(remainingFiles).toHaveLength(1);
-			expect([...archivedFiles, ...remainingFiles].sort()).toEqual(files.sort());
+			expect([...archivedFiles, ...remainingFiles].sort()).toEqual(files);
 		}
 	},
 	{
