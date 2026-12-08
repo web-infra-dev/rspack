@@ -526,20 +526,6 @@ impl Compiler {
         self.output_filesystem.create_dir_all(parent).await?;
       }
 
-      let content = source.buffer();
-
-      let mut immutable = asset.info.immutable.unwrap_or(false);
-      if !query.is_empty() {
-        immutable = immutable
-          && asset
-            .info
-            .content_hash
-            .iter()
-            .chain(&asset.info.chunk_hash)
-            .chain(&asset.info.full_hash)
-            .any(|hash| target_file.contains(hash));
-      }
-
       let existing_file = if self.options.output.compare_before_emit {
         self
           .output_filesystem
@@ -551,20 +537,33 @@ impl Compiler {
         None
       };
 
-      let need_write = match existing_file {
-        Some(_) if immutable => false,
-        Some(stat) if content.len() as u64 == stat.size => {
-          match self.output_filesystem.read_file(&file_path).await {
-            Ok(previous) => content != previous,
-            Err(_) => true,
-          }
-        }
-        _ => true,
-      };
+      let reuse_immutable = existing_file.is_some()
+        && asset.info.immutable.unwrap_or(false)
+        && (query.is_empty()
+          || asset
+            .info
+            .content_hash
+            .iter()
+            .chain(&asset.info.chunk_hash)
+            .chain(&asset.info.full_hash)
+            .any(|hash| target_file.contains(hash)));
 
-      if need_write {
-        self.output_filesystem.write(&file_path, &content).await?;
-        self.compilation.emitted_assets.insert(filename.to_string());
+      if !reuse_immutable {
+        let content = source.buffer();
+        let need_write = match existing_file {
+          Some(stat) if content.len() as u64 == stat.size => {
+            match self.output_filesystem.read_file(&file_path).await {
+              Ok(previous) => content != previous,
+              Err(_) => true,
+            }
+          }
+          _ => true,
+        };
+
+        if need_write {
+          self.output_filesystem.write(&file_path, &content).await?;
+          self.compilation.emitted_assets.insert(filename.to_string());
+        }
       }
 
       let info = AssetEmittedInfo {
