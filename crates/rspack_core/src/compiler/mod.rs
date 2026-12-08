@@ -456,6 +456,8 @@ impl Compiler {
       .call(&mut self.compilation)
       .await?;
 
+    self.output_filesystem.create_dir_all(output_path).await?;
+
     let mut new_emitted_asset_versions = HashMap::default();
     let emit_assets_incremental = self
       .compilation
@@ -519,63 +521,49 @@ impl Compiler {
     if let Some(source) = asset.get_source() {
       let (target_file, query) = filename.split_once('?').unwrap_or((filename, ""));
       let file_path = output_path.node_join(target_file);
-      self
-        .output_filesystem
-        .create_dir_all(
-          file_path
-            .parent()
-            .unwrap_or_else(|| panic!("The parent of {file_path} can't found")),
-        )
-        .await?;
+      if target_file.contains(['/', '\\']) {
+        let parent = file_path.parent().unwrap_or(&file_path);
+        self.output_filesystem.create_dir_all(parent).await?;
+      }
 
-      let content = source.buffer();
+      let existing_file = if self.options.output.compare_before_emit {
+        self
+          .output_filesystem
+          .stat(&file_path)
+          .await
+          .ok()
+          .filter(|stat| stat.is_file)
+      } else {
+        None
+      };
 
-      let mut immutable = asset.info.immutable.unwrap_or(false);
-      if !query.is_empty() {
-        immutable = immutable
-          && asset
+      let reuse_immutable = existing_file.is_some()
+        && asset.info.immutable.unwrap_or(false)
+        && (query.is_empty()
+          || asset
             .info
             .content_hash
             .iter()
             .chain(&asset.info.chunk_hash)
             .chain(&asset.info.full_hash)
-            .any(|hash| target_file.contains(hash));
-      }
+            .any(|hash| target_file.contains(hash)));
 
-      let stat = self
-        .output_filesystem
-        .stat(file_path.as_path().as_ref())
-        .await
-        .ok();
+      if !reuse_immutable {
+        let content = source.buffer();
+        let need_write = match existing_file {
+          Some(stat) if content.len() as u64 == stat.size => {
+            match self.output_filesystem.read_file(&file_path).await {
+              Ok(previous) => content != previous,
+              Err(_) => true,
+            }
+          }
+          _ => true,
+        };
 
-      let need_write = if !self.options.output.compare_before_emit {
-        // write when compare_before_emit is false
-        true
-      } else if !stat.as_ref().is_some_and(|stat| stat.is_file) {
-        // write when not exists or not a file
-        true
-      } else if immutable {
-        // do not write when asset is immutable and the file exists
-        false
-      } else if (content.len() as u64) == stat.as_ref().unwrap_or_else(|| unreachable!()).size {
-        match self
-          .output_filesystem
-          .read_file(file_path.as_path().as_ref())
-          .await
-        {
-          // write when content is different
-          Ok(c) => content != c,
-          // write when file can not be read
-          Err(_) => true,
+        if need_write {
+          self.output_filesystem.write(&file_path, &content).await?;
+          self.compilation.emitted_assets.insert(filename.to_string());
         }
-      } else {
-        // write if content length is different
-        true
-      };
-
-      if need_write {
-        self.output_filesystem.write(&file_path, &content).await?;
-        self.compilation.emitted_assets.insert(filename.to_string());
       }
 
       let info = AssetEmittedInfo {
