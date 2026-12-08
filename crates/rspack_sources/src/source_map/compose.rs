@@ -1,12 +1,14 @@
 use bytes_str::BytesStr;
 
-use crate::{Mapping, SourceMap, encoder::FullMappingsEncoder, source::shared_slice};
+use super::{Mapping, SourceMap, shared_slice};
+use crate::encoder::FullMappingsEncoder;
 
 impl SourceMap {
-  /// Collapse a numeric outer map through this input map, using Rolldown's
-  /// two-map specialization of `collapse_sourcemaps`. Both maps use one-based
-  /// lines. Outer name IDs are local to `outer_names`.
-  pub fn build_combined_source_map(
+  /// Compose `outer` (generated → intermediate) with `self` (intermediate →
+  /// original), yielding a map from generated to original positions.
+  /// Outer mappings must be in generated order and refer to the intermediate
+  /// source described by `self`. Their name IDs index `outer_names`.
+  pub fn compose(
     &self,
     outer: impl Iterator<Item = Mapping>,
     outer_names: impl ExactSizeIterator<Item = BytesStr>,
@@ -40,7 +42,7 @@ impl SourceMap {
   }
 }
 
-/// Specialize Rolldown's remap_chain to the single input map of the minimizer.
+/// Specialize Rolldown's `collapse_sourcemaps` to a chain of two maps.
 /// Index its tokens by generated line once, then trace the outer map in order.
 fn remap_tokens(
   inner: &[Mapping],

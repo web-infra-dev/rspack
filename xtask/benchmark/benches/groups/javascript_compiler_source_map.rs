@@ -133,7 +133,7 @@ fn benchmark_combined_source_map(c: &mut Criterion) {
   let outer_map = output.map.expect("SWC should emit an outer source map");
   let outer_positions = outer_map.decoded_mappings().collect::<Vec<_>>();
   let compose = || {
-    input_map.build_combined_source_map(
+    input_map.compose(
       outer_positions.iter().copied(),
       outer_map.names().iter().cloned(),
     )

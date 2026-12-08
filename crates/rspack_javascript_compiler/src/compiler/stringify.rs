@@ -186,7 +186,7 @@ impl JavaScriptCompiler {
           }),
         })
       }));
-      Some(map.build_combined_source_map(
+      Some(map.compose(
         mappings.into_iter(),
         names.into_iter().map(BytesStr::from_str_slice),
       ))

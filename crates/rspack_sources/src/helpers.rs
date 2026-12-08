@@ -13,8 +13,8 @@ use crate::{
   encoder::create_encoder,
   line_index::LineIndex,
   linear_map::LinearMap,
-  source::{Mapping, OriginalLocation, shared_slice},
   source_content_lines::SourceContentLines,
+  source_map::{Mapping, OriginalLocation, shared_slice},
 };
 
 pub fn get_map<'a>(chunks: &dyn Chunks<'a>, options: &MapOptions) -> Option<SourceMap> {
