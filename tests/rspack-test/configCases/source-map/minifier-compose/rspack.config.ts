@@ -44,6 +44,7 @@ export default defineConfig(
       filename,
       {
         version: 3,
+        file: filename,
         sources: ['unused.js', 'original.js', 'original.js'],
         sourcesContent: ['', original, original],
         ignoreList: [2],
