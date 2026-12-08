@@ -392,7 +392,7 @@ export default {
 - **类型：** `string`
 - **默认值：** `<storage.directory>/<cache.name>`
 
-`cache.storage.location` 是持久化缓存的存储路径，语义与 webpack 的 `cache.cacheLocation` 一致。未设置时，Rspack 会根据 `cache.storage.directory` 和 `cache.name` 推导该路径。相对路径会基于 [`config.context`](/config/context) 解析。[Loader 缓存](/guide/features/loader#loader-cache)不使用该路径，而是存放在 `cache.storage.directory` 下。
+`cache.storage.location` 是 Rspack 实际读写缓存数据的完整路径，语义与 webpack 的 `cache.cacheLocation` 一致。未设置时，Rspack 会根据 `cache.storage.directory` 和 `cache.name` 推导该路径。相对路径会基于 [`config.context`](/config/context) 解析。
 
 ```js title="rspack.config.mjs"
 export default {
