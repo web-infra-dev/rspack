@@ -7,10 +7,12 @@ use rspack_javascript_compiler::{
   benchmark_source_map_position_conversion,
   minify::{BoolOrDataConfig, JsMinifyOptions},
 };
-use rspack_sources::SourceMap;
+use rspack_sources::{MapOptions, SourceMap};
 use swc_core::common::{
   BytePos, FileName, SourceFile, SourceMap as SwcSourceMap, comments::SingleThreadedComments,
 };
+
+use super::rspack_sources_repetitive_react_components::REPETITIVE_1K_REACT_COMPONENTS_SOURCE;
 
 const ANTD_MIN_JS: &str = include_str!(concat!(
   env!("CARGO_MANIFEST_DIR"),
@@ -94,11 +96,8 @@ impl SourceMapPositionBenchmark {
 }
 
 pub fn benchmark_javascript_compiler_source_map(c: &mut Criterion) {
-  let mut input_map = SourceMap::from_json(ANTD_MIN_JS_MAP.to_string())
+  let input_map = SourceMap::from_json(ANTD_MIN_JS_MAP.to_string())
     .expect("antd source map fixture should be valid");
-  // The fixture has an empty sourceRoot. The direct path takes maps without one.
-  assert!(input_map.source_root().unwrap_or_default().is_empty());
-  input_map.set_source_root(None);
   let benchmark = SourceMapPositionBenchmark::new(&input_map);
   assert!(!benchmark.positions.is_empty());
   assert_ne!(benchmark.run(), 0);
@@ -107,26 +106,31 @@ pub fn benchmark_javascript_compiler_source_map(c: &mut Criterion) {
     "rust@javascript_compiler_source_map@antd_minified_positions",
     |b| b.iter(|| black_box(benchmark.run())),
   );
-  benchmark_combined_source_map(c, &input_map);
+  benchmark_combined_source_map(c);
 }
 
-fn benchmark_combined_source_map(c: &mut Criterion, input_map: &SourceMap) {
+fn benchmark_combined_source_map(c: &mut Criterion) {
+  let bundle = &*REPETITIVE_1K_REACT_COMPONENTS_SOURCE;
+  let code = bundle.source().into_string_lossy();
+  let input_map = bundle
+    .map(&MapOptions::default())
+    .expect("React bundle should have a source map");
   // Prepare the outer positions with SWC once, outside the measured composition.
   let output = JavaScriptCompiler::new()
     .minify(
-      FileName::Custom("antd.min.js".into()),
-      ANTD_MIN_JS,
+      FileName::Custom("bundle.js".into()),
+      code.as_ref(),
       JsMinifyOptions {
         minify: true,
-        compress: BoolOrDataConfig::from_bool(false),
-        mangle: BoolOrDataConfig::from_bool(false),
+        compress: BoolOrDataConfig::from_bool(true),
+        mangle: BoolOrDataConfig::from_bool(true),
         source_map: BoolOrDataConfig::from_bool(true),
         ..Default::default()
       },
       None,
       None::<fn(&SingleThreadedComments)>,
     )
-    .expect("SWC should print the antd fixture");
+    .expect("SWC should minify the React bundle");
   let outer_map = output.map.expect("SWC should emit an outer source map");
   let outer_positions = outer_map
     .decoded_mappings()
@@ -146,21 +150,24 @@ fn benchmark_combined_source_map(c: &mut Criterion, input_map: &SourceMap) {
 
   let compose = || {
     benchmark_build_combined_source_map(
-      input_map,
-      ANTD_MIN_JS,
+      &input_map,
+      &code,
       &output.code,
       outer_positions.iter().copied(),
     )
   };
-  let map = compose().expect("antd source maps should compose");
+  let map = compose().expect("React bundle source maps should compose");
   assert!(
     map
       .decoded_mappings()
-      .any(|mapping| mapping.original.is_some())
+      .filter_map(|mapping| mapping.original)
+      .any(|original| map
+        .get_source(original.source_index as usize)
+        .is_some_and(|name| name.ends_with(".jsx")))
   );
 
   c.bench_function(
-    "rust@javascript_compiler_source_map@antd_combined_source_map",
+    "rust@javascript_compiler_source_map@repetitive_react_components_combined_source_map",
     |b| b.iter(|| black_box(compose())),
   );
 }
