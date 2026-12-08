@@ -1,7 +1,7 @@
 const { ModuleFederationPlugin } = require('@rspack/core').container;
 
 const common = {
-  implementation: require.resolve('@module-federation/runtime-tools-layers'),
+  implementation: require.resolve('@module-federation/runtime-tools'),
   name: 'container_6',
   filename: 'container.js',
   remotes: {

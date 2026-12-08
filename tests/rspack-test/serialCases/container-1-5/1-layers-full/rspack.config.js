@@ -2,7 +2,7 @@ const { ModuleFederationPlugin } = require('@rspack/core').container;
 const path = require('path');
 
 const common = {
-  implementation: require.resolve('@module-federation/runtime-tools-layers'),
+  implementation: require.resolve('@module-federation/runtime-tools'),
   name: 'layer_container',
   exposes: {
     './ComponentA': {

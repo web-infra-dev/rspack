@@ -8,7 +8,7 @@ const common = {
 };
 
 const commonMF = {
-  implementation: require.resolve('@module-federation/runtime-tools-layers'),
+  implementation: require.resolve('@module-federation/runtime-tools'),
   runtime: false,
   exposes: {
     './ComponentB': './ComponentB',
