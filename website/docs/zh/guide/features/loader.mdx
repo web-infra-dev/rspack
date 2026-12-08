@@ -198,7 +198,7 @@ export default {
 
 ## 缓存 \{#loader-cache}
 
-Rspack 支持缓存单个 loader 的转换结果。要启用 loader 缓存，请在 `module.rules[].use` 中为 loader 设置 [`cache: true`](/config/module-rules#rulesusecache)，并开启顶层 [`cache`](/config/cache) 和 [`experiments.newCache`](/config/experiments#experimentsnewcache) 的 `loader` 阶段（设置 `experiments.newCache: true` 时默认开启）：
+Rspack 支持缓存单个 loader 的转换结果。要启用 loader 缓存，请在 `module.rules[].use` 中为 loader 设置 [`cache: true`](/config/module-rules#rulesusecache)，并开启顶层 [`cache`](/config/cache) 和 [`experiments.newCache.loader: true`](/config/experiments#experimentsnewcache)。
 
 持久化缓存按 compiler 粒度保存了完整的模块构建结果，而 Loader 缓存则独立缓存 loader 的转换结果，仅在该 loader 的版本、输入、选项和依赖变化时失效。因此，在以下持久化缓存失效或无法共享的场景中，只要 loader 的版本、输入、选项和依赖一致，loader 缓存依然能发挥作用：
 
