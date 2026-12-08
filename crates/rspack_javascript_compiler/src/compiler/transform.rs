@@ -5,7 +5,7 @@
  * Author Donny/강동윤
  * Copyright (c)
  */
-use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Arc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use anyhow::{Context, bail};
 use indoc::formatdoc;
@@ -567,6 +567,9 @@ impl<'a> JavaScriptTransformer<'a> {
       |data_url: Option<&str>| -> Result<Option<RspackSourceMap>, anyhow::Error> {
         match name.as_ref() {
           FileName::Real(filename) => {
+            use rspack_paths::{AssertUtf8, Utf8PathBuf as PathBuf};
+
+            let filename = filename.as_path().assert_utf8();
             let dir = match filename.parent() {
               Some(v) => v,
               None => {
@@ -585,13 +588,13 @@ impl<'a> JavaScriptTransformer<'a> {
                   // code.
                   // Map files are for internal troubleshooting
                   // convenience.
-                  map_path = PathBuf::from(format!("{}.map", filename.display()));
+                  map_path = PathBuf::from(format!("{filename}.map"));
                   if !map_path.exists() {
                     bail!(
                       "failed to find input source map file {:?} in \
                                                   {:?} file",
-                      map_path.display(),
-                      filename.display()
+                      map_path.as_str(),
+                      filename.as_str()
                     )
                   }
                 }
@@ -600,7 +603,7 @@ impl<'a> JavaScriptTransformer<'a> {
               }
               None => {
                 // Old behavior.
-                let map_path = PathBuf::from(format!("{}.map", filename.display()));
+                let map_path = PathBuf::from(format!("{filename}.map"));
                 if map_path.exists() {
                   Some(map_path)
                 } else {
@@ -611,8 +614,7 @@ impl<'a> JavaScriptTransformer<'a> {
 
             match map_path {
               Some(map_path) => {
-                let path = map_path.display().to_string();
-                let content = std::fs::read(&path);
+                let content = std::fs::read(&map_path);
 
                 // Old behavior.
                 let content = content?;
@@ -621,7 +623,7 @@ impl<'a> JavaScriptTransformer<'a> {
                   || {
                     format!(
                       "failed to read input source map
-                                  from file at {path}"
+                                  from file at {map_path}"
                     )
                   },
                 )?))

@@ -1,7 +1,6 @@
 use std::{
   fmt::{Display, Formatter},
   hash::Hasher,
-  path::Path,
   sync::{LazyLock, Mutex, mpsc},
 };
 
@@ -24,6 +23,7 @@ use rspack_error::{Diagnostic, Result};
 use rspack_hash::RspackHasher;
 use rspack_hook::{plugin, plugin_hook};
 use rspack_javascript_compiler::JavaScriptCompiler;
+use rspack_paths::Utf8Path as Path;
 use rspack_plugin_javascript::{ExtractedCommentsInfo, JavascriptModulesChunkHash, JsPlugin};
 use rspack_regex::RspackRegex;
 use rspack_util::{
@@ -352,7 +352,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           let banner = match &extract_comments.banner {
             OptionWrapper::Default => {
               let dir = Path::new(filename).parent().expect("should has parent");
-              let raw = Path::new(&comments_filename).strip_prefix(dir).expect("should has common prefix").to_string_lossy();
+              let raw = Path::new(&comments_filename).strip_prefix(dir).expect("should has common prefix").as_str();
               let relative = raw.cow_replace('\\', "/");
               Some(format!("/*! LICENSE: {relative} */"))
             },

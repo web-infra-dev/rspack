@@ -28,7 +28,6 @@ rspack_util       = { workspace = true }
 serde             = { workspace = true, features = ["derive"] }
 serde_json        = { workspace = true, features = ["preserve_order"] }
 simd-json         = { workspace = true }
-sugar_path        = { workspace = true }
 swc_core          = { workspace = true }
 swc_html          = { workspace = true }
 swc_html_minifier = { workspace = true, features = ["custom-css-minifier"] }

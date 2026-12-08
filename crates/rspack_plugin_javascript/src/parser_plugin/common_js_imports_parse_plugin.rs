@@ -1,5 +1,3 @@
-#[cfg(windows)]
-use std::path::Path;
 use std::sync::Arc;
 
 use rspack_core::{
@@ -9,6 +7,8 @@ use rspack_core::{
 };
 use rspack_error::{Diagnostic, Severity};
 use rspack_intern::AtomRef;
+#[cfg(windows)]
+use rspack_paths::Utf8Path as Path;
 use rspack_util::{
   SpanExt, json_stringify_str,
   swc::{AstSubRangeExt, PropertyKeyValue, classify_property_key},
@@ -458,12 +458,9 @@ fn create_require_context_from_path(value: &str) -> Option<Context> {
       path.parent()?
     };
     let context = if context.parent().is_none() {
-      context.to_string_lossy().to_string()
+      context.as_str().to_owned()
     } else {
-      context
-        .to_string_lossy()
-        .trim_end_matches(['/', '\\'])
-        .to_string()
+      context.as_str().trim_end_matches(['/', '\\']).to_owned()
     };
     Some(Context::new(context.into()))
   }

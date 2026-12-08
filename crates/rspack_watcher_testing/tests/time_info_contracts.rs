@@ -4,7 +4,6 @@ use std::os::unix::fs::symlink as symlink_dir;
 use std::os::windows::fs::symlink_dir;
 use std::{
   fs,
-  path::{Path, PathBuf},
   sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -12,7 +11,7 @@ use std::{
   time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use rspack_paths::InternedPath;
+use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path, Utf8PathBuf as PathBuf};
 use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsEventKind, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
@@ -156,7 +155,11 @@ async fn batch_file_registration_exposes_timestamp_before_ignored_finishes() {
   let new_mtime = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
   let new_mtime_ms = 1_700_000_000_000;
   let tmp = tempfile::tempdir().expect("tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
 
   let config_dir = root.join("config");
   fs::create_dir_all(&config_dir).expect("create config dir");
@@ -170,8 +173,8 @@ async fn batch_file_registration_exposes_timestamp_before_ignored_finishes() {
   }
   write_with_mtime(&staging, "edited", new_mtime);
 
-  let first_str = first.to_string_lossy().into_owned();
-  let second_str = second.to_string_lossy().into_owned();
+  let first_str = first.as_str().to_owned();
+  let second_str = second.as_str().to_owned();
   let track_batch = Arc::new(AtomicBool::new(false));
   let first_ignored_calls = Arc::new(AtomicUsize::new(0));
   let second_ignored_calls = Arc::new(AtomicUsize::new(0));
@@ -302,7 +305,11 @@ async fn child_context_replaced_by_file_before_watch_never_emits_null_file_times
   let new_mtime = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
   let new_mtime_ms = 1_700_000_000_000;
   let tmp = tempfile::tempdir().expect("tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
 
   let templates = root.join("templates");
   let theme = templates.join("theme");
@@ -376,7 +383,11 @@ async fn directory_removed_before_registration_finishes_reports_null_timestamps(
   let old_mtime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
   let new_mtime = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
   let tmp = tempfile::tempdir().expect("tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
 
   let entry = root.join("entry.js");
   let optional = root.join("optional");
@@ -384,7 +395,7 @@ async fn directory_removed_before_registration_finishes_reports_null_timestamps(
   write_with_mtime(&entry, "entry-v1", old_mtime);
   fs::create_dir_all(&optional).expect("create optional dir");
 
-  let gate_str = gate_path.to_string_lossy().into_owned();
+  let gate_str = gate_path.as_str().to_owned();
   let gate_calls = Arc::new(AtomicUsize::new(0));
   let gate_started = Arc::new(Notify::new());
   let allow_gate = ExplicitGate::new();
@@ -499,7 +510,11 @@ async fn unwatched_symlink_file_removed_from_disk_never_shadows_absent_optional_
   let old_mtime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
   let old_mtime_ms = 1_600_000_000_000;
   let tmp = tempfile::tempdir().expect("tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
 
   let templates = root.join("templates");
   let external = root.join("external");
@@ -587,7 +602,11 @@ async fn expanding_child_context_to_parent_preserves_observed_removal_safe_time(
   // the parent scan can report the child as new and mask a reset of its safe time.
   let old_mtime = UNIX_EPOCH + Duration::from_millis(1_600_000_000_123);
   let tmp = tempfile::tempdir().expect("tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
 
   let parent = root.join("templates");
   let child = parent.join("partials");
@@ -635,8 +654,8 @@ async fn expanding_child_context_to_parent_preserves_observed_removal_safe_time(
   }
   recorder.clear();
 
-  let child_str = child.to_string_lossy().into_owned();
-  let leaf_str = leaf.to_string_lossy().into_owned();
+  let child_str = child.as_str().to_owned();
+  let leaf_str = leaf.as_str().to_owned();
   fs::remove_file(&leaf).expect("remove leaf file");
   watcher.trigger_event(&intern(&leaf), FsEventKind::Remove);
 

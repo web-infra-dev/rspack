@@ -13,7 +13,7 @@ cow-utils                       = { workspace = true }
 derive_more                     = { workspace = true, features = ["debug"] }
 futures                         = { workspace = true }
 once_cell                       = { workspace = true }
-pathdiff                        = { workspace = true }
+pathdiff                        = { workspace = true, features = ["camino"] }
 rayon                           = { workspace = true }
 regex                           = { workspace = true }
 rspack_cacheable                = { workspace = true }

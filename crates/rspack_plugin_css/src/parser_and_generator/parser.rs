@@ -1,4 +1,4 @@
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 
 use once_cell::sync::OnceCell;
 use rspack_core::{
@@ -1899,7 +1899,7 @@ impl<'context> CssModuleParser<'context> {
     } else if !path.starts_with('.')
       && !path.starts_with('/')
       && let Some(resource_path) = self.resource_data().path()
-      && let Some(parent) = Path::new(resource_path.as_str()).parent()
+      && let Some(parent) = resource_path.parent()
       && parent.join(path).exists()
     {
       format!("./{path}")

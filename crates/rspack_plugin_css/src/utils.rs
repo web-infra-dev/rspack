@@ -1,6 +1,5 @@
 use std::{
   borrow::Cow,
-  path::Path,
   sync::{Arc, LazyLock},
 };
 
@@ -15,6 +14,7 @@ use rspack_core::{
 };
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{HashDigest, HashFunction, HashSalt, RspackHashDigest, RspackHasher};
+use rspack_paths::Utf8Path as Path;
 use rspack_util::{
   identifier::{make_paths_relative, split_at_query_mark},
   placeholder::PlaceholderFinder,
@@ -227,13 +227,11 @@ impl LocalIdentRenderCache {
     let resource_path = resource_path.split('#').next().unwrap_or(resource_path);
     let chunk_name = Path::new(resource_path)
       .file_stem()
-      .and_then(|s| s.to_str())
       .unwrap_or_default()
       .to_string();
     let folder = Path::new(&options.relative_resource)
       .parent()
       .and_then(|p| p.file_name())
-      .and_then(|s| s.to_str())
       .unwrap_or("")
       .to_string();
     let file_replacements = FileReplacements::new(
