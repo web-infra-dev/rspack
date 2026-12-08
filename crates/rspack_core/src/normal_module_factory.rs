@@ -257,10 +257,9 @@ impl NormalModuleFactory {
       }
     }
 
-    let resource = unresolved_resource.to_owned();
     let resource_data = if !scheme.is_none() {
       // resource with scheme
-      let mut resource_data = UniqueArc::new(ResourceData::from(resource));
+      let mut resource_data = UniqueArc::new(ResourceData::from(unresolved_resource.to_owned()));
       plugin_driver
         .normal_module_factory_hooks
         .resolve_for_scheme
@@ -270,7 +269,7 @@ impl NormalModuleFactory {
     } else if !context_scheme.is_none()
       // resource within scheme
       && let Some(resource_data) = {
-        let mut resource_data = UniqueArc::new(ResourceData::from(resource.clone()));
+        let mut resource_data = UniqueArc::new(ResourceData::from(unresolved_resource.to_owned()));
         let handled = plugin_driver
           .normal_module_factory_hooks
           .resolve_in_scheme
@@ -283,8 +282,8 @@ impl NormalModuleFactory {
       resource_data
     } else {
       // resource without scheme and without path
-      if resource.is_empty() || resource.starts_with(QUESTION_MARK) {
-        UniqueArc::new(ResourceData::from(resource))
+      if unresolved_resource.is_empty() || unresolved_resource.starts_with(QUESTION_MARK) {
+        UniqueArc::new(ResourceData::from(unresolved_resource.to_owned()))
       } else {
         // resource without scheme and with path
         let resolve_args = ResolveArgs {
@@ -295,7 +294,7 @@ impl NormalModuleFactory {
           } else {
             data.context.clone()
           },
-          specifier: &resource,
+          specifier: unresolved_resource,
           dependency_type: &dependency_type,
           dependency_category: &dependency_category,
           span: dependency_range,
@@ -315,7 +314,7 @@ impl NormalModuleFactory {
         match resource_data {
           Ok(ResolveResult::Resource(resource)) => UniqueArc::new(resource.into()),
           Ok(ResolveResult::Ignored) => {
-            let ident = format!("{}/{}", data.context, resource);
+            let ident = format!("{}/{unresolved_resource}", data.context);
 
             let raw_module = if matches!(
               dependency_type,

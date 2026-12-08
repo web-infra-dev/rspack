@@ -1279,9 +1279,9 @@ impl Module for ExternalModule {
     };
     let build_result = self.build_result.get_mut();
     let is_module = build_context.compiler_options.output.module;
-    let build_info = build_result.build_info.get_mut();
+    let build_info = &mut build_result.build_info;
     build_info.module = is_module;
-    let build_meta = build_result.build_meta.get_mut();
+    let build_meta = &mut build_result.build_meta;
     let mut can_mangle = false;
     let mut exports_type = BuildMetaExportsType::Dynamic;
 

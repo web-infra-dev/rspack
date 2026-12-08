@@ -161,7 +161,7 @@ impl ModuleExecutor {
     }
 
     for (_, module) in self.make_artifact.get_module_graph().modules() {
-      module.build_result().freeze_build_info();
+      module.build_result().freeze_build_assets();
     }
 
     let diagnostics = self.make_artifact.diagnostics();

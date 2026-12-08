@@ -1,16 +1,17 @@
 use std::sync::Arc;
 
-use rspack_collections::IdentifierSet;
+use rspack_collections::IdentifierMap;
 use rspack_fs::{IntermediateFileSystem, WritableFileSystem};
 use rspack_tasks::CURRENT_COMPILER_CONTEXT;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::BuildModuleGraphArtifact;
 use crate::{
-  BuildContext, Compilation, CompilerPlatform, DependencyTemplate, DependencyTemplateType,
-  DependencyType, ExportsInfoArtifact, ModuleFactory, ResolverFactory, RuntimeTemplate,
-  SharedPluginDriver, compilation::build_module_graph::module_build_cache::ModuleBuildCache,
-  incremental::Incremental, module_graph::ModuleGraph, new_cache::CompilerCache,
+  BuildContext, BuildMeta, Compilation, CompilerPlatform, DependencyTemplate,
+  DependencyTemplateType, DependencyType, ExportsInfoArtifact, ModuleFactory, ResolverFactory,
+  RuntimeTemplate, SharedPluginDriver,
+  compilation::build_module_graph::module_build_cache::ModuleBuildCache, incremental::Incremental,
+  module_graph::ModuleGraph, new_cache::CompilerCache,
 };
 
 #[derive(Debug)]
@@ -25,7 +26,7 @@ pub struct TaskContext {
   pub dependency_templates: HashMap<DependencyTemplateType, Arc<dyn DependencyTemplate>>,
   pub(crate) cache: CompilerCache,
   pub(crate) module_build_cache: Option<ModuleBuildCache>,
-  pub(crate) force_build_modules: IdentifierSet,
+  pub(crate) force_build_modules: IdentifierMap<BuildMeta>,
 
   pub artifact: BuildModuleGraphArtifact,
   pub exports_info_artifact: ExportsInfoArtifact,
