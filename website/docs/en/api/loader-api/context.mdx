@@ -361,12 +361,12 @@ Here, `./some-file.js` is the value passed to the `file` field.
 function emitFile(
   name: string,
   content: string | Buffer,
-  sourceMap?: string,
+  sourceMap?: string | RawSourceMap,
   assetInfo?: AssetInfo,
 ): void;
 ```
 
-Emit a new file. This method allows you to create new files during the loader execution.
+Emit a file from a loader. Pass an original filename for simple mappings, or provide a source map object or JSON string when full source maps are enabled.
 
 - Basic example:
 

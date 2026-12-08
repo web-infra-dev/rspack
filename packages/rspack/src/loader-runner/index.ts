@@ -653,26 +653,27 @@ export async function runLoaders(
     sourceMap?,
     assetInfo?,
   ) {
-    let source: Source;
-    if (sourceMap && loaderContext.sourceMap) {
-      source = new SourceMapSource(
-        content,
-        name,
-        makePathsRelative(contextDirectory!, sourceMap, compiler),
-      );
-    } else if (
+    const module = loaderContext._module;
+    // webpack accepts an original filename. Rspack also accepts serialized maps.
+    const isSourceFilename =
       typeof sourceMap === 'string' &&
-      sourceMap &&
-      loaderContext._module.useSimpleSourceMap
+      sourceMap.length > 0 &&
+      !/^\s*\{/.test(sourceMap);
+    let source: Source;
+    if (
+      isSourceFilename &&
+      (loaderContext.sourceMap || module.useSimpleSourceMap)
     ) {
       source = new OriginalSource(
         content,
         makePathsRelative(contextDirectory!, sourceMap, compiler),
       );
+    } else if (sourceMap && !isSourceFilename && loaderContext.sourceMap) {
+      source = new SourceMapSource(content, name, sourceMap);
     } else {
       source = new RawSource(content);
     }
-    loaderContext._module.emitFile(name, source, assetInfo);
+    module.emitFile(name, source, assetInfo);
   };
   loaderContext.fs = compiler.inputFileSystem!;
   loaderContext.experiments = {

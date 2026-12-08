@@ -359,12 +359,12 @@ ERROR in ./some-file.js
 function emitFile(
   name: string,
   content: string | Buffer,
-  sourceMap?: string,
+  sourceMap?: string | RawSourceMap,
   assetInfo?: AssetInfo,
 ): void;
 ```
 
-输出一个新文件。这个方法允许你在 loader 执行过程中创建新的文件。
+从 loader 输出文件。可以传入原始文件名生成简单映射。启用完整 source map 时，也可以传入 source map 对象或 JSON 字符串。
 
 - 基础示例：
 

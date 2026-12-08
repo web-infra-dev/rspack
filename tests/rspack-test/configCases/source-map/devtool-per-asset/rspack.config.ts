@@ -138,7 +138,22 @@ export default defineConfig(
               'loader output',
             );
             expect(auxiliaryAsset.info.related?.sourceMap).toBeUndefined();
-            expect(Boolean(auxiliaryAsset.source.map())).toBe(Boolean(js));
+            const filenameMap = auxiliaryAsset.source.map();
+            expect(Boolean(filenameMap)).toBe(Boolean(js));
+            if (filenameMap) {
+              expect(filenameMap.sources[0]).toMatch(/index\.js$/);
+            }
+
+            for (const filename of [
+              'loader-map-object.txt',
+              'loader-map-json.txt',
+            ]) {
+              const map = compilation.getAsset(filename)!.source.map();
+              expect(Boolean(map)).toBe(js === true || js === 'eval');
+              if (map) {
+                expect(map.sources[0]).toMatch(/index\.js$/);
+              }
+            }
             const jsSource = compilation.getAsset(jsFile)!.source.source();
             const cssSource = compilation.getAsset(cssFile)!.source.source();
             expect(String(jsSource).includes('sourceMappingURL=')).toBe(

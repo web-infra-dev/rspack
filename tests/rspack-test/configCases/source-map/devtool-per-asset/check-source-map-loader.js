@@ -6,6 +6,7 @@ module.exports = function (source) {
   if (emitAuxiliaryAsset) {
     const map = {
       version: 3,
+      file: 'loader-output.txt',
       sources: [this.resourcePath],
       names: [],
       mappings: 'AAAA',
@@ -13,8 +14,10 @@ module.exports = function (source) {
     this.emitFile(
       'loader-output.txt?name=.js',
       'loader output',
-      this.sourceMap ? JSON.stringify(map) : this.resourcePath,
+      this.resourcePath,
     );
+    this.emitFile('loader-map-object.txt', 'loader output', map);
+    this.emitFile('loader-map-json.txt', 'loader output', `  ${JSON.stringify(map)}`);
   }
   return source;
 };

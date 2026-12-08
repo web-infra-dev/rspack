@@ -315,7 +315,7 @@ export interface LoaderContext<OptionsType = {}> {
   emitFile(
     name: string,
     content: string | Buffer,
-    sourceMap?: string,
+    sourceMap?: string | RawSourceMap,
     assetInfo?: AssetInfo,
   ): void;
   /**
