@@ -10,8 +10,6 @@ import { ApiMeta } from '@components/ApiMeta.tsx';
 
 此插件使用 [SWC](https://swc.rs/) 来压缩 JavaScript 代码。
 
-压缩器合并未设置 source root 的 source map 时，每个压缩后的位置都沿用输入映射段的原始行列。如果输入映射的粒度较粗，调试器中同一语句的多个位置可能指向同一处源码。
-
 ## 示例
 
 通过 [optimization.minimizer](/config/optimization#optimizationminimizer) 使用此插件：

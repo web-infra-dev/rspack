@@ -10,8 +10,6 @@ import { ApiMeta } from '@components/ApiMeta.tsx';
 
 This plugin is used to minify JavaScript files using [SWC](https://swc.rs/).
 
-When the minimizer composes a source map with no source root, each minified position inherits the original line and column of its input mapping segment. With a coarse input map, several positions in a statement can therefore lead to the same location in a debugger.
-
 ## Examples
 
 Use this plugin via [optimization.minimizer](/config/optimization#optimizationminimizer):
