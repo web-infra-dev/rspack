@@ -5135,6 +5135,7 @@ version = "0.103.6"
 dependencies = [
  "async-trait",
  "camino",
+ "cow-utils",
  "itertools 0.14.0",
  "regex",
  "rspack_cacheable",
@@ -5155,6 +5156,8 @@ dependencies = [
  "simd-json",
  "tokio",
  "tracing",
+ "url",
+ "urlencoding",
 ]
 
 [[package]]
