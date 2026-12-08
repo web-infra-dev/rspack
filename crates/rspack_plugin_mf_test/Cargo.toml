@@ -13,3 +13,4 @@ workspace = true
 [dev-dependencies]
 rspack_core      = { workspace = true }
 rspack_plugin_mf = { workspace = true }
+simd-json        = { workspace = true }
