@@ -59,7 +59,8 @@ export type JsSourceFromJs =
 	| { kind: "concat"; children: JsSourceFromJs[] }
 	| { kind: "replace"; original: JsSourceFromJs; replacements: JsReplaceSourceEdit[]; fallback: () => JsSourceFromJs }
 
-export type CompilerId = void;
+export type CompilerId = number;
+export type CompilationId = number;
 /* -- banner.d.ts end -- */
 
 /* -- napi-rs generated below -- */
@@ -281,6 +282,7 @@ export declare class JsCompilation {
   addInclude(args: [string, EntryDependency, JsEntryOptions | undefined][], callback: (errMsg: Error | null, results: [string | null, Module][]) => void): void
   get codeGenerationResults(): CodeGenerationResults
   createStatsWarnings(warnings: Array<RspackError>, colored?: boolean | undefined | null): JsStatsError[]
+  static getById(id: CompilationId): JsCompilation | null
 }
 
 export declare class JsCompiler {
@@ -293,6 +295,7 @@ export declare class JsCompiler {
   close(): Promise<void>
   getVirtualFileStore(): VirtualFileStore | null
   getCompilerId(): ExternalObject<CompilerId>
+  static getById(id: CompilerId): JsCompiler | null
 }
 
 export declare class JsContextModuleFactoryAfterResolveData {
@@ -845,6 +848,7 @@ export interface JsFactoryMeta {
 
 export interface JsHelpers {
   createModule: (kind: ModuleKind) => Module
+  createDescriptionFileData: (read: { (): string[]; (key: string): unknown }) => object
   applyIndexedArrayUpdates: <T>(source: ReadonlyArray<T>, target: T[], commands: Uint32Array) => void
   swapRemoveArrayElements: <T>(array: T[], removedIndices: Uint32Array) => void
 }
@@ -933,7 +937,7 @@ export interface JsLoaderDescriptor {
   type: string
   cache: boolean
   codeFilter?: string | RegExp
-  parallel?: boolean | RawLoaderParallelOptions
+  parallel: boolean
 }
 
 export interface JsLoaderItemState {
@@ -1066,6 +1070,13 @@ export interface JsResourceData {
   fragment?: string
   descriptionFileData?: any
   descriptionFilePath?: string
+}
+
+export interface JsResourceDataUpdate {
+  resource: string
+  path?: string
+  query?: string
+  fragment?: string
 }
 
 export interface JsRscClientPluginOptions {
@@ -2794,11 +2805,7 @@ export interface RawLimitChunkCountPluginOptions {
 export interface RawLoaderMetadata {
   optionsCacheKey?: string
   codeFilter?: string | RegExp
-  parallel?: boolean | RawLoaderParallelOptions
-}
-
-export interface RawLoaderParallelOptions {
-  maxWorkers?: number
+  parallel?: boolean
 }
 
 export interface RawManifestExposeOption {
@@ -2955,6 +2962,7 @@ export interface RawOptimizationOptions {
   innerGraph: boolean
   realContentHash: boolean
   mangleExports: boolean | string
+  moduleIds: boolean | string
   inlineExports: boolean
   concatenateModules: boolean
   avoidEntryIife: boolean
@@ -3499,7 +3507,7 @@ export interface RegisterJsTaps {
   registerNormalModuleFactoryBeforeResolveTaps: (stages: Array<number>) => Array<{ function: ((arg: JsResolveData) => Promise<[boolean | undefined, JsResolveData]>); stage: number; }>
   registerNormalModuleFactoryFactorizeTaps: (stages: Array<number>) => Array<{ function: ((arg: JsResolveData) => Promise<JsResolveData>); stage: number; }>
   registerNormalModuleFactoryResolveTaps: (stages: Array<number>) => Array<{ function: ((arg: JsResolveData) => Promise<JsResolveData>); stage: number; }>
-  registerNormalModuleFactoryResolveForSchemeTaps: (stages: Array<number>) => Array<{ function: ((arg: JsResolveForSchemeArgs) => Promise<[boolean | undefined, JsResolveForSchemeArgs]>); stage: number; }>
+  registerNormalModuleFactoryResolveForSchemeTaps: (stages: Array<number>) => Array<{ function: ((arg: JsResolveForSchemeArgs) => Promise<[boolean | undefined, JsResourceDataUpdate]>); stage: number; }>
   registerNormalModuleFactoryAfterResolveTaps: (stages: Array<number>) => Array<{ function: ((arg: JsResolveData) => Promise<[boolean | undefined, JsResolveData]>); stage: number; }>
   registerNormalModuleFactoryCreateModuleTaps: (stages: Array<number>) => Array<{ function: ((arg: JsNormalModuleFactoryCreateModuleArgs) => Promise<void>); stage: number; }>
   registerContextModuleFactoryBeforeResolveTaps: (stages: Array<number>) => Array<{ function: ((arg: false | JsContextModuleFactoryBeforeResolveData) => Promise<false | JsContextModuleFactoryBeforeResolveData>); stage: number; }>

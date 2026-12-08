@@ -292,7 +292,7 @@ type NewCache = {
 | `codeGeneration` | `true`  | 缓存模块代码生成结果。                                                                              |
 | `module`         | `true`  | 缓存模块构建结果，包括 loader 执行和解析的结果。                                                    |
 | `devtool`        | `true`  | 缓存 [SourceMapDevToolPlugin](/plugins/source-map-dev-tool-plugin) 生成的 source map 产物。         |
-| `loader`         | `true`  | 为配置了 `cache: true` 的 loader 启用单独缓存。                                                     |
+| `loader`         | `true`  | 为设置了 [`cache: true`](/config/module-rules#rulesusecache) 的 loader 缓存转换结果。               |
 | `minimize`       | `true`  | 缓存 [SwcJsMinimizerRspackPlugin](/plugins/swc-js-minimizer-rspack-plugin) 的 JavaScript 压缩结果。 |
 | `resolver`       | `false` | 缓存模块和 loader 的路径解析结果。                                                                  |
 
@@ -442,7 +442,7 @@ const getDefault = compatGetDefaultExport(value);
 一般项目中，只有少量文件需要通过自定义文件系统访问，合理配置 `experiments.useInputFileSystem` 可以确保 Rspack 高效运行。
 
 下面的例子演示了如何替换默认的 inputFileSystem 为一个自定义的文件系统，只要自定义文件系统满足 [`InputFileSystem`](/api/javascript-api/compiler#inputfilesystem-1) 的接口定义。
-更多细节参考[测试用例](https://github.com/web-infra-dev/rspack/tree/main/tests/rspack-test/configCases/input-file-system/rspack.config.js)。
+更多细节参考[测试用例](https://github.com/web-infra-dev/rspack/blob/main/tests/rspack-test/configCases/input-file-system/rspack.config.ts)。
 
 ```js title="rspack.config.mjs"
 export default {

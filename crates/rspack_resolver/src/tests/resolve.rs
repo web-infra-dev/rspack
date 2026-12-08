@@ -8,11 +8,7 @@ async fn resolve() {
 
   let resolver = Resolver::default();
 
-  let main1_js_path = f
-    .join("main1.js")
-    .to_str()
-    .expect("path should be UTF-8")
-    .to_string();
+  let main1_js_path = f.join("main1.js").into_string();
 
   #[rustfmt::skip]
     let pass = [
@@ -164,7 +160,7 @@ async fn bare_package_in_node_modules_prefers_directory() {
 async fn bare_specifier_in_custom_modules_dir_prefers_file() {
   let f = super::fixture();
   let resolver = Resolver::new(ResolveOptions {
-    modules: vec![f.to_str().expect("path should be UTF-8").to_string()],
+    modules: vec![f.as_str().to_string()],
     ..ResolveOptions::default()
   });
 
@@ -185,12 +181,7 @@ async fn bare_package_in_absolute_node_modules_dir_prefers_directory() {
   let f = super::fixture().join("prefer-dir-over-file");
   let node_modules = f.join("node_modules");
   let resolver = Resolver::new(ResolveOptions {
-    modules: vec![
-      node_modules
-        .to_str()
-        .expect("path should be UTF-8")
-        .to_string(),
-    ],
+    modules: vec![node_modules.as_str().to_string()],
     ..ResolveOptions::default()
   });
   let resolved_path = resolver.resolve(&f, "bar").await.map(|r| r.full_path());
@@ -200,10 +191,9 @@ async fn bare_package_in_absolute_node_modules_dir_prefers_directory() {
 #[tokio::test]
 async fn bare_package_directory_alias_respects_enforce_extension() {
   let f = super::fixture().join("prefer-dir-over-file");
-  let utf8 = |path: std::path::PathBuf| path.to_str().expect("path should be UTF-8").to_string();
   let alias = vec![(
-    utf8(f.join("node_modules").join("bar")),
-    vec![AliasValue::Path(utf8(f.join("shim.js")))],
+    f.join("node_modules").join("bar").into_string(),
+    vec![AliasValue::Path(f.join("shim.js").into_string())],
   )];
 
   let resolver = Resolver::new(ResolveOptions {

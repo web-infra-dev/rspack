@@ -13,40 +13,38 @@ use rspack_cacheable::{
   with::{As, AsOption, AsPreset, AsVec},
 };
 use rspack_collections::{
-  Identifiable, Identifier, IdentifierIndexMap, IdentifierIndexSet, IdentifierMap, IdentifierSet,
+  Identifier, IdentifierIndexMap, IdentifierIndexSet, IdentifierMap, IdentifierSet,
 };
 use rspack_error::{Diagnosable, Diagnostic, Result, ToStringResultToRspackResultExt};
 use rspack_hash::{HashDigest, HashFunction, RspackHash, RspackHashDigest, RspackHasher};
 use rspack_hook::define_hook;
 use rspack_intern::{Atom, AtomMap, AtomRef, AtomSet, IndexAtomMap, IndexAtomSet};
 use rspack_sources::{
-  BoxSource, CachedSource, ConcatSource, RawStringSource, ReplaceSource, Source, SourceExt,
+  CachedSource, ConcatSource, RawStringSource, ReplaceSource, Source, SourceExt,
 };
 use rspack_util::{
-  SpanExt, fx_hash::FxIndexMap, itoa, json_stringify, json_stringify_str,
-  source_map::SourceMapKind, swc::join_atom,
+  SpanExt, fx_hash::FxIndexMap, itoa, json_stringify, json_stringify_str, swc::join_atom,
 };
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::{
-  BoxModule, BuildContext, BuildInfo, BuildMeta, ChunkGraph, ChunkInitFragments,
+  BoxModule, BuildContext, BuildInfo, ChunkGraph, ChunkInitFragments,
   CodeGenerationDataChunkInitFragments, CodeGenerationDataTopLevelDeclarations,
   CodeGenerationPublicPathAutoReplace, CodeGenerationResultBuilder,
   CodeGenerationRuntimeRequirementsWrite, Compilation, ConcatenatedModuleAnalysis,
   ConcatenationBindingPlan, ConcatenationBindingResolver, ConcatenationBindingTarget,
   ConcatenationContext, ConcatenationInterop, ConcatenationNameAllocator, ConcatenationScope,
   ConditionalInitFragment, ConnectionState, Context, DEFAULT_EXPORT, DEFAULT_EXPORT_ATOM,
-  DependenciesBlock, DependenciesBlockData, Dependency, DependencyCodeGenerationRef, DependencyId,
-  DependencyType, ExportInfo, ExportInfoData, ExportProvided, ExportsArgument, ExportsInfoArtifact,
-  FactoryMeta, FactoryMetaStore, FreezeLock, ImportedByDeferModulesArtifact, InitFragment,
-  InitFragmentStage, LibIdentOptions, Module, ModuleArgument, ModuleCodeGenerationContext,
-  ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, ModuleLayer,
-  ModuleOptions, ModuleStaticCache, ModuleType, NAMESPACE_OBJECT_EXPORT, Resolve, RuntimeCondition,
+  DependenciesBlock, Dependency, DependencyId, DependencyType, ExportInfo, ExportInfoData,
+  ExportProvided, ExportsInfoArtifact, FactoryMeta, FactoryMetaStore,
+  ImportedByDeferModulesArtifact, InitFragment, InitFragmentStage, LibIdentOptions, Module,
+  ModuleBuildResult, ModuleBuildResultState, ModuleCodeGenerationContext, ModuleGraph,
+  ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, ModuleLayer, ModuleOptions,
+  ModuleStaticCache, ModuleType, NAMESPACE_OBJECT_EXPORT, NormalModule, Resolve, RuntimeCondition,
   RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, SourceType, URLStaticMode, UsageState,
   UsedName, UsedNameItem, analyze_module_scope, escape_identifier, fast_set, filter_runtime,
-  get_runtime_key, impl_source_map_config, merge_runtime_condition,
-  merge_runtime_condition_non_false, module_update_hash, property_access, property_name,
-  render_make_deferred_namespace_mode_from_exports_type,
+  get_runtime_key, merge_runtime_condition, merge_runtime_condition_non_false, module_update_hash,
+  property_access, property_name, render_make_deferred_namespace_mode_from_exports_type,
   reserved_names::RESERVED_NAMES_ATOM_SET,
   subtract_runtime_condition, to_normal_comment,
   utils::{SourceSizeCache, SourceSizeCacheSerde},
@@ -77,15 +75,10 @@ pub struct RootModuleContext {
   pub name_for_condition: Option<Box<str>>,
   pub lib_indent: Option<String>,
   pub resolve_options: Option<Arc<Resolve>>,
-  pub code_generation_dependencies: Option<Vec<DependencyId>>,
-  pub presentational_dependencies: Option<Vec<DependencyCodeGenerationRef>>,
   pub context: Option<Context>,
   pub layer: Option<ModuleLayer>,
   pub side_effect_connection_state: ConnectionState,
   pub factory_meta: FactoryMetaStore,
-  pub build_meta: FreezeLock<BuildMeta>,
-  pub exports_argument: ExportsArgument,
-  pub module_argument: ModuleArgument,
 }
 
 #[derive(Debug, Clone)]
@@ -503,7 +496,6 @@ pub struct ImportSpec {
   pub ns_import: Option<Atom>,
 }
 
-#[impl_source_map_config]
 #[cacheable]
 #[derive(Debug)]
 pub struct ConcatenatedModule {
@@ -513,11 +505,9 @@ pub struct ConcatenatedModule {
   modules: Vec<ConcatenatedInnerModule>,
   runtime: Option<RuntimeSpec>,
 
-  dependencies_block: DependenciesBlockData,
   #[cacheable(with=As<SourceSizeCacheSerde>)]
   cached_source_sizes: SourceSizeCache,
-  diagnostics: Vec<Diagnostic>,
-  build_info: FreezeLock<BuildInfo>,
+  build_result: ModuleBuildResultState,
 }
 
 #[allow(unused)]
@@ -525,38 +515,23 @@ impl ConcatenatedModule {
   pub fn new(
     id: ModuleIdentifier,
     root_module_ctxt: RootModuleContext,
-    mut modules: Vec<ConcatenatedInnerModule>,
+    modules: Vec<ConcatenatedInnerModule>,
     runtime: Option<RuntimeSpec>,
+    build_result: ModuleBuildResult,
   ) -> Self {
-    let RootModuleContext {
-      module_argument,
-      exports_argument,
-      ..
-    } = root_module_ctxt;
     Self {
       id,
       root_module_ctxt,
       modules,
       runtime,
-      dependencies_block: Default::default(),
       cached_source_sizes: SourceSizeCache::default(),
-      diagnostics: vec![],
-      build_info: BuildInfo {
-        cacheable: true,
-        strict: true,
-        module_argument,
-        exports_argument,
-        top_level_declarations: Some(Default::default()),
-        ..Default::default()
-      }
-      .into(),
-      source_map_kind: SourceMapKind::empty(),
+      build_result: ModuleBuildResultState::new(build_result),
     }
   }
 
   // TODO: caching https://github.com/webpack/webpack/blob/1f99ad6367f2b8a6ef17cce0e058f7a67fb7db18/lib/optimize/ConcatenatedModule.js#L663-L664
   pub fn create(
-    mut root_module_ctxt: RootModuleContext,
+    root_module_ctxt: RootModuleContext,
     mut modules: Vec<ConcatenatedInnerModule>,
     hash_function: Option<HashFunction>,
     runtime: Option<RuntimeSpec>,
@@ -569,28 +544,46 @@ impl ConcatenatedModule {
       .iter()
       .map(|module| module.id)
       .collect::<IdentifierSet>();
-    root_module_ctxt.code_generation_dependencies = None;
+    let mut code_generation_dependencies = Vec::new();
     for module in &modules {
-      let Some(dependencies) = module_graph
-        .module_by_identifier(&module.id)
-        .and_then(|module| module.get_code_generation_dependencies())
-      else {
+      let Some(module) = module_graph.module_by_identifier(&module.id) else {
         continue;
       };
-      for dependency in dependencies {
+      for dependency in &module.build_result().code_generation_dependencies {
         let references_concatenated_module = module_graph
           .module_identifier_by_dependency_id(dependency)
           .is_some_and(|module_id| concatenated_modules.contains(module_id));
         if references_concatenated_module {
           continue;
         }
-        root_module_ctxt
-          .code_generation_dependencies
-          .get_or_insert_with(Vec::new)
-          .push(*dependency);
+        code_generation_dependencies.push(*dependency);
       }
     }
-    Self::new(id.as_str().into(), root_module_ctxt, modules, runtime)
+    let root_module = module_graph
+      .module_by_identifier(&root_module_ctxt.id)
+      .expect("should have root module");
+    let root_build_result = root_module.build_result();
+    let build_result = ModuleBuildResult {
+      code_generation_dependencies,
+      presentational_dependencies: root_build_result.presentational_dependencies.clone(),
+      build_meta: root_build_result.build_meta,
+      build_info: BuildInfo {
+        cacheable: true,
+        strict: true,
+        module_argument: root_module.get_module_argument(),
+        exports_argument: root_module.get_exports_argument(),
+        top_level_declarations: Some(Default::default()),
+        ..Default::default()
+      },
+      ..Default::default()
+    };
+    Self::new(
+      id.as_str().into(),
+      root_module_ctxt,
+      modules,
+      runtime,
+      build_result,
+    )
   }
 
   fn create_identifier(
@@ -624,23 +617,6 @@ impl ConcatenatedModule {
 
   pub fn get_modules(&self) -> &[ConcatenatedInnerModule] {
     self.modules.as_slice()
-  }
-}
-
-impl Identifiable for ConcatenatedModule {
-  #[inline]
-  fn identifier(&self) -> ModuleIdentifier {
-    self.id
-  }
-}
-
-impl DependenciesBlock for ConcatenatedModule {
-  fn dependencies_block(&self) -> &DependenciesBlockData {
-    &self.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    &mut self.dependencies_block
   }
 }
 
@@ -707,6 +683,11 @@ pub fn render_imports(source: &str, attr: Option<&str>, import_spec: &ImportSpec
 #[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for ConcatenatedModule {
+  #[inline]
+  fn identifier(&self) -> ModuleIdentifier {
+    self.id
+  }
+
   fn module_type(&self) -> &ModuleType {
     // https://github.com/webpack/webpack/blob/1f99ad6367f2b8a6ef17cce0e058f7a67fb7db18/lib/optimize/ConcatenatedModule.js#L688
     &ModuleType::JsEsm
@@ -720,40 +701,16 @@ impl Module for ConcatenatedModule {
     self.root_module_ctxt.factory_meta.set(Some(Arc::new(v)));
   }
 
-  fn reset_for_compilation(&self, factory_meta: Option<Arc<FactoryMeta>>) {
-    self.root_module_ctxt.factory_meta.set(factory_meta);
+  fn build_result(&self) -> &ModuleBuildResultState {
+    &self.build_result
   }
 
-  fn build_info(&self) -> crate::FreezeReadGuard<'_, BuildInfo> {
-    self.build_info.read()
-  }
-
-  fn freeze_build_info(&self) {
-    self.build_info.freeze();
-  }
-
-  fn extend_build_assets(&self, assets: crate::CompilationAssets) {
-    self.build_info.extend_assets(assets);
-  }
-
-  fn build_info_mut(&mut self) -> &mut BuildInfo {
-    self.build_info.get_mut()
-  }
-
-  fn build_meta(&self) -> crate::FreezeReadGuard<'_, BuildMeta> {
-    self.root_module_ctxt.build_meta.read()
-  }
-
-  fn freeze_build_meta(&self) -> &triomphe::Arc<BuildMeta> {
-    self.root_module_ctxt.build_meta.freeze()
+  fn build_result_mut(&mut self) -> &mut ModuleBuildResultState {
+    &mut self.build_result
   }
 
   fn source_types(&self, _module_graph: &ModuleGraph) -> &[SourceType] {
     &[SourceType::JavaScript]
-  }
-
-  fn source(&self) -> Option<&BoxSource> {
-    None
   }
 
   fn get_layer(&self) -> Option<&ModuleLayer> {
@@ -799,12 +756,12 @@ impl Module for ConcatenatedModule {
       .expect("should have root module");
 
     // populate root inline_exports
-    self.build_info.get_mut().inline_exports = root_module.build_info().inline_exports;
+    let build_info = self.build_result.get_mut().build_info_mut();
+    build_info.inline_exports = root_module.build_info().inline_exports;
 
     // Deferred purity checks follow connections redirected to this module. Preserve
     // the root's pure exports so concatenation cannot reactivate unused imports.
-    self.build_info.get_mut().side_effects_free =
-      root_module.build_info().side_effects_free.clone();
+    build_info.side_effects_free = root_module.build_info().side_effects_free.clone();
 
     let dependency_parts = self
       .modules
@@ -833,48 +790,52 @@ impl Module for ConcatenatedModule {
       }
     }
 
+    let build_result = self.build_result.get_mut();
+    let build_info = &mut build_result.build_info;
     for m in self.modules.iter() {
       let module = module_graph
         .module_by_identifier(&m.id)
         .expect("should have module");
-      let cur_build_info = module.build_info();
+      let module_build_info = module.build_info();
 
       // populate cacheable
-      if !cur_build_info.cacheable {
-        self.build_info.get_mut().cacheable = false;
+      if !module_build_info.cacheable {
+        build_info.cacheable = false;
       }
 
       // populate blocks
       for block in module.get_block_refs() {
-        self.dependencies_block.add_block(block.clone());
+        build_result.dependencies_block.add_block(block.clone());
       }
       // populate diagnostic
-      self.diagnostics.extend(module.diagnostics().into_owned());
+      build_result
+        .diagnostics
+        .extend(module.diagnostics().into_owned());
 
       // populate topLevelDeclarations
-      let module_build_info = module.build_info();
       if let Some(decls) = &module_build_info.top_level_declarations
-        && let Some(top_level_declarations) = &mut self.build_info.get_mut().top_level_declarations
+        && let Some(top_level_declarations) = &mut build_info.top_level_declarations
       {
         top_level_declarations.extend(decls.iter().cloned());
       } else {
-        self.build_info.get_mut().top_level_declarations = None;
+        build_info.top_level_declarations = None;
       }
 
       if module_build_info.need_create_require {
-        self.build_info.get_mut().need_create_require = true;
+        build_info.need_create_require = true;
       }
 
       // populate assets
-      self.build_info.get_mut().assets.extend(
+      build_info.assets.get_mut().extend(
         module_build_info
           .assets
+          .read()
           .iter()
           .map(|(name, asset)| (name.clone(), asset.clone())),
       );
     }
     // Created during seal, after the build module graph phase freezes other modules.
-    self.build_info.freeze();
+    build_result.freeze_build_assets();
     Ok(BoxModule::new(self))
   }
 
@@ -1797,29 +1758,6 @@ impl Module for ConcatenatedModule {
     self.root_module_ctxt.resolve_options.clone()
   }
 
-  fn get_code_generation_dependencies(&self) -> Option<&[DependencyId]> {
-    if let Some(deps) = self
-      .root_module_ctxt
-      .code_generation_dependencies
-      .as_deref()
-      && !deps.is_empty()
-    {
-      Some(deps)
-    } else {
-      None
-    }
-  }
-
-  fn get_presentational_dependencies(&self) -> Option<&[DependencyCodeGenerationRef]> {
-    if let Some(deps) = self.root_module_ctxt.presentational_dependencies.as_deref()
-      && !deps.is_empty()
-    {
-      Some(deps)
-    } else {
-      None
-    }
-  }
-
   fn get_context(&self) -> Option<&Context> {
     self.root_module_ctxt.context.as_ref()
   }
@@ -1839,15 +1777,19 @@ impl Module for ConcatenatedModule {
 
 impl Diagnosable for ConcatenatedModule {
   fn add_diagnostic(&mut self, diagnostic: Diagnostic) {
-    self.diagnostics.push(diagnostic);
+    self.build_result.get_mut().diagnostics.push(diagnostic);
   }
 
   fn add_diagnostics(&mut self, mut diagnostics: Vec<Diagnostic>) {
-    self.diagnostics.append(&mut diagnostics);
+    self
+      .build_result
+      .get_mut()
+      .diagnostics
+      .append(&mut diagnostics);
   }
 
   fn diagnostics(&self) -> Cow<'_, [Diagnostic]> {
-    Cow::Borrowed(&self.diagnostics)
+    Cow::Borrowed(&self.build_result.get().diagnostics)
   }
 }
 
@@ -2280,7 +2222,7 @@ impl ConcatenatedModule {
 
       let jsx = module
         .as_ref()
-        .as_normal_module()
+        .downcast_ref::<NormalModule>()
         .and_then(|normal_module| normal_module.get_parser_options(&compilation.options.module))
         .and_then(|options| {
           options

@@ -1,8 +1,6 @@
 use memchr::memmem;
-use rspack_cacheable::cacheable;
 use rspack_regex::RspackRegex;
 
-#[cacheable]
 #[derive(Debug)]
 pub enum CodeFilter {
   String(String),

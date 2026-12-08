@@ -1,16 +1,16 @@
 [
   {
     "|Compilation/codeGeneration": {
-      "hits": 84,
+      "hits": 85,
       "misses": 1,
-      "reused": 84,
+      "reused": 85,
       "stores": 1
     },
     "|Compilation/modules": {
-      "hits": 84,
-      "misses": 1,
-      "reused": 83,
-      "stores": 2
+      "hits": 86,
+      "misses": 0,
+      "reused": 85,
+      "stores": 1
     },
     "|meta": {
       "hits": 1,
@@ -25,9 +25,9 @@
       "stores": 0
     },
     "|ResolverCache|normal": {
-      "hits": 248,
+      "hits": 250,
       "misses": 0,
-      "reused": 246,
+      "reused": 248,
       "stores": 2
     }
   }

@@ -1213,44 +1213,29 @@ import classes, { class1, class2 } from './index.module.css';
 - **Type:** `boolean`
 - **Default:** `true`
 
-Allow to enable/disables handling the CSS functions url.
+Controls whether Rspack resolves resource references in CSS declarations. For example, `url()` can reference a background image or a font file in an `@font-face` rule. The option also applies to image paths written as strings in `image-set()`.
 
-When using `url: true`, Rspack will resolve the path in `url` function, the resolve file will be treated as an asset.
-When using `url: false`, Rspack will ignore the path in the `url` function, keep the content unchanged.
+```css
+.logo {
+  background-image: url('./logo.svg');
+}
 
-```js title="rspack.config.mjs"
-export default {
-  module: {
-    parser: {
-      css: {
-        url: true,
-      },
-    },
-  },
-};
+.banner {
+  background-image: image-set('./banner.png' 1x, './banner@2x.png' 2x);
+}
 ```
 
-### ["css/auto"].resolveImport
+- With `url: true` (the default), Rspack resolves paths such as `./logo.svg` relative to the stylesheet. Depending on the [asset module type](/guide/features/asset-module), the generated CSS uses the emitted file’s URL or embeds the asset as a data URL.
+- With `url: false`, Rspack leaves paths such as `./logo.svg` unchanged in the generated CSS and skips bundling the assets referenced by these declarations.
 
-<ApiMeta addedVersion="1.7.2" />
-
-- **Type:** `boolean | ((context: { url: string, media: string | undefined, resourcePath: string, supports: string | undefined, layer: string | undefined }) => boolean)`
-- **Default:** `true`
-
-Whether to resolve `@import` syntax.
-
-- `true`: enable processing of `@import` rules (default).
-- `false`: disable processing of `@import` rules.
-- `function`: only process `@import` rules that satisfy the condition.
+To keep the original paths in `css/auto` modules, set `url` to `false`:
 
 ```js title="rspack.config.mjs"
 export default {
   module: {
     parser: {
       'css/auto': {
-        resolveImport: ({ url }) => {
-          return url.includes('style.css');
-        },
+        url: false,
       },
     },
   },
@@ -1262,21 +1247,80 @@ export default {
 - **Type:** `boolean`
 - **Default:** `true`
 
-Whether to handle CSS `@import` at-rules.
-
-- `true`: resolve and process `@import` rules (default).
-- `false`: leave `@import` rules unchanged in the generated CSS.
+Controls whether Rspack processes CSS `@import` rules. With `import: false`, Rspack leaves the rules in the generated CSS and skips resolving the stylesheets they reference.
 
 ```js title="rspack.config.mjs"
 export default {
   module: {
     parser: {
       'css/auto': {
-        import: true,
+        import: false,
       },
     },
   },
 };
+```
+
+Leave `import` enabled to choose which stylesheets to bundle with [`resolveImport`](#cssautoresolveimport).
+
+### ["css/auto"].resolveImport
+
+<ApiMeta addedVersion="1.7.2" />
+
+- **Type:**
+
+```ts
+type CssParserResolveImport =
+  | boolean
+  | ((context: {
+      // The URL in this @import rule, such as "./theme.css".
+      url: string;
+      // The file path of the stylesheet containing this @import rule.
+      resourcePath: string;
+      // The media query that limits when the import applies, such as "print".
+      media: string | undefined;
+      // The condition inside supports(...), such as "display: grid".
+      supports: string | undefined;
+      // The CSS cascade layer specified by @import. layer(theme) gives "theme",
+      // an anonymous layer (layer) gives "", and omitting layer gives undefined.
+      layer: string | undefined;
+    }) => boolean);
+```
+
+- **Default:** `true`
+
+When [`import`](#cssautoimport) is enabled, `resolveImport` controls which imported stylesheets Rspack resolves at build time.
+
+- `true` (default): Resolve all imports.
+- `false`: Keep all `@import` rules in the generated CSS.
+- A function: Rspack calls the function for each `@import` it processes. Return `true` to have Rspack resolve the URL and bundle the referenced local stylesheet. Return `false` to keep the `@import` in the generated CSS so the browser can load the stylesheet.
+
+For example, with `import: false`, both rules below remain in the generated CSS:
+
+```css title="index.css"
+@import './layers.css';
+@import './theme.css';
+```
+
+To bundle only `layers.css`, leave `import` enabled and match its URL:
+
+```js title="rspack.config.mjs"
+export default {
+  module: {
+    parser: {
+      'css/auto': {
+        resolveImport: ({ url }) => url === './layers.css',
+      },
+    },
+  },
+};
+```
+
+If `layers.css` contains `@layer reset, theme;`, the generated CSS includes that declaration and keeps the import of `theme.css` for the browser to load:
+
+```css
+@layer reset, theme;
+@import './theme.css';
 ```
 
 ### ["css/auto"].animation
@@ -1284,14 +1328,31 @@ export default {
 - **Type:** `boolean`
 - **Default:** `true`
 
-Enable or disable renaming local `@keyframes` identifiers and their `animation` or `animation-name` usages.
+`animation` controls whether Rspack renames `@keyframes` animations declared in a CSS Module.
+
+By default, Rspack updates the animation name in both the `@keyframes` rule and the `animation` or `animation-name` property that uses it in the same module. In this development build of a project named `app`, both uses of `fade` get the same prefix.
+
+```diff title="motion.module.css"
+-@keyframes fade {
++@keyframes app-motion_module_css-fade {
+   from { opacity: 0; }
+   to { opacity: 1; }
+ }
+
+ dialog {
+-  animation: fade 200ms;
++  animation: app-motion_module_css-fade 200ms;
+ }
+```
+
+If a stylesheet uses `animation: fade 200ms` and defines no `@keyframes fade` of its own, the name `fade` stays as written. Set `animation` to `false` to preserve animation names across stylesheets.
 
 ```js title="rspack.config.mjs"
 export default {
   module: {
     parser: {
       'css/auto': {
-        animation: true,
+        animation: false,
       },
     },
   },
@@ -1303,9 +1364,14 @@ export default {
 - **Type:** `boolean`
 - **Default:** `true`
 
-`customIdents` controls whether Rspack renames local counter styles and view transition names in CSS Modules.
+`customIdents` controls whether Rspack renames local [`<custom-ident>`](https://www.w3.org/TR/css-values-4/#custom-idents) names in a CSS Module, such as counter style names and view transition names.
 
-By default, Rspack renames a style defined with `@counter-style` wherever the same module uses it in `list-style` or `list-style-type`. In this development build of a project named `app`, both occurrences of `thumbs` get the same prefix.
+When a name starts with `--`, the CSS syntax determines which option controls it.
+
+- In `view-transition-name: --hero`, `--hero` is a view transition name. With `customIdents` enabled, Rspack gives it the same name in the declaration and in `::view-transition-old(--hero)`. The `--` prefix is optional for custom names in `view-transition-name`, `view-transition-class`, and `view-transition-group`.
+- In `@font-palette-values --brand`, `--brand` is a font palette name. CSS requires the `--` prefix here, and [`dashedIdents`](#cssautodashedidents) controls whether Rspack renames the palette.
+
+For a counter style defined with `@counter-style`, Rspack updates both the definition and references in `list-style` or `list-style-type` in the same module. In this development build of a project named `app`, both occurrences of `thumbs` get the same prefix.
 
 ```diff title="list.module.css"
 -@counter-style thumbs {
@@ -1334,7 +1400,7 @@ export default {
 };
 ```
 
-The `view-transition-name`, `view-transition-class`, and `view-transition-group` properties accept custom names ([`<custom-ident>`](https://www.w3.org/TR/css-values-4/#custom-idents)). Both `hero` and `--hero` are valid names. With `customIdents` enabled, Rspack uses the same generated name in `view-transition-name: --hero` and `::view-transition-old(--hero)`. Set it to `false` to keep the original names.
+Animation names, container names, and grid names have their own options. See [`animation`](#cssautoanimation), [`container`](#cssautocontainer), and [`grid`](#cssautogrid).
 
 ### ["css/auto"].container
 
@@ -1398,19 +1464,37 @@ export default {
 };
 ```
 
+Custom function names are controlled by [`function`](#cssautofunction).
+
 ### ["css/auto"].function
 
 - **Type:** `boolean`
 - **Default:** `true`
 
-Enable or disable renaming local CSS function names and their usages, such as `@function --fn` and `--fn()`.
+`function` controls whether Rspack renames CSS functions defined with `@function` in a CSS Module.
+
+In this example, `@function --spacing()` defines a function that returns `1rem`. The button uses `padding: --spacing()` to set its padding to that value. In a development build of a project named `app`, Rspack updates the function name in both places.
+
+```diff title="space.module.css"
+-@function --spacing() {
++@function --app-space_module_css-spacing() {
+   result: 1rem;
+ }
+
+ button {
+-  padding: --spacing();
++  padding: --app-space_module_css-spacing();
+ }
+```
+
+If another stylesheet only calls `--spacing()`, the call keeps the original name. Set `function` to `false` to preserve function names across stylesheets.
 
 ```js title="rspack.config.mjs"
 export default {
   module: {
     parser: {
       'css/auto': {
-        function: true,
+        function: false,
       },
     },
   },
@@ -1422,14 +1506,33 @@ export default {
 - **Type:** `boolean`
 - **Default:** `true`
 
-Enable or disable renaming local CSS grid line and area names and their usages, such as `grid-template-areas`, `grid-area`, and `grid-row`.
+`grid` controls whether Rspack renames grid areas defined with `grid-template-areas` in a CSS Module.
+
+Here, `grid-template-areas` defines an area named `sidebar`, and `grid-area` places the `<aside>` element in it. In a development build of a project named `app`, Rspack renames `sidebar` in both places.
+
+```diff title="layout.module.css"
+ section {
+   display: grid;
+-  grid-template-areas: "sidebar main";
++  grid-template-areas: "app-layout_module_css-sidebar app-layout_module_css-main";
+ }
+
+ aside {
+-  grid-area: sidebar;
++  grid-area: app-layout_module_css-sidebar;
+ }
+```
+
+In CSS Grid, `sidebar-end` refers to the end of the `sidebar` area. When Rspack renames the area, a reference to `sidebar-end` becomes `app-layout_module_css-sidebar-end`.
+
+If a child component uses `grid-area: sidebar` in a separate CSS Module, that declaration keeps the name `sidebar` and no longer matches the parent’s area. Set `grid` to `false` so both components can use `sidebar`.
 
 ```js title="rspack.config.mjs"
 export default {
   module: {
     parser: {
       'css/auto': {
-        grid: true,
+        grid: false,
       },
     },
   },
@@ -1441,9 +1544,7 @@ export default {
 - **Type:** `boolean`
 - **Default:** `false`
 
-Enable strict pure mode for CSS Modules. When enabled, every selector in a CSS Module must contain at least one local class or id selector.
-
-For `css/auto`, this check only applies to files that are treated as CSS Modules.
+With `pure` enabled, each selector in a CSS Module must contain at least one local class or ID. This helps catch accidental global selectors in component styles at build time.
 
 ```js title="rspack.config.mjs"
 export default {
@@ -1456,6 +1557,28 @@ export default {
   },
 };
 ```
+
+For example, in `article.module.css`, a bare `h1` causes a `Selector is not pure` error. Using `:global(.title)` on its own causes the same error because `.title` is a global class.
+
+```diff title="article.module.css"
+  /* To style only headings inside an article, use .article h1. */
+- h1 {
++ .article h1 {
+    color: navy;
+  }
+```
+
+To skip the `pure` check for a CSS rule, add `/* cssmodules-pure-ignore */` immediately before it. The comment applies to the entire rule, including all selectors in a comma-separated list.
+
+```css title="article.module.css"
+/* cssmodules-pure-ignore */
+h1,
+h2 {
+  color: navy;
+}
+```
+
+To skip the `pure` check for the entire file, add `/* cssmodules-pure-no-check */` at the top of the file.
 
 ### css
 

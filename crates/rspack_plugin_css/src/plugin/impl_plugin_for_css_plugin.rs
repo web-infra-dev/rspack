@@ -189,7 +189,7 @@ impl CssPlugin {
           s.spawn(
             |(compilation, chunk, module, cur_source, render_conditions, hooks)| async move {
               let mut post_module_container = {
-                let mut builder = CssSourceBuilder::new(false, true, Default::default());
+                let mut builder = CssSourceBuilder::new(false, true);
                 if builder.push_css_source(
                   cur_source.clone(),
                   &render_conditions,
@@ -258,7 +258,7 @@ impl CssPlugin {
       }
     }
 
-    let mut builder = CssSourceBuilder::new(false, true, Default::default());
+    let mut builder = CssSourceBuilder::new(false, true);
     for module in ordered_css_modules {
       let identifier = module.identifier();
       if css_module_is_import_dependency(*module)
@@ -347,6 +347,7 @@ async fn normal_module_factory_module(
   }
 
   let css_build_info = module
+    .build_result_mut()
     .build_info_mut()
     .css
     .get_or_insert_with(|| Box::new(CssBuildInfo::default()));

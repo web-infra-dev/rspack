@@ -1,11 +1,9 @@
-use std::{
-  path::{Path, PathBuf},
-  sync::Arc,
-};
+use std::sync::Arc;
 
+use camino::{Utf8Path as Path, Utf8PathBuf as PathBuf};
 use regex::Regex;
 use rspack_core::{
-  Compilation, CompilationAsset, CompilerFinishMake, Context, DependenciesBlock, Module, Plugin,
+  Compilation, CompilationAsset, CompilerFinishMake, DependenciesBlock, Plugin,
   rspack_sources::{RawStringSource, SourceExt},
 };
 use rspack_error::Result;
@@ -57,20 +55,17 @@ impl CollectSharedEntryPlugin {
 
     // 2) Fallback: read version from the deepest node_modules/<pkg>/package.json
     let path = Path::new(request);
-    let comps: Vec<String> = path
-      .components()
-      .map(|c| c.as_os_str().to_string_lossy().to_string())
-      .collect();
-    if let Some(idx) = comps.iter().rposition(|c| c == "node_modules") {
+    let comps: Vec<&str> = path.components().map(|c| c.as_str()).collect();
+    if let Some(idx) = comps.iter().rposition(|c| *c == "node_modules") {
       let mut pkg_parts: Vec<&str> = Vec::new();
       if let Some(next) = comps.get(idx + 1) {
         if next.starts_with('@') {
           if let Some(next2) = comps.get(idx + 2) {
-            pkg_parts.push(next.as_str());
-            pkg_parts.push(next2.as_str());
+            pkg_parts.push(next);
+            pkg_parts.push(next2);
           }
         } else {
-          pkg_parts.push(next.as_str());
+          pkg_parts.push(next);
         }
       }
       if !pkg_parts.is_empty() {
@@ -120,25 +115,8 @@ async fn finish_make(&self, compilation: &mut Compilation) -> Result<()> {
         else {
           continue;
         };
-        // Parse share_key from readable_identifier
-        let ident = consume.readable_identifier(&Context::default()).to_string();
-        // Format: "consume shared module ({scope}) {share_key}@..."
-        let key = {
-          let mut key = String::new();
-          if let Some(pos) = ident.find(") ") {
-            let rest = &ident[pos + 2..];
-            // Limit to the segment before any suffixes like " (strict)", " (fallback: ...)" or " (eager)"
-            let suffix_start = rest.find(" (").unwrap_or(rest.len());
-            let head = &rest[..suffix_start];
-            // Use the LAST '@' within the head to split "{share_key}@{version}",
-            // so scoped names like "@scope/pkg@1.0.0" are handled correctly.
-            let at = head.rfind('@').unwrap_or(head.len());
-            key = head[..at].to_string();
-          }
-          key
-        };
         (
-          key,
+          consume.options().share_key.clone(),
           consume.share_scope().clone(),
           consume.get_dependency_ids(),
           consume.get_blocks(),

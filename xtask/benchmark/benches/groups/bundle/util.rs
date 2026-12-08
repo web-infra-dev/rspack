@@ -1,4 +1,4 @@
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 use rspack::builder::{Builder, CompilerBuilder, ModuleRuleBuilder};
 use rspack_core::{
@@ -6,6 +6,7 @@ use rspack_core::{
   ModuleRuleUseLoader, Optimization, OutputOptions, Resolve, RuleSetCondition,
 };
 use rspack_fs::{MemoryFileSystem, NativeFileSystem, WritableFileSystem};
+use rspack_paths::Utf8PathBuf as PathBuf;
 use rspack_regex::RspackRegex;
 use serde_json::json;
 
@@ -25,7 +26,7 @@ pub fn basic_compiler_builder(options: BuilderOptions) -> CompilerBuilder {
   let benchcases_dir = std::env::var("RSPACK_BENCHCASES_DIR")
     .expect("RSPACK_BENCHCASES_DIR is required and must be an absolute path, e.g. RSPACK_BENCHCASES_DIR=/path/to/.bench/rspack-benchcases");
   let dir = PathBuf::from(benchcases_dir)
-    .canonicalize()
+    .canonicalize_utf8()
     .unwrap()
     .join(options.project);
 
@@ -36,7 +37,7 @@ pub fn basic_compiler_builder(options: BuilderOptions) -> CompilerBuilder {
   };
 
   builder
-    .context(dir.to_string_lossy().to_string())
+    .context(dir.into_string())
     .entry("main", options.entry)
     .cache(rspack_core::CacheOptions::Disabled)
     .optimization(Optimization::builder().minimize(false))

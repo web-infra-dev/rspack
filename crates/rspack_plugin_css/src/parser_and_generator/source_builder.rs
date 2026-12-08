@@ -14,26 +14,14 @@ pub(crate) struct CssSourceBuilder {
   source: ConcatSource,
   has_charset: bool,
   include_sources_content: bool,
-  source_map_context: Context,
-}
-
-impl Default for CssSourceBuilder {
-  fn default() -> Self {
-    Self::new(true, true, Default::default())
-  }
 }
 
 impl CssSourceBuilder {
-  pub(crate) fn new(
-    with_charset: bool,
-    include_sources_content: bool,
-    source_map_context: Context,
-  ) -> Self {
+  pub(crate) fn new(with_charset: bool, include_sources_content: bool) -> Self {
     Self {
       source: ConcatSource::default(),
       has_charset: with_charset,
       include_sources_content,
-      source_map_context,
     }
   }
 
@@ -110,9 +98,12 @@ impl CssSourceBuilder {
     }
   }
 
-  pub(crate) fn into_css_text(self, source_map_kind: SourceMapKind) -> String {
+  pub(crate) fn into_css_text(
+    self,
+    source_map_kind: SourceMapKind,
+    source_map_context: &Context,
+  ) -> String {
     let include_sources_content = self.include_sources_content;
-    let source_map_context = self.source_map_context.clone();
     let source = self.into_source();
     let mut css_text = crate::utils::AUTO_PUBLIC_PATH_MATCHER
       .replace(&source.source().into_string_lossy(), "")

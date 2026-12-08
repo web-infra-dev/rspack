@@ -1,5 +1,6 @@
 use rspack_core::{
-  BoxModule, DependencyType, ModuleFactoryCreateData, NormalModuleFactoryAfterFactorize, Plugin,
+  BoxModule, DependencyType, ExternalModule, ModuleFactoryCreateData,
+  NormalModuleFactoryAfterFactorize, Plugin,
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
@@ -34,7 +35,7 @@ async fn after_factorize(
   data: &mut ModuleFactoryCreateData,
   module: &mut BoxModule,
 ) -> Result<()> {
-  if let Some(external_module) = module.as_external_module_mut()
+  if let Some(external_module) = module.downcast_mut::<ExternalModule>()
     && external_module.get_external_type().starts_with("module")
   {
     let request = external_module.get_request().primary().to_string();

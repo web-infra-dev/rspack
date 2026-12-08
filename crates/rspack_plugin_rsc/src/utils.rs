@@ -1,9 +1,9 @@
 use std::borrow::Cow;
 
-use rspack_collections::Identifiable;
 use rspack_core::{
-  ChunkGraph, ChunkGroup, ChunkGroupUkey, ChunkUkey, Compilation, ConcatenatedInnerModule, Module,
-  ModuleGraph, ModuleId, ModuleIdentifier, ModuleType,
+  ChunkGraph, ChunkGroup, ChunkGroupUkey, ChunkUkey, Compilation, ConcatenatedInnerModule,
+  ConcatenatedModule, ContextModule, Module, ModuleGraph, ModuleId, ModuleIdentifier, ModuleType,
+  NormalModule,
 };
 use rspack_error::{Result, ToStringResultToRspackResultExt};
 use serde::Serialize;
@@ -12,7 +12,7 @@ use urlencoding::encode;
 use crate::constants::CSS_REGEX;
 
 pub fn get_module_resource<'a>(module: &'a dyn Module) -> Cow<'a, str> {
-  if let Some(module) = module.as_normal_module() {
+  if let Some(module) = module.downcast_ref::<NormalModule>() {
     let resource_resolved_data = module.resource_resolved_data();
     let mod_path = resource_resolved_data
       .path()
@@ -22,7 +22,7 @@ pub fn get_module_resource<'a>(module: &'a dyn Module) -> Cow<'a, str> {
     // server and client are using the same module path (required by RSC), as
     // the server compiler and client compiler have different resolve configs.
     Cow::Owned(format!("{mod_path}{mod_query}"))
-  } else if let Some(module) = module.as_context_module() {
+  } else if let Some(module) = module.downcast_ref::<ContextModule>() {
     Cow::Borrowed(module.identifier().as_str())
   } else {
     Cow::Borrowed("")
@@ -102,7 +102,7 @@ impl<'a> Iterator for ChunkModules<'a> {
               let Some(module) = self.module_graph.module_by_identifier(module_identifier) else {
                 continue;
               };
-              let Some(concatenated_module) = module.as_concatenated_module() else {
+              let Some(concatenated_module) = module.downcast_ref::<ConcatenatedModule>() else {
                 continue;
               };
               let concatenated_modules = concatenated_module.get_modules();

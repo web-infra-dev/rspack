@@ -1212,44 +1212,29 @@ import classes, { class1, class2 } from './index.module.css';
 - **类型：** `boolean`
 - **默认值：** `true`
 
-开启或者关闭对 CSS 中的 `url` 的处理。
+控制 Rspack 是否解析 CSS 声明中的资源引用。例如，`url()` 可以引用背景图片，也可以在 `@font-face` 规则中引用字体文件。这个选项也适用于 `image-set()` 中以字符串形式指定的图片路径。
 
-当开启该选项 `url: true`, Rspack 将 `url` 函数中的路径解析成资源路径。
-当关闭该选项 `url: false`, Rspack 忽略 `url` 函数，保持内容不变。
+```css
+.logo {
+  background-image: url('./logo.svg');
+}
 
-```js title="rspack.config.mjs"
-export default {
-  module: {
-    parser: {
-      css: {
-        url: true,
-      },
-    },
-  },
-};
+.banner {
+  background-image: image-set('./banner.png' 1x, './banner@2x.png' 2x);
+}
 ```
 
-### ["css/auto"].resolveImport
+- 设置 `url: true`（默认值）时，Rspack 会相对于样式表解析 `./logo.svg` 等路径。根据[资源模块类型](/guide/features/asset-module)，生成的 CSS 会引用输出文件的 URL，或以 data URL 的形式内联资源。
+- 设置 `url: false` 时，生成的 CSS 会保留 `./logo.svg` 等原始路径，Rspack 不会因这些引用而打包相应的资源。
 
-<ApiMeta addedVersion="1.7.2" />
-
-- **类型：** `boolean | ((context: { url: string, media: string | undefined, resourcePath: string, supports: string | undefined, layer: string | undefined }) => boolean)`
-- **默认值：** `true`
-
-配置是否处理 `@import`。
-
-- `true`: 启用所有 `@import` 规则的处理（默认）。
-- `false`: 禁用所有 `@import` 规则的处理。
-- `function`: 仅处理满足条件的 `@import` 规则。
+要在 `css/auto` 模块中保留原始路径，可以将 `url` 设置为 `false`：
 
 ```js title="rspack.config.mjs"
 export default {
   module: {
     parser: {
       'css/auto': {
-        resolveImport: ({ url }) => {
-          return url.includes('style.css');
-        },
+        url: false,
       },
     },
   },
@@ -1261,21 +1246,80 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `true`
 
-配置是否处理 CSS `@import` 规则。
-
-- `true`: 解析并处理 `@import` 规则（默认）。
-- `false`: 在生成的 CSS 中保留 `@import` 规则，不进行解析。
+控制 Rspack 是否处理 CSS 中的 `@import` 规则。设置 `import: false` 时，Rspack 会在生成的 CSS 中保留这些规则，跳过对所引用样式表的解析。
 
 ```js title="rspack.config.mjs"
 export default {
   module: {
     parser: {
       'css/auto': {
-        import: true,
+        import: false,
       },
     },
   },
 };
+```
+
+如果只想打包部分样式表，可以保持 `import` 开启，并通过 [`resolveImport`](#cssautoresolveimport) 选择要处理的引用。
+
+### ["css/auto"].resolveImport
+
+<ApiMeta addedVersion="1.7.2" />
+
+- **类型：**
+
+```ts
+type CssParserResolveImport =
+  | boolean
+  | ((context: {
+      // 当前 @import 引用的地址，例如 "./theme.css"。
+      url: string;
+      // 写有这条 @import 规则的样式表的文件路径。
+      resourcePath: string;
+      // 限制这次导入生效范围的媒体查询，例如 "print"。
+      media: string | undefined;
+      // supports(...) 中的条件，例如 "display: grid"。
+      supports: string | undefined;
+      // @import 指定的 CSS 层叠层名称。layer(theme) 对应 "theme"，
+      // layer（匿名层）对应 ""，省略 layer 时为 undefined。
+      layer: string | undefined;
+    }) => boolean);
+```
+
+- **默认值：** `true`
+
+当 [`import`](#cssautoimport) 开启时，`resolveImport` 决定 Rspack 在构建时解析哪些样式表引用。
+
+- `true`（默认）：解析所有引用。
+- `false`：在生成的 CSS 中保留所有 `@import` 规则。
+- 函数：Rspack 处理每条 `@import` 时都会调用此函数。返回 `true` 时，Rspack 会解析引用并打包对应的本地样式表。返回 `false` 时，生成的 CSS 会保留这条 `@import`，由浏览器加载引用的样式表。
+
+例如，设置 `import: false` 时，下面两条规则都会保留在生成的 CSS 中：
+
+```css title="index.css"
+@import './layers.css';
+@import './theme.css';
+```
+
+如果只想打包 `layers.css`，可以保持 `import` 开启，并按引用地址筛选：
+
+```js title="rspack.config.mjs"
+export default {
+  module: {
+    parser: {
+      'css/auto': {
+        resolveImport: ({ url }) => url === './layers.css',
+      },
+    },
+  },
+};
+```
+
+假设 `layers.css` 的内容是 `@layer reset, theme;`，生成的 CSS 会包含这条声明，并保留对 `theme.css` 的引用，交给浏览器加载：
+
+```css
+@layer reset, theme;
+@import './theme.css';
 ```
 
 ### ["css/auto"].animation
@@ -1283,14 +1327,31 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `true`
 
-启用或禁用对本地 `@keyframes` 标识符及其 `animation` 或 `animation-name` 使用处的重命名。
+`animation` 控制 Rspack 是否重命名 CSS Module 中通过 `@keyframes` 定义的动画。
+
+默认情况下，Rspack 会同时更新 `@keyframes` 中的动画名，以及同一模块中 `animation` 或 `animation-name` 属性里用到的名字。以项目 `app` 为例，开发模式下两处 `fade` 都会加上相同的前缀。
+
+```diff title="motion.module.css"
+-@keyframes fade {
++@keyframes app-motion_module_css-fade {
+   from { opacity: 0; }
+   to { opacity: 1; }
+ }
+
+ dialog {
+-  animation: fade 200ms;
++  animation: app-motion_module_css-fade 200ms;
+ }
+```
+
+如果样式表中只写了 `animation: fade 200ms`，没有定义 `@keyframes fade`，这里的 `fade` 会保留原名。要在多个样式表中共用 `fade`，可以将 `animation` 设为 `false`，保留动画的原名。
 
 ```js title="rspack.config.mjs"
 export default {
   module: {
     parser: {
       'css/auto': {
-        animation: true,
+        animation: false,
       },
     },
   },
@@ -1302,9 +1363,14 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `true`
 
-`customIdents` 控制 Rspack 是否重命名 CSS Module 中的计数器样式名和视图过渡名称。
+`customIdents` 控制 Rspack 是否重命名 CSS Module 中的局部自定义标识符（[`<custom-ident>`](https://www.w3.org/TR/css-values-4/#custom-idents)），例如计数器样式名和视图过渡名称。
 
-默认情况下，Rspack 会重命名用 `@counter-style` 定义的样式，并更新同一模块中 `list-style` 或 `list-style-type` 对它的引用。以项目 `app` 为例，在开发模式下，下面两处 `thumbs` 都会加上相同的前缀。
+遇到以 `--` 开头的名称，可以根据它在 CSS 中的用途判断由哪个选项控制。
+
+- 在 `view-transition-name: --hero` 中，`--hero` 是视图过渡名称。启用 `customIdents` 后，Rspack 会将声明和 `::view-transition-old(--hero)` 中的 `--hero` 替换为同一个名称。`view-transition-name`、`view-transition-class` 和 `view-transition-group` 都允许使用不带 `--` 前缀的自定义名称，例如 `hero`。
+- 在 `@font-palette-values --brand` 中，`--brand` 是字体调色板名称。CSS 要求这类名称以 `--` 开头，是否重命名由 [`dashedIdents`](#cssautodashedidents) 控制。
+
+对于通过 `@counter-style` 定义的计数器样式，Rspack 会同时更新定义中的名称和同一模块中 `list-style` 或 `list-style-type` 对它的引用。以项目 `app` 为例，在开发模式下，下面两处 `thumbs` 都会加上相同的前缀。
 
 ```diff title="list.module.css"
 -@counter-style thumbs {
@@ -1333,7 +1399,7 @@ export default {
 };
 ```
 
-`view-transition-name`、`view-transition-class` 和 `view-transition-group` 都接受自定义名称（[`<custom-ident>`](https://www.w3.org/TR/css-values-4/#custom-idents)），`hero` 和 `--hero` 都是合法的写法。启用 `customIdents` 时，Rspack 会把 `view-transition-name: --hero` 和 `::view-transition-old(--hero)` 中的 `--hero` 替换为同一个名称。将此选项设为 `false` 即可保留原名。
+动画名称、容器名称和网格名称分别由 [`animation`](#cssautoanimation)、[`container`](#cssautocontainer) 和 [`grid`](#cssautogrid) 控制。
 
 ### ["css/auto"].container
 
@@ -1397,19 +1463,37 @@ export default {
 };
 ```
 
+自定义函数名由 [`function`](#cssautofunction) 控制。
+
 ### ["css/auto"].function
 
 - **类型：** `boolean`
 - **默认值：** `true`
 
-启用或禁用对本地 CSS function 名称及其使用处的重命名，例如 `@function --fn` 和 `--fn()`。
+`function` 控制 Rspack 是否重命名 CSS Module 中通过 `@function` 定义的 CSS 函数。
+
+下面的 `@function --spacing()` 定义了一个返回 `1rem` 的函数，按钮通过 `padding: --spacing()` 将这个值用作内边距。以项目 `app` 为例，开发模式下函数定义和调用处的名称会一起更新。
+
+```diff title="space.module.css"
+-@function --spacing() {
++@function --app-space_module_css-spacing() {
+   result: 1rem;
+ }
+
+ button {
+-  padding: --spacing();
++  padding: --app-space_module_css-spacing();
+ }
+```
+
+如果另一个样式表只调用了 `--spacing()`，调用处会保留原名。将 `function` 设为 `false`，其他样式表就能按原名调用这个函数。
 
 ```js title="rspack.config.mjs"
 export default {
   module: {
     parser: {
       'css/auto': {
-        function: true,
+        function: false,
       },
     },
   },
@@ -1421,14 +1505,33 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `true`
 
-启用或禁用对本地 CSS grid 线名和区域名及其使用处的重命名，例如 `grid-template-areas`、`grid-area` 和 `grid-row`。
+`grid` 控制 Rspack 是否重命名 CSS Module 中通过 `grid-template-areas` 定义的网格区域。
+
+下面的 `grid-template-areas` 定义了 `sidebar` 区域，`grid-area` 将 `<aside>` 元素放在这个区域。以项目 `app` 为例，开发模式下两处 `sidebar` 都会被重命名。
+
+```diff title="layout.module.css"
+ section {
+   display: grid;
+-  grid-template-areas: "sidebar main";
++  grid-template-areas: "app-layout_module_css-sidebar app-layout_module_css-main";
+ }
+
+ aside {
+-  grid-area: sidebar;
++  grid-area: app-layout_module_css-sidebar;
+ }
+```
+
+在 CSS Grid 中，可以用 `sidebar-end` 指定 `sidebar` 区域的结束位置。Rspack 重命名区域时，对 `sidebar-end` 的引用也会变为 `app-layout_module_css-sidebar-end`。
+
+如果子组件在另一个 CSS Module 中写 `grid-area: sidebar`，这里的 `sidebar` 会保留原名，匹配不到父组件定义的区域。将 `grid` 设为 `false`，父子组件就可以共用 `sidebar`。
 
 ```js title="rspack.config.mjs"
 export default {
   module: {
     parser: {
       'css/auto': {
-        grid: true,
+        grid: false,
       },
     },
   },
@@ -1440,9 +1543,7 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `false`
 
-为 CSS Modules 启用严格 pure 模式。启用后，CSS Module 中的每个选择器都必须至少包含一个本地 class 或 id 选择器。
-
-对于 `css/auto`，该检查只会应用到被识别为 CSS Modules 的文件。
+启用 `pure` 后，CSS Module 中的每个选择器都必须包含至少一个局部类名或局部 ID。这有助于在构建时发现组件样式中误写的全局选择器。
 
 ```js title="rspack.config.mjs"
 export default {
@@ -1455,6 +1556,28 @@ export default {
   },
 };
 ```
+
+例如，在 `article.module.css` 中，单独写 `h1` 会触发 `Selector is not pure` 错误。单独使用 `:global(.title)` 也会触发同样的错误，因为这里的 `.title` 是全局类名。
+
+```diff title="article.module.css"
+  /* 如果只想为文章内的标题设置样式，可以写成 .article h1。 */
+- h1 {
++ .article h1 {
+    color: navy;
+  }
+```
+
+要跳过某条 CSS 规则的 `pure` 检查，请在该规则前添加 `/* cssmodules-pure-ignore */`。这条注释对整条规则生效，包括其中用逗号分隔的所有选择器。
+
+```css title="article.module.css"
+/* cssmodules-pure-ignore */
+h1,
+h2 {
+  color: navy;
+}
+```
+
+要跳过整个文件的 `pure` 检查，请在文件顶部添加 `/* cssmodules-pure-no-check */`。
 
 ### css
 

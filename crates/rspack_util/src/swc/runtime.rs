@@ -72,6 +72,7 @@ impl runtime::Runtime for WasmtimeRuntime {
     Some(runtime::ModuleCache(Box::new(cache)))
   }
 
+  #[allow(clippy::disallowed_types)]
   unsafe fn load_cache(&self, path: &Path) -> Option<runtime::ModuleCache> {
     let module = std::fs::read(path).ok()?;
     let engine = ENGINE.get_or_try_init(init_engine).ok()?;
@@ -80,6 +81,7 @@ impl runtime::Runtime for WasmtimeRuntime {
     Some(runtime::ModuleCache(Box::new(cache)))
   }
 
+  #[allow(clippy::disallowed_types)]
   fn store_cache(&self, path: &Path, cache: &runtime::ModuleCache) -> anyhow::Result<()> {
     use std::io::{ErrorKind, Write};
 

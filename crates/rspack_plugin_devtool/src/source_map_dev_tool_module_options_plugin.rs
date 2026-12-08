@@ -55,7 +55,7 @@ async fn build_module(
   _compilation_id: CompilationId,
   module: &mut BoxModule,
 ) -> Result<()> {
-  module.set_source_map_kind(self.source_map_kind);
+  module.build_result_mut().source_map_kind = self.source_map_kind;
   Ok(())
 }
 

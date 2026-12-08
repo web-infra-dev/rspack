@@ -63,6 +63,19 @@ impl PackageJsonData {
     }
   }
 
+  pub fn is_object(&self) -> bool {
+    self.json.get().is_none_or(|json| json.is_object())
+  }
+
+  /// Lists the retained root fields without parsing their values.
+  pub fn keys(&self) -> Vec<&str> {
+    if let Some(object) = self.json.get().and_then(|json| json.as_object()) {
+      object.keys().map(String::as_str).collect()
+    } else {
+      self.fields.keys().map(AsRef::as_ref).collect()
+    }
+  }
+
   /// Returns the complete JSON object, materializing it only when requested.
   pub fn json(&self) -> &Arc<serde_json::Value> {
     self.json.get_or_init(|| {

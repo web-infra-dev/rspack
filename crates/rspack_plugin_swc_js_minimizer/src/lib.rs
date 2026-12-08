@@ -1,7 +1,6 @@
 use std::{
   fmt::{Display, Formatter},
   hash::Hasher,
-  path::Path,
   sync::{LazyLock, Mutex, mpsc},
 };
 
@@ -24,6 +23,7 @@ use rspack_error::{Diagnostic, Result};
 use rspack_hash::RspackHasher;
 use rspack_hook::{plugin, plugin_hook};
 use rspack_javascript_compiler::JavaScriptCompiler;
+use rspack_paths::Utf8Path as Path;
 use rspack_plugin_javascript::{ExtractedCommentsInfo, JavascriptModulesChunkHash, JsPlugin};
 use rspack_regex::RspackRegex;
 use rspack_util::{
@@ -254,7 +254,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
   });
   let enter_span = tracing::Span::current();
 
-  compilation
+  let mut assets = compilation
     .assets_mut()
     .par_iter_mut()
     .filter(|(filename, original)| {
@@ -263,6 +263,19 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 
       !(!is_matched || original.get_info().minimized.unwrap_or(false))
     })
+    .map(|(filename, original)| {
+      let size = original.get_source().map_or(0, |source| source.size());
+      (size, filename, original)
+    })
+    .collect::<Vec<_>>();
+  assets.par_sort_unstable_by(|(a_size, a_name, _), (b_size, b_name, _)| {
+    b_size.cmp(a_size).then_with(|| a_name.cmp(b_name))
+  });
+
+  assets
+    .into_iter()
+    .map(|(_, asset_filename, original)| (asset_filename, original))
+    .par_bridge()
     .try_for_each_with(tx,|tx, (asset_filename, original)| -> Result<()>  {
       let _guard = enter_span.enter();
       let filename = asset_filename.split('?').next().expect("Should have filename");
@@ -339,7 +352,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           let banner = match &extract_comments.banner {
             OptionWrapper::Default => {
               let dir = Path::new(filename).parent().expect("should has parent");
-              let raw = Path::new(&comments_filename).strip_prefix(dir).expect("should has common prefix").to_string_lossy();
+              let raw = Path::new(&comments_filename).strip_prefix(dir).expect("should has common prefix").as_str();
               let relative = raw.cow_replace('\\', "/");
               Some(format!("/*! LICENSE: {relative} */"))
             },

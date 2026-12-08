@@ -5,7 +5,6 @@ use itertools::Itertools;
 use rspack_core::{
   AsyncDependenciesBlock, BoxDependency, ContextDependency, ContextMode, ContextOptions,
   Dependency, DependencyCategory, DependencyRange, RuntimeGlobals, RuntimeRequirementsDependency,
-  get_context,
 };
 use rspack_error::{Error, Severity};
 use rspack_intern::Atom;
@@ -175,8 +174,6 @@ impl AMDRequireDependenciesBlockParserPlugin {
       pattern: context_reg_exp(&result.reg, "", Some(call_span.into()), parser).into(),
       category: DependencyCategory::Amd,
       request,
-      context: get_context(parser.resource_data).to_string(),
-      compiler_context: parser.compiler_options.context.clone(),
       replaces: result.replaces,
       start: call_span.real_lo(),
       end: call_span.real_hi(),

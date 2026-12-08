@@ -143,16 +143,6 @@ impl PluginCssExtract {
     compilation: &'comp Compilation,
     module_graph: &'comp ModuleGraph,
   ) -> (Vec<&'comp dyn Module>, Option<Vec<CssOrderConflicts>>) {
-    let mut module_deps_reasons: IdentifierMap<IdentifierMap<FxHashSet<ChunkGroupUkey>>> = modules
-      .iter()
-      .map(|m| (m.identifier(), Default::default()))
-      .collect();
-
-    let mut module_dependencies: IdentifierMap<IdentifierSet> = modules
-      .iter()
-      .map(|module| (module.identifier(), IdentifierSet::default()))
-      .collect();
-
     let mut groups = chunk.groups().iter().copied().collect::<Vec<_>>();
     groups.sort_by(|a, b| {
       let a = compilation
@@ -187,30 +177,53 @@ impl PluginCssExtract {
 
         sorted_module.sort_by(|(_, idx1), (_, idx2)| idx2.cmp(idx1));
 
-        for (i, (module, _)) in sorted_module.iter().enumerate() {
-          let set = module_dependencies
-            .get_mut(module)
-            .expect("should have module before");
-
-          let reasons = module_deps_reasons
-            .get_mut(module)
-            .expect("should have module dep reason");
-
-          let mut j = i + 1;
-          while j < sorted_module.len() {
-            let (module, _) = sorted_module[j];
-            set.insert(module);
-
-            let reason = reasons.entry(module).or_default();
-            reason.insert(chunk_group.ukey);
-
-            j += 1;
-          }
-        }
-
         sorted_module
       })
       .collect::<Vec<Vec<(ModuleIdentifier, u32)>>>();
+
+    if let [sorted_modules] = modules_by_chunk_group.as_slice()
+      && sorted_modules.len() == modules.len()
+    {
+      // With one complete list, popping from the back satisfies all ordering constraints.
+      let result = sorted_modules
+        .iter()
+        .rev()
+        .map(|(module, _)| {
+          module_graph
+            .module_by_identifier(module)
+            .expect("should have module")
+            .as_ref()
+        })
+        .collect();
+      return (result, None);
+    }
+
+    let mut module_deps_reasons: IdentifierMap<IdentifierMap<FxHashSet<ChunkGroupUkey>>> = modules
+      .iter()
+      .map(|m| (m.identifier(), Default::default()))
+      .collect();
+
+    let mut module_dependencies: IdentifierMap<IdentifierSet> = modules
+      .iter()
+      .map(|module| (module.identifier(), IdentifierSet::default()))
+      .collect();
+
+    for (group, sorted_modules) in groups.into_iter().zip(&modules_by_chunk_group) {
+      for (i, (module, _)) in sorted_modules.iter().enumerate() {
+        let set = module_dependencies
+          .get_mut(module)
+          .expect("should have module before");
+
+        let reasons = module_deps_reasons
+          .get_mut(module)
+          .expect("should have module dep reason");
+
+        for &(dependency, _) in &sorted_modules[i + 1..] {
+          set.insert(dependency);
+          reasons.entry(dependency).or_default().insert(group);
+        }
+      }
+    }
 
     let mut used_modules: IdentifierSet = Default::default();
     let mut result: Vec<&dyn Module> = Default::default();

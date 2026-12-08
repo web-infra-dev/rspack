@@ -12,7 +12,7 @@ use rspack_hook::{plugin, plugin_hook};
 use rustc_hash::FxHashMap;
 use tokio::sync::RwLock;
 
-use crate::{SWC_LOADER_IDENTIFIER, SwcLoader};
+use crate::{SWC_LOADER_REQUEST, SwcLoader};
 
 #[plugin]
 #[derive(Debug)]
@@ -58,7 +58,7 @@ pub(crate) async fn resolve_loader(
   let loader_request = &l.loader;
   let options = l.options.as_deref().unwrap_or("{}");
 
-  if loader_request.starts_with(SWC_LOADER_IDENTIFIER) {
+  if loader_request.starts_with(SWC_LOADER_REQUEST) {
     if let Some(loader) = SWC_LOADER_CACHE
       .read()
       .await
@@ -70,7 +70,7 @@ pub(crate) async fn resolve_loader(
     let loader = Arc::new(
       SwcLoader::new(options)
         .to_rspack_result_with_detail(options, "failed to parse builtin:swc-loader options")?
-        .with_identifier(loader_request.as_str().into()),
+        .with_request(loader_request.as_str().into()),
     );
 
     SWC_LOADER_CACHE.write().await.insert(

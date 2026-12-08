@@ -1,5 +1,6 @@
 use std::{borrow::Cow, fs, sync::Arc};
 
+use camino::Utf8Path as Path;
 use rspack_loader_runner::DescriptionData;
 use rspack_resolver::Resolver;
 use serde_json::json;
@@ -25,7 +26,10 @@ async fn description_data_releases_resolver_generations() {
     });
     fs::write(dir.path().join("package.json"), manifest.to_string()).expect("write manifest");
     let resolution = resolver
-      .resolve(dir.path(), "./index.js")
+      .resolve(
+        Path::from_path(dir.path()).expect("utf8 path"),
+        "./index.js",
+      )
       .await
       .expect("resolve entry");
     let package = resolution.package_json().expect("package metadata");
@@ -66,7 +70,10 @@ async fn description_fields_are_reused_and_survive_cache_serialization() {
   let dir = fixture(&manifest.to_string());
   let resolver = Resolver::default();
   let resolution = resolver
-    .resolve(dir.path(), "./index.js")
+    .resolve(
+      Path::from_path(dir.path()).expect("utf8 path"),
+      "./index.js",
+    )
     .await
     .expect("resolve entry");
   let package = resolution.package_json().expect("package metadata");
@@ -110,7 +117,10 @@ async fn empty_description_path_is_independent_of_materialization() {
     let dir = fixture(manifest);
     let resolver = Resolver::default();
     let resolution = resolver
-      .resolve(dir.path(), "./index.js")
+      .resolve(
+        Path::from_path(dir.path()).expect("utf8 path"),
+        "./index.js",
+      )
       .await
       .expect("resolve entry");
     let package = resolution.package_json().expect("package metadata");

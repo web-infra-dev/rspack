@@ -1,14 +1,13 @@
-use std::{
-  fs, io,
-  path::{Path, PathBuf},
-};
+use std::{fs, io};
 
+use camino::{Utf8Path as Path, Utf8PathBuf as PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 use cfg_if::cfg_if;
 #[cfg(feature = "yarn_pnp")]
 use pnp::fs::LruZipCache;
 #[cfg(all(feature = "yarn_pnp", not(target_arch = "wasm32")))]
 use pnp::fs::{VPath, VPathInfo, ZipCache};
+use rspack_paths::AssertUtf8;
 
 /// File System abstraction used for `ResolverGeneric`
 #[async_trait::async_trait]
@@ -151,7 +150,7 @@ impl FileSystem for FileSystemOs {
     cfg_if! {
       if #[cfg(feature = "yarn_pnp")] {
         if self.options.enable_pnp {
-            return match VPath::from(path)? {
+            return match VPath::from(path.as_std_path())? {
                 VPath::Zip(info) => self.pnp_lru.read(info.physical_base_path(), info.zip_path),
                 VPath::Virtual(info) => fs::read(info.physical_base_path()),
                 VPath::Native(path) => fs::read(&path),
@@ -166,7 +165,7 @@ impl FileSystem for FileSystemOs {
     cfg_if! {
     if #[cfg(feature = "yarn_pnp")] {
         if self.options.enable_pnp {
-            return match VPath::from(path)? {
+            return match VPath::from(path.as_std_path())? {
                 VPath::Zip(info) => self.pnp_lru.read_to_string(info.physical_base_path(), info.zip_path),
                 VPath::Virtual(info) => fs::read_to_string(info.physical_base_path()),
                 VPath::Native(path) => fs::read_to_string(&path),
@@ -181,7 +180,7 @@ impl FileSystem for FileSystemOs {
     cfg_if! {
         if #[cfg(feature = "yarn_pnp")] {
             if self.options.enable_pnp {
-                return match VPath::from(path)? {
+                return match VPath::from(path.as_std_path())? {
                     VPath::Zip(info) => self
                         .pnp_lru
                         .file_type(info.physical_base_path(), info.zip_path)
@@ -199,6 +198,23 @@ impl FileSystem for FileSystemOs {
   }
 
   async fn symlink_metadata(&self, path: &Path) -> io::Result<FileMetadata> {
+    cfg_if! {
+        if #[cfg(feature = "yarn_pnp")] {
+            if self.options.enable_pnp {
+                return match VPath::from(path.as_std_path())? {
+                    VPath::Zip(info) => self
+                        .pnp_lru
+                        .file_type(info.physical_base_path(), info.zip_path)
+                        .map(FileMetadata::from),
+                    VPath::Virtual(info) => {
+                        fs::symlink_metadata(info.physical_base_path()).map(FileMetadata::from)
+                    }
+                    VPath::Native(path) => fs::symlink_metadata(path).map(FileMetadata::from),
+                }
+            }
+        }
+    }
+
     fs::symlink_metadata(path).map(FileMetadata::from)
   }
 
@@ -206,18 +222,21 @@ impl FileSystem for FileSystemOs {
     cfg_if! {
         if #[cfg(feature = "yarn_pnp")] {
             if self.options.enable_pnp {
-                return match VPath::from(path)? {
+                return match VPath::from(path.as_std_path())? {
                     VPath::Zip(info) => {
                         dunce::canonicalize(info.physical_base_path().join(info.zip_path))
+                          .map(AssertUtf8::assert_utf8)
                     }
-                    VPath::Virtual(info) => dunce::canonicalize(info.physical_base_path()),
-                    VPath::Native(path) => dunce::canonicalize(path),
+                    VPath::Virtual(info) => {
+                        dunce::canonicalize(info.physical_base_path()).map(AssertUtf8::assert_utf8)
+                    }
+                    VPath::Native(path) => dunce::canonicalize(path).map(AssertUtf8::assert_utf8),
                 }
             }
         }
     }
 
-    dunce::canonicalize(path)
+    dunce::canonicalize(path).map(AssertUtf8::assert_utf8)
   }
 }
 
@@ -249,9 +268,9 @@ impl FileSystem for FileSystemOs {
   }
 
   async fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
-    use std::path::Component;
+    use camino::Utf8Component as Component;
     let mut path_buf = path.to_path_buf();
-    let link = fs::read_link(&path_buf)?;
+    let link = fs::read_link(&path_buf)?.assert_utf8();
     path_buf.pop();
     for component in link.components() {
       match component {
@@ -259,12 +278,7 @@ impl FileSystem for FileSystemOs {
           path_buf.pop();
         }
         Component::Normal(seg) => {
-          path_buf.push(
-            seg
-              .to_str()
-              .expect("path should be UTF-8")
-              .trim_end_matches('\0'),
-          );
+          path_buf.push(seg.trim_end_matches('\0'));
         }
         Component::RootDir => {
           path_buf = PathBuf::from("/");

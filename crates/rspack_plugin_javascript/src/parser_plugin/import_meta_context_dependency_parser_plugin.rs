@@ -1,17 +1,17 @@
 use concat_string::concat_string;
 use rspack_core::{
-  BoxDependency, ContextMode, ContextModulePattern, ContextNameSpaceObject, ContextOptions,
-  DependencyCategory, ReferencedSpecifier, compile_context_module_glob_request, get_context,
-  normalize_path_separators, normalize_path_separators_for_path,
+  BoxDependency, Context, ContextGlobOptions, ContextMode, ContextModulePattern,
+  ContextNameSpaceObject, ContextOptions, DependencyCategory, ReferencedSpecifier,
+  compile_context_module_glob_request, get_context, normalize_path_separators,
+  normalize_path_separators_for_path,
 };
 use rspack_error::{Error, Result, Severity};
 use rspack_macros::AstObject;
-use rspack_paths::Utf8Path;
+use rspack_paths::{Utf8Path, Utf8PathExt};
 use rspack_regex::RspackRegex;
 use rspack_util::{
   SpanExt, identifier::relative_path_to_request, node_path::NodePath, swc::AstSubRangeExt,
 };
-use sugar_path::SugarPath;
 use swc_next_ecma_ast::{Ast, CallExpression, Expr, GetSpan, ObjectExpression};
 
 use super::JavascriptParserPlugin;
@@ -66,16 +66,26 @@ impl From<&ImportMetaWebpackContextOptions> for ContextOptions {
   }
 }
 
-impl From<&ImportMetaGlobOptions> for ContextOptions {
-  fn from(options: &ImportMetaGlobOptions) -> Self {
-    Self {
-      mode: if options.eager {
+impl ImportMetaGlobOptions {
+  fn to_context_options(
+    &self,
+    context: Context,
+    compiler_context: Context,
+    case_sensitive: bool,
+  ) -> ContextOptions {
+    ContextOptions {
+      mode: if self.eager {
         ContextMode::Sync
       } else {
         ContextMode::Lazy
       },
-      glob_import: options.import.clone(),
-      glob_exhaustive: options.exhaustive,
+      glob: Some(Box::new(ContextGlobOptions {
+        context,
+        compiler_context,
+        import: self.import.clone(),
+        exhaustive: self.exhaustive,
+        case_sensitive,
+      })),
       ..Default::default()
     }
   }
@@ -240,9 +250,8 @@ fn resolve_import_meta_glob_context(
 }
 
 fn absolute_path_to_glob_request(context: &str, absolute_path: &str) -> String {
-  let relative_path = absolute_path.as_path().relative(context);
-  let relative_path = relative_path.to_string_lossy();
-  let relative_path = normalize_path_separators_for_path(&relative_path);
+  let relative_path = Utf8Path::new(absolute_path).relative(context);
+  let relative_path = normalize_path_separators_for_path(relative_path.as_str());
   relative_path_to_request(&relative_path).into_owned()
 }
 
@@ -330,8 +339,6 @@ fn create_import_meta_context_dependency(
     pattern: clean_regexp_in_context_module(regexp, regexp_span, parser).into(),
     category: DependencyCategory::Esm,
     request,
-    context: get_context(parser.resource_data).to_string(),
-    compiler_context: parser.compiler_options.context.clone(),
     start: span.real_lo(),
     end: span.real_hi(),
     ..ContextOptions::from(&options)
@@ -409,14 +416,15 @@ fn create_import_meta_glob_dependency(
     recursive: compiled.recursive,
     category: DependencyCategory::Esm,
     request: compiled.request,
-    context,
-    compiler_context: parser.compiler_options.context.clone(),
     namespace_object,
     start: span.real_lo(),
     end: span.real_hi(),
     referenced_specifiers,
-    glob_case_sensitive,
-    ..ContextOptions::from(&options)
+    ..options.to_context_options(
+      context.into(),
+      parser.compiler_options.context.clone(),
+      glob_case_sensitive,
+    )
   };
   Some(ImportMetaContextDependency::new_glob(
     context_options,
@@ -513,10 +521,15 @@ mod tests {
       exhaustive: true,
       ..Default::default()
     };
-    let context_options = ContextOptions::from(&options);
+    let context_options =
+      options.to_context_options("/project/src".into(), "/project".into(), false);
+    let glob = context_options.glob.expect("glob options");
 
     assert_eq!(context_options.mode, ContextMode::Lazy);
-    assert_eq!(context_options.glob_import.as_deref(), Some("default"));
-    assert!(context_options.glob_exhaustive);
+    assert_eq!(glob.import.as_deref(), Some("default"));
+    assert!(glob.exhaustive);
+    assert!(!glob.case_sensitive);
+    assert_eq!(glob.context.as_str(), "/project/src");
+    assert_eq!(glob.compiler_context.as_str(), "/project");
   }
 }
