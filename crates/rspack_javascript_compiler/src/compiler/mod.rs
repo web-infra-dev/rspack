@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+mod merge_source_map;
 pub mod minify;
 pub mod parse;
 pub mod stringify;

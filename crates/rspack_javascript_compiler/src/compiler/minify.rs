@@ -109,6 +109,7 @@ impl JavaScriptCompiler {
   /// - `filename`: The name of the file being minified.
   /// - `source`: The source code to minify.
   /// - `opts`: The options for minification.
+  /// - `input_source_map`: The map from the input JavaScript to its original sources.
   /// - `comments_op`: An optional function to operate on the comments in the source code.
   ///
   /// # Returns
@@ -119,6 +120,7 @@ impl JavaScriptCompiler {
     filename: FileName,
     source: S,
     opts: JsMinifyOptions,
+    input_source_map: Option<rspack_sources::SourceMap>,
     comments_op: Option<F>,
   ) -> Result<TransformOutput, BatchErrors>
   where
@@ -244,7 +246,7 @@ impl JavaScriptCompiler {
             source_map_kind,
             names: Default::default(),
           },
-          input_source_map: None,
+          input_source_map,
           minify: opts.minify,
           comments: Some(&comments),
           preamble: &opts.format.preamble,
@@ -252,7 +254,9 @@ impl JavaScriptCompiler {
           inline_script: opts.format.inline_script,
         };
 
-        self.print(&program, print_options).map_err(|e| e.into())
+        self
+          .print_with_minifier_input(&program, print_options, Some(&fm))
+          .map_err(|e| e.into())
       })
     })
   }

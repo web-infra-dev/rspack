@@ -87,6 +87,15 @@ pub struct PrintOptions<'a> {
 
 impl JavaScriptCompiler {
   pub fn print(&self, node: &SwcProgram, options: PrintOptions<'_>) -> Result<TransformOutput> {
+    self.print_with_minifier_input(node, options, None)
+  }
+
+  pub(super) fn print_with_minifier_input(
+    &self,
+    node: &SwcProgram,
+    options: PrintOptions<'_>,
+    minifier_file: Option<&SourceFile>,
+  ) -> Result<TransformOutput> {
     let PrintOptions {
       source_len,
       source_map,
@@ -144,7 +153,36 @@ impl JavaScriptCompiler {
       unsafe { String::from_utf8_unchecked(buf) }
     };
 
-    let map = if source_map_config.enabled() {
+    let map = if !source_map_config.enabled() {
+      None
+    } else if let (Some(file), Some(input)) = (minifier_file, input_source_map.as_ref())
+      && input.source_root().is_none()
+    {
+      let mut converter = SourceMapPositionConverter::default();
+      let mut previous_unnamed = None;
+      let mappings = src_map_buf.iter().filter_map(|&(pos, dst)| {
+        if pos.is_reserved_for_comments() || (pos.is_dummy() && dst.line == 0 && dst.col == 0) {
+          return None;
+        }
+        let (line, column) = if pos == BytePos(u32::MAX) {
+          (1, 0)
+        } else if pos >= file.start_pos && pos <= file.end_pos {
+          converter.convert(file, pos)?
+        } else {
+          return None;
+        };
+        let name = source_map_config.name_for_bytepos(pos);
+        // The standalone SWC map encoder coalesces adjacent unnamed mappings
+        // to the same input position on a generated line.
+        let unnamed = name.is_none().then_some((dst.line, line, column));
+        if unnamed.is_some() && unnamed == previous_unnamed {
+          return None;
+        }
+        previous_unnamed = unnamed;
+        Some((dst.line + 1, dst.col, line, column, name))
+      });
+      super::merge_source_map::merge_source_map(input, &file.src, &src, mappings)
+    } else {
       build_rspack_source_map(
         &source_map,
         &src_map_buf,
@@ -152,8 +190,6 @@ impl JavaScriptCompiler {
         &source_map_config,
         &src,
       )
-    } else {
-      None
     };
 
     Ok(TransformOutput {
