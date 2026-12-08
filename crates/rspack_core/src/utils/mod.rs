@@ -267,18 +267,18 @@ pub fn compare_chunks_with_graph(
 pub fn snapshot_allocative(name: &str, compiler: &crate::Compiler) -> rspack_error::Result<()> {
   use std::{
     collections::BTreeMap,
-    path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},
   };
 
   use rspack_error::ToStringResultToRspackResultExt;
+  use rspack_paths::{AssertUtf8, Utf8PathBuf as PathBuf};
   use rspack_util::rspack_allocative;
 
   static COUNT: AtomicUsize = AtomicUsize::new(0);
   let Some(dir) = std::env::var_os("RSPACK_ALLOCATIVE_DIR") else {
     return Ok(());
   };
-  let dir = PathBuf::from(dir);
+  let dir = PathBuf::from(dir.assert_utf8());
   std::fs::create_dir_all(&dir).to_rspack_result()?;
   let snapshot = format!("{}-{name}", COUNT.fetch_add(1, Ordering::Relaxed));
   let mut builder = rspack_allocative::FlameGraphBuilder::with_shared_ownership();

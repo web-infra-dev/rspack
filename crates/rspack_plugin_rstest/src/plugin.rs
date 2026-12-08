@@ -264,8 +264,7 @@ impl RstestPlugin {
     resolved_path: &Utf8Path,
     main_files: impl Iterator<Item = String>,
   ) -> Option<Utf8PathBuf> {
-    let requested_path =
-      Utf8PathBuf::from_path_buf(context.join(request).as_std_path().to_path_buf()).ok()?;
+    let requested_path = context.join(request);
     let resolved_parent = resolved_path.parent()?;
     if resolved_parent != requested_path {
       return None;

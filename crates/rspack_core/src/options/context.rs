@@ -1,13 +1,9 @@
-use std::{
-  fmt,
-  ops::Deref,
-  path::{Path, PathBuf},
-};
+use std::{fmt, ops::Deref};
 
 use rspack_cacheable::{cacheable, with::AsPreset};
 use rspack_intern::Atom;
 use rspack_loader_runner::ResourceData;
-use rspack_paths::{AssertUtf8, Utf8Path, Utf8PathBuf};
+use rspack_paths::{Utf8Path, Utf8PathBuf};
 
 use crate::{contextify, parse_resource};
 
@@ -35,12 +31,6 @@ impl Context {
 impl AsRef<Utf8Path> for Context {
   fn as_ref(&self) -> &Utf8Path {
     Utf8Path::new(self.inner.as_str())
-  }
-}
-
-impl AsRef<Path> for Context {
-  fn as_ref(&self) -> &Path {
-    Path::new(self.inner.as_str())
   }
 }
 
@@ -83,18 +73,6 @@ impl From<&Utf8Path> for Context {
     Self {
       inner: v.as_str().into(),
     }
-  }
-}
-
-impl From<PathBuf> for Context {
-  fn from(value: PathBuf) -> Self {
-    value.assert_utf8().into()
-  }
-}
-
-impl From<&Path> for Context {
-  fn from(value: &Path) -> Self {
-    value.assert_utf8().into()
   }
 }
 

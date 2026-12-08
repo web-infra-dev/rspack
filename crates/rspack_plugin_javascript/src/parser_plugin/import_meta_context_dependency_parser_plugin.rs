@@ -7,12 +7,11 @@ use rspack_core::{
 };
 use rspack_error::{Error, Result, Severity};
 use rspack_macros::AstObject;
-use rspack_paths::Utf8Path;
+use rspack_paths::{Utf8Path, Utf8PathExt};
 use rspack_regex::RspackRegex;
 use rspack_util::{
   SpanExt, identifier::relative_path_to_request, node_path::NodePath, swc::AstSubRangeExt,
 };
-use sugar_path::SugarPath;
 use swc_next_ecma_ast::{Ast, CallExpression, Expr, GetSpan, ObjectExpression};
 
 use super::JavascriptParserPlugin;
@@ -251,9 +250,8 @@ fn resolve_import_meta_glob_context(
 }
 
 fn absolute_path_to_glob_request(context: &str, absolute_path: &str) -> String {
-  let relative_path = absolute_path.as_path().relative(context);
-  let relative_path = relative_path.to_string_lossy();
-  let relative_path = normalize_path_separators_for_path(&relative_path);
+  let relative_path = Utf8Path::new(absolute_path).relative(context);
+  let relative_path = normalize_path_separators_for_path(relative_path.as_str());
   relative_path_to_request(&relative_path).into_owned()
 }
 

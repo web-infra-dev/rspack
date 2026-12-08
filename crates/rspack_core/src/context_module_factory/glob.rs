@@ -1,8 +1,7 @@
 use cow_utils::CowUtils;
 use rspack_loader_runner::parse_resource;
-use rspack_paths::{Utf8Path, Utf8PathBuf};
+use rspack_paths::{Utf8Path, Utf8PathBuf, Utf8PathExt};
 use rspack_util::{identifier::relative_path_to_request, node_path::NodePath};
-use sugar_path::SugarPath;
 
 use crate::{
   ContextModuleOptions, GlobMatchOptions, ResolveInnerOptions, escape_glob_pattern,
@@ -413,8 +412,8 @@ fn is_same_or_descendant(path: &str, base: &str) -> bool {
 }
 
 fn context_relative_glob_request(path: &str, context: &str, root_relative: bool) -> String {
-  let relative_path = Utf8Path::new(path).as_std_path().relative(context);
-  let relative_path = normalize_path_separators_for_path(&relative_path.to_string_lossy());
+  let relative_path = Utf8Path::new(path).relative(context);
+  let relative_path = normalize_path_separators_for_path(relative_path.as_str());
   if root_relative {
     format!("/{}", relative_path.trim_start_matches('/'))
   } else {

@@ -301,6 +301,9 @@ fn resolve_esm_imported_boolean_guard(
   let UsedName::Inlined(inlined) = used_name else {
     return None;
   };
+  if !inlined.suffix_ids().is_empty() {
+    return None;
+  }
 
   match inlined.inlined_value() {
     EvaluatedInlinableValue::Boolean(value) => Some(*value),

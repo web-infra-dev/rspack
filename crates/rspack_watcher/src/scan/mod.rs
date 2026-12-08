@@ -2,9 +2,9 @@ mod directory;
 mod fs;
 mod task;
 
-use std::{collections::VecDeque, path::PathBuf, sync::Arc};
+use std::{collections::VecDeque, sync::Arc};
 
-use rspack_paths::{InternedPath, InternedPathMap};
+use rspack_paths::{InternedPath, InternedPathMap, Utf8PathBuf as PathBuf};
 
 use self::{
   directory::{AlreadyScannedChild, DiscoveredChild},

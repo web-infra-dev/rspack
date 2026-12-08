@@ -122,22 +122,22 @@ impl From<&LoaderDependencies> for JsLoaderDependencies {
       file_dependencies: value
         .file
         .iter()
-        .map(|path| path.to_string_lossy().into_owned())
+        .map(|path| path.as_str().to_owned())
         .collect(),
       context_dependencies: value
         .context
         .iter()
-        .map(|path| path.to_string_lossy().into_owned())
+        .map(|path| path.as_str().to_owned())
         .collect(),
       missing_dependencies: value
         .missing
         .iter()
-        .map(|path| path.to_string_lossy().into_owned())
+        .map(|path| path.as_str().to_owned())
         .collect(),
       build_dependencies: value
         .build
         .iter()
-        .map(|path| path.to_string_lossy().into_owned())
+        .map(|path| path.as_str().to_owned())
         .collect(),
     }
   }

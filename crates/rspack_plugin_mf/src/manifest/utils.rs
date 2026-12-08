@@ -1,5 +1,4 @@
-use std::path::Path;
-
+use camino::Utf8Path as Path;
 use rspack_core::{ChunkUkey, Compilation, ModuleGraph, ModuleIdentifier};
 use rspack_util::fx_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -147,15 +146,7 @@ pub fn is_hot_file(file: &str) -> bool {
 
 pub fn strip_ext(path: &str) -> String {
   match Path::new(path).extension() {
-    Some(_) => path
-      .trim_end_matches(
-        Path::new(path)
-          .extension()
-          .and_then(|e| e.to_str())
-          .map_or_default(|e| format!(".{e}"))
-          .as_str(),
-      )
-      .to_string(),
+    Some(ext) => path.trim_end_matches(&format!(".{ext}")).to_string(),
     None => path.to_string(),
   }
 }

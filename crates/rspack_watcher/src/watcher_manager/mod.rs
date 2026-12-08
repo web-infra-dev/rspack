@@ -2,7 +2,6 @@ mod lifecycle;
 
 use std::{
   borrow::Cow,
-  path::Path,
   sync::{
     Arc, RwLock,
     atomic::{AtomicBool, Ordering},
@@ -11,7 +10,11 @@ use std::{
 };
 
 use dashmap::mapref::one::{Ref, RefMut};
-use rspack_paths::{InternedPath, InternedPathDashMap, InternedPathDashSet, InternedPathSet};
+#[cfg(not(unix))]
+use rspack_paths::Utf8PathBuf as PathBuf;
+use rspack_paths::{
+  InternedPath, InternedPathDashMap, InternedPathDashSet, InternedPathSet, Utf8Path as Path,
+};
 use rspack_util::fx_hash::FxHashMap;
 
 #[cfg(feature = "testing")]
@@ -39,25 +42,24 @@ pub trait ContextLookup {
 }
 
 pub fn normalize_dir_path(path: &InternedPath) -> InternedPath {
-  #[cfg(unix)]
-  use std::os::unix::ffi::OsStrExt;
-  let bytes = path.as_os_str().as_encoded_bytes();
+  let s = path.as_str();
   #[cfg(not(unix))]
-  return if matches!(bytes.last(), Some(b'/' | b'\\')) {
-    InternedPath::from(path.as_path().components().collect::<std::path::PathBuf>())
+  return if s.ends_with(['/', '\\']) {
+    InternedPath::from(path.components().collect::<PathBuf>())
   } else {
     path.clone()
   };
   #[cfg(unix)]
   {
-    if bytes.last() != Some(&b'/') {
+    if !s.ends_with('/') {
       return path.clone();
     }
-    let len = bytes
-      .iter()
-      .rposition(|&byte| byte != b'/')
-      .map_or(1, |index| index + 1);
-    InternedPath::from(Path::new(std::ffi::OsStr::from_bytes(&bytes[..len])))
+    let trimmed = s.trim_end_matches('/');
+    if trimmed.is_empty() {
+      InternedPath::from("/")
+    } else {
+      InternedPath::from(trimmed)
+    }
   }
 }
 
@@ -243,7 +245,7 @@ impl WatcherManager {
   }
 
   pub(crate) async fn is_ignored_path(&self, path: &Path) -> bool {
-    self.ignored.is_ignored(&path.to_string_lossy()).await
+    self.ignored.is_ignored(path.as_str()).await
   }
 
   pub(crate) fn has_no_ignored(&self) -> bool {

@@ -1,22 +1,31 @@
 #![allow(clippy::unwrap_used)]
 
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::criterion_main;
 
 mod groups;
 // Keep these registered case entrypoints in a dedicated short source path:
 // CodSpeed embeds file!() into callgrind profile-part names shown by KCachegrind.
+#[allow(clippy::disallowed_types)]
 #[path = "../cases/mod.rs"]
 mod cases;
 // Keep these registered stage entrypoints in a dedicated short source path:
 // CodSpeed embeds file!() into callgrind profile-part names shown by KCachegrind.
+#[allow(clippy::disallowed_types)]
 #[path = "../stages/mod.rs"]
 mod stages;
 
-fn configure_rayon_for_benchmark(_: &mut Criterion) {
-  rspack_benchmark::configure_rayon_for_benchmark();
+#[allow(clippy::disallowed_types)]
+mod criterion_groups {
+  use criterion::{Criterion, criterion_group};
+
+  fn configure_rayon_for_benchmark(_: &mut Criterion) {
+    rspack_benchmark::configure_rayon_for_benchmark();
+  }
+
+  criterion_group!(benchmark_setup, configure_rayon_for_benchmark);
 }
 
-criterion_group!(benchmark_setup, configure_rayon_for_benchmark);
+use criterion_groups::benchmark_setup;
 
 criterion_main!(
   benchmark_setup,

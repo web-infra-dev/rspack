@@ -2,7 +2,7 @@ use std::{collections::VecDeque, sync::Arc};
 
 use rspack_error::Result;
 use rspack_fs::ReadableFileSystem;
-use rspack_paths::{AssertUtf8, InternedPath, InternedPathSet};
+use rspack_paths::{InternedPath, InternedPathSet};
 use rustc_hash::FxHashSet as HashSet;
 
 use super::{
@@ -81,7 +81,7 @@ impl BuildDeps {
         // node package path skip recursive search.
         continue;
       }
-      if let Some(children) = helper.resolve(current.assert_utf8()).await {
+      if let Some(children) = helper.resolve(&current).await {
         queue.extend(children.iter().map(|item| item.as_path().into()));
       }
     }
