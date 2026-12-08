@@ -33,8 +33,7 @@ export default defineConfig(
             layer === undefined
               ? undefined
               : fileURLToPath(
-                  import.meta
-                    .resolve('@module-federation/runtime-tools-layers'),
+                  import.meta.resolve('@module-federation/runtime-tools'),
                 ),
           name: `container${index}`,
           filename: `${index}-container.js`,

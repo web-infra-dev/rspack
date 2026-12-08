@@ -14,8 +14,7 @@ module.exports = {
   },
   plugins: [
     new ModuleFederationPlugin({
-      implementation:
-        require.resolve('@module-federation/runtime-tools-layers'),
+      implementation: require.resolve('@module-federation/runtime-tools'),
       name: 'shared_identities',
       enhanced: true,
       manifest: true,

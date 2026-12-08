@@ -19,7 +19,7 @@ export default defineConfig({
   plugins: [
     new ModuleFederationPlugin({
       implementation: fileURLToPath(
-        import.meta.resolve('@module-federation/runtime-tools-layers'),
+        import.meta.resolve('@module-federation/runtime-tools'),
       ),
       name: 'container',
       filename: 'container.[chunkhash:8].js',

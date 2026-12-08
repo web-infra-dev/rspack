@@ -22,7 +22,7 @@ export default defineConfig({
   plugins: [
     new ModuleFederationPlugin({
       implementation: fileURLToPath(
-        import.meta.resolve('@module-federation/runtime-tools-layers'),
+        import.meta.resolve('@module-federation/runtime-tools'),
       ),
       name: 'tree_shaking_share',
       manifest: true,

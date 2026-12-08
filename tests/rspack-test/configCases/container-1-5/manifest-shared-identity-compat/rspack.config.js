@@ -17,8 +17,7 @@ const createConfig = (fileName, disableAssetsAnalyze) => ({
   },
   plugins: [
     new ModuleFederationPlugin({
-      implementation:
-        require.resolve('@module-federation/runtime-tools-layers'),
+      implementation: require.resolve('@module-federation/runtime-tools'),
       name: 'container',
       manifest: {
         fileName: `${fileName}.json`,
