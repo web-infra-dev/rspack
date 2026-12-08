@@ -3,14 +3,14 @@
 
 use std::sync::LazyLock;
 
-use criterion::Bencher;
 use rspack_sources::{
-  BoxSource, ConcatSource, MapOptions, OriginalSource, RawStringSource, ReplaceSource,
-  ReplacementEnforce, Source, SourceExt, SourceMap, SourceMapSource, SourceMapSourceOptions,
+  BoxSource, ConcatSource, OriginalSource, RawStringSource, ReplaceSource, ReplacementEnforce,
+  SourceExt, SourceMap, SourceMapSource, SourceMapSourceOptions,
 };
 
-static REPETITIVE_1K_REACT_COMPONENTS_SOURCE: LazyLock<BoxSource> = LazyLock::new(|| {
-  ConcatSource::new(vec![
+pub(super) static REPETITIVE_1K_REACT_COMPONENTS_SOURCE: LazyLock<BoxSource> = LazyLock::new(
+  || {
+    ConcatSource::new(vec![
       RawStringSource::from_static("(() => { // webpackBootstrap\n").boxed(),
       RawStringSource::from_static("\"use strict\";\n").boxed(),
       RawStringSource::from_static("var __webpack_modules__ = (").boxed(),
@@ -3493,20 +3493,5 @@ static REPETITIVE_1K_REACT_COMPONENTS_SOURCE: LazyLock<BoxSource> = LazyLock::ne
       RawStringSource::from_static("})()\n").boxed(),
       RawStringSource::from_static(";").boxed(),
     ]).boxed()
-});
-
-pub fn benchmark_repetitive_react_components_map(b: &mut Bencher) {
-  let source = REPETITIVE_1K_REACT_COMPONENTS_SOURCE.clone();
-
-  b.iter(|| {
-    std::hint::black_box(source.map(&MapOptions::default()));
-  });
-}
-
-pub fn benchmark_repetitive_react_components_source(b: &mut Bencher) {
-  let source = REPETITIVE_1K_REACT_COMPONENTS_SOURCE.clone();
-
-  b.iter(|| {
-    std::hint::black_box(source.source());
-  });
-}
+  },
+);
