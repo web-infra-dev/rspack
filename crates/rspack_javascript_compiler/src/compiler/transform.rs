@@ -316,7 +316,7 @@ impl<'a> JavaScriptTransformer<'a> {
   }
 
   fn transform<P>(
-    self,
+    mut self,
     inspect_parsed_ast: impl FnOnce(&Program, Mark),
     before_pass: impl FnOnce(&Program) -> P + 'a,
     module_source_map_kind: Option<SourceMapKind>,
@@ -324,7 +324,8 @@ impl<'a> JavaScriptTransformer<'a> {
   where
     P: Pass + 'a,
   {
-    let mut built_input = self.parse_built_input(before_pass)?;
+    let source_file_name = self.options.source_file_name.take();
+    let mut built_input = self.parse_built_input(source_file_name, before_pass)?;
 
     let target = built_input.target;
     let source_map_kind: SourceMapKind = match self.options.config.source_maps {
@@ -408,6 +409,7 @@ impl<'a> JavaScriptTransformer<'a> {
 
   fn parse_built_input<P>(
     &'a self,
+    source_file_name: Option<String>,
     before_pass: impl FnOnce(&Program) -> P + 'a,
   ) -> Result<BuiltInput<impl Pass + 'a>>
   where
@@ -432,7 +434,7 @@ impl<'a> JavaScriptTransformer<'a> {
           },
           self.options.output_path.as_deref(),
           self.options.source_root.clone(),
-          self.options.source_file_name.clone(),
+          source_file_name,
           self.config.source_map_ignore_list.clone(),
           handler,
           Some(self.config.clone()),
