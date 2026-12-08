@@ -196,29 +196,7 @@ For more details, see [rules[].use.parallel](/config/module-rules#rulesuseparall
 
 ## Loader cache
 
-Rspack supports caching the transform results of individual loaders so unchanged inputs can skip repeated execution across builds or compilers, improving build performance for expensive loaders.
-
-To enable loader caching, set [`cache: true`](/config/module-rules#rulesusecache) on a loader in `module.rules[].use`, along with the top-level [`cache`](/config/cache) and the `loader` stage of [`experiments.newCache`](/config/experiments#experimentsnewcache) (enabled by default when `experiments.newCache: true`):
-
-```js title="rspack.config.mjs"
-export default {
-  cache: { type: 'persistent' },
-  experiments: { newCache: true },
-  module: {
-    rules: [
-      {
-        test: /\.less$/,
-        use: [{ loader: 'less-loader', cache: true }],
-        type: 'css',
-      },
-    ],
-  },
-};
-```
-
-With memory caching, compilers in the same process can share loader results. With persistent caching, compilers in the same process can share results and later builds can reuse them across processes when [`cache.storage.directory`](/config/cache#storagedirectory) and [`cache.version`](/config/cache#version) match.
-
-### When to use loader caching
+Rspack supports caching the transform results of individual loaders. To enable loader caching, set [`cache: true`](/config/module-rules#rulesusecache) on a loader in `module.rules[].use`, along with the top-level [`cache`](/config/cache) and the `loader` stage of [`experiments.newCache`](/config/experiments#experimentsnewcache) (enabled by default when `experiments.newCache: true`):
 
 Persistent cache stores full module build results per compiler, while loader caching stores loader transform results independently and invalidates only when the loader's version, input, options, or dependencies change. As a result, as long as the loader's version, input, options, and dependencies match, Rspack can still reuse cached loader transforms in the following scenarios where the persistent cache is invalidated or cannot be shared:
 
@@ -228,6 +206,8 @@ Persistent cache stores full module build results per compiler, while loader cac
 Enable `cache: true` mainly for expensive loaders such as `babel-loader`, `less-loader`, or `sass-loader`.
 
 For loaders with their own built-in cache (such as `babel-loader`'s `cacheDirectory`), disable that cache and use Rspack's loader caching instead for better performance and to avoid redundant caching.
+
+With memory caching, compilers in the same process can share loader results. With persistent caching, compilers in the same process can share results and later builds can reuse them across processes when [`cache.storage.directory`](/config/cache#storagedirectory) and [`cache.version`](/config/cache#version) match. The following is a SSR example:
 
 ```js title="rspack.config.mjs"
 const shared = {

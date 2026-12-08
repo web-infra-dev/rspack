@@ -196,31 +196,9 @@ export default {
 
 更多细节请参考 [rules[].use.parallel](/config/module-rules#rulesuseparallel)。
 
-## Loader 缓存 \{#loader-cache}
+## 缓存 \{#loader-cache}
 
-Rspack 支持缓存单个 loader 的转换结果，当输入未变化时，可在多次构建或多个 compiler 之间复用结果、避免重复执行，从而提升耗时 loader 的构建性能。
-
-要启用 loader 缓存，请在 `module.rules[].use` 中为 loader 设置 [`cache: true`](/config/module-rules#rulesusecache)，并开启顶层 [`cache`](/config/cache) 和 [`experiments.newCache`](/config/experiments#experimentsnewcache) 的 `loader` 阶段（设置 `experiments.newCache: true` 时默认开启）：
-
-```js title="rspack.config.mjs"
-export default {
-  cache: { type: 'persistent' },
-  experiments: { newCache: true },
-  module: {
-    rules: [
-      {
-        test: /\.less$/,
-        use: [{ loader: 'less-loader', cache: true }],
-        type: 'css',
-      },
-    ],
-  },
-};
-```
-
-使用内存缓存时，同一进程内的多个 compiler 可以共享 loader 转换结果。对于持久化缓存，当 [`cache.storage.directory`](/config/cache#storagedirectory) 和 [`cache.version`](/config/cache#version) 一致，同一进程内的多个 compiler 可以共享，后续构建也可以跨进程复用这些结果。
-
-### 何时使用 loader 缓存 \{#when-to-use-loader-caching}
+Rspack 支持缓存单个 loader 的转换结果。要启用 loader 缓存，请在 `module.rules[].use` 中为 loader 设置 [`cache: true`](/config/module-rules#rulesusecache)，并开启顶层 [`cache`](/config/cache) 和 [`experiments.newCache`](/config/experiments#experimentsnewcache) 的 `loader` 阶段（设置 `experiments.newCache: true` 时默认开启）：
 
 持久化缓存按 compiler 粒度保存了完整的模块构建结果，而 Loader 缓存则独立缓存 loader 的转换结果，仅在该 loader 的版本、输入、选项和依赖变化时失效。因此，在以下持久化缓存失效或无法共享的场景中，只要 loader 的版本、输入、选项和依赖一致，loader 缓存依然能发挥作用：
 
@@ -230,6 +208,8 @@ export default {
 建议优先为转换开销较大的 loader（如 `babel-loader`、`less-loader` 或 `sass-loader`）开启 `cache: true`。
 
 对于自带缓存的 loader（如 `babel-loader` 的 `cacheDirectory`），建议关闭其内置缓存，改用 Rspack 的 loader 缓存以获得更好的性能，并避免重复缓存。
+
+使用内存缓存时，同一进程内的多个 compiler 可以共享 loader 转换结果。对于持久化缓存，当 [`cache.storage.directory`](/config/cache#storagedirectory) 和 [`cache.version`](/config/cache#version) 一致，同一进程内的多个 compiler 可以共享，后续构建也可以复用这些结果。例如，以下这个 SSR 场景：
 
 ```js title="rspack.config.mjs"
 const shared = {
