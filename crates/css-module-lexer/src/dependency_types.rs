@@ -240,6 +240,8 @@ pub enum Dependency<'s> {
     from: Option<&'s str>,
     /// Whether `from` is the unquoted `global` keyword rather than a request.
     from_is_global: bool,
+    /// End byte offset of the optional `from ...` clause, or `range.end` when absent.
+    from_end: Pos,
   },
   LocalIdent {
     kind: LocalIdentKind,

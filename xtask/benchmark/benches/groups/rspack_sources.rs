@@ -51,10 +51,11 @@ const BUNDLE_JS_MAP: &str = include_str!(concat!(
   "/benches/fixtures/rspack_sources/transpile-rollup/files/bundle.js.map"
 ));
 
-fn benchmark_concat_generate_string(b: &mut Bencher) {
+fn concat_map_fixture() -> ConcatSource {
   let sms_minify = SourceMapSource::new(SourceMapSourceOptions {
     value: HELLOWORLD_MIN_JS,
-    name: "helloworld.min.js",
+    // The outer map names the intermediate source, before minification.
+    name: "helloworld.js",
     source_map: SourceMap::from_json(HELLOWORLD_MIN_JS_MAP.to_string()).unwrap(),
     original_source: Some(HELLOWORLD_JS.to_string().into()),
     inner_source_map: Some(SourceMap::from_json(HELLOWORLD_JS_MAP.to_string()).unwrap()),
@@ -70,7 +71,20 @@ fn benchmark_concat_generate_string(b: &mut Bencher) {
     remove_original_source: false,
   });
 
-  let concat = ConcatSource::new([sms_minify, sms_rollup]);
+  ConcatSource::new([sms_minify, sms_rollup])
+}
+
+fn benchmark_concat_generate_string(b: &mut Bencher) {
+  assert!(
+    concat_map_fixture()
+      .map(&MapOptions::default())
+      .unwrap()
+      .sources()
+      .iter()
+      .any(|source| source.as_str() == "helloworld.mjs"),
+    "the minified fixture must map back to the original module"
+  );
+  let concat = concat_map_fixture();
 
   b.iter(|| {
     concat.map(&MapOptions::default()).unwrap().to_json();
@@ -78,24 +92,7 @@ fn benchmark_concat_generate_string(b: &mut Bencher) {
 }
 
 fn benchmark_concat_generate_string_with_cache(b: &mut Bencher) {
-  let sms_minify = SourceMapSource::new(SourceMapSourceOptions {
-    value: HELLOWORLD_MIN_JS,
-    name: "helloworld.min.js",
-    source_map: SourceMap::from_json(HELLOWORLD_MIN_JS_MAP.to_string()).unwrap(),
-    original_source: Some(HELLOWORLD_JS.to_string().into()),
-    inner_source_map: Some(SourceMap::from_json(HELLOWORLD_JS_MAP.to_string()).unwrap()),
-    remove_original_source: false,
-  });
-  let sms_rollup = SourceMapSource::new(SourceMapSourceOptions {
-    value: BUNDLE_JS,
-    name: "bundle.js",
-    source_map: SourceMap::from_json(BUNDLE_JS_MAP.to_string()).unwrap(),
-    original_source: None,
-    inner_source_map: None,
-    remove_original_source: false,
-  });
-  let concat = ConcatSource::new([sms_minify, sms_rollup]);
-  let cached = CachedSource::new(concat);
+  let cached = CachedSource::new(concat_map_fixture());
 
   b.iter(|| {
     cached.map(&MapOptions::default()).unwrap().to_json();
@@ -103,24 +100,7 @@ fn benchmark_concat_generate_string_with_cache(b: &mut Bencher) {
 }
 
 fn benchmark_cached_source_hash(b: &mut Bencher) {
-  let sms_minify = SourceMapSource::new(SourceMapSourceOptions {
-    value: HELLOWORLD_MIN_JS,
-    name: "helloworld.min.js",
-    source_map: SourceMap::from_json(HELLOWORLD_MIN_JS_MAP.to_string()).unwrap(),
-    original_source: Some(HELLOWORLD_JS.to_string().into()),
-    inner_source_map: Some(SourceMap::from_json(HELLOWORLD_JS_MAP.to_string()).unwrap()),
-    remove_original_source: false,
-  });
-  let sms_rollup = SourceMapSource::new(SourceMapSourceOptions {
-    value: BUNDLE_JS,
-    name: "bundle.js",
-    source_map: SourceMap::from_json(BUNDLE_JS_MAP.to_string()).unwrap(),
-    original_source: None,
-    inner_source_map: None,
-    remove_original_source: false,
-  });
-  let concat = ConcatSource::new([sms_minify, sms_rollup]);
-  let cached = CachedSource::new(concat).boxed();
+  let cached = CachedSource::new(concat_map_fixture()).boxed();
 
   b.iter(|| {
     let mut m = HashMap::<BoxSource, ()>::new();

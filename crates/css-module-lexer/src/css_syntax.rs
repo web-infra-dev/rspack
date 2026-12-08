@@ -57,7 +57,8 @@ pub(crate) fn is_css_modules_pure_magic_comment(input: &str) -> bool {
 #[inline]
 pub(crate) fn dashed_ident_name(input: &str) -> Option<&str> {
   let name_start = dashed_ident_name_start(input)?;
-  input.get(name_start..)
+  let name = input.get(name_start..)?;
+  (!name.is_empty()).then_some(name)
 }
 
 /// Return the byte offset after one logical `--` prefix.
