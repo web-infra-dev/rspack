@@ -137,6 +137,15 @@
 	color: red;
 }
 
+:root {
+	--shared-deep-custom-properties_module_css-deep-shared: black;
+}
+
+:root {
+	--shared-custom-properties_module_css-shared: blue;
+	--shared-custom-properties_module_css-deep-shared: var(--shared-deep-custom-properties_module_css-deep-shared)
+}
+
 
 
 
@@ -216,14 +225,14 @@
 
 .styles_module_css-custom-properties {
 	color: var(--styles_module_css-color);
-	background-color: var(--styles_module_css-shared from "./shared-custom-properties.module.css");
-	border-color: var(--styles_module_css-deep-shared from "./shared-custom-properties.module.css");
+	background-color: var(--shared-custom-properties_module_css-shared);
+	border-color: var(--shared-custom-properties_module_css-deep-shared);
 	outline-color: var(--styles_module_css-my-custom-property-1);
 	text-decoration-color: var(--styles_module_css-reexport-my-var-u1);
 }
 
 .styles_module_css-from {
-	color: var(--styles_module_css-my-var-u1 from "./vars.module.css");
+	color: var(--vars_module_css-my-var-u1);
 }
 
 
