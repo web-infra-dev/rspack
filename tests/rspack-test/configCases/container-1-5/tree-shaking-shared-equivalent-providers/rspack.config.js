@@ -46,7 +46,7 @@ module.exports = [
       }),
       new ModuleFederationPlugin({
         implementation: name.startsWith('different-')
-          ? require.resolve('@module-federation/runtime-tools-layers')
+          ? require.resolve('@module-federation/runtime-tools')
           : undefined,
         name: `equivalent_${name}`,
         library: { type: 'commonjs-module' },

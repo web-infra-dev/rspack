@@ -43,7 +43,7 @@ module.exports = (_, { testPath }) =>
         name,
         shareStrategy: 'version-first',
         implementation: paired
-          ? require.resolve('@module-federation/runtime-tools-layers')
+          ? require.resolve('@module-federation/runtime-tools')
           : undefined,
         remoteType: 'commonjs-module',
         remotes: { remote: { external: './remote.cjs', shareScope } },

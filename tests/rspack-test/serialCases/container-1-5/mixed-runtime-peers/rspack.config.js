@@ -38,12 +38,15 @@ const app = (id, kind, remotes, host, version = '1.0.0') => {
       }),
       new Plugin({
         name: id.replace(/-/g, '_'),
-        ...(layered
-          ? {
-              implementation:
-                require.resolve('@module-federation/runtime-tools-layers'),
-            }
-          : {}),
+        ...(kind === 'v1'
+          ? {}
+          : {
+              implementation: require.resolve(
+                layered
+                  ? '@module-federation/runtime-tools'
+                  : '@module-federation/runtime-tools-legacy',
+              ),
+            }),
         library: { type: 'commonjs-module' },
         filename: `${id}/remoteEntry.js`,
         ...(host

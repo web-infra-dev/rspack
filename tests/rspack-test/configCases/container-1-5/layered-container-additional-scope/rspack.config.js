@@ -9,8 +9,7 @@ module.exports = [false, true].map((passScopeMap) => {
 
     resolve: {
       alias: {
-        'paired-runtime':
-          require.resolve('@module-federation/runtime-tools-layers'),
+        'paired-runtime': require.resolve('@module-federation/runtime-tools'),
       },
     },
     experiments: { layers: true },
@@ -27,8 +26,7 @@ module.exports = [false, true].map((passScopeMap) => {
         name,
         filename,
         library: { type: 'commonjs-module' },
-        implementation:
-          require.resolve('@module-federation/runtime-tools-layers'),
+        implementation: require.resolve('@module-federation/runtime-tools'),
         exposes: {
           './provider': './provider.js',
           './plain': './plain.js',

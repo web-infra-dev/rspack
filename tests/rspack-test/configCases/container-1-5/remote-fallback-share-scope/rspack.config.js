@@ -21,8 +21,7 @@ module.exports = {
     }),
     new ModuleFederationPlugin({
       name: 'remote-fallback-share-scope',
-      implementation:
-        require.resolve('@module-federation/runtime-tools-layers'),
+      implementation: require.resolve('@module-federation/runtime-tools'),
       remoteType: 'promise',
       remotes: {
         remote: {

@@ -588,3 +588,87 @@ async fn nested_contexts_route_unscanned_children_after_either_unsubscribes() {
     );
   }
 }
+
+async fn assert_context_removal(
+  analyzer: &mut DirectoryAnalyzer,
+  path: &InternedPath,
+  kind: notify::event::RemoveKind,
+  changed_contexts: &[&InternedPath],
+  removed_dependency: bool,
+) {
+  analyzer.on_native_event(Event::new(EventKind::Remove(kind)).add_path(path.as_ref().to_owned()));
+  let batch = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
+    .await
+    .expect("the watcher should report the removal");
+  assert_eq!(batch.context_removal.as_ref(), Some(path));
+  let expected_raw: Vec<_> = removed_dependency
+    .then(|| (path.clone(), FsEventKind::Remove))
+    .into_iter()
+    .collect();
+  assert_eq!(batch.raw, expected_raw);
+
+  let mut expected_dependencies = expected_raw;
+  expected_dependencies.extend(
+    changed_contexts
+      .iter()
+      .map(|&dir| (dir.clone(), FsEventKind::Change)),
+  );
+  let mut dependencies = batch.dependencies;
+  dependencies.sort_by(|a, b| a.0.cmp(&b.0));
+  dependencies.dedup();
+  expected_dependencies.sort_by(|a, b| a.0.cmp(&b.0));
+  assert_eq!(dependencies, expected_dependencies);
+}
+
+#[tokio::test]
+async fn removing_nested_context_members_reports_each_path_and_its_affected_dependencies() {
+  use notify::event::RemoveKind;
+
+  let temp = TempDir::new().expect("create fixture");
+  let parent = InternedPath::from(temp.path().canonicalize().expect("resolve fixture"));
+  let child = InternedPath::from(parent.join("child"));
+  let inside = InternedPath::from(child.join("inside.js"));
+  for (files, missing) in [
+    (empty(), empty()),
+    (added(&inside), empty()),
+    (empty(), added(&inside)),
+    (added(&child), empty()),
+    (empty(), added(&child)),
+  ] {
+    let is_dependency = |path| files.0.contains(path) || missing.0.contains(path);
+    let inside_dependency = is_dependency(&inside);
+    let child_dependency = is_dependency(&child);
+    fs::create_dir(&child).expect("create nested context");
+    fs::write(&inside, "").expect("populate nested context");
+
+    let mut analyzer = DirectoryAnalyzer::default();
+    analyzer
+      .update(
+        files,
+        (vec![parent.clone(), child.clone()], vec![]),
+        missing,
+      )
+      .await
+      .expect("subscribe to nested contexts");
+
+    fs::remove_file(&inside).expect("remove nested file");
+    assert_context_removal(
+      &mut analyzer,
+      &inside,
+      RemoveKind::File,
+      &[&parent, &child],
+      inside_dependency,
+    )
+    .await;
+
+    fs::remove_dir(&child).expect("remove empty context");
+    assert_context_removal(
+      &mut analyzer,
+      &child,
+      RemoveKind::Folder,
+      &[&parent],
+      child_dependency,
+    )
+    .await;
+  }
+}
