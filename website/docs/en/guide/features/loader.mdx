@@ -227,14 +227,14 @@ With memory caching, compilers in the same process can share loader results. Wit
 
 ### When to use loader caching
 
-Persistent cache already stores full module build results (including loader transforms and parsing) per compiler, and invalidates as a whole when [`cache.buildDependencies`](/config/cache#builddependencies) changes. Loader caching instead caches individual loader transforms independently, invalidating only when that loader's input, options, file dependencies, or [`cache.version`](/config/cache#version) change.
+Persistent cache stores full module build results per compiler, while loader caching stores loader transform results independently and invalidates only when the loader's version, input, options, or dependencies change. As a result, as long as the loader's version, input, options, and dependencies match, Rspack can still reuse cached loader transforms in the following scenarios where the persistent cache is invalidated or cannot be shared:
 
-Enable `cache: true` mainly for expensive loaders such as `babel-loader`, `less-loader`, or `sass-loader`. Normal warm rebuilds already hit the persistent cache, so lightweight loaders rarely benefit. For loaders with their own built-in cache (such as `babel-loader`'s `cacheDirectory`), disable that cache and use Rspack's loader caching instead for better performance and to avoid redundant caching.
+- **Configuration changes**: Rspack CLI adds the configuration file to `cache.buildDependencies`, so changing even an unrelated option such as `output.filename` invalidates the persistent cache.
+- **Multi-compiler builds (such as SSR)**: Different compiler instances in an SSR setup have different configurations (such as `target`), so they cannot reuse each other's persistent cache even when using the same cache storage directory.
 
-Loader caching helps most when the persistent cache is invalidated or cannot be shared:
+Enable `cache: true` mainly for expensive loaders such as `babel-loader`, `less-loader`, or `sass-loader`.
 
-- **Configuration changes**: Rspack CLI adds the configuration file to `cache.buildDependencies`, so changing even an unrelated option such as `output.filename` invalidates the persistent cache and forces modules to rebuild. Because loader caching does not depend on `cache.buildDependencies`, Rspack can still reuse cached loader transforms.
-- **Multi-compiler builds (such as SSR)**: Different compiler instances in an SSR setup have different configurations (such as `target`), so they cannot reuse each other's persistent cache even when using the same cache storage directory. Loader caching is not affected by this—once the client build finishes, the server build can reuse cached loader transforms for shared source files as long as the inputs, options, and dependencies match.
+For loaders with their own built-in cache (such as `babel-loader`'s `cacheDirectory`), disable that cache and use Rspack's loader caching instead for better performance and to avoid redundant caching.
 
 ```js title="rspack.config.mjs"
 const shared = {
