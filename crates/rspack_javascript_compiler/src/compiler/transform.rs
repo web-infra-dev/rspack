@@ -54,7 +54,7 @@ use url::Url;
 use super::{
   IsolatedDtsTransformOutput, JavaScriptCompiler, TransformOutput,
   minify::minify_file_comments,
-  stringify::{PrintInputSourceMap, PrintOptions, SourceMapConfig},
+  stringify::{PrintOptions, SourceMapConfig},
 };
 use crate::error::swc_diagnostics_to_rspack_error;
 
@@ -351,7 +351,8 @@ impl<'a> JavaScriptTransformer<'a> {
       source_map: self.cm.clone(),
       target,
       source_map_config,
-      input_source_map: input_source_map.map(PrintInputSourceMap::General),
+      input_source_map,
+      single_source_file: None,
       minify,
       comments: Some(&self.comments as &dyn Comments),
       preamble: &built_input.output.preamble,

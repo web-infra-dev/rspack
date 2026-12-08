@@ -74,21 +74,14 @@ impl SourceMapConfig {
   }
 }
 
-pub enum PrintInputSourceMap<'a> {
-  General(SourceMap),
-  /// All source-backed spans in the program refer to this SWC input file.
-  SingleFile {
-    map: SourceMap,
-    file: &'a SourceFile,
-  },
-}
-
 pub struct PrintOptions<'a> {
   pub source_len: u32,
   pub source_map: Arc<SwcSourceMap>,
   pub target: EsVersion,
   pub source_map_config: SourceMapConfig,
-  pub input_source_map: Option<PrintInputSourceMap<'a>>,
+  pub input_source_map: Option<SourceMap>,
+  /// The SWC file that contains all source-backed spans in the program, if known.
+  pub single_source_file: Option<&'a SourceFile>,
   pub minify: bool,
   pub comments: Option<&'a dyn Comments>,
   pub preamble: &'a str,
@@ -104,6 +97,7 @@ impl JavaScriptCompiler {
       target,
       mut source_map_config,
       input_source_map,
+      single_source_file,
       minify,
       comments,
       preamble,
@@ -157,7 +151,7 @@ impl JavaScriptCompiler {
 
     let map = if !source_map_config.enabled() {
       None
-    } else if let Some(PrintInputSourceMap::SingleFile { map, file }) = &input_source_map
+    } else if let (Some(map), Some(file)) = (input_source_map.as_ref(), single_source_file)
       && map.source_root().is_none()
     {
       let mut converter = SourceMapPositionConverter::default();
@@ -188,9 +182,7 @@ impl JavaScriptCompiler {
       build_rspack_source_map(
         &source_map,
         &src_map_buf,
-        input_source_map.map(|input| match input {
-          PrintInputSourceMap::General(map) | PrintInputSourceMap::SingleFile { map, .. } => map,
-        }),
+        input_source_map,
         &source_map_config,
         &src,
       )
