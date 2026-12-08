@@ -57,6 +57,8 @@ hooks.createScript.tap('MyPlugin', (code, chunk) => {
 
 Can modify the code executed when creating a generic `<link>` tag.
 
+Note that the generated code and loader parameters differ slightly depending on whether HMR is enabled (e.g. development vs. production), so avoid relying on HMR-specific variables such as `hmr`.
+
 ```js
 hooks.createLink.tap('MyPlugin', (code, chunk) => {
   return `

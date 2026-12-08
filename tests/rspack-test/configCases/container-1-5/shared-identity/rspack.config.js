@@ -6,7 +6,7 @@ const {
 const legacyImplementation =
   require.resolve('@module-federation/runtime-tools-legacy');
 const pairedImplementation =
-  require.resolve('@module-federation/runtime-tools-layers');
+  require.resolve('@module-federation/runtime-tools');
 const { bundlerRuntime } = require(
   require.resolve('@module-federation/webpack-bundler-runtime', {
     paths: [pairedImplementation],
