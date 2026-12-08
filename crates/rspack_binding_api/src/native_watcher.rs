@@ -1,6 +1,5 @@
 use std::{
   boxed::Box,
-  path::{Path, PathBuf},
   sync::{Arc, Mutex},
   time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -329,9 +328,7 @@ impl NativeWatcher {
       "create" => Some(FsEventKind::Create),
       _ => None,
     } {
-      self
-        .watcher
-        .trigger_event(&InternedPath::from(AsRef::<Path>::as_ref(&path)), kind);
+      self.watcher.trigger_event(&InternedPath::from(path), kind);
     }
   }
 
@@ -404,14 +401,8 @@ fn to_tuple_path_iterator(
   impl Iterator<Item = InternedPath>,
 ) {
   (
-    tuple
-      .0
-      .into_iter()
-      .map(|s| InternedPath::from(PathBuf::from(s))),
-    tuple
-      .1
-      .into_iter()
-      .map(|s| InternedPath::from(PathBuf::from(s))),
+    tuple.0.into_iter().map(InternedPath::from),
+    tuple.1.into_iter().map(InternedPath::from),
   )
 }
 

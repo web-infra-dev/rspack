@@ -1,8 +1,6 @@
 //! https://github.com/webpack/enhanced-resolve/blob/main/test/missing.test.js
 
-use normalize_path::NormalizePath;
-
-use crate::{AliasValue, InternedPath, ResolveContext, ResolveOptions, Resolver};
+use crate::{AliasValue, InternedPath, ResolveContext, ResolveOptions, Resolver, path::PathUtil};
 
 #[tokio::test]
 async fn test() {
@@ -83,21 +81,11 @@ async fn alias_and_extensions() {
     alias: vec![
       (
         "@scope-js/package-name/dir$".into(),
-        vec![AliasValue::Path(
-          f.join("foo/index.js")
-            .to_str()
-            .expect("path should be UTF-8")
-            .to_string(),
-        )],
+        vec![AliasValue::Path(f.join("foo/index.js").into_string())],
       ),
       (
         "react-dom".into(),
-        vec![AliasValue::Path(
-          f.join("foo/index.js")
-            .to_str()
-            .expect("path should be UTF-8")
-            .to_string(),
-        )],
+        vec![AliasValue::Path(f.join("foo/index.js").into_string())],
       ),
     ],
     extensions: vec![".server.ts".into()],

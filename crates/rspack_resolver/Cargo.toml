@@ -50,10 +50,9 @@ tokio = { workspace = true, features = ["sync", "rt-multi-thread", "macros"] }
 tokio = { workspace = true, features = ["sync", "macros"] }
 
 [dev-dependencies]
-normalize-path = { workspace = true }
-regex          = { workspace = true }
-tempfile       = { workspace = true }
-vfs            = { workspace = true } # for testing with in memory file system
+regex    = { workspace = true }
+tempfile = { workspace = true }
+vfs      = { workspace = true } # for testing with in memory file system
 
 [features]
 allocative = ["dep:rspack-allocative", "rspack-allocative/pnp"]

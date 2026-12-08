@@ -2,7 +2,7 @@
 
 use std::sync::atomic::AtomicU8;
 
-use rspack_paths::InternedPath;
+use rspack_paths::{InternedPath, Utf8Path as Path, Utf8PathBuf as PathBuf};
 use rspack_watcher::{FsWatcher, FsWatcherOptions, TimeInfoEntry};
 
 mod helpers;
@@ -493,7 +493,7 @@ fn collect_time_info_entries_stamps_a_live_event_with_the_observed_time() {
 
 /// Retime a file or directory. Unix retimes through a read handle; Windows
 /// needs a writable one, and can only open a directory with backup semantics.
-fn set_modified(path: &std::path::Path, when: std::time::SystemTime) -> std::io::Result<()> {
+fn set_modified(path: impl AsRef<Path>, when: std::time::SystemTime) -> std::io::Result<()> {
   let mut options = std::fs::File::options();
   #[cfg(windows)]
   {
@@ -503,7 +503,7 @@ fn set_modified(path: &std::path::Path, when: std::time::SystemTime) -> std::io:
   }
   #[cfg(not(windows))]
   options.read(true);
-  options.open(path)?.set_modified(when)
+  options.open(path.as_ref())?.set_modified(when)
 }
 
 /// A registered context absent on disk reads as `null` in both tables.
@@ -800,7 +800,7 @@ fn a_context_file_changed_within_the_accuracy_with_the_same_mtime_still_notifies
   // An mtime not yet past the filesystem accuracy: as if just written, so a
   // second event with it is a change watchpack keeps.
   let just_written = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
-  set_modified(helper.join("ctx/inner").as_std_path(), just_written).unwrap();
+  set_modified(helper.join("ctx/inner"), just_written).unwrap();
 
   let rx = helper.watch(f!("sibling"), f!("ctx"), e!());
   std::thread::sleep(std::time::Duration::from_millis(300));
@@ -860,7 +860,7 @@ fn collect_time_info_entries_restamps_a_context_file_changed_again_with_the_same
   // An mtime not yet past the filesystem accuracy: as if just written, so a
   // second event with it is a change watchpack keeps.
   let just_written = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
-  set_modified(helper.join("ctx/inner").as_std_path(), just_written).unwrap();
+  set_modified(helper.join("ctx/inner"), just_written).unwrap();
 
   let rx = helper.watch(f!("sibling"), f!("ctx"), e!());
   std::thread::sleep(std::time::Duration::from_millis(300));
@@ -894,7 +894,7 @@ fn collect_time_info_entries_records_a_missing_dependency_found_by_the_scan() {
   });
   helper.file("later");
   set_modified(
-    helper.join("later").as_std_path(),
+    helper.join("later"),
     std::time::SystemTime::now() - std::time::Duration::from_secs(3600),
   )
   .unwrap();
@@ -1073,7 +1073,7 @@ fn a_missing_dependency_found_by_the_scan_still_reports_its_own_event() {
   });
   helper.file("later");
   set_modified(
-    helper.join("later").as_std_path(),
+    helper.join("later"),
     std::time::SystemTime::now() - std::time::Duration::from_secs(3600),
   )
   .unwrap();
@@ -1100,8 +1100,7 @@ fn watch_nested_contexts_after_an_event(helper: &mut helpers::TestHelper) -> u64
   // An mtime not yet past the filesystem accuracy: as if just written, so a
   // second event with it is a change watchpack keeps.
   let just_written = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
-  set_modified(helper.join("ctx/sub/inner").as_std_path(), just_written)
-    .expect("date ctx/sub/inner");
+  set_modified(helper.join("ctx/sub/inner"), just_written).expect("date ctx/sub/inner");
   let rx = helper.watch(e!(), f!("ctx", "ctx/sub"), e!());
   std::thread::sleep(std::time::Duration::from_millis(300));
   while rx.try_recv().is_ok() {}
@@ -1212,13 +1211,13 @@ fn a_registered_link_below_a_context_still_deduplicates_repeated_events() {
   std::fs::create_dir_all(helper.join("ctx")).unwrap();
   helper.file("ctx/target");
   let an_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-  set_modified(helper.join("ctx/target").as_std_path(), an_hour_ago).unwrap();
+  set_modified(helper.join("ctx/target"), an_hour_ago).unwrap();
   std::os::unix::fs::symlink(helper.join("ctx/target"), helper.join("ctx/link")).unwrap();
 
   let rx = helper.watch(f!("ctx/link"), f!("ctx"), e!());
   std::thread::sleep(std::time::Duration::from_millis(300));
   let half_an_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(1800);
-  set_modified(helper.join("ctx/target").as_std_path(), half_an_hour_ago).unwrap();
+  set_modified(helper.join("ctx/target"), half_an_hour_ago).unwrap();
   helper.trigger_event("ctx/link", rspack_watcher::FsEventKind::Change);
   std::thread::sleep(std::time::Duration::from_millis(500));
   while rx.try_recv().is_ok() {}
@@ -1333,7 +1332,7 @@ fn a_scan_resuming_after_its_context_is_unregistered_records_nothing() {
   };
   let blocked = Arc::new(AtomicBool::new(false));
   let release = Arc::new(AtomicBool::new(false));
-  let moved_in = Arc::new(std::sync::Mutex::new(std::path::PathBuf::new()));
+  let moved_in = Arc::new(std::sync::Mutex::new(PathBuf::new()));
   let ignored = {
     let (blocked, release, moved_in) = (
       Arc::clone(&blocked),
@@ -1343,7 +1342,7 @@ fn a_scan_resuming_after_its_context_is_unregistered_records_nothing() {
     rspack_watcher::FsWatcherIgnored::Function(Arc::new(move |path: String| {
       let below_moved_in = {
         let moved_in = moved_in.lock().unwrap();
-        let path = std::path::Path::new(&path);
+        let path = Path::new(&path);
         path != *moved_in && path.starts_with(&*moved_in)
       };
       let hold = below_moved_in && !blocked.swap(true, Ordering::SeqCst);
@@ -1368,7 +1367,7 @@ fn a_scan_resuming_after_its_context_is_unregistered_records_nothing() {
   helper.file("outside/moved/a");
   helper.file("outside/moved/b");
   helper.file("sibling");
-  *moved_in.lock().unwrap() = helper.join("ctx/moved").into_std_path_buf();
+  *moved_in.lock().unwrap() = helper.join("ctx/moved");
 
   let _rx = helper.watch(f!("sibling"), f!("ctx"), e!());
   std::thread::sleep(std::time::Duration::from_millis(300));
@@ -1438,7 +1437,7 @@ fn a_scan_updates_a_recorded_file_whose_mtime_moved_on() {
   let moved_on = std::time::UNIX_EPOCH
     + std::time::Duration::from_millis(1_700_000_000_000)
     + std::time::Duration::from_micros(500);
-  set_modified(helper.join("ctx/sub/found").as_std_path(), moved_on).unwrap();
+  set_modified(helper.join("ctx/sub/found"), moved_on).unwrap();
   std::thread::sleep(std::time::Duration::from_millis(500));
   hide.store(false, Ordering::SeqCst);
 
@@ -1583,7 +1582,7 @@ fn a_context_that_comes_back_stamps_its_files_with_the_observed_time() {
     batch.deleted_files.contains(context.as_str())
   });
   let an_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-  set_modified(helper.join("ctx.moved/found").as_std_path(), an_hour_ago).unwrap();
+  set_modified(helper.join("ctx.moved/found"), an_hour_ago).unwrap();
 
   let restored_at = now_millis();
   std::fs::rename(helper.join("ctx.moved"), helper.join("ctx")).unwrap();
@@ -1607,7 +1606,7 @@ fn a_new_context_reports_a_file_changed_since_the_start_time() {
   std::fs::create_dir_all(helper.join("ctx")).unwrap();
   helper.file("ctx/edited");
   let after_start = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
-  set_modified(helper.join("ctx/edited").as_std_path(), after_start).unwrap();
+  set_modified(helper.join("ctx/edited"), after_start).unwrap();
   // Let the setup's own writes age out, so FSEvents cannot deliver them late.
   std::thread::sleep(std::time::Duration::from_millis(1000));
 
@@ -1702,7 +1701,7 @@ fn an_attribute_only_event_on_a_context_file_is_dropped() {
   helper.file("ctx/old");
   helper.file("sibling");
   let an_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-  set_modified(helper.join("ctx/old").as_std_path(), an_hour_ago).unwrap();
+  set_modified(helper.join("ctx/old"), an_hour_ago).unwrap();
   // Let the setup's own writes age out, so FSEvents cannot deliver them late.
   std::thread::sleep(std::time::Duration::from_millis(1000));
 
@@ -1738,16 +1737,12 @@ fn a_new_context_reports_a_file_changed_between_the_start_time_and_the_watch() {
   helper.file("ctx/edited");
   let now = std::time::SystemTime::now();
   set_modified(
-    helper.join("ctx/edited").as_std_path(),
+    helper.join("ctx/edited"),
     now - std::time::Duration::from_secs(2),
   )
   .unwrap();
   // The directory itself predates the start: only the file changed since.
-  set_modified(
-    helper.join("ctx").as_std_path(),
-    now - std::time::Duration::from_secs(60),
-  )
-  .unwrap();
+  set_modified(helper.join("ctx"), now - std::time::Duration::from_secs(60)).unwrap();
   // Let the setup's own writes age out, so FSEvents cannot deliver them late.
   std::thread::sleep(std::time::Duration::from_millis(1000));
 
@@ -1811,7 +1806,7 @@ fn an_edit_to_a_registered_file_below_a_context_is_reported() {
   // A new mtime already past the filesystem accuracy when the event is
   // processed, like a copy that keeps its source's time (`cp -p`).
   set_modified(
-    helper.join("ctx/f").as_std_path(),
+    helper.join("ctx/f"),
     std::time::SystemTime::now() - std::time::Duration::from_secs(10),
   )
   .unwrap();
@@ -1835,11 +1830,7 @@ fn a_new_context_reports_a_directory_created_since_the_start_time() {
   let now = std::time::SystemTime::now();
   std::fs::create_dir_all(helper.join("ctx/created")).unwrap();
   // The context itself predates the start: only its new subdirectory does not.
-  set_modified(
-    helper.join("ctx").as_std_path(),
-    now - std::time::Duration::from_secs(60),
-  )
-  .unwrap();
+  set_modified(helper.join("ctx"), now - std::time::Duration::from_secs(60)).unwrap();
   // Let the setup's own writes age out, so FSEvents cannot deliver them late.
   std::thread::sleep(std::time::Duration::from_millis(1000));
 
@@ -1992,16 +1983,12 @@ fn unregistered_paths_leave_no_index_behind() {
       helper.file(&format!("{dir}/a.js"));
       // Older than the watch start, so the scan does not record it on its own.
       set_modified(
-        helper.join(&format!("{dir}/a.js")).as_std_path(),
+        helper.join(&format!("{dir}/a.js")),
         std::time::SystemTime::now() - std::time::Duration::from_secs(60),
       )
       .unwrap();
-      files.push(InternedPath::from(
-        helper.join(&format!("{dir}/a.js")).as_std_path(),
-      ));
-      missing.push(InternedPath::from(
-        helper.join(&format!("{dir}/m.js")).as_std_path(),
-      ));
+      files.push(InternedPath::from(helper.join(&format!("{dir}/a.js"))));
+      missing.push(InternedPath::from(helper.join(&format!("{dir}/m.js"))));
     }
     let _rx = helper.watch(
       (files.clone().into_iter(), std::iter::empty()),
@@ -2037,7 +2024,7 @@ fn a_registered_file_the_scan_finds_gone_changes_its_context() {
   });
   std::fs::create_dir_all(helper.join("ctx")).unwrap();
   set_modified(
-    helper.join("ctx").as_std_path(),
+    helper.join("ctx"),
     std::time::SystemTime::now() - std::time::Duration::from_secs(60),
   )
   .unwrap();
@@ -2067,7 +2054,7 @@ fn a_scanned_change_is_checked_against_ignored_once() {
   std::fs::create_dir_all(helper.join("ctx")).unwrap();
   helper.file("ctx/new.js");
   set_modified(
-    helper.join("ctx").as_std_path(),
+    helper.join("ctx"),
     std::time::SystemTime::now() - std::time::Duration::from_secs(60),
   )
   .unwrap();
@@ -2113,9 +2100,9 @@ fn a_new_link_to_an_old_file_is_a_change_with_follow_symlinks() {
   std::fs::create_dir_all(helper.join("outside")).unwrap();
   helper.file("outside/old.js");
   let a_minute_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-  set_modified(helper.join("outside/old.js").as_std_path(), a_minute_ago).unwrap();
+  set_modified(helper.join("outside/old.js"), a_minute_ago).unwrap();
   std::os::unix::fs::symlink(helper.join("outside/old.js"), helper.join("ctx/link.js")).unwrap();
-  set_modified(helper.join("ctx").as_std_path(), a_minute_ago).unwrap();
+  set_modified(helper.join("ctx"), a_minute_ago).unwrap();
   // Let the setup's own writes age out, so FSEvents cannot deliver them late.
   std::thread::sleep(std::time::Duration::from_millis(1000));
 

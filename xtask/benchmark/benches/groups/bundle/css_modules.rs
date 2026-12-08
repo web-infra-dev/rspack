@@ -1,4 +1,4 @@
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 use criterion::Criterion;
 use rspack::builder::{Builder, CompilerBuilder, Devtool, ModuleRuleBuilder};
@@ -6,6 +6,7 @@ use rspack_core::{
   AliasMap, CssModuleGeneratorOptions, GeneratorOptions, Mode, ModuleOptions, ModuleRuleEffect,
   ModuleRuleMatcher, ModuleType, Resolve, RuleSetCondition,
 };
+use rspack_paths::Utf8PathBuf as PathBuf;
 use rspack_regex::RspackRegex;
 use rspack_tasks::{CompilerContext, within_compiler_context, within_compiler_context_sync};
 
@@ -113,10 +114,7 @@ fn compiler() -> CompilerBuilder {
         vec![(
           "~test".into(),
           vec![AliasMap::Path(
-            fixtures
-              .join("node_modules/test")
-              .to_string_lossy()
-              .into_owned(),
+            fixtures.join("node_modules/test").into_string(),
           )],
         )]
         .into(),

@@ -198,12 +198,16 @@ fn has_symlink_ancestor(
 mod tests {
   use std::time::SystemTime;
 
+  use rspack_paths::AssertUtf8;
+
   use super::*;
   use crate::subscriptions::SubscriptionState;
 
   #[tokio::test]
   async fn test_find_watch_directories() {
-    let current_dir = std::env::current_dir().expect("Failed to get current directory");
+    let current_dir = std::env::current_dir()
+      .expect("Failed to get current directory")
+      .assert_utf8();
     let state = SubscriptionState::default();
     let files = (
       vec![
@@ -239,7 +243,9 @@ mod tests {
 
   #[tokio::test]
   async fn test_find_non_exists_watcher_directories() {
-    let current_dir = std::env::current_dir().expect("Failed to get current directory");
+    let current_dir = std::env::current_dir()
+      .expect("Failed to get current directory")
+      .assert_utf8();
     let dir_0 = InternedPath::from(current_dir.join("src"));
 
     let state = SubscriptionState::default();

@@ -18,18 +18,12 @@
 //! - `LOOKUP_LOOP` (default 0): time this many iterations of the
 //!   `rust@module_graph_api` lookups after the first and the last build.
 
-use std::{
-  fmt::Write as _,
-  fs,
-  hint::black_box,
-  path::{Path, PathBuf},
-  sync::Arc,
-  time::Instant,
-};
+use std::{fmt::Write as _, fs, hint::black_box, sync::Arc, time::Instant};
 
 use rspack::builder::{Builder, CompilerBuilder};
 use rspack_core::{CacheOptions, Compiler, DependencyId, Mode, ModuleGraph, ModuleIdentifier};
 use rspack_fs::{MemoryFileSystem, NativeFileSystem};
+use rspack_paths::{AssertUtf8, Utf8Path as Path, Utf8PathBuf as PathBuf};
 use rspack_tasks::{CompilerContext, within_compiler_context_sync};
 use rustc_hash::FxHashSet;
 
@@ -137,7 +131,7 @@ fn generate_project(dir: &Path, modules: usize) {
 fn compiler_builder(dir: &Path) -> CompilerBuilder {
   let mut builder = Compiler::builder();
   builder
-    .context(dir.to_string_lossy().to_string())
+    .context(dir.as_str().to_string())
     .mode(Mode::Development)
     .entry("main", "./src/index.js")
     .cache(CacheOptions::Memory { max_generations: 1 })
@@ -227,7 +221,7 @@ fn main() {
   let verbose = std::env::var("VERBOSE").is_ok_and(|value| value == "1");
   let rotate = std::env::var("ROTATE").is_ok_and(|value| value == "1");
 
-  let dir = std::env::temp_dir().join(format!(
+  let dir = std::env::temp_dir().assert_utf8().join(format!(
     "rspack-module-graph-rebuild-memory-{}",
     std::process::id()
   ));
@@ -266,7 +260,7 @@ fn main() {
       variants[index] = !variants[index];
       let path = leaf_path(&dir, index);
       fs::write(&path, leaf_source(index, modules, variants[index])).unwrap();
-      changed_files.insert(path.to_string_lossy().to_string());
+      changed_files.insert(path.into_string());
     }
     let start = Instant::now();
     rt.block_on(compiler.rebuild(changed_files, FxHashSet::default()))
