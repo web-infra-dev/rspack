@@ -3,20 +3,27 @@ const {
   container: { ModuleFederationPlugin },
 } = require('@rspack/core');
 
-const legacyImplementation =
-  require.resolve('@module-federation/runtime-tools-legacy');
-const pairedImplementation =
-  require.resolve('@module-federation/runtime-tools');
-const { bundlerRuntime } = require(
-  require.resolve('@module-federation/webpack-bundler-runtime', {
-    paths: [pairedImplementation],
-  }),
+const implementation = require.resolve('@module-federation/runtime-tools');
+const bundlerRuntimePath = require.resolve(
+  '@module-federation/webpack-bundler-runtime',
+  { paths: [implementation] },
 );
-if (bundlerRuntime.supportsSharedIdentity !== true) {
+if (
+  require(bundlerRuntimePath).bundlerRuntime.supportsSharedIdentity !== true
+) {
   throw new Error(
     'paired-* scenarios require a runtime exporting bundlerRuntime.supportsSharedIdentity, not a marker patched on at startup',
   );
 }
+// Every scenario except paired-* runs without shared identity support.
+const withoutSharedIdentity = {
+  rules: [
+    {
+      test: bundlerRuntimePath,
+      loader: path.join(__dirname, 'without-shared-identity-loader.cjs'),
+    },
+  ],
+};
 
 const treeShaking = { mode: 'runtime-infer' };
 const remoteOnly = { import: false, requiredVersion: false };
@@ -85,12 +92,11 @@ module.exports = (env, { testPath }) => [
       publicPath: `${path.join(testPath, scenario).replaceAll('\\', '/')}/`,
       library: { type: 'commonjs-module' },
     },
+    module: scenario.startsWith('paired-') ? {} : withoutSharedIdentity,
     plugins: [
       new ModuleFederationPlugin({
         name: `identity_${scenario.replaceAll('-', '_')}`,
-        implementation: scenario.startsWith('paired-')
-          ? pairedImplementation
-          : legacyImplementation,
+        implementation,
         shared,
         library: { type: 'commonjs-module' },
         runtimePlugins: [path.join(__dirname, 'load-entry.cjs')],
