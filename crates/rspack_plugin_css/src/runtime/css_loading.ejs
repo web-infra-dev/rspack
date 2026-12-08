@@ -1,10 +1,10 @@
 <%- var("cssLoadingUniqueName") %> = "<%- _unique_name %>";
 <%- var("loadingAttribute") %> = "data-rspack-loading";
-<%- var("cssLoadStylesheet") %> = <% if (_full_link_loader) { %><%- basicFunction("chunkId, url, done, hmr, fetchPriority") %><% } else { %><%- basicFunction("chunkId, url, done, fetchPriority") %><% } %> {
+<%- var("cssLoadStylesheet") %> = <% if (_with_hmr) { %><%- basicFunction("chunkId, url, done, hmr, fetchPriority") %><% } else { %><%- basicFunction("chunkId, url, done, fetchPriority") %><% } %> {
 	var link,
 		needAttach,
 		key = "chunk-" + chunkId;
-<% if (_full_link_loader) { %>	if (!hmr) {
+<% if (_with_hmr) { %>	if (!hmr) {
 <% } %>		var links = document.getElementsByTagName("link");
 		for (var i = 0; i < links.length; i++) {
 			var l = links[i];
@@ -22,7 +22,7 @@
 				break;
 			}
 		}
-<% if (_full_link_loader) { %>		if (!done) return link;
+<% if (_with_hmr) { %>		if (!done) return link;
 	}
 <% } %>	if (!link) {
 		needAttach = true;
@@ -44,6 +44,6 @@
 		link.onerror = onLinkComplete.bind(null, link.onerror);
 		link.onload = onLinkComplete.bind(null, link.onload);
 	} else onLinkComplete(undefined, { type: "load", target: link });
-	<% if (_full_link_loader) { %>hmr ? document.head.insertBefore(link, hmr) : <% } %>needAttach && document.head.appendChild(link);
-<% if (_full_link_loader) { %>	return link;
+	<% if (_with_hmr) { %>hmr ? document.head.insertBefore(link, hmr) : <% } %>needAttach && document.head.appendChild(link);
+<% if (_with_hmr) { %>	return link;
 <% } %>};

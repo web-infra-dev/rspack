@@ -49,7 +49,7 @@
 					}
 				};
 				if (typeof document !== 'undefined') {
-					cssLoadStylesheet(chunkId, url, loadingEnded, <% if (_full_link_loader) { %>undefined, <% } %>fetchPriority);
+					cssLoadStylesheet(chunkId, url, loadingEnded, <% if (_with_hmr) { %>undefined, <% } %>fetchPriority);
 				} else { loadingEnded({ type: 'load' }); }
 			} else cssInstalledChunks[chunkId] = 0;
 		}
