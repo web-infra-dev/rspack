@@ -3,12 +3,11 @@ mod unix_top_level_follow_symlinks_regressions {
   use std::{
     fs,
     os::unix::fs::symlink,
-    path::Path,
     sync::Arc,
     time::{Duration, SystemTime},
   };
 
-  use rspack_paths::InternedPath;
+  use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
   use rspack_util::fx_hash::{FxHashMap, FxHashSet};
   use rspack_watcher::{
     EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
@@ -34,9 +33,7 @@ mod unix_top_level_follow_symlinks_regressions {
   impl EventHandler for RawNoop {}
 
   fn to_str(path: &Path) -> String {
-    path
-      .to_str()
-      .map_or_else(|| path.to_string_lossy().into_owned(), str::to_owned)
+    path.as_str().to_owned()
   }
 
   async fn run_missing_alias_directory_case(
@@ -111,7 +108,11 @@ mod unix_top_level_follow_symlinks_regressions {
   #[tokio::test]
   async fn missing_alias_does_not_mask_distinct_directory_initial_removal() {
     let temp = tempfile::tempdir().expect("create tempdir");
-    let root = temp.path().canonicalize().expect("canonicalize tempdir");
+    let root = temp
+      .path()
+      .canonicalize()
+      .expect("canonicalize tempdir")
+      .assert_utf8();
     let package = root.join("package");
     let alias = root.join("link");
     fs::create_dir(&package).expect("create package");
@@ -186,7 +187,11 @@ mod unix_top_level_follow_symlinks_regressions {
   #[tokio::test]
   async fn attaching_multiple_aliases_for_modified_file_notifies_each_alias_once() {
     let temp = tempfile::tempdir().expect("create tempdir");
-    let root = temp.path().canonicalize().expect("canonicalize tempdir");
+    let root = temp
+      .path()
+      .canonicalize()
+      .expect("canonicalize tempdir")
+      .assert_utf8();
     let package = root.join("package");
     fs::create_dir(&package).expect("create package");
     let real_file = package.join("index.js");

@@ -1,12 +1,16 @@
 use std::fs;
 
-use rspack_paths::InternedPath;
+use rspack_paths::{AssertUtf8, InternedPath};
 use rspack_watcher::testing::LinkResolver;
 
 #[test]
 fn treats_path_below_regular_file_as_no_link() {
   let temp = tempfile::tempdir().expect("create tempdir");
-  let root = temp.path().canonicalize().expect("canonicalize tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
   let a_file = root.join("a-file");
   fs::write(&a_file, "file").expect("write regular file");
 
@@ -17,9 +21,9 @@ fn treats_path_below_regular_file_as_no_link() {
 
 #[cfg(unix)]
 mod unix_link_resolver_tests {
-  use std::{fs, os::unix::fs::symlink, path::Path};
+  use std::{fs, os::unix::fs::symlink};
 
-  use rspack_paths::InternedPath;
+  use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
   use rspack_util::fx_hash::FxHashSet;
   use rspack_watcher::testing::LinkResolver;
 
@@ -35,13 +39,23 @@ mod unix_link_resolver_tests {
   }
 
   fn canonical(path: &Path) -> InternedPath {
-    InternedPath::from(path.canonicalize().expect("canonicalize path"))
+    InternedPath::from(
+      path
+        .as_std_path()
+        .canonicalize()
+        .expect("canonicalize path")
+        .assert_utf8(),
+    )
   }
 
   #[test]
   fn resolves_parent_dir_after_symlink_on_unix() {
     let temp = tempfile::tempdir().expect("create tempdir");
-    let root = temp.path().canonicalize().expect("canonicalize tempdir");
+    let root = temp
+      .path()
+      .canonicalize()
+      .expect("canonicalize tempdir")
+      .assert_utf8();
     fs::create_dir_all(root.join("real/deep")).expect("create real/deep");
     fs::create_dir_all(root.join("w")).expect("create w");
 
@@ -76,7 +90,11 @@ mod unix_link_resolver_tests {
   #[test]
   fn stops_at_symlink_loop_without_duplicates() {
     let temp = tempfile::tempdir().expect("create tempdir");
-    let root = temp.path().canonicalize().expect("canonicalize tempdir");
+    let root = temp
+      .path()
+      .canonicalize()
+      .expect("canonicalize tempdir")
+      .assert_utf8();
     let loop_a = root.join("loop-a");
     let loop_b = root.join("loop-b");
     symlink("loop-b", &loop_a).expect("symlink loop-a");
@@ -91,7 +109,11 @@ mod unix_link_resolver_tests {
   #[test]
   fn keeps_loop_entry_for_path_below_symlink_loop() {
     let temp = tempfile::tempdir().expect("create tempdir");
-    let root = temp.path().canonicalize().expect("canonicalize tempdir");
+    let root = temp
+      .path()
+      .canonicalize()
+      .expect("canonicalize tempdir")
+      .assert_utf8();
     let loop_a = root.join("loop-a");
     let loop_b = root.join("loop-b");
     symlink("loop-b", &loop_a).expect("symlink loop-a");
@@ -120,7 +142,11 @@ mod unix_link_resolver_tests {
   #[test]
   fn does_not_cache_incomplete_results_inside_symlink_loop() {
     let temp = tempfile::tempdir().expect("create tempdir");
-    let root = temp.path().canonicalize().expect("canonicalize tempdir");
+    let root = temp
+      .path()
+      .canonicalize()
+      .expect("canonicalize tempdir")
+      .assert_utf8();
     let cyc_a = root.join("cyc-a");
     let cyc_b = root.join("cyc-b");
     let cyc_c = root.join("cyc-c");
@@ -143,7 +169,11 @@ mod unix_link_resolver_tests {
   #[test]
   fn resolves_two_hop_and_dangling_symlink_chains() {
     let temp = tempfile::tempdir().expect("create tempdir");
-    let root = temp.path().canonicalize().expect("canonicalize tempdir");
+    let root = temp
+      .path()
+      .canonicalize()
+      .expect("canonicalize tempdir")
+      .assert_utf8();
     fs::create_dir_all(root.join("src")).expect("create src");
     fs::create_dir_all(root.join("vendor/pkg_v1")).expect("create vendor/pkg_v1");
     fs::create_dir_all(root.join("store")).expect("create store");

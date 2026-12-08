@@ -1,16 +1,18 @@
 #![cfg(feature = "yarn_pnp")]
 
-use std::{fs, path::Path};
+use std::fs;
 
 use cow_utils::CowUtils;
-use rspack_resolver::{ResolveOptions, Resolver};
+use rspack_paths::AssertUtf8;
+use rspack_resolver::{ResolveOptions, Resolver, Utf8Path as Path};
 
 #[tokio::test]
 async fn resolve_pnp_dependency_from_global_cache_after_clear_cache() {
   let fixture = dunce::canonicalize(
     Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/pnp-global-cache-rebuild"),
   )
-  .unwrap();
+  .unwrap()
+  .assert_utf8();
   let resolver = Resolver::new(ResolveOptions {
     extensions: vec![".js".into()],
     enable_pnp: true,
@@ -44,7 +46,7 @@ async fn resolve_pnp_dependency_from_global_cache_after_clear_cache() {
 async fn reload_pnp_manifest_after_clear_cache() {
   let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/pnp-global-cache-rebuild");
   let temp = tempfile::tempdir().unwrap();
-  let root = dunce::canonicalize(temp.path()).unwrap();
+  let root = dunce::canonicalize(temp.path()).unwrap().assert_utf8();
   let project = root.join("project");
   let cache = root.join("cache");
   fs::create_dir(&project).unwrap();

@@ -48,6 +48,12 @@ pub fn begin_time_info_snapshot(
   move || watcher.state.collect_time_info_entries()
 }
 
+pub struct AnalyzedEvents {
+  pub dependencies: Vec<(InternedPath, FsEventKind)>,
+  pub raw: Vec<(InternedPath, FsEventKind)>,
+  pub context_removal: Option<InternedPath>,
+}
+
 pub struct DirectoryAnalyzer {
   state: Arc<SubscriptionState>,
   trigger: Arc<Trigger>,
@@ -225,15 +231,26 @@ impl DirectoryAnalyzer {
   }
 
   pub async fn next_events(&mut self) -> Vec<(InternedPath, FsEventKind)> {
-    self
+    self.next_event_batch().await.dependencies
+  }
+
+  pub async fn next_event_batch(&mut self) -> AnalyzedEvents {
+    let events = self
       .events
       .recv()
       .await
-      .expect("event processor should remain active")
-      .dependencies
-      .into_iter()
-      .map(|event| (event.path, event.kind))
-      .collect()
+      .expect("event processor should remain active");
+    let into_pair = |event: crate::FsEvent| (event.path, event.kind);
+    AnalyzedEvents {
+      dependencies: events.dependencies.into_iter().map(into_pair).collect(),
+      raw: events
+        .raw
+        .into_iter()
+        .chain(events.recovered)
+        .map(into_pair)
+        .collect(),
+      context_removal: events.context_removal,
+    }
   }
 }
 

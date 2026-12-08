@@ -10,29 +10,29 @@ use napi::{
     Array, FromNapiMutRef, FromNapiValue, JsObjectValue, Object, ToNapiValue, ValidateNapiValue,
   },
 };
-use rspack_core::{CompilerId, ModuleIdentifier, WeakBindingCell};
+use rspack_core::{CompilationAssets, CompilerId, FreezeLock, ModuleIdentifier, WeakBindingCell};
 use rspack_napi::unknown_to_json_value;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 
 use crate::{module::ModuleHandle, shared_properties::define_shared_properties, symbols};
 
 // Record<string, Source>
 #[napi]
 pub struct Assets {
-  i: WeakBindingCell<FxHashMap<String, rspack_core::CompilationAsset>>,
+  i: WeakBindingCell<FreezeLock<CompilationAssets>>,
 }
 
 impl Assets {
-  pub fn new(i: WeakBindingCell<FxHashMap<String, rspack_core::CompilationAsset>>) -> Self {
+  pub fn new(i: WeakBindingCell<FreezeLock<CompilationAssets>>) -> Self {
     Self { i }
   }
 
-  fn with_ref<T>(
-    &self,
-    f: impl FnOnce(&FxHashMap<String, rspack_core::CompilationAsset>) -> napi::Result<T>,
-  ) -> napi::Result<T> {
+  fn with_ref<T>(&self, f: impl FnOnce(&CompilationAssets) -> napi::Result<T>) -> napi::Result<T> {
     match self.i.upgrade() {
-      Some(reference) => f(reference.as_ref()),
+      Some(reference) => {
+        let assets = reference.as_ref().read();
+        f(&assets)
+      }
       None => Err(napi::Error::from_reason(
         "Unable to access assets. The assets has been dropped by Rust.".to_string(),
       )),
@@ -156,7 +156,7 @@ fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) ->
             .dependencies
             .file
             .iter()
-            .map(|dependency| env_ref.create_string(dependency.to_string_lossy().as_ref()))
+            .map(|dependency| env_ref.create_string(dependency.as_str()))
             .collect::<napi::Result<Vec<JsString>>>()
         });
         unsafe { ToNapiValue::to_napi_value(env.raw(), result) }
@@ -181,7 +181,7 @@ fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) ->
             .dependencies
             .context
             .iter()
-            .map(|dependency| env_ref.create_string(dependency.to_string_lossy().as_ref()))
+            .map(|dependency| env_ref.create_string(dependency.as_str()))
             .collect::<napi::Result<Vec<JsString>>>()
         });
         unsafe { ToNapiValue::to_napi_value(env.raw(), result) }
@@ -206,7 +206,7 @@ fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) ->
             .dependencies
             .missing
             .iter()
-            .map(|dependency| env_ref.create_string(dependency.to_string_lossy().as_ref()))
+            .map(|dependency| env_ref.create_string(dependency.as_str()))
             .collect::<napi::Result<Vec<JsString>>>()
         });
         unsafe { ToNapiValue::to_napi_value(env.raw(), result) }
@@ -231,7 +231,7 @@ fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) ->
             .dependencies
             .build
             .iter()
-            .map(|dependency| env_ref.create_string(dependency.to_string_lossy().as_ref()))
+            .map(|dependency| env_ref.create_string(dependency.as_str()))
             .collect::<napi::Result<Vec<JsString>>>()
         });
         unsafe { ToNapiValue::to_napi_value(env.raw(), result) }

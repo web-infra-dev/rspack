@@ -1,4 +1,6 @@
-use std::{fs, io, path::Path};
+use std::{fs, io};
+
+use camino::Utf8Path as Path;
 
 use crate::{InternedPath, ResolveOptions, Resolver};
 
@@ -16,13 +18,13 @@ fn symlink<P: AsRef<Path>, Q: AsRef<Path>>(
 ) -> io::Result<()> {
   #[cfg(target_family = "unix")]
   {
-    std::os::unix::fs::symlink(original, link)
+    std::os::unix::fs::symlink(original.as_ref(), link.as_ref())
   }
 
   #[cfg(target_family = "windows")]
   match file_type {
-    FileType::File => std::os::windows::fs::symlink_file(original, link),
-    FileType::Dir => std::os::windows::fs::symlink_dir(original, link),
+    FileType::File => std::os::windows::fs::symlink_file(original.as_ref(), link.as_ref()),
+    FileType::Dir => std::os::windows::fs::symlink_dir(original.as_ref(), link.as_ref()),
   }
 }
 
@@ -49,17 +51,17 @@ fn init(dirname: &Path, temp_path: &Path) -> io::Result<()> {
 fn create_symlinks(dirname: &Path, temp_path: &Path) -> io::Result<()> {
   fs::create_dir(temp_path).unwrap();
   symlink(
-    dirname.join("../lib/index.js").canonicalize().unwrap(),
+    dirname.join("../lib/index.js").canonicalize_utf8().unwrap(),
     temp_path.join("index.js"),
     FileType::File,
   )?;
   symlink(
-    dirname.join("../lib").canonicalize().unwrap(),
+    dirname.join("../lib").canonicalize_utf8().unwrap(),
     temp_path.join("lib"),
     FileType::Dir,
   )?;
   symlink(
-    dirname.join("..").canonicalize().unwrap(),
+    dirname.join("..").canonicalize_utf8().unwrap(),
     temp_path.join("this"),
     FileType::Dir,
   )?;
@@ -170,7 +172,7 @@ async fn dotdot_in_unnormalized_input() {
 
   let specifier = root.join("test/../lib/index.js");
   let resolution = resolver
-    .resolve(root.join("test"), specifier.to_str().unwrap())
+    .resolve(root.join("test"), specifier.as_str())
     .await
     .map(|r| r.full_path());
   assert_eq!(resolution, expected, "absolute specifier containing `..`");

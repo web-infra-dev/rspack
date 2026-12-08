@@ -1,11 +1,10 @@
 use std::{
   fs,
-  path::Path,
   sync::{Arc, Mutex},
   time::{Duration, SystemTime},
 };
 
-use rspack_paths::InternedPath;
+use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
 use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsEventKind, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
@@ -102,7 +101,11 @@ fn set_modified(path: &Path, mtime: SystemTime) {
 async fn nested_context_removal_with_inner_file_or_missing_never_emits_dir_remove() {
   for (follow_symlinks, watch_as_missing) in [(true, false), (true, true), (false, false)] {
     let temp = tempfile::tempdir().expect("create tempdir");
-    let root = temp.path().canonicalize().expect("canonicalize tempdir");
+    let root = temp
+      .path()
+      .canonicalize()
+      .expect("canonicalize tempdir")
+      .assert_utf8();
     let src = root.join("src");
     let child = src.join("child");
     let inside = child.join("inside.js");
@@ -124,9 +127,9 @@ async fn nested_context_removal_with_inner_file_or_missing_never_emits_dir_remov
     let src_p = InternedPath::from(src.clone());
     let child_p = InternedPath::from(child.clone());
     let inside_p = InternedPath::from(inside.clone());
-    let src_str = src.to_string_lossy().into_owned();
-    let child_str = child.to_string_lossy().into_owned();
-    let inside_str = inside.to_string_lossy().into_owned();
+    let src_str = src.as_str().to_owned();
+    let child_str = child.as_str().to_owned();
+    let inside_str = inside.as_str().to_owned();
 
     let (handlers, mut rx, raw_events) = Handlers::pair();
     let files = if watch_as_missing {

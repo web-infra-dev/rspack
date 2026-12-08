@@ -63,7 +63,7 @@ pub(crate) async fn process_watch_event(
 
   let explicit_remove = kind == FsEventKind::Remove && !matches!(origin, EventOrigin::Disk { .. });
   let initial_missing = explicit_remove && matches!(origin, EventOrigin::Scan);
-  let lstat = std::fs::symlink_metadata(os_dir_path(path)).ok();
+  let lstat = std::fs::symlink_metadata(os_dir_path(path).as_ref()).ok();
   let exists = lstat.is_some();
   let dangling_explicit_dir = initial_missing
     && lstat
@@ -179,7 +179,7 @@ pub(crate) async fn process_watch_event(
           continue;
         }
         manager.absent_dws.remove(&dir);
-        let dir_lstat = std::fs::symlink_metadata(os_dir_path(&dir)).ok();
+        let dir_lstat = std::fs::symlink_metadata(os_dir_path(&dir).as_ref()).ok();
         let dir_is_symlink = dir_lstat
           .as_ref()
           .is_some_and(|meta| meta.file_type().is_symlink());

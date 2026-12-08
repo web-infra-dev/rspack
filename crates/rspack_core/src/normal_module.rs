@@ -27,17 +27,17 @@ use tracing::{Instrument, info_span};
 use crate::{
   BoxLoader, BoxModule, BuildContext, ChunkGraph, CodeGenerationResultBuilder, Compilation,
   ConnectionState, Context, DependenciesBlock, DependenciesBlockData, FactoryMetaStore,
-  GenerateContext, GeneratorOptions, ImportPhase, LibIdentOptions, Module, ModuleBuildResult,
-  ModuleBuildResultState, ModuleCodeGenerationContext, ModuleGraph, ModuleGraphCacheArtifact,
-  ModuleIdentifier, ModuleLayer, ModuleOptions, ModuleRuleEffectIndices, ModuleType,
-  NeedBuildContext, OptimizationBailoutItem, OutputOptions, ParseContext, ParseResult,
-  ParserAndGenerator, ParserOptions, Resolve, RspackLoaderRunnerPlugin, RunnerContext,
-  RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, SnapshotValidationResult, SourceType,
-  ValueCacheVersions, contextify, contextify_source_map, contextify_source_url,
+  GenerateContext, GeneratorOptions, ImportPhase, LibIdentOptions, Module, ModuleBuildResultState,
+  ModuleCodeGenerationContext, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier,
+  ModuleLayer, ModuleOptions, ModuleRuleEffectIndices, ModuleType, NeedBuildContext,
+  OptimizationBailoutItem, OutputOptions, ParseContext, ParseResult, ParserAndGenerator,
+  ParserOptions, Resolve, RspackLoaderRunnerPlugin, RunnerContext, RuntimeGlobals, RuntimeSpec,
+  SideEffectsStateArtifact, SnapshotValidationResult, SourceType, ValueCacheVersions, contextify,
+  contextify_source_map, contextify_source_url,
   diagnostics::ModuleBuildError,
   get_context, impl_module_state, module_analyzed_side_effect_free,
   module_declared_side_effect_free, module_update_hash,
-  new_cache::{FileSystemInfo, Snapshot},
+  new_cache::FileSystemInfo,
   utils::{SourceSizeCache, SourceSizeCacheSerde},
 };
 
@@ -268,7 +268,7 @@ impl NormalModule {
       std::hash::Hash::hash(s, &mut hasher);
     }
     "meta".hash(&mut hasher);
-    build_result.build_meta.read().hash(&mut hasher);
+    build_result.build_meta.hash(&mut hasher);
     hasher.digest(&output_options.hash_digest)
   }
 
@@ -302,29 +302,6 @@ impl NormalModule {
       .asset_filename_override
       .write()
       .expect("asset filename lock poisoned") = Some(filename);
-  }
-
-  async fn create_cache_snapshot(
-    build_result: &ModuleBuildResult,
-    file_system_info: &FileSystemInfo,
-    build_start_time: u64,
-  ) -> Result<Option<Snapshot>> {
-    let build_info = build_result.build_info();
-    if !build_info.cacheable || build_result.error.is_some() {
-      return Ok(None);
-    }
-
-    Ok(Some(
-      file_system_info
-        .create_snapshot(
-          Some(build_start_time),
-          &build_info.dependencies.file,
-          &build_info.dependencies.context,
-          &build_info.dependencies.missing,
-          file_system_info.module_strategy(),
-        )
-        .await?,
-    ))
   }
 }
 
@@ -387,7 +364,7 @@ impl Module for NormalModule {
       return Ok(true);
     }
 
-    let Some(snapshot) = &build_info.snapshot else {
+    let Some(snapshot) = build_info.snapshot.get() else {
       return Ok(true);
     };
 
@@ -412,12 +389,21 @@ impl Module for NormalModule {
     file_system_info: &FileSystemInfo,
     build_start_time: u64,
   ) -> Result<()> {
-    let Some(build_result) = self.build_result.built() else {
+    let build_result = self.build_result.get();
+    let build_info = build_result.build_info();
+    if !build_info.cacheable || build_result.error.is_some() {
       return Ok(());
-    };
-    let snapshot =
-      Self::create_cache_snapshot(build_result, file_system_info, build_start_time).await?;
-    build_result.set_cache_snapshot(snapshot);
+    }
+    let snapshot = file_system_info
+      .create_snapshot(
+        Some(build_start_time),
+        &build_info.dependencies.file,
+        &build_info.dependencies.context,
+        &build_info.dependencies.missing,
+        file_system_info.module_strategy(),
+      )
+      .await?;
+    let _ = build_info.snapshot.set(snapshot);
     Ok(())
   }
 
@@ -444,7 +430,7 @@ impl Module for NormalModule {
       // so does webpack
       build_result.parsed = true;
       let build_info = build_result.build_info_mut();
-      build_info.snapshot = None;
+      build_info.snapshot = Default::default();
       build_info.optimization_bailouts.clear();
     }
 
@@ -591,8 +577,8 @@ impl Module for NormalModule {
         value_cache_versions: &build_context.value_cache_versions,
         additional_data: loader_result.additional_data,
         factory_meta: factory_meta.as_deref(),
-        build_info: build_result.build_info.get_mut(),
-        build_meta: build_result.build_meta.get_mut(),
+        build_info: &mut build_result.build_info,
+        build_meta: &mut build_result.build_meta,
         parse_meta: loader_result.parse_meta,
         runtime_template: &build_context.runtime_template,
       })

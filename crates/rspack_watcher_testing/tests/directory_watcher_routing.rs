@@ -1,11 +1,10 @@
 use std::{
   fs,
-  path::{Path, PathBuf},
   sync::{Arc, Mutex},
   time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use rspack_paths::InternedPath;
+use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path, Utf8PathBuf as PathBuf};
 use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsEventKind, FsWatcher, TimeInfoEntry, testing::*,
@@ -64,7 +63,7 @@ fn intern(path: impl AsRef<Path>) -> InternedPath {
 }
 
 fn with_trailing_slash(path: &Path) -> PathBuf {
-  PathBuf::from(format!("{}/", path.display()))
+  PathBuf::from(format!("{path}/"))
 }
 
 fn write_file_with_mtime(path: &Path, mtime: SystemTime) {
@@ -181,7 +180,11 @@ fn directory_watcher_time_records_and_removed_times_cap() {
 async fn directory_watcher_routing_and_missing_directories() {
   let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
   let tmp = tempfile::tempdir().expect("tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
   let watcher = FsWatcher::new(Default::default(), Default::default());
   let recorder = EventRecorder::default();
 
@@ -455,7 +458,11 @@ async fn directory_watcher_routing_and_missing_directories() {
 async fn missing_directory_discovered_by_context_scan_survives_parent_unwatch() {
   let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
   let tmp = tempfile::tempdir().expect("tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
   let watched = root.join("watched");
   let sub = watched.join("sub");
   let gen_dir = sub.join("gen");
@@ -502,7 +509,11 @@ async fn missing_directory_discovered_by_context_scan_survives_parent_unwatch() 
 #[tokio::test]
 async fn removing_ancestor_after_parent_unwatch_clears_missing_directory_baseline() {
   let tmp = tempfile::tempdir().expect("tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
   let out = root.join("out");
   let gen_dir = out.join("gen");
   fs::create_dir_all(&gen_dir).expect("create out/gen");
@@ -554,7 +565,11 @@ async fn removing_ancestor_after_parent_unwatch_clears_missing_directory_baselin
 #[tokio::test]
 async fn deleting_parent_marks_nested_trailing_slash_context_absent_and_recovers() {
   let tmp = tempfile::tempdir().expect("tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
   let outer = root.join("outer");
   let inner = outer.join("mid").join("inner");
   let inner_slash = with_trailing_slash(&inner);
@@ -616,7 +631,11 @@ async fn deleting_parent_marks_nested_trailing_slash_context_absent_and_recovers
 async fn withdrawing_absent_contexts_with_retained_siblings_keeps_retained_active_and_cleans_index()
 {
   let tmp = tempfile::tempdir().expect("tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
   let optional: Vec<_> = (0..128)
     .map(|index| root.join(format!("optional-{index}")))
     .collect();

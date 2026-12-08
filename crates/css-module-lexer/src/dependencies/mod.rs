@@ -212,7 +212,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         continue;
       }
       let is_trivia = matches!(token.kind, TokenKind::Comment | TokenKind::BadComment);
-      // The `!important` suffix isn't an animation or view-transition name candidate.
+      // The `!important` suffix isn't a local identifier candidate.
       let is_important = if token.kind.is_trivia() {
         false
       } else {
@@ -300,15 +300,8 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           );
         }
         TokenKind::Delim
-          if matches!(
-            self.scan_context,
-            ScanContext::SpecialValue(
-              PropertyKind::Animation
-                | PropertyKind::ViewTransitionName
-                | PropertyKind::ViewTransitionGroup
-                | PropertyKind::ViewTransitionClass
-            )
-          ) && self.balanced.is_empty()
+          if matches!(self.scan_context, ScanContext::SpecialValue(_))
+            && self.balanced.is_empty()
             && stream.byte_at(token.range.start) == Some(b'!') =>
         {
           self.declaration.important_pending = true;
@@ -617,8 +610,11 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   ) {
     // An animation name may be any top-level identifier, so the raw
     // scanner usually stops immediately. Continue tokenizing directly.
-    // View-transition names also need to preserve the `!important` delimiter.
-    if property == PropertyKind::Animation || property.is_view_transition() {
+    // View-transition names and `!important` also skip fast-forwarding.
+    if self.declaration.important_pending
+      || property == PropertyKind::Animation
+      || property.is_view_transition()
+    {
       return;
     }
     let track_local_functions = self.is_active_local_mode();

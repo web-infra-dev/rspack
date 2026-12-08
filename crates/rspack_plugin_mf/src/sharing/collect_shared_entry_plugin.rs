@@ -1,8 +1,6 @@
-use std::{
-  path::{Path, PathBuf},
-  sync::Arc,
-};
+use std::sync::Arc;
 
+use camino::{Utf8Path as Path, Utf8PathBuf as PathBuf};
 use regex::Regex;
 use rspack_core::{
   Compilation, CompilationAsset, CompilerFinishMake, DependenciesBlock, Plugin,
@@ -57,20 +55,17 @@ impl CollectSharedEntryPlugin {
 
     // 2) Fallback: read version from the deepest node_modules/<pkg>/package.json
     let path = Path::new(request);
-    let comps: Vec<String> = path
-      .components()
-      .map(|c| c.as_os_str().to_string_lossy().to_string())
-      .collect();
-    if let Some(idx) = comps.iter().rposition(|c| c == "node_modules") {
+    let comps: Vec<&str> = path.components().map(|c| c.as_str()).collect();
+    if let Some(idx) = comps.iter().rposition(|c| *c == "node_modules") {
       let mut pkg_parts: Vec<&str> = Vec::new();
       if let Some(next) = comps.get(idx + 1) {
         if next.starts_with('@') {
           if let Some(next2) = comps.get(idx + 2) {
-            pkg_parts.push(next.as_str());
-            pkg_parts.push(next2.as_str());
+            pkg_parts.push(next);
+            pkg_parts.push(next2);
           }
         } else {
-          pkg_parts.push(next.as_str());
+          pkg_parts.push(next);
         }
       }
       if !pkg_parts.is_empty() {

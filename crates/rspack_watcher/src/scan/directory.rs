@@ -1,10 +1,9 @@
 use std::{
-  path::PathBuf,
   sync::Arc,
   time::{Duration, SystemTime},
 };
 
-use rspack_paths::{InternedPath, InternedPathSet};
+use rspack_paths::{InternedPath, InternedPathSet, Utf8PathBuf as PathBuf};
 
 use super::{
   ScannedEvent,

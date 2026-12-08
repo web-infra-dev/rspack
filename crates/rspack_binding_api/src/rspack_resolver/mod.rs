@@ -3,16 +3,14 @@
 //! This module is generally copied from https://github.com/rstackjs/rspack-resolver/blob/main/napi/src/lib.rs
 mod options;
 
-use std::{
-  path::{Path, PathBuf},
-  sync::Arc,
-};
+use std::sync::Arc;
 
 use napi::{
   Env,
   bindgen_prelude::{Either, PromiseRaw},
 };
 use napi_derive::napi;
+use rspack_paths::{Utf8Path as Path, Utf8PathBuf as PathBuf};
 use rspack_resolver::{ResolveOptions, Resolver};
 
 use self::options::{AliasRawValue, NapiResolveOptions, StrOrStrList};
@@ -28,7 +26,7 @@ pub struct ResolveResult {
 async fn resolve(resolver: &Resolver, path: &Path, request: &str) -> ResolveResult {
   match resolver.resolve(path, request).await {
     Ok(resolution) => ResolveResult {
-      path: Some(resolution.full_path().to_string_lossy().to_string()),
+      path: Some(resolution.full_path().into_string()),
       error: None,
       module_type: resolution
         .package_json()

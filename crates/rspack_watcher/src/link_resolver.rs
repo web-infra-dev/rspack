@@ -1,9 +1,9 @@
-use std::{
-  path::{Component, Path, PathBuf},
-  sync::Arc,
-};
+use std::sync::Arc;
 
-use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
+use rspack_paths::{
+  AssertUtf8, InternedPath, InternedPathMap, InternedPathSet, Utf8Component as Component,
+  Utf8Path as Path, Utf8PathBuf as PathBuf,
+};
 
 use crate::watcher_manager::{normalize_dir_path, os_dir_path};
 
@@ -60,9 +60,9 @@ impl LinkResolver {
       norm.clone()
     };
 
-    match std::fs::read_link(os_dir_path(&real_file)) {
+    match std::fs::read_link(os_dir_path(&real_file).as_ref()) {
       Ok(link_content) => {
-        let link_content = strip_windows_verbatim(link_content);
+        let link_content = strip_windows_verbatim(link_content.assert_utf8());
         let (target, link_hops) = self.resolve_link_target(&parent_resolved[0], &link_content);
 
         let mut merged = Vec::with_capacity(2 + link_hops.len() + parent_resolved.len());
@@ -86,7 +86,7 @@ impl LinkResolver {
         // When parent resolution stopped at a symlink (e.g. a loop entry),
         // `parent_resolved[0]` is itself a link that contributes to this path.
         let loop_entry = &parent_resolved[0];
-        if self.loop_cuts > 0 && std::fs::read_link(os_dir_path(loop_entry)).is_ok() {
+        if self.loop_cuts > 0 && std::fs::read_link(os_dir_path(loop_entry).as_ref()).is_ok() {
           push_unique(&mut merged, loop_entry.clone());
         }
         for hop in parent_resolved.iter().skip(1) {
@@ -112,7 +112,7 @@ impl LinkResolver {
     for comp in link_content.components() {
       match comp {
         Component::Prefix(prefix) => {
-          let buf = PathBuf::from(prefix.as_os_str());
+          let buf = PathBuf::from(prefix.as_str());
           prefix_root = Some(buf.clone());
           current = normalize_dir_path(&InternedPath::from(buf));
         }
@@ -120,11 +120,11 @@ impl LinkResolver {
           let mut root = prefix_root.take().unwrap_or_else(|| {
             let mut base_prefix = PathBuf::new();
             if let Some(Component::Prefix(p)) = base.as_path().components().next() {
-              base_prefix.push(p.as_os_str());
+              base_prefix.push(p.as_str());
             }
             base_prefix
           });
-          root.push(Component::RootDir.as_os_str());
+          root.push(Component::RootDir.as_str());
           current = normalize_dir_path(&InternedPath::from(root));
         }
         Component::CurDir => {}
@@ -210,7 +210,7 @@ fn push_unique(out: &mut Vec<InternedPath>, path: InternedPath) {
 fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
   #[cfg(windows)]
   {
-    let raw = path.to_string_lossy();
+    let raw = path.as_str();
     if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
       return PathBuf::from(format!(r"\\{unc}"));
     }

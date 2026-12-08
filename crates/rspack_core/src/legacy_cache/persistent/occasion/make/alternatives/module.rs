@@ -25,9 +25,8 @@ impl TempModule {
       build_info: BuildInfo {
         dependencies: m.build_info().dependencies.clone(),
         ..Default::default()
-      }
-      .into(),
-      build_meta: m.build_result().freeze_build_meta().clone().into(),
+      },
+      build_meta: m.build_result().build_meta,
       dependencies_block: DependenciesBlockData::new(
         m.get_dependency_ids()
           .map(|id| BoxDependency::new(super::TempDependency::new(*id))),
@@ -35,7 +34,7 @@ impl TempModule {
       ),
       ..Default::default()
     };
-    build_result.freeze_build_info();
+    build_result.freeze_build_assets();
     let module = Self {
       id: m.identifier(),
       build_result: ModuleBuildResultState::new(build_result),

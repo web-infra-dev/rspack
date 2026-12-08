@@ -3,11 +3,12 @@
 //! The filesystem accuracy is process-wide and only narrows, so this test runs
 //! in its own binary: nothing has narrowed it before it starts.
 
+use rspack_paths::Utf8Path as Path;
 use rspack_watcher::{FsWatcher, FsWatcherOptions, TimeInfoEntry};
 
 mod helpers;
 
-fn set_modified(path: &std::path::Path, when: std::time::SystemTime) -> std::io::Result<()> {
+fn set_modified(path: &Path, when: std::time::SystemTime) -> std::io::Result<()> {
   let mut options = std::fs::File::options();
   #[cfg(windows)]
   {
@@ -56,7 +57,7 @@ fn a_recorded_accuracy_narrows_with_the_filesystem_accuracy() {
   std::fs::create_dir_all(helper.join("ctx")).unwrap();
   helper.file("ctx/coarse");
   for name in ["ctx/coarse", "ctx"] {
-    set_modified(helper.join(name).as_std_path(), round).unwrap();
+    set_modified(&helper.join(name), round).unwrap();
   }
 
   let _rx = helper.watch(
@@ -78,7 +79,7 @@ fn a_recorded_accuracy_narrows_with_the_filesystem_accuracy() {
   std::fs::create_dir_all(helper.join("ctx2")).unwrap();
   helper.file("ctx2/fine");
   set_modified(
-    helper.join("ctx2/fine").as_std_path(),
+    &helper.join("ctx2/fine"),
     round + std::time::Duration::from_millis(1),
   )
   .unwrap();

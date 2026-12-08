@@ -151,7 +151,7 @@ impl CodeGenerationDataItem for CodeGenerationDataUnusedLocalIdent {}
 #[async_trait::async_trait]
 impl ParserAndGenerator for CssParserAndGenerator {
   fn source_types(&self, module: &dyn Module, module_graph: &ModuleGraph) -> &[SourceType] {
-    let export_type = self.effective_export_type(&module.build_info());
+    let export_type = self.effective_export_type(module.build_info());
     if matches!(
       export_type,
       Some(CssExportType::Style | CssExportType::CssStyleSheet | CssExportType::Text)
@@ -300,7 +300,7 @@ impl ParserAndGenerator for CssParserAndGenerator {
     }
 
     let build_info = module.build_info();
-    let export_type = self.effective_export_type(&build_info);
+    let export_type = self.effective_export_type(build_info);
     if !self.exports_only && export_type.is_none() {
       return Some("CSS module is not configured with exportsOnly or exportType".into());
     }
@@ -335,7 +335,7 @@ impl ParserAndGenerator for CssParserAndGenerator {
     self.exports_only.hash(&mut hasher);
     self.runtime_public_path.hash(&mut hasher);
     self
-      .effective_export_type(&module.build_info())
+      .effective_export_type(module.build_info())
       .hash(&mut hasher);
     hash::hash_css_modules(module, compilation, &mut hasher);
     Ok(hasher.digest(&compilation.options.output.hash_digest))

@@ -3,13 +3,13 @@ mod unix_top_level_follow_symlinks {
   use std::{
     fs,
     os::unix::fs::symlink,
-    path::{MAIN_SEPARATOR, Path, PathBuf},
+    path::MAIN_SEPARATOR,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime},
   };
 
   use notify::RecursiveMode;
-  use rspack_paths::InternedPath;
+  use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path, Utf8PathBuf as PathBuf};
   use rspack_util::fx_hash::FxHashSet;
   use rspack_watcher::{
     EventAggregateHandler, EventHandler, FsEventKind, FsWatcher, FsWatcherIgnored,
@@ -198,7 +198,7 @@ mod unix_top_level_follow_symlinks {
   }
 
   fn to_str(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
+    path.as_str().to_owned()
   }
 
   fn find_time_info<'a>(entries: &'a TimeInfoEntries, key: &str) -> Option<&'a TimeInfoEntry> {
@@ -228,7 +228,11 @@ mod unix_top_level_follow_symlinks {
 
   fn setup_fixture() -> (tempfile::TempDir, PathBuf) {
     let temp = tempfile::tempdir().expect("create tempdir");
-    let root = temp.path().canonicalize().expect("canonicalize tempdir");
+    let root = temp
+      .path()
+      .canonicalize()
+      .expect("canonicalize tempdir")
+      .assert_utf8();
     (temp, root)
   }
 
@@ -284,7 +288,7 @@ mod unix_top_level_follow_symlinks {
       );
     }
     assert!(
-      find_time_info(&file_ti, logical1.to_string_lossy().as_ref()).is_none(),
+      find_time_info(&file_ti, logical1.as_str()).is_none(),
       "logical symlink path must not appear in fileTimestamps: {file_ti:?}"
     );
 
@@ -500,7 +504,7 @@ mod unix_top_level_follow_symlinks {
     symlink(&real, &link1).expect("symlink link1");
     symlink(&real, &link2).expect("symlink link2");
 
-    let link2_trailing = PathBuf::from(format!("{}{}", link2.display(), MAIN_SEPARATOR));
+    let link2_trailing = PathBuf::from(format!("{link2}{MAIN_SEPARATOR}"));
     let dir1 = InternedPath::from(link1.clone());
     let dir2 = InternedPath::from(link2_trailing.clone());
     let dir1_str = to_str(dir1.as_path());
@@ -723,7 +727,11 @@ mod unix_top_level_follow_symlinks {
     let context = root.join("context");
     symlink("via/../views", &context).expect("symlink context");
     assert_eq!(
-      context.canonicalize().expect("canonicalize context"),
+      context
+        .as_std_path()
+        .canonicalize()
+        .expect("canonicalize context")
+        .assert_utf8(),
       root.join("real/views")
     );
 

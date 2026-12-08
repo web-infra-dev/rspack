@@ -326,52 +326,47 @@ impl ModuleHandle {
     ))
   }
 
+  fn with_compiler_compilation<R>(
+    compiler_id: CompilerId,
+    f: impl FnOnce(&Compilation) -> R,
+  ) -> Option<R> {
+    let compiler_reference = COMPILER_REFERENCES.with(|ref_cell| {
+      let references = ref_cell.borrow();
+      references.get(&compiler_id).cloned()
+    });
+    let this = compiler_reference
+      .as_ref()
+      .and_then(|compiler_reference| compiler_reference.get())?;
+    Some(f(&this.compiler.compilation))
+  }
+
   pub(crate) fn with_module_by_id<R>(
     compiler_id: CompilerId,
     identifier: &ModuleIdentifier,
     f: impl FnOnce(&Compilation, &dyn rspack_core::Module) -> napi::Result<R>,
   ) -> napi::Result<R> {
-    let compiler_reference = COMPILER_REFERENCES.with(|ref_cell| {
-      let references = ref_cell.borrow();
-      references.get(&compiler_id).cloned()
-    });
-
-    let Some(this) = compiler_reference
-      .as_ref()
-      .and_then(|compiler_reference| compiler_reference.get())
-    else {
+    let Some(result) = Self::with_compiler_compilation(compiler_id, |compilation| {
+      if let Some(module) = compilation.module_by_identifier(identifier) {
+        f(compilation, module.as_ref())
+      } else {
+        Err(napi::Error::from_reason(format!(
+          "Unable to access module with id = {identifier} now. The module have been removed on the Rust side."
+        )))
+      }
+    }) else {
       return Err(napi::Error::from_reason(format!(
         "Unable to access module with id = {identifier} now. The Compiler has been garbage collected by JavaScript."
       )));
     };
-
-    let compilation = &this.compiler.compilation;
-    if let Some(module) = compilation.module_by_identifier(identifier) {
-      f(compilation, module.as_ref())
-    } else {
-      Err(napi::Error::from_reason(format!(
-        "Unable to access module with id = {identifier} now. The module have been removed on the Rust side."
-      )))
-    }
+    result
   }
 
   pub(crate) fn with_compilation<R>(
     &self,
     f: impl FnOnce(&Compilation) -> napi::Result<R>,
   ) -> napi::Result<R> {
-    let compiler_reference = COMPILER_REFERENCES.with(|ref_cell| {
-      let references = ref_cell.borrow();
-      references.get(&self.compiler_id).cloned()
-    });
-
-    let Some(this) = compiler_reference
-      .as_ref()
-      .and_then(|compiler_reference| compiler_reference.get())
-    else {
-      return Err(self.compiler_garbage_collected_error());
-    };
-
-    f(&this.compiler.compilation)
+    Self::with_compiler_compilation(self.compiler_id, f)
+      .unwrap_or_else(|| Err(self.compiler_garbage_collected_error()))
   }
 
   pub(crate) fn with_ref<R>(
@@ -555,7 +550,8 @@ impl ModuleHandle {
 
     let source = source.try_into()?;
     self.with_mut(|module| {
-      module.build_result_mut().build_info_mut().assets.insert(
+      let assets = module.build_result_mut().build_info_mut().assets.get_mut();
+      assets.insert(
         filename,
         rspack_core::CompilationAsset {
           source: Some(source),

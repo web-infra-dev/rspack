@@ -1,9 +1,9 @@
 use std::{
   fmt,
-  path::Path,
   sync::{Arc, LazyLock},
 };
 
+use camino::Utf8Path as Path;
 use regex::Regex;
 use rspack_core::{
   BoxDependency, BoxModule, Compilation, CompilationParams, CompilerCompilation,
@@ -122,7 +122,7 @@ impl ProvideSharedPlugin {
       let rel = entry_dir.strip_prefix(dir).ok()?;
       let rel_posix: String = rel
         .components()
-        .map(|c| c.as_os_str().to_string_lossy())
+        .map(|c| c.as_str())
         .collect::<Vec<_>>()
         .join("/");
       let expected_key = format!("{parent_name}/{rel_posix}");
@@ -166,7 +166,7 @@ impl ProvideSharedPlugin {
             title.to_string(),
             format!(
               "{error_header} No version in description file (usually package.json). Add version to description file {}, or manually specify version in shared config. shared module {key} -> {resource}",
-              description.path().display()
+              description.path()
             ),
           ));
           ProvideVersion::False

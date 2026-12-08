@@ -199,7 +199,7 @@ impl WatcherManager {
         return false;
       }
       let os_path = os_dir_path(&current);
-      let Ok(meta) = std::fs::symlink_metadata(&os_path) else {
+      let Ok(meta) = std::fs::symlink_metadata(&*os_path) else {
         return false;
       };
       let is_dir = if meta.file_type().is_symlink() {
@@ -268,7 +268,7 @@ impl WatcherManager {
       if self.demote_to_ancestor(&norm, has_parent_context).await {
         return None;
       }
-      if std::fs::symlink_metadata(os_dir_path(&norm)).is_err() {
+      if std::fs::symlink_metadata(os_dir_path(&norm).as_ref()).is_err() {
         self.handle_directory_removed(&norm);
         return None;
       }
