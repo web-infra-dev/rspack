@@ -1,11 +1,11 @@
 const { container, DefinePlugin } = require('@rspack/core');
 
 const pairs = [
-  ['new-host', 'layered', 'old'],
-  ['new-remote', 'old', 'layered'],
+  ['layered-host', 'layered', 'unlayered'],
+  ['layered-remote', 'unlayered', 'layered'],
   ['v1-remote', 'layered', 'v1'],
   ['v1-host', 'v1', 'layered'],
-  ['transitive', 'old', 'layered', true],
+  ['transitive', 'unlayered', 'layered', true],
 ];
 
 const app = (id, kind, remotes, host, version = '1.0.0') => {
@@ -38,15 +38,6 @@ const app = (id, kind, remotes, host, version = '1.0.0') => {
       }),
       new Plugin({
         name: id.replace(/-/g, '_'),
-        ...(kind === 'v1'
-          ? {}
-          : {
-              implementation: require.resolve(
-                layered
-                  ? '@module-federation/runtime-tools'
-                  : '@module-federation/runtime-tools-legacy',
-              ),
-            }),
         library: { type: 'commonjs-module' },
         filename: `${id}/remoteEntry.js`,
         ...(host
@@ -85,17 +76,17 @@ module.exports = pairs.flatMap(([name, host, remote, transitive]) =>
     });
     return [
       ...(transitive
-        ? [app(`${id}-last`, 'old', undefined, false, '2.0.0')]
+        ? [app(`${id}-last`, 'unlayered', undefined, false, '2.0.0')]
         : []),
       app(
         `${id}-middle`,
-        reference && remote === 'layered' ? 'old' : remote,
+        reference && remote === 'layered' ? 'unlayered' : remote,
         transitive ? { last: remoteRef(`${id}-last`, 'other') } : undefined,
         false,
       ),
       app(
         id,
-        reference && host === 'layered' ? 'old' : host,
+        reference && host === 'layered' ? 'unlayered' : host,
         { peer: remoteRef(`${id}-middle`, 'default') },
         true,
         transitive ? '1.0.0' : '1.1.0',
