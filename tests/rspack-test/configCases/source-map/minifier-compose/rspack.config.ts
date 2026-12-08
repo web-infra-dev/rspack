@@ -9,7 +9,7 @@ const original = [first, second].join('\n');
 async function checkSourceMap(code: string, mapJson: string) {
   const [generatedLine] = code.split('\n', 1);
   const map = JSON.parse(mapJson);
-  expect(map.ignoreList).toEqual([0]);
+  expect(map.ignoreList).toBeUndefined();
   await SourceMapConsumer.with(map, null, (consumer) => {
     expect(consumer.sources).toEqual([expect.stringMatching(/original\.js$/)]);
     const [source] = consumer.sources;

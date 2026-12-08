@@ -110,7 +110,7 @@ fn generated_end_position(code: &str) -> (u32, u32) {
 
 /// Trace codegen positions while the outer map is still numeric. Source and
 /// name IDs are assigned in output order, so unused modules do not enter the map.
-pub(super) fn build_combined_source_map<'a>(
+pub fn build_combined_source_map<'a>(
   input: &'a SourceMap,
   intermediate: &str,
   generated: &str,
@@ -205,11 +205,6 @@ pub(super) fn build_combined_source_map<'a>(
   ));
   if mappings.is_empty() {
     return None;
-  }
-  for &ignored in input.ignore_list().unwrap_or_default() {
-    if let Some(&Some(id)) = source_ids.get(ignored as usize) {
-      builder.add_to_ignore_list(id);
-    }
   }
   Some(builder.into_source_map(mappings))
 }
