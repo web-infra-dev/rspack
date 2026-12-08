@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
   HandleWarning, Lexer, Pos,
-  css_syntax::dashed_ident_name,
+  css_syntax::{dashed_ident_name, dashed_ident_name_start},
   dependency_types::{Dependency, LocalIdentKind, Range, UrlRangeKind, Warning, WarningKind},
   lexer::{FunctionKind, TokenFlags, TokenKind, TokenStream},
 };
@@ -22,12 +22,12 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     let name_token = stream.next_parser_token().token;
     let start = name_token.range.start;
     let raw_name = stream.slice(start, name_token.range.end)?;
-    let name = if name_token.kind == TokenKind::Ident {
-      dashed_ident_name(raw_name)
+    let name_start = if name_token.kind == TokenKind::Ident {
+      dashed_ident_name_start(raw_name)
     } else {
       None
     };
-    let Some(name) = name else {
+    let Some(name_start) = name_start else {
       self.handle_warning.handle_warning(Warning {
         kind: WarningKind::Unexpected {
           message: "Expected starts with '--' during parsing of 'var()'",
@@ -36,9 +36,13 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       });
       return Some(());
     };
+    let name = raw_name.get(name_start..)?;
+    if name.is_empty() {
+      return Some(());
+    }
     let end = name_token.range.end;
     let next = stream.peek_significant_skipping_comments(true).token;
-    let (from, from_is_global) = if next.kind == TokenKind::Ident
+    let (from, from_is_global, from_end) = if next.kind == TokenKind::Ident
       && is_ascii_keyword(stream.slice(next.range.start, next.range.end)?, "from")
     {
       stream.next_parser_token();
@@ -58,10 +62,11 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       let path = stream.slice(path_start, path_end)?;
       (
         Some(path),
-        path_token.kind == TokenKind::Ident && path == "global",
+        path_token.kind == TokenKind::Ident && is_ascii_keyword(path, "global"),
+        path_end,
       )
     } else {
-      (None, false)
+      (None, false, end)
     };
     self
       .dependency_context
@@ -70,6 +75,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         range: Range::new(start, end),
         from,
         from_is_global,
+        from_end,
       });
     Some(())
   }
@@ -190,7 +196,8 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         }
       }
       Scope::InBlock => {
-        if let Some(mode_data) = &self.mode_data
+        if self.balanced.is_empty()
+          && let Some(mode_data) = &self.mode_data
           && mode_data.is_property_local_mode()
           && matches!(
             self.declaration.kind,
@@ -439,12 +446,13 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         self.lex_local_var(stream)?;
       }
       FunctionKind::Dashed if self.is_active_local_mode() && end > start + 1 => {
-        let ident_name = dashed_ident_name(stream.slice(start, end - 1)?)?;
-        self.push_local_ident(
-          LocalIdentKind::Function,
-          ident_name,
-          Range::new(start, end - 1),
-        );
+        if let Some(ident_name) = dashed_ident_name(stream.slice(start, end - 1)?) {
+          self.push_local_ident(
+            LocalIdentKind::Function,
+            ident_name,
+            Range::new(start, end - 1),
+          );
+        }
       }
       _ => {}
     }
@@ -563,8 +571,9 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           && ident.starts_with("--")
           && stream.peek_parser_token().token.kind == TokenKind::RightParenthesis
         {
-          let name = dashed_ident_name(stream.slice(start, end)?)?;
-          self.push_local_ident(LocalIdentKind::Function, name, Range::new(start, end));
+          if let Some(name) = dashed_ident_name(stream.slice(start, end)?) {
+            self.push_local_ident(LocalIdentKind::Function, name, Range::new(start, end));
+          }
           return Some(());
         }
         if mode_data.is_property_local_mode()

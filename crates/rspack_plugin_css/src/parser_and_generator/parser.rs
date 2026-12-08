@@ -61,6 +61,8 @@ pub(super) struct CssModuleParser<'context> {
   global_composes: FxHashMap<SmolStr, DependencyId>,
   // Reuses compose wrappers for imported bindings that also have a matching ImportedSelector.
   imported_selector_composes: FxHashMap<(DependencyId, DependencyId), DependencyId>,
+  // Reuses ICSS import dependencies for `var(--name from "./...")` by (request, unescaped name).
+  imported_var_dependencies: FxHashMap<(String, SmolStr), DependencyId>,
   // Current @value/:import/:export bindings, including whether a name can
   // interpolate individual identifiers or only replace a whole value.
   icss_definitions: FxHashMap<SmolStr, IcssBinding>,
@@ -322,6 +324,7 @@ impl<'context> CssModuleParser<'context> {
       pending_local_composes: Default::default(),
       global_composes: Default::default(),
       imported_selector_composes: Default::default(),
+      imported_var_dependencies: Default::default(),
       icss_definitions: Default::default(),
       current_icss_import_from: None,
       composes_order: Default::default(),
@@ -675,6 +678,7 @@ impl<'context> CssModuleParser<'context> {
         range,
         from,
         from_is_global,
+        from_end,
       } => {
         if !self.dashed_idents() {
           return Ok(());
@@ -684,6 +688,7 @@ impl<'context> CssModuleParser<'context> {
           *range,
           *from,
           *from_is_global,
+          *from_end,
           local_css_ident_declarations,
         )
       }
@@ -1027,23 +1032,63 @@ impl<'context> CssModuleParser<'context> {
     self.add_local_declaration(name.as_ref(), (start, end).into(), LocalCssIdentKind::Ident)
   }
 
+  fn strip_local_var_from_clause(&mut self, range_end: u32, from_end: u32) {
+    if from_end > range_end {
+      self
+        .presentational_dependencies
+        .push(Arc::new(ConstDependency::new(
+          (range_end, from_end).into(),
+          "".into(),
+        )));
+    }
+  }
+
   fn handle_local_var_usage(
     &mut self,
     name: &str,
     range: css_module_lexer::Range,
     from: Option<&str>,
     from_is_global: bool,
+    from_end: u32,
     local_css_ident_declarations: &LocalCssIdentDeclarations,
   ) -> Result<()> {
     let name = unescape_identifier(name);
 
     if from_is_global {
+      self.strip_local_var_from_clause(range.end, from_end);
       return Ok(());
     }
 
-    if from.is_none()
-      && !local_css_ident_declarations
-        .has_unescaped(name.as_ref(), css_module_lexer::LocalIdentKind::Var)
+    if let Some(from) = from {
+      self.strip_local_var_from_clause(range.end, from_end);
+      let request = self.resolve_icss_import_request(from);
+      let name = SmolStr::new(name.as_ref());
+      let key = (request.clone(), name.clone());
+      let import_id = if let Some(&id) = self.imported_var_dependencies.get(&key) {
+        id
+      } else {
+        let local_name = SmolStr::from(format!("--{name}"));
+        let dep = CssIcssImportDependency::new(
+          request,
+          name.as_str().into(),
+          local_name,
+          (range.start, from_end).into(),
+        );
+        let id = *dep.id();
+        self.add_dependency(dep);
+        self.imported_var_dependencies.insert(key, id);
+        id
+      };
+      self.add_dependency(CssIcssSymbolDependency::new(
+        import_id,
+        (range.start, range.end).into(),
+        CssIcssSymbolKind::IcssDashedReference,
+      ));
+      return Ok(());
+    }
+
+    if !local_css_ident_declarations
+      .has_unescaped(name.as_ref(), css_module_lexer::LocalIdentKind::Var)
     {
       return Ok(());
     }

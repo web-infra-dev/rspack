@@ -51,6 +51,7 @@ pub const C_RIGHT_CURLY: u8 = b'}';
 pub const C_LEFT_SQUARE: u8 = b'[';
 pub const C_RIGHT_SQUARE: u8 = b']';
 
+pub const C_EXCLAMATION_MARK: u8 = b'!';
 pub const C_QUOTATION_MARK: u8 = b'"';
 pub const C_APOSTROPHE: u8 = b'\'';
 
@@ -698,6 +699,11 @@ impl<'s> Lexer<'s> {
         C_SEMICOLON
           if RecoveryBoundary::at(TokenKind::Semicolon, value_is_nested(state, &block_item))
             .is_some() =>
+        {
+          break;
+        }
+        C_EXCLAMATION_MARK
+          if options.property.is_some() && !value_is_nested(state, &block_item) =>
         {
           break;
         }
