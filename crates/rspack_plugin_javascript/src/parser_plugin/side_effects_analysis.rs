@@ -9,7 +9,8 @@
 // import checks stay in `side_effects_parser_plugin`.
 use rspack_util::swc::{AstSubRangeExt, PropertyKeyValue, classify_property_key};
 use swc_next_ecma_ast::{
-  Argument, ArgumentData, ArrayExpression, Ast, Class, ClassElementData, DeclData, Expr, ExprData,
+  Argument, ArgumentData, ArrayExpression, Ast, BinaryExpression, BinaryOperator, Class,
+  ClassElementData, DeclData, Expr, ExprData,
   Function, IdentifierReference, MethodDefinitionKind, NewExpression, ObjectPropertyKindData,
   PropertyKey, PropertyKind, Stmt, StmtData, SubRange, UnaryOperator, VariableKind,
 };
@@ -136,7 +137,9 @@ pub(super) fn may_have_side_effects(expression: Expr, ctx: SideEffectsContext<'_
         || may_have_side_effects(unary.argument(ast), ctx)
     }
     ExprData::BinaryExpression(binary) => {
-      may_have_side_effects(binary.left(ast), ctx) || may_have_side_effects(binary.right(ast), ctx)
+      binary_operator_may_have_side_effects(ast, binary)
+        || may_have_side_effects(binary.left(ast), ctx)
+        || may_have_side_effects(binary.right(ast), ctx)
     }
     ExprData::LogicalExpression(logical) => {
       may_have_side_effects(logical.left(ast), ctx)
@@ -232,6 +235,47 @@ pub(super) fn may_have_side_effects(expression: Expr, ctx: SideEffectsContext<'_
       })
     }
     ExprData::JsxElement(_) | ExprData::JsxFragment(_) => true,
+  }
+}
+
+fn binary_operator_may_have_side_effects(ast: &Ast<'_>, binary: BinaryExpression) -> bool {
+  match binary.operator(ast) {
+    BinaryOperator::StrictEqual | BinaryOperator::StrictNotEqual => false,
+    BinaryOperator::Add
+    | BinaryOperator::Subtract
+    | BinaryOperator::Multiply
+    | BinaryOperator::Divide
+    | BinaryOperator::Modulo
+    | BinaryOperator::Exponent
+    | BinaryOperator::BitwiseAnd
+    | BinaryOperator::BitwiseOr
+    | BinaryOperator::BitwiseXor
+    | BinaryOperator::LeftShift
+    | BinaryOperator::RightShift
+    | BinaryOperator::UnsignedRightShift
+    | BinaryOperator::LessThan
+    | BinaryOperator::LessThanOrEqual
+    | BinaryOperator::GreaterThan
+    | BinaryOperator::GreaterThanOrEqual
+    | BinaryOperator::Equal
+    | BinaryOperator::NotEqual => {
+      !is_non_throwing_literal(ast, binary.left(ast))
+        || !is_non_throwing_literal(ast, binary.right(ast))
+    }
+    _ => true,
+  }
+}
+
+fn is_non_throwing_literal(ast: &Ast<'_>, expression: Expr) -> bool {
+  match ast.expr_data(expression) {
+    ExprData::StringLiteral(_)
+    | ExprData::NumericLiteral(_)
+    | ExprData::BooleanLiteral(_)
+    | ExprData::NullLiteral(_) => true,
+    ExprData::ParenthesizedExpression(parenthesized) => {
+      is_non_throwing_literal(ast, parenthesized.expression(ast))
+    }
+    _ => false,
   }
 }
 
