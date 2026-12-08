@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use rspack_paths::{InternedPath, InternedPathSet};
 
-use super::associations::{UniqueEvents, UniqueRaw, collect_ancestor_association};
+use super::associations::{UniqueEvents, collect_ancestor_association};
 use crate::{
-  FsEvent, FsEventKind, ResolvedEvents,
+  FsEventKind, ResolvedEvents,
   analyzer::{Analyzer, RecommendedAnalyzer},
   time::ReportedBaseline,
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
@@ -74,7 +74,7 @@ pub(super) fn handle_remove_event(
   }
 
   let mut associated = UniqueEvents::default();
-  let mut raw = UniqueRaw::default();
+  let mut raw = UniqueEvents::default();
   let mut explicit_dir_deps = InternedPathSet::default();
   let mut direct_file_deps = InternedPathSet::default();
 
@@ -143,23 +143,23 @@ pub(super) fn handle_remove_event(
 
   if is_scan {
     analyzer.invalidate_path(path);
-    for (dep_path, _) in associated.iter() {
-      analyzer.invalidate_path(dep_path);
+    for dep in associated.iter() {
+      analyzer.invalidate_path(&dep.path);
     }
   }
 
   let context_removal = (!initial_missing
     && associated
-      .any(|(dep, dep_kind)| *dep_kind == FsEventKind::Change && normalize_dir_path(dep) != *norm))
+      .any(|dep| dep.kind == FsEventKind::Change && normalize_dir_path(&dep.path) != *norm))
   .then(|| path.clone());
   if context_removal.is_some() {
-    associated.retain_mut(|(dep, dep_kind)| {
-      if *dep_kind == FsEventKind::Remove
-        && !file_or_missing_deps.contains(dep)
-        && !(explicit_dir_deps.contains(dep) && normalize_dir_path(dep) != *norm)
+    associated.retain_mut(|dep| {
+      if dep.kind == FsEventKind::Remove
+        && !file_or_missing_deps.contains(&dep.path)
+        && !(explicit_dir_deps.contains(&dep.path) && normalize_dir_path(&dep.path) != *norm)
       {
-        *dep_kind = FsEventKind::Change;
-        return normalize_dir_path(dep) != *norm;
+        dep.kind = FsEventKind::Change;
+        return normalize_dir_path(&dep.path) != *norm;
       }
       true
     });
@@ -171,14 +171,7 @@ pub(super) fn handle_remove_event(
   }
 
   (!associated.is_empty()).then(|| ResolvedEvents {
-    dependencies: associated
-      .into_vec()
-      .into_iter()
-      .map(|(dep_path, dep_kind)| FsEvent {
-        path: dep_path,
-        kind: dep_kind,
-      })
-      .collect(),
+    dependencies: associated.into_vec(),
     raw: raw.into_vec(),
     recovered: Vec::new(),
     context_removal,

@@ -10,10 +10,7 @@ use std::{
 use dashmap::setref::multiple::RefMulti;
 use rspack_error::Result;
 use rspack_paths::{InternedPath, InternedPathDashMap, InternedPathDashSet, InternedPathSet};
-use rspack_util::{
-  fx_hash::{FxHashMap, FxHashSet},
-  time::system_time_to_millis,
-};
+use rspack_util::{fx_hash::FxHashMap, time::system_time_to_millis};
 use time_info::collect_time_info_entries;
 
 use crate::{
@@ -198,6 +195,13 @@ impl<'a> SubscriptionView<'a> {
   }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AttachEvent {
+  pub(crate) dep: InternedPath,
+  pub(crate) raw: InternedPath,
+  pub(crate) kind: FsEventKind,
+}
+
 pub(crate) struct SubscriptionDelta {
   #[cfg_attr(not(feature = "testing"), allow(dead_code))]
   pub(crate) added_files: Vec<InternedPath>,
@@ -206,7 +210,7 @@ pub(crate) struct SubscriptionDelta {
   #[cfg_attr(not(feature = "testing"), allow(dead_code))]
   pub(crate) added_missing: Vec<InternedPath>,
   pub(crate) dirs_to_scan: Vec<InternedPath>,
-  pub(crate) attach_events: Vec<(InternedPath, FsEventKind)>,
+  pub(crate) attach_events: Vec<AttachEvent>,
   pub(crate) deferred_prune: Vec<InternedPath>,
 }
 
@@ -290,7 +294,8 @@ impl SubscriptionState {
     logical_set: &InternedPathDashSet,
     logical_path: &InternedPath,
     removed_dir_targets: &mut InternedPathSet,
-    removed_file_targets: &mut FxHashSet<(InternedPath, WatcherSubKind)>,
+    removed_file_targets: &mut InternedPathSet,
+    removed_missing_targets: &mut InternedPathSet,
   ) {
     if logical_set.remove(logical_path).is_none() {
       return;
@@ -320,14 +325,14 @@ impl SubscriptionState {
           self
             .manager
             .remove_file_subscription(&target, WatcherSubKind::File, logical_path);
-          removed_file_targets.insert((target, WatcherSubKind::File));
+          removed_file_targets.insert(target);
         }
         ResolvedTarget::Missing(target) => {
           self.missing.remove_target(&target);
           self
             .manager
             .remove_file_subscription(&target, WatcherSubKind::Missing, logical_path);
-          removed_file_targets.insert((target, WatcherSubKind::Missing));
+          removed_missing_targets.insert(target);
         }
       }
     }
@@ -375,7 +380,6 @@ impl SubscriptionState {
     targets
   }
 
-  #[allow(clippy::too_many_arguments)]
   fn attach_file_target(
     &self,
     target: &InternedPath,
@@ -384,24 +388,19 @@ impl SubscriptionState {
     start_ms: u64,
     seen_scan_dirs: &mut InternedPathSet,
     dirs_to_scan: &mut Vec<InternedPath>,
-    attach_events: &mut Vec<(InternedPath, FsEventKind)>,
-  ) {
+  ) -> Option<FsEventKind> {
     let (tracker, sub_kind) = match kind {
       FileTargetKind::File => (&self.files, WatcherSubKind::File),
       FileTargetKind::Missing => (&self.missing, WatcherSubKind::Missing),
     };
     tracker.add_target(target);
-    if let Some(outcome) = self
+    let outcome = self
       .manager
-      .attach_file(target, sub_kind, logical_path, start_ms)
-    {
-      if outcome.needs_initial_scan && seen_scan_dirs.insert(outcome.dir.clone()) {
-        dirs_to_scan.push(outcome.dir);
-      }
-      if let Some(event) = outcome.event {
-        attach_events.push(event);
-      }
+      .attach_file(target, sub_kind, logical_path, start_ms)?;
+    if outcome.needs_initial_scan && seen_scan_dirs.insert(outcome.dir.clone()) {
+      dirs_to_scan.push(outcome.dir);
     }
+    outcome.event.map(|(_, ev_kind)| ev_kind)
   }
 
   /// Apply incremental subscription diff to `WatcherManager`.
@@ -429,7 +428,8 @@ impl SubscriptionState {
     let defer_dir_prune = !added_dir_candidates.is_empty();
 
     let mut removed_dir_targets = InternedPathSet::default();
-    let mut removed_file_targets = FxHashSet::default();
+    let mut removed_file_targets = InternedPathSet::default();
+    let mut removed_missing_targets = InternedPathSet::default();
 
     for path in files.1 {
       let path = absolutize_path(path, &mut base_dir);
@@ -439,6 +439,7 @@ impl SubscriptionState {
         &path,
         &mut removed_dir_targets,
         &mut removed_file_targets,
+        &mut removed_missing_targets,
       );
     }
 
@@ -450,6 +451,7 @@ impl SubscriptionState {
         &path,
         &mut removed_dir_targets,
         &mut removed_file_targets,
+        &mut removed_missing_targets,
       );
     }
 
@@ -461,6 +463,7 @@ impl SubscriptionState {
         &path,
         &mut removed_dir_targets,
         &mut removed_file_targets,
+        &mut removed_missing_targets,
       );
     }
 
@@ -491,16 +494,24 @@ impl SubscriptionState {
             },
             targets.iter().cloned().map(ResolvedTarget::File).collect(),
           );
+        let (mut emitted_change, mut emitted_remove) = (false, false);
         for target in &targets {
-          self.attach_file_target(
+          if let Some(ev_kind) = self.attach_file_target(
             target,
             FileTargetKind::File,
             &path,
             start_ms,
             &mut seen_scan_dirs,
             &mut dirs_to_scan,
-            &mut attach_events,
-          );
+          ) {
+            push_unique_attach_event(
+              &mut attach_events,
+              &path,
+              ev_kind,
+              &mut emitted_change,
+              &mut emitted_remove,
+            );
+          }
         }
         added_files.push(path);
       }
@@ -527,12 +538,33 @@ impl SubscriptionState {
             },
             targets.clone(),
           );
+        let (mut emitted_hop_change, mut emitted_hop_remove) = (false, false);
         for resolved in &targets {
           match resolved {
             ResolvedTarget::Directory(target) => {
               self.directories.add_target(target);
               let outcome = self.manager.attach_directory(target, &path, start_ms);
-              attach_events.extend(outcome.events);
+              for (ev_path, ev_kind) in outcome.events {
+                if ev_kind == FsEventKind::Remove && normalize_dir_path(&ev_path) == outcome.norm {
+                  if !emitted_hop_remove {
+                    emitted_hop_remove = true;
+                    attach_events.push(AttachEvent {
+                      dep: path.clone(),
+                      raw: path.clone(),
+                      kind: FsEventKind::Remove,
+                    });
+                  }
+                } else {
+                  if ev_path == path && ev_kind != FsEventKind::Remove {
+                    emitted_hop_change = true;
+                  }
+                  attach_events.push(AttachEvent {
+                    dep: path.clone(),
+                    raw: ev_path,
+                    kind: ev_kind,
+                  });
+                }
+              }
               if outcome.needs_initial_scan {
                 if seen_scan_dirs.insert(outcome.norm.clone()) {
                   dirs_to_scan.push(outcome.norm);
@@ -543,7 +575,13 @@ impl SubscriptionState {
                   outcome.nested_subdirs,
                   start_ms,
                 );
-                attach_events.extend(sub_events);
+                for (ev_path, ev_kind) in sub_events {
+                  attach_events.push(AttachEvent {
+                    dep: path.clone(),
+                    raw: ev_path,
+                    kind: ev_kind,
+                  });
+                }
                 for sub in sub_dirs_to_scan {
                   if seen_scan_dirs.insert(sub.clone()) {
                     dirs_to_scan.push(sub);
@@ -552,26 +590,40 @@ impl SubscriptionState {
               }
             }
             ResolvedTarget::File(target) => {
-              self.attach_file_target(
+              if let Some(ev_kind) = self.attach_file_target(
                 target,
                 FileTargetKind::File,
                 &path,
                 start_ms,
                 &mut seen_scan_dirs,
                 &mut dirs_to_scan,
-                &mut attach_events,
-              );
+              ) {
+                push_unique_attach_event(
+                  &mut attach_events,
+                  &path,
+                  ev_kind,
+                  &mut emitted_hop_change,
+                  &mut emitted_hop_remove,
+                );
+              }
             }
             ResolvedTarget::Missing(target) => {
-              self.attach_file_target(
+              if let Some(ev_kind) = self.attach_file_target(
                 target,
                 FileTargetKind::Missing,
                 &path,
                 start_ms,
                 &mut seen_scan_dirs,
                 &mut dirs_to_scan,
-                &mut attach_events,
-              );
+              ) {
+                push_unique_attach_event(
+                  &mut attach_events,
+                  &path,
+                  ev_kind,
+                  &mut emitted_hop_change,
+                  &mut emitted_hop_remove,
+                );
+              }
             }
           }
         }
@@ -605,19 +657,40 @@ impl SubscriptionState {
               .map(ResolvedTarget::Missing)
               .collect(),
           );
+        let (mut emitted_change, mut emitted_remove) = (false, false);
         for target in &targets {
-          self.attach_file_target(
+          if let Some(ev_kind) = self.attach_file_target(
             target,
             FileTargetKind::Missing,
             &path,
             start_ms,
             &mut seen_scan_dirs,
             &mut dirs_to_scan,
-            &mut attach_events,
-          );
+          ) {
+            push_unique_attach_event(
+              &mut attach_events,
+              &path,
+              ev_kind,
+              &mut emitted_change,
+              &mut emitted_remove,
+            );
+          }
         }
         added_missing.push(path);
       }
+    }
+
+    if !added_missing.is_empty()
+      && attach_events
+        .iter()
+        .any(|ev| ev.kind == FsEventKind::Remove)
+    {
+      let missing_norm: InternedPathSet = added_missing.iter().map(normalize_dir_path).collect();
+      attach_events.retain(|ev| {
+        ev.kind != FsEventKind::Remove
+          || (!self.logical_missing.contains(&ev.dep)
+            && !missing_norm.contains(&normalize_dir_path(&ev.dep)))
+      });
     }
 
     let mut deferred_prune = Vec::new();
@@ -626,8 +699,15 @@ impl SubscriptionState {
         deferred_prune.push(norm);
       }
     }
-    for (target, kind) in removed_file_targets {
-      self.manager.prune_file_record(&target, kind);
+    for target in removed_file_targets {
+      self
+        .manager
+        .prune_file_record(&target, WatcherSubKind::File);
+    }
+    for target in removed_missing_targets {
+      self
+        .manager
+        .prune_file_record(&target, WatcherSubKind::Missing);
     }
 
     Ok(SubscriptionDelta {
@@ -638,6 +718,27 @@ impl SubscriptionState {
       attach_events,
       deferred_prune,
     })
+  }
+}
+
+fn push_unique_attach_event(
+  attach_events: &mut Vec<AttachEvent>,
+  dep: &InternedPath,
+  kind: FsEventKind,
+  emitted_change: &mut bool,
+  emitted_remove: &mut bool,
+) {
+  let slot = match kind {
+    FsEventKind::Remove => emitted_remove,
+    FsEventKind::Change | FsEventKind::Create => emitted_change,
+  };
+  if !*slot {
+    *slot = true;
+    attach_events.push(AttachEvent {
+      dep: dep.clone(),
+      raw: dep.clone(),
+      kind,
+    });
   }
 }
 

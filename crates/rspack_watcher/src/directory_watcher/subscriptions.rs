@@ -1,11 +1,55 @@
-use rspack_paths::{InternedPath, InternedPathSet};
-use rspack_util::fx_hash::FxHashMap;
+use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 
 use super::{WatcherSubKind, WatcherSubscription};
 use crate::watcher_manager::normalize_dir_path;
 
+const MASK_FILE: u8 = 1;
+const MASK_MISSING: u8 = 2;
+const MASK_DIR: u8 = 4;
+
+#[derive(Clone, Copy, Default)]
+struct SubTimes {
+  mask: u8,
+  file: u64,
+  missing: u64,
+  dir: u64,
+}
+
+impl SubTimes {
+  fn bit(kind: WatcherSubKind) -> u8 {
+    match kind {
+      WatcherSubKind::File => MASK_FILE,
+      WatcherSubKind::Missing => MASK_MISSING,
+      WatcherSubKind::Directory => MASK_DIR,
+    }
+  }
+
+  fn set(&mut self, kind: WatcherSubKind, start_time: u64) -> bool {
+    let bit = Self::bit(kind);
+    let added = (self.mask & bit) == 0;
+    self.mask |= bit;
+    match kind {
+      WatcherSubKind::File => self.file = start_time,
+      WatcherSubKind::Missing => self.missing = start_time,
+      WatcherSubKind::Directory => self.dir = start_time,
+    }
+    added
+  }
+
+  fn clear(&mut self, kind: WatcherSubKind) -> bool {
+    let bit = Self::bit(kind);
+    let removed = (self.mask & bit) != 0;
+    self.mask &= !bit;
+    removed
+  }
+
+  fn is_empty(&self) -> bool {
+    self.mask == 0
+  }
+}
+
 pub(crate) struct TargetSubMap {
-  entries: FxHashMap<(WatcherSubKind, InternedPath), u64>,
+  entries: InternedPathMap<SubTimes>,
   file_count: usize,
   missing_count: usize,
   dir_count: usize,
@@ -22,19 +66,22 @@ impl TargetSubMap {
   }
 
   fn insert(&mut self, kind: WatcherSubKind, logical_path: InternedPath, start_time: u64) {
-    let key = (kind, logical_path);
-    if let Some(existing) = self.entries.get_mut(&key) {
-      *existing = start_time;
-    } else {
-      self.entries.insert(key, start_time);
+    let slot = self.entries.entry(logical_path).or_default();
+    if slot.set(kind, start_time) {
       self.adjust_count(kind, 1);
     }
   }
 
   fn remove(&mut self, kind: WatcherSubKind, logical_path: &InternedPath) -> bool {
-    let key = (kind, logical_path.clone());
-    if self.entries.remove(&key).is_some() {
-      self.adjust_count(kind, -1);
+    if let Some(slot) = self.entries.get_mut(logical_path) {
+      let cleared = slot.clear(kind);
+      let empty = slot.is_empty();
+      if empty {
+        self.entries.remove(logical_path);
+      }
+      if cleared {
+        self.adjust_count(kind, -1);
+      }
     }
     self.entries.is_empty()
   }
@@ -56,6 +103,7 @@ impl TargetSubscriptions {
     })
   }
 
+  #[inline(never)]
   pub(crate) fn insert(
     &mut self,
     kind: WatcherSubKind,
@@ -70,7 +118,7 @@ impl TargetSubscriptions {
         }
         let prev = existing.clone();
         let mut map = TargetSubMap {
-          entries: FxHashMap::default(),
+          entries: InternedPathMap::default(),
           file_count: 0,
           missing_count: 0,
           dir_count: 0,
@@ -86,6 +134,7 @@ impl TargetSubscriptions {
   }
 
   /// Removes a `(kind, logical_path)` entry. Returns `true` when empty.
+  #[inline(never)]
   pub(crate) fn remove(&mut self, kind: WatcherSubKind, logical_path: &InternedPath) -> bool {
     match self {
       Self::Single(existing) => existing.kind == kind && &existing.logical_path == logical_path,
@@ -125,11 +174,13 @@ impl TargetSubscriptions {
         map.missing_count > 0
           && map
             .entries
-            .contains_key(&(WatcherSubKind::Missing, logical_path.clone()))
+            .get(logical_path)
+            .is_some_and(|sub| (sub.mask & MASK_MISSING) != 0)
       }
     }
   }
 
+  #[inline(never)]
   pub(crate) fn has_missing_for_normalized_logical(&self, norm_logical: &InternedPath) -> bool {
     match self {
       Self::Single(sub) => {
@@ -138,13 +189,14 @@ impl TargetSubscriptions {
       }
       Self::Many(map) => {
         map.missing_count > 0
-          && map.entries.keys().any(|(kind, logical)| {
-            *kind == WatcherSubKind::Missing && &normalize_dir_path(logical) == norm_logical
+          && map.entries.iter().any(|(logical, sub)| {
+            (sub.mask & MASK_MISSING) != 0 && &normalize_dir_path(logical) == norm_logical
           })
       }
     }
   }
 
+  #[inline(never)]
   pub(crate) fn logical_directories(&self) -> Vec<InternedPath> {
     match self {
       Self::Single(sub) => (sub.kind == WatcherSubKind::Directory)
@@ -157,14 +209,15 @@ impl TargetSubscriptions {
         }
         map
           .entries
-          .keys()
-          .filter(|(kind, _)| *kind == WatcherSubKind::Directory)
-          .map(|(_, logical)| logical.clone())
+          .iter()
+          .filter(|(_, sub)| (sub.mask & MASK_DIR) != 0)
+          .map(|(logical, _)| logical.clone())
           .collect()
       }
     }
   }
 
+  #[inline(never)]
   pub(crate) fn missing_logical_paths(&self) -> InternedPathSet {
     match self {
       Self::Single(sub) => (sub.kind == WatcherSubKind::Missing)
@@ -177,14 +230,15 @@ impl TargetSubscriptions {
         }
         map
           .entries
-          .keys()
-          .filter(|(kind, _)| *kind == WatcherSubKind::Missing)
-          .map(|(_, logical)| normalize_dir_path(logical))
+          .iter()
+          .filter(|(_, sub)| (sub.mask & MASK_MISSING) != 0)
+          .map(|(logical, _)| normalize_dir_path(logical))
           .collect()
       }
     }
   }
 
+  #[inline(never)]
   pub(crate) fn file_or_missing_logical_paths(
     &self,
     include_file: bool,
@@ -204,31 +258,27 @@ impl TargetSubscriptions {
         }
       }
       Self::Many(map) => {
-        let need_file = include_file && map.file_count > 0;
-        let need_missing = include_missing && map.missing_count > 0;
-        if !need_file && !need_missing {
+        let mut want = 0u8;
+        if include_file && map.file_count > 0 {
+          want |= MASK_FILE;
+        }
+        if include_missing && map.missing_count > 0 {
+          want |= MASK_MISSING;
+        }
+        if want == 0 {
           return Vec::new();
         }
-        let needs_dedup = need_file && need_missing;
-        let cap = if need_file { map.file_count } else { 0 }
-          + if need_missing { map.missing_count } else { 0 };
-        let mut logicals = Vec::with_capacity(cap);
-        let mut seen = needs_dedup.then(InternedPathSet::default);
-        for (kind, logical) in map.entries.keys() {
-          let matched = match kind {
-            WatcherSubKind::File => need_file,
-            WatcherSubKind::Missing => need_missing,
-            WatcherSubKind::Directory => false,
-          };
-          if matched && seen.as_mut().is_none_or(|set| set.insert(logical.clone())) {
-            logicals.push(logical.clone());
-          }
-        }
-        logicals
+        map
+          .entries
+          .iter()
+          .filter(|(_, sub)| (sub.mask & want) != 0)
+          .map(|(logical, _)| logical.clone())
+          .collect()
       }
     }
   }
 
+  #[inline(never)]
   pub(crate) fn initial_missing_logical_paths(&self) -> Vec<InternedPath> {
     match self {
       Self::Single(sub) => (sub.kind == WatcherSubKind::File)
@@ -239,22 +289,17 @@ impl TargetSubscriptions {
         if map.file_count == 0 {
           return Vec::new();
         }
-        let mut logicals = Vec::with_capacity(map.file_count);
-        for (kind, logical) in map.entries.keys() {
-          if *kind == WatcherSubKind::File
-            && (map.missing_count == 0
-              || !map
-                .entries
-                .contains_key(&(WatcherSubKind::Missing, logical.clone())))
-          {
-            logicals.push(logical.clone());
-          }
-        }
-        logicals
+        map
+          .entries
+          .iter()
+          .filter(|(_, sub)| (sub.mask & (MASK_FILE | MASK_MISSING)) == MASK_FILE)
+          .map(|(logical, _)| logical.clone())
+          .collect()
       }
     }
   }
 
+  #[inline(never)]
   pub(crate) fn has_unmasked_file(&self) -> bool {
     match self {
       Self::Single(sub) => sub.kind == WatcherSubKind::File,
@@ -265,16 +310,15 @@ impl TargetSubscriptions {
         if map.missing_count == 0 {
           return true;
         }
-        map.entries.keys().any(|(kind, logical)| {
-          *kind == WatcherSubKind::File
-            && !map
-              .entries
-              .contains_key(&(WatcherSubKind::Missing, logical.clone()))
-        })
+        map
+          .entries
+          .values()
+          .any(|sub| (sub.mask & (MASK_FILE | MASK_MISSING)) == MASK_FILE)
       }
     }
   }
 
+  #[inline(never)]
   pub(crate) fn has_unmasked_directory(
     &self,
     finished_at: u64,
@@ -290,9 +334,9 @@ impl TargetSubscriptions {
         if map.dir_count == 0 {
           return false;
         }
-        map.entries.iter().any(|((kind, logical), &start_time)| {
-          *kind == WatcherSubKind::Directory
-            && start_time <= finished_at
+        map.entries.iter().any(|(logical, sub)| {
+          (sub.mask & MASK_DIR) != 0
+            && sub.dir <= finished_at
             && !parent_missing_logicals.contains(&normalize_dir_path(logical))
         })
       }
@@ -308,12 +352,16 @@ impl TargetSubscriptions {
         if map.file_count == 0 && map.missing_count == 0 {
           return None;
         }
-        map
-          .entries
-          .iter()
-          .filter(|((kind, _), _)| matches!(kind, WatcherSubKind::File | WatcherSubKind::Missing))
-          .map(|(_, &start_time)| start_time)
-          .min()
+        let mut best: Option<u64> = None;
+        for sub in map.entries.values() {
+          if (sub.mask & MASK_FILE) != 0 {
+            best = Some(best.map_or(sub.file, |prev| prev.min(sub.file)));
+          }
+          if (sub.mask & MASK_MISSING) != 0 {
+            best = Some(best.map_or(sub.missing, |prev| prev.min(sub.missing)));
+          }
+        }
+        best
       }
     }
   }
@@ -325,12 +373,13 @@ impl TargetSubscriptions {
         if map.file_count == 0 {
           return None;
         }
-        map
-          .entries
-          .iter()
-          .filter(|((kind, _), _)| *kind == WatcherSubKind::File)
-          .map(|(_, &start_time)| start_time)
-          .min()
+        let mut best: Option<u64> = None;
+        for sub in map.entries.values() {
+          if (sub.mask & MASK_FILE) != 0 {
+            best = Some(best.map_or(sub.file, |prev| prev.min(sub.file)));
+          }
+        }
+        best
       }
     }
   }
@@ -342,12 +391,13 @@ impl TargetSubscriptions {
         if map.dir_count == 0 {
           return None;
         }
-        map
-          .entries
-          .iter()
-          .filter(|((kind, _), _)| *kind == WatcherSubKind::Directory)
-          .map(|(_, &start_time)| start_time)
-          .min()
+        let mut best: Option<u64> = None;
+        for sub in map.entries.values() {
+          if (sub.mask & MASK_DIR) != 0 {
+            best = Some(best.map_or(sub.dir, |prev| prev.min(sub.dir)));
+          }
+        }
+        best
       }
     }
   }

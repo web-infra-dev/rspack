@@ -6,13 +6,13 @@ use std::{
   time::{SystemTime, UNIX_EPOCH},
 };
 
-use associations::{UniqueRaw, collect_present_associations, collect_scanned_discoveries};
+use associations::{UniqueEvents, collect_present_associations, collect_scanned_discoveries};
 use remove::handle_remove_event;
 use rspack_paths::InternedPath;
 use rspack_util::time::current_time;
 
 use crate::{
-  FsEvent, FsEventKind, ResolvedEvents,
+  FsEventKind, ResolvedEvents,
   analyzer::{Analyzer, RecommendedAnalyzer},
   directory_watcher::DirectoryWatcher,
   disk_watcher::DiskWatcher,
@@ -82,7 +82,7 @@ pub(crate) async fn process_watch_event(
 
   let replaced_on_disk = kind == FsEventKind::Remove && exists && !dangling_explicit_dir;
   let now = current_time();
-  let mut recovered_events = UniqueRaw::default();
+  let mut recovered_events = UniqueEvents::default();
 
   if effective_kind == FsEventKind::Remove {
     if matches!(origin, EventOrigin::Scan)
@@ -303,22 +303,15 @@ pub(crate) async fn process_watch_event(
 
   if matches!(origin, EventOrigin::Scan) {
     analyzer.invalidate_path(path);
-    for (dep_path, _) in &assoc.dependencies {
-      analyzer.invalidate_path(dep_path);
+    for dep in &assoc.dependencies {
+      analyzer.invalidate_path(&dep.path);
     }
   }
 
   (!assoc.dependencies.is_empty() || !recovered_events.is_empty()).then(|| {
     let recovered = recovered_events.into_vec();
     ResolvedEvents {
-      dependencies: assoc
-        .dependencies
-        .into_iter()
-        .map(|(dep_path, dep_kind)| FsEvent {
-          path: dep_path,
-          kind: dep_kind,
-        })
-        .collect(),
+      dependencies: assoc.dependencies,
       raw: assoc.raw,
       recovered,
       context_removal: None,

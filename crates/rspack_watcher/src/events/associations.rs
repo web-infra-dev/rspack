@@ -10,64 +10,18 @@ use crate::{
 const SMALL_UNIQUE_LIMIT: usize = 16;
 
 pub(super) struct PresentAssociations {
-  pub(super) dependencies: Vec<(InternedPath, FsEventKind)>,
+  pub(super) dependencies: EventBatch,
   pub(super) raw: EventBatch,
 }
 
 #[derive(Default)]
 pub(super) struct UniqueEvents {
-  items: Vec<(InternedPath, FsEventKind)>,
-  seen: Option<InternedPathSet>,
-}
-
-impl UniqueEvents {
-  pub(super) fn push(&mut self, path: InternedPath, kind: FsEventKind) {
-    if let Some(seen) = &mut self.seen {
-      if seen.insert(path.clone()) {
-        self.items.push((path, kind));
-      }
-      return;
-    }
-    if self.items.iter().any(|(existing, _)| existing == &path) {
-      return;
-    }
-    if self.items.len() >= SMALL_UNIQUE_LIMIT {
-      let mut seen: InternedPathSet = self.items.iter().map(|(p, _)| p.clone()).collect();
-      seen.insert(path.clone());
-      self.seen = Some(seen);
-    }
-    self.items.push((path, kind));
-  }
-
-  pub(super) fn retain_mut(&mut self, mut f: impl FnMut(&mut (InternedPath, FsEventKind)) -> bool) {
-    self.items.retain_mut(|item| f(item));
-    self.seen = None;
-  }
-
-  pub(super) fn any(&self, f: impl FnMut(&(InternedPath, FsEventKind)) -> bool) -> bool {
-    self.items.iter().any(f)
-  }
-
-  pub(super) fn is_empty(&self) -> bool {
-    self.items.is_empty()
-  }
-
-  pub(super) fn iter(&self) -> std::slice::Iter<'_, (InternedPath, FsEventKind)> {
-    self.items.iter()
-  }
-
-  pub(super) fn into_vec(self) -> Vec<(InternedPath, FsEventKind)> {
-    self.items
-  }
-}
-
-#[derive(Default)]
-pub(super) struct UniqueRaw {
   items: EventBatch,
   seen: Option<InternedPathSet>,
 }
 
-impl UniqueRaw {
+impl UniqueEvents {
+  #[inline(never)]
   pub(super) fn push(&mut self, path: InternedPath, kind: FsEventKind) {
     if let Some(seen) = &mut self.seen {
       if seen.insert(path.clone()) {
@@ -95,6 +49,19 @@ impl UniqueRaw {
     self.seen = None;
   }
 
+  pub(super) fn retain_mut(&mut self, mut f: impl FnMut(&mut FsEvent) -> bool) {
+    self.items.retain_mut(|ev| f(ev));
+    self.seen = None;
+  }
+
+  pub(super) fn any(&self, f: impl FnMut(&FsEvent) -> bool) -> bool {
+    self.items.iter().any(f)
+  }
+
+  pub(super) fn iter(&self) -> std::slice::Iter<'_, FsEvent> {
+    self.items.iter()
+  }
+
   pub(super) fn into_vec(self) -> EventBatch {
     self.items
   }
@@ -103,8 +70,8 @@ impl UniqueRaw {
 pub(super) fn collect_scanned_discoveries(
   manager: &WatcherManager,
   scanned: Vec<ScannedEvent>,
-  recovered: &mut UniqueRaw,
-  extra_associated: &mut Vec<(InternedPath, FsEventKind)>,
+  recovered: &mut UniqueEvents,
+  extra_associated: &mut EventBatch,
 ) {
   for ev in scanned {
     let norm = normalize_dir_path(&ev.path);
@@ -132,7 +99,7 @@ pub(super) fn collect_present_associations(
   watch_event_time: Option<u64>,
 ) -> PresentAssociations {
   let mut dependencies = UniqueEvents::default();
-  let mut raw = UniqueRaw::default();
+  let mut raw = UniqueEvents::default();
   let effective_dir = is_dir || (is_symlink && os_dir_path(path).is_dir());
 
   if effective_dir && let Some(mut dw) = manager.directories.get_mut(norm) {
@@ -185,7 +152,7 @@ pub(super) fn collect_ancestor_association(
   kind: FsEventKind,
   now: Option<u64>,
   dependencies: &mut UniqueEvents,
-  mut raw: Option<&mut UniqueRaw>,
+  mut raw: Option<&mut UniqueEvents>,
   mut missing_deps: Option<&mut InternedPathSet>,
 ) {
   if let Some(mut dw) = manager.directories.get_mut(ancestor) {

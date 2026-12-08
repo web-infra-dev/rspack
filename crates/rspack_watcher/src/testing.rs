@@ -104,7 +104,7 @@ impl DirectoryAnalyzer {
     let mut changed: Vec<InternedPath> = delta
       .attach_events
       .into_iter()
-      .map(|(path, _)| path)
+      .map(|event| event.raw)
       .collect();
     let scanned =
       scan::scan_directory_tree(&self.state.manager, delta.dirs_to_scan, true, None).await;
@@ -333,7 +333,11 @@ impl ScanHarness {
       added_directories: delta.added_directories,
       added_missing: delta.added_missing,
       dirs_to_scan: delta.dirs_to_scan,
-      attach_events: delta.attach_events,
+      attach_events: delta
+        .attach_events
+        .into_iter()
+        .map(|event| (event.raw, event.kind))
+        .collect(),
     })
   }
 

@@ -451,18 +451,44 @@ impl FsWatcherInner {
   ) {
     self.state.reset();
 
-    if let Err(e) = self
-      .wait_for_event(files, directories, missing, start_time)
+    let delta = match self
+      .prepare_watch(files, directories, missing, start_time)
       .await
     {
-      event_aggregate_handler.on_error(e);
-      return;
+      Ok(delta) => delta,
+      Err(e) => {
+        event_aggregate_handler.on_error(e);
+        return;
+      }
     };
 
     self
       .executor
       .wait_for_execute(event_aggregate_handler, event_handler)
       .await;
+
+    let trigger = self.trigger.lock().expect("should lock trigger").clone();
+    if let Some(trigger) = &trigger {
+      for event in delta.attach_events {
+        trigger.on_attached_event(event.dep, event.raw, event.kind);
+      }
+    }
+
+    if !delta.dirs_to_scan.is_empty() {
+      let manager = &self.state.manager;
+      let watch_hook =
+        USE_DIRECTORY_WATCHES.then_some(self.disk_watcher.as_ref() as &dyn scan::DirWatchHook);
+      let scanned = scan::scan_directory_tree(manager, delta.dirs_to_scan, true, watch_hook).await;
+      if let Some(trigger) = &trigger {
+        for ev in scanned {
+          trigger.on_scanned_event(&ev.path, ev.kind);
+        }
+      }
+    }
+
+    if !delta.deferred_prune.is_empty() {
+      self.state.manager.prune_deferred(delta.deferred_prune);
+    }
   }
 
   async fn close(&mut self) -> Result<()> {
@@ -474,13 +500,13 @@ impl FsWatcherInner {
     Ok(())
   }
 
-  async fn wait_for_event(
+  async fn prepare_watch(
     &mut self,
     files: (Vec<InternedPath>, Vec<InternedPath>),
     directories: (Vec<InternedPath>, Vec<InternedPath>),
     missing: (Vec<InternedPath>, Vec<InternedPath>),
     start_time: SystemTime,
-  ) -> Result<()> {
+  ) -> Result<subscriptions::SubscriptionDelta> {
     let delta = self
       .state
       .update_with_start_time(files, directories, missing, start_time)
@@ -502,29 +528,6 @@ impl FsWatcherInner {
       return Err(error);
     }
 
-    let trigger = self.trigger.lock().expect("should lock trigger").clone();
-    if let Some(trigger) = &trigger {
-      for (path, kind) in delta.attach_events {
-        trigger.on_scanned_event(&path, kind);
-      }
-    }
-
-    if !delta.dirs_to_scan.is_empty() {
-      let manager = &self.state.manager;
-      let watch_hook =
-        USE_DIRECTORY_WATCHES.then_some(self.disk_watcher.as_ref() as &dyn scan::DirWatchHook);
-      let scanned = scan::scan_directory_tree(manager, delta.dirs_to_scan, true, watch_hook).await;
-      if let Some(trigger) = &trigger {
-        for ev in scanned {
-          trigger.on_scanned_event(&ev.path, ev.kind);
-        }
-      }
-    }
-
-    if !delta.deferred_prune.is_empty() {
-      self.state.manager.prune_deferred(delta.deferred_prune);
-    }
-
-    Ok(())
+    Ok(delta)
   }
 }
