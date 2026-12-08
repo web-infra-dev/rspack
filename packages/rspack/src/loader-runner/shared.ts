@@ -282,7 +282,7 @@ export interface InitCommonLoaderContextOptions {
 }
 
 export function initCommonLoaderContext(
-  target: LoaderContext,
+  loaderContext: LoaderContext,
   receiver: LoaderContext,
   {
     resource,
@@ -327,43 +327,44 @@ export function initCommonLoaderContext(
     getDependencyState();
   }
 
-  target.loaders = loaders;
-  target.version = 2;
-  target.hot = hot;
-  target.mode = mode;
-  target.sourceMap = sourceMap;
-  target.context = contextDirectory;
-  target.resourcePath = resourcePath!;
-  target.resourceQuery = resourceQuery!;
-  target.resourceFragment = resourceFragment!;
+  loaderContext.loaders = loaders;
+  loaderContext.version = 2;
+  loaderContext.hot = hot;
+  loaderContext.mode = mode;
+  loaderContext.sourceMap = sourceMap;
+  loaderContext.context = contextDirectory;
+  loaderContext.resourcePath = resourcePath!;
+  loaderContext.resourceQuery = resourceQuery!;
+  loaderContext.resourceFragment = resourceFragment!;
 
-  target.dependency = target.addDependency = function addDependency(file) {
-    getDependencyState().addFile(file);
-  };
-  target.addContextDependency = function addContextDependency(context) {
+  loaderContext.dependency = loaderContext.addDependency =
+    function addDependency(file) {
+      getDependencyState().addFile(file);
+    };
+  loaderContext.addContextDependency = function addContextDependency(context) {
     getDependencyState().addContext(context);
   };
-  target.addMissingDependency = function addMissingDependency(missing) {
+  loaderContext.addMissingDependency = function addMissingDependency(missing) {
     getDependencyState().addMissing(missing);
   };
-  target.addBuildDependency = function addBuildDependency(file) {
+  loaderContext.addBuildDependency = function addBuildDependency(file) {
     getDependencyState().addBuild(file);
   };
-  target.getDependencies = function getDependencies() {
+  loaderContext.getDependencies = function getDependencies() {
     return getDependencyState().fileDependencies();
   };
-  target.getContextDependencies = function getContextDependencies() {
+  loaderContext.getContextDependencies = function getContextDependencies() {
     return getDependencyState().contextDependencies();
   };
-  target.getMissingDependencies = function getMissingDependencies() {
+  loaderContext.getMissingDependencies = function getMissingDependencies() {
     return getDependencyState().missingDependencies();
   };
-  target.clearDependencies = function clearDependencies() {
+  loaderContext.clearDependencies = function clearDependencies() {
     getDependencyState().clearDependencies();
     state.cacheable = true;
   };
 
-  target.importModule = function importModule(
+  loaderContext.importModule = function importModule(
     request: string,
     userOptions?: ImportModuleOptions,
     callback?: (err?: null | Error, exports?: any) => any,
@@ -380,7 +381,7 @@ export function initCommonLoaderContext(
             options.publicPath,
             options.baseUri,
             getModuleIdentifier(),
-            target.context,
+            loaderContext.context,
             (err, result) => {
               if (err) reject(err);
               else resolve(result!);
@@ -392,19 +393,19 @@ export function initCommonLoaderContext(
         throw err;
       }
       for (const dep of res.buildDependencies) {
-        target.addBuildDependency(dep);
+        loaderContext.addBuildDependency(dep);
       }
       for (const dep of res.contextDependencies) {
-        target.addContextDependency(dep);
+        loaderContext.addContextDependency(dep);
       }
       for (const dep of res.missingDependencies) {
-        target.addMissingDependency(dep);
+        loaderContext.addMissingDependency(dep);
       }
       for (const dep of res.fileDependencies) {
-        target.addDependency(dep);
+        loaderContext.addDependency(dep);
       }
       if (res.cacheable === false) {
-        target.cacheable(false);
+        loaderContext.cacheable(false);
       }
       onImportTraceEnd?.();
 
@@ -435,65 +436,70 @@ export function initCommonLoaderContext(
     );
   } as LoaderContext['importModule'];
 
-  Object.defineProperty(target, 'resource', {
+  Object.defineProperty(loaderContext, 'resource', {
     enumerable: true,
     get: () => {
-      if (target.resourcePath === undefined) return undefined;
+      if (loaderContext.resourcePath === undefined) return undefined;
       return stringifyLoaderRequest(
-        target.resourcePath,
-        target.resourceQuery,
-        target.resourceFragment,
+        loaderContext.resourcePath,
+        loaderContext.resourceQuery,
+        loaderContext.resourceFragment,
       );
     },
     set: (value) => {
       const splitted = value && parseResource(value);
-      target.resourcePath = splitted ? splitted.path : undefined!;
-      target.resourceQuery = splitted ? splitted.query : undefined!;
-      target.resourceFragment = splitted ? splitted.fragment : undefined!;
+      loaderContext.resourcePath = splitted ? splitted.path : undefined!;
+      loaderContext.resourceQuery = splitted ? splitted.query : undefined!;
+      loaderContext.resourceFragment = splitted
+        ? splitted.fragment
+        : undefined!;
     },
   });
-  Object.defineProperty(target, 'request', {
+  Object.defineProperty(loaderContext, 'request', {
     enumerable: true,
     get: () =>
-      target.loaders
+      loaderContext.loaders
         .map((o) => o.request)
-        .concat(target.resource || '')
+        .concat(loaderContext.resource || '')
         .join('!'),
   });
-  Object.defineProperty(target, 'remainingRequest', {
+  Object.defineProperty(loaderContext, 'remainingRequest', {
     enumerable: true,
     get: () => {
-      if (target.loaderIndex >= target.loaders.length - 1 && !target.resource) {
+      if (
+        loaderContext.loaderIndex >= loaderContext.loaders.length - 1 &&
+        !loaderContext.resource
+      ) {
         return '';
       }
-      return target.loaders
-        .slice(target.loaderIndex + 1)
+      return loaderContext.loaders
+        .slice(loaderContext.loaderIndex + 1)
         .map((o) => o.request)
-        .concat(target.resource || '')
+        .concat(loaderContext.resource || '')
         .join('!');
     },
   });
-  Object.defineProperty(target, 'currentRequest', {
+  Object.defineProperty(loaderContext, 'currentRequest', {
     enumerable: true,
     get: () =>
-      target.loaders
-        .slice(target.loaderIndex)
+      loaderContext.loaders
+        .slice(loaderContext.loaderIndex)
         .map((o) => o.request)
-        .concat(target.resource || '')
+        .concat(loaderContext.resource || '')
         .join('!'),
   });
-  Object.defineProperty(target, 'previousRequest', {
+  Object.defineProperty(loaderContext, 'previousRequest', {
     enumerable: true,
     get: () =>
-      target.loaders
-        .slice(0, target.loaderIndex)
+      loaderContext.loaders
+        .slice(0, loaderContext.loaderIndex)
         .map((o) => o.request)
         .join('!'),
   });
-  Object.defineProperty(target, 'query', {
+  Object.defineProperty(loaderContext, 'query', {
     enumerable: true,
     get: () => {
-      const entry = target.loaders[target.loaderIndex];
+      const entry = loaderContext.loaders[loaderContext.loaderIndex];
       const opts = entry.options;
       return opts && typeof opts === 'object'
         ? opts
@@ -503,33 +509,33 @@ export function initCommonLoaderContext(
     },
   });
 
-  Object.assign(target, loaderOptions);
+  Object.assign(loaderContext, loaderOptions);
 
-  target.rootContext = rootContext;
+  loaderContext.rootContext = rootContext;
 
   const getResolveContext = (): ResolveContext => ({
     fileDependencies: {
       add: (d) => {
-        target.addDependency(d);
+        loaderContext.addDependency(d);
       },
     },
     contextDependencies: {
       add: (d) => {
-        target.addContextDependency(d);
+        loaderContext.addContextDependency(d);
       },
     },
     missingDependencies: {
       add: (d) => {
-        target.addMissingDependency(d);
+        loaderContext.addMissingDependency(d);
       },
     },
   });
 
-  target.resolve = function resolve(context, request, callback) {
+  loaderContext.resolve = function resolve(context, request, callback) {
     getResolver().resolve({}, context, request, getResolveContext(), callback);
   };
 
-  target.getResolve = function getResolve(options) {
+  loaderContext.getResolve = function getResolve(options) {
     const child = getResolver(options);
 
     function resolveWithOptions(
@@ -570,24 +576,28 @@ export function initCommonLoaderContext(
 
   // The public API intentionally accepts only Error instances. Keep these runtime checks for
   // untyped JavaScript loaders that pass strings or other non-Error values.
-  target.emitError = function emitError(e) {
+  loaderContext.emitError = function emitError(e) {
     if (!(e instanceof Error)) {
       e = new NonErrorEmittedError(e);
     }
     const error = new ModuleError(e, {
-      from: stringifyLoaderObject(target.loaders[target.loaderIndex]),
+      from: stringifyLoaderObject(
+        loaderContext.loaders[loaderContext.loaderIndex],
+      ),
     });
     (effects.diagnostics ??= []).push({
       error,
       severity: JsRspackSeverity.Error,
     });
   };
-  target.emitWarning = function emitWarning(e) {
+  loaderContext.emitWarning = function emitWarning(e) {
     if (!(e instanceof Error)) {
       e = new NonErrorEmittedError(e);
     }
     const warning = new ModuleWarning(e, {
-      from: stringifyLoaderObject(target.loaders[target.loaderIndex]),
+      from: stringifyLoaderObject(
+        loaderContext.loaders[loaderContext.loaderIndex],
+      ),
     });
     (effects.diagnostics ??= []).push({
       error: warning,
@@ -595,14 +605,14 @@ export function initCommonLoaderContext(
     });
   };
 
-  target.getOptions = () => getLoaderOptions(receiver);
+  loaderContext.getOptions = () => getLoaderOptions(receiver);
 
-  Object.defineProperty(target, 'loaderIndex', {
+  Object.defineProperty(loaderContext, 'loaderIndex', {
     enumerable: true,
     get: () => state.loaderIndex,
     set: (loaderIndex: number) => (state.loaderIndex = loaderIndex),
   });
-  Object.defineProperty(target, 'cacheable', {
+  Object.defineProperty(loaderContext, 'cacheable', {
     enumerable: true,
     get: () => (cacheable?: boolean) => {
       if (cacheable === false) {
@@ -610,14 +620,15 @@ export function initCommonLoaderContext(
       }
     },
   });
-  Object.defineProperty(target, 'data', {
+  Object.defineProperty(loaderContext, 'data', {
     enumerable: true,
-    get: () => target.loaders[target.loaderIndex].data,
-    set: (data) => (target.loaders[target.loaderIndex].data = data),
+    get: () => loaderContext.loaders[loaderContext.loaderIndex].data,
+    set: (data) =>
+      (loaderContext.loaders[loaderContext.loaderIndex].data = data),
   });
 
   /// Rspack private
-  target.__internal__setParseMeta = (key: string, value: string) => {
+  loaderContext.__internal__setParseMeta = (key: string, value: string) => {
     (effects.parseMeta ??= {})[key] = value;
   };
 

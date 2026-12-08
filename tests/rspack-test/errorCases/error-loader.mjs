@@ -96,7 +96,7 @@ export default [
 				      "moduleIdentifier": "<TEST_ROOT>/fixtures/errors/irregular-error-loader.mjs!<TEST_ROOT>/fixtures/errors/entry-point.js",
 				      "moduleName": "./irregular-error-loader.mjs!./entry-point.js",
 				      "moduleTrace": Array [],
-				      "stack": "ModuleError: Module Error (from <TEST_ROOT>/fixtures/errors/irregular-error-loader.mjs):(Emitted value instead of an instance of Error) null    at Object.target.emitError (<RSPACK_ROOT>/dist/index.js<LINE_COL>)    at Object.default (<ROOT>/tests/rspack-test/fixtures/errors/irregular-error-loader.mjs<LINE_COL>)    at LOADER_EXECUTION (<RSPACK_ROOT>/dist/index.js<LINE_COL>)    at <RSPACK_ROOT>/dist/index.js<LINE_COL>    at node:internal/util<LINE_COL>    at new Promise (<anonymous>)    at node:internal/util<LINE_COL>    at <RSPACK_ROOT>/dist/index.js<LINE_COL>    at executeLoader (<RSPACK_ROOT>/dist/index.js<LINE_COL>)    at runLoaderFn (<RSPACK_ROOT>/dist/index.js<LINE_COL>)",
+				      "stack": "ModuleError: Module Error (from <TEST_ROOT>/fixtures/errors/irregular-error-loader.mjs):(Emitted value instead of an instance of Error) null    at Object.loaderContext.emitError (<RSPACK_ROOT>/dist/index.js<LINE_COL>)    at Object.default (<ROOT>/tests/rspack-test/fixtures/errors/irregular-error-loader.mjs<LINE_COL>)    at LOADER_EXECUTION (<RSPACK_ROOT>/dist/index.js<LINE_COL>)    at <RSPACK_ROOT>/dist/index.js<LINE_COL>    at node:internal/util<LINE_COL>    at new Promise (<anonymous>)    at node:internal/util<LINE_COL>    at <RSPACK_ROOT>/dist/index.js<LINE_COL>    at executeLoader (<RSPACK_ROOT>/dist/index.js<LINE_COL>)    at runLoaderFn (<RSPACK_ROOT>/dist/index.js<LINE_COL>)",
 				    },
 				    Object {
 				      "code": "ModuleError",
@@ -105,7 +105,7 @@ export default [
 				      "moduleIdentifier": "<TEST_ROOT>/fixtures/errors/irregular-error-loader.mjs!<TEST_ROOT>/fixtures/errors/entry-point.js",
 				      "moduleName": "./irregular-error-loader.mjs!./entry-point.js",
 				      "moduleTrace": Array [],
-				      "stack": "ModuleError: Module Error (from <TEST_ROOT>/fixtures/errors/irregular-error-loader.mjs):Error    at Object.target.emitError (<RSPACK_ROOT>/dist/index.js<LINE_COL>)    at Object.default (<ROOT>/tests/rspack-test/fixtures/errors/irregular-error-loader.mjs<LINE_COL>)    at LOADER_EXECUTION (<RSPACK_ROOT>/dist/index.js<LINE_COL>)    at <RSPACK_ROOT>/dist/index.js<LINE_COL>    at node:internal/util<LINE_COL>    at new Promise (<anonymous>)    at node:internal/util<LINE_COL>    at <RSPACK_ROOT>/dist/index.js<LINE_COL>    at executeLoader (<RSPACK_ROOT>/dist/index.js<LINE_COL>)    at runLoaderFn (<RSPACK_ROOT>/dist/index.js<LINE_COL>)",
+				      "stack": "ModuleError: Module Error (from <TEST_ROOT>/fixtures/errors/irregular-error-loader.mjs):Error    at Object.loaderContext.emitError (<RSPACK_ROOT>/dist/index.js<LINE_COL>)    at Object.default (<ROOT>/tests/rspack-test/fixtures/errors/irregular-error-loader.mjs<LINE_COL>)    at LOADER_EXECUTION (<RSPACK_ROOT>/dist/index.js<LINE_COL>)    at <RSPACK_ROOT>/dist/index.js<LINE_COL>    at node:internal/util<LINE_COL>    at new Promise (<anonymous>)    at node:internal/util<LINE_COL>    at <RSPACK_ROOT>/dist/index.js<LINE_COL>    at executeLoader (<RSPACK_ROOT>/dist/index.js<LINE_COL>)    at runLoaderFn (<RSPACK_ROOT>/dist/index.js<LINE_COL>)",
 				    },
 				    Object {
 				      "code": "ModuleBuildError",
@@ -125,7 +125,7 @@ export default [
 				      "moduleIdentifier": "<TEST_ROOT>/fixtures/errors/irregular-error-loader.mjs!<TEST_ROOT>/fixtures/errors/entry-point.js",
 				      "moduleName": "./irregular-error-loader.mjs!./entry-point.js",
 				      "moduleTrace": Array [],
-				      "stack": "ModuleWarning: Module Warning (from <TEST_ROOT>/fixtures/errors/irregular-error-loader.mjs):(Emitted value instead of an instance of Error) null    at Object.target.emitWarning (<RSPACK_ROOT>/dist/index.js<LINE_COL>)    at Object.default (<ROOT>/tests/rspack-test/fixtures/errors/irregular-error-loader.mjs<LINE_COL>)    at LOADER_EXECUTION (<RSPACK_ROOT>/dist/index.js<LINE_COL>)    at <RSPACK_ROOT>/dist/index.js<LINE_COL>    at node:internal/util<LINE_COL>    at new Promise (<anonymous>)    at node:internal/util<LINE_COL>    at <RSPACK_ROOT>/dist/index.js<LINE_COL>    at executeLoader (<RSPACK_ROOT>/dist/index.js<LINE_COL>)    at runLoaderFn (<RSPACK_ROOT>/dist/index.js<LINE_COL>)",
+				      "stack": "ModuleWarning: Module Warning (from <TEST_ROOT>/fixtures/errors/irregular-error-loader.mjs):(Emitted value instead of an instance of Error) null    at Object.loaderContext.emitWarning (<RSPACK_ROOT>/dist/index.js<LINE_COL>)    at Object.default (<ROOT>/tests/rspack-test/fixtures/errors/irregular-error-loader.mjs<LINE_COL>)    at LOADER_EXECUTION (<RSPACK_ROOT>/dist/index.js<LINE_COL>)    at <RSPACK_ROOT>/dist/index.js<LINE_COL>    at node:internal/util<LINE_COL>    at new Promise (<anonymous>)    at node:internal/util<LINE_COL>    at <RSPACK_ROOT>/dist/index.js<LINE_COL>    at executeLoader (<RSPACK_ROOT>/dist/index.js<LINE_COL>)    at runLoaderFn (<RSPACK_ROOT>/dist/index.js<LINE_COL>)",
 				    },
 				    Object {
 				      "code": "ModuleWarning",
@@ -134,7 +134,7 @@ export default [
 				      "moduleIdentifier": "<TEST_ROOT>/fixtures/errors/irregular-error-loader.mjs!<TEST_ROOT>/fixtures/errors/entry-point.js",
 				      "moduleName": "./irregular-error-loader.mjs!./entry-point.js",
 				      "moduleTrace": Array [],
-				      "stack": "ModuleWarning: Module Warning (from <TEST_ROOT>/fixtures/errors/irregular-error-loader.mjs):Error    at Object.target.emitWarning (<RSPACK_ROOT>/dist/index.js<LINE_COL>)    at Object.default (<ROOT>/tests/rspack-test/fixtures/errors/irregular-error-loader.mjs<LINE_COL>)    at LOADER_EXECUTION (<RSPACK_ROOT>/dist/index.js<LINE_COL>)    at <RSPACK_ROOT>/dist/index.js<LINE_COL>    at node:internal/util<LINE_COL>    at new Promise (<anonymous>)    at node:internal/util<LINE_COL>    at <RSPACK_ROOT>/dist/index.js<LINE_COL>    at executeLoader (<RSPACK_ROOT>/dist/index.js<LINE_COL>)    at runLoaderFn (<RSPACK_ROOT>/dist/index.js<LINE_COL>)",
+				      "stack": "ModuleWarning: Module Warning (from <TEST_ROOT>/fixtures/errors/irregular-error-loader.mjs):Error    at Object.loaderContext.emitWarning (<RSPACK_ROOT>/dist/index.js<LINE_COL>)    at Object.default (<ROOT>/tests/rspack-test/fixtures/errors/irregular-error-loader.mjs<LINE_COL>)    at LOADER_EXECUTION (<RSPACK_ROOT>/dist/index.js<LINE_COL>)    at <RSPACK_ROOT>/dist/index.js<LINE_COL>    at node:internal/util<LINE_COL>    at new Promise (<anonymous>)    at node:internal/util<LINE_COL>    at <RSPACK_ROOT>/dist/index.js<LINE_COL>    at executeLoader (<RSPACK_ROOT>/dist/index.js<LINE_COL>)    at runLoaderFn (<RSPACK_ROOT>/dist/index.js<LINE_COL>)",
 				    },
 				  ],
 				}
