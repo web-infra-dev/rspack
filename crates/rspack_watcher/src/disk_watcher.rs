@@ -295,8 +295,6 @@ pub(crate) fn handle_event(event: Event, trigger: &trigger::Trigger) {
 mod tests {
   use std::sync::Arc;
 
-  #[cfg(target_os = "linux")]
-  use rspack_paths::Utf8Path as Path;
   use rspack_paths::{AssertUtf8, InternedPath};
   use tokio::sync::mpsc;
 
