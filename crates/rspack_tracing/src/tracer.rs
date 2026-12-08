@@ -1,31 +1,32 @@
+use std::sync::Arc;
+
 use rustc_hash::FxHashMap as HashMap;
-use tracing_subscriber::{Layer, Registry};
+
+use crate::Subscriber;
+
+/// An event emitted by the JavaScript side (e.g. `performance.mark`) that is
+/// forwarded to the active tracer.
 #[derive(Debug)]
 pub struct TraceEvent {
-  // event name
   pub name: String,
-  // separate track name
   pub track_name: Option<String>,
-  // separate process name
   pub process_name: Option<String>,
-  // extra debug arguments
   pub args: Option<HashMap<String, String>>,
-  // track_uuid
   pub uuid: u32,
-  // timestamp relative to the tracer start, in nanoseconds
   pub ts: u64,
-  // ph
   pub ph: String,
-  // category
   pub categories: Option<Vec<String>>,
 }
 
-pub type Layered = Box<dyn Layer<Registry> + Send + Sync>;
-
+/// A tracing backend that can be installed through [`crate::init`].
 pub trait Tracer {
-  fn setup(&mut self, output: &str) -> Option<Layered>;
-  fn sync_trace(&mut self, _events: Vec<TraceEvent>) {
-    // noop
-  }
+  /// Creates the subscriber and prepares the output.
+  fn setup(&mut self, output: &str) -> Option<Box<dyn Subscriber>>;
+
+  /// Writes JavaScript-originated trace events.
+  fn sync_trace(&mut self, _events: Vec<TraceEvent>) {}
+
   fn teardown(&mut self);
 }
+
+pub(crate) type SharedWriter = Arc<std::sync::Mutex<dyn std::io::Write + Send>>;
