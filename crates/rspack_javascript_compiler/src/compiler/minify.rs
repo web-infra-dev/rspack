@@ -34,7 +34,7 @@ pub use swc_ecma_minifier::option::{
 
 use super::{
   JavaScriptCompiler, TransformOutput,
-  stringify::{PrintOptions, SourceMapConfig},
+  stringify::{PrintInputSourceMap, PrintOptions, SourceMapConfig},
 };
 use crate::error::with_rspack_error_handler;
 
@@ -246,7 +246,8 @@ impl JavaScriptCompiler {
             source_map_kind,
             names: Default::default(),
           },
-          input_source_map,
+          input_source_map: input_source_map
+            .map(|map| PrintInputSourceMap::SingleFile { map, file: &fm }),
           minify: opts.minify,
           comments: Some(&comments),
           preamble: &opts.format.preamble,
@@ -254,9 +255,7 @@ impl JavaScriptCompiler {
           inline_script: opts.format.inline_script,
         };
 
-        self
-          .print_with_minifier_input(&program, print_options, Some(&fm))
-          .map_err(|e| e.into())
+        self.print(&program, print_options).map_err(|e| e.into())
       })
     })
   }

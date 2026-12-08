@@ -72,12 +72,21 @@ impl SourceMapConfig {
   }
 }
 
+pub enum PrintInputSourceMap<'a> {
+  General(SourceMap),
+  /// All source-backed spans in the program refer to this SWC input file.
+  SingleFile {
+    map: SourceMap,
+    file: &'a SourceFile,
+  },
+}
+
 pub struct PrintOptions<'a> {
   pub source_len: u32,
   pub source_map: Arc<SwcSourceMap>,
   pub target: EsVersion,
   pub source_map_config: SourceMapConfig,
-  pub input_source_map: Option<SourceMap>,
+  pub input_source_map: Option<PrintInputSourceMap<'a>>,
   pub minify: bool,
   pub comments: Option<&'a dyn Comments>,
   pub preamble: &'a str,
@@ -87,15 +96,6 @@ pub struct PrintOptions<'a> {
 
 impl JavaScriptCompiler {
   pub fn print(&self, node: &SwcProgram, options: PrintOptions<'_>) -> Result<TransformOutput> {
-    self.print_with_minifier_input(node, options, None)
-  }
-
-  pub(super) fn print_with_minifier_input(
-    &self,
-    node: &SwcProgram,
-    options: PrintOptions<'_>,
-    minifier_file: Option<&SourceFile>,
-  ) -> Result<TransformOutput> {
     let PrintOptions {
       source_len,
       source_map,
@@ -155,8 +155,8 @@ impl JavaScriptCompiler {
 
     let map = if !source_map_config.enabled() {
       None
-    } else if let (Some(file), Some(input)) = (minifier_file, input_source_map.as_ref())
-      && input.source_root().is_none()
+    } else if let Some(PrintInputSourceMap::SingleFile { map, file }) = &input_source_map
+      && map.source_root().is_none()
     {
       let mut converter = SourceMapPositionConverter::default();
       let mut previous_unnamed = None;
@@ -181,12 +181,14 @@ impl JavaScriptCompiler {
         previous_unnamed = unnamed;
         Some((dst.line + 1, dst.col, line, column, name))
       });
-      super::merge_source_map::merge_source_map(input, &file.src, &src, mappings)
+      super::merge_source_map::merge_source_map(map, &file.src, &src, mappings)
     } else {
       build_rspack_source_map(
         &source_map,
         &src_map_buf,
-        input_source_map,
+        input_source_map.map(|input| match input {
+          PrintInputSourceMap::General(map) | PrintInputSourceMap::SingleFile { map, .. } => map,
+        }),
         &source_map_config,
         &src,
       )
