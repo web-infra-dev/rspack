@@ -5,9 +5,10 @@ use napi_derive::napi;
 use rspack_plugin_mf::{
   ConsumeVersion, ContainerReferencePluginOptions, EnhancedCollectSharedEntryPluginOptions,
   EnhancedConsumeOptions, EnhancedConsumeSharedPluginOptions, EnhancedContainerPluginOptions,
-  EnhancedExposeOptions, EnhancedOptimizeSharedConfig, EnhancedProvideOptions,
-  EnhancedSharedContainerPluginOptions, EnhancedSharedUsedExportsOptimizerPluginOptions,
-  ManifestExposeOption, ManifestSharedOption, ModuleFederationManifestPluginOptions,
+  EnhancedExposeOptions, EnhancedManifestExposeOption, EnhancedManifestSharedOption,
+  EnhancedModuleFederationManifestPluginOptions, EnhancedOptimizeSharedConfig,
+  EnhancedProvideOptions, EnhancedSharedContainerPluginOptions,
+  EnhancedSharedUsedExportsOptimizerPluginOptions, ManifestExposeOption, ManifestSharedOption,
   ModuleFederationRuntimeExperimentsOptions, ModuleFederationRuntimePluginOptions, ProvideVersion,
   RemoteAliasTarget, RemoteOptions, ShareScope, StatsBuildInfo,
 };
@@ -397,6 +398,7 @@ pub struct RawRemoteAliasTarget {
 pub struct RawManifestExposeOption {
   pub path: String,
   pub name: String,
+  pub layer: Option<String>,
 }
 
 #[derive(Debug)]
@@ -405,6 +407,8 @@ pub struct RawManifestSharedOption {
   pub name: String,
   pub version: Option<String>,
   pub required_version: Option<String>,
+  pub share_scope: Option<Either<String, Vec<String>>>,
+  pub layer: Option<String>,
   pub singleton: Option<bool>,
 }
 
@@ -434,54 +438,67 @@ pub struct RawModuleFederationManifestPluginOptions {
   pub build_info: Option<RawStatsBuildInfo>,
 }
 
-impl From<RawModuleFederationManifestPluginOptions> for ModuleFederationManifestPluginOptions {
+impl From<RawModuleFederationManifestPluginOptions>
+  for EnhancedModuleFederationManifestPluginOptions
+{
   fn from(value: RawModuleFederationManifestPluginOptions) -> Self {
-    ModuleFederationManifestPluginOptions {
-      name: value.name,
-      global_name: value.global_name,
-      stats_file_name: value.stats_file_name.unwrap_or_default(),
-      manifest_file_name: value.manifest_file_name.unwrap_or_default(),
-      disable_assets_analyze: value.disable_assets_analyze.unwrap_or(false),
-      remote_alias_map: value
-        .remote_alias_map
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(k, v)| {
-          (
-            k,
-            RemoteAliasTarget {
-              name: v.name,
-              entry: v.entry,
-            },
-          )
-        })
-        .collect::<HashMap<String, RemoteAliasTarget>>(),
-      exposes: value
-        .exposes
-        .unwrap_or_default()
-        .into_iter()
-        .map(|expose| ManifestExposeOption {
+    let mut options = Self::default();
+    options.name = value.name;
+    options.global_name = value.global_name;
+    options.stats_file_name = value.stats_file_name.unwrap_or_default();
+    options.manifest_file_name = value.manifest_file_name.unwrap_or_default();
+    options.disable_assets_analyze = value.disable_assets_analyze.unwrap_or(false);
+    options.remote_alias_map = value
+      .remote_alias_map
+      .unwrap_or_default()
+      .into_iter()
+      .map(|(k, v)| {
+        (
+          k,
+          RemoteAliasTarget {
+            name: v.name,
+            entry: v.entry,
+          },
+        )
+      })
+      .collect();
+    options.exposes = value
+      .exposes
+      .unwrap_or_default()
+      .into_iter()
+      .map(|expose| {
+        let mut option = EnhancedManifestExposeOption::from(ManifestExposeOption {
           path: expose.path,
           name: expose.name,
-        })
-        .collect(),
-      shared: value
-        .shared
-        .unwrap_or_default()
-        .into_iter()
-        .map(|shared| ManifestSharedOption {
+        });
+        option.layer = expose.layer;
+        option
+      })
+      .collect();
+    options.shared = value
+      .shared
+      .unwrap_or_default()
+      .into_iter()
+      .map(|shared| {
+        let mut option = EnhancedManifestSharedOption::from(ManifestSharedOption {
           name: shared.name,
           version: shared.version,
           required_version: shared.required_version,
           singleton: shared.singleton,
-        })
-        .collect(),
-      build_info: value.build_info.map(|info| StatsBuildInfo {
-        build_version: info.build_version,
-        build_name: info.build_name,
-        target: info.target,
-        plugins: info.plugins,
-      }),
-    }
+        });
+        if let Some(scope) = shared.share_scope {
+          option.share_scope = into_share_scope(scope);
+        }
+        option.layer = shared.layer;
+        option
+      })
+      .collect();
+    options.build_info = value.build_info.map(|info| StatsBuildInfo {
+      build_version: info.build_version,
+      build_name: info.build_name,
+      target: info.target,
+      plugins: info.plugins,
+    });
+    options
   }
 }

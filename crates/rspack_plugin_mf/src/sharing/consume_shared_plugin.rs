@@ -292,10 +292,10 @@ impl ConsumeSharedPlugin {
     context: &Context,
     request: &str,
     config: Arc<EnhancedConsumeOptions>,
-    mut add_diagnostic: impl FnMut(Diagnostic),
+    diagnostics: &mut Vec<Diagnostic>,
   ) -> Option<ConsumeVersion> {
     let mut required_version_warning = |details: &str| {
-      add_diagnostic(Diagnostic::warn(
+      diagnostics.push(Diagnostic::warn(
         self.name().into(),
         format!(
           "No required version specified and unable to automatically determine one. {details} file: shared module {request}"
@@ -368,7 +368,7 @@ impl ConsumeSharedPlugin {
     request: &str,
     config: Arc<EnhancedConsumeOptions>,
     runtime_mode: RuntimeMode,
-    mut add_diagnostic: impl FnMut(Diagnostic),
+    diagnostics: &mut Vec<Diagnostic>,
   ) -> ConsumeSharedModule {
     // A layered relative fallback resolves from its issuer, like the matching
     // above; every other relative or absolute import resolves from the compiler
@@ -395,7 +395,7 @@ impl ConsumeSharedPlugin {
           )
           .await
           .map_err(|_e| {
-            add_diagnostic(Diagnostic::error(
+            diagnostics.push(Diagnostic::error(
               "ModuleNotFoundError".into(),
               format!("resolving fallback for shared module {request}"),
             ))
@@ -408,7 +408,7 @@ impl ConsumeSharedPlugin {
       ResolveResult::Ignored => None,
     });
     let required_version = self
-      .get_required_version(context, request, config.clone(), add_diagnostic)
+      .get_required_version(context, request, config.clone(), diagnostics)
       .await;
     ConsumeSharedModule::new_enhanced(
       if direct_fallback {
@@ -487,7 +487,7 @@ async fn factorize(&self, data: &mut ModuleFactoryCreateData) -> Result<Option<B
         request,
         matched.clone(),
         data.build_context.compiler_options.experiments.runtime_mode,
-        |d| data.diagnostics.push(d),
+        &mut data.diagnostics,
       )
       .await;
     return Ok(Some(module.boxed()));
@@ -515,7 +515,7 @@ async fn factorize(&self, data: &mut ModuleFactoryCreateData) -> Result<Option<B
           tree_shaking_mode: options.tree_shaking_mode.clone(),
         }),
         data.build_context.compiler_options.experiments.runtime_mode,
-        |d| data.diagnostics.push(d),
+        &mut data.diagnostics,
       )
       .await;
     module.set_configured_share_key(options.share_key.clone());
@@ -549,7 +549,7 @@ async fn create_module(
         resource,
         options.clone(),
         data.build_context.compiler_options.experiments.runtime_mode,
-        |d| data.diagnostics.push(d),
+        &mut data.diagnostics,
       )
       .await;
     return Ok(Some(module.boxed()));
