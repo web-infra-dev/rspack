@@ -22,3 +22,15 @@ export function resolveDevtoolByAssetType(entries: readonly DevToolEntry[]): {
 
   return { javascript, css };
 }
+
+export function resolveDevtoolEntries(
+  entries: readonly DevToolEntry[],
+): DevToolEntry[] {
+  const { javascript, css } = resolveDevtoolByAssetType(entries);
+  return javascript === css
+    ? [{ type: 'all', use: javascript }]
+    : [
+        { type: 'javascript', use: javascript },
+        { type: 'css', use: css },
+      ];
+}
