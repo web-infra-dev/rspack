@@ -3290,6 +3290,13 @@ export interface RawSnapshotStrategyOptions {
   timestamp: boolean
 }
 
+export interface RawSourceMapModuleOptions {
+  module: boolean
+  columns: boolean
+  noSources: boolean
+  inline: boolean
+}
+
 export interface RawSplitChunkSizes {
   sizes: Record<string, number>
 }

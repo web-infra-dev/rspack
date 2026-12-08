@@ -684,14 +684,18 @@ impl<'a> BuiltinPlugin<'a> {
         let (module_plugin, options) = downcast_into::<SourceMapDevToolPluginOptions>(self.options)
           .map_err(|report| napi::Error::from_reason(report.to_string()))?
           .into_module_plugin_and_options();
-        plugins.push(module_plugin.boxed());
+        if let Some(module_plugin) = module_plugin {
+          plugins.push(module_plugin.boxed());
+        }
         plugins.push(SourceMapDevToolPlugin::new(options).boxed());
       }
       BuiltinPluginName::EvalSourceMapDevToolPlugin => {
         let (module_plugin, options) = downcast_into::<SourceMapDevToolPluginOptions>(self.options)
           .map_err(|report| napi::Error::from_reason(report.to_string()))?
           .into_module_plugin_and_options();
-        plugins.push(module_plugin.boxed());
+        if let Some(module_plugin) = module_plugin {
+          plugins.push(module_plugin.boxed());
+        }
         plugins.push(EvalSourceMapDevToolPlugin::new(options).boxed());
       }
       BuiltinPluginName::EvalDevToolModulePlugin => {

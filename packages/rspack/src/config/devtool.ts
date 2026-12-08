@@ -34,3 +34,31 @@ export function resolveDevtoolEntries(
         { type: 'css', use: css },
       ];
 }
+
+export function getSourceMapModuleOptions(
+  entries: readonly DevToolEntry[],
+  sourceMapFilename: string | undefined,
+) {
+  let module = false;
+  let columns = false;
+  let noSources = false;
+  let inline = false;
+
+  for (const { type, use } of entries) {
+    if (!use || !use.includes('source-map')) {
+      continue;
+    }
+
+    const cheap = use.includes('cheap');
+    module ||= !cheap || use.includes('module');
+    columns ||= !cheap;
+
+    // Only the CSS generator uses these flags to embed maps in CSS text.
+    if (type === 'css') {
+      inline = use.includes('inline') || sourceMapFilename === undefined;
+      noSources = use.includes('nosources');
+    }
+  }
+
+  return { module, columns, noSources, inline };
+}

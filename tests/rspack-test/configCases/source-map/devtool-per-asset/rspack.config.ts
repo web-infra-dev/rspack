@@ -3,7 +3,7 @@ import type { DevTool } from '@rspack/core';
 
 const cases: {
   devtool: DevTool;
-  js: boolean | 'cheap' | 'eval';
+  js: boolean | 'cheap' | 'eval' | 'inline';
   css: boolean | 'inline';
   modernModule?: boolean;
 }[] = [
@@ -82,6 +82,19 @@ const cases: {
     js: 'cheap',
     css: false,
   },
+  {
+    devtool: [
+      { type: 'javascript', use: 'cheap-source-map' },
+      { type: 'css', use: 'source-map' },
+    ],
+    js: 'cheap',
+    css: true,
+  },
+  {
+    devtool: [{ type: 'javascript', use: 'inline-source-map' }],
+    js: 'inline',
+    css: false,
+  },
   { devtool: [], js: false, css: false },
 ];
 
@@ -89,6 +102,8 @@ export default defineConfig(
   cases.map(({ devtool, js, css, modernModule }, index) => {
     const jsFile = `bundle${index}.${modernModule ? 'mjs' : 'js'}`;
     const cssFile = `bundle${index}.css`;
+    const useSourceMap =
+      js === true || js === 'eval' || js === 'inline' || css === true;
     return {
       mode: 'development',
       target: 'web',
@@ -109,7 +124,7 @@ export default defineConfig(
             test: /index\.js$/,
             loader: './check-source-map-loader.js',
             options: {
-              sourceMap: js === true || js === 'eval',
+              sourceMap: useSourceMap,
               emitAuxiliaryAsset: true,
             },
           },
@@ -117,7 +132,8 @@ export default defineConfig(
             test: /\.css$/,
             type: 'css',
             loader: './check-source-map-loader.js',
-            options: { sourceMap: css === true },
+            options: { sourceMap: useSourceMap },
+            oneOf: [{ resourceQuery: '?text', parser: { exportType: 'text' } }],
           },
         ],
       },
@@ -139,7 +155,7 @@ export default defineConfig(
             );
             expect(auxiliaryAsset.info.related?.sourceMap).toBeUndefined();
             const filenameMap = auxiliaryAsset.source.map();
-            expect(Boolean(filenameMap)).toBe(Boolean(js));
+            expect(Boolean(filenameMap)).toBe(Boolean(js || css));
             if (filenameMap) {
               expect(filenameMap.sources[0]).toMatch(/index\.js$/);
             }
@@ -149,16 +165,27 @@ export default defineConfig(
               'loader-map-json.txt',
             ]) {
               const map = compilation.getAsset(filename)!.source.map();
-              expect(Boolean(map)).toBe(js === true || js === 'eval');
+              expect(Boolean(map)).toBe(useSourceMap);
               if (map) {
                 expect(map.sources[0]).toMatch(/index\.js$/);
               }
             }
             const jsSource = compilation.getAsset(jsFile)!.source.source();
             const cssSource = compilation.getAsset(cssFile)!.source.source();
-            expect(String(jsSource).includes('sourceMappingURL=')).toBe(
+            expect(String(jsSource).includes('//# sourceMappingURL=')).toBe(
               Boolean(js),
             );
+            const embeddedCssMap = String(jsSource).match(
+              /\/\*# sourceMappingURL=data:application\/json[^,]*,([\w+/=]+)\*\//,
+            );
+            expect(Boolean(embeddedCssMap)).toBe(css === 'inline');
+            if (embeddedCssMap) {
+              const map = JSON.parse(
+                Buffer.from(embeddedCssMap[1], 'base64').toString('utf8'),
+              );
+              expect(map.sources[0]).toMatch(/style\.css\b/);
+              expect(map.sourcesContent).toBeUndefined();
+            }
             expect(String(cssSource).includes('sourceMappingURL=')).toBe(
               Boolean(css),
             );
@@ -175,6 +202,10 @@ export default defineConfig(
               );
               expect(map.sources[0]).toMatch(/style\.css$/);
               expect(map.sourcesContent).toBeUndefined();
+              expect(map.mappings).not.toContain(',');
+              const jsMap = compilation.getAsset(`${jsFile}.map`)!;
+              const jsMapJson = JSON.parse(jsMap.source.source().toString());
+              expect(jsMapJson.sourcesContent).toBeDefined();
             }
           });
         }),

@@ -188,7 +188,6 @@ impl BuilderContext {
           rspack_plugin_devtool::SourceMapDevToolModuleOptionsPlugin::new(
             rspack_plugin_devtool::SourceMapDevToolModuleOptionsPluginOptions {
               source_map_kind: options.module_source_map_kind(),
-              module_filter: Default::default(),
             },
           )
           .boxed(),
@@ -200,7 +199,6 @@ impl BuilderContext {
           rspack_plugin_devtool::SourceMapDevToolModuleOptionsPlugin::new(
             rspack_plugin_devtool::SourceMapDevToolModuleOptionsPluginOptions {
               source_map_kind: options.module_source_map_kind(),
-              module_filter: Default::default(),
             },
           )
           .boxed(),

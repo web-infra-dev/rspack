@@ -9,8 +9,8 @@ use rspack_core::PathData;
 use rspack_plugin_devtool::{
   Append, EvalDevToolModulePluginOptions, ModuleFilenameTemplate, ModuleFilenameTemplateFnCtx,
   SourceMapDevToolModuleOptionsPlugin, SourceMapDevToolModuleOptionsPluginOptions,
-  SourceMapModuleFilter,
 };
+use rspack_util::source_map::SourceMapKind;
 
 use crate::{
   asset_condition::{RawAssetConditions, into_asset_conditions},
@@ -127,36 +127,42 @@ pub struct SourceMapDevToolPluginOptions {
   pub exclude: Option<RawAssetConditions>,
   pub debug_ids: Option<bool>,
   #[napi(skip_typescript)]
-  pub module_filter: Option<RawSourceMapModuleFilter>,
+  pub module_options: Option<Either<bool, RawSourceMapModuleOptions>>,
 }
 
-#[napi(string_enum, skip_typescript)]
-pub enum RawSourceMapModuleFilter {
-  #[napi(value = "non-css")]
-  NonCss,
-  #[napi(value = "css")]
-  Css,
+#[napi(object, object_to_js = false)]
+pub struct RawSourceMapModuleOptions {
+  pub module: bool,
+  pub columns: bool,
+  pub no_sources: bool,
+  pub inline: bool,
 }
 
 impl SourceMapDevToolPluginOptions {
   pub fn into_module_plugin_and_options(
-    self,
+    mut self,
   ) -> (
-    SourceMapDevToolModuleOptionsPlugin,
+    Option<SourceMapDevToolModuleOptionsPlugin>,
     rspack_plugin_devtool::SourceMapDevToolPluginOptions,
   ) {
-    let module_filter = match self.module_filter {
-      Some(RawSourceMapModuleFilter::NonCss) => SourceMapModuleFilter::NonCss,
-      Some(RawSourceMapModuleFilter::Css) => SourceMapModuleFilter::Css,
-      None => SourceMapModuleFilter::All,
-    };
+    let module_options = self.module_options.take();
     let options: rspack_plugin_devtool::SourceMapDevToolPluginOptions = self.into();
-    let module_options_plugin =
+    let source_map_kind = match module_options {
+      Some(Either::A(false)) => None,
+      Some(Either::B(module_options)) => Some(
+        SourceMapKind::from_module(module_options.module)
+          .with_cheap(!module_options.columns)
+          .with_no_sources(module_options.no_sources)
+          .with_inline(module_options.inline),
+      ),
+      _ => Some(options.module_source_map_kind()),
+    };
+    let module_plugin = source_map_kind.map(|source_map_kind| {
       SourceMapDevToolModuleOptionsPlugin::new(SourceMapDevToolModuleOptionsPluginOptions {
-        source_map_kind: options.module_source_map_kind(),
-        module_filter,
-      });
-    (module_options_plugin, options)
+        source_map_kind,
+      })
+    });
+    (module_plugin, options)
   }
 }
 

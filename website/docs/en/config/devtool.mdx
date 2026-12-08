@@ -34,6 +34,8 @@ export default {
 
 `type` matches output filenames. Use `javascript` for `.js`, `.mjs`, and `.cjs`, `css` for `.css`, or `all` for both. To emit maps only for JavaScript, omit the CSS entry. Entries are evaluated in order. For each asset type, the last applicable entry wins. Set `use: false` to disable maps for that type, or use an empty array to disable all maps. Eval-based values in an array apply only to JavaScript.
 
+Loaders use a shared source map setting. If either asset type requests full mappings, Rspack enables `this.sourceMap` for all modules.
+
 ## Recommended configurations
 
 The following examples use `process.env.NODE_ENV` to distinguish development from production.

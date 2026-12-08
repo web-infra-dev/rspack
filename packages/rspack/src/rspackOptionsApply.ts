@@ -76,7 +76,11 @@ import {
   URLPlugin,
   WorkerPlugin,
 } from './builtin-plugin';
-import { isEvalDevtool, resolveDevtoolEntries } from './config/devtool';
+import {
+  getSourceMapModuleOptions,
+  isEvalDevtool,
+  resolveDevtoolEntries,
+} from './config/devtool';
 import { getTargetProperties, getTargetsProperties } from './config/target';
 import MemoryCachePlugin from './lib/cache/MemoryCachePlugin';
 import EntryOptionPlugin from './lib/EntryOptionPlugin';
@@ -223,6 +227,13 @@ export class RspackOptionsApply {
         ? [{ type: 'all', use: options.devtool }]
         : [];
 
+    // Split asset settings share a single module options plugin.
+    let moduleOptions:
+      ReturnType<typeof getSourceMapModuleOptions> | false | undefined =
+      devtool.length > 1
+        ? getSourceMapModuleOptions(devtool, options.output.sourceMapFilename)
+        : undefined;
+
     for (const { type, use } of devtool) {
       if (!use) {
         continue;
@@ -239,8 +250,6 @@ export class RspackOptionsApply {
         const Plugin = evalWrapped
           ? EvalSourceMapDevToolPlugin
           : SourceMapDevToolPlugin;
-        const moduleFilter =
-          type === 'all' ? undefined : type === 'css' ? 'css' : 'non-css';
 
         const pluginOptions = {
           test: evalWrapped ? undefined : sourceMapAssetTests[type],
@@ -257,9 +266,12 @@ export class RspackOptionsApply {
           noSources,
           namespace: options.output.devtoolNamespace,
           debugIds,
-          moduleFilter,
+          moduleOptions,
         };
         new Plugin(pluginOptions).apply(compiler);
+        if (moduleOptions) {
+          moduleOptions = false;
+        }
       } else if (isEvalDevtool(use)) {
         new EvalDevToolModulePlugin({
           moduleFilenameTemplate: options.output.devtoolModuleFilenameTemplate,

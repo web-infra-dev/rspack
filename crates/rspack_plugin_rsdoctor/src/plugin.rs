@@ -720,7 +720,6 @@ impl Plugin for RsdoctorPlugin {
     SourceMapDevToolModuleOptionsPlugin::new(SourceMapDevToolModuleOptionsPluginOptions {
       source_map_kind: SourceMapKind::from_module(self.options.source_map_features.module)
         .with_cheap(self.options.source_map_features.cheap),
-      module_filter: Default::default(),
     })
     .apply(ctx)?;
 
