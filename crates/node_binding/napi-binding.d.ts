@@ -779,6 +779,17 @@ export interface JsCreateScriptData {
   chunk: Chunk
 }
 
+export interface JsDevtoolEntry {
+  type: 'javascript' | 'css' | 'all'
+  use: string | false
+}
+
+export declare enum JsDevtoolType {
+  JavaScript = 'javascript',
+  Css = 'css',
+  All = 'all',
+}
+
 export interface JsDiagnostic {
   message: string
   help?: string
@@ -2375,17 +2386,6 @@ export interface RawDeterministicModuleIdsPluginOptions {
   failOnConflict?: boolean
 }
 
-export interface RawDevtoolEntry {
-  type: 'javascript' | 'css' | 'all'
-  use: string | false
-}
-
-export declare enum RawDevtoolType {
-  JavaScript = 'javascript',
-  Css = 'css',
-  All = 'all',
-}
-
 export interface RawDllEntryPluginOptions {
   context: string
   entries: Array<string>
@@ -2997,7 +2997,7 @@ export interface RawOptimizeSharedConfig {
 }
 
 export interface RawOptions {
-  devtool?: string | Array<RawDevtoolEntry>
+  devtool?: string | Array<JsDevtoolEntry>
   name?: string
   mode?: undefined | 'production' | 'development' | 'none'
   context: string

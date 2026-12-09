@@ -17,7 +17,7 @@ use crate::{
 
 #[napi(string_enum)]
 #[derive(Debug)]
-pub enum RawDevtoolType {
+pub enum JsDevtoolType {
   #[napi(value = "javascript")]
   JavaScript,
   #[napi(value = "css")]
@@ -28,17 +28,17 @@ pub enum RawDevtoolType {
 
 #[derive(Debug)]
 #[napi(object, object_to_js = false)]
-pub struct RawDevtoolEntry {
+pub struct JsDevtoolEntry {
   #[napi(ts_type = "'javascript' | 'css' | 'all'")]
-  pub r#type: RawDevtoolType,
+  pub r#type: JsDevtoolType,
   #[napi(ts_type = "string | false")]
   pub r#use: Either<String, bool>,
 }
 
-impl TryFrom<RawDevtoolEntry> for DevtoolEntry {
+impl TryFrom<JsDevtoolEntry> for DevtoolEntry {
   type Error = rspack_error::Error;
 
-  fn try_from(entry: RawDevtoolEntry) -> rspack_error::Result<Self> {
+  fn try_from(entry: JsDevtoolEntry) -> rspack_error::Result<Self> {
     let value = match entry.r#use {
       Either::A(value) => Some(value),
       Either::B(false) => None,
@@ -49,15 +49,15 @@ impl TryFrom<RawDevtoolEntry> for DevtoolEntry {
       }
     };
     Ok(match entry.r#type {
-      RawDevtoolType::JavaScript => Self::JavaScript(value),
-      RawDevtoolType::Css => Self::Css(value),
-      RawDevtoolType::All => Self::All(value),
+      JsDevtoolType::JavaScript => Self::JavaScript(value),
+      JsDevtoolType::Css => Self::Css(value),
+      JsDevtoolType::All => Self::All(value),
     })
   }
 }
 
 pub fn normalize_raw_devtool(
-  raw: Either<String, Vec<RawDevtoolEntry>>,
+  raw: Either<String, Vec<JsDevtoolEntry>>,
 ) -> rspack_error::Result<DevtoolOptions> {
   match raw {
     Either::A(value) => Ok(DevtoolOptions::String(value)),

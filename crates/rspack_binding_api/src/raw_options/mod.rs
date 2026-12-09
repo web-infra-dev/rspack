@@ -45,7 +45,7 @@ use crate::virtual_modules::JsVirtualFile;
 #[derive(Debug)]
 #[napi(object, object_to_js = false)]
 pub struct RawOptions {
-  pub devtool: Option<Either<String, Vec<RawDevtoolEntry>>>,
+  pub devtool: Option<Either<String, Vec<JsDevtoolEntry>>>,
   pub name: Option<String>,
   #[napi(ts_type = "undefined | 'production' | 'development' | 'none'")]
   pub mode: Option<RawMode>,
