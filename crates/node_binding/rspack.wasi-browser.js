@@ -1463,6 +1463,7 @@ try {
 export default __napiModule.exports
 export const Assets = __napiModule.exports.Assets
 export const AsyncDependenciesBlock = __napiModule.exports.AsyncDependenciesBlock
+export const BuiltModules = __napiModule.exports.BuiltModules
 export const Chunk = __napiModule.exports.Chunk
 export const ChunkGraph = __napiModule.exports.ChunkGraph
 export const ChunkGroup = __napiModule.exports.ChunkGroup
