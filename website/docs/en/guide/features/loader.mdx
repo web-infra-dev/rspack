@@ -182,8 +182,6 @@ export default {
 
 Setting `parallel: true` enables parallel execution with an automatically chosen number of worker threads.
 
-Parallel loaders share `process.env` with the main thread. Changes made in either thread are visible to the other.
-
 When multiple loaders within the same rule have `parallel` enabled, Rspack executes them sequentially inside the same worker until it encounters a non-parallel loader or a Rust-implemented builtin loader. This preserves the loader execution order while maximizing parallel efficiency.
 
 :::tip

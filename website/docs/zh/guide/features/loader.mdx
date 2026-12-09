@@ -184,8 +184,6 @@ export default {
 
 设置 `parallel: true` 会启用并行执行，并由 Rspack 自动选择合适的线程数量。
 
-并行 loader 与主线程共享 `process.env`。任一线程修改环境变量后，另一线程都能读取到最新值。
-
 当同一条 Rule 下多个 loader 都开启了 `parallel` 选项，Rspack 会在同一个 worker 中按顺序依次运行这些 loader，直到遇到未启用 parallel 的 loader 或 Rust 实现的 builtin loader。这样可以在保证 loader 顺序的前提下最大化并行效率。
 
 :::tip
