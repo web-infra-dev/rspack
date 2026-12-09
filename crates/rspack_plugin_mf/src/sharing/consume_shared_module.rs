@@ -1,53 +1,99 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
 
 use async_trait::async_trait;
 use rspack_cacheable::{cacheable, cacheable_dyn, with::Unsupported};
-use rspack_collections::{Identifiable, Identifier};
+use rspack_collections::Identifier;
 use rspack_core::{
-  AsyncDependenciesBlock, AsyncDependenciesBlockIdentifier, BoxDependency, BoxModule, BuildContext,
-  BuildInfo, BuildMeta, BuildResult, CodeGenerationResult, Compilation, Context, DependenciesBlock,
-  DependencyId, ExportsType, FactoryMeta, LibIdentOptions, Module, ModuleCodeGenerationContext,
-  ModuleGraph, ModuleIdentifier, ModuleType, RuntimeGlobals, RuntimeSpec, SourceType,
-  impl_module_meta_info, impl_source_map_config, module_update_hash, rspack_sources::BoxSource,
+  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, CodeGenerationResultBuilder,
+  Compilation, CompilerOptions, Context, DependenciesBlock, DependenciesBlockData, Etag,
+  ExportsType, FactoryMetaStore, LibIdentOptions, Module, ModuleBuildResultState,
+  ModuleCodeGenerationContext, ModuleGraph, ModuleIdentifier, ModuleLayer, ModuleType,
+  NeedBuildContext, NormalModule, RuntimeGlobals, RuntimeSpec, SourceType, impl_module_state,
+  module_update_hash,
+  rspack_sources::{RawStringSource, SourceExt},
+  runtime_mode::RuntimeMode,
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
-use rspack_hash::{RspackHash, RspackHashDigest};
-use rspack_util::{ext::DynHash, json_stringify, json_stringify_str, source_map::SourceMapKind};
+use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
+use rspack_util::{identifier::absolute_to_request, json_stringify_str};
 
 use super::{
   consume_shared_fallback_dependency::ConsumeSharedFallbackDependency,
   consume_shared_runtime_module::CodeGenerationDataConsumeShared,
 };
-use crate::{ConsumeOptions, ShareScope};
+use crate::{
+  ConsumeVersion, EnhancedConsumeOptions, ShareScope, SharedIdentity,
+  utils::{json_stringify, module_identifier_namespace},
+};
 
-#[impl_source_map_config]
 #[cacheable]
 #[derive(Debug)]
 pub struct ConsumeSharedModule {
   #[cacheable(with=Unsupported)]
-  blocks: Vec<AsyncDependenciesBlockIdentifier>,
-  dependencies: Vec<DependencyId>,
+  build_result: ModuleBuildResultState,
   identifier: ModuleIdentifier,
   lib_ident: String,
   readable_identifier: String,
   context: Context,
-  options: ConsumeOptions,
-  factory_meta: Option<FactoryMeta>,
-  build_info: BuildInfo,
-  build_meta: BuildMeta,
+  options: EnhancedConsumeOptions,
+  // Preserve the original configuration key when a prefix share is expanded.
+  configured_share_key: Option<String>,
+  factory_meta: FactoryMetaStore,
 }
 
 impl ConsumeSharedModule {
+  pub(crate) fn shared_identity(&self) -> SharedIdentity {
+    SharedIdentity::new(
+      &self.options.share_scope,
+      &self.options.share_key,
+      self.options.layer.as_deref(),
+    )
+  }
+
   pub fn share_scope(&self) -> &ShareScope {
     &self.options.share_scope
   }
 
-  pub fn new(context: Context, options: ConsumeOptions) -> Self {
+  pub(crate) fn configured_share_key(&self) -> &str {
+    self
+      .configured_share_key
+      .as_deref()
+      .unwrap_or(&self.options.share_key)
+  }
+
+  pub(crate) fn set_configured_share_key(&mut self, key: String) {
+    self.configured_share_key = Some(key);
+  }
+
+  pub(crate) fn required_version(&self) -> Option<&ConsumeVersion> {
+    self.options.required_version.as_ref()
+  }
+
+  pub fn new(context: Context, options: crate::ConsumeOptions, runtime_mode: RuntimeMode) -> Self {
+    Self::new_enhanced(context, options.into(), runtime_mode)
+  }
+
+  pub fn new_enhanced(
+    context: Context,
+    options: EnhancedConsumeOptions,
+    runtime_mode: RuntimeMode,
+  ) -> Self {
     let scopes_key = options.share_scope.key();
-    let identifier = format!(
-      "consume shared module ({}) {}@{}{}{}{}{}",
-      &scopes_key,
+    let namespace = module_identifier_namespace(runtime_mode);
+    let identity_key = SharedIdentity::new(
+      &options.share_scope,
       &options.share_key,
+      options.layer.as_deref(),
+    )
+    .identifier_key();
+    let readable_identifier = format!(
+      "consume shared module ({}){} {}@{}{}{}{}{}",
+      scopes_key,
+      options
+        .layer
+        .as_ref()
+        .map_or_default(|layer| format!(" ({layer})")),
+      options.share_key,
       options
         .required_version
         .as_ref()
@@ -65,73 +111,53 @@ impl ConsumeSharedModule {
       options
         .import_resolved
         .as_ref()
-        .map(|f| format!(" (fallback: {f})"))
-        .unwrap_or_default(),
+        .map_or_default(|f| format!(" (fallback: {f})")),
       if options.eager {
         " (eager)"
       } else {
         Default::default()
       },
     );
+    // Same layout convention as webpack's shared modules: `(scope)`, then
+    // ` (layer)` when layered, then `shareKey@requiredVersion` and flags.
+    // External manifest readers parse it by token position.
+    let identifier = format!("{readable_identifier} [identity:{identity_key}]");
     Self {
-      blocks: Vec::new(),
-      dependencies: Vec::new(),
+      build_result: ModuleBuildResultState::default(),
       identifier: ModuleIdentifier::from(identifier.as_ref()),
-      lib_ident: format!(
-        "webpack/sharing/consume/{}/{}{}",
-        &scopes_key,
-        &options.share_key,
-        options
-          .import
-          .as_ref()
-          .map(|r| format!("/{r}"))
-          .unwrap_or_default()
-      ),
-      readable_identifier: identifier,
+      lib_ident: if options.layer.is_none() && matches!(&options.share_scope, ShareScope::Single(_))
+      {
+        format!(
+          "{namespace}/sharing/consume/{}/{}{}",
+          scopes_key,
+          options.share_key,
+          options.import.as_ref().map_or_default(|r| format!("/{r}"))
+        )
+      } else {
+        format!(
+          "{namespace}/sharing/consume/{identity_key}{}",
+          options.import.as_ref().map_or_default(|r| format!("/{r}"))
+        )
+      },
+      readable_identifier,
       context,
       options,
-      factory_meta: None,
-      build_info: Default::default(),
-      build_meta: Default::default(),
-      source_map_kind: SourceMapKind::empty(),
+      configured_share_key: None,
+      factory_meta: Default::default(),
     }
-  }
-}
-
-impl Identifiable for ConsumeSharedModule {
-  fn identifier(&self) -> Identifier {
-    self.identifier
-  }
-}
-
-impl DependenciesBlock for ConsumeSharedModule {
-  fn add_block_id(&mut self, block: AsyncDependenciesBlockIdentifier) {
-    self.blocks.push(block)
-  }
-
-  fn get_blocks(&self) -> &[AsyncDependenciesBlockIdentifier] {
-    &self.blocks
-  }
-
-  fn add_dependency_id(&mut self, dependency: DependencyId) {
-    self.dependencies.push(dependency)
-  }
-
-  fn remove_dependency_id(&mut self, dependency: DependencyId) {
-    self.dependencies.retain(|d| d != &dependency)
-  }
-
-  fn get_dependencies(&self) -> &[DependencyId] {
-    &self.dependencies
   }
 }
 
 #[cacheable_dyn]
 #[async_trait]
 impl Module for ConsumeSharedModule {
-  impl_module_meta_info!();
+  impl_module_state!();
 
-  fn size(&self, _source_type: Option<&SourceType>, _compilation: Option<&Compilation>) -> f64 {
+  fn identifier(&self) -> Identifier {
+    self.identifier
+  }
+
+  fn size(&self, _source_type: Option<&SourceType>) -> f64 {
     42.0
   }
 
@@ -143,10 +169,6 @@ impl Module for ConsumeSharedModule {
     &[SourceType::ConsumeShared]
   }
 
-  fn source(&self) -> Option<&BoxSource> {
-    None
-  }
-
   fn readable_identifier(&self, _context: &Context) -> Cow<'_, str> {
     self.readable_identifier.as_str().into()
   }
@@ -155,57 +177,93 @@ impl Module for ConsumeSharedModule {
     Some(self.lib_ident.as_str().into())
   }
 
-  fn get_context(&self) -> Option<Box<Context>> {
-    Some(Box::new(self.context.clone()))
+  fn get_layer(&self) -> Option<&ModuleLayer> {
+    self.options.layer.as_ref()
+  }
+
+  fn get_context(&self) -> Option<&Context> {
+    Some(&self.context)
   }
 
   fn get_exports_type(
     &self,
-    _module_graph: &ModuleGraph,
-    _module_graph_cache: &rspack_core::ModuleGraphCacheArtifact,
-    _exports_info_artifact: &rspack_core::ExportsInfoArtifact,
-    _strict: bool,
+    module_graph: &ModuleGraph,
+    module_graph_cache: &rspack_core::ModuleGraphCacheArtifact,
+    exports_info_artifact: &rspack_core::ExportsInfoArtifact,
+    strict: bool,
   ) -> ExportsType {
-    ExportsType::Dynamic
+    if self.options.import.is_none() {
+      return ExportsType::Dynamic;
+    }
+
+    let fallback_dependency = if self.options.eager {
+      self.get_dependency_ids().next()
+    } else {
+      self
+        .get_blocks()
+        .first()
+        .and_then(|block_id| module_graph.block_by_id(block_id))
+        .and_then(|block| block.get_dependency_ids().next())
+    };
+    let Some(fallback_module) =
+      fallback_dependency.and_then(|dep_id| module_graph.get_module_by_dependency_id(dep_id))
+    else {
+      return ExportsType::Dynamic;
+    };
+
+    fallback_module.get_exports_type(
+      module_graph,
+      module_graph_cache,
+      exports_info_artifact,
+      strict,
+    )
+  }
+
+  fn build_cache_etag(&self, _options: &CompilerOptions) -> Option<Etag> {
+    self.options.import.as_deref().map(Etag::from)
+  }
+
+  async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {
+    Ok(context.force_build)
   }
 
   async fn build(
     mut self: Box<Self>,
-    _build_context: BuildContext,
+    _build_context: Arc<BuildContext>,
     _: Option<&Compilation>,
-  ) -> Result<BuildResult> {
+  ) -> Result<BoxModule> {
     let mut blocks = vec![];
     let mut dependencies = vec![];
     if let Some(fallback) = &self.options.import {
-      let dep = Box::new(ConsumeSharedFallbackDependency::new(fallback.to_owned()));
+      let dep = BoxDependency::new(ConsumeSharedFallbackDependency::new(
+        fallback.to_owned(),
+        self.options.layer.clone(),
+      ));
       if self.options.eager {
-        dependencies.push(dep as BoxDependency);
+        dependencies.push(dep);
       } else {
         let block = AsyncDependenciesBlock::new(self.identifier, None, None, vec![dep], None);
         blocks.push(Box::new(block));
       }
     }
 
-    Ok(BuildResult {
-      module: BoxModule::new(self),
-      dependencies,
-      blocks,
-      optimization_bailouts: vec![],
-    })
+    self.build_result.get_mut().dependencies_block =
+      DependenciesBlockData::new(dependencies, blocks);
+    Ok(BoxModule::new(self))
   }
 
   // #[tracing::instrument("ConsumeSharedModule::code_generation", skip_all, fields(identifier = ?self.identifier()))]
   async fn code_generation(
     &self,
     code_generation_context: &mut ModuleCodeGenerationContext,
-  ) -> Result<CodeGenerationResult> {
+  ) -> Result<CodeGenerationResultBuilder> {
     let ModuleCodeGenerationContext {
       compilation,
       runtime_template,
       ..
     } = code_generation_context;
 
-    let mut code_generation_result = CodeGenerationResult::default();
+    let mut code_generation_result = CodeGenerationResultBuilder::default();
     runtime_template
       .runtime_requirements_mut()
       .insert(RuntimeGlobals::SHARE_SCOPE_MAP);
@@ -230,21 +288,53 @@ impl Module for ConsumeSharedModule {
     }
     let factory = self.options.import.as_ref().map(|fallback| {
       if self.options.eager {
-        runtime_template.sync_module_factory(&self.get_dependencies()[0], fallback, compilation)
+        runtime_template.sync_module_factory(
+          self
+            .get_dependency_ids()
+            .next()
+            .expect("should have fallback dependency"),
+          fallback,
+          compilation,
+        )
       } else {
         runtime_template.async_module_factory(&self.get_blocks()[0], fallback, compilation)
       }
     });
+    code_generation_result.add(
+      SourceType::ConsumeShared,
+      RawStringSource::from(factory.clone().unwrap_or_else(|| "undefined".to_string())).boxed(),
+    );
+    let module_graph = compilation.get_module_graph();
+    let fallback_dependency = self.get_dependency_ids().next().or_else(|| {
+      self
+        .get_blocks()
+        .first()
+        .and_then(|block| module_graph.block_by_id(block))
+        .and_then(|block| block.get_dependency_ids().next())
+    });
+    let resource = fallback_dependency
+      .and_then(|dependency| module_graph.get_module_by_dependency_id(dependency))
+      .and_then(|module| {
+        module.name_for_condition().map(|name| {
+          let resource = module.as_any().downcast_ref::<NormalModule>().map_or_else(
+            || name.into(),
+            |module| module.resource_resolved_data().resource().to_string(),
+          );
+          absolute_to_request(compilation.options.context.as_str(), &resource).into_owned()
+        })
+      });
     code_generation_result
-      .data
+      .data_mut()
       .insert(CodeGenerationDataConsumeShared {
         share_scope: self.options.share_scope.clone(),
         share_key: self.options.share_key.clone(),
         import: self.options.import.clone(),
+        resource,
         required_version: self.options.required_version.clone(),
         strict_version: self.options.strict_version,
         singleton: self.options.singleton,
         eager: self.options.eager,
+        layer: self.options.layer.clone(),
         fallback: factory,
         tree_shaking_mode: self.options.tree_shaking_mode.clone(),
       });
@@ -256,8 +346,8 @@ impl Module for ConsumeSharedModule {
     compilation: &Compilation,
     runtime: Option<&RuntimeSpec>,
   ) -> Result<RspackHashDigest> {
-    let mut hasher = RspackHash::from(&compilation.options.output);
-    self.options.dyn_hash(&mut hasher);
+    let mut hasher = RspackHasher::from(&compilation.options.output);
+    self.options.hash(&mut hasher);
     module_update_hash(self, &mut hasher, compilation, runtime);
     Ok(hasher.digest(&compilation.options.output.hash_digest))
   }

@@ -1,12 +1,78 @@
 import path from 'node:path';
+import querystring from 'node:querystring';
 import { promisify } from 'node:util';
 import type {
   LoaderContext,
   LoaderContextCallback,
 } from '../config/adapterRuleUse';
 import type { Compiler } from '../exports';
-import type { LoaderObject } from '.';
 import loadLoaderRaw from './loadLoader';
+import type { LoaderObject } from './shared';
+
+export function stringifyLoaderRequest(
+  loaderPath: string,
+  query: string,
+  fragment: string,
+): string {
+  const request = loaderPath + query;
+  return (
+    (request.includes('#') ? request.replace(/#/g, '\u200b#') : request) +
+    fragment
+  );
+}
+
+export function dirname(filePath: string): string {
+  if (filePath === '/') return '/';
+  const i = filePath.lastIndexOf('/');
+  const j = filePath.lastIndexOf('\\');
+  const i2 = filePath.indexOf('/');
+  const j2 = filePath.indexOf('\\');
+  const idx = i > j ? i : j;
+  const idx2 = i > j ? i2 : j2;
+  if (idx < 0) return filePath;
+  if (idx === idx2) return filePath.slice(0, idx + 1);
+  return filePath.slice(0, idx);
+}
+
+export function getCurrentLoader(
+  loaderContext: LoaderContext,
+  index = loaderContext.loaderIndex,
+) {
+  if (
+    loaderContext.loaders?.length &&
+    index < loaderContext.loaders.length &&
+    index >= 0 &&
+    loaderContext.loaders[index]
+  ) {
+    return loaderContext.loaders[index];
+  }
+  return null;
+}
+
+export function getLoaderOptions(loaderContext: LoaderContext) {
+  const loader = getCurrentLoader(loaderContext);
+  let options = loader?.options;
+
+  if (typeof options === 'string') {
+    if (options.startsWith('{') && options.endsWith('}')) {
+      try {
+        options = JSON.parse(options);
+      } catch (e: any) {
+        throw new Error(
+          `JSON parsing failed for loader's string options: ${e.message}`,
+        );
+      }
+    } else {
+      options = querystring.parse(options);
+    }
+  }
+
+  if (options === null || options === undefined) {
+    options = {};
+  }
+
+  return options;
+}
 
 const decoder = new TextDecoder();
 
@@ -33,7 +99,11 @@ export function convertArgs(args: any[], raw: boolean) {
 
   // Ensure `Buffer` is used instead of `Uint8Array`
   if (raw && args[0] instanceof Uint8Array && !Buffer.isBuffer(args[0])) {
-    args[0] = Buffer.from(args[0].buffer);
+    args[0] = Buffer.from(
+      args[0].buffer,
+      args[0].byteOffset,
+      args[0].byteLength,
+    );
   }
 }
 
@@ -41,6 +111,14 @@ export const loadLoader: (
   loaderObject: LoaderObject,
   compiler: Compiler,
 ) => Promise<void> = promisify(loadLoaderRaw);
+
+function LOADER_EXECUTION(
+  fn: Function,
+  context: LoaderContext,
+  args: unknown[],
+) {
+  return fn.apply(context, args);
+}
 
 export const runSyncOrAsync = promisify(function runSyncOrAsync(
   fn: Function,
@@ -77,9 +155,8 @@ export const runSyncOrAsync = promisify(function runSyncOrAsync(
   context.callback = innerCallback;
 
   try {
-    const result = (function LOADER_EXECUTION() {
-      return fn.apply(context, args);
-    })();
+    // Keep this frame so error details can exclude loader-runner internals.
+    const result = /*#__NOINLINE__*/ LOADER_EXECUTION(fn, context, args);
     if (isSync) {
       isDone = true;
       if (result === undefined) {

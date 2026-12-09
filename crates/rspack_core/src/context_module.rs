@@ -8,34 +8,33 @@ use indoc::formatdoc;
 use itertools::Itertools;
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
-  with::{AsCacheable, AsOption, AsPreset, AsVec, Unsupported},
+  with::{AsCacheable, AsOption, AsPreset, AsVec, Skip},
 };
-use rspack_collections::{Identifiable, Identifier};
+use rspack_collections::Identifier;
 use rspack_error::{Result, impl_empty_diagnosable_trait};
-use rspack_hash::{RspackHash, RspackHashDigest};
-use rspack_macros::impl_source_map_config;
-use rspack_paths::{ArcPathSet, Utf8PathBuf};
+use rspack_hash::{RspackHashDigest, RspackHasher};
+use rspack_paths::{InternedPathSet, Utf8PathBuf};
 use rspack_regex::RspackRegex;
 use rspack_sources::{BoxSource, OriginalSource, RawStringSource, SourceExt};
 use rspack_util::{
-  fx_hash::FxIndexMap,
-  identifier::make_paths_relative,
-  itoa, json_stringify, json_stringify_pretty,
-  source_map::{ModuleSourceMapConfig, SourceMapKind},
+  fx_hash::FxIndexMap, identifier::make_paths_relative, itoa, json_stringify, json_stringify_pretty,
 };
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::{
   AsyncDependenciesBlock, AsyncDependenciesBlockIdentifier, BoxDependency, BoxModule, BuildContext,
-  BuildInfo, BuildMeta, BuildMetaDefaultObject, BuildMetaExportsType, BuildResult, ChunkGraph,
-  ChunkGroupOptions, CodeGenerationResult, Compilation, ContextElementDependency,
-  DependenciesBlock, Dependency, DependencyCategory, DependencyId, DependencyLocation,
-  DynamicImportMode, ExportsType, FactoryMeta, FakeNamespaceObjectMode, GroupOptions,
-  ImportAttributes, ImportPhase, LibIdentOptions, Module, ModuleArgument,
-  ModuleCodeGenerationContext, ModuleCodeTemplate, ModuleGraph, ModuleId, ModuleIdsArtifact,
-  ModuleLayer, ModuleType, RealDependencyLocation, ReferencedSpecifier, Resolve, RuntimeGlobals,
-  RuntimeSpec, SourceType, contextify, get_exports_type_with_strict, get_outgoing_async_modules,
-  impl_module_meta_info, module_update_hash, property_access, to_path,
+  BuildMeta, BuildMetaDefaultObject, BuildMetaExportsType, ChunkGraph, ChunkGroupOptions,
+  CodeGenerationResultBuilder, Compilation, Context, ContextElementDependency, DependenciesBlock,
+  DependenciesBlockData, DependencyCategory, DependencyId, DependencyLocation, DependencyRef,
+  DynamicImportMode, ExportsType, FactoryMetaStore, FakeNamespaceObjectMode, GroupOptions,
+  ImportAttributes, ImportPhase, LibIdentOptions, Module, ModuleArgument, ModuleBuildResult,
+  ModuleBuildResultState, ModuleCodeGenerationContext, ModuleCodeTemplate, ModuleGraph, ModuleId,
+  ModuleIdsArtifact, ModuleLayer, ModuleType, NeedBuildContext, RealDependencyLocation,
+  ReferencedSpecifier, Resolve, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeSpec, SourceType,
+  contextify, get_exports_type_with_strict, get_outgoing_async_modules, impl_module_state,
+  module_update_hash,
+  new_cache::{FileSystemInfo, SnapshotValidationResult},
+  property_access, to_path,
 };
 
 static CHUNK_NAME_INDEX_PLACEHOLDER: &str = "[index]";
@@ -65,16 +64,6 @@ impl ContextMode {
   }
 }
 
-impl From<&str> for ContextMode {
-  fn from(value: &str) -> Self {
-    match try_convert_str_to_context_mode(value) {
-      Some(m) => m,
-      // TODO should give warning
-      _ => panic!("unknown context mode"),
-    }
-  }
-}
-
 impl From<DynamicImportMode> for ContextMode {
   fn from(value: DynamicImportMode) -> Self {
     match value {
@@ -86,6 +75,8 @@ impl From<DynamicImportMode> for ContextMode {
   }
 }
 
+/// Returns `None` for unknown context modes, callers are expected to emit a
+/// diagnostic (and pick a fallback) when this happens.
 pub fn try_convert_str_to_context_mode(s: &str) -> Option<ContextMode> {
   match s {
     "sync" => Some(ContextMode::Sync),
@@ -94,7 +85,6 @@ pub fn try_convert_str_to_context_mode(s: &str) -> Option<ContextMode> {
     "lazy" => Some(ContextMode::Lazy),
     "lazy-once" => Some(ContextMode::LazyOnce),
     "async-weak" => Some(ContextMode::AsyncWeak),
-    // TODO should give warning
     _ => None,
   }
 }
@@ -172,6 +162,19 @@ impl From<Option<RspackRegex>> for ContextModulePattern {
 
 #[cacheable]
 #[derive(Debug, Clone)]
+pub struct ContextGlobOptions {
+  /// The parser-derived request context (the importer directory or the explicit `base`).
+  /// Remains the matching coordinate even when context module factory hooks relocate the scan request.
+  pub context: Context,
+  /// The compiler `options.context`, used for root-relative (`/`) glob patterns and identifier formatting.
+  pub compiler_context: Context,
+  pub import: Option<String>,
+  pub exhaustive: bool,
+  pub case_sensitive: bool,
+}
+
+#[cacheable]
+#[derive(Debug, Clone)]
 pub struct ContextOptions {
   pub mode: ContextMode,
   pub recursive: bool,
@@ -179,8 +182,8 @@ pub struct ContextOptions {
   pub include: Option<RspackRegex>,
   pub exclude: Option<RspackRegex>,
   pub category: DependencyCategory,
+  /// The context request passed to the resolver.
   pub request: String,
-  pub context: String,
   pub namespace_object: ContextNameSpaceObject,
   pub group_options: Option<GroupOptions>,
   pub replaces: Vec<(String, u32, u32)>,
@@ -188,8 +191,7 @@ pub struct ContextOptions {
   pub end: u32,
   #[cacheable(with=AsOption<AsVec<AsCacheable>>)]
   pub referenced_specifiers: Option<Vec<ReferencedSpecifier>>,
-  pub glob_import: Option<String>,
-  pub glob_exhaustive: bool,
+  pub glob: Option<Box<ContextGlobOptions>>,
   pub attributes: Option<ImportAttributes>,
   pub phase: Option<ImportPhase>,
 }
@@ -204,19 +206,29 @@ impl Default for ContextOptions {
       exclude: None,
       category: DependencyCategory::Unknown,
       request: String::new(),
-      context: String::new(),
       namespace_object: ContextNameSpaceObject::Unset,
       group_options: None,
       replaces: Vec::new(),
       start: 0,
       end: 0,
       referenced_specifiers: None,
-      glob_import: None,
-      glob_exhaustive: false,
+      glob: None,
       attributes: None,
       phase: None,
     }
   }
+}
+
+/// Returns the compiler-context-relative form of a context when it needs to be part of an
+/// identifier. The compiler context itself is implicit, so encoding it as `./.` would only change
+/// existing identifiers without distinguishing different resolution behavior.
+pub fn context_identifier(compiler_context: &str, context: &str) -> Option<String> {
+  if context.is_empty() {
+    return None;
+  }
+
+  let context = contextify(compiler_context, context);
+  (context != "./.").then_some(context)
 }
 
 #[cacheable]
@@ -251,54 +263,38 @@ pub type ResolveContextModuleDependencies = Arc<
     + Sync,
 >;
 
-#[impl_source_map_config]
 #[cacheable]
 #[derive(Debug)]
 pub struct ContextModule {
-  dependencies: Vec<DependencyId>,
-  blocks: Vec<AsyncDependenciesBlockIdentifier>,
   identifier: Identifier,
   options: ContextModuleOptions,
-  factory_meta: Option<FactoryMeta>,
-  build_info: BuildInfo,
-  build_meta: BuildMeta,
+  factory_meta: FactoryMetaStore,
+  build_result: ModuleBuildResultState,
+  // Only needed before building. Cache misses build a fresh module from the factory.
   #[debug(skip)]
-  #[cacheable(with=Unsupported)]
-  resolve_dependencies: ResolveContextModuleDependencies,
+  #[cacheable(with=Skip)]
+  resolve_dependencies: Option<ResolveContextModuleDependencies>,
 }
 
 impl ContextModule {
-  pub fn new(
-    resolve_dependencies: ResolveContextModuleDependencies,
-    options: ContextModuleOptions,
-  ) -> Self {
-    Self::new_with_strict(resolve_dependencies, options, None)
-  }
-
   pub(crate) fn new_with_strict(
     resolve_dependencies: ResolveContextModuleDependencies,
     options: ContextModuleOptions,
     strict: Option<bool>,
   ) -> Self {
-    let mut build_info = BuildInfo::default();
-    if let Some(strict) = strict {
-      build_info.strict = strict;
-    }
+    let mut build_result = ModuleBuildResultState::default();
+    let result = build_result.get_mut();
+    result.build_info_mut().strict = strict.unwrap_or(false);
+    result.build_meta = BuildMeta::default()
+      .with_exports_type(BuildMetaExportsType::Default)
+      .with_default_object(BuildMetaDefaultObject::RedirectWarn);
 
     Self {
-      dependencies: Vec::new(),
-      blocks: Vec::new(),
       identifier: create_identifier(&options, None),
       options,
-      factory_meta: None,
-      build_info,
-      build_meta: BuildMeta {
-        exports_type: BuildMetaExportsType::Default,
-        default_object: BuildMetaDefaultObject::RedirectWarn,
-        ..Default::default()
-      },
-      source_map_kind: SourceMapKind::empty(),
-      resolve_dependencies,
+      factory_meta: Default::default(),
+      build_result,
+      resolve_dependencies: Some(resolve_dependencies),
     }
   }
 
@@ -335,7 +331,7 @@ impl ContextModule {
       .sorted_unstable_by_key(|(module_id, _)| module_id.clone());
     for (module_id, dep) in sorted_modules {
       let exports_type = get_exports_type_with_strict(
-        compilation.get_module_graph(),
+        module_graph,
         &compilation.module_graph_cache_artifact,
         &compilation.exports_info_artifact,
         dep,
@@ -389,7 +385,7 @@ impl ContextModule {
     let mut map: HashMap<String, Vec<ModuleId>> = HashMap::default();
     for dep_id in dependencies {
       if let Some(module) = module_graph.get_module_by_dependency_id(dep_id)
-        && !module.build_meta().has_top_level_await
+        && !module.build_meta().has_top_level_await()
       {
         let id = ChunkGraph::get_module_id(&compilation.module_ids_artifact, module.identifier());
         if let Some(id) = id {
@@ -426,19 +422,18 @@ impl ContextModule {
           runtime_template.render_runtime_globals(&RuntimeGlobals::REQUIRE)
         )
       } else {
-        format!(
-          "{}(id, {}{})",
-          runtime_template.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT),
-          bit,
-          if async_module { " | 16" } else { "" },
+        Self::render_create_fake_namespace_object(
+          runtime_template,
+          format!("{bit}{}", if async_module { " | 16" } else { "" }),
         )
       }
     } else {
-      format!(
-        "{}(id, {}{})",
-        runtime_template.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT),
-        fake_map_data_expr,
-        if async_module { " | 16" } else { "" },
+      Self::render_create_fake_namespace_object(
+        runtime_template,
+        format!(
+          "{fake_map_data_expr}{}",
+          if async_module { " | 16" } else { "" }
+        ),
       )
     };
 
@@ -464,16 +459,29 @@ impl ContextModule {
     source
   }
 
-  fn get_user_request_map<'a>(
+  fn render_create_fake_namespace_object(
+    runtime_template: &mut ModuleCodeTemplate,
+    mode: String,
+  ) -> String {
+    let create_fake_namespace_object =
+      runtime_template.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
+    if runtime_template.render_mode() == RuntimeGlobalsRenderMode::RspackExport {
+      let require = runtime_template.render_runtime_globals(&RuntimeGlobals::REQUIRE);
+      format!("{create_fake_namespace_object}.call({require}, id, {mode})")
+    } else {
+      format!("{create_fake_namespace_object}(id, {mode})")
+    }
+  }
+
+  fn get_user_request_map(
     &self,
-    dependencies: impl IntoIterator<Item = &'a DependencyId>,
+    dependencies: &[DependencyRef],
     compilation: &Compilation,
   ) -> FxIndexMap<String, Option<String>> {
     let module_graph = compilation.get_module_graph();
-    let dependencies = dependencies.into_iter();
     dependencies
-      .filter_map(|dep_id| {
-        let dependency = module_graph.dependency_by_id(dep_id);
+      .iter()
+      .filter_map(|dependency| {
         let dep = if let Some(d) = dependency.as_module_dependency() {
           Some(d.user_request().to_string())
         } else {
@@ -482,7 +490,7 @@ impl ContextModule {
             .map(|d| d.request().to_string())
         };
         let module_id = module_graph
-          .module_identifier_by_dependency_id(dep_id)
+          .module_identifier_by_dependency_id(dependency.id())
           .and_then(|module| ChunkGraph::get_module_id(&compilation.module_ids_artifact, *module))
           .map(|s| s.to_string());
         // module_id could be None in weak mode
@@ -498,7 +506,7 @@ impl ContextModule {
     runtime_template: &mut ModuleCodeTemplate,
   ) -> String {
     formatdoc! {r#"
-      function webpackEmptyAsyncContext(req) {{
+      function __rspack_empty_async_context(req) {{
         // Here Promise.resolve().then() is used instead of new Promise() to prevent
         // uncaught exception popping up in devtools
         return Promise.resolve().then(function() {{
@@ -507,10 +515,10 @@ impl ContextModule {
           throw e;
         }});
       }}
-      webpackEmptyAsyncContext.keys = {keys};
-      webpackEmptyAsyncContext.resolve = webpackEmptyAsyncContext;
-      webpackEmptyAsyncContext.id = {id};
-      {module}.exports = webpackEmptyAsyncContext;
+      __rspack_empty_async_context.keys = {keys};
+      __rspack_empty_async_context.resolve = __rspack_empty_async_context;
+      __rspack_empty_async_context.id = {id};
+      {module}.exports = __rspack_empty_async_context;
       "#,
       module = runtime_template.render_module_argument(ModuleArgument::Module),
       keys = runtime_template.returning_function("[]", ""),
@@ -524,15 +532,15 @@ impl ContextModule {
     runtime_template: &mut ModuleCodeTemplate,
   ) -> String {
     formatdoc! {r#"
-      function webpackEmptyContext(req) {{
+      function __rspack_empty_context(req) {{
         var e = new Error("Cannot find module '" + req + "'");
         e.code = 'MODULE_NOT_FOUND';
         throw e;
       }}
-      webpackEmptyContext.keys = {keys};
-      webpackEmptyContext.resolve = webpackEmptyContext;
-      webpackEmptyContext.id = {id};
-      {module}.exports = webpackEmptyContext;
+      __rspack_empty_context.keys = {keys};
+      __rspack_empty_context.resolve = __rspack_empty_context;
+      __rspack_empty_context.id = {id};
+      {module}.exports = __rspack_empty_context;
       "#,
       module = runtime_template.render_module_argument(ModuleArgument::Module),
       keys = runtime_template.returning_function("[]", ""),
@@ -576,7 +584,9 @@ impl ContextModule {
     self
       .options
       .context_options
-      .glob_import
+      .glob
+      .as_deref()?
+      .import
       .as_deref()
       .filter(|import| *import != "*")
       .map(|import| property_access([import], 0))
@@ -589,8 +599,7 @@ impl ContextModule {
       .iter()
       .filter_map(|b| {
         let block = module_graph.block_by_id(b)?;
-        let dep = block.get_dependencies().first()?;
-        let dependency = module_graph.dependency_by_id(dep);
+        let dependency = block.get_dependencies().first()?;
         let user_request = dependency
           .as_module_dependency()
           .map(|d| d.user_request().to_string())
@@ -601,7 +610,7 @@ impl ContextModule {
           })?;
         Some(ContextBlockInfo {
           user_request,
-          dep_id: *dep,
+          dep_id: *dependency.id(),
           block_id: block.identifier(),
         })
       })
@@ -656,9 +665,8 @@ impl ContextModule {
         if self.get_dependencies().is_empty() {
           return self.get_empty_object_export_source(runtime_template);
         }
-        let dependencies = self.get_dependencies();
-        let map = self.get_user_request_map(dependencies, compilation);
-        let fake_map = self.get_fake_map(dependencies, compilation);
+        let map = self.get_user_request_map(self.get_dependencies(), compilation);
+        let fake_map = self.get_fake_map(self.get_dependency_ids(), compilation);
         let return_module_object = self.get_return_module_object_source(
           &fake_map,
           false,
@@ -767,7 +775,7 @@ impl ContextModule {
     let block_and_first_dependency_list = blocks
       .clone()
       .filter_map(|b| b.get_dependencies().first().map(|d| (b, d)));
-    let first_dependencies = block_and_first_dependency_list.clone().map(|(_, d)| d);
+    let first_dependencies = block_and_first_dependency_list.clone().map(|(_, d)| d.id());
     let mut has_multiple_or_no_chunks = false;
     let mut has_no_chunk = true;
     let mut has_no_module_deferred = true;
@@ -775,33 +783,29 @@ impl ContextModule {
     let has_fake_map = matches!(fake_map, FakeMapValue::Map(_));
 
     let mut items = block_and_first_dependency_list
-      .filter_map(|(b, d)| {
-        let chunks: Vec<_> = compilation
-          .build_chunk_graph_artifact
+      .filter_map(|(b, dependency)| {
+        let graph = &compilation.build_chunk_graph_artifact;
+        let group = graph
           .chunk_graph
-          .get_block_chunk_group(
-            &b.identifier(),
-            &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
-          )
-          .expect("should have block chunk group")
-          .chunks
-          .iter()
-          .map(|c| {
-            compilation
-              .build_chunk_graph_artifact
-              .chunk_by_ukey
-              .expect_get(c)
-              .id()
-              .expect("should have chunk id in code generation")
-          })
-          .collect();
+          .get_block_chunk_group(&b.identifier(), &graph.chunk_group_by_ukey)
+          .expect("should have block chunk group");
+        let chunks: Vec<_> = if compilation.hot
+          && let Some(chunk) = group.get_hmr_loading_chunk(compilation)
+        {
+          vec![chunk.expect_id()]
+        } else {
+          group
+            .chunks
+            .iter()
+            .map(|c| graph.chunk_by_ukey.expect_get(c).expect_id())
+            .collect()
+        };
         if !chunks.is_empty() {
           has_no_chunk = false;
         }
         if chunks.len() != 1 {
           has_multiple_or_no_chunks = true;
         }
-        let dependency = compilation.get_module_graph().dependency_by_id(d);
         let user_request = dependency
           .as_module_dependency()
           .map(|d| d.user_request().to_string())
@@ -810,7 +814,7 @@ impl ContextModule {
               .as_context_dependency()
               .map(|d| d.request().to_string())
           })?;
-        let module = module_graph.get_module_by_dependency_id(d)?;
+        let module = module_graph.get_module_by_dependency_id(dependency.id())?;
         let module_id =
           ChunkGraph::get_module_id(&compilation.module_ids_artifact, module.identifier())?;
         let async_deps = (self
@@ -819,11 +823,11 @@ impl ContextModule {
           .phase
           .unwrap_or_default()
           .is_defer()
-          && !module.build_meta().has_top_level_await)
-          .then(|| {
-            has_no_module_deferred = false;
-            get_outgoing_async_modules(compilation, module.as_ref())
-          });
+          && !module.build_meta().has_top_level_await())
+        .then(|| {
+          has_no_module_deferred = false;
+          get_outgoing_async_modules(compilation, module.as_ref())
+        });
         Some((user_request, module_id.to_string(), chunks, async_deps))
       })
       .collect::<Vec<_>>();
@@ -857,9 +861,7 @@ impl ContextModule {
       Some(GroupOptions::ChunkGroup(group)) => group.fetch_priority,
       _ => None,
     };
-    let fetch_priority_arg = fetch_priority
-      .map(|x| format!(r#", "{x}""#))
-      .unwrap_or_default();
+    let fetch_priority_arg = fetch_priority.map_or_default(|x| format!(r#", "{x}""#));
     if fetch_priority.is_some() {
       runtime_template
         .runtime_requirements_mut()
@@ -973,17 +975,16 @@ impl ContextModule {
   ) -> String {
     let mg = compilation.get_module_graph();
     let block = mg.block_by_id_expect(block_id);
-    let dependencies = block.get_dependencies();
     let promise = runtime_template.block_promise(Some(block_id), compilation, "lazy-once context");
-    let map = self.get_user_request_map(dependencies, compilation);
-    let fake_map = self.get_fake_map(dependencies, compilation);
+    let map = self.get_user_request_map(block.get_dependencies(), compilation);
+    let fake_map = self.get_fake_map(block.get_dependency_ids(), compilation);
     let async_deps_map = self
       .options
       .context_options
       .phase
       .unwrap_or_default()
       .is_defer()
-      .then(|| self.get_module_deferred_async_deps_map(dependencies, compilation));
+      .then(|| self.get_module_deferred_async_deps_map(block.get_dependency_ids(), compilation));
 
     let return_module_object_source = self.get_return_module_object_source(
       &fake_map,
@@ -1040,16 +1041,15 @@ impl ContextModule {
     compilation: &Compilation,
     runtime_template: &mut ModuleCodeTemplate,
   ) -> String {
-    let dependencies = self.get_dependencies();
-    let map = self.get_user_request_map(dependencies, compilation);
-    let fake_map = self.get_fake_map(dependencies, compilation);
+    let map = self.get_user_request_map(self.get_dependencies(), compilation);
+    let fake_map = self.get_fake_map(self.get_dependency_ids(), compilation);
     let async_deps_map = self
       .options
       .context_options
       .phase
       .unwrap_or_default()
       .is_defer()
-      .then(|| self.get_module_deferred_async_deps_map(dependencies, compilation));
+      .then(|| self.get_module_deferred_async_deps_map(self.get_dependency_ids(), compilation));
 
     let return_module_object = self.get_return_module_object_source(
       &fake_map,
@@ -1119,9 +1119,8 @@ impl ContextModule {
     compilation: &Compilation,
     runtime_template: &mut ModuleCodeTemplate,
   ) -> String {
-    let dependencies = self.get_dependencies();
-    let map = self.get_user_request_map(dependencies, compilation);
-    let fake_map = self.get_fake_map(dependencies, compilation);
+    let map = self.get_user_request_map(self.get_dependencies(), compilation);
+    let fake_map = self.get_fake_map(self.get_dependency_ids(), compilation);
     let return_module_object =
       self.get_return_module_object_source(&fake_map, true, None, "fakeMap[id]", runtime_template);
     formatdoc! {r#"
@@ -1165,16 +1164,15 @@ impl ContextModule {
     compilation: &Compilation,
     runtime_template: &mut ModuleCodeTemplate,
   ) -> String {
-    let dependencies = self.get_dependencies();
-    let map = self.get_user_request_map(dependencies, compilation);
-    let fake_map = self.get_fake_map(dependencies, compilation);
+    let map = self.get_user_request_map(self.get_dependencies(), compilation);
+    let fake_map = self.get_fake_map(self.get_dependency_ids(), compilation);
     let async_deps_map = self
       .options
       .context_options
       .phase
       .unwrap_or_default()
       .is_defer()
-      .then(|| self.get_module_deferred_async_deps_map(dependencies, compilation));
+      .then(|| self.get_module_deferred_async_deps_map(self.get_dependency_ids(), compilation));
     let return_module_object_source = self.get_return_module_object_source(
       &fake_map,
       true,
@@ -1231,9 +1229,8 @@ impl ContextModule {
     compilation: &Compilation,
     runtime_template: &mut ModuleCodeTemplate,
   ) -> String {
-    let dependencies = self.get_dependencies();
-    let map = self.get_user_request_map(dependencies, compilation);
-    let fake_map = self.get_fake_map(dependencies, compilation);
+    let map = self.get_user_request_map(self.get_dependencies(), compilation);
+    let fake_map = self.get_fake_map(self.get_dependency_ids(), compilation);
     let return_module_object =
       self.get_return_module_object_source(&fake_map, false, None, "fakeMap[id]", runtime_template);
     formatdoc! {r#"
@@ -1267,12 +1264,13 @@ impl ContextModule {
   }
 
   fn get_source(&self, source_string: String, compilation: &Compilation) -> BoxSource {
-    let source_map_kind = self.get_source_map_kind();
+    let source_map_kind = self.build_result.get().source_map_kind;
     if source_map_kind.enabled() {
+      let source_protocol = compilation.options.experiments.runtime_mode.to_string();
       OriginalSource::new(
         source_string,
         format!(
-          "webpack://{}",
+          "{source_protocol}://{}",
           make_paths_relative(&compilation.options.context, self.identifier.as_str(),)
         ),
       )
@@ -1283,32 +1281,14 @@ impl ContextModule {
   }
 }
 
-impl DependenciesBlock for ContextModule {
-  fn add_block_id(&mut self, block: AsyncDependenciesBlockIdentifier) {
-    self.blocks.push(block)
-  }
-
-  fn get_blocks(&self) -> &[AsyncDependenciesBlockIdentifier] {
-    &self.blocks
-  }
-
-  fn add_dependency_id(&mut self, dependency: DependencyId) {
-    self.dependencies.push(dependency)
-  }
-
-  fn remove_dependency_id(&mut self, dependency: DependencyId) {
-    self.dependencies.retain(|d| d != &dependency)
-  }
-
-  fn get_dependencies(&self) -> &[DependencyId] {
-    &self.dependencies
-  }
-}
-
 #[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for ContextModule {
-  impl_module_meta_info!();
+  impl_module_state!();
+
+  fn identifier(&self) -> Identifier {
+    self.identifier
+  }
 
   fn module_type(&self) -> &ModuleType {
     &ModuleType::JsAuto
@@ -1316,10 +1296,6 @@ impl Module for ContextModule {
 
   fn source_types(&self, _module_graph: &ModuleGraph) -> &[SourceType] {
     &[SourceType::JavaScript]
-  }
-
-  fn source(&self) -> Option<&rspack_sources::BoxSource> {
-    None
   }
 
   fn readable_identifier(&self, context: &crate::Context) -> std::borrow::Cow<'_, str> {
@@ -1336,11 +1312,7 @@ impl Module for ContextModule {
       .into()
   }
 
-  fn size(
-    &self,
-    _source_type: Option<&crate::SourceType>,
-    _compilation: Option<&Compilation>,
-  ) -> f64 {
+  fn size(&self, _source_type: Option<&crate::SourceType>) -> f64 {
     160.0
   }
 
@@ -1384,32 +1356,79 @@ impl Module for ContextModule {
       id += " referencedExports: ";
       id += &specifiers
         .iter()
-        .map(|specifier| {
-          let s = specifier.names.iter().join(".");
-          if specifier.namespace_object_as_context && specifier.is_call {
-            format!("*.{s}()")
-          } else {
-            s
-          }
-        })
+        .map(ReferencedSpecifier::to_identifier_string)
         .join(", ");
     }
-    if let Some(import) = &self.options.context_options.glob_import {
-      id += " globImport: ";
-      id += import;
-    }
-    if self.options.context_options.glob_exhaustive {
-      id += " globExhaustive";
-    }
+    append_glob_options(&mut id, &self.options.context_options, ' ');
     Some(Cow::Owned(id))
+  }
+
+  async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {
+    if context.force_build {
+      return Ok(true);
+    }
+
+    let build_info = context.build_result.build_info();
+    if !build_info.cacheable || build_info.strict != self.build_info().strict {
+      return Ok(true);
+    }
+
+    let Some(snapshot) = build_info.snapshot.get() else {
+      return Ok(!self.options.resource.as_str().is_empty());
+    };
+
+    if context
+      .value_cache_versions
+      .has_diff(&build_info.value_dependencies)
+    {
+      return Ok(true);
+    }
+
+    Ok(matches!(
+      context
+        .file_system_info
+        .check_snapshot_valid(snapshot)
+        .await?,
+      SnapshotValidationResult::Invalid { .. }
+    ))
+  }
+
+  fn restore_build_result(&mut self, build_result: Arc<ModuleBuildResult>) {
+    self.resolve_dependencies = None;
+    self.build_result.set_built(build_result);
+  }
+
+  async fn prepare_build_cache(
+    &self,
+    file_system_info: &FileSystemInfo,
+    build_start_time: u64,
+  ) -> Result<()> {
+    let build_info = self.build_result.get().build_info();
+    if !build_info.cacheable || self.options.resource.as_str().is_empty() {
+      return Ok(());
+    }
+    let snapshot = file_system_info
+      .create_snapshot(
+        Some(build_start_time),
+        &build_info.dependencies.file,
+        &build_info.dependencies.context,
+        &build_info.dependencies.missing,
+        file_system_info.context_module_strategy(),
+      )
+      .await?;
+    let _ = build_info.snapshot.set(snapshot);
+    Ok(())
   }
 
   async fn build(
     mut self: Box<Self>,
-    _build_context: BuildContext,
+    _build_context: Arc<BuildContext>,
     _: Option<&Compilation>,
-  ) -> Result<BuildResult> {
-    let resolve_dependencies = &self.resolve_dependencies;
+  ) -> Result<BoxModule> {
+    let resolve_dependencies = self
+      .resolve_dependencies
+      .take()
+      .expect("context module should have a resolver before building");
     let context_element_dependencies = resolve_dependencies(self.options.clone()).await?;
 
     let mut dependencies: Vec<BoxDependency> = vec![];
@@ -1431,7 +1450,7 @@ impl Module for ContextModule {
         None,
         context_element_dependencies
           .into_iter()
-          .map(|dep| Box::new(dep) as Box<dyn Dependency>)
+          .map(BoxDependency::new)
           .collect(),
         None,
       );
@@ -1475,7 +1494,7 @@ impl Module for ContextModule {
           (*self.identifier).into(),
           None,
           Some(&context_element_dependency.user_request.clone()),
-          vec![Box::new(context_element_dependency)],
+          vec![BoxDependency::new(context_element_dependency)],
           Some(self.options.context_options.request.clone()),
         );
         block.set_group_options(GroupOptions::ChunkGroup(ChunkGroupOptions::new(
@@ -1489,48 +1508,37 @@ impl Module for ContextModule {
     } else {
       dependencies = context_element_dependencies
         .into_iter()
-        .map(|d| Box::new(d) as BoxDependency)
+        .map(BoxDependency::new)
         .collect();
     }
 
+    let build_result = self.build_result.get_mut();
+    build_result.dependencies_block = DependenciesBlockData::new(dependencies, blocks);
     if !self.options.resource.as_str().is_empty() {
-      let mut context_dependencies: ArcPathSet = Default::default();
-      context_dependencies.insert(self.options.resource.as_std_path().into());
-      self.build_info.context_dependencies = context_dependencies;
+      let mut context_dependencies: InternedPathSet = Default::default();
+      context_dependencies.insert(self.options.resource.as_path().into());
+      build_result.build_info_mut().dependencies.context = context_dependencies;
     }
 
-    Ok(BuildResult {
-      module: BoxModule::new(self),
-      dependencies,
-      blocks,
-      optimization_bailouts: vec![],
-    })
+    Ok(BoxModule::new(self))
   }
 
   // #[tracing::instrument("ContextModule::code_generation", skip_all, fields(identifier = ?self.identifier()))]
   async fn code_generation(
     &self,
     code_generation_context: &mut ModuleCodeGenerationContext,
-  ) -> Result<CodeGenerationResult> {
+  ) -> Result<CodeGenerationResultBuilder> {
     let ModuleCodeGenerationContext {
       compilation,
       runtime_template,
       ..
     } = code_generation_context;
-    let mut code_generation_result = CodeGenerationResult::default();
+    let mut code_generation_result = CodeGenerationResultBuilder::default();
     let source = self.get_source(
       self.get_source_string(compilation, runtime_template),
       compilation,
     );
     code_generation_result.add(SourceType::JavaScript, source);
-    let mut all_deps = self.get_dependencies().to_vec();
-    let module_graph = compilation.get_module_graph();
-    for block in self.get_blocks() {
-      let block = module_graph
-        .block_by_id(block)
-        .expect("should have block in ContextModule code_generation");
-      all_deps.extend(block.get_dependencies());
-    }
 
     Ok(code_generation_result)
   }
@@ -1540,19 +1548,13 @@ impl Module for ContextModule {
     compilation: &Compilation,
     runtime: Option<&RuntimeSpec>,
   ) -> Result<RspackHashDigest> {
-    let mut hasher = RspackHash::from(&compilation.options.output);
+    let mut hasher = RspackHasher::from(&compilation.options.output);
     module_update_hash(self, &mut hasher, compilation, runtime);
     Ok(hasher.digest(&compilation.options.output.hash_digest))
   }
 }
 
 impl_empty_diagnosable_trait!(ContextModule);
-
-impl Identifiable for ContextModule {
-  fn identifier(&self) -> Identifier {
-    self.identifier
-  }
-}
 
 fn create_identifier(options: &ContextModuleOptions, resource: Option<&str>) -> Identifier {
   let mut id = resource
@@ -1595,22 +1597,10 @@ fn create_identifier(options: &ContextModuleOptions, resource: Option<&str>) -> 
     id += "|referencedExports: ";
     id += &specifiers
       .iter()
-      .map(|specifier| {
-        if specifier.namespace_object_as_context && specifier.is_call {
-          format!("*.{}()", specifier.names.iter().join("."))
-        } else {
-          specifier.names.iter().join(".")
-        }
-      })
+      .map(ReferencedSpecifier::to_identifier_string)
       .join(", ");
   }
-  if let Some(import) = &options.context_options.glob_import {
-    id += "|globImport: ";
-    id += import;
-  }
-  if options.context_options.glob_exhaustive {
-    id += "|globExhaustive";
-  }
+  append_glob_options(&mut id, &options.context_options, '|');
 
   if let Some(GroupOptions::ChunkGroup(group)) = &options.context_options.group_options {
     if let Some(chunk_name) = &group.name {
@@ -1647,4 +1637,30 @@ fn create_identifier(options: &ContextModuleOptions, resource: Option<&str>) -> 
     id += layer;
   }
   id.into()
+}
+
+fn append_glob_options(id: &mut String, options: &ContextOptions, separator: char) {
+  let Some(glob) = &options.glob else {
+    return;
+  };
+  if let Some(import) = &glob.import {
+    id.push(separator);
+    id.push_str("globImport: ");
+    id.push_str(import);
+  }
+  if glob.exhaustive {
+    id.push(separator);
+    id.push_str("globExhaustive");
+  }
+  if matches!(options.pattern, ContextModulePattern::Glob(_))
+    && let Some(context) = context_identifier(&glob.compiler_context, &glob.context)
+  {
+    id.push(separator);
+    id.push_str("context: ");
+    id.push_str(&context);
+  }
+  if !glob.case_sensitive {
+    id.push(separator);
+    id.push_str("globCaseInsensitive");
+  }
 }

@@ -4,21 +4,21 @@ use rspack_cacheable::{
 };
 use rspack_util::json_stringify;
 
-use super::{AffectType, FactorizeInfo};
+use super::AffectType;
 use crate::{
-  AsContextDependency, AsDependencyCodeGeneration, Context, ContextMode, ContextNameSpaceObject,
-  ContextOptions, Dependency, DependencyCategory, DependencyId, DependencyType,
-  ExportsInfoArtifact, ExtendedReferencedExport, ImportAttributes, ModuleDependency, ModuleGraph,
-  ModuleGraphCacheArtifact, ModuleLayer, ReferencedSpecifier, ResourceIdentifier, RuntimeSpec,
-  create_exports_object_referenced, create_referenced_exports_by_referenced_specifiers,
+  AsContextDependency, AsDependencyCodeGeneration, Context, ContextModule, ContextNameSpaceObject,
+  ContextTypePrefix, Dependency, DependencyCategory, DependencyId, DependencyType,
+  ExportsInfoArtifact, ImportAttributes, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact,
+  ModuleLayer, ReferencedExport, ReferencedSpecifier, ResourceIdentifier, RuntimeSpec,
+  create_dynamic_import_referenced_exports, create_exports_object_referenced,
+  create_referenced_exports_by_referenced_specifiers,
 };
 
 #[cacheable]
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct ContextElementDependency {
   pub id: DependencyId,
-  // TODO remove this async dependency mark
-  pub options: ContextOptions,
+  pub weak: bool,
   pub request: String,
   pub user_request: String,
   pub category: DependencyCategory,
@@ -29,7 +29,6 @@ pub struct ContextElementDependency {
   pub referenced_specifiers: Option<Vec<ReferencedSpecifier>>,
   pub dependency_type: DependencyType,
   pub attributes: Option<ImportAttributes>,
-  pub factorize_info: FactorizeInfo,
 }
 
 impl ContextElementDependency {
@@ -82,15 +81,22 @@ impl Dependency for ContextElementDependency {
     module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
     _runtime: Option<&RuntimeSpec>,
-  ) -> Vec<ExtendedReferencedExport> {
+  ) -> Vec<ReferencedExport> {
     if let Some(referenced_specifiers) = &self.referenced_specifiers {
       let Some(parent_module) = module_graph
         .get_parent_module(&self.id)
         .and_then(|id| module_graph.module_by_identifier(id))
-        .and_then(|m| m.as_context_module())
+        .and_then(|m| m.downcast_ref::<ContextModule>())
       else {
         return create_exports_object_referenced();
       };
+      if parent_module
+        .get_context_options()
+        .phase
+        .is_some_and(|phase| phase.is_source())
+      {
+        return create_exports_object_referenced();
+      }
       let Some(imported_module) = module_graph.get_module_by_dependency_id(&self.id) else {
         return create_exports_object_referenced();
       };
@@ -104,10 +110,19 @@ impl Dependency for ContextElementDependency {
         exports_info_artifact,
         is_strict,
       );
-      create_referenced_exports_by_referenced_specifiers(
+      let create_referenced_exports = if matches!(
+        self.dependency_type,
+        DependencyType::ContextElement(ContextTypePrefix::Import)
+      ) {
+        create_dynamic_import_referenced_exports
+      } else {
+        create_referenced_exports_by_referenced_specifiers
+      };
+      create_referenced_exports(
         referenced_specifiers,
         exports_type,
-        imported_module.build_info().json_data.is_some(),
+        exports_info_artifact,
+        exports_info_artifact.get_exports_info_data(&imported_module.identifier()),
       )
     } else {
       create_exports_object_referenced()
@@ -130,18 +145,7 @@ impl ModuleDependency for ContextElementDependency {
   }
 
   fn weak(&self) -> bool {
-    matches!(
-      self.options.mode,
-      ContextMode::AsyncWeak | ContextMode::Weak
-    )
-  }
-
-  fn factorize_info(&self) -> &FactorizeInfo {
-    &self.factorize_info
-  }
-
-  fn factorize_info_mut(&mut self) -> &mut FactorizeInfo {
-    &mut self.factorize_info
+    self.weak
   }
 }
 

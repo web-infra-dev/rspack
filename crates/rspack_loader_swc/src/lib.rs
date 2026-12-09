@@ -1,4 +1,4 @@
-#![feature(box_patterns)]
+#![feature(deref_patterns)]
 
 mod collect_ts_info;
 mod isolated_dts;
@@ -7,21 +7,20 @@ mod plugin;
 mod rsc_transforms;
 mod transformer;
 
-use std::{cell::RefCell, default::Default, path::Path, rc::Rc, sync::Arc};
+use std::{borrow::Cow, cell::RefCell, default::Default, rc::Rc, sync::Arc};
 
 use isolated_dts::{handle_isolated_dts_diagnostics, set_build_info};
 use options::SwcCompilerOptionsWithAdditional;
 pub use options::SwcLoaderJsOptions;
 pub use plugin::SwcLoaderPlugin;
-use rspack_cacheable::{cacheable, cacheable_dyn};
+use rspack_cacheable::{cacheable, cacheable_dyn, with::AsInterned};
 use rspack_core::{COLLECTED_TYPESCRIPT_INFO_PARSE_META_KEY, Mode, Module, RscMeta, RunnerContext};
 use rspack_error::{Diagnostic, Error, Result, SerdeResultToRspackResultExt};
+use rspack_hash::RspackHasher;
 use rspack_javascript_compiler::{JavaScriptCompiler, TransformOutput};
 use rspack_loader_runner::{Identifier, Loader, LoaderContext};
-#[cfg(allocative)]
-use rspack_util::allocative;
+use rspack_paths::{Utf8Path as Path, Utf8PathExt};
 pub use rspack_workspace::rspack_swc_core_version;
-use sugar_path::SugarPath;
 use swc_config::{merge::Merge, types::MergingOption};
 use swc_core::{
   base::config::{InputSourceMap, TransformConfig},
@@ -36,43 +35,45 @@ use crate::{
 
 #[cacheable]
 #[derive(Debug)]
-#[cfg_attr(allocative, derive(allocative::Allocative))]
 pub struct SwcLoader {
-  identifier: Identifier,
-  #[cfg_attr(allocative, allocative(skip))]
-  options_with_additional: SwcCompilerOptionsWithAdditional,
+  request: Identifier,
+  #[cacheable(with=AsInterned)]
+  options_with_additional: Arc<SwcCompilerOptionsWithAdditional>,
 }
 
 impl SwcLoader {
   pub fn new(raw_options: &str) -> Result<Self, serde_json::Error> {
     Ok(Self {
-      identifier: SWC_LOADER_IDENTIFIER.into(),
-      options_with_additional: raw_options.try_into()?,
+      request: SWC_LOADER_REQUEST.into(),
+      options_with_additional: Arc::new(raw_options.try_into()?),
     })
   }
 
   /// Panics:
-  /// Panics if `identifier` passed in is not starting with `builtin:swc-loader`.
-  pub fn with_identifier(mut self, identifier: Identifier) -> Self {
-    assert!(identifier.starts_with(SWC_LOADER_IDENTIFIER));
-    self.identifier = identifier;
+  /// Panics if `request` passed in is not starting with `builtin:swc-loader`.
+  pub fn with_request(mut self, request: Identifier) -> Self {
+    assert!(request.starts_with(SWC_LOADER_REQUEST));
+    self.request = request;
     self
   }
 
   fn loader_impl(&self, loader_context: &mut LoaderContext<RunnerContext>) -> Result<()> {
-    let resource_path = loader_context
-      .resource_path()
-      .map(|p| p.to_path_buf())
-      .unwrap_or_default();
-    loader_context.context.module.build_info_mut().isolated_dts = None;
+    loader_context
+      .context
+      .module
+      .build_result_mut()
+      .build_info_mut()
+      .isolated_dts = None;
     let Some(content) = loader_context.take_content() else {
       return Ok(());
     };
+    let resource_path = loader_context.resource_path().unwrap_or(Path::new(""));
+    let filename = Arc::new(FileName::Real(resource_path.as_std_path().to_owned()));
     let swc_options = {
       let mut swc_options = self.options_with_additional.swc_options.clone();
       if let Some(resource_specific_jsc) = self
         .options_with_additional
-        .parse_resource_specific_jsc(&resource_path)
+        .parse_resource_specific_jsc(resource_path)
         .to_rspack_result_with_detail(
           self.options_with_additional.raw_options(),
           "failed to parse builtin:swc-loader options",
@@ -103,10 +104,13 @@ impl SwcLoader {
       swc_options.source_file_name = Some(resource_path.as_str().to_string());
 
       if swc_options.config.jsc.target.is_some() && swc_options.config.env.is_some() {
-        loader_context.emit_diagnostic(Diagnostic::warn(
-          SWC_LOADER_IDENTIFIER.to_string(),
-          "`env` and `jsc.target` cannot be used together".to_string(),
-        ));
+        loader_context.emit_diagnostic(
+          Diagnostic::warn(
+            SWC_LOADER_REQUEST.to_string(),
+            "`env` and `jsc.target` cannot be set together. Remove one of them.".into(),
+          )
+          .with_title(SWC_LOADER_REQUEST),
+        );
       }
 
       #[cfg(feature = "plugin")]
@@ -123,7 +127,6 @@ impl SwcLoader {
     };
 
     let javascript_compiler = JavaScriptCompiler::new();
-    let filename = Arc::new(FileName::Real(resource_path.clone().into_std_path_buf()));
     let comments = Rc::new(SingleThreadedComments::default());
 
     let source = content.into_string_lossy();
@@ -202,6 +205,7 @@ impl SwcLoader {
               .is_some_and(|q| q.contains("rsc-server-entry-proxy=true"));
 
             // Match the RSC manifest resource key from get_module_resource: path + query.
+            let resource_path = loader_context.resource_path().unwrap_or(Path::new(""));
             let module_resource = match loader_context.resource_query() {
               Some(query) => format!("{resource_path}{query}"),
               None => resource_path.to_string(),
@@ -239,15 +243,22 @@ impl SwcLoader {
     )?;
 
     for diagnostic in diagnostics {
-      loader_context.emit_diagnostic(Error::warning(diagnostic).into());
+      loader_context.emit_diagnostic(
+        Diagnostic::from(Error::warning(format!("\n{}", diagnostic.trim_end())))
+          .with_title(SWC_LOADER_REQUEST),
+      );
     }
 
     if let Some(isolated_dts) = isolated_dts? {
       handle_isolated_dts_diagnostics(isolated_dts.diagnostics)?;
 
       set_build_info(
-        loader_context.context.module.build_info_mut(),
-        resource_path.as_path(),
+        loader_context
+          .context
+          .module
+          .build_result_mut()
+          .build_info_mut(),
+        loader_context.resource_data.path().unwrap_or(Path::new("")),
         loader_context.context.options.context.as_path(),
         isolated_dts.code,
         isolated_dts.references,
@@ -256,7 +267,7 @@ impl SwcLoader {
 
     if let Some(rsc) = rsc_meta.borrow_mut().take() {
       let module = &mut loader_context.context.module;
-      module.build_info_mut().rsc = Some(rsc);
+      module.build_result_mut().build_info_mut().rsc = Some(Box::new(rsc));
       if let Some(code) = to_server_entry(module)? {
         loader_context.finish_with(code);
         return Ok(());
@@ -273,18 +284,21 @@ impl SwcLoader {
     // When compiling target modules, SWC retrieves the source map via sourceMapUrl.
     // The sources paths in the source map are relative to the target module. We need to resolve these paths
     // to absolute paths using the resource path to avoid incorrect project path references.
-    if let (Some(map), Some(resource_dir)) = (map.as_mut(), resource_path.parent()) {
+    if let (Some(map), Some(resource_dir)) = (
+      map.as_mut(),
+      loader_context.resource_path().and_then(Path::parent),
+    ) {
       map.set_sources(
         map
           .sources()
           .iter()
           .map(|source| {
-            let source_path = Path::new(source.as_ref());
+            let source_path = Path::new(source.as_str());
             if source_path.is_relative() {
               source_path
-                .absolutize_with(resource_dir.as_std_path())
-                .to_string_lossy()
+                .absolutize_with(resource_dir)
                 .into_owned()
+                .into_string()
             } else {
               source.to_string()
             }
@@ -293,6 +307,11 @@ impl SwcLoader {
       );
     }
 
+    // Earlier loaders may collect metadata (for example, feature flags) for later loaders
+    // and plugins. SWC does not consume it, but must preserve it across the transform.
+    // This matches swc-loader >= 0.2.7; see the metadata passthrough fixes:
+    // https://github.com/swc-project/pkgs/pull/121
+    // https://github.com/web-infra-dev/rspack/pull/13661 (fixes #13654).
     let additional_data = loader_context.take_additional_data();
     loader_context.finish_with((code, map, additional_data));
 
@@ -300,13 +319,19 @@ impl SwcLoader {
   }
 }
 
-pub const SWC_LOADER_IDENTIFIER: &str = "builtin:swc-loader";
+pub const SWC_LOADER_REQUEST: &str = "builtin:swc-loader";
 
 #[cacheable_dyn]
 #[async_trait::async_trait]
 impl Loader<RunnerContext> for SwcLoader {
-  fn identifier(&self) -> Identifier {
-    self.identifier
+  fn request(&self) -> Cow<'_, str> {
+    Cow::Borrowed(self.request.as_str())
+  }
+
+  fn etag(&self, context: &RunnerContext, hasher: &mut RspackHasher) {
+    rspack_hash::rspack_hash_object!(hasher, {
+      "source_map_kind" => context.source_map_kind.bits(),
+    });
   }
 
   #[tracing::instrument("loader:builtin-swc", skip_all, fields(

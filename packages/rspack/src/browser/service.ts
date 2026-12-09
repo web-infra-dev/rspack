@@ -17,10 +17,20 @@ export enum RequestType {
   SetCacheable = 'SetCacheable',
   ImportModule = 'ImportModule',
   UpdateLoaderObjects = 'UpdateLoaderObjects',
+  UpdateBuildInfo = 'UpdateBuildInfo',
   CompilationGetPath = 'CompilationGetPath',
   CompilationGetPathWithInfo = 'CompilationGetPathWithInfo',
   CompilationGetAssetPath = 'CompilationGetAssetPath',
   CompilationGetAssetPathWithInfo = 'CompilationGetAssetPathWithInfo',
+}
+
+export function setMaxWorkers(
+  _value: number | undefined,
+  _deprecated?: boolean,
+): void {}
+
+export function getMaxWorkers(): number | undefined {
+  return undefined;
 }
 
 export function run(): Promise<never> {

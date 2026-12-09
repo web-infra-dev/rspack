@@ -3,24 +3,27 @@ mod parser;
 mod util;
 
 use rspack_core::{
-  AsyncDependenciesBlock, BoxDependency, BoxDependencyTemplate, BuildInfo, BuildMeta,
-  CompilerOptions, FactoryMeta, ModuleIdentifier, ModuleLayer, ModuleType, ParseMeta,
-  ParserOptions, ResourceData, SideEffectsBailoutItemWithSpan,
+  AsyncDependenciesBlock, BoxDependency, BuildInfo, BuildMeta, CompilerOptions,
+  DependencyCodeGenerationRef, FactoryMeta, ModuleIdentifier, ModuleLayer, ModuleType, ParseMeta,
+  ParserOptions, ResourceData, SideEffectsBailoutItemWithSpan, ValueCacheVersions,
 };
 use rspack_error::Diagnostic;
+use rspack_util::swc::RspackComments;
 use rustc_hash::FxHashSet;
-use swc_experimental_allocator::Allocator;
-use swc_experimental_ecma_ast::{Comments, Program};
-use swc_experimental_ecma_semantic::resolver::Semantic;
+use swc_next_ecma_ast::{Ast, Program};
+use swc_next_ecma_semantic::Semantic;
 
+pub(crate) use self::parser::{
+  StatementPath, is_this_free_function, is_this_free_function_expression,
+  member_property_key_to_atom,
+};
 pub use self::{
   context_dependency_helper::{ContextModuleScanResult, create_context_dependency},
   parser::{
     AllowedMemberTypes, AtomMembers, CallExpressionInfo, CallHooksName,
     DestructuringAssignmentProperties, DestructuringAssignmentProperty, ExportedVariableInfo,
     ExpressionExpressionInfo, JavascriptParser, MemberExpressionInfo, MemberRanges,
-    OptionalMembers, PatRef, RootName, ScopeTerminated, TagInfoData, TopLevelScope, ast::*,
-    estree::*,
+    OptionalMembers, PatRef, RootName, ScopeTerminated, TagInfoData, TopLevelScope, estree::*,
   },
   util::*,
 };
@@ -29,16 +32,16 @@ use crate::{BoxJavascriptParserPlugin, parser_and_generator::ParserRuntimeRequir
 pub struct ScanDependenciesResult {
   pub dependencies: Vec<BoxDependency>,
   pub blocks: Vec<Box<AsyncDependenciesBlock>>,
-  pub presentational_dependencies: Vec<BoxDependencyTemplate>,
+  pub presentational_dependencies: Vec<DependencyCodeGenerationRef>,
   pub warning_diagnostics: Vec<Diagnostic>,
   pub side_effects_item: Option<SideEffectsBailoutItemWithSpan>,
 }
 
 pub struct ParsedJavaScriptAst<'ast> {
-  pub allocator: &'ast Allocator,
-  pub comments: &'ast Comments<'ast>,
-  pub semantic: &'ast Semantic,
-  pub program: &'ast Program<'ast>,
+  pub ast: &'ast Ast<'ast>,
+  pub comments: &'ast RspackComments<'ast>,
+  pub semantic: &'ast Semantic<'ast>,
+  pub program: Program,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -47,6 +50,7 @@ pub fn scan_dependencies(
   ast: &ParsedJavaScriptAst<'_>,
   resource_data: &ResourceData,
   compiler_options: &CompilerOptions,
+  value_cache_versions: &ValueCacheVersions,
   module_type: &ModuleType,
   module_layer: Option<&ModuleLayer>,
   factory_meta: Option<&FactoryMeta>,
@@ -59,13 +63,26 @@ pub fn scan_dependencies(
   parse_meta: ParseMeta,
   parser_runtime_requirements: &ParserRuntimeRequirementsData,
 ) -> Result<ScanDependenciesResult, Vec<Diagnostic>> {
+  let javascript_options = module_parser_options
+    .and_then(|p| p.get_javascript())
+    .expect("should at least have a global javascript parser options");
+  // The drive is owned here and borrowed by the parser: hooks receive
+  // `&mut parser`, so a parser that owned its drive could not lend it out
+  // without cloning the handle on every hook call.
+  let plugin_drive = JavascriptParser::build_plugin_drive(
+    compiler_options,
+    javascript_options,
+    module_type,
+    build_info,
+    parser_plugins,
+  );
   let mut parser = JavascriptParser::new(
     source,
     ast,
     compiler_options,
-    module_parser_options
-      .and_then(|p| p.get_javascript())
-      .expect("should at least have a global javascript parser options"),
+    value_cache_versions,
+    javascript_options,
+    &plugin_drive,
     &module_identifier,
     module_type,
     module_layer,
@@ -74,7 +91,6 @@ pub fn scan_dependencies(
     build_meta,
     build_info,
     semicolons,
-    parser_plugins,
     parse_meta,
     parser_runtime_requirements,
   );

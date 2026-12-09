@@ -1,6 +1,6 @@
 use rspack_core::{
   ChunkUkey, Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext,
-  RuntimeTemplate, RuntimeVariable, impl_runtime_module,
+  RuntimeTemplate, impl_runtime_module, runtime_module_template,
 };
 
 use crate::get_chunk_runtime_requirements;
@@ -22,12 +22,11 @@ impl MakeDeferredNamespaceObjectRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for MakeDeferredNamespaceObjectRuntimeModule {
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(
-      self.id.to_string(),
-      MAKE_DEFERRED_NAMESPACE_OBJECT_TEMPLATE.to_string(),
-    )]
+  fn runtime_module_variables() -> &'static [&'static str] {
+    &[]
   }
+
+  runtime_module_template!(source = MAKE_DEFERRED_NAMESPACE_OBJECT_TEMPLATE);
 
   async fn generate(
     &self,
@@ -38,9 +37,8 @@ impl RuntimeModule for MakeDeferredNamespaceObjectRuntimeModule {
     let has_async = get_chunk_runtime_requirements(compilation, &self.chunk_ukey)
       .contains(RuntimeGlobals::ASYNC_MODULE);
     let source = runtime_template.render(
-      &self.id,
+      self.id(),
       Some(serde_json::json!({
-        "_module_cache": runtime_template.render_runtime_variable(&RuntimeVariable::ModuleCache),
         "_has_async": has_async,
       })),
     )?;
@@ -53,6 +51,7 @@ impl RuntimeModule for MakeDeferredNamespaceObjectRuntimeModule {
   ) -> rspack_core::RuntimeModuleRuntimeRequirements {
     let mut dependencies = RuntimeGlobals::REQUIRE
       | RuntimeGlobals::MODULE_CACHE
+      | RuntimeGlobals::DEFERRED_MODULE_EXPORTS
       | RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT;
     if get_chunk_runtime_requirements(compilation, &self.chunk_ukey)
       .contains(RuntimeGlobals::ASYNC_MODULE)
@@ -61,7 +60,7 @@ impl RuntimeModule for MakeDeferredNamespaceObjectRuntimeModule {
     }
     rspack_core::RuntimeModuleRuntimeRequirements {
       dependencies,
-      write: { RuntimeGlobals::MAKE_DEFERRED_NAMESPACE_OBJECT },
+      define: { RuntimeGlobals::MAKE_DEFERRED_NAMESPACE_OBJECT },
       ..Default::default()
     }
   }

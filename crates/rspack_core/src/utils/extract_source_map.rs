@@ -3,28 +3,39 @@
   Author Natsu @xiaoxiaojx
 */
 
-use std::{borrow::Cow, path::PathBuf, sync::Arc};
+use std::{borrow::Cow, ops::Range, sync::Arc};
 
-use cow_utils::CowUtils;
 use futures::stream::{FuturesOrdered, StreamExt};
 use once_cell::sync::Lazy;
 use regex::Regex;
 use rspack_fs::ReadableFileSystem;
-use rspack_paths::{AssertUtf8, Utf8Path, Utf8PathBuf};
+use rspack_loader_runner::get_scheme;
+use rspack_paths::{Utf8Path, Utf8PathBuf};
 use rspack_sources::SourceMap;
-use rspack_util::{base64, node_path::NodePath};
+use rspack_util::{
+  base64,
+  identifier::{split_resource, strip_zero_width_space_for_fragment},
+  node_path::NodePath,
+};
 use rustc_hash::FxHashSet;
 
 /// Source map extractor result
 #[derive(Debug)]
 pub struct ExtractSourceMapResult {
   pub source: String,
-  pub source_map: Option<SourceMap<'static>>,
-  pub file_dependencies: Option<FxHashSet<PathBuf>>,
+  pub source_map: Option<SourceMap>,
+  pub file_dependencies: Option<FxHashSet<Utf8PathBuf>>,
+}
+
+pub(crate) struct SourceMapExtraction<'a> {
+  /// A borrowed result is the entire input, unchanged.
+  pub source: Cow<'a, str>,
+  pub source_map: Option<SourceMap>,
+  pub file_dependencies: Option<FxHashSet<Utf8PathBuf>>,
 }
 
 /// Source mapping URL information
-#[derive(Debug, Clone)]
+#[derive(Debug, Default)]
 pub struct SourceMappingURL {
   pub source_mapping_url: String,
   pub replacement_string: String,
@@ -41,33 +52,102 @@ static URI_REGEX: Lazy<Regex> = Lazy::new(|| {
 
 /// Extract source mapping URL from code comments
 pub fn get_source_mapping_url(code: &str) -> SourceMappingURL {
-  // Use captures_iter to find the last match, avoiding split and collect overhead
-  let mut match_result = None;
-  let mut replacement_string = String::new();
-
-  // Find the last match from the end
-  if let Some(captures) = SOURCE_MAPPING_URL_REGEX.captures_iter(code).last() {
-    match_result = captures
-      .get(1)
-      .or_else(|| captures.get(2))
-      .map(|m| m.as_str());
-
-    // Get the complete match string for replacement
-    replacement_string = captures.get(0).map_or("", |m| m.as_str()).to_string();
-  }
-
-  let source_mapping_url = match_result.unwrap_or("").to_string();
-
+  let Some((url, range)) = get_source_mapping_url_with_range(code) else {
+    return SourceMappingURL::default();
+  };
   SourceMappingURL {
-    source_mapping_url: if !source_mapping_url.is_empty() {
-      urlencoding::decode(&source_mapping_url)
-        .unwrap_or(Cow::Borrowed(&source_mapping_url))
-        .to_string()
-    } else {
-      source_mapping_url
-    },
-    replacement_string,
+    source_mapping_url: url.into_owned(),
+    replacement_string: code[range].to_owned(),
   }
+}
+
+fn get_source_mapping_url_with_range(code: &str) -> Option<(Cow<'_, str>, Range<usize>)> {
+  let range = trailing_source_mapping_url_range(code)?;
+  let captures = SOURCE_MAPPING_URL_REGEX
+    .captures(code[range.clone()].trim_end_matches(is_source_map_whitespace))?;
+  let url = captures.get(1).or_else(|| captures.get(2))?.as_str();
+  Some((
+    urlencoding::decode(url).unwrap_or(Cow::Borrowed(url)),
+    range,
+  ))
+}
+
+fn trailing_source_mapping_url_range(code: &str) -> Option<Range<usize>> {
+  // ECMA-426 JavaScriptExtractSourceMapURL (without parsing): examine only
+  // trailing comment lines, stopping at code or ambiguous literal delimiters.
+  // Keep block comments as an extension for existing JavaScript/CSS callers.
+  // Borrow slices rather than collecting lines or parsing the entire source.
+  let mut end = code.len();
+  while end > 0 {
+    let content_end = code[..end].trim_end_matches(is_source_map_whitespace).len();
+    if content_end == 0 {
+      return None;
+    }
+    let line_start = code[..content_end]
+      .rfind(['\n', '\r', '\u{2028}', '\u{2029}'])
+      .map_or(0, |position| {
+        position
+          + code[position..]
+            .chars()
+            .next()
+            .expect("line terminator")
+            .len_utf8()
+      });
+    let line = code[line_start..content_end].trim_start_matches(is_source_map_whitespace);
+    let start = content_end - line.len();
+    let (comment_start, comment_end) = if let Some(comment) = line.strip_prefix("//") {
+      if comment.contains(['\'', '"', '`']) || comment.contains("*/") {
+        return None;
+      }
+      (start, content_end)
+    } else if code[..content_end].ends_with("*/") {
+      let block_start = code[..content_end - 2].rfind("/*")?;
+      let body = &code[block_start + 2..content_end - 2];
+      // The first terminator closes the block. A later `*/` may instead be
+      // executable code (for example a regex), which must stop the tail scan.
+      if body.contains("*/") || body.contains(['\'', '"', '`']) {
+        return None;
+      }
+      // Block comments do not nest: the nearest opener can be comment text.
+      // Stop at this ambiguity rather than removing an inner directive and
+      // leaving an unterminated outer comment. Only borrow the delimiter suffix.
+      let prefix = &code[..block_start];
+      let boundary = prefix.rfind("*/").map_or(0, |position| position + 2);
+      if prefix[boundary..].contains("/*") {
+        return None;
+      }
+      (block_start, content_end)
+    } else {
+      return None;
+    };
+    let comment = &code[comment_start..comment_end];
+    if let Some(matched) = SOURCE_MAPPING_URL_REGEX.find(comment)
+      && matched.start() == 0
+      && matched.end() == comment.len()
+    {
+      return Some(comment_start..end);
+    }
+    end = comment_start;
+  }
+  None
+}
+
+fn is_source_map_whitespace(c: char) -> bool {
+  // ECMAScript WhiteSpace (including all Unicode Space_Separator characters)
+  // and LineTerminator, rather than Rust's broader Unicode White_Space set.
+  matches!(
+    c,
+    '\t' | '\u{000b}' | '\u{000c}' | ' ' | '\u{00a0}' | '\u{1680}' | '\u{2000}'
+      ..='\u{200a}'
+        | '\u{202f}'
+        | '\u{205f}'
+        | '\u{3000}'
+        | '\u{feff}'
+        | '\n'
+        | '\r'
+        | '\u{2028}'
+        | '\u{2029}'
+  )
 }
 
 /// Check if value is a URL
@@ -80,36 +160,36 @@ fn is_absolute(path: &Utf8Path) -> bool {
 }
 
 /// Decode data URI
-fn decode_data_uri(uri: &str) -> Option<String> {
+fn decode_data_uri(uri: &str) -> Result<String, &'static str> {
   // data URL scheme: "data:text/javascript;charset=utf-8;base64,some-string"
   // http://www.ietf.org/rfc/rfc2397.txt
-  let captures = URI_REGEX.captures(uri)?;
+  let captures = URI_REGEX.captures(uri).ok_or("invalid data URL syntax")?;
   let is_base64 = captures.get(3).is_some();
-  let body = captures.get(4)?.as_str();
+  let body = &captures[4];
 
   if is_base64 {
-    return base64::decode_to_vec(body)
-      .ok()
-      .and_then(|bytes| String::from_utf8(bytes).ok());
+    let bytes = base64::decode_to_vec(body).map_err(|_| "invalid Base64 data")?;
+    return String::from_utf8(bytes).map_err(|_| "decoded content is not valid UTF-8");
   }
 
   // CSS allows to use `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="100%" style="stroke: rgb(223,224,225); stroke-width: 2px; fill: none; stroke-dasharray: 6px 3px" /></svg>`
   // so we return original body if we can't `decodeURIComponent`
   match urlencoding::decode(body) {
-    Ok(decoded) => Some(decoded.to_string()),
-    Err(_) => Some(body.to_string()),
+    Ok(decoded) => Ok(decoded.into_owned()),
+    Err(_) => Ok(body.to_string()),
   }
 }
 
 /// Fetch source content from data URL
-fn fetch_from_data_url(source_url: &str) -> Result<String, String> {
-  if let Some(content) = decode_data_uri(source_url) {
-    Ok(content)
-  } else {
-    Err(format!(
-      "Failed to parse source map from \"data\" URL: {source_url}"
-    ))
-  }
+fn fetch_from_data_url(source_url: &str, owner: &str) -> Result<String, String> {
+  decode_data_uri(source_url).map_err(|reason| {
+    if get_scheme(owner).is_data() {
+      format!("Failed to decode source map data URL in an inline module: {reason}")
+    } else {
+      let name = Utf8Path::new(owner).file_name().unwrap_or(owner);
+      format!("Failed to decode source map data URL in '{name}': {reason}")
+    }
+  })
 }
 
 /// Get absolute path for source file using Node.js logic
@@ -136,22 +216,19 @@ async fn fetch_from_filesystem(
     return Ok((source_url.to_string(), None));
   }
 
-  let path = PathBuf::from(source_url);
-  fs.read_to_string(&path.assert_utf8())
+  let path = Utf8Path::new(source_url);
+  fs.read_to_string(path)
     .await
     .map(|content| (source_url.to_string(), Some(content)))
-    .map_err(|err| format!("Failed to parse source map from '{source_url}' file: {err}"))
+    .map_err(|err| format!("Failed to read '{source_url}' while loading the source map: {err}"))
 }
 
 /// Fetch from multiple possible file paths
 async fn fetch_paths_from_filesystem(
   fs: &Arc<dyn ReadableFileSystem>,
   possible_requests: &[String],
-  mut errors_accumulator: String,
 ) -> Result<(String, Option<String>), String> {
-  if possible_requests.is_empty() {
-    return Err(errors_accumulator);
-  }
+  let mut errors_accumulator = String::new();
 
   // Use iteration instead of recursion to avoid Box::pin and dynamic dispatch overhead
   for (i, request) in possible_requests.iter().enumerate() {
@@ -173,6 +250,7 @@ async fn fetch_paths_from_filesystem(
 async fn fetch_from_url(
   fs: &Arc<dyn ReadableFileSystem>,
   context: &Utf8Path,
+  owner: &str,
   url: &str,
   source_root: Option<&str>,
   skip_reading: bool,
@@ -184,7 +262,7 @@ async fn fetch_from_url(
         return Ok((String::new(), None));
       }
 
-      let source_content = fetch_from_data_url(url)?;
+      let source_content = fetch_from_data_url(url, owner)?;
       return Ok((String::new(), Some(source_content)));
     }
 
@@ -195,8 +273,7 @@ async fn fetch_from_url(
     if url.starts_with("file:") {
       // Handle file:// URLs
       let path_from_url = url.strip_prefix("file://").unwrap_or(url);
-      let source_url = PathBuf::from(path_from_url).to_string_lossy().into_owned();
-      return fetch_from_filesystem(fs, &source_url).await;
+      return fetch_from_filesystem(fs, path_from_url).await;
     }
 
     return Err(format!(
@@ -224,7 +301,7 @@ async fn fetch_from_url(
         possible_requests.push(absolute_path.to_string());
       }
 
-      return fetch_paths_from_filesystem(fs, &possible_requests, String::new()).await;
+      return fetch_paths_from_filesystem(fs, &possible_requests).await;
     }
 
     return Ok((source_url, None));
@@ -235,8 +312,7 @@ async fn fetch_from_url(
   let source_url_str = source_url.to_string();
 
   if !skip_reading {
-    let (_, content) = fetch_from_filesystem(fs, &source_url_str).await?;
-    return Ok((source_url_str, content));
+    return fetch_from_filesystem(fs, &source_url_str).await;
   }
 
   Ok((source_url_str, None))
@@ -248,37 +324,56 @@ pub async fn extract_source_map(
   input: &str,
   resource_path: &str,
 ) -> Result<ExtractSourceMapResult, String> {
-  let SourceMappingURL {
-    source_mapping_url,
-    replacement_string,
-  } = get_source_mapping_url(input);
+  let result = extract_source_map_cow(fs, Cow::Borrowed(input), resource_path).await?;
+  Ok(ExtractSourceMapResult {
+    source: result.source.into_owned(),
+    source_map: result.source_map,
+    file_dependencies: result.file_dependencies,
+  })
+}
 
-  if source_mapping_url.is_empty() {
-    return Ok(ExtractSourceMapResult {
-      source: input.to_string(),
+pub(crate) async fn extract_source_map_cow<'a>(
+  fs: Arc<dyn ReadableFileSystem>,
+  mut input: Cow<'a, str>,
+  resource_path: &str,
+) -> Result<SourceMapExtraction<'a>, String> {
+  let Some((source_mapping_url, replacement_range)) =
+    get_source_mapping_url_with_range(&input).filter(|(url, _)| !url.is_empty())
+  else {
+    return Ok(SourceMapExtraction {
+      source: input,
       source_map: None,
       file_dependencies: None,
     });
-  }
+  };
 
   let base_context = Utf8Path::new(resource_path)
     .parent()
     .ok_or_else(|| "Invalid resource path".to_string())?;
 
-  let (source_url, source_content) =
-    fetch_from_url(&fs, base_context, &source_mapping_url, None, false).await?;
+  let (module_path, ..) = split_resource(resource_path);
+  let module_path = strip_zero_width_space_for_fragment(module_path);
+  let (source_url, source_content) = fetch_from_url(
+    &fs,
+    base_context,
+    &module_path,
+    &source_mapping_url,
+    None,
+    false,
+  )
+  .await?;
 
   let content = match source_content.as_deref() {
     Some(c) => c.trim_start_matches(")]}'"),
     None => {
-      return Ok(ExtractSourceMapResult {
-        source: input.to_string(),
+      return Ok(SourceMapExtraction {
+        source: input,
         source_map: None,
         file_dependencies: if source_url.is_empty() {
           None
         } else {
           let mut set = FxHashSet::default();
-          set.insert(PathBuf::from(source_url));
+          set.insert(Utf8PathBuf::from(source_url));
           Some(set)
         },
       });
@@ -286,13 +381,21 @@ pub async fn extract_source_map(
   };
 
   // Create SourceMap directly from JSON
-  let mut source_map = SourceMap::from_json(content.to_string())
-    .map_err(|e| format!("Failed to parse source map: {e}"))?;
+  let mut source_map = SourceMap::from_json(content.to_string()).map_err(|e| {
+    if source_url.is_empty() {
+      format!("Failed to parse source map: {e}")
+    } else {
+      format!("Failed to parse source map '{source_url}': {e}")
+    }
+  })?;
 
-  let context = if !source_url.is_empty() {
-    Utf8Path::new(&source_url).parent().unwrap_or(base_context)
+  let (context, owner) = if source_url.is_empty() {
+    (base_context, module_path.as_ref())
   } else {
-    base_context
+    (
+      Utf8Path::new(&source_url).parent().unwrap_or(base_context),
+      source_url.as_str(),
+    )
   };
 
   let mut resolved_sources = Vec::new();
@@ -300,7 +403,7 @@ pub async fn extract_source_map(
     None
   } else {
     let mut set = FxHashSet::default();
-    set.insert(PathBuf::from(&source_url));
+    set.insert(Utf8PathBuf::from(&source_url));
     Some(set)
   };
 
@@ -313,9 +416,9 @@ pub async fn extract_source_map(
   let source_root = source_map.source_root().map(|s| s.to_string());
 
   // Pre-collect all source content to avoid borrowing issues
-  let source_contents: Vec<Option<String>> = (0..sources.len())
-    .map(|i| source_map.get_source_content(i).map(|s| s.to_string()))
-    .collect();
+  let source_contents = (0..sources.len())
+    .map(|i| source_map.get_source_content(i).cloned())
+    .collect::<Vec<_>>();
 
   // Process sources in parallel using FuturesOrdered to maintain order
   let mut futures = FuturesOrdered::new();
@@ -328,8 +431,15 @@ pub async fn extract_source_map(
 
     let fs = fs.clone();
     futures.push_back(async move {
-      let result =
-        fetch_from_url(&fs, &context, &source, source_root.as_deref(), skip_reading).await;
+      let result = fetch_from_url(
+        &fs,
+        &context,
+        owner,
+        &source,
+        source_root.as_deref(),
+        skip_reading,
+      )
+      .await;
       (original_content, skip_reading, result)
     });
   }
@@ -341,15 +451,15 @@ pub async fn extract_source_map(
     let final_content = if skip_reading {
       original_content
     } else {
-      source_content_result
+      source_content_result.map(Into::into)
     };
 
     if !skip_reading && !source_url_result.is_empty() && !is_url(&source_url_result) {
       if let Some(ref mut deps) = file_dependencies {
-        deps.insert(PathBuf::from(&source_url_result));
+        deps.insert(Utf8PathBuf::from(&source_url_result));
       } else {
         let mut set = FxHashSet::default();
-        set.insert(PathBuf::from(&source_url_result));
+        set.insert(Utf8PathBuf::from(&source_url_result));
         file_dependencies = Some(set);
       }
     }
@@ -358,10 +468,8 @@ pub async fn extract_source_map(
   }
 
   // Build the final SourceMap using setter methods - consume resolved_sources to avoid cloning
-  let (sources_vec, sources_content_vec): (Vec<String>, Vec<Cow<'_, str>>) = resolved_sources
-    .into_iter()
-    .map(|(url, content)| (url, Cow::Owned(content.unwrap_or_default())))
-    .unzip();
+  let (sources_vec, sources_content_vec): (Vec<String>, Vec<_>) =
+    resolved_sources.into_iter().unzip();
 
   source_map.set_sources(sources_vec);
   source_map.set_sources_content(sources_content_vec);
@@ -369,15 +477,10 @@ pub async fn extract_source_map(
   // Remove source_root as per original logic
   source_map.set_source_root(None);
 
-  // Optimize string replacement to avoid unnecessary cloning
-  let new_source = if replacement_string.is_empty() {
-    input.to_string()
-  } else {
-    input.cow_replace(&replacement_string, "").into_owned()
-  };
+  input.to_mut().replace_range(replacement_range, "");
 
-  Ok(ExtractSourceMapResult {
-    source: new_source,
+  Ok(SourceMapExtraction {
+    source: input,
     source_map: Some(source_map),
     file_dependencies,
   })
@@ -452,10 +555,10 @@ mod tests {
         /*# sourceMappingURL=data:application/json;base64,"+btoa(unescape(encodeURIComponent(JSON.stringify(sourceMap))))+" */";"#,
         "",
       ),
-      // JavaScript code snippet, expected to truncate at first variable reference
+      // Ambiguous quoted comment is rejected by the non-parsing extraction guard.
       (
         r#"// # sourceMappingURL=data:application/json;base64,"+btoa(unescape(encodeURIComponent(JSON.stringify(sourceMap))))+"'"#,
-        "data:application/json;base64,",
+        "",
       ),
       // JavaScript code snippet with variable reference, expected to return empty string
       (
@@ -504,7 +607,7 @@ mod tests {
     // Test fetch_from_url normalization for absolute paths
     let fs: Arc<dyn ReadableFileSystem> = Arc::new(rspack_fs::MemoryFileSystem::default());
 
-    let (path, _) = fetch_from_url(&fs, context, "/a/b/../c.js", None, true)
+    let (path, _) = fetch_from_url(&fs, context, "index.js", "/a/b/../c.js", None, true)
       .await
       .unwrap();
     assert_eq!(path, "/a/c.js");

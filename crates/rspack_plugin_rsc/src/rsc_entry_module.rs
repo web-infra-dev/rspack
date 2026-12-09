@@ -6,22 +6,21 @@ use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{AsCacheable, AsMap, AsVec},
 };
-use rspack_collections::{Identifiable, Identifier};
+use rspack_collections::Identifier;
 use rspack_core::{
-  AsyncDependenciesBlock, AsyncDependenciesBlockIdentifier, BoxDependency, BoxModule, BuildContext,
-  BuildInfo, BuildMeta, BuildMetaExportsType, BuildResult, CodeGenerationResult, Compilation,
-  Context, DependenciesBlock, Dependency, DependencyId, DependencyRange, FactoryMeta, ImportPhase,
-  LibIdentOptions, Module, ModuleCodeGenerationContext, ModuleGraph, ModuleIdentifier, ModuleLayer,
-  ModuleType, ReferencedSpecifier, RuntimeSpec, SourceType, contextify, impl_module_meta_info,
-  impl_source_map_config, module_update_hash,
-  rspack_sources::{BoxSource, RawStringSource, SourceExt},
+  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, BuildMeta, BuildMetaExportsType,
+  CodeGenerationResultBuilder, Compilation, Context, DependenciesBlockData, DependencyRange,
+  FactoryMetaStore, ImportPhase, LibIdentOptions, Module, ModuleBuildResultState,
+  ModuleCodeGenerationContext, ModuleGraph, ModuleIdentifier, ModuleLayer, ModuleType,
+  NeedBuildContext, ReferencedSpecifier, RuntimeSpec, SourceType, contextify, impl_module_state,
+  module_update_hash,
+  rspack_sources::{RawStringSource, SourceExt},
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
-use rspack_hash::{RspackHash, RspackHashDigest};
+use rspack_hash::{RspackHashDigest, RspackHasher};
+use rspack_intern::{Atom, IndexAtomSet};
 use rspack_plugin_javascript::dependency::ImportEagerDependency;
-use rspack_util::{fx_hash::FxIndexSet, source_map::SourceMapKind};
-use rustc_hash::FxHashSet;
-use swc_core::ecma::atoms::Atom;
+use rspack_util::fx_hash::FxIndexSet;
 
 use crate::{
   client_reference_dependency::ClientReferenceDependency,
@@ -29,12 +28,9 @@ use crate::{
   plugin_state::{ClientModuleImport, ClientModulesByServerEntry, CssImportsByServerEntry},
 };
 
-#[impl_source_map_config]
 #[cacheable]
 #[derive(Debug)]
 pub struct RscEntryModule {
-  blocks: Vec<AsyncDependenciesBlockIdentifier>,
-  dependencies: Vec<DependencyId>,
   identifier: ModuleIdentifier,
   lib_ident: String,
   client_modules: Vec<ClientModuleImport>,
@@ -46,9 +42,8 @@ pub struct RscEntryModule {
   name: Arc<str>,
   /// When true, client modules are loaded eagerly (not as code-split points).
   is_server_side_rendering: bool,
-  factory_meta: Option<FactoryMeta>,
-  build_info: BuildInfo,
-  build_meta: BuildMeta,
+  factory_meta: FactoryMetaStore,
+  build_result: ModuleBuildResultState,
   layer: Option<ModuleLayer>,
 }
 
@@ -61,7 +56,7 @@ impl RscEntryModule {
     css_imports_by_server_entry: CssImportsByServerEntry,
     is_server_side_rendering: bool,
   ) -> Self {
-    let lib_ident = format!("rspack/rsc-entry?name={}", &name);
+    let lib_ident = format!("rspack/rsc-entry?name={name}");
     let identifier = create_identifier(
       name.as_ref(),
       &client_modules,
@@ -76,9 +71,14 @@ impl RscEntryModule {
       None
     };
 
+    let mut build_result = ModuleBuildResultState::default();
+    let result = build_result.get_mut();
+    let build_info = result.build_info_mut();
+    build_info.strict = true;
+    build_info.top_level_declarations = Some(Default::default());
+    result.build_meta = BuildMeta::default().with_exports_type(BuildMetaExportsType::Namespace);
+
     Self {
-      blocks: Vec::new(),
-      dependencies: Vec::new(),
       identifier,
       lib_ident,
       client_modules,
@@ -87,17 +87,8 @@ impl RscEntryModule {
       css_imports_by_server_entry,
       name,
       is_server_side_rendering,
-      factory_meta: None,
-      build_info: BuildInfo {
-        strict: true,
-        top_level_declarations: Some(FxHashSet::default()),
-        ..Default::default()
-      },
-      build_meta: BuildMeta {
-        exports_type: BuildMetaExportsType::Namespace,
-        ..Default::default()
-      },
-      source_map_kind: SourceMapKind::empty(),
+      factory_meta: Default::default(),
+      build_result,
       layer,
     }
   }
@@ -141,7 +132,7 @@ impl RscEntryModule {
       &self.client_modules,
     );
 
-    for server_entry in self.debug_server_entries() {
+    for server_entry in self.server_entries() {
       append_server_entry_debug_section(
         &mut source,
         compilation,
@@ -163,7 +154,7 @@ impl RscEntryModule {
     }
   }
 
-  fn debug_server_entries(&self) -> Vec<String> {
+  fn server_entries(&self) -> Vec<String> {
     let mut server_entries = self
       .css_imports_by_server_entry
       .keys()
@@ -174,7 +165,6 @@ impl RscEntryModule {
         server_entries.push(server_entry.clone());
       }
     }
-    server_entries.sort_unstable();
     server_entries
   }
 
@@ -189,40 +179,16 @@ impl RscEntryModule {
   }
 }
 
-impl Identifiable for RscEntryModule {
-  fn identifier(&self) -> Identifier {
-    self.identifier
-  }
-}
-
-impl DependenciesBlock for RscEntryModule {
-  fn add_block_id(&mut self, block: AsyncDependenciesBlockIdentifier) {
-    self.blocks.push(block)
-  }
-
-  fn get_blocks(&self) -> &[AsyncDependenciesBlockIdentifier] {
-    &self.blocks
-  }
-
-  fn add_dependency_id(&mut self, dependency: DependencyId) {
-    self.dependencies.push(dependency)
-  }
-
-  fn remove_dependency_id(&mut self, dependency: DependencyId) {
-    self.dependencies.retain(|d| d != &dependency)
-  }
-
-  fn get_dependencies(&self) -> &[DependencyId] {
-    &self.dependencies
-  }
-}
-
 #[cacheable_dyn]
 #[async_trait]
 impl Module for RscEntryModule {
-  impl_module_meta_info!();
+  impl_module_state!();
 
-  fn size(&self, _source_type: Option<&SourceType>, _compilation: Option<&Compilation>) -> f64 {
+  fn identifier(&self) -> Identifier {
+    self.identifier
+  }
+
+  fn size(&self, _source_type: Option<&SourceType>) -> f64 {
     42.0
   }
 
@@ -232,10 +198,6 @@ impl Module for RscEntryModule {
 
   fn source_types(&self, _module_graph: &ModuleGraph) -> &[SourceType] {
     &[SourceType::JavaScript]
-  }
-
-  fn source(&self) -> Option<&BoxSource> {
-    None
   }
 
   fn readable_identifier(&self, _context: &Context) -> Cow<'_, str> {
@@ -250,32 +212,34 @@ impl Module for RscEntryModule {
     self.layer.as_ref()
   }
 
+  async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {
+    // The identifier includes all inputs used to build this generated entry.
+    Ok(context.force_build)
+  }
+
   async fn build(
     mut self: Box<Self>,
-    _build_context: BuildContext,
+    _build_context: Arc<BuildContext>,
     _: Option<&Compilation>,
-  ) -> Result<BuildResult> {
-    if self.is_server_side_rendering {
+  ) -> Result<BoxModule> {
+    let (dependencies, blocks) = if self.is_server_side_rendering {
       // Eager: no code-split points; use ImportEagerDependency (CSS filtering done at call site).
       let all_client_modules = self.all_client_modules();
       let mut dependencies: Vec<BoxDependency> = Vec::with_capacity(all_client_modules.len());
       for client_module in all_client_modules {
         let referenced_specifiers = create_referenced_specifiers(&client_module.ids);
-        let dep = ImportEagerDependency::new(
+        let mut dep = ImportEagerDependency::new(
           Atom::from(client_module.request.as_str()),
           DependencyRange { start: 0, end: 0 },
-          referenced_specifiers,
           None,
           ImportPhase::Evaluation,
         );
-        dependencies.push(Box::new(dep));
+        if let Some(referenced_specifiers) = referenced_specifiers {
+          dep.set_referenced_specifiers(referenced_specifiers);
+        }
+        dependencies.push(BoxDependency::new(dep));
       }
-      Ok(BuildResult {
-        module: BoxModule::new(self),
-        dependencies,
-        blocks: vec![],
-        optimization_bailouts: vec![],
-      })
+      (dependencies, vec![])
     } else {
       // Non-eager: code-split points; use AsyncDependenciesBlock + ClientReferenceDependency.
       let mut blocks = Vec::with_capacity(
@@ -286,38 +250,26 @@ impl Module for RscEntryModule {
       );
       let dependencies: Vec<BoxDependency> = vec![];
 
-      let mut server_entries = self
-        .css_imports_by_server_entry
-        .keys()
-        .cloned()
-        .collect::<Vec<_>>();
-      for server_entry in self.client_modules_by_server_entry.keys() {
-        if !server_entries.contains(server_entry) {
-          server_entries.push(server_entry.clone());
-        }
-      }
-      server_entries.sort_unstable();
-
-      for server_entry in server_entries {
+      for server_entry in self.server_entries() {
         let mut block_dependencies: Vec<BoxDependency> = Vec::new();
 
         if let Some(css_imports) = self.css_imports_by_server_entry.get(&server_entry) {
           block_dependencies.extend(css_imports.iter().map(|request| {
-            Box::new(ClientReferenceDependency::new(
+            BoxDependency::new(ClientReferenceDependency::new(
               request.clone(),
               Default::default(),
               self.is_server_side_rendering,
-            )) as Box<dyn Dependency>
+            ))
           }));
         }
 
         if let Some(client_modules) = self.client_modules_by_server_entry.get(&server_entry) {
           block_dependencies.extend(client_modules.iter().map(|client_module| {
-            Box::new(ClientReferenceDependency::new(
+            BoxDependency::new(ClientReferenceDependency::new(
               client_module.request.clone(),
               client_module.ids.clone(),
               self.is_server_side_rendering,
-            )) as Box<dyn Dependency>
+            ))
           }));
         }
 
@@ -341,11 +293,11 @@ impl Module for RscEntryModule {
           .root_client_modules
           .iter()
           .map(|client_module| {
-            Box::new(ClientReferenceDependency::new(
+            BoxDependency::new(ClientReferenceDependency::new(
               client_module.request.clone(),
               client_module.ids.clone(),
               self.is_server_side_rendering,
-            )) as Box<dyn Dependency>
+            ))
           })
           .collect::<Vec<_>>();
 
@@ -369,19 +321,18 @@ impl Module for RscEntryModule {
           self.identifier,
           None,
           None,
-          vec![Box::new(dep) as Box<dyn Dependency>],
+          vec![BoxDependency::new(dep)],
           Some(client_module.request.clone()),
         );
         blocks.push(Box::new(block));
       }
 
-      Ok(BuildResult {
-        module: BoxModule::new(self),
-        dependencies,
-        blocks,
-        optimization_bailouts: vec![],
-      })
-    }
+      (dependencies, blocks)
+    };
+
+    self.build_result.get_mut().dependencies_block =
+      DependenciesBlockData::new(dependencies, blocks);
+    Ok(BoxModule::new(self))
   }
 
   // RscEntryModule is the bridge injected by the Server Compiler into the
@@ -391,11 +342,16 @@ impl Module for RscEntryModule {
   async fn code_generation(
     &self,
     code_generation_context: &mut ModuleCodeGenerationContext,
-  ) -> Result<CodeGenerationResult> {
+  ) -> Result<CodeGenerationResultBuilder> {
     let compilation = code_generation_context.compilation;
     let source = self.render_debug_comments(compilation);
 
-    Ok(CodeGenerationResult::default().with_javascript(RawStringSource::from(source).boxed()))
+    let mut code_generation_result = CodeGenerationResultBuilder::default();
+    code_generation_result.add(
+      SourceType::JavaScript,
+      RawStringSource::from(source).boxed(),
+    );
+    Ok(code_generation_result)
   }
 
   async fn get_runtime_hash(
@@ -403,7 +359,7 @@ impl Module for RscEntryModule {
     compilation: &Compilation,
     runtime: Option<&RuntimeSpec>,
   ) -> Result<RspackHashDigest> {
-    let mut hasher = RspackHash::from(&compilation.options.output);
+    let mut hasher = RspackHasher::from(&compilation.options.output);
     module_update_hash(self, &mut hasher, compilation, runtime);
     Ok(hasher.digest(&compilation.options.output.hash_digest))
   }
@@ -430,9 +386,6 @@ fn create_identifier(
   identifier.push_str("]|root[");
   push_client_modules(&mut identifier, root_client_modules);
   identifier.push_str("]|server[");
-  let mut client_modules_by_server_entry =
-    client_modules_by_server_entry.iter().collect::<Vec<_>>();
-  client_modules_by_server_entry.sort_unstable_by_key(|(server_entry, _)| *server_entry);
   for (server_entry, client_modules) in client_modules_by_server_entry {
     push_value(&mut identifier, server_entry);
     identifier.push('[');
@@ -442,13 +395,11 @@ fn create_identifier(
   identifier.push(']');
 
   identifier.push('|');
-  let mut css_imports_by_server_entry = css_imports_by_server_entry.iter().collect::<Vec<_>>();
-  css_imports_by_server_entry.sort_unstable_by_key(|(a, _)| *a);
   for (server_entry, css_imports) in css_imports_by_server_entry {
     push_value(&mut identifier, server_entry);
     identifier.push('[');
 
-    let css_imports = sorted_strs(css_imports.iter().map(String::as_str));
+    // CSS order affects the cascade, so it must also affect the module identity.
     for css_import in css_imports {
       push_value(&mut identifier, css_import);
     }
@@ -459,8 +410,7 @@ fn create_identifier(
 }
 
 fn push_client_modules(identifier: &mut String, client_modules: &[ClientModuleImport]) {
-  let mut client_modules = client_modules.iter().collect::<Vec<_>>();
-  client_modules.sort_unstable_by(|a, b| a.request.cmp(&b.request));
+  // Module order can affect side effects, so it must also affect the identity.
   for client_module in client_modules {
     push_value(identifier, &client_module.request);
     identifier.push('[');
@@ -485,7 +435,7 @@ fn push_value(identifier: &mut String, value: &str) {
   identifier.push_str(value);
 }
 
-fn create_referenced_specifiers(ids: &FxIndexSet<Atom>) -> Option<Vec<ReferencedSpecifier>> {
+fn create_referenced_specifiers(ids: &IndexAtomSet) -> Option<Vec<ReferencedSpecifier>> {
   if ids.is_empty() || ids.iter().any(|id| id == "*") {
     return None;
   }
@@ -510,8 +460,6 @@ fn append_client_modules_debug_section(
     return;
   }
 
-  let mut client_modules = client_modules.iter().collect::<Vec<_>>();
-  client_modules.sort_unstable_by(|a, b| a.request.cmp(&b.request));
   append_debug_section_header(
     source,
     chunk_group,
@@ -554,15 +502,13 @@ fn append_server_entry_debug_section(
   );
 
   if let Some(css_imports) = css_imports {
-    for css_import in sorted_strs(css_imports.iter().map(String::as_str)) {
+    for css_import in css_imports {
       let request = contextify(compilation.options.context.as_path(), css_import);
       append_debug_module_line(source, &request, "side-effect");
     }
   }
 
   if let Some(client_modules) = client_modules {
-    let mut client_modules = client_modules.iter().collect::<Vec<_>>();
-    client_modules.sort_unstable_by(|a, b| a.request.cmp(&b.request));
     for client_module in client_modules {
       let request = contextify(
         compilation.options.context.as_path(),

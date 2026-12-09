@@ -1,20 +1,16 @@
 ```js title=main.js
-(self["rspackChunk"] = self["rspackChunk"] || []).push([["main"], {
+(self["rspackChunk"] ||= []).push([["main"], {
 "./a.js"(__unused_rspack_module, __webpack_exports__, __webpack_require__) {
 "use strict";
 __webpack_require__.d(__webpack_exports__, {
-  aaa: () => (/* reexport module object */ _app__rspack_import_0),
   routes: () => (routes)
 });
-/* import */ var _answer__rspack_import_1 = __webpack_require__("./answer.js");
-/* import */ var _answer__rspack_import_1_default = /*#__PURE__*/__webpack_require__.n(_answer__rspack_import_1);
-/* import */ var _app__rspack_import_0 = __webpack_require__("./app.js");
-/* import */ var _app__rspack_import_0_default = /*#__PURE__*/__webpack_require__.n(_app__rspack_import_0);
+/* import */ var _answer__rspack_import_0 = __webpack_require__("./answer.js");
 
 
 
 const routes = {
-	answer: _answer__rspack_import_1.something
+	answer: _answer__rspack_import_0.something
 };
 
 
@@ -30,9 +26,10 @@ const routes = {
 "./index.js"(__unused_rspack_module, __unused_rspack___webpack_exports__, __webpack_require__) {
 "use strict";
 /* import */ var _a_js__rspack_import_0 = __webpack_require__("./a.js");
+/* import */ var _a_js__rspack_import_1 = __webpack_require__("./app.js");
 
 _a_js__rspack_import_0.routes;
-_a_js__rspack_import_0.aaa.result;
+_a_js__rspack_import_1.result;
 
 
 },

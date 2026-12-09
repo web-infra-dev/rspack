@@ -1,12 +1,11 @@
 use std::sync::Arc;
 
-use rspack_error::Result;
+use rspack_error::{Diagnostic, Result};
 use rspack_fs::ReadableFileSystem;
 use rspack_sources::SourceMap;
-use rustc_hash::FxHashSet as HashSet;
 
 use crate::{
-  LoaderContext,
+  LoaderContext, LoaderDependencies,
   content::{Content, ResourceData},
 };
 
@@ -22,23 +21,19 @@ pub trait LoaderRunnerPlugin: Send + Sync {
     Ok(())
   }
 
-  async fn should_yield(&self, _context: &LoaderContext<Self::Context>) -> Result<bool> {
-    Ok(false)
-  }
-
   async fn start_yielding(&self, _context: &mut LoaderContext<Self::Context>) -> Result<()> {
     Ok(())
+  }
+
+  async fn run_normal_chain(&self, context: &mut LoaderContext<Self::Context>) -> Result<()> {
+    context.run_normal_chain().await
   }
 
   async fn process_resource(
     &self,
     resource_data: &ResourceData,
+    diagnostics: &mut Vec<Diagnostic>,
+    dependencies: &mut LoaderDependencies,
     fs: Arc<dyn ReadableFileSystem>,
-  ) -> Result<
-    Option<(
-      Content,
-      Option<SourceMap<'static>>,
-      HashSet<std::path::PathBuf>,
-    )>,
-  >;
+  ) -> Result<Option<(Content, Option<SourceMap>)>>;
 }

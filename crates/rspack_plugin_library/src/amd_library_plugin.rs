@@ -1,14 +1,11 @@
-use std::hash::Hash;
-
 use rspack_core::{
-  ChunkCodeTemplate, ChunkUkey, Compilation, CompilationAdditionalChunkRuntimeRequirements,
-  CompilationParams, CompilerCompilation, ExternalModule, Filename, LibraryName,
-  LibraryNonUmdObject, LibraryOptions, LibraryType, PathData, Plugin, RuntimeGlobals,
-  RuntimeModule, SourceType,
+  ChunkUkey, Compilation, CompilationAdditionalChunkRuntimeRequirements, CompilationParams,
+  CompilerCompilation, ExternalModule, Filename, LibraryName, LibraryNonUmdObject, LibraryOptions,
+  LibraryType, PathData, Plugin, RuntimeCodeTemplate, RuntimeGlobals, RuntimeModule, SourceType,
   rspack_sources::{ConcatSource, RawStringSource, SourceExt},
 };
 use rspack_error::{Result, error_bail};
-use rspack_hash::RspackHash;
+use rspack_hash::{RspackHash, RspackHasher};
 use rspack_hook::{plugin, plugin_hook};
 use rspack_plugin_javascript::{
   JavascriptModulesChunkHash, JavascriptModulesRender, JsPlugin, RenderSource,
@@ -93,7 +90,7 @@ async fn render(
   compilation: &Compilation,
   chunk_ukey: &ChunkUkey,
   render_source: &mut RenderSource,
-  _runtime_template: &ChunkCodeTemplate,
+  _runtime_template: &RuntimeCodeTemplate,
 ) -> Result<()> {
   let Some(options) = self.get_options_for_chunk(compilation, chunk_ukey)? else {
     return Ok(());
@@ -111,7 +108,7 @@ async fn render(
     .filter_map(|identifier| {
       module_graph
         .module_by_identifier(identifier)
-        .and_then(|module| module.as_external_module())
+        .and_then(|module| module.downcast_ref::<ExternalModule>())
         .and_then(|m| {
           let ty = m.get_external_type();
           (ty == "amd" || ty == "amd-require").then_some(m)
@@ -127,10 +124,7 @@ async fn render(
     fn_start.push_str(" return ");
   }
   let mut source = ConcatSource::default();
-  let amd_container_prefix = options
-    .amd_container
-    .map(|c| format!("{c}."))
-    .unwrap_or_default();
+  let amd_container_prefix = options.amd_container.map_or_default(|c| format!("{c}."));
   if self.require_as_wrapper {
     source.add(RawStringSource::from(format!(
       "{amd_container_prefix}require({externals_deps_array}, {fn_start}"
@@ -140,6 +134,7 @@ async fn render(
       .get_path(
         &Filename::from(name),
         PathData::default()
+          .chunk(chunk.ukey(), compilation)
           .chunk_id_optional(chunk.id().map(|id| id.as_str()))
           .chunk_hash_optional(chunk.rendered_hash(
             &compilation.chunk_hashes_artifact,
@@ -176,7 +171,7 @@ async fn js_chunk_hash(
   &self,
   compilation: &Compilation,
   chunk_ukey: &ChunkUkey,
-  hasher: &mut RspackHash,
+  hasher: &mut RspackHasher,
 ) -> Result<()> {
   let Some(options) = self.get_options_for_chunk(compilation, chunk_ukey)? else {
     return Ok(());

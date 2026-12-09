@@ -7,11 +7,21 @@
 use rspack_cacheable::cacheable;
 use rspack_core::{
   Compilation, DependencyId, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext,
-  RuntimeModuleStage, RuntimeTemplate, impl_runtime_module,
+  RuntimeModuleStage, RuntimeTemplate, impl_runtime_module, runtime_module_template,
 };
 use rspack_error::Result;
+use rspack_plugin_runtime::define_runtime_module_templates;
 
 use super::module_federation_runtime_plugin::ModuleFederationRuntimeExperimentsOptions;
+
+define_runtime_module_templates! {
+  entry: "./embed_federation_runtime.ejs",
+  fragments: {
+    async_startup: "./embed_federation_runtime_async.ejs",
+    sync_startup: "./embed_federation_runtime_sync.ejs",
+  },
+  extra_variables: [],
+}
 
 #[cacheable]
 #[derive(Debug, Default, Clone, Hash, PartialEq, Eq)]
@@ -35,54 +45,29 @@ impl EmbedFederationRuntimeModule {
   }
 }
 
-enum TemplateId {
-  Async,
-  Sync,
-}
-
-impl EmbedFederationRuntimeModule {
-  fn template_id(&self, template_id: TemplateId) -> String {
-    match template_id {
-      TemplateId::Async => format!("{}_async", self.id),
-      TemplateId::Sync => format!("{}_sync", self.id),
-    }
-  }
-}
-
 #[async_trait::async_trait]
 impl RuntimeModule for EmbedFederationRuntimeModule {
+  runtime_module_template!(templates = TEMPLATES);
+
   fn runtime_requirements(
     &self,
     _compilation: &Compilation,
   ) -> rspack_core::RuntimeModuleRuntimeRequirements {
-    let mut write = RuntimeGlobals::STARTUP;
+    let mut define = RuntimeGlobals::STARTUP;
     if self.options.experiments.async_startup {
-      write.insert(RuntimeGlobals::STARTUP_ENTRYPOINT);
+      define.insert(RuntimeGlobals::STARTUP_ENTRYPOINT);
     }
     rspack_core::RuntimeModuleRuntimeRequirements {
-      write,
+      define,
       force_context: RuntimeGlobals::ENSURE_CHUNK_HANDLERS | RuntimeGlobals::HAS_OWN_PROPERTY,
       ..Default::default()
     }
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![
-      (
-        self.template_id(TemplateId::Async),
-        include_str!("./embed_federation_runtime_async.ejs").to_string(),
-      ),
-      (
-        self.template_id(TemplateId::Sync),
-        include_str!("./embed_federation_runtime_sync.ejs").to_string(),
-      ),
-    ]
-  }
-
   async fn generate(&self, context: &RuntimeModuleGenerateContext<'_>) -> Result<String> {
     let compilation = context.compilation;
     let chunk_ukey = self
-      .chunk
+      .chunk()
       .expect("Chunk should be attached to RuntimeModule");
 
     let collected_deps = &self.options.collected_dependency_ids;
@@ -116,7 +101,8 @@ impl RuntimeModule for EmbedFederationRuntimeModule {
       module_executions.push('\n');
     }
 
-    if self.options.experiments.async_startup {
+    let async_startup = self.options.experiments.async_startup;
+    let entry_chunk_ids_literal = async_startup.then(|| {
       let entry_chunk_ids = compilation
         .build_chunk_graph_artifact
         .chunk_by_ukey
@@ -132,27 +118,17 @@ impl RuntimeModule for EmbedFederationRuntimeModule {
             .clone()
         })
         .collect::<Vec<_>>();
-      let entry_chunk_ids_literal =
-        simd_json::to_string(&entry_chunk_ids).expect("Invalid json to string");
-      Ok(context.runtime_template.render(
-        &self.template_id(TemplateId::Async),
-        Some(serde_json::json!({
-          "_module_executions": module_executions,
-          "_entry_chunk_ids": entry_chunk_ids_literal,
-        })),
-      )?)
-    } else {
-      if module_executions.is_empty() {
-        return Ok("// Federation runtime entry modules not found in this chunk.".into());
-      }
-      // Sync startup: keep the legacy prevStartup wrapper for minimal surface area.
-      Ok(context.runtime_template.render(
-        &self.template_id(TemplateId::Sync),
-        Some(serde_json::json!({
-          "_module_executions": module_executions,
-        })),
-      )?)
-    }
+      simd_json::to_string(&entry_chunk_ids).expect("Invalid json to string")
+    });
+    context.runtime_template.render(
+      self.id(),
+      Some(serde_json::json!({
+        "_template_prefix": self.id().as_str(),
+        "_async_startup": async_startup,
+        "_module_executions": module_executions,
+        "_entry_chunk_ids": entry_chunk_ids_literal,
+      })),
+    )
   }
 
   fn stage(&self) -> RuntimeModuleStage {

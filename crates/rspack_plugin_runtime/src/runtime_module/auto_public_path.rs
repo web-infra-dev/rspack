@@ -1,10 +1,16 @@
+use std::sync::LazyLock;
+
 use rspack_core::{
   Compilation, OutputOptions, PathData, RuntimeCodeTemplate, RuntimeGlobals, RuntimeModule,
   RuntimeModuleGenerateContext, RuntimeModuleStage, RuntimeTemplate, SourceType,
-  get_js_chunk_filename_template, get_undo_path, impl_runtime_module,
+  get_js_chunk_filename_template, get_undo_path, impl_runtime_module, runtime_module_template,
 };
 
+use crate::extract_runtime_module_variables_from_ejs;
+
 static AUTO_PUBLIC_PATH_TEMPLATE: &str = include_str!("runtime/auto_public_path.ejs");
+static RUNTIME_MODULE_VARIABLES: LazyLock<Vec<&'static str>> =
+  LazyLock::new(|| extract_runtime_module_variables_from_ejs(&[AUTO_PUBLIC_PATH_TEMPLATE]));
 
 #[impl_runtime_module]
 #[derive(Debug)]
@@ -18,13 +24,15 @@ impl AutoPublicPathRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for AutoPublicPathRuntimeModule {
+  fn runtime_module_variables() -> &'static [&'static str] {
+    RUNTIME_MODULE_VARIABLES.as_slice()
+  }
+
   fn stage(&self) -> RuntimeModuleStage {
     RuntimeModuleStage::Attach
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(self.id.to_string(), AUTO_PUBLIC_PATH_TEMPLATE.to_string())]
-  }
+  runtime_module_template!(source = AUTO_PUBLIC_PATH_TEMPLATE);
 
   async fn generate(
     &self,
@@ -32,7 +40,7 @@ impl RuntimeModule for AutoPublicPathRuntimeModule {
   ) -> rspack_error::Result<String> {
     let compilation = context.compilation;
     let runtime_template = context.runtime_template;
-    let chunk = self.chunk.expect("The chunk should be attached");
+    let chunk = self.chunk().expect("The chunk should be attached");
     let chunk = compilation
       .build_chunk_graph_artifact
       .chunk_by_ukey
@@ -46,6 +54,7 @@ impl RuntimeModule for AutoPublicPathRuntimeModule {
       .get_path(
         &filename,
         PathData::default()
+          .chunk(chunk.ukey(), compilation)
           .chunk_id_optional(chunk.id().map(|id| id.as_str()))
           .chunk_hash_optional(chunk.rendered_hash(
             &compilation.chunk_hashes_artifact,
@@ -61,7 +70,7 @@ impl RuntimeModule for AutoPublicPathRuntimeModule {
       .await?;
     auto_public_path_template(
       runtime_template,
-      &self.id,
+      self.id(),
       &filename,
       &compilation.options.output,
     )
@@ -76,7 +85,7 @@ impl RuntimeModule for AutoPublicPathRuntimeModule {
       } else {
         RuntimeGlobals::GLOBAL
       },
-      write: { RuntimeGlobals::PUBLIC_PATH },
+      define: { RuntimeGlobals::PUBLIC_PATH },
       force_context: RuntimeGlobals::PUBLIC_PATH,
       ..Default::default()
     }
@@ -98,7 +107,7 @@ fn auto_public_path_template(
     Some(serde_json::json!({
       "_script_type": output.script_type,
       "_import_meta_name": import_meta_name,
-      "_undo_path": undo_path
+      "_undo_path": (!undo_path.is_empty()).then(|| rspack_util::json_stringify_str(&undo_path))
     })),
   )
 }

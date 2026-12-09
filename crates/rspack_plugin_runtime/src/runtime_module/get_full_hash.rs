@@ -1,6 +1,6 @@
 use rspack_core::{
   Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext, RuntimeTemplate,
-  impl_runtime_module,
+  impl_runtime_module, runtime_module_template,
 };
 
 #[impl_runtime_module]
@@ -15,36 +15,32 @@ impl GetFullHashRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for GetFullHashRuntimeModule {
+  fn runtime_module_variables() -> &'static [&'static str] {
+    &[]
+  }
+
   fn runtime_requirements(
     &self,
     _compilation: &Compilation,
   ) -> rspack_core::RuntimeModuleRuntimeRequirements {
     rspack_core::RuntimeModuleRuntimeRequirements {
-      write: { RuntimeGlobals::GET_FULL_HASH },
+      define: { RuntimeGlobals::GET_FULL_HASH },
       ..Default::default()
     }
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(
-      self.id.to_string(),
-      include_str!("runtime/get_full_hash.ejs").to_string(),
-    )]
-  }
+  runtime_module_template!("runtime/get_full_hash.ejs");
 
   async fn generate(
     &self,
     context: &RuntimeModuleGenerateContext<'_>,
   ) -> rspack_error::Result<String> {
-    let compilation = context.compilation;
-    let source = context.runtime_template.render(
-      &self.id,
+    context.runtime_template.render(
+      self.id(),
       Some(serde_json::json!({
-        "_hash": format!("\"{}\"", compilation.get_hash().unwrap_or("XXXX"))
+        "_hash": context.compilation.get_hash().unwrap_or("XXXX"),
       })),
-    )?;
-
-    Ok(source.trim_end().to_string())
+    )
   }
 
   fn full_hash(&self) -> bool {

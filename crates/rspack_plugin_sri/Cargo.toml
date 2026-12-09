@@ -13,7 +13,7 @@ cow-utils                       = { workspace = true }
 derive_more                     = { workspace = true, features = ["debug"] }
 futures                         = { workspace = true }
 once_cell                       = { workspace = true }
-pathdiff                        = { workspace = true }
+pathdiff                        = { workspace = true, features = ["camino"] }
 rayon                           = { workspace = true }
 regex                           = { workspace = true }
 rspack_cacheable                = { workspace = true }
@@ -29,6 +29,7 @@ rspack_plugin_real_content_hash = { workspace = true }
 rspack_plugin_runtime           = { workspace = true }
 rspack_util                     = { workspace = true }
 rustc-hash                      = { workspace = true }
+serde_json                      = { workspace = true, features = ["preserve_order"] }
 sha2                            = { workspace = true }
 tokio                           = { workspace = true }
 tracing                         = { workspace = true }
@@ -36,7 +37,7 @@ url                             = { workspace = true }
 urlencoding                     = { workspace = true }
 
 [package.metadata.cargo-shear]
-ignored = ["tracing", "rspack_hash", "rspack_collections"]
+ignored = ["tracing", "rspack_hash"]
 
 [lints]
 workspace = true

@@ -1,20 +1,26 @@
+use std::sync::Arc;
+
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{AsCacheable, AsOption, AsPreset, AsVec},
 };
 use rspack_core::{
-  AsContextDependency, Dependency, DependencyCategory, DependencyCodeGeneration, DependencyId,
-  DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType, ExportsInfoArtifact,
-  FactorizeInfo, ImportAttributes, ImportPhase, ModuleDependency, ModuleGraphCacheArtifact,
-  ReferencedSpecifier, ResourceIdentifier, TemplateContext, TemplateReplaceSource,
-  create_exports_object_referenced, create_referenced_exports_by_referenced_specifiers,
+  AsContextDependency, Dependency, DependencyCategory, DependencyCodeGeneration,
+  DependencyCondition, DependencyId, DependencyRange, DependencyTemplate, DependencyTemplateType,
+  DependencyType, ExportsInfoArtifact, ImportAttributes, ImportPhase, ModuleDependency,
+  ModuleGraphCacheArtifact, ReferencedSpecifier, ResourceIdentifier, TemplateContext,
+  TemplateReplaceSource, UsedByExports, create_dynamic_import_referenced_exports,
+  create_exports_object_referenced,
 };
-use swc_atoms::Atom;
 
-use super::create_resource_identifier_for_esm_dependency;
+use super::{
+  create_resource_identifier_for_esm_dependency,
+  import_dependency::get_import_dependency_inner_graph_condition,
+};
+use crate::Atom;
 
 #[cacheable]
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct ImportEagerDependency {
   id: DependencyId,
   #[cacheable(with=AsPreset)]
@@ -25,14 +31,13 @@ pub struct ImportEagerDependency {
   attributes: Option<ImportAttributes>,
   phase: ImportPhase,
   resource_identifier: ResourceIdentifier,
-  factorize_info: FactorizeInfo,
+  used_by_exports: Option<Arc<UsedByExports>>,
 }
 
 impl ImportEagerDependency {
   pub fn new(
     request: Atom,
     range: DependencyRange,
-    referenced_specifiers: Option<Vec<ReferencedSpecifier>>,
     attributes: Option<ImportAttributes>,
     phase: ImportPhase,
   ) -> Self {
@@ -42,16 +47,24 @@ impl ImportEagerDependency {
       request,
       range,
       id: DependencyId::new(),
-      referenced_specifiers,
+      referenced_specifiers: None,
       attributes,
       phase,
       resource_identifier,
-      factorize_info: Default::default(),
+      used_by_exports: None,
     }
   }
 
   pub fn set_referenced_specifiers(&mut self, referenced_specifiers: Vec<ReferencedSpecifier>) {
     self.referenced_specifiers = Some(referenced_specifiers);
+  }
+
+  pub fn set_used_by_exports(&mut self, used_by_exports: Option<Arc<UsedByExports>>) {
+    self.used_by_exports = used_by_exports;
+  }
+
+  pub(super) fn used_by_exports(&self) -> Option<&UsedByExports> {
+    self.used_by_exports.as_deref()
   }
 }
 
@@ -91,7 +104,10 @@ impl Dependency for ImportEagerDependency {
     module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
     _runtime: Option<&rspack_core::RuntimeSpec>,
-  ) -> Vec<rspack_core::ExtendedReferencedExport> {
+  ) -> Vec<rspack_core::ReferencedExport> {
+    if self.phase.is_source() {
+      return create_exports_object_referenced();
+    }
     if let Some(referenced_specifiers) = &self.referenced_specifiers {
       let module = module_graph
         .get_module_by_dependency_id(&self.id)
@@ -109,10 +125,11 @@ impl Dependency for ImportEagerDependency {
         exports_info_artifact,
         strict,
       );
-      create_referenced_exports_by_referenced_specifiers(
+      create_dynamic_import_referenced_exports(
         referenced_specifiers,
         exports_type,
-        module.build_info().json_data.is_some(),
+        exports_info_artifact,
+        exports_info_artifact.get_exports_info_data(&module.identifier()),
       )
     } else {
       create_exports_object_referenced()
@@ -134,12 +151,8 @@ impl ModuleDependency for ImportEagerDependency {
     &self.request
   }
 
-  fn factorize_info(&self) -> &FactorizeInfo {
-    &self.factorize_info
-  }
-
-  fn factorize_info_mut(&mut self) -> &mut FactorizeInfo {
-    &mut self.factorize_info
+  fn get_condition(&self) -> Option<DependencyCondition> {
+    get_import_dependency_inner_graph_condition(self.used_by_exports.as_deref())
   }
 }
 

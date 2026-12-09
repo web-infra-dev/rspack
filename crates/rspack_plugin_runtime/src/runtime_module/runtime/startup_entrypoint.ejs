@@ -1,8 +1,11 @@
-<%- STARTUP_ENTRYPOINT %> = <%- basicFunction("result, chunkIds, fn") %> {
+<%- define(STARTUP_ENTRYPOINT) %> = <%- basicFunction("result, chunkIds, fn") %> {
   // arguments: chunkIds, moduleId are deprecated
   var moduleId = chunkIds;
   if (!fn) chunkIds = result, fn = <%- returningFunction("$$RUNTIME_GLOBAL_REQUIRE$$($$RUNTIME_GLOBAL_ENTRY_MODULE_ID$$ = moduleId)", "") %>
-  chunkIds.map(<%- ENSURE_CHUNK %>, <%- REQUIRE %>)
+  <% if (_async_chunk_loading == 1) { %>return Promise.all(chunkIds.map(<%- ENSURE_CHUNK %>, <%- REQUIRE %>)).then(<%- basicFunction("") %> {
+      var r = fn();
+      return r === undefined ? result : r;
+  });<% } else { %>chunkIds.map(<%- ENSURE_CHUNK %>, <%- REQUIRE %>)
   var r = fn();
-  return r === undefined ? result : r;
+  return r === undefined ? result : r;<% } %>
 }

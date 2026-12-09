@@ -1,6 +1,8 @@
 import rspack, { type RspackOptions } from '@rspack/core';
 import '@rspack/core/module';
 import { defineConfig, definePlugin, type Configuration } from '@rspack/cli';
+import './module-federation';
+import './module-federation-forwarding';
 
 const plugin = definePlugin({
   apply(compiler) {
@@ -10,6 +12,19 @@ const plugin = definePlugin({
 
 const config: RspackOptions = {
   entry: './src/index.js',
+  externals: [
+    {
+      dep: { commonjs: 'dep', interop: 'esModule' },
+      umdDep: {
+        root: 'dep',
+        commonjs: 'dep',
+        commonjs2: 'dep',
+        amd: 'dep',
+        interop: 'default',
+      },
+    },
+    async () => ({ commonjs: 'dep', interop: 'default' }),
+  ],
   plugins: [
     plugin,
     new rspack.DefinePlugin({
@@ -25,6 +40,14 @@ const config: RspackOptions = {
     ],
   },
 };
+
+const invalidInterop: RspackOptions = {
+  // @ts-expect-error interop only accepts 'default' or 'esModule'.
+  externals: {
+    dep: { commonjs: 'dep', interop: 'auto' },
+  },
+};
+void invalidInterop;
 
 type GlobModule = {
   default: string;
@@ -69,6 +92,7 @@ const multiGlobModules = import.meta.glob<GlobModule>(
     },
     base: './base',
     exhaustive: true,
+    caseSensitive: false,
   },
 );
 multiGlobModules['./dir/foo.js'].default.toUpperCase();

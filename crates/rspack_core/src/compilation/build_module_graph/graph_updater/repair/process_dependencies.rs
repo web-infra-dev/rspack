@@ -4,7 +4,7 @@ use rustc_hash::FxHashMap as HashMap;
 
 use super::{TaskContext, factorize::FactorizeTask};
 use crate::{
-  ContextDependency, DependencyId, Module, ModuleIdentifier,
+  ContextDependency, DependencyId, Module, ModuleIdentifier, NormalModule,
   utils::task_loop::{Task, TaskResult, TaskType},
 };
 
@@ -37,7 +37,7 @@ impl Task<TaskContext> for ProcessDependenciesTask {
         .mark_as_add(dependency_id);
     }
 
-    let module_graph = &mut context.artifact.module_graph;
+    let module_graph = &context.artifact.module_graph;
 
     for dependency_id in dependencies {
       let dependency = module_graph.dependency_by_id(&dependency_id);
@@ -63,23 +63,29 @@ impl Task<TaskContext> for ProcessDependenciesTask {
       };
 
       if let Some(resource_identifier) = resource_identifier {
+        let dependency = module_graph.dependency_ref_by_id(&dependency_id).clone();
         sorted_dependencies
           .entry(resource_identifier)
           .or_insert(vec![])
-          .push(dependency.clone());
+          .push(dependency);
       }
+    }
+
+    if sorted_dependencies.is_empty() {
+      return Ok(Vec::new());
     }
 
     let module = module_graph
       .module_by_identifier(&original_module_identifier)
       .expect("Module expected");
 
+    let resolve_options =
+      module.get_resolve_options(&context.build_context.compiler_options.module);
     let mut res: Vec<Box<dyn Task<TaskContext>>> = vec![];
     for dependencies in sorted_dependencies.into_values() {
-      let original_module_source = module_graph
-        .module_by_identifier(&original_module_identifier)
-        .and_then(|m| m.as_normal_module())
-        .and_then(|m| m.source().cloned());
+      let original_module_source = module
+        .downcast_ref::<NormalModule>()
+        .and_then(|m| m.build_result().source.clone());
       let dependency = &dependencies[0];
       let dependency_type = dependency.dependency_type();
       // TODO move module_factory calculate to dependency factories
@@ -95,20 +101,17 @@ impl Task<TaskContext> for ProcessDependenciesTask {
         })
         .clone();
       res.push(Box::new(FactorizeTask {
-        compiler_id: context.compiler_id,
-        compilation_id: context.compilation_id,
+        build_context: context.build_context.clone(),
         module_factory,
         original_module_identifier: Some(module.identifier()),
-        original_module_context: module.get_context(),
+        original_module_context: module.get_context().cloned(),
         original_module_source,
         issuer: module
-          .as_normal_module()
+          .downcast_ref::<NormalModule>()
           .and_then(|module| module.name_for_condition()),
         issuer_layer: module.get_layer().cloned(),
         dependencies,
-        resolve_options: module.get_resolve_options(),
-        options: context.compiler_options.clone(),
-        resolver_factory: context.resolver_factory.clone(),
+        resolve_options: resolve_options.clone(),
         from_unlazy,
       }));
     }

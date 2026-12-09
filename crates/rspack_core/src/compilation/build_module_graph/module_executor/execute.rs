@@ -2,8 +2,8 @@ use std::{collections::VecDeque, fmt::Write, iter::once, sync::atomic::AtomicU32
 
 use itertools::Itertools;
 use rspack_collections::{Identifier, IdentifierSet};
-use rspack_error::Error;
-use rspack_paths::ArcPathSet;
+use rspack_error::{Diagnostic, Error, Result};
+use rspack_paths::InternedPathSet;
 use rspack_sources::{RawStringSource, SourceExt};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet};
 use tokio::sync::oneshot::Sender;
@@ -11,10 +11,11 @@ use tokio::sync::oneshot::Sender;
 use super::context::{ExecutorTaskContext, ImportModuleMeta};
 use crate::{
   Chunk, ChunkGraph, ChunkKind, ChunkUkey, CodeGenerationDataAssetInfo, CodeGenerationDataFilename,
-  CodeGenerationResult, Compilation, CompilationAsset, CompilationAssets, EntryOptions, Entrypoint,
-  FactorizeInfo, ModuleCodeGenerationContext, ModuleType, PublicPath, RuntimeSpec, SourceType,
+  CodeGenerationResult, CodeGenerationResultBuilder, Compilation, CompilationAsset,
+  CompilationAssets, DependenciesBlock, EntryOptions, Entrypoint, ModuleCodeGenerationContext,
+  ModuleType, NormalModule, PublicPath, RuntimeSpec, SourceType,
   compilation::{
-    code_generation::code_generation_modules,
+    code_generation::code_generation,
     create_module_hashes::create_module_hashes,
     runtime_requirements::{
       process_chunks_runtime_requirements, process_modules_runtime_requirements,
@@ -23,6 +24,7 @@ use crate::{
   render_runtime_module_source,
   runtime_globals::{RuntimeVariable, runtime_variable_name},
   runtime_mode::RuntimeMode,
+  runtime_module_owned_define_fields,
   utils::{
     property_access,
     task_loop::{Task, TaskResult, TaskType},
@@ -54,7 +56,8 @@ fn create_execute_runtime_source(
   let metadata = compilation
     .runtime_proxy_metadata_artifact
     .get(chunk_ukey)?;
-  let lexical_fields = metadata.lexical_fields();
+  let module_owned_fields = runtime_module_owned_define_fields(compilation, chunk_ukey);
+  let lexical_fields = metadata.lexical_fields().difference(module_owned_fields);
   let context_fields = metadata.context_fields();
   let execute_fields = lexical_fields | context_fields;
   if execute_fields.is_empty() && runtime_modules.is_empty() {
@@ -101,16 +104,19 @@ fn create_execute_runtime_source(
       .get(runtime_id, None)
       .get(&SourceType::JavaScript)
       .expect("runtime module should have runtime source");
+    let should_isolate =
+      runtime_module.should_isolate(compilation.options.experiments.runtime_mode);
     source.push_str(
       &render_runtime_module_source(
         runtime_module.identifier(),
         runtime_module_source.clone(),
-        runtime_module.should_isolate(),
+        should_isolate,
         compilation
           .options
           .output
           .environment
           .supports_arrow_function(),
+        !should_isolate,
       )
       .source()
       .into_string_lossy(),
@@ -119,21 +125,26 @@ fn create_execute_runtime_source(
   source.push_str(&metadata.render_context_setter_assignments(runtime_context));
 
   (!source.is_empty()).then(|| {
+    let mut code_generation_result = CodeGenerationResultBuilder::default();
+    code_generation_result.add(
+      SourceType::JavaScript,
+      RawStringSource::from(source).boxed(),
+    );
     (
       Identifier::from("rspack/runtime/execute_module_runtime"),
-      CodeGenerationResult::default().with_javascript(RawStringSource::from(source).boxed()),
+      code_generation_result.build(),
     )
   })
 }
 
 #[derive(Debug, Default)]
 pub struct ExecuteModuleResult {
-  pub error: Option<String>,
+  pub errors: Vec<Diagnostic>,
   pub cacheable: bool,
-  pub file_dependencies: ArcPathSet,
-  pub context_dependencies: ArcPathSet,
-  pub missing_dependencies: ArcPathSet,
-  pub build_dependencies: ArcPathSet,
+  pub file_dependencies: InternedPathSet,
+  pub context_dependencies: InternedPathSet,
+  pub missing_dependencies: InternedPathSet,
+  pub build_dependencies: InternedPathSet,
   pub code_generated_modules: IdentifierSet,
   pub id: ExecuteModuleId,
 }
@@ -146,7 +157,7 @@ pub struct ExecuteResult {
   pub executed_runtime_modules: Vec<ExecutedRuntimeModule>,
 }
 
-pub type ExecuteResultSender = Sender<ExecuteResult>;
+pub type ExecuteResultSender = Sender<Result<ExecuteResult>>;
 
 #[derive(Debug)]
 pub struct ExecuteTask {
@@ -158,19 +169,9 @@ pub struct ExecuteTask {
 
 impl ExecuteTask {
   pub fn finish_with_error(self, error: Error) {
-    let id = EXECUTE_MODULE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     self
       .result_sender
-      .send(ExecuteResult {
-        execute_result: ExecuteModuleResult {
-          id,
-          error: Some(error.to_string()),
-          ..Default::default()
-        },
-        assets: Default::default(),
-        code_generated_modules: Default::default(),
-        executed_runtime_modules: Default::default(),
-      })
+      .send(Err(error))
       .expect("should send result success");
   }
 }
@@ -213,12 +214,12 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
     else {
       // no entry module, entry dependency factorize failed.
       result_sender
-        .send(ExecuteResult {
+        .send(Ok(ExecuteResult {
           execute_result,
           assets: Default::default(),
           code_generated_modules: Default::default(),
           executed_runtime_modules: Default::default(),
-        })
+        }))
         .expect("should send result success");
 
       return Ok(vec![]);
@@ -239,58 +240,61 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
       let build_info = module.build_info();
       execute_result
         .file_dependencies
-        .extend(build_info.file_dependencies.iter().cloned());
+        .extend(build_info.dependencies.file.iter().cloned());
       execute_result
         .context_dependencies
-        .extend(build_info.context_dependencies.iter().cloned());
+        .extend(build_info.dependencies.context.iter().cloned());
       execute_result
         .missing_dependencies
-        .extend(build_info.missing_dependencies.iter().cloned());
+        .extend(build_info.dependencies.missing.iter().cloned());
       execute_result
         .build_dependencies
-        .extend(build_info.build_dependencies.iter().cloned());
+        .extend(build_info.dependencies.build.iter().cloned());
       if !build_info.cacheable {
         execute_result.cacheable = false;
       }
-      for (name, asset) in build_info.assets.as_ref() {
+      for (name, asset) in build_info.assets.read().iter() {
         assets.insert(name.clone(), asset.clone());
       }
-      if !has_error && make_failed_module.contains(&m) {
-        let diagnostics = module.diagnostics();
-        let errors: Vec<_> = diagnostics
+      if !has_error
+        && make_failed_module.contains(&m)
+        && module
+          .downcast_ref::<NormalModule>()
+          .is_none_or(|module| module.error().is_some())
+      {
+        let diagnostics = module
+          .diagnostics()
           .iter()
           .filter(|d| d.is_error())
-          .map(|d| d.message.clone())
-          .collect();
-        if !errors.is_empty() {
+          .cloned()
+          .map(|mut diagnostic| {
+            diagnostic.module_identifier = Some(m);
+            diagnostic
+          })
+          .collect::<Vec<_>>();
+        if !diagnostics.is_empty() {
           has_error = true;
-          if let Some(existing_error) = &mut execute_result.error {
-            existing_error.push('\n');
-            existing_error.push_str(&errors.join("\n"));
-          } else {
-            execute_result.error = Some(errors.join("\n"));
-          }
+          execute_result.errors.extend(diagnostics);
         }
       }
-      for dep_id in module.get_dependencies() {
+      for dep_id in module.get_dependency_ids() {
         if !has_error && make_failed_dependencies.contains(dep_id) {
-          let dep = mg.dependency_by_id(dep_id);
-          let diagnostics = FactorizeInfo::get_from(dep)
+          let diagnostics = origin_context
+            .artifact
+            .factorize_info(dep_id)
             .expect("should have factorize info")
-            .diagnostics();
-          let errors: Vec<_> = diagnostics
+            .diagnostics()
             .iter()
             .filter(|d| d.is_error())
-            .map(|d| d.message.clone())
-            .collect();
-          if !errors.is_empty() {
+            .cloned()
+            .map(|mut diagnostic| {
+              diagnostic.module_identifier = mg.get_parent_module(dep_id).copied();
+              diagnostic
+            })
+            .collect::<Vec<_>>();
+          if !diagnostics.is_empty() {
             has_error = true;
-            if let Some(existing_error) = &mut execute_result.error {
-              existing_error.push('\n');
-              existing_error.push_str(&errors.join("\n"));
-            } else {
-              execute_result.error = Some(errors.join("\n"));
-            }
+            execute_result.errors.extend(diagnostics);
           }
         }
         if let Some(c) = mg.connection_by_dependency_id(dep_id)
@@ -303,12 +307,12 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
 
     if has_error {
       result_sender
-        .send(ExecuteResult {
+        .send(Ok(ExecuteResult {
           execute_result,
           assets: Default::default(),
           code_generated_modules: Default::default(),
           executed_runtime_modules: Default::default(),
-        })
+        }))
         .expect("should send result success");
 
       return Ok(vec![]);
@@ -336,6 +340,8 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
       options: Box::new(EntryOptions {
         name: Some("build time".into()),
         runtime: Some("runtime".into()),
+        worker: None,
+        worklet: None,
         chunk_loading: Some(crate::ChunkLoading::Disable),
         wasm_loading: Some(crate::WasmLoading::Disable),
         async_chunks: Some(false),
@@ -386,7 +392,7 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
 
     create_module_hashes(&mut compilation, modules.clone()).await?;
 
-    code_generation_modules(&mut compilation, None, modules.clone()).await?;
+    code_generation(&mut compilation, modules.clone()).await?;
     let plugin_driver = compilation.plugin_driver.clone();
     process_modules_runtime_requirements(&mut compilation, modules.clone(), plugin_driver.clone())
       .await?;
@@ -432,7 +438,9 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
         runtime_module.identifier(),
         runtime_module_source.size() as f64,
       );
-      let result = CodeGenerationResult::default().with_javascript(runtime_module_source.clone());
+      let mut code_generation_result = CodeGenerationResultBuilder::default();
+      code_generation_result.add(SourceType::JavaScript, runtime_module_source.clone());
+      let result = code_generation_result.build();
 
       compilation.code_generation_results.insert(
         *runtime_id,
@@ -477,8 +485,8 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
           let codegen_result = compilation.code_generation_results.get(m, Some(&runtime));
 
           if let Some(source) = codegen_result.get(&SourceType::Asset)
-            && let Some(filename) = codegen_result.data.get::<CodeGenerationDataFilename>()
-            && let Some(asset_info) = codegen_result.data.get::<CodeGenerationDataAssetInfo>()
+            && let Some(filename) = codegen_result.data().get::<CodeGenerationDataFilename>()
+            && let Some(asset_info) = codegen_result.data().get::<CodeGenerationDataAssetInfo>()
           {
             let filename = filename.filename();
             compilation.emit_asset(
@@ -488,15 +496,7 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
           }
         }
       }
-      Err(e) => {
-        execute_result.cacheable = false;
-        if let Some(existing_error) = &mut execute_result.error {
-          existing_error.push('\n');
-          existing_error.push_str(&e.to_string());
-        } else {
-          execute_result.error = Some(e.to_string());
-        }
-      }
+      Err(e) => execute_result.errors.push(e.into()),
     };
 
     assets.extend(std::mem::take(compilation.assets_mut()));
@@ -526,12 +526,12 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
       .collect_vec();
     origin_context.recovery_from_temp_compilation(compilation);
     result_sender
-      .send(ExecuteResult {
+      .send(Ok(ExecuteResult {
         execute_result,
         assets,
         code_generated_modules,
         executed_runtime_modules,
-      })
+      }))
       .expect("should send result success");
     Ok(vec![])
   }

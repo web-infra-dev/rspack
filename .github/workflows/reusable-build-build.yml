@@ -39,24 +39,15 @@ jobs:
         shell: bash
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.ref }}
           clean: ${{ runner.environment == 'github-hosted' }}
 
       - name: Disable CPU hogs (Windows)
         if: runner.os == 'Windows'
-        shell: powershell
         continue-on-error: true
-        run: |
-          $ErrorActionPreference = 'SilentlyContinue'
-          Set-MpPreference -DisableRealtimeMonitoring $true -Force
-          Add-MpPreference -ExclusionPath "C:\" -Force
-          Add-MpPreference -ExclusionPath "D:\" -Force
-          sc.exe config wuauserv start= disabled
-          Stop-Service wuauserv
-          reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\wsl.exe" /v Debugger /t REG_SZ /d "block.exe" /f
-          reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\CompatTelRunner.exe" /v Debugger /t REG_SZ /d "block.exe" /f
+        uses: ./.github/actions/windows-disable-cpu-hogs
 
       - name: Download and install zstd
         if: ${{ runner.os == 'Windows' }}
@@ -73,10 +64,7 @@ jobs:
         uses: ./.github/actions/pnpm/setup
 
       - name: Install Binding Dependencies
-        run: |
-          cd ./crates/node_binding
-          pnpm i --ignore-workspace --no-lockfile
-          cd ../../
+        run: pnpm --filter @rspack/binding install --frozen-lockfile
 
       - name: Install Rust Toolchain
         uses: ./.github/actions/rustup
@@ -94,9 +82,14 @@ jobs:
 
       - name: Install cargo-zigbuild for musl build
         if: ${{ contains(inputs.target, 'musl') }}
-        uses: taiki-e/install-action@25435dc8dd3baed7417e0c96d3fe89013a5b2e09 # v2
-        with:
-          tool: cargo-zigbuild
+        run: |
+          cargo install cargo-zigbuild --locked \
+            --git https://github.com/rust-cross/cargo-zigbuild \
+            --rev 875d3aa050975e468e4771686f1cdbf35adaeccb
+
+      - name: Install clang with PowerPC and SystemZ backends
+        if: ${{ inputs.target == 'powerpc64le-unknown-linux-gnu' || inputs.target == 's390x-unknown-linux-gnu' }}
+        run: command -v clang-15 || { sudo apt-get update && sudo apt-get install -y clang-15; }
 
       # setup rust target for native runner
       - name: Setup Rust Target
@@ -106,9 +99,7 @@ jobs:
         run: cargo codegen
 
       - name: Trim paths
-        run: |
-          echo $'\n' >> .cargo/config.toml
-          echo 'trim-paths = true' >> .cargo/config.toml
+        run: echo 'CARGO_PROFILE_RELEASE_TRIM_PATHS=object' >> "$GITHUB_ENV"
 
       - name: Enable checksum-freshness (CI profile only)
         if: ${{ inputs.profile == 'ci' }}
@@ -120,8 +111,16 @@ jobs:
         uses: xc2/free-disk-space@fbe203b3788f2bebe2c835a15925da303eaa5efe # v1.0.0
         with:
           tool-cache: false
+          # Keep LLVM/Clang for native dependencies built with TARGET_CC=clang.
+          large-packages: false
 
       # Linux
+      - name: Check clang
+        if: ${{ inputs.target == 'x86_64-unknown-linux-gnu' }}
+        run: |
+          command -v clang
+          clang --version
+
       - name: Build x86_64-unknown-linux-gnu
         if: ${{ inputs.target == 'x86_64-unknown-linux-gnu' }}
         run: RUST_TARGET=x86_64-unknown-linux-gnu USE_NAPI_CROSS=1 pnpm build:binding:${{ inputs.profile }}
@@ -162,6 +161,18 @@ jobs:
         run: RUST_TARGET=riscv64gc-unknown-linux-musl USE_ZIG=1 pnpm build:binding:${{ inputs.profile }}
         env:
           TARGET_CC: clang
+
+      - name: Build powerpc64le-unknown-linux-gnu
+        if: ${{ inputs.target == 'powerpc64le-unknown-linux-gnu' }}
+        run: RUST_TARGET=powerpc64le-unknown-linux-gnu USE_NAPI_CROSS=1 pnpm build:binding:${{ inputs.profile }}
+        env:
+          TARGET_CC: clang-15
+
+      - name: Build s390x-unknown-linux-gnu
+        if: ${{ inputs.target == 's390x-unknown-linux-gnu' }}
+        run: RUST_TARGET=s390x-unknown-linux-gnu USE_NAPI_CROSS=1 pnpm build:binding:${{ inputs.profile }}
+        env:
+          TARGET_CC: clang-15
 
       # Windows
       - name: Build i686-pc-windows-msvc
@@ -205,13 +216,22 @@ jobs:
           DISABLE_PLUGIN=1 RUST_TARGET=wasm32-wasip1-threads pnpm build:binding:${{ inputs.profile }}
           cp crates/node_binding/rspack.wasm32-wasi.wasm crates/node_binding/rspack.browser.wasm
 
+      - name: Setup binaryen
+        if: ${{ inputs.target == 'wasm32-wasip1-threads' && inputs.profile == 'release' }}
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/binaryen.tar.gz" \
+            "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/binaryen-version_${BINARYEN_VERSION}-x86_64-linux.tar.gz"
+          tar xz -C "$RUNNER_TEMP" -f "$RUNNER_TEMP/binaryen.tar.gz" "binaryen-version_$BINARYEN_VERSION/bin/wasm-opt"
+          echo "$RUNNER_TEMP/binaryen-version_$BINARYEN_VERSION/bin" >> "$GITHUB_PATH"
+        env:
+          BINARYEN_VERSION: '131'
+
       # WASM Release (use profile = release-wasi) + wasm-opt
       # The wasi and browser variants are split into two parallel matrix jobs
       # (see reusable-release-npm.yml) and selected here via binding_postfix.
       - name: Build wasm32-wasip1-threads wasi variant (release-wasi) with linux
         if: ${{ inputs.target == 'wasm32-wasip1-threads' && inputs.profile == 'release' && inputs.binding_postfix == '' }}
         run: |
-          npm install -g binaryen
           pnpm --filter @rspack/binding build:release:wasm
           wasm-opt -Oz crates/node_binding/rspack.wasm32-wasi.wasm -o crates/node_binding/rspack.wasm32-wasi.optimized.wasm
           mv crates/node_binding/rspack.wasm32-wasi.optimized.wasm crates/node_binding/rspack.wasm32-wasi.wasm
@@ -219,10 +239,13 @@ jobs:
       - name: Build wasm32-wasip1-threads browser variant (release-wasi) with linux
         if: ${{ inputs.target == 'wasm32-wasip1-threads' && inputs.profile == 'release' && inputs.binding_postfix == '-browser' }}
         run: |
-          npm install -g binaryen
           pnpm --filter @rspack/binding build:release:browser
           wasm-opt -Oz crates/node_binding/rspack.browser.wasm -o crates/node_binding/rspack.browser.optimized.wasm
           mv crates/node_binding/rspack.browser.optimized.wasm crates/node_binding/rspack.browser.wasm
+
+      - name: Check WASI types
+        if: ${{ inputs.target == 'wasm32-wasip1-threads' }}
+        run: pnpm --filter @rspack/binding test:wasi
 
       - name: Diff artifact
         run: |
@@ -236,6 +259,7 @@ jobs:
           path: |
             crates/node_binding/*.node
             crates/node_binding/*.d.ts
+            ${{ inputs.target == 'wasm32-wasip1-threads' && 'crates/node_binding/rspack.wasi.d.cts' || '' }}
             crates/node_binding/rspack.wasm32-wasi.wasm
             crates/node_binding/rspack.wasm32-wasi.debug.wasm
             crates/node_binding/rspack.browser.wasm

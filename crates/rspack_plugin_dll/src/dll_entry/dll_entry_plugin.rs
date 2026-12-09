@@ -1,15 +1,15 @@
 use std::sync::Arc;
 
 use rspack_core::{
-  Compilation, CompilationParams, CompilerCompilation, CompilerMake, Context, DependencyType,
-  EntryOptions, Plugin,
+  Compilation, CompilationParams, CompilerCompilation, CompilerMake, Context, DependencyRef,
+  DependencyType, EntryOptions, Plugin,
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
 
 use super::{dll_entry_dependency::DllEntryDependency, dll_module_factory};
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct DllEntryPluginOptions {
   pub name: String,
 
@@ -64,7 +64,7 @@ async fn compilation(
 async fn make(&self, compilation: &mut Compilation) -> Result<()> {
   compilation
     .add_entry(
-      Box::new(DllEntryDependency::new(&self.options)),
+      DependencyRef::new(DllEntryDependency::new(&self.options)),
       EntryOptions {
         name: Some(self.options.name.clone()),
         ..Default::default()

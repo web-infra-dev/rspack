@@ -1,6 +1,6 @@
 use rspack_core::{
   Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext, RuntimeTemplate,
-  impl_runtime_module,
+  impl_runtime_module, runtime_module_template,
 };
 
 #[impl_runtime_module]
@@ -15,28 +15,27 @@ impl ESMModuleDecoratorRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for ESMModuleDecoratorRuntimeModule {
+  fn runtime_module_variables() -> &'static [&'static str] {
+    &[]
+  }
+
   fn runtime_requirements(
     &self,
     _compilation: &Compilation,
   ) -> rspack_core::RuntimeModuleRuntimeRequirements {
     rspack_core::RuntimeModuleRuntimeRequirements {
-      write: { RuntimeGlobals::ESM_MODULE_DECORATOR },
+      define: { RuntimeGlobals::ESM_MODULE_DECORATOR },
       ..Default::default()
     }
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(
-      self.id.to_string(),
-      include_str!("runtime/esm_module_decorator.ejs").to_string(),
-    )]
-  }
+  runtime_module_template!("runtime/esm_module_decorator.ejs");
 
   async fn generate(
     &self,
     context: &RuntimeModuleGenerateContext<'_>,
   ) -> rspack_error::Result<String> {
-    let source = context.runtime_template.render(&self.id, None)?;
+    let source = context.runtime_template.render(self.id(), None)?;
 
     Ok(source)
   }

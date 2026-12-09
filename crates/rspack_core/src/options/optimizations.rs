@@ -17,14 +17,6 @@ impl From<&str> for SideEffectOption {
 }
 
 impl SideEffectOption {
-  /// Returns `true` if the side effect option is [`False`].
-  ///
-  /// [`False`]: SideEffectOption::False
-  #[must_use]
-  pub fn is_false(&self) -> bool {
-    matches!(self, Self::False)
-  }
-
   /// Returns `true` if the side effect option is [`True`].
   ///
   /// [`True`]: SideEffectOption::True
@@ -59,22 +51,6 @@ impl From<&str> for UsedExportsOption {
 impl UsedExportsOption {
   pub fn is_enable(&self) -> bool {
     matches!(self, Self::Global | Self::True)
-  }
-
-  /// Returns `true` if the used exports is [`False`].
-  ///
-  /// [`False`]: UsedExports::False
-  #[must_use]
-  pub fn is_false(&self) -> bool {
-    matches!(self, Self::False)
-  }
-
-  /// Returns `true` if the used exports is [`True`].
-  ///
-  /// [`True`]: UsedExports::True
-  #[must_use]
-  pub fn is_true(&self) -> bool {
-    matches!(self, Self::True)
   }
 
   /// Returns `true` if the used exports is [`Global`].
@@ -112,6 +88,36 @@ impl From<&str> for MangleExportsOption {
   }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum ModuleIdsOption {
+  #[default]
+  False,
+  Named,
+  Natural,
+  Deterministic,
+  CompactHashed,
+  Hashed,
+}
+
+impl ModuleIdsOption {
+  pub fn is_named(&self) -> bool {
+    matches!(self, Self::Named)
+  }
+}
+
+impl From<&str> for ModuleIdsOption {
+  fn from(value: &str) -> Self {
+    match value {
+      "named" => Self::Named,
+      "natural" => Self::Natural,
+      "deterministic" => Self::Deterministic,
+      "compact-hashed" | "compat-hashed" => Self::CompactHashed,
+      "hashed" => Self::Hashed,
+      _ => Self::False,
+    }
+  }
+}
+
 // BE CAREFUL:
 // Add more fields to this struct should result in adding new fields to options builder.
 // `impl From<Optimization> for OptimizationBuilder` should be updated.
@@ -123,6 +129,7 @@ pub struct Optimization {
   pub inner_graph: bool,
   pub inline_exports: bool,
   pub mangle_exports: MangleExportsOption,
+  pub module_ids: ModuleIdsOption,
   pub concatenate_modules: bool,
   pub avoid_entry_iife: bool,
   pub real_content_hash: bool,

@@ -8,12 +8,11 @@
  * https://github.com/webpack/webpack/blob/main/LICENSE
  */
 
-import { createRequire } from 'node:module';
-import type binding from '@rspack/binding';
+import binding from '@rspack/binding';
 import * as liteTapable from '@rspack/lite-tapable';
-import type Watchpack from 'watchpack';
 import type { Source } from 'webpack-sources';
 import {
+  createRealContentHashPluginHooksRegisters,
   createRsdoctorPluginHooksRegisters,
   createRuntimePluginHooksRegisters,
   JsLoaderRspackPlugin,
@@ -21,10 +20,12 @@ import {
 import { canInherentFromParent } from './builtin-plugin/base';
 import type { Chunk } from './Chunk';
 import type { CompilationParams } from './Compilation';
-import { Compilation } from './Compilation';
+import { Compilation, getCompilationByBinding } from './Compilation';
 import { ContextModuleFactory } from './ContextModuleFactory';
+import { bindingHelpers } from './util/bindingHelpers';
 import type {
   EntryNormalized,
+  Falsy,
   OutputNormalized,
   RspackOptionsNormalized,
   RspackPluginInstance,
@@ -48,7 +49,7 @@ import type { FileSystemInfoEntry } from './FileSystemInfo';
 import type { rspack } from './index';
 import Cache from './lib/Cache';
 import CacheFacade from './lib/CacheFacade';
-import { Logger } from './logging/Logger';
+import { Logger, type LogTypeEnum } from './logging/Logger';
 import { NormalModuleFactory } from './NormalModuleFactory';
 import { ResolverFactory } from './ResolverFactory';
 import { RuleSetCompiler } from './RuleSetCompiler';
@@ -59,6 +60,7 @@ import {
   createCompilationHooksRegisters,
   createCompilerHooksRegisters,
   createContextModuleFactoryHooksRegisters,
+  createExternalModuleHooksRegisters,
   createHtmlPluginHooksRegisters,
   createJavaScriptModulesHooksRegisters,
   createNormalModuleFactoryHooksRegisters,
@@ -69,6 +71,7 @@ import { unsupported } from './util';
 import { assertNotNill } from './util/assertNotNil';
 import { checkVersion } from './util/bindingVersionCheck';
 import type {
+  ExistenceOnlyTimeEntry,
   InputFileSystem,
   IntermediateFileSystem,
   OutputFileSystem,
@@ -77,9 +80,7 @@ import type {
 import { makePathsRelative } from './util/identifier';
 import { VirtualModulesPlugin } from './VirtualModulesPlugin';
 import { Watching } from './Watching';
-import type { RawOptions } from '@rspack/binding';
-
-const require = createRequire(import.meta.url);
+import type { CompilerId, RawOptions } from '@rspack/binding';
 
 export interface AssetEmittedInfo {
   content: Buffer;
@@ -99,7 +100,7 @@ export type CompilerHooks = {
   normalModuleFactory: liteTapable.SyncHook<NormalModuleFactory>;
   contextModuleFactory: liteTapable.SyncHook<ContextModuleFactory>;
   initialize: liteTapable.SyncHook<[]>;
-  shouldEmit: liteTapable.SyncBailHook<[Compilation], boolean>;
+  shouldEmit: liteTapable.SyncBailHook<[Compilation], boolean | void>;
   /**
    * Called when infrastructure logging is triggered, allowing plugins to intercept, modify, or handle log messages.
    * If the hook returns `true`, the default infrastructure logging will be prevented.
@@ -135,12 +136,13 @@ export type CompilerHooks = {
 
 export const GET_COMPILER_ID = Symbol('getCompilerId');
 
+const compilerByBinding = new WeakMap<binding.JsCompiler, Compiler>();
+
 class Compiler {
   #instance?: binding.JsCompiler;
   #initial: boolean;
 
   #compilation?: Compilation;
-  #bindingCompilationMap = new WeakMap<binding.JsCompilation, Compilation>();
   #compilationParams?: CompilationParams;
 
   #builtinPlugins: binding.BuiltinPlugin[];
@@ -175,10 +177,13 @@ class Compiler {
   records: Record<string, any[]>;
   modifiedFiles?: ReadonlySet<string>;
   removedFiles?: ReadonlySet<string>;
-  fileTimestamps?: ReadonlyMap<string, FileSystemInfoEntry | 'ignore' | null>;
+  fileTimestamps?: ReadonlyMap<
+    string,
+    FileSystemInfoEntry | ExistenceOnlyTimeEntry | 'ignore' | null
+  >;
   contextTimestamps?: ReadonlyMap<
     string,
-    FileSystemInfoEntry | 'ignore' | null
+    FileSystemInfoEntry | ExistenceOnlyTimeEntry | 'ignore' | null
   >;
   fsStartTime?: number;
 
@@ -266,25 +271,6 @@ class Compiler {
       additionalPass: new liteTapable.AsyncSeriesHook([]),
     };
 
-    // Wrap hooks with a Proxy to provide helpful error messages when
-    // webpack plugins try to access hooks that don't exist in rspack
-    const availableCompilerHooks = Object.keys(this.hooks);
-    this.hooks = new Proxy(this.hooks, {
-      get(target, prop, receiver) {
-        const value = Reflect.get(target, prop, receiver);
-        if (value === undefined && typeof prop === 'string') {
-          const hooksList = availableCompilerHooks.join(', ');
-          throw new Error(
-            `Compiler.hooks.${prop} is not supported in rspack. ` +
-              `This typically happens when using webpack plugins that rely on webpack-specific hooks. ` +
-              `Consider using an rspack-compatible alternative or removing the incompatible plugin.\n\n` +
-              `Available compiler hooks: ${hooksList}`,
-          );
-        }
-        return value;
-      },
-    });
-
     const compilerRuntimeGlobals = createCompilerRuntimeGlobals(options);
     const compilerFn = function (...params: Parameters<typeof rspackFn>) {
       return rspackFn(...params);
@@ -310,7 +296,7 @@ class Compiler {
     this.context = context;
     this.cache = new Cache();
 
-    this.compilerPath = '';
+    this.compilerPath = options.name || '';
 
     this.running = false;
 
@@ -426,9 +412,21 @@ class Compiler {
   getCache(name: string): CacheFacade {
     return new CacheFacade(
       this.cache,
-      `${this.compilerPath}${name}`,
+      `${this.compilerPath}|${name}`,
       this.options.output.hashFunction as string,
     );
+  }
+
+  #logInfrastructure(name: string, type: LogTypeEnum, args: any[]): void {
+    if (this.hooks.infrastructureLog.call(name, type, args) === undefined) {
+      this.infrastructureLogger?.(name, type, args);
+    }
+  }
+
+  #logInfrastructureBatch(logs: binding.JsLog[]): void {
+    for (const log of logs) {
+      this.#logInfrastructure(log.name, log.type as LogTypeEnum, log.args);
+    }
   }
 
   /**
@@ -453,14 +451,7 @@ class Compiler {
             );
           }
         } else {
-          if (
-            this.hooks.infrastructureLog.call(normalizedName, type, args) ===
-            undefined
-          ) {
-            if (this.infrastructureLogger !== undefined) {
-              this.infrastructureLogger(normalizedName, type, args);
-            }
-          }
+          this.#logInfrastructure(normalizedName, type, args);
         }
       },
       (childName): any => {
@@ -525,7 +516,7 @@ class Compiler {
    * @returns a compiler watcher
    */
   watch(
-    watchOptions: Watchpack.WatchOptions,
+    watchOptions: WatchOptions,
     handler: liteTapable.Callback<Error, Stats>,
   ): Watching {
     if (this.running) {
@@ -563,7 +554,6 @@ class Compiler {
     const finalCallback = (err: Error | null, stats?: Stats) => {
       this.idle = true;
       this.cache.beginIdle();
-      this.idle = true;
       this.running = false;
       if (err) {
         this.hooks.failed.call(err);
@@ -630,7 +620,7 @@ class Compiler {
 
     if (this.idle) {
       this.cache.endIdle((err) => {
-        if (err) return callback(err);
+        if (err) return finalCallback(err);
         this.idle = false;
         run();
       });
@@ -702,7 +692,7 @@ class Compiler {
     compilerName: string,
     compilerIndex: number,
     outputOptions: OutputNormalized,
-    plugins: RspackPluginInstance[],
+    plugins?: (RspackPluginInstance | Falsy)[],
   ): Compiler {
     const options: RspackOptionsNormalized = {
       ...this.options,
@@ -723,7 +713,11 @@ class Compiler {
     childCompiler.contextTimestamps = this.contextTimestamps;
     childCompiler.fsStartTime = this.fsStartTime;
     childCompiler.cache = this.cache;
-    childCompiler.compilerPath = `${this.compilerPath}${compilerName}|${compilerIndex}|`;
+    childCompiler.compilerPath = [
+      this.compilerPath,
+      compilerName,
+      compilerIndex,
+    ].join('|');
 
     const relativeCompilerName = makePathsRelative(
       this.context,
@@ -803,12 +797,11 @@ class Compiler {
         }
         this.#compilation!.startTime = startTime;
         this.#compilation!.endTime = Date.now();
-        this.hooks.afterCompile.callAsync(this.#compilation!, (err) => {
-          if (err) {
-            return callback(err);
-          }
-          return callback(null, this.#compilation);
-        });
+        // `hooks.afterCompile` is not called here: it is driven from the Rust
+        // side through `registerCompilerAfterCompileTaps`, so that it runs right
+        // after the compilation is sealed and before `shouldEmit`/`emit`, the
+        // same position webpack calls it from.
+        return callback(null, this.#compilation);
       });
     });
   }
@@ -822,16 +815,21 @@ class Compiler {
       return;
     }
 
+    const instanceCallback = (error?: Error | null) => {
+      const close = this.#instance?.close();
+      if (close) {
+        close.then(
+          () => callback(error),
+          (closeError) => callback(error || closeError),
+        );
+      } else {
+        callback(error);
+      }
+    };
+
     this.hooks.shutdown.callAsync((err) => {
-      if (err) return callback(err);
-      this.cache.shutdown(() => {
-        const closePromise = this.#instance?.close();
-        if (closePromise) {
-          closePromise.then(() => callback(), callback);
-        } else {
-          callback();
-        }
-      });
+      if (err || this.isChild()) return instanceCallback(err);
+      this.cache.shutdown(instanceCallback);
     });
   }
 
@@ -884,12 +882,11 @@ class Compiler {
    * @internal
    */
   __internal__create_compilation(native: binding.JsCompilation): Compilation {
-    let compilation = this.#bindingCompilationMap.get(native);
+    let compilation = getCompilationByBinding(native);
 
     if (!compilation) {
       compilation = new Compilation(this, native);
       compilation.name = this.name;
-      this.#bindingCompilationMap.set(native, compilation);
     }
 
     this.#compilation = compilation;
@@ -943,14 +940,9 @@ class Compiler {
 
     const { options } = this;
     this.#rawOptions = getRawOptions(options, this);
-    this.#rawOptions.__references = Object.fromEntries(
-      this.#ruleSet.builtinReferences.entries(),
-    );
 
     this.#rawOptions.__virtual_files =
       VirtualModulesPlugin.__internal__take_virtual_files(this);
-
-    const instanceBinding: typeof binding = require('@rspack/binding');
 
     this.#registers = this.#createHooksRegisters();
 
@@ -959,9 +951,10 @@ class Compiler {
       ThreadsafeInputNodeFS.needsBinding(options.experiments.useInputFileSystem)
         ? ThreadsafeInputNodeFS.__to_binding(this.inputFileSystem)
         : undefined;
+    const compilerRef = new WeakRef(this);
 
     try {
-      this.#instance = new instanceBinding.JsCompiler(
+      this.#instance = new binding.JsCompiler(
         this.compilerPath,
         this.#rawOptions,
         this.#builtinPlugins,
@@ -976,7 +969,16 @@ class Compiler {
         ResolverFactory.__to_binding(this.resolverFactory),
         this.unsafeFastDrop,
         this.#platform,
+        (logs) => {
+          const compiler = compilerRef.deref();
+          if (compiler) {
+            compiler.#logInfrastructureBatch(logs);
+          }
+        },
+        Cache.__to_binding(this.cache),
+        bindingHelpers,
       );
+      compilerByBinding.set(this.#instance, this);
 
       callback(null, this.#instance);
     } catch (err) {
@@ -1011,12 +1013,22 @@ class Compiler {
         createTap,
         createMapTap,
       ),
+      ...createExternalModuleHooksRegisters(
+        getCompiler,
+        createTap,
+        createMapTap,
+      ),
       ...createJavaScriptModulesHooksRegisters(
         getCompiler,
         createTap,
         createMapTap,
       ),
       ...createHtmlPluginHooksRegisters(getCompiler, createTap, createMapTap),
+      ...createRealContentHashPluginHooksRegisters(
+        getCompiler,
+        createTap,
+        createMapTap,
+      ),
       ...createRuntimePluginHooksRegisters(
         getCompiler,
         createTap,
@@ -1041,7 +1053,10 @@ class Compiler {
         kinds.push(registerKind);
       }
     }
-    if (this.#nonSkippableRegisters.join() !== kinds.join()) {
+    if (
+      this.#nonSkippableRegisters.length !== kinds.length ||
+      this.#nonSkippableRegisters.some((kind, index) => kind !== kinds[index])
+    ) {
       this.#getInstance((_error, instance) => {
         instance!.setNonSkippableRegisters(kinds);
         this.#nonSkippableRegisters = kinds;
@@ -1188,4 +1203,15 @@ class Compiler {
   }
 }
 
+export function getCompilerById(id: CompilerId): Compiler | undefined {
+  const native = binding.JsCompiler.getById(id);
+  return native ? compilerByBinding.get(native) : undefined;
+}
+
 export { Compiler };
+/**
+ * Note: This is not a webpack public API, maybe removed in future.
+ * @internal
+ */
+export type { CompilerId } from '@rspack/binding';
+export { type CompilationId, getCompilationById } from './Compilation';

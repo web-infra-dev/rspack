@@ -24,6 +24,7 @@ import {
   type RawRuleSetCondition,
   RawRuleSetConditionType,
   type RawRuleSetLogicalConditions,
+  type RawSnapshotOptions,
 } from '@rspack/binding';
 
 import type { Compiler } from '../Compiler';
@@ -31,6 +32,7 @@ import { normalizeStatsPreset } from '../Stats';
 import { isNil } from '../util';
 import { parseResource } from '../util/identifier';
 import { isStatsColorSupported } from '../util/supportsColor';
+import { getRawResolve } from './adapterResolve';
 import {
   type ComposeJsUseOptions,
   createRawModuleRuleUses,
@@ -62,11 +64,11 @@ import type {
   JavascriptParserOptions,
   JsonGeneratorOptions,
   JsonParserOptions,
+  NewCache,
   Node,
   Optimization,
   Output,
   ParserOptionsByModuleType,
-  Resolve,
   RuleSetCondition,
   RuleSetLogicalConditions,
   RuleSetRule,
@@ -82,13 +84,26 @@ export type {
 
 const MAX_U32 = 0xffffffff;
 
+type ExperimentsWithDefaults = Omit<
+  Required<ExperimentsNormalized>,
+  'newCache'
+> & {
+  newCache: false | Required<NewCache>;
+};
+
 // invariant: `options` is normalized with default value applied
 export const getRawOptions = (
   options: RspackOptionsNormalized,
   compiler: Compiler,
 ): RawOptions => {
   const mode = options.mode;
-  const experiments = options.experiments as Required<ExperimentsNormalized>;
+  const experiments = options.experiments as ExperimentsWithDefaults;
+  const cache = options.cache!;
+  const loaderCache =
+    cache !== false &&
+    typeof experiments.newCache === 'object' &&
+    experiments.newCache !== null &&
+    experiments.newCache.loader;
   return {
     name: options.name,
     mode,
@@ -101,22 +116,48 @@ export const getRawOptions = (
       mode,
       context: options.context!,
       experiments,
+      loaderCache,
     }),
     optimization: options.optimization as Required<Optimization>,
     stats: getRawStats(options.stats),
-    cache: getRawCache(options.cache!),
+    cache: getRawCache(cache),
+    snapshot: getRawSnapshot(options.snapshot),
     experiments,
-    incremental: options.incremental,
+    incremental: mode === 'development' && options.incremental,
     node: getRawNode(options.node),
     amd: options.amd ? JSON.stringify(options.amd || {}) : undefined,
     bail: options.bail!,
-    __references: {},
   };
 };
 
+function getRawSnapshot(
+  snapshot: RspackOptionsNormalized['snapshot'],
+): RawSnapshotOptions {
+  const strategy = (
+    value: { hash?: boolean; timestamp?: boolean } | undefined,
+  ) => ({
+    hash: value?.hash ?? false,
+    timestamp: value?.timestamp ?? false,
+  });
+  return {
+    immutablePaths: snapshot.immutablePaths!,
+    unmanagedPaths: snapshot.unmanagedPaths!,
+    managedPaths: snapshot.managedPaths!,
+    buildDependencies: strategy(snapshot.buildDependencies),
+    resolveBuildDependencies: strategy(snapshot.resolveBuildDependencies),
+    module: strategy(snapshot.module),
+    contextModule: strategy(snapshot.contextModule),
+    resolve: strategy(snapshot.resolve),
+  };
+}
+
 function getRawCache(cache: CacheNormalized): RawOptions['cache'] {
   if (cache === false) return false;
-  if (cache.type === 'memory') return cache;
+  if (cache.type === 'memory') {
+    return {
+      type: cache.type,
+    };
+  }
   const toRawStorageLimit = (name: string, value: number) => {
     if (value === Infinity) return 0;
     if (!Number.isSafeInteger(value) || value < 1 || value > MAX_U32) {
@@ -126,19 +167,28 @@ function getRawCache(cache: CacheNormalized): RawOptions['cache'] {
     }
     return value;
   };
+  const toRawMemoryGenerations = (value: number) => {
+    if (value === Infinity) return undefined;
+    if (!Number.isSafeInteger(value) || value < 0 || value > MAX_U32) {
+      throw new Error(
+        `Invalid Rspack configuration: "cache.maxMemoryGenerations" must be a non-negative integer (0..${MAX_U32}) or Infinity, get \`${value}\`.`,
+      );
+    }
+    return value;
+  };
   return {
-    ...cache,
+    type: cache.type,
+    buildDependencies: cache.buildDependencies,
+    version: cache.version,
     maxAge: toRawStorageLimit('cache.maxAge', cache.maxAge!),
-    maxVersions: toRawStorageLimit('cache.maxVersions', cache.maxVersions!),
+    maxMemoryGenerations: toRawMemoryGenerations(cache.maxMemoryGenerations!),
     storage: {
-      ...cache.storage,
+      type: cache.storage.type,
       directory: cache.storage.directory!,
+      location: cache.storage.location!,
     },
-    snapshot: {
-      immutablePaths: cache.snapshot.immutablePaths!,
-      unmanagedPaths: cache.snapshot.unmanagedPaths!,
-      managedPaths: cache.snapshot.managedPaths!,
-    },
+    portable: cache.portable,
+    readonly: cache.readonly,
   };
 }
 
@@ -168,79 +218,18 @@ function getRawOutputEnvironment(
     globalThis: Boolean(environment.globalThis),
     module: Boolean(environment.module),
     optionalChaining: Boolean(environment.optionalChaining),
+    logicalAssignment: Boolean(environment.logicalAssignment),
+    spread: Boolean(environment.spread),
+    symbol: Boolean(environment.symbol),
     templateLiteral: Boolean(environment.templateLiteral),
+    topLevelAwait: Boolean(environment.topLevelAwait),
     importMetaDirnameAndFilename: Boolean(
       environment.importMetaDirnameAndFilename,
     ),
   };
 }
 
-function getRawExtensionAlias(
-  alias: Resolve['extensionAlias'] = {},
-): RawOptions['resolve']['extensionAlias'] {
-  if (typeof alias === 'object' && alias !== null) {
-    const entries = Object.entries(alias).map(([key, value]) => {
-      if (Array.isArray(value)) {
-        return [key, value];
-      }
-      return [key, [value]];
-    });
-    return Object.fromEntries(entries);
-  }
-  return;
-}
-
-function getRawAlias(
-  alias: Resolve['alias'] = {},
-): RawOptions['resolve']['alias'] {
-  if (typeof alias === 'object' && alias !== null && !Array.isArray(alias)) {
-    return Object.entries(alias).map(([key, value]) => ({
-      path: key,
-      redirect: Array.isArray(value) ? value : [value],
-    }));
-  }
-  return false;
-}
-
-function getRawResolveByDependency(
-  byDependency: Resolve['byDependency'],
-): RawOptions['resolve']['byDependency'] {
-  if (byDependency === undefined) return byDependency;
-  return Object.fromEntries(
-    Object.entries(byDependency).map(([k, v]) => [k, getRawResolve(v)]),
-  );
-}
-
-function getRawTsConfig(
-  tsConfig: Resolve['tsConfig'],
-): RawOptions['resolve']['tsconfig'] {
-  if (typeof tsConfig === 'string') {
-    throw new Error('should resolve string tsConfig in normalization');
-  }
-
-  if (tsConfig === undefined) return tsConfig;
-  const { configFile, references } = tsConfig;
-  return {
-    configFile,
-    referencesType:
-      references === 'auto' ? 'auto' : references ? 'manual' : 'disabled',
-    references: references === 'auto' ? undefined : references,
-  };
-}
-
-export function getRawResolve(resolve: Resolve): RawOptions['resolve'] {
-  return {
-    ...resolve,
-    alias: getRawAlias(resolve.alias),
-    fallback: getRawAlias(resolve.fallback),
-    extensionAlias: getRawExtensionAlias(resolve.extensionAlias) as Record<
-      string,
-      string[]
-    >,
-    tsconfig: getRawTsConfig(resolve.tsConfig),
-    byDependency: getRawResolveByDependency(resolve.byDependency),
-  };
-}
+export { getRawResolve };
 
 function getRawModule(
   module: ModuleOptionsNormalized,
@@ -326,11 +315,12 @@ const getRawModuleRule = (
       };
       const uses = use(context);
 
-      return createRawModuleRuleUses(uses ?? [], `${path}.use`, options);
+      return createRawModuleRuleUses(uses ?? [], `${path}.use`, options, true);
     };
   }
 
   const rawModuleRule: RawModuleRule = {
+    as: rule.as,
     test: rule.test ? getRawRuleSetCondition(rule.test) : undefined,
     include: rule.include ? getRawRuleSetCondition(rule.include) : undefined,
     exclude: rule.exclude ? getRawRuleSetCondition(rule.exclude) : undefined,
@@ -423,9 +413,11 @@ const getRawModuleRule = (
     delete rawModuleRule.resourceQuery;
     delete rawModuleRule.resourceFragment;
 
-    rawModuleRule.rspackResource = getRawRuleSetCondition(
-      (resourceQueryFragment) => {
-        const { path, query, fragment } = parseResource(resourceQueryFragment);
+    rawModuleRule.rspackResource = {
+      type: RawRuleSetConditionType.func,
+      func: (resource: string | ReturnType<typeof parseResource>) => {
+        const { path, query, fragment } =
+          typeof resource === 'string' ? parseResource(resource) : resource;
 
         if (rule.test && !tryMatch(path, rule.test)) {
           return false;
@@ -447,7 +439,7 @@ const getRawModuleRule = (
 
         return true;
       },
-    );
+    };
   }
   return rawModuleRule;
 };
@@ -602,11 +594,9 @@ function getRawJavascriptParserOptions(
     dynamicImportPreload: parser.dynamicImportPreload?.toString(),
     dynamicImportPrefetch: parser.dynamicImportPrefetch?.toString(),
     dynamicImportFetchPriority: parser.dynamicImportFetchPriority,
-    importMeta:
-      typeof parser.importMeta === 'boolean'
-        ? String(parser.importMeta)
-        : parser.importMeta,
+    importMeta: getRawImportMeta(parser.importMeta),
     url: parser.url?.toString(),
+    dynamicUrl: parser.dynamicUrl,
     exprContextCritical: parser.exprContextCritical,
     unknownContextCritical: parser.unknownContextCritical,
     wrappedContextCritical: parser.wrappedContextCritical,
@@ -622,12 +612,7 @@ function getRawJavascriptParserOptions(
       parser.reexportExportsPresence === false
         ? 'false'
         : parser.reexportExportsPresence,
-    worker:
-      typeof parser.worker === 'boolean'
-        ? parser.worker
-          ? ['...']
-          : []
-        : parser.worker,
+    worker: getRawJavascriptParserWorkerOptions(parser.worker),
     overrideStrict: parser.overrideStrict,
     requireAsExpression: parser.requireAsExpression,
     requireAlias: parser.requireAlias,
@@ -644,6 +629,36 @@ function getRawJavascriptParserOptions(
     importMetaResolve: parser.importMetaResolve,
     pureFunctions: parser.pureFunctions,
   };
+}
+
+function getRawJavascriptParserWorkerOptions(
+  worker: JavascriptParserOptions['worker'],
+): RawJavascriptParserOptions['worker'] {
+  if (typeof worker === 'boolean') {
+    return worker;
+  }
+  if (Array.isArray(worker)) {
+    return { alias: worker };
+  }
+  return worker;
+}
+
+function getRawImportMeta(
+  importMeta: JavascriptParserOptions['importMeta'],
+): RawJavascriptParserOptions['importMeta'] {
+  if (typeof importMeta === 'boolean') {
+    return String(importMeta);
+  }
+  if (typeof importMeta === 'object' && importMeta !== null) {
+    const rawImportMeta: Record<string, boolean> = {};
+    for (const [property, value] of Object.entries(importMeta)) {
+      if (typeof value === 'boolean') {
+        rawImportMeta[property] = value;
+      }
+    }
+    return rawImportMeta;
+  }
+  return importMeta;
 }
 
 function getRawAssetParserOptions(
@@ -676,6 +691,7 @@ function getRawCssModuleParserOptions(
   parser: CssModuleParserOptions,
 ): RawCssModuleParserOptions {
   return {
+    exportType: parser.exportType,
     namedExports: parser.namedExports,
     url: parser.url,
     import: parser.import,
@@ -702,6 +718,7 @@ function getRawCssParserOptionsForCss(
   parser: CssParserOptions,
 ): RawCssParserOptions {
   return {
+    exportType: parser.exportType,
     namedExports: parser.namedExports,
     url: parser.url,
     import: parser.import,
@@ -850,6 +867,7 @@ function getRawCssGeneratorOptions(
 ): RawCssGeneratorOptions {
   return {
     exportsOnly: options.exportsOnly,
+    runtimePublicPath: options.runtimePublicPath,
     esModule: options.esModule,
   };
 }
@@ -865,6 +883,7 @@ function getRawCssAutoOrModuleGeneratorOptions(
     localIdentHashSalt: options.localIdentHashSalt,
     exportsConvention: options.exportsConvention,
     exportsOnly: options.exportsOnly,
+    runtimePublicPath: options.runtimePublicPath,
     esModule: options.esModule,
   };
 }

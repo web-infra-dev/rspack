@@ -10,6 +10,7 @@ use std::{
 
 use indoc::formatdoc;
 use rspack_core::{RscMeta, RscModuleType};
+use rspack_intern::{Atom as RspackAtom, IndexAtomMap};
 use rspack_util::fx_hash::FxIndexMap;
 use rustc_hash::FxHashSet;
 use serde::Deserialize;
@@ -319,7 +320,7 @@ impl<'a, C: Comments> ServerActions<'a, C> {
 
   // Check if the function or arrow function is an action function,
   // and remove any server function directive.
-  fn has_use_server_for_function(&mut self, maybe_body: Option<&mut BlockStmt>) -> bool {
+  fn has_use_server_for_function(&mut self, maybe_body: Option<&mut FunctionBody>) -> bool {
     let mut found_use_server = false;
 
     // Even if it's a file-level action or cache module, the function body
@@ -416,14 +417,14 @@ impl<'a, C: Comments> ServerActions<'a, C> {
         .swap_remove(&arrow_ident.to_id());
     }
 
-    if let BlockStmtOrExpr::BlockStmt(block) = &mut *arrow.body {
+    if let ArrowFunctionBody::FunctionBody(block) = &mut *arrow.body {
       block.visit_mut_with(&mut ClosureReplacer {
         used_ids: &ids_from_closure,
         private_ctxt: self.private_ctxt,
       });
     }
 
-    let mut new_body: BlockStmtOrExpr = *arrow.body.clone();
+    let mut new_body: ArrowFunctionBody = *arrow.body.clone();
 
     if !ids_from_closure.is_empty() {
       // Prepend the decryption declaration to the body.
@@ -454,11 +455,11 @@ impl<'a, C: Comments> ServerActions<'a, C> {
       };
 
       match &mut new_body {
-        BlockStmtOrExpr::BlockStmt(body) => {
+        ArrowFunctionBody::FunctionBody(body) => {
           body.stmts.insert(0, decryption_decl.into());
         }
-        BlockStmtOrExpr::Expr(body_expr) => {
-          new_body = BlockStmtOrExpr::BlockStmt(BlockStmt {
+        ArrowFunctionBody::Expr(body_expr) => {
+          new_body = ArrowFunctionBody::FunctionBody(FunctionBody {
             span: DUMMY_SP,
             stmts: vec![
               decryption_decl.into(),
@@ -467,7 +468,6 @@ impl<'a, C: Comments> ServerActions<'a, C> {
                 arg: Some(body_expr.take()),
               }),
             ],
-            ..Default::default()
           });
         }
       }
@@ -491,14 +491,13 @@ impl<'a, C: Comments> ServerActions<'a, C> {
               function: Box::new(Function {
                 params: new_params,
                 body: match new_body {
-                  BlockStmtOrExpr::BlockStmt(body) => Some(body),
-                  BlockStmtOrExpr::Expr(expr) => Some(BlockStmt {
+                  ArrowFunctionBody::FunctionBody(body) => Some(body),
+                  ArrowFunctionBody::Expr(expr) => Some(FunctionBody {
                     span: DUMMY_SP,
                     stmts: vec![Stmt::Return(ReturnStmt {
                       span: DUMMY_SP,
                       arg: Some(expr),
                     })],
-                    ..Default::default()
                   }),
                 },
                 is_async: true,
@@ -588,7 +587,7 @@ impl<'a, C: Comments> ServerActions<'a, C> {
       private_ctxt: self.private_ctxt,
     });
 
-    let mut new_body: Option<BlockStmt> = function.body.clone();
+    let mut new_body: Option<FunctionBody> = function.body.clone();
 
     if !ids_from_closure.is_empty() {
       // Prepend the decryption declaration to the body.
@@ -620,10 +619,9 @@ impl<'a, C: Comments> ServerActions<'a, C> {
       if let Some(body) = &mut new_body {
         body.stmts.insert(0, decryption_decl.into());
       } else {
-        new_body = Some(BlockStmt {
+        new_body = Some(FunctionBody {
           span: DUMMY_SP,
           stmts: vec![decryption_decl.into()],
-          ..Default::default()
         });
       }
     }
@@ -766,8 +764,13 @@ impl<'a, C: Comments> ServerActions<'a, C> {
   ) {
     let action_ids = export_names_ordered_by_reference_id
       .iter()
-      .map(|(ref_id, export_name)| ((**ref_id).clone(), export_name.atom().into_owned()))
-      .collect::<FxIndexMap<_, _>>();
+      .map(|(ref_id, export_name)| {
+        (
+          RspackAtom::from(*ref_id),
+          RspackAtom::from(export_name.atom().as_ref()),
+        )
+      })
+      .collect::<IndexAtomMap<_>>();
 
     let mut rsc_meta = self.rsc_meta.borrow_mut();
     match rsc_meta.as_mut() {
@@ -1003,12 +1006,13 @@ impl<'a, C: Comments> VisitMut for ServerActions<'a, C> {
   fn visit_mut_arrow_expr(&mut self, a: &mut ArrowExpr) {
     // Arrow expressions need to be visited in prepass to determine if it's
     // an action function or not.
-    let found_use_server =
-      self.has_use_server_for_function(if let BlockStmtOrExpr::BlockStmt(block) = &mut *a.body {
+    let found_use_server = self.has_use_server_for_function(
+      if let ArrowFunctionBody::FunctionBody(block) = &mut *a.body {
         Some(block)
       } else {
         None
-      });
+      },
+    );
 
     if found_use_server {
       self.this_status = ThisStatus::Forbidden;
@@ -1562,7 +1566,7 @@ impl<'a, C: Comments> VisitMut for ServerActions<'a, C> {
       }
     }
 
-    if in_action_file && !self.config.is_react_server_layer {
+    if in_action_file {
       self.reference_ids_by_export_name.extend(
         self
           .server_reference_exports
@@ -1883,7 +1887,7 @@ impl<'a, C: Comments> VisitMut for ServerActions<'a, C> {
 
     if let (Some(JSXAttrValue::JSXExprContainer(container)), JSXAttrName::Ident(ident_name)) =
       (&attr.value, &attr.name)
-      && let JSXExpr::Expr(box (Expr::Arrow(_) | Expr::Fn(_))) = &container.expr
+      && let JSXExpr::Expr(Expr::Arrow(_) | Expr::Fn(_)) = &container.expr
     {
       self.arrow_or_fn_expr_ident = Some(ident_name.clone().into());
     }
@@ -1896,7 +1900,7 @@ impl<'a, C: Comments> VisitMut for ServerActions<'a, C> {
     let old_current_export_name = self.current_export_name.take();
     let old_arrow_or_fn_expr_ident = self.arrow_or_fn_expr_ident.take();
 
-    if let (Pat::Ident(ident), Some(box (Expr::Arrow(_) | Expr::Fn(_)))) =
+    if let (Pat::Ident(ident), Some(Expr::Arrow(_) | Expr::Fn(_))) =
       (&var_declarator.name, &var_declarator.init)
     {
       if self.in_module_level
@@ -2199,13 +2203,13 @@ fn detect_similar_strings(a: &str, b: &str) -> bool {
 // without mutating the function body or erroring out.
 // This is used to quickly determine if we need to use the module-level
 // directives for this function or not.
-fn is_action_fn(maybe_body: &Option<BlockStmt>) -> bool {
+fn is_action_fn(maybe_body: &Option<FunctionBody>) -> bool {
   let mut result = false;
   if let Some(body) = maybe_body {
     for stmt in body.stmts.iter() {
       match stmt {
         Stmt::Expr(ExprStmt {
-          expr: box Expr::Lit(Lit::Str(Str { value, .. })),
+          expr: Expr::Lit(Lit::Str(Str { value, .. })),
           ..
         }) => {
           if value == "use server" {
@@ -2339,7 +2343,7 @@ impl DirectiveVisitor<'_> {
 
     match stmt {
       Stmt::Expr(ExprStmt {
-        expr: box Expr::Lit(Lit::Str(Str { value, span, .. })),
+        expr: Expr::Lit(Lit::Str(Str { value, span, .. })),
         ..
       }) => {
         // Match `use server`
@@ -2372,8 +2376,8 @@ impl DirectiveVisitor<'_> {
       }
       Stmt::Expr(ExprStmt {
         expr:
-          box Expr::Paren(ParenExpr {
-            expr: box Expr::Lit(Lit::Str(Str { value, .. })),
+          Expr::Paren(ParenExpr {
+            expr: Expr::Lit(Lit::Str(Str { value, .. })),
             ..
           }),
         span,
@@ -2433,7 +2437,7 @@ impl VisitMut for ClosureReplacer<'_> {
   fn visit_mut_prop_or_spread(&mut self, n: &mut PropOrSpread) {
     n.visit_mut_children_with(self);
 
-    if let PropOrSpread::Prop(box Prop::Shorthand(i)) = n {
+    if let PropOrSpread::Prop(Prop::Shorthand(i)) = n {
       let name = Name::from(&*i);
       if let Some(index) = self.used_ids.iter().position(|used_id| *used_id == name) {
         *n = PropOrSpread::Prop(Box::new(Prop::KeyValue(KeyValueProp {

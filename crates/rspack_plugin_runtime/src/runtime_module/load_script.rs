@@ -1,13 +1,20 @@
-use std::ptr::NonNull;
-
 use rspack_core::{
   ChunkUkey, Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext,
-  RuntimeTemplate, impl_runtime_module,
+  RuntimeTemplate, impl_runtime_module, runtime_module_template,
 };
 
 use crate::{
-  CreateScriptData, RuntimeModuleChunkWrapper, RuntimePlugin, get_chunk_runtime_requirements,
+  CreateScriptData, RuntimeModuleChunkWrapper, RuntimePlugin, define_runtime_module_templates,
+  get_chunk_runtime_requirements,
 };
+
+define_runtime_module_templates! {
+  entry: "runtime/load_script.ejs",
+  fragments: {
+    create_script: "runtime/load_script_create_script.ejs",
+  },
+  extra_variables: ["uniqueName"],
+}
 
 #[impl_runtime_module]
 #[derive(Debug)]
@@ -33,42 +40,29 @@ impl LoadScriptRuntimeModule {
   }
 }
 
-enum TemplateId {
-  Raw,
-  CreateScript,
-}
-
 #[async_trait::async_trait]
 impl RuntimeModule for LoadScriptRuntimeModule {
+  runtime_module_template!(templates = TEMPLATES);
+
   fn runtime_requirements(
     &self,
     _compilation: &Compilation,
   ) -> rspack_core::RuntimeModuleRuntimeRequirements {
+    let entry_requirements = TEMPLATES.entry.requirements();
+    let create_script_requirements = TEMPLATES.create_script.requirements();
     rspack_core::RuntimeModuleRuntimeRequirements {
       dependencies: {
-        let mut requirements = RuntimeGlobals::default();
+        let mut requirements =
+          entry_requirements.dependencies | create_script_requirements.dependencies;
         if self.with_create_script_url {
           requirements.insert(RuntimeGlobals::CREATE_SCRIPT_URL);
         }
         requirements
       },
-      weak: RuntimeGlobals::SCRIPT_NONCE,
-      write: { RuntimeGlobals::LOAD_SCRIPT },
+      weak: create_script_requirements.weak,
+      define: entry_requirements.define,
       ..Default::default()
     }
-  }
-
-  fn template(&self) -> Vec<(String, String)> {
-    vec![
-      (
-        self.template_id(TemplateId::Raw),
-        include_str!("runtime/load_script.ejs").to_string(),
-      ),
-      (
-        self.template_id(TemplateId::CreateScript),
-        include_str!("runtime/load_script_create_script.ejs").to_string(),
-      ),
-    ]
   }
 
   async fn generate(
@@ -90,7 +84,7 @@ impl RuntimeModule for LoadScriptRuntimeModule {
     };
 
     let create_script_code = runtime_template.render(
-      &self.template_id(TemplateId::CreateScript),
+      &TEMPLATES.create_script.key(self.id().as_str()),
       Some(serde_json::json!({
         "_script_type": &compilation.options.output.script_type,
         "_unique_prefix": unique_prefix.is_some(),
@@ -111,32 +105,18 @@ impl RuntimeModule for LoadScriptRuntimeModule {
         chunk: RuntimeModuleChunkWrapper {
           chunk_ukey,
           compilation_id: compilation.id(),
-          compilation: NonNull::from(compilation),
         },
       })
       .await?;
 
-    let render_source = runtime_template.render(
-      &self.template_id(TemplateId::Raw),
+    runtime_template.render(
+      self.id(),
       Some(serde_json::json!({
         "_unique_prefix": unique_prefix.unwrap_or_default(),
         "_create_script": res.code,
         "_chunk_load_timeout": compilation.options.output.chunk_load_timeout.to_string(),
         "_fetch_priority": if with_fetch_priority { ", fetchPriority" } else { "" },
       })),
-    )?;
-
-    Ok(render_source)
-  }
-}
-
-impl LoadScriptRuntimeModule {
-  fn template_id(&self, id: TemplateId) -> String {
-    let base_id = self.id.to_string();
-
-    match id {
-      TemplateId::Raw => base_id,
-      TemplateId::CreateScript => format!("{base_id}_create_script"),
-    }
+    )
   }
 }

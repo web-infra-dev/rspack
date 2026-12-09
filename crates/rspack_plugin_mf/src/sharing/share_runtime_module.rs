@@ -1,18 +1,25 @@
-use std::sync::LazyLock;
+use std::{collections::BTreeSet, sync::LazyLock};
 
 use itertools::Itertools;
+use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
-  Compilation, ModuleId, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext,
-  RuntimeModuleRuntimeRequirements, RuntimeTemplate, SourceType, impl_runtime_module,
+  ChunkGraph, CodeGenerationDataItem, Compilation, ModuleId, RuntimeGlobals, RuntimeModule,
+  RuntimeModuleGenerateContext, RuntimeModuleRuntimeRequirements, RuntimeTemplate, SourceType,
+  impl_runtime_module, runtime_module_template,
 };
-use rspack_plugin_runtime::extract_runtime_globals_dependencies_from_ejs;
+use rspack_plugin_runtime::{
+  extract_runtime_globals_from_ejs, extract_runtime_module_variables_from_ejs,
+};
 use rspack_util::{
   fx_hash::{FxLinkedHashMap, FxLinkedHashSet},
   json_stringify_str,
 };
 use rustc_hash::FxHashMap;
 
-use super::provide_shared_plugin::ProvideVersion;
+use super::{
+  consume_shared_runtime_module::CodeGenerationDataConsumeShared,
+  provide_shared_plugin::ProvideVersion,
+};
 use crate::{
   ConsumeVersion, ShareScope,
   utils::{json_stringify, runtime_require_scope_name, runtime_require_scope_requirement},
@@ -21,14 +28,11 @@ use crate::{
 static INITIALIZE_SHARING_TEMPLATE: &str = include_str!("./initializeSharing.ejs");
 static INITIALIZE_SHARING_RUNTIME_REQUIREMENTS: LazyLock<RuntimeModuleRuntimeRequirements> =
   LazyLock::new(|| RuntimeModuleRuntimeRequirements {
-    dependencies: extract_runtime_globals_dependencies_from_ejs(
-      INITIALIZE_SHARING_TEMPLATE,
-      RuntimeGlobals::INITIALIZE_SHARING,
-    ),
-    write: RuntimeGlobals::INITIALIZE_SHARING,
     force_context: RuntimeGlobals::INITIALIZE_SHARING | RuntimeGlobals::SHARE_SCOPE_MAP,
-    ..Default::default()
+    ..extract_runtime_globals_from_ejs(INITIALIZE_SHARING_TEMPLATE)
   });
+static RUNTIME_MODULE_VARIABLES: LazyLock<Vec<&'static str>> =
+  LazyLock::new(|| extract_runtime_module_variables_from_ejs(&[INITIALIZE_SHARING_TEMPLATE]));
 
 #[impl_runtime_module]
 #[derive(Debug)]
@@ -44,6 +48,10 @@ impl ShareRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for ShareRuntimeModule {
+  fn runtime_module_variables() -> &'static [&'static str] {
+    RUNTIME_MODULE_VARIABLES.as_slice()
+  }
+
   fn runtime_requirements(
     &self,
     compilation: &Compilation,
@@ -53,15 +61,13 @@ impl RuntimeModule for ShareRuntimeModule {
         INITIALIZE_SHARING_RUNTIME_REQUIREMENTS.dependencies
           | runtime_require_scope_requirement(compilation)
       },
-      write: RuntimeGlobals::INITIALIZE_SHARING,
+      define: INITIALIZE_SHARING_RUNTIME_REQUIREMENTS.define,
       force_context: RuntimeGlobals::INITIALIZE_SHARING | RuntimeGlobals::SHARE_SCOPE_MAP,
       ..Default::default()
     }
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(self.id.to_string(), INITIALIZE_SHARING_TEMPLATE.to_string())]
-  }
+  runtime_module_template!(source = INITIALIZE_SHARING_TEMPLATE);
 
   async fn generate(
     &self,
@@ -70,7 +76,7 @@ impl RuntimeModule for ShareRuntimeModule {
     let compilation = context.compilation;
     let runtime_template = context.runtime_template;
     let chunk_ukey = self
-      .chunk
+      .chunk()
       .expect("should have chunk in <ShareRuntimeModule as RuntimeModule>::generate");
     let chunk = compilation
       .build_chunk_graph_artifact
@@ -81,6 +87,8 @@ impl RuntimeModule for ShareRuntimeModule {
       String,
       FxLinkedHashMap<DataInitStage, FxLinkedHashSet<DataInitInfo>>,
     > = FxHashMap::default();
+    let mut provider_scopes = BTreeSet::new();
+    let mut layered = false;
     for c in
       chunk.get_all_referenced_chunks(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey)
     {
@@ -97,10 +105,14 @@ impl RuntimeModule for ShareRuntimeModule {
         let code_gen = compilation
           .code_generation_results
           .get(&mid, Some(chunk.runtime()));
-        let Some(data) = code_gen.data.get::<CodeGenerationDataShareInit>() else {
+        let Some(data) = code_gen.data().get::<CodeGenerationDataShareInit>() else {
           continue;
         };
         for item in &data.items {
+          if let DataInitInfo::ProvideSharedInfo(info) = &item.init {
+            layered |= info.layer.is_some();
+            provider_scopes.extend(item.share_scope.scopes().iter().cloned());
+          }
           for scope in item.share_scope.scopes() {
             let stages = init_per_scope.entry(scope.clone()).or_default();
             let list = stages
@@ -110,7 +122,34 @@ impl RuntimeModule for ShareRuntimeModule {
           }
         }
       }
+      if self.enhanced && !layered {
+        for mid in compilation
+          .build_chunk_graph_artifact
+          .chunk_graph
+          .get_chunk_modules_identifier_by_source_type(&c, SourceType::ConsumeShared, module_graph)
+        {
+          if ChunkGraph::get_module_id(&compilation.module_ids_artifact, mid).is_none() {
+            continue;
+          }
+          let code_gen = compilation
+            .code_generation_results
+            .get(&mid, Some(chunk.runtime()));
+          if let Some(data) = code_gen.data().get::<CodeGenerationDataConsumeShared>() {
+            layered |= data.layer.is_some();
+          }
+        }
+      }
     }
+    // Only emitted layers require declared dispatch. An empty provider list
+    // still opts in for a consumer-only build; no property keeps legacy behavior.
+    let declared_share_scopes = if self.enhanced && layered {
+      format!(
+        ", declaredShareScopes: {}",
+        json_stringify(&provider_scopes)
+      )
+    } else {
+      String::new()
+    };
     let scope_to_data_init = init_per_scope
       .into_iter()
       .sorted_unstable_by_key(|(scope, _)| scope.clone())
@@ -131,6 +170,10 @@ impl RuntimeModule for ShareRuntimeModule {
                 json_stringify(&info.tree_shaking_mode),
               );
               if self.enhanced {
+                if let Some(layer) = info.layer {
+                  stage += ", layer: ";
+                  stage += &json_stringify_str(&layer);
+                }
                 if let Some(singleton) = info.singleton {
                   stage += ", singleton: ";
                   stage += if singleton { "1" } else { "0" };
@@ -156,17 +199,19 @@ impl RuntimeModule for ShareRuntimeModule {
       .join(", ");
     let initialize_sharing_impl = if self.enhanced {
       format!(
-        "{initialize_sharing} = {initialize_sharing} || function() {{ throw new Error(\"should have {initialize_sharing}\") }}",
+        "{initialize_sharing_define} = {initialize_sharing} || function() {{ throw new Error(\"should have {initialize_sharing}\") }}",
+        initialize_sharing_define =
+          runtime_template.render_runtime_global_definition(&RuntimeGlobals::INITIALIZE_SHARING),
         initialize_sharing =
           runtime_template.render_runtime_globals(&RuntimeGlobals::INITIALIZE_SHARING)
       )
     } else {
-      runtime_template.render(self.id.as_str(), None)?
+      runtime_template.render(self.id().as_str(), None)?
     };
     Ok(format!(
       r#"
 {share_scope_map} = {{}};
-{require_name}.initializeSharingData = {{ scopeToSharingDataMapping: {{ {scope_to_data_init} }}, uniqueName: {unique_name} }};
+{require_name}.initializeSharingData = {{ scopeToSharingDataMapping: {{ {scope_to_data_init} }}, uniqueName: {unique_name}{declared_share_scopes} }};
 {initialize_sharing_impl}
 "#,
       require_name = runtime_require_scope_name(runtime_template),
@@ -178,11 +223,13 @@ impl RuntimeModule for ShareRuntimeModule {
   }
 }
 
+#[cacheable]
 #[derive(Debug, Clone)]
 pub struct CodeGenerationDataShareInit {
   pub items: Vec<ShareInitData>,
 }
 
+#[cacheable]
 #[derive(Debug, Clone)]
 pub struct ShareInitData {
   pub share_scope: ShareScope,
@@ -192,12 +239,14 @@ pub struct ShareInitData {
 
 pub type DataInitStage = i8;
 
+#[cacheable]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum DataInitInfo {
   ExternalModuleId(Option<ModuleId>),
   ProvideSharedInfo(ProvideSharedInfo),
 }
 
+#[cacheable]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ProvideSharedInfo {
   pub name: String,
@@ -207,5 +256,9 @@ pub struct ProvideSharedInfo {
   pub singleton: Option<bool>,
   pub required_version: Option<ConsumeVersion>,
   pub strict_version: Option<bool>,
+  pub layer: Option<String>,
   pub tree_shaking_mode: Option<String>,
 }
+
+#[cacheable_dyn]
+impl CodeGenerationDataItem for CodeGenerationDataShareInit {}

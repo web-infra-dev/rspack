@@ -1,12 +1,11 @@
 use std::sync::LazyLock;
 
-use rspack_collections::Identifiable;
 use rspack_core::{
-  ChunkGraph, Compilation, DependenciesBlock, ModuleId, RuntimeGlobals, RuntimeModule,
+  ChunkGraph, Compilation, DependenciesBlock, Module, ModuleId, RuntimeGlobals, RuntimeModule,
   RuntimeModuleGenerateContext, RuntimeModuleRuntimeRequirements, RuntimeModuleStage,
-  RuntimeTemplate, SourceType, impl_runtime_module,
+  RuntimeTemplate, SourceType, impl_runtime_module, runtime_module_template,
 };
-use rspack_plugin_runtime::extract_runtime_globals_dependencies_from_ejs;
+use rspack_plugin_runtime::extract_runtime_globals_from_ejs;
 use rustc_hash::FxHashMap;
 use serde::Serialize;
 
@@ -19,12 +18,8 @@ use crate::{
 static REMOTES_LOADING_TEMPLATE: &str = include_str!("./remotesLoading.ejs");
 static REMOTES_LOADING_RUNTIME_REQUIREMENTS: LazyLock<RuntimeModuleRuntimeRequirements> =
   LazyLock::new(|| RuntimeModuleRuntimeRequirements {
-    dependencies: extract_runtime_globals_dependencies_from_ejs(
-      REMOTES_LOADING_TEMPLATE,
-      RuntimeGlobals::default(),
-    ),
     force_context: RuntimeGlobals::CURRENT_REMOTE_GET_SCOPE,
-    ..Default::default()
+    ..extract_runtime_globals_from_ejs(REMOTES_LOADING_TEMPLATE)
   });
 
 #[impl_runtime_module]
@@ -41,6 +36,10 @@ impl RemoteRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for RemoteRuntimeModule {
+  fn runtime_module_variables() -> &'static [&'static str] {
+    &[]
+  }
+
   fn runtime_requirements(
     &self,
     compilation: &Compilation,
@@ -58,9 +57,7 @@ impl RuntimeModule for RemoteRuntimeModule {
     RuntimeModuleStage::Attach
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(self.id.to_string(), REMOTES_LOADING_TEMPLATE.to_string())]
-  }
+  runtime_module_template!(source = REMOTES_LOADING_TEMPLATE);
 
   async fn generate(
     &self,
@@ -69,7 +66,7 @@ impl RuntimeModule for RemoteRuntimeModule {
     let compilation = context.compilation;
     let runtime_template = context.runtime_template;
     let chunk_ukey = self
-      .chunk
+      .chunk()
       .expect("should have chunk in <RemoteRuntimeModule as RuntimeModule>::generate");
     let chunk = compilation
       .build_chunk_graph_artifact
@@ -98,9 +95,12 @@ impl RuntimeModule for RemoteRuntimeModule {
           ShareScope::Single(s) => ShareScopeField::Single(s.as_str()),
           ShareScope::Multiple(v) => ShareScopeField::Multiple(v.as_slice()),
         };
-        let dep = m.get_dependencies()[0];
+        let dep = m
+          .get_dependency_ids()
+          .next()
+          .expect("should have external dependency");
         let external_module = module_graph
-          .get_module_by_dependency_id(&dep)
+          .get_module_by_dependency_id(dep)
           .expect("should have module");
         let external_module_id = ChunkGraph::get_module_id(
           &compilation.module_ids_artifact,
@@ -140,7 +140,7 @@ impl RuntimeModule for RemoteRuntimeModule {
           runtime_template.render_runtime_globals(&RuntimeGlobals::ENSURE_CHUNK_HANDLERS),
       )
     } else {
-      runtime_template.render(self.id.as_str(), None)?
+      runtime_template.render(self.id().as_str(), None)?
     };
     Ok(format!(
       r#"

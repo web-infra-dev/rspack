@@ -1,64 +1,68 @@
-use std::{cell::RefCell, ptr::NonNull};
+use std::{
+  cell::RefCell,
+  sync::{Arc, Weak},
+};
 
 use napi_derive::napi;
-use rspack_core::{DependenciesBlock as _, internal};
-use rspack_napi::{OneShotRef, napi::bindgen_prelude::*};
+use rspack_core::{AsyncDependenciesBlockRef, CompilationId, DependenciesBlock as _};
+use rspack_napi::{OneShotInstanceRef, napi::bindgen_prelude::*};
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::dependency::DependencyWrapper;
 
+// The JS wrapper accesses the block directly without extending its lifetime.
 #[napi]
 pub struct AsyncDependenciesBlock {
   pub(crate) block_id: rspack_core::AsyncDependenciesBlockIdentifier,
-  compilation: NonNull<rspack_core::Compilation>,
+  block: Weak<rspack_core::AsyncDependenciesBlock>,
+  // Used for dependency graph properties only; reading the block never looks up a compilation.
+  compilation_id: Option<CompilationId>,
+}
+
+impl AsyncDependenciesBlock {
+  #[cold]
+  #[inline(never)]
+  fn released_error(&self) -> napi::Error {
+    napi::Error::from_reason(format!(
+      "Unable to access async dependencies block with id = {:?} now. The block has been released on the Rust side.",
+      self.block_id
+    ))
+  }
+
+  fn upgrade(&self) -> napi::Result<AsyncDependenciesBlockRef> {
+    self.block.upgrade().ok_or_else(|| self.released_error())
+  }
 }
 
 #[napi]
 impl AsyncDependenciesBlock {
   #[napi(getter, ts_return_type = "Dependency[]")]
-  pub fn dependencies(&mut self) -> Vec<DependencyWrapper> {
-    let compilation = unsafe { self.compilation.as_ref() };
-    let module_graph = compilation.get_module_graph();
-    if let Some(block) = module_graph.block_by_id(&self.block_id) {
-      block
+  pub fn dependencies(&self) -> napi::Result<Vec<DependencyWrapper>> {
+    Ok(
+      self
+        .upgrade()?
         .get_dependencies()
         .iter()
-        .filter_map(|dependency_id| {
-          internal::try_dependency_by_id(module_graph, dependency_id).map(|dep| {
-            DependencyWrapper::new(
-              (&**dep) as &dyn rspack_core::Dependency,
-              compilation.id(),
-              Some(compilation),
-            )
-          })
-        })
-        .collect::<Vec<_>>()
-    } else {
-      vec![]
-    }
+        .map(|dep| DependencyWrapper::new(dep.clone(), self.compilation_id))
+        .collect(),
+    )
   }
 
   #[napi(getter, ts_return_type = "AsyncDependenciesBlock[]")]
-  pub fn blocks(&mut self) -> Vec<AsyncDependenciesBlockWrapper> {
-    let compilation = unsafe { self.compilation.as_ref() };
-    let module_graph = compilation.get_module_graph();
-    if let Some(block) = module_graph.block_by_id(&self.block_id) {
-      block
-        .get_blocks()
+  pub fn blocks(&self) -> napi::Result<Vec<AsyncDependenciesBlockWrapper>> {
+    Ok(
+      self
+        .upgrade()?
+        .get_block_refs()
         .iter()
-        .filter_map(|block_id| {
-          module_graph
-            .block_by_id(block_id)
-            .map(|block| AsyncDependenciesBlockWrapper::new(block, compilation))
-        })
-        .collect::<Vec<_>>()
-    } else {
-      vec![]
-    }
+        .map(|block| AsyncDependenciesBlockWrapper::new(block.clone(), self.compilation_id))
+        .collect(),
+    )
   }
 }
 
-type BlockInstanceRefs = rspack_core::AsyncDependenciesBlockIdentifierMap<OneShotRef>;
+type BlockInstanceRefs =
+  rspack_core::AsyncDependenciesBlockIdentifierMap<OneShotInstanceRef<AsyncDependenciesBlock>>;
 
 type BlockInstanceRefsByCompilationId =
   RefCell<HashMap<rspack_core::CompilationId, BlockInstanceRefs>>;
@@ -68,24 +72,15 @@ thread_local! {
 }
 
 pub struct AsyncDependenciesBlockWrapper {
-  block_id: rspack_core::AsyncDependenciesBlockIdentifier,
-  compilation: NonNull<rspack_core::Compilation>,
+  block: AsyncDependenciesBlockRef,
+  compilation_id: Option<CompilationId>,
 }
 
 impl AsyncDependenciesBlockWrapper {
-  pub fn new(
-    block: &rspack_core::AsyncDependenciesBlock,
-    compilation: &rspack_core::Compilation,
-  ) -> Self {
-    let block_id = block.identifier();
-
-    #[allow(clippy::unwrap_used)]
+  pub fn new(block: AsyncDependenciesBlockRef, compilation_id: Option<CompilationId>) -> Self {
     Self {
-      block_id,
-      compilation: NonNull::new(
-        compilation as *const rspack_core::Compilation as *mut rspack_core::Compilation,
-      )
-      .unwrap(),
+      block,
+      compilation_id,
     }
   }
 
@@ -103,10 +98,20 @@ impl ToNapiValue for AsyncDependenciesBlockWrapper {
     val: Self,
   ) -> napi::Result<napi::sys::napi_value> {
     unsafe {
+      let block_id = val.block.identifier();
+      let Some(compilation_id) = val.compilation_id else {
+        return AsyncDependenciesBlock::to_napi_value(
+          env,
+          AsyncDependenciesBlock {
+            block_id,
+            block: Arc::downgrade(&val.block),
+            compilation_id: None,
+          },
+        );
+      };
       BLOCK_INSTANCE_REFS.with(|refs| {
-        let compilation = val.compilation.as_ref();
         let mut refs_by_compilation_id = refs.borrow_mut();
-        let entry = refs_by_compilation_id.entry(compilation.id());
+        let entry = refs_by_compilation_id.entry(compilation_id);
         let refs = match entry {
           std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
           std::collections::hash_map::Entry::Vacant(entry) => {
@@ -115,17 +120,20 @@ impl ToNapiValue for AsyncDependenciesBlockWrapper {
           }
         };
 
-        match refs.entry(val.block_id) {
-          std::collections::hash_map::Entry::Occupied(occupied_entry) => {
-            let r = occupied_entry.get();
+        match refs.entry(block_id) {
+          std::collections::hash_map::Entry::Occupied(mut occupied_entry) => {
+            let r = occupied_entry.get_mut();
+            // A rebuild can create a new block with the same identifier.
+            r.block = Arc::downgrade(&val.block);
             ToNapiValue::to_napi_value(env, r)
           }
           std::collections::hash_map::Entry::Vacant(vacant_entry) => {
             let js_block = AsyncDependenciesBlock {
-              block_id: val.block_id,
-              compilation: val.compilation,
+              block_id,
+              block: Arc::downgrade(&val.block),
+              compilation_id: Some(compilation_id),
             };
-            let r = vacant_entry.insert(OneShotRef::new(env, js_block)?);
+            let r = vacant_entry.insert(OneShotInstanceRef::new(env, js_block)?);
             ToNapiValue::to_napi_value(env, r)
           }
         }

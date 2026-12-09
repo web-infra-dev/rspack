@@ -3,7 +3,10 @@ import { resolve } from 'node:path';
 import type { Compiler } from '../Compiler';
 import { createCompilerRuntimeGlobals } from '../RuntimeGlobals';
 import type { ExternalsType } from '../config';
-import type { ShareFallback } from '../sharing/IndependentSharedPlugin';
+import type {
+  ShareFallback,
+  ShareFallbackVariants,
+} from '../sharing/IndependentSharedPlugin';
 import type { SharedConfig, ShareScope } from '../sharing/SharePlugin';
 import { TreeShakingSharedPlugin } from '../sharing/TreeShakingSharedPlugin';
 import { isRequiredVersion } from '../sharing/utils';
@@ -11,7 +14,7 @@ import {
   ModuleFederationManifestPlugin,
   type ModuleFederationManifestPluginOptions,
 } from './ModuleFederationManifestPlugin';
-import type { ModuleFederationPluginV1Options } from './ModuleFederationPluginV1';
+import type { ModuleFederationPluginV1BaseOptions } from './ModuleFederationPluginV1';
 import {
   type ModuleFederationRuntimeExperimentsOptions,
   ModuleFederationRuntimePlugin,
@@ -24,7 +27,7 @@ const MF_RUNTIME_LOADER = '@module-federation/runtime/rspack.js';
 declare const MF_RUNTIME_CODE: string;
 
 export interface ModuleFederationPluginOptions extends Omit<
-  ModuleFederationPluginV1Options,
+  ModuleFederationPluginV1BaseOptions<true>,
   'enhanced'
 > {
   runtimePlugins?: RuntimePlugins;
@@ -71,17 +74,32 @@ export class ModuleFederationPlugin {
         })
       : undefined;
     runtimeVirtualPlugin?.apply(compiler);
-    const updateRuntimeShareFallbacks = (buildAssets: ShareFallback) => {
+    const updateRuntimeShareFallbacks = (
+      _buildAssets: ShareFallback,
+      variants: ShareFallbackVariants,
+    ) => {
       if (!runtimeVirtualPath || !runtimeVirtualPlugin) {
         return;
       }
+      const runtimeBuildAssets = Object.fromEntries(
+        Object.entries(variants).map(([shareKey, entries]) => [
+          shareKey,
+          entries.map(({ entry, version, globalName, shareScope, layer }) => [
+            entry,
+            version,
+            globalName,
+            { shareScope, layer },
+          ]),
+        ]),
+      ) as ShareFallback;
       runtimeVirtualPlugin.writeModule(
         runtimeVirtualPath,
         getDefaultEntryRuntimeSource(
           paths,
           this._options,
           compiler,
-          buildAssets,
+          runtimeBuildAssets,
+          variants,
         ),
       );
     };
@@ -136,7 +154,9 @@ export class ModuleFederationPlugin {
     );
 
     // Keep v1 options isolated from v2-only fields like `experiments`.
-    const v1Options: ModuleFederationPluginV1Options = {
+    const v1Options: ModuleFederationPluginV1BaseOptions<true> & {
+      enhanced: true;
+    } = {
       name: this._options.name,
       exposes: this._options.exposes,
       filename: this._options.filename,
@@ -179,10 +199,12 @@ export function getRemoteInfos(
     return {};
   }
 
-  function extractUrlAndGlobal(urlAndGlobal: string) {
+  function extractUrlAndGlobal(key: string, urlAndGlobal: string) {
     const index = urlAndGlobal.indexOf('@');
     if (index <= 0 || index === urlAndGlobal.length - 1) {
-      return null;
+      throw new Error(
+        `[ModuleFederationPlugin] remotes[${JSON.stringify(key)}] must use the format "<global>@<url>" for a script remote. Received ${JSON.stringify(urlAndGlobal)}.`,
+      );
     }
     return [
       urlAndGlobal.substring(index + 1),
@@ -231,7 +253,7 @@ export function getRemoteInfos(
       const [externalType, externalRequest] = getExternal(external);
       remoteInfos[key] ??= [];
       if (externalType === 'script') {
-        const [url, global] = extractUrlAndGlobal(externalRequest)!;
+        const [url, global] = extractUrlAndGlobal(key, externalRequest);
         remoteInfos[key].push({
           alias: key,
           name: global,
@@ -340,6 +362,7 @@ function getDefaultEntryRuntimeSource(
   options: ModuleFederationPluginOptions,
   compiler: Compiler,
   treeShakingShareFallbacks?: ShareFallback,
+  treeShakingShareFallbackVariants?: ShareFallbackVariants,
 ) {
   const runtimePlugins = getRuntimePlugins(options);
   const remoteInfos = getRemoteInfos(options);
@@ -408,6 +431,9 @@ function getDefaultEntryRuntimeSource(
     `const __module_federation_share_fallbacks__ = ${JSON.stringify(
       treeShakingShareFallbacks,
     )}`,
+    `const __module_federation_share_fallback_variants__ = ${JSON.stringify(
+      treeShakingShareFallbackVariants,
+    )}`,
     `const __module_federation_library_type__ = ${JSON.stringify(libraryType)}`,
     runtimeSource,
   ].join(';');
@@ -437,6 +463,7 @@ function getDefaultEntryRuntime(
   options: ModuleFederationPluginOptions,
   compiler: Compiler,
   treeShakingShareFallbacks?: ShareFallback,
+  treeShakingShareFallbackVariants?: ShareFallbackVariants,
 ) {
   return `${MF_RUNTIME_LOADER}!=!data:text/javascript,${encodeURIComponent(
     getDefaultEntryRuntimeSource(
@@ -444,6 +471,7 @@ function getDefaultEntryRuntime(
       options,
       compiler,
       treeShakingShareFallbacks,
+      treeShakingShareFallbackVariants,
     ),
   )}`;
 }

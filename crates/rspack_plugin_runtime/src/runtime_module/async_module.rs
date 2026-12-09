@@ -1,9 +1,15 @@
+use std::sync::LazyLock;
+
 use rspack_core::{
   Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext, RuntimeTemplate,
-  RuntimeVariable, impl_runtime_module,
+  impl_runtime_module, runtime_module_template,
 };
 
+use crate::extract_runtime_module_variables_from_ejs;
+
 static ASYNC_MODULE_TEMPLATE: &str = include_str!("runtime/async_module.ejs");
+static RUNTIME_MODULE_VARIABLES: LazyLock<Vec<&'static str>> =
+  LazyLock::new(|| extract_runtime_module_variables_from_ejs(&[ASYNC_MODULE_TEMPLATE]));
 
 #[impl_runtime_module]
 #[derive(Debug)]
@@ -17,29 +23,25 @@ impl AsyncRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for AsyncRuntimeModule {
+  fn runtime_module_variables() -> &'static [&'static str] {
+    RUNTIME_MODULE_VARIABLES.as_slice()
+  }
+
   async fn generate(
     &self,
     context: &RuntimeModuleGenerateContext<'_>,
   ) -> rspack_error::Result<String> {
-    let runtime_template = context.runtime_template;
-    runtime_template.render(
-      &self.id,
-      Some(serde_json::json!({
-        "_module_cache": runtime_template.render_runtime_variable(&RuntimeVariable::ModuleCache),
-      })),
-    )
+    context.runtime_template.render(self.id(), None)
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(self.id.to_string(), ASYNC_MODULE_TEMPLATE.to_string())]
-  }
+  runtime_module_template!(source = ASYNC_MODULE_TEMPLATE);
   fn runtime_requirements(
     &self,
     _compilation: &Compilation,
   ) -> rspack_core::RuntimeModuleRuntimeRequirements {
     rspack_core::RuntimeModuleRuntimeRequirements {
       dependencies: { RuntimeGlobals::REQUIRE | RuntimeGlobals::MODULE_CACHE },
-      write: {
+      define: {
         RuntimeGlobals::ASYNC_MODULE
           | RuntimeGlobals::ASYNC_MODULE_EXPORT_SYMBOL
           | RuntimeGlobals::DEFERRED_MODULES_ASYNC_TRANSITIVE_DEPENDENCIES

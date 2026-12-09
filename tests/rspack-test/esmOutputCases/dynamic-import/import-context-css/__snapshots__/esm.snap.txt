@@ -78,7 +78,7 @@ module.exports = __rspack_async_context;
 
 module.exports = {
 
-  "./modules/a.js": function() { return __webpack_require__.e(/*! esm */ "a").then(__webpack_require__.bind(__webpack_require__, /*! ./modules/a.js */ "./modules/a.js")); }
+  "./modules/a.js": function() { return __webpack_require__.e(/*! esm */ "a").then(() => __webpack_require__(/*! ./modules/a.js */ "./modules/a.js")); }
 };
 
 
@@ -160,22 +160,12 @@ __webpack_require__.add = function registerModules(modules) { Object.assign(__we
 // webpack/runtime/get javascript chunk filename
 (() => {
 // This function allow to reference chunks
-__webpack_require__.u = (chunkId) => {
-  // return url for filenames not based on template
-
-  // return url for filenames based on template
-  return "" + chunkId + ".mjs"
-}
+__webpack_require__.u = (chunkId) => (chunkId + ".mjs")
 })();
 // webpack/runtime/get mini-css chunk filename
 (() => {
 // This function allow to reference chunks
-__webpack_require__.miniCssF = (chunkId) => {
-  // return url for filenames not based on template
-
-  // return url for filenames based on template
-  return "" + chunkId + ".css"
-}
+__webpack_require__.miniCssF = (chunkId) => (chunkId + ".css")
 })();
 // webpack/runtime/has_own_property
 (() => {
@@ -185,10 +175,7 @@ __webpack_require__.o = (obj, prop) => (Object.prototype.hasOwnProperty.call(obj
 (() => {
 // define __esModule on exports
 __webpack_require__.r = (exports) => {
-	if(typeof Symbol !== 'undefined' && Symbol.toStringTag) {
-		Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' });
-	}
-	Object.defineProperty(exports, '__esModule', { value: true });
+	Object.defineProperties(exports, { [Symbol.toStringTag]: { value: 'Module' }, __esModule: { value: true } });
 };
 })();
 // webpack/runtime/auto_public_path
@@ -200,15 +187,12 @@ if (typeof import.meta.url === "string") scriptUrl = import.meta.url
 // When supporting browsers where an automatic publicPath is not supported you must specify an output.publicPath manually via configuration",
 // or pass an empty string ("") and set the __webpack_public_path__ variable from your code to use your own logic.',
 if (!scriptUrl) throw new Error("Automatic publicPath is not supported in this browser");
-scriptUrl = scriptUrl.replace(/^blob:/, "").replace(/#.*$/, "").replace(/\?.*$/, "").replace(/\/[^\/]+$/, "/");
-
-__webpack_require__.p = scriptUrl;
-
+__webpack_require__.p = scriptUrl.replace(/^blob:|[?#].*$/g, "").replace(/\/[^/]+$/, "/");
 })();
 // webpack/runtime/css loading
 (() => {
 if (typeof document === "undefined") return;
-var createStylesheet = function (
+var extractCssCreateStylesheet = function (
 	chunkId, fullhref, oldTag, resolve, reject, fetchPriority
 ) {
 	var linkTag = document.createElement("link");
@@ -252,15 +236,21 @@ if (fetchPriority) {
           }
 	return linkTag;
 }
-var findStylesheet = function (href, fullhref) {
+var extractCssFindStylesheet = function (href, fullhref) {
+	// HMR re-adds tags as `fullhref?<timestamp>`. Strip only that last query: one in the
+	// filename or the public path identifies the stylesheet.
+	var matches = function (dataHref) {
+		if (dataHref === href || dataHref === fullhref) return true;
+		var query = dataHref.lastIndexOf('?');
+		if (query < 0) return false;
+		dataHref = dataHref.slice(0, query);
+		return dataHref === href || dataHref === fullhref;
+	};
 	var existingLinkTags = document.getElementsByTagName("link");
 	for (var i = 0; i < existingLinkTags.length; i++) {
 		var tag = existingLinkTags[i];
 		var dataHref = tag.getAttribute("data-href") || tag.getAttribute("href");
-		if (dataHref) {
-			dataHref = dataHref.split('?')[0]
-		}
-		if (tag.rel === "stylesheet" && (dataHref === href || dataHref === fullhref)) return tag;
+		if (tag.rel === "stylesheet" && dataHref && matches(dataHref)) return tag;
 	}
 
 	var existingStyleTags = document.getElementsByTagName("style");
@@ -271,12 +261,12 @@ var findStylesheet = function (href, fullhref) {
 	}
 }
 
-var loadStylesheet = function (chunkId, fetchPriority) {
+var extractCssLoadStylesheet = function (chunkId, fetchPriority) {
 	return new Promise(function (resolve, reject) {
 		var href = __webpack_require__.miniCssF(chunkId);
 		var fullhref = __webpack_require__.p + href;
-		if (findStylesheet(href, fullhref)) return resolve();
-		createStylesheet(chunkId, fullhref, null, resolve, reject, fetchPriority);
+		if (extractCssFindStylesheet(href, fullhref)) return resolve();
+		extractCssCreateStylesheet(chunkId, fullhref, null, resolve, reject, fetchPriority);
 	})
 }
 
@@ -294,7 +284,7 @@ __webpack_require__.f.miniCss = function (chunkId, promises, fetchPriority) {
 	if (installedCssChunks[chunkId]) promises.push(installedCssChunks[chunkId])
 	else if (installedCssChunks[chunkId] !== 0 && cssChunks[chunkId])
 		promises.push(
-			installedCssChunks[chunkId] = loadStylesheet(chunkId, fetchPriority).then(
+			installedCssChunks[chunkId] = extractCssLoadStylesheet(chunkId, fetchPriority).then(
 				function () {
 					installedCssChunks[chunkId] = 0;
 				},
@@ -312,26 +302,26 @@ __webpack_require__.f.miniCss = function (chunkId, promises, fetchPriority) {
 })();
 // webpack/runtime/esm_chunk_loading
 (() => {
-var installedChunks = {};
-var chunkMap = {
+var esmInstalledChunks = {};
+var esmChunkMap = {
 "a": function() { return import("./a.mjs"); }
 };
 __webpack_require__.f.j = function(chunkId, promises) {
-	var installedChunkData = installedChunks[chunkId];
+	var installedChunkData = esmInstalledChunks[chunkId];
 	if(installedChunkData === 0) return;
 	if(installedChunkData) {
 		promises.push(installedChunkData);
 		return;
 	}
-	var loadChunk = chunkMap[chunkId];
+	var loadChunk = esmChunkMap[chunkId];
 	if(!loadChunk) return;
 	var promise = loadChunk().then(function() {
-		installedChunks[chunkId] = 0;
+		esmInstalledChunks[chunkId] = 0;
 	}, function(error) {
-		delete installedChunks[chunkId];
+		delete esmInstalledChunks[chunkId];
 		throw error;
 	});
-	installedChunks[chunkId] = promise;
+	esmInstalledChunks[chunkId] = promise;
 	promises.push(promise);
 };
 

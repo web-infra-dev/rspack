@@ -1,20 +1,22 @@
+use itertools::Itertools;
 use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
   AsContextDependency, AwaitDependenciesInitFragment, BuildMetaDefaultObject, ChunkGraph,
-  ConditionalInitFragment, ConnectionState, Dependency, DependencyCategory,
-  DependencyCodeGeneration, DependencyCondition, DependencyConditionFn, DependencyId,
-  DependencyLocation, DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
-  ExportProvided, ExportsInfoArtifact, ExportsType, ExtendedReferencedExport, FactorizeInfo,
-  ForwardId, ImportAttributes, ImportPhase, InitFragmentExt, InitFragmentKey, InitFragmentStage,
-  LazyUntil, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier,
-  ProvidedExports, ResourceIdentifier, RuntimeCondition, RuntimeSpec, SideEffectsStateArtifact,
-  SourceType, TemplateContext, TemplateReplaceSource, TypeReexportPresenceMode, filter_runtime,
+  ConditionalInitFragment, ConnectionState, DefaultInteropInitFragment, Dependency,
+  DependencyCategory, DependencyCodeGeneration, DependencyCondition, DependencyConditionFn,
+  DependencyDiagnosticsContext, DependencyId, DependencyLocation, DependencyRange,
+  DependencyTemplate, DependencyTemplateType, DependencyType, ExportProvided, ExportsInfoArtifact,
+  ExportsType, ForwardId, ImportAttributes, ImportPhase, InitFragmentExt, InitFragmentKey,
+  InitFragmentStage, LazyUntil, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact,
+  ModuleIdentifier, ProvidedExports, ReferencedExport, ResourceIdentifier, RuntimeCondition,
+  RuntimeSpec, SideEffectsStateArtifact, SourceType, TemplateContext, TemplateReplaceSource,
+  TypeReexportPresenceMode, filter_runtime,
 };
 use rspack_error::{Diagnostic, Error, Severity};
-use swc_atoms::Atom;
+use rspack_hash::{RspackHash, RspackHasher};
 
-use super::create_resource_identifier_for_esm_dependency;
+use crate::Atom;
 
 // TODO: find a better way to implement this for performance
 // Align with https://github.com/webpack/webpack/blob/51f0f0aeac072f989f8d40247f6c23a1995c5c37/lib/dependencies/HarmonyImportDependency.js#L361-L365
@@ -25,9 +27,9 @@ pub mod import_emitted_runtime {
   use rspack_collections::{IdentifierDashMap, IdentifierMap};
   use rspack_core::{ModuleIdentifier, RuntimeCondition};
   #[cfg(allocative)]
-  use rspack_util::allocative;
+  use rspack_util::rspack_allocative;
 
-  #[cfg_attr(allocative, allocative::root)]
+  #[cfg_attr(allocative, rspack_allocative::root)]
   static IMPORT_EMITTED_MAP: OnceCell<IdentifierDashMap<IdentifierMap<RuntimeCondition>>> =
     OnceCell::new();
 
@@ -56,7 +58,7 @@ pub mod import_emitted_runtime {
 
 // ESMImportDependency is merged ESMImportSideEffectDependency.
 #[cacheable]
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct ESMImportSideEffectDependency {
   #[cacheable(with=AsPreset)]
   request: Atom,
@@ -68,8 +70,6 @@ pub struct ESMImportSideEffectDependency {
   attributes: Option<ImportAttributes>,
   resource_identifier: ResourceIdentifier,
   loc: Option<DependencyLocation>,
-  factorize_info: FactorizeInfo,
-  lazy_make: bool,
   star_export: bool,
 }
 
@@ -82,11 +82,10 @@ impl ESMImportSideEffectDependency {
     dependency_type: DependencyType,
     phase: ImportPhase,
     attributes: Option<ImportAttributes>,
+    resource_identifier: ResourceIdentifier,
     loc: Option<DependencyLocation>,
     star_export: bool,
   ) -> Self {
-    let resource_identifier =
-      create_resource_identifier_for_esm_dependency(&request, phase, attributes.as_ref());
     Self {
       id: DependencyId::new(),
       source_order,
@@ -97,14 +96,12 @@ impl ESMImportSideEffectDependency {
       attributes,
       resource_identifier,
       loc,
-      factorize_info: Default::default(),
-      lazy_make: false,
       star_export,
     }
   }
 
-  fn missing_module_active(&self) -> bool {
-    !self.lazy_make
+  fn missing_module_active(&self, module_graph: &ModuleGraph) -> bool {
+    !module_graph.is_lazy_dependency(&self.id)
   }
 }
 
@@ -144,7 +141,8 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
   }
 
   let target_module = module_graph.get_module_by_dependency_id(module_dependency.id());
-  if module_dependency.weak() {
+  let weak = module_dependency.weak() || module_graph.is_lazy_dependency(module_dependency.id());
+  if weak {
     // lazy
     if target_module.is_none() {
       return;
@@ -158,10 +156,9 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
     }
   }
 
-  let runtime_condition = if module_dependency.weak() {
+  let runtime_condition = if weak {
     RuntimeCondition::Boolean(false)
-  } else if let Some(connection) = module_graph.connection_by_dependency_id(module_dependency.id())
-  {
+  } else if let Some(connection) = connection {
     filter_runtime(*runtime, |r| {
       connection.is_target_active(
         module_graph,
@@ -184,7 +181,7 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
     phase,
     *runtime,
   );
-  let content: (String, String) = runtime_template.import_statement(
+  let (import_content, default_interop) = runtime_template.import_statement(
     *module,
     compilation,
     module_dependency.id(),
@@ -242,34 +239,49 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
   }
 
   let is_async_module = matches!(target_module, Some(target_module) if ModuleGraph::is_async(&compilation.async_modules_artifact, &target_module.identifier()));
+  init_fragments.push(Box::new(ConditionalInitFragment::new(
+    import_content,
+    InitFragmentStage::StageESMImports,
+    source_order,
+    InitFragmentKey::ESMImport(key),
+    None,
+    runtime_condition.clone(),
+  )));
   if is_async_module {
-    init_fragments.push(Box::new(ConditionalInitFragment::new(
-      content.0,
-      InitFragmentStage::StageESMImports,
-      source_order,
-      InitFragmentKey::ESMImport(key.clone()),
-      None,
-      runtime_condition.clone(),
-    )));
-    init_fragments.push(AwaitDependenciesInitFragment::new_single(import_var).boxed());
-    init_fragments.push(Box::new(ConditionalInitFragment::new(
-      content.1,
-      InitFragmentStage::StageAsyncESMImports,
-      source_order,
-      InitFragmentKey::ESMImport(format!("{key} compat")),
-      None,
-      runtime_condition,
-    )));
-  } else {
-    init_fragments.push(Box::new(ConditionalInitFragment::new(
-      format!("{}{}", content.0, content.1),
-      InitFragmentStage::StageESMImports,
-      source_order,
-      InitFragmentKey::ESMImport(key),
-      None,
-      runtime_condition,
-    )));
+    init_fragments.push(AwaitDependenciesInitFragment::new_single(import_var.clone()).boxed());
   }
+  if default_interop {
+    init_fragments.push(
+      DefaultInteropInitFragment::new(
+        import_var,
+        if is_async_module {
+          InitFragmentStage::StageAsyncESMImports
+        } else {
+          InitFragmentStage::StageESMImports
+        },
+        source_order,
+        runtime_condition,
+      )
+      .boxed(),
+    );
+  }
+}
+
+/// Lists up to ten exports in full. For longer lists, shows four names around the
+/// missing name's insertion point in alphabetical order and counts the rest.
+fn format_possible_exports(exports: &[Atom], missing: &Atom) -> String {
+  const FULL_LIST_LIMIT: usize = 10;
+  const WINDOW_SIZE: usize = 4;
+
+  if exports.len() <= FULL_LIST_LIMIT {
+    return exports.iter().join(", ");
+  }
+
+  let pos = exports.partition_point(|name| name < missing);
+  let omitted = exports.len() - WINDOW_SIZE;
+  let start = pos.saturating_sub(WINDOW_SIZE / 2).min(omitted);
+  let nearby = &exports[start..start + WINDOW_SIZE];
+  format!("{}, and {omitted} more", nearby.iter().format(", "))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -282,6 +294,7 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
   name: &Atom,
   is_reexport: bool,
   should_error: bool,
+  diagnostics_context: &DependencyDiagnosticsContext,
 ) -> Option<Diagnostic> {
   let imported_module = module_graph.get_module_by_dependency_id(module_dependency.id())?;
   if imported_module.first_error().is_some() {
@@ -297,7 +310,7 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
     module_graph,
     module_graph_cache,
     exports_info_artifact,
-    parent_module.build_meta().strict_esm_module,
+    parent_module.build_meta().strict_esm_module(),
   );
   let additional_msg = || {
     if is_reexport {
@@ -313,10 +326,10 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
       (Severity::Warning, "ESModulesLinkingWarning")
     };
     let mut error = if let Some(span) = module_dependency.range()
-      && let Some(source) = parent_module.source()
+      && let Some(source) = diagnostics_context.module_source(parent_module.as_ref())
     {
-      Error::from_string(
-        Some(source.source().into_string_lossy().into_owned()),
+      Error::from_shared_source(
+        Some(source),
         span.start as usize,
         span.end as usize,
         title.to_string(),
@@ -352,12 +365,7 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
       //   1. export { T } from "./types";
       //   2. import { T } from "./types"; export { T };
       // Check if the export is really a type export, if it is, then skip the error.
-      let type_reexports_presence = parent_module
-        .as_normal_module()
-        .and_then(|m| m.get_parser_options())
-        .and_then(|o| o.get_javascript())
-        .and_then(|o| o.type_reexports_presence)
-        .unwrap_or_default();
+      let type_reexports_presence = parent_module.build_info().type_reexports_presence;
       // ref: https://github.com/evanw/esbuild/blob/f4159a7b823cd5fe2217da2c30e8873d2f319667/internal/linker/linker.go#L3129-L3131
       if !matches!(
         type_reexports_presence,
@@ -389,28 +397,35 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
           return None;
         }
       }
-      let mut pos = 0;
+      let mut rest = ids;
+      let mut is_fake_namespace = false;
       let mut maybe_exports_info =
         Some(exports_info_artifact.get_exports_info_data(&imported_module_identifier));
-      while pos < ids.len()
+      while let Some((id, tail)) = rest.split_first()
         && let Some(exports_info) = &maybe_exports_info
       {
-        let id = &ids[pos];
-        pos += 1;
+        rest = tail;
+        if is_fake_namespace && id == "default" {
+          is_fake_namespace = false;
+          continue;
+        }
         let export_info = exports_info.get_read_only_export_info(id);
         if matches!(export_info.provided(), Some(ExportProvided::NotProvided)) {
-          let provided_exports = exports_info.get_provided_exports();
+          let mut provided_exports = exports_info.get_provided_exports();
+          if is_fake_namespace
+            && let ProvidedExports::ProvidedNames(names) = &mut provided_exports
+            && !names.iter().any(|name| name == "default")
+          {
+            names.push("default".into());
+            names.sort_unstable();
+          }
           let more_info = if let ProvidedExports::ProvidedNames(exports) = &provided_exports {
             if exports.is_empty() {
               " (module has no exports)".to_string()
             } else {
               format!(
                 " (possible exports: {})",
-                exports
-                  .iter()
-                  .map(|e| e.as_str())
-                  .collect::<Vec<_>>()
-                  .join(", ")
+                format_possible_exports(exports, id)
               )
             }
           } else {
@@ -418,9 +433,8 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
           };
           let msg = format!(
             "export {} {} was not found in '{}'{more_info}",
-            ids
+            ids[..ids.len() - tail.len()]
               .iter()
-              .take(pos)
               .map(|id| format!("'{id}'"))
               .collect::<Vec<_>>()
               .join("."),
@@ -433,6 +447,7 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
           maybe_exports_info = None;
           continue;
         };
+        is_fake_namespace = export_info.default_points_to_self();
         maybe_exports_info = Some(nested_exports_info.as_data(exports_info_artifact));
       }
       let msg = format!(
@@ -468,7 +483,7 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
       if !ids.is_empty()
         && ids[0] != "default"
         && matches!(
-          imported_module.build_meta().default_object,
+          imported_module.build_meta().default_object(),
           BuildMetaDefaultObject::RedirectWarn
         )
         // Ignore the JSON named exports warning: this doesn't follow the standards
@@ -571,10 +586,7 @@ impl Dependency for ESMImportSideEffectDependency {
     module_chain: &mut IdentifierSet,
     connection_state_cache: &mut IdentifierMap<ConnectionState>,
   ) -> ConnectionState {
-    if let Some(module) = module_graph
-      .module_identifier_by_dependency_id(&self.id)
-      .and_then(|module_identifier| module_graph.module_by_identifier(module_identifier))
-    {
+    if let Some(module) = module_graph.get_module_by_dependency_id(&self.id) {
       module.get_side_effects_connection_state(
         module_graph,
         module_graph_cache,
@@ -583,7 +595,7 @@ impl Dependency for ESMImportSideEffectDependency {
         connection_state_cache,
       )
     } else {
-      ConnectionState::Active(self.missing_module_active())
+      ConnectionState::Active(self.missing_module_active(module_graph))
     }
   }
 
@@ -597,7 +609,7 @@ impl Dependency for ESMImportSideEffectDependency {
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _exports_info_artifact: &ExportsInfoArtifact,
     _runtime: Option<&RuntimeSpec>,
-  ) -> Vec<ExtendedReferencedExport> {
+  ) -> Vec<ReferencedExport> {
     vec![]
   }
 
@@ -609,24 +621,12 @@ impl Dependency for ESMImportSideEffectDependency {
     ForwardId::Empty
   }
 
-  fn lazy(&self) -> Option<LazyUntil> {
-    self.lazy_make.then(|| {
-      if self.star_export {
-        LazyUntil::Fallback
-      } else {
-        LazyUntil::NoUntil
-      }
+  fn lazy_until(&self) -> Option<LazyUntil> {
+    (self.dependency_type == DependencyType::EsmExportImport).then_some(if self.star_export {
+      LazyUntil::Fallback
+    } else {
+      LazyUntil::NoUntil
     })
-  }
-
-  fn set_lazy(&mut self) {
-    self.lazy_make = true;
-  }
-
-  fn unset_lazy(&mut self) -> bool {
-    let changed = self.lazy_make;
-    self.lazy_make = false;
-    changed
   }
 }
 
@@ -644,14 +644,6 @@ impl ModuleDependency for ESMImportSideEffectDependency {
     Some(DependencyCondition::new(
       ESMImportSideEffectDependencyCondition,
     ))
-  }
-
-  fn factorize_info(&self) -> &FactorizeInfo {
-    &self.factorize_info
-  }
-
-  fn factorize_info_mut(&mut self) -> &mut FactorizeInfo {
-    &mut self.factorize_info
   }
 }
 
@@ -682,17 +674,26 @@ impl DependencyConditionFn for ESMImportSideEffectDependencyCondition {
         &mut IdentifierMap::default(),
       )
     } else {
-      let dependency = module_graph.dependency_by_id(&conn.dependency_id);
-      let dependency = dependency
-        .downcast_ref::<ESMImportSideEffectDependency>()
-        .expect("should be ESMImportSideEffectDependency");
-      ConnectionState::Active(dependency.missing_module_active())
+      ConnectionState::Active(!module_graph.is_lazy_dependency(&conn.dependency_id))
     }
   }
 }
 
 #[cacheable_dyn]
 impl DependencyCodeGeneration for ESMImportSideEffectDependency {
+  fn update_hash(
+    &self,
+    hasher: &mut RspackHasher,
+    compilation: &rspack_core::Compilation,
+    _runtime: Option<&RuntimeSpec>,
+  ) {
+    // A deferred target emits nothing; a missing target emits an error.
+    compilation
+      .get_module_graph()
+      .is_lazy_dependency(&self.id)
+      .hash(hasher);
+  }
+
   fn dependency_template(&self) -> Option<DependencyTemplateType> {
     Some(ESMImportSideEffectDependencyTemplate::template_type())
   }
@@ -728,7 +729,7 @@ impl DependencyTemplate for ESMImportSideEffectDependencyTemplate {
 
     let module = module_graph.get_module_by_dependency_id(&dep.id);
 
-    if module.is_none() && !dep.missing_module_active() {
+    if module.is_none() && !dep.missing_module_active(module_graph) {
       return;
     }
 

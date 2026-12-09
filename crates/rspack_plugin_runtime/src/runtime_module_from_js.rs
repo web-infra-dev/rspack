@@ -4,8 +4,9 @@ use derive_more::Debug;
 use futures::future::BoxFuture;
 use rspack_cacheable::with::Unsupported;
 use rspack_core::{
-  RuntimeModule, RuntimeModuleGenerateContext, RuntimeModuleStage, RuntimeTemplate,
-  impl_runtime_module,
+  Compilation, RuntimeModule, RuntimeModuleGenerateContext, RuntimeModuleStage,
+  impl_runtime_module, rspack_sources::BoxSource, runtime_mode::RuntimeMode,
+  runtime_module_get_generated_code,
 };
 
 type GenerateFn = Arc<dyn Fn() -> BoxFuture<'static, rspack_error::Result<String>> + Send + Sync>;
@@ -22,33 +23,26 @@ pub struct RuntimeModuleFromJs {
   pub stage: RuntimeModuleStage,
 }
 
-impl RuntimeModuleFromJs {
-  pub fn new(
-    runtime_template: &RuntimeTemplate,
-    name: &str,
-    generator: GenerateFn,
-    full_hash: bool,
-    dependent_hash: bool,
-    isolate: bool,
-    stage: RuntimeModuleStage,
-  ) -> Self {
-    Self::with_name(
-      runtime_template,
-      name,
-      generator,
-      full_hash,
-      dependent_hash,
-      isolate,
-      stage,
-    )
-  }
-}
-
 #[async_trait::async_trait]
 impl RuntimeModule for RuntimeModuleFromJs {
+  fn runtime_module_variables() -> &'static [&'static str] {
+    &[]
+  }
+
   async fn generate(&self, _: &RuntimeModuleGenerateContext<'_>) -> rspack_error::Result<String> {
     let res = (self.generator)().await?;
     Ok(res)
+  }
+
+  fn generated_source_for_bridge<'a>(
+    &'a self,
+    compilation: &'a Compilation,
+  ) -> Option<BoxFuture<'a, rspack_error::Result<BoxSource>>> {
+    Some(runtime_module_get_generated_code(
+      self,
+      &self.common,
+      compilation,
+    ))
   }
 
   fn full_hash(&self) -> bool {
@@ -59,7 +53,7 @@ impl RuntimeModule for RuntimeModuleFromJs {
     self.dependent_hash
   }
 
-  fn should_isolate(&self) -> bool {
+  fn should_isolate(&self, _runtime_mode: RuntimeMode) -> bool {
     self.isolate
   }
 

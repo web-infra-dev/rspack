@@ -1,8 +1,9 @@
 use rspack_cacheable::cacheable;
 use rspack_core::{
-  Dependency, DependencyCodeGeneration, DependencyTemplate, DependencyTemplateType, DependencyType,
-  ImportAttributes, InitFragment, InitFragmentExt, InitFragmentKey, InitFragmentStage,
-  ModuleDependency, RuntimeCondition, TemplateContext, TemplateReplaceSource,
+  DefaultInteropInitFragment, Dependency, DependencyCodeGeneration, DependencyTemplate,
+  DependencyTemplateType, DependencyType, ImportAttributes, InitFragment, InitFragmentExt,
+  InitFragmentKey, InitFragmentStage, ModuleDependency, RuntimeCondition, TemplateContext,
+  TemplateReplaceSource,
 };
 use rspack_plugin_javascript::dependency::{
   ESMImportSideEffectDependency, ESMImportSideEffectDependencyTemplate,
@@ -94,11 +95,26 @@ fn hoist_new_esm_import_fragments(
       continue;
     }
     let key = fragment.key().clone();
+    if let InitFragmentKey::ESMDefaultInterop(_) = &key {
+      let cloned: Box<dyn InitFragment> = fragment.clone();
+      if let Ok(default_interop) = cloned.into_any().downcast::<DefaultInteropInitFragment>() {
+        overrides.push(
+          DefaultInteropInitFragment::new(
+            default_interop.import_var().to_string(),
+            InitFragmentStage::StageESMImports,
+            -1,
+            RuntimeCondition::Boolean(true),
+          )
+          .boxed(),
+        );
+      }
+      continue;
+    }
     let InitFragmentKey::ESMImport(_) = &key else {
       continue;
     };
 
-    let cloned: Box<dyn InitFragment<_>> = fragment.clone();
+    let cloned: Box<dyn InitFragment> = fragment.clone();
     let Ok(conditional_fragment) = cloned
       .into_any()
       .downcast::<rspack_core::ConditionalInitFragment>()
@@ -116,6 +132,11 @@ fn hoist_new_esm_import_fragments(
       conditional_fragment.content().to_string()
     };
 
+    // Position -1: after the hoisted mock placeholders (-2) so the importActual
+    // subgraph is evaluated with mocks already registered, but before normal
+    // imports (source_order >= 1) so mock factories that spread an importActual
+    // binding observe an initialized value. See the ordering contract in
+    // `mock_method_dependency.rs`.
     let override_fragment = rspack_core::ConditionalInitFragment::new(
       content,
       InitFragmentStage::StageESMImports,

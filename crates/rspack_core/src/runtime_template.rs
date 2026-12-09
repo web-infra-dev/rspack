@@ -1,6 +1,5 @@
 use std::{
   borrow::Cow,
-  collections::HashMap,
   fmt::{Debug, Write},
   sync::{Arc, LazyLock, Mutex},
 };
@@ -8,26 +7,25 @@ use std::{
 use cow_utils::CowUtils;
 use heck::ToSnakeCase;
 use itertools::Itertools;
-use regex::{Captures, Regex};
+use memchr::memmem;
 use rspack_collections::{Identifier, IdentifierSet};
 use rspack_dojang::{Context, Dojang, FunctionContainer, Operand};
 use rspack_error::{Error, Result, ToStringResultToRspackResultExt, error};
-use rspack_util::{fx_hash::FxIndexSet, json_stringify};
+use rspack_intern::Atom;
+use rspack_util::{fx_hash::FxIndexSet, json_stringify, placeholder::PlaceholderFinder};
 use rustc_hash::{FxHashMap, FxHashSet as HashSet};
 use serde_json::{Value, json};
-use swc_core::atoms::Atom;
 
 use crate::{
   AsyncDependenciesBlockIdentifier, ChunkGraph, Compilation, CompilerOptions, DependenciesBlock,
-  DependencyId, DependencyType, ExportsArgument, ExportsInfoArtifact, ExportsType,
-  FakeNamespaceObjectMode, GenerateContext, ImportPhase, InitFragment, InitFragmentExt,
-  InitFragmentKey, InitFragmentStage, Module, ModuleArgument, ModuleGraph,
-  ModuleGraphCacheArtifact, ModuleId, ModuleIdentifier, NormalInitFragment, PathInfo,
-  RuntimeCondition, RuntimeGlobals, RuntimeSpec, UsedName, compile_boolean_matcher_from_lists,
-  contextify, property_access,
+  DependencyId, DependencyType, Environment, ExportsArgument, ExportsInfoArtifact, ExportsType,
+  FakeNamespaceObjectMode, ImportPhase, InitFragment, InitFragmentExt, InitFragmentKey,
+  InitFragmentStage, Module, ModuleArgument, ModuleGraph, ModuleGraphCacheArtifact, ModuleId,
+  ModuleIdentifier, NormalInitFragment, PathInfo, RuntimeCondition, RuntimeGlobals, RuntimeSpec,
+  UsedName, compile_boolean_matcher_from_lists, contextify, property_access,
   runtime_globals::{
-    RuntimeVariable, rspack_runtime_variable_name, runtime_globals_to_string,
-    runtime_variable_name, runtime_variable_to_string,
+    RuntimeVariable, rspack_export_runtime_variable_name, rspack_runtime_variable_name,
+    runtime_globals_to_string, runtime_variable_name,
   },
   runtime_mode::RuntimeMode,
   to_comment, to_normal_comment,
@@ -35,49 +33,151 @@ use crate::{
 
 pub struct RuntimeTemplate {
   compiler_options: Arc<CompilerOptions>,
-  runtime_mode: RuntimeMode,
-  runtime_globals: Arc<RuntimeGlobalsRenderMap>,
-  module_runtime_globals: Arc<RuntimeGlobalsRenderMap>,
-  dojang: Option<Dojang>,
+  render_mode: RuntimeTemplateRenderMode,
+  dojang: Arc<Dojang>,
 }
 
-static RUNTIME_GLOBALS_PATTERN: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r"\$\$RUNTIME_GLOBAL_(.*?)\$\$").expect("failed to create regex"));
+static RUNTIME_GLOBALS_PLACEHOLDER: LazyLock<PlaceholderFinder> =
+  LazyLock::new(|| PlaceholderFinder::new("$$RUNTIME_GLOBAL_"));
 
 static WEBPACK_RUNTIME_GLOBALS: LazyLock<Arc<RuntimeGlobalsRenderMap>> = LazyLock::new(|| {
   Arc::new(runtime_globals_to_render_map(
-    RuntimeGlobalRenderMode::Webpack,
+    RuntimeGlobalsRenderMode::Webpack,
   ))
 });
 
-static RSPACK_MODULE_RUNTIME_GLOBALS: LazyLock<Arc<RuntimeGlobalsRenderMap>> =
+static RSPACK_CONTEXT_RUNTIME_GLOBALS: LazyLock<Arc<RuntimeGlobalsRenderMap>> =
   LazyLock::new(|| {
     Arc::new(runtime_globals_to_render_map(
-      RuntimeGlobalRenderMode::RspackModule,
+      RuntimeGlobalsRenderMode::RspackContext,
     ))
   });
 
-static RSPACK_RUNTIME_GLOBALS: LazyLock<Arc<RuntimeGlobalsRenderMap>> = LazyLock::new(|| {
-  Arc::new(runtime_globals_to_render_map(
-    RuntimeGlobalRenderMode::RspackRuntimeModule,
-  ))
-});
+static RSPACK_LEXICAL_RUNTIME_GLOBALS: LazyLock<Arc<RuntimeGlobalsRenderMap>> =
+  LazyLock::new(|| {
+    Arc::new(runtime_globals_to_render_map(
+      RuntimeGlobalsRenderMode::RspackLexical,
+    ))
+  });
 
+static RSPACK_EXPORT_RUNTIME_GLOBALS: LazyLock<Arc<RuntimeGlobalsRenderMap>> =
+  LazyLock::new(|| {
+    Arc::new(runtime_globals_to_render_map(
+      RuntimeGlobalsRenderMode::RspackExport,
+    ))
+  });
+
+/// Controls how a single runtime global is rendered into its final JavaScript identifier.
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
-pub enum RuntimeGlobalRenderMode {
+pub enum RuntimeGlobalsRenderMode {
+  /// Renders webpack-compatible identifiers such as `__webpack_require__.d`.
   #[default]
   Webpack,
-  RspackModule,
-  RspackRuntimeModule,
+  /// Renders runtime globals as properties on `__rspack_context`.
+  RspackContext,
+  /// Renders runtime globals as lexical variables such as `definePropertyGetters`.
+  RspackLexical,
+  /// Renders runtime globals as exported lexical variables such as
+  /// `definePropertyGetters`.
+  RspackExport,
+}
+
+impl RuntimeGlobalsRenderMode {
+  /// Returns whether runtime globals use webpack-compatible identifiers.
+  pub fn is_legacy(self) -> bool {
+    matches!(self, Self::Webpack)
+  }
+
+  fn uses_lexical_bindings(self) -> bool {
+    matches!(self, Self::RspackLexical | Self::RspackExport)
+  }
+
+  fn render_runtime_variable(self, runtime_variable: &RuntimeVariable) -> &'static str {
+    match self {
+      Self::Webpack => runtime_variable_name(runtime_variable),
+      Self::RspackContext | Self::RspackLexical => rspack_runtime_variable_name(runtime_variable),
+      Self::RspackExport => rspack_export_runtime_variable_name(runtime_variable),
+    }
+  }
+}
+
+/// Selects the runtime-global representation used by each code-template scenario.
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
+pub enum RuntimeTemplateRenderMode {
+  /// Uses webpack-compatible runtime globals in every code-template scenario.
+  #[default]
+  Webpack,
+  /// Uses context references in modules and chunks, and lexical bindings in runtime modules.
+  Rspack,
+  /// Uses exported lexical bindings in modules, runtime modules, and chunks.
+  RspackExport,
+}
+
+impl RuntimeTemplateRenderMode {
+  fn from_options(compiler_options: &CompilerOptions) -> Self {
+    match compiler_options.experiments.runtime_mode {
+      RuntimeMode::Webpack => Self::Webpack,
+      RuntimeMode::Rspack
+        if compiler_options.output.module
+          && compiler_options
+            .output
+            .enabled_library_types
+            .as_ref()
+            .is_some_and(|types| types.iter().any(|ty| ty == "modern-module")) =>
+      {
+        Self::RspackExport
+      }
+      RuntimeMode::Rspack => Self::Rspack,
+    }
+  }
+
+  fn for_module_execution(compiler_options: &CompilerOptions) -> Self {
+    match compiler_options.experiments.runtime_mode {
+      RuntimeMode::Webpack => Self::Webpack,
+      RuntimeMode::Rspack => Self::Rspack,
+    }
+  }
+
+  /// Returns whether all runtime globals use webpack-compatible identifiers.
+  pub fn is_legacy(self) -> bool {
+    matches!(self, Self::Webpack)
+  }
+
+  /// Returns the runtime-global render mode for ordinary module code generation.
+  pub fn module_render_mode(self) -> RuntimeGlobalsRenderMode {
+    match self {
+      Self::Webpack => RuntimeGlobalsRenderMode::Webpack,
+      Self::Rspack => RuntimeGlobalsRenderMode::RspackContext,
+      Self::RspackExport => RuntimeGlobalsRenderMode::RspackExport,
+    }
+  }
+
+  /// Returns the runtime-global render mode used to generate runtime modules.
+  pub fn runtime_module_render_mode(self) -> RuntimeGlobalsRenderMode {
+    match self {
+      Self::Webpack => RuntimeGlobalsRenderMode::Webpack,
+      Self::Rspack => RuntimeGlobalsRenderMode::RspackLexical,
+      Self::RspackExport => RuntimeGlobalsRenderMode::RspackExport,
+    }
+  }
+
+  /// Returns the runtime-global render mode used while assembling final chunks.
+  pub fn chunk_render_mode(self) -> RuntimeGlobalsRenderMode {
+    match self {
+      Self::Webpack => RuntimeGlobalsRenderMode::Webpack,
+      Self::Rspack => RuntimeGlobalsRenderMode::RspackContext,
+      Self::RspackExport => RuntimeGlobalsRenderMode::RspackExport,
+    }
+  }
 }
 
 #[derive(Debug)]
 struct RuntimeGlobalsRenderMap {
-  runtime_values: FxHashMap<RuntimeGlobals, String>,
+  runtime_values: FxHashMap<RuntimeGlobals, Arc<str>>,
 }
 
 impl RuntimeGlobalsRenderMap {
-  fn render(&self, runtime_globals: &RuntimeGlobals) -> String {
+  fn render(&self, runtime_globals: &RuntimeGlobals) -> Arc<str> {
     self
       .runtime_values
       .get(runtime_globals)
@@ -85,7 +185,7 @@ impl RuntimeGlobalsRenderMap {
       .clone()
   }
 
-  fn render_template_placeholder(&self, name: &str) -> String {
+  fn render_template_placeholder(&self, name: &str) -> Arc<str> {
     let runtime_globals =
       RuntimeGlobals::from_name(name).expect("runtime global name should be known");
     self.render(&runtime_globals)
@@ -96,10 +196,26 @@ fn replace_runtime_globals<'a>(
   template: &'a str,
   runtime_globals: &RuntimeGlobalsRenderMap,
 ) -> Cow<'a, str> {
-  RUNTIME_GLOBALS_PATTERN.replace_all(template, |caps: &Captures| {
-    let name = caps.get(1).expect("name should be a string").as_str();
-    runtime_globals.render_template_placeholder(name)
-  })
+  let mut matches = RUNTIME_GLOBALS_PLACEHOLDER
+    .find_all(template, |rest| {
+      let end = memmem::find(rest.as_bytes(), b"$$")?;
+      let name = &rest[..end];
+      (!name.contains('\n')).then_some((end + 2, name))
+    })
+    .peekable();
+  if matches.peek().is_none() {
+    return Cow::Borrowed(template);
+  }
+
+  let mut result = String::with_capacity(template.len());
+  let mut end = 0;
+  for (range, name) in matches {
+    result.push_str(&template[end..range.start]);
+    result.push_str(&runtime_globals.render_template_placeholder(name));
+    end = range.end;
+  }
+  result.push_str(&template[end..]);
+  Cow::Owned(result)
 }
 
 impl Debug for RuntimeTemplate {
@@ -110,10 +226,48 @@ impl Debug for RuntimeTemplate {
 
 impl RuntimeTemplate {
   pub fn new(compiler_options: Arc<CompilerOptions>) -> Self {
-    let runtime_mode = compiler_options.experiments.runtime_mode;
-    let runtime_globals = get_runtime_globals_render_map(runtime_mode.runtime_render_mode());
-    let module_runtime_globals = get_runtime_globals_render_map(runtime_mode.module_render_mode());
+    let render_mode = RuntimeTemplateRenderMode::from_options(&compiler_options);
+    Self::with_render_mode(compiler_options, render_mode)
+  }
+
+  pub(crate) fn for_module_execution(compiler_options: Arc<CompilerOptions>) -> Self {
+    let render_mode = RuntimeTemplateRenderMode::for_module_execution(&compiler_options);
+    Self::with_render_mode(compiler_options, render_mode)
+  }
+
+  fn with_render_mode(
+    compiler_options: Arc<CompilerOptions>,
+    render_mode: RuntimeTemplateRenderMode,
+  ) -> Self {
+    let runtime_globals_render_mode = render_mode.runtime_module_render_mode();
+    let runtime_globals = get_runtime_globals_render_map(runtime_globals_render_mode);
     let mut dojang = Dojang::new();
+    register_runtime_module_declaration_functions(&mut dojang);
+
+    let environment = compiler_options.output.environment;
+    dojang.functions.insert(
+      "supports".into(),
+      FunctionContainer::F1(Box::new(move |feature| {
+        dojang_supports(feature, &environment)
+      })),
+    );
+
+    let runtime_mode = compiler_options.experiments.runtime_mode.to_string();
+    dojang.functions.insert(
+      "runtimeMode".into(),
+      FunctionContainer::F0(Box::new(move || {
+        Operand::Value(Value::String(runtime_mode.clone()))
+      })),
+    );
+
+    dojang.functions.insert(
+      "usesLexicalRuntimeGlobals".into(),
+      FunctionContainer::F0(Box::new(move || {
+        Operand::Value(Value::Bool(
+          runtime_globals_render_mode.uses_lexical_bindings(),
+        ))
+      })),
+    );
 
     let runtime_globals_cloned = runtime_globals.clone();
     let compiler_options_cloned = compiler_options.clone();
@@ -174,18 +328,37 @@ impl RuntimeTemplate {
       })),
     );
 
+    let runtime_globals_cloned = runtime_globals.clone();
+    dojang.functions.insert(
+      "define".into(),
+      FunctionContainer::F1(Box::new(move |runtime_global: Operand| {
+        dojang_define(
+          runtime_global,
+          &runtime_globals_cloned,
+          runtime_globals_render_mode,
+        )
+      })),
+    );
+
+    let runtime_globals_cloned = runtime_globals;
+    dojang.functions.insert(
+      "weak".into(),
+      FunctionContainer::F1(Box::new(move |runtime_global: Operand| {
+        dojang_weak(runtime_global, &runtime_globals_cloned)
+      })),
+    );
+
     Self {
       compiler_options,
-      runtime_mode,
-      runtime_globals,
-      module_runtime_globals,
-      dojang: Some(dojang),
+      render_mode,
+      dojang: Arc::new(dojang),
     }
   }
 
   pub fn add_templates(&mut self, templates: Vec<(String, String)>) {
     for (key, template) in templates {
-      let dojang = self.dojang.as_mut().expect("dojang should be initialized");
+      let dojang = Arc::get_mut(&mut self.dojang)
+        .expect("runtime templates cannot be added while a code template is alive");
       if !dojang.templates.contains_key(&key) {
         dojang
           .add_with_option(key.clone(), template)
@@ -194,8 +367,9 @@ impl RuntimeTemplate {
     }
   }
 
-  pub fn runtime_module_prefix(&self) -> &'static str {
-    "webpack/runtime/"
+  /// Returns the render-mode combination selected for this compilation.
+  pub fn render_mode(&self) -> RuntimeTemplateRenderMode {
+    self.render_mode
   }
 
   pub fn create_runtime_module_identifier(&self, name: &str) -> Identifier {
@@ -204,93 +378,85 @@ impl RuntimeTemplate {
     } else {
       name
     };
-    Identifier::from(format!(
-      "{}{}",
-      self.runtime_module_prefix(),
-      module_name.to_snake_case()
-    ))
+    self.create_custom_runtime_module_identifier(&module_name.to_snake_case())
   }
 
   pub fn create_custom_runtime_module_identifier(&self, custom: &str) -> Identifier {
-    Identifier::from(format!("{}{custom}", self.runtime_module_prefix()))
+    let prefix = if self.render_mode.is_legacy() {
+      "webpack/runtime/"
+    } else {
+      "rspack/runtime/"
+    };
+    Identifier::from(format!("{prefix}{custom}"))
   }
 
+  /// Creates the template used to render runtime globals referenced by ordinary modules.
   pub fn create_module_code_template(&self) -> ModuleCodeTemplate {
     ModuleCodeTemplate::new(
       self.compiler_options.clone(),
-      self.module_runtime_globals.clone(),
+      self.render_mode.module_render_mode(),
     )
   }
 
-  pub fn create_runtime_code_template<'a>(&'a self) -> RuntimeCodeTemplate<'a> {
+  /// Creates the template used by `RuntimeModule::generate` in every generation phase.
+  pub fn create_runtime_module_code_template(&self) -> RuntimeCodeTemplate {
     RuntimeCodeTemplate::new(
       self.compiler_options.clone(),
-      self.runtime_globals.clone(),
-      self.dojang.as_ref().expect("dojang should be initialized"),
-      self.runtime_mode.uses_runtime_context(),
-      self.runtime_mode == RuntimeMode::Rspack,
+      self.render_mode.runtime_module_render_mode(),
+      Some(self.dojang.clone()),
     )
   }
 
-  pub fn create_runtime_module_code_template<'a>(&'a self) -> RuntimeCodeTemplate<'a> {
+  /// Creates the template used to render runtime globals while assembling a chunk.
+  pub fn create_chunk_code_template(&self) -> RuntimeCodeTemplate {
     RuntimeCodeTemplate::new(
       self.compiler_options.clone(),
-      self.module_runtime_globals.clone(),
-      self.dojang.as_ref().expect("dojang should be initialized"),
-      self.runtime_mode.uses_runtime_context(),
-      self.runtime_mode == RuntimeMode::Rspack,
+      self.render_mode.chunk_render_mode(),
+      None,
     )
-  }
-
-  pub fn create_chunk_code_template(&self) -> ChunkCodeTemplate {
-    ChunkCodeTemplate::new(
-      self.compiler_options.clone(),
-      self.module_runtime_globals.clone(),
-      self.runtime_mode.uses_runtime_context(),
-      self.runtime_mode == RuntimeMode::Rspack,
-    )
-  }
-}
-
-impl RuntimeMode {
-  fn module_render_mode(self) -> RuntimeGlobalRenderMode {
-    match self {
-      RuntimeMode::Webpack => RuntimeGlobalRenderMode::Webpack,
-      RuntimeMode::Rspack => RuntimeGlobalRenderMode::RspackModule,
-    }
-  }
-
-  fn runtime_render_mode(self) -> RuntimeGlobalRenderMode {
-    match self {
-      RuntimeMode::Webpack => RuntimeGlobalRenderMode::Webpack,
-      RuntimeMode::Rspack => RuntimeGlobalRenderMode::RspackRuntimeModule,
-    }
   }
 }
 
 fn get_runtime_globals_render_map(
-  render_mode: RuntimeGlobalRenderMode,
+  render_mode: RuntimeGlobalsRenderMode,
 ) -> Arc<RuntimeGlobalsRenderMap> {
   match render_mode {
-    RuntimeGlobalRenderMode::Webpack => WEBPACK_RUNTIME_GLOBALS.clone(),
-    RuntimeGlobalRenderMode::RspackModule => RSPACK_MODULE_RUNTIME_GLOBALS.clone(),
-    RuntimeGlobalRenderMode::RspackRuntimeModule => RSPACK_RUNTIME_GLOBALS.clone(),
+    RuntimeGlobalsRenderMode::Webpack => WEBPACK_RUNTIME_GLOBALS.clone(),
+    RuntimeGlobalsRenderMode::RspackContext => RSPACK_CONTEXT_RUNTIME_GLOBALS.clone(),
+    RuntimeGlobalsRenderMode::RspackLexical => RSPACK_LEXICAL_RUNTIME_GLOBALS.clone(),
+    RuntimeGlobalsRenderMode::RspackExport => RSPACK_EXPORT_RUNTIME_GLOBALS.clone(),
   }
 }
 
-fn runtime_globals_to_render_map(render_mode: RuntimeGlobalRenderMode) -> RuntimeGlobalsRenderMap {
+fn hmr_runtime_state_prefix(
+  render_mode: RuntimeGlobalsRenderMode,
+  runtime_globals: &RuntimeGlobalsRenderMap,
+) -> String {
+  match render_mode {
+    RuntimeGlobalsRenderMode::RspackLexical => RuntimeGlobals::HMR_RUNTIME_STATE_PREFIX
+      .property_name()
+      .expect("hmr runtime state prefix should have property name")
+      .to_string(),
+    RuntimeGlobalsRenderMode::RspackExport => "__rspack_hmr_s".to_string(),
+    RuntimeGlobalsRenderMode::Webpack | RuntimeGlobalsRenderMode::RspackContext => runtime_globals
+      .render(&RuntimeGlobals::HMR_RUNTIME_STATE_PREFIX)
+      .to_string(),
+  }
+}
+
+fn runtime_globals_to_render_map(render_mode: RuntimeGlobalsRenderMode) -> RuntimeGlobalsRenderMap {
   let mut runtime_values = FxHashMap::default();
 
   for (_, runtime_globals) in RuntimeGlobals::all().iter_names() {
     let rendered = match render_mode {
-      RuntimeGlobalRenderMode::Webpack => {
+      RuntimeGlobalsRenderMode::Webpack => {
         if runtime_globals == RuntimeGlobals::REQUIRE_SCOPE {
           runtime_variable_name(&RuntimeVariable::Require).to_string()
         } else {
           runtime_globals_to_string(&runtime_globals)
         }
       }
-      RuntimeGlobalRenderMode::RspackModule => {
+      RuntimeGlobalsRenderMode::RspackContext => {
         if runtime_globals == RuntimeGlobals::REQUIRE_SCOPE {
           runtime_variable_name(&RuntimeVariable::Context).to_string()
         } else if runtime_globals == RuntimeGlobals::REQUIRE {
@@ -311,13 +477,11 @@ fn runtime_globals_to_render_map(render_mode: RuntimeGlobalRenderMode) -> Runtim
           runtime_globals_to_string(&runtime_globals)
         }
       }
-      RuntimeGlobalRenderMode::RspackRuntimeModule => {
+      RuntimeGlobalsRenderMode::RspackLexical => {
         if runtime_globals == RuntimeGlobals::REQUIRE_SCOPE {
           runtime_variable_name(&RuntimeVariable::Context).to_string()
         } else if runtime_globals == RuntimeGlobals::REQUIRE {
           rspack_runtime_variable_name(&RuntimeVariable::Require).to_string()
-        } else if runtime_globals == RuntimeGlobals::MODULE_FACTORIES {
-          rspack_runtime_variable_name(&RuntimeVariable::Modules).to_string()
         } else if runtime_globals == RuntimeGlobals::EXPORTS {
           rspack_runtime_variable_name(&RuntimeVariable::Exports).to_string()
         } else if runtime_globals == RuntimeGlobals::MODULE {
@@ -331,9 +495,27 @@ fn runtime_globals_to_render_map(render_mode: RuntimeGlobalRenderMode) -> Runtim
           runtime_globals_to_string(&runtime_globals)
         }
       }
+      RuntimeGlobalsRenderMode::RspackExport => {
+        if runtime_globals == RuntimeGlobals::REQUIRE_SCOPE
+          || runtime_globals == RuntimeGlobals::REQUIRE
+        {
+          rspack_export_runtime_variable_name(&RuntimeVariable::Require).to_string()
+        } else if runtime_globals == RuntimeGlobals::EXPORTS {
+          rspack_export_runtime_variable_name(&RuntimeVariable::Exports).to_string()
+        } else if runtime_globals == RuntimeGlobals::MODULE {
+          rspack_export_runtime_variable_name(&RuntimeVariable::Module).to_string()
+        } else if runtime_globals.renderable_require_scope() == runtime_globals {
+          runtime_globals.to_lexical_name().map_or_else(
+            || runtime_globals_to_string(&runtime_globals),
+            str::to_string,
+          )
+        } else {
+          runtime_globals_to_string(&runtime_globals)
+        }
+      }
     };
 
-    runtime_values.insert(runtime_globals, rendered);
+    runtime_values.insert(runtime_globals, rendered.into());
   }
 
   runtime_values.shrink_to_fit();
@@ -364,6 +546,23 @@ fn join_to_cow<'a>(
     ),
     _ => to_cow(val, runtime_globals),
   }
+}
+
+fn dojang_supports(feature: Operand, environment: &Environment) -> Operand {
+  let Operand::Value(Value::String(feature)) = feature else {
+    panic!("supports() expects an output environment feature name");
+  };
+  let supported = match feature.as_str() {
+    "arrowFunction" => environment.supports_arrow_function(),
+    "computedProperty" => environment.supports_computed_property(),
+    "const" => environment.supports_const(),
+    "globalThis" => environment.global_this,
+    "logicalAssignment" => environment.supports_logical_assignment(),
+    "optionalChaining" => environment.optional_chaining,
+    "symbol" => environment.supports_symbol(),
+    _ => panic!("unknown output environment feature: {feature}"),
+  };
+  Operand::Value(Value::Bool(supported))
 }
 
 fn dojang_basic_function(
@@ -444,10 +643,26 @@ fn dojang_empty_function(compiler_options: &Arc<CompilerOptions>) -> Operand {
     .environment
     .supports_arrow_function()
   {
-    Operand::Value(Value::from("() => {}"))
+    // A minifier keeps the parameter, making this one byte shorter than the parameterless arrow.
+    Operand::Value(Value::from("x => {}"))
   } else {
     Operand::Value(Value::from("function() {}"))
   }
+}
+
+fn register_runtime_module_declaration_functions(dojang: &mut Dojang) {
+  dojang.functions.insert(
+    "var".into(),
+    FunctionContainer::F1(Box::new(|name: Operand| {
+      Operand::Value(Value::from(format!("var {}", String::from(name))))
+    })),
+  );
+  dojang.functions.insert(
+    "fn".into(),
+    FunctionContainer::F1(Box::new(|name: Operand| {
+      Operand::Value(Value::from(format!("function {}", String::from(name))))
+    })),
+  );
 }
 
 fn dojang_array_destructure(
@@ -495,6 +710,28 @@ fn dojang_array_destructure(
     };
     Operand::Value(Value::from(items))
   }
+}
+
+fn dojang_define(
+  runtime_global: Operand,
+  runtime_globals: &RuntimeGlobalsRenderMap,
+  render_mode: RuntimeGlobalsRenderMode,
+) -> Operand {
+  // `define(...)` marks a runtime global assignment; the EJS extractor records it in `define`.
+  let name = to_cow(&runtime_global, runtime_globals);
+  let definition = if render_mode.uses_lexical_bindings() {
+    format!("var {name}")
+  } else {
+    name.into_owned()
+  };
+  Operand::Value(Value::String(definition))
+}
+
+fn dojang_weak(runtime_global: Operand, runtime_globals: &RuntimeGlobalsRenderMap) -> Operand {
+  // `weak(...)` marks an optional runtime global read; the extractor records it in `weak`.
+  Operand::Value(Value::from(
+    to_cow(&runtime_global, runtime_globals).into_owned(),
+  ))
 }
 
 // information content of the comment
@@ -605,7 +842,7 @@ pub fn get_outgoing_async_modules(
     if !visited.insert(module_identifier) {
       return;
     }
-    if module.build_meta().has_top_level_await {
+    if module.build_meta().has_top_level_await() {
       set.insert(
         ChunkGraph::get_module_id(&compilation.module_ids_artifact, module_identifier)
           .expect("should have module_id")
@@ -617,7 +854,10 @@ pub fn get_outgoing_async_modules(
           let dep = mg.dependency_by_id(&connection.dependency_id);
           matches!(
             dep.dependency_type(),
-            DependencyType::EsmImport | DependencyType::EsmExportImport
+            DependencyType::EsmImport
+              | DependencyType::EsmExportImport
+              | DependencyType::EsmExportImportedSpecifier
+              | DependencyType::Provided
           )
         });
         if is_esm {
@@ -650,19 +890,23 @@ pub fn get_outgoing_async_modules(
 #[derive(Debug)]
 pub struct ModuleCodeTemplate {
   compiler_options: Arc<CompilerOptions>,
+  runtime_globals_render_mode: RuntimeGlobalsRenderMode,
   runtime_globals: Arc<RuntimeGlobalsRenderMap>,
   runtime_requirements: RuntimeGlobals,
+  default_interop_vars: HashSet<String>,
 }
 
 impl ModuleCodeTemplate {
   fn new(
     compiler_options: Arc<CompilerOptions>,
-    runtime_globals: Arc<RuntimeGlobalsRenderMap>,
+    runtime_globals_render_mode: RuntimeGlobalsRenderMode,
   ) -> Self {
     Self {
       compiler_options,
-      runtime_globals,
+      runtime_globals_render_mode,
+      runtime_globals: get_runtime_globals_render_map(runtime_globals_render_mode),
       runtime_requirements: RuntimeGlobals::default(),
+      default_interop_vars: HashSet::default(),
     }
   }
 
@@ -676,11 +920,28 @@ impl ModuleCodeTemplate {
 
   pub fn render_runtime_globals(&mut self, runtime_globals: &RuntimeGlobals) -> String {
     self.runtime_requirements.insert(*runtime_globals);
+    self.runtime_globals.render(runtime_globals).to_string()
+  }
+
+  pub fn render_runtime_globals_without_adding(
+    &self,
+    runtime_globals: &RuntimeGlobals,
+  ) -> Arc<str> {
     self.runtime_globals.render(runtime_globals)
   }
 
-  pub fn render_runtime_globals_without_adding(&self, runtime_globals: &RuntimeGlobals) -> String {
-    self.runtime_globals.render(runtime_globals)
+  pub fn render_runtime_scope(&self) -> Arc<str> {
+    match self.runtime_globals_render_mode {
+      RuntimeGlobalsRenderMode::Webpack => {
+        WEBPACK_RUNTIME_GLOBALS.render(&RuntimeGlobals::REQUIRE_SCOPE)
+      }
+      RuntimeGlobalsRenderMode::RspackExport => {
+        self.runtime_globals.render(&RuntimeGlobals::REQUIRE)
+      }
+      RuntimeGlobalsRenderMode::RspackContext | RuntimeGlobalsRenderMode::RspackLexical => {
+        RSPACK_CONTEXT_RUNTIME_GLOBALS.render(&RuntimeGlobals::REQUIRE_SCOPE)
+      }
+    }
   }
 
   pub fn define_es_module_flag_statement(&mut self, exports_argument: ExportsArgument) -> String {
@@ -695,7 +956,9 @@ impl ModuleCodeTemplate {
     self.runtime_requirements.insert(RuntimeGlobals::EXPORTS);
     match exports_argument {
       ExportsArgument::Exports => "exports".to_string(),
-      ExportsArgument::RspackExports => self.render_runtime_variable(&RuntimeVariable::Exports),
+      ExportsArgument::RspackExports => self
+        .render_runtime_variable(&RuntimeVariable::Exports)
+        .to_string(),
     }
   }
 
@@ -703,7 +966,9 @@ impl ModuleCodeTemplate {
     self.runtime_requirements.insert(RuntimeGlobals::MODULE);
     match module_argument {
       ModuleArgument::Module => "module".to_string(),
-      ModuleArgument::RspackModule => self.render_runtime_variable(&RuntimeVariable::Module),
+      ModuleArgument::RspackModule => self
+        .render_runtime_variable(&RuntimeVariable::Module)
+        .to_string(),
     }
   }
 
@@ -714,8 +979,15 @@ impl ModuleCodeTemplate {
     "this".to_string()
   }
 
-  pub fn render_runtime_variable(&self, runtime_variable: &RuntimeVariable) -> String {
-    runtime_variable_to_string(runtime_variable, &self.compiler_options)
+  pub fn render_runtime_variable(&self, runtime_variable: &RuntimeVariable) -> &'static str {
+    self
+      .runtime_globals_render_mode
+      .render_runtime_variable(runtime_variable)
+  }
+
+  /// Returns the final runtime-global representation used by this module template.
+  pub fn render_mode(&self) -> RuntimeGlobalsRenderMode {
+    self.runtime_globals_render_mode
   }
 
   pub fn returning_function(&self, return_value: &str, args: &str) -> String {
@@ -880,20 +1152,15 @@ impl ModuleCodeTemplate {
       chunk_name: block.get_group_options().and_then(|o| o.name()),
       message: Some(message),
     });
-    let chunks = chunk_group
-      .chunks
-      .iter()
-      .map(|c| {
-        compilation
-          .build_chunk_graph_artifact
-          .chunk_by_ukey
-          .expect_get(c)
-      })
-      .filter(|c| {
-        !c.has_runtime(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey)
-          && c.id().is_some()
-      })
-      .collect::<Vec<_>>();
+    let chunks = if compilation.hot
+      && let Some(chunk) = chunk_group.get_hmr_loading_chunk(compilation)
+    {
+      vec![chunk]
+    } else {
+      chunk_group
+        .get_loading_chunks(compilation)
+        .collect::<Vec<_>>()
+    };
 
     if chunks.len() == 1 {
       let chunk_id = simd_json::to_string(chunks[0].id().expect("should have chunk.id"))
@@ -913,9 +1180,7 @@ impl ModuleCodeTemplate {
       format!(
         "{}({comment}{chunk_id}{})",
         self.render_runtime_globals(&RuntimeGlobals::ENSURE_CHUNK),
-        fetch_priority
-          .map(|x| format!(r#", "{x}""#))
-          .unwrap_or_default()
+        fetch_priority.map_or_default(|x| format!(r#", "{x}""#))
       )
     } else if !chunks.is_empty() {
       let fetch_priority = chunk_group
@@ -938,9 +1203,7 @@ impl ModuleCodeTemplate {
             self.render_runtime_globals(&RuntimeGlobals::ENSURE_CHUNK),
             simd_json::to_string(c.id().expect("should have chunk.id"))
               .expect("should able to json stringify"),
-            fetch_priority
-              .map(|x| format!(r#", "{x}""#))
-              .unwrap_or_default()
+            fetch_priority.map_or_default(|x| format!(r#", "{x}""#))
           ))
           .collect::<Vec<_>>()
           .join(", ")
@@ -979,6 +1242,35 @@ impl ModuleCodeTemplate {
       format!("{} ", to_comment(&content))
     } else {
       format!("{} ", to_normal_comment(&content))
+    }
+  }
+
+  pub fn module_side_effects_annotation(
+    &self,
+    compilation: &Compilation,
+    module: &dyn Module,
+  ) -> &'static str {
+    if !self.compiler_options.output.module {
+      return "";
+    }
+    let side_effects = &compilation
+      .build_module_graph_artifact
+      .side_effects_state_artifact;
+    let state = side_effects
+      .module_evaluation_side_effects_state(&module.identifier())
+      .unwrap_or_else(|| {
+        module.get_side_effects_connection_state(
+          compilation.get_module_graph(),
+          &compilation.module_graph_cache_artifact,
+          side_effects,
+          &mut Default::default(),
+          &mut Default::default(),
+        )
+      });
+    if state.is_false() {
+      "/*#__PURE__*/ "
+    } else {
+      ""
     }
   }
 
@@ -1091,6 +1383,25 @@ impl ModuleCodeTemplate {
     }
   }
 
+  pub fn default_interop_var(&mut self, import_var: &str) -> String {
+    if !self.default_interop_vars.contains(import_var) {
+      self.default_interop_vars.insert(import_var.to_string());
+    }
+    format!("{import_var}_default")
+  }
+
+  pub fn uses_default_interop(&self, import_var: &str) -> bool {
+    self.default_interop_vars.contains(import_var)
+  }
+
+  pub fn default_interop_statement(&mut self, import_var: &str, update: bool) -> String {
+    let opt_declaration = if update { "" } else { "var " };
+    format!(
+      "/* import */ {opt_declaration}{import_var}_default = /*#__PURE__*/{}({import_var});\n",
+      self.render_runtime_globals(&RuntimeGlobals::COMPAT_GET_DEFAULT_EXPORT),
+    )
+  }
+
   #[allow(clippy::too_many_arguments)]
   pub fn import_statement(
     &mut self,
@@ -1101,55 +1412,46 @@ impl ModuleCodeTemplate {
     request: &str,
     phase: ImportPhase,
     update: bool, // whether a new variable should be created or the existing one updated
-  ) -> (String, String) {
+  ) -> (String, bool) {
     let mg = compilation.get_module_graph();
     let Some(target_module) = mg.get_module_by_dependency_id(id) else {
-      return (self.missing_module_statement(request), String::new());
+      return (self.missing_module_statement(request), false);
     };
 
     let module_id_expr = self.module_id(compilation, id, request, false);
 
     let opt_declaration = if update { "" } else { "var " };
 
-    let exports_type = get_exports_type(
+    let exports_type = target_module.get_exports_type(
       mg,
       &compilation.module_graph_cache_artifact,
       &compilation.exports_info_artifact,
-      id,
-      &module.identifier(),
+      module.get_strict_esm_module(),
     );
 
-    if phase.is_defer() && !target_module.build_meta().has_top_level_await {
+    if phase.is_defer() && !target_module.build_meta().has_top_level_await() {
       let async_deps = get_outgoing_async_modules(compilation, target_module.as_ref());
       let import_content = format!(
         "/* deferred import */{opt_declaration}{import_var} = {};\n",
         self.get_optimized_deferred_module(exports_type, &module_id_expr, async_deps)
       );
-      return (import_content, String::new());
+      return (import_content, false);
     }
 
+    let annotation = self.module_side_effects_annotation(compilation, target_module.as_ref());
     let import_content = format!(
-      "/* import */ {opt_declaration}{import_var} = {}({module_id_expr});\n",
+      "/* import */ {opt_declaration}{import_var} = {annotation}{}({module_id_expr});\n",
       self.render_runtime_globals(&RuntimeGlobals::REQUIRE)
     );
-    if matches!(exports_type, ExportsType::Dynamic) {
-      return (
-        import_content,
-        format!(
-          "/* import */ {opt_declaration}{import_var}_default = /*#__PURE__*/{}({import_var});\n",
-          self.render_runtime_globals(&RuntimeGlobals::COMPAT_GET_DEFAULT_EXPORT),
-        ),
-      );
-    }
-    (import_content, String::new())
+    (import_content, matches!(exports_type, ExportsType::Dynamic))
   }
 
   #[allow(clippy::too_many_arguments)]
   pub fn export_from_import(
     &mut self,
     compilation: &Compilation,
-    init_fragments: &mut Vec<Box<dyn InitFragment<GenerateContext<'_>>>>,
-    module_id: Identifier,
+    init_fragments: &mut Vec<Box<dyn InitFragment>>,
+    origin_module: &dyn Module,
     runtime: Option<&RuntimeSpec>,
     default_interop: bool,
     request: &str,
@@ -1166,17 +1468,16 @@ impl ModuleCodeTemplate {
       return self.missing_module(request);
     };
 
-    let exports_type = get_exports_type(
+    let exports_type = target_module.get_exports_type(
       mg,
       &compilation.module_graph_cache_artifact,
       &compilation.exports_info_artifact,
-      id,
-      &module_id,
+      origin_module.get_strict_esm_module(),
     );
 
     let target_module_identifier = target_module.identifier();
 
-    let is_deferred = phase.is_defer() && !target_module.build_meta().has_top_level_await;
+    let is_deferred = phase.is_defer() && !target_module.build_meta().has_top_level_await();
 
     let mut exclude_default_export_name = None;
     if default_interop {
@@ -1215,24 +1516,16 @@ impl ModuleCodeTemplate {
         }
         match exports_type {
           ExportsType::Dynamic => {
+            let default_var = self.default_interop_var(import_var);
+            let access = property_access(export_name, 1);
             if is_call {
-              return format!("{import_var}_default(){}", property_access(export_name, 1));
-            } else {
-              return if let Some(asi_safe) = asi_safe {
-                match asi_safe {
-                  true => format!(
-                    "({import_var}_default(){})",
-                    property_access(export_name, 1)
-                  ),
-                  false => format!(
-                    ";({import_var}_default(){})",
-                    property_access(export_name, 1)
-                  ),
-                }
-              } else {
-                format!("{import_var}_default.a{}", property_access(export_name, 1))
-              };
+              return format!("{default_var}(){access}");
             }
+            return match asi_safe {
+              Some(true) => format!("({default_var}(){access})"),
+              Some(false) => format!(";({default_var}(){access})"),
+              None => format!("{default_var}.a{access}"),
+            };
           }
           ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => {
             exclude_default_export_name = Some(export_name[1..].to_vec());
@@ -1374,6 +1667,26 @@ impl ModuleCodeTemplate {
     }
   }
 
+  pub fn deferred_call(&mut self, function: &RuntimeGlobals, args: &str) -> String {
+    let needs_require_context = self.render_mode() == RuntimeGlobalsRenderMode::RspackExport
+      && *function == RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT;
+    let function = self.render_runtime_globals(function);
+    // Keep the require runtime requirement even when the arrow form does not
+    // spell it out. Some runtime helpers receive it through their call context.
+    let require = self.render_runtime_globals(&RuntimeGlobals::REQUIRE);
+    if needs_require_context
+      || !self
+        .compiler_options
+        .output
+        .environment
+        .supports_arrow_function()
+    {
+      format!("{function}.bind({require}, {args})")
+    } else {
+      format!("() => {function}({args})")
+    }
+  }
+
   #[allow(clippy::too_many_arguments)]
   pub fn module_namespace_promise(
     &mut self,
@@ -1400,12 +1713,15 @@ impl ModuleCodeTemplate {
     }
 
     let promise = self.block_promise(block, compilation, message);
-    let exports_type = get_exports_type(
+    let strict = mg
+      .module_by_identifier(&module_id)
+      .expect("should have mgm")
+      .get_strict_esm_module();
+    let exports_type = target_module.get_exports_type(
       mg,
       &compilation.module_graph_cache_artifact,
       &compilation.exports_info_artifact,
-      dep_id,
-      &module_id,
+      strict,
     );
     let module_id_expr = self.module_id(compilation, dep_id, request, weak);
 
@@ -1423,7 +1739,7 @@ impl ModuleCodeTemplate {
 
     let mut appending;
 
-    if phase.is_defer() && !target_module.build_meta().has_top_level_await {
+    if phase.is_defer() && !target_module.build_meta().has_top_level_await() {
       let mode = format!(
         "{} | 16",
         render_make_deferred_namespace_mode_from_exports_type(exports_type)
@@ -1440,7 +1756,7 @@ impl ModuleCodeTemplate {
               "",
               &format!(
                 "{header}\nreturn {}({})",
-                &rendered_async_deps_fn,
+                rendered_async_deps_fn,
                 json_stringify(&async_deps)
               )
             )
@@ -1454,20 +1770,18 @@ impl ModuleCodeTemplate {
             self.returning_function(
               &format!(
                 "{}({})",
-                &rendered_async_deps_fn,
+                rendered_async_deps_fn,
                 json_stringify(&async_deps)
               ),
               ""
             )
           );
         }
-        write!(
-          appending,
-          ".then({}.bind({}, {module_id_expr}, {mode}))",
-          self.render_runtime_globals(&RuntimeGlobals::MAKE_DEFERRED_NAMESPACE_OBJECT),
-          self.render_runtime_globals(&RuntimeGlobals::REQUIRE)
-        )
-        .expect("infallible write to String");
+        let deferred_call = self.deferred_call(
+          &RuntimeGlobals::MAKE_DEFERRED_NAMESPACE_OBJECT,
+          &format!("{module_id_expr}, {mode}"),
+        );
+        write!(appending, ".then({deferred_call})").expect("infallible write to String");
       } else if let Some(header) = header {
         let rendered_async_deps_fn =
           self.render_runtime_globals(&RuntimeGlobals::MAKE_DEFERRED_NAMESPACE_OBJECT);
@@ -1475,17 +1789,16 @@ impl ModuleCodeTemplate {
           ".then({})",
           self.basic_function(
             "",
-            &format!(
-              "{header}\nreturn {}({module_id_expr}, {mode});",
-              &rendered_async_deps_fn
-            )
+            &format!("{header}\nreturn {rendered_async_deps_fn}({module_id_expr}, {mode});")
           )
         );
       } else {
         appending = format!(
-          ".then({}.bind({}, {module_id_expr}, {mode}))",
-          self.render_runtime_globals(&RuntimeGlobals::MAKE_DEFERRED_NAMESPACE_OBJECT),
-          self.render_runtime_globals(&RuntimeGlobals::REQUIRE)
+          ".then({})",
+          self.deferred_call(
+            &RuntimeGlobals::MAKE_DEFERRED_NAMESPACE_OBJECT,
+            &format!("{module_id_expr}, {mode}"),
+          )
         );
       }
       return format!("{promise}{appending}");
@@ -1501,9 +1814,8 @@ impl ModuleCodeTemplate {
           )
         } else {
           appending = format!(
-            ".then({}.bind({}, {module_id_expr}))",
-            self.render_runtime_globals(&RuntimeGlobals::REQUIRE),
-            self.render_runtime_globals(&RuntimeGlobals::REQUIRE),
+            ".then({})",
+            self.deferred_call(&RuntimeGlobals::REQUIRE, &module_id_expr)
           );
         }
       }
@@ -1519,10 +1831,7 @@ impl ModuleCodeTemplate {
         }
         if ModuleGraph::is_async(
           &compilation.async_modules_artifact,
-          compilation
-            .get_module_graph()
-            .module_identifier_by_dependency_id(dep_id)
-            .expect("should have module"),
+          &target_module.identifier(),
         ) {
           if let Some(header) = header {
             appending = format!(
@@ -1534,9 +1843,8 @@ return {}
             )
           } else {
             appending = format!(
-              ".then({}.bind({}, {module_id_expr}))",
-              self.render_runtime_globals(&RuntimeGlobals::REQUIRE),
-              self.render_runtime_globals(&RuntimeGlobals::REQUIRE),
+              ".then({})",
+              self.deferred_call(&RuntimeGlobals::REQUIRE, &module_id_expr)
             );
           }
           appending.push_str(
@@ -1551,10 +1859,16 @@ return {}
         } else {
           fake_type |= FakeNamespaceObjectMode::MODULE_ID;
           if let Some(header) = header {
-            let expr = format!(
-              "{}({module_id_expr}, {fake_type}))",
-              self.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT)
-            );
+            let create_fake_namespace_object =
+              self.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
+            let expr = if self.render_mode() == RuntimeGlobalsRenderMode::RspackExport {
+              let require = self.render_runtime_globals(&RuntimeGlobals::REQUIRE);
+              format!(
+                "{create_fake_namespace_object}.call({require}, {module_id_expr}, {fake_type})"
+              )
+            } else {
+              format!("{create_fake_namespace_object}({module_id_expr}, {fake_type})")
+            };
             appending = format!(
               r#".then(function() {{
  {header} return {expr};
@@ -1562,9 +1876,11 @@ return {}
             );
           } else {
             appending = format!(
-              ".then({}.bind({}, {module_id_expr}, {fake_type}))",
-              self.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT),
-              self.render_runtime_globals(&RuntimeGlobals::REQUIRE),
+              ".then({})",
+              self.deferred_call(
+                &RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT,
+                &format!("{module_id_expr}, {fake_type}"),
+              )
             );
           }
         }
@@ -1595,9 +1911,12 @@ return {}
     let block = module_graph
       .block_by_id(block_id)
       .expect("should have block");
-    let dep = block.get_dependencies()[0];
+    let dep = block
+      .get_dependency_ids()
+      .next()
+      .expect("should have dependency");
     let ensure_chunk = self.block_promise(Some(block_id), compilation, "");
-    let return_value = self.module_raw(compilation, &dep, request, false);
+    let return_value = self.module_raw(compilation, dep, request, false);
     let factory = self.returning_function(&return_value, "");
     self.returning_function(
       &if ensure_chunk.starts_with("Promise.resolve(") {
@@ -1613,84 +1932,97 @@ return {}
   }
 }
 
-struct RuntimeCodeTemplateInner<'a> {
+/// Renders runtime globals for both runtime-module generation and chunk assembly.
+pub struct RuntimeCodeTemplate {
   compiler_options: Arc<CompilerOptions>,
+  render_mode: RuntimeGlobalsRenderMode,
   runtime_globals: Arc<RuntimeGlobalsRenderMap>,
-  dojang: &'a Dojang,
-  uses_runtime_context: bool,
-  uses_lexical_runtime_globals: bool,
+  dojang: Option<Arc<Dojang>>,
 }
 
-pub struct RuntimeCodeTemplate<'a> {
-  inner: RuntimeCodeTemplateInner<'a>,
+impl Debug for RuntimeCodeTemplate {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("RuntimeCodeTemplate")
+      .field("render_mode", &self.render_mode)
+      .finish_non_exhaustive()
+  }
 }
 
-pub struct ChunkCodeTemplate {
-  compiler_options: Arc<CompilerOptions>,
-  runtime_globals: Arc<RuntimeGlobalsRenderMap>,
-  uses_runtime_context: bool,
-  uses_lexical_runtime_globals: bool,
+pub enum ConcatenationPart<'a> {
+  Literal(Cow<'a, str>),
+  Expression(Cow<'a, str>),
 }
 
-impl<'a> RuntimeCodeTemplate<'a> {
-  fn new(
-    compiler_options: Arc<CompilerOptions>,
-    runtime_globals: Arc<RuntimeGlobalsRenderMap>,
-    dojang: &'a Dojang,
-    uses_runtime_context: bool,
-    uses_lexical_runtime_globals: bool,
-  ) -> Self {
-    Self {
-      inner: RuntimeCodeTemplateInner {
-        compiler_options,
-        runtime_globals,
-        dojang,
-        uses_runtime_context,
-        uses_lexical_runtime_globals,
-      },
+#[derive(Default)]
+pub struct Concatenation<'a> {
+  parts: Vec<ConcatenationPart<'a>>,
+}
+
+impl<'a> Concatenation<'a> {
+  pub fn push(&mut self, part: ConcatenationPart<'a>) {
+    use ConcatenationPart::Literal;
+
+    match (self.parts.last_mut(), part) {
+      (_, Literal(text)) if text.is_empty() => {}
+      (Some(Literal(previous)), Literal(text)) => previous.to_mut().push_str(&text),
+      (_, part) => self.parts.push(part),
     }
   }
 }
 
-impl ChunkCodeTemplate {
+impl RuntimeCodeTemplate {
   fn new(
     compiler_options: Arc<CompilerOptions>,
-    runtime_globals: Arc<RuntimeGlobalsRenderMap>,
-    uses_runtime_context: bool,
-    uses_lexical_runtime_globals: bool,
+    render_mode: RuntimeGlobalsRenderMode,
+    dojang: Option<Arc<Dojang>>,
   ) -> Self {
     Self {
       compiler_options,
-      runtime_globals,
-      uses_runtime_context,
-      uses_lexical_runtime_globals,
+      render_mode,
+      runtime_globals: get_runtime_globals_render_map(render_mode),
+      dojang,
     }
   }
-}
 
-impl RuntimeCodeTemplateInner<'_> {
+  pub fn render_runtime_global_definition(&self, runtime_globals: &RuntimeGlobals) -> String {
+    let runtime_global = self.runtime_globals.render(runtime_globals);
+    if self.render_mode.uses_lexical_bindings() {
+      format!("var {runtime_global}")
+    } else {
+      runtime_global.to_string()
+    }
+  }
+
+  /// Returns the final runtime-global representation selected by the creating factory.
+  pub fn render_mode(&self) -> RuntimeGlobalsRenderMode {
+    self.render_mode
+  }
+
   pub fn render_runtime_globals(&self, runtime_globals: &RuntimeGlobals) -> String {
-    self.runtime_globals.render(runtime_globals)
+    self.runtime_globals.render(runtime_globals).to_string()
+  }
+
+  pub fn render_hmr_runtime_state_expression(&self, key: &str) -> String {
+    let state_prefix = hmr_runtime_state_prefix(self.render_mode, &self.runtime_globals);
+    format!("{state_prefix}_{key}")
   }
 
   pub fn render_runtime_variable(&self, runtime_variable: &RuntimeVariable) -> String {
-    runtime_variable_to_string(runtime_variable, &self.compiler_options)
-  }
-
-  pub fn uses_runtime_context(&self) -> bool {
-    self.uses_runtime_context
+    self
+      .render_mode
+      .render_runtime_variable(runtime_variable)
+      .to_string()
   }
 
   pub fn render_runtime_argument(&self) -> String {
-    if self.uses_runtime_context() {
-      self.render_runtime_variable(&RuntimeVariable::Context)
-    } else {
-      self.render_runtime_globals(&RuntimeGlobals::REQUIRE)
+    match self.render_mode {
+      RuntimeGlobalsRenderMode::Webpack | RuntimeGlobalsRenderMode::RspackExport => {
+        self.render_runtime_globals(&RuntimeGlobals::REQUIRE)
+      }
+      RuntimeGlobalsRenderMode::RspackContext | RuntimeGlobalsRenderMode::RspackLexical => {
+        self.render_runtime_variable(&RuntimeVariable::Context)
+      }
     }
-  }
-
-  pub fn uses_lexical_runtime_globals(&self) -> bool {
-    self.uses_lexical_runtime_globals
   }
 
   pub fn render_exports_argument(&self, exports_argument: ExportsArgument) -> String {
@@ -1707,11 +2039,111 @@ impl RuntimeCodeTemplateInner<'_> {
     }
   }
 
-  pub fn render_this_exports(&self) -> String {
-    "this".to_string()
+  pub fn concatenation(&self, concatenation: &Concatenation<'_>) -> String {
+    use ConcatenationPart::{Expression, Literal};
+
+    let parts = concatenation.parts.as_slice();
+
+    if parts.is_empty() {
+      return r#""""#.to_string();
+    }
+
+    if self.compiler_options.output.environment.template_literal && parts.len() > 2 {
+      // webpack estimates the minified cost: an interpolation costs three characters,
+      // while a run of n expressions between string literals costs 3 + n with '+'.
+      let mut template_cost = 0;
+      let mut plus_cost = 0;
+      let mut previous_expression = false;
+      for part in parts {
+        let expression = matches!(part, Expression(_));
+        if expression {
+          template_cost += 3;
+          plus_cost += if previous_expression { 1 } else { 4 };
+        }
+        previous_expression = expression;
+      }
+      if previous_expression {
+        plus_cost -= 3;
+      }
+      if matches!(parts, [Expression(_), Literal(_), ..]) {
+        plus_cost -= 3;
+      }
+
+      if template_cost < plus_cost {
+        let mut output = String::from("`");
+        for part in parts {
+          match part {
+            Expression(expr) => write!(output, "${{{expr}}}").expect("infallible write to String"),
+            Literal(text) => {
+              for c in text.chars() {
+                match c {
+                  '\\' | '`' | '$' => {
+                    output.push('\\');
+                    output.push(c);
+                  }
+                  '\r' => output.push_str("\\r"),
+                  '\n' => output.push_str("\\n"),
+                  _ => output.push(c),
+                }
+              }
+            }
+          }
+        }
+        output.push('`');
+        return output;
+      }
+    }
+
+    let mut output = String::new();
+    if matches!(parts, [Expression(_)] | [Expression(_), Expression(_), ..]) {
+      output.push_str(r#""" + "#);
+    }
+    for (index, part) in parts.iter().enumerate() {
+      if index > 0 {
+        output.push_str(" + ");
+      }
+      match part {
+        Literal(text) => output.push_str(&rspack_util::json_stringify_str(text)),
+        Expression(expr) => output.push_str(expr),
+      }
+    }
+    output
+  }
+
+  pub fn basic_function(&self, args: &str, body: &str) -> String {
+    if self
+      .compiler_options
+      .output
+      .environment
+      .supports_arrow_function()
+    {
+      format!(
+        r#"({args}) => {{
+{body}
+}}"#
+      )
+    } else {
+      format!(
+        r#"function({args}) {{
+{body}
+}}"#
+      )
+    }
   }
 
   pub fn render(&self, key: &str, params: Option<serde_json::Value>) -> Result<String, Error> {
+    // Keep template output consistent across platforms.
+    self
+      .render_preserving_line_endings(key, params)
+      .map(|render| render.cow_replace("\r\n", "\n").into_owned())
+  }
+
+  /// Renders raw interpolations with their original line endings.
+  pub fn render_preserving_line_endings(
+    &self,
+    key: &str,
+    params: Option<serde_json::Value>,
+  ) -> Result<String, Error> {
     let mut render_params = Value::Object(Default::default());
 
     render_params
@@ -1720,7 +2152,7 @@ impl RuntimeCodeTemplateInner<'_> {
       .extend(RuntimeGlobals::all().iter_names().map(|(name, value)| {
         (
           name.to_string(),
-          Value::String(self.runtime_globals.render(&value)),
+          Value::String(self.runtime_globals.render(&value).to_string()),
         )
       }));
 
@@ -1738,160 +2170,24 @@ impl RuntimeCodeTemplateInner<'_> {
       }
     }
 
-    if let Some((executer, file_content)) = self.dojang.templates.get(key) {
+    let dojang = self
+      .dojang
+      .as_ref()
+      .expect("chunk code templates cannot render runtime module templates");
+    if let Some((executer, file_content)) = dojang.templates.get(key) {
       executer
         .render(
           &mut Context::new(render_params),
-          &self.dojang.templates,
-          &self.dojang.functions,
+          &dojang.templates,
+          &dojang.functions,
           file_content,
-          #[cfg_attr(
-            dylint_lib = "rspack_collection_hasher",
-            allow(rspack_collection_hasher)
-          )]
-          &mut Mutex::new(HashMap::new()),
+          &mut Mutex::new(FxHashMap::default()),
         )
-        // Replace Windows-style line endings (\r\n) with Unix-style (\n) to ensure consistent runtime templates across platforms
-        .map(|render| render.cow_replace("\r\n", "\n").to_string())
         .to_rspack_result_with_message(|e| {
           format!("Runtime module: failed to render template {key} from: {e}")
         })
     } else {
       Err(error!("Runtime module: Template {key} is not found"))
-    }
-  }
-
-  pub fn basic_function(&self, args: &str, body: &str) -> String {
-    if self
-      .compiler_options
-      .output
-      .environment
-      .supports_arrow_function()
-    {
-      format!(
-        r#"({args}) => {{
-{body}
-}}"#
-      )
-    } else {
-      format!(
-        r#"function({args}) {{
-{body}
-}}"#
-      )
-    }
-  }
-}
-
-macro_rules! impl_code_template_methods {
-  ($ty:ident) => {
-    impl $ty<'_> {
-      pub fn render_runtime_globals(&self, runtime_globals: &RuntimeGlobals) -> String {
-        self.inner.render_runtime_globals(runtime_globals)
-      }
-
-      pub fn render_runtime_variable(&self, runtime_variable: &RuntimeVariable) -> String {
-        self.inner.render_runtime_variable(runtime_variable)
-      }
-
-      pub fn uses_runtime_context(&self) -> bool {
-        self.inner.uses_runtime_context()
-      }
-
-      pub fn render_runtime_argument(&self) -> String {
-        self.inner.render_runtime_argument()
-      }
-
-      pub fn uses_lexical_runtime_globals(&self) -> bool {
-        self.inner.uses_lexical_runtime_globals()
-      }
-
-      pub fn render_exports_argument(&self, exports_argument: ExportsArgument) -> String {
-        self.inner.render_exports_argument(exports_argument)
-      }
-
-      pub fn render_module_argument(&self, module_argument: ModuleArgument) -> String {
-        self.inner.render_module_argument(module_argument)
-      }
-
-      pub fn render_this_exports(&self) -> String {
-        self.inner.render_this_exports()
-      }
-
-      pub fn render(&self, key: &str, params: Option<serde_json::Value>) -> Result<String, Error> {
-        self.inner.render(key, params)
-      }
-
-      pub fn basic_function(&self, args: &str, body: &str) -> String {
-        self.inner.basic_function(args, body)
-      }
-    }
-  };
-}
-
-impl_code_template_methods!(RuntimeCodeTemplate);
-
-impl ChunkCodeTemplate {
-  pub fn render_runtime_globals(&self, runtime_globals: &RuntimeGlobals) -> String {
-    self.runtime_globals.render(runtime_globals)
-  }
-
-  pub fn render_runtime_variable(&self, runtime_variable: &RuntimeVariable) -> String {
-    runtime_variable_to_string(runtime_variable, &self.compiler_options)
-  }
-
-  pub fn uses_runtime_context(&self) -> bool {
-    self.uses_runtime_context
-  }
-
-  pub fn render_runtime_argument(&self) -> String {
-    if self.uses_runtime_context() {
-      self.render_runtime_variable(&RuntimeVariable::Context)
-    } else {
-      self.render_runtime_globals(&RuntimeGlobals::REQUIRE)
-    }
-  }
-
-  pub fn uses_lexical_runtime_globals(&self) -> bool {
-    self.uses_lexical_runtime_globals
-  }
-
-  pub fn render_exports_argument(&self, exports_argument: ExportsArgument) -> String {
-    match exports_argument {
-      ExportsArgument::Exports => "exports".to_string(),
-      ExportsArgument::RspackExports => self.render_runtime_variable(&RuntimeVariable::Exports),
-    }
-  }
-
-  pub fn render_module_argument(&self, module_argument: ModuleArgument) -> String {
-    match module_argument {
-      ModuleArgument::Module => "module".to_string(),
-      ModuleArgument::RspackModule => self.render_runtime_variable(&RuntimeVariable::Module),
-    }
-  }
-
-  pub fn render_this_exports(&self) -> String {
-    "this".to_string()
-  }
-
-  pub fn basic_function(&self, args: &str, body: &str) -> String {
-    if self
-      .compiler_options
-      .output
-      .environment
-      .supports_arrow_function()
-    {
-      format!(
-        r#"({args}) => {{
-{body}
-}}"#
-      )
-    } else {
-      format!(
-        r#"function({args}) {{
-{body}
-}}"#
-      )
     }
   }
 }

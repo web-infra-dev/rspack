@@ -2,7 +2,6 @@
 description             = "rspack library plugin"
 documentation.workspace = true
 edition.workspace       = true
-homepage.workspace      = true
 license                 = "MIT"
 name                    = "rspack_plugin_library"
 repository.workspace    = true
@@ -12,11 +11,11 @@ version.workspace       = true
 [dependencies]
 futures                                = { workspace = true }
 regex                                  = { workspace = true }
-rspack_collections                     = { workspace = true }
 rspack_core                            = { workspace = true }
 rspack_error                           = { workspace = true }
 rspack_hash                            = { workspace = true }
 rspack_hook                            = { workspace = true }
+rspack_paths                           = { workspace = true }
 rspack_plugin_esm_library              = { workspace = true }
 rspack_plugin_javascript               = { workspace = true }
 rspack_plugin_remove_duplicate_modules = { workspace = true }
@@ -24,8 +23,6 @@ rspack_plugin_split_chunks             = { workspace = true }
 rspack_util                            = { workspace = true }
 simd-json                              = { workspace = true }
 tracing                                = { workspace = true }
-
-swc_core = { workspace = true, features = ["__parser", "__utils", "common_sourcemap", "ecma_preset_env", "ecma_transforms_optimization", "ecma_transforms_module", "ecma_transforms_compat", "ecma_transforms_typescript", "base", "ecma_quote"] }
 
 [package.metadata.cargo-shear]
 ignored = ["tracing"]

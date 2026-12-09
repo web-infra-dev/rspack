@@ -9,7 +9,7 @@ authors:
     x: 'https://x.com/rspack_dev'
 ---
 
-import { BlogAuthors } from '@rstack-dev/doc-ui/blog-authors';
+import { BlogAuthors } from '@rstackjs/doc-ui/blog-authors';
 
 # Rspack 0.2 发布公告
 
@@ -167,7 +167,7 @@ export default {
 ### node-loader
 
 当使用 Rspack 打包如 NestJS 等 Node 应用时，一个常见的需求就是打包一些包含 addon 的库，这些库里的 native 依赖无法直接被打包进 JS 里，因此需要特殊处理，Rspack 适配了 [node-loader](https://github.com/webpack-contrib/node-loader) 所以你可以使用 Rspack 去构建 node 应用了。
-Rspack 适配的 webpack 的 plugin 和 loader 远不仅此，我们在 [loader-compat](https://github.com/rstackjs/rstack-examples/tree/main/rspack/loader-compat) 和 [plugin-compat](https://github.com/rstackjs/rstack-examples/tree/main/rspack/plugin) 对已经适配的 plugin 和 loader 进行了追踪，如果你发现你使用的社区 plugin 和 loader 也已经兼容，欢迎提交给我们。
+Rspack 适配的 webpack 的 plugin 和 loader 远不仅此，我们在 [loader-compat](https://github.com/rstackjs/rstack-examples/tree/main/rspack/loader-compat) 和 [plugin-compat](https://rspack.rs/zh/plugins/community-plugin-compatibility) 对已经适配的 plugin 和 loader 进行了追踪，如果你发现你使用的社区 plugin 和 loader 也已经兼容，欢迎提交给我们。
 
 ## 框架生态更新
 
@@ -185,7 +185,7 @@ Rspack 适配的 webpack 的 plugin 和 loader 远不仅此，我们在 [loader-
 
 ### Vue
 
-Rspack 0.2 已经完成了对 vue-loader 的兼容。对于 Vue 3 项目，你可以使用 Rspack 原生的 CSS、TS 处理器提升 Vue 项目的编译速度，你仅需要将 vue-loader 升级到 17.2.2 以上的版本，并设置 `experimentalInlineMatchResource: true` 即可。对于 Vue 3/Vue 2 支持的更多信息请参考 [Vue](/guide/tech/vue)。
+Rspack 0.2 已经完成了对 vue-loader 的兼容。对于 Vue 3 项目，你可以使用 Rspack 原生的 CSS、TS 处理器提升 Vue 项目的编译速度，你仅需要将 vue-loader 升级到 17.2.2 以上的版本，并设置 `experimentalInlineMatchResource: true` 即可。对于 Vue 3/Vue 2 支持的更多信息请参考 [Vue](/guide/integrations/vue)。
 
 ### Svelte
 

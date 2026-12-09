@@ -48,16 +48,19 @@ use rspack_core::{
   EntryDescription, EntryOptions, EntryRuntime, Environment, Experiments, ExternalItem,
   ExternalType, Filename, GeneratorOptions, GeneratorOptionsMap, ImportMeta,
   JavascriptParserCommonjsExportsOption, JavascriptParserCommonjsOptions, JavascriptParserOptions,
-  JavascriptParserOrder, JavascriptParserUrl, JsonGeneratorOptions, JsonParserOptions, LibraryName,
-  LibraryNonUmdObject, LibraryOptions, LibraryType, MangleExportsOption, Mode, ModuleNoParseRules,
-  ModuleOptions, ModuleRule, ModuleRuleEffect, ModuleType, NodeDirnameOption, NodeFilenameOption,
-  NodeGlobalOption, NodeOption, Optimization, OutputOptions, ParseOption, ParserOptions,
-  ParserOptionsMap, PathInfo, PublicPath, Resolve, RuleSetCondition, RuleSetLogicalConditions,
-  SideEffectOption, StatsOptions, TrustedTypes, UsedExportsOption, WasmLoading, WasmLoadingType,
-  incremental::IncrementalOptions, runtime_mode::RuntimeMode,
+  JavascriptParserOrder, JavascriptParserUrl, JavascriptParserWorkerOptions, JsonGeneratorOptions,
+  JsonParserOptions, LibraryName, LibraryNonUmdObject, LibraryOptions, LibraryType,
+  MangleExportsOption, Mode, ModuleIdsOption, ModuleNoParseRules, ModuleOptions, ModuleRule,
+  ModuleRuleEffect, ModuleRuleMatcher, ModuleType, NewCacheOptions, NodeDirnameOption,
+  NodeFilenameOption, NodeGlobalOption, NodeOption, Optimization, OutputOptions, ParseOption,
+  ParserOptions, ParserOptionsMap, PathInfo, PathMatcher, PrintlnInfrastructureLogSink, PublicPath,
+  Resolve, ResolverFactory, RuleSetCondition, RuleSetLogicalConditions, SideEffectOption,
+  SnapshotOptions, SnapshotStrategyOptions, StatsOptions, TrustedTypes, UsedExportsOption,
+  WasmLoading, WasmLoadingType, create_cache, incremental::IncrementalOptions,
+  runtime_mode::RuntimeMode,
 };
 use rspack_error::{Error, Result};
-use rspack_fs::{IntermediateFileSystem, ReadableFileSystem, WritableFileSystem};
+use rspack_fs::{IntermediateFileSystem, NativeFileSystem, ReadableFileSystem, WritableFileSystem};
 use rspack_hash::{HashDigest, HashFunction, HashSalt};
 use rspack_paths::{AssertUtf8, Utf8PathBuf};
 use rspack_regex::RspackRegex;
@@ -453,22 +456,53 @@ impl CompilerBuilder {
     let platform = builder_context.take_platform();
     plugins.append(&mut self.plugins);
 
-    let input_filesystem = self.input_filesystem.take();
-    let intermediate_filesystem = self.intermediate_filesystem.take();
-    let output_filesystem = self.output_filesystem.take();
+    // pnp is only meaningful for input_filesystem, so disable it for intermediate_filesystem and output_filesystem
+    let pnp = compiler_options.resolve.pnp.unwrap_or(false);
+    let input_filesystem = self
+      .input_filesystem
+      .take()
+      .unwrap_or_else(|| Arc::new(NativeFileSystem::new(pnp)));
+    let intermediate_filesystem = self
+      .intermediate_filesystem
+      .take()
+      .unwrap_or_else(|| Arc::new(NativeFileSystem::new(false)));
+    let output_filesystem = self
+      .output_filesystem
+      .take()
+      .unwrap_or_else(|| Arc::new(NativeFileSystem::new(false)));
+
+    let resolver_factory = Arc::new(ResolverFactory::new(
+      compiler_options.resolve.clone(),
+      input_filesystem.clone(),
+    ));
+    let loader_resolver_factory = Arc::new(ResolverFactory::new(
+      compiler_options.resolve_loader.clone(),
+      input_filesystem.clone(),
+    ));
+
     let compiler_context = CURRENT_COMPILER_CONTEXT.try_with(|v| v.clone()).ok();
+
+    let infrastructure_log_sink = Arc::new(PrintlnInfrastructureLogSink);
+    let cache = Arc::new(create_cache(
+      &compiler_options,
+      input_filesystem.clone(),
+      infrastructure_log_sink.clone(),
+    ));
+
     Ok(Compiler::new(
-      String::new(),
+      Arc::default(),
       compiler_options,
       plugins,
       vec![],
+      input_filesystem,
       output_filesystem,
       intermediate_filesystem,
-      input_filesystem,
-      None,
-      None,
+      resolver_factory,
+      loader_resolver_factory,
       compiler_context,
       Arc::new(platform),
+      cache,
+      infrastructure_log_sink,
     ))
   }
 }
@@ -578,6 +612,8 @@ pub struct CompilerOptionsBuilder {
   context: Option<Context>,
   /// Options for caching.
   cache: Option<CacheOptions>,
+  /// Options for detecting dependency changes.
+  snapshot: Option<SnapshotOptions>,
   /// The mode in which Rspack should operate.
   mode: Option<Mode>,
   /// The type of externals.
@@ -617,6 +653,7 @@ impl From<&mut CompilerOptionsBuilder> for CompilerOptionsBuilder {
       externals_presets: value.externals_presets.take(),
       context: value.context.take(),
       cache: value.cache.take(),
+      snapshot: value.snapshot.take(),
       mode: value.mode.take(),
       resolve: value.resolve.take(),
       resolve_loader: value.resolve_loader.take(),
@@ -692,6 +729,12 @@ impl CompilerOptionsBuilder {
   /// Set options for caching.
   pub fn cache(&mut self, cache: CacheOptions) -> &mut Self {
     self.cache = Some(cache);
+    self
+  }
+
+  /// Set options for detecting dependency changes.
+  pub fn snapshot(&mut self, snapshot: SnapshotOptions) -> &mut Self {
+    self.snapshot = Some(snapshot);
     self
   }
 
@@ -950,6 +993,19 @@ impl CompilerOptionsBuilder {
     // apply experiments defaults
     let mut experiments_builder = f!(self.experiments.take(), Experiments::builder);
     let experiments = experiments_builder.build(builder_context, development, production)?;
+    // apply snapshot defaults
+    let snapshot = f!(self.snapshot.take(), || SnapshotOptions {
+      immutable_paths: vec![],
+      unmanaged_paths: vec![],
+      managed_paths: vec![PathMatcher::Regexp(
+        RspackRegex::new(r"[\\/]node_modules[\\/][^.]").expect("should initialize `Regex`"),
+      )],
+      resolve_build_dependencies: SnapshotStrategyOptions::hash_and_timestamp(),
+      build_dependencies: SnapshotStrategyOptions::hash_and_timestamp(),
+      resolve: SnapshotStrategyOptions::new(production, true),
+      module: SnapshotStrategyOptions::new(production, true),
+      context_module: SnapshotStrategyOptions::timestamp(),
+    });
 
     // apply incremental defaults
     let incremental = f!(self.incremental.take(), IncrementalOptions::advanced_silent);
@@ -1208,6 +1264,8 @@ impl CompilerOptionsBuilder {
         let entry_options = EntryOptions {
           name: Some(name),
           runtime: desc.runtime.map(EntryRuntime::String),
+          worker: None,
+          worklet: None,
           chunk_loading: desc.chunk_loading,
           wasm_loading: desc.wasm_loading,
           async_chunks: desc.async_chunks,
@@ -1286,13 +1344,13 @@ impl CompilerOptionsBuilder {
       module,
       stats,
       cache,
+      snapshot,
       experiments,
       incremental,
       node,
       optimization,
       amd,
       bail,
-      __references: Default::default(),
     })
   }
 }
@@ -1613,77 +1671,94 @@ impl NodeOptionBuilder {
   }
 }
 
+/// A module rule with its effect inline. The module builder assigns effect indices when building the options.
+#[derive(Debug, Default)]
+pub struct ModuleRuleBuilder {
+  /// Override the matched resource's filename.
+  pub r#as: Option<Filename>,
+  /// Conditions that must match before applying the effect and nested rules.
+  pub matcher: ModuleRuleMatcher,
+  /// Settings applied to matching modules.
+  pub effect: ModuleRuleEffect,
+  /// Nested rules to evaluate in order.
+  pub rules: Option<Vec<ModuleRuleBuilder>>,
+  /// Nested alternatives, of which only the first match applies.
+  pub one_of: Option<Vec<ModuleRuleBuilder>>,
+}
+
+impl ModuleRuleBuilder {
+  fn build(self, effects: &mut Vec<ModuleRuleEffect>) -> ModuleRule {
+    ModuleRule {
+      r#as: self.r#as,
+      matcher: self.matcher,
+      effect: self.effect.push(effects),
+      rules: self.rules.map(|rules| Self::build_rules(rules, effects)),
+      one_of: self.one_of.map(|rules| Self::build_rules(rules, effects)),
+    }
+  }
+
+  fn build_rules(rules: Vec<Self>, effects: &mut Vec<ModuleRuleEffect>) -> Vec<ModuleRule> {
+    rules.into_iter().map(|rule| rule.build(effects)).collect()
+  }
+}
+
 /// Builder used to build [`ModuleOptions`].
-///
-/// [`ModuleOptions`]: rspack_core::options::ModuleOptions
 #[derive(Debug, Default)]
 pub struct ModuleOptionsBuilder {
-  /// An array of rules that match the module's requests when it is created.
-  rules: Vec<ModuleRule>,
-  /// Configure all parsers' options in one place with module.parser.
-  parser: Option<ParserOptionsMap>,
-  /// Configure all generators' options in one place with module.generator.
-  generator: Option<GeneratorOptionsMap>,
-  /// Keep module mechanism of the matched modules as-is, such as module.exports, require, import.
-  no_parse: Option<ModuleNoParseRules>,
+  // Imported rules already index this options object's effect table.
+  options: ModuleOptions,
+  rules: Vec<ModuleRuleBuilder>,
 }
 
 impl From<ModuleOptions> for ModuleOptionsBuilder {
-  fn from(value: ModuleOptions) -> Self {
-    ModuleOptionsBuilder {
-      rules: value.rules,
-      parser: value.parser,
-      generator: value.generator,
-      no_parse: value.no_parse,
+  fn from(options: ModuleOptions) -> Self {
+    Self {
+      options,
+      rules: Vec::new(),
     }
   }
 }
 
 impl From<&mut ModuleOptionsBuilder> for ModuleOptionsBuilder {
   fn from(value: &mut ModuleOptionsBuilder) -> Self {
-    ModuleOptionsBuilder {
-      rules: std::mem::take(&mut value.rules),
-      parser: value.parser.take(),
-      generator: value.generator.take(),
-      no_parse: value.no_parse.take(),
-    }
+    std::mem::take(value)
   }
 }
 
 impl ModuleOptionsBuilder {
   /// Add a rule to the module.
-  pub fn rule(&mut self, rule: ModuleRule) -> &mut Self {
+  pub fn rule(&mut self, rule: ModuleRuleBuilder) -> &mut Self {
     self.rules.push(rule);
     self
   }
 
   /// Add multiple rules to the module.
-  pub fn rules(&mut self, mut rules: Vec<ModuleRule>) -> &mut Self {
+  pub fn rules(&mut self, mut rules: Vec<ModuleRuleBuilder>) -> &mut Self {
     self.rules.append(&mut rules);
     self
   }
 
   /// Set the parser options for the module.
   pub fn parser(&mut self, parser: ParserOptionsMap) -> &mut Self {
-    match &mut self.parser {
+    match &mut self.options.parser {
       Some(p) => p.extend(parser.clone()),
-      None => self.parser = Some(parser),
+      None => self.options.parser = Some(parser),
     }
     self
   }
 
   /// Set the generator options for the module.
   pub fn generator(&mut self, generator: GeneratorOptionsMap) -> &mut Self {
-    match &mut self.generator {
+    match &mut self.options.generator {
       Some(g) => g.extend(generator.clone()),
-      None => self.generator = Some(generator),
+      None => self.options.generator = Some(generator),
     }
     self
   }
 
   /// Set the no_parse options for the module.
   pub fn no_parse(&mut self, no_parse: ModuleNoParseRules) -> &mut Self {
-    self.no_parse = Some(no_parse);
+    self.options.no_parse = Some(no_parse);
     self
   }
 
@@ -1700,7 +1775,9 @@ impl ModuleOptionsBuilder {
     target_properties: &TargetProperties,
     mode: &Mode,
   ) -> Result<ModuleOptions> {
-    let parser = self.parser.get_or_insert(ParserOptionsMap::default());
+    let mut options = std::mem::take(&mut self.options);
+    options.options_store = Default::default();
+    let parser = options.parser.get_or_insert(ParserOptionsMap::default());
 
     if !parser.contains_key("asset") {
       parser.insert(
@@ -1722,12 +1799,16 @@ impl ModuleOptionsBuilder {
           dynamic_import_prefetch: Some(JavascriptParserOrder::Disable),
           dynamic_import_fetch_priority: None,
           url: Some(JavascriptParserUrl::Enable),
+          dynamic_url: Some(true),
           expr_context_critical: Some(true),
           unknown_context_critical: Some(true),
           wrapped_context_critical: Some(false),
           strict_this_context_on_imports: Some(false),
           wrapped_context_reg_exp: Some(RspackRegex::new(".*").expect("should initialize `Regex`")),
-          worker: Some(vec!["...".to_string()]),
+          worker: Some(JavascriptParserWorkerOptions::new(
+            vec!["...".to_string()],
+            None,
+          )),
           import_meta: target_properties.module.map(|val| {
             if val {
               ImportMeta::PreserveUnknown
@@ -1765,7 +1846,9 @@ impl ModuleOptionsBuilder {
       );
     }
 
-    let generator = self.generator.get_or_insert(GeneratorOptionsMap::default());
+    let generator = options
+      .generator
+      .get_or_insert(GeneratorOptionsMap::default());
     if !generator.contains_key("json") {
       generator.insert(
         "json".to_string(),
@@ -1797,6 +1880,7 @@ impl ModuleOptionsBuilder {
         "css".to_string(),
         GeneratorOptions::Css(CssGeneratorOptions {
           exports_only: Some(exports_only),
+          runtime_public_path: Some(false),
           es_module: Some(true),
         }),
       );
@@ -1826,25 +1910,24 @@ impl ModuleOptionsBuilder {
       );
     }
 
-    let default_rules = default_rules(async_web_assembly, css);
-
-    let mut module_options = ModuleOptions {
-      rules: vec![
-        ModuleRule {
-          rules: Some(default_rules),
-          ..Default::default()
-        },
-        ModuleRule {
-          rules: Some(std::mem::take(&mut self.rules)),
-          ..Default::default()
-        },
-      ],
-      parser: self.parser.take(),
-      generator: self.generator.take(),
-      no_parse: self.no_parse.take(),
+    let defaults = ModuleRuleBuilder {
+      rules: Some(default_rules(async_web_assembly, css)),
+      ..Default::default()
+    }
+    .build(&mut options.effects);
+    let effect = ModuleRuleEffect::default().push(&mut options.effects);
+    for rule in std::mem::take(&mut self.rules) {
+      options.rules.push(rule.build(&mut options.effects));
+    }
+    let custom = ModuleRule {
+      effect,
+      rules: Some(std::mem::take(&mut options.rules)),
+      one_of: None,
+      r#as: None,
+      matcher: ModuleRuleMatcher::default(),
     };
-    module_options.assign_rule_ids()?;
-    Ok(module_options)
+    options.rules = vec![defaults, custom];
+    Ok(options)
   }
 }
 
@@ -1855,11 +1938,14 @@ fn extension_rule(extension: &str) -> RuleSetCondition {
   )
 }
 
-fn default_rules(async_web_assembly: bool, css: bool) -> Vec<ModuleRule> {
+fn default_rules(async_web_assembly: bool, css: bool) -> Vec<ModuleRuleBuilder> {
   let mut rules = vec![
     // application/node
-    ModuleRule {
-      mimetype: Some(RuleSetCondition::String("application/node".into()).into()),
+    ModuleRuleBuilder {
+      matcher: ModuleRuleMatcher {
+        mimetype: Some(RuleSetCondition::String("application/node".into()).into()),
+        ..Default::default()
+      },
       effect: ModuleRuleEffect {
         r#type: Some(ModuleType::JsAuto),
         ..Default::default()
@@ -1867,8 +1953,11 @@ fn default_rules(async_web_assembly: bool, css: bool) -> Vec<ModuleRule> {
       ..Default::default()
     },
     // .json
-    ModuleRule {
-      test: Some(extension_rule(".json")),
+    ModuleRuleBuilder {
+      matcher: ModuleRuleMatcher {
+        test: Some(extension_rule(".json")),
+        ..Default::default()
+      },
       effect: ModuleRuleEffect {
         r#type: Some(ModuleType::Json),
         ..Default::default()
@@ -1876,8 +1965,11 @@ fn default_rules(async_web_assembly: bool, css: bool) -> Vec<ModuleRule> {
       ..Default::default()
     },
     // application/json
-    ModuleRule {
-      mimetype: Some(RuleSetCondition::String("application/json".into()).into()),
+    ModuleRuleBuilder {
+      matcher: ModuleRuleMatcher {
+        mimetype: Some(RuleSetCondition::String("application/json".into()).into()),
+        ..Default::default()
+      },
       effect: ModuleRuleEffect {
         r#type: Some(ModuleType::Json),
         ..Default::default()
@@ -1885,8 +1977,11 @@ fn default_rules(async_web_assembly: bool, css: bool) -> Vec<ModuleRule> {
       ..Default::default()
     },
     // .mjs
-    ModuleRule {
-      test: Some(extension_rule(".mjs")),
+    ModuleRuleBuilder {
+      matcher: ModuleRuleMatcher {
+        test: Some(extension_rule(".mjs")),
+        ..Default::default()
+      },
       effect: ModuleRuleEffect {
         r#type: Some(ModuleType::JsEsm),
         resolve: Some(Resolve {
@@ -1904,12 +1999,15 @@ fn default_rules(async_web_assembly: bool, css: bool) -> Vec<ModuleRule> {
       ..Default::default()
     },
     // .js with type:module
-    ModuleRule {
-      test: Some(extension_rule(".js")),
-      description_data: Some(HashMap::from_iter([(
-        "type".into(),
-        RuleSetCondition::String("module".into()).into(),
-      )])),
+    ModuleRuleBuilder {
+      matcher: ModuleRuleMatcher {
+        test: Some(extension_rule(".js")),
+        description_data: Some(HashMap::from_iter([(
+          "type".into(),
+          RuleSetCondition::String("module".into()).into(),
+        )])),
+        ..Default::default()
+      },
       effect: ModuleRuleEffect {
         r#type: Some(ModuleType::JsEsm),
         resolve: Some(Resolve {
@@ -1927,8 +2025,11 @@ fn default_rules(async_web_assembly: bool, css: bool) -> Vec<ModuleRule> {
       ..Default::default()
     },
     // .cjs
-    ModuleRule {
-      test: Some(extension_rule(".cjs")),
+    ModuleRuleBuilder {
+      matcher: ModuleRuleMatcher {
+        test: Some(extension_rule(".cjs")),
+        ..Default::default()
+      },
       effect: ModuleRuleEffect {
         r#type: Some(ModuleType::JsDynamic),
         ..Default::default()
@@ -1936,12 +2037,15 @@ fn default_rules(async_web_assembly: bool, css: bool) -> Vec<ModuleRule> {
       ..Default::default()
     },
     // .js with type:commonjs
-    ModuleRule {
-      test: Some(extension_rule(".js")),
-      description_data: Some(HashMap::from_iter([(
-        "type".into(),
-        RuleSetCondition::String("commonjs".into()).into(),
-      )])),
+    ModuleRuleBuilder {
+      matcher: ModuleRuleMatcher {
+        test: Some(extension_rule(".js")),
+        description_data: Some(HashMap::from_iter([(
+          "type".into(),
+          RuleSetCondition::String("commonjs".into()).into(),
+        )])),
+        ..Default::default()
+      },
       effect: ModuleRuleEffect {
         r#type: Some(ModuleType::JsDynamic),
         ..Default::default()
@@ -1949,18 +2053,21 @@ fn default_rules(async_web_assembly: bool, css: bool) -> Vec<ModuleRule> {
       ..Default::default()
     },
     // text/javascript or application/javascript
-    ModuleRule {
-      mimetype: Some(
-        RuleSetCondition::Logical(Box::new(RuleSetLogicalConditions::new(
-          None,
-          Some(vec![
-            RuleSetCondition::String("text/javascript".into()),
-            RuleSetCondition::String("application/javascript".into()),
-          ]),
-          None,
-        )))
-        .into(),
-      ),
+    ModuleRuleBuilder {
+      matcher: ModuleRuleMatcher {
+        mimetype: Some(
+          RuleSetCondition::Logical(Box::new(RuleSetLogicalConditions::new(
+            None,
+            Some(vec![
+              RuleSetCondition::String("text/javascript".into()),
+              RuleSetCondition::String("application/javascript".into()),
+            ]),
+            None,
+          )))
+          .into(),
+        ),
+        ..Default::default()
+      },
       effect: ModuleRuleEffect {
         r#type: Some(ModuleType::JsEsm),
         resolve: Some(Resolve {
@@ -1982,17 +2089,23 @@ fn default_rules(async_web_assembly: bool, css: bool) -> Vec<ModuleRule> {
   // Add WebAssembly rules if enabled
   if async_web_assembly {
     rules.extend(vec![
-      ModuleRule {
-        test: Some(extension_rule(".wasm")),
+      ModuleRuleBuilder {
+        matcher: ModuleRuleMatcher {
+          test: Some(extension_rule(".wasm")),
+          ..Default::default()
+        },
         effect: ModuleRuleEffect {
           r#type: Some(ModuleType::WasmAsync),
           ..Default::default()
         },
-        rules: Some(vec![ModuleRule {
-          description_data: Some(HashMap::from_iter([(
-            "type".into(),
-            RuleSetCondition::String("module".into()).into(),
-          )])),
+        rules: Some(vec![ModuleRuleBuilder {
+          matcher: ModuleRuleMatcher {
+            description_data: Some(HashMap::from_iter([(
+              "type".into(),
+              RuleSetCondition::String("module".into()).into(),
+            )])),
+            ..Default::default()
+          },
           effect: ModuleRuleEffect {
             resolve: Some(Resolve {
               fully_specified: Some(true),
@@ -2004,17 +2117,23 @@ fn default_rules(async_web_assembly: bool, css: bool) -> Vec<ModuleRule> {
         }]),
         ..Default::default()
       },
-      ModuleRule {
-        mimetype: Some(RuleSetCondition::String("application/wasm".into()).into()),
+      ModuleRuleBuilder {
+        matcher: ModuleRuleMatcher {
+          mimetype: Some(RuleSetCondition::String("application/wasm".into()).into()),
+          ..Default::default()
+        },
         effect: ModuleRuleEffect {
           r#type: Some(ModuleType::WasmAsync),
           ..Default::default()
         },
-        rules: Some(vec![ModuleRule {
-          description_data: Some(HashMap::from_iter([(
-            "type".into(),
-            RuleSetCondition::String("module".into()).into(),
-          )])),
+        rules: Some(vec![ModuleRuleBuilder {
+          matcher: ModuleRuleMatcher {
+            description_data: Some(HashMap::from_iter([(
+              "type".into(),
+              RuleSetCondition::String("module".into()).into(),
+            )])),
+            ..Default::default()
+          },
           effect: ModuleRuleEffect {
             resolve: Some(Resolve {
               fully_specified: Some(true),
@@ -2038,8 +2157,11 @@ fn default_rules(async_web_assembly: bool, css: bool) -> Vec<ModuleRule> {
     };
 
     rules.extend(vec![
-      ModuleRule {
-        test: Some(extension_rule(".css")),
+      ModuleRuleBuilder {
+        matcher: ModuleRuleMatcher {
+          test: Some(extension_rule(".css")),
+          ..Default::default()
+        },
         effect: ModuleRuleEffect {
           r#type: Some(ModuleType::CssAuto),
           resolve: Some(resolve.clone()),
@@ -2047,8 +2169,11 @@ fn default_rules(async_web_assembly: bool, css: bool) -> Vec<ModuleRule> {
         },
         ..Default::default()
       },
-      ModuleRule {
-        mimetype: Some(RuleSetCondition::String("text/css+module".into()).into()),
+      ModuleRuleBuilder {
+        matcher: ModuleRuleMatcher {
+          mimetype: Some(RuleSetCondition::String("text/css+module".into()).into()),
+          ..Default::default()
+        },
         effect: ModuleRuleEffect {
           r#type: Some(ModuleType::CssModule),
           resolve: Some(resolve.clone()),
@@ -2056,8 +2181,11 @@ fn default_rules(async_web_assembly: bool, css: bool) -> Vec<ModuleRule> {
         },
         ..Default::default()
       },
-      ModuleRule {
-        mimetype: Some(RuleSetCondition::String("text/css".into()).into()),
+      ModuleRuleBuilder {
+        matcher: ModuleRuleMatcher {
+          mimetype: Some(RuleSetCondition::String("text/css".into()).into()),
+          ..Default::default()
+        },
         effect: ModuleRuleEffect {
           r#type: Some(ModuleType::Css),
           resolve: Some(resolve),
@@ -2070,18 +2198,24 @@ fn default_rules(async_web_assembly: bool, css: bool) -> Vec<ModuleRule> {
 
   // Add URL dependency rules
   rules.extend(vec![
-    ModuleRule {
-      dependency: Some(RuleSetCondition::String("url".into())),
+    ModuleRuleBuilder {
+      matcher: ModuleRuleMatcher {
+        dependency: Some(RuleSetCondition::String("url".into())),
+        ..Default::default()
+      },
       one_of: Some(vec![
-        ModuleRule {
-          scheme: Some(RuleSetCondition::String("data".into()).into()),
+        ModuleRuleBuilder {
+          matcher: ModuleRuleMatcher {
+            scheme: Some(RuleSetCondition::String("data".into()).into()),
+            ..Default::default()
+          },
           effect: ModuleRuleEffect {
             r#type: Some(ModuleType::AssetInline),
             ..Default::default()
           },
           ..Default::default()
         },
-        ModuleRule {
+        ModuleRuleBuilder {
           effect: ModuleRuleEffect {
             r#type: Some(ModuleType::AssetResource),
             ..Default::default()
@@ -2091,11 +2225,14 @@ fn default_rules(async_web_assembly: bool, css: bool) -> Vec<ModuleRule> {
       ]),
       ..Default::default()
     },
-    ModuleRule {
-      with: Some(HashMap::from_iter([(
-        "type".into(),
-        RuleSetCondition::String("json".into()).into(),
-      )])),
+    ModuleRuleBuilder {
+      matcher: ModuleRuleMatcher {
+        with: Some(HashMap::from_iter([(
+          "type".into(),
+          RuleSetCondition::String("json".into()).into(),
+        )])),
+        ..Default::default()
+      },
       effect: ModuleRuleEffect {
         r#type: Some(ModuleType::Json),
         ..Default::default()
@@ -2124,6 +2261,8 @@ pub struct OutputOptionsBuilder {
   asset_module_filename: Option<Filename>,
   /// Set the wasm loading.
   wasm_loading: Option<WasmLoading>,
+  /// Set whether to fall back when streaming WebAssembly loading fails due to an incorrect MIME type.
+  wasm_streaming_fallback: Option<bool>,
   /// Set the wasm module filename.
   webassembly_module_filename: Option<Filename>,
   /// Set the unique name.
@@ -2215,12 +2354,13 @@ impl From<OutputOptions> for OutputOptionsBuilder {
       public_path: Some(value.public_path),
       asset_module_filename: Some(value.asset_module_filename),
       wasm_loading: Some(value.wasm_loading),
+      wasm_streaming_fallback: Some(value.wasm_streaming_fallback),
       webassembly_module_filename: Some(value.webassembly_module_filename),
       unique_name: Some(value.unique_name),
       chunk_loading: Some(value.chunk_loading),
       chunk_loading_global: Some(value.chunk_loading_global),
       chunk_load_timeout: Some(value.chunk_load_timeout),
-      chunk_format: None,
+      chunk_format: Some(value.chunk_format),
       filename: Some(value.filename),
       chunk_filename: Some(value.chunk_filename),
       cross_origin_loading: Some(value.cross_origin_loading),
@@ -2268,6 +2408,7 @@ impl From<&mut OutputOptionsBuilder> for OutputOptionsBuilder {
       public_path: value.public_path.take(),
       asset_module_filename: value.asset_module_filename.take(),
       wasm_loading: value.wasm_loading.take(),
+      wasm_streaming_fallback: value.wasm_streaming_fallback.take(),
       webassembly_module_filename: value.webassembly_module_filename.take(),
       unique_name: value.unique_name.take(),
       chunk_loading: value.chunk_loading.take(),
@@ -2363,6 +2504,14 @@ impl OutputOptionsBuilder {
   /// [`WasmLoadingType`]: rspack_core::options::WasmLoadingType
   pub fn wasm_loading(&mut self, loading: WasmLoading) -> &mut Self {
     self.wasm_loading = Some(loading);
+    self
+  }
+
+  /// Fall back to non-streaming WebAssembly loading when the server uses an incorrect MIME type.
+  ///
+  /// Default set to `true`.
+  pub fn wasm_streaming_fallback(&mut self, enabled: bool) -> &mut Self {
+    self.wasm_streaming_fallback = Some(enabled);
     self
   }
 
@@ -2751,7 +2900,7 @@ impl OutputOptionsBuilder {
         let library_name = match name {
           LibraryName::NonUmdObject(LibraryNonUmdObject::String(s)) => s.clone(),
           LibraryName::NonUmdObject(LibraryNonUmdObject::Array(arr)) => arr.join("."),
-          LibraryName::UmdObject(obj) => obj.root.as_ref().map(|r| r.join(".")).unwrap_or_default(),
+          LibraryName::UmdObject(obj) => obj.root.as_ref().map_or_default(|r| r.join(".")),
         };
 
         // Clean up library name using regex
@@ -3100,11 +3249,16 @@ impl OutputOptionsBuilder {
     environment.async_function = tp
       .map(|t| optimistic!(t.async_function))
       .unwrap_or_default();
+    environment.top_level_await = tp
+      .map(|t| optimistic!(t.top_level_await))
+      .unwrap_or_default();
     environment.for_of = tp.map(|t| optimistic!(t.for_of)).unwrap_or_default();
     environment.destructuring = tp.map(|t| optimistic!(t.destructuring)).unwrap_or_default();
     environment.optional_chaining = tp
       .map(|t| optimistic!(t.optional_chaining))
       .unwrap_or_default();
+    environment.spread = tp.map(|t| optimistic!(t.spread)).unwrap_or_default();
+    environment.symbol = tp.map(|t| optimistic!(t.symbol)).unwrap_or_default();
     environment.node_prefix_for_core_modules = tp
       .map(|t| optimistic!(t.node_prefix_for_core_modules))
       .unwrap_or_default();
@@ -3132,8 +3286,10 @@ impl OutputOptionsBuilder {
       asset_module_filename,
       public_path,
       wasm_loading,
+      wasm_streaming_fallback: self.wasm_streaming_fallback.take().unwrap_or(true),
       webassembly_module_filename,
       unique_name,
+      chunk_format,
       chunk_loading,
       chunk_loading_global,
       chunk_load_timeout,
@@ -3229,7 +3385,17 @@ impl From<Optimization> for OptimizationOptionsBuilder {
       avoid_entry_iife: Some(value.avoid_entry_iife),
       remove_empty_chunks: None,
       merge_duplicate_chunks: None,
-      module_ids: None,
+      module_ids: Some(
+        match value.module_ids {
+          ModuleIdsOption::False => "false",
+          ModuleIdsOption::Named => "named",
+          ModuleIdsOption::Natural => "natural",
+          ModuleIdsOption::Deterministic => "deterministic",
+          ModuleIdsOption::CompactHashed => "compact-hashed",
+          ModuleIdsOption::Hashed => "hashed",
+        }
+        .to_string(),
+      ),
       chunk_ids: None,
       minimize: None,
       minimizer: None,
@@ -3454,6 +3620,11 @@ impl OptimizationOptionsBuilder {
           .plugins
           .push(BuiltinPluginOptions::DeterministicModuleIdsPlugin);
       }
+      "compact-hashed" => {
+        builder_context
+          .plugins
+          .push(BuiltinPluginOptions::CompactHashedModuleIdsPlugin);
+      }
       "named" => {
         builder_context
           .plugins
@@ -3496,6 +3667,11 @@ impl OptimizationOptionsBuilder {
         builder_context
           .plugins
           .push(BuiltinPluginOptions::DeterministicChunkIdsPlugin);
+      }
+      "compact-hashed" => {
+        builder_context
+          .plugins
+          .push(BuiltinPluginOptions::CompactHashedChunkIdsPlugin);
       }
       "named" => {
         builder_context
@@ -3655,6 +3831,7 @@ impl OptimizationOptionsBuilder {
       used_exports,
       inner_graph,
       mangle_exports,
+      module_ids: ModuleIdsOption::from(module_ids.as_str()),
       inline_exports,
       concatenate_modules,
       avoid_entry_iife,
@@ -3672,6 +3849,8 @@ pub struct ExperimentsBuilder {
   future_defaults: Option<bool>,
   /// Whether to enable css.
   css: Option<bool>,
+  /// Whether to enable the new cache implementation.
+  new_cache: Option<NewCacheOptions>,
   /// Whether to enable async web assembly.
   async_web_assembly: Option<bool>,
   /// Whether to enable defer import.
@@ -3688,6 +3867,7 @@ impl From<Experiments> for ExperimentsBuilder {
     ExperimentsBuilder {
       future_defaults: None,
       css: Some(value.css),
+      new_cache: Some(value.new_cache),
       async_web_assembly: None,
       defer_import: Some(value.defer_import),
       source_import: Some(value.source_import),
@@ -3702,6 +3882,7 @@ impl From<&mut ExperimentsBuilder> for ExperimentsBuilder {
     ExperimentsBuilder {
       future_defaults: value.future_defaults.take(),
       css: value.css.take(),
+      new_cache: value.new_cache.take(),
       async_web_assembly: value.async_web_assembly.take(),
       defer_import: value.defer_import.take(),
       source_import: value.source_import.take(),
@@ -3721,6 +3902,16 @@ impl ExperimentsBuilder {
   /// Set whether to enable css.
   pub fn css(&mut self, css: bool) -> &mut Self {
     self.css = Some(css);
+    self
+  }
+
+  /// Set whether to enable the new cache implementation.
+  pub fn new_cache(&mut self, new_cache: bool) -> &mut Self {
+    self.new_cache = Some(if new_cache {
+      NewCacheOptions::all()
+    } else {
+      NewCacheOptions::default()
+    });
     self
   }
 
@@ -3758,6 +3949,7 @@ impl ExperimentsBuilder {
 
     Ok(Experiments {
       css: d!(self.css, false),
+      new_cache: d!(self.new_cache, NewCacheOptions::default()),
       defer_import: d!(self.defer_import, false),
       source_import: d!(self.source_import, false),
       pure_functions: d!(self.pure_functions, _production),

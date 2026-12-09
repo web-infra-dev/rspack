@@ -1,10 +1,38 @@
-var currentUpdateChunks;
-var currentUpdate;
-var currentUpdateRemovedChunks;
-var currentUpdateRuntime;
-function applyHandler(options) {
-	if (<%- ENSURE_CHUNK_HANDLERS %>) delete <%- ENSURE_CHUNK_HANDLERS %>.<%- _loading_method %>Hmr;
-	currentUpdateChunks = undefined;
+<%- var("hotCurrentUpdateChunks") %>;
+<%- var("hotCurrentUpdate") %>;
+<%- var("hotCurrentUpdateRemovedChunks") %>;
+<%- var("hotCurrentUpdateRuntime") %>;
+<%- var("hotCurrentUpdateFullChunks") %>;
+<%- fn("hotAddUpdateChunk") %>(chunkId, moreModules, runtime, updatedModulesList, full) {
+	if (full) {
+		hotCurrentUpdateFullChunks.push([chunkId, moreModules, runtime]);
+		return;
+	}
+	for (var moduleId in moreModules) {
+		if (<%- HAS_OWN_PROPERTY %>(moreModules, moduleId)) {
+			hotCurrentUpdate[moduleId] = moreModules[moduleId];
+			if (updatedModulesList) updatedModulesList.push(moduleId);
+		}
+	}
+	if (runtime) hotCurrentUpdateRuntime.push(runtime);
+}
+<%- fn("hotCheckChunk") %>(chunkIds, version) {
+	if (version === undefined) return;
+	for (var i = 0; i < chunkIds.length; i++) {
+		if (version !== <%- HMR_CHUNK_VERSIONS %>[chunkIds[i]]) {
+			var error = new Error("Chunk is from another build (" + version + ")");
+			error.name = "ChunkVersionError";
+			return error;
+		}
+	}
+}
+<%- fn("hotApplyHandler") %>(options) {
+	if (<%- weak(ENSURE_CHUNK_HANDLERS) %>) delete <%- weak(ENSURE_CHUNK_HANDLERS) %>.<%- _hmr.loading_method %>Hmr;
+	hotCurrentUpdateChunks = undefined;
+	var fullChunks = hotCurrentUpdateFullChunks;
+	hotCurrentUpdateFullChunks = undefined;
+	var fullChunkIds = fullChunks.map(function (chunk) { return chunk[0]; });
+	var updateRuntime = fullChunks.map(function (chunk) { return chunk[2]; }).filter(Boolean).concat(hotCurrentUpdateRuntime);
 	function getAffectedModuleEffects(updateModuleId) {
 		var outdatedModules = [updateModuleId];
 		var outdatedDependencies = {};
@@ -101,9 +129,9 @@ function applyHandler(options) {
 		throw Error("RuntimeError: factory is undefined(" + <%- MODULE_ID %> + ")");
 	};
 
-	for (var moduleId in currentUpdate) {
-		if (<%- HAS_OWN_PROPERTY %>(currentUpdate, moduleId)) {
-			var newModuleFactory = currentUpdate[moduleId];
+	for (var moduleId in hotCurrentUpdate) {
+		if (<%- HAS_OWN_PROPERTY %>(hotCurrentUpdate, moduleId)) {
+			var newModuleFactory = hotCurrentUpdate[moduleId];
 			var result = newModuleFactory ? getAffectedModuleEffects(moduleId) : {
 				type: "disposed",
 				moduleId: moduleId
@@ -177,7 +205,7 @@ function applyHandler(options) {
 			}
 		}
 	}
-	currentUpdate = undefined;
+	hotCurrentUpdate = undefined;
 
 	var outdatedSelfAcceptedModules = [];
 	for (var j = 0; j < outdatedModules.length; j++) {
@@ -198,7 +226,7 @@ function applyHandler(options) {
 			});
 		}
 	}
-	<% if (_is_hot_test) { %>
+	<% if (_hmr.is_hot_test) { %>
 	if (self.__HMR_UPDATED_RUNTIME__) {
 		self.__HMR_UPDATED_RUNTIME__.javascript.outdatedModules = outdatedModules;
 		self.__HMR_UPDATED_RUNTIME__.javascript.outdatedDependencies = outdatedDependencies;
@@ -208,10 +236,10 @@ function applyHandler(options) {
 	var moduleOutdatedDependencies;
 	return {
 		dispose: function () {
-			currentUpdateRemovedChunks.forEach(function (chunkId) {
-				delete installedChunks[chunkId];
+			hotCurrentUpdateRemovedChunks.forEach(function (chunkId) {
+				delete <%- _hmr.installed_chunks %>[chunkId];
 			});
-			currentUpdateRemovedChunks = undefined;
+			hotCurrentUpdateRemovedChunks = undefined;
 
 			var idx;
 			var queue = outdatedModules.slice();
@@ -224,7 +252,7 @@ function applyHandler(options) {
 
 				// Call dispose handlers
 				var disposeHandlers = module.hot._disposeHandlers;
-				<% if (_is_hot_test) { %>
+				<% if (_hmr.is_hot_test) { %>
  				if (disposeHandlers.length > 0 && self.__HMR_UPDATED_RUNTIME__) {
         	self.__HMR_UPDATED_RUNTIME__.javascript.disposedModules.push(moduleId);
       	}
@@ -266,11 +294,19 @@ function applyHandler(options) {
 			}
 		},
 		apply: function (reportError) {
+			// Supplement factories without invalidating module instances. Ordinary
+			// updates are installed afterwards and always take priority.
+			for (var i = 0; i < fullChunks.length; i++) {
+				var factories = fullChunks[i][1];
+				for (var moduleId in factories) {
+					if (<%- HAS_OWN_PROPERTY %>(factories, moduleId)) <%- MODULE_FACTORIES %>[moduleId] = factories[moduleId];
+				}
+			}
 			// insert new code
 			for (var updateModuleId in appliedUpdate) {
 				if (<%- HAS_OWN_PROPERTY %>(appliedUpdate, updateModuleId)) {
 					<%- MODULE_FACTORIES %>[updateModuleId] = appliedUpdate[updateModuleId];
-					<% if (_is_hot_test) { %>
+					<% if (_hmr.is_hot_test) { %>
 					if (self.__HMR_UPDATED_RUNTIME__) {
 						self.__HMR_UPDATED_RUNTIME__.javascript.updatedModules.push(updateModuleId);
 					}
@@ -279,9 +315,9 @@ function applyHandler(options) {
 			}
 
 			// run new runtime modules
-			for (var i = 0; i < currentUpdateRuntime.length; i++) {
-				<% if (_is_hot_test) { %>
-				currentUpdateRuntime[i](new Proxy(<%- REQUIRE_SCOPE %>, {
+			for (var i = 0; i < updateRuntime.length; i++) {
+				<% if (_hmr.is_hot_test) { %>
+				updateRuntime[i](new Proxy(<%- REQUIRE_SCOPE %>, {
 					set(target, prop, value, receiver) {
 						if (self.__HMR_UPDATED_RUNTIME__) {
 							self.__HMR_UPDATED_RUNTIME__.javascript.updatedRuntime.push(`<%- REQUIRE_SCOPE %>.${prop}`);
@@ -290,9 +326,13 @@ function applyHandler(options) {
 					}
 				}));
 				<% } else { %>
-				currentUpdateRuntime[i](<%- REQUIRE_SCOPE %>);
+				updateRuntime[i](<%- REQUIRE_SCOPE %>);
 				<% } %>
 			}
+
+			// Factories and runtime are installed. Complete ordinary chunk loading
+			// with an empty factory payload to resolve imports and deferred startup.
+			if (fullChunkIds.length) <%- _hmr.install_full_chunks %>;
 
 			// call accept handlers
 			for (var outdatedModuleId in outdatedDependencies) {
@@ -311,7 +351,7 @@ function applyHandler(options) {
 								if (callbacks.indexOf(acceptCallback) !== -1) continue;
 								callbacks.push(acceptCallback);
 								errorHandlers.push(errorHandler);
-								<% if (_is_hot_test) { %>
+								<% if (_hmr.is_hot_test) { %>
 								if (self.__HMR_UPDATED_RUNTIME__) {
 									self.__HMR_UPDATED_RUNTIME__.javascript.acceptedModules.push(dependency);
 								}
@@ -410,54 +450,96 @@ function applyHandler(options) {
 	};
 }
 
-<%- HMR_INVALIDATE_MODULE_HANDLERS %>.<%- _loading_method %> = function (moduleId, applyHandlers) {
-	if (!currentUpdate) {
-		currentUpdate = {};
-		currentUpdateRuntime = [];
-		currentUpdateRemovedChunks = [];
-		applyHandlers.push(applyHandler);
+<%- HMR_INVALIDATE_MODULE_HANDLERS %>.<%- _hmr.loading_method %> = function (moduleId, applyHandlers) {
+	if (!hotCurrentUpdate) {
+		hotCurrentUpdate = {};
+		hotCurrentUpdateRuntime = [];
+		hotCurrentUpdateFullChunks = [];
+		hotCurrentUpdateRemovedChunks = [];
+		applyHandlers.push(hotApplyHandler);
 	}
-	if (!<%- HAS_OWN_PROPERTY %>(currentUpdate, moduleId)) {
-		currentUpdate[moduleId] = <%- MODULE_FACTORIES %>[moduleId];
+	if (!<%- HAS_OWN_PROPERTY %>(hotCurrentUpdate, moduleId)) {
+		hotCurrentUpdate[moduleId] = <%- MODULE_FACTORIES %>[moduleId];
 	}
 };
 
-<%- HMR_DOWNLOAD_UPDATE_HANDLERS %>.<%- _loading_method %> = function (
+<%- HMR_DOWNLOAD_UPDATE_HANDLERS %>.<%- _hmr.loading_method %> = function (
 	chunkIds,
 	removedChunks,
 	removedModules,
 	promises,
 	applyHandlers,
-	updatedModulesList
+	updatedModulesList,
+	_css,
+	_miniCss,
+	load,
+	changed,
+	pendingChunkLoads
 ) {
-	applyHandlers.push(applyHandler);
-	currentUpdateChunks = {};
-	currentUpdateRemovedChunks = removedChunks;
-	currentUpdate = removedModules.reduce(function (obj, key) {
+	applyHandlers.push(function (options) {
+		// Finish selection after downloads, including chunks ensured during check.
+		// An update forwarded through an old owner must not revive a stale module.
+		Object.keys(changed || {}).forEach(function (moduleId) {
+			if (hotCurrentUpdate[moduleId] === false) return;
+			if (!<%- HAS_OWN_PROPERTY %>(<%- MODULE_FACTORIES %>, moduleId) && !<%- MODULE_CACHE %>[moduleId]) return;
+			if (changed[moduleId].some(function (chunkId) {
+				return preparedChunks[chunkId] !== false && (preparedChunks[chunkId] === true || <%- _hmr.installed_chunks %>[chunkId] === <%- _hmr.loaded_chunk_state %> || hotCurrentUpdateChunks[chunkId] === true);
+			})) return;
+			hotCurrentUpdate[moduleId] = false;
+		});
+		return hotApplyHandler(options);
+	});
+	hotCurrentUpdateChunks = {};
+	hotCurrentUpdateRemovedChunks = removedChunks;
+	hotCurrentUpdate = removedModules.reduce(function (obj, key) {
 		obj[key] = false;
 		return obj;
 	}, {});
-	currentUpdateRuntime = [];
+	hotCurrentUpdateRuntime = [];
+	hotCurrentUpdateFullChunks = [];
+	var preparedChunks = Object.create(null);
+	removedChunks.forEach(function (chunkId) { preparedChunks[chunkId] = false; });
+	function prepareFullChunk(chunkId, promises) {
+		if (<%- HAS_OWN_PROPERTY %>(preparedChunks, chunkId)) return;
+		preparedChunks[chunkId] = true;
+		if (<%- _hmr.installed_chunks %>[chunkId] === <%- _hmr.loaded_chunk_state %>) return;
+		promises.push(<%- _hmr.load_update_chunk %>(chunkId, undefined, true));
+		if (hotCurrentUpdateChunks[chunkId] === false) {
+			hotCurrentUpdateChunks[chunkId] = true;
+			promises.push(<%- _hmr.load_update_chunk %>(chunkId, updatedModulesList));
+		}
+	}
+	function prepareLoad(chunkId, promises) {
+		if (load && <%- HAS_OWN_PROPERTY %>(load, chunkId)) load[chunkId].forEach(function (id) { prepareFullChunk(id, promises); });
+	}
+	// Full payloads supplement chunks; deltas independently update changed modules.
+	Object.keys(load || {}).forEach(function (chunkId) {
+		if (preparedChunks[chunkId] === false) return;
+		var installed = <%- HAS_OWN_PROPERTY %>(<%- _hmr.installed_chunks %>, chunkId) && <%- _hmr.installed_chunks %>[chunkId] != null;
+		// The loader clears its state between version retries while the original import still waits.
+		if (installed || pendingChunkLoads[chunkId]) prepareLoad(chunkId, promises);
+	});
 	chunkIds.forEach(function (chunkId) {
 		if (
-			<%- HAS_OWN_PROPERTY %>(installedChunks, chunkId) &&
-			installedChunks[chunkId] !== undefined
+			preparedChunks[chunkId] === true ||
+			(<%- HAS_OWN_PROPERTY %>(<%- _hmr.installed_chunks %>, chunkId) && <%- _hmr.installed_chunks %>[chunkId] != null)
 		) {
-			promises.push(loadUpdateChunk(chunkId, updatedModulesList));
-			currentUpdateChunks[chunkId] = true;
+			promises.push(<%- _hmr.load_update_chunk %>(chunkId, updatedModulesList));
+			hotCurrentUpdateChunks[chunkId] = true;
 		} else {
-			currentUpdateChunks[chunkId] = false;
+			hotCurrentUpdateChunks[chunkId] = false;
 		}
 	});
-	if (<%- ENSURE_CHUNK_HANDLERS %>) {
-		<%- ENSURE_CHUNK_HANDLERS %>.<%- _loading_method %>Hmr = function (chunkId, promises) {
+	if (<%- weak(ENSURE_CHUNK_HANDLERS) %>) {
+		<%- weak(ENSURE_CHUNK_HANDLERS) %>.<%- _hmr.loading_method %>Hmr = function (chunkId, promises) {
+			if (hotCurrentUpdateChunks) prepareLoad(chunkId, promises);
 			if (
-				currentUpdateChunks &&
-				<%- HAS_OWN_PROPERTY %>(currentUpdateChunks, chunkId) &&
-				!currentUpdateChunks[chunkId]
+				hotCurrentUpdateChunks &&
+				<%- HAS_OWN_PROPERTY %>(hotCurrentUpdateChunks, chunkId) &&
+				!hotCurrentUpdateChunks[chunkId]
 			) {
-				promises.push(loadUpdateChunk(chunkId));
-				currentUpdateChunks[chunkId] = true;
+				promises.push(<%- _hmr.load_update_chunk %>(chunkId));
+				hotCurrentUpdateChunks[chunkId] = true;
 			}
 		};
 	}

@@ -64,7 +64,7 @@ __webpack_require__.n = (module) => {
 })();
 // webpack/runtime/create_fake_namespace_object
 (() => {
-var getProto = Object.getPrototypeOf ? (obj) => (Object.getPrototypeOf(obj)) : (obj) => (obj.__proto__);
+var getProto = Object.getPrototypeOf;
 var leafPrototypes;
 // create a fake namespace object
 // mode & 1: value is a module id, require it
@@ -121,10 +121,7 @@ __webpack_require__.o = (obj, prop) => (Object.prototype.hasOwnProperty.call(obj
 (() => {
 // define __esModule on exports
 __webpack_require__.r = (exports) => {
-	if(typeof Symbol !== 'undefined' && Symbol.toStringTag) {
-		Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' });
-	}
-	Object.defineProperty(exports, '__esModule', { value: true });
+	Object.defineProperties(exports, { [Symbol.toStringTag]: { value: 'Module' }, __esModule: { value: true } });
 };
 })();
 // webpack/runtime/module_chunk_loading
@@ -133,8 +130,8 @@ __webpack_require__.r = (exports) => {
       // object to store loaded and loading chunks
       // undefined = chunk not loaded, null = chunk preloaded/prefetched
       // [resolve, Promise] = chunk loading, 0 = chunk loaded
-      var installedChunks = {"index_js": 0,"main": 0,};
-      var installChunk = (data) => {
+      var moduleInstalledChunks = {"index_js": 0,"main": 0,};
+      var moduleInstallChunk = (data) => {
     var __rspack_esm_ids = data.__rspack_esm_ids;
     var moreModules = data.__webpack_modules__;
     var __rspack_esm_runtime = data.__rspack_esm_runtime;
@@ -149,16 +146,16 @@ __webpack_require__.r = (exports) => {
     if (__rspack_esm_runtime) __rspack_esm_runtime(__webpack_require__);
     for (; i < __rspack_esm_ids.length; i++) {
         chunkId = __rspack_esm_ids[i];
-        if (__webpack_require__.o(installedChunks, chunkId) && installedChunks[chunkId]) {
-            installedChunks[chunkId][0]();
+        if (__webpack_require__.o(moduleInstalledChunks, chunkId) && moduleInstalledChunks[chunkId]) {
+            moduleInstalledChunks[chunkId][0]();
         }
-        installedChunks[__rspack_esm_ids[i]] = 0;
+        moduleInstalledChunks[chunkId] = 0;
     }
     
 };
 // no chunk on demand loading
 
-        __webpack_require__.C = installChunk;
+        __webpack_require__.C = moduleInstallChunk;
         // no on chunks loaded
 // no HMR
 // no HMR manifest
@@ -183,7 +180,7 @@ const shared = __webpack_require__("./shared.js");
 const direct = shared.base;
 
 it("should keep a single __webpack_require__ export on runtimeChunk false entry chunks", async () => {
-	const mod = await import("./dynamic.mjs").then(__webpack_require__.t.bind(__webpack_require__, /*! ./dynamic */ "./dynamic.js", 19));
+	const mod = await import("./dynamic.mjs").then(() => __webpack_require__.t(/*! ./dynamic */ "./dynamic.js", 19));
 
 	expect(mod.value).toBe(42);
 	expect(direct).toBe(1);

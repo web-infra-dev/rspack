@@ -25,6 +25,11 @@ impl ArtifactExt for ExportsInfoArtifact {
 }
 
 impl ExportsInfoArtifact {
+  #[allow(clippy::len_without_is_empty)]
+  pub fn len(&self) -> usize {
+    self.exports_info_map.len()
+  }
+
   pub fn new_exports_info(&mut self, module_identifier: ModuleIdentifier) {
     let info = ExportsInfoData::default();
     let id = info.id();
@@ -46,7 +51,7 @@ impl ExportsInfoArtifact {
     *self
       .module_exports_info
       .get(module_identifier)
-      .unwrap_or_else(|| panic!("{} {:#?}", module_identifier, &self))
+      .unwrap_or_else(|| panic!("{module_identifier} {self:#?}"))
   }
 
   pub fn get_exports_info_optional(
@@ -94,6 +99,10 @@ impl ExportsInfoArtifact {
 
   pub fn checkpoint(&mut self) {
     self.exports_info_map.checkpoint();
+  }
+
+  pub(crate) fn has_checkpoint(&self) -> bool {
+    self.exports_info_map.has_checkpoint()
   }
 
   pub fn reset(&mut self) {

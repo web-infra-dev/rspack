@@ -9,8 +9,49 @@ use crate::{
   ArtifactExt, ChunkUkey, RuntimeGlobals, incremental::IncrementalPasses, property_access,
 };
 
+pub fn render_lexical_declarations(
+  fields: RuntimeGlobals,
+  render_runtime_global: Option<&dyn Fn(RuntimeGlobals) -> Option<String>>,
+) -> String {
+  let names = fields
+    .renderable_require_scope()
+    .difference(RuntimeGlobals::REQUIRE | RuntimeGlobals::REQUIRE_SCOPE)
+    .iter_names()
+    .filter_map(|(_, runtime_global)| {
+      let lexical_name = runtime_global.to_lexical_name()?;
+      if let Some(render_runtime_global) = render_runtime_global
+        && let Some(value) = render_runtime_global(runtime_global)
+      {
+        Some(format!("{lexical_name}={value}"))
+      } else if runtime_global.should_initialize_as_object() {
+        Some(format!("{lexical_name}={{}}"))
+      } else if runtime_global.should_initialize_as_array() {
+        Some(format!("{lexical_name}=[]"))
+      } else {
+        Some(lexical_name.to_string())
+      }
+    })
+    .collect::<Vec<_>>();
+  if names.is_empty() {
+    String::new()
+  } else {
+    format!("var {};\n", names.join(", "))
+  }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, rspack_hash::RspackHash)]
+pub struct RuntimeModuleBridge {
+  /// Establish the shared loader in this runtime chunk.
+  pub owner: bool,
+  /// Factories in this chunk can be called by a webpack-style interceptor.
+  pub intercepted_factories: bool,
+  /// Source emitted in this chunk, independent of other chunks in the tree.
+  pub source: crate::RuntimeModuleSourceKind,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct RuntimeProxyMetadata {
+  pub runtime_module_bridge: RuntimeModuleBridge,
   pub tree_runtime_requirements: RuntimeGlobals,
   pub module_proxy_requirements: RuntimeGlobals,
   pub bootstrap_proxy_requirements: RuntimeGlobals,
@@ -43,35 +84,6 @@ impl RuntimeProxyMetadata {
     Self::renderable_fields(self.context_setter_fields)
   }
 
-  pub fn render_lexical_declarations(
-    &self,
-    render_runtime_global: Option<&dyn Fn(RuntimeGlobals) -> Option<String>>,
-  ) -> String {
-    let names = self
-      .lexical_fields()
-      .iter_names()
-      .filter_map(|(_, runtime_global)| {
-        let lexical_name = runtime_global.to_lexical_name()?;
-        if let Some(render_runtime_global) = render_runtime_global
-          && let Some(value) = render_runtime_global(runtime_global)
-        {
-          Some(format!("{lexical_name}={value}"))
-        } else if runtime_global.should_initialize_as_object() {
-          Some(format!("{lexical_name}={{}}"))
-        } else if runtime_global.should_initialize_as_array() {
-          Some(format!("{lexical_name}=[]"))
-        } else {
-          Some(lexical_name.to_string())
-        }
-      })
-      .collect::<Vec<_>>();
-    if names.is_empty() {
-      String::new()
-    } else {
-      format!("var {};\n", names.join(", "))
-    }
-  }
-
   pub fn render_context_setter_assignments(&self, runtime_context: &str) -> String {
     let mut source = String::new();
     for (_, runtime_global) in self.context_fields().iter_names() {
@@ -92,7 +104,7 @@ impl RuntimeProxyMetadata {
   }
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default)]
 pub struct RuntimeProxyMetadataArtifact(FxHashMap<ChunkUkey, RuntimeProxyMetadata>);
 
 impl ArtifactExt for RuntimeProxyMetadataArtifact {

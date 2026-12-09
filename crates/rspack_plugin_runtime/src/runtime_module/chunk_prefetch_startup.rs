@@ -2,21 +2,16 @@ use std::sync::LazyLock;
 
 use itertools::Itertools;
 use rspack_core::{
-  ChunkUkey, Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext,
+  ChunkUkey, Compilation, RuntimeModule, RuntimeModuleGenerateContext,
   RuntimeModuleRuntimeRequirements, RuntimeModuleStage, RuntimeTemplate, impl_runtime_module,
+  runtime_module_template,
 };
 
-use crate::extract_runtime_globals_dependencies_from_ejs;
+use crate::extract_runtime_globals_from_ejs;
 
 static CHUNK_PREFETCH_STARTUP_TEMPLATE: &str = include_str!("runtime/chunk_prefetch_startup.ejs");
 static CHUNK_PREFETCH_STARTUP_RUNTIME_REQUIREMENTS: LazyLock<RuntimeModuleRuntimeRequirements> =
-  LazyLock::new(|| RuntimeModuleRuntimeRequirements {
-    dependencies: extract_runtime_globals_dependencies_from_ejs(
-      CHUNK_PREFETCH_STARTUP_TEMPLATE,
-      RuntimeGlobals::default(),
-    ),
-    ..Default::default()
-  });
+  LazyLock::new(|| extract_runtime_globals_from_ejs(CHUNK_PREFETCH_STARTUP_TEMPLATE));
 
 #[impl_runtime_module]
 #[derive(Debug)]
@@ -35,64 +30,45 @@ impl ChunkPrefetchStartupRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for ChunkPrefetchStartupRuntimeModule {
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(
-      self.id.to_string(),
-      CHUNK_PREFETCH_STARTUP_TEMPLATE.to_string(),
-    )]
+  fn runtime_module_variables() -> &'static [&'static str] {
+    &[]
   }
+
+  runtime_module_template!(source = CHUNK_PREFETCH_STARTUP_TEMPLATE);
 
   async fn generate(
     &self,
     context: &RuntimeModuleGenerateContext<'_>,
   ) -> rspack_error::Result<String> {
-    let compilation = context.compilation;
-    let chunk_ukey = self.chunk.expect("chunk do not attached");
+    let chunks = &context.compilation.build_chunk_graph_artifact.chunk_by_ukey;
+    let chunk_ukey = self.chunk().expect("chunk do not attached");
 
-    let source = self
+    let startup_chunks = self
       .startup_chunks
       .iter()
       .map(|(group_chunks, child_chunks)| {
         let group_chunk_ids = group_chunks
           .iter()
-          .filter_map(|c| {
-            if c.to_owned().eq(&chunk_ukey) {
-              compilation
-                .build_chunk_graph_artifact
-                .chunk_by_ukey
-                .expect_get(c)
-                .id()
-            } else {
-              None
-            }
-          })
+          .filter(|&&ukey| ukey == chunk_ukey)
+          .filter_map(|ukey| chunks.expect_get(ukey).id())
           .collect_vec();
 
         let child_chunk_ids = child_chunks
           .iter()
-          .filter_map(|c| {
-            compilation
-              .build_chunk_graph_artifact
-              .chunk_by_ukey
-              .expect_get(c)
-              .id()
-          })
+          .filter_map(|ukey| chunks.expect_get(ukey).id())
           .collect_vec();
 
-        let source = context.runtime_template.render(
-          &self.id,
-          Some(serde_json::json!({
-            "_chunk_ids": simd_json::to_string(&group_chunk_ids).expect("invalid json to_string"),
-            "_child_chunk_ids": simd_json::to_string(&child_chunk_ids).expect("invalid json to_string"),
-          })),
-        )?;
-
-        Ok(source)
+        serde_json::json!({
+          "chunk_ids": group_chunk_ids,
+          "child_chunk_ids": child_chunk_ids,
+        })
       })
-      .collect::<rspack_error::Result<Vec<String>>>()?
-      .join("\n");
+      .collect_vec();
 
-    Ok(source)
+    context.runtime_template.render(
+      self.id(),
+      Some(serde_json::json!({ "_startup_chunks": startup_chunks })),
+    )
   }
 
   fn stage(&self) -> RuntimeModuleStage {

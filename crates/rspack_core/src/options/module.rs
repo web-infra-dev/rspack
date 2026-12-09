@@ -1,4 +1,5 @@
 use std::{
+  borrow::Cow,
   fmt,
   ops::{Deref, DerefMut},
   sync::Arc,
@@ -9,16 +10,17 @@ use bitflags::bitflags;
 use derive_more::Debug;
 use futures::future::BoxFuture;
 use rspack_cacheable::{cacheable, with::Unsupported};
-use rspack_error::{Result, error};
-use rspack_hash::{HashDigest, HashFunction, HashSalt};
+use rspack_error::Result;
+use rspack_hash::{HashDigest, HashFunction, HashSalt, RspackHash, RspackHasher};
 use rspack_macros::MergeFrom;
 use rspack_regex::RspackRegex;
-use rspack_util::{MergeFrom, try_all, try_any};
+use rspack_util::{MergeFrom, fx_hash::FxDashMap, try_all, try_any};
 use rustc_hash::FxHashMap as HashMap;
 use smallvec::SmallVec;
+use smol_str::SmolStr;
 use tokio::sync::OnceCell;
 
-use crate::{Compilation, Filename, Module, ModuleType, PublicPath, Resolve};
+use crate::{Compilation, Filename, Module, ModuleType, PublicPath, Resolve, ResourceData};
 
 #[derive(Debug, Default)]
 pub struct ParserOptionsMap(HashMap<String, ParserOptions>);
@@ -77,9 +79,6 @@ macro_rules! get_variant {
 
 impl ParserOptions {
   get_variant!(get_asset, Asset, AssetParserOptions);
-  get_variant!(get_css, Css, CssParserOptions);
-  get_variant!(get_css_auto, CssAutoOrModule, CssAutoOrModuleParserOptions);
-  get_variant!(get_css_global, CssModule, CssModuleParserOptions);
   get_variant!(
     get_css_module,
     CssAutoOrModule,
@@ -113,7 +112,8 @@ impl From<&str> for DynamicImportMode {
       "lazy" => DynamicImportMode::Lazy,
       "lazy-once" => DynamicImportMode::LazyOnce,
       _ => {
-        // TODO: warning
+        // Unknown values are diagnosed where they enter the compiler (e.g. when
+        // parsing `webpackMode` magic comments), fall back to `lazy` like webpack.
         DynamicImportMode::Lazy
       }
     }
@@ -141,10 +141,22 @@ impl From<&str> for DynamicImportFetchPriority {
 
 impl fmt::Display for DynamicImportFetchPriority {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(self.as_str())
+  }
+}
+
+impl RspackHash for DynamicImportFetchPriority {
+  fn hash(&self, state: &mut RspackHasher) {
+    self.as_str().hash(state);
+  }
+}
+
+impl DynamicImportFetchPriority {
+  fn as_str(&self) -> &'static str {
     match self {
-      DynamicImportFetchPriority::Low => write!(f, "low"),
-      DynamicImportFetchPriority::High => write!(f, "high"),
-      DynamicImportFetchPriority::Auto => write!(f, "auto"),
+      DynamicImportFetchPriority::Low => "low",
+      DynamicImportFetchPriority::High => "high",
+      DynamicImportFetchPriority::Auto => "auto",
     }
   }
 }
@@ -247,7 +259,7 @@ impl ExportPresenceMode {
       ExportPresenceMode::None => None,
       ExportPresenceMode::Warn => Some(false),
       ExportPresenceMode::Error => Some(true),
-      ExportPresenceMode::Auto => Some(module.build_meta().strict_esm_module),
+      ExportPresenceMode::Auto => Some(module.build_meta().strict_esm_module()),
     }
   }
 }
@@ -289,11 +301,12 @@ impl From<&str> for OverrideStrict {
 }
 
 #[cacheable]
-#[derive(Debug, Clone, Copy, MergeFrom)]
+#[derive(Debug, Clone, MergeFrom)]
 pub enum ImportMeta {
   PreserveUnknown,
   Enabled,
   Disabled,
+  Granular(ImportMetaOptions),
 }
 
 impl From<&str> for ImportMeta {
@@ -307,6 +320,185 @@ impl From<&str> for ImportMeta {
 }
 
 #[cacheable]
+#[derive(Debug, Clone, Copy, MergeFrom, PartialEq, Eq, Hash)]
+pub enum JavascriptParserWorkerUrl {
+  NewUrlRelative,
+}
+
+impl JavascriptParserWorkerUrl {
+  pub fn from(value: &str) -> Option<Self> {
+    match value {
+      "new-url-relative" => Some(Self::NewUrlRelative),
+      _ => None,
+    }
+  }
+}
+
+impl RspackHash for JavascriptParserWorkerUrl {
+  fn hash(&self, state: &mut RspackHasher) {
+    match self {
+      Self::NewUrlRelative => "new-url-relative",
+    }
+    .hash(state);
+  }
+}
+
+#[cacheable]
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Hash)]
+pub struct ImportMetaKnownProperties(u32);
+
+macro_rules! define_import_meta_known_properties {
+  (@step ($val:expr) ({$($flags:tt)*}) ({$($properties:tt)*}) ($(#[$($attr:tt)+])* const $name:ident = $property:literal; $($rest:tt)*)) => {
+    define_import_meta_known_properties! {
+      @step ($val << 1) ({
+        $($flags)*
+        $(#[$($attr)+])*
+        const $name = $val;
+      }) ({
+        $($properties)*
+        ($name, $property);
+      }) ($($rest)*)
+    }
+  };
+  (@step ($val:expr) ({$($flags:tt)*}) ({$($properties:tt)*}) ()) => {
+    bitflags! {
+      impl ImportMetaKnownProperties: u32 {
+        $($flags)*
+      }
+    }
+
+    impl ImportMetaKnownProperties {
+      pub fn enabled_from_properties(properties: &HashMap<String, bool>) -> Self {
+        let mut enabled_properties = Self::all();
+        define_import_meta_known_properties! {
+          @disable (enabled_properties) (properties) $($properties)*
+        }
+        enabled_properties
+      }
+    }
+  };
+  (@disable ($enabled_properties:ident) ($properties:ident) ($name:ident, $property:literal); $($rest:tt)*) => {
+    if matches!($properties.get($property), Some(false)) {
+      $enabled_properties.remove(Self::$name);
+    }
+    define_import_meta_known_properties! {
+      @disable ($enabled_properties) ($properties) $($rest)*
+    }
+  };
+  (@disable ($enabled_properties:ident) ($properties:ident)) => {};
+  ($($rest:tt)*) => {
+    define_import_meta_known_properties! {
+      @step (1u32) ({}) ({}) ($($rest)*)
+    }
+  };
+}
+
+define_import_meta_known_properties! {
+  const DIRNAME = "dirname";
+  const FILENAME = "filename";
+  const GLOB = "glob";
+  const MAIN = "main";
+  const RESOLVE = "resolve";
+  const RSPACK_BASE_URI = "rspackBaseUri";
+  const RSPACK_HASH = "rspackHash";
+  const RSPACK_INIT_SHARING = "rspackInitSharing";
+  const RSPACK_NONCE = "rspackNonce";
+  const RSPACK_PUBLIC_PATH = "rspackPublicPath";
+  const RSPACK_RSC = "rspackRsc";
+  const RSPACK_SHARE_SCOPES = "rspackShareScopes";
+  const RSPACK_UNIQUE_ID = "rspackUniqueId";
+  const RSPACK_VERSION = "rspackVersion";
+  const URL = "url";
+  const WEBPACK = "webpack";
+  const WEBPACK_CONTEXT = "webpackContext";
+  const WEBPACK_HOT = "webpackHot";
+}
+
+impl MergeFrom for ImportMetaKnownProperties {
+  fn merge_from(self, other: &Self) -> Self {
+    *other
+  }
+}
+
+#[cacheable]
+#[derive(Debug, Clone, MergeFrom, Default)]
+pub struct JavascriptParserWorkerOptions {
+  pub alias: Option<Vec<String>>,
+  pub url: Option<JavascriptParserWorkerUrl>,
+}
+
+impl JavascriptParserWorkerOptions {
+  pub fn new(alias: Vec<String>, url: Option<JavascriptParserWorkerUrl>) -> Self {
+    Self {
+      alias: Some(alias),
+      url,
+    }
+  }
+}
+
+#[cacheable]
+#[derive(Debug, Clone)]
+pub struct ImportMetaOptions {
+  enabled_known_properties: ImportMetaKnownProperties,
+  properties: HashMap<String, bool>,
+}
+
+impl ImportMetaOptions {
+  pub fn new(properties: HashMap<String, bool>) -> Self {
+    let enabled_known_properties = ImportMetaKnownProperties::enabled_from_properties(&properties);
+
+    Self {
+      enabled_known_properties,
+      properties,
+    }
+  }
+
+  fn enabled_known_properties(properties: &HashMap<String, bool>) -> ImportMetaKnownProperties {
+    ImportMetaKnownProperties::enabled_from_properties(properties)
+  }
+
+  pub fn is_known_property_enabled(&self, property: ImportMetaKnownProperties) -> bool {
+    self.enabled_known_properties.contains(property)
+  }
+}
+
+impl MergeFrom for ImportMetaOptions {
+  fn merge_from(mut self, other: &Self) -> Self {
+    self.properties.extend(
+      other
+        .properties
+        .iter()
+        .map(|(name, enabled)| (name.clone(), *enabled)),
+    );
+    self.enabled_known_properties = Self::enabled_known_properties(&self.properties);
+    self
+  }
+}
+
+impl Default for ImportMetaOptions {
+  fn default() -> Self {
+    Self {
+      enabled_known_properties: ImportMetaKnownProperties::all(),
+      properties: Default::default(),
+    }
+  }
+}
+
+impl ImportMeta {
+  pub fn is_enabled(&self) -> bool {
+    !matches!(self, Self::Disabled)
+  }
+
+  pub fn is_known_property_enabled(&self, property: ImportMetaKnownProperties) -> bool {
+    match self {
+      Self::Disabled => false,
+      Self::Enabled | Self::PreserveUnknown => true,
+      Self::Granular(options) => options.is_known_property_enabled(property),
+    }
+  }
+}
+
+#[cacheable]
 #[derive(Debug, Clone, MergeFrom, Default)]
 pub struct JavascriptParserOptions {
   pub dynamic_import_mode: Option<DynamicImportMode>,
@@ -314,6 +506,7 @@ pub struct JavascriptParserOptions {
   pub dynamic_import_prefetch: Option<JavascriptParserOrder>,
   pub dynamic_import_fetch_priority: Option<DynamicImportFetchPriority>,
   pub url: Option<JavascriptParserUrl>,
+  pub dynamic_url: Option<bool>,
   pub unknown_context_critical: Option<bool>,
   pub expr_context_critical: Option<bool>,
   pub wrapped_context_critical: Option<bool>,
@@ -323,7 +516,7 @@ pub struct JavascriptParserOptions {
   pub import_exports_presence: Option<ExportPresenceMode>,
   pub reexport_exports_presence: Option<ExportPresenceMode>,
   pub type_reexports_presence: Option<TypeReexportPresenceMode>,
-  pub worker: Option<Vec<String>>,
+  pub worker: Option<JavascriptParserWorkerOptions>,
   pub override_strict: Option<OverrideStrict>,
   pub import_meta: Option<ImportMeta>,
   pub require_alias: Option<bool>,
@@ -342,6 +535,13 @@ pub struct JavascriptParserOptions {
 }
 
 impl JavascriptParserOptions {
+  pub fn import_meta(&self) -> &ImportMeta {
+    self
+      .import_meta
+      .as_ref()
+      .expect("javascript parser import_meta should be normalized by defaults")
+  }
+
   pub fn create_require_option(&self) -> Option<&str> {
     match self.create_require.as_ref()? {
       JavascriptParserCreateRequire::Disabled => None,
@@ -437,6 +637,7 @@ impl MergeFrom for CssParserImport {
 #[cacheable]
 #[derive(Debug, Clone, MergeFrom)]
 pub struct CssParserOptions {
+  pub export_type: Option<CssExportType>,
   pub named_exports: Option<bool>,
   pub url: Option<bool>,
   pub r#import: Option<bool>,
@@ -446,6 +647,7 @@ pub struct CssParserOptions {
 impl Default for CssParserOptions {
   fn default() -> Self {
     Self {
+      export_type: None,
       named_exports: Some(true),
       url: Some(true),
       r#import: Some(true),
@@ -457,6 +659,7 @@ impl Default for CssParserOptions {
 #[cacheable]
 #[derive(Debug, Clone, MergeFrom)]
 pub struct CssModuleParserOptions {
+  pub export_type: Option<CssExportType>,
   pub named_exports: Option<bool>,
   pub url: Option<bool>,
   pub r#import: Option<bool>,
@@ -472,6 +675,7 @@ pub struct CssModuleParserOptions {
 impl Default for CssModuleParserOptions {
   fn default() -> Self {
     Self {
+      export_type: None,
       named_exports: Some(true),
       url: Some(true),
       r#import: Some(true),
@@ -489,6 +693,7 @@ impl Default for CssModuleParserOptions {
 #[cacheable]
 #[derive(Debug, Clone, MergeFrom)]
 pub struct CssAutoOrModuleParserOptions {
+  pub export_type: Option<CssExportType>,
   pub named_exports: Option<bool>,
   pub url: Option<bool>,
   pub r#import: Option<bool>,
@@ -505,6 +710,7 @@ pub struct CssAutoOrModuleParserOptions {
 impl From<&CssParserOptions> for CssModuleParserOptions {
   fn from(value: &CssParserOptions) -> Self {
     Self {
+      export_type: value.export_type,
       named_exports: value.named_exports,
       url: value.url,
       r#import: value.r#import,
@@ -526,6 +732,7 @@ impl Default for CssAutoOrModuleParserOptions {
 impl From<CssModuleParserOptions> for CssAutoOrModuleParserOptions {
   fn from(value: CssModuleParserOptions) -> Self {
     Self {
+      export_type: value.export_type,
       named_exports: value.named_exports,
       url: value.url,
       r#import: value.r#import,
@@ -544,11 +751,56 @@ impl From<CssModuleParserOptions> for CssAutoOrModuleParserOptions {
 impl From<&CssParserOptions> for CssAutoOrModuleParserOptions {
   fn from(value: &CssParserOptions) -> Self {
     Self {
+      export_type: value.export_type,
       named_exports: value.named_exports,
       url: value.url,
       r#import: value.r#import,
       resolve_import: value.resolve_import.clone(),
       ..Default::default()
+    }
+  }
+}
+
+#[cacheable]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, MergeFrom, Hash)]
+pub enum CssExportType {
+  Link,
+  Text,
+  CssStyleSheet,
+  Style,
+}
+
+impl fmt::Display for CssExportType {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(self.as_str())
+  }
+}
+
+impl RspackHash for CssExportType {
+  fn hash(&self, state: &mut RspackHasher) {
+    self.as_str().hash(state);
+  }
+}
+
+impl CssExportType {
+  fn as_str(&self) -> &'static str {
+    match self {
+      CssExportType::Link => "link",
+      CssExportType::Text => "text",
+      CssExportType::CssStyleSheet => "css-style-sheet",
+      CssExportType::Style => "style",
+    }
+  }
+}
+
+impl From<String> for CssExportType {
+  fn from(value: String) -> Self {
+    match value.as_str() {
+      "link" => CssExportType::Link,
+      "text" => CssExportType::Text,
+      "css-style-sheet" => CssExportType::CssStyleSheet,
+      "style" => CssExportType::Style,
+      _ => unreachable!("css exportType error"),
     }
   }
 }
@@ -676,6 +928,14 @@ impl GeneratorOptions {
       })
   }
 
+  pub fn asset_import_mode(&self) -> Option<AssetGeneratorImportMode> {
+    match self {
+      Self::Asset(options) => options.import_mode,
+      Self::AssetResource(options) => options.import_mode,
+      _ => None,
+    }
+  }
+
   pub fn asset_data_url(&self) -> Option<&AssetGeneratorDataUrl> {
     self
       .get_asset()
@@ -715,9 +975,6 @@ bitflags! {
 pub struct AssetGeneratorImportMode(AssetGeneratorImportModeFlags);
 
 impl AssetGeneratorImportMode {
-  pub fn is_url(&self) -> bool {
-    self.0.contains(AssetGeneratorImportModeFlags::URL)
-  }
   pub fn is_preserve(&self) -> bool {
     self.0.contains(AssetGeneratorImportModeFlags::PRESERVE)
   }
@@ -816,14 +1073,29 @@ impl MergeFrom for AssetGeneratorDataUrl {
 }
 
 #[cacheable]
-#[derive(Debug, Clone, MergeFrom, Hash)]
+#[derive(Debug, Clone, MergeFrom)]
 pub struct AssetGeneratorDataUrlOptions {
   pub encoding: Option<DataUrlEncoding>,
   pub mimetype: Option<String>,
 }
 
+impl RspackHash for AssetGeneratorDataUrlOptions {
+  fn hash(&self, state: &mut RspackHasher) {
+    if let Some(encoding) = &self.encoding
+      && !matches!(encoding, DataUrlEncoding::Base64)
+    {
+      "encoding".hash(state);
+      state.update(encoding);
+    }
+    if let Some(mimetype) = &self.mimetype {
+      "mimetype".hash(state);
+      state.update(mimetype);
+    }
+  }
+}
+
 #[cacheable]
-#[derive(Debug, Clone, MergeFrom, Hash)]
+#[derive(Debug, Clone, MergeFrom)]
 pub enum DataUrlEncoding {
   None,
   Base64,
@@ -831,9 +1103,21 @@ pub enum DataUrlEncoding {
 
 impl fmt::Display for DataUrlEncoding {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(self.as_str())
+  }
+}
+
+impl RspackHash for DataUrlEncoding {
+  fn hash(&self, state: &mut RspackHasher) {
+    self.as_str().hash(state);
+  }
+}
+
+impl DataUrlEncoding {
+  fn as_str(&self) -> &'static str {
     match self {
-      DataUrlEncoding::None => write!(f, ""),
-      DataUrlEncoding::Base64 => write!(f, "base64"),
+      DataUrlEncoding::None => "",
+      DataUrlEncoding::Base64 => "base64",
     }
   }
 }
@@ -852,6 +1136,7 @@ impl From<String> for DataUrlEncoding {
 #[derive(Debug, Clone, MergeFrom)]
 pub struct CssGeneratorOptions {
   pub exports_only: Option<bool>,
+  pub runtime_public_path: Option<bool>,
   pub es_module: Option<bool>,
 }
 
@@ -860,6 +1145,7 @@ pub struct CssGeneratorOptions {
 pub struct CssModuleGeneratorOptions {
   pub exports_convention: Option<CssExportsConvention>,
   pub exports_only: Option<bool>,
+  pub runtime_public_path: Option<bool>,
   pub local_ident_hash_digest: Option<HashDigest>,
   pub local_ident_hash_digest_length: Option<u32>,
   pub local_ident_hash_function: Option<HashFunction>,
@@ -876,6 +1162,7 @@ impl CssModuleGeneratorOptions {
       local_ident_hash_digest_length: Some(6),
       local_ident_hash_function: Some(HashFunction::Xxhash64),
       local_ident_name: Some("[uniqueName]-[id]-[local]".into()),
+      runtime_public_path: Some(false),
       es_module: Some(true),
       ..Default::default()
     }
@@ -886,6 +1173,7 @@ impl From<&CssGeneratorOptions> for CssModuleGeneratorOptions {
   fn from(value: &CssGeneratorOptions) -> Self {
     Self {
       exports_only: value.exports_only,
+      runtime_public_path: value.runtime_public_path,
       es_module: value.es_module,
       ..Default::default()
     }
@@ -1007,6 +1295,7 @@ impl fmt::Debug for RuleSetCondition {
 pub enum DataRef<'a> {
   Str(&'a str),
   Value(&'a serde_json::Value),
+  Resource(&'a ResourceData),
 }
 
 impl<'s> From<&'s str> for DataRef<'s> {
@@ -1026,6 +1315,7 @@ impl DataRef<'_> {
     match self {
       Self::Str(s) => Some(s),
       Self::Value(v) => v.as_str(),
+      Self::Resource(resource) => Some(resource.resource()),
     }
   }
 
@@ -1033,6 +1323,11 @@ impl DataRef<'_> {
     match self {
       Self::Str(s) => serde_json::Value::String((*s).to_owned()),
       Self::Value(v) => (*v).to_owned(),
+      Self::Resource(resource) => serde_json::json!({
+        "path": resource.path().map_or_default(|path| path.as_str()),
+        "query": resource.query().unwrap_or_default(),
+        "fragment": resource.fragment().unwrap_or_default(),
+      }),
     }
   }
 }
@@ -1283,13 +1578,6 @@ impl RuleSetLogicalConditions {
     Some(Ok(true))
   }
 
-  pub async fn try_match(&self, data: DataRef<'_>) -> Result<bool> {
-    if let Some(result) = self.try_match_sync(data) {
-      return result;
-    }
-    self.try_match_async(data).await
-  }
-
   fn try_match_async<'a>(&'a self, data: DataRef<'a>) -> BoxFuture<'a, Result<bool>> {
     Box::pin(async move {
       if let Some(and) = &self.and
@@ -1342,13 +1630,6 @@ impl RuleSetLogicalConditions {
       }
     }
     Some(Ok(has_condition && match_when_empty))
-  }
-
-  pub async fn match_when_empty(&self) -> Result<bool> {
-    if let Some(result) = self.match_when_empty_sync() {
-      return result;
-    }
-    self.match_when_empty_async().await
   }
 
   fn match_when_empty_async(&self) -> BoxFuture<'_, Result<bool>> {
@@ -1411,21 +1692,106 @@ pub struct FuncUseCtx {
   pub issuer_layer: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-pub struct ModuleRuleUseLoader {
-  /// Loader identifier with query and fragments
+#[derive(Debug)]
+pub struct ModuleRuleUseLoaderInner {
+  /// Loader request with query and fragments
   /// Loader ident or query will be appended if it exists.
   pub loader: String,
   /// Loader options
   /// This only exists if the loader is a built-in loader.
   pub options: Option<String>,
+  /// Reference ident declared by a rule use definition. Used to populate
+  /// `ModuleOptions.loader_references` for static rules, to distinguish definitions from bare
+  /// `??{ident}` reference consumers during loader resolution, and as a fallback `??{ident}`
+  /// suffix in JS loader resolution when neither `loader` nor a resolved alias supplies a query.
+  pub ident: Option<SmolStr>,
+  /// Shared per-rule metadata for caching and normal-stage filtering.
+  pub metadata: Option<Arc<rspack_loader_runner::LoaderMetadata>>,
 }
+
+#[derive(Debug, Clone)]
+pub struct ModuleRuleUseLoader {
+  inner: Arc<ModuleRuleUseLoaderInner>,
+}
+
+impl Deref for ModuleRuleUseLoader {
+  type Target = ModuleRuleUseLoaderInner;
+
+  fn deref(&self) -> &Self::Target {
+    &self.inner
+  }
+}
+
+impl From<ModuleRuleUseLoaderInner> for ModuleRuleUseLoader {
+  fn from(inner: ModuleRuleUseLoaderInner) -> Self {
+    Self {
+      inner: Arc::new(inner),
+    }
+  }
+}
+
+impl ModuleRuleUseLoader {
+  pub fn new(
+    loader: String,
+    options: Option<String>,
+    metadata: Option<Arc<rspack_loader_runner::LoaderMetadata>>,
+  ) -> Self {
+    Self::from(ModuleRuleUseLoaderInner {
+      loader,
+      options,
+      ident: None,
+      metadata,
+    })
+  }
+
+  #[inline]
+  pub fn cache(&self) -> bool {
+    self
+      .metadata
+      .as_deref()
+      .is_some_and(|meta| meta.cache.is_some())
+  }
+
+  #[inline]
+  pub fn options_cache_key(&self) -> &str {
+    self
+      .metadata
+      .as_deref()
+      .and_then(|meta| meta.cache.as_ref())
+      .map_or("", |cache| cache.options_cache_key.as_str())
+  }
+
+  #[inline]
+  pub fn filter(&self) -> Option<&rspack_loader_runner::LoaderFilter> {
+    self
+      .metadata
+      .as_deref()
+      .and_then(|meta| meta.filter.as_ref())
+  }
+
+  #[inline]
+  pub fn parallel(&self) -> bool {
+    self.metadata.as_deref().is_some_and(|meta| meta.parallel)
+  }
+}
+
+pub type LoaderReferenceMap = HashMap<SmolStr, ModuleRuleUseLoader>;
 
 pub type FnUse =
   Box<dyn Fn(FuncUseCtx) -> BoxFuture<'static, Result<Vec<ModuleRuleUseLoader>>> + Sync + Send>;
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct ModuleRule {
+  pub r#as: Option<Filename>,
+  pub one_of: Option<Vec<ModuleRule>>,
+  pub rules: Option<Vec<ModuleRule>>,
+  pub matcher: ModuleRuleMatcher,
+  /// Index into the owning `ModuleOptions::effects`.
+  pub effect: ModuleRuleEffectIndex,
+}
+
+#[derive(Debug, Default)]
+pub struct ModuleRuleMatcher {
   /// A conditional match matching an absolute path + query + fragment.
   /// Note:
   ///   This is a custom matching rule not initially designed by webpack.
@@ -1448,19 +1814,13 @@ pub struct ModuleRule {
   pub mimetype: Option<RuleSetConditionWithEmpty>,
   pub description_data: Option<DescriptionData>,
   pub with: Option<With>,
-  pub one_of: Option<Vec<ModuleRule>>,
-  pub rules: Option<Vec<ModuleRule>>,
-  pub effect: ModuleRuleEffect,
-  pub extract_source_map: Option<bool>,
 }
 
-pub type ModuleRuleId = u16;
-pub const MODULE_RULE_ID_UNASSIGNED: ModuleRuleId = ModuleRuleId::MAX;
-pub type ModuleRuleIds = SmallVec<[ModuleRuleId; 4]>;
+pub type ModuleRuleEffectIndex = usize;
+pub type ModuleRuleEffectIndices = SmallVec<[ModuleRuleEffectIndex; 4]>;
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct ModuleRuleEffect {
-  pub id: ModuleRuleId,
   pub side_effects: Option<bool>,
   /// The `ModuleType` to use for the matched resource.
   pub r#type: Option<ModuleType>,
@@ -1473,20 +1833,11 @@ pub struct ModuleRuleEffect {
   pub extract_source_map: Option<bool>,
 }
 
-impl Default for ModuleRuleEffect {
-  fn default() -> Self {
-    Self {
-      id: MODULE_RULE_ID_UNASSIGNED,
-      side_effects: None,
-      r#type: None,
-      layer: None,
-      r#use: ModuleRuleUse::default(),
-      parser: None,
-      generator: None,
-      resolve: None,
-      enforce: ModuleRuleEnforce::default(),
-      extract_source_map: None,
-    }
+impl ModuleRuleEffect {
+  pub fn push(self, effects: &mut Vec<Self>) -> ModuleRuleEffectIndex {
+    let index = effects.len();
+    effects.push(self);
+    index
   }
 }
 
@@ -1570,92 +1921,40 @@ pub enum ModuleRuleEnforce {
   Pre,
 }
 
-// BE CAREFUL:
-// Add more fields to this struct should result in adding new fields to options builder.
-// `impl From<ModuleOptions> for ModuleOptionsBuilder` should be updated.
 #[derive(Debug, Default)]
 pub struct ModuleOptions {
+  #[debug(skip)]
+  pub options_store: super::ModuleRuleOptionsStore,
   pub rules: Vec<ModuleRule>,
+  pub effects: Vec<ModuleRuleEffect>,
+  pub loader_references: LoaderReferenceMap,
+  #[debug(skip)]
+  pub dynamic_loader_references: FxDashMap<SmolStr, Option<ModuleRuleUseLoader>>,
   pub parser: Option<ParserOptionsMap>,
   pub generator: Option<GeneratorOptionsMap>,
   pub no_parse: Option<ModuleNoParseRules>,
 }
 
 impl ModuleOptions {
-  pub fn assign_rule_ids(&mut self) -> Result<()> {
-    let mut next_id = 0usize;
-    for rule in &mut self.rules {
-      assign_rule_id(rule, &mut next_id)?;
+  pub fn get_loader_reference(&self, ident: &str) -> Option<Cow<'_, ModuleRuleUseLoader>> {
+    if let Some(entry) = self.dynamic_loader_references.get(ident) {
+      return entry.value().clone().map(Cow::Owned);
     }
-    Ok(())
-  }
-}
-
-fn assign_rule_id(rule: &mut ModuleRule, next_id: &mut usize) -> Result<()> {
-  if *next_id >= MODULE_RULE_ID_UNASSIGNED as usize {
-    return Err(error!(
-      "module.rules exceeds the maximum supported rule count of {}",
-      MODULE_RULE_ID_UNASSIGNED as usize
-    ));
+    self.loader_references.get(ident).map(Cow::Borrowed)
   }
 
-  rule.effect.id = *next_id as ModuleRuleId;
-  *next_id += 1;
-
-  if let Some(rules) = &mut rule.rules {
-    for rule in rules {
-      assign_rule_id(rule, next_id)?;
-    }
-  }
-
-  if let Some(one_of) = &mut rule.one_of {
-    for rule in one_of {
-      assign_rule_id(rule, next_id)?;
-    }
-  }
-
-  Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-  use super::*;
-
-  #[test]
-  fn assign_rule_ids_in_stable_depth_first_order() {
-    let mut options = ModuleOptions {
-      rules: vec![
-        ModuleRule {
-          rules: Some(vec![ModuleRule::default()]),
-          ..Default::default()
-        },
-        ModuleRule {
-          one_of: Some(vec![ModuleRule::default(), ModuleRule::default()]),
-          ..Default::default()
-        },
-      ],
-      ..Default::default()
+  pub fn record_dynamic_loader_reference(&self, loader: &ModuleRuleUseLoader) {
+    let Some(ident) = loader.ident.as_ref() else {
+      return;
     };
-
-    options.assign_rule_ids().expect("should assign rule ids");
-
-    assert_eq!(options.rules[0].effect.id, 0);
-    assert_eq!(options.rules[0].rules.as_ref().unwrap()[0].effect.id, 1);
-    assert_eq!(options.rules[1].effect.id, 2);
-    assert_eq!(options.rules[1].one_of.as_ref().unwrap()[0].effect.id, 3);
-    assert_eq!(options.rules[1].one_of.as_ref().unwrap()[1].effect.id, 4);
-  }
-
-  #[test]
-  fn assign_rule_ids_can_be_called_twice() {
-    let mut options = ModuleOptions {
-      rules: vec![ModuleRule::default()],
-      ..Default::default()
-    };
-
-    options.assign_rule_ids().expect("should assign rule ids");
-    options.assign_rule_ids().expect("should reassign rule ids");
-
-    assert_eq!(options.rules[0].effect.id, 0);
+    if loader.options.is_some() || loader.metadata.is_some() {
+      self
+        .dynamic_loader_references
+        .insert(ident.clone(), Some(loader.clone()));
+    } else if self.loader_references.contains_key(ident.as_str()) {
+      self.dynamic_loader_references.insert(ident.clone(), None);
+    } else {
+      self.dynamic_loader_references.remove(ident.as_str());
+    }
   }
 }

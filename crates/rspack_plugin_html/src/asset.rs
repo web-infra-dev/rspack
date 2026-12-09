@@ -1,24 +1,18 @@
-use std::{
-  borrow::Cow,
-  env,
-  hash::Hasher,
-  path::{Path, PathBuf},
-};
+use std::{borrow::Cow, env};
 
 use anyhow::{Context, anyhow};
 use cow_utils::CowUtils;
 use itertools::Itertools;
 use rayon::prelude::*;
 use rspack_core::{
-  AssetInfo, Compilation, CompilationAsset, Filename, PathData,
+  AssetInfo, ChunkGroupUkey, Compilation, CompilationAsset, Filename, PathData,
   rspack_sources::{RawBufferSource, RawStringSource, SourceExt},
 };
 use rspack_error::{AnyhowResultToRspackResultExt, Result};
-use rspack_hash::RspackHash;
-use rspack_paths::Utf8PathBuf;
+use rspack_hash::{RspackHash, RspackHasher};
+use rspack_paths::{Utf8Path, Utf8PathBuf, Utf8PathExt};
 use rspack_util::fx_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use sugar_path::SugarPath;
 
 use crate::{
   config::{HtmlChunkSortMode, HtmlInject, HtmlRspackPluginOptions, HtmlScriptLoading},
@@ -38,13 +32,13 @@ pub struct HtmlPluginAssets {
 }
 
 impl HtmlPluginAssets {
-  pub async fn create_assets<'a>(
+  pub(crate) async fn create_assets(
     config: &HtmlRspackPluginOptions,
-    compilation: &'a Compilation,
+    compilation: &Compilation,
     public_path: &str,
     output_path: &Utf8PathBuf,
     html_file_name: &Filename,
-  ) -> Result<(HtmlPluginAssets, FxHashMap<String, &'a CompilationAsset>)> {
+  ) -> Result<(HtmlPluginAssets, Vec<ChunkGroupUkey>)> {
     let mut assets: HtmlPluginAssets = HtmlPluginAssets::default();
     let mut asset_map = FxHashMap::default();
     assets.public_path = public_path.to_string();
@@ -80,9 +74,12 @@ impl HtmlPluginAssets {
           .collect()
       };
 
-    let included_assets = sorted_entry_names
+    let entrypoints = sorted_entry_names
       .iter()
       .map(|entry_name| compilation.entrypoint_by_name(entry_name))
+      .collect::<Vec<_>>();
+    let included_assets = entrypoints
+      .iter()
       .flat_map(|entry| entry.get_files(&compilation.build_chunk_graph_artifact.chunk_by_ukey))
       .filter_map(|asset_name| {
         let asset = compilation
@@ -101,7 +98,7 @@ impl HtmlPluginAssets {
 
     for (asset_name, asset) in included_assets {
       if let Some(extension) =
-        Path::new(asset_name.split("?").next().unwrap_or_default()).extension()
+        Utf8Path::new(asset_name.split("?").next().unwrap_or_default()).extension()
       {
         let mut asset_uri = format!("{}{}", assets.public_path, url_encode_path(&asset_name));
         if config.hash.unwrap_or_default()
@@ -125,31 +122,26 @@ impl HtmlPluginAssets {
     }
 
     assets.favicon = if let Some(favicon) = &config.favicon {
-      let favicon = PathBuf::from(favicon)
+      let favicon = Utf8Path::new(favicon)
         .file_name()
-        .expect("favicon should have file name")
-        .to_string_lossy()
-        .to_string();
+        .expect("favicon should have file name");
 
-      let favicon_relative_path = PathBuf::from(config.get_relative_path(compilation, &favicon));
+      let favicon_relative_path = Utf8PathBuf::from(config.get_relative_path(compilation, favicon));
 
-      let mut favicon_path: PathBuf = PathBuf::from(
+      let mut favicon_path = Utf8PathBuf::from(
         config
-          .get_public_path(
-            compilation,
-            favicon_relative_path.to_string_lossy().to_string().as_str(),
-          )
+          .get_public_path(compilation, favicon_relative_path.as_str())
           .await,
       );
 
-      if favicon_path.to_str().unwrap_or_default().is_empty() {
+      if favicon_path.as_str().is_empty() {
         let fake_html_file_name = compilation
           .get_path(
             html_file_name,
             PathData::default().filename(output_path.as_str()),
           )
           .await?;
-        let output_path = compilation.options.output.path.as_std_path();
+        let output_path = &compilation.options.output.path;
         favicon_path = output_path
           .relative(output_path.join(fake_html_file_name).join(".."))
           .join(favicon_relative_path);
@@ -157,7 +149,7 @@ impl HtmlPluginAssets {
         favicon_path.push(favicon_relative_path);
       }
 
-      let mut favicon_link_path = favicon_path.to_string_lossy().to_string();
+      let mut favicon_link_path = favicon_path.into_string();
 
       if config.hash.unwrap_or_default()
         && let Some(hash) = compilation.get_hash()
@@ -170,7 +162,7 @@ impl HtmlPluginAssets {
       None
     };
 
-    Ok((assets, asset_map))
+    Ok((assets, entrypoints.iter().map(|entry| entry.ukey).collect()))
   }
 }
 
@@ -278,17 +270,8 @@ pub fn generate_posix_path(path: &str) -> Cow<'_, str> {
 }
 
 fn url_encode_path(file_path: &str) -> String {
-  let query_string_start = file_path.find('?');
-  let url_path = if let Some(query_string_start) = query_string_start {
-    &file_path[..query_string_start]
-  } else {
-    file_path
-  };
-  let query_string = if let Some(query_string_start) = query_string_start {
-    &file_path[query_string_start..]
-  } else {
-    ""
-  };
+  let (url_path, query_string) = rspack_util::identifier::split_at_query_mark(file_path);
+  let query_string = query_string.unwrap_or_default();
 
   format!(
     "{}{}",
@@ -306,11 +289,10 @@ pub async fn create_favicon_asset(
   config: &HtmlRspackPluginOptions,
   compilation: &Compilation,
 ) -> Result<(String, CompilationAsset)> {
-  let favicon_file_path = PathBuf::from(config.get_relative_path(compilation, favicon))
+  let favicon_file_path = Utf8PathBuf::from(config.get_relative_path(compilation, favicon))
     .file_name()
     .expect("Should have favicon file name")
-    .to_string_lossy()
-    .to_string();
+    .to_owned();
 
   let resolved_favicon = compilation.options.context.as_path().join(favicon);
 
@@ -321,7 +303,7 @@ pub async fn create_favicon_asset(
     .map_err(|err| anyhow!(err))
     .context(format!(
       "HtmlRspackPlugin: could not load file `{}` from `{}`",
-      favicon, &compilation.options.context
+      favicon, compilation.options.context
     ))
     .map(|content| {
       (
@@ -338,8 +320,8 @@ pub async fn create_html_asset(
   template_file_name: &str,
   compilation: &Compilation,
 ) -> Result<(String, CompilationAsset)> {
-  let mut hasher = RspackHash::from(&compilation.options.output);
-  hasher.write(html.as_bytes());
+  let mut hasher = RspackHasher::from(&compilation.options.output);
+  html.hash(&mut hasher);
   let hash_digest = hasher.digest(&compilation.options.output.hash_digest);
   let content_hash = hash_digest.encoded();
 

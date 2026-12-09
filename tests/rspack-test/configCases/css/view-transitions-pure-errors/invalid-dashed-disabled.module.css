@@ -1,0 +1,7 @@
+@value dashedVal: --raw-val;
+
+::view-transition-old(--hero),
+::view-transition-old(*.--fade),
+::view-transition-old(dashedVal) {
+  opacity: 0;
+}

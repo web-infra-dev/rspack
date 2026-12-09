@@ -1,5 +1,5 @@
 use std::{
-  cmp::Ordering,
+  collections::hash_map::Entry,
   fmt::{self, Display},
 };
 
@@ -7,13 +7,14 @@ use itertools::Itertools;
 use rspack_cacheable::cacheable;
 use rspack_collections::IdentifierMap;
 use rspack_error::{Result, error};
+use rspack_hash::{RspackHash, RspackHasher};
 use rspack_util::fx_hash::FxIndexSet;
-use rustc_hash::{FxHashMap as HashMap, FxHashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
   Chunk, ChunkByUkey, ChunkGroupByUkey, ChunkGroupUkey, ChunkLoading, ChunkUkey, Compilation,
   DependencyLocation, DynamicImportFetchPriority, Filename, LibraryOptions, ModuleIdentifier,
-  ModuleLayer, PublicPath, WasmLoading, compare_chunk_group,
+  ModuleLayer, PublicPath, WasmLoading,
 };
 
 #[derive(Debug, Clone)]
@@ -44,7 +45,13 @@ pub struct ChunkGroup {
   pub(crate) entrypoint_chunk: Option<ChunkUkey>,
   origins: Vec<OriginRecord>,
   pub(crate) is_over_size_limit: Option<bool>,
+  pub(crate) hmr_loading_chunk: Option<ChunkUkey>,
 }
+
+/// Chunk groups usually hold a handful of modules, so reserving a small amount of
+/// space up front avoids repeated rehashing for the many small groups while the
+/// extra memory stays bounded for large ones.
+const MODULE_ORDER_INDEX_CAPACITY: usize = 16;
 
 impl Default for ChunkGroup {
   fn default() -> Self {
@@ -63,8 +70,14 @@ impl ChunkGroup {
     Self {
       ukey: ChunkGroupUkey::new(),
       chunks: vec![],
-      module_post_order_indices: Default::default(),
-      module_pre_order_indices: Default::default(),
+      module_post_order_indices: IdentifierMap::with_capacity_and_hasher(
+        MODULE_ORDER_INDEX_CAPACITY,
+        Default::default(),
+      ),
+      module_pre_order_indices: IdentifierMap::with_capacity_and_hasher(
+        MODULE_ORDER_INDEX_CAPACITY,
+        Default::default(),
+      ),
       parents: Default::default(),
       children: Default::default(),
       async_entrypoints: Default::default(),
@@ -76,6 +89,7 @@ impl ChunkGroup {
       index: None,
       origins: vec![],
       is_over_size_limit: None,
+      hmr_loading_chunk: None,
     }
   }
 
@@ -131,6 +145,109 @@ impl ChunkGroup {
 
   pub fn is_initial(&self) -> bool {
     matches!(self.kind, ChunkGroupKind::Entrypoint { initial, .. } if initial)
+  }
+
+  /// Chunks requested by an import, in loading order.
+  pub fn get_loading_chunks<'a>(
+    &'a self,
+    compilation: &'a Compilation,
+  ) -> impl DoubleEndedIterator<Item = &'a Chunk> {
+    let graph = &compilation.build_chunk_graph_artifact;
+    self.loading_chunks_with(&graph.chunk_by_ukey, move |chunk| {
+      graph.is_runtime_chunk(chunk)
+    })
+  }
+
+  fn loading_chunks_with<'a>(
+    &'a self,
+    chunk_by_ukey: &'a ChunkByUkey,
+    has_runtime: impl Fn(&Chunk) -> bool + 'a,
+  ) -> impl DoubleEndedIterator<Item = &'a Chunk> {
+    self
+      .chunks
+      .iter()
+      .map(move |key| chunk_by_ukey.expect_get(key))
+      .filter(move |chunk| !has_runtime(chunk) && chunk.id().is_some())
+  }
+
+  /// The last chunk can represent the group unless it also represents a different
+  /// loading plan. Ambiguous groups keep their explicit chunk lists in codegen.
+  pub fn get_hmr_loading_chunk<'a>(&'a self, compilation: &'a Compilation) -> Option<&'a Chunk> {
+    let ukey = self.hmr_loading_chunk?;
+    Some(
+      compilation
+        .build_chunk_graph_artifact
+        .chunk_by_ukey
+        .expect_get(&ukey),
+    )
+  }
+
+  pub(crate) fn collect_runtime_chunks(
+    chunk_group_by_ukey: &ChunkGroupByUkey,
+    chunk_by_ukey: &ChunkByUkey,
+  ) -> FxHashSet<ChunkUkey> {
+    chunk_group_by_ukey
+      .values()
+      .filter(|group| group.kind.is_entrypoint())
+      .filter_map(|group| {
+        let runtime_chunk = group.get_runtime_chunk(chunk_group_by_ukey);
+        chunk_by_ukey
+          .get(&runtime_chunk)
+          .is_some_and(|chunk| chunk.groups().contains(&group.ukey))
+          .then_some(runtime_chunk)
+      })
+      .collect()
+  }
+
+  pub(crate) fn assign_hmr_loading_chunks(
+    chunk_group_by_ukey: &mut ChunkGroupByUkey,
+    chunk_by_ukey: &ChunkByUkey,
+    runtime_chunks: &FxHashSet<ChunkUkey>,
+  ) {
+    let has_runtime = |chunk: &Chunk| runtime_chunks.contains(&chunk.ukey());
+
+    let mut representatives: FxHashMap<ChunkUkey, Option<&ChunkGroup>> = FxHashMap::default();
+    let mut candidates = Vec::new();
+    for group in chunk_group_by_ukey.values() {
+      if group.kind.get_normal_options().is_none() {
+        continue;
+      }
+      let Some(last) = group
+        .loading_chunks_with(chunk_by_ukey, &has_runtime)
+        .next_back()
+        .map(Chunk::ukey)
+      else {
+        continue;
+      };
+      candidates.push((group.ukey, last));
+      match representatives.entry(last) {
+        Entry::Vacant(entry) => {
+          entry.insert(Some(group));
+        }
+        Entry::Occupied(mut entry) => {
+          if let Some(representative) = entry.get()
+            && !representative
+              .loading_chunks_with(chunk_by_ukey, &has_runtime)
+              .map(Chunk::ukey)
+              .eq(
+                group
+                  .loading_chunks_with(chunk_by_ukey, &has_runtime)
+                  .map(Chunk::ukey),
+              )
+          {
+            entry.insert(None);
+          }
+        }
+      }
+    }
+    let assigned: FxHashMap<ChunkGroupUkey, ChunkUkey> = candidates
+      .into_iter()
+      .filter(|(_, last)| representatives[last].is_some())
+      .collect();
+
+    for group in chunk_group_by_ukey.values_mut() {
+      group.hmr_loading_chunk = assigned.get(&group.ukey).copied();
+    }
   }
 
   pub fn set_runtime_chunk(&mut self, chunk_ukey: ChunkUkey) {
@@ -321,50 +438,6 @@ impl ChunkGroup {
     &self.origins
   }
 
-  pub fn get_children_by_orders(
-    &self,
-    compilation: &Compilation,
-  ) -> HashMap<ChunkGroupOrderKey, Vec<ChunkGroupUkey>> {
-    let mut children_by_orders = HashMap::<ChunkGroupOrderKey, Vec<ChunkGroupUkey>>::default();
-
-    let orders = vec![ChunkGroupOrderKey::Preload, ChunkGroupOrderKey::Prefetch];
-
-    for order_key in orders {
-      let mut list = vec![];
-      for child_ukey in &self.children {
-        let Some(child_group) = compilation
-          .build_chunk_graph_artifact
-          .chunk_group_by_ukey
-          .get(child_ukey)
-        else {
-          continue;
-        };
-        if let Some(order) = child_group
-          .kind
-          .get_normal_options()
-          .and_then(|o| match order_key {
-            ChunkGroupOrderKey::Prefetch => o.prefetch_order,
-            ChunkGroupOrderKey::Preload => o.preload_order,
-          })
-        {
-          list.push((order, child_group.ukey));
-        }
-      }
-
-      list.sort_by(|a, b| {
-        let cmp = b.0.cmp(&a.0);
-        match cmp {
-          Ordering::Equal => compare_chunk_group(&a.1, &b.1, compilation),
-          _ => cmp,
-        }
-      });
-
-      children_by_orders.insert(order_key, list.iter().map(|i| i.1).collect_vec());
-    }
-
-    children_by_orders
-  }
-
   pub fn set_is_over_size_limit(&mut self, v: bool) {
     self.is_over_size_limit = Some(v);
   }
@@ -432,21 +505,35 @@ impl From<String> for EntryRuntime {
   }
 }
 
-impl EntryRuntime {
-  pub fn as_string(&self) -> Option<&str> {
+impl EntryRuntime {}
+
+impl RspackHash for EntryRuntime {
+  fn hash(&self, state: &mut RspackHasher) {
     match self {
-      EntryRuntime::String(s) => Some(s),
-      EntryRuntime::False => None,
+      EntryRuntime::String(s) => s.hash(state),
+      EntryRuntime::False => "false".hash(state),
+    }
+  }
+}
+
+impl Display for EntryRuntime {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      EntryRuntime::String(s) => f.write_str(s),
+      EntryRuntime::False => f.write_str("false"),
     }
   }
 }
 
 // pub type EntryRuntime = String;
 #[cacheable]
-#[derive(Debug, Default, Clone, Hash, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Hash, PartialEq, Eq, rspack_hash::RspackHash)]
 pub struct EntryOptions {
   pub name: Option<String>,
   pub runtime: Option<EntryRuntime>,
+  /// Browser worker entry; Node workers retain module-factory top-level `this`.
+  pub worker: Option<bool>,
+  pub worklet: Option<bool>,
   pub chunk_loading: Option<ChunkLoading>,
   pub wasm_loading: Option<WasmLoading>,
   pub async_chunks: Option<bool>,
@@ -473,6 +560,8 @@ impl EntryOptions {
     }
     merge_field!(name);
     merge_field!(runtime);
+    merge_field!(worker);
+    merge_field!(worklet);
     merge_field!(chunk_loading);
     merge_field!(wasm_loading);
     merge_field!(async_chunks);
@@ -516,7 +605,7 @@ impl Display for ChunkGroupOrderKey {
 }
 
 #[cacheable]
-#[derive(Debug, Default, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, PartialOrd, Ord, rspack_hash::RspackHash)]
 pub struct ChunkGroupOptions {
   pub name: Option<String>,
   pub preload_order: Option<i32>,
@@ -545,10 +634,25 @@ impl ChunkGroupOptions {
 }
 
 #[cacheable]
-#[derive(Debug, Clone, Hash, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GroupOptions {
   Entrypoint(Box<EntryOptions>),
   ChunkGroup(ChunkGroupOptions),
+}
+
+impl RspackHash for GroupOptions {
+  fn hash(&self, state: &mut RspackHasher) {
+    match self {
+      GroupOptions::Entrypoint(options) => {
+        "entrypoint".hash(state);
+        options.hash(state);
+      }
+      GroupOptions::ChunkGroup(options) => {
+        "chunk-group".hash(state);
+        options.hash(state);
+      }
+    }
+  }
 }
 
 impl GroupOptions {

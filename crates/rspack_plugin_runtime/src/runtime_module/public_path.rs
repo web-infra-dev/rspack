@@ -1,6 +1,6 @@
 use rspack_core::{
   Compilation, Filename, PublicPath, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext,
-  RuntimeTemplate, has_hash_placeholder, impl_runtime_module,
+  RuntimeTemplate, impl_runtime_module, runtime_module_template,
 };
 
 #[impl_runtime_module]
@@ -17,37 +17,36 @@ impl PublicPathRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for PublicPathRuntimeModule {
+  fn runtime_module_variables() -> &'static [&'static str] {
+    &[]
+  }
+
   fn runtime_requirements(
     &self,
     _compilation: &Compilation,
   ) -> rspack_core::RuntimeModuleRuntimeRequirements {
     rspack_core::RuntimeModuleRuntimeRequirements {
-      write: { RuntimeGlobals::PUBLIC_PATH },
+      define: { RuntimeGlobals::PUBLIC_PATH },
       force_context: RuntimeGlobals::PUBLIC_PATH,
       ..Default::default()
     }
   }
 
+  runtime_module_template!("runtime/public_path.ejs");
+
   async fn generate(
     &self,
     context: &RuntimeModuleGenerateContext<'_>,
   ) -> rspack_error::Result<String> {
-    let compilation = context.compilation;
-    Ok(format!(
-      "{} = \"{}\";",
-      context
-        .runtime_template
-        .render_runtime_globals(&RuntimeGlobals::PUBLIC_PATH),
-      &PublicPath::render_filename(compilation, &self.public_path).await,
-    ))
+    let public_path = PublicPath::render_filename(context.compilation, &self.public_path).await;
+    context.runtime_template.render_preserving_line_endings(
+      self.id(),
+      Some(serde_json::json!({ "_public_path": public_path })),
+    )
   }
 
   // be cacheable only when the template does not contain a hash placeholder
   fn full_hash(&self) -> bool {
-    if let Some(template) = self.public_path.template() {
-      has_hash_placeholder(template)
-    } else {
-      true
-    }
+    self.public_path.has_hash_placeholder()
   }
 }

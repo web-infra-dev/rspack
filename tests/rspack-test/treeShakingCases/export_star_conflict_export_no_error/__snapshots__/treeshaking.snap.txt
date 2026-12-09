@@ -1,6 +1,6 @@
 ```js title=main.js
 "use strict";
-(self["rspackChunk"] = self["rspackChunk"] || []).push([["main"], {
+(self["rspackChunk"] ||= []).push([["main"], {
 "./bar.js"(__unused_rspack_module, __webpack_exports__, __webpack_require__) {
 __webpack_require__.d(__webpack_exports__, {
   b: () => (b)
@@ -28,7 +28,7 @@ const b = 3;
 /* import */ var _bar_js__rspack_import_0 = __webpack_require__("./bar.js");
 
 
-(0,_bar_js__rspack_import_0.b)();
+_bar_js__rspack_import_0.b();
 
 
 },

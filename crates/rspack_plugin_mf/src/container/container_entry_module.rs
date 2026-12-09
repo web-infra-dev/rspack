@@ -1,47 +1,46 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
 
 use async_trait::async_trait;
 use rspack_cacheable::{cacheable, cacheable_dyn};
-use rspack_collections::{Identifiable, Identifier};
+use rspack_collections::Identifier;
 use rspack_core::{
-  AsyncDependenciesBlock, AsyncDependenciesBlockIdentifier, BoxDependency, BoxModule, BuildContext,
-  BuildInfo, BuildMeta, BuildMetaExportsType, BuildResult, ChunkGroupOptions, CodeGenerationResult,
-  CodeGenerationRuntimeRequirementsWrite, Compilation, Context, DependenciesBlock, Dependency,
-  DependencyId, DependencyType, ExportsArgument, FactoryMeta, GroupOptions, LibIdentOptions,
-  Module, ModuleCodeGenerationContext, ModuleCodeTemplate, ModuleDependency, ModuleGraph,
-  ModuleIdentifier, ModuleType, RuntimeGlobals, RuntimeSpec, SourceType, StaticExportsDependency,
-  StaticExportsSpec, impl_module_meta_info, impl_source_map_config, module_update_hash,
-  rspack_sources::{BoxSource, RawStringSource, SourceExt},
+  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, BuildInfo, BuildMeta,
+  BuildMetaExportsType, ChunkGroupOptions, CodeGenerationDataItem, CodeGenerationResultBuilder,
+  CodeGenerationRuntimeRequirementsWrite, Compilation, Context, DependenciesBlock,
+  DependenciesBlockData, Dependency, DependencyType, ExportsArgument, FactoryMetaStore,
+  GroupOptions, LibIdentOptions, Module, ModuleBuildResult, ModuleBuildResultState,
+  ModuleCodeGenerationContext, ModuleCodeTemplate, ModuleDependency, ModuleGraph, ModuleIdentifier,
+  ModuleType, NeedBuildContext, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeSpec, SourceType,
+  StaticExportsDependency, StaticExportsSpec, impl_module_state, module_update_hash,
+  rspack_sources::{RawStringSource, SourceExt},
+  runtime_mode::RuntimeMode,
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
-use rspack_hash::{RspackHash, RspackHashDigest};
-use rspack_util::{json_stringify_str, source_map::SourceMapKind};
-use rustc_hash::FxHashSet;
+use rspack_hash::{RspackHashDigest, RspackHasher};
+use rspack_util::json_stringify_str;
 
 use super::{
-  container_exposed_dependency::ContainerExposedDependency, container_plugin::ExposeOptions,
+  container_exposed_dependency::ContainerExposedDependency, container_plugin::EnhancedExposeOptions,
 };
 use crate::{
-  ShareScope,
-  utils::{json_stringify, module_require_scope_name},
+  ShareScope, SharedIdentity, push_identifier_component,
+  utils::{json_stringify, module_identifier_namespace, module_require_scope_name},
 };
 
-#[impl_source_map_config]
 #[cacheable]
 #[derive(Debug)]
 pub struct ContainerEntryModule {
-  blocks: Vec<AsyncDependenciesBlockIdentifier>,
-  dependencies: Vec<DependencyId>,
   identifier: ModuleIdentifier,
   lib_ident: String,
-  exposes: Vec<(String, ExposeOptions)>,
+  exposes: Vec<(String, EnhancedExposeOptions)>,
   share_scope: ShareScope,
-  factory_meta: Option<FactoryMeta>,
-  build_info: BuildInfo,
-  build_meta: BuildMeta,
+  factory_meta: FactoryMetaStore,
+  build_result: ModuleBuildResultState,
   enhanced: bool,
   request: Option<String>,
   version: Option<String>,
+  shared_share_key: Option<String>,
+  shared_layer: Option<String>,
   dependency_type: DependencyType,
   name: String,
 }
@@ -49,112 +48,109 @@ pub struct ContainerEntryModule {
 impl ContainerEntryModule {
   pub fn new(
     name: String,
-    exposes: Vec<(String, ExposeOptions)>,
+    exposes: Vec<(String, EnhancedExposeOptions)>,
     share_scope: ShareScope,
     enhanced: bool,
+    runtime_mode: RuntimeMode,
   ) -> Self {
-    let lib_ident = format!("webpack/container/entry/{}", &name);
+    let namespace = module_identifier_namespace(runtime_mode);
+    let lib_ident = format!("{namespace}/container/entry/{name}");
     Self {
-      blocks: Vec::new(),
-      dependencies: Vec::new(),
       identifier: ModuleIdentifier::from(format!(
-        "container entry ({}) {}",
-        share_scope.key(),
+        "container entry {} {}",
+        share_scope.identifier_fragment(),
+        // Same `[[key, options]]` payload as webpack's ContainerEntryModule,
+        // which external manifest readers parse; `EnhancedExposeOptions::layer` is
+        // serialized only when present.
         json_stringify(&exposes),
       )),
       lib_ident,
       exposes,
       share_scope,
-      factory_meta: None,
-      build_info: BuildInfo {
-        strict: true,
-        top_level_declarations: Some(FxHashSet::default()),
-        ..Default::default()
-      },
-      build_meta: BuildMeta {
-        exports_type: BuildMetaExportsType::Namespace,
-        ..Default::default()
-      },
+      factory_meta: Default::default(),
+      build_result: Self::initial_build_result(),
       enhanced,
       request: None,
       version: None,
+      shared_share_key: None,
+      shared_layer: None,
       dependency_type: DependencyType::ContainerEntry,
-      source_map_kind: SourceMapKind::empty(),
       name,
     }
   }
 
-  pub fn new_share_container_entry(name: String, request: String, version: String) -> Self {
-    let lib_ident = format!("webpack/share/container/{}", &name);
+  pub(crate) fn new_share_container_entry(
+    name: String,
+    request: String,
+    version: String,
+    share_scope: ShareScope,
+    share_key: String,
+    layer: Option<String>,
+    runtime_mode: RuntimeMode,
+  ) -> Self {
+    let namespace = module_identifier_namespace(runtime_mode);
+    let shared_identity = SharedIdentity::new(&share_scope, &share_key, layer.as_deref());
+    let identity_key = shared_identity.identifier_key();
+    let lib_ident = format!("{namespace}/share/container/{identity_key}");
+    let mut identifier = String::from("share container entry ");
+    push_identifier_component(&mut identifier, &name);
+    push_identifier_component(&mut identifier, &request);
+    push_identifier_component(&mut identifier, &identity_key);
+    push_identifier_component(&mut identifier, &version);
     Self {
-      blocks: Vec::new(),
-      dependencies: Vec::new(),
-      identifier: ModuleIdentifier::from(format!("share container entry {}@{}", &name, &version,)),
+      identifier: ModuleIdentifier::from(identifier.as_str()),
       lib_ident,
       exposes: vec![],
-      share_scope: ShareScope::Multiple(vec![]),
-      factory_meta: None,
-      build_info: BuildInfo {
-        strict: true,
-        top_level_declarations: Some(FxHashSet::default()),
-        ..Default::default()
-      },
-      build_meta: BuildMeta {
-        exports_type: BuildMetaExportsType::Namespace,
-        ..Default::default()
-      },
+      share_scope,
+      factory_meta: Default::default(),
+      build_result: Self::initial_build_result(),
       enhanced: false,
       request: Some(request),
       version: Some(version),
+      shared_share_key: Some(share_key),
+      shared_layer: layer,
       dependency_type: DependencyType::ShareContainerEntry,
-      source_map_kind: SourceMapKind::empty(),
       name,
     }
   }
 
-  pub fn exposes(&self) -> &[(String, ExposeOptions)] {
+  fn initial_build_result() -> ModuleBuildResultState {
+    ModuleBuildResultState::new(ModuleBuildResult {
+      build_info: BuildInfo {
+        strict: true,
+        top_level_declarations: Some(Default::default()),
+        ..Default::default()
+      },
+      build_meta: BuildMeta::default().with_exports_type(BuildMetaExportsType::Namespace),
+      ..Default::default()
+    })
+  }
+
+  pub fn exposes(&self) -> &[(String, EnhancedExposeOptions)] {
     &self.exposes
   }
 
   pub fn name(&self) -> &str {
     &self.name
   }
-}
 
-impl Identifiable for ContainerEntryModule {
-  fn identifier(&self) -> Identifier {
-    self.identifier
-  }
-}
-
-impl DependenciesBlock for ContainerEntryModule {
-  fn add_block_id(&mut self, block: AsyncDependenciesBlockIdentifier) {
-    self.blocks.push(block)
-  }
-
-  fn get_blocks(&self) -> &[AsyncDependenciesBlockIdentifier] {
-    &self.blocks
-  }
-
-  fn add_dependency_id(&mut self, dependency: DependencyId) {
-    self.dependencies.push(dependency)
-  }
-
-  fn remove_dependency_id(&mut self, dependency: DependencyId) {
-    self.dependencies.retain(|d| d != &dependency)
-  }
-
-  fn get_dependencies(&self) -> &[DependencyId] {
-    &self.dependencies
+  pub(crate) fn shared_identity(&self) -> Option<SharedIdentity> {
+    self.shared_share_key.as_deref().map(|share_key| {
+      SharedIdentity::new(&self.share_scope, share_key, self.shared_layer.as_deref())
+    })
   }
 }
 
 #[cacheable_dyn]
 #[async_trait]
 impl Module for ContainerEntryModule {
-  impl_module_meta_info!();
+  impl_module_state!();
 
-  fn size(&self, _source_type: Option<&SourceType>, _compilation: Option<&Compilation>) -> f64 {
+  fn identifier(&self) -> Identifier {
+    self.identifier
+  }
+
+  fn size(&self, _source_type: Option<&SourceType>) -> f64 {
     42.0
   }
 
@@ -166,12 +162,12 @@ impl Module for ContainerEntryModule {
     }
   }
 
-  fn source_types(&self, _module_graph: &ModuleGraph) -> &[SourceType] {
-    &[SourceType::JavaScript, SourceType::Expose]
+  fn get_layer(&self) -> Option<&rspack_core::ModuleLayer> {
+    self.shared_layer.as_ref()
   }
 
-  fn source(&self) -> Option<&BoxSource> {
-    None
+  fn source_types(&self, _module_graph: &ModuleGraph) -> &[SourceType] {
+    &[SourceType::JavaScript, SourceType::Expose]
   }
 
   fn readable_identifier(&self, _context: &Context) -> Cow<'_, str> {
@@ -186,23 +182,27 @@ impl Module for ContainerEntryModule {
     Some(self.lib_ident.as_str().into())
   }
 
+  async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {
+    Ok(context.force_build)
+  }
+
   async fn build(
     mut self: Box<Self>,
-    _build_context: BuildContext,
+    _build_context: Arc<BuildContext>,
     _: Option<&Compilation>,
-  ) -> Result<BuildResult> {
+  ) -> Result<BoxModule> {
     let mut blocks = vec![];
     let mut dependencies: Vec<BoxDependency> = vec![];
 
     if self.dependency_type == DependencyType::ShareContainerEntry {
       // Shared Container logic
-      dependencies.push(Box::new(StaticExportsDependency::new(
+      dependencies.push(BoxDependency::new(StaticExportsDependency::new(
         StaticExportsSpec::Array(vec!["get".into(), "init".into()]),
         false,
       )));
       if let Some(request) = &self.request {
         let dep = ContainerExposedDependency::new_shared_fallback(request.clone());
-        dependencies.push(Box::new(dep));
+        dependencies.push(BoxDependency::new(dep));
       }
     } else {
       // Container logic
@@ -215,10 +215,11 @@ impl Module for ContainerEntryModule {
             .import
             .iter()
             .map(|request| {
-              Box::new(ContainerExposedDependency::new(
+              BoxDependency::new(ContainerExposedDependency::new(
                 name.clone(),
                 request.clone(),
-              )) as Box<dyn Dependency>
+                options.layer.clone(),
+              ))
             })
             .collect(),
           None,
@@ -228,7 +229,7 @@ impl Module for ContainerEntryModule {
         ));
         blocks.push(Box::new(block));
       }
-      dependencies.push(Box::new(StaticExportsDependency::new(
+      dependencies.push(BoxDependency::new(StaticExportsDependency::new(
         StaticExportsSpec::Array(vec!["get".into(), "init".into()]),
         false,
       )));
@@ -237,41 +238,37 @@ impl Module for ContainerEntryModule {
     // I need `name` for SharedContainer logic.
     // I will add `name` field to struct.
 
-    Ok(BuildResult {
-      module: BoxModule::new(self),
-      dependencies,
-      blocks,
-      optimization_bailouts: vec![],
-    })
+    self.build_result.get_mut().dependencies_block =
+      DependenciesBlockData::new(dependencies, blocks);
+    Ok(BoxModule::new(self))
   }
 
   // #[tracing::instrument("ContainerEntryModule::code_generation", skip_all, fields(identifier = ?self.identifier()))]
   async fn code_generation(
     &self,
     code_generation_context: &mut ModuleCodeGenerationContext,
-  ) -> Result<CodeGenerationResult> {
+  ) -> Result<CodeGenerationResultBuilder> {
     let ModuleCodeGenerationContext {
       compilation,
       runtime_template,
       ..
     } = code_generation_context;
 
-    let mut code_generation_result = CodeGenerationResult::default();
+    let mut code_generation_result = CodeGenerationResultBuilder::default();
     let require_name = module_require_scope_name(compilation, runtime_template);
     let runtime_argument = require_name.clone();
 
     if self.dependency_type == DependencyType::ShareContainerEntry {
-      let module_graph = compilation.get_module_graph();
       let mut factory = String::new();
-      for dependency_id in self.get_dependencies() {
-        let dependency = module_graph.dependency_by_id(dependency_id);
+      for dependency in self.get_dependencies() {
         if let Some(dependency) = dependency
           .as_any()
           .downcast_ref::<ContainerExposedDependency>()
           && *dependency.dependency_type() == DependencyType::ShareContainerFallback
         {
           let request: &str = dependency.user_request();
-          let module_expr = runtime_template.module_raw(compilation, dependency_id, request, false);
+          let module_expr =
+            runtime_template.module_raw(compilation, dependency.id(), request, false);
           factory = runtime_template.returning_function(&module_expr, "");
         }
       }
@@ -280,7 +277,7 @@ impl Module for ContainerEntryModule {
 
       // Generate installInitialConsumes function using returning_function
       let install_initial_consumes_call = format!(
-        r#"localBundlerRuntime.installInitialConsumes({{ 
+        r#"localBundlerRuntime.installInitialConsumes({{
             installedModules: localInstalledModules, 
             initialConsumes: {require_name}.consumesLoadingData.initialConsumes, 
             moduleToHandlerMapping: {require_name}.federation.consumesLoadingModuleToHandlerMapping || {{}}, 
@@ -330,8 +327,10 @@ impl Module for ContainerEntryModule {
       );
 
       // Update the code generation result with the generated source
-      code_generation_result =
-        code_generation_result.with_javascript(RawStringSource::from(source).boxed());
+      code_generation_result.add(
+        SourceType::JavaScript,
+        RawStringSource::from(source).boxed(),
+      );
       code_generation_result.add(SourceType::Expose, RawStringSource::from_static("").boxed());
       return Ok(code_generation_result);
     }
@@ -363,17 +362,32 @@ impl Module for ContainerEntryModule {
         runtime_template.returning_function(&init_container, ""),
       )
     } else {
+      let current_remote_get_scope =
+        runtime_template.render_runtime_globals(&RuntimeGlobals::CURRENT_REMOTE_GET_SCOPE);
+      let current_remote_get_scope_setter =
+        (runtime_template.render_mode() == RuntimeGlobalsRenderMode::RspackExport).then(|| {
+          RuntimeGlobals::CURRENT_REMOTE_GET_SCOPE
+            .to_rspack_export_setter_name()
+            .expect("current remote get scope should have an export setter")
+        });
+      let render_current_remote_get_scope_assignment = |value: &str| {
+        if let Some(setter) = &current_remote_get_scope_setter {
+          format!("{setter}({value});")
+        } else {
+          format!("{current_remote_get_scope} = {value};")
+        }
+      };
       format!(
         r#"
 var moduleMap = {module_map_str};
 var get = function(module, getScope) {{
-  {current_remote_get_scope} = getScope;
+  {set_current_remote_get_scope}
   getScope = (
     {has_own_property}(moduleMap, module)
       ? moduleMap[module]()
       : Promise.resolve().then({get_scope_reject})
   );
-  {current_remote_get_scope} = undefined;
+  {clear_current_remote_get_scope}
   return getScope;
 }}
 var init = function(shareScope, initScope) {{
@@ -389,8 +403,8 @@ var init = function(shareScope, initScope) {{
 	init: {export_init}
 }});"#,
         exports = runtime_template.render_exports_argument(ExportsArgument::Exports),
-        current_remote_get_scope =
-          runtime_template.render_runtime_globals(&RuntimeGlobals::CURRENT_REMOTE_GET_SCOPE),
+        set_current_remote_get_scope = render_current_remote_get_scope_assignment("getScope"),
+        clear_current_remote_get_scope = render_current_remote_get_scope_assignment("undefined"),
         has_own_property =
           runtime_template.render_runtime_globals(&RuntimeGlobals::HAS_OWN_PROPERTY),
         share_scope_map = runtime_template.render_runtime_globals(&RuntimeGlobals::SHARE_SCOPE_MAP),
@@ -412,19 +426,21 @@ var init = function(shareScope, initScope) {{
         export_init = runtime_template.returning_function("init", ""),
       )
     };
-    code_generation_result =
-      code_generation_result.with_javascript(RawStringSource::from(source).boxed());
+    code_generation_result.add(
+      SourceType::JavaScript,
+      RawStringSource::from(source).boxed(),
+    );
     code_generation_result.add(SourceType::Expose, RawStringSource::from_static("").boxed());
     if !self.enhanced {
       code_generation_result
-        .data
+        .data_mut()
         .insert(CodeGenerationRuntimeRequirementsWrite {
           runtime_requirements: RuntimeGlobals::CURRENT_REMOTE_GET_SCOPE,
         });
     }
     if self.enhanced {
       code_generation_result
-        .data
+        .data_mut()
         .insert(CodeGenerationDataExpose {
           module_map,
           module_map_runtime_requirements,
@@ -439,7 +455,7 @@ var init = function(shareScope, initScope) {{
     compilation: &Compilation,
     runtime: Option<&RuntimeSpec>,
   ) -> Result<RspackHashDigest> {
-    let mut hasher = RspackHash::from(&compilation.options.output);
+    let mut hasher = RspackHasher::from(&compilation.options.output);
     module_update_hash(self, &mut hasher, compilation, runtime);
     Ok(hasher.digest(&compilation.options.output.hash_digest))
   }
@@ -447,6 +463,7 @@ var init = function(shareScope, initScope) {{
 
 impl_empty_diagnosable_trait!(ContainerEntryModule);
 
+#[cacheable]
 #[derive(Debug, Clone)]
 pub struct ExposeModuleMap(Vec<(String, String)>);
 
@@ -462,15 +479,14 @@ impl ExposeModuleMap {
       let block = module_graph
         .block_by_id(block_id)
         .expect("should have block");
-      let modules_iter = block.get_dependencies().iter().map(|dependency_id| {
-        let dep = module_graph.dependency_by_id(dependency_id);
+      let modules_iter = block.get_dependencies().iter().map(|dep| {
         let dep = dep
           .downcast_ref::<ContainerExposedDependency>()
           .expect("dependencies of ContainerEntryModule should be ContainerExposedDependency");
         let name = dep.exposed_name.as_str();
-        let module = module_graph.get_module_by_dependency_id(dependency_id);
+        let module = module_graph.get_module_by_dependency_id(dep.id());
         let user_request = dep.user_request();
-        (name, module, user_request, dependency_id)
+        (name, module, user_request, dep.id())
       });
       let name = modules_iter.clone().next().expect("should have item").0;
       let str = if modules_iter
@@ -521,9 +537,13 @@ impl ExposeModuleMap {
   }
 }
 
+#[cacheable]
 #[derive(Debug, Clone)]
 pub struct CodeGenerationDataExpose {
   pub module_map: ExposeModuleMap,
   pub module_map_runtime_requirements: RuntimeGlobals,
   pub share_scope: ShareScope,
 }
+
+#[cacheable_dyn]
+impl CodeGenerationDataItem for CodeGenerationDataExpose {}

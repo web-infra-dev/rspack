@@ -11,25 +11,36 @@
 import type {
   AssetInfo,
   ChunkGroup,
+  CompilationId,
   Dependency,
   ExternalObject,
   JsAsset,
   JsCompilation,
   JsPathData,
   JsSource,
+  JsSourceFromJs,
 } from '@rspack/binding';
 import binding from '@rspack/binding';
 
 export type { AssetInfo } from '@rspack/binding';
+/**
+ * Note: This is not a webpack public API, maybe removed in future.
+ *
+ * @internal
+ */
+export type { CompilationId } from '@rspack/binding';
 
 import * as liteTapable from '@rspack/lite-tapable';
 import type { Source } from 'webpack-sources';
 import type { EntryOptions, EntryPlugin } from './builtin-plugin';
+import './Chunk';
 import type { Chunk } from './Chunk';
 import type { ChunkGraph } from './ChunkGraph';
 import type { Compiler } from './Compiler';
 import type { ContextModuleFactory } from './ContextModuleFactory';
 import type {
+  Falsy,
+  Filename,
   OutputNormalized,
   RspackOptionsNormalized,
   RspackPluginInstance,
@@ -42,11 +53,11 @@ import WebpackError from './lib/WebpackError';
 import { Logger, LogType } from './logging/Logger';
 import type { Module } from './Module';
 import ModuleGraph from './ModuleGraph';
-import type { NormalModuleCompilationHooks } from './NormalModule';
 import type { NormalModuleFactory } from './NormalModuleFactory';
 import type { ResolverFactory } from './ResolverFactory';
 import type { RspackError } from './RspackError';
 import { RuntimeModule } from './RuntimeModule';
+import { RuntimeTemplate } from './RuntimeTemplate';
 import {
   Stats,
   type StatsAsset,
@@ -57,12 +68,10 @@ import { StatsFactory } from './stats/StatsFactory';
 import { StatsPrinter } from './stats/StatsPrinter';
 import { AsyncTask } from './util/AsyncTask';
 import { createReadonlyMap } from './util/createReadonlyMap';
-import { createFakeCompilationDependencies } from './util/fake';
+import { createModules } from './Modules';
 import type { InputFileSystem } from './util/fs';
 import type Hash from './util/hash';
 import { SourceAdapter } from './util/source';
-// patch Chunk
-import './Chunk';
 // patch Chunks
 import './Chunks';
 // patch ChunkGraph
@@ -70,7 +79,12 @@ import './ChunkGraph';
 // patch CodeGenerationResults
 import './CodeGenerationResults';
 import { createDiagnosticArray } from './Diagnostics';
+import {
+  createFileSystemDependencies,
+  type FileSystemDependencies,
+} from './FileSystemDependencies';
 import type { CodeGenerationResult } from './taps/compilation';
+import { COMPILATION_HOOKS_MAP_SYMBOL } from './util/symbols';
 
 export type Assets = Record<string, Source>;
 export interface Asset {
@@ -78,13 +92,6 @@ export interface Asset {
   source: Source;
   info: AssetInfo;
 }
-
-export type ChunkPathData = {
-  id?: string | number;
-  name?: string;
-  hash?: string;
-  contentHash?: Record<string, string>;
-};
 
 export type PathData = {
   filename?: string;
@@ -95,6 +102,13 @@ export type PathData = {
   id?: string | number;
   chunk?: Chunk | ChunkPathData;
   contentHashType?: string;
+};
+
+export type ChunkPathData = {
+  id?: string | number;
+  name?: string;
+  hash?: string;
+  contentHash?: Record<string, string> | string;
 };
 
 function normalizePathData(data: PathData = {}): JsPathData {
@@ -110,12 +124,22 @@ function normalizePathData(data: PathData = {}): JsPathData {
     pathData.id = String(data.id);
   }
 
-  if (data.chunk) {
-    pathData.chunk = {
-      id: data.chunk.id !== undefined ? String(data.chunk.id) : undefined,
-      name: data.chunk.name,
-      hash: data.chunk.hash,
-    };
+  const chunk = data.chunk;
+  if (chunk) {
+    pathData.chunk = chunk;
+  }
+
+  if (chunk && pathData.contentHash === undefined) {
+    const contentHash = chunk.contentHash;
+    if (typeof contentHash === 'string') {
+      pathData.contentHash = contentHash;
+    } else if (
+      data.contentHashType &&
+      contentHash &&
+      typeof contentHash === 'object'
+    ) {
+      pathData.contentHash = contentHash[data.contentHashType];
+    }
   }
 
   return pathData;
@@ -127,6 +151,26 @@ export interface LogEntry {
   time?: number;
   trace?: string[];
 }
+
+const logEntryTraceDescriptor = Object.getOwnPropertyDescriptor(
+  {
+    get trace() {
+      return cutOffLoaderExecution(new Error('Trace').stack!)
+        .split('\n')
+        .slice(3);
+    },
+  },
+  'trace',
+)!;
+
+const logEntryNoTraceDescriptor = Object.getOwnPropertyDescriptor(
+  {
+    get trace() {
+      return undefined;
+    },
+  },
+  'trace',
+)!;
 
 export interface CompilationParams {
   normalModuleFactory: NormalModuleFactory;
@@ -204,6 +248,7 @@ export interface KnownNormalizedStatsOptions {
   optimizationBailout: boolean;
   depth: boolean;
   assets: boolean;
+  cacheInfo: boolean;
   chunks: boolean;
   errors: boolean;
   errorsCount: boolean;
@@ -228,12 +273,30 @@ export const checkCompilation = (compilation: Compilation) => {
   }
 };
 
+export const getOrCreateCompilationHooks = <T>(
+  compilation: Compilation,
+  key: object,
+  createHooks: () => T,
+): T => {
+  const compilationHooksMap = compilation[COMPILATION_HOOKS_MAP_SYMBOL];
+  let hooks = compilationHooksMap.get(key) as T | undefined;
+  if (hooks === undefined) {
+    hooks = createHooks();
+    compilationHooksMap.set(key, hooks);
+  }
+  return hooks;
+};
+
+const compilationByBinding = new WeakMap<JsCompilation, Compilation>();
+
 export class Compilation {
   #inner: JsCompilation;
   #shutdown: boolean;
   #errors?: RspackError[];
   #warnings?: RspackError[];
   #chunks?: ReadonlySet<Chunk>;
+  #modules?: ReadonlySet<Module>;
+  #assetsProxy?: Assets;
 
   hooks: Readonly<{
     processAssets: liteTapable.AsyncSeriesHook<Assets>;
@@ -280,7 +343,7 @@ export class Compilation {
     runtimeModule: liteTapable.SyncHook<[RuntimeModule, Chunk]>;
     seal: liteTapable.SyncHook<[]>;
     afterSeal: liteTapable.AsyncSeriesHook<[], void>;
-    needAdditionalPass: liteTapable.SyncBailHook<[], boolean>;
+    needAdditionalPass: liteTapable.SyncBailHook<[], boolean | void>;
   }>;
   name?: string;
   startTime?: number;
@@ -291,6 +354,7 @@ export class Compilation {
   inputFileSystem: InputFileSystem | null;
   options: RspackOptionsNormalized;
   outputOptions: OutputNormalized;
+  runtimeTemplate: RuntimeTemplate;
   logging: Map<string, LogEntry[]>;
   childrenCounters: Record<string, number>;
   children: Compilation[];
@@ -304,16 +368,41 @@ export class Compilation {
   };
   needAdditionalPass: boolean;
 
+  #fileSystemDependencies: Pick<
+    JsCompilation,
+    | 'fileDependencies'
+    | 'contextDependencies'
+    | 'missingDependencies'
+    | 'buildDependencies'
+  >;
+
   #addIncludeDispatcher: AddEntryItemDispatcher;
   #addEntryDispatcher: AddEntryItemDispatcher;
 
-  [binding.COMPILATION_HOOKS_MAP_SYMBOL]: WeakMap<
-    Compilation,
-    NormalModuleCompilationHooks
-  >;
+  [COMPILATION_HOOKS_MAP_SYMBOL]: WeakMap<object, unknown>;
 
   constructor(compiler: Compiler, inner: JsCompilation) {
     this.#inner = inner;
+    compilationByBinding.set(inner, this);
+    // Share the binding's string cache between collection reads and watch deltas.
+    const fileSystemDependencies = (this.#fileSystemDependencies = {
+      fileDependencies: inner.fileDependencies,
+      contextDependencies: inner.contextDependencies,
+      missingDependencies: inner.missingDependencies,
+      buildDependencies: inner.buildDependencies,
+    });
+    this.fileDependencies = createFileSystemDependencies(
+      fileSystemDependencies.fileDependencies,
+    );
+    this.contextDependencies = createFileSystemDependencies(
+      fileSystemDependencies.contextDependencies,
+    );
+    this.missingDependencies = createFileSystemDependencies(
+      fileSystemDependencies.missingDependencies,
+    );
+    this.buildDependencies = createFileSystemDependencies(
+      fileSystemDependencies.buildDependencies,
+    );
     this.#shutdown = false;
 
     const processAssetsHook = new liteTapable.AsyncSeriesHook<Assets>([
@@ -417,30 +506,12 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
       needAdditionalPass: new liteTapable.SyncBailHook([]),
     };
 
-    // Wrap hooks with a Proxy to provide helpful error messages when
-    // webpack plugins try to access hooks that don't exist in rspack
-    const availableHooks = Object.keys(this.hooks);
-    this.hooks = new Proxy(this.hooks, {
-      get(target, prop, receiver) {
-        const value = Reflect.get(target, prop, receiver);
-        if (value === undefined && typeof prop === 'string') {
-          const hooksList = availableHooks.join(', ');
-          throw new Error(
-            `Compilation.hooks.${prop} is not supported in rspack. ` +
-              `This typically happens when using webpack plugins that rely on webpack-specific hooks. ` +
-              `Consider using an rspack-compatible alternative or removing the incompatible plugin.\n\n` +
-              `Available compilation hooks: ${hooksList}`,
-          );
-        }
-        return value;
-      },
-    });
-
     this.compiler = compiler;
     this.resolverFactory = compiler.resolverFactory;
     this.inputFileSystem = compiler.inputFileSystem;
     this.options = compiler.options;
     this.outputOptions = compiler.options.output;
+    this.runtimeTemplate = new RuntimeTemplate(this, this.outputOptions);
     this.logging = new Map();
     this.childrenCounters = {};
     this.children = [];
@@ -455,7 +526,7 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
     this.#addEntryDispatcher = new AddEntryItemDispatcher(
       inner.addEntry.bind(inner),
     );
-    this[binding.COMPILATION_HOOKS_MAP_SYMBOL] = new WeakMap();
+    this[COMPILATION_HOOKS_MAP_SYMBOL] = new WeakMap();
   }
 
   get hash(): Readonly<string | null> {
@@ -470,7 +541,10 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
    * Get a map of all assets.
    */
   get assets(): Record<string, Source> {
-    return this.#createCachedAssets();
+    if (!this.#assetsProxy) {
+      this.#assetsProxy = this.#createAssetsProxy();
+    }
+    return this.#assetsProxy;
   }
 
   /**
@@ -510,7 +584,10 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
   }
 
   get modules(): ReadonlySet<Module> {
-    return new Set(this.#inner.modules);
+    if (!this.#modules) {
+      this.#modules = createModules(this.#inner.modules);
+    }
+    return this.#modules;
   }
 
   get builtModules(): ReadonlySet<Module> {
@@ -551,7 +628,7 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
     return this.#inner.codeGenerationResults;
   }
 
-  #createCachedAssets() {
+  #createAssetsProxy() {
     return new Proxy(
       {},
       {
@@ -604,10 +681,11 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
     context: CreateStatsOptionsContext = {},
   ): NormalizedStatsOptions {
     let optionsOrPreset = statsValue;
-    if (
-      typeof optionsOrPreset === 'boolean' ||
-      typeof optionsOrPreset === 'string'
-    ) {
+    if (typeof optionsOrPreset === 'boolean') {
+      optionsOrPreset = {
+        preset: optionsOrPreset === false ? 'none' : 'normal',
+      };
+    } else if (typeof optionsOrPreset === 'string') {
       optionsOrPreset = { preset: optionsOrPreset };
     }
     if (typeof optionsOrPreset === 'object' && optionsOrPreset !== null) {
@@ -647,10 +725,10 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
     filename: string,
     newSourceOrFunction: Source | ((source: Source) => Source),
     assetInfoUpdateOrFunction?:
-      | AssetInfo
-      | ((assetInfo: AssetInfo) => AssetInfo | undefined),
+      AssetInfo | ((assetInfo: AssetInfo) => AssetInfo | undefined),
   ) {
-    let compatNewSourceOrFunction: JsSource | ((source: JsSource) => JsSource);
+    let compatNewSourceOrFunction:
+      JsSourceFromJs | ((source: JsSource) => JsSourceFromJs);
 
     if (typeof newSourceOrFunction === 'function') {
       compatNewSourceOrFunction = function newSourceFunction(source: JsSource) {
@@ -697,7 +775,7 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
     return assets.map((asset) => this.#createAsset(asset));
   }
 
-  getAsset(name: string): Readonly<Asset> | void {
+  getAsset(name: string): Readonly<Asset> | undefined {
     const asset = this.#inner.getAsset(name);
     if (!asset) {
       return;
@@ -767,36 +845,40 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
     this.#warnings.splice(0, this.#warnings.length, ...warnings);
   }
 
-  getPath(filename: string, data: PathData = {}) {
-    const pathData = normalizePathData(data);
-    if (data.contentHashType && data.chunk?.contentHash) {
-      pathData.contentHash = data.chunk.contentHash[data.contentHashType];
+  getPath(filename: Filename, data: PathData = {}) {
+    if (!data.hash) {
+      data = {
+        hash: this.hash ?? undefined,
+        ...data,
+      };
     }
-    return this.#inner.getPath(filename, pathData);
+    return this.getAssetPath(filename, data);
   }
 
-  getPathWithInfo(filename: string, data: PathData = {}) {
-    const pathData = normalizePathData(data);
-    if (data.contentHashType && data.chunk?.contentHash) {
-      pathData.contentHash = data.chunk.contentHash[data.contentHashType];
+  getPathWithInfo(filename: Filename, data: PathData = {}) {
+    if (!data.hash) {
+      data = {
+        hash: this.hash ?? undefined,
+        ...data,
+      };
     }
-    return this.#inner.getPathWithInfo(filename, pathData);
+    return this.getAssetPathWithInfo(filename, data);
   }
 
-  getAssetPath(filename: string, data: PathData = {}) {
+  getAssetPath(filename: Filename, data: PathData = {}) {
+    const template = typeof filename === 'function' ? filename(data) : filename;
     const pathData = normalizePathData(data);
-    if (data.contentHashType && data.chunk?.contentHash) {
-      pathData.contentHash = data.chunk.contentHash[data.contentHashType];
-    }
-    return this.#inner.getAssetPath(filename, pathData);
+    return this.#inner.getAssetPath(template, pathData);
   }
 
-  getAssetPathWithInfo(filename: string, data: PathData = {}) {
+  getAssetPathWithInfo(filename: Filename, data: PathData = {}) {
+    const info: AssetInfo = {};
+    const template =
+      typeof filename === 'function' ? filename(data, info) : filename;
     const pathData = normalizePathData(data);
-    if (data.contentHashType && data.chunk?.contentHash) {
-      pathData.contentHash = data.chunk.contentHash[data.contentHashType];
-    }
-    return this.#inner.getAssetPathWithInfo(filename, pathData);
+    const result = this.#inner.getAssetPathWithInfo(template, pathData, info);
+    Object.assign(info, result.info);
+    return { path: result.path, info };
   }
 
   getLogger(name: string | (() => string)) {
@@ -822,19 +904,18 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
           time: Date.now(),
           type,
           args,
-          get trace() {
-            switch (type) {
-              case LogType.warn:
-              case LogType.error:
-              case LogType.trace:
-                return cutOffLoaderExecution(new Error('Trace').stack!)
-                  .split('\n')
-                  .slice(3);
-              default:
-                return undefined;
-            }
-          },
         };
+        // Share the accessor and object shape without capturing each log call.
+        // Select by the original type: hooks can subsequently change logEntry.type.
+        Object.defineProperty(
+          logEntry,
+          'trace',
+          type === LogType.warn ||
+            type === LogType.error ||
+            type === LogType.trace
+            ? logEntryTraceDescriptor
+            : logEntryNoTraceDescriptor,
+        );
 
         if (this.hooks.log.call(logName, logEntry) === undefined) {
           if (logEntry.type === LogType.profileEnd) {
@@ -911,49 +992,34 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
     );
   }
 
-  fileDependencies = createFakeCompilationDependencies(
-    () => this.#inner.dependencies().fileDependencies,
-    (d) => this.#inner.addFileDependencies(d),
-  );
-
   get __internal__addedFileDependencies() {
-    return this.#inner.dependencies().addedFileDependencies;
+    return this.#fileSystemDependencies.fileDependencies.added;
   }
 
   get __internal__removedFileDependencies() {
-    return this.#inner.dependencies().removedFileDependencies;
+    return this.#fileSystemDependencies.fileDependencies.removed;
   }
 
   get __internal__addedContextDependencies() {
-    return this.#inner.dependencies().addedContextDependencies;
+    return this.#fileSystemDependencies.contextDependencies.added;
   }
 
   get __internal__removedContextDependencies() {
-    return this.#inner.dependencies().removedContextDependencies;
+    return this.#fileSystemDependencies.contextDependencies.removed;
   }
 
   get __internal__addedMissingDependencies() {
-    return this.#inner.dependencies().addedMissingDependencies;
+    return this.#fileSystemDependencies.missingDependencies.added;
   }
 
   get __internal__removedMissingDependencies() {
-    return this.#inner.dependencies().removedMissingDependencies;
+    return this.#fileSystemDependencies.missingDependencies.removed;
   }
 
-  contextDependencies = createFakeCompilationDependencies(
-    () => this.#inner.dependencies().contextDependencies,
-    (d) => this.#inner.addContextDependencies(d),
-  );
-
-  missingDependencies = createFakeCompilationDependencies(
-    () => this.#inner.dependencies().missingDependencies,
-    (d) => this.#inner.addMissingDependencies(d),
-  );
-
-  buildDependencies = createFakeCompilationDependencies(
-    () => this.#inner.dependencies().buildDependencies,
-    (d) => this.#inner.addBuildDependencies(d),
-  );
+  fileDependencies: FileSystemDependencies;
+  contextDependencies: FileSystemDependencies;
+  missingDependencies: FileSystemDependencies;
+  buildDependencies: FileSystemDependencies;
 
   getStats() {
     return new Stats(this);
@@ -962,7 +1028,7 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
   createChildCompiler(
     name: string,
     outputOptions: OutputNormalized,
-    plugins: RspackPluginInstance[],
+    plugins?: (RspackPluginInstance | Falsy)[],
   ) {
     const idx = this.childrenCounters[name] || 0;
     this.childrenCounters[name] = idx + 1;
@@ -979,7 +1045,7 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
     (moduleIdentifiers, doneWork) => {
       this.#inner.rebuildModule(
         moduleIdentifiers,
-        (err: Error | null, modules: Module[]) => {
+        (err: Error | null, modules: (Module | null)[]) => {
           /*
            * 	TODO:
            *	batch all call parameters, once a module is failed, we cannot know which module
@@ -989,7 +1055,19 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
           if (err) {
             doneWork(new Array(moduleIdentifiers.length).fill([err, null]));
           } else {
-            doneWork(modules.map((module) => [null, module]));
+            doneWork(
+              moduleIdentifiers.map((identifier, index) => {
+                const module = modules[index];
+                return module
+                  ? [null, module]
+                  : [
+                      new Error(
+                        `Cannot rebuild module ${identifier}: it is no longer in the module graph.`,
+                      ),
+                      null,
+                    ];
+              }),
+            );
           }
         },
       );
@@ -1053,7 +1131,10 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
     if (!rawSource) {
       return;
     }
-    return SourceAdapter.fromBinding(rawSource);
+    return SourceAdapter.fromBinding(
+      rawSource,
+      this.#inner.getAssetNativeSource(filename),
+    );
   }
 
   /**
@@ -1138,6 +1219,20 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
   static PROCESS_ASSETS_STAGE_REPORT = 5000;
 }
 
+export function getCompilationByBinding(
+  native: JsCompilation,
+): Compilation | undefined {
+  return compilationByBinding.get(native);
+}
+
+export function getCompilationById(id: CompilationId): Compilation | undefined {
+  const native = binding.JsCompilation.getById(id);
+  return native ? compilationByBinding.get(native) : undefined;
+}
+
+export const originalCreateStatsFactory =
+  Compilation.prototype.createStatsFactory;
+
 // The AddEntryItemDispatcher class has two responsibilities:
 //
 // 1. It is responsible for combining multiple addInclude/addEntry calls that occur within the same event loop.
@@ -1147,8 +1242,7 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
 // Based on this limitation, the AddEntryItemDispatcher class needs to properly coordinate and schedule the calls to ensure compliance with this execution rule.
 class AddEntryItemDispatcher {
   #inner:
-    | binding.JsCompilation['addInclude']
-    | binding.JsCompilation['addEntry'];
+    binding.JsCompilation['addInclude'] | binding.JsCompilation['addEntry'];
   #running: boolean;
   #args: [
     string,
@@ -1188,8 +1282,7 @@ class AddEntryItemDispatcher {
 
   constructor(
     binding:
-      | binding.JsCompilation['addInclude']
-      | binding.JsCompilation['addEntry'],
+      binding.JsCompilation['addInclude'] | binding.JsCompilation['addEntry'],
   ) {
     this.#inner = binding;
     this.#running = false;

@@ -1,6 +1,6 @@
 use rspack_core::{
   Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext, RuntimeTemplate,
-  impl_runtime_module,
+  impl_runtime_module, runtime_module_template,
 };
 
 #[impl_runtime_module]
@@ -15,6 +15,10 @@ impl CreateScriptUrlRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for CreateScriptUrlRuntimeModule {
+  fn runtime_module_variables() -> &'static [&'static str] {
+    &[]
+  }
+
   fn runtime_requirements(
     &self,
     compilation: &Compilation,
@@ -27,17 +31,12 @@ impl RuntimeModule for CreateScriptUrlRuntimeModule {
           RuntimeGlobals::default()
         }
       },
-      write: { RuntimeGlobals::CREATE_SCRIPT_URL },
+      define: { RuntimeGlobals::CREATE_SCRIPT_URL },
       ..Default::default()
     }
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(
-      self.id.to_string(),
-      include_str!("runtime/create_script_url.ejs").to_string(),
-    )]
-  }
+  runtime_module_template!("runtime/create_script_url.ejs");
 
   async fn generate(
     &self,
@@ -45,7 +44,7 @@ impl RuntimeModule for CreateScriptUrlRuntimeModule {
   ) -> rspack_error::Result<String> {
     let compilation = context.compilation;
     let source = context.runtime_template.render(
-      &self.id,
+      self.id(),
       Some(serde_json::json!({
         "_trusted_types": compilation.options.output.trusted_types.is_some(),
       })),

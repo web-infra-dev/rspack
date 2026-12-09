@@ -11,7 +11,6 @@ chunk {889} (runtime: main) main.js (main) xx bytes [entry] [rendered]
     commonjs require context . [237] ./index.js 3:1-17
   ./a.js [670] xx bytes {889} [depth 1] [dependent] [built] [code generated]
     [used exports unknown]
-    Statement with side_effects in source code at ./a.js<LINE_COL>-22
     ModuleConcatenation bailout: Module is not an ECMAScript module
     cjs self exports reference self [670] ./a.js
     cjs require ./a [237] ./index.js 1:9-14
@@ -117,21 +116,23 @@ LOG from rspack.buildChunkGraph
     0 chunk group info updated (0 already connected chunk groups reconnected)
 
 WARNING in ./index.js 2:1-17
-  ⚠ Critical dependency: the request of a dependency is an expression
+  ⚠ Dynamic module path: Rspack cannot determine which modules to bundle because the path is unknown at build time.
    ╭─[2:8]
  1 │ require("./a");
  2 │ require(["./b"]);
    ·         ───────
  3 │ require(["./c"]);
    ╰────
+  help: To bundle local modules, use a literal path or a pattern such as `./locales/${name}.js`.
 
 WARNING in ./index.js 3:1-17
-  ⚠ Critical dependency: the request of a dependency is an expression
+  ⚠ Dynamic module path: Rspack cannot determine which modules to bundle because the path is unknown at build time.
    ╭─[3:8]
  1 │ require("./a");
  2 │ require(["./b"]);
  3 │ require(["./c"]);
    ·         ───────
    ╰────
+  help: To bundle local modules, use a literal path or a pattern such as `./locales/${name}.js`.
 
-1970-04-20 12<LINE_COL>: Rspack x.x.x compiled with 2 warnings in X s (f917d9aef4f31935)
+1970-04-20 12<LINE_COL>: Rspack x.x.x compiled with 2 warnings in X s (43c16cee711ae57a)

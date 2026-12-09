@@ -1,0 +1,10 @@
+<%# Keep the original separators supplied by each fragment.
+%><% if (_with_link_runtime) { %>var cssInstalledChunks = {};
+<%- include_template(_template_prefix + "_link_runtime") %><%#
+%><% if (_with_loading) { %><%- include_template(_template_prefix + "_with_loading") %><% } %><%#
+%><% if (_with_prefetch) { %><%- include_template(_template_prefix + "_with_prefetch") %><% } %><%#
+%><% if (_with_preload) { %><%- include_template(_template_prefix + "_with_preload") %><% } %><%#
+%><% if (_with_hmr) { %><%- include_template(_template_prefix + "_with_hmr") %><% } %><%#
+%><% } %><%#
+%><% if (_with_inject_style) { %><%- include_template(_template_prefix + "_with_style") %><% } %><%#
+%><% if (_with_style_sheet) { %><%- include_template(_template_prefix + "_with_style_sheet") %><% } %>

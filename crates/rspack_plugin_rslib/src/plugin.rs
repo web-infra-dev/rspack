@@ -4,13 +4,13 @@ use std::{
 };
 
 use cow_utils::CowUtils;
-use pathdiff::diff_paths;
+use pathdiff::diff_utf8_paths;
 use rspack_core::{
-  AssetEmittedInfo, AssetInfo, BuildModuleGraphArtifact, ChunkCodeTemplate, ChunkUkey, Compilation,
-  CompilationAsset, CompilationOptimizeDependencies, CompilationParams, CompilationProcessAssets,
+  AssetEmittedInfo, AssetInfo, BuildModuleGraphArtifact, ChunkUkey, Compilation, CompilationAsset,
+  CompilationOptimizeDependencies, CompilationParams, CompilationProcessAssets,
   CompilerAssetEmitted, CompilerCompilation, DependencyType, ExportsInfoArtifact, ModuleType,
-  NormalModuleFactoryParser, ParserAndGenerator, ParserOptions, Plugin,
-  SideEffectsOptimizeArtifact, get_module_directives, get_module_hashbang,
+  NormalModule, NormalModuleFactoryParser, ParserAndGenerator, ParserOptions, Plugin,
+  RuntimeCodeTemplate, SideEffectsOptimizeArtifact, get_module_directives, get_module_hashbang,
   rspack_sources::{ConcatSource, RawStringSource, Source, SourceExt},
 };
 use rspack_error::{Diagnostic, Result, error};
@@ -34,6 +34,8 @@ use crate::{
   isolated_dts::{IsolatedDtsAsset, complete_isolated_dts_outputs},
   parser_plugin::RslibParserPlugin,
   react_directives_parser_plugin::ReactDirectivesParserPlugin,
+  url_external::{ExternalURLDependencyTemplate, cutout_url_externals},
+  worker_external::{ExternalWorkerDependencyTemplate, cutout_worker_externals},
 };
 
 #[derive(Debug, Clone)]
@@ -93,11 +95,8 @@ fn emit_isolated_dts_asset(
         .into_owned(),
     )
   } else {
-    diff_paths(
-      resource_path.as_std_path(),
-      context.compiler_root.as_std_path(),
-    )
-    .map(|path| path.to_string_lossy().cow_replace('\\', "/").into_owned())
+    diff_utf8_paths(&resource_path, &context.compiler_root)
+      .map(|path| path.as_str().cow_replace('\\', "/").into_owned())
   };
   let output_relative_path = resource_path
     .strip_prefix(&context.resolved_root_dir)
@@ -115,17 +114,14 @@ fn emit_isolated_dts_asset(
       Some("cts") => "d.cts",
       _ => "d.ts",
     });
-  let filename = diff_paths(
-    declaration_file_path.as_std_path(),
-    context.output_path.as_std_path(),
-  )
+  let filename = diff_utf8_paths(&declaration_file_path, &context.output_path)
     .ok_or_else(|| {
       error!(
         "Failed to emit declaration files for {} because declarationDir {} can not be relativized against output.path {}",
         resource_path, context.resolved_declaration_dir, context.output_path
       )
     })?
-    .to_string_lossy()
+    .as_str()
     .cow_replace('\\', "/")
     .into_owned();
 
@@ -192,7 +188,7 @@ async fn nmf_parser(
       // force_node_shims means we want to handle CJS shims (__dirname/__filename) in ESM modules
       // So we use handle_cjs=true to enable __dirname/__filename handling
       parser.add_parser_plugin(Box::new(
-        rspack_plugin_javascript::node_stuff_plugin::NodeStuffPlugin::new(true, false),
+        rspack_plugin_javascript::node_stuff_plugin::NodeStuffPlugin::new(true),
       ) as BoxJavascriptParserPlugin);
     }
   } else if parser.is::<AssetParserAndGenerator>() {
@@ -224,6 +220,28 @@ async fn compilation(
     }),
   );
 
+  let worker_template = compilation.get_dependency_template(
+    rspack_core::DependencyTemplateType::Dependency(DependencyType::NewWorker),
+  );
+  compilation.set_dependency_template(
+    rspack_core::DependencyTemplateType::Dependency(DependencyType::NewWorker),
+    Arc::new(ExternalWorkerDependencyTemplate {
+      cutout_all_externals: true,
+      template: worker_template,
+    }),
+  );
+
+  let url_template = compilation.get_dependency_template(
+    rspack_core::DependencyTemplateType::Dependency(DependencyType::NewUrl),
+  );
+  compilation.set_dependency_template(
+    rspack_core::DependencyTemplateType::Dependency(DependencyType::NewUrl),
+    Arc::new(ExternalURLDependencyTemplate {
+      cutout_all_externals: true,
+      template: url_template,
+    }),
+  );
+
   let export_template = compilation.get_dependency_template(
     rspack_core::DependencyTemplateType::Dependency(DependencyType::EsmExportImportedSpecifier),
   );
@@ -249,7 +267,7 @@ async fn render(
   compilation: &Compilation,
   chunk_ukey: &ChunkUkey,
   render_source: &mut RenderSource,
-  _runtime_template: &ChunkCodeTemplate,
+  _runtime_template: &RuntimeCodeTemplate,
 ) -> Result<()> {
   // NOTE: This function handles hashbang and directives for non new ESM library formats.
   // Similar logic exists in rspack_plugin_esm_library/src/render.rs for ESM format,
@@ -319,6 +337,16 @@ async fn optimize_dependencies(
     compilation.options.output.module,
     build_module_graph_artifact,
   );
+  cutout_worker_externals(
+    true,
+    compilation.options.output.module,
+    build_module_graph_artifact,
+  );
+  cutout_url_externals(
+    true,
+    compilation.options.output.module,
+    build_module_graph_artifact,
+  );
   cutout_star_re_export_externals(
     compilation,
     build_module_graph_artifact,
@@ -361,7 +389,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
     if let Some(isolated_dts) = module.build_info().isolated_dts.as_deref() {
       dts_outputs.push(isolated_dts.clone());
     }
-    if let Some(normal_module) = module.as_normal_module()
+    if let Some(normal_module) = module.downcast_ref::<NormalModule>()
       && let Some(resource_path) = normal_module.resource_resolved_data().path()
     {
       module_resources.push(resource_path.node_normalize());

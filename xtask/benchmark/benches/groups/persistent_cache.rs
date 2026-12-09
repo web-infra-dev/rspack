@@ -1,7 +1,6 @@
 use std::{
   cell::RefCell,
   fs,
-  path::{Path, PathBuf},
   sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -10,10 +9,10 @@ use std::{
 
 use criterion::{BatchSize, Criterion};
 use rspack_core::{
-  CacheOptions, Mode,
-  cache::persistent::{PersistentCacheOptions, snapshot::SnapshotOptions, storage::StorageOptions},
+  CacheOptions, MaxMemoryGenerations, Mode, PersistentCacheOptions, StorageOptions,
 };
 use rspack_fs::{NativeFileSystem, NoopFileSystem};
+use rspack_paths::{AssertUtf8, Utf8Path as Path, Utf8PathBuf as PathBuf};
 use rspack_tasks::{CompilerContext, within_compiler_context, within_compiler_context_sync};
 
 use super::{bundle::basic_react, diagnostics::assert_no_compilation_errors};
@@ -152,11 +151,8 @@ fn mutate_leaf_module(project_dir: &Path) {
   let updated = source.replace(ORIGINAL_TEXT, UPDATED_TEXT);
 
   assert_ne!(
-    source,
-    updated,
-    "expected {} to contain {}",
-    target.display(),
-    ORIGINAL_TEXT
+    source, updated,
+    "expected {target} to contain {ORIGINAL_TEXT}"
   );
 
   fs::write(&target, updated).unwrap();
@@ -192,19 +188,19 @@ async fn run_compiler(project_dir: &Path, cache_dir: &Path) {
 fn persistent_compiler(project_dir: &Path, cache_dir: &Path) -> rspack::builder::CompilerBuilder {
   let mut builder = basic_react::compiler();
   builder
-    .context(project_dir.to_string_lossy().to_string())
+    .context(project_dir.as_str().to_string())
     .mode(Mode::Development)
     .cache(CacheOptions::Persistent(PersistentCacheOptions {
       build_dependencies: vec![project_dir.join(CONFIG_FILE)],
       version: String::new(),
-      snapshot: SnapshotOptions::default(),
       storage: StorageOptions::FileSystem {
-        directory: cache_dir.to_string_lossy().to_string().into(),
+        directory: cache_dir.to_path_buf(),
+        location: cache_dir.to_path_buf(),
       },
       portable: false,
       readonly: false,
       max_age: 0,
-      max_versions: 0,
+      max_memory_generations: MaxMemoryGenerations::Infinity,
     }))
     .input_filesystem(Arc::new(NativeFileSystem::new(false)))
     .output_filesystem(Arc::new(NoopFileSystem));
@@ -218,7 +214,7 @@ fn benchcase_dir() -> PathBuf {
 fn benchcases_root_dir() -> PathBuf {
   let benchcases_dir = std::env::var("RSPACK_BENCHCASES_DIR")
     .expect("RSPACK_BENCHCASES_DIR must be set to an absolute path");
-  PathBuf::from(benchcases_dir).canonicalize().unwrap()
+  PathBuf::from(benchcases_dir).canonicalize_utf8().unwrap()
 }
 
 // Cleanup happens during setup/finalization rather than in the measured closure
@@ -250,13 +246,13 @@ fn copy_dir_all(from: &Path, to: &Path) -> std::io::Result<()> {
 
   for entry in fs::read_dir(from)? {
     let entry = entry?;
-    let destination = to.join(entry.file_name());
+    let destination = to.join(entry.file_name().assert_utf8());
     let file_type = entry.file_type()?;
 
     if file_type.is_symlink() {
-      copy_symlink(&entry.path(), &destination)?;
+      copy_symlink(&entry.path().assert_utf8(), &destination)?;
     } else if file_type.is_dir() {
-      copy_dir_all(&entry.path(), &destination)?;
+      copy_dir_all(&entry.path().assert_utf8(), &destination)?;
     } else if file_type.is_file() {
       fs::copy(entry.path(), destination)?;
     }

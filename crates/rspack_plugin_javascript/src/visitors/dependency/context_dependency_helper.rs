@@ -1,22 +1,48 @@
 use std::borrow::Cow;
 
+use concat_string::concat_string;
 use itertools::Itertools;
 use rspack_core::parse_resource;
 use rspack_error::{Diagnostic, Severity};
 use rspack_util::{json_stringify_str, quote_meta};
 
-use super::create_traceable_error;
+use super::{JavascriptParser, create_traceable_error};
 use crate::utils::eval::{BasicEvaluatedExpression, TemplateStringKind};
 
-// Webpack will walk only the dynamic parts of evaluated expression in this function
-// but in our implementation, due to we can't easily implement setExpression for
-// BasicEvaluatedExpression (will introduce lots of lifetime), so this function's
-// caller should consider whether need to walk expressions
+fn walk_evaluated_expression(evaluated: &BasicEvaluatedExpression, parser: &mut JavascriptParser) {
+  let Some(expression) = evaluated.expression() else {
+    return;
+  };
+  parser.walk_expression_in_ast(expression, evaluated.expression_ast());
+}
+
+// Match webpack by walking only the dynamic parts retained by evaluation. SWC
+// Next expression handles carry their owning flat AST through `BasicEvaluatedExpression`.
 pub fn create_context_dependency(
   param: &BasicEvaluatedExpression,
-  parser: &mut crate::visitors::JavascriptParser,
+  parser: &mut JavascriptParser,
 ) -> ContextModuleScanResult {
-  let mut critical = None;
+  let create_warning = |parser: &JavascriptParser, message: &str, help: &str| {
+    let mut diagnostic = Diagnostic::from(create_traceable_error(
+      "Dynamic module path".into(),
+      message.into(),
+      parser.source.to_string(),
+      param.range().into(),
+    ));
+    diagnostic.severity = Severity::Warning;
+    diagnostic.help = Some(help.into());
+    diagnostic.module_identifier = Some(*parser.module_identifier);
+    diagnostic
+  };
+  let wrapped_warning = |parser: &JavascriptParser| {
+    (parser.javascript_options.wrapped_context_critical == Some(true)).then(|| {
+      create_warning(
+        parser,
+        "Rspack may bundle multiple modules that match this path pattern.",
+        "If you only need a few modules, specify each one with a literal path.",
+      )
+    })
+  };
   let wrapped_context_reg_exp = parser
     .javascript_options
     .wrapped_context_reg_exp
@@ -25,38 +51,29 @@ pub fn create_context_dependency(
     .source();
 
   if param.is_template_string() {
-    let quasis = param.quasis();
-    let Some(prefix) = quasis.first() else {
+    let mut quasis = param.quasis();
+    let Some(prefix) = quasis.next() else {
       unreachable!("the len of quasis should be great than 0")
     };
     // SAFETY: the type of `quasis` must be string
     let prefix_raw = prefix.string();
-    let postfix_raw = if quasis.len() > 1 {
-      Cow::Borrowed(quasis[quasis.len() - 1].string())
+    let postfix_raw = if let Some(postfix) = quasis.next_back() {
+      Cow::Borrowed(postfix.string())
     } else {
       Cow::Owned(String::new())
     };
 
-    let (context, prefix) = split_context_from_prefix(prefix_raw.clone());
-    let (postfix, query, fragment) = match parse_resource(&postfix_raw) {
-      Some(data) => (
-        data.path.as_str().to_string(),
-        data.query.unwrap_or_default(),
-        data.fragment.unwrap_or_default(),
-      ),
-      None => (postfix_raw.into_owned(), String::new(), String::new()),
-    };
+    let (context, prefix) = split_context_from_prefix(prefix_raw.to_owned());
+    let parsed = parse_resource(&postfix_raw);
+    let postfix = parsed.path.into_string();
+    let query = parsed.query.unwrap_or_default();
+    let fragment = parsed.fragment.unwrap_or_default();
 
     // When there are more than two quasis, the generated RegExp can be more precise
     // We join the quasis with the expression regexp
-    let inner_quasis = if quasis.len() > 1 {
-      quasis[1..quasis.len() - 1]
-        .iter()
-        .map(|q| quote_meta(q.string().as_str()) + wrapped_context_reg_exp)
-        .join("")
-    } else {
-      String::new()
-    };
+    let inner_quasis = quasis
+      .map(|q| quote_meta(q.string()) + wrapped_context_reg_exp)
+      .join("");
 
     let reg = format!(
       "^{}{}{}{}$",
@@ -92,22 +109,12 @@ pub fn create_context_dependency(
           let range = part.range();
           replaces.push((value, range.0, range.1));
         }
-      } else if let Some(expr) = part.expression() {
-        parser.walk_expression(expr);
+      } else {
+        walk_evaluated_expression(part, parser);
       }
     }
 
-    if let Some(true) = parser.javascript_options.wrapped_context_critical {
-      let mut warn: Diagnostic = Diagnostic::from(create_traceable_error(
-        "Critical dependency".into(),
-        "a part of the request of a dependency is an expression".to_string(),
-        parser.source.to_string(),
-        param.range().into(),
-      ));
-      warn.severity = Severity::Warning;
-      warn.module_identifier = Some(*parser.module_identifier);
-      critical = Some(warn);
-    }
+    let critical = wrapped_warning(parser);
 
     ContextModuleScanResult {
       context,
@@ -142,14 +149,10 @@ pub fn create_context_dependency(
     };
 
     let (context, prefix) = split_context_from_prefix(prefix_raw.to_string());
-    let (postfix, query, fragment) = match parse_resource(&postfix_raw) {
-      Some(data) => (
-        data.path.as_str().to_string(),
-        data.query.unwrap_or_default(),
-        data.fragment.unwrap_or_default(),
-      ),
-      None => (postfix_raw.into_owned(), String::new(), String::new()),
-    };
+    let parsed = parse_resource(&postfix_raw);
+    let postfix = parsed.path.into_string();
+    let query = parsed.query.unwrap_or_default();
+    let fragment = parsed.fragment.unwrap_or_default();
 
     let reg = format!(
       "^{}{wrapped_context_reg_exp}{}$",
@@ -169,23 +172,11 @@ pub fn create_context_dependency(
       ))
     }
 
-    if let Some(true) = parser.javascript_options.wrapped_context_critical {
-      let mut warn: Diagnostic = Diagnostic::from(create_traceable_error(
-        "Critical dependency".into(),
-        "a part of the request of a dependency is an expression".to_string(),
-        parser.source.to_string(),
-        param.range().into(),
-      ));
-      warn.severity = Severity::Warning;
-      warn.module_identifier = Some(*parser.module_identifier);
-      critical = Some(warn);
-    }
+    let critical = wrapped_warning(parser);
 
     if let Some(inner_expressions) = param.wrapped_inner_expressions() {
       for part in inner_expressions {
-        if let Some(inner_expression) = part.expression() {
-          parser.walk_expression(inner_expression);
-        }
+        walk_evaluated_expression(part, parser);
       }
     }
 
@@ -198,21 +189,14 @@ pub fn create_context_dependency(
       critical,
     }
   } else {
-    if let Some(true) = parser.javascript_options.expr_context_critical {
-      let mut warn: Diagnostic = Diagnostic::from(create_traceable_error(
-        "Critical dependency".into(),
-        "the request of a dependency is an expression".to_string(),
-        parser.source.to_string(),
-        param.range().into(),
+    let critical = (parser.javascript_options.expr_context_critical == Some(true))
+      .then(|| create_warning(
+        parser,
+        "Rspack cannot determine which modules to bundle because the path is unknown at build time.",
+        "To bundle local modules, use a literal path or a pattern such as `./locales/${name}.js`.",
       ));
-      warn.severity = Severity::Warning;
-      warn.module_identifier = Some(*parser.module_identifier);
-      critical = Some(warn);
-    }
 
-    if let Some(expr) = param.expression() {
-      parser.walk_expression(expr);
-    }
+    walk_evaluated_expression(param, parser);
 
     ContextModuleScanResult {
       context: String::from("."),
@@ -233,6 +217,16 @@ pub struct ContextModuleScanResult {
   pub fragment: String,
   pub replaces: Vec<(String, u32, u32)>,
   pub critical: Option<Diagnostic>,
+}
+
+impl ContextModuleScanResult {
+  pub fn request(&self) -> String {
+    concat_string!(
+      self.context.as_str(),
+      self.query.as_str(),
+      self.fragment.as_str()
+    )
+  }
 }
 
 pub(super) fn split_context_from_prefix(prefix: String) -> (String, String) {

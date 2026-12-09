@@ -1,6 +1,6 @@
 ```js title=main.js
 "use strict";
-(self["rspackChunk"] = self["rspackChunk"] || []).push([["main"], {
+(self["rspackChunk"] ||= []).push([["main"], {
 "./answer.js"(__unused_rspack_module, __webpack_exports__, __webpack_require__) {
 __webpack_require__.d(__webpack_exports__, {
   answer: () => (answer)
@@ -33,7 +33,7 @@ function result() {}
 /* import */ var _app__rspack_import_0 = __webpack_require__("./app.js");
 
 
-(0,_app__rspack_import_0.render)(_app__rspack_import_0["default"]);
+_app__rspack_import_0.render(_app__rspack_import_0["default"]);
 
 
 },

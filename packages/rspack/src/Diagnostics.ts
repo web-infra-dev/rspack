@@ -2,14 +2,11 @@ import util from 'node:util';
 import type { Diagnostics } from '@rspack/binding';
 import type { RspackError } from './RspackError';
 
-const $proxy = Symbol.for('proxy');
+const proxies = new WeakMap<Diagnostics, RspackError[]>();
 
-export function createDiagnosticArray(
-  adm: Diagnostics & { [$proxy]?: RspackError[] },
-): RspackError[] {
-  if ($proxy in adm) {
-    return adm[$proxy] as RspackError[];
-  }
+export function createDiagnosticArray(adm: Diagnostics): RspackError[] {
+  const cached = proxies.get(adm);
+  if (cached) return cached;
 
   const array: RspackError[] & {
     [util.inspect.custom]?: () => RspackError[];
@@ -189,10 +186,19 @@ export function createDiagnosticArray(
       ) {
         return adm.get(Number.parseInt(name, 10));
       }
-      if (Object.prototype.hasOwnProperty.call(arrayExtensions, name)) {
+      if (Object.hasOwn(arrayExtensions, name)) {
         return arrayExtensions[name];
       }
       return target[name];
+    },
+    has(target, name) {
+      if (typeof name === 'string') {
+        const index = Number.parseInt(name, 10);
+        if (String(index) === name && index >= 0 && index < adm.length) {
+          return true;
+        }
+      }
+      return Reflect.has(target, name);
     },
     set(target, name, value): boolean {
       if (name === 'length') {
@@ -210,6 +216,6 @@ export function createDiagnosticArray(
     },
   });
 
-  adm[$proxy] = proxy;
+  proxies.set(adm, proxy);
   return proxy;
 }

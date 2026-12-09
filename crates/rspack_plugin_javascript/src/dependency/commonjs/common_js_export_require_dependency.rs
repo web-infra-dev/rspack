@@ -7,21 +7,25 @@ use rspack_core::{
   AsContextDependency, Dependency, DependencyCategory, DependencyCodeGeneration, DependencyId,
   DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType, ExportNameOrSpec,
   ExportProvided, ExportSpec, ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, ExportsType,
-  ExtendedReferencedExport, FactorizeInfo, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact,
-  ModuleIdentifier, Nullable, ReferencedExport, RuntimeSpec, TemplateContext,
-  TemplateReplaceSource, UsageState, UsedName, collect_referenced_export_items,
-  create_exports_object_referenced, create_no_exports_referenced, property_access,
-  to_normal_comment,
+  ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, Nullable,
+  ReferencedExport, RuntimeGlobals, RuntimeSpec, TemplateContext, TemplateReplaceSource,
+  UsageState, UsedName, collect_referenced_export_items, create_exports_object_referenced,
+  create_no_exports_referenced, property_access, to_normal_comment,
 };
+use rspack_hash::RspackHasher;
 use rustc_hash::FxHashSet;
-use swc_atoms::Atom;
 
-use super::ExportsBase;
-use crate::dependency::commonjs::OBJECT_PROTOTYPE_METHODS;
+use super::{
+  ExportsBase,
+  common_js_dependency_helpers::{
+    is_worker_entry_module, is_worker_entry_this, update_worker_entry_this_hash,
+  },
+};
+use crate::{Atom, dependency::commonjs::OBJECT_PROTOTYPE_METHODS};
 
 #[cacheable]
 #[allow(unused)]
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct CommonJsExportRequireDependency {
   id: DependencyId,
   request: String,
@@ -33,7 +37,6 @@ pub struct CommonJsExportRequireDependency {
   #[cacheable(with=AsVec<AsPreset>)]
   ids: Vec<Atom>,
   result_used: bool,
-  factorize_info: FactorizeInfo,
 }
 
 impl CommonJsExportRequireDependency {
@@ -55,7 +58,6 @@ impl CommonJsExportRequireDependency {
       names,
       ids,
       result_used,
-      factorize_info: Default::default(),
     }
   }
 }
@@ -188,7 +190,7 @@ impl CommonJsExportRequireDependency {
 
   pub fn get_ids<'a>(&'a self, mg: &'a ModuleGraph) -> &'a [Atom] {
     mg.get_dep_meta_if_existing(&self.id)
-      .map_or_else(|| self.ids.as_slice(), |meta| meta.ids.as_slice())
+      .map_or(self.ids.as_slice(), |meta| meta.ids.as_slice())
   }
 
   fn is_all_exported_by_module_exports(&self) -> bool {
@@ -304,28 +306,30 @@ impl Dependency for CommonJsExportRequireDependency {
     _module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
     runtime: Option<&RuntimeSpec>,
-  ) -> Vec<ExtendedReferencedExport> {
+  ) -> Vec<ReferencedExport> {
     let ids = self.get_ids(mg);
     let get_full_result = || {
       if ids.is_empty() {
         create_exports_object_referenced()
       } else {
-        vec![ExtendedReferencedExport::Export(ReferencedExport {
-          name: ids.to_vec(),
-          // `module.exports = require("./m")` can't be mangled
-          can_mangle: !self.is_all_exported_by_module_exports(),
-          can_inline: false,
-          ns_access: false,
-        })]
+        vec![
+          ReferencedExport::from(ids)
+            // `module.exports = require("./m")` can't be mangled
+            .with_can_mangle(!self.is_all_exported_by_module_exports())
+            .with_can_inline(false),
+        ]
       }
     };
     if self.result_used {
       return get_full_result();
     }
-    let mut exports_info = exports_info_artifact.get_exports_info_data(
-      mg.get_parent_module(&self.id)
-        .expect("Can not get parent module"),
-    );
+    let parent_module = mg
+      .get_parent_module(&self.id)
+      .expect("Can not get parent module");
+    if self.base.is_this() && is_worker_entry_module(mg, *parent_module, runtime) {
+      return get_full_result();
+    }
+    let mut exports_info = exports_info_artifact.get_exports_info_data(parent_module);
 
     for name in &self.names {
       let export_info = exports_info.get_read_only_export_info(name);
@@ -366,7 +370,6 @@ impl Dependency for CommonJsExportRequireDependency {
         &mut referenced_exports,
         prefix,
         Some(export_info),
-        false,
         &mut Default::default(),
       )
     }
@@ -374,13 +377,10 @@ impl Dependency for CommonJsExportRequireDependency {
     referenced_exports
       .into_iter()
       .map(|name| {
-        ExtendedReferencedExport::Export(ReferencedExport {
-          name: name.into_iter().map(|i| i.to_owned()).collect_vec(),
+        ReferencedExport::from(name)
           // `module.exports = require("./m")` can't be mangled
-          can_mangle: !self.is_all_exported_by_module_exports(),
-          can_inline: false,
-          ns_access: false,
-        })
+          .with_can_mangle(!self.is_all_exported_by_module_exports())
+          .with_can_inline(false)
       })
       .collect_vec()
   }
@@ -403,14 +403,6 @@ impl ModuleDependency for CommonJsExportRequireDependency {
   fn get_optional(&self) -> bool {
     self.optional
   }
-
-  fn factorize_info(&self) -> &FactorizeInfo {
-    &self.factorize_info
-  }
-
-  fn factorize_info_mut(&mut self) -> &mut FactorizeInfo {
-    &mut self.factorize_info
-  }
 }
 impl AsContextDependency for CommonJsExportRequireDependency {}
 
@@ -418,6 +410,18 @@ impl AsContextDependency for CommonJsExportRequireDependency {}
 impl DependencyCodeGeneration for CommonJsExportRequireDependency {
   fn dependency_template(&self) -> Option<DependencyTemplateType> {
     Some(CommonJsExportRequireDependencyTemplate::template_type())
+  }
+
+  fn update_hash(
+    &self,
+    hasher: &mut RspackHasher,
+    compilation: &rspack_core::Compilation,
+    runtime: Option<&RuntimeSpec>,
+  ) {
+    if !self.base.is_this() {
+      return;
+    }
+    update_worker_entry_this_hash(&self.id, hasher, compilation, runtime);
   }
 }
 
@@ -438,6 +442,18 @@ impl DependencyTemplate for CommonJsExportRequireDependencyTemplate {
     source: &mut TemplateReplaceSource,
     code_generatable_context: &mut TemplateContext,
   ) {
+    self.render_with_require(dep, source, code_generatable_context, None);
+  }
+}
+
+impl CommonJsExportRequireDependencyTemplate {
+  pub fn render_with_require(
+    &self,
+    dep: &dyn DependencyCodeGeneration,
+    source: &mut TemplateReplaceSource,
+    code_generatable_context: &mut TemplateContext,
+    direct_require: Option<String>,
+  ) {
     let dep = dep
       .as_any()
       .downcast_ref::<CommonJsExportRequireDependency>()
@@ -453,17 +469,19 @@ impl DependencyTemplate for CommonJsExportRequireDependencyTemplate {
 
     let mg = &compilation.get_module_graph();
 
-    let module = mg
-      .module_by_identifier(&module.identifier())
-      .expect("should have mgm");
-
     let exports_argument = module.get_exports_argument();
     let module_argument = module.get_module_argument();
 
+    let is_worker_entry =
+      dep.base.is_this() && is_worker_entry_this(compilation, module.identifier(), *runtime);
     let exports_info = compilation
       .exports_info_artifact
       .get_exports_info_data(&module.identifier());
-    let used = exports_info.get_used_name(&compilation.exports_info_artifact, *runtime, &dep.names);
+    let used = if is_worker_entry {
+      Some(UsedName::Normal(dep.names.clone()))
+    } else {
+      exports_info.get_used_name(&compilation.exports_info_artifact, *runtime, &dep.names)
+    };
 
     let base = if dep.base.is_exports() {
       runtime_template.render_exports_argument(exports_argument)
@@ -472,13 +490,17 @@ impl DependencyTemplate for CommonJsExportRequireDependencyTemplate {
         "{}.exports",
         runtime_template.render_module_argument(module_argument)
       )
+    } else if is_worker_entry {
+      runtime_template.render_runtime_globals(&RuntimeGlobals::GLOBAL)
     } else if dep.base.is_this() {
       runtime_template.render_this_exports()
     } else {
       unreachable!()
     };
 
-    let require_expr = if let Some(imported_module) = mg.get_module_by_dependency_id(&dep.id)
+    let require_expr = if let Some(direct_require) = direct_require {
+      direct_require
+    } else if let Some(imported_module) = mg.get_module_by_dependency_id(&dep.id)
       && let ids = dep.get_ids(mg)
       && let Some(used_imported) = compilation
         .exports_info_artifact

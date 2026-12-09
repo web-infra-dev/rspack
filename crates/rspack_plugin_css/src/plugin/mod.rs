@@ -60,12 +60,10 @@ impl CssPlugin {
       return (vec![], None);
     };
 
-    let modules_list = modules.clone();
-
     // Get ordered list of modules per chunk group
 
-    let mut modules_by_chunk_group = chunk
-      .groups()
+    let groups = chunk.groups();
+    let mut sorted_modules_by_group = groups
       .iter()
       .map(|group| {
         compilation
@@ -74,9 +72,9 @@ impl CssPlugin {
           .expect_get(group)
       })
       .map(|chunk_group| {
-        let mut indexed_modules = modules_list
-          .clone()
-          .into_iter()
+        let mut indexed_modules = modules
+          .iter()
+          .copied()
           .filter_map(|module| {
             // ->: import
             // For A -> B -> C, the pre order is A: 0, B: 1, C: 2.
@@ -89,30 +87,25 @@ impl CssPlugin {
 
         // After sort, we get a list [A, B, C].
         // Lists are in reverse order to allow to use `.pop()`
-        let sorted_modules = {
-          indexed_modules.sort_by_key(|item| Reverse(item.0));
-          indexed_modules
-            .into_iter()
-            .map(|item| item.1)
-            .collect::<Vec<_>>()
-        };
+        indexed_modules.sort_by_key(|item| Reverse(item.0));
+        indexed_modules
+          .into_iter()
+          .map(|item| item.1)
+          .collect::<Vec<_>>()
+      });
 
-        SortedModules {
-          set: sorted_modules.iter().map(|m| m.identifier()).collect(),
-          list: sorted_modules,
-        }
-      })
-      .collect::<Vec<_>>();
-
-    if modules_by_chunk_group.len() == 1 {
-      let mut ret = modules_by_chunk_group
-        .into_iter()
-        .next()
-        .expect("must have one")
-        .list;
+    if groups.len() == 1 {
+      let mut ret = sorted_modules_by_group.next().expect("must have one group");
       ret.reverse();
       return (ret, None);
     };
+
+    let mut modules_by_chunk_group = sorted_modules_by_group
+      .map(|list| SortedModules {
+        set: list.iter().map(|m| m.identifier()).collect(),
+        list,
+      })
+      .collect::<Vec<_>>();
 
     modules_by_chunk_group.sort_unstable_by(compare_module_lists);
 
@@ -121,12 +114,14 @@ impl CssPlugin {
 
     loop {
       let mut failed_modules: IdentifierSet = Default::default();
-      let list = modules_by_chunk_group[0].list.clone();
-      if list.is_empty() {
+      if modules_by_chunk_group[0].list.is_empty() {
         // done, everything empty
         break;
       }
-      let mut selected_module = *list.last().expect("list should not be empty");
+      let mut selected_module = *modules_by_chunk_group[0]
+        .list
+        .last()
+        .expect("list should not be empty");
       let mut has_failed = None;
       'outer: loop {
         for SortedModules { set, list } in &modules_by_chunk_group {

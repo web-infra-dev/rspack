@@ -43,7 +43,7 @@ impl ExposeRuntimeModule {
         let code_gen = compilation
           .code_generation_results
           .get(&m, Some(chunk.runtime()));
-        if let Some(data) = code_gen.data.get::<CodeGenerationDataExpose>() {
+        if let Some(data) = code_gen.data().get::<CodeGenerationDataExpose>() {
           return Some(data);
         };
       }
@@ -54,12 +54,16 @@ impl ExposeRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for ExposeRuntimeModule {
+  fn runtime_module_variables() -> &'static [&'static str] {
+    &[]
+  }
+
   fn runtime_requirements(
     &self,
     compilation: &Compilation,
   ) -> rspack_core::RuntimeModuleRuntimeRequirements {
     let mut dependencies = runtime_require_scope_requirement(compilation);
-    if let Some(chunk_ukey) = self.chunk
+    if let Some(chunk_ukey) = self.chunk()
       && let Some(data) = self.find_expose_data(&chunk_ukey, compilation)
     {
       dependencies.insert(data.module_map_runtime_requirements);
@@ -80,7 +84,7 @@ impl RuntimeModule for ExposeRuntimeModule {
   ) -> rspack_error::Result<String> {
     let compilation = context.compilation;
     let chunk_ukey = self
-      .chunk
+      .chunk()
       .expect("should have chunk in <ExposeRuntimeModule as RuntimeModule>::generate");
     let Some(data) = self.find_expose_data(&chunk_ukey, compilation) else {
       return Ok(String::new());

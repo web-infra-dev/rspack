@@ -4,14 +4,17 @@ categories.workspace    = true
 description             = "Rspack javascript compiler"
 documentation.workspace = true
 edition.workspace       = true
-homepage.workspace      = true
 license.workspace       = true
 name                    = "rspack_javascript_compiler"
 repository.workspace    = true
 version.workspace       = true
 
+[features]
+codspeed = []
+
 [dependencies]
 anyhow              = { workspace = true }
+bytes-str           = { workspace = true }
 indoc               = { workspace = true }
 rustc-hash          = { workspace = true }
 serde               = { workspace = true, features = ["derive"] }
@@ -23,6 +26,7 @@ swc_typescript      = { workspace = true }
 url                 = { workspace = true }
 
 rspack_error     = { workspace = true }
+rspack_paths     = { workspace = true }
 rspack_sources   = { workspace = true }
 rspack_util      = { workspace = true }
 rspack_workspace = { workspace = true }

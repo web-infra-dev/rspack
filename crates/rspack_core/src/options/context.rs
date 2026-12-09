@@ -1,18 +1,14 @@
-use std::{
-  fmt,
-  ops::Deref,
-  path::{Path, PathBuf},
-};
+use std::{fmt, ops::Deref};
 
 use rspack_cacheable::{cacheable, with::AsPreset};
+use rspack_intern::Atom;
 use rspack_loader_runner::ResourceData;
-use rspack_paths::{AssertUtf8, Utf8Path, Utf8PathBuf};
-use rspack_util::atom::Atom;
+use rspack_paths::{Utf8Path, Utf8PathBuf};
 
 use crate::{contextify, parse_resource};
 
 #[cacheable]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Context {
   #[cacheable(with=AsPreset)]
   inner: Atom,
@@ -35,12 +31,6 @@ impl Context {
 impl AsRef<Utf8Path> for Context {
   fn as_ref(&self) -> &Utf8Path {
     Utf8Path::new(self.inner.as_str())
-  }
-}
-
-impl AsRef<Path> for Context {
-  fn as_ref(&self) -> &Path {
-    Path::new(self.inner.as_str())
   }
 }
 
@@ -86,18 +76,6 @@ impl From<&Utf8Path> for Context {
   }
 }
 
-impl From<PathBuf> for Context {
-  fn from(value: PathBuf) -> Self {
-    value.assert_utf8().into()
-  }
-}
-
-impl From<&Path> for Context {
-  fn from(value: &Path) -> Self {
-    value.assert_utf8().into()
-  }
-}
-
 impl fmt::Display for Context {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     write!(f, "{}", self.inner)
@@ -111,32 +89,25 @@ impl Context {
 }
 
 fn dirname(path: &str) -> &str {
-  if path == "/" {
-    return path;
-  }
-  let Some(i) = path.rfind(['/', '\\']) else {
+  let Some((index, separator)) = path.rmatch_indices(['/', '\\']).next() else {
     return path;
   };
-  let c = match path.as_bytes().get(i) {
-    Some(b'/') => '/',
-    Some(b'\\') => '\\',
-    _ => unreachable!("path delimiter should be slash or backslash"),
-  };
-  let i2 = path.find(c).expect("should exist");
-  if i == i2 {
-    return &path[..i + 1];
+  if path[..index].contains(separator) {
+    &path[..index]
+  } else {
+    &path[..index + 1]
   }
-  &path[..i]
 }
 
 pub fn get_context(resource_data: &ResourceData) -> Context {
-  if let Some(resource_path) = resource_data.path() {
-    dirname(resource_path.as_str()).into()
-  } else if let Some(parsed) = parse_resource(resource_data.resource()) {
-    dirname(parsed.path.as_str()).into()
-  } else {
-    Context::from("")
+  if let Some(context) = resource_data.context() {
+    return context.into();
   }
+  if let Some(path) = resource_data.path() {
+    return dirname(path.as_str()).into();
+  }
+  let parsed = parse_resource(resource_data.resource());
+  dirname(parsed.path.as_str()).into()
 }
 
 #[test]
@@ -149,4 +120,15 @@ fn dirname_data_uri() {
 fn dirname_non_ascii_path() {
   let d = dirname("C:/非常长的中文来测试宽字符溢出问题/src/index.js");
   assert_eq!(d, "C:/非常长的中文来测试宽字符溢出问题/src");
+}
+
+#[test]
+fn context_prefers_explicit_resource_context() {
+  let mut resource_data = ResourceData::from("http://test.rspack.rs/original/entry.js".to_owned());
+  resource_data.set_context(Some("http://test.rspack.rs/redirected".into()));
+
+  assert_eq!(
+    get_context(&resource_data).as_str(),
+    "http://test.rspack.rs/redirected"
+  );
 }

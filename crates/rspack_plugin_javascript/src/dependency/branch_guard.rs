@@ -301,6 +301,9 @@ fn resolve_esm_imported_boolean_guard(
   let UsedName::Inlined(inlined) = used_name else {
     return None;
   };
+  if !inlined.suffix_ids().is_empty() {
+    return None;
+  }
 
   match inlined.inlined_value() {
     EvaluatedInlinableValue::Boolean(value) => Some(*value),
@@ -316,7 +319,9 @@ fn resolve_esm_imported_in_operator_guard(
   exports_info_artifact: &ExportsInfoArtifact,
 ) -> Option<bool> {
   let ids = dependency.get_ids(module_graph);
-  let first = ids.first()?;
+  let Some(first) = ids.first() else {
+    return Some(true);
+  };
   let module = module_graph.get_module_by_dependency_id(dependency_id)?;
   let parent_module_identifier = module_graph.get_parent_module(dependency_id)?;
   let parent_module = module_graph.module_by_identifier(parent_module_identifier)?;
@@ -325,7 +330,7 @@ fn resolve_esm_imported_in_operator_guard(
     module_graph,
     module_graph_cache,
     exports_info_artifact,
-    parent_module.build_meta().strict_esm_module,
+    parent_module.build_meta().strict_esm_module(),
   );
   let provided = match exports_type {
     ExportsType::DefaultWithNamed => {

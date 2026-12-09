@@ -1,6 +1,6 @@
 use rspack_core::{
   Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext, RuntimeModuleStage,
-  RuntimeTemplate, impl_runtime_module,
+  RuntimeTemplate, impl_runtime_module, runtime_module_template,
 };
 
 #[impl_runtime_module]
@@ -22,12 +22,16 @@ impl RspackUniqueIdRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for RspackUniqueIdRuntimeModule {
+  fn runtime_module_variables() -> &'static [&'static str] {
+    &[]
+  }
+
   fn runtime_requirements(
     &self,
     _compilation: &Compilation,
   ) -> rspack_core::RuntimeModuleRuntimeRequirements {
     rspack_core::RuntimeModuleRuntimeRequirements {
-      write: { RuntimeGlobals::RSPACK_UNIQUE_ID },
+      define: { RuntimeGlobals::RSPACK_UNIQUE_ID },
       force_context: RuntimeGlobals::RSPACK_UNIQUE_ID,
       ..Default::default()
     }
@@ -36,19 +40,14 @@ impl RuntimeModule for RspackUniqueIdRuntimeModule {
   fn stage(&self) -> RuntimeModuleStage {
     RuntimeModuleStage::Attach
   }
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(
-      self.id.to_string(),
-      include_str!("runtime/get_unique_id.ejs").to_string(),
-    )]
-  }
+  runtime_module_template!("runtime/get_unique_id.ejs");
 
   async fn generate(
     &self,
     context: &RuntimeModuleGenerateContext<'_>,
   ) -> rspack_error::Result<String> {
     let source = context.runtime_template.render(
-      &self.id,
+      self.id(),
       Some(serde_json::json!({
         "_bundler_name": &self.bundler_name,
         "_bundler_version": &self.bundler_version,

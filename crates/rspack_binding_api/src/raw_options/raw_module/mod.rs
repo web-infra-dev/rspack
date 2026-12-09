@@ -1,6 +1,5 @@
 use std::{
   fmt::Formatter,
-  ptr::NonNull,
   sync::{Arc, LazyLock},
 };
 
@@ -13,18 +12,20 @@ use napi::{
 use napi_derive::napi;
 use regex::Regex;
 use rspack_core::{
-  AssetGeneratorDataUrl, AssetGeneratorDataUrlFnCtx, AssetGeneratorDataUrlOptions,
-  AssetGeneratorOptions, AssetInlineGeneratorOptions, AssetParserDataUrl,
-  AssetParserDataUrlOptions, AssetParserOptions, AssetResourceGeneratorOptions,
-  CssAutoOrModuleParserOptions, CssGeneratorOptions, CssModuleGeneratorOptions,
-  CssModuleParserOptions, CssParserImport, CssParserImportContext, CssParserOptions,
-  DescriptionData, DynamicImportFetchPriority, DynamicImportMode, ExportPresenceMode, FuncUseCtx,
-  GeneratorOptions, GeneratorOptionsMap, ImportMeta, JavascriptParserCommonjsExportsOption,
-  JavascriptParserCommonjsOptions, JavascriptParserCreateRequire, JavascriptParserOptions,
-  JavascriptParserOrder, JavascriptParserUrl, JsonGeneratorOptions, JsonParserOptions,
-  ModuleNoParseRule, ModuleNoParseRules, ModuleNoParseTestFn, ModuleOptions, ModuleRule,
-  ModuleRuleEffect, ModuleRuleEnforce, ModuleRuleUse, ModuleRuleUseLoader, OverrideStrict,
-  ParseOption, ParserOptions, ParserOptionsMap, TypeReexportPresenceMode,
+  AssetGeneratorDataUrl, AssetGeneratorDataUrlOptions, AssetGeneratorOptions,
+  AssetInlineGeneratorOptions, AssetParserDataUrl, AssetParserDataUrlOptions, AssetParserOptions,
+  AssetResourceGeneratorOptions, CodeFilter, CssAutoOrModuleParserOptions, CssGeneratorOptions,
+  CssModuleGeneratorOptions, CssModuleParserOptions, CssParserImport, CssParserImportContext,
+  CssParserOptions, DescriptionData, DynamicImportFetchPriority, DynamicImportMode,
+  ExportPresenceMode, FuncUseCtx, GeneratorOptions, GeneratorOptionsMap, ImportMeta,
+  ImportMetaOptions, JavascriptParserCommonjsExportsOption, JavascriptParserCommonjsOptions,
+  JavascriptParserCreateRequire, JavascriptParserOptions, JavascriptParserOrder,
+  JavascriptParserUrl, JavascriptParserWorkerOptions, JavascriptParserWorkerUrl,
+  JsonGeneratorOptions, JsonParserOptions, LoaderCacheMetadata, LoaderFilter, LoaderMetadata,
+  LoaderReferenceMap, ModuleNoParseRule, ModuleNoParseRules, ModuleNoParseTestFn, ModuleOptions,
+  ModuleRule, ModuleRuleEffect, ModuleRuleEnforce, ModuleRuleMatcher, ModuleRuleUse,
+  ModuleRuleUseLoader, ModuleRuleUseLoaderInner, OverrideStrict, ParseOption, ParserOptions,
+  ParserOptionsMap, TypeReexportPresenceMode,
 };
 use rspack_error::error;
 use rspack_regex::RspackRegex;
@@ -42,11 +43,50 @@ use crate::{
 ///   - a `Some(string)` on rust side, deserialized by `serde_json::from_str`
 /// and passed to rust side loader in [get_builtin_loader] when using with
 /// `builtin_loader`.
-#[napi(object)]
+#[napi(object, object_to_js = false)]
 #[derive(Debug)]
 pub struct RawModuleRuleUse {
   pub loader: String,
   pub options: Option<String>,
+  pub ident: Option<String>,
+  pub metadata: Option<RawLoaderMetadata>,
+}
+
+#[napi(object, object_to_js = false)]
+#[derive(Debug)]
+pub struct RawLoaderMetadata {
+  pub options_cache_key: Option<String>,
+  #[napi(ts_type = "string | RegExp")]
+  pub code_filter: Option<Either<String, RspackRegex>>,
+  pub parallel: Option<bool>,
+}
+
+pub(crate) fn into_loader_filter(value: Either<String, RspackRegex>) -> LoaderFilter {
+  let code = match value {
+    Either::A(value) => CodeFilter::String(value),
+    Either::B(value) => CodeFilter::Regexp(value),
+  };
+  LoaderFilter::new(Some(code))
+}
+
+fn into_loader_metadata(loader: &str, value: RawLoaderMetadata) -> Option<Arc<LoaderMetadata>> {
+  let cache = value.options_cache_key.map(|options_cache_key| {
+    let loader_name = rspack_core::parse_resource(loader).path.into_string();
+    LoaderCacheMetadata {
+      loader_name,
+      options_cache_key,
+    }
+  });
+  let filter = value.code_filter.map(into_loader_filter);
+  let parallel = value.parallel.unwrap_or(false);
+  if cache.is_none() && filter.is_none() && !parallel {
+    return None;
+  }
+  Some(Arc::new(LoaderMetadata {
+    cache,
+    filter,
+    parallel,
+  }))
 }
 
 #[rspack_napi_macros::tagged_union]
@@ -150,6 +190,7 @@ type ThreadsafeUse = ThreadsafeFunction<RawFuncUseCtx, Vec<RawModuleRuleUse>>;
 #[derive(Debug, Default)]
 #[napi(object, object_to_js = false)]
 pub struct RawModuleRule {
+  pub r#as: Option<String>,
   /// A conditional match matching an absolute path + query + fragment.
   /// Note:
   ///   This is a custom matching rule not initially designed by webpack.
@@ -282,6 +323,7 @@ impl From<RawParserOptions> for ParserOptions {
 #[napi(object)]
 pub struct RawJavascriptParserOptions {
   pub dynamic_import_mode: Option<String>,
+  pub dynamic_url: Option<bool>,
   pub dynamic_import_preload: Option<String>,
   pub dynamic_import_prefetch: Option<String>,
   pub dynamic_import_fetch_priority: Option<String>,
@@ -295,9 +337,11 @@ pub struct RawJavascriptParserOptions {
   pub exports_presence: Option<String>,
   pub import_exports_presence: Option<String>,
   pub reexport_exports_presence: Option<String>,
-  pub worker: Option<Vec<String>>,
+  #[napi(ts_type = "boolean | Array<string> | RawJavascriptParserWorkerOptions")]
+  pub worker: Option<Either3<bool, Vec<String>, RawJavascriptParserWorkerOptions>>,
   pub override_strict: Option<String>,
-  pub import_meta: Option<String>,
+  #[napi(ts_type = "string | Record<string, boolean>")]
+  pub import_meta: Option<Either<String, RawImportMetaOptions>>,
   pub commonjs_magic_comments: Option<bool>,
   #[napi(ts_type = "boolean | string")]
   pub create_require: Option<Either<bool, String>>,
@@ -337,11 +381,20 @@ pub struct RawJavascriptParserOptions {
   pub pure_functions: Option<Vec<String>>,
 }
 
+pub type RawImportMetaOptions = HashMap<String, bool>;
+
 #[napi(object)]
 #[derive(Debug)]
 pub struct RawJavascriptParserCommonjsOptions {
   #[napi(ts_type = "boolean | 'skipInEsm'")]
   pub exports: Option<Either<bool, RawJavascriptParserCommonjsExports>>,
+}
+
+#[napi(object)]
+#[derive(Debug)]
+pub struct RawJavascriptParserWorkerOptions {
+  pub alias: Option<Vec<String>>,
+  pub url: Option<String>,
 }
 
 #[napi(string_enum)]
@@ -367,6 +420,7 @@ impl From<RawJavascriptParserOptions> for JavascriptParserOptions {
         .dynamic_import_fetch_priority
         .map(|x| DynamicImportFetchPriority::from(x.as_str())),
       url: value.url.map(|v| JavascriptParserUrl::from(v.as_str())),
+      dynamic_url: value.dynamic_url,
       expr_context_critical: value.expr_context_critical,
       unknown_context_critical: value.unknown_context_critical,
       wrapped_context_reg_exp: value.wrapped_context_reg_exp,
@@ -384,11 +438,30 @@ impl From<RawJavascriptParserOptions> for JavascriptParserOptions {
       type_reexports_presence: value
         .type_reexports_presence
         .map(|e| TypeReexportPresenceMode::from(e.as_str())),
-      worker: value.worker,
+      worker: value.worker.map(|worker| match worker {
+        Either3::A(flag) => JavascriptParserWorkerOptions::new(
+          if flag {
+            vec!["...".to_string()]
+          } else {
+            vec![]
+          },
+          None,
+        ),
+        Either3::B(alias) => JavascriptParserWorkerOptions::new(alias, None),
+        Either3::C(options) => JavascriptParserWorkerOptions {
+          alias: options.alias,
+          url: options
+            .url
+            .and_then(|url| JavascriptParserWorkerUrl::from(url.as_str())),
+        },
+      }),
       override_strict: value
         .override_strict
         .map(|e| OverrideStrict::from(e.as_str())),
-      import_meta: value.import_meta.map(|e| ImportMeta::from(e.as_str())),
+      import_meta: value.import_meta.map(|e| match e {
+        Either::A(value) => ImportMeta::from(value.as_str()),
+        Either::B(value) => ImportMeta::Granular(ImportMetaOptions::new(value)),
+      }),
       require_alias: value.require_alias,
       require_as_expression: value.require_as_expression,
       require_dynamic: value.require_dynamic,
@@ -539,6 +612,8 @@ fn convert_import_option(import: Option<Either<bool, RawCssImportFn>>) -> Option
 #[derive(Debug, Default)]
 #[napi(object, object_to_js = false)]
 pub struct RawCssParserOptions {
+  #[napi(ts_type = r#""link" | "text" | "css-style-sheet" | "style""#)]
+  pub export_type: Option<String>,
   pub named_exports: Option<bool>,
   pub url: Option<bool>,
   #[napi(js_name = "import")]
@@ -552,6 +627,7 @@ pub struct RawCssParserOptions {
 impl From<RawCssParserOptions> for CssParserOptions {
   fn from(value: RawCssParserOptions) -> Self {
     Self {
+      export_type: value.export_type.map(Into::into),
       named_exports: value.named_exports,
       url: value.url,
       r#import: value.r#import,
@@ -563,6 +639,8 @@ impl From<RawCssParserOptions> for CssParserOptions {
 #[derive(Debug, Default)]
 #[napi(object, object_to_js = false)]
 pub struct RawCssModuleParserOptions {
+  #[napi(ts_type = r#""link" | "text" | "css-style-sheet" | "style""#)]
+  pub export_type: Option<String>,
   pub named_exports: Option<bool>,
   pub url: Option<bool>,
   #[napi(js_name = "import")]
@@ -583,6 +661,7 @@ pub struct RawCssModuleParserOptions {
 impl From<RawCssModuleParserOptions> for CssModuleParserOptions {
   fn from(value: RawCssModuleParserOptions) -> Self {
     Self {
+      export_type: value.export_type.map(Into::into),
       named_exports: value.named_exports,
       url: value.url,
       r#import: value.r#import,
@@ -600,6 +679,8 @@ impl From<RawCssModuleParserOptions> for CssModuleParserOptions {
 #[derive(Debug, Default)]
 #[napi(object, object_to_js = false)]
 pub struct RawCssAutoOrModuleParserOptions {
+  #[napi(ts_type = r#""link" | "text" | "css-style-sheet" | "style""#)]
+  pub export_type: Option<String>,
   pub named_exports: Option<bool>,
   pub url: Option<bool>,
   #[napi(js_name = "import")]
@@ -621,6 +702,7 @@ pub struct RawCssAutoOrModuleParserOptions {
 impl From<RawCssAutoOrModuleParserOptions> for CssAutoOrModuleParserOptions {
   fn from(value: RawCssAutoOrModuleParserOptions) -> Self {
     Self {
+      export_type: value.export_type.map(Into::into),
       named_exports: value.named_exports,
       url: value.url,
       r#import: value.r#import,
@@ -830,30 +912,11 @@ type RawAssetGeneratorDataUrl = Either<
 >;
 struct RawAssetGeneratorDataUrlWrapper(RawAssetGeneratorDataUrl);
 
-#[napi(object)]
+#[napi(object, object_from_js = false)]
 pub struct RawAssetGeneratorDataUrlFnCtx {
   pub filename: String,
   #[napi(ts_type = "Module")]
   pub module: ModuleObject,
-}
-
-impl From<AssetGeneratorDataUrlFnCtx<'_>> for RawAssetGeneratorDataUrlFnCtx {
-  fn from(value: AssetGeneratorDataUrlFnCtx) -> Self {
-    // AssetGeneratorDataUrlFn may be called during the importModule process,
-    // at which point the corresponding Module is not present in compilation.moduleGraph.
-    // Therefore, we use a raw pointer to allow JavaScript to access the Module.
-    #[allow(clippy::unwrap_used)]
-    Self {
-      filename: value.filename,
-      module: ModuleObject::with_ptr(
-        NonNull::new(
-          value.module as *const dyn rspack_core::Module as *mut dyn rspack_core::Module,
-        )
-        .unwrap(),
-        value.compilation.compiler_id(),
-      ),
-    }
-  }
 }
 
 impl From<RawAssetGeneratorDataUrlWrapper> for AssetGeneratorDataUrl {
@@ -862,9 +925,14 @@ impl From<RawAssetGeneratorDataUrlWrapper> for AssetGeneratorDataUrl {
       Either::A(a) => Self::Options(a.into()),
       Either::B(b) => Self::Func(Arc::new(move |source, ctx| {
         let b = b.clone();
-        let source = source.into();
-        let ctx = ctx.into();
-        Box::pin(async move { b.call_with_sync((source, ctx).into()).await })
+        let source = Buffer::from(source);
+        // importModule can generate assets before the module enters the graph.
+        let module = ModuleObject::with_ptr(ctx.module, ctx.compilation.compiler_id());
+        let filename = ctx.filename;
+        Box::pin(async move {
+          b.call_with_sync((source, RawAssetGeneratorDataUrlFnCtx { filename, module }).into())
+            .await
+        })
       })),
     }
   }
@@ -891,6 +959,7 @@ impl From<RawAssetGeneratorDataUrlOptions> for AssetGeneratorDataUrlOptions {
 #[napi(object)]
 pub struct RawCssGeneratorOptions {
   pub exports_only: Option<bool>,
+  pub runtime_public_path: Option<bool>,
   pub es_module: Option<bool>,
 }
 
@@ -898,6 +967,7 @@ impl From<RawCssGeneratorOptions> for CssGeneratorOptions {
   fn from(value: RawCssGeneratorOptions) -> Self {
     Self {
       exports_only: value.exports_only,
+      runtime_public_path: value.runtime_public_path,
       es_module: value.es_module,
     }
   }
@@ -909,6 +979,7 @@ pub struct RawCssModuleGeneratorOptions {
   #[napi(ts_type = r#""as-is" | "camel-case" | "camel-case-only" | "dashes" | "dashes-only""#)]
   pub exports_convention: Option<String>,
   pub exports_only: Option<bool>,
+  pub runtime_public_path: Option<bool>,
   pub local_ident_hash_digest: Option<String>,
   pub local_ident_hash_digest_length: Option<u32>,
   pub local_ident_hash_function: Option<String>,
@@ -922,6 +993,7 @@ impl From<RawCssModuleGeneratorOptions> for CssModuleGeneratorOptions {
     Self {
       exports_convention: value.exports_convention.map(|s| s.into()),
       exports_only: value.exports_only,
+      runtime_public_path: value.runtime_public_path,
       local_ident_hash_digest: value.local_ident_hash_digest.map(|s| s.as_str().into()),
       local_ident_hash_digest_length: value.local_ident_hash_digest_length,
       local_ident_hash_function: value.local_ident_hash_function.map(|s| s.as_str().into()),
@@ -963,23 +1035,58 @@ impl From<FuncUseCtx> for RawFuncUseCtx {
       real_resource: value.real_resource,
       resource_query: value.resource_query.unwrap_or_default(),
       resource_fragment: value.resource_fragment.unwrap_or_default(),
-      issuer: value.issuer.map(|s| s.to_string()).unwrap_or_default(),
+      issuer: value.issuer.map_or_default(|s| s.to_string()),
       issuer_layer: value.issuer_layer.unwrap_or_default(),
     }
   }
 }
 
-impl TryFrom<RawModuleRule> for ModuleRule {
-  type Error = rspack_error::Error;
+fn into_module_rule_use_loader(rule_use: RawModuleRuleUse) -> ModuleRuleUseLoader {
+  let metadata = rule_use
+    .metadata
+    .and_then(|metadata| into_loader_metadata(&rule_use.loader, metadata));
+  ModuleRuleUseLoader::from(ModuleRuleUseLoaderInner {
+    loader: rule_use.loader,
+    options: rule_use.options,
+    ident: rule_use
+      .ident
+      .filter(|ident| !ident.is_empty())
+      .map(Into::into),
+    metadata,
+  })
+}
 
-  fn try_from(value: RawModuleRule) -> rspack_error::Result<Self> {
-    let uses = value.r#use.map(|raw| match raw {
+impl RawModuleRule {
+  fn into_rules(
+    rules: Vec<Self>,
+    effects: &mut Vec<ModuleRuleEffect>,
+    loader_references: &mut LoaderReferenceMap,
+  ) -> rspack_error::Result<Vec<ModuleRule>> {
+    rules
+      .into_iter()
+      .map(|rule| rule.into_rule(effects, loader_references))
+      .collect()
+  }
+
+  fn into_rule(
+    self,
+    effects: &mut Vec<ModuleRuleEffect>,
+    loader_references: &mut LoaderReferenceMap,
+  ) -> rspack_error::Result<ModuleRule> {
+    let uses = self.r#use.map(|raw| match raw {
       Either::A(array) => {
         let uses = array
           .into_iter()
-          .map(|rule_use| ModuleRuleUseLoader {
-            loader: rule_use.loader,
-            options: rule_use.options,
+          .map(|rule_use| {
+            let use_loader = into_module_rule_use_loader(rule_use);
+            if let Some(ident) = use_loader.ident.clone() {
+              if use_loader.options.is_some() || use_loader.metadata.is_some() {
+                loader_references.insert(ident, use_loader.clone());
+              } else {
+                loader_references.remove(ident.as_str());
+              }
+            }
+            use_loader
           })
           .collect::<Vec<_>>();
         Ok::<ModuleRuleUse, rspack_error::Error>(ModuleRuleUse::Array(uses))
@@ -991,10 +1098,7 @@ impl TryFrom<RawModuleRule> for ModuleRule {
             tsfn.call_with_sync(ctx.into()).await.map(|uses| {
               uses
                 .into_iter()
-                .map(|rule_use| ModuleRuleUseLoader {
-                  loader: rule_use.loader,
-                  options: rule_use.options,
-                })
+                .map(into_module_rule_use_loader)
                 .collect::<Vec<_>>()
             })
           })
@@ -1002,29 +1106,9 @@ impl TryFrom<RawModuleRule> for ModuleRule {
       ))),
     });
 
-    let module_type = value.r#type.map(|t| (&*t).into());
+    let module_type = self.r#type.map(|t| (&*t).into());
 
-    let one_of = value
-      .one_of
-      .map(|one_of| {
-        one_of
-          .into_iter()
-          .map(|raw| raw.try_into())
-          .collect::<rspack_error::Result<Vec<_>>>()
-      })
-      .transpose()?;
-
-    let rules = value
-      .rules
-      .map(|rule| {
-        rule
-          .into_iter()
-          .map(|raw| raw.try_into())
-          .collect::<rspack_error::Result<Vec<_>>>()
-      })
-      .transpose()?;
-
-    let description_data = value
+    let description_data = self
       .description_data
       .map(|data| {
         data
@@ -1034,7 +1118,7 @@ impl TryFrom<RawModuleRule> for ModuleRule {
       })
       .transpose()?;
 
-    let with = value
+    let with = self
       .with
       .map(|data| {
         data
@@ -1044,7 +1128,7 @@ impl TryFrom<RawModuleRule> for ModuleRule {
       })
       .transpose()?;
 
-    let enforce = value
+    let enforce = self
       .enforce
       .map(|enforce| match &*enforce {
         "pre" => Ok(ModuleRuleEnforce::Pre),
@@ -1056,43 +1140,52 @@ impl TryFrom<RawModuleRule> for ModuleRule {
       .transpose()?
       .unwrap_or_default();
 
+    let effect = ModuleRuleEffect {
+      r#use: uses.transpose()?.unwrap_or_default(),
+      r#type: module_type,
+      layer: self.layer,
+      parser: self.parser.map(|raw| raw.into()),
+      generator: self.generator.map(|raw| raw.into()),
+      resolve: self.resolve.map(|raw| raw.try_into()).transpose()?,
+      side_effects: self.side_effects,
+      enforce,
+      extract_source_map: self.extract_source_map,
+    }
+    .push(effects);
+    let one_of = self
+      .one_of
+      .map(|rules| Self::into_rules(rules, effects, loader_references))
+      .transpose()?;
+    let rules = self
+      .rules
+      .map(|rules| Self::into_rules(rules, effects, loader_references))
+      .transpose()?;
+
     Ok(ModuleRule {
-      rspack_resource: value
-        .rspack_resource
-        .map(|raw| raw.try_into())
-        .transpose()?,
-      test: value.test.map(|raw| raw.try_into()).transpose()?,
-      include: value.include.map(|raw| raw.try_into()).transpose()?,
-      exclude: value.exclude.map(|raw| raw.try_into()).transpose()?,
-      resource_query: value.resource_query.map(|raw| raw.try_into()).transpose()?,
-      resource_fragment: value
-        .resource_fragment
-        .map(|raw| raw.try_into())
-        .transpose()?,
-      resource: value.resource.map(|raw| raw.try_into()).transpose()?,
-      description_data,
-      with,
-      issuer: value.issuer.map(|raw| raw.try_into()).transpose()?,
-      issuer_layer: value.issuer_layer.map(|raw| raw.try_into()).transpose()?,
-      dependency: value.dependency.map(|raw| raw.try_into()).transpose()?,
-      phase: value.phase.map(|raw| raw.try_into()).transpose()?,
-      scheme: value.scheme.map(|raw| raw.try_into()).transpose()?,
-      mimetype: value.mimetype.map(|raw| raw.try_into()).transpose()?,
+      r#as: self.r#as.map(Into::into),
+      matcher: ModuleRuleMatcher {
+        rspack_resource: self.rspack_resource.map(|raw| raw.try_into()).transpose()?,
+        test: self.test.map(|raw| raw.try_into()).transpose()?,
+        include: self.include.map(|raw| raw.try_into()).transpose()?,
+        exclude: self.exclude.map(|raw| raw.try_into()).transpose()?,
+        resource_query: self.resource_query.map(|raw| raw.try_into()).transpose()?,
+        resource_fragment: self
+          .resource_fragment
+          .map(|raw| raw.try_into())
+          .transpose()?,
+        resource: self.resource.map(|raw| raw.try_into()).transpose()?,
+        description_data,
+        with,
+        issuer: self.issuer.map(|raw| raw.try_into()).transpose()?,
+        issuer_layer: self.issuer_layer.map(|raw| raw.try_into()).transpose()?,
+        dependency: self.dependency.map(|raw| raw.try_into()).transpose()?,
+        phase: self.phase.map(|raw| raw.try_into()).transpose()?,
+        scheme: self.scheme.map(|raw| raw.try_into()).transpose()?,
+        mimetype: self.mimetype.map(|raw| raw.try_into()).transpose()?,
+      },
       one_of,
       rules,
-      effect: ModuleRuleEffect {
-        r#use: uses.transpose()?.unwrap_or_default(),
-        r#type: module_type,
-        layer: value.layer,
-        parser: value.parser.map(|raw| raw.into()),
-        generator: value.generator.map(|raw| raw.into()),
-        resolve: value.resolve.map(|raw| raw.try_into()).transpose()?,
-        side_effects: value.side_effects,
-        enforce,
-        extract_source_map: value.extract_source_map,
-        ..Default::default()
-      },
-      extract_source_map: value.extract_source_map,
+      effect,
     })
   }
 }
@@ -1101,14 +1194,15 @@ impl TryFrom<RawModuleOptions> for ModuleOptions {
   type Error = rspack_error::Error;
 
   fn try_from(value: RawModuleOptions) -> rspack_error::Result<Self> {
-    let rules = value
-      .rules
-      .into_iter()
-      .map(|rule| rule.try_into())
-      .collect::<rspack_error::Result<Vec<ModuleRule>>>()?;
-
-    let mut module_options = ModuleOptions {
+    let mut effects = Vec::with_capacity(value.rules.len());
+    let mut loader_references = LoaderReferenceMap::default();
+    let rules = RawModuleRule::into_rules(value.rules, &mut effects, &mut loader_references)?;
+    Ok(ModuleOptions {
+      options_store: Default::default(),
       rules,
+      effects,
+      loader_references,
+      dynamic_loader_references: Default::default(),
       parser: value
         .parser
         .map(|x| {
@@ -1128,9 +1222,7 @@ impl TryFrom<RawModuleOptions> for ModuleOptions {
       no_parse: value
         .no_parse
         .map(|x| RawModuleNoParseRulesWrapper(x).into()),
-    };
-    module_options.assign_rule_ids()?;
-    Ok(module_options)
+    })
   }
 }
 

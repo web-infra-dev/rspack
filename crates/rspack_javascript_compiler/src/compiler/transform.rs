@@ -5,11 +5,12 @@
  * Author Donny/강동윤
  * Copyright (c)
  */
-use std::{cell::RefCell, fs::File, path::PathBuf, rc::Rc, sync::Arc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use anyhow::{Context, bail};
 use indoc::formatdoc;
 use rspack_error::Result;
+use rspack_sources::SourceMap as RspackSourceMap;
 use rspack_util::{base64, source_map::SourceMapKind};
 use rustc_hash::FxHashSet as HashSet;
 use swc_config::{is_module::IsModule, merge::Merge};
@@ -20,12 +21,11 @@ use swc_core::{
     config::{
       BuiltInput, Config, InputSourceMap, JsMinifyCommentOption, OutputCharset, SourceMapsConfig,
     },
-    sourcemap,
   },
   common::{
     FileName, GLOBALS, Mark, SourceFile, SourceMap,
     comments::{Comments, SingleThreadedComments},
-    errors::Handler,
+    errors::{DiagnosticId, Handler},
   },
   ecma::{
     ast::{
@@ -56,6 +56,16 @@ use super::{
   minify::minify_file_comments,
   stringify::{PrintOptions, SourceMapConfig},
 };
+use crate::error::swc_diagnostics_to_rspack_error;
+
+const SWC_SYNTAX_ERROR_CODE: &str = "Syntax Error";
+
+fn emit_syntax_error(error: swc_core::ecma::parser::error::Error, handler: &Handler) {
+  error
+    .into_diagnostic(handler)
+    .code(DiagnosticId::Error(SWC_SYNTAX_ERROR_CODE.into()))
+    .emit();
+}
 
 impl JavaScriptCompiler {
   /// Transforms the given JavaScript source code according to the provided options and source map kind.
@@ -180,22 +190,25 @@ impl JavaScriptCompiler {
         let program = parse_file_as_program(&fm, syntax, target, Some(&comments), &mut errors);
 
         for error in errors {
-          error.into_diagnostic(handler).emit();
+          emit_syntax_error(error, handler);
           had_error = true;
         }
 
         let program = program.map_err(|error| {
-          error.into_diagnostic(handler).emit();
-          anyhow::Error::msg("Syntax Error")
+          emit_syntax_error(error, handler);
+          anyhow::Error::msg(SWC_SYNTAX_ERROR_CODE)
         })?;
 
         if had_error {
-          bail!("Syntax Error");
+          bail!(SWC_SYNTAX_ERROR_CODE);
         }
 
         Ok(program)
       })
-      .map_err(|error| error.to_pretty_error())?;
+      .map_err(|error| {
+        swc_diagnostics_to_rspack_error(error.diagnostics(), &self.cm)
+          .unwrap_or_else(|| error.to_pretty_error().into())
+      })?;
       program.visit_mut_with(&mut resolver(
         unresolved_mark,
         top_level_mark,
@@ -303,7 +316,7 @@ impl<'a> JavaScriptTransformer<'a> {
   }
 
   fn transform<P>(
-    self,
+    mut self,
     inspect_parsed_ast: impl FnOnce(&Program, Mark),
     before_pass: impl FnOnce(&Program) -> P + 'a,
     module_source_map_kind: Option<SourceMapKind>,
@@ -311,7 +324,8 @@ impl<'a> JavaScriptTransformer<'a> {
   where
     P: Pass + 'a,
   {
-    let mut built_input = self.parse_built_input(before_pass)?;
+    let source_file_name = self.options.source_file_name.take();
+    let mut built_input = self.parse_built_input(source_file_name, before_pass)?;
 
     let target = built_input.target;
     let source_map_kind: SourceMapKind = match self.options.config.source_maps {
@@ -338,7 +352,8 @@ impl<'a> JavaScriptTransformer<'a> {
       source_map: self.cm.clone(),
       target,
       source_map_config,
-      input_source_map: input_source_map.as_ref(),
+      input_source_map,
+      single_source_file: None,
       minify,
       comments: Some(&self.comments as &dyn Comments),
       preamble: &built_input.output.preamble,
@@ -378,23 +393,24 @@ impl<'a> JavaScriptTransformer<'a> {
     };
 
     for e in errors {
-      e.into_diagnostic(handler).emit();
+      emit_syntax_error(e, handler);
       error = true;
     }
 
     let res = program_result.map_err(|e| {
-      e.into_diagnostic(handler).emit();
-      anyhow::Error::msg("Syntax Error")
+      emit_syntax_error(e, handler);
+      anyhow::Error::msg(SWC_SYNTAX_ERROR_CODE)
     });
 
     if error {
-      return Err(anyhow::anyhow!("Syntax Error"));
+      return Err(anyhow::anyhow!(SWC_SYNTAX_ERROR_CODE));
     }
     res
   }
 
   fn parse_built_input<P>(
     &'a self,
+    source_file_name: Option<String>,
     before_pass: impl FnOnce(&Program) -> P + 'a,
   ) -> Result<BuiltInput<impl Pass + 'a>>
   where
@@ -419,7 +435,7 @@ impl<'a> JavaScriptTransformer<'a> {
           },
           self.options.output_path.as_deref(),
           self.options.source_root.clone(),
-          self.options.source_file_name.clone(),
+          source_file_name,
           self.config.source_map_ignore_list.clone(),
           handler,
           Some(self.config.clone()),
@@ -427,7 +443,10 @@ impl<'a> JavaScriptTransformer<'a> {
           before_pass,
         )
       })
-      .map_err(|e| e.to_pretty_error().into())
+      .map_err(|error| {
+        swc_diagnostics_to_rspack_error(error.diagnostics(), &self.cm)
+          .unwrap_or_else(|| error.to_pretty_error().into())
+      })
     })
   }
 
@@ -471,20 +490,20 @@ impl<'a> JavaScriptTransformer<'a> {
             None => false,
           }) {
             // swc errors includes plugin error;
-            let error_msg = err.to_pretty_string();
             let swc_core_version = rspack_workspace::rspack_swc_core_version!();
-            // FIXME: with_help has bugs, use with_help when diagnostic print is fixed
             let help_msg = formatdoc!{"
               The version of the SWC Wasm plugin you're using might not be compatible with `builtin:swc-loader`.
               The `swc_core` version of the current `rspack_core` is {swc_core_version}. 
               Please check the `swc_core` version of SWC Wasm plugin to make sure these versions are within the compatible range.
               See this guide as a reference for selecting SWC Wasm plugin versions: https://rspack.rs/errors/swc-plugin-version"};
-            let mut error = rspack_error::error!(format!("{error_msg}{help_msg}"));
+            let mut error = swc_diagnostics_to_rspack_error(err.diagnostics(), &self.cm)
+              .unwrap_or_else(|| rspack_error::error!(err.to_pretty_string()));
+            error.help = Some(help_msg);
             error.code = Some(SWC_MIETTE_DIAGNOSTIC_CODE.into());
             error
           } else {
-            let error_msg = err.to_pretty_string();
-            let mut error = rspack_error::error!(error_msg);
+            let mut error = swc_diagnostics_to_rspack_error(err.diagnostics(), &self.cm)
+              .unwrap_or_else(|| rspack_error::error!(err.to_pretty_string()));
             error.code = Some(SWC_MIETTE_DIAGNOSTIC_CODE.into());
             error
           }
@@ -513,11 +532,11 @@ impl<'a> JavaScriptTransformer<'a> {
   pub fn input_source_map(
     &self,
     input_src_map: &InputSourceMap,
-  ) -> Result<Option<sourcemap::SourceMap>, anyhow::Error> {
+  ) -> Result<Option<RspackSourceMap>, anyhow::Error> {
     let fm = &self.fm;
     let name = &self.fm.name;
     let read_inline_sourcemap =
-      |data_url: Option<&str>| -> Result<Option<sourcemap::SourceMap>, anyhow::Error> {
+      |data_url: Option<&str>| -> Result<Option<RspackSourceMap>, anyhow::Error> {
         match data_url {
           Some(data_url) => {
             let url = Url::parse(data_url)
@@ -535,7 +554,7 @@ impl<'a> JavaScriptTransformer<'a> {
             let res = base64::decode_to_vec(content.as_bytes())
               .context("failed to decode base64-encoded source map")?;
 
-            Ok(Some(sourcemap::SourceMap::from_slice(&res).context(
+            Ok(Some(RspackSourceMap::from_bytes(res).context(
               "failed to read input source map from inlined base64 encoded \
                                 string",
             )?))
@@ -547,9 +566,12 @@ impl<'a> JavaScriptTransformer<'a> {
       };
 
     let read_file_sourcemap =
-      |data_url: Option<&str>| -> Result<Option<sourcemap::SourceMap>, anyhow::Error> {
+      |data_url: Option<&str>| -> Result<Option<RspackSourceMap>, anyhow::Error> {
         match name.as_ref() {
           FileName::Real(filename) => {
+            use rspack_paths::{AssertUtf8, Utf8PathBuf as PathBuf};
+
+            let filename = filename.as_path().assert_utf8();
             let dir = match filename.parent() {
               Some(v) => v,
               None => {
@@ -568,13 +590,13 @@ impl<'a> JavaScriptTransformer<'a> {
                   // code.
                   // Map files are for internal troubleshooting
                   // convenience.
-                  map_path = PathBuf::from(format!("{}.map", filename.display()));
+                  map_path = PathBuf::from(format!("{filename}.map"));
                   if !map_path.exists() {
                     bail!(
                       "failed to find input source map file {:?} in \
                                                   {:?} file",
-                      map_path.display(),
-                      filename.display()
+                      map_path.as_str(),
+                      filename.as_str()
                     )
                   }
                 }
@@ -583,7 +605,7 @@ impl<'a> JavaScriptTransformer<'a> {
               }
               None => {
                 // Old behavior.
-                let map_path = PathBuf::from(format!("{}.map", filename.display()));
+                let map_path = PathBuf::from(format!("{filename}.map"));
                 if map_path.exists() {
                   Some(map_path)
                 } else {
@@ -594,17 +616,16 @@ impl<'a> JavaScriptTransformer<'a> {
 
             match map_path {
               Some(map_path) => {
-                let path = map_path.display().to_string();
-                let file = File::open(&path);
+                let content = std::fs::read(&map_path);
 
                 // Old behavior.
-                let file = file?;
+                let content = content?;
 
-                Ok(Some(sourcemap::SourceMap::from_reader(file).with_context(
+                Ok(Some(RspackSourceMap::from_bytes(content).with_context(
                   || {
                     format!(
                       "failed to read input source map
-                                  from file at {path}"
+                                  from file at {map_path}"
                     )
                   },
                 )?))
@@ -616,7 +637,7 @@ impl<'a> JavaScriptTransformer<'a> {
         }
       };
 
-    let read_sourcemap = || -> Option<sourcemap::SourceMap> {
+    let read_sourcemap = || -> Option<RspackSourceMap> {
       let s = "sourceMappingURL=";
       let idx = fm.src.rfind(s);
 
@@ -647,10 +668,9 @@ impl<'a> JavaScriptTransformer<'a> {
           Ok(read_sourcemap())
         } else {
           // Load source map passed by user
-          Ok(Some(
-            sourcemap::SourceMap::from_slice(s.as_bytes())
-              .context("failed to read input source map from user-provided sourcemap")?,
-          ))
+          Ok(Some(RspackSourceMap::from_json(s.clone()).context(
+            "failed to read input source map from user-provided sourcemap",
+          )?))
         }
       }
     }

@@ -1,76 +1,34 @@
-use std::{borrow::Cow, ptr::NonNull, sync::LazyLock};
-
 use rspack_core::{
-  BooleanMatcher, ChunkGroupOrderKey, Compilation, CrossOriginLoading, RuntimeGlobals,
-  RuntimeModule, RuntimeModuleGenerateContext, RuntimeModuleRuntimeRequirements,
-  RuntimeModuleStage, RuntimeTemplate, chunk_graph_chunk::ChunkIdSet, compile_boolean_matcher,
-  impl_runtime_module,
+  BooleanMatcher, ChunkGroupOrderKey, ChunkLoading, ChunkLoadingType, ChunkUkey, Compilation,
+  CrossOriginLoading, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext,
+  RuntimeModuleRuntimeRequirements, RuntimeModuleStage, RuntimeTemplate,
+  chunk_graph_chunk::ChunkIdSet, compile_boolean_matcher, impl_runtime_module,
+  runtime_module_template,
 };
+use rspack_plugin_javascript::impl_plugin_for_js_plugin::chunk_has_js;
 use rspack_plugin_runtime::{
-  CreateLinkData, LinkPrefetchData, LinkPreloadData, RuntimeModuleChunkWrapper, RuntimePlugin,
-  chunk_has_css, extract_runtime_globals_dependencies_from_ejs, get_chunk_runtime_requirements,
-  stringify_chunks,
+  CreateLinkData, LinkPrefetchData, LinkPreloadData, RuntimePlugin, chunk_has_css,
+  define_runtime_module_templates, get_chunk_runtime_requirements, is_enabled_for_chunk,
+  render_chunk_loading_hmr_state_expression, stringify_chunks,
 };
+use rspack_util::json_stringify;
 
-static CSS_LOADING_TEMPLATE: &str = include_str!("./css_loading.ejs");
-static CSS_LOADING_CREATE_LINK_TEMPLATE: &str = include_str!("./css_loading_create_link.ejs");
-static CSS_LOADING_WITH_HMR_TEMPLATE: &str = include_str!("./css_loading_with_hmr.ejs");
-static CSS_LOADING_WITH_LOADING_TEMPLATE: &str = include_str!("./css_loading_with_loading.ejs");
-static CSS_LOADING_WITH_PREFETCH_TEMPLATE: &str = include_str!("./css_loading_with_prefetch.ejs");
-static CSS_LOADING_WITH_PREFETCH_LINK_TEMPLATE: &str =
-  include_str!("./css_loading_with_prefetch_link.ejs");
-static CSS_LOADING_WITH_PRELOAD_TEMPLATE: &str = include_str!("./css_loading_with_preload.ejs");
-static CSS_LOADING_WITH_PRELOAD_LINK_TEMPLATE: &str =
-  include_str!("./css_loading_with_preload_link.ejs");
-
-static CSS_LOADING_BASIC_RUNTIME_REQUIREMENTS: LazyLock<RuntimeModuleRuntimeRequirements> =
-  LazyLock::new(|| RuntimeModuleRuntimeRequirements {
-    dependencies: extract_runtime_globals_dependencies_from_ejs(
-      CSS_LOADING_TEMPLATE,
-      RuntimeGlobals::default(),
-    ),
-    ..Default::default()
-  });
-static CSS_LOADING_WITH_LOADING_RUNTIME_REQUIREMENTS: LazyLock<RuntimeModuleRuntimeRequirements> =
-  LazyLock::new(|| RuntimeModuleRuntimeRequirements {
-    dependencies: extract_runtime_globals_dependencies_from_ejs(
-      CSS_LOADING_WITH_LOADING_TEMPLATE,
-      RuntimeGlobals::default(),
-    ),
-    ..Default::default()
-  });
-static CSS_LOADING_WITH_HMR_RUNTIME_REQUIREMENTS: LazyLock<RuntimeModuleRuntimeRequirements> =
-  LazyLock::new(|| RuntimeModuleRuntimeRequirements {
-    dependencies: extract_runtime_globals_dependencies_from_ejs(
-      CSS_LOADING_WITH_HMR_TEMPLATE,
-      RuntimeGlobals::default(),
-    ),
-    ..Default::default()
-  });
-static CSS_LOADING_WITH_PREFETCH_RUNTIME_REQUIREMENTS: LazyLock<RuntimeModuleRuntimeRequirements> =
-  LazyLock::new(|| RuntimeModuleRuntimeRequirements {
-    dependencies: extract_runtime_globals_dependencies_from_ejs(
-      CSS_LOADING_WITH_PREFETCH_TEMPLATE,
-      RuntimeGlobals::default(),
-    ) | extract_runtime_globals_dependencies_from_ejs(
-      CSS_LOADING_WITH_PREFETCH_LINK_TEMPLATE,
-      RuntimeGlobals::SCRIPT_NONCE,
-    ),
-    weak: RuntimeGlobals::SCRIPT_NONCE,
-    ..Default::default()
-  });
-static CSS_LOADING_WITH_PRELOAD_RUNTIME_REQUIREMENTS: LazyLock<RuntimeModuleRuntimeRequirements> =
-  LazyLock::new(|| RuntimeModuleRuntimeRequirements {
-    dependencies: extract_runtime_globals_dependencies_from_ejs(
-      CSS_LOADING_WITH_PRELOAD_TEMPLATE,
-      RuntimeGlobals::default(),
-    ) | extract_runtime_globals_dependencies_from_ejs(
-      CSS_LOADING_WITH_PRELOAD_LINK_TEMPLATE,
-      RuntimeGlobals::SCRIPT_NONCE,
-    ),
-    weak: RuntimeGlobals::SCRIPT_NONCE,
-    ..Default::default()
-  });
+define_runtime_module_templates! {
+  entry: "./css_loading_entry.ejs",
+  fragments: {
+    link_runtime: "./css_loading.ejs",
+    create_link: "./css_loading_create_link.ejs",
+    with_hmr: "./css_loading_with_hmr.ejs",
+    with_loading: "./css_loading_with_loading.ejs",
+    with_prefetch: "./css_loading_with_prefetch.ejs",
+    with_prefetch_link: "./css_loading_with_prefetch_link.ejs",
+    with_preload: "./css_loading_with_preload.ejs",
+    with_preload_link: "./css_loading_with_preload_link.ejs",
+    with_style: "./css_loading_with_style.ejs",
+    with_style_sheet: "./css_loading_with_style_sheet.ejs",
+  },
+  extra_variables: ["cssInstalledChunks"],
+}
 
 #[impl_runtime_module]
 #[derive(Debug)]
@@ -78,19 +36,30 @@ pub struct CssLoadingRuntimeModule {}
 
 impl CssLoadingRuntimeModule {
   pub fn get_runtime_requirements_basic() -> RuntimeGlobals {
-    CSS_LOADING_BASIC_RUNTIME_REQUIREMENTS.dependencies
+    TEMPLATES.link_runtime.requirements().dependencies
   }
   pub fn get_runtime_requirements_with_loading() -> RuntimeGlobals {
-    CSS_LOADING_WITH_LOADING_RUNTIME_REQUIREMENTS.dependencies
+    TEMPLATES.with_loading.requirements().dependencies
   }
   pub fn get_runtime_requirements_with_hmr() -> RuntimeGlobals {
-    CSS_LOADING_WITH_HMR_RUNTIME_REQUIREMENTS.dependencies
+    TEMPLATES.with_hmr.requirements().dependencies
   }
   pub fn get_runtime_requirements_with_prefetch() -> RuntimeGlobals {
-    CSS_LOADING_WITH_PREFETCH_RUNTIME_REQUIREMENTS.dependencies
+    (TEMPLATES.with_prefetch.requirements() | TEMPLATES.with_prefetch_link.requirements())
+      .dependencies
   }
   pub fn get_runtime_requirements_with_preload() -> RuntimeGlobals {
-    CSS_LOADING_WITH_PRELOAD_RUNTIME_REQUIREMENTS.dependencies
+    (TEMPLATES.with_preload.requirements() | TEMPLATES.with_preload_link.requirements())
+      .dependencies
+  }
+  pub fn get_runtime_requirements_with_style() -> RuntimeModuleRuntimeRequirements {
+    RuntimeModuleRuntimeRequirements {
+      define: RuntimeGlobals::CSS_INJECT_STYLE,
+      ..TEMPLATES.with_style.requirements()
+    }
+  }
+  pub fn get_runtime_requirements_with_style_sheet() -> RuntimeModuleRuntimeRequirements {
+    TEMPLATES.with_style_sheet.requirements()
   }
 }
 
@@ -99,31 +68,20 @@ impl CssLoadingRuntimeModule {
     Self::with_default(runtime_template)
   }
 
-  fn template_id(&self, id: TemplateId) -> String {
-    let base_id = self.id.to_string();
-
-    match id {
-      TemplateId::Raw => base_id,
-      TemplateId::CreateLink => format!("{base_id}_create_link"),
-      TemplateId::WithHmr => format!("{base_id}_with_hmr"),
-      TemplateId::WithLoading => format!("{base_id}_with_loading"),
-      TemplateId::WithPrefetch => format!("{base_id}_with_prefetch"),
-      TemplateId::WithPrefetchLink => format!("{base_id}_with_prefetch_link"),
-      TemplateId::WithPreload => format!("{base_id}_with_preload"),
-      TemplateId::WithPreloadLink => format!("{base_id}_with_preload_link"),
-    }
+  /// The stylesheet link runtime belongs to the chunk loading runtimes that can
+  /// load a `<link>`: jsonp and import. Other chunk loading runtimes still need
+  /// the style-sheet/inject runtimes but cannot use link loading.
+  pub(crate) fn link_runtime_enabled(compilation: &Compilation, chunk_ukey: &ChunkUkey) -> bool {
+    is_enabled_for_chunk(
+      chunk_ukey,
+      &ChunkLoading::Enable(ChunkLoadingType::Jsonp),
+      compilation,
+    ) || is_enabled_for_chunk(
+      chunk_ukey,
+      &ChunkLoading::Enable(ChunkLoadingType::Import),
+      compilation,
+    )
   }
-}
-
-enum TemplateId {
-  Raw,
-  CreateLink,
-  WithHmr,
-  WithLoading,
-  WithPrefetch,
-  WithPrefetchLink,
-  WithPreload,
-  WithPreloadLink,
 }
 
 #[async_trait::async_trait]
@@ -132,70 +90,61 @@ impl RuntimeModule for CssLoadingRuntimeModule {
     &self,
     compilation: &Compilation,
   ) -> rspack_core::RuntimeModuleRuntimeRequirements {
-    let Some(chunk_ukey) = self.chunk else {
+    let Some(chunk_ukey) = self.chunk() else {
       return rspack_core::RuntimeModuleRuntimeRequirements::default();
     };
     let runtime_requirements = get_chunk_runtime_requirements(compilation, &chunk_ukey);
+    let link_runtime_enabled = Self::link_runtime_enabled(compilation, &chunk_ukey);
     let mut dependencies = RuntimeGlobals::default();
-    let weak = RuntimeGlobals::SCRIPT_NONCE;
-    if runtime_requirements.contains(RuntimeGlobals::ENSURE_CHUNK_HANDLERS) {
-      dependencies.insert(
-        Self::get_runtime_requirements_basic() | Self::get_runtime_requirements_with_loading(),
-      );
+    let mut weak = RuntimeGlobals::default();
+    if link_runtime_enabled {
+      if runtime_requirements.contains(RuntimeGlobals::ENSURE_CHUNK_HANDLERS) {
+        dependencies.insert(
+          Self::get_runtime_requirements_basic() | Self::get_runtime_requirements_with_loading(),
+        );
+        weak.insert(TEMPLATES.create_link.requirements().weak);
+      }
+      if runtime_requirements.contains(RuntimeGlobals::HMR_DOWNLOAD_UPDATE_HANDLERS) {
+        dependencies.insert(
+          Self::get_runtime_requirements_basic() | Self::get_runtime_requirements_with_hmr(),
+        );
+        weak.insert(TEMPLATES.create_link.requirements().weak);
+      }
+      if runtime_requirements.contains(RuntimeGlobals::PREFETCH_CHUNK_HANDLERS) {
+        let requirements =
+          TEMPLATES.with_prefetch.requirements() | TEMPLATES.with_prefetch_link.requirements();
+        dependencies.insert(requirements.dependencies);
+        weak.insert(requirements.weak);
+      }
+      if runtime_requirements.contains(RuntimeGlobals::PRELOAD_CHUNK_HANDLERS) {
+        let requirements =
+          TEMPLATES.with_preload.requirements() | TEMPLATES.with_preload_link.requirements();
+        dependencies.insert(requirements.dependencies);
+        weak.insert(requirements.weak);
+      }
     }
-    if runtime_requirements.contains(RuntimeGlobals::HMR_DOWNLOAD_UPDATE_HANDLERS) {
-      dependencies
-        .insert(Self::get_runtime_requirements_basic() | Self::get_runtime_requirements_with_hmr());
+    let mut define = RuntimeGlobals::default();
+    if runtime_requirements.contains(RuntimeGlobals::CSS_INJECT_STYLE) {
+      let requirements = Self::get_runtime_requirements_with_style();
+      dependencies.insert(requirements.dependencies);
+      weak.insert(requirements.weak);
+      define.insert(requirements.define);
     }
-    if runtime_requirements.contains(RuntimeGlobals::PREFETCH_CHUNK_HANDLERS) {
-      dependencies.insert(Self::get_runtime_requirements_with_prefetch());
-    }
-    if runtime_requirements.contains(RuntimeGlobals::PRELOAD_CHUNK_HANDLERS) {
-      dependencies.insert(Self::get_runtime_requirements_with_preload());
+    if runtime_requirements.contains(RuntimeGlobals::CSS_STYLE_SHEET) {
+      let requirements = Self::get_runtime_requirements_with_style_sheet();
+      dependencies.insert(requirements.dependencies);
+      weak.insert(requirements.weak);
+      define.insert(requirements.define);
     }
     rspack_core::RuntimeModuleRuntimeRequirements {
       dependencies,
       weak,
+      define,
       ..Default::default()
     }
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![
-      (
-        self.template_id(TemplateId::Raw),
-        CSS_LOADING_TEMPLATE.to_string(),
-      ),
-      (
-        self.template_id(TemplateId::CreateLink),
-        CSS_LOADING_CREATE_LINK_TEMPLATE.to_string(),
-      ),
-      (
-        self.template_id(TemplateId::WithHmr),
-        CSS_LOADING_WITH_HMR_TEMPLATE.to_string(),
-      ),
-      (
-        self.template_id(TemplateId::WithLoading),
-        CSS_LOADING_WITH_LOADING_TEMPLATE.to_string(),
-      ),
-      (
-        self.template_id(TemplateId::WithPrefetch),
-        CSS_LOADING_WITH_PREFETCH_TEMPLATE.to_string(),
-      ),
-      (
-        self.template_id(TemplateId::WithPrefetchLink),
-        CSS_LOADING_WITH_PREFETCH_LINK_TEMPLATE.to_string(),
-      ),
-      (
-        self.template_id(TemplateId::WithPreload),
-        CSS_LOADING_WITH_PRELOAD_TEMPLATE.to_string(),
-      ),
-      (
-        self.template_id(TemplateId::WithPreloadLink),
-        CSS_LOADING_WITH_PRELOAD_LINK_TEMPLATE.to_string(),
-      ),
-    ]
-  }
+  runtime_module_template!(templates = TEMPLATES);
 
   async fn generate(
     &self,
@@ -203,8 +152,7 @@ impl RuntimeModule for CssLoadingRuntimeModule {
   ) -> rspack_error::Result<String> {
     let compilation = context.compilation;
     let runtime_template = context.runtime_template;
-    if let Some(chunk_ukey) = self.chunk {
-      let runtime_hooks = RuntimePlugin::get_compilation_hooks(compilation.id());
+    if let Some(chunk_ukey) = self.chunk() {
       let chunk = compilation
         .build_chunk_graph_artifact
         .chunk_by_ukey
@@ -212,37 +160,46 @@ impl RuntimeModule for CssLoadingRuntimeModule {
       let runtime_requirements = get_chunk_runtime_requirements(compilation, &chunk_ukey);
 
       let unique_name = &compilation.options.output.unique_name;
+      let with_css_modules = runtime_requirements.contains(RuntimeGlobals::HAS_CSS_MODULES);
       let with_hmr = runtime_requirements.contains(RuntimeGlobals::HMR_DOWNLOAD_UPDATE_HANDLERS);
+      let with_inject_style = runtime_requirements.contains(RuntimeGlobals::CSS_INJECT_STYLE);
+      let with_style_sheet = runtime_requirements.contains(RuntimeGlobals::CSS_STYLE_SHEET);
 
       let condition_map = compilation
         .build_chunk_graph_artifact
         .chunk_graph
         .get_chunk_condition_map(&chunk_ukey, compilation, chunk_has_css);
       let has_css_matcher = compile_boolean_matcher(&condition_map);
+      let has_css = !matches!(has_css_matcher, BooleanMatcher::Condition(false));
 
-      let with_loading = runtime_requirements.contains(RuntimeGlobals::ENSURE_CHUNK_HANDLERS)
-        && !matches!(has_css_matcher, BooleanMatcher::Condition(false));
+      let with_loading = with_css_modules
+        && runtime_requirements.contains(RuntimeGlobals::ENSURE_CHUNK_HANDLERS)
+        && has_css;
       let with_fetch_priority = runtime_requirements.contains(RuntimeGlobals::HAS_FETCH_PRIORITY);
 
       let initial_chunks =
         chunk.get_all_initial_chunks(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey);
-      let mut initial_chunk_ids = ChunkIdSet::default();
+      // The JS chunk-loading state pre-marks these as loaded whether or not this
+      // page includes them, so only an existing <link> proves they are present.
+      let mut css_only_initial_chunk_ids = ChunkIdSet::default();
 
-      for chunk_ukey in initial_chunks.iter() {
+      for initial_chunk_ukey in initial_chunks.iter() {
+        if *initial_chunk_ukey == chunk_ukey || chunk_has_js(initial_chunk_ukey, compilation) {
+          continue;
+        }
         let id = compilation
           .build_chunk_graph_artifact
           .chunk_by_ukey
-          .expect_get(chunk_ukey)
+          .expect_get(initial_chunk_ukey)
           .expect_id()
           .clone();
-        if chunk_has_css(chunk_ukey, compilation) {
-          initial_chunk_ids.insert(id);
-        }
+        css_only_initial_chunk_ids.insert(id);
       }
 
       let environment = &compilation.options.output.environment;
       let is_neutral_platform = compilation.platform.is_neutral();
-      let with_prefetch = runtime_requirements.contains(RuntimeGlobals::PREFETCH_CHUNK_HANDLERS)
+      let with_prefetch = with_css_modules
+        && runtime_requirements.contains(RuntimeGlobals::PREFETCH_CHUNK_HANDLERS)
         && (environment.supports_document() || is_neutral_platform)
         && chunk.has_child_by_order(
           compilation,
@@ -250,7 +207,8 @@ impl RuntimeModule for CssLoadingRuntimeModule {
           true,
           &chunk_has_css,
         );
-      let with_preload = runtime_requirements.contains(RuntimeGlobals::PRELOAD_CHUNK_HANDLERS)
+      let with_preload = with_css_modules
+        && runtime_requirements.contains(RuntimeGlobals::PRELOAD_CHUNK_HANDLERS)
         && (environment.supports_document() || is_neutral_platform)
         && chunk.has_child_by_order(
           compilation,
@@ -259,195 +217,143 @@ impl RuntimeModule for CssLoadingRuntimeModule {
           &chunk_has_css,
         );
 
-      if !with_hmr && !with_loading {
+      // Link loading only works with the chunk loading runtimes that emit
+      // stylesheet links: jsonp and import. Style-sheet/inject runtimes still
+      // render for other chunk loading runtimes.
+      let with_link_runtime = Self::link_runtime_enabled(compilation, &chunk_ukey)
+        && (with_hmr || with_loading || with_prefetch || with_preload);
+
+      if !with_link_runtime && !with_inject_style && !with_style_sheet {
         return Ok(String::new());
       }
 
-      let mut source = String::new();
-      // object to store loaded and loading chunks
-      // undefined = chunk not loaded, null = chunk preloaded/prefetched
-      // [resolve, reject, Promise] = chunk loading, 0 = chunk loaded
+      let (create_link, link_prefetch, link_preload) = if with_link_runtime {
+        let runtime_hooks = RuntimePlugin::get_compilation_hooks(compilation.id());
+        let create_link_raw = runtime_template.render(
+          &TEMPLATES.create_link.key(self.id().as_str()),
+          Some(serde_json::json!({
+            "_with_hmr": with_hmr,
+            "_with_fetch_priority": with_fetch_priority,
+            "_cross_origin": match &compilation.options.output.cross_origin_loading {
+              CrossOriginLoading::Disable => String::new(),
+              CrossOriginLoading::Enable(cross_origin) => cross_origin.clone(),
+            },
+            "_unique_name": unique_name,
+          })),
+        )?;
 
-      // One entry initial chunk maybe is other entry dynamic chunk, so here
-      // only render chunk without css. See packages/rspack/tests/runtimeCases/runtime/split-css-chunk test.
-      source.push_str(&format!(
-        "var installedChunks = {};\n",
-        &stringify_chunks(&initial_chunk_ids, 0)
-      ));
+        let create_link = runtime_hooks
+          .borrow()
+          .create_link
+          .call(
+            compilation,
+            CreateLinkData {
+              code: create_link_raw,
+              chunk,
+            },
+          )
+          .await?
+          .code;
 
-      let create_link_raw = context.runtime_template.render(
-        &self.template_id(TemplateId::CreateLink),
-        Some(serde_json::json!({
-          "_with_fetch_priority": with_fetch_priority,
-          "_cross_origin": match &compilation.options.output.cross_origin_loading {
-            CrossOriginLoading::Disable => String::new(),
-            CrossOriginLoading::Enable(cross_origin) => cross_origin.clone(),
-          },
-          "_unique_name": unique_name,
-        })),
-      )?;
+        let cross_origin = compilation.options.output.cross_origin_loading.to_string();
+        let link_prefetch = if with_prefetch && has_css {
+          let link_prefetch_raw = runtime_template.render(
+            &TEMPLATES.with_prefetch_link.key(self.id().as_str()),
+            Some(serde_json::json!({
+              "_cross_origin": &cross_origin,
+            })),
+          )?;
 
-      let create_link = runtime_hooks
-        .borrow()
-        .create_link
-        .call(CreateLinkData {
-          code: create_link_raw,
-          chunk: RuntimeModuleChunkWrapper {
-            chunk_ukey,
-            compilation_id: compilation.id(),
-            compilation: NonNull::from(compilation),
-          },
-        })
-        .await?;
-
-      let chunk_load_timeout = compilation.options.output.chunk_load_timeout.to_string();
-      let module_factories =
-        runtime_template.render_runtime_globals(&RuntimeGlobals::MODULE_FACTORIES);
-
-      let load_css_chunk_data = runtime_template.basic_function(
-        "target, chunkId",
-        &format!(
-          r#"{}
-installedChunks[chunkId] = 0;
-{}"#,
-          with_hmr
-            .then_some(format!(
-              "var moduleIds = [];\nif(target == {module_factories})"
-            ))
-            .unwrap_or_default(),
-          if with_hmr {
-            "return moduleIds"
-          } else {
-            Default::default()
-          },
-        ),
-      );
-      let load_initial_chunk_data = if initial_chunk_ids.len() > 2 {
-        Cow::Owned(format!(
-          "[{}].forEach(loadCssChunkData.bind(null, {}, 0));",
-          initial_chunk_ids
-            .iter()
-            .map(rspack_util::json_stringify)
-            .collect::<Vec<_>>()
-            .join(","),
-          runtime_template.render_runtime_globals(&RuntimeGlobals::MODULE_FACTORIES)
-        ))
-      } else if !initial_chunk_ids.is_empty() {
-        Cow::Owned(
-          initial_chunk_ids
-            .iter()
-            .map(|id| {
-              let id = rspack_util::json_stringify(id);
-              format!(
-                "loadCssChunkData({}, 0, {});",
-                runtime_template.render_runtime_globals(&RuntimeGlobals::MODULE_FACTORIES),
-                id
+          Some(
+            runtime_hooks
+              .borrow()
+              .link_prefetch
+              .call(
+                compilation,
+                LinkPrefetchData {
+                  code: link_prefetch_raw,
+                  chunk,
+                },
               )
-            })
-            .collect::<String>(),
-        )
+              .await?
+              .code,
+          )
+        } else {
+          None
+        };
+
+        let link_preload = if with_preload && has_css {
+          let link_preload_raw = runtime_template.render(
+            &TEMPLATES.with_preload_link.key(self.id().as_str()),
+            Some(serde_json::json!({
+              "_cross_origin": &cross_origin,
+            })),
+          )?;
+
+          Some(
+            runtime_hooks
+              .borrow()
+              .link_preload
+              .call(
+                compilation,
+                LinkPreloadData {
+                  code: link_preload_raw,
+                  chunk,
+                },
+              )
+              .await?
+              .code,
+          )
+        } else {
+          None
+        };
+
+        (Some(create_link), link_prefetch, link_preload)
       } else {
-        Cow::Borrowed("// no initial css")
+        (None, None, None)
       };
 
-      let raw_source = context.runtime_template.render(
-        &self.template_id(TemplateId::Raw),
+      let hmr = (with_link_runtime && with_hmr).then(|| {
+        serde_json::json!({
+          "css_only_initial_chunk_ids": stringify_chunks(&css_only_initial_chunk_ids, 1),
+          "js_state_expression": render_chunk_loading_hmr_state_expression(runtime_template, &chunk_ukey, compilation),
+        })
+      });
+      let data_rspack_prefix = with_inject_style.then(|| {
+        if unique_name.is_empty() {
+          json_stringify("rspack:")
+        } else {
+          json_stringify(&format!("{unique_name}:"))
+        }
+      });
+      let script_nonce = (with_inject_style
+        && runtime_requirements.contains(RuntimeGlobals::SCRIPT_NONCE))
+      .then(|| runtime_template.render_runtime_globals(&RuntimeGlobals::SCRIPT_NONCE));
+
+      runtime_template.render(
+        self.id().as_str(),
         Some(serde_json::json!({
+          "_template_prefix": self.id().as_str(),
+          "_with_link_runtime": with_link_runtime,
           "_unique_name": unique_name,
-          "_css_chunk_data": &load_css_chunk_data,
-          "_create_link": &create_link.code,
-          "_chunk_load_timeout": &chunk_load_timeout,
-          "_initial_css_chunk_data": &load_initial_chunk_data,
+          "_create_link": create_link,
+          "_chunk_load_timeout": compilation.options.output.chunk_load_timeout.to_string(),
+          "_with_loading": with_loading,
+          "_css_matcher": has_css_matcher.render("chunkId"),
+          "_is_neutral_platform": is_neutral_platform,
+          "_with_prefetch": link_prefetch.is_some(),
+          "_create_prefetch_link": link_prefetch,
+          "_with_preload": link_preload.is_some(),
+          "_create_preload_link": link_preload,
+          "_with_hmr": with_hmr,
+          "_hmr": hmr,
+          "_with_inject_style": with_inject_style,
+          "_data_rspack_prefix": data_rspack_prefix,
+          "_with_script_nonce": script_nonce.is_some(),
+          "_script_nonce": script_nonce,
+          "_with_style_sheet": with_style_sheet,
         })),
-      )?;
-      source.push_str(&raw_source);
-
-      if with_loading {
-        let source_with_loading = context.runtime_template.render(
-          &self.template_id(TemplateId::WithLoading),
-          Some(serde_json::json!({
-            "_css_matcher": &has_css_matcher.render("chunkId"),
-            "_is_neutral_platform": is_neutral_platform
-          })),
-        )?;
-        source.push_str(&source_with_loading);
-      }
-
-      if with_prefetch && !matches!(has_css_matcher, BooleanMatcher::Condition(false)) {
-        let link_prefetch_raw = context.runtime_template.render(
-          &self.template_id(TemplateId::WithPrefetchLink),
-          Some(serde_json::json!({
-            "_cross_origin": compilation.options.output.cross_origin_loading.to_string(),
-          })),
-        )?;
-
-        let link_prefetch = runtime_hooks
-          .borrow()
-          .link_prefetch
-          .call(LinkPrefetchData {
-            code: link_prefetch_raw,
-            chunk: RuntimeModuleChunkWrapper {
-              chunk_ukey,
-              compilation_id: compilation.id(),
-              compilation: NonNull::from(compilation),
-            },
-          })
-          .await?;
-
-        let source_with_prefetch = context.runtime_template.render(
-          &self.template_id(TemplateId::WithPrefetch),
-          Some(serde_json::json!({
-            "_css_matcher": &has_css_matcher.render("chunkId"),
-            "_create_prefetch_link": &link_prefetch.code,
-            "_is_neutral_platform": is_neutral_platform
-          })),
-        )?;
-        source.push_str(&source_with_prefetch);
-      }
-
-      if with_preload && !matches!(has_css_matcher, BooleanMatcher::Condition(false)) {
-        let link_preload_raw = context.runtime_template.render(
-          &self.template_id(TemplateId::WithPreloadLink),
-          Some(serde_json::json!({
-            "_cross_origin": compilation.options.output.cross_origin_loading.to_string(),
-          })),
-        )?;
-
-        let link_preload = runtime_hooks
-          .borrow()
-          .link_preload
-          .call(LinkPreloadData {
-            code: link_preload_raw,
-            chunk: RuntimeModuleChunkWrapper {
-              chunk_ukey,
-              compilation_id: compilation.id(),
-              compilation: NonNull::from(compilation),
-            },
-          })
-          .await?;
-
-        let source_with_preload = context.runtime_template.render(
-          &self.template_id(TemplateId::WithPreload),
-          Some(serde_json::json!({
-            "_css_matcher": &has_css_matcher.render("chunkId"),
-            "_create_preload_link": &link_preload.code,
-            "_is_neutral_platform": is_neutral_platform
-          })),
-        )?;
-        source.push_str(&source_with_preload);
-      }
-
-      if with_hmr {
-        let source_with_hmr = context.runtime_template.render(
-          &self.template_id(TemplateId::WithHmr),
-          Some(serde_json::json!({
-            "_is_neutral_platform": is_neutral_platform
-          })),
-        )?;
-        source.push_str(&source_with_hmr);
-      }
-
-      Ok(source)
+      )
     } else {
       unreachable!("should attach chunk for css_loading")
     }
@@ -456,4 +362,8 @@ installedChunks[chunkId] = 0;
   fn stage(&self) -> RuntimeModuleStage {
     RuntimeModuleStage::Attach
   }
+}
+
+pub mod css_loading {
+  pub use super::CssLoadingRuntimeModule;
 }

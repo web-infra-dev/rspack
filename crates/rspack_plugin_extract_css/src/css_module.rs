@@ -1,24 +1,22 @@
-use std::hash::Hash;
+use std::sync::Arc;
 
 use rspack_cacheable::{cacheable, cacheable_dyn};
-use rspack_collections::{Identifiable, Identifier};
+use rspack_collections::Identifier;
 use rspack_core::{
-  AsyncDependenciesBlockIdentifier, BoxModule, BuildContext, BuildInfo, BuildMeta, BuildResult,
-  CodeGenerationResult, Compilation, CompilerOptions, DependenciesBlock, DependencyId, FactoryMeta,
-  Module, ModuleCodeGenerationContext, ModuleExt, ModuleFactory, ModuleFactoryCreateData,
-  ModuleFactoryResult, ModuleGraph, ModuleLayer, RuntimeSpec, SourceType, impl_module_meta_info,
-  impl_source_map_config, module_update_hash, rspack_sources::BoxSource,
+  BoxModule, BuildContext, CodeGenerationResultBuilder, Compilation, CompilerOptions, Etag,
+  FactoryMetaStore, Module, ModuleBuildResultState, ModuleCodeGenerationContext, ModuleExt,
+  ModuleFactory, ModuleFactoryCreateData, ModuleFactoryResult, ModuleGraph, ModuleLayer,
+  NeedBuildContext, RuntimeSpec, SourceType, impl_module_state, module_update_hash,
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
-use rspack_hash::{RspackHash, RspackHashDigest};
-use rspack_util::{ext::DynHash, itoa};
+use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
+use rspack_util::{identifier::split_at_query_mark, itoa};
 
 use crate::{
   css_dependency::CssDependency,
   plugin::{MODULE_TYPE, SOURCE_TYPE},
 };
 
-#[impl_source_map_config]
 #[cacheable]
 #[derive(Debug)]
 pub(crate) struct CssModule {
@@ -32,18 +30,14 @@ pub(crate) struct CssModule {
   pub(crate) css_layer: Option<String>,
   pub(crate) identifier_index: u32,
 
-  factory_meta: Option<FactoryMeta>,
-  build_info: BuildInfo,
-  build_meta: BuildMeta,
-
-  blocks: Vec<AsyncDependenciesBlockIdentifier>,
-  dependencies: Vec<DependencyId>,
+  factory_meta: FactoryMetaStore,
+  build_result: ModuleBuildResultState,
 
   identifier__: Identifier,
 }
 
 impl CssModule {
-  pub fn new(dep: CssDependency) -> Self {
+  pub fn new(dep: &CssDependency) -> Self {
     let mut identifier_index_buffer = itoa::Buffer::new();
     let identifier_index_str = identifier_index_buffer.format(dep.identifier_index);
     let identifier__ = format!(
@@ -56,36 +50,27 @@ impl CssModule {
     )
     .into();
 
+    let mut build_result = ModuleBuildResultState::default();
+    build_result.get_mut().build_info_mut().strict = true;
+
     Self {
-      identifier: dep.identifier,
-      content: dep.content,
+      identifier: dep.identifier.clone(),
+      content: dep.content.clone(),
       module_layer: dep.module_layer.clone(),
       css_layer: dep.css_layer.clone(),
-      _context: dep.context,
-      media: dep.media,
-      supports: dep.supports,
-      source_map: dep.source_map,
+      _context: dep.context.clone(),
+      media: dep.media.clone(),
+      supports: dep.supports.clone(),
+      source_map: dep.source_map.clone(),
       identifier_index: dep.identifier_index,
-      blocks: vec![],
-      dependencies: vec![],
-      factory_meta: None,
-      build_info: BuildInfo {
-        cacheable: dep.cacheable,
-        strict: true,
-        file_dependencies: dep.file_dependencies,
-        context_dependencies: dep.context_dependencies,
-        missing_dependencies: dep.missing_dependencies,
-        build_dependencies: dep.build_dependencies,
-        ..Default::default()
-      },
-      build_meta: Default::default(),
-      source_map_kind: rspack_util::source_map::SourceMapKind::empty(),
+      factory_meta: Default::default(),
+      build_result,
       identifier__,
     }
   }
 
   fn compute_hash(&self, options: &CompilerOptions) -> RspackHashDigest {
-    let mut hasher = RspackHash::from(&options.output);
+    let mut hasher = RspackHasher::from(&options.output);
 
     self.content.hash(&mut hasher);
     if let Some(layer) = &self.css_layer {
@@ -102,7 +87,11 @@ impl CssModule {
 #[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for CssModule {
-  impl_module_meta_info!();
+  impl_module_state!();
+
+  fn identifier(&self) -> Identifier {
+    self.identifier__
+  }
 
   fn readable_identifier(&self, context: &rspack_core::Context) -> std::borrow::Cow<'_, str> {
     let index_suffix = if self.identifier_index > 0 {
@@ -143,15 +132,11 @@ impl Module for CssModule {
       .identifier
       .split('!')
       .next_back()
-      .map(|resource| resource.split('?').next().unwrap_or(resource).into())
+      .map(|resource| split_at_query_mark(resource).0.into())
   }
 
-  fn size(&self, _source_type: Option<&SourceType>, _compilation: Option<&Compilation>) -> f64 {
+  fn size(&self, _source_type: Option<&SourceType>) -> f64 {
     self.content.len() as f64
-  }
-
-  fn source(&self) -> Option<&BoxSource> {
-    None
   }
 
   fn module_type(&self) -> &rspack_core::ModuleType {
@@ -166,26 +151,46 @@ impl Module for CssModule {
     false
   }
 
+  fn build_cache_etag(&self, options: &CompilerOptions) -> Option<Etag> {
+    let mut hasher = RspackHasher::from(&options.output);
+    std::hash::Hash::hash(
+      &(
+        &self.content,
+        &self.source_map,
+        &self.css_layer,
+        &self.supports,
+        &self.media,
+        &self.module_layer,
+        &self._context,
+      ),
+      &mut hasher,
+    );
+    Some(Etag::from(
+      hasher.digest(&options.output.hash_digest).encoded(),
+    ))
+  }
+
+  async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {
+    let build_info = context.build_result.build_info();
+    Ok(context.force_build || !build_info.cacheable || build_info.hash.is_none())
+  }
+
   async fn build(
     mut self: Box<Self>,
-    build_context: BuildContext,
+    build_context: Arc<BuildContext>,
     _compilation: Option<&Compilation>,
-  ) -> Result<BuildResult> {
-    self.build_info.hash = Some(self.compute_hash(&build_context.compiler_options));
-    Ok(BuildResult {
-      module: BoxModule::new(self),
-      dependencies: vec![],
-      blocks: vec![],
-      optimization_bailouts: vec![],
-    })
+  ) -> Result<BoxModule> {
+    let hash = self.compute_hash(&build_context.compiler_options);
+    self.build_result.get_mut().build_info_mut().hash = Some(hash);
+    Ok(BoxModule::new(self))
   }
 
   // #[tracing::instrument("ExtractCssModule::code_generation", skip_all, fields(identifier = ?self.identifier()))]
   async fn code_generation(
     &self,
     _code_generation_context: &mut ModuleCodeGenerationContext,
-  ) -> Result<CodeGenerationResult> {
-    Ok(CodeGenerationResult::default())
+  ) -> Result<CodeGenerationResultBuilder> {
+    Ok(CodeGenerationResultBuilder::default())
   }
 
   async fn get_runtime_hash(
@@ -193,42 +198,14 @@ impl Module for CssModule {
     compilation: &Compilation,
     runtime: Option<&RuntimeSpec>,
   ) -> Result<RspackHashDigest> {
-    let mut hasher = RspackHash::from(&compilation.options.output);
+    let mut hasher = RspackHasher::from(&compilation.options.output);
     module_update_hash(self, &mut hasher, compilation, runtime);
-    self.build_info.hash.dyn_hash(&mut hasher);
+    self.build_info().hash.hash(&mut hasher);
     Ok(hasher.digest(&compilation.options.output.hash_digest))
   }
 
   fn get_layer(&self) -> Option<&ModuleLayer> {
     self.module_layer.as_ref()
-  }
-}
-
-impl Identifiable for CssModule {
-  fn identifier(&self) -> rspack_collections::Identifier {
-    self.identifier__
-  }
-}
-
-impl DependenciesBlock for CssModule {
-  fn add_block_id(&mut self, block: AsyncDependenciesBlockIdentifier) {
-    self.blocks.push(block)
-  }
-
-  fn get_blocks(&self) -> &[AsyncDependenciesBlockIdentifier] {
-    &self.blocks
-  }
-
-  fn add_dependency_id(&mut self, dependency: DependencyId) {
-    self.dependencies.push(dependency)
-  }
-
-  fn remove_dependency_id(&mut self, dependency: DependencyId) {
-    self.dependencies.retain(|d| d != &dependency)
-  }
-
-  fn get_dependencies(&self) -> &[DependencyId] {
-    &self.dependencies
   }
 }
 
@@ -243,7 +220,7 @@ impl ModuleFactory for CssModuleFactory {
       .expect("unreachable");
 
     Ok(ModuleFactoryResult::new_with_module(
-      CssModule::new(css_dep.clone()).boxed(),
+      CssModule::new(css_dep).boxed(),
     ))
   }
 }

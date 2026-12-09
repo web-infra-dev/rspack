@@ -1,5 +1,7 @@
 mod helpers;
 pub use helpers::*;
+mod runtime_module_template;
+pub use runtime_module_template::RuntimeModuleTemplate;
 mod common_js_chunk_format;
 pub use common_js_chunk_format::CommonJsChunkFormatPlugin;
 mod runtime_plugin;
@@ -20,7 +22,7 @@ pub use import_scripts_chunk_loading::ImportScriptsChunkLoadingPlugin;
 mod runtime_module;
 pub use runtime_module::{
   EXPORT_REQUIRE_RUNTIME_MODULE_ID, GetChunkFilenameRuntimeModule, chunk_has_css,
-  is_enabled_for_chunk, stringify_chunks,
+  is_enabled_for_chunk, render_chunk_loading_hmr_state_expression, stringify_chunks,
 };
 mod startup_chunk_dependencies;
 pub use startup_chunk_dependencies::StartupChunkDependenciesPlugin;

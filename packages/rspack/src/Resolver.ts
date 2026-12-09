@@ -16,12 +16,7 @@ export type ResolveContext = {
 export type ResourceData = binding.JsResourceData;
 
 type JsonValueTypes =
-  | null
-  | string
-  | number
-  | boolean
-  | JsonObjectTypes
-  | JsonValueTypes[];
+  null | string | number | boolean | JsonObjectTypes | JsonValueTypes[];
 
 type JsonObjectTypes = { [index: string]: JsonValueTypes } & {
   [index: string]:
@@ -38,11 +33,19 @@ export interface ResolveRequest {
   path: string;
   query: string;
   fragment: string;
-  descriptionFileData?: string;
+  /** Parsed contents of the package description file, when available. */
+  descriptionFileData?: JsonObjectTypes | null;
   descriptionFilePath?: string;
   fileDependencies?: string[];
   missingDependencies?: string[];
   contextDependencies?: string[];
+}
+
+interface ResolveResponse {
+  error?: string;
+  request?: ResolveRequest;
+  fileDependencies?: string[];
+  missingDependencies?: string[];
 }
 
 export class Resolver {
@@ -68,22 +71,33 @@ export class Resolver {
         callback(error);
         return;
       }
-      const req = text ? (JSON.parse(text) as ResolveRequest) : undefined;
+      const res = text ? (JSON.parse(text) as ResolveResponse) : undefined;
 
-      if (req?.fileDependencies) {
-        req.fileDependencies.forEach((file) => {
-          resolveContext.fileDependencies?.add(file);
-        });
+      if (res?.fileDependencies) {
+        for (const file of res.fileDependencies) {
+          resolveContext?.fileDependencies?.add(file);
+        }
       }
 
-      if (req?.missingDependencies) {
-        req.missingDependencies.forEach((missing) => {
-          resolveContext.missingDependencies?.add(missing);
-        });
+      if (res?.missingDependencies) {
+        for (const missing of res.missingDependencies) {
+          resolveContext?.missingDependencies?.add(missing);
+        }
+      }
+
+      if (res?.error !== undefined) {
+        callback(new Error(res.error));
+        return;
+      }
+
+      const req = res?.request;
+      if (req) {
+        req.fileDependencies = res?.fileDependencies ?? [];
+        req.missingDependencies = res?.missingDependencies ?? [];
       }
 
       callback(
-        error,
+        null,
         req
           ? `${req.path.replace(/#/g, '\u200b#')}${req.query.replace(/#/g, '\u200b#')}${req.fragment}`
           : false,

@@ -23,13 +23,14 @@ mod napi_binding {
     bindgen_prelude::{Object, ToNapiValue},
   };
   use once_cell::sync::OnceCell;
+  use rspack_cacheable::with::AsInnerConverter;
   use rspack_napi::{ThreadsafeOneShotRef, object_assign};
   use rspack_sources::BoxSource;
   use rustc_hash::FxHashMap;
 
   use crate::{
-    AssetInfo, CodeGenerationResult, CodeGenerationResults, CompilationAsset, SourceType,
-    with_thread_local_allocator,
+    AssetInfo, CodeGenerationResult, CodeGenerationResults, CompilationAssets, FreezeLock,
+    SourceType, with_thread_local_allocator,
   };
 
   pub struct WeakBindingCell<T: ?Sized> {
@@ -123,8 +124,7 @@ mod napi_binding {
           }
           HeapVariant::Assets(assets) => {
             let binding_cell = BindingCell {
-              ptr: assets.as_ref() as *const FxHashMap<String, CompilationAsset>
-                as *mut FxHashMap<String, CompilationAsset>,
+              ptr: std::ptr::from_ref(assets.as_ref()).cast_mut(),
               heap: heap.clone(),
             };
             let napi_val = allocator.allocate_assets(raw_env, &binding_cell)?;
@@ -165,7 +165,7 @@ mod napi_binding {
     CodeGenerationResults(Box<CodeGenerationResults>),
     CodeGenerationResult(Box<CodeGenerationResult>),
     Sources(Box<FxHashMap<SourceType, BoxSource>>),
-    Assets(Box<FxHashMap<String, CompilationAsset>>),
+    Assets(Box<FreezeLock<CompilationAssets>>),
   }
 
   #[derive(Debug)]
@@ -175,11 +175,12 @@ mod napi_binding {
     jsobject: OnceCell<ThreadsafeOneShotRef>,
   }
 
-  unsafe impl Send for Heap {}
-  unsafe impl Sync for Heap {}
-
   #[derive(Debug)]
+  #[cfg_attr(allocative, derive(rspack_allocative::Allocative))]
+  #[cfg_attr(allocative, allocative(bound = ""))]
   pub struct BindingCell<T: ?Sized> {
+    // Projection into heap.variant; the owning Arc is visited below.
+    #[cfg_attr(allocative, allocative(skip))]
     ptr: *mut T,
     heap: Arc<Heap>,
   }
@@ -276,11 +277,10 @@ mod napi_binding {
     }
   }
 
-  impl BindingCell<FxHashMap<String, CompilationAsset>> {
-    pub fn new(assets: FxHashMap<String, CompilationAsset>) -> Self {
+  impl BindingCell<FreezeLock<CompilationAssets>> {
+    pub fn new(assets: FreezeLock<CompilationAssets>) -> Self {
       let boxed = Box::new(assets);
-      let ptr = boxed.as_ref() as *const FxHashMap<String, CompilationAsset>
-        as *mut FxHashMap<String, CompilationAsset>;
+      let ptr = std::ptr::from_ref(boxed.as_ref()).cast_mut();
       let heap = Arc::new(Heap {
         variant: HeapVariant::Assets(boxed),
         jsobject: Default::default(),
@@ -289,10 +289,8 @@ mod napi_binding {
     }
   }
 
-  impl From<FxHashMap<String, CompilationAsset>>
-    for BindingCell<FxHashMap<String, CompilationAsset>>
-  {
-    fn from(assets: FxHashMap<String, CompilationAsset>) -> Self {
+  impl From<FreezeLock<CompilationAssets>> for BindingCell<FreezeLock<CompilationAssets>> {
+    fn from(assets: FreezeLock<CompilationAssets>) -> Self {
       Self::new(assets)
     }
   }
@@ -360,6 +358,18 @@ mod napi_binding {
     }
   }
 
+  impl<T: Into<BindingCell<T>>> AsInnerConverter for BindingCell<T> {
+    type Inner = T;
+
+    fn to_inner(&self) -> &Self::Inner {
+      self.as_ref()
+    }
+
+    fn from_inner(data: Self::Inner) -> Self {
+      data.into()
+    }
+  }
+
   // Implement rkyv traits for BindingCell<T>
 
   impl<T: rkyv::ArchiveUnsized + ?Sized> rkyv::Archive for BindingCell<T> {
@@ -422,7 +432,12 @@ mod napi_binding {
         CodeGenerationResult
       );
       deserialize_variant!(type_id, boxed, HeapVariant::Sources, FxHashMap<SourceType, BoxSource>);
-      deserialize_variant!(type_id, boxed, HeapVariant::Assets, FxHashMap<String, CompilationAsset>);
+      deserialize_variant!(
+        type_id,
+        boxed,
+        HeapVariant::Assets,
+        FreezeLock<CompilationAssets>
+      );
 
       unreachable!()
     }

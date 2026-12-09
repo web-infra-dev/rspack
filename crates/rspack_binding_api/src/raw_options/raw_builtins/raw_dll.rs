@@ -1,12 +1,12 @@
 use napi::Either;
 use napi_derive::napi;
 use rspack_core::ModuleId;
+use rspack_intern::Atom;
 use rspack_plugin_dll::{
   DllEntryPluginOptions, DllManifest, DllManifestContent, DllManifestContentItem,
   DllManifestContentItemExports, DllReferenceAgencyPluginOptions, LibManifestPluginOptions,
 };
 use rustc_hash::FxHashMap as HashMap;
-use swc_core::atoms::Atom;
 
 use crate::{filename::JsFilename, module::JsBuildMeta};
 
@@ -105,7 +105,7 @@ impl From<RawDllManifestContentItem> for DllManifestContentItem {
     });
 
     Self {
-      build_meta: value.build_meta.map(|meta| meta.into()).unwrap_or_default(),
+      build_meta: value.build_meta.map_or_default(|meta| meta.into()),
       exports,
       id: value.id.map(|id| match id {
         Either::A(n) => ModuleId::from(n),

@@ -3,21 +3,99 @@ use std::{cmp::Ordering, fmt};
 use itertools::Itertools;
 use rspack_cacheable::with::Unsupported;
 use rspack_core::{
-  Chunk, ChunkGraph, ChunkUkey, Compilation, Filename, PathData, RuntimeGlobals, RuntimeModule,
-  RuntimeModuleGenerateContext, RuntimeTemplate, SourceType, get_filename_without_hash_length,
-  has_hash_placeholder, impl_runtime_module,
+  Chunk, ChunkGraph, ChunkGroupByUkey, ChunkUkey, Compilation, CompiledStringTemplate,
+  Concatenation, ConcatenationPart, Filename, PathData, PlaceholderKind, RuntimeCodeTemplate,
+  RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeModule, RuntimeModuleGenerateContext,
+  RuntimeTemplate, SourceType, StringTemplatePlaceholder, impl_runtime_module,
+  runtime_module_template,
 };
-use rspack_util::{
-  fx_hash::{FxIndexMap, FxIndexSet},
-  itoa,
-};
+use rspack_util::fx_hash::{FxIndexMap, FxIndexSet};
 use rustc_hash::FxHashMap;
 
 use super::{stringify_dynamic_chunk_map, stringify_static_chunk_map};
-use crate::{get_chunk_runtime_requirements, runtime_module::unquoted_stringify};
+use crate::get_chunk_runtime_requirements;
 
 type GetChunkFilenameAllChunks = Box<dyn Fn(&RuntimeGlobals) -> bool + Sync + Send>;
 type GetFilenameForChunk = Box<dyn Fn(&Chunk, &Compilation) -> Option<Filename> + Sync + Send>;
+
+// Collect chunks reachable through async chunk groups without excluding chunks that are also
+// present in an initial group. CSS loading can receive these shared chunk ids from import().
+fn get_chunks_in_async_groups(
+  chunk: &Chunk,
+  chunk_group_by_ukey: &ChunkGroupByUkey,
+) -> FxIndexSet<ChunkUkey> {
+  let mut initial_groups = chunk
+    .get_sorted_groups_iter(chunk_group_by_ukey)
+    .copied()
+    .collect::<FxIndexSet<_>>();
+  let mut async_groups = FxIndexSet::default();
+  let mut index = 0;
+
+  while let Some(group_ukey) = initial_groups.get_index(index).copied() {
+    index += 1;
+    let group = chunk_group_by_ukey.expect_get(&group_ukey);
+    for child_ukey in &group.children {
+      let child_group = chunk_group_by_ukey.expect_get(child_ukey);
+      if child_group.is_initial() && !initial_groups.contains(child_ukey) {
+        initial_groups.insert(*child_ukey);
+      } else {
+        async_groups.insert(*child_ukey);
+      }
+    }
+  }
+
+  let mut chunks = FxIndexSet::default();
+  index = 0;
+  while let Some(group_ukey) = async_groups.get_index(index).copied() {
+    index += 1;
+    let group = chunk_group_by_ukey.expect_get(&group_ukey);
+    chunks.extend(group.chunks.iter().copied());
+    async_groups.extend(group.children.iter().copied());
+  }
+
+  chunks
+}
+
+fn render_hash(placeholder: StringTemplatePlaceholder, hash: &str) -> String {
+  placeholder
+    .render_hash(hash)
+    .expect("hash placeholder must have hash parameters")
+    .into_owned()
+}
+
+fn render_filename<'a>(
+  template: &'a CompiledStringTemplate<'_>,
+  compilation: &Compilation,
+  runtime_template: &RuntimeCodeTemplate,
+  mut resolve: impl FnMut(StringTemplatePlaceholder) -> Option<ConcatenationPart<'a>>,
+) -> String {
+  use ConcatenationPart::{Expression, Literal};
+
+  let mut concatenation = Concatenation::default();
+  for (text, placeholder) in template.parts() {
+    let part = placeholder
+      .and_then(|placeholder| match placeholder.kind() {
+        PlaceholderKind::Hash | PlaceholderKind::FullHash => {
+          if placeholder.hash_encoding().is_some() {
+            return Some(Literal(
+              render_hash(placeholder, compilation.get_hash().unwrap_or("XXXX")).into(),
+            ));
+          }
+
+          let hash = runtime_template.render_runtime_globals(&RuntimeGlobals::GET_FULL_HASH);
+          let expression = match placeholder.hash_len() {
+            Some(len) => format!("{hash}().slice(0, {len})"),
+            None => format!("{hash}()"),
+          };
+          Some(Expression(expression.into()))
+        }
+        _ => resolve(placeholder),
+      })
+      .unwrap_or_else(|| Literal(text.into()));
+    concatenation.push(part);
+  }
+  runtime_template.concatenation(&concatenation)
+}
 
 #[impl_runtime_module]
 pub struct GetChunkFilenameRuntimeModule {
@@ -25,21 +103,26 @@ pub struct GetChunkFilenameRuntimeModule {
   content_type: &'static str,
   source_type: SourceType,
   global: String,
+  rspack_export_global: Option<String>,
+  full_hash: bool,
   #[cacheable(with=Unsupported)]
   all_chunks: GetChunkFilenameAllChunks,
   #[cacheable(with=Unsupported)]
   filename_for_chunk: GetFilenameForChunk,
+  include_initial_chunks_in_async_groups: bool,
+  chunk_ukey: ChunkUkey,
 }
 
 impl fmt::Debug for GetChunkFilenameRuntimeModule {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.debug_struct("GetChunkFilenameRuntimeModule")
-      .field("id", &self.id)
-      .field("chunk", &self.chunk)
+      .field("id", self.id())
+      .field("chunk", &self.chunk())
       .field("content_type", &self.content_type)
       .field("source_type", &self.source_type)
       .field("global", &self.global)
       .field("all_chunks", &"...")
+      .field("chunk_ukey", &self.chunk_ukey)
       .finish()
   }
 }
@@ -52,27 +135,100 @@ impl GetChunkFilenameRuntimeModule {
     T: Fn(&Chunk, &Compilation) -> Option<Filename> + Sync + Send + 'static,
   >(
     runtime_template: &RuntimeTemplate,
-    content_type: &'static str,
-    name: &'static str,
+    kind: (&'static str, &'static str),
     source_type: SourceType,
     global: String,
     all_chunks: F,
     filename_for_chunk: T,
+    chunk_ukey: ChunkUkey,
   ) -> Self {
+    let (content_type, name) = kind;
     Self::with_name(
       runtime_template,
       &format!("get {name} chunk filename"),
       content_type,
       source_type,
       global,
+      None,
+      false,
       Box::new(all_chunks),
       Box::new(filename_for_chunk),
+      false,
+      chunk_ukey,
     )
+  }
+
+  pub fn with_rspack_export_global(mut self, global: impl Into<String>) -> Self {
+    self.rspack_export_global = Some(global.into());
+    self
+  }
+
+  pub fn with_full_hash(mut self, full_hash: bool) -> Self {
+    self.full_hash = full_hash;
+    self
+  }
+
+  pub fn with_initial_chunks_in_async_groups(mut self) -> Self {
+    self.include_initial_chunks_in_async_groups = true;
+    self
+  }
+
+  fn get_filename_chunks(&self, compilation: &Compilation) -> Option<FxIndexSet<ChunkUkey>> {
+    let chunk_ukey = self.chunk().unwrap_or(self.chunk_ukey);
+    compilation
+      .build_chunk_graph_artifact
+      .chunk_by_ukey
+      .get(&chunk_ukey)
+      .map(|chunk| {
+        let runtime_requirements = get_chunk_runtime_requirements(compilation, &chunk.ukey());
+        let all_chunks = (self.all_chunks)(runtime_requirements);
+        let mut chunks = if all_chunks {
+          chunk
+            .get_all_referenced_chunks(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey)
+        } else if self.include_initial_chunks_in_async_groups {
+          get_chunks_in_async_groups(
+            chunk,
+            &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
+          )
+        } else {
+          chunk.get_all_async_chunks(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey)
+        };
+
+        if !all_chunks
+          && ChunkGraph::get_tree_runtime_requirements(compilation, &chunk.ukey())
+            .contains(RuntimeGlobals::ENSURE_CHUNK_INCLUDE_ENTRIES)
+        {
+          chunks.extend(
+            compilation
+              .build_chunk_graph_artifact
+              .chunk_graph
+              .get_runtime_chunk_dependent_chunks_iterable(
+                &chunk.ukey(),
+                &compilation.build_chunk_graph_artifact.chunk_by_ukey,
+                &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
+              ),
+          );
+        }
+        for entrypoint in chunk.get_all_referenced_async_entrypoints(
+          &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
+        ) {
+          let entrypoint = compilation
+            .build_chunk_graph_artifact
+            .chunk_group_by_ukey
+            .expect_get(&entrypoint);
+          chunks.insert(entrypoint.get_entrypoint_chunk());
+        }
+        chunks
+      })
   }
 }
 
 #[async_trait::async_trait]
 impl RuntimeModule for GetChunkFilenameRuntimeModule {
+  fn runtime_module_variables() -> &'static [&'static str] {
+    &[]
+  }
+
   fn runtime_requirements(
     &self,
     compilation: &Compilation,
@@ -80,16 +236,24 @@ impl RuntimeModule for GetChunkFilenameRuntimeModule {
     rspack_core::RuntimeModuleRuntimeRequirements {
       dependencies: {
         if (self.source_type == SourceType::JavaScript
-          && has_hash_placeholder(compilation.options.output.chunk_filename.as_str()))
+          && compilation
+            .options
+            .output
+            .chunk_filename
+            .has_hash_placeholder())
           || (self.source_type == SourceType::Css
-            && has_hash_placeholder(compilation.options.output.css_chunk_filename.as_str()))
+            && compilation
+              .options
+              .output
+              .css_chunk_filename
+              .has_hash_placeholder())
         {
           RuntimeGlobals::GET_FULL_HASH
         } else {
           RuntimeGlobals::default()
         }
       },
-      write: {
+      define: {
         match self.source_type {
           SourceType::JavaScript => RuntimeGlobals::GET_CHUNK_SCRIPT_FILENAME,
           SourceType::Css => RuntimeGlobals::GET_CHUNK_CSS_FILENAME,
@@ -100,15 +264,14 @@ impl RuntimeModule for GetChunkFilenameRuntimeModule {
     }
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(
-      self.id.to_string(),
-      include_str!("runtime/get_chunk_filename.ejs").to_string(),
-    )]
+  runtime_module_template!("runtime/get_chunk_filename.ejs");
+
+  fn full_hash(&self) -> bool {
+    self.full_hash
   }
 
   fn dependent_hash(&self) -> bool {
-    true
+    !self.full_hash
   }
 
   async fn generate(
@@ -117,49 +280,7 @@ impl RuntimeModule for GetChunkFilenameRuntimeModule {
   ) -> rspack_error::Result<String> {
     let compilation = context.compilation;
     let runtime_template = context.runtime_template;
-    let chunks = self
-      .chunk
-      .and_then(|chunk_ukey| {
-        compilation
-          .build_chunk_graph_artifact
-          .chunk_by_ukey
-          .get(&chunk_ukey)
-      })
-      .map(|chunk| {
-        let runtime_requirements = get_chunk_runtime_requirements(compilation, &chunk.ukey());
-        if (self.all_chunks)(runtime_requirements) {
-          chunk
-            .get_all_referenced_chunks(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey)
-        } else {
-          let mut chunks =
-            chunk.get_all_async_chunks(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey);
-
-          if ChunkGraph::get_tree_runtime_requirements(compilation, &chunk.ukey())
-            .contains(RuntimeGlobals::ENSURE_CHUNK_INCLUDE_ENTRIES)
-          {
-            chunks.extend(
-              compilation
-                .build_chunk_graph_artifact
-                .chunk_graph
-                .get_runtime_chunk_dependent_chunks_iterable(
-                  &chunk.ukey(),
-                  &compilation.build_chunk_graph_artifact.chunk_by_ukey,
-                  &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
-                ),
-            );
-          }
-          for entrypoint in chunk.get_all_referenced_async_entrypoints(
-            &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
-          ) {
-            let entrypoint = compilation
-              .build_chunk_graph_artifact
-              .chunk_group_by_ukey
-              .expect_get(&entrypoint);
-            chunks.insert(entrypoint.get_entrypoint_chunk());
-          }
-          chunks
-        }
-      });
+    let chunks = self.get_filename_chunks(compilation);
 
     let mut dynamic_filename: Option<String> = None;
     let mut max_chunk_set_size = 0;
@@ -214,6 +335,22 @@ impl RuntimeModule for GetChunkFilenameRuntimeModule {
         });
     }
 
+    let chunk_hash = |chunk: &Chunk, placeholder: StringTemplatePlaceholder| {
+      let digest_length = compilation.options.output.hash_digest_length;
+      let hash = match placeholder.kind() {
+        PlaceholderKind::ChunkHash => {
+          chunk.rendered_hash(&compilation.chunk_hashes_artifact, digest_length)
+        }
+        PlaceholderKind::ContentHash => chunk.rendered_content_hash_by_source_type(
+          &compilation.chunk_hashes_artifact,
+          &self.source_type,
+          digest_length,
+        ),
+        _ => return None,
+      };
+      hash.map(|hash| render_hash(placeholder, hash))
+    };
+
     let dynamic_url = if let Some(dynamic_filename) = &dynamic_filename {
       let chunks = chunk_filenames
         .iter()
@@ -225,91 +362,40 @@ impl RuntimeModule for GetChunkFilenameRuntimeModule {
           }
         })
         .collect::<FxIndexSet<ChunkUkey>>();
-      let (fake_filename, hash_len_map) =
-        get_filename_without_hash_length(&Filename::from(dynamic_filename.clone()));
-
-      let chunk_id = "\" + chunkId + \"";
-      let chunk_name = stringify_dynamic_chunk_map(
-        |c| c.name_for_filename_template().map(|s| s.to_string()),
-        &chunks,
-        &chunk_map,
-      );
-      let chunk_runtime = stringify_dynamic_chunk_map(
-        |c| {
-          let runtime = c.runtime().as_str();
-          Some(runtime.to_string())
-        },
-        &chunks,
-        &chunk_map,
-      );
-      let chunk_hash = stringify_dynamic_chunk_map(
-        |c| {
-          let hash = c
-            .rendered_hash(
-              &compilation.chunk_hashes_artifact,
-              compilation.options.output.hash_digest_length,
-            )
-            .map(|hash| hash.to_string());
-          match hash_len_map.get("[chunkhash]") {
-            Some(hash_len) => hash.map(|s| s[..*hash_len].to_string()),
-            None => hash,
-          }
-        },
-        &chunks,
-        &chunk_map,
-      );
-      let content_hash = stringify_dynamic_chunk_map(
-        |c| {
-          c.rendered_content_hash_by_source_type(
-            &compilation.chunk_hashes_artifact,
-            &self.source_type,
-            compilation.options.output.hash_digest_length,
-          )
-          .map(|hash| match hash_len_map.get("[contenthash]") {
-            Some(hash_len) => hash[..*hash_len].to_string(),
-            None => hash.to_string(),
+      let filename = Filename::from(dynamic_filename.clone());
+      let compiled = filename
+        .compiled_template()
+        .expect("dynamic filename is a string template");
+      Some(render_filename(
+        &compiled,
+        compilation,
+        runtime_template,
+        |placeholder| {
+          Some(match placeholder.kind() {
+            PlaceholderKind::Id => ConcatenationPart::Expression("chunkId".into()),
+            PlaceholderKind::Name => stringify_dynamic_chunk_map(
+              |c| c.name_for_filename_template().map(str::to_owned),
+              &chunks,
+              &chunk_map,
+            ),
+            PlaceholderKind::Runtime => stringify_dynamic_chunk_map(
+              |c| Some(c.runtime().as_str().to_string()),
+              &chunks,
+              &chunk_map,
+            ),
+            PlaceholderKind::ChunkHash | PlaceholderKind::ContentHash => {
+              stringify_dynamic_chunk_map(|c| chunk_hash(c, placeholder), &chunks, &chunk_map)
+            }
+            _ => return None,
           })
         },
-        &chunks,
-        &chunk_map,
-      );
-      let full_hash = match hash_len_map
-        .get("[fullhash]")
-        .or(hash_len_map.get("[hash]"))
-      {
-        Some(hash_len) => {
-          let mut hash_len_buffer = itoa::Buffer::new();
-          let hash_len_str = hash_len_buffer.format(*hash_len);
-          format!(
-            "\" + {}().slice(0, {}) + \"",
-            runtime_template.render_runtime_globals(&RuntimeGlobals::GET_FULL_HASH),
-            hash_len_str
-          )
-        }
-        None => format!(
-          "\" + {}() + \"",
-          runtime_template.render_runtime_globals(&RuntimeGlobals::GET_FULL_HASH)
-        ),
-      };
-
-      Some(
-        compilation
-          .get_path(
-            &Filename::from(rspack_util::json_stringify_str(fake_filename.as_str())),
-            PathData::default()
-              .chunk_id(chunk_id)
-              .chunk_hash(&chunk_hash)
-              .chunk_name(&chunk_name)
-              .hash(&full_hash)
-              .content_hash(&content_hash)
-              .runtime(&chunk_runtime),
-          )
-          .await?,
-      )
+      ))
     } else {
       None
     };
 
+    let dynamic_url =
+      dynamic_url.unwrap_or_else(|| format!("chunkId + \".{}\"", self.content_type));
     let mut static_urls = FxIndexMap::default();
     for (filename_template, chunk_ukey) in
       chunk_filenames
@@ -320,88 +406,40 @@ impl RuntimeModule for GetChunkFilenameRuntimeModule {
         })
     {
       if let Some(chunk) = chunk_map.get(chunk_ukey) {
-        let (fake_filename, hash_len_map) = get_filename_without_hash_length(filename_template);
-
-        let chunk_id = chunk
-          .id()
-          .map(|chunk_id| unquoted_stringify(Some(chunk_id), chunk_id.as_str()));
-        let chunk_name = match chunk.name() {
-          Some(chunk_name) => Some(unquoted_stringify(chunk.id(), chunk_name)),
-          None => chunk
-            .id()
-            .map(|chunk_id| unquoted_stringify(Some(chunk_id), chunk_id.as_str())),
-        };
-        let chunk_hash = chunk
-          .rendered_hash(
-            &compilation.chunk_hashes_artifact,
-            compilation.options.output.hash_digest_length,
-          )
-          .map(|chunk_hash| {
-            let hash = unquoted_stringify(chunk.id(), chunk_hash);
-            match hash_len_map.get("[chunkhash]") {
-              Some(hash_len) => hash[..*hash_len].to_string(),
-              None => hash,
-            }
-          });
-        let content_hash = chunk
-          .content_hash(&compilation.chunk_hashes_artifact)
-          .and_then(|content_hash| content_hash.get(&self.source_type))
-          .map(|i| {
-            let hash = unquoted_stringify(
-              chunk.id(),
-              i.rendered(compilation.options.output.hash_digest_length),
-            );
-            match hash_len_map.get("[contenthash]") {
-              Some(hash_len) => hash[..*hash_len].to_string(),
-              None => hash,
-            }
-          });
-        let full_hash = match hash_len_map
-          .get("[fullhash]")
-          .or(hash_len_map.get("[hash]"))
-        {
-          Some(hash_len) => {
-            let mut hash_len_buffer = itoa::Buffer::new();
-            let hash_len_str = hash_len_buffer.format(*hash_len);
-            format!(
-              "\" + {}().slice(0, {}) + \"",
-              runtime_template.render_runtime_globals(&RuntimeGlobals::GET_FULL_HASH),
-              hash_len_str
-            )
-          }
-          None => format!(
-            "\" + {}() + \"",
-            runtime_template.render_runtime_globals(&RuntimeGlobals::GET_FULL_HASH)
-          ),
-        };
-        let chunk_runtime = chunk.runtime().as_str();
-
-        let filename = compilation
-          .get_path(
-            &Filename::from(if let Some(template) = fake_filename.template() {
-              rspack_util::json_stringify_str(template)
-            } else {
-              rspack_util::json_stringify_str(
-                fake_filename
-                  .render(
-                    PathData::default()
-                      .chunk_name_optional(chunk.name())
-                      .chunk_id_optional(chunk.id().map(|id| id.as_str())),
-                    None,
-                  )
-                  .await?
-                  .as_str(),
-              )
-            }),
+        let compiled = filename_template
+          .compiled(
             PathData::default()
-              .chunk_id_optional(chunk_id.as_deref())
-              .chunk_hash_optional(chunk_hash.as_deref())
-              .chunk_name_optional(chunk_name.as_deref())
-              .hash(&full_hash)
-              .content_hash_optional(content_hash.as_deref())
-              .runtime(chunk_runtime),
+              .chunk(chunk.ukey(), compilation)
+              .chunk_name_optional(chunk.name())
+              .chunk_id_optional(chunk.id().map(|id| id.as_str())),
+            None,
           )
           .await?;
+
+        let chunk_id_or_literal = |value: &'_ str| {
+          if value.len() >= 5 && chunk.id().is_some_and(|id| id.as_str() == value) {
+            ConcatenationPart::Expression("chunkId".into())
+          } else {
+            ConcatenationPart::Literal(value.to_owned().into())
+          }
+        };
+        let filename =
+          render_filename(
+            &compiled,
+            compilation,
+            runtime_template,
+            |placeholder| match placeholder.kind() {
+              PlaceholderKind::Id => chunk.id().map(|id| chunk_id_or_literal(id.as_str())),
+              PlaceholderKind::Name => chunk.name_for_filename_template().map(chunk_id_or_literal),
+              PlaceholderKind::Runtime => {
+                Some(ConcatenationPart::Literal(chunk.runtime().as_str().into()))
+              }
+              PlaceholderKind::ChunkHash | PlaceholderKind::ContentHash => {
+                chunk_hash(chunk, placeholder).map(|hash| ConcatenationPart::Literal(hash.into()))
+              }
+              _ => None,
+            },
+          );
 
         if let Some(chunk_id) = chunk.id() {
           static_urls
@@ -412,13 +450,31 @@ impl RuntimeModule for GetChunkFilenameRuntimeModule {
       }
     }
 
-    let source = runtime_template.render(&self.id, Some(serde_json::json!({
-      "_global": self.global,
+    let custom_global = if runtime_template.render_mode() == RuntimeGlobalsRenderMode::RspackExport
+    {
+      self
+        .rspack_export_global
+        .as_ref()
+        .map_or_else(|| self.global.clone(), |global| format!("var {global}"))
+    } else {
+      self.global.clone()
+    };
+
+    let source = runtime_template.render(self.id(), Some(serde_json::json!({
+      "_global": match self.source_type {
+        SourceType::JavaScript => runtime_template
+          .render_runtime_global_definition(&RuntimeGlobals::GET_CHUNK_SCRIPT_FILENAME),
+        SourceType::Css => {
+          runtime_template.render_runtime_global_definition(&RuntimeGlobals::GET_CHUNK_CSS_FILENAME)
+        }
+        _ => custom_global,
+      },
       "_static_urls": static_urls
                         .iter()
                         .map(|(filename, chunk_ids)| stringify_static_chunk_map(filename, chunk_ids))
                         .join("\n"),
-      "_dynamic_url": dynamic_url.unwrap_or_else(|| format!("\"\" + chunkId + \".{}\"", self.content_type))
+      "_has_static_urls": !static_urls.is_empty(),
+      "_dynamic_url": dynamic_url
     })))?;
 
     Ok(source)

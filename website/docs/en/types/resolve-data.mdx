@@ -4,16 +4,19 @@
 export type ResolveData = {
   contextInfo: {
     issuer: string;
+    issuerLayer?: string;
   };
   context: string;
   request: string;
+  attributes?: Record<string, string>;
   fileDependencies: string[];
   missingDependencies: string[];
   contextDependencies: string[];
   createData?: {
-    request?: string;
-    userRequest?: string;
-    resource?: string;
+    context?: string;
+    request: string;
+    userRequest: string;
+    resource: string;
   };
 };
 ```

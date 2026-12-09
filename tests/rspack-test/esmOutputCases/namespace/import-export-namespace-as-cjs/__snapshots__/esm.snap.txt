@@ -13,8 +13,6 @@ exports.foo = 123;
 },
 });
 // ./index.js
-const foo = __webpack_require__("./foo.js");
-var foo_namespace = /*#__PURE__*/__webpack_require__.t(foo, 2);
 
 
 
@@ -24,6 +22,9 @@ it("should export an imported CommonJS namespace", async () => {
 
   expect(mod.ns.foo).toBe(123);
 });
+
+const foo = __webpack_require__("./foo.js");
+var foo_namespace = /*#__PURE__*/__webpack_require__.t(foo, 2);
 
 export { foo_namespace as ns };
 
@@ -56,7 +57,7 @@ __webpack_require__.m = __webpack_modules__;
 
 // webpack/runtime/create_fake_namespace_object
 (() => {
-var getProto = Object.getPrototypeOf ? (obj) => (Object.getPrototypeOf(obj)) : (obj) => (obj.__proto__);
+var getProto = Object.getPrototypeOf;
 var leafPrototypes;
 // create a fake namespace object
 // mode & 1: value is a module id, require it
@@ -110,10 +111,7 @@ __webpack_require__.o = (obj, prop) => (Object.prototype.hasOwnProperty.call(obj
 (() => {
 // define __esModule on exports
 __webpack_require__.r = (exports) => {
-	if(typeof Symbol !== 'undefined' && Symbol.toStringTag) {
-		Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' });
-	}
-	Object.defineProperty(exports, '__esModule', { value: true });
+	Object.defineProperties(exports, { [Symbol.toStringTag]: { value: 'Module' }, __esModule: { value: true } });
 };
 })();
 

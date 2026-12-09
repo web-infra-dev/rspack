@@ -1,12 +1,11 @@
 use std::fmt::Write as _;
 
 use rspack_core::{
-  Chunk, ChunkLoading, ChunkUkey, Compilation, PathData, RuntimeCodeTemplate, RuntimeGlobals,
-  SourceType,
+  Chunk, ChunkLoading, ChunkLoadingType, ChunkUkey, Compilation, ConcatenationPart, PathData,
+  RuntimeCodeTemplate, RuntimeVariable, SourceType,
   chunk_graph_chunk::{ChunkId, ChunkIdSet},
   get_js_chunk_filename_template, get_undo_path,
 };
-use rspack_error::Result;
 use rspack_util::{
   fx_hash::{FxIndexMap, FxIndexSet},
   test::is_hot_test,
@@ -63,18 +62,40 @@ pub fn stringify_chunks(chunks: &ChunkIdSet, value: u8) -> String {
 }
 
 pub fn render_hmr_runtime_state_expression(
-  runtime_template: &RuntimeCodeTemplate<'_>,
+  runtime_template: &RuntimeCodeTemplate,
   key: &str,
 ) -> String {
-  let state_prefix = if runtime_template.uses_lexical_runtime_globals() {
-    RuntimeGlobals::HMR_RUNTIME_STATE_PREFIX
-      .property_name()
-      .expect("hmr runtime state prefix should have property name")
-      .to_string()
-  } else {
-    runtime_template.render_runtime_globals(&RuntimeGlobals::HMR_RUNTIME_STATE_PREFIX)
+  runtime_template.render_hmr_runtime_state_expression(key)
+}
+
+// renders the hmr state expression of whichever chunk loading runtime is
+// active for the chunk; falls back to jsonp for custom loaders (consumers
+// guard with typeof, so an absent state just reads as not loaded)
+pub fn render_chunk_loading_hmr_state_expression(
+  runtime_template: &RuntimeCodeTemplate,
+  chunk_ukey: &ChunkUkey,
+  compilation: &Compilation,
+) -> String {
+  let chunk_loading = compilation
+    .build_chunk_graph_artifact
+    .chunk_by_ukey
+    .get(chunk_ukey)
+    .and_then(|chunk| {
+      chunk.get_entry_options(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey)
+    })
+    .and_then(|options| options.chunk_loading.as_ref())
+    .unwrap_or(&compilation.options.output.chunk_loading);
+  let key = match chunk_loading {
+    ChunkLoading::Enable(ChunkLoadingType::Import) => "module",
+    ChunkLoading::Enable(ChunkLoadingType::ImportScripts) => "importScripts",
+    ChunkLoading::Enable(ChunkLoadingType::Require) => "require",
+    ChunkLoading::Enable(ChunkLoadingType::AsyncNode) => "readFileVm",
+    ChunkLoading::Enable(ChunkLoadingType::Jsonp) => "jsonp",
+    ChunkLoading::Enable(ChunkLoadingType::Custom(_)) => "custom",
+    // A Fallback value While Chunk loading disable, HMR throw Error in Browser.
+    ChunkLoading::Disable => "disable",
   };
-  format!("{state_prefix}_{key}")
+  render_hmr_runtime_state_expression(runtime_template, key)
 }
 
 pub fn chunk_has_css(chunk: &ChunkUkey, compilation: &Compilation) -> bool {
@@ -98,6 +119,7 @@ pub async fn get_output_dir(
     .get_path(
       &filename,
       PathData::default()
+        .chunk(chunk.ukey(), compilation)
         .chunk_id_optional(chunk.id().map(|id| id.as_str()))
         .chunk_hash_optional(chunk.rendered_hash(
           &compilation.chunk_hashes_artifact,
@@ -135,22 +157,11 @@ pub fn is_enabled_for_chunk(
   chunk_loading == expected
 }
 
-pub fn unquoted_stringify(chunk_id: Option<&ChunkId>, str: &str) -> String {
-  if let Some(chunk_id) = chunk_id
-    && str.len() >= 5
-    && str == chunk_id.as_str()
-  {
-    return "\" + chunkId + \"".to_string();
-  }
-  let result = rspack_util::json_stringify_str(str);
-  result[1..result.len() - 1].to_string()
-}
-
 pub fn stringify_dynamic_chunk_map<F>(
   f: F,
   chunks: &FxIndexSet<ChunkUkey>,
   chunk_map: &FxIndexMap<ChunkUkey, &Chunk>,
-) -> String
+) -> ConcatenationPart<'static>
 where
   F: Fn(&Chunk) -> Option<String>,
 {
@@ -165,25 +176,28 @@ where
       if value.as_str() == chunk_id.as_str() {
         use_id = true;
       } else {
-        entries.push((chunk_id, rspack_util::json_stringify_str(&value)));
+        entries.push((chunk_id, value));
       }
     }
   }
 
-  let content = match entries.as_mut_slice() {
+  let expression = match entries.as_mut_slice() {
     [] => "chunkId".to_string(),
     [(chunk_id, value)] => {
       if use_id {
         format!(
           "(chunkId === {} ? {} : chunkId)",
           rspack_util::json_stringify(*chunk_id),
-          value
+          rspack_util::json_stringify_str(value)
         )
       } else {
-        value.clone()
+        return ConcatenationPart::Literal(std::mem::take(value).into());
       }
     }
     entries => {
+      for (_, value) in entries.iter_mut() {
+        *value = rspack_util::json_stringify_str(value);
+      }
       let map = stringify_map(entries);
       if use_id {
         format!("({map}[chunkId] || chunkId)")
@@ -192,7 +206,7 @@ where
       }
     }
   };
-  format!("\" + {content} + \"")
+  ConcatenationPart::Expression(expression.into())
 }
 
 pub fn stringify_static_chunk_map(filename: &str, chunk_ids: &[&ChunkId]) -> String {
@@ -245,18 +259,24 @@ fn stringify_map<T: std::fmt::Display>(entries: &mut [(&ChunkId, T)]) -> String 
   result
 }
 
-pub fn generate_javascript_hmr_runtime(
-  key: &str,
+pub(super) fn javascript_hmr_runtime_data(
   method: &str,
   runtime_template: &RuntimeCodeTemplate,
-) -> Result<String> {
-  runtime_template.render(
-    key,
-    Some(serde_json::json!({
-      "_loading_method": method,
-      "_is_hot_test": is_hot_test(),
-    })),
-  )
+) -> serde_json::Value {
+  serde_json::json!({
+    "state": render_hmr_runtime_state_expression(runtime_template, method),
+    "loading_method": method,
+    "installed_chunks": format!("{method}InstalledChunks"),
+    "loaded_chunk_state": if matches!(method, "require" | "importScripts") { 1 } else { 0 },
+    "load_update_chunk": format!("{method}LoadUpdateChunk"),
+    "install_full_chunks": match method {
+      "jsonp" => "__rspack_jsonp(0, [fullChunkIds, {}])".to_string(),
+      "importScripts" => "importScriptsInstallChunk([fullChunkIds, {}])".to_string(),
+      "module" => format!("moduleInstallChunk({{ __rspack_esm_ids: fullChunkIds, {}: {{}} }})", runtime_template.render_runtime_variable(&RuntimeVariable::Modules)),
+      _ => format!("{method}InstallChunk({{ ids: fullChunkIds, modules: {{}} }})"),
+    },
+    "is_hot_test": is_hot_test(),
+  })
 }
 
 #[cfg(test)]

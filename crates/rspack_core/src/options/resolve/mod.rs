@@ -1,3 +1,4 @@
+mod alias_value_cacheable;
 mod clever_merge;
 mod value_type;
 
@@ -11,6 +12,7 @@ use rspack_paths::Utf8PathBuf;
 use rspack_regex::RspackRegex;
 use rspack_util::fx_hash::FxLinkedHashMap;
 
+use self::alias_value_cacheable::AsAliasValue;
 use crate::DependencyCategory;
 
 pub type AliasMap = rspack_resolver::AliasValue;
@@ -26,7 +28,7 @@ pub type AliasMap = rspack_resolver::AliasValue;
 pub enum Alias {
   OverwriteToNoAlias,
   MergeAlias(
-    #[cacheable(with=AsVec<AsTuple2<AsCacheable, AsVec<AsPreset>>>)] rspack_resolver::Alias,
+    #[cacheable(with=AsVec<AsTuple2<AsCacheable, AsVec<AsAliasValue>>>)] rspack_resolver::Alias,
   ),
 }
 
@@ -162,7 +164,7 @@ pub struct TsconfigOptions {
 impl From<TsconfigOptions> for rspack_resolver::TsconfigOptions {
   fn from(val: TsconfigOptions) -> Self {
     rspack_resolver::TsconfigOptions {
-      config_file: val.config_file.into(),
+      config_file: val.config_file,
       references: val.references.into(),
     }
   }
@@ -184,9 +186,7 @@ impl From<TsconfigReferences> for rspack_resolver::TsconfigReferences {
     match val {
       TsconfigReferences::Disabled => rspack_resolver::TsconfigReferences::Disabled,
       TsconfigReferences::Auto => rspack_resolver::TsconfigReferences::Auto,
-      TsconfigReferences::Paths(paths) => {
-        rspack_resolver::TsconfigReferences::Paths(paths.into_iter().map(Into::into).collect())
-      }
+      TsconfigReferences::Paths(paths) => rspack_resolver::TsconfigReferences::Paths(paths),
     }
   }
 }

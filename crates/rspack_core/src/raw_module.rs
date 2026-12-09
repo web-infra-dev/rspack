@@ -1,40 +1,28 @@
-use std::{borrow::Cow, hash::Hash};
+use std::{borrow::Cow, sync::Arc};
 
-use rspack_cacheable::{
-  cacheable, cacheable_dyn,
-  with::{AsOption, AsPreset},
-};
-use rspack_collections::{Identifiable, IdentifierMap, IdentifierSet};
+use rspack_cacheable::{cacheable, cacheable_dyn};
+use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_error::{Result, impl_empty_diagnosable_trait};
-use rspack_hash::{RspackHash, RspackHashDigest};
-use rspack_macros::impl_source_map_config;
-use rspack_sources::{BoxSource, OriginalSource, RawStringSource, SourceExt};
-use rspack_util::source_map::{ModuleSourceMapConfig, SourceMapKind};
+use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
+use rspack_sources::{OriginalSource, RawStringSource, SourceExt};
 
 use crate::{
-  BoxModule, BuildContext, BuildInfo, BuildMeta, BuildResult, CodeGenerationResult, Compilation,
-  ConnectionState, Context, DependenciesBlock, DependencyId, FactoryMeta, Module,
-  ModuleCodeGenerationContext, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, ModuleType,
-  RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, SourceType,
-  dependencies_block::AsyncDependenciesBlockIdentifier, impl_module_meta_info,
+  BoxModule, BuildContext, CodeGenerationResultBuilder, Compilation, ConnectionState, Context,
+  FactoryMetaStore, Module, ModuleBuildResultState, ModuleCodeGenerationContext, ModuleGraph,
+  ModuleGraphCacheArtifact, ModuleIdentifier, ModuleType, NeedBuildContext, RuntimeGlobals,
+  RuntimeSpec, SideEffectsStateArtifact, SourceType, impl_module_state,
   module_declared_side_effect_free, module_update_hash,
 };
 
-#[impl_source_map_config]
 #[cacheable]
 #[derive(Debug)]
 pub struct RawModule {
-  blocks: Vec<AsyncDependenciesBlockIdentifier>,
-  dependencies: Vec<DependencyId>,
   source_str: String,
-  #[cacheable(with=AsOption<AsPreset>)]
-  source: Option<BoxSource>,
   identifier: ModuleIdentifier,
   readable_identifier: String,
   runtime_requirements: RuntimeGlobals,
-  factory_meta: Option<FactoryMeta>,
-  build_info: BuildInfo,
-  build_meta: BuildMeta,
+  factory_meta: FactoryMetaStore,
+  build_result: ModuleBuildResultState,
 }
 
 static RAW_MODULE_SOURCE_TYPES: &[SourceType] = &[SourceType::JavaScript];
@@ -46,58 +34,27 @@ impl RawModule {
     readable_identifier: String,
     runtime_requirements: RuntimeGlobals,
   ) -> Self {
+    let mut build_result = ModuleBuildResultState::default();
+    build_result.get_mut().build_info_mut().strict = true;
     Self {
-      blocks: Default::default(),
-      dependencies: Default::default(),
       source_str,
-      source: None,
       identifier,
       readable_identifier,
       runtime_requirements,
-      factory_meta: None,
-      build_info: BuildInfo {
-        cacheable: true,
-        strict: true,
-        ..Default::default()
-      },
-      build_meta: Default::default(),
-      source_map_kind: SourceMapKind::empty(),
+      factory_meta: Default::default(),
+      build_result,
     }
-  }
-}
-
-impl Identifiable for RawModule {
-  fn identifier(&self) -> ModuleIdentifier {
-    self.identifier
-  }
-}
-
-impl DependenciesBlock for RawModule {
-  fn add_block_id(&mut self, block: AsyncDependenciesBlockIdentifier) {
-    self.blocks.push(block)
-  }
-
-  fn get_blocks(&self) -> &[AsyncDependenciesBlockIdentifier] {
-    &self.blocks
-  }
-
-  fn add_dependency_id(&mut self, dependency: DependencyId) {
-    self.dependencies.push(dependency)
-  }
-
-  fn remove_dependency_id(&mut self, dependency: DependencyId) {
-    self.dependencies.retain(|d| d != &dependency)
-  }
-
-  fn get_dependencies(&self) -> &[DependencyId] {
-    &self.dependencies
   }
 }
 
 #[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for RawModule {
-  impl_module_meta_info!();
+  impl_module_state!();
+
+  fn identifier(&self) -> ModuleIdentifier {
+    self.identifier
+  }
 
   fn module_type(&self) -> &ModuleType {
     &ModuleType::JsAuto
@@ -107,15 +64,11 @@ impl Module for RawModule {
     RAW_MODULE_SOURCE_TYPES
   }
 
-  fn source(&self) -> Option<&BoxSource> {
-    self.source.as_ref()
-  }
-
   fn readable_identifier(&self, _context: &Context) -> Cow<'_, str> {
     Cow::Borrowed(&self.readable_identifier)
   }
 
-  fn size(&self, _source_type: Option<&SourceType>, _compilation: Option<&Compilation>) -> f64 {
+  fn size(&self, _source_type: Option<&SourceType>) -> f64 {
     f64::max(1.0, self.source_str.len() as f64)
   }
 
@@ -123,13 +76,13 @@ impl Module for RawModule {
   async fn code_generation(
     &self,
     code_generation_context: &mut ModuleCodeGenerationContext,
-  ) -> Result<CodeGenerationResult> {
-    let mut cgr = CodeGenerationResult::default();
+  ) -> Result<CodeGenerationResultBuilder> {
+    let mut cgr = CodeGenerationResultBuilder::default();
     code_generation_context
       .runtime_template
       .runtime_requirements_mut()
       .insert(self.runtime_requirements);
-    if self.get_source_map_kind().enabled() {
+    if self.build_result.get().source_map_kind.enabled() {
       cgr.add(
         SourceType::JavaScript,
         OriginalSource::new(self.source_str.clone(), self.identifier.to_string()).boxed(),
@@ -148,7 +101,7 @@ impl Module for RawModule {
     compilation: &Compilation,
     runtime: Option<&RuntimeSpec>,
   ) -> Result<RspackHashDigest> {
-    let mut hasher = RspackHash::from(&compilation.options.output);
+    let mut hasher = RspackHasher::from(&compilation.options.output);
     self.source_str.hash(&mut hasher);
     module_update_hash(self, &mut hasher, compilation, runtime);
     Ok(hasher.digest(&compilation.options.output.hash_digest))
@@ -168,17 +121,16 @@ impl Module for RawModule {
     ConnectionState::Active(true)
   }
 
+  async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {
+    Ok(context.force_build || !context.build_result.build_info().cacheable)
+  }
+
   async fn build(
     self: Box<Self>,
-    _build_context: BuildContext,
+    _build_context: Arc<BuildContext>,
     _compilation: Option<&Compilation>,
-  ) -> Result<BuildResult> {
-    Ok(BuildResult {
-      module: BoxModule::new(self),
-      dependencies: vec![],
-      blocks: vec![],
-      optimization_bailouts: vec![],
-    })
+  ) -> Result<BoxModule> {
+    Ok(BoxModule::new(self))
   }
 }
 

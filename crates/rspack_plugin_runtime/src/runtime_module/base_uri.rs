@@ -1,8 +1,6 @@
-use std::borrow::Cow;
-
 use rspack_core::{
   Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext, RuntimeTemplate,
-  impl_runtime_module,
+  impl_runtime_module, runtime_module_template,
 };
 
 #[impl_runtime_module]
@@ -17,23 +15,29 @@ impl BaseUriRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for BaseUriRuntimeModule {
+  fn runtime_module_variables() -> &'static [&'static str] {
+    &[]
+  }
+
   fn runtime_requirements(
     &self,
     _compilation: &Compilation,
   ) -> rspack_core::RuntimeModuleRuntimeRequirements {
     rspack_core::RuntimeModuleRuntimeRequirements {
-      write: { RuntimeGlobals::BASE_URI },
+      define: { RuntimeGlobals::BASE_URI },
       ..Default::default()
     }
   }
+
+  runtime_module_template!("runtime/base_uri.ejs");
 
   async fn generate(
     &self,
     context: &RuntimeModuleGenerateContext<'_>,
   ) -> rspack_error::Result<String> {
     let compilation = context.compilation;
-    let base_uri = self
-      .chunk
+    let base_uri_literal = self
+      .chunk()
       .and_then(|ukey| {
         compilation
           .build_chunk_graph_artifact
@@ -43,17 +47,11 @@ impl RuntimeModule for BaseUriRuntimeModule {
       .and_then(|chunk| {
         chunk.get_entry_options(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey)
       })
-      .and_then(|options| options.base_uri.as_ref())
-      .map_or_else(
-        || Cow::Borrowed("undefined"),
-        |base_uri| Cow::Owned(rspack_util::json_stringify_str(base_uri)),
-      );
-    Ok(format!(
-      "{} = {};\n",
-      context
-        .runtime_template
-        .render_runtime_globals(&RuntimeGlobals::BASE_URI),
-      base_uri.as_ref()
-    ))
+      .and_then(|options| options.base_uri.as_deref())
+      .map(rspack_util::json_stringify_str);
+    context.runtime_template.render(
+      self.id(),
+      Some(serde_json::json!({ "_base_uri_literal": base_uri_literal })),
+    )
   }
 }

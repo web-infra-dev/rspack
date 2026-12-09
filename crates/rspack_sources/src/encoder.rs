@@ -11,11 +11,8 @@ pub fn encode_vlq(out: &mut Vec<u8>, a: u32, b: u32) {
     return;
   }
 
-  let mut num = if a >= b {
-    (a - b) << 1
-  } else {
-    ((b - a) << 1) + 1
-  };
+  // A delta between two u32 columns needs one more bit for its sign.
+  let mut num = (u64::from(a.abs_diff(b)) << 1) | u64::from(a < b);
 
   if num < 0b100000 {
     out.push(B64_CHARS[num as usize]);
@@ -51,10 +48,12 @@ impl MappingsEncoder {
 
   #[inline]
   pub fn drain(&mut self) -> String {
-    match self {
+    let mut mappings = match self {
       MappingsEncoder::Full(enc) => enc.drain(),
       MappingsEncoder::LinesOnly(enc) => enc.drain(),
-    }
+    };
+    mappings.shrink_to_fit();
+    mappings
   }
 }
 
@@ -111,6 +110,11 @@ impl FullMappingsEncoder {
         // avoid repeating the same original mapping
         return;
       }
+      if mapping.original.is_none() && mapping.generated_column == self.current_column {
+        // avoid shadowing the active mapping with a generated-only mapping
+        // at the same position, consumers would resolve it to nothing
+        return;
+      }
     } else {
       // No mapping is active
       if mapping.original.is_none() {
@@ -119,6 +123,12 @@ impl FullMappingsEncoder {
       }
     }
 
+    self.encode_segment(mapping);
+  }
+
+  /// Write a segment verbatim after the caller has resolved mapping boundaries.
+  #[inline(always)]
+  pub(crate) fn encode_segment(&mut self, mapping: &Mapping) {
     if self.current_line < mapping.generated_line {
       let count = (mapping.generated_line - self.current_line) as usize;
       self.mappings.extend(std::iter::repeat_n(b';', count));
@@ -183,7 +193,7 @@ impl FullMappingsEncoder {
 
   #[allow(unsafe_code)]
   #[inline]
-  fn drain(&mut self) -> String {
+  pub(crate) fn drain(&mut self) -> String {
     unsafe {
       // SAFETY: The `mappings` field in the source map consists solely of ASCII characters.
       String::from_utf8_unchecked(std::mem::take(&mut self.mappings))

@@ -15,7 +15,7 @@ runs:
   steps:
     - name: Cache to github
       if: ${{ runner.environment == 'github-hosted' }}
-      uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         prefix-key: 'RCache-G-6'
         shared-key: ${{ inputs.key }}
@@ -23,13 +23,135 @@ runs:
         cache-workspace-crates: 'true'
         cache-all-crates: 'true'
 
-    - name: Cache to local
-      uses: rstackjs/rust-cache@294670d9b2e7123011ba691897c24a5ee48cb816 # v0.0.3
+    - name: Set Cargo registry cache paths and weekly prefix
       if: ${{ runner.environment == 'self-hosted' }}
+      shell: bash
+      env:
+        CACHE_TASK: ${{ inputs.key }}
+      run: |
+        cargo_home=${CARGO_HOME:-~/.cargo}
+        if [[ "$RUNNER_OS" == "Windows" ]]; then
+          cargo_home=$(cygpath -am "${CARGO_HOME:-$USERPROFILE/.cargo}")
+        elif [[ "$cargo_home" != /* ]]; then
+          cargo_home="$PWD/$cargo_home"
+        fi
+        # The cache action reads its path again in the post-job step.
+        echo "RSPACK_CARGO_REGISTRY_CACHE_PATH=$cargo_home/registry" >> "$GITHUB_ENV"
+        # Matrix task keys can contain JSON runner labels, including commas.
+        task_key=$CACHE_TASK
+        if [[ ! $task_key =~ ^[a-zA-Z0-9._-]{1,128}$ ]]; then
+          task_key="@$(printf '%s' "$task_key" | git hash-object --stdin)"
+        fi
+        echo "RSPACK_CARGO_REGISTRY_CACHE_PREFIX=cargo-registry-v3-${RUNNER_OS}-$(date -u +%G-W%V)-${task_key}/" >> "$GITHUB_ENV"
+
+    - name: Cache Cargo registry
+      if: ${{ runner.environment == 'self-hosted' && inputs.save-if == 'true' && !github.event.pull_request.head.repo.fork }}
+      uses: lynx-infra/cache@3c8b52290f86bc0144a2ea7d695c8d63f4962791 # refresh-action-archive
       with:
-        prefix-key: 'RCache-L-9'
-        shared-key: ${{ inputs.key }}
-        save-if: ${{ inputs.save-if }}
-        fullmatch-only: 'true'
-        cache-workspace-crates: 'true'
-        cache-all-crates: 'true'
+        path: |
+          ${{ env.RSPACK_CARGO_REGISTRY_CACHE_PATH }}/index
+          ${{ env.RSPACK_CARGO_REGISTRY_CACHE_PATH }}/cache
+        key: ${{ env.RSPACK_CARGO_REGISTRY_CACHE_PREFIX }}${{ hashFiles('Cargo.lock') }}
+        restore-keys: ${{ env.RSPACK_CARGO_REGISTRY_CACHE_PREFIX }}
+
+    - name: Restore Cargo registry (read-only)
+      if: ${{ runner.environment == 'self-hosted' && (inputs.save-if != 'true' || github.event.pull_request.head.repo.fork) }}
+      uses: ./.github/actions/cache/restore
+      with:
+        path: |
+          ${{ env.RSPACK_CARGO_REGISTRY_CACHE_PATH }}/index
+          ${{ env.RSPACK_CARGO_REGISTRY_CACHE_PATH }}/cache
+        key: ${{ env.RSPACK_CARGO_REGISTRY_CACHE_PREFIX }}${{ hashFiles('Cargo.lock') }}
+        restore-keys: ${{ env.RSPACK_CARGO_REGISTRY_CACHE_PREFIX }}
+
+    - name: Setup sccache env
+      if: ${{ runner.environment == 'self-hosted' }}
+      shell: bash
+      run: |
+        echo "SCCACHE_S3_KEY_PREFIX=caches/${{ github.repository }}-sccache-V-1/${{ runner.os }}" >> "$GITHUB_ENV"
+
+        # Force vergen's output to be idempotent to improve cache hit rate
+        echo "VERGEN_IDEMPOTENT=1" >> "$GITHUB_ENV"
+
+        if [[ "${{ runner.os }}" == "Windows" ]]; then
+          # Windows: keep proc-macro DLLs and rmeta (single-thread frontend)
+          # reproducible cross-pod
+          echo "LINK=-Brepro" >> "$GITHUB_ENV"
+          sed -i 's/-Zthreads=8/-Zthreads=1/' .cargo/config.toml
+        else
+          # On Windows RUSTC_WRAPPER points to the read-after-link shim
+          # installed below; only other platforms use sccache directly.
+          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+        fi
+
+    - name: Setup sccache
+      if: ${{ runner.environment == 'self-hosted' && runner.os != 'Windows' }}
+      uses: rstackjs/sccache-action@8ece41fd13fd5d944a38144ac9eb98a7455fe438 # v0.1.0
+      with:
+        # Keep the cache stats out of the run summary and the annotations panel.
+        disable_annotations: 'true'
+
+    # Since sccache 0.17.0 (mozilla/sccache#2782), Cargo's `@response-file`
+    # arguments are expanded before spawning rustc. On Windows the expanded
+    # command line can exceed CreateProcessW's 32,767-character limit and fail
+    # with `os error 206` (mozilla/sccache#2787). The `\\?\` verbatim prefix
+    # only lifts the MAX_PATH limit, not the command line limit, so it cannot
+    # fix this. Pin Windows to 0.16.0, the last release that passes the
+    # response file through unchanged, until a release containing
+    # mozilla/sccache#3026 (response-file respawn) is available.
+    - name: Setup sccache (Windows)
+      if: ${{ runner.environment == 'self-hosted' && runner.os == 'Windows' }}
+      uses: rstackjs/sccache-action@8ece41fd13fd5d944a38144ac9eb98a7455fe438 # v0.1.0
+      with:
+        version: v0.16.0
+
+    # Workaround for a Windows race in which a freshly linked proc-macro DLL is
+    # memory-mapped with zeroed pages when sccache's hashing read overlaps its
+    # first load by rustc. It surfaces flakily as `LoadLibraryExW failed
+    # (os error 998)`, `error[E0463]: can't find crate` for a just-built
+    # proc-macro, or rustc ICEs in proc_macro::bridge. See:
+    # https://crates.io/crates/read-after-link and rust-lang/rust#107595.
+    # The wrapper reads each newly linked proc-macro/dylib once before cargo
+    # can load it, and delegates the actual compile to sccache.
+    - name: Setup read-after-link wrapper (Windows)
+      if: ${{ runner.environment == 'self-hosted' && runner.os == 'Windows' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        # Persisted in CARGO_HOME on the self-hosted runner; install is a no-op
+        # when the pinned version is already present.
+        if ! command -v read-after-link >/dev/null 2>&1; then
+          cargo install --locked --version 0.1.0 read-after-link
+        fi
+
+        # The `cc` crate forwards RUSTC_WRAPPER to C/C++ compiles only when the
+        # wrapper's file name is sccache/cachepot/buildcache/kache (it compares
+        # the file name alone, ignoring case and extension, so sccache.exe
+        # counts). Install a copy of the read-after-link binary renamed to
+        # `sccache.exe` in a dedicated directory and point RUSTC_WRAPPER at it,
+        # so cc routes the mimalloc/lz4 C builds through the same shim. The
+        # shim passes C/C++ compiles straight to the real sccache unchanged
+        # (they link no Rust library, so it performs no read-after-link read),
+        # while retaining the proc-macro read-after-link behavior for rustc.
+        # See the "Keeping C and C++ on sccache" section of the read-after-link
+        # crate docs. SCCACHE_PATH is exported by the sccache action; normalize
+        # both paths to native Windows form for the wrapper's child process.
+        cargo_home_bin="$(dirname "$(command -v read-after-link)")"
+        shim_dir="${CARGO_HOME:-$HOME/.cargo}/read-after-link-shim"
+        mkdir -p "$shim_dir"
+        cp -f "$cargo_home_bin/read-after-link.exe" "$shim_dir/sccache.exe"
+
+        wrapper_path="$(cygpath -w "$shim_dir/sccache.exe")"
+        real_sccache="$(cygpath -w "${SCCACHE_PATH:-sccache}")"
+
+        echo "RUSTC_WRAPPER=$wrapper_path" >> "$GITHUB_ENV"
+        echo "READ_AFTER_LINK_WRAPPER=$real_sccache" >> "$GITHUB_ENV"
+        echo "Configured RUSTC_WRAPPER=$wrapper_path"
+        echo "Configured READ_AFTER_LINK_WRAPPER=$real_sccache"
+
+    - name: Reset sccache server
+      if: ${{ runner.environment == 'self-hosted' }}
+      shell: bash
+      run: |
+        "${SCCACHE_PATH:-sccache}" --stop-server || true

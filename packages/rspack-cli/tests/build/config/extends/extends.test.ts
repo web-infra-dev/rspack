@@ -50,14 +50,14 @@ describe('rspack extends feature', () => {
   describe('multiple extends', () => {
     const cwd = resolve(__dirname, './multiple');
 
-    it('should extend from multiple configs', async () => {
+    it('should extend from multiple configs that share a base config', async () => {
       const { exitCode, stderr, stdout } = await run(cwd, []);
 
       expect(stderr).toBeFalsy();
       expect(stdout).toBeTruthy();
       expect(exitCode).toBe(0);
 
-      // Check if the output file has the correct name (from base config)
+      // The filename comes from the shared base config.
       const outputContent = await readFile(
         resolve(cwd, './dist/base.bundle.js'),
         {
@@ -226,46 +226,25 @@ describe('rspack extends feature', () => {
   describe('recursive extends', () => {
     const cwd = resolve(__dirname, './recursive-extends');
 
-    it('should throw an error on recursive extends', async () => {
+    it('should report a config that extends itself', async () => {
       const { exitCode, stderr } = await run(cwd, []);
 
       expect(exitCode).not.toBe(0);
-      expect(stderr).toBeTruthy();
+      expect(stderr).toContain(
+        'Circular extends chain: rspack.config.mts -> rspack.config.mts',
+      );
     });
 
-    it('should throw an error on recursive extends #2', async () => {
+    it('should report the files in an indirect cycle', async () => {
       const { exitCode, stderr } = await run(cwd, [
         '--config',
-        'other.config.js',
+        'other.config.mts',
       ]);
 
       expect(exitCode).not.toBe(0);
-      expect(stderr).toBeTruthy();
-    });
-  });
-
-  describe('backward compatibility', () => {
-    // Use an existing test directory that doesn't use the extends feature
-    const cwd = resolve(__dirname, '../../basic');
-
-    it('should not break existing functionality', async () => {
-      const { exitCode, stderr, stdout } = await run(cwd, [
-        '--config',
-        './entry.config.js',
-      ]);
-
-      expect(stderr).toBeFalsy();
-      expect(stdout).toBeTruthy();
-      expect(exitCode).toBe(0);
-
-      // Check if the output file is generated correctly
-      const outputExists = await readFile(resolve(cwd, './dist/main.js'), {
-        encoding: 'utf-8',
-      })
-        .then(() => true)
-        .catch(() => false);
-
-      expect(outputExists).toBe(true);
+      expect(stderr).toContain(
+        'Circular extends chain: other.config.mts -> middle.config.json -> other.config.mts',
+      );
     });
   });
 
@@ -275,7 +254,7 @@ describe('rspack extends feature', () => {
     it('should throw an error when extended config file is not found', async () => {
       const { exitCode, stderr } = await run(cwd, [
         '-c',
-        './error/not-found.config.js',
+        './error/not-found.config.mts',
       ]);
 
       expect(exitCode).not.toBe(0);

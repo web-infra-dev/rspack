@@ -1,6 +1,6 @@
 use rspack_core::{
   Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext, RuntimeTemplate,
-  impl_runtime_module,
+  impl_runtime_module, runtime_module_template,
 };
 
 #[impl_runtime_module]
@@ -15,25 +15,26 @@ impl AmdDefineRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for AmdDefineRuntimeModule {
+  fn runtime_module_variables() -> &'static [&'static str] {
+    &[]
+  }
+
   fn runtime_requirements(
     &self,
     _compilation: &Compilation,
   ) -> rspack_core::RuntimeModuleRuntimeRequirements {
     rspack_core::RuntimeModuleRuntimeRequirements {
-      write: { RuntimeGlobals::AMD_DEFINE },
+      define: { RuntimeGlobals::AMD_DEFINE },
       ..Default::default()
     }
   }
+
+  runtime_module_template!("runtime/amd_define.ejs");
 
   async fn generate(
     &self,
     context: &RuntimeModuleGenerateContext<'_>,
   ) -> rspack_error::Result<String> {
-    Ok(format!(
-      "{} = function () {{ throw new Error('define cannot be used indirect'); }}",
-      context
-        .runtime_template
-        .render_runtime_globals(&RuntimeGlobals::AMD_DEFINE),
-    ))
+    context.runtime_template.render(self.id(), None)
   }
 }

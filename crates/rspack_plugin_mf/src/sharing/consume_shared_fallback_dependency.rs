@@ -1,23 +1,23 @@
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   AsContextDependency, AsDependencyCodeGeneration, Dependency, DependencyCategory, DependencyId,
-  DependencyType, FactorizeInfo, ModuleDependency,
+  DependencyType, ModuleDependency, ModuleLayer,
 };
 
 #[cacheable]
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct ConsumeSharedFallbackDependency {
   id: DependencyId,
   request: String,
-  factorize_info: FactorizeInfo,
+  layer: Option<ModuleLayer>,
 }
 
 impl ConsumeSharedFallbackDependency {
-  pub fn new(request: String) -> Self {
+  pub fn new(request: String, layer: Option<ModuleLayer>) -> Self {
     Self {
       id: DependencyId::new(),
       request,
-      factorize_info: Default::default(),
+      layer,
     }
   }
 }
@@ -36,6 +36,10 @@ impl Dependency for ConsumeSharedFallbackDependency {
     &DependencyCategory::Esm
   }
 
+  fn get_layer(&self) -> Option<&ModuleLayer> {
+    self.layer.as_ref()
+  }
+
   fn could_affect_referencing_module(&self) -> rspack_core::AffectType {
     rspack_core::AffectType::True
   }
@@ -45,14 +49,6 @@ impl Dependency for ConsumeSharedFallbackDependency {
 impl ModuleDependency for ConsumeSharedFallbackDependency {
   fn request(&self) -> &str {
     &self.request
-  }
-
-  fn factorize_info(&self) -> &FactorizeInfo {
-    &self.factorize_info
-  }
-
-  fn factorize_info_mut(&mut self) -> &mut FactorizeInfo {
-    &mut self.factorize_info
   }
 }
 
