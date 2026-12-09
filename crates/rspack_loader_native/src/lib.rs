@@ -53,7 +53,7 @@ async fn this_compilation(
   self.registry.start_compilation(compilation.compiler_id())
 }
 
-#[plugin_hook(NormalModuleFactoryResolveLoader for NativeLoaderPlugin)]
+#[plugin_hook(NormalModuleFactoryResolveLoader for NativeLoaderPlugin,tracing=false)]
 async fn resolve_loader(
   &self,
   context: &Context,

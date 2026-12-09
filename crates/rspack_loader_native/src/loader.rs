@@ -1,6 +1,5 @@
 use std::{
   borrow::Cow,
-  collections::HashMap,
   io::Read,
   sync::{Arc, LazyLock, OnceLock, Weak},
 };
@@ -15,8 +14,8 @@ use rspack_core::{
 use rspack_error::{Error, Result, error};
 use rspack_hash::RspackHasher;
 use rspack_native_loader_sdk::{Bytes, Input};
-use rspack_paths::{InternedPath, Utf8PathBuf};
-use rspack_util::identifier::split_at_query_mark;
+use rspack_paths::{InternedPath, InternedPathMap, Utf8PathBuf};
+use rspack_util::{fx_hash::FxHashMap, identifier::split_at_query_mark};
 use sha2::{Digest, Sha256};
 
 use super::host::{Image, Instance};
@@ -31,19 +30,19 @@ struct ResolvedImage {
 struct Loaded {
   fingerprint: String,
   image: Arc<Image>,
-  instances: HashMap<String, Arc<Instance>>,
+  instances: FxHashMap<String, Arc<Instance>>,
 }
 
 // Restored NormalModules carry a serializable descriptor. Reattach it to its current
 // compiler, whose plugin owns the registry and its dynamic libraries.
-static REGISTRIES: LazyLock<Mutex<HashMap<CompilerId, Weak<Registry>>>> =
+static REGISTRIES: LazyLock<Mutex<FxHashMap<CompilerId, Weak<Registry>>>> =
   LazyLock::new(Default::default);
 
 #[derive(Default)]
 pub(super) struct Registry {
   compiler: OnceLock<CompilerId>,
-  resolutions: RwLock<HashMap<Context, HashMap<String, ResolvedImage>>>,
-  libraries: Mutex<HashMap<InternedPath, Loaded>>,
+  resolutions: RwLock<FxHashMap<Context, FxHashMap<String, ResolvedImage>>>,
+  libraries: Mutex<InternedPathMap<Loaded>>,
 }
 impl std::fmt::Debug for Registry {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -100,7 +99,7 @@ impl Registry {
         entry.insert(Loaded {
           fingerprint,
           image,
-          instances: HashMap::new(),
+          instances: FxHashMap::default(),
         })
       }
     };
