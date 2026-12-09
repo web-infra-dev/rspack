@@ -546,20 +546,19 @@ impl SourceMapDevToolPlugin {
       let new_mapped_assets = self
         .map_assets(compilation, file_to_chunk, output_path, vanilla_assets)
         .await?;
+      cache.store(new_mapped_assets.iter().map(|mapped_asset| {
+        (
+          mapped_asset.asset.0.as_ref(),
+          &mapped_asset.asset.1,
+          mapped_asset.asset_append.as_slice(),
+          mapped_asset
+            .source_map
+            .as_ref()
+            .map(|(filename, asset)| (filename.as_str(), asset)),
+        )
+      }));
       mapped_assets.extend(new_mapped_assets);
     }
-
-    cache.store(mapped_assets.iter().map(|mapped_asset| {
-      (
-        mapped_asset.asset.0.as_ref(),
-        &mapped_asset.asset.1,
-        mapped_asset.asset_append.as_slice(),
-        mapped_asset
-          .source_map
-          .as_ref()
-          .map(|(filename, asset)| (filename.as_str(), asset)),
-      )
-    }));
 
     Ok(mapped_assets)
   }
