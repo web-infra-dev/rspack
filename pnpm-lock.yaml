@@ -260,8 +260,8 @@ catalogs:
       specifier: 2.2.11
       version: 2.2.11
     '@rstackjs/doc-ui':
-      specifier: 1.14.12
-      version: 1.14.12
+      specifier: 1.15.0
+      version: 1.15.0
     '@rstackjs/load-config':
       specifier: ^1.0.2
       version: 1.0.2
@@ -1461,7 +1461,7 @@ importers:
     dependencies:
       '@rstackjs/doc-ui':
         specifier: 'catalog:'
-        version: 1.14.12(@rspress/core@2.1.6)
+        version: 1.15.0(@rspress/core@2.1.6)
       markdown-to-jsx:
         specifier: 'catalog:'
         version: 9.11.0(react@19.3.1)(vue@3.5.47)
@@ -3601,8 +3601,8 @@ packages:
     resolution: {integrity: sha512-8HpHnU9k+kjQVoxNAtLJE4RLcrIZwkz7skViD41CQNfojoUfY/qEUu0BkVYZEWBu1Lnor1LurqO8JaWiknxaRg==}
     engines: {node: ^20.19.0 || >=22.12.0}
 
-  '@rstackjs/doc-ui@1.14.12':
-    resolution: {integrity: sha512-P7Ys2e5wm5b+na7T16THgMfSWKy+G5s7y/QwLr7gOKefFenkJgPDOu4BG0XTcfLu2sy9ZkMG82vaoR4i/qcHuQ==}
+  '@rstackjs/doc-ui@1.15.0':
+    resolution: {integrity: sha512-TKHnNcgA0BJ/APiDLdd9+hlq8Hgd2y/ovrJYyx41DdLW7XQNPPvN9VDH53kgFaHq5o81EiUAVj4JV+ELbKPGtQ==}
     peerDependencies:
       '@rspress/core': '>=2.0.0'
     peerDependenciesMeta:
@@ -9962,7 +9962,7 @@ snapshots:
 
   '@rstackjs/create-toolkit@2.2.11': {}
 
-  '@rstackjs/doc-ui@1.14.12(@rspress/core@2.1.6)':
+  '@rstackjs/doc-ui@1.15.0(@rspress/core@2.1.6)':
     optionalDependencies:
       '@rspress/core': 2.1.6(@module-federation/runtime-tools@2.9.7)(@rspack/core@2.3.6)(core-js@3.51.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)
 
