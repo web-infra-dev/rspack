@@ -7,10 +7,15 @@ pub struct SourceMapKind(u8);
 
 bitflags! {
     impl SourceMapKind: u8 {
+      /// Enable module source maps and request mappings to the original source from loaders.
       const SourceMap = 1 << 0;
+      /// Enable module source maps without requesting source maps from JavaScript loaders.
       const SimpleSourceMap = 1 << 1;
+      /// Emit line-level mappings without column information.
       const Cheap = 1 << 2;
+      /// Omit original source text from the map's `sourcesContent`.
       const NoSources = 1 << 3;
+      /// Allow CSS embedded in JavaScript to include its source map as a data URL.
       const Inline = 1 << 4;
   }
 }

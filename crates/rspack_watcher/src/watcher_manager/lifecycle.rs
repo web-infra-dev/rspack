@@ -10,11 +10,16 @@ use crate::{
 };
 
 impl WatcherManager {
-  pub(crate) fn remove_file_subscription(&self, path: &InternedPath, kind: WatcherSubKind) {
-    if let Some(dir) = DirectoryWatcher::owner(path)
+  pub(crate) fn remove_file_subscription(
+    &self,
+    target: &InternedPath,
+    kind: WatcherSubKind,
+    logical_path: &InternedPath,
+  ) {
+    if let Some(dir) = DirectoryWatcher::owner(target)
       && let Some(mut dw) = self.directories.get_mut(&dir)
     {
-      dw.remove_subscription(path, kind, path);
+      dw.remove_subscription(target, kind, logical_path);
     }
   }
 
@@ -22,7 +27,7 @@ impl WatcherManager {
     let Some(dir) = DirectoryWatcher::owner(path) else {
       return;
     };
-    let below_context = removed_kind == WatcherSubKind::File
+    let below_context = removed_kind.is_file_level()
       && path.ancestors().skip(1).any(|ancestor| {
         self
           .directories
@@ -31,7 +36,7 @@ impl WatcherManager {
       });
     let mut detach_parent = false;
     self.mutate_and_prune(&dir, &mut |dw| {
-      if removed_kind == WatcherSubKind::File
+      if removed_kind.is_file_level()
         && !dw.has_file_sub(path)
         && dw.has_missing_sub(path)
         && !below_context
@@ -47,15 +52,20 @@ impl WatcherManager {
     }
   }
 
-  pub(crate) fn attach_directory(&self, dir: &InternedPath, start_time: u64) -> DirAttachOutcome {
-    let norm = normalize_dir_path(dir);
+  pub(crate) fn attach_directory(
+    &self,
+    target_dir: &InternedPath,
+    logical_dir: &InternedPath,
+    start_time: u64,
+  ) -> DirAttachOutcome {
+    let norm = normalize_dir_path(target_dir);
     let os_path = os_dir_path(&norm);
     let (is_dir, is_symlink, dir_mtime) = probe_directory(&os_path);
-    let parent_has_missing = self.parent_has_missing_sub(&norm);
+    let parent_has_missing = self.parent_has_missing_sub_for_logical(&norm, logical_dir);
 
     let (needs_initial_scan, events, nested_subdirs) = {
       let mut dw = self.watcher_mut(&norm);
-      dw.add_subscription(&norm, WatcherSubKind::Directory, dir, start_time);
+      dw.add_subscription(&norm, WatcherSubKind::Directory, logical_dir, start_time);
       let turned_nested = dw.set_nested_watching(true);
       if dw.initial_scan || is_dir {
         dw.exists_on_disk = is_dir;
@@ -162,10 +172,14 @@ impl WatcherManager {
     attached
   }
 
-  pub(crate) fn remove_directory_subscription(&self, dir: &InternedPath) {
-    let norm = normalize_dir_path(dir);
+  pub(crate) fn remove_directory_subscription(
+    &self,
+    target_dir: &InternedPath,
+    logical_dir: &InternedPath,
+  ) {
+    let norm = normalize_dir_path(target_dir);
     if let Some(mut dw) = self.directories.get_mut(&norm) {
-      dw.remove_subscription(&norm, WatcherSubKind::Directory, dir);
+      dw.remove_subscription(&norm, WatcherSubKind::Directory, logical_dir);
     }
   }
 
@@ -185,7 +199,7 @@ impl WatcherManager {
         return false;
       }
       let os_path = os_dir_path(&current);
-      let Ok(meta) = std::fs::symlink_metadata(&os_path) else {
+      let Ok(meta) = std::fs::symlink_metadata(&*os_path) else {
         return false;
       };
       let is_dir = if meta.file_type().is_symlink() {
@@ -254,7 +268,7 @@ impl WatcherManager {
       if self.demote_to_ancestor(&norm, has_parent_context).await {
         return None;
       }
-      if std::fs::symlink_metadata(os_dir_path(&norm)).is_err() {
+      if std::fs::symlink_metadata(os_dir_path(&norm).as_ref()).is_err() {
         self.handle_directory_removed(&norm);
         return None;
       }
@@ -453,21 +467,22 @@ impl WatcherManager {
 
   pub(crate) fn attach_file(
     &self,
-    path: &InternedPath,
+    target: &InternedPath,
     kind: WatcherSubKind,
+    logical_path: &InternedPath,
     start_time: u64,
   ) -> Option<FileAttachOutcome> {
-    let dir = DirectoryWatcher::owner(path)?;
+    let dir = DirectoryWatcher::owner(target)?;
     let mut dw = self.watcher_mut(&dir);
-    dw.add_subscription(path, kind, path, start_time);
+    dw.add_subscription(target, kind, logical_path, start_time);
     if dw.is_scanning() {
       let initial = dw.initial_scan;
       dw.request_scan_again(initial);
     }
     let needs_initial_scan = dw.initial_scan && !dw.is_scanning();
     let event = dw
-      .check_target_on_attach(path, kind, start_time)
-      .map(|event_kind| (path.clone(), event_kind));
+      .check_target_on_attach(target, kind, logical_path, start_time)
+      .map(|event_kind| (target.clone(), event_kind));
     Some(FileAttachOutcome {
       dir,
       needs_initial_scan,

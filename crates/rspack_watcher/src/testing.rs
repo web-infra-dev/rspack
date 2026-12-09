@@ -48,6 +48,12 @@ pub fn begin_time_info_snapshot(
   move || watcher.state.collect_time_info_entries()
 }
 
+pub struct AnalyzedEvents {
+  pub dependencies: Vec<(InternedPath, FsEventKind)>,
+  pub raw: Vec<(InternedPath, FsEventKind)>,
+  pub context_removal: Option<InternedPath>,
+}
+
 pub struct DirectoryAnalyzer {
   state: Arc<SubscriptionState>,
   trigger: Arc<Trigger>,
@@ -56,7 +62,13 @@ pub struct DirectoryAnalyzer {
 
 impl Default for DirectoryAnalyzer {
   fn default() -> Self {
-    let manager = Arc::new(WatcherManager::default().with_follow_symlinks(true));
+    Self::with_follow_symlinks(false)
+  }
+}
+
+impl DirectoryAnalyzer {
+  pub fn with_follow_symlinks(follow_symlinks: bool) -> Self {
+    let manager = Arc::new(WatcherManager::default().with_follow_symlinks(follow_symlinks));
     let state = Arc::new(SubscriptionState::new(Arc::clone(&manager)));
     let (tx, events) = unbounded_channel();
     let trigger = Arc::new(Trigger::new(manager, tx, None));
@@ -66,9 +78,6 @@ impl Default for DirectoryAnalyzer {
       events,
     }
   }
-}
-
-impl DirectoryAnalyzer {
   pub async fn update(
     &self,
     files: (Vec<InternedPath>, Vec<InternedPath>),
@@ -78,7 +87,7 @@ impl DirectoryAnalyzer {
     self.state.reset();
     self
       .state
-      .update_with_start_time(files, contexts, missing, SystemTime::now(), false)
+      .update_with_start_time(files, contexts, missing, SystemTime::now())
       .await?;
     Ok(())
   }
@@ -96,13 +105,12 @@ impl DirectoryAnalyzer {
         (vec![context], vec![]),
         Default::default(),
         start_time,
-        false,
       )
       .await?;
     let mut changed: Vec<InternedPath> = delta
       .attach_events
       .into_iter()
-      .map(|(path, _)| path)
+      .map(|event| event.raw)
       .collect();
     let scanned =
       scan::scan_directory_tree(&self.state.manager, delta.dirs_to_scan, true, None).await;
@@ -167,7 +175,9 @@ impl DirectoryAnalyzer {
             if seen_initial_dirs.insert(dir.clone()) {
               initial_scan_dirs.push(dir);
             }
-          } else if let Some(ev_kind) = dw.check_target_on_attach(&path, kind, start_ms.max(1)) {
+          } else if let Some(ev_kind) =
+            dw.check_target_on_attach(&path, kind, &path, start_ms.max(1))
+          {
             events.push((path, ev_kind));
           }
         }
@@ -175,7 +185,7 @@ impl DirectoryAnalyzer {
 
       for dir in added_dirs {
         let norm = normalize_dir_path(&dir);
-        let parent_missing = manager.parent_has_missing_sub(&norm);
+        let parent_missing = manager.parent_has_missing_sub_for_logical(&norm, &dir);
         if let Some(mut dw) = manager.directories.get_mut(&norm) {
           dw.add_subscription(&norm, WatcherSubKind::Directory, &dir, start_ms);
           if dw.initial_scan && !dw.is_scanning() {
@@ -221,20 +231,32 @@ impl DirectoryAnalyzer {
   }
 
   pub async fn next_events(&mut self) -> Vec<(InternedPath, FsEventKind)> {
-    self
+    self.next_event_batch().await.dependencies
+  }
+
+  pub async fn next_event_batch(&mut self) -> AnalyzedEvents {
+    let events = self
       .events
       .recv()
       .await
-      .expect("event processor should remain active")
-      .dependencies
-      .into_iter()
-      .map(|event| (event.path, event.kind))
-      .collect()
+      .expect("event processor should remain active");
+    let into_pair = |event: crate::FsEvent| (event.path, event.kind);
+    AnalyzedEvents {
+      dependencies: events.dependencies.into_iter().map(into_pair).collect(),
+      raw: events
+        .raw
+        .into_iter()
+        .chain(events.recovered)
+        .map(into_pair)
+        .collect(),
+      context_removal: events.context_removal,
+    }
   }
 }
 
 pub use crate::{
   directory_watcher::{DirectoryWatcher, WatcherSubKind},
+  link_resolver::LinkResolver,
   watcher_manager::{ContextLookup, WatcherManager, normalize_dir_path},
 };
 pub fn watcher_counts(watcher: &FsWatcher) -> (usize, (usize, usize)) {
@@ -321,14 +343,18 @@ impl ScanHarness {
   ) -> rspack_error::Result<ScanDelta> {
     let delta = self
       .state
-      .update_with_start_time(files, directories, missing, start_time, false)
+      .update_with_start_time(files, directories, missing, start_time)
       .await?;
     Ok(ScanDelta {
       added_files: delta.added_files,
       added_directories: delta.added_directories,
       added_missing: delta.added_missing,
       dirs_to_scan: delta.dirs_to_scan,
-      attach_events: delta.attach_events,
+      attach_events: delta
+        .attach_events
+        .into_iter()
+        .map(|event| (event.raw, event.kind))
+        .collect(),
     })
   }
 

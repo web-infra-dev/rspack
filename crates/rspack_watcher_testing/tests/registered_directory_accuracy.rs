@@ -7,7 +7,7 @@ use notify::{
   Event, EventKind,
   event::{MetadataKind, ModifyKind},
 };
-use rspack_paths::InternedPath;
+use rspack_paths::{AssertUtf8, InternedPath};
 use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsEventKind, FsWatcher, TimeInfoEntry,
@@ -58,7 +58,7 @@ fn assert_accuracy(watcher: &FsWatcher, file: &InternedPath, expected: u64) {
   let (entries, _) = watcher.collect_time_info_entries();
   let (_, entry) = entries
     .iter()
-    .find(|(name, _)| name == &file.to_string_lossy())
+    .find(|(name, _)| name == file.as_str())
     .expect("file entry");
   let TimeInfoEntry::Entry {
     accuracy,
@@ -76,7 +76,11 @@ fn assert_accuracy(watcher: &FsWatcher, file: &InternedPath, expected: u64) {
 #[tokio::test]
 async fn registered_directory_events_update_accuracy_without_rescanning() {
   let temp = tempfile::tempdir().expect("create fixture");
-  let base = temp.path().canonicalize().expect("resolve fixture");
+  let base = temp
+    .path()
+    .canonicalize()
+    .expect("resolve fixture")
+    .assert_utf8();
   let round = UNIX_EPOCH + Duration::from_millis(1_700_000_000_000);
   let coarse = InternedPath::from(base.join("coarse"));
   fs::write(&coarse, "coarse").expect("create coarse file");
@@ -107,7 +111,7 @@ async fn registered_directory_events_update_accuracy_without_rescanning() {
     set_modified(path, round + Duration::from_millis(offset));
     analyzer.on_native_event(
       Event::new(EventKind::Modify(ModifyKind::Metadata(MetadataKind::Any)))
-        .add_path(path.as_ref().to_path_buf()),
+        .add_path(path.as_std_path().to_path_buf()),
     );
     let events = tokio::time::timeout(Duration::from_secs(5), analyzer.next_events())
       .await

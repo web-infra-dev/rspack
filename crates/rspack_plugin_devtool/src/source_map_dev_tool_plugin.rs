@@ -1,6 +1,5 @@
 use std::{
   borrow::Cow,
-  path::{Component, Path, PathBuf},
   sync::{Arc, LazyLock},
 };
 
@@ -23,7 +22,7 @@ use rspack_core::{
 use rspack_error::{Result, ToStringResultToRspackResultExt, error};
 use rspack_hash::RspackHasher;
 use rspack_hook::{plugin, plugin_hook};
-use rspack_paths::{Utf8Path, Utf8PathBuf};
+use rspack_paths::{Utf8Component, Utf8Path, Utf8PathBuf, Utf8PathExt};
 use rspack_util::{
   asset_condition::{AssetConditions, AssetConditionsObject, match_object},
   fx_hash::FxIndexMap,
@@ -31,11 +30,12 @@ use rspack_util::{
   source_map::SourceMapKind,
 };
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
-use sugar_path::SugarPath;
 use url::Url;
 
 use crate::{
-  ModuleFilenameTemplateFn, SourceReference, default_source_map_fallback_module_filename_template,
+  ModuleFilenameTemplateFn, SourceMapDevToolModuleOptionsPlugin,
+  SourceMapDevToolModuleOptionsPluginOptions, SourceReference,
+  default_source_map_fallback_module_filename_template,
   default_source_map_module_filename_template, generate_debug_id::generate_debug_id,
   inline_source_map::inline_source_map_comment, module_filename_helpers::ModuleFilenameHelpers,
   resolve_source_reference,
@@ -99,7 +99,7 @@ fn normalize_relative_source_name_url(
   source_map_path: Option<&Utf8Path>,
 ) -> Option<String> {
   let source_map_path = source_map_path?;
-  let base_url = Url::from_file_path(source_map_path.as_std_path()).ok()?;
+  let base_url = Url::from_file_path(source_map_path).ok()?;
   base_url.join(source_name).ok().map(|url| url.to_string())
 }
 
@@ -108,7 +108,7 @@ fn relative_source_name_from_url(
   source_map_path: Option<&Utf8Path>,
 ) -> Option<String> {
   let source_map_path = source_map_path?;
-  let source_map_url = Url::from_file_path(source_map_path.as_std_path()).ok()?;
+  let source_map_url = Url::from_file_path(source_map_path).ok()?;
   let source_url = Url::parse(source_url).ok()?;
   source_map_url.make_relative(&source_url)
 }
@@ -291,7 +291,7 @@ pub struct SourceMapDevToolPlugin {
   columns: bool,
   no_sources: bool,
   public_path: Option<String>,
-  module: bool,
+  source_map_kind: SourceMapKind,
   source_root: Option<Arc<str>>,
   test: Option<AssetConditions>,
   include: Option<AssetConditions>,
@@ -301,6 +301,7 @@ pub struct SourceMapDevToolPlugin {
 
 impl SourceMapDevToolPlugin {
   pub fn new(options: SourceMapDevToolPluginOptions) -> Self {
+    let source_map_kind = options.module_source_map_kind();
     let SourceMapDevToolPluginOptions {
       append,
       columns,
@@ -308,7 +309,7 @@ impl SourceMapDevToolPlugin {
       file_context,
       filename,
       ignore_list,
-      module,
+      module: _,
       module_filename_template,
       namespace,
       no_sources,
@@ -345,7 +346,7 @@ impl SourceMapDevToolPlugin {
       columns,
       no_sources,
       public_path,
-      module,
+      source_map_kind,
       source_root,
       test,
       include,
@@ -368,10 +369,9 @@ impl SourceMapDevToolPlugin {
       Some(template) => {
         let filename = match &self.file_context {
           Some(file_context) => Cow::Owned(
-            Path::new(asset_filename)
-              .relative(Path::new(file_context))
-              .to_string_lossy()
-              .to_string(),
+            Utf8Path::new(asset_filename)
+              .relative(file_context)
+              .into_string(),
           ),
           None => Cow::Borrowed(asset_filename),
         };
@@ -1038,10 +1038,9 @@ impl SourceMapDevToolPlugin {
       let chunk = file_to_chunk.get(asset_filename.as_ref());
       let filename = match &plugin.file_context {
         Some(file_context) => Cow::Owned(
-          Path::new(asset_filename.as_ref())
-            .relative(Path::new(file_context))
-            .to_string_lossy()
-            .to_string(),
+          Utf8Path::new(asset_filename.as_ref())
+            .relative(file_context)
+            .into_string(),
         ),
         None => Cow::Borrowed(asset_filename.as_ref()),
       };
@@ -1079,21 +1078,20 @@ impl SourceMapDevToolPlugin {
         let source_map_url = if let Some(public_path) = &plugin.public_path {
           format!("{public_path}{source_map_filename}")
         } else {
-          let mut file_path = PathBuf::new();
-          file_path.push(Component::RootDir);
-          file_path.extend(Path::new(filename.as_ref()).components());
+          let mut file_path = Utf8PathBuf::new();
+          file_path.push(Utf8Component::RootDir);
+          file_path.extend(Utf8Path::new(filename.as_ref()).components());
 
-          let mut source_map_path = PathBuf::new();
-          source_map_path.push(Component::RootDir);
-          source_map_path.extend(Path::new(&source_map_filename).components());
+          let mut source_map_path = Utf8PathBuf::new();
+          source_map_path.push(Utf8Component::RootDir);
+          source_map_path.extend(Utf8Path::new(&source_map_filename).components());
 
           source_map_path
             .relative(
               #[allow(clippy::unwrap_used)]
               file_path.parent().unwrap(),
             )
-            .to_string_lossy()
-            .to_string()
+            .into_string()
         };
         let data = data.url(&source_map_url);
         let current_source_mapping_url_comment = match &current_source_mapping_url_comment {
@@ -1312,6 +1310,11 @@ impl Plugin for SourceMapDevToolPlugin {
   }
 
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
+    SourceMapDevToolModuleOptionsPlugin::new(SourceMapDevToolModuleOptionsPluginOptions {
+      source_map_kind: self.source_map_kind,
+    })
+    .apply(ctx)?;
+
     ctx.compiler_hooks.compilation.tap(compilation::new(self));
     ctx
       .compilation_hooks

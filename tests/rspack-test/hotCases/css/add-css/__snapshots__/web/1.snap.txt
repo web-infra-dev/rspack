@@ -8,7 +8,7 @@
 - Bundle: lazy.chunk.CURRENT_HASH.js
 - Manifest: main.LAST_HASH.hot-update.json, size: 89
 - Update: lazy.LAST_HASH.hot-update.js, size: 334
-- Update: main.LAST_HASH.hot-update.js, size: 7994
+- Update: main.LAST_HASH.hot-update.js, size: 7950
 
 ## Manifest
 
@@ -137,9 +137,9 @@ if (hmr) {
 		link.onerror = link.onload = null;
 		link.removeAttribute(loadingAttribute);
 		clearTimeout(timeout);
-		if (event && event.type != "load" && link.parentNode) link.parentNode.removeChild(link);
+		if (event && event.type != "load") link.parentNode?.removeChild(link);
 		done(event);
-		if (prev) return prev(event);
+		return prev?.(event);
 	};
 	if (link.getAttribute(loadingAttribute)) {
 		var timeout = setTimeout(
@@ -166,9 +166,7 @@ __webpack_require__.f.css = (chunkId, promises, fetchPriority) => {
 		} else {
 			if (true) {
 				// setup Promise in chunk cache
-				var promise = new Promise(function (resolve, reject) {
-					installedChunkData = cssInstalledChunks[chunkId] = [resolve, reject];
-				});
+				var promise = new Promise((resolve, reject) => (installedChunkData = cssInstalledChunks[chunkId] = [resolve, reject]));
 				promises.push((installedChunkData[2] = promise));
 
 				// start chunk loading

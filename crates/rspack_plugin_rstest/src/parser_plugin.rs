@@ -699,8 +699,9 @@ impl RstestParserPlugin {
         let first_arg = ast.first(args).expect("argument count checked");
         if let Some(first_arg_expr) = first_arg.as_expr(ast)
           && let Some(value) = string_literal_value(ast, first_arg_expr)
-          && let Some(mocked_target) = self.calc_mocked_target(&value).as_std_path().to_str()
         {
+          let mocked_target = self.calc_mocked_target(&value);
+          let mocked_target = mocked_target.as_str();
           if is_esm {
             let imported_span = first_arg.span(ast);
 
@@ -715,7 +716,7 @@ impl RstestParserPlugin {
               parser.in_try,
               get_swc_next_comments(parser.ast.comments, imported_span.start, imported_span.end),
             );
-            let dep = BoxDependency::new(RstestImportDependency::new(import_dep, value.clone()));
+            let dep = BoxDependency::new(RstestImportDependency::new(import_dep, value));
 
             let loc = parser.to_dependency_location(range);
             let block = AsyncDependenciesBlock::new(
@@ -733,7 +734,7 @@ impl RstestParserPlugin {
             let first_arg_range = first_arg.span(ast).into();
             if self.options.update_require_mock_api {
               let resource_path = parser.resource_data.path()?;
-              let request = value.clone();
+              let request = value;
               let suffix = format!(
                 ", {}, {}",
                 json_stringify_str(&request),
@@ -1498,12 +1499,23 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RstestParserPlugin {
     parser: &mut JavascriptParser<'p>,
     property: &DestructuringAssignmentProperty,
   ) -> Option<String> {
-    if property.id == "resolve" {
-      return self
+    match property.id.as_str() {
+      "resolve" => self
         .import_meta_resolve_expression(parser)
-        .map(|expression| format!("resolve: {expression}"));
+        .map(|expression| format!("resolve: {expression}")),
+      "rstest" => self
+        .import_meta_rstest_expression(parser)
+        .map(|expression| format!("rstest: {expression}")),
+      "dirname" if self.options.import_meta_path_name => Some(format!(
+        "dirname: {}",
+        self.process_import_meta(parser, ModulePathType::DirName)
+      )),
+      "filename" if self.options.import_meta_path_name => Some(format!(
+        "filename: {}",
+        self.process_import_meta(parser, ModulePathType::FileName)
+      )),
+      _ => None,
     }
-    None
   }
 
   fn optional_chaining(

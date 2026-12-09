@@ -46,11 +46,11 @@ impl Snapshot {
     path: &InternedPath,
     scope: SnapshotScope,
   ) -> Option<Strategy> {
-    let path_str = path.to_string_lossy();
-    if options.is_immutable_path(&path_str) {
+    let path_str = path.as_str();
+    if options.is_immutable_path(path_str) {
       return None;
     }
-    if options.is_managed_path(&path_str)
+    if options.is_managed_path(path_str)
       && let Some(v) = helper.package_version(path).await
     {
       return Some(v);
@@ -124,7 +124,7 @@ impl Snapshot {
     paths: impl Iterator<Item = InternedPath>,
   ) {
     for item in paths {
-      storage.remove(scope.name(), item.as_os_str().as_encoded_bytes())
+      storage.remove(scope.name(), item.as_str().as_bytes())
     }
   }
 
@@ -190,7 +190,7 @@ mod tests {
 
   macro_rules! p {
     ($tt:tt) => {
-      InternedPath::from(std::path::Path::new($tt))
+      InternedPath::from($tt)
     };
   }
 

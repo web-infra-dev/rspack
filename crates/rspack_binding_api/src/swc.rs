@@ -95,6 +95,7 @@ fn _minify(source: String, options: String) -> napi::Result<TransformOutput> {
       swc_core::common::FileName::Anon,
       source,
       options,
+      None,
       None::<&dyn Fn(&swc_core::common::comments::SingleThreadedComments)>,
     )
     .map(TransformOutput::from)

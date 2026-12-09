@@ -787,19 +787,21 @@ impl ContextModule {
         let graph = &compilation.build_chunk_graph_artifact;
         let group = graph
           .chunk_graph
-          .get_block_chunk_group(&b.identifier(), &graph.chunk_group_by_ukey)
-          .expect("should have block chunk group");
-        let chunks: Vec<_> = if compilation.hot
-          && let Some(chunk) = group.get_hmr_loading_chunk(compilation)
-        {
-          vec![chunk.expect_id()]
-        } else {
-          group
-            .chunks
-            .iter()
-            .map(|c| graph.chunk_by_ukey.expect_get(c).expect_id())
-            .collect()
-        };
+          .get_block_chunk_group(&b.identifier(), &graph.chunk_group_by_ukey);
+        // Async blocks bundled into their parent chunk have no chunk group.
+        let chunks: Vec<_> = group.map_or_else(Vec::new, |group| {
+          if compilation.hot
+            && let Some(chunk) = group.get_hmr_loading_chunk(compilation)
+          {
+            vec![chunk.expect_id()]
+          } else {
+            group
+              .chunks
+              .iter()
+              .map(|c| graph.chunk_by_ukey.expect_get(c).expect_id())
+              .collect()
+          }
+        });
         if !chunks.is_empty() {
           has_no_chunk = false;
         }
@@ -856,7 +858,7 @@ impl ContextModule {
       .collect::<HashMap<_, _>>();
 
     let chunks_position = if has_fake_map { 2 } else { 1 };
-    let async_deps_position = chunks_position + 1;
+    let async_deps_position = chunks_position + usize::from(!has_no_chunk);
     let fetch_priority = match &self.options.context_options.group_options {
       Some(GroupOptions::ChunkGroup(group)) => group.fetch_priority,
       _ => None,
@@ -1516,7 +1518,7 @@ impl Module for ContextModule {
     build_result.dependencies_block = DependenciesBlockData::new(dependencies, blocks);
     if !self.options.resource.as_str().is_empty() {
       let mut context_dependencies: InternedPathSet = Default::default();
-      context_dependencies.insert(self.options.resource.as_std_path().into());
+      context_dependencies.insert(self.options.resource.as_path().into());
       build_result.build_info_mut().dependencies.context = context_dependencies;
     }
 

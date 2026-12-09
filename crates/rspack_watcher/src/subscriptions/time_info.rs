@@ -3,8 +3,7 @@ use rspack_util::fx_hash::{FxHashMap, FxHashSet};
 
 use crate::{
   TimeInfoEntries, TimeInfoEntry,
-  directory_watcher::WatcherSubKind,
-  time::{FileTime, ReportedBaseline, disk_mtime, metadata_mtime, mtime_safe_time, path_to_string},
+  time::{FileTime, ReportedBaseline, disk_mtime, metadata_mtime, mtime_safe_time},
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
 
@@ -40,7 +39,7 @@ pub(crate) fn collect_time_info_entries(
       if let Some(ft) = rec.time {
         let ft = ft.narrowed();
         local_safe_time = local_safe_time.max(ft.safe_time);
-        file_timestamps.push((path_to_string(path.as_path()), ft.to_time_info_entry()));
+        file_timestamps.push((path.as_str().to_owned(), ft.to_time_info_entry()));
         exported_files.insert(path.clone());
       }
     }
@@ -49,8 +48,8 @@ pub(crate) fn collect_time_info_entries(
       if path == &dw.path || exported_files.contains(path) {
         continue;
       }
-      let has_file = subs.iter().any(|s| s.kind == WatcherSubKind::File);
-      let has_missing = subs.iter().any(|s| s.kind == WatcherSubKind::Missing);
+      let has_file = subs.has_file();
+      let has_missing = subs.has_missing();
       if !has_file && !has_missing {
         continue;
       }
@@ -65,7 +64,7 @@ pub(crate) fn collect_time_info_entries(
         continue;
       }
       if has_missing && !has_file {
-        file_timestamps.push((path_to_string(path.as_path()), TimeInfoEntry::Null));
+        file_timestamps.push((path.as_str().to_owned(), TimeInfoEntry::Null));
       } else {
         untracked_files.push((dw.path.clone(), path.clone()));
       }
@@ -83,6 +82,9 @@ pub(crate) fn collect_time_info_entries(
 
     if dw.is_active_directory() {
       let mut logical_dirs = dw.logical_directories();
+      if manager.follow_symlinks {
+        logical_dirs.retain(|logical| normalize_dir_path(logical) == dw.path);
+      }
       if (dw.parent_context.is_some() || logical_dirs.is_empty())
         && !logical_dirs.contains(&dw.path)
       {
@@ -113,14 +115,14 @@ pub(crate) fn collect_time_info_entries(
         }
         ft.to_time_info_entry()
       });
-    file_timestamps.push((path_to_string(path.as_path()), info));
+    file_timestamps.push((path.as_str().to_owned(), info));
   }
 
   if has_absent_summary {
     for summary in dir_summaries.values_mut() {
       if !summary.exists_on_disk {
         let os_path = os_dir_path(&summary.norm);
-        match std::fs::metadata(&os_path) {
+        match std::fs::metadata(&*os_path) {
           Ok(meta) if meta.is_dir() => {
             if let Some(mtime) = metadata_mtime(&meta) {
               summary.exists_on_disk = true;
@@ -134,7 +136,7 @@ pub(crate) fn collect_time_info_entries(
             summary.file_exists_on_disk = true;
           }
           Err(_) => {
-            summary.file_exists_on_disk = std::fs::symlink_metadata(&os_path).is_ok();
+            summary.file_exists_on_disk = std::fs::symlink_metadata(&*os_path).is_ok();
           }
         }
       }
@@ -144,12 +146,13 @@ pub(crate) fn collect_time_info_entries(
   let mut seen_existence_dirs = InternedPathSet::default();
   for path in missing_dir_entries {
     let norm = normalize_dir_path(&path);
-    let suppress = dir_summaries
-      .get(&norm)
-      .is_some_and(|summary| summary.logical_dirs.contains(&path) && !summary.file_exists_on_disk);
+    let suppress = dir_summaries.get(&norm).is_some_and(|summary| {
+      (manager.follow_symlinks || summary.logical_dirs.contains(&path))
+        && !summary.file_exists_on_disk
+    });
     if !suppress && seen_existence_dirs.insert(path.clone()) {
       file_timestamps.push((
-        path_to_string(path.as_path()),
+        path.as_str().to_owned(),
         TimeInfoEntry::ExistenceOnlyTimeEntry,
       ));
     }
@@ -158,7 +161,7 @@ pub(crate) fn collect_time_info_entries(
   for subdir in non_nested_dirs {
     if !dir_summaries.contains_key(&subdir) && seen_existence_dirs.insert(subdir.clone()) {
       file_timestamps.push((
-        path_to_string(subdir.as_path()),
+        subdir.as_str().to_owned(),
         TimeInfoEntry::ExistenceOnlyTimeEntry,
       ));
     }
@@ -191,7 +194,7 @@ pub(crate) fn collect_time_info_entries(
   let mut directory_timestamps = TimeInfoEntries::with_capacity(dir_summaries.len());
   for summary in dir_summaries.into_values() {
     for logical in summary.logical_dirs {
-      let name = path_to_string(logical.as_path());
+      let name = logical.as_str().to_owned();
       if summary.exists_on_disk {
         file_timestamps.push((name.clone(), TimeInfoEntry::ExistenceOnlyTimeEntry));
         directory_timestamps.push((

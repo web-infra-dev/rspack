@@ -1,4 +1,4 @@
-use std::{fmt::Debug, path::Path, sync::Arc};
+use std::{fmt::Debug, sync::Arc};
 
 use napi::{
   Either, Env,
@@ -9,6 +9,7 @@ use rspack_core::{
   ExternalItem, ExternalItemFnCtx, ExternalItemFnResult, ExternalItemValue,
   ResolveOptionsWithDependencyType, ResolverFactory,
 };
+use rspack_paths::Utf8Path as Path;
 use rspack_regex::RspackRegex;
 use rustc_hash::FxHashMap as HashMap;
 

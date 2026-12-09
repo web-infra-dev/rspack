@@ -2,26 +2,23 @@ mod lifecycle;
 
 use std::{
   borrow::Cow,
-  path::Path,
   sync::{
     Arc, RwLock,
     atomic::{AtomicBool, Ordering},
   },
-  time::SystemTime,
 };
 
 use dashmap::mapref::one::{Ref, RefMut};
-use rspack_paths::{InternedPath, InternedPathDashMap, InternedPathDashSet, InternedPathSet};
+#[cfg(not(unix))]
+use rspack_paths::Utf8PathBuf as PathBuf;
+use rspack_paths::{
+  InternedPath, InternedPathDashMap, InternedPathDashSet, InternedPathSet, Utf8Path as Path,
+};
 use rspack_util::fx_hash::FxHashMap;
 
 #[cfg(feature = "testing")]
 use crate::directory_watcher::WatcherSubKind;
-use crate::{
-  FsEventKind,
-  directory_watcher::DirectoryWatcher,
-  ignored::IgnoredMatcher,
-  time::{FileTime, ReportedBaseline},
-};
+use crate::{FsEventKind, directory_watcher::DirectoryWatcher, ignored::IgnoredMatcher};
 
 #[cfg(feature = "testing")]
 #[derive(Clone, Default)]
@@ -39,25 +36,24 @@ pub trait ContextLookup {
 }
 
 pub fn normalize_dir_path(path: &InternedPath) -> InternedPath {
-  #[cfg(unix)]
-  use std::os::unix::ffi::OsStrExt;
-  let bytes = path.as_os_str().as_encoded_bytes();
+  let s = path.as_str();
   #[cfg(not(unix))]
-  return if matches!(bytes.last(), Some(b'/' | b'\\')) {
-    InternedPath::from(path.as_path().components().collect::<std::path::PathBuf>())
+  return if s.ends_with(['/', '\\']) {
+    InternedPath::from(path.components().collect::<PathBuf>())
   } else {
     path.clone()
   };
   #[cfg(unix)]
   {
-    if bytes.last() != Some(&b'/') {
+    if !s.ends_with('/') {
       return path.clone();
     }
-    let len = bytes
-      .iter()
-      .rposition(|&byte| byte != b'/')
-      .map_or(1, |index| index + 1);
-    InternedPath::from(Path::new(std::ffi::OsStr::from_bytes(&bytes[..len])))
+    let trimmed = s.trim_end_matches('/');
+    if trimmed.is_empty() {
+      InternedPath::from("/")
+    } else {
+      InternedPath::from(trimmed)
+    }
   }
 }
 
@@ -243,7 +239,7 @@ impl WatcherManager {
   }
 
   pub(crate) async fn is_ignored_path(&self, path: &Path) -> bool {
-    self.ignored.is_ignored(&path.to_string_lossy()).await
+    self.ignored.is_ignored(path.as_str()).await
   }
 
   pub(crate) fn has_no_ignored(&self) -> bool {
@@ -262,10 +258,22 @@ impl WatcherManager {
       .contains_key(norm)
   }
 
-  pub(crate) fn parent_has_missing_sub(&self, norm: &InternedPath) -> bool {
+  pub(crate) fn parent_missing_logical_paths(&self, norm: &InternedPath) -> InternedPathSet {
     DirectoryWatcher::owner(norm)
       .and_then(|parent| self.directories.get(&parent))
-      .is_some_and(|dw| dw.has_missing_sub(norm))
+      .map_or_else(InternedPathSet::default, |dw| {
+        dw.missing_logical_paths(norm)
+      })
+  }
+
+  pub(crate) fn parent_has_missing_sub_for_logical(
+    &self,
+    norm: &InternedPath,
+    logical_dir: &InternedPath,
+  ) -> bool {
+    DirectoryWatcher::owner(norm)
+      .and_then(|parent| self.directories.get(&parent))
+      .is_some_and(|dw| dw.has_missing_sub_for_normalized_logical(norm, logical_dir))
   }
 
   // Walk `parent_context` without path-length heuristics (Windows `InternedPath`
@@ -289,16 +297,6 @@ impl WatcherManager {
     min_start
   }
 
-  pub(crate) fn set_file_time_if_absent(&self, path: &InternedPath, mtime: SystemTime) {
-    let owner = DirectoryWatcher::owner_or_self(path);
-    let mut dw = self.watcher_mut(&owner);
-    let record = dw.files.entry(path.clone()).or_default();
-    if !matches!(record.reported, ReportedBaseline::Present(_)) {
-      record.reported = ReportedBaseline::Present(mtime);
-    }
-    record.time.get_or_insert_with(|| FileTime::initial(mtime));
-  }
-
   pub(crate) fn active_nested_directories(&self) -> Vec<InternedPath> {
     self
       .directories
@@ -317,7 +315,9 @@ impl WatcherManager {
     kind: WatcherSubKind,
     start_time: u64,
   ) -> Option<InternedPath> {
-    self.attach_file(path, kind, start_time).map(|o| o.dir)
+    self
+      .attach_file(path, kind, path, start_time)
+      .map(|o| o.dir)
   }
 }
 

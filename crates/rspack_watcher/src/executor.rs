@@ -14,7 +14,7 @@ use tokio::{
 };
 
 use super::{EventAggregateHandler, EventHandler, FsEventKind};
-use crate::{EventBatch, FsEvent, ResolvedEvents};
+use crate::{EventBatch, ResolvedEvents};
 
 type ThreadSafetyReceiver<T> = ThreadSafety<UnboundedReceiver<T>>;
 type ThreadSafety<T> = Arc<Mutex<T>>;
@@ -77,7 +77,7 @@ enum ExecAggregateEvent {
 }
 
 enum ExecEvent {
-  Execute(Option<FsEvent>, EventBatch, Option<InternedPath>),
+  Execute(EventBatch, EventBatch, Option<InternedPath>),
   Aggregate(FilesData),
   Close,
 }
@@ -174,7 +174,7 @@ impl Executor {
           {
             let mut files = files_data.lock().expect("aggregated sets poisoned");
             for event in &events.dependencies {
-              let path = event.path.to_string_lossy().to_string();
+              let path = event.path.as_str().to_owned();
               match event.kind {
                 FsEventKind::Change | FsEventKind::Create => {
                   files.deleted.remove(&path);
@@ -205,7 +205,7 @@ impl Executor {
                   events: events
                     .dependencies
                     .iter()
-                    .map(|event| (event.path.to_string_lossy().into_owned(), event.kind))
+                    .map(|event| (event.path.as_str().to_owned(), event.kind))
                     .collect(),
                 });
             }
@@ -283,7 +283,7 @@ fn create_execute_task(
         ExecEvent::Execute(raw, recovered, context_removal) => {
           for event in raw.into_iter().chain(recovered) {
             // Handle each event based on its kind
-            let path = event.path.to_string_lossy().to_string();
+            let path = event.path.as_str().to_owned();
             let result = match event.kind {
               super::FsEventKind::Change | super::FsEventKind::Create => {
                 event_handler.on_change(path)
@@ -295,7 +295,7 @@ fn create_execute_task(
             }
           }
           if let Some(path) = context_removal {
-            let _ = event_handler.on_context_remove(path.to_string_lossy().to_string());
+            let _ = event_handler.on_context_remove(path.as_str().to_owned());
           }
         }
         ExecEvent::Aggregate(files) => {

@@ -18,6 +18,10 @@ pub enum CssIcssSymbolKind {
   /// Imported `LocalIdent` targets are rendered via `render_local_ident` (escaped
   /// and without composed classes); plain `@value` tokens fall back to raw text.
   IcssSelectorReference,
+  /// An imported dashed identifier (e.g. `var(--foo from "./vars.module.css")`).
+  /// Resolved `LocalDashedIdent` targets are rendered via `render_local_ident`;
+  /// unresolved targets (such as non-module CSS) keep the original dashed name.
+  IcssDashedReference,
   /// An implicit grid line uses the generated area name with its original suffix.
   LocalGridStart,
   LocalGridEnd,

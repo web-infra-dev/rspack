@@ -1,10 +1,6 @@
-use std::{
-  io::ErrorKind,
-  path::{Path, PathBuf},
-  time::SystemTime,
-};
+use std::{io::ErrorKind, time::SystemTime};
 
-use rspack_paths::InternedPath;
+use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path, Utf8PathBuf as PathBuf};
 
 use crate::{time::metadata_mtime, watcher_manager::os_dir_path};
 
@@ -57,7 +53,7 @@ fn resolve_followed_dir_symlink(
   path: &InternedPath,
   real_dir: &Path,
 ) -> Option<std::fs::Metadata> {
-  let target = std::fs::canonicalize(os_path).ok()?;
+  let target = std::fs::canonicalize(os_path).ok()?.assert_utf8();
   let into_own_directory = target.parent() == Some(real_dir);
   let above_itself = path
     .file_name()
@@ -83,7 +79,7 @@ fn stat_scanned_entry(
   follow_target_mtime: bool,
 ) -> Option<ScannedEntry> {
   let os_path = os_dir_path(&path);
-  let own = std::fs::symlink_metadata(&os_path).ok()?;
+  let own = std::fs::symlink_metadata(&*os_path).ok()?;
   let is_symlink = own.file_type().is_symlink();
 
   if is_symlink
@@ -110,7 +106,7 @@ fn stat_scanned_entry(
   }
 
   let mtime_meta = if is_symlink && follow_target_mtime {
-    std::fs::metadata(&os_path).unwrap_or(own)
+    std::fs::metadata(&*os_path).unwrap_or(own)
   } else {
     own
   };
@@ -130,15 +126,16 @@ pub(super) fn read_single_directory_paths(
   let dir_os = os_dir_path(dir);
   let dir_mtime = read_dir_mtime
     .then(|| {
-      std::fs::metadata(&dir_os)
+      std::fs::metadata(&*dir_os)
         .ok()
         .and_then(|meta| metadata_mtime(&meta))
     })
     .flatten();
 
   let real_dir = if follow_symlinks {
-    match std::fs::canonicalize(&dir_os) {
+    match std::fs::canonicalize(&*dir_os) {
       Ok(real) => {
+        let real = real.assert_utf8();
         if ancestry.contains(&real) {
           return Ok(DirPathsResult::Paths {
             real_dir: None,
@@ -155,7 +152,7 @@ pub(super) fn read_single_directory_paths(
     None
   };
 
-  let read_dir = match std::fs::read_dir(&dir_os) {
+  let read_dir = match std::fs::read_dir(&*dir_os) {
     Ok(rd) => rd,
     Err(err) if is_retryable_ebusy(&err) => return Err(err),
     Err(_) => return Ok(DirPathsResult::Unreadable),
@@ -163,7 +160,7 @@ pub(super) fn read_single_directory_paths(
 
   let paths = read_dir
     .flatten()
-    .map(|entry| InternedPath::from(entry.path()))
+    .map(|entry| InternedPath::from(entry.path().assert_utf8()))
     .collect();
 
   Ok(DirPathsResult::Paths {
@@ -177,10 +174,11 @@ pub(super) fn stat_accepted_entries(
   real_dir: Option<&PathBuf>,
   paths: Vec<InternedPath>,
   watched_paths: &rspack_paths::InternedPathSet,
+  follow_symlinks: bool,
 ) -> Vec<ScannedEntry> {
   let mut entries = Vec::with_capacity(paths.len());
   for path in paths {
-    let follow_target_mtime = watched_paths.contains(&path);
+    let follow_target_mtime = !follow_symlinks && watched_paths.contains(&path);
     if let Some(entry) = stat_scanned_entry(real_dir, path, follow_target_mtime) {
       entries.push(entry);
     }

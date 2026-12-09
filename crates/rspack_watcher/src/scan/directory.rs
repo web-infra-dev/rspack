@@ -1,10 +1,9 @@
 use std::{
-  path::PathBuf,
   sync::Arc,
   time::{Duration, SystemTime},
 };
 
-use rspack_paths::{InternedPath, InternedPathSet};
+use rspack_paths::{InternedPath, InternedPathSet, Utf8PathBuf as PathBuf};
 
 use super::{
   ScannedEvent,
@@ -90,14 +89,14 @@ async fn read_dir_paths_with_retry(
 fn handle_unreadable_directory(task: &ScanTask<'_>, initial: bool) -> DirectoryScanOutcome {
   let manager = task.manager();
   let dir = task.dir();
-  let parent_has_missing = manager.parent_has_missing_sub(dir);
+  let parent_missing_logicals = manager.parent_missing_logical_paths(dir);
   let Some((removed_subdirs, events)) = task.commit(|dw| {
     let removed_subdirs = dw.clear_for_unreadable_scan();
     if dw.has_explicit_directory_sub() {
       manager.absent_dws.insert(dir.clone());
     }
     let events = if initial {
-      dw.collect_unreadable_initial_missing(parent_has_missing)
+      dw.collect_unreadable_initial_missing(&parent_missing_logicals)
         .into_iter()
         .map(|path| ScannedEvent {
           path,
@@ -395,8 +394,14 @@ pub(super) async fn scan_watched_directory(
   } else {
     let real_dir_arg = real_dir.clone();
     let watched_paths = config.watched_paths;
+    let follow_symlinks = manager.follow_symlinks;
     tokio::task::spawn_blocking(move || {
-      stat_accepted_entries(real_dir_arg.as_ref(), accepted_paths, &watched_paths)
+      stat_accepted_entries(
+        real_dir_arg.as_ref(),
+        accepted_paths,
+        &watched_paths,
+        follow_symlinks,
+      )
     })
     .await
     .unwrap_or_default()

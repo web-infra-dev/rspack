@@ -21,9 +21,8 @@ use rspack_core::{
 use rspack_error::{Diagnostic, Result};
 use rspack_fs::FsResultToIoResultExt;
 use rspack_hook::{plugin, plugin_hook};
-use rspack_paths::{AssertUtf8, InternedPath, Utf8Path, Utf8PathBuf};
+use rspack_paths::{InternedPath, Utf8Path, Utf8PathBuf, Utf8PathExt};
 use rustc_hash::FxHashMap;
-use sugar_path::SugarPath;
 
 use crate::{
   FLAG_DEPENDENCY_EXPORTS_STAGE, JS_DEFAULT_KEYWORD, deferred_pure_check_is_impure,
@@ -222,14 +221,14 @@ async fn nmf_module(
     .and_then(SideEffects::from_value);
   let inherited;
   let (side_effects, package_path) = if let Some(side_effects) = &direct {
-    (side_effects, package_path.assert_utf8())
+    (side_effects, package_path)
   } else {
     // A named package owns its metadata boundary even when it omits sideEffects.
     if description.get(["name"]).is_some() || side_effects_value.is_some() {
       return Ok(());
     }
 
-    let description_root = package_path.assert_utf8();
+    let description_root = package_path;
     // Check the resolved file so symlinked packages have the same answer for all imports.
     if !resource_path
       .components()
@@ -244,10 +243,7 @@ async fn nmf_module(
     };
     (&owning.side_effects, owning.package_root.as_path())
   };
-  let relative_path = resource_path
-    .as_std_path()
-    .relative(package_path.as_std_path())
-    .assert_utf8();
+  let relative_path = resource_path.relative(package_path);
   let has_side_effects = get_side_effects_from_package_json(side_effects, relative_path.as_path());
 
   module.set_factory_meta(FactoryMeta {

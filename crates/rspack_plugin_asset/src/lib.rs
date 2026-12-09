@@ -1,4 +1,4 @@
-use std::{borrow::Cow, path::PathBuf};
+use std::borrow::Cow;
 
 use asset_exports_dependency::AssetExportsDependency;
 use concat_string::concat_string;
@@ -19,6 +19,7 @@ use rspack_core::{
 use rspack_error::{Diagnostic, IntoTWithDiagnosticArray, Result, error};
 use rspack_hash::{HashDigest, HashFunction, RspackHash, RspackHashDigest, RspackHasher};
 use rspack_hook::{plugin, plugin_hook};
+use rspack_paths::Utf8PathBuf as PathBuf;
 use rspack_util::{
   base64, fx_hash::FxHashSet, identifier::make_paths_relative, json_stringify_str,
 };
@@ -290,7 +291,7 @@ impl AssetParserAndGenerator {
           .await?;
         let output_path = PathBuf::from(output_path);
         let file_path = PathBuf::from(filename);
-        filename = output_path.join(file_path).to_string_lossy().to_string();
+        filename = output_path.join(file_path).into_string();
         asset_info.merge_another_asset(another_asset_info);
       }
     }

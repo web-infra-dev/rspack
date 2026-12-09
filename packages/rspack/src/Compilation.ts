@@ -11,6 +11,7 @@
 import type {
   AssetInfo,
   ChunkGroup,
+  CompilationId,
   Dependency,
   ExternalObject,
   JsAsset,
@@ -22,6 +23,12 @@ import type {
 import binding from '@rspack/binding';
 
 export type { AssetInfo } from '@rspack/binding';
+/**
+ * Note: This is not a webpack public API, maybe removed in future.
+ *
+ * @internal
+ */
+export type { CompilationId } from '@rspack/binding';
 
 import * as liteTapable from '@rspack/lite-tapable';
 import type { Source } from 'webpack-sources';
@@ -280,6 +287,8 @@ export const getOrCreateCompilationHooks = <T>(
   return hooks;
 };
 
+const compilationByBinding = new WeakMap<JsCompilation, Compilation>();
+
 export class Compilation {
   #inner: JsCompilation;
   #shutdown: boolean;
@@ -287,6 +296,7 @@ export class Compilation {
   #warnings?: RspackError[];
   #chunks?: ReadonlySet<Chunk>;
   #modules?: ReadonlySet<Module>;
+  #builtModules?: ReadonlySet<Module>;
   #assetsProxy?: Assets;
 
   hooks: Readonly<{
@@ -374,6 +384,7 @@ export class Compilation {
 
   constructor(compiler: Compiler, inner: JsCompilation) {
     this.#inner = inner;
+    compilationByBinding.set(inner, this);
     // Share the binding's string cache between collection reads and watch deltas.
     const fileSystemDependencies = (this.#fileSystemDependencies = {
       fileDependencies: inner.fileDependencies,
@@ -581,7 +592,10 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
   }
 
   get builtModules(): ReadonlySet<Module> {
-    return new Set(this.#inner.builtModules);
+    if (!this.#builtModules) {
+      this.#builtModules = createModules(this.#inner.builtModules);
+    }
+    return this.#builtModules;
   }
 
   get chunks(): ReadonlySet<Chunk> {
@@ -1207,6 +1221,17 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
   static PROCESS_ASSETS_STAGE_OPTIMIZE_TRANSFER = 3000;
   static PROCESS_ASSETS_STAGE_ANALYSE = 4000;
   static PROCESS_ASSETS_STAGE_REPORT = 5000;
+}
+
+export function getCompilationByBinding(
+  native: JsCompilation,
+): Compilation | undefined {
+  return compilationByBinding.get(native);
+}
+
+export function getCompilationById(id: CompilationId): Compilation | undefined {
+  const native = binding.JsCompilation.getById(id);
+  return native ? compilationByBinding.get(native) : undefined;
 }
 
 export const originalCreateStatsFactory =

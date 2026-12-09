@@ -60,8 +60,7 @@ use rspack_plugin_copy::{CopyRspackPlugin, CopyRspackPluginOptions};
 use rspack_plugin_css::CssPlugin;
 use rspack_plugin_css_chunking::CssChunkingPlugin;
 use rspack_plugin_devtool::{
-  EvalDevToolModulePlugin, EvalSourceMapDevToolPlugin, SourceMapDevToolModuleOptionsPlugin,
-  SourceMapDevToolModuleOptionsPluginOptions, SourceMapDevToolPlugin,
+  EvalDevToolModulePlugin, EvalSourceMapDevToolPlugin, SourceMapDevToolPlugin,
 };
 use rspack_plugin_dll::{
   DllEntryPlugin, DllReferenceAgencyPlugin, FlagAllModulesAsUsedPlugin, LibManifestPlugin,
@@ -522,17 +521,13 @@ impl<'a> BuiltinPlugin<'a> {
         let options = downcast_into::<RawSharedUsedExportsOptimizerPluginOptions>(self.options)
           .map_err(|report| napi::Error::from_reason(report.to_string()))?
           .into();
-        plugins.push(SharedUsedExportsOptimizerPlugin::new(options).boxed());
+        plugins.push(SharedUsedExportsOptimizerPlugin::new_enhanced(options).boxed());
       }
       BuiltinPluginName::ContainerPlugin => {
-        plugins.push(
-          ContainerPlugin::new(
-            downcast_into::<RawContainerPluginOptions>(self.options)
-              .map_err(|report| napi::Error::from_reason(report.to_string()))?
-              .into(),
-          )
-          .boxed(),
-        );
+        let options = downcast_into::<RawContainerPluginOptions>(self.options)
+          .map_err(|report| napi::Error::from_reason(report.to_string()))?
+          .into_options();
+        plugins.push(ContainerPlugin::new_enhanced(options).boxed());
       }
       BuiltinPluginName::ContainerReferencePlugin => {
         plugins.push(
@@ -551,22 +546,22 @@ impl<'a> BuiltinPlugin<'a> {
           .map(Into::into)
           .collect();
         provides.sort_unstable_by_key(|(k, _)| k.clone());
-        plugins.push(ProvideSharedPlugin::new(provides).boxed())
+        plugins.push(ProvideSharedPlugin::new_enhanced(provides).boxed())
       }
       BuiltinPluginName::CollectSharedEntryPlugin => {
         let options = downcast_into::<RawCollectShareEntryPluginOptions>(self.options)
           .map_err(|report| napi::Error::from_reason(report.to_string()))?
           .into();
-        plugins.push(CollectSharedEntryPlugin::new(options).boxed())
+        plugins.push(CollectSharedEntryPlugin::new_enhanced(options).boxed())
       }
       BuiltinPluginName::SharedContainerPlugin => {
         let options = downcast_into::<RawSharedContainerPluginOptions>(self.options)
           .map_err(|report| napi::Error::from_reason(report.to_string()))?
           .into();
-        plugins.push(SharedContainerPlugin::new(options).boxed())
+        plugins.push(SharedContainerPlugin::new_enhanced(options).boxed())
       }
       BuiltinPluginName::ConsumeSharedPlugin => plugins.push(
-        ConsumeSharedPlugin::new(
+        ConsumeSharedPlugin::new_enhanced(
           downcast_into::<RawConsumeSharedPluginOptions>(self.options)
             .map_err(|report| napi::Error::from_reason(report.to_string()))?
             .into(),
@@ -581,7 +576,7 @@ impl<'a> BuiltinPlugin<'a> {
       BuiltinPluginName::ModuleFederationManifestPlugin => {
         let options = downcast_into::<RawModuleFederationManifestPluginOptions>(self.options)
           .map_err(|report| napi::Error::from_reason(report.to_string()))?;
-        plugins.push(ModuleFederationManifestPlugin::new(options.into()).boxed())
+        plugins.push(ModuleFederationManifestPlugin::new_enhanced(options.into()).boxed())
       }
       BuiltinPluginName::NamedModuleIdsPlugin => {
         plugins.push(NamedModuleIdsPlugin::default().boxed())
@@ -682,30 +677,24 @@ impl<'a> BuiltinPlugin<'a> {
       }
       BuiltinPluginName::AssetModulesPlugin => plugins.push(AssetPlugin::default().boxed()),
       BuiltinPluginName::SourceMapDevToolPlugin => {
-        let options: rspack_plugin_devtool::SourceMapDevToolPluginOptions =
-          downcast_into::<SourceMapDevToolPluginOptions>(self.options)
-            .map_err(|report| napi::Error::from_reason(report.to_string()))?
-            .into();
         plugins.push(
-          SourceMapDevToolModuleOptionsPlugin::new(SourceMapDevToolModuleOptionsPluginOptions {
-            source_map_kind: options.module_source_map_kind(),
-          })
+          SourceMapDevToolPlugin::new(
+            downcast_into::<SourceMapDevToolPluginOptions>(self.options)
+              .map_err(|report| napi::Error::from_reason(report.to_string()))?
+              .into(),
+          )
           .boxed(),
         );
-        plugins.push(SourceMapDevToolPlugin::new(options).boxed());
       }
       BuiltinPluginName::EvalSourceMapDevToolPlugin => {
-        let options: rspack_plugin_devtool::SourceMapDevToolPluginOptions =
-          downcast_into::<SourceMapDevToolPluginOptions>(self.options)
-            .map_err(|report| napi::Error::from_reason(report.to_string()))?
-            .into();
         plugins.push(
-          SourceMapDevToolModuleOptionsPlugin::new(SourceMapDevToolModuleOptionsPluginOptions {
-            source_map_kind: options.module_source_map_kind(),
-          })
+          EvalSourceMapDevToolPlugin::new(
+            downcast_into::<SourceMapDevToolPluginOptions>(self.options)
+              .map_err(|report| napi::Error::from_reason(report.to_string()))?
+              .into(),
+          )
           .boxed(),
         );
-        plugins.push(EvalSourceMapDevToolPlugin::new(options).boxed());
       }
       BuiltinPluginName::EvalDevToolModulePlugin => {
         plugins.push(

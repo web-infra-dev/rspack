@@ -434,8 +434,8 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           .as_ref()
           .is_some_and(ModeData::is_property_local_mode)
           && let Some(range) = self.declaration.take_pending_custom_property()
+          && let Some(name) = dashed_ident_name(stream.lexer().slice(range.start, range.end)?)
         {
-          let name = dashed_ident_name(stream.lexer().slice(range.start, range.end)?)?;
           self.push_local_ident_decl(LocalIdentKind::Var, name, range);
         }
         self.declaration.phase = DeclarationPhase::None;
@@ -476,9 +476,9 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       "list-style-type" => PropertyKind::ListStyleType,
       "font-palette" => PropertyKind::FontPalette,
       "container" | "container-name" => PropertyKind::Container,
-      "grid" | "grid-area" | "grid-column" | "grid-column-end" | "grid-column-start"
-      | "grid-row" | "grid-row-end" | "grid-row-start" => PropertyKind::GridGeneric,
-      "grid-template" | "grid-template-columns" | "grid-template-rows" => {
+      "grid-area" | "grid-column" | "grid-column-end" | "grid-column-start" | "grid-row"
+      | "grid-row-end" | "grid-row-start" => PropertyKind::GridGeneric,
+      "grid" | "grid-template" | "grid-template-columns" | "grid-template-rows" => {
         PropertyKind::GridTemplateLike
       }
       "grid-template-areas" => PropertyKind::GridTemplateAreas,

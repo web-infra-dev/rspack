@@ -190,14 +190,16 @@ impl TreeNode {
 mod tests {
   use std::time::SystemTime;
 
-  use rspack_paths::InternedPath;
+  use rspack_paths::{AssertUtf8, InternedPath};
 
   use super::*;
   use crate::subscriptions::SubscriptionState;
 
   #[tokio::test]
   async fn test_find_watch_root() {
-    let current_dir = std::env::current_dir().expect("Failed to get current directory");
+    let current_dir = std::env::current_dir()
+      .expect("Failed to get current directory")
+      .assert_utf8();
     let file_0 = InternedPath::from(current_dir.join("Cargo.toml"));
     let file_1 = InternedPath::from(current_dir.join("src/lib.rs"));
     let dir_0 = InternedPath::from(current_dir.clone());
@@ -207,7 +209,7 @@ mod tests {
     let dirs = (vec![dir_0, dir_1], vec![]);
     let missing = (vec![], vec![]);
     state
-      .update_with_start_time(files, dirs, missing, SystemTime::now(), false)
+      .update_with_start_time(files, dirs, missing, SystemTime::now())
       .await
       .unwrap();
 
@@ -221,7 +223,9 @@ mod tests {
 
   #[tokio::test]
   async fn test_find_with_missing() {
-    let current_dir = std::env::current_dir().expect("Failed to get current directory");
+    let current_dir = std::env::current_dir()
+      .expect("Failed to get current directory")
+      .assert_utf8();
 
     let state = SubscriptionState::default();
     let files = (vec![], vec![]);
@@ -236,7 +240,7 @@ mod tests {
     );
 
     state
-      .update_with_start_time(files, dirs, missing, SystemTime::now(), false)
+      .update_with_start_time(files, dirs, missing, SystemTime::now())
       .await
       .unwrap();
 
@@ -249,7 +253,9 @@ mod tests {
 
   #[test]
   fn test_remove_path_detaches_from_parent() {
-    let base = std::env::current_dir().expect("Failed to get current directory");
+    let base = std::env::current_dir()
+      .expect("Failed to get current directory")
+      .assert_utf8();
     let dir = InternedPath::from(base.join("a"));
     let leaf = InternedPath::from(base.join("a").join("b.js"));
 
@@ -286,7 +292,7 @@ mod tests {
     // union-difference must cancel it, so the shared tree neither re-adds nor
     // deletes it — keeping the tree connected so `find_common_root` cannot land
     // on a non-existent orphan root and panic.
-    let base = std::env::current_dir().expect("cwd");
+    let base = std::env::current_dir().expect("cwd").assert_utf8();
     let sm = InternedPath::from(base.join("__mig__").join("some-module"));
     let sub = |s: &str| InternedPath::from(base.join("__mig__").join("some-module").join(s));
 
@@ -300,7 +306,6 @@ mod tests {
         (vec![], vec![]),
         (vec![sm.clone()], vec![]),
         SystemTime::now(),
-        false,
       )
       .await
       .unwrap();
@@ -316,7 +321,6 @@ mod tests {
         (vec![sm.clone()], vec![]),
         (vec![sub("package.json"), sub("index")], vec![sm.clone()]),
         SystemTime::now(),
-        false,
       )
       .await
       .unwrap();
