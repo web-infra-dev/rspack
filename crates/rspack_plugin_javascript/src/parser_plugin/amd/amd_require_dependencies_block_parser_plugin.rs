@@ -14,7 +14,7 @@ use swc_next_ecma_ast::{Argument, Ast, BindingPattern, CallExpression, Expr, Get
 use crate::{
   JavascriptParserPlugin,
   dependency::{
-    AMDRequireContextDependency, ModuleArgumentDependency,
+    AMDRequireContextDependency, CommonJsSelfReferenceDependency, ModuleArgumentDependency,
     amd_exports_dependency::AMDExportsDependency,
     amd_require_array_dependency::{AMDRequireArrayDependency, AMDRequireArrayItem},
     amd_require_dependency::AMDRequireDependency,
@@ -74,6 +74,15 @@ impl AMDRequireDependenciesBlockParserPlugin {
     } else if param.is_const_array() {
       let mut deps: Vec<AMDRequireArrayItem> = vec![];
       let array = param.array();
+      if parser.build_meta.esm()
+        && array
+          .iter()
+          .any(|request| request == "exports" || request == "module")
+      {
+        block_deps.push(BoxDependency::new(
+          CommonJsSelfReferenceDependency::exports_object(),
+        ));
+      }
       for request in array.iter() {
         if request == "require" {
           deps.push(AMDRequireArrayItem::Require);
@@ -122,6 +131,13 @@ impl AMDRequireDependenciesBlockParserPlugin {
     } else if param.is_string() {
       let param_str = param.string();
       let range = param.range();
+
+      // AMD hands the callback the module's real exports object.
+      if parser.build_meta.esm() && matches!(param_str, "exports" | "module") {
+        block_deps.push(BoxDependency::new(
+          CommonJsSelfReferenceDependency::exports_object(),
+        ));
+      }
 
       if param_str == "require" {
         let dep = Arc::new(RuntimeRequirementsDependency::new(
