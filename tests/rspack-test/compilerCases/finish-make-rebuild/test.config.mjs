@@ -170,6 +170,7 @@ for (const operation of ['rebuildModule', 'addEntry']) {
         if (++round !== 2) return;
 
         const builtModules = compilation.builtModules;
+        expect(compilation.builtModules).not.toBe(builtModules);
         expect(builtModules.size).toBe(0);
 
         const resource = context.getSource('a.js');
@@ -203,6 +204,8 @@ for (const operation of ['rebuildModule', 'addEntry']) {
       expect(initial.error).toBeNull();
       const updated = await rebuild(compiler);
       expect(updated.error).toBeFalsy();
+      const builtModules = updated.compilation.builtModules;
+      expect(updated.compilation.builtModules).toBe(builtModules);
       expect(value(updated.compilation)).toEqual(['h', 'k']);
     },
   });

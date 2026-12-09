@@ -11,10 +11,18 @@ export default defineConfig({
           expect(compilation.builtModules.size).toBe(0);
         });
         compiler.hooks.compilation.tap('test', (compilation) => {
-          const builtModules = compilation.builtModules;
+          const earlyBuiltModules = compilation.builtModules;
+          expect(compilation.builtModules).not.toBe(earlyBuiltModules);
+          let cachedBuiltModules: typeof earlyBuiltModules;
+          compilation.hooks.finishModules.tap('test', () => {
+            cachedBuiltModules = compilation.builtModules;
+            expect(cachedBuiltModules).not.toBe(earlyBuiltModules);
+            expect(compilation.builtModules).toBe(cachedBuiltModules);
+          });
           compilation.hooks.seal.tap('test', () => {
             const expected = firstRun ? ['./foo', './index.js'] : ['./foo'];
-            expect(compilation.builtModules).toBe(builtModules);
+            const builtModules = compilation.builtModules;
+            expect(builtModules).toBe(cachedBuiltModules);
             expect(builtModules.size).toBe(expected.length);
             for (const module of compilation.modules) {
               expect(builtModules.has(module)).toBe(

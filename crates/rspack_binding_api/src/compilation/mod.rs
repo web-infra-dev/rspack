@@ -255,6 +255,13 @@ impl JsCompilation {
     Modules::new(self.id, ModulesKind::Built)
   }
 
+  #[napi(getter)]
+  pub fn can_cache_built_modules(&self) -> Result<bool> {
+    with_compilation(self.id, |compilation| {
+      Ok(compilation.has_started_finish_modules())
+    })
+  }
+
   #[napi]
   pub fn get_optimization_bailout(&self) -> Result<Vec<JsStatsOptimizationBailout>> {
     self.with_module_graph(|compilation| {
