@@ -9,7 +9,7 @@ import {
 import type { Logger } from '../logging/Logger';
 import type { Stats } from '../Stats';
 import { createHash } from '../util/createHash';
-import { absoluteToRequest } from '../util/identifier';
+import { absoluteToRequest, contextify } from '../util/identifier';
 import {
   CollectSharedEntryPlugin,
   type ShareRequestsMap,
@@ -397,6 +397,7 @@ export class IndependentSharedPlugin {
         const builds = this.prepareFallbackBuilds(
           buildRequests,
           compiler.context,
+          compiler.root,
         );
         const logger = compiler.getInfrastructureLogger(this.name);
         logger.log('Start building shared fallback resources ...');
@@ -611,6 +612,7 @@ export class IndependentSharedPlugin {
   private prepareFallbackBuilds(
     buildRequests: SharedBuildRequest[],
     context: string,
+    associatedObjectForCache?: object,
   ) {
     const { outputDir } = this;
     const buildAssets: ShareFallback = {};
@@ -640,7 +642,13 @@ export class IndependentSharedPlugin {
         globalName,
         shareScope: request.shareScope,
         layer: request.layer,
-        import: request.fallbackImport,
+        import: request.fallbackImport
+          ? contextify(
+              context,
+              request.fallbackImport,
+              associatedObjectForCache,
+            )
+          : request.fallbackImport,
         resource: absoluteToRequest(context, request.request),
       });
       buildAssetRecords.push({ ...request, entry, globalName });
