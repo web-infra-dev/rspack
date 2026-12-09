@@ -1,7 +1,7 @@
 use std::{
   borrow::Cow,
   io::Read,
-  sync::{Arc, LazyLock, OnceLock, Weak},
+  sync::{Arc, OnceLock, Weak},
 };
 
 use parking_lot::{Mutex, RwLock};
@@ -14,7 +14,7 @@ use rspack_core::{
 use rspack_error::{Error, Result, error};
 use rspack_hash::RspackHasher;
 use rspack_native_loader_sdk::{Bytes, Input};
-use rspack_paths::{InternedPath, InternedPathMap, Utf8PathBuf};
+use rspack_paths::{InternedPath, Utf8PathBuf};
 use rspack_util::{fx_hash::FxHashMap, identifier::split_at_query_mark};
 use sha2::{Digest, Sha256};
 
@@ -23,26 +23,27 @@ use super::host::{Image, Instance};
 // Resolution is scoped to this compilation's loader resolver. Record its dependencies
 // for every importing module, including when it reuses an earlier resolution.
 struct ResolvedImage {
+  name: String,
   path: InternedPath,
   dependencies: ResolveDependencies,
 }
 
 struct Loaded {
+  path: InternedPath,
   fingerprint: String,
   image: Arc<Image>,
-  instances: FxHashMap<String, Arc<Instance>>,
+  instances: Vec<(String, Arc<Instance>)>,
 }
 
 // Restored NormalModules carry a serializable descriptor. Reattach it to its current
 // compiler, whose plugin owns the registry and its dynamic libraries.
-static REGISTRIES: LazyLock<Mutex<FxHashMap<CompilerId, Weak<Registry>>>> =
-  LazyLock::new(Default::default);
+static REGISTRIES: Mutex<Vec<(CompilerId, Weak<Registry>)>> = Mutex::new(Vec::new());
 
 #[derive(Default)]
 pub(super) struct Registry {
   compiler: OnceLock<CompilerId>,
-  resolutions: RwLock<FxHashMap<Context, FxHashMap<String, ResolvedImage>>>,
-  libraries: Mutex<InternedPathMap<Loaded>>,
+  resolutions: RwLock<FxHashMap<Context, Vec<ResolvedImage>>>,
+  libraries: Mutex<Vec<Loaded>>,
 }
 impl std::fmt::Debug for Registry {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -70,11 +71,12 @@ impl Registry {
   pub(super) fn start_compilation(self: &Arc<Self>, id: CompilerId) -> Result<()> {
     self.resolutions.write().clear();
     self.compiler.get_or_init(|| {
-      REGISTRIES.lock().insert(id, Arc::downgrade(self));
+      REGISTRIES.lock().push((id, Arc::downgrade(self)));
       id
     });
     // Even a fully cached rebuild must notice that its executable has changed.
-    for (path, loaded) in self.libraries.lock().iter() {
+    for loaded in self.libraries.lock().iter() {
+      let path = &loaded.path;
       let fingerprint =
         file_fingerprint(path).map_err(|e| error!("Cannot read native loader {path}: {e}"))?;
       if fingerprint != loaded.fingerprint {
@@ -87,32 +89,32 @@ impl Registry {
   }
 
   fn get(&self, path: &InternedPath, options: &str) -> Result<(String, Arc<Instance>)> {
-    use std::collections::hash_map::Entry;
+    // Libraries and option sets are configured per loader rule. The large table
+    // indexed by module resolution context stays hashed.
     let mut libraries = self.libraries.lock();
-    let loaded = match libraries.entry(path.clone()) {
-      Entry::Occupied(entry) => entry.into_mut(),
-      Entry::Vacant(entry) => {
+    let loaded = match libraries.iter_mut().find(|loaded| loaded.path == *path) {
+      Some(loaded) => loaded,
+      None => {
         let bytes = std::fs::read(path.as_std_path())
           .map_err(|e| error!("Cannot read native loader {path}: {e}"))?;
         let fingerprint = hex::encode(Sha256::digest(&bytes));
         let image = Image::load(path.as_path(), &bytes, &fingerprint)?;
-        entry.insert(Loaded {
+        libraries.push_mut(Loaded {
+          path: path.clone(),
           fingerprint,
           image,
-          instances: FxHashMap::default(),
+          instances: Vec::new(),
         })
       }
     };
-    if !loaded.instances.contains_key(options) {
-      let instance = Instance::new(loaded.image.clone(), options)?;
-      loaded
-        .instances
-        .insert(options.to_string(), Arc::new(instance));
+    if let Some((_, instance)) = loaded.instances.iter().find(|(key, _)| key == options) {
+      return Ok((loaded.fingerprint.clone(), instance.clone()));
     }
-    Ok((
-      loaded.fingerprint.clone(),
-      loaded.instances[options].clone(),
-    ))
+    let instance = Arc::new(Instance::new(loaded.image.clone(), options)?);
+    loaded
+      .instances
+      .push((options.to_owned(), instance.clone()));
+    Ok((loaded.fingerprint.clone(), instance))
   }
 
   async fn resolve_path(
@@ -134,7 +136,7 @@ impl Registry {
       .resolutions
       .read()
       .get(context)
-      .and_then(|requests| requests.get(name))
+      .and_then(|requests| requests.iter().find(|entry| entry.name == name))
     {
       record(data, &resolved.dependencies);
       return Ok(resolved.path.clone());
@@ -152,18 +154,16 @@ impl Registry {
     let path = Utf8PathBuf::from_path_buf(canonical)
       .map_err(|_| error!("Native loader path must be UTF-8"))?;
     let path = InternedPath::from(path);
-    self
-      .resolutions
-      .write()
-      .entry(context.clone())
-      .or_default()
-      .insert(
-        name.to_owned(),
-        ResolvedImage {
-          path: path.clone(),
-          dependencies,
-        },
-      );
+    let mut resolutions = self.resolutions.write();
+    let requests = resolutions.entry(context.clone()).or_default();
+    // Concurrent misses can resolve the same request before this lock is acquired.
+    if !requests.iter().any(|entry| entry.name == name) {
+      requests.push(ResolvedImage {
+        name: name.to_owned(),
+        path: path.clone(),
+        dependencies,
+      });
+    }
     Ok(path)
   }
 
@@ -196,7 +196,7 @@ impl Registry {
 impl Drop for Registry {
   fn drop(&mut self) {
     if let Some(id) = self.compiler.get() {
-      REGISTRIES.lock().remove(id);
+      REGISTRIES.lock().retain(|(key, _)| key != id);
     }
   }
 }
@@ -243,8 +243,9 @@ impl Loader<RunnerContext> for NativeLoader {
     let instance = self.instance.get_or_try_init(|| -> Result<_> {
       let registry = REGISTRIES
         .lock()
-        .get(&cx.context.compiler_id)
-        .and_then(Weak::upgrade)
+        .iter()
+        .find(|(id, _)| *id == cx.context.compiler_id)
+        .and_then(|(_, registry)| registry.upgrade())
         .ok_or_else(|| error!("Native loader compiler closed"))?;
       let (fingerprint, instance) = registry.get(&self.path, &self.options)?;
       if fingerprint != self.fingerprint {
