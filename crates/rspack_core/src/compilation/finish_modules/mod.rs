@@ -34,9 +34,6 @@ impl PassExt for FinishModulesPhasePass {
 }
 
 pub async fn finish_modules_pass(compilation: &mut Compilation) -> Result<()> {
-  compilation
-    .finish_modules_started
-    .store(true, Ordering::Release);
   let mut dependencies_diagnostics_artifact = compilation.dependencies_diagnostics_artifact.steal();
   let mut async_modules_artifact = compilation.async_modules_artifact.steal();
   let mut exports_info_artifact = compilation.exports_info_artifact.steal();

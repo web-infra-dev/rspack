@@ -13,13 +13,16 @@ export default defineConfig({
         compiler.hooks.compilation.tap('test', (compilation) => {
           const earlyBuiltModules = compilation.builtModules;
           expect(compilation.builtModules).not.toBe(earlyBuiltModules);
-          let cachedBuiltModules: typeof earlyBuiltModules;
           compilation.hooks.finishModules.tap('test', () => {
+            expect(compilation.builtModules).not.toBe(compilation.builtModules);
+          });
+          let cachedBuiltModules: typeof earlyBuiltModules;
+          compilation.hooks.optimizeTree.tap('test', () => {
             cachedBuiltModules = compilation.builtModules;
             expect(cachedBuiltModules).not.toBe(earlyBuiltModules);
             expect(compilation.builtModules).toBe(cachedBuiltModules);
           });
-          compilation.hooks.seal.tap('test', () => {
+          compilation.hooks.afterSeal.tap('test', () => {
             const expected = firstRun ? ['./foo', './index.js'] : ['./foo'];
             const builtModules = compilation.builtModules;
             expect(builtModules).toBe(cachedBuiltModules);

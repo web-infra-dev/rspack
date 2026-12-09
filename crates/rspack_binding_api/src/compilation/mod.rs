@@ -253,10 +253,11 @@ impl JsCompilation {
   #[napi(getter)]
   pub fn built_modules(&self) -> Result<(Modules, bool)> {
     with_compilation(self.id, |compilation| {
-      Ok((
-        Modules::new(self.id, ModulesKind::Built),
-        compilation.has_started_finish_modules(),
-      ))
+      let cacheable = compilation
+        .module_graph_cache_artifact
+        .try_read()
+        .is_some_and(|artifact| artifact.is_frozen());
+      Ok((Modules::new(self.id, ModulesKind::Built), cacheable))
     })
   }
 

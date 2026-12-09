@@ -314,7 +314,6 @@ pub struct Compilation {
   // TODO move to MakeArtifact
   pub module_executor: Option<ModuleExecutor>,
   in_finish_make: AtomicBool,
-  finish_modules_started: AtomicBool,
   build_module_graph_error: Option<rspack_error::Error>,
 
   pub modified_files: InternedPathSet,
@@ -460,7 +459,6 @@ impl Compilation {
 
       module_executor,
       in_finish_make: AtomicBool::new(false),
-      finish_modules_started: AtomicBool::new(false),
       build_module_graph_error: None,
 
       build_module_graph_artifact: StealCell::new(BuildModuleGraphArtifact::new()),
@@ -497,10 +495,6 @@ impl Compilation {
 
   pub fn compiler_id(&self) -> CompilerId {
     self.compiler_id
-  }
-
-  pub fn has_started_finish_modules(&self) -> bool {
-    self.finish_modules_started.load(Ordering::Acquire)
   }
 
   pub fn get_module_graph(&self) -> &ModuleGraph {

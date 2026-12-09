@@ -49,6 +49,10 @@ impl ModuleGraphCacheArtifactInner {
     self.freezed.store(false, Ordering::Release);
   }
 
+  pub fn is_frozen(&self) -> bool {
+    self.freezed.load(Ordering::Acquire)
+  }
+
   pub fn cached_get_exports_type<F: FnOnce() -> ExportsType>(
     &self,
     key: GetExportsTypeCacheKey,

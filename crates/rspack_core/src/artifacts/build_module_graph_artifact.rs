@@ -276,6 +276,7 @@ impl ArtifactExt for BuildModuleGraphArtifact {
     if incremental.mutations_readable(Self::PASS) {
       std::mem::swap(new, old);
       new.module_build_cache = None;
+      // Make hooks can read built modules before reset_temporary_data runs.
       new.affected_modules.reset();
       new.get_module_graph_mut().reset();
       new.side_effects_state_artifact = Default::default();
