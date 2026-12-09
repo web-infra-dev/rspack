@@ -1,3 +1,45 @@
+#[tokio::test]
+async fn directory_subscription_preserves_create_kind_on_child_raw_event() {
+  use std::{
+    fs,
+    time::{Duration, SystemTime},
+  };
+
+  use notify::{Event, EventKind, event::CreateKind};
+  use rspack_paths::{AssertUtf8, InternedPath};
+  use rspack_watcher::{FsEventKind, testing::DirectoryAnalyzer};
+
+  let temp = tempfile::tempdir().expect("create tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
+  let ctx = root.join("ctx");
+  fs::create_dir_all(&ctx).expect("create ctx dir");
+
+  let ctx_path = InternedPath::from(ctx.as_path());
+  let mut analyzer = DirectoryAnalyzer::default();
+  analyzer
+    .register_and_scan_context(ctx_path.clone(), SystemTime::now())
+    .await
+    .expect("register and scan context");
+
+  let created = ctx.join("created.js");
+  fs::write(&created, "hello").expect("write created.js");
+  let created_path = InternedPath::from(created.as_path());
+
+  analyzer.on_native_event(
+    Event::new(EventKind::Create(CreateKind::File)).add_path(created.as_std_path().to_path_buf()),
+  );
+
+  let batch = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
+    .await
+    .expect("receive event batch");
+  assert_eq!(batch.dependencies, vec![(ctx_path, FsEventKind::Change)]);
+  assert_eq!(batch.raw, vec![(created_path, FsEventKind::Create)]);
+}
+
 #[cfg(unix)]
 mod unix_top_level_follow_symlinks_regressions {
   use std::{

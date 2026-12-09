@@ -133,7 +133,7 @@ pub(super) fn collect_present_associations(
       FsEventKind::Change,
       watch_event_time,
       &mut dependencies,
-      Some(&mut raw),
+      Some((&mut raw, kind)),
       None,
     );
   }
@@ -152,7 +152,7 @@ pub(super) fn collect_ancestor_association(
   kind: FsEventKind,
   now: Option<u64>,
   dependencies: &mut UniqueEvents,
-  mut raw: Option<&mut UniqueEvents>,
+  mut raw: Option<(&mut UniqueEvents, FsEventKind)>,
   mut missing_deps: Option<&mut InternedPathSet>,
 ) {
   if let Some(mut dw) = manager.directories.get_mut(ancestor) {
@@ -166,9 +166,9 @@ pub(super) fn collect_ancestor_association(
         dependencies.push(logical, kind);
       }
       if kind == FsEventKind::Change
-        && let Some(raw) = raw.as_deref_mut()
+        && let Some((raw, raw_kind)) = raw.as_mut()
       {
-        raw.push(source_path.clone(), kind);
+        raw.push(source_path.clone(), *raw_kind);
       }
     }
   }
@@ -180,7 +180,7 @@ pub(super) fn collect_ancestor_association(
         deps.insert(logical.clone());
       }
       dependencies.push(logical.clone(), kind);
-      if let Some(raw) = raw.as_deref_mut() {
+      if let Some((raw, _)) = raw.as_mut() {
         raw.push(logical, kind);
       }
     }
