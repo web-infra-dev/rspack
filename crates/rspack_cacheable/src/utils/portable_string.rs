@@ -159,11 +159,6 @@ impl PortableString {
 
     result
   }
-
-  /// Returns the underlying portable string slice.
-  pub fn as_str(&self) -> &str {
-    &self.content
-  }
 }
 
 impl<T> AsConverter<T> for PortableString

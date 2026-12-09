@@ -72,16 +72,6 @@ impl PortablePath {
     }
     self.path
   }
-
-  /// Returns the underlying portable path string slice.
-  pub fn as_str(&self) -> &str {
-    &self.path
-  }
-
-  /// Returns whether the path was transformed to be relative to the project root.
-  pub fn is_transformed(&self) -> bool {
-    self.transformed
-  }
 }
 
 impl<T> AsConverter<T> for PortablePath

@@ -3,7 +3,6 @@ use std::{borrow::Cow, sync::Arc};
 use concat_string::concat_string;
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
-  utils::PortablePath,
   with::{AsOption, AsRefStr},
 };
 use rspack_core::{
@@ -14,7 +13,7 @@ use rspack_core::{
 use rspack_error::Result;
 use rspack_hook::plugin_hook;
 use rspack_loader_runner::DescriptionData;
-use rspack_paths::{InternedPath, Utf8Path};
+use rspack_paths::{InternedPath, Utf8Path, Utf8PathExt};
 use rspack_util::identifier::split_at_query_mark;
 
 use super::{JsLoaderRspackPlugin, JsLoaderRspackPluginInner};
@@ -68,12 +67,11 @@ fn resolve_package_loader_name(
   let package_name = description_data.get(["name"])?;
   let package_name = package_name.as_str().filter(|name| !name.is_empty())?;
   let relative_path = path.strip_prefix(package_dir).ok()?;
-  let relative_path = PortablePath::new(relative_path, Some(package_dir));
-  let relative_path = relative_path.as_str();
+  let relative_path = relative_path.to_slash();
   if relative_path.is_empty() {
     Some(package_name.into())
   } else {
-    Some(concat_string!(package_name, "/", relative_path).into_boxed_str())
+    Some(concat_string!(package_name, "/", relative_path.as_ref()).into_boxed_str())
   }
 }
 

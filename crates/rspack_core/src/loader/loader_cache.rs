@@ -1,16 +1,12 @@
 use std::sync::Arc;
 
-use rspack_cacheable::{
-  cacheable,
-  utils::{PortablePath, PortableString},
-  with::AsMap,
-};
+use rspack_cacheable::{cacheable, with::AsMap};
 use rspack_error::Result;
 use rspack_hash::{HashFunction, RspackHasher, UnorderedHasher};
 use rspack_loader_runner::{
   Content, LoaderContext, LoaderDependencies, LoaderItem, ParseMeta, ResourceData,
 };
-use rspack_paths::{InternedPath, InternedPathDashMap, Utf8Path};
+use rspack_paths::{InternedPath, InternedPathDashMap};
 use rspack_sources::SourceMap;
 use rspack_util::time::current_time;
 use tokio::sync::OnceCell;
@@ -100,21 +96,18 @@ impl LoaderBuildDependenciesCache {
 
 fn loader_cache_key(
   resource_data: &ResourceData,
-  project_root: &Utf8Path,
   loaders: &[LoaderItem<RunnerContext>],
 ) -> Option<String> {
   let mut hasher = RspackHasher::new(&HashFunction::Xxhash64);
   if let Some(path) = resource_data.path() {
-    let resource_path = PortablePath::new(path, Some(project_root));
     rspack_hash::rspack_hash_object!(&mut hasher, {
-      "resource_path" => resource_path,
+      "resource_path" => path,
       "resource_query" => resource_data.query(),
       "resource_fragment" => resource_data.fragment(),
     });
   } else {
-    let resource = PortableString::new(resource_data.resource(), Some(project_root));
     rspack_hash::rspack_hash_object!(&mut hasher, {
-      "resource" => resource,
+      "resource" => resource_data.resource(),
     });
   }
   for loader in loaders {
@@ -124,9 +117,8 @@ fn loader_cache_key(
         "loader" => loader_name,
       });
     } else {
-      let loader_path = PortablePath::new(loader.path(), Some(project_root));
       rspack_hash::rspack_hash_object!(&mut hasher, {
-        "loader_path" => loader_path,
+        "loader_path" => loader.path(),
       });
     }
   }
@@ -283,11 +275,7 @@ pub(crate) async fn before_normal_chain(
   };
   let range = chain.range();
   let loaders = &context.loader_items[usize::from(range.start)..usize::from(range.end)];
-  let Some(cache_key) = loader_cache_key(
-    &context.resource_data,
-    context.context.options.context.as_path(),
-    loaders,
-  ) else {
+  let Some(cache_key) = loader_cache_key(&context.resource_data, loaders) else {
     return Ok(LoaderCacheAction::Disabled);
   };
   let Some(etag) = loader_cache_etag(

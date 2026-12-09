@@ -1,4 +1,3 @@
-use rspack_cacheable::utils::{PortablePath, PortableString};
 use rspack_collections::Identifier;
 use rspack_intern::Atom;
 use rspack_paths::InternedPath;
@@ -52,20 +51,5 @@ impl RspackHash for AssetConditions {
         value.hash(state);
       }
     }
-  }
-}
-
-impl RspackHash for PortablePath {
-  fn hash(&self, state: &mut RspackHasher) {
-    crate::rspack_hash_object!(state, {
-      "transformed" => self.is_transformed(),
-      "path" => self.as_str(),
-    });
-  }
-}
-
-impl RspackHash for PortableString {
-  fn hash(&self, state: &mut RspackHasher) {
-    self.as_str().hash(state);
   }
 }
