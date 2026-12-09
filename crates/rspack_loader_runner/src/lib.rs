@@ -1,4 +1,3 @@
-mod chain;
 mod code_filter;
 mod content;
 mod context;
@@ -16,8 +15,7 @@ pub use content::{
 pub use context::{LoaderContext, LoaderDependencies, State};
 pub use filter::LoaderFilter;
 pub use loader::{
-  DisplayWithSuffix, JavaScriptExecutionKind, Loader, LoaderExecutionKind, LoaderItem,
-  ResourceParsedData, parse_resource,
+  DisplayWithSuffix, Loader, LoaderExecutionKind, LoaderItem, ResourceParsedData, parse_resource,
 };
 pub use metadata::{LoaderCacheMetadata, LoaderMetadata, LoaderMetadataList};
 pub use plugin::LoaderRunnerPlugin;
@@ -26,4 +24,3 @@ pub use runner::{LoaderResult, run_loaders};
 pub use scheme::{Scheme, get_scheme};
 
 pub const BUILTIN_LOADER_PREFIX: &str = "builtin:";
-pub use chain::LoaderChain;

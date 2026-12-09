@@ -239,9 +239,7 @@ impl TryFrom<&mut LoaderContext<RunnerContext>> for JsLoaderRunRequest {
       .take_additional_data()
       .and_then(|mut data| data.remove::<ThreadsafeOneShotRef>());
 
-    let execution_span = cx
-      .current_chain()
-      .map_or(0..cx.loader_items.len(), |chain| chain.start()..chain.end());
+    let execution_span = cx.current_chain().unwrap_or(0..cx.loader_items.len());
     Ok(JsLoaderRunRequest {
       inputs: JsLoaderRunInputs {
         resource: cx.resource_data.resource().to_owned(),

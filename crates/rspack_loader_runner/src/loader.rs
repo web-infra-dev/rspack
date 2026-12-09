@@ -19,15 +19,9 @@ use rspack_util::identifier::{split_resource, strip_zero_width_space_for_fragmen
 use super::{Content, LoaderCacheMetadata, LoaderContext, LoaderFilter, LoaderMetadata};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum JavaScriptExecutionKind {
-  Main,
-  Parallel,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoaderExecutionKind {
   Native,
-  JavaScript(JavaScriptExecutionKind),
+  JavaScript { parallel: bool },
 }
 
 impl LoaderExecutionKind {
@@ -38,25 +32,17 @@ impl LoaderExecutionKind {
 
   #[inline]
   pub fn is_javascript(self) -> bool {
-    matches!(self, Self::JavaScript(_))
-  }
-
-  #[inline]
-  pub fn javascript_kind(self) -> Option<JavaScriptExecutionKind> {
-    match self {
-      Self::Native => None,
-      Self::JavaScript(kind) => Some(kind),
-    }
+    matches!(self, Self::JavaScript { .. })
   }
 
   #[inline]
   pub fn is_main(self) -> bool {
-    matches!(self, Self::JavaScript(JavaScriptExecutionKind::Main))
+    matches!(self, Self::JavaScript { parallel: false })
   }
 
   #[inline]
   pub fn is_parallel(self) -> bool {
-    matches!(self, Self::JavaScript(JavaScriptExecutionKind::Parallel))
+    matches!(self, Self::JavaScript { parallel: true })
   }
 }
 
@@ -360,18 +346,13 @@ impl<C: Send> LoaderItem<C> {
     let request = loader.request().into_owned();
     let execution_kind = match loader.execution_kind() {
       LoaderExecutionKind::Native => LoaderExecutionKind::Native,
-      LoaderExecutionKind::JavaScript(kind) => {
-        if !cfg!(target_family = "wasm")
-          && (kind == JavaScriptExecutionKind::Parallel
+      LoaderExecutionKind::JavaScript { parallel } => LoaderExecutionKind::JavaScript {
+        parallel: !cfg!(target_family = "wasm")
+          && (parallel
             || metadata
               .as_deref()
-              .is_some_and(|metadata| metadata.parallel))
-        {
-          LoaderExecutionKind::JavaScript(JavaScriptExecutionKind::Parallel)
-        } else {
-          LoaderExecutionKind::JavaScript(JavaScriptExecutionKind::Main)
-        }
-      }
+              .is_some_and(|metadata| metadata.parallel)),
+      },
     };
     let ResourceParsedData {
       path,

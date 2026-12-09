@@ -28,7 +28,7 @@ pub(crate) async fn loader_yield(
     let end = loader_context
       .current_chain()
       .expect("pitching requires a current execution chain")
-      .end();
+      .end;
     let start = loader_context.loader_index as usize;
     let needs_pitch = loader_context.loader_items[start..end]
       .iter()

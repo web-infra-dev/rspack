@@ -1,4 +1,4 @@
-use std::{borrow::Cow, sync::Arc};
+use std::{borrow::Cow, ops::Range, sync::Arc};
 
 use derive_more::Debug;
 use rspack_cacheable::cacheable;
@@ -7,8 +7,8 @@ use rspack_paths::{InternedPath, InternedPathSet, Utf8Path};
 use rspack_sources::SourceMap;
 
 use crate::{
-  AdditionalData, Content, LoaderChain, LoaderItem, LoaderRunnerPlugin, ParseMeta, ResourceData,
-  chain::LoaderChains, loader::LoaderItemList,
+  AdditionalData, Content, LoaderItem, LoaderRunnerPlugin, ParseMeta, ResourceData,
+  loader::LoaderItemList,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -80,36 +80,63 @@ pub struct LoaderContext<Context: Send> {
   pub(crate) state: State,
   pub loader_index: i32,
   pub loader_items: Vec<LoaderItem<Context>>,
-  pub(crate) loader_chains: LoaderChains,
   #[debug(skip)]
   pub plugin: Option<Arc<dyn LoaderRunnerPlugin<Context = Context>>>,
 }
 
+#[inline]
+fn is_unfiltered_cache<Context: Send>(loader: &LoaderItem<Context>) -> bool {
+  loader.cache() && loader.filter().is_none()
+}
+
+fn expand_range<Context: Send>(
+  loaders: &[LoaderItem<Context>],
+  loader_index: usize,
+  can_merge: impl Fn(&LoaderItem<Context>) -> bool,
+) -> Range<usize> {
+  let mut start = loader_index;
+  let mut end = loader_index + 1;
+  while start > 0 && can_merge(&loaders[start - 1]) {
+    start -= 1;
+  }
+  while end < loaders.len() && can_merge(&loaders[end]) {
+    end += 1;
+  }
+  start..end
+}
+
 impl<Context: Send> LoaderContext<Context> {
-  #[inline]
-  pub fn current_root_chain(&self) -> Option<&LoaderChain> {
-    self
-      .loader_chains
-      .root_chain(usize::try_from(self.loader_index).ok()?)
+  pub fn current_root_chain(&self) -> Option<Range<usize>> {
+    let index = usize::try_from(self.loader_index).ok()?;
+    let loader = self.loader_items.get(index)?;
+    if loader.cache() {
+      // A filtered loader needs its own cache boundary so its current input can
+      // be checked before looking up a cached normal-chain result.
+      if loader.filter().is_some() {
+        return Some(index..index + 1);
+      }
+      return Some(expand_range(&self.loader_items, index, is_unfiltered_cache));
+    }
+    self.current_chain()
   }
 
-  #[inline]
-  pub fn current_chain(&self) -> Option<&LoaderChain> {
-    self
-      .loader_chains
-      .execution_chain(usize::try_from(self.loader_index).ok()?)
-  }
-
-  #[inline]
-  pub fn chain_children(&self, chain: &LoaderChain) -> &[LoaderChain] {
-    self.loader_chains.children(chain)
-  }
-
-  #[inline]
-  pub fn current_chain_children(&self) -> &[LoaderChain] {
-    self
-      .current_chain()
-      .map_or(&[], |chain| self.loader_chains.children(chain))
+  pub fn current_chain(&self) -> Option<Range<usize>> {
+    let index = usize::try_from(self.loader_index).ok()?;
+    let loader = self.loader_items.get(index)?;
+    if loader.execution_kind().is_native() {
+      return Some(index..index + 1);
+    }
+    if loader.cache() {
+      if loader.filter().is_some() {
+        return Some(index..index + 1);
+      }
+      return Some(expand_range(&self.loader_items, index, |item| {
+        is_unfiltered_cache(item) && item.execution_kind().is_javascript()
+      }));
+    }
+    Some(expand_range(&self.loader_items, index, |item| {
+      !item.cache() && item.execution_kind().is_javascript()
+    }))
   }
 
   fn effective_dependency_set<'a>(

@@ -6,9 +6,9 @@ use rspack_cacheable::{
   with::{AsOption, AsRefStr},
 };
 use rspack_core::{
-  BoxLoader, Context, JavaScriptExecutionKind, Loader, LoaderExecutionKind,
-  ModuleFactoryCreateData, ModuleRuleUseLoader, NormalModuleFactoryResolveLoader, ResolveResult,
-  Resolver, Resource, RunnerContext, cache::is_node_package_path,
+  BoxLoader, Context, Loader, LoaderExecutionKind, ModuleFactoryCreateData, ModuleRuleUseLoader,
+  NormalModuleFactoryResolveLoader, ResolveResult, Resolver, Resource, RunnerContext,
+  cache::is_node_package_path,
 };
 use rspack_error::Result;
 use rspack_hook::plugin_hook;
@@ -51,7 +51,7 @@ impl Loader<RunnerContext> for JsLoader {
   }
 
   fn execution_kind(&self) -> LoaderExecutionKind {
-    LoaderExecutionKind::JavaScript(JavaScriptExecutionKind::Main)
+    LoaderExecutionKind::JavaScript { parallel: false }
   }
 }
 
