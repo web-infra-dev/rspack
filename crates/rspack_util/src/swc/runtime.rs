@@ -12,6 +12,7 @@ use swc_plugin_runner::runtime;
 const MODULE_SERIALIZATION_IDENTIFIER: &str = concat!("wasmtime", "-", "v36");
 
 static ENGINE: OnceCell<wasmtime::Engine> = OnceCell::new();
+static WASI_LINKER: OnceCell<wasmtime::Linker<WasmtimeTable>> = OnceCell::new();
 // Keep the common SWC host signatures registered with the shared engine.
 static I32_FUNC_TYPES: [[OnceCell<wasmtime::FuncType>; 2]; 9] =
   [const { [const { OnceCell::new() }; 2] }; 9];
@@ -168,15 +169,20 @@ impl runtime::Runtime for WasmtimeRuntime {
 
       wasi,
     };
-    let mut linker: wasmtime::Linker<WasmtimeTable> = wasmtime::Linker::new(engine);
+    // The WASI definitions obtain their context from the current store.
+    let mut linker = WASI_LINKER
+      .get_or_try_init(|| -> anyhow::Result<_> {
+        let mut linker = wasmtime::Linker::new(engine);
+        wasi_common::sync::add_to_linker(&mut linker, |t: &mut WasmtimeTable| &mut t.wasi)?;
+        Ok(linker)
+      })?
+      .clone();
     for (name, func) in imports {
       let ty = swc_host_func_type(engine, func.sign);
       linker.func_new("env", &name, ty, move |caller, input, output| {
         wasmtime_func_call(caller, input, output, &func)
       })?;
     }
-
-    wasi_common::sync::add_to_linker(&mut linker, |t| &mut t.wasi)?;
 
     let mut store = wasmtime::Store::new(engine, table);
     let instance = linker.instantiate(&mut store, &module)?;
