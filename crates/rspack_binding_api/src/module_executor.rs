@@ -1,6 +1,6 @@
 use napi::{Env, JsValue, ValueType, bindgen_prelude::*};
 use napi_derive::napi;
-use rspack_core::{ModuleExecutorHandle, ModuleIdentifier, PublicPath};
+use rspack_core::{ModuleExecutorHandle, ModuleIdentifier};
 use rspack_tasks::within_compiler_context;
 
 use crate::{
@@ -12,11 +12,12 @@ use crate::{
 };
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn run_import_module<Cleanup>(
+pub(crate) fn run_import_module<'a, Cleanup>(
+  env: &'a Env,
   handle: ModuleExecutorHandle,
   request: String,
   layer: Option<String>,
-  public_path: Option<PublicPath>,
+  public_path: Option<Unknown<'a>>,
   base_uri: Option<String>,
   original_module: String,
   original_module_context: Option<String>,
@@ -26,6 +27,22 @@ pub(crate) fn run_import_module<Cleanup>(
 where
   Cleanup: FnOnce(&Env, &mut CallbackResult<JsExecuteModuleResult>) + 'static,
 {
+  let (tsfn_manager, public_path) = if let Some(public_path) = public_path {
+    let is_function = public_path
+      .get_type()
+      .map_err(|err| napi::Error::new(err.status.into(), err.reason))?
+      == ValueType::Function;
+    let tsfn_manager = is_function.then(CompilerScopedTsFnManager::new);
+    let parse_public_path = || unsafe { JsFilename::from_napi_value(env.raw(), public_path.raw()) };
+    let public_path = match &tsfn_manager {
+      Some(tsfn_manager) => tsfn_manager.scope(parse_public_path),
+      None => parse_public_path(),
+    }
+    .map_err(|err| napi::Error::new(err.status.into(), err.reason))?;
+    (tsfn_manager, Some(public_path.into()))
+  } else {
+    (None, None)
+  };
   let compiler_context = handle.compiler_context().clone();
   callbackify(
     callback,
@@ -47,7 +64,14 @@ where
           .map_err(|err| napi::Error::new(err.status.into(), err.reason))?,
       )
     }),
-    cleanup,
+    Some(
+      move |env: &Env, res: &mut CallbackResult<JsExecuteModuleResult>| {
+        drop(tsfn_manager);
+        if let Some(cleanup) = cleanup {
+          cleanup(env, res);
+        }
+      },
+    ),
   )
 }
 
@@ -66,23 +90,8 @@ pub fn import_module<'a>(
   original_module_context: Option<String>,
   callback: Function<'static>,
 ) -> Result<(), ErrorCode> {
-  let (tsfn_manager, public_path) = if let Some(public_path) = public_path {
-    let is_function = public_path
-      .get_type()
-      .map_err(|err| napi::Error::new(err.status.into(), err.reason))?
-      == ValueType::Function;
-    let tsfn_manager = is_function.then(CompilerScopedTsFnManager::new);
-    let parse_public_path = || unsafe { JsFilename::from_napi_value(env.raw(), public_path.raw()) };
-    let public_path = match &tsfn_manager {
-      Some(tsfn_manager) => tsfn_manager.scope(parse_public_path),
-      None => parse_public_path(),
-    }
-    .map_err(|err| napi::Error::new(err.status.into(), err.reason))?;
-    (tsfn_manager, Some(public_path.into()))
-  } else {
-    (None, None)
-  };
   run_import_module(
+    env,
     (**handle).clone(),
     request,
     layer,
@@ -91,10 +100,6 @@ pub fn import_module<'a>(
     original_module,
     original_module_context,
     callback,
-    Some(
-      move |_: &Env, _: &mut CallbackResult<JsExecuteModuleResult>| {
-        drop(tsfn_manager);
-      },
-    ),
+    None::<fn(&Env, &mut CallbackResult<JsExecuteModuleResult>)>,
   )
 }

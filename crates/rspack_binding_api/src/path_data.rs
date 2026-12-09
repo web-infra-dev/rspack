@@ -87,49 +87,6 @@ impl JsPathData {
     }
   }
 
-  /// Build a worker-safe `JsPathData` using plain chunk metadata instead of
-  /// `ChunkWrapper`, which requires the compiler-thread registry.
-  pub fn from_worker_path_data(path_data: rspack_core::PathData) -> JsPathData {
-    let chunk = path_data.chunk.and_then(|path_chunk| {
-      let c = path_chunk
-        .compilation
-        .build_chunk_graph_artifact
-        .chunk_by_ukey
-        .get(&path_chunk.chunk_ukey)?;
-      Some(JsPathDataChunkLike {
-        id: c
-          .id()
-          .map(|id| JsPathDataIdString(id.as_str().to_owned()))
-          .or_else(|| {
-            path_data
-              .chunk_id
-              .map(|id| JsPathDataIdString(id.to_owned()))
-          }),
-        name: c
-          .name_for_filename_template()
-          .map(ToOwned::to_owned)
-          .or_else(|| path_data.chunk_name.map(ToOwned::to_owned)),
-        hash: c
-          .rendered_hash(
-            &path_chunk.compilation.chunk_hashes_artifact,
-            path_chunk.compilation.options.output.hash_digest_length,
-          )
-          .map(ToOwned::to_owned)
-          .or_else(|| path_data.chunk_hash.map(ToOwned::to_owned)),
-      })
-    });
-
-    JsPathData {
-      filename: path_data.filename.map(|s| s.to_string()),
-      hash: path_data.hash.map(|s| s.to_string()),
-      content_hash: path_data.content_hash.map(|s| s.to_string()),
-      runtime: path_data.runtime.map(|s| s.to_string()),
-      url: path_data.url.map(|s| s.to_string()),
-      id: path_data.id.map(|s| s.to_string()),
-      chunk: chunk.map(Either::B),
-    }
-  }
-
   pub fn to_path_data<'a>(
     &'a self,
     compilation: &'a rspack_core::Compilation,

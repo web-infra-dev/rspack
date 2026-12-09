@@ -1,23 +1,21 @@
-use std::{fmt::Debug, rc::Rc, sync::Arc};
+use std::{rc::Rc, sync::Arc};
 
-use napi::{JsValue, bindgen_prelude::*};
+use napi::bindgen_prelude::*;
 use rspack_core::{
-  CompilationId, CompilerId, CompilerOptions, Filename, FilenameFn, LoaderContext, LocalFilenameFn,
-  ModuleExecutorHandle, PathData, PublicPath, ResolverFactory, RunnerContext,
+  CompilationId, CompilerId, CompilerOptions, LoaderContext, ModuleExecutorHandle, ResolverFactory,
+  RunnerContext,
 };
 use rspack_error::{Result, error};
-use rspack_napi::threadsafe_function::{DynThreadsafeFunction, ThreadsafeFunction};
+use rspack_napi::threadsafe_function::DynThreadsafeFunction;
 use tokio::sync::oneshot;
 
 use super::subscription::ImportScopeSpawner;
 use crate::{
-  asset::AssetInfo,
   error::RspackResultToNapiResultExt,
   module_bridge,
   options::raw_resolve::{
     RawResolveOptionsWithDependencyType, normalize_raw_resolve_options_with_dependency_type,
   },
-  path_data::JsPathData,
   plugins::js_loader::{JsLoaderRunRequest, JsLoaderRunResult, JsWorkerLoaderContext},
   resolver::JsResolver,
 };
@@ -115,56 +113,6 @@ struct JsLoaderTask {
   import_spawner: ImportScopeSpawner,
 }
 
-struct WorkerFilenameFn(ThreadsafeFunction<FnArgs<(JsPathData, Option<AssetInfo>)>, String>);
-
-impl Debug for WorkerFilenameFn {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    f.debug_struct("WorkerFilenameFn").finish()
-  }
-}
-
-#[async_trait::async_trait]
-impl LocalFilenameFn for WorkerFilenameFn {
-  async fn call(
-    &self,
-    path_data: &PathData,
-    asset_info: Option<&rspack_core::AssetInfo>,
-  ) -> rspack_error::Result<String> {
-    self
-      .0
-      .call_with_sync(
-        (
-          JsPathData::from_worker_path_data(*path_data),
-          asset_info.cloned().map(AssetInfo::from),
-        )
-          .into(),
-      )
-      .await
-  }
-}
-
-impl FilenameFn for WorkerFilenameFn {}
-
-fn parse_worker_public_path(env: &Env, value: Unknown<'_>) -> napi::Result<Option<PublicPath>> {
-  match value.get_type()? {
-    ValueType::Undefined | ValueType::Null => Ok(None),
-    ValueType::String => {
-      let s = unsafe { String::from_napi_value(env.raw(), value.raw()) }?;
-      Ok(Some(PublicPath::from(s)))
-    }
-    ValueType::Function => {
-      let tsfn: ThreadsafeFunction<FnArgs<(JsPathData, Option<AssetInfo>)>, String> =
-        unsafe { ThreadsafeFunction::from_napi_value(env.raw(), value.raw()) }?;
-      let filename_fn: Arc<dyn FilenameFn> = Arc::new(WorkerFilenameFn(tsfn));
-      Ok(Some(PublicPath::Filename(Filename::from(filename_fn))))
-    }
-    _ => Err(napi::Error::new(
-      Status::InvalidArg,
-      "Expected publicPath to be a string or function",
-    )),
-  }
-}
-
 impl ToNapiValue for JsLoaderTask {
   unsafe fn to_napi_value(env: sys::napi_env, val: Self) -> napi::Result<sys::napi_value> {
     if val.import_spawner.is_cancelled() {
@@ -241,10 +189,6 @@ impl ToNapiValue for JsLoaderTask {
         let original_module_context = call.get::<Option<String>>(5)?;
         let callback = call.get::<Function<'static>>(6)?;
 
-        let public_path = match public_path {
-          Some(value) => parse_worker_public_path(call.env, value)?,
-          None => None,
-        };
         let Some(module_executor) = module_executor.clone() else {
           return Err(napi::Error::from_reason(
             "Module executor is not available for this loader task",
@@ -252,6 +196,7 @@ impl ToNapiValue for JsLoaderTask {
         };
         let import_guard = import_spawner.begin_import()?;
         crate::module_executor::run_import_module(
+          call.env,
           module_executor,
           request,
           layer,
