@@ -14,6 +14,28 @@ impl JsLoaderRspackPlugin {
       loaders_without_pitch.insert(path);
     }
   }
+
+  async fn run_loader(
+    &self,
+    loader_context: &mut LoaderContext<RunnerContext>,
+  ) -> Result<JsLoaderRunResult> {
+    let runner = self.runner.lock().expect("should get lock").clone();
+    let runner = runner
+      .get_or_try_init(|| async {
+        #[allow(clippy::unwrap_used)]
+        let compiler_id = self.compiler_id.get().unwrap();
+        self.runner_getter.call(compiler_id).await
+      })
+      .await
+      .to_rspack_result()?;
+
+    runner
+      .call_async(loader_context.try_into()?)
+      .await
+      .to_rspack_result()?
+      .await
+      .to_rspack_result()
+  }
 }
 
 #[plugin_hook(NormalModuleLoaderStartYielding for JsLoaderRspackPlugin,tracing=false)]
@@ -32,10 +54,8 @@ pub(crate) async fn loader_yield(
     let start = loader_context.loader_index as usize;
     let needs_pitch = loader_context.loader_items[start..end]
       .iter()
-      .enumerate()
-      .any(|(offset, loader)| {
-        !loader_context.loader_items[start + offset].pitch_executed()
-          && !loaders_without_pitch.contains(loader.path().as_str())
+      .any(|loader| {
+        !loader.pitch_executed() && !loaders_without_pitch.contains(loader.path().as_str())
       });
     if !needs_pitch {
       for loader in &mut loader_context.loader_items[start..end] {
@@ -46,22 +66,7 @@ pub(crate) async fn loader_yield(
     }
   }
 
-  let runner = self.runner.lock().expect("should get lock").clone();
-  let runner = runner
-    .get_or_try_init(|| async {
-      #[allow(clippy::unwrap_used)]
-      let compiler_id = self.compiler_id.get().unwrap();
-      self.runner_getter.call(compiler_id).await
-    })
-    .await
-    .to_rspack_result()?;
-
-  let JsLoaderRunResult { mut state, effects } = runner
-    .call_async(loader_context.try_into()?)
-    .await
-    .to_rspack_result()?
-    .await
-    .to_rspack_result()?;
+  let JsLoaderRunResult { mut state, effects } = self.run_loader(loader_context).await?;
 
   loader_context.cacheable = state.cacheable;
   loader_context.replace_dependencies(
