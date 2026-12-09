@@ -28,8 +28,8 @@ use rspack_util::{
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::{
-  BoxModule, BuildContext, BuildInfo, BuildMeta, BuildMetaExportsType, ChunkGraph,
-  ChunkInitFragments, CodeGenerationDataChunkInitFragments, CodeGenerationDataTopLevelDeclarations,
+  BoxModule, BuildContext, BuildInfo, BuildMetaExportsType, ChunkGraph, ChunkInitFragments,
+  CodeGenerationDataChunkInitFragments, CodeGenerationDataTopLevelDeclarations,
   CodeGenerationPublicPathAutoReplace, CodeGenerationResultBuilder,
   CodeGenerationRuntimeRequirementsWrite, Compilation, ConcatenatedModuleAnalysis,
   ConcatenationBindingPlan, ConcatenationBindingResolver, ConcatenationBindingTarget,
