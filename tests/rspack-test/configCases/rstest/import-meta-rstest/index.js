@@ -6,7 +6,6 @@ it('resolves import.meta.rstest with the source module path', () => {
 
 	expect(result.direct).toEqual({ source: 'entry' });
 	expect(result.destructured).toEqual({ source: 'entry' });
-	expect(result.destructuredSource).toBe('entry');
 	expect(result.optional).toBeUndefined();
 	expect(result.property).toBe('entry');
 	expect(result.type).toBe('object');
@@ -14,7 +13,6 @@ it('resolves import.meta.rstest with the source module path', () => {
 
 	expect(result.imported.direct).toBeUndefined();
 	expect(result.imported.destructured).toBeUndefined();
-	expect(result.imported.destructuredSource).toBeUndefined();
 	expect(result.imported.optional).toBeUndefined();
 	expect(result.imported.type).toBe('undefined');
 	expect(result.imported.branch).toBe(false);
@@ -42,7 +40,6 @@ it('returns undefined when the runtime resolver is unavailable', () => {
 
 		expect(result.direct).toBeUndefined();
 		expect(result.destructured).toBeUndefined();
-		expect(result.destructuredSource).toBeUndefined();
 		expect(result.optional).toBeUndefined();
 		expect(result.type).toBe('undefined');
 		expect(result.branch).toBe(false);

@@ -1499,27 +1499,23 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RstestParserPlugin {
     parser: &mut JavascriptParser<'p>,
     property: &DestructuringAssignmentProperty,
   ) -> Option<String> {
-    if property.id == "resolve" {
-      return self
+    match property.id.as_str() {
+      "resolve" => self
         .import_meta_resolve_expression(parser)
-        .map(|expression| format!("resolve: {expression}"));
-    }
-    if property.id == "rstest" {
-      return self
+        .map(|expression| format!("resolve: {expression}")),
+      "rstest" => self
         .import_meta_rstest_expression(parser)
-        .map(|expression| format!("rstest: {expression}"));
+        .map(|expression| format!("rstest: {expression}")),
+      "dirname" if self.options.import_meta_path_name => Some(format!(
+        "dirname: {}",
+        self.process_import_meta(parser, ModulePathType::DirName)
+      )),
+      "filename" if self.options.import_meta_path_name => Some(format!(
+        "filename: {}",
+        self.process_import_meta(parser, ModulePathType::FileName)
+      )),
+      _ => None,
     }
-    if self.options.import_meta_path_name {
-      if property.id == "dirname" {
-        let result = self.process_import_meta(parser, ModulePathType::DirName);
-        return Some(format!("dirname: {result}"));
-      }
-      if property.id == "filename" {
-        let result = self.process_import_meta(parser, ModulePathType::FileName);
-        return Some(format!("filename: {result}"));
-      }
-    }
-    None
   }
 
   fn optional_chaining(
