@@ -1,14 +1,18 @@
+use std::hash::Hash;
+
 use itertools::Itertools;
-use rspack_cacheable::{cacheable, cacheable_dyn};
+use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
-  AsContextDependency, AsModuleDependency, DEFAULT_EXPORT, Dependency, DependencyCodeGeneration,
-  DependencyId, DependencyLocation, DependencyRange, DependencyTemplate, DependencyTemplateType,
-  DependencyType, ESMExportBinding, ESMExportInitFragment, ExportNameOrSpec, ExportSpec,
-  ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, ForwardId, LazyUntil, ModuleGraph,
-  ModuleGraphCacheArtifact, SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource,
-  UsedName, property_access, rspack_sources::ReplacementEnforce,
+  AsContextDependency, AsModuleDependency, Compilation, DEFAULT_EXPORT, Dependency,
+  DependencyCodeGeneration, DependencyId, DependencyLocation, DependencyRange, DependencyTemplate,
+  DependencyTemplateType, DependencyType, ESMExportBinding, ESMExportInitFragment,
+  ExportNameOrSpec, ExportSpec, ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, ForwardId,
+  LazyUntil, ModuleGraph, ModuleGraphCacheArtifact, RuntimeCondition, RuntimeSpec,
+  SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsageState, UsedName,
+  filter_runtime, property_access, rspack_sources::ReplacementEnforce,
 };
+use rspack_hash::RspackHasher;
 
 use crate::{Atom, ConstValue, parser_plugin::JS_DEFAULT_KEYWORD};
 
@@ -17,6 +21,7 @@ use crate::{Atom, ConstValue, parser_plugin::JS_DEFAULT_KEYWORD};
 pub enum DeclarationId {
   Id(String),
   Func(DeclarationInfo),
+  Local(#[cacheable(with=AsPreset)] Atom),
 }
 
 #[cacheable]
@@ -146,6 +151,27 @@ impl AsContextDependency for ESMExportExpressionDependency {}
 
 #[cacheable_dyn]
 impl DependencyCodeGeneration for ESMExportExpressionDependency {
+  fn update_hash(
+    &self,
+    hasher: &mut RspackHasher,
+    compilation: &Compilation,
+    _runtime: Option<&RuntimeSpec>,
+  ) {
+    if matches!(self.declaration, Some(DeclarationId::Local(_))) {
+      let module_graph = compilation.get_module_graph();
+      if let Some(module) = module_graph.get_parent_module(&self.id) {
+        // A change elsewhere in the graph can expose the export earlier.
+        compilation
+          .circular_modules
+          .is_circular_module(module)
+          .hash(hasher);
+        module_graph
+          .is_deferred(&compilation.imported_by_defer_modules_artifact, module)
+          .hash(hasher);
+      }
+    }
+  }
+
   fn dependency_template(&self) -> Option<DependencyTemplateType> {
     Some(ESMExportExpressionDependencyTemplate::template_type())
   }
@@ -189,20 +215,47 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
       .circular_modules
       .is_circular_module(&module_identifier);
 
-    if let Some(declaration) = &dep.declaration {
-      let name = match declaration {
-        DeclarationId::Id(id) => id,
-        DeclarationId::Func(func) => {
-          source.replace(
-            func.range.start,
-            func.range.end,
-            format!("{}{}{}", func.prefix, DEFAULT_EXPORT, func.suffix),
-            None,
-          );
-          DEFAULT_EXPORT
-        }
-      };
+    if let Some(DeclarationId::Local(local)) = &dep.declaration
+      && let Some(scope) = concatenation_scope
+      // A cyclic import can read the default binding before this statement runs.
+      && matches!(is_circular_module, Some(false))
+      && !module.build_info().has_direct_eval
+      && !module.build_info().mutated_bindings.contains(local)
+      && !compilation.get_module_graph().is_deferred(
+        &compilation.imported_by_defer_modules_artifact,
+        &module_identifier,
+      )
+    {
+      let exports_info = compilation
+        .exports_info_artifact
+        .get_exports_info_data(&module_identifier);
+      let default_export = exports_info.get_read_only_export_info(&JS_DEFAULT_KEYWORD);
+      // InnerGraph can wrap an unused or runtime-conditional expression.
+      let used = filter_runtime(*runtime, |runtime| {
+        default_export.get_used(runtime) != UsageState::Unused
+      });
+      if matches!(used, RuntimeCondition::Boolean(true)) {
+        scope.register_export(JS_DEFAULT_KEYWORD.clone(), local.to_string());
+        // Keep a statement boundary when the adjacent statements use ASI.
+        source.replace_static(dep.range_stmt.start, dep.range_stmt.end, ";", None);
+        return;
+      }
+    }
 
+    let declaration_name = match &dep.declaration {
+      Some(DeclarationId::Id(id)) => Some(id.as_str()),
+      Some(DeclarationId::Func(func)) => {
+        source.replace(
+          func.range.start,
+          func.range.end,
+          format!("{}{}{}", func.prefix, DEFAULT_EXPORT, func.suffix),
+          None,
+        );
+        Some(DEFAULT_EXPORT)
+      }
+      Some(DeclarationId::Local(_)) | None => None,
+    };
+    if let Some(name) = declaration_name {
       if let Some(scope) = concatenation_scope {
         scope.register_export(JS_DEFAULT_KEYWORD.clone(), name.to_string());
       } else if let Some(used) = compilation

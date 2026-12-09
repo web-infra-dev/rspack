@@ -5,8 +5,9 @@ use rspack_core::{BoxDependency, ConstDependency, DependencyRange, DependencyTyp
 use rspack_util::{SpanExt, swc::AstSubRangeExt};
 use swc_next_ecma_ast::{
   CommentKind, ExportDefaultDeclarationKind, ExportDefaultDeclarationKindData, ExprData, GetSpan,
-  Span,
+  IdentifierReference, Span,
 };
+use swc_next_ecma_semantic::SymbolFlags;
 
 use super::{
   DEFAULT_STAR_JS_WORD, JS_DEFAULT_KEYWORD, JavascriptParserPlugin,
@@ -22,7 +23,9 @@ use crate::{
     ESMExportImportedSpecifierDependency, ESMExportSpecifierDependency,
     ESMImportSideEffectDependency, create_resource_identifier_for_esm_dependency,
   },
-  parser_plugin::compatibility_plugin::CompatibilityPlugin,
+  parser_plugin::compatibility_plugin::{
+    CompatibilityPlugin, NESTED_IDENTIFIER_TAG, NestedRequireData,
+  },
   utils::object_properties::get_import_attributes,
   visitors::{
     BindingState, ExportDefaultDeclaration, ExportImport, ExportLocal, JavascriptParser,
@@ -57,6 +60,43 @@ fn create_default_exported_namespace_dependency(
     parser.to_dependency_location(DependencyRange::from(statement_span)),
   );
   Some(dep)
+}
+
+fn reusable_default_export_local(
+  parser: &JavascriptParser<'_>,
+  identifier: IdentifierReference,
+  state: BindingState,
+  export_span: Span,
+) -> Option<DeclarationId> {
+  if parser
+    .get_variable_tag_data::<NestedRequireData>(state, NESTED_IDENTIFIER_TAG)
+    .is_some()
+  {
+    return None;
+  }
+
+  let ast = parser.ast.ast;
+  let semantic = parser.ast.semantic;
+  let symbol = semantic
+    .reference(semantic.reference_of(identifier.node_id())?)
+    .symbol?;
+  let mut declarations = semantic.declarations(symbol);
+  let declaration = declarations.next()?;
+  if declarations.len() != 0
+    || Some(declaration.scope) != semantic.scope_of(parser.ast.program.node_id())
+    || ast.span(declaration.node).end > export_span.start
+    || declaration.flags.contains(SymbolFlags::AMBIENT)
+  {
+    return None;
+  }
+
+  let stable = declaration.flags.contains(SymbolFlags::CONST_VAR)
+    || (declaration.flags.contains(SymbolFlags::FUNCTION)
+      && !semantic
+        .uses(symbol)
+        .iter()
+        .any(|&reference| semantic.reference(reference).flags.is_write()));
+  stable.then(|| DeclarationId::Local(Atom::from(ast.get_utf8(identifier.name(ast)))))
 }
 
 #[rspack_macros::implemented_javascript_parser_hooks]
@@ -359,6 +399,17 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
       ExportDefaultDeclarationKindData::Class(c) => c
         .id(ast)
         .map(|identifier| DeclarationId::Id(ast.get_utf8(identifier.name(ast)).to_string())),
+      ExportDefaultDeclarationKindData::Expr(expression)
+        if parser.compiler_options.optimization.concatenate_modules && comment.is_empty() =>
+      {
+        identifier_state.and_then(|state| {
+          expression
+            .as_identifier_reference(ast)
+            .and_then(|identifier| {
+              reusable_default_export_local(parser, identifier, state, statement_span)
+            })
+        })
+      }
       _ => None,
     };
     let const_value = match expr_data {
