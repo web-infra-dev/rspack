@@ -1,6 +1,13 @@
-use std::fmt;
+use std::{
+  borrow::Cow,
+  fmt,
+  sync::{Arc, LazyLock},
+};
 
-use rspack_cacheable::{cacheable, with::Skip};
+use rspack_cacheable::{
+  cacheable,
+  with::{AsString, Skip},
+};
 use rustc_hash::FxHashSet;
 
 use crate::{DependencyId, ModuleGraphConnectionId, ModuleIdentifier, ModuleIssuer};
@@ -14,12 +21,53 @@ pub enum OptimizationBailoutItem {
     loc: String,
     short_id: String,
   },
+  Deferred(DeferredBailout),
+}
+
+type RenderBailout = Box<dyn FnOnce() -> String + Send + Sync>;
+
+/// The first reader replaces the captured inputs with the message. Graph clones
+/// share that result, and persistent cache entries store only the text.
+#[cacheable(with=AsString)]
+#[derive(Debug, Clone)]
+pub struct DeferredBailout(Arc<LazyLock<String, RenderBailout>>);
+
+impl DeferredBailout {
+  fn new(render: impl FnOnce() -> String + Send + Sync + 'static) -> Self {
+    Self(Arc::new(LazyLock::new(Box::new(render))))
+  }
+}
+
+impl rspack_cacheable::with::AsStringConverter for DeferredBailout {
+  fn to_string(&self) -> rspack_cacheable::Result<String> {
+    Ok(self.0.as_str().to_owned())
+  }
+
+  fn from_str(message: &str) -> rspack_cacheable::Result<Self> {
+    let message = message.to_owned();
+    Ok(Self::new(move || message))
+  }
+}
+
+impl OptimizationBailoutItem {
+  pub fn deferred(render: impl FnOnce() -> String + Send + Sync + 'static) -> Self {
+    Self::Deferred(DeferredBailout::new(render))
+  }
+
+  pub fn message(&self) -> Cow<'_, str> {
+    match self {
+      Self::Message(message) => Cow::Borrowed(message),
+      Self::Deferred(message) => Cow::Borrowed(message.0.as_str()),
+      Self::SideEffects { .. } => Cow::Owned(self.to_string()),
+    }
+  }
 }
 
 impl fmt::Display for OptimizationBailoutItem {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
-      Self::Message(msg) => write!(f, "{msg}"),
+      Self::Message(msg) => f.write_str(msg),
+      Self::Deferred(message) => f.write_str(&message.0),
       Self::SideEffects {
         node_type,
         loc,

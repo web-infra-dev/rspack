@@ -1,5 +1,4 @@
 use std::{
-  borrow::Cow,
   hash::BuildHasherDefault,
   sync::{
     Arc,
@@ -1408,10 +1407,7 @@ impl Stats<'_> {
         mgm
           .optimization_bailout
           .iter()
-          .map(|b| match b {
-            OptimizationBailoutItem::Message(msg) => Cow::Borrowed(msg.as_str()),
-            b => Cow::Owned(b.to_string()),
-          })
+          .map(OptimizationBailoutItem::message)
           .collect(),
       );
     }
