@@ -4,6 +4,7 @@ import other from "./other";
 it("invalidates cached namespace code when a conservative consumer is added or removed", () => {
 	const ns = getNamespace();
 	const otherNs = other();
+	expect(otherNs).toBe(ns);
 	expect(ns.LONG_EXPORT).toBe("value");
 	expect(otherNs.LONG_EXPORT).toBe("value");
 	expect(Object.keys(otherNs).sort()).toEqual(["LONG_EXPORT", "canMangle"]);

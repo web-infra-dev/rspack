@@ -1,2 +1,1 @@
-import * as ns from "./module";
-export default () => ns;
+export { getNamespace as default } from "./provider";
