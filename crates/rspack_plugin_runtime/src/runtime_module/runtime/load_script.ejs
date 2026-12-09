@@ -23,7 +23,7 @@
 		<%- _create_script %>
 	}
 	inProgress[url] = [done];
-	var onScriptComplete = function (prev, event) {
+	var onScriptComplete = <%- basicFunction("prev, event") %> {
 		script.onerror = script.onload = null;
 		clearTimeout(timeout);
 		var doneFns = inProgress[url];

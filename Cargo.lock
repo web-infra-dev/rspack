@@ -5154,6 +5154,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rspack_plugin_mf_test"
+version = "0.103.7"
+dependencies = [
+ "rspack_core",
+ "rspack_plugin_mf",
+ "simd-json",
+]
+
+[[package]]
 name = "rspack_plugin_module_info_header"
 version = "0.103.7"
 dependencies = [

@@ -4,6 +4,8 @@ mod disk_watcher;
 mod events;
 mod executor;
 mod ignored;
+#[cfg_attr(not(feature = "testing"), allow(dead_code))]
+mod link_resolver;
 mod scan;
 mod subscriptions;
 mod time;
