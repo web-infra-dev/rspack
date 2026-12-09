@@ -1,4 +1,7 @@
+#![feature(portable_simd)]
+
 mod drive;
+mod matcher;
 
 use std::{
   borrow::Cow,
@@ -7,7 +10,6 @@ use std::{
   sync::{Arc, LazyLock},
 };
 
-use aho_corasick::{AhoCorasick, AhoCorasickKind, Match, MatchKind};
 use atomic_refcell::AtomicRefCell;
 use derive_more::Debug;
 pub use drive::*;
@@ -23,8 +25,13 @@ use rspack_core::{
 use rspack_error::{Diagnostic, Result, ToStringResultToRspackResultExt};
 use rspack_hash::RspackHasher;
 use rspack_hook::{plugin, plugin_hook};
-use rspack_util::{fx_hash::FxDashMap, streaming_matcher::StreamingMatcher};
+use rspack_util::{
+  fx_hash::FxDashMap,
+  streaming_matcher::{LiteralMatch, MatchFinder, StreamingMatcher},
+};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet, FxHasher};
+
+use self::matcher::HashMatcher;
 
 type IndexSet<T> = indexmap::IndexSet<T, BuildHasherDefault<FxHasher>>;
 
@@ -101,21 +108,8 @@ async fn inner_impl(compilation: &mut Compilation) -> Result<()> {
     return Ok(());
   }
   let start = logger.time("create hash regexp");
-  // use LeftmostLongest here:
-  // e.g. 4afc|4afcbe match xxx.4afcbe-4afc.js -> xxx.[4afc]be-[4afc].js
-  //      4afcbe|4afc match xxx.4afcbe-4afc.js -> xxx.[4afcbe]-[4afc].js
-  // force the DFA: hex hash patterns defeat the literal prefilters, leaving
-  // the default automaton scanning with the slower contiguous NFA. Total
-  // pattern bytes bound the DFA size; beyond the cap fall back to the default
-  // automaton so pathological hash counts don't pay the DFA build cost
-  const DFA_PATTERN_BYTES_CAP: usize = 128 * 1024;
-  let total_pattern_bytes: usize = hash_to_asset_names.keys().map(|s| s.len()).sum();
   let hash_patterns = hash_to_asset_names.keys().copied().collect::<Vec<_>>();
-  let hash_ac = AhoCorasick::builder()
-    .match_kind(MatchKind::LeftmostLongest)
-    .kind((total_pattern_bytes <= DFA_PATTERN_BYTES_CAP).then_some(AhoCorasickKind::DFA))
-    .build(&hash_patterns)
-    .expect("Invalid patterns");
+  let hash_matcher = HashMatcher::new(&hash_patterns);
   logger.time_end(start);
 
   let start = logger.time("create ordered hashes");
@@ -126,7 +120,7 @@ async fn inner_impl(compilation: &mut Compilation) -> Result<()> {
       asset.get_source().map(|source| {
         (
           name.as_str(),
-          AssetData::new(source, asset.get_info(), &hash_ac, &hash_patterns),
+          AssetData::new(source, asset.get_info(), &hash_matcher),
         )
       })
     })
@@ -200,8 +194,7 @@ async fn inner_impl(compilation: &mut Compilation) -> Result<()> {
         let new_source = data.compute_new_source(
           data.own_hashes.contains(hash),
           &hash_to_new_hash,
-          &hash_ac,
-          &hash_patterns,
+          &hash_matcher,
         );
         // Lazy DevTool outputs stand in for raw text, even after hash replacement.
         let by_content =
@@ -279,15 +272,14 @@ async fn inner_impl(compilation: &mut Compilation) -> Result<()> {
   let updates: Vec<_> = assets_data
     .into_par_iter()
     .filter_map(|(name, data)| {
-      let new_source = data.compute_new_source(false, &hash_to_new_hash, &hash_ac, &hash_patterns);
+      let new_source = data.compute_new_source(false, &hash_to_new_hash, &hash_matcher);
       drop(data);
       let mut new_name = String::with_capacity(name.len());
-      hash_ac.replace_all_with(name, &mut new_name, |_, hash, dst| {
+      hash_matcher.replace_all_with(name, &mut new_name, |hash, dst| {
         let replace_to = hash_to_new_hash
           .get(hash)
           .expect("RealContentHashPlugin: should have new hash");
         dst.push_str(replace_to);
-        true
       });
       let new_name = (name != new_name).then_some(new_name);
       Some((name.to_owned(), new_source, new_name))
@@ -336,7 +328,7 @@ struct AssetData<'a> {
   #[debug(skip)]
   content: Option<Cow<'a, str>>,
   #[debug(skip)]
-  streaming_matches: Option<Vec<Match>>,
+  streaming_matches: Option<Vec<LiteralMatch>>,
   #[debug(skip)]
   new_source: OnceCell<BoxSource>,
   #[debug(skip)]
@@ -344,12 +336,7 @@ struct AssetData<'a> {
 }
 
 impl<'a> AssetData<'a> {
-  pub fn new(
-    source: &'a BoxSource,
-    info: &AssetInfo,
-    hash_ac: &AhoCorasick,
-    hash_patterns: &[&'a str],
-  ) -> Self {
+  pub fn new(source: &'a BoxSource, info: &AssetInfo, hash_matcher: &HashMatcher<'a>) -> Self {
     let mut own_hashes = HashSet::default();
     let mut referenced_hashes = HashSet::default();
     // Cache wrappers are transparent; keep the outermost edit when scanning.
@@ -368,8 +355,8 @@ impl<'a> AssetData<'a> {
     if inner.as_any().is::<DevToolCodeSource>() || inner.as_any().is::<DevToolMapSource>() {
       let scan_source = edited.unwrap_or(inner);
       let mut matches = Vec::new();
-      let mut matcher = StreamingMatcher::new(hash_ac, |found| {
-        let hash = hash_patterns[found.pattern().as_usize()];
+      let mut matcher = StreamingMatcher::new(hash_matcher, |found| {
+        let hash = hash_matcher.pattern(found.pattern);
         if info.content_hash.contains(hash) {
           own_hashes.insert(hash);
         } else {
@@ -401,14 +388,15 @@ impl<'a> AssetData<'a> {
       };
     }
     let content = if let SourceValue::String(content) = source.source() {
-      for found in hash_ac.find_iter(content.as_ref()) {
-        let hash = hash_patterns[found.pattern().as_usize()];
+      hash_matcher.find_matches(content.as_bytes(), 0, |found| {
+        let hash = hash_matcher.pattern(found.pattern);
         if info.content_hash.contains(hash) {
           own_hashes.insert(hash);
-          continue;
+        } else {
+          referenced_hashes.insert(hash);
         }
-        referenced_hashes.insert(hash);
-      }
+        true
+      });
       // Borrow contiguous sources instead of copying them for the entire pass.
       // Sources without hash matches will never need replacement, so discard
       // their materialized content as soon as the scan is complete.
@@ -432,8 +420,7 @@ impl<'a> AssetData<'a> {
     &self,
     without_own: bool,
     hash_to_new_hash: &HashMap<String, String>,
-    hash_ac: &AhoCorasick,
-    hash_patterns: &[&str],
+    hash_matcher: &HashMatcher<'_>,
   ) -> BoxSource {
     (if without_own {
       &self.new_source_without_own
@@ -443,7 +430,7 @@ impl<'a> AssetData<'a> {
     .get_or_init(|| {
       if let Some(matches) = &self.streaming_matches {
         let replacements = matches.iter().filter_map(|found| {
-          let hash = hash_patterns[found.pattern().as_usize()];
+          let hash = hash_matcher.pattern(found.pattern);
           let replacement = if without_own && self.own_hashes.contains(hash) {
             ""
           } else {
@@ -451,7 +438,7 @@ impl<'a> AssetData<'a> {
               .get(hash)
               .expect("RealContentHashPlugin: should have new hash")
           };
-          (replacement != hash).then_some((found.start(), found.end(), replacement))
+          (replacement != hash).then_some((found.start, found.end, replacement))
         });
         if replacements.clone().next().is_none() {
           return Arc::clone(self.old_source);
@@ -488,7 +475,7 @@ impl<'a> AssetData<'a> {
             .any(|&hash| matches!(hash_to_new_hash.get(hash), Some(h) if h != hash)))
       {
         let mut new_content = String::with_capacity(content.len());
-        hash_ac.replace_all_with(content, &mut new_content, |_, hash, dst| {
+        hash_matcher.replace_all_with(content, &mut new_content, |hash, dst| {
           let replace_to = if without_own && self.own_hashes.contains(hash) {
             ""
           } else {
@@ -497,7 +484,6 @@ impl<'a> AssetData<'a> {
               .expect("RealContentHashPlugin: should have new hash")
           };
           dst.push_str(replace_to);
-          true
         });
         return RawStringSource::from(new_content).boxed();
       }
