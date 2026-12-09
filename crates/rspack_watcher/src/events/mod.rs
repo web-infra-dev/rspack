@@ -51,13 +51,13 @@ pub(crate) async fn process_watch_event(
 
   let norm = normalize_dir_path(path);
   let owner = DirectoryWatcher::owner(path);
-  if !matches!(origin, EventOrigin::Scan) && manager.is_ignored_path(path.as_ref()).await {
-    return None;
-  }
-
   if matches!(origin, EventOrigin::Disk { .. })
     && !is_relevant_disk_event(manager, path, &norm, owner.as_ref())
   {
+    return None;
+  }
+
+  if !matches!(origin, EventOrigin::Scan) && manager.is_ignored_path(path.as_ref()).await {
     return None;
   }
 
