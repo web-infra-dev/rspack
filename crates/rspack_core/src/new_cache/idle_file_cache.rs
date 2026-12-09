@@ -204,10 +204,6 @@ impl IdleFileCache {
     }
   }
 
-  pub(super) fn matches_cache_version(&self, version: &str) -> bool {
-    self.strategy.matches_cache_version(version)
-  }
-
   fn send(&self, command: Command) {
     if self.strategy.is_available()
       && let Err(e) = self.command_sender.send(command)

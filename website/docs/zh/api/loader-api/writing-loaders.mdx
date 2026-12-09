@@ -367,7 +367,7 @@ export default class MetadataPlugin {
 
 Loader 缓存会根据 loader 的版本、输入、选项和依赖保存转换结果。当这些条件未变化时，Rspack 可以在多次构建或多个 compiler 之间复用这些结果，避免重复执行耗时转换。配置和用法请参见 [Loader 缓存](/guide/features/loader#loader-cache)。
 
-顶层 `cache.buildDependencies` 不会使 loader 缓存失效。请通过 [`this.addDependency()`](/api/loader-api/context#thisadddependency) 或 [`this.addBuildDependency()`](/api/loader-api/context#thisaddbuilddependency) 添加会影响输出的外部文件。
+顶层 `cache.buildDependencies` 和 `cache.version` 都不会使 loader 缓存失效。请通过 [`this.addDependency()`](/api/loader-api/context#thisadddependency) 或 [`this.addBuildDependency()`](/api/loader-api/context#thisaddbuilddependency) 添加会影响输出的外部文件；对于 `options` 之外且会影响输出的值，请通过 [`rules[].use.cache`](/config/module-rules#rulesusecache) 的 `version` 字段指定。
 
 以下行为会导致 loader 缓存失效：
 

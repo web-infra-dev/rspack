@@ -6,7 +6,8 @@ import { closeCompiler, runCompiler } from '@rspack/test-tools/helper/lifecycle'
 
 /** @type {import('@rspack/test-tools').TCompilerCaseConfig} */
 export default {
-  description: 'should invalidate the loader cache when the cache version changes',
+  description:
+    'should ignore top-level cache.version and invalidate loader cache via rule cache.version',
   async run() {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'rspack-loader-cache-'));
     const directory = path.join(temp, 'cache');
@@ -17,7 +18,7 @@ export default {
       '../../multiCompilerCases/loader-cache/count-loader.mjs',
     );
 
-    function createCompiler(mode, version, name) {
+    function createCompiler(mode, version, name, loaderCache = true) {
       return rspack({
         context: import.meta.dirname,
         entry: './index.js',
@@ -49,7 +50,7 @@ export default {
           rules: [
             {
               test: /index\.js$/,
-              use: [{ loader, options: { counterFile }, cache: true }],
+              use: [{ loader, options: { counterFile }, cache: loaderCache }],
             },
           ],
         },
@@ -68,8 +69,8 @@ export default {
       expect(fs.readFileSync(counterFile, 'utf8')).toBe('x'.repeat(loaderRuns));
     }
 
-    async function build(mode, version, expectedHits, name) {
-      const compiler = createCompiler(mode, version, name);
+    async function build(mode, version, expectedHits, name, loaderCache = true) {
+      const compiler = createCompiler(mode, version, name, loaderCache);
       try {
         await checkBuild(compiler, expectedHits);
       } finally {
@@ -85,21 +86,28 @@ export default {
       fs.writeFileSync(buildDependency, 'module.exports = 42;');
       await build('development', 'first', 1);
       await build('production', 'first', 1);
-      await build('production', 'second', 0);
+      await build('production', 'second', 1);
       await build('production', 'second', 1, 'custom');
 
       const active = createCompiler('production', 'second', 'active');
       try {
         await checkBuild(active, 1);
-        await build('production', 'third', 0, 'incompatible');
-        await build('production', 'second', 1, 'compatible');
+        await build('production', 'third', 1, 'different-version');
+        await build('production', 'second', 1, 'same-version');
       } finally {
         await closeCompiler(active);
       }
-      await build('production', 'third', 0);
+      await build('production', 'third', 1);
       await build('production', 'third', 1, 'reopen');
+
+      await build('production', 'third', 0, 'loader-v1', { version: 'v1' });
+      await build('production', 'fourth', 1, 'loader-v1-reopen', {
+        version: 'v1',
+      });
+      await build('production', 'fourth', 0, 'loader-v2', { version: 'v2' });
+
       expect(fs.existsSync(path.join(directory, 'loader'))).toBe(true);
-      expect(closedCompilers).toHaveLength(9);
+      expect(closedCompilers).toHaveLength(12);
     } finally {
       fs.rmSync(temp, { recursive: true, force: true });
     }

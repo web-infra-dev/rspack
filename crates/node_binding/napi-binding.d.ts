@@ -2807,7 +2807,7 @@ export interface RawLimitChunkCountPluginOptions {
 }
 
 export interface RawLoaderMetadata {
-  optionsCacheKey?: string
+  cacheVersion?: string
   codeFilter?: string | RegExp
   parallel?: boolean
 }

@@ -366,7 +366,7 @@ When persistent caching is enabled, Rspack saves this data as JSON. Use values t
 
 Loader caching stores a loader's transform results based on its version, input, options, and dependencies. When these remain unchanged, Rspack can reuse the results across builds or compilers to avoid repeating expensive transformations. See [Loader cache](/guide/features/loader#loader-cache) for configuration and usage.
 
-Top-level `cache.buildDependencies` does not invalidate loader caching. Add external files that affect the output with [`this.addDependency()`](/api/loader-api/context#thisadddependency) or [`this.addBuildDependency()`](/api/loader-api/context#thisaddbuilddependency).
+Top-level `cache.buildDependencies` and `cache.version` do not invalidate loader caching. Add external files that affect the output with [`this.addDependency()`](/api/loader-api/context#thisadddependency) or [`this.addBuildDependency()`](/api/loader-api/context#thisaddbuilddependency), and configure [`rules[].use.cache`](/config/module-rules#rulesusecache) (`{ version }`) for values outside `options` that affect the output.
 
 The following actions prevent Rspack from caching a loader's output:
 

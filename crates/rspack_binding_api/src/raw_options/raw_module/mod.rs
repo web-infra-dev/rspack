@@ -55,7 +55,7 @@ pub struct RawModuleRuleUse {
 #[napi(object, object_to_js = false)]
 #[derive(Debug)]
 pub struct RawLoaderMetadata {
-  pub options_cache_key: Option<String>,
+  pub cache_version: Option<String>,
   #[napi(ts_type = "string | RegExp")]
   pub code_filter: Option<Either<String, RspackRegex>>,
   pub parallel: Option<bool>,
@@ -70,11 +70,11 @@ pub(crate) fn into_loader_filter(value: Either<String, RspackRegex>) -> LoaderFi
 }
 
 fn into_loader_metadata(loader: &str, value: RawLoaderMetadata) -> Option<Arc<LoaderMetadata>> {
-  let cache = value.options_cache_key.map(|options_cache_key| {
+  let cache = value.cache_version.map(|cache_version| {
     let loader_name = rspack_core::parse_resource(loader).path.into_string();
     LoaderCacheMetadata {
       loader_name,
-      options_cache_key,
+      cache_version,
     }
   });
   let filter = value.code_filter.map(into_loader_filter);

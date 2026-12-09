@@ -6,8 +6,8 @@ use crate::LoaderFilter;
 pub struct LoaderCacheMetadata {
   /// Loader name used as part of the cache key.
   pub loader_name: String,
-  /// Serialized loader options used as part of the cache etag.
-  pub options_cache_key: String,
+  /// Serialized rule cache version (loader options and configured cache version) used as part of the cache etag.
+  pub cache_version: String,
 }
 
 #[derive(Debug, Default)]

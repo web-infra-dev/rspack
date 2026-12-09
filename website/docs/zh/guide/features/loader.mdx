@@ -198,14 +198,14 @@ export default {
 
 ## 缓存 \{#loader-cache}
 
-Rspack 支持缓存单个 loader 的转换结果。要启用 loader 缓存，请在 `module.rules[].use` 中为 loader 设置 [`cache: true`](/config/module-rules#rulesusecache)，并开启顶层 [`cache`](/config/cache) 和 [`experiments.newCache.loader: true`](/config/experiments#experimentsnewcache)。
+Rspack 支持缓存单个 loader 的转换结果。要启用 loader 缓存，请在 `module.rules[].use` 中为 loader 设置 [`cache`](/config/module-rules#rulesusecache)（`true` 或对象），并开启顶层 [`cache`](/config/cache) 和 [`experiments.newCache.loader: true`](/config/experiments#experimentsnewcache)。
 
 持久化缓存按 compiler 粒度保存了完整的模块构建结果，而 Loader 缓存则独立缓存 loader 的转换结果，仅在该 loader 的版本、输入、选项和依赖变化时失效。因此，在以下持久化缓存失效或无法共享的场景中，loader 缓存依然能发挥作用：
 
 - **配置变更**：Rspack CLI 会将配置文件加入 `cache.buildDependencies`，因此即使只修改 `output.filename` 这类无关选项，也会使持久化缓存失效。
 - **多 compiler 构建（如 SSR）**：SSR 场景下不同 compiler 实例的配置不同（例如 `target` 不同），即使使用同一个缓存存储目录，也无法互相复用持久化缓存。
 
-使用内存缓存（`cache.type = 'memory'`）时，同一进程内的多个 compiler 可以共享 loader 转换结果。对于持久化缓存，当 [`cache.storage.directory`](/config/cache#storagedirectory) 和 [`cache.version`](/config/cache#version) 一致，同一进程内的多个 compiler 可以共享，后续构建也可以复用这些结果。例如，以下这个 SSR 场景：
+使用内存缓存（`cache.type = 'memory'`）时，同一进程内的多个 compiler 可以共享 loader 转换结果。对于持久化缓存，当 [`cache.storage.directory`](/config/cache#storagedirectory) 一致时，同一进程内的多个 compiler 可以共享，后续构建也可以复用这些结果。例如，以下这个 SSR 场景：
 
 ```js title="rspack.config.mjs"
 const shared = {
@@ -244,6 +244,37 @@ export default [
     dependencies: ['client'],
   },
 ];
+```
+
+顶层 [`cache.version`](/config/cache#version) 不会使 loader 缓存失效。如果 loader 的输出依赖 `options` 之外的值（如 `mode` 或环境变量），请在 loader 规则上设置 `cache: { version: '...' }` 来控制该 loader 的缓存失效：
+
+```js title="rspack.config.mjs"
+const isProd = process.env.NODE_ENV === 'production';
+const mode = isProd ? 'production' : 'development';
+
+export default {
+  mode,
+  cache: { type: 'persistent' },
+  experiments: { newCache: true },
+  module: {
+    rules: [
+      {
+        test: /\.js$/,
+        use: [
+          {
+            loader: 'babel-loader',
+            cache: {
+              version: JSON.stringify({
+                mode,
+                featureFlag: process.env.FEATURE_FLAG,
+              }),
+            },
+          },
+        ],
+      },
+    ],
+  },
+};
 ```
 
 建议优先为转换开销较大的 loader（如 `babel-loader`、`less-loader` 或 `sass-loader`）开启 `cache: true`。

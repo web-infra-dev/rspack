@@ -1,12 +1,16 @@
 use std::sync::Arc;
 
-use rspack_cacheable::{cacheable, with::AsMap};
+use rspack_cacheable::{
+  cacheable,
+  utils::{PortablePath, PortableString},
+  with::AsMap,
+};
 use rspack_error::Result;
 use rspack_hash::{HashFunction, RspackHasher, UnorderedHasher};
 use rspack_loader_runner::{
-  Content, LoaderCacheMetadata, LoaderContext, LoaderDependencies, LoaderItem, ParseMeta,
+  Content, LoaderContext, LoaderDependencies, LoaderItem, ParseMeta, ResourceData,
 };
-use rspack_paths::{InternedPath, InternedPathDashMap};
+use rspack_paths::{InternedPath, InternedPathDashMap, Utf8Path};
 use rspack_sources::SourceMap;
 use rspack_util::time::current_time;
 use tokio::sync::OnceCell;
@@ -94,19 +98,46 @@ impl LoaderBuildDependenciesCache {
   }
 }
 
-fn loader_cache_key<'a>(
-  module_identifier: &str,
-  loader_cache_metadata: impl Iterator<Item = Option<&'a LoaderCacheMetadata>>,
+fn is_loader_path(loader_name: &str) -> bool {
+  Utf8Path::new(loader_name).is_absolute()
+    || matches!(loader_name, "." | "..")
+    || loader_name.starts_with("./")
+    || loader_name.starts_with("../")
+    || loader_name.starts_with(".\\")
+    || loader_name.starts_with("..\\")
+}
+
+fn loader_cache_key(
+  resource_data: &ResourceData,
+  project_root: &Utf8Path,
+  loaders: &[LoaderItem<RunnerContext>],
 ) -> Option<String> {
   let mut hasher = RspackHasher::new(&HashFunction::Xxhash64);
-  rspack_hash::rspack_hash_object!(&mut hasher, {
-    "module" => module_identifier,
-  });
-  for cache in loader_cache_metadata {
-    let cache = cache?;
+  if let Some(path) = resource_data.path() {
+    let resource_path = PortablePath::new(path, Some(project_root));
     rspack_hash::rspack_hash_object!(&mut hasher, {
-      "loader" => &cache.loader_name,
+      "resource_path" => resource_path,
+      "resource_query" => resource_data.query(),
+      "resource_fragment" => resource_data.fragment(),
     });
+  } else {
+    let resource = PortableString::new(resource_data.resource(), Some(project_root));
+    rspack_hash::rspack_hash_object!(&mut hasher, {
+      "resource" => resource,
+    });
+  }
+  for loader in loaders {
+    let cache = loader.cache_metadata()?;
+    if is_loader_path(&cache.loader_name) {
+      let loader_path = PortablePath::new(loader.path(), Some(project_root));
+      rspack_hash::rspack_hash_object!(&mut hasher, {
+        "loader_path" => loader_path,
+      });
+    } else {
+      rspack_hash::rspack_hash_object!(&mut hasher, {
+        "loader" => &cache.loader_name,
+      });
+    }
   }
   Some(format!("{:016x}", hasher.finish()))
 }
@@ -139,7 +170,8 @@ async fn loader_cache_etag(
       .await
       .ok()?;
     rspack_hash::rspack_hash_object!(&mut hasher, {
-      "rule_loader_options" => loader.options_cache_key(),
+      "cache_version" => loader.cache_version(),
+      "loader_query" => loader.query().filter(|query| !query.starts_with("??")),
       "loader_version" => loader.loader().cache_version().unwrap_or(rspack_workspace::rspack_pkg_version!()),
       "has_loader_build_dependencies" => loader_build_dependencies_hash.is_some(),
       "loader_build_dependencies_hash" => loader_build_dependencies_hash,
@@ -260,10 +292,10 @@ pub(crate) async fn before_normal_chain(
   };
   let range = chain.range();
   let loaders = &context.loader_items[usize::from(range.start)..usize::from(range.end)];
-  let module_identifier = context.context.module.identifier();
   let Some(cache_key) = loader_cache_key(
-    module_identifier.as_str(),
-    loaders.iter().map(LoaderItem::cache_metadata),
+    &context.resource_data,
+    context.context.options.context.as_path(),
+    loaders,
   ) else {
     return Ok(LoaderCacheAction::Disabled);
   };

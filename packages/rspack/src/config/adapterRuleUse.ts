@@ -572,6 +572,20 @@ export function serializeLoaderOptionsForCache(
   }
 }
 
+function serializeLoaderCacheVersion(
+  options: unknown,
+  version: string | undefined,
+): string | undefined {
+  const serializedOptions = serializeLoaderOptionsForCache(options);
+  if (serializedOptions === undefined) {
+    return undefined;
+  }
+  return JSON.stringify({
+    options: serializedOptions,
+    version,
+  });
+}
+
 function serializeBuiltinLoaderOptions(
   options: unknown,
   loader: string,
@@ -625,16 +639,20 @@ function createRawModuleRuleUsesImpl(
       isBuiltin = true;
     }
 
-    const optionsCacheKey =
-      options.loaderCache && use.cache
-        ? serializeLoaderOptionsForCache(fingerprintOptions)
+    const cacheConfig = normalizeLoaderCacheOptions(
+      use.cache,
+      `${path}[${index}].cache`,
+    );
+    const cacheVersion =
+      options.loaderCache && cacheConfig
+        ? serializeLoaderCacheVersion(fingerprintOptions, cacheConfig.version)
         : undefined;
     const codeFilter = createRawLoaderCodeFilter(
       use.codeFilter,
       `${path}[${index}].codeFilter`,
     );
     const hasLoaderMetadata =
-      optionsCacheKey !== undefined ||
+      cacheVersion !== undefined ||
       codeFilter !== undefined ||
       Boolean(use.parallel);
     const { loader, ident } = resolveStringifyLoaders(
@@ -648,7 +666,7 @@ function createRawModuleRuleUsesImpl(
     const parallel = createRawLoaderParallel(use.parallel);
     const metadata: RawLoaderMetadata | undefined = hasLoaderMetadata
       ? {
-          optionsCacheKey,
+          cacheVersion,
           codeFilter,
           parallel,
         }
@@ -660,6 +678,23 @@ function createRawModuleRuleUsesImpl(
       metadata,
     };
   });
+}
+
+function normalizeLoaderCacheOptions(
+  cache: RuleSetLoaderWithOptions['cache'],
+  configPath: string,
+): { version?: string } | undefined {
+  if (cache === undefined || cache === false) return undefined;
+  if (cache === true) return {};
+  if (typeof cache !== 'object' || cache === null || Array.isArray(cache)) {
+    throw new Error(`Expected a boolean or object at \`${configPath}\`.`);
+  }
+  if (cache.version !== undefined && typeof cache.version !== 'string') {
+    throw new Error(`Expected a string at \`${configPath}.version\`.`);
+  }
+  return {
+    version: cache.version,
+  };
 }
 
 function createRawLoaderCodeFilter(
