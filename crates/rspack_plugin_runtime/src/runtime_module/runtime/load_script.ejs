@@ -29,9 +29,10 @@
 		var doneFns = inProgress[url];
 		delete inProgress[url];
 <% if (supports("optionalChaining")) { %>		script.parentNode?.removeChild(script);
+		doneFns?.forEach(<%- returningFunction("fn(event)", "fn") %>);
 <% } else { %>		script.parentNode && script.parentNode.removeChild(script);
-<% } %>		doneFns && doneFns.forEach(<%- returningFunction("fn(event)", "fn") %>);
-		if (prev) return prev(event);
+		doneFns && doneFns.forEach(<%- returningFunction("fn(event)", "fn") %>);
+<% } %>		if (prev) return prev(event);
 	};
 	var timeout = setTimeout(
 		onScriptComplete.bind(null, undefined, {
