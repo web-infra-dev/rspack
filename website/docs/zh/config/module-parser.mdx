@@ -1365,12 +1365,7 @@ export default {
 
 `customIdents` 控制 Rspack 是否重命名 CSS Module 中的局部自定义标识符（[`<custom-ident>`](https://www.w3.org/TR/css-values-4/#custom-idents)），例如计数器样式名和视图过渡名称。
 
-遇到以 `--` 开头的名称，可以根据它在 CSS 中的用途判断由哪个选项控制。
-
-- 在 `view-transition-name: --hero` 中，`--hero` 是视图过渡名称。启用 `customIdents` 后，Rspack 会将声明和 `::view-transition-old(--hero)` 中的 `--hero` 替换为同一个名称。`view-transition-name`、`view-transition-class` 和 `view-transition-group` 都允许使用不带 `--` 前缀的自定义名称，例如 `hero`。
-- 在 `@font-palette-values --brand` 中，`--brand` 是字体调色板名称。CSS 要求这类名称以 `--` 开头，是否重命名由 [`dashedIdents`](#cssautodashedidents) 控制。
-
-对于通过 `@counter-style` 定义的计数器样式，Rspack 会同时更新定义中的名称和同一模块中 `list-style` 或 `list-style-type` 对它的引用。以项目 `app` 为例，在开发模式下，下面两处 `thumbs` 都会加上相同的前缀。
+下面的 `thumbs` 是一个计数器样式名。项目 `app` 在开发模式下构建时，Rspack 会给 `@counter-style` 和 `list-style-type` 中的 `thumbs` 加上相同的前缀。
 
 ```diff title="list.module.css"
 -@counter-style thumbs {
@@ -1385,7 +1380,7 @@ export default {
  }
 ```
 
-如果需要在其他样式表中使用 `list-style-type: thumbs`，可以将 `customIdents` 设为 `false`，保留计数器样式的原名。
+Rspack 也会更新 `list-style` 简写中的引用。如果需要在其他样式表中使用 `list-style-type: thumbs`，可以将 `customIdents` 设为 `false`，保留计数器样式的原名。
 
 ```js title="rspack.config.mjs"
 export default {
@@ -1398,8 +1393,6 @@ export default {
   },
 };
 ```
-
-动画名称、容器名称和网格名称分别由 [`animation`](#cssautoanimation)、[`container`](#cssautocontainer) 和 [`grid`](#cssautogrid) 控制。
 
 ### ["css/auto"].container
 
@@ -1433,7 +1426,7 @@ export default {
 
 `dashedIdents` 控制 Rspack 是否重命名 CSS Module 中声明的自定义属性和字体调色板。两者的名称都必须以 `--` 开头（[`<dashed-ident>`](https://www.w3.org/TR/css-values-4/#dashed-idents)）。
 
-以项目 `app` 为例，在开发模式下，Rspack 会给模块中声明的 `--accent` 加上前缀，并更新 `var(--accent)` 中的引用。模块只读取了 `--surface`，因此这个名称会保留原样。
+下面的模块声明了自定义属性 `--accent`，并用 `var(--accent)` 读取它。项目 `app` 在开发模式下构建时，两处 `--accent` 都会加上相同的前缀。
 
 ```diff title="button.module.css"
  button {
@@ -1445,7 +1438,7 @@ export default {
  }
 ```
 
-如果还在同一模块中用 `@property` 注册了 `--accent`，Rspack 也会更新这条规则中的属性名。
+模块只读取了 `--surface`，所以这个名称会保留原样。如果还在同一模块中用 `@property` 注册了 `--accent`，Rspack 也会更新这条规则中的属性名。
 
 如果用 `@font-palette-values --brand` 定义了调色板，Rspack 会在生成的名称中保留 `--` 前缀，并更新 `font-palette` 中对它的引用，包括 `palette-mix()` 中的引用。
 
@@ -1462,8 +1455,6 @@ export default {
   },
 };
 ```
-
-自定义函数名由 [`function`](#cssautofunction) 控制。
 
 ### ["css/auto"].function
 

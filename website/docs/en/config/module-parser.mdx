@@ -1366,12 +1366,7 @@ export default {
 
 `customIdents` controls whether Rspack renames local [`<custom-ident>`](https://www.w3.org/TR/css-values-4/#custom-idents) names in a CSS Module, such as counter style names and view transition names.
 
-When a name starts with `--`, the CSS syntax determines which option controls it.
-
-- In `view-transition-name: --hero`, `--hero` is a view transition name. With `customIdents` enabled, Rspack gives it the same name in the declaration and in `::view-transition-old(--hero)`. The `--` prefix is optional for custom names in `view-transition-name`, `view-transition-class`, and `view-transition-group`.
-- In `@font-palette-values --brand`, `--brand` is a font palette name. CSS requires the `--` prefix here, and [`dashedIdents`](#cssautodashedidents) controls whether Rspack renames the palette.
-
-For a counter style defined with `@counter-style`, Rspack updates both the definition and references in `list-style` or `list-style-type` in the same module. In this development build of a project named `app`, both occurrences of `thumbs` get the same prefix.
+In this example, `thumbs` is a counter style. A development build of a project named `app` gives it the same prefix in the `@counter-style` rule and in `list-style-type`.
 
 ```diff title="list.module.css"
 -@counter-style thumbs {
@@ -1386,7 +1381,7 @@ For a counter style defined with `@counter-style`, Rspack updates both the defin
  }
 ```
 
-To use `list-style-type: thumbs` in another stylesheet, set `customIdents` to `false` so the counter style keeps its original name.
+Rspack also updates references in the `list-style` shorthand. To use `list-style-type: thumbs` in another stylesheet, set `customIdents` to `false` so the counter style keeps its original name.
 
 ```js title="rspack.config.mjs"
 export default {
@@ -1399,8 +1394,6 @@ export default {
   },
 };
 ```
-
-Animation names, container names, and grid names have their own options. See [`animation`](#cssautoanimation), [`container`](#cssautocontainer), and [`grid`](#cssautogrid).
 
 ### ["css/auto"].container
 
@@ -1434,7 +1427,7 @@ If a child component uses `@container panel` in a separate CSS Module, the query
 
 `dashedIdents` controls whether Rspack renames CSS custom properties and font palettes declared in a CSS Module. Both use names that must start with `--` ([`<dashed-ident>`](https://www.w3.org/TR/css-values-4/#dashed-idents)).
 
-In this development build of a project named `app`, Rspack adds a prefix to both the declaration of `--accent` and its use in `var(--accent)`. The module only reads `--surface`, so it keeps its original name.
+In this example, the module declares `--accent` and uses it in `var(--accent)`. A development build of a project named `app` gives both occurrences the same prefix.
 
 ```diff title="button.module.css"
  button {
@@ -1446,7 +1439,7 @@ In this development build of a project named `app`, Rspack adds a prefix to both
  }
 ```
 
-If you register `--accent` with `@property` in the same module, Rspack updates that rule too.
+The module only reads `--surface`, so that name stays the same. If you register `--accent` with `@property` in the same module, Rspack updates that rule too.
 
 If you define a palette with `@font-palette-values --brand`, Rspack keeps the `--` prefix on the generated name and updates references in `font-palette`, including those in `palette-mix()`.
 
@@ -1463,8 +1456,6 @@ export default {
   },
 };
 ```
-
-Custom function names are controlled by [`function`](#cssautofunction).
 
 ### ["css/auto"].function
 
