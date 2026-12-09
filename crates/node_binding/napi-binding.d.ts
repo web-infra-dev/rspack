@@ -59,7 +59,8 @@ export type JsSourceFromJs =
 	| { kind: "concat"; children: JsSourceFromJs[] }
 	| { kind: "replace"; original: JsSourceFromJs; replacements: JsReplaceSourceEdit[]; fallback: () => JsSourceFromJs }
 
-export type CompilerId = void;
+export type CompilerId = number;
+export type CompilationId = number;
 /* -- banner.d.ts end -- */
 
 /* -- napi-rs generated below -- */
@@ -281,6 +282,7 @@ export declare class JsCompilation {
   addInclude(args: [string, EntryDependency, JsEntryOptions | undefined][], callback: (errMsg: Error | null, results: [string | null, Module][]) => void): void
   get codeGenerationResults(): CodeGenerationResults
   createStatsWarnings(warnings: Array<RspackError>, colored?: boolean | undefined | null): JsStatsError[]
+  static getById(id: CompilationId): JsCompilation | null
 }
 
 export declare class JsCompiler {
@@ -293,6 +295,7 @@ export declare class JsCompiler {
   close(): Promise<void>
   getVirtualFileStore(): VirtualFileStore | null
   getCompilerId(): ExternalObject<CompilerId>
+  static getById(id: CompilerId): JsCompiler | null
 }
 
 export declare class JsContextModuleFactoryAfterResolveData {
@@ -2124,6 +2127,9 @@ export interface RawCompilerPlatform {
 
 export interface RawConsumeOptions {
   key: string
+  request?: string
+  issuerLayer?: string
+  layer?: string
   import?: string
   importResolved?: string
   shareKey: string
@@ -2467,6 +2473,7 @@ export interface RawExperiments {
 export interface RawExposeOptions {
   key: string
   name?: string
+  layer?: string
   import: Array<string>
 }
 
@@ -2808,12 +2815,15 @@ export interface RawLoaderMetadata {
 export interface RawManifestExposeOption {
   path: string
   name: string
+  layer?: string
 }
 
 export interface RawManifestSharedOption {
   name: string
   version?: string
   requiredVersion?: string
+  shareScope?: string | Array<string>
+  layer?: string
   singleton?: boolean
 }
 
@@ -2966,9 +2976,13 @@ export interface RawOptimizationOptions {
 }
 
 export interface RawOptimizeSharedConfig {
+  request?: string
+  issuerLayer?: string
   shareKey: string
+  shareScope?: string | Array<string>
   treeShaking: boolean
   usedExports?: Array<string>
+  layer?: string
 }
 
 export interface RawOptions {
@@ -3073,6 +3087,8 @@ export interface RawProgressPluginOptions {
 
 export interface RawProvideOptions {
   key: string
+  request?: string
+  layer?: string
   shareKey: string
   shareScope: string | Array<string>
   version?: string | false | undefined
@@ -3256,6 +3272,9 @@ export interface RawSharedContainerPluginOptions {
   name: string
   request: string
   version: string
+  shareKey?: string
+  shareScope?: string | Array<string>
+  layer?: string
   fileName?: string
   library: JsLibraryOptions
 }

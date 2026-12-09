@@ -8,8 +8,7 @@
  * https://github.com/webpack/webpack/blob/main/LICENSE
  */
 
-import { createRequire } from 'node:module';
-import type binding from '@rspack/binding';
+import binding from '@rspack/binding';
 import * as liteTapable from '@rspack/lite-tapable';
 import type { Source } from 'webpack-sources';
 import {
@@ -21,7 +20,7 @@ import {
 import { canInherentFromParent } from './builtin-plugin/base';
 import type { Chunk } from './Chunk';
 import type { CompilationParams } from './Compilation';
-import { Compilation } from './Compilation';
+import { Compilation, getCompilationByBinding } from './Compilation';
 import { ContextModuleFactory } from './ContextModuleFactory';
 import { bindingHelpers } from './util/bindingHelpers';
 import type {
@@ -81,9 +80,7 @@ import type {
 import { makePathsRelative } from './util/identifier';
 import { VirtualModulesPlugin } from './VirtualModulesPlugin';
 import { Watching } from './Watching';
-import type { RawOptions } from '@rspack/binding';
-
-const require = createRequire(import.meta.url);
+import type { CompilerId, RawOptions } from '@rspack/binding';
 
 export interface AssetEmittedInfo {
   content: Buffer;
@@ -139,12 +136,13 @@ export type CompilerHooks = {
 
 export const GET_COMPILER_ID = Symbol('getCompilerId');
 
+const compilerByBinding = new WeakMap<binding.JsCompiler, Compiler>();
+
 class Compiler {
   #instance?: binding.JsCompiler;
   #initial: boolean;
 
   #compilation?: Compilation;
-  #bindingCompilationMap = new WeakMap<binding.JsCompilation, Compilation>();
   #compilationParams?: CompilationParams;
 
   #builtinPlugins: binding.BuiltinPlugin[];
@@ -884,12 +882,11 @@ class Compiler {
    * @internal
    */
   __internal__create_compilation(native: binding.JsCompilation): Compilation {
-    let compilation = this.#bindingCompilationMap.get(native);
+    let compilation = getCompilationByBinding(native);
 
     if (!compilation) {
       compilation = new Compilation(this, native);
       compilation.name = this.name;
-      this.#bindingCompilationMap.set(native, compilation);
     }
 
     this.#compilation = compilation;
@@ -947,8 +944,6 @@ class Compiler {
     this.#rawOptions.__virtual_files =
       VirtualModulesPlugin.__internal__take_virtual_files(this);
 
-    const instanceBinding: typeof binding = require('@rspack/binding');
-
     this.#registers = this.#createHooksRegisters();
 
     const inputFileSystem =
@@ -959,7 +954,7 @@ class Compiler {
     const compilerRef = new WeakRef(this);
 
     try {
-      this.#instance = new instanceBinding.JsCompiler(
+      this.#instance = new binding.JsCompiler(
         this.compilerPath,
         this.#rawOptions,
         this.#builtinPlugins,
@@ -983,6 +978,7 @@ class Compiler {
         Cache.__to_binding(this.cache),
         bindingHelpers,
       );
+      compilerByBinding.set(this.#instance, this);
 
       callback(null, this.#instance);
     } catch (err) {
@@ -1207,4 +1203,15 @@ class Compiler {
   }
 }
 
+export function getCompilerById(id: CompilerId): Compiler | undefined {
+  const native = binding.JsCompiler.getById(id);
+  return native ? compilerByBinding.get(native) : undefined;
+}
+
 export { Compiler };
+/**
+ * Note: This is not a webpack public API, maybe removed in future.
+ * @internal
+ */
+export type { CompilerId } from '@rspack/binding';
+export { type CompilationId, getCompilationById } from './Compilation';

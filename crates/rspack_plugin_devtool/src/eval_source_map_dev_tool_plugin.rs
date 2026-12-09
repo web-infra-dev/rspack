@@ -22,10 +22,13 @@ use rspack_util::{
   asset_condition::{AssetConditions, AssetConditionsObject, match_object},
   fx_hash::FxDashMap,
   json_stringify_str,
+  source_map::SourceMapKind,
 };
 
 use crate::{
-  ModuleFilenameTemplate, SourceMapDevToolPluginOptions, default_eval_module_filename_template,
+  ModuleFilenameTemplate, SourceMapDevToolModuleOptionsPlugin,
+  SourceMapDevToolModuleOptionsPluginOptions, SourceMapDevToolPluginOptions,
+  default_eval_module_filename_template,
   generate_debug_id::generate_debug_id,
   inline_source_map::{append_source_map_data_url, source_map_data_url_size_hint},
   module_filename_helpers::ModuleFilenameHelpers,
@@ -37,6 +40,7 @@ const EVAL_SOURCE_MAP_DEV_TOOL_PLUGIN_NAME: &str = "rspack.EvalSourceMapDevToolP
 #[plugin]
 #[derive(Debug)]
 pub struct EvalSourceMapDevToolPlugin {
+  source_map_kind: Option<SourceMapKind>,
   columns: bool,
   no_sources: bool,
   #[debug(skip)]
@@ -55,9 +59,18 @@ pub struct EvalSourceMapDevToolPlugin {
 
 impl EvalSourceMapDevToolPlugin {
   pub fn new(options: SourceMapDevToolPluginOptions) -> Self {
+    let source_map_kind = options.module_source_map_kind();
+    Self::new_with_module_source_map_kind(options, Some(source_map_kind))
+  }
+
+  pub fn new_with_module_source_map_kind(
+    options: SourceMapDevToolPluginOptions,
+    source_map_kind: Option<SourceMapKind>,
+  ) -> Self {
     let namespace = options.namespace.unwrap_or_default();
 
     Self::new_inner(
+      source_map_kind,
       options.columns,
       options.no_sources,
       options.module_filename_template,
@@ -330,6 +343,13 @@ impl Plugin for EvalSourceMapDevToolPlugin {
   }
 
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
+    if let Some(source_map_kind) = self.source_map_kind {
+      SourceMapDevToolModuleOptionsPlugin::new(SourceMapDevToolModuleOptionsPluginOptions {
+        source_map_kind,
+      })
+      .apply(ctx)?;
+    }
+
     ctx.compiler_hooks.compilation.tap(compilation::new(self));
     ctx
       .compilation_hooks

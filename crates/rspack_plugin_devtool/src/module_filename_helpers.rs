@@ -1,4 +1,4 @@
-use std::{borrow::Cow, cell::OnceCell, path::Path, sync::LazyLock};
+use std::{borrow::Cow, cell::OnceCell, sync::LazyLock};
 
 use regex::Regex;
 use rspack_core::{
@@ -6,13 +6,12 @@ use rspack_core::{
 };
 use rspack_error::Result;
 use rspack_hash::{RspackHash, RspackHasher};
-use rspack_paths::Utf8Path;
+use rspack_paths::{Utf8Path, Utf8PathExt};
 use rspack_util::{
   identifier::{split_at_query_mark, split_resource},
   node_path::normalize_path_to_posix,
 };
 use rustc_hash::FxHashMap as HashMap;
-use sugar_path::SugarPath;
 
 use crate::{
   ModuleFilenameTemplateFn, ModuleFilenameTemplateFnCtx, SourceReference,
@@ -70,16 +69,13 @@ fn format_resource_path<'a>(path: &'a str, relative_to: Option<&Utf8Path>) -> Co
   let is_unc_path = path.starts_with(r"\\");
   let relative = relative_to
     .filter(|_| cfg!(windows) || (!windows_drive && !is_unc_path))
-    .map(|base| Path::new(path).relative(base));
-  let path = relative
-    .as_deref()
-    .map(Path::to_string_lossy)
-    .unwrap_or(Cow::Borrowed(path));
+    .map(|base| Utf8Path::new(path).relative(base));
+  let path = relative.as_deref().map_or(path, Utf8Path::as_str);
   // A path can remain absolute when it is on a different Windows share.
   let normalized = if path.starts_with("//") || path.starts_with(r"\\") {
-    path.into_owned()
+    path.to_owned()
   } else {
-    normalize_path_to_posix(Utf8Path::new(path.as_ref())).into_string()
+    normalize_path_to_posix(Utf8Path::new(path)).into_string()
   };
   Cow::Owned(normalized)
 }

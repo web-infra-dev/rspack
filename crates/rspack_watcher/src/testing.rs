@@ -252,6 +252,7 @@ impl DirectoryAnalyzer {
 
 pub use crate::{
   directory_watcher::{DirectoryWatcher, WatcherSubKind},
+  link_resolver::LinkResolver,
   watcher_manager::{ContextLookup, WatcherManager, normalize_dir_path},
 };
 pub fn watcher_counts(watcher: &FsWatcher) -> (usize, (usize, usize)) {

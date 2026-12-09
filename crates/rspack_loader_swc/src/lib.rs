@@ -7,7 +7,7 @@ mod plugin;
 mod rsc_transforms;
 mod transformer;
 
-use std::{borrow::Cow, cell::RefCell, default::Default, path::Path, rc::Rc, sync::Arc};
+use std::{borrow::Cow, cell::RefCell, default::Default, rc::Rc, sync::Arc};
 
 use isolated_dts::{handle_isolated_dts_diagnostics, set_build_info};
 use options::SwcCompilerOptionsWithAdditional;
@@ -19,8 +19,8 @@ use rspack_error::{Diagnostic, Error, Result, SerdeResultToRspackResultExt};
 use rspack_hash::RspackHasher;
 use rspack_javascript_compiler::{JavaScriptCompiler, TransformOutput};
 use rspack_loader_runner::{Identifier, Loader, LoaderContext};
+use rspack_paths::{Utf8Path as Path, Utf8PathExt};
 pub use rspack_workspace::rspack_swc_core_version;
-use sugar_path::SugarPath;
 use swc_config::{merge::Merge, types::MergingOption};
 use swc_core::{
   base::config::{InputSourceMap, TransformConfig},
@@ -58,9 +58,6 @@ impl SwcLoader {
   }
 
   fn loader_impl(&self, loader_context: &mut LoaderContext<RunnerContext>) -> Result<()> {
-    let resource_path = loader_context
-      .resource_path()
-      .map_or_default(|p| p.to_path_buf());
     loader_context
       .context
       .module
@@ -70,11 +67,13 @@ impl SwcLoader {
     let Some(content) = loader_context.take_content() else {
       return Ok(());
     };
+    let resource_path = loader_context.resource_path().unwrap_or(Path::new(""));
+    let filename = Arc::new(FileName::Real(resource_path.as_std_path().to_owned()));
     let swc_options = {
       let mut swc_options = self.options_with_additional.swc_options.clone();
       if let Some(resource_specific_jsc) = self
         .options_with_additional
-        .parse_resource_specific_jsc(&resource_path)
+        .parse_resource_specific_jsc(resource_path)
         .to_rspack_result_with_detail(
           self.options_with_additional.raw_options(),
           "failed to parse builtin:swc-loader options",
@@ -128,7 +127,6 @@ impl SwcLoader {
     };
 
     let javascript_compiler = JavaScriptCompiler::new();
-    let filename = Arc::new(FileName::Real(resource_path.clone().into_std_path_buf()));
     let comments = Rc::new(SingleThreadedComments::default());
 
     let source = content.into_string_lossy();
@@ -207,6 +205,7 @@ impl SwcLoader {
               .is_some_and(|q| q.contains("rsc-server-entry-proxy=true"));
 
             // Match the RSC manifest resource key from get_module_resource: path + query.
+            let resource_path = loader_context.resource_path().unwrap_or(Path::new(""));
             let module_resource = match loader_context.resource_query() {
               Some(query) => format!("{resource_path}{query}"),
               None => resource_path.to_string(),
@@ -259,7 +258,7 @@ impl SwcLoader {
           .module
           .build_result_mut()
           .build_info_mut(),
-        resource_path.as_path(),
+        loader_context.resource_data.path().unwrap_or(Path::new("")),
         loader_context.context.options.context.as_path(),
         isolated_dts.code,
         isolated_dts.references,
@@ -285,7 +284,10 @@ impl SwcLoader {
     // When compiling target modules, SWC retrieves the source map via sourceMapUrl.
     // The sources paths in the source map are relative to the target module. We need to resolve these paths
     // to absolute paths using the resource path to avoid incorrect project path references.
-    if let (Some(map), Some(resource_dir)) = (map.as_mut(), resource_path.parent()) {
+    if let (Some(map), Some(resource_dir)) = (
+      map.as_mut(),
+      loader_context.resource_path().and_then(Path::parent),
+    ) {
       map.set_sources(
         map
           .sources()
@@ -294,9 +296,9 @@ impl SwcLoader {
             let source_path = Path::new(source.as_str());
             if source_path.is_relative() {
               source_path
-                .absolutize_with(resource_dir.as_std_path())
-                .to_string_lossy()
+                .absolutize_with(resource_dir)
                 .into_owned()
+                .into_string()
             } else {
               source.to_string()
             }

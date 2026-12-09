@@ -6,7 +6,7 @@ use rspack_core::{
   parse_resource,
 };
 use rspack_error::{Diagnostic, cyan, yellow};
-use sugar_path::SugarPath;
+use rspack_paths::Utf8PathExt;
 use swc_next_ecma_ast::{Expr, GetSpan, Span, UnaryExpression};
 
 use crate::{
@@ -62,20 +62,16 @@ impl NodeStuffPlugin {
         parser
           .resource_data
           .path()?
-          .as_std_path()
           .relative(&parser.compiler_options.context)
-          .to_string_lossy()
-          .to_string(),
+          .into_string(),
       ),
       NodeMetaProperty::Dirname => Some(
         parser
           .resource_data
           .path()?
           .parent()?
-          .as_std_path()
           .relative(&parser.compiler_options.context)
-          .to_string_lossy()
-          .to_string(),
+          .into_string(),
       ),
     }
   }

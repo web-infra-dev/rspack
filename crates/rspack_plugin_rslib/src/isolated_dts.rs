@@ -107,9 +107,8 @@ pub(crate) async fn complete_isolated_dts_outputs(
     let issuer_dir = issuer.parent().unwrap_or(compiler_root.as_path());
 
     for request in references {
-      let (result, resolve_dependencies) = resolver
-        .resolve_with_context(issuer_dir.as_std_path(), &request)
-        .await;
+      let (result, resolve_dependencies) =
+        resolver.resolve_with_context(issuer_dir, &request).await;
       compilation
         .file_dependencies
         .extend(resolve_dependencies.file_dependencies);
@@ -142,7 +141,7 @@ pub(crate) async fn complete_isolated_dts_outputs(
       let std_resource_path = resource_path.clone().into_std_path_buf();
       compilation
         .file_dependencies
-        .insert(std_resource_path.clone().into());
+        .insert((&resource_path).into());
 
       let source = fs.read_to_string(&resource_path).await?;
       // Declaration completion only needs to parse TypeScript sources for fast dts.
@@ -222,18 +221,14 @@ async fn default_tsconfig_options(
   let tsconfig = compiler_root.node_join("tsconfig.json");
   match fs.metadata(&tsconfig).await {
     Ok(metadata) if metadata.is_file => {
-      compilation
-        .file_dependencies
-        .insert(tsconfig.clone().into_std_path_buf().into());
+      compilation.file_dependencies.insert((&tsconfig).into());
       Some(TsconfigOptions {
         config_file: tsconfig,
         references: TsconfigReferences::Disabled,
       })
     }
     _ => {
-      compilation
-        .missing_dependencies
-        .insert(tsconfig.into_std_path_buf().into());
+      compilation.missing_dependencies.insert(tsconfig.into());
       None
     }
   }

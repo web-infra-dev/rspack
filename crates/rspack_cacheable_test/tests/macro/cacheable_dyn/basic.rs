@@ -1,3 +1,4 @@
+use camino::Utf8Path as Path;
 use rspack_cacheable::{
   CacheableContext, enable_cacheable as cacheable, enable_cacheable_dyn as cacheable_dyn,
   from_bytes, to_bytes,
@@ -5,7 +6,7 @@ use rspack_cacheable::{
 
 struct Context;
 impl CacheableContext for Context {
-  fn project_root(&self) -> Option<&std::path::Path> {
+  fn project_root(&self) -> Option<&Path> {
     None
   }
 }

@@ -8,7 +8,6 @@ use napi_derive::napi;
 use rspack_core::PathData;
 use rspack_plugin_devtool::{
   Append, EvalDevToolModulePluginOptions, ModuleFilenameTemplate, ModuleFilenameTemplateFnCtx,
-  SourceMapDevToolModuleOptionsPlugin, SourceMapDevToolModuleOptionsPluginOptions,
 };
 use rspack_util::source_map::SourceMapKind;
 
@@ -139,11 +138,11 @@ pub struct RawSourceMapModuleOptions {
 }
 
 impl SourceMapDevToolPluginOptions {
-  pub fn into_module_plugin_and_options(
+  pub fn into_options_and_module_source_map_kind(
     mut self,
   ) -> (
-    Option<SourceMapDevToolModuleOptionsPlugin>,
     rspack_plugin_devtool::SourceMapDevToolPluginOptions,
+    Option<SourceMapKind>,
   ) {
     let module_options = self.module_options.take();
     let options: rspack_plugin_devtool::SourceMapDevToolPluginOptions = self.into();
@@ -157,12 +156,7 @@ impl SourceMapDevToolPluginOptions {
       ),
       _ => Some(options.module_source_map_kind()),
     };
-    let module_plugin = source_map_kind.map(|source_map_kind| {
-      SourceMapDevToolModuleOptionsPlugin::new(SourceMapDevToolModuleOptionsPluginOptions {
-        source_map_kind,
-      })
-    });
-    (module_plugin, options)
+    (options, source_map_kind)
   }
 }
 

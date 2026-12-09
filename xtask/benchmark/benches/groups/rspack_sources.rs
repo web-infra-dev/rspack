@@ -6,7 +6,7 @@ mod bench_complex_replace_source;
 #[path = "rspack_sources_source_map.rs"]
 mod bench_source_map;
 #[path = "rspack_sources_repetitive_react_components.rs"]
-mod benchmark_repetitive_react_components;
+mod repetitive_react_components;
 
 use std::collections::HashMap;
 
@@ -16,10 +16,8 @@ use bench_complex_replace_source::{
   benchmark_complex_replace_source_size, benchmark_complex_replace_source_source,
 };
 use bench_source_map::{benchmark_parse_source_map_from_json, benchmark_source_map_to_json};
-use benchmark_repetitive_react_components::{
-  benchmark_repetitive_react_components_map, benchmark_repetitive_react_components_source,
-};
 use criterion::Bencher;
+use repetitive_react_components::REPETITIVE_1K_REACT_COMPONENTS_SOURCE;
 use rspack_benchmark::Criterion;
 use rspack_sources::{
   BoxSource, CachedSource, ConcatSource, MapOptions, RawStringSource, Source, SourceExt, SourceMap,
@@ -207,4 +205,20 @@ fn bench_rspack_sources(criterion: &mut Criterion) {
 
 pub fn rspack_sources_benchmark(c: &mut Criterion) {
   bench_rspack_sources(c);
+}
+
+fn benchmark_repetitive_react_components_map(b: &mut Bencher) {
+  let source = REPETITIVE_1K_REACT_COMPONENTS_SOURCE.clone();
+
+  b.iter(|| {
+    std::hint::black_box(source.map(&MapOptions::default()));
+  });
+}
+
+fn benchmark_repetitive_react_components_source(b: &mut Bencher) {
+  let source = REPETITIVE_1K_REACT_COMPONENTS_SOURCE.clone();
+
+  b.iter(|| {
+    std::hint::black_box(source.source());
+  });
 }
