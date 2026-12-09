@@ -24,6 +24,7 @@
     "rspack.wasi.cjs",
     "rspack.wasi.d.cts",
     "rspack.wasi-browser.js",
+    "wasi-fs-proxy.mjs",
     "wasi-worker.mjs",
     "wasi-worker-browser.mjs"
   ],

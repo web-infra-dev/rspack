@@ -144,6 +144,7 @@ for (const binding of bindings) {
     for (const file of [
       'rspack.wasi.cjs',
       'rspack.wasi-browser.js',
+      'wasi-fs-proxy.mjs',
       'wasi-worker.mjs',
       'wasi-worker-browser.mjs',
     ]) {

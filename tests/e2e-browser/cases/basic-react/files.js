@@ -1,7 +1,16 @@
+export const componentCount = 150;
+
 export const files = {
   './src/main.ts': `
+	const components = require.context('./components', false, /\\.js$/);
 	const rspack: string = "rspack";
-	console.log(rspack);`,
+	console.log(rspack, components.keys());`,
+  ...Object.fromEntries(
+    Array.from({ length: componentCount }, (_, index) => [
+      `./src/components/component-${index}.js`,
+      `export default "wasi-component-${index}";`,
+    ]),
+  ),
 };
 
 export const config = {

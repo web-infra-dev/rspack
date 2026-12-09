@@ -1,6 +1,7 @@
 import { test, expect } from '../../fixtures';
+import { componentCount } from './files.js';
 
-test('@rspack/browser should bundle react app successfully', async ({
+test('@rspack/browser should bundle a directory with many files', async ({
   page,
 }) => {
   const logs: string[] = [];
@@ -33,4 +34,7 @@ test('@rspack/browser should bundle react app successfully', async ({
     );
   }
   await expect(output).toContainText('rspack');
+  expect(
+    new Set((await output.textContent())?.match(/wasi-component-\d+/g)).size,
+  ).toBe(componentCount);
 });

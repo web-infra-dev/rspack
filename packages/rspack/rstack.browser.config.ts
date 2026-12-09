@@ -91,6 +91,7 @@ define.lib({
       patterns: [
         path.resolve(bindingDir, 'napi-binding.d.ts'),
         path.resolve(bindingDir, 'binding.d.ts'),
+        path.resolve(bindingDir, 'wasi-fs-proxy.mjs'),
         {
           from: path.resolve(bindingDir, 'rspack.browser.wasm'),
           to: 'rspack.wasm32-wasi.wasm',

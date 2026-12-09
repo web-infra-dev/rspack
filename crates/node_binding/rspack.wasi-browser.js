@@ -1,12 +1,12 @@
 import {
   emnapiAsyncWorkPlugin as __emnapiAsyncWorkPlugin,
   emnapiTSFNPlugin as __emnapiTSFNPlugin,
-  createOnMessage as __wasmCreateOnMessageForFsProxy,
   instantiateNapiModule as __emnapiInstantiateNapiModule,
   WASI as __WASI,
 } from '@napi-rs/wasm-runtime'
 import { createContext as __emnapiCreateContext } from '@emnapi/runtime'
 import { memfs, Buffer } from '@napi-rs/wasm-runtime/fs'
+import { attachFsProxy } from './wasi-fs-proxy.mjs'
 
 export const __napiBindingTarget = 'wasm32-wasi'
 function __napiStampBindingTarget(exportsObject, target) {
@@ -1409,7 +1409,7 @@ try {
       })
       __wasiWorkers.add(worker)
       __shareWasiAddonCrashFlag(worker)
-      worker.addEventListener('message', __wasmCreateOnMessageForFsProxy(__fs))
+      attachFsProxy(worker, __fs)
 
       worker.addEventListener('message', (event) => {
         if (event.data && typeof event.data === 'object' && event.data.type === 'error') {

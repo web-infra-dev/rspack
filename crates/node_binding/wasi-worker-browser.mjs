@@ -2,11 +2,11 @@ import {
   instantiateNapiModuleSync,
   MessageHandler,
   WASI,
-  createFsProxy,
   emnapiAsyncWorkPlugin,
   emnapiTSFNPlugin,
 } from '@napi-rs/wasm-runtime'
 import { memfsExported as __memfsExported } from '@napi-rs/wasm-runtime/fs'
+import { createFsProxy } from './wasi-fs-proxy.mjs'
 
 const fs = createFsProxy(__memfsExported)
 
