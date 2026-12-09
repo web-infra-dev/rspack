@@ -251,14 +251,12 @@ impl JsCompilation {
   }
 
   #[napi(getter)]
-  pub fn built_modules(&self) -> Modules {
-    Modules::new(self.id, ModulesKind::Built)
-  }
-
-  #[napi(getter)]
-  pub fn can_cache_built_modules(&self) -> Result<bool> {
+  pub fn built_modules(&self) -> Result<(Modules, bool)> {
     with_compilation(self.id, |compilation| {
-      Ok(compilation.has_started_finish_modules())
+      Ok((
+        Modules::new(self.id, ModulesKind::Built),
+        compilation.has_started_finish_modules(),
+      ))
     })
   }
 

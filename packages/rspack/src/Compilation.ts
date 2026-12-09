@@ -596,8 +596,9 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
       return this.#builtModules;
     }
 
-    const builtModules = createModules(this.#inner.builtModules);
-    if (this.#inner.canCacheBuiltModules) {
+    const [modules, cacheable] = this.#inner.builtModules;
+    const builtModules = createModules(modules);
+    if (cacheable) {
       this.#builtModules = builtModules;
     }
     return builtModules;
