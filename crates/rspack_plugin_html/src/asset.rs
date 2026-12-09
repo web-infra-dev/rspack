@@ -1,8 +1,4 @@
-use std::{
-  borrow::Cow,
-  env,
-  path::{Path, PathBuf},
-};
+use std::{borrow::Cow, env};
 
 use anyhow::{Context, anyhow};
 use cow_utils::CowUtils;
@@ -14,10 +10,9 @@ use rspack_core::{
 };
 use rspack_error::{AnyhowResultToRspackResultExt, Result};
 use rspack_hash::{RspackHash, RspackHasher};
-use rspack_paths::Utf8PathBuf;
+use rspack_paths::{Utf8Path, Utf8PathBuf, Utf8PathExt};
 use rspack_util::fx_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use sugar_path::SugarPath;
 
 use crate::{
   config::{HtmlChunkSortMode, HtmlInject, HtmlRspackPluginOptions, HtmlScriptLoading},
@@ -103,7 +98,7 @@ impl HtmlPluginAssets {
 
     for (asset_name, asset) in included_assets {
       if let Some(extension) =
-        Path::new(asset_name.split("?").next().unwrap_or_default()).extension()
+        Utf8Path::new(asset_name.split("?").next().unwrap_or_default()).extension()
       {
         let mut asset_uri = format!("{}{}", assets.public_path, url_encode_path(&asset_name));
         if config.hash.unwrap_or_default()
@@ -127,31 +122,26 @@ impl HtmlPluginAssets {
     }
 
     assets.favicon = if let Some(favicon) = &config.favicon {
-      let favicon = PathBuf::from(favicon)
+      let favicon = Utf8Path::new(favicon)
         .file_name()
-        .expect("favicon should have file name")
-        .to_string_lossy()
-        .to_string();
+        .expect("favicon should have file name");
 
-      let favicon_relative_path = PathBuf::from(config.get_relative_path(compilation, &favicon));
+      let favicon_relative_path = Utf8PathBuf::from(config.get_relative_path(compilation, favicon));
 
-      let mut favicon_path: PathBuf = PathBuf::from(
+      let mut favicon_path = Utf8PathBuf::from(
         config
-          .get_public_path(
-            compilation,
-            favicon_relative_path.to_string_lossy().to_string().as_str(),
-          )
+          .get_public_path(compilation, favicon_relative_path.as_str())
           .await,
       );
 
-      if favicon_path.to_str().unwrap_or_default().is_empty() {
+      if favicon_path.as_str().is_empty() {
         let fake_html_file_name = compilation
           .get_path(
             html_file_name,
             PathData::default().filename(output_path.as_str()),
           )
           .await?;
-        let output_path = compilation.options.output.path.as_std_path();
+        let output_path = &compilation.options.output.path;
         favicon_path = output_path
           .relative(output_path.join(fake_html_file_name).join(".."))
           .join(favicon_relative_path);
@@ -159,7 +149,7 @@ impl HtmlPluginAssets {
         favicon_path.push(favicon_relative_path);
       }
 
-      let mut favicon_link_path = favicon_path.to_string_lossy().to_string();
+      let mut favicon_link_path = favicon_path.into_string();
 
       if config.hash.unwrap_or_default()
         && let Some(hash) = compilation.get_hash()
@@ -299,11 +289,10 @@ pub async fn create_favicon_asset(
   config: &HtmlRspackPluginOptions,
   compilation: &Compilation,
 ) -> Result<(String, CompilationAsset)> {
-  let favicon_file_path = PathBuf::from(config.get_relative_path(compilation, favicon))
+  let favicon_file_path = Utf8PathBuf::from(config.get_relative_path(compilation, favicon))
     .file_name()
     .expect("Should have favicon file name")
-    .to_string_lossy()
-    .to_string();
+    .to_owned();
 
   let resolved_favicon = compilation.options.context.as_path().join(favicon);
 

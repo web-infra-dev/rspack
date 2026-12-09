@@ -1,6 +1,6 @@
 use std::{fmt::Write as _, time::Duration};
 
-use rspack_paths::{InternedPath, InternedPathSet};
+use rspack_paths::{InternedPath, InternedPathSet, Utf8Path as Path};
 
 use super::{
   occasion::Occasion,
@@ -425,15 +425,15 @@ fn format_path_changes(
 fn append_paths_group(output: &mut String, label: &str, paths: &InternedPathSet) {
   let mut paths = paths
     .iter()
-    .map(|path| path.as_ref())
-    .collect::<Vec<&std::path::Path>>();
+    .map(|path| path.as_path())
+    .collect::<Vec<&Path>>();
   paths.sort_unstable();
 
   let _ = write!(output, "{label} ({}):", paths.len());
   let is_truncated = paths.len() > PATH_LOG_LIMIT;
   paths.truncate(PATH_LOG_LIMIT);
   for path in paths {
-    let _ = write!(output, "\n  - {}", path.display());
+    let _ = write!(output, "\n  - {path}");
   }
   if is_truncated {
     output.push_str("\n  - ...");

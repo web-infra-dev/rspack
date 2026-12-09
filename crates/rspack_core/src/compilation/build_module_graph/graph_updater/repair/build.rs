@@ -112,6 +112,11 @@ impl Task<TaskContext> for BuildResultTask {
             &mut module,
           )
           .await?;
+        if module.build_result().error().is_some()
+          && let Some(&build_meta) = context.force_build_modules.get(&module.identifier())
+        {
+          module.build_result_mut().build_meta = build_meta;
+        }
         module.finish()
       }
       BuildTaskResult::Cached(module) => {
@@ -159,7 +164,6 @@ impl Task<TaskContext> for BuildResultTask {
       .artifact
       .build_dependencies
       .add_module_files(module.identifier(), &build_info.dependencies.build);
-    drop(build_info);
 
     let module_graph = &mut context.artifact.module_graph;
     let side_effect_free = module_declared_side_effect_free(module.as_ref()) == Some(true);
@@ -202,7 +206,6 @@ impl Task<TaskContext> for BuildResultTask {
     }
 
     let module_identifier = module.identifier();
-
     module_graph.add_module(module);
 
     let mut tasks: Vec<Box<dyn Task<TaskContext>>> = vec![];

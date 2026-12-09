@@ -2534,11 +2534,7 @@ var {} = {{}};
           continue;
         };
 
-        let Some(abs_path) = normal_module
-          .resource_resolved_data()
-          .path()
-          .map(|p| p.as_std_path())
-        else {
+        let Some(abs_path) = normal_module.resource_resolved_data().path() else {
           continue;
         };
 

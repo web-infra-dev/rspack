@@ -1,7 +1,6 @@
 use rspack_core::{BuildInfo, IsolatedDts};
 use rspack_error::{Error, Result};
-use rspack_paths::Utf8Path;
-use sugar_path::SugarPath;
+use rspack_paths::{Utf8Path, Utf8PathExt};
 
 use crate::SWC_LOADER_REQUEST;
 
@@ -13,15 +12,13 @@ pub(crate) fn set_build_info(
   references: Vec<String>,
 ) {
   // BuildInfo is persisted in cache, so avoid storing checkout-specific absolute paths.
-  let relative_resource_path = resource_path
-    .as_std_path()
-    .relative(compiler_context.as_std_path());
+  let relative_resource_path = resource_path.relative(compiler_context);
   let resource_path = if relative_resource_path.is_relative() {
     relative_resource_path
   } else {
-    resource_path.as_std_path().normalize().into_owned()
+    resource_path.normalize().into_owned()
   }
-  .to_slash_lossy()
+  .to_slash()
   .into_owned();
   build_info.isolated_dts = Some(Box::new(IsolatedDts {
     resource_path,

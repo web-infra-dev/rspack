@@ -1,13 +1,13 @@
-use std::{
-  hash::{BuildHasherDefault, Hash, Hasher},
-  path::{Path, PathBuf},
-};
+use std::hash::{BuildHasherDefault, Hash, Hasher};
 
-use rspack_paths::{IdentityHasher, InternedPath, InternedPathSet, hash_path};
+use rspack_paths::{
+  IdentityHasher, InternedPath, InternedPathSet, Utf8Path as Path, Utf8PathBuf as PathBuf,
+  hash_path,
+};
 
 /// Whether both handles point at the same interned allocation.
 fn same_allocation(a: &InternedPath, b: &InternedPath) -> bool {
-  std::ptr::eq(a.as_ref() as *const Path, b.as_ref() as *const Path)
+  std::ptr::eq(a.as_path() as *const Path, b.as_path() as *const Path)
 }
 
 #[test]
@@ -19,7 +19,8 @@ fn equal_paths_share_one_allocation() {
   assert_eq!(a, b);
   assert!(same_allocation(&a, &b));
   assert_ne!(a, c);
-  assert_eq!(a.as_ref(), Path::new("/intern/a.js"));
+  assert_eq!(a.as_path(), Path::new("/intern/a.js"));
+  assert_eq!(a.as_str(), "/intern/a.js");
 }
 
 #[test]

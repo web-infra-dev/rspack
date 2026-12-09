@@ -370,9 +370,10 @@ pub fn parse_resource(resource: &str) -> ResourceParsedData {
 
 #[cfg(test)]
 pub(crate) mod test {
-  use std::{borrow::Cow, path::PathBuf, sync::Arc};
+  use std::{borrow::Cow, sync::Arc};
 
   use rspack_cacheable::{cacheable, cacheable_dyn};
+  use rspack_paths::Utf8PathBuf;
 
   use super::{Loader, LoaderItem};
 
@@ -434,7 +435,7 @@ pub(crate) mod test {
   fn should_handle_posix_non_len_blank_unicode_correctly() {
     let c1 = Arc::new(PosixNonLenBlankUnicode) as Arc<dyn Loader<()>>;
     let l: LoaderItem<()> = c1.into();
-    assert_eq!(l.path, PathBuf::from("/a/b/c.js"));
+    assert_eq!(l.path, Utf8PathBuf::from("/a/b/c.js"));
     assert_eq!(l.query, Some("?{\"c\": \"#foo\"}".into()));
     assert_eq!(l.fragment, None);
   }
@@ -443,7 +444,7 @@ pub(crate) mod test {
   fn should_handle_win_non_len_blank_unicode_correctly() {
     let c1 = Arc::new(WinNonLenBlankUnicode) as Arc<dyn Loader<()>>;
     let l: LoaderItem<()> = c1.into();
-    assert_eq!(l.path, PathBuf::from(r#"\a\b\c.js"#));
+    assert_eq!(l.path, Utf8PathBuf::from(r#"\a\b\c.js"#));
     assert_eq!(l.query, Some("?{\"c\": \"#foo\"}".into()));
     assert_eq!(l.fragment, None);
   }

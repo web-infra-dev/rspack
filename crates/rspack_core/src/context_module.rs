@@ -33,7 +33,7 @@ use crate::{
   ReferencedSpecifier, Resolve, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeSpec, SourceType,
   contextify, get_exports_type_with_strict, get_outgoing_async_modules, impl_module_state,
   module_update_hash,
-  new_cache::{FileSystemInfo, Snapshot, SnapshotValidationResult},
+  new_cache::{FileSystemInfo, SnapshotValidationResult},
   property_access, to_path,
 };
 
@@ -287,8 +287,7 @@ impl ContextModule {
     result.build_info_mut().strict = strict.unwrap_or(false);
     result.build_meta = BuildMeta::default()
       .with_exports_type(BuildMetaExportsType::Default)
-      .with_default_object(BuildMetaDefaultObject::RedirectWarn)
-      .into();
+      .with_default_object(BuildMetaDefaultObject::RedirectWarn);
 
     Self {
       identifier: create_identifier(&options, None),
@@ -297,30 +296,6 @@ impl ContextModule {
       build_result,
       resolve_dependencies: Some(resolve_dependencies),
     }
-  }
-
-  async fn create_cache_snapshot(
-    &self,
-    build_result: &ModuleBuildResult,
-    file_system_info: &FileSystemInfo,
-    build_start_time: u64,
-  ) -> Result<Option<Snapshot>> {
-    let build_info = build_result.build_info();
-    if !build_info.cacheable || self.options.resource.as_str().is_empty() {
-      return Ok(None);
-    }
-
-    Ok(Some(
-      file_system_info
-        .create_snapshot(
-          Some(build_start_time),
-          &build_info.dependencies.file,
-          &build_info.dependencies.context,
-          &build_info.dependencies.missing,
-          file_system_info.context_module_strategy(),
-        )
-        .await?,
-    ))
   }
 
   fn get_module_id<'a>(&self, module_ids: &'a ModuleIdsArtifact) -> &'a ModuleId {
@@ -1398,7 +1373,7 @@ impl Module for ContextModule {
       return Ok(true);
     }
 
-    let Some(snapshot) = &build_info.snapshot else {
+    let Some(snapshot) = build_info.snapshot.get() else {
       return Ok(!self.options.resource.as_str().is_empty());
     };
 
@@ -1428,13 +1403,20 @@ impl Module for ContextModule {
     file_system_info: &FileSystemInfo,
     build_start_time: u64,
   ) -> Result<()> {
-    let Some(build_result) = self.build_result.built() else {
+    let build_info = self.build_result.get().build_info();
+    if !build_info.cacheable || self.options.resource.as_str().is_empty() {
       return Ok(());
-    };
-    let snapshot = self
-      .create_cache_snapshot(build_result, file_system_info, build_start_time)
+    }
+    let snapshot = file_system_info
+      .create_snapshot(
+        Some(build_start_time),
+        &build_info.dependencies.file,
+        &build_info.dependencies.context,
+        &build_info.dependencies.missing,
+        file_system_info.context_module_strategy(),
+      )
       .await?;
-    build_result.set_cache_snapshot(snapshot);
+    let _ = build_info.snapshot.set(snapshot);
     Ok(())
   }
 
@@ -1534,7 +1516,7 @@ impl Module for ContextModule {
     build_result.dependencies_block = DependenciesBlockData::new(dependencies, blocks);
     if !self.options.resource.as_str().is_empty() {
       let mut context_dependencies: InternedPathSet = Default::default();
-      context_dependencies.insert(self.options.resource.as_std_path().into());
+      context_dependencies.insert(self.options.resource.as_path().into());
       build_result.build_info_mut().dependencies.context = context_dependencies;
     }
 

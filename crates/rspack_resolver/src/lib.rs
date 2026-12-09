@@ -80,17 +80,17 @@ use std::{
   cmp::Ordering,
   fmt,
   marker::PhantomData,
-  path::{Path, PathBuf},
   sync::{Arc, OnceLock},
 };
 
-use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
+use camino::Utf8Component;
 use cow_utils::CowUtils;
 use dashmap::DashSet;
 use futures::future::{BoxFuture, try_join_all};
 // Resolved dependencies are reported as interned paths, so consumers do not have to convert or
 // rehash them; re-exported for anyone reading a `ResolveContext`.
-pub use rspack_paths::{InternedPath, InternedPathSet};
+use rspack_paths::AssertUtf8;
+pub use rspack_paths::{InternedPath, InternedPathSet, Utf8Path, Utf8PathBuf};
 use rustc_hash::{FxBuildHasher, FxHashSet};
 
 #[cfg(feature = "package_json_raw_json_api")]
@@ -150,14 +150,14 @@ struct ResolverInner {
   fallback_trie: AliasTrie,
   /// Keep the discovered path across cache clears so global cache packages can reload the manifest.
   #[cfg(feature = "yarn_pnp")]
-  pnp_manifest_path: Arc<OnceLock<PathBuf>>,
+  pnp_manifest_path: Arc<OnceLock<Utf8PathBuf>>,
   #[cfg(feature = "yarn_pnp")]
-  pnp_manifest: Arc<arc_swap::ArcSwapOption<(PathBuf, pnp::Manifest)>>,
+  pnp_manifest: Arc<arc_swap::ArcSwapOption<(Utf8PathBuf, pnp::Manifest)>>,
   /// Paths that have been searched and confirmed to have no `.pnp.cjs` reachable by filesystem walk.
   #[cfg(feature = "yarn_pnp")]
   pnp_no_manifest_cache: Arc<FxDashSet<CachedPath>>,
   /// Lazily parsed directories from `NODE_PATH` env var.
-  node_path_dirs: OnceLock<Vec<PathBuf>>,
+  node_path_dirs: OnceLock<Vec<Utf8PathBuf>>,
 }
 
 impl<Fs> fmt::Debug for ResolverGeneric<Fs> {
@@ -218,7 +218,7 @@ impl<Fs> ResolverGeneric<Fs> {
   /// # Errors
   ///
   /// * See [ResolveError]
-  pub async fn resolve<P: Send + AsRef<Path>>(
+  pub async fn resolve<P: Send + AsRef<Utf8Path>>(
     &self,
     directory: P,
     specifier: &str,
@@ -231,7 +231,7 @@ impl<Fs> ResolverGeneric<Fs> {
   /// # Errors
   ///
   /// * See [ResolveError]
-  pub async fn resolve_with_context<P: Send + AsRef<Path>>(
+  pub async fn resolve_with_context<P: Send + AsRef<Utf8Path>>(
     &self,
     directory: P,
     specifier: &str,
@@ -243,7 +243,7 @@ impl<Fs> ResolverGeneric<Fs> {
       .await
   }
   #[cfg(all(test, not(target_os = "windows")))]
-  fn with_node_path_dirs(self, dirs: Vec<PathBuf>) -> Self {
+  fn with_node_path_dirs(self, dirs: Vec<Utf8PathBuf>) -> Self {
     let _ = self.inner.node_path_dirs.set(dirs);
     self
   }
@@ -297,14 +297,18 @@ impl ResolverInner {
     }
   }
 
-  async fn resolve(&self, directory: &Path, specifier: &str) -> Result<Resolution, ResolveError> {
+  async fn resolve(
+    &self,
+    directory: &Utf8Path,
+    specifier: &str,
+  ) -> Result<Resolution, ResolveError> {
     let mut ctx = Ctx::default();
     self.resolve_tracing(directory, specifier, &mut ctx).await
   }
 
   async fn resolve_with_context(
     &self,
-    directory: &Path,
+    directory: &Utf8Path,
     specifier: &str,
     resolve_context: &mut ResolveContext,
   ) -> Result<Resolution, ResolveError> {
@@ -321,10 +325,10 @@ impl ResolverInner {
   }
 
   /// Wrap `resolve_impl` with `tracing` information
-  #[cfg_attr(feature="enable_instrument", tracing::instrument(level=tracing::Level::DEBUG, skip_all, fields(path = directory.to_str().expect("path should be UTF-8"), specifier = specifier)))]
+  #[cfg_attr(feature="enable_instrument", tracing::instrument(level=tracing::Level::DEBUG, skip_all, fields(path = directory.as_str(), specifier = specifier)))]
   async fn resolve_tracing(
     &self,
-    directory: &Path,
+    directory: &Utf8Path,
     specifier: &str,
     ctx: &mut Ctx,
   ) -> Result<Resolution, ResolveError> {
@@ -344,14 +348,12 @@ impl ResolverInner {
 
   async fn resolve_impl(
     &self,
-    path: &Path,
+    path: &Utf8Path,
     specifier: &str,
     ctx: &mut Ctx,
   ) -> Result<Resolution, ResolveError> {
     ctx.with_fully_specified(self.options.fully_specified);
-    let cached_path = self
-      .cache
-      .value(Utf8Path::from_path(path).expect("path should be UTF-8"));
+    let cached_path = self.cache.value(path);
     let cached_path = self.require(&cached_path, specifier, ctx).await?;
     let path = self.load_realpath(&cached_path, ctx).await?;
     if !self.options.restrictions.is_empty() && !self.check_restrictions(&path.normalize()) {
@@ -837,7 +839,6 @@ impl ResolverInner {
   }
 
   fn check_restrictions(&self, path: &Utf8Path) -> bool {
-    let path = path.as_std_path();
     for restriction in &self.options.restrictions {
       match restriction {
         Restriction::Path(restricted_path) => {
@@ -1032,16 +1033,17 @@ impl ResolverInner {
   }
 
   /// Parse `NODE_PATH` env var into directory list. Uses `;` on Windows, `:` on POSIX.
-  fn parse_node_path_env() -> Vec<PathBuf> {
+  fn parse_node_path_env() -> Vec<Utf8PathBuf> {
     std::env::var_os("NODE_PATH").map_or_else(Vec::new, |path| {
       std::env::split_paths(&path)
         .filter(|paths| paths.is_absolute())
-        .collect::<Vec<PathBuf>>()
+        .map(AssertUtf8::assert_utf8)
+        .collect::<Vec<Utf8PathBuf>>()
     })
   }
 
   /// Lazily get NODE_PATH directories. Parsed once on first access.
-  fn node_path_dirs(&self) -> &[PathBuf] {
+  fn node_path_dirs(&self) -> &[Utf8PathBuf] {
     if !self.options.node_path {
       return &[];
     }
@@ -1058,9 +1060,7 @@ impl ResolverInner {
     }
     let (package_name, subpath) = Self::parse_package_specifier(specifier);
     for dir in dirs {
-      let cached_path = self
-        .cache
-        .value(Utf8Path::from_path(dir).expect("path should be UTF-8"));
+      let cached_path = self.cache.value(dir);
       if !cached_path.is_dir(self.cache.fs.as_ref(), ctx).await {
         continue;
       }
@@ -1076,7 +1076,10 @@ impl ResolverInner {
 
   #[cfg(feature = "yarn_pnp")]
   #[cfg_attr(feature = "enable_instrument", tracing::instrument(level=tracing::Level::DEBUG, skip_all, fields(path = cached_path.path().as_str())))]
-  fn find_pnp_manifest(&self, cached_path: &CachedPath) -> Option<Arc<(PathBuf, pnp::Manifest)>> {
+  fn find_pnp_manifest(
+    &self,
+    cached_path: &CachedPath,
+  ) -> Option<Arc<(Utf8PathBuf, pnp::Manifest)>> {
     // 1. Already have a manifest → return it (covers global cache paths too)
     if let Some(manifest) = self.pnp_manifest.load_full() {
       return Some(manifest);
@@ -1104,12 +1107,14 @@ impl ResolverInner {
         }
         return None;
       };
-      self.pnp_manifest_path.get_or_init(|| manifest_path)
+      self
+        .pnp_manifest_path
+        .get_or_init(|| manifest_path.assert_utf8())
     };
 
     tracing::debug!("use manifest path: {:?}", manifest_path);
 
-    let manifest = pnp::load_pnp_manifest(manifest_path).ok()?;
+    let manifest = pnp::load_pnp_manifest(manifest_path.as_std_path()).ok()?;
     let manifest = Arc::new((manifest_path.clone(), manifest));
 
     let previous = self
@@ -1146,9 +1151,8 @@ impl ResolverInner {
 
     match resolution {
       Ok(pnp::Resolution::Resolved(path, subpath)) => {
-        let cached_path = self
-          .cache
-          .value(Utf8Path::from_path(&path).expect("path should be UTF-8"));
+        let path = path.assert_utf8();
+        let cached_path = self.cache.value(&path);
 
         let export_resolution = self.load_package_self(&cached_path, specifier, ctx).await?;
         // can be found in pnp cached folder
@@ -1176,9 +1180,7 @@ impl ResolverInner {
           return Err(ResolveError::NotFound(specifier.to_string()));
         };
 
-        Ok(Some(self.cache.value(
-          Utf8Path::from_path(inner_resolution.path()).expect("path should be UTF-8"),
-        )))
+        Ok(Some(self.cache.value(inner_resolution.path())))
       }
 
       Ok(pnp::Resolution::Skipped) => Ok(None),
@@ -1262,8 +1264,7 @@ impl ResolverInner {
       // 5. let MATCH = PACKAGE_EXPORTS_RESOLVE(pathToFileURL(SCOPE),
       // "." + X.slice("name".length), `package.json` "exports", ["node", "require"])
       // defined in the ESM resolver.
-      let package_url =
-        Utf8Path::from_path(package_json.directory()).expect("path should be UTF-8");
+      let package_url = package_json.directory();
       // Note: The subpath is not prepended with a dot on purpose
       // because `package_exports_resolve` matches subpath without the leading dot.
       for exports in package_json.exports_fields(&self.options.exports_fields) {
@@ -1364,9 +1365,7 @@ impl ResolverInner {
     }
     ctx.with_resolving_alias(new_specifier.to_string());
     ctx.with_fully_specified(false);
-    let cached_path = self
-      .cache
-      .value(Utf8Path::from_path(package_json.directory()).expect("path should be UTF-8"));
+    let cached_path = self.cache.value(package_json.directory());
     self
       .require(&cached_path, new_specifier, ctx)
       .await
@@ -1414,7 +1413,7 @@ impl ResolverInner {
           }
           AliasValue::Ignore => {
             let path = cached_path.path().normalize_with(alias_key);
-            return Err(ResolveError::Ignored(path.into()));
+            return Err(ResolveError::Ignored(path));
           }
         }
       }
@@ -1539,7 +1538,6 @@ impl ResolverInner {
     let dir = path
       .parent()
       .expect("file path must have a parent")
-      .as_std_path()
       .to_path_buf();
     let filename_without_extension = Utf8Path::new(filename).with_extension("");
     let filename_without_extension = filename_without_extension.as_str();
@@ -1567,9 +1565,7 @@ impl ResolverInner {
     }
     if let Some(specifier) = specifier.strip_prefix(SLASH_START) {
       for root in &self.options.roots {
-        let cached_path = self
-          .cache
-          .value(Utf8Path::from_path(root).expect("path should be UTF-8"));
+        let cached_path = self.cache.value(root);
         if let Ok(path) = self.require_relative(&cached_path, specifier, ctx).await {
           return Some(path);
         }
@@ -1590,7 +1586,7 @@ impl ResolverInner {
     let tsconfig = self
       .load_tsconfig(
         /* root */ true,
-        Utf8Path::from_path(&tsconfig_options.config_file).expect("path should be UTF-8"),
+        &tsconfig_options.config_file,
         &tsconfig_options.references,
         &mut Vec::new(),
         ctx,
@@ -1637,7 +1633,7 @@ impl ResolverInner {
               tsconfig.references = paths
                 .iter()
                 .map(|path| ProjectReference {
-                  path: Utf8PathBuf::from_path_buf(path.clone()).expect("path should be UTF-8"),
+                  path: path.clone(),
                   tsconfig: None,
                 })
                 .collect();
@@ -1695,7 +1691,7 @@ impl ResolverInner {
               async move {
                 if reference_tsconfig.path == current_path {
                   return Err(ResolveError::TsconfigSelfReference(
-                    reference_tsconfig.path.clone().into(),
+                    reference_tsconfig.path.clone(),
                   ));
                 }
                 // Cut the cycle: if this reference is already part of the
@@ -1813,7 +1809,9 @@ impl ResolverInner {
           .load_package_self_or_node_modules(directory, specifier, &mut Ctx::default())
           .await
           .map_err(|err| match err {
-            ResolveError::NotFound(_) => ResolveError::TsconfigNotFound(PathBuf::from(specifier)),
+            ResolveError::NotFound(_) => {
+              ResolveError::TsconfigNotFound(Utf8PathBuf::from(specifier))
+            }
             _ => err,
           })?;
         // `tsc` resolves a package `extends` through the file's real path, so
@@ -1861,9 +1859,7 @@ impl ResolverInner {
 
     // Fallback: search NODE_PATH directories
     for dir in self.node_path_dirs() {
-      let cached_path = self
-        .cache
-        .value(Utf8Path::from_path(dir).expect("path should be UTF-8"));
+      let cached_path = self.cache.value(dir);
       if !cached_path.is_dir(self.cache.fs.as_ref(), ctx).await {
         continue;
       }
@@ -1934,7 +1930,7 @@ impl ResolverInner {
       // 1. If exports is an Object with both a key starting with "." and a key not starting with ".", throw an Invalid Package Configuration error.
       if keys == ExportsKeys::Mixed {
         return Err(ResolveError::InvalidPackageConfig(
-          package_url.join("package.json").into(),
+          package_url.join("package.json"),
         ));
       }
       // 2. If subpath is equal to ".", then
@@ -1948,7 +1944,7 @@ impl ResolverInner {
           let fragment = ctx.fragment.clone().unwrap_or_default();
           return Err(ResolveError::PackagePathNotExported(
             format!("./{}{query}{fragment}", subpath.trim_start_matches('.')),
-            package_url.join("package.json").into(),
+            package_url.join("package.json"),
           ));
         }
         // 1. Let mainExport be undefined.
@@ -2002,7 +1998,7 @@ impl ResolverInner {
       // 4. Throw a Package Path Not Exported error.
       Err(ResolveError::PackagePathNotExported(
         subpath.to_string(),
-        package_url.join("package.json").into(),
+        package_url.join("package.json"),
       ))
     };
     Box::pin(fut)
@@ -2042,7 +2038,7 @@ impl ResolverInner {
         .package_imports_exports_resolve(
           specifier,
           imports,
-          Utf8Path::from_path(package_json.directory()).expect("path should be UTF-8"),
+          package_json.directory(),
           /* is_imports */ true,
           &self.options.condition_names,
           ctx,
@@ -2180,7 +2176,7 @@ impl ResolverInner {
               Cow::Owned(format!("{target}{pattern_match}"))
             } else {
               return Err(ResolveError::InvalidPackageConfigDirectory(
-                package_url.join("package.json").into(),
+                package_url.join("package.json"),
               ));
             }
           } else {
@@ -2203,7 +2199,7 @@ impl ResolverInner {
               return Err(ResolveError::InvalidPackageTarget(
                 target.to_string(),
                 target_key.to_string(),
-                package_url.join("package.json").into(),
+                package_url.join("package.json"),
               ));
             }
             // 2. If patternMatch is a String, then
@@ -2223,7 +2219,7 @@ impl ResolverInner {
             return Err(ResolveError::InvalidPackageTarget(
               target.to_string(),
               target_key.to_string(),
-              package_url.join("package.json").into(),
+              package_url.join("package.json"),
             ));
           }
           let resolved_target = package_url.normalize_with(target.as_ref());
@@ -2269,7 +2265,7 @@ impl ResolverInner {
             // Note: return PackagePathNotExported has the same effect as return because there are no matches.
             return Err(ResolveError::PackagePathNotExported(
               pattern_match.unwrap_or(".").to_string(),
-              package_url.join("package.json").into(),
+              package_url.join("package.json"),
             ));
           }
           // 2. For each item targetValue in target, do

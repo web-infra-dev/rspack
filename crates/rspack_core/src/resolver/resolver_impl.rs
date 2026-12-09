@@ -1,7 +1,6 @@
 use std::{
   fmt,
   hash::{Hash, Hasher},
-  path::{Path, PathBuf},
   sync::Arc,
 };
 
@@ -11,7 +10,7 @@ use rspack_cacheable::cacheable;
 use rspack_error::{Error, Severity, cyan, yellow};
 use rspack_fs::ReadableFileSystem;
 use rspack_loader_runner::DescriptionData;
-use rspack_paths::{AssertUtf8, InternedPathSet};
+use rspack_paths::{InternedPathSet, Utf8Path as Path, Utf8PathBuf as PathBuf};
 use rspack_util::location::byte_line_column_to_offset;
 use rustc_hash::FxHasher;
 
@@ -194,7 +193,7 @@ impl Resolver {
   ) -> Result<ResolveResult, ResolveInnerError> {
     match self.resolver.resolve(path, request).await {
       Ok(r) => Ok(ResolveResult::Resource(Resource {
-        path: r.path().to_path_buf().assert_utf8(),
+        path: r.path().to_path_buf(),
         query: r.query().unwrap_or_default().to_string(),
         fragment: r.fragment().unwrap_or_default().to_string(),
         description_data: r
@@ -225,7 +224,7 @@ impl Resolver {
     };
     let result = match result {
       Ok(r) => Ok(ResolveResult::Resource(Resource {
-        path: r.path().to_path_buf().assert_utf8(),
+        path: r.path().to_path_buf(),
         query: r.query().unwrap_or_default().to_string(),
         fragment: r.fragment().unwrap_or_default().to_string(),
         description_data: r
@@ -363,10 +362,7 @@ fn to_rspack_resolver_options(
     .map(|s| match s {
       crate::Restriction::Path(s) => rspack_resolver::Restriction::Path(s.into()),
       crate::Restriction::Regex(r) => {
-        rspack_resolver::Restriction::Fn(Arc::new(move |path| match path.to_str() {
-          Some(path) => r.test(path),
-          None => false,
-        }))
+        rspack_resolver::Restriction::Fn(Arc::new(move |path| r.test(path.as_str())))
       }
     })
     .collect();
@@ -417,8 +413,7 @@ fn map_rspack_resolver_error(
         let Some(offset) = byte_line_column_to_offset(content, error.line, error.column) else {
           return rspack_error::error!(format!(
             "JSON parse error: {:?} in '{}'",
-            error,
-            error.path.display()
+            error, error.path
           ));
         };
 
@@ -445,7 +440,7 @@ fn map_rspack_resolver_error(
             offset,
             offset,
             "JSON parse error".to_string(),
-            format!("BOM character found in '{}'", error.path.display()),
+            format!("BOM character found in '{}'", error.path),
           );
         }
 
@@ -454,14 +449,10 @@ fn map_rspack_resolver_error(
           offset,
           offset,
           "JSON parse error".to_string(),
-          format!("{} in '{}'", error.message, error.path.display()),
+          format!("{} in '{}'", error.message, error.path),
         )
       } else {
-        rspack_error::error!(format!(
-          "JSON parse error: {:?} in '{}'",
-          error,
-          error.path.display()
-        ))
+        rspack_error::error!(format!("JSON parse error: {:?} in '{}'", error, error.path))
       }
     }
     _ => Error::error(error.to_string()),

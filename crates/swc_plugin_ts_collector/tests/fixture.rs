@@ -1,12 +1,8 @@
-use std::{
-  fs,
-  path::{Path, PathBuf},
-  rc::Rc,
-  sync::Arc,
-};
+use std::{fs, rc::Rc, sync::Arc};
 
 use glob::glob;
 use rspack_javascript_compiler::{JavaScriptCompiler, transform::SwcOptions};
+use rspack_paths::{AssertUtf8, Utf8Path as Path, Utf8PathBuf as PathBuf};
 use rspack_swc_plugin_ts_collector::{ExportedEnumCollector, TypeExportsCollector};
 use rustc_hash::{FxHashMap, FxHashSet};
 use swc_core::{
@@ -24,19 +20,20 @@ fn snapshot_name(root: &Path, input: &Path) -> String {
     .strip_prefix(root)
     .expect("input should under tests dir")
     .with_extension("")
-    .to_string_lossy()
+    .as_str()
     .replace(['/', '\\'], "__")
 }
 
 #[test]
 fn type_exports() {
   let tests_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR").to_string()).join("tests");
-  let cases = glob(&format!("{}/type-exports/**/*.ts", tests_dir.display()))
+  let cases = glob(&format!("{tests_dir}/type-exports/**/*.ts"))
     .expect("glob failed")
     .collect::<Result<Vec<_>, _>>()
     .expect("glob error");
   assert!(!cases.is_empty(), "no test cases found");
   for input in cases {
+    let input = input.assert_utf8();
     let snapshot_name = snapshot_name(&tests_dir, &input);
     let source = fs::read_to_string(&input).expect("failed to read input.ts");
     let compiler = JavaScriptCompiler::new();
@@ -47,7 +44,7 @@ fn type_exports() {
     let _ = compiler
       .transform(
         source,
-        Some(Arc::new(FileName::Real(input))),
+        Some(Arc::new(FileName::Real(input.into_std_path_buf()))),
         comments,
         options,
         None,
@@ -64,12 +61,13 @@ fn type_exports() {
 #[test]
 fn enums() {
   let tests_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR").to_string()).join("tests");
-  let cases = glob(&format!("{}/enums/**/*.ts", tests_dir.display()))
+  let cases = glob(&format!("{tests_dir}/enums/**/*.ts"))
     .expect("glob failed")
     .collect::<Result<Vec<_>, _>>()
     .expect("glob error");
   assert!(!cases.is_empty(), "no test cases found");
   for input in cases {
+    let input = input.assert_utf8();
     let snapshot_name = snapshot_name(&tests_dir, &input);
     let source = fs::read_to_string(&input).expect("failed to read input.ts");
     let compiler = JavaScriptCompiler::new();
@@ -80,7 +78,7 @@ fn enums() {
     let _ = compiler
       .transform(
         source,
-        Some(Arc::new(FileName::Real(input))),
+        Some(Arc::new(FileName::Real(input.into_std_path_buf()))),
         comments,
         options,
         None,

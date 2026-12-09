@@ -3,17 +3,11 @@
 // licensed; keep this provenance visible when syncing cases. Expected output
 // files are regenerated for Rspack semantics instead of copied from upstream.
 
-use std::{
-  borrow::Cow,
-  cell::RefCell,
-  env, fs,
-  path::{Path, PathBuf},
-  rc::Rc,
-  sync::Arc,
-};
+use std::{borrow::Cow, cell::RefCell, env, fs, rc::Rc, sync::Arc};
 
 use rspack_core::{RscMeta, RscModuleType};
 use rspack_javascript_compiler::{JavaScriptCompiler, transform::SwcOptions};
+use rspack_paths::{AssertUtf8, Utf8Path as Path, Utf8PathBuf as PathBuf};
 use swc_core::{
   base::config::{IsModule, SourceMapsConfig},
   common::{FileName, comments::SingleThreadedComments},
@@ -64,8 +58,8 @@ fn run_error_case(input: &Path) {
   test_fixture(
     syntax_for_input(input),
     &|tr| build_rsc_transform(input, tr.comments.clone(), &rsc_meta),
-    input,
-    &output,
+    input.as_std_path(),
+    output.as_std_path(),
     FixtureTestConfig {
       allow_error: true,
       module: Some(true),
@@ -83,7 +77,7 @@ fn run_fixture_case(input: &Path) {
     .join("output.meta.txt");
 
   if let Some(error) = error {
-    panic!("unexpected error for {}:\n{error}", input.display());
+    panic!("unexpected error for {input}:\n{error}");
   }
 
   compare_or_update(&output, &code);
@@ -91,8 +85,8 @@ fn run_fixture_case(input: &Path) {
 }
 
 fn transform_fixture(input: &Path) -> (String, Option<RscMeta>, Option<String>) {
-  let source = fs::read_to_string(input)
-    .unwrap_or_else(|error| panic!("failed to read {}: {error}", input.display()));
+  let source =
+    fs::read_to_string(input).unwrap_or_else(|error| panic!("failed to read {input}: {error}"));
   let compiler = JavaScriptCompiler::new();
   let comments = Rc::new(SingleThreadedComments::default());
   let rsc_meta = RefCell::new(None);
@@ -102,7 +96,7 @@ fn transform_fixture(input: &Path) -> (String, Option<RscMeta>, Option<String>) 
   options.config.is_module = Some(IsModule::Bool(true));
   options.config.source_maps = Some(SourceMapsConfig::Bool(false));
 
-  let source_filename = Arc::new(FileName::Real(input.to_path_buf()));
+  let source_filename = Arc::new(FileName::Real(input.as_std_path().to_path_buf()));
   let result = compiler.transform(
     source,
     Some(source_filename),
@@ -129,12 +123,8 @@ fn build_rsc_transform<'a>(
   rsc_meta: &'a RefCell<Option<RscMeta>>,
 ) -> impl Pass + 'a {
   let (resource_path, module_resource, pass_filename) = resource_for_input(input);
-  let is_react_server_layer = input
-    .iter()
-    .any(|segment| segment.to_str() == Some("server-graph"));
-  let is_development = input
-    .iter()
-    .any(|segment| segment.to_str() == Some("development"));
+  let is_react_server_layer = input.iter().any(|segment| segment == "server-graph");
+  let is_development = input.iter().any(|segment| segment == "development");
 
   rsc_transform(
     pass_filename,
@@ -153,10 +143,7 @@ fn build_rsc_transform<'a>(
 }
 
 fn resource_for_input(input: &Path) -> (String, String, Arc<FileName>) {
-  let resource = if input
-    .iter()
-    .any(|segment| segment.to_str() == Some("server-actions"))
-  {
+  let resource = if input.iter().any(|segment| segment == "server-actions") {
     "/app/item.js"
   } else {
     "/some-project/src/some-file.js"
@@ -165,12 +152,14 @@ fn resource_for_input(input: &Path) -> (String, String, Arc<FileName>) {
   (
     resource.to_string(),
     resource.to_string(),
-    Arc::new(FileName::Real(PathBuf::from(resource))),
+    Arc::new(FileName::Real(
+      Path::new(resource).as_std_path().to_path_buf(),
+    )),
   )
 }
 
 fn syntax_for_input(input: &Path) -> Syntax {
-  match input.extension().and_then(|extension| extension.to_str()) {
+  match input.extension() {
     Some("ts") => Syntax::Typescript(TsSyntax {
       tsx: false,
       ..Default::default()
@@ -188,10 +177,7 @@ fn syntax_for_input(input: &Path) -> Syntax {
 }
 
 fn expected_output_path(input: &Path) -> PathBuf {
-  let extension = input
-    .extension()
-    .and_then(|extension| extension.to_str())
-    .unwrap_or("js");
+  let extension = input.extension().unwrap_or("js");
   input
     .parent()
     .expect("input has parent")
@@ -203,21 +189,19 @@ fn compare_or_update(expected_path: &Path, actual: &str) {
 
   if should_update() {
     fs::write(expected_path, actual.as_bytes())
-      .unwrap_or_else(|error| panic!("failed to write {}: {error}", expected_path.display()));
+      .unwrap_or_else(|error| panic!("failed to write {expected_path}: {error}"));
     return;
   }
 
   let expected = fs::read_to_string(expected_path).unwrap_or_else(|error| {
     panic!(
-      "failed to read {}: {error}\nrun with {UPDATE_ENV}=1 to create expected output",
-      expected_path.display()
+      "failed to read {expected_path}: {error}\nrun with {UPDATE_ENV}=1 to create expected output",
     )
   });
   assert_eq!(
     normalize_newlines(&expected).as_ref(),
     actual.as_ref(),
-    "fixture output mismatch for {}",
-    expected_path.display()
+    "fixture output mismatch for {expected_path}",
   );
 }
 
@@ -292,12 +276,12 @@ fn collect_inputs(root: &Path) -> Vec<PathBuf> {
 }
 
 fn collect_inputs_in(path: &Path, inputs: &mut Vec<PathBuf>) {
-  let entries = fs::read_dir(path)
-    .unwrap_or_else(|error| panic!("failed to read fixture dir {}: {error}", path.display()));
+  let entries =
+    fs::read_dir(path).unwrap_or_else(|error| panic!("failed to read fixture dir {path}: {error}"));
 
   for entry in entries {
     let entry = entry.expect("fixture dir entry should be readable");
-    let path = entry.path();
+    let path = entry.path().assert_utf8();
     if path.is_dir() {
       collect_inputs_in(&path, inputs);
     } else if is_input_file(&path) {
@@ -308,7 +292,7 @@ fn collect_inputs_in(path: &Path, inputs: &mut Vec<PathBuf>) {
 
 fn is_input_file(path: &Path) -> bool {
   matches!(
-    path.file_name().and_then(|file_name| file_name.to_str()),
+    path.file_name(),
     Some("input.js" | "input.ts" | "input.tsx" | "page.js" | "route.js")
   )
 }

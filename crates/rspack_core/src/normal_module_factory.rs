@@ -7,9 +7,9 @@ use memchr::{memchr, memmem, memrchr};
 use rspack_error::{Result, error};
 use rspack_hook::define_hook;
 use rspack_loader_runner::{Loader, LoaderMetadata, LoaderMetadataList, Scheme, get_scheme};
+use rspack_paths::Utf8PathExt;
 use rspack_util::identifier::{split_resource, strip_zero_width_space_for_fragment};
 use smallvec::SmallVec;
-use sugar_path::SugarPath;
 
 use crate::{
   BoxLoader, BoxModule, CompilerOptions, Context, Dependency, DependencyCategory, DependencyType,
@@ -182,10 +182,9 @@ impl NormalModuleFactory {
                 .context
                 .as_path()
                 .join(resource)
-                .as_std_path()
                 .absolutize()
-                .to_string_lossy()
                 .into_owned()
+                .into_string()
             } else {
               resource.to_owned()
             }
@@ -230,37 +229,28 @@ impl NormalModuleFactory {
         no_pre_post_auto_loaders =
           matches!(first_char, Some(EXCLAMATION)) && matches!(second_char, Some(EXCLAMATION));
 
-        let mut raw_elements = {
-          let s = match request_without_match_resource.char_indices().nth({
-            if no_pre_auto_loaders || no_pre_post_auto_loaders {
-              2
-            } else if no_auto_loaders {
-              1
-            } else {
-              0
-            }
-          }) {
-            Some((pos, _)) => &request_without_match_resource[pos..],
-            None => request_without_match_resource,
-          };
-          split_element(s)
+        let request = match request_without_match_resource.char_indices().nth({
+          if no_pre_auto_loaders || no_pre_post_auto_loaders {
+            2
+          } else if no_auto_loaders {
+            1
+          } else {
+            0
+          }
+        }) {
+          Some((pos, _)) => &request_without_match_resource[pos..],
+          None => request_without_match_resource,
         };
-
-        unresolved_resource = raw_elements
-          .pop()
-          .ok_or_else(|| error!("Invalid request: {request_without_match_resource}"))?;
-
-        inline_loaders = raw_elements;
+        (inline_loaders, unresolved_resource) = split_loader_request(request);
         scheme = get_scheme(unresolved_resource);
       } else {
         unresolved_resource = request_without_match_resource;
       }
     }
 
-    let resource = unresolved_resource.to_owned();
     let resource_data = if !scheme.is_none() {
       // resource with scheme
-      let mut resource_data = UniqueArc::new(ResourceData::from(resource));
+      let mut resource_data = UniqueArc::new(ResourceData::from(unresolved_resource.to_owned()));
       plugin_driver
         .normal_module_factory_hooks
         .resolve_for_scheme
@@ -270,7 +260,7 @@ impl NormalModuleFactory {
     } else if !context_scheme.is_none()
       // resource within scheme
       && let Some(resource_data) = {
-        let mut resource_data = UniqueArc::new(ResourceData::from(resource.clone()));
+        let mut resource_data = UniqueArc::new(ResourceData::from(unresolved_resource.to_owned()));
         let handled = plugin_driver
           .normal_module_factory_hooks
           .resolve_in_scheme
@@ -283,8 +273,8 @@ impl NormalModuleFactory {
       resource_data
     } else {
       // resource without scheme and without path
-      if resource.is_empty() || resource.starts_with(QUESTION_MARK) {
-        UniqueArc::new(ResourceData::from(resource))
+      if unresolved_resource.is_empty() || unresolved_resource.starts_with(QUESTION_MARK) {
+        UniqueArc::new(ResourceData::from(unresolved_resource.to_owned()))
       } else {
         // resource without scheme and with path
         let resolve_args = ResolveArgs {
@@ -295,7 +285,7 @@ impl NormalModuleFactory {
           } else {
             data.context.clone()
           },
-          specifier: &resource,
+          specifier: unresolved_resource,
           dependency_type: &dependency_type,
           dependency_category: &dependency_category,
           span: dependency_range,
@@ -315,7 +305,7 @@ impl NormalModuleFactory {
         match resource_data {
           Ok(ResolveResult::Resource(resource)) => UniqueArc::new(resource.into()),
           Ok(ResolveResult::Ignored) => {
-            let ident = format!("{}/{}", data.context, resource);
+            let ident = format!("{}/{unresolved_resource}", data.context);
 
             let raw_module = if matches!(
               dependency_type,
@@ -474,9 +464,13 @@ module.exports = "data:,";
         )
       }
 
-      let mut resolved_normal_loaders = Vec::with_capacity(normal_len);
+      // With matchResource, inline loaders follow the normal loaders.
+      if match_resource_data.is_none() {
+        all_loaders.append(&mut resolved_inline_loaders);
+      }
+
       for l in normal_loaders.iter().flat_map(|loaders| loaders.iter()) {
-        resolved_normal_loaders.push(
+        all_loaders.push(
           resolve_each_with_metadata(
             plugin_driver,
             &self.options.context,
@@ -489,13 +483,7 @@ module.exports = "data:,";
         )
       }
 
-      if match_resource_data.is_some() {
-        all_loaders.extend(resolved_normal_loaders);
-        all_loaders.extend(resolved_inline_loaders);
-      } else {
-        all_loaders.extend(resolved_inline_loaders);
-        all_loaders.extend(resolved_normal_loaders);
-      }
+      all_loaders.extend(resolved_inline_loaders);
 
       for l in pre_loaders.iter().flat_map(|loaders| loaders.iter()) {
         all_loaders.push(
@@ -867,10 +855,10 @@ impl NormalModuleCreateData {
   }
 }
 
-fn split_element(mut input: &str) -> Vec<&str> {
-  let mut elements = Vec::new();
+fn split_loader_request(mut input: &str) -> (Vec<&str>, &str) {
+  let mut loaders = Vec::new();
   while let Some(end) = memchr(b'!', input.as_bytes()) {
-    elements.push(&input[..end]);
+    loaders.push(&input[..end]);
     // Consecutive separators form one split point.
     let rest = &input[end + 1..];
     let skip = rest
@@ -880,8 +868,7 @@ fn split_element(mut input: &str) -> Vec<&str> {
       .count();
     input = &rest[skip..];
   }
-  elements.push(input);
-  elements
+  (loaders, input)
 }
 
 fn match_resource(input: &str) -> Option<(&str, &str)> {
@@ -921,10 +908,11 @@ fn match_ext(input: &str) -> Option<(&str, &str)> {
 mod tests {
   use super::*;
   #[test]
-  fn test_split_element() {
-    assert_eq!(split_element("a!a"), vec!["a", "a"]);
-    assert_eq!(split_element("a!!a"), vec!["a", "a"]);
-    assert_eq!(split_element("!!a!!a!!"), vec!["", "a", "a", ""]);
+  fn test_split_loader_request() {
+    assert_eq!(split_loader_request("./index.js"), (vec![], "./index.js"));
+    assert_eq!(split_loader_request("a!b"), (vec!["a"], "b"));
+    assert_eq!(split_loader_request("a!!b"), (vec!["a"], "b"));
+    assert_eq!(split_loader_request("!!a!!a!!"), (vec!["", "a", "a"], ""));
   }
 
   #[test]

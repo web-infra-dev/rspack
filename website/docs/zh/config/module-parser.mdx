@@ -1241,53 +1241,85 @@ export default {
 };
 ```
 
-### ["css/auto"].resolveImport
+### ["css/auto"].import
 
-<ApiMeta addedVersion="1.7.2" />
-
-- **类型：** `boolean | ((context: { url: string, media: string | undefined, resourcePath: string, supports: string | undefined, layer: string | undefined }) => boolean)`
+- **类型：** `boolean`
 - **默认值：** `true`
 
-配置是否处理 `@import`。
-
-- `true`: 启用所有 `@import` 规则的处理（默认）。
-- `false`: 禁用所有 `@import` 规则的处理。
-- `function`: 仅处理满足条件的 `@import` 规则。
+控制 Rspack 是否处理 CSS 中的 `@import` 规则。设置 `import: false` 时，Rspack 会在生成的 CSS 中保留这些规则，跳过对所引用样式表的解析。
 
 ```js title="rspack.config.mjs"
 export default {
   module: {
     parser: {
       'css/auto': {
-        resolveImport: ({ url }) => {
-          return url.includes('style.css');
-        },
+        import: false,
       },
     },
   },
 };
 ```
 
-### ["css/auto"].import
+如果只想打包部分样式表，可以保持 `import` 开启，并通过 [`resolveImport`](#cssautoresolveimport) 选择要处理的引用。
 
-- **类型：** `boolean`
+### ["css/auto"].resolveImport
+
+<ApiMeta addedVersion="1.7.2" />
+
+- **类型：**
+
+```ts
+type CssParserResolveImport =
+  | boolean
+  | ((context: {
+      // 当前 @import 引用的地址，例如 "./theme.css"。
+      url: string;
+      // 写有这条 @import 规则的样式表的文件路径。
+      resourcePath: string;
+      // 限制这次导入生效范围的媒体查询，例如 "print"。
+      media: string | undefined;
+      // supports(...) 中的条件，例如 "display: grid"。
+      supports: string | undefined;
+      // @import 指定的 CSS 层叠层名称。layer(theme) 对应 "theme"，
+      // layer（匿名层）对应 ""，省略 layer 时为 undefined。
+      layer: string | undefined;
+    }) => boolean);
+```
+
 - **默认值：** `true`
 
-配置是否处理 CSS `@import` 规则。
+当 [`import`](#cssautoimport) 开启时，`resolveImport` 决定 Rspack 在构建时解析哪些样式表引用。
 
-- `true`: 解析并处理 `@import` 规则（默认）。
-- `false`: 在生成的 CSS 中保留 `@import` 规则，不进行解析。
+- `true`（默认）：解析所有引用。
+- `false`：在生成的 CSS 中保留所有 `@import` 规则。
+- 函数：Rspack 处理每条 `@import` 时都会调用此函数。返回 `true` 时，Rspack 会解析引用并打包对应的本地样式表。返回 `false` 时，生成的 CSS 会保留这条 `@import`，由浏览器加载引用的样式表。
+
+例如，设置 `import: false` 时，下面两条规则都会保留在生成的 CSS 中：
+
+```css title="index.css"
+@import './layers.css';
+@import './theme.css';
+```
+
+如果只想打包 `layers.css`，可以保持 `import` 开启，并按引用地址筛选：
 
 ```js title="rspack.config.mjs"
 export default {
   module: {
     parser: {
       'css/auto': {
-        import: true,
+        resolveImport: ({ url }) => url === './layers.css',
       },
     },
   },
 };
+```
+
+假设 `layers.css` 的内容是 `@layer reset, theme;`，生成的 CSS 会包含这条声明，并保留对 `theme.css` 的引用，交给浏览器加载：
+
+```css
+@layer reset, theme;
+@import './theme.css';
 ```
 
 ### ["css/auto"].animation
@@ -1331,7 +1363,8 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `true`
 
-启用或禁用对自定义标识符的重命名，例如本地 `@counter-style` 和 `@font-palette-values` 名称。
+启用或禁用对自定义标识符 [`<custom-ident>`](https://www.w3.org/TR/css-values-4/#custom-idents) 的重命名，例如 `@counter-style` 和 `view-transition-name`。
+[`animation`](#cssautoanimation)、[`container`](#cssautocontainer) 和 [`grid`](#cssautogrid) 由独立的选项控制。
 
 ```js title="rspack.config.mjs"
 export default {
@@ -1375,7 +1408,8 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `true`
 
-`dashedIdents` 控制 Rspack 是否重命名 CSS Module 中声明的自定义属性。
+`dashedIdents` 控制 Rspack 是否重命名 CSS Module 中声明的 [`<dashed-ident>`](https://www.w3.org/TR/css-values-4/#dashed-idents) 标识符，例如 CSS 自定义属性（`--*`）、`@property` 和 `@font-palette-values`。
+[`function`](#cssautofunction) 由独立的选项控制。
 
 以项目 `app` 为例，`button.module.css` 在开发模式下的编译结果如下。
 
@@ -1483,9 +1517,7 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `false`
 
-为 CSS Modules 启用严格 pure 模式。启用后，CSS Module 中的每个选择器都必须至少包含一个本地 class 或 id 选择器。
-
-对于 `css/auto`，该检查只会应用到被识别为 CSS Modules 的文件。
+启用 `pure` 后，CSS Module 中的每个选择器都必须包含至少一个局部类名或局部 ID。这有助于在构建时发现组件样式中误写的全局选择器。
 
 ```js title="rspack.config.mjs"
 export default {
@@ -1498,6 +1530,28 @@ export default {
   },
 };
 ```
+
+例如，在 `article.module.css` 中，单独写 `h1` 会触发 `Selector is not pure` 错误。单独使用 `:global(.title)` 也会触发同样的错误，因为这里的 `.title` 是全局类名。
+
+```diff title="article.module.css"
+  /* 如果只想为文章内的标题设置样式，可以写成 .article h1。 */
+- h1 {
++ .article h1 {
+    color: navy;
+  }
+```
+
+要跳过某条 CSS 规则的 `pure` 检查，请在该规则前添加 `/* cssmodules-pure-ignore */`。这条注释对整条规则生效，包括其中用逗号分隔的所有选择器。
+
+```css title="article.module.css"
+/* cssmodules-pure-ignore */
+h1,
+h2 {
+  color: navy;
+}
+```
+
+要跳过整个文件的 `pure` 检查，请在文件顶部添加 `/* cssmodules-pure-no-check */`。
 
 ### css
 

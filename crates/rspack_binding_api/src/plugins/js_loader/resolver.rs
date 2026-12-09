@@ -87,9 +87,7 @@ pub(crate) async fn resolve_loader(
     return Ok(get_builtin_test_loader(loader_request));
   }
 
-  let (result, dependencies) = resolver
-    .resolve_with_context(context.as_std_path(), loader_path)
-    .await;
+  let (result, dependencies) = resolver.resolve_with_context(context, loader_path).await;
   data
     .file_dependencies
     .extend(dependencies.file_dependencies);

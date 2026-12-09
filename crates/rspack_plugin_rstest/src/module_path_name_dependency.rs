@@ -72,7 +72,7 @@ impl DependencyTemplate for ModulePathNameDependencyTemplate {
           let init = NormalInitFragment::new(
             format!(
               "const __filename = {};\n",
-              json_stringify(&resource_path.as_std_path())
+              json_stringify(resource_path.as_str())
             ),
             InitFragmentStage::StageConstants,
             0,
@@ -91,7 +91,7 @@ impl DependencyTemplate for ModulePathNameDependencyTemplate {
         let init = NormalInitFragment::new(
           format!(
             "const __dirname = {};\n",
-            json_stringify(parent_path.as_std_path())
+            json_stringify(parent_path.as_str())
           ),
           InitFragmentStage::StageConstants,
           0,
