@@ -177,11 +177,10 @@ for (const operation of ['rebuildModule', 'addEntry']) {
         const rebuilt = await request(compilation, original);
         expect(rebuilt.error).toBeNull();
         expect(rebuilt.module).not.toBe(original);
-        expect(builtModules.has(original)).toBe(
-          compilation.modules.has(original),
-        );
+        expect(builtModules.has(original)).toBe(false);
         expect(builtModules.has(rebuilt.module)).toBe(true);
         expect(builtModules.size).toBe(1);
+        expect(builtModules.values().next().value).toBe(rebuilt.module);
 
         if (operation === 'addEntry') {
           await addEntry(compilation, 'extra');

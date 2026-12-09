@@ -1,11 +1,14 @@
 use napi::{
   Env, JsValue,
-  bindgen_prelude::{Array, FromNapiValue, Unknown},
+  bindgen_prelude::{Array, Unknown},
 };
 use rspack_core::CompilationId;
 
 use super::with_module_graph;
-use crate::module::{ModuleObject, ModuleObjectRef};
+use crate::{
+  module::{ModuleHandle, ModuleObject},
+  module_bridge,
+};
 
 /// Read-only operations on a compilation's built module collection.
 #[napi]
@@ -30,9 +33,8 @@ impl BuiltModules {
 
   #[napi(ts_args_type = "value: Module")]
   pub fn has(&self, env: &Env, value: Unknown<'_>) -> napi::Result<bool> {
-    // SAFETY: Convert the live value with the matching N-API environment,
-    // before borrowing the compilation's module graph.
-    let module = unsafe { ModuleObjectRef::from_napi_value(env.raw(), value.raw()) };
+    // SAFETY: The active N-API callback roots the argument while its handle is borrowed.
+    let module = unsafe { ModuleHandle::from_napi_ref(env.raw(), value.raw()) };
     with_module_graph(self.compilation_id, |compilation| {
       let Ok(module) = module else {
         return Ok(false);
@@ -47,8 +49,9 @@ impl BuiltModules {
 
       let affected = &compilation.build_module_graph_artifact.affected_modules;
       Ok(
-        affected.added().contains(&module.identifier)
-          || affected.updated().contains(&module.identifier),
+        (affected.added().contains(&module.identifier)
+          || affected.updated().contains(&module.identifier))
+          && module_bridge::is_current_handle(module),
       )
     })
   }
