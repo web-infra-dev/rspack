@@ -1,10 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-export default function loaderCacheObjectLoader() {
+export default function modeLoader() {
   const { counterFile } = this.getOptions();
   fs.mkdirSync(path.dirname(counterFile), { recursive: true });
-  fs.appendFileSync(counterFile, 'x');
-
-  return `export default ${JSON.stringify({ mode: this.mode })};`;
+  fs.appendFileSync(counterFile, 'mode\n');
+  return `export default ${JSON.stringify(this.mode)};`;
 }

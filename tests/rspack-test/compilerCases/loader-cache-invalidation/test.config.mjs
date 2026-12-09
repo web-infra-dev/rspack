@@ -100,14 +100,51 @@ export default {
       await build('production', 'third', 1);
       await build('production', 'third', 1, 'reopen');
 
+      // Empty cache object `{}` shares the same etag as `cache: true`.
+      await build('production', 'third', 1, 'loader-empty-object', {});
       await build('production', 'third', 0, 'loader-v1', { version: 'v1' });
       await build('production', 'fourth', 1, 'loader-v1-reopen', {
         version: 'v1',
       });
       await build('production', 'fourth', 0, 'loader-v2', { version: 'v2' });
+      await build('production', 'fourth', 0, 'loader-v1-again', {
+        version: 'v1',
+      });
 
       expect(fs.existsSync(path.join(directory, 'loader'))).toBe(true);
-      expect(closedCompilers).toHaveLength(12);
+      expect(closedCompilers).toHaveLength(14);
+
+      const invalidConfigs = [
+        [
+          'invalid',
+          'Expected a boolean or object at `ruleSet[1].rules[0].use[0].cache`.',
+        ],
+        [
+          null,
+          'Expected a boolean or object at `ruleSet[1].rules[0].use[0].cache`.',
+        ],
+        [
+          [],
+          'Expected a boolean or object at `ruleSet[1].rules[0].use[0].cache`.',
+        ],
+        [
+          { version: 123 },
+          'Expected a string at `ruleSet[1].rules[0].use[0].cache.version`.',
+        ],
+      ];
+      for (const [invalidCache, expectedMessage] of invalidConfigs) {
+        const compiler = createCompiler(
+          'development',
+          'first',
+          'invalid-cache',
+          invalidCache,
+        );
+        try {
+          await expect(runCompiler(compiler)).rejects.toThrow(expectedMessage);
+        } finally {
+          await closeCompiler(compiler);
+        }
+      }
     } finally {
       fs.rmSync(temp, { recursive: true, force: true });
     }
