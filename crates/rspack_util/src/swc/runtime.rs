@@ -1,9 +1,10 @@
 //! temp fork from https://github.com/swc-project/swc/blob/main/crates/swc_plugin_backend_wasmtime/src/lib.rs
 
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use anyhow::Context;
 use once_cell::sync::OnceCell;
+use smallvec::SmallVec;
 use swc_plugin_runner::runtime;
 
 /// Identifier for bytecode cache stored in local filesystem.
@@ -20,19 +21,31 @@ static I32_FUNC_TYPES: [[OnceCell<wasmtime::FuncType>; 2]; 9] =
 #[derive(Clone, Copy, Debug)]
 pub struct WasmtimeRuntime;
 
-struct WasmtimeCache(wasmtime::Module);
+#[derive(Clone)]
+struct WasmtimeCache(Arc<WasmtimeModule>);
+
+struct WasmtimeModule {
+  module: wasmtime::Module,
+  prepared: OnceCell<PreparedInstance>,
+}
+
+struct PreparedInstance {
+  imports: Vec<(String, (u8, u8))>,
+  instance: wasmtime::InstancePre<WasmtimeTable>,
+}
 
 struct WasmtimeTable {
   memory: Option<wasmtime::Memory>,
   alloc_func: Option<wasmtime::TypedFunc<u32, u32>>,
   free_func: Option<wasmtime::TypedFunc<(u32, u32), u32>>,
 
+  imports: Arc<Vec<(String, runtime::Func)>>,
   wasi: wasi_common::WasiCtx,
 }
 
 struct WasmtimeInstance {
-  instance: wasmtime::Instance,
   store: wasmtime::Store<WasmtimeTable>,
+  cache: WasmtimeCache,
 
   memory: wasmtime::Memory,
   alloc_func: wasmtime::TypedFunc<u32, u32>,
@@ -79,6 +92,71 @@ fn swc_host_func_type(
   create()
 }
 
+impl WasmtimeCache {
+  fn new(module: wasmtime::Module) -> Self {
+    Self(Arc::new(WasmtimeModule {
+      module,
+      prepared: OnceCell::new(),
+    }))
+  }
+
+  fn instantiate(
+    &self,
+    store: &mut wasmtime::Store<WasmtimeTable>,
+  ) -> anyhow::Result<wasmtime::Instance> {
+    let imports = store.data().imports.as_slice();
+    let prepared = self.0.prepared.get_or_try_init(|| -> anyhow::Result<_> {
+      Ok(PreparedInstance {
+        instance: prepare_instance(&self.0.module, imports)?,
+        imports: imports
+          .iter()
+          .map(|(name, func)| (name.clone(), func.sign))
+          .collect(),
+      })
+    })?;
+
+    // Dispatch uses the current store's import indices, so the layout must match.
+    let same_layout = prepared
+      .imports
+      .iter()
+      .map(|(name, sign)| (name.as_str(), *sign))
+      .eq(
+        imports
+          .iter()
+          .map(|(name, func)| (name.as_str(), func.sign)),
+      );
+    if same_layout {
+      prepared.instance.instantiate(store)
+    } else {
+      prepare_instance(&self.0.module, imports)?.instantiate(store)
+    }
+  }
+}
+
+fn prepare_instance(
+  module: &wasmtime::Module,
+  imports: &[(String, runtime::Func)],
+) -> anyhow::Result<wasmtime::InstancePre<WasmtimeTable>> {
+  let engine = module.engine();
+  // The WASI definitions obtain their context from the current store.
+  let mut linker = WASI_LINKER
+    .get_or_try_init(|| -> anyhow::Result<_> {
+      let mut linker = wasmtime::Linker::new(engine);
+      wasi_common::sync::add_to_linker(&mut linker, |t: &mut WasmtimeTable| &mut t.wasi)?;
+      Ok(linker)
+    })?
+    .clone();
+  for (index, (name, func)) in imports.iter().enumerate() {
+    let ty = swc_host_func_type(engine, func.sign);
+    linker.func_new("env", name, ty, move |caller, input, output| {
+      // Keep the callbacks alive while the call borrows the store mutably.
+      let imports = Arc::clone(&caller.data().imports);
+      wasmtime_func_call(caller, input, output, &imports[index].1)
+    })?;
+  }
+  linker.instantiate_pre(module)
+}
+
 impl runtime::Runtime for WasmtimeRuntime {
   fn identifier(&self) -> &'static str {
     MODULE_SERIALIZATION_IDENTIFIER
@@ -86,14 +164,13 @@ impl runtime::Runtime for WasmtimeRuntime {
 
   fn prepare_module(&self, bytes: &[u8]) -> anyhow::Result<runtime::ModuleCache> {
     let engine = ENGINE.get_or_try_init(init_engine)?;
-    let cache = WasmtimeCache(wasmtime::Module::new(engine, bytes)?);
+    let cache = WasmtimeCache::new(wasmtime::Module::new(engine, bytes)?);
     Ok(runtime::ModuleCache(Box::new(cache)))
   }
 
   fn clone_cache(&self, cache: &runtime::ModuleCache) -> Option<runtime::ModuleCache> {
-    let WasmtimeCache(module) = cache.0.downcast_ref().unwrap();
-    let cache = WasmtimeCache(module.clone());
-    Some(runtime::ModuleCache(Box::new(cache)))
+    let cache = cache.0.downcast_ref::<WasmtimeCache>().unwrap();
+    Some(runtime::ModuleCache(Box::new(cache.clone())))
   }
 
   #[allow(clippy::disallowed_types)]
@@ -101,7 +178,7 @@ impl runtime::Runtime for WasmtimeRuntime {
     let module = std::fs::read(path).ok()?;
     let engine = ENGINE.get_or_try_init(init_engine).ok()?;
     let cache = unsafe { wasmtime::Module::deserialize(engine, module).ok()? };
-    let cache = WasmtimeCache(cache);
+    let cache = WasmtimeCache::new(cache);
     Some(runtime::ModuleCache(Box::new(cache)))
   }
 
@@ -109,8 +186,8 @@ impl runtime::Runtime for WasmtimeRuntime {
   fn store_cache(&self, path: &Path, cache: &runtime::ModuleCache) -> anyhow::Result<()> {
     use std::io::{ErrorKind, Write};
 
-    let WasmtimeCache(module) = cache.0.downcast_ref().unwrap();
-    let data = module.serialize()?;
+    let cache = cache.0.downcast_ref::<WasmtimeCache>().unwrap();
+    let data = cache.0.module.serialize()?;
 
     // atomic write
     //
@@ -144,12 +221,9 @@ impl runtime::Runtime for WasmtimeRuntime {
   ) -> anyhow::Result<Box<dyn runtime::Instance>> {
     let engine = ENGINE.get_or_try_init(init_engine)?;
 
-    let module = match module {
-      runtime::Module::Cache(cache) => {
-        let cache = cache.0.downcast::<WasmtimeCache>().unwrap();
-        cache.0
-      }
-      runtime::Module::Bytes(buf) => wasmtime::Module::new(engine, buf)?,
+    let cache = match module {
+      runtime::Module::Cache(cache) => *cache.0.downcast::<WasmtimeCache>().unwrap(),
+      runtime::Module::Bytes(buf) => WasmtimeCache::new(wasmtime::Module::new(engine, buf)?),
     };
 
     let current_dir = std::env::current_dir()?;
@@ -167,25 +241,12 @@ impl runtime::Runtime for WasmtimeRuntime {
       alloc_func: None,
       free_func: None,
 
+      imports: Arc::new(imports),
       wasi,
     };
-    // The WASI definitions obtain their context from the current store.
-    let mut linker = WASI_LINKER
-      .get_or_try_init(|| -> anyhow::Result<_> {
-        let mut linker = wasmtime::Linker::new(engine);
-        wasi_common::sync::add_to_linker(&mut linker, |t: &mut WasmtimeTable| &mut t.wasi)?;
-        Ok(linker)
-      })?
-      .clone();
-    for (name, func) in imports {
-      let ty = swc_host_func_type(engine, func.sign);
-      linker.func_new("env", &name, ty, move |caller, input, output| {
-        wasmtime_func_call(caller, input, output, &func)
-      })?;
-    }
 
     let mut store = wasmtime::Store::new(engine, table);
-    let instance = linker.instantiate(&mut store, &module)?;
+    let instance = cache.instantiate(&mut store)?;
 
     let memory = instance
       .get_memory(&mut store, "memory")
@@ -207,7 +268,7 @@ impl runtime::Runtime for WasmtimeRuntime {
 
     Ok(Box::new(WasmtimeInstance {
       store,
-      instance,
+      cache,
       memory,
       alloc_func,
       free_func,
@@ -245,9 +306,7 @@ impl runtime::Instance for WasmtimeInstance {
   }
 
   fn cache(&self) -> Option<runtime::ModuleCache> {
-    let module = self.instance.module(&self.store);
-    let cache = WasmtimeCache(module.clone());
-    Some(runtime::ModuleCache(Box::new(cache)))
+    Some(runtime::ModuleCache(Box::new(self.cache.clone())))
   }
 }
 
@@ -317,13 +376,13 @@ fn wasmtime_func_call(
       wasmtime::Val::I32(v) => Ok(*v),
       _ => Err(anyhow::format_err!("not support argument type")),
     })
-    .collect::<anyhow::Result<Vec<i32>>>()?;
-  let mut output2 = vec![0; output.len()];
+    .collect::<anyhow::Result<SmallVec<[i32; 8]>>>()?;
+  let mut output_values = SmallVec::<[i32; 1]>::from_elem(0, output.len());
 
-  (func.func)(&mut caller, &input, &mut output2);
+  (func.func)(&mut caller, &input, &mut output_values);
 
   for i in 0..output.len() {
-    output[i] = wasmtime::Val::I32(output2[i]);
+    output[i] = wasmtime::Val::I32(output_values[i]);
   }
 
   Ok(())
