@@ -592,16 +592,10 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
   }
 
   get builtModules(): ReadonlySet<Module> {
-    if (this.#builtModules) {
-      return this.#builtModules;
+    if (!this.#builtModules) {
+      this.#builtModules = createModules(this.#inner.builtModules);
     }
-
-    const [modules, cacheable] = this.#inner.builtModules;
-    const builtModules = createModules(modules);
-    if (cacheable) {
-      this.#builtModules = builtModules;
-    }
-    return builtModules;
+    return this.#builtModules;
   }
 
   get chunks(): ReadonlySet<Chunk> {

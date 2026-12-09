@@ -231,7 +231,7 @@ export declare class JsCompilation {
   getAssetSource(name: string): JsSource | null
   getAssetNativeSource(name: string): JsNativeSource | null
   get modules(): Modules
-  get builtModules(): [Modules, boolean]
+  get builtModules(): Modules
   getOptimizationBailout(): Array<JsStatsOptimizationBailout>
   get chunks(): Chunks
   getNamedChunkKeys(): Array<string>
