@@ -1,22 +1,32 @@
 use std::{
   borrow::Cow,
   collections::HashMap,
+  io::Read,
   sync::{Arc, LazyLock, OnceLock, Weak},
 };
 
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use rspack_cacheable::{cacheable, cacheable_dyn, with::Skip};
 use rspack_core::{
   BoxLoader, CompilerId, Context, Loader, LoaderContext, Mode, ModuleFactoryCreateData,
-  ModuleRuleUseLoader, ResolveResult, Resolver, RunnerContext, rspack_sources::SourceMap,
+  ModuleRuleUseLoader, ResolveDependencies, ResolveResult, Resolver, RunnerContext,
+  rspack_sources::SourceMap,
 };
 use rspack_error::{Error, Result, error};
 use rspack_hash::RspackHasher;
 use rspack_native_loader_sdk::{Bytes, Input};
 use rspack_paths::{InternedPath, Utf8PathBuf};
 use rspack_util::identifier::split_at_query_mark;
+use sha2::{Digest, Sha256};
 
 use super::host::{Image, Instance};
+
+// Resolution is scoped to this compilation's loader resolver. Record its dependencies
+// for every importing module, including when it reuses an earlier resolution.
+struct ResolvedImage {
+  path: InternedPath,
+  dependencies: ResolveDependencies,
+}
 
 struct Loaded {
   fingerprint: String,
@@ -32,6 +42,7 @@ static REGISTRIES: LazyLock<Mutex<HashMap<CompilerId, Weak<Registry>>>> =
 #[derive(Default)]
 pub(super) struct Registry {
   compiler: OnceLock<CompilerId>,
+  resolutions: RwLock<HashMap<Context, HashMap<String, ResolvedImage>>>,
   libraries: Mutex<HashMap<InternedPath, Loaded>>,
 }
 impl std::fmt::Debug for Registry {
@@ -40,22 +51,34 @@ impl std::fmt::Debug for Registry {
   }
 }
 
-fn read_image(path: &InternedPath) -> Result<(Vec<u8>, String)> {
-  let bytes = std::fs::read(path.as_std_path())
-    .map_err(|e| error!("Cannot read native loader {path}: {e}"))?;
-  let fingerprint = blake3::hash(&bytes).to_hex().to_string();
-  Ok((bytes, fingerprint))
+fn file_fingerprint(path: &InternedPath) -> std::io::Result<String> {
+  let mut file = std::fs::File::open(path.as_std_path())?;
+  let mut hasher = Sha256::new();
+  let mut buffer = [0u8; 32 * 1024];
+  loop {
+    let len = match file.read(&mut buffer) {
+      Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+      result => result?,
+    };
+    if len == 0 {
+      return Ok(hex::encode(hasher.finalize()));
+    }
+    hasher.update(&buffer[..len]);
+  }
 }
 
 impl Registry {
   pub(super) fn start_compilation(self: &Arc<Self>, id: CompilerId) -> Result<()> {
+    self.resolutions.write().clear();
     self.compiler.get_or_init(|| {
       REGISTRIES.lock().insert(id, Arc::downgrade(self));
       id
     });
     // Even a fully cached rebuild must notice that its executable has changed.
     for (path, loaded) in self.libraries.lock().iter() {
-      if read_image(path)?.1 != loaded.fingerprint {
+      let fingerprint =
+        file_fingerprint(path).map_err(|e| error!("Cannot read native loader {path}: {e}"))?;
+      if fingerprint != loaded.fingerprint {
         return Err(error!(
           "Native loader {path} changed on disk. Restart the compiler to load the new binary."
         ));
@@ -70,7 +93,9 @@ impl Registry {
     let loaded = match libraries.entry(path.clone()) {
       Entry::Occupied(entry) => entry.into_mut(),
       Entry::Vacant(entry) => {
-        let (bytes, fingerprint) = read_image(path)?;
+        let bytes = std::fs::read(path.as_std_path())
+          .map_err(|e| error!("Cannot read native loader {path}: {e}"))?;
+        let fingerprint = hex::encode(Sha256::digest(&bytes));
         let image = Image::load(path.as_path(), &bytes, &fingerprint)?;
         entry.insert(Loaded {
           fingerprint,
@@ -91,6 +116,58 @@ impl Registry {
     ))
   }
 
+  async fn resolve_path(
+    &self,
+    context: &Context,
+    resolver: &Resolver,
+    name: &str,
+    data: &mut ModuleFactoryCreateData,
+  ) -> Result<InternedPath> {
+    let record = |data: &mut ModuleFactoryCreateData, dependencies: &ResolveDependencies| {
+      data
+        .file_dependencies
+        .extend(dependencies.file_dependencies.iter().cloned());
+      data
+        .missing_dependencies
+        .extend(dependencies.missing_dependencies.iter().cloned());
+    };
+    if let Some(resolved) = self
+      .resolutions
+      .read()
+      .get(context)
+      .and_then(|requests| requests.get(name))
+    {
+      record(data, &resolved.dependencies);
+      return Ok(resolved.path.clone());
+    }
+
+    let (result, dependencies) = resolver.resolve_with_context(context.as_path(), name).await;
+    record(data, &dependencies);
+    let ResolveResult::Resource(resource) =
+      result.map_err(|e| error!("Cannot resolve native loader {name}: {e:?}"))?
+    else {
+      return Err(error!("Native loader {name} resolved to an ignored module"));
+    };
+    let canonical =
+      std::fs::canonicalize(resource.path.as_std_path()).map_err(Error::from_error)?;
+    let path = Utf8PathBuf::from_path_buf(canonical)
+      .map_err(|_| error!("Native loader path must be UTF-8"))?;
+    let path = InternedPath::from(path);
+    self
+      .resolutions
+      .write()
+      .entry(context.clone())
+      .or_default()
+      .insert(
+        name.to_owned(),
+        ResolvedImage {
+          path: path.clone(),
+          dependencies,
+        },
+      );
+    Ok(path)
+  }
+
   pub(super) async fn resolve(
     &self,
     context: &Context,
@@ -100,19 +177,7 @@ impl Registry {
     data: &mut ModuleFactoryCreateData,
   ) -> Result<BoxLoader> {
     let (name, query) = split_at_query_mark(request);
-    let (result, deps) = resolver.resolve_with_context(context.as_path(), name).await;
-    data.file_dependencies.extend(deps.file_dependencies);
-    data.missing_dependencies.extend(deps.missing_dependencies);
-    let ResolveResult::Resource(resource) =
-      result.map_err(|e| error!("Cannot resolve native loader {name}: {e:?}"))?
-    else {
-      return Err(error!("Native loader {name} resolved to an ignored module"));
-    };
-    let canonical =
-      std::fs::canonicalize(resource.path.as_std_path()).map_err(Error::from_error)?;
-    let canonical = Utf8PathBuf::from_path_buf(canonical)
-      .map_err(|_| error!("Native loader path must be UTF-8"))?;
-    let path = InternedPath::from(canonical);
+    let path = self.resolve_path(context, resolver, name, data).await?;
     data.file_dependencies.insert(path.clone());
     let options = rule.options.as_deref().unwrap_or("{}");
     let (fingerprint, instance) = self.get(&path, options)?;

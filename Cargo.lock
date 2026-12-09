@@ -4495,8 +4495,8 @@ name = "rspack_loader_native"
 version = "0.103.7"
 dependencies = [
  "async-trait",
- "blake3",
  "dirs",
+ "hex",
  "libloading",
  "once_cell",
  "parking_lot",
@@ -4508,6 +4508,7 @@ dependencies = [
  "rspack_native_loader_sdk",
  "rspack_paths",
  "rspack_util",
+ "sha2",
  "tempfile",
 ]
 

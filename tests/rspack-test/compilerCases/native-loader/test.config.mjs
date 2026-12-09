@@ -212,6 +212,22 @@ export default [
         '-o',
         replacement,
       ]);
+      // Resolve the same inline request from two issuers in one compilation.
+      copyFileSync(replacement, bad);
+      const inline = '!!native:./' + basename(lib) + '!./index.tsx';
+      writeFileSync(
+        join(other, 'entry.js'),
+        `export { n } from ${JSON.stringify(inline)};`,
+      );
+      writeFileSync(
+        join(dir, 'contexts.js'),
+        `export { n as first } from ${JSON.stringify(inline)};
+         export { n as second } from './other/entry.js';`,
+      );
+      await compile({ ...base(dir, []), entry: './contexts.js' });
+      const { first, second } = output(dir);
+      assert.deepEqual([first, second], [42, 77]);
+
       let watching;
       try {
         const rebuild = new Promise((resolve, reject) => {

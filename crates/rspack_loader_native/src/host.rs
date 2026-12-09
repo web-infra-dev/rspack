@@ -1,7 +1,7 @@
 //! The dynamic library is trusted native code. Raw pointers are confined to this boundary.
 use std::{
   ffi::c_void,
-  io::{ErrorKind, Write},
+  io::{self, ErrorKind, Read, Write},
   ptr::NonNull,
   sync::Arc,
 };
@@ -68,6 +68,22 @@ pub(super) struct Image {
   _library: Library,
 }
 
+// Verify the complete cached image without allocating another library-sized buffer.
+fn matches_snapshot(path: &Utf8Path, bytes: &[u8]) -> io::Result<bool> {
+  let mut file = std::fs::File::open(path)?;
+  if file.metadata()?.len() != bytes.len() as u64 {
+    return Ok(false);
+  }
+  let mut buffer = [0u8; 32 * 1024];
+  for expected in bytes.chunks(buffer.len()) {
+    file.read_exact(&mut buffer[..expected.len()])?;
+    if &buffer[..expected.len()] != expected {
+      return Ok(false);
+    }
+  }
+  Ok(file.read(&mut buffer[..1])? == 0)
+}
+
 fn snapshot(bytes: &[u8], fingerprint: &str) -> Result<Utf8PathBuf> {
   let cache_dir =
     dirs::cache_dir().ok_or_else(|| error!("Cannot locate user cache for native loader images"))?;
@@ -79,9 +95,9 @@ fn snapshot(bytes: &[u8], fingerprint: &str) -> Result<Utf8PathBuf> {
   let path = dir
     .join(fingerprint)
     .with_extension(std::env::consts::DLL_EXTENSION);
-  match std::fs::read(&path) {
-    Ok(stored) if stored == bytes => return Ok(path),
-    Ok(_) => {
+  match matches_snapshot(&path, bytes) {
+    Ok(true) => return Ok(path),
+    Ok(false) => {
       return Err(error!(
         "Corrupt native loader image at {}. Remove this file and retry.",
         path
@@ -97,7 +113,7 @@ fn snapshot(bytes: &[u8], fingerprint: &str) -> Result<Utf8PathBuf> {
   match temp.persist_noclobber(&path) {
     Ok(_) => Ok(path),
     Err(error) if error.error.kind() == ErrorKind::AlreadyExists => {
-      if std::fs::read(&path).map_err(Error::from_error)? == bytes {
+      if matches_snapshot(&path, bytes).map_err(Error::from_error)? {
         Ok(path)
       } else {
         Err(error!("Conflicting native loader image at {}", path))
