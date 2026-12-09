@@ -16,7 +16,7 @@ import {
   JsLoaderState,
 } from '@rspack/binding';
 
-import { flushDirtyBuildInfo } from '../BuildInfo';
+import { commitBuildInfoToRust } from '../BuildInfo';
 import type { Compilation } from '../Compilation';
 import type { Compiler } from '../Compiler';
 import {
@@ -317,7 +317,7 @@ export async function runLoaders(
           .find((loader) => Boolean(loader.parallel));
   if (compiler.options?.cache || nextParallelLoader) {
     try {
-      flushDirtyBuildInfo(inputs._module, (buildInfo) => {
+      commitBuildInfoToRust(inputs._module, (buildInfo) => {
         if (!effects.error && nextParallelLoader) {
           assertCloneableBuildInfo(
             buildInfo as unknown as Record<string, unknown>,

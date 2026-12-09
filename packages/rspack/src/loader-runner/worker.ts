@@ -18,7 +18,7 @@ import {
   subscribeJsTasks,
 } from '@rspack/binding';
 import { RawSource } from 'webpack-sources';
-import { flushDirtyBuildInfo } from '../BuildInfo';
+import { commitBuildInfoToRust } from '../BuildInfo';
 import type { Compiler } from '../Compiler';
 import { getRawResolve } from '../config/adapterResolve';
 import type { Diagnostic, LoaderContext } from '../config/adapterRuleUse';
@@ -638,7 +638,7 @@ async function executeWorkerLoaders(
       writeAdditionalData: writeWorkerAdditionalData,
     });
 
-    flushDirtyBuildInfo(_module);
+    commitBuildInfoToRust(_module);
 
     if (pendingAsync.length > 0) {
       const settled = await Promise.allSettled(pendingAsync);

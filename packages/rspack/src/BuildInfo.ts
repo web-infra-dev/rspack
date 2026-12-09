@@ -117,45 +117,15 @@ const knownBuildInfoFields: Set<string> = new Set([
   'buildDependencies',
 ]);
 
-const dirtyBuildInfoModules = new WeakSet<binding.Module>();
-
-export const markBuildInfoDirty = (module: binding.Module): void => {
-  dirtyBuildInfoModules.add(module);
-};
-
-export const isBuildInfoDirty = (module: binding.Module): boolean => {
-  return dirtyBuildInfoModules.has(module);
-};
-
-export const clearBuildInfoDirty = (module: binding.Module): void => {
-  dirtyBuildInfoModules.delete(module);
-};
-
-export const flushDirtyBuildInfo = (
+export const commitBuildInfoToRust = (
   module: binding.Module,
   onBeforeCommit?: (buildInfo: binding.BuildInfo) => void,
 ): void => {
-  if (!isBuildInfoDirty(module)) {
-    return;
-  }
   const buildInfo = Reflect.get(module, MODULE_BUILD_INFO_SYMBOL) as
     binding.BuildInfo | undefined;
-  clearBuildInfoDirty(module);
   if (buildInfo) {
     onBeforeCommit?.(buildInfo);
-    commitCustomFieldsToRust(buildInfo, true);
-  }
-};
-
-export const commitCustomFieldsToRust = (
-  buildInfo: binding.BuildInfo,
-  force = false,
-) => {
-  // Sync custom buildInfo fields to the Rust side for later persistent caching by Rust.
-  if (
-    force ||
-    Object.keys(buildInfo).some((key) => !knownBuildInfoFields.has(key))
-  ) {
+    // Sync custom buildInfo fields to the Rust side for persistent caching and worker handoff.
     buildInfo[COMMIT_CUSTOM_FIELDS_SYMBOL]();
   }
 };

@@ -1,5 +1,5 @@
 import binding from '@rspack/binding';
-import { flushDirtyBuildInfo } from '../BuildInfo';
+import { commitBuildInfoToRust } from '../BuildInfo';
 import { tryRunOrWebpackError } from '../lib/HookWebpackError';
 import { hasParallelLoaders } from '../loader-runner/service';
 import type { Module } from '../Module';
@@ -181,7 +181,7 @@ export const createCompilationHooksRegisters: CreatePartialRegisters<
           const result = queried.call(module);
           const compiler = getCompiler();
           if (compiler.options?.cache || hasParallelLoaders(compiler)) {
-            flushDirtyBuildInfo(module);
+            commitBuildInfoToRust(module);
           }
           return result;
         };

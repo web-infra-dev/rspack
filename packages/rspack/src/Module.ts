@@ -1,6 +1,5 @@
 import binding from '@rspack/binding';
 import type { Source } from 'webpack-sources';
-import { markBuildInfoDirty } from './BuildInfo';
 import type { ResourceData } from './Resolver';
 import { SourceAdapter } from './util/source';
 // patch buildInfo
@@ -244,13 +243,10 @@ export const Module: {
       enumerable: true,
       configurable: true,
       get(this: Module): binding.BuildInfo {
-        const info = binding.moduleGetBuildInfo(this);
-        markBuildInfoDirty(this);
-        return info;
+        return binding.moduleGetBuildInfo(this);
       },
       set(this: Module, value: binding.BuildInfo) {
         binding.moduleSetBuildInfo(this, value);
-        markBuildInfoDirty(this);
       },
     },
   };

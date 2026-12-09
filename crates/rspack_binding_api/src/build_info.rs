@@ -1,18 +1,23 @@
 use std::{
   cell::RefCell,
   rc::{Rc, Weak},
-  sync::LazyLock,
+  sync::{
+    LazyLock, Mutex,
+    atomic::{AtomicUsize, Ordering},
+  },
 };
 
 use napi::{
   Env, JsString, JsValue, Property, PropertyAttributes, Unknown,
   bindgen_prelude::{
-    Array, FromNapiMutRef, FromNapiValue, JsObjectValue, Object, ToNapiValue, ValidateNapiValue,
+    Array, FromNapiMutRef, FromNapiRef, FromNapiValue, JsObjectValue, Object, ToNapiValue,
+    ValidateNapiValue,
   },
 };
+use rspack_collections::IdentifierSet;
 use rspack_core::{CompilationAssets, CompilerId, FreezeLock, ModuleIdentifier, WeakBindingCell};
 use rspack_napi::unknown_to_json_value;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{module::ModuleHandle, shared_properties::define_shared_properties, symbols};
 
@@ -50,6 +55,102 @@ impl Assets {
         .map(|s| env.create_string(s))
         .collect::<napi::Result<Vec<JsString>>>()
     })
+  }
+}
+
+static WORKER_MODIFIED_BUILD_INFO: LazyLock<Mutex<FxHashMap<CompilerId, IdentifierSet>>> =
+  LazyLock::new(Default::default);
+static WORKER_MODIFIED_BUILD_INFO_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+fn has_worker_modified_build_info() -> bool {
+  WORKER_MODIFIED_BUILD_INFO_COUNT.load(Ordering::Acquire) != 0
+}
+
+fn mark_worker_modified_build_info(compiler_id: CompilerId, identifier: ModuleIdentifier) {
+  let mut guard = WORKER_MODIFIED_BUILD_INFO
+    .lock()
+    .expect("should lock WORKER_MODIFIED_BUILD_INFO");
+  if guard.entry(compiler_id).or_default().insert(identifier) {
+    WORKER_MODIFIED_BUILD_INFO_COUNT.fetch_add(1, Ordering::Release);
+  }
+}
+
+pub(crate) fn is_worker_modified_build_info(
+  compiler_id: CompilerId,
+  identifier: &ModuleIdentifier,
+) -> bool {
+  if !has_worker_modified_build_info() {
+    return false;
+  }
+  let guard = WORKER_MODIFIED_BUILD_INFO
+    .lock()
+    .expect("should lock WORKER_MODIFIED_BUILD_INFO");
+  guard
+    .get(&compiler_id)
+    .is_some_and(|modules| modules.contains(identifier))
+}
+
+pub(crate) fn take_worker_modified_build_info(
+  compiler_id: CompilerId,
+  identifier: &ModuleIdentifier,
+) -> bool {
+  if !has_worker_modified_build_info() {
+    return false;
+  }
+  let mut guard = WORKER_MODIFIED_BUILD_INFO
+    .lock()
+    .expect("should lock WORKER_MODIFIED_BUILD_INFO");
+  let removed = if let Some(modules) = guard.get_mut(&compiler_id) {
+    let removed = modules.remove(identifier);
+    if modules.is_empty() {
+      guard.remove(&compiler_id);
+    }
+    removed
+  } else {
+    false
+  };
+  if removed {
+    WORKER_MODIFIED_BUILD_INFO_COUNT.fetch_sub(1, Ordering::AcqRel);
+  }
+  removed
+}
+
+pub(crate) fn cleanup_worker_modified_build_info_by_compiler(compiler_id: &CompilerId) {
+  if !has_worker_modified_build_info() {
+    return;
+  }
+  let mut guard = WORKER_MODIFIED_BUILD_INFO
+    .lock()
+    .expect("should lock WORKER_MODIFIED_BUILD_INFO");
+  if let Some(modules) = guard.remove(compiler_id) {
+    WORKER_MODIFIED_BUILD_INFO_COUNT.fetch_sub(modules.len(), Ordering::AcqRel);
+  }
+}
+
+pub(crate) fn cleanup_worker_modified_build_info_by_modules(
+  compiler_id: &CompilerId,
+  identifiers: &[ModuleIdentifier],
+) {
+  if !has_worker_modified_build_info() || identifiers.is_empty() {
+    return;
+  }
+  let mut guard = WORKER_MODIFIED_BUILD_INFO
+    .lock()
+    .expect("should lock WORKER_MODIFIED_BUILD_INFO");
+  let Some(modules) = guard.get_mut(compiler_id) else {
+    return;
+  };
+  let mut removed = 0;
+  for identifier in identifiers {
+    if modules.remove(identifier) {
+      removed += 1;
+    }
+  }
+  if modules.is_empty() {
+    guard.remove(compiler_id);
+  }
+  if removed > 0 {
+    WORKER_MODIFIED_BUILD_INFO_COUNT.fetch_sub(removed, Ordering::AcqRel);
   }
 }
 
@@ -277,7 +378,7 @@ fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) ->
 
 fn push_extras_properties(
   raw_env: napi::sys::napi_env,
-  module: &Rc<ModuleHandle>,
+  module: &ModuleHandle,
   properties: &mut Vec<Property>,
 ) -> napi::Result<()> {
   module.with_local_ref(|module| {
@@ -303,7 +404,7 @@ fn push_extras_properties(
 pub(crate) fn sync_extras_to_jsobject(
   env: &Env,
   object: &mut Object<'_>,
-  module: &Rc<ModuleHandle>,
+  module: &ModuleHandle,
 ) -> napi::Result<()> {
   let names = Array::from_unknown(object.get_property_names()?.to_unknown())?;
   for index in 0..names.len() {
@@ -355,6 +456,14 @@ impl ToNapiValue for BuildInfo<'_> {
               let object = ctx.this::<Object>()?;
               let env = ctx.env;
               <&KnownBuildInfo>::validate(env.raw(), object.raw())?;
+              let (worker, compiler_id, identifier) = {
+                let _borrow_scope = napi::bindgen_prelude::NativeBorrowScope::new();
+                let this: &KnownBuildInfo = FromNapiRef::from_napi_ref(env.raw(), object.raw())?;
+                (this.worker, this.compiler_id, this.identifier)
+              };
+              if !worker && is_worker_modified_build_info(compiler_id, &identifier) {
+                return Ok(());
+              }
               // Reading custom properties can invoke user getters that re-enter
               // BuildInfo or the module cache. Finish that work before borrowing either.
               let extras = extract_extras_from_jsobject(&object)?;
@@ -367,7 +476,7 @@ impl ToNapiValue for BuildInfo<'_> {
                 if this.worker {
                   if build_info.extras != extras {
                     build_info.extras = extras;
-                    build_info.bump_extras_version();
+                    mark_worker_modified_build_info(this.compiler_id, this.identifier);
                   }
                 } else {
                   build_info.extras = extras;
