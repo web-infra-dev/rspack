@@ -61,10 +61,10 @@ export default {
 			      assets: Array [
 			        Object {
 			          name: entryB.js,
-			          size: 3020,
+			          size: 3007,
 			        },
 			      ],
-			      assetsSize: 3020,
+			      assetsSize: 3007,
 			      auxiliaryAssets: undefined,
 			      auxiliaryAssetsSize: undefined,
 			      childAssets: undefined,
