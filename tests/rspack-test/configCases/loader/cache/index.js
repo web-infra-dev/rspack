@@ -4,10 +4,7 @@ import inlineValue from './inline.custom';
 import aliasValue from './alias.custom';
 import modeValue from './mode.js';
 import nonSerializable from './non-serializable.js';
-import './plain.css';
-import cssStyles from './app.module.css';
-import './plain.less';
-import lessStyles from './app.module.less';
+import { cssStyles, lessStyles } from './styles-entry.js';
 
 it('should preserve loader outputs and CSS Modules locals when reusing loader cache', () => {
   expect(queryA).toBe('?variant=a');
