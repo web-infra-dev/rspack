@@ -251,3 +251,28 @@ export default [
 对于自带缓存的 loader（如 `babel-loader` 的 `cacheDirectory`），建议关闭其内置缓存，改用 Rspack 的 loader 缓存以获得更好的性能，并避免重复缓存。
 
 如果你在编写 loader，请参见 [让 loader 支持缓存](/api/loader-api/writing-loaders#loader-cache-compatibility)。
+
+## 原生 loader \{#native-loaders}
+
+在 `Rule.use` 中使用 `native:` 前缀，可以从动态库加载同步转换器。例如，原生 Oxc loader 包会导出当前平台的库路径。
+
+```js
+import oxcLoaderPath from '@rspack/native-oxc-loader';
+
+export default {
+  module: {
+    rules: [
+      {
+        test: /\.[jt]sx?$/,
+        use: [
+          { loader: 'native:' + oxcLoaderPath, options: { target: 'es2020' } },
+        ],
+      },
+    ],
+  },
+};
+```
+
+loader 接收 UTF-8 源码、资源路径、编译模式和 source map 模式，options 须可序列化为 JSON。Rspack 在 normal 阶段执行转换，并将返回的单输入 source map 与前置 loader 的映射合成。该 ABI 适用于原生 binding 上的单文件转换。动态库须来自可信来源，自包含并支持跨模块并发调用。
+
+Rspack 按内容指纹将动态库副本保存在当前用户的系统缓存目录 `rspack/native-loaders-v1` 下。重新编译已加载的动态库后，需重启 compiler。关闭使用这些副本的 compiler 后即可清理副本。

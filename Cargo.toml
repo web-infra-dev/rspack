@@ -190,6 +190,7 @@ rspack_ids                             = { version = "=0.103.7", path = "crates/
 rspack_intern                          = { version = "=0.103.7", path = "crates/rspack_intern", default-features = false }
 rspack_javascript_compiler             = { version = "=0.103.7", path = "crates/rspack_javascript_compiler", default-features = false }
 rspack_loader_lightningcss             = { version = "=0.103.7", path = "crates/rspack_loader_lightningcss", default-features = false }
+rspack_loader_native                   = { version = "=0.103.7", path = "crates/rspack_loader_native" }
 rspack_loader_preact_refresh           = { version = "=0.103.7", path = "crates/rspack_loader_preact_refresh", default-features = false }
 rspack_loader_react_refresh            = { version = "=0.103.7", path = "crates/rspack_loader_react_refresh", default-features = false }
 rspack_loader_runner                   = { version = "=0.103.7", path = "crates/rspack_loader_runner", default-features = false }
@@ -199,6 +200,7 @@ rspack_location                        = { version = "=0.103.7", path = "crates/
 rspack_macros                          = { version = "=0.103.7", path = "crates/rspack_macros", default-features = false }
 rspack_napi                            = { version = "=0.103.7", path = "crates/rspack_napi", default-features = false }
 rspack_napi_macros                     = { version = "=0.103.7", path = "crates/rspack_napi_macros", default-features = false }
+rspack_native_loader_sdk               = { version = "=0.103.7", path = "crates/rspack_native_loader_sdk" }
 rspack_parallel                        = { version = "=0.103.7", path = "crates/rspack_parallel", default-features = false }
 rspack_paths                           = { version = "=0.103.7", path = "crates/rspack_paths", default-features = false }
 rspack_plugin_asset                    = { version = "=0.103.7", path = "crates/rspack_plugin_asset", default-features = false }

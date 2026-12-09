@@ -613,7 +613,17 @@ function createRawModuleRuleUsesImpl(
     let o: string | undefined;
     let fingerprintOptions = use.options;
     let isBuiltin = false;
-    if (use.loader.startsWith(BUILTIN_LOADER_PREFIX)) {
+    if (use.loader.startsWith('native:')) {
+      o = serializeLoaderOptionsForCache(use.options ?? {});
+      if (o === undefined) {
+        throw new TypeError(`Expected JSON options for "${use.loader}".`);
+      }
+      if (use.parallel) {
+        throw new TypeError(
+          `Rule.use.parallel applies to JavaScript loaders. "${use.loader}" runs in the native runner.`,
+        );
+      }
+    } else if (use.loader.startsWith(BUILTIN_LOADER_PREFIX)) {
       const temp = getBuiltinLoaderOptions(use.loader, use.options, options);
       fingerprintOptions = temp;
       // keep json with indent so miette can show pretty error
