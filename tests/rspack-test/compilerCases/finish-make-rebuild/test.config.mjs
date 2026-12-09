@@ -169,11 +169,19 @@ for (const operation of ['rebuildModule', 'addEntry']) {
       compiler.hooks.finishMake.tapPromise('Test', async (compilation) => {
         if (++round !== 2) return;
 
+        const builtModules = compilation.builtModules;
+        expect(builtModules.size).toBe(0);
+
         const resource = context.getSource('a.js');
         const original = findModule(compilation, resource);
         const rebuilt = await request(compilation, original);
         expect(rebuilt.error).toBeNull();
         expect(rebuilt.module).not.toBe(original);
+        expect(builtModules.has(original)).toBe(
+          compilation.modules.has(original),
+        );
+        expect(builtModules.has(rebuilt.module)).toBe(true);
+        expect(builtModules.size).toBe(1);
 
         if (operation === 'addEntry') {
           await addEntry(compilation, 'extra');
@@ -187,6 +195,7 @@ for (const operation of ['rebuildModule', 'addEntry']) {
 
         expect(rebuilt.module.buildInfo).toBeDefined();
         expect(findModule(compilation, resource)).toBe(rebuilt.module);
+        expect(builtModules.size).toBe(2);
       });
     },
     async build(context, compiler) {
@@ -284,6 +293,9 @@ for (const hook of ['make', 'finishMake', 'rebuildModule']) {
             throwBuild = true;
             const result = await request(compilation, module);
             expect(result.error.message).toContain('rebuild failed');
+            const builtModules = compilation.builtModules;
+            expect(builtModules.has(module)).toBe(false);
+            expect(builtModules.size).toBe([...builtModules].length);
             // Deliberately swallow the callback error. The incomplete graph must
             // still fail this compilation, and the next build must retry it.
           });

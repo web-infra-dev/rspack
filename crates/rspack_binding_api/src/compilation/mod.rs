@@ -12,7 +12,7 @@ pub use code_generation_results::*;
 use dependencies::FileSystemDependencies;
 use diagnostics::Diagnostics;
 use entries::JsEntries;
-use modules::Modules;
+use modules::{Modules, ModulesKind};
 use napi_derive::napi;
 use rspack_core::{
   BindingCell, Compilation, CompilationId, DependencyRef, EntryOptions, ExportsInfoArtifact,
@@ -247,24 +247,12 @@ impl JsCompilation {
 
   #[napi(getter)]
   pub fn modules(&self) -> Modules {
-    Modules::new(self.id)
+    Modules::new(self.id, ModulesKind::All)
   }
 
-  #[napi(getter, ts_return_type = "Array<Module>")]
-  pub fn built_modules(&self) -> Result<Vec<ModuleObject>> {
-    self.with_module_graph(|compilation| {
-      Ok(
-        compilation
-          .build_module_graph_artifact
-          .built_modules()
-          .filter_map(|module_id| {
-            compilation
-              .module_by_identifier(module_id)
-              .map(|module| ModuleObject::with_ref(module.as_ref(), compilation.compiler_id()))
-          })
-          .collect::<Vec<_>>(),
-      )
-    })
+  #[napi(getter)]
+  pub fn built_modules(&self) -> Modules {
+    Modules::new(self.id, ModulesKind::Built)
   }
 
   #[napi]
