@@ -11,7 +11,7 @@ use rspack_paths::{AssertUtf8, InternedPath};
 use rspack_util::fx_hash::FxHashMap;
 use rspack_util::fx_hash::FxHashSet as HashSet;
 
-use crate::{FsEventKind, WatchPattern, analyzer::Analyzer, trigger, watcher_manager::*};
+use crate::{FsEventKind, WatchPattern, trigger, watcher_manager::*};
 
 /// `DiskWatcher` is responsible for managing the underlying file system watcher
 /// and keeping track of the currently watched paths.

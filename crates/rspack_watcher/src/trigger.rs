@@ -32,7 +32,7 @@ enum TriggerMessage {
 /// (`IN_Q_OVERFLOW` on Linux).
 pub struct Trigger {
   pending: UnboundedSender<TriggerMessage>,
-  pub(crate) analyzer: Arc<RecommendedAnalyzer>,
+  pub(crate) analyzer: Arc<dyn Analyzer>,
 }
 
 impl Trigger {
@@ -41,8 +41,21 @@ impl Trigger {
     tx: UnboundedSender<ResolvedEvents>,
     disk_watcher: Option<Arc<OnceLock<Weak<Mutex<DiskWatcher>>>>>,
   ) -> Self {
+    Self::new_with_analyzer(
+      manager,
+      tx,
+      disk_watcher,
+      Arc::new(RecommendedAnalyzer::default()),
+    )
+  }
+
+  pub(crate) fn new_with_analyzer(
+    manager: Arc<WatcherManager>,
+    tx: UnboundedSender<ResolvedEvents>,
+    disk_watcher: Option<Arc<OnceLock<Weak<Mutex<DiskWatcher>>>>>,
+    analyzer: Arc<dyn Analyzer>,
+  ) -> Self {
     let (pending, mut incoming) = unbounded_channel::<TriggerMessage>();
-    let analyzer = Arc::new(RecommendedAnalyzer::default());
     let processor_analyzer = Arc::clone(&analyzer);
 
     crate::spawn_current_thread_runtime(

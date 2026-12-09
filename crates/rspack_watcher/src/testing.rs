@@ -71,7 +71,12 @@ impl DirectoryAnalyzer {
     let manager = Arc::new(WatcherManager::default().with_follow_symlinks(follow_symlinks));
     let state = Arc::new(SubscriptionState::new(Arc::clone(&manager)));
     let (tx, events) = unbounded_channel();
-    let trigger = Arc::new(Trigger::new(manager, tx, None));
+    let trigger = Arc::new(Trigger::new_with_analyzer(
+      manager,
+      tx,
+      None,
+      Arc::new(crate::analyzer::WatcherDirectoriesAnalyzer::default()),
+    ));
     Self {
       state,
       trigger,
@@ -254,9 +259,61 @@ impl DirectoryAnalyzer {
   }
 }
 
+pub struct RootAnalyzer {
+  state: Arc<SubscriptionState>,
+  analyzer: crate::analyzer::WatcherRootAnalyzer,
+}
+
+impl Default for RootAnalyzer {
+  fn default() -> Self {
+    Self::with_options(false, 20)
+  }
+}
+
+impl RootAnalyzer {
+  pub fn with_options(follow_symlinks: bool, watcher_limit: usize) -> Self {
+    let manager = Arc::new(WatcherManager::default().with_follow_symlinks(follow_symlinks));
+    let state = Arc::new(SubscriptionState::new(manager));
+    let analyzer = crate::analyzer::WatcherRootAnalyzer::with_limit(watcher_limit);
+    Self { state, analyzer }
+  }
+
+  pub async fn update(
+    &self,
+    files: (Vec<InternedPath>, Vec<InternedPath>),
+    contexts: (Vec<InternedPath>, Vec<InternedPath>),
+    missing: (Vec<InternedPath>, Vec<InternedPath>),
+  ) -> rspack_error::Result<()> {
+    self.state.reset();
+    self
+      .state
+      .update_with_start_time(files, contexts, missing, SystemTime::now())
+      .await?;
+    Ok(())
+  }
+
+  pub fn analyze(&self) -> Vec<(InternedPath, RecursiveMode)> {
+    self
+      .analyzer
+      .analyze(self.state.view())
+      .into_iter()
+      .map(|pattern| (pattern.path, pattern.mode))
+      .collect()
+  }
+
+  pub fn invalidate_path(&self, path: &InternedPath) {
+    self.analyzer.invalidate_path(path);
+  }
+
+  pub fn invalidate_all(&self) {
+    self.analyzer.invalidate_all();
+  }
+}
+
 pub use crate::{
   directory_watcher::{DirectoryWatcher, WatcherSubKind},
   link_resolver::LinkResolver,
+  reduce_plan::{reduce_plan, reduce_plan_with_symlink_check},
   watcher_manager::{ContextLookup, WatcherManager, normalize_dir_path},
 };
 pub fn watcher_counts(watcher: &FsWatcher) -> (usize, (usize, usize)) {

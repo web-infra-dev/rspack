@@ -1,189 +1,369 @@
-use std::ops::Deref;
+use std::sync::Mutex;
 
-use rspack_paths::{InternedPath, InternedPathDashMap, InternedPathDashSet, InternedPathSet};
+use rspack_paths::{InternedPath, InternedPathDashSet, InternedPathMap, InternedPathSet};
 
 use super::{Analyzer, WatchPattern};
-use crate::subscriptions::SubscriptionView;
+use crate::{
+  reduce_plan::reduce_plan_with_symlink_check,
+  subscriptions::SubscriptionView,
+  watcher_manager::{normalize_dir_path, os_dir_path},
+};
+
+const DEFAULT_WATCHER_LIMIT: usize = 20;
+const MAX_INVALIDATED_PATHS: usize = 1024;
+
+/// Multi-root recursive watch planner for platforms with native recursive
+/// watching (macOS FSEvents and Windows `ReadDirectoryChangesW`).
+///
+/// Resolves subscribed targets to their nearest existing physical directories,
+/// collapses redundant subdirectories without crossing symlinked directories,
+/// and applies `reduce_plan` when Watch Roots exceed `watcher_limit`.
+pub struct WatcherRootAnalyzer {
+  watcher_limit: usize,
+  state: Mutex<RootAnalyzerState>,
+  invalidated: Mutex<InvalidatedPaths>,
+}
+
+impl Default for WatcherRootAnalyzer {
+  fn default() -> Self {
+    Self::with_limit(DEFAULT_WATCHER_LIMIT)
+  }
+}
+
+impl WatcherRootAnalyzer {
+  pub(crate) fn with_limit(watcher_limit: usize) -> Self {
+    Self {
+      watcher_limit,
+      state: Mutex::new(RootAnalyzerState::default()),
+      invalidated: Mutex::new(InvalidatedPaths::default()),
+    }
+  }
+}
 
 #[derive(Default)]
-/// The `WatcherRootAnalyzer` is an implementation of the `Analyzer` trait that
-/// analyzes the root directory of the file system and determines the common root
-/// path to be watched.
-pub struct WatcherRootAnalyzer {
-  path_tree: PathTree,
+struct InvalidatedPaths {
+  paths: InternedPathSet,
+  all: bool,
+}
+
+#[derive(Default)]
+struct RootPathBucket {
+  entries: InternedPathMap<Option<InternedPath>>,
+  symlink_dependent: InternedPathSet,
+}
+
+#[derive(Default)]
+struct RootAnalyzerState {
+  files: RootPathBucket,
+  dirs: RootPathBucket,
+  dir_counts: InternedPathMap<usize>,
+  cached_patterns: Vec<WatchPattern>,
+  plan_dirty: bool,
+}
+
+impl RootPathBucket {
+  fn collect_dirty(
+    &self,
+    sets: &[(
+      &InternedPathDashSet,
+      &InternedPathDashSet,
+      &InternedPathDashSet,
+    )],
+    invalidated: &InvalidatedPaths,
+    is_registered: impl Fn(&InternedPath) -> bool,
+  ) -> InternedPathSet {
+    let mut dirty = self.symlink_dependent.clone();
+    for &(_, added, removed) in sets {
+      dirty.extend(added.iter().map(|path| path.clone()));
+      for path in removed.iter() {
+        if !is_registered(&path) && self.entries.contains_key(&*path) {
+          dirty.insert(path.clone());
+        }
+      }
+    }
+    if invalidated.all || !invalidated.paths.is_empty() {
+      for &(all, _, _) in sets {
+        for path in all.iter() {
+          let path = path.clone();
+          if invalidated.all
+            || path
+              .ancestors()
+              .any(|ancestor| invalidated.paths.contains(&InternedPath::from(ancestor)))
+          {
+            dirty.insert(path);
+          }
+        }
+      }
+    }
+    dirty
+  }
+
+  /// Replaces the resolved directory for `path`. Returns `true` when the set of
+  /// active directories in `dir_counts` changed (0 -> 1 or 1 -> 0).
+  fn replace(
+    &mut self,
+    dir_counts: &mut InternedPathMap<usize>,
+    path: InternedPath,
+    next: Option<(Option<InternedPath>, bool)>,
+  ) -> bool {
+    let mut membership_changed = false;
+    self.symlink_dependent.remove(&path);
+    if let Some(Some(prev_dir)) = self.entries.remove(&path) {
+      let count = dir_counts
+        .get_mut(&prev_dir)
+        .expect("root watch directory count");
+      *count -= 1;
+      if *count == 0 {
+        dir_counts.remove(&prev_dir);
+        membership_changed = true;
+      }
+    }
+    if let Some((next_dir, recheck)) = next {
+      if recheck {
+        self.symlink_dependent.insert(path.clone());
+      }
+      if let Some(dir) = &next_dir {
+        let entry = dir_counts.entry(dir.clone()).or_default();
+        if *entry == 0 {
+          membership_changed = true;
+        }
+        *entry += 1;
+      }
+      self.entries.insert(path, next_dir);
+    }
+    membership_changed
+  }
 }
 
 impl Analyzer for WatcherRootAnalyzer {
   fn analyze<'a>(&self, path_accessor: SubscriptionView<'a>) -> Vec<WatchPattern> {
-    let (_, added_files, removed_files) = path_accessor.files();
-    let (_, added_directories, removed_directories) = path_accessor.directories();
-    let (_, added_missing, removed_missing) = path_accessor.missing();
+    let mut state_guard = self.state.lock().expect("root analyzer lock poisoned");
+    let state = &mut *state_guard;
+    let invalidated = std::mem::take(
+      &mut *self
+        .invalidated
+        .lock()
+        .expect("root invalidation lock poisoned"),
+    );
 
-    // files / directories / missing share one `path_tree`. On recovery a path
-    // can migrate between sets within a single cycle (e.g. the unresolved
-    // dependency `node_modules/some-module` becomes a real directory): it then
-    // shows up in one set's `added` and another set's `removed`. Applying each
-    // set's delta independently lets the stray `removed` delete a node the other
-    // set still references — orphaning its children and disconnecting the tree.
-    // Merge the three sets first, then cancel migrating paths out of both nets.
-    let adds = union3(added_files, added_directories, added_missing);
-    let removes = union3(removed_files, removed_directories, removed_missing);
-    let added = difference(&adds, &removes);
-    let removed = difference(&removes, &adds);
-    self.path_tree.update_paths(&added, &removed);
+    let follow_symlinks = path_accessor.follow_symlinks();
+    let (all_files, _, _) = path_accessor.files();
+    let (all_dirs, _, _) = path_accessor.directories();
+    let (all_missing, _, _) = path_accessor.missing();
+    let is_file_registered =
+      |path: &InternedPath| all_files.contains(path) || all_missing.contains(path);
 
-    let common_root = self.path_tree.find_common_root();
+    let dirty_files = state.files.collect_dirty(
+      &[path_accessor.files(), path_accessor.missing()],
+      &invalidated,
+      is_file_registered,
+    );
+    let dirty_dirs =
+      state
+        .dirs
+        .collect_dirty(&[path_accessor.directories()], &invalidated, |path| {
+          all_dirs.contains(path)
+        });
 
-    match common_root {
-      Some(root) => vec![WatchPattern {
-        path: root,
-        mode: notify::RecursiveMode::Recursive,
-      }],
-      None => vec![],
-    }
-  }
-}
+    let mut resolutions = InternedPathMap::default();
+    let mut symlink_ancestors = InternedPathMap::default();
+    let mut plan_changed = invalidated.all || !invalidated.paths.is_empty();
 
-/// Union of three path sets into a fresh set.
-fn union3(
-  a: &InternedPathDashSet,
-  b: &InternedPathDashSet,
-  c: &InternedPathDashSet,
-) -> InternedPathDashSet {
-  let out = InternedPathDashSet::default();
-  for set in [a, b, c] {
-    for path in set.iter() {
-      out.insert(path.deref().clone());
-    }
-  }
-  out
-}
-
-/// Set difference `a - b` into a fresh set.
-fn difference(a: &InternedPathDashSet, b: &InternedPathDashSet) -> InternedPathDashSet {
-  let out = InternedPathDashSet::default();
-  for path in a.iter() {
-    if !b.contains(path.deref()) {
-      out.insert(path.deref().clone());
-    }
-  }
-  out
-}
-
-#[derive(Debug, Default)]
-struct PathTree {
-  inner: InternedPathDashMap<TreeNode>,
-}
-
-impl PathTree {
-  pub fn find_common_root(&self) -> Option<InternedPath> {
-    let root = self.find_root()?;
-    Some(self.find_common_root_recursive(root))
-  }
-
-  fn find_common_root_recursive(&self, path: InternedPath) -> InternedPath {
-    let node = self
-      .inner
-      .get(&path)
-      .expect("Path should exist in the tree");
-    // We need make sure the path is exists
-    assert!(path.exists(), "Path should exist");
-
-    if let Some(child) = node
-      .only_child()
-      // Check if the child exists in the tree
-      .filter(|child| child.is_dir())
-    {
-      self.find_common_root_recursive(child)
-    } else {
-      path // Return the current path if it has no single child
-    }
-  }
-
-  pub fn update_paths(
-    &self,
-    added_paths: &InternedPathDashSet,
-    removed_paths: &InternedPathDashSet,
-  ) {
-    for added in added_paths.iter() {
-      self.add_path(added.deref());
-    }
-    for removed in removed_paths.iter() {
-      self.remove_path(removed.deref());
-    }
-  }
-
-  pub fn add_path(&self, path: &InternedPath) {
-    self.inner.entry(path.clone()).or_default();
-    self.add_path_recursive(path);
-  }
-
-  pub fn remove_path(&self, path: &InternedPath) {
-    self.inner.remove(path);
-    // Detach from the PARENT's child set. The previous code removed `path` from
-    // its own set (a no-op), leaving a stale child reference on the parent that
-    // could later surface as a tree node that no longer exists.
-    if let Some(parent) = path.parent().map(InternedPath::from)
-      && let Some(mut parent_node) = self.inner.get_mut(&parent)
-    {
-      parent_node.children.remove(path);
-    }
-  }
-
-  fn find_root(&self) -> Option<InternedPath> {
-    // Start from the current path and find the root recursively
-    let path = self.inner.iter().next()?.key().clone();
-    Some(self.find_root_recursive(path))
-  }
-
-  fn find_root_recursive(&self, path: InternedPath) -> InternedPath {
-    // If the path is already a root, return it
-
-    match path.parent() {
-      Some(parent) => {
-        // If the parent exists in the tree, continue searching up
-        if self.inner.get(&InternedPath::from(parent)).is_some() {
-          self.find_root_recursive(InternedPath::from(parent))
+    for path in dirty_files {
+      let next = is_file_registered(&path).then(|| {
+        if follow_symlinks {
+          find_parent_existing_directory(&path, &mut resolutions, &mut symlink_ancestors)
+            .map_or((None, false), |(dir, recheck)| (Some(dir), recheck))
         } else {
-          path
+          find_existing_directory(path.clone(), &mut resolutions, &mut symlink_ancestors).map_or(
+            (None, false),
+            |(dir, recheck, non_directory_symlink)| {
+              let recheck = recheck || (non_directory_symlink && all_missing.contains(&path));
+              (Some(dir), recheck)
+            },
+          )
         }
+      });
+      if state.files.replace(&mut state.dir_counts, path, next) {
+        plan_changed = true;
       }
-      None => path,
+    }
+
+    for path in dirty_dirs {
+      let next = all_dirs.contains(&path).then(|| {
+        find_existing_directory(path.clone(), &mut resolutions, &mut symlink_ancestors)
+          .map_or((None, false), |(dir, recheck, non_directory_symlink)| {
+            (Some(dir), recheck || non_directory_symlink)
+          })
+      });
+      if state.dirs.replace(&mut state.dir_counts, path, next) {
+        plan_changed = true;
+      }
+    }
+
+    if plan_changed || state.plan_dirty {
+      let active_dirs: InternedPathSet = state.dir_counts.keys().cloned().collect();
+      let mut symlink_cache = InternedPathMap::default();
+      let collapsed = collapse_covered_dirs(&active_dirs, &mut symlink_cache);
+      let watch_roots = reduce_plan_with_symlink_check(collapsed, self.watcher_limit, |target| {
+        is_symlink_cached(target, &mut symlink_cache)
+      });
+      state.cached_patterns = watch_roots
+        .into_iter()
+        .map(|path| WatchPattern {
+          path,
+          mode: notify::RecursiveMode::Recursive,
+        })
+        .collect();
+      state.plan_dirty = false;
+    }
+
+    state.cached_patterns.clone()
+  }
+
+  fn invalidate_path(&self, path: &InternedPath) {
+    let mut invalidated = self
+      .invalidated
+      .lock()
+      .expect("root invalidation lock poisoned");
+    if invalidated.all {
+      return;
+    }
+    invalidated.paths.insert(path.clone());
+    if invalidated.paths.len() >= MAX_INVALIDATED_PATHS {
+      *invalidated = InvalidatedPaths {
+        all: true,
+        ..Default::default()
+      };
     }
   }
 
-  fn add_path_recursive(&self, path: &InternedPath) {
-    let tree = &self.inner;
-    if let Some(parent) = path.parent() {
-      if let Some(mut node) = tree.get_mut(&InternedPath::from(parent)) {
-        node.add_child(path.clone());
-        return;
-      }
-      let mut parent_node = TreeNode::default();
-      parent_node.add_child(path.clone());
-      tree.insert(InternedPath::from(parent), parent_node);
-      self.add_path_recursive(&InternedPath::from(parent))
-    }
+  fn invalidate_all(&self) {
+    *self
+      .invalidated
+      .lock()
+      .expect("root invalidation lock poisoned") = InvalidatedPaths {
+      all: true,
+      ..Default::default()
+    };
   }
 }
 
-#[derive(Debug, Default)]
-struct TreeNode {
-  children: InternedPathSet,
-}
-
-impl TreeNode {
-  fn add_child(&mut self, child: InternedPath) {
-    self.children.insert(child);
-  }
-
-  fn only_child(&self) -> Option<InternedPath> {
-    if self.children.len() == 1 {
-      self.children.iter().next().cloned()
-    } else {
-      None
+/// Drops any directory that is already covered by a recursive Watch Root at an
+/// ancestor, stopping at symlinked directories because native recursive
+/// watchers do not traverse symlinks.
+fn collapse_covered_dirs(
+  active_dirs: &InternedPathSet,
+  symlink_cache: &mut InternedPathMap<bool>,
+) -> Vec<InternedPath> {
+  let mut roots = Vec::with_capacity(active_dirs.len());
+  for dir in active_dirs {
+    let mut covered = false;
+    let mut current = dir.clone();
+    loop {
+      if is_symlink_cached(&current, symlink_cache) {
+        break;
+      }
+      let Some(parent) = current
+        .parent()
+        .map(|p| normalize_dir_path(&InternedPath::from(p)))
+      else {
+        break;
+      };
+      if parent == current {
+        break;
+      }
+      if active_dirs.contains(&parent) {
+        covered = true;
+        break;
+      }
+      current = parent;
+    }
+    if !covered {
+      roots.push(dir.clone());
     }
   }
+  roots
+}
+
+fn is_symlink_cached(path: &InternedPath, cache: &mut InternedPathMap<bool>) -> bool {
+  if let Some(&cached) = cache.get(path) {
+    return cached;
+  }
+  let is_link = os_dir_path(path).is_symlink();
+  cache.insert(path.clone(), is_link);
+  is_link
+}
+
+fn find_parent_existing_directory(
+  path: &InternedPath,
+  resolutions: &mut InternedPathMap<Option<(InternedPath, bool, bool)>>,
+  symlink_ancestors: &mut InternedPathMap<bool>,
+) -> Option<(InternedPath, bool)> {
+  let parent = path.parent()?;
+  find_existing_directory(
+    normalize_dir_path(&InternedPath::from(parent)),
+    resolutions,
+    symlink_ancestors,
+  )
+  .map(|(dir, recheck, _)| (dir, recheck))
+}
+
+fn find_existing_directory(
+  path: InternedPath,
+  resolutions: &mut InternedPathMap<Option<(InternedPath, bool, bool)>>,
+  symlink_ancestors: &mut InternedPathMap<bool>,
+) -> Option<(InternedPath, bool, bool)> {
+  let norm = normalize_dir_path(&path);
+  if let Some(resolution) = resolutions.get(&norm) {
+    return resolution.clone();
+  }
+  let os_path = os_dir_path(&norm);
+  let metadata = os_path.metadata();
+  let resolution = if metadata.as_ref().is_ok_and(|metadata| metadata.is_dir()) {
+    Some((
+      norm.clone(),
+      has_symlink_ancestor(&norm, symlink_ancestors),
+      false,
+    ))
+  } else {
+    let non_directory_symlink = os_path.is_symlink();
+    let unresolved_symlink = metadata.is_err() && non_directory_symlink;
+    norm
+      .parent()
+      .and_then(|parent| {
+        let parent_path = normalize_dir_path(&InternedPath::from(parent));
+        if parent_path == norm {
+          return None;
+        }
+        find_existing_directory(parent_path, resolutions, symlink_ancestors)
+      })
+      .map(|(directory, recheck, parent_symlink)| {
+        (
+          directory,
+          recheck || unresolved_symlink || parent_symlink,
+          non_directory_symlink,
+        )
+      })
+  };
+  resolutions.insert(norm, resolution.clone());
+  resolution
+}
+
+fn has_symlink_ancestor(
+  path: &InternedPath,
+  symlink_ancestors: &mut InternedPathMap<bool>,
+) -> bool {
+  if let Some(has_symlink) = symlink_ancestors.get(path) {
+    return *has_symlink;
+  }
+  let has_symlink = os_dir_path(path).is_symlink()
+    || path.parent().is_some_and(|parent| {
+      let parent_path = normalize_dir_path(&InternedPath::from(parent));
+      parent_path != *path && has_symlink_ancestor(&parent_path, symlink_ancestors)
+    });
+  symlink_ancestors.insert(path.clone(), has_symlink);
+  has_symlink
 }
 
 #[cfg(test)]
@@ -251,47 +431,8 @@ mod tests {
     assert_eq!(watch_patterns[0].path, InternedPath::from(current_dir));
   }
 
-  #[test]
-  fn test_remove_path_detaches_from_parent() {
-    let base = std::env::current_dir()
-      .expect("Failed to get current directory")
-      .assert_utf8();
-    let dir = InternedPath::from(base.join("a"));
-    let leaf = InternedPath::from(base.join("a").join("b.js"));
-
-    let tree = PathTree::default();
-    tree.add_path(&leaf); // builds `a` as an ancestor whose child is `b.js`
-    assert!(
-      tree
-        .inner
-        .get(&dir)
-        .expect("a present")
-        .children
-        .contains(&leaf)
-    );
-
-    // Removing the leaf must detach it from its PARENT's child set; the old code
-    // removed it from its own set (a no-op), leaving a stale child reference.
-    tree.remove_path(&leaf);
-    assert!(!tree.inner.contains_key(&leaf));
-    assert!(
-      !tree
-        .inner
-        .get(&dir)
-        .expect("a present")
-        .children
-        .contains(&leaf),
-      "leaf must be detached from its parent's children"
-    );
-  }
-
   #[tokio::test]
   async fn test_analyze_cancels_cross_set_migration() {
-    // `some-module` migrates missing -> directory on recovery: in the same cycle
-    // it appears in both `missing.removed` and `directories.added`. The
-    // union-difference must cancel it, so the shared tree neither re-adds nor
-    // deletes it — keeping the tree connected so `find_common_root` cannot land
-    // on a non-existent orphan root and panic.
     let base = std::env::current_dir().expect("cwd").assert_utf8();
     let sm = InternedPath::from(base.join("__mig__").join("some-module"));
     let sub = |s: &str| InternedPath::from(base.join("__mig__").join("some-module").join(s));
@@ -299,7 +440,6 @@ mod tests {
     let state = SubscriptionState::default();
     let analyzer = WatcherRootAnalyzer::default();
 
-    // STEP0: some-module is an unresolved missing dependency.
     state
       .update_with_start_time(
         (vec![], vec![]),
@@ -312,9 +452,6 @@ mod tests {
     analyzer.analyze(state.view());
     state.reset();
 
-    // STEP1: recover. some-module migrates into `directories`; directory
-    // resolution adds some-module/{index.js (file), package.json, index
-    // (missing)}; some-module leaves `missing`.
     state
       .update_with_start_time(
         (vec![sub("index.js")], vec![]),
@@ -325,12 +462,9 @@ mod tests {
       .await
       .unwrap();
 
-    // Must not panic, and must keep the migrated `some-module` node.
     let patterns = analyzer.analyze(state.view());
     assert_eq!(patterns.len(), 1);
-    assert!(
-      analyzer.path_tree.inner.contains_key(&sm),
-      "migrated some-module must be preserved, not deleted"
-    );
+    assert_eq!(patterns[0].path, InternedPath::from(base));
+    assert_eq!(patterns[0].mode, notify::RecursiveMode::Recursive);
   }
 }

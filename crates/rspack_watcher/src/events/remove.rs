@@ -5,7 +5,7 @@ use rspack_paths::{InternedPath, InternedPathSet};
 use super::associations::{UniqueEvents, collect_ancestor_association};
 use crate::{
   FsEventKind, ResolvedEvents,
-  analyzer::{Analyzer, RecommendedAnalyzer},
+  analyzer::Analyzer,
   time::ReportedBaseline,
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
@@ -13,7 +13,7 @@ use crate::{
 #[allow(clippy::too_many_arguments)]
 pub(super) fn handle_remove_event(
   manager: &Arc<WatcherManager>,
-  analyzer: &Arc<RecommendedAnalyzer>,
+  analyzer: &Arc<dyn Analyzer>,
   path: &InternedPath,
   norm: &InternedPath,
   owner: Option<&InternedPath>,

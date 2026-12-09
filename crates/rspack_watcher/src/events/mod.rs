@@ -13,7 +13,7 @@ use rspack_util::time::current_time;
 
 use crate::{
   FsEventKind, ResolvedEvents,
-  analyzer::{Analyzer, RecommendedAnalyzer},
+  analyzer::Analyzer,
   directory_watcher::DirectoryWatcher,
   disk_watcher::DiskWatcher,
   scan::{DirWatchHook, scan_directory_tree},
@@ -40,7 +40,7 @@ pub(crate) enum EventOrigin {
 #[inline(never)]
 pub(crate) async fn process_watch_event(
   manager: &Arc<WatcherManager>,
-  analyzer: &Arc<RecommendedAnalyzer>,
+  analyzer: &Arc<dyn Analyzer>,
   path: &InternedPath,
   kind: FsEventKind,
   origin: EventOrigin,
