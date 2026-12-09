@@ -98,15 +98,6 @@ impl LoaderBuildDependenciesCache {
   }
 }
 
-fn is_loader_path(loader_name: &str) -> bool {
-  Utf8Path::new(loader_name).is_absolute()
-    || matches!(loader_name, "." | "..")
-    || loader_name.starts_with("./")
-    || loader_name.starts_with("../")
-    || loader_name.starts_with(".\\")
-    || loader_name.starts_with("..\\")
-}
-
 fn loader_cache_key(
   resource_data: &ResourceData,
   project_root: &Utf8Path,
@@ -127,15 +118,15 @@ fn loader_cache_key(
     });
   }
   for loader in loaders {
-    let cache = loader.cache_metadata()?;
-    if is_loader_path(&cache.loader_name) {
+    loader.cache_metadata()?;
+    if let Some(loader_name) = loader.loader().cache_name() {
+      rspack_hash::rspack_hash_object!(&mut hasher, {
+        "loader" => loader_name,
+      });
+    } else {
       let loader_path = PortablePath::new(loader.path(), Some(project_root));
       rspack_hash::rspack_hash_object!(&mut hasher, {
         "loader_path" => loader_path,
-      });
-    } else {
-      rspack_hash::rspack_hash_object!(&mut hasher, {
-        "loader" => &cache.loader_name,
       });
     }
   }

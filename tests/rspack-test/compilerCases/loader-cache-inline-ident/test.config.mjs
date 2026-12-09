@@ -326,7 +326,7 @@ export default [
                 test: /\.css$/,
                 type: 'javascript/auto',
                 use: [
-                  { loader: 'css-loader', cache: true },
+                  { loader: cssLoader, cache: true },
                   {
                     loader: './count-css-loader.mjs',
                     options: { counterFile, color: 'crimson' },

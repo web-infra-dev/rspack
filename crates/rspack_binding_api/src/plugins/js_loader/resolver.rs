@@ -3,15 +3,18 @@ use std::{borrow::Cow, sync::Arc};
 use concat_string::concat_string;
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
+  utils::PortablePath,
   with::{AsOption, AsRefStr},
 };
 use rspack_core::{
   BoxLoader, Context, Loader, LoaderExecutionKind, ModuleFactoryCreateData, ModuleRuleUseLoader,
   NormalModuleFactoryResolveLoader, ResolveResult, Resolver, Resource, RunnerContext,
+  cache::is_node_package_path,
 };
 use rspack_error::Result;
 use rspack_hook::plugin_hook;
-use rspack_paths::InternedPath;
+use rspack_loader_runner::DescriptionData;
+use rspack_paths::{InternedPath, Utf8Path};
 use rspack_util::identifier::split_at_query_mark;
 
 use super::{JsLoaderRspackPlugin, JsLoaderRspackPluginInner};
@@ -21,6 +24,7 @@ use super::{JsLoaderRspackPlugin, JsLoaderRspackPluginInner};
 pub struct JsLoader {
   path: String,
   query: Option<Box<str>>,
+  cache_name: Option<Box<str>>,
   #[cacheable(with=AsOption<AsRefStr>)]
   r#type: Option<Cow<'static, str>>,
   build_dependencies: Vec<InternedPath>,
@@ -39,12 +43,37 @@ impl Loader<RunnerContext> for JsLoader {
     self.r#type.as_deref()
   }
 
+  fn cache_name(&self) -> Option<&str> {
+    self.cache_name.as_deref()
+  }
+
   fn build_dependencies(&self) -> &[InternedPath] {
     &self.build_dependencies
   }
 
   fn execution_kind(&self) -> LoaderExecutionKind {
     LoaderExecutionKind::JavaScript
+  }
+}
+
+fn resolve_package_loader_name(
+  path: &Utf8Path,
+  description_data: Option<&DescriptionData>,
+) -> Option<Box<str>> {
+  let description_data = description_data?;
+  let package_dir = description_data.path();
+  if !is_node_package_path(package_dir) {
+    return None;
+  }
+  let package_name = description_data.get(["name"])?;
+  let package_name = package_name.as_str().filter(|name| !name.is_empty())?;
+  let relative_path = path.strip_prefix(package_dir).ok()?;
+  let relative_path = PortablePath::new(relative_path, Some(package_dir));
+  let relative_path = relative_path.as_str();
+  if relative_path.is_empty() {
+    Some(package_name.into())
+  } else {
+    Some(concat_string!(package_name, "/", relative_path).into_boxed_str())
   }
 }
 
@@ -111,6 +140,11 @@ pub(crate) async fn resolve_loader(
       } else {
         Vec::new()
       };
+      let cache_name = if l.cache() {
+        resolve_package_loader_name(path.as_path(), description_data.as_ref())
+      } else {
+        None
+      };
 
       let path = path.into_string();
       let r#type = if path.ends_with(".mjs") {
@@ -145,6 +179,7 @@ pub(crate) async fn resolve_loader(
       Ok(Some(Arc::new(JsLoader {
         path,
         query,
+        cache_name,
         r#type,
         build_dependencies,
       })))
