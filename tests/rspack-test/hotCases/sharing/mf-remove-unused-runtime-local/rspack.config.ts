@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { defineConfig } from '@rspack/cli';
-import { container, Compilation } from '@rspack/core';
+import { Compilation, type Compiler, container } from '@rspack/core';
 
 const federationRuntimePattern = /\.federation\.instance\s*=/;
 
@@ -25,7 +25,7 @@ export default defineConfig({
       },
     }),
     {
-      apply(compiler) {
+      apply(compiler: Compiler) {
         compiler.hooks.thisCompilation.tap('CheckHmrLocal', (compilation) => {
           compilation.hooks.processAssets.tap(
             {
