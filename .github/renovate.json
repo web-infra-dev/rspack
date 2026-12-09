@@ -12,7 +12,8 @@
     "**/fixtures/**",
     "**/no-override-loaded/**",
     "**/share-plugin-dual-mode/**",
-    "**/resolve-plugin-context/**"
+    "**/resolve-plugin-context/**",
+    "tests/rspack-test/serialCases/container-1-5/{7,8}-layers-full/package.json"
   ],
   "labels": ["dependencies"],
   "packageRules": [
