@@ -32,8 +32,9 @@
 		link.onerror = link.onload = null;
 		link.removeAttribute(loadingAttribute);
 		clearTimeout(timeout);
-		if (event && event.type != "load" && link.parentNode) link.parentNode.removeChild(link);
-		done(event);
+<% if (supports("optionalChaining")) { %>		if (event && event.type != "load") link.parentNode?.removeChild(link);
+<% } else { %>		if (event && event.type != "load" && link.parentNode) link.parentNode.removeChild(link);
+<% } %>		done(event);
 		if (prev) return prev(event);
 	};
 	if (link.getAttribute(loadingAttribute)) {
