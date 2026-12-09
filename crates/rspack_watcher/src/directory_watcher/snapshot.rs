@@ -205,21 +205,21 @@ impl DirectoryWatcher {
     was_dir || had_record
   }
 
-  fn clear_snapshot_entries(&mut self, clear_all_files: bool) -> Vec<InternedPath> {
+  fn clear_common_snapshot_state(&mut self) {
     self.last_watch_event = 0;
     self.observed_dir_time = None;
-    let removed_dirs: Vec<_> = self.directories.drain().collect();
-    if clear_all_files {
-      self.files.clear();
-    } else {
-      self.files.retain(|_, record| {
-        record.clear_present();
-        !record.is_empty()
-      });
-    }
     self.directory_safe_times.clear();
     self.context_files.clear();
     self.clear_removal_history();
+  }
+
+  fn clear_snapshot_for_removal(&mut self) -> Vec<InternedPath> {
+    let removed_dirs: Vec<_> = self.directories.drain().collect();
+    self.files.retain(|_, record| {
+      record.clear_present();
+      !record.is_empty()
+    });
+    self.clear_common_snapshot_state();
     removed_dirs
   }
 
@@ -227,7 +227,7 @@ impl DirectoryWatcher {
     self.exists_on_disk = false;
     self.scan.cancel();
     self.scan.clear_initial_removed();
-    self.clear_snapshot_entries(false)
+    self.clear_snapshot_for_removal()
   }
 
   /// Clear snapshot state when `read_dir` fails during a scan, without canceling
@@ -235,7 +235,7 @@ impl DirectoryWatcher {
   pub(crate) fn clear_for_unreadable_scan(&mut self) -> Vec<InternedPath> {
     self.exists_on_disk = false;
     self.scan.mark_initial_finished();
-    self.clear_snapshot_entries(false)
+    self.clear_snapshot_for_removal()
   }
 
   pub(crate) fn nested_child_dirs(&self) -> Vec<InternedPath> {
@@ -261,7 +261,9 @@ impl DirectoryWatcher {
     if self.has_any_owner() {
       return None;
     }
-    self.clear_snapshot_entries(true);
+    self.files.clear();
+    self.directories.clear();
+    self.clear_common_snapshot_state();
     self.scan.cancel();
     self.scan.clear_initial_removed();
     Some(UnownedReset {
