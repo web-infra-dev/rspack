@@ -81,6 +81,8 @@ for (const name of [
   }
 }
 
-export function createModules(inner: BindingModuleCollection): ReadonlySet<Module> {
+export function createModules(
+  inner: BindingModuleCollection,
+): ReadonlySet<Module> {
   return new ModulesWrapper(inner);
 }
