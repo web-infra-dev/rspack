@@ -100,6 +100,18 @@ impl<Context: Send> LoaderContext<Context> {
       .execution_chain(usize::try_from(self.loader_index).ok()?)
   }
 
+  #[inline]
+  pub fn chain_children(&self, chain: &LoaderChain) -> &[LoaderChain] {
+    self.loader_chains.children(chain)
+  }
+
+  #[inline]
+  pub fn current_chain_children(&self) -> &[LoaderChain] {
+    self
+      .current_chain()
+      .map_or(&[], |chain| self.loader_chains.children(chain))
+  }
+
   fn effective_dependency_set<'a>(
     existing: &'a InternedPathSet,
     added: &InternedPathSet,

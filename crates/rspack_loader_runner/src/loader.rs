@@ -19,9 +19,45 @@ use rspack_util::identifier::{split_resource, strip_zero_width_space_for_fragmen
 use super::{Content, LoaderCacheMetadata, LoaderContext, LoaderFilter, LoaderMetadata};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JavaScriptExecutionKind {
+  Main,
+  Parallel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoaderExecutionKind {
   Native,
-  JavaScript,
+  JavaScript(JavaScriptExecutionKind),
+}
+
+impl LoaderExecutionKind {
+  #[inline]
+  pub fn is_native(self) -> bool {
+    matches!(self, Self::Native)
+  }
+
+  #[inline]
+  pub fn is_javascript(self) -> bool {
+    matches!(self, Self::JavaScript(_))
+  }
+
+  #[inline]
+  pub fn javascript_kind(self) -> Option<JavaScriptExecutionKind> {
+    match self {
+      Self::Native => None,
+      Self::JavaScript(kind) => Some(kind),
+    }
+  }
+
+  #[inline]
+  pub fn is_main(self) -> bool {
+    matches!(self, Self::JavaScript(JavaScriptExecutionKind::Main))
+  }
+
+  #[inline]
+  pub fn is_parallel(self) -> bool {
+    matches!(self, Self::JavaScript(JavaScriptExecutionKind::Parallel))
+  }
 }
 
 #[derive(Debug)]
@@ -322,7 +358,21 @@ impl<C: Send> From<Arc<dyn Loader<C>>> for LoaderItem<C> {
 impl<C: Send> LoaderItem<C> {
   pub(crate) fn new(loader: Arc<dyn Loader<C>>, metadata: Option<Arc<LoaderMetadata>>) -> Self {
     let request = loader.request().into_owned();
-    let execution_kind = loader.execution_kind();
+    let execution_kind = match loader.execution_kind() {
+      LoaderExecutionKind::Native => LoaderExecutionKind::Native,
+      LoaderExecutionKind::JavaScript(kind) => {
+        if !cfg!(target_family = "wasm")
+          && (kind == JavaScriptExecutionKind::Parallel
+            || metadata
+              .as_deref()
+              .is_some_and(|metadata| metadata.parallel))
+        {
+          LoaderExecutionKind::JavaScript(JavaScriptExecutionKind::Parallel)
+        } else {
+          LoaderExecutionKind::JavaScript(JavaScriptExecutionKind::Main)
+        }
+      }
+    };
     let ResourceParsedData {
       path,
       query,

@@ -7,7 +7,7 @@ use rspack_sources::SourceMap;
 use tracing::{Instrument, info_span};
 
 use crate::{
-  LoaderExecutionKind, LoaderMetadataList, ParseMeta,
+  LoaderMetadataList, ParseMeta,
   chain::LoaderChains,
   content::{AdditionalData, Content, ResourceData},
   context::{LoaderContext, LoaderDependencies, State},
@@ -17,7 +17,7 @@ use crate::{
 
 impl<Context: Send> LoaderContext<Context> {
   async fn start_yielding(&mut self) -> Result<bool> {
-    if self.current_loader().execution_kind() == LoaderExecutionKind::JavaScript
+    if self.current_loader().execution_kind().is_javascript()
       && let Some(plugin) = &self.plugin
     {
       plugin.clone().start_yielding(self).await?;

@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use smallvec::{SmallVec, smallvec};
 
-use crate::{LoaderExecutionKind, LoaderItem};
+use crate::{JavaScriptExecutionKind, LoaderExecutionKind, LoaderItem};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct LoaderChain {
@@ -13,23 +13,32 @@ pub struct LoaderChain {
 #[derive(Debug, PartialEq, Eq)]
 enum LoaderChainKind {
   Cache { children: Range<u16> },
+  JavaScript { children: Range<u16> },
   Execution(LoaderExecutionKind),
 }
 
 #[derive(Debug)]
 pub(crate) struct LoaderChains {
-  // A single cached loader has both a cache chain and an execution chain.
-  chains: SmallVec<[LoaderChain; 2]>,
+  // A single cached JavaScript loader has cache, JavaScript, and main/parallel chains.
+  chains: SmallVec<[LoaderChain; 3]>,
   root_chain_by_loader: SmallVec<[u8; 1]>,
   execution_chain_by_loader: SmallVec<[u16; 1]>,
 }
 
 impl LoaderChain {
   #[inline]
-  fn new(range: Range<u8>, kind: LoaderExecutionKind) -> Self {
+  fn execution(range: Range<u8>, kind: LoaderExecutionKind) -> Self {
     Self {
       range,
       kind: LoaderChainKind::Execution(kind),
+    }
+  }
+
+  #[inline]
+  fn javascript(range: Range<u8>) -> Self {
+    Self {
+      range,
+      kind: LoaderChainKind::JavaScript { children: 0..0 },
     }
   }
 
@@ -83,27 +92,66 @@ impl LoaderChain {
   }
 
   #[inline]
+  pub fn is_javascript(&self) -> bool {
+    matches!(
+      &self.kind,
+      LoaderChainKind::JavaScript { .. }
+        | LoaderChainKind::Execution(LoaderExecutionKind::JavaScript(_))
+    )
+  }
+
+  #[inline]
   pub fn execution_kind(&self) -> Option<LoaderExecutionKind> {
     match &self.kind {
-      LoaderChainKind::Cache { .. } => None,
+      LoaderChainKind::Cache { .. } | LoaderChainKind::JavaScript { .. } => None,
       LoaderChainKind::Execution(kind) => Some(*kind),
     }
   }
 
   #[inline]
+  pub fn javascript_kind(&self) -> Option<JavaScriptExecutionKind> {
+    self
+      .execution_kind()
+      .and_then(LoaderExecutionKind::javascript_kind)
+  }
+
+  #[inline]
+  pub fn is_main(&self) -> bool {
+    self
+      .execution_kind()
+      .is_some_and(LoaderExecutionKind::is_main)
+  }
+
+  #[inline]
+  pub fn is_parallel(&self) -> bool {
+    self
+      .execution_kind()
+      .is_some_and(LoaderExecutionKind::is_parallel)
+  }
+
+  #[inline]
+  fn is_javascript_group(&self) -> bool {
+    matches!(&self.kind, LoaderChainKind::JavaScript { .. })
+  }
+
+  #[inline]
   fn children(&self) -> Option<&Range<u16>> {
     match &self.kind {
-      LoaderChainKind::Cache { children } => Some(children),
+      LoaderChainKind::Cache { children } | LoaderChainKind::JavaScript { children } => {
+        Some(children)
+      }
       LoaderChainKind::Execution(_) => None,
     }
   }
 
   #[inline]
   fn set_children(&mut self, range: Range<u16>) {
-    let LoaderChainKind::Cache { children } = &mut self.kind else {
-      unreachable!("only cache chains have children")
-    };
-    *children = range;
+    match &mut self.kind {
+      LoaderChainKind::Cache { children } | LoaderChainKind::JavaScript { children } => {
+        *children = range;
+      }
+      LoaderChainKind::Execution(_) => unreachable!("only composite chains have children"),
+    }
   }
 }
 
@@ -136,26 +184,55 @@ impl LoaderChains {
     }
     self.chains.get(usize::from(chain_index))
   }
+
+  #[inline]
+  pub(crate) fn children(&self, chain: &LoaderChain) -> &[LoaderChain] {
+    match chain.children() {
+      Some(children) => &self.chains[usize::from(children.start)..usize::from(children.end)],
+      None => &[],
+    }
+  }
 }
 
 fn append_execution_chains<Context: Send>(
   loaders: &[LoaderItem<Context>],
   range: Range<usize>,
-  chains: &mut SmallVec<[LoaderChain; 2]>,
+  chains: &mut SmallVec<[LoaderChain; 3]>,
   execution_chain_by_loader: &mut [u16],
 ) {
   let mut index = range.start;
   while index < range.end {
     let kind = loaders[index].execution_kind();
     let mut end = index + 1;
-    if kind == LoaderExecutionKind::JavaScript {
-      while end < range.end && loaders[end].execution_kind() == LoaderExecutionKind::JavaScript {
+    let chain = if kind.is_javascript() {
+      while end < range.end && loaders[end].execution_kind().is_javascript() {
         end += 1;
       }
-    }
+      LoaderChain::javascript(index as u8..end as u8)
+    } else {
+      LoaderChain::execution(index as u8..end as u8, kind)
+    };
     let chain_index = chains.len() as u16;
-    chains.push(LoaderChain::new(index as u8..end as u8, kind));
+    chains.push(chain);
     execution_chain_by_loader[index..end].fill(chain_index);
+    index = end;
+  }
+}
+
+fn append_js_execution_chains<Context: Send>(
+  loaders: &[LoaderItem<Context>],
+  range: Range<usize>,
+  chains: &mut SmallVec<[LoaderChain; 3]>,
+) {
+  let mut index = range.start;
+  while index < range.end {
+    let kind = loaders[index].execution_kind();
+    debug_assert!(kind.is_javascript());
+    let mut end = index + 1;
+    while end < range.end && loaders[end].execution_kind() == kind {
+      end += 1;
+    }
+    chains.push(LoaderChain::execution(index as u8..end as u8, kind));
     index = end;
   }
 }
@@ -167,7 +244,7 @@ fn plan_loader_chains<Context: Send>(loaders: &[LoaderItem<Context>]) -> LoaderC
     u8::MAX,
     loaders.len()
   );
-  let mut chains = SmallVec::<[LoaderChain; 2]>::with_capacity(loaders.len());
+  let mut chains = SmallVec::<[LoaderChain; 3]>::with_capacity(loaders.len());
   let mut root_chain_by_loader = smallvec![u8::MAX; loaders.len()];
   let mut execution_chain_by_loader = smallvec![u16::MAX; loaders.len()];
   let mut index = 0;
@@ -192,15 +269,18 @@ fn plan_loader_chains<Context: Send>(loaders: &[LoaderItem<Context>]) -> LoaderC
 
     let kind = loaders[index].execution_kind();
     let mut end = index + 1;
-    if kind == LoaderExecutionKind::JavaScript {
+    let chain = if kind.is_javascript() {
       while end < loaders.len()
         && !loaders[end].cache()
-        && loaders[end].execution_kind() == LoaderExecutionKind::JavaScript
+        && loaders[end].execution_kind().is_javascript()
       {
         end += 1;
       }
-    }
-    chains.push(LoaderChain::new(index as u8..end as u8, kind));
+      LoaderChain::javascript(index as u8..end as u8)
+    } else {
+      LoaderChain::execution(index as u8..end as u8, kind)
+    };
+    chains.push(chain);
     root_chain_by_loader[index..end].fill(root_chain_index);
     execution_chain_by_loader[index..end].fill(root_chain_index as u16);
     index = end;
@@ -216,6 +296,18 @@ fn plan_loader_chains<Context: Send>(loaders: &[LoaderItem<Context>]) -> LoaderC
     append_execution_chains(loaders, range, &mut chains, &mut execution_chain_by_loader);
     let children_end = chains.len();
     chains[root_chain_index].set_children(children_start as u16..children_end as u16);
+  }
+
+  let execution_chain_count = chains.len();
+  for chain_index in 0..execution_chain_count {
+    if !chains[chain_index].is_javascript_group() {
+      continue;
+    }
+    let range = chains[chain_index].loader_indices();
+    let children_start = chains.len();
+    append_js_execution_chains(loaders, range, &mut chains);
+    let children_end = chains.len();
+    chains[chain_index].set_children(children_start as u16..children_end as u16);
   }
 
   #[cfg(debug_assertions)]
@@ -239,6 +331,39 @@ fn validate_loader_chain_plan<Context: Send>(
   root_chain_by_loader: &[u8],
   execution_chain_by_loader: &[u16],
 ) {
+  fn validate_js_children<Context: Send>(
+    loaders: &[LoaderItem<Context>],
+    chains: &[LoaderChain],
+    parent_range: Range<usize>,
+    children: &Range<u16>,
+  ) {
+    assert!(!children.is_empty());
+    let children = &chains[usize::from(children.start)..usize::from(children.end)];
+    let mut next_start = parent_range.start;
+    let mut prev_kind: Option<LoaderExecutionKind> = None;
+    for child in children {
+      let child_range = child.loader_indices();
+      assert_eq!(child_range.start, next_start);
+      assert!(child_range.start < child_range.end);
+      assert!(child_range.end <= parent_range.end);
+      next_start = child_range.end;
+      let kind = child
+        .execution_kind()
+        .expect("JavaScript children must be main or parallel execution chains");
+      assert!(kind.is_javascript());
+      assert!(
+        loaders[child_range]
+          .iter()
+          .all(|loader| loader.execution_kind() == kind)
+      );
+      if let Some(prev_kind) = prev_kind {
+        assert_ne!(prev_kind, kind);
+      }
+      prev_kind = Some(kind);
+    }
+    assert_eq!(next_start, parent_range.end);
+  }
+
   assert_eq!(root_chain_by_loader.len(), loaders.len());
   assert_eq!(execution_chain_by_loader.len(), loaders.len());
   let root_chain_count = root_chain_by_loader
@@ -254,41 +379,57 @@ fn validate_loader_chain_plan<Context: Send>(
     assert!(range.end <= loaders.len());
     next_start = range.end;
 
-    match chain.children() {
-      Some(children) => {
+    match &chain.kind {
+      LoaderChainKind::Cache { children } => {
         assert!(loaders[range.clone()].iter().all(LoaderItem::cache));
         assert!(!children.is_empty());
         let children = &chains[usize::from(children.start)..usize::from(children.end)];
         let mut next_child_start = range.start;
+        let mut prev_was_js = false;
         for child in children {
           let child_range = child.loader_indices();
           assert_eq!(child_range.start, next_child_start);
+          assert!(child_range.start < child_range.end);
           assert!(child_range.end <= range.end);
           next_child_start = child_range.end;
-          let kind = child
-            .execution_kind()
-            .expect("cache children must be execution chains");
-          assert!(
-            loaders[child_range]
-              .iter()
-              .all(|loader| loader.execution_kind() == kind)
-          );
+          match &child.kind {
+            LoaderChainKind::JavaScript {
+              children: js_children,
+            } => {
+              assert!(!prev_was_js);
+              assert!(
+                loaders[child_range.clone()]
+                  .iter()
+                  .all(|loader| loader.execution_kind().is_javascript())
+              );
+              validate_js_children(loaders, chains, child_range, js_children);
+              prev_was_js = true;
+            }
+            LoaderChainKind::Execution(LoaderExecutionKind::Native) => {
+              assert_eq!(child_range.len(), 1);
+              assert!(loaders[child_range.start].execution_kind().is_native());
+              prev_was_js = false;
+            }
+            _ => panic!("cache children must be native or JavaScript execution chains"),
+          }
         }
         assert_eq!(next_child_start, range.end);
       }
-      None => {
-        assert!(loaders[range.clone()].iter().all(|loader| !loader.cache()));
-        let kind = chain
-          .execution_kind()
-          .expect("execution chains must have an execution kind");
+      LoaderChainKind::JavaScript { children } => {
         assert!(
           loaders[range.clone()]
             .iter()
-            .all(|loader| loader.execution_kind() == kind)
+            .all(|loader| !loader.cache() && loader.execution_kind().is_javascript())
         );
-        if kind == LoaderExecutionKind::Native {
-          assert_eq!(range.len(), 1);
-        }
+        validate_js_children(loaders, chains, range.clone(), children);
+      }
+      LoaderChainKind::Execution(LoaderExecutionKind::Native) => {
+        assert_eq!(range.len(), 1);
+        assert!(!loaders[range.start].cache());
+        assert!(loaders[range.start].execution_kind().is_native());
+      }
+      LoaderChainKind::Execution(LoaderExecutionKind::JavaScript(_)) => {
+        panic!("root chains must group JavaScript loaders under a JavaScript chain");
       }
     }
 
@@ -301,7 +442,11 @@ fn validate_loader_chain_plan<Context: Send>(
       assert_ne!(chain_index, u16::MAX);
       let execution_chain = &chains[usize::from(chain_index)];
       assert!(execution_chain.range().contains(&(loader_index as u8)));
-      assert!(execution_chain.execution_kind().is_some());
+      assert!(matches!(
+        execution_chain.kind,
+        LoaderChainKind::JavaScript { .. }
+          | LoaderChainKind::Execution(LoaderExecutionKind::Native)
+      ));
     }
   }
 
