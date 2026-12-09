@@ -8,7 +8,7 @@
 - Bundle: lazy.chunk.CURRENT_HASH.js
 - Manifest: main.LAST_HASH.hot-update.json, size: 89
 - Update: lazy.LAST_HASH.hot-update.js, size: 334
-- Update: main.LAST_HASH.hot-update.js, size: 7958
+- Update: main.LAST_HASH.hot-update.js, size: 7950
 
 ## Manifest
 
@@ -139,7 +139,7 @@ if (hmr) {
 		clearTimeout(timeout);
 		if (event && event.type != "load") link.parentNode?.removeChild(link);
 		done(event);
-		if (prev) return prev(event);
+		return prev?.(event);
 	};
 	if (link.getAttribute(loadingAttribute)) {
 		var timeout = setTimeout(

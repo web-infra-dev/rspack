@@ -296,6 +296,7 @@ export class Compilation {
   #warnings?: RspackError[];
   #chunks?: ReadonlySet<Chunk>;
   #modules?: ReadonlySet<Module>;
+  #builtModules?: ReadonlySet<Module>;
   #assetsProxy?: Assets;
 
   hooks: Readonly<{
@@ -591,7 +592,10 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
   }
 
   get builtModules(): ReadonlySet<Module> {
-    return new Set(this.#inner.builtModules);
+    if (!this.#builtModules) {
+      this.#builtModules = createModules(this.#inner.builtModules);
+    }
+    return this.#builtModules;
   }
 
   get chunks(): ReadonlySet<Chunk> {
