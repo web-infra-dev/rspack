@@ -10,6 +10,8 @@ import {
 
 const require = createRequire(import.meta.url);
 const cssLoader = require.resolve('css-loader');
+const lessLoader = require.resolve('less-loader');
+const testsNodeModules = path.join(import.meta.dirname, '../../node_modules');
 
 async function assertBuild(
   compiler,
@@ -365,35 +367,14 @@ export default [
         path.join(os.tmpdir(), 'rspack-loader-cache-resource-query-'),
       );
       const counterFile = path.join(temp, 'runs.txt');
-      const loaderFile = path.join(temp, 'query-loader.mjs');
-      fs.writeFileSync(path.join(temp, 'target.custom'), '/* target */\n');
-      fs.writeFileSync(
-        path.join(temp, 'entry.js'),
-        [
-          "import a from './target.custom?variant=a';",
-          "import b from './target.custom?variant=b';",
-          'console.log(a, b);',
-        ].join('\n'),
-      );
-      fs.writeFileSync(
-        loaderFile,
-        [
-          "import fs from 'node:fs';",
-          'export default function queryLoader() {',
-          '  const { counterFile } = this.getOptions();',
-          "  fs.appendFileSync(counterFile, 'x');",
-          '  return `export default ${JSON.stringify(this.resourceQuery)};`;',
-          '}',
-        ].join('\n'),
-      );
 
       function createCompiler(name) {
         return rspack({
           name,
-          context: temp,
+          context: import.meta.dirname,
           mode: 'development',
           devtool: false,
-          entry: './entry.js',
+          entry: './query-entry.js',
           output: { path: path.join(temp, name), filename: 'main.js' },
           cache: { type: 'memory' },
           experiments: { newCache: { loader: true, module: false } },
@@ -404,7 +385,7 @@ export default [
                 type: 'javascript/auto',
                 use: [
                   {
-                    loader: loaderFile,
+                    loader: path.join(import.meta.dirname, 'query-loader.mjs'),
                     options: { counterFile },
                     cache: true,
                   },
@@ -446,133 +427,278 @@ export default [
   {
     name: 'css-extract-ssr-ignore-loader',
     description:
-      'should reuse cached preprocessor loader results in SSR builds that pair ignoreCssLoader with CssExtractRspackPlugin in web builds',
+      'should reuse cached preprocessor and less-loader results in SSR builds that pair ignoreCssLoader with CssExtractRspackPlugin in client builds',
     async run() {
-      const temp = fs.mkdtempSync(
-        path.join(os.tmpdir(), 'rspack-loader-cache-css-ssr-ignore-'),
+      const temp = fs.realpathSync(
+        fs.mkdtempSync(
+          path.join(os.tmpdir(), 'rspack-loader-cache-css-ssr-ignore-'),
+        ),
       );
-      const counterFile = path.join(temp, 'runs.txt');
-      const ignoreCssLoader = path.join(temp, 'ignore-css-loader.mjs');
-      fs.writeFileSync(
-        path.join(temp, 'plain.css'),
-        '/* COLOR_HIT */\n.plain { color: COLOR; }\n',
+      const ignoreCssLoader = path.join(
+        import.meta.dirname,
+        'ignore-css-loader.mjs',
       );
-      fs.writeFileSync(
-        path.join(temp, 'app.module.css'),
-        '/* COLOR_HIT */\n.btn { color: COLOR; }\n',
-      );
-      fs.writeFileSync(
-        path.join(temp, 'entry.js'),
-        [
-          "import './plain.css';",
-          "import styles from './app.module.css';",
-          'console.log(styles.btn);',
-        ].join('\n'),
-      );
-      fs.writeFileSync(
-        ignoreCssLoader,
-        [
-          'export function pitch() {',
-          "  if (!this.resourcePath.endsWith('.module.css')) {",
-          "    return '';",
-          '  }',
-          '}',
-          'export default function (source) {',
-          "  return source.includes('___CSS_LOADER_EXPORT___') ? '' : source;",
-          '}',
-        ].join('\n'),
-      );
-
-      const sharedCountCssLoader = {
-        loader: path.join(import.meta.dirname, 'count-css-loader.mjs'),
-        options: { counterFile, color: 'crimson' },
-        cache: true,
+      const ssrFixtureDir = path.join(import.meta.dirname, 'ssr');
+      const clientCssModules = {
+        auto: true,
+        namedExport: false,
+        localIdentName: '[name]__[local]',
       };
-
-      const web = rspack({
-        name: 'web',
-        context: temp,
-        mode: 'development',
-        devtool: false,
-        entry: './entry.js',
-        output: { path: path.join(temp, 'web'), filename: 'main.js' },
-        cache: { type: 'memory' },
-        experiments: { newCache: { loader: true, module: false } },
-        module: {
-          rules: [
-            {
-              test: /\.css$/,
-              type: 'javascript/auto',
-              use: [
-                CssExtractRspackPlugin.loader,
-                {
-                  loader: cssLoader,
-                  options: { modules: { auto: true, namedExport: false } },
-                },
-                sharedCountCssLoader,
-              ],
-            },
-          ],
-        },
-        plugins: [new CssExtractRspackPlugin({ filename: 'main.css' })],
-      });
+      const serverCssModules = {
+        ...clientCssModules,
+        exportOnlyLocals: true,
+      };
+      const countCssLoaderPath = path.join(
+        import.meta.dirname,
+        'count-css-loader.mjs',
+      );
 
       try {
-        await assertBuild(web, 'web', {
-          cacheInfo: { hits: 0, misses: 2, reused: 0, stores: 2 },
-          counterFile,
-          counter: 'xx',
-          temp,
-          outputFile: 'main.css',
-          contains: ['crimson'],
-        });
+        for (const cacheType of ['memory', 'persistent']) {
+          const runDir = path.join(temp, cacheType);
+          const workDir = path.join(runDir, 'src');
+          const cacheDir = path.join(runDir, 'cache');
+          const counterFile = path.join(runDir, 'runs.txt');
+          const varsLess = path.join(workDir, 'vars.less');
+          fs.cpSync(ssrFixtureDir, workDir, { recursive: true });
+          const initialVarsTime = new Date(Date.now() - 10_000);
+          fs.utimesSync(varsLess, initialVarsTime, initialVarsTime);
 
-        const ssr = rspack({
-          name: 'ssr',
-          context: temp,
-          mode: 'development',
-          devtool: false,
-          entry: './entry.js',
-          output: { path: path.join(temp, 'ssr'), filename: 'main.js' },
-          cache: { type: 'memory' },
-          experiments: { newCache: { loader: true, module: false } },
-          module: {
-            rules: [
-              {
-                test: /\.css$/,
-                type: 'javascript/auto',
-                use: [
-                  ignoreCssLoader,
-                  {
-                    loader: cssLoader,
-                    options: {
-                      modules: {
-                        auto: true,
-                        namedExport: false,
-                        exportOnlyLocals: true,
+          const createCache = () =>
+            cacheType === 'memory'
+              ? { type: 'memory' }
+              : {
+                  type: 'persistent',
+                  maxMemoryGenerations: 0,
+                  storage: { type: 'filesystem', directory: cacheDir },
+                };
+
+          const sharedCountCssLoader = {
+            loader: countCssLoaderPath,
+            options: { counterFile, color: 'crimson' },
+            cache: true,
+          };
+
+          const createClientConfig = (name = 'client') => ({
+            name,
+            target: 'web',
+            context: workDir,
+            mode: 'development',
+            devtool: false,
+            entry: './entry.js',
+            output: { path: path.join(runDir, name), filename: 'main.js' },
+            cache: createCache(),
+            experiments: { newCache: { loader: true, module: false } },
+            resolveLoader: {
+              modules: [testsNodeModules, 'node_modules'],
+            },
+            module: {
+              rules: [
+                {
+                  test: /\.css$/,
+                  type: 'javascript/auto',
+                  use: [
+                    CssExtractRspackPlugin.loader,
+                    {
+                      loader: 'css-loader',
+                      options: { modules: clientCssModules },
+                    },
+                    sharedCountCssLoader,
+                  ],
+                },
+                {
+                  test: /\.less$/,
+                  type: 'javascript/auto',
+                  use: [
+                    CssExtractRspackPlugin.loader,
+                    {
+                      loader: 'css-loader',
+                      options: {
+                        modules: clientCssModules,
+                        importLoaders: 1,
                       },
                     },
-                  },
-                  sharedCountCssLoader,
-                ],
-              },
-            ],
-          },
-        });
-        try {
-          await assertBuild(ssr, 'ssr', {
-            cacheInfo: { hits: 1, misses: 0, reused: 1, stores: 0 },
-            counterFile,
-            counter: 'xx',
-            temp,
-            outputFile: 'main.js',
-            contains: ['btn'],
+                    'builtin:lightningcss-loader',
+                    {
+                      loader: 'less-loader',
+                      cache: true,
+                    },
+                  ],
+                },
+              ],
+            },
+            plugins: [new CssExtractRspackPlugin({ filename: 'main.css' })],
           });
-        } finally {
-          await closeCompiler(ssr);
+
+          const createServerConfig = (name, dependencies) => ({
+            name,
+            dependencies,
+            target: 'node',
+            context: workDir,
+            mode: 'development',
+            devtool: false,
+            entry: './entry.js',
+            output: { path: path.join(runDir, name), filename: 'main.js' },
+            cache: createCache(),
+            experiments: { newCache: { loader: true, module: false } },
+            module: {
+              rules: [
+                {
+                  test: /\.css$/,
+                  type: 'javascript/auto',
+                  use: [
+                    {
+                      loader: ignoreCssLoader,
+                      options: { modules: serverCssModules },
+                    },
+                    {
+                      loader: cssLoader,
+                      options: {
+                        modules: serverCssModules,
+                        importLoaders: 0,
+                      },
+                    },
+                    sharedCountCssLoader,
+                  ],
+                },
+                {
+                  test: /\.less$/,
+                  type: 'javascript/auto',
+                  use: [
+                    {
+                      loader: ignoreCssLoader,
+                      options: { modules: serverCssModules },
+                    },
+                    {
+                      loader: cssLoader,
+                      options: {
+                        modules: serverCssModules,
+                        importLoaders: 0,
+                      },
+                    },
+                    {
+                      loader: lessLoader,
+                      cache: true,
+                    },
+                  ],
+                },
+              ],
+            },
+          });
+
+          const multi = rspack([
+            createClientConfig(),
+            createServerConfig('server', ['client']),
+          ]);
+          try {
+            const multiStats = await runCompiler(multi);
+            expect(multiStats.hasErrors()).toBe(false);
+            const [clientStats, serverStats] = multiStats.stats;
+
+            expect(
+              clientStats.toJson({ all: false, cacheInfo: true }).cacheInfo?.[
+                'client|loader'
+              ],
+            ).toEqual({ hits: 0, misses: 4, reused: 0, stores: 4 });
+            expect(
+              serverStats.toJson({ all: false, cacheInfo: true }).cacheInfo?.[
+                'server|loader'
+              ],
+            ).toEqual({ hits: 2, misses: 0, reused: 2, stores: 0 });
+            expect(fs.readFileSync(counterFile, 'utf8')).toBe('xx');
+
+            const clientCss = fs.readFileSync(
+              path.join(runDir, 'client', 'main.css'),
+              'utf8',
+            );
+            expect(clientCss).toContain('crimson');
+            expect(clientCss).toContain('#234567');
+            expect(clientCss).toContain('#123456');
+            expect(clientCss).toContain('app-module__btn');
+            expect(clientCss).toContain('app-module__card');
+
+            const clientJs = fs.readFileSync(
+              path.join(runDir, 'client', 'main.js'),
+              'utf8',
+            );
+            expect(clientJs).toContain('app-module__btn');
+            expect(clientJs).toContain('app-module__card');
+
+            const serverJs = fs.readFileSync(
+              path.join(runDir, 'server', 'main.js'),
+              'utf8',
+            );
+            expect(serverJs).toContain('app-module__btn');
+            expect(serverJs).toContain('app-module__card');
+            expect(serverJs).not.toContain('crimson');
+            expect(serverJs).not.toContain('#234567');
+            expect(serverJs).not.toContain('#123456');
+            expect(serverJs).not.toContain('___CSS_LOADER_EXPORT___');
+
+            expect(serverStats.compilation.fileDependencies.has(varsLess)).toBe(
+              true,
+            );
+          } finally {
+            await closeCompiler(multi);
+          }
+
+          if (cacheType === 'persistent') {
+            const reopened = rspack(createServerConfig('server-reopen'));
+            try {
+              const stats = await runCompiler(reopened);
+              expect(stats.hasErrors()).toBe(false);
+              expect(
+                stats.toJson({ all: false, cacheInfo: true }).cacheInfo?.[
+                  'server-reopen|loader'
+                ],
+              ).toEqual({ hits: 2, misses: 0, reused: 2, stores: 0 });
+              expect(fs.readFileSync(counterFile, 'utf8')).toBe('xx');
+            } finally {
+              await closeCompiler(reopened);
+            }
+
+            // Editing an @imported .less dependency invalidates only less-loader.
+            const updatedVarsTime = new Date(initialVarsTime.getTime() + 5_000);
+            fs.writeFileSync(varsLess, '@brand: #654321;\n');
+            fs.utimesSync(varsLess, updatedVarsTime, updatedVarsTime);
+
+            const invalidated = rspack(createServerConfig('server-invalidated'));
+            try {
+              const stats = await runCompiler(invalidated);
+              expect(stats.hasErrors()).toBe(false);
+              expect(
+                stats.toJson({ all: false, cacheInfo: true }).cacheInfo?.[
+                  'server-invalidated|loader'
+                ],
+              ).toEqual({ hits: 2, misses: 0, reused: 1, stores: 1 });
+              expect(fs.readFileSync(counterFile, 'utf8')).toBe('xx');
+            } finally {
+              await closeCompiler(invalidated);
+            }
+
+            // Client build should reuse the updated less-loader entry written by server.
+            const clientReopen = rspack(createClientConfig('client-reopen'));
+            try {
+              const stats = await runCompiler(clientReopen);
+              expect(stats.hasErrors()).toBe(false);
+              expect(
+                stats.toJson({ all: false, cacheInfo: true }).cacheInfo?.[
+                  'client-reopen|loader'
+                ],
+              ).toEqual({ hits: 4, misses: 0, reused: 4, stores: 0 });
+              expect(fs.readFileSync(counterFile, 'utf8')).toBe('xx');
+              const updatedClientCss = fs.readFileSync(
+                path.join(runDir, 'client-reopen', 'main.css'),
+                'utf8',
+              );
+              expect(updatedClientCss).toContain('#654321');
+              expect(updatedClientCss).not.toContain('#123456');
+            } finally {
+              await closeCompiler(clientReopen);
+            }
+          }
         }
       } finally {
-        await closeCompiler(web);
         fs.rmSync(temp, { recursive: true, force: true });
       }
     },
