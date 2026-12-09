@@ -36,6 +36,8 @@ export default {
 
 Loaders use a shared source map setting. If either asset type requests full mappings, Rspack enables `this.sourceMap` for all modules.
 
+When JavaScript imports CSS as text, a style element, or a stylesheet object, Rspack embeds an available map in the CSS text for any string devtool except a `hidden` mode. `nosources` omits the original source content. For an array, webpack compatibility selects the first `all` entry, then the first `javascript` entry, then the first `css` entry in order of preference. If the selected value is `false`, or if `experiments.futureDefaults` is enabled with an array, the CSS text has no embedded map.
+
 ## Recommended configurations
 
 The following examples use `process.env.NODE_ENV` to distinguish development from production.

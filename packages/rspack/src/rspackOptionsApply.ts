@@ -255,8 +255,6 @@ export class RspackOptionsApply {
           noSources,
           namespace: options.output.devtoolNamespace,
           debugIds,
-          // A JavaScript-only map does not inline maps in exported CSS text.
-          inlineCss: type === 'javascript' ? false : undefined,
         };
         new Plugin(pluginOptions).apply(compiler);
       } else if (isEvalDevtool(use)) {

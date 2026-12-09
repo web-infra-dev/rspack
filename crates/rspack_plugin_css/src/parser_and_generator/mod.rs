@@ -334,9 +334,14 @@ impl ParserAndGenerator for CssParserAndGenerator {
     self.es_module.hash(&mut hasher);
     self.exports_only.hash(&mut hasher);
     self.runtime_public_path.hash(&mut hasher);
-    self
-      .effective_export_type(module.build_info())
-      .hash(&mut hasher);
+    let export_type = self.effective_export_type(module.build_info());
+    export_type.hash(&mut hasher);
+    if matches!(
+      export_type,
+      Some(CssExportType::Text | CssExportType::Style | CssExportType::CssStyleSheet)
+    ) {
+      compilation.options.devtool.hash(&mut hasher);
+    }
     hash::hash_css_modules(module, compilation, &mut hasher);
     Ok(hasher.digest(&compilation.options.output.hash_digest))
   }

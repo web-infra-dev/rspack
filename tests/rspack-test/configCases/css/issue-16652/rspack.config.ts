@@ -1,5 +1,6 @@
 import { defineConfig } from '@rspack/cli';
 import path from 'node:path';
+import { SourceMapDevToolPlugin } from '@rspack/core';
 
 const devtools = [
   false,
@@ -18,6 +19,7 @@ export default defineConfig(
         mode: 'production',
         target: 'web',
         devtool,
+        plugins: devtool === false ? [new SourceMapDevToolPlugin({})] : [],
         optimization: { minimize: false },
         resolve: {
           alias: {

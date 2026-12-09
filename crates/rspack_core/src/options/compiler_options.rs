@@ -5,6 +5,8 @@ use crate::{
 
 #[derive(Debug)]
 pub struct CompilerOptions {
+  /// String-valued devtool setting visible to generators.
+  pub devtool: Option<String>,
   pub name: Option<String>,
   pub context: Context,
   pub output: OutputOptions,

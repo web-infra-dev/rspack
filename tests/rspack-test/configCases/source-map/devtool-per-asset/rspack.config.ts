@@ -5,12 +5,15 @@ const cases: {
   devtool: DevTool;
   js: boolean | 'cheap' | 'eval' | 'inline';
   css: boolean | 'inline';
+  embedded: boolean | 'nosources';
   modernModule?: boolean;
+  futureDefaults?: boolean;
 }[] = [
   {
     devtool: [{ type: 'javascript', use: 'source-map' }],
     js: true,
     css: false,
+    embedded: true,
   },
   {
     devtool: [
@@ -19,6 +22,7 @@ const cases: {
     ],
     js: false,
     css: true,
+    embedded: false,
   },
   {
     devtool: [
@@ -27,6 +31,7 @@ const cases: {
     ],
     js: true,
     css: 'inline',
+    embedded: true,
   },
   {
     devtool: [
@@ -35,8 +40,14 @@ const cases: {
     ],
     js: 'eval',
     css: true,
+    embedded: true,
   },
-  { devtool: [{ type: 'all', use: 'source-map' }], js: true, css: true },
+  {
+    devtool: [{ type: 'all', use: 'source-map' }],
+    js: true,
+    css: true,
+    embedded: true,
+  },
   {
     devtool: [
       { type: 'all', use: 'source-map' },
@@ -44,6 +55,7 @@ const cases: {
     ],
     js: false,
     css: true,
+    embedded: true,
   },
   {
     devtool: [
@@ -53,6 +65,7 @@ const cases: {
     ],
     js: true,
     css: 'inline',
+    embedded: true,
   },
   {
     devtool: [
@@ -61,6 +74,7 @@ const cases: {
     ],
     js: true,
     css: true,
+    embedded: true,
   },
   {
     devtool: [
@@ -70,17 +84,20 @@ const cases: {
     ],
     js: 'eval',
     css: true,
+    embedded: true,
   },
   {
     devtool: [{ type: 'all', use: 'eval-source-map' }],
     js: true,
     css: false,
+    embedded: true,
     modernModule: true,
   },
   {
     devtool: [{ type: 'javascript', use: 'cheap-source-map' }],
     js: 'cheap',
     css: false,
+    embedded: true,
   },
   {
     devtool: [
@@ -89,129 +106,156 @@ const cases: {
     ],
     js: 'cheap',
     css: true,
+    embedded: true,
   },
   {
     devtool: [{ type: 'javascript', use: 'inline-source-map' }],
     js: 'inline',
     css: false,
+    embedded: true,
   },
-  { devtool: [], js: false, css: false },
+  {
+    devtool: [
+      { type: 'css', use: 'nosources-source-map' },
+      { type: 'css', use: 'source-map' },
+    ],
+    js: false,
+    css: true,
+    embedded: 'nosources',
+  },
+  {
+    devtool: [{ type: 'all', use: 'source-map' }],
+    futureDefaults: true,
+    js: true,
+    css: true,
+    embedded: false,
+  },
+  { devtool: [], js: false, css: false, embedded: false },
 ];
 
 export default defineConfig(
-  cases.map(({ devtool, js, css, modernModule }, index) => {
-    const jsFile = `bundle${index}.${modernModule ? 'mjs' : 'js'}`;
-    const cssFile = `bundle${index}.css`;
-    const useSourceMap =
-      js === true || js === 'eval' || js === 'inline' || css === true;
-    return {
-      mode: 'development',
-      target: 'web',
-      devtool,
-      output: {
-        filename: jsFile,
-        module: modernModule,
-        cssFilename: cssFile,
-        library: modernModule ? { type: 'modern-module' } : undefined,
-      },
-      optimization: modernModule ? { runtimeChunk: false } : undefined,
-      ignoreWarnings: modernModule
-        ? [/is not supported with .library.type: "modern-module"./]
-        : undefined,
-      module: {
-        rules: [
-          {
-            test: /index\.js$/,
-            loader: './check-source-map-loader.js',
-            options: {
-              sourceMap: useSourceMap,
-              simpleSourceMap: js === 'cheap' || css === 'inline',
-              emitAuxiliaryAsset: true,
+  cases.map(
+    ({ devtool, js, css, embedded, modernModule, futureDefaults }, index) => {
+      const jsFile = `bundle${index}.${modernModule ? 'mjs' : 'js'}`;
+      const cssFile = `bundle${index}.css`;
+      const useSourceMap =
+        js === true || js === 'eval' || js === 'inline' || css === true;
+      return {
+        mode: 'development',
+        target: 'web',
+        experiments: { futureDefaults },
+        devtool,
+        output: {
+          filename: jsFile,
+          module: modernModule,
+          cssFilename: cssFile,
+          library: modernModule ? { type: 'modern-module' } : undefined,
+        },
+        optimization: modernModule ? { runtimeChunk: false } : undefined,
+        ignoreWarnings: modernModule
+          ? [/is not supported with .library.type: "modern-module"./]
+          : undefined,
+        module: {
+          rules: [
+            {
+              test: /index\.js$/,
+              loader: './check-source-map-loader.js',
+              options: {
+                sourceMap: useSourceMap,
+                simpleSourceMap: js === 'cheap' || css === 'inline',
+                emitAuxiliaryAsset: true,
+              },
             },
-          },
-          {
-            test: /\.css$/,
-            type: 'css',
-            loader: './check-source-map-loader.js',
-            options: { sourceMap: useSourceMap },
-            oneOf: [{ resourceQuery: '?text', parser: { exportType: 'text' } }],
-          },
-        ],
-      },
-      plugins: [
-        definePlugin((compiler) => {
-          compiler.hooks.afterEmit.tap('CheckDevtool', (compilation) => {
-            expect(Boolean(compilation.getAsset(`${jsFile}.map`))).toBe(
-              js === true || js === 'cheap',
-            );
-            expect(Boolean(compilation.getAsset(`${cssFile}.map`))).toBe(
-              css === true,
-            );
+            {
+              test: /\.css$/,
+              type: 'css',
+              loader: './check-source-map-loader.js',
+              options: { sourceMap: useSourceMap },
+              oneOf: [
+                { resourceQuery: '?text', parser: { exportType: 'text' } },
+              ],
+            },
+          ],
+        },
+        plugins: [
+          definePlugin((compiler) => {
+            compiler.hooks.afterEmit.tap('CheckDevtool', (compilation) => {
+              expect(Boolean(compilation.getAsset(`${jsFile}.map`))).toBe(
+                js === true || js === 'cheap',
+              );
+              expect(Boolean(compilation.getAsset(`${cssFile}.map`))).toBe(
+                css === true,
+              );
 
-            const auxiliaryAsset = compilation.getAsset(
-              'loader-output.txt?name=.js',
-            )!;
-            expect(auxiliaryAsset.source.source().toString()).toBe(
-              'loader output',
-            );
-            expect(auxiliaryAsset.info.related?.sourceMap).toBeUndefined();
-            const filenameMap = auxiliaryAsset.source.map();
-            expect(Boolean(filenameMap)).toBe(Boolean(js || css));
-            if (filenameMap) {
-              expect(filenameMap.sources[0]).toMatch(/index\.js$/);
-            }
-
-            for (const filename of [
-              'loader-map-object.txt',
-              'loader-map-json.txt',
-            ]) {
-              const map = compilation.getAsset(filename)!.source.map();
-              expect(Boolean(map)).toBe(useSourceMap);
-              if (map) {
-                expect(map.sources[0]).toMatch(/index\.js$/);
+              const auxiliaryAsset = compilation.getAsset(
+                'loader-output.txt?name=.js',
+              )!;
+              expect(auxiliaryAsset.source.source().toString()).toBe(
+                'loader output',
+              );
+              expect(auxiliaryAsset.info.related?.sourceMap).toBeUndefined();
+              const filenameMap = auxiliaryAsset.source.map();
+              expect(Boolean(filenameMap)).toBe(Boolean(js || css));
+              if (filenameMap) {
+                expect(filenameMap.sources[0]).toMatch(/index\.js$/);
               }
-            }
-            const jsSource = compilation.getAsset(jsFile)!.source.source();
-            const cssSource = compilation.getAsset(cssFile)!.source.source();
-            expect(String(jsSource).includes('//# sourceMappingURL=')).toBe(
-              Boolean(js),
-            );
-            const embeddedCssMap = String(jsSource).match(
-              /\/\*# sourceMappingURL=data:application\/json[^,]*,([\w+/=]+)\*\//,
-            );
-            expect(Boolean(embeddedCssMap)).toBe(css === 'inline');
-            if (embeddedCssMap) {
-              const map = JSON.parse(
-                Buffer.from(embeddedCssMap[1], 'base64').toString('utf8'),
+
+              for (const filename of [
+                'loader-map-object.txt',
+                'loader-map-json.txt',
+              ]) {
+                const map = compilation.getAsset(filename)!.source.map();
+                expect(Boolean(map)).toBe(useSourceMap);
+                if (map) {
+                  expect(map.sources[0]).toMatch(/index\.js$/);
+                }
+              }
+              const jsSource = compilation.getAsset(jsFile)!.source.source();
+              const cssSource = compilation.getAsset(cssFile)!.source.source();
+              expect(String(jsSource).includes('//# sourceMappingURL=')).toBe(
+                Boolean(js),
               );
-              expect(map.sources[0]).toMatch(/style\.css\b/);
-              expect(map.sourcesContent).toBeUndefined();
-            }
-            expect(String(cssSource).includes('sourceMappingURL=')).toBe(
-              Boolean(css),
-            );
-            expect(String(jsSource).includes('eval(')).toBe(js === 'eval');
-            if (css === 'inline') {
-              expect(
-                String(cssSource).match(/sourceMappingURL=/g),
-              ).toHaveLength(1);
-              const encodedMap = String(cssSource).match(
-                /sourceMappingURL=data:application\/json[^,]*,([^*]+)\*\//,
-              )![1];
-              const map = JSON.parse(
-                Buffer.from(encodedMap, 'base64').toString('utf8'),
+              const embeddedCssMap = String(jsSource).match(
+                /\/\*# sourceMappingURL=data:application\/json[^,]*,([\w+/=]+)\*\//,
               );
-              expect(map.sources[0]).toMatch(/style\.css$/);
-              expect(map.sourcesContent).toBeUndefined();
-              expect(map.mappings).not.toContain(',');
-              const jsMap = compilation.getAsset(`${jsFile}.map`)!;
-              const jsMapJson = JSON.parse(jsMap.source.source().toString());
-              expect(jsMapJson.sourcesContent).toBeDefined();
-              expect(jsMapJson.mappings).toContain(',');
-            }
-          });
-        }),
-      ],
-    };
-  }),
+              expect(Boolean(embeddedCssMap)).toBe(Boolean(embedded));
+              if (embeddedCssMap) {
+                const map = JSON.parse(
+                  Buffer.from(embeddedCssMap[1], 'base64').toString('utf8'),
+                );
+                expect(map.sources[0]).toMatch(/style\.css\b/);
+                if (embedded === 'nosources') {
+                  expect(map.sourcesContent).toBeUndefined();
+                } else {
+                  expect(map.sourcesContent).toEqual(expect.any(Array));
+                }
+              }
+              expect(String(cssSource).includes('sourceMappingURL=')).toBe(
+                Boolean(css),
+              );
+              expect(String(jsSource).includes('eval(')).toBe(js === 'eval');
+              if (css === 'inline') {
+                expect(
+                  String(cssSource).match(/sourceMappingURL=/g),
+                ).toHaveLength(1);
+                const encodedMap = String(cssSource).match(
+                  /sourceMappingURL=data:application\/json[^,]*,([^*]+)\*\//,
+                )![1];
+                const map = JSON.parse(
+                  Buffer.from(encodedMap, 'base64').toString('utf8'),
+                );
+                expect(map.sources[0]).toMatch(/style\.css$/);
+                expect(map.sourcesContent).toBeUndefined();
+                expect(map.mappings).not.toContain(',');
+                const jsMap = compilation.getAsset(`${jsFile}.map`)!;
+                const jsMapJson = JSON.parse(jsMap.source.source().toString());
+                expect(jsMapJson.sourcesContent).toBeDefined();
+                expect(jsMapJson.mappings).toContain(',');
+              }
+            });
+          }),
+        ],
+      };
+    },
+  ),
 );

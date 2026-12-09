@@ -41,6 +41,7 @@ import {
   type LoaderDefinitionFunction,
   type PitchLoaderDefinitionFunction,
 } from './adapterRuleUse';
+import { getDevtoolForGenerators } from './devtool';
 import type {
   CacheNormalized,
   ExperimentsNormalized,
@@ -106,6 +107,10 @@ export const getRawOptions = (
     experiments.newCache.loader;
   return {
     name: options.name,
+    devtool: getDevtoolForGenerators(
+      options.devtool,
+      experiments.futureDefaults,
+    ),
     mode,
     context: options.context!,
     output: getRawOutput(options.output),

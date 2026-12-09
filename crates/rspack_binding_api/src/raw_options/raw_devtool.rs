@@ -108,8 +108,6 @@ pub struct SourceMapDevToolPluginOptions {
   pub file_context: Option<String>,
   #[napi(ts_type = "(false | null) | string")]
   pub filename: Option<RawFilename>,
-  #[napi(skip_typescript)]
-  pub inline_css: Option<bool>,
   #[napi(ts_type = "string | RegExp | (string | RegExp)[]")]
   pub ignore_list: Option<RawAssetConditions>,
   pub module: Option<bool>,
@@ -152,7 +150,6 @@ impl From<SourceMapDevToolPluginOptions> for rspack_plugin_devtool::SourceMapDev
       columns,
       fallback_module_filename_template,
       file_context: opts.file_context,
-      inline_css: opts.inline_css.unwrap_or(filename.is_none()),
       filename,
       ignore_list: opts.ignore_list.map(into_asset_conditions),
       namespace: opts.namespace,

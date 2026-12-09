@@ -1048,6 +1048,7 @@ impl CompilerOptionsBuilder {
     )?;
 
     // apply devtool plugin
+    let devtool_value = (devtool != Devtool::False).then(|| devtool.to_string());
     let devtool_flags = DevtoolFlags::from(devtool);
     if devtool_flags.source_map() {
       let hidden = devtool_flags.hidden();
@@ -1058,7 +1059,6 @@ impl CompilerOptionsBuilder {
       let no_sources = devtool_flags.nosources();
 
       let options = rspack_plugin_devtool::SourceMapDevToolPluginOptions {
-        inline_css: inline,
         filename: (!inline).then_some(output.source_map_filename.as_str().to_string()),
         module_filename_template: output_builder
           .devtool_module_filename_template
@@ -1337,6 +1337,7 @@ impl CompilerOptionsBuilder {
 
     Ok(CompilerOptions {
       name,
+      devtool: devtool_value,
       context,
       output,
       mode,

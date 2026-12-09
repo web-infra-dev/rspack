@@ -159,8 +159,6 @@ pub struct SourceMapDevToolPluginOptions {
   pub file_context: Option<String>,
   // Defines the output filename of the SourceMap (will be inlined if no value is provided).
   pub filename: Option<String>,
-  // Embed maps in CSS text that is exported as JavaScript.
-  pub inline_css: bool,
   // Decide whether to ignore source files that match the specified value in the SourceMap.
   pub ignore_list: Option<AssetConditions>,
   // Indicates whether SourceMaps from loaders should be used (defaults to true).
@@ -184,10 +182,7 @@ pub struct SourceMapDevToolPluginOptions {
 
 impl SourceMapDevToolPluginOptions {
   pub fn module_source_map_kind(&self) -> SourceMapKind {
-    SourceMapKind::from_module(self.module)
-      .with_cheap(!self.columns)
-      .with_no_sources(self.inline_css && self.no_sources)
-      .with_inline(self.inline_css)
+    SourceMapKind::from_module(self.module).with_cheap(!self.columns)
   }
 }
 
@@ -312,7 +307,6 @@ impl SourceMapDevToolPlugin {
       filename,
       ignore_list,
       module: _,
-      inline_css: _,
       module_filename_template,
       namespace,
       no_sources,
@@ -1314,7 +1308,7 @@ impl Plugin for SourceMapDevToolPlugin {
 
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
     SourceMapDevToolModuleOptionsPlugin::new(SourceMapDevToolModuleOptionsPluginOptions {
-      source_map_kind: self.source_map_kind,
+      source_map_kind: ctx.merge_module_source_map_kind(self.source_map_kind),
     })
     .apply(ctx)?;
 

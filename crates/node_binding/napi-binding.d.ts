@@ -2986,6 +2986,7 @@ export interface RawOptimizeSharedConfig {
 }
 
 export interface RawOptions {
+  devtool?: string
   name?: string
   mode?: undefined | 'production' | 'development' | 'none'
   context: string
