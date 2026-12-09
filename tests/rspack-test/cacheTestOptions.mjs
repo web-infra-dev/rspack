@@ -43,6 +43,7 @@ const excludes = {
 		/^container-1-5\/relative-layered-consume-issuer-context$/,
 		/^container-1-5\/provide-sharing-extra-data$/,
 		/^container-1-5\/remote-array-share-scope$/,
+		/^container-1-5\/remove-unused-runtime-matrix$/,
 		/^container-1-5\/runtime-plugin-with-params$/,
 		/^container-1-5\/runtime-plugin-with-used-exports$/,
 		/^container-1-5\/scalar-container-scope-binding$/,

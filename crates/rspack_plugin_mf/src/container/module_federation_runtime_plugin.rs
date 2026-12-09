@@ -8,6 +8,7 @@ use std::{
   sync::{Arc, Mutex},
 };
 
+use camino::Utf8Path;
 use rspack_cacheable::cacheable;
 use rspack_collections::IdentifierSet;
 use rspack_core::{
@@ -15,8 +16,7 @@ use rspack_core::{
   CompilationAdditionalTreeRuntimeRequirements, CompilationFinishModules, CompilationId,
   CompilationOptimizeChunks, CompilationParams, CompilerCompilation, CompilerFinishMake,
   Dependency, DependencyId, DependencyType, EntryOptions, ExportsInfoArtifact, ModuleIdentifier,
-  NormalModule, Plugin, RuntimeGlobals, RuntimeModule, RuntimeSpec, SideEffectsStateArtifact,
-  SourceType,
+  NormalModule, Plugin, RuntimeGlobals, RuntimeModule, SideEffectsStateArtifact, SourceType,
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
@@ -32,6 +32,57 @@ use super::{
   federation_runtime_dependency::FederationRuntimeDependency,
   hoist_container_references_plugin::HoistContainerReferencesPlugin,
 };
+use crate::sharing::consume_shared_module::ConsumeSharedModule;
+
+const MF_RUNTIME_PACKAGES: [&str; 4] = [
+  "@module-federation/runtime",
+  "@module-federation/runtime-core",
+  "@module-federation/enhanced/runtime",
+  "@module-federation/webpack-bundler-runtime",
+];
+
+fn matches_mf_runtime_request(request: &str) -> bool {
+  if request.contains('!') {
+    return false;
+  }
+  MF_RUNTIME_PACKAGES.iter().any(|pkg| {
+    request == *pkg
+      || request
+        .strip_prefix(pkg)
+        .is_some_and(|rest| rest.starts_with('/'))
+  })
+}
+
+fn is_enhanced_runtime_subpath(resource_path: &Utf8Path, desc_path: &Utf8Path) -> bool {
+  let pkg_dir = if desc_path.file_name() == Some("package.json") {
+    desc_path.parent().unwrap_or(desc_path)
+  } else {
+    desc_path
+  };
+  let rel = resource_path.strip_prefix(pkg_dir).unwrap_or(resource_path);
+  rel.components().any(|c| c.as_str() == "runtime")
+    || rel
+      .file_stem()
+      .is_some_and(|stem| stem == "runtime" || stem.starts_with("runtime."))
+}
+
+fn is_mf_runtime_package(normal_module: &NormalModule) -> bool {
+  let resource_data = normal_module.resource_resolved_data();
+  if let Some(desc) = resource_data.description()
+    && let Some(pkg_name) = desc.get(["name"]).as_deref().and_then(|v| v.as_str())
+  {
+    if MF_RUNTIME_PACKAGES.contains(&pkg_name) {
+      return true;
+    }
+    if pkg_name == "@module-federation/enhanced" {
+      return resource_data
+        .path()
+        .is_some_and(|path| is_enhanced_runtime_subpath(path, desc.path()))
+        || matches_mf_runtime_request(normal_module.raw_request());
+    }
+  }
+  matches_mf_runtime_request(normal_module.raw_request())
+}
 
 /// Scope in which an unused bundler runtime include may be omitted.
 #[derive(Debug, Default)]
@@ -139,7 +190,7 @@ async fn finish_make(&self, compilation: &mut Compilation) -> Result<()> {
 }
 
 /// Remove the federation bundler runtime and provider-only modules from entrypoints
-/// and Workers that have no `Expose` or `Remote` modules (within the opt-in scope).
+/// and Workers that do not require federation (within the opt-in scope).
 #[plugin_hook(CompilationOptimizeChunks for ModuleFederationRuntimePlugin, stage = Compilation::OPTIMIZE_CHUNKS_STAGE_BASIC)]
 async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<bool>> {
   let Some(runtime_dep_id) = self
@@ -180,16 +231,72 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
   provider_modules.dedup();
 
   let artifact = &compilation.build_chunk_graph_artifact;
-  let mut required_runtimes = RuntimeSpec::default();
+  let mut required_runtimes = FxHashSet::default();
 
   match self.options.remove_unused_runtime.as_ref() {
     BundlerRuntimeExclusion::Disabled => return Ok(None),
     BundlerRuntimeExclusion::All => {
-      // Automatic mode: retain federation runtime for any runtime that reaches
-      // an Expose (container) or Remote module.
-      let mut seen_chunks = FxHashSet::default();
+      // Automatic mode: retain federation runtime for any runtime that reaches:
+      // 1. An Expose (container) or Remote module,
+      // 2. A ConsumeSharedModule without a local fallback (`import: false`),
+      //    or a singleton ConsumeSharedModule in a non-Web-Worker runtime,
+      // 3. A direct business-code import of an MF runtime package.
+      let all_worker_runtimes = compilation.platform.webworker.unwrap_or(false);
+      let mut non_worker_runtimes: Option<FxHashSet<_>> = None;
+      let mut seen_full_chunks = FxHashSet::default();
+      let mut seen_non_worker_chunks = FxHashSet::default();
+      let mut mf_runtime_modules = Vec::new();
+
       for (mid, module) in mg.modules() {
-        if module.is::<NormalModule>() {
+        if let Some(normal_module) = module.downcast_ref::<NormalModule>() {
+          if is_mf_runtime_package(normal_module) {
+            mf_runtime_modules.push(*mid);
+          }
+          continue;
+        }
+        if let Some(consume_shared) = module.downcast_ref::<ConsumeSharedModule>() {
+          if !consume_shared.has_fallback() {
+            for chunk in artifact.chunk_graph.get_module_chunks(*mid) {
+              if seen_full_chunks.insert(*chunk) {
+                required_runtimes.extend(
+                  artifact
+                    .chunk_by_ukey
+                    .expect_get(chunk)
+                    .runtime()
+                    .iter()
+                    .copied(),
+                );
+              }
+            }
+          } else if consume_shared.is_singleton() && !all_worker_runtimes {
+            let non_worker = non_worker_runtimes.get_or_insert_with(|| {
+              let mut runtimes = FxHashSet::default();
+              for group_ukey in artifact.entrypoints.values() {
+                let entry_chunk = artifact
+                  .chunk_group_by_ukey
+                  .expect_get(group_ukey)
+                  .get_entrypoint_chunk();
+                runtimes.extend(
+                  artifact
+                    .chunk_by_ukey
+                    .expect_get(&entry_chunk)
+                    .runtime()
+                    .iter()
+                    .copied(),
+                );
+              }
+              runtimes
+            });
+            for chunk in artifact.chunk_graph.get_module_chunks(*mid) {
+              if !seen_full_chunks.contains(chunk) && seen_non_worker_chunks.insert(*chunk) {
+                for runtime in artifact.chunk_by_ukey.expect_get(chunk).runtime().iter() {
+                  if non_worker.contains(runtime) {
+                    required_runtimes.insert(*runtime);
+                  }
+                }
+              }
+            }
+          }
           continue;
         }
         if !module
@@ -200,8 +307,118 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
           continue;
         }
         for chunk in artifact.chunk_graph.get_module_chunks(*mid) {
-          if seen_chunks.insert(*chunk) {
-            required_runtimes.extend(artifact.chunk_by_ukey.expect_get(chunk).runtime());
+          if seen_full_chunks.insert(*chunk) {
+            required_runtimes.extend(
+              artifact
+                .chunk_by_ukey
+                .expect_get(chunk)
+                .runtime()
+                .iter()
+                .copied(),
+            );
+          }
+        }
+      }
+
+      if !mf_runtime_modules.is_empty() {
+        // Exclude the federation bootstrap / provider subgraph so bootstrap and
+        // runtimePlugin imports of MF runtime packages do not retain every entry.
+        let mut bootstrap_roots = IdentifierSet::default();
+        bootstrap_roots.insert(runtime_module);
+        bootstrap_roots.extend(other_runtime_modules.iter().copied());
+        bootstrap_roots.extend(provider_modules.iter().copied());
+
+        let mut bootstrap_modules = bootstrap_roots.clone();
+        let mut bootstrap_queue: VecDeque<ModuleIdentifier> =
+          bootstrap_roots.iter().copied().collect();
+        while let Some(curr) = bootstrap_queue.pop_front() {
+          for conn in mg.get_outgoing_connections(&curr) {
+            let target = *conn.module_identifier();
+            if bootstrap_modules.insert(target) {
+              bootstrap_queue.push_back(target);
+            }
+          }
+        }
+
+        let mut rev_visited = IdentifierSet::default();
+        let mut rev_queue = VecDeque::new();
+        for &mid in &mf_runtime_modules {
+          if !bootstrap_modules.contains(&mid) {
+            for chunk in artifact.chunk_graph.get_module_chunks(mid) {
+              if seen_full_chunks.insert(*chunk) {
+                required_runtimes.extend(
+                  artifact
+                    .chunk_by_ukey
+                    .expect_get(chunk)
+                    .runtime()
+                    .iter()
+                    .copied(),
+                );
+              }
+            }
+          } else if rev_visited.insert(mid) {
+            rev_queue.push_back(mid);
+          }
+        }
+
+        while let Some(curr) = rev_queue.pop_front() {
+          for conn in mg.get_incoming_connections(&curr) {
+            if let Some(orig) = conn.original_module_identifier {
+              if bootstrap_roots.contains(&orig) {
+                continue;
+              }
+              if !bootstrap_modules.contains(&orig) {
+                for chunk in artifact.chunk_graph.get_module_chunks(orig) {
+                  if seen_full_chunks.insert(*chunk) {
+                    required_runtimes.extend(
+                      artifact
+                        .chunk_by_ukey
+                        .expect_get(chunk)
+                        .runtime()
+                        .iter()
+                        .copied(),
+                    );
+                  }
+                }
+              } else if rev_visited.insert(orig) {
+                rev_queue.push_back(orig);
+              }
+            } else {
+              if conn.dependency_id == runtime_dep_id {
+                continue;
+              }
+              if matches!(
+                mg.dependency_by_id(&conn.dependency_id).dependency_type(),
+                DependencyType::FederationRuntime | DependencyType::ProvideSharedModule
+              ) {
+                continue;
+              }
+              for group_ukey in artifact
+                .entrypoints
+                .values()
+                .chain(artifact.async_entrypoints.iter())
+              {
+                let entry_chunk = artifact
+                  .chunk_group_by_ukey
+                  .expect_get(group_ukey)
+                  .get_entrypoint_chunk();
+                if artifact
+                  .chunk_graph
+                  .get_chunk_entry_modules_with_chunk_group_iterable(&entry_chunk)
+                  .contains_key(&curr)
+                  && seen_full_chunks.insert(entry_chunk)
+                {
+                  required_runtimes.extend(
+                    artifact
+                      .chunk_by_ukey
+                      .expect_get(&entry_chunk)
+                      .runtime()
+                      .iter()
+                      .copied(),
+                  );
+                }
+              }
+            }
           }
         }
       }
@@ -231,7 +448,14 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
             .chunk_group_by_ukey
             .expect_get(group_ukey)
             .get_entrypoint_chunk();
-          required_runtimes.extend(artifact.chunk_by_ukey.expect_get(&entry_chunk).runtime());
+          required_runtimes.extend(
+            artifact
+              .chunk_by_ukey
+              .expect_get(&entry_chunk)
+              .runtime()
+              .iter()
+              .copied(),
+          );
         }
       }
     }

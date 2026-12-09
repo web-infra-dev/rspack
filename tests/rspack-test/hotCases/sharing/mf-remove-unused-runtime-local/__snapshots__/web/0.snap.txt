@@ -1,0 +1,13 @@
+# Case mf-remove-unused-runtime-local: Step 0
+
+## Changed Files
+
+
+## Asset Files
+- Bundle: local.js
+- Bundle: remote.js
+
+## Manifest
+
+
+## Update
