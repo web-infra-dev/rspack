@@ -1,3 +1,4 @@
+mod built_modules;
 mod chunks;
 mod code_generation_results;
 mod dependencies;
@@ -7,12 +8,13 @@ mod modules;
 
 use std::{cell::RefCell, ptr::NonNull, sync::Arc};
 
+use built_modules::BuiltModules;
 use chunks::Chunks;
 pub use code_generation_results::*;
 use dependencies::FileSystemDependencies;
 use diagnostics::Diagnostics;
 use entries::JsEntries;
-use modules::{Modules, ModulesKind};
+use modules::Modules;
 use napi_derive::napi;
 use rspack_core::{
   BindingCell, Compilation, CompilationId, DependencyRef, EntryOptions, ExportsInfoArtifact,
@@ -247,12 +249,12 @@ impl JsCompilation {
 
   #[napi(getter)]
   pub fn modules(&self) -> Modules {
-    Modules::new(self.id, ModulesKind::All)
+    Modules::new(self.id)
   }
 
   #[napi(getter)]
-  pub fn built_modules(&self) -> Modules {
-    Modules::new(self.id, ModulesKind::Built)
+  pub fn built_modules(&self) -> BuiltModules {
+    BuiltModules::new(self.id)
   }
 
   #[napi]

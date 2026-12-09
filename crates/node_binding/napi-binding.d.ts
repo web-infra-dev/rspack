@@ -81,6 +81,13 @@ export declare class AsyncDependenciesBlock {
   get blocks(): AsyncDependenciesBlock[]
 }
 
+/** Read-only operations on a compilation's built module collection. */
+export declare class BuiltModules {
+  size(): number
+  has(value: Module): boolean
+  values(): ReadonlyArray<Module>
+}
+
 export declare class Chunk {
   get name(): string | undefined
   get id(): string | number | undefined
@@ -231,7 +238,7 @@ export declare class JsCompilation {
   getAssetSource(name: string): JsSource | null
   getAssetNativeSource(name: string): JsNativeSource | null
   get modules(): Modules
-  get builtModules(): Modules
+  get builtModules(): BuiltModules
   getOptimizationBailout(): Array<JsStatsOptimizationBailout>
   get chunks(): Chunks
   getNamedChunkKeys(): Array<string>
