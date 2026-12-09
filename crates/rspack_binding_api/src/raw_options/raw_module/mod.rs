@@ -61,6 +61,7 @@ pub struct RawLoaderMetadata {
   pub parallel: Option<bool>,
   #[debug(skip)]
   pub options_serialized: Option<Buffer>,
+  pub options_serialization_error: Option<String>,
 }
 
 pub(crate) fn into_loader_filter(value: Either<String, RspackRegex>) -> LoaderFilter {
@@ -81,9 +82,11 @@ fn into_loader_metadata(loader: &str, value: RawLoaderMetadata) -> Option<Arc<Lo
   });
   let filter = value.code_filter.map(into_loader_filter);
   let parallel = value.parallel.unwrap_or(false);
-  let serialized_options = value
-    .options_serialized
-    .map(|bytes| Box::<[u8]>::from(bytes.as_ref()));
+  let serialized_options = match (value.options_serialization_error, value.options_serialized) {
+    (Some(err), _) => Some(Err(err)),
+    (None, Some(bytes)) => Some(Ok(Box::<[u8]>::from(bytes.as_ref()))),
+    (None, None) => None,
+  };
   if cache.is_none() && filter.is_none() && !parallel && serialized_options.is_none() {
     return None;
   }

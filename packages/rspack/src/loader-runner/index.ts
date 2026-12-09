@@ -30,8 +30,8 @@ import { createHash } from '../util/createHash';
 import { absolutify, contextify } from '../util/identifier';
 import { memoize } from '../util/memoize';
 import {
+  assertCloneableBuildInfo,
   readAdditionalData,
-  warnUnserializableBuildInfo,
   writeMainAdditionalData,
 } from './service';
 import {
@@ -40,6 +40,7 @@ import {
   initCommonLoaderContext,
   LoaderObject,
   type LoaderObjectOptions,
+  normalizeExecutionError,
 } from './shared';
 import { extractLoaderName, loadLoader } from './utils';
 
@@ -315,15 +316,18 @@ export async function runLoaders(
           .slice(0, loaderChainStart)
           .find((loader) => Boolean(loader.parallel));
   if (compiler.options?.cache || nextParallelLoader) {
-    flushDirtyBuildInfo(inputs._module, (buildInfo) => {
-      if (nextParallelLoader) {
-        warnUnserializableBuildInfo(
-          compiler,
-          buildInfo as unknown as Record<string, unknown>,
-          nextParallelLoader.request,
-        );
-      }
-    });
+    try {
+      flushDirtyBuildInfo(inputs._module, (buildInfo) => {
+        if (!effects.error && nextParallelLoader) {
+          assertCloneableBuildInfo(
+            buildInfo as unknown as Record<string, unknown>,
+            nextParallelLoader.request,
+          );
+        }
+      });
+    } catch (error) {
+      effects.error = normalizeExecutionError(error);
+    }
   }
 
   const dependencies = getDependencies();

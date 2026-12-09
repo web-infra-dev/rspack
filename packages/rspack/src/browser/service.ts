@@ -33,7 +33,7 @@ export function serializeLoaderOptionsForParallel(
 
 export function serializeCompilerLoaderOptionsForParallel(
   _loaderOptions: Record<string, unknown> | undefined,
-): { serialized?: Buffer; unserializableKeys?: string[]; error?: string } {
+): { serialized?: Buffer; error?: string } {
   return {};
 }
 
@@ -41,16 +41,9 @@ export function hasParallelLoaders(_compiler: Compiler): boolean {
   return false;
 }
 
-export function warnUnserializableBuildInfo(
-  _compiler: Compiler,
+export function assertCloneableBuildInfo(
   _buildInfo: Record<string, unknown>,
   _loaderRequest?: string,
-): void {}
-
-export function reportUnserializableCompilerLoaderOptions(
-  _compiler: Compiler,
-  _keys: string[],
-  _error?: string,
 ): void {}
 
 export function registerParallelLoader(_compiler: Compiler): void {}

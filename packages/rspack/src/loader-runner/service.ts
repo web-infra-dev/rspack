@@ -71,10 +71,6 @@ export function getCompilerThreadId(): number {
 
 const owner = getCompilerThreadId();
 const parallelCompilers = new WeakSet<Compiler>();
-const unserializableCompilerLoaderWarnings = new WeakMap<
-  Compiler,
-  { keys: string[]; error?: string }
->();
 const workerPorts = new Map<number, MessagePort>();
 
 type WorkerOptions = { maxWorkers?: number };
@@ -619,55 +615,18 @@ function ensureNativeLoaderWorkers(options?: WorkerOptions): void {
   ensureNativeLoaderWorkersLocal(resolvedOptions);
 }
 
-function warnUnserializableCompilerLoaderOptions(
-  compiler: Compiler,
-  keys: string[],
-  error?: string,
-): void {
-  const fields = keys.map((key) => `\`options.loader.${key}\``).join(', ');
-  const detail = error ? `\n${error}` : '';
-  compiler
-    .getInfrastructureLogger('rspack.JsLoaderRspackPlugin')
-    .warn(
-      `Some fields in \`options.loader\` (${fields}) are not structured-cloneable and will be omitted in parallel loader workers.${detail}`,
-    );
-}
-
 export function hasParallelLoaders(compiler: Compiler): boolean {
   return parallelCompilers.has(compiler);
 }
 
-export function warnUnserializableBuildInfo(
-  compiler: Compiler,
+export function assertCloneableBuildInfo(
   buildInfo: Record<string, unknown>,
   loaderRequest?: string,
 ): void {
   if (IS_BROWSER || process.env.WASM) return;
   const custom = pickCustomBuildInfoFields(buildInfo);
   if (Object.keys(custom).length === 0) return;
-  try {
-    checkCloneableProps({ 'module.buildInfo': custom }, loaderRequest ?? '');
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    compiler
-      .getInfrastructureLogger('rspack.LoaderRunner')
-      .warn(
-        `Some custom \`module.buildInfo\` fields are not structured-cloneable and will be omitted in parallel loader workers.\n${message}`,
-      );
-  }
-}
-
-export function reportUnserializableCompilerLoaderOptions(
-  compiler: Compiler,
-  keys: string[],
-  error?: string,
-): void {
-  if (IS_BROWSER || process.env.WASM || keys.length === 0) return;
-  if (parallelCompilers.has(compiler)) {
-    warnUnserializableCompilerLoaderOptions(compiler, keys, error);
-    return;
-  }
-  unserializableCompilerLoaderWarnings.set(compiler, { keys, error });
+  checkCloneableProps({ 'module.buildInfo': custom }, loaderRequest ?? '');
 }
 
 export function registerParallelLoader(compiler: Compiler): void {
@@ -675,15 +634,6 @@ export function registerParallelLoader(compiler: Compiler): void {
   ensureNativeLoaderWorkers();
   if (!parallelCompilers.has(compiler)) {
     parallelCompilers.add(compiler);
-    const pendingWarning = unserializableCompilerLoaderWarnings.get(compiler);
-    if (pendingWarning) {
-      unserializableCompilerLoaderWarnings.delete(compiler);
-      warnUnserializableCompilerLoaderOptions(
-        compiler,
-        pendingWarning.keys,
-        pendingWarning.error,
-      );
-    }
     compiler.hooks.make.tapPromise(
       { name: 'RspackLoaderWorkerPool', stage: Number.NEGATIVE_INFINITY },
       () => startNativeLoaderWorkers(),

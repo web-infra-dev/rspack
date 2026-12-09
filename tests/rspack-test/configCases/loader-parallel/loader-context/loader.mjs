@@ -93,6 +93,7 @@ export default async function () {
     parallel: this.parallel,
     version: this.version,
     mode: this.mode,
+    target: this.target,
     hasRootContext: Boolean(this.rootContext),
     hasHashFunction: Boolean(compilation.outputOptions.hashFunction),
     envConstType: typeof compilation.options.output.environment.const,

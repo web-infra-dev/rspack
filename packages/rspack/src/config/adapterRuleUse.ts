@@ -642,28 +642,19 @@ function createRawModuleRuleUsesImpl(
         `\`Rule.use.parallel\` requires \`Rule.use.options\` to be an object.\nHowever the received value is \`${use.options}\` under option path \`${path}[${index}]\`\nInternally, parallelism is provided by passing \`Rule.use.ident\` to the loader as an identifier to ident the parallelism option\nYou can either replace the \`Rule.use.loader\` with \`Rule.use.options = {}\` or remove \`Rule.use.parallel\`.`,
       );
     }
-    let parallel = createRawLoaderParallel(use.parallel);
+    const parallel = createRawLoaderParallel(use.parallel);
     let optionsSerialized: Buffer | undefined;
+    let optionsSerializationError: string | undefined;
     if (parallel !== undefined) {
       if (!isBuiltin) {
         const serialized = serializeLoaderOptionsForParallel(
           use.options,
           use.loader,
         );
-        if (serialized.error !== undefined) {
-          parallel = undefined;
-          options.compiler
-            .getInfrastructureLogger('rspack.RuleSet')
-            .warn(
-              `${serialized.error}\nRspack has changed \`parallel\` to \`false\` for this loader.`,
-            );
-        } else {
-          optionsSerialized = serialized.serialized;
-        }
+        optionsSerialized = serialized.serialized;
+        optionsSerializationError = serialized.error;
       }
-      if (parallel !== undefined) {
-        registerParallelLoader(options.compiler);
-      }
+      registerParallelLoader(options.compiler);
     }
     const hasLoaderMetadata =
       optionsCacheKey !== undefined ||
@@ -683,6 +674,7 @@ function createRawModuleRuleUsesImpl(
           codeFilter,
           parallel,
           optionsSerialized,
+          optionsSerializationError,
         }
       : undefined;
     return {

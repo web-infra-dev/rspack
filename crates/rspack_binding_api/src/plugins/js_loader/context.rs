@@ -39,7 +39,7 @@ impl TypeName for JsSerializedLoaderOptions {
 
 impl ToNapiValue for JsSerializedLoaderOptions {
   unsafe fn to_napi_value(env: sys::napi_env, val: Self) -> Result<sys::napi_value> {
-    let Some(bytes) = val.0.serialized_options.as_deref() else {
+    let Some(Ok(bytes)) = val.0.serialized_options.as_ref() else {
       return unsafe { <() as ToNapiValue>::to_napi_value(env, ()) };
     };
     bytes_to_napi_buffer(env, bytes)
@@ -81,7 +81,7 @@ impl JsLoaderDescriptor {
     let options_serialized = include_options
       .then(|| value.metadata())
       .flatten()
-      .filter(|metadata| metadata.serialized_options.is_some())
+      .filter(|metadata| matches!(metadata.serialized_options, Some(Ok(_))))
       .map(|metadata| JsSerializedLoaderOptions(Arc::clone(metadata)));
     Self {
       loader: value.request().to_string(),

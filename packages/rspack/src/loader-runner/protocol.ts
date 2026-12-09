@@ -288,41 +288,9 @@ export function serializeLoaderOptionsForParallel(
 
 export function serializeCompilerLoaderOptionsForParallel(
   loaderOptions: Record<string, unknown> | undefined,
-): { serialized?: Buffer; unserializableKeys?: string[]; error?: string } {
-  if (IS_BROWSER || process.env.WASM || !loaderOptions) return {};
-  const { serialize } = require('node:v8') as typeof import('node:v8');
-  try {
-    return { serialized: serialize(loaderOptions) };
-  } catch {
-    const cloneable: Record<string, unknown> = {};
-    const uncloneable: Record<string, unknown> = {};
-    let hasCloneable = false;
-    for (const key of Object.keys(loaderOptions)) {
-      const value = loaderOptions[key];
-      try {
-        serialize(value);
-        cloneable[key] = value;
-        hasCloneable = true;
-      } catch {
-        uncloneable[key] = value;
-      }
-    }
-    const unserializableKeys = Object.keys(uncloneable);
-    let error: string | undefined;
-    if (unserializableKeys.length > 0) {
-      try {
-        checkCloneableProps({ 'options.loader': uncloneable }, '');
-      } catch (cloneError) {
-        error =
-          cloneError instanceof Error ? cloneError.message : String(cloneError);
-      }
-    }
-    return {
-      serialized: hasCloneable ? serialize(cloneable) : undefined,
-      unserializableKeys,
-      error,
-    };
-  }
+): { serialized?: Buffer; error?: string } {
+  if (!loaderOptions) return {};
+  return serializeLoaderOptionsForParallel(loaderOptions, '', 'options.loader');
 }
 
 export function serializeLoaderValue(value: unknown): Buffer | undefined {

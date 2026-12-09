@@ -859,9 +859,14 @@ impl<'a> BuiltinPlugin<'a> {
           .get_named_property::<Option<u32>>("threadId")?
           .unwrap_or(0);
         crate::js_tasks::ensure_compiler_thread_registered(&env, compiler_thread_id)?;
-        let loader_options = options
-          .get_named_property::<Option<Buffer>>("loaderOptionsSerialized")?
-          .map(|bytes| Box::<[u8]>::from(bytes.as_ref()));
+        let loader_options =
+          if let Some(err) = options.get_named_property::<Option<String>>("loaderOptionsError")? {
+            Some(Err(err))
+          } else {
+            options
+              .get_named_property::<Option<Buffer>>("loaderOptionsSerialized")?
+              .map(|bytes| Ok(Box::<[u8]>::from(bytes.as_ref())))
+          };
         let experiments_css = options.get_named_property::<Option<bool>>("experimentsCss")?;
         let loader_runner_getter = JsLoaderRunnerGetter::new(&env)?;
         plugins.push(

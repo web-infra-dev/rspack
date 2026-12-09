@@ -84,6 +84,19 @@ pub(crate) async fn loader_yield(
     mut state,
     mut effects,
   } = if is_parallel {
+    for item in &loader_context.loader_items[execution_span.clone()] {
+      if let Some(Err(err)) = item
+        .metadata()
+        .and_then(|metadata| metadata.serialized_options.as_ref())
+      {
+        return Err(error!("{err}"));
+      }
+    }
+    let compiler_loader_options = match self.compiler_loader_options.as_ref() {
+      Some(Ok(bytes)) => Some(bytes.as_ref()),
+      Some(Err(err)) => return Err(error!("{err}")),
+      None => None,
+    };
     let owner = self
       .pool_owner
       .get()
@@ -96,7 +109,7 @@ pub(crate) async fn loader_yield(
     let context = JsWorkerLoaderContext::from_runner_context(
       &loader_context.context,
       self.compiler_thread_id,
-      self.compiler_loader_options.as_deref(),
+      compiler_loader_options,
       self.experiments_css,
     );
     let request =

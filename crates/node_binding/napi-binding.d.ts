@@ -2847,6 +2847,7 @@ export interface RawLoaderMetadata {
   codeFilter?: string | RegExp
   parallel?: boolean
   optionsSerialized?: Buffer
+  optionsSerializationError?: string
 }
 
 export interface RawManifestExposeOption {

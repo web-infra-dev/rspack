@@ -4,7 +4,6 @@ import type { Compiler } from '../Compiler';
 import { runLoaders } from '../loader-runner';
 import {
   getCompilerThreadId,
-  reportUnserializableCompilerLoaderOptions,
   serializeCompilerLoaderOptionsForParallel,
 } from '../loader-runner/service';
 import { create } from './base';
@@ -12,6 +11,12 @@ import { create } from './base';
 export const JsLoaderRspackPlugin = create(
   BuiltinPluginName.JsLoaderRspackPlugin,
   (compiler: Compiler) => {
+    let compilerLoaderOptions:
+      { serialized?: Buffer; error?: string } | undefined;
+    const getCompilerLoaderOptions = () =>
+      (compilerLoaderOptions ??= serializeCompilerLoaderOptionsForParallel(
+        compiler.options.loader,
+      ));
     return {
       runner: (request: JsLoaderRunRequest) => runLoaders(compiler, request),
       threadId: getCompilerThreadId(),
@@ -21,16 +26,10 @@ export const JsLoaderRspackPlugin = create(
       // Read lazily when creating the native JsCompiler so defaulted and
       // plugin-mutated `compiler.options.loader` fields are included.
       get loaderOptionsSerialized() {
-        const { serialized, unserializableKeys, error } =
-          serializeCompilerLoaderOptionsForParallel(compiler.options.loader);
-        if (unserializableKeys?.length) {
-          reportUnserializableCompilerLoaderOptions(
-            compiler,
-            unserializableKeys,
-            error,
-          );
-        }
-        return serialized;
+        return getCompilerLoaderOptions().serialized;
+      },
+      get loaderOptionsError() {
+        return getCompilerLoaderOptions().error;
       },
     };
   },

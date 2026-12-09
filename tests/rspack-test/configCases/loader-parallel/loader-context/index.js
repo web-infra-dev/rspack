@@ -8,6 +8,7 @@ it('should expose loader context APIs in parallel loaders', () => {
     parallel: true,
     version: 2,
     mode: 'development',
+    target: expect.any(String),
     hasRootContext: true,
     hasHashFunction: true,
     envConstType: 'boolean',
