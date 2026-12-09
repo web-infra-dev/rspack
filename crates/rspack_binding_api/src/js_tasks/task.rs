@@ -144,13 +144,14 @@ impl ToNapiValue for JsLoaderTask {
     task.set(
       "context",
       JsWorkerLoaderContext::new(
+        &env,
         compiler_id,
         compilation_id,
         compiler_thread_id,
         &options,
-        compiler_loader_options,
+        compiler_loader_options.as_deref(),
         experiments_css,
-      ),
+      )?,
     )?;
 
     let dispose = env.create_function_from_closure::<(), (), _>("dispose", move |_| {
