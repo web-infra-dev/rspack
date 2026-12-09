@@ -1,19 +1,43 @@
 use std::{
   boxed::Box,
-  sync::{Arc, Mutex},
+  sync::{Arc, Mutex, RwLock},
   time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use napi::{Either, bindgen_prelude::*};
 use napi_derive::*;
 use rspack_napi::threadsafe_function::ThreadsafeFunction;
-use rspack_paths::InternedPath;
+use rspack_paths::{InternedPath, Utf8Path};
 use rspack_regex::RspackRegex;
 use rspack_watcher::{
-  FsEventKind, FsWatcher, FsWatcherIgnored, FsWatcherIgnoredItem, FsWatcherOptions, IgnoredFn,
-  TimeInfoEntries, TimeInfoEntry,
+  DiskInputFileSystem, FsEventKind, FsWatcher, FsWatcherIgnored, FsWatcherIgnoredItem,
+  FsWatcherOptions, IgnoredFn, TimeInfoEntries, TimeInfoEntry, WatchInputFileSystem,
 };
 use rustc_hash::FxHashSet;
+
+use crate::virtual_modules::{JsVirtualFileStore, VirtualFileStore};
+
+/// A [`WatchInputFileSystem`] that treats a path as existing when it is on the
+/// real disk OR present in the virtual file store, so virtual modules are not
+/// misreported as removed when they change.
+struct VirtualAwareInputFileSystem {
+  store: Arc<RwLock<dyn VirtualFileStore>>,
+}
+
+impl std::fmt::Debug for VirtualAwareInputFileSystem {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("VirtualAwareInputFileSystem").finish()
+  }
+}
+
+impl WatchInputFileSystem for VirtualAwareInputFileSystem {
+  fn exists(&self, path: &Utf8Path) -> bool {
+    if path.exists() {
+      return true;
+    }
+    self.store.read().is_ok_and(|store| store.contains(path))
+  }
+}
 
 type JsWatcherIgnoredItem = Either<String, RspackRegex>;
 type JsWatcherIgnored = Either5<
@@ -242,14 +266,25 @@ fn timestamp_to_system_time(millis: u64) -> SystemTime {
 #[napi]
 impl NativeWatcher {
   #[napi(constructor)]
-  pub fn new(options: NativeWatcherOptions) -> Self {
-    let watcher = FsWatcher::new(
+  pub fn new(
+    options: NativeWatcherOptions,
+    virtual_file_store: Option<&JsVirtualFileStore>,
+  ) -> Self {
+    let input_fs: Arc<dyn WatchInputFileSystem> = match virtual_file_store {
+      Some(store) => Arc::new(VirtualAwareInputFileSystem {
+        store: store.store(),
+      }),
+      None => Arc::new(DiskInputFileSystem),
+    };
+
+    let watcher = FsWatcher::with_input_file_system(
       FsWatcherOptions {
         follow_symlinks: options.follow_symlinks.unwrap_or(false),
         poll_interval: options.poll_interval,
         aggregate_timeout: options.aggregate_timeout,
       },
       to_fs_watcher_ignored(options.ignored),
+      input_fs,
     );
 
     Self {

@@ -2263,3 +2263,107 @@ fn a_context_found_gone_through_an_event_below_it_reads_as_absent() {
     "the gone context reads as absent: {entry:?}"
   );
 }
+
+/// Virtual paths present in `WatchInputFileSystem` (absent from disk) must not
+/// be reported as removed by initial scan / attach, and injected `Change`
+/// events for them must stay `Change` rather than normalizing to `Remove`.
+#[test]
+fn virtual_path_in_input_fs_is_not_reported_removed_and_keeps_change_events() {
+  use std::sync::{Arc, RwLock};
+
+  use rspack_paths::{Utf8Path, Utf8PathBuf};
+  use rspack_util::fx_hash::FxHashSet;
+  use rspack_watcher::{FsWatcherIgnored, WatchInputFileSystem};
+
+  #[derive(Debug, Default)]
+  struct StubInputFileSystem {
+    existing: RwLock<FxHashSet<Utf8PathBuf>>,
+  }
+
+  impl WatchInputFileSystem for StubInputFileSystem {
+    fn exists(&self, path: &Utf8Path) -> bool {
+      path.exists()
+        || self
+          .existing
+          .read()
+          .is_ok_and(|existing| existing.contains(path))
+    }
+  }
+
+  let input_fs = Arc::new(StubInputFileSystem::default());
+  let watcher_input_fs = Arc::clone(&input_fs);
+  let mut helper = helpers::TestHelper::new(|| {
+    FsWatcher::with_input_file_system(
+      FsWatcherOptions {
+        aggregate_timeout: Some(100),
+        ..Default::default()
+      },
+      FsWatcherIgnored::None,
+      watcher_input_fs,
+    )
+  });
+
+  std::fs::create_dir_all(helper.join("src")).unwrap();
+  helper.file("src/entry.js");
+
+  let virtual_in_existing_dir = helper.join("src/virtual.js");
+  let virtual_in_missing_dir = helper.join("__virtual__/dynamic-module.js");
+  {
+    let mut existing = input_fs.existing.write().unwrap();
+    existing.insert(virtual_in_existing_dir.clone());
+    existing.insert(virtual_in_missing_dir.clone());
+  }
+
+  // Let the setup's own writes age out, so FSEvents cannot deliver them late.
+  std::thread::sleep(std::time::Duration::from_millis(1000));
+
+  let rx = helper.watch(
+    f!(
+      "src/entry.js",
+      "src/virtual.js",
+      "__virtual__/dynamic-module.js"
+    ),
+    e!(),
+    e!(),
+  );
+
+  // Give the initial scan time to finish and confirm no spurious Remove fires.
+  std::thread::sleep(std::time::Duration::from_millis(300));
+  while let Ok(ev) = rx.try_recv() {
+    if let helpers::Event::Aggregated(batch) = ev {
+      assert!(
+        !batch
+          .deleted_files
+          .contains(virtual_in_existing_dir.as_str())
+          && !batch
+            .deleted_files
+            .contains(virtual_in_missing_dir.as_str()),
+        "virtual paths must not be reported as removed on initial scan: {batch:?}"
+      );
+    }
+  }
+
+  helper.trigger_event("src/virtual.js", rspack_watcher::FsEventKind::Change);
+  helper.trigger_event(
+    "__virtual__/dynamic-module.js",
+    rspack_watcher::FsEventKind::Change,
+  );
+
+  wait_for_aggregated(&helper, rx, |batch| {
+    assert!(
+      !batch
+        .deleted_files
+        .contains(virtual_in_existing_dir.as_str())
+        && !batch
+          .deleted_files
+          .contains(virtual_in_missing_dir.as_str()),
+      "virtual paths must not normalize to Remove: {batch:?}"
+    );
+    batch
+      .changed_files
+      .contains(virtual_in_existing_dir.as_str())
+      && batch
+        .changed_files
+        .contains(virtual_in_missing_dir.as_str())
+  });
+}

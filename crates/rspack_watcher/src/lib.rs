@@ -4,6 +4,7 @@ mod disk_watcher;
 mod events;
 mod executor;
 mod ignored;
+mod input_file_system;
 #[cfg_attr(not(feature = "testing"), allow(dead_code))]
 mod link_resolver;
 mod scan;
@@ -31,6 +32,7 @@ use disk_watcher::DiskWatcher;
 use executor::{Aggregated, Executor};
 use ignored::IgnoredMatcher;
 pub use ignored::{FsWatcherIgnored, FsWatcherIgnoredItem, IgnoredFn};
+pub use input_file_system::{DiskInputFileSystem, WatchInputFileSystem};
 use rspack_error::Result;
 use rspack_paths::{InternedPath, InternedPathMap};
 use rspack_util::fx_hash::FxHashSet as HashSet;
@@ -231,12 +233,27 @@ struct FsWatcherInner {
 }
 
 impl FsWatcher {
-  /// Creates a new [`FsWatcher`] instance with the specified options and ignored paths.
+  /// Creates a new [`FsWatcher`] whose existence checks consult the real disk.
   pub fn new(options: FsWatcherOptions, ignored: FsWatcherIgnored) -> Self {
+    Self::with_input_file_system(options, ignored, Arc::new(DiskInputFileSystem))
+  }
+
+  /// Creates a new [`FsWatcher`] that resolves path existence through
+  /// `input_fs` (e.g. a virtual-module-aware file system) instead of the real
+  /// disk, so a virtual module absent from disk is not misreported as removed.
+  pub fn with_input_file_system(
+    options: FsWatcherOptions,
+    ignored: FsWatcherIgnored,
+    input_fs: Arc<dyn WatchInputFileSystem>,
+  ) -> Self {
     let (tx, rx) = mpsc::unbounded_channel();
 
     let matcher = Arc::new(IgnoredMatcher::new(ignored));
-    let manager = Arc::new(WatcherManager::new(matcher, options.follow_symlinks));
+    let manager = Arc::new(WatcherManager::with_input_fs(
+      matcher,
+      options.follow_symlinks,
+      input_fs,
+    ));
     let state = Arc::new(SubscriptionState::new(Arc::clone(&manager)));
     let disk_watcher_cell = USE_DIRECTORY_WATCHES.then(|| Arc::new(OnceLock::new()));
     let trigger = Arc::new(Trigger::new(manager, tx, disk_watcher_cell.clone()));

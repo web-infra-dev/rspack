@@ -53,7 +53,7 @@ impl WatcherManager {
     let (is_dir, is_symlink, dir_mtime) = probe_directory(&os_path);
     let parent_has_missing = self.parent_has_missing_sub(&norm);
 
-    let (needs_initial_scan, events, nested_subdirs) = {
+    let (needs_initial_scan, mut events, nested_subdirs) = {
       let mut dw = self.watcher_mut(&norm);
       dw.add_subscription(&norm, WatcherSubKind::Directory, dir, start_time);
       let turned_nested = dw.set_nested_watching(true);
@@ -69,6 +69,9 @@ impl WatcherManager {
         (rescan_self, events, nested_subdirs)
       }
     };
+    events.retain(|(path, kind)| {
+      *kind != FsEventKind::Remove || !self.exists_in_input_fs(path.as_ref())
+    });
 
     if is_dir {
       self.absent_dws.remove(&norm);
@@ -458,16 +461,22 @@ impl WatcherManager {
     start_time: u64,
   ) -> Option<FileAttachOutcome> {
     let dir = DirectoryWatcher::owner(path)?;
-    let mut dw = self.watcher_mut(&dir);
-    dw.add_subscription(path, kind, path, start_time);
-    if dw.is_scanning() {
-      let initial = dw.initial_scan;
-      dw.request_scan_again(initial);
+    let (needs_initial_scan, mut event) = {
+      let mut dw = self.watcher_mut(&dir);
+      dw.add_subscription(path, kind, path, start_time);
+      if dw.is_scanning() {
+        let initial = dw.initial_scan;
+        dw.request_scan_again(initial);
+      }
+      let needs_initial_scan = dw.initial_scan && !dw.is_scanning();
+      let event = dw
+        .check_target_on_attach(path, kind, start_time)
+        .map(|event_kind| (path.clone(), event_kind));
+      (needs_initial_scan, event)
+    };
+    if matches!(event, Some((_, FsEventKind::Remove))) && self.exists_in_input_fs(path.as_ref()) {
+      event = None;
     }
-    let needs_initial_scan = dw.initial_scan && !dw.is_scanning();
-    let event = dw
-      .check_target_on_attach(path, kind, start_time)
-      .map(|event_kind| (path.clone(), event_kind));
     Some(FileAttachOutcome {
       dir,
       needs_initial_scan,

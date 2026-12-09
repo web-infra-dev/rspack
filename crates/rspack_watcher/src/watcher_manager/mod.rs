@@ -20,7 +20,7 @@ use rspack_util::fx_hash::FxHashMap;
 #[cfg(feature = "testing")]
 use crate::directory_watcher::WatcherSubKind;
 use crate::{
-  FsEventKind,
+  DiskInputFileSystem, FsEventKind, WatchInputFileSystem,
   directory_watcher::DirectoryWatcher,
   ignored::IgnoredMatcher,
   time::{FileTime, ReportedBaseline},
@@ -93,6 +93,7 @@ pub struct WatcherManager {
   ancestor_dw_counts: RwLock<FxHashMap<InternedPath, usize>>,
   pub(crate) absent_dws: InternedPathDashSet,
   pub(crate) ignored: Arc<IgnoredMatcher>,
+  pub(crate) input_fs: Arc<dyn WatchInputFileSystem>,
   pub(crate) follow_symlinks: bool,
   pub(crate) closed: Arc<AtomicBool>,
 }
@@ -105,14 +106,27 @@ impl Default for WatcherManager {
 
 impl WatcherManager {
   pub(crate) fn new(ignored: Arc<IgnoredMatcher>, follow_symlinks: bool) -> Self {
+    Self::with_input_fs(ignored, follow_symlinks, Arc::new(DiskInputFileSystem))
+  }
+
+  pub(crate) fn with_input_fs(
+    ignored: Arc<IgnoredMatcher>,
+    follow_symlinks: bool,
+    input_fs: Arc<dyn WatchInputFileSystem>,
+  ) -> Self {
     Self {
       directories: Arc::new(InternedPathDashMap::default()),
       ancestor_dw_counts: RwLock::new(FxHashMap::default()),
       absent_dws: InternedPathDashSet::default(),
       ignored,
+      input_fs,
       follow_symlinks,
       closed: Arc::new(AtomicBool::new(false)),
     }
+  }
+
+  pub(crate) fn exists_in_input_fs(&self, path: &Path) -> bool {
+    self.input_fs.exists(path)
   }
 
   fn record_ancestor_dw_insert(&self, norm: &InternedPath) {

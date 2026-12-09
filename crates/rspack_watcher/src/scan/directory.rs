@@ -90,7 +90,7 @@ fn handle_unreadable_directory(task: &ScanTask<'_>, initial: bool) -> DirectoryS
   let manager = task.manager();
   let dir = task.dir();
   let parent_has_missing = manager.parent_has_missing_sub(dir);
-  let Some((removed_subdirs, events)) = task.commit(|dw| {
+  let Some((removed_subdirs, mut events)) = task.commit(|dw| {
     let removed_subdirs = dw.clear_for_unreadable_scan();
     if dw.has_explicit_directory_sub() {
       manager.absent_dws.insert(dir.clone());
@@ -110,6 +110,8 @@ fn handle_unreadable_directory(task: &ScanTask<'_>, initial: bool) -> DirectoryS
   }) else {
     return DirectoryScanOutcome::Stop;
   };
+  events
+    .retain(|ev| ev.kind != FsEventKind::Remove || !manager.exists_in_input_fs(ev.path.as_ref()));
   manager.clear_removed_subdirs(removed_subdirs);
 
   DirectoryScanOutcome::Done {
@@ -452,6 +454,8 @@ pub(super) async fn scan_watched_directory(
     min_dir_start_time,
     &mut events,
   );
+  events
+    .retain(|ev| ev.kind != FsEventKind::Remove || !manager.exists_in_input_fs(ev.path.as_ref()));
 
   DirectoryScanOutcome::Done {
     events,
