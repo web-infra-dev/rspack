@@ -275,7 +275,7 @@ export interface InitCommonLoaderContextOptions {
   effects: JsLoaderRunEffects;
   getResolver: (options?: ResolveOptionsWithDependencyType) => Resolver;
   importModuleNative: NativeImportModuleFn;
-  takeModuleExecutionResult: (id: number) => Promise<unknown> | unknown;
+  takeModuleExecutionResult: (id: number) => unknown;
   getModuleIdentifier: () => string;
   onImportTraceStart?: () => void;
   onImportTraceEnd?: () => void;
@@ -370,69 +370,103 @@ export function initCommonLoaderContext(
     callback?: (err?: null | Error, exports?: any) => any,
   ) {
     const options = userOptions ?? {};
-    const runImport = async () => {
-      onImportTraceStart?.();
-      let res: JsExecuteModuleResult;
-      try {
-        res = await new Promise<JsExecuteModuleResult>((resolve, reject) => {
-          importModuleNative(
-            request,
-            options.layer,
-            options.publicPath,
-            options.baseUri,
-            getModuleIdentifier(),
-            loaderContext.context,
-            (err, result) => {
-              if (err) reject(err);
-              else resolve(result!);
-            },
-          );
-        });
-      } catch (err) {
+    let traceEnded = false;
+    const endImportTrace = () => {
+      if (!traceEnded) {
+        traceEnded = true;
         onImportTraceEnd?.();
+      }
+    };
+    const finalCallback = (
+      onError: (err: any) => void,
+      onDone: (res: any) => void,
+    ) => {
+      return (err?: Error | null, res?: JsExecuteModuleResult) => {
+        if (err) {
+          endImportTrace();
+          onError(err);
+          return;
+        }
+        const result = res!;
+        for (const dep of result.buildDependencies) {
+          loaderContext.addBuildDependency(dep);
+        }
+        for (const dep of result.contextDependencies) {
+          loaderContext.addContextDependency(dep);
+        }
+        for (const dep of result.missingDependencies) {
+          loaderContext.addMissingDependency(dep);
+        }
+        for (const dep of result.fileDependencies) {
+          loaderContext.addDependency(dep);
+        }
+        if (result.cacheable === false) {
+          loaderContext.cacheable(false);
+        }
+        endImportTrace();
+
+        if (result.errors.length > 0) {
+          let executionError: unknown;
+          try {
+            executionError = takeModuleExecutionResult(result.id);
+          } catch (takeErr) {
+            onError(takeErr);
+            return;
+          }
+          if (executionError != null) {
+            onError(executionError);
+          } else if (result.errors.length === 1) {
+            onError(result.errors[0]);
+          } else {
+            const error = new AggregateError(
+              result.errors,
+              result.errors.map((item: RspackError) => item.message).join('\n'),
+            );
+            (error as RspackError).hideStack = true;
+            onError(error);
+          }
+        } else {
+          let exports: unknown;
+          try {
+            exports = takeModuleExecutionResult(result.id);
+          } catch (takeErr) {
+            onError(takeErr);
+            return;
+          }
+          onDone(exports);
+        }
+      };
+    };
+
+    const runImport = (
+      onError: (err: any) => void,
+      onDone: (res: any) => void,
+    ) => {
+      onImportTraceStart?.();
+      try {
+        importModuleNative(
+          request,
+          options.layer,
+          options.publicPath,
+          options.baseUri,
+          getModuleIdentifier(),
+          loaderContext.context,
+          finalCallback(onError, onDone),
+        );
+      } catch (err) {
+        endImportTrace();
         throw err;
       }
-      for (const dep of res.buildDependencies) {
-        loaderContext.addBuildDependency(dep);
-      }
-      for (const dep of res.contextDependencies) {
-        loaderContext.addContextDependency(dep);
-      }
-      for (const dep of res.missingDependencies) {
-        loaderContext.addMissingDependency(dep);
-      }
-      for (const dep of res.fileDependencies) {
-        loaderContext.addDependency(dep);
-      }
-      if (res.cacheable === false) {
-        loaderContext.cacheable(false);
-      }
-      onImportTraceEnd?.();
-
-      if (res.errors.length > 0) {
-        const executionError = await takeModuleExecutionResult(res.id);
-        if (executionError != null) {
-          throw executionError;
-        }
-        if (res.errors.length === 1) {
-          throw res.errors[0];
-        }
-        const error = new AggregateError(
-          res.errors,
-          res.errors.map((item: RspackError) => item.message).join('\n'),
-        );
-        (error as RspackError).hideStack = true;
-        throw error;
-      }
-      return await takeModuleExecutionResult(res.id);
     };
 
     if (!callback) {
-      return runImport();
+      return new Promise((resolve, reject) => {
+        runImport(reject, resolve);
+      });
     }
-    runImport().then(
-      (res) => callback(undefined, res),
+    runImport(
       (err) => callback(err),
+      (res) => callback(undefined, res),
     );
   } as LoaderContext['importModule'];
 
