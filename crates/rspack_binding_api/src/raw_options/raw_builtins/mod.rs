@@ -677,22 +677,23 @@ impl<'a> BuiltinPlugin<'a> {
       }
       BuiltinPluginName::AssetModulesPlugin => plugins.push(AssetPlugin::default().boxed()),
       BuiltinPluginName::SourceMapDevToolPlugin => {
-        let (options, source_map_kind) =
-          downcast_into::<SourceMapDevToolPluginOptions>(self.options)
-            .map_err(|report| napi::Error::from_reason(report.to_string()))?
-            .into_options_and_module_source_map_kind();
         plugins.push(
-          SourceMapDevToolPlugin::new_with_module_source_map_kind(options, source_map_kind).boxed(),
+          SourceMapDevToolPlugin::new(
+            downcast_into::<SourceMapDevToolPluginOptions>(self.options)
+              .map_err(|report| napi::Error::from_reason(report.to_string()))?
+              .into(),
+          )
+          .boxed(),
         );
       }
       BuiltinPluginName::EvalSourceMapDevToolPlugin => {
-        let (options, source_map_kind) =
-          downcast_into::<SourceMapDevToolPluginOptions>(self.options)
-            .map_err(|report| napi::Error::from_reason(report.to_string()))?
-            .into_options_and_module_source_map_kind();
         plugins.push(
-          EvalSourceMapDevToolPlugin::new_with_module_source_map_kind(options, source_map_kind)
-            .boxed(),
+          EvalSourceMapDevToolPlugin::new(
+            downcast_into::<SourceMapDevToolPluginOptions>(self.options)
+              .map_err(|report| napi::Error::from_reason(report.to_string()))?
+              .into(),
+          )
+          .boxed(),
         );
       }
       BuiltinPluginName::EvalDevToolModulePlugin => {

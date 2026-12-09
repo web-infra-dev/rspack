@@ -68,6 +68,15 @@ impl SourceMapKind {
     self
   }
 
+  pub fn merge(self, other: Self) -> Self {
+    let mut merged = self | other;
+    // Keep columns if either enabled plugin needs them.
+    if (self.enabled() && !self.cheap()) || (other.enabled() && !other.cheap()) {
+      merged.remove(Self::Cheap);
+    }
+    merged
+  }
+
   pub fn enabled(&self) -> bool {
     self.source_map() || self.simple_source_map()
   }

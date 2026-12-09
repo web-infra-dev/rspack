@@ -159,6 +159,8 @@ pub struct SourceMapDevToolPluginOptions {
   pub file_context: Option<String>,
   // Defines the output filename of the SourceMap (will be inlined if no value is provided).
   pub filename: Option<String>,
+  // Embed maps in CSS text that is exported as JavaScript.
+  pub inline_css: bool,
   // Decide whether to ignore source files that match the specified value in the SourceMap.
   pub ignore_list: Option<AssetConditions>,
   // Indicates whether SourceMaps from loaders should be used (defaults to true).
@@ -184,8 +186,8 @@ impl SourceMapDevToolPluginOptions {
   pub fn module_source_map_kind(&self) -> SourceMapKind {
     SourceMapKind::from_module(self.module)
       .with_cheap(!self.columns)
-      .with_no_sources(self.no_sources)
-      .with_inline(self.filename.is_none())
+      .with_no_sources(self.inline_css && self.no_sources)
+      .with_inline(self.inline_css)
   }
 }
 
@@ -291,7 +293,7 @@ pub struct SourceMapDevToolPlugin {
   columns: bool,
   no_sources: bool,
   public_path: Option<String>,
-  source_map_kind: Option<SourceMapKind>,
+  source_map_kind: SourceMapKind,
   source_root: Option<Arc<str>>,
   test: Option<AssetConditions>,
   include: Option<AssetConditions>,
@@ -302,13 +304,6 @@ pub struct SourceMapDevToolPlugin {
 impl SourceMapDevToolPlugin {
   pub fn new(options: SourceMapDevToolPluginOptions) -> Self {
     let source_map_kind = options.module_source_map_kind();
-    Self::new_with_module_source_map_kind(options, Some(source_map_kind))
-  }
-
-  pub fn new_with_module_source_map_kind(
-    options: SourceMapDevToolPluginOptions,
-    source_map_kind: Option<SourceMapKind>,
-  ) -> Self {
     let SourceMapDevToolPluginOptions {
       append,
       columns,
@@ -317,6 +312,7 @@ impl SourceMapDevToolPlugin {
       filename,
       ignore_list,
       module: _,
+      inline_css: _,
       module_filename_template,
       namespace,
       no_sources,
@@ -1317,12 +1313,10 @@ impl Plugin for SourceMapDevToolPlugin {
   }
 
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
-    if let Some(source_map_kind) = self.source_map_kind {
-      SourceMapDevToolModuleOptionsPlugin::new(SourceMapDevToolModuleOptionsPluginOptions {
-        source_map_kind,
-      })
-      .apply(ctx)?;
-    }
+    SourceMapDevToolModuleOptionsPlugin::new(SourceMapDevToolModuleOptionsPluginOptions {
+      source_map_kind: self.source_map_kind,
+    })
+    .apply(ctx)?;
 
     ctx.compiler_hooks.compilation.tap(compilation::new(self));
     ctx

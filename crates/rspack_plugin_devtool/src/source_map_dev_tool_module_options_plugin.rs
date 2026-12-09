@@ -55,7 +55,8 @@ async fn build_module(
   _compilation_id: CompilationId,
   module: &mut BoxModule,
 ) -> Result<()> {
-  module.build_result_mut().source_map_kind = self.source_map_kind;
+  let kind = &mut module.build_result_mut().source_map_kind;
+  *kind = kind.merge(self.source_map_kind);
   Ok(())
 }
 
@@ -70,7 +71,11 @@ async fn runtime_module(
   let Some(runtime_module) = runtime_modules.get_mut(module_identifier) else {
     return Ok(());
   };
-  runtime_module.set_source_map_kind(self.source_map_kind);
+  runtime_module.set_source_map_kind(
+    runtime_module
+      .get_source_map_kind()
+      .merge(self.source_map_kind),
+  );
   Ok(())
 }
 

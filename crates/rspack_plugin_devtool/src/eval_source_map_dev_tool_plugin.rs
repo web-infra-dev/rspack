@@ -40,7 +40,7 @@ const EVAL_SOURCE_MAP_DEV_TOOL_PLUGIN_NAME: &str = "rspack.EvalSourceMapDevToolP
 #[plugin]
 #[derive(Debug)]
 pub struct EvalSourceMapDevToolPlugin {
-  source_map_kind: Option<SourceMapKind>,
+  source_map_kind: SourceMapKind,
   columns: bool,
   no_sources: bool,
   #[debug(skip)]
@@ -60,13 +60,6 @@ pub struct EvalSourceMapDevToolPlugin {
 impl EvalSourceMapDevToolPlugin {
   pub fn new(options: SourceMapDevToolPluginOptions) -> Self {
     let source_map_kind = options.module_source_map_kind();
-    Self::new_with_module_source_map_kind(options, Some(source_map_kind))
-  }
-
-  pub fn new_with_module_source_map_kind(
-    options: SourceMapDevToolPluginOptions,
-    source_map_kind: Option<SourceMapKind>,
-  ) -> Self {
     let namespace = options.namespace.unwrap_or_default();
 
     Self::new_inner(
@@ -343,12 +336,10 @@ impl Plugin for EvalSourceMapDevToolPlugin {
   }
 
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
-    if let Some(source_map_kind) = self.source_map_kind {
-      SourceMapDevToolModuleOptionsPlugin::new(SourceMapDevToolModuleOptionsPluginOptions {
-        source_map_kind,
-      })
-      .apply(ctx)?;
-    }
+    SourceMapDevToolModuleOptionsPlugin::new(SourceMapDevToolModuleOptionsPluginOptions {
+      source_map_kind: self.source_map_kind,
+    })
+    .apply(ctx)?;
 
     ctx.compiler_hooks.compilation.tap(compilation::new(self));
     ctx

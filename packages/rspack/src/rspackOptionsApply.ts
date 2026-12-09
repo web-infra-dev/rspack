@@ -76,11 +76,7 @@ import {
   URLPlugin,
   WorkerPlugin,
 } from './builtin-plugin';
-import {
-  getSourceMapModuleOptions,
-  isEvalDevtool,
-  resolveDevtoolEntries,
-} from './config/devtool';
+import { isEvalDevtool, resolveDevtoolEntries } from './config/devtool';
 import { getTargetProperties, getTargetsProperties } from './config/target';
 import MemoryCachePlugin from './lib/cache/MemoryCachePlugin';
 import EntryOptionPlugin from './lib/EntryOptionPlugin';
@@ -227,13 +223,6 @@ export class RspackOptionsApply {
         ? [{ type: 'all', use: options.devtool }]
         : [];
 
-    // Split asset settings share a single module options plugin.
-    let moduleOptions:
-      ReturnType<typeof getSourceMapModuleOptions> | false | undefined =
-      devtool.length > 1
-        ? getSourceMapModuleOptions(devtool, options.output.sourceMapFilename)
-        : undefined;
-
     for (const { type, use } of devtool) {
       if (!use) {
         continue;
@@ -266,12 +255,10 @@ export class RspackOptionsApply {
           noSources,
           namespace: options.output.devtoolNamespace,
           debugIds,
-          moduleOptions,
+          // A JavaScript-only map does not inline maps in exported CSS text.
+          inlineCss: type === 'javascript' ? false : undefined,
         };
         new Plugin(pluginOptions).apply(compiler);
-        if (moduleOptions) {
-          moduleOptions = false;
-        }
       } else if (isEvalDevtool(use)) {
         new EvalDevToolModulePlugin({
           moduleFilenameTemplate: options.output.devtoolModuleFilenameTemplate,

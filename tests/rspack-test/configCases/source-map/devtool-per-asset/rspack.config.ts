@@ -125,6 +125,7 @@ export default defineConfig(
             loader: './check-source-map-loader.js',
             options: {
               sourceMap: useSourceMap,
+              simpleSourceMap: js === 'cheap' || css === 'inline',
               emitAuxiliaryAsset: true,
             },
           },
@@ -206,6 +207,7 @@ export default defineConfig(
               const jsMap = compilation.getAsset(`${jsFile}.map`)!;
               const jsMapJson = JSON.parse(jsMap.source.source().toString());
               expect(jsMapJson.sourcesContent).toBeDefined();
+              expect(jsMapJson.mappings).toContain(',');
             }
           });
         }),

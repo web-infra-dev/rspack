@@ -1058,6 +1058,7 @@ impl CompilerOptionsBuilder {
       let no_sources = devtool_flags.nosources();
 
       let options = rspack_plugin_devtool::SourceMapDevToolPluginOptions {
+        inline_css: inline,
         filename: (!inline).then_some(output.source_map_filename.as_str().to_string()),
         module_filename_template: output_builder
           .devtool_module_filename_template

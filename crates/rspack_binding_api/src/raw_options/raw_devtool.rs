@@ -9,7 +9,6 @@ use rspack_core::PathData;
 use rspack_plugin_devtool::{
   Append, EvalDevToolModulePluginOptions, ModuleFilenameTemplate, ModuleFilenameTemplateFnCtx,
 };
-use rspack_util::source_map::SourceMapKind;
 
 use crate::{
   asset_condition::{RawAssetConditions, into_asset_conditions},
@@ -109,6 +108,8 @@ pub struct SourceMapDevToolPluginOptions {
   pub file_context: Option<String>,
   #[napi(ts_type = "(false | null) | string")]
   pub filename: Option<RawFilename>,
+  #[napi(skip_typescript)]
+  pub inline_css: Option<bool>,
   #[napi(ts_type = "string | RegExp | (string | RegExp)[]")]
   pub ignore_list: Option<RawAssetConditions>,
   pub module: Option<bool>,
@@ -125,39 +126,6 @@ pub struct SourceMapDevToolPluginOptions {
   #[napi(ts_type = "string | RegExp | (string | RegExp)[]")]
   pub exclude: Option<RawAssetConditions>,
   pub debug_ids: Option<bool>,
-  #[napi(skip_typescript)]
-  pub module_options: Option<Either<bool, RawSourceMapModuleOptions>>,
-}
-
-#[napi(object, object_to_js = false)]
-pub struct RawSourceMapModuleOptions {
-  pub module: bool,
-  pub columns: bool,
-  pub no_sources: bool,
-  pub inline: bool,
-}
-
-impl SourceMapDevToolPluginOptions {
-  pub fn into_options_and_module_source_map_kind(
-    mut self,
-  ) -> (
-    rspack_plugin_devtool::SourceMapDevToolPluginOptions,
-    Option<SourceMapKind>,
-  ) {
-    let module_options = self.module_options.take();
-    let options: rspack_plugin_devtool::SourceMapDevToolPluginOptions = self.into();
-    let source_map_kind = match module_options {
-      Some(Either::A(false)) => None,
-      Some(Either::B(module_options)) => Some(
-        SourceMapKind::from_module(module_options.module)
-          .with_cheap(!module_options.columns)
-          .with_no_sources(module_options.no_sources)
-          .with_inline(module_options.inline),
-      ),
-      _ => Some(options.module_source_map_kind()),
-    };
-    (options, source_map_kind)
-  }
 }
 
 impl From<SourceMapDevToolPluginOptions> for rspack_plugin_devtool::SourceMapDevToolPluginOptions {
@@ -184,6 +152,7 @@ impl From<SourceMapDevToolPluginOptions> for rspack_plugin_devtool::SourceMapDev
       columns,
       fallback_module_filename_template,
       file_context: opts.file_context,
+      inline_css: opts.inline_css.unwrap_or(filename.is_none()),
       filename,
       ignore_list: opts.ignore_list.map(into_asset_conditions),
       namespace: opts.namespace,

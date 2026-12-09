@@ -1,9 +1,10 @@
 const assert = require('node:assert/strict');
 
 module.exports = function (source) {
-  const { sourceMap, emitAuxiliaryAsset } = this.getOptions();
+  const { sourceMap, simpleSourceMap, emitAuxiliaryAsset } = this.getOptions();
   assert.equal(this.sourceMap, sourceMap, this.resourcePath);
   if (emitAuxiliaryAsset) {
+    assert.equal(this._module.useSimpleSourceMap, simpleSourceMap);
     const map = {
       version: 3,
       file: 'loader-output.txt',
