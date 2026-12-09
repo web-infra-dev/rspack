@@ -80,6 +80,7 @@ mod location;
 mod logging;
 mod module;
 mod module_bridge;
+mod module_executor;
 mod module_graph;
 mod module_graph_connection;
 mod modules;

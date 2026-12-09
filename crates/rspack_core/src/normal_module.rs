@@ -456,6 +456,7 @@ impl Module for NormalModule {
     let compilation_id = build_context.compilation_id;
     let compiler_options = build_context.compiler_options.clone();
     let resolver_factory = build_context.resolver_factory.clone();
+    let module_executor = build_context.module_executor.clone();
     let fs = build_context.fs.clone();
     let loader_cache = build_context.loader_cache.upgrade();
     let (loader_result, err) = run_loaders(
@@ -473,6 +474,7 @@ impl Module for NormalModule {
         loader_cache_counters: build_context.loader_cache_counters.clone(),
         file_system_info: build_context.file_system_info.clone(),
         resolver_factory,
+        module_executor,
         source_map_kind: self.build_result.get().source_map_kind,
         module: self,
       },

@@ -39,6 +39,7 @@ impl Task<ExecutorTaskContext> for EntryTask {
       tracker,
       executed_entry_deps,
       has_build_cycle,
+      ..
     } = context;
 
     let mut res = vec![];

@@ -5,23 +5,26 @@ mod execute;
 mod module_tracker;
 mod overwrite;
 
+use std::sync::Arc;
+
 use rspack_collections::{Identifier, IdentifierDashMap, IdentifierDashSet, IdentifierSet};
 use rspack_error::Result;
+use rspack_tasks::CompilerContext;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use tokio::{
   sync::{
-    mpsc::{UnboundedSender, unbounded_channel},
+    mpsc::{UnboundedSender, WeakUnboundedSender, unbounded_channel},
     oneshot,
   },
   task,
 };
 
-pub use self::execute::{ExecuteModuleId, ExecutedRuntimeModule};
+pub use self::execute::{ExecuteModuleId, ExecuteModuleResult, ExecutedRuntimeModule};
 use self::{
   context::{ExecutorTaskContext, ImportModuleMeta},
   ctrl::{CtrlTask, Event},
   entry::EntryTask,
-  execute::{ExecuteModuleResult, ExecuteTask},
+  execute::ExecuteTask,
 };
 use super::{
   BuildModuleGraphArtifact,
@@ -29,8 +32,21 @@ use super::{
 };
 use crate::{
   Compilation, CompilationAsset, Context, DependencyId, ExportsInfoArtifact, PublicPath, StealCell,
-  build_module_graph::module_executor::execute::ExecuteResult, task_loop::run_task_loop,
+  task_loop::run_task_loop,
 };
+
+#[derive(Debug, Default)]
+pub(super) struct ModuleExecutorState {
+  pub(super) module_assets: IdentifierDashMap<HashMap<String, CompilationAsset>>,
+  pub(super) code_generated_modules: IdentifierDashSet,
+  pub(super) executed_runtime_modules: IdentifierDashMap<ExecutedRuntimeModule>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ModuleExecutorHandle {
+  event_sender: WeakUnboundedSender<Event>,
+  compiler_context: Arc<CompilerContext>,
+}
 
 #[derive(Debug)]
 pub struct ModuleExecutor {
@@ -44,9 +60,7 @@ pub struct ModuleExecutor {
   // temporary data, used by hook_after_finish_modules
   event_sender: Option<UnboundedSender<Event>>,
   stop_receiver: Option<oneshot::Receiver<(ExecutorTaskContext, Result<()>)>>,
-  module_assets: IdentifierDashMap<HashMap<String, CompilationAsset>>,
-  code_generated_modules: IdentifierDashSet,
-  pub executed_runtime_modules: IdentifierDashMap<ExecutedRuntimeModule>,
+  state: Arc<ModuleExecutorState>,
 }
 
 impl Default for ModuleExecutor {
@@ -59,9 +73,7 @@ impl Default for ModuleExecutor {
       executed_entry_deps: Default::default(),
       event_sender: Default::default(),
       stop_receiver: Default::default(),
-      module_assets: Default::default(),
-      code_generated_modules: Default::default(),
-      executed_runtime_modules: Default::default(),
+      state: Default::default(),
     }
   }
 }
@@ -100,19 +112,39 @@ impl ModuleExecutor {
     Ok(())
   }
 
+  pub fn executed_runtime_modules(&self) -> &IdentifierDashMap<ExecutedRuntimeModule> {
+    &self.state.executed_runtime_modules
+  }
+
+  pub fn handle(&self, compiler_context: Arc<CompilerContext>) -> Option<ModuleExecutorHandle> {
+    self
+      .event_sender
+      .as_ref()
+      .map(|event_sender| ModuleExecutorHandle {
+        event_sender: event_sender.downgrade(),
+        compiler_context,
+      })
+  }
+
   fn start(&mut self, compilation: &Compilation) {
+    let (event_sender, event_receiver) = unbounded_channel();
+    let handle = ModuleExecutorHandle {
+      event_sender: event_sender.downgrade(),
+      compiler_context: compilation.compiler_context.clone(),
+    };
     let mut ctx = ExecutorTaskContext {
-      origin_context: TaskContext::new(
+      origin_context: TaskContext::new_with_module_executor(
         compilation,
         self.make_artifact.steal(),
         self.exports_info_artifact.steal(),
+        Some(handle),
       ),
       tracker: Default::default(),
       entries: std::mem::take(&mut self.entries),
       executed_entry_deps: std::mem::take(&mut self.executed_entry_deps),
+      state: Arc::clone(&self.state),
       has_build_cycle: self.has_build_cycle,
     };
-    let (event_sender, event_receiver) = unbounded_channel();
     let (stop_sender, stop_receiver) = oneshot::channel();
     let shutdown_sender = event_sender.downgrade();
     self.event_sender = Some(event_sender);
@@ -152,13 +184,15 @@ impl ModuleExecutor {
     self.clean_entries(compilation).await?;
 
     let mg = compilation.build_module_graph_artifact.get_module_graph();
-    let module_assets = std::mem::take(&mut self.module_assets);
-    for (original_module_identifier, assets) in module_assets {
+    for mut entry in self.state.module_assets.iter_mut() {
       // recursive import module may not exist the module, just skip it
-      if let Some(module) = mg.module_by_identifier(&original_module_identifier) {
-        module.build_result().extend_build_assets(assets);
+      if let Some(module) = mg.module_by_identifier(entry.key()) {
+        module
+          .build_result()
+          .extend_build_assets(std::mem::take(entry.value_mut()));
       }
     }
+    self.state.module_assets.clear();
 
     for (_, module) in self.make_artifact.get_module_graph().modules() {
       module.build_result().freeze_build_assets();
@@ -167,10 +201,10 @@ impl ModuleExecutor {
     let diagnostics = self.make_artifact.diagnostics();
     compilation.extend_diagnostics(diagnostics);
 
-    let code_generated_modules = std::mem::take(&mut self.code_generated_modules);
-    for id in code_generated_modules {
-      compilation.code_generated_modules.insert(id);
+    for id in self.state.code_generated_modules.iter() {
+      compilation.code_generated_modules.insert(*id);
     }
+    self.state.code_generated_modules.clear();
 
     Ok(())
   }
@@ -226,7 +260,7 @@ impl ModuleExecutor {
       true
     });
     for module in modules {
-      self.module_assets.remove(module);
+      self.state.module_assets.remove(module);
     }
     self.clean_entries(compilation).await?;
     self.start(compilation);
@@ -263,6 +297,12 @@ impl ModuleExecutor {
   pub async fn abort(mut self) {
     let _ = self.stop().await;
   }
+}
+
+impl ModuleExecutorHandle {
+  pub fn compiler_context(&self) -> &Arc<CompilerContext> {
+    &self.compiler_context
+  }
 
   #[allow(clippy::too_many_arguments)]
   pub async fn import_module(
@@ -275,7 +315,7 @@ impl ModuleExecutor {
     origin_module_identifier: Identifier,
   ) -> Result<ExecuteModuleResult> {
     let stopped = || rspack_error::error!("Module executor stopped before importModule completed");
-    let Some(sender) = self.event_sender.as_ref() else {
+    let Some(sender) = self.event_sender.upgrade() else {
       return Err(stopped());
     };
 
@@ -300,32 +340,7 @@ impl ModuleExecutor {
     {
       return Err(stopped());
     }
-    let result = rx.await.map_err(|_| stopped())?;
-    let ExecuteResult {
-      execute_result,
-      assets,
-      code_generated_modules,
-      executed_runtime_modules,
-    } = result?;
-
-    if execute_result.errors.is_empty() && !assets.is_empty() {
-      self
-        .module_assets
-        .entry(origin_module_identifier)
-        .or_default()
-        .extend(assets);
-    }
-
-    for id in code_generated_modules {
-      self.code_generated_modules.insert(id);
-    }
-
-    for runtime_module in executed_runtime_modules {
-      self
-        .executed_runtime_modules
-        .insert(runtime_module.identifier, runtime_module);
-    }
-
-    Ok(execute_result)
+    drop(sender);
+    rx.await.map_err(|_| stopped())?
   }
 }
