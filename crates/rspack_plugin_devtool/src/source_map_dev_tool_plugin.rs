@@ -546,20 +546,19 @@ impl SourceMapDevToolPlugin {
       let new_mapped_assets = self
         .map_assets(compilation, file_to_chunk, output_path, vanilla_assets)
         .await?;
+      cache.store(new_mapped_assets.iter().map(|mapped_asset| {
+        (
+          mapped_asset.asset.0.as_ref(),
+          &mapped_asset.asset.1,
+          mapped_asset.asset_append.as_slice(),
+          mapped_asset
+            .source_map
+            .as_ref()
+            .map(|(filename, asset)| (filename.as_str(), asset)),
+        )
+      }));
       mapped_assets.extend(new_mapped_assets);
     }
-
-    cache.store(mapped_assets.iter().map(|mapped_asset| {
-      (
-        mapped_asset.asset.0.as_ref(),
-        &mapped_asset.asset.1,
-        mapped_asset.asset_append.as_slice(),
-        mapped_asset
-          .source_map
-          .as_ref()
-          .map(|(filename, asset)| (filename.as_str(), asset)),
-      )
-    }));
 
     Ok(mapped_assets)
   }
@@ -1247,7 +1246,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
         compilation_assets,
         cache,
       )
-      .await?
+      .await
   } else {
     self
       .use_legacy_cache(
@@ -1258,7 +1257,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
         legacy_cache.as_mut(),
         cache_counter.as_ref(),
       )
-      .await?
+      .await
   };
   logger.time_end(start);
 
@@ -1269,6 +1268,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
     logger.cache_end(counter);
   }
 
+  let mapped_assets = mapped_assets?;
   let start = logger.time("emit source map assets");
   for mapped_asset in mapped_assets {
     let MappedAsset {

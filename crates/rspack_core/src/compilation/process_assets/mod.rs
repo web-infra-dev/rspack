@@ -17,11 +17,20 @@ impl PassExt for ProcessAssetsPass {
 
   async fn run_pass(&self, compilation: &mut Compilation) -> Result<()> {
     let plugin_driver = compilation.plugin_driver.clone();
-    process_assets(compilation, plugin_driver).await
+    let result = process_assets(compilation, plugin_driver).await;
+    if result.is_err()
+      && let Some(cache) = &mut compilation.source_map_dev_tool_plugin_cache
+    {
+      cache.rollback();
+    }
+    result
   }
 
   async fn after_pass(&self, compilation: &mut Compilation, cache: &mut dyn Cache) -> Result<()> {
     cache.after_process_assets(compilation).await;
+    if let Some(cache) = &mut compilation.source_map_dev_tool_plugin_cache {
+      cache.commit();
+    }
     Ok(())
   }
 }
