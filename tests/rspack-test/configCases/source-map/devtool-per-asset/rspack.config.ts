@@ -148,6 +148,7 @@ const cases: {
     css: 'hidden',
     embedded: false,
   },
+  { devtool: 'source-map', js: true, css: true, embedded: true },
   { devtool: [], js: false, css: false, embedded: false },
 ];
 
@@ -181,7 +182,6 @@ export default defineConfig(
               options: {
                 sourceMap: useSourceMap,
                 simpleSourceMap: js === 'cheap' || css === 'inline',
-                emitAuxiliaryAsset: true,
               },
             },
             {
@@ -197,6 +197,19 @@ export default defineConfig(
         },
         plugins: [
           definePlugin((compiler) => {
+            const queryAsset = 'extra.txt?name=.js';
+            compiler.hooks.thisCompilation.tap(
+              'CheckDevtool',
+              (compilation) => {
+                compilation.emitAsset(
+                  queryAsset,
+                  new compiler.rspack.sources.OriginalSource(
+                    'extra',
+                    'extra.txt',
+                  ),
+                );
+              },
+            );
             compiler.hooks.afterEmit.tap('CheckDevtool', (compilation) => {
               expect(Boolean(compilation.getAsset(`${jsFile}.map`))).toBe(
                 js === true || js === 'cheap',
@@ -205,29 +218,11 @@ export default defineConfig(
                 css === true || css === 'hidden',
               );
 
-              const auxiliaryAsset = compilation.getAsset(
-                'loader-output.txt?name=.js',
-              )!;
-              expect(auxiliaryAsset.source.source().toString()).toBe(
-                'loader output',
-              );
-              expect(auxiliaryAsset.info.related?.sourceMap).toBeUndefined();
-              const filenameMap = auxiliaryAsset.source.map();
-              expect(Boolean(filenameMap)).toBe(Boolean(js || css));
-              if (filenameMap) {
-                expect(filenameMap.sources[0]).toMatch(/index\.js$/);
-              }
-
-              for (const filename of [
-                'loader-map-object.txt',
-                'loader-map-json.txt',
-              ]) {
-                const map = compilation.getAsset(filename)!.source.map();
-                expect(Boolean(map)).toBe(useSourceMap);
-                if (map) {
-                  expect(map.sources[0]).toMatch(/index\.js$/);
-                }
-              }
+              expect(
+                Boolean(
+                  compilation.getAsset(queryAsset)!.info.related?.sourceMap,
+                ),
+              ).toBe(typeof devtool === 'string');
               const jsSource = compilation.getAsset(jsFile)!.source.source();
               const cssSource = compilation.getAsset(cssFile)!.source.source();
               expect(String(jsSource).includes('//# sourceMappingURL=')).toBe(

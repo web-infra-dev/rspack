@@ -6,7 +6,6 @@ import type {
   RspackOptionsNormalized,
 } from '../config';
 import WebpackError from '../lib/WebpackError';
-import { isEvalDevtool, resolveDevtoolByAssetType } from '../config/devtool';
 import type { Logger } from '../logging/Logger';
 import { RemoveDuplicateModulesPlugin } from './RemoveDuplicateModulesPlugin';
 import { toRawSplitChunksOptions } from './SplitChunksPlugin';
@@ -15,7 +14,7 @@ function getModernModuleDevtool(devtool: DevToolValue): DevToolValue {
   if (devtool === 'eval') {
     return false;
   }
-  return devtool && isEvalDevtool(devtool)
+  return devtool && devtool.startsWith('eval-')
     ? (devtool.slice('eval-'.length) as DevToolValue)
     : devtool;
 }
@@ -43,12 +42,13 @@ export function applyLimits(options: RspackOptionsNormalized, logger?: Logger) {
   if (logger) {
     const previousDevtool = options.devtool;
     if (Array.isArray(previousDevtool)) {
-      const { javascript, css } = resolveDevtoolByAssetType(previousDevtool);
-      const fallback = getModernModuleDevtool(javascript);
-      if (fallback !== javascript) {
+      const javascript = previousDevtool
+        .filter(({ type }) => type !== 'css')
+        .at(-1)?.use;
+      if (javascript && javascript.startsWith('eval')) {
         options.devtool = [
-          { type: 'javascript', use: fallback },
-          { type: 'css', use: css },
+          ...previousDevtool,
+          { type: 'javascript', use: getModernModuleDevtool(javascript) },
         ];
       }
     } else if (typeof previousDevtool === 'string') {

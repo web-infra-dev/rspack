@@ -228,22 +228,29 @@ export function createEmittedFileSource(
   sourceMap: boolean,
   simpleSourceMap: boolean,
   root?: object,
-): Source {
-  // webpack accepts an original filename. Rspack also accepts serialized maps.
-  const isSourceFilename =
-    typeof sourceMapArg === 'string' &&
-    sourceMapArg.length > 0 &&
-    !/^\s*\{/.test(sourceMapArg);
-  if (isSourceFilename && (sourceMap || simpleSourceMap)) {
-    return new OriginalSource(
-      content,
-      makePathsRelative(contextDirectory!, sourceMapArg, root),
-    );
+): Source | undefined {
+  let source: Source | undefined;
+  if (sourceMapArg) {
+    if (typeof sourceMapArg === 'string' && (sourceMap || simpleSourceMap)) {
+      source = new OriginalSource(
+        content,
+        makePathsRelative(contextDirectory!, sourceMapArg, root),
+      );
+    }
+
+    if (sourceMap) {
+      source = new SourceMapSource(
+        content,
+        name,
+        typeof sourceMapArg === 'string'
+          ? makePathsRelative(contextDirectory!, sourceMapArg, root)
+          : sourceMapArg,
+      );
+    }
+  } else {
+    source = new RawSource(content);
   }
-  if (sourceMapArg && !isSourceFilename && sourceMap) {
-    return new SourceMapSource(content, name, sourceMapArg);
-  }
-  return new RawSource(content);
+  return source;
 }
 
 export type NativeImportModuleFn = (

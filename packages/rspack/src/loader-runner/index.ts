@@ -187,7 +187,7 @@ export async function runLoaders(
       module.useSimpleSourceMap,
       compiler,
     );
-    module.emitFile(name, source, assetInfo);
+    module.emitFile(name, source!, assetInfo);
   };
   loaderContext.fs = compiler.inputFileSystem!;
   loaderContext.experiments = {
