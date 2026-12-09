@@ -2375,6 +2375,17 @@ export interface RawDeterministicModuleIdsPluginOptions {
   failOnConflict?: boolean
 }
 
+export interface RawDevtoolEntry {
+  type: 'javascript' | 'css' | 'all'
+  use: string | false
+}
+
+export declare enum RawDevtoolType {
+  JavaScript = 'javascript',
+  Css = 'css',
+  All = 'all',
+}
+
 export interface RawDllEntryPluginOptions {
   context: string
   entries: Array<string>
@@ -2986,7 +2997,7 @@ export interface RawOptimizeSharedConfig {
 }
 
 export interface RawOptions {
-  devtool?: string
+  devtool?: string | Array<RawDevtoolEntry>
   name?: string
   mode?: undefined | 'production' | 'development' | 'none'
   context: string

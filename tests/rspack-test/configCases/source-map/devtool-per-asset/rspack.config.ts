@@ -4,7 +4,7 @@ import type { DevTool } from '@rspack/core';
 const cases: {
   devtool: DevTool;
   js: boolean | 'cheap' | 'eval' | 'inline';
-  css: boolean | 'inline';
+  css: boolean | 'inline' | 'hidden';
   embedded: boolean | 'nosources';
   modernModule?: boolean;
   futureDefaults?: boolean;
@@ -13,7 +13,7 @@ const cases: {
     devtool: [{ type: 'javascript', use: 'source-map' }],
     js: true,
     css: false,
-    embedded: true,
+    embedded: false,
   },
   {
     devtool: [
@@ -22,7 +22,7 @@ const cases: {
     ],
     js: false,
     css: true,
-    embedded: false,
+    embedded: true,
   },
   {
     devtool: [
@@ -31,7 +31,7 @@ const cases: {
     ],
     js: true,
     css: 'inline',
-    embedded: true,
+    embedded: 'nosources',
   },
   {
     devtool: [
@@ -65,7 +65,7 @@ const cases: {
     ],
     js: true,
     css: 'inline',
-    embedded: true,
+    embedded: 'nosources',
   },
   {
     devtool: [
@@ -90,14 +90,14 @@ const cases: {
     devtool: [{ type: 'all', use: 'eval-source-map' }],
     js: true,
     css: false,
-    embedded: true,
+    embedded: false,
     modernModule: true,
   },
   {
     devtool: [{ type: 'javascript', use: 'cheap-source-map' }],
     js: 'cheap',
     css: false,
-    embedded: true,
+    embedded: false,
   },
   {
     devtool: [
@@ -112,7 +112,7 @@ const cases: {
     devtool: [{ type: 'javascript', use: 'inline-source-map' }],
     js: 'inline',
     css: false,
-    embedded: true,
+    embedded: false,
   },
   {
     devtool: [
@@ -121,13 +121,31 @@ const cases: {
     ],
     js: false,
     css: true,
-    embedded: 'nosources',
+    embedded: true,
   },
   {
     devtool: [{ type: 'all', use: 'source-map' }],
     futureDefaults: true,
     js: true,
     css: true,
+    embedded: true,
+  },
+  {
+    devtool: [
+      { type: 'all', use: 'source-map' },
+      { type: 'css', use: false },
+    ],
+    js: true,
+    css: false,
+    embedded: false,
+  },
+  {
+    devtool: [
+      { type: 'all', use: 'source-map' },
+      { type: 'css', use: 'hidden-source-map' },
+    ],
+    js: true,
+    css: 'hidden',
     embedded: false,
   },
   { devtool: [], js: false, css: false, embedded: false },
@@ -184,7 +202,7 @@ export default defineConfig(
                 js === true || js === 'cheap',
               );
               expect(Boolean(compilation.getAsset(`${cssFile}.map`))).toBe(
-                css === true,
+                css === true || css === 'hidden',
               );
 
               const auxiliaryAsset = compilation.getAsset(
@@ -224,6 +242,7 @@ export default defineConfig(
                   Buffer.from(embeddedCssMap[1], 'base64').toString('utf8'),
                 );
                 expect(map.sources[0]).toMatch(/style\.css\b/);
+                expect(map.mappings.includes(',')).toBe(css !== 'inline');
                 if (embedded === 'nosources') {
                   expect(map.sourcesContent).toBeUndefined();
                 } else {
@@ -231,7 +250,7 @@ export default defineConfig(
                 }
               }
               expect(String(cssSource).includes('sourceMappingURL=')).toBe(
-                Boolean(css),
+                Boolean(css) && css !== 'hidden',
               );
               expect(String(jsSource).includes('eval(')).toBe(js === 'eval');
               if (css === 'inline') {

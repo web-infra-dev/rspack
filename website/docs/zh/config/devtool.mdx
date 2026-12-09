@@ -36,7 +36,7 @@ export default {
 
 loader 共用模块级 source map 设置。任一资源类型需要完整映射时，Rspack 都会为所有模块的 loader 启用 `this.sourceMap`。
 
-当 JavaScript 将 CSS 导入为文本、style 元素或样式表对象时，只要存在映射且字符串形式的 `devtool` 不含 `hidden`，Rspack 就会把 map 内嵌在 CSS 文本中。`nosources` 会省略原始源码。对于数组，webpack 兼容模式优先选取第一条 `all`，其次是第一条 `javascript`，最后是第一条 `css`。选中的值为 `false`，或数组与 `experiments.futureDefaults` 一起使用时，CSS 文本不会内嵌 map。
+以文本、style 元素或样式表对象导出的 CSS 与独立样式表使用同一个 CSS devtool 配置。有可用映射时，CSS 文本会以内嵌 data URL 的形式携带 map，`source-map` 也会内嵌。缺少适用的 CSS 条目、值为 `false` 或使用 `hidden` 时跳过内嵌。`cheap` 只保留行映射，`nosources` 省略原始源码。
 
 ## 推荐配置
 

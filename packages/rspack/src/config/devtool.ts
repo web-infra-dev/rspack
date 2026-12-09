@@ -1,20 +1,4 @@
-import type { DevTool, DevToolEntry, DevToolValue } from './types';
-
-// webpack exposes a single devtool value to generators in compatibility mode.
-export function getDevtoolForGenerators(
-  devtool: DevTool | undefined,
-  futureDefaults: boolean,
-): string | undefined {
-  if (Array.isArray(devtool) && !futureDefaults) {
-    const entries = devtool;
-    devtool = (
-      entries.find((entry) => entry.type === 'all') ??
-      entries.find((entry) => entry.type === 'javascript') ??
-      entries.find((entry) => entry.type === 'css')
-    )?.use;
-  }
-  return typeof devtool === 'string' ? devtool : undefined;
-}
+import type { DevToolEntry, DevToolValue } from './types';
 
 export function isEvalDevtool(devtool: DevToolValue): boolean {
   return devtool === 'eval' || (!!devtool && devtool.startsWith('eval-'));

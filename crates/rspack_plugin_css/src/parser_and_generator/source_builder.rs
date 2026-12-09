@@ -100,8 +100,8 @@ impl CssSourceBuilder {
       .replace(&source.source().into_string_lossy(), "")
       .into_owned();
 
-    if let Some(devtool) = options.devtool.as_deref().filter(|s| !s.contains("hidden"))
-      && let Some(mut source_map) = source.map(&MapOptions::default())
+    if let Some(devtool) = options.css_devtool().filter(|s| !s.contains("hidden"))
+      && let Some(mut source_map) = source.map(&MapOptions::new(!devtool.contains("cheap")))
     {
       if !options.context.as_str().is_empty() {
         source_map.set_sources(

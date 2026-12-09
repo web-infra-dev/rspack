@@ -340,7 +340,7 @@ impl ParserAndGenerator for CssParserAndGenerator {
       export_type,
       Some(CssExportType::Text | CssExportType::Style | CssExportType::CssStyleSheet)
     ) {
-      compilation.options.devtool.hash(&mut hasher);
+      compilation.options.css_devtool().hash(&mut hasher);
     }
     hash::hash_css_modules(module, compilation, &mut hasher);
     Ok(hasher.digest(&compilation.options.output.hash_digest))
