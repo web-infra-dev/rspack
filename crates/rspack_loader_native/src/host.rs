@@ -10,7 +10,6 @@ use libloading::Library;
 use rspack_error::{Error, Label, Result, Severity, error};
 use rspack_native_loader_sdk::{ABI_VERSION, Api, Bytes, Header, Host, Input, NO_SPAN};
 use rspack_paths::{Utf8Path, Utf8PathBuf};
-use tempfile::NamedTempFile;
 
 #[derive(Default)]
 struct Call {
@@ -90,37 +89,49 @@ fn snapshot(bytes: &[u8], fingerprint: &str) -> Result<Utf8PathBuf> {
   let dir = Utf8PathBuf::from_path_buf(cache_dir)
     .map_err(|_| error!("Native loader cache path must be UTF-8"))?
     .join("rspack")
-    .join("native-loaders-v1");
+    .join("native-loaders-v1/images");
   std::fs::create_dir_all(&dir).map_err(Error::from_error)?;
   let path = dir
     .join(fingerprint)
     .with_extension(std::env::consts::DLL_EXTENSION);
-  match matches_snapshot(&path, bytes) {
-    Ok(true) => return Ok(path),
-    Ok(false) => {
-      return Err(error!(
-        "Corrupt native loader image at {}. Remove this file and retry.",
-        path
-      ));
-    }
-    Err(error) if error.kind() == ErrorKind::NotFound => (),
-    Err(error) => return Err(Error::from_error(error)),
+  let exists = || match matches_snapshot(&path, bytes) {
+    Ok(true) => Ok(true),
+    Ok(false) => Err(error!(
+      "Corrupt native loader image at {path}. Remove this file and retry."
+    )),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+    Err(error) => Err(Error::from_error(error)),
+  };
+  if exists()? {
+    return Ok(path);
   }
-  // Publish a complete executable atomically, including across concurrent compilers.
-  // A stable inode lets macOS reuse its code-signature validation across CLI invocations.
-  let mut temp = NamedTempFile::new_in(&dir).map_err(Error::from_error)?;
-  temp.write_all(bytes).map_err(Error::from_error)?;
-  match temp.persist_noclobber(&path) {
-    Ok(_) => Ok(path),
-    Err(error) if error.error.kind() == ErrorKind::AlreadyExists => {
-      if matches_snapshot(&path, bytes).map_err(Error::from_error)? {
-        Ok(path)
-      } else {
-        Err(error!("Conflicting native loader image at {}", path))
-      }
+  // Only first-time publication takes this cross-process lock. A crashed writer
+  // releases it automatically and leaves at most one staging file to reclaim.
+  let lock = std::fs::File::options()
+    .create(true)
+    .truncate(false)
+    .read(true)
+    .write(true)
+    .open(dir.join("publish.lock"))
+    .map_err(Error::from_error)?;
+  lock.lock().map_err(Error::from_error)?;
+  if !exists()? {
+    let staging = dir.join("pending");
+    match std::fs::remove_file(&staging) {
+      Ok(()) => (),
+      Err(error) if error.kind() == ErrorKind::NotFound => (),
+      Err(error) => return Err(Error::from_error(error)),
     }
-    Err(error) => Err(Error::from_error(error.error)),
+    let mut options = std::fs::File::options();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&staging).map_err(Error::from_error)?;
+    file.write_all(bytes).map_err(Error::from_error)?;
+    drop(file);
+    std::fs::rename(&staging, &path).map_err(Error::from_error)?;
   }
+  Ok(path)
 }
 
 impl Image {

@@ -4509,7 +4509,6 @@ dependencies = [
  "rspack_paths",
  "rspack_util",
  "sha2",
- "tempfile",
 ]
 
 [[package]]

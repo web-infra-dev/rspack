@@ -44,7 +44,7 @@ impl Plugin for NativeLoaderPlugin {
 use rspack_core::{Compilation, CompilationParams, CompilerThisCompilation};
 
 #[cfg(not(target_family = "wasm"))]
-#[plugin_hook(CompilerThisCompilation for NativeLoaderPlugin)]
+#[plugin_hook(CompilerThisCompilation for NativeLoaderPlugin,tracing=false)]
 async fn this_compilation(
   &self,
   compilation: &mut Compilation,
