@@ -69,20 +69,6 @@ impl JavascriptParser<'_> {
         continue;
       }
 
-      // A direct eval can mutate a binding without a write in the semantic
-      // reference table. Conservatively bail out on any reference to eval.
-      if *self
-        .local_booleans
-        .has_untracked_writes
-        .get_or_insert_with(|| {
-          semantic
-            .iter_references()
-            .any(|entry| ast.get_utf8(entry.reference.name) == "eval")
-        })
-      {
-        return;
-      }
-
       let writes = semantic
         .uses(symbol)
         .iter()
@@ -142,6 +128,17 @@ impl JavascriptParser<'_> {
         .next_back()
         .is_some_and(|(_, end)| *end >= span.end)
     });
-    binding.writes.is_empty().then_some(binding.value)
+    if !binding.writes.is_empty() {
+      return None;
+    }
+
+    // Only a read that could actually fold needs the module-wide eval check.
+    // Even a later reference can run earlier via a hoisted function.
+    let has_untracked_writes = facts.has_untracked_writes.get_or_insert_with(|| {
+      semantic
+        .iter_references()
+        .any(|entry| self.ast.ast.get_utf8(entry.reference.name) == "eval")
+    });
+    (!*has_untracked_writes).then_some(binding.value)
   }
 }

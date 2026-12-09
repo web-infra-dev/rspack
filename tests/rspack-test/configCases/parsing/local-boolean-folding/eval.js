@@ -1,5 +1,9 @@
 export function readAfterEval() {
 	let flag = false;
-	eval("flag = true");
+	enable();
 	return flag ? "written" : "initial";
+
+	function enable() {
+		eval("flag = true");
+	}
 }
