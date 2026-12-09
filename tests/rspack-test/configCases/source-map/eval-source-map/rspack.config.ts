@@ -5,9 +5,6 @@ const devtool = 'eval-source-map';
 export default defineConfig([
   {
     devtool,
-  },
-  {
-    devtool,
     optimization: {
       moduleIds: 'natural',
     },

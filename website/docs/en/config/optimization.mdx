@@ -41,7 +41,7 @@ export default {
   type="false | 'natural' | 'named' | 'deterministic' | 'compact-hashed' | 'size' | 'total-size'"
   defaultValueList={[
     { defaultValue: "'named'", mode: 'development' },
-    { defaultValue: "'deterministic'", mode: 'production' },
+    { defaultValue: "'compact-hashed'", mode: 'production' },
   ]}
 />
 
@@ -381,7 +381,7 @@ export default {
 <PropertyType
   type="false | 'natural' | 'named' | 'deterministic' | 'compact-hashed' | 'hashed'"
   defaultValueList={[
-    { defaultValue: "'deterministic'", mode: 'production' },
+    { defaultValue: "'compact-hashed'", mode: 'production' },
     { defaultValue: "'named'", mode: 'development' },
     { defaultValue: "'natural'", mode: 'none' },
   ]}
@@ -400,9 +400,7 @@ The following string values are supported:
 | `hashed`         | Use hashed module identifiers as ids. Equivalent to using `HashedModuleIdsPlugin` with default options (md4, base64, 4 chars). |
 | `false`          | Disable Rspack's built-in module id algorithm, allowing a custom plugin to provide module ids.                                 |
 
-We recommend using `named` in development and `deterministic` or `compact-hashed` in production.
-
-Use `process.env.NODE_ENV` to determine the current environment:
+If you need deterministic numeric module IDs in production, set `moduleIds` explicitly. This example selects the algorithm based on `NODE_ENV`.
 
 ```js filename="rspack.config.mjs"
 const isDev = process.env.NODE_ENV === 'development';
