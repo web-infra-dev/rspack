@@ -21,7 +21,10 @@ use super::{
     CodeGenerationDataShareInit, DataInitInfo, ProvideSharedInfo, ShareInitData,
   },
 };
-use crate::{ConsumeVersion, ShareScope, SharedIdentity, utils::module_identifier_namespace};
+use crate::{
+  ConsumeVersion, ShareScope, SharedIdentity, contextify_request, push_shared_identity_key,
+  shared_identity_key, utils::module_identifier_namespace,
+};
 
 #[cacheable]
 #[derive(Debug)]
@@ -72,6 +75,66 @@ impl ProvideSharedModule {
     )
   }
 
+  fn format_readable_identifier(
+    share_scope: &ShareScope,
+    layer: Option<&str>,
+    name: &str,
+    version: &ProvideVersion,
+    request: &str,
+  ) -> String {
+    format!(
+      "provide shared module ({}){} {name}@{version} = {request}",
+      share_scope.key(),
+      layer.map_or_default(|layer| format!(" ({layer})")),
+    )
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  fn format_identifier(
+    readable_identifier: &str,
+    share_scope: &ShareScope,
+    layer: Option<&str>,
+    name: &str,
+    eager: bool,
+    singleton: Option<bool>,
+    required_version: Option<&ConsumeVersion>,
+    strict_version: Option<bool>,
+    tree_shaking_mode: Option<&str>,
+  ) -> String {
+    // Same layout as webpack's ProvideSharedModule: `(scope)`, then ` (layer)`
+    // when layered, then `name@version = request`. External manifest readers
+    // parse it by token position.
+    let mut identifier = String::with_capacity(readable_identifier.len() + 64);
+    identifier.push_str(readable_identifier);
+    identifier.push_str(" [identity:");
+    push_shared_identity_key(&mut identifier, share_scope, name, layer);
+    identifier.push_str("] [behavior:");
+    push_provider_behavior(
+      &mut identifier,
+      eager,
+      singleton,
+      required_version,
+      strict_version,
+      tree_shaking_mode,
+    );
+    identifier.push(']');
+    identifier
+  }
+
+  fn format_lib_ident(
+    namespace: &str,
+    share_scope: &ShareScope,
+    layer: Option<&str>,
+    name: &str,
+  ) -> String {
+    if layer.is_none() && matches!(share_scope, ShareScope::Single(_)) {
+      format!("{namespace}/sharing/provide/{}/{name}", share_scope.key())
+    } else {
+      let identity_key = shared_identity_key(share_scope, name, layer);
+      format!("{namespace}/sharing/provide/{identity_key}")
+    }
+  }
+
   #[allow(clippy::too_many_arguments)]
   pub fn new_enhanced(
     share_scope: ShareScope,
@@ -86,35 +149,26 @@ impl ProvideSharedModule {
     tree_shaking_mode: Option<String>,
     runtime_mode: RuntimeMode,
   ) -> Self {
-    let scopes_key = share_scope.key();
     let namespace = module_identifier_namespace(runtime_mode);
-    let readable_identifier = format!(
-      "provide shared module ({scopes_key}){} {name}@{version} = {request}",
-      layer.as_ref().map_or_default(|layer| format!(" ({layer})")),
-    );
-    let identity_key = SharedIdentity::new(&share_scope, &name, layer.as_deref()).identifier_key();
-    // Same layout as webpack's ProvideSharedModule: `(scope)`, then ` (layer)`
-    // when layered, then `name@version = request`. External manifest readers
-    // parse it by token position.
-    let mut identifier = format!("{readable_identifier} [identity:{identity_key}] [behavior:");
-    push_provider_behavior(
-      &mut identifier,
+    let readable_identifier =
+      Self::format_readable_identifier(&share_scope, layer.as_deref(), &name, &version, &request);
+    let identifier = Self::format_identifier(
+      &readable_identifier,
+      &share_scope,
+      layer.as_deref(),
+      &name,
       eager,
       singleton,
       required_version.as_ref(),
       strict_version,
       tree_shaking_mode.as_deref(),
     );
-    identifier.push(']');
+    let lib_ident = Self::format_lib_ident(namespace, &share_scope, layer.as_deref(), &name);
     let mut build_result = ModuleBuildResultState::default();
     build_result.get_mut().build_info_mut().strict = true;
     Self {
       identifier: ModuleIdentifier::from(identifier.as_ref()),
-      lib_ident: if layer.is_none() && matches!(&share_scope, ShareScope::Single(_)) {
-        format!("{namespace}/sharing/provide/{scopes_key}/{name}")
-      } else {
-        format!("{namespace}/sharing/provide/{identity_key}")
-      },
+      lib_ident,
       readable_identifier,
       name,
       share_scope,
@@ -183,11 +237,71 @@ impl Module for ProvideSharedModule {
     &[SourceType::ShareInit]
   }
 
-  fn readable_identifier(&self, _context: &Context) -> Cow<'_, str> {
-    self.readable_identifier.as_str().into()
+  fn readable_identifier(&self, context: &Context) -> Cow<'_, str> {
+    let context = context.as_str();
+    if context.is_empty() {
+      return self.readable_identifier.as_str().into();
+    }
+    let name = contextify_request(context, &self.name);
+    let request = contextify_request(context, &self.request);
+    if matches!(name, Cow::Borrowed(_)) && matches!(request, Cow::Borrowed(_)) {
+      return self.readable_identifier.as_str().into();
+    }
+    Self::format_readable_identifier(
+      &self.share_scope,
+      self.layer.as_deref(),
+      &name,
+      &self.version,
+      &request,
+    )
+    .into()
   }
 
-  fn lib_ident(&self, _options: LibIdentOptions) -> Option<Cow<'_, str>> {
+  fn relative_identifier(&self, context: &str) -> Cow<'_, str> {
+    if context.is_empty() {
+      return Cow::Borrowed(self.identifier.as_str());
+    }
+    let name = contextify_request(context, &self.name);
+    let request = contextify_request(context, &self.request);
+    if matches!(name, Cow::Borrowed(_)) && matches!(request, Cow::Borrowed(_)) {
+      return Cow::Borrowed(self.identifier.as_str());
+    }
+    let readable = Self::format_readable_identifier(
+      &self.share_scope,
+      self.layer.as_deref(),
+      &name,
+      &self.version,
+      &request,
+    );
+    Cow::Owned(Self::format_identifier(
+      &readable,
+      &self.share_scope,
+      self.layer.as_deref(),
+      &name,
+      self.eager,
+      self.singleton,
+      self.required_version.as_ref(),
+      self.strict_version,
+      self.tree_shaking_mode.as_deref(),
+    ))
+  }
+
+  fn lib_ident(&self, options: LibIdentOptions) -> Option<Cow<'_, str>> {
+    if let Cow::Owned(relative_name) = contextify_request(options.context, &self.name) {
+      let namespace = self
+        .lib_ident
+        .split_once('/')
+        .map_or("webpack", |(ns, _)| ns);
+      return Some(
+        Self::format_lib_ident(
+          namespace,
+          &self.share_scope,
+          self.layer.as_deref(),
+          &relative_name,
+        )
+        .into(),
+      );
+    }
     Some(self.lib_ident.as_str().into())
   }
 

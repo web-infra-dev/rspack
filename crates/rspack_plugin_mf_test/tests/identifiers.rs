@@ -1,10 +1,32 @@
 use std::collections::HashSet;
 
-use rspack_core::{Context, Module, runtime_mode::RuntimeMode};
+use rspack_core::{Context, LibIdentOptions, Module, runtime_mode::RuntimeMode};
 use rspack_plugin_mf::{
   ConsumeSharedModule, ConsumeVersion, EnhancedConsumeOptions, ProvideSharedModule, ProvideVersion,
   ShareScope,
 };
+
+fn consume_options(
+  share_scope: ShareScope,
+  share_key: &str,
+  import_resolved: Option<&str>,
+) -> EnhancedConsumeOptions {
+  EnhancedConsumeOptions {
+    request: None,
+    issuer_layer: None,
+    layer: None,
+    import: None,
+    import_resolved: import_resolved.map(str::to_string),
+    share_key: share_key.to_string(),
+    share_scope,
+    required_version: None,
+    package_name: None,
+    strict_version: false,
+    singleton: false,
+    eager: false,
+    tree_shaking_mode: None,
+  }
+}
 
 #[test]
 fn provider_identifiers_distinguish_runtime_behavior() {
@@ -48,25 +70,10 @@ fn provider_identifiers_distinguish_runtime_behavior() {
 }
 
 fn identifiers(scope: ShareScope, key: &str, layer: Option<&str>) -> [String; 2] {
-  let consume = ConsumeSharedModule::new_enhanced(
-    Context::from(""),
-    EnhancedConsumeOptions {
-      request: None,
-      issuer_layer: None,
-      layer: layer.map(str::to_string),
-      import: None,
-      import_resolved: Some("/shared.js".to_string()),
-      share_key: key.to_string(),
-      share_scope: scope.clone(),
-      required_version: None,
-      package_name: None,
-      strict_version: true,
-      singleton: false,
-      eager: false,
-      tree_shaking_mode: None,
-    },
-    RuntimeMode::Webpack,
-  );
+  let mut options = consume_options(scope.clone(), key, Some("/shared.js"));
+  options.layer = layer.map(str::to_string);
+  options.strict_version = true;
+  let consume = ConsumeSharedModule::new_enhanced(Context::from(""), options, RuntimeMode::Webpack);
   let provide = ProvideSharedModule::new_enhanced(
     scope,
     key.to_string(),
@@ -148,25 +155,16 @@ fn test_identifiers_distinguish_scope_and_layer_delimiters() {
 #[test]
 fn test_consume_identifier_distinguishes_strict_and_singleton() {
   let make = |strict_version: bool, singleton: bool| {
-    ConsumeSharedModule::new_enhanced(
-      Context::from("/workspace/a"),
-      EnhancedConsumeOptions {
-        request: None,
-        issuer_layer: None,
-        layer: None,
-        import: Some("react".to_string()),
-        import_resolved: Some("/workspace/a/node_modules/react/index.js".to_string()),
-        share_key: "react".to_string(),
-        share_scope: ShareScope::Single("default".into()),
-        required_version: Some(ConsumeVersion::Version("^18.0.0".into())),
-        package_name: None,
-        strict_version,
-        singleton,
-        eager: false,
-        tree_shaking_mode: None,
-      },
-      RuntimeMode::Webpack,
-    )
+    let mut options = consume_options(
+      ShareScope::Single("default".into()),
+      "react",
+      Some("/workspace/a/node_modules/react/index.js"),
+    );
+    options.import = Some("react".to_string());
+    options.required_version = Some(ConsumeVersion::Version("^18.0.0".into()));
+    options.strict_version = strict_version;
+    options.singleton = singleton;
+    ConsumeSharedModule::new_enhanced(Context::from("/workspace/a"), options, RuntimeMode::Webpack)
   };
   let strict = make(true, false);
   let singleton = make(false, true);
@@ -175,4 +173,144 @@ fn test_consume_identifier_distinguishes_strict_and_singleton() {
   assert!(!strict.identifier().as_str().contains(" (singleton)"));
   assert!(singleton.identifier().as_str().contains(" (singleton)"));
   assert!(!singleton.identifier().as_str().contains(" (strict)"));
+}
+
+#[test]
+fn test_shared_relative_and_readable_identifiers_are_context_independent() {
+  let make_pair = |root: &str| {
+    let resolved = format!("{root}/shared-lib/index.js");
+    let mut options = consume_options(
+      ShareScope::Single("default".into()),
+      "shared-lib",
+      Some(&resolved),
+    );
+    options.import = Some(resolved.clone());
+    options.required_version = Some(ConsumeVersion::Version("^1.0.0".into()));
+    options.singleton = true;
+    let consume =
+      ConsumeSharedModule::new_enhanced(Context::from(root), options, RuntimeMode::Webpack);
+    let provide = ProvideSharedModule::new_enhanced(
+      ShareScope::Single("default".into()),
+      "shared-lib".to_string(),
+      ProvideVersion::Version("1.0.0".to_string()),
+      resolved,
+      false,
+      Some(true),
+      Some(ConsumeVersion::Version("^1.0.0".into())),
+      None,
+      None,
+      None,
+      RuntimeMode::Webpack,
+    );
+    (consume, provide)
+  };
+
+  let (consume_a, provide_a) = make_pair("/tmp/workspace-a");
+  let (consume_b, provide_b) = make_pair("/tmp/workspace-b-longer");
+
+  // Raw identifiers keep absolute paths & webpack/manifest-compatible prefixes.
+  assert_ne!(consume_a.identifier(), consume_b.identifier());
+  assert_ne!(provide_a.identifier(), provide_b.identifier());
+  assert_eq!(
+    consume_a.identifier().as_str().split(' ').nth(4),
+    Some("shared-lib@^1.0.0")
+  );
+  assert_eq!(
+    provide_a.identifier().as_str().split(' ').nth(4),
+    Some("shared-lib@1.0.0")
+  );
+
+  // Context-relative identifiers, readable identifiers, and lib_ident are identical across checkouts.
+  assert_eq!(
+    consume_a.relative_identifier("/tmp/workspace-a"),
+    consume_b.relative_identifier("/tmp/workspace-b-longer"),
+  );
+  assert_eq!(
+    provide_a.relative_identifier("/tmp/workspace-a"),
+    provide_b.relative_identifier("/tmp/workspace-b-longer"),
+  );
+  assert_eq!(
+    consume_a.lib_ident(LibIdentOptions {
+      context: "/tmp/workspace-a",
+    }),
+    consume_b.lib_ident(LibIdentOptions {
+      context: "/tmp/workspace-b-longer",
+    }),
+  );
+  assert_eq!(
+    consume_a.readable_identifier(&Context::from("/tmp/workspace-a")),
+    "consume shared module (default) shared-lib@^1.0.0 (singleton) (fallback: ./shared-lib/index.js)",
+  );
+  assert_eq!(
+    provide_a.readable_identifier(&Context::from("/tmp/workspace-a")),
+    "provide shared module (default) shared-lib@1.0.0 = ./shared-lib/index.js",
+  );
+}
+
+#[test]
+fn test_shared_identifiers_contextify_loader_requests_and_absolute_share_keys() {
+  let make_pair = |root: &str| {
+    let loader_request = format!("{root}/loader.js!{root}/shared.js");
+    let share_key = format!("{root}/shared.js");
+    let mut options = consume_options(
+      ShareScope::Single("default".into()),
+      &share_key,
+      Some(&loader_request),
+    );
+    options.import = Some(loader_request.clone());
+    let consume =
+      ConsumeSharedModule::new_enhanced(Context::from(root), options, RuntimeMode::Webpack);
+    let provide = ProvideSharedModule::new_enhanced(
+      ShareScope::Single("default".into()),
+      share_key,
+      ProvideVersion::Version("1.0.0".to_string()),
+      loader_request,
+      false,
+      None,
+      None,
+      None,
+      None,
+      None,
+      RuntimeMode::Webpack,
+    );
+    (consume, provide)
+  };
+
+  let (consume_a, provide_a) = make_pair("/tmp/ws-a");
+  let (consume_b, provide_b) = make_pair("/tmp/ws-b-extended");
+
+  assert_eq!(
+    consume_a.relative_identifier("/tmp/ws-a"),
+    consume_b.relative_identifier("/tmp/ws-b-extended"),
+  );
+  assert_eq!(
+    provide_a.relative_identifier("/tmp/ws-a"),
+    provide_b.relative_identifier("/tmp/ws-b-extended"),
+  );
+  assert_eq!(
+    consume_a.lib_ident(LibIdentOptions {
+      context: "/tmp/ws-a",
+    }),
+    consume_b.lib_ident(LibIdentOptions {
+      context: "/tmp/ws-b-extended",
+    }),
+  );
+  assert_eq!(
+    provide_a.lib_ident(LibIdentOptions {
+      context: "/tmp/ws-a",
+    }),
+    provide_b.lib_ident(LibIdentOptions {
+      context: "/tmp/ws-b-extended",
+    }),
+  );
+  assert!(
+    consume_a
+      .relative_identifier("/tmp/ws-a")
+      .contains("(fallback: ./loader.js!./shared.js)")
+  );
+  assert!(
+    provide_a
+      .relative_identifier("/tmp/ws-a")
+      .contains("./shared.js@1.0.0 = ./loader.js!./shared.js")
+  );
 }

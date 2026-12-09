@@ -22,7 +22,7 @@ use super::{
   provide_shared_dependency::ProvideSharedDependency,
   provide_shared_module_factory::ProvideSharedModuleFactory,
 };
-use crate::{ConsumeVersion, ShareScope};
+use crate::{ConsumeVersion, ShareScope, contextify_request};
 
 static RELATIVE_REQUEST: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(r"^(\/|[A-Za-z]:\\|\\\\|\.\.?(\/|$))").expect("Invalid regex"));
@@ -187,28 +187,46 @@ fn insert_unique_prefix_config<T: PartialEq>(
 
 fn provide_dependencies(
   configs: &FxHashMap<RequestMatchKey, Vec<VersionedProvideOptions>>,
+  context: &str,
 ) -> Vec<ProvideSharedDependency> {
-  configs
+  let mut items = configs
     .iter()
     .flat_map(|(lookup_key, configs)| {
-      configs.iter().map(move |config| {
-        ProvideSharedDependency::new(
-          config.share_scope.clone(),
-          config.share_key.clone(),
-          config.version.clone(),
-          config
-            .request
-            .clone()
-            .unwrap_or_else(|| lookup_key.request().to_string()),
-          config.eager,
-          config.singleton,
-          config.required_version.clone(),
-          config.strict_version,
-          config.layer.clone(),
-          config.tree_shaking_mode.clone(),
-        )
-        .with_request_origin(config.original_request.clone(), config.version_inferred)
-      })
+      configs
+        .iter()
+        .map(move |config| (lookup_key.request(), config))
+    })
+    .collect::<Vec<_>>();
+  items.sort_by_cached_key(|(lookup_request, config)| {
+    let request = config.request.as_deref().unwrap_or(lookup_request);
+    (
+      config.config_id,
+      config.share_scope.identifier_key(),
+      config.layer.as_deref().unwrap_or_default(),
+      contextify_request(context, &config.share_key).into_owned(),
+      contextify_request(context, request).into_owned(),
+      config.version.to_string(),
+    )
+  });
+  items
+    .into_iter()
+    .map(|(lookup_request, config)| {
+      ProvideSharedDependency::new(
+        config.share_scope.clone(),
+        config.share_key.clone(),
+        config.version.clone(),
+        config
+          .request
+          .clone()
+          .unwrap_or_else(|| lookup_request.to_string()),
+        config.eager,
+        config.singleton,
+        config.required_version.clone(),
+        config.strict_version,
+        config.layer.clone(),
+        config.tree_shaking_mode.clone(),
+      )
+      .with_request_origin(config.original_request.clone(), config.version_inferred)
     })
     .collect()
 }
@@ -530,7 +548,7 @@ async fn finish_make(&self, compilation: &mut Compilation) -> Result<()> {
     // providers through `normal_module_factory_module` on the same map.
     let dependencies = {
       let resolved_provide_map = self.resolved_provide_map.read().await;
-      provide_dependencies(&resolved_provide_map)
+      provide_dependencies(&resolved_provide_map, compilation.options.context.as_str())
     };
     let entries = dependencies
       .into_iter()

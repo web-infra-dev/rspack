@@ -230,10 +230,7 @@ fn sum_for_types(size: &SplitChunkSizes, ty: &FxHashSet<SourceType>) -> f64 {
 }
 
 fn get_key(module: &dyn Module, delimiter: &str, compilation: &Compilation) -> String {
-  let ident = make_paths_relative(
-    compilation.options.context.as_str(),
-    module.identifier().as_str(),
-  );
+  let ident = module.relative_identifier(compilation.options.context.as_str());
   let name = if let Some(name_for_condition) = module.name_for_condition() {
     Cow::Owned(make_paths_relative(
       compilation.options.context.as_str(),

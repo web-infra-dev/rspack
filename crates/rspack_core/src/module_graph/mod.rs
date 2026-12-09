@@ -1,13 +1,14 @@
 pub mod internal;
 pub mod rollback;
 
-use std::{hash::BuildHasherDefault, sync::Arc};
+use std::{borrow::Cow, hash::BuildHasherDefault, sync::Arc};
 
 use internal::try_get_module_graph_module_mut_by_identifier;
 use rayon::prelude::*;
 use rspack_collections::{IdentifierHasher, IdentifierMap};
 use rspack_error::Result;
 use rspack_intern::Atom;
+use rspack_util::identifier::make_paths_relative;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet};
 
 use crate::{
@@ -780,6 +781,22 @@ impl ModuleGraph {
   /// Uniquely identify a module by its identifier and return the aliased reference
   pub fn module_by_identifier(&self, identifier: &ModuleIdentifier) -> Option<&ModuleRef> {
     self.inner.modules.get(identifier)
+  }
+
+  /// Return the context-relative identifier for `identifier`, using
+  /// [`Module::relative_identifier`] when the module is present in the graph.
+  pub fn relative_module_identifier<'a>(
+    &'a self,
+    identifier: &ModuleIdentifier,
+    context: &str,
+  ) -> Cow<'a, str> {
+    if let Some(module) = self.module_by_identifier(identifier) {
+      module.relative_identifier(context)
+    } else if context.is_empty() {
+      Cow::Borrowed(identifier.as_str())
+    } else {
+      Cow::Owned(make_paths_relative(context, identifier.as_str()))
+    }
   }
 
   /// Uniquely identify a module graph module by its module's identifier and return the aliased reference

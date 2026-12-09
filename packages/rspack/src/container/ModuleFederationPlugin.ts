@@ -1,5 +1,6 @@
+import { realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { resolve } from 'node:path';
+import { dirname, resolve, sep } from 'node:path';
 import type { Compiler } from '../Compiler';
 import { createCompilerRuntimeGlobals } from '../RuntimeGlobals';
 import type { ExternalsType } from '../config';
@@ -10,6 +11,7 @@ import type {
 import type { SharedConfig, ShareScope } from '../sharing/SharePlugin';
 import { TreeShakingSharedPlugin } from '../sharing/TreeShakingSharedPlugin';
 import { isRequiredVersion } from '../sharing/utils';
+import { contextify } from '../util/identifier';
 import {
   ModuleFederationManifestPlugin,
   type ModuleFederationManifestPluginOptions,
@@ -70,6 +72,7 @@ export class ModuleFederationPlugin {
             paths,
             this._options,
             compiler,
+            dirname(runtimeVirtualPath),
           ),
         })
       : undefined;
@@ -98,6 +101,7 @@ export class ModuleFederationPlugin {
           paths,
           this._options,
           compiler,
+          dirname(runtimeVirtualPath),
           runtimeBuildAssets,
           variants,
         ),
@@ -357,10 +361,62 @@ function getDefaultEntryRuntimeRequest(resource: string) {
   return `${MF_RUNTIME_LOADER}!=!${resource}`;
 }
 
+function getRealContextPath(context: string): string | undefined {
+  if (IS_BROWSER) {
+    return undefined;
+  }
+  try {
+    const realContext = realpathSync(context);
+    return realContext !== context ? realContext : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function contextifyRuntimeImport(
+  importContext: string,
+  targetPath: string,
+  compiler: Compiler,
+  realCompilerContext?: string,
+): string {
+  const relative = contextify(importContext, targetPath, compiler.root);
+  if (
+    !IS_BROWSER &&
+    realCompilerContext &&
+    !targetPath.includes('!') &&
+    relative.startsWith('../')
+  ) {
+    const realImportContext =
+      importContext === compiler.context
+        ? realCompilerContext
+        : importContext.startsWith(`${compiler.context}${sep}`)
+          ? `${realCompilerContext}${importContext.slice(compiler.context.length)}`
+          : importContext;
+    const fromReal = contextify(realImportContext, targetPath, compiler.root);
+    if (fromReal !== relative) {
+      if (!fromReal.startsWith('../')) {
+        return fromReal;
+      }
+      try {
+        if (
+          realpathSync(resolve(importContext, fromReal)) ===
+          realpathSync(targetPath)
+        ) {
+          return fromReal;
+        }
+      } catch {
+        // Keep the original contextified path if the candidate does not resolve through importContext.
+      }
+    }
+  }
+  return relative;
+}
+
 function getDefaultEntryRuntimeSource(
   paths: RuntimePaths,
   options: ModuleFederationPluginOptions,
   compiler: Compiler,
+  importContext: string,
   treeShakingShareFallbacks?: ShareFallback,
   treeShakingShareFallbackVariants?: ShareFallbackVariants,
 ) {
@@ -372,14 +428,28 @@ function getDefaultEntryRuntimeSource(
   const shouldInitializePublicPath = getSharedOptions(options).some(
     ([, config]) => config.treeShaking,
   );
+  const realCompilerContext = getRealContextPath(compiler.context);
   for (let i = 0; i < runtimePlugins.length; i++) {
     const runtimePluginVar = `__module_federation_runtime_plugin_${i}__`;
     const pluginSpec = runtimePlugins[i];
     const pluginPath = Array.isArray(pluginSpec) ? pluginSpec[0] : pluginSpec;
     const pluginParams = Array.isArray(pluginSpec) ? pluginSpec[1] : undefined;
+    const resolvedPluginPath =
+      importContext !== compiler.context &&
+      (pluginPath.startsWith('./') || pluginPath.startsWith('../')) &&
+      !pluginPath.includes('!')
+        ? resolve(compiler.context, pluginPath)
+        : pluginPath;
 
     runtimePluginImports.push(
-      `import ${runtimePluginVar} from ${JSON.stringify(pluginPath)}`,
+      `import ${runtimePluginVar} from ${JSON.stringify(
+        contextifyRuntimeImport(
+          importContext,
+          resolvedPluginPath,
+          compiler,
+          realCompilerContext,
+        ),
+      )}`,
     );
     const paramsCode =
       pluginParams === undefined ? 'undefined' : JSON.stringify(pluginParams);
@@ -412,7 +482,12 @@ function getDefaultEntryRuntimeSource(
   );
   const content = [
     `import __module_federation_bundler_runtime__ from ${JSON.stringify(
-      paths.bundlerRuntime,
+      contextifyRuntimeImport(
+        importContext,
+        paths.bundlerRuntime,
+        compiler,
+        realCompilerContext,
+      ),
     )}`,
     ...runtimePluginImports,
     shouldInitializePublicPath
@@ -465,11 +540,14 @@ function getDefaultEntryRuntime(
   treeShakingShareFallbacks?: ShareFallback,
   treeShakingShareFallbackVariants?: ShareFallbackVariants,
 ) {
+  // Imports from data: modules resolve from compiler.context. Keep their requests
+  // relative so absolute paths do not become part of the encoded module identifier.
   return `${MF_RUNTIME_LOADER}!=!data:text/javascript,${encodeURIComponent(
     getDefaultEntryRuntimeSource(
       paths,
       options,
       compiler,
+      compiler.context,
       treeShakingShareFallbacks,
       treeShakingShareFallbackVariants,
     ),

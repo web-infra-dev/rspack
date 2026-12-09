@@ -15,7 +15,7 @@ use rspack_core::{
   runtime_mode::RuntimeMode,
 };
 use rspack_error::{Result, ToStringResultToRspackResultExt};
-use rspack_util::{identifier::make_paths_relative, placeholder::PlaceholderFinder};
+use rspack_util::placeholder::PlaceholderFinder;
 
 pub use crate::runtime_context::{
   render_hot_update_chunk_runtime_modules as render_rspack_hot_update_chunk_runtime_modules,
@@ -133,7 +133,6 @@ pub async fn render_chunk_modules(
             Some(module_runtime_scope),
           )
           .await
-          .map(|result| result.map(|(source, fragments)| (module.identifier(), source, fragments)))
         },
       );
     });
@@ -144,9 +143,9 @@ pub async fn render_chunk_modules(
   .collect::<Result<Vec<_>>>()?;
 
   let mut module_code_array = Vec::with_capacity(module_sources.len());
-  for item in module_sources {
-    if let Some(i) = item? {
-      module_code_array.push(i);
+  for (module, item) in ordered_modules.iter().zip(module_sources) {
+    if let Some((source, fragments)) = item? {
+      module_code_array.push((*module, source, fragments));
     }
   }
 
@@ -154,9 +153,8 @@ pub async fn render_chunk_modules(
     return Ok(None);
   }
 
-  module_code_array.sort_by_cached_key(|(module_identifier, _, _)| {
-    make_paths_relative(&compilation.options.context, module_identifier.as_str())
-  });
+  module_code_array
+    .sort_by_cached_key(|(module, _, _)| module.relative_identifier(&compilation.options.context));
 
   let mut chunk_init_fragments = ChunkInitFragments::default();
   let mut module_sources = Vec::with_capacity(module_code_array.len());
