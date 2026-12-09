@@ -60,8 +60,7 @@ use rspack_plugin_copy::{CopyRspackPlugin, CopyRspackPluginOptions};
 use rspack_plugin_css::CssPlugin;
 use rspack_plugin_css_chunking::CssChunkingPlugin;
 use rspack_plugin_devtool::{
-  EvalDevToolModulePlugin, EvalSourceMapDevToolPlugin, SourceMapDevToolModuleOptionsPlugin,
-  SourceMapDevToolModuleOptionsPluginOptions, SourceMapDevToolPlugin,
+  EvalDevToolModulePlugin, EvalSourceMapDevToolPlugin, SourceMapDevToolPlugin,
 };
 use rspack_plugin_dll::{
   DllEntryPlugin, DllReferenceAgencyPlugin, FlagAllModulesAsUsedPlugin, LibManifestPlugin,
@@ -678,30 +677,24 @@ impl<'a> BuiltinPlugin<'a> {
       }
       BuiltinPluginName::AssetModulesPlugin => plugins.push(AssetPlugin::default().boxed()),
       BuiltinPluginName::SourceMapDevToolPlugin => {
-        let options: rspack_plugin_devtool::SourceMapDevToolPluginOptions =
-          downcast_into::<SourceMapDevToolPluginOptions>(self.options)
-            .map_err(|report| napi::Error::from_reason(report.to_string()))?
-            .into();
         plugins.push(
-          SourceMapDevToolModuleOptionsPlugin::new(SourceMapDevToolModuleOptionsPluginOptions {
-            source_map_kind: options.module_source_map_kind(),
-          })
+          SourceMapDevToolPlugin::new(
+            downcast_into::<SourceMapDevToolPluginOptions>(self.options)
+              .map_err(|report| napi::Error::from_reason(report.to_string()))?
+              .into(),
+          )
           .boxed(),
         );
-        plugins.push(SourceMapDevToolPlugin::new(options).boxed());
       }
       BuiltinPluginName::EvalSourceMapDevToolPlugin => {
-        let options: rspack_plugin_devtool::SourceMapDevToolPluginOptions =
-          downcast_into::<SourceMapDevToolPluginOptions>(self.options)
-            .map_err(|report| napi::Error::from_reason(report.to_string()))?
-            .into();
         plugins.push(
-          SourceMapDevToolModuleOptionsPlugin::new(SourceMapDevToolModuleOptionsPluginOptions {
-            source_map_kind: options.module_source_map_kind(),
-          })
+          EvalSourceMapDevToolPlugin::new(
+            downcast_into::<SourceMapDevToolPluginOptions>(self.options)
+              .map_err(|report| napi::Error::from_reason(report.to_string()))?
+              .into(),
+          )
           .boxed(),
         );
-        plugins.push(EvalSourceMapDevToolPlugin::new(options).boxed());
       }
       BuiltinPluginName::EvalDevToolModulePlugin => {
         plugins.push(
