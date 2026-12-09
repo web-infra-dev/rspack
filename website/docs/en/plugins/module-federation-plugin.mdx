@@ -42,36 +42,26 @@ export default {
 - Type: `boolean | RegExp`
 - Default: `false`
 
-By default, `ModuleFederationPlugin` injects the Module Federation runtime into every entry and Web Worker. Enabling this option removes that runtime from entries that do not need it, reducing bundle size.
+Removes the Module Federation runtime from entries and Web Workers that do not need it.
 
-**When set to `true`**, Rspack automatically checks all entries and Workers:
+- **`true`**: Automatically detects federation usage per entry and Web Worker (each Worker is evaluated independently from its parent). The runtime is **retained** when an entry or Worker:
+  - Exposes modules via `exposes` or imports modules from `remotes` (sync or async).
+  - Consumes a `shared` module with `import: false`, or (for non-Worker entries) with `singleton: true`.
+  - Directly imports `@module-federation/runtime`, `@module-federation/runtime-core`, `@module-federation/enhanced/runtime`, or `@module-federation/webpack-bundler-runtime`.
+  - Shares a runtime (`runtimeChunk` / `dependOn`) with another entry that retains it.
 
-- **Removed when** an entry or Worker:
-  - Only imports local modules (including ordinary `import()` dynamic imports).
-  - Has `remotes` configured, but never actually imports any remote module.
-  - Only uses `shared` without `exposes` or `remotes`.
-  - Only configures `runtimePlugins` without using `exposes` or `remotes`.
-- **Retained when** an entry or Worker:
-  - Exposes modules via `exposes` (a container entry).
-  - Synchronously or asynchronously imports a module from `remotes`.
-  - Shares a runtime (via `runtimeChunk` or `dependOn`) with another entry that retains the runtime.
+  Entries that only consume local-fallback non-`singleton` `shared` modules (or any local-fallback `shared` module in a Web Worker) have the federation runtime removed and fall back to the lightweight sharing runtime. Global `runtimePlugins` alone do not retain the runtime and will not run in removed entries.
 
-Each Web Worker is evaluated independently from its parent entry. For example, if a parent entry imports a remote module but its Worker only runs local code, the Worker still has the runtime removed.
-
-**When set to a `RegExp`**, Rspack removes the runtime directly based on matching **entry names** (including named Workers via constructor `name` or `webpackChunkName`, with the comment taking precedence), without running automatic detection. This is useful when automatic detection does not match your needs—for example, when some entries rely on dynamic runtime APIs (such as `loadRemote`), `runtimePlugins` side effects, or `shared` with `import: false`:
-
-- Matching entries and named Workers have the runtime removed directly; unmatched entries and unnamed Workers keep the runtime.
-- If multiple entries share a runtime (via `runtimeChunk` or `dependOn`), the shared runtime is only removed when every member matches the `RegExp`.
-- Make sure the `RegExp` does not match entries that need to expose modules via `exposes` or load modules from `remotes`.
+- **`RegExp`**: Strictly follows your pattern without automatic detection—removes the runtime from entries and named Workers (`webpackChunkName` or constructor `name`, with comments taking precedence) whose names match. Unmatched entries and unnamed Workers keep the runtime; shared runtimes (`runtimeChunk` / `dependOn`) are removed only when all members match. Ensure the pattern does not match entries that require federation.
 
 ```js
-// Automatically remove unused federation runtime from all entries and Workers
+// Automatic detection across all entries and Workers
 new rspack.container.ModuleFederationPlugin({
   name: 'app',
   removeUnusedRuntime: true,
 });
 
-// Explicitly remove federation runtime from entries and Workers named "local-*"
+// Explicit removal by entry / Worker name
 new rspack.container.ModuleFederationPlugin({
   name: 'app',
   removeUnusedRuntime: /^local-/,
