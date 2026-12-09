@@ -104,7 +104,7 @@ impl ConsumeSharedModule {
         Default::default()
       },
       if options.singleton {
-        " (strict)"
+        " (singleton)"
       } else {
         Default::default()
       },
