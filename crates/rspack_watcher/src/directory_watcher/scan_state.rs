@@ -73,8 +73,8 @@ pub(crate) struct ScanState {
   last_scan_id: u64,
 }
 
-impl Default for ScanState {
-  fn default() -> Self {
+impl ScanState {
+  pub(crate) fn new() -> Self {
     Self {
       initial: InitialScanState::default(),
       active: None,
@@ -82,9 +82,7 @@ impl Default for ScanState {
       last_scan_id: next_scan_id(),
     }
   }
-}
 
-impl ScanState {
   pub(crate) fn is_initial(&self) -> bool {
     matches!(self.initial, InitialScanState::Pending { .. })
   }

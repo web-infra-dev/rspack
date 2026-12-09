@@ -77,7 +77,7 @@ impl DirectoryWatcher {
       parent_context: None,
       parent_watch_targets: Default::default(),
       watching_parent: false,
-      scan: ScanState::default(),
+      scan: ScanState::new(),
     }
   }
 
