@@ -3,7 +3,7 @@ import * as __rspack_external__static_package_json_4ad57751 from "./static-packa
 import * as __rspack_external__static_package_json_34ca646a from "./static-package.json";
 import * as __rspack_external__static_package_str_json_50654c65 from "./static-package-str.json" with {"type":"json"};
 var __rspack_modules = ({
-424(__unused_rspack_module, __unused_rspack___rspack_exports, __rspack_context) {
+"n"(__unused_rspack_module, __unused_rspack___rspack_exports, __rspack_context) {
 
 ;// CONCATENATED MODULE: external "./static-package.json"
 
@@ -23,34 +23,34 @@ it("should allow async externals", async () => {
 	expect(__rspack_external__static_package_json_4ad57751["default"].foo).toBe("static");
 	expect(__rspack_external__static_package_str_json_50654c65["default"].foo).toBe("static-str");
 
-	const dynamicPkg = await Promise.resolve(/* import() */).then(() => __rspack_context.r(726))
+	const dynamicPkg = await Promise.resolve(/* import() */).then(() => __rspack_context.r("Q"))
 
 	expect(dynamicPkg.default.foo).toBe("dynamic");
 
-	const dynamicPkgPure = await Promise.resolve(/* import() */).then(() => __rspack_context.r(766))
-	const dynamicPkgStr = await Promise.resolve(/* import() */).then(() => __rspack_context.r(808))
+	const dynamicPkgPure = await Promise.resolve(/* import() */).then(() => __rspack_context.r("B"))
+	const dynamicPkgStr = await Promise.resolve(/* import() */).then(() => __rspack_context.r("en"))
 
 	expect(dynamicPkgPure.default.foo).toBe("dynamic-str");
 	expect(dynamicPkgStr.default.foo).toBe("dynamic-str");
 
-	const eagerPkg = await Promise.resolve(/* import() eager */).then(() => __rspack_context.r(66));
+	const eagerPkg = await Promise.resolve(/* import() eager */).then(() => __rspack_context.r("e"));
 
 	expect(eagerPkg.default.foo).toBe("eager");
 
-	await Promise.resolve(/* import() */).then(() => __rspack_context.r(226));
-	const weakPkg = await Promise.resolve(/* import() weak */).then(function() { if(!__rspack_context.m[226]) {
+	await Promise.resolve(/* import() */).then(() => __rspack_context.r("L"));
+	const weakPkg = await Promise.resolve(/* import() weak */).then(function() { if(!__rspack_context.m["L"]) {
  var e = new Error('Module is not available (weak dependency), request is ./weak.json'); e.code = 'MODULE_NOT_FOUND'; throw e;
 }
-return __rspack_context.r(226)});
+return __rspack_context.r("L")});
 
 	expect(weakPkg.default.foo).toBe("weak");
 
 	const pkg = "pkg.json";
-	const nested = await __rspack_context.r(266)(`./${pkg}`);
+	const nested = await __rspack_context.r("t")(`./${pkg}`);
 
 	expect(nested.default.foo).toBe("context-dependency");
 
-	const reExportPkg = await __rspack_context.e(/* import() */ 532).then(() => __rspack_context.r(367));
+	const reExportPkg = await __rspack_context.e(/* import() */ "y").then(() => __rspack_context.r("Qu"));
 
 	expect(reExportPkg.foo).toBe("re-export");
 });
@@ -59,10 +59,10 @@ return __rspack_context.r(226)});
 
 
 },
-266(module, __unused_rspack_exports, __rspack_context) {
+"t"(module, __unused_rspack_exports, __rspack_context) {
 var map = {
-  "./pkg": "492",
-  "./pkg.json": "492"
+  "./pkg": "v",
+  "./pkg.json": "v"
 };
 function __rspack_async_context(req) {
   return Promise.resolve().then(() => {
@@ -78,32 +78,32 @@ return __rspack_context.r(id);
 }
 
 __rspack_async_context.keys = () => (Object.keys(map));
-__rspack_async_context.id = 266;
+__rspack_async_context.id = "t";
 module.exports = __rspack_async_context;
 
 
 },
-766(module) {
+"B"(module) {
 module.exports = import("./dynamic-package-str.json").then(function(module) { return module; });
 
 },
-808(module) {
+"en"(module) {
 module.exports = import("./dynamic-package-str.json", { with: {"type":"json"} }).then(function(module) { return module; });
 
 },
-726(module) {
+"Q"(module) {
 module.exports = import("./dynamic-package.json", { with: {"type":"json"} }).then(function(module) { return module; });
 
 },
-66(module) {
+"e"(module) {
 module.exports = import("./eager.json", { with: {"type":"json"} }).then(function(module) { return module; });
 
 },
-492(module) {
+"v"(module) {
 module.exports = import("./pkg.json", { with: {"type":"json"} }).then(function(module) { return module; });
 
 },
-226(module) {
+"L"(module) {
 module.exports = import("./weak.json", { with: {"type":"json"} }).then(function(module) { return module; });
 
 },
@@ -178,7 +178,7 @@ __rspack_context.o = hasOwnProperty;
       // object to store loaded and loading chunks
       // undefined = chunk not loaded, null = chunk preloaded/prefetched
       // [resolve, Promise] = chunk loading, 0 = chunk loaded
-      var moduleInstalledChunks = {889: 0,};
+      var moduleInstalledChunks = {6: 0,};
       var moduleInstallChunk = (data) => {
     var __rspack_esm_ids = data.__rspack_esm_ids;
     var moreModules = data.__rspack_modules;
@@ -236,4 +236,4 @@ if (installedChunkData !== 0) { // 0 means "already installed".'
 // module factories are used so entry inlining is disabled
 // startup
 // Load entry module and return exports
-var __rspack_exports = __rspack_context.r(424);
+var __rspack_exports = __rspack_context.r("n");

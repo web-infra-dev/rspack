@@ -5,7 +5,7 @@ it("should allow to create css modules", () => new Promise((resolve, reject) => 
 	const chunk = prod
 		? require("fs")
 				.readdirSync(__dirname)
-				.find(file => /^\d+\.bundle0\.js$/.test(file))
+				.find(file => /^[a-z0-9]+\.bundle0\.js$/.test(file))
 		: null;
 	prod
 		? eval("require")(`./${chunk}`)

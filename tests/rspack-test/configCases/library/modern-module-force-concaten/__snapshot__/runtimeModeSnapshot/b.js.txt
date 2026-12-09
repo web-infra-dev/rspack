@@ -1,10 +1,10 @@
 import { rspackRequire, moduleFactories } from "./runtime~0.js";
 moduleFactories.add({
-917(module) {
+"u"(module) {
 module.exports = 'b'
 
 },
 });
-rspackRequire("917");
+rspackRequire("u");
 
 export {};

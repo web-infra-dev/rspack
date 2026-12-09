@@ -1,5 +1,5 @@
 asset main.js xx KiB [emitted] (name: main)
-chunk (runtime: main) main.js (main) xx bytes (javascript) xx KiB (runtime) <{889}> >{889}< [entry] [rendered]
+chunk (runtime: main) main.js (main) xx bytes (javascript) xx KiB (runtime) <{6}> >{6}< [entry] [rendered]
   ./a.js xx bytes [dependent] [built] [code generated]
   ./b.js xx bytes [dependent] [built] [code generated]
   ./index.js xx bytes [built] [code generated]

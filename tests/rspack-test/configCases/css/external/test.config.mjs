@@ -1,5 +1,9 @@
+import fs from "node:fs";
+
 export default {
 	findBundle: function (i, options) {
-		return ["934.bundle0.js", "bundle0.js"];
+		const chunks = fs.readdirSync(options.output.path)
+			.filter(file => file.endsWith(".bundle0.js"));
+		return [...chunks, "bundle0.js"];
 	}
 };

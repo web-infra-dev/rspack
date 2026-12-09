@@ -1,26 +1,26 @@
 Entrypoint main xx KiB = main.js
-chunk (runtime: main) async-g.js (async-g) xx bytes <{889}> [rendered]
-  > ./g ./index.js 7:1-48
-  ./g.js xx bytes [built] [code generated]
-chunk (runtime: main) async-d.js (async-d) xx bytes <{889}> [rendered]
-  > ./d ./index.js 4:1-48
-  ./d.js xx bytes [built] [code generated]
-chunk (runtime: main) async-e.js (async-e) xx bytes <{889}> [rendered]
-  > ./e ./index.js 5:1-48
-  ./e.js xx bytes [built] [code generated]
-chunk (runtime: main) async-f.js (async-f) xx bytes <{889}> [rendered]
-  > ./f ./index.js 6:1-48
-  ./f.js xx bytes [built] [code generated]
-chunk (runtime: main) async-b.js (async-b) xx bytes <{889}> [rendered]
-  > ./b ./index.js 2:1-48
-  ./b.js xx bytes [built] [code generated]
-chunk (runtime: main) async-a.js (async-a) xx bytes <{889}> [rendered]
-  > ./a ./index.js 1:1-48
-  ./a.js xx bytes [built] [code generated]
-chunk (runtime: main) async-c.js (async-c) xx bytes <{889}> [rendered]
+chunk (runtime: main) async-c.js (async-c) xx bytes <{6}> [rendered]
   > ./c ./index.js 3:1-48
   ./c.js xx bytes [built] [code generated]
-chunk (runtime: main) main.js (main) xx bytes (javascript) xx KiB (runtime) >{138}< >{543}< >{648}< >{681}< >{701}< >{724}< >{742}< [entry] [rendered]
+chunk (runtime: main) async-b.js (async-b) xx bytes <{6}> [rendered]
+  > ./b ./index.js 2:1-48
+  ./b.js xx bytes [built] [code generated]
+chunk (runtime: main) main.js (main) xx bytes (javascript) xx KiB (runtime) >{0}< >{1}< >{7}< >{9}< >{a}< >{b}< >{l}< [entry] [rendered]
   > ./ main
   ./index.js xx bytes [built] [code generated]
+chunk (runtime: main) async-a.js (async-a) xx bytes <{6}> [rendered]
+  > ./a ./index.js 1:1-48
+  ./a.js xx bytes [built] [code generated]
+chunk (runtime: main) async-g.js (async-g) xx bytes <{6}> [rendered]
+  > ./g ./index.js 7:1-48
+  ./g.js xx bytes [built] [code generated]
+chunk (runtime: main) async-f.js (async-f) xx bytes <{6}> [rendered]
+  > ./f ./index.js 6:1-48
+  ./f.js xx bytes [built] [code generated]
+chunk (runtime: main) async-d.js (async-d) xx bytes <{6}> [rendered]
+  > ./d ./index.js 4:1-48
+  ./d.js xx bytes [built] [code generated]
+chunk (runtime: main) async-e.js (async-e) xx bytes <{6}> [rendered]
+  > ./e ./index.js 5:1-48
+  ./e.js xx bytes [built] [code generated]
 Rspack x.x.x compiled successfully

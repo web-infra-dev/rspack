@@ -39,7 +39,7 @@ export default {
 			        related: Object {},
 			      },
 			      name: entryB.js,
-			      size: 3005,
+			      size: 3001,
 			      type: asset,
 			    },
 			    Object {
@@ -61,7 +61,7 @@ export default {
 			        related: Object {},
 			      },
 			      name: entryA.js,
-			      size: 195,
+			      size: 193,
 			      type: asset,
 			    },
 			    Object {
@@ -83,7 +83,7 @@ export default {
 			        related: Object {},
 			      },
 			      name: chunkB.js,
-			      size: 130,
+			      size: 128,
 			      type: asset,
 			    },
 			  ],

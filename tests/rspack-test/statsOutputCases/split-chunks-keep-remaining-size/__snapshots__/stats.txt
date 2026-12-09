@@ -1,17 +1,17 @@
 Entrypoint main xx KiB = default/main.js
-chunk (runtime: main) default/async-d.js (async-d) xx bytes <{889}> [rendered]
-  > ./d ./index.js 4:1-48
-  ./d.js xx bytes [built] [code generated]
-chunk (runtime: main) default/async-b.js (async-b) xx bytes <{889}> [rendered]
-  > ./b ./index.js 2:1-48
-  ./b.js xx bytes [built] [code generated]
-chunk (runtime: main) default/async-a.js (async-a) xx bytes <{889}> [rendered]
-  > ./a ./index.js 1:1-48
-  ./a.js xx bytes [built] [code generated]
-chunk (runtime: main) default/async-c.js (async-c) xx bytes <{889}> [rendered]
+chunk (runtime: main) default/async-c.js (async-c) xx bytes <{6}> [rendered]
   > ./c ./index.js 3:1-48
   ./c.js xx bytes [built] [code generated]
-chunk (runtime: main) default/main.js (main) xx bytes (javascript) xx KiB (runtime) >{543}< >{701}< >{724}< >{742}< [entry] [rendered]
+chunk (runtime: main) default/async-b.js (async-b) xx bytes <{6}> [rendered]
+  > ./b ./index.js 2:1-48
+  ./b.js xx bytes [built] [code generated]
+chunk (runtime: main) default/main.js (main) xx bytes (javascript) xx KiB (runtime) >{0}< >{1}< >{7}< >{b}< [entry] [rendered]
   > ./ main
   ./index.js xx bytes [built] [code generated]
+chunk (runtime: main) default/async-a.js (async-a) xx bytes <{6}> [rendered]
+  > ./a ./index.js 1:1-48
+  ./a.js xx bytes [built] [code generated]
+chunk (runtime: main) default/async-d.js (async-d) xx bytes <{6}> [rendered]
+  > ./d ./index.js 4:1-48
+  ./d.js xx bytes [built] [code generated]
 Rspack x.x.x compiled successfully

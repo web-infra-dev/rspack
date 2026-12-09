@@ -1,7 +1,7 @@
 import { __webpack_require__ } from "./runtime~0.js";
 
 __webpack_require__.add({
-100(module) {
+"W"(module) {
 module.exports = 'bar'
 
 },
@@ -11,7 +11,7 @@ module.exports = 'bar'
 
 
 
-const bar = __webpack_require__("100");
+const bar = __webpack_require__("W");
 var bar_default = /*#__PURE__*/__webpack_require__.n(bar);
 var bar_default_0 = bar_default();
 
