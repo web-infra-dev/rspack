@@ -99,7 +99,7 @@ let compilerBridgeHostInitialized = false;
 let poolOwner: number | undefined;
 let sharedWorkerOptions: WorkerOptions | undefined;
 
-const initializedWorkers = new Set<number>();
+const watchedThreads = new WeakSet<object>();
 
 function requireCompiler(compilerId: CompilerId): Compiler {
   const compiler = getCompilerById(compilerId);
@@ -310,99 +310,24 @@ function attachWorkerRequestPort(
   port.unref();
 }
 
-function initializeLoaderWorker(workerPool: Tinypool) {
-  const { MessageChannel } =
-    require('node:worker_threads') as typeof import('node:worker_threads');
-  const { port1, port2 } = new MessageChannel();
-  const { port1: control, port2: workerControl } = new MessageChannel();
-  let resolveReady: () => void;
-  let rejectReady: (error: Error) => void;
-  let reused = false;
-  const ready = new Promise<void>((resolve, reject) => {
-    resolveReady = resolve;
-    rejectReady = reject;
-  });
-  control.once('message', (message: { threadId?: number }) => {
-    const id = message.threadId!;
-    reused = initializedWorkers.has(id);
-    if (reused) {
-      port1.close();
-    } else {
-      const worker = workerPool.threads.find((item) => item.threadId === id)!;
-      initializedWorkers.add(id);
-      attachWorkerRequestPort(port1, id);
-      worker.once('exit', (code) => {
-        initializedWorkers.delete(id);
-        // Tinypool replaces the thread. Initialize the replacement while the pool is active.
-        if (!workerPoolFailed) {
-          // process.exit() does not emit Node's error event. Notify Tinypool
-          // if it has not already removed this thread after an error.
-          if (workerPool.threads.includes(worker)) {
-            worker.emit('error', new Error(`Loader worker exited (${code})`));
-          }
-          queueWorkerInitialization();
+function watchPoolThreads(workerPool: Tinypool): void {
+  for (const worker of workerPool.threads) {
+    if (watchedThreads.has(worker)) continue;
+    watchedThreads.add(worker);
+    const id = worker.threadId;
+    worker.once('exit', (code) => {
+      workerPorts.get(id)?.close();
+      workerPorts.delete(id);
+      if (!workerPoolFailed) {
+        // process.exit() does not emit Node's error event. Notify Tinypool
+        // if it has not already removed this thread after an error.
+        if (workerPool.threads.includes(worker)) {
+          worker.emit('error', new Error(`Loader worker exited (${code})`));
         }
-        workerPorts.get(id)?.close();
-        workerPorts.delete(id);
-        control.close();
-      });
-    }
-    resolveReady();
-  });
-  const completed = workerPool
-    .run(
-      { port: port2, control: workerControl, parentThreadId: owner },
-      { transferList: [port2, workerControl] },
-    )
-    .catch((error: Error) => {
-      rejectReady(error);
-      throw error;
-    })
-    .finally(() => {
-      control.close();
+        watchPoolThreads(workerPool);
+      }
     });
-  void completed.catch(() => {});
-  return {
-    ready,
-    completed,
-    release() {
-      control.postMessage({ type: 'initialized' });
-    },
-    close() {
-      control.close();
-      port1.close();
-    },
-  };
-}
-
-async function initializeLoaderWorkers(): Promise<void> {
-  const workers = Array.from({ length: pool!.options.minThreads }, () =>
-    initializeLoaderWorker(pool!),
-  );
-  try {
-    // Hold every startup task until all threads have checked in. Otherwise
-    // Tinypool could initialize the same idle thread more than once.
-    await Promise.all(workers.map((worker) => worker.ready));
-    for (const worker of workers) worker.release();
-    await Promise.all(workers.map((worker) => worker.completed));
-  } catch (error) {
-    for (const worker of workers) worker.close();
-    throw error;
   }
-}
-
-function queueWorkerInitialization(): void {
-  initialization = Promise.resolve(initialization)
-    .then(async () => {
-      await initializeLoaderWorkers();
-    })
-    .catch(async (error) => {
-      workerPoolFailed = true;
-      closeJsTaskPool(owner);
-      await pool?.destroy();
-      throw error;
-    });
-  void initialization.catch(() => {});
 }
 
 function getWorkerExecArgv(): string[] | undefined {
@@ -449,46 +374,47 @@ function getWorkerExecArgv(): string[] | undefined {
 
 function ensureNativeLoaderWorkersLocal(options?: WorkerOptions): void {
   if (initialization) return;
-  initialization = import('tinypool').then(({ Tinypool }) => {
-    const configuredMaxWorkers = getMaxWorkers() ?? options?.maxWorkers;
-    const maxWorkersFromEnv = parseInt(
-      process.env.RSPACK_LOADER_WORKER_THREADS || '',
-      10,
-    );
-    const count =
-      configuredMaxWorkers ||
-      (maxWorkersFromEnv > 0 ? maxWorkersFromEnv : undefined) ||
-      Math.max(1, require('node:os').cpus().length - 1);
-    pool = new Tinypool({
-      filename: path.resolve(import.meta.dirname, 'worker.js'),
-      minThreads: count,
-      maxThreads: count,
-      concurrentTasksPerWorker: 1,
-      useAtomics: false,
-      execArgv: getWorkerExecArgv(),
+  ensureCompilerBridgeHost();
+  initialization = import('tinypool')
+    .then(async ({ Tinypool }) => {
+      const configuredMaxWorkers = getMaxWorkers() ?? options?.maxWorkers;
+      const maxWorkersFromEnv = parseInt(
+        process.env.RSPACK_LOADER_WORKER_THREADS || '',
+        10,
+      );
+      const count =
+        configuredMaxWorkers ||
+        (maxWorkersFromEnv > 0 ? maxWorkersFromEnv : undefined) ||
+        Math.max(1, require('node:os').cpus().length - 1);
+      pool = new Tinypool({
+        filename: path.resolve(import.meta.dirname, 'worker.js'),
+        minThreads: count,
+        maxThreads: count,
+        concurrentTasksPerWorker: 1,
+        useAtomics: false,
+        execArgv: getWorkerExecArgv(),
+        workerData: { ownerThreadId: owner },
+      });
+      // Idle-thread failures are reported here; exit performs native cleanup and
+      // starts a replacement thread managed by Tinypool.
+      pool.on('error', () => {});
+      watchPoolThreads(pool);
+      await pool.run(undefined);
+    })
+    .catch(async (error) => {
+      workerPoolFailed = true;
+      closeJsTaskPool(owner);
+      await pool?.destroy();
+      throw error;
     });
-    // Idle-thread failures are reported here; exit performs native cleanup and
-    // starts a handshake for the replacement thread managed by Tinypool.
-    pool.on('error', () => {});
-  });
-  queueWorkerInitialization();
-}
-
-function supportsCrossThreadMessaging(): boolean {
-  if (IS_BROWSER || process.env.WASM) return false;
-  const workerThreads =
-    require('node:worker_threads') as typeof import('node:worker_threads');
-  return typeof workerThreads.postMessageToThread === 'function';
+  void initialization.catch(() => {});
 }
 
 function initMainLoaderPoolHost(): void {
   if (IS_BROWSER || process.env.WASM) return;
   const workerThreads =
     require('node:worker_threads') as typeof import('node:worker_threads');
-  if (
-    !workerThreads.isMainThread ||
-    typeof workerThreads.postMessageToThread !== 'function'
-  ) {
+  if (!workerThreads.isMainThread) {
     return;
   }
   const hadFallback = registerSharedJsTaskPool();
@@ -541,10 +467,7 @@ function ensureCompilerBridgeHost(): void {
 }
 
 function getPoolOwner(): number {
-  return (poolOwner ??= resolveJsTaskPoolOwner(
-    owner,
-    supportsCrossThreadMessaging(),
-  ));
+  return (poolOwner ??= resolveJsTaskPoolOwner(owner));
 }
 
 async function startSharedNativeLoaderWorkers(
@@ -617,6 +540,12 @@ function ensureNativeLoaderWorkers(options?: WorkerOptions): void {
 
 export function hasParallelLoaders(compiler: Compiler): boolean {
   return parallelCompilers.has(compiler);
+}
+
+export function getParallelLoaderPoolOwner(
+  compiler: Compiler,
+): number | undefined {
+  return parallelCompilers.has(compiler) ? getPoolOwner() : undefined;
 }
 
 export function assertCloneableBuildInfo(

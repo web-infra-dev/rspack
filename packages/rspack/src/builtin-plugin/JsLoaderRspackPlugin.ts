@@ -4,6 +4,7 @@ import type { Compiler } from '../Compiler';
 import { runLoaders } from '../loader-runner';
 import {
   getCompilerThreadId,
+  getParallelLoaderPoolOwner,
   serializeCompilerLoaderOptionsForParallel,
 } from '../loader-runner/service';
 import { create } from './base';
@@ -20,6 +21,9 @@ export const JsLoaderRspackPlugin = create(
     return {
       runner: (request: JsLoaderRunRequest) => runLoaders(compiler, request),
       threadId: getCompilerThreadId(),
+      get poolOwner() {
+        return getParallelLoaderPoolOwner(compiler);
+      },
       get experimentsCss() {
         return compiler.options.experiments.css;
       },

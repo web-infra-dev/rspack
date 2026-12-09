@@ -3596,7 +3596,7 @@ export interface RegisterJsTaps {
 
 export declare function registerSharedJsTaskPool(): boolean
 
-export declare function resolveJsTaskPoolOwner(threadId: number, allowShared: boolean): number
+export declare function resolveJsTaskPoolOwner(threadId: number): number
 
 export interface ResolveResult {
   path?: string

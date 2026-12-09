@@ -221,17 +221,12 @@ class WorkerRpcChannel {
   }
 }
 
-let parentThreadId = 0;
-let parentChannel: WorkerRpcChannel | undefined;
 const compilerChannels = new Map<number, WorkerRpcChannel>();
 const connectingChannels = new Map<number, Promise<WorkerRpcChannel>>();
 
 async function getCompilerChannel(
   compilerThreadId: number,
 ): Promise<WorkerRpcChannel> {
-  if (compilerThreadId === parentThreadId) {
-    return parentChannel!;
-  }
   const cached = compilerChannels.get(compilerThreadId);
   if (cached && !cached.isClosed) {
     return cached;
@@ -681,35 +676,20 @@ async function executeWorkerLoaders(
   }
 }
 
-let initialized = false;
-
-// Tinypool runs only this startup handshake. Loader tasks arrive through MPMC.
-export default async function initialize({
-  port,
-  control,
-  parentThreadId: parentId,
-}: {
-  port: MessagePort;
-  control: MessagePort;
-  parentThreadId: number;
-}): Promise<void> {
-  if (!initialized) {
-    parentThreadId = parentId;
-    parentChannel = new WorkerRpcChannel(port);
-    subscribeJsTasks(
-      parentThreadId,
-      (task) => executeWorkerLoaders(task),
-      bindingHelpers,
-    );
-    initialized = true;
-  } else {
-    port.close();
+const ownerThreadId = (
+  process as NodeJS.Process & {
+    __tinypool_state__?: { workerData?: { ownerThreadId?: number } };
   }
-  await new Promise<void>((resolve) => {
-    control.once('message', () => {
-      control.close();
-      resolve();
-    });
-    control.postMessage({ threadId });
-  });
+).__tinypool_state__?.workerData?.ownerThreadId;
+
+if (ownerThreadId !== undefined) {
+  subscribeJsTasks(
+    ownerThreadId,
+    (task) => executeWorkerLoaders(task),
+    bindingHelpers,
+  );
 }
+
+// Tinypool runs a single no-op check to surface startup errors.
+// Loader tasks arrive directly through the native MPMC queue.
+export default function noop(): void {}

@@ -1,9 +1,6 @@
 use std::{
   cell::Cell,
-  sync::{
-    Arc, LazyLock, Mutex, OnceLock,
-    atomic::{AtomicBool, Ordering},
-  },
+  sync::{Arc, LazyLock, Mutex},
 };
 
 use async_channel::{Receiver, Sender};
@@ -16,23 +13,13 @@ use super::JsTask;
 pub(crate) type WorkerThreadId = u32;
 
 thread_local! {
-  // Bound on first parallel loader setup so an env never splits across local and shared pools.
-  static COMPILER_POOL_OWNER: Arc<OnceLock<WorkerThreadId>> = Arc::new(OnceLock::new());
   static COMPILER_THREAD_REGISTERED: Cell<bool> = const { Cell::new(false) };
-  static OWNER_CLEANUP_REGISTERED: Cell<bool> = const { Cell::new(false) };
-  static SHARED_HOST_REGISTERED: Cell<bool> = const { Cell::new(false) };
 }
 
 static DISPATCHERS_BY_OWNER: LazyLock<Mutex<FxHashMap<WorkerThreadId, Arc<JsTaskDispatcher>>>> =
   LazyLock::new(Default::default);
-static SHARED_HOST_ACTIVE: AtomicBool = AtomicBool::new(false);
-static FALLBACK_POOL_USED: AtomicBool = AtomicBool::new(false);
 static LIVE_COMPILER_THREADS: LazyLock<Mutex<FxHashSet<WorkerThreadId>>> =
   LazyLock::new(Default::default);
-
-pub(crate) fn compiler_pool_owner_slot() -> Arc<OnceLock<WorkerThreadId>> {
-  COMPILER_POOL_OWNER.with(Arc::clone)
-}
 
 pub(crate) fn dispatcher_for_owner(owner: WorkerThreadId) -> Option<Arc<JsTaskDispatcher>> {
   DISPATCHERS_BY_OWNER
@@ -50,39 +37,6 @@ fn remove_and_close_owner_dispatcher(owner: WorkerThreadId) {
   if let Some(dispatcher) = removed {
     dispatcher.close();
   }
-}
-
-pub(crate) fn ensure_owner_dispatcher(
-  env: &Env,
-  owner: WorkerThreadId,
-) -> napi::Result<Arc<JsTaskDispatcher>> {
-  let dispatcher = {
-    let mut dispatchers = DISPATCHERS_BY_OWNER
-      .lock()
-      .expect("owner dispatchers lock poisoned");
-    Arc::clone(
-      dispatchers
-        .entry(owner)
-        .or_insert_with(|| Arc::new(JsTaskDispatcher::new())),
-    )
-  };
-  let needs_cleanup = OWNER_CLEANUP_REGISTERED.with(|registered| {
-    if registered.get() {
-      false
-    } else {
-      registered.set(true);
-      true
-    }
-  });
-  if needs_cleanup
-    && let Err(error) = env.add_env_cleanup_hook((), move |_| {
-      remove_and_close_owner_dispatcher(owner);
-    })
-  {
-    OWNER_CLEANUP_REGISTERED.with(|registered| registered.set(false));
-    return Err(error);
-  }
-  Ok(dispatcher)
 }
 
 pub(crate) fn close_owner_dispatcher(owner: WorkerThreadId) {
@@ -127,65 +81,59 @@ pub(crate) fn is_live_compiler_thread(id: WorkerThreadId) -> bool {
 }
 
 pub(crate) fn register_shared_host(env: &Env) -> napi::Result<bool> {
-  if cfg!(target_family = "wasm")
-    || SHARED_HOST_REGISTERED.with(|registered| {
-      if registered.get() {
-        true
-      } else {
-        registered.set(true);
-        false
-      }
-    })
-  {
+  if cfg!(target_family = "wasm") {
     return Ok(false);
   }
-  if let Err(error) = ensure_owner_dispatcher(env, 0) {
-    SHARED_HOST_REGISTERED.with(|registered| registered.set(false));
-    return Err(error);
-  }
-  COMPILER_POOL_OWNER.with(|slot| {
-    let _ = slot.set(0);
-  });
-  SHARED_HOST_ACTIVE.store(true, Ordering::SeqCst);
+  let had_fallback = {
+    let mut dispatchers = DISPATCHERS_BY_OWNER
+      .lock()
+      .expect("owner dispatchers lock poisoned");
+    if dispatchers.contains_key(&0) {
+      return Ok(false);
+    }
+    let had_fallback = dispatchers.keys().any(|&id| id != 0);
+    dispatchers.insert(0, Arc::new(JsTaskDispatcher::new()));
+    had_fallback
+  };
   if let Err(error) = env.add_env_cleanup_hook((), |_| {
-    SHARED_HOST_ACTIVE.store(false, Ordering::SeqCst);
     remove_and_close_owner_dispatcher(0);
   }) {
-    SHARED_HOST_ACTIVE.store(false, Ordering::SeqCst);
-    SHARED_HOST_REGISTERED.with(|registered| registered.set(false));
+    remove_and_close_owner_dispatcher(0);
     return Err(error);
   }
-  Ok(FALLBACK_POOL_USED.load(Ordering::SeqCst))
+  Ok(had_fallback)
 }
 
 pub(crate) fn resolve_pool_owner(
   env: &Env,
   thread_id: WorkerThreadId,
-  allow_shared: bool,
 ) -> napi::Result<WorkerThreadId> {
   if cfg!(target_family = "wasm") {
     return Ok(thread_id);
   }
   ensure_compiler_thread_registered(env, thread_id)?;
-  COMPILER_POOL_OWNER.with(|slot| {
-    if let Some(&owner) = slot.get() {
-      return Ok(owner);
-    }
-    let owner = if thread_id == 0 {
-      ensure_owner_dispatcher(env, 0)?;
-      0
-    } else if allow_shared && SHARED_HOST_ACTIVE.load(Ordering::SeqCst) {
-      0
+  let (owner, needs_cleanup) = {
+    let mut dispatchers = DISPATCHERS_BY_OWNER
+      .lock()
+      .expect("owner dispatchers lock poisoned");
+    if dispatchers.contains_key(&thread_id) {
+      (thread_id, false)
+    } else if thread_id != 0 && dispatchers.contains_key(&0) {
+      (0, false)
     } else {
-      if allow_shared {
-        FALLBACK_POOL_USED.store(true, Ordering::SeqCst);
-      }
-      ensure_owner_dispatcher(env, thread_id)?;
-      thread_id
-    };
-    let _ = slot.set(owner);
-    Ok(owner)
-  })
+      dispatchers.insert(thread_id, Arc::new(JsTaskDispatcher::new()));
+      (thread_id, true)
+    }
+  };
+  if needs_cleanup
+    && let Err(error) = env.add_env_cleanup_hook((), move |_| {
+      remove_and_close_owner_dispatcher(owner);
+    })
+  {
+    remove_and_close_owner_dispatcher(owner);
+    return Err(error);
+  }
+  Ok(owner)
 }
 
 /// A receiver cannot close the shared channel or access its sender.

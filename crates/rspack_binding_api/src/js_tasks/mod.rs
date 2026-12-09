@@ -5,9 +5,8 @@ use std::{cell::RefCell, sync::Arc};
 
 use dispatcher::JsTaskDispatcher;
 pub(crate) use dispatcher::{
-  WorkerThreadId, close_owner_dispatcher, compiler_pool_owner_slot, dispatcher_for_owner,
-  ensure_compiler_thread_registered, is_live_compiler_thread, register_shared_host,
-  resolve_pool_owner,
+  WorkerThreadId, close_owner_dispatcher, dispatcher_for_owner, ensure_compiler_thread_registered,
+  is_live_compiler_thread, register_shared_host, resolve_pool_owner,
 };
 use napi::bindgen_prelude::*;
 use rspack_napi::threadsafe_function::DynThreadsafeFunction;
@@ -127,12 +126,8 @@ pub fn register_shared_js_task_pool(env: Env) -> napi::Result<bool> {
 }
 
 #[napi]
-pub fn resolve_js_task_pool_owner(
-  env: Env,
-  thread_id: u32,
-  allow_shared: bool,
-) -> napi::Result<u32> {
-  resolve_pool_owner(&env, thread_id, allow_shared)
+pub fn resolve_js_task_pool_owner(env: Env, thread_id: u32) -> napi::Result<u32> {
+  resolve_pool_owner(&env, thread_id)
 }
 
 #[napi]
