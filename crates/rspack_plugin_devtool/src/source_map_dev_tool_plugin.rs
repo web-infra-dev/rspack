@@ -1246,7 +1246,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
         compilation_assets,
         cache,
       )
-      .await?
+      .await
   } else {
     self
       .use_legacy_cache(
@@ -1257,7 +1257,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
         legacy_cache.as_mut(),
         cache_counter.as_ref(),
       )
-      .await?
+      .await
   };
   logger.time_end(start);
 
@@ -1268,6 +1268,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
     logger.cache_end(counter);
   }
 
+  let mapped_assets = mapped_assets?;
   let start = logger.time("emit source map assets");
   for mapped_asset in mapped_assets {
     let MappedAsset {
