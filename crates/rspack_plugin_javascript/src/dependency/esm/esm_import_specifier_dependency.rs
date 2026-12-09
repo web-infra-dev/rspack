@@ -457,7 +457,7 @@ impl ESMImportSpecifierDependencyTemplate {
       ..
     } = code_generatable_context;
     let mangleable_namespace =
-      ids.is_empty() && dep.can_materialize_namespace(&compilation.get_module_graph());
+      ids.is_empty() && dep.can_materialize_namespace(compilation.get_module_graph());
     if let Some(scope) = concatenation_scope
       && let Some(con) = connection
       && scope.is_module_in_scope(con.module_identifier())
