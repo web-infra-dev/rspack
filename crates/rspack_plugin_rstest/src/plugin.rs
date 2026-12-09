@@ -871,6 +871,7 @@ impl Plugin for RstestPlugin {
       .tap(compilation_stage_9999::new(self));
 
     if self.options.module_path_name
+      || self.options.import_meta_path_name
       || self.options.inject_import_meta_rstest_origin
       || self.options.inject_dynamic_import_origin.is_some()
       || self.options.inject_require_resolve_origin.is_some()
