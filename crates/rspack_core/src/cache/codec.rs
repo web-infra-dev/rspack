@@ -47,6 +47,19 @@ impl CacheCodec {
     }
   }
 
+  /// The cache version to store and compare on restore.
+  ///
+  /// Without a portable project root, encoded data holds absolute paths under `context`,
+  /// so a cache moved or shared to another root must fail validation instead of
+  /// restoring the other root's paths.
+  pub fn validation_version(&self, version: &str, context: &Utf8Path) -> String {
+    if self.context.portable_project_root.is_some() {
+      version.to_string()
+    } else {
+      format!("{version}|{context}")
+    }
+  }
+
   pub fn encode<T>(&self, data: &T) -> Result<Vec<u8>>
   where
     T: for<'a> Serialize<Serializer<'a>>,
