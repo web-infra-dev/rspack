@@ -54,7 +54,7 @@ impl std::fmt::Debug for Registry {
 fn file_fingerprint(path: &InternedPath) -> std::io::Result<String> {
   let mut file = std::fs::File::open(path.as_std_path())?;
   let mut hasher = Sha256::new();
-  let mut buffer = [0u8; 32 * 1024];
+  let mut buffer = [0u8; 16 * 1024];
   loop {
     let len = match file.read(&mut buffer) {
       Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,

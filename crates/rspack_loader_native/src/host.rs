@@ -74,7 +74,7 @@ fn matches_snapshot(path: &Utf8Path, bytes: &[u8]) -> io::Result<bool> {
   if file.metadata()?.len() != bytes.len() as u64 {
     return Ok(false);
   }
-  let mut buffer = [0u8; 32 * 1024];
+  let mut buffer = [0u8; 16 * 1024];
   for expected in bytes.chunks(buffer.len()) {
     file.read_exact(&mut buffer[..expected.len()])?;
     if &buffer[..expected.len()] != expected {
