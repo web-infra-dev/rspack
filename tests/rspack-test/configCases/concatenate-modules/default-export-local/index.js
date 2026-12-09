@@ -36,5 +36,5 @@ it("emits aliases only when the original default binding is needed", () => {
 	expect(aliases.get("./fn.js")).toBe(false);
 	expect(aliases.get("./mutable.js")).toBe(true);
 	expect(aliases.get("./cycle-a.js")).toBe(true);
-	expect(aliases.get("./unused.js")).toBe(true);
+	expect(aliases.get("./unused.js")).toBe(false);
 });

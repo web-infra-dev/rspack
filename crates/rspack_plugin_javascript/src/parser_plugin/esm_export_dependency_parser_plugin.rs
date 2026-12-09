@@ -4,8 +4,8 @@ use itertools::Itertools;
 use rspack_core::{BoxDependency, ConstDependency, DependencyRange, DependencyType, ImportPhase};
 use rspack_util::{SpanExt, swc::AstSubRangeExt};
 use swc_next_ecma_ast::{
-  CommentKind, ExportDefaultDeclarationKind, ExportDefaultDeclarationKindData, ExprData, GetSpan,
-  IdentifierReference, Span,
+  CommentKind, ExportDefaultDeclarationKind, ExportDefaultDeclarationKindData, GetSpan,
+  IdentifierReference, Span, SymbolId,
 };
 use swc_next_ecma_semantic::SymbolFlags;
 
@@ -65,6 +65,7 @@ fn create_default_exported_namespace_dependency(
 fn reusable_default_export_local(
   parser: &JavascriptParser<'_>,
   identifier: IdentifierReference,
+  symbol: SymbolId,
   state: BindingState,
   export_span: Span,
 ) -> Option<DeclarationId> {
@@ -77,9 +78,6 @@ fn reusable_default_export_local(
 
   let ast = parser.ast.ast;
   let semantic = parser.ast.semantic;
-  let symbol = semantic
-    .reference(semantic.reference_of(identifier.node_id())?)
-    .symbol?;
   let mut declarations = semantic.declarations(symbol);
   let declaration = declarations.next()?;
   if declarations.len() != 0
@@ -328,20 +326,21 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
     let expr_data = ast.export_default_declaration_kind_data(expr);
     let expr_span = expr.span(ast);
     let statement_span = statement.span(ast);
-    // Both tag checks refer to the same binding; no hook mutates it between them.
-    let identifier_state = if let ExportDefaultDeclarationKindData::Expr(expression) = expr_data
-      && let ExprData::IdentifierReference(identifier) = ast.expr_data(expression)
-    {
+    let identifier = match expr_data {
+      ExportDefaultDeclarationKindData::Expr(expression) => expression.as_identifier_reference(ast),
+      _ => None,
+    };
+    let binding = identifier.map(|identifier| {
       let resolution = parser
         .definitions_db
         .semantic_context
         .identifier_resolution(parser.ast, identifier);
-      parser
+      let state = parser
         .definitions_db
-        .resolve_identifier(parser.ast, identifier, resolution)
-    } else {
-      None
-    };
+        .resolve_identifier(parser.ast, identifier, resolution);
+      (identifier, resolution.symbol(), state)
+    });
+    let identifier_state = binding.and_then(|(_, _, state)| state);
     if let Some(dep) =
       create_default_exported_namespace_dependency(parser, statement, identifier_state)
     {
@@ -399,22 +398,25 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
       ExportDefaultDeclarationKindData::Class(c) => c
         .id(ast)
         .map(|identifier| DeclarationId::Id(ast.get_utf8(identifier.name(ast)).to_string())),
-      ExportDefaultDeclarationKindData::Expr(expression)
+      ExportDefaultDeclarationKindData::Expr(_)
         if parser.compiler_options.optimization.concatenate_modules && comment.is_empty() =>
       {
-        identifier_state.and_then(|state| {
-          expression
-            .as_identifier_reference(ast)
-            .and_then(|identifier| {
-              reusable_default_export_local(parser, identifier, state, statement_span)
-            })
+        binding.and_then(|(identifier, symbol, state)| {
+          reusable_default_export_local(parser, identifier, symbol?, state?, statement_span)
         })
       }
       _ => None,
     };
+    if matches!(declaration, Some(DeclarationId::Local(_))) {
+      // The local is initialized before this read. Keep InnerGraph usage tracking
+      // without wrapping an expression that concatenation can remove.
+      parser
+        .inner_graph
+        .remove_statement_pure_part(parser.active_synthetic_ast, statement.0.node_id());
+    }
     let const_value = match expr_data {
       ExportDefaultDeclarationKindData::Expr(expression) => {
-        if let ExprData::IdentifierReference(_) = ast.expr_data(expression) {
+        if identifier.is_some() {
           identifier_state
             .and_then(|state| {
               parser.get_variable_tag_data::<ConstValueData>(state, INLINABLE_CONST_TAG)

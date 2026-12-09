@@ -86,6 +86,15 @@ pub(crate) enum IdentifierResolution {
   Unresolved,
 }
 
+impl IdentifierResolution {
+  pub(crate) fn symbol(self) -> Option<SymbolId> {
+    match self {
+      Self::Symbol(symbol) => Some(symbol),
+      Self::Name | Self::Unresolved => None,
+    }
+  }
+}
+
 impl<'ast> SemanticStore<'ast> {
   /// Registers semantic lookup tables and reserves a disjoint range for this AST's symbols.
   fn register_ast(&mut self, ast: &'ast ParsedJavaScriptAst<'ast>) -> usize {

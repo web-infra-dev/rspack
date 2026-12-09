@@ -8,9 +8,9 @@ use rspack_core::{
   DependencyCodeGeneration, DependencyId, DependencyLocation, DependencyRange, DependencyTemplate,
   DependencyTemplateType, DependencyType, ESMExportBinding, ESMExportInitFragment,
   ExportNameOrSpec, ExportSpec, ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, ForwardId,
-  LazyUntil, ModuleGraph, ModuleGraphCacheArtifact, RuntimeCondition, RuntimeSpec,
-  SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsageState, UsedName,
-  filter_runtime, property_access, rspack_sources::ReplacementEnforce,
+  LazyUntil, ModuleGraph, ModuleGraphCacheArtifact, RuntimeSpec, SideEffectsStateArtifact,
+  TemplateContext, TemplateReplaceSource, UsedName, property_access,
+  rspack_sources::ReplacementEnforce,
 };
 use rspack_hash::RspackHasher;
 
@@ -226,20 +226,10 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
         &module_identifier,
       )
     {
-      let exports_info = compilation
-        .exports_info_artifact
-        .get_exports_info_data(&module_identifier);
-      let default_export = exports_info.get_read_only_export_info(&JS_DEFAULT_KEYWORD);
-      // InnerGraph can wrap an unused or runtime-conditional expression.
-      let used = filter_runtime(*runtime, |runtime| {
-        default_export.get_used(runtime) != UsageState::Unused
-      });
-      if matches!(used, RuntimeCondition::Boolean(true)) {
-        scope.register_export(JS_DEFAULT_KEYWORD.clone(), local.to_string());
-        // Keep a statement boundary when the adjacent statements use ASI.
-        source.replace_static(dep.range_stmt.start, dep.range_stmt.end, ";", None);
-        return;
-      }
+      scope.register_export(JS_DEFAULT_KEYWORD.clone(), local.to_string());
+      // Keep a statement boundary when the adjacent statements use ASI.
+      source.replace_static(dep.range_stmt.start, dep.range_stmt.end, ";", None);
+      return;
     }
 
     let declaration_name = match &dep.declaration {

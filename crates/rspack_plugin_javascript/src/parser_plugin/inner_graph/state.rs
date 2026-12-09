@@ -94,6 +94,17 @@ impl<T> NodeMetadata<T> {
     }
   }
 
+  fn remove(&mut self, ast: Option<usize>, node: NodeId) {
+    match ast {
+      None => {
+        self.original.remove(&node);
+      }
+      Some(ast) => {
+        self.synthetic.remove(&(ast, node));
+      }
+    }
+  }
+
   /// Keeps the common original-AST key compact without allocating a dense node table.
   pub(super) fn insert(&mut self, ast: Option<usize>, node: NodeId, value: T) {
     match ast {
@@ -130,6 +141,10 @@ impl InnerGraphState {
       }],
       ..Default::default()
     }
+  }
+
+  pub(crate) fn remove_statement_pure_part(&mut self, ast: Option<usize>, node: NodeId) {
+    self.statement_pure_part.remove(ast, node);
   }
 
   pub(super) fn top_level_symbol(&self, name: &TopLevelSymbol) -> &TopLevelSymbolData {
