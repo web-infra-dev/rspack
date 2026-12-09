@@ -355,3 +355,267 @@ async fn root_analyzer_does_not_collapse_directory_across_symlink_boundary() {
     "directory behind a symlink must not be collapsed into its ancestor"
   );
 }
+
+#[tokio::test]
+async fn root_analyzer_keeps_merged_root_sticky_without_thrashing_near_limit() {
+  let temp = tempfile::tempdir().expect("create tempdir");
+  let base = temp.path().canonicalize().expect("canon").assert_utf8();
+
+  let group_a = base.join("group_a");
+  let mut group_a_files = Vec::new();
+  for idx in 0..6 {
+    let dir = group_a.join(format!("a{idx}"));
+    fs::create_dir_all(&dir).expect("create group_a dir");
+    let file = dir.join("index.js");
+    fs::write(&file, "a").expect("write group_a file");
+    group_a_files.push(InternedPath::from(file));
+  }
+
+  let mut standalone_dirs = Vec::new();
+  let mut standalone_files = Vec::new();
+  for idx in 0..5 {
+    let dir = base.join(format!("solo_{idx}"));
+    fs::create_dir_all(&dir).expect("create solo dir");
+    let file = dir.join("index.js");
+    fs::write(&file, "s").expect("write solo file");
+    standalone_dirs.push(InternedPath::from(dir));
+    standalone_files.push(InternedPath::from(file));
+  }
+
+  let mut initial_files = group_a_files.clone();
+  initial_files.extend(standalone_files.clone());
+
+  // 11 dirs > limit 10 -> merges group_a into one Watch Root alongside the 5 solo roots.
+  let analyzer = RootAnalyzer::with_options(false, 10);
+  analyzer
+    .update((initial_files, vec![]), (vec![], vec![]), (vec![], vec![]))
+    .await
+    .expect("initial update");
+
+  let mut expected = vec![InternedPath::from(group_a.clone())];
+  expected.extend(standalone_dirs.clone());
+  let initial_roots: Vec<InternedPath> = analyzer.analyze().into_iter().map(|(p, _)| p).collect();
+  assert_eq!(sorted_paths(initial_roots), sorted_paths(expected.clone()));
+
+  // Adding another sibling under group_a reuses the sticky Watch Root with zero churn.
+  let extra_dir = group_a.join("a6");
+  fs::create_dir_all(&extra_dir).expect("create a6");
+  let extra_file = InternedPath::from(extra_dir.join("index.js"));
+  fs::write(extra_file.as_path(), "a6").expect("write a6");
+  analyzer
+    .update(
+      (vec![extra_file.clone()], vec![]),
+      (vec![], vec![]),
+      (vec![], vec![]),
+    )
+    .await
+    .expect("add a6");
+  let after_add: Vec<InternedPath> = analyzer.analyze().into_iter().map(|(p, _)| p).collect();
+  assert_eq!(sorted_paths(after_add), sorted_paths(expected.clone()));
+
+  // Removing almost all siblings under group_a (total active dirs drops to 6 <= 10)
+  // keeps group_a sticky instead of splitting it back to group_a/a0.
+  let mut removed = group_a_files[1..].to_vec();
+  removed.push(extra_file);
+  analyzer
+    .update((vec![], removed), (vec![], vec![]), (vec![], vec![]))
+    .await
+    .expect("remove most of group_a");
+  let after_shrink: Vec<InternedPath> = analyzer.analyze().into_iter().map(|(p, _)| p).collect();
+  assert_eq!(
+    sorted_paths(after_shrink),
+    sorted_paths(expected),
+    "sticky merged root must not split while it still covers an active directory"
+  );
+
+  // Removing the last file under group_a finally retires the empty Watch Root.
+  analyzer
+    .update(
+      (vec![], vec![group_a_files[0].clone()]),
+      (vec![], vec![]),
+      (vec![], vec![]),
+    )
+    .await
+    .expect("remove last of group_a");
+  let after_empty: Vec<InternedPath> = analyzer.analyze().into_iter().map(|(p, _)| p).collect();
+  assert_eq!(
+    sorted_paths(after_empty),
+    sorted_paths(standalone_dirs),
+    "empty merged root must be retired once no active directories remain beneath it"
+  );
+}
+
+#[tokio::test]
+async fn root_analyzer_uses_hysteresis_buffer_to_absorb_subsequent_additions() {
+  let temp = tempfile::tempdir().expect("create tempdir");
+  let base = temp.path().canonicalize().expect("canon").assert_utf8();
+
+  let pair_a = base.join("pair_a");
+  let pair_b = base.join("pair_b");
+  let mut initial_files = Vec::new();
+  for pair in [&pair_a, &pair_b] {
+    for idx in 0..2 {
+      let dir = pair.join(format!("c{idx}"));
+      fs::create_dir_all(&dir).expect("create pair child");
+      let file = dir.join("index.js");
+      fs::write(&file, "p").expect("write pair file");
+      initial_files.push(InternedPath::from(file));
+    }
+  }
+
+  let mut solo_dirs = Vec::new();
+  for idx in 0..7 {
+    let dir = base.join(format!("solo_{idx}"));
+    fs::create_dir_all(&dir).expect("create solo dir");
+    let file = dir.join("index.js");
+    fs::write(&file, "s").expect("write solo file");
+    solo_dirs.push(InternedPath::from(dir));
+    initial_files.push(InternedPath::from(file));
+  }
+
+  // 11 dirs > limit 10 -> hysteresis targets 9 (90% of 10), merging both pair_a and pair_b.
+  let analyzer = RootAnalyzer::with_options(false, 10);
+  analyzer
+    .update((initial_files, vec![]), (vec![], vec![]), (vec![], vec![]))
+    .await
+    .expect("initial update");
+
+  let mut expected_after_reduce = vec![
+    InternedPath::from(pair_a.clone()),
+    InternedPath::from(pair_b.clone()),
+  ];
+  expected_after_reduce.extend(solo_dirs.clone());
+  let roots_first: Vec<InternedPath> = analyzer.analyze().into_iter().map(|(p, _)| p).collect();
+  assert_eq!(
+    sorted_paths(roots_first),
+    sorted_paths(expected_after_reduce.clone()),
+    "hysteresis must reduce 11 roots down to 9 (leaving a 10% buffer below limit 10)"
+  );
+
+  // Adding one more independent directory brings total to 10 <= limit 10 without reshuffling.
+  let extra_solo = base.join("solo_extra");
+  fs::create_dir_all(&extra_solo).expect("create extra solo");
+  let extra_file = InternedPath::from(extra_solo.join("index.js"));
+  fs::write(extra_file.as_path(), "extra").expect("write extra");
+  analyzer
+    .update(
+      (vec![extra_file], vec![]),
+      (vec![], vec![]),
+      (vec![], vec![]),
+    )
+    .await
+    .expect("add extra solo");
+
+  expected_after_reduce.push(InternedPath::from(extra_solo));
+  let roots_second: Vec<InternedPath> = analyzer.analyze().into_iter().map(|(p, _)| p).collect();
+  assert_eq!(
+    sorted_paths(roots_second),
+    sorted_paths(expected_after_reduce),
+    "subsequent addition within hysteresis headroom must append without disturbing existing roots"
+  );
+}
+
+#[tokio::test]
+async fn root_analyzer_plan_is_deterministic_regardless_of_input_order() {
+  let temp = tempfile::tempdir().expect("create tempdir");
+  let base = temp.path().canonicalize().expect("canon").assert_utf8();
+
+  let mut files = Vec::new();
+  for group in ["alpha", "beta"] {
+    for idx in 0..3 {
+      let dir = base.join(group).join(format!("d{idx}"));
+      fs::create_dir_all(&dir).expect("create group dir");
+      let file = dir.join("index.js");
+      fs::write(&file, "g").expect("write group file");
+      files.push(InternedPath::from(file));
+    }
+  }
+  for idx in 0..2 {
+    let dir = base.join(format!("solo_{idx}"));
+    fs::create_dir_all(&dir).expect("create solo dir");
+    let file = dir.join("index.js");
+    fs::write(&file, "s").expect("write solo file");
+    files.push(InternedPath::from(file));
+  }
+
+  let analyzer_fwd = RootAnalyzer::with_options(false, 6);
+  analyzer_fwd
+    .update((files.clone(), vec![]), (vec![], vec![]), (vec![], vec![]))
+    .await
+    .expect("forward update");
+  let plan_fwd = analyzer_fwd.analyze();
+
+  let mut reversed = files;
+  reversed.reverse();
+  let analyzer_rev = RootAnalyzer::with_options(false, 6);
+  analyzer_rev
+    .update((reversed, vec![]), (vec![], vec![]), (vec![], vec![]))
+    .await
+    .expect("reverse update");
+  let plan_rev = analyzer_rev.analyze();
+
+  assert_eq!(
+    plan_fwd, plan_rev,
+    "equal-cost sibling subtrees must produce the exact same watch plan regardless of insertion order"
+  );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn root_analyzer_evicts_sticky_coverage_when_intermediate_dir_becomes_symlink() {
+  use std::os::unix::fs::symlink;
+
+  let temp = tempfile::tempdir().expect("create tempdir");
+  let temp_ext = tempfile::tempdir().expect("create ext tempdir");
+  let base = temp.path().canonicalize().expect("canon").assert_utf8();
+  let group = base.join("group");
+  let group_child = group.join("c0");
+  let sibling = base.join("sibling");
+  let real_group = temp_ext
+    .path()
+    .canonicalize()
+    .expect("canon ext")
+    .assert_utf8();
+  let real_child = real_group.join("c0");
+  fs::create_dir_all(&group_child).expect("create group child");
+  fs::create_dir_all(&sibling).expect("create sibling");
+  fs::create_dir_all(&real_child).expect("create real child");
+
+  let group_file = InternedPath::from(group_child.join("index.js"));
+  let sibling_file = InternedPath::from(sibling.join("index.js"));
+  fs::write(group_file.as_path(), "g").expect("write group file");
+  fs::write(sibling_file.as_path(), "s").expect("write sibling file");
+  fs::write(real_child.join("index.js"), "r").expect("write real file");
+
+  // 2 dirs > limit 1 -> merges into sticky parent Watch Root `base`.
+  let analyzer = RootAnalyzer::with_options(false, 1);
+  analyzer
+    .update(
+      (vec![group_file, sibling_file], vec![]),
+      (vec![], vec![]),
+      (vec![], vec![]),
+    )
+    .await
+    .expect("initial update");
+  assert_eq!(
+    analyzer.analyze(),
+    vec![(InternedPath::from(base.clone()), RecursiveMode::Recursive)]
+  );
+
+  // Replace `base/group` with a symlink to `real_group` and invalidate it.
+  // Sticky root `base` must stop covering `base/group/c0` across the new symlink.
+  fs::remove_dir_all(&group).expect("remove original group");
+  symlink(&real_group, &group).expect("symlink group -> real_group");
+  analyzer.invalidate_path(&InternedPath::from(group.clone()));
+
+  let roots: Vec<InternedPath> = analyzer.analyze().into_iter().map(|(p, _)| p).collect();
+
+  assert_eq!(
+    sorted_paths(roots),
+    sorted_paths(vec![
+      InternedPath::from(base),
+      InternedPath::from(group_child)
+    ]),
+    "sticky ancestor root must not cover a child directory across a newly created symlink"
+  );
+}

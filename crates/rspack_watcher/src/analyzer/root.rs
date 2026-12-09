@@ -57,6 +57,8 @@ struct RootAnalyzerState {
   files: RootPathBucket,
   dirs: RootPathBucket,
   dir_counts: InternedPathMap<usize>,
+  watch_roots: InternedPathSet,
+  merged_roots: InternedPathSet,
   cached_patterns: Vec<WatchPattern>,
   plan_dirty: bool,
 }
@@ -203,11 +205,14 @@ impl Analyzer for WatcherRootAnalyzer {
 
     if plan_changed || state.plan_dirty {
       let active_dirs: InternedPathSet = state.dir_counts.keys().cloned().collect();
-      let mut symlink_cache = InternedPathMap::default();
-      let collapsed = collapse_covered_dirs(&active_dirs, &mut symlink_cache);
-      let watch_roots = reduce_plan_with_symlink_check(collapsed, self.watcher_limit, |target| {
-        is_symlink_cached(target, &mut symlink_cache)
-      });
+      let (watch_roots, next_roots, next_merged_roots) = recompute_watch_roots(
+        &active_dirs,
+        &state.watch_roots,
+        &state.merged_roots,
+        self.watcher_limit,
+      );
+      state.watch_roots = next_roots;
+      state.merged_roots = next_merged_roots;
       state.cached_patterns = watch_roots
         .into_iter()
         .map(|path| WatchPattern {
@@ -247,6 +252,169 @@ impl Analyzer for WatcherRootAnalyzer {
       ..Default::default()
     };
   }
+}
+
+/// Computes a deterministic, hysteresis-stabilized set of Watch Roots.
+///
+/// Existing Watch Roots stay pinned while they remain valid directories that
+/// still cover active directories (either because they are active themselves,
+/// were produced by a previous `reduce_plan` merge, or cover multiple active
+/// subdirectories). Only when adding uncovered directories exceeds
+/// `watcher_limit` does `reduce_plan` run, targeting a 10% buffer below the
+/// limit so subsequent additions hit the fast path without reshuffling.
+fn recompute_watch_roots(
+  active_dirs: &InternedPathSet,
+  prev_roots: &InternedPathSet,
+  prev_merged_roots: &InternedPathSet,
+  watcher_limit: usize,
+) -> (Vec<InternedPath>, InternedPathSet, InternedPathSet) {
+  if active_dirs.is_empty() {
+    return (
+      Vec::new(),
+      InternedPathSet::default(),
+      InternedPathSet::default(),
+    );
+  }
+
+  let mut symlink_cache = InternedPathMap::default();
+  let mut valid_non_symlink_dirs = InternedPathMap::default();
+  let mut coverage_counts: InternedPathMap<usize> = InternedPathMap::default();
+
+  for dir in active_dirs {
+    if let Some(owner) = find_covering_prev_root(
+      dir,
+      prev_roots,
+      &mut symlink_cache,
+      &mut valid_non_symlink_dirs,
+    ) {
+      *coverage_counts.entry(owner).or_default() += 1;
+    }
+  }
+
+  let mut retained_roots = InternedPathSet::default();
+  for (root, count) in coverage_counts {
+    if active_dirs.contains(&root) || prev_merged_roots.contains(&root) || count >= 2 {
+      retained_roots.insert(root);
+    }
+  }
+
+  let mut candidate_set = retained_roots.clone();
+  for dir in active_dirs {
+    if !is_covered_by_set(dir, &retained_roots, &mut symlink_cache) {
+      candidate_set.insert(dir.clone());
+    }
+  }
+
+  let mut candidates = collapse_covered_dirs(&candidate_set, &mut symlink_cache);
+  candidates.sort_unstable_by(|a, b| a.as_path().cmp(b.as_path()));
+
+  let mut watch_roots = if candidates.len() > watcher_limit {
+    let target_limit = hysteresis_target_limit(watcher_limit);
+    reduce_plan_with_symlink_check(candidates, target_limit, |target| {
+      is_symlink_cached(target, &mut symlink_cache)
+    })
+  } else {
+    candidates
+  };
+  watch_roots.sort_unstable_by(|a, b| a.as_path().cmp(b.as_path()));
+
+  let next_roots: InternedPathSet = watch_roots.iter().cloned().collect();
+  let next_merged_roots: InternedPathSet = watch_roots
+    .iter()
+    .filter(|root| prev_merged_roots.contains(*root) || !active_dirs.contains(*root))
+    .cloned()
+    .collect();
+
+  (watch_roots, next_roots, next_merged_roots)
+}
+
+fn hysteresis_target_limit(watcher_limit: usize) -> usize {
+  if watcher_limit == 0 {
+    0
+  } else {
+    (watcher_limit * 9 / 10).max(1)
+  }
+}
+
+fn find_covering_prev_root(
+  dir: &InternedPath,
+  prev_roots: &InternedPathSet,
+  symlink_cache: &mut InternedPathMap<bool>,
+  valid_non_symlink_dirs: &mut InternedPathMap<bool>,
+) -> Option<InternedPath> {
+  if prev_roots.contains(dir) {
+    return Some(dir.clone());
+  }
+  let mut current = dir.clone();
+  loop {
+    if is_symlink_cached(&current, symlink_cache) {
+      return None;
+    }
+    let parent = current
+      .parent()
+      .map(|p| normalize_dir_path(&InternedPath::from(p)))?;
+    if parent == current {
+      return None;
+    }
+    if prev_roots.contains(&parent)
+      && is_valid_non_symlink_dir(&parent, symlink_cache, valid_non_symlink_dirs)
+    {
+      return Some(parent);
+    }
+    current = parent;
+  }
+}
+
+fn is_covered_by_set(
+  dir: &InternedPath,
+  roots: &InternedPathSet,
+  symlink_cache: &mut InternedPathMap<bool>,
+) -> bool {
+  if roots.contains(dir) {
+    return true;
+  }
+  let mut current = dir.clone();
+  loop {
+    if is_symlink_cached(&current, symlink_cache) {
+      return false;
+    }
+    let Some(parent) = current
+      .parent()
+      .map(|p| normalize_dir_path(&InternedPath::from(p)))
+    else {
+      return false;
+    };
+    if parent == current {
+      return false;
+    }
+    if roots.contains(&parent) {
+      return true;
+    }
+    current = parent;
+  }
+}
+
+fn is_valid_non_symlink_dir(
+  path: &InternedPath,
+  symlink_cache: &mut InternedPathMap<bool>,
+  cache: &mut InternedPathMap<bool>,
+) -> bool {
+  if let Some(&cached) = cache.get(path) {
+    return cached;
+  }
+  let valid = match os_dir_path(path).symlink_metadata() {
+    Ok(meta) => {
+      let is_link = meta.file_type().is_symlink();
+      symlink_cache.insert(path.clone(), is_link);
+      !is_link && meta.file_type().is_dir()
+    }
+    Err(_) => {
+      symlink_cache.insert(path.clone(), false);
+      false
+    }
+  };
+  cache.insert(path.clone(), valid);
+  valid
 }
 
 /// Drops any directory that is already covered by a recursive Watch Root at an
