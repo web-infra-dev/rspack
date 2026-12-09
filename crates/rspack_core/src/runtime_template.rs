@@ -18,12 +18,12 @@ use serde_json::{Value, json};
 
 use crate::{
   AsyncDependenciesBlockIdentifier, ChunkGraph, Compilation, CompilerOptions, DependenciesBlock,
-  DependencyId, DependencyType, Environment, ExportProvided, ExportsArgument, ExportsInfoArtifact, ExportsType,
-  FakeNamespaceObjectMode, ImportPhase, InitFragment, InitFragmentExt, InitFragmentKey,
-  InitFragmentStage, Module, ModuleArgument, ModuleGraph, ModuleGraphCacheArtifact, ModuleId,
-  ModuleIdentifier, NormalInitFragment, PathInfo, RuntimeCondition, RuntimeGlobals, RuntimeSpec,
-  UsedName, UsedNameItem, compile_boolean_matcher_from_lists, contextify, property_access,
-  property_name,
+  DependencyId, DependencyType, Environment, ExportProvided, ExportsArgument, ExportsInfoArtifact,
+  ExportsType, FakeNamespaceObjectMode, ImportPhase, InitFragment, InitFragmentExt,
+  InitFragmentKey, InitFragmentStage, Module, ModuleArgument, ModuleGraph,
+  ModuleGraphCacheArtifact, ModuleId, ModuleIdentifier, NormalInitFragment, PathInfo,
+  RuntimeCondition, RuntimeGlobals, RuntimeSpec, UsedName, UsedNameItem,
+  compile_boolean_matcher_from_lists, contextify, property_access, property_name,
   runtime_globals::{
     RuntimeVariable, rspack_export_runtime_variable_name, rspack_runtime_variable_name,
     runtime_globals_to_string, runtime_variable_name,

@@ -8,8 +8,8 @@ use rspack_collections::IdentifierMap;
 use rspack_core::{
   AsyncDependenciesBlockIdentifier, BuildMetaExportsType, CanInlineUse, Compilation,
   CompilationOptimizeDependencies, ConnectionState, ContextTypePrefix, DependenciesBlock,
-  DependencyId, DependencyType, ExportProvided, ExportsInfo, ExportsInfoArtifact, ExportsInfoData, GroupOptions,
-  ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, Plugin, ReferencedExport,
+  DependencyId, DependencyType, ExportProvided, ExportsInfo, ExportsInfoArtifact, ExportsInfoData,
+  GroupOptions, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, Plugin, ReferencedExport,
   ReferencedExportFlags, ReferencedExportPath, RuntimeSpec, SideEffectsOptimizeArtifact,
   SideEffectsStateArtifact, UsageState, build_module_graph::BuildModuleGraphArtifact,
   get_entry_runtime, incremental::IncrementalPasses, is_exports_object_referenced,
@@ -35,6 +35,7 @@ struct ModuleTasks {
   blocks: Vec<ProcessBlockTask>,
   nested: Vec<NestedTask>,
   non_nested: Vec<(ModuleIdentifier, NonNestedTask)>,
+  namespace_escapes: Vec<(ModuleIdentifier, Option<ModuleIdentifier>)>,
 }
 
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
@@ -56,6 +57,8 @@ pub struct FlagDependencyUsagePluginProxy<'a> {
   build_module_graph_artifact: &'a mut BuildModuleGraphArtifact,
   exports_info_artifact: &'a mut ExportsInfoArtifact,
   exports_info_module_map: HashMap<ExportsInfo, ModuleIdentifier>,
+  // An absent origin identifies a namespace that must keep its original names.
+  namespace_escape_origins: IdentifierMap<Option<ModuleIdentifier>>,
 }
 
 #[allow(unused)]
@@ -72,7 +75,18 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
       build_module_graph_artifact,
       exports_info_artifact,
       exports_info_module_map: HashMap::default(),
+      namespace_escape_origins: IdentifierMap::default(),
     }
+  }
+
+  fn mangle_escaping_namespace(&self, module_id: &ModuleIdentifier) -> bool {
+    self
+      .compilation
+      .options
+      .optimization
+      .mangle_exports
+      .is_enable()
+      && !matches!(self.namespace_escape_origins.get(module_id), Some(None))
   }
 
   async fn apply(&mut self) {
@@ -178,8 +192,21 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
         blocks,
         nested,
         non_nested,
+        namespace_escapes,
       } in collected
       {
+        // An original-name wrapper created by each importer would break namespace identity.
+        for (module, origin) in namespace_escapes {
+          self
+            .namespace_escape_origins
+            .entry(module)
+            .and_modify(|first_origin| {
+              if *first_origin != origin {
+                *first_origin = None;
+              }
+            })
+            .or_insert(origin);
+        }
         for block in blocks {
           q.enqueue(block);
         }
@@ -222,13 +249,14 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
             let is_side_effect_free =
               module_declared_side_effect_free(module.as_ref()).unwrap_or_default();
 
+            let mangle_escaping_namespace = self.mangle_escaping_namespace(&module_id);
             let mut res = vec![];
             for (runtime, force_side_effects, exports) in tasks {
               let module_res = process_referenced_module_without_nested(
                 module_id,
                 exports_type,
                 is_side_effect_free,
-                compilation.options.optimization.mangle_exports.is_enable(),
+                mangle_escaping_namespace,
                 &mut exports_info,
                 exports,
                 runtime,
@@ -299,6 +327,8 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
       self.global,
     );
     let mut map = IdentifierMap::with_capacity_and_hasher(dependencies.len(), Default::default());
+    let mut namespace_escapes = vec![];
+    let track_namespace_escapes = compilation.options.optimization.mangle_exports.is_enable();
 
     for (dep_id, module_id) in dependencies {
       let referenced_exports_result = get_dependency_referenced_exports(
@@ -322,6 +352,12 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
         );
 
       if let Some(referenced_exports) = referenced_exports_result {
+        if track_namespace_escapes
+          && matches!(referenced_exports.as_slice(), [export] if export.is_mangleable_namespace())
+        {
+          namespace_escapes.push((module_id, module_graph.get_parent_module(&dep_id).copied()));
+        }
+
         // An active import() must evaluate its target even when no exports are
         // read and package metadata declares the target side-effect-free.
         let force_evaluation = matches!(
@@ -385,6 +421,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
       blocks,
       nested,
       non_nested,
+      namespace_escapes,
     }
   }
 
@@ -428,6 +465,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
     side_effects_state_artifact: &SideEffectsStateArtifact,
   ) -> Vec<ProcessBlockTask> {
     let mut queue = vec![];
+    let mangle_escaping_namespace = self.mangle_escaping_namespace(&module_id);
     let mut module_graph = self.build_module_graph_artifact.get_module_graph_mut();
     let module = module_graph
       .module_by_identifier(&module_id)
@@ -454,12 +492,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
 
       for used_export_info in used_exports {
         let mangleable_namespace = used_export_info.is_mangleable_namespace()
-          && self
-            .compilation
-            .options
-            .optimization
-            .mangle_exports
-            .is_enable()
+          && mangle_escaping_namespace
           && module.build_meta().exports_type() == BuildMetaExportsType::Namespace;
         let can_mangle = used_export_info.can_mangle();
         let can_inline = used_export_info.can_inline();
