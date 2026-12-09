@@ -1555,6 +1555,7 @@ export const sync = __napiModule.exports.sync
 export const syncTraceEvent = __napiModule.exports.syncTraceEvent
 export const transform = __napiModule.exports.transform
 export const transformSync = __napiModule.exports.transformSync
+export const JsLoaderTask = __napiModule.exports.JsLoaderTask
 export const subscribeJsTasks = __napiModule.exports.subscribeJsTasks
 export const closeJsTaskPool = __napiModule.exports.closeJsTaskPool
 export const registerSharedJsTaskPool = __napiModule.exports.registerSharedJsTaskPool

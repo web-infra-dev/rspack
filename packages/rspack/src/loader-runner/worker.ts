@@ -13,6 +13,8 @@ import {
   isCompilerThreadAlive,
   type JsLoaderRunEffects,
   type JsLoaderRunResult,
+  type JsLoaderTask,
+  type Module,
   subscribeJsTasks,
 } from '@rspack/binding';
 import { RawSource } from 'webpack-sources';
@@ -55,8 +57,7 @@ import {
 } from './shared';
 import { loadLoader } from './utils';
 
-type WorkerLoaderTask = Parameters<Parameters<typeof subscribeJsTasks>[1]>[0];
-type WorkerJsFilename = Parameters<WorkerLoaderTask['importModule']>[2];
+type WorkerJsFilename = Parameters<JsLoaderTask['importModule']>[2];
 
 class WorkerRpcChannel {
   readonly #port: MessagePort;
@@ -274,10 +275,11 @@ async function getCompilerChannel(
 }
 
 async function executeWorkerLoaders(
-  task: WorkerLoaderTask,
+  task: JsLoaderTask,
 ): Promise<JsLoaderRunResult> {
+  let module: Module | undefined;
   try {
-    const { inputs, state } = task.request;
+    const { inputs, state } = task.takeRequest();
     const {
       resource,
       hot,
@@ -286,6 +288,7 @@ async function executeWorkerLoaders(
       loaderChainStart,
       loaderChainEnd,
     } = inputs;
+    module = _module;
     const {
       compilerId,
       compilationId,
@@ -674,7 +677,7 @@ async function executeWorkerLoaders(
 
     return { state, effects };
   } finally {
-    task.dispose();
+    task.dispose(module);
   }
 }
 

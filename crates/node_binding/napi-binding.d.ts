@@ -352,6 +352,14 @@ export declare class JsExportsInfo {
   getUsed(name: string | string[], runtime: string | string[] | undefined):  0 | 1 | 2 | 3 | 4
 }
 
+export declare class JsLoaderTask {
+  takeRequest(): JsLoaderRunRequest
+  get context(): JsWorkerLoaderContext
+  getResolver(raw?: RawResolveOptionsWithDependencyType | undefined | null): JsResolver
+  importModule(request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error, res?: JsExecuteModuleResult) => void): void
+  dispose(module?: Module): void
+}
+
 export declare class JsModuleGraph {
   getModule(dependency: Dependency | EntryDependency): Module | null
   getResolvedModule(dependency: Dependency | EntryDependency): Module | null
@@ -3630,7 +3638,7 @@ export interface SourcePosition {
   column?: number
 }
 
-export declare function subscribeJsTasks(ownerThreadId: number, runner: (task: { type: 'loader'; request: JsLoaderRunRequest; context: JsWorkerLoaderContext; getResolver: (options?: RawResolveOptionsWithDependencyType) => JsResolver; importModule: (request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error, res?: JsExecuteModuleResult) => void) => void; dispose: () => void }) => Promise<JsLoaderRunResult>, helpers: JsHelpers): void
+export declare function subscribeJsTasks(ownerThreadId: number, runner: (task: JsLoaderTask) => Promise<JsLoaderRunResult>, helpers: JsHelpers): void
 
 export declare function sync(path: string, request: string): ResolveResult
 
