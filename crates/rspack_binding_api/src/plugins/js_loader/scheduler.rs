@@ -7,11 +7,10 @@ use rspack_error::{Result, ToStringResultToRspackResultExt, error};
 use rspack_hook::plugin_hook;
 use rspack_loader_runner::State as LoaderState;
 use rustc_hash::FxHashMap as HashMap;
-use tokio::sync::oneshot;
 
 use super::{
   JsLoaderRspackPlugin, JsLoaderRspackPluginInner, JsLoaderRunRequest, JsLoaderRunResult,
-  JsLoaderRunState, JsWorkerLoaderContext, context::SerializedLoaderData,
+  JsLoaderRunState, context::SerializedLoaderData,
 };
 use crate::js_tasks::{JsTask, LoaderTask, dispatcher_for_owner};
 
@@ -84,19 +83,13 @@ pub(crate) async fn loader_yield(
     mut state,
     mut effects,
   } = if is_parallel {
-    for item in &loader_context.loader_items[execution_span.clone()] {
-      if let Some(Err(err)) = item
-        .metadata()
-        .and_then(|metadata| metadata.serialized_options.as_ref())
-      {
-        return Err(error!("{err}"));
-      }
-    }
-    let compiler_loader_options = match self.compiler_loader_options.as_ref() {
-      Some(Ok(bytes)) => Some(bytes.as_ref()),
-      Some(Err(err)) => return Err(error!("{err}")),
-      None => None,
-    };
+    let (task, reply) = LoaderTask::try_from_loader_context(
+      loader_context,
+      execution_span,
+      self.compiler_thread_id,
+      self.compiler_loader_options.as_ref(),
+      self.experiments_css,
+    )?;
     let owner = self
       .pool_owner
       .get()
@@ -104,24 +97,7 @@ pub(crate) async fn loader_yield(
       .ok_or_else(|| error!("No parallel loader workers are available"))?;
     let dispatcher = dispatcher_for_owner(owner)
       .ok_or_else(|| error!("No parallel loader workers are available"))?;
-    let resolver_factory = loader_context.context.resolver_factory.clone();
-    let module_executor = loader_context.context.module_executor.clone();
-    let context = JsWorkerLoaderContext::from_runner_context(
-      &loader_context.context,
-      self.compiler_thread_id,
-      compiler_loader_options,
-      self.experiments_css,
-    );
-    let request =
-      JsLoaderRunRequest::try_from_loader_context(loader_context, execution_span, true, true)?;
-    let (result, reply) = oneshot::channel();
-    dispatcher.dispatch_worker(JsTask::Loader(LoaderTask {
-      request,
-      context,
-      resolver_factory,
-      module_executor,
-      result,
-    }));
+    dispatcher.dispatch_worker(JsTask::Loader(task));
     reply
       .await
       .map_err(|_| error!("Parallel loader task was cancelled"))??

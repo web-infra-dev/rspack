@@ -865,7 +865,7 @@ impl<'a> BuiltinPlugin<'a> {
           } else {
             options
               .get_named_property::<Option<Buffer>>("loaderOptionsSerialized")?
-              .map(|bytes| Ok(Box::<[u8]>::from(bytes.as_ref())))
+              .map(|bytes| Ok(Arc::<[u8]>::from(bytes.as_ref())))
           };
         let experiments_css = options.get_named_property::<Option<bool>>("experimentsCss")?;
         let loader_runner_getter = JsLoaderRunnerGetter::new(&env)?;

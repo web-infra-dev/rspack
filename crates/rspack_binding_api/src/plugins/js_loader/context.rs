@@ -3,8 +3,8 @@ use std::sync::Arc;
 use napi::{JsValue, bindgen_prelude::*};
 use napi_derive::napi;
 use rspack_core::{
-  CodeFilter, Content, LoaderContext, LoaderDependencies, LoaderMetadata, ModuleExecutorHandle,
-  OutputOptions, RunnerContext,
+  CodeFilter, CompilationId, CompilerId, CompilerOptions, Content, LoaderContext,
+  LoaderDependencies, LoaderMetadata, ModuleExecutorHandle, OutputOptions, RunnerContext,
 };
 use rspack_error::{ToStringResultToRspackResultExt, error};
 use rspack_loader_runner::State as LoaderState;
@@ -21,6 +21,25 @@ fn bytes_to_napi_buffer(env: sys::napi_env, bytes: &[u8]) -> Result<sys::napi_va
   let env_wrapper = unsafe { Env::from_raw(env) };
   let slice = BufferSlice::copy_from(&env_wrapper, bytes)?;
   unsafe { BufferSlice::to_napi_value(env, slice) }
+}
+
+/// Shared V8-serialized bytes converted directly to a JS Buffer on the target thread.
+pub struct JsSharedBytes(pub Arc<[u8]>);
+
+impl TypeName for JsSharedBytes {
+  fn type_name() -> &'static str {
+    "Buffer"
+  }
+
+  fn value_type() -> ValueType {
+    ValueType::Object
+  }
+}
+
+impl ToNapiValue for JsSharedBytes {
+  unsafe fn to_napi_value(env: sys::napi_env, val: Self) -> Result<sys::napi_value> {
+    bytes_to_napi_buffer(env, &val.0)
+  }
 }
 
 /// Serialized rule options held on the existing `Arc<LoaderMetadata>` so
@@ -312,26 +331,28 @@ pub struct JsWorkerLoaderContext {
   pub mode: String,
   pub experiments_css: Option<bool>,
   pub root_context: String,
-  pub loader_options_serialized: Option<Buffer>,
+  #[napi(ts_type = "Buffer")]
+  pub loader_options_serialized: Option<JsSharedBytes>,
   pub output_options: JsWorkerLoaderOutputOptions,
 }
 
 impl JsWorkerLoaderContext {
-  pub(super) fn from_runner_context(
-    context: &RunnerContext,
+  pub(crate) fn new(
+    compiler_id: CompilerId,
+    compilation_id: CompilationId,
     compiler_thread_id: u32,
-    compiler_loader_options: Option<&[u8]>,
+    options: &CompilerOptions,
+    compiler_loader_options: Option<Arc<[u8]>>,
     experiments_css: Option<bool>,
   ) -> Self {
-    let options = &context.options;
     Self {
-      compiler_id: context.compiler_id.as_u32(),
-      compilation_id: context.compilation_id.0,
+      compiler_id: compiler_id.as_u32(),
+      compilation_id: compilation_id.0,
       compiler_thread_id,
       mode: options.mode.to_string(),
       experiments_css,
       root_context: options.context.as_str().to_owned(),
-      loader_options_serialized: compiler_loader_options.map(|bytes| Buffer::from(bytes.to_vec())),
+      loader_options_serialized: compiler_loader_options.map(JsSharedBytes),
       output_options: JsWorkerLoaderOutputOptions::from(&options.output),
     }
   }
@@ -402,7 +423,7 @@ fn build_js_loader_run_state(
 }
 
 impl JsLoaderRunRequest {
-  pub(super) fn try_from_loader_context(
+  pub(crate) fn try_from_loader_context(
     cx: &mut LoaderContext<RunnerContext>,
     execution_span: std::ops::Range<usize>,
     is_parallel: bool,
