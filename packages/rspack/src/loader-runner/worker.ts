@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import querystring from 'node:querystring';
 import { promisify } from 'node:util';
 import {
   MessageChannel,
@@ -38,7 +37,7 @@ import {
   type WorkerResponseErrorMessage,
   type WorkerResponseMessage,
 } from './service';
-import { convertArgs, runSyncOrAsync } from './utils';
+import { convertArgs, getLoaderOptions, runSyncOrAsync } from './utils';
 
 interface WorkerOptions {
   loaderContext: LoaderContext & {
@@ -431,30 +430,7 @@ async function loaderImpl(
     },
   });
 
-  loaderContext.getOptions = function getOptions() {
-    const loader = getCurrentLoader(loaderContext);
-    let options = loader?.options;
-
-    if (typeof options === 'string') {
-      if (options.startsWith('{') && options.endsWith('}')) {
-        try {
-          options = JSON.parse(options);
-        } catch (e: any) {
-          throw new Error(
-            `JSON parsing failed for loader's string options: ${e.message}`,
-          );
-        }
-      } else {
-        options = querystring.parse(options);
-      }
-    }
-
-    if (options === null || options === undefined) {
-      options = {};
-    }
-
-    return options;
-  };
+  loaderContext.getOptions = () => getLoaderOptions(loaderContext);
 
   loaderContext.cacheable = function cacheable(flag?: boolean) {
     if (flag === false) {
@@ -719,21 +695,6 @@ function worker(workerOptions: WorkerOptions) {
         error: serializeError(err),
       });
     });
-}
-
-function getCurrentLoader(
-  loaderContext: LoaderContext,
-  index = loaderContext.loaderIndex,
-) {
-  if (
-    loaderContext.loaders?.length &&
-    index < loaderContext.loaders.length &&
-    index >= 0 &&
-    loaderContext.loaders[index]
-  ) {
-    return loaderContext.loaders[index];
-  }
-  return null;
 }
 
 export default worker;
