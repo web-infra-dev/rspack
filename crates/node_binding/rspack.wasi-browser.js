@@ -1512,6 +1512,7 @@ export const EnforceExtension = __napiModule.exports.EnforceExtension
 export const EXPECTED_RSPACK_CORE_VERSION = __napiModule.exports.EXPECTED_RSPACK_CORE_VERSION
 export const externalModuleGetUserRequest = __napiModule.exports.externalModuleGetUserRequest
 export const formatDiagnostic = __napiModule.exports.formatDiagnostic
+export const importModule = __napiModule.exports.importModule
 export const JsLoaderState = __napiModule.exports.JsLoaderState
 export const JsRspackSeverity = __napiModule.exports.JsRspackSeverity
 export const loadBrowserslist = __napiModule.exports.loadBrowserslist

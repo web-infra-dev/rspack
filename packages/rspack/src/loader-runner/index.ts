@@ -9,6 +9,7 @@
  */
 import {
   formatDiagnostic,
+  importModule,
   type JsLoaderRunEffects,
   type JsLoaderRunRequest,
   type JsLoaderRunResult,
@@ -131,17 +132,22 @@ export async function runLoaders(
         originalModuleContext,
         callback,
       ) {
-        compiler
-          ._lastCompilation!.__internal_getInner()
-          .importModule(
-            request,
-            layer,
-            publicPath,
-            baseUri,
-            originalModule,
-            originalModuleContext,
-            callback,
+        if (!inputs.moduleExecutor) {
+          callback(
+            new Error('Module executor is not available for this loader run'),
           );
+          return;
+        }
+        importModule(
+          inputs.moduleExecutor,
+          request,
+          layer,
+          publicPath,
+          baseUri,
+          originalModule,
+          originalModuleContext,
+          callback,
+        );
       },
       takeModuleExecutionResult(id) {
         return compiler.__internal__takeModuleExecutionResult(id);

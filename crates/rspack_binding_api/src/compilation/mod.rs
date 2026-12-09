@@ -17,8 +17,9 @@ use entries::JsEntries;
 use modules::Modules;
 use napi_derive::napi;
 use rspack_core::{
-  BindingCell, Compilation, CompilationId, DependencyRef, EntryOptions, ExportsInfoArtifact,
-  ModuleIdentifier, OptimizationBailoutItem, Reflector, rspack_sources::BoxSource,
+  BindingCell, Compilation, CompilationId, DependencyRef, EntryOptions, ExecuteModuleResult,
+  ExportsInfoArtifact, ModuleIdentifier, OptimizationBailoutItem, Reflector,
+  rspack_sources::BoxSource,
 };
 use rspack_error::{Diagnostic, Severity, ToStringResultToRspackResultExt};
 use rspack_napi::napi::bindgen_prelude::*;
@@ -35,14 +36,13 @@ use crate::{
   dependencies::EntryDependency,
   error::{ErrorCode, JsRspackDiagnostic, RspackError, RspackResultToNapiResultExt},
   file_system_dependency_strings::intern_js_values,
-  filename::JsFilename,
   module::{JsAddingRuntimeModule, ModuleObject},
   module_graph::JsModuleGraph,
   options::entry::JsEntryOptions,
   path_data::{JsPathData, PathWithInfo},
   source::{JsSourceFromJs, JsSourceToJs},
   stats::{JsStats, JsStatsOptimizationBailout, create_stats_warnings},
-  utils::{CallbackError, callbackify},
+  utils::callbackify,
   with_compilation,
 };
 
@@ -730,107 +730,6 @@ impl JsCompilation {
     )
   }
 
-  #[allow(clippy::too_many_arguments)]
-  #[napi(
-    ts_args_type = "request: string, layer: string | undefined, public_path: JsFilename | undefined, base_uri: string | undefined, original_module: string, original_module_context: string | undefined | null, callback: (...args: any[]) => any"
-  )]
-  pub fn import_module<'a>(
-    &self,
-    env: &'a Env,
-    reference: Reference<JsCompilation>,
-    request: String,
-    layer: Option<String>,
-    public_path: Option<Unknown<'a>>,
-    base_uri: Option<String>,
-    original_module: String,
-    original_module_context: Option<String>,
-    callback: Function<'static>,
-  ) -> Result<(), ErrorCode> {
-    let compilation = self
-      .as_ref()
-      .map_err(|err| napi::Error::new(err.status.into(), err.reason))?;
-    let public_path = if let Some(public_path) = public_path {
-      let mut compiler_reference = COMPILER_REFERENCES.with(|ref_cell| {
-        let references = ref_cell.borrow();
-        references.get(&compilation.compiler_id()).cloned()
-      });
-      let js_compiler = compiler_reference
-        .as_mut()
-        .and_then(|reference| reference.get_mut())
-        .ok_or_else(|| {
-          napi::Error::new(
-            napi::Status::GenericFailure.into(),
-            "Unable to importModule now. The Compiler has been garbage collected by JavaScript.",
-          )
-        })?;
-      // Convert function-valued public paths in their owning compiler's scope so
-      // their callbacks are released when the compiler closes.
-      Some(
-        js_compiler
-          .compiler_scoped_tsfn_manager
-          .scope(|| unsafe { JsFilename::from_napi_value(env.raw(), public_path.raw()) })
-          .map_err(|err| napi::Error::new(err.status.into(), err.reason))?,
-      )
-    } else {
-      None
-    };
-    let compiler_context = compilation.compiler_context.clone();
-    callbackify(
-      callback,
-      within_compiler_context(compiler_context, async {
-        let module_executor = compilation
-          .module_executor
-          .as_ref()
-          .expect("should have module executor");
-        let res = module_executor
-          .import_module(
-            request,
-            layer,
-            public_path.map(|p| p.into()),
-            base_uri,
-            original_module_context.map(rspack_core::Context::from),
-            ModuleIdentifier::from(original_module),
-          )
-          .await
-          .map_err(|error| CallbackError::from_diagnostic(error, false))?;
-
-        let js_result = JsExecuteModuleResult {
-          cacheable: res.cacheable,
-          file_dependencies: res
-            .file_dependencies
-            .into_iter()
-            .map(|dependency| dependency.as_str().to_owned())
-            .collect(),
-          context_dependencies: res
-            .context_dependencies
-            .into_iter()
-            .map(|dependency| dependency.as_str().to_owned())
-            .collect(),
-          build_dependencies: res
-            .build_dependencies
-            .into_iter()
-            .map(|dependency| dependency.as_str().to_owned())
-            .collect(),
-          missing_dependencies: res
-            .missing_dependencies
-            .into_iter()
-            .map(|dependency| dependency.as_str().to_owned())
-            .collect(),
-          id: res.id,
-          errors: res
-            .errors
-            .iter()
-            .map(|diagnostic| RspackError::try_from_diagnostic(compilation, diagnostic))
-            .collect::<napi::Result<Vec<_>>>()
-            .map_err(|err| napi::Error::new(err.status.into(), err.reason))?,
-        };
-        Ok(js_result)
-      }),
-      Some(|_: &Env, _: &mut _| {
-        drop(reference);
-      }),
-    )
-  }
   #[napi(getter)]
   pub fn entries(&mut self) -> Result<JsEntries> {
     let compilation = self.as_mut()?;
@@ -1236,6 +1135,42 @@ pub struct JsExecuteModuleResult {
   pub cacheable: bool,
   pub id: u32,
   pub errors: Vec<RspackError>,
+}
+
+impl TryFrom<ExecuteModuleResult> for JsExecuteModuleResult {
+  type Error = napi::Error;
+
+  fn try_from(res: ExecuteModuleResult) -> Result<Self> {
+    Ok(Self {
+      cacheable: res.cacheable,
+      file_dependencies: res
+        .file_dependencies
+        .into_iter()
+        .map(|dependency| dependency.as_str().to_owned())
+        .collect(),
+      context_dependencies: res
+        .context_dependencies
+        .into_iter()
+        .map(|dependency| dependency.as_str().to_owned())
+        .collect(),
+      build_dependencies: res
+        .build_dependencies
+        .into_iter()
+        .map(|dependency| dependency.as_str().to_owned())
+        .collect(),
+      missing_dependencies: res
+        .missing_dependencies
+        .into_iter()
+        .map(|dependency| dependency.as_str().to_owned())
+        .collect(),
+      id: res.id,
+      errors: res
+        .errors
+        .iter()
+        .map(RspackError::from_module_diagnostic)
+        .collect::<Result<Vec<_>>>()?,
+    })
+  }
 }
 
 #[napi(object)]
