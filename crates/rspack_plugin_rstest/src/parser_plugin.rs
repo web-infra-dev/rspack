@@ -1504,6 +1504,21 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RstestParserPlugin {
         .import_meta_resolve_expression(parser)
         .map(|expression| format!("resolve: {expression}"));
     }
+    if property.id == "rstest" {
+      return self
+        .import_meta_rstest_expression(parser)
+        .map(|expression| format!("rstest: {expression}"));
+    }
+    if self.options.import_meta_path_name {
+      if property.id == "dirname" {
+        let result = self.process_import_meta(parser, ModulePathType::DirName);
+        return Some(format!("dirname: {result}"));
+      }
+      if property.id == "filename" {
+        let result = self.process_import_meta(parser, ModulePathType::FileName);
+        return Some(format!("filename: {result}"));
+      }
+    }
     None
   }
 
