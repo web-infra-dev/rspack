@@ -1,3 +1,5 @@
+use std::collections::hash_map::Entry;
+
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 
 use super::{WatcherSubKind, WatcherSubscription};
@@ -395,5 +397,197 @@ impl TargetSubscriptions {
         best
       }
     }
+  }
+}
+
+/// Target-keyed subscription table owned by a single `DirectoryWatcher`.
+#[derive(Default)]
+pub(crate) struct SubscriptionTable {
+  entries: InternedPathMap<TargetSubscriptions>,
+}
+
+impl SubscriptionTable {
+  pub(crate) fn is_empty(&self) -> bool {
+    self.entries.is_empty()
+  }
+
+  pub(crate) fn contains(&self, target: &InternedPath) -> bool {
+    self.entries.contains_key(target)
+  }
+
+  pub(crate) fn iter(&self) -> impl Iterator<Item = (&InternedPath, &TargetSubscriptions)> {
+    self.entries.iter()
+  }
+
+  pub(crate) fn keys(&self) -> impl Iterator<Item = &InternedPath> {
+    self.entries.keys()
+  }
+
+  pub(crate) fn watched_target_paths(&self, own_dir: &InternedPath) -> InternedPathSet {
+    self
+      .entries
+      .keys()
+      .filter(|key| *key != own_dir)
+      .cloned()
+      .collect()
+  }
+
+  pub(crate) fn add(
+    &mut self,
+    key: &InternedPath,
+    kind: WatcherSubKind,
+    logical_path: &InternedPath,
+    start_time: u64,
+  ) {
+    match self.entries.entry(key.clone()) {
+      Entry::Vacant(slot) => {
+        slot.insert(TargetSubscriptions::single(
+          kind,
+          logical_path.clone(),
+          start_time,
+        ));
+      }
+      Entry::Occupied(mut slot) => {
+        slot.get_mut().insert(kind, logical_path, start_time);
+      }
+    }
+  }
+
+  pub(crate) fn remove(
+    &mut self,
+    key: &InternedPath,
+    kind: WatcherSubKind,
+    logical_path: &InternedPath,
+  ) {
+    if let Entry::Occupied(mut slot) = self.entries.entry(key.clone())
+      && slot.get_mut().remove(kind, logical_path)
+    {
+      slot.remove();
+    }
+  }
+
+  pub(crate) fn has_directory(&self, dir: &InternedPath) -> bool {
+    self
+      .entries
+      .get(dir)
+      .is_some_and(TargetSubscriptions::has_directory)
+  }
+
+  pub(crate) fn logical_directories(&self, dir: &InternedPath) -> Vec<InternedPath> {
+    self
+      .entries
+      .get(dir)
+      .map_or_else(Vec::new, TargetSubscriptions::logical_directories)
+  }
+
+  pub(crate) fn min_directory_start_time(&self, dir: &InternedPath) -> Option<u64> {
+    self
+      .entries
+      .get(dir)
+      .and_then(TargetSubscriptions::min_directory_start_time)
+  }
+
+  pub(crate) fn has_unmasked_directory(
+    &self,
+    dir: &InternedPath,
+    finished_at: u64,
+    parent_missing_logicals: &InternedPathSet,
+  ) -> bool {
+    self
+      .entries
+      .get(dir)
+      .is_some_and(|subs| subs.has_unmasked_directory(finished_at, parent_missing_logicals))
+  }
+
+  pub(crate) fn has_file(&self, path: &InternedPath) -> bool {
+    self
+      .entries
+      .get(path)
+      .is_some_and(TargetSubscriptions::has_file)
+  }
+
+  pub(crate) fn has_missing(&self, path: &InternedPath) -> bool {
+    self
+      .entries
+      .get(path)
+      .is_some_and(TargetSubscriptions::has_missing)
+  }
+
+  pub(crate) fn has_file_or_missing(&self, path: &InternedPath) -> bool {
+    self
+      .entries
+      .get(path)
+      .is_some_and(TargetSubscriptions::has_file_or_missing)
+  }
+
+  pub(crate) fn has_missing_for_logical(
+    &self,
+    target: &InternedPath,
+    logical_path: &InternedPath,
+  ) -> bool {
+    self
+      .entries
+      .get(target)
+      .is_some_and(|subs| subs.has_missing_for_logical(logical_path))
+  }
+
+  pub(crate) fn missing_logical_paths(&self, target: &InternedPath) -> InternedPathSet {
+    self
+      .entries
+      .get(target)
+      .map_or_else(InternedPathSet::default, |subs| {
+        subs.missing_logical_paths()
+      })
+  }
+
+  pub(crate) fn has_missing_for_normalized_logical(
+    &self,
+    target: &InternedPath,
+    logical_path: &InternedPath,
+  ) -> bool {
+    let norm_logical = normalize_dir_path(logical_path);
+    self
+      .entries
+      .get(target)
+      .is_some_and(|subs| subs.has_missing_for_normalized_logical(&norm_logical))
+  }
+
+  pub(crate) fn file_or_missing_logical_paths(
+    &self,
+    target: &InternedPath,
+    include_file: bool,
+    include_missing: bool,
+  ) -> Vec<InternedPath> {
+    self.entries.get(target).map_or_else(Vec::new, |subs| {
+      subs.file_or_missing_logical_paths(include_file, include_missing)
+    })
+  }
+
+  pub(crate) fn initial_missing_logical_paths(&self, target: &InternedPath) -> Vec<InternedPath> {
+    self
+      .entries
+      .get(target)
+      .map_or_else(Vec::new, TargetSubscriptions::initial_missing_logical_paths)
+  }
+
+  pub(crate) fn has_unmasked_file(&self, target: &InternedPath) -> bool {
+    self
+      .entries
+      .get(target)
+      .is_some_and(TargetSubscriptions::has_unmasked_file)
+  }
+
+  pub(crate) fn min_target_start_time(&self, path: &InternedPath) -> Option<u64> {
+    self
+      .entries
+      .get(path)
+      .and_then(TargetSubscriptions::min_target_start_time)
+  }
+
+  pub(crate) fn min_file_start_time(&self, path: &InternedPath) -> Option<u64> {
+    self
+      .entries
+      .get(path)
+      .and_then(TargetSubscriptions::min_file_start_time)
   }
 }

@@ -44,7 +44,7 @@ pub(crate) fn collect_time_info_entries(
       }
     }
 
-    for (path, subs) in &dw.watchers {
+    for (path, subs) in dw.subs().iter() {
       if path == &dw.path || exported_files.contains(path) {
         continue;
       }

@@ -193,9 +193,7 @@ impl WatcherManager {
   #[cfg(feature = "testing")]
   pub fn unwatch_file(&self, path: &InternedPath, kind: WatcherSubKind) {
     if let Some(dir) = DirectoryWatcher::owner(path) {
-      self.update_watcher(&dir, |watcher| {
-        watcher.remove_subscription(path, kind, path)
-      });
+      self.update_watcher(&dir, |watcher| watcher.subs_mut().remove(path, kind, path));
     }
   }
 
@@ -203,9 +201,11 @@ impl WatcherManager {
   pub fn watch_directory(&self, dir: &InternedPath, start_time: u64) -> InternedPath {
     let norm = normalize_dir_path(dir);
     let mut watcher = self.watcher_mut(&norm);
-    watcher.add_subscription(&norm, WatcherSubKind::Directory, dir, start_time);
+    watcher
+      .subs_mut()
+      .add(&norm, WatcherSubKind::Directory, dir, start_time);
     watcher.set_nested_watching(true);
-    watcher.exists_on_disk = os_dir_path(&norm).is_dir();
+    watcher.mark_exists_on_disk(os_dir_path(&norm).is_dir());
     norm
   }
 
@@ -213,7 +213,9 @@ impl WatcherManager {
   pub fn unwatch_directory(&self, dir: &InternedPath) {
     self.update_watcher(dir, |watcher| {
       let watcher_path = watcher.path.clone();
-      watcher.remove_subscription(&watcher_path, WatcherSubKind::Directory, dir);
+      watcher
+        .subs_mut()
+        .remove(&watcher_path, WatcherSubKind::Directory, dir);
       if !watcher.is_active_directory() {
         watcher.set_nested_watching(false);
       }
@@ -233,7 +235,7 @@ impl WatcherManager {
       .collect();
     for key in keys {
       if let Some(mut dw) = self.directories.get_mut(&key) {
-        dw.cancel_scan();
+        dw.scan_mut().cancel();
       }
     }
   }
@@ -262,7 +264,7 @@ impl WatcherManager {
     DirectoryWatcher::owner(norm)
       .and_then(|parent| self.directories.get(&parent))
       .map_or_else(InternedPathSet::default, |dw| {
-        dw.missing_logical_paths(norm)
+        dw.subs().missing_logical_paths(norm)
       })
   }
 
@@ -273,7 +275,10 @@ impl WatcherManager {
   ) -> bool {
     DirectoryWatcher::owner(norm)
       .and_then(|parent| self.directories.get(&parent))
-      .is_some_and(|dw| dw.has_missing_sub_for_normalized_logical(norm, logical_dir))
+      .is_some_and(|dw| {
+        dw.subs()
+          .has_missing_for_normalized_logical(norm, logical_dir)
+      })
   }
 
   // Walk `parent_context` without path-length heuristics (Windows `InternedPath`
