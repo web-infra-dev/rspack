@@ -1,6 +1,10 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { MessageChannel, type MessagePort } from 'node:worker_threads';
+import {
+  MessageChannel,
+  type MessagePort,
+  SHARE_ENV,
+} from 'node:worker_threads';
 import type { Tinypool } from 'tinypool' with { 'resolution-mode': 'import' };
 import { extractLoaderName } from './utils';
 
@@ -46,6 +50,9 @@ const ensureLoaderWorkerPool = async () => {
 
     const pool = new Tinypool({
       filename: path.resolve(import.meta.dirname, 'worker.js'),
+      runtime: 'worker_threads',
+      // @ts-expect-error TODO: Remove when Tinypool types support SHARE_ENV (https://github.com/tinylibs/tinypool/issues/136).
+      env: SHARE_ENV,
       useAtomics: false,
 
       maxThreads: resolvedMaxWorkers,
