@@ -279,19 +279,23 @@ async function executeWorkerLoaders(
   try {
     const { inputs, state } = task.request;
     const {
-      compilerId,
-      compilationId,
-      compilerThreadId,
       resource,
       hot,
-      mode,
-      rootContext,
-      outputOptions,
       _module,
       loaderState,
       loaderChainStart,
       loaderChainEnd,
     } = inputs;
+    const {
+      compilerId,
+      compilationId,
+      compilerThreadId,
+      mode,
+      experimentsCss,
+      rootContext,
+      loaderOptionsSerialized,
+      outputOptions,
+    } = task.context;
 
     const channel = await getCompilerChannel(compilerThreadId);
     const effects: JsLoaderRunEffects = {};
@@ -317,8 +321,8 @@ async function executeWorkerLoaders(
       });
     });
 
-    const loaderOptions = inputs.loaderOptionsSerialized
-      ? (deserializeLoaderValue(inputs.loaderOptionsSerialized) as Record<
+    const loaderOptions = loaderOptionsSerialized
+      ? (deserializeLoaderValue(loaderOptionsSerialized) as Record<
           string,
           unknown
         >)
@@ -504,7 +508,7 @@ async function executeWorkerLoaders(
     loaderContext._compiler = {
       options: {
         experiments: {
-          css: inputs.experimentsCss,
+          css: experimentsCss,
         },
       },
       rspack: {

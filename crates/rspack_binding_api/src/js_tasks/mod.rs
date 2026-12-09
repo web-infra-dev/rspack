@@ -25,7 +25,7 @@ pub fn subscribe_js_tasks(
   env: Env,
   owner_thread_id: u32,
   #[napi(
-    ts_arg_type = "(task: { type: 'loader'; request: JsWorkerLoaderRunRequest; getResolver: (options?: RawResolveOptionsWithDependencyType) => JsResolver; importModule: (request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error, res?: JsExecuteModuleResult) => void) => void; dispose: () => void }) => Promise<JsLoaderRunResult>"
+    ts_arg_type = "(task: { type: 'loader'; request: JsLoaderRunRequest; context: JsWorkerLoaderContext; getResolver: (options?: RawResolveOptionsWithDependencyType) => JsResolver; importModule: (request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error, res?: JsExecuteModuleResult) => void) => void; dispose: () => void }) => Promise<JsLoaderRunResult>"
   )]
   runner: Function<Unknown<'static>, Unknown<'static>>,
   helpers: JsHelpers<'_>,

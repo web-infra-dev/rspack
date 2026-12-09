@@ -3,8 +3,8 @@ use std::sync::Arc;
 use napi::{JsValue, bindgen_prelude::*};
 use napi_derive::napi;
 use rspack_core::{
-  CodeFilter, Content, HashDigest, HashFunction, HashSalt, LoaderContext, LoaderDependencies,
-  LoaderMetadata, Mode, ModuleExecutorHandle, RunnerContext,
+  CodeFilter, Content, LoaderContext, LoaderDependencies, LoaderMetadata, ModuleExecutorHandle,
+  OutputOptions, RunnerContext,
 };
 use rspack_error::{ToStringResultToRspackResultExt, error};
 use rspack_loader_runner::State as LoaderState;
@@ -289,77 +289,56 @@ pub struct JsWorkerLoaderOutputOptions {
   pub hash_digest_length: u32,
 }
 
+impl From<&OutputOptions> for JsWorkerLoaderOutputOptions {
+  fn from(output: &OutputOptions) -> Self {
+    Self {
+      environment: RawEnvironment::from(&output.environment),
+      hash_salt: (&output.hash_salt).into(),
+      hash_function: output.hash_function.to_string(),
+      hash_digest: output.hash_digest.to_string(),
+      hash_digest_length: output.hash_digest_length as u32,
+    }
+  }
+}
+
 #[napi(object, object_from_js = false)]
-pub struct JsWorkerLoaderRunInputs {
+pub struct JsWorkerLoaderContext {
   #[napi(ts_type = "CompilerId")]
   pub compiler_id: u32,
   #[napi(ts_type = "CompilationId")]
   pub compilation_id: u32,
   pub compiler_thread_id: u32,
-  pub resource: String,
-  #[napi(ts_type = "Readonly<boolean>")]
-  pub hot: bool,
   #[napi(ts_type = "'development' | 'production' | 'none'")]
   pub mode: String,
   pub experiments_css: Option<bool>,
   pub root_context: String,
   pub loader_options_serialized: Option<Buffer>,
   pub output_options: JsWorkerLoaderOutputOptions,
-  #[napi(js_name = "_module", ts_type = "Module")]
-  pub module: ModuleObject,
-  pub loaders: Vec<JsLoaderDescriptor>,
-  #[napi(ts_type = "Readonly<JsLoaderState>")]
-  pub loader_state: JsLoaderState,
-  pub loader_chain_start: u32,
-  pub loader_chain_end: u32,
 }
 
-#[napi(object, object_from_js = false)]
-pub struct JsWorkerLoaderRunRequest {
-  pub inputs: JsWorkerLoaderRunInputs,
-  pub state: JsLoaderRunState,
+impl JsWorkerLoaderContext {
+  pub(super) fn from_runner_context(
+    context: &RunnerContext,
+    compiler_thread_id: u32,
+    compiler_loader_options: Option<&[u8]>,
+    experiments_css: Option<bool>,
+  ) -> Self {
+    let options = &context.options;
+    Self {
+      compiler_id: context.compiler_id.as_u32(),
+      compilation_id: context.compilation_id.0,
+      compiler_thread_id,
+      mode: options.mode.to_string(),
+      experiments_css,
+      root_context: options.context.as_str().to_owned(),
+      loader_options_serialized: compiler_loader_options.map(|bytes| Buffer::from(bytes.to_vec())),
+      output_options: JsWorkerLoaderOutputOptions::from(&options.output),
+    }
+  }
 }
 
 /// V8 bytes owned by the native loader context, independent of any JS env.
 pub(super) struct SerializedLoaderData(pub Vec<u8>);
-
-fn mode_to_string(mode: Mode) -> String {
-  match mode {
-    Mode::Development => "development".to_owned(),
-    Mode::Production => "production".to_owned(),
-    Mode::None => "none".to_owned(),
-  }
-}
-
-fn hash_function_to_string(hash_function: HashFunction) -> String {
-  match hash_function {
-    HashFunction::Xxhash64 => "xxhash64".to_owned(),
-    HashFunction::MD4 => "md4".to_owned(),
-    HashFunction::SHA256 => "sha256".to_owned(),
-  }
-}
-
-fn hash_digest_to_string(hash_digest: HashDigest) -> String {
-  match hash_digest {
-    HashDigest::Hex => "hex".to_owned(),
-    HashDigest::Base64 => "base64".to_owned(),
-    HashDigest::Base64Url => "base64url".to_owned(),
-    HashDigest::Base62 => "base62".to_owned(),
-    HashDigest::Base58 => "base58".to_owned(),
-    HashDigest::Base52 => "base52".to_owned(),
-    HashDigest::Base49 => "base49".to_owned(),
-    HashDigest::Base36 => "base36".to_owned(),
-    HashDigest::Base32 => "base32".to_owned(),
-    HashDigest::Base26 => "base26".to_owned(),
-  }
-}
-
-fn hash_salt_to_option(hash_salt: &HashSalt) -> Option<String> {
-  match hash_salt {
-    HashSalt::None => None,
-    HashSalt::Salt(salt) => Some(salt.to_string()),
-  }
-}
 
 fn build_js_loader_run_state(
   cx: &mut LoaderContext<RunnerContext>,
@@ -426,79 +405,41 @@ impl JsLoaderRunRequest {
   pub(super) fn try_from_loader_context(
     cx: &mut LoaderContext<RunnerContext>,
     execution_span: std::ops::Range<usize>,
+    is_parallel: bool,
     additional_data_needs_serialization: bool,
   ) -> rspack_error::Result<Self> {
-    let state = build_js_loader_run_state(cx, false)?;
-    Ok(Self {
-      inputs: JsLoaderRunInputs {
-        resource: cx.resource_data.resource().to_owned(),
-        module: ModuleObject::with_mut(cx.context.module.as_mut(), cx.context.compiler_id),
-        hot: cx.hot,
-        loaders: cx.loader_items.iter().map(Into::into).collect(),
-        loader_state: cx.state().into(),
-        loader_chain_start: execution_span.start as u32,
-        loader_chain_end: execution_span.end as u32,
-        module_executor: cx.context.module_executor.clone().map(External::new),
-        additional_data_needs_serialization,
-      },
-      state,
-    })
-  }
-}
-
-impl JsWorkerLoaderRunRequest {
-  pub(super) fn try_from_loader_context(
-    cx: &mut LoaderContext<RunnerContext>,
-    execution_span: std::ops::Range<usize>,
-    compiler_thread_id: u32,
-    compiler_loader_options: Option<&[u8]>,
-    experiments_css: Option<bool>,
-  ) -> rspack_error::Result<Self> {
-    let state = build_js_loader_run_state(cx, true)?;
+    let state = build_js_loader_run_state(cx, is_parallel)?;
     let compiler_id = cx.context.compiler_id;
-    let compilation_id = cx.context.compilation_id.0;
-    let options = &cx.context.options;
-    let output = &options.output;
-    let mode = mode_to_string(options.mode);
-    let root_context = options.context.as_str().to_owned();
-    let output_options = JsWorkerLoaderOutputOptions {
-      environment: RawEnvironment::from(&output.environment),
-      hash_salt: hash_salt_to_option(&output.hash_salt),
-      hash_function: hash_function_to_string(output.hash_function),
-      hash_digest: hash_digest_to_string(output.hash_digest),
-      hash_digest_length: output.hash_digest_length as u32,
-    };
-    let loader_options_serialized =
-      compiler_loader_options.map(|bytes| Buffer::from(bytes.to_vec()));
+    let resource = cx.resource_data.resource().to_owned();
+    let hot = cx.hot;
     let loaders = cx
       .loader_items
       .iter()
       .enumerate()
       .map(|(index, item)| {
-        JsLoaderDescriptor::from_loader_item(item, execution_span.contains(&index))
+        JsLoaderDescriptor::from_loader_item(item, is_parallel && execution_span.contains(&index))
       })
       .collect();
     let loader_state = cx.state().into();
-    let resource = cx.resource_data.resource().to_owned();
-    let hot = cx.hot;
-    let module = ModuleObject::with_worker_mut(cx.context.module.as_mut(), compiler_id);
+    let module_executor = (!is_parallel)
+      .then(|| cx.context.module_executor.clone().map(External::new))
+      .flatten();
+    let module = if is_parallel {
+      ModuleObject::with_worker_mut(cx.context.module.as_mut(), compiler_id)
+    } else {
+      ModuleObject::with_mut(cx.context.module.as_mut(), compiler_id)
+    };
     Ok(Self {
-      inputs: JsWorkerLoaderRunInputs {
-        compiler_id: compiler_id.as_u32(),
-        compilation_id,
-        compiler_thread_id,
+      inputs: JsLoaderRunInputs {
         resource,
-        hot,
-        mode,
-        experiments_css,
-        root_context,
-        loader_options_serialized,
-        output_options,
         module,
+        hot,
         loaders,
         loader_state,
         loader_chain_start: execution_span.start as u32,
         loader_chain_end: execution_span.end as u32,
+        module_executor,
+        additional_data_needs_serialization,
       },
       state,
     })

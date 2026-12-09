@@ -9,7 +9,7 @@ use std::{
 
 pub use context::{
   JsLoaderDependencies, JsLoaderDescriptor, JsLoaderRunEffects, JsLoaderRunRequest,
-  JsLoaderRunResult, JsLoaderRunState, JsWorkerLoaderRunRequest,
+  JsLoaderRunResult, JsLoaderRunState, JsWorkerLoaderContext,
 };
 use napi::{
   bindgen_prelude::*,

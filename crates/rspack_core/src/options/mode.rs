@@ -1,3 +1,5 @@
+use std::fmt;
+
 #[derive(Clone, Copy, Debug, PartialEq, Hash)]
 pub enum Mode {
   Development,
@@ -8,6 +10,20 @@ pub enum Mode {
 impl Mode {
   pub fn is_development(&self) -> bool {
     matches!(self, Mode::Development)
+  }
+
+  pub fn as_str(&self) -> &'static str {
+    match self {
+      Self::Development => "development",
+      Self::Production => "production",
+      Self::None => "none",
+    }
+  }
+}
+
+impl fmt::Display for Mode {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(self.as_str())
   }
 }
 

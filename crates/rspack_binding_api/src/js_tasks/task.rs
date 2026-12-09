@@ -18,7 +18,7 @@ use crate::{
     RawResolveOptionsWithDependencyType, normalize_raw_resolve_options_with_dependency_type,
   },
   path_data::JsPathData,
-  plugins::js_loader::{JsLoaderRunResult, JsWorkerLoaderRunRequest},
+  plugins::js_loader::{JsLoaderRunRequest, JsLoaderRunResult, JsWorkerLoaderContext},
   resolver::JsResolver,
 };
 
@@ -45,14 +45,16 @@ impl JsTask {
 }
 
 pub(crate) struct LoaderTask {
-  pub request: JsWorkerLoaderRunRequest,
+  pub request: JsLoaderRunRequest,
+  pub context: JsWorkerLoaderContext,
   pub resolver_factory: Arc<ResolverFactory>,
   pub module_executor: Option<ModuleExecutorHandle>,
   pub result: oneshot::Sender<Result<JsLoaderRunResult>>,
 }
 
 struct JsLoaderTask {
-  request: JsWorkerLoaderRunRequest,
+  request: JsLoaderRunRequest,
+  context: JsWorkerLoaderContext,
   resolver_factory: Arc<ResolverFactory>,
   module_executor: Option<ModuleExecutorHandle>,
   import_spawner: ImportScopeSpawner,
@@ -124,6 +126,7 @@ impl ToNapiValue for JsLoaderTask {
     let module_handle = unsafe { module_bridge::retain_handle(env.raw(), module_obj.raw())? };
     let weak_module = Rc::downgrade(&module_handle);
     task.set("request", request_obj)?;
+    task.set("context", val.context)?;
 
     let dispose = env.create_function_from_closure::<(), (), _>("dispose", move |_| {
       if let Some(handle) = weak_module.upgrade() {
@@ -198,6 +201,7 @@ impl LoaderTask {
   async fn run(self, worker: &DynThreadsafeFunction, import_spawner: ImportScopeSpawner) {
     let Self {
       request,
+      context,
       resolver_factory,
       module_executor,
       result,
@@ -205,6 +209,7 @@ impl LoaderTask {
     let outcome = worker
       .call_with_promise(JsLoaderTask {
         request,
+        context,
         resolver_factory,
         module_executor,
         import_spawner,

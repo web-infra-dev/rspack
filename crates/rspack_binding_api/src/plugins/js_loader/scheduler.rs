@@ -11,7 +11,7 @@ use tokio::sync::oneshot;
 
 use super::{
   JsLoaderRspackPlugin, JsLoaderRspackPluginInner, JsLoaderRunRequest, JsLoaderRunResult,
-  JsLoaderRunState, JsWorkerLoaderRunRequest, context::SerializedLoaderData,
+  JsLoaderRunState, JsWorkerLoaderContext, context::SerializedLoaderData,
 };
 use crate::js_tasks::{JsTask, LoaderTask, dispatcher_for_owner};
 
@@ -93,16 +93,18 @@ pub(crate) async fn loader_yield(
       .ok_or_else(|| error!("No parallel loader workers are available"))?;
     let resolver_factory = loader_context.context.resolver_factory.clone();
     let module_executor = loader_context.context.module_executor.clone();
-    let request = JsWorkerLoaderRunRequest::try_from_loader_context(
-      loader_context,
-      execution_span,
+    let context = JsWorkerLoaderContext::from_runner_context(
+      &loader_context.context,
       self.compiler_thread_id,
       self.compiler_loader_options.as_deref(),
       self.experiments_css,
-    )?;
+    );
+    let request =
+      JsLoaderRunRequest::try_from_loader_context(loader_context, execution_span, true, true)?;
     let (result, reply) = oneshot::channel();
     dispatcher.dispatch_worker(JsTask::Loader(LoaderTask {
       request,
+      context,
       resolver_factory,
       module_executor,
       result,
@@ -126,6 +128,7 @@ pub(crate) async fn loader_yield(
     let request = JsLoaderRunRequest::try_from_loader_context(
       loader_context,
       execution_span,
+      false,
       needs_serialization,
     )?;
     runner

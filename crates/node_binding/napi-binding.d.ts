@@ -1621,35 +1621,23 @@ export interface JsVirtualFile {
   content: string
 }
 
+export interface JsWorkerLoaderContext {
+  compilerId: CompilerId
+  compilationId: CompilationId
+  compilerThreadId: number
+  mode: 'development' | 'production' | 'none'
+  experimentsCss?: boolean
+  rootContext: string
+  loaderOptionsSerialized?: Buffer
+  outputOptions: JsWorkerLoaderOutputOptions
+}
+
 export interface JsWorkerLoaderOutputOptions {
   environment: RawEnvironment
   hashSalt?: string
   hashFunction: string
   hashDigest: string
   hashDigestLength: number
-}
-
-export interface JsWorkerLoaderRunInputs {
-  compilerId: CompilerId
-  compilationId: CompilationId
-  compilerThreadId: number
-  resource: string
-  hot: Readonly<boolean>
-  mode: 'development' | 'production' | 'none'
-  experimentsCss?: boolean
-  rootContext: string
-  loaderOptionsSerialized?: Buffer
-  outputOptions: JsWorkerLoaderOutputOptions
-  _module: Module
-  loaders: Array<JsLoaderDescriptor>
-  loaderState: Readonly<JsLoaderState>
-  loaderChainStart: number
-  loaderChainEnd: number
-}
-
-export interface JsWorkerLoaderRunRequest {
-  inputs: JsWorkerLoaderRunInputs
-  state: JsLoaderRunState
 }
 
 export interface KnownAssetInfo {
@@ -3641,7 +3629,7 @@ export interface SourcePosition {
   column?: number
 }
 
-export declare function subscribeJsTasks(ownerThreadId: number, runner: (task: { type: 'loader'; request: JsWorkerLoaderRunRequest; getResolver: (options?: RawResolveOptionsWithDependencyType) => JsResolver; importModule: (request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error, res?: JsExecuteModuleResult) => void) => void; dispose: () => void }) => Promise<JsLoaderRunResult>, helpers: JsHelpers): void
+export declare function subscribeJsTasks(ownerThreadId: number, runner: (task: { type: 'loader'; request: JsLoaderRunRequest; context: JsWorkerLoaderContext; getResolver: (options?: RawResolveOptionsWithDependencyType) => JsResolver; importModule: (request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error, res?: JsExecuteModuleResult) => void) => void; dispose: () => void }) => Promise<JsLoaderRunResult>, helpers: JsHelpers): void
 
 export declare function sync(path: string, request: string): ResolveResult
 
