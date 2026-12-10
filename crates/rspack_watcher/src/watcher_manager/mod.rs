@@ -6,7 +6,6 @@ use std::{
     Arc, RwLock,
     atomic::{AtomicBool, Ordering},
   },
-  time::SystemTime,
 };
 
 use dashmap::mapref::one::{Ref, RefMut};
@@ -20,10 +19,8 @@ use rspack_util::fx_hash::FxHashMap;
 #[cfg(feature = "testing")]
 use crate::directory_watcher::WatcherSubKind;
 use crate::{
-  DiskInputFileSystem, FsEventKind, WatchInputFileSystem,
-  directory_watcher::DirectoryWatcher,
+  DiskInputFileSystem, FsEventKind, WatchInputFileSystem, directory_watcher::DirectoryWatcher,
   ignored::IgnoredMatcher,
-  time::{FileTime, ReportedBaseline},
 };
 
 #[cfg(feature = "testing")]
@@ -278,10 +275,22 @@ impl WatcherManager {
       .contains_key(norm)
   }
 
-  pub(crate) fn parent_has_missing_sub(&self, norm: &InternedPath) -> bool {
+  pub(crate) fn parent_missing_logical_paths(&self, norm: &InternedPath) -> InternedPathSet {
     DirectoryWatcher::owner(norm)
       .and_then(|parent| self.directories.get(&parent))
-      .is_some_and(|dw| dw.has_missing_sub(norm))
+      .map_or_else(InternedPathSet::default, |dw| {
+        dw.missing_logical_paths(norm)
+      })
+  }
+
+  pub(crate) fn parent_has_missing_sub_for_logical(
+    &self,
+    norm: &InternedPath,
+    logical_dir: &InternedPath,
+  ) -> bool {
+    DirectoryWatcher::owner(norm)
+      .and_then(|parent| self.directories.get(&parent))
+      .is_some_and(|dw| dw.has_missing_sub_for_normalized_logical(norm, logical_dir))
   }
 
   // Walk `parent_context` without path-length heuristics (Windows `InternedPath`
@@ -305,16 +314,6 @@ impl WatcherManager {
     min_start
   }
 
-  pub(crate) fn set_file_time_if_absent(&self, path: &InternedPath, mtime: SystemTime) {
-    let owner = DirectoryWatcher::owner_or_self(path);
-    let mut dw = self.watcher_mut(&owner);
-    let record = dw.files.entry(path.clone()).or_default();
-    if !matches!(record.reported, ReportedBaseline::Present(_)) {
-      record.reported = ReportedBaseline::Present(mtime);
-    }
-    record.time.get_or_insert_with(|| FileTime::initial(mtime));
-  }
-
   pub(crate) fn active_nested_directories(&self) -> Vec<InternedPath> {
     self
       .directories
@@ -333,7 +332,9 @@ impl WatcherManager {
     kind: WatcherSubKind,
     start_time: u64,
   ) -> Option<InternedPath> {
-    self.attach_file(path, kind, start_time).map(|o| o.dir)
+    self
+      .attach_file(path, kind, path, start_time)
+      .map(|o| o.dir)
   }
 }
 

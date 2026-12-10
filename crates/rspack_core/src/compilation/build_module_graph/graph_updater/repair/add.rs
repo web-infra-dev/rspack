@@ -69,19 +69,18 @@ impl Task<TaskContext> for AddTask {
         module_identifier,
       )?;
 
-      if from_unlazy {
-        context
-          .artifact
-          .affected_modules
-          .mark_as_add(&module_identifier);
-      }
-
       if context
         .artifact
         .module_graph
         .module_by_identifier(&module_identifier)
         .is_some()
       {
+        if from_unlazy {
+          context
+            .artifact
+            .affected_modules
+            .mark_as_add(&module_identifier);
+        }
         if context
           .artifact
           .module_to_lazy_make
@@ -126,10 +125,6 @@ impl Task<TaskContext> for AddTask {
     )?;
 
     tracing::trace!("Module added: {module_identifier}");
-    context
-      .artifact
-      .affected_modules
-      .mark_as_add(&module_identifier);
 
     Ok(vec![Box::new(BuildTask {
       build_context,

@@ -1,6 +1,8 @@
 mod attach_scan;
+mod subscriptions;
 
 use std::{
+  collections::hash_map::Entry,
   sync::atomic::{AtomicU64, Ordering},
   time::SystemTime,
 };
@@ -13,17 +15,25 @@ pub(crate) fn next_scan_id() -> u64 {
 
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 use rspack_util::time::current_time;
+pub(crate) use subscriptions::TargetSubscriptions;
 
 use crate::{
   time::{FileRecord, FileTime, ReportedBaseline, fs_accuracy, mtime_accuracy, mtime_to_millis},
   watcher_manager::{normalize_dir_path, os_dir_path},
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WatcherSubKind {
   File,
   Missing,
   Directory,
+  DirectoryHop,
+}
+
+impl WatcherSubKind {
+  pub(crate) fn is_file_level(self) -> bool {
+    matches!(self, Self::File | Self::DirectoryHop)
+  }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,7 +59,7 @@ pub struct DirectoryWatcher {
   pub directory_safe_times: InternedPathMap<u64>,
   pub removed_times: InternedPathMap<u64>,
   pub(crate) removed_evicted_until: u64,
-  pub watchers: InternedPathMap<Vec<WatcherSubscription>>,
+  pub(crate) watchers: InternedPathMap<TargetSubscriptions>,
   pub nested_watching: bool,
   pub exists_on_disk: bool,
   pub last_watch_event: u64,
@@ -104,27 +114,18 @@ impl DirectoryWatcher {
       .map(|parent| normalize_dir_path(&InternedPath::from(parent)))
   }
 
-  pub(crate) fn owner_or_self(path: &InternedPath) -> InternedPath {
-    Self::owner(path).unwrap_or_else(|| normalize_dir_path(path))
-  }
-
   pub(crate) fn has_explicit_directory_sub(&self) -> bool {
-    self.watchers.get(&self.path).is_some_and(|subs| {
-      subs
-        .iter()
-        .any(|subscription| subscription.kind == WatcherSubKind::Directory)
-    })
+    self
+      .watchers
+      .get(&self.path)
+      .is_some_and(TargetSubscriptions::has_directory)
   }
 
   pub(crate) fn logical_directories(&self) -> Vec<InternedPath> {
     self
       .watchers
       .get(&self.path)
-      .into_iter()
-      .flatten()
-      .filter(|subscription| subscription.kind == WatcherSubKind::Directory)
-      .map(|subscription| subscription.logical_path.clone())
-      .collect()
+      .map_or_else(Vec::new, TargetSubscriptions::logical_directories)
   }
 
   pub(crate) fn is_active_directory(&self) -> bool {
@@ -135,55 +136,99 @@ impl DirectoryWatcher {
     self
       .watchers
       .get(path)
-      .is_some_and(|subs| subs.iter().any(|sub| sub.kind == WatcherSubKind::File))
+      .is_some_and(TargetSubscriptions::has_file)
   }
 
   pub(crate) fn has_missing_sub(&self, path: &InternedPath) -> bool {
     self
       .watchers
       .get(path)
-      .is_some_and(|subs| subs.iter().any(|sub| sub.kind == WatcherSubKind::Missing))
+      .is_some_and(TargetSubscriptions::has_missing)
   }
 
   pub(crate) fn has_file_or_missing_sub(&self, path: &InternedPath) -> bool {
-    self.watchers.get(path).is_some_and(|subs| {
-      subs
-        .iter()
-        .any(|sub| matches!(sub.kind, WatcherSubKind::File | WatcherSubKind::Missing))
+    self
+      .watchers
+      .get(path)
+      .is_some_and(TargetSubscriptions::has_file_or_missing)
+  }
+
+  pub(crate) fn has_missing_sub_for_logical(
+    &self,
+    target: &InternedPath,
+    logical_path: &InternedPath,
+  ) -> bool {
+    self
+      .watchers
+      .get(target)
+      .is_some_and(|subs| subs.has_missing_for_logical(logical_path))
+  }
+
+  pub(crate) fn missing_logical_paths(&self, target: &InternedPath) -> InternedPathSet {
+    self
+      .watchers
+      .get(target)
+      .map_or_else(InternedPathSet::default, |subs| {
+        subs.missing_logical_paths()
+      })
+  }
+
+  pub(crate) fn has_missing_sub_for_normalized_logical(
+    &self,
+    target: &InternedPath,
+    logical_path: &InternedPath,
+  ) -> bool {
+    let norm_logical = normalize_dir_path(logical_path);
+    self
+      .watchers
+      .get(target)
+      .is_some_and(|subs| subs.has_missing_for_normalized_logical(&norm_logical))
+  }
+
+  pub(crate) fn file_or_missing_logical_paths(
+    &self,
+    target: &InternedPath,
+    include_file: bool,
+    include_missing: bool,
+  ) -> Vec<InternedPath> {
+    self.watchers.get(target).map_or_else(Vec::new, |subs| {
+      subs.file_or_missing_logical_paths(include_file, include_missing)
     })
+  }
+
+  pub(crate) fn initial_missing_logical_paths(&self, target: &InternedPath) -> Vec<InternedPath> {
+    self
+      .watchers
+      .get(target)
+      .map_or_else(Vec::new, TargetSubscriptions::initial_missing_logical_paths)
+  }
+
+  pub(crate) fn has_unmasked_file_sub(&self, target: &InternedPath) -> bool {
+    self
+      .watchers
+      .get(target)
+      .is_some_and(TargetSubscriptions::has_unmasked_file)
   }
 
   pub(crate) fn min_target_start_time(&self, path: &InternedPath) -> Option<u64> {
     self
       .watchers
       .get(path)
-      .into_iter()
-      .flatten()
-      .filter(|sub| matches!(sub.kind, WatcherSubKind::File | WatcherSubKind::Missing))
-      .map(|sub| sub.start_time)
-      .min()
+      .and_then(TargetSubscriptions::min_target_start_time)
   }
 
   pub(crate) fn min_file_start_time(&self, path: &InternedPath) -> Option<u64> {
     self
       .watchers
       .get(path)
-      .into_iter()
-      .flatten()
-      .filter(|sub| sub.kind == WatcherSubKind::File)
-      .map(|sub| sub.start_time)
-      .min()
+      .and_then(TargetSubscriptions::min_file_start_time)
   }
 
   pub(crate) fn min_directory_start_time(&self) -> Option<u64> {
     self
       .watchers
       .get(&self.path)
-      .into_iter()
-      .flatten()
-      .filter(|sub| sub.kind == WatcherSubKind::Directory)
-      .map(|sub| sub.start_time)
-      .min()
+      .and_then(TargetSubscriptions::min_directory_start_time)
   }
 
   pub(crate) fn has_any_owner(&self) -> bool {
@@ -322,18 +367,17 @@ impl DirectoryWatcher {
     logical_path: &InternedPath,
     start_time: u64,
   ) {
-    let subscriptions = self.watchers.entry(key.clone()).or_default();
-    if let Some(existing) = subscriptions
-      .iter_mut()
-      .find(|sub| sub.kind == kind && &sub.logical_path == logical_path)
-    {
-      existing.start_time = start_time;
-    } else {
-      subscriptions.push(WatcherSubscription {
-        kind,
-        logical_path: logical_path.clone(),
-        start_time,
-      });
+    match self.watchers.entry(key.clone()) {
+      Entry::Vacant(slot) => {
+        slot.insert(TargetSubscriptions::single(
+          kind,
+          logical_path.clone(),
+          start_time,
+        ));
+      }
+      Entry::Occupied(mut slot) => {
+        slot.get_mut().insert(kind, logical_path, start_time);
+      }
     }
   }
 
@@ -343,11 +387,10 @@ impl DirectoryWatcher {
     kind: WatcherSubKind,
     logical_path: &InternedPath,
   ) {
-    if let Some(subscriptions) = self.watchers.get_mut(key) {
-      subscriptions.retain(|sub| !(sub.kind == kind && &sub.logical_path == logical_path));
-      if subscriptions.is_empty() {
-        self.watchers.remove(key);
-      }
+    if let Entry::Occupied(mut slot) = self.watchers.entry(key.clone())
+      && slot.get_mut().remove(kind, logical_path)
+    {
+      slot.remove();
     }
   }
 
