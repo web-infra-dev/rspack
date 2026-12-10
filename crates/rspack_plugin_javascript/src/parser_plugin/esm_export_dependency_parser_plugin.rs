@@ -89,7 +89,9 @@ fn reusable_default_export_local(
   }
 
   let stable = declaration.flags.contains(SymbolFlags::CONST_VAR)
-    || (declaration.flags.contains(SymbolFlags::FUNCTION)
+    || (declaration
+      .flags
+      .intersects(SymbolFlags::VARIABLE | SymbolFlags::FUNCTION)
       && !semantic
         .uses(symbol)
         .iter()
