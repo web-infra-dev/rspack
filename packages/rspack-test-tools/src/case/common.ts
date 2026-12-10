@@ -267,11 +267,13 @@ export function checkSnapshot(
         if (testConfig.snapshotContent) {
           content = testConfig.snapshotContent(content);
         }
+        if (tag === 'js' || tag === 'mjs' || tag === 'cjs') {
+          // Keep NUL-escaped module paths readable in JavaScript snapshots.
+          content = content.replaceAll('\0', '\\x00');
+        }
         const filePath = file.replaceAll(path.sep, '/');
 
-        // Keep generated comments with NUL-escaped paths readable in diffs.
-        const snapshotContent = content.replaceAll('\0', '\\x00');
-        return `\`\`\`${tag} title=${filePath}\n${snapshotContent}\n\`\`\``;
+        return `\`\`\`${tag} title=${filePath}\n${content}\n\`\`\``;
       });
     fileContents.sort();
     const content = fileContents.join('\n\n');
