@@ -192,9 +192,16 @@ fn find_resource_delimiter(input: &str, allow_query: bool) -> usize {
       return input.len();
     };
     let index = offset + next;
-    if bytes[next] == b'#' && index != 0 && input.as_bytes()[index - 1] == b'\0' {
-      offset = index + 1;
-      continue;
+    if bytes[next] == b'#' {
+      let preceding_nuls = input.as_bytes()[..index]
+        .iter()
+        .rev()
+        .take_while(|&&b| b == b'\0')
+        .count();
+      if !preceding_nuls.is_multiple_of(2) {
+        offset = index + 1;
+        continue;
+      }
     }
     if bytes[next] != ESCAPE_START {
       return index;

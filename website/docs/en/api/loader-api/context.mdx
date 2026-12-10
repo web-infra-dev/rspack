@@ -843,6 +843,8 @@ export default function (content) {
 
 The path string of the current module. For example `'/abc/resource.js?query#hash'`.
 
+A literal NUL in the query appears as `\0\0` in this string. Assigning the string back to `this.resource` preserves the literal NUL in `this.resourceQuery`.
+
 ```js filename="loader.mjs"
 export default function loader(source) {
   console.log(this.resource); // '/abc/resource.js?query#hash'

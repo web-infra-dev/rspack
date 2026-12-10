@@ -74,7 +74,6 @@ impl<'a> Specifier<'a> {
     let mut query_start: Option<usize> = None;
     let mut fragment_start: Option<usize> = None;
 
-    let mut prev = bytes[start.saturating_sub(1)];
     // Optimize for the common case: most specifiers don't have escaped characters
     let mut escaped_indexes: Option<Vec<usize>> = None;
     for (i, &b) in bytes.iter().enumerate().skip(start) {
@@ -82,7 +81,9 @@ impl<'a> Specifier<'a> {
         query_start = Some(i);
       }
       if b == b'#' {
-        if prev != b'\0' {
+        // Each pair of NULs is a literal NUL. Only an unpaired NUL escapes the hash.
+        let preceding_nuls = bytes[..i].iter().rev().take_while(|&&b| b == b'\0').count();
+        if preceding_nuls.is_multiple_of(2) {
           fragment_start = Some(i);
           break;
         }
@@ -91,7 +92,6 @@ impl<'a> Specifier<'a> {
           escaped_indexes.get_or_insert_with(Vec::new).push(i - 1);
         }
       }
-      prev = b;
     }
 
     let (path, query, fragment) = match (query_start, fragment_start) {

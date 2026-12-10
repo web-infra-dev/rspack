@@ -9,8 +9,17 @@ export default defineConfig({
         resourceQuery: /^\?with-loader$/,
         use: {
           loader: './inline-loader.mjs',
-          ident: 'inline#loader',
+          ident: 'inline\0options#loader',
           options: { marker: 'inline loader ran' },
+        },
+      },
+      {
+        test: /matched\.js$/,
+        resourceQuery: /^\?trailing-nul=a\x00$/,
+        resourceFragment: /^#fragment$/,
+        use: {
+          loader: './inline-loader.mjs',
+          options: { marker: 'matched the resource fragment' },
         },
       },
     ],

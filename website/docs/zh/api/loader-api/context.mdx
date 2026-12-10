@@ -839,6 +839,8 @@ export default function (content) {
 
 当前模块的路径字符串。比如 `'/abc/resource.js?query#hash'`。
 
+query 中的字面 NUL 在此字符串中以 `\0\0` 表示。将该字符串赋回 `this.resource` 时，`this.resourceQuery` 会保留这个字面 NUL。
+
 ```js filename="loader.mjs"
 export default function loader(source) {
   console.log(this.resource); // '/abc/resource.js?query#hash'
