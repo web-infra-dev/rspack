@@ -16,6 +16,15 @@ import * as swc from '../swc';
 import { cleverMerge } from '../util/cleverMerge';
 import { createHash } from '../util/createHash';
 import { absolutify, contextify } from '../util/identifier';
+import type {
+  WorkerError,
+  WorkerMessage,
+  WorkerNotificationMessage,
+  WorkerRequestMessage,
+  WorkerRequestSyncMessage,
+  WorkerResponseErrorMessage,
+  WorkerResponseMessage,
+} from '../util/worker/types';
 import {
   createCodeFilterTextCache,
   invalidateCodeFilterTextCache,
@@ -23,20 +32,17 @@ import {
 } from './codeFilter';
 import loadLoader from './loadLoader';
 import {
+  RequestType,
+  type WorkerArgs,
+  type WorkerNotificationRequestType,
+  type WorkerRpcNotification,
+  type WorkerRpcRequest,
+} from './protocol';
+import {
   deserializeError,
   isWorkerResponseErrorMessage,
   isWorkerResponseMessage,
-  RequestType,
   serializeError,
-  type WorkerArgs,
-  type WorkerError,
-  type WorkerMessage,
-  type WorkerNotificationMessage,
-  type WorkerNotificationRequestType,
-  type WorkerRequestMessage,
-  type WorkerRequestSyncMessage,
-  type WorkerResponseErrorMessage,
-  type WorkerResponseMessage,
 } from './service';
 import { convertArgs, getLoaderOptions, runSyncOrAsync } from './utils';
 
@@ -605,7 +611,7 @@ class WorkerRpcClient {
     this.#port.postMessage({
       type: 'notification',
       payload: { requestType, data },
-    } satisfies WorkerNotificationMessage);
+    } satisfies WorkerNotificationMessage<WorkerRpcNotification>);
   }
 
   done(data: WorkerArgs): void {
@@ -613,7 +619,7 @@ class WorkerRpcClient {
     this.#port.postMessage({
       type: 'notification',
       payload: { requestType: 'done', data },
-    } satisfies WorkerNotificationMessage);
+    } satisfies WorkerNotificationMessage<WorkerRpcNotification>);
   }
 
   doneError(error: WorkerError): void {
@@ -621,7 +627,7 @@ class WorkerRpcClient {
     this.#port.postMessage({
       type: 'notification',
       payload: { requestType: 'done-error', error },
-    } satisfies WorkerNotificationMessage);
+    } satisfies WorkerNotificationMessage<WorkerRpcNotification>);
   }
 
   send<T = any>(requestType: RequestType, ...data: WorkerArgs): Promise<T> {
@@ -633,7 +639,7 @@ class WorkerRpcClient {
       type: 'request',
       id,
       payload: { requestType, data },
-    } satisfies WorkerRequestMessage);
+    } satisfies WorkerRequestMessage<WorkerRpcRequest>);
     return new Promise<T>((resolve, reject) => {
       this.#pending.set(id, (err, data) => {
         if (err) {
@@ -656,7 +662,7 @@ class WorkerRpcClient {
     const sharedBuffer = new SharedArrayBuffer(8);
     const sharedBufferView = new Int32Array(sharedBuffer);
 
-    const request: WorkerRequestSyncMessage = {
+    const request: WorkerRequestSyncMessage<WorkerRpcRequest> = {
       type: 'request-sync',
       id,
       payload: { requestType, data },

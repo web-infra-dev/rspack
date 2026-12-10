@@ -6,6 +6,23 @@ import {
   SHARE_ENV,
 } from 'node:worker_threads';
 import type { Tinypool } from 'tinypool' with { 'resolution-mode': 'import' };
+import type {
+  WorkerError,
+  WorkerMessage,
+  WorkerNotificationErrorMessage,
+  WorkerRequestMessage,
+  WorkerRequestSyncMessage,
+  WorkerResponseErrorMessage,
+  WorkerResponseMessage,
+} from '../util/worker/types';
+import type {
+  HandleIncomingRequest,
+  WorkerArgs,
+  WorkerDoneErrorNotification,
+  WorkerDoneNotification,
+  WorkerRpcNotification,
+  WorkerRpcRequest,
+} from './protocol';
 import { extractLoaderName } from './utils';
 
 const require = createRequire(import.meta.url);
@@ -65,54 +82,11 @@ const ensureLoaderWorkerPool = async () => {
 };
 
 type RunOptions = Parameters<Tinypool['run']>[1];
-
-export interface WorkerResponseMessage {
-  type: 'response';
-  id: number;
-
-  data: any;
-}
-
-export interface WorkerResponseErrorMessage {
-  type: 'response-error';
-  id: number;
-
-  error: WorkerError;
-}
-
-export interface WorkerRequestMessage {
-  type: 'request';
-  id: number;
-
-  payload: WorkerRpcRequest;
-}
-
-export interface WorkerNotificationMessage {
-  type: 'notification';
-  payload: WorkerRpcNotification;
-}
-
-interface WorkerNotificationErrorMessage {
-  type: 'notification-error';
-  error: WorkerError;
-}
-
-export interface WorkerRequestSyncMessage {
-  type: 'request-sync';
-  id: number;
-
-  payload: WorkerRpcRequest;
-  sharedBuffer: SharedArrayBuffer;
-  responsePort?: MessagePort;
-}
-
-export type WorkerMessage =
-  | WorkerResponseMessage
-  | WorkerRequestMessage
-  | WorkerNotificationMessage
-  | WorkerNotificationErrorMessage
-  | WorkerResponseErrorMessage
-  | WorkerRequestSyncMessage;
+type LoaderWorkerMessage = WorkerMessage<
+  WorkerRpcRequest,
+  WorkerRpcRequest,
+  WorkerRpcNotification
+>;
 
 export function isWorkerResponseMessage(
   message: WorkerMessage,
@@ -120,15 +94,15 @@ export function isWorkerResponseMessage(
   return message.type === 'response';
 }
 
-function isWorkerRequestMessage(
-  message: WorkerMessage,
-): message is WorkerRequestMessage {
+function isWorkerRequestMessage<TReq>(
+  message: WorkerMessage<TReq, any, any>,
+): message is WorkerRequestMessage<TReq> {
   return message.type === 'request';
 }
 
-function isWorkerRequestSyncMessage(
-  message: WorkerMessage,
-): message is WorkerRequestSyncMessage {
+function isWorkerRequestSyncMessage<TSyncReq>(
+  message: WorkerMessage<any, TSyncReq, any>,
+): message is WorkerRequestSyncMessage<TSyncReq> {
   return message.type === 'request-sync';
 }
 
@@ -137,75 +111,6 @@ export function isWorkerResponseErrorMessage(
 ): message is WorkerResponseErrorMessage {
   return message.type === 'response-error';
 }
-
-export enum RequestType {
-  AddDependency = 'AddDependency',
-  AddContextDependency = 'AddContextDependency',
-  AddMissingDependency = 'AddMissingDependency',
-  AddBuildDependency = 'AddBuildDependency',
-  GetDependencies = 'GetDependencies',
-  GetContextDependencies = 'GetContextDependencies',
-  GetMissingDependencies = 'GetMissingDependencies',
-  ClearDependencies = 'ClearDependencies',
-  Resolve = 'Resolve',
-  GetResolve = 'GetResolve',
-  GetLogger = 'GetLogger',
-  EmitError = 'EmitError',
-  EmitWarning = 'EmitWarning',
-  EmitFile = 'EmitFile',
-  EmitDiagnostic = 'EmitDiagnostic',
-  SetCacheable = 'SetCacheable',
-  ImportModule = 'ImportModule',
-  UpdateLoaderObjects = 'UpdateLoaderObjects',
-  UpdateBuildInfo = 'UpdateBuildInfo',
-  CompilationGetPath = 'CompilationGetPath',
-  CompilationGetPathWithInfo = 'CompilationGetPathWithInfo',
-  CompilationGetAssetPath = 'CompilationGetAssetPath',
-  CompilationGetAssetPathWithInfo = 'CompilationGetAssetPathWithInfo',
-}
-
-export type WorkerNotificationRequestType =
-  | RequestType.AddDependency
-  | RequestType.AddContextDependency
-  | RequestType.AddMissingDependency
-  | RequestType.AddBuildDependency
-  | RequestType.ClearDependencies
-  | RequestType.GetLogger
-  | RequestType.EmitWarning
-  | RequestType.EmitError
-  | RequestType.UpdateLoaderObjects
-  | RequestType.UpdateBuildInfo;
-
-export type HandleIncomingRequest = (
-  requestType: RequestType,
-  ...args: any[]
-) => any;
-
-// content, sourceMap, additionalData
-export type WorkerArgs = any[];
-
-export interface WorkerRpcRequest {
-  requestType: RequestType;
-  data: WorkerArgs;
-}
-
-export interface WorkerDoneNotification {
-  requestType: 'done';
-  data: WorkerArgs;
-}
-
-export interface WorkerDoneErrorNotification {
-  requestType: 'done-error';
-  error: WorkerError;
-}
-
-export type WorkerRpcNotification =
-  | {
-      requestType: WorkerNotificationRequestType;
-      data: WorkerArgs;
-    }
-  | WorkerDoneNotification
-  | WorkerDoneErrorNotification;
 
 type SerializedAggregateErrorMember =
   | {
@@ -216,11 +121,6 @@ type SerializedAggregateErrorMember =
       __internal__type: 'value';
       value: unknown;
     };
-
-export type WorkerError = Error & {
-  __internal__isAggregateError?: boolean;
-  errors?: unknown;
-};
 
 function serializeAggregateErrorMember(
   value: unknown,
@@ -406,7 +306,7 @@ export const run = async (
         }
       }
 
-      mainPort.on('message', (message: WorkerMessage) => {
+      mainPort.on('message', (message: LoaderWorkerMessage) => {
         if (message.type === 'notification') {
           const { payload } = message;
           if (
@@ -464,7 +364,9 @@ export const run = async (
       });
       mainPort.on('messageerror', handleError);
 
-      async function handleSyncRequest(message: WorkerRequestSyncMessage) {
+      async function handleSyncRequest(
+        message: WorkerRequestSyncMessage<WorkerRpcRequest>,
+      ) {
         // Sync requests use the regular port to preserve ordering. The first
         // request also transfers the port used for all sync replies to this task.
         const responsePort = (mainSyncPort ??= message.responsePort!);
