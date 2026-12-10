@@ -1753,12 +1753,12 @@ impl ModuleRuleUseLoader {
   }
 
   #[inline]
-  pub fn options_cache_key(&self) -> &str {
+  pub fn cache_version(&self) -> &str {
     self
       .metadata
       .as_deref()
       .and_then(|meta| meta.cache.as_ref())
-      .map_or("", |cache| cache.options_cache_key.as_str())
+      .map_or("", |cache| cache.cache_version.as_str())
   }
 
   #[inline]

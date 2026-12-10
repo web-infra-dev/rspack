@@ -104,17 +104,10 @@ impl<C: Send> LoaderItem<C> {
   }
 
   #[inline]
-  pub fn loader_name(&self) -> &str {
+  pub fn cache_version(&self) -> &str {
     self
       .cache_metadata()
-      .map_or("", |cache| cache.loader_name.as_str())
-  }
-
-  #[inline]
-  pub fn options_cache_key(&self) -> &str {
-    self
-      .cache_metadata()
-      .map_or("", |cache| cache.options_cache_key.as_str())
+      .map_or("", |cache| cache.cache_version.as_str())
   }
 
   #[inline]
@@ -293,6 +286,11 @@ where
   /// Returns the loader type based on the module's package.json type field or file extension.
   /// This affects how the loader context interprets the module (e.g., "commonjs", "module").
   fn r#type(&self) -> Option<&str> {
+    None
+  }
+
+  /// Canonical package loader name used by loader caching when resolved from `node_modules`.
+  fn cache_name(&self) -> Option<&str> {
     None
   }
 

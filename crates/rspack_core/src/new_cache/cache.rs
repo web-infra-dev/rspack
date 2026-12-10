@@ -108,14 +108,6 @@ impl Cache {
     self.storage.idle_file_cache.is_some()
   }
 
-  pub(super) fn matches_file_cache_version(&self, version: &str) -> bool {
-    self
-      .storage
-      .idle_file_cache
-      .as_ref()
-      .is_some_and(|file_cache| file_cache.matches_cache_version(version))
-  }
-
   pub(super) fn shutdown_blocking(&mut self) {
     if let Some(file_cache) = self.storage.idle_file_cache.take() {
       file_cache.shutdown_blocking();

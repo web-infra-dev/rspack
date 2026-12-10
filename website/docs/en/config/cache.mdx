@@ -159,7 +159,10 @@ When resolving build dependencies, Rspack recursively traverses directories and 
 `cache.version` identifies the format of the persistent cache data. When it
 differs from the stored version, Rspack does not reuse the existing cache and
 overwrites its content after the build. Update it when configuration changes
-make the existing cache incompatible.
+make the existing cache incompatible. It does not invalidate
+[loader caching](/guide/features/loader#loader-cache); use
+[`rules[].use.cache`](/config/module-rules#rulesusecache) to version individual
+loader caches.
 
 ```js title="rspack.config.mjs"
 export default {

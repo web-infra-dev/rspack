@@ -946,10 +946,14 @@ export default {
 
 <ApiMeta stability={Stability.Experimental} addedVersion="2.2.0" />
 
-- **Type:** `boolean`
+- **Type:** `boolean | { version?: string }`
 - **Default:** `false`
 
-Set this option to `true` to cache the loader's transform results. The top-level `cache` and `experiments.newCache.loader` must also be enabled. See [loader caching](/guide/features/loader#loader-cache) for a configuration example and reuse conditions.
+Set this option to `true` or an object to cache the loader's transform results. The top-level `cache` and `experiments.newCache.loader` must also be enabled.
+
+- `version`: An optional version string used to invalidate this loader's cache. Use this when values outside `options` (such as `mode` or environment variables) affect the loader's output. Top-level [`cache.version`](/config/cache#version) does not invalidate loader caching.
+
+See [loader caching](/guide/features/loader#loader-cache) for configuration examples and reuse conditions.
 
 ## rules[].use.codeFilter
 
