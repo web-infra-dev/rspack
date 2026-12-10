@@ -54,7 +54,7 @@ const IS_WASM = Boolean(process.env.WASM);
 
 export async function runLoaders(
   compiler: Compiler,
-  { inputs, state }: JsLoaderRunRequest,
+  { inputs, state, context }: JsLoaderRunRequest,
 ): Promise<JsLoaderRunResult> {
   const effects: JsLoaderRunEffects = {};
   const { hot, resource, loaderState, loaderChainStart, loaderChainEnd } =
@@ -127,17 +127,15 @@ export async function runLoaders(
         originalModuleContext,
         callback,
       ) {
-        compiler
-          ._lastCompilation!.__internal_getInner()
-          .importModule(
-            request,
-            layer,
-            publicPath,
-            baseUri,
-            originalModule,
-            originalModuleContext,
-            callback,
-          );
+        context.importModule(
+          request,
+          layer,
+          publicPath,
+          baseUri,
+          originalModule,
+          originalModuleContext,
+          callback,
+        );
       },
       takeModuleExecutionResult(id) {
         return compiler.__internal__takeModuleExecutionResult(id);
