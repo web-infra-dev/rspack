@@ -21,7 +21,7 @@ use swc_core::{
   },
 };
 
-use super::{cjs_finder::contains_cjs, import_analyzer::ImportMap, to_client_ref::to_client_ref};
+use super::{cjs_finder::contains_cjs, to_client_ref::to_client_ref};
 
 static NODE_MODULES_PATH_REGEX: Lazy<Regex> = Lazy::new(|| {
   #[allow(clippy::unwrap_used)]
@@ -433,7 +433,6 @@ struct ReactServerComponentValidator {
   invalid_server_imports: Vec<Wtf8Atom>,
   invalid_client_imports: Vec<Wtf8Atom>,
   pub directive_import_collection: Option<DirectiveImportCollection>,
-  imports: ImportMap,
 }
 
 impl ReactServerComponentValidator {
@@ -488,7 +487,6 @@ impl ReactServerComponentValidator {
         atom!("react-dom/server").into(),
       ],
       invalid_client_imports: vec![atom!("server-only").into()],
-      imports: ImportMap::default(),
     }
   }
 
@@ -565,8 +563,6 @@ impl Visit for ReactServerComponentValidator {
   }
 
   fn visit_module(&mut self, module: &Module) {
-    self.imports = ImportMap::analyze(module);
-
     let directive_import_collection = collect_top_level_directives_and_imports(module);
 
     if self.is_react_server_layer && !directive_import_collection.is_client_entry {
