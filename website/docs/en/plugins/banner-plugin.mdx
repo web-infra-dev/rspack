@@ -8,21 +8,56 @@ description: 'Inserts custom content at the beginning or end of generated chunk 
 
 ## Examples
 
-Add a comment to the beginning of every generated chunk file:
+### Copyright notice
+
+To keep a copyright notice at the top of each chunk, add it after minification:
 
 ```js title="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
-  plugins: [new rspack.BannerPlugin('Built with Rspack')],
+  plugins: [
+    new rspack.BannerPlugin({
+      banner: 'Copyright Example UI contributors',
+      stage: rspack.Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE + 1,
+    }),
+  ],
 };
 ```
 
-The generated chunk begins with this comment:
+Rspack wraps the notice in a comment:
 
 ```js title="dist/main.js"
-/*! Built with Rspack */
+/*! Copyright Example UI contributors */
 // ...
+```
+
+### React client entry
+
+If your component library publishes separate `client.mjs` and `server.mjs` entries, add [`'use client'`](https://react.dev/reference/rsc/use-client) to `client.mjs` so React Server Components frameworks recognize the client boundary. Match the emitted filename and use `raw: true` to write the directive as JavaScript.
+
+```js
+new rspack.BannerPlugin({
+  test: /^client\.mjs$/,
+  banner: "'use client';",
+  raw: true,
+  stage: rspack.Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE + 1,
+});
+```
+
+### V8 compile hint
+
+If most functions in a chunk run during startup, you can use a [V8 compile hint](https://v8.dev/blog/explicit-compile-hints) to compile them when the file loads. The hint applies to every function in the file, so targeting a large chunk with rarely used code can slow startup.
+
+This example places the hint on the first line of `bootstrap.js` after minification:
+
+```js
+new rspack.BannerPlugin({
+  test: /^bootstrap\.js$/,
+  banner: '//# allFunctionsCalledOnLoad',
+  raw: true,
+  stage: rspack.Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE + 1,
+});
 ```
 
 ## Options

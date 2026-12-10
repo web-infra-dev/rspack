@@ -8,21 +8,56 @@ description: '使用 Rspack BannerPlugin 在生成的 chunk 文件开头或结�
 
 ## 示例
 
-在每个生成的 chunk 文件开头添加一段注释：
+### 版权声明 \{#copyright-notice}
+
+要在每个 chunk 的开头保留版权声明，可以在压缩完成后添加：
 
 ```js title="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
-  plugins: [new rspack.BannerPlugin('Built with Rspack')],
+  plugins: [
+    new rspack.BannerPlugin({
+      banner: 'Copyright Example UI contributors',
+      stage: rspack.Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE + 1,
+    }),
+  ],
 };
 ```
 
-生成的 chunk 文件会以这段注释开头：
+Rspack 会将版权声明包裹成注释：
 
 ```js title="dist/main.js"
-/*! Built with Rspack */
+/*! Copyright Example UI contributors */
 // ...
+```
+
+### React 客户端入口 \{#react-client-entry}
+
+如果组件库分别发布 `client.mjs` 和 `server.mjs`，可以在 `client.mjs` 开头添加 [`'use client'`](https://zh-hans.react.dev/reference/rsc/use-client)，让支持 React Server Components 的框架识别客户端边界。用 `test` 匹配输出文件名，再用 `raw: true` 将指令作为 JavaScript 代码写入。
+
+```js
+new rspack.BannerPlugin({
+  test: /^client\.mjs$/,
+  banner: "'use client';",
+  raw: true,
+  stage: rspack.Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE + 1,
+});
+```
+
+### V8 编译提示 \{#v8-compile-hint}
+
+如果一个 chunk 里的大部分函数都会在启动时执行，可以用 [V8 编译提示](https://v8.dev/blog/explicit-compile-hints)让 V8 在文件加载时就编译这些函数。这个提示对文件里的所有函数生效，如果 chunk 里有大量很少调用的代码，提前编译可能会拖慢启动。
+
+下面的配置会在压缩完成后，将提示写入 `bootstrap.js` 的第一行：
+
+```js
+new rspack.BannerPlugin({
+  test: /^bootstrap\.js$/,
+  banner: '//# allFunctionsCalledOnLoad',
+  raw: true,
+  stage: rspack.Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE + 1,
+});
 ```
 
 ## 选项
