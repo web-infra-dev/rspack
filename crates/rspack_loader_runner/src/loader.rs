@@ -34,16 +34,6 @@ impl LoaderExecutionKind {
   pub fn is_javascript(self) -> bool {
     matches!(self, Self::JavaScript { .. })
   }
-
-  #[inline]
-  pub fn is_main(self) -> bool {
-    matches!(self, Self::JavaScript { parallel: false })
-  }
-
-  #[inline]
-  pub fn is_parallel(self) -> bool {
-    matches!(self, Self::JavaScript { parallel: true })
-  }
 }
 
 #[derive(Debug)]
