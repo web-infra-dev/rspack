@@ -96,7 +96,7 @@ jobs:
     uses: ./.github/workflows/bench-rust.yml
     with:
       target: x86_64-unknown-linux-gnu
-      runner: '"ubuntu-22.04"'
+      runner: '"rspack-ubuntu-24.04-vm-medium-verify"'
 
   bench-rust-walltime:
     name: Rust Bench Walltime
@@ -280,7 +280,7 @@ jobs:
   ecosystem_ci_per_commit:
     name: Run ecosystem CI per commit
     needs: [check-changed, build-linux]
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_LINUX_MINI_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 40
     permissions:
       contents: write

@@ -15,7 +15,7 @@ Rspack can watch files and recompile whenever they change.
 
 Turn on watch mode. This means that after the initial build, Rspack will continue to watch for changes in any of the resolved files.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   watch: true,
 };
@@ -31,7 +31,7 @@ export default {
 
 A set of options used to customize watch mode.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   watchOptions: {
     ignored: /node_modules/,
@@ -47,7 +47,7 @@ export default {
 
 Add a delay before rebuilding once the first file changed. This allows Rspack to aggregate any other changes made during this time period into one rebuild. Pass a value in milliseconds:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   watchOptions: {
     aggregateTimeout: 600,
@@ -57,7 +57,7 @@ export default {
 
 ### watchOptions.ignored
 
-- **Type:** `RegExp | string | string[] | ((entry: string) => boolean)`
+- **Type:** `RegExp | string | (string | RegExp)[] | ((entry: string) => boolean)`
 - **Default:** `/[\\/](?:\.git|node_modules)[\\/]/`
 
 Use `watchOptions.ignored` to exclude matching files and directories from watch mode. Ignoring directories that do not need to be watched can reduce CPU and memory usage.
@@ -66,7 +66,7 @@ By default, `.git` and `node_modules` directories are ignored, so changes inside
 
 To watch files in `node_modules`, override the default value and ignore only the `.git` directory:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   watchOptions: {
     ignored: /[\\/]\.git[\\/]/,
@@ -76,7 +76,7 @@ export default {
 
 You can also use a glob pattern:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   watchOptions: {
     ignored: '**/.git',
@@ -86,7 +86,7 @@ export default {
 
 To ignore multiple glob patterns, pass an array:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   watchOptions: {
     ignored: ['**/files/**/*.js', '**/.git', '**/node_modules'],
@@ -94,9 +94,19 @@ export default {
 };
 ```
 
+An array may mix glob patterns and regular expressions:
+
+```js filename="rspack.config.mjs"
+export default {
+  watchOptions: {
+    ignored: [/\.git/, '**/node_modules', '**/.cache'],
+  },
+};
+```
+
 You can also specify one or more absolute paths. Because strings are interpreted as glob patterns, normalize path separators to forward slashes for consistent behavior across platforms:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 const ignoredDir = path
@@ -114,7 +124,7 @@ The glob syntax used by `watchOptions.ignored` is based on [glob-to-regexp](http
 
 Finally, `ignored` can be a function that is asked about every entry and returns `true` to exclude it:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   watchOptions: {
     ignored: (entry) => entry.includes('.git'),
@@ -133,7 +143,7 @@ Whether to watch by polling.
 
 When set to `true`, the default polling interval is 5007 milliseconds. This matches the default polling interval used by Node.js `fs.watchFile()`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   watchOptions: {
     poll: true,
@@ -143,7 +153,7 @@ export default {
 
 You can also set a custom polling interval. Note that shorter intervals can significantly increase CPU usage and file system I/O:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   watchOptions: {
     poll: 1000, // Check for changes every second
@@ -158,7 +168,7 @@ export default {
 
 Follow symbolic links while looking for a file. This is usually not needed as Rspack already resolves symlinks with [resolve.symlinks](/config/resolve#resolvesymlinks).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   watchOptions: {
     followSymlinks: true,
@@ -172,7 +182,7 @@ export default {
 
 Stop watching when stdin stream has ended.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   watchOptions: {
     stdin: true,

@@ -1,5 +1,5 @@
 ---
-description: '在 Rspack 中使用JSON的指南，涵盖环境配置、集成方式、调试要点、开发模式与常见问题处理，帮助快速定位相关信息。'
+description: '在 Rspack 中导入 JSON 文件，使用默认导入、适用场景下的具名导入以及 import attributes。'
 ---
 
 # JSON
@@ -8,13 +8,13 @@ Rspack 内置了对 [JSON](https://en.wikipedia.org/wiki/JSON) 的支持，你�
 
 ## 默认导入
 
-```json title="example.json"
+```json filename="example.json"
 {
   "foo": "bar"
 }
 ```
 
-```ts title="index.js"
+```ts filename="index.js"
 import json from './example.json';
 console.log(json.foo); // "bar"
 ```
@@ -23,13 +23,13 @@ console.log(json.foo); // "bar"
 
 在非 `.mjs` 的非严格 ESM 文件中，你可以直接导入 JSON 中的属性。
 
-```json title="example.json"
+```json filename="example.json"
 {
   "foo": "bar"
 }
 ```
 
-```ts title="index.js"
+```ts filename="index.js"
 import { foo } from './example.json';
 console.log(foo); // "bar"
 ```
@@ -38,7 +38,7 @@ console.log(foo); // "bar"
 
 Rspack 支持 [import attributes](https://github.com/tc39/proposal-import-attributes)，你可以通过 import attributes 来引入 JSON：
 
-```ts title="index.js"
+```ts filename="index.js"
 import json from './example.json' with { type: 'json' };
 import('./example.json', { with: { type: 'json' } });
 ```

@@ -1,6 +1,8 @@
 import rspack, { type RspackOptions } from '@rspack/core';
 import '@rspack/core/module';
 import { defineConfig, definePlugin, type Configuration } from '@rspack/cli';
+import './module-federation';
+import './module-federation-forwarding';
 
 const plugin = definePlugin({
   apply(compiler) {
@@ -10,6 +12,19 @@ const plugin = definePlugin({
 
 const config: RspackOptions = {
   entry: './src/index.js',
+  externals: [
+    {
+      dep: { commonjs: 'dep', interop: 'esModule' },
+      umdDep: {
+        root: 'dep',
+        commonjs: 'dep',
+        commonjs2: 'dep',
+        amd: 'dep',
+        interop: 'default',
+      },
+    },
+    async () => ({ commonjs: 'dep', interop: 'default' }),
+  ],
   plugins: [
     plugin,
     new rspack.DefinePlugin({
@@ -24,7 +39,52 @@ const config: RspackOptions = {
       },
     ],
   },
+  module: {
+    rules: [
+      {
+        test: /\.js$/,
+        use: [
+          {
+            loader: 'my-loader',
+            cache: true,
+          },
+          {
+            loader: 'my-loader',
+            cache: {
+              version: JSON.stringify({ mode: 'development' }),
+            },
+          },
+        ],
+      },
+    ],
+  },
 };
+
+const invalidLoaderCache: RspackOptions = {
+  module: {
+    rules: [
+      {
+        test: /\.js$/,
+        use: [
+          {
+            loader: 'my-loader',
+            // @ts-expect-error cache.version must be a string.
+            cache: { version: 123 },
+          },
+        ],
+      },
+    ],
+  },
+};
+void invalidLoaderCache;
+
+const invalidInterop: RspackOptions = {
+  // @ts-expect-error interop only accepts 'default' or 'esModule'.
+  externals: {
+    dep: { commonjs: 'dep', interop: 'auto' },
+  },
+};
+void invalidInterop;
 
 type GlobModule = {
   default: string;

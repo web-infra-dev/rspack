@@ -141,14 +141,14 @@ Rspack 2.0 now supports [compiler annotations](https://github.com/javascript-com
 
 For example, in the following code, `join` is marked as side-effect-free. When its return value is not used, the call can be removed safely.
 
-```js title="utils.js"
+```js filename="utils.js"
 /*#__NO_SIDE_EFFECTS__*/
 export function join(a, b) {
   return `${a}-${b}`;
 }
 ```
 
-```js title="index.js"
+```js filename="index.js"
 import { join } from './utils';
 
 join('btn', 'primary');
@@ -158,7 +158,7 @@ join('btn', 'primary');
 
 For third-party modules whose source code you cannot modify directly, Rspack also lets you manually declare pure functions through [`module.parser.javascript.pureFunctions`](/config/module-parser#javascriptpurefunctions) to achieve the same effect.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -180,7 +180,7 @@ Rspack 2.0 adds `treeShaking` support to the `shared` option. When enabled, `Mod
 
 For example:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -227,7 +227,7 @@ Starting in Rspack 2.0, when generating ESM output, Rspack preserves unknown `im
 
 You can also control this behavior with [`module.parser.javascript.importMeta`](/config/module-parser#javascriptimportmeta), for example:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     module: true,
@@ -252,7 +252,7 @@ Rspack has supported the `import defer * as foo from './foo'` syntax since 1.6. 
 
 - Enable the experimental flag:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     deferImport: true,
@@ -262,7 +262,7 @@ export default {
 
 - Use `import.defer()` to dynamically import a module:
 
-```js title="app.js"
+```js filename="app.js"
 const file = Math.random() > 0.5 ? 'a.js' : 'b.js';
 
 import.defer('./dir' + file);
@@ -274,7 +274,7 @@ When building JavaScript libraries, the quality of ESM output directly affects h
 
 In Rspack 2.0, you can set [`output.library.type`](/config/output#outputlibrarytype) to `'modern-module'` to generate ESM output that is better suited to published libraries.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -312,7 +312,7 @@ We're also working with the [TanStack](https://tanstack.com/) team and plan to s
 
 Rspack 2.0 supports `#/` subpath alias imports during module resolution. This lets you use the `imports` field in `package.json` directly to organize internal path mappings, without maintaining a separate alias configuration.
 
-```json title="package.json"
+```json filename="package.json"
 {
   "imports": {
     "#/*": "./src/*"
@@ -320,7 +320,7 @@ Rspack 2.0 supports `#/` subpath alias imports during module resolution. This le
 }
 ```
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import main from '#/main.ts';
 ```
 
@@ -330,7 +330,7 @@ In Rspack 1.x, the top-level [target](/config/target) option did not affect the 
 
 Rspack 2.0 improves this behavior. Built-in loaders and minimizer plugins now read the top-level `target` configuration by default and infer their own target environments from it. In most cases, you only need to declare the target once at the top level to keep JavaScript transforms, CSS transforms, and minification aligned.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'browserslist: Chrome >= 100',
   module: {
@@ -363,13 +363,13 @@ export default {
 
 ### Simplified swc-loader configuration \{#detect-syntax}
 
-In earlier versions, if you wanted [builtin:swc-loader](/guide/features/builtin-swc-loader) to handle `.js`, `.jsx`, `.ts`, `.tsx`, and similar files in a single rule, you had to explicitly set options such as `syntax`, `jsx`, and `tsx` in `jsc.parser` based on the file type. This ensured that SWC could parse each file with the correct semantics, such as deciding whether `<` should be treated as JSX syntax or a TypeScript generic.
+In earlier versions, if you wanted [builtin:swc-loader](/guide/builtin-loaders/swc-loader) to handle `.js`, `.jsx`, `.ts`, `.tsx`, and similar files in a single rule, you had to explicitly set options such as `syntax`, `jsx`, and `tsx` in `jsc.parser` based on the file type. This ensured that SWC could parse each file with the correct semantics, such as deciding whether `<` should be treated as JSX syntax or a TypeScript generic.
 
 That added extra configuration complexity. To make SWC parse files with different extensions correctly, you often needed multiple `rules`, which made the config longer and harder to maintain.
 
-To solve this, Rspack 2.0 introduces the [detectSyntax](/guide/features/builtin-swc-loader#detectsyntax) option in the built-in `swc-loader`. With `detectSyntax: 'auto'`, the loader automatically infers `parser` options such as `syntax`, `jsx`, and `tsx` from the file extension. A single rule can now cover multiple file types, making the configuration much cleaner.
+To solve this, Rspack 2.0 introduces the [detectSyntax](/guide/builtin-loaders/swc-loader#detectsyntax) option in the built-in `swc-loader`. With `detectSyntax: 'auto'`, the loader automatically infers `parser` options such as `syntax`, `jsx`, and `tsx` from the file extension. A single rule can now cover multiple file types, making the configuration much cleaner.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -395,7 +395,7 @@ By default, Rspack resolves `@import` and merges the imported content directly i
 
 `resolveImport` also accepts a function, allowing you to decide whether each `@import` should be inlined. For example, you can inline only imports whose filename contains `style.css`, while leaving other imports unchanged:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -413,7 +413,7 @@ Rspack 2.0 adds a new `hashed` option to [optimization.moduleIds](/config/optimi
 
 This is useful when you want module IDs to remain stable while also shortening them. For large applications with many modules, it can also reduce their footprint in the output in some cases.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     moduleIds: 'hashed',
@@ -429,7 +429,7 @@ By default, request-count limits in `splitChunks`, such as [maxAsyncRequests](/p
 
 In production mode, Rspack sets a default `enforceSizeThreshold` of `50000` bytes for all module types. In other modes, the default is `30000` bytes. You can also adjust it as needed:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {

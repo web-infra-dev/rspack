@@ -17,7 +17,15 @@ import { Stability } from '../../../components/ApiMeta';
 
 ```ts
 type ExternalItem =
-  string | RegExp | Function | { [x: string]: ExternalItemValue };
+  | string
+  | RegExp
+  | Function
+  | { [x: string]: ExternalItemValue }
+  | {
+      byLayer:
+        | Record<string, ExternalItem>
+        | ((layer: string | null) => ExternalItem | undefined);
+    };
 
 type Externals = ExternalItem | ExternalItem[];
 ```
@@ -26,11 +34,11 @@ type Externals = ExternalItem | ExternalItem[];
 
 例如，当页面已通过 CDN 引入 [Day.js](https://day.js.org/) 包时，可以将其声明为 external，避免被重复打包：
 
-```html title="index.html"
+```html filename="index.html"
 <script src="https://cdn.jsdelivr.net/npm/dayjs@1/dayjs.min.js"></script>
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externals: {
     dayjs: 'dayjs',
@@ -63,7 +71,7 @@ console.log(dayjs().format('YYYY-MM-DD'));
 
 当只需要声明一个 external 时，也可以使用更简洁的写法：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externals: 'lodash', // 等价于 externals: { lodash: 'lodash' }
 };
@@ -75,7 +83,7 @@ export default {
 
 例如，下面的配置只会匹配 `react-dom`，不会匹配 `react-dom/client` 这样的子路径导入：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externals: {
     'react-dom': 'react-dom',
@@ -86,7 +94,7 @@ export default {
 
 如果你也希望这些子路径导入同样被 external，可以把它们一并列出来：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externals: {
     'react-dom': 'react-dom',
@@ -104,7 +112,7 @@ export default {
 
 例如，当外部依赖以 ES module 形式提供时，可以这样配置：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externals: {
     react: 'module-import react',
@@ -114,7 +122,7 @@ export default {
 
 ### 字符串数组
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externals: {
     subtract: ['./math', 'subtract'],
@@ -128,7 +136,7 @@ export default {
 
 与[字符串语法](#字符串)类似，你可以在数组的第一个元素中使用 `${externalsType} ${libraryName}` 语法指定外部库类型，例如：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externals: {
     subtract: ['commonjs ./math', 'subtract'],
@@ -139,10 +147,10 @@ export default {
 ### 对象
 
 :::warning
-带有 `{ root, commonjs, commonjs2, amd, ... }` 的对象只允许用于 [`library.type: 'umd'`](/config/output#outputlibrarytype) 和 [`externalsType: 'umd'`](#externalstype)。其他库的 target 不允许这样做。
+带有 `{ root, commonjs, commonjs2, amd, ... }` 的对象将外部类型映射到对应的目标。[`library.type: 'umd'`](/config/output#outputlibrarytype) 要求提供 `root`、`commonjs`、`commonjs2` 和 `amd`，其他外部类型使用与其类型匹配的字段。
 :::
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externals: {
     // 在 `library.type: 'umd'` 和 `externalsType: 'umd'` 时，需严格遵循以下格式：
@@ -158,105 +166,151 @@ export default {
 
 此语法用于描述外部 library 所有可用的访问方式。这里 `lodash` 这个外部库可以在 AMD 和 CommonJS 模块系统中通过 `lodash` 访问，但在全局变量形式下用 `_` 访问。`subtract` 可以通过全局 `math` 对象下的属性 `subtract` 访问（例如 `window['math']['subtract']`）。
 
-### 函数
+#### interop
 
-- **类型：**
-  - `function ({ context, request, contextInfo, getResolve }, callback)`
-  - `function ({ context, request, contextInfo, getResolve }) => promise`
+**类型：** `'default' | 'esModule'`
 
-如果你想要自定义外部化的行为，可以使用函数。例如使用 [webpack-node-externals](https://www.npmjs.com/package/webpack-node-externals) 排除所有来自 `node_modules` 目录的模块，并提供了选项来允许列出白名单中的包。
+对于 `commonjs`、`amd`、`umd` 等非 ESM 外部模块，默认导入通常取决于导入方：严格 ES 模块（`.mjs` 或声明了 `"type": "module"` 的包）会将整个 exports 对象作为默认导入，其他模块则通过运行时的 `__esModule` 检查决定是否读取 `.default`。
 
-函数接收两个入参：
+对象形式的 external 可以通过可选的 `interop` 字段覆盖此行为，不受导入方影响：
 
-- `ctx` (`object`): 包含文件的详细信息的对象。
-  - `ctx.context` (`string`): 包含 import 的文件的目录。
-  - `ctx.request` (`string`): 被请求的 import 路径。
-  - `ctx.contextInfo` (`object`): 包含有关发起者的信息（例如 layer 和编译器）。
-  - `ctx.getResolve`: 获取一个带有当前解析器选项的解析函数。
-- `callback` (`function (err, result, type)`): 用来指示模块如何被外部化的回调函数。
+- `'esModule'`：将外部模块视为 ES 模块命名空间，默认导入读取 `.default`。
+- `'default'`：将外部模块视为 CommonJS，默认导入取得整个 exports 对象，同时仍可使用具名导入。
 
-回调函数接收三个参数：
-
-- `err` (`Error`): 用于标识外部化导入时是否出现错误。如果有错误，这应该是唯一使用的参数。
-- `result` (`string | string[] | object | boolean`): 描述外部模块。
-  - `string | string[] | object`: 使用其他外部格式描述外部模块（[字符串](#字符串)，[字符串数组](#字符串数组)或[对象](#对象)）。
-  - `boolean`: 传递 `true` 会将依赖外部化，使用原始的请求路径作为外部模块名称。传递 `false` 会告诉 Rspack 跳过剩余的 external 配置并打包该依赖。
-- `type` (`string`): 指示 [externalsType](#externalstype) 的可选参数（如果还没有在 `result` 参数中指出的话）。
-
-例如，要外部化所有导入路径与正则表达式匹配的导入，可以这样做：
-
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
-  externals: [
-    function ({ context, request }, callback) {
-      if (/^yourregex$/.test(request)) {
-        // 将请求路径外部化到 CommonJS 模块
-        return callback(null, 'commonjs ' + request);
-      }
-
-      // 跳过外部化导入
-      callback();
-    },
-  ],
+  externalsType: 'commonjs',
+  externals: {
+    dep: { commonjs: 'dep', interop: 'esModule' },
+  },
 };
 ```
 
-其他使用不同模块格式的例子：
+省略 `interop` 时保留默认行为。externals 函数返回的对象同样支持此字段。
 
-```js title="rspack.config.mjs"
+`interop` 只对直接引用整个外部模块的配置生效。如果配置为 `commonjs: ['dep', 'named']`，读取的是 `require('dep').named` 这个属性，此时 Rspack 会忽略 `interop`，继续按上文的默认规则处理导入。
+
+对于 `umd` 和 `umd2`，`root`、`commonjs`、`commonjs2`、`amd` 描述同一个外部模块在不同环境中的加载方式，共用一个 `interop` 设置。例如：
+
+```js filename="rspack.config.mjs"
 export default {
-  externals: [
-    function (ctx, callback) {
-      // 外部化为 `@scope/library` 的 `commonjs2` 模块
-      callback(null, '@scope/library', 'commonjs2');
+  output: { library: { type: 'umd' } },
+  externalsType: 'umd',
+  externals: {
+    dep: {
+      root: 'dep',
+      commonjs: 'dep',
+      commonjs2: ['dep', 'nested'], // 读取 require('dep').nested
+      amd: 'dep',
+      interop: 'esModule', // 因 commonjs2 读取了 nested 属性，此设置会被忽略
     },
-  ],
+  },
 };
 ```
 
-```js title="rspack.config.mjs"
+这里虽然只有 `commonjs2` 读取了属性，但整个 `dep` 的 `interop` 设置都会被忽略，其他三个分支也会使用默认导入规则。通过 CommonJS2 加载时，严格 ES 模块的默认导入会得到 `require('dep').nested`；其他导入方仍通过 `__esModule` 检查决定是否读取它的 `.default`。
+
+### 函数 \{#function}
+
+**类型：**
+
+```ts
+type ExternalFunction = (
+  data: ExternalItemFunctionData,
+  callback: (
+    error?: Error | null,
+    result?: ExternalItemValue,
+    externalsType?: ExternalsType,
+  ) => void,
+) => ExternalItemValue | void | Promise<ExternalItemValue | void>;
+```
+
+如果需要根据模块请求或其他模块信息决定是否将依赖外部化，可以使用函数。函数可以直接返回结果、返回 Promise，或调用回调。建议在满足需求的前提下使用非函数形式，以减少[性能开销](#performance-overhead)。
+
+例如，下面的配置将 `react` 及其子路径保留为 ES 模块导入：
+
+```js filename="rspack.config.mjs"
 export default {
-  externals: [
-    function (ctx, callback) {
-      // 外部化名为 `nameOfGlobal` 的全局变量
-      callback(null, 'nameOfGlobal');
-    },
-  ],
+  output: {
+    module: true,
+  },
+  externalsType: 'module',
+  externals: ({ request }) => {
+    if (request === 'react' || request?.startsWith('react/')) {
+      return request;
+    }
+  },
 };
 ```
 
-```js title="rspack.config.mjs"
+使用产物的环境需要能够解析这些导入，例如通过另一个打包工具或浏览器的 import map。
+
+同步返回结果时，函数应只声明一个参数，例如 `({ request }) => ...`。Rspack 通过函数的参数个数区分同步返回和回调用法。需要异步处理时，可以使用 `async` 函数或返回 Promise。
+
+#### 请求信息 \{#request-data}
+
+第一个参数包含依赖的相关信息：
+
+- `request`：源码中的模块请求，例如 `react` 或 `./utils.js`，此时尚未解析为文件路径。
+- `context`：解析请求时使用的起始目录。
+- `dependencyType`：依赖类别，例如 `esm` 或 `commonjs`。
+- `contextInfo.issuer`：发起请求的模块路径。
+- `contextInfo.issuerLayer`：发起请求的模块所属的层（如果已设置）。
+- `getResolve`：使用当前解析选项创建解析函数，详见[解析请求](#resolving-requests)。
+
+#### 返回结果 \{#results}
+
+直接返回的值、Promise 的结果和回调的结果具有相同含义：
+
+- **字符串、字符串数组或对象**：按对应的值格式将请求外部化，详见[字符串](#字符串)、[字符串数组](#字符串数组)和[对象](#对象)。
+- **`true`**：使用原始请求名称和 [`externalsType`](#externalstype) 将请求外部化。
+- **`false`**：停止检查当前 `externals` 配置的剩余规则，不将请求外部化。其他 `ExternalsPlugin` 实例仍可能将其外部化。
+- **`undefined`**：继续检查下一条规则。使用回调时，调用 `callback()`。
+
+如果没有规则将请求外部化，Rspack 会继续正常的模块处理流程。若要为单个结果覆盖 `externalsType`，可以添加 `'window _'` 这样的类型前缀，或通过回调的第三个参数指定类型。
+
+#### 回调用法 \{#callback-usage}
+
+第二个参数是回调函数。失败时调用 `callback(error)`，提供结果时调用 `callback(null, result, externalsType?)`，继续检查其他规则则调用 `callback()`。使用这种形式时，每个分支都应调用回调，而不是直接返回结果。
+
+上面的 ESM 示例也可以改用回调：
+
+```js filename="rspack.config.mjs"
 export default {
-  externals: [
-    function (ctx, callback) {
-      // 外部化为 `@scope/library` 模块中的具名导出
-      callback(null, ['@scope/library', 'namedexport'], 'commonjs');
-    },
-  ],
+  output: {
+    module: true,
+  },
+  externalsType: 'module',
+  externals: ({ request }, callback) => {
+    if (request === 'react' || request?.startsWith('react/')) {
+      callback(null, request);
+      return;
+    }
+    callback();
+  },
 };
 ```
 
-```js title="rspack.config.mjs"
-export default {
-  externals: [
-    function (ctx, callback) {
-      // 外部化为 UMD 模块
-      callback(null, {
-        root: 'componentsGlobal',
-        commonjs: '@scope/components',
-        commonjs2: '@scope/components',
-        amd: 'components',
-      });
-    },
-  ],
-};
+#### 解析请求 \{#resolving-requests}
+
+如果需要根据解析后的路径或包元数据决定是否将依赖外部化，可以使用 `getResolve()`。例如，在接收 `{ context, request, getResolve }` 的异步外部依赖函数中：
+
+```js
+const resolve = getResolve();
+const resolvedPath = await resolve(context, request);
 ```
+
+可以向 `getResolve(options)` 传入[解析选项](/config/resolve)，定制解析函数。返回的函数也支持回调：`resolve(context, request, (error, resolvedPath, resolveData) => { ... })`。
+
+解析成功时会返回路径。如果请求被忽略，例如其别名被设为 `false`，Promise 的结果为 `undefined`，回调的第二个参数为 `false`。解析失败时，Promise 会被拒绝，或通过回调的第一个参数传递错误。
+
+使用回调时，可选的第三个参数包含解析详情。其中的 `descriptionFileData` 字段在有值时是解析后的 `package.json` 对象，可以直接读取 `name`、`version`、`type` 等字段，无需调用 `JSON.parse()`。
 
 ### 正则表达式
 
 你也可以使用正则表达式来匹配需要外部化的模块。所有符合该正则的模块标识符，都会从打包产物中排除。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externals: /react-dom/i,
 };
@@ -268,7 +322,7 @@ export default {
 
 有时你可能希望使用上述语法的组合。这可以通过以下方式完成：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externals: [
     {
@@ -299,6 +353,53 @@ export default {
 :::warning
 如果没有指定类型，将使用[默认类型](#externalstype)，例如 `externals: { react: 'react' }` 而不是 `externals: { react: 'commonjs-module react' }`。
 :::
+
+### externals.byLayer
+
+在 externals 对象中使用 `byLayer`，可以根据导入模块所属的 [layer](/config/module-rules#ruleslayer) 选择外部依赖。匹配分支会与基础配置合并，分支中的值覆盖基础值。没有匹配分支时才使用 `byLayer.default`；显式声明的分支即使是空对象，也不会使用 `default`。
+
+```js filename="rspack.config.mjs"
+export default {
+  externalsType: 'commonjs',
+  externals: {
+    fs: 'fs',
+    byLayer: {
+      server: { path: 'path' },
+      default: { crypto: 'crypto' },
+    },
+  },
+  module: {
+    rules: [{ test: /server\.js$/, layer: 'server' }],
+  },
+};
+```
+
+在这个例子中，`server` 层导入的 `fs` 和 `path` 都是外部依赖。其他层（包括没有设置 layer 的模块）导入的 `fs` 和 `crypto` 是外部依赖。在分支中把某个请求设为 `false`，可以取消基础配置对该请求的外部化。
+
+Rspack 也允许分支使用字符串、`RegExp` 或 externals 函数。这些形式会替代基础映射，并按顶层 `externals` 的相同规则匹配请求。
+
+`byLayer` 也可以是同步函数，接收导入模块所属的层（`string`，没有 layer 时为 `null`），返回与基础配置合并的 externals 对象，或返回其他 external 配置来替代基础映射；返回 `undefined` 则只使用基础配置。把 `byLayer` 本身设为 `undefined` 也会只保留基础配置：
+
+```js
+externals: {
+  fs: 'commonjs fs',
+  byLayer: (layer) =>
+    layer === 'server' ? { path: 'commonjs path' } : undefined,
+},
+```
+
+:::warning 懒编译与库输出
+同时启用懒编译和 `umd`、`umd2`、`amd`、`amd-require` 或 `system` 库输出时，Rspack 会在初始库 wrapper 中预留可以枚举的 external。预留范围包括懒模块自身的层，以及模块规则中声明的所有层，让同步后代切换 layer 后也能使用 external。
+
+这些 external 可能在懒模块激活前加载，包括来自从未命中可达模块的规则的 external，因此必须在库加载时就可用。用于匹配请求的 externals 函数和 `RegExp` 分支无法枚举，不能提前预留；函数形式的 `byLayer` 选择器返回对象或字符串时可以枚举。
+:::
+
+## 性能开销 \{#performance-overhead}
+
+函数形式的 [`externals`](#function) 会在检查模块请求时触发跨语言调用，增加构建开销。
+
+- 在满足需求的前提下，建议使用非函数形式，让 Rspack 直接在 Rust 中完成匹配。
+- 使用函数时，尽量根据 `request` 等已有信息判断是否需要外部化，避免不必要的[请求解析](#resolving-requests)和文件读取。
 
 ## externalsType
 
@@ -347,7 +448,7 @@ export default {
 - [`'var'`](#externalstypevar)
 - [`'window'`](#externalstypewindow)
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'promise',
 };
@@ -363,7 +464,7 @@ export default {
 import fs from 'fs-extra';
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'commonjs',
   externals: {
@@ -391,7 +492,7 @@ import jq from 'jquery';
 jq('.my-element').animate(/* ... */);
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'global',
   externals: {
@@ -423,7 +524,7 @@ import jq from 'jquery';
 jq('.my-element').animate(/* ... */);
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     module: true,
@@ -459,7 +560,7 @@ async function foo() {
 }
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'import',
   externals: {
@@ -491,97 +592,29 @@ async function foo() {
 
 ### externalsType['module-import']
 
-将 externals 的默认类型指定为 `'module-import'`。这将结合 [`'module'`](#externalstypemodule) 和 [`'import'`](#externalstypeimport)。Rspack 将自动检测导入语法的类型，对于静态导入设置为 `'module'`，对于动态导入设置为 `'import'`。
+使用 `'module-import'` 时，Rspack 会在产物中保留对外部依赖的 ESM 导入。在下面的配置下，源码中的 `import { z } from 'zod'` 会在运行时加载 Zod。如果使用 `import()`，则会按需加载 Zod。
 
-**示例**
-
-```js
-import { attempt } from 'lodash';
-
-async function foo() {
-  const jq = await import('jquery');
-  attempt(() => jq('.my-element').animate(/* ... */));
-}
-```
-
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
-  externalsType: 'module-import',
-  externals: {
-    jquery: 'jquery',
+  output: {
+    module: true,
   },
-};
-```
-
-将会转换为类似下面的代码：
-
-```js
-import * as __rspack_external_lodash from 'lodash';
-const lodash = __rspack_external_jquery;
-
-var __webpack_modules__ = {
-  jquery: (module) => {
-    module.exports = import('jquery');
-  },
-};
-
-// Rspack runtime...
-
-async function foo() {
-  const jq = await Promise.resolve(/* import() */).then(
-    __webpack_require__.bind(__webpack_require__, 'jquery'),
-  );
-  (0, lodash.attempt)(() => jq('.my-element').animate(/* ... */));
-}
-```
-
-请注意，在输出产物中将有 `import` 或 `import()` 语句。
-
-当一个模块没有通过 `import` 或 `import()` 导入时，Rspack 将使用 `"module"` externals type 作为回退。如果你想使用不同类型的 externals 作为回退，你可以在 `externals` 选项中指定一个函数。例如：
-
-```js title="rspack.config.mjs"
-export default {
   externalsType: 'module-import',
-  externals: [
-    function ({ request, dependencyType }, callback) {
-      if (dependencyType === 'commonjs') {
-        return callback(null, `node-commonjs ${request}`);
-      }
-      callback();
-    },
-  ],
+  externals: ['zod'],
 };
 ```
+
+:::tip
+当 `output.module` 为 `true` 且未配置 `output.library` 时，`externalsType` 默认为 `'module-import'`，可以省略。
+:::
+
+如果源码写的是 `require('zod')`，`'module-import'` 也会通过顶层 `import` 加载 Zod。要保留 CommonJS 的加载方式，可以使用 [`'modern-module'`](#externalstypemodern-module)。
 
 ### externalsType['modern-module']
 
-将 externals 的默认类型指定为 `'modern-module'`。
+如果你的 Node.js 库输出 ESM，并且需要通过 `require()` 加载外部依赖，可以使用 `'modern-module'`。下面以 `zod` 为例。
 
-出于兼容性考虑，Rspack 暂时不会在 [`output.library.type`](/config/output#outputlibrarytype) 为 `'modern-module'` 时自动启用它。请显式配置 `externalsType: 'modern-module'` 来开启。下一个 major 版本中，它会成为 `modern-module` library 的默认值。
-
-对于静态 ESM import，Rspack 会像 [`'module'`](#externalstypemodule) 一样渲染 external，生成静态 `import` 语句。对于动态 `import()`，Rspack 会像 [`'module-import'`](#externalstypemodule-import) 一样渲染 external，生成 `import()`。
-
-对于 CommonJS `require()`，Rspack 会根据 target 选择 CommonJS external 变体。Node-like target 会像 [`'node-commonjs'`](#externalstypenode-commonjs) 一样渲染 external，在生成的 ESM 产物中通过 `createRequire` 构造 `require` 函数。其他 target 会像 [`'commonjs'`](#externalstypecommonjs) 一样渲染 external，保留裸 `require()` 调用。
-
-**示例**
-
-```js title="src/index.js"
-import { readFile } from 'node:fs/promises';
-
-const path = require('node:path');
-
-export async function loadConfig(file) {
-  const os = await import('node:os');
-  const content = await readFile(file, 'utf-8');
-  return {
-    content,
-    dirname: path.dirname(file),
-    platform: os.platform(),
-  };
-}
-```
-
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'node',
   output: {
@@ -590,26 +623,13 @@ export default {
     },
   },
   externalsType: 'modern-module',
-  externals: ['node:fs/promises', 'node:path', 'node:os'],
+  externals: ['zod'],
 };
 ```
 
-因为这个示例的 target 是 Node.js，生成的 ESM 产物会保留静态 import 为 `import` 语句，保留动态 import 为 `import()`，并通过 `createRequire` 渲染 `require()` external：
+使用 `'modern-module'` 时，产物会保留源码中导入外部依赖的 ESM 写法。如果源码调用 `require('zod')`，Rspack 会在产物中通过 `createRequire(import.meta.url)` 创建 `require` 函数，再用它加载 Zod。
 
-```js
-import { createRequire as __rspack_createRequire } from 'node:module';
-import { readFile } from 'node:fs/promises';
-
-const __rspack_createRequire_require = __rspack_createRequire(import.meta.url);
-const path = __rspack_createRequire_require('node:path');
-
-async function loadConfig(file) {
-  const os = await import('node:os');
-  // ...
-}
-
-export { loadConfig };
-```
+如果省略示例中的 `externalsType`，Rspack 会使用默认的 [`'module-import'`](#externalstypemodule-import)，将 `require('zod')` 转为顶层 `import`。
 
 ### externalsType['commonjs-import']
 
@@ -632,7 +652,7 @@ async function foo() {
 }
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'commonjs-import',
   externals: {
@@ -679,7 +699,7 @@ import jq from 'jquery';
 jq('.my-element').animate(/* ... */);
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'node-commonjs',
   externals: {
@@ -710,7 +730,7 @@ import jq from 'jquery';
 jq('.my-element').animate(/* ... */);
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'promise',
   externals: {
@@ -735,7 +755,7 @@ import jq from 'jquery';
 jq('.my-element').animate(/* ... */);
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'self',
   externals: {
@@ -757,7 +777,7 @@ jq('.my-element').animate(/* ... */);
 
 **语法**
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'script',
   externals: {
@@ -773,7 +793,7 @@ export default {
 
 如果不打算指定任何属性也可以使用快捷语法：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'script',
   externals: {
@@ -788,7 +808,7 @@ export default {
 
 让我们从 CDN 加载一个 `lodash`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'script',
   externals: {
@@ -806,7 +826,7 @@ console.log(_.head([1, 2, 3]));
 
 下面是我们如何为上述示例指定属性的方法：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'script',
   externals: {
@@ -842,7 +862,7 @@ import jq from 'jquery';
 jq('.my-element').animate(/* ... */);
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'this',
   externals: {
@@ -869,7 +889,7 @@ import jq from 'jquery';
 jq('.my-element').animate(/* ... */);
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'var',
   externals: {
@@ -896,7 +916,7 @@ import jq from 'jquery';
 jq('.my-element').animate(/* ... */);
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'window',
   externals: {
@@ -972,7 +992,7 @@ jq('.my-element').animate(/* ... */);
 
 使用 `node` 预设将不会打包内置模块，并将它们视为外部模块，当使用时通过 `require()` 加载它们。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsPresets: {
     node: true,

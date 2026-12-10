@@ -1,6 +1,6 @@
 pub(crate) use css_module_lexer::{
-  Dependency, DependencyContext, ImportAttributes, Lexer, Mode, ModeData, Range, UrlRangeKind,
-  Warning, WarningKind, collect_dependencies, lex_dependencies,
+  Dependency, DependencyContext, ImportAttributes, Lexer, LocalIdentKind, Mode, ModeData, Range,
+  UrlRangeKind, Warning, WarningKind, collect_dependencies, lex_dependencies,
 };
 pub(crate) use indoc::indoc;
 pub(crate) use smallvec::SmallVec;
@@ -155,6 +155,7 @@ pub(crate) fn assert_local_var_dependency(
     range,
     from: actual_from,
     from_is_global,
+    from_end,
   } = dependency
   else {
     panic!("unexpected dependency");
@@ -166,249 +167,120 @@ pub(crate) fn assert_local_var_dependency(
     Lexer::slice_range(input, range).expect("test setup must produce the expected value"),
     format!("--{name}")
   );
+  if let Some(expected_from) = from {
+    assert!(*from_end > range.end);
+    let from_clause = Lexer::slice_range(input, &Range::new(range.end, *from_end))
+      .expect("test setup must produce the expected from clause");
+    assert!(from_clause.ends_with(expected_from));
+  } else {
+    assert_eq!(*from_end, range.end);
+  }
 }
 
-pub(crate) fn assert_local_var_decl_dependency(input: &str, dependency: &Dependency, name: &str) {
-  let Dependency::LocalVarDecl {
-    range,
+pub(crate) fn assert_local_ident_dependency(
+  input: &str,
+  dependency: &Dependency,
+  kind: LocalIdentKind,
+  name: &str,
+) {
+  let Dependency::LocalIdent {
+    kind: actual_kind,
     name: actual_name,
+    range,
   } = dependency
   else {
-    panic!("unexpected dependency");
+    panic!("unexpected dependency: {dependency:?}");
   };
+  assert_eq!(*actual_kind, kind);
   assert_eq!(*actual_name, name);
-  assert_eq!(
-    Lexer::slice_range(input, range).expect("test setup must produce the expected value"),
+  let expected = if kind.is_dashed() {
     format!("--{name}")
+  } else {
+    name.to_string()
+  };
+  assert_eq!(
+    Lexer::slice_range(input, range).expect("test setup must produce the expected value"),
+    expected
   );
 }
 
-pub(crate) fn assert_local_property_decl_dependency(
+pub(crate) fn assert_local_ident_decl_dependency(
   input: &str,
   dependency: &Dependency,
+  kind: LocalIdentKind,
   name: &str,
 ) {
-  let Dependency::LocalPropertyDecl {
+  let Dependency::LocalIdentDecl {
+    kind: actual_kind,
     name: actual_name,
     range,
   } = dependency
   else {
-    panic!("unexpected dependency");
+    panic!("unexpected dependency: {dependency:?}");
   };
+  assert_eq!(*actual_kind, kind);
   assert_eq!(*actual_name, name);
-  assert_eq!(
-    Lexer::slice_range(input, range).expect("test setup must produce the expected value"),
+  let expected = if kind.is_dashed() {
     format!("--{name}")
+  } else {
+    name.to_string()
+  };
+  assert_eq!(
+    Lexer::slice_range(input, range).expect("test setup must produce the expected value"),
+    expected
   );
 }
 
-pub(crate) fn assert_local_keyframes_decl_dependency(
-  input: &str,
-  dependency: &Dependency,
-  name: &str,
-) {
-  let Dependency::LocalKeyframesDecl {
-    name: actual_name,
-    range,
-  } = dependency
-  else {
-    panic!("unexpected dependency");
+macro_rules! define_ident_assert {
+  ($fn_name:ident, $kind:expr) => {
+    pub(crate) fn $fn_name(input: &str, dependency: &Dependency, name: &str) {
+      assert_local_ident_dependency(input, dependency, $kind, name);
+    }
   };
-  assert_eq!(*actual_name, name);
-  assert_eq!(
-    Lexer::slice_range(input, range).expect("test setup must produce the expected value"),
-    name
-  );
 }
 
-pub(crate) fn assert_local_keyframes_dependency(input: &str, dependency: &Dependency, name: &str) {
-  let Dependency::LocalKeyframes {
-    name: actual_name,
-    range,
-  } = dependency
-  else {
-    panic!("unexpected dependency");
+macro_rules! define_ident_decl_assert {
+  ($fn_name:ident, $kind:expr) => {
+    pub(crate) fn $fn_name(input: &str, dependency: &Dependency, name: &str) {
+      assert_local_ident_decl_dependency(input, dependency, $kind, name);
+    }
   };
-  assert_eq!(*actual_name, name);
-  assert_eq!(
-    Lexer::slice_range(input, range).expect("test setup must produce the expected value"),
-    name
-  );
 }
 
-pub(crate) fn assert_local_counter_style_decl_dependency(
-  input: &str,
-  dependency: &Dependency,
-  name: &str,
-) {
-  let Dependency::LocalCounterStyleDecl {
-    name: actual_name,
-    range,
-  } = dependency
-  else {
-    panic!("unexpected dependency");
-  };
-  assert_eq!(*actual_name, name);
-  assert_eq!(
-    Lexer::slice_range(input, range).expect("test setup must produce the expected value"),
-    name
-  );
-}
-
-pub(crate) fn assert_local_counter_style_dependency(
-  input: &str,
-  dependency: &Dependency,
-  name: &str,
-) {
-  let Dependency::LocalCounterStyle {
-    name: actual_name,
-    range,
-  } = dependency
-  else {
-    panic!("unexpected dependency");
-  };
-  assert_eq!(*actual_name, name);
-  assert_eq!(
-    Lexer::slice_range(input, range).expect("test setup must produce the expected value"),
-    name
-  );
-}
-
-pub(crate) fn assert_local_font_palette_decl_dependency(
-  input: &str,
-  dependency: &Dependency,
-  name: &str,
-) {
-  let Dependency::LocalFontPaletteDecl {
-    name: actual_name,
-    range,
-  } = dependency
-  else {
-    panic!("unexpected dependency");
-  };
-  assert_eq!(*actual_name, name);
-  assert_eq!(
-    Lexer::slice_range(input, range).expect("test setup must produce the expected value"),
-    format!("--{name}")
-  );
-}
-
-pub(crate) fn assert_local_font_palette_dependency(
-  input: &str,
-  dependency: &Dependency,
-  name: &str,
-) {
-  let Dependency::LocalFontPalette {
-    name: actual_name,
-    range,
-  } = dependency
-  else {
-    panic!("unexpected dependency");
-  };
-  assert_eq!(*actual_name, name);
-  assert_eq!(
-    Lexer::slice_range(input, range).expect("test setup must produce the expected value"),
-    format!("--{name}")
-  );
-}
-
-pub(crate) fn assert_local_container_dependency(input: &str, dependency: &Dependency, name: &str) {
-  let Dependency::LocalContainer {
-    name: actual_name,
-    range,
-  } = dependency
-  else {
-    panic!("unexpected dependency");
-  };
-  assert_eq!(*actual_name, name);
-  assert_eq!(
-    Lexer::slice_range(input, range).expect("test setup must produce the expected value"),
-    name
-  );
-}
-
-pub(crate) fn assert_local_container_decl_dependency(
-  input: &str,
-  dependency: &Dependency,
-  name: &str,
-) {
-  let Dependency::LocalContainerDecl {
-    name: actual_name,
-    range,
-  } = dependency
-  else {
-    panic!("unexpected dependency");
-  };
-  assert_eq!(*actual_name, name);
-  assert_eq!(
-    Lexer::slice_range(input, range).expect("test setup must produce the expected value"),
-    name
-  );
-}
-
-pub(crate) fn assert_local_function_dependency(input: &str, dependency: &Dependency, name: &str) {
-  let Dependency::LocalFunction {
-    name: actual_name,
-    range,
-  } = dependency
-  else {
-    panic!("unexpected dependency");
-  };
-  assert_eq!(*actual_name, name);
-  assert_eq!(
-    Lexer::slice_range(input, range).expect("test setup must produce the expected value"),
-    format!("--{name}")
-  );
-}
-
-pub(crate) fn assert_local_function_decl_dependency(
-  input: &str,
-  dependency: &Dependency,
-  name: &str,
-) {
-  let Dependency::LocalFunctionDecl {
-    name: actual_name,
-    range,
-  } = dependency
-  else {
-    panic!("unexpected dependency");
-  };
-  assert_eq!(*actual_name, name);
-  assert_eq!(
-    Lexer::slice_range(input, range).expect("test setup must produce the expected value"),
-    format!("--{name}")
-  );
-}
-
-pub(crate) fn assert_local_grid_dependency(input: &str, dependency: &Dependency, name: &str) {
-  let Dependency::LocalGrid {
-    name: actual_name,
-    range,
-  } = dependency
-  else {
-    panic!("unexpected dependency");
-  };
-  assert_eq!(*actual_name, name);
-  assert_eq!(
-    Lexer::slice_range(input, range).expect("test setup must produce the expected value"),
-    name
-  );
-}
-
-pub(crate) fn assert_local_grid_decl_dependency(input: &str, dependency: &Dependency, name: &str) {
-  let Dependency::LocalGridDecl {
-    name: actual_name,
-    range,
-  } = dependency
-  else {
-    panic!("unexpected dependency");
-  };
-  assert_eq!(*actual_name, name);
-  assert_eq!(
-    Lexer::slice_range(input, range).expect("test setup must produce the expected value"),
-    name
-  );
-}
+define_ident_decl_assert!(assert_local_var_decl_dependency, LocalIdentKind::Var);
+define_ident_decl_assert!(
+  assert_local_keyframes_decl_dependency,
+  LocalIdentKind::Keyframes
+);
+define_ident_assert!(assert_local_keyframes_dependency, LocalIdentKind::Keyframes);
+define_ident_decl_assert!(
+  assert_local_counter_style_decl_dependency,
+  LocalIdentKind::CounterStyle
+);
+define_ident_assert!(
+  assert_local_counter_style_dependency,
+  LocalIdentKind::CounterStyle
+);
+define_ident_decl_assert!(
+  assert_local_font_palette_decl_dependency,
+  LocalIdentKind::FontPalette
+);
+define_ident_assert!(
+  assert_local_font_palette_dependency,
+  LocalIdentKind::FontPalette
+);
+define_ident_assert!(assert_local_container_dependency, LocalIdentKind::Container);
+define_ident_decl_assert!(
+  assert_local_container_decl_dependency,
+  LocalIdentKind::Container
+);
+define_ident_assert!(assert_local_function_dependency, LocalIdentKind::Function);
+define_ident_decl_assert!(
+  assert_local_function_decl_dependency,
+  LocalIdentKind::Function
+);
+define_ident_assert!(assert_local_grid_dependency, LocalIdentKind::Grid);
+define_ident_decl_assert!(assert_local_grid_decl_dependency, LocalIdentKind::Grid);
 
 pub(crate) fn assert_composes_dependency(
   input: &str,
@@ -529,6 +401,7 @@ pub(crate) fn assert_icss_export_value_dependency(
   let Dependency::ICSSExportValue {
     prop: actual_prop,
     value: actual_value,
+    ..
   } = dependency
   else {
     panic!("unexpected dependency");

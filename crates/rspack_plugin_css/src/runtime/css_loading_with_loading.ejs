@@ -12,9 +12,7 @@
 		} else {
 			if (<%- _css_matcher %>) {
 				// setup Promise in chunk cache
-				var promise = new Promise(function (resolve, reject) {
-					installedChunkData = cssInstalledChunks[chunkId] = [resolve, reject];
-				});
+				var promise = new Promise(<%- expressionFunction("installedChunkData = cssInstalledChunks[chunkId] = [resolve, reject]", "resolve, reject") %>);
 				promises.push((installedChunkData[2] = promise));
 
 				// start chunk loading
@@ -49,7 +47,7 @@
 					}
 				};
 				if (typeof document !== 'undefined') {
-					cssLoadStylesheet(chunkId, url, loadingEnded, undefined, fetchPriority);
+					cssLoadStylesheet(chunkId, url, loadingEnded, <% if (_with_hmr) { %>undefined, <% } %>fetchPriority);
 				} else { loadingEnded({ type: 'load' }); }
 			} else cssInstalledChunks[chunkId] = 0;
 		}

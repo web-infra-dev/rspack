@@ -1,33 +1,62 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import {
+  MessageChannel,
+  type MessagePort,
+  SHARE_ENV,
+} from 'node:worker_threads';
 import type { Tinypool } from 'tinypool' with { 'resolution-mode': 'import' };
+import { extractLoaderName } from './utils';
 
 const require = createRequire(import.meta.url);
 
+let maxWorkers: number | undefined;
+let deprecatedMaxWorkers: number | undefined;
+
+export function setMaxWorkers(
+  value: number | undefined,
+  deprecated = false,
+): void {
+  const normalized =
+    value === undefined ? undefined : Math.max(Math.trunc(value), 1);
+  if (deprecated) {
+    deprecatedMaxWorkers = normalized;
+    return;
+  }
+  maxWorkers = normalized;
+}
+
+export function getMaxWorkers(): number | undefined {
+  return maxWorkers ?? deprecatedMaxWorkers;
+}
+
 let pool: Promise<Tinypool> | undefined;
-const ensureLoaderWorkerPool = async (workerOptions?: {
-  maxWorkers?: number;
-}) => {
+const ensureLoaderWorkerPool = async () => {
   if (pool) {
     return pool;
   }
   return (pool = import('tinypool').then(({ Tinypool }) => {
     const cpus = require('node:os').cpus().length;
     const availableThreads = Math.max(cpus - 1, 1);
-    const maxWorkers = workerOptions?.maxWorkers
-      ? Math.max(workerOptions.maxWorkers, 1)
-      : undefined;
+    const configuredMaxWorkers = getMaxWorkers();
     const maxWorkersFromEnv = parseInt(
       process.env.RSPACK_LOADER_WORKER_THREADS || '',
       10,
     );
+    const resolvedMaxWorkers =
+      configuredMaxWorkers ||
+      (maxWorkersFromEnv > 0 ? maxWorkersFromEnv : undefined) ||
+      availableThreads;
 
     const pool = new Tinypool({
       filename: path.resolve(import.meta.dirname, 'worker.js'),
+      runtime: 'worker_threads',
+      // @ts-expect-error TODO: Remove when Tinypool types support SHARE_ENV (https://github.com/tinylibs/tinypool/issues/136).
+      env: SHARE_ENV,
       useAtomics: false,
 
-      maxThreads: maxWorkers || maxWorkersFromEnv || availableThreads,
-      minThreads: maxWorkers || maxWorkersFromEnv || availableThreads,
+      maxThreads: resolvedMaxWorkers,
+      minThreads: resolvedMaxWorkers,
       concurrentTasksPerWorker: 1,
     });
 
@@ -51,56 +80,44 @@ export interface WorkerResponseErrorMessage {
   error: WorkerError;
 }
 
-interface WorkerDoneMessage {
-  type: 'done';
-  data: WorkerArgs;
-}
-
-interface WorkerDoneErrorMessage {
-  type: 'done-error';
-  error: WorkerError;
-}
-
 export interface WorkerRequestMessage {
   type: 'request';
   id: number;
 
-  requestType: RequestType;
-  data: WorkerArgs;
+  payload: WorkerRpcRequest;
+}
+
+export interface WorkerNotificationMessage {
+  type: 'notification';
+  payload: WorkerRpcNotification;
+}
+
+interface WorkerNotificationErrorMessage {
+  type: 'notification-error';
+  error: WorkerError;
 }
 
 export interface WorkerRequestSyncMessage {
   type: 'request-sync';
   id: number;
 
-  requestType: RequestSyncType;
-  data: WorkerArgs;
+  payload: WorkerRpcRequest;
   sharedBuffer: SharedArrayBuffer;
+  responsePort?: MessagePort;
 }
+
 export type WorkerMessage =
   | WorkerResponseMessage
-  | WorkerDoneMessage
   | WorkerRequestMessage
+  | WorkerNotificationMessage
+  | WorkerNotificationErrorMessage
   | WorkerResponseErrorMessage
-  | WorkerDoneErrorMessage
   | WorkerRequestSyncMessage;
 
 export function isWorkerResponseMessage(
   message: WorkerMessage,
 ): message is WorkerResponseMessage {
   return message.type === 'response';
-}
-
-function isWorkerDoneMessage(
-  message: WorkerMessage,
-): message is WorkerDoneMessage {
-  return message.type === 'done';
-}
-
-function isWorkerDoneErrorMessage(
-  message: WorkerMessage,
-): message is WorkerDoneErrorMessage {
-  return message.type === 'done-error';
 }
 
 function isWorkerRequestMessage(
@@ -130,8 +147,6 @@ export enum RequestType {
   GetContextDependencies = 'GetContextDependencies',
   GetMissingDependencies = 'GetMissingDependencies',
   ClearDependencies = 'ClearDependencies',
-  BeginDependencyChanges = 'BeginDependencyChanges',
-  MergeDependencyChanges = 'MergeDependencyChanges',
   Resolve = 'Resolve',
   GetResolve = 'GetResolve',
   GetLogger = 'GetLogger',
@@ -142,17 +157,24 @@ export enum RequestType {
   SetCacheable = 'SetCacheable',
   ImportModule = 'ImportModule',
   UpdateLoaderObjects = 'UpdateLoaderObjects',
-  LoaderCacheGet = 'LoaderCacheGet',
-  LoaderCacheStore = 'LoaderCacheStore',
+  UpdateBuildInfo = 'UpdateBuildInfo',
   CompilationGetPath = 'CompilationGetPath',
   CompilationGetPathWithInfo = 'CompilationGetPathWithInfo',
   CompilationGetAssetPath = 'CompilationGetAssetPath',
   CompilationGetAssetPathWithInfo = 'CompilationGetAssetPathWithInfo',
 }
 
-export enum RequestSyncType {
-  WaitForPendingRequest = 'WaitForPendingRequest',
-}
+export type WorkerNotificationRequestType =
+  | RequestType.AddDependency
+  | RequestType.AddContextDependency
+  | RequestType.AddMissingDependency
+  | RequestType.AddBuildDependency
+  | RequestType.ClearDependencies
+  | RequestType.GetLogger
+  | RequestType.EmitWarning
+  | RequestType.EmitError
+  | RequestType.UpdateLoaderObjects
+  | RequestType.UpdateBuildInfo;
 
 export type HandleIncomingRequest = (
   requestType: RequestType,
@@ -160,7 +182,30 @@ export type HandleIncomingRequest = (
 ) => any;
 
 // content, sourceMap, additionalData
-type WorkerArgs = any[];
+export type WorkerArgs = any[];
+
+export interface WorkerRpcRequest {
+  requestType: RequestType;
+  data: WorkerArgs;
+}
+
+export interface WorkerDoneNotification {
+  requestType: 'done';
+  data: WorkerArgs;
+}
+
+export interface WorkerDoneErrorNotification {
+  requestType: 'done-error';
+  error: WorkerError;
+}
+
+export type WorkerRpcNotification =
+  | {
+      requestType: WorkerNotificationRequestType;
+      data: WorkerArgs;
+    }
+  | WorkerDoneNotification
+  | WorkerDoneErrorNotification;
 
 type SerializedAggregateErrorMember =
   | {
@@ -267,92 +312,152 @@ export function deserializeError(error: WorkerError): WorkerError {
   return deserializedError;
 }
 
-// check which props are not cloneable
-function checkCloneableProps(obj: any, loaderName: string) {
-  const errors = [];
+const UNCLONEABLE_PATH_DEPTH = 6;
 
-  for (const key of Object.keys(obj)) {
-    try {
-      structuredClone(obj[key]);
-    } catch (e: any) {
-      errors.push({ key, type: typeof obj[key], reason: e.message });
+function findUncloneablePath(
+  value: unknown,
+  path: string,
+  depth: number,
+): { path: string; reason: string } | undefined {
+  try {
+    structuredClone(value);
+    return undefined;
+  } catch (e: any) {
+    if (depth > 0 && typeof value === 'object' && value !== null) {
+      for (const key of Object.keys(value)) {
+        const deeper = findUncloneablePath(
+          (value as Record<string, unknown>)[key],
+          `${path}.${key}`,
+          depth - 1,
+        );
+        if (deeper) {
+          return deeper;
+        }
+      }
+    }
+    return { path, reason: e.message };
+  }
+}
+
+const readablePath = (path: string) =>
+  path
+    .replace(/^loaderContext\._module\.buildInfo/, 'module.buildInfo')
+    .replace(/^loaderContext\.loaders\.\d+\.options/, 'options')
+    .replace(/^loaderContext\.?/, '');
+
+function checkCloneableProps(task: any, loaderRequest: string) {
+  const found = [];
+
+  for (const key of Object.keys(task)) {
+    const uncloneable = findUncloneablePath(
+      task[key],
+      key,
+      UNCLONEABLE_PATH_DEPTH,
+    );
+    if (uncloneable) {
+      found.push(uncloneable);
     }
   }
 
-  if (errors.length > 0) {
-    const errorMsg = errors
-      .map(
-        (err) =>
-          `option "${err.key}" (type: ${err.type}) is not cloneable: ${err.reason}`,
-      )
+  if (found.length > 0) {
+    const loaderName = extractLoaderName(loaderRequest);
+    const details = found
+      .map((item) => `  ${readablePath(item.path)}: ${item.reason}`)
       .join('\n');
 
     throw new Error(
-      `The options for ${loaderName} are not cloneable, which is not supported by parallelLoader. Consider disabling parallel for this loader or removing the non-cloneable properties from the options:\n${errorMsg}`,
+      `${loaderName} cannot run with \`parallel: true\`. A parallel loader runs in a worker thread and receives its loader context through a structured clone, so the loader options and the custom \`module.buildInfo\` fields the module already carries all have to be cloneable:\n${details}\nEither remove \`parallel\` from this loader, or keep the value above out of the loader options and \`module.buildInfo\`.`,
     );
   }
 }
 
 export const run = async (
-  loaderName: string,
+  loaderRequest: string,
   task: any,
   options: RunOptions & {
     handleIncomingRequest: HandleIncomingRequest;
   },
-  workerOptions?: { maxWorkers?: number },
 ) =>
-  ensureLoaderWorkerPool(workerOptions).then(async (pool) => {
-    const { MessageChannel } = await import('node:worker_threads');
+  ensureLoaderWorkerPool().then((pool) => {
     const { port1: mainPort, port2: workerPort } = new MessageChannel();
-    // Synchronous requests share the regular request channel to preserve message
-    // ordering. This channel only carries their responses back to workers.
-    const { port1: mainSyncPort, port2: workerSyncPort } = new MessageChannel();
+    let mainSyncPort: MessagePort | undefined;
     return new Promise<WorkerArgs>((resolve, reject) => {
+      let activeRequests = 0;
+      let pendingFinish:
+        WorkerDoneNotification | WorkerDoneErrorNotification | undefined;
+
       const handleError = (error: any) => {
+        pendingFinish = undefined;
         mainPort.close();
-        mainSyncPort.close();
+        mainSyncPort?.close();
         reject(error);
       };
-      const pendingRequests: Map<number, Promise<any>> = new Map();
+
+      function finishTask(
+        message: WorkerDoneNotification | WorkerDoneErrorNotification,
+      ) {
+        pendingFinish = undefined;
+        mainPort.close();
+        mainSyncPort?.close();
+        if (message.requestType === 'done') {
+          resolve(message.data);
+        } else {
+          reject(deserializeError(message.error));
+        }
+      }
+
       mainPort.on('message', (message: WorkerMessage) => {
-        if (isWorkerDoneMessage(message)) {
-          Promise.allSettled(pendingRequests.values()).then(() => {
-            mainPort.close();
-            mainSyncPort.close();
-            resolve(message.data);
-          });
-        } else if (isWorkerDoneErrorMessage(message)) {
-          Promise.allSettled(pendingRequests.values()).then(() => {
-            mainPort.close();
-            mainSyncPort.close();
-            reject(deserializeError(message.error));
-          });
+        if (message.type === 'notification') {
+          const { payload } = message;
+          if (
+            payload.requestType === 'done' ||
+            payload.requestType === 'done-error'
+          ) {
+            if (activeRequests > 0) {
+              pendingFinish = payload;
+            } else {
+              finishTask(payload);
+            }
+            return;
+          }
+          // Process notifications before the next request or task completion.
+          try {
+            options.handleIncomingRequest(payload.requestType, ...payload.data);
+          } catch (error) {
+            mainPort.postMessage({
+              type: 'notification-error',
+              error: serializeError(error),
+            } satisfies WorkerNotificationErrorMessage);
+          }
         } else if (isWorkerRequestMessage(message)) {
-          pendingRequests.set(
-            message.id,
-            Promise.resolve()
-              .then(() =>
-                options.handleIncomingRequest(
-                  message.requestType,
-                  ...message.data,
-                ),
-              )
-              .then((result) => {
-                mainPort.postMessage({
-                  type: 'response',
-                  id: message.id,
-                  data: result,
-                } satisfies WorkerResponseMessage);
-                return result;
-              })
-              .catch((error) => {
-                mainPort.postMessage({
-                  type: 'response-error',
-                  id: message.id,
-                  error: serializeError(error),
-                } satisfies WorkerResponseErrorMessage);
-              }),
-          );
+          activeRequests++;
+          Promise.resolve()
+            .then(() =>
+              options.handleIncomingRequest(
+                message.payload.requestType,
+                ...message.payload.data,
+              ),
+            )
+            .then((result) => {
+              mainPort.postMessage({
+                type: 'response',
+                id: message.id,
+                data: result,
+              } satisfies WorkerResponseMessage);
+            })
+            .catch((error) => {
+              mainPort.postMessage({
+                type: 'response-error',
+                id: message.id,
+                error: serializeError(error),
+              } satisfies WorkerResponseErrorMessage);
+            })
+            .finally(() => {
+              activeRequests--;
+              if (activeRequests === 0 && pendingFinish) {
+                finishTask(pendingFinish);
+              }
+            });
         } else if (isWorkerRequestSyncMessage(message)) {
           void handleSyncRequest(message);
         }
@@ -360,46 +465,25 @@ export const run = async (
       mainPort.on('messageerror', handleError);
 
       async function handleSyncRequest(message: WorkerRequestSyncMessage) {
+        // Sync requests use the regular port to preserve ordering. The first
+        // request also transfers the port used for all sync replies to this task.
+        const responsePort = (mainSyncPort ??= message.responsePort!);
         const { sharedBuffer } = message;
         const sharedBufferView = new Int32Array(sharedBuffer);
 
-        let result: any;
         try {
-          switch (message.requestType) {
-            case RequestSyncType.WaitForPendingRequest: {
-              const pendingRequestId = message.data[0];
-              const isArray = Array.isArray(pendingRequestId);
+          const result = await options.handleIncomingRequest(
+            message.payload.requestType,
+            ...message.payload.data,
+          );
 
-              const ids = isArray ? pendingRequestId : [pendingRequestId];
-              // Pending requests now are not returning errors.
-              // To handle errors, you should not call `wait()` on send request
-              // result;
-              result = await Promise.all(
-                ids.map((id) => {
-                  const pendingRequest = pendingRequests.get(id);
-                  if (!pendingRequest) {
-                    throw new Error(`Unknown pending request: ${id}`);
-                  }
-                  return pendingRequest;
-                }),
-              );
-
-              if (!isArray) {
-                result = result[0];
-              }
-              break;
-            }
-            default:
-              throw new Error(`Unknown request type: ${message.requestType}`);
-          }
-
-          mainSyncPort.postMessage({
+          responsePort.postMessage({
             type: 'response',
             id: message.id,
             data: result,
           } satisfies WorkerResponseMessage);
         } catch (e: unknown) {
-          mainSyncPort.postMessage({
+          responsePort.postMessage({
             type: 'response-error',
             id: message.id,
             error: serializeError(e),
@@ -416,27 +500,31 @@ export const run = async (
         Atomics.notify(sharedBufferView, 0, Number.POSITIVE_INFINITY);
       }
 
-      checkCloneableProps(task, loaderName);
       pool
         .run(
           {
             ...task,
             // Internal worker data. Tinypool does not support passing `transferList` to
             // `new Worker(..)`
-            workerData: {
-              workerPort,
-              workerSyncPort,
-            },
+            workerData: { workerPort },
           },
           {
             ...options,
-            transferList: [
-              ...(options?.transferList || []),
-              workerPort,
-              workerSyncPort,
-            ],
+            transferList: [...(options?.transferList || []), workerPort],
           },
         )
-        .catch(handleError);
+        .catch((error) => {
+          // Only inspect the task when sending it fails. Checking every task
+          // eagerly would clone its content and source map an extra time.
+          if (error?.name === 'DataCloneError') {
+            try {
+              checkCloneableProps(task, loaderRequest);
+            } catch (cloneError) {
+              handleError(cloneError);
+              return;
+            }
+          }
+          handleError(error);
+        });
     });
   });

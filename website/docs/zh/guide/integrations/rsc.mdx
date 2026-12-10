@@ -1,5 +1,5 @@
 ---
-description: '在 Rspack 中使用React 服务器组件的指南，涵盖环境配置、集成方式、调试要点、开发模式与常见问题处理。'
+description: '使用 Rspack 构建 React 服务器组件，配置插件、客户端与服务端入口、模块分层和开发服务器。'
 ---
 
 import { PackageManagerTabs } from '@theme';
@@ -38,7 +38,7 @@ React 服务器组件产物需要在服务器和浏览器两种环境中协同�
 
 在配置文件中，对应于两个 Compiler 配置：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default [
   // Client Compiler：构建浏览器端资源
   {
@@ -57,7 +57,7 @@ export default [
 
 Rspack 通过一对协同工作的插件来支持 React 服务器组件。你需要**调用一次** `rsc.createPlugins()` 得到 `ServerPlugin` 和 `ClientPlugin`，并分别挂到对应的 Compiler 上：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { experiments } from '@rspack/core';
 
 const { createPlugins, Layers } = experiments.rsc;
@@ -85,7 +85,7 @@ export default [
 
 你需要分别为 Client Compiler 和 Server Compiler 配置入口。Client Compiler 中 **必须** 存在与 Server Compiler 同名的入口。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default [
   {
     target: 'web',
@@ -115,7 +115,7 @@ export default [
 - **`Layers.rsc`**（`'react-server-components'`）：RSC 环境。只有在此层下的模块，Loader 才会把 `"use client"` 转成客户端引用、把 `"use server"` 注册为 Server Action。
 - **`Layers.ssr`**（`'server-side-rendering'`）：SSR 环境。用于标识 SSR 入口；若无模块被分配到此层，Rspack 会跳过 SSR 产物生成。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 const ssrEntry = path.resolve(
@@ -171,7 +171,7 @@ Rspack 编译 `"use server-entry"` 组件时，会生成浏览器初始化 RSC �
 
 ![RSC Server Entry](https://assets.rspack.rs/rspack/assets/rspack-rsc-server-entry.jpg)
 
-```tsx title="Todos.tsx"
+```tsx filename="Todos.tsx"
 'use server-entry';
 
 import './Todos.css';
@@ -187,7 +187,7 @@ export async function Todos({ id }: { id?: number }) {
 
 在服务端运行时，你可以直接访问这些挂载在组件上的静态属性，来构建 HTML 头部资源：
 
-```tsx title="entry.rsc.tsx"
+```tsx filename="entry.rsc.tsx"
 import type { ServerEntry } from 'react-server-dom-rspack/server.node';
 
 const { Todos } = await import('../Todos.tsx');
@@ -222,16 +222,16 @@ const response = await handleRequest({
 
 添加 `builtin:swc-loader` 处理 `.jsx` / `.tsx`，并开启 `rspackExperiments.reactServerComponents`，以启用对 `"use client"`、`"use server"`、`"use server-entry"` 等 RSC 语法的解析与转换。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const rscRule = {
   test: /\.(?:js|mjs|jsx|ts|tsx)$/,
   use: {
     loader: 'builtin:swc-loader',
     options: {
       detectSyntax: 'auto',
-    },
-    rspackExperiments: {
-      reactServerComponents: true,
+      rspackExperiments: {
+        reactServerComponents: true,
+      },
     },
   },
 };
@@ -273,7 +273,7 @@ RSC 需要同时处理客户端和服务器端的构建、响应 RSC 请求和�
 
 为实现服务器组件 HMR，Rspack 在 `ServerPlugin` 中提供了 `onServerComponentChanges` 钩子（构建完成后、若有服务器组件变更则调用）。在自定义开发服务器中可在此回调里通过 WebSocket 等方式通知浏览器重新请求 RSC 以更新页面。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default [
   // ...
   {

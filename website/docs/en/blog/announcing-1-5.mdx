@@ -65,7 +65,7 @@ To address this, Rspack 1.5 introduces the experimental [lazyBarrel](/guide/adva
 
 This is particularly effective for projects with many barrel files, significantly improving build performance.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     lazyBarrel: true,
@@ -107,7 +107,7 @@ To address this, we built a native file system watcher in Rust, offering the fol
 
 You can try out the new watcher by enabling [experiments.nativeWatcher](/config/experiments#experimentsnativewatcher):
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     nativeWatcher: true,
@@ -260,7 +260,7 @@ This plugin is implemented in Rust and moves the storage and management of virtu
 
 The `VirtualModulesPlugin` retains API compatibility with `webpack-virtual-modules`, making migration straightforward:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -277,14 +277,14 @@ export default {
 ### Module Federation runtime hoisting
 
 Previously, the Module Federation runtime was bootstrapped by patching the entry module.
-In the new version, the Module Federation plugin integrates its runtime code directly with Rspack's runtime and elevates it into the runtime chunk.
+In the new version, the Module Federation plugin integrates its code into the Rspack runtime and places it in the corresponding chunk.
 This ensures that the Module Federation runtime is prepared before the application starts.
 
 This change brings the following benefits:
 
 1. Reduced bundle size in multi-entry scenarios
 2. Fixed initialization errors related to Module Federation
-3. Support for extracting the Module Federation runtime into the runtime chunk
+3. Support for extracting the Module Federation runtime into the Rspack runtime chunk
 4. A new hook-based plugin system for extensibility
 
 The table below shows bundle size optimizations in a demo project using the new Module Federation plugin:
@@ -363,7 +363,7 @@ For usage details, please refer to the [Resolver API documentation](/api/javascr
 
 After extensive validation, the [experiments.lazyCompilation](/config/lazy-compilation) option has been promoted from an experimental feature to a stable feature, and is now available at the top level of the Rspack configuration:
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
 - experiments: {
 -   lazyCompilation: true,
@@ -422,7 +422,7 @@ Rsbuild 1.5 also introduces the new [output.module](https://rsbuild.rs/config/ou
 
 Currently, this option provides ESM format support for Node.js bundles. We plan to extend support to web applications in future releases.
 
-```ts title="rsbuild.config.ts"
+```ts filename="rsbuild.config.ts"
 export default {
   output: {
     target: 'node',

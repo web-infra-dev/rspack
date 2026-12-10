@@ -123,7 +123,7 @@ async fn render(
     .filter_map(|identifier| {
       module_graph
         .module_by_identifier(identifier)
-        .and_then(|module| module.as_external_module())
+        .and_then(|module| module.downcast_ref::<ExternalModule>())
         .and_then(|m| {
           let ty = m.get_external_type();
           (ty == "umd" || ty == "umd2").then_some(m)
@@ -416,7 +416,7 @@ fn externals_require_array(
         };
         let primary = rspack_util::json_stringify_str(request.primary());
         let mut expr = if let Some(rest) = request.rest() {
-          format!("require({}){}", primary, &accessor_to_object_access(rest))
+          format!("require({}){}", primary, accessor_to_object_access(rest))
         } else {
           format!("require({primary})")
         };

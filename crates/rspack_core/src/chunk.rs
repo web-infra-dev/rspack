@@ -11,7 +11,8 @@ use ustr::Ustr;
 
 use crate::{
   ChunkGraph, ChunkGroupByUkey, ChunkGroupOrderKey, ChunkGroupUkey, ChunkHashesArtifact, ChunkUkey,
-  Compilation, EntryOptions, Filename, RenderManifestEntry, RuntimeSpec, SourceType,
+  Compilation, EntryOptions, Filename, ModuleIdentifier, ModuleIdsArtifact, RenderManifestEntry,
+  RuntimeSpec, SourceType,
   chunk_graph_chunk::{ChunkId, IndexChunkIdMap},
   compare_chunk_group, sort_group_by_index,
 };
@@ -732,52 +733,68 @@ impl Chunk {
 
   pub fn update_hash(&self, hasher: &mut RspackHasher, compilation: &Compilation) {
     self.id().hash(hasher);
-    let runtime_modules = compilation
-      .build_chunk_graph_artifact
-      .chunk_graph
-      .get_chunk_runtime_modules_iterable(&self.ukey)
-      .copied()
-      .collect::<IdentifierSet>();
+    let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
+    let cgc = chunk_graph.expect_chunk_graph_chunk(&self.ukey);
+    let runtime_modules = cgc.runtime_modules();
 
-    for module_identifier in compilation
-      .build_chunk_graph_artifact
-      .chunk_graph
-      .get_ordered_chunk_modules_identifier(&self.ukey)
-    {
-      if runtime_modules.contains(&module_identifier) {
-        continue;
+    let module_ids: &ModuleIdsArtifact = &compilation.module_ids_artifact;
+    let mut modules: Vec<ModuleIdentifier> = Vec::with_capacity(cgc.modules().len());
+    if runtime_modules.is_empty() {
+      modules.extend(cgc.modules().iter().copied());
+    } else if runtime_modules.len() <= 16 {
+      modules.extend(
+        cgc
+          .modules()
+          .iter()
+          .copied()
+          .filter(|mid| !runtime_modules.contains(mid)),
+      );
+    } else {
+      let runtime_module_set: IdentifierSet = runtime_modules.iter().copied().collect();
+      modules.extend(
+        cgc
+          .modules()
+          .iter()
+          .copied()
+          .filter(|mid| !runtime_module_set.contains(mid)),
+      );
+    }
+    // SAFETY: module identifier is unique
+    modules.sort_unstable_by_key(|m| m.as_str());
+
+    hasher.with_buffered_writer(|writer| {
+      for module_identifier in modules {
+        if let Some(hash) = compilation
+          .code_generation_results
+          .get_hash(&module_identifier, Some(&self.runtime))
+        {
+          writer.write(hash.encoded().as_bytes());
+          if let Some(module_id) = ChunkGraph::get_module_id(module_ids, module_identifier) {
+            writer.write(&module_id.precomputed_hash().to_le_bytes());
+          }
+        }
       }
-      if let Some(hash) = compilation
-        .code_generation_results
-        .get_hash(&module_identifier, Some(&self.runtime))
+    });
+
+    if !runtime_modules.is_empty() {
+      for (runtime_module_identifier, _) in
+        chunk_graph.get_chunk_runtime_modules_in_order(&self.ukey, compilation)
       {
+        let hash = compilation
+          .runtime_modules_hash
+          .get(runtime_module_identifier)
+          .unwrap_or_else(|| {
+            panic!(
+              "Runtime module ({runtime_module_identifier}) should have hash result when updating chunk hash."
+            );
+          });
         hash.hash(hasher);
       }
     }
 
-    for (runtime_module_identifier, _) in compilation
-      .build_chunk_graph_artifact
-      .chunk_graph
-      .get_chunk_runtime_modules_in_order(&self.ukey, compilation)
-    {
-      let hash = compilation
-        .runtime_modules_hash
-        .get(runtime_module_identifier)
-        .unwrap_or_else(|| {
-          panic!(
-            "Runtime module ({runtime_module_identifier}) should have hash result when updating chunk hash."
-          );
-        });
-      hash.hash(hasher);
-    }
-
     "entry".hash(hasher);
-    for (module, chunk_group) in compilation
-      .build_chunk_graph_artifact
-      .chunk_graph
-      .get_chunk_entry_modules_with_chunk_group_iterable(&self.ukey)
-    {
-      ChunkGraph::get_module_id(&compilation.module_ids_artifact, *module).hash(hasher);
+    for (module, chunk_group) in cgc.entry_modules() {
+      ChunkGraph::get_module_id(module_ids, *module).hash(hasher);
       if let Some(chunk_group) = compilation
         .build_chunk_graph_artifact
         .chunk_group_by_ukey

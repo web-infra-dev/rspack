@@ -16,7 +16,7 @@ it('should handle three modules in one chunk with conflicting exports', async ()
 	expect(c).toHaveProperty('default', 'c')
 	expect(c).toHaveProperty('name', 'module-c')
 	expect(c).toHaveProperty('id', 3)
-})
+});
 
 export {};
 
@@ -96,10 +96,7 @@ __webpack_require__.o = (obj, prop) => (Object.prototype.hasOwnProperty.call(obj
 (() => {
 // define __esModule on exports
 __webpack_require__.r = (exports) => {
-	if(typeof Symbol !== 'undefined' && Symbol.toStringTag) {
-		Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' });
-	}
-	Object.defineProperty(exports, '__esModule', { value: true });
+	Object.defineProperties(exports, { [Symbol.toStringTag]: { value: 'Module' }, __esModule: { value: true } });
 };
 })();
 

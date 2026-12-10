@@ -31,6 +31,10 @@ impl<T> ChunkSlotMap<T> {
     }
   }
 
+  pub(super) fn reserve_capacity(&mut self, total: usize) {
+    self.slots.reserve(total.saturating_sub(self.slots.len()));
+  }
+
   /// Number of addressable slots, including vacant ones.
   pub fn slot_count(&self) -> usize {
     self.slots.len()

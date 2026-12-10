@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use fixedbitset::FixedBitSet;
 use rayon::prelude::*;
 use rspack_collections::{IdentifierIndexMap, IdentifierMap};
 use rspack_error::{Error, Result};
@@ -9,18 +10,23 @@ use rspack_util::{
   fx_hash::{FxHashMap, FxHashSet},
   itoa,
 };
-use swc_core::common::SyntaxContext;
-use swc_experimental_allocator::Allocator;
-use swc_experimental_ecma_ast::{EsVersion, Program};
-use swc_experimental_ecma_parser::{EsSyntax, Parser, StringSource, Syntax};
-use swc_experimental_ecma_semantic::resolver::resolver;
+use smallvec::SmallVec;
+use swc_next_allocator::Allocator;
+use swc_next_ecma_ast::{
+  Ast, BindingIdentifier, DeclData, ExportDefaultDeclarationKindData, GetSpan, IdentifierName,
+  IdentifierReference, LabelIdentifier, Lang, NodeId, NodeKindData, ScopeId,
+  SourceType as SwcSourceType, Stmt, StmtData, Visit, VisitWith,
+};
+use swc_next_ecma_parser::{CommentMode, NoTokenParserConfig, Options as SwcParserOptions, Parser};
+use swc_next_ecma_semantic::{AnalyzeOptions, Semantic, analyze};
 
 use crate::{
-  BuildMetaDefaultObject, BuildMetaExportsType, Compilation, ConcatenatedModuleInfo, Context,
-  ExportInfo, ExportProvided, ExportsInfoArtifact, ExportsType, FindTargetResult, ModuleGraph,
-  ModuleGraphCacheArtifact, ModuleIdentifier, ModuleInfo, ModuleStaticCache, RuntimeSpec, UsedName,
-  collect_ident, escape_name_atom_ref, find_target, get_cached_readable_identifier,
-  split_readable_identifier, to_identifier_with_escaped,
+  BuildMetaDefaultObject, BuildMetaExportsType, Compilation, ConcatenatedModuleAnalysis,
+  ConcatenatedModuleIdent, ConcatenatedModuleInfo, ConcatenatedModuleReference,
+  ConcatenatedModuleSymbol, Context, ExportInfo, ExportProvided, ExportsInfoArtifact, ExportsType,
+  FindTargetResult, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, ModuleInfo,
+  ModuleStaticCache, RuntimeSpec, UsedName, escape_name_atom_ref, find_target,
+  get_cached_readable_identifier, split_readable_identifier, to_identifier_with_escaped,
 };
 
 /// Reusable read-only context shared by concatenation implementations.
@@ -374,9 +380,12 @@ impl<'a> ConcatenationBindingResolver<'a> {
           FindTargetResult::InvalidTarget(target) => {
             if let Some(export) = target.export {
               let target_exports_info = exports_info_artifact.get_exports_info_data(&target.module);
-              if let Some(used_name @ UsedName::Inlined(_)) =
-                target_exports_info.get_used_name(exports_info_artifact, runtime, &export)
-              {
+              let target_export_name = [export, export_name[1..].to_vec()].concat();
+              if let Some(used_name @ UsedName::Inlined(_)) = target_exports_info.get_used_name(
+                exports_info_artifact,
+                runtime,
+                &target_export_name,
+              ) {
                 return ConcatenationBindingPlan {
                   info_id: info.module,
                   export_name,
@@ -446,11 +455,15 @@ impl ConcatenationNameAllocator {
     context: &ConcatenationContext,
   ) {
     let escaped_identifier = context.module_identifier(&module_info.module);
-    for (name, ctxt) in module_info.binding_to_ref.keys() {
-      if ctxt != &module_info.module_ctxt {
+    let Some(analysis) = &module_info.analysis else {
+      return;
+    };
+    for symbol in analysis.symbol_groups() {
+      if !analysis.is_top_level(symbol) {
         continue;
       }
 
+      let name = &analysis.binding_to_ref[&symbol].name;
       let internal_name = if self.contains(name) {
         self.find_new_name(
           context
@@ -549,85 +562,283 @@ impl ConcatenationNameAllocator {
   }
 }
 
+/// Analyze generated JavaScript, which may be a script or a module.
+pub fn analyze_program_identifiers(
+  source: &str,
+  jsx: bool,
+) -> Result<Arc<ConcatenatedModuleAnalysis>> {
+  analyze_identifiers(source, jsx, SwcSourceType::Unambiguous, |ast, semantic| {
+    Arc::new(collect_ident(ast, semantic))
+  })
+}
+
+/// Collect only unresolved names when no binding renaming or source positions are needed.
+pub fn analyze_program_unresolved_names(source: &str, jsx: bool) -> Result<FxHashSet<Atom>> {
+  analyze_identifiers(source, jsx, SwcSourceType::Unambiguous, |ast, semantic| {
+    semantic
+      .iter_references()
+      .filter(|entry| entry.reference.symbol.is_none())
+      .map(|entry| Atom::from(ast.get_utf8(entry.reference.name)))
+      .collect()
+  })
+}
+
+fn analyze_identifiers<T>(
+  source: &str,
+  jsx: bool,
+  source_type: SwcSourceType,
+  analyze_program: impl FnOnce(&Ast<'_>, &Semantic<'_>) -> T,
+) -> Result<T> {
+  let allocator = Allocator::new();
+  let parse_return = Parser::init(
+    &allocator,
+    source,
+    SwcParserOptions {
+      source_type,
+      lang: if jsx { Lang::Jsx } else { Lang::Js },
+      preserve_parens: true,
+      comments: CommentMode::None,
+    },
+    NoTokenParserConfig,
+  )
+  .parse();
+  if let Some(diagnostic) = parse_return.diagnostics.into_iter().next() {
+    return Err(Error::from_string(
+      Some(source.to_string()),
+      diagnostic.span.start as usize,
+      diagnostic.span.end as usize,
+      "JavaScript parse error:\n".to_string(),
+      diagnostic.message.into_owned(),
+    ));
+  }
+
+  let (ast, semantic) = analyze(parse_return.ast, AnalyzeOptions::default())
+    .semantic
+    .into_parts();
+  // SAFETY: Analysis only reads handles from this AST, which is never mutated.
+  Ok(analyze_program(unsafe { ast.ast() }, &semantic))
+}
+
+/// Copy only the facts needed after the arena-backed AST and semantic are dropped.
+/// Binding identity, linked names, declarations and uses all come from semantic;
+/// the node scan only records syntax needed to preserve shorthand property keys.
+fn collect_ident(ast: &Ast<'_>, semantic: &Semantic<'_>) -> ConcatenatedModuleAnalysis {
+  let mut shorthand = FxHashSet::default();
+  for index in 0..ast.node_count() {
+    let node = NodeId::from_raw_unchecked(index as u32);
+    match ast.kind_data(node) {
+      NodeKindData::BindingProperty(property) if property.shorthand(ast) => {
+        let value = property.value(ast);
+        let value = value
+          .as_assignment_pattern(ast)
+          .map_or(value, |assignment| assignment.left(ast));
+        shorthand.insert(value.node_id());
+      }
+      NodeKindData::ObjectProperty(property) if property.shorthand(ast) => {
+        shorthand.insert(property.value(ast).node_id());
+      }
+      _ => {}
+    }
+  }
+  let mut analysis = ConcatenatedModuleAnalysis::default();
+  let mut collected = FixedBitSet::with_capacity(semantic.iter_symbols().count());
+  // Reuse storage across rename groups, including declarations shared by linked symbols.
+  let mut nodes = Vec::new();
+  let top_level_scope = ScopeId::program(ast.source_type());
+  for entry in semantic.iter_symbols() {
+    if collected.contains(entry.id.index()) {
+      continue;
+    }
+    let symbols = semantic
+      .linked_symbols(entry.id)
+      .collect::<SmallVec<[_; 1]>>();
+    let name = Atom::from(
+      ast
+        .get_wtf8(entry.symbol.name)
+        .as_str()
+        .expect("JavaScript identifier is UTF-8"),
+    );
+    nodes.clear();
+    let mut top_level = false;
+    for &symbol in &symbols {
+      collected.insert(symbol.index());
+      top_level |= semantic.scope_of_symbol(symbol) == top_level_scope;
+      nodes.extend(
+        semantic
+          .declarations(symbol)
+          .map(|declaration| declaration.node),
+      );
+      nodes.extend(
+        semantic
+          .uses(symbol)
+          .iter()
+          .map(|&reference| semantic.reference(reference).node),
+      );
+    }
+    nodes.sort_unstable_by_key(|&node| (ast.span(node).start, node));
+    nodes.dedup();
+    let start = analysis.references.len();
+    analysis
+      .references
+      .extend(nodes.iter().map(|&node| ConcatenatedModuleReference {
+        span: ast.span(node),
+        shorthand: shorthand.contains(&node),
+      }));
+    let references = start..analysis.references.len();
+    analysis.binding_to_ref.insert(
+      entry.id,
+      ConcatenatedModuleSymbol {
+        name,
+        symbols,
+        top_level,
+        references,
+      },
+    );
+  }
+  // SymbolId breaks ties in original insertion order without allocating cached sort keys.
+  let references = &analysis.references;
+  analysis.binding_to_ref.sort_unstable_by_key(|&id, symbol| {
+    (
+      references[symbol.references.clone()]
+        .first()
+        .map(|ident| ident.span.start),
+      id,
+    )
+  });
+  for entry in semantic.iter_references() {
+    if entry.reference.symbol.is_none() {
+      analysis.global_scope_ident.push(ConcatenatedModuleIdent {
+        name: Atom::from(ast.get_utf8(entry.reference.name)),
+        span: ast.span(entry.reference.node),
+        shorthand: shorthand.contains(&entry.reference.node),
+      });
+    }
+  }
+  analysis
+}
+
+fn statement_needs_semicolon(ast: &Ast<'_>, stmt: Stmt) -> bool {
+  // An unbraced control-flow body can also continue into the next module.
+  match ast.stmt_data(stmt) {
+    StmtData::BlockStatement(_)
+    | StmtData::EmptyStatement(_)
+    | StmtData::SwitchStatement(_)
+    | StmtData::TryStatement(_) => false,
+    StmtData::Declaration(decl) => matches!(ast.decl_data(decl), DeclData::VariableDeclaration(_)),
+    StmtData::IfStatement(stmt) => statement_needs_semicolon(
+      ast,
+      stmt.alternate(ast).unwrap_or_else(|| stmt.consequent(ast)),
+    ),
+    StmtData::LabeledStatement(stmt) => statement_needs_semicolon(ast, stmt.body(ast)),
+    StmtData::WithStatement(stmt) => statement_needs_semicolon(ast, stmt.body(ast)),
+    StmtData::WhileStatement(stmt) => statement_needs_semicolon(ast, stmt.body(ast)),
+    StmtData::ForStatement(stmt) => statement_needs_semicolon(ast, stmt.body(ast)),
+    StmtData::ForInStatement(stmt) => statement_needs_semicolon(ast, stmt.body(ast)),
+    StmtData::ForOfStatement(stmt) => statement_needs_semicolon(ast, stmt.body(ast)),
+    _ => true,
+  }
+}
+
+/// Position of a missing final statement semicolon, before any trailing comments.
+fn trailing_semicolon_position(ast: &Ast<'_>, source: &str) -> Option<u32> {
+  let program = ast.root_program();
+  let body = program.body(ast);
+  if body.is_empty() {
+    return None;
+  }
+  let item = body.get_node(ast, body.len() - 1)?;
+  let needs_semicolon = match ast.stmt_data(item) {
+    StmtData::ImportDeclaration(_)
+    | StmtData::ExportAllDeclaration(_)
+    | StmtData::TsExportAssignment(_)
+    | StmtData::TsNamespaceExportDeclaration(_) => false,
+    StmtData::ExportDefaultDeclaration(decl) => matches!(
+      ast.export_default_declaration_kind_data(decl.declaration(ast)),
+      ExportDefaultDeclarationKindData::Expr(_)
+    ),
+    StmtData::ExportNamedDeclaration(decl) => decl
+      .declaration(ast)
+      .is_some_and(|decl| matches!(ast.decl_data(decl), DeclData::VariableDeclaration(_))),
+    _ => statement_needs_semicolon(ast, item),
+  };
+  let end = item.span(ast).real_hi();
+  (needs_semicolon && source.as_bytes()[end as usize - 1] != b';').then_some(end)
+}
+
 pub fn analyze_module_scope(
   source: &str,
   jsx: bool,
   module_info: &mut ConcatenatedModuleInfo,
 ) -> Result<()> {
-  let allocator = Allocator::new();
-  let lexer = swc_experimental_ecma_parser::Lexer::new(
-    &allocator,
-    Syntax::Es(EsSyntax {
-      jsx,
-      ..Default::default()
-    }),
-    EsVersion::EsNext,
-    StringSource::new(source),
-    None,
-  );
-  let mut parser = Parser::new_from(&allocator, lexer);
-  let parsed_module = parser.parse_module().map_err(|error| {
-    Error::from_string(
-      Some(source.to_owned()),
-      error.span().real_lo() as usize,
-      error.span().real_hi() as usize,
-      "JavaScript parse error:\n".to_string(),
-      error.kind().msg().to_string(),
-    )
-  })?;
-  let program = Program::Module(allocator.boxed(parsed_module));
-  let semantic = resolver(&program);
-  let identifiers = collect_ident(&allocator, &program);
+  analyze_identifiers(source, jsx, SwcSourceType::Module, |ast, semantic| {
+    module_info.trailing_semicolon_position = trailing_semicolon_position(ast, source);
+    let analysis = collect_ident(ast, semantic);
+    module_info.all_used_names = analysis
+      .symbol_groups()
+      .filter(|&symbol| !analysis.is_top_level(symbol))
+      .map(|symbol| analysis.symbol_name(symbol).clone())
+      .chain(
+        analysis
+          .unresolved_references()
+          .map(|reference| reference.name.clone()),
+      )
+      .collect();
+    module_info.analysis = Some(Arc::new(analysis));
+    module_info.has_ast = true;
+  })
+}
 
-  module_info.module_ctxt = SyntaxContext::from_u32(semantic.top_level_scope_id().raw());
-  module_info.global_ctxt = SyntaxContext::from_u32(semantic.unresolved_scope_id().raw());
-
-  let top_level_scope_id = semantic.top_level_scope_id();
-  module_info.all_used_names.clear();
-  module_info.binding_to_ref.clear();
-  module_info.all_used_names.reserve(identifiers.len());
-  module_info.idents.reserve(identifiers.len());
-  module_info.global_scope_ident.reserve(identifiers.len());
-  module_info.binding_to_ref.reserve(identifiers.len());
-
-  for identifier in identifiers {
-    let scope = semantic.node_scope(&identifier.id);
-    let is_global = SyntaxContext::from_u32(scope.raw()) == module_info.global_ctxt;
-    let legacy = if is_global {
-      let legacy = identifier.to_legacy(&semantic);
-      module_info.global_scope_ident.push(legacy.clone());
-      module_info
-        .all_used_names
-        .insert(legacy.id.sym.clone().into());
-      Some(legacy)
-    } else {
-      None
-    };
-
-    if identifier.is_class_expr_with_ident {
-      module_info
-        .all_used_names
-        .insert(Atom::from(identifier.id.sym.as_str()));
-      continue;
-    }
-
-    if scope != top_level_scope_id {
-      module_info
-        .all_used_names
-        .insert(Atom::from(identifier.id.sym.as_str()));
-    }
-
-    let legacy = legacy.unwrap_or_else(|| identifier.to_legacy(&semantic));
-    module_info.idents.push(legacy.clone());
-    module_info
-      .binding_to_ref
-      .entry((legacy.id.sym.clone().into(), legacy.id.ctxt))
-      .or_default()
-      .push(legacy);
+/// Whether the program's decoded names mention an identifier with the given
+/// prefix. References, bindings, property names and labels are all inspected so
+/// escaped identifier forms are covered as well.
+pub fn program_has_ident_with_prefix(ast: &Ast<'_>, prefix: &str) -> bool {
+  struct PrefixFinder<'a> {
+    ast: &'a Ast<'a>,
+    prefix: &'a str,
+    found: bool,
   }
 
-  module_info.has_ast = true;
-  Ok(())
+  impl<'a> Visit<'a> for PrefixFinder<'a> {
+    fn ast(&self) -> &Ast<'a> {
+      self.ast
+    }
+
+    fn visit_identifier_reference(&mut self, node: IdentifierReference) {
+      self.found |= self
+        .ast
+        .get_utf8(node.name(self.ast))
+        .starts_with(self.prefix);
+    }
+
+    fn visit_binding_identifier(&mut self, node: BindingIdentifier) {
+      self.found |= self
+        .ast
+        .get_utf8(node.name(self.ast))
+        .starts_with(self.prefix);
+    }
+
+    fn visit_identifier_name(&mut self, node: IdentifierName) {
+      self.found |= self
+        .ast
+        .get_utf8(node.name(self.ast))
+        .starts_with(self.prefix);
+    }
+
+    fn visit_label_identifier(&mut self, node: LabelIdentifier) {
+      self.found |= self
+        .ast
+        .get_utf8(node.name(self.ast))
+        .starts_with(self.prefix);
+    }
+  }
+
+  let mut finder = PrefixFinder {
+    ast,
+    prefix,
+    found: false,
+  };
+  ast.root_program().visit_with(&mut finder);
+  finder.found
 }
 
 impl<'a> ConcatenationContext<'a> {
@@ -657,7 +868,11 @@ impl<'a> ConcatenationContext<'a> {
                 .sum::<usize>()
             });
             (
-              info.binding_to_ref.len() + imported_names,
+              info
+                .analysis
+                .as_ref()
+                .map_or(0, |analysis| analysis.binding_to_ref.len())
+                + imported_names,
               1 + import_sources,
             )
           }
@@ -676,10 +891,12 @@ impl<'a> ConcatenationContext<'a> {
         escaped_identifiers.push((Some(info.id()), readable_identifier, module_identifier));
 
         if let ModuleInfo::Concatenated(info) = info {
-          for (identifier, _) in &info.binding_to_ref {
-            escaped_names
-              .entry(identifier.0.clone())
-              .or_insert_with(|| escape_name_atom_ref(&identifier.0));
+          if let Some(analysis) = &info.analysis {
+            for symbol in analysis.binding_to_ref.values() {
+              escaped_names
+                .entry(symbol.name.clone())
+                .or_insert_with(|| escape_name_atom_ref(&symbol.name));
+            }
           }
 
           if let Some(import_map) = &info.import_map {

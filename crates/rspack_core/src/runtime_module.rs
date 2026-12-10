@@ -5,23 +5,37 @@ use std::{
 };
 
 use async_trait::async_trait;
+use futures::future::BoxFuture;
 use rspack_cacheable::cacheable;
 use rspack_collections::Identifier;
 use rspack_error::Result;
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
 use rspack_sources::{BoxSource, OriginalSource, RawStringSource, Source, SourceExt};
-use rspack_util::source_map::SourceMapKind;
+use rspack_util::{
+  ext::AsAny,
+  source_map::{ModuleSourceMapConfig, SourceMapKind},
+};
 use tokio::sync::OnceCell;
 
 use crate::{
   ChunkUkey, CodeGenerationResultBuilder, Compilation, Module, ModuleCodeGenerationContext,
-  RuntimeCodeTemplate, RuntimeGlobals, RuntimeSpec, RuntimeTemplate, SourceType,
-  runtime_mode::RuntimeMode,
+  RuntimeCodeTemplate, RuntimeGlobals, RuntimeTemplate, SourceType, runtime_mode::RuntimeMode,
 };
 
 pub struct RuntimeModuleGenerateContext<'a> {
   pub compilation: &'a Compilation,
   pub runtime_template: &'a RuntimeCodeTemplate,
+}
+
+/// Immutable data retained by HMR records for the next runtime update.
+/// The producing runtime module defines the representation of this data.
+pub trait RuntimeModuleUpdateData: Debug + AsAny + Send + Sync {}
+
+#[derive(Debug)]
+pub struct RuntimeModuleRecord {
+  pub hash: RspackHashDigest,
+  pub update_data: Option<Arc<dyn RuntimeModuleUpdateData>>,
+  pub has_custom_source: bool,
 }
 
 pub fn runtime_module_owned_define_fields(
@@ -132,6 +146,9 @@ impl RuntimeModuleCommon {
 
   pub fn set_custom_source(&mut self, source: String) {
     self.custom_source = Some(source);
+    if self.cached_generated_code.initialized() {
+      self.cached_generated_code = Default::default();
+    }
   }
 
   pub fn get_custom_source(&self) -> Option<String> {
@@ -156,32 +173,34 @@ impl RuntimeModuleCommon {
   }
 }
 
-pub async fn runtime_module_get_generated_code(
-  module: &dyn RuntimeModule,
-  common: &RuntimeModuleCommon,
-  compilation: &Compilation,
-) -> Result<Arc<dyn Source>> {
-  let result: Result<&BoxSource> = common
-    .cached_generated_code
-    .get_or_try_init(|| async {
-      let runtime_template = compilation
-        .runtime_template
-        .create_runtime_module_code_template();
-      let context = RuntimeModuleGenerateContext {
-        compilation,
-        runtime_template: &runtime_template,
-      };
-      let source_str = module.generate_with_custom(&context).await?;
-      let source_map_kind = module.get_source_map_kind();
-      Ok(if source_map_kind.enabled() {
-        OriginalSource::new(source_str, module.identifier().as_str()).boxed()
-      } else {
-        RawStringSource::from(source_str).boxed()
+pub fn runtime_module_get_generated_code<'a>(
+  module: &'a dyn RuntimeModule,
+  common: &'a RuntimeModuleCommon,
+  compilation: &'a Compilation,
+) -> BoxFuture<'a, Result<Arc<dyn Source>>> {
+  Box::pin(async move {
+    let result: Result<&BoxSource> = common
+      .cached_generated_code
+      .get_or_try_init(|| async {
+        let runtime_template = compilation
+          .runtime_template
+          .create_runtime_module_code_template();
+        let context = RuntimeModuleGenerateContext {
+          compilation,
+          runtime_template: &runtime_template,
+        };
+        let source_str = module.generate_with_custom(&context).await?;
+        let source_map_kind = module.get_source_map_kind();
+        Ok(if source_map_kind.enabled() {
+          OriginalSource::new(source_str, module.identifier().as_str()).boxed()
+        } else {
+          RawStringSource::from(source_str).boxed()
+        })
       })
-    })
-    .await;
-  let source = result?.clone();
-  Ok(source)
+      .await;
+    let source = result?.clone();
+    Ok(source)
+  })
 }
 
 pub async fn runtime_module_code_generation(
@@ -199,7 +218,6 @@ pub async fn runtime_module_get_runtime_hash(
   module: &dyn RuntimeModule,
   common: &RuntimeModuleCommon,
   compilation: &Compilation,
-  _runtime: Option<&RuntimeSpec>,
 ) -> Result<RspackHashDigest> {
   let mut hasher = RspackHasher::from(&compilation.options.output);
   module.name().hash(&mut hasher);
@@ -223,10 +241,48 @@ pub async fn runtime_module_get_runtime_hash(
   Ok(hasher.digest(&compilation.options.output.hash_digest))
 }
 
+/// Registers the runtime module's templates and, for a template set, extracts its variables.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! runtime_module_template {
+  ($path:literal) => {
+    $crate::runtime_module_template!(source = include_str!($path));
+  };
+  (source = $source:expr) => {
+    $crate::runtime_module_template!(self, source = ($source).to_string());
+  };
+  ($this:ident, source = $source:expr) => {
+    fn template(&$this) -> Vec<(String, String)> {
+      vec![($this.id().to_string(), $source)]
+    }
+  };
+  (templates = $templates:expr) => {
+    fn template(&self) -> Vec<(String, String)> {
+      ($templates).registrations(self.id().as_str())
+    }
+
+    fn runtime_module_variables() -> &'static [&'static str] {
+      ($templates).variables()
+    }
+  };
+}
+
 #[async_trait]
 pub trait RuntimeModule:
-  Module + CustomSourceRuntimeModule + AttachableRuntimeModule + NamedRuntimeModule
+  Module
+  + ModuleSourceMapConfig
+  + CustomSourceRuntimeModule
+  + AttachableRuntimeModule
+  + NamedRuntimeModule
 {
+  /// Only a JavaScript runtime generator supplies opaque source without a hook override.
+  fn generated_source_for_bridge<'a>(
+    &'a self,
+    _compilation: &'a Compilation,
+  ) -> Option<BoxFuture<'a, Result<BoxSource>>> {
+    None
+  }
+
   fn stage(&self) -> RuntimeModuleStage {
     RuntimeModuleStage::Normal
   }
@@ -255,6 +311,27 @@ pub trait RuntimeModule:
     &self,
     context: &RuntimeModuleGenerateContext<'_>,
   ) -> rspack_error::Result<String>;
+
+  /// Records built-in state independently of codegen caches and custom source overrides.
+  fn get_update_data(
+    &self,
+    _compilation: &Compilation,
+  ) -> Option<Arc<dyn RuntimeModuleUpdateData>> {
+    None
+  }
+
+  /// Generates code to migrate the previous runtime state during HMR apply.
+  /// `None` uses the ordinary full source; `Some("")` explicitly emits no update code.
+  /// This source uses the same scope and runtime requirements as `generate`, but
+  /// must never replace the full source in codegen caches or runtime hashes.
+  async fn generate_update(
+    &self,
+    _context: &RuntimeModuleGenerateContext<'_>,
+    _previous: &dyn RuntimeModuleUpdateData,
+  ) -> rspack_error::Result<Option<String>> {
+    Ok(None)
+  }
+
   async fn generate_with_custom(
     &self,
     context: &RuntimeModuleGenerateContext<'_>,

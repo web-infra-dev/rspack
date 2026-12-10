@@ -4,7 +4,7 @@ use std::{
 };
 
 use rspack_fs::{FileMetadata, ReadableFileSystem};
-use rspack_paths::{AssertUtf8, InternedPath, InternedPathDashMap};
+use rspack_paths::{InternedPath, InternedPathDashMap};
 use rustc_hash::FxHasher;
 
 use super::PackageHelper;
@@ -72,7 +72,7 @@ impl HashHelper {
       return hash.clone();
     }
 
-    let utf8_path = path.assert_utf8();
+    let utf8_path = path.as_path();
     let metadata = if let Some(m) = metadata {
       m
     } else {
@@ -114,7 +114,7 @@ impl HashHelper {
       return hash.clone();
     }
 
-    let utf8_path = path.assert_utf8();
+    let utf8_path = path.as_path();
     let Ok(metadata) = self.fs.metadata(utf8_path).await else {
       self.dir_cache.insert(path.into(), None);
       return None;
@@ -126,11 +126,11 @@ impl HashHelper {
         children.sort();
         for item in children {
           let child_path = InternedPath::from(path.join(item));
-          let child_path_str = child_path.to_string_lossy();
-          if self.snapshot_options.is_immutable_path(&child_path_str) {
+          let child_path_str = child_path.as_str();
+          if self.snapshot_options.is_immutable_path(child_path_str) {
             continue;
           }
-          if self.snapshot_options.is_managed_path(&child_path_str) {
+          if self.snapshot_options.is_managed_path(child_path_str) {
             if let Some(version) = self.package_helper.package_version(&child_path).await {
               version.hash(&mut hasher);
             }
@@ -165,7 +165,7 @@ impl HashHelper {
       return timestamp_hash.clone();
     }
 
-    let utf8_path = path.assert_utf8();
+    let utf8_path = path.as_path();
     let Ok(metadata) = self.fs.metadata(utf8_path).await else {
       self.timestamp_hash_cache.insert(path.into(), None);
       return None;
@@ -181,13 +181,13 @@ impl HashHelper {
       let mut hasher = FxHasher::default();
       for item in children {
         let child_path = InternedPath::from(path.join(&item));
-        let child_path_str = child_path.to_string_lossy();
-        if self.snapshot_options.is_immutable_path(&child_path_str) {
+        let child_path_str = child_path.as_str();
+        if self.snapshot_options.is_immutable_path(child_path_str) {
           continue;
         }
 
         item.hash(&mut hasher);
-        if self.snapshot_options.is_managed_path(&child_path_str) {
+        if self.snapshot_options.is_managed_path(child_path_str) {
           if let Some(version) = self.package_helper.package_version(&child_path).await {
             "d".hash(&mut hasher);
             version.hash(&mut hasher);
@@ -239,16 +239,16 @@ mod tests {
     HashHelper::new(
       fs.clone(),
       Arc::new(SnapshotOptions {
-        immutable_paths: vec![PathMatcher::String("immutable".into())],
+        immutable_paths: vec![PathMatcher::String("/immutable".into())],
         unmanaged_paths: vec![],
-        managed_paths: vec![PathMatcher::String("node_modules".into())],
+        managed_paths: vec![PathMatcher::String("/node_modules".into())],
         resolve_build_dependencies: SnapshotStrategyOptions::hash_and_timestamp(),
         build_dependencies: SnapshotStrategyOptions::hash_and_timestamp(),
         resolve: SnapshotStrategyOptions::hash_and_timestamp(),
         module: SnapshotStrategyOptions::hash_and_timestamp(),
         context_module: SnapshotStrategyOptions::timestamp(),
       }),
-      Arc::new(PackageHelper::new(fs)),
+      Arc::new(PackageHelper::new(fs, "/".into())),
     )
   }
 
@@ -326,7 +326,7 @@ mod tests {
     .unwrap();
     fs.write(
       "/node_modules/lib/package.json".into(),
-      r#"{"version": "0.0.1"}"#.as_bytes(),
+      r#"{"name": "lib", "version": "0.0.1"}"#.as_bytes(),
     )
     .await
     .unwrap();
@@ -363,7 +363,7 @@ mod tests {
     // update package.json
     fs.write(
       "/node_modules/lib/package.json".into(),
-      r#"{"version": "0.0.2"}"#.as_bytes(),
+      r#"{"name": "lib", "version": "0.0.2"}"#.as_bytes(),
     )
     .await
     .unwrap();
@@ -403,7 +403,7 @@ mod tests {
     let helper = new_helper(fs.clone());
     fs.write(
       "/node_modules/lib/package.json".into(),
-      r#"{"version": "0.0.3"}"#.as_bytes(),
+      r#"{"name": "lib", "version": "0.0.3"}"#.as_bytes(),
     )
     .await
     .unwrap();

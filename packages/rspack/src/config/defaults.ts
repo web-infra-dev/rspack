@@ -114,16 +114,9 @@ export const applyRspackOptionsDefaults = (
   applyIncrementalDefaults(options);
 
   applyExperimentsDefaults(options.experiments, { production });
-  if (
-    options.cache &&
-    options.cache.type === 'filesystem' &&
-    !options.experiments.newCache
-  ) {
-    throw new Error(
-      `${ERROR_PREFIX} "cache.type: 'filesystem'" requires "experiments.newCache" to be enabled.`,
-    );
-  }
-  applySnapshotDefaults(options.snapshot, production);
+  applySnapshotDefaults(options.snapshot, {
+    production,
+  });
 
   applyOptimizationDefaults(options.optimization, {
     production,
@@ -237,7 +230,7 @@ const applyCacheDefaults = (
   },
 ) => {
   if (cache === false) return;
-  if (cache.type === 'persistent' || cache.type === 'filesystem') {
+  if (cache.type === 'persistent') {
     F(cache, 'name', () => {
       const cacheName = name ? `${name}-${mode}` : mode;
       return compilerIndex !== undefined && compilerIndex > 0
@@ -263,24 +256,12 @@ const applyCacheDefaults = (
       F(cache, 'buildDependencies', () => []);
       D(cache, 'portable', false);
       break;
-    case 'filesystem':
-      F(cache, 'cacheDirectory', () =>
-        path.resolve(context, 'node_modules/.cache/rspack'),
-      );
-      F(cache, 'cacheLocation', () =>
-        path.resolve(cache.cacheDirectory!, cache.name!),
-      );
-      F(cache, 'buildDependencies', () => ({}));
-      D(cache, 'idleTimeout', 60000);
-      D(cache, 'idleTimeoutForInitialStore', 5000);
-      D(cache, 'idleTimeoutAfterLargeChanges', 1000);
-      break;
   }
 };
 
 const applySnapshotDefaults = (
   snapshot: SnapshotOptions,
-  production: boolean,
+  { production }: { production: boolean },
 ) => {
   F(snapshot, 'immutablePaths', () => []);
   F(snapshot, 'unmanagedPaths', () => []);
@@ -330,6 +311,7 @@ const applyExperimentsDefaults = (
     D(experiments.newCache, 'devtool', true);
     D(experiments.newCache, 'loader', true);
     D(experiments.newCache, 'minimize', true);
+    D(experiments.newCache, 'resolver', false);
   }
   D(experiments, 'asyncWebAssembly', true);
   D(experiments, 'deferImport', false);
@@ -386,6 +368,7 @@ const applyJavascriptParserOptionsDefaults = (
   D(parserOptions, 'dynamicImportPrefetch', false);
   D(parserOptions, 'dynamicImportPreload', false);
   D(parserOptions, 'url', true);
+  D(parserOptions, 'dynamicUrl', true);
   D(parserOptions, 'exprContextCritical', true);
   D(parserOptions, 'unknownContextCritical', true);
   D(parserOptions, 'wrappedContextCritical', false);
@@ -825,6 +808,8 @@ const applyOutputDefaults = (
     // No optimistic, because it is new syntax and older runtimes parse-fail on it.
     () => tp && tp.logicalAssignment === true,
   );
+  F(environment, 'spread', () => tp && optimistic(tp.spread));
+  F(environment, 'symbol', () => tp && optimistic(tp.symbol));
   F(
     environment,
     'nodePrefixForCoreModules',
@@ -837,6 +822,7 @@ const applyOutputDefaults = (
     () => tp && (tp.importMetaDirnameAndFilename as boolean | undefined),
   );
   F(environment, 'templateLiteral', () => tp && optimistic(tp.templateLiteral));
+  F(environment, 'topLevelAwait', () => tp && optimistic(tp.topLevelAwait));
   F(
     environment,
     'dynamicImport',
@@ -1261,13 +1247,14 @@ const applyOptimizationDefaults = (
   });
   const { splitChunks } = optimization;
   if (splitChunks) {
+    D(splitChunks, 'dedupDepth', production ? 1 : 0);
     A(splitChunks, 'defaultSizeTypes', () => ['javascript', 'css', 'unknown']);
     D(splitChunks, 'hidePathInfo', production);
     D(splitChunks, 'chunks', 'async');
     D(splitChunks, 'usedExports', optimization.usedExports === true);
     D(splitChunks, 'minChunks', 1);
     F(splitChunks, 'minSize', () => (production ? 20000 : 10000));
-    // F(splitChunks, "minRemainingSize", () => (development ? 0 : undefined));
+    F(splitChunks, 'minRemainingSize', () => (development ? 0 : undefined));
     F(splitChunks, 'enforceSizeThreshold', () => (production ? 50000 : 30000));
     F(splitChunks, 'maxAsyncRequests', () =>
       production ? 30 : Number.POSITIVE_INFINITY,

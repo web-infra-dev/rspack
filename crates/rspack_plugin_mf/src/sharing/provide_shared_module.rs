@@ -2,32 +2,30 @@ use std::{borrow::Cow, sync::Arc};
 
 use async_trait::async_trait;
 use rspack_cacheable::{cacheable, cacheable_dyn};
-use rspack_collections::{Identifiable, Identifier};
+use rspack_collections::Identifier;
 use rspack_core::{
-  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, BuildInfo, BuildMeta,
-  CodeGenerationResultBuilder, Compilation, Context, DependenciesBlock, DependenciesBlockData,
-  FactoryMetaStore, FreezeLock, LibIdentOptions, Module, ModuleCodeGenerationContext, ModuleGraph,
-  ModuleIdentifier, ModuleType, RuntimeGlobals, RuntimeSpec, SourceType, impl_module_meta_info,
-  impl_source_map_config, module_update_hash, rspack_sources::BoxSource, runtime_mode::RuntimeMode,
+  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, CodeGenerationResultBuilder,
+  Compilation, CompilerOptions, Context, DependenciesBlock, DependenciesBlockData, Etag,
+  FactoryMetaStore, LibIdentOptions, Module, ModuleBuildResultState, ModuleCodeGenerationContext,
+  ModuleGraph, ModuleIdentifier, ModuleLayer, ModuleType, NeedBuildContext, RuntimeGlobals,
+  RuntimeSpec, SourceType, impl_module_state, module_update_hash, runtime_mode::RuntimeMode,
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHashDigest, RspackHasher};
-use rspack_util::source_map::SourceMapKind;
 
 use super::{
   provide_for_shared_dependency::ProvideForSharedDependency,
+  provide_shared_dependency::push_provider_behavior,
   provide_shared_plugin::ProvideVersion,
   share_runtime_module::{
     CodeGenerationDataShareInit, DataInitInfo, ProvideSharedInfo, ShareInitData,
   },
 };
-use crate::{ConsumeVersion, ShareScope, utils::module_identifier_namespace};
+use crate::{ConsumeVersion, ShareScope, SharedIdentity, utils::module_identifier_namespace};
 
-#[impl_source_map_config]
 #[cacheable]
 #[derive(Debug)]
 pub struct ProvideSharedModule {
-  dependencies_block: DependenciesBlockData,
   identifier: ModuleIdentifier,
   lib_ident: String,
   readable_identifier: String,
@@ -39,10 +37,10 @@ pub struct ProvideSharedModule {
   singleton: Option<bool>,
   required_version: Option<ConsumeVersion>,
   strict_version: Option<bool>,
+  layer: Option<String>,
   tree_shaking_mode: Option<String>,
   factory_meta: FactoryMetaStore,
-  build_info: FreezeLock<BuildInfo>,
-  build_meta: FreezeLock<BuildMeta>,
+  build_result: ModuleBuildResultState,
 }
 
 impl ProvideSharedModule {
@@ -59,17 +57,65 @@ impl ProvideSharedModule {
     tree_shaking_mode: Option<String>,
     runtime_mode: RuntimeMode,
   ) -> Self {
+    Self::new_enhanced(
+      share_scope,
+      name,
+      version,
+      request,
+      eager,
+      singleton,
+      required_version,
+      strict_version,
+      None,
+      tree_shaking_mode,
+      runtime_mode,
+    )
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  pub fn new_enhanced(
+    share_scope: ShareScope,
+    name: String,
+    version: ProvideVersion,
+    request: String,
+    eager: bool,
+    singleton: Option<bool>,
+    required_version: Option<ConsumeVersion>,
+    strict_version: Option<bool>,
+    layer: Option<String>,
+    tree_shaking_mode: Option<String>,
+    runtime_mode: RuntimeMode,
+  ) -> Self {
     let scopes_key = share_scope.key();
     let namespace = module_identifier_namespace(runtime_mode);
-    let identifier = format!(
-      "provide shared module ({}) {}@{} = {}",
-      &scopes_key, &name, &version, &request
+    let readable_identifier = format!(
+      "provide shared module ({scopes_key}){} {name}@{version} = {request}",
+      layer.as_ref().map_or_default(|layer| format!(" ({layer})")),
     );
+    let identity_key = SharedIdentity::new(&share_scope, &name, layer.as_deref()).identifier_key();
+    // Same layout as webpack's ProvideSharedModule: `(scope)`, then ` (layer)`
+    // when layered, then `name@version = request`. External manifest readers
+    // parse it by token position.
+    let mut identifier = format!("{readable_identifier} [identity:{identity_key}] [behavior:");
+    push_provider_behavior(
+      &mut identifier,
+      eager,
+      singleton,
+      required_version.as_ref(),
+      strict_version,
+      tree_shaking_mode.as_deref(),
+    );
+    identifier.push(']');
+    let mut build_result = ModuleBuildResultState::default();
+    build_result.get_mut().build_info_mut().strict = true;
     Self {
-      dependencies_block: Default::default(),
       identifier: ModuleIdentifier::from(identifier.as_ref()),
-      lib_ident: format!("{namespace}/sharing/provide/{scopes_key}/{name}"),
-      readable_identifier: identifier,
+      lib_ident: if layer.is_none() && matches!(&share_scope, ShareScope::Single(_)) {
+        format!("{namespace}/sharing/provide/{scopes_key}/{name}")
+      } else {
+        format!("{namespace}/sharing/provide/{identity_key}")
+      },
+      readable_identifier,
       name,
       share_scope,
       version,
@@ -78,15 +124,10 @@ impl ProvideSharedModule {
       singleton,
       required_version,
       strict_version,
+      layer,
       tree_shaking_mode,
       factory_meta: Default::default(),
-      build_info: BuildInfo {
-        strict: true,
-        ..Default::default()
-      }
-      .into(),
-      build_meta: Default::default(),
-      source_map_kind: SourceMapKind::empty(),
+      build_result,
     }
   }
 
@@ -94,8 +135,16 @@ impl ProvideSharedModule {
     &self.name
   }
 
+  pub(crate) fn shared_identity(&self) -> SharedIdentity {
+    SharedIdentity::new(&self.share_scope, &self.name, self.layer.as_deref())
+  }
+
   pub fn share_scope(&self) -> &ShareScope {
     &self.share_scope
+  }
+
+  pub fn singleton(&self) -> Option<bool> {
+    self.singleton
   }
 
   pub fn version(&self) -> Option<&str> {
@@ -104,30 +153,25 @@ impl ProvideSharedModule {
       ProvideVersion::False => None,
     }
   }
-}
 
-impl Identifiable for ProvideSharedModule {
-  fn identifier(&self) -> Identifier {
-    self.identifier
-  }
-}
-
-impl DependenciesBlock for ProvideSharedModule {
-  fn dependencies_block(&self) -> &DependenciesBlockData {
-    &self.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    &mut self.dependencies_block
+  pub(crate) fn manifest_version(&self) -> &str {
+    match &self.version {
+      ProvideVersion::Version(version) => version,
+      ProvideVersion::False => "0",
+    }
   }
 }
 
 #[cacheable_dyn]
 #[async_trait]
 impl Module for ProvideSharedModule {
-  impl_module_meta_info!();
+  impl_module_state!();
 
-  fn size(&self, _source_type: Option<&SourceType>, _compilation: Option<&Compilation>) -> f64 {
+  fn identifier(&self) -> Identifier {
+    self.identifier
+  }
+
+  fn size(&self, _source_type: Option<&SourceType>) -> f64 {
     42.0
   }
 
@@ -139,16 +183,24 @@ impl Module for ProvideSharedModule {
     &[SourceType::ShareInit]
   }
 
-  fn source(&self) -> Option<&BoxSource> {
-    None
-  }
-
   fn readable_identifier(&self, _context: &Context) -> Cow<'_, str> {
     self.readable_identifier.as_str().into()
   }
 
   fn lib_ident(&self, _options: LibIdentOptions) -> Option<Cow<'_, str>> {
     Some(self.lib_ident.as_str().into())
+  }
+
+  fn get_layer(&self) -> Option<&ModuleLayer> {
+    self.layer.as_ref()
+  }
+
+  fn build_cache_etag(&self, _options: &CompilerOptions) -> Option<Etag> {
+    Some(Etag::new(if self.eager { "1" } else { "0" }))
+  }
+
+  async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {
+    Ok(context.force_build)
   }
 
   async fn build(
@@ -166,10 +218,9 @@ impl Module for ProvideSharedModule {
       blocks.push(Box::new(block));
     }
 
-    Ok(BoxModule::new(self).with_dependencies(
-      dependencies.into_iter().map(Into::into).collect(),
-      blocks.into_iter().map(Into::into).collect(),
-    ))
+    self.build_result.get_mut().dependencies_block =
+      DependenciesBlockData::new(dependencies, blocks);
+    Ok(BoxModule::new(self))
   }
 
   // #[tracing::instrument("ProvideSharedModule::code_generation", skip_all, fields(identifier = ?self.identifier()))]
@@ -213,6 +264,7 @@ impl Module for ProvideSharedModule {
             singleton: self.singleton,
             strict_version: self.strict_version,
             required_version: self.required_version.clone(),
+            layer: self.layer.clone(),
             tree_shaking_mode: self.tree_shaking_mode.clone(),
           }),
         }],

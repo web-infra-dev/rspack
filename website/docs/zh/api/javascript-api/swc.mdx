@@ -44,7 +44,7 @@ console.log(output.code);
 
 你也可以在 loader 或 plugin 中使用这些 API，来帮助你进行代码转换或压缩。
 
-```js title="my-loader.mjs"
+```js filename="my-loader.mjs"
 export default function myLoader(source) {
   const { swc } = this._compiler.rspack.experiments;
   const customCode = `
@@ -67,12 +67,12 @@ export default function myLoader(source) {
 }
 ```
 
-```ts title="my-plugin.mjs"
+```ts filename="my-plugin.mjs"
 class MyPlugin {
   apply(compiler) {
     const { swc } = compiler.rspack.experiments;
 
-    compiler.hooks.emit.tapAsync('MyPlugin', (compilation, callback) => {
+    compiler.hooks.emit.tap('MyPlugin', (compilation) => {
       const customCode = `
         const a = 10;
         const b = 20;
@@ -101,7 +101,7 @@ Rspack 底层使用 SWC 来转换和压缩 JavaScript 代码。上述 API 接受
 
 ```ts
 declare namespace rspack {
-  namespace experimental {
+  namespace experiments {
     declare const swc: {
       transform(
         code: string,

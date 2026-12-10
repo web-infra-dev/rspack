@@ -15,7 +15,7 @@ define.test(() => {
   const setupFilesAfterEnv = [
     '@rspack/test-tools/setup-env',
     '@rspack/test-tools/setup-expect',
-    './expects/stats-string-comparator.js',
+    './expects/stats-string-comparator.mjs',
   ];
 
   const wasmConfig =
@@ -121,9 +121,6 @@ define.test(() => {
         process.argv.includes('-u') || process.argv.includes('--updateSnapshot')
           ? 'true'
           : 'false',
-      RSPACK_DEV: 'false',
-      RSPACK_EXPERIMENTAL: 'true',
-      RSPACK_CONFIG_VALIDATE: 'strict',
       testFilter,
       printLogger: process.env.DEBUG === 'test' ? 'true' : 'false',
       __TEST_PATH__: import.meta.dirname,

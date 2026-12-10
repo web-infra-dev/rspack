@@ -7,8 +7,6 @@ export enum RequestType {
   GetContextDependencies = 'GetContextDependencies',
   GetMissingDependencies = 'GetMissingDependencies',
   ClearDependencies = 'ClearDependencies',
-  BeginDependencyChanges = 'BeginDependencyChanges',
-  MergeDependencyChanges = 'MergeDependencyChanges',
   Resolve = 'Resolve',
   GetResolve = 'GetResolve',
   GetLogger = 'GetLogger',
@@ -19,12 +17,20 @@ export enum RequestType {
   SetCacheable = 'SetCacheable',
   ImportModule = 'ImportModule',
   UpdateLoaderObjects = 'UpdateLoaderObjects',
-  LoaderCacheGet = 'LoaderCacheGet',
-  LoaderCacheStore = 'LoaderCacheStore',
+  UpdateBuildInfo = 'UpdateBuildInfo',
   CompilationGetPath = 'CompilationGetPath',
   CompilationGetPathWithInfo = 'CompilationGetPathWithInfo',
   CompilationGetAssetPath = 'CompilationGetAssetPath',
   CompilationGetAssetPathWithInfo = 'CompilationGetAssetPathWithInfo',
+}
+
+export function setMaxWorkers(
+  _value: number | undefined,
+  _deprecated?: boolean,
+): void {}
+
+export function getMaxWorkers(): number | undefined {
+  return undefined;
 }
 
 export function run(): Promise<never> {

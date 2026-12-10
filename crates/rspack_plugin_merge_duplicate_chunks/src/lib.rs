@@ -153,6 +153,7 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
             &chunk_ukey,
             &other_chunk_ukey,
             &mut artifact.chunk_group_by_ukey,
+            &mut artifact.named_chunks,
             module_graph,
           );
           if artifact.remove_chunk(&other_chunk_ukey).is_some()

@@ -9,6 +9,15 @@ import { Tabs, Tab } from '@theme';
 
 Rspack provides configurations similar to webpack. This chapter will show you how to use the Rspack configuration.
 
+:::tip
+
+If you prefer not to write a Rspack configuration from scratch, you can choose a tool based on your project:
+
+- [Rsbuild](https://rsbuild.rs/) provides defaults for building web applications. See the [Rsbuild configuration guide](https://rsbuild.rs/guide/configuration/rsbuild).
+- [Rslib](https://rslib.rs/) provides defaults for building JavaScript libraries. See the [Rslib configuration guide](https://rslib.rs/guide/basic/configure-rslib).
+
+:::
+
 ## Configuration file
 
 When you run the Rspack CLI, Rspack automatically reads the `rspack.config.*` file in the current working directory.
@@ -18,7 +27,7 @@ A basic Rspack configuration file looks like this:
 <Tabs>
   <Tab label="ESM">
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { defineConfig } from '@rspack/cli';
 
 export default defineConfig({
@@ -31,7 +40,7 @@ export default defineConfig({
   </Tab>
   <Tab label="CJS">
 
-```js title="rspack.config.cjs"
+```js filename="rspack.config.cjs"
 const { defineConfig } = require('@rspack/cli');
 
 module.exports = defineConfig({
@@ -44,7 +53,7 @@ module.exports = defineConfig({
   </Tab>
   <Tab label="TypeScript">
 
-```ts title="rspack.config.ts"
+```ts filename="rspack.config.ts"
 import { defineConfig } from '@rspack/cli';
 
 export default defineConfig({
@@ -102,7 +111,7 @@ For example, Node.js already natively supports TypeScript, you can use the follo
 
 - For Node.js v22.18+ and v24.3+ which support native TypeScript by default, you can run the following command to load the TS config:
 
-```json title="package.json"
+```json filename="package.json"
 {
   "scripts": {
     "build": "rspack build --configLoader=native"
@@ -116,7 +125,7 @@ See [Node.js - Running TypeScript Natively](https://nodejs.org/en/learn/typescri
 
 You can also force Rspack CLI to load TypeScript config files through Jiti:
 
-```json title="package.json"
+```json filename="package.json"
 {
   "scripts": {
     "build": "rspack build --configLoader=jiti"
@@ -131,7 +140,7 @@ Use the `defineConfig` helper to enable auto-completion. For JavaScript configur
 <Tabs>
   <Tab label="TypeScript">
 
-```ts title="rspack.config.ts"
+```ts filename="rspack.config.ts"
 import { defineConfig } from '@rspack/cli';
 
 export default defineConfig({
@@ -144,7 +153,7 @@ export default defineConfig({
   </Tab>
   <Tab label="JavaScript">
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 // @ts-check
 import { defineConfig } from '@rspack/cli';
 
@@ -160,7 +169,7 @@ export default defineConfig({
 
 Alternatively, you can use [JSDoc](https://jsdoc.app/) for type checking.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 // @ts-check
 /** @type {import('@rspack/cli').Configuration} */
 const config = {
@@ -177,7 +186,7 @@ Specify the name of the configuration file using the `--config` option.
 
 For example, if you need to use the `rspack.prod.config.js` file when running build, you can add the following scripts to `package.json`:
 
-```json title="package.json"
+```json filename="package.json"
 {
   "scripts": {
     "dev": "rspack serve",
@@ -196,7 +205,7 @@ $ rspack build -c rspack.prod.config.js
 
 Rspack supports exporting a function in Rspack configuration file, you can dynamically compute the configuration in the function and return it to Rspack.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default function (env, argv) {
   return {
     devtool: env.production ? 'source-map' : 'eval',
@@ -213,7 +222,7 @@ As you can see from the example above, the function takes two input parameters:
 
 In addition to passing the `env` parameter, it is more common to use `process.env.NODE_ENV` to determine the current environment:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default function (env, argv) {
   const isProduction = process.env.NODE_ENV === 'production';
   return {
@@ -230,7 +239,7 @@ Use Rspack's [extends](/config/extends) option or [rspack-merge](https://github.
 
 When using [@rspack/cli](/api/cli), Rspack provides the `extends` option, allowing you to extend configurations from other files or packages.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   extends: './base.rspack.config.mjs',
   output: {
@@ -251,7 +260,7 @@ First install `rspack-merge`:
 
 Then you can use its `merge` function to merge configurations:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { merge } from 'rspack-merge';
 
 const isDev = process.env.NODE_ENV === 'development';
@@ -264,3 +273,39 @@ export default isDev ? merge(base, dev) : base;
 ```
 
 > See [rspack-merge documentation](https://github.com/rstackjs/rspack-merge) for more details.
+
+## rspack-chain
+
+[rspack-chain](https://github.com/rstackjs/rspack-chain) is a library for creating and modifying Rspack configurations through a chainable API. You can assign names to rules, loaders, and plugins, then use those names to access and modify them without searching through configuration arrays.
+
+When a build tool such as Rsbuild generates a configuration, or multiple projects share one, these names provide a consistent convention for extending it. For example, if a build tool names its HTML plugin `html`, users can modify the plugin's options through that name without knowing its position in the `plugins` array.
+
+First install `rspack-chain`:
+
+<PackageManagerTabs command="add rspack-chain -D" />
+
+The following example adds an HTML plugin, then updates its options using the name `html`:
+
+```js filename="rspack.config.mjs"
+import { rspack } from '@rspack/core';
+import { RspackChain } from 'rspack-chain';
+
+const config = new RspackChain();
+
+config.entry('main').add('./src/index.js');
+
+// Add a named plugin to the shared configuration
+config.plugin('html').use(rspack.HtmlRspackPlugin, [{ title: 'My app' }]);
+
+// Customize the existing plugin's options for this project
+config.plugin('html').tap((args) => {
+  args[0].title = 'My project';
+  return args;
+});
+
+export default config.toConfig();
+```
+
+Call `toConfig()` after making all changes to generate the configuration object that Rspack consumes. The names such as `html` are used by `rspack-chain` to locate configuration entries.
+
+> See [rspack-chain documentation](https://github.com/rstackjs/rspack-chain) for more details.

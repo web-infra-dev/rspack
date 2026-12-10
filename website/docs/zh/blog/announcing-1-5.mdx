@@ -63,7 +63,7 @@ export * from './hooks';
 
 为了解决这一问题，Rspack 1.5 引入了实验性的 [lazyBarrel](/guide/advanced/lazy-barrel) 功能，它能够自动识别无副作用的 barrel 文件，对其中的重导出进行延迟构建优化，只在真正需要时才会解析和构建相关模块，从而显著减少不必要的模块解析和构建开销。这一优化对于包含大量 barrel 文件的项目尤其有效，能够带来显著的构建性能提升。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     lazyBarrel: true,
@@ -103,7 +103,7 @@ export default {
 
 你可以通过配置 [experiments.nativeWatcher](/config/experiments#experimentsnativewatcher) 来尝试新版 watcher：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     nativeWatcher: true,
@@ -251,7 +251,7 @@ Rspack 1.5 引入了 [experiments.typeReexportsPresence](/config/module-parser#j
 
 `VirtualModulesPlugin` 与 `webpack-virtual-modules` 保持了一致的 API 设计，以便你可以轻松地迁移：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -267,13 +267,13 @@ export default {
 
 ### 模块联邦运行时提升
 
-此前 Module Federation 的运行时是通过在入口模块打补丁的形式运行起来的。新版的 Module Federation 插件通过将自己的运行时代码和 Rspack 的运行时代码合并，同时将 Module Federation 运行时代码提升到了运行时 chunk 中。这样能在应用启动前就将 Module Federation 的运行时提前准备好了。
+此前，Module Federation 通过修改入口模块来启动自己的运行时。新版插件将这些代码集成到 Rspack 运行时中，并放入对应的运行时 chunk，使 Module Federation 在应用启动前完成准备。
 
 这样改动带来如下收益：
 
 1. 在多入口的场景下产物尺寸减少
 2. 修复了 Module Federation 初始化出错的问题
-3. Module Federation 可以提取到运行时 chunk 中
+3. Module Federation 的运行时代码可以提取到 Rspack 运行时 chunk 中
 4. 提供一套基于 hook 的插件体系
 
 下面是一个演示项目在使用新版 Module Federation 插件所带来的产物体积优化对比。
@@ -350,7 +350,7 @@ export default {
 
 经过充分验证，[experiments.lazyCompilation](/config/lazy-compilation) 配置项已从实验性特性升级为稳定特性，并移动到了 Rspack 配置顶层：
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
 - experiments: {
 -   lazyCompilation: true,
@@ -402,7 +402,7 @@ Rsbuild 1.5 还新增了 [output.module](https://rsbuild.rs/zh/config/output/mod
 
 目前该选项针对 Node.js bundles 提供了 ESM 格式支持，未来我们将继续增加对 web 应用 ESM 格式的支持。
 
-```ts title="rsbuild.config.ts"
+```ts filename="rsbuild.config.ts"
 export default {
   output: {
     target: 'node',

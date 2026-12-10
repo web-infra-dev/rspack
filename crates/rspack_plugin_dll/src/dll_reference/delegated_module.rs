@@ -2,26 +2,25 @@ use std::{borrow::Cow, sync::Arc};
 
 use async_trait::async_trait;
 use rspack_cacheable::{cacheable, cacheable_dyn};
-use rspack_collections::{Identifiable, Identifier};
+use rspack_collections::Identifier;
 use rspack_core::{
-  BoxDependency, BoxModule, BuildContext, BuildInfo, BuildMeta, CodeGenerationResultBuilder,
-  Compilation, Context, DependenciesBlock, DependenciesBlockData, FactoryMetaStore, FreezeLock,
-  LibIdentOptions, Module, ModuleArgument, ModuleCodeGenerationContext, ModuleDependency,
+  BoxDependency, BoxModule, BuildContext, CodeGenerationResultBuilder, Compilation, Context,
+  DependenciesBlock, DependenciesBlockData, FactoryMetaStore, LibIdentOptions, Module,
+  ModuleArgument, ModuleBuildResultState, ModuleCodeGenerationContext, ModuleDependency,
   ModuleGraph, ModuleId, ModuleType, NeedBuildContext, RuntimeSpec, SourceType,
-  StaticExportsDependency, StaticExportsSpec, ValueCacheVersions, impl_module_meta_info,
-  impl_source_map_config, module_update_hash,
+  StaticExportsDependency, StaticExportsSpec, ValueCacheVersions, impl_module_state,
+  module_update_hash,
   rspack_sources::{BoxSource, OriginalSource, RawStringSource},
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
-use rspack_util::{json_stringify, source_map::ModuleSourceMapConfig};
+use rspack_util::json_stringify;
 
 use super::delegated_source_dependency::DelegatedSourceDependency;
 use crate::{DllManifestContentItem, DllManifestContentItemExports};
 
 pub type SourceRequest = String;
 
-#[impl_source_map_config]
 #[cacheable]
 #[derive(Debug, Default)]
 pub struct DelegatedModule {
@@ -31,10 +30,8 @@ pub struct DelegatedModule {
   user_request: String,
   original_request: Option<String>,
   delegate_data: DllManifestContentItem,
-  dependencies_block: DependenciesBlockData,
   factory_meta: FactoryMetaStore,
-  build_info: FreezeLock<BuildInfo>,
-  build_meta: FreezeLock<BuildMeta>,
+  build_result: ModuleBuildResultState,
 }
 
 impl DelegatedModule {
@@ -60,7 +57,16 @@ impl DelegatedModule {
 #[cacheable_dyn]
 #[async_trait]
 impl Module for DelegatedModule {
-  impl_module_meta_info!();
+  impl_module_state!();
+
+  fn identifier(&self) -> Identifier {
+    format!(
+      "delegated {} from {}",
+      self.request.as_ref().map_or_default(|r| r.to_string()),
+      self.source_request
+    )
+    .into()
+  }
 
   fn module_type(&self) -> &ModuleType {
     &ModuleType::JsDynamic
@@ -74,10 +80,6 @@ impl Module for DelegatedModule {
     self.original_request.as_ref().map(|request| request.into())
   }
 
-  fn source(&self) -> Option<&BoxSource> {
-    None
-  }
-
   fn readable_identifier(&self, _context: &Context) -> Cow<'_, str> {
     format!(
       "delegated {} from {}",
@@ -86,7 +88,7 @@ impl Module for DelegatedModule {
     .into()
   }
 
-  fn size(&self, _source_type: Option<&SourceType>, _compilation: Option<&Compilation>) -> f64 {
+  fn size(&self, _source_type: Option<&SourceType>) -> f64 {
     42.0
   }
 
@@ -95,7 +97,7 @@ impl Module for DelegatedModule {
     _build_context: Arc<BuildContext>,
     _compilation: Option<&Compilation>,
   ) -> Result<BoxModule> {
-    let dependencies = vec![
+    let dependencies = [
       BoxDependency::new(DelegatedSourceDependency::new(self.source_request.clone())),
       BoxDependency::new(StaticExportsDependency::new(
         match self.delegate_data.exports.clone() {
@@ -108,11 +110,10 @@ impl Module for DelegatedModule {
         false,
       )),
     ];
-    self.build_meta = self.delegate_data.build_meta.clone().into();
-    Ok(
-      BoxModule::new(self)
-        .with_dependencies(dependencies.into_iter().map(Into::into).collect(), vec![]),
-    )
+    let build_result = self.build_result.get_mut();
+    build_result.dependencies_block = DependenciesBlockData::new(dependencies, []);
+    build_result.build_meta = self.delegate_data.build_meta;
+    Ok(BoxModule::new(self))
   }
 
   async fn code_generation(
@@ -169,7 +170,7 @@ impl Module for DelegatedModule {
       None => runtime_template.throw_missing_module_error_block(&self.source_request),
     };
 
-    let source_map = self.get_source_map_kind();
+    let source_map = self.build_result.get().source_map_kind;
 
     let source: BoxSource = if source_map.source_map() || source_map.simple_source_map() {
       Arc::new(OriginalSource::new(str, self.identifier().to_string()))
@@ -187,8 +188,8 @@ impl Module for DelegatedModule {
     false
   }
 
-  async fn need_build(&self, _context: &NeedBuildContext<'_>) -> Result<bool> {
-    Ok(false)
+  async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {
+    Ok(context.force_build)
   }
 
   async fn get_runtime_hash(
@@ -202,31 +203,6 @@ impl Module for DelegatedModule {
     module_update_hash(self, &mut hasher, compilation, runtime);
 
     Ok(hasher.digest(&compilation.options.output.hash_digest))
-  }
-}
-
-impl Identifiable for DelegatedModule {
-  fn identifier(&self) -> Identifier {
-    format!(
-      "delegated {} from {}",
-      self
-        .request
-        .as_ref()
-        .map(|r| r.to_string())
-        .unwrap_or_default(),
-      self.source_request
-    )
-    .into()
-  }
-}
-
-impl DependenciesBlock for DelegatedModule {
-  fn dependencies_block(&self) -> &DependenciesBlockData {
-    &self.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    &mut self.dependencies_block
   }
 }
 

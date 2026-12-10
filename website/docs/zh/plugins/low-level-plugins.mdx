@@ -1,5 +1,5 @@
 ---
-description: '介绍 Rspack 对外暴露、用于目标预设、运行时模板、子编译器和上层插件的底层插件。'
+description: '介绍 Rspack 对外暴露、用于目标预设、Rspack 运行时模板、子编译器和上层插件的底层插件。'
 ---
 
 import Attribution from '@components/Attribution';
@@ -7,7 +7,7 @@ import { ApiMeta, Stability } from '@components/ApiMeta';
 
 # 底层插件
 
-这些插件是 Rspack 对外暴露的底层构件，主要用于实现目标预设、运行时模板、子编译器和上层插件。
+这些插件是 Rspack 对外暴露的底层构件，主要用于实现目标预设、Rspack 运行时模板、子编译器和上层插件。
 
 :::tip 使用建议
 常规应用构建应优先使用对应的上层配置。直接使用这些插件主要适用于自定义编译器、子编译器和高级集成。
@@ -38,7 +38,7 @@ new rspack.electron.ElectronTargetPlugin(context);
 
 对于常规 Electron 应用，推荐使用对应的 [target](/config/target)：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'electron-main',
   entry: './src/main.js',
@@ -79,7 +79,7 @@ new rspack.node.NodeTargetPlugin();
 
 对于常规 Node.js 应用，推荐使用 `node` target：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'node',
   entry: './src/index.js',
@@ -106,7 +106,7 @@ new rspack.DynamicEntryPlugin(context, entry);
 
 直接调用该 API 时需要传入标准化后的入口描述，因此每个 `import` 的值都是数组：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 const context = process.cwd();
@@ -152,7 +152,7 @@ compiler.rspack.EntryOptionPlugin.applyEntryOption(
 
 ## output
 
-影响模块、chunk 和运行时加载代码生成的插件。
+控制模块、chunk 以及 Rspack 运行时加载代码生成的插件。
 
 ### EnableChunkLoadingPlugin \{#enable-chunk-loading-plugin}
 
@@ -160,13 +160,13 @@ compiler.rspack.EntryOptionPlugin.applyEntryOption(
 new rspack.javascript.EnableChunkLoadingPlugin(type);
 ```
 
-`EnableChunkLoadingPlugin` 会启用指定 chunk loading 类型所需的运行时模块。Rspack 通常会根据 [`output.enabledChunkLoadingTypes`](/config/output#outputenabledchunkloadingtypes) 收集到的类型应用该插件。
+`EnableChunkLoadingPlugin` 会启用指定 chunk loading 类型所需的 [Rspack 运行时模块](/misc/glossary#rspack-runtime-module)。Rspack 通常会根据 [`output.enabledChunkLoadingTypes`](/config/output#outputenabledchunkloadingtypes) 收集到的类型应用该插件。
 
 支持的内置类型包括 `'jsonp'`、`'import-scripts'`、`'require'`、`'async-node'` 和 `'import'`。
 
 当动态入口选择了 Rspack 在配置标准化阶段无法发现的类型时，可以直接应用该插件：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -183,7 +183,7 @@ export default {
 };
 ```
 
-自定义 chunk loading 实现可以在安装相应运行时钩子后调用 `EnableChunkLoadingPlugin.setEnabled(compiler, type)`。该方法只注册类型，并不会实现 chunk loading。
+自定义 chunk loading 实现可以在安装相应 Rspack 运行时钩子后调用 `EnableChunkLoadingPlugin.setEnabled(compiler, type)`。该方法只注册类型，并不会实现 chunk loading。
 
 ### EnableLibraryPlugin \{#enable-library-plugin}
 
@@ -195,11 +195,11 @@ new rspack.library.EnableLibraryPlugin(type);
 
 下面的动态入口选择 `'var'` library 类型。由于 Rspack 无法在配置标准化阶段检查函数入口，因此需要显式启用该类型：
 
-```js title="src/index.js"
+```js filename="src/index.js"
 export const add = (a, b) => a + b;
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -224,19 +224,19 @@ export default {
 new rspack.wasm.EnableWasmLoadingPlugin(type);
 ```
 
-`EnableWasmLoadingPlugin` 会启用指定 WebAssembly 加载类型所需的运行时模块。Rspack 通常会根据 [`output.enabledWasmLoadingTypes`](/config/output#outputenabledwasmloadingtypes) 收集到的类型应用该插件。
+`EnableWasmLoadingPlugin` 会启用指定 WebAssembly 加载类型所需的 Rspack 运行时模块。Rspack 通常会根据 [`output.enabledWasmLoadingTypes`](/config/output#outputenabledwasmloadingtypes) 收集到的类型应用该插件。
 
 支持的类型包括 `'fetch'`、`'async-node'` 和 `'universal'`。
 
-下面的示例将 `output.wasmLoading` 设为 `false` 以关闭自动配置，然后直接应用 `EnableWasmLoadingPlugin` 安装 `'fetch'` 加载运行时：
+下面的示例将 `output.wasmLoading` 设为 `false` 以关闭自动配置，然后直接应用 `EnableWasmLoadingPlugin` 安装 Rspack 运行时中的 `'fetch'` 加载代码：
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import { add } from './add.wasm';
 
 console.log(add(1, 2));
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -264,7 +264,7 @@ new rspack.EvalDevToolModulePlugin(options);
 
 下面的配置直接应用该插件，并使用 `dashboard` 作为 source URL 的 namespace：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -286,17 +286,17 @@ export default {
 new rspack.web.FetchCompileAsyncWasmPlugin();
 ```
 
-`FetchCompileAsyncWasmPlugin` 会添加在浏览器中获取并编译异步 WebAssembly 模块的运行时代码。`EnableWasmLoadingPlugin('fetch')` 会在内部应用这个实现。
+`FetchCompileAsyncWasmPlugin` 会添加在浏览器中获取并编译异步 WebAssembly 模块的 Rspack 运行时代码。`EnableWasmLoadingPlugin('fetch')` 会在内部应用这个实现。
 
 下面的示例关闭 WebAssembly loading 的自动配置，并直接安装 fetch 实现：
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import { add } from './add.wasm';
 
 console.log(add(1, 2));
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -312,7 +312,7 @@ export default {
 };
 ```
 
-常规 web 构建应优先使用 `output.wasmLoading: 'fetch'`，Rspack 会自动启用相同的运行时实现。
+常规 web 构建应优先使用 `output.wasmLoading: 'fetch'`，它会自动启用相同的 Rspack 运行时加载代码。
 
 ### JsonpTemplatePlugin \{#jsonp-template-plugin}
 
@@ -320,24 +320,24 @@ export default {
 new rspack.web.JsonpTemplatePlugin();
 ```
 
-`JsonpTemplatePlugin` 用于配置子编译器的浏览器产物。它会将 [`output.chunkLoading`](/config/output#outputchunkloading) 设置为 `'jsonp'`，应用 [`'array-push'` chunk format](/config/output#outputchunkformat)，并启用 JSONP chunk loading 所需的运行时代码。
+`JsonpTemplatePlugin` 用于配置子编译器的浏览器产物。它会将 [`output.chunkLoading`](/config/output#outputchunkloading) 设置为 `'jsonp'`，应用 [`'array-push'` chunk format](/config/output#outputchunkformat)，并启用 JSONP chunk loading 所需的 Rspack 运行时代码。
 
 下面的浏览器入口会生成一个异步 chunk：
 
-```js title="src/browser-child.js"
+```js filename="src/browser-child.js"
 document.querySelector('button').addEventListener('click', async () => {
   const { message } = await import('./message.js');
   console.log(message);
 });
 ```
 
-```js title="src/message.js"
+```js filename="src/message.js"
 export const message = 'Hello from the child compiler';
 ```
 
 下面的配置会创建一个子编译器，并直接应用 `JsonpTemplatePlugin`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'web',
   entry: {},
@@ -380,7 +380,7 @@ export default {
 new rspack.node.NodeTemplatePlugin(options);
 ```
 
-`NodeTemplatePlugin` 用于配置子编译器的 Node.js 产物。它会应用 [`'commonjs'` chunk format](/config/output#outputchunkformat)，默认将 [`output.chunkLoading`](/config/output#outputchunkloading) 设置为 `'require'`，并启用所需的 chunk loading 运行时代码。
+`NodeTemplatePlugin` 用于配置子编译器的 Node.js 产物。它会应用 [`'commonjs'` chunk format](/config/output#outputchunkformat)，默认将 [`output.chunkLoading`](/config/output#outputchunkloading) 设置为 `'require'`，并启用 chunk loading 所需的 Rspack 运行时代码。
 
 #### asyncChunkLoading
 
@@ -391,7 +391,7 @@ new rspack.node.NodeTemplatePlugin(options);
 
 下面的 Node.js 入口会生成一个异步 chunk：
 
-```js title="src/node-child.js"
+```js filename="src/node-child.js"
 async function main() {
   const { run } = await import('./task.js');
   run();
@@ -400,7 +400,7 @@ async function main() {
 main();
 ```
 
-```js title="src/task.js"
+```js filename="src/task.js"
 export function run() {
   console.log('Task completed');
 }
@@ -408,7 +408,7 @@ export function run() {
 
 下面的配置会创建一个子编译器，并直接应用 `NodeTemplatePlugin`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'node',
   entry: {},
@@ -451,24 +451,24 @@ export default {
 new rspack.webworker.WebWorkerTemplatePlugin();
 ```
 
-`WebWorkerTemplatePlugin` 用于配置子编译器的 Web Worker 产物。它会将 [`output.chunkLoading`](/config/output#outputchunkloading) 设置为 `'import-scripts'`，应用 [`'array-push'` chunk format](/config/output#outputchunkformat)，并启用基于 `importScripts` 的 chunk loading 运行时代码。
+`WebWorkerTemplatePlugin` 用于配置子编译器的 Web Worker 产物。它会将 [`output.chunkLoading`](/config/output#outputchunkloading) 设置为 `'import-scripts'`，应用 [`'array-push'` chunk format](/config/output#outputchunkformat)，并启用 Rspack 运行时中基于 `importScripts` 的 chunk loading 代码。
 
 下面的 Worker 入口会生成一个异步 chunk：
 
-```js title="src/worker-child.js"
+```js filename="src/worker-child.js"
 self.onmessage = async ({ data }) => {
   const { double } = await import('./math.js');
   self.postMessage(double(data));
 };
 ```
 
-```js title="src/math.js"
+```js filename="src/math.js"
 export const double = (value) => value * 2;
 ```
 
 下面的配置会创建一个子编译器，并直接应用 `WebWorkerTemplatePlugin`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'webworker',
   entry: {},
@@ -519,7 +519,7 @@ new rspack.LoaderOptionsPlugin(options);
 
 下面的 loader 会从 context 中读取自定义的 `message` 属性：
 
-```js title="loaders/message-loader.cjs"
+```js filename="loaders/message-loader.cjs"
 module.exports = function () {
   return `export default ${JSON.stringify(this.message)};`;
 };
@@ -527,7 +527,7 @@ module.exports = function () {
 
 插件只在处理 `.message` 文件时提供该属性：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -561,7 +561,7 @@ new rspack.LoaderTargetPlugin(target);
 
 下面的 loader 会将输入替换为它读取到的 target：
 
-```js title="loaders/target-loader.cjs"
+```js filename="loaders/target-loader.cjs"
 module.exports = function () {
   return `console.log(${JSON.stringify(this.target)});`;
 };
@@ -569,7 +569,7 @@ module.exports = function () {
 
 虽然构建的 target 是 `web`，下面的插件会让 loader 读取到 `'node'`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -603,7 +603,7 @@ new rspack.container.ContainerPlugin(options);
 
 下面的配置会生成 `remoteEntry.js`，并将 `src/Button.js` 暴露为 `./Button`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { container } from '@rspack/core';
 
 export default {
@@ -626,11 +626,11 @@ export default {
 new rspack.container.ContainerReferencePlugin(options);
 ```
 
-`ContainerReferencePlugin` 会将远程 container 注册为 external，并添加从远程加载模块所需的运行时代码。它是 `remotes` 配置的底层实现。
+`ContainerReferencePlugin` 会将远程 container 注册为 external，并添加从远程加载模块所需的 Rspack 运行时代码。它是 `remotes` 配置的底层实现。
 
 使用下面的配置后，`import('catalog/Button')` 这样的导入会从远程 container 加载 `./Button`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { container } from '@rspack/core';
 
 export default {
@@ -656,7 +656,7 @@ new rspack.sharing.ConsumeSharedPlugin(options);
 
 下面的示例会从默认 share scope 中消费 singleton `react`，不检查版本，并在需要时回退到本地安装的 package：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { sharing } from '@rspack/core';
 
 export default {
@@ -685,7 +685,7 @@ new rspack.sharing.ProvideSharedPlugin(options);
 
 下面的简写形式会使用 `react` 作为 share key 提供本地安装的 `react` package，并从 package metadata 中推断版本：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { sharing } from '@rspack/core';
 
 export default {
@@ -707,7 +707,7 @@ new rspack.sharing.SharePlugin(options);
 
 下面的示例会将本地 `react` package 作为 fallback 提供，同时从默认 share scope 中消费 singleton 实例：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { sharing } from '@rspack/core';
 
 export default {
@@ -743,13 +743,13 @@ new rspack.sharing.TreeShakingSharedPlugin(options);
 
 直接应用该插件主要适用于部署平台执行二次构建的场景。它必须配合共享插件使用，以便 `TreeShakingSharedPlugin` 收集需要构建的共享模块：
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import { add } from 'lodash-es';
 
 console.log(add(1, 2));
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { sharing } from '@rspack/core';
 
 const shared = {
@@ -791,7 +791,7 @@ new rspack.experiments.RemoveDuplicateModulesPlugin();
 
 下面的两个入口都导入了同一个 `src/shared.js` 模块。关闭 `splitChunks` 后，将由 `RemoveDuplicateModulesPlugin` 提取这个重复模块：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {

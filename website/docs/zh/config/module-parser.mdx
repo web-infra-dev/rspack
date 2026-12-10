@@ -1,5 +1,5 @@
 ---
-description: '按模块类型配置 parser 选项。'
+description: '通过 module.parser 配置 JavaScript、CSS、JSON 和资源模块的解析，控制依赖收集和语法处理。'
 ---
 
 import { ApiMeta, Stability } from '../../../components/ApiMeta';
@@ -24,7 +24,7 @@ import Attribution from '@components/Attribution';
 - `json`: [JSON parser 选项](/config/module-parser#json)
 - `css`, `css/auto`, `css/global`, `css/module`: [CSS parser 选项](/config/module-parser#cssauto)
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -63,7 +63,7 @@ export default {
 
 `asset` 模块的解析器选项。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -82,7 +82,7 @@ export default {
 
 如果当前模块的小于等于 `maxSize`，那么模块将被 Base64 编码，否则模块将会以文件形式被输出。该选项仅能作用于 [Asset modules](/guide/features/asset-module)。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -101,7 +101,7 @@ export default {
 
 `javascript` 模块的解析器选项。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -120,7 +120,7 @@ export default {
 
 为 CommonJS 启用 [Magic comments](/api/runtime-api/module-methods#magic-comments) 支持。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -152,7 +152,7 @@ const y = require(/* webpackIgnore: true */ 'y');
 
 指定动态导入的全局模式，详见 [`rspackMode`](/api/runtime-api/module-methods#rspackmode)。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -173,7 +173,7 @@ export default {
 
 指定动态导入的全局 prefetch，详见 [`rspackPrefetch`](/api/runtime-api/module-methods#rspackprefetch)。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -194,7 +194,7 @@ export default {
 
 指定动态导入的全局 preload，详见 [`rspackPreload`](/api/runtime-api/module-methods#rspackpreload)。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -215,7 +215,7 @@ export default {
 
 指定动态导入的全局 `fetchPriority`，详见 [`rspackFetchPriority`](/api/runtime-api/module-methods#rspackfetchpriority)。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -226,6 +226,14 @@ export default {
   },
 };
 ```
+
+### javascript.dynamicUrl
+
+<PropertyType type="boolean" defaultValueList={[{ defaultValue: 'true' }]} />
+
+为动态 `new URL()` 请求启用上下文依赖，例如 ``new URL(`./assets/${name}.png`, import.meta.url)``。
+
+设为 `false` 时，动态请求将在运行时求值。`new URL('./icon.png', import.meta.url)` 等静态请求仍会被打包。要禁用所有 URL 解析，请将 [`javascript.url`](#javascripturl) 设为 `false`。
 
 ### javascript.url
 
@@ -242,7 +250,7 @@ export default {
 
 当使用 `'new-url-relative'` 时，Rspack 将在编译时计算出相对于公共路径的相对 URL：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -261,9 +269,9 @@ new URL('./icon.svg', import.meta.url);
 new URL('./icon[hash].svg', import.meta.url);
 ```
 
-当使用 `'relative'` 时，Rspack 将生成运行时代码，为 `new URL()` 语法计算出相对的 URL，结果 URL 中不包含根 URL：
+当使用 `'relative'` 时，Rspack 运行时会为 `new URL()` 计算相对 URL，结果中不包含基准 URL：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -292,7 +300,7 @@ export default {
 
 启用完全动态依赖（`import(variable)`）的警告。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -313,7 +321,7 @@ export default {
 
 启用部分动态依赖（`import("./path/to/" + variable)`）的警告。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -334,7 +342,7 @@ export default {
 
 在使用 `require` 函数时，如果无法进行静态分析（`require(variable)`），是否进行警告。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -355,7 +363,7 @@ export default {
 
 设置正则表达式，用于匹配包裹的动态依赖。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -379,7 +387,7 @@ export default {
 - `false`: 所有 `import.meta` 字段都在运行时被计算。
 - `ImportMetaParserOptions`: 对每个已知的 `import.meta` 字段分别配置。设置为 `false` 的字段会被保留并在运行时计算，未设置的字段会保持默认启用行为。未知的 `import.meta` 字段会被保留。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -396,7 +404,7 @@ export default {
 - 兼容 webpack 的字段：`dirname`、`filename`、`main`、`url`、`webpack` 和 `webpackContext`。
 - Rspack 特有字段：`glob`、`resolve`、`rspackBaseUri`、`rspackHash`、`rspackInitSharing`、`rspackNonce`、`rspackPublicPath`、`rspackRsc`、`rspackShareScopes`、`rspackUniqueId` 和 `rspackVersion`。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -429,7 +437,7 @@ export default {
 - `"auto"`：根据模块是否为严格 ESM，如果是严格 ESM 则报错，否则警告。
 - `false`：关闭该功能。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -447,7 +455,7 @@ export default {
 
 当使用了不存在的导出时，是否进行警告或报错。默认会遵循 [module.parser.javascript.exportsPresence](#javascriptexportspresence) 的配置。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -465,7 +473,7 @@ export default {
 
 当使用了存在冲突的重导出时，是否进行警告或报错。默认会遵循 [module.parser.javascript.exportsPresence](#javascriptexportspresence) 的配置。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -518,10 +526,10 @@ WARNING in ./re-exports.ts
 :::
 
 - `'no-tolerant'`：默认行为，不会对重导出类型进行宽容处理，遇到上述情况会报错。
-- `'tolerant'`：会对重导出类型进行宽容处理，同时检查子模块中是否有对应的类型导出，由于需要收集子模块中的类型导出信息，该配置需要和 builtin:swc-loader 的 [`collectTypeScriptInfo.typeExports`](/guide/features/builtin-swc-loader#collecttypescriptinfotypeexports) 配合使用。
+- `'tolerant'`：会对重导出类型进行宽容处理，同时检查子模块中是否有对应的类型导出，由于需要收集子模块中的类型导出信息，该配置需要和 builtin:swc-loader 的 [`collectTypeScriptInfo.typeExports`](/guide/builtin-loaders/swc-loader#collecttypescriptinfotypeexports) 配合使用。
 - `'tolerant-no-check'`：会对重导出类型进行宽容处理，但不会检查子模块中是否有对应的类型导出，此时可能存在误将本该报错的场景宽容掉（通常 IDE 也会有相应提示），由于不需要检查子模块，所以性能也会更好。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -557,7 +565,7 @@ export default {
 
 为 Worker 解析提供自定义的语法，常用于支持 Worklet：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -584,7 +592,7 @@ export default {
 Rspack 会为 `new Worker(new URL(..., import.meta.url))` 输出静态的 `new URL()`
 表达式。对于非 ESM 输出，Rspack 会保留已有的运行时 Worker URL 输出：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     module: true,
@@ -619,7 +627,7 @@ new Worker(new URL('./worker.bundle.js', import.meta.url));
 
 这可能会影响模块的行为（某些行为在严格模式和非严格模式之间有所不同），因此请谨慎配置此选项。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -640,7 +648,7 @@ export default {
 
 控制 CommonJS 相关的解析行为。`true` 会保持 Rspack 对 CommonJS 导出赋值的默认转换；设置 `{ exports: 'skipInEsm' }` 时，当模块以 ESM 方式执行会跳过对应的重写，从而保留原始的运行时副作用；配置为 `false` 则关闭所有 CommonJS 导出处理。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -665,7 +673,7 @@ export default {
 
 当设置为 `true` 时，等价于 `"createRequire from module"`。对于这种默认形式，Rspack 会同时识别来自 `module` 和 `node:module` 的导入。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -677,7 +685,7 @@ export default {
 };
 ```
 
-```js title="index.js"
+```js filename="index.js"
 import { createRequire as r } from 'module';
 
 const require = r(import.meta.url);
@@ -686,7 +694,7 @@ const value = require('./value.cjs');
 
 Rspack 也支持 namespace import 和 default import：
 
-```js title="index.js"
+```js filename="index.js"
 import moduleDefault from 'module';
 import * as moduleNs from 'node:module';
 
@@ -698,7 +706,7 @@ moduleNs.createRequire(import.meta.url)('./value.cjs');
 
 你也可以使用 `"<specifier> from <module>"` 形式的字符串来自定义导入的 specifier 和模块来源：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -718,7 +726,7 @@ export default {
 
 当设置为 `true` 时，Rspack 会解析和转换将 `require` 赋值给变量或作为参数传递的情况（例如：`const req = require; req('./module')`）。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -738,7 +746,7 @@ export default {
 
 当设置为 `true` 时，Rspack 会解析作为表达式使用的 `require`（例如：`const req = require; req('./module')`）并发出警告。当设置为 `false` 时，这种模式会被忽略。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -758,7 +766,7 @@ export default {
 
 当设置为 `false` 时，Rspack 不会解析模块路径不是静态字符串的动态 `require` 调用（例如：`require(variable)`）。如果代码中不使用动态 require，可以提高构建性能。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -778,7 +786,7 @@ export default {
 
 当设置为 `false` 时，Rspack 不会解析 `require.resolve()` 调用。如果代码中不使用 `require.resolve()`，可以提高构建性能。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -798,7 +806,7 @@ export default {
 
 当设置为 `false` 时，Rspack 不会解析模块路径不是静态字符串的动态 `import()` 调用（例如：`import(variable)`）。如果代码中不使用动态导入，可以提高构建性能。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -816,7 +824,7 @@ export default {
 
 控制导入模块以对象调用方法的方式调用导出的函数时，Rspack 是否严格保留 `this` 绑定。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -830,13 +838,13 @@ export default {
 
 这主要影响模块导出的函数中使用 `this` 来表示当前模块的场景，例如：
 
-```js title="index.js"
+```js filename="index.js"
 import * as mod from './mod';
 
 console.log(mod.fn());
 ```
 
-```js title="mod.js"
+```js filename="mod.js"
 export function fn() {
   return this.value;
 }
@@ -854,7 +862,7 @@ export const value = 42;
 :::tip
 如在实际开发时遇到该场景，建议优先避免使用该用法，如无法避免则建议使用 [module rule condition](/config/module-rules#condition) 为指定模块单独配置。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -881,7 +889,7 @@ export default {
 
 当你在 loader 中将 JSX 的模式设置为 "preserve"，希望把 JSX 的转换留给后续工具（例如输出 JSX 的类库或依赖自定义 JSX runtime 的场景）时，可以开启该选项。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -907,7 +915,7 @@ export default {
 
 目前 `import.meta.resolve("./module")` 打包后的行为和 [`require.resolve("./module")`](/api/runtime-api/module-methods#requireresolve) 类似，会将模块打包进最终的 bundle 中，并且返回该模块的模块 ID。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -935,7 +943,7 @@ export default {
 
 虽然这个选项定义在 `module.parser.javascript` 下，但在实际使用时通常更推荐通过 `module.rules[i].parser` 应用它，这样可以更细粒度地为特定模块配置 `pureFunctions`。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     pureFunctions: true,
@@ -970,7 +978,7 @@ export default {
 
 `javascript/auto` 模块的解析器选项，和 [`javascript` 的模块的解析器选项](#javascript)相同。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -986,7 +994,7 @@ export default {
 
 `javascript/dynamic` 模块的解析器选项，和 [`javascript` 的模块的解析器选项](#javascript)相同。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1002,7 +1010,7 @@ export default {
 
 `javascript/esm` 模块的解析器选项，和 [`javascript` 的模块的解析器选项](#javascript)相同。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1018,7 +1026,7 @@ export default {
 
 `json` 模块的解析器选项。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1037,7 +1045,7 @@ export default {
 
 设置 Rspack 对于 `json` 模块导出的分析程度。development 模式下此项默认值为 `1`，可大幅提升构建效率。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1068,7 +1076,7 @@ export default {
 
 Rspack 会先通过 `JSON.stringify` 序列化该函数的返回值，再将序列化后的 JSON 作为模块数据继续解析。普通 JSON 文件通常不需要配置这个选项；它主要用于将某些模块按 `type: 'json'` 处理，但又需要自定义源码到数据的转换逻辑。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1084,7 +1092,7 @@ export default {
 
 当命中的规则设置了 `type: 'json'` 时，也可以通过 `module.rules[].parser` 使用这个选项。例如，将 `.json5` 文件作为 JSON 模块解析：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import JSON5 from 'json5';
 
 export default {
@@ -1106,7 +1114,7 @@ export default {
 
 `css/auto` 模块的解析器选项。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1125,7 +1133,7 @@ export default {
 
 配置 CSS 内容如何导出到 JavaScript。
 
-默认情况下，`exportType` 为 `'link'`，会将 CSS 作为样式表产物输出，并通过内置 CSS loading runtime 加载。
+默认情况下，`exportType` 为 `'link'`，会将 CSS 作为样式表产物输出，并由 Rspack 运行时中内置的 CSS 加载逻辑处理。
 
 - `'link'`：将 CSS 作为样式表产物输出，并保留 CSS Modules 导出。
 - `'text'`：将生成后的 CSS 文本作为默认导出。
@@ -1134,7 +1142,7 @@ export default {
 
 当使用 `exportType: 'text'` 或 `exportType: 'css-style-sheet'` 时，生成后的 CSS 会成为 JavaScript 模块的一部分，并且该模块不会额外输出独立 CSS 资源。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1155,7 +1163,7 @@ export default {
 
 当使用 `namedExports: true` 时，你可以使用命名空间导出或命名导出：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1176,7 +1184,7 @@ import { class1, class2 } from './index.module.css';
 
 当使用 `namedExports: false` 时，除了命名空间导出和命名导出之外，还可以用默认导出：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1204,44 +1212,29 @@ import classes, { class1, class2 } from './index.module.css';
 - **类型：** `boolean`
 - **默认值：** `true`
 
-开启或者关闭对 CSS 中的 `url` 的处理。
+控制 Rspack 是否解析 CSS 声明中的资源引用。例如，`url()` 可以引用背景图片，也可以在 `@font-face` 规则中引用字体文件。这个选项也适用于 `image-set()` 中以字符串形式指定的图片路径。
 
-当开启该选项 `url: true`, Rspack 将 `url` 函数中的路径解析成资源路径。
-当关闭该选项 `url: false`, Rspack 忽略 `url` 函数，保持内容不变。
+```css
+.logo {
+  background-image: url('./logo.svg');
+}
 
-```js title="rspack.config.mjs"
-export default {
-  module: {
-    parser: {
-      css: {
-        url: true,
-      },
-    },
-  },
-};
+.banner {
+  background-image: image-set('./banner.png' 1x, './banner@2x.png' 2x);
+}
 ```
 
-### ["css/auto"].resolveImport
+- 设置 `url: true`（默认值）时，Rspack 会相对于样式表解析 `./logo.svg` 等路径。根据[资源模块类型](/guide/features/asset-module)，生成的 CSS 会引用输出文件的 URL，或以 data URL 的形式内联资源。
+- 设置 `url: false` 时，生成的 CSS 会保留 `./logo.svg` 等原始路径，Rspack 不会因这些引用而打包相应的资源。
 
-<ApiMeta addedVersion="1.7.2" />
+要在 `css/auto` 模块中保留原始路径，可以将 `url` 设置为 `false`：
 
-- **类型：** `boolean | ((context: { url: string, media: string | undefined, resourcePath: string, supports: string | undefined, layer: string | undefined }) => boolean)`
-- **默认值：** `true`
-
-配置是否处理 `@import`。
-
-- `true`: 启用所有 `@import` 规则的处理（默认）。
-- `false`: 禁用所有 `@import` 规则的处理。
-- `function`: 仅处理满足条件的 `@import` 规则。
-
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
       'css/auto': {
-        resolveImport: ({ url }) => {
-          return url.includes('style.css');
-        },
+        url: false,
       },
     },
   },
@@ -1253,21 +1246,80 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `true`
 
-配置是否处理 CSS `@import` 规则。
+控制 Rspack 是否处理 CSS 中的 `@import` 规则。设置 `import: false` 时，Rspack 会在生成的 CSS 中保留这些规则，跳过对所引用样式表的解析。
 
-- `true`: 解析并处理 `@import` 规则（默认）。
-- `false`: 在生成的 CSS 中保留 `@import` 规则，不进行解析。
-
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
       'css/auto': {
-        import: true,
+        import: false,
       },
     },
   },
 };
+```
+
+如果只想打包部分样式表，可以保持 `import` 开启，并通过 [`resolveImport`](#cssautoresolveimport) 选择要处理的引用。
+
+### ["css/auto"].resolveImport
+
+<ApiMeta addedVersion="1.7.2" />
+
+- **类型：**
+
+```ts
+type CssParserResolveImport =
+  | boolean
+  | ((context: {
+      // 当前 @import 引用的地址，例如 "./theme.css"。
+      url: string;
+      // 写有这条 @import 规则的样式表的文件路径。
+      resourcePath: string;
+      // 限制这次导入生效范围的媒体查询，例如 "print"。
+      media: string | undefined;
+      // supports(...) 中的条件，例如 "display: grid"。
+      supports: string | undefined;
+      // @import 指定的 CSS 层叠层名称。layer(theme) 对应 "theme"，
+      // layer（匿名层）对应 ""，省略 layer 时为 undefined。
+      layer: string | undefined;
+    }) => boolean);
+```
+
+- **默认值：** `true`
+
+当 [`import`](#cssautoimport) 开启时，`resolveImport` 决定 Rspack 在构建时解析哪些样式表引用。
+
+- `true`（默认）：解析所有引用。
+- `false`：在生成的 CSS 中保留所有 `@import` 规则。
+- 函数：Rspack 处理每条 `@import` 时都会调用此函数。返回 `true` 时，Rspack 会解析引用并打包对应的本地样式表。返回 `false` 时，生成的 CSS 会保留这条 `@import`，由浏览器加载引用的样式表。
+
+例如，设置 `import: false` 时，下面两条规则都会保留在生成的 CSS 中：
+
+```css filename="index.css"
+@import './layers.css';
+@import './theme.css';
+```
+
+如果只想打包 `layers.css`，可以保持 `import` 开启，并按引用地址筛选：
+
+```js filename="rspack.config.mjs"
+export default {
+  module: {
+    parser: {
+      'css/auto': {
+        resolveImport: ({ url }) => url === './layers.css',
+      },
+    },
+  },
+};
+```
+
+假设 `layers.css` 的内容是 `@layer reset, theme;`，生成的 CSS 会包含这条声明，并保留对 `theme.css` 的引用，交给浏览器加载：
+
+```css
+@layer reset, theme;
+@import './theme.css';
 ```
 
 ### ["css/auto"].animation
@@ -1275,14 +1327,31 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `true`
 
-启用或禁用对本地 `@keyframes` 标识符及其 `animation` 或 `animation-name` 使用处的重命名。
+`animation` 控制 Rspack 是否重命名 CSS Module 中通过 `@keyframes` 定义的动画。
 
-```js title="rspack.config.mjs"
+默认情况下，Rspack 会同时更新 `@keyframes` 中的动画名，以及同一模块中 `animation` 或 `animation-name` 属性里用到的名字。以项目 `app` 为例，开发模式下两处 `fade` 都会加上相同的前缀。
+
+```diff filename="motion.module.css"
+-@keyframes fade {
++@keyframes app-motion_module_css-fade {
+   from { opacity: 0; }
+   to { opacity: 1; }
+ }
+
+ dialog {
+-  animation: fade 200ms;
++  animation: app-motion_module_css-fade 200ms;
+ }
+```
+
+如果样式表中只写了 `animation: fade 200ms`，没有定义 `@keyframes fade`，这里的 `fade` 会保留原名。要在多个样式表中共用 `fade`，可以将 `animation` 设为 `false`，保留动画的原名。
+
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
       'css/auto': {
-        animation: true,
+        animation: false,
       },
     },
   },
@@ -1294,14 +1363,31 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `true`
 
-启用或禁用对自定义标识符的重命名，例如本地 `@counter-style` 和 `@font-palette-values` 名称。
+`customIdents` 控制 Rspack 是否重命名 CSS Module 中的局部自定义标识符（[`<custom-ident>`](https://www.w3.org/TR/css-values-4/#custom-idents)），例如计数器样式名和视图过渡名称。
 
-```js title="rspack.config.mjs"
+下面的 `thumbs` 是一个计数器样式名。项目 `app` 在开发模式下构建时，Rspack 会给 `@counter-style` 和 `list-style-type` 中的 `thumbs` 加上相同的前缀。
+
+```diff filename="list.module.css"
+-@counter-style thumbs {
++@counter-style app-list_module_css-thumbs {
+   system: cyclic;
+   symbols: "👍";
+ }
+
+ ul {
+-  list-style-type: thumbs;
++  list-style-type: app-list_module_css-thumbs;
+ }
+```
+
+Rspack 也会更新 `list-style` 简写中的引用。如果需要在其他样式表中使用 `list-style-type: thumbs`，可以将 `customIdents` 设为 `false`，保留计数器样式的原名。
+
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
       'css/auto': {
-        customIdents: true,
+        customIdents: false,
       },
     },
   },
@@ -1313,33 +1399,57 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `true`
 
-启用或禁用对本地 CSS container 名称及其使用处的重命名，例如 `container-name`、`container` 和 `@container`。
+`container` 控制 Rspack 是否重命名 CSS Module 中通过 `container` 或 `container-name` 声明的局部容器名。
 
-```js title="rspack.config.mjs"
-export default {
-  module: {
-    parser: {
-      'css/auto': {
-        container: true,
-      },
-    },
-  },
-};
+默认开启时，Rspack 会同时改写容器声明和同一模块中匹配该容器的 `@container` 查询。例如，项目 `app` 在开发模式下编译时，两处 `panel` 都会加上相同的前缀。
+
+```diff filename="layout.module.css"
+ section {
+-  container: panel / inline-size;
++  container: app-layout_module_css-panel / inline-size;
+ }
+
+-@container panel (min-width: 400px) {
++@container app-layout_module_css-panel (min-width: 400px) {
+   h2 {
+     color: red;
+   }
+ }
 ```
+
+如果子组件在另一个 CSS Module 中使用 `@container panel`，这个查询会保留原名，匹配不到父组件的容器。将 `container` 设为 `false`，父子组件就能共用 `panel` 这个名字。
 
 ### ["css/auto"].dashedIdents
 
 - **类型：** `boolean`
 - **默认值：** `true`
 
-启用或禁用对 dashed identifiers 的重命名，例如 CSS 自定义属性和 `@property` 声明。
+`dashedIdents` 控制 Rspack 是否重命名 CSS Module 中声明的自定义属性和字体调色板。两者的名称都必须以 `--` 开头（[`<dashed-ident>`](https://www.w3.org/TR/css-values-4/#dashed-idents)）。
 
-```js title="rspack.config.mjs"
+下面的模块声明了自定义属性 `--accent`，并用 `var(--accent)` 读取它。项目 `app` 在开发模式下构建时，两处 `--accent` 都会加上相同的前缀。
+
+```diff filename="button.module.css"
+ button {
+-  --accent: red;
+-  color: var(--accent);
++  --app-button_module_css-accent: red;
++  color: var(--app-button_module_css-accent);
+   background: var(--surface);
+ }
+```
+
+模块只读取了 `--surface`，所以这个名称会保留原样。如果还在同一模块中用 `@property` 注册了 `--accent`，Rspack 也会更新这条规则中的属性名。
+
+如果用 `@font-palette-values --brand` 定义了调色板，Rspack 会在生成的名称中保留 `--` 前缀，并更新 `font-palette` 中对它的引用，包括 `palette-mix()` 中的引用。
+
+如果需要在 JavaScript 中设置 `--accent`，或在其他样式表中使用 `font-palette: --brand`，可以将 `dashedIdents` 设为 `false`，保留这些名称。
+
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
       'css/auto': {
-        dashedIdents: true,
+        dashedIdents: false,
       },
     },
   },
@@ -1351,14 +1461,30 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `true`
 
-启用或禁用对本地 CSS function 名称及其使用处的重命名，例如 `@function --fn` 和 `--fn()`。
+`function` 控制 Rspack 是否重命名 CSS Module 中通过 `@function` 定义的 CSS 函数。
 
-```js title="rspack.config.mjs"
+下面的 `@function --spacing()` 定义了一个返回 `1rem` 的函数，按钮通过 `padding: --spacing()` 将这个值用作内边距。以项目 `app` 为例，开发模式下函数定义和调用处的名称会一起更新。
+
+```diff filename="space.module.css"
+-@function --spacing() {
++@function --app-space_module_css-spacing() {
+   result: 1rem;
+ }
+
+ button {
+-  padding: --spacing();
++  padding: --app-space_module_css-spacing();
+ }
+```
+
+如果另一个样式表只调用了 `--spacing()`，调用处会保留原名。将 `function` 设为 `false`，其他样式表就能按原名调用这个函数。
+
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
       'css/auto': {
-        function: true,
+        function: false,
       },
     },
   },
@@ -1370,14 +1496,33 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `true`
 
-启用或禁用对本地 CSS grid 线名和区域名及其使用处的重命名，例如 `grid-template-areas`、`grid-area` 和 `grid-row`。
+`grid` 控制 Rspack 是否重命名 CSS Module 中通过 `grid-template-areas` 定义的网格区域。
 
-```js title="rspack.config.mjs"
+下面的 `grid-template-areas` 定义了 `sidebar` 区域，`grid-area` 将 `<aside>` 元素放在这个区域。以项目 `app` 为例，开发模式下两处 `sidebar` 都会被重命名。
+
+```diff filename="layout.module.css"
+ section {
+   display: grid;
+-  grid-template-areas: "sidebar main";
++  grid-template-areas: "app-layout_module_css-sidebar app-layout_module_css-main";
+ }
+
+ aside {
+-  grid-area: sidebar;
++  grid-area: app-layout_module_css-sidebar;
+ }
+```
+
+在 CSS Grid 中，可以用 `sidebar-end` 指定 `sidebar` 区域的结束位置。Rspack 重命名区域时，对 `sidebar-end` 的引用也会变为 `app-layout_module_css-sidebar-end`。
+
+如果子组件在另一个 CSS Module 中写 `grid-area: sidebar`，这里的 `sidebar` 会保留原名，匹配不到父组件定义的区域。将 `grid` 设为 `false`，父子组件就可以共用 `sidebar`。
+
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
       'css/auto': {
-        grid: true,
+        grid: false,
       },
     },
   },
@@ -1389,11 +1534,9 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `false`
 
-为 CSS Modules 启用严格 pure 模式。启用后，CSS Module 中的每个选择器都必须至少包含一个本地 class 或 id 选择器。
+启用 `pure` 后，CSS Module 中的每个选择器都必须包含至少一个局部类名或局部 ID。这有助于在构建时发现组件样式中误写的全局选择器。
 
-对于 `css/auto`，该检查只会应用到被识别为 CSS Modules 的文件。
-
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1405,11 +1548,33 @@ export default {
 };
 ```
 
+例如，在 `article.module.css` 中，单独写 `h1` 会触发 `Selector is not pure` 错误。单独使用 `:global(.title)` 也会触发同样的错误，因为这里的 `.title` 是全局类名。
+
+```diff filename="article.module.css"
+  /* 如果只想为文章内的标题设置样式，可以写成 .article h1。 */
+- h1 {
++ .article h1 {
+    color: navy;
+  }
+```
+
+要跳过某条 CSS 规则的 `pure` 检查，请在该规则前添加 `/* cssmodules-pure-ignore */`。这条注释对整条规则生效，包括其中用逗号分隔的所有选择器。
+
+```css filename="article.module.css"
+/* cssmodules-pure-ignore */
+h1,
+h2 {
+  color: navy;
+}
+```
+
+要跳过整个文件的 `pure` 检查，请在文件顶部添加 `/* cssmodules-pure-no-check */`。
+
 ### css
 
 `css` 模块的解析器选项。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1425,7 +1590,7 @@ export default {
 
 和 [`module.parser["css/auto"].exportType`](#cssautoexporttype) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1441,7 +1606,7 @@ export default {
 
 和 [`module.parser["css/auto"].namedExports`](#cssautonamedexports) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1457,7 +1622,7 @@ export default {
 
 和 [`module.parser["css/auto"].url`](#cssautourl) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1473,7 +1638,7 @@ export default {
 
 参考 [`module.parser["css/auto"].resolveImport`](#cssautoresolveimport)。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1491,7 +1656,7 @@ export default {
 
 和 [`module.parser["css/auto"].import`](#cssautoimport) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1507,7 +1672,7 @@ export default {
 
 `css/global` 模块的解析器选项。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1523,7 +1688,7 @@ export default {
 
 和 [`module.parser["css/auto"].exportType`](#cssautoexporttype) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1539,7 +1704,7 @@ export default {
 
 和 [`module.parser["css/auto"].namedExports`](#cssautonamedexports) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1555,7 +1720,7 @@ export default {
 
 和 [`module.parser["css/auto"].url`](#cssautourl) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1571,7 +1736,7 @@ export default {
 
 参考 [`module.parser["css/auto"].resolveImport`](#cssautoresolveimport)。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1589,7 +1754,7 @@ export default {
 
 和 [`module.parser["css/auto"].import`](#cssautoimport) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1605,7 +1770,7 @@ export default {
 
 和 [`module.parser["css/auto"].animation`](#cssautoanimation) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1621,7 +1786,7 @@ export default {
 
 和 [`module.parser["css/auto"].container`](#cssautocontainer) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1637,7 +1802,7 @@ export default {
 
 和 [`module.parser["css/auto"].customIdents`](#cssautocustomidents) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1653,7 +1818,7 @@ export default {
 
 和 [`module.parser["css/auto"].dashedIdents`](#cssautodashedidents) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1669,7 +1834,7 @@ export default {
 
 和 [`module.parser["css/auto"].function`](#cssautofunction) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1685,7 +1850,7 @@ export default {
 
 和 [`module.parser["css/auto"].grid`](#cssautogrid) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1701,7 +1866,7 @@ export default {
 
 `css/module` 模块的解析器选项。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1717,7 +1882,7 @@ export default {
 
 和 [`module.parser["css/auto"].exportType`](#cssautoexporttype) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1733,7 +1898,7 @@ export default {
 
 和 [`module.parser["css/auto"].namedExports`](#cssautonamedexports) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1749,7 +1914,7 @@ export default {
 
 和 [`module.parser["css/auto"].url`](#cssautourl) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1765,7 +1930,7 @@ export default {
 
 参考 [`module.parser["css/auto"].resolveImport`](#cssautoresolveimport)。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1783,7 +1948,7 @@ export default {
 
 和 [`module.parser["css/auto"].import`](#cssautoimport) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1799,7 +1964,7 @@ export default {
 
 和 [`module.parser["css/auto"].animation`](#cssautoanimation) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1815,7 +1980,7 @@ export default {
 
 和 [`module.parser["css/auto"].container`](#cssautocontainer) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1831,7 +1996,7 @@ export default {
 
 和 [`module.parser["css/auto"].customIdents`](#cssautocustomidents) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1847,7 +2012,7 @@ export default {
 
 和 [`module.parser["css/auto"].dashedIdents`](#cssautodashedidents) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1863,7 +2028,7 @@ export default {
 
 和 [`module.parser["css/auto"].function`](#cssautofunction) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1879,7 +2044,7 @@ export default {
 
 和 [`module.parser["css/auto"].grid`](#cssautogrid) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1895,7 +2060,7 @@ export default {
 
 和 [`module.parser["css/auto"].pure`](#cssautopure) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {

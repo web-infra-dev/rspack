@@ -1,12 +1,9 @@
-#![allow(unused)]
 use std::ops::Deref;
 
-use dashmap::DashSet as HashSet;
-use rspack_paths::{InternedPath, InternedPathDashMap, InternedPathDashSet};
-use rspack_util::fx_hash::FxDashMap as HashMap;
+use rspack_paths::{InternedPath, InternedPathDashMap, InternedPathDashSet, InternedPathSet};
 
 use super::{Analyzer, WatchPattern};
-use crate::paths::PathAccessor;
+use crate::subscriptions::SubscriptionView;
 
 #[derive(Default)]
 /// The `WatcherRootAnalyzer` is an implementation of the `Analyzer` trait that
@@ -17,7 +14,7 @@ pub struct WatcherRootAnalyzer {
 }
 
 impl Analyzer for WatcherRootAnalyzer {
-  fn analyze<'a>(&self, path_accessor: PathAccessor<'a>) -> Vec<WatchPattern> {
+  fn analyze<'a>(&self, path_accessor: SubscriptionView<'a>) -> Vec<WatchPattern> {
     let (_, added_files, removed_files) = path_accessor.files();
     let (_, added_directories, removed_directories) = path_accessor.directories();
     let (_, added_missing, removed_missing) = path_accessor.missing();
@@ -95,7 +92,7 @@ impl PathTree {
     if let Some(child) = node
       .only_child()
       // Check if the child exists in the tree
-      .and_then(|child| if child.is_dir() { Some(child) } else { None })
+      .filter(|child| child.is_dir())
     {
       self.find_common_root_recursive(child)
     } else {
@@ -127,7 +124,7 @@ impl PathTree {
     // its own set (a no-op), leaving a stale child reference on the parent that
     // could later surface as a tree node that no longer exists.
     if let Some(parent) = path.parent().map(InternedPath::from)
-      && let Some(parent_node) = self.inner.get(&parent)
+      && let Some(mut parent_node) = self.inner.get_mut(&parent)
     {
       parent_node.children.remove(path);
     }
@@ -158,11 +155,11 @@ impl PathTree {
   fn add_path_recursive(&self, path: &InternedPath) {
     let tree = &self.inner;
     if let Some(parent) = path.parent() {
-      if let Some(node) = tree.get_mut(&InternedPath::from(parent)) {
+      if let Some(mut node) = tree.get_mut(&InternedPath::from(parent)) {
         node.add_child(path.clone());
         return;
       }
-      let parent_node = TreeNode::default();
+      let mut parent_node = TreeNode::default();
       parent_node.add_child(path.clone());
       tree.insert(InternedPath::from(parent), parent_node);
       self.add_path_recursive(&InternedPath::from(parent))
@@ -172,17 +169,17 @@ impl PathTree {
 
 #[derive(Debug, Default)]
 struct TreeNode {
-  children: InternedPathDashSet,
+  children: InternedPathSet,
 }
 
 impl TreeNode {
-  fn add_child(&self, child: InternedPath) {
+  fn add_child(&mut self, child: InternedPath) {
     self.children.insert(child);
   }
 
   fn only_child(&self) -> Option<InternedPath> {
     if self.children.len() == 1 {
-      self.children.iter().next().map(|c| c.key().clone())
+      self.children.iter().next().cloned()
     } else {
       None
     }
@@ -191,26 +188,33 @@ impl TreeNode {
 
 #[cfg(test)]
 mod tests {
-  use rspack_paths::InternedPath;
+  use std::time::SystemTime;
+
+  use rspack_paths::{AssertUtf8, InternedPath};
 
   use super::*;
-  use crate::paths::PathManager;
+  use crate::subscriptions::SubscriptionState;
 
   #[tokio::test]
   async fn test_find_watch_root() {
-    let current_dir = std::env::current_dir().expect("Failed to get current directory");
+    let current_dir = std::env::current_dir()
+      .expect("Failed to get current directory")
+      .assert_utf8();
     let file_0 = InternedPath::from(current_dir.join("Cargo.toml"));
     let file_1 = InternedPath::from(current_dir.join("src/lib.rs"));
     let dir_0 = InternedPath::from(current_dir.clone());
     let dir_1 = InternedPath::from(current_dir.join("src"));
-    let path_manager = PathManager::default();
-    let files = (vec![file_0, file_1].into_iter(), vec![].into_iter());
-    let dirs = (vec![dir_0, dir_1].into_iter(), vec![].into_iter());
-    let missing = (vec![].into_iter(), vec![].into_iter());
-    path_manager.update(files, dirs, missing).await.unwrap();
+    let state = SubscriptionState::default();
+    let files = (vec![file_0, file_1], vec![]);
+    let dirs = (vec![dir_0, dir_1], vec![]);
+    let missing = (vec![], vec![]);
+    state
+      .update_with_start_time(files, dirs, missing, SystemTime::now())
+      .await
+      .unwrap();
 
     let analyzer = WatcherRootAnalyzer::default();
-    let watch_patterns = analyzer.analyze(path_manager.access());
+    let watch_patterns = analyzer.analyze(state.view());
 
     assert_eq!(watch_patterns.len(), 1);
     assert_eq!(watch_patterns[0].path, InternedPath::from(current_dir));
@@ -219,25 +223,29 @@ mod tests {
 
   #[tokio::test]
   async fn test_find_with_missing() {
-    let current_dir = std::env::current_dir().expect("Failed to get current directory");
+    let current_dir = std::env::current_dir()
+      .expect("Failed to get current directory")
+      .assert_utf8();
 
-    let path_manager = PathManager::default();
-    let files = (vec![].into_iter(), vec![].into_iter());
-    let dirs = (vec![].into_iter(), vec![].into_iter());
+    let state = SubscriptionState::default();
+    let files = (vec![], vec![]);
+    let dirs = (vec![], vec![]);
     let missing = (
       vec![
         current_dir.join("_missing").join("a").into(),
         current_dir.join("_missing").join("b").into(),
         current_dir.join("_missing").join("c.js").into(),
-      ]
-      .into_iter(),
-      vec![].into_iter(),
+      ],
+      vec![],
     );
 
-    path_manager.update(files, dirs, missing).await.unwrap();
+    state
+      .update_with_start_time(files, dirs, missing, SystemTime::now())
+      .await
+      .unwrap();
 
     let analyzer = WatcherRootAnalyzer::default();
-    let watch_patterns = analyzer.analyze(path_manager.access());
+    let watch_patterns = analyzer.analyze(state.view());
 
     assert_eq!(watch_patterns.len(), 1);
     assert_eq!(watch_patterns[0].path, InternedPath::from(current_dir));
@@ -245,7 +253,9 @@ mod tests {
 
   #[test]
   fn test_remove_path_detaches_from_parent() {
-    let base = std::env::current_dir().expect("Failed to get current directory");
+    let base = std::env::current_dir()
+      .expect("Failed to get current directory")
+      .assert_utf8();
     let dir = InternedPath::from(base.join("a"));
     let leaf = InternedPath::from(base.join("a").join("b.js"));
 
@@ -282,40 +292,41 @@ mod tests {
     // union-difference must cancel it, so the shared tree neither re-adds nor
     // deletes it — keeping the tree connected so `find_common_root` cannot land
     // on a non-existent orphan root and panic.
-    let base = std::env::current_dir().expect("cwd");
+    let base = std::env::current_dir().expect("cwd").assert_utf8();
     let sm = InternedPath::from(base.join("__mig__").join("some-module"));
     let sub = |s: &str| InternedPath::from(base.join("__mig__").join("some-module").join(s));
 
-    let pm = PathManager::default();
+    let state = SubscriptionState::default();
     let analyzer = WatcherRootAnalyzer::default();
 
     // STEP0: some-module is an unresolved missing dependency.
-    pm.update(
-      (std::iter::empty(), std::iter::empty()),
-      (std::iter::empty(), std::iter::empty()),
-      (std::iter::once(sm.clone()), std::iter::empty()),
-    )
-    .await
-    .unwrap();
-    analyzer.analyze(pm.access());
-    pm.reset();
+    state
+      .update_with_start_time(
+        (vec![], vec![]),
+        (vec![], vec![]),
+        (vec![sm.clone()], vec![]),
+        SystemTime::now(),
+      )
+      .await
+      .unwrap();
+    analyzer.analyze(state.view());
+    state.reset();
 
     // STEP1: recover. some-module migrates into `directories`; directory
     // resolution adds some-module/{index.js (file), package.json, index
     // (missing)}; some-module leaves `missing`.
-    pm.update(
-      (std::iter::once(sub("index.js")), std::iter::empty()),
-      (std::iter::once(sm.clone()), std::iter::empty()),
-      (
-        vec![sub("package.json"), sub("index")].into_iter(),
-        std::iter::once(sm.clone()),
-      ),
-    )
-    .await
-    .unwrap();
+    state
+      .update_with_start_time(
+        (vec![sub("index.js")], vec![]),
+        (vec![sm.clone()], vec![]),
+        (vec![sub("package.json"), sub("index")], vec![sm.clone()]),
+        SystemTime::now(),
+      )
+      .await
+      .unwrap();
 
     // Must not panic, and must keep the migrated `some-module` node.
-    let patterns = analyzer.analyze(pm.access());
+    let patterns = analyzer.analyze(state.view());
     assert_eq!(patterns.len(), 1);
     assert!(
       analyzer.path_tree.inner.contains_key(&sm),

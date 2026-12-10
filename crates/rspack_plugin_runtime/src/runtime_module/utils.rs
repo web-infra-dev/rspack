@@ -1,12 +1,11 @@
 use std::fmt::Write as _;
 
 use rspack_core::{
-  Chunk, ChunkLoading, ChunkLoadingType, ChunkUkey, Compilation, PathData, RuntimeCodeTemplate,
-  SourceType,
+  Chunk, ChunkLoading, ChunkLoadingType, ChunkUkey, Compilation, ConcatenationPart, PathData,
+  RuntimeCodeTemplate, RuntimeVariable, SourceType,
   chunk_graph_chunk::{ChunkId, ChunkIdSet},
   get_js_chunk_filename_template, get_undo_path,
 };
-use rspack_error::Result;
 use rspack_util::{
   fx_hash::{FxIndexMap, FxIndexSet},
   test::is_hot_test,
@@ -162,22 +161,11 @@ pub fn is_enabled_for_chunk(
   chunk_loading == expected
 }
 
-pub fn unquoted_stringify(chunk_id: Option<&ChunkId>, str: &str) -> String {
-  if let Some(chunk_id) = chunk_id
-    && str.len() >= 5
-    && str == chunk_id.as_str()
-  {
-    return "\" + chunkId + \"".to_string();
-  }
-  let result = rspack_util::json_stringify_str(str);
-  result[1..result.len() - 1].to_string()
-}
-
 pub fn stringify_dynamic_chunk_map<F>(
   f: F,
   chunks: &FxIndexSet<ChunkUkey>,
   chunk_map: &FxIndexMap<ChunkUkey, &Chunk>,
-) -> String
+) -> ConcatenationPart<'static>
 where
   F: Fn(&Chunk) -> Option<String>,
 {
@@ -192,25 +180,28 @@ where
       if value.as_str() == chunk_id.as_str() {
         use_id = true;
       } else {
-        entries.push((chunk_id, rspack_util::json_stringify_str(&value)));
+        entries.push((chunk_id, value));
       }
     }
   }
 
-  let content = match entries.as_mut_slice() {
+  let expression = match entries.as_mut_slice() {
     [] => "chunkId".to_string(),
     [(chunk_id, value)] => {
       if use_id {
         format!(
           "(chunkId === {} ? {} : chunkId)",
           rspack_util::json_stringify(*chunk_id),
-          value
+          rspack_util::json_stringify_str(value)
         )
       } else {
-        value.clone()
+        return ConcatenationPart::Literal(std::mem::take(value).into());
       }
     }
     entries => {
+      for (_, value) in entries.iter_mut() {
+        *value = rspack_util::json_stringify_str(value);
+      }
       let map = stringify_map(entries);
       if use_id {
         format!("({map}[chunkId] || chunkId)")
@@ -219,7 +210,7 @@ where
       }
     }
   };
-  format!("\" + {content} + \"")
+  ConcatenationPart::Expression(expression.into())
 }
 
 pub fn stringify_static_chunk_map(filename: &str, chunk_ids: &[&ChunkId]) -> String {
@@ -272,20 +263,24 @@ fn stringify_map<T: std::fmt::Display>(entries: &mut [(&ChunkId, T)]) -> String 
   result
 }
 
-pub fn generate_javascript_hmr_runtime(
-  key: &str,
+pub(super) fn javascript_hmr_runtime_data(
   method: &str,
   runtime_template: &RuntimeCodeTemplate,
-) -> Result<String> {
-  runtime_template.render(
-    key,
-    Some(serde_json::json!({
-      "_loading_method": method,
-      "_installed_chunks": format!("{method}InstalledChunks"),
-      "_load_update_chunk": format!("{method}LoadUpdateChunk"),
-      "_is_hot_test": is_hot_test(),
-    })),
-  )
+) -> serde_json::Value {
+  serde_json::json!({
+    "state": render_hmr_runtime_state_expression(runtime_template, method),
+    "loading_method": method,
+    "installed_chunks": format!("{method}InstalledChunks"),
+    "loaded_chunk_state": if matches!(method, "require" | "importScripts") { 1 } else { 0 },
+    "load_update_chunk": format!("{method}LoadUpdateChunk"),
+    "install_full_chunks": match method {
+      "jsonp" => "__rspack_jsonp(0, [fullChunkIds, {}])".to_string(),
+      "importScripts" => "importScriptsInstallChunk([fullChunkIds, {}])".to_string(),
+      "module" => format!("moduleInstallChunk({{ __rspack_esm_ids: fullChunkIds, {}: {{}} }})", runtime_template.render_runtime_variable(&RuntimeVariable::Modules)),
+      _ => format!("{method}InstallChunk({{ ids: fullChunkIds, modules: {{}} }})"),
+    },
+    "is_hot_test": is_hot_test(),
+  })
 }
 
 #[cfg(test)]

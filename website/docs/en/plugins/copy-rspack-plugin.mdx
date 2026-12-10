@@ -16,7 +16,7 @@ Copies individual files or entire directories, which already exist, to the build
 
 - Copy a single file. If the file does not exist, the plugin will throw an error.
 
-```ts title="rspack.config.mjs"
+```ts filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -30,9 +30,9 @@ export default {
 };
 ```
 
-- `patterns` can be a string, or an array of objects.
+- `patterns` is an array whose elements can be strings or objects.
 
-```ts title="rspack.config.mjs"
+```ts filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -40,7 +40,7 @@ export default {
   plugins: [
     new rspack.CopyRspackPlugin({
       // This is equivalent to `patterns: [{ from: 'src/file.txt' }]`
-      patterns: 'src/file.txt',
+      patterns: ['src/file.txt'],
     }),
   ],
 };
@@ -48,7 +48,7 @@ export default {
 
 - Copy a directory. If there are no files in the directory, the plugin will throw an error.
 
-```ts title="rspack.config.mjs"
+```ts filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -65,7 +65,7 @@ export default {
 
 - Use glob pattern to match and copy files.
 
-```ts title="rspack.config.mjs"
+```ts filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 import path from 'node:path';
 
@@ -88,7 +88,7 @@ export default {
 
 - Use `to` to specify the destination path.
 
-```ts title="rspack.config.mjs"
+```ts filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -114,7 +114,7 @@ The source path of the copy operation, which can be an absolute path, a relative
 
 It can refer to a file or a directory. If a relative path is passed, it is relative to the [context](#context) option.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 import path from 'node:path';
 
@@ -158,7 +158,7 @@ type To =
 
 The destination path of the copy operation, which can be an absolute path, a relative path, or a template string. If not specified, it is equal to Rspack's [output.path](/config/output#outputpath).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.CopyRspackPlugin({
@@ -188,7 +188,7 @@ export default {
 
 `context` is a path to be prepended to `from` and removed from the start of the result paths.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 import path from 'node:path';
 
@@ -228,7 +228,7 @@ Examples:
 
 - `dir`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.CopyRspackPlugin({
@@ -246,7 +246,7 @@ export default {
 
 - `file`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.CopyRspackPlugin({
@@ -264,7 +264,7 @@ export default {
 
 - `template`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.CopyRspackPlugin({
@@ -287,7 +287,7 @@ export default {
 
 Whether to ignore the error if there are missing files or directories.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 import path from 'node:path';
 
@@ -312,7 +312,7 @@ export default {
 
 Whether to overwrite the asset if it already exists.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.CopyRspackPlugin({
@@ -331,7 +331,7 @@ Allows to specify the priority of copying files with the same destination name.
 
 When [force](#force) is set to `true`, if a matching file is found, the one with higher priority will overwrite the one with lower priority.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.CopyRspackPlugin({
@@ -377,7 +377,7 @@ type GlobOptions = {
 
 Set the glob options for the copy operation.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.CopyRspackPlugin({
@@ -418,7 +418,7 @@ type transform =
 
 Allows to modify the file contents.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.CopyRspackPlugin({
@@ -445,7 +445,7 @@ export default {
 
 Whether to copy the file permissions from the source to the destination.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.CopyRspackPlugin({
@@ -489,7 +489,7 @@ Allows to add some assets info to the copied files, which may affect some behavi
 
 For example, by default, the copied JS and CSS files will be minified by Rspack's [minimizer](/config/optimization#optimizationminimizer), if you want to skip minification for copied files, you can set `info.minimized` to `true`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.CopyRspackPlugin({

@@ -1,6 +1,6 @@
 //! <https://github.com/webpack/enhanced-resolve/blob/main/test/resolve.test.js>
 
-use crate::{ResolveError, ResolveOptions, Resolver};
+use crate::{AliasValue, EnforceExtension, ResolveError, ResolveOptions, Resolver};
 
 #[tokio::test]
 async fn resolve() {
@@ -8,11 +8,7 @@ async fn resolve() {
 
   let resolver = Resolver::default();
 
-  let main1_js_path = f
-    .join("main1.js")
-    .to_str()
-    .expect("path should be UTF-8")
-    .to_string();
+  let main1_js_path = f.join("main1.js").into_string();
 
   #[rustfmt::skip]
     let pass = [
@@ -140,4 +136,78 @@ async fn resolve_hash_as_module() {
   let resolver = Resolver::new(ResolveOptions::default());
   let resolution = resolver.resolve(f, "#a").await;
   assert_eq!(resolution, Err(ResolveError::NotFound("#a".into())));
+}
+
+#[tokio::test]
+async fn bare_package_in_node_modules_prefers_directory() {
+  let f = super::fixture().join("prefer-dir-over-file");
+  let resolver = Resolver::default();
+
+  #[rustfmt::skip]
+  let pass = [
+    ("directory over sibling file", "bar", f.join("node_modules/bar/index.js")),
+    ("scoped directory over sibling file", "@foo/bar", f.join("node_modules/@foo/bar/index.js")),
+    ("file when directory has no entry", "baz", f.join("node_modules/baz.js")),
+  ];
+
+  for (comment, request, expected) in pass {
+    let resolved_path = resolver.resolve(&f, request).await.map(|r| r.full_path());
+    assert_eq!(resolved_path, Ok(expected), "{comment} {request}");
+  }
+}
+
+#[tokio::test]
+async fn bare_specifier_in_custom_modules_dir_prefers_file() {
+  let f = super::fixture();
+  let resolver = Resolver::new(ResolveOptions {
+    modules: vec![f.as_str().to_string()],
+    ..ResolveOptions::default()
+  });
+
+  #[rustfmt::skip]
+  let pass = [
+    ("file over directory without entry", "lib", f.join("lib.js")),
+    ("file over directory with index", "dirOrFile", f.join("dirOrFile.js")),
+  ];
+
+  for (comment, request, expected) in pass {
+    let resolved_path = resolver.resolve(&f, request).await.map(|r| r.full_path());
+    assert_eq!(resolved_path, Ok(expected), "{comment} {request}");
+  }
+}
+
+#[tokio::test]
+async fn bare_package_in_absolute_node_modules_dir_prefers_directory() {
+  let f = super::fixture().join("prefer-dir-over-file");
+  let node_modules = f.join("node_modules");
+  let resolver = Resolver::new(ResolveOptions {
+    modules: vec![node_modules.as_str().to_string()],
+    ..ResolveOptions::default()
+  });
+  let resolved_path = resolver.resolve(&f, "bar").await.map(|r| r.full_path());
+  assert_eq!(resolved_path, Ok(node_modules.join("bar/index.js")));
+}
+
+#[tokio::test]
+async fn bare_package_directory_alias_respects_enforce_extension() {
+  let f = super::fixture().join("prefer-dir-over-file");
+  let alias = vec![(
+    f.join("node_modules").join("bar").into_string(),
+    vec![AliasValue::Path(f.join("shim.js").into_string())],
+  )];
+
+  let resolver = Resolver::new(ResolveOptions {
+    alias: alias.clone(),
+    ..ResolveOptions::default()
+  });
+  let resolved_path = resolver.resolve(&f, "bar").await.map(|r| r.full_path());
+  assert_eq!(resolved_path, Ok(f.join("shim.js")));
+
+  let resolver = Resolver::new(ResolveOptions {
+    alias,
+    enforce_extension: EnforceExtension::Enabled,
+    ..ResolveOptions::default()
+  });
+  let resolved_path = resolver.resolve(&f, "bar").await.map(|r| r.full_path());
+  assert_eq!(resolved_path, Ok(f.join("node_modules/bar/index.js")));
 }

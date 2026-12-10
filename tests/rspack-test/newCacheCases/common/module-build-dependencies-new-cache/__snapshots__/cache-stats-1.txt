@@ -1,8 +1,0 @@
-[
-  {
-    "module build cache": {
-      "hits": 0,
-      "total": 2
-    }
-  }
-]

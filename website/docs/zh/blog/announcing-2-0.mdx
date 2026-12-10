@@ -141,14 +141,14 @@ Rspack 2.0 现在支持 [编译器注解](https://github.com/javascript-compiler
 
 例如，在下面的代码中，`join` 被标记为无副作用函数。当它的返回值没有被使用时，该调用会被安全移除。
 
-```js title="utils.js"
+```js filename="utils.js"
 /*#__NO_SIDE_EFFECTS__*/
 export function join(a, b) {
   return `${a}-${b}`;
 }
 ```
 
-```js title="index.js"
+```js filename="index.js"
 import { join } from './utils';
 
 join('btn', 'primary');
@@ -158,7 +158,7 @@ join('btn', 'primary');
 
 对于无法直接修改源码的第三方模块，Rspack 还允许你通过 [`module.parser.javascript.pureFunctions`](/config/module-parser#javascriptpurefunctions) 选项手动声明纯函数列表，以达到同样的效果。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -180,7 +180,7 @@ Rspack 现在支持对 [模块联邦](/guide/advanced/module-federation) 的共�
 
 例如：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -227,7 +227,7 @@ Rspack 2.0 改进了对 [import.meta](https://developer.mozilla.org/en-US/docs/W
 
 这一行为也可以通过 [`module.parser.javascript.importMeta`](/config/module-parser#javascriptimportmeta) 进行控制，例如：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     module: true,
@@ -252,7 +252,7 @@ Rspack 从 1.6 开始支持 `import defer * as foo from './foo'` 语法。在 2.
 
 - 启用实验性开关：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     deferImport: true,
@@ -262,7 +262,7 @@ export default {
 
 - 使用 `import.defer()` 来动态导入模块：
 
-```js title="app.js"
+```js filename="app.js"
 const file = Math.random() > 0.5 ? 'a.js' : 'b.js';
 
 import.defer('./dir' + file);
@@ -274,7 +274,7 @@ import.defer('./dir' + file);
 
 在 Rspack 2.0 中，你可以将 [`output.library.type`](/config/output#outputlibrarytype) 配置为 `'modern-module'`，以生成更适合库发布的 ESM 产物。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -312,7 +312,7 @@ export default {
 
 在模块解析方面，Rspack 2.0 支持 `#/` 形式的子路径别名导入。这样一来，你可以直接使用 `package.json` 中的 `imports` 字段来组织包内路径映射，而不必额外维护一套独立的别名配置。
 
-```json title="package.json"
+```json filename="package.json"
 {
   "imports": {
     "#/*": "./src/*"
@@ -320,7 +320,7 @@ export default {
 }
 ```
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import main from '#/main.ts';
 ```
 
@@ -330,7 +330,7 @@ import main from '#/main.ts';
 
 Rspack 2.0 对此进行了改进，内置的 loaders 和压缩插件会默认解析顶层的 `target` 配置，并据此推断各自需要的目标环境设置。多数情况下，你只需要在顶层声明一次目标环境，就能让 JavaScript 代码转换、CSS 转换和代码压缩保持一致。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'browserslist: Chrome >= 100',
   module: {
@@ -363,13 +363,13 @@ export default {
 
 ### 简化 swc-loader 配置 \{#detect-syntax}
 
-在以往的配置中，如果希望 [builtin:swc-loader](/guide/features/builtin-swc-loader) 同时处理 `.js`、`.jsx`、`.ts`、`.tsx` 等文件，需要根据文件类型显式指定 `jsc.parser` 中的 `syntax`、`jsx`、`tsx` 等选项，以确保 SWC 能以正确的语义解析代码，例如判断 `<` 应被解析为 JSX 语法还是 TypeScript 泛型。
+在以往的配置中，如果希望 [builtin:swc-loader](/guide/builtin-loaders/swc-loader) 同时处理 `.js`、`.jsx`、`.ts`、`.tsx` 等文件，需要根据文件类型显式指定 `jsc.parser` 中的 `syntax`、`jsx`、`tsx` 等选项，以确保 SWC 能以正确的语义解析代码，例如判断 `<` 应被解析为 JSX 语法还是 TypeScript 泛型。
 
 这带来了一定的配置复杂度。为了让 SWC 正确解析不同后缀的文件，通常需要定义多条 `rules`，导致配置变得冗长，不利于维护。
 
-为了解决这一问题，Rspack 2.0 在内置的 `swc-loader` 中引入了 [detectSyntax](/guide/features/builtin-swc-loader#detectsyntax) 选项。启用 `detectSyntax: 'auto'` 后，loader 会根据文件扩展名自动推断 `syntax`、`jsx`、`tsx` 等 `parser` 选项。通过一条规则即可覆盖不同的文件类型，使配置更清晰。
+为了解决这一问题，Rspack 2.0 在内置的 `swc-loader` 中引入了 [detectSyntax](/guide/builtin-loaders/swc-loader#detectsyntax) 选项。启用 `detectSyntax: 'auto'` 后，loader 会根据文件扩展名自动推断 `syntax`、`jsx`、`tsx` 等 `parser` 选项。通过一条规则即可覆盖不同的文件类型，使配置更清晰。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -395,7 +395,7 @@ Rspack 2.0 的 CSS 解析器提供了 [`resolveImport`](/config/module-parser#cs
 
 `resolveImport` 还支持传入函数，用来按需决定每一条 `@import` 是否需要内联。例如，你可以只内联文件名包含 `style.css` 的导入，其他导入则保留原样：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -413,7 +413,7 @@ Rspack 2.0 为 [optimization.moduleIds](/config/optimization#optimizationmodulei
 
 这适用于希望在保持模块 ID 稳定性的同时，进一步缩短模块 ID 长度的场景。对于模块数量较多的大型应用，这在某些情况下也有助于减少产物中模块 ID 占用的体积。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     moduleIds: 'hashed',
@@ -429,7 +429,7 @@ Rspack 2.0 现在支持 [`splitChunks.enforceSizeThreshold`](/plugins/split-chun
 
 在生产模式下，Rspack 默认会为所有模块类型设置 `50000` 字节的 `enforceSizeThreshold`，其他模式下默认值为 `30000` 字节。你也可以根据需要自行调整这个选项：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {

@@ -4,6 +4,11 @@ import type { RstestConfig } from 'rstack/test';
 import packageJson from './package.json' with { type: 'json' };
 
 define.lib({
+  exports: {
+    custom: {
+      './package.json': './package.json',
+    },
+  },
   lib: [
     {
       format: 'esm',

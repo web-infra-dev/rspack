@@ -1,5 +1,5 @@
 ---
-description: 'If loaders are the workhorse for file transformations, then plugins are the workhorse for the overall Rspack build process'
+description: 'Use, write, and publish Rspack plugins, including plugin structure, TypeScript support, and peer dependencies.'
 ---
 
 import { Tabs, Tab } from '@theme';
@@ -19,7 +19,7 @@ Here is an example of using the [webpack-bundle-analyzer](https://github.com/web
 <Tabs>
   <Tab label="ESM">
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { BundleAnalyzerPlugin } from 'webpack-bundle-analyzer';
 
 export default {
@@ -34,7 +34,7 @@ export default {
   </Tab>
   <Tab label="CJS">
 
-```js title="rspack.config.cjs"
+```js filename="rspack.config.cjs"
 const { BundleAnalyzerPlugin } = require('webpack-bundle-analyzer');
 
 module.exports = {
@@ -64,7 +64,7 @@ Here is an example of using [unplugin-vue-components](https://www.npmjs.com/pack
 <Tabs>
   <Tab label="ESM">
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import Components from 'unplugin-vue-components/rspack';
 
 export default {
@@ -79,7 +79,7 @@ export default {
   </Tab>
   <Tab label="CJS">
 
-```js title="rspack.config.cjs"
+```js filename="rspack.config.cjs"
 const Components = require('unplugin-vue-components/rspack');
 
 module.exports = {
@@ -96,7 +96,7 @@ module.exports = {
 
 ### SWC plugins
 
-In the built-in [swc-loader](/guide/features/builtin-swc-loader) of Rspack, you can use SWC's Wasm plugins, see [jsc.experimental.plugins](/guide/features/builtin-swc-loader#jscexperimentalplugins).
+In the built-in [swc-loader](/guide/builtin-loaders/swc-loader) of Rspack, you can use SWC's Wasm plugins, see [jsc.experimental.plugins](/guide/builtin-loaders/swc-loader#jscexperimentalplugins).
 
 ### Rsbuild plugins
 
@@ -122,7 +122,7 @@ As a plugin author, the structure of a plugin is very simple: just implement an 
 <Tabs>
   <Tab label="ESM">
 
-```js title="MyPlugin.mjs"
+```js filename="MyPlugin.mjs"
 const PLUGIN_NAME = 'MyPlugin';
 
 export class MyPlugin {
@@ -137,7 +137,7 @@ export class MyPlugin {
   </Tab>
   <Tab label="CJS">
 
-```js title="MyPlugin.cjs"
+```js filename="MyPlugin.cjs"
 const PLUGIN_NAME = 'MyPlugin';
 
 class MyPlugin {
@@ -158,7 +158,7 @@ module.exports = MyPlugin;
 
 If you use TypeScript to write Rspack plugins, you can import `Compiler` and `RspackPluginInstance` to declare the types of your plugins:
 
-```ts title="MyPlugin.ts"
+```ts filename="MyPlugin.ts"
 import type { Compiler, RspackPluginInstance } from '@rspack/core';
 
 const PLUGIN_NAME = 'MyPlugin';
@@ -180,7 +180,7 @@ When publishing a plugin as an npm package, declare the bundler packages it inte
 
 If the plugin is designed only for Rspack, declare `@rspack/core` as an optional peer dependency. Set the version range according to the APIs the plugin relies on. For example, if the plugin uses an API introduced in a newer Rspack release, set that release as the minimum supported version.
 
-```json title="package.json"
+```json filename="package.json"
 {
   "peerDependencies": {
     "@rspack/core": "^1.0.0 || ^2.0.0"
@@ -195,7 +195,7 @@ If the plugin is designed only for Rspack, declare `@rspack/core` as an optional
 
 If the plugin is designed to work with both Rspack and webpack, declare both `@rspack/core` and `webpack` as optional peer dependencies:
 
-```json title="package.json"
+```json filename="package.json"
 {
   "peerDependencies": {
     "@rspack/core": "^1.0.0 || ^2.0.0",

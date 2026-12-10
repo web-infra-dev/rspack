@@ -1,5 +1,5 @@
 ---
-description: 'Used to decide how to handle different types of modules in a project'
+description: 'Configure module processing with default rules, custom rules, parser and generator options, and noParse exclusions.'
 ---
 
 import Attribution from '@components/Attribution';
@@ -21,7 +21,7 @@ You can extend, override, or disable these default rules to gain finer control o
 
 For example, extending the default rules:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     defaultRules: [
@@ -39,7 +39,7 @@ export default {
 
 If you want to remove all of Rspack's default rules, simply omit `"..."`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     defaultRules: [],
@@ -78,7 +78,7 @@ It's useful and can boost build performance when used to ignore libraries withou
 
 Note: these modules will still be processed by configured loaders.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     noParse: /typescript|watermark-dom/,
@@ -86,7 +86,7 @@ export default {
 };
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -98,7 +98,7 @@ export default {
 };
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     noParse: (request) => /typescript|watermark-dom/.test(request),

@@ -12,27 +12,23 @@ impl PassExt for CreateModuleAssetsPass {
   }
 
   async fn run_pass(&self, compilation: &mut Compilation) -> Result<()> {
-    let plugin_driver = compilation.plugin_driver.clone();
-    create_module_assets(compilation, plugin_driver).await;
+    create_module_assets(compilation).await;
     Ok(())
   }
 }
 
 #[instrument("Compilation:create_module_assets",target=TRACING_BENCH_TARGET, skip_all)]
-pub async fn create_module_assets(
-  compilation: &mut Compilation,
-  _plugin_driver: SharedPluginDriver,
-) {
+pub async fn create_module_assets(compilation: &mut Compilation) {
   let mut chunk_asset_map = vec![];
   let mut module_assets = vec![];
   let mg = compilation.get_module_graph();
   for (identifier, module) in mg.modules() {
-    let assets = &module.build_info().assets;
+    let assets = module.build_info().assets.read();
     if assets.is_empty() {
       continue;
     }
 
-    for (name, asset) in assets.as_ref() {
+    for (name, asset) in assets.iter() {
       module_assets.push((name.clone(), asset.clone()));
     }
     // assets of executed modules are not in this compilation

@@ -19,7 +19,6 @@ import type {
   Bail,
   BundlerInfoOptions,
   SnapshotOptions,
-  FileSystemCacheOptions,
   ChunkFilename,
   ChunkLoading,
   ChunkLoadingGlobal,
@@ -74,7 +73,6 @@ import type {
   ParserOptionsByModuleType,
   Path,
   Performance,
-  PersistentCacheOptions,
   Plugins,
   PublicPath,
   Resolve,
@@ -115,19 +113,22 @@ const normalizeIgnoreWarnings = (ignoreWarnings?: IgnoreWarnings) => {
         return false;
       }
 
-      if (rule.message && !rule.message.test(warning.message)) {
+      if (rule.message && warning.message.search(rule.message) === -1) {
         return false;
       }
 
       if (
         rule.module &&
         (!warning.module ||
-          !rule.module.test(warning.module.readableIdentifier()))
+          warning.module.readableIdentifier().search(rule.module) === -1)
       ) {
         return false;
       }
 
-      if (rule.file && (!warning.file || !rule.file.test(warning.file))) {
+      if (
+        rule.file &&
+        (!warning.file || warning.file.search(rule.file) === -1)
+      ) {
         return false;
       }
 
@@ -285,44 +286,12 @@ export const getNormalizedRspackOptions = (
           type: 'memory',
         };
       }
-      if (cache.type === 'persistent' && config.experiments?.newCache) {
-        cache = convertPersistentCacheOptions(cache);
-      }
       switch (cache.type) {
         case undefined:
         case 'memory':
           return {
             type: 'memory',
           };
-        case 'filesystem': {
-          const context = config.context || process.cwd();
-          return {
-            type: 'filesystem',
-            name: cache.name,
-            version: cache.version,
-            readonly: cache.readonly,
-            maxMemoryGenerations: cache.maxMemoryGenerations,
-            idleTimeout: cache.idleTimeout,
-            idleTimeoutForInitialStore: cache.idleTimeoutForInitialStore,
-            idleTimeoutAfterLargeChanges: cache.idleTimeoutAfterLargeChanges,
-            cacheDirectory: optionalNestedConfig(
-              cache.cacheDirectory,
-              (directory) => path.resolve(context, directory),
-            ),
-            cacheLocation: optionalNestedConfig(
-              cache.cacheLocation,
-              (location) => path.resolve(context, location),
-            ),
-            buildDependencies: Object.fromEntries(
-              Object.entries(cache.buildDependencies || {}).map(
-                ([key, deps]) => [
-                  key,
-                  deps.map((dependency) => path.resolve(context, dependency)),
-                ],
-              ),
-            ),
-          };
-        }
         case 'persistent': {
           const hasMaxVersions = Object.hasOwn(cache, 'maxVersions');
           if (hasMaxVersions) {
@@ -556,22 +525,6 @@ const getNormalizedSnapshot = (snapshot?: SnapshotOptions): SnapshotOptions =>
     resolve: optionalNestedConfig(snapshot.resolve, cloneObject),
   }));
 
-const convertPersistentCacheOptions = (
-  cache: PersistentCacheOptions,
-): FileSystemCacheOptions => ({
-  type: 'filesystem',
-  name: cache.name,
-  version: cache.version,
-  readonly: cache.readonly,
-  maxMemoryGenerations: cache.maxMemoryGenerations,
-  buildDependencies:
-    cache.buildDependencies === undefined
-      ? undefined
-      : { config: cache.buildDependencies },
-  cacheDirectory: cache.storage?.directory,
-  cacheLocation: cache.storage?.location,
-});
-
 const nestedConfig = <T, R>(value: T | undefined, fn: (value: T) => R) =>
   value === undefined ? fn({} as T) : fn(value);
 
@@ -705,7 +658,6 @@ export type CacheNormalized =
   | {
       type: 'memory';
     }
-  | FileSystemCacheOptions
   | {
       type: 'persistent';
       name?: string;

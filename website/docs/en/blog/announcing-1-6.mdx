@@ -95,7 +95,7 @@ import defer * as foo from './foo';
 
 You can enable this feature through [experiments.deferImport](/config/experiments#experimentsdeferimport):
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     deferImport: true,
@@ -109,13 +109,13 @@ export default {
 
 Optimizing ESM output has long been one of the key challenges faced by Rspack. Previously, we relied on [module concatenation](/config/optimization#optimizationconcatenatemodules) to optimize ESM outputs, but that approach had several limitations:
 
-- **Impure output** – The generated files contained Rspack's runtime code.
+- **Impure output** – The generated files contained Rspack runtime code.
 - **Prone to errors** – Some modules could not be correctly concatenated, leading to unexpected runtime issues.
 - **Limited code-splitting support** – Split bundles became complex and difficult to analyze or optimize statically.
 
 To address these issues once and for all, we introduced an experimental plugin called [EsmLibraryPlugin](https://v1.rspack.rs/plugins/rspack/esm-library-plugin), purpose-built for constructing clean and efficient ESM libraries:
 
-- **Full control over the bundling process** – All modules are linked during compilation, eliminating reliance on Rspack's runtime.
+- **Full control over the bundling process** – All modules are linked during compilation, eliminating reliance on the Rspack runtime.
 - **Code-splitting support** – Code after splitting can be statically analyzed and is tree-shaking friendly.
 
 The image below compares the code splitting output before and after using this plugin — the left side shows the previous output, while the right side shows the cleaner output produced by EsmLibraryPlugin:
@@ -124,13 +124,13 @@ The image below compares the code splitting output before and after using this p
 
 The EsmLibraryPlugin is now largely complete and is being integrated into Rslib to provide an out-of-the-box experience. You can also enable it manually with the following configuration:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
   plugins: [new rspack.experiments.EsmLibraryPlugin()],
   optimization: {
-    // Recommended to enable; otherwise, consumers must import runtime code from the entry.
+    // Recommended to enable; otherwise, consumers must import Rspack runtime code from the entry.
     runtimeChunk: true,
   },
 };
@@ -138,7 +138,7 @@ export default {
 
 In addition, we've introduced an `preserveModules` option that preserves the original directory structure of your source files in the output:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -175,7 +175,7 @@ Rspack now supports preserving JSX syntax in the build output. When this option 
 
 This feature is especially useful when building libraries that rely on JSX. For example, when using Rslib to build a component library, you can choose to keep the JSX code as-is in the output, allowing the consumer to handle the final JSX transformation during usage.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -210,7 +210,7 @@ Rspack now supports extracting existing source map data from files (from their `
 
 This feature was introduced as a built-in alternative to [source-map-loader](https://github.com/webpack-contrib/source-map-loader), providing better performance and tighter integration with the build process.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -259,7 +259,7 @@ export default {
 
 Rsbuild now supports building ES Modules format output for Web applications, simply enable [output.module: true](https://rsbuild.rs/config/output/module):
 
-```ts title="rsbuild.config.ts"
+```ts filename="rsbuild.config.ts"
 export default {
   output: {
     module: true,
@@ -307,7 +307,7 @@ Rspress v2 introduces the [PageTabs](https://v2.rspress.rs/ui/components/page-ta
 
 Rslib now supports generating type declaration files based on [typescript-go](https://github.com/microsoft/typescript-go). By simply enabling [dts.tsgo](https://rslib.rs/config/lib/dts#dtstsgo), you can boost type checking and declaration generation performance by around **300%**, with even greater benefits in large projects.
 
-```ts title="rslib.config.ts"
+```ts filename="rslib.config.ts"
 export default {
   lib: [
     {
@@ -321,7 +321,7 @@ export default {
 
 Rslib now supports preserving original JSX in build output, simply set runtime to [`'preserve'`](https://rsbuild.rs/plugins/list/plugin-react#preserve). In this mode, JSX syntax will be preserved as-is without any transformation, making it convenient for subsequent processing by other bundling tools.
 
-```ts title="rslib.config.ts"
+```ts filename="rslib.config.ts"
 import { pluginReact } from '@rsbuild/plugin-react';
 
 export default {
@@ -345,7 +345,7 @@ export default {
 
 Rslib supports additional [CLI options](https://rslib.rs/guide/basic/cli#rslib-build) in the build command, which take precedence over configuration files.
 
-```json title="package.json"
+```json filename="package.json"
 {
   "scripts": {
     "build": "rslib build --entry index.ts --minify --tsconfig tsconfig.build.json"
@@ -412,7 +412,7 @@ If your project uses SWC Wasm plugins (such as `@swc/plugin-emotion`), you need 
 
 `experiments.layer` option has been deprecated, you can remove it directly:
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
 -  experiments: {
 -   layer: true,

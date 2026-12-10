@@ -59,6 +59,14 @@ impl std::ops::DerefMut for ChunkGraph {
 }
 
 impl ChunkGraph {
+  pub(crate) fn reserve_chunks(&mut self, total: usize) {
+    self.chunks.reserve_capacity(total);
+    self
+      .topology
+      .chunk_graph_chunk_by_chunk_ukey
+      .reserve_capacity(total);
+  }
+
   pub fn create_chunk(
     &mut self,
     name: Option<String>,
@@ -135,10 +143,11 @@ impl ChunkGraph {
     a: &ChunkUkey,
     b: &ChunkUkey,
     groups: &mut crate::ChunkGroupByUkey,
+    named_chunks: &mut HashMap<String, ChunkUkey>,
     modules: &crate::ModuleGraph,
   ) {
     self
       .topology
-      .integrate_chunks(a, b, &mut self.chunks, groups, modules);
+      .integrate_chunks(a, b, &mut self.chunks, groups, named_chunks, modules);
   }
 }

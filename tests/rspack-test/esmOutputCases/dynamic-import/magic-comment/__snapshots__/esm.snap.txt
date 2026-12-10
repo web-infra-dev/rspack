@@ -29,7 +29,7 @@ it('should support dynamic import', async () => {
 	expect(value).toHaveProperty('value', 1)
 	expect(value2).toHaveProperty('default', 42)
 	expect(value2).toHaveProperty('value', 2)
-})
+});
 
 export {};
 
@@ -73,10 +73,7 @@ __webpack_require__.o = (obj, prop) => (Object.prototype.hasOwnProperty.call(obj
 (() => {
 // define __esModule on exports
 __webpack_require__.r = (exports) => {
-	if(typeof Symbol !== 'undefined' && Symbol.toStringTag) {
-		Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' });
-	}
-	Object.defineProperty(exports, '__esModule', { value: true });
+	Object.defineProperties(exports, { [Symbol.toStringTag]: { value: 'Module' }, __esModule: { value: true } });
 };
 })();
 
@@ -104,11 +101,11 @@ __webpack_require__.d(m2_namespaceObject, {
 
 // ./m1.js
 /* export default */ const m1 = (42);
-const value = 1
+const value = 1;
 
 // ./m2.js
 /* export default */ const m2 = (42);
-const m2_value = 2
+const m2_value = 2;
 
 export { m1_namespaceObject, m2_namespaceObject };
 

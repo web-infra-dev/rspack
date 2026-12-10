@@ -18,7 +18,7 @@ Rspack 支持多种 loader 类型，包括同步 loader、异步 loader、ESM lo
 
 同步 loader 是最基本的 loader 类型，它可以通过 `return` 语句或 `this.callback` 方法同步返回转换后的内容：
 
-```js title="sync-loader.js"
+```js filename="sync-loader.js"
 module.exports = function (source, map, meta) {
   return someSyncOperation(source);
 };
@@ -26,7 +26,7 @@ module.exports = function (source, map, meta) {
 
 相比于 `return` 语句，`this.callback` 方法更加灵活，它允许传递多个参数，包括错误信息、source map 和 meta 数据：
 
-```js title="sync-loader-with-callback.js"
+```js filename="sync-loader-with-callback.js"
 module.exports = function (source, map, meta) {
   this.callback(null, someSyncOperation(source), map, meta);
 
@@ -48,7 +48,7 @@ module.exports = function (source, map, meta) {
 
 异步 loader 的 `callback` 也可以传递多个参数，包括转换后的内容、source maps 和 meta 数据：
 
-```js title="async-loader.js"
+```js filename="async-loader.js"
 module.exports = function (source, map, meta) {
   // 获取异步回调函数
   const callback = this.async();
@@ -70,7 +70,7 @@ Rspack 支持 ESM 格式的 loader，你可以使用 ESM 语法编写 loader，�
 
 在编写 ESM Loader 时，文件名需要以 `.mjs` 结尾，或者在最近的 `package.json` 中将 `type` 设置为 `module`。
 
-```js title="my-loader.mjs"
+```js filename="my-loader.mjs"
 export default function loader(source, map, meta) {
   // ...
 }
@@ -78,7 +78,7 @@ export default function loader(source, map, meta) {
 
 如果需要导出 [raw](#raw-loader) 或 [pitch](#pitching-loader) 等选项，可以使用具名导出：
 
-```js title="my-loader.mjs"
+```js filename="my-loader.mjs"
 export default function loader(source) {
   // ...
 }
@@ -104,7 +104,7 @@ ESM loader 和 CommonJS loader 的功能完全相同，只是使用了不同的�
 
 - CJS：
 
-```js title="raw-loader.js"
+```js filename="raw-loader.js"
 module.exports = function (source) {
   // 对二进制内容进行处理
   // 此时 source 是 Buffer 实例
@@ -120,7 +120,7 @@ module.exports.raw = true;
 
 - ESM：
 
-```js title="raw-loader.mjs"
+```js filename="raw-loader.mjs"
 export default function loader(source) {
   // ...
 }
@@ -140,7 +140,7 @@ Raw Loader 在处理图片压缩、二进制资源转换、文件编码等场景
 
 例如，对于以下配置：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -221,7 +221,7 @@ module.exports.pitch = function (remainingRequest, precedingRequest, data) {
 
 如果你使用 TypeScript 编写 Rspack loader，可以使用 `LoaderDefinition` 为你的 loader 提供完整的类型定义。
 
-```ts title="my-loader.ts"
+```ts filename="my-loader.ts"
 import type { LoaderDefinition } from '@rspack/core';
 
 // 声明 loader 选项的类型
@@ -241,7 +241,7 @@ export default myLoader;
 
 或者，你也可以导入 `LoaderContext` 为 loader 上下文添加类型：
 
-```ts title="my-loader.ts"
+```ts filename="my-loader.ts"
 import type { LoaderContext } from '@rspack/core';
 
 type MyLoaderOptions = {
@@ -273,7 +273,7 @@ export default function myLoader(
 
 下面是一个使用 Rspack 的 [SWC API](/api/javascript-api/swc) 的示例：
 
-```js title="myLoader.js"
+```js filename="myLoader.js"
 import { rspack } from '@rspack/core';
 
 const { swc } = rspack.experiments;
@@ -299,7 +299,7 @@ export default async function myLoader(source, inputSourceMap) {
 
 你也可以使用 [@jridgewell/remapping](https://www.npmjs.com/package/@jridgewell/remapping) 等三方库手动合并多个 source map：
 
-```js title="myLoader.js"
+```js filename="myLoader.js"
 import remapping from '@jridgewell/remapping';
 
 const mergeSourceMap = (inputSourceMap, newSourceMap) => {
@@ -329,13 +329,62 @@ export default async function myLoader(source, inputSourceMap) {
 }
 ```
 
+## 向插件传递数据 \{#passing-data-to-plugins}
+
+插件有时需要使用 loader 在处理源码时收集的信息。Loader 可以将这些数据写入 `this._module.buildInfo`，供插件读取。例如，下面的 loader 记录了源码长度：
+
+```js filename="metadata-loader.mjs"
+export default function metadataLoader(source, map, meta) {
+  this._module.buildInfo.metadataPlugin = { sourceLength: source.length };
+  this.callback(null, source, map, meta);
+}
+```
+
+插件在模块构建完成后的 `finishModules` 钩子中读取这些数据：
+
+```js filename="MetadataPlugin.mjs"
+export default class MetadataPlugin {
+  apply(compiler) {
+    compiler.hooks.compilation.tap('MetadataPlugin', (compilation) => {
+      compilation.hooks.finishModules.tap('MetadataPlugin', (modules) => {
+        for (const module of modules) {
+          const data = module.buildInfo.metadataPlugin;
+          if (data) {
+            console.log(module.identifier(), data.sourceLength);
+          }
+        }
+      });
+    });
+  }
+}
+```
+
+使用不容易重名的字符串属性名（如示例中的 `metadataPlugin`）存放数据，避免覆盖其他 loader 或插件写入的内容。以 Symbol 为键的属性不会写入持久化缓存。
+
+启用持久化缓存时，Rspack 会将这些数据以 JSON 格式保存。请使用 JSON 支持的值，例如字符串、数字、数组和普通对象。函数属性不会被保存，数组中的函数会变成 `null`，因此后续构建从磁盘缓存恢复模块时，插件将无法再调用这些函数。
+
+## 让 loader 支持缓存 \{#loader-cache-compatibility}
+
+Loader 缓存会根据 loader 的版本、输入、选项和依赖保存转换结果。当这些条件未变化时，Rspack 可以在多次构建或多个 compiler 之间复用这些结果，避免重复执行耗时转换。配置和用法请参见 [Loader 缓存](/guide/features/loader#loader-cache)。
+
+顶层 `cache.buildDependencies` 和 `cache.version` 都不会使 loader 缓存失效。请通过 [`this.addDependency()`](/api/loader-api/context#thisadddependency) 或 [`this.addBuildDependency()`](/api/loader-api/context#thisaddbuilddependency) 添加会影响输出的外部文件；对于 `options` 之外且会影响输出的值，请通过 [`rules[].use.cache`](/config/module-rules#rulesusecache) 的 `version` 字段指定。
+
+以下行为会导致 loader 缓存失效：
+
+- 调用 [`this.cacheable(false)`](/api/loader-api/context#thiscacheable)。
+- 调用 [`this.emitFile()`](/api/loader-api/context#thisemitfile)，或向 `this._module.buildInfo` 写入自定义字段。
+- 在 normal 阶段调用 [`this.emitWarning()`](/api/loader-api/context#thisemitwarning) 或 [`this.emitError()`](/api/loader-api/context#thisemiterror)。
+- 接收或输出 [`additionalData`](/api/loader-api/context#thiscallback)。
+
+如果你的 loader 定义了 [pitch 函数](#pitching-loader)，需要注意 loader 缓存只缓存 normal 阶段。Pitch 阶段不会被缓存且始终会执行，缓存命中时会跳过 normal 阶段并直接复用其输出。此外，只有 normal 阶段添加的依赖会在内容变化时使 loader 缓存失效，因此即使 pitch 函数已经添加过依赖，也需要在 normal 阶段再次添加。
+
 ## 发布 loader
 
 ### 声明 peer dependencies
 
 将 loader 发布为 npm 包时，如果这个 loader 仅面向 Rspack，将 `@rspack/core` 声明为 optional peer dependency 即可。版本范围应根据 loader 实际依赖的 API 来决定；如果使用了某个 Rspack 新版本引入的 API，需要将最低版本限制为该版本。
 
-```json title="package.json"
+```json filename="package.json"
 {
   "peerDependencies": {
     "@rspack/core": "^1.0.0 || ^2.0.0"
@@ -350,7 +399,7 @@ export default async function myLoader(source, inputSourceMap) {
 
 如果这个 loader 同时适配 Rspack 和 webpack，则将 `@rspack/core` 和 `webpack` 都声明为 optional peer dependencies：
 
-```json title="package.json"
+```json filename="package.json"
 {
   "peerDependencies": {
     "@rspack/core": "^1.0.0 || ^2.0.0",

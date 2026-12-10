@@ -10,7 +10,7 @@ use rspack_core::Compilation;
 use rspack_error::{Diagnostic, Error, Result, Severity};
 use rspack_napi::napi::check_status;
 
-use crate::{define_symbols, location::DependencyLocation, module::ModuleObject};
+use crate::{location::DependencyLocation, module::ModuleObject, symbols};
 
 pub enum ErrorCode {
   Napi(napi::Status),
@@ -23,6 +23,17 @@ impl From<napi::Status> for ErrorCode {
   }
 }
 
+impl From<&Error> for ErrorCode {
+  fn from(error: &Error) -> Self {
+    error
+      .code
+      .as_ref()
+      .map_or(Self::Napi(napi::Status::GenericFailure), |code| {
+        Self::Custom(code.clone())
+      })
+  }
+}
+
 impl AsRef<str> for ErrorCode {
   fn as_ref(&self) -> &str {
     match self {
@@ -32,7 +43,7 @@ impl AsRef<str> for ErrorCode {
   }
 }
 
-#[napi(object, object_to_js = false)]
+#[napi(object)]
 pub struct JsRspackDiagnostic {
   pub severity: JsRspackSeverity,
   pub error: RspackError,
@@ -57,10 +68,6 @@ impl From<JsRspackSeverity> for Severity {
       JsRspackSeverity::Warn => Severity::Warning,
     }
   }
-}
-
-define_symbols! {
-  RUST_ERROR_SYMBOL => "rspack.error.rust"
 }
 
 #[derive(Debug)]
@@ -146,14 +153,15 @@ impl ToNapiValue for RspackError {
         obj.set("error", *error)?;
       }
       if let Some(rust_diagnostic) = rust_diagnostic {
-        RUST_ERROR_SYMBOL.with(|symbol| {
-          let napi_val = ToNapiValue::to_napi_value(env, External::new(rust_diagnostic))?;
-          let unknown = Unknown::from_napi_value(env, napi_val)?;
-          obj.define_properties(&[Property::new()
-            .with_name(&env_wrapper, symbol.get())?
-            .with_value(&unknown)
-            .with_property_attributes(PropertyAttributes::Configurable)])
-        })?;
+        let napi_val = ToNapiValue::to_napi_value(env, External::new(rust_diagnostic))?;
+        let unknown = Unknown::from_napi_value(env, napi_val)?;
+        obj.define_properties(&[Property::new()
+          .with_name(
+            &env_wrapper,
+            env_wrapper.symbol_for(symbols::RUST_ERROR_SYMBOL)?,
+          )?
+          .with_value(&unknown)
+          .with_property_attributes(PropertyAttributes::Configurable)])?;
       }
       ToNapiValue::to_napi_value(env, obj)
     }
@@ -213,20 +221,19 @@ impl FromNapiValue for RspackError {
       }
       let file: Option<String> = obj.get("file").ok().flatten();
       let error: Option<RspackError> = obj.get("error").ok().flatten();
-      let rust_diagnostic = RUST_ERROR_SYMBOL.with(|once_cell| {
-        #[allow(clippy::unwrap_used)]
-        let napi_val = ToNapiValue::to_napi_value(env, once_cell.get().unwrap())?;
-        let symbol = Unknown::from_napi_value(env, napi_val)?;
-        if let Ok(unknown) = obj.get_property::<Unknown, Unknown>(symbol) {
-          if unknown.get_type()? != napi::ValueType::External {
-            return Ok(None);
-          }
+      let env_wrapper = Env::from_raw(env);
+      let symbol = env_wrapper.symbol_for(symbols::RUST_ERROR_SYMBOL)?;
+      let rust_diagnostic = if let Ok(unknown) = obj.get_property::<_, Unknown>(symbol) {
+        if unknown.get_type()? == napi::ValueType::External {
           let external =
             <&External<Diagnostic> as FromNapiValue>::from_napi_value(env, unknown.raw())?;
-          return Ok::<_, napi::Error>(Some(external.as_ref().clone()));
+          Some(external.as_ref().clone())
+        } else {
+          None
         }
-        Ok(None)
-      })?;
+      } else {
+        None
+      };
 
       let val = Self {
         severity: None,
@@ -266,7 +273,7 @@ impl std::fmt::Display for RspackError {
         write!(f, "{}", self.message)
       }
     } else {
-      write!(f, "{}", &self.message)?;
+      write!(f, "{}", self.message)?;
       Ok(())
     }
   }
@@ -275,7 +282,14 @@ impl std::fmt::Display for RspackError {
 impl std::error::Error for RspackError {}
 
 impl From<RspackError> for rspack_error::Error {
-  fn from(value: RspackError) -> Error {
+  fn from(mut value: RspackError) -> Error {
+    // Clean the native copy for both the message and hideStack details, leaving the JS error intact.
+    if value.parent_error_name.as_deref() == Some("ModuleBuildError")
+      && let Some(stack) = &mut value.stack
+      && let Some(index) = stack.find("at LOADER_EXECUTION")
+    {
+      stack.truncate(stack[..index].rfind('\n').unwrap_or(0));
+    }
     let mut error = rspack_error::error!(format!("{}", value));
     error.code = Some(value.name);
     error.details = value.details;
@@ -326,19 +340,22 @@ impl RspackError {
     compilation: &Compilation,
     diagnostic: &Diagnostic,
   ) -> napi::Result<Self> {
-    let message = diagnostic
-      .render_report(false)
-      .map_err(|e| napi::Error::from_reason(e.to_string()))?;
-
-    let mut module = None;
+    let mut error = Self::from_module_diagnostic(diagnostic)?;
     if let Some(module_identifier) = &diagnostic.module_identifier
-      && let Some(m) = compilation.module_by_identifier(module_identifier)
+      && let Some(module) = compilation.module_by_identifier(module_identifier)
     {
-      module = Some(ModuleObject::with_ref(
-        m.as_ref(),
+      error.module = Some(ModuleObject::with_ref(
+        module.as_ref(),
         compilation.compiler_id(),
       ));
     }
+    Ok(error)
+  }
+
+  pub(crate) fn from_module_diagnostic(diagnostic: &Diagnostic) -> napi::Result<Self> {
+    let message = diagnostic
+      .render_report(false)
+      .map_err(|e| napi::Error::from_reason(e.to_string()))?;
 
     let rust_diagnostic = Some(diagnostic.clone());
     let name = diagnostic
@@ -357,7 +374,7 @@ impl RspackError {
       message,
       details: diagnostic.details.as_ref().cloned(),
       stack: diagnostic.stack.as_ref().cloned(),
-      module,
+      module: None,
       loc: diagnostic.loc.as_ref().map(Into::into),
       file: diagnostic.file.as_ref().map(|f| f.as_str().to_string()),
       hide_stack: diagnostic.hide_stack,
@@ -402,28 +419,12 @@ impl<T, E: ToString> RspackResultToNapiResultExt<T, E> for Result<T, E> {
 
 impl<T> RspackResultToNapiResultExt<T, Error, ErrorCode> for Result<T, Error> {
   fn to_napi_result(self) -> napi::Result<T, ErrorCode> {
-    self.map_err(|e| {
-      napi::Error::new(
-        e.code.as_ref().map_or_else(
-          || ErrorCode::Napi(napi::Status::GenericFailure),
-          |code| ErrorCode::Custom(code.clone()),
-        ),
-        e.to_string(),
-      )
-    })
+    self.map_err(|e| napi::Error::new(ErrorCode::from(&e), e.to_string()))
   }
   fn to_napi_result_with_message(
     self,
     f: impl FnOnce(Error) -> String,
   ) -> napi::Result<T, ErrorCode> {
-    self.map_err(|e| {
-      napi::Error::new(
-        e.code.as_ref().map_or_else(
-          || ErrorCode::Napi(napi::Status::GenericFailure),
-          |code| ErrorCode::Custom(code.clone()),
-        ),
-        f(e),
-      )
-    })
+    self.map_err(|e| napi::Error::new(ErrorCode::from(&e), f(e)))
   }
 }

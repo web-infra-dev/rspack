@@ -1,7 +1,6 @@
 use std::{collections::VecDeque, sync::Arc};
 
 use rspack_util::time::current_time;
-use rustc_hash::FxHashSet;
 
 use super::{
   TaskContext, lazy::process_unlazy_dependencies, process_dependencies::ProcessDependenciesTask,
@@ -12,10 +11,8 @@ use crate::{
   compilation::build_module_graph::{
     ForwardedIdSet, HasLazyDependencies, LazyDependencies, module_build_cache::ModuleBuildCache,
   },
-  utils::{
-    ResourceId,
-    task_loop::{Task, TaskResult, TaskType},
-  },
+  module_declared_side_effect_free,
+  utils::task_loop::{Task, TaskResult, TaskType},
 };
 
 #[derive(Debug)]
@@ -24,6 +21,7 @@ pub struct BuildTask {
   pub module: BoxModule,
   pub forwarded_ids: ForwardedIdSet,
   pub module_build_cache: Option<ModuleBuildCache>,
+  pub force_build: bool,
 }
 
 #[async_trait::async_trait]
@@ -37,10 +35,23 @@ impl Task<TaskContext> for BuildTask {
       mut module,
       forwarded_ids,
       module_build_cache,
+      force_build,
     } = *self;
     let plugin_driver = build_context.plugin_driver.clone();
 
-    let build_start_time = module_build_cache.as_ref().map(|_| current_time());
+    if let Some(module_build_cache) = &module_build_cache
+      && module_build_cache
+        .restore(&mut module, &build_context, force_build)
+        .await?
+    {
+      return Ok(vec![Box::new(BuildResultTask {
+        build_result: BuildTaskResult::Cached(module.finish()),
+        plugin_driver,
+        forwarded_ids,
+      })]);
+    }
+
+    let pending_cache = module_build_cache.map(|cache| (cache, current_time()));
 
     plugin_driver
       .compilation_hooks
@@ -54,14 +65,12 @@ impl Task<TaskContext> for BuildTask {
 
     let result = module.build(build_context, None).await?;
 
-    if let (Some(module_build_cache), Some(build_start_time)) =
-      (module_build_cache, build_start_time)
-    {
+    if let Some((module_build_cache, build_start_time)) = pending_cache {
       module_build_cache.mark_pending(result.identifier(), build_start_time);
     }
 
     Ok(vec![Box::new(BuildResultTask {
-      build_result: ModuleBuildResult::Built(result),
+      build_result: BuildTaskResult::Built(result),
       plugin_driver,
       forwarded_ids,
     })])
@@ -69,14 +78,14 @@ impl Task<TaskContext> for BuildTask {
 }
 
 #[derive(Debug)]
-pub(super) enum ModuleBuildResult {
+pub(super) enum BuildTaskResult {
   Built(BoxModule),
   Cached(ModuleRef),
 }
 
 #[derive(Debug)]
 pub(super) struct BuildResultTask {
-  pub build_result: ModuleBuildResult,
+  pub build_result: BuildTaskResult,
   pub plugin_driver: SharedPluginDriver,
   pub forwarded_ids: ForwardedIdSet,
 }
@@ -93,7 +102,7 @@ impl Task<TaskContext> for BuildResultTask {
       mut forwarded_ids,
     } = *self;
     let module = match build_result {
-      ModuleBuildResult::Built(mut module) => {
+      BuildTaskResult::Built(mut module) => {
         plugin_driver
           .compilation_hooks
           .succeed_module
@@ -103,9 +112,14 @@ impl Task<TaskContext> for BuildResultTask {
             &mut module,
           )
           .await?;
-        ModuleRef::from(module)
+        if module.build_result().error().is_some()
+          && let Some(&build_meta) = context.force_build_modules.get(&module.identifier())
+        {
+          module.build_result_mut().build_meta = build_meta;
+        }
+        module.finish()
       }
-      ModuleBuildResult::Cached(module) => {
+      BuildTaskResult::Cached(module) => {
         plugin_driver
           .compilation_hooks
           .still_valid_module
@@ -134,26 +148,25 @@ impl Task<TaskContext> for BuildResultTask {
       .module_graph
       .get_optimization_bailout_mut(&module.identifier())
       .extend_from_slice(&build_info.optimization_bailouts);
-    let resource_id = ResourceId::from(module.identifier());
     context
       .artifact
       .file_dependencies
-      .add_files(&resource_id, &build_info.dependencies.file);
+      .add_module_files(module.identifier(), &build_info.dependencies.file);
     context
       .artifact
       .context_dependencies
-      .add_files(&resource_id, &build_info.dependencies.context);
+      .add_module_files(module.identifier(), &build_info.dependencies.context);
     context
       .artifact
       .missing_dependencies
-      .add_files(&resource_id, &build_info.dependencies.missing);
+      .add_module_files(module.identifier(), &build_info.dependencies.missing);
     context
       .artifact
       .build_dependencies
-      .add_files(&resource_id, &build_info.dependencies.build);
-    drop(build_info);
+      .add_module_files(module.identifier(), &build_info.dependencies.build);
 
     let module_graph = &mut context.artifact.module_graph;
+    let side_effect_free = module_declared_side_effect_free(module.as_ref()) == Some(true);
     let mut lazy_dependencies = LazyDependencies::default();
     let mut queue = VecDeque::new();
     let mut all_dependencies = vec![];
@@ -161,7 +174,7 @@ impl Task<TaskContext> for BuildResultTask {
       |dependencies: &[DependencyRef], current_block: Option<&AsyncDependenciesBlockRef>| {
         for (index_in_block, dependency) in dependencies.iter().enumerate() {
           let dependency_id = *dependency.id();
-          if let Some(until) = dependency.lazy() {
+          if side_effect_free && let Some(until) = dependency.lazy_until() {
             lazy_dependencies.insert(dependency, until);
           }
           all_dependencies.push(dependency_id);
@@ -193,16 +206,19 @@ impl Task<TaskContext> for BuildResultTask {
     }
 
     let module_identifier = module.identifier();
-
     module_graph.add_module(module);
+    context
+      .artifact
+      .affected_modules
+      .mark_as_add(&module_identifier);
 
     let mut tasks: Vec<Box<dyn Task<TaskContext>>> = vec![];
 
     let dependencies_to_process = if !lazy_dependencies.is_empty() {
-      let lazy_dependency_ids = lazy_dependencies
-        .all_lazy_dependencies()
-        .collect::<FxHashSet<_>>();
-      all_dependencies.retain(|dep| !lazy_dependency_ids.contains(dep));
+      for dependency_id in lazy_dependencies.all_lazy_dependencies() {
+        module_graph.add_lazy_dependency(dependency_id);
+      }
+      all_dependencies.retain(|dep| !module_graph.is_lazy_dependency(dep));
 
       if let Some(HasLazyDependencies::Pending(pending_forwarded_ids)) = context
         .artifact

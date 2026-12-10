@@ -1,36 +1,40 @@
 use std::{borrow::Cow, sync::Arc};
 
 use rspack_cacheable::{cacheable, cacheable_dyn, with::AsVec};
-use rspack_collections::Identifiable;
 use rspack_core::{
-  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, BuildInfo, BuildMeta, ChunkGraph,
-  CodeGenerationResultBuilder, Compilation, Context, DependenciesBlock, DependenciesBlockData,
-  DependencyRange, FactoryMetaStore, FreezeLock, ImportPhase, LibIdentOptions, Module,
-  ModuleArgument, ModuleCodeGenerationContext, ModuleFactoryCreateData, ModuleGraph,
-  ModuleIdentifier, ModuleLayer, ModuleType, NeedBuildContext, OutputOptions, RuntimeGlobals,
-  RuntimeSpec, SourceType, ValueCacheVersions, impl_module_meta_info, module_update_hash,
-  rspack_sources::{BoxSource, RawStringSource},
+  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, ChunkGraph,
+  CodeGenerationResultBuilder, Compilation, CompilerOptions, Context, DependenciesBlock,
+  DependenciesBlockData, DependencyRange, Etag, FactoryMetaStore, ImportPhase, LibIdentOptions,
+  Module, ModuleArgument, ModuleBuildResultState, ModuleCodeGenerationContext,
+  ModuleFactoryCreateData, ModuleGraph, ModuleIdentifier, ModuleLayer, ModuleType,
+  NeedBuildContext, OutputOptions, RuntimeGlobals, RuntimeSpec, SourceType, ValueCacheVersions,
+  impl_module_state, module_update_hash, rspack_sources::RawStringSource,
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
-use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
+use rspack_hash::{HashFunction, RspackHash, RspackHashDigest, RspackHasher};
 use rspack_plugin_javascript::dependency::CommonJsRequireDependency;
-use rspack_util::{
-  json_stringify,
-  source_map::{ModuleSourceMapConfig, SourceMapKind},
-};
+use rspack_util::json_stringify;
 
 use crate::{
-  dependency::{DependencyOptions, LazyCompilationDependency},
+  dependency::{DependencyOptions, LazyCompilationDependency, ReservedExternalDependency},
   utils::calc_value_dependency_key,
 };
 
 static MODULE_TYPE: ModuleType = ModuleType::JsAuto;
 static SOURCE_TYPE: [SourceType; 1] = [SourceType::JavaScript];
 
+#[cacheable]
+#[derive(Debug)]
+pub(crate) struct ReservedLayerExternals {
+  pub layer: ModuleLayer,
+  #[cacheable(with=AsVec)]
+  pub requests: Arc<[String]>,
+}
+
 // Library types whose wrappers pass externals as closure arguments baked into the entry chunk.
 const CLOSURE_LIBRARY_TYPES: [&str; 5] = ["umd", "umd2", "amd", "amd-require", "system"];
 
-fn has_closure_library(output: &OutputOptions) -> bool {
+pub(crate) fn has_closure_library(output: &OutputOptions) -> bool {
   if let Some(enabled) = &output.enabled_library_types
     && enabled
       .iter()
@@ -47,17 +51,12 @@ fn has_closure_library(output: &OutputOptions) -> bool {
 #[cacheable]
 #[derive(Debug)]
 pub(crate) struct LazyCompilationProxyModule {
-  build_info: FreezeLock<BuildInfo>,
-  build_meta: FreezeLock<BuildMeta>,
   factory_meta: FactoryMetaStore,
+  build_result: ModuleBuildResultState,
 
   readable_identifier: String,
   identifier: ModuleIdentifier,
   lib_ident: Option<String>,
-
-  dependencies_block: DependenciesBlockData,
-
-  source_map_kind: SourceMapKind,
 
   context: Box<Context>,
   layer: Option<ModuleLayer>,
@@ -65,22 +64,14 @@ pub(crate) struct LazyCompilationProxyModule {
   resource: String,
   active: bool,
   client: String,
-  // Immutable once collected from config; shared across every proxy module as a
+  // Immutable once collected for a layer; shared across its proxy modules as a
   // slice so each clones the `Arc`, not the whole list.
   #[cacheable(with=AsVec)]
   reserved_externals: Arc<[String]>,
+  #[cacheable(with=AsVec)]
+  reserved_layer_externals: Arc<[ReservedLayerExternals]>,
   #[cacheable(with=rspack_cacheable::rkyv::with::AtomicLoad<rspack_cacheable::rkyv::with::Relaxed>)]
   need_build: std::sync::atomic::AtomicBool,
-}
-
-impl ModuleSourceMapConfig for LazyCompilationProxyModule {
-  fn get_source_map_kind(&self) -> &SourceMapKind {
-    &self.source_map_kind
-  }
-
-  fn set_source_map_kind(&mut self, source_map: SourceMapKind) {
-    self.source_map_kind = source_map;
-  }
 }
 
 impl LazyCompilationProxyModule {
@@ -93,12 +84,20 @@ impl LazyCompilationProxyModule {
     resource: String,
     active: bool,
     client: String,
+    layer: Option<ModuleLayer>,
     reserved_externals: Arc<[String]>,
+    reserved_layer_externals: Arc<[ReservedLayerExternals]>,
   ) -> Self {
     let lib_ident = lib_ident.map(|s| format!("{s}!lazy-compilation-proxy"));
 
+    let original_dependency = &create_data.dependencies[0];
     let dep_options = DependencyOptions {
       request: create_data.request.clone(),
+      phase: original_dependency.get_phase(),
+      attributes: original_dependency.get_attributes().cloned(),
+      issuer: create_data.issuer.clone(),
+      issuer_layer: create_data.issuer_layer.clone(),
+      resolve_options: create_data.resolve_options.clone(),
       file_dependencies: create_data.file_dependencies.clone(),
       context_dependencies: create_data.context_dependencies.clone(),
       missing_dependencies: create_data.missing_dependencies.clone(),
@@ -106,29 +105,38 @@ impl LazyCompilationProxyModule {
     };
 
     Self {
-      build_info: Default::default(),
-      build_meta: Default::default(),
       factory_meta: Default::default(),
+      build_result: ModuleBuildResultState::default(),
       readable_identifier,
       lib_ident,
       identifier,
-      source_map_kind: SourceMapKind::empty(),
-      dependencies_block: Default::default(),
       context: Box::new(create_data.context.clone()),
-      layer: create_data.issuer_layer.clone(),
+      layer,
       dep_options,
       resource,
       active,
       client,
       reserved_externals,
+      reserved_layer_externals,
       need_build: false.into(),
     }
+  }
+
+  fn other_layer_externals(&self) -> impl Iterator<Item = &ReservedLayerExternals> {
+    self
+      .reserved_layer_externals
+      .iter()
+      .filter(|externals| Some(&externals.layer) != self.layer.as_ref())
   }
 
   pub fn invalid(&self) {
     self
       .need_build
       .store(true, std::sync::atomic::Ordering::Relaxed);
+  }
+
+  pub fn is_active(&self) -> bool {
+    self.active
   }
 }
 
@@ -137,7 +145,11 @@ impl_empty_diagnosable_trait!(LazyCompilationProxyModule);
 #[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for LazyCompilationProxyModule {
-  impl_module_meta_info!();
+  impl_module_state!();
+
+  fn identifier(&self) -> ModuleIdentifier {
+    self.identifier
+  }
 
   fn source_types(&self, _module_graph: &ModuleGraph) -> &[SourceType] {
     &SOURCE_TYPE
@@ -147,20 +159,16 @@ impl Module for LazyCompilationProxyModule {
     &MODULE_TYPE
   }
 
-  fn get_context(&self) -> Option<Box<Context>> {
-    Some(self.context.clone())
+  fn get_context(&self) -> Option<&Context> {
+    Some(&self.context)
   }
 
   fn get_layer(&self) -> Option<&ModuleLayer> {
     self.layer.as_ref()
   }
 
-  fn size(&self, _source_type: Option<&SourceType>, _compilation: Option<&Compilation>) -> f64 {
+  fn size(&self, _source_type: Option<&SourceType>) -> f64 {
     200f64
-  }
-
-  fn source(&self) -> Option<&BoxSource> {
-    None
   }
 
   fn readable_identifier(&self, _context: &Context) -> std::borrow::Cow<'_, str> {
@@ -186,8 +194,28 @@ impl Module for LazyCompilationProxyModule {
     }
   }
 
+  fn build_cache_etag(&self, options: &CompilerOptions) -> Option<Etag> {
+    let mut hasher = RspackHasher::new(&HashFunction::Xxhash64);
+    std::hash::Hash::hash(&(&self.client, self.active), &mut hasher);
+    if !self.active {
+      let closure_library = has_closure_library(&options.output);
+      std::hash::Hash::hash(&closure_library, &mut hasher);
+      if closure_library {
+        std::hash::Hash::hash(&(&self.layer, &self.reserved_externals), &mut hasher);
+        for externals in self.other_layer_externals() {
+          std::hash::Hash::hash(&(&externals.layer, &externals.requests), &mut hasher);
+        }
+      }
+    }
+    Some(Etag::from(format!("{:016x}", hasher.finish())))
+  }
+
   async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {
-    Ok(self.need_build_for_incremental(context.value_cache_versions))
+    Ok(
+      context.force_build
+        || self.active
+        || self.need_build.load(std::sync::atomic::Ordering::Relaxed),
+    )
   }
 
   async fn build(
@@ -223,20 +251,24 @@ impl Module for LazyCompilationProxyModule {
       // identifiers. Once the proxy activates and the lazily-built module
       // references those externals, the identifiers resolve instead of throwing.
       for request in self.reserved_externals.iter() {
-        dependencies.push(BoxDependency::new(CommonJsRequireDependency::new(
+        dependencies.push(BoxDependency::new(ReservedExternalDependency::new(
           request.clone(),
-          DependencyRange::new(0, 0),
-          None,
-          false,
-          None,
+          self.layer.clone(),
         )));
+      }
+      for externals in self.other_layer_externals() {
+        for request in externals.requests.iter() {
+          dependencies.push(BoxDependency::new(ReservedExternalDependency::new(
+            request.clone(),
+            Some(externals.layer.clone()),
+          )));
+        }
       }
     }
 
-    Ok(BoxModule::new(self).with_dependencies(
-      dependencies.into_iter().map(Into::into).collect(),
-      blocks.into_iter().map(Into::into).collect(),
-    ))
+    self.build_result.get_mut().dependencies_block =
+      DependenciesBlockData::new(dependencies, blocks);
+    Ok(BoxModule::new(self))
   }
 
   // #[tracing::instrument("LazyCompilationProxyModule::code_generation", skip_all, fields(identifier = ?self.identifier()))]
@@ -292,7 +324,14 @@ impl Module for LazyCompilationProxyModule {
 
       RawStringSource::from(format!(
         "{client}
-        {module_argument}.exports = {};
+        var load = function() {{ return {}; }};
+        var pending = load().then(
+          function(namespace) {{ pending = undefined; return namespace; }},
+          function(error) {{ pending = undefined; throw error; }}
+        );
+        {module_argument}.exports = {{
+          then: function(onFulfilled, onRejected) {{ return (pending || load()).then(onFulfilled, onRejected); }}
+        }};
         if ({module_argument}.hot) {{
           {module_argument}.hot.accept();
           {module_argument}.hot.accept({}, function() {{ {module_argument}.hot.invalidate(); }});
@@ -317,6 +356,8 @@ impl Module for LazyCompilationProxyModule {
         ),
       ))
     } else {
+      // This promise can only settle through a hot update. Reject it if HMR
+      // reaches a terminal status before the proxy is activated.
       RawStringSource::from(format!(
         "{client}
         var resolveSelf, onError;
@@ -324,7 +365,12 @@ impl Module for LazyCompilationProxyModule {
         if ({module_argument}.hot) {{
           {module_argument}.hot.accept();
           if ({module_argument}.hot.data && {module_argument}.hot.data.resolveSelf) {module_argument}.hot.data.resolveSelf({module_argument}.exports);
-          {module_argument}.hot.dispose(function(data) {{ data.resolveSelf = resolveSelf; dispose(data); }});
+          var onStatus = function(status) {{
+            if (status === \"abort\" || status === \"fail\") onError(new Error(\"Lazy compilation of \" + data + \" cannot finish because hot module replacement is in \" + status + \" status. Reload the page.\"));
+          }};
+          onStatus({module_argument}.hot.status());
+          {module_argument}.hot.addStatusHandler(onStatus);
+          {module_argument}.hot.dispose(function(data) {{ {module_argument}.hot.removeStatusHandler(onStatus); data.resolveSelf = resolveSelf; dispose(data); }});
         }}
         {keep_active}
       "
@@ -346,21 +392,5 @@ impl Module for LazyCompilationProxyModule {
     self.active.hash(&mut hasher);
     self.identifier.hash(&mut hasher);
     Ok(hasher.digest(&compilation.options.output.hash_digest))
-  }
-}
-
-impl Identifiable for LazyCompilationProxyModule {
-  fn identifier(&self) -> rspack_collections::Identifier {
-    self.identifier
-  }
-}
-
-impl DependenciesBlock for LazyCompilationProxyModule {
-  fn dependencies_block(&self) -> &DependenciesBlockData {
-    &self.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    &mut self.dependencies_block
   }
 }

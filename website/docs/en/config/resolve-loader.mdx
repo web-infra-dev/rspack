@@ -1,5 +1,5 @@
 ---
-description: 'This configuration item is consistent in type with resolve, but this setting only affects the resolution of loaders'
+description: 'Configure loader resolution with resolveLoader, including loader aliases and package entry defaults.'
 ---
 
 import { Tabs, Tab } from '@theme';
@@ -28,7 +28,7 @@ For example, if you are developing a loader and want to showcase its usage from 
 <Tabs>
   <Tab label="ESM">
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -45,7 +45,7 @@ export default {
   </Tab>
   <Tab label="CJS">
 
-```js title="rspack.config.cjs"
+```js filename="rspack.config.cjs"
 module.exports = {
   resolveLoader: {
     alias: {

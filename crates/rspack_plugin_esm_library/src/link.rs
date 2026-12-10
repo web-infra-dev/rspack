@@ -5,21 +5,24 @@ use std::{
 };
 
 use rayon::iter::Either;
-use rspack_collections::{IdentifierIndexMap, IdentifierIndexSet, IdentifierMap};
+use rspack_collections::{
+  IdentifierIndexMap, IdentifierIndexSet, IdentifierMap, IdentifierSet, SsoHashSet,
+};
 use rspack_core::{
   ChunkGraph, ChunkInitFragments, ChunkRenderContext, ChunkUkey,
   CodeGenerationDataChunkInitFragments, CodeGenerationDataConcatenationScopeOutput,
   CodeGenerationDataPreservedAssetImport, CodeGenerationPublicPathAutoReplace, Compilation,
   ConcatenationBindingPlan, ConcatenationBindingResolver, ConcatenationBindingTarget,
   ConcatenationContext, ConcatenationInterop, ConcatenationNameAllocator, ConditionalInitFragment,
-  DependencyType, ExportInfo, ExportMode, ExportProvided, ExportsInfoArtifact, ExportsType,
-  FindTargetResult, ImportSpec, InitFragmentKey, ModuleGraph, ModuleGraphCacheArtifact,
-  ModuleIdentifier, ModuleInfo, NAMESPACE_OBJECT_EXPORT, RuntimeGlobals, RuntimeGlobalsRenderMode,
-  RuntimeTemplateRenderMode, RuntimeVariable, SideEffectsStateArtifact, SourceType, URLStaticMode,
-  UsageState, UsedName, UsedNameItem, all_runtime_module_variables, analyze_module_scope,
-  find_target, get_cached_readable_identifier, get_module_directives, get_module_hashbang,
-  property_access, property_name, reserved_names::RESERVED_NAMES_ATOM_SET,
-  rspack_sources::ReplaceSource, to_normal_comment,
+  DependenciesBlock, DependencyId, DependencyType, ExportInfo, ExportMode, ExportProvided,
+  ExportsInfoArtifact, ExportsType, ExternalModule, FindTargetResult, ImportSpec, InitFragmentKey,
+  ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, ModuleInfo, NAMESPACE_OBJECT_EXPORT,
+  NormalModule, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeTemplateRenderMode,
+  RuntimeVariable, SideEffectsStateArtifact, SourceType, URLStaticMode, UsageState, UsedName,
+  UsedNameItem, all_runtime_module_variables, analyze_module_scope, find_target,
+  get_cached_readable_identifier, get_module_directives, get_module_hashbang, property_access,
+  property_name, reserved_names::RESERVED_NAMES_ATOM_SET, rspack_sources::ReplaceSource,
+  runtime_variable_name, to_normal_comment,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_intern::{Atom, AtomMap, IndexAtomSet};
@@ -119,10 +122,29 @@ impl EsmLibraryPlugin {
       .collect()
   }
 
+  fn is_external_request_fragment(key: &InitFragmentKey) -> bool {
+    matches!(key, InitFragmentKey::ModuleExternal(_))
+      // Rslib preserves entry `export *` declarations as constant init fragments.
+      || matches!(key, InitFragmentKey::Const(key) if key.starts_with("esm_module_reexport_star_"))
+  }
+
+  pub(super) fn parse_external_request(content: &str) -> Option<RawImportSource> {
+    if let Some((source, _)) = Self::parse_module_external_namespace_import(content) {
+      return Some(source);
+    }
+    let source = content
+      .trim()
+      .strip_prefix("export * from ")?
+      .strip_suffix(';')?;
+    serde_json::from_str(source)
+      .ok()
+      .map(|source| RawImportSource::Source((source, None)))
+  }
+
   fn module_external_fragment_content(
     init_fragment: Box<dyn rspack_core::InitFragment>,
   ) -> Option<String> {
-    if !matches!(init_fragment.key(), InitFragmentKey::ModuleExternal(_)) {
+    if !Self::is_external_request_fragment(init_fragment.key()) {
       return None;
     }
 
@@ -141,14 +163,14 @@ impl EsmLibraryPlugin {
     }
   }
 
-  fn collect_module_external_fragments_in_render_order<'a>(
+  pub(super) fn collect_module_external_fragments_in_render_order<'a>(
     init_fragment_groups: impl IntoIterator<Item = &'a ChunkInitFragments>,
   ) -> Vec<Box<dyn rspack_core::InitFragment>> {
     let mut ordered_fragments = Vec::new();
 
     for init_fragments in init_fragment_groups {
       for init_fragment in init_fragments {
-        if !matches!(init_fragment.key(), InitFragmentKey::ModuleExternal(_)) {
+        if !Self::is_external_request_fragment(init_fragment.key()) {
           continue;
         }
 
@@ -512,6 +534,171 @@ impl EsmLibraryPlugin {
     None
   }
 
+  fn request_order_frame(
+    module_graph: &ModuleGraph,
+    module_infos: &IdentifierIndexMap<ModuleInfo>,
+    module_id: &ModuleIdentifier,
+  ) -> (std::vec::IntoIter<DependencyId>, FxHashSet<RawImportSource>) {
+    let preserved_requests = module_infos
+      .get(module_id)
+      .and_then(|info| {
+        if let ModuleInfo::Concatenated(info) = info {
+          Some(&info.chunk_init_fragments)
+        } else {
+          None
+        }
+      })
+      .into_iter()
+      .flatten()
+      .filter_map(|fragment| {
+        Self::module_external_fragment_content(fragment.clone())
+          .and_then(|content| Self::parse_external_request(&content))
+      })
+      .collect::<FxHashSet<_>>();
+    let mut dependencies = module_graph
+      .get_outgoing_deps_in_order(module_id)
+      .filter_map(|id| {
+        let dependency = module_graph.dependency_by_id(id);
+        Some((dependency.source_order()?, *id))
+      })
+      .collect::<Vec<_>>();
+    dependencies.sort_by_key(|(order, _)| *order);
+    let ordered_deps = dependencies
+      .into_iter()
+      .map(|(_, id)| id)
+      .collect::<Vec<_>>();
+    (ordered_deps.into_iter(), preserved_requests)
+  }
+
+  fn collect_request_order(
+    compilation: &Compilation,
+    chunk_link: &mut ChunkLinkContext,
+    module_infos: &IdentifierIndexMap<ModuleInfo>,
+    external_module_init_fragments: &IdentifierMap<ChunkInitFragments>,
+  ) {
+    let module_graph = compilation.get_module_graph();
+    // Walk non-external modules in this chunk in DFS dependency source order starting from
+    // pre-order roots so an importer's earlier requests stay ahead of a descendant module's
+    // requests (and earlier local subtrees stay ahead of later requests in the importer).
+    let mut chunk_modules: IdentifierIndexSet = chunk_link
+      .hoisted_modules
+      .iter()
+      .chain(&chunk_link.decl_modules)
+      .copied()
+      .filter(|module_id| {
+        module_graph
+          .module_by_identifier(module_id)
+          .is_some_and(|module| !module.is::<ExternalModule>())
+      })
+      .collect();
+    chunk_modules.sort_by(|a, b| {
+      module_graph
+        .get_pre_order_index(a)
+        .unwrap_or(u32::MAX)
+        .cmp(&module_graph.get_pre_order_index(b).unwrap_or(u32::MAX))
+    });
+
+    let mut visited = IdentifierSet::default();
+    let mut stack = Vec::new();
+    for root in &chunk_modules {
+      if !visited.insert(*root) {
+        continue;
+      }
+      stack.push(Self::request_order_frame(module_graph, module_infos, root));
+      while let Some((dependencies, preserved_requests)) = stack.last_mut() {
+        let Some(dependency_id) = dependencies.next() else {
+          stack.pop();
+          continue;
+        };
+        let Some(connection) = module_graph.connection_by_dependency_id(&dependency_id) else {
+          continue;
+        };
+        let target = connection.module_identifier();
+        let target_module = module_graph
+          .module_by_identifier(target)
+          .expect("should have module");
+        if let Some(external) = target_module.downcast_ref::<ExternalModule>() {
+          let source =
+            RawImportSource::Source((external.get_request().primary().to_string(), None));
+          if preserved_requests.contains(&source) {
+            // Rslib disables these graph edges, but the native request is still emitted.
+            chunk_link.request_order.insert(source);
+            continue;
+          }
+        }
+        if !connection.is_target_active(
+          module_graph,
+          None,
+          &compilation.module_graph_cache_artifact,
+          &compilation
+            .build_module_graph_artifact
+            .side_effects_state_artifact,
+          &compilation.exports_info_artifact,
+        ) {
+          continue;
+        }
+        if let Some(asset_import) = compilation
+          .code_generation_results
+          .get_one(target)
+          .data()
+          .get::<CodeGenerationDataPreservedAssetImport>()
+        {
+          chunk_link.request_order.insert(RawImportSource::Source((
+            asset_import.request().to_string(),
+            None,
+          )));
+          continue;
+        }
+        if let Some(target_chunks) = compilation
+          .build_chunk_graph_artifact
+          .chunk_graph
+          .try_get_module_chunks(target)
+          && target_chunks.len() == 1
+          && let Some(target_chunk) = target_chunks.iter().next()
+          && *target_chunk != chunk_link.chunk
+        {
+          // The importer requests the target chunk; native requests inside it belong to that chunk.
+          chunk_link
+            .request_order
+            .insert(RawImportSource::Chunk(*target_chunk));
+          continue;
+        }
+        if target_module
+          .downcast_ref::<ExternalModule>()
+          .is_some_and(|external| external.resolve_external_type() == "module")
+        {
+          let fragments = match module_infos.get(target) {
+            Some(ModuleInfo::Concatenated(info)) => {
+              if let Some(import_map) = &info.import_map {
+                chunk_link
+                  .request_order
+                  .extend(import_map.keys().cloned().map(RawImportSource::Source));
+              }
+              Some(&info.chunk_init_fragments)
+            }
+            Some(ModuleInfo::External(info)) => external_module_init_fragments.get(&info.module),
+            None => None,
+          };
+          if let Some(fragments) = fragments {
+            chunk_link.request_order.extend(
+              Self::collect_module_external_namespace_imports(fragments)
+                .into_iter()
+                .map(|(source, _)| source),
+            );
+          }
+          continue;
+        }
+        if chunk_modules.contains(target) && visited.insert(*target) {
+          stack.push(Self::request_order_frame(
+            module_graph,
+            module_infos,
+            target,
+          ));
+        }
+      }
+    }
+  }
+
   pub(crate) async fn link(
     &self,
     compilation: &Compilation,
@@ -593,6 +780,15 @@ impl EsmLibraryPlugin {
       })
       .collect::<FxHashSet<_>>();
 
+    for chunk_link in link.values_mut() {
+      Self::collect_request_order(
+        compilation,
+        chunk_link,
+        &concate_modules_map,
+        &external_module_init_fragments,
+      );
+    }
+
     let concatenation_context =
       ConcatenationContext::prepare(&concate_modules_map, compilation, None);
 
@@ -618,7 +814,7 @@ impl EsmLibraryPlugin {
       normalize_export_name: Some(|module_graph, module, export_name| {
         let is_source_phase_external = module_graph
           .module_by_identifier(module)
-          .and_then(|module| module.as_external_module())
+          .and_then(|module| module.downcast_ref::<ExternalModule>())
           .is_some_and(|external_module| external_module.get_import_phase().is_source());
         if is_source_phase_external
           && export_name
@@ -732,7 +928,7 @@ impl EsmLibraryPlugin {
                   // source to make the binding available.
                   if let Some(ext) = module_graph
                     .module_by_identifier(&symbol_binding.module)
-                    .and_then(|m| m.as_external_module())
+                    .and_then(|m| m.downcast_ref::<ExternalModule>())
                     && ext.resolve_external_type() == "module"
                   {
                     let Some((raw_import_source, import_binding)) = binding_resolver
@@ -954,7 +1150,7 @@ var {} = {{}};
 
   fn validate_single_chunk(
     m: ModuleIdentifier,
-    chunks: &FxHashSet<ChunkUkey>,
+    chunks: &SsoHashSet<ChunkUkey>,
   ) -> rspack_error::Result<ChunkUkey> {
     match chunks.len() {
       0 => Err(rspack_error::error!("module {m} is not in any chunk")),
@@ -972,6 +1168,15 @@ var {} = {{}};
       return used_names;
     }
 
+    used_names.extend(
+      [
+        RuntimeVariable::Require,
+        RuntimeVariable::Modules,
+        RuntimeVariable::ModuleCache,
+        RuntimeVariable::Context,
+      ]
+      .map(|variable| Atom::from(runtime_variable_name(&variable))),
+    );
     used_names.extend(all_runtime_module_variables().map(Atom::from));
 
     for (_, runtime_global) in RuntimeGlobals::all().iter_names() {
@@ -1022,14 +1227,18 @@ var {} = {{}};
     let module_graph = compilation.get_module_graph();
 
     let mut all_used_names: FxHashSet<Atom> = RESERVED_NAMES_ATOM_SET.clone();
+    // Shared by the require bootstrap and deferred namespace runtime in both
+    // runtime modes. Hoisted user bindings must not shadow this cache.
+    all_used_names.insert("__rspack_deferred_exports".into());
     all_used_names.extend(runtime_module_used_names.iter().cloned());
     all_used_names.extend(chunk_link.hoisted_modules.iter().flat_map(|m| {
       let info = &concate_modules_map[m];
       info
         .as_concatenated()
-        .global_scope_ident
+        .analysis
         .iter()
-        .map(|ident| Atom::from(&ident.id.sym))
+        .flat_map(|analysis| analysis.unresolved_references())
+        .map(|ident| ident.name.clone())
     }));
 
     // merge all all_used_names from hoisted modules
@@ -1196,12 +1405,11 @@ var {} = {{}};
           && namespace_export_symbol.starts_with(NAMESPACE_OBJECT_EXPORT)
           && namespace_export_symbol.len() > NAMESPACE_OBJECT_EXPORT.len()
         {
-          let name: Atom =
-            Atom::from(namespace_export_symbol[NAMESPACE_OBJECT_EXPORT.len()..].to_string());
+          let name: Atom = Atom::from(&namespace_export_symbol[NAMESPACE_OBJECT_EXPORT.len()..]);
           name_allocator.insert(name.clone());
           concate_info
             .internal_names
-            .insert(namespace_export_symbol.clone(), name.clone());
+            .insert(namespace_export_symbol.clone(), name);
         }
 
         // Handle namespaceObjectName for concatenated type
@@ -1231,7 +1439,7 @@ var {} = {{}};
             )
           }
         };
-        concate_info.namespace_object_name = Some(namespace_object_name.clone());
+        concate_info.namespace_object_name = Some(namespace_object_name);
 
         name_allocator.assign_interop_names(info, concatenation_context);
       }
@@ -1387,8 +1595,7 @@ var {} = {{}};
                 let chunk_init_fragments = codegen_res
                   .data()
                   .get::<CodeGenerationDataChunkInitFragments>()
-                  .map(|fragments| fragments.inner().clone())
-                  .unwrap_or_default();
+                  .map_or_default(|fragments| fragments.inner().clone());
                 Ok((
                   ModuleInfo::External(external_module_info),
                   if chunk_init_fragments.is_empty() {
@@ -1436,8 +1643,10 @@ var {} = {{}};
 
                 let jsx = module
                   .as_ref()
-                  .as_normal_module()
-                  .and_then(|normal_module| normal_module.get_parser_options())
+                  .downcast_ref::<NormalModule>()
+                  .and_then(|normal_module| {
+                    normal_module.get_parser_options(&compilation.options.module)
+                  })
                   .and_then(|options| {
                     options
                       .get_javascript()
@@ -1451,13 +1660,11 @@ var {} = {{}};
                   .into_owned();
                 analyze_module_scope(&source_str, jsx, &mut concate_info)?;
                 concate_info.source = Some(ReplaceSource::new(render_source.source.clone()));
-                concate_info.internal_source = Some(render_source.source.clone());
                 concate_info.runtime_requirements = runtime_requirements;
                 concate_info.chunk_init_fragments = codegen_res
                   .data()
                   .get::<CodeGenerationDataChunkInitFragments>()
-                  .map(|fragments| fragments.inner().clone())
-                  .unwrap_or_default();
+                  .map_or_default(|fragments| fragments.inner().clone());
                 concate_info
                   .chunk_init_fragments
                   .extend(chunk_init_fragments);
@@ -1555,7 +1762,7 @@ var {} = {{}};
       .module_by_identifier(&module_id)
       .expect("should have module");
 
-    if module.as_external_module().is_some() {
+    if module.is::<ExternalModule>() {
       let result: FxIndexSet<_> = std::iter::once(Either::Right(module_id)).collect();
       if collect_own_exports {
         cache.insert(module_id, result.clone());
@@ -1923,7 +2130,7 @@ var {} = {{}};
 
                 let exported = Self::add_chunk_export(
                   entry_chunk,
-                  export_name.clone(),
+                  export_name,
                   name.clone(),
                   exports,
                   !allow_rename,
@@ -1953,7 +2160,7 @@ var {} = {{}};
 
                 let exported = Self::add_chunk_export(
                   ref_chunk,
-                  local_name.clone(),
+                  local_name,
                   name.clone(),
                   exports,
                   !allow_rename
@@ -1978,8 +2185,8 @@ var {} = {{}};
                   Self::add_chunk_re_export(
                     entry_chunk,
                     ref_chunk,
-                    exported.clone(),
-                    name.clone(),
+                    exported,
+                    name,
                     exports,
                     !allow_rename,
                   );
@@ -2027,8 +2234,8 @@ var {} = {{}};
                 Self::add_chunk_re_export(
                   entry_chunk,
                   current_chunk,
-                  exported.clone(),
-                  name.clone(),
+                  exported,
+                  name,
                   exports,
                   !allow_rename,
                 );
@@ -2080,7 +2287,7 @@ var {} = {{}};
       let external_module = module_graph
         .module_by_identifier(&id)
         .expect("should have module")
-        .as_external_module()
+        .downcast_ref::<ExternalModule>()
         .expect("should be external module");
       if external_module.resolve_external_type() != "module" {
         continue;
@@ -2325,16 +2532,12 @@ var {} = {{}};
         let Some(normal_module) = module_graph
           .module_by_identifier(&module_id)
           .expect("should have module")
-          .as_normal_module()
+          .downcast_ref::<NormalModule>()
         else {
           continue;
         };
 
-        let Some(abs_path) = normal_module
-          .resource_resolved_data()
-          .path()
-          .map(|p| p.as_std_path())
-        else {
+        let Some(abs_path) = normal_module.resource_resolved_data().path() else {
           continue;
         };
 
@@ -2460,13 +2663,7 @@ var {} = {{}};
           // Just export the namespace object itself.
           needed_namespace.insert(dyn_target);
 
-          Self::add_chunk_export(
-            target_chunk,
-            ns_name.clone(),
-            ns_name.clone(),
-            &mut exports,
-            false,
-          );
+          Self::add_chunk_export(target_chunk, ns_name.clone(), ns_name, &mut exports, false);
         } else {
           // No namespace object — export individual module exports directly on the chunk.
           errors.extend(self.link_entry_module_exports(
@@ -2522,7 +2719,7 @@ var {} = {{}};
           chunk_link.raw_import_stmts.insert(
             RawImportSource::Chunk(runtime_chunk),
             ImportSpec {
-              atoms: std::iter::once((require_symbol.clone(), require_symbol.clone())).collect(),
+              atoms: std::iter::once((require_symbol.clone(), require_symbol)).collect(),
               default_import: None,
               ns_import: None,
             },
@@ -2640,7 +2837,7 @@ var {} = {{}};
               options.ids.clone(),
               needed_namespace_objects,
               options.call,
-              !options.direct_import,
+              !options.direct_import || options.this_free,
               module.build_meta().strict_esm_module(),
               options.asi_safe,
               required,
@@ -2722,7 +2919,7 @@ var {} = {{}};
           let exported = Self::add_chunk_export(
             ref_chunk,
             orig_symbol.clone(),
-            orig_symbol.clone(),
+            orig_symbol,
             &mut exports,
             false,
           )
@@ -2816,7 +3013,7 @@ var {} = {{}};
         {
           chunk_link
             .raw_import_stmts
-            .swap_remove(&RawImportSource::Source(key));
+            .shift_remove(&RawImportSource::Source(key));
         }
       }
 
@@ -2862,7 +3059,7 @@ var {} = {{}};
       for (key, locals) in removed_import_stmts {
         chunk_link
           .raw_import_stmts
-          .swap_remove(&RawImportSource::Source(key.clone()));
+          .shift_remove(&RawImportSource::Source(key.clone()));
 
         // change it from normal export to re-export
         for (local, imported) in locals {
@@ -3182,6 +3379,7 @@ fn normal_render(
 
 #[cfg(test)]
 mod tests {
+  use rspack_collections::SsoHashSet;
   use rspack_core::{
     ChunkInitFragments, ConcatenationNameAllocator, InitFragmentKey, ModuleIdentifier,
   };
@@ -3193,7 +3391,7 @@ mod tests {
   #[test]
   fn get_module_chunk_empty_chunks_returns_error() {
     let m = ModuleIdentifier::from("test_module");
-    let chunks = FxHashSet::default();
+    let chunks = SsoHashSet::default();
     let result = EsmLibraryPlugin::validate_single_chunk(m, &chunks);
     assert!(result.is_err());
     let err_msg = result.unwrap_err().to_string();
@@ -3206,7 +3404,7 @@ mod tests {
   #[test]
   fn get_module_chunk_multiple_chunks_returns_error() {
     let m = ModuleIdentifier::from("test_module");
-    let mut chunks = FxHashSet::default();
+    let mut chunks = SsoHashSet::default();
     chunks.insert(
       rspack_core::ChunkGraph::default()
         .create_chunk(None, rspack_core::ChunkKind::Normal)
@@ -3232,7 +3430,7 @@ mod tests {
     let expected_chunk = rspack_core::ChunkGraph::default()
       .create_chunk(None, rspack_core::ChunkKind::Normal)
       .expect("test Chunk allocation");
-    let mut chunks = FxHashSet::default();
+    let mut chunks = SsoHashSet::default();
     chunks.insert(expected_chunk);
     let result = EsmLibraryPlugin::validate_single_chunk(m, &chunks);
     assert!(result.is_ok());

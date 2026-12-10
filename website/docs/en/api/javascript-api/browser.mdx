@@ -20,7 +20,7 @@ Run `@rspack/browser` inside a dedicated Web Worker, because `Atomics.wait` is n
 
 Except for the browser-specific file system and Worker setup, the rest of the API is consistent with the [JavaScript API](/api/javascript-api/) of `@rspack/core`.
 
-```ts title="main.ts"
+```ts filename="main.ts"
 const worker = new Worker(new URL('./rspack.worker.ts', import.meta.url), {
   type: 'module',
 });
@@ -32,7 +32,7 @@ worker.addEventListener('message', (event) => {
 });
 ```
 
-```ts title="rspack.worker.ts"
+```ts filename="rspack.worker.ts"
 import { rspack, builtinMemFs } from '@rspack/browser';
 
 builtinMemFs.volume.fromJSON({
@@ -53,7 +53,7 @@ Note that `@rspack/browser` internally uses [SharedArrayBuffer](https://develope
 
 If you are using Rspack as your project's bundler, you can set it through [devServer.headers](/config/dev-server#devserverheaders):
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     headers: {
@@ -66,7 +66,7 @@ export default {
 
 If you are using Rsbuild as your project's bundler, you can set it through [server.headers](https://rsbuild.rs/config/server/headers#serverheaders):
 
-```ts title="rsbuild.config.ts"
+```ts filename="rsbuild.config.ts"
 export default {
   server: {
     headers: {
@@ -100,7 +100,7 @@ const files = builtinMemFs.volume.toJSON();
 `builtinMemFs` is a global singleton instance. In scenarios involving concurrent builds of multiple projects, it is recommended to enable [experiments.useInputFileSystem](/config/experiments#experimentsuseinputfilesystem) to avoid conflicts.  
 Please note that, currently in the `@rspack/browser`, `experiments.useInputFileSystem` can only intercept project files that will be ultimately bundled, and cannot intercept files relied upon during the build process, such as those used by Loaders (see also [BrowserRequirePlugin#modules](/api/javascript-api/browser#modules) below).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { builtinMemFs } from '@rspack/browser';
 
 const projectFs = builtinMemFs.memfs(filteredFiles);
@@ -139,7 +139,7 @@ builtinMemFs.volume.fromJSON({
 
 `@rspack/browser` provides the `BrowserHttpImportEsmPlugin` plugin. This plugin rewrites third-party dependency module specifiers to URLs of ESM CDNs during module resolution. For example, `import React from "react"` will be rewritten as `import React from "https://esm.sh/react"`. Together with Rspack's [buildHttp](/config/experiments#experimentsbuildhttp) feature, dependencies can be dynamically loaded over HTTP during bundling.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { BrowserHttpImportEsmPlugin } from '@rspack/browser';
 
 export default {
@@ -189,7 +189,7 @@ When using `BrowserHttpImportEsmPlugin`, the rewriting of dependency identifiers
 
 To resolve this issue, you can configure the plugin’s `dependencyUrl` option to preemptively skip requests that should be handled by `resolve.alias`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { BrowserHttpImportEsmPlugin } from '@rspack/browser';
 
 export default {
@@ -238,8 +238,8 @@ interface BrowserRequirePluginOptions {
 
 This option allows you to directly map a module request id to any JavaScript object within the project. Note that you need to create a corresponding empty file in `memfs`:
 
-```js title="rspack.config.mjs"
-import { BrowserRequirePlugin, builtinMemfs } from '@rspack/browser';
+```js filename="rspack.config.mjs"
+import { BrowserRequirePlugin, builtinMemFs } from '@rspack/browser';
 import CustomLoader from './custom-loader';
 
 builtinMemFs.volume.fromJSON({
@@ -273,7 +273,7 @@ This option is used to simulate the `require` process in Node.js: it resolves mo
 Rspack does not execute user code during bundling. For security, it is recommended to run the final bundled output inside an iframe.
 :::
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { BrowserRequirePlugin } from '@rspack/browser';
 
 export default {
@@ -305,7 +305,7 @@ When using ModuleFederationPlugin in the browser, please note the following:
 1. You need to enable the [BrowserHttpImportEsmPlugin](/api/javascript-api/browser#browserhttpimportesmplugin) plugin, as module federation needs to load its runtime dependencies. The CDN needs to provide the development version of `@module-federation/webpack-bundler-runtime` (Magic Comments in the output shouldn't be removed).
 2. Shared modules set in ModuleFederationPlugin also need to be configured with `external` and specified versions in BrowserHttpImportEsmPlugin. If you're using `esm.sh` as CDN, you can refer to the following code:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { BrowserHttpImportEsmPlugin } from '@rspack/browser';
 
 new BrowserHttpImportEsmPlugin({

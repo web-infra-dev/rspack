@@ -2,7 +2,6 @@ use std::{
   ffi::c_void,
   hash::Hash,
   marker::PhantomData,
-  ptr::NonNull,
   sync::{Arc, RwLock},
 };
 
@@ -37,17 +36,16 @@ use rspack_core::{
   CompilerShouldEmitHook, CompilerThisCompilation, CompilerThisCompilationHook,
   ContextModuleFactoryAfterResolve, ContextModuleFactoryAfterResolveHook,
   ContextModuleFactoryBeforeResolve, ContextModuleFactoryBeforeResolveHook, ExecuteModuleId,
-  ExternalModuleChunkCondition, ExternalModuleChunkConditionHook, LoaderContext, Module,
-  ModuleFactoryCreateData, ModuleId, ModuleIdentifier, ModuleIdsArtifact, NormalModuleCreateData,
+  ExternalModuleChunkCondition, ExternalModuleChunkConditionHook, Module, ModuleFactoryCreateData,
+  ModuleId, ModuleIdentifier, ModuleIdsArtifact, NormalModuleCreateData,
   NormalModuleFactoryAfterResolve, NormalModuleFactoryAfterResolveHook,
   NormalModuleFactoryBeforeResolve, NormalModuleFactoryBeforeResolveHook,
   NormalModuleFactoryCreateModule, NormalModuleFactoryCreateModuleHook,
   NormalModuleFactoryFactorize, NormalModuleFactoryFactorizeHook, NormalModuleFactoryResolve,
   NormalModuleFactoryResolveForScheme, NormalModuleFactoryResolveForSchemeHook,
-  NormalModuleFactoryResolveHook, NormalModuleFactoryResolveResult, NormalModuleLoader,
-  NormalModuleLoaderHook, ResourceData, RunnerContext, RuntimeGlobals, RuntimeModule,
-  RuntimeModuleGenerateContext, Scheme, build_module_graph::BuildModuleGraphArtifact,
-  parse_resource, rspack_sources::RawStringSource,
+  NormalModuleFactoryResolveHook, NormalModuleFactoryResolveResult, ResourceData, RuntimeGlobals,
+  RuntimeModule, RuntimeModuleGenerateContext, Scheme,
+  build_module_graph::BuildModuleGraphArtifact, parse_resource, rspack_sources::RawStringSource,
 };
 use rspack_error::Diagnostic;
 use rspack_hash::RspackHasher;
@@ -101,7 +99,7 @@ use crate::{
     JsCreateData, JsNormalModuleFactoryCreateModuleArgs, JsResolveData, JsResolveForSchemeArgs,
     JsResolveForSchemeOutput,
   },
-  plugins::js_loader::{JsLoaderContext, merge_loader_context},
+  resource_data::JsResourceData,
   rsdoctor::{
     JsRsdoctorAssetPatch, JsRsdoctorChunkGraph, JsRsdoctorModuleGraph, JsRsdoctorModuleIdsPatch,
     JsRsdoctorModuleSourcesPatch,
@@ -288,6 +286,20 @@ impl RegisterJsTapsInner {
     }
   }
 
+  #[inline(never)]
+  async fn call_register_if_needed(
+    &self,
+    kind: RegisterJsTapKind,
+    tap_stages: &[i32],
+  ) -> rspack_error::Result<RegisterFunctionOutput> {
+    if let Some(non_skippable_registers) = &self.non_skippable_registers
+      && !non_skippable_registers.is_non_skippable(&kind)
+    {
+      return Ok(Vec::new());
+    }
+    self.call_register(tap_stages).await
+  }
+
   pub async fn call_register(
     &self,
     used_stages: &[i32],
@@ -425,15 +437,15 @@ macro_rules! define_register {
         &self,
         hook: &$tap_hook,
       ) -> rspack_error::Result<Vec<<$tap_hook as Hook>::Tap>> {
-        if let Some(non_skippable_registers) = &self.inner.non_skippable_registers && !non_skippable_registers.is_non_skippable(&$kind) {
-          return Ok(Vec::new());
+        let js_taps = self
+          .inner
+          .call_register_if_needed($kind, hook.tap_stages())
+          .await?;
+        let mut taps = Vec::with_capacity(js_taps.len());
+        for tap in js_taps {
+          taps.push(Box::new($tap_name::new(tap)) as <$tap_hook as Hook>::Tap);
         }
-        let js_taps = self.inner.call_register(hook.tap_stages()).await?;
-        let js_taps = js_taps
-          .iter()
-          .map(|t| Box::new($tap_name::new(t.clone())) as <$tap_hook as Hook>::Tap)
-          .collect();
-        Ok(js_taps)
+        Ok(taps)
       }
     }
   };
@@ -496,7 +508,6 @@ pub enum RegisterJsTapKind {
   RsdoctorPluginModuleIds,
   RsdoctorPluginModuleSources,
   RsdoctorPluginAssets,
-  NormalModuleLoader,
 }
 
 #[derive(Default, Clone)]
@@ -626,10 +637,6 @@ pub struct RegisterJsTaps {
   )]
   pub register_compilation_after_seal_taps: RegisterFunction,
   #[napi(
-    ts_type = "(stages: Array<number>) => Array<{ function: ((arg: JsLoaderContext) => JsLoaderContext); stage: number; }>"
-  )]
-  pub register_normal_module_loader_taps: RegisterFunction,
-  #[napi(
     ts_type = "(stages: Array<number>) => Array<{ function: ((arg: JsResolveData) => Promise<[boolean | undefined, JsResolveData]>); stage: number; }>"
   )]
   pub register_normal_module_factory_before_resolve_taps: RegisterFunction,
@@ -642,7 +649,7 @@ pub struct RegisterJsTaps {
   )]
   pub register_normal_module_factory_resolve_taps: RegisterFunction,
   #[napi(
-    ts_type = "(stages: Array<number>) => Array<{ function: ((arg: JsResolveForSchemeArgs) => Promise<[boolean | undefined, JsResolveForSchemeArgs]>); stage: number; }>"
+    ts_type = "(stages: Array<number>) => Array<{ function: ((arg: JsResolveForSchemeArgs) => Promise<[boolean | undefined, JsResourceDataUpdate]>); stage: number; }>"
   )]
   pub register_normal_module_factory_resolve_for_scheme_taps: RegisterFunction,
   #[napi(
@@ -740,6 +747,8 @@ pub struct RegisterJsTaps {
 }
 
 /* Compiler Hooks */
+// `cache = false, skip = false` makes every `thisCompilation` call wait for the
+// JS thread. `Compiler::compile` relies on that to free the previous assets.
 define_register!(
   RegisterCompilerThisCompilationTaps,
   tap = CompilerThisCompilationTap<JsCompilationWrapper, ()> @ CompilerThisCompilationHook,
@@ -936,15 +945,6 @@ define_register!(
   tap = CompilationAfterSealTap<(), Promise<()>> @ CompilationAfterSealHook,
   cache = false,
   kind = RegisterJsTapKind::CompilationAfterSeal,
-  skip = true,
-);
-
-/* NormalModule Hooks */
-define_register!(
-  RegisterNormalModuleLoaderTaps,
-  tap = NormalModuleLoaderTap<JsLoaderContext, JsLoaderContext> @ NormalModuleLoaderHook,
-  cache = true,
-  kind = RegisterJsTapKind::NormalModuleLoader,
   skip = true,
 );
 
@@ -1285,15 +1285,10 @@ impl CompilationBuildModule for CompilationBuildModuleTap {
     _compilation_id: CompilationId,
     module: &mut BoxModule,
   ) -> rspack_error::Result<()> {
-    #[allow(clippy::unwrap_used)]
-    let _ = self
+    self
       .function
-      .call_with_sync(ModuleObject::with_ptr(
-        NonNull::new(module.as_mut() as *const dyn Module as *mut dyn Module).unwrap(),
-        compiler_id,
-      ))
-      .await?;
-    Ok(())
+      .call_with_sync(ModuleObject::with_mut(module.as_mut(), compiler_id))
+      .await
   }
 
   fn stage(&self) -> i32 {
@@ -1309,11 +1304,10 @@ impl CompilationStillValidModule for CompilationStillValidModuleTap {
     _compilation_id: CompilationId,
     module: &dyn Module,
   ) -> rspack_error::Result<()> {
-    let _ = self
+    self
       .function
-      .call_with_sync(ModuleObject::with_ptr(NonNull::from(module), compiler_id))
-      .await?;
-    Ok(())
+      .call_with_sync(ModuleObject::with_ptr(module, compiler_id))
+      .await
   }
 
   fn stage(&self) -> i32 {
@@ -1329,15 +1323,10 @@ impl CompilationSucceedModule for CompilationSucceedModuleTap {
     _compilation_id: CompilationId,
     module: &mut BoxModule,
   ) -> rspack_error::Result<()> {
-    #[allow(clippy::unwrap_used)]
-    let _ = self
+    self
       .function
-      .call_with_sync(ModuleObject::with_ptr(
-        NonNull::new(module.as_mut() as *const dyn Module as *mut dyn Module).unwrap(),
-        compiler_id,
-      ))
-      .await?;
-    Ok(())
+      .call_with_sync(ModuleObject::with_mut(module.as_mut(), compiler_id))
+      .await
   }
 
   fn stage(&self) -> i32 {
@@ -1556,15 +1545,26 @@ impl CompilationRuntimeModule for CompilationRuntimeModuleTap {
     let Some(module) = runtime_modules.get(m) else {
       return Ok(());
     };
-    let runtime_template = compilation
-      .runtime_template
-      .create_runtime_module_code_template();
-    let context = RuntimeModuleGenerateContext {
-      compilation,
-      runtime_template: &runtime_template,
+    let legacy = compilation.runtime_template.render_mode().is_legacy();
+    // Reuse the JS generator's output for bridge detection if the hook leaves it unchanged.
+    let source_string = if !legacy
+      && !module.full_hash()
+      && !module.dependent_hash()
+      && let Some(source) = module.generated_source_for_bridge(compilation)
+      && module.get_custom_source().is_none()
+    {
+      source.await?.source().into_string_lossy().into_owned()
+    } else {
+      let runtime_template = compilation
+        .runtime_template
+        .create_runtime_module_code_template();
+      let context = RuntimeModuleGenerateContext {
+        compilation,
+        runtime_template: &runtime_template,
+      };
+      module.generate(&context).await?
     };
-    let source_string = module.generate(&context).await?;
-    let runtime_module_prefix = if compilation.runtime_template.render_mode().is_legacy() {
+    let runtime_module_prefix = if legacy {
       "webpack/runtime/"
     } else {
       "rspack/runtime/"
@@ -1703,21 +1703,6 @@ impl CompilationAfterSeal for CompilationAfterSealTap {
 }
 
 #[async_trait]
-impl NormalModuleLoader for NormalModuleLoaderTap {
-  async fn run(&self, context: &mut LoaderContext<RunnerContext>) -> rspack_error::Result<()> {
-    let data = self
-      .function
-      .call_with_sync(JsLoaderContext::try_from(&mut *context)?)
-      .await?;
-    merge_loader_context(context, data)
-  }
-
-  fn stage(&self) -> i32 {
-    self.stage
-  }
-}
-
-#[async_trait]
 impl NormalModuleFactoryBeforeResolve for NormalModuleFactoryBeforeResolveTap {
   async fn run(&self, data: &mut ModuleFactoryCreateData) -> rspack_error::Result<Option<bool>> {
     match self
@@ -1790,14 +1775,14 @@ impl NormalModuleFactoryResolve for NormalModuleFactoryResolveTap {
 impl NormalModuleFactoryResolveForScheme for NormalModuleFactoryResolveForSchemeTap {
   async fn run(
     &self,
-    _data: &mut ModuleFactoryCreateData,
+    data: &mut ModuleFactoryCreateData,
     resource_data: &mut ResourceData,
     scheme: &Scheme,
   ) -> rspack_error::Result<Option<bool>> {
     let (bail, new_resource_data) = self
       .function
       .call_with_promise(JsResolveForSchemeArgs {
-        resource_data: (&*resource_data).into(),
+        resource_data: JsResourceData::new(resource_data, data.build_context.compiler_id),
         scheme: scheme.to_string(),
       })
       .await?;
@@ -1850,7 +1835,10 @@ impl NormalModuleFactoryCreateModule for NormalModuleFactoryCreateModuleTap {
       .call_with_promise(JsNormalModuleFactoryCreateModuleArgs {
         dependency_type: data.dependencies[0].dependency_type().to_string(),
         raw_request: create_data.raw_request.clone(),
-        resource_resolve_data: create_data.resource_resolve_data.as_ref().into(),
+        resource_resolve_data: JsResourceData::new(
+          create_data.resource_resolve_data(),
+          data.build_context.compiler_id,
+        ),
         context: data.context.to_string(),
         match_resource: create_data.match_resource.clone(),
       })
@@ -2137,7 +2125,7 @@ impl RealContentHashPluginUpdateHash for RealContentHashPluginUpdateHashTap {
   ) -> rspack_error::Result<Option<String>> {
     let assets = assets
       .iter()
-      .map(|asset| Buffer::from(asset.buffer().to_vec()))
+      .map(|asset| Buffer::from(asset.buffer().into_owned()))
       .collect::<Vec<_>>();
     self
       .function

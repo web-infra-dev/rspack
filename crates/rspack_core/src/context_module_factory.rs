@@ -10,8 +10,11 @@ use rspack_paths::{Utf8Path, Utf8PathBuf};
 use swc_core::common::util::take::Take;
 use tracing::instrument;
 
-use self::glob::ContextModuleGlobMatcher;
 pub use self::glob::{CompiledContextModuleGlobRequest, compile_context_module_glob_request};
+use self::glob::{
+  ContextModuleGlobMatcher, bare_context_module_glob_alias_request,
+  resolve_context_module_glob_alias,
+};
 use crate::{
   CompilationId, ContextElementDependency, ContextMode, ContextModule, ContextModuleOptions,
   ContextModulePattern, DependencyCategory, DependencyId, DependencyRef, DependencyType, ModuleExt,
@@ -79,8 +82,8 @@ pub struct AfterResolveData {
   pub resolve_dependencies: ResolveContextModuleDependencies,
 }
 
-define_hook!(ContextModuleFactoryBeforeResolve: SeriesWaterfall(data: BeforeResolveResult) -> BeforeResolveResult);
-define_hook!(ContextModuleFactoryAfterResolve: SeriesWaterfall(data: AfterResolveResult) -> AfterResolveResult);
+define_hook!(ContextModuleFactoryBeforeResolve: SeriesWaterfall(data: BeforeResolveResult) -> BeforeResolveResult, intercept = true);
+define_hook!(ContextModuleFactoryAfterResolve: SeriesWaterfall(data: AfterResolveResult) -> AfterResolveResult, intercept = true);
 
 #[derive(Debug, Default)]
 pub struct ContextModuleFactoryHooks {
@@ -251,15 +254,21 @@ impl ContextModuleFactory {
         let mut loader_result = Vec::with_capacity(loaders.len());
         let loader_resolver = self.get_loader_resolver();
         for loader_request in loaders {
-          let resolve_result = loader_resolver
-            .resolve(data.context.as_ref(), loader_request)
-            .await
-            .to_rspack_result_with_message(|e| {
-              format!(
-                "Failed to resolve loader: {loader_request} in {} {e}",
-                data.context
-              )
-            })?;
+          let (result, dependencies) = loader_resolver
+            .resolve_with_context(data.context.as_ref(), loader_request)
+            .await;
+          data
+            .file_dependencies
+            .extend(dependencies.file_dependencies);
+          data
+            .missing_dependencies
+            .extend(dependencies.missing_dependencies);
+          let resolve_result = result.to_rspack_result_with_message(|e| {
+            format!(
+              "Failed to resolve loader: {loader_request} in {} {e}",
+              data.context
+            )
+          })?;
           match resolve_result {
             ResolveResult::Resource(resource) => {
               let resource = resource.full_path();
@@ -286,7 +295,24 @@ impl ContextModuleFactory {
 
     let context = before_resolve_data.context;
     let recursive = before_resolve_data.recursive;
-    let is_glob = matches!(&before_resolve_data.pattern, ContextModulePattern::Glob(_));
+    let specifier = match &before_resolve_data.pattern {
+      ContextModulePattern::Glob(patterns) => {
+        let resolver = plugin_driver
+          .resolver_factory
+          .get(ResolveOptionsWithDependencyType {
+            resolve_options: data
+              .resolve_options
+              .clone()
+              .map(|r| Box::new(Arc::unwrap_or_clone(r))),
+            resolve_to_context: true,
+            dependency_category: *dependency.category(),
+          });
+        bare_context_module_glob_alias_request(patterns, &specifier, &resolver.options())
+          .map(str::to_string)
+          .unwrap_or(specifier)
+      }
+      _ => specifier,
+    };
     let resolve_args = ResolveArgs {
       context: context.clone().into(),
       importer: data.issuer_identifier.as_ref(),
@@ -310,8 +336,20 @@ impl ContextModuleFactory {
         dependency_options.request = hook_request.clone();
         dependency_options.recursive = recursive;
         dependency_options.pattern = before_resolve_data.pattern.clone();
-        if !is_glob {
-          dependency_options.context = context.clone();
+        if let Some(glob) = dependency_options.glob.as_deref()
+          && !specifier.starts_with('.')
+          && !specifier.starts_with('/')
+          && let ContextModulePattern::Glob(patterns) = &dependency_options.pattern
+        {
+          let request = parse_resource(&specifier);
+          dependency_options.pattern =
+            ContextModulePattern::Glob(resolve_context_module_glob_alias(
+              patterns,
+              request.path.as_str(),
+              resource.path.as_str(),
+              glob.context.as_str(),
+              glob.compiler_context.as_str(),
+            ));
         }
 
         let options = ContextModuleOptions {
@@ -338,9 +376,6 @@ impl ContextModuleFactory {
         dependency_options.request = hook_request;
         dependency_options.recursive = recursive;
         dependency_options.pattern = before_resolve_data.pattern.clone();
-        if !is_glob {
-          dependency_options.context = context.clone();
-        }
 
         let options = ContextModuleOptions {
           addon: loader_request.clone(),
@@ -417,21 +452,15 @@ impl ContextModuleFactory {
         // The dependencies can be modified  in the after resolve hook
         data.dependencies = after_resolve_data.dependencies.take();
 
-        let parsed_resource = parse_resource(after_resolve_data.resource.as_str());
-        if let Some(parsed_resource) = parsed_resource {
-          if let Some(query) = &parsed_resource.query {
-            context_module_options.resource_query.clone_from(query);
+        if after_resolve_data.resource != context_module_options.resource {
+          let parsed_resource = parse_resource(after_resolve_data.resource.as_str());
+          if let Some(query) = parsed_resource.query {
+            context_module_options.resource_query = query;
           }
-          if let Some(fragment) = &parsed_resource.fragment {
-            context_module_options
-              .resource_fragment
-              .clone_from(fragment);
+          if let Some(fragment) = parsed_resource.fragment {
+            context_module_options.resource_fragment = fragment;
           }
-        }
-
-        context_module_options.resource = after_resolve_data.resource;
-        if !matches!(&after_resolve_data.pattern, ContextModulePattern::Glob(_)) {
-          context_module_options.context_options.context = after_resolve_data.context;
+          context_module_options.resource = parsed_resource.path;
         }
         context_module_options.context_options.pattern = after_resolve_data.pattern.clone();
         context_module_options.context_options.recursive = after_resolve_data.recursive;
@@ -478,7 +507,11 @@ async fn visit_dirs(
   }
   let is_import_meta_glob = matcher.is_glob();
   let skip_dotfiles = !is_import_meta_glob;
-  let glob_exhaustive = options.context_options.glob_exhaustive;
+  let glob_exhaustive = options
+    .context_options
+    .glob
+    .as_deref()
+    .is_some_and(|glob| glob.exhaustive);
 
   walk_dir(
     dir,

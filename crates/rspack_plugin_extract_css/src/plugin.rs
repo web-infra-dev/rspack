@@ -26,6 +26,7 @@ use rspack_plugin_javascript::{
   BoxJavascriptParserPlugin, parser_and_generator::JavaScriptParserAndGenerator,
 };
 use rspack_plugin_runtime::GetChunkFilenameRuntimeModule;
+use rspack_util::placeholder::PlaceholderFinder;
 use rustc_hash::{FxHashMap, FxHashSet};
 use ustr::Ustr;
 
@@ -51,6 +52,15 @@ pub static AUTO_PUBLIC_PATH: &str = "__css_extract_public_path_auto__";
 pub static SINGLE_DOT_PATH_SEGMENT: &str = "__css_extract_single_dot_path_segment__";
 pub(crate) const MINI_CSS_CHUNK_FILENAME_EXPORT_GLOBAL: &str =
   "__rspack_get_mini_css_chunk_filename";
+
+static ABSOLUTE_PUBLIC_PATH_MATCHER: LazyLock<PlaceholderFinder> =
+  LazyLock::new(|| PlaceholderFinder::new(ABSOLUTE_PUBLIC_PATH));
+static SINGLE_DOT_PATH_SEGMENT_MATCHER: LazyLock<PlaceholderFinder> =
+  LazyLock::new(|| PlaceholderFinder::new(SINGLE_DOT_PATH_SEGMENT));
+static AUTO_PUBLIC_PATH_MATCHER: LazyLock<PlaceholderFinder> =
+  LazyLock::new(|| PlaceholderFinder::new(AUTO_PUBLIC_PATH));
+static BASE_URI_MATCHER: LazyLock<PlaceholderFinder> =
+  LazyLock::new(|| PlaceholderFinder::new(BASE_URI));
 
 static STARTS_WITH_AT_IMPORT: &str = "@import url";
 
@@ -133,16 +143,6 @@ impl PluginCssExtract {
     compilation: &'comp Compilation,
     module_graph: &'comp ModuleGraph,
   ) -> (Vec<&'comp dyn Module>, Option<Vec<CssOrderConflicts>>) {
-    let mut module_deps_reasons: IdentifierMap<IdentifierMap<FxHashSet<ChunkGroupUkey>>> = modules
-      .iter()
-      .map(|m| (m.identifier(), Default::default()))
-      .collect();
-
-    let mut module_dependencies: IdentifierMap<IdentifierSet> = modules
-      .iter()
-      .map(|module| (module.identifier(), IdentifierSet::default()))
-      .collect();
-
     let mut groups = chunk.groups().iter().copied().collect::<Vec<_>>();
     groups.sort_by(|a, b| {
       let a = compilation
@@ -177,30 +177,53 @@ impl PluginCssExtract {
 
         sorted_module.sort_by(|(_, idx1), (_, idx2)| idx2.cmp(idx1));
 
-        for (i, (module, _)) in sorted_module.iter().enumerate() {
-          let set = module_dependencies
-            .get_mut(module)
-            .expect("should have module before");
-
-          let reasons = module_deps_reasons
-            .get_mut(module)
-            .expect("should have module dep reason");
-
-          let mut j = i + 1;
-          while j < sorted_module.len() {
-            let (module, _) = sorted_module[j];
-            set.insert(module);
-
-            let reason = reasons.entry(module).or_default();
-            reason.insert(chunk_group.ukey);
-
-            j += 1;
-          }
-        }
-
         sorted_module
       })
       .collect::<Vec<Vec<(ModuleIdentifier, u32)>>>();
+
+    if let [sorted_modules] = modules_by_chunk_group.as_slice()
+      && sorted_modules.len() == modules.len()
+    {
+      // With one complete list, popping from the back satisfies all ordering constraints.
+      let result = sorted_modules
+        .iter()
+        .rev()
+        .map(|(module, _)| {
+          module_graph
+            .module_by_identifier(module)
+            .expect("should have module")
+            .as_ref()
+        })
+        .collect();
+      return (result, None);
+    }
+
+    let mut module_deps_reasons: IdentifierMap<IdentifierMap<FxHashSet<ChunkGroupUkey>>> = modules
+      .iter()
+      .map(|m| (m.identifier(), Default::default()))
+      .collect();
+
+    let mut module_dependencies: IdentifierMap<IdentifierSet> = modules
+      .iter()
+      .map(|module| (module.identifier(), IdentifierSet::default()))
+      .collect();
+
+    for (group, sorted_modules) in groups.into_iter().zip(&modules_by_chunk_group) {
+      for (i, (module, _)) in sorted_modules.iter().enumerate() {
+        let set = module_dependencies
+          .get_mut(module)
+          .expect("should have module before");
+
+        let reasons = module_deps_reasons
+          .get_mut(module)
+          .expect("should have module dep reason");
+
+        for &(dependency, _) in &sorted_modules[i + 1..] {
+          set.insert(dependency);
+          reasons.entry(dependency).or_default().insert(group);
+        }
+      }
+    }
 
     let mut used_modules: IdentifierSet = Default::default();
     let mut result: Vec<&dyn Module> = Default::default();
@@ -381,17 +404,11 @@ despite it was not able to fulfill desired ordering with these modules:
                 format!(
                   " * {}\n  - couldn't fulfill desired order of chunk group(s) {}{}",
                   m.readable_identifier(&compilation.options.context),
-                  failed_reasons
-                    .as_ref()
-                    .map(|s| s.as_str())
-                    .unwrap_or_default(),
-                  good_reasons
-                    .as_ref()
-                    .map(|s| format!(
-                      "\n  - while fulfilling desired order of chunk group(s) {}",
-                      s.as_str()
-                    ))
-                    .unwrap_or_default(),
+                  failed_reasons.as_ref().map_or_default(|s| s.as_str()),
+                  good_reasons.as_ref().map_or_default(|s| format!(
+                    "\n  - while fulfilling desired order of chunk group(s) {}",
+                    s.as_str()
+                  )),
                 )
               })
               .collect::<Vec<_>>()
@@ -476,11 +493,11 @@ despite it was not able to fulfill desired ordering with these modules:
           self.options.enforce_relative,
         );
 
-        let content = content.cow_replace(ABSOLUTE_PUBLIC_PATH, "");
-        let content = content.cow_replace(SINGLE_DOT_PATH_SEGMENT, ".");
-        let content = content.cow_replace(AUTO_PUBLIC_PATH, &undo_path);
-        let content = content.cow_replace(
-          BASE_URI,
+        let content = ABSOLUTE_PUBLIC_PATH_MATCHER.replace(&content, "");
+        let content = SINGLE_DOT_PATH_SEGMENT_MATCHER.replace(&content, ".");
+        let content = AUTO_PUBLIC_PATH_MATCHER.replace(&content, &undo_path);
+        let content = BASE_URI_MATCHER.replace(
+          &content,
           chunk
             .get_entry_options(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey)
             .and_then(|entry_options| entry_options.base_uri.as_ref())

@@ -14,11 +14,11 @@
 		}
 	}
 }
-<%- var("extractCssInitialChunkIds") %> = <%- _initial_chunk_ids %>;
+<%- var("extractCssInitialChunkIds") %> = <%- _hmr.initial_chunk_ids %>;
 // A chunk is present on this page only when the active JavaScript
 // chunk-loading runtime records it as fully loaded.
 <%- var("extractCssChunkIsLoaded") %> = function (chunkId) {
-	return typeof <%- _js_state_expression %> !== "undefined" && <%- _js_state_expression %> && <%- _js_state_expression %>[chunkId] === 0;
+	return typeof <%- _hmr.js_state_expression %> !== "undefined" && <%- _hmr.js_state_expression %> && <%- _hmr.js_state_expression %>[chunkId] === 0;
 };
 <%- HMR_DOWNLOAD_UPDATE_HANDLERS %>.miniCss = function (chunkIds, removedChunks, removedModules, promises, applyHandlers, updatedModulesList, css, miniCss) {
 	applyHandlers.push(extractCssApplyHandler);

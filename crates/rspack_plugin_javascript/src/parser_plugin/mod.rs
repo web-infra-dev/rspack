@@ -3,13 +3,13 @@ mod api_plugin;
 mod common_js_exports_parse_plugin;
 mod common_js_imports_parse_plugin;
 mod common_js_plugin;
+mod common_js_side_effects_analysis;
 mod compatibility_plugin;
 mod r#const;
 mod drive;
 mod esm_detection_parser_plugin;
 mod esm_export_dependency_parser_plugin;
 mod esm_import_dependency_parser_plugin;
-mod esm_top_level_this_plugin;
 mod import_meta_context_dependency_parser_plugin;
 mod import_meta_path;
 mod import_meta_plugin;
@@ -24,6 +24,7 @@ mod override_strict_plugin;
 mod require_context_dependency_parser_plugin;
 mod require_ensure_dependencies_block_parse_plugin;
 mod side_effects_analysis;
+mod this_free;
 mod r#trait;
 mod url_plugin;
 mod use_strict_plugin;
@@ -47,13 +48,12 @@ pub(crate) use self::{
     is_create_require_namespace_member, is_create_require_specifier,
   },
   common_js_plugin::CommonJsPlugin,
-  compatibility_plugin::CompatibilityPlugin,
+  compatibility_plugin::{CompatibilityPlugin, NESTED_IDENTIFIER_TAG, NestedRequireData},
   r#const::ConstPlugin,
   drive::JavaScriptParserPluginDrive,
   esm_detection_parser_plugin::ESMDetectionParserPlugin,
   esm_export_dependency_parser_plugin::ESMExportDependencyParserPlugin,
   esm_import_dependency_parser_plugin::ESMImportDependencyParserPlugin,
-  esm_top_level_this_plugin::ESMTopLevelThisParserPlugin,
   import_meta_context_dependency_parser_plugin::ImportMetaContextDependencyParserPlugin,
   import_meta_plugin::{ImportMetaDisabledPlugin, ImportMetaPlugin},
   import_parser_plugin::{ImportParserPlugin, ImportsReferencesState},

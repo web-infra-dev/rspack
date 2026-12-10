@@ -22,7 +22,7 @@ import PropertyType from '@components/PropertyType';
 
 你可以在 Rspack 配置中直接设置 mode:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   mode: 'production',
 };
@@ -30,7 +30,7 @@ export default {
 
 在实际场景中，你可以根据 `process.env.NODE_ENV` 来动态设置 mode:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const isProduction = process.env.NODE_ENV === 'production';
 
 export default {
@@ -76,6 +76,6 @@ rspack --mode=production
 
 ### none
 
-当 `mode` 被设置为 `'none'` 时，Rspack 不会启用任何默认优化策略。
+将 `mode` 设置为 `'none'` 后，Rspack 不会应用开发模式或生产模式的默认配置，但仍会启用部分优化。例如，[optimization.providedExports](/config/optimization#optimizationprovidedexports) 和 [optimization.removeEmptyChunks](/config/optimization#optimizationremoveemptychunks) 仍然默认为 `true`。如需禁用某项优化，将对应选项设置为 `false` 即可。
 
 <Attribution url="https://webpack.js.org/configuration/mode/" />

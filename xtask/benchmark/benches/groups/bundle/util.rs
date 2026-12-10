@@ -1,11 +1,12 @@
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
-use rspack::builder::{Builder, CompilerBuilder};
+use rspack::builder::{Builder, CompilerBuilder, ModuleRuleBuilder};
 use rspack_core::{
-  Compiler, Experiments, Mode, ModuleOptions, ModuleRule, ModuleRuleEffect, ModuleRuleUse,
+  Compiler, Experiments, Mode, ModuleOptions, ModuleRuleEffect, ModuleRuleMatcher, ModuleRuleUse,
   ModuleRuleUseLoader, Optimization, OutputOptions, Resolve, RuleSetCondition,
 };
 use rspack_fs::{MemoryFileSystem, NativeFileSystem, WritableFileSystem};
+use rspack_paths::Utf8PathBuf as PathBuf;
 use rspack_regex::RspackRegex;
 use serde_json::json;
 
@@ -25,7 +26,7 @@ pub fn basic_compiler_builder(options: BuilderOptions) -> CompilerBuilder {
   let benchcases_dir = std::env::var("RSPACK_BENCHCASES_DIR")
     .expect("RSPACK_BENCHCASES_DIR is required and must be an absolute path, e.g. RSPACK_BENCHCASES_DIR=/path/to/.bench/rspack-benchcases");
   let dir = PathBuf::from(benchcases_dir)
-    .canonicalize()
+    .canonicalize_utf8()
     .unwrap()
     .join(options.project);
 
@@ -36,7 +37,7 @@ pub fn basic_compiler_builder(options: BuilderOptions) -> CompilerBuilder {
   };
 
   builder
-    .context(dir.to_string_lossy().to_string())
+    .context(dir.into_string())
     .entry("main", options.entry)
     .cache(rspack_core::CacheOptions::Disabled)
     .optimization(Optimization::builder().minimize(false))
@@ -54,14 +55,17 @@ pub fn basic_compiler_builder(options: BuilderOptions) -> CompilerBuilder {
 
   if options.swc_loader {
     builder
-      .module(ModuleOptions::builder().rule(ModuleRule {
-        test: Some(RuleSetCondition::Regexp(
-          RspackRegex::new("\\.(j|t)s(x)?$").unwrap(),
-        )),
+      .module(ModuleOptions::builder().rule(ModuleRuleBuilder {
+        matcher: ModuleRuleMatcher {
+          test: Some(RuleSetCondition::Regexp(
+            RspackRegex::new("\\.(j|t)s(x)?$").unwrap(),
+          )),
+          ..Default::default()
+        },
         effect: ModuleRuleEffect {
-          r#use: ModuleRuleUse::Array(vec![ModuleRuleUseLoader {
-            loader: "builtin:swc-loader".to_string(),
-            options: Some(
+          r#use: ModuleRuleUse::Array(vec![ModuleRuleUseLoader::new(
+            "builtin:swc-loader".to_string(),
+            Some(
               json!({
                   "jsc": {
                       "parser": {
@@ -77,9 +81,8 @@ pub fn basic_compiler_builder(options: BuilderOptions) -> CompilerBuilder {
               })
               .to_string(),
             ),
-            cache: false,
-            options_cache_key: String::new(),
-          }]),
+            None,
+          )]),
           ..Default::default()
         },
         ..Default::default()

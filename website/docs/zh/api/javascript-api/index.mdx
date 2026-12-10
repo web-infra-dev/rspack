@@ -33,14 +33,14 @@ Rspack 的 JavaScript API 在生命周期和性能特征上与 webpack 存在差
 <Tabs>
   <Tab label="ESM">
 
-```js title="build.mjs"
+```js filename="build.mjs"
 import { rspack } from '@rspack/core';
 ```
 
   </Tab>
   <Tab label="CJS">
 
-```js title="build.cjs"
+```js filename="build.cjs"
 const { rspack } = require('@rspack/core');
 ```
 
@@ -76,6 +76,46 @@ function rspack(
 :::tip 提示
 你也可以为 rspack() 函数提供一个配置数组。更多详细信息，请查看 [MultiCompiler](/api/javascript-api/#multicompiler) 章节。
 :::
+
+## rspack.setGlobalOptions()
+
+用于配置在多个 Rspack compiler 之间共享的全局选项。
+
+```ts
+function setGlobalOptions(options: GlobalOptions): void;
+
+interface GlobalOptions {
+  /**
+   * 共享 JavaScript worker pool 的配置。
+   */
+  workerPool?: WorkerPoolOptions;
+}
+
+interface WorkerPoolOptions {
+  /**
+   * 共享 JavaScript worker pool 使用的最大 worker 线程数。
+   * 必须为正整数。
+   * 默认值：Math.max(os.cpus().length - 1, 1)
+   */
+  maxWorkers?: number;
+}
+```
+
+- `workerPool.maxWorkers`：设置共享 JavaScript worker pool 使用的最大 worker 线程数，必须为正整数。默认值为 `Math.max(os.cpus().length - 1, 1)`。该配置优先于 `RSPACK_LOADER_WORKER_THREADS` 环境变量以及已废弃的 [`rules[].use.parallel.maxWorkers`](/config/module-rules#rulesuseparallelmaxworkers) 选项。
+
+:::tip 提示
+共享 JavaScript worker pool 会在首次运行并行 loader 时延迟初始化，因此请在启动编译之前调用 `rspack.setGlobalOptions()`。如果在 worker pool 初始化之后再修改 `workerPool.maxWorkers`，不会影响已创建的 worker pool。
+:::
+
+```js
+import { rspack } from '@rspack/core';
+
+rspack.setGlobalOptions({
+  workerPool: {
+    maxWorkers: 4,
+  },
+});
+```
 
 ## Compiler 实例
 

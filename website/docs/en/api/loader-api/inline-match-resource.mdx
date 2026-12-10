@@ -10,13 +10,15 @@ Inline matchResource allows you to dynamically change the matching rules when lo
 
 When a `matchResource` is set, it will be used to match with the `module.rules` instead of the original resource. This can be useful if further loaders should be applied to the resource, or if the module type needs to be changed.
 
+Add `.rspack[type]` or `.webpack[type]` at the end of the match resource to set the module type explicitly. For example, `foo.webpack.bar.webpack[json]` uses `foo.webpack.bar` as the match resource and `json` as the module type.
+
 :::tip
 It is not recommended to use this syntax in source code. Inline request syntax is intended to only be used by loader generated code. Not following this recommendation will make your code Rspack-specific and non-standard.
 :::
 
 ## Example
 
-```js title="file.js"
+```js filename="file.js"
 /* STYLE: body { background: red; } */
 console.log('yep');
 ```
@@ -33,7 +35,7 @@ Because `module.rules` has a rule matching `/\.css$/` and it will apply to this 
 
 The loader could look like this:
 
-```js title="extract-style-loader/index.js"
+```js filename="extract-style-loader/index.js"
 const getStylesLoader = require.resolve('./getStyles');
 
 module.exports = function (source) {
@@ -50,7 +52,7 @@ module.exports = function (source) {
 };
 ```
 
-```js title="extract-style-loader/getStyles.js"
+```js filename="extract-style-loader/getStyles.js"
 module.exports = function (source) {
   const match = source.match(STYLES_REGEXP);
   return match[0];

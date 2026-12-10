@@ -15,15 +15,13 @@ use rspack_core::{
   ChunkUkey, Compilation, CompilationChunkHash, CompilationProcessAssets, Plugin,
   diagnostics::MinifyError,
   rspack_sources::{
-    MapOptions, ObjectPool, RawStringSource, Source, SourceExt, SourceMap, SourceMapSource,
-    SourceMapSourceOptions,
+    MapOptions, RawStringSource, SourceExt, SourceMap, SourceMapSource, SourceMapSourceOptions,
   },
 };
 use rspack_error::{Diagnostic, Result, ToStringResultToRspackResultExt};
 use rspack_hash::RspackHasher;
 use rspack_hook::{plugin, plugin_hook};
 use rspack_util::asset_condition::{AssetConditions, AssetConditionsObject, match_object};
-use thread_local::ThreadLocal;
 
 static CSS_ASSET_REGEXP: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(r"\.css(\?.*)?$").expect("Invalid RegExp"));
@@ -40,6 +38,7 @@ pub struct PluginOptions {
 #[derive(Debug, rspack_hash::RspackHash)]
 pub struct Draft {
   pub custom_media: bool,
+  pub scroll_navigation_controls: bool,
 }
 
 #[derive(Debug, rspack_hash::RspackHash)]
@@ -102,7 +101,6 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
     exclude: options.exclude.as_ref(),
   };
 
-  let tls: ThreadLocal<ObjectPool> = ThreadLocal::new();
   compilation
     .assets_mut()
     .par_iter_mut()
@@ -113,11 +111,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 
       let is_matched = match_object(&condition_object, filename);
 
-      if !is_matched || original.get_info().minimized.unwrap_or(false) {
-        return false;
-      }
-
-      true
+      !(!is_matched || original.get_info().minimized.unwrap_or(false))
     })
     .try_for_each(|(filename, original)| -> Result<()> {
       if original.get_info().minimized.unwrap_or(false) {
@@ -126,14 +120,16 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 
       if let Some(original_source) = original.get_source() {
         let input = original_source.source().into_string_lossy().into_owned();
-        let object_pool = tls.get_or(ObjectPool::default);
-        let input_source_map =
-          Source::map_static(original_source.clone(), object_pool, &MapOptions::default());
+        let input_source_map = original_source.map(&MapOptions::default());
 
         let mut parser_flags = ParserFlags::empty();
         parser_flags.set(
           ParserFlags::CUSTOM_MEDIA,
           matches!(&minimizer_options.drafts, Some(drafts) if drafts.custom_media),
+        );
+        parser_flags.set(
+          ParserFlags::SCROLL_NAVIGATION_CONTROLS,
+          matches!(&minimizer_options.drafts, Some(drafts) if drafts.scroll_navigation_controls),
         );
         parser_flags.set(
           ParserFlags::DEEP_SELECTOR_COMBINATOR,
@@ -229,16 +225,11 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
             .to_rspack_result()?
         };
 
-        let minimized_source = if let Some(mut source_map) = source_map {
+        let minimized_source = if let Some(source_map) = source_map {
           SourceMapSource::new(SourceMapSourceOptions {
             value: result.code,
             name: filename,
-            source_map: SourceMap::from_json(
-              source_map
-                .to_json(None)
-                .to_rspack_result()?,
-            )
-            .expect("should be able to generate source-map"),
+            source_map: convert_source_map(source_map)?,
             original_source: Some(Box::from(input)),
             inner_source_map: input_source_map,
             remove_original_source: true,
@@ -257,6 +248,33 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
   compilation.extend_diagnostics(all_warnings.into_inner().expect("should lock"));
 
   Ok(())
+}
+
+fn convert_source_map(mut source_map: parcel_sourcemap::SourceMap) -> Result<SourceMap> {
+  let mut mappings = Vec::new();
+  source_map.write_vlq(&mut mappings).to_rspack_result()?;
+  let mappings = String::from_utf8(mappings).to_rspack_result()?;
+  Ok(SourceMap::new(
+    mappings.into(),
+    source_map
+      .get_sources()
+      .iter()
+      .cloned()
+      .map(Into::into)
+      .collect(),
+    source_map
+      .get_sources_content()
+      .iter()
+      .cloned()
+      .map(|content| Some(content.into()))
+      .collect(),
+    source_map
+      .get_names()
+      .iter()
+      .cloned()
+      .map(Into::into)
+      .collect(),
+  ))
 }
 
 impl Plugin for LightningCssMinimizerRspackPlugin {

@@ -1,21 +1,24 @@
+#[cfg(test)]
+mod tests;
+
 use std::{collections::VecDeque, fmt, sync::Arc};
 
-use rspack_error::{Result, error};
+use futures::future::BoxFuture;
+use rspack_error::Result;
 use rspack_fs::{Error as FsError, FileMetadata, ReadableFileSystem};
 use rspack_hash::{HashDigest, HashFunction, RspackHashDigest, RspackHasher};
 use rspack_parallel::TryFutureConsumer;
-use rspack_paths::{AssertUtf8, InternedPath, InternedPathDashMap, InternedPathSet};
-use rspack_util::time::mtime_accuracy;
-use simd_json::prelude::{ValueAsScalar, ValueObjectAccess};
+use rspack_paths::{InternedPath, InternedPathDashMap, InternedPathMap, InternedPathSet};
+use rspack_util::{node_path::NodePath, time::mtime_accuracy};
 
 use super::{
   ContextFileSystemInfoEntry, ContextTimestampAndHash, FileHash, FileSystemInfoEntry, Snapshot,
   TimestampAndHash,
 };
 use crate::{
-  CompilationLogger, InfrastructureLogger, LogType, Logger, SnapshotOptions,
+  CompilationLogger, Context, InfrastructureLogger, LogType, Logger, SnapshotOptions,
   SnapshotStrategyOptions,
-  cache::{BuildDependencyHelper, is_node_package_path},
+  cache::{BuildDependencyHelper, PackageHelper, is_node_package_path},
 };
 
 #[derive(Debug, Clone)]
@@ -84,11 +87,11 @@ impl From<SnapshotStrategyOptions> for SnapshotMode {
   }
 }
 
-#[derive(Debug, Clone, Copy)]
-enum PathKind {
-  File,
-  Context,
-  Missing,
+#[derive(Clone, Copy)]
+enum PathClassification {
+  Unmanaged,
+  Immutable,
+  Managed,
 }
 
 #[derive(Debug)]
@@ -115,7 +118,9 @@ pub struct FileSystemInfo {
 struct FileSystemInfoInner {
   fs: Arc<dyn ReadableFileSystem>,
   logger: FileSystemInfoLogger,
-  options: SnapshotOptions,
+  snapshot_options: SnapshotOptions,
+  package_helper: PackageHelper,
+  path_classification_cache: InternedPathDashMap<PathClassification>,
   hash_function: HashFunction,
   file_timestamps: InternedPathDashMap<Option<FileSystemInfoEntry>>,
   file_hashes: InternedPathDashMap<Option<FileHash>>,
@@ -123,7 +128,6 @@ struct FileSystemInfoInner {
   context_timestamps: InternedPathDashMap<Option<ContextFileSystemInfoEntry>>,
   context_hashes: InternedPathDashMap<Option<RspackHashDigest>>,
   context_timestamp_hashes: InternedPathDashMap<Option<ContextTimestampAndHash>>,
-  managed_items: InternedPathDashMap<Option<String>>,
 }
 
 impl fmt::Debug for FileSystemInfo {
@@ -139,13 +143,16 @@ impl FileSystemInfo {
     fs: Arc<dyn ReadableFileSystem>,
     logger: impl Into<FileSystemInfoLogger>,
     options: SnapshotOptions,
+    context: Context,
     hash_function: HashFunction,
   ) -> Self {
     Self {
       inner: Arc::new(FileSystemInfoInner {
+        package_helper: PackageHelper::new(fs.clone(), context),
         fs,
         logger: logger.into(),
-        options,
+        snapshot_options: options,
+        path_classification_cache: Default::default(),
         hash_function,
         file_timestamps: Default::default(),
         file_hashes: Default::default(),
@@ -153,14 +160,26 @@ impl FileSystemInfo {
         context_timestamps: Default::default(),
         context_hashes: Default::default(),
         context_timestamp_hashes: Default::default(),
-        managed_items: Default::default(),
       }),
     }
   }
 
-  /// See webpack's snapshot creation implementation:
-  /// https://github.com/webpack/webpack/blob/ce97d583e1cd8f3e47b70737de72e91b567a8497/lib/FileSystemInfo.js#L2525-L3079
-  pub async fn create_snapshot(
+  /// Classify paths, capture managed package versions, and snapshot other paths.
+  /// Snapshot storage follows webpack's `FileSystemInfo.createSnapshot`, while
+  /// path matching and package version lookup are shared with the legacy cache.
+  /// https://github.com/webpack/webpack/blob/fc90789fdf089a5de71671f8d10155fcd32dc027/lib/FileSystemInfo.js#L2534-L3079
+  pub fn create_snapshot<'a>(
+    &'a self,
+    start_time: Option<u64>,
+    files: &'a InternedPathSet,
+    contexts: &'a InternedPathSet,
+    missing: &'a InternedPathSet,
+    strategy: SnapshotStrategyOptions,
+  ) -> BoxFuture<'a, Result<Snapshot>> {
+    Box::pin(self.create_snapshot_impl(start_time, files, contexts, missing, strategy))
+  }
+
+  async fn create_snapshot_impl(
     &self,
     start_time: Option<u64>,
     files: &InternedPathSet,
@@ -174,19 +193,42 @@ impl FileSystemInfo {
     };
     let mode = strategy.into();
 
+    let mut managed_files = InternedPathSet::default();
+    let mut managed_contexts = InternedPathSet::default();
+    let mut managed_missing = InternedPathSet::default();
+    let mut managed_items = InternedPathMap::default();
     let files = self
-      .capture_non_managed(&mut snapshot, files, PathKind::File)
-      .await?;
+      .capture_non_managed(files, &mut managed_files, &mut managed_items)
+      .await;
     let contexts = self
-      .capture_non_managed(&mut snapshot, contexts, PathKind::Context)
-      .await?;
+      .capture_non_managed(contexts, &mut managed_contexts, &mut managed_items)
+      .await;
     let missing = self
-      .capture_non_managed(&mut snapshot, missing, PathKind::Missing)
+      .capture_non_managed(missing, &mut managed_missing, &mut managed_items)
+      .await;
+
+    self
+      .process_captured_files(&mut snapshot, files, mode)
+      .await?;
+    self
+      .process_captured_directories(&mut snapshot, contexts, mode)
+      .await?;
+    self
+      .process_captured_missing(&mut snapshot, missing)
       .await?;
 
-    self.capture_files(&mut snapshot, files, mode).await?;
-    self.capture_contexts(&mut snapshot, contexts, mode).await?;
-    self.capture_missing(&mut snapshot, missing).await?;
+    if !managed_items.is_empty() {
+      snapshot.managed_item_info = Some(managed_items);
+    }
+    if !managed_files.is_empty() {
+      snapshot.managed_files = Some(managed_files);
+    }
+    if !managed_contexts.is_empty() {
+      snapshot.managed_contexts = Some(managed_contexts);
+    }
+    if !managed_missing.is_empty() {
+      snapshot.managed_missing = Some(managed_missing);
+    }
     Ok(snapshot)
   }
 
@@ -197,12 +239,24 @@ impl FileSystemInfo {
     first
   }
 
+  pub fn resolve_strategy(&self) -> SnapshotStrategyOptions {
+    self.inner.snapshot_options.resolve
+  }
+
   pub fn module_strategy(&self) -> SnapshotStrategyOptions {
-    self.inner.options.module
+    self.inner.snapshot_options.module
+  }
+
+  pub fn context_module_strategy(&self) -> SnapshotStrategyOptions {
+    self.inner.snapshot_options.context_module
+  }
+
+  pub fn resolve_build_dependencies_strategy(&self) -> SnapshotStrategyOptions {
+    self.inner.snapshot_options.resolve_build_dependencies
   }
 
   pub fn build_dependencies_strategy(&self) -> SnapshotStrategyOptions {
-    self.inner.options.build_dependencies
+    self.inner.snapshot_options.build_dependencies
   }
 
   /// See webpack's snapshot validation implementation:
@@ -233,143 +287,185 @@ impl FileSystemInfo {
   ///
   /// See webpack's build dependency resolution implementation:
   /// https://github.com/webpack/webpack/blob/ce97d583e1cd8f3e47b70737de72e91b567a8497/lib/FileSystemInfo.js#L1873-L2523
-  pub async fn resolve_build_dependencies(
+  pub fn resolve_build_dependencies(
     &self,
     paths: impl Iterator<Item = InternedPath>,
-  ) -> ResolvedBuildDependencies {
-    let mut helper = BuildDependencyHelper::new(self.inner.fs.clone(), self.inner.logger.clone());
-    let mut resolved = ResolvedBuildDependencies::default();
-    let mut visited = InternedPathSet::default();
-    let mut queue = VecDeque::new();
-    queue.extend(paths);
-
-    while let Some(dependency) = queue.pop_front() {
-      if !visited.insert(dependency.clone()) {
-        continue;
-      }
-      match self.inner.fs.metadata(dependency.assert_utf8()).await {
-        Ok(metadata) if metadata.is_directory => {
-          resolved.contexts.insert(dependency.clone());
-        }
-        Ok(_) => {
-          resolved.files.insert(dependency.clone());
-        }
-        Err(_) => {
-          resolved.missing.insert(dependency.clone());
-        }
-      }
-      if is_node_package_path(&dependency) {
-        continue;
-      }
-      if let Some(children) = helper.resolve(dependency.assert_utf8()).await {
-        queue.extend(
-          children
-            .into_iter()
-            .map(|path| InternedPath::from(path.as_path())),
-        );
-      }
-    }
-
-    resolved
+  ) -> BoxFuture<'_, ResolvedBuildDependencies> {
+    self.resolve_build_dependencies_impl(paths.collect())
   }
 
+  #[inline(never)]
+  fn resolve_build_dependencies_impl(
+    &self,
+    mut queue: VecDeque<InternedPath>,
+  ) -> BoxFuture<'_, ResolvedBuildDependencies> {
+    Box::pin(async move {
+      let mut helper = None;
+      let mut resolved = ResolvedBuildDependencies::default();
+      let mut visited = InternedPathSet::default();
+
+      while let Some(dependency) = queue.pop_front() {
+        if !visited.insert(dependency.clone()) {
+          continue;
+        }
+        let is_missing = match self.inner.fs.metadata(&dependency).await {
+          Ok(metadata) if metadata.is_directory => {
+            resolved.contexts.insert(dependency.clone());
+            false
+          }
+          Ok(_) => {
+            resolved.files.insert(dependency.clone());
+            false
+          }
+          Err(_) => {
+            resolved.missing.insert(dependency.clone());
+            true
+          }
+        };
+        if is_missing || is_node_package_path(&dependency) {
+          continue;
+        }
+        let helper = helper.get_or_insert_with(|| {
+          BuildDependencyHelper::new(self.inner.fs.clone(), self.inner.logger.clone())
+        });
+        if let Some(children) = helper.resolve(&dependency).await {
+          queue.extend(
+            children
+              .into_iter()
+              .map(|path| InternedPath::from(path.as_path())),
+          );
+        }
+      }
+
+      resolved
+    })
+  }
+
+  /// Use the legacy cache's path matching with webpack's precedence:
+  /// unmanaged paths, then immutable paths, then managed paths.
+  fn check_managed(&self, path: &InternedPath) -> PathClassification {
+    let classification_cache = &self.inner.path_classification_cache;
+    if let Some(cached) = classification_cache.get(path) {
+      return *cached;
+    }
+    let path_str = path.as_str();
+    let options = &self.inner.snapshot_options;
+    let classification = if options.is_unmanaged_path(path_str) {
+      PathClassification::Unmanaged
+    } else if options.is_immutable_path(path_str) {
+      PathClassification::Immutable
+    } else if options.is_managed_path(path_str) {
+      PathClassification::Managed
+    } else {
+      PathClassification::Unmanaged
+    };
+    classification_cache.insert(path.clone(), classification);
+    classification
+  }
+
+  /// Capture package identities using the legacy cache's ancestor lookup.
+  /// Paths without a named package fall back to normal snapshotting.
   async fn capture_non_managed(
     &self,
-    snapshot: &mut Snapshot,
-    paths: &InternedPathSet,
-    kind: PathKind,
-  ) -> Result<Vec<InternedPath>> {
-    let mut captured = Vec::with_capacity(paths.len());
-    for path in paths {
-      let path_str = path.to_string_lossy();
-      if self.inner.options.is_immutable_path(&path_str) {
-        managed_paths(snapshot, kind).insert(path.clone());
-        continue;
+    items: &InternedPathSet,
+    managed_set: &mut InternedPathSet,
+    managed_items: &mut InternedPathMap<String>,
+  ) -> Vec<InternedPath> {
+    let mut captured_items = Vec::with_capacity(items.len());
+    for path in items {
+      match self.check_managed(path) {
+        PathClassification::Immutable => {
+          managed_set.insert(path.clone());
+        }
+        PathClassification::Managed => {
+          if let Some(version) = self.inner.package_helper.package_version(path).await {
+            managed_items.insert(path.clone(), version);
+            managed_set.insert(path.clone());
+          } else {
+            captured_items.push(path.clone());
+          }
+        }
+        PathClassification::Unmanaged => {
+          captured_items.push(path.clone());
+        }
       }
-      if self.inner.options.is_managed_path(&path_str)
-        && let Some((managed_item, info)) = self.find_managed_item(path).await?
-      {
-        managed_paths(snapshot, kind).insert(path.clone());
-        snapshot
-          .managed_files
-          .get_or_insert_default()
-          .insert(InternedPath::from(managed_item.join("package.json")));
-        snapshot
-          .managed_item_info
-          .get_or_insert_default()
-          .insert(managed_item, info);
-        continue;
-      }
-      captured.push(path.clone());
     }
-    Ok(captured)
+    captured_items
   }
 
-  async fn capture_files(
+  /// Corresponds to `processCapturedFiles` inside webpack's `FileSystemInfo.createSnapshot`.
+  /// https://github.com/webpack/webpack/blob/fc90789fdf089a5de71671f8d10155fcd32dc027/lib/FileSystemInfo.js#L2706
+  async fn process_captured_files(
     &self,
     snapshot: &mut Snapshot,
     paths: Vec<InternedPath>,
     mode: SnapshotMode,
   ) -> Result<()> {
-    match mode {
-      SnapshotMode::Timestamp => {
-        let map = snapshot.file_timestamps.get_or_insert_default();
-        paths
-          .into_iter()
-          .map(|path| {
-            let this = self.clone();
-            async move {
-              let value = this.file_timestamp(&path).await?;
-              Ok::<_, rspack_error::Error>((path, value))
-            }
-          })
-          .try_fut_consume(|(path, value)| {
-            map.insert(path, value);
-          })
-          .await?;
-      }
-      SnapshotMode::Hash => {
-        let map = snapshot.file_hashes.get_or_insert_default();
-        paths
-          .into_iter()
-          .map(|path| {
-            let this = self.clone();
-            async move {
-              let value = this.file_hash(&path).await?;
-              Ok::<_, rspack_error::Error>((path, value))
-            }
-          })
-          .try_fut_consume(|(path, value)| {
-            map.insert(path, value);
-          })
-          .await?;
-      }
-      SnapshotMode::TimestampAndHash => {
-        let map = snapshot.file_timestamp_hashes.get_or_insert_default();
-        paths
-          .into_iter()
-          .map(|path| {
-            let this = self.clone();
-            async move {
-              let value = this.file_timestamp_and_hash(&path).await?;
-              Ok::<_, rspack_error::Error>((path, value))
-            }
-          })
-          .try_fut_consume(|(path, value)| {
-            map.insert(path, value);
-          })
-          .await?;
-      }
+    if paths.is_empty() {
+      return Ok(());
     }
-    Ok(())
+
+    enum FileSnapshot {
+      Timestamp(Option<FileSystemInfoEntry>),
+      Hash(Option<FileHash>),
+      TimestampAndHash(Option<TimestampAndHash>),
+    }
+
+    paths
+      .into_iter()
+      .map(|path| {
+        let this = self.clone();
+        async move {
+          // Force content validation: virtual timestamps change with each compiler.
+          let mode = if this.inner.fs.is_virtual(&path) {
+            SnapshotMode::Hash
+          } else {
+            mode
+          };
+          let value = match mode {
+            SnapshotMode::Timestamp => FileSnapshot::Timestamp(this.file_timestamp(&path).await?),
+            SnapshotMode::Hash => FileSnapshot::Hash(this.file_hash(&path).await?),
+            SnapshotMode::TimestampAndHash => {
+              FileSnapshot::TimestampAndHash(this.file_timestamp_and_hash(&path).await?)
+            }
+          };
+          Ok::<_, rspack_error::Error>((path, value))
+        }
+      })
+      .try_fut_consume(|(path, value)| match value {
+        FileSnapshot::Timestamp(value) => {
+          snapshot
+            .file_timestamps
+            .get_or_insert_default()
+            .insert(path, value);
+        }
+        FileSnapshot::Hash(value) => {
+          snapshot
+            .file_hashes
+            .get_or_insert_default()
+            .insert(path, value);
+        }
+        FileSnapshot::TimestampAndHash(value) => {
+          snapshot
+            .file_timestamp_hashes
+            .get_or_insert_default()
+            .insert(path, value);
+        }
+      })
+      .await
   }
 
-  async fn capture_contexts(
+  /// Corresponds to `processCapturedDirectories` inside webpack's `FileSystemInfo.createSnapshot`.
+  /// https://github.com/webpack/webpack/blob/fc90789fdf089a5de71671f8d10155fcd32dc027/lib/FileSystemInfo.js#L2813
+  async fn process_captured_directories(
     &self,
     snapshot: &mut Snapshot,
     paths: Vec<InternedPath>,
     mode: SnapshotMode,
   ) -> Result<()> {
+    if paths.is_empty() {
+      return Ok(());
+    }
     match mode {
       SnapshotMode::Timestamp => {
         let map = snapshot.context_timestamps.get_or_insert_default();
@@ -423,7 +519,16 @@ impl FileSystemInfo {
     Ok(())
   }
 
-  async fn capture_missing(&self, snapshot: &mut Snapshot, paths: Vec<InternedPath>) -> Result<()> {
+  /// Corresponds to `processCapturedMissing` inside webpack's `FileSystemInfo.createSnapshot`.
+  /// https://github.com/webpack/webpack/blob/fc90789fdf089a5de71671f8d10155fcd32dc027/lib/FileSystemInfo.js#L2984
+  async fn process_captured_missing(
+    &self,
+    snapshot: &mut Snapshot,
+    paths: Vec<InternedPath>,
+  ) -> Result<()> {
+    if paths.is_empty() {
+      return Ok(());
+    }
     let map = snapshot.missing_existence.get_or_insert_default();
     paths
       .into_iter()
@@ -441,7 +546,7 @@ impl FileSystemInfo {
   }
 
   async fn metadata(&self, path: &InternedPath) -> Result<Option<FileMetadata>> {
-    match self.inner.fs.metadata(path.assert_utf8()).await {
+    match self.inner.fs.metadata(path).await {
       Ok(metadata) => Ok(Some(metadata)),
       Err(error) if is_not_found(&error) => Ok(None),
       Err(error) => Err(error.into()),
@@ -491,7 +596,7 @@ impl FileSystemInfo {
     let hash = if metadata.is_directory {
       FileHash::Directory
     } else {
-      let content = match self.inner.fs.read(path.assert_utf8()).await {
+      let content = match self.inner.fs.read(path).await {
         Ok(content) => content,
         Err(error) if is_not_found(&error) => {
           self.inner.file_hashes.insert(path.clone(), None);
@@ -608,25 +713,24 @@ impl FileSystemInfo {
     visiting: &mut InternedPathSet,
   ) -> Result<Option<ContextValue>> {
     if !visiting.insert(path.clone()) {
-      return Ok(Some(self.context_leaf(
-        path.to_string_lossy().as_bytes(),
-        mode,
-        0,
-      )));
+      return Ok(Some(self.context_leaf(path.as_str().as_bytes(), mode, 0)));
     }
 
-    let result = self.context_value_inner(path, mode, visiting).await;
+    let result = self.read_context(path, mode, visiting).await;
     visiting.remove(path);
     result
   }
 
-  async fn context_value_inner(
+  /// Corresponds to webpack's `FileSystemInfo._readContext`, combining its
+  /// timestamp and hash callbacks according to `mode`.
+  /// https://github.com/webpack/webpack/blob/fc90789fdf089a5de71671f8d10155fcd32dc027/lib/FileSystemInfo.js#L3881-L3977
+  async fn read_context(
     &self,
     path: &InternedPath,
     mode: SnapshotMode,
     visiting: &mut InternedPathSet,
   ) -> Result<Option<ContextValue>> {
-    let symlink_metadata = match self.inner.fs.symlink_metadata(path.assert_utf8()).await {
+    let symlink_metadata = match self.inner.fs.symlink_metadata(path).await {
       Ok(metadata) => Some(metadata),
       Err(error) if is_not_found(&error) => None,
       Err(error) => return Err(error.into()),
@@ -636,9 +740,17 @@ impl FileSystemInfo {
     };
 
     if symlink_metadata.is_symlink {
-      let target = self.inner.fs.canonicalize(path.assert_utf8()).await?;
-      let target = InternedPath::from(target);
-      let mut value = self.context_leaf(target.to_string_lossy().as_bytes(), mode, 0);
+      let target = self.inner.fs.read_link(path).await?;
+      let target = if target.node_is_absolute() {
+        target
+      } else {
+        path
+          .parent()
+          .expect("symlink path should have a parent")
+          .node_join(&target)
+      };
+      let target = InternedPath::from(target.node_normalize());
+      let mut value = self.context_leaf(target.as_str().as_bytes(), mode, 0);
       if let Some(target_value) = self.context_value(&target, mode, visiting).await? {
         value.safe_time = value.safe_time.max(target_value.safe_time);
         value.timestamp_hash = merge_digests(
@@ -658,7 +770,7 @@ impl FileSystemInfo {
       return self.file_context_value(path, mode).await;
     }
 
-    let mut children = match self.inner.fs.read_dir(path.assert_utf8()).await {
+    let mut children = match self.inner.fs.read_dir(path).await {
       Ok(children) => children,
       Err(error) if is_not_found(&error) => return Ok(None),
       Err(error) => return Err(error.into()),
@@ -683,16 +795,15 @@ impl FileSystemInfo {
     let mut safe_time = 0;
     for child in children {
       let child_path = InternedPath::from(path.join(child));
-      let child_path_str = child_path.to_string_lossy();
-      let child_value = if self.inner.options.is_immutable_path(&child_path_str) {
-        None
-      } else if self.inner.options.is_managed_path(&child_path_str) {
-        self
-          .find_managed_item(&child_path)
-          .await?
-          .map(|(_, info)| self.context_leaf(info.as_bytes(), mode, 0))
-      } else {
-        self.context_value(&child_path, mode, visiting).await?
+      let child_value = match self.check_managed(&child_path) {
+        PathClassification::Immutable => None,
+        PathClassification::Managed => {
+          match self.inner.package_helper.package_version(&child_path).await {
+            Some(version) => Some(self.context_leaf(version.as_bytes(), mode, 0)),
+            None => self.context_value(&child_path, mode, visiting).await?,
+          }
+        }
+        PathClassification::Unmanaged => self.context_value(&child_path, mode, visiting).await?,
       };
 
       let Some(child_value) = child_value else {
@@ -729,12 +840,14 @@ impl FileSystemInfo {
     path: &InternedPath,
     mode: SnapshotMode,
   ) -> Result<Option<ContextValue>> {
-    let timestamp = if mode.uses_timestamp() {
+    let is_virtual = self.inner.fs.is_virtual(path);
+    let file_mode = if is_virtual { SnapshotMode::Hash } else { mode };
+    let timestamp = if file_mode.uses_timestamp() {
       self.file_timestamp(path).await?
     } else {
       None
     };
-    let hash = if mode.uses_hash() {
+    let hash = if file_mode.uses_hash() {
       self.file_hash(path).await?
     } else {
       None
@@ -744,18 +857,29 @@ impl FileSystemInfo {
     }
 
     let safe_time = timestamp.as_ref().map_or(0, |entry| entry.safe_time);
-    let timestamp_hash = timestamp.map(|entry| {
-      let mut hasher = RspackHasher::new(&self.inner.hash_function);
-      if let Some(timestamp) = entry.timestamp {
-        hasher.write(b"f");
-        hasher.write(timestamp.to_string().as_bytes());
-      }
-      digest_hasher(hasher)
-    });
     let hash = hash.map(|hash| match hash {
       FileHash::Digest(hash) => hash,
       FileHash::Directory => self.digest(b"directory"),
     });
+    // Timestamp-based contexts include virtual content hashes with a distinct
+    // tag, so file contents cannot match a real file's timestamp encoding.
+    let timestamp_hash = if is_virtual && mode.uses_timestamp() {
+      hash.as_ref().map(|hash| {
+        let mut hasher = RspackHasher::new(&self.inner.hash_function);
+        hasher.write(b"h");
+        hasher.write(hash.encoded().as_bytes());
+        digest_hasher(hasher)
+      })
+    } else {
+      timestamp.map(|entry| {
+        let mut hasher = RspackHasher::new(&self.inner.hash_function);
+        if let Some(timestamp) = entry.timestamp {
+          hasher.write(b"f");
+          hasher.write(timestamp.to_string().as_bytes());
+        }
+        digest_hasher(hasher)
+      })
+    };
     Ok(Some(ContextValue {
       safe_time,
       timestamp_hash,
@@ -777,62 +901,6 @@ impl FileSystemInfo {
     digest_hasher(hasher)
   }
 
-  async fn find_managed_item(&self, path: &InternedPath) -> Result<Option<(InternedPath, String)>> {
-    let mut current = if self
-      .metadata(path)
-      .await?
-      .is_some_and(|metadata| metadata.is_directory)
-    {
-      Some(path.clone())
-    } else {
-      path.parent().map(InternedPath::from)
-    };
-    while let Some(directory) = current {
-      let directory_str = directory.to_string_lossy();
-      if !self.inner.options.is_managed_path(&directory_str) {
-        break;
-      }
-      if let Some(info) = self.managed_item_info(&directory).await? {
-        return Ok(Some((directory, info)));
-      }
-      current = directory.parent().map(InternedPath::from);
-    }
-    Ok(None)
-  }
-
-  /// See webpack's managed item metadata implementation:
-  /// https://github.com/webpack/webpack/blob/ce97d583e1cd8f3e47b70737de72e91b567a8497/lib/FileSystemInfo.js#L4505-L4577
-  async fn managed_item_info(&self, path: &InternedPath) -> Result<Option<String>> {
-    if let Some(info) = self.inner.managed_items.get(path) {
-      return Ok(info.clone());
-    }
-    let package_json = InternedPath::from(path.join("package.json"));
-    let mut content = match self.inner.fs.read(package_json.assert_utf8()).await {
-      Ok(content) => content,
-      Err(error) if is_not_found(&error) => {
-        self.inner.managed_items.insert(path.clone(), None);
-        return Ok(None);
-      }
-      Err(error) => return Err(error.into()),
-    };
-    let package_json = simd_json::to_borrowed_value(&mut content)
-      .map_err(|error| error!("Failed to parse {package_json:?}: {error}"))?;
-    let Some(name) = package_json.get("name").and_then(|value| value.as_str()) else {
-      self.inner.managed_items.insert(path.clone(), None);
-      return Ok(None);
-    };
-    let version = package_json
-      .get("version")
-      .and_then(|value| value.as_str())
-      .unwrap_or_default();
-    let info = format!("{name}@{version}");
-    self
-      .inner
-      .managed_items
-      .insert(path.clone(), Some(info.clone()));
-    Ok(Some(info))
-  }
-
   #[async_recursion::async_recursion]
   async fn validate_snapshot(
     &self,
@@ -851,7 +919,11 @@ impl FileSystemInfo {
     if let Some(entries) = &snapshot.file_timestamps {
       for (path, expected) in entries {
         let current = self.file_timestamp(path).await?;
-        if !file_timestamp_matches(current.as_ref(), expected.as_ref(), snapshot.start_time) {
+        // A newly introduced virtual overlay cannot be validated using the
+        // timestamp of the real file that previously occupied this path.
+        if self.inner.fs.is_virtual(path)
+          || !file_timestamp_matches(current.as_ref(), expected.as_ref(), snapshot.start_time)
+        {
           record_invalid(path, current.is_some(), modified_files, removed_files);
         }
       }
@@ -866,17 +938,19 @@ impl FileSystemInfo {
     }
     if let Some(entries) = &snapshot.file_timestamp_hashes {
       for (path, expected) in entries {
-        let current_timestamp = self.file_timestamp(path).await?;
-        let timestamp_matches = match expected {
-          Some(expected) => file_timestamp_matches(
-            current_timestamp.as_ref(),
-            Some(&FileSystemInfoEntry {
-              safe_time: expected.safe_time,
-              timestamp: expected.timestamp,
-            }),
-            snapshot.start_time,
-          ),
-          None => current_timestamp.is_none(),
+        let timestamp_matches = !self.inner.fs.is_virtual(path) && {
+          let current_timestamp = self.file_timestamp(path).await?;
+          match expected {
+            Some(expected) => file_timestamp_matches(
+              current_timestamp.as_ref(),
+              Some(&FileSystemInfoEntry {
+                safe_time: expected.safe_time,
+                timestamp: expected.timestamp,
+              }),
+              snapshot.start_time,
+            ),
+            None => current_timestamp.is_none(),
+          }
         };
         if timestamp_matches {
           continue;
@@ -940,7 +1014,7 @@ impl FileSystemInfo {
     }
     if let Some(entries) = &snapshot.managed_item_info {
       for (path, expected) in entries {
-        let current = self.managed_item_info(path).await?;
+        let current = self.inner.package_helper.package_version(path).await;
         if current.as_ref() != Some(expected) {
           record_invalid(path, current.is_some(), modified_files, removed_files);
         }
@@ -957,14 +1031,6 @@ impl SnapshotMode {
 
   fn uses_hash(self) -> bool {
     !matches!(self, Self::Timestamp)
-  }
-}
-
-fn managed_paths(snapshot: &mut Snapshot, kind: PathKind) -> &mut InternedPathSet {
-  match kind {
-    PathKind::File => snapshot.managed_files.get_or_insert_default(),
-    PathKind::Context => snapshot.managed_contexts.get_or_insert_default(),
-    PathKind::Missing => snapshot.managed_missing.get_or_insert_default(),
   }
 }
 
@@ -1040,5 +1106,15 @@ fn digest_hasher(hasher: RspackHasher) -> RspackHashDigest {
 }
 
 fn is_not_found(error: &FsError) -> bool {
-  matches!(error, FsError::Io(error) if error.kind() == std::io::ErrorKind::NotFound)
+  // Node/libuv reports these Windows path errors as ENOENT. Resolver probes
+  // containing an absolute path in a query or fragment cannot exist either.
+  const WINDOWS_ERROR_INVALID_NAME: i32 = 123;
+  const WINDOWS_ERROR_BAD_PATHNAME: i32 = 161;
+  const WINDOWS_ERROR_DIRECTORY: i32 = 267;
+  matches!(error, FsError::Io(error) if error.kind() == std::io::ErrorKind::NotFound
+  || cfg!(windows)
+    && matches!(
+      error.raw_os_error(),
+      Some(WINDOWS_ERROR_INVALID_NAME | WINDOWS_ERROR_BAD_PATHNAME | WINDOWS_ERROR_DIRECTORY)
+    ))
 }

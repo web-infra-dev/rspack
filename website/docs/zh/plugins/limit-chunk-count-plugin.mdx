@@ -1,5 +1,5 @@
 ---
-description: '在编写代码时，你可能已经添加了许多代码分割点以按需加载内容。在编译后，你可能会注意到有些 chunk 太小——造成了较大的 HTTP 开销。'
+description: '使用 LimitChunkCountPlugin 及其 maxChunks 选项合并 chunk，限制输出的 chunk 数量。'
 ---
 
 import Attribution from '@components/Attribution';
@@ -12,7 +12,7 @@ import Attribution from '@components/Attribution';
 
 将编译产生的 chunk 数量限制为 5 个：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {

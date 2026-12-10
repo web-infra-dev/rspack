@@ -1,27 +1,26 @@
 use std::{borrow::Cow, iter, sync::Arc};
 
 use rspack_cacheable::{cacheable, cacheable_dyn};
-use rspack_collections::{Identifiable, Identifier};
+use rspack_collections::Identifier;
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHashDigest, RspackHasher};
 use rspack_hook::define_hook;
-use rspack_macros::impl_source_map_config;
-use rspack_util::{json_stringify_str, source_map::SourceMapKind};
+use rspack_util::json_stringify_str;
 use rustc_hash::FxHashMap as HashMap;
 use serde::Serialize;
 
 use crate::{
-  BoxModule, BuildContext, BuildInfo, BuildMeta, BuildMetaExportsType, ChunkGraph,
-  ChunkInitFragments, ChunkUkey, CodeGenerationDataChunkInitFragments, CodeGenerationDataUrl,
-  CodeGenerationResultBuilder, Compilation, ConcatenationScope, Context, CssLayer,
-  CssModuleRenderCondition, DependenciesBlock, DependenciesBlockData, DependencyRef,
-  ExportProvided, ExternalType, FactoryMetaStore, FreezeLock, ImportAttributes, ImportPhase,
-  InitFragmentExt, InitFragmentKey, InitFragmentStage, LibIdentOptions, Module, ModuleArgument,
-  ModuleCodeGenerationContext, ModuleCodeTemplate, ModuleGraph, ModuleType,
-  NAMESPACE_OBJECT_EXPORT, NormalInitFragment, RuntimeGlobals, RuntimeSpec, SourceType,
-  StaticExportsDependency, StaticExportsSpec, UsageState, UsedExports, UsedNameItem,
-  css_module_render_conditions_identifier, extract_url_and_global, impl_module_meta_info,
-  module_update_hash, property_access,
+  BoxChunkInitFragment, BoxDependency, BoxModule, BuildContext, BuildMetaDefaultObject,
+  BuildMetaExportsType, ChunkGraph, ChunkInitFragments, ChunkUkey,
+  CodeGenerationDataChunkInitFragments, CodeGenerationDataUrl, CodeGenerationResultBuilder,
+  Compilation, ConcatenatedModule, ConcatenationScope, Context, CssLayer, CssModuleRenderCondition,
+  DependenciesBlockData, ExportProvided, ExternalType, FactoryMetaStore, ImportAttributes,
+  ImportPhase, InitFragmentExt, InitFragmentKey, InitFragmentStage, LibIdentOptions, Module,
+  ModuleArgument, ModuleBuildResultState, ModuleCodeGenerationContext, ModuleCodeTemplate,
+  ModuleGraph, ModuleType, NAMESPACE_OBJECT_EXPORT, NeedBuildContext, NormalInitFragment,
+  RuntimeGlobals, RuntimeSpec, SourceType, StaticExportsDependency, StaticExportsSpec, UsageState,
+  UsedExports, UsedNameItem, css_module_render_conditions_identifier, extract_url_and_global,
+  impl_module_state, module_update_hash, property_access,
   rspack_sources::{BoxSource, RawStringSource, SourceExt},
   to_identifier,
 };
@@ -30,10 +29,26 @@ static EXTERNAL_MODULE_JS_SOURCE_TYPES: &[SourceType] = &[SourceType::JavaScript
 static EXTERNAL_MODULE_CSS_SOURCE_TYPES: &[SourceType] = &[SourceType::CssImport];
 static EXTERNAL_MODULE_ASSET_URL_SOURCE_TYPES: &[SourceType] = &[SourceType::AssetUrl];
 
+#[cacheable]
+#[derive(Debug, Clone, Copy)]
+pub enum ExternalInterop {
+  Default,
+  EsModule,
+}
+
+impl ExternalInterop {
+  pub fn as_str(self) -> &'static str {
+    match self {
+      Self::Default => "default",
+      Self::EsModule => "esModule",
+    }
+  }
+}
+
 define_hook!(ExternalModuleChunkCondition: SeriesBail(
   chunk_ukey: &ChunkUkey,
   compilation: &Compilation
-) -> bool,tracing=false);
+) -> bool,tracing=false, intercept = true);
 
 #[cacheable]
 #[derive(Debug, Clone, Serialize)]
@@ -53,6 +68,57 @@ pub struct ExternalRequestValue {
 impl ExternalRequestValue {
   pub fn has_rest(&self) -> bool {
     self.rest.as_ref().is_some_and(|r| !r.is_empty())
+  }
+}
+
+/// The CommonJS require form used to render an external request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommonJsExternalRequireKind {
+  CommonJs,
+  NodeCommonJs,
+}
+
+impl CommonJsExternalRequireKind {
+  pub fn from_external_type(external_type: &str) -> Option<Self> {
+    match external_type {
+      "commonjs" | "commonjs2" | "commonjs-module" | "commonjs-static" => Some(Self::CommonJs),
+      "node-commonjs" => Some(Self::NodeCommonJs),
+      _ => None,
+    }
+  }
+
+  /// Renders the complete require expression and installs any init fragment
+  /// required by its callee.
+  pub fn render_expression<S: AsRef<str>>(
+    self,
+    request: Option<&str>,
+    properties: impl IntoIterator<Item = S>,
+    compilation: &Compilation,
+    chunk_init_fragments: &mut ChunkInitFragments,
+  ) -> String {
+    let require = self.render_callee(compilation, chunk_init_fragments);
+    format!(
+      "{require}({}){}",
+      request.map_or_else(|| "undefined".to_string(), json_stringify_str),
+      property_access(properties, 0)
+    )
+  }
+
+  /// Renders only the require callee and installs its required init fragment.
+  ///
+  /// This is the split-range counterpart of [`Self::render_expression`].
+  pub fn render_callee(
+    self,
+    compilation: &Compilation,
+    chunk_init_fragments: &mut ChunkInitFragments,
+  ) -> &'static str {
+    match self {
+      Self::NodeCommonJs if compilation.options.output.module => {
+        chunk_init_fragments.push(create_node_commonjs_init_fragment(compilation));
+        "__rspack_createRequire_require"
+      }
+      Self::CommonJs | Self::NodeCommonJs => "require",
+    }
   }
 }
 
@@ -128,16 +194,34 @@ fn get_request_string(request: &ExternalRequestValue) -> String {
   format!("{variable_name}{object_lookup}")
 }
 
-fn get_source_for_commonjs(module_and_specifiers: Option<&ExternalRequestValue>) -> String {
-  let (module_name, properties) = if let Some(module_and_specifiers) = module_and_specifiers {
-    (
-      module_and_specifiers.primary(),
-      property_access(module_and_specifiers.iter(), 1),
-    )
-  } else {
-    ("undefined", String::new())
-  };
-  format!("require({}){}", json_stringify_str(module_name), properties)
+fn create_node_commonjs_init_fragment(compilation: &Compilation) -> BoxChunkInitFragment {
+  let need_prefix = compilation
+    .options
+    .output
+    .environment
+    .supports_node_prefix_for_core_modules();
+
+  NormalInitFragment::new(
+    format!(
+      "import {{ createRequire as __rspack_createRequire }} from \"{}\";\n{} __rspack_createRequire_require = __rspack_createRequire({}.url);\n",
+      if need_prefix { "node:module" } else { "module" },
+      if compilation.options.output.environment.supports_const() {
+        "const"
+      } else {
+        "var"
+      },
+      compilation.options.output.import_meta_name
+    ),
+    InitFragmentStage::StageESMImports,
+    0,
+    InitFragmentKey::ModuleExternal("node-commonjs".to_string()),
+    None,
+  )
+  .with_top_level_decl_symbols(vec![
+    "__rspack_createRequire".into(),
+    "__rspack_createRequire_require".into(),
+  ])
+  .boxed()
 }
 
 fn get_source_for_import(
@@ -446,21 +530,19 @@ fn resolve_external_type<'a>(
   }
 }
 
-#[impl_source_map_config]
 #[cacheable]
 #[derive(Debug)]
 pub struct ExternalModule {
-  dependencies_block: DependenciesBlockData,
   pub id: Identifier,
   pub request: ExternalRequest,
   pub external_type: ExternalType,
   /// Request intended by user (without loaders from config)
   user_request: String,
   factory_meta: FactoryMetaStore,
-  build_info: FreezeLock<BuildInfo>,
-  build_meta: FreezeLock<BuildMeta>,
+  build_result: ModuleBuildResultState,
   dependency_meta: DependencyMeta,
   place_in_initial: bool,
+  interop: Option<ExternalInterop>,
 }
 
 #[cacheable]
@@ -484,53 +566,63 @@ pub struct DependencyMeta {
 }
 
 impl ExternalModule {
+  fn create_identifier(
+    request: &ExternalRequest,
+    external_type: &str,
+    dependency_meta: &DependencyMeta,
+    interop: Option<ExternalInterop>,
+  ) -> Identifier {
+    let resolved_type = resolve_external_type(external_type, dependency_meta);
+    let request_str = simd_json::to_string(request).expect("invalid json to_string");
+    let attrs_str = dependency_meta
+      .attributes
+      .as_ref()
+      .map_or(String::new(), |attrs| {
+        format!(
+          " {}",
+          simd_json::to_string(attrs).expect("invalid json to_string")
+        )
+      });
+    let phase_str = if dependency_meta.phase == ImportPhase::Evaluation {
+      String::new()
+    } else {
+      format!(" phase={}", dependency_meta.phase.as_str())
+    };
+    let css_import_str =
+      css_module_render_conditions_identifier(dependency_meta.css_import_conditions.iter())
+        .map_or(String::new(), |conditions| {
+          format!(" css-import-conditions={}", json_stringify_str(&conditions))
+        });
+    let interop_str = interop.map_or(String::new(), |interop| {
+      format!("|interop={}", interop.as_str())
+    });
+    Identifier::from(format!(
+      "external {resolved_type} {request_str}{attrs_str}{phase_str}{css_import_str}{interop_str}"
+    ))
+  }
+
   pub fn new(
     request: ExternalRequest,
     external_type: ExternalType,
     user_request: String,
     dependency_meta: DependencyMeta,
     place_in_initial: bool,
+    interop: Option<ExternalInterop>,
   ) -> Self {
+    let mut build_result = ModuleBuildResultState::default();
+    let build_info = build_result.get_mut().build_info_mut();
+    build_info.top_level_declarations = Some(Default::default());
+    build_info.strict = true;
     Self {
-      dependencies_block: Default::default(),
-      id: Identifier::from({
-        let resolved_type = resolve_external_type(external_type.as_str(), &dependency_meta);
-        let request_str = simd_json::to_string(&request).expect("invalid json to_string");
-        let attrs_str = dependency_meta
-          .attributes
-          .as_ref()
-          .map_or(String::new(), |attrs| {
-            format!(
-              " {}",
-              simd_json::to_string(attrs).expect("invalid json to_string")
-            )
-          });
-        let phase_str = if dependency_meta.phase == ImportPhase::Evaluation {
-          String::new()
-        } else {
-          format!(" phase={}", dependency_meta.phase.as_str())
-        };
-        let css_import_str =
-          css_module_render_conditions_identifier(dependency_meta.css_import_conditions.iter())
-            .map_or(String::new(), |conditions| {
-              format!(" css-import-conditions={}", json_stringify_str(&conditions))
-            });
-        format!("external {resolved_type} {request_str}{attrs_str}{phase_str}{css_import_str}")
-      }),
+      id: Self::create_identifier(&request, &external_type, &dependency_meta, interop),
       request,
       external_type,
       user_request,
       factory_meta: Default::default(),
-      build_info: BuildInfo {
-        top_level_declarations: Some(Default::default()),
-        strict: true,
-        ..Default::default()
-      }
-      .into(),
-      build_meta: Default::default(),
-      source_map_kind: SourceMapKind::empty(),
+      build_result,
       dependency_meta,
       place_in_initial,
+      interop,
     }
   }
 
@@ -552,6 +644,49 @@ impl ExternalModule {
 
   pub fn resolve_external_type(&self) -> &str {
     resolve_external_type(self.external_type.as_str(), &self.dependency_meta)
+  }
+
+  /// Renders the CSS text of a `css-import` external module.
+  ///
+  /// These modules have no source of their own, their stylesheet is generated
+  /// from the external request and the `@import` conditions.
+  pub fn css_import_source(&self) -> Option<String> {
+    if self.resolve_external_type() != "css-import" {
+      return None;
+    }
+    let request = self.try_get_request()?;
+    let mut source = format!(
+      "@import url({})",
+      rspack_util::json_stringify_str(request.primary())
+    );
+    if let Some(conditions) = &self.dependency_meta.css_import_conditions {
+      if let Some(layer) = &conditions.layer {
+        source.push_str(" layer(");
+        if let CssLayer::Named(layer) = layer {
+          source.push_str(layer);
+        }
+        source.push(')');
+      }
+      if let Some(supports) = conditions
+        .supports
+        .as_deref()
+        .filter(|value| !value.is_empty())
+      {
+        source.push_str(" supports(");
+        source.push_str(supports);
+        source.push(')');
+      }
+      if let Some(media) = conditions
+        .media
+        .as_deref()
+        .filter(|value| !value.is_empty())
+      {
+        source.push(' ');
+        source.push_str(media);
+      }
+    }
+    source.push(';');
+    Some(source)
   }
 
   pub async fn chunk_condition_with_hooks(
@@ -577,7 +712,22 @@ impl ExternalModule {
   }
 
   pub fn set_external_type(&mut self, new_type: ExternalType) {
+    if let ExternalRequest::Map(map) = &mut self.request
+      && !map.contains_key(&new_type)
+      && let Some(request) = map.get(&self.external_type).cloned()
+    {
+      // Preserve the request selected by the previous type when a plugin
+      // changes how the external is rendered. Object-form externals are keyed
+      // by type, so changing only the type would make `get_request` panic.
+      map.insert(new_type.clone(), request);
+    }
     self.external_type = new_type;
+    self.id = Self::create_identifier(
+      &self.request,
+      &self.external_type,
+      &self.dependency_meta,
+      self.interop,
+    );
   }
 
   pub fn get_request(&self) -> &ExternalRequestValue {
@@ -585,6 +735,10 @@ impl ExternalModule {
       ExternalRequest::Single(request) => request,
       ExternalRequest::Map(map) => &map[&self.external_type],
     }
+  }
+
+  pub fn try_get_request(&self) -> Option<&ExternalRequestValue> {
+    self.get_request_and_external_type().0
   }
 
   fn get_request_and_external_type(&self) -> (Option<&ExternalRequestValue>, &ExternalType) {
@@ -606,6 +760,28 @@ impl ExternalModule {
     let mut chunk_init_fragments: ChunkInitFragments = Default::default();
     let supports_const = compilation.options.output.environment.supports_const();
     let resolved_external_type = self.resolve_external_type();
+    if let Some(require_kind) =
+      CommonJsExternalRequireKind::from_external_type(resolved_external_type)
+    {
+      // For a missing object-form request, only ESM node-commonjs uses the
+      // undefined value; other CommonJS types request the name "undefined".
+      let fallback = (require_kind != CommonJsExternalRequireKind::NodeCommonJs
+        || !compilation.options.output.module)
+        .then_some("undefined");
+      let require_expression = require_kind.render_expression(
+        request.map(ExternalRequestValue::primary).or(fallback),
+        request
+          .and_then(ExternalRequestValue::rest)
+          .unwrap_or_default(),
+        compilation,
+        &mut chunk_init_fragments,
+      );
+      let source = format!(
+        "{} = {require_expression};",
+        get_namespace_object_export(concatenation_scope, supports_const, runtime_template)
+      );
+      return Ok((RawStringSource::from(source).boxed(), chunk_init_fragments));
+    }
     let module_graph = compilation.get_module_graph();
     let module_graph_cache = &compilation.module_graph_cache_artifact;
 
@@ -625,66 +801,6 @@ impl ExternalModule {
         get_namespace_object_export(concatenation_scope, supports_const, runtime_template),
         get_source_for_global_variable_external(request, &compilation.options.output.global_object)
       ),
-      "commonjs" | "commonjs2" | "commonjs-module" | "commonjs-static" => {
-        format!(
-          "{} = {};",
-          get_namespace_object_export(concatenation_scope, supports_const, runtime_template),
-          get_source_for_commonjs(request)
-        )
-      }
-      "node-commonjs" => {
-        let need_prefix = compilation
-          .options
-          .output
-          .environment
-          .supports_node_prefix_for_core_modules();
-
-        if compilation.options.output.module {
-          chunk_init_fragments.push(
-            NormalInitFragment::new(
-              format!(
-                "import {{ createRequire as __rspack_createRequire }} from \"{}\";\n{} __rspack_createRequire_require = __rspack_createRequire({}.url);\n",
-                if need_prefix { "node:module" } else { "module" },
-                if compilation.options.output.environment.supports_const() {
-                  "const"
-                } else {
-                  "var"
-                },
-                compilation.options.output.import_meta_name
-              ),
-              InitFragmentStage::StageESMImports,
-              0,
-              InitFragmentKey::ModuleExternal("node-commonjs".to_string()),
-              None,
-            )
-            .with_top_level_decl_symbols(vec![
-              "__rspack_createRequire".into(),
-              "__rspack_createRequire_require".into(),
-            ])
-            .boxed(),
-          );
-          let (request, specifiers) = if let Some(request) = request {
-            (
-              json_stringify_str(request.primary()),
-              property_access(request.iter(), 1),
-            )
-          } else {
-            ("undefined".to_string(), String::new())
-          };
-          format!(
-            "{} = __rspack_createRequire_require({}){};",
-            get_namespace_object_export(concatenation_scope, supports_const, runtime_template),
-            request,
-            specifiers
-          )
-        } else {
-          format!(
-            "{} = {};",
-            get_namespace_object_export(concatenation_scope, supports_const, runtime_template),
-            get_source_for_commonjs(request)
-          )
-        }
-      }
       "amd" | "amd-require" | "umd" | "umd2" | "system" | "jsonp" => {
         let id = ChunkGraph::get_module_id(&compilation.module_ids_artifact, self.identifier())
           .map(|s| s.as_str())
@@ -832,12 +948,12 @@ impl ExternalModule {
                       continue;
                     }
 
-                    if let Some(m) = m.as_concatenated_module() {
+                    if let Some(m) = m.downcast_ref::<ConcatenatedModule>() {
                       for m in m.get_modules() {
                         if let Some(external_module) = module_graph
                           .module_by_identifier(&m.id)
                           .expect("should have module")
-                          .as_external_module()
+                          .downcast_ref::<ExternalModule>()
                           && external_module.resolve_external_type() == "module"
                         {
                           safe_to_optimize = false;
@@ -863,8 +979,8 @@ impl ExternalModule {
                 let namespace_export_with_name = format!(
                   "{}{}{}",
                   NAMESPACE_OBJECT_EXPORT,
-                  &external_module_id,
-                  &property_access(request.iter(), 1)
+                  external_module_id,
+                  property_access(request.iter(), 1)
                 );
 
                 concatenation_scope.register_namespace_import(
@@ -936,8 +1052,8 @@ impl ExternalModule {
                     let namespace_export_with_name = format!(
                       "{}{}{}",
                       NAMESPACE_OBJECT_EXPORT,
-                      &external_module_id,
-                      &property_access(request.iter(), 1)
+                      external_module_id,
+                      property_access(request.iter(), 1)
                     );
                     concatenation_scope.register_namespace_export(&namespace_export_with_name);
                     String::new()
@@ -1043,7 +1159,7 @@ if(typeof {global} !== "undefined") return resolve();
         ) {
           format!(
             "if(typeof {} === 'undefined') {{ {} }}\n",
-            &external_variable,
+            external_variable,
             runtime_template.throw_missing_module_error_block(&external_variable)
           )
         } else {
@@ -1061,26 +1177,14 @@ if(typeof {global} !== "undefined") return resolve();
   }
 }
 
-impl Identifiable for ExternalModule {
-  fn identifier(&self) -> Identifier {
-    self.id
-  }
-}
-
-impl DependenciesBlock for ExternalModule {
-  fn dependencies_block(&self) -> &DependenciesBlockData {
-    &self.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    &mut self.dependencies_block
-  }
-}
-
 #[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for ExternalModule {
-  impl_module_meta_info!();
+  impl_module_state!();
+
+  fn identifier(&self) -> Identifier {
+    self.id
+  }
 
   fn get_concatenation_bailout_reason(
     &self,
@@ -1132,10 +1236,6 @@ impl Module for ExternalModule {
     }
   }
 
-  fn source(&self) -> Option<&BoxSource> {
-    None
-  }
-
   fn readable_identifier(&self, _context: &Context) -> Cow<'_, str> {
     Cow::Owned(format!(
       "external {}",
@@ -1143,10 +1243,17 @@ impl Module for ExternalModule {
     ))
   }
 
-  fn size(&self, _source_type: Option<&SourceType>, _compilation: Option<&Compilation>) -> f64 {
+  fn size(&self, _source_type: Option<&SourceType>) -> f64 {
     // copied from webpack `ExternalModule`
     // roughly for url
     42.0
+  }
+
+  async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {
+    Ok(
+      context.force_build
+        || context.build_result.build_info().module != context.compiler_options.output.module,
+    )
   }
 
   async fn build(
@@ -1154,18 +1261,33 @@ impl Module for ExternalModule {
     build_context: Arc<BuildContext>,
     _: Option<&Compilation>,
   ) -> Result<BoxModule> {
-    self.build_info.get_mut().module = build_context.compiler_options.output.module;
-    let resolved_external_type = self.resolve_external_type();
+    let resolved_external_type =
+      resolve_external_type(self.external_type.as_str(), &self.dependency_meta);
     let request = match &self.request {
       ExternalRequest::Single(request) => Some(request),
       ExternalRequest::Map(map) => map.get(&self.external_type),
     };
+    let has_property_selection = match (resolved_external_type, &self.request) {
+      ("umd" | "umd2", ExternalRequest::Map(map)) => ["root", "commonjs", "commonjs2", "amd"]
+        .iter()
+        .any(|external_type| {
+          map
+            .get(*external_type)
+            .is_some_and(|request| request.has_rest())
+        }),
+      _ => request.is_some_and(|request| request.has_rest()),
+    };
+    let build_result = self.build_result.get_mut();
+    let is_module = build_context.compiler_options.output.module;
+    let build_info = &mut build_result.build_info;
+    build_info.module = is_module;
+    let build_meta = &mut build_result.build_meta;
     let mut can_mangle = false;
     let mut exports_type = BuildMetaExportsType::Dynamic;
 
     #[allow(clippy::collapsible_match)]
     match resolved_external_type {
-      "this" => self.build_info.get_mut().strict = false,
+      "this" => build_info.strict = false,
       "system" => {
         if !request.is_some_and(|r| r.has_rest()) {
           exports_type = BuildMetaExportsType::Namespace;
@@ -1173,22 +1295,22 @@ impl Module for ExternalModule {
         }
       }
       "module" => {
-        if self.build_info.get_mut().module {
+        if is_module {
           if !request.is_some_and(|r| r.has_rest()) {
             exports_type = BuildMetaExportsType::Namespace;
             can_mangle = true;
           }
         } else {
-          self.build_meta.get_mut().set_has_top_level_await(true);
+          build_meta.set_has_top_level_await(true);
           if !request.is_some_and(|r| r.has_rest()) {
             exports_type = BuildMetaExportsType::Namespace;
             can_mangle = false;
           }
         }
       }
-      "script" | "promise" => self.build_meta.get_mut().set_has_top_level_await(true),
+      "script" | "promise" => build_meta.set_has_top_level_await(true),
       "import" => {
-        self.build_meta.get_mut().set_has_top_level_await(true);
+        build_meta.set_has_top_level_await(true);
         if !request.is_some_and(|r| r.has_rest()) {
           exports_type = BuildMetaExportsType::Namespace;
           can_mangle = false;
@@ -1196,14 +1318,29 @@ impl Module for ExternalModule {
       }
       _ => {}
     }
-    self.build_meta.get_mut().set_exports_type(exports_type);
-    Ok(BoxModule::new(self).with_dependencies(
-      vec![DependencyRef::new(StaticExportsDependency::new(
+    // Property-selected externals keep their existing dynamic export semantics.
+    if let Some(interop) = self.interop
+      && !has_property_selection
+    {
+      match interop {
+        ExternalInterop::EsModule => exports_type = BuildMetaExportsType::Namespace,
+        ExternalInterop::Default => {
+          exports_type = BuildMetaExportsType::Default;
+          build_meta.set_default_object(BuildMetaDefaultObject::Redirect);
+        }
+      }
+      can_mangle = false;
+    }
+    build_meta.set_exports_type(exports_type);
+
+    build_result.dependencies_block = DependenciesBlockData::new(
+      [BoxDependency::new(StaticExportsDependency::new(
         StaticExportsSpec::True,
         can_mangle,
       ))],
-      Vec::new(),
-    ))
+      [],
+    );
+    Ok(BoxModule::new(self))
   }
 
   // #[tracing::instrument("ExternalModule::code_generation", skip_all, fields(identifier = ?self.identifier()))]
@@ -1242,40 +1379,10 @@ impl Module for ExternalModule {
           .data_mut()
           .insert(CodeGenerationDataUrl::new(request.primary().to_string()));
       }
-      "css-import" if request.is_some() => {
-        let request = request.expect("request should be some");
-        let mut source = format!(
-          "@import url({})",
-          rspack_util::json_stringify_str(request.primary())
-        );
-        if let Some(conditions) = &self.dependency_meta.css_import_conditions {
-          if let Some(layer) = &conditions.layer {
-            source.push_str(" layer(");
-            if let CssLayer::Named(layer) = layer {
-              source.push_str(layer);
-            }
-            source.push(')');
-          }
-          if let Some(supports) = conditions
-            .supports
-            .as_deref()
-            .filter(|value| !value.is_empty())
-          {
-            source.push_str(" supports(");
-            source.push_str(supports);
-            source.push(')');
-          }
-          if let Some(media) = conditions
-            .media
-            .as_deref()
-            .filter(|value| !value.is_empty())
-          {
-            source.push(' ');
-            source.push_str(media);
-          }
+      "css-import" => {
+        if let Some(source) = self.css_import_source() {
+          cgr.add(SourceType::Css, RawStringSource::from(source).boxed());
         }
-        source.push(';');
-        cgr.add(SourceType::Css, RawStringSource::from(source).boxed());
       }
       _ => {
         let (source, chunk_init_fragments) = self.get_source(
@@ -1332,7 +1439,7 @@ pub async fn module_chunk_condition(
   chunk_ukey: &ChunkUkey,
   compilation: &Compilation,
 ) -> Result<Option<bool>> {
-  if let Some(external_module) = module.as_external_module() {
+  if let Some(external_module) = module.downcast_ref::<ExternalModule>() {
     external_module
       .chunk_condition_with_hooks(chunk_ukey, compilation)
       .await

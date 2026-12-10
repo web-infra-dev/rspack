@@ -3,11 +3,11 @@ use std::borrow::Cow;
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::IdentifierIndexMap;
 use rspack_core::{
-  AssetInfo, BoxDependency, BuildMetaExportsType, ChunkGraph, CodeGenerationDataItem, Dependency,
-  DependencyId, DependencyType, ExportsArgument, GenerateContext, ImportPhase, Module,
-  ModuleArgument, ModuleDependency, ModuleGraph, ModuleInitFragments, ParseContext, ParseResult,
-  ParserAndGenerator, PathData, RuntimeGlobals, SourceType, StaticExportsDependency,
-  StaticExportsSpec,
+  AssetInfo, BoxDependency, BuildMetaExportsType, ChunkGraph, CodeGenerationDataItem,
+  DependenciesBlock, Dependency, DependencyId, DependencyType, ExportsArgument, GenerateContext,
+  ImportPhase, Module, ModuleArgument, ModuleDependency, ModuleGraph, ModuleInitFragments,
+  ParseContext, ParseResult, ParserAndGenerator, PathData, RuntimeGlobals, SourceType,
+  StaticExportsDependency, StaticExportsSpec,
   rspack_sources::{BoxSource, RawStringSource, Source, SourceExt},
 };
 use rspack_error::{Diagnostic, IntoTWithDiagnosticArray, Result, TWithDiagnosticArray};
@@ -152,12 +152,13 @@ impl ParserAndGenerator for AsyncWasmParserAndGenerator {
   fn size(&self, module: &dyn Module, source_type: Option<&SourceType>) -> f64 {
     match source_type.unwrap_or(&SourceType::Wasm) {
       SourceType::JavaScript => {
-        40.0
-          + module
-            .get_presentational_dependencies()
-            .map_or(0.0, |i| i.len() as f64 * 10.0)
+        40.0 + module.build_result().presentational_dependencies.len() as f64 * 10.0
       }
-      SourceType::Wasm => module.source().map_or(0, |source| source.size()) as f64,
+      SourceType::Wasm => module
+        .build_result()
+        .source
+        .as_ref()
+        .map_or(0, |source| source.size()) as f64,
       _ => 0.0,
     }
   }
@@ -272,46 +273,29 @@ impl ParserAndGenerator for AsyncWasmParserAndGenerator {
             }
           });
 
-        let (imports_code, imports_compat_code): (Vec<String>, Vec<String>) = dep_modules
-          .iter()
-          .map(|(_, dep_module)| {
-            runtime_template.import_statement(
-              module,
-              compilation,
-              &dep_module.deps[0].0,
-              &dep_module.import_var,
-              dep_module.request,
-              ImportPhase::Evaluation,
-              false,
-            )
-          })
-          .unzip();
-        let imports_code = imports_code.join("");
-        let imports_compat_code = imports_compat_code.join("");
-
         let import_obj_request_items = dep_modules
-          .into_values()
+          .values()
           .map(|dep_module| {
             let deps = dep_module
               .deps
-              .into_iter()
+              .iter()
               .map(|(dep_id, export_name)| {
                 let export = runtime_template.export_from_import(
                   compilation,
                   &mut ModuleInitFragments::default(),
-                  module.identifier(),
+                  module,
                   *runtime,
                   true,
                   dep_module.request,
                   &dep_module.import_var,
-                  std::slice::from_ref(&export_name),
-                  &dep_id,
+                  std::slice::from_ref(export_name),
+                  dep_id,
                   false,
                   false,
                   Some(true),
                   ImportPhase::Evaluation,
                 );
-                let name = json_stringify_str(&export_name);
+                let name = json_stringify_str(export_name);
                 format!("{name}: {export}")
               })
               .collect::<Vec<_>>()
@@ -321,10 +305,34 @@ impl ParserAndGenerator for AsyncWasmParserAndGenerator {
           })
           .collect::<Vec<_>>();
 
+        let (imports_code, imports_compat_code): (Vec<String>, Vec<String>) = dep_modules
+          .values()
+          .map(|dep_module| {
+            let (import_content, default_interop) = runtime_template.import_statement(
+              module,
+              compilation,
+              &dep_module.deps[0].0,
+              &dep_module.import_var,
+              dep_module.request,
+              ImportPhase::Evaluation,
+              false,
+            );
+            let compat_content =
+              if default_interop && runtime_template.uses_default_interop(&dep_module.import_var) {
+                runtime_template.default_interop_statement(&dep_module.import_var, false)
+              } else {
+                String::new()
+              };
+            (import_content, compat_content)
+          })
+          .unzip();
+        let imports_code = imports_code.join("");
+        let imports_compat_code = imports_compat_code.join("");
+
         let imports_obj = if !import_obj_request_items.is_empty() {
           Some(format!(
             ", {{\n{}\n}}",
-            &import_obj_request_items.join(",\n")
+            import_obj_request_items.join(",\n")
           ))
         } else {
           None

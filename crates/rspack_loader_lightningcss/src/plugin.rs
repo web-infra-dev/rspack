@@ -1,12 +1,13 @@
 use std::sync::Arc;
 
 use rspack_core::{
-  BoxLoader, Context, ModuleRuleUseLoader, NormalModuleFactoryResolveLoader, Plugin, Resolver,
+  BoxLoader, Context, ModuleFactoryCreateData, ModuleRuleUseLoader,
+  NormalModuleFactoryResolveLoader, Plugin, Resolver,
 };
 use rspack_error::{Result, SerdeResultToRspackResultExt};
 use rspack_hook::{plugin, plugin_hook};
 
-use crate::{LIGHTNINGCSS_LOADER_IDENTIFIER, config::Config};
+use crate::{LIGHTNINGCSS_LOADER_REQUEST, config::Config};
 
 #[plugin]
 #[derive(Debug)]
@@ -44,11 +45,12 @@ pub(crate) async fn resolve_loader(
   _context: &Context,
   _resolver: &Resolver,
   l: &ModuleRuleUseLoader,
+  _data: &mut ModuleFactoryCreateData,
 ) -> Result<Option<BoxLoader>> {
   let loader_request = &l.loader;
   let options = l.options.as_deref().unwrap_or("{}");
 
-  if loader_request.starts_with(LIGHTNINGCSS_LOADER_IDENTIFIER) {
+  if loader_request.starts_with(LIGHTNINGCSS_LOADER_REQUEST) {
     let config: crate::config::RawConfig = serde_json::from_str(options)
       .to_rspack_result_with_detail(
         options,

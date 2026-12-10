@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use rspack_core::{Compilation, ModuleGraph, ModuleIdentifier, ModuleRef, NormalModule};
 use rspack_util::{fx_hash::FxHashSet as HashSet, identifier::split_at_query_mark};
 
@@ -93,7 +91,7 @@ pub fn collect_assets_from_chunk(
       if !skip {
         for file in group.get_files(&compilation.build_chunk_graph_artifact.chunk_graph.chunks) {
           if file.ends_with(".css") {
-            css_async.insert(file.clone());
+            css_async.insert(file);
           } else if !is_hot_file(&file) {
             js_async.insert(file);
           }
@@ -129,13 +127,13 @@ pub fn empty_assets_group() -> StatsAssetsGroup {
 }
 
 pub fn normalize_assets_group(group: &mut StatsAssetsGroup) {
-  group.js.sync.sort();
+  group.js.sync.sort_unstable();
   group.js.sync.dedup();
-  group.js.r#async.sort();
+  group.js.r#async.sort_unstable();
   group.js.r#async.dedup();
-  group.css.sync.sort();
+  group.css.sync.sort_unstable();
   group.css.sync.dedup();
-  group.css.r#async.sort();
+  group.css.r#async.sort_unstable();
   group.css.r#async.dedup();
 }
 
@@ -171,22 +169,20 @@ pub fn collect_usage_files_for_module(
     let Some(origin) = origin_identifier else {
       continue;
     };
-    if let Some(path) = module_graph
-      .module_by_identifier(&origin)
-      .and_then(|module| module_source_path(module, compilation))
-    {
+    let origin_module = module_graph.module_by_identifier(&origin);
+    if let Some(path) = origin_module.and_then(|module| module_source_path(module, compilation)) {
       files.insert(path);
       continue;
     }
     if let Some(assets) = collect_assets_for_module(compilation, &origin, entry_point_names) {
       files.extend(assets.js.sync);
       files.extend(assets.js.r#async);
-    } else if let Some(origin_module) = module_graph.module_by_identifier(&origin) {
-      files.insert(origin_module.identifier().to_string());
+    } else if origin_module.is_some() {
+      files.insert(origin.to_string());
     }
   }
   let mut collected: Vec<String> = files.into_iter().collect();
-  collected.sort();
+  collected.sort_unstable();
   collected
 }
 
@@ -195,10 +191,8 @@ pub fn module_source_path(module: &ModuleRef, compilation: &Compilation) -> Opti
     && let Some(path) = normal_module.resource_resolved_data().path()
   {
     let context_path = compilation.options.context.as_path();
-    let relative = Path::new(path.as_str())
-      .strip_prefix(context_path)
-      .unwrap_or_else(|_| Path::new(path.as_str()));
-    let mut display = relative.to_string_lossy().into_owned();
+    let relative = path.strip_prefix(context_path).unwrap_or(path);
+    let mut display = relative.as_str().to_owned();
     if display.is_empty() {
       display = path.as_str().to_string();
     }

@@ -1,5 +1,5 @@
 ---
-description: 'Loader 是一种模块转换器，它将各种类型的模块转换为 Rspack 支持的类型。通过使用不同类型的 loader，你可以扩展 Rspack 来处理额外的模块类型，例如 JSX、Markdown、Sass、Less 等。'
+description: '配置 loader 来转换模块，组合多个 loader、传递选项，并使用自定义或内置 loader。'
 ---
 
 import { Stability } from '@components/ApiMeta';
@@ -14,7 +14,7 @@ Loader 是一种模块转换器，它将各种类型的模块转换为 Rspack �
 
 ## webpack loader 兼容
 
-Rspack 允许你使用社区中绝大多数的 webpack loaders。查看 [awesome-rstack - Rspack loaders](https://github.com/rstackjs/awesome-rstack?tab=readme-ov-file#rspack-loaders) 发现社区提供的 loaders。
+Rspack 允许你使用社区中绝大多数的 webpack loaders。查看 [社区 loader](/guide/start/ecosystem#loaders) 发现社区提供的 loaders。
 
 如果你发现有 Rspack 不支持的 loader，欢迎通过 [GitHub Issues](https://github.com/web-infra-dev/rspack/issues) 与我们交流。
 
@@ -28,7 +28,7 @@ Rspack 允许你使用社区中绝大多数的 webpack loaders。查看 [awesome
 
 你可以使用 [less-loader](https://github.com/webpack/less-loader) 对 `.less` 文件的内容做相应的转换：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -54,7 +54,7 @@ export default {
 
 例如，你可以使用 [less-loader](https://github.com/webpack/less-loader) 完成 Less 到 CSS 类型之间的转换，并对转换后的源码使用 [postcss-loader](https://github.com/webpack/postcss-loader) 进行二次转换，并最终交给 Rspack 的 CSS 后处理器，完成进一步处理：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -79,7 +79,7 @@ export default {
 
 你可以使用 [rules[].use](/config/module-rules#rulesuse) 给 loader 传递相关配置，例如：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -118,7 +118,7 @@ banner-loader 的作用是在每个模块的头部添加一个 banner 注释，�
 
 在项目的根目录新建一个 `banner-loader.js` 的文件，内容如下：
 
-```js title="banner-loader.js"
+```js filename="banner-loader.js"
 const BANNER = `/**
  * MIT Licensed
  * Copyright (c) 2022-present ByteDance, Inc. and its affiliates.
@@ -134,7 +134,7 @@ Loader 的第一个入参为文件的内容，我们可以在这里对文件内�
 
 上述示例中，我们会在所有匹配的文件的头部添加一个 banner 注释，如果我们希望将这个行为匹配所有以 `js` 结尾的文件，我们可以这样配置：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -153,5 +153,132 @@ export default {
 
 内置 Loader 在不损失 JS Loader 的可组合性的同时，提供了比 JS Loader 更优的性能。一些内置的 Loader 包括：
 
-- [builtin:swc-loader](/guide/features/builtin-swc-loader)
-- [builtin:lightningcss-loader](/guide/features/builtin-lightningcss-loader)
+- [builtin:swc-loader](/guide/builtin-loaders/swc-loader)
+- [builtin:lightningcss-loader](/guide/builtin-loaders/lightningcss-loader)
+
+## 并行 Loader \{#parallel-loader}
+
+Rspack 支持将 loader 放入 worker threads 中并行执行，可以更好地利用多核 CPU，提升构建性能。
+
+要为 loader 启用并行执行，请在 [rules[].use](/config/module-rules#rulesuse) 中设置 `parallel` 选项：
+
+```js filename="rspack.config.mjs"
+export default {
+  module: {
+    rules: [
+      {
+        test: /\.less$/,
+        use: [
+          {
+            loader: 'less-loader',
+            parallel: true,
+            options: {},
+          },
+        ],
+        type: 'css',
+      },
+    ],
+  },
+};
+```
+
+设置 `parallel: true` 会启用并行执行，并由 Rspack 自动选择合适的线程数量。
+
+当同一条 Rule 下多个 loader 都开启了 `parallel` 选项，Rspack 会在同一个 worker 中按顺序依次运行这些 loader，直到遇到未启用 parallel 的 loader 或 Rust 实现的 builtin loader。这样可以在保证 loader 顺序的前提下最大化并行效率。
+
+:::tip
+
+- 启用并行执行时，`options` 必须是对象。即使 loader 不需要配置项，也必须显式设置 `options: {}`，省略 `options` 会导致配置错误。
+- loader 的选项需要满足 [HTML structured clone algorithm](https://nodejs.org/api/worker_threads.html#portpostmessagevalue-transferlist)，否则会发送失败。
+- 在 worker 模式下，`LoaderContext._compilation`、`LoaderContext._compiler`、`LoaderContext._module` 上的大多数方法不被支持。
+
+:::
+
+更多细节请参考 [rules[].use.parallel](/config/module-rules#rulesuseparallel)。
+
+## 缓存 \{#loader-cache}
+
+Rspack 支持缓存单个 loader 的转换结果。要启用 loader 缓存，请在 `module.rules[].use` 中为 loader 设置 [`cache`](/config/module-rules#rulesusecache)（`true` 或对象），并开启顶层 [`cache`](/config/cache) 和 [`experiments.newCache.loader: true`](/config/experiments#experimentsnewcache)。
+
+持久化缓存按 compiler 粒度保存了完整的模块构建结果，而 Loader 缓存则独立缓存 loader 的转换结果，仅在该 loader 的版本、输入、选项和依赖变化时失效。因此，在以下持久化缓存失效或无法共享的场景中，loader 缓存依然能发挥作用：
+
+- **配置变更**：Rspack CLI 会将配置文件加入 `cache.buildDependencies`，因此即使只修改 `output.filename` 这类无关选项，也会使持久化缓存失效。
+- **多 compiler 构建（如 SSR）**：SSR 场景下不同 compiler 实例的配置不同（例如 `target` 不同），即使使用同一个缓存存储目录，也无法互相复用持久化缓存。
+
+使用内存缓存（`cache.type = 'memory'`）时，同一进程内的多个 compiler 可以共享 loader 转换结果。对于持久化缓存，当 [`cache.storage.directory`](/config/cache#storagedirectory) 一致时，同一进程内的多个 compiler 可以共享，后续构建也可以复用这些结果。例如，以下这个 SSR 场景：
+
+```js filename="rspack.config.mjs"
+const shared = {
+  mode: 'development',
+  cache: { type: 'persistent' },
+  experiments: { newCache: true },
+  module: {
+    rules: [
+      {
+        test: /\.js$/,
+        use: [
+          {
+            loader: 'babel-loader',
+            options: { plugins: ['./your-custom-babel-plugin.cjs'] },
+            cache: true,
+          },
+        ],
+      },
+    ],
+  },
+};
+
+export default [
+  {
+    ...shared,
+    name: 'client',
+    target: 'web',
+    entry: { client: './src/client.js' },
+  },
+  {
+    ...shared,
+    name: 'server',
+    target: 'node',
+    entry: { server: './src/server.js' },
+    // 在 `client` 构建完成后运行，使 `server` 可以复用共享文件的 loader 缓存结果
+    dependencies: ['client'],
+  },
+];
+```
+
+顶层 [`cache.version`](/config/cache#version) 不会使 loader 缓存失效。如果 loader 的输出依赖 `options` 之外的值（如 `mode` 或环境变量），请在 loader 规则上设置 `cache: { version: '...' }` 来控制该 loader 的缓存失效：
+
+```js filename="rspack.config.mjs"
+const isProd = process.env.NODE_ENV === 'production';
+const mode = isProd ? 'production' : 'development';
+
+export default {
+  mode,
+  cache: { type: 'persistent' },
+  experiments: { newCache: true },
+  module: {
+    rules: [
+      {
+        test: /\.js$/,
+        use: [
+          {
+            loader: 'babel-loader',
+            cache: {
+              version: JSON.stringify({
+                mode,
+                featureFlag: process.env.FEATURE_FLAG,
+              }),
+            },
+          },
+        ],
+      },
+    ],
+  },
+};
+```
+
+建议优先为转换开销较大的 loader（如 `babel-loader`、`less-loader` 或 `sass-loader`）开启 `cache: true`。
+
+对于自带缓存的 loader（如 `babel-loader` 的 `cacheDirectory`），建议关闭其内置缓存，改用 Rspack 的 loader 缓存以获得更好的性能，并避免重复缓存。
+
+如果你在编写 loader，请参见 [让 loader 支持缓存](/api/loader-api/writing-loaders#loader-cache-compatibility)。

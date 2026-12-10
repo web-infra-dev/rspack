@@ -6,8 +6,8 @@ use cow_utils::CowUtils;
 use derive_more::Debug;
 use rspack_core::{
   ChunkInitFragments, ChunkUkey, Compilation, CompilationAdditionalModuleRuntimeRequirements,
-  CompilationParams, CompilerCompilation, Filename, Module, ModuleIdentifier, PathData, Plugin,
-  RuntimeCodeTemplate, RuntimeGlobals,
+  CompilationParams, CompilerCompilation, ExternalModule, Filename, Module, ModuleIdentifier,
+  PathData, Plugin, RuntimeCodeTemplate, RuntimeGlobals,
   rspack_sources::{BoxSource, RawStringSource, Source, SourceExt},
 };
 use rspack_error::Result;
@@ -99,7 +99,7 @@ async fn render_module_content(
   if let Some(cached_source) = self.cache.get(&cache_key) {
     render_source.source = cached_source.value().clone();
     return Ok(());
-  } else if module.as_external_module().is_some() {
+  } else if module.is::<ExternalModule>() {
     return Ok(());
   }
 
@@ -155,7 +155,7 @@ async fn render_module_content(
     let source = &origin_source.source().into_string_lossy();
     let footer = format!(
       "\n{}",
-      &self.source_url_comment.cow_replace(
+      self.source_url_comment.cow_replace(
         "[url]",
         encode_uri(&str)
           .cow_replace("%2F", "/")

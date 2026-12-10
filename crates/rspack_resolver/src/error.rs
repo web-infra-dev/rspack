@@ -1,5 +1,6 @@
-use std::{io, path::PathBuf, sync::Arc};
+use std::{io, sync::Arc};
 
+use camino::Utf8PathBuf as PathBuf;
 use thiserror::Error;
 
 /// All resolution errors
@@ -37,6 +38,10 @@ pub enum ResolveError {
   /// Tsconfig's project reference path points to it self
   #[error("Tsconfig's project reference path points to this tsconfig {0}")]
   TsconfigSelfReference(PathBuf),
+
+  /// Tsconfig extends another config already in its inheritance chain.
+  #[error("Tsconfig extends configs circularly: {0}")]
+  TsconfigCircularExtend(String),
 
   #[error("{0}")]
   IOError(IOError),

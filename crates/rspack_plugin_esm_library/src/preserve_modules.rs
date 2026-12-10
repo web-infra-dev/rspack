@@ -1,14 +1,10 @@
-use std::{
-  path::{Path, PathBuf},
-  sync::LazyLock,
-};
+use std::sync::LazyLock;
 
-use cow_utils::CowUtils;
 use regex::Regex;
 use rspack_collections::{IdentifierMap, IdentifierSet};
-use rspack_core::{Compilation, Filename, Module, SourceType};
+use rspack_core::{Compilation, Filename, Module, NormalModule, SourceType};
+use rspack_paths::{Utf8Path as Path, Utf8PathBuf as PathBuf, Utf8PathExt};
 use rspack_util::fx_hash::{FxHashMap, FxHashSet};
-use sugar_path::SugarPath;
 
 use crate::EsmLibraryPlugin;
 
@@ -97,11 +93,11 @@ fn has_js_output(module: &dyn Module, module_graph: &rspack_core::ModuleGraph) -
 /// Returns the absolute path of a module's resource, supporting both
 /// `NormalModule` and the synthetic `CssModule` from extract-css.
 fn module_resource_path(module: &dyn Module) -> Option<PathBuf> {
-  if let Some(normal_module) = module.as_normal_module() {
+  if let Some(normal_module) = module.downcast_ref::<NormalModule>() {
     return normal_module
       .resource_resolved_data()
       .path()
-      .map(|p| p.as_std_path().to_path_buf());
+      .map(|p| p.to_path_buf());
   }
   // For non-normal modules (extract-css `CssModule`), derive the resource
   // path from `name_for_condition`, which strips the loader chain and query
@@ -161,16 +157,8 @@ pub async fn preserve_modules(
     // Compute the path relative to the `preserveModules` root.
     let file_path = abs_path.relative(root);
     // Normalise to forward slashes so chunk names (and the asset paths
-    // derived from them) stay consistent across platforms. `to_slash()`
-    // returns `None` for non-UTF8 paths — fall back to a lossy conversion
-    // in that case rather than aborting the compilation.
-    let file_path_str = match file_path.to_slash() {
-      Some(s) => s.into_owned(),
-      None => file_path
-        .to_string_lossy()
-        .cow_replace('\\', "/")
-        .into_owned(),
-    };
+    // derived from them) stay consistent across platforms.
+    let file_path_str = file_path.to_slash().into_owned();
 
     // Asset modules (images, fonts, …) don't go through the chunk-level
     // filename template — their filename is computed by the asset plugin
@@ -180,10 +168,10 @@ pub async fn preserve_modules(
     // emits at the right location AND any JS / CSS references to it pick
     // up the new path during code generation.
     if is_asset {
-      let filename = Filename::from(file_path_str.clone());
+      let filename = Filename::from(file_path_str);
       let module_graph = compilation.get_module_graph();
       if let Some(module) = module_graph.module_by_identifier(&module_id)
-        && let Some(normal_module) = module.as_normal_module()
+        && let Some(normal_module) = module.downcast_ref::<NormalModule>()
       {
         normal_module.set_asset_filename_override(filename);
       }
@@ -207,7 +195,7 @@ pub async fn preserve_modules(
     // strip the source extension regardless of module type. This keeps
     // preserve_modules type-agnostic for naming.
     let base_name: String = if let Some(extension) = file_path.extension() {
-      let suffix = format!(".{}", extension.to_string_lossy());
+      let suffix = format!(".{extension}");
       file_path_str
         .strip_suffix(&suffix)
         .unwrap_or(&file_path_str)

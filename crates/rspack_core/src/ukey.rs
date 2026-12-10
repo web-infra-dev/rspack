@@ -1,8 +1,5 @@
 use std::{num::NonZeroU32, sync::atomic::AtomicU32};
 
-#[cfg(allocative)]
-use rspack_util::allocative;
-
 use crate::ChunkGroup;
 
 // This allocator deliberately lives outside graph snapshots. Cloned graphs must
@@ -21,7 +18,7 @@ pub struct ChunkUkey {
 impl ChunkUkey {
   pub(crate) fn allocate(index: u32) -> rspack_error::Result<Self> {
     let identity = NEXT_CHUNK_UKEY
-      .fetch_update(
+      .try_update(
         std::sync::atomic::Ordering::Relaxed,
         std::sync::atomic::Ordering::Relaxed,
         |value| value.checked_add(1),
@@ -59,7 +56,6 @@ impl ChunkUkey {
 static NEXT_CHUNK_GROUP_UKEY: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(allocative, derive(allocative::Allocative))]
 pub struct ChunkGroupUkey(u32, std::marker::PhantomData<ChunkGroup>);
 
 impl Default for ChunkGroupUkey {

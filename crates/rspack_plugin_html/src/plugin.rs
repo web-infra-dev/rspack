@@ -1,6 +1,5 @@
 use std::{
   borrow::Cow,
-  path::{Path, PathBuf},
   sync::{Arc, LazyLock},
 };
 
@@ -9,16 +8,17 @@ use cow_utils::CowUtils;
 use rspack_core::{Compilation, CompilationId, CompilationProcessAssets, Filename, Plugin};
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
-#[cfg(allocative)]
-use rspack_util::allocative;
+use rspack_paths::{Utf8Path as Path, Utf8PathBuf as PathBuf, Utf8PathExt};
 use rspack_util::fx_hash::FxDashMap;
-use sugar_path::SugarPath;
+#[cfg(allocative)]
+use rspack_util::rspack_allocative;
 
 use crate::{
   AfterEmitData, AfterTemplateExecutionData, AlterAssetTagGroupsData, AlterAssetTagsData,
   BeforeAssetTagGenerationData, BeforeEmitData, HtmlPluginHooks,
   asset::{HtmlPluginAssetTags, HtmlPluginAssets, create_favicon_asset, create_html_asset},
   config::{HtmlInject, HtmlRspackPluginOptions},
+  import_map::{add_integrity_to_import_map, collect_module_scripts},
   injector::AssetInjector,
   parser::HtmlCompiler,
   template::HtmlTemplate,
@@ -29,7 +29,7 @@ use crate::{
 /// We should make sure that there's no read-write and write-write conflicts for each hook instance by looking up [HtmlRspackPlugin::get_compilation_hooks_mut]
 type ArcHtmlPluginHooks = Arc<AtomicRefCell<HtmlPluginHooks>>;
 
-#[cfg_attr(allocative, allocative::root)]
+#[cfg_attr(allocative, rspack_allocative::root)]
 static COMPILATION_HOOKS_MAP: LazyLock<FxDashMap<CompilationId, ArcHtmlPluginHooks>> =
   LazyLock::new(Default::default);
 
@@ -65,18 +65,14 @@ async fn generate_html(
   config: &HtmlRspackPluginOptions,
   compilation: &mut Compilation,
   hooks: ArcHtmlPluginHooks,
-) -> Result<(String, String, Vec<PathBuf>)> {
+) -> Result<(String, String, Vec<PathBuf>), Diagnostic> {
   let public_path = config.get_public_path(compilation, filename).await;
 
   let mut template = HtmlTemplate::new(config, compilation).await?;
 
-  let template_file_name = compilation
-    .options
-    .output
-    .path
-    .join(template.filename.clone());
+  let template_file_name = compilation.options.output.path.join(&template.filename);
 
-  let assets_info = HtmlPluginAssets::create_assets(
+  let (assets, entrypoints) = HtmlPluginAssets::create_assets(
     config,
     compilation,
     &public_path,
@@ -89,7 +85,7 @@ async fn generate_html(
     .borrow()
     .before_asset_tag_generation
     .call(BeforeAssetTagGenerationData {
-      assets: assets_info.0,
+      assets,
       output_name: html_file_name.as_str().to_string(),
       compilation_id: compilation.id(),
       uid: config.uid,
@@ -155,13 +151,22 @@ async fn generate_html(
 
   let parser = HtmlCompiler::new(config);
 
-  let ast_with_diagnostic = parser.parse_file(&template.url, after_template_execution_data.html)?;
-
-  let (mut current_ast, diagnostic) = ast_with_diagnostic.split_into_parts();
-
-  if !diagnostic.is_empty() {
-    compilation.extend_diagnostics(diagnostic);
-  }
+  let diagnostic_file = match (&config.template_content, &config.template) {
+    (Some(_), _) => filename,
+    (None, Some(path)) => path.as_str(),
+    // With neither option set, the plugin may have loaded src/index.ejs.
+    (None, None) if !template.file_dependencies.is_empty() => &template.filename,
+    (None, None) => filename,
+  };
+  let with_file = |diagnostic: Diagnostic| Diagnostic {
+    file: Some(diagnostic_file.into()),
+    ..diagnostic
+  };
+  let (mut current_ast, diagnostics) = parser
+    .parse_file(&template.url, after_template_execution_data.html)
+    .map_err(|err| with_file(err.into()))?
+    .split_into_parts();
+  compilation.extend_diagnostics(diagnostics.into_iter().map(with_file));
 
   if !matches!(config.inject, HtmlInject::False) {
     let mut visitor = AssetInjector::new(
@@ -170,6 +175,30 @@ async fn generate_html(
     );
     current_ast.visit_mut_with(&mut visitor);
   }
+
+  let hooks = hooks.borrow();
+  if !hooks.collect_import_map_integrity.is_empty() {
+    let scripts = collect_module_scripts(
+      &current_ast,
+      &after_template_execution_data.head_tags,
+      &after_template_execution_data.body_tags,
+    );
+    let mut integrity = serde_json::Map::new();
+    hooks
+      .collect_import_map_integrity
+      .call(
+        compilation,
+        &entrypoints,
+        &public_path,
+        &scripts,
+        &mut integrity,
+      )
+      .await?;
+    if !integrity.is_empty() {
+      add_integrity_to_import_map(&mut current_ast, integrity)?;
+    }
+  }
+  drop(hooks);
 
   let raw_html = parser.codegen(&mut current_ast, compilation)?;
   let html = raw_html.cow_replace("$$RSPACK_URL_AMP$$", "&");
@@ -196,12 +225,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
       let filename_path = Path::new(filename.as_ref());
       if filename_path.is_absolute() {
         let output_path = &compilation.options.output.path;
-        Cow::from(
-          filename_path
-            .relative(output_path)
-            .to_string_lossy()
-            .to_string(),
-        )
+        Cow::from(filename_path.relative(output_path).into_string())
       } else {
         filename
       }
@@ -226,7 +250,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
       }
       Err(err) => {
         let error_msg = err.to_string();
-        compilation.push_diagnostic(Diagnostic::from(err));
+        compilation.push_diagnostic(err);
         ("error.html".to_string(), create_error_html(&error_msg))
       }
     };

@@ -1,6 +1,6 @@
 use rspack_core::{
   Compilation, PathData, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext,
-  RuntimeTemplate, SourceType, impl_runtime_module,
+  RuntimeTemplate, SourceType, impl_runtime_module, runtime_module_template,
 };
 
 // TODO workaround for get_chunk_update_filename
@@ -42,12 +42,7 @@ impl RuntimeModule for GetChunkUpdateFilenameRuntimeModule {
     }
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(
-      self.id().to_string(),
-      include_str!("runtime/get_chunk_update_filename.ejs").to_string(),
-    )]
-  }
+  runtime_module_template!("runtime/get_chunk_update_filename.ejs");
 
   async fn generate(
     &self,

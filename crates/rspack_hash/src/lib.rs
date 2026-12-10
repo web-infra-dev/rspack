@@ -1,6 +1,7 @@
 use std::{
   fmt,
   hash::{Hash, Hasher},
+  mem::MaybeUninit,
   sync::Arc,
 };
 
@@ -10,9 +11,10 @@ use rspack_cacheable::{cacheable, with::AsPreset};
 pub use rspack_macros::RspackHash;
 use rspack_util::MergeFrom;
 use smol_str::SmolStr;
-use xxhash_rust::xxh64::Xxh64;
+use xxhash_rust::{xxh3::Xxh3Default, xxh64::Xxh64};
 
 mod hashable;
+pub use hashable::UnorderedHasher;
 
 #[cacheable]
 #[derive(Debug, Clone, Copy)]
@@ -120,6 +122,7 @@ impl MergeFrom for HashSalt {
 #[derive(Clone)]
 pub enum RspackHasher {
   Xxhash64(Box<Xxh64>),
+  Xxh3(Box<Xxh3Default>),
   MD4(Box<md4::Md4>),
   SHA256(Box<sha2::Sha256>),
 }
@@ -202,6 +205,7 @@ impl fmt::Debug for RspackHasher {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
       Self::Xxhash64(_) => write!(f, "RspackHasher(Xxhash64)"),
+      Self::Xxh3(_) => write!(f, "RspackHasher(Xxh3)"),
       Self::MD4(_) => write!(f, "RspackHasher(MD4)"),
       Self::SHA256(_) => write!(f, "RspackHasher(SHA256)"),
     }
@@ -231,6 +235,10 @@ impl RspackHasher {
         let buf = hasher.finish().to_be_bytes();
         RspackHashDigest::new(&buf, digest)
       }
+      RspackHasher::Xxh3(hasher) => {
+        let buf = hasher.digest128().to_be_bytes();
+        RspackHashDigest::new(&buf, digest)
+      }
       RspackHasher::MD4(hash) => {
         let buf = hash.finalize();
         RspackHashDigest::new(&buf, digest)
@@ -249,14 +257,44 @@ impl RspackHasher {
   pub fn write(&mut self, bytes: &[u8]) {
     match self {
       RspackHasher::Xxhash64(hasher) => hasher.write(bytes),
+      RspackHasher::Xxh3(hasher) => hasher.update(bytes),
       RspackHasher::MD4(hasher) => hasher.update(bytes),
       RspackHasher::SHA256(hasher) => hasher.update(bytes),
+    }
+  }
+
+  /// Runs `f` with a stack-buffered writer that batches small writes into `self`.
+  #[inline]
+  pub fn with_buffered_writer<R>(
+    &mut self,
+    f: impl FnOnce(&mut BufferedRspackHasher<'_>) -> R,
+  ) -> R {
+    let mut writer = BufferedRspackHasher::new(self);
+    f(&mut writer)
+  }
+
+  pub(crate) fn new_xxh3() -> Self {
+    Self::Xxh3(Box::default())
+  }
+
+  pub(crate) fn reset_xxh3(&mut self) {
+    match self {
+      Self::Xxh3(hasher) => hasher.reset(),
+      _ => unreachable!("UnorderedHasher always uses Xxh3"),
+    }
+  }
+
+  pub(crate) fn finish_xxh3_128(&self) -> u128 {
+    match self {
+      Self::Xxh3(hasher) => hasher.digest128(),
+      _ => unreachable!("UnorderedHasher always uses Xxh3"),
     }
   }
 
   pub fn finish(&self) -> u64 {
     match self {
       RspackHasher::Xxhash64(hasher) => hasher.finish(),
+      RspackHasher::Xxh3(hasher) => hasher.digest(),
       RspackHasher::MD4(hasher) => {
         let hash = (**hasher).clone().finalize();
         u64::from_be_bytes(
@@ -281,6 +319,7 @@ impl Hasher for RspackHasher {
   fn finish(&self) -> u64 {
     match self {
       RspackHasher::Xxhash64(hasher) => hasher.finish(),
+      RspackHasher::Xxh3(hasher) => hasher.digest(),
       RspackHasher::MD4(hasher) => {
         let hash = (**hasher).clone().finalize();
         u64::from_be_bytes(
@@ -303,9 +342,76 @@ impl Hasher for RspackHasher {
   fn write(&mut self, bytes: &[u8]) {
     match self {
       RspackHasher::Xxhash64(hasher) => hasher.write(bytes),
+      RspackHasher::Xxh3(hasher) => hasher.update(bytes),
       RspackHasher::MD4(hasher) => hasher.update(bytes),
       RspackHasher::SHA256(hasher) => hasher.update(bytes),
     }
+  }
+}
+
+const BUFFERED_HASHER_CAPACITY: usize = 512;
+
+/// Scoped stack-buffered writer for batching small writes into a [`RspackHasher`].
+///
+/// Buffered bytes are automatically flushed when the buffer fills or when the writer is dropped.
+pub struct BufferedRspackHasher<'a> {
+  hasher: &'a mut RspackHasher,
+  buf: [MaybeUninit<u8>; BUFFERED_HASHER_CAPACITY],
+  len: usize,
+}
+
+impl fmt::Debug for BufferedRspackHasher<'_> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("BufferedRspackHasher")
+      .field("hasher", &self.hasher)
+      .field("buffered_len", &self.len)
+      .finish()
+  }
+}
+
+impl<'a> BufferedRspackHasher<'a> {
+  #[inline]
+  fn new(hasher: &'a mut RspackHasher) -> Self {
+    Self {
+      hasher,
+      buf: [MaybeUninit::uninit(); BUFFERED_HASHER_CAPACITY],
+      len: 0,
+    }
+  }
+
+  /// Buffers `bytes`, flushing to the underlying hasher only when capacity is exceeded.
+  #[inline]
+  pub fn write(&mut self, bytes: &[u8]) {
+    if bytes.is_empty() {
+      return;
+    }
+    if bytes.len() > self.buf.len() - self.len {
+      self.flush();
+      if bytes.len() > self.buf.len() {
+        self.hasher.write(bytes);
+        return;
+      }
+    }
+    self.buf[self.len..self.len + bytes.len()].write_copy_of_slice(bytes);
+    self.len += bytes.len();
+  }
+
+  /// Flushes any buffered bytes into the underlying [`RspackHasher`].
+  #[inline]
+  pub fn flush(&mut self) {
+    if self.len > 0 {
+      // SAFETY: `self.buf[..self.len]` was initialized before advancing `self.len`.
+      let initialized = unsafe { self.buf[..self.len].assume_init_ref() };
+      self.hasher.write(initialized);
+      self.len = 0;
+    }
+  }
+}
+
+impl Drop for BufferedRspackHasher<'_> {
+  #[inline]
+  fn drop(&mut self) {
+    self.flush();
   }
 }
 
@@ -363,6 +469,22 @@ impl RspackHashDigest {
   pub fn rendered(&self, length: usize) -> &str {
     let len = self.encoded.len().min(length);
     &self.encoded[..len]
+  }
+
+  pub fn non_numeric_only(self, length: usize) -> Self {
+    let rendered = self.rendered(length);
+    let Some(&first) = rendered.as_bytes().first() else {
+      return self;
+    };
+    if !rendered.bytes().all(|b| b.is_ascii_digit()) {
+      return self;
+    }
+    let mut encoded = String::with_capacity(self.encoded.len());
+    encoded.push(char::from(b'a' + (first - b'0') % 6));
+    encoded.push_str(&self.encoded[1..]);
+    Self {
+      encoded: encoded.into(),
+    }
   }
 }
 

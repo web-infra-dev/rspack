@@ -65,19 +65,21 @@ mod compilation;
 mod compiler;
 mod compiler_scoped_tsfn;
 mod context_module_factory;
-mod define_symbols;
 mod dependencies;
 mod dependency;
 mod diagnostic;
 mod error;
 mod exports_info;
+mod file_system_dependency_strings;
 mod filename;
 mod fs_node;
 mod html;
 mod identifier;
+mod js_helpers;
 mod location;
 mod logging;
 mod module;
+mod module_bridge;
 mod module_graph;
 mod module_graph_connection;
 mod modules;
@@ -97,9 +99,11 @@ mod rslib;
 mod rspack_resolver;
 mod rstest;
 mod runtime;
+mod shared_properties;
 mod source;
 mod stats;
 mod swc;
+mod symbols;
 mod trace_event;
 mod utils;
 mod virtual_modules;
@@ -114,7 +118,7 @@ use napi::{CallContext, bindgen_prelude::*};
 pub use raw_options::{CustomPluginBuilder, register_custom_plugin};
 use rspack_core::{
   Compilation, CompilationId, CompilerId, CompilerPlatform, DependencyRef, EntryOptions,
-  ModuleIdentifier, PluginExt,
+  ModuleIdentifier, Plugin, PluginExt,
 };
 use rspack_error::Diagnostic;
 use rspack_fs::{IntermediateFileSystem, NativeFileSystem, ReadableFileSystem};
@@ -132,7 +136,9 @@ use crate::{
   compiler_scoped_tsfn::{CompilerScopedTsFnHandle, CompilerScopedTsFnManager},
   dependency::DependencyWrapper,
   error::{ErrorCode, RspackResultToNapiResultExt},
+  file_system_dependency_strings::FileSystemDependencyStringPool,
   fs_node::{HybridFileSystem, NodeFileSystem, ThreadsafeNodeFS},
+  js_helpers::{JsHelperRefs, JsHelpers},
   logging::{InfrastructureLogDispatcher, JsLog},
   module::ModuleObject,
   module_graph_connection::ModuleGraphConnectionWrapper,
@@ -143,7 +149,7 @@ use crate::{
   raw_options::{BuiltinPlugin, RawOptions, WithFalse},
   resolver_factory::JsResolverFactory,
   trace_event::RawTraceEvent,
-  utils::callbackify,
+  utils::{CallbackError, CallbackResult, callbackify},
   virtual_modules::{
     JsVirtualFileStore, TrieVirtualFileStore, VirtualFileStore, VirtualFileSystem,
   },
@@ -157,6 +163,23 @@ pub const EXPECTED_RSPACK_CORE_VERSION: &str = rspack_workspace::rspack_pkg_vers
 
 thread_local! {
   static COMPILER_REFERENCES: RefCell<FxHashMap<CompilerId, WeakReference<JsCompiler>>> = Default::default();
+}
+
+pub(crate) fn upgrade_compiler(
+  env: &Env,
+  compiler_id: CompilerId,
+) -> napi::Result<Reference<JsCompiler>> {
+  let weak = COMPILER_REFERENCES.with(|references| references.borrow().get(&compiler_id).cloned());
+  let owner = weak
+    .map(|reference| reference.upgrade(*env))
+    .transpose()?
+    .flatten()
+    .ok_or_else(|| napi::Error::from_reason(format!(
+      "Unable to access compiler with id = {compiler_id:?}. The Compiler has been garbage collected by JavaScript."
+    )))?;
+  // Pin for the active binding call: N-API allocations may otherwise collect the owner
+  // while a native-backed wrapper, which stores only its id, is still reachable.
+  Ok(owner)
 }
 
 pub(crate) fn with_compilation<R>(
@@ -230,6 +253,8 @@ fn cleanup_revoked_modules(ctx: CallContext) -> Result<()> {
 struct JsCompiler {
   // whether to skip drop compiler in finalize
   unsafe_fast_drop: bool,
+  file_system_dependency_string_pool: RefCell<FileSystemDependencyStringPool>,
+  js_helpers: JsHelperRefs,
   infrastructure_log_dispatcher: Arc<InfrastructureLogDispatcher>,
   compiler_scoped_tsfn_manager: CompilerScopedTsFnManager,
   js_hooks_plugin: JsHooksAdapterPlugin,
@@ -247,7 +272,7 @@ impl JsCompiler {
   #[allow(clippy::too_many_arguments)]
   #[napi(
     constructor,
-    ts_args_type = "compilerPath: string, options: RawOptions, builtinPlugins: BuiltinPlugin[], registerJsTaps: RegisterJsTaps, outputFilesystem: ThreadsafeNodeFS, intermediateFilesystem: ThreadsafeNodeFS | undefined | null, inputFilesystem: ThreadsafeNodeFS | undefined | null, resolverFactoryReference: JsResolverFactory, unsafeFastDrop: boolean, platform: RawCompilerPlatform, infrastructureLogCallback: (logs: JsLog[]) => void, cache: JsCache"
+    ts_args_type = "compilerPath: string, options: RawOptions, builtinPlugins: BuiltinPlugin[], registerJsTaps: RegisterJsTaps, outputFilesystem: ThreadsafeNodeFS, intermediateFilesystem: ThreadsafeNodeFS | undefined | null, inputFilesystem: ThreadsafeNodeFS | undefined | null, resolverFactoryReference: JsResolverFactory, unsafeFastDrop: boolean, platform: RawCompilerPlatform, infrastructureLogCallback: (logs: JsLog[]) => void, cache: JsCache, jsHelpers: JsHelpers"
   )]
   pub fn new(
     env: Env,
@@ -264,6 +289,7 @@ impl JsCompiler {
     platform: RawCompilerPlatform,
     raw_infrastructure_log_callback: Unknown<'static>,
     cache: Reference<JsCache>,
+    js_helpers: JsHelpers<'_>,
   ) -> Result<Self> {
     tracing::info!(name:"rspack_version", version = rspack_workspace::rspack_pkg_version!());
 
@@ -417,6 +443,10 @@ impl JsCompiler {
         compiler_context,
         virtual_file_store,
         unsafe_fast_drop,
+        file_system_dependency_string_pool: RefCell::new(FileSystemDependencyStringPool::new(
+          &env, &mut this,
+        )?),
+        js_helpers: JsHelperRefs::new(&env, &mut this, js_helpers)?,
       })
     })
   }
@@ -430,24 +460,22 @@ impl JsCompiler {
   #[napi(ts_args_type = "callback: (err: null | Error) => void")]
   pub fn build(
     &mut self,
+    env: Env,
     reference: Reference<JsCompiler>,
     f: Function<'static>,
   ) -> Result<(), ErrorCode> {
     unsafe {
-      self.run(reference, |compiler, guard| {
+      self.run(&env, reference, |compiler, guard| {
         callbackify(
           f,
           async move {
-            let result = compiler.build().await.to_napi_result_with_message(|e| {
-              print_error_diagnostic(e, compiler.options.stats.colors)
-            });
-            result?;
+            compiler.build().await.map_err(|error| {
+              CallbackError::from_diagnostic(error, compiler.options.stats.colors)
+            })?;
             tracing::debug!("build ok");
             Ok(())
           },
-          Some(move || {
-            drop(guard);
-          }),
+          Some(move |env: &Env, result: &mut _| guard.finish(env, result)),
         )
       })
     }
@@ -459,32 +487,30 @@ impl JsCompiler {
   )]
   pub fn rebuild(
     &mut self,
+    env: Env,
     reference: Reference<JsCompiler>,
     changed_files: Vec<String>,
     removed_files: Vec<String>,
     f: Function<'static>,
   ) -> Result<(), ErrorCode> {
     unsafe {
-      self.run(reference, |compiler, guard| {
+      self.run(&env, reference, |compiler, guard| {
         callbackify(
           f,
           async move {
-            let result = compiler
+            compiler
               .rebuild(
                 changed_files.into_iter().collect::<FxHashSet<_>>(),
                 removed_files.into_iter().collect::<FxHashSet<_>>(),
               )
               .await
-              .to_napi_result_with_message(|e| {
-                print_error_diagnostic(e, compiler.options.stats.colors)
-              });
-            result?;
+              .map_err(|error| {
+                CallbackError::from_diagnostic(error, compiler.options.stats.colors)
+              })?;
             tracing::debug!("rebuild ok");
             Ok(())
           },
-          Some(move || {
-            drop(guard);
-          }),
+          Some(move |env: &Env, result: &mut _| guard.finish(env, result)),
         )
       })
     }
@@ -524,6 +550,11 @@ impl JsCompiler {
       return spawn_future_result;
     };
     promise.finally(|_env| {
+      // Cached hook taps can retain the compiler after the final rebuild.
+      // Release them even when a close hook fails, after in-flight work is idle.
+      self
+        .js_hooks_plugin
+        .clear_cache(self.compiler.compilation.id());
       self.compiler_scoped_tsfn_manager.release();
       drop(reference);
       Ok(())
@@ -542,11 +573,42 @@ impl JsCompiler {
   pub fn get_compiler_id(&self) -> External<CompilerId> {
     External::new(self.compiler.id())
   }
+
+  #[napi(ts_args_type = "id: CompilerId", ts_return_type = "JsCompiler | null")]
+  pub fn get_by_id<'env>(env: &'env Env, id: u32) -> Result<Option<Object<'env>>> {
+    let weak = COMPILER_REFERENCES
+      .with(|references| references.borrow().get(&CompilerId::from_u32(id)).cloned());
+    let Some(weak) = weak else {
+      return Ok(None);
+    };
+    let Some(_owner) = weak.upgrade(*env)? else {
+      return Ok(None);
+    };
+    let raw = unsafe { ToNapiValue::to_napi_value(env.raw(), weak)? };
+    Ok(Some(Object::from_raw(env.raw(), raw)))
+  }
 }
 
 struct RunGuard {
   _compiler_state_guard: CompilerStateGuard,
   _reference: Reference<JsCompiler>,
+}
+
+impl RunGuard {
+  fn finish(self, env: &Env, result: &mut CallbackResult<()>) {
+    if result.is_ok() {
+      *result = self
+        ._reference
+        .prune_file_system_dependency_strings(env)
+        .map_err(|error| napi::Error::new(ErrorCode::Napi(error.status), error.reason).into());
+    }
+    if result.is_err() {
+      // Preserve the original error even if clearing the string pool fails.
+      let _ = self._reference.clear_file_system_dependency_strings(env);
+    }
+    // Release the running state and compiler reference before the JS callback.
+    drop(self);
+  }
 }
 
 impl JsCompiler {
@@ -558,6 +620,7 @@ impl JsCompiler {
   ///    Accessing `Compiler` beyond the lifetime of `CompilerStateGuard` would lead to potential race condition.
   unsafe fn run<R>(
     &mut self,
+    env: &Env,
     mut reference: Reference<JsCompiler>,
     f: impl FnOnce(&'static mut Compiler, RunGuard) -> Result<R, ErrorCode>,
   ) -> Result<R, ErrorCode> {
@@ -566,7 +629,6 @@ impl JsCompiler {
     }
 
     let compiler_state_guard = self.state.enter();
-
     // SAFETY:
     // We ensure the lifetime of JsCompiler by holding a Reference<JsCompiler> until the JS callback function completes.
     // Therefore, we can safely transmute the lifetime of Compiler to 'static here.
@@ -586,7 +648,12 @@ impl JsCompiler {
     };
 
     self.cleanup_last_compilation(&compiler.compilation);
-    within_compiler_context_sync(self.compiler_context.clone(), || f(compiler, guard))
+    let result = within_compiler_context_sync(self.compiler_context.clone(), || f(compiler, guard));
+    if result.is_err() {
+      // This includes failure to construct the completion TSFN, before a task starts.
+      let _ = self.clear_file_system_dependency_strings(env);
+    }
+    result
   }
 
   fn cleanup_last_compilation(&self, compilation: &Compilation) {
@@ -610,6 +677,7 @@ impl ObjectFinalize for JsCompiler {
       references.remove(&compiler_id);
     });
 
+    // Pool strings, dependency arrays and JS helpers are owned by JS objects.
     self.cleanup_last_compilation(&self.compiler.compilation);
     ModuleObject::cleanup_by_compiler_id(&compiler_id);
 
@@ -704,9 +772,5 @@ fn rspack_module_exports(exports: Object, env: Env) -> Result<()> {
 
   rspack_napi::runtime::ensure_runtime(&env)?;
   node_init(exports, env)?;
-  module::export_symbols(exports, env)?;
-  build_info::export_symbols(exports, env)?;
-  error::export_symbols(exports, env)?;
-  module_graph_connection::export_symbols(exports, env)?;
   Ok(())
 }

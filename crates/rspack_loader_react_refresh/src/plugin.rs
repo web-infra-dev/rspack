@@ -1,12 +1,13 @@
 use std::sync::Arc;
 
 use rspack_core::{
-  BoxLoader, Context, ModuleRuleUseLoader, NormalModuleFactoryResolveLoader, Plugin, Resolver,
+  BoxLoader, Context, ModuleFactoryCreateData, ModuleRuleUseLoader,
+  NormalModuleFactoryResolveLoader, Plugin, Resolver,
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
 
-use crate::REACT_REFRESH_LOADER_IDENTIFIER;
+use crate::REACT_REFRESH_LOADER_REQUEST;
 
 #[plugin]
 #[derive(Debug)]
@@ -44,12 +45,13 @@ pub(crate) async fn resolve_loader(
   _context: &Context,
   _resolver: &Resolver,
   l: &ModuleRuleUseLoader,
+  _data: &mut ModuleFactoryCreateData,
 ) -> Result<Option<BoxLoader>> {
   let loader_request = &l.loader;
 
-  if loader_request.starts_with(REACT_REFRESH_LOADER_IDENTIFIER) {
+  if loader_request.starts_with(REACT_REFRESH_LOADER_REQUEST) {
     return Ok(Some(Arc::new(
-      crate::ReactRefreshLoader::default().with_identifier(loader_request.as_str().into()),
+      crate::ReactRefreshLoader::default().with_request(loader_request.as_str().into()),
     )));
   }
 

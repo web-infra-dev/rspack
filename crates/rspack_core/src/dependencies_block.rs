@@ -6,7 +6,7 @@ use rspack_hash::{RspackHash, RspackHasher};
 
 use crate::{
   BoxDependency, Compilation, Dependency, DependencyId, DependencyLocation, DependencyRef,
-  GroupOptions, ModuleIdentifier, RuntimeSpec,
+  GroupOptions, Module, ModuleIdentifier, RuntimeSpec,
 };
 
 pub trait DependenciesBlock {
@@ -45,6 +45,16 @@ pub trait DependenciesBlock {
   }
 }
 
+impl<T: Module + ?Sized> DependenciesBlock for T {
+  fn dependencies_block(&self) -> &DependenciesBlockData {
+    &self.build_result().dependencies_block
+  }
+
+  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
+    &mut self.build_result_mut().dependencies_block
+  }
+}
+
 /// Iterates dependency IDs directly from their owning references without allocating an ID list.
 /// Cloning only copies the cursor so code generation can traverse the same dependencies multiple times.
 #[derive(Clone)]
@@ -79,7 +89,15 @@ pub struct DependenciesBlockData {
 }
 
 impl DependenciesBlockData {
-  pub fn new(dependencies: Vec<DependencyRef>, blocks: Vec<AsyncDependenciesBlockRef>) -> Self {
+  pub fn new(
+    dependencies: impl IntoIterator<Item = BoxDependency>,
+    blocks: impl IntoIterator<Item = Box<AsyncDependenciesBlock>>,
+  ) -> Self {
+    let mut dependencies: Vec<DependencyRef> = dependencies.into_iter().map(Into::into).collect();
+    let mut blocks: Vec<AsyncDependenciesBlockRef> = blocks.into_iter().map(Into::into).collect();
+    // Parser spare capacity would otherwise be retained for the module's lifetime.
+    dependencies.shrink_to_fit();
+    blocks.shrink_to_fit();
     Self {
       block_ids: blocks.iter().map(|block| block.identifier()).collect(),
       dependencies,
@@ -199,10 +217,7 @@ impl AsyncDependenciesBlock {
     Self {
       id: id.into(),
       group_options: Default::default(),
-      dependencies_block: DependenciesBlockData::new(
-        dependencies.into_iter().map(Into::into).collect(),
-        Vec::new(),
-      ),
+      dependencies_block: DependenciesBlockData::new(dependencies, []),
       loc,
       parent,
       request,
@@ -235,18 +250,12 @@ pub type AsyncDependenciesBlockRef = Arc<AsyncDependenciesBlock>;
 
 impl AsyncDependenciesBlock {
   pub(crate) fn without_dependency(&self, dependency: DependencyId) -> Self {
+    let mut dependencies_block = self.dependencies_block.clone();
+    dependencies_block.remove_dependency(dependency);
     Self {
       id: self.id,
       group_options: self.group_options.clone(),
-      dependencies_block: DependenciesBlockData::new(
-        self
-          .get_dependencies()
-          .iter()
-          .filter(|value| *value.id() != dependency)
-          .cloned()
-          .collect(),
-        self.get_block_refs().to_vec(),
-      ),
+      dependencies_block,
       loc: self.loc.clone(),
       parent: self.parent,
       request: self.request.clone(),
@@ -292,7 +301,13 @@ impl AsyncDependenciesBlock {
         &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
       )
     {
-      chunk_group.id(compilation).hash(hasher);
+      if compilation.hot
+        && let Some(chunk) = chunk_group.get_hmr_loading_chunk(compilation)
+      {
+        chunk.expect_id().hash(hasher);
+      } else {
+        chunk_group.id(compilation).hash(hasher);
+      }
     }
     dependencies_block_update_hash(
       self.get_dependencies(),
@@ -311,10 +326,6 @@ impl DependenciesBlock for AsyncDependenciesBlock {
 
   fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
     &mut self.dependencies_block
-  }
-
-  fn add_block(&mut self, _block: AsyncDependenciesBlockRef) {
-    unimplemented!("Nested block are not implemented");
   }
 }
 

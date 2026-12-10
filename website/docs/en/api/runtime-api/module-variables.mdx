@@ -260,7 +260,7 @@ function glob(
 ```
 
 - **Parameters:**
-  - `pattern`: A glob pattern string, or an array of glob pattern strings, to match files (e.g., `'./dir/*.js'`). Supports `*`, `?`, `[abc]`, `{a,b}`, and `**` for recursive matching. Array patterns can also include negative patterns such as `'!**/bar.js'`.
+  - `pattern`: A glob pattern string, or an array of glob pattern strings, to match files (e.g., `'./dir/*.js'`). Supports `*`, `?`, `[abc]`, `{a,b}`, and `**` for recursive matching. Bare patterns can use `resolve.alias` (e.g., `'@/pages/*.js'`); for files inside the project root, returned keys use root-relative resolved paths. Array patterns can also include negative patterns such as `'!**/bar.js'`.
   - `options.eager`: When set to `true`, modules are included directly in the bundle and loaded synchronously. By default (`false`), modules are lazily loaded and each value is a thunk function that returns a `Promise` resolving to the module.
   - `options.import`: Import only the specified export from each matched module. For example, use `'default'` to get default exports, or a named export such as `'setup'`.
   - `options.query`: Append a query to each matched module request. It can be a query string such as `'?raw'`, or an object that is serialized as a URL query string. The keys returned from `import.meta.glob()` do not include the query.
@@ -507,21 +507,17 @@ __webpack_require__.p = 'calculated from document/location';
 
 <ApiMeta specific={['Rspack']} addedVersion="2.1.2" />
 
-Get or change base URI at runtime.
+Reads or changes the base URI that Rspack uses to resolve relative asset and Worker URLs at runtime. You can usually use the default value without changing it.
 
-<Columns>
-```js title=Source
-import.meta.rspackBaseUri;
+```js
+// Read the current base URI.
+const baseUri = import.meta.rspackBaseUri;
+
+// Override it before creating asset URLs, if needed.
+import.meta.rspackBaseUri = 'https://example.com/app/';
 ```
 
-```js title=Compiled
-__webpack_require__.b;
-
-// chunk loading
-__webpack_require__.b = document.baseURI || self.location.href;
-```
-
-</Columns>
+See [Base URI](/guide/features/asset-base-path#base-uri) for default values, its relationship to `publicPath`, and usage examples.
 
 ### import.meta.rspackNonce
 
@@ -622,7 +618,7 @@ __webpack_require__.ruid = 'bundler=rspack@2.1.2';
 
 </Columns>
 
-## Runtime
+## Rspack runtime
 
 ### \_\_webpack_hash\_\_
 
@@ -634,7 +630,7 @@ The CommonJS equivalent of [`import.meta.rspackHash`](#importmetarspackhash).
 
 <ApiMeta specific={['Rspack', 'Webpack']} />
 
-Access the runtime id of current entry.
+Access the Rspack runtime ID of the current entry.
 
 <Columns>
 ```js title=Source
@@ -958,7 +954,7 @@ __webpack_require__.u = function (chunkId) {
 
 </Columns>
 
-It is assignable, which allows changing the filename used by the runtime. For example, it can be used to determine the final path when loading chunks.
+You can reassign this function to change the script filenames used by the Rspack runtime when loading chunks.
 
 ```js
 const oldFn = __webpack_get_script_filename__;

@@ -2,14 +2,14 @@ use std::sync::Arc;
 
 use rspack_fs::ReadableFileSystem;
 pub use rspack_loader_runner::{
-  Content, Loader, LoaderContext, LoaderDependencies, LoaderExecutionKind, LoaderRunnerOptions,
-  run_loaders,
+  CodeFilter, Content, Loader, LoaderCacheMetadata, LoaderContext, LoaderDependencies,
+  LoaderExecutionKind, LoaderFilter, LoaderMetadata, LoaderMetadataList, run_loaders,
 };
 use rspack_util::source_map::SourceMapKind;
 
 use crate::{
-  AdditionalData, CacheFacade, CompilationId, CompilerId, CompilerOptions, FileSystemInfo,
-  NormalModule, ResolverFactory,
+  CompilationId, CompilerId, CompilerOptions, FileSystemInfo, LoaderBuildDependenciesCache,
+  LoaderCache, ModuleExecutorHandle, NormalModule, ResolverFactory,
 };
 
 #[derive(Debug)]
@@ -18,13 +18,14 @@ pub struct RunnerContext {
   pub compilation_id: CompilationId,
   pub options: Arc<CompilerOptions>,
   pub fs: Arc<dyn ReadableFileSystem>,
-  pub loader_cache: CacheFacade,
+  pub(crate) loader_cache: Option<Arc<LoaderCache>>,
+  pub(crate) loader_build_dependencies_cache: Option<Arc<LoaderBuildDependenciesCache>>,
+  pub(crate) loader_cache_counters: Arc<crate::CacheCounters>,
   pub file_system_info: FileSystemInfo,
   pub resolver_factory: Arc<ResolverFactory>,
+  pub module_executor: Option<ModuleExecutorHandle>,
   pub module: Box<NormalModule>,
   pub source_map_kind: SourceMapKind,
-  /// Binding state shared by hooks and loaders for this module build only.
-  pub loader_context_data: AdditionalData,
 }
 
-pub type BoxLoader = Arc<dyn for<'a> Loader<RunnerContext>>;
+pub type BoxLoader = Arc<dyn Loader<RunnerContext>>;

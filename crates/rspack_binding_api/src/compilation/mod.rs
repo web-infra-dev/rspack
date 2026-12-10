@@ -1,21 +1,25 @@
+mod built_modules;
 mod chunks;
 mod code_generation_results;
 mod dependencies;
 mod diagnostics;
 pub mod entries;
+mod modules;
 
-use std::{cell::RefCell, path::Path, ptr::NonNull};
+use std::{cell::RefCell, ptr::NonNull, sync::Arc};
 
+use built_modules::BuiltModules;
 use chunks::Chunks;
 pub use code_generation_results::*;
-use dependencies::JsDependencies;
+use dependencies::FileSystemDependencies;
 use diagnostics::Diagnostics;
 use entries::JsEntries;
+use modules::Modules;
 use napi_derive::napi;
-use rspack_collections::IdentifierSet;
 use rspack_core::{
-  BindingCell, Compilation, CompilationId, DependencyRef, EntryOptions, ExportsInfoArtifact,
-  ModuleIdentifier, OptimizationBailoutItem, Reflector, rspack_sources::BoxSource,
+  BindingCell, Compilation, CompilationId, DependencyRef, EntryOptions, ExecuteModuleResult,
+  ExportsInfoArtifact, ModuleIdentifier, OptimizationBailoutItem, Reflector,
+  rspack_sources::BoxSource,
 };
 use rspack_error::{Diagnostic, Severity, ToStringResultToRspackResultExt};
 use rspack_napi::napi::bindgen_prelude::*;
@@ -31,7 +35,7 @@ use crate::{
   chunk_group::ChunkGroupWrapper,
   dependencies::EntryDependency,
   error::{ErrorCode, JsRspackDiagnostic, RspackError, RspackResultToNapiResultExt},
-  filename::JsFilename,
+  file_system_dependency_strings::intern_js_values,
   module::{JsAddingRuntimeModule, ModuleObject},
   module_graph::JsModuleGraph,
   options::entry::JsEntryOptions,
@@ -67,14 +71,7 @@ impl JsCompilation {
     &self,
     f: impl FnOnce(&Compilation) -> napi::Result<R>,
   ) -> napi::Result<R> {
-    with_compilation(self.id, |compilation| {
-      if compilation.build_module_graph_artifact.is_stolen() {
-        return Err(napi::Error::from_reason(
-          "ModuleGraph is not available while a compilation pass is holding the module graph artifact".to_string(),
-        ));
-      }
-      f(compilation)
-    })
+    with_module_graph(self.id, f)
   }
 
   pub(crate) fn as_ref(&self) -> napi::Result<&'static Compilation> {
@@ -107,10 +104,24 @@ impl JsCompilation {
   }
 }
 
+fn with_module_graph<R>(
+  compilation_id: CompilationId,
+  f: impl FnOnce(&Compilation) -> napi::Result<R>,
+) -> napi::Result<R> {
+  with_compilation(compilation_id, |compilation| {
+    if compilation.build_module_graph_artifact.is_stolen() {
+      return Err(napi::Error::from_reason(
+        "ModuleGraph is not available while a compilation pass is holding the module graph artifact",
+      ));
+    }
+    f(compilation)
+  })
+}
+
 #[napi]
 impl JsCompilation {
   #[napi(
-    ts_args_type = r#"filename: string, newSourceOrFunction: JsSource | ((source: JsSource) => JsSource), assetInfoUpdateOrFunction?: AssetInfo | ((assetInfo: AssetInfo) => AssetInfo | undefined)"#
+    ts_args_type = r#"filename: string, newSourceOrFunction: JsSourceFromJs | ((source: JsSource) => JsSourceFromJs), assetInfoUpdateOrFunction?: AssetInfo | ((assetInfo: AssetInfo) => AssetInfo | undefined)"#
   )]
   pub fn update_asset(
     &mut self,
@@ -219,38 +230,31 @@ impl JsCompilation {
       .transpose()
   }
 
-  #[napi(getter, ts_return_type = "Array<Module>")]
-  pub fn modules<'a>(&self, env: &'a Env) -> Result<Array<'a>> {
-    self.with_module_graph(|compilation| {
-      let module_graph = compilation.get_module_graph();
-      let mut arr = env.create_array(module_graph.modules_len() as u32)?;
-      for (i, identifier) in module_graph.modules_keys().enumerate() {
-        arr.set(
-          i as u32,
-          compilation
-            .module_by_identifier(identifier)
-            .map(|module| ModuleObject::with_ref(module.as_ref(), compilation.compiler_id())),
-        )?;
-      }
-      Ok(arr)
-    })
+  #[napi]
+  pub fn get_asset_native_source(
+    &self,
+    name: String,
+  ) -> Result<Option<crate::source::JsNativeSource>> {
+    Ok(
+      self
+        .as_ref()?
+        .assets()
+        .get(&name)
+        .and_then(|asset| asset.source.as_ref())
+        .map(|source| crate::source::JsNativeSource {
+          inner: Arc::clone(source),
+        }),
+    )
   }
 
-  #[napi(getter, ts_return_type = "Array<Module>")]
-  pub fn built_modules(&self) -> Result<Vec<ModuleObject>> {
-    self.with_module_graph(|compilation| {
-      Ok(
-        compilation
-          .build_module_graph_artifact
-          .built_modules()
-          .filter_map(|module_id| {
-            compilation
-              .module_by_identifier(module_id)
-              .map(|module| ModuleObject::with_ref(module.as_ref(), compilation.compiler_id()))
-          })
-          .collect::<Vec<_>>(),
-      )
-    })
+  #[napi(getter)]
+  pub fn modules(&self) -> Modules {
+    Modules::new(self.id)
+  }
+
+  #[napi(getter)]
+  pub fn built_modules(&self) -> BuiltModules {
+    BuiltModules::new(self.id)
   }
 
   #[napi]
@@ -338,7 +342,7 @@ impl JsCompilation {
     )
   }
 
-  #[napi(ts_args_type = "name: string, source: JsSource")]
+  #[napi(ts_args_type = "name: string, source: JsSourceFromJs")]
   pub fn set_asset_source(&mut self, name: String, source: JsSourceFromJs) -> Result<()> {
     let compilation = self.as_mut()?;
 
@@ -386,7 +390,7 @@ impl JsCompilation {
   }
 
   #[napi(
-    ts_args_type = "filename: string, source: JsSource, assetInfo?: AssetInfo | undefined | null"
+    ts_args_type = "filename: string, source: JsSourceFromJs, assetInfo?: AssetInfo | undefined | null"
   )]
   pub fn emit_asset(
     &mut self,
@@ -468,11 +472,60 @@ impl JsCompilation {
     Ok(compilation.get_hash().map(|hash| hash.to_owned()))
   }
 
-  #[napi]
-  pub fn dependencies(&'static self) -> Result<JsDependencies> {
-    let compilation = self.as_ref()?;
+  #[napi(getter)]
+  pub fn file_dependencies(&self) -> Result<FileSystemDependencies> {
+    Ok(FileSystemDependencies::new(
+      self.as_ref()?.compiler_id(),
+      |compilation| {
+        (
+          &compilation.build_module_graph_artifact.file_dependencies,
+          &compilation.file_dependencies,
+        )
+      },
+      |compilation| &mut compilation.file_dependencies,
+    ))
+  }
 
-    Ok(JsDependencies::new(compilation))
+  #[napi(getter)]
+  pub fn context_dependencies(&self) -> Result<FileSystemDependencies> {
+    Ok(FileSystemDependencies::new(
+      self.as_ref()?.compiler_id(),
+      |compilation| {
+        (
+          &compilation.build_module_graph_artifact.context_dependencies,
+          &compilation.context_dependencies,
+        )
+      },
+      |compilation| &mut compilation.context_dependencies,
+    ))
+  }
+
+  #[napi(getter)]
+  pub fn missing_dependencies(&self) -> Result<FileSystemDependencies> {
+    Ok(FileSystemDependencies::new(
+      self.as_ref()?.compiler_id(),
+      |compilation| {
+        (
+          &compilation.build_module_graph_artifact.missing_dependencies,
+          &compilation.missing_dependencies,
+        )
+      },
+      |compilation| &mut compilation.missing_dependencies,
+    ))
+  }
+
+  #[napi(getter)]
+  pub fn build_dependencies(&self) -> Result<FileSystemDependencies> {
+    Ok(FileSystemDependencies::new(
+      self.as_ref()?.compiler_id(),
+      |compilation| {
+        (
+          &compilation.build_module_graph_artifact.build_dependencies,
+          &compilation.build_dependencies,
+        )
+      },
+      |compilation| &mut compilation.build_dependencies,
+    ))
   }
 
   #[napi]
@@ -563,7 +616,7 @@ impl JsCompilation {
   ) -> Result<PathWithInfo> {
     let compilation = self.as_ref()?;
     let filename: rspack_core::Filename = filename.into();
-    let mut asset_info = asset_info.map(Into::into).unwrap_or_default();
+    let mut asset_info = asset_info.map_or_default(Into::into);
 
     #[allow(clippy::disallowed_methods)]
     let path = futures::executor::block_on(
@@ -600,42 +653,38 @@ impl JsCompilation {
   }
 
   #[napi]
-  pub fn add_file_dependencies(&mut self, deps: Vec<String>) -> Result<()> {
-    let compilation = self.as_mut()?;
-
-    compilation
-      .file_dependencies
-      .extend(deps.into_iter().map(|s| Path::new(&s).into()));
+  pub fn add_file_dependencies(&mut self, env: Env, deps: Vec<napi::JsString<'_>>) -> Result<()> {
+    let paths = intern_js_values(&env, self.as_ref()?.compiler_id(), deps)?;
+    self.as_mut()?.file_dependencies.extend(paths);
     Ok(())
   }
 
   #[napi]
-  pub fn add_context_dependencies(&mut self, deps: Vec<String>) -> Result<()> {
-    let compilation = self.as_mut()?;
-
-    compilation
-      .context_dependencies
-      .extend(deps.into_iter().map(|s| Path::new(&s).into()));
+  pub fn add_context_dependencies(
+    &mut self,
+    env: Env,
+    deps: Vec<napi::JsString<'_>>,
+  ) -> Result<()> {
+    let paths = intern_js_values(&env, self.as_ref()?.compiler_id(), deps)?;
+    self.as_mut()?.context_dependencies.extend(paths);
     Ok(())
   }
 
   #[napi]
-  pub fn add_missing_dependencies(&mut self, deps: Vec<String>) -> Result<()> {
-    let compilation = self.as_mut()?;
-
-    compilation
-      .missing_dependencies
-      .extend(deps.into_iter().map(|s| Path::new(&s).into()));
+  pub fn add_missing_dependencies(
+    &mut self,
+    env: Env,
+    deps: Vec<napi::JsString<'_>>,
+  ) -> Result<()> {
+    let paths = intern_js_values(&env, self.as_ref()?.compiler_id(), deps)?;
+    self.as_mut()?.missing_dependencies.extend(paths);
     Ok(())
   }
 
   #[napi]
-  pub fn add_build_dependencies(&mut self, deps: Vec<String>) -> Result<()> {
-    let compilation = self.as_mut()?;
-
-    compilation
-      .build_dependencies
-      .extend(deps.into_iter().map(|s| Path::new(&s).into()));
+  pub fn add_build_dependencies(&mut self, env: Env, deps: Vec<napi::JsString<'_>>) -> Result<()> {
+    let paths = intern_js_values(&env, self.as_ref()?.compiler_id(), deps)?;
+    self.as_mut()?.build_dependencies.extend(paths);
     Ok(())
   }
 
@@ -652,9 +701,6 @@ impl JsCompilation {
     let compilation = self
       .as_mut()
       .map_err(|err| napi::Error::new(err.status.into(), err.reason))?;
-    let exports_info_artifact = self
-      .exports_info_artifact_mut()
-      .map_err(|err| napi::Error::new(err.status.into(), err.reason))?;
     let compiler_context = compilation.compiler_context.clone();
     callbackify(
       f,
@@ -666,12 +712,13 @@ impl JsCompilation {
             module_identifiers
               .into_iter()
               .map(ModuleIdentifier::from)
-              .collect::<IdentifierSet>(),
-            exports_info_artifact,
+              .collect(),
             |modules| {
               modules
                 .into_iter()
-                .map(|module| ModuleObject::with_ref(module.as_ref(), compiler_id))
+                .map(|module| {
+                  module.map(|module| ModuleObject::with_ref(module.as_ref(), compiler_id))
+                })
                 .collect::<Vec<_>>()
             },
           )
@@ -680,84 +727,10 @@ impl JsCompilation {
 
         Ok(modules)
       }),
-      Some(|| drop(reference)),
+      Some(|_: &Env, _: &mut _| drop(reference)),
     )
   }
 
-  #[allow(clippy::too_many_arguments)]
-  #[napi(
-    ts_args_type = "request: string, layer: string | undefined, public_path: JsFilename | undefined, base_uri: string | undefined, original_module: string, original_module_context: string | undefined | null, callback: (...args: any[]) => any"
-  )]
-  pub fn import_module(
-    &self,
-    reference: Reference<JsCompilation>,
-    request: String,
-    layer: Option<String>,
-    public_path: Option<JsFilename>,
-    base_uri: Option<String>,
-    original_module: String,
-    original_module_context: Option<String>,
-    callback: Function<'static>,
-  ) -> Result<(), ErrorCode> {
-    let compilation = self
-      .as_ref()
-      .map_err(|err| napi::Error::new(err.status.into(), err.reason))?;
-    let compiler_context = compilation.compiler_context.clone();
-    callbackify(
-      callback,
-      within_compiler_context(compiler_context, async {
-        let module_executor = compilation
-          .module_executor
-          .as_ref()
-          .expect("should have module executor");
-        let res = module_executor
-          .import_module(
-            request,
-            layer,
-            public_path.map(|p| p.into()),
-            base_uri,
-            original_module_context.map(rspack_core::Context::from),
-            ModuleIdentifier::from(original_module),
-          )
-          .await;
-
-        let js_result = JsExecuteModuleResult {
-          cacheable: res.cacheable,
-          file_dependencies: res
-            .file_dependencies
-            .into_iter()
-            .map(|d| d.to_string_lossy().to_string())
-            .collect(),
-          context_dependencies: res
-            .context_dependencies
-            .into_iter()
-            .map(|d| d.to_string_lossy().to_string())
-            .collect(),
-          build_dependencies: res
-            .build_dependencies
-            .into_iter()
-            .map(|d| d.to_string_lossy().to_string())
-            .collect(),
-          missing_dependencies: res
-            .missing_dependencies
-            .into_iter()
-            .map(|d| d.to_string_lossy().to_string())
-            .collect(),
-          id: res.id,
-          errors: res
-            .errors
-            .iter()
-            .map(|diagnostic| RspackError::try_from_diagnostic(compilation, diagnostic))
-            .collect::<napi::Result<Vec<_>>>()
-            .map_err(|err| napi::Error::new(err.status.into(), err.reason))?,
-        };
-        Ok(js_result)
-      }),
-      Some(|| {
-        drop(reference);
-      }),
-    )
-  }
   #[napi(getter)]
   pub fn entries(&mut self) -> Result<JsEntries> {
     let compilation = self.as_mut()?;
@@ -909,7 +882,7 @@ impl JsCompilation {
 
           Ok(JsAddEntryItemCallbackArgs(results))
         }),
-        Some(|| {
+        Some(|_: &Env, _: &mut _| {
           drop(reference);
         }),
       )
@@ -1012,7 +985,7 @@ impl JsCompilation {
 
           Ok(JsAddEntryItemCallbackArgs(results))
         }),
-        Some(|| {
+        Some(|_: &Env, _: &mut _| {
           drop(reference);
         }),
       )
@@ -1035,6 +1008,23 @@ impl JsCompilation {
   ) -> Result<Array<'a>> {
     let compilation = self.as_ref()?;
     create_stats_warnings(env, compilation, warnings, colored)
+  }
+
+  #[napi(
+    ts_args_type = "id: CompilationId",
+    ts_return_type = "JsCompilation | null"
+  )]
+  pub fn get_by_id<'env>(env: &'env Env, id: u32) -> Result<Option<Object<'env>>> {
+    let weak =
+      COMPILATION_INSTANCE_REFS.with(|refs| refs.borrow().get(&CompilationId(id)).cloned());
+    let Some(weak) = weak else {
+      return Ok(None);
+    };
+    let Some(_owner) = weak.upgrade(*env)? else {
+      return Ok(None);
+    };
+    let raw = unsafe { ToNapiValue::to_napi_value(env.raw(), weak)? };
+    Ok(Some(Object::from_raw(env.raw(), raw)))
   }
 }
 
@@ -1111,9 +1101,18 @@ impl ToNapiValue for JsCompilationWrapper {
         let mut refs = ref_cell.borrow_mut();
 
         match refs.entry(val.id) {
-          std::collections::hash_map::Entry::Occupied(entry) => {
-            let r = entry.get();
-            ToNapiValue::to_napi_value(env, r.clone())
+          std::collections::hash_map::Entry::Occupied(mut entry) => {
+            if let Some(_owner) = entry.get().upgrade(Env::from_raw(env))? {
+              ToNapiValue::to_napi_value(env, entry.get().clone())
+            } else {
+              let js_compilation = JsCompilation::new(val.id, val.inner);
+              let napi_value = ToNapiValue::to_napi_value(env, js_compilation)?;
+              let reference: Reference<JsCompilation> =
+                Reference::from_napi_value(env, napi_value)?;
+              let weak_reference = reference.downgrade();
+              entry.insert(weak_reference.clone());
+              ToNapiValue::to_napi_value(env, weak_reference)
+            }
           }
           std::collections::hash_map::Entry::Vacant(entry) => {
             let js_compilation = JsCompilation::new(val.id, val.inner);
@@ -1137,6 +1136,42 @@ pub struct JsExecuteModuleResult {
   pub cacheable: bool,
   pub id: u32,
   pub errors: Vec<RspackError>,
+}
+
+impl TryFrom<ExecuteModuleResult> for JsExecuteModuleResult {
+  type Error = napi::Error;
+
+  fn try_from(res: ExecuteModuleResult) -> Result<Self> {
+    Ok(Self {
+      cacheable: res.cacheable,
+      file_dependencies: res
+        .file_dependencies
+        .into_iter()
+        .map(|dependency| dependency.as_str().to_owned())
+        .collect(),
+      context_dependencies: res
+        .context_dependencies
+        .into_iter()
+        .map(|dependency| dependency.as_str().to_owned())
+        .collect(),
+      build_dependencies: res
+        .build_dependencies
+        .into_iter()
+        .map(|dependency| dependency.as_str().to_owned())
+        .collect(),
+      missing_dependencies: res
+        .missing_dependencies
+        .into_iter()
+        .map(|dependency| dependency.as_str().to_owned())
+        .collect(),
+      id: res.id,
+      errors: res
+        .errors
+        .iter()
+        .map(RspackError::from_module_diagnostic)
+        .collect::<Result<Vec<_>>>()?,
+    })
+  }
 }
 
 #[napi(object)]

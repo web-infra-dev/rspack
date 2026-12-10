@@ -1,11 +1,13 @@
-import fs from 'node:fs';
 import path from 'node:path';
-import TerserPlugin from 'terser-webpack-plugin';
+import MinimizerPlugin from 'minimizer-webpack-plugin';
 import {
   type Compiler,
   HotModuleReplacementPlugin,
   type RspackOptions,
 } from '@rspack/core';
+import { checkPersistentCache, type TCacheTestOptions } from '../helper/cache';
+import { RSPACK_CONFIG_FILES } from '../helper/read-config-file';
+import { findTestFile, readTestFile } from '../helper/read-test-file';
 import {
   BasicCaseCreator,
   type IBasicCaseCreatorOptions,
@@ -23,7 +25,14 @@ const createCaseOptions = (
   return {
     clean: true,
     describe: false,
-    steps: ({ name }) => [createNormalProcessor(name, hot, mode)],
+    steps: ({ name, cache }) => [
+      createNormalProcessor(
+        name,
+        hot,
+        mode,
+        cache as TCacheTestOptions | undefined,
+      ),
+    ],
     runner: {
       key: (context: ITestContext, name: string, file: string) => name,
       runner: createRunner,
@@ -36,6 +45,7 @@ export function createNormalProcessor(
   name: string,
   hot = false,
   mode?: 'development' | 'production',
+  cache?: TCacheTestOptions,
 ): ITestProcessor {
   return {
     config: async (context: ITestContext) => {
@@ -47,12 +57,7 @@ export function createNormalProcessor(
         },
         mode,
       );
-      options = await config(
-        context,
-        name,
-        ['rspack.config.js', 'webpack.config.js'],
-        options,
-      );
+      options = await config(context, name, RSPACK_CONFIG_FILES, options);
       overrideOptions(context, options);
       compiler.setOptions(options);
     },
@@ -70,13 +75,19 @@ export function createNormalProcessor(
     },
     after: async (context: ITestContext) => {
       await afterExecute(context, name);
+      if (cache) await checkPersistentCache(context, cache);
     },
   };
 }
 
 const creator = new BasicCaseCreator(createCaseOptions(false));
-export function createNormalCase(name: string, src: string, dist: string) {
-  creator.create(name, src, dist);
+export function createNormalCase(
+  name: string,
+  src: string,
+  dist: string,
+  cache?: TCacheTestOptions,
+) {
+  creator.create(name, src, dist, undefined, { cache });
 }
 
 const hotCreator = new BasicCaseCreator(createCaseOptions(true));
@@ -115,11 +126,11 @@ function defaultOptions(
   mode?: 'development' | 'production',
 ) {
   let testConfig: RspackOptions = {};
-  const testConfigPath = path.join(context.getSource(), 'test.config.js');
-  if (fs.existsSync(testConfigPath)) {
-    testConfig = require(testConfigPath);
+  const testConfigPath = findTestFile(context.getSource(), 'test.config');
+  if (testConfigPath) {
+    testConfig = readTestFile<RspackOptions>(testConfigPath);
   }
-  const terserForTesting = new TerserPlugin({
+  const terserForTesting = new MinimizerPlugin({
     parallel: false,
   });
   return {

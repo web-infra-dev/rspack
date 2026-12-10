@@ -5,15 +5,15 @@ use std::{
 
 use camino::{Utf8Path, Utf8PathBuf};
 use cow_utils::CowUtils;
-use regex::Regex;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
   BoxPlugin, ChunkUkey, Compilation, CompilationOptimizeDependencies, CompilationParams,
-  CompilationProcessAssets, CompilationRuntimeModule, CompilerCompilation, DependencyRef,
-  DependencyType, ExportsInfoArtifact, FactoryMeta, ModuleFactoryCreateData, ModuleIdentifier,
-  ModuleType, NormalModuleFactoryBeforeResolve, NormalModuleFactoryParser, ParserAndGenerator,
-  ParserOptions, Plugin, PluginExt, ResolveOptionsWithDependencyType, ResolveResult,
-  RuntimeGlobals, RuntimeModule, RuntimeVariable, SideEffectsOptimizeArtifact,
+  CompilationProcessAssets, CompilationRuntimeModule, CompilationRuntimeRequirementInTree,
+  CompilerCompilation, Dependency, DependencyRef, DependencyType, ExportsInfoArtifact, FactoryMeta,
+  ModuleFactoryCreateData, ModuleIdentifier, ModuleType, NormalModuleFactoryBeforeResolve,
+  NormalModuleFactoryParser, ParserAndGenerator, ParserOptions, Plugin, PluginExt,
+  ResolveOptionsWithDependencyType, ResolveResult, RuntimeGlobals, RuntimeModule, RuntimeVariable,
+  SideEffectsOptimizeArtifact,
   build_module_graph::BuildModuleGraphArtifact,
   module_declared_side_effect_free,
   resolver::ResolveInnerError,
@@ -25,19 +25,43 @@ use rspack_hook::{plugin, plugin_hook};
 use rspack_plugin_javascript::{
   BoxJavascriptParserPlugin, parser_and_generator::JavaScriptParserAndGenerator,
 };
+use rspack_util::placeholder::PlaceholderFinder;
 use rustc_hash::FxHashMap as HashMap;
 
-static RSTEST_FLAG_RE: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"\/\* RSTEST:(MOCK|UNMOCK|MOCKREQUIRE|HOISTED):([^:]+):(.*?):(HOIST_START|HOIST_END|PLACEHOLDER) \*\/")
-    .expect("should initialize rstest flag regex")
-});
+static RSTEST_FLAG_PLACEHOLDER: LazyLock<PlaceholderFinder> =
+  LazyLock::new(|| PlaceholderFinder::new("/* RSTEST:"));
+
+fn parse_rstest_flag(rest: &str) -> Option<(usize, (&str, &str, &str))> {
+  let (flag, rest) = rest.split_once(':')?;
+  if !matches!(flag, "MOCK" | "UNMOCK" | "MOCKREQUIRE" | "HOISTED") {
+    return None;
+  }
+  let (hoist_id, request_and_type) = rest.split_once(':')?;
+  if hoist_id.is_empty() {
+    return None;
+  }
+  for (end, _) in request_and_type.match_indices(" */") {
+    let value = &request_and_type[..end];
+    if value.contains('\n') {
+      break;
+    }
+    let Some((request, kind)) = value.rsplit_once(':') else {
+      continue;
+    };
+    if matches!(kind, "HOIST_START" | "HOIST_END" | "PLACEHOLDER") {
+      let len = flag.len() + 1 + hoist_id.len() + 1 + end + 3;
+      return Some((len, (hoist_id, request, kind)));
+    }
+  }
+  None
+}
 
 use crate::{
   dynamic_import_origin_dependency::RstestDynamicImportOriginDependencyTemplate,
   esm_import_dependency::{
     RstestESMImportSideEffectDependencyTemplate, RstestESMImportSpecifierDependencyTemplate,
   },
-  import_dependency::ImportDependencyTemplate,
+  import_dependency::{ImportDependencyTemplate, RstestImportDependency},
   mock_method_dependency::MockMethodDependencyTemplate,
   mock_module_id_dependency::{MockModuleIdDependency, MockModuleIdDependencyTemplate},
   module_path_name_dependency::ModulePathNameDependencyTemplate,
@@ -56,7 +80,10 @@ pub struct RstestPluginOptions {
   pub globals: bool,
   pub inject_import_meta_rstest_origin: bool,
   pub inject_dynamic_import_origin: Option<RstestDynamicImportOriginOptions>,
+  pub update_import_mock_api: bool,
+  pub update_require_mock_api: bool,
   pub inject_require_resolve_origin: Option<RstestRequireResolveOriginOptions>,
+  pub inject_import_meta_resolve_origin: Option<RstestImportMetaResolveOriginOptions>,
 }
 
 pub fn builtin_plugins() -> Vec<BoxPlugin> {
@@ -116,6 +143,24 @@ async fn runtime_module(
   Ok(())
 }
 
+#[plugin_hook(CompilationRuntimeRequirementInTree for RstestRuntimePlugin)]
+async fn runtime_requirements_in_tree(
+  &self,
+  _compilation: &Compilation,
+  _chunk_ukey: &ChunkUkey,
+  _all_runtime_requirements: &RuntimeGlobals,
+  _runtime_requirements: &RuntimeGlobals,
+  runtime_requirements_mut: &mut RuntimeGlobals,
+  _runtime_modules_to_add: &mut Vec<(ChunkUkey, Box<dyn RuntimeModule>)>,
+) -> Result<Option<()>> {
+  // Rstest injects mock module factories that call `__webpack_require__.d` at
+  // runtime. When every ESM export in a bundle is value-bound, no generated
+  // module source references the `.d` runtime global and it can be tree-shaken
+  // away, so keep it available unconditionally.
+  runtime_requirements_mut.insert(RuntimeGlobals::DEFINE_PROPERTY_GETTERS);
+  Ok(None)
+}
+
 impl Plugin for RstestRuntimePlugin {
   fn name(&self) -> &'static str {
     "rstest runtime"
@@ -126,6 +171,10 @@ impl Plugin for RstestRuntimePlugin {
       .compilation_hooks
       .runtime_module
       .tap(runtime_module::new(self));
+    ctx
+      .compilation_hooks
+      .runtime_requirement_in_tree
+      .tap(runtime_requirements_in_tree::new(self));
 
     Ok(())
   }
@@ -142,6 +191,13 @@ pub struct RstestDynamicImportOriginOptions {
 pub struct RstestRequireResolveOriginOptions {
   /// Overrides the rewrite callee. When `None`, defaults to
   /// `__rstest_require_resolve__`.
+  pub function_name: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct RstestImportMetaResolveOriginOptions {
+  /// Runtime factory receiving the source path and returning its resolver.
+  /// Defaults to `__rstest_import_meta_resolve__`.
   pub function_name: Option<String>,
 }
 
@@ -187,6 +243,18 @@ impl RstestPlugin {
 
   fn synthetic_mock_dep(data: &ModuleFactoryCreateData) -> bool {
     data.request.starts_with(MOCK_TARGET_REQUEST_PREFIX)
+      || data
+        .dependencies
+        .first()
+        .and_then(|dep| dep.downcast_ref::<MockModuleIdDependency>())
+        .is_some_and(MockModuleIdDependency::has_missing_module_fallback)
+      || data
+        .dependencies
+        .first()
+        .and_then(|dep| dep.downcast_ref::<RstestImportDependency>())
+        .and_then(|dep| dep.get_attributes())
+        .and_then(|attrs| attrs.get("rstest"))
+        .is_some_and(|value| value == "importMock")
   }
 
   fn resolve_directory_mock_target(
@@ -196,8 +264,7 @@ impl RstestPlugin {
     resolved_path: &Utf8Path,
     main_files: impl Iterator<Item = String>,
   ) -> Option<Utf8PathBuf> {
-    let requested_path =
-      Utf8PathBuf::from_path_buf(context.join(request).as_std_path().to_path_buf()).ok()?;
+    let requested_path = context.join(request);
     let resolved_parent = resolved_path.parent()?;
     if resolved_parent != requested_path {
       return None;
@@ -215,7 +282,12 @@ impl RstestPlugin {
     let dependency_category = *dep.category();
     let has_missing_module_fallback = dep
       .downcast_ref::<MockModuleIdDependency>()
-      .is_some_and(|dep| dep.has_missing_module_fallback());
+      .is_some_and(|dep| dep.has_missing_module_fallback())
+      || dep
+        .downcast_ref::<RstestImportDependency>()
+        .and_then(|dep| dep.get_attributes())
+        .and_then(|attrs| attrs.get("rstest"))
+        .is_some_and(|value| value == "importMock");
     let request = data
       .request
       .strip_prefix(MOCK_TARGET_REQUEST_PREFIX)
@@ -233,6 +305,35 @@ impl RstestPlugin {
       dependency_category,
     };
     let resolver = data.build_context.resolver_factory.get(dep);
+
+    let is_direct_manual_mock_target = data.dependencies.first().is_some_and(|dep| {
+      dep.downcast_ref::<RstestImportDependency>().is_some()
+        || dep
+          .downcast_ref::<MockModuleIdDependency>()
+          .is_some_and(MockModuleIdDependency::has_missing_module_fallback)
+    }) && !data.request.starts_with(MOCK_TARGET_REQUEST_PREFIX);
+
+    // These dependencies already carry their manual mock target as the
+    // dependency request. Resolve it directly so a missing manual mock can
+    // fall through to the runtime registry without manufacturing another
+    // `__mocks__` path from the original request.
+    if is_direct_manual_mock_target {
+      let (result, dependencies) = resolver
+        .resolve_with_context(data.context.as_ref(), &data.request)
+        .await;
+      data.add_file_dependencies(dependencies.file_dependencies);
+      data.add_missing_dependencies(dependencies.missing_dependencies);
+      if matches!(
+        result,
+        Err(ResolveInnerError::RspackResolver(
+          rspack_resolver::ResolveError::NotFound(_)
+            | rspack_resolver::ResolveError::MatchedAliasNotFound(_, _)
+        ))
+      ) {
+        return Some(false);
+      }
+      return None;
+    }
 
     let resolved_directory_target = if stripped.starts_with('.') {
       let (resolve_result, resolve_dependencies) = resolver
@@ -442,7 +543,7 @@ impl RstestPlugin {
         replace.replace(
           placeholder_start as u32,
           placeholder_end as u32 + 1, // consider the trailing semicolon
-          format! {"// [Rstest mock hoist] \"{}\"\n{content};\n\n", pos.request},
+          format!("// [Rstest mock hoist] \"{}\"\n{content};\n\n", pos.request),
           None,
         );
         replace.replace_static(
@@ -487,8 +588,10 @@ async fn nmf_parser(
       .require_resolve_origin_callee
       .get()
       .is_some_and(|c| c.is_some());
-    let commonjs_magic_comments = parser_options
-      .and_then(|options| options.get_javascript())
+    let javascript_options = parser_options.and_then(|options| options.get_javascript());
+    let import_meta_resolve =
+      javascript_options.is_some_and(|options| options.import_meta_resolve == Some(true));
+    let commonjs_magic_comments = javascript_options
       .and_then(|options| options.commonjs_magic_comments)
       .unwrap_or(false);
 
@@ -501,7 +604,20 @@ async fn nmf_parser(
         globals: self.options.globals,
         inject_import_meta_rstest_origin: self.options.inject_import_meta_rstest_origin,
         inject_dynamic_import_origin,
+        update_import_mock_api: self.options.update_import_mock_api,
+        update_require_mock_api: self.options.update_require_mock_api,
         inject_require_resolve_origin,
+        import_meta_resolve_factory: self
+          .options
+          .inject_import_meta_resolve_origin
+          .as_ref()
+          .filter(|_| !import_meta_resolve)
+          .map(|options| {
+            options
+              .function_name
+              .clone()
+              .unwrap_or_else(|| "__rstest_import_meta_resolve__".into())
+          }),
         commonjs_magic_comments,
       },
     )) as BoxJavascriptParserPlugin);
@@ -531,12 +647,21 @@ async fn compilation(
     Arc::new(MockModuleIdDependencyTemplate::default()),
   );
 
-  if let Some(Some(callee)) = self.dynamic_import_origin_callee.get() {
+  if self.options.update_import_mock_api
+    || self.options.update_require_mock_api
+    || self
+      .dynamic_import_origin_callee
+      .get()
+      .is_some_and(|callee| callee.is_some())
+  {
+    let callee = self
+      .dynamic_import_origin_callee
+      .get()
+      .and_then(|callee| callee.as_ref())
+      .map_or_else(String::new, |callee| callee.to_string());
     compilation.set_dependency_template(
       RstestDynamicImportOriginDependencyTemplate::template_type(),
-      Arc::new(RstestDynamicImportOriginDependencyTemplate::new(
-        callee.to_string(),
-      )),
+      Arc::new(RstestDynamicImportOriginDependencyTemplate::new(callee)),
     );
   }
 
@@ -627,32 +752,26 @@ async fn mock_hoist_process_assets(&self, compilation: &mut Compilation) -> Resu
       }
 
       let content = old.source().into_string_lossy();
-      let captures: Vec<_> = RSTEST_FLAG_RE.captures_iter(&content).collect();
+      for (range, (hoist_id, request, kind)) in
+        RSTEST_FLAG_PLACEHOLDER.find_all(&content, parse_rstest_flag)
+      {
+        let entry = pos_map.entry(hoist_id.to_string()).or_default();
+        entry.request = request.to_string();
 
-      for c in captures {
-        let [Some(full), Some(hoist_id), Some(request), Some(t)] =
-          [c.get(0), c.get(2), c.get(3), c.get(4)]
-        else {
-          continue;
-        };
-
-        let entry = pos_map.entry(hoist_id.as_str().to_string()).or_default();
-        entry.request = request.as_str().to_string();
-
-        if t.as_str() == "HOIST_START" {
-          entry.content_with_flag_start = Some(full.start());
-          entry.content_start = Some(full.end());
-        } else if t.as_str() == "HOIST_END" {
-          entry.content_with_flag_end = Some(full.end());
-          entry.content_end = Some(full.start());
-        } else if t.as_str() == "PLACEHOLDER" {
-          entry.placeholder_start = Some(full.start());
-          entry.placeholder_end = Some(full.end());
-        } else {
-          panic!(
-            "Unknown rstest mock type: {}",
-            c.get(1).map_or("", |m| m.as_str())
-          );
+        match kind {
+          "HOIST_START" => {
+            entry.content_with_flag_start = Some(range.start);
+            entry.content_start = Some(range.end);
+          }
+          "HOIST_END" => {
+            entry.content_with_flag_end = Some(range.end);
+            entry.content_end = Some(range.start);
+          }
+          "PLACEHOLDER" => {
+            entry.placeholder_start = Some(range.start);
+            entry.placeholder_end = Some(range.end);
+          }
+          _ => unreachable!("unknown rstest flag kind"),
         }
       }
 
@@ -759,9 +878,11 @@ impl Plugin for RstestPlugin {
       .tap(compilation_stage_9999::new(self));
 
     if self.options.module_path_name
+      || self.options.import_meta_path_name
       || self.options.inject_import_meta_rstest_origin
       || self.options.inject_dynamic_import_origin.is_some()
       || self.options.inject_require_resolve_origin.is_some()
+      || self.options.inject_import_meta_resolve_origin.is_some()
     {
       ctx
         .normal_module_factory_hooks

@@ -1,8 +1,8 @@
-use rspack_cacheable::{cacheable, cacheable_dyn, utils::OwnedOrRef};
+use rspack_cacheable::{cacheable, cacheable_dyn};
 
 use crate::{
   AffectType, AsContextDependency, AsDependencyCodeGeneration, AsModuleDependency, Dependency,
-  DependencyId, DependencyRef,
+  DependencyId,
 };
 
 #[cacheable]
@@ -12,10 +12,8 @@ pub struct TempDependency {
 }
 
 impl TempDependency {
-  pub fn transform_from(dep: OwnedOrRef<DependencyRef>) -> OwnedOrRef<DependencyRef> {
-    OwnedOrRef::Owned(DependencyRef::new(TempDependency {
-      id: *dep.as_ref().id(),
-    }))
+  pub fn new(id: DependencyId) -> Self {
+    Self { id }
   }
 }
 

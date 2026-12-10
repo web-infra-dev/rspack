@@ -12,73 +12,26 @@ export type AssetInfo = KnownAssetInfo & Record<string, any>;
 
 export type CustomPluginName = string;
 
-export const MODULE_IDENTIFIER_SYMBOL: unique symbol;
-
-export const COMPILATION_HOOKS_MAP_SYMBOL: unique symbol;
-
-export const BUILD_INFO_ASSETS_SYMBOL: unique symbol;
-export const BUILD_INFO_FILE_DEPENDENCIES_SYMBOL: unique symbol;
-export const BUILD_INFO_CONTEXT_DEPENDENCIES_SYMBOL: unique symbol;
-export const BUILD_INFO_MISSING_DEPENDENCIES_SYMBOL: unique symbol;
-export const BUILD_INFO_BUILD_DEPENDENCIES_SYMBOL: unique symbol;
-export const COMMIT_CUSTOM_FIELDS_SYMBOL: unique symbol;
-
-export const RUST_ERROR_SYMBOL: unique symbol;
-
-export const CIRCULAR_CONNECTION_SYMBOL: unique symbol;
-export const TRANSITIVE_ONLY_SYMBOL: unique symbol;
-export type ConnectionState = boolean | typeof CIRCULAR_CONNECTION_SYMBOL | typeof TRANSITIVE_ONLY_SYMBOL;
-
-interface KnownBuildInfo {
-	[BUILD_INFO_ASSETS_SYMBOL]: Assets,
-	[BUILD_INFO_FILE_DEPENDENCIES_SYMBOL]: string[],
-	[BUILD_INFO_CONTEXT_DEPENDENCIES_SYMBOL]: string[],
-	[BUILD_INFO_MISSING_DEPENDENCIES_SYMBOL]: string[],
-	[BUILD_INFO_BUILD_DEPENDENCIES_SYMBOL]: string[],
-	[COMMIT_CUSTOM_FIELDS_SYMBOL](): void;
-}
+export type ConnectionState = boolean | symbol;
 
 export type BuildInfo = KnownBuildInfo & Record<string, any>;
 
 export interface Module {
 	readonly type: string;
-	get context(): string | undefined;
-	get layer(): string | undefined;
-	get factoryMeta(): JsFactoryMeta
-	set factoryMeta(factoryMeta: JsFactoryMeta);
-	get useSourceMap(): boolean;
-	get useSimpleSourceMap(): boolean;
+	readonly context: string | undefined;
+	readonly layer: string | undefined;
+	readonly useSourceMap: boolean;
+	readonly useSimpleSourceMap: boolean;
+	factoryMeta: JsFactoryMeta;
 	buildInfo: BuildInfo;
 	buildMeta: Record<string, any>;
-}
-
-interface NormalModuleConstructor {
-	new(): NormalModule;
-	readonly prototype: NormalModule;
-}
-
-export var NormalModule: NormalModuleConstructor;
-
-export interface NormalModule extends Module {
-	readonly resource: string;
-	readonly request: string;
-	readonly userRequest: string;
-	readonly rawRequest: string;
-	readonly resourceResolveData: Readonly<JsResourceData> | undefined;
-	readonly loaders: JsLoaderItem[];
-	get matchResource(): string | undefined;
-	set matchResource(val: string | undefined);
-	get error(): RspackError | undefined;
-}
-
-export interface ConcatenatedModule extends Module {
-}
-
-export interface ContextModule extends Module {
-}
-
-export interface ExternalModule extends Module {
-	readonly userRequest: string;
+	readonly blocks: AsyncDependenciesBlock[];
+	readonly dependencies: Dependency[];
+	identifier(): string;
+	readableIdentifier(): string;
+	nameForCondition(): string | undefined;
+	size(type?: string | null): number;
+	libIdent(options: JsLibIdentOptions): string | null;
 }
 
 export interface RspackError extends Error {
@@ -100,7 +53,14 @@ export interface JsSource {
 	map?: string
 }
 
-export type CompilerId = void;
+export type JsSourceFromJs =
+	| { kind: "raw"; content: string | Buffer; map?: string }
+	| { kind: "native"; handle: JsNativeSource }
+	| { kind: "concat"; children: JsSourceFromJs[] }
+	| { kind: "replace"; original: JsSourceFromJs; replacements: JsReplaceSourceEdit[]; fallback: () => JsSourceFromJs }
+
+export type CompilerId = number;
+export type CompilationId = number;
 /* -- banner.d.ts end -- */
 
 /* -- napi-rs generated below -- */
@@ -111,6 +71,7 @@ export declare class ExternalObject<T> {
     [K: symbol]: T
   }
 }
+
 export declare class Assets {
   keys(): Array<string>
 }
@@ -118,6 +79,13 @@ export declare class Assets {
 export declare class AsyncDependenciesBlock {
   get dependencies(): Dependency[]
   get blocks(): AsyncDependenciesBlock[]
+}
+
+/** Read-only operations on a compilation's built module collection. */
+export declare class BuiltModules {
+  size(): number
+  has(value: Module): boolean
+  values(): ReadonlyArray<Module>
 }
 
 export declare class Chunk {
@@ -164,6 +132,7 @@ export declare class ChunkGroup {
   get name(): string | undefined
   get origins(): Array<JsChunkGroupOrigin>
   get childrenIterable(): ChunkGroup[]
+  get parentsIterable(): ChunkGroup[]
   isInitial(): boolean
   getParents(): ChunkGroup[]
   getRuntimeChunk(): Chunk
@@ -185,30 +154,6 @@ export declare class CodeGenerationResult {
 
 export declare class CodeGenerationResults {
   get(module: Module, runtime: string | string[] | undefined): CodeGenerationResult
-}
-
-export declare class ConcatenatedModule {
-  get rootModule(): Module
-  get modules(): Module[]
-  readableIdentifier(): string
-  _originalSource(): JsSource | undefined
-  nameForCondition(): string | undefined
-  get blocks(): AsyncDependenciesBlock[]
-  get dependencies(): Dependency[]
-  size(ty?: string | undefined | null): number
-  libIdent(options: JsLibIdentOptions): string | null
-  _emitFile(filename: string, source: JsSource, assetInfo?: AssetInfo | undefined | null): void
-}
-
-export declare class ContextModule {
-  readableIdentifier(): string
-  _originalSource(): JsSource | undefined
-  nameForCondition(): string | undefined
-  get blocks(): AsyncDependenciesBlock[]
-  get dependencies(): Dependency[]
-  size(ty?: string | undefined | null): number
-  libIdent(options: JsLibIdentOptions): string | null
-  _emitFile(filename: string, source: JsSource, assetInfo?: AssetInfo | undefined | null): void
 }
 
 export declare class Dependency {
@@ -265,15 +210,17 @@ export declare class EntryOptionsDto {
 }
 export type EntryOptionsDTO = EntryOptionsDto
 
-export declare class ExternalModule {
-  readableIdentifier(): string
-  _originalSource(): JsSource | undefined
-  nameForCondition(): string | undefined
-  get blocks(): AsyncDependenciesBlock[]
-  get dependencies(): Dependency[]
-  size(ty?: string | undefined | null): number
-  libIdent(options: JsLibIdentOptions): string | null
-  _emitFile(filename: string, source: JsSource, assetInfo?: AssetInfo | undefined | null): void
+/** Native operations on the owning compiler's current dependency collection. */
+export declare class FileSystemDependencies {
+  get added(): Array<string>
+  get removed(): Array<string>
+  size(): number
+  has(value: string): boolean
+  clear(): void
+  update(added: Array<string>, deleted: Array<string>): void
+  values(this: this): ReadonlyArray<string>
+  add(value: string): void
+  addAll(values: Array<string>): void
 }
 
 /** One shared cache, initialized from the first compiler that uses it. */
@@ -285,29 +232,33 @@ export declare class JsCache {
 }
 
 export declare class JsCompilation {
-  updateAsset(filename: string, newSourceOrFunction: JsSource | ((source: JsSource) => JsSource), assetInfoUpdateOrFunction?: AssetInfo | ((assetInfo: AssetInfo) => AssetInfo | undefined)): void
+  updateAsset(filename: string, newSourceOrFunction: JsSourceFromJs | ((source: JsSource) => JsSourceFromJs), assetInfoUpdateOrFunction?: AssetInfo | ((assetInfo: AssetInfo) => AssetInfo | undefined)): void
   getAssets(): Readonly<JsAsset>[]
   getAsset(name: string): JsAsset | null
   getAssetSource(name: string): JsSource | null
-  get modules(): Array<Module>
-  get builtModules(): Array<Module>
+  getAssetNativeSource(name: string): JsNativeSource | null
+  get modules(): Modules
+  get builtModules(): BuiltModules
   getOptimizationBailout(): Array<JsStatsOptimizationBailout>
   get chunks(): Chunks
   getNamedChunkKeys(): Array<string>
   getNamedChunk(name: string): Chunk
   getNamedChunkGroupKeys(): Array<string>
   getNamedChunkGroup(name: string): ChunkGroup
-  setAssetSource(name: string, source: JsSource): void
+  setAssetSource(name: string, source: JsSourceFromJs): void
   deleteAssetSource(name: string): void
   getAssetFilenames(): Array<string>
   hasAsset(name: string): boolean
-  emitAsset(filename: string, source: JsSource, assetInfo?: AssetInfo | undefined | null): void
+  emitAsset(filename: string, source: JsSourceFromJs, assetInfo?: AssetInfo | undefined | null): void
   deleteAsset(filename: string): void
   renameAsset(filename: string, newName: string): void
   get entrypoints(): ChunkGroup[]
   get chunkGroups(): ChunkGroup[]
   get hash(): string | null
-  dependencies(): JsDependencies
+  get fileDependencies(): FileSystemDependencies
+  get contextDependencies(): FileSystemDependencies
+  get missingDependencies(): FileSystemDependencies
+  get buildDependencies(): FileSystemDependencies
   pushDiagnostic(diagnostic: JsRspackDiagnostic): void
   pushNativeDiagnostic(diagnostic: ExternalObject<'Diagnostic'>): void
   pushNativeDiagnostics(diagnostics: ExternalObject<'Diagnostic[]'>): void
@@ -330,7 +281,6 @@ export declare class JsCompilation {
    * Using async and mutable reference to `Compilation` at the same time would likely to cause data races.
    */
   rebuildModule(module_identifiers: string[], callback: (...args: any[]) => any): void
-  importModule(request: string, layer: string | undefined, public_path: JsFilename | undefined, base_uri: string | undefined, original_module: string, original_module_context: string | undefined | null, callback: (...args: any[]) => any): void
   get entries(): JsEntries
   addRuntimeModule(chunk: Chunk, runtimeModule: JsAddingRuntimeModule): void
   get moduleGraph(): JsModuleGraph
@@ -339,10 +289,11 @@ export declare class JsCompilation {
   addInclude(args: [string, EntryDependency, JsEntryOptions | undefined][], callback: (errMsg: Error | null, results: [string | null, Module][]) => void): void
   get codeGenerationResults(): CodeGenerationResults
   createStatsWarnings(warnings: Array<RspackError>, colored?: boolean | undefined | null): JsStatsError[]
+  static getById(id: CompilationId): JsCompilation | null
 }
 
 export declare class JsCompiler {
-  constructor(compilerPath: string, options: RawOptions, builtinPlugins: BuiltinPlugin[], registerJsTaps: RegisterJsTaps, outputFilesystem: ThreadsafeNodeFS, intermediateFilesystem: ThreadsafeNodeFS | undefined | null, inputFilesystem: ThreadsafeNodeFS | undefined | null, resolverFactoryReference: JsResolverFactory, unsafeFastDrop: boolean, platform: RawCompilerPlatform, infrastructureLogCallback: (logs: JsLog[]) => void, cache: JsCache)
+  constructor(compilerPath: string, options: RawOptions, builtinPlugins: BuiltinPlugin[], registerJsTaps: RegisterJsTaps, outputFilesystem: ThreadsafeNodeFS, intermediateFilesystem: ThreadsafeNodeFS | undefined | null, inputFilesystem: ThreadsafeNodeFS | undefined | null, resolverFactoryReference: JsResolverFactory, unsafeFastDrop: boolean, platform: RawCompilerPlatform, infrastructureLogCallback: (logs: JsLog[]) => void, cache: JsCache, jsHelpers: JsHelpers)
   setNonSkippableRegisters(kinds: Array<RegisterJsTapKind>): void
   /** Build with the given option passed to the constructor */
   build(callback: (err: null | Error) => void): void
@@ -351,6 +302,7 @@ export declare class JsCompiler {
   close(): Promise<void>
   getVirtualFileStore(): VirtualFileStore | null
   getCompilerId(): ExternalObject<CompilerId>
+  static getById(id: CompilerId): JsCompiler | null
 }
 
 export declare class JsContextModuleFactoryAfterResolveData {
@@ -382,21 +334,6 @@ export declare class JsCoordinator {
   constructor()
 }
 
-export declare class JsDependencies {
-  get fileDependencies(): Array<string>
-  get addedFileDependencies(): Array<string>
-  get removedFileDependencies(): Array<string>
-  get contextDependencies(): Array<string>
-  get addedContextDependencies(): Array<string>
-  get removedContextDependencies(): Array<string>
-  get missingDependencies(): Array<string>
-  get addedMissingDependencies(): Array<string>
-  get removedMissingDependencies(): Array<string>
-  get buildDependencies(): Array<string>
-  get addedBuildDependencies(): Array<string>
-  get removedBuildDependencies(): Array<string>
-}
-
 export declare class JsEntries {
   clear(): void
   get size(): number
@@ -415,25 +352,33 @@ export declare class JsExportsInfo {
   getUsed(name: string | string[], runtime: string | string[] | undefined):  0 | 1 | 2 | 3 | 4
 }
 
-export declare class JsLoaderCache {
-  get(loaderIndex: number, content: string | Uint8Array, existing: JsLoaderDependencies): Promise<JsLoaderCacheEntry | null>
-  store(loaderIndex: number, output: JsLoaderCacheEntry): Promise<void>
+export declare class JsLoaderContext {
+  importModule(request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error | null, res?: JsExecuteModuleResult) => void): void
 }
 
 export declare class JsModuleGraph {
-  getModule(dependency: Dependency): Module | null
-  getResolvedModule(dependency: Dependency): Module | null
+  getModule(dependency: Dependency | EntryDependency): Module | null
+  getResolvedModule(dependency: Dependency | EntryDependency): Module | null
   getUsedExports(module: Module, runtime: string | string[]): boolean | Array<string> | null
   getProvidedExports(module: Module): true | string[] | null
   getIssuer(module: Module): Module | null
   getExportsInfo(module: Module): JsExportsInfo
-  getConnection(dependency: Dependency): ModuleGraphConnection | null
+  getConnection(dependency: Dependency | EntryDependency): ModuleGraphConnection | null
   getOutgoingConnections(module: Module): ModuleGraphConnection[]
   getOutgoingConnectionsInOrder(module: Module): ModuleGraphConnection[]
   getIncomingConnections(module: Module): ModuleGraphConnection[]
-  getParentModule(dependency: Dependency): Module | null
-  getParentBlockIndex(dependency: Dependency): number
+  getParentModule(dependency: Dependency | EntryDependency): Module | null
+  getParentBlockIndex(dependency: Dependency | EntryDependency): number
   isAsync(module: Module): boolean
+}
+
+/**
+ * An owned source reference transferred from the compiler to JavaScript.
+ *
+ * JavaScript uses this as an opaque handle when updating an existing asset.
+ */
+export declare class JsNativeSource {
+  static fromSource(source: JsSourceFromJs): JsNativeSource
 }
 
 export declare class JsResolver {
@@ -451,20 +396,7 @@ export declare class JsStats {
   getLogging(acceptedTypes: number): Array<JsLog>
 }
 
-export declare class KnownBuildInfo {
-
-}
-
-export declare class Module {
-  readableIdentifier(): string
-  _originalSource(): JsSource | undefined
-  nameForCondition(): string | undefined
-  get blocks(): AsyncDependenciesBlock[]
-  get dependencies(): Dependency[]
-  size(ty?: string | undefined | null): number
-  libIdent(options: JsLibIdentOptions): string | null
-  _emitFile(filename: string, source: JsSource, assetInfo?: AssetInfo | undefined | null): void
-}
+export declare class KnownBuildInfo {}
 
 export declare class ModuleGraphConnection {
   get dependency(): Dependency
@@ -474,11 +406,37 @@ export declare class ModuleGraphConnection {
   getActiveState(runtime: string | string[] | undefined): ConnectionState
 }
 
+/** Read-only operations on a compilation's module collection. */
+export declare class Modules {
+  size(): number
+  has(value: Module): boolean
+  values(): ReadonlyArray<Module>
+}
+
+/** Owns the timestamp snapshot so either table can be converted after the watcher closes. */
+export declare class NativeTimeInfoEntries {
+  get fileTimestamps(): NativeTimeInfoTable
+  get directoryTimestamps(): NativeTimeInfoTable
+}
+
 export declare class NativeWatcher {
   constructor(options: NativeWatcherOptions)
   watch(files: [Array<string>, Array<string>], directories: [Array<string>, Array<string>], missing: [Array<string>, Array<string>], startTime: bigint, callback: (err: Error | null, result: NativeWatchResult) => void, callbackUndelayed: (event: NativeWatchUndelayedEvent) => void): void
   triggerEvent(kind: 'change' | 'remove' | 'create', path: string): void
   close(): Promise<void>
+  /**
+   * watchpack's `aggregatedChanges` / `aggregatedRemovals`: the events that
+   * arrived since the last aggregated batch (while paused), read without
+   * draining them.
+   */
+  peekAggregated(): NativeWatchResult
+  /**
+   * watchpack's `getAggregated`: the same events, drained, for the build
+   * that folds them in.
+   */
+  getAggregated(): NativeWatchResult
+  /** watchpack's `collectTimeInfoEntries`, over every registered path. */
+  collectTimeInfoEntries(): NativeTimeInfoEntries
   pause(): void
 }
 
@@ -486,7 +444,6 @@ export declare class NativeWatchResult {
   changedFiles: Array<string>
   removedFiles: Array<string>
 }
-
 
 export declare class RawExternalItemFnCtx {
   data(): RawExternalItemFnCtxData
@@ -590,6 +547,7 @@ export declare enum BuiltinPluginName {
   RuntimePlugin = 'RuntimePlugin',
   JsonModulesPlugin = 'JsonModulesPlugin',
   InferAsyncModulesPlugin = 'InferAsyncModulesPlugin',
+  ImportedByDeferModulesPlugin = 'ImportedByDeferModulesPlugin',
   JavascriptModulesPlugin = 'JavascriptModulesPlugin',
   AsyncWebAssemblyModulesPlugin = 'AsyncWebAssemblyModulesPlugin',
   AssetModulesPlugin = 'AssetModulesPlugin',
@@ -635,10 +593,14 @@ export declare enum BuiltinPluginName {
   HttpUriPlugin = 'HttpUriPlugin',
   CssChunkingPlugin = 'CssChunkingPlugin',
   RscServerPlugin = 'RscServerPlugin',
-  RscClientPlugin = 'RscClientPlugin'
+  RscClientPlugin = 'RscClientPlugin',
 }
 
 export declare function cleanupGlobalTrace(): void
+
+export declare function concatenatedModuleGetModules(module: Module): Module[]
+
+export declare function concatenatedModuleGetRootModule(module: Module): Module
 
 export interface ContextInfo {
   issuer: string
@@ -648,14 +610,16 @@ export interface ContextInfo {
 export declare enum EnforceExtension {
   Auto = 0,
   Enabled = 1,
-  Disabled = 2
+  Disabled = 2,
 }
 
 /**
  * Expected version of @rspack/core to the current binding version
  * @internal
  */
-export const EXPECTED_RSPACK_CORE_VERSION: string
+export declare const EXPECTED_RSPACK_CORE_VERSION: string
+
+export declare function externalModuleGetUserRequest(module: Module): string
 
 export declare function formatDiagnostic(diagnostic: JsDiagnostic): ExternalObject<'Diagnostic'>
 
@@ -810,6 +774,7 @@ export interface JsCodegenerationResults {
 }
 
 export interface JsCreateData {
+  context?: string
   request: string
   userRequest: string
   resource: string
@@ -823,6 +788,17 @@ export interface JsCreateLinkData {
 export interface JsCreateScriptData {
   code: string
   chunk: Chunk
+}
+
+export interface JsDevtoolEntry {
+  type: 'javascript' | 'css' | 'all'
+  use: string | false
+}
+
+export declare enum JsDevtoolType {
+  JavaScript = 'javascript',
+  Css = 'css',
+  All = 'all',
 }
 
 export interface JsDiagnostic {
@@ -890,6 +866,13 @@ export interface JsExecuteModuleResult {
 
 export interface JsFactoryMeta {
   sideEffectFree?: boolean
+}
+
+export interface JsHelpers {
+  createModule: (kind: ModuleKind) => Module
+  createDescriptionFileData: (read: { (): string[]; (key: string): unknown }) => object
+  applyIndexedArrayUpdates: <T>(source: ReadonlyArray<T>, target: T[], commands: Uint32Array) => void
+  swapRemoveArrayElements: <T>(array: T[], removedIndices: Uint32Array) => void
 }
 
 export interface JsHtmlPluginAssets {
@@ -964,33 +947,6 @@ export interface JsLinkPreloadData {
   chunk: Chunk
 }
 
-export interface JsLoaderCacheEntry {
-  content: null | string | Uint8Array
-  sourceMap?: Uint8Array
-  addedDependencies: JsLoaderDependencies
-  removedDependencies: JsLoaderDependencies
-  parseMeta: Record<string, string>
-}
-
-export interface JsLoaderContext {
-  loaderContextState?: object | undefined
-  resource: string
-  _module: Module
-  hot: Readonly<boolean>
-  /** Content maybe empty in pitching stage */
-  content: string | Buffer | null
-  additionalData?: any
-  __internal__parseMeta: Record<string, string>
-  sourceMap?: Buffer
-  cacheable: boolean
-  dependencies: JsLoaderDependencies
-  loaderItems: Array<JsLoaderItem>
-  loaderIndex: number
-  loaderState: Readonly<JsLoaderState>
-  __internal__error?: RspackError
-  __internal__loaderCache?: JsLoaderCache | undefined
-}
-
 export interface JsLoaderDependencies {
   fileDependencies: Array<string>
   contextDependencies: Array<string>
@@ -998,19 +954,65 @@ export interface JsLoaderDependencies {
   buildDependencies: Array<string>
 }
 
-export interface JsLoaderItem {
+export interface JsLoaderDescriptor {
   loader: string
   type: string
   cache: boolean
+  codeFilter?: string | RegExp
+  parallel: boolean
+}
+
+export interface JsLoaderItemState {
   data: any
   normalExecuted: boolean
   pitchExecuted: boolean
-  noPitch: boolean
+  filterMatched: boolean
+}
+
+export interface JsLoaderRunEffects {
+  error?: RspackError
+  diagnostics?: Array<JsRspackDiagnostic>
+  parseMeta?: Record<string, string>
+  loadersWithoutPitch?: Array<string>
+}
+
+export interface JsLoaderRunInputs {
+  resource: string
+  _module: Module
+  hot: Readonly<boolean>
+  loaders: Array<JsLoaderDescriptor>
+  loaderState: Readonly<JsLoaderState>
+  loaderChainStart: number
+  loaderChainEnd: number
+}
+
+export interface JsLoaderRunRequest {
+  inputs: JsLoaderRunInputs
+  state: JsLoaderRunState
+  context: JsLoaderContext
+}
+
+export interface JsLoaderRunResult {
+  state: JsLoaderRunState
+  effects: JsLoaderRunEffects
+}
+
+export interface JsLoaderRunState {
+  /** Content maybe empty in pitching stage */
+  content: string | Buffer | null
+  additionalData?: any
+  sourceMap?: Buffer
+  cacheable: boolean
+  dependencies: JsLoaderDependencies
+  addedDependencies: JsLoaderDependencies
+  removedDependencies: JsLoaderDependencies
+  items: Array<JsLoaderItemState>
+  loaderIndex: number
 }
 
 export declare enum JsLoaderState {
   Pitching = 'Pitching',
-  Normal = 'Normal'
+  Normal = 'Normal',
 }
 
 export interface JsLog {
@@ -1018,12 +1020,6 @@ export interface JsLog {
   type: string
   args: Array<string | number>
   trace?: Array<string>
-}
-
-export interface JsModuleDescriptor {
-  identifier: string
-  name: string
-  id?: string | number | null
 }
 
 export interface JsModuleForIds {
@@ -1039,7 +1035,7 @@ export interface JsNormalModuleFactoryCreateModuleArgs {
 }
 
 export interface JsOriginRecord {
-  moduleDescriptor?: JsModuleDescriptor
+  module?: ModuleSnapshot
   loc: string
   request: string
 }
@@ -1065,15 +1061,19 @@ export interface JsRealContentHashPluginUpdateHashData {
   oldHash: string
 }
 
+export interface JsReplaceSourceEdit {
+  start: number
+  end: number
+  content: string
+  name?: string
+}
+
 export interface JsResolveData {
   request: string
   context: string
   contextInfo: ContextInfo
   /** The import attributes of the dependency that triggered this resolution, read-only. */
   attributes?: Record<string, string>
-  fileDependencies: Array<string>
-  contextDependencies: Array<string>
-  missingDependencies: Array<string>
   createData?: JsCreateData
 }
 
@@ -1093,6 +1093,13 @@ export interface JsResourceData {
   fragment?: string
   descriptionFileData?: any
   descriptionFilePath?: string
+}
+
+export interface JsResourceDataUpdate {
+  resource: string
+  path?: string
+  query?: string
+  fragment?: string
 }
 
 export interface JsRscClientPluginOptions {
@@ -1316,7 +1323,7 @@ export interface JsRspackDiagnostic {
 
 export declare enum JsRspackSeverity {
   Error = 'Error',
-  Warn = 'Warn'
+  Warn = 'Warn',
 }
 
 export interface JsRuntimeGlobals {
@@ -1347,21 +1354,14 @@ export interface JsRuntimeRequirementInTreeResult {
   allRuntimeRequirements: JsRuntimeGlobals
 }
 
-/**
- * Zero copy `JsSourceFromJs` slice shared between Rust and Node.js if buffer is used.
- *
- * It can only be used in non-async context and the lifetime is bound to the fn closure.
- *
- * If you want to use Node.js Buffer in async context or want to extend the lifetime, use `JsSourceToJs` instead.
- */
-export interface JsSourceFromJs {
+export interface JsSourceToJs {
   source: string | Buffer
   map?: string
 }
 
-export interface JsSourceToJs {
+export interface JsSourceWithLazyMap {
   source: string | Buffer
-  map?: string
+  map?: string | (() => string)
 }
 
 export interface JsStatsAsset {
@@ -1403,6 +1403,13 @@ export interface JsStatsAssetsByChunkName {
   files: Array<string>
 }
 
+export interface JsStatsCacheInfo {
+  hits: number
+  misses: number
+  reused: number
+  stores: number
+}
+
 export interface JsStatsChildGroupChildAssets {
   preload?: Array<string>
   prefetch?: Array<string>
@@ -1426,9 +1433,9 @@ export interface JsStatsChunk {
   runtime: Array<string>
   reason?: string
   rendered: boolean
-  sizes: Array<JsStatsSize>
+  sizes: Record<string, number>
   origins: Array<JsOriginRecord>
-  modules?: Array<JsStatsModule>
+  moduleListId?: number
 }
 
 export interface JsStatsChunkGroup {
@@ -1456,18 +1463,25 @@ export interface JsStatsChunkGroupChildren {
 export interface JsStatsCompilation {
   assets?: Array<JsStatsAsset>
   assetsByChunkName?: Array<JsStatsAssetsByChunkName>
+  cacheInfo?: Record<string, JsStatsCacheInfo>
   chunks?: Array<JsStatsChunk>
   entrypoints?: Array<JsStatsChunkGroup>
   errors: Array<JsStatsError>
   hash?: string
-  modules?: Array<JsStatsModule>
+  /**
+   * The shared snapshot table, addressed by snapshot index. The top-level
+   * module list occupies the first `moduleData.moduleRowOffsets[1]` entries.
+   */
+  modules?: Array<ModuleSnapshot>
+  moduleData?: JsStatsModuleData
+  reasonTable?: JsStatsReasonTable
   namedChunkGroups?: Array<JsStatsChunkGroup>
   warnings: Array<JsStatsError>
 }
 
 export interface JsStatsError {
   name?: string
-  moduleDescriptor?: JsModuleDescriptor
+  module?: ModuleSnapshot
   message: string
   chunkName?: string
   code?: string
@@ -1486,46 +1500,57 @@ export interface JsStatsGetAssets {
   assetsByChunkName: Array<JsStatsAssetsByChunkName>
 }
 
-export interface JsStatsModule {
-  commonAttributes: JsStatsModuleCommonAttributes
-  dependent?: boolean
-  issuerDescriptor?: JsModuleDescriptor
-  issuerPath?: Array<JsStatsModuleIssuer>
-  usedExports?: string | Array<string>
-  modules?: Array<JsStatsModule>
-}
-
-export interface JsStatsModuleCommonAttributes {
-  type: string
-  moduleType: string
-  layer?: string
-  size: number
-  sizes: Array<JsStatsSize>
-  built: boolean
-  codeGenerated: boolean
-  buildTimeExecuted: boolean
-  cached: boolean
-  moduleDescriptor?: JsModuleDescriptor
-  nameForCondition?: string
-  preOrderIndex?: number
-  postOrderIndex?: number
-  cacheable?: boolean
-  optional?: boolean
-  orphan?: boolean
-  failed?: boolean
-  errors?: number
-  warnings?: number
-  chunks?: Array<string | number> | undefined
-  assets?: Array<string>
-  reasons?: Array<JsStatsModuleReason>
-  providedExports?: Array<string>
-  optimizationBailout?: Array<string>
-  depth?: number
-  source?: string | Buffer
-}
-
-export interface JsStatsModuleIssuer {
-  moduleDescriptor: JsModuleDescriptor
+/**
+ * Module lists for one stats compilation, stored in contiguous module rows.
+ * A `module_row` identifies one list entry. Its `snapshot_index` addresses
+ * `JsStatsCompilation::modules`, where several rows can share a snapshot.
+ *
+ * - Compilation modules use list ID 1.
+ * - Chunk modules use the chunk's `module_list_id`.
+ * - Nested modules use `nested_module_list_ids[parent_module_row]`.
+ *
+ * A nonzero list ID `id` selects the half-open row range
+ * `module_row_offsets[id - 1]..module_row_offsets[id]`. The top-level module
+ * count is `module_row_offsets[1]` (zero when only chunk modules are requested).
+ *
+ * ```text
+ *                        | compilation | chunk | nested
+ * list ID                |      1      |   2   |   3
+ * module_row             |     0 1     |  2 3  |   4
+ * snapshot_index         |     0 1     |  1 2  |   0
+ *
+ * modules                 = [A, B, C]
+ * module_row_offsets      = [0, 2, 4, 5]
+ * snapshot_indices        = [1, 2, 0]       (module rows 2..5)
+ * nested_module_list_ids  = [0, 0, 0, 3, 0] (C owns the nested list)
+ * ```
+ *
+ * With `chunk.module_list_id = Some(2)`, the chunk covers
+ * `module_row_offsets[1]..module_row_offsets[2]`, or `2..4`.
+ * Module row 3 resolves to C via `snapshot_indices[3 - 2] = 2`.
+ * C's nested list ID is `nested_module_list_ids[3] = 3`, which covers `4..5`.
+ */
+export interface JsStatsModuleData {
+  /**
+   * For a top-level entry, `snapshot_index = module_row`. For a chunk or
+   * nested entry, read `snapshot_indices[module_row - top_level_module_count]`.
+   */
+  snapshotIndices: Uint32Array
+  /** Module row boundaries for each list. List ID 0 means no list. */
+  moduleRowOffsets: Uint32Array
+  /** Dependency status indexed by module row (0 absent, 1 false, 2 true). */
+  dependent?: Uint8Array
+  /** Reason view IDs indexed by module row. Zero means an empty reason list. */
+  reasonViewIds?: Uint8Array | Uint16Array | Uint32Array
+  /**
+   * Used exports indexed by snapshot index. Codes 0, 1, 2, and 3 mean
+   * absent, null, false, and true. Other codes select `export_lists[code - 4]`.
+   */
+  usedExports?: Uint32Array
+  /** Export name arrays referenced by `used_exports`. */
+  exportLists?: Array<Array<string>>
+  /** Nested list IDs indexed by the parent module row. Zero means no nested list. */
+  nestedModuleListIds?: Uint32Array
 }
 
 export interface JsStatsModuleProfile {
@@ -1533,29 +1558,14 @@ export interface JsStatsModuleProfile {
   building: number
 }
 
-export interface JsStatsModuleReason {
-  moduleDescriptor?: JsModuleDescriptor
-  resolvedModuleDescriptor?: JsModuleDescriptor
-  moduleChunks?: number
-  type?: string
-  userRequest?: string
-  explanation?: string
-  active: boolean
-  loc?: string
-}
-
 export interface JsStatsModuleTrace {
-  origin: JsStatsModuleTraceModule
-  module: JsStatsModuleTraceModule
+  origin: ModuleSnapshot
+  module: ModuleSnapshot
   dependencies: Array<JsStatsModuleTraceDependency>
 }
 
 export interface JsStatsModuleTraceDependency {
   loc: string
-}
-
-export interface JsStatsModuleTraceModule {
-  moduleDescriptor: JsModuleDescriptor
 }
 
 export interface JsStatsOptimizationBailout {
@@ -1564,6 +1574,7 @@ export interface JsStatsOptimizationBailout {
 
 export interface JsStatsOptions {
   assets: boolean
+  cacheInfo: boolean
   cachedModules: boolean
   chunks: boolean
   chunkGroupAuxiliary: boolean
@@ -1587,9 +1598,23 @@ export interface JsStatsOptions {
   warnings: boolean
 }
 
-export interface JsStatsSize {
-  sourceType: string
-  size: number
+export interface JsStatsReasonTable {
+  modules: Array<ModuleSnapshot>
+  originChunkCounts: Uint32Array
+  originChunkCountWords: Uint32Array
+  strings: Array<string>
+  listOffsets: Uint32Array
+  originIds: Uint8Array | Uint16Array | Uint32Array
+  resolvedOriginIds: Uint8Array | Uint16Array | Uint32Array
+  typeIds: Uint8Array | Uint16Array | Uint32Array
+  requestIds: Uint8Array | Uint16Array | Uint32Array
+  explanationIds: Uint8Array | Uint16Array | Uint32Array
+  locIds: Uint8Array | Uint16Array | Uint32Array
+  viewListIds: Uint32Array
+  viewActivity: Uint32Array
+  viewOrder?: Uint32Array
+  activeWords: Uint32Array
+  order?: Uint8Array | Uint16Array | Uint32Array
 }
 
 export interface JsTap {
@@ -1644,6 +1669,83 @@ export declare function loadBrowserslist(input: string | undefined | null, conte
 export declare function minify(source: string, options: string): Promise<TransformOutput>
 
 export declare function minifySync(source: string, options: string): TransformOutput
+
+export declare function moduleEmitFile(module: Module, filename: string, source: JsSourceFromJs, assetInfo?: AssetInfo | null): void
+
+export declare function moduleGetBlocks(module: Module): AsyncDependenciesBlock[]
+
+export declare function moduleGetBuildInfo(module: Module): BuildInfo
+
+export declare function moduleGetContext(module: Module): string | undefined
+
+export declare function moduleGetDependencies(module: Module): Dependency[]
+
+export declare function moduleGetFactoryMeta(module: Module): JsFactoryMeta
+
+export declare function moduleGetIdentifier(module: Module): string
+
+export declare function moduleGetLayer(module: Module): string | undefined
+
+export declare function moduleGetNameForCondition(module: Module): string | undefined
+
+export declare function moduleGetOriginalSource(module: Module): JsSourceWithLazyMap | undefined
+
+export declare function moduleGetReadableIdentifier(module: Module): string
+
+export declare function moduleGetType(module: Module): string
+
+export declare function moduleGetUseSimpleSourceMap(module: Module): boolean
+
+export declare function moduleGetUseSourceMap(module: Module): boolean
+
+/** JavaScript class selected when wrapping a native module. */
+export declare enum ModuleKind {
+  Module = 0,
+  Normal = 1,
+  Concatenated = 2,
+  Context = 3,
+  External = 4,
+}
+
+export declare function moduleLibIdent(module: Module, options: JsLibIdentOptions): string | null
+
+export declare function moduleSetBuildInfo(module: Module, value: BuildInfo): void
+
+export declare function moduleSetFactoryMeta(module: Module, factoryMeta: JsFactoryMeta): void
+
+export declare function moduleSize(module: Module, ty?: string | null): number
+
+export interface ModuleSnapshot {
+  type?: string
+  moduleType?: string
+  layer?: string
+  size?: number
+  sizes?: Record<string, number>
+  built?: boolean
+  codeGenerated?: boolean
+  buildTimeExecuted?: boolean
+  cached?: boolean
+  identifier?: string
+  name?: string
+  id?: string | number | null
+  nameForCondition?: string
+  preOrderIndex?: number
+  postOrderIndex?: number
+  cacheable?: boolean
+  optional?: boolean
+  orphan?: boolean
+  failed?: boolean
+  errors?: number
+  warnings?: number
+  chunks?: Array<string | number> | undefined
+  assets?: Array<string>
+  providedExports?: Array<string>
+  optimizationBailout?: Array<string>
+  depth?: number
+  source?: string | Buffer
+  issuer?: ModuleSnapshot
+  issuerPath?: Array<ModuleSnapshot>
+}
 
 /**
  * Module Resolution Options
@@ -1817,16 +1919,34 @@ export interface NapiResolveOptions {
   enablePnp?: boolean
 }
 
+/**
+ * One row of watchpack's `TimeInfoEntries`, flattened for napi: a file's
+ * `Entry` carries all three times, a directory's `OnlySafeTimeEntry` only
+ * `safe_time`, and an `ExistenceOnlyTimeEntry` sets `existence_only`.
+ */
+export interface NativeTimeInfoEntry {
+  path: string
+  existenceOnly: boolean
+  safeTime?: number
+  timestamp?: number
+  accuracy?: number
+}
+
+export interface NativeTimeInfoTable {
+  entries: Array<NativeTimeInfoEntry>
+  missing: Array<string>
+}
+
 export interface NativeWatcherOptions {
   followSymlinks?: boolean
   pollInterval?: number
   aggregateTimeout?: number
   /**
    * The ignored paths for the watcher.
-   * It can be a single path, an array of paths, a regular expression, or a
-   * predicate returning `true` for entries to ignore.
+   * It can be a single path, a regular expression, an array mixing paths and
+   * regular expressions, or a predicate returning `true` for entries to ignore.
    */
-  ignored?: string | string[] | RegExp | ((entry: string) => boolean)
+  ignored?: string | RegExp | (string | RegExp)[] | ((entry: string) => boolean)
 }
 
 /**
@@ -1837,6 +1957,7 @@ export interface NativeWatcherOptions {
 export interface NativeWatchUndelayedEvent {
   kind: string
   path: string
+  mtime?: null
 }
 
 export interface NodeFsStats {
@@ -1850,6 +1971,24 @@ export interface NodeFsStats {
   size: number
   mode: number
 }
+
+export declare function normalModuleGetError(module: Module): RspackError | undefined
+
+export declare function normalModuleGetLoaders(module: Module): Array<JsLoaderDescriptor>
+
+export declare function normalModuleGetMatchResource(module: Module): string | undefined
+
+export declare function normalModuleGetRawRequest(module: Module): string
+
+export declare function normalModuleGetRequest(module: Module): string
+
+export declare function normalModuleGetResource(module: Module): string
+
+export declare function normalModuleGetResourceResolveData(module: Module): Readonly<JsResourceData>
+
+export declare function normalModuleGetUserRequest(module: Module): string
+
+export declare function normalModuleSetMatchResource(module: Module, value: string | undefined): void
 
 export interface PathWithInfo {
   path: string
@@ -1940,6 +2079,7 @@ export interface RawCacheGroupOptions {
   minSize?: number | RawSplitChunkSizes
   minSizeReduction?: number | RawSplitChunkSizes
   enforceSizeThreshold?: number | RawSplitChunkSizes
+  minRemainingSize?: number | RawSplitChunkSizes
   maxSize?: number | RawSplitChunkSizes
   maxAsyncSize?: number | RawSplitChunkSizes
   maxInitialSize?: number | RawSplitChunkSizes
@@ -1991,10 +2131,12 @@ export interface RawCollectShareEntryPluginOptions {
 
 export interface RawCompactHashedChunkIdsPluginOptions {
   minLength?: number
+  salt?: number
 }
 
 export interface RawCompactHashedModuleIdsPluginOptions {
   minLength?: number
+  salt?: number
 }
 
 export interface RawCompilerPlatform {
@@ -2008,6 +2150,9 @@ export interface RawCompilerPlatform {
 
 export interface RawConsumeOptions {
   key: string
+  request?: string
+  issuerLayer?: string
+  layer?: string
   import?: string
   importResolved?: string
   shareKey: string
@@ -2194,6 +2339,7 @@ export interface RawCssExtractPluginOption {
 
 export interface RawCssGeneratorOptions {
   exportsOnly?: boolean
+  runtimePublicPath?: boolean
   esModule?: boolean
 }
 
@@ -2208,6 +2354,7 @@ export interface RawCssImportContext {
 export interface RawCssModuleGeneratorOptions {
   exportsConvention?: "as-is" | "camel-case" | "camel-case-only" | "dashes" | "dashes-only"
   exportsOnly?: boolean
+  runtimePublicPath?: boolean
   localIdentHashDigest?: string
   localIdentHashDigestLength?: number
   localIdentHashFunction?: string
@@ -2236,6 +2383,10 @@ export interface RawCssParserOptions {
   url?: boolean
   import?: boolean
   resolveImport?: boolean | ((context: { url: string, media: string | undefined, resourcePath: string, supports: string | undefined, layer: string | undefined }) => boolean)
+}
+
+export interface RawDeterministicChunkIdsPluginOptions {
+  salt?: number
 }
 
 export interface RawDeterministicModuleIdsPluginOptions {
@@ -2278,6 +2429,7 @@ export interface RawDllReferenceAgencyPluginOptions {
 
 export interface RawDraft {
   customMedia: boolean
+  scrollNavigationControls: boolean
 }
 
 export interface RawDynamicEntryPluginOptions {
@@ -2312,9 +2464,12 @@ export interface RawEnvironment {
   module: boolean
   optionalChaining: boolean
   logicalAssignment: boolean
+  spread: boolean
+  symbol: boolean
   templateLiteral: boolean
   dynamicImportInWorker: boolean
   importMetaDirnameAndFilename: boolean
+  topLevelAwait: boolean
 }
 
 export interface RawEsmLibraryPlugin {
@@ -2341,6 +2496,7 @@ export interface RawExperiments {
 export interface RawExposeOptions {
   key: string
   name?: string
+  layer?: string
   import: Array<string>
 }
 
@@ -2356,10 +2512,15 @@ export interface RawExternalItemFnResult {
   result?: string | boolean | string[] | Record<string, string[]>
 }
 
+export interface RawExternalItemObject {
+  values: Record<string, string | boolean | string[] | Record<string, string[]>>
+  byLayer?: Record<string, Record<string, string | boolean | string[] | Record<string, string[]>>>
+}
+
 export interface RawExternalsPluginOptions {
   type: string
   fallbackType?: string
-  externals: (string | RegExp | Record<string, string | boolean | string[] | Record<string, string[]>> | ((...args: any[]) => any))[]
+  externals: (string | RegExp | RawExternalItemObject | ((...args: any[]) => any))[]
   placeInInitial: boolean
 }
 
@@ -2385,18 +2546,6 @@ export interface RawFallbackCacheGroupOptions {
   maxAsyncSize?: number | RawSplitChunkSizes
   maxInitialSize?: number | RawSplitChunkSizes
   automaticNameDelimiter?: string
-}
-
-export interface RawFileSystemCacheOptions {
-  buildDependencies: Array<string>
-  cacheDirectory: string
-  cacheLocation: string
-  version: string
-  readonly: boolean
-  maxMemoryGenerations?: number
-  idleTimeout: number
-  idleTimeoutForInitialStore: number
-  idleTimeoutAfterLargeChanges: number
 }
 
 export interface RawFlagAllModulesAsUsedPluginOptions {
@@ -2525,7 +2674,7 @@ export interface RawIntegrityItem {
 }
 
 export declare enum RawJavascriptParserCommonjsExports {
-  SkipInEsm = 'skipInEsm'
+  SkipInEsm = 'skipInEsm',
 }
 
 export interface RawJavascriptParserCommonjsOptions {
@@ -2534,6 +2683,7 @@ export interface RawJavascriptParserCommonjsOptions {
 
 export interface RawJavascriptParserOptions {
   dynamicImportMode?: string
+  dynamicUrl?: boolean
   dynamicImportPreload?: string
   dynamicImportPrefetch?: string
   dynamicImportFetchPriority?: string
@@ -2551,55 +2701,55 @@ export interface RawJavascriptParserOptions {
   importMeta?: string | Record<string, boolean>
   commonjsMagicComments?: boolean
   createRequire?: boolean | string
-commonjs?: boolean | { exports?: boolean | 'skipInEsm' }
-deferImport?: boolean
-sourceImport?: boolean
-/**
- * This option is experimental in Rspack only and subject to change or be removed anytime.
- * @experimental
- */
-requireAlias?: boolean
-/**
- * This option is experimental in Rspack only and subject to change or be removed anytime.
- * @experimental
- */
-requireAsExpression?: boolean
-/**
- * This option is experimental in Rspack only and subject to change or be removed anytime.
- * @experimental
- */
-requireDynamic?: boolean
-/**
- * This option is experimental in Rspack only and subject to change or be removed anytime.
- * @experimental
- */
-requireResolve?: boolean
-/**
- * This option is experimental in Rspack only and subject to change or be removed anytime.
- * @experimental
- */
-importDynamic?: boolean
-/**
- * This option is experimental in Rspack only and subject to change or be removed anytime.
- * @experimental
- */
-typeReexportsPresence?: string
-/**
- * This option is experimental in Rspack only and subject to change or be removed anytime.
- * @experimental
- */
-jsx?: boolean
-/**
- * This option is experimental in Rspack only and subject to change or be removed anytime.
- * @experimental
- */
-importMetaResolve?: boolean
-/**
- * Flag top-level exported functions as side-effect-free for pure-function-based tree shaking.
- * This option is experimental in Rspack only and subject to change or be removed anytime.
- * @experimental
- */
-pureFunctions?: Array<string>
+  commonjs?: boolean | { exports?: boolean | 'skipInEsm' }
+  deferImport?: boolean
+  sourceImport?: boolean
+  /**
+   * This option is experimental in Rspack only and subject to change or be removed anytime.
+   * @experimental
+   */
+  requireAlias?: boolean
+  /**
+   * This option is experimental in Rspack only and subject to change or be removed anytime.
+   * @experimental
+   */
+  requireAsExpression?: boolean
+  /**
+   * This option is experimental in Rspack only and subject to change or be removed anytime.
+   * @experimental
+   */
+  requireDynamic?: boolean
+  /**
+   * This option is experimental in Rspack only and subject to change or be removed anytime.
+   * @experimental
+   */
+  requireResolve?: boolean
+  /**
+   * This option is experimental in Rspack only and subject to change or be removed anytime.
+   * @experimental
+   */
+  importDynamic?: boolean
+  /**
+   * This option is experimental in Rspack only and subject to change or be removed anytime.
+   * @experimental
+   */
+  typeReexportsPresence?: string
+  /**
+   * This option is experimental in Rspack only and subject to change or be removed anytime.
+   * @experimental
+   */
+  jsx?: boolean
+  /**
+   * This option is experimental in Rspack only and subject to change or be removed anytime.
+   * @experimental
+   */
+  importMetaResolve?: boolean
+  /**
+   * Flag top-level exported functions as side-effect-free for pure-function-based tree shaking.
+   * This option is experimental in Rspack only and subject to change or be removed anytime.
+   * @experimental
+   */
+  pureFunctions?: Array<string>
 }
 
 export interface RawJavascriptParserWorkerOptions {
@@ -2617,12 +2767,12 @@ export interface RawJsonParserOptions {
 }
 
 export interface RawLazyCompilationOption {
-  currentActiveModules: ((err: Error | null, ) => Set<string>)
+  takeNewlyActiveModules: ((err: Error | null) => Set<string>)
   test?: RawLazyCompilationTest
   entries: boolean
   imports: boolean
   client: string
-  reservedExternals: Array<string>
+  collectReservedExternals: (layer?: string | null) => string[]
 }
 
 export interface RawLibManifestPluginOptions {
@@ -2679,15 +2829,24 @@ export interface RawLimitChunkCountPluginOptions {
   maxChunks: number
 }
 
+export interface RawLoaderMetadata {
+  cacheVersion?: string
+  codeFilter?: string | RegExp
+  parallel?: boolean
+}
+
 export interface RawManifestExposeOption {
   path: string
   name: string
+  layer?: string
 }
 
 export interface RawManifestSharedOption {
   name: string
   version?: string
   requiredVersion?: string
+  shareScope?: string | Array<string>
+  layer?: string
   singleton?: boolean
 }
 
@@ -2742,6 +2901,7 @@ export interface RawModuleOptions {
 }
 
 export interface RawModuleRule {
+  as?: string
   /**
    * A conditional match matching an absolute path + query + fragment.
    * Note:
@@ -2793,8 +2953,8 @@ export interface RawModuleRule {
 export interface RawModuleRuleUse {
   loader: string
   options?: string
-  cache: boolean
-  optionsCacheKey: string
+  ident?: string
+  metadata?: RawLoaderMetadata
 }
 
 export interface RawNewCache {
@@ -2803,6 +2963,7 @@ export interface RawNewCache {
   devtool: boolean
   loader: boolean
   minimize: boolean
+  resolver: boolean
 }
 
 export interface RawNodeOption {
@@ -2831,18 +2992,24 @@ export interface RawOptimizationOptions {
   innerGraph: boolean
   realContentHash: boolean
   mangleExports: boolean | string
+  moduleIds: boolean | string
   inlineExports: boolean
   concatenateModules: boolean
   avoidEntryIife: boolean
 }
 
 export interface RawOptimizeSharedConfig {
+  request?: string
+  issuerLayer?: string
   shareKey: string
+  shareScope?: string | Array<string>
   treeShaking: boolean
   usedExports?: Array<string>
+  layer?: string
 }
 
 export interface RawOptions {
+  devtool?: string | Array<JsDevtoolEntry>
   name?: string
   mode?: undefined | 'production' | 'development' | 'none'
   context: string
@@ -2852,15 +3019,14 @@ export interface RawOptions {
   module: RawModuleOptions
   optimization: RawOptimizationOptions
   stats: RawStatsOptions
-  cache: boolean | { type: "memory" } | ({ type: "persistent" } & RawCacheOptionsPersistent) | ({ type: "filesystem" } & RawFileSystemCacheOptions)
+  cache: boolean | { type: "memory" } | ({ type: "persistent" } & RawCacheOptionsPersistent)
   snapshot: RawSnapshotOptions
   experiments: RawExperiments
-incremental?: false | { [key: string]: boolean }
-node?: RawNodeOption
-amd?: string
-bail: boolean
-__references: Record<string, any>
-__virtual_files?: Array<JsVirtualFile>
+  incremental?: false | { [key: string]: boolean }
+  node?: RawNodeOption
+  amd?: string
+  bail: boolean
+  __virtual_files?: Array<JsVirtualFile>
 }
 
 export interface RawOutputOptions {
@@ -2891,6 +3057,7 @@ export interface RawOutputOptions {
   importMetaName: string
   iife: boolean
   module: boolean
+  chunkFormat: string | false
   chunkLoading: string | false
   chunkLoadTimeout: number
   enabledChunkLoadingTypes?: Array<string>
@@ -2944,6 +3111,8 @@ export interface RawProgressPluginOptions {
 
 export interface RawProvideOptions {
   key: string
+  request?: string
+  layer?: string
   shareKey: string
   shareScope: string | Array<string>
   version?: string | false | undefined
@@ -3058,6 +3227,10 @@ export interface RawRstestDynamicImportOriginOptions {
   functionName?: string
 }
 
+export interface RawRstestImportMetaResolveOriginOptions {
+  functionName?: string
+}
+
 export interface RawRstestPluginOptions {
   injectModulePathName: boolean
   importMetaPathName: boolean
@@ -3070,8 +3243,18 @@ export interface RawRstestPluginOptions {
    * `globalThis['@rstest/core/import-meta']?.(<absolute source path>)`.
    */
   injectImportMetaRstestOrigin?: boolean
-injectDynamicImportOrigin?: boolean | { functionName?: string }
-injectRequireResolveOrigin?: boolean | { functionName?: string }
+  injectDynamicImportOrigin?: boolean | { functionName?: string }
+  updateImportMockAPI?: boolean
+  updateRequireMockAPI?: boolean
+  injectRequireResolveOrigin?: boolean | { functionName?: string }
+  /**
+   * Replace `import.meta.resolve` with a call to a runtime factory receiving
+   * the absolute source path. The factory must return a stable resolver for
+   * that source module. Defaults to `__rstest_import_meta_resolve__`.
+   * Modules with `parser.importMetaResolve: true` use Rspack's built-in
+   * resolution instead.
+   */
+  injectImportMetaResolveOrigin?: boolean | { functionName?: string }
 }
 
 export interface RawRstestRequireResolveOriginOptions {
@@ -3092,7 +3275,7 @@ export declare enum RawRuleSetConditionType {
   regexp = 'regexp',
   logical = 'logical',
   array = 'array',
-  func = 'func'
+  func = 'func',
 }
 
 export interface RawRuleSetLogicalConditions {
@@ -3113,6 +3296,9 @@ export interface RawSharedContainerPluginOptions {
   name: string
   request: string
   version: string
+  shareKey?: string
+  shareScope?: string | Array<string>
+  layer?: string
   fileName?: string
   library: JsLibraryOptions
 }
@@ -3152,6 +3338,7 @@ export interface RawSplitChunkSizes {
 }
 
 export interface RawSplitChunksOptions {
+  dedupDepth?: number
   fallbackCacheGroup?: RawFallbackCacheGroupOptions
   name?: string | false | ((ctx: JsChunkOptionNameCtx) => string | undefined)
   nameBatch?: ((batch: JsChunkOptionNameBatch) => (string | undefined)[])
@@ -3189,12 +3376,14 @@ export interface RawStatsOptions {
 export interface RawStorageOptions {
   type: "filesystem"
   directory: string
+  location: string
 }
 
 export interface RawSubresourceIntegrityPluginOptions {
   integrityCallback?: (data: RawIntegrityData) => void
   hashFuncNames: Array<string>
   htmlPlugin: "JavaScript" | "Native" | "Disabled"
+  hashLoading: "eager" | "lazy"
 }
 
 export interface RawSwcEmitDtsOptions {
@@ -3223,7 +3412,7 @@ export declare enum RawSyncModuleIdsPluginMode {
   Read = 'read',
   Create = 'create',
   Merge = 'merge',
-  Update = 'update'
+  Update = 'update',
 }
 
 export interface RawSyncModuleIdsPluginOptions {
@@ -3324,7 +3513,6 @@ export declare enum RegisterJsTapKind {
   RsdoctorPluginModuleIds = 51,
   RsdoctorPluginModuleSources = 52,
   RsdoctorPluginAssets = 53,
-  NormalModuleLoader = 54
 }
 
 export interface RegisterJsTaps {
@@ -3356,11 +3544,10 @@ export interface RegisterJsTaps {
   registerCompilationAfterProcessAssetsTaps: (stages: Array<number>) => Array<{ function: ((arg: JsCompilation) => void); stage: number; }>
   registerCompilationSealTaps: (stages: Array<number>) => Array<{ function: (() => void); stage: number; }>
   registerCompilationAfterSealTaps: (stages: Array<number>) => Array<{ function: (() => Promise<void>); stage: number; }>
-  registerNormalModuleLoaderTaps: (stages: Array<number>) => Array<{ function: ((arg: JsLoaderContext) => JsLoaderContext); stage: number; }>
   registerNormalModuleFactoryBeforeResolveTaps: (stages: Array<number>) => Array<{ function: ((arg: JsResolveData) => Promise<[boolean | undefined, JsResolveData]>); stage: number; }>
   registerNormalModuleFactoryFactorizeTaps: (stages: Array<number>) => Array<{ function: ((arg: JsResolveData) => Promise<JsResolveData>); stage: number; }>
   registerNormalModuleFactoryResolveTaps: (stages: Array<number>) => Array<{ function: ((arg: JsResolveData) => Promise<JsResolveData>); stage: number; }>
-  registerNormalModuleFactoryResolveForSchemeTaps: (stages: Array<number>) => Array<{ function: ((arg: JsResolveForSchemeArgs) => Promise<[boolean | undefined, JsResolveForSchemeArgs]>); stage: number; }>
+  registerNormalModuleFactoryResolveForSchemeTaps: (stages: Array<number>) => Array<{ function: ((arg: JsResolveForSchemeArgs) => Promise<[boolean | undefined, JsResourceDataUpdate]>); stage: number; }>
   registerNormalModuleFactoryAfterResolveTaps: (stages: Array<number>) => Array<{ function: ((arg: JsResolveData) => Promise<[boolean | undefined, JsResolveData]>); stage: number; }>
   registerNormalModuleFactoryCreateModuleTaps: (stages: Array<number>) => Array<{ function: ((arg: JsNormalModuleFactoryCreateModuleArgs) => Promise<void>); stage: number; }>
   registerContextModuleFactoryBeforeResolveTaps: (stages: Array<number>) => Array<{ function: ((arg: false | JsContextModuleFactoryBeforeResolveData) => Promise<false | JsContextModuleFactoryBeforeResolveData>); stage: number; }>
@@ -3443,6 +3630,7 @@ export interface ThreadsafeNodeFS {
   readFile: (name: string) => Promise<Buffer | string | void>
   stat: (name: string) => Promise<NodeFsStats | void>
   lstat: (name: string) => Promise<NodeFsStats | void>
+  readlink: (name: string) => Promise<string | void>
   realpath: (name: string) => Promise<string | void>
   open: (name: string, flags: string) => Promise<number | void>
   rename: (from: string, to: string) => Promise<void>

@@ -8,7 +8,7 @@ __webpack_require__.d(__webpack_exports__, {
 /* import */ var _lib__rspack_import_0 = __webpack_require__("./lib.js");
 
 
-class Lib extends (/* unused pure expression or super */ null && (OriginLib)) {}
+class Lib extends (/* unused pure expression or super */ null && (OriginLib) || class {}) {}
 
 function foo() {
 	return { OriginLib };

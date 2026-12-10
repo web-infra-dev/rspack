@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use rspack_fs::ReadableFileSystem;
 use rspack_javascript_compiler::JavaScriptCompiler;
-use rspack_paths::{AssertUtf8, Utf8Path, Utf8PathBuf};
+use rspack_paths::{Utf8Path, Utf8PathBuf};
 use rspack_resolver::ResolveError;
 use rustc_hash::FxHashSet as HashSet;
 use swc_core::{
@@ -125,13 +125,13 @@ impl<L: Logger> Helper<L> {
     let mut result = HashSet::default();
     let dirname = file.parent().expect("can not get parent dir");
     for req in visitor.requests {
-      match self.resolver.resolve(dirname.as_std_path(), &req).await {
+      match self.resolver.resolve(dirname, &req).await {
         Ok(ResolveResult::Resource(resource)) => {
           result.insert(resource.path);
           if let Some(data) = resource.description_data {
             let package_json_path = data.path();
             if is_node_package_path(package_json_path) {
-              result.insert(package_json_path.join("package.json").assert_utf8());
+              result.insert(package_json_path.join("package.json"));
             }
           }
         }
@@ -189,15 +189,12 @@ mod test {
   }
 
   fn warn_count(logging: &CompilationLogging, name: &str) -> usize {
-    logging
-      .get(name)
-      .map(|entries| {
-        entries
-          .iter()
-          .filter(|entry| matches!(entry, LogType::Warn { .. }))
-          .count()
-      })
-      .unwrap_or_default()
+    logging.get(name).map_or_default(|entries| {
+      entries
+        .iter()
+        .filter(|entry| matches!(entry, LogType::Warn { .. }))
+        .count()
+    })
   }
 
   #[tokio::test]

@@ -31,7 +31,7 @@ Rspack 1.0 stable version is expected to be released this August. This is a sign
 
 Rspack 1.0 enables the `optimization.concatenateModules` by default during production builds. This option enables module concatenation optimization, also known as scope hoisting.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     // Now enabled by default in production
@@ -52,7 +52,7 @@ Rspack 1.0 has built-in integration with [Lightning CSS](https://github.com/parc
 
 The new version of Rspack has implemented the CSS minimizer plugin based on Lightning CSS, and it is now the default CSS minimizer of Rspack. Compared to the previously used SWC CSS minimizer plugin, it applies more optimizations to make the CSS output smaller.
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
   optimization: {
     minimizer: [
@@ -87,7 +87,7 @@ To ensure the long term stability of Rspack v1, we have removed some non-core fe
 
 In v0.x, Rspack core has built-in SWC plugins to support Emotion, Styled Components, and Relay. This is because in the early days Rspack did not support the use of SWC Wasm plugins and could only integrate them into the core.
 
-Currently, Rspack supports the use of SWC plugins via [experimental.plugins](/guide/features/builtin-swc-loader#jscexperimentalplugins) in `builtin:swc-loader`. So we have removed the built-in plugins from the Rspack core, including:
+Currently, Rspack supports the use of SWC plugins via [experimental.plugins](/guide/builtin-loaders/swc-loader#jscexperimentalplugins) in `builtin:swc-loader`. So we have removed the built-in plugins from the Rspack core, including:
 
 - [@swc/plugin-emotion](https://www.npmjs.com/package/@swc/plugin-emotion)
 - [@swc/plugin-relay](https://www.npmjs.com/package/@swc/plugin-relay)
@@ -142,7 +142,7 @@ Starting with Rspack 1.0, the default value of `experiment.css` changes to `fals
 
 You can add the following configuration to continue using `experiment.css`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     css: true,
@@ -175,7 +175,7 @@ For Rsbuild users, please wait for the release of Rsbuild 1.0 alpha version (exp
 
 `resolve.tsConfigPath` config has been removed, please use [resolve.tsConfig](/config/resolve#resolvetsconfig) instead.
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
   resolve: {
 -   tsConfigPath: path.resolve(__dirname, './tsconfig.json'),

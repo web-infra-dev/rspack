@@ -1,5 +1,5 @@
 ---
-description: '在 Rspack 中使用Next.js的指南，涵盖环境配置、集成方式、调试要点、开发模式与常见问题处理。'
+description: '通过实验性的 next-rspack 插件使用 Rspack 构建 Next.js 应用，并自定义打包配置。'
 ---
 
 import { Tabs, Tab, PackageManagerTabs } from '@theme';
@@ -61,7 +61,7 @@ export default withRspack(nextConfig);
 
 在 `next.config.mjs` 中，通过以下回调函数来修改 Rspack 配置：
 
-```js title="next.config.mjs"
+```js filename="next.config.mjs"
 export default {
   webpack: (
     config,
@@ -79,7 +79,7 @@ export default {
 
 此外，你可以使用 [next-compose-plugins](https://www.npmjs.com/package/next-compose-plugins) 来快速将 `next-rspack` 与其他 Next.js 插件集成：
 
-```js title="next.config.mjs"
+```js filename="next.config.mjs"
 import withPlugins from 'next-compose-plugins';
 import withRspack from 'next-rspack';
 

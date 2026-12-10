@@ -1,5 +1,5 @@
 ---
-description: '如果说 loader 是文件转换的核心，那么插件（plugin）则是 Rspack 整体构建流程的核心组成部分，Rspack 大部分的原生实现都依赖于 Rust 侧的插件系统。'
+description: '使用、编写和发布 Rspack 插件，了解插件结构、TypeScript 支持和 peer dependencies 声明。'
 ---
 
 import { Tabs, Tab } from '@theme';
@@ -19,7 +19,7 @@ Rspack 提供了 [plugins](/config/plugins) 配置项，用于注册一组 Rspac
 <Tabs>
   <Tab label="ESM">
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { BundleAnalyzerPlugin } from 'webpack-bundle-analyzer';
 
 export default {
@@ -34,7 +34,7 @@ export default {
   </Tab>
   <Tab label="CJS">
 
-```js title="rspack.config.cjs"
+```js filename="rspack.config.cjs"
 const { BundleAnalyzerPlugin } = require('webpack-bundle-analyzer');
 
 module.exports = {
@@ -64,7 +64,7 @@ module.exports = {
 <Tabs>
   <Tab label="ESM">
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import Components from 'unplugin-vue-components/rspack';
 
 export default {
@@ -79,7 +79,7 @@ export default {
   </Tab>
   <Tab label="CJS">
 
-```js title="rspack.config.cjs"
+```js filename="rspack.config.cjs"
 const Components = require('unplugin-vue-components/rspack');
 
 module.exports = {
@@ -96,7 +96,7 @@ module.exports = {
 
 ### SWC 插件
 
-在 Rspack 内置的 [swc-loader](/guide/features/builtin-swc-loader) 中，你可以使用 SWC 的 Wasm 插件，详见 [jsc.experimental.plugins](/guide/features/builtin-swc-loader#jscexperimentalplugins)。
+在 Rspack 内置的 [swc-loader](/guide/builtin-loaders/swc-loader) 中，你可以使用 SWC 的 Wasm 插件，详见 [jsc.experimental.plugins](/guide/builtin-loaders/swc-loader#jscexperimentalplugins)。
 
 ### Rsbuild 插件
 
@@ -122,7 +122,7 @@ module.exports = {
 <Tabs>
   <Tab label="ESM">
 
-```js title="MyPlugin.mjs"
+```js filename="MyPlugin.mjs"
 const PLUGIN_NAME = 'MyPlugin';
 
 export class MyPlugin {
@@ -137,7 +137,7 @@ export class MyPlugin {
   </Tab>
   <Tab label="CJS">
 
-```js title="MyPlugin.cjs"
+```js filename="MyPlugin.cjs"
 const PLUGIN_NAME = 'MyPlugin';
 
 class MyPlugin {
@@ -158,7 +158,7 @@ module.exports = MyPlugin;
 
 如果你使用 TypeScript 来编写 Rspack 插件，可以引入 `Compiler` 和 `RspackPluginInstance` 来声明插件的类型：
 
-```ts title="MyPlugin.ts"
+```ts filename="MyPlugin.ts"
 import type { Compiler, RspackPluginInstance } from '@rspack/core';
 
 const PLUGIN_NAME = 'MyPlugin';
@@ -178,7 +178,7 @@ export class MyPlugin implements RspackPluginInstance {
 
 将插件发布为 npm 包时，如果这个插件仅面向 Rspack，将 `@rspack/core` 声明为 optional peer dependency 即可。版本范围应根据插件实际依赖的 API 来决定；如果使用了某个 Rspack 新版本引入的 API，需要将最低版本限制为该版本。
 
-```json title="package.json"
+```json filename="package.json"
 {
   "peerDependencies": {
     "@rspack/core": "^1.0.0 || ^2.0.0"
@@ -193,7 +193,7 @@ export class MyPlugin implements RspackPluginInstance {
 
 如果这个插件同时适配 Rspack 和 webpack，则将 `@rspack/core` 和 `webpack` 都声明为 optional peer dependencies：
 
-```json title="package.json"
+```json filename="package.json"
 {
   "peerDependencies": {
     "@rspack/core": "^1.0.0 || ^2.0.0",

@@ -1,21 +1,28 @@
 use std::{
   fmt,
-  path::{Path, PathBuf},
+  hash::{Hash, Hasher},
   sync::Arc,
 };
 
+use futures::future::BoxFuture;
+use parking_lot::RwLock;
+use rspack_cacheable::cacheable;
 use rspack_error::{Error, Severity, cyan, yellow};
 use rspack_fs::ReadableFileSystem;
 use rspack_loader_runner::DescriptionData;
-use rspack_paths::{AssertUtf8, InternedPathSet};
+use rspack_paths::{InternedPathSet, Utf8Path as Path, Utf8PathBuf as PathBuf};
 use rspack_util::location::byte_line_column_to_offset;
+use rustc_hash::FxHasher;
 
 use super::{ResolveResult, Resource, boxfs::BoxFS};
 use crate::{
   Alias, AliasMap, DependencyCategory, Resolve, ResolveArgs, ResolveOptionsWithDependencyType,
+  ResolverCache,
 };
 
-#[derive(Debug, Default)]
+/// Cloning returns independent dependency collections to each cache caller while sharing paths.
+#[cacheable]
+#[derive(Debug, Default, Clone)]
 pub struct ResolveDependencies {
   /// Files that were found on file system; entries carry the precomputed
   /// `FxHash` from `rspack_resolver`.
@@ -81,6 +88,24 @@ impl ResolveInnerOptions<'_> {
       Self::RspackResolver(options) => options.modules.iter(),
     }
   }
+
+  /// Whether a `resolve.alias` key applies to `request`, using the resolver's
+  /// matching rules: `key$` matches exactly, other keys match `key` or `key/...`.
+  pub fn has_alias_for(&self, request: &str) -> bool {
+    match self {
+      Self::RspackResolver(options) => {
+        options
+          .alias
+          .iter()
+          .any(|(key, _)| match key.strip_suffix('$') {
+            Some(key) => request == key,
+            None => request
+              .strip_prefix(key.as_str())
+              .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\'])),
+          })
+      }
+    }
+  }
 }
 
 /// Proxy to [rspack_resolver::Resolver]
@@ -90,6 +115,9 @@ impl ResolveInnerOptions<'_> {
 pub struct Resolver {
   inner_fs: Arc<dyn ReadableFileSystem>,
   resolver: rspack_resolver::ResolverGeneric<BoxFS>,
+  options_key: u64,
+  // Shared by all resolvers derived from the same factory, including existing instances.
+  cache: Arc<RwLock<Option<ResolverCache>>>,
 }
 
 impl Resolver {
@@ -98,12 +126,17 @@ impl Resolver {
   }
 
   fn new_rspack_resolver(options: Resolve, fs: Arc<dyn ReadableFileSystem>) -> Self {
+    let mut hasher = FxHasher::default();
+    options.hash(&mut hasher);
+    let options_key = hasher.finish();
     let options = to_rspack_resolver_options(options, false, DependencyCategory::Unknown);
     let boxfs = BoxFS::new(fs.clone());
     let resolver = rspack_resolver::ResolverGeneric::new_with_file_system(boxfs, options);
     Self {
       inner_fs: fs,
       resolver,
+      options_key,
+      cache: Default::default(),
     }
   }
 
@@ -118,6 +151,15 @@ impl Resolver {
     options: Resolve,
     options_with_dependency_type: &ResolveOptionsWithDependencyType,
   ) -> Self {
+    let mut hasher = FxHasher::default();
+    options.hash(&mut hasher);
+    options_with_dependency_type
+      .resolve_to_context
+      .hash(&mut hasher);
+    options_with_dependency_type
+      .dependency_category
+      .hash(&mut hasher);
+    let options_key = hasher.finish();
     let resolver = &self.resolver;
     let options = to_rspack_resolver_options(
       options,
@@ -129,7 +171,13 @@ impl Resolver {
     Self {
       inner_fs: self.inner_fs.clone(),
       resolver,
+      options_key,
+      cache: Arc::clone(&self.cache),
     }
+  }
+
+  pub fn set_resolver_cache(&self, cache: Option<ResolverCache>) {
+    *self.cache.write() = cache;
   }
 
   /// Return the options from the resolver
@@ -145,20 +193,19 @@ impl Resolver {
   ) -> Result<ResolveResult, ResolveInnerError> {
     match self.resolver.resolve(path, request).await {
       Ok(r) => Ok(ResolveResult::Resource(Resource {
-        path: r.path().to_path_buf().assert_utf8(),
+        path: r.path().to_path_buf(),
         query: r.query().unwrap_or_default().to_string(),
         fragment: r.fragment().unwrap_or_default().to_string(),
         description_data: r
           .package_json()
-          .map(|d| DescriptionData::new(d.directory().to_path_buf(), Arc::clone(d.raw_json()))),
+          .map(|d| DescriptionData::from_package_json(d)),
       })),
       Err(rspack_resolver::ResolveError::Ignored(_)) => Ok(ResolveResult::Ignored),
       Err(error) => Err(ResolveInnerError::RspackResolver(error)),
     }
   }
 
-  /// Resolve a specifier to a given path.
-  pub async fn resolve_with_context(
+  async fn resolve_with_context_impl(
     &self,
     path: &Path,
     request: &str,
@@ -177,17 +224,44 @@ impl Resolver {
     };
     let result = match result {
       Ok(r) => Ok(ResolveResult::Resource(Resource {
-        path: r.path().to_path_buf().assert_utf8(),
+        path: r.path().to_path_buf(),
         query: r.query().unwrap_or_default().to_string(),
         fragment: r.fragment().unwrap_or_default().to_string(),
         description_data: r
           .package_json()
-          .map(|d| DescriptionData::new(d.directory().to_path_buf(), Arc::clone(d.raw_json()))),
+          .map(|d| DescriptionData::from_package_json(d)),
       })),
       Err(rspack_resolver::ResolveError::Ignored(_)) => Ok(ResolveResult::Ignored),
       Err(error) => Err(ResolveInnerError::RspackResolver(error)),
     };
     (result, dependencies)
+  }
+
+  /// Resolve a specifier to a given path.
+  pub fn resolve_with_context<'a>(
+    &'a self,
+    path: &'a Path,
+    request: &'a str,
+  ) -> BoxFuture<
+    'a,
+    (
+      Result<ResolveResult, ResolveInnerError>,
+      ResolveDependencies,
+    ),
+  > {
+    Box::pin(async move {
+      let cache = self.cache.read().clone();
+      match cache {
+        Some(cache) => {
+          cache
+            .use_cache(self.options_key, path, request, || {
+              self.resolve_with_context_impl(path, request)
+            })
+            .await
+        }
+        None => self.resolve_with_context_impl(path, request).await,
+      }
+    })
   }
 
   pub fn inner_fs(&self) -> Arc<dyn ReadableFileSystem> {
@@ -288,10 +362,7 @@ fn to_rspack_resolver_options(
     .map(|s| match s {
       crate::Restriction::Path(s) => rspack_resolver::Restriction::Path(s.into()),
       crate::Restriction::Regex(r) => {
-        rspack_resolver::Restriction::Fn(Arc::new(move |path| match path.to_str() {
-          Some(path) => r.test(path),
-          None => false,
-        }))
+        rspack_resolver::Restriction::Fn(Arc::new(move |path| r.test(path.as_str())))
       }
     })
     .collect();
@@ -342,8 +413,7 @@ fn map_rspack_resolver_error(
         let Some(offset) = byte_line_column_to_offset(content, error.line, error.column) else {
           return rspack_error::error!(format!(
             "JSON parse error: {:?} in '{}'",
-            error,
-            error.path.display()
+            error, error.path
           ));
         };
 
@@ -370,7 +440,7 @@ fn map_rspack_resolver_error(
             offset,
             offset,
             "JSON parse error".to_string(),
-            format!("BOM character found in '{}'", error.path.display()),
+            format!("BOM character found in '{}'", error.path),
           );
         }
 
@@ -379,14 +449,10 @@ fn map_rspack_resolver_error(
           offset,
           offset,
           "JSON parse error".to_string(),
-          format!("{} in '{}'", error.message, error.path.display()),
+          format!("{} in '{}'", error.message, error.path),
         )
       } else {
-        rspack_error::error!(format!(
-          "JSON parse error: {:?} in '{}'",
-          error,
-          error.path.display()
-        ))
+        rspack_error::error!(format!("JSON parse error: {:?} in '{}'", error, error.path))
       }
     }
     _ => Error::error(error.to_string()),
@@ -416,13 +482,8 @@ fn map_resolver_error(is_recursion: bool, args: &ResolveArgs<'_>) -> Error {
     args
       .span
       .as_ref()
-      .map(|span| span.start as usize)
-      .unwrap_or_default(),
-    args
-      .span
-      .as_ref()
-      .map(|span| span.end as usize)
-      .unwrap_or_default(),
+      .map_or_default(|span| span.start as usize),
+    args.span.as_ref().map_or_default(|span| span.end as usize),
     "Module not found".to_string(),
     message,
   );

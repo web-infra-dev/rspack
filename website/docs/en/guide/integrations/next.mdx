@@ -1,5 +1,5 @@
 ---
-description: 'Use Next.js with Rspack, covering setup, configuration, integration details, and framework-specific development patterns.'
+description: 'Use the experimental next-rspack plugin to build Next.js applications with Rspack and customize the bundler configuration.'
 ---
 
 import { Tabs, Tab, PackageManagerTabs } from '@theme';
@@ -61,7 +61,7 @@ Through Rspack's compatibility with webpack, when using `next-rspack`, you can c
 
 In `next.config.mjs`, modify Rspack's configuration by adding the following callback function:
 
-```js title="next.config.mjs"
+```js filename="next.config.mjs"
 export default {
   webpack: (
     config,
@@ -79,7 +79,7 @@ export default {
 
 Alternatively, you can use [next-compose-plugins](https://www.npmjs.com/package/next-compose-plugins) to quickly integrate `next-rspack` with other Next.js plugins:
 
-```js title="next.config.mjs"
+```js filename="next.config.mjs"
 import withPlugins from 'next-compose-plugins';
 import withRspack from 'next-rspack';
 

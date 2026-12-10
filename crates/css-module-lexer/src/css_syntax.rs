@@ -1,4 +1,4 @@
-pub(crate) const MAX_CSS_KEYWORD_LEN: usize = "-webkit-animation-name".len();
+pub(crate) const MAX_CSS_KEYWORD_LEN: usize = "view-transition-image-pair".len();
 
 #[inline]
 pub(crate) fn is_css_space_byte(byte: u8) -> bool {
@@ -54,17 +54,27 @@ pub(crate) fn is_css_modules_pure_magic_comment(input: &str) -> bool {
 ///
 /// The common literal spelling exits immediately. Escaped prefixes are decoded
 /// only far enough to inspect the first two code points, without allocating.
+#[inline]
 pub(crate) fn dashed_ident_name(input: &str) -> Option<&str> {
   let name_start = dashed_ident_name_start(input)?;
-  input.get(name_start..)
+  let name = input.get(name_start..)?;
+  (!name.is_empty()).then_some(name)
 }
 
 /// Return the byte offset after one logical `--` prefix.
+#[inline]
 pub(crate) fn dashed_ident_name_start(input: &str) -> Option<usize> {
   if input.starts_with("--") {
     return Some(2);
   }
   let bytes = input.as_bytes();
+  if !matches!(bytes.first(), Some(b'-' | b'\\')) {
+    return None;
+  }
+  dashed_ident_name_start_slow(bytes)
+}
+
+fn dashed_ident_name_start_slow(bytes: &[u8]) -> Option<usize> {
   let (first, position) = next_css_code_point(bytes, 0)?;
   if first != b'-' as u32 {
     return None;
@@ -112,6 +122,7 @@ fn next_css_code_point(input: &[u8], position: usize) -> Option<(u32, usize)> {
 }
 
 /// Lowercase a keyword that does not contain CSS escapes.
+#[inline]
 pub(crate) fn lowercase_ascii_keyword<'a>(
   input: &str,
   output: &'a mut [u8; MAX_CSS_KEYWORD_LEN],
@@ -189,7 +200,11 @@ pub(crate) fn decode_css_keyword<'a>(
   Some(unsafe { std::str::from_utf8_unchecked(&output[..output_position]) })
 }
 
+#[inline]
 pub(crate) fn strip_vendor_prefix(input: &str) -> Option<&str> {
+  if !input.starts_with('-') {
+    return None;
+  }
   ["-webkit-", "-moz-", "-ms-", "-o-"]
     .into_iter()
     .find_map(|prefix| input.strip_prefix(prefix))

@@ -79,7 +79,7 @@
 .my-app-at-rule-value_module_css-class-a { color: red; }
 
 
-.my-app-at-rule-value_module_css-class-a { margin: calc(base * 2); }
+.my-app-at-rule-value_module_css-class-a { margin: calc(10px * 2); }
 
 
 .my-app-at-rule-value_module_css-class-a { content: "test-a" "test-b"; }
@@ -189,11 +189,24 @@
 
 
 :root {
+	--my-app-var-function-export_modules_css-my-var-u1: red;
+	--my-app-var-function-export_modules_css-my-var-u2: blue;
+	--my-app-var-function-export_modules_css-not-override-class: black;
+	--my-app-var-function-export_modules_css-1: red;
+	--my-app-var-function-export_modules_css---a: red;
+	--my-app-var-function-export_modules_css-main-bg-color: red;
+}
+
+.my-app-var-function-export_modules_css-my-var-u1-cls {
+	color: red;
+}
+
+:root {
 	--my-app-var-function_module_css-main-bg-color: brown;
 	--my-app-var-function_module_css-my-var: red;
 	--my-app-var-function_module_css-my-background: blue;
 	--my-app-var-function_module_css-my-global: yellow;
-	--my-app-var-function_module_css-: "reserved";
+	--: "reserved";
 	--my-app-var-function_module_css-a: green;
 }
 
@@ -207,7 +220,7 @@
 	initial-value: #c0ffee;
 }
 
-@property --my-app-var-function_module_css- {
+@property -- {
 	syntax: "<color>";
 	inherits: false;
 	initial-value: #c0ffee;
@@ -241,7 +254,7 @@ div {
 }
 
 .my-app-var-function_module_css-reserved {
-	color: var(--my-app-var-function_module_css-);
+	color: var(--);
 }
 
 .my-app-var-function_module_css-green {
@@ -249,67 +262,67 @@ div {
 }
 
 .my-app-var-function_module_css-global {
-	color: var(--my-global from global);
+	color: var(--my-global);
 }
 
 .my-app-var-function_module_css-global-and-default {
-	color: var(--my-global from global, pink);
+	color: var(--my-global, pink);
 }
 
 .my-app-var-function_module_css-global-and-default-1 {
-	color: var(--my-global from global, var(--my-global-background from global));
+	color: var(--my-global, var(--my-global-background));
 }
 
 .my-app-var-function_module_css-global-and-default-2 {
-	color: var(--my-global from global, var(--my-global-background from global, pink));
+	color: var(--my-global, var(--my-global-background, pink));
 }
 
 .my-app-var-function_module_css-global-and-default-3 {
-	color: var(--my-global from global, var(--my-app-var-function_module_css-my-background, pink));
+	color: var(--my-global, var(--my-app-var-function_module_css-my-background, pink));
 }
 
 .my-app-var-function_module_css-global-and-default-5 {
-	color: var(   --my-global   from   global,var(--my-app-var-function_module_css-my-background,pink));
+	color: var(   --my-global,var(--my-app-var-function_module_css-my-background,pink));
 }
 
 .my-app-var-function_module_css-global-and-default-6 {
-	background: var(   --my-app-var-function_module_css-main-bg-color   ,   var(   --my-app-var-function_module_css-my-background   ,   pink   )   )   , var(--my-global from   global);
+	background: var(   --my-app-var-function_module_css-main-bg-color   ,   var(   --my-app-var-function_module_css-my-background   ,   pink   )   )   , var(--my-global);
 }
 
 .my-app-var-function_module_css-global-and-default-7 {
-	background: var(--my-app-var-function_module_css-main-bg-color,var(--my-app-var-function_module_css-my-background,pink)),var(--my-global from global);
+	background: var(--my-app-var-function_module_css-main-bg-color,var(--my-app-var-function_module_css-my-background,pink)),var(--my-global);
 }
 
 .my-app-var-function_module_css-from {
-	color: var(--my-app-var-function_module_css-my-var-u1 from "./var-function-export.modules.css");
+	color: var(--my-app-var-function-export_modules_css-my-var-u1);
 }
 
 .my-app-var-function_module_css-from-1 {
-	color: var(--my-app-var-function_module_css-main-bg-color, var(--my-app-var-function_module_css-my-var-u1 from "./var-function-export.modules.css"));
+	color: var(--my-app-var-function_module_css-main-bg-color, var(--my-app-var-function-export_modules_css-my-var-u1));
 }
 
 .my-app-var-function_module_css-from-2 {
-	color: var(--my-app-var-function_module_css-my-var-u1 from "./var-function-export.modules.css",  var(--my-app-var-function_module_css-main-bg-color));
+	color: var(--my-app-var-function-export_modules_css-my-var-u1,  var(--my-app-var-function_module_css-main-bg-color));
 }
 
 .my-app-var-function_module_css-from-3 {
-	color: var(--my-app-var-function_module_css-my-var-u1 from "./var-function-export.modules.css",  var(--my-app-var-function_module_css-my-var-u2 from "./var-function-export.modules.css"));
+	color: var(--my-app-var-function-export_modules_css-my-var-u1,  var(--my-app-var-function-export_modules_css-my-var-u2));
 }
 
 .my-app-var-function_module_css-from-4 {
-	color: var(--my-app-var-function_module_css-1 from "./var-function-export.modules.css");
+	color: var(--my-app-var-function-export_modules_css-1);
 }
 
 .my-app-var-function_module_css-from-5 {
-	color: var(--my-app-var-function_module_css---a from "./var-function-export.modules.css");
+	color: var(--my-app-var-function-export_modules_css---a);
 }
 
 .my-app-var-function_module_css-from-6 {
-	color: var(--my-app-var-function_module_css-main-bg-color from "./var-function-export.modules.css");
+	color: var(--my-app-var-function-export_modules_css-main-bg-color);
 }
 
 .my-app-var-function_module_css-mixed {
-	color: var(--my-app-var-function_module_css-my-var-u1 from "./var-function-export.modules.css", var(--my-global from global, var(--my-app-var-function_module_css-main-bg-color, red)));
+	color: var(--my-app-var-function-export_modules_css-my-var-u1, var(--my-global, var(--my-app-var-function_module_css-main-bg-color, red)));
 }
 
 .my-app-var-function_module_css-broken {
@@ -325,7 +338,7 @@ div {
 }
 
 .my-app-var-function_module_css-not-override-class-cls {
-	color: var(--my-app-var-function_module_css-not-override-class from "./var-function-export.modules.css")
+	color: var(--my-app-var-function-export_modules_css-not-override-class)
 }
 
 .my-app-var-function_module_css-theme-dark {
@@ -1130,10 +1143,10 @@ div {
 }
 
 .again-again-global {
-	color: var(--my-app-style_module_css-foo-prop);
+	color: var(--foo-prop);
 
 	.again-again-global {
-		color: var(--my-app-style_module_css-foo-prop);
+		color: var(--foo-prop);
 	}
 }
 
@@ -1463,12 +1476,12 @@ div {
 	}
 }
 
-@font-palette-values my-app-style_module_css-identifier {
+@font-palette-values --my-app-style_module_css-identifier {
 	font-family: Bixa;
 }
 
 .my-app-style_module_css-my-class {
-	font-palette: my-app-style_module_css-identifier;
+	font-palette: --my-app-style_module_css-identifier;
 }
 
 @keyframes my-app-style_module_css-foo-kf { /* ... */ }
@@ -2287,8 +2300,8 @@ p:not(#my-app-style_module_css-main-paragraph) {
 			/** Deprecated syntax */
 		var(:local(--local-foo-bar)),
 		var(:global(--global-foo-bar)),
-		var(--global-foo-bar from global),
-		var(--my-app-style_module_css-from-shared from "./shared.css");
+		var(--global-foo-bar),
+		var(--from-shared);
 }
 
 /** Custom local value */
@@ -2313,19 +2326,19 @@ p:not(#my-app-style_module_css-main-paragraph) {
 }
 
 .my-app-style_module_css-gird2 {
-	grid: "a" 100px "b" 1fr;
+	grid: "my-app-style_module_css-a" 100px "my-app-style_module_css-b" 1fr;
 }
 
 .my-app-style_module_css-grid3 {
-	grid: [line-name1] "a" 100px [line-name2];
+	grid: [line-name1] "my-app-style_module_css-a" 100px [line-name2];
 }
 
 .my-app-style_module_css-grid4 {
-	grid: "a" 200px "b" min-content;
+	grid: "my-app-style_module_css-a" 200px "my-app-style_module_css-b" min-content;
 }
 
 .my-app-style_module_css-grid5 {
-	grid: "a" minmax(100px, max-content) "b" 20%;
+	grid: "my-app-style_module_css-a" minmax(100px, max-content) "my-app-style_module_css-b" 20%;
 }
 
 .my-app-style_module_css-grid6 {
@@ -2393,7 +2406,7 @@ p:not(#my-app-style_module_css-main-paragraph) {
 }
 
 .my-app-style_module_css-grid-area3 {
-	grid-area: X some-grid-area / 2 another-grid-area;
+	grid-area: 4 some-grid-area / 2 another-grid-area;
 }
 
 .my-app-style_module_css-grid-area4 {
@@ -2426,7 +2439,7 @@ p:not(#my-app-style_module_css-main-paragraph) {
 	grid-row-start: span some-grid-area;
 }
 .my-app-style_module_css-grid-row-start6 {
-	grid-row-start: X some-grid-area span;
+	grid-row-start: 5 some-grid-area span;
 }
 
 /* Global values */
@@ -2503,30 +2516,30 @@ p:not(#my-app-style_module_css-main-paragraph) {
 
 .my-app-style_module_css-wrapper {
 	display: grid;
-	grid-template-columns: [main-start] 1fr [content-start] 1fr [content-end] 1fr [main-end];
-	grid-template-rows: [main-start] 100px [content-start] 100px [content-end] 100px [main-end];
+	grid-template-columns: [my-app-style_module_css-main-start] 1fr [content-start] 1fr [content-end] 1fr [my-app-style_module_css-main-end];
+	grid-template-rows: [my-app-style_module_css-main-start] 100px [content-start] 100px [content-end] 100px [my-app-style_module_css-main-end];
 }
 
 .my-app-style_module_css-box1 {
-	grid-column-start: main-start;
-	grid-row-start: main-start;
-	grid-row-end: main-end;
+	grid-column-start: my-app-style_module_css-main-start;
+	grid-row-start: my-app-style_module_css-main-start;
+	grid-row-end: my-app-style_module_css-main-end;
 }
 
 .my-app-style_module_css-box2 {
 	grid-column-start: content-end;
-	grid-row-start: main-start;
+	grid-row-start: my-app-style_module_css-main-start;
 	grid-row-end: content-end;
 }
 
 .my-app-style_module_css-box3 {
 	grid-column-start: content-start;
-	grid-row-start: main-start;
+	grid-row-start: my-app-style_module_css-main-start;
 }
 
 .my-app-style_module_css-box4 {
 	grid-column-start: content-start;
-	grid-column-end: main-end;
+	grid-column-end: my-app-style_module_css-main-end;
 	grid-row-start: content-end;
 }
 
@@ -2558,8 +2571,8 @@ p:not(#my-app-style_module_css-main-paragraph) {
 
 .my-app-style_module_css-wrapper > div.my-app-style_module_css-overlay {
 	z-index: 10;
-	grid-column: main-start / main-end;
-	grid-row: hd-start / ft-end;
+	grid-column: my-app-style_module_css-main-start / my-app-style_module_css-main-end;
+	grid-row: my-app-style_module_css-hd-start / my-app-style_module_css-ft-end;
 	border: 4px solid rgb(92 148 13);
 	background-color: rgb(92 148 13 / 40%);
 	color: rgb(92 148 13);
@@ -2599,14 +2612,14 @@ p:not(#my-app-style_module_css-main-paragraph) {
 
 	color: red !important;
 
-	container: my-app-style_module_css-sticky-heading / inline-size !my-app-style_module_css-important;
-	container-name: my-app-style_module_css-tall !my-app-style_module_css-important;
+	container: my-app-style_module_css-sticky-heading / inline-size !important;
+	container-name: my-app-style_module_css-tall !important;
 
 	grid-column: col-start / col-start 5 !important;
 	grid-area: some-grid-area !important;
 
-	list-style-type: extend-thumbs !important;
-	list-style: extend-thumbs !important;
+	list-style-type: my-app-style_module_css-extend-thumbs !important;
+	list-style: my-app-style_module_css-extend-thumbs !important;
 
 	fallback: thumbs !important;
 	system: extends thumbs !important;

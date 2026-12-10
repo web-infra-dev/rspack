@@ -1,13 +1,7 @@
-use std::{
-  path::PathBuf,
-  sync::{Arc, LazyLock},
-};
+use std::sync::{Arc, LazyLock};
 
 use atomic_refcell::AtomicRefCell;
-use regex::Regex;
-use rspack_collections::{
-  Identifiable, Identifier, IdentifierIndexMap, IdentifierMap, IdentifierSet,
-};
+use rspack_collections::{Identifier, IdentifierIndexMap, IdentifierMap, IdentifierSet};
 use rspack_core::{
   ApplyContext, AssetInfo, AsyncModulesArtifact, BoxModule, BuildModuleGraphArtifact, ChunkUkey,
   Compilation, CompilationAdditionalChunkRuntimeRequirements,
@@ -15,33 +9,48 @@ use rspack_core::{
   CompilationAfterCodeGeneration, CompilationConcatenationScope, CompilationFinishModules,
   CompilationOptimizeChunkModules, CompilationOptimizeChunks, CompilationOptimizeDependencies,
   CompilationParams, CompilationProcessAssets, CompilationRuntimeRequirementInTree,
-  CompilerCompilation, ConcatenatedModuleInfo, ConcatenationScope, DependencyType,
-  ExportsInfoArtifact, ExternalModuleInfo, GetTargetResult, JavascriptParserUrl, Logger,
-  ModuleFactoryCreateData, ModuleGraph, ModuleIdentifier, ModuleInfo, ModuleType,
-  NormalModuleFactoryAfterFactorize, NormalModuleFactoryParser, ParserAndGenerator, ParserOptions,
-  Plugin, REQUIRE_SCOPE_GLOBALS, RuntimeCodeTemplate, RuntimeGlobals, RuntimeModule,
-  SideEffectsOptimizeArtifact, SideEffectsStateArtifact, get_target, is_esm_dep_like,
+  CompilerCompilation, ConcatenatedModuleInfo, ConcatenationScope, DependenciesBlock,
+  DependencyType, ExportsInfoArtifact, ExternalModule, ExternalModuleInfo, GetTargetResult,
+  JavascriptParserUrl, Logger, Module, ModuleFactoryCreateData, ModuleGraph, ModuleIdentifier,
+  ModuleInfo, ModuleType, NormalModuleFactoryAfterFactorize, NormalModuleFactoryParser,
+  ParserAndGenerator, ParserOptions, Plugin, REQUIRE_SCOPE_GLOBALS, RuntimeCodeTemplate,
+  RuntimeGlobals, RuntimeModule, SideEffectsOptimizeArtifact, SideEffectsStateArtifact, get_target,
+  is_esm_dep_like,
   rspack_sources::{ReplaceSource, Source},
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
 use rspack_intern::Atom;
+use rspack_paths::{Utf8PathBuf as PathBuf, Utf8PathExt};
 use rspack_plugin_javascript::{
   JavascriptModulesRenderChunkContent, JsPlugin, RenderSource,
-  dependency::ImportDependencyTemplate, parser_and_generator::JavaScriptParserAndGenerator,
+  dependency::{
+    CommonJsExportRequireDependencyTemplate, CommonJsFullRequireDependencyTemplate,
+    CommonJsRequireDependencyTemplate, ImportDependencyTemplate, RequireHeaderDependencyTemplate,
+  },
+  parser_and_generator::JavaScriptParserAndGenerator,
 };
 use rspack_plugin_rslib::{
   dyn_import_external::cutout_dyn_import_externals,
   worker_external::{ExternalWorkerDependencyTemplate, cutout_worker_externals},
 };
 use rspack_plugin_split_chunks::CacheGroup;
-use rspack_util::fx_hash::{FxHashMap, FxHashSet};
-use sugar_path::SugarPath;
+use rspack_util::{
+  fx_hash::{FxHashMap, FxHashSet},
+  placeholder::PlaceholderFinder,
+};
 use tokio::sync::RwLock;
 
 use crate::{
   chunk_link::ChunkLinkContext,
-  dependency::dyn_import::DynamicImportDependencyTemplate,
+  dependency::{
+    ExternalBindingBailout,
+    commonjs_external::{
+      DirectCommonJsDependencyTemplate, DirectCommonJsExternalDependencies,
+      DirectRequireHeaderDependencyTemplate, cutout_commonjs_externals,
+    },
+    dyn_import::DynamicImportDependencyTemplate,
+  },
   esm_lib_parser_plugin::EsmLibParserPlugin,
   optimize_chunks::{
     analyze_dyn_import_targets, assign_dyn_import_chunk_short_names, ensure_entry_exports,
@@ -73,16 +82,20 @@ pub struct EsmLibraryPlugin {
   pub(crate) strict_export_chunks: AtomicRefCell<FxHashSet<ChunkUkey>>,
   pub(crate) all_dyn_targets: AtomicRefCell<IdentifierSet>,
   pub(crate) namespace_targets: AtomicRefCell<IdentifierSet>,
+  pub(crate) direct_commonjs_external_dependencies: DirectCommonJsExternalDependencies,
   /// module_id → namespace export name in the chunk, for modules whose exports
   /// were renamed in a multi-module chunk. Written during link, read during code generation.
   pub(crate) dyn_import_ns_map: Arc<AtomicRefCell<IdentifierMap<Atom>>>,
 }
 
 impl EsmLibraryPlugin {
+  pub(crate) const DIAGNOSTIC_TITLE: &str = "EsmLibraryPlugin";
+
   pub fn new(preserve_modules: Option<PathBuf>, split_chunks: Option<Vec<CacheGroup>>) -> Self {
     Self::new_inner(
       preserve_modules,
       split_chunks,
+      Default::default(),
       Default::default(),
       Default::default(),
       Default::default(),
@@ -143,6 +156,27 @@ impl EsmLibraryPlugin {
       {
         logger.debug(format!(
           "module {module_identifier} is referenced by non esm dependency"
+        ));
+        should_scope_hoisting = false;
+      }
+
+      // Keep deferred imports in module factories so the normal ESM dependency
+      // templates can emit deferred namespace objects. The hoisted linker would
+      // otherwise turn these references into eager bindings or requires.
+      // The wrapped-module propagation below also preserves the factories of
+      // their dependencies, including transitively deferred modules.
+      if should_scope_hoisting
+        && module.get_dependency_ids().any(|id| {
+          let dep = module_graph.dependency_by_id(id);
+          dep.get_phase().is_defer()
+            && matches!(
+              dep.dependency_type(),
+              DependencyType::EsmImport | DependencyType::EsmExportImport
+            )
+        })
+      {
+        logger.debug(format!(
+          "module {module_identifier} contains a deferred esm dependency"
         ));
         should_scope_hoisting = false;
       }
@@ -269,6 +303,10 @@ async fn compilation(
   compilation: &mut Compilation,
   _params: &mut CompilationParams,
 ) -> Result<()> {
+  compilation.set_dependency_template(
+    ExternalBindingBailout::template_type(),
+    Arc::new(ExternalBindingBailout),
+  );
   let hooks = JsPlugin::get_compilation_hooks_mut(compilation.id());
   let mut hooks = hooks.write().await;
   hooks
@@ -280,6 +318,28 @@ async fn compilation(
     ImportDependencyTemplate::template_type(),
     Arc::new(DynamicImportDependencyTemplate {
       dyn_import_ns_map: self.dyn_import_ns_map.clone(),
+    }),
+  );
+  for template_type in [
+    CommonJsRequireDependencyTemplate::template_type(),
+    CommonJsExportRequireDependencyTemplate::template_type(),
+    CommonJsFullRequireDependencyTemplate::template_type(),
+  ] {
+    let template = compilation.get_dependency_template(template_type.clone());
+    compilation.set_dependency_template(
+      template_type,
+      Arc::new(DirectCommonJsDependencyTemplate {
+        direct_dependencies: self.direct_commonjs_external_dependencies.clone(),
+        template,
+      }),
+    );
+  }
+  let require_header_template =
+    compilation.get_dependency_template(RequireHeaderDependencyTemplate::template_type());
+  compilation.set_dependency_template(
+    RequireHeaderDependencyTemplate::template_type(),
+    Arc::new(DirectRequireHeaderDependencyTemplate {
+      template: require_header_template,
     }),
   );
   let worker_template = compilation.get_dependency_template(
@@ -496,8 +556,8 @@ async fn additional_tree_runtime_requirements(
   Ok(())
 }
 
-static RSPACK_ESM_CHUNK_PLACEHOLDER_RE: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r##"__RSPACK_ESM_CHUNK_[^'"\\]+"##).expect("should have regex"));
+static RSPACK_ESM_CHUNK_PLACEHOLDER: LazyLock<PlaceholderFinder> =
+  LazyLock::new(|| PlaceholderFinder::new("__RSPACK_ESM_CHUNK_"));
 
 #[plugin_hook(CompilationProcessAssets for EsmLibraryPlugin, stage = Compilation::PROCESS_ASSETS_STAGE_AFTER_OPTIMIZE_HASH)]
 async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
@@ -524,7 +584,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
       }
 
       let mut replace_source = ReplaceSource::new(source.clone());
-      let output_path = compilation.options.output.path.as_std_path();
+      let output_path = &compilation.options.output.path;
       let mut self_path = output_path.join(asset_name);
 
       // only use the path, pop filename
@@ -532,13 +592,15 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 
       let chunk_ids_to_ukey = self.chunk_ids_to_ukey.borrow();
 
-      for captures in RSPACK_ESM_CHUNK_PLACEHOLDER_RE.find_iter(&content) {
-        let chunk_id = captures
-          .as_str()
-          .strip_prefix("__RSPACK_ESM_CHUNK_")
-          .expect("should have correct prefix");
-        let start = captures.range().start as u32;
-        let end = captures.range().end as u32;
+      for (range, chunk_id) in RSPACK_ESM_CHUNK_PLACEHOLDER.find_all(&content, |rest| {
+        let len = rest
+          .bytes()
+          .take_while(|b| !matches!(b, b'\'' | b'"' | b'\\'))
+          .count();
+        (len > 0).then(|| (len, &rest[..len]))
+      }) {
+        let start = range.start as u32;
+        let end = range.end as u32;
         let Some(chunk) = chunk_ids_to_ukey.get(chunk_id).map(|chunk_ukey| {
           compilation
             .build_chunk_graph_artifact
@@ -579,9 +641,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
         }
         let chunk_path = output_path.join(js_files.first().expect("have at least one file"));
         let relative = chunk_path.relative(self_path.as_path());
-        let relative = relative
-          .to_slash()
-          .expect("should have correct to_str for chunk path");
+        let relative = relative.to_slash();
 
         // change relative path to unix style
         let import_str = if relative.starts_with("./") || relative.starts_with("../") {
@@ -624,14 +684,17 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
 
   let extracted_tla_shared = extract_tla_shared_modules(compilation)?;
   if extracted_tla_shared {
-    compilation.push_diagnostic(rspack_error::Diagnostic::warn(
-      "EsmLibraryPlugin".into(),
-      "Top-level await with shared modules caused a circular dependency between async and \
+    compilation.push_diagnostic(
+      rspack_error::Diagnostic::warn(
+        EsmLibraryPlugin::DIAGNOSTIC_TITLE.into(),
+        "Top-level await with shared modules caused a circular dependency between async and \
        parent chunks. The shared modules have been extracted into separate chunks to break \
        the cycle. After bundling, the execution order of top-level await may differ from the \
        original source, which could lead to incorrect runtime behavior."
-        .into(),
-    ));
+          .into(),
+      )
+      .with_title(EsmLibraryPlugin::DIAGNOSTIC_TITLE),
+    );
   }
 
   ensure_entry_exports(compilation)?;
@@ -683,7 +746,7 @@ async fn after_factorize(
   module: &mut BoxModule,
 ) -> Result<()> {
   // Check if this is an external module using the existing downcast helper
-  if let Some(external_module) = module.as_external_module_mut()
+  if let Some(external_module) = module.downcast_mut::<ExternalModule>()
     && external_module.resolve_external_type() == "module"
     && (external_module.get_external_type() != "modern-module"
       || data
@@ -714,7 +777,7 @@ async fn optimize_chunk_modules(&self, compilation: &mut Compilation) -> Result<
   let modules_map = self.concatenated_modules_map.read().await;
 
   for (id, module) in mg.modules() {
-    if module.as_external_module().is_some() {
+    if module.is::<ExternalModule>() {
       let id_str = id.as_str();
       if modules_map[id].is_external()
         && let Some(pipe_pos) = id_str.rfind('|')
@@ -796,7 +859,8 @@ async fn optimize_chunk_modules(&self, compilation: &mut Compilation) -> Result<
   Ok(None)
 }
 
-#[plugin_hook(CompilationOptimizeDependencies for EsmLibraryPlugin)]
+// Cut out placement edges only after dependency optimizers have settled.
+#[plugin_hook(CompilationOptimizeDependencies for EsmLibraryPlugin, stage = i32::MAX)]
 async fn optimize_dependencies(
   &self,
   compilation: &Compilation,
@@ -805,6 +869,8 @@ async fn optimize_dependencies(
   exports_info_artifact: &mut ExportsInfoArtifact,
   _diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<Option<bool>> {
+  let direct_dependencies = cutout_commonjs_externals(build_module_graph_artifact);
+  *self.direct_commonjs_external_dependencies.borrow_mut() = direct_dependencies;
   cutout_dyn_import_externals(
     false,
     compilation.options.output.module,

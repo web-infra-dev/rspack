@@ -5,7 +5,7 @@
  * Author Donny/강동윤
  * Copyright (c)
  */
-use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Arc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use anyhow::{Context, bail};
 use indoc::formatdoc;
@@ -316,7 +316,7 @@ impl<'a> JavaScriptTransformer<'a> {
   }
 
   fn transform<P>(
-    self,
+    mut self,
     inspect_parsed_ast: impl FnOnce(&Program, Mark),
     before_pass: impl FnOnce(&Program) -> P + 'a,
     module_source_map_kind: Option<SourceMapKind>,
@@ -324,7 +324,8 @@ impl<'a> JavaScriptTransformer<'a> {
   where
     P: Pass + 'a,
   {
-    let mut built_input = self.parse_built_input(before_pass)?;
+    let source_file_name = self.options.source_file_name.take();
+    let mut built_input = self.parse_built_input(source_file_name, before_pass)?;
 
     let target = built_input.target;
     let source_map_kind: SourceMapKind = match self.options.config.source_maps {
@@ -352,6 +353,7 @@ impl<'a> JavaScriptTransformer<'a> {
       target,
       source_map_config,
       input_source_map,
+      single_source_file: None,
       minify,
       comments: Some(&self.comments as &dyn Comments),
       preamble: &built_input.output.preamble,
@@ -408,6 +410,7 @@ impl<'a> JavaScriptTransformer<'a> {
 
   fn parse_built_input<P>(
     &'a self,
+    source_file_name: Option<String>,
     before_pass: impl FnOnce(&Program) -> P + 'a,
   ) -> Result<BuiltInput<impl Pass + 'a>>
   where
@@ -432,7 +435,7 @@ impl<'a> JavaScriptTransformer<'a> {
           },
           self.options.output_path.as_deref(),
           self.options.source_root.clone(),
-          self.options.source_file_name.clone(),
+          source_file_name,
           self.config.source_map_ignore_list.clone(),
           handler,
           Some(self.config.clone()),
@@ -529,11 +532,11 @@ impl<'a> JavaScriptTransformer<'a> {
   pub fn input_source_map(
     &self,
     input_src_map: &InputSourceMap,
-  ) -> Result<Option<RspackSourceMap<'static>>, anyhow::Error> {
+  ) -> Result<Option<RspackSourceMap>, anyhow::Error> {
     let fm = &self.fm;
     let name = &self.fm.name;
     let read_inline_sourcemap =
-      |data_url: Option<&str>| -> Result<Option<RspackSourceMap<'static>>, anyhow::Error> {
+      |data_url: Option<&str>| -> Result<Option<RspackSourceMap>, anyhow::Error> {
         match data_url {
           Some(data_url) => {
             let url = Url::parse(data_url)
@@ -563,9 +566,12 @@ impl<'a> JavaScriptTransformer<'a> {
       };
 
     let read_file_sourcemap =
-      |data_url: Option<&str>| -> Result<Option<RspackSourceMap<'static>>, anyhow::Error> {
+      |data_url: Option<&str>| -> Result<Option<RspackSourceMap>, anyhow::Error> {
         match name.as_ref() {
           FileName::Real(filename) => {
+            use rspack_paths::{AssertUtf8, Utf8PathBuf as PathBuf};
+
+            let filename = filename.as_path().assert_utf8();
             let dir = match filename.parent() {
               Some(v) => v,
               None => {
@@ -584,13 +590,13 @@ impl<'a> JavaScriptTransformer<'a> {
                   // code.
                   // Map files are for internal troubleshooting
                   // convenience.
-                  map_path = PathBuf::from(format!("{}.map", filename.display()));
+                  map_path = PathBuf::from(format!("{filename}.map"));
                   if !map_path.exists() {
                     bail!(
                       "failed to find input source map file {:?} in \
                                                   {:?} file",
-                      map_path.display(),
-                      filename.display()
+                      map_path.as_str(),
+                      filename.as_str()
                     )
                   }
                 }
@@ -599,7 +605,7 @@ impl<'a> JavaScriptTransformer<'a> {
               }
               None => {
                 // Old behavior.
-                let map_path = PathBuf::from(format!("{}.map", filename.display()));
+                let map_path = PathBuf::from(format!("{filename}.map"));
                 if map_path.exists() {
                   Some(map_path)
                 } else {
@@ -610,8 +616,7 @@ impl<'a> JavaScriptTransformer<'a> {
 
             match map_path {
               Some(map_path) => {
-                let path = map_path.display().to_string();
-                let content = std::fs::read(&path);
+                let content = std::fs::read(&map_path);
 
                 // Old behavior.
                 let content = content?;
@@ -620,7 +625,7 @@ impl<'a> JavaScriptTransformer<'a> {
                   || {
                     format!(
                       "failed to read input source map
-                                  from file at {path}"
+                                  from file at {map_path}"
                     )
                   },
                 )?))
@@ -632,7 +637,7 @@ impl<'a> JavaScriptTransformer<'a> {
         }
       };
 
-    let read_sourcemap = || -> Option<RspackSourceMap<'static>> {
+    let read_sourcemap = || -> Option<RspackSourceMap> {
       let s = "sourceMappingURL=";
       let idx = fm.src.rfind(s);
 

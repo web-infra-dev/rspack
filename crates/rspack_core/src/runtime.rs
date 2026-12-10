@@ -2,24 +2,27 @@ use std::{cmp::Ordering, collections::hash_map, fmt::Debug, ops::Deref};
 
 use rspack_cacheable::{
   cacheable,
-  with::{AsRefStr, AsVec},
+  with::{AsPreset, AsRefStr, AsVec},
 };
 use rspack_hash::RspackHasher;
 #[cfg(allocative)]
-use rspack_util::allocative;
+use rspack_util::rspack_allocative;
 use rustc_hash::FxHashMap;
+use smol_str::{SmolStr, SmolStrBuilder};
 use ustr::{Ustr, UstrSet};
 
 use crate::{EntryOptions, EntryRuntime};
 
 #[cacheable]
 #[derive(Debug, Default, Clone, rspack_hash::RspackHash)]
-#[cfg_attr(allocative, derive(allocative::Allocative))]
+#[cfg_attr(allocative, derive(rspack_allocative::Allocative))]
 pub struct RuntimeSpec {
   #[cacheable(with=AsVec<AsRefStr>)]
   #[rspack_hash(skip)]
   inner: UstrSet,
-  key: String,
+  #[cacheable(with=AsPreset)]
+  #[cfg_attr(allocative, allocative(skip))]
+  key: RuntimeKey,
 }
 
 impl std::fmt::Display for RuntimeSpec {
@@ -80,10 +83,14 @@ impl IntoIterator for RuntimeSpec {
 }
 
 impl RuntimeSpec {
-  pub fn new(inner: UstrSet) -> Self {
+  pub fn new(mut inner: UstrSet) -> Self {
+    // A set collected from an iterator reserves room for every item, duplicates
+    // included, and each clone copies that room. Runtime specs are cloned into
+    // per-module tables, so trim the set once here.
+    inner.shrink_to_fit();
     let mut this = Self {
       inner,
-      key: String::new(),
+      key: RuntimeKey::default(),
     };
     this.update_key();
     this
@@ -130,11 +137,10 @@ impl RuntimeSpec {
   fn update_key(&mut self) {
     match self.inner.len() {
       0 => {
-        self.key.clear();
+        self.key = RuntimeKey::default();
       }
       1 => {
-        self.key.clear();
-        self.key.push_str(
+        self.key = SmolStr::new(
           self
             .inner
             .iter()
@@ -147,18 +153,16 @@ impl RuntimeSpec {
         let mut ordered = self.inner.iter().map(|s| s.as_str()).collect::<Vec<_>>();
         ordered.sort_unstable();
 
-        let capacity = ordered.iter().map(|s| s.len()).sum::<usize>() + ordered.len() - 1;
-        self.key.clear();
-        self.key.reserve(capacity);
-
+        let mut key = SmolStrBuilder::new();
         let mut iter = ordered.into_iter();
         if let Some(first) = iter.next() {
-          self.key.push_str(first);
+          key.push_str(first);
         }
         for runtime in iter {
-          self.key.push('_');
-          self.key.push_str(runtime);
+          key.push('_');
+          key.push_str(runtime);
         }
+        self.key = key.finish();
       }
     }
   }
@@ -168,7 +172,7 @@ impl RuntimeSpec {
   }
 }
 
-pub type RuntimeKey = String;
+pub type RuntimeKey = SmolStr;
 
 pub type RuntimeKeyMap<T> = FxHashMap<RuntimeKey, T>;
 
@@ -186,7 +190,6 @@ pub fn is_runtime_equal(a: &RuntimeSpec, b: &RuntimeSpec) -> bool {
 
 #[cacheable]
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(allocative, derive(allocative::Allocative))]
 pub enum RuntimeCondition {
   Boolean(bool),
   Spec(RuntimeSpec),
@@ -274,7 +277,7 @@ pub fn merge_runtime_condition_non_false(
     }
     (RuntimeCondition::Spec(a), RuntimeCondition::Spec(b)) => merge_runtime(a, b),
   };
-  if runtime.map(|spec| spec.len()).unwrap_or_default() == merged.len() {
+  if runtime.map_or_default(|spec| spec.len()) == merged.len() {
     return RuntimeCondition::Boolean(true);
   }
   RuntimeCondition::Spec(merged)
@@ -293,7 +296,7 @@ pub fn merge_runtime_condition(
     }
     (RuntimeCondition::Spec(a), RuntimeCondition::Spec(b)) => merge_runtime(a, b),
   };
-  if runtime.map(|spec| spec.len()).unwrap_or_default() == merged.len() {
+  if runtime.map_or_default(|spec| spec.len()) == merged.len() {
     return RuntimeCondition::Boolean(true);
   }
   RuntimeCondition::Spec(merged)

@@ -1,46 +1,55 @@
 import fs from 'node:fs';
-import querystring from 'node:querystring';
 import { promisify } from 'node:util';
-import { type MessagePort, receiveMessageOnPort } from 'node:worker_threads';
+import {
+  MessageChannel,
+  type MessagePort,
+  receiveMessageOnPort,
+} from 'node:worker_threads';
 
-import { JsLoaderState, type NormalModule } from '@rspack/binding';
+import { JsLoaderState } from '@rspack/binding';
+import type { Logger } from '../logging/Logger';
+import type { NormalModule } from '../NormalModule';
 import type { LoaderContext } from '../config';
 import type { ResolveCallback } from '../config/adapterRuleUse';
 import type { ResolveRequest } from '../Resolver';
 import * as swc from '../swc';
-import { serializeObject, toObject } from '../util';
 import { cleverMerge } from '../util/cleverMerge';
 import { createHash } from '../util/createHash';
 import { absolutify, contextify } from '../util/identifier';
-import { memoize } from '../util/memoize';
-import type { WorkerCacheResult } from './cache';
+import {
+  createCodeFilterTextCache,
+  invalidateCodeFilterTextCache,
+  matchesCodeFilter,
+} from './codeFilter';
 import loadLoader from './loadLoader';
 import {
   deserializeError,
   isWorkerResponseErrorMessage,
   isWorkerResponseMessage,
-  RequestSyncType,
   RequestType,
   serializeError,
+  type WorkerArgs,
   type WorkerError,
   type WorkerMessage,
+  type WorkerNotificationMessage,
+  type WorkerNotificationRequestType,
   type WorkerRequestMessage,
   type WorkerRequestSyncMessage,
   type WorkerResponseErrorMessage,
   type WorkerResponseMessage,
 } from './service';
-import { convertArgs, runSyncOrAsync } from './utils';
-
-const BUILTIN_LOADER_PREFIX = 'builtin:';
+import { convertArgs, getLoaderOptions, runSyncOrAsync } from './utils';
 
 interface WorkerOptions {
-  loaderContext: LoaderContext;
+  loaderContext: LoaderContext & {
+    loaderChainStart: number;
+    loaderChainEnd: number;
+  };
   loaderState: JsLoaderState;
   args: any[];
 
   workerData?: {
     workerPort: MessagePort;
-    workerSyncPort: MessagePort;
   };
 }
 
@@ -49,80 +58,40 @@ const loadLoaderAsync: (
   loaderContext: any,
 ) => Promise<void> = promisify(loadLoader);
 
-function dirname(path: string) {
-  if (path === '/') return '/';
-  const i = path.lastIndexOf('/');
-  const j = path.lastIndexOf('\\');
-  const i2 = path.indexOf('/');
-  const j2 = path.indexOf('\\');
-  const idx = i > j ? i : j;
-  const idx2 = i > j ? i2 : j2;
-  if (idx < 0) return path;
-  if (idx === idx2) return path.slice(0, idx + 1);
-  return path.slice(0, idx);
-}
-
 async function loaderImpl(
   { args, loaderContext, loaderState }: WorkerOptions,
-  sendRequest: SendRequestFunction,
-  waitForPendingRequest: WaitForPendingRequestFunction,
+  client: WorkerRpcClient,
 ) {
-  //
-  const resourcePath = loaderContext.resourcePath;
-  const contextDirectory = resourcePath ? dirname(resourcePath) : null;
-
-  const pendingDependencyRequest: SendRequestResult[] = [];
-
   // @ts-expect-error `loaderContext.parallel` only works with loaders in worker
   loaderContext.parallel = true;
   loaderContext.dependency = loaderContext.addDependency =
     function addDependency(file) {
-      pendingDependencyRequest.push(
-        sendRequest(RequestType.AddDependency, file),
-      );
+      client.notify(RequestType.AddDependency, file);
     };
   loaderContext.addContextDependency = function addContextDependency(context) {
-    pendingDependencyRequest.push(
-      sendRequest(RequestType.AddContextDependency, context),
-    );
+    client.notify(RequestType.AddContextDependency, context);
   };
   loaderContext.addMissingDependency = function addMissingDependency(missing) {
-    pendingDependencyRequest.push(
-      sendRequest(RequestType.AddMissingDependency, missing),
-    );
+    client.notify(RequestType.AddMissingDependency, missing);
   };
   loaderContext.addBuildDependency = function addBuildDependency(file) {
-    pendingDependencyRequest.push(
-      sendRequest(RequestType.AddBuildDependency, file),
-    );
+    client.notify(RequestType.AddBuildDependency, file);
   };
   loaderContext.getDependencies = function getDependencies() {
-    waitForPendingRequest(pendingDependencyRequest);
-    return sendRequest(RequestType.GetDependencies).wait();
+    return client.sendSync(RequestType.GetDependencies);
   };
   loaderContext.getContextDependencies = function getContextDependencies() {
-    waitForPendingRequest(pendingDependencyRequest);
-    return sendRequest(RequestType.GetContextDependencies).wait();
+    return client.sendSync(RequestType.GetContextDependencies);
   };
   loaderContext.getMissingDependencies = function getMissingDependencies() {
-    waitForPendingRequest(pendingDependencyRequest);
-    return sendRequest(RequestType.GetMissingDependencies).wait();
+    return client.sendSync(RequestType.GetMissingDependencies);
   };
   loaderContext.clearDependencies = function clearDependencies() {
-    pendingDependencyRequest.push(sendRequest(RequestType.ClearDependencies));
+    client.notify(RequestType.ClearDependencies);
   };
 
-  const beginDependencyChanges = () =>
-    sendRequest(RequestType.BeginDependencyChanges);
-  const mergeDependencyChanges = async () => {
-    if (pendingDependencyRequest.length > 0) {
-      waitForPendingRequest(pendingDependencyRequest);
-      pendingDependencyRequest.length = 0;
-    }
-    await sendRequest(RequestType.MergeDependencyChanges);
-  };
   loaderContext.resolve = function resolve(context, request, callback) {
-    sendRequest(RequestType.Resolve, context, request).then(
+    client.send(RequestType.Resolve, context, request).then(
       ([result, resolveRequest]) => {
         callback(null, result, resolveRequest);
       },
@@ -148,22 +117,24 @@ async function loaderImpl(
     ) {
       if (!callback) {
         return new Promise<string | false | undefined>((resolve, reject) => {
-          sendRequest<[string | false | undefined, ResolveRequest | undefined]>(
-            RequestType.GetResolve,
-            options,
-            context,
-            request,
-          ).then(
-            ([result]) => {
-              resolve(result);
-            },
-            (err) => {
-              reject(err);
-            },
-          );
+          client
+            .send<[string | false | undefined, ResolveRequest | undefined]>(
+              RequestType.GetResolve,
+              options,
+              context,
+              request,
+            )
+            .then(
+              ([result]) => {
+                resolve(result);
+              },
+              (err) => {
+                reject(err);
+              },
+            );
         });
       }
-      sendRequest(RequestType.GetResolve, options, context, request).then(
+      client.send(RequestType.GetResolve, options, context, request).then(
         ([result, resolveRequest]) => {
           callback(null, result, resolveRequest);
         },
@@ -175,75 +146,86 @@ async function loaderImpl(
 
     return resolveWithOptions;
   };
+  let nextLoggerId = 0;
   loaderContext.getLogger = function getLogger(name) {
+    let loggerId: number | undefined;
+    const sendLog = (method: keyof Logger, args: unknown[]) => {
+      client.notify(
+        RequestType.GetLogger,
+        (loggerId ??= nextLoggerId++),
+        name,
+        method,
+        args,
+      );
+    };
     return {
       error(...args) {
-        sendRequest(RequestType.GetLogger, 'error', name, args);
+        sendLog('error', args);
       },
       warn(...args) {
-        sendRequest(RequestType.GetLogger, 'warn', name, args);
+        sendLog('warn', args);
       },
       info(...args) {
-        sendRequest(RequestType.GetLogger, 'info', name, args);
+        sendLog('info', args);
       },
       log(...args) {
-        sendRequest(RequestType.GetLogger, 'log', name, args);
+        sendLog('log', args);
       },
       debug(...args) {
-        sendRequest(RequestType.GetLogger, 'debug', name, args);
+        sendLog('debug', args);
       },
       assert(assertion, ...args) {
         if (!assertion) {
-          sendRequest(RequestType.GetLogger, 'error', name, args);
+          sendLog('error', args);
         }
       },
       trace() {
-        sendRequest(RequestType.GetLogger, 'trace', name, ['Trace']);
+        sendLog('trace', ['Trace']);
       },
       clear() {
-        sendRequest(RequestType.GetLogger, 'clear', name, []);
+        sendLog('clear', []);
       },
       status(...args) {
-        sendRequest(RequestType.GetLogger, 'status', name, args);
+        sendLog('status', args);
       },
       group(...args) {
-        sendRequest(RequestType.GetLogger, 'group', name, args);
+        sendLog('group', args);
       },
       groupCollapsed(...args) {
-        sendRequest(RequestType.GetLogger, 'groupCollapsed', name, args);
+        sendLog('groupCollapsed', args);
       },
       groupEnd(...args) {
-        sendRequest(RequestType.GetLogger, 'groupEnd', name, args);
+        sendLog('groupEnd', args);
       },
       profile(label) {
-        sendRequest(RequestType.GetLogger, 'profile', name, [label]);
+        sendLog('profile', [label]);
       },
       profileEnd(label) {
-        sendRequest(RequestType.GetLogger, 'profileEnd', name, [label]);
+        sendLog('profileEnd', [label]);
       },
       time(label) {
-        sendRequest(RequestType.GetLogger, 'time', name, [label]);
+        sendLog('time', [label]);
       },
       timeEnd(label) {
-        sendRequest(RequestType.GetLogger, 'timeEnd', name, [label]);
+        sendLog('timeEnd', [label]);
       },
       timeLog(label, ...args) {
-        sendRequest(RequestType.GetLogger, 'timeLog', name, [label, ...args]);
+        sendLog('timeLog', [label, ...args]);
       },
       timeAggregate(label) {
-        sendRequest(RequestType.GetLogger, 'timeAggregate', name, [label]);
+        sendLog('timeAggregate', [label]);
       },
       timeAggregateEnd(label) {
-        sendRequest(RequestType.GetLogger, 'timeAggregateEnd', name, [label]);
+        sendLog('timeAggregateEnd', [label]);
       },
     };
   } as LoaderContext['getLogger'];
 
   loaderContext.emitError = function emitError(err) {
-    sendRequest(RequestType.EmitError, serializeError(err));
+    client.notify(RequestType.EmitError, serializeError(err));
   };
   loaderContext.emitWarning = function emitWarning(warning) {
-    sendRequest(RequestType.EmitWarning, serializeError(warning));
+    client.notify(RequestType.EmitWarning, serializeError(warning));
   };
   loaderContext.emitFile = function emitFile(
     name,
@@ -251,33 +233,25 @@ async function loaderImpl(
     sourceMap,
     assetInfo,
   ) {
-    sendRequest(RequestType.EmitFile, name, content, sourceMap, assetInfo);
+    client.send(RequestType.EmitFile, name, content, sourceMap, assetInfo);
   };
   loaderContext.experiments = {
     emitDiagnostic(diagnostic) {
-      sendRequest(RequestType.EmitDiagnostic, diagnostic);
+      client.send(RequestType.EmitDiagnostic, diagnostic);
     },
   };
 
-  const getAbsolutify = memoize(() => absolutify.bindCache({}));
-  const getAbsolutifyInContext = memoize(() =>
-    absolutify.bindContextCache(contextDirectory!, {}),
-  );
-  const getContextify = memoize(() => contextify.bindCache({}));
-  const getContextifyInContext = memoize(() =>
-    contextify.bindContextCache(contextDirectory!, {}),
-  );
+  let absolutifyRequest: ReturnType<typeof absolutify.bindCache> | undefined;
+  let contextifyRequest: ReturnType<typeof contextify.bindCache> | undefined;
 
   loaderContext.utils = {
     absolutify: (context, request) => {
-      return context === contextDirectory
-        ? getAbsolutifyInContext()(request)
-        : getAbsolutify()(context, request);
+      absolutifyRequest ??= absolutify.bindCache(undefined);
+      return absolutifyRequest(context, request);
     },
     contextify: (context, request) => {
-      return context === contextDirectory
-        ? getContextifyInContext()(request)
-        : getContextify()(context, request);
+      contextifyRequest ??= contextify.bindCache(undefined);
+      return contextifyRequest(context, request);
     },
     createHash: (type) => {
       return createHash(
@@ -289,6 +263,8 @@ async function loaderImpl(
   loaderContext._compiler = {
     ...loaderContext._compiler,
     rspack: {
+      version: WEBPACK_VERSION,
+      rspackVersion: RSPACK_VERSION,
       // @ts-expect-error: some properties are missing.
       experiments: {
         swc,
@@ -296,6 +272,8 @@ async function loaderImpl(
     },
     // @ts-expect-error: some properties are missing.
     webpack: {
+      version: WEBPACK_VERSION,
+      rspackVersion: RSPACK_VERSION,
       util: {
         createHash,
         cleverMerge,
@@ -314,7 +292,7 @@ async function loaderImpl(
       }
       const template =
         typeof filename === 'function' ? filename(data) : filename;
-      return sendRequest(RequestType.CompilationGetPath, template, data).wait();
+      return client.sendSync(RequestType.CompilationGetPath, template, data);
     },
     getPathWithInfo(filename, data = {}) {
       if (!data.hash) {
@@ -326,40 +304,41 @@ async function loaderImpl(
       const info = {};
       const template =
         typeof filename === 'function' ? filename(data, info) : filename;
-      const result = sendRequest(
+      const result = client.sendSync(
         RequestType.CompilationGetPathWithInfo,
         template,
         data,
         info,
-      ).wait();
+      );
       Object.assign(info, result.info);
       return { path: result.path, info };
     },
     getAssetPath(filename, data = {}) {
       const template =
         typeof filename === 'function' ? filename(data) : filename;
-      return sendRequest(
+      return client.sendSync(
         RequestType.CompilationGetAssetPath,
         template,
         data,
-      ).wait();
+      );
     },
     getAssetPathWithInfo(filename, data = {}) {
       const info = {};
       const template =
         typeof filename === 'function' ? filename(data, info) : filename;
-      const result = sendRequest(
+      const result = client.sendSync(
         RequestType.CompilationGetAssetPathWithInfo,
         template,
         data,
         info,
-      ).wait();
+      );
       Object.assign(info, result.info);
       return { path: result.path, info };
     },
   } as LoaderContext['_compilation'];
 
   const _module = loaderContext._module as any;
+  const buildInfo: Record<string, unknown> = { ...(_module.buildInfo ?? {}) };
   loaderContext._module = {
     type: _module.type,
     identifier() {
@@ -369,7 +348,8 @@ async function loaderImpl(
     request: _module.request,
     userRequest: _module.userRequest,
     rawRequest: _module.rawRequest,
-  } as NormalModule;
+    buildInfo,
+  } as unknown as NormalModule;
 
   // @ts-expect-error
   loaderContext.importModule = function importModule(
@@ -379,7 +359,7 @@ async function loaderImpl(
   ) {
     if (!callback) {
       return new Promise((resolve, reject) => {
-        sendRequest(RequestType.ImportModule, request, options).then(
+        client.send(RequestType.ImportModule, request, options).then(
           (result) => {
             resolve(result);
           },
@@ -389,7 +369,7 @@ async function loaderImpl(
         );
       });
     }
-    sendRequest(RequestType.ImportModule, request, options).then(
+    client.send(RequestType.ImportModule, request, options).then(
       (result) => {
         callback(null, result);
       },
@@ -447,46 +427,25 @@ async function loaderImpl(
       const entry = loaderContext.loaders[loaderContext.loaderIndex];
       return entry.options && typeof entry.options === 'object'
         ? entry.options
-        : entry.query;
+        : entry.ident && entry.options === undefined
+          ? ''
+          : entry.query;
     },
   });
 
-  loaderContext.getOptions = function getOptions() {
-    const loader = getCurrentLoader(loaderContext);
-    let options = loader?.options;
-
-    if (typeof options === 'string') {
-      if (options.startsWith('{') && options.endsWith('}')) {
-        try {
-          options = JSON.parse(options);
-        } catch (e: any) {
-          throw new Error(
-            `JSON parsing failed for loader's string options: ${e.message}`,
-          );
-        }
-      } else {
-        options = querystring.parse(options);
-      }
-    }
-
-    if (options === null || options === undefined) {
-      options = {};
-    }
-
-    return options;
-  };
+  loaderContext.getOptions = () => getLoaderOptions(loaderContext);
 
   loaderContext.cacheable = function cacheable(flag?: boolean) {
     if (flag === false) {
-      sendRequest(RequestType.SetCacheable, false);
+      client.send(RequestType.SetCacheable, false);
     }
   };
 
   Object.defineProperty(loaderContext, 'data', {
     enumerable: true,
-    get: () => loaderContext.loaders[loaderContext.loaderIndex].loaderItem.data,
+    get: () => loaderContext.loaders[loaderContext.loaderIndex].data,
     set: (value) => {
-      loaderContext.loaders[loaderContext.loaderIndex].loaderItem.data = value;
+      loaderContext.loaders[loaderContext.loaderIndex].data = value;
     },
   });
 
@@ -494,18 +453,16 @@ async function loaderImpl(
     if (!currentLoaderObject?.parallel) {
       return true;
     }
-    if (currentLoaderObject?.request.startsWith(BUILTIN_LOADER_PREFIX)) {
-      return true;
-    }
     return false;
   };
 
   // Execute loader list until the current loader object is to yield to the main
-  // thread.  This happens if the loader is marked as non-parallel or if it is a
-  // builtin loader which belongs to the rust side.
+  // thread. This happens when the loader is marked as non-parallel. The
+  // factory-prepared execution chain guarantees that this range contains only
+  // JavaScript loaders.
   switch (loaderState) {
     case JsLoaderState.Pitching: {
-      while (loaderContext.loaderIndex < loaderContext.loaders.length) {
+      while (loaderContext.loaderIndex < loaderContext.loaderChainEnd) {
         const currentLoaderObject =
           loaderContext.loaders[loaderContext.loaderIndex];
         if (shouldYieldToMainThread(currentLoaderObject)) break;
@@ -523,7 +480,7 @@ async function loaderImpl(
           (await runSyncOrAsync(fn, loaderContext, [
             loaderContext.remainingRequest,
             loaderContext.previousRequest,
-            currentLoaderObject.loaderItem.data,
+            currentLoaderObject.data,
           ])) || [];
 
         const hasArg = args.some((value) => value !== undefined);
@@ -534,200 +491,191 @@ async function loaderImpl(
       break;
     }
     case JsLoaderState.Normal: {
-      while (loaderContext.loaderIndex >= 0) {
+      const codeFilterTextCache = createCodeFilterTextCache();
+      while (loaderContext.loaderIndex >= loaderContext.loaderChainStart) {
         const currentLoaderObject =
           loaderContext.loaders[loaderContext.loaderIndex];
-        let cacheResult: WorkerCacheResult | undefined;
 
-        if (shouldYieldToMainThread(currentLoaderObject)) break;
         if (currentLoaderObject.normalExecuted) {
           loaderContext.loaderIndex--;
           continue;
         }
-
-        const trackDependencies = currentLoaderObject.loaderItem.cache;
-        if (trackDependencies) {
-          await beginDependencyChanges();
+        const codeFilter = currentLoaderObject.codeFilter;
+        if (codeFilter && !currentLoaderObject.filterMatched) {
+          const matched = matchesCodeFilter(
+            codeFilter,
+            args[0],
+            codeFilterTextCache,
+          );
+          if (matched === false) {
+            currentLoaderObject.normalExecuted = true;
+            loaderContext.loaderIndex--;
+            continue;
+          }
+          if (matched) currentLoaderObject.filterMatched = true;
         }
-        try {
-          if (currentLoaderObject.loaderItem.cache) {
-            waitForPendingRequest(pendingDependencyRequest);
-            const result: WorkerCacheResult = await sendRequest(
-              RequestType.LoaderCacheGet,
-              loaderContext.loaderIndex,
-              args[0],
-              args[2],
-            );
-            cacheResult = result;
-            if (result.type === 'hit') {
-              const { entry } = result;
-              currentLoaderObject.normalExecuted = true;
-              args = [
-                typeof entry.content === 'string'
-                  ? entry.content
-                  : entry.content && Buffer.from(entry.content),
-                entry.sourceMap
-                  ? toObject(Buffer.from(entry.sourceMap))
-                  : undefined,
-                undefined,
-              ];
-              continue;
-            }
-          }
 
-          await loadLoaderAsync(currentLoaderObject, loaderContext._compiler);
-          const fn = currentLoaderObject.normal;
-          currentLoaderObject.normalExecuted = true;
-          if (!fn) continue;
-          convertArgs(args, !!currentLoaderObject.raw);
-          args = (await runSyncOrAsync(fn, loaderContext, args)) || [];
-          if (cacheResult?.type === 'miss') {
-            waitForPendingRequest(pendingDependencyRequest);
-            await sendRequest(
-              RequestType.LoaderCacheStore,
-              loaderContext.loaderIndex,
-              args[0],
-              serializeObject(args[1]),
-              args[2],
-            );
-          }
-        } finally {
-          if (trackDependencies) {
-            await mergeDependencyChanges();
-          }
-        }
+        if (shouldYieldToMainThread(currentLoaderObject)) break;
+
+        await loadLoaderAsync(currentLoaderObject, loaderContext._compiler);
+        const fn = currentLoaderObject.normal;
+        currentLoaderObject.normalExecuted = true;
+        if (!fn) continue;
+        convertArgs(args, !!currentLoaderObject.raw);
+        args = (await runSyncOrAsync(fn, loaderContext, args)) || [];
+        invalidateCodeFilterTextCache(codeFilterTextCache);
       }
     }
   }
 
-  sendRequest(
+  client.notify(
     RequestType.UpdateLoaderObjects,
     loaderContext.loaders.map((item) => {
       return {
-        data: item.loaderItem.data,
+        data: item.data,
         normalExecuted: item.normalExecuted,
         pitchExecuted: item.pitchExecuted,
+        filterMatched: item.filterMatched,
       };
     }),
   );
 
+  client.notify(RequestType.UpdateBuildInfo, buildInfo);
+
   return args;
 }
 
-let nextId = 0;
-const responseCallbacks: Record<
-  number,
-  (err: WorkerError | null, data: any) => void
-> = {};
+class WorkerRpcClient {
+  readonly #port: MessagePort;
+  #syncPort: MessagePort | undefined;
+  #nextId = 1;
+  #pending = new Map<number, (err: WorkerError | null, data: any) => void>();
+  #closed = false;
 
-function handleIncomingResponses(workerMessage: WorkerMessage) {
-  if (isWorkerResponseMessage(workerMessage)) {
-    const { id, data } = workerMessage;
-    const callback = responseCallbacks[id];
-    if (callback) {
-      delete responseCallbacks[id];
-      callback(null, /* data */ data);
-    } else {
-      throw new Error(`No callback found for response with id ${id}`);
-    }
-  } else if (isWorkerResponseErrorMessage(workerMessage)) {
-    const { id, error } = workerMessage;
-    const callback = responseCallbacks[id];
-    if (callback) {
-      delete responseCallbacks[id];
-      callback(deserializeError(error), undefined);
-    } else {
-      throw new Error(`No callback found for response with id ${id}`);
-    }
+  constructor(port: MessagePort) {
+    this.#port = port;
+    port.on('message', (workerMessage: WorkerMessage) => {
+      if (isWorkerResponseMessage(workerMessage)) {
+        const { id, data } = workerMessage;
+        const callback = this.#pending.get(id);
+        if (callback) {
+          this.#pending.delete(id);
+          callback(null, data);
+        } else {
+          throw new Error(`No callback found for response with id ${id}`);
+        }
+      } else if (isWorkerResponseErrorMessage(workerMessage)) {
+        const { id, error } = workerMessage;
+        const callback = this.#pending.get(id);
+        if (callback) {
+          this.#pending.delete(id);
+          callback(deserializeError(error), undefined);
+        } else {
+          throw new Error(`No callback found for response with id ${id}`);
+        }
+      } else if (workerMessage.type === 'notification-error') {
+        // These methods return void. Surface failures as asynchronous rejections.
+        void Promise.reject(deserializeError(workerMessage.error));
+      }
+    });
+
+    port.once('close', () => {
+      this.close();
+    });
   }
-}
 
-type SendRequestResult<T = any> = Promise<T> & {
-  // Put current thread into sleep until the request is resolved.
-  // Should not return error in `wait`
-  //
-  // Pending requests now are not returning errors.
-  // To handle errors, you should not call `wait()` on send request
-  // result;
-  //
-  // You should use `sendRequest` directly or use `sendRequest.sync`.
-  wait: () => T;
-  // The request Id
-  id: number;
-};
+  close(): void {
+    if (this.#closed) return;
+    this.#closed = true;
+    const closedError = new Error('Loader worker RPC channel closed');
+    for (const callback of this.#pending.values()) {
+      callback(closedError as WorkerError, undefined);
+    }
+    this.#pending.clear();
+    this.#syncPort?.close();
+    this.#syncPort = undefined;
+    this.#port.close();
+  }
 
-interface SendRequestFunction {
-  <T = any>(requestType: RequestType, ...args: any[]): SendRequestResult<T>;
-  sync<T = any>(requestType: RequestSyncType, ...args: any[]): T;
-}
+  notify(
+    requestType: WorkerNotificationRequestType,
+    ...data: WorkerArgs
+  ): void {
+    if (this.#closed) return;
+    this.#port.postMessage({
+      type: 'notification',
+      payload: { requestType, data },
+    } satisfies WorkerNotificationMessage);
+  }
 
-type WaitForPendingRequestFunction = (
-  id: SendRequestResult[] | SendRequestResult,
-) => any;
+  done(data: WorkerArgs): void {
+    if (this.#closed) return;
+    this.#port.postMessage({
+      type: 'notification',
+      payload: { requestType: 'done', data },
+    } satisfies WorkerNotificationMessage);
+  }
 
-function createWaitForPendingRequest(
-  sendRequest: SendRequestFunction,
-): WaitForPendingRequestFunction {
-  return (requests: SendRequestResult[] | SendRequestResult) => {
-    return sendRequest.sync(
-      RequestSyncType.WaitForPendingRequest,
-      (Array.isArray(requests) ? requests : [requests]).map((request) => {
-        return request.id;
-      }),
-    );
-  };
-}
+  doneError(error: WorkerError): void {
+    if (this.#closed) return;
+    this.#port.postMessage({
+      type: 'notification',
+      payload: { requestType: 'done-error', error },
+    } satisfies WorkerNotificationMessage);
+  }
 
-function createSendRequest(
-  workerPort: MessagePort,
-  workerSyncPort: MessagePort,
-): SendRequestFunction {
-  const sendRequest = ((requestType, ...args) => {
-    const id = nextId++;
-    workerPort.postMessage({
+  send<T = any>(requestType: RequestType, ...data: WorkerArgs): Promise<T> {
+    if (this.#closed) {
+      return Promise.reject(new Error('Loader worker RPC channel closed'));
+    }
+    const id = this.#nextId++;
+    this.#port.postMessage({
       type: 'request',
       id,
-      requestType,
-      data: args,
+      payload: { requestType, data },
     } satisfies WorkerRequestMessage);
-    const result = new Promise((resolve, reject) => {
-      responseCallbacks[id] = (err, data) => {
+    return new Promise<T>((resolve, reject) => {
+      this.#pending.set(id, (err, data) => {
         if (err) {
           reject(err);
           return;
         }
         resolve(data);
-      };
-    }) as SendRequestResult;
-    result.wait = () => {
-      return sendRequest.sync(RequestSyncType.WaitForPendingRequest, id);
-    };
-    result.id = id;
-    return result;
-  }) as SendRequestFunction;
-  sendRequest.sync = createSendRequestSync(workerPort, workerSyncPort);
-  return sendRequest;
-}
+      });
+    });
+  }
 
-function createSendRequestSync(
-  workerPort: MessagePort,
-  workerSyncPort: MessagePort,
-) {
-  return (requestType: RequestSyncType, ...args: any[]) => {
-    const id = nextId++;
+  sendSync<T = any>(requestType: RequestType, ...data: WorkerArgs): T {
+    if (this.#closed) {
+      throw new Error('Loader worker RPC channel closed');
+    }
+    const id = this.#nextId++;
 
     // Create `sharedArrayBuffer` for each request.
     // This is used to synchronize between the main thread and worker thread.
     const sharedBuffer = new SharedArrayBuffer(8);
     const sharedBufferView = new Int32Array(sharedBuffer);
 
-    workerPort.postMessage({
+    const request: WorkerRequestSyncMessage = {
       type: 'request-sync',
       id,
-      requestType,
-      data: args,
+      payload: { requestType, data },
       sharedBuffer,
-    } satisfies WorkerRequestSyncMessage);
+    };
+    if (this.#syncPort) {
+      this.#port.postMessage(request);
+    } else {
+      const { port1, port2 } = new MessageChannel();
+      request.responsePort = port2;
+      try {
+        this.#port.postMessage(request, [port2]);
+      } catch (error) {
+        port1.close();
+        port2.close();
+        throw error;
+      }
+      this.#syncPort = port1;
+    }
 
     // Atomics.wait returns immediately with the value 'not-equal'
     // Otherwise, the thread is blocked until another thread calls Atomics.notify
@@ -741,7 +689,7 @@ function createSendRequestSync(
     const {
       message,
     }: { message: WorkerResponseMessage | WorkerResponseErrorMessage } =
-      receiveMessageOnPort(workerSyncPort)!;
+      receiveMessageOnPort(this.#syncPort)!;
 
     if (id !== message.id) {
       throw new Error(`Unexpected response id: ${message.id}, expected: ${id}`);
@@ -752,45 +700,21 @@ function createSendRequestSync(
     }
 
     throw deserializeError(message.error);
-  };
+  }
 }
 
 function worker(workerOptions: WorkerOptions) {
   const workerData = workerOptions.workerData!;
   delete workerOptions.workerData;
 
-  workerData.workerPort.on('message', handleIncomingResponses);
-  const sendRequest = createSendRequest(
-    workerData.workerPort,
-    workerData.workerSyncPort,
-  );
-  const waitFor = createWaitForPendingRequest(sendRequest);
-
-  loaderImpl(workerOptions, sendRequest, waitFor)
+  const client = new WorkerRpcClient(workerData.workerPort);
+  loaderImpl(workerOptions, client)
     .then((data) => {
-      workerData.workerPort.postMessage({ type: 'done', data });
+      client.done(data);
     })
     .catch((err) => {
-      workerData.workerPort.postMessage({
-        type: 'done-error',
-        error: serializeError(err),
-      });
+      client.doneError(serializeError(err));
     });
-}
-
-function getCurrentLoader(
-  loaderContext: LoaderContext,
-  index = loaderContext.loaderIndex,
-) {
-  if (
-    loaderContext.loaders?.length &&
-    index < loaderContext.loaders.length &&
-    index >= 0 &&
-    loaderContext.loaders[index]
-  ) {
-    return loaderContext.loaders[index];
-  }
-  return null;
 }
 
 export default worker;

@@ -124,6 +124,11 @@ impl ChunkGroup {
     })
   }
 
+  #[napi(getter, ts_return_type = "ChunkGroup[]")]
+  pub fn parents_iterable(&self) -> napi::Result<Vec<ChunkGroupWrapper>> {
+    self.get_parents()
+  }
+
   #[napi]
   pub fn is_initial(&self) -> napi::Result<bool> {
     self.with_ref(|_, chunk_group| Ok(chunk_group.is_initial()))

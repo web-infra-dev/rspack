@@ -1,16 +1,18 @@
 use concat_string::concat_string;
 use rspack_core::{
-  BoxDependency, ContextMode, ContextModulePattern, ContextNameSpaceObject, ContextOptions,
-  DependencyCategory, ReferencedSpecifier, compile_context_module_glob_request, get_context,
-  normalize_path_separators, normalize_path_separators_for_path,
+  BoxDependency, Context, ContextGlobOptions, ContextMode, ContextModulePattern,
+  ContextNameSpaceObject, ContextOptions, DependencyCategory, ReferencedSpecifier,
+  compile_context_module_glob_request, get_context, normalize_path_separators,
+  normalize_path_separators_for_path,
 };
 use rspack_error::{Error, Result, Severity};
 use rspack_macros::AstObject;
-use rspack_paths::Utf8Path;
+use rspack_paths::{Utf8Path, Utf8PathExt};
 use rspack_regex::RspackRegex;
-use rspack_util::{SpanExt, identifier::relative_path_to_request, node_path::NodePath};
-use sugar_path::SugarPath;
-use swc_experimental_ecma_ast::{CallExpr, Expr, GetSpan, ObjectLit};
+use rspack_util::{
+  SpanExt, identifier::relative_path_to_request, node_path::NodePath, swc::AstSubRangeExt,
+};
+use swc_next_ecma_ast::{Ast, CallExpression, Expr, GetSpan, ObjectExpression};
 
 use super::JavascriptParserPlugin;
 use crate::{
@@ -64,16 +66,26 @@ impl From<&ImportMetaWebpackContextOptions> for ContextOptions {
   }
 }
 
-impl From<&ImportMetaGlobOptions> for ContextOptions {
-  fn from(options: &ImportMetaGlobOptions) -> Self {
-    Self {
-      mode: if options.eager {
+impl ImportMetaGlobOptions {
+  fn to_context_options(
+    &self,
+    context: Context,
+    compiler_context: Context,
+    case_sensitive: bool,
+  ) -> ContextOptions {
+    ContextOptions {
+      mode: if self.eager {
         ContextMode::Sync
       } else {
         ContextMode::Lazy
       },
-      glob_import: options.import.clone(),
-      glob_exhaustive: options.exhaustive,
+      glob: Some(Box::new(ContextGlobOptions {
+        context,
+        compiler_context,
+        import: self.import.clone(),
+        exhaustive: self.exhaustive,
+        case_sensitive,
+      })),
       ..Default::default()
     }
   }
@@ -85,12 +97,12 @@ enum ImportMetaGlobQuery {
   Record(Vec<(String, ImportMetaGlobQueryValue)>),
 }
 
-impl<'a> FromAstExpr<'a> for ImportMetaGlobQuery {
-  fn from_ast_expr(expr: &Expr<'a>) -> Result<Option<Self>> {
-    if let Some(query) = String::from_ast_expr(expr)? {
+impl FromAstExpr for ImportMetaGlobQuery {
+  fn from_ast_expr(ast: &Ast<'_>, expr: Expr) -> Result<Option<Self>> {
+    if let Some(query) = String::from_ast_expr(ast, expr)? {
       return Ok(Some(Self::String(query)));
     }
-    Ok(Vec::<(String, ImportMetaGlobQueryValue)>::from_ast_expr(expr)?.map(Self::Record))
+    Ok(Vec::<(String, ImportMetaGlobQueryValue)>::from_ast_expr(ast, expr)?.map(Self::Record))
   }
 }
 
@@ -101,15 +113,15 @@ enum ImportMetaGlobQueryValue {
   Bool(bool),
 }
 
-impl FromAstExpr<'_> for ImportMetaGlobQueryValue {
-  fn from_ast_expr(expr: &Expr<'_>) -> Result<Option<Self>> {
-    if let Some(value) = String::from_ast_expr(expr)? {
+impl FromAstExpr for ImportMetaGlobQueryValue {
+  fn from_ast_expr(ast: &Ast<'_>, expr: Expr) -> Result<Option<Self>> {
+    if let Some(value) = String::from_ast_expr(ast, expr)? {
       return Ok(Some(Self::String(value)));
     }
-    if let Some(value) = f64::from_ast_expr(expr)? {
+    if let Some(value) = f64::from_ast_expr(ast, expr)? {
       return Ok(Some(Self::Number(value)));
     }
-    Ok(bool::from_ast_expr(expr)?.map(Self::Bool))
+    Ok(bool::from_ast_expr(ast, expr)?.map(Self::Bool))
   }
 }
 
@@ -141,10 +153,12 @@ impl ImportMetaGlobQuery {
 }
 
 fn parse_import_meta_glob_case_sensitive(
-  glob_options: Option<&ObjectLit>,
+  glob_options: Option<ObjectExpression>,
   parser: &mut JavascriptParser,
 ) -> bool {
-  let Some(value) = glob_options.and_then(|object| get_from_object(object, &["caseSensitive"]))
+  let ast = parser.ast.ast;
+  let Some(value) =
+    glob_options.and_then(|object| get_from_object(ast, object, &["caseSensitive"]))
   else {
     return true;
   };
@@ -158,7 +172,7 @@ fn parse_import_meta_glob_case_sensitive(
     "Invalid import.meta.glob option".into(),
     "import.meta.glob() 'caseSensitive' option must be a constant boolean (true or false), defaulting to true".into(),
     parser.source.to_string(),
-    value.span().into(),
+    value.span(ast).into(),
   );
   error.severity = Severity::Warning;
   error.hide_stack = Some(true);
@@ -166,21 +180,17 @@ fn parse_import_meta_glob_case_sensitive(
   true
 }
 
-fn static_glob_patterns_from_expr(expr: &Expr) -> Option<Vec<String>> {
-  if let Some(pattern) = static_string_from_expr(expr) {
+fn static_glob_patterns_from_expr(ast: &Ast<'_>, expr: Expr) -> Option<Vec<String>> {
+  if let Some(pattern) = static_string_from_expr(ast, expr) {
     return Some(vec![pattern]);
   }
 
-  let array = expr.as_array()?;
-  array
-    .elems
-    .iter()
-    .map(|elem| {
-      let elem = elem.as_ref()?;
-      if elem.spread.is_some() {
-        return None;
-      }
-      static_string_from_expr(&elem.expr)
+  let array = expr.as_array_expression(ast)?;
+  ast
+    .optional_nodes(array.elements(ast))
+    .map(|element| {
+      let element = element?;
+      static_string_from_expr(ast, element.as_expr(ast)?)
     })
     .collect()
 }
@@ -240,9 +250,8 @@ fn resolve_import_meta_glob_context(
 }
 
 fn absolute_path_to_glob_request(context: &str, absolute_path: &str) -> String {
-  let relative_path = absolute_path.as_path().relative(context);
-  let relative_path = relative_path.to_string_lossy();
-  let relative_path = normalize_path_separators_for_path(&relative_path);
+  let relative_path = Utf8Path::new(absolute_path).relative(context);
+  let relative_path = normalize_path_separators_for_path(relative_path.as_str());
   relative_path_to_request(&relative_path).into_owned()
 }
 
@@ -294,21 +303,21 @@ fn normalize_import_meta_glob_patterns(
 }
 
 fn create_import_meta_context_dependency(
-  node: &CallExpr,
+  node: CallExpression,
   parser: &mut JavascriptParser,
 ) -> Option<ImportMetaContextDependency> {
-  assert!(node.callee.is_expr());
-  let dyn_imported = node.args.first()?;
-  if dyn_imported.spread.is_some() {
-    return None;
-  }
+  let ast = parser.ast.ast;
+  let dyn_imported = ast.first(node.arguments(ast))?.as_expr(ast)?;
   // TODO: should've used expression evaluation to handle cases like `abc${"efg"}`, etc.
-  let request = static_string_from_expr(&dyn_imported.expr)?;
-  let raw_options = node.args.get(1).and_then(|arg| arg.expr.as_object());
+  let request = static_string_from_expr(ast, dyn_imported)?;
+  let raw_options = ast
+    .second(node.arguments(ast))
+    .and_then(|arg| arg.as_expr(ast))
+    .and_then(|expr| expr.as_object_expression(ast));
   let options = match raw_options {
     Some(raw_options) => {
       let (options, diagnostics) =
-        ImportMetaWebpackContextOptions::from_ast_object_with_diagnostics(raw_options);
+        ImportMetaWebpackContextOptions::from_ast_object_with_diagnostics(ast, raw_options);
       for diagnostic in diagnostics {
         add_ast_object_warning(parser, diagnostic);
       }
@@ -318,47 +327,45 @@ fn create_import_meta_context_dependency(
   };
   let regexp_span = options.reg_exp.as_ref().and_then(|_| {
     raw_options
-      .and_then(|options| get_from_object(options, &["regExp"]))
-      .map(|regexp| regexp.span().into())
+      .and_then(|options| get_from_object(ast, options, &["regExp"]))
+      .map(|regexp| regexp.span(ast).into())
   });
   let regexp = options
     .reg_exp
     .clone()
     .unwrap_or_else(default_context_reg_exp);
-  let span = node.span;
+  let span = node.span(ast);
   let context_options = ContextOptions {
     pattern: clean_regexp_in_context_module(regexp, regexp_span, parser).into(),
     category: DependencyCategory::Esm,
     request,
-    context: get_context(parser.resource_data).to_string(),
-    compiler_context: parser.compiler_options.context.clone(),
     start: span.real_lo(),
     end: span.real_hi(),
     ..ContextOptions::from(&options)
   };
   Some(ImportMetaContextDependency::new(
     context_options,
-    node.span.into(),
+    span.into(),
     parser.in_try,
   ))
 }
 
 fn create_import_meta_glob_dependency(
-  node: &CallExpr,
+  node: CallExpression,
   parser: &mut JavascriptParser,
 ) -> Option<ImportMetaContextDependency> {
-  assert!(node.callee.is_expr());
-  let dyn_imported = node.args.first()?;
-  if dyn_imported.spread.is_some() {
-    return None;
-  }
-  let raw_glob_patterns = static_glob_patterns_from_expr(&dyn_imported.expr)?;
+  let ast = parser.ast.ast;
+  let dyn_imported = ast.first(node.arguments(ast))?.as_expr(ast)?;
+  let raw_glob_patterns = static_glob_patterns_from_expr(ast, dyn_imported)?;
   let importer_context = get_context(parser.resource_data);
-  let glob_options = node.args.get(1).and_then(|arg| arg.expr.as_object());
+  let glob_options = ast
+    .second(node.arguments(ast))
+    .and_then(|arg| arg.as_expr(ast))
+    .and_then(|expr| expr.as_object_expression(ast));
   let options = match glob_options {
     Some(raw_options) => {
       let (options, diagnostics) =
-        ImportMetaGlobOptions::from_ast_object_with_diagnostics(raw_options);
+        ImportMetaGlobOptions::from_ast_object_with_diagnostics(ast, raw_options);
       for diagnostic in diagnostics {
         add_ast_object_warning(parser, diagnostic);
       }
@@ -403,20 +410,21 @@ fn create_import_meta_glob_dependency(
     ContextNameSpaceObject::Bool(true)
   };
 
-  let span = node.span;
+  let span = node.span(ast);
   let context_options = ContextOptions {
     pattern: ContextModulePattern::Glob(glob_patterns),
     recursive: compiled.recursive,
     category: DependencyCategory::Esm,
     request: compiled.request,
-    context,
-    compiler_context: parser.compiler_options.context.clone(),
     namespace_object,
     start: span.real_lo(),
     end: span.real_hi(),
     referenced_specifiers,
-    glob_case_sensitive,
-    ..ContextOptions::from(&options)
+    ..options.to_context_options(
+      context.into(),
+      parser.compiler_options.context.clone(),
+      glob_case_sensitive,
+    )
   };
   Some(ImportMetaContextDependency::new_glob(
     context_options,
@@ -458,10 +466,11 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaContextDependencyParse
   fn call(
     &self,
     parser: &mut JavascriptParser<'p>,
-    expr: &CallExpr,
+    expr: CallExpression,
     for_name: &str,
   ) -> Option<bool> {
-    if expr.args.is_empty() || expr.args.len() > 2 {
+    let arguments = expr.arguments(parser.ast.ast);
+    if arguments.is_empty() || arguments.len() > 2 {
       return None;
     }
 
@@ -512,10 +521,15 @@ mod tests {
       exhaustive: true,
       ..Default::default()
     };
-    let context_options = ContextOptions::from(&options);
+    let context_options =
+      options.to_context_options("/project/src".into(), "/project".into(), false);
+    let glob = context_options.glob.expect("glob options");
 
     assert_eq!(context_options.mode, ContextMode::Lazy);
-    assert_eq!(context_options.glob_import.as_deref(), Some("default"));
-    assert!(context_options.glob_exhaustive);
+    assert_eq!(glob.import.as_deref(), Some("default"));
+    assert!(glob.exhaustive);
+    assert!(!glob.case_sensitive);
+    assert_eq!(glob.context.as_str(), "/project/src");
+    assert_eq!(glob.compiler_context.as_str(), "/project");
   }
 }

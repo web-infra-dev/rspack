@@ -36,7 +36,7 @@ Rspack 的配置是基于 webpack 的设计实现的，以此你能够非常轻�
 
 更新构建脚本以使用 Rspack 代替 webpack，查看 [CLI](/api/cli) 了解更多。
 
-```diff title="package.json"
+```diff filename="package.json"
 {
   "scripts": {
 -   "dev": "webpack serve",
@@ -54,7 +54,7 @@ Rspack CLI 不支持部分 webpack CLI 参数，例如 `--progress`、`--color`�
 
 迁移时，应从构建命令中删除这些不支持的参数；如果仍需保留对应行为，请改用 Rspack 配置：
 
-```diff title="package.json"
+```diff filename="package.json"
 {
   "scripts": {
 -   "build": "webpack --mode production --progress --color",
@@ -63,7 +63,7 @@ Rspack CLI 不支持部分 webpack CLI 参数，例如 `--progress`、`--color`�
 }
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   stats: {
     // 对应 webpack CLI 的 --color
@@ -99,7 +99,7 @@ webpack 的 `cache.cacheUnaffected` 优化在概念上对应 Rspack 顶层的
 
 1. 将 webpack 的 `cache.type: 'filesystem'` 改为 Rspack 的 `cache.type: 'persistent'`。
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
 - cache: {
 -   type: 'filesystem',
@@ -112,7 +112,7 @@ export default {
 
 2. 将 webpack 的 `cache.buildDependencies` 展平为 Rspack [`cache.buildDependencies`](/config/cache#builddependencies) 所需的文件路径数组。
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
 - cache: {
 -   buildDependencies: {
@@ -135,7 +135,7 @@ export default {
 
 4. 将 webpack 顶层的 `snapshot` 配置移动到 Rspack [`cache.snapshot`](/config/cache#snapshot)。
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
 - snapshot: {
 -   immutablePaths: [path.join(__dirname, 'constant')],
@@ -155,7 +155,7 @@ export default {
 
 5. 将 webpack 的 `cache.cacheDirectory` 移动到 Rspack [`cache.storage.directory`](/config/cache#storagedirectory)，并将 webpack 的 `cache.cacheLocation` 移动到 Rspack [`cache.storage.location`](/config/cache#storagelocation)。它们的配置名称不同，但语义一致。Rspack 同样会将 `storage.location` 默认设置为 `storage.directory/cache.name`。
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
 - cache: {
 -   type: 'filesystem',
@@ -220,7 +220,7 @@ Rspack 实现了大部分 webpack 内置插件，其命名和参数配置与 web
 
 例如替换 [DefinePlugin](/plugins/define-plugin)：
 
-```js title="rspack.config.js"
+```js filename="rspack.config.js"
 const webpack = require('webpack'); // [!code --]
 const { rspack } = require('@rspack/core'); // [!code ++]
 
@@ -253,7 +253,7 @@ Rspack 支持大部分 webpack 社区插件，并为暂不支持的插件提供�
 
 在 Rspack 配置中更新导入和构造函数名称：
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 -import HtmlWebpackPlugin from 'html-webpack-plugin';
 +import HtmlRspackPlugin from 'html-rspack-plugin';
 
@@ -275,7 +275,7 @@ Rspack 支持大部分 webpack 社区插件，并为暂不支持的插件提供�
 
 部分 [unplugin](/guide/features/plugin#unplugin) 包会为不同构建工具提供独立入口。如果提供了 `/rspack` 入口，请使用它代替 `/webpack`，以选择 Rspack 适配层：
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 - import AutoImport from 'unplugin-auto-import/webpack';
 - import Components from 'unplugin-vue-components/webpack';
 + import AutoImport from 'unplugin-auto-import/rspack';
@@ -286,7 +286,7 @@ Rspack 支持大部分 webpack 社区插件，并为暂不支持的插件提供�
 
 使用 [rspack.CopyRspackPlugin](/plugins/copy-rspack-plugin) 代替 [copy-webpack-plugin](https://github.com/webpack/copy-webpack-plugin)：
 
-```js title="rspack.config.js"
+```js filename="rspack.config.js"
 const CopyWebpackPlugin = require('copy-webpack-plugin'); // [!code --]
 const { rspack } = require('@rspack/core'); // [!code ++]
 
@@ -304,7 +304,7 @@ module.exports = {
 
 使用 [rspack.CssExtractRspackPlugin](/plugins/css-extract-rspack-plugin) 代替 [mini-css-extract-plugin](https://github.com/webpack/mini-css-extract-plugin)：
 
-```diff title="rspack.config.js"
+```diff filename="rspack.config.js"
 - const CssExtractWebpackPlugin = require('mini-css-extract-plugin');
 + const { rspack } = require('@rspack/core');
 
@@ -334,7 +334,7 @@ module.exports = {
 
 Rspack 不支持 webpack 的 `resolve.plugins` 选项。使用 [resolve.tsConfig](/config/resolve#resolvetsconfig) 选项代替 [tsconfig-paths-webpack-plugin](https://github.com/dividab/tsconfig-paths-webpack-plugin)：
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 -import TsconfigPathsPlugin from 'tsconfig-paths-webpack-plugin';
 +import path from 'node:path';
 
@@ -350,7 +350,7 @@ Rspack 不支持 webpack 的 `resolve.plugins` 选项。使用 [resolve.tsConfig
 
 使用 [ts-checker-rspack-plugin](https://github.com/rstackjs/ts-checker-rspack-plugin) 代替 [fork-ts-checker-webpack-plugin](https://github.com/TypeStrong/fork-ts-checker-webpack-plugin)：
 
-```js title="rspack.config.js"
+```js filename="rspack.config.js"
 const ForkTsCheckerWebpackPlugin = require('fork-ts-checker-webpack-plugin'); // [!code --]
 const { TsCheckerRspackPlugin } = require('ts-checker-rspack-plugin'); // [!code ++]
 
@@ -366,7 +366,7 @@ module.exports = {
 
 对于使用 [terser-webpack-plugin](https://github.com/webpack/terser-webpack-plugin) 压缩 JavaScript 的项目，建议改用 [rspack.SwcJsMinimizerRspackPlugin](/plugins/swc-js-minimizer-rspack-plugin) 以获得更好的构建性能：
 
-```js title="rspack.config.js"
+```js filename="rspack.config.js"
 const TerserPlugin = require('terser-webpack-plugin'); // [!code --]
 const { rspack } = require('@rspack/core'); // [!code ++]
 
@@ -389,7 +389,7 @@ module.exports = {
 
 对于使用 [css-minimizer-webpack-plugin](https://github.com/webpack/css-minimizer-webpack-plugin) 压缩 CSS 的项目，建议改用 [rspack.LightningCssMinimizerRspackPlugin](/plugins/lightning-css-minimizer-rspack-plugin) 以获得更好的构建性能：
 
-```js title="rspack.config.js"
+```js filename="rspack.config.js"
 const CssMinimizerPlugin = require('css-minimizer-webpack-plugin'); // [!code --]
 const { rspack } = require('@rspack/core'); // [!code ++]
 
@@ -412,13 +412,13 @@ Rspack 与绝大多数 webpack loader 保持兼容，因此通常可以直接复
 
 ### babel-loader
 
-将 [babel-loader](https://github.com/babel/babel-loader) 迁移为 [builtin:swc-loader](/guide/features/builtin-swc-loader)，以使用 Rspack 内置的 SWC 转换能力并获得更高性能。
+将 [babel-loader](https://github.com/babel/babel-loader) 迁移为 [builtin:swc-loader](/guide/builtin-loaders/swc-loader)，以使用 Rspack 内置的 SWC 转换能力并获得更高性能。
 
 如果你需要通过 babel 插件进行自定义转换逻辑，可以保留 `babel-loader`，但不建议对大量文件使用 `babel-loader`，因为这会导致显著的性能下降。
 
 - 将 [@babel/preset-typescript](http://npmjs.com/package/@babel/preset-typescript) 替换为使用 `detectSyntax: 'auto'` 的 `builtin:swc-loader`：
 
-```diff title="rspack.config.js"
+```diff filename="rspack.config.js"
 module.exports = {
   module: {
     rules: [
@@ -443,7 +443,7 @@ module.exports = {
 
 - 将 [@babel/preset-react](http://npmjs.com/package/@babel/preset-react) 替换为 SWC 的 `jsc.transform.react` 选项：
 
-```diff title="rspack.config.js"
+```diff filename="rspack.config.js"
 +const isDev = process.env.NODE_ENV === 'development';
 
 module.exports = {
@@ -479,9 +479,9 @@ module.exports = {
 
 ### swc-loader
 
-将外置 [swc-loader](https://swc.rs/docs/usage/swc-loader) 迁移为 [builtin:swc-loader](/guide/features/builtin-swc-loader) 时，除了 loader 名称改为 `builtin:swc-loader` 外，其余选项与原 `swc-loader` 完全一致。
+将外置 [swc-loader](https://swc.rs/docs/usage/swc-loader) 迁移为 [builtin:swc-loader](/guide/builtin-loaders/swc-loader) 时，除了 loader 名称改为 `builtin:swc-loader` 外，其余选项与原 `swc-loader` 完全一致。
 
-```js title="rspack.config.js"
+```js filename="rspack.config.js"
 module.exports = {
   module: {
     rules: [
@@ -503,7 +503,7 @@ module.exports = {
 
 将 [file-loader](https://github.com/webpack-contrib/file-loader) 迁移为 [资源模块](/guide/features/asset-module) 的 `asset/resource` 类型。
 
-```diff title="rspack.config.js"
+```diff filename="rspack.config.js"
  module.exports = {
    module: {
      rules: [
@@ -522,9 +522,9 @@ module.exports = {
 
 ### url-loader
 
-将 [url-loader](https://github.com/webpack-contrib/url-loader) 迁移为 [资源模块](/guide/features/asset-module) 的 `asset/inline` 类型。
+如果 [url-loader](https://github.com/webpack-contrib/url-loader) 始终内联匹配的文件，可以替换为 [`asset/inline`](/guide/features/asset-module#assetinline)。
 
-```diff title="rspack.config.js"
+```diff filename="rspack.config.js"
  module.exports = {
    module: {
      rules: [
@@ -541,11 +541,37 @@ module.exports = {
  };
 ```
 
+如果原规则使用了 `limit`，可以用 `asset` 保留按大小内联的行为，并把原阈值（字节数）填入 [`maxSize`](/config/module-parser#assetdataurlcondition)：
+
+```diff filename="rspack.config.js"
+ module.exports = {
+   module: {
+     rules: [
+       {
+         test: /\.png$/i,
+-        use: {
+-          loader: 'url-loader',
+-          options: {
+-            limit: 4096,
+-          },
+-        },
++        type: 'asset',
++        parser: {
++          dataUrlCondition: {
++            maxSize: 4096,
++          },
++        },
+       },
+     ],
+   },
+ };
+```
+
 ### raw-loader
 
 将 [raw-loader](https://github.com/webpack-contrib/raw-loader) 迁移为 [资源模块](/guide/features/asset-module) 的 `asset/source` 类型。
 
-```diff title="rspack.config.js"
+```diff filename="rspack.config.js"
  module.exports = {
    module: {
      rules: [
@@ -566,7 +592,7 @@ module.exports = {
 
 对于 Vue 3 项目，请将 `vue-loader` 替换为 [`rspack-vue-loader`](/guide/integrations/vue#vue-3)，并同步更新插件导入和 loader 名称：
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 -import { VueLoaderPlugin } from 'vue-loader';
 +import { VueLoaderPlugin } from 'rspack-vue-loader';
 

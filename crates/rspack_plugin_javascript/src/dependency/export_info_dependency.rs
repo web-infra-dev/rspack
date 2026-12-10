@@ -76,7 +76,7 @@ impl ExportInfoDependency {
       .exports_info_artifact
       .get_exports_info_data(&module_identifier);
 
-    match prop.to_string().as_str() {
+    match prop.as_str() {
       "canMangle" => {
         let can_mangle = if let Some(export_info) = exports_info
           .get_read_only_export_info_recursive(&compilation.exports_info_artifact, export_name)
@@ -147,12 +147,9 @@ impl DependencyTemplate for ExportInfoDependencyTemplate {
       .downcast_ref::<ExportInfoDependency>()
       .expect("ExportInfoDependencyTemplate should be used for ExportInfoDependency");
 
-    let value = dep.get_property(code_generatable_context);
-    source.replace(
-      dep.start,
-      dep.end,
-      value.unwrap_or("undefined".to_string()),
-      None,
-    );
+    match dep.get_property(code_generatable_context) {
+      Some(value) => source.replace(dep.start, dep.end, value, None),
+      None => source.replace_static(dep.start, dep.end, "undefined", None),
+    }
   }
 }

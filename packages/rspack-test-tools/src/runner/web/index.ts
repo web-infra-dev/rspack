@@ -86,18 +86,18 @@ export class WebRunner extends NodeRunner {
       Object.defineProperty(document.head, "_children", {
         get: function() {
           return Array.from(document.head.children).map(function(ele) {
-            var type = ele.tagName.toLowerCase();
-            return new Proxy(ele, {
-              get(target, prop, receiver) {
-                if (prop === "_type") {
-                  return target.tagName.toLowerCase();
-                }
-                if (prop === "_href") {
-                  return Reflect.get(target, "href", receiver);
-                }
-                return Reflect.get(target, prop, receiver);
+            // Keep real DOM nodes so they also work as DOM API arguments.
+            Object.defineProperties(ele, {
+              _type: {
+                configurable: true,
+                get() { return this.tagName.toLowerCase(); },
+              },
+              _href: {
+                configurable: true,
+                get() { return this.href; },
               },
             });
+            return ele;
           });
         }
       });
@@ -164,13 +164,12 @@ export class WebRunner extends NodeRunner {
           let finalCode: string | Buffer;
 
           if (path.extname(filePath) === '.js') {
-            const currentDirectory = path.dirname(filePath);
-            const file = this.getFile(filePath, currentDirectory);
-            if (!file) {
-              throw new Error(`File not found: ${filePath}`);
-            }
-
-            const [_m, code] = this.getModuleContent(file);
+            // A script request must read current assets, even after an HMR rebuild.
+            const [_m, code] = this.getModuleContent({
+              path: filePath,
+              content: fs.readFileSync(filePath, 'utf-8'),
+              subPath: 'absolute_path',
+            });
             finalCode = code;
           } else {
             finalCode = fs.readFileSync(filePath);
@@ -304,15 +303,25 @@ export class WebRunner extends NodeRunner {
 			var $$g$$ = new Proxy(window, {
 				get(target, prop, receiver) {
 					if (prop === "document") {
+						var boundMethods = new WeakMap();
 						return new Proxy(window.document, {
-							get(target, prop, receiver) {
+							get(target, prop) {
 								if (prop === "currentScript") {
 									var script = target.createElement("script");
 									script.src = "https://test.cases/path/${escapeSep(file.subPath)}index.js";
 									return script;
 								}
-								return Reflect.get(target, prop, receiver);
-							}
+								// DOM getters and methods require the real document as their receiver.
+								var value = Reflect.get(target, prop, target);
+								if (typeof value === "function" && prop !== "constructor") {
+									if (!boundMethods.has(value)) boundMethods.set(value, value.bind(target));
+									return boundMethods.get(value);
+								}
+									return value;
+							},
+							set(target, prop, value) {
+								return Reflect.set(target, prop, value, target);
+							},
 						});
 					}
 					return Reflect.get(target, prop, receiver);

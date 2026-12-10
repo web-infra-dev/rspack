@@ -1,5 +1,6 @@
-use std::{path::Path, sync::LazyLock};
+use std::sync::LazyLock;
 
+use camino::Utf8Path as Path;
 use regex::Regex;
 use sugar_path::SugarPath;
 
@@ -91,8 +92,9 @@ impl PortableString {
       // so trim it before appending "/" to avoid double slashes like "<project_root>/src//"
       let relative_path = path_match
         .as_str()
-        .relative(project_root)
-        .to_slash_lossy()
+        .relative(project_root.as_std_path())
+        .to_slash()
+        .expect("expected UTF-8 path")
         .trim_end_matches('/')
         .to_string();
 
@@ -123,7 +125,10 @@ impl PortableString {
     }
 
     let content = &self.content;
-    let project_root_str = project_root.to_slash_lossy();
+    let project_root_str = project_root
+      .as_std_path()
+      .to_slash()
+      .expect("expected UTF-8 path");
     let mut result = String::with_capacity(content.len());
     let mut last_end = 0;
 
@@ -139,10 +144,11 @@ impl PortableString {
       result.push_str(&content[last_end..full_match.start()]);
 
       // Convert to absolute path
-      let abs_path_str = format!("{}/{}", &project_root_str, relative_match.as_str());
+      let abs_path_str = format!("{project_root_str}/{}", relative_match.as_str());
       let abs_path = abs_path_str.normalize();
+      let abs_path = abs_path.to_str().expect("expected UTF-8 path");
 
-      result.push_str(&abs_path.to_string_lossy());
+      result.push_str(abs_path);
       if !abs_path.ends_with(std::path::MAIN_SEPARATOR_STR) {
         result.push(std::path::MAIN_SEPARATOR);
       }

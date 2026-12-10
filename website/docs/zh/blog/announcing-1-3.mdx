@@ -55,7 +55,7 @@ Rspack 1.3 新增了一个内置插件 [CircularDependencyRspackPlugin](/plugins
 
 该插件采用 Rust 实现，并与 Rspack 的模块图深度集成，避免了昂贵的数据复制和序列化开销。它通过对每个入口点的模块图执行单次遍历，来检测所有循环依赖，而非独立检查每个模块，因此性能开销更小。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -75,7 +75,7 @@ import pMap from 'https://esm.sh/p-map';
 
 而全新的 [experiments.buildHttp](/config/experiments#experimentsbuildhttp) 选项提供了一种导入 HTTP/HTTPS 资源的新方式，不是在运行时获取资源，而是在构建时将它们下载到本地缓存中，然后将其打包到输出文件中。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     buildHttp: {
@@ -127,7 +127,7 @@ Rspack 现在允许你通过 [amd](/config/other-options#amd) 选项来开启对
 
 添加 `amd` 选项来开启支持：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   amd: {
     // ...
@@ -147,7 +147,7 @@ export default {
 
 ### 产物体积优化
 
-Rspack 1.3 版本引入了对 [output.environment](/config/output#outputenvironment) 选项的完整支持，这允许你指定在 Rspack 生成的运行时代码中可使用的 ECMAScript 特性，能够生成更简短和现代的运行时代码。
+Rspack 1.3 版本引入了对 [output.environment](/config/output#outputenvironment) 选项的完整支持。你可以指定 Rspack 运行时代码允许使用的 ECMAScript 特性，从而生成更简短、更现代的代码。
 
 默认情况下，Rspack 会解析 [target](/config/target) 配置项，并基于 `browserslist` 来判断目标环境所支持的 ECMAScript 特性，自动设置 `output.environment` 子选项的值，从而输出优化后的代码。
 
@@ -161,7 +161,7 @@ Rspack 1.3 版本引入了对 [output.environment](/config/output#outputenvironm
 + __webpack_require__.d = (exports, definition) => {
 ```
 
-通过使用目标环境支持的现代 JavaScript 特性，Rspack 能够输出更小的运行时代码。在我们对一个真实大型项目的性能测试中，该优化减少了约 500KB 的产物体积（未经 gzip 压缩）。
+利用目标环境支持的现代 JavaScript 特性，可以减小 Rspack 运行时代码的体积。在一个真实大型项目的性能测试中，这项优化减少了约 500KB 的产物体积（未经 gzip 压缩）。
 
 ### 内存优化
 

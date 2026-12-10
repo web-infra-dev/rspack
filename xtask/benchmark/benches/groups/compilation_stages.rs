@@ -16,11 +16,11 @@ use rspack_collections::IdentifierSet;
 use rspack_core::{
   AssignRuntimeIdsPass, AsyncModulesArtifact, CacheOptions, ChunkContentHash, ChunkGraph,
   ChunkNamedIdArtifact, ChunkUkey, CodeGenerationJob, CodeGenerationPass, Compilation,
-  CompilationAsset, CompilationAssets, Compiler, CreateChunkAssetsPass, CreateHashPass,
-  CreateModuleAssetsPass, CreateModuleHashesPass, DEFAULT_DELIMITER, LogType, MangleExportsOption,
-  Mode, ModuleCodeGenerationContext, ModuleIdsArtifact, Optimization, OptimizeCodeGenerationPass,
-  OutputOptions, ProcessAssetsPass, RuntimeRequirementsPass, SideEffectsOptimizeArtifact,
-  SourceType, UsedExportsOption, build_chunk_graph,
+  CompilationAsset, CompilationAssets, Compiler, ConcatenatedModule, CreateChunkAssetsPass,
+  CreateHashPass, CreateModuleAssetsPass, CreateModuleHashesPass, DEFAULT_DELIMITER, LogType,
+  MangleExportsOption, Mode, ModuleCodeGenerationContext, ModuleIdsArtifact, Optimization,
+  OptimizeCodeGenerationPass, OutputOptions, ProcessAssetsPass, RuntimeRequirementsPass,
+  SideEffectsOptimizeArtifact, SourceType, UsedExportsOption, build_chunk_graph,
   build_module_graph::pass::BuildModuleGraphPhasePass,
   incremental::IncrementalOptions,
   legacy_cache::Cache,
@@ -33,8 +33,9 @@ use rspack_hash::RspackHasher;
 use rspack_plugin_split_chunks::{
   CacheGroup, CacheGroupTest, ChunkNameGetter, FallbackCacheGroup, PluginOptions, SplitChunkSizes,
   SplitChunksPlugin, create_all_chunk_filter, create_default_module_layer_filter,
-  create_default_module_type_filter,
+  create_default_module_type_filter, create_regex_chunk_filter_from_str,
 };
+use rspack_regex::RspackRegex;
 use rustc_hash::FxHashMap;
 use tokio::runtime::Runtime;
 
@@ -226,8 +227,73 @@ pub(crate) fn create_named_module_ids_benchmark(c: &mut Criterion, rt: &Runtime)
 }
 
 pub(crate) fn split_chunks_benchmark(c: &mut Criterion, rt: &Runtime) {
+  split_chunks_benchmark_with_min_size(
+    c,
+    rt,
+    0.0,
+    0,
+    SplitChunksCase::Anonymous,
+    "rust@split_chunks",
+  );
+}
+
+pub(crate) fn split_chunks_named_benchmark(c: &mut Criterion, rt: &Runtime) {
+  split_chunks_benchmark_with_min_size(
+    c,
+    rt,
+    0.0,
+    0,
+    SplitChunksCase::Named,
+    "rust@split_chunks_named",
+  );
+}
+
+pub(crate) fn split_chunks_priorities_benchmark(c: &mut Criterion, rt: &Runtime) {
+  split_chunks_benchmark_with_min_size(
+    c,
+    rt,
+    0.0,
+    0,
+    SplitChunksCase::Priorities,
+    "rust@split_chunks_priorities",
+  );
+}
+
+pub(crate) fn split_chunks_dedup_depth_benchmark(c: &mut Criterion, rt: &Runtime) {
+  for (dedup_depth, name) in [
+    (0, "rust@split_chunks_dedup_depth_0"),
+    (1, "rust@split_chunks_dedup_depth_1"),
+    (2, "rust@split_chunks_dedup_depth_2"),
+    (3, "rust@split_chunks_dedup_depth_3"),
+  ] {
+    split_chunks_benchmark_with_min_size(
+      c,
+      rt,
+      128.0,
+      dedup_depth,
+      SplitChunksCase::Anonymous,
+      name,
+    );
+  }
+}
+
+#[derive(Clone, Copy)]
+enum SplitChunksCase {
+  Anonymous,
+  Named,
+  Priorities,
+}
+
+fn split_chunks_benchmark_with_min_size(
+  c: &mut Criterion,
+  rt: &Runtime,
+  min_size: f64,
+  dedup_depth: u32,
+  case: SplitChunksCase,
+  name: &str,
+) {
   let fs = Arc::new(MemoryFileSystem::default());
-  let mut compiler = create_split_chunks_stage_compiler(fs.clone());
+  let mut compiler = create_split_chunks_stage_compiler(fs.clone(), min_size, dedup_depth, case);
 
   rt.block_on(async {
     fs.create_dir_all("/src".into())
@@ -298,11 +364,30 @@ pub(crate) fn split_chunks_benchmark(c: &mut Criterion, rt: &Runtime) {
     chunk_count_after > chunk_count_before,
     "split_chunks setup should create additional shared chunks"
   );
+  if matches!(case, SplitChunksCase::Priorities) {
+    // Both priorities must do work: the second extracts copies left in the other entries.
+    for key in ["shared-modules", "remaining-shared-modules"] {
+      assert!(
+        compiler
+          .compilation
+          .build_chunk_graph_artifact
+          .chunk_graph
+          .chunks
+          .values()
+          .any(|chunk| {
+            chunk
+              .chunk_reason()
+              .is_some_and(|reason| reason.contains(&format!("cache group: {key}")))
+          }),
+        "split_chunks setup should extract from {key}"
+      );
+    }
+  }
 
   restore_initial_chunk_state(&mut compiler.compilation);
 
   let compiler = RefCell::new(compiler);
-  c.bench_function("rust@split_chunks", |b| {
+  c.bench_function(name, |b| {
     b.iter_batched_ref(
       || {
         let mut compiler = compiler.borrow_mut();
@@ -588,7 +673,8 @@ pub(crate) fn runtime_requirements_benchmark(c: &mut Criterion, rt: &Runtime) {
   );
 
   c.bench_function("rust@runtime_requirements", |b| {
-    b.iter_batched(
+    // Keep compiler teardown outside the measured runtime requirements pass.
+    b.iter_batched_ref(
       || {
         let fs = Arc::new(MemoryFileSystem::default());
         let random_table = random_table.clone();
@@ -604,9 +690,9 @@ pub(crate) fn runtime_requirements_benchmark(c: &mut Criterion, rt: &Runtime) {
         });
         compiler
       },
-      |mut compiler| {
+      |compiler| {
         rt.block_on(async {
-          run_runtime_requirements_pass(&mut compiler).await.unwrap();
+          run_runtime_requirements_pass(compiler).await.unwrap();
         });
         black_box((
           compiler.compilation.runtime_modules.len(),
@@ -974,7 +1060,9 @@ pub(crate) fn concatenate_module_code_generation_benchmark(c: &mut Criterion, rt
     .get_module_graph()
     .modules()
     .filter_map(|(module_identifier, module)| {
-      module.as_concatenated_module().map(|_| *module_identifier)
+      module
+        .is::<ConcatenatedModule>()
+        .then_some(*module_identifier)
     })
     .collect::<Vec<_>>();
   assert!(
@@ -1081,7 +1169,12 @@ fn create_real_content_hash_stage_compiler(fs: Arc<MemoryFileSystem>) -> Compile
     .unwrap()
 }
 
-fn create_split_chunks_stage_compiler(fs: Arc<MemoryFileSystem>) -> Compiler {
+fn create_split_chunks_stage_compiler(
+  fs: Arc<MemoryFileSystem>,
+  min_size: f64,
+  dedup_depth: u32,
+  case: SplitChunksCase,
+) -> Compiler {
   let mut builder = Compiler::builder();
   builder
     .context("/")
@@ -1098,7 +1191,11 @@ fn create_split_chunks_stage_compiler(fs: Arc<MemoryFileSystem>) -> Compiler {
         .concatenate_modules(false),
     )
     .incremental(IncrementalOptions::empty_passes())
-    .plugin(Box::new(create_split_chunks_plugin()));
+    .plugin(Box::new(create_split_chunks_plugin(
+      min_size,
+      dedup_depth,
+      case,
+    )));
   for entry_index in 0..SPLIT_CHUNKS_ENTRY_COUNT {
     builder.entry(
       format!("entry-{entry_index}"),
@@ -1241,7 +1338,7 @@ async fn prepare_for_module_assets(compiler: &mut Compiler) -> Result<()> {
   run_runtime_requirements_pass(compiler).await?;
   run_create_hash_pass(compiler).await?;
   for (_, module) in compiler.compilation.get_module_graph().modules() {
-    if !module.build_info().assets.is_empty() {
+    if !module.build_info().assets.read().is_empty() {
       assert!(
         compiler
           .compilation
@@ -1561,7 +1658,7 @@ fn count_module_assets(compilation: &Compilation) -> usize {
   compilation
     .get_module_graph()
     .modules()
-    .map(|(_, module)| module.build_info().assets.len())
+    .map(|(_, module)| module.build_info().assets.read().len())
     .sum()
 }
 
@@ -1617,7 +1714,7 @@ fn seed_module_assets(compilation: &mut Compilation) -> usize {
       .get_module_graph()
       .module_by_identifier(&module_identifier)
       .expect("seeded module should exist");
-    module.extend_build_assets(
+    module.build_result().extend_build_assets(
       [(
         format!("module-assets/module-{asset_index}.txt"),
         CompilationAsset::new(
@@ -1933,32 +2030,60 @@ fn count_assigned_export_used_names(compilation: &Compilation) -> usize {
     .sum()
 }
 
-fn create_split_chunks_plugin() -> SplitChunksPlugin {
+fn create_split_chunks_plugin(
+  min_size: f64,
+  dedup_depth: u32,
+  case: SplitChunksCase,
+) -> SplitChunksPlugin {
   let js_zero_sizes = SplitChunkSizes::with_initial_value(&[SourceType::JavaScript], 0.0);
 
   SplitChunksPlugin::new(PluginOptions {
-    cache_groups: vec![CacheGroup {
-      key: "shared-modules".to_string(),
-      chunk_filter: create_all_chunk_filter(),
-      test: CacheGroupTest::String("/src/shared/".to_string()),
-      r#type: create_default_module_type_filter(),
-      layer: create_default_module_layer_filter(),
-      name: ChunkNameGetter::Disabled,
-      priority: 0.0,
-      min_size: js_zero_sizes.clone(),
-      min_size_reduction: js_zero_sizes.clone(),
-      enforce_size_threshold: SplitChunkSizes::default(),
-      reuse_existing_chunk: false,
-      min_chunks: 2,
-      id_hint: "shared-modules".to_string(),
-      max_initial_requests: f64::INFINITY,
-      max_async_requests: f64::INFINITY,
-      max_async_size: SplitChunkSizes::default(),
-      max_initial_size: SplitChunkSizes::default(),
-      filename: None,
-      automatic_name_delimiter: DEFAULT_DELIMITER.to_string(),
-      used_exports: false,
-    }],
+    dedup_depth,
+    cache_groups: (0..if matches!(case, SplitChunksCase::Priorities) {
+      2
+    } else {
+      1
+    })
+      .map(|index| CacheGroup {
+        key: if index == 0 {
+          "shared-modules"
+        } else {
+          "remaining-shared-modules"
+        }
+        .to_string(),
+        chunk_filter: if matches!(case, SplitChunksCase::Priorities) && index == 0 {
+          // Restrict the higher priority to half of the original entry chunks.
+          create_regex_chunk_filter_from_str(
+            RspackRegex::new("^entry-(?:[0-9]|1[0-9]|2[0-3])$").unwrap(),
+          )
+        } else {
+          create_all_chunk_filter()
+        },
+        test: CacheGroupTest::String("/src/shared/".to_string()),
+        r#type: create_default_module_type_filter(),
+        layer: create_default_module_layer_filter(),
+        name: if matches!(case, SplitChunksCase::Named) {
+          ChunkNameGetter::String("shared".to_string())
+        } else {
+          ChunkNameGetter::Disabled
+        },
+        priority: -(index as f64),
+        min_size: SplitChunkSizes::with_initial_value(&[SourceType::JavaScript], min_size),
+        min_size_reduction: js_zero_sizes.clone(),
+        min_remaining_size: SplitChunkSizes::default(),
+        enforce_size_threshold: SplitChunkSizes::default(),
+        reuse_existing_chunk: false,
+        min_chunks: 2,
+        id_hint: "shared-modules".to_string(),
+        max_initial_requests: f64::INFINITY,
+        max_async_requests: f64::INFINITY,
+        max_async_size: SplitChunkSizes::default(),
+        max_initial_size: SplitChunkSizes::default(),
+        filename: None,
+        automatic_name_delimiter: DEFAULT_DELIMITER.to_string(),
+        used_exports: false,
+      })
+      .collect(),
     fallback_cache_group: FallbackCacheGroup {
       chunks_filter: create_all_chunk_filter(),
       min_size: js_zero_sizes,

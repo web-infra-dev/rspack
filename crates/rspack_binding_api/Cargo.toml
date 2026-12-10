@@ -4,14 +4,13 @@ categories.workspace    = true
 description             = "Rspack shared binding API"
 documentation.workspace = true
 edition.workspace       = true
-homepage.workspace      = true
 license.workspace       = true
 name                    = "rspack_binding_api"
 repository.workspace    = true
 version.workspace       = true
 
 [features]
-allocative       = ["rspack_util/allocative", "rspack_collections/allocative", "rspack_cacheable/allocative", "rspack_tracing_perfetto?/allocative"]
+allocative       = ["rspack_loader_swc/allocative", "rspack_core/allocative", "rspack_util/allocative", "rspack_collections/allocative", "rspack_cacheable/allocative", "rspack_tracing_perfetto?/allocative"]
 browser          = []
 debug_tool       = ["rspack_core/debug_tool"]
 perfetto         = ["dep:rspack_tracing_perfetto", "rspack_tracing/perfetto"]
@@ -49,6 +48,7 @@ rspack_watcher            = { workspace = true }
 rspack_workspace          = { workspace = true }
 
 async-trait             = { workspace = true }
+concat-string           = { workspace = true }
 cow-utils               = { workspace = true }
 rspack_tracing          = { workspace = true }
 rspack_tracing_perfetto = { workspace = true, optional = true }
@@ -119,6 +119,7 @@ rustc-hash                             = { workspace = true }
 serde                                  = { workspace = true }
 serde_json                             = { workspace = true }
 simd-json                              = { workspace = true }
+slotmap                                = { workspace = true }
 swc_core                               = { workspace = true, default-features = false, features = ["ecma_transforms_react"] }
 tokio                                  = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "sync", "time", "test-util", "tracing", "parking_lot"] }
 ustr                                   = { workspace = true }

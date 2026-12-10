@@ -1,5 +1,5 @@
 ---
-description: '在 Rspack 中使用Preact的指南，涵盖环境配置、集成方式、调试要点、开发模式与常见问题处理。'
+description: '使用 builtin:swc-loader 配置 Preact 的 JSX/TSX 编译，并在开发时启用 Preact Refresh。'
 ---
 
 import { PackageManagerTabs } from '@theme';
@@ -20,7 +20,7 @@ Rspack 使用 SWC 转译器支持 JSX/TSX。
 
 添加 `builtin:swc-loader` 以支持 `jsx` 和 `tsx`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -38,7 +38,7 @@ export default {
 };
 ```
 
-关于配置项的更多信息请参考 [内置 swc-loader](/guide/features/builtin-swc-loader)。
+关于配置项的更多信息请参考 [内置 swc-loader](/guide/builtin-loaders/swc-loader)。
 
 完整示例可参考：[examples/preact](https://github.com/rstackjs/rstack-examples/blob/main/rspack/preact)
 
@@ -64,7 +64,8 @@ export default {
     - 在 `jsc.experimental.plugins` 中添加 [`@swc/plugin-prefresh`](https://github.com/swc-project/plugins/tree/main/packages/prefresh) 以支持 preact 特有的转换
   - 使用 `babel-loader` 并接入 prefresh 官方[babel 插件](https://github.com/preactjs/prefresh/tree/main/packages/babel)。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
+import { rspack } from '@rspack/core';
 import PreactRefreshPlugin from '@rspack/plugin-preact-refresh';
 
 const isDev = process.env.NODE_ENV === 'development';

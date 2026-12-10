@@ -1,4 +1,9 @@
+#![feature(unique_rc_arc)]
+
 use std::{fmt, sync::Arc};
+
+#[cfg(allocative)]
+pub use rspack_util::rspack_allocative;
 mod artifacts;
 mod binding;
 mod compilation;
@@ -11,13 +16,16 @@ mod value_cache_versions;
 pub use artifacts::*;
 pub use binding::*;
 pub use compilation::{
-  build_module_graph::{ExecuteModuleId, ForwardId, LazyUntil},
+  build_module_graph::{
+    ExecuteModuleId, ExecuteModuleResult, ForwardId, LazyUntil, ModuleExecutorHandle,
+  },
   *,
 };
 pub use exports::*;
 pub use new_cache::{
-  Cache, CacheFacade, CacheValue, CompilerCache, Etag, FileSystemInfo, ItemCacheFacade,
-  MultiItemCache, Snapshot, SnapshotValidationResult, create_cache,
+  Cache, CacheCounters, CacheFacade, CacheInfo, CacheRecord, CacheValue, CompilerCache, Etag,
+  FileSystemInfo, ItemCacheFacade, LoaderCache, MultiItemCache, Snapshot, SnapshotValidationResult,
+  create_cache,
 };
 pub use transient_cache::*;
 pub use value_cache_versions::ValueCacheVersions;
@@ -96,8 +104,10 @@ mod stats;
 pub use stats::*;
 mod runtime;
 mod runtime_module;
+mod runtime_module_bridge;
 pub use runtime::*;
 pub use runtime_module::*;
+pub use runtime_module_bridge::RuntimeModuleSourceKind;
 mod entrypoint;
 pub use entrypoint::*;
 mod loader;
@@ -327,6 +337,10 @@ pub struct ChunkGroupByUkey {
 }
 
 impl ChunkGroupByUkey {
+  pub(crate) fn reserve_capacity(&mut self, total: usize) {
+    self.inner.reserve(total.saturating_sub(self.inner.len()));
+  }
+
   pub fn get(&self, ukey: &ChunkGroupUkey) -> Option<&ChunkGroup> {
     self.inner.get(ukey)
   }
@@ -367,6 +381,10 @@ impl ChunkGroupByUkey {
 
   pub fn values(&self) -> impl Iterator<Item = &ChunkGroup> {
     self.inner.values()
+  }
+
+  pub fn values_mut(&mut self) -> impl Iterator<Item = &mut ChunkGroup> {
+    self.inner.values_mut()
   }
 
   pub fn iter(&self) -> impl Iterator<Item = (&ChunkGroupUkey, &ChunkGroup)> {

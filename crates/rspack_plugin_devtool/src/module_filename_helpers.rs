@@ -1,16 +1,22 @@
-use std::{borrow::Cow, cell::OnceCell, path::Path, sync::LazyLock};
+use std::{borrow::Cow, cell::OnceCell, sync::LazyLock};
 
-use cow_utils::CowUtils;
 use regex::Regex;
-use rspack_core::{ChunkGraph, Compilation, OutputOptions, contextify, runtime_mode::RuntimeMode};
+use rspack_core::{
+  ChunkGraph, Compilation, NormalModule, OutputOptions, contextify, runtime_mode::RuntimeMode,
+};
 use rspack_error::Result;
 use rspack_hash::{RspackHash, RspackHasher};
-use rspack_paths::Utf8Path;
-use rspack_util::identifier::split_at_query_mark;
+use rspack_paths::{Utf8Path, Utf8PathExt};
+use rspack_util::{
+  identifier::{split_at_query_mark, split_resource},
+  node_path::normalize_path_to_posix,
+};
 use rustc_hash::FxHashMap as HashMap;
-use sugar_path::SugarPath;
 
-use crate::{ModuleFilenameTemplateFn, ModuleFilenameTemplateFnCtx, SourceReference};
+use crate::{
+  ModuleFilenameTemplateFn, ModuleFilenameTemplateFnCtx, SourceReference,
+  source_map_dev_tool_plugin::{starts_with_url_scheme, starts_with_windows_drive_letter},
+};
 
 fn get_before<'a>(s: &'a str, token: &str) -> &'a str {
   match s.rfind(token) {
@@ -20,7 +26,7 @@ fn get_before<'a>(s: &'a str, token: &str) -> &'a str {
 }
 
 fn get_after<'a>(s: &'a str, token: &str) -> &'a str {
-  s.find(token).map(|idx| &s[idx..]).unwrap_or_default()
+  s.find(token).map_or_default(|idx| &s[idx..])
 }
 
 fn get_hash(text: &str, output_options: &OutputOptions) -> String {
@@ -49,46 +55,62 @@ fn default_resource_path_template_scheme(module_filename_template: &str) -> Opti
     .and_then(|captures| captures.get(1).map(|scheme| scheme.as_str()))
 }
 
-// sources in a source map should be relative/URL-style (not absolute filesystem paths)
-fn resolve_relative_resource_path(
+fn format_resource_path<'a>(path: &'a str, relative_to: Option<&Utf8Path>) -> Cow<'a, str> {
+  let windows_drive = starts_with_windows_drive_letter(path);
+  if path.is_empty()
+    || path.starts_with("//")
+    || path.starts_with(r"\\?\")
+    || path.starts_with(r"\\.\")
+    || (!windows_drive && starts_with_url_scheme(path))
+  {
+    return Cow::Borrowed(path);
+  }
+
+  let is_unc_path = path.starts_with(r"\\");
+  let relative = relative_to
+    .filter(|_| cfg!(windows) || (!windows_drive && !is_unc_path))
+    .map(|base| Utf8Path::new(path).relative(base));
+  let path = relative.as_deref().map_or(path, Utf8Path::as_str);
+  // A path can remain absolute when it is on a different Windows share.
+  let normalized = if path.starts_with("//") || path.starts_with(r"\\") {
+    path.to_owned()
+  } else {
+    normalize_path_to_posix(Utf8Path::new(path)).into_string()
+  };
+  Cow::Owned(normalized)
+}
+
+fn format_resource_request<'a>(request: &'a str, relative_to: Option<&Utf8Path>) -> Cow<'a, str> {
+  let (path, _, _) = split_resource(request);
+  let Cow::Owned(mut normalized) = format_resource_path(path, relative_to) else {
+    return Cow::Borrowed(request);
+  };
+  normalized.push_str(&request[path.len()..]);
+  Cow::Owned(normalized)
+}
+
+fn resolve_relative_resource_path<'a>(
   absolute_resource_path: &str,
   source_map_path: Option<&Utf8Path>,
   runtime_mode: RuntimeMode,
-) -> Option<String> {
+  format: impl FnOnce(Option<&Utf8Path>) -> Cow<'a, str>,
+) -> Option<Cow<'a, str>> {
   if absolute_resource_path.starts_with("webpack/runtime")
     || absolute_resource_path.starts_with("rspack/runtime")
+    || matches!(
+      absolute_resource_path,
+      "webpack/bootstrap" | "webpack/startup" | "rspack/bootstrap" | "rspack/startup"
+    )
   {
-    // Runtime modules are virtual
+    // Runtime modules, bootstrap, and startup are virtual.
     let scheme = match runtime_mode {
       RuntimeMode::Webpack => "webpack",
       RuntimeMode::Rspack => "rspack",
     };
-    return Some(format!("{scheme}://{absolute_resource_path}"));
+    return Some(Cow::Owned(format!("{scheme}://{absolute_resource_path}")));
   }
 
-  let Some(source_map_path) = source_map_path else {
-    // During the inline source map stage, the asset filename may not be available yet.
-    // In that case we cannot compute a relative path and must return None.
-    return None;
-  };
-
-  let Some(parent) = source_map_path.parent() else {
-    return Some(
-      absolute_resource_path
-        .normalize()
-        .to_string_lossy()
-        .cow_replace("\\", "/")
-        .to_string(),
-    );
-  };
-
-  Some(
-    Path::new(absolute_resource_path)
-      .relative(parent)
-      .to_string_lossy()
-      .cow_replace("\\", "/")
-      .to_string(),
-  )
+  source_map_path.map(|path| format(path.parent()))
 }
 
 impl ModuleFilenameHelpers {
@@ -113,27 +135,44 @@ impl ModuleFilenameHelpers {
 
         let short_identifier = module.readable_identifier(context).to_string();
         let identifier = contextify(context, module_identifier);
+        // Readable identifiers may contain display-only prefixes such as `css `.
+        let resource_identifier = match module.downcast_ref::<NormalModule>() {
+          Some(normal_module) => contextify(context, normal_module.user_request()),
+          None => short_identifier.clone(),
+        };
         let module_id =
           ChunkGraph::get_module_id(&compilation.module_ids_artifact, *module_identifier)
-            .map(|s| s.to_string())
-            .unwrap_or_default();
-        let absolute_resource_path = module
-          .identifier()
-          .split('!')
-          .next_back()
-          .unwrap_or("")
-          .to_string();
+            .map_or_default(|s| s.to_string());
+        let resolved_path = module
+          .downcast_ref::<NormalModule>()
+          .and_then(|module| module.resource_resolved_data().path());
+        let absolute_resource_path = resolved_path.map_or_else(
+          || module_identifier.rsplit('!').next().unwrap_or_default(),
+          Utf8Path::as_str,
+        );
 
         let hash = get_hash(&identifier, output_options);
 
-        let resource = short_identifier
+        let resource = resource_identifier
           .split('!')
           .next_back()
           .unwrap_or("")
           .to_string();
-        let relative_resource_path = Some(resource.clone());
+        let relative_resource_path = resolve_relative_resource_path(
+          absolute_resource_path,
+          unresolved_source_map_path,
+          options.experiments.runtime_mode,
+          |base| {
+            if resolved_path.is_some() {
+              format_resource_path(absolute_resource_path, base)
+            } else {
+              Cow::Borrowed(resource.as_str())
+            }
+          },
+        )
+        .map(Cow::into_owned);
 
-        let loaders = get_before(&short_identifier, "!").to_string();
+        let loaders = get_before(&resource_identifier, "!").to_string();
         let all_loaders = get_before(&identifier, "!").to_string();
         let query = get_after(&resource, "?").to_string();
 
@@ -148,7 +187,11 @@ impl ModuleFilenameHelpers {
           short_identifier,
           identifier,
           module_id,
-          absolute_resource_path,
+          absolute_resource_path: if resolved_path.is_some() {
+            format_resource_path(absolute_resource_path, None).into_owned()
+          } else {
+            absolute_resource_path.to_owned()
+          },
           relative_resource_path,
           hash,
           resource,
@@ -182,18 +225,21 @@ impl ModuleFilenameHelpers {
           resource[..resource.len().saturating_sub(q)].to_string()
         };
 
-        let absolute_resource_path = source.split('!').next_back().unwrap_or("").to_string();
+        let absolute_resource_path = source.split('!').next_back().unwrap_or("");
         let relative_resource_path = resolve_relative_resource_path(
-          &absolute_resource_path,
+          absolute_resource_path,
           unresolved_source_map_path,
           options.experiments.runtime_mode,
-        );
+          |base| format_resource_request(absolute_resource_path, base),
+        )
+        .map(Cow::into_owned);
 
         ModuleFilenameTemplateFnCtx {
           short_identifier,
           identifier,
           module_id: String::new(),
-          absolute_resource_path,
+          absolute_resource_path: format_resource_request(absolute_resource_path, None)
+            .into_owned(),
           relative_resource_path,
           hash,
           resource,
@@ -297,6 +343,7 @@ impl ModuleFilenameHelpers {
       unresolved_source_map_path,
       short_identifier: Default::default(),
       identifier: Default::default(),
+      resource_identifier: Default::default(),
     }
   }
 }
@@ -344,6 +391,7 @@ struct ModuleFilenameTemplateStringCtx<'a> {
   // Lazy fields using OnceCell for caching
   short_identifier: OnceCell<Cow<'a, str>>,
   identifier: OnceCell<Cow<'a, str>>,
+  resource_identifier: OnceCell<Cow<'a, str>>,
 }
 
 impl<'a> ModuleFilenameTemplateStringCtx<'a> {
@@ -386,38 +434,71 @@ impl<'a> ModuleFilenameTemplateStringCtx<'a> {
     match &self.source_reference {
       SourceReference::Module(module_identifier) => {
         ChunkGraph::get_module_id(&self.compilation.module_ids_artifact, *module_identifier)
-          .map(|s| s.as_str())
-          .unwrap_or_default()
+          .map_or_default(|s| s.as_str())
       }
       SourceReference::Source(_) => "",
     }
   }
 
-  pub fn absolute_resource_path(&self) -> &str {
+  fn absolute_resource_request(&self) -> (&str, bool) {
     match &self.source_reference {
       SourceReference::Module(module_identifier) => {
-        module_identifier.split('!').next_back().unwrap_or("")
+        let module_graph = self.compilation.get_module_graph();
+        let module = module_graph
+          .module_by_identifier(module_identifier)
+          .expect("source reference should resolve to a module");
+        if let Some(resource) = module
+          .downcast_ref::<NormalModule>()
+          .map(|module| module.resource_resolved_data())
+          .filter(|resource| resource.path().is_some())
+        {
+          return (resource.resource(), true);
+        }
+        (
+          module_identifier.rsplit('!').next().unwrap_or_default(),
+          false,
+        )
       }
-      SourceReference::Source(source) => source.split('!').next_back().unwrap_or(""),
+      SourceReference::Source(source) => (source.rsplit('!').next().unwrap_or_default(), true),
+    }
+  }
+
+  pub fn absolute_resource_path(&self) -> Cow<'_, str> {
+    let (request, is_file) = self.absolute_resource_request();
+    if is_file {
+      format_resource_request(request, None)
+    } else {
+      Cow::Borrowed(request)
     }
   }
 
   pub fn relative_resource_path(&self) -> Option<Cow<'_, str>> {
-    match &self.source_reference {
-      SourceReference::Module(_) => {
-        let short_identifier = self.short_identifier();
-        let resource = short_identifier.split('!').next_back().unwrap_or("");
-        Some(Cow::Borrowed(resource))
+    let (request, is_file) = self.absolute_resource_request();
+    let resolved = resolve_relative_resource_path(
+      request,
+      self.unresolved_source_map_path,
+      self.compilation.options.experiments.runtime_mode,
+      |base| {
+        if is_file {
+          format_resource_request(request, base)
+        } else {
+          Cow::Borrowed(self.resource())
+        }
+      },
+    );
+
+    match (resolved, &self.source_reference) {
+      (Some(path), _) => Some(path),
+      (None, SourceReference::Module(_)) => {
+        // Eval devtool modes have no source map file path to resolve against.
+        let resource = self.resource();
+        Some(if is_file {
+          format_resource_request(resource, None)
+        } else {
+          Cow::Borrowed(resource)
+        })
       }
-      SourceReference::Source(_) => {
-        let absolute_resource_path = self.absolute_resource_path();
-        resolve_relative_resource_path(
-          absolute_resource_path,
-          self.unresolved_source_map_path,
-          self.compilation.options.experiments.runtime_mode,
-        )
-        .map(Cow::Owned)
-      }
+      (None, SourceReference::Source(_)) => None,
     }
   }
 
@@ -427,13 +508,37 @@ impl<'a> ModuleFilenameTemplateStringCtx<'a> {
   }
 
   pub fn resource(&self) -> &str {
-    let short_identifier = self.short_identifier();
-    short_identifier.split('!').next_back().unwrap_or("")
+    let resource_identifier = self.resource_identifier();
+    resource_identifier.split('!').next_back().unwrap_or("")
   }
 
   pub fn loaders(&self) -> &str {
-    let short_identifier = self.short_identifier();
-    get_before(short_identifier, "!")
+    let resource_identifier = self.resource_identifier();
+    get_before(resource_identifier, "!")
+  }
+
+  /// Returns the request path without readable-identifier decorations such as `css `.
+  pub fn resource_identifier(&self) -> &str {
+    self.resource_identifier.get_or_init(|| {
+      let Compilation { options, .. } = self.compilation;
+      let context = &options.context;
+
+      match &self.source_reference {
+        SourceReference::Module(module_identifier) => {
+          let module_graph = self.compilation.get_module_graph();
+          let module = module_graph
+            .module_by_identifier(module_identifier)
+            .unwrap_or_else(|| {
+              panic!("failed to find a module for the given identifier '{module_identifier}'")
+            });
+          match module.downcast_ref::<NormalModule>() {
+            Some(normal_module) => Cow::Owned(contextify(context, normal_module.user_request())),
+            None => module.readable_identifier(context),
+          }
+        }
+        SourceReference::Source(source) => Cow::Owned(contextify(context, source)),
+      }
+    })
   }
 
   pub fn all_loaders(&self) -> &str {
@@ -527,7 +632,7 @@ fn template_replace<'a>(s: &str, ctx: &ModuleFilenameTemplateStringCtx<'a>) -> S
             b"[absolute-resourcepath]" |
             b"[abs-resourcepath]" |
             b"[absoluteresourcepath]" |
-            b"[absresourcepath]" => buf.push_str(ctx.absolute_resource_path()),
+            b"[absresourcepath]" => buf.push_str(&ctx.absolute_resource_path()),
 
             b"[relative-resource-path]" |
             b"[relativeresource-path]" |

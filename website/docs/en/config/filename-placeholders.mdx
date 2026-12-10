@@ -14,7 +14,7 @@ For example, the `[contenthash]` placeholder generates a hash based on the file 
 
 Here is an example showing how `[name]` and `[contenthash]` can be used in [output.filename](/config/output#outputfilename):
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const isProd = process.env.NODE_ENV === 'production';
 
 export default {
@@ -125,7 +125,7 @@ Hash placeholders (`[hash]`, `[contenthash]`, `[chunkhash]`) support length modi
 
 Example truncating `[contenthash]` to 8 characters:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const isProd = process.env.NODE_ENV === 'production';
 
 export default {
@@ -137,7 +137,7 @@ export default {
 
 You can also specify a digest (only `base64` is supported) and length:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const isProd = process.env.NODE_ENV === 'production';
 
 export default {
@@ -163,7 +163,7 @@ If you want to preserve the literal placeholder text instead of having Rspack in
 
 For example, to include `[name]` in the filename, rather than interpolating it as the chunk name, you can escape it with backslashes:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     filename: '\\[name\\].js',
@@ -177,7 +177,7 @@ Some options allow specifying a function instead of a string.
 
 For example, `output.filename` option accepts a function, which will be called during compilation and receives a `PathData` object containing contextual information.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     filename: (pathData) => {

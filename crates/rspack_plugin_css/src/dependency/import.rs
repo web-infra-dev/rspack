@@ -1,14 +1,18 @@
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
-  AsContextDependency, CssExportType, CssModuleRenderCondition, Dependency, DependencyCategory,
-  DependencyCodeGeneration, DependencyId, DependencyRange, DependencyTemplate,
-  DependencyTemplateType, DependencyType, ModuleDependency, ResourceIdentifier, TemplateContext,
-  TemplateReplaceSource, css_module_render_conditions_identifier,
+  AsContextDependency, Compilation, CssExportType, CssModuleRenderCondition, Dependency,
+  DependencyCategory, DependencyCodeGeneration, DependencyId, DependencyRange, DependencyTemplate,
+  DependencyTemplateType, DependencyType, ModuleDependency, ResourceIdentifier, RuntimeSpec,
+  TemplateContext, TemplateReplaceSource, css_module_render_conditions_identifier,
   iter_css_module_render_conditions, push_css_module_identifier_part,
 };
+use rspack_hash::{RspackHasher, rspack_hash_object};
 
-use crate::utils::source_order_to_i32;
+use crate::{merge_import_conditions::merge_css_import_conditions, utils::source_order_to_i32};
 
+/// A stylesheet import, for example `@import "./base.css" screen;`.
+/// Owns the module request and rendering conditions, and removes the original
+/// at-rule when the imported stylesheet is emitted by the CSS pipeline.
 #[cacheable]
 #[derive(Debug)]
 pub struct CssImportDependency {
@@ -56,6 +60,13 @@ impl CssImportDependency {
     &self.render_condition
   }
 
+  pub fn merged_render_condition(&self) -> Option<CssModuleRenderCondition> {
+    if self.inherited_render_conditions.is_empty() && self.render_condition.is_empty() {
+      return None;
+    }
+    merge_css_import_conditions(&self.inherited_render_conditions, &self.render_condition)
+  }
+
   pub fn export_type(&self) -> Option<CssExportType> {
     self.export_type
   }
@@ -88,7 +99,8 @@ impl Dependency for CssImportDependency {
   }
 
   fn could_affect_referencing_module(&self) -> rspack_core::AffectType {
-    rspack_core::AffectType::True
+    // A stylesheet can be embedded through multiple levels of @import.
+    rspack_core::AffectType::Transitive
   }
 }
 
@@ -105,6 +117,18 @@ impl ModuleDependency for CssImportDependency {
 
 #[cacheable_dyn]
 impl DependencyCodeGeneration for CssImportDependency {
+  fn update_hash(
+    &self,
+    hasher: &mut RspackHasher,
+    _compilation: &Compilation,
+    _runtime: Option<&RuntimeSpec>,
+  ) {
+    rspack_hash_object!(hasher, {
+      "resourceIdentifier" => &self.resource_identifier,
+      "range" => &self.range,
+    });
+  }
+
   fn dependency_template(&self) -> Option<DependencyTemplateType> {
     Some(CssImportDependencyTemplate::template_type())
   }
@@ -161,56 +185,5 @@ impl DependencyTemplate for CssImportDependencyTemplate {
       .expect("CssImportDependencyTemplate should be used for CssImportDependency");
 
     source.replace_static(dep.range.start, dep.range.end, "", None);
-  }
-}
-
-#[cfg(test)]
-mod tests {
-  use rspack_core::{CssLayer, CssModuleRenderCondition};
-
-  use super::create_resource_identifier;
-
-  #[test]
-  fn creates_resource_identifier_with_render_conditions() {
-    let first = create_resource_identifier(
-      "./style.css",
-      &[],
-      &CssModuleRenderCondition::new(
-        Some("screen".into()),
-        Some("display: grid".into()),
-        Some(CssLayer::Named("theme".into())),
-      ),
-      None,
-    );
-    let second = create_resource_identifier(
-      "./style.css",
-      &[],
-      &CssModuleRenderCondition::new(
-        Some("print".into()),
-        Some("display: grid".into()),
-        Some(CssLayer::Named("theme".into())),
-      ),
-      None,
-    );
-
-    assert_ne!(first, second);
-  }
-
-  #[test]
-  fn creates_resource_identifier_without_delimiter_collisions() {
-    let first = create_resource_identifier(
-      "a|1:b",
-      &[],
-      &CssModuleRenderCondition::new(None, Some("x|1:y".into()), None),
-      None,
-    );
-    let second = create_resource_identifier(
-      "a",
-      &[],
-      &CssModuleRenderCondition::new(None, Some("1:b|x|1:y".into()), None),
-      None,
-    );
-
-    assert_ne!(first, second);
   }
 }

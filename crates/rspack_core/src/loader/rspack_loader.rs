@@ -1,15 +1,17 @@
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 use rspack_error::{Diagnostic, Result};
 use rspack_fs::ReadableFileSystem;
-use rspack_loader_runner::{Content, Loader, LoaderContext, LoaderRunnerPlugin, ResourceData};
-use rspack_paths::InternedPathSet;
+use rspack_loader_runner::{
+  Content, LoaderContext, LoaderDependencies, LoaderRunnerPlugin, ResourceData,
+};
+use rspack_paths::InternedPath;
 use rspack_sources::SourceMap;
 
 use crate::{
   RunnerContext, SharedPluginDriver,
-  loader::loader_cache::{LoaderCacheAction, after_normal_loader, before_normal_loader},
-  utils::extract_source_map,
+  loader::loader_cache::{LoaderCacheAction, after_normal_chain, before_normal_chain},
+  utils::{SourceMapExtraction, extract_source_map_cow},
 };
 
 pub struct RspackLoaderRunnerPlugin {
@@ -37,8 +39,10 @@ impl LoaderRunnerPlugin for RspackLoaderRunnerPlugin {
   async fn process_resource(
     &self,
     resource_data: &ResourceData,
+    diagnostics: &mut Vec<Diagnostic>,
+    dependencies: &mut LoaderDependencies,
     fs: Arc<dyn ReadableFileSystem>,
-  ) -> Result<Option<(Content, Option<SourceMap<'static>>, InternedPathSet)>> {
+  ) -> Result<Option<(Content, Option<SourceMap>)>> {
     // First try the plugin's read_resource hook
     let result = self
       .plugin_driver
@@ -50,48 +54,39 @@ impl LoaderRunnerPlugin for RspackLoaderRunnerPlugin {
     if let Some(content) = result {
       if let Some(true) = self.extract_source_map {
         // Try to extract source map from the content
-        let extract_result = match &content {
-          Content::String(s) => extract_source_map(fs, s, resource_data.resource()).await,
-          Content::Buffer(b) => match simdutf8::basic::from_utf8(b) {
-            Ok(s) => extract_source_map(fs, s, resource_data.resource()).await,
-            Err(_) => {
-              extract_source_map(fs, &String::from_utf8_lossy(b), resource_data.resource()).await
-            }
-          },
+        let source = match &content {
+          Content::String(s) => Cow::Borrowed(s.as_str()),
+          Content::Buffer(b) => {
+            simdutf8::basic::from_utf8(b).map_or_else(|_| String::from_utf8_lossy(b), Cow::Borrowed)
+          }
         };
+        let extract_result = extract_source_map_cow(fs, source, resource_data.resource()).await;
 
         match extract_result {
-          Ok(extract_result) => {
-            // Convert file dependencies to interned paths for reuse across cache contexts.
-            let file_deps = extract_result
-              .file_dependencies
-              .map(|deps| deps.into_iter().map(Into::into).collect())
-              .unwrap_or_default();
+          Ok(SourceMapExtraction {
+            source,
+            source_map,
+            file_dependencies,
+          }) => {
+            if let Some(file_dependencies) = file_dependencies {
+              dependencies
+                .file
+                .extend(file_dependencies.into_iter().map(InternedPath::from));
+            }
 
             // Preserve the input type: non-raw JS loaders strip a BOM only from buffers.
-            let content = if content.is_buffer() {
-              Content::Buffer(extract_result.source.into_bytes())
-            } else {
-              Content::String(extract_result.source)
+            let content = match source {
+              Cow::Borrowed(_) => content,
+              Cow::Owned(source) if content.is_buffer() => Content::Buffer(source.into_bytes()),
+              Cow::Owned(source) => Content::String(source),
             };
 
-            return Ok(Some((content, extract_result.source_map, file_deps)));
+            return Ok(Some((content, source_map)));
           }
-          Err(e) => {
-            // If extraction fails, return original content with empty dependencies
-            // Log the error as a warning
-            self
-              .plugin_driver
-              .diagnostics
-              .lock()
-              .expect("should get lock")
-              .push(Diagnostic::warn("extractSourceMap".into(), e));
-            return Ok(Some((content, None, InternedPathSet::default())));
-          }
+          Err(e) => diagnostics.push(Diagnostic::warn("extractSourceMap".into(), e)),
         }
       }
-      // Return original content with empty dependencies when extract_source_map is disabled
-      return Ok(Some((content, None, InternedPathSet::default())));
+      return Ok(Some((content, None)));
     }
 
     // If no plugin handled it, return None so the default logic can handle it
@@ -107,27 +102,42 @@ impl LoaderRunnerPlugin for RspackLoaderRunnerPlugin {
       .await
   }
 
-  async fn run_normal_loader(
-    &self,
-    context: &mut LoaderContext<Self::Context>,
-    loader: Arc<dyn Loader<Self::Context>>,
-  ) -> Result<()> {
-    let cache_action = if context.current_loader().cache() {
-      before_normal_loader(context).await?
+  async fn run_normal_chain(&self, context: &mut LoaderContext<Self::Context>) -> Result<()> {
+    let chain = context
+      .current_root_chain()
+      .expect("normal execution requires a current root chain");
+    let is_cache_entry =
+      context.current_loader().cache() && context.loader_index == chain.end as i32 - 1;
+    if is_cache_entry {
+      let loader_index = context.loader_index as usize;
+      if context.loader_items[loader_index].filter().is_some()
+        && context.loader_items[loader_index].should_skip_normal(context.content())
+      {
+        context.loader_items[loader_index].set_normal_executed();
+        context.loader_index -= 1;
+        return Ok(());
+      }
+    }
+    let cache_action = if is_cache_entry {
+      before_normal_chain(context).await?
     } else {
       LoaderCacheAction::Disabled
     };
     if matches!(cache_action, LoaderCacheAction::Hit) {
-      context.current_loader().set_finish_called();
+      let chain_start = chain.start;
+      for loader_index in chain {
+        let state = &context.loader_items[loader_index];
+        state.set_normal_executed();
+        state.set_finish_called();
+      }
+      context.loader_index = chain_start as i32 - 1;
+      context.merge_dependency_changes();
       return Ok(());
     }
 
-    loader.run(context).await?;
-    if !context.current_loader().finish_called() {
-      context.finish_with_empty();
-    }
+    context.run_normal_chain().await?;
     if let LoaderCacheAction::Miss(state) = cache_action {
-      after_normal_loader(context, &state).await;
+      after_normal_chain(context, &state).await;
     }
     Ok(())
   }
