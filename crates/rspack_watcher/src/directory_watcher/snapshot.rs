@@ -189,7 +189,7 @@ impl DirectoryWatcher {
 
   pub fn set_missing(&mut self, item: &InternedPath, initial: bool) -> bool {
     let norm = normalize_dir_path(item);
-    self.scan.record_initial_removed(norm.clone());
+    self.scan.record_initial_removed(&norm);
     let was_dir = self.remove_subdir(&norm);
     let mut had_record = false;
     for key in [item, &norm] {
@@ -234,8 +234,9 @@ impl DirectoryWatcher {
   /// the active scan loop (`scanning` / `scan_again` / `scan_id`).
   pub(crate) fn clear_for_unreadable_scan(&mut self) -> Vec<InternedPath> {
     self.exists_on_disk = false;
+    let removed_dirs = self.clear_snapshot_for_removal();
     self.scan.mark_initial_finished();
-    self.clear_snapshot_for_removal()
+    removed_dirs
   }
 
   pub(crate) fn nested_child_dirs(&self) -> Vec<InternedPath> {

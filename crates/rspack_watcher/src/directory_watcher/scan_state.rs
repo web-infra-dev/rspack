@@ -109,9 +109,9 @@ impl ScanState {
     }
   }
 
-  pub(crate) fn record_initial_removed(&mut self, norm: InternedPath) {
+  pub(crate) fn record_initial_removed(&mut self, norm: &InternedPath) {
     if let InitialScanState::Pending { removed } = &mut self.initial {
-      removed.insert(norm);
+      removed.insert(norm.clone());
     }
   }
 
