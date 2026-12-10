@@ -16,6 +16,7 @@ import * as swc from '../swc';
 import { cleverMerge } from '../util/cleverMerge';
 import { createHash } from '../util/createHash';
 import { absolutify, contextify } from '../util/identifier';
+import { deserializeError, serializeError } from '../util/worker/error';
 import type {
   WorkerError,
   WorkerMessage,
@@ -39,10 +40,8 @@ import {
   type WorkerRpcRequest,
 } from './protocol';
 import {
-  deserializeError,
   isWorkerResponseErrorMessage,
   isWorkerResponseMessage,
-  serializeError,
 } from './service';
 import { convertArgs, getLoaderOptions, runSyncOrAsync } from './utils';
 
