@@ -619,8 +619,6 @@ export declare enum EnforceExtension {
   Disabled = 2,
 }
 
-export declare function ensureJsTaskPool(ownerThreadId: number): void
-
 /**
  * Expected version of @rspack/core to the current binding version
  * @internal
@@ -632,6 +630,8 @@ export declare function externalModuleGetUserRequest(module: Module): string
 export declare function formatDiagnostic(diagnostic: JsDiagnostic): ExternalObject<'Diagnostic'>
 
 export declare function importModule(handle: ExternalObject<'ModuleExecutorHandle'>, request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error | null, res?: JsExecuteModuleResult) => void): void
+
+export declare function isCompilerThreadAlive(threadId: number): boolean
 
 export interface JsAddingRuntimeModule {
   name: string
@@ -3593,6 +3593,10 @@ export interface RegisterJsTaps {
   registerRsdoctorPluginModuleSourcesTaps: (stages: Array<number>) => Array<{ function: ((arg: JsRsdoctorModuleSourcesPatch) => Promise<boolean | undefined>); stage: number; }>
   registerRsdoctorPluginAssetsTaps: (stages: Array<number>) => Array<{ function: ((arg: JsRsdoctorAssetPatch) => Promise<boolean | undefined>); stage: number; }>
 }
+
+export declare function registerSharedJsTaskPool(): boolean
+
+export declare function resolveJsTaskPoolOwner(threadId: number): number
 
 export interface ResolveResult {
   path?: string

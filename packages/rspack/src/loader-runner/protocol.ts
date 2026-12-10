@@ -10,6 +10,7 @@ import { extractLoaderName } from './utils';
 
 const require = createRequire(import.meta.url);
 
+export const SHARED_POOL_MESSAGE_KEY = '__rspackSharedLoaderPool';
 export const BRIDGE_CONNECT_KEY = '__rspackLoaderBridgeConnect';
 
 export enum RequestType {

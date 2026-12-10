@@ -6,6 +6,7 @@ import {
 } from 'node:worker_threads';
 
 import {
+  isCompilerThreadAlive,
   type JsLoaderRunEffects,
   type JsLoaderRunResult,
   type JsLoaderTask,
@@ -67,7 +68,9 @@ async function getCompilerChannel(
 
   const connect = (async () => {
     const { port1, port2 } = new MessageChannel();
-    const channel = new RpcClient<WorkerRpcRequest>(port1);
+    const channel = new RpcClient<WorkerRpcRequest>(port1, {
+      isPeerAlive: () => isCompilerThreadAlive(compilerThreadId),
+    });
     port1.once('close', () => {
       if (compilerChannels.get(compilerThreadId) === channel) {
         compilerChannels.delete(compilerThreadId);
