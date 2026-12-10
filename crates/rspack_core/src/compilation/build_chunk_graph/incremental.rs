@@ -107,7 +107,7 @@ impl CodeSplitter {
 
     let chunk_group_info = self
       .chunk_group_infos
-      .remove(&cgi_ukey)
+      .remove(cgi_ukey)
       .expect("when we have cgi ukey, we have cgi");
 
     for block in chunk_group_info.outgoing_blocks.iter() {
@@ -138,7 +138,7 @@ impl CodeSplitter {
 
     // remove child parent relations
     for child in chunk_group_info.children.iter() {
-      let Some(child_cgi) = self.chunk_group_infos.get_mut(child) else {
+      let Some(child_cgi) = self.chunk_group_infos.get_mut(*child) else {
         continue;
       };
 
@@ -166,7 +166,7 @@ impl CodeSplitter {
       parent_cg.children.swap_remove_full(&chunk_group_ukey);
 
       if let Some(parent_cgi) = self.chunk_group_info_map.get(parent)
-        && let Some(parent_cgi) = self.chunk_group_infos.get_mut(parent_cgi)
+        && let Some(parent_cgi) = self.chunk_group_infos.get_mut(*parent_cgi)
       {
         parent_cgi.children.swap_remove(&cgi_ukey);
         parent_cgi.available_children.swap_remove(&cgi_ukey);
@@ -221,7 +221,7 @@ impl CodeSplitter {
     let mut edges = vec![];
 
     // use `if let` because entry don't have incoming_blocks_by_cgi
-    if let Some(incoming_blocks) = self.incoming_blocks_by_cgi.get(&chunk_group_info.ukey) {
+    if let Some(incoming_blocks) = self.incoming_blocks_by_cgi.get(&cgi_ukey) {
       for block in incoming_blocks {
         self.block_to_chunk_group.remove(block);
 
@@ -238,7 +238,7 @@ impl CodeSplitter {
         };
 
         for parent_cgi in parents {
-          let Some(parent_cg) = self.chunk_group_infos.get(parent_cgi) else {
+          let Some(parent_cg) = self.chunk_group_infos.get(*parent_cgi) else {
             continue;
           };
 
@@ -260,7 +260,7 @@ impl CodeSplitter {
     self.stat_invalidated_chunk_group += 1;
 
     for child in chunk_group_info.children.iter() {
-      let Some(child_cgi) = self.chunk_group_infos.get_mut(child) else {
+      let Some(child_cgi) = self.chunk_group_infos.get_mut(*child) else {
         continue;
       };
 
@@ -390,10 +390,10 @@ impl CodeSplitter {
       return Ok(false);
     }
 
-    let Some(cgi) = self.chunk_group_infos.get(&cgi_ukey) else {
+    let Some(cgi) = self.chunk_group_infos.get(cgi_ukey) else {
       return Ok(false);
     };
-    let Some(blocks) = self.incoming_blocks_by_cgi.get(&cgi.ukey) else {
+    let Some(blocks) = self.incoming_blocks_by_cgi.get(&cgi_ukey) else {
       return Ok(false);
     };
 
@@ -755,7 +755,7 @@ impl CodeSplitter {
 
     self.chunk_caches.clear();
 
-    for cgi in self.chunk_group_infos.values() {
+    for (cgi_ukey, cgi) in &self.chunk_group_infos {
       let cg = compilation
         .build_chunk_graph_artifact
         .chunk_group_by_ukey
@@ -763,7 +763,7 @@ impl CodeSplitter {
       let chunk = cg.chunks[0];
       let module_graph = compilation.get_module_graph();
 
-      let Some(blocks) = self.incoming_blocks_by_cgi.get(&cgi.ukey) else {
+      let Some(blocks) = self.incoming_blocks_by_cgi.get(&cgi_ukey) else {
         continue;
       };
 

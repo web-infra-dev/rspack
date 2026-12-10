@@ -66,6 +66,7 @@ serde                      = { workspace = true }
 serde_json                 = { workspace = true }
 simd-json                  = { workspace = true }
 simdutf8                   = { workspace = true }
+slotmap                    = { workspace = true }
 smallvec                   = { workspace = true }
 smol_str                   = { workspace = true }
 sugar_path                 = { workspace = true }

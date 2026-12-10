@@ -4261,6 +4261,7 @@ dependencies = [
  "serde_json",
  "simd-json",
  "simdutf8",
+ "slotmap",
  "smallvec",
  "smol_str",
  "sugar_path",

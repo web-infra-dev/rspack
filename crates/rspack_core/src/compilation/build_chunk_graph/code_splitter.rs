@@ -1,7 +1,7 @@
 use std::{
   collections::hash_map,
   hash::BuildHasherDefault,
-  sync::{Arc, LazyLock, atomic::AtomicU32},
+  sync::{Arc, LazyLock},
 };
 
 use itertools::Itertools;
@@ -14,6 +14,7 @@ use rspack_util::{
   itoa,
 };
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet, FxHasher};
+use slotmap::{SlotMap, new_key_type};
 
 use super::incremental::ChunkCreateData;
 use crate::{
@@ -161,7 +162,6 @@ fn prepare_module_connection_map(
 #[derive(Debug, Default)]
 pub struct ChunkGroupInfo {
   pub initialized: bool,
-  pub ukey: CgiUkey,
   pub chunk_group: ChunkGroupUkey,
   pub chunk_loading: bool,
   pub async_chunks: bool,
@@ -195,7 +195,6 @@ impl ChunkGroupInfo {
   ) -> Self {
     Self {
       initialized: false,
-      ukey: CgiUkey::new(),
       chunk_group,
       chunk_loading,
       async_chunks,
@@ -240,24 +239,9 @@ impl ChunkGroupInfo {
   }
 }
 
-static NEXT_CGI_UKEY: AtomicU32 = AtomicU32::new(0);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct CgiUkey(u32, std::marker::PhantomData<ChunkGroupInfo>);
-
-impl Default for CgiUkey {
-  fn default() -> Self {
-    Self::new()
-  }
-}
-
-impl CgiUkey {
-  pub fn new() -> Self {
-    Self(
-      NEXT_CGI_UKEY.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-      std::marker::PhantomData,
-    )
-  }
+// These handles stay inside one CodeSplitter, including its incremental work queues.
+new_key_type! {
+  pub struct CgiUkey;
 }
 
 pub(crate) type BlockModulesRuntimeMap = HashMap<Option<Arc<RuntimeSpec>>, BlockConnectionMap>;
@@ -329,7 +313,7 @@ pub(crate) type BlockModulesRuntimeMap = HashMap<Option<Arc<RuntimeSpec>>, Block
 #[derive(Debug, Default)]
 pub(crate) struct CodeSplitter {
   pub(crate) chunk_group_info_map: HashMap<ChunkGroupUkey, CgiUkey>,
-  pub(crate) chunk_group_infos: HashMap<CgiUkey, ChunkGroupInfo>,
+  pub(crate) chunk_group_infos: SlotMap<CgiUkey, ChunkGroupInfo>,
   outdated_order_index_chunk_groups: HashSet<CgiUkey>,
   pub(crate) incoming_blocks_by_cgi: HashMap<CgiUkey, DependenciesBlockIdentifierSet>,
   pub(crate) runtime_chunks: HashSet<ChunkUkey>,
@@ -566,14 +550,14 @@ impl CodeSplitter {
   pub(crate) fn chunk_group_info(&self, ukey: &CgiUkey) -> &ChunkGroupInfo {
     self
       .chunk_group_infos
-      .get(ukey)
+      .get(*ukey)
       .unwrap_or_else(|| panic!("ChunkGroupInfo({ukey:?}) not found"))
   }
 
   pub(crate) fn chunk_group_info_mut(&mut self, ukey: &CgiUkey) -> &mut ChunkGroupInfo {
     self
       .chunk_group_infos
-      .get_mut(ukey)
+      .get_mut(*ukey)
       .unwrap_or_else(|| panic!("ChunkGroupInfo({ukey:?}) not found"))
   }
 
@@ -755,11 +739,7 @@ impl CodeSplitter {
 
     modules.extend(included_modules);
 
-    let cgi = chunk_group_info.ukey;
-    self
-      .chunk_group_infos
-      .entry(cgi)
-      .or_insert(chunk_group_info);
+    let cgi = self.chunk_group_infos.insert(chunk_group_info);
 
     self.chunk_group_info_map.insert(entrypoint.ukey, cgi);
     if let Some(name) = entrypoint.name() {
@@ -1225,7 +1205,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
 
       let module_graph = compilation.get_module_graph();
 
-      let roots = if let Some(blocks) = self.incoming_blocks_by_cgi.get(&cgi.ukey) {
+      let roots = if let Some(blocks) = self.incoming_blocks_by_cgi.get(&outdated) {
         let mut blocks = blocks.iter().copied().collect::<Vec<_>>();
         blocks.sort_unstable();
 
@@ -1670,7 +1650,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
 
     let chunk_group_info = self
       .chunk_group_infos
-      .get(&item.chunk_group_info)
+      .get(item.chunk_group_info)
       .expect("should have cgi");
     let min_available_modules = chunk_group_info.min_available_modules.clone();
 
@@ -1755,7 +1735,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
   ) -> Result<()> {
     self.edges.insert(block_id, module_id);
 
-    let Some(item_chunk_group_info) = self.chunk_group_infos.get_mut(&item_chunk_group_info_ukey)
+    let Some(item_chunk_group_info) = self.chunk_group_infos.get_mut(item_chunk_group_info_ukey)
     else {
       return Ok(());
     };
@@ -1792,10 +1772,10 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       .and_then(|block| block.get_group_options().and_then(|o| o.entry_options()))
       .is_some();
 
-    let cgi = if let Some(cgi) = cgi {
+    let cgi = if let Some(&key) = cgi {
       let cgi = self
         .chunk_group_infos
-        .get(cgi)
+        .get(key)
         .unwrap_or_else(|| panic!("should have chunk group info for block {block_id:?}"));
       let module_graph = compilation.get_module_graph();
       let block = module_graph
@@ -1808,7 +1788,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
         c = Some(cgi.chunk_group);
       }
 
-      cgi.ukey
+      key
     } else if !has_entry_options && (!item_async_chunks || !item_chunk_loading) {
       self.queue.push(QueueAction::ProcessBlock(ProcessBlock {
         block: block_id.into(),
@@ -1903,9 +1883,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
               .map_or(item_chunk_loading, |x| !matches!(x, ChunkLoading::Disable)),
             entry_options.async_chunks.unwrap_or(item_async_chunks),
           );
-          let ukey = cgi.ukey;
-
-          self.chunk_group_infos.entry(ukey).or_insert(cgi);
+          let ukey = self.chunk_group_infos.insert(cgi);
 
           entrypoint.set_runtime_chunk(chunk.ukey());
           entrypoint.set_entrypoint_chunk(chunk.ukey());
@@ -2012,8 +1990,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
           item_async_chunks,
         );
 
-        let info_ukey = info.ukey;
-        self.chunk_group_infos.entry(info_ukey).or_insert(info);
+        let info_ukey = self.chunk_group_infos.insert(info);
 
         self.next_chunk_group_index += 1;
         chunk_group.index = Some(self.next_chunk_group_index);
@@ -2134,7 +2111,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       let (chunk_group_ukey, resulting_available_modules, runtime) = {
         let chunk_group_info = self
           .chunk_group_infos
-          .get_mut(&chunk_group_info_ukey)
+          .get_mut(chunk_group_info_ukey)
           .unwrap_or_else(|| panic!("ChunkGroupInfo({chunk_group_info_ukey:?}) not found"));
         let chunk_group_ukey = chunk_group_info.chunk_group;
         chunk_group_info
@@ -2165,7 +2142,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
         let (target_group, updated) = {
           let target_cgi = self
             .chunk_group_infos
-            .get_mut(&target_ukey)
+            .get_mut(target_ukey)
             .unwrap_or_else(|| panic!("ChunkGroupInfo({target_ukey:?}) not found"));
           let target_group = target_cgi.chunk_group;
 
@@ -2218,7 +2195,6 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
     let outdated_chunk_group_info = std::mem::take(&mut self.outdated_chunk_group_info);
     for chunk_group_info_ukey in outdated_chunk_group_info {
       let (
-        cgi_ukey,
         chunk_group_ukey,
         min_available_modules,
         mut skipped_items,
@@ -2226,10 +2202,9 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       ) = {
         let cgi = self
           .chunk_group_infos
-          .get_mut(&chunk_group_info_ukey)
+          .get_mut(chunk_group_info_ukey)
           .unwrap_or_else(|| panic!("ChunkGroupInfo({chunk_group_info_ukey:?}) not found"));
         (
-          cgi.ukey,
           cgi.chunk_group,
           cgi.min_available_modules.clone(),
           std::mem::take(&mut cgi.skipped_items),
@@ -2257,7 +2232,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
           if !min_available_modules.bit(*ordinal) {
             queue.push(QueueAction::AddAndEnterModule(AddAndEnterModule {
               module: *module,
-              chunk_group_info: cgi_ukey,
+              chunk_group_info: chunk_group_info_ukey,
               chunk,
             }));
             false
@@ -2324,7 +2299,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       let (children, available_children) = {
         let cgi = self
           .chunk_group_infos
-          .get(&chunk_group_info_ukey)
+          .get(chunk_group_info_ukey)
           .unwrap_or_else(|| panic!("ChunkGroupInfo({chunk_group_info_ukey:?}) not found"));
         let children = if cgi.children.is_empty() {
           Vec::new()
@@ -2355,14 +2330,16 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       {
         let cgi = self
           .chunk_group_infos
-          .get_mut(&chunk_group_info_ukey)
+          .get_mut(chunk_group_info_ukey)
           .unwrap_or_else(|| panic!("ChunkGroupInfo({chunk_group_info_ukey:?}) not found"));
         cgi.skipped_items = skipped_items;
         cgi.skipped_module_connections = skipped_module_connections;
       }
 
       if origin_queue_len != self.queue.len() {
-        self.outdated_order_index_chunk_groups.insert(cgi_ukey);
+        self
+          .outdated_order_index_chunk_groups
+          .insert(chunk_group_info_ukey);
       }
     }
   }
@@ -2386,12 +2363,12 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       .iter()
       .filter_map(|info_ukey| {
         let info = chunk_group_infos
-          .get(info_ukey)
+          .get(*info_ukey)
           .unwrap_or_else(|| panic!("ChunkGroupInfo({info_ukey:?}) not found"));
         let mut source_ukeys = Vec::with_capacity(info.available_sources.len());
         for source_ukey in &info.available_sources {
           let source = chunk_group_infos
-            .get(source_ukey)
+            .get(*source_ukey)
             .unwrap_or_else(|| panic!("ChunkGroupInfo({source_ukey:?}) not found"));
           if !source.min_available_modules_init {
             return None;
@@ -2406,7 +2383,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       let available_modules = if let [source_ukey] = source_ukeys.as_slice() {
         let source = self
           .chunk_group_infos
-          .get_mut(source_ukey)
+          .get_mut(*source_ukey)
           .unwrap_or_else(|| panic!("ChunkGroupInfo({source_ukey:?}) not found"));
         let source_chunk_group = source.chunk_group;
         source.calculate_resulting_available_modules(
@@ -2424,7 +2401,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
         for source_ukey in source_ukeys {
           let source = self
             .chunk_group_infos
-            .get_mut(&source_ukey)
+            .get_mut(source_ukey)
             .unwrap_or_else(|| panic!("ChunkGroupInfo({source_ukey:?}) not found"));
           let source_chunk_group = source.chunk_group;
           source.calculate_resulting_available_modules(
@@ -2443,7 +2420,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       let should_update = {
         let info = self
           .chunk_group_infos
-          .get(&info_ukey)
+          .get(info_ukey)
           .unwrap_or_else(|| panic!("ChunkGroupInfo({info_ukey:?}) not found"));
         !info.min_available_modules_init
           || info.min_available_modules.as_ref() != available_modules.as_ref()
@@ -2456,7 +2433,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       self.outdated_chunk_group_info.insert(info_ukey);
       let info = self
         .chunk_group_infos
-        .get_mut(&info_ukey)
+        .get_mut(info_ukey)
         .unwrap_or_else(|| panic!("ChunkGroupInfo({info_ukey:?}) not found"));
       info.invalidate_resulting_available_modules();
       info.min_available_modules = available_modules;
@@ -2551,13 +2528,10 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
           continue;
         };
 
-        let (initialized, cgi_ukey) = {
-          let cgi = self.chunk_group_info(&info_ukey);
-          (cgi.initialized, cgi.ukey)
-        };
+        let initialized = self.chunk_group_info(&info_ukey).initialized;
         let mut needs_walk = !initialized || changed;
 
-        let blocks = self.incoming_blocks_by_cgi.entry(cgi_ukey).or_default();
+        let blocks = self.incoming_blocks_by_cgi.entry(info_ukey).or_default();
         if blocks.insert(process_block.block) {
           needs_walk = true;
         }
