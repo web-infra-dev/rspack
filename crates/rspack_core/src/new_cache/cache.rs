@@ -104,6 +104,10 @@ impl Cache {
     }
   }
 
+  pub fn is_enabled(&self) -> bool {
+    self.storage.memory_cache.is_some() || self.storage.idle_file_cache.is_some()
+  }
+
   pub fn has_file_cache(&self) -> bool {
     self.storage.idle_file_cache.is_some()
   }

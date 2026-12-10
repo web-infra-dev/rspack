@@ -2,16 +2,16 @@ use std::{borrow::Cow, sync::Arc};
 
 use rspack_cacheable::{cacheable, cacheable_dyn, with::AsVec};
 use rspack_core::{
-  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, ChunkGraph,
+  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildCachePolicy, BuildContext, ChunkGraph,
   CodeGenerationResultBuilder, Compilation, CompilerOptions, Context, DependenciesBlock,
-  DependenciesBlockData, DependencyRange, Etag, FactoryMetaStore, ImportPhase, LibIdentOptions,
-  Module, ModuleArgument, ModuleBuildResultState, ModuleCodeGenerationContext,
-  ModuleFactoryCreateData, ModuleGraph, ModuleIdentifier, ModuleLayer, ModuleType,
-  NeedBuildContext, OutputOptions, RuntimeGlobals, RuntimeSpec, SourceType, ValueCacheVersions,
-  impl_module_state, module_update_hash, rspack_sources::RawStringSource,
+  DependenciesBlockData, DependencyRange, FactoryMetaStore, ImportPhase, LibIdentOptions, Module,
+  ModuleArgument, ModuleBuildResultState, ModuleCodeGenerationContext, ModuleFactoryCreateData,
+  ModuleGraph, ModuleIdentifier, ModuleLayer, ModuleType, OutputOptions, RuntimeGlobals,
+  RuntimeSpec, SourceType, ValueCacheVersions, impl_module_state, module_update_hash,
+  rspack_sources::RawStringSource,
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
-use rspack_hash::{HashFunction, RspackHash, RspackHashDigest, RspackHasher};
+use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
 use rspack_plugin_javascript::dependency::CommonJsRequireDependency;
 use rspack_util::json_stringify;
 
@@ -194,28 +194,8 @@ impl Module for LazyCompilationProxyModule {
     }
   }
 
-  fn build_cache_etag(&self, options: &CompilerOptions) -> Option<Etag> {
-    let mut hasher = RspackHasher::new(&HashFunction::Xxhash64);
-    std::hash::Hash::hash(&(&self.client, self.active), &mut hasher);
-    if !self.active {
-      let closure_library = has_closure_library(&options.output);
-      std::hash::Hash::hash(&closure_library, &mut hasher);
-      if closure_library {
-        std::hash::Hash::hash(&(&self.layer, &self.reserved_externals), &mut hasher);
-        for externals in self.other_layer_externals() {
-          std::hash::Hash::hash(&(&externals.layer, &externals.requests), &mut hasher);
-        }
-      }
-    }
-    Some(Etag::from(format!("{:016x}", hasher.finish())))
-  }
-
-  async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {
-    Ok(
-      context.force_build
-        || self.active
-        || self.need_build.load(std::sync::atomic::Ordering::Relaxed),
-    )
+  fn build_cache_policy(&self, _options: &CompilerOptions) -> BuildCachePolicy {
+    BuildCachePolicy::Disabled
   }
 
   async fn build(

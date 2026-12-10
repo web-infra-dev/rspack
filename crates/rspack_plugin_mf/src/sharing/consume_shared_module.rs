@@ -4,12 +4,12 @@ use async_trait::async_trait;
 use rspack_cacheable::{cacheable, cacheable_dyn, with::Unsupported};
 use rspack_collections::Identifier;
 use rspack_core::{
-  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, CodeGenerationResultBuilder,
-  Compilation, CompilerOptions, Context, DependenciesBlock, DependenciesBlockData, Etag,
-  ExportsType, FactoryMetaStore, LibIdentOptions, Module, ModuleBuildResultState,
-  ModuleCodeGenerationContext, ModuleGraph, ModuleIdentifier, ModuleLayer, ModuleType,
-  NeedBuildContext, NormalModule, RuntimeGlobals, RuntimeSpec, SourceType, impl_module_state,
-  module_update_hash,
+  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildCachePolicy, BuildContext,
+  CodeGenerationResultBuilder, Compilation, CompilerOptions, Context, DependenciesBlock,
+  DependenciesBlockData, Etag, ExportsType, FactoryMetaStore, LibIdentOptions, Module,
+  ModuleBuildResultState, ModuleCodeGenerationContext, ModuleGraph, ModuleIdentifier, ModuleLayer,
+  ModuleType, NeedBuildContext, NormalModule, RuntimeGlobals, RuntimeSpec, SourceType,
+  impl_module_state, module_update_hash,
   rspack_sources::{RawStringSource, SourceExt},
   runtime_mode::RuntimeMode,
 };
@@ -219,8 +219,8 @@ impl Module for ConsumeSharedModule {
     )
   }
 
-  fn build_cache_etag(&self, _options: &CompilerOptions) -> Option<Etag> {
-    self.options.import.as_deref().map(Etag::from)
+  fn build_cache_policy(&self, _options: &CompilerOptions) -> BuildCachePolicy {
+    BuildCachePolicy::Enabled(self.options.import.as_deref().map(Etag::from))
   }
 
   async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {
