@@ -204,9 +204,9 @@ import logoText from './logo.svg?raw'; // SVG markup
 
 ### Compress images
 
-To compress emitted images during the build, install [minimizer-webpack-plugin](https://github.com/webpack/minimizer-webpack-plugin#images) and `sharp` as dev dependencies.
+You can install a third-party plugin to compress images or other static assets during the build.
 
-The example below uses sharp to compress PNG files. Keep `'...'` in [`optimization.minimizer`](/config/optimization#optimizationminimizer) so Rspack continues to minify JavaScript with SWC and CSS with Lightning CSS.
+The following example uses [minimizer-webpack-plugin](https://github.com/webpack/minimizer-webpack-plugin#images) with `sharp` to compress PNG files. Install both packages as dev dependencies. Keep `'...'` in [`optimization.minimizer`](/config/optimization#optimizationminimizer) so Rspack continues to minify JavaScript with SWC and CSS with Lightning CSS.
 
 ```js title="rspack.config.mjs"
 import MinimizerPlugin from 'minimizer-webpack-plugin';
