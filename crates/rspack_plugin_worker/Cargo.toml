@@ -12,10 +12,6 @@ version.workspace = true
 rspack_core  = { workspace = true }
 rspack_error = { workspace = true }
 rspack_hook  = { workspace = true }
-tracing      = { workspace = true }
-
-[package.metadata.cargo-shear]
-ignored = ["tracing"]
 
 [lints]
 workspace = true
