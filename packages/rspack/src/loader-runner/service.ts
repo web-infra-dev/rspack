@@ -88,12 +88,6 @@ type LoaderWorkerMessage = WorkerMessage<
   WorkerRpcNotification
 >;
 
-export function isWorkerResponseMessage(
-  message: WorkerMessage,
-): message is WorkerResponseMessage {
-  return message.type === 'response';
-}
-
 function isWorkerRequestMessage<TReq>(
   message: WorkerMessage<TReq, any, any>,
 ): message is WorkerRequestMessage<TReq> {
@@ -104,12 +98,6 @@ function isWorkerRequestSyncMessage<TSyncReq>(
   message: WorkerMessage<any, TSyncReq, any>,
 ): message is WorkerRequestSyncMessage<TSyncReq> {
   return message.type === 'request-sync';
-}
-
-export function isWorkerResponseErrorMessage(
-  message: WorkerMessage,
-): message is WorkerResponseErrorMessage {
-  return message.type === 'response-error';
 }
 
 const UNCLONEABLE_PATH_DEPTH = 6;
@@ -202,7 +190,7 @@ export const run = async (
         if (message.requestType === 'done') {
           resolve(message.data);
         } else {
-          reject(deserializeError(message.error));
+          reject(deserializeError(message.data[0]));
         }
       }
 
