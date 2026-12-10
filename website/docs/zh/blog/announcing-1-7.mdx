@@ -74,7 +74,7 @@ const text = decoder.decode(module.default);
 
 从 Rspack 1.7 开始，Rspack CLI 在构建 web 应用时也将默认对动态导入的模块启用按需编译。这一改进可以减少首次构建的模块数量，从而加快开发服务器的启动速度。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   // 当前默认配置
   lazyCompilation: {
@@ -242,7 +242,7 @@ Rstest 针对本地开发与调试场景进行了多项体验优化，让测试�
 
 启用方式非常简单：
 
-```js title="rspress.config.ts"
+```js filename="rspress.config.ts"
 import { defineConfig } from '@rspress/core';
 
 export default defineConfig({
@@ -291,7 +291,7 @@ export function Tab({ label }: { label: string }) {
 
 - 以下实验性选项已废弃，可以直接移除：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   // [!code --]
   experiments: {
@@ -307,7 +307,7 @@ export default {
 
 - 调整 `builtin:swc-loader` 中的 [collectTypeScriptInfo](/guide/builtin-loaders/swc-loader#collecttypescriptinfo) 选项位置，移除 `rspackExperiments` 层级：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [

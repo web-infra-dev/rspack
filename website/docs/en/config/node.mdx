@@ -33,7 +33,7 @@ See [the Node.js documentation](https://nodejs.org/api/globals.html#globals_glob
 
 For example, to disable `global` polyfill:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   node: {
     global: false,
@@ -63,7 +63,7 @@ Controls how Rspack handles the Node.js [`__filename`](https://nodejs.org/api/mo
 
 For example, to avoid processing `__filename` and `import.meta.filename`, preserving the original content in the output:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   node: {
     __filename: false,
@@ -73,7 +73,7 @@ export default {
 
 To replace `__filename` and `import.meta.filename` in ESM output with `fileURLToPath(import.meta.url)`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'node',
   output: {
@@ -107,7 +107,7 @@ Controls how Rspack handles the Node.js [`__dirname`](https://nodejs.org/api/mod
 
 For example, to avoid processing `__dirname` and `import.meta.dirname`, preserving the original content in the output:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   node: {
     __dirname: false,
@@ -117,7 +117,7 @@ export default {
 
 To replace `__dirname` and `import.meta.dirname` in ESM output with `fileURLToPath(import.meta.url + "/..")`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'node',
   output: {

@@ -51,7 +51,7 @@ Your team is developing an MPA application with dozens of pages. Most of the tim
 
 When lazy compilation is enabled, Rspack treats "entry points" and "dynamic imports" as split points. For example:
 
-```js title="src/a.js"
+```js filename="src/a.js"
 if (someCondition) {
   import('./b.js');
 }
@@ -69,7 +69,7 @@ When a developer accesses a particular page of the site, the build for that page
 
 Now, you can enable the lazy compilation feature in Rspack through the [experiments.lazyCompilation](/config/lazy-compilation) configuration:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const isDev = process.env.NODE_ENV === 'development';
 
 export default {
@@ -91,7 +91,7 @@ For CSS dependency analysis, we have developed [css-module-lexer](https://github
 
 With the integration of css-module-lexer, Rspack can now support more complex CSS Modules syntax, making its behaviour align with webpack's `css-loader`. For example, it can support the following CSS Modules syntax:
 
-```css title="style.module.css"
+```css filename="style.module.css"
 :local(.parent):global(.child) > ul {
   color: red;
 }

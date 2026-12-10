@@ -12,7 +12,7 @@ description: 'Inserts custom content at the beginning or end of generated chunk 
 
 To keep a copyright notice at the top of each chunk, add it after minification:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -28,7 +28,7 @@ export default {
 
 Rspack wraps the notice in a comment:
 
-```js title="dist/main.js"
+```js filename="dist/main.js"
 /*! Copyright Example UI contributors */
 // ...
 ```

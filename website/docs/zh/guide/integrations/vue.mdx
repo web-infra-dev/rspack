@@ -17,7 +17,7 @@ Rspack 提供两种方案来支持 Vue：
 
 目前，Rspack 已经完成了对 Vue 3 的支持，请确保你的 [rspack-vue-loader](https://github.com/rstackjs/rspack-vue-loader) 版本 >= 17.2.2，并进行如下配置：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { defineConfig } from '@rspack/cli';
 import { VueLoaderPlugin } from 'rspack-vue-loader';
 
@@ -40,7 +40,7 @@ export default defineConfig({
 
 由于 Rspack 原生支持了 CSS 模块的编译，因此你无需配置与 CSS 相关的 loader。另外，当你尝试使用 CSS 预处理器（如：less）时，你只需要添加如下配置即可：
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -58,7 +58,7 @@ export default {
 
 如果你不希望生成 CSS 文件，也可以直接配合 [`css-loader`](https://github.com/webpack/css-loader) 和 [`vue-style-loader`](https://github.com/vuejs/vue-style-loader) 组合使用：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -88,7 +88,7 @@ export default {
 
 Rspack 已经完成对 Vue 2（使用 vue-loader@15）的兼容。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -130,7 +130,7 @@ TypeScript 语法是通过 Rspack 内置的 `builtin:swc-loader` 进行支持的
 
 然后添加以下配置，即可在 `.jsx` 文件中使用 Vue 3 JSX 语法：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { defineConfig } from '@rspack/cli';
 
 export default defineConfig({

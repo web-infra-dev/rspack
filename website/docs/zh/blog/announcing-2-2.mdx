@@ -105,7 +105,7 @@ Rspack 现在支持为模块和 chunk 生成更短的 ID。相比当前的 `dete
 
 通过 [`optimization.chunkIds`](/config/optimization#optimizationchunkids) 和 [`optimization.moduleIds`](/config/optimization#optimizationmoduleids) 选项即可开启：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     chunkIds: 'compact-hashed',
@@ -140,7 +140,7 @@ const modules = import.meta.glob('./pages/**/*.js', {
 
 Rspack 现在支持 [Browserslist 的 Baseline 查询](https://web.dev/articles/use-baseline-with-browserslist)。你可以根据 Baseline 特性集来指定目标浏览器版本。例如，兼容 [**Baseline 广泛可用的特性**](https://web.dev/baseline)，可以配置：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'browserslist:baseline widely available',
 };
@@ -222,7 +222,7 @@ npx -y create-rsbuild@latest my-app -t octane-ts
 
 Rsbuild 现在支持将 [`server.port`](https://rsbuild.rs/zh/config/server/port#动态端口) 设置为 `0`，由操作系统自动分配一个可用端口：
 
-```ts title="rsbuild.config.ts"
+```ts filename="rsbuild.config.ts"
 export default {
   server: {
     port: 0,
@@ -236,7 +236,7 @@ export default {
 
 Rsbuild 现在支持同时配置多种压缩选项。为 [`minify.jsOptions`](https://rsbuild.rs/zh/config/output/minify#minifyjsoptions) 传入数组，可以针对不同产物设置不同的压缩策略。例如，仅移除主 bundle 中的 `console` 调用：
 
-```ts title="rsbuild.config.ts"
+```ts filename="rsbuild.config.ts"
 export default {
   output: {
     minify: {
@@ -285,7 +285,7 @@ Rstest 现在支持模块联邦测试：可以在 Node.js、JSDOM 和 Browser Mo
 
 在 Rstest 配置文件中引入 `@module-federation/rstest` 即可：
 
-```ts title="rstest.config.ts"
+```ts filename="rstest.config.ts"
 import { federation } from '@module-federation/rstest';
 import { defineConfig } from '@rstest/core';
 
@@ -331,7 +331,7 @@ Rstest 现在支持预打包 DOM 测试环境。开启后，Rstest 会预打包 
 
 该能力默认关闭，可通过 [`testEnvironment.prebundle`](https://rstest.rs/zh/config/test/test-environment#环境预打包) 开启：
 
-```ts title="rstest.config.ts"
+```ts filename="rstest.config.ts"
 import { defineConfig } from '@rstest/core';
 
 export default defineConfig({
@@ -352,7 +352,7 @@ Rslint 现在内置支持超过 500 条 lint 规则，并实现了 `@typescript-
 
 例如，你可以通过 `recommendedTypeChecked` 预设来启用所有推荐的类型感知规则：
 
-```ts title="rslint.config.ts"
+```ts filename="rslint.config.ts"
 import { defineConfig, js, ts } from '@rslint/core';
 
 export default defineConfig([
@@ -365,7 +365,7 @@ export default defineConfig([
 
 `defineConfig` 现在为 ESLint core 和 `@typescript-eslint` 规则提供完整的类型提示，包括规则名称和选项类型。
 
-```ts title="rslint.config.ts"
+```ts filename="rslint.config.ts"
 import { defineConfig } from '@rslint/core';
 
 export default defineConfig([
@@ -385,7 +385,7 @@ export default defineConfig([
 
 `@rslint/core` 现在提供内置的 [`globals`](https://rslint.rs/api/configuration/globals) 对象，其中包含浏览器、Node.js 和 Rstest 等常用环境的全局变量定义：
 
-```ts title="rslint.config.ts"
+```ts filename="rslint.config.ts"
 import { defineConfig, globals } from '@rslint/core';
 
 export default defineConfig([

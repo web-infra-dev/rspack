@@ -20,7 +20,7 @@ Rspack 使用 SWC 转译器支持 JSX/TSX。
 
 添加 `builtin:swc-loader` 以支持 `jsx` 和 `tsx`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -64,7 +64,7 @@ export default {
     - 在 `jsc.experimental.plugins` 中添加 [`@swc/plugin-prefresh`](https://github.com/swc-project/plugins/tree/main/packages/prefresh) 以支持 preact 特有的转换
   - 使用 `babel-loader` 并接入 prefresh 官方[babel 插件](https://github.com/preactjs/prefresh/tree/main/packages/babel)。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 import PreactRefreshPlugin from '@rspack/plugin-preact-refresh';
 

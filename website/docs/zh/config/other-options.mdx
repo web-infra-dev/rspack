@@ -23,7 +23,7 @@ import { ApiMeta } from '@components/ApiMeta';
 
 开启此选项可以支持 AMD 模块的依赖分析，这对于兼容一些按照 AMD 规范编写的老旧库很有帮助。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   amd: {}, // 开启 AMD 模块的依赖分析
 };
@@ -31,7 +31,7 @@ export default {
 
 另外可以通过该配置设置 `require.amd` 或 `define.amd` 的值：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   amd: {
     jQuery: true, // require.amd 和 define.amd 被设置为 { jQuery: true }
@@ -45,7 +45,7 @@ export default {
 
 遇到第一个错误时退出。Rspack 在默认情况下会在命令行以及在 HMR 时的浏览器 console 中打印这些错误，并且继续编译。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   bail: true,
 };
@@ -69,7 +69,7 @@ export default {
 
 请记住，当前配置在其依赖项完成之前不会编译。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default [
   {
     name: 'client',
@@ -105,7 +105,7 @@ type IgnoreWarnings = (
 
 使用正则表达式来匹配警告的 `message` 字段：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   ignoreWarnings: [/warning from compiler/, /other warning/],
 };
@@ -113,7 +113,7 @@ export default {
 
 通过对象形式，可以分别对 `message`、`file` 或 `module` 等字段进行匹配：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   ignoreWarnings: [
     { message: /warning from compiler/ },
@@ -124,7 +124,7 @@ export default {
 
 当需要更灵活的控制逻辑时，可以使用函数形式。返回 `true` 表示忽略该警告。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   ignoreWarnings: [
     (warning, compilation) => {
@@ -143,7 +143,7 @@ export default {
 
 配置的名称。当加载多个配置时被使用。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   name: 'admin-app',
 };
@@ -160,7 +160,7 @@ export default {
 
 如下示例在 Loader 上下问中定义了一个新变量 `answer`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   loader: {
     answer: 42,
@@ -170,7 +170,7 @@ export default {
 
 通过 `this.answer` 在 Loader 中获取该变量：
 
-```js title="custom-loader.mjs"
+```js filename="custom-loader.mjs"
 export default function (source) {
   console.log(this.answer); // 打印 `42`
   return source;

@@ -20,7 +20,7 @@ In these scenarios, configuring `output.publicPath` can help you load static ass
 
 Set `output.publicPath` to `/`, then the assets path will be relative to the root path.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     publicPath: '/',
@@ -34,7 +34,7 @@ With this configuration, the assets access path is `http://[domain]/`, for examp
 
 If your application needs to be deployed under a subdirectory, you can set `output.publicPath` to the corresponding subdirectory path:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     publicPath: '/assets/',
@@ -55,7 +55,7 @@ With this configuration, all assets will be loaded from the `/assets/` path, for
 
 When deploying static assets using CDN, you can set `output.publicPath` based on the environment variable, and set it to the CDN URL prefix during the production build.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const isProd = process.env.NODE_ENV === 'production';
 
 export default {
@@ -78,7 +78,7 @@ The `import.meta.rspackPublicPath` will override the `output.publicPath` in the 
 
 First create a `publicPath.js`:
 
-```js title="publicPath.js"
+```js filename="publicPath.js"
 import.meta.rspackPublicPath =
   location.hostname === 'foo.com'
     ? 'https://cdn1.com/assets/'
@@ -87,7 +87,7 @@ import.meta.rspackPublicPath =
 
 Then import it into the first line of the entry file to ensure that `publicPath` is set before async assets are loaded:
 
-```js title="entry.js"
+```js filename="entry.js"
 import './publicPath.js';
 import './others.js';
 ```
@@ -98,7 +98,7 @@ There are chances that you don't know what the `publicPath` will be in advance, 
 
 What you need is to set `output.publicPath` to `'auto'`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     // this is the default value when `target` is `'web'` or `'webworker'`
@@ -152,7 +152,7 @@ Configuring `publicPath` is usually enough to change where assets are hosted. If
 
 For example, this configuration uses `publicPath: ''` to generate relative image URLs, leaving the base URI to determine their absolute addresses:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     publicPath: '',
@@ -166,7 +166,7 @@ export default {
 
 Then set the base URI to the deployment directory before creating the image URL:
 
-```js title="src/index.js"
+```js filename="src/index.js"
 // Use a trailing / for directories.
 import.meta.rspackBaseUri = 'https://example.com/app/';
 

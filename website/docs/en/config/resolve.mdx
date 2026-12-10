@@ -22,7 +22,7 @@ type ResolveAlias = false | Record<string, false | string | (false | string)[]>;
 
 Use `resolve.alias` to redirect module requests to other paths:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -40,7 +40,7 @@ With this configuration, `import '@/a'` will attempt to resolve `<root>/src/a`.
 
 Add `$` to the end of an alias key to match only the complete module request. The `$` is a special `resolve.alias` marker and is not part of the module request:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -78,7 +78,7 @@ Instead, use your package manager's workspace feature to link the packages into 
 
 Set `resolve.alias` to `false` to clear all aliases from the merged resolve options. This is different from leaving it `undefined` or setting it to `{}`, which does not add aliases but still keeps aliases merged from other resolve options.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     alias: false,
@@ -103,7 +103,7 @@ Common defaults are:
 
 For example, this configuration uses the alias mappings in the `browser` field to replace modules with browser implementations provided by the package. The mappings follow the [browser field specification](https://github.com/defunctzombie/package-browser-field-spec).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     aliasFields: ['browser'],
@@ -113,7 +113,7 @@ export default {
 
 For example, a package's `package.json` contains this mapping:
 
-```json title="package.json"
+```json filename="package.json"
 {
   "browser": {
     "./storage.js": "./storage.browser.js"
@@ -148,7 +148,7 @@ Rspack supports the following dependency types:
 
 ### Example
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     byDependency: {
@@ -180,7 +180,7 @@ When a request matches an entry such as `resolve.byDependency.esm` or `resolve.b
 - Array options replace the current value by default.
 - Use `'...'` in an array to insert the top-level value at that position.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     extensions: ['.ts', '.tsx', '.js', '.json'],
@@ -204,7 +204,7 @@ export default {
 
 Specifies the condition names used to match entry points in the [`exports` field](https://nodejs.org/api/packages.html#packages_exports) of a package.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     conditionNames: ['require', 'node'],
@@ -251,7 +251,7 @@ Note that the key order in the `exports` object determines priority. During cond
 
 For example:
 
-```json title="package.json"
+```json filename="package.json"
 {
   "name": "foo",
   "exports": {
@@ -272,7 +272,7 @@ For example:
 }
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     conditionNames: ['require', 'node'],
@@ -290,7 +290,7 @@ Importing:
 
 If you want to add your custom conditions names while still retaining the default Rspack values, you can use `"..."`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     conditionNames: ['my-custom-condition', '...'],
@@ -307,7 +307,7 @@ The order of `conditionNames`, including the position of `'...'`, does not affec
 
 The JSON files to use for descriptions.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     descriptionFiles: ['package.json'],
@@ -323,7 +323,7 @@ By default, It changes to `true` if [resolve.extensions](#resolveextensions) con
 
 If `true`, it will not allow extension-less files. So by default `require('./foo')` works if `./foo` has a `.js` extension, but with this enabled only `require('./foo.js')` will work.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     enforceExtension: false,
@@ -338,7 +338,7 @@ export default {
 
 Customize the `exports` field in package.json. e.g.
 
-```json title="lib/package.json"
+```json filename="lib/package.json"
 {
   "name": "lib",
   "testExports": {
@@ -359,7 +359,7 @@ When this configuration is `["testExports", "exports"]`, the result of `import v
 
 Define alias for the extension. e.g.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     extensionAlias: {
@@ -371,7 +371,7 @@ export default {
 
 This is particularly useful for TypeScript projects, as TypeScript recommends using the `.js` extension to reference TypeScript files.
 
-```ts title="index.ts"
+```ts filename="index.ts"
 import { foo } from './foo.js'; // actually refers to `foo.ts`
 ```
 
@@ -397,7 +397,7 @@ For a CSS request like `@import './base'`, Rspack will try:
 
 Here's how to configure custom extensions including TypeScript and JSX files:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     extensions: ['.ts', '.tsx', '.mjs', '.js', '.jsx', '.json'],
@@ -422,7 +422,7 @@ If you are not familiar with [resolve.byDependency](#resolvebydependency), you c
 
 To add custom extensions while keeping Rspack's defaults for the current dependency type, use the spread syntax `'...'`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     // for typical JavaScript module requests, equivalent to ['.ts', '.js', '.json']
@@ -449,7 +449,7 @@ type ResolveFallback =
 
 Redirect module requests when normal resolving fails.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -466,7 +466,7 @@ Rspack does not polyfills Node.js core modules automatically which means if you 
 
 You could use [node-polyfill-webpack-plugin](https://www.npmjs.com/package/node-polyfill-webpack-plugin) to polyfill Node.js core API automatically.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import NodePolyfillPlugin from 'node-polyfill-webpack-plugin';
 
 export default {
@@ -476,7 +476,7 @@ export default {
 
 Or refer to the list of Node.js polyfills used by webpack 4:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -538,7 +538,7 @@ To match [Node.js native ESM requirements for fully specified import paths](http
 
 If a third-party package causes build errors by omitting file extensions in its imports, use [module.rules[].resolve](/config/module-rules#rulesresolve) to allow these imports:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -564,7 +564,7 @@ Customize the `imports` field in package.json which are used to provide the inte
 
 e.g.
 
-```json title="package.json"
+```json filename="package.json"
 {
   "name": "lib",
   "imports": {
@@ -590,7 +590,7 @@ Controls the priority of fields in a package.json used to locate a package's ent
 
 For JavaScript requests targeting `'web'` or `'webworker'`, the default is `["browser", "module", "main"]`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     mainFields: ['browser', 'module', 'main'],
@@ -600,7 +600,7 @@ export default {
 
 For Node.js, the default for JavaScript requests is `["module", "main"]`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     mainFields: ['module', 'main'],
@@ -612,7 +612,7 @@ CSS `@import` requests default to `["style", "main"]`; URL requests default to `
 
 For example, consider an arbitrary library called `foo` with a `package.json` that contains the following fields:
 
-```json title="package.json"
+```json filename="package.json"
 {
   "name": "foo",
   "browser": "./dist/browser.js",
@@ -626,7 +626,7 @@ Note that the [`exports` field](https://nodejs.org/api/packages.html#packages_ex
 
 For example, with the following package.json, `lib` is resolved via the `exports` field to `./dist/index.mjs`, and the `main` field is ignored.
 
-```json title="package.json"
+```json filename="package.json"
 {
   "name": "lib",
   "main": "./dist/index.cjs",
@@ -645,7 +645,7 @@ The filename suffix when resolving directories, e.g. `require('. /dir/')` will t
 
 Can configure multiple filename suffixes:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     mainFiles: ['index', 'main'],
@@ -669,7 +669,7 @@ When resolving a package root such as `foo` or `@scope/foo` from a directory nam
 
 For example, the following configuration allows modules inside `src` to be imported with bare requests, while preserving the normal lookup of third-party packages from `node_modules`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -694,7 +694,7 @@ It's enabled by default if [`!!process.versions.pnp`](https://yarnpkg.com/advanc
 
 Example:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     pnp: true,
@@ -732,7 +732,7 @@ A list of directories where server-relative URLs (beginning with '/') are resolv
 
 For example, importing `'/static/app.js'` and expecting it to resolve relative to the project root:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     roots: [import.meta.dirname],
@@ -758,7 +758,7 @@ The replacement of [tsconfig-paths-webpack-plugin](https://www.npmjs.com/package
 
 - string:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -771,7 +771,7 @@ export default {
 
 - object:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -858,7 +858,7 @@ both references have the project root as their base path, so files under `src/` 
 
 If the layout cannot be changed, you can also set `references` to an array and list only the references whose directories do not overlap, so that the matched reference is explicit:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {

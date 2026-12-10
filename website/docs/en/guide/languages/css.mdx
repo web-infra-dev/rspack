@@ -25,7 +25,7 @@ The difference between `css/auto`, `css/global`, and `css/module` is how CSS Mod
 
 For example:
 
-```css title="style.css"
+```css filename="style.css"
 .button {
   color: red;
 }
@@ -100,7 +100,7 @@ The examples below show how the same CSS compiles in development for a project n
 
 To enable built-in CSS for both plain CSS and CSS Modules, add a single `css/auto` rule.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [{ test: /\.css$/i, type: 'css/auto' }],
@@ -110,7 +110,7 @@ export default {
 
 If your project uses `*.global.css` for CSS Modules with global scope, put that filename rule first in [`oneOf`](/config/module-rules#rulesoneof). Rspack uses the first match, so all other CSS files fall through to `css/auto`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -128,7 +128,7 @@ export default {
 
 You can also configure `type: 'css/auto'` to customize which files are treated as CSS files. For example, treat `.less` files as CSS files:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -153,7 +153,7 @@ Supported values:
 - `css-style-sheet`: export a `CSSStyleSheet` instance as the default export.
 - `style`: inject CSS into the document through `<style>` tags at runtime.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -169,7 +169,7 @@ export default {
 };
 ```
 
-```js title="index.js"
+```js filename="index.js"
 import cssText from './style.css';
 
 console.log(cssText);
@@ -181,7 +181,7 @@ See [module.parser["css/auto"].exportType](/config/module-parser#cssautoexportty
 
 With the default `exportType: 'link'`, you can use a CSS file as an entry to emit a stylesheet without a corresponding JavaScript entry file. For example:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   entry: './src/styles.css',
   module: {
@@ -196,7 +196,7 @@ This configuration emits only `dist/main.css`. Referenced assets or source maps,
 
 With built-in CSS support, you can use [externals](/config/externals) to keep CSS imports and assets out of the bundle. Use the `css-import` external type for an `@import` and the `asset-url` type for a `url()` reference:
 
-```css title="style.css"
+```css filename="style.css"
 @import './theme.css';
 
 .logo {
@@ -204,7 +204,7 @@ With built-in CSS support, you can use [externals](/config/externals) to keep CS
 }
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externals: {
     './theme.css': 'css-import https://example.com/theme.css',
@@ -249,7 +249,7 @@ If you are migrating a webpack project that uses [mini-css-extract-plugin](https
 
 - Add configuration:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -282,7 +282,7 @@ Rspack supports using [css-loader](https://github.com/webpack/css-loader) and [s
 
 - Add configuration:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -308,7 +308,7 @@ style-loader cannot be used with `type: 'css'`, `type: 'css/auto'`, `type: 'css/
 
 If you enable [Built-in CSS support](#built-in-css-support), Rspack will treat files with a `*.module.css` extension as CSS Modules by default. You can import them into your JavaScript files, and then access each class defined in the CSS file as an export from the module.
 
-```css title="index.module.css"
+```css filename="index.module.css"
 .red {
   color: red;
 }
@@ -316,7 +316,7 @@ If you enable [Built-in CSS support](#built-in-css-support), Rspack will treat f
 
 You can use namespace import:
 
-```ts title="index.js"
+```ts filename="index.js"
 import * as styles from './index.module.css';
 document.getElementById('element').className = styles.red;
 ```
@@ -330,7 +330,7 @@ document.getElementById('element').className = red;
 
 To enable default imports in Rspack, you need to set `namedExports` to `false` in your Rspack configuration file. This allows you, when using CSS Modules, to import the entire style module by default import, in addition to namespace imports and named imports:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -370,7 +370,7 @@ If you do not enable Rspack's built-in CSS support, you can use [css-loader](htt
 
 Enable the `modules` option of `css-loader`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -395,7 +395,7 @@ Rspack supports [postcss-loader](https://github.com/webpack/postcss-loader), whi
 
 <PackageManagerTabs command="add postcss postcss-loader -D" />
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -429,7 +429,7 @@ For Tailwind CSS v4 and later, use the [`@tailwindcss/webpack`](https://www.npmj
 
 <PackageManagerTabs command="add tailwindcss @tailwindcss/webpack -D" />
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -445,7 +445,7 @@ export default {
 
 Import Tailwind CSS in your stylesheet:
 
-```css title="src/styles.css"
+```css filename="src/styles.css"
 @import 'tailwindcss';
 ```
 
@@ -453,7 +453,7 @@ To use [css-loader](https://www.npmjs.com/package/css-loader) and [CssExtractRsp
 
 <PackageManagerTabs command="add css-loader -D" />
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -481,7 +481,7 @@ Rspack supports [sass-loader](https://github.com/webpack/sass-loader), which you
 
 <PackageManagerTabs command="add sass-embedded sass-loader -D" />
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -514,7 +514,7 @@ Rspack supports [less-loader](https://github.com/webpack/less-loader), which you
 
 <PackageManagerTabs command="add less less-loader -D" />
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [

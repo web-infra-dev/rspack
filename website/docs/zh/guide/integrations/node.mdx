@@ -27,7 +27,7 @@ Rspack 可以用于构建 Node.js 应用：打包应用代码、通过 SWC 转�
 
 以下配置面向 Node.js，external `node_modules`，在开发阶段将产物写入磁盘，并启动生成的 bundle：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 // @ts-check
 import { defineConfig } from '@rspack/cli';
 import { RunScriptWebpackPlugin } from 'run-script-webpack-plugin';
@@ -88,7 +88,7 @@ export default defineConfig({
 
 使用 `rspack dev` 进行开发，并使用 `rspack build` 进行生产构建：
 
-```json title="package.json"
+```json filename="package.json"
 {
   "scripts": {
     "build": "rspack build",
@@ -106,7 +106,7 @@ export default defineConfig({
 
 只在开发入口中添加 `@rspack/core/hot/poll`；如果生产 bundle 中包含它，Node.js 应用会在运行时崩溃，因为 build mode 下不会启用 HMR：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   entry: {
     main:
@@ -119,7 +119,7 @@ export default {
 
 由于服务端进程会从生成的 bundle 启动，因此需要启用 `devServer.devMiddleware.writeToDisk`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     devMiddleware: {
@@ -131,7 +131,7 @@ export default {
 
 `RunScriptWebpackPlugin` 会在开发阶段启动生成的 `main.js` 文件：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { RunScriptWebpackPlugin } from 'run-script-webpack-plugin';
 
 export default {
@@ -150,7 +150,7 @@ export default {
 
 使用 [webpack-node-externals](https://www.npmjs.com/package/webpack-node-externals) external `node_modules` 中的包：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import nodeExternals from 'webpack-node-externals';
 
 export default {
@@ -166,7 +166,7 @@ export default {
 
 对于现代 Node.js 应用，建议参考 [ESM 指南](/guide/features/esm)输出 ESM bundle。当 `webpack-node-externals` 与 ESM 输出一起使用时，需要添加 `importType: 'module'`，让 external 依赖通过 ESM import 加载：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import nodeExternals from 'webpack-node-externals';
 
 export default {
@@ -186,7 +186,7 @@ export default {
 
 当使用 Rspack 构建 Node.js 应用时，可能会碰到一些依赖包含 Node.js native addon 依赖（`.node` 模块）。因为 `.node` 模块无法打包进 JavaScript 产物里，所以应该把它们作为资源输出，并交给 Node.js 加载。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'node',
   output: {
@@ -206,7 +206,7 @@ export default {
 
 然后在应用代码中通过 `dlopen` 加载输出后的 addon：
 
-```js title="src/addon.mjs"
+```js filename="src/addon.mjs"
 import { dlopen } from 'node:process';
 import { fileURLToPath } from 'node:url';
 

@@ -509,7 +509,7 @@ Show debug messages from plugins or loaders by matching their [logger names](/ap
 
 For example, this configuration shows logs whose names contain `MyPlugin` or `rspack`, including debug messages:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   stats: {
     logging: false,
@@ -560,7 +560,7 @@ When an object is provided, it customizes the ANSI escape sequences used for eac
 
 Includes cache statistics in [Stats JSON](/api/javascript-api/stats-json#cacheinfo). To use this option, enable caching and the experimental [experiments.newCache](/config/experiments#experimentsnewcache) option, which is disabled by default:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -666,7 +666,7 @@ If you want to use the preset output behavior but want to output more or less of
 
 For example, only the error and the reason why the module was introduced are output.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   stats: {
     preset: 'errors-only',
