@@ -332,14 +332,18 @@ export default {
 当设置了 `optimization.minimizer` 时，默认的压缩器会被禁用。
 
 ```js title="rspack.config.mjs"
-import TerserPlugin from 'terser-webpack-plugin';
+import MinimizerPlugin from 'minimizer-webpack-plugin';
 
 export default {
   optimization: {
-    minimizer: [new TerserPlugin()],
+    minimizer: [new MinimizerPlugin()],
   },
 };
 ```
+
+:::tip
+Rspack 2.3.7 及以上版本支持 `minimizer-webpack-plugin`。使用更早版本的 Rspack 时，可以使用 `terser-webpack-plugin` 压缩 JavaScript。
+:::
 
 使用 Rspack 内置的压缩器，并自定义压缩选项：
 

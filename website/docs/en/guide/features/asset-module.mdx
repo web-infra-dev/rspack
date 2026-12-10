@@ -204,7 +204,30 @@ import logoText from './logo.svg?raw'; // SVG markup
 
 ### Compress images
 
-If an image needs compression, configure `ImageMinimizerPlugin.loader` from [image-minimizer-webpack-plugin](https://github.com/webpack/image-minimizer-webpack-plugin) with your compression options in the PNG rule's `use` array. Rspack emits the processed image.
+Install [minimizer-webpack-plugin](https://github.com/webpack/minimizer-webpack-plugin#images) and `sharp` as dev dependencies to compress emitted PNG images. Keep `'...'` in [`optimization.minimizer`](/config/optimization#optimizationminimizer) so Rspack continues to minify JavaScript with SWC and CSS with Lightning CSS.
+
+```js title="rspack.config.mjs"
+import MinimizerPlugin from 'minimizer-webpack-plugin';
+
+export default {
+  mode: 'production',
+  module: {
+    rules: [
+      { test: /\.css$/i, type: 'css' },
+      { test: /\.png$/i, type: 'asset/resource' },
+    ],
+  },
+  optimization: {
+    minimizer: [
+      '...',
+      new MinimizerPlugin({
+        test: /\.png$/i,
+        minify: MinimizerPlugin.sharpMinify,
+      }),
+    ],
+  },
+};
+```
 
 ## Asset output
 
