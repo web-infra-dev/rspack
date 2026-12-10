@@ -3,13 +3,12 @@ use std::{
   sync::{Arc, LazyLock, UniqueArc},
 };
 
-use cow_utils::CowUtils;
 use memchr::{memchr, memmem, memrchr};
 use rspack_error::{Result, error};
 use rspack_hook::define_hook;
 use rspack_loader_runner::{Loader, LoaderMetadata, LoaderMetadataList, Scheme, get_scheme};
 use rspack_paths::Utf8PathExt;
-use rspack_util::identifier::{split_resource, strip_zero_width_space_for_fragment};
+use rspack_util::identifier::{split_resource, unescape_request_query};
 use smallvec::SmallVec;
 
 use crate::{
@@ -304,13 +303,7 @@ impl NormalModuleFactory {
           .extend(resolve_dependencies.missing_dependencies);
 
         match resource_data {
-          Ok(ResolveResult::Resource(mut resource)) => {
-            // Modules expose the literal query, while the resolver preserves request escapes.
-            if let Cow::Owned(query) = resource.query.cow_replace("\0#", "#") {
-              resource.query = query;
-            }
-            UniqueArc::new(resource.into())
-          }
+          Ok(ResolveResult::Resource(resource)) => UniqueArc::new(resource.into()),
           Ok(ResolveResult::Ignored) => {
             let ident = format!("{}/{unresolved_resource}", data.context);
 
@@ -752,7 +745,7 @@ fn extract_loader_reference_ident(loader_request: &str) -> Option<Cow<'_, str>> 
   if ident.is_empty() {
     return None;
   }
-  let ident = strip_zero_width_space_for_fragment(ident);
+  let ident = unescape_request_query(ident);
   (!ident.is_empty()).then_some(ident)
 }
 

@@ -3,6 +3,7 @@ mod factory;
 mod resolver_cache;
 mod resolver_impl;
 use std::{
+  borrow::Cow,
   fmt,
   sync::{Arc, LazyLock},
 };
@@ -13,7 +14,7 @@ use rspack_error::{Error, cyan, yellow};
 use rspack_fs::ReadableFileSystem;
 use rspack_loader_runner::{DescriptionData, ResourceData};
 use rspack_paths::{Utf8PathBuf, Utf8PathExt};
-use rspack_util::identifier::format_resolved_resource;
+use rspack_util::identifier::{format_resolved_resource, unescape_request_query};
 
 pub use self::{
   factory::{ResolveOptionsWithDependencyType, ResolverFactory},
@@ -87,7 +88,11 @@ impl Resource {
 }
 
 impl From<Resource> for ResourceData {
-  fn from(resource: Resource) -> Self {
+  fn from(mut resource: Resource) -> Self {
+    // The resolver preserves escapes in queries. Rule matching uses the decoded query.
+    if let Cow::Owned(query) = unescape_request_query(&resource.query) {
+      resource.query = query;
+    }
     let mut resource_data = Self::new(
       None,
       resource.path,

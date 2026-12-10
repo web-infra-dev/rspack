@@ -794,8 +794,10 @@ function resolveStringifyLoaders(
     definedIdent = declaredOptionlessIdent;
   }
 
+  // Preserve literal NULs in options and idents when the JS loader parses its request.
+  const query = isBuiltin ? obj.query : obj.query.replaceAll('\0', '\0\0');
   return {
-    loader: obj.path + obj.query + ('fragment' in obj ? obj.fragment : ''),
+    loader: obj.path + query + ('fragment' in obj ? obj.fragment : ''),
     ident: definedIdent,
   };
 }

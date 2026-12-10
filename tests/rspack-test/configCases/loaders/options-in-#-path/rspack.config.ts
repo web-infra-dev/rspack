@@ -6,8 +6,10 @@ export default defineConfig({
     rules: [
       {
         test: /value\.js$/,
+        resourceQuery: /^\?(?:query|escaped=hello)$/,
         use: {
           loader: path.join(import.meta.dirname, 'loader.mjs'),
+          ident: 'greeting\0options',
           options: { greeting: 'hello' },
         },
       },

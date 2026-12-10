@@ -869,6 +869,8 @@ export default function loader(source) {
 
 The query parameter for the path string of the current module. For example `'?query'` in `'/abc/resource.js?query#hash'`.
 
+Rspack decodes request escapes before matching `Rule.resourceQuery` and exposing the query to the loader. For example, in `./resource.js?value=a\0#b#fragment`, the query is `?value=a#b`.
+
 ```js filename="loader.mjs"
 export default function loader(source) {
   console.log(this.resourceQuery); // '?query'

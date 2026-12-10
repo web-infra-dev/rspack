@@ -289,6 +289,22 @@ pub fn strip_zero_width_space_for_fragment(s: &str) -> Cow<'_, str> {
   s
 }
 
+/// Decodes the escapes in a query taken from a request string.
+pub fn unescape_request_query(query: &str) -> Cow<'_, str> {
+  if memchr(b'\0', query.as_bytes()).is_none() {
+    return query.cow_replace("\u{200b}#", "#");
+  }
+
+  static QUERY_ESCAPE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\x00([^\r\n\u{2028}\u{2029}])|\u{200b}(#)").expect("Invalid query escape regex")
+  });
+  QUERY_ESCAPE.replace_all(query, "$1$2")
+}
+
+pub fn escape_request_nuls(s: &str) -> Cow<'_, str> {
+  s.cow_replace("\0", "\0\0")
+}
+
 pub fn insert_zero_width_space_for_fragment(s: &str) -> Cow<'_, str> {
   // Most paths and queries have no `#`; skip the substring searcher for them.
   if memchr(b'#', s.as_bytes()).is_none() {

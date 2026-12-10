@@ -14,7 +14,7 @@ use rspack_error::Result;
 use rspack_hook::plugin_hook;
 use rspack_loader_runner::DescriptionData;
 use rspack_paths::{InternedPath, Utf8Path, Utf8PathExt};
-use rspack_util::identifier::split_at_query_mark;
+use rspack_util::identifier::{escape_request_nuls, split_at_query_mark};
 
 use super::{JsLoaderRspackPlugin, JsLoaderRspackPluginInner};
 
@@ -172,7 +172,7 @@ pub(crate) async fn resolve_loader(
       } else {
         l.ident
           .as_ref()
-          .map(|ident| concat_string!("??", ident.as_str()).into_boxed_str())
+          .map(|ident| concat_string!("??", escape_request_nuls(ident)).into_boxed_str())
       };
       Ok(Some(Arc::new(JsLoader {
         path,

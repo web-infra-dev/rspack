@@ -865,6 +865,8 @@ export default function loader(source) {
 
 当前模块的路径字符串的 query 参数。比如 `'/abc/resource.js?query#hash'` 中的 `'?query'`。
 
+Rspack 会先解码请求中的转义，再用 query 匹配 `Rule.resourceQuery` 并将其传给 loader。例如，`./resource.js?value=a\0#b#fragment` 的 query 是 `?value=a#b`。
+
 ```js filename="loader.mjs"
 export default function loader(source) {
   console.log(this.resourceQuery); // '?query'
