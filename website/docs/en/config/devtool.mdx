@@ -23,7 +23,7 @@ type Devtool =
 
 Set `devtool` to an array of `{ type, use }` entries to choose a source map mode for each asset type. This example writes separate `.map` files for JavaScript and embeds source maps in CSS.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devtool: [
     { type: 'javascript', use: 'source-map' },
@@ -50,7 +50,7 @@ The following examples use `process.env.NODE_ENV` to distinguish development fro
 
 If you only need debugging information during development and do not need source maps in production, use the following configuration:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const isDev = process.env.NODE_ENV === 'development';
 
 export default {
@@ -65,7 +65,7 @@ export default {
 
 If neither environment needs source maps, use the following configuration:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devtool: false,
 };
@@ -77,7 +77,7 @@ This configuration has the lowest build overhead and does not emit `.map` files.
 
 If you want fast source maps during development and complete line and column mappings in production, use the following configuration:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const isDev = process.env.NODE_ENV === 'development';
 
 export default {
@@ -92,7 +92,7 @@ export default {
 
 If you need production source maps to reconstruct error stack traces but do not want browsers to discover them automatically from the bundle, use the following configuration:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const isDev = process.env.NODE_ENV === 'development';
 
 export default {

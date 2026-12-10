@@ -51,7 +51,7 @@ Rspack Incremental 的优化目标与 webpack 的
 
 默认情况下无需显式配置 `incremental`。如果希望在开发过程中发现哪些配置或插件行为会导致增量阶段被关闭，可以使用 `'advance'`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   mode: 'development',
   incremental: 'advance',
@@ -63,7 +63,7 @@ export default {
 使用对象配置时，省略的阶段选项默认值都是 `true`，`silent` 的默认值也是 `true`。例如，
 `{ modulesCodegen: false }` 只会关闭该阶段，其他 Incremental 阶段仍然保持开启。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   incremental: {
     silent: false,

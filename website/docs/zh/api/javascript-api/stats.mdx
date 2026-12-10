@@ -21,7 +21,7 @@ import { Badge } from '@theme';
 
 调用 [`rspack()`](/api/javascript-api/#rspack) 执行构建时，可以通过回调函数的第二个参数获取 `Stats` 对象。下面的脚本会打印构建中的错误和警告，并在构建失败时设置非零退出码：
 
-```js title="build.mjs"
+```js filename="build.mjs"
 import { rspack } from '@rspack/core';
 import config from './rspack.config.mjs';
 

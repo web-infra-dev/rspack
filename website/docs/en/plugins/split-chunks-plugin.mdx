@@ -42,7 +42,7 @@ In other modes, the default [`minSize`](#splitchunksminsize) is `10000` bytes, a
 
 The default value is `chunks: 'async'`, but for most production applications it is recommended to start with:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -66,7 +66,7 @@ The default configuration was chosen to fit web performance best practices, but 
 
 This configuration object represents the default behavior of the `SplitChunksPlugin` in production mode.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   //...
   optimization: {
@@ -109,7 +109,7 @@ When [`maxSize`](#splitchunksmaxsize) splits a named chunk, each part gets a suf
 
 For example, the following configuration tries to split chunks larger than 100,000 bytes and changes the separator to `~`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   mode: 'production',
   optimization: {
@@ -131,7 +131,7 @@ In this example, splitting a chunk named `main` produces names such as `main~<ha
 
 For example, set a lower size threshold for modules under `src/components`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -156,7 +156,7 @@ Cache groups also support group-specific options such as [`test`](#test), [`prio
 
 When you add a custom cache group, Rspack keeps the two default groups, `default` and `defaultVendors`. If you do not need one of them, set its entry to `false`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -176,7 +176,7 @@ Tells Rspack to ignore the global `splitChunks.minSize`, `splitChunks.minRemaini
 
 For example, a global `minSize` requires at least 20,000 bytes of modules to be extracted. To exempt modules under `src/components` from this limit, set `enforce: true` on their cache group:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -203,7 +203,7 @@ Adds recognizable text to automatically generated chunk IDs. With [`optimization
 
 For example, add a `vendors` cache group for third-party dependencies and set its `idHint` to `third-party`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     filename: '[id].js',
@@ -234,7 +234,7 @@ Unlike a fixed [`name`](#splitchunksname), `idHint` does not merge chunks. With 
 
 Selects modules by their layer. For example, first use [`module.rules[].layer`](/config/module-rules#ruleslayer) to assign modules under `src/modern` to the `modern` layer, then configure a cache group to match that layer:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -273,7 +273,7 @@ Custom groups default to `0`. The built-in `default` and `defaultVendors` groups
 
 For example, give Lodash its own group with a higher priority than the group matching all third-party dependencies:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -311,7 +311,7 @@ async chunk Bar: [shared.js]
 
 The following cache group allows `Bar` to be reused for `shared.js`. `minChunks: 2` requires the module to be shared by at least two chunks, and `minSize: 0` allows even a small module to be split:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -344,7 +344,7 @@ Selects the modules a cache group should extract. It works together with [`chunk
 
 For example, this cache group selects third-party dependencies from on-demand chunks only:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -379,7 +379,7 @@ Prefer a string or regular expression when it can express the same `test` condit
 
 Selects modules by their [module type](/config/module-rules#rulestype). For example, extract plain CSS modules handled by [built-in CSS support](/guide/languages/css#built-in-css-support):
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [{ test: /\.css$/i, type: 'css' }],
@@ -423,7 +423,7 @@ Generally, setting it to `all` can help reduce duplicate modules being bundled, 
 
 For most production applications, `chunks: 'all'` is a useful starting point. A custom cache group with a broad match and a fixed [`name`](#splitchunksname) may bundle modules that some pages do not need.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -436,7 +436,7 @@ export default {
 
 You can also configure this option for an individual cache group in [`splitChunks.cacheGroups.{cacheGroup}`](#splitchunkscachegroups), for example:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -461,7 +461,7 @@ Starting from v1.6.2, Module Federation works seamlessly with `chunks: 'all'`.
 
 The `chunks` option can be set to a regular expression, which is a shorthand for `(chunk) => typeof chunk.name === "string" && regex.test(chunk.name)`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -473,7 +473,7 @@ export default {
 
 The `chunks` option can be set to a function for more fine-grained control. The function receives a `chunk` parameter, and returning `true` means the chunk participates in splitting (modules within it may be extracted into new chunks), while returning `false` means the chunk doesn't participate in splitting (remains as is).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -536,7 +536,7 @@ In the same example, `{ A, B, C }` and `{ A, B, D }`, found in the previous roun
 
 Higher depths continue this process. It stops early if no new combinations are found. These examples explain how Rspack finds code that could be shared; whether it creates a shared bundle also depends on the other `splitChunks` options.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -562,7 +562,7 @@ A source type describes the content a module generates. It differs from the modu
 
 For example, add `wasm` to include WebAssembly in size checks, and use `'...'` to keep the default source types:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -585,7 +585,7 @@ Unlike [`splitChunks.cacheGroups.{cacheGroup}.enforce`](#enforce), this option s
 
 When configured with a `number`, the same threshold is applied to all source types defined in [`splitChunks.defaultSizeTypes`](#splitchunksdefaultsizetypes). The object form lets you set different thresholds per source type.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -597,7 +597,7 @@ export default {
 
 You can also configure this option for an individual cache group in [`splitChunks.cacheGroups.{cacheGroup}`](#splitchunkscachegroups), for example:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -635,7 +635,7 @@ At this stage, chunks with size limits from a cache group use those limits. Othe
 
 For example, the following configuration checks initial and async chunks that have no size limits from a cache group. It attempts to split chunks larger than 50,000 bytes into parts of at least 10,000 bytes:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -657,7 +657,7 @@ As with `maxSize`, this is not a hard upper limit: a chunk may still exceed it i
 
 Customizes filenames for initial chunks. All placeholders available in `output.filename` are supported.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -670,7 +670,7 @@ export default {
 
 You can also configure this option for an individual cache group in [`splitChunks.cacheGroups.{cacheGroup}`](#splitchunkscachegroups). For example, add a `vendors` group to customize the filenames of the extracted third-party chunks:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -688,7 +688,7 @@ export default {
 
 You can also set `filename` to a function. The following example generates filenames from the chunk ID in `pathData`, so it also works for unnamed chunks:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -715,7 +715,7 @@ When [`maxSize`](#splitchunksmaxsize) splits a named chunk, it adds a suffix to 
 
 For example, set it to `true` to hide module paths in the suffixes:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -739,7 +739,7 @@ Maximum number of parallel requests when on-demand loading.
 
 For example, set the limit to `2`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -762,7 +762,7 @@ Works like [`maxSize`](#splitchunksmaxsize) to split large chunks into smaller p
 
 For example, try to split large async chunks into parts of at most 100,000 bytes:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -786,7 +786,7 @@ Maximum number of parallel requests at an entry point.
 
 For example, set the limit to `3` and use `chunks: 'all'` to include initial chunks in splitting:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -809,7 +809,7 @@ Works like [`maxSize`](#splitchunksmaxsize) to split large chunks into smaller p
 
 For example, try to split large initial chunks into parts of at most 150,000 bytes:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -830,7 +830,7 @@ You can configure this option globally in `splitChunks`, for an individual [cach
 
 Tries to split chunks larger than the specified number of bytes into smaller parts. For example:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -865,7 +865,7 @@ Sets the minimum number of chunks that must contain a module before it can be ex
 
 For example, require a module to be shared by at least two chunks:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -879,7 +879,7 @@ This configuration keeps the default `chunks: 'async'`, so a module must appear 
 
 You can also configure this option for an individual cache group in [`splitChunks.cacheGroups.{cacheGroup}`](#splitchunkscachegroups), for example:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -905,7 +905,7 @@ For example, extracting CSS from a named asynchronous chunk can leave only a sma
 
 The size is checked separately for each source type. A number applies to the types in [`defaultSizeTypes`](#splitchunksdefaultsizetypes); an object sets individual thresholds. Source types with no remaining modules or a remaining size of zero are skipped.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -919,7 +919,7 @@ export default {
 
 You can also configure this option for an individual cache group in [`splitChunks.cacheGroups.{cacheGroup}`](#splitchunkscachegroups), for example:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -943,7 +943,7 @@ A cache group's explicit `minRemainingSize` takes precedence over its own `minSi
 
 Sets the minimum size of the modules to extract, in bytes. A numeric value applies the same threshold to each source type in [`defaultSizeTypes`](#splitchunksdefaultsizetypes). For example, set the threshold to 100KB:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   //...
   optimization: {
@@ -958,7 +958,7 @@ With this configuration, 80KB of JavaScript and 30KB of CSS each fall below the 
 
 You can also configure this option for an individual cache group in [`splitChunks.cacheGroups.{cacheGroup}`](#splitchunkscachegroups), for example:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -975,7 +975,7 @@ export default {
 
 Use an object to set a different threshold for each source type:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   //...
   optimization: {
@@ -1000,7 +1000,7 @@ Sets the minimum total size reduction across the source chunks, in bytes. [`minS
 
 For example, set the threshold to 100KB:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   //...
   optimization: {
@@ -1017,7 +1017,7 @@ The threshold counts only the reduction in the source chunks. Including the new 
 
 You can also configure this option for an individual cache group in [`splitChunks.cacheGroups.{cacheGroup}`](#splitchunkscachegroups), for example:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -1050,7 +1050,7 @@ type SplitChunksNameFunction = (
 
 The name of the split chunk. Providing `false` will keep the same name of the chunks so it doesn't change names unnecessarily. It is the recommended value for production builds.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -1062,7 +1062,7 @@ export default {
 
 You can also configure this option for an individual cache group in [`splitChunks.cacheGroups.{cacheGroup}`](#splitchunkscachegroups), for example:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -1089,7 +1089,7 @@ Keep naming callbacks lightweight; see [Performance overhead](#performance-overh
 
 For example, you can name vendor chunks by the cache group key and by the selected chunk names:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -1115,7 +1115,7 @@ export default {
 
 You can also derive a chunk name from the package that provided the matched module:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -1158,31 +1158,31 @@ Splits shared modules according to which exports each [Rspack runtime](/misc/glo
 
 For example, `src/shared.js` exports two objects:
 
-```js title="src/shared.js"
+```js filename="src/shared.js"
 export const value1 = { name: 'one' };
 export const value2 = { name: 'two' };
 ```
 
 Three entries import this module: `foo` and `bar` use `value1`, while `baz` uses `value2`:
 
-```js title="src/foo.js"
+```js filename="src/foo.js"
 import { value1 } from './shared.js';
 console.log(value1);
 ```
 
-```js title="src/bar.js"
+```js filename="src/bar.js"
 import { value1 } from './shared.js';
 console.log(value1);
 ```
 
-```js title="src/baz.js"
+```js filename="src/baz.js"
 import { value2 } from './shared.js';
 console.log(value2);
 ```
 
 In the following configuration, `optimization.usedExports: true` analyzes export usage, and `splitChunks.usedExports: true` uses that information when splitting. `chunks: 'all'` includes entry chunks, and `minSize: 0` allows this small example module to be extracted:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   entry: {
     foo: './src/foo.js',

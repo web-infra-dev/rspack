@@ -448,7 +448,7 @@ addRuntimeModule(
 
 以下代码向 `"main"` chunk 添加一个 Rspack 运行时模块，用于定义 `__webpack_require__.mock`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   entry: './index.js',
   plugins: [
@@ -743,7 +743,7 @@ class EntryManifestPlugin {
 
 清单以入口名称为键、文件名数组为值。例如，`main` 入口生成了入口脚本、独立的 Rspack 运行时和 CSS 文件时，清单可能如下：
 
-```json title="entrypoints.json"
+```json filename="entrypoints.json"
 {
   "main": ["runtime.js", "main.js", "main.css"]
 }

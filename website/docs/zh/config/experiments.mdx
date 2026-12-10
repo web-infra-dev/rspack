@@ -25,7 +25,7 @@ import { Tabs, Tab } from '@theme';
 
 支持基于[新规范](https://github.com/WebAssembly/esm-integration)的 WebAssembly，这使 WebAssembly 模块成为异步模块。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     asyncWebAssembly: true,
@@ -104,7 +104,7 @@ Rspack 会根据 lockfile 中记录的 SHA-512 校验缓存内容。`frozen` 在
 
 示例：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -137,7 +137,7 @@ import imageUrl from 'https://example.com/image.png';
 
 开启后 Rspack 会支持打包 [Deferred Imports Evaluation](https://github.com/tc39/proposal-defer-import-eval) 提案，该功能允许延迟模块的执行直到首次使用。Rspack 支持 `import defer * as ns from "./module"` 和 `import.defer()` 两种语法。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     deferImport: true,
@@ -181,7 +181,7 @@ Source phase import 允许在模块执行前导入模块。Rspack 当前主要�
 
 启用 `experiments.sourceImport`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     sourceImport: true,
@@ -217,7 +217,7 @@ const instance = await WebAssembly.instantiate(wasmModule);
 
 使用下一个主版本 Rspack 的默认值，并在任何有问题的地方显示警告。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     futureDefaults: true,
@@ -239,7 +239,7 @@ export default {
 
 启用 `nativeWatcher` 后，Rspack 将使用 Rust Native 文件系统监听文件变化，实现增量监听文件变更能力，这提供更好的性能和稳定性。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   watchOptions: {
     // Other watch options...
@@ -261,7 +261,7 @@ export default {
 
 [`cache`](/config/cache) 控制是否启用缓存以及缓存数据的存储方式。使用 `cache: true` 或 `cache: { type: 'memory' }` 启用内存缓存，使用 `cache: { type: 'persistent' }` 在进程之间复用缓存。设置了 `cache: false` 时，即使启用 `experiments.newCache`，缓存仍然关闭。production 和 none 模式默认关闭 `cache`，因此需要显式开启。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: true,
   experiments: {
@@ -298,7 +298,7 @@ type NewCache = {
 
 例如，启用持久化缓存和路径解析缓存，其他阶段保留默认值：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -326,7 +326,7 @@ export default {
 
 该能力在生产模式下默认开启。若要关闭 pure function 分析，可将该选项设为 `false`。若要手动为命中的模块标记标识符 —— 既可以是第三方库中的导出函数，也可以是你自己代码中的 import 或本地声明 —— 推荐通过 `module.rules[i].parser` 来配置 [`module.parser.javascript.pureFunctions`](/config/module-parser#javascriptpurefunctions)，这样规则只会作用于目标模块。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     pureFunctions: true,
@@ -359,7 +359,7 @@ export default {
 
 ### 示例
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     runtimeMode: 'rspack',
@@ -444,7 +444,7 @@ const getDefault = compatGetDefaultExport(value);
 下面的例子演示了如何替换默认的 inputFileSystem 为一个自定义的文件系统，只要自定义文件系统满足 [`InputFileSystem`](/api/javascript-api/compiler#inputfilesystem-1) 的接口定义。
 更多细节参考[测试用例](https://github.com/web-infra-dev/rspack/blob/main/tests/rspack-test/configCases/input-file-system/rspack.config.ts)。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   entry: {
     index: './virtual_index.js',
@@ -479,7 +479,7 @@ export default {
 
 例子：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import VirtualModulesPlugin from 'webpack-virtual-modules';
 
 const virtualModules = new VirtualModulesPlugin({

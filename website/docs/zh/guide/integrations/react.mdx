@@ -20,7 +20,7 @@ Rspack 使用 SWC 转译器支持 JSX 和 TSX。
 
 你可以添加 [builtin:swc-loader](/guide/builtin-loaders/swc-loader) 以支持 `.jsx` 和 `.tsx` 文件：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -51,7 +51,7 @@ export default {
 - 代码注入会注入 `react-refresh` 包中的一些代码，以及一些自定义的运行时代码，都已集成在 [@rspack/plugin-react-refresh](https://github.com/rstackjs/rspack-plugin-react-refresh) 插件中，可通过该插件注入。
 - 代码转换可通过 loader 来完成，比如 `swc-loader` 的 [jsc.transform.react.refresh](https://swc.rs/docs/configuration/compilation#jsctransformreactrefresh) 或 `babel-loader` 的 [react-refresh/babel 插件](https://github.com/facebook/react/tree/main/packages/react-refresh)。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 import { ReactRefreshRspackPlugin } from '@rspack/plugin-react-refresh';
 
@@ -106,7 +106,7 @@ React Compiler 是 React 19 引入的一个实验性编译器，它可以自动�
 2. 升级 `react` 和 `react-dom` 版本到 19。如果你暂时无法升级，可以在 React 17 或 18 项目中安装 [react-compiler-runtime](https://www.npmjs.com/package/react-compiler-runtime)，以允许编译后的代码在 19 之前的版本上运行。
 3. 通过 `builtin:swc-loader` 的 `jsc.transform.reactCompiler` 启用 React Compiler：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -134,7 +134,7 @@ export default {
 
 对于 React 17 和 18 项目，需要指定编译目标：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -164,7 +164,7 @@ export default {
 
 `reactCompiler` 的选项与 React Compiler 配置对齐。例如，你可以通过 [`compilationMode`](https://react.dev/reference/react-compiler/compilationMode) 控制哪些函数会被编译。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -207,7 +207,7 @@ export default {
 
 在你的 Rspack 配置中注册 `babel-loader`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -241,7 +241,7 @@ export default {
 
 创建 `babel.config.js` 并配置插件：
 
-```js title="babel.config.js"
+```js filename="babel.config.js"
 const ReactCompilerConfig = {/* ... */};
 
 module.exports = function () {
@@ -256,7 +256,7 @@ module.exports = function () {
 
 对于 React 17 和 18 的项目，除了安装 [react-compiler-runtime](https://www.npmjs.com/package/react-compiler-runtime)，还需要指定 `target`：
 
-```js title="babel.config.js"
+```js filename="babel.config.js"
 const ReactCompilerConfig = {
   target: '18', // '17' | '18' | '19'
 };
@@ -275,7 +275,7 @@ const ReactCompilerConfig = {
 
 在 Rspack 中使用 SVGR 的方式与 webpack 中完全一致：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [

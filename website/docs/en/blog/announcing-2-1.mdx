@@ -91,7 +91,7 @@ In our benchmark, the Rust version of React Compiler is around **7-13x faster** 
 
 Enable React Compiler through `jsc.transform.reactCompiler` in `builtin:swc-loader`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -141,7 +141,7 @@ Install the TypeScript 7 RC version in your project to use it:
 
 <PackageManagerTabs command="add typescript@rc -D" />
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { TsCheckerRspackPlugin } from 'ts-checker-rspack-plugin';
 
 export default {
@@ -153,7 +153,7 @@ export default {
 
 Rspack 2.1 adds [`CircularCheckRspackPlugin`](/plugins/circular-check-rspack-plugin), which replaces the deprecated [`CircularDependencyRspackPlugin`](/plugins/circular-dependency-rspack-plugin).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -200,7 +200,7 @@ ESM modules do not have a built-in `require`, so Node.js provides [`module.creat
 
 Rspack 2.1 adds the [`module.parser.javascript.createRequire`](/config/module-parser#javascriptcreaterequire) option. When enabled, Rspack recognizes `createRequire` imported from Node.js `module` and converts the created `require` into a statically analyzable dependency context. Modules loaded through it can then be bundled just like modules loaded by ordinary `require` or `import`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -212,7 +212,7 @@ export default {
 };
 ```
 
-```js title="index.js"
+```js filename="index.js"
 import { createRequire } from 'module';
 
 const require = createRequire(import.meta.url);
@@ -245,7 +245,7 @@ Rspack 2.1 supports the WebAssembly use case in the TC39 [Source Phase Imports](
 
 Unlike normal WebAssembly imports, a source phase import does not instantiate the Wasm module during import. Instead, it returns a compiled [`WebAssembly.Module`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/WebAssembly/Module). This lets you control instantiation yourself, such as instantiating the same Wasm module multiple times with different imports, or reusing the same compiled result across multiple Web Workers to avoid the cost of repeated compilation.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     sourceImport: true,
@@ -253,7 +253,7 @@ export default {
 };
 ```
 
-```js title="index.js"
+```js filename="index.js"
 import source wasmModule from './module.wasm';
 
 const instance = await WebAssembly.instantiate(wasmModule, {
@@ -279,7 +279,7 @@ Rspack 2.1 adds an automatic cleanup mechanism for persistent cache. It uses `ca
 - [`cache.maxAge`](/config/cache#maxage): the maximum time a cache version can remain unaccessed. The default value is `7 * 24 * 60 * 60` (7 days).
 - [`cache.maxVersions`](/config/cache#maxversions): the maximum number of cache versions retained in the current cache directory. The default value is `3`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -301,14 +301,14 @@ This capability mainly covers two scenarios: adding the [`/*#__NO_SIDE_EFFECTS__
 
 For example, the following `join` function is declared as side-effect-free. If the return value of the call is not used, the call is removed automatically:
 
-```js title="utils.js"
+```js filename="utils.js"
 /*#__NO_SIDE_EFFECTS__*/
 export function join(a, b) {
   return `${a}-${b}`;
 }
 ```
 
-```js title="index.js"
+```js filename="index.js"
 import { join } from './utils';
 
 // The return value is unused, so this call is removed automatically.
@@ -317,7 +317,7 @@ join('btn', 'primary');
 
 If you want to disable this analysis, you can disable `experiments.pureFunctions`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     pureFunctions: false,
@@ -331,11 +331,11 @@ See the [tree shaking guide](/guide/optimization/tree-shaking#purefunctions) for
 
 Rspack 2.1 improves dependency analysis for inline constant scenarios. When the condition of an `if` statement or ternary expression depends on an inlined boolean export, Rspack now associates the branch condition with dependencies inside that branch. If Rspack later determines that a branch will not be executed, dependencies in that branch are marked as inactive, allowing them to participate in tree shaking and chunk pruning.
 
-```js title="env.js"
+```js filename="env.js"
 export const IS_DEV = false;
 ```
 
-```js title="index.js"
+```js filename="index.js"
 import { IS_DEV } from './env';
 
 if (IS_DEV) {
@@ -355,7 +355,7 @@ Rspack checks during compilation whether ESM imports access exports that do not 
 
 Rspack 2.1 improves analysis for `in` expressions on ESM namespaces. When an export access is guarded by the same `in` check, Rspack recognizes the branch condition and no longer reports a missing export warning for that access.
 
-```js title="index.js"
+```js filename="index.js"
 import * as feature from './feature';
 
 if ('debug' in feature) {
@@ -396,7 +396,7 @@ __webpack_require__.d(
 );
 ```
 
-```js title="constants.js"
+```js filename="constants.js"
 export const answer = 42;
 
 const message = 'hello';
@@ -428,7 +428,7 @@ Rsbuild 2.1 has been released alongside Rspack 2.1. See the [Rsbuild 2.1 blog](h
 
 Rslib adds a fast type generation mode based on `isolatedDeclarations`. After enabling [dts.isolated](https://rslib.rs/config/lib/dts#dtsisolated), Rslib uses SWC's type generation capability during the Rspack build to directly emit declaration files for TypeScript modules in the dependency graph.
 
-```ts title="rslib.config.ts"
+```ts filename="rslib.config.ts"
 import { defineConfig } from '@rslib/core';
 
 export default defineConfig({
@@ -505,7 +505,7 @@ Rstest 0.10 also includes several other improvements:
 
 **ESLint plugin compatibility**: beyond built-in rules, Rslint can now directly run rules from community ESLint plugins and use them together with built-in native rules. You only need to mount the plugin under a custom prefix in the configuration. Diagnostics from the plugin are merged into the same report, autofixes can be applied together through `--fix` and the editor's `source.fixAll`, and the behavior is consistent between the CLI and the VS Code extension.
 
-```js title="rslint.config.mjs"
+```js filename="rslint.config.mjs"
 import examplePlugin from 'eslint-plugin-example';
 
 export default [
@@ -550,7 +550,7 @@ Rsdoctor added [AI analysis](https://rsdoctor.rs/guide/start/action#ai-assisted-
 
 We released [rspack-merge](https://github.com/rstackjs/rspack-merge), an npm package for merging Rspack configurations. It covers use cases ranging from composing base configurations to merging loader and plugin rules.
 
-```ts title="rspack.config.ts"
+```ts filename="rspack.config.ts"
 import { defineConfig } from '@rspack/cli';
 import { merge } from 'rspack-merge';
 

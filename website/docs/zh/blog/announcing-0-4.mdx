@@ -42,7 +42,7 @@ Rspack 不再支持 Node.js 14，现在需要 Node.js 16+。
 - [builtins.decorator](https://v0.rspack.rs/config/builtins#builtinsdecorator)：移动到 `jsc.parser.decorators`
 - [builtins.presetEnv](https://v0.rspack.rs/config/builtins#builtinspresetenv)：移动到 `jsc.env`
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -78,7 +78,7 @@ export default {
 
 2. [target](/config/target) 不再降级用户端代码（包含 node_modules）
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
   target: ["web", "es5"],
   module: {
@@ -110,7 +110,7 @@ export default {
 
 由于在 v0.4.0 中默认启用了 `experiments.rspackFuture.disableTransformByDefault`，`builtin.react.refresh` 也已被废弃。现在我们建议使用 `@rspack/plugin-react-refresh` 来启用 React Fast Refresh。你需要手动安装 [@rspack/plugin-react-refresh](https://www.npmjs.com/package/@rspack/plugin-react-refresh) 和 [react-refresh](https://www.npmjs.com/package/react-refresh)。
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 + import { ReactRefreshRspackPlugin } from '@rspack/plugin-react-refresh';
 
 const isDev = process.env.NODE_ENV === 'development';
@@ -238,7 +238,7 @@ Rspack 在 v0.4.0 中废弃了部分 builtin options 并迁移至 Rspack [内部
 
 原有的 `builtins.define` 可以这样迁移：
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 + import { rspack } from '@rspack/core';
 
 export default {
@@ -253,7 +253,7 @@ export default {
 
 对于 `builtins.html` 可以直接迁移到 [HtmlRspackPlugin](/plugins/html-rspack-plugin)：
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 + import { rspack } from '@rspack/core';
 
 export default {
@@ -268,7 +268,7 @@ export default {
 
 当 `builtins.html` 中存在多个配置，可以创建多个插件实例：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -283,7 +283,7 @@ export default {
 
 原先的 `builtins.minifyOptions` 我们提供了 [SwcJsMinimizerRspackPlugin](/plugins/swc-js-minimizer-rspack-plugin)：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {

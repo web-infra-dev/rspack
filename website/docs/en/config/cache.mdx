@@ -65,7 +65,7 @@ and update affected work from known mutations.
 
 To disable both reuse mechanisms, set both options explicitly:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: false,
   incremental: false,
@@ -78,7 +78,7 @@ Set `cache` to `true` or `{ type: 'memory' }` to enable in-memory cache. Memory 
 
 Memory cache does not write cache data to disk, so it is cleared when the process exits and cannot speed up a fresh build started later. It is best suited for long-running development workflows where the same compiler instance handles multiple rebuilds.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: true,
 };
@@ -86,7 +86,7 @@ export default {
 
 or:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'memory',
@@ -98,7 +98,7 @@ export default {
 
 Set `cache` to `{ type: 'persistent' }` to enable filesystem-backed persistent cache. Persistent cache stores cache data on disk so later build processes can reuse it.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -113,7 +113,7 @@ export default {
 
 `cache.name` names a persistent cache. Different names create coexisting caches. In multi-compiler mode, the first compiler keeps the default name, while later compilers append their zero-based index, such as `-1` and `-2`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -129,7 +129,7 @@ export default {
 
 `cache.buildDependencies` is an array of file or directory paths treated as build dependencies. Rspack tracks these paths and invalidates the persistent cache when any tracked build dependency changes or is removed. It does not invalidate [loader caching](/guide/features/loader#loader-cache).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { join } from 'node:path';
 
 export default {
@@ -164,7 +164,7 @@ make the existing cache incompatible. It does not invalidate
 [`rules[].use.cache`](/config/module-rules#rulesusecache) to version individual
 loader caches.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -206,7 +206,7 @@ additional memory cache. Set it to `0` to disable the memory cache and read
 entries from disk whenever they are needed. Set it to `Infinity` to keep
 entries in memory for the lifetime of the compiler.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -222,7 +222,7 @@ export default {
 
 The maximum time, in seconds, that a compiler cache can remain unused. During cleanup, Rspack removes compiler cache directories that have not been accessed for longer than `maxAge`. Set `maxAge` to `Infinity` to disable age-based cleanup.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -242,7 +242,7 @@ Portable cache is built on top of persistent cache and makes the cache platform-
 
 **Example:**
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -274,7 +274,7 @@ Enable read-only cache mode. When enabled, the cache will only be read from disk
 
 Enable only in CI:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -291,7 +291,7 @@ export default {
 
 Configure the snapshot strategy used by persistent cache to determine which dependencies have changed since the previous build.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -309,7 +309,7 @@ export default {
 
 An array of immutable paths. When restoring from persistent cache, Rspack treats matching paths as unchanged and does not re-check their contents. This is suitable for content-addressed paths that never change after being written.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -327,7 +327,7 @@ export default {
 
 An array of paths managed by the package manager. When restoring from persistent cache, Rspack uses the `version` field in the corresponding `package.json` to determine whether a package has changed, instead of hashing file contents. This speeds up cache validation for packages that are only updated through the package manager.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -345,7 +345,7 @@ export default {
 
 Specifies paths within [`cache.snapshot.managedPaths`](#snapshotmanagedpaths) that should not be treated as managed by the package manager. Files in these paths fall back to content-hash-based cache validation.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -362,7 +362,7 @@ export default {
 
 Configure cache storage. Currently only filesystem storage is supported.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -387,7 +387,7 @@ Use `type` to configure the cache storage type. Currently only filesystem storag
 
 `cache.storage.directory` is the base directory for persistent caches, matching the semantics of webpack's `cache.cacheDirectory`. Relative paths are resolved from [`config.context`](/config/context).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -408,7 +408,7 @@ export default {
 
 `cache.storage.location` is the complete path where Rspack reads and writes cache data, matching the semantics of webpack's `cache.cacheLocation`. When omitted, Rspack derives it from `cache.storage.directory` and `cache.name`. Relative paths are resolved from [`config.context`](/config/context).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   context: '/project',
   cache: {
@@ -426,7 +426,7 @@ export default {
 
 Set `storage.location` explicitly to override the derived path:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -442,7 +442,7 @@ export default {
 
 Persistent cache logs are emitted through the `rspack.persistentCache` logger. To display them in the build stats, enable this logger with `stats.loggingDebug`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -458,7 +458,7 @@ The logs include key persistent cache events, such as whether persistent cache i
 
 If you want to include logs from other loggers too, enable `stats.logging`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -479,7 +479,7 @@ set `incremental: false` separately.
 Disabling cache is generally not recommended because computations that are not skipped by
 Incremental can no longer reuse fine-grained cache entries.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: false,
 };

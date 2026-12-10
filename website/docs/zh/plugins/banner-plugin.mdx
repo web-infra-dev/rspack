@@ -12,7 +12,7 @@ description: '使用 Rspack BannerPlugin 在生成的 chunk 文件开头或结�
 
 要在每个 chunk 的开头保留版权声明，可以在压缩完成后添加：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -28,7 +28,7 @@ export default {
 
 Rspack 会将版权声明包裹成注释：
 
-```js title="dist/main.js"
+```js filename="dist/main.js"
 /*! Copyright Example UI contributors */
 // ...
 ```

@@ -33,7 +33,7 @@ type Target = false | string | string[];
 
 对于浏览器应用，在共享的 [Browserslist](https://github.com/browserslist/browserslist#config-file) 配置中声明需要支持的浏览器（详见 [Browserslist](#browserslist) 小节）：
 
-```json title="package.json"
+```json filename="package.json"
 {
   "browserslist": ["fully supports es6"]
 }
@@ -41,7 +41,7 @@ type Target = false | string | string[];
 
 使用以下配置：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'browserslist',
 };
@@ -53,7 +53,7 @@ export default {
 
 如果不使用 Browserslist，并且希望浏览器产物的 Rspack 运行时最多使用 ES2020 语法，可以组合平台和语法 target（详见 [Target 数组](#target-arrays)）：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: ['web', 'es2020'],
 };
@@ -65,7 +65,7 @@ export default {
 
 对于 Node.js 应用，指定部署环境中使用的最低 Node.js 版本：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'node22',
 };
@@ -77,7 +77,7 @@ export default {
 
 对于运行在 Web Worker、Shared Worker 或 Service Worker 中的代码，使用：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'webworker',
 };
@@ -138,7 +138,7 @@ Rspack 会从 target 派生多项默认配置，包括：
 
 target 数组会将所有值共同支持的特性子集应用于同一次编译。常见用法是在平台 target 上增加 ECMAScript 约束：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: ['web', 'es2018'],
 };
@@ -148,7 +148,7 @@ target 数组不会为每个环境创建独立的编译任务。组合 `['web', 
 
 如果需要分别生成浏览器和 Node.js 产物，应导出多份配置：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default [
   {
     name: 'client',
@@ -191,7 +191,7 @@ Rspack 支持以下格式：
 
 Rspack 2.1.9 及更高版本支持 [Baseline](https://web.dev/baseline) 查询。例如，以下 target 包含支持 Baseline Widely Available 中所有特性的浏览器：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'browserslist:baseline widely available',
 };
@@ -212,7 +212,7 @@ Rspack 使用 [browserslist-rs](https://github.com/browserslist/browserslist-rs)
 
 以下是使用 CommonJS chunk 格式的最小配置：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: false,
   output: {

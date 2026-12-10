@@ -10,7 +10,7 @@ Rspack's built-in asset modules let you import images, fonts, and other files wi
 
 For example, to import PNG images and emit them as separate files, add an [`asset/resource`](#assetresource) rule to [`module.rules`](/config/module-rules):
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [{ test: /\.png$/i, type: 'asset/resource' }],
@@ -20,7 +20,7 @@ export default {
 
 In `src/index.js`, import `logo.png` from the same directory and assign the returned URL to the image element's `src`:
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import logoUrl from './logo.png';
 
 const logo = new Image();
@@ -34,7 +34,7 @@ document.body.append(logo);
 
 In a stylesheet processed by Rspack's [built-in CSS support](/guide/languages/css#built-in-css-support), use `url()` with a path relative to the stylesheet:
 
-```css title="src/style.css"
+```css filename="src/style.css"
 .logo {
   background-image: url('./logo.png');
 }
@@ -42,7 +42,7 @@ In a stylesheet processed by Rspack's [built-in CSS support](/guide/languages/cs
 
 In JavaScript, use `new URL()` with `import.meta.url` to reference a file relative to the current module. The `.href` property gives you the full URL string. Rspack emits local assets referenced this way as separate files by default, without an extra asset rule.
 
-```js title="src/index.js"
+```js filename="src/index.js"
 const logoUrl = new URL('./logo.png', import.meta.url).href;
 ```
 
@@ -54,7 +54,7 @@ Choose the rule's [`type`](/config/module-rules#rulestype) based on the value yo
 
 With `asset`, Rspack uses the file size to decide whether to inline a resource. The rule below matches PNG images and uses the default limit of 8096 bytes. For images at or below that limit, Rspack exports a data URL containing the image data. For larger images, it emits a separate file and exports its URL.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [{ test: /\.png$/i, type: 'asset' }],
@@ -66,7 +66,7 @@ export default {
 
 With `asset/resource`, Rspack writes the matching file to the output directory and exports its URL. This is the PNG rule used in [Import an image](#import-an-image).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [{ test: /\.png$/i, type: 'asset/resource' }],
@@ -78,7 +78,7 @@ export default {
 
 With `asset/inline`, Rspack embeds the file contents in the code and exports a data URL string. In this example, importing a PNG gives you a string starting with `data:image/png;base64,` by default. Rspack does not emit a separate image file.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [{ test: /\.png$/i, type: 'asset/inline' }],
@@ -92,7 +92,7 @@ To change the encoding, use [`generator.dataUrl.encoding`](/config/module-genera
 
 With `asset/source`, Rspack exports the file contents as a string. The rule below applies to `.txt` files. Importing one gives you its text without emitting a separate file.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [{ test: /\.txt$/i, type: 'asset/source' }],
@@ -104,7 +104,7 @@ export default {
 
 With `asset/bytes`, Rspack exports a `Uint8Array` with one element for each byte in the file. The rule below enables this for `.bin` files:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [{ test: /\.bin$/i, type: 'asset/bytes' }],
@@ -151,7 +151,7 @@ console.log(bytes instanceof Uint8Array); // true
 
 This `asset` rule uses [`parser.dataUrlCondition.maxSize`](/config/module-parser#assetdataurlcondition) to set the inline size limit to 4 KiB for PNG images:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -181,7 +181,7 @@ To set a default limit for all `asset` rules, use [`module.parser.asset.dataUrlC
 
 With this [`oneOf`](/config/module-rules#rulesoneof) rule, a plain SVG import returns the image URL. Append `?raw` to read its markup.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -208,7 +208,7 @@ You can install a third-party plugin to compress images or other static assets d
 
 The following example uses [minimizer-webpack-plugin](https://github.com/webpack/minimizer-webpack-plugin#images) with `sharp` to compress PNG files. Install both packages as dev dependencies. Keep `'...'` in [`optimization.minimizer`](/config/optimization#optimizationminimizer) so Rspack continues to minify JavaScript with SWC and CSS with Lightning CSS.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import MinimizerPlugin from 'minimizer-webpack-plugin';
 
 export default {
@@ -235,7 +235,7 @@ export default {
 
 [`output.assetModuleFilename`](/config/output#outputassetmodulefilename) sets the filename within the output directory and can include subdirectories. [`output.publicPath`](/config/output#outputpublicpath) sets the URL prefix the browser uses to request the file.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [{ test: /\.png$/i, type: 'asset/resource' }],
@@ -253,7 +253,7 @@ With this configuration, Rspack writes `images/logo.png` inside the output direc
 
 Suppose a project imports an image, `logo.png`, and a font, `regular.woff2`, both as `asset/resource`. Use [`module.generator["asset/resource"].filename`](/config/module-generator#assetresourcefilename) to set a shared filename template for modules of this type. The template `assets/[name][ext]` keeps the original filename and extension and places each file in the `assets/` subdirectory of the output directory.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: { publicPath: '/app/' },
   module: {

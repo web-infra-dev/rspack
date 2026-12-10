@@ -28,7 +28,7 @@ Rspack 会在解析前检查每一处模块引用。对于直接的 `import` 或
 
 以下配置会忽略所有在解析前模块标识符恰好为 `./optional-feature` 的模块引用，不限制引用方模块所在的目录：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -43,7 +43,7 @@ export default {
 
 例如，入口文件中包含一个与规则匹配的静态导入：
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import './optional-feature';
 ```
 
@@ -76,7 +76,7 @@ new rspack.IgnorePlugin({
 
 入口文件可以正常导入 Moment.js：
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import moment from 'moment';
 
 console.log(moment().format());

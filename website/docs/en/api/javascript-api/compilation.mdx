@@ -448,7 +448,7 @@ addRuntimeModule(
 
 The following code adds a Rspack runtime module to the `"main"` chunk to define `__webpack_require__.mock`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   entry: './index.js',
   plugins: [
@@ -747,7 +747,7 @@ class EntryManifestPlugin {
 
 The manifest maps each entry name to an array of filenames. For example, if the `main` entry produces an entry script, a separate Rspack runtime, and a CSS file, the manifest might look like this:
 
-```json title="entrypoints.json"
+```json filename="entrypoints.json"
 {
   "main": ["runtime.js", "main.js", "main.css"]
 }
