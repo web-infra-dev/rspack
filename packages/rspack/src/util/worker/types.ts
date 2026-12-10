@@ -1,39 +1,39 @@
 import type { MessagePort } from 'node:worker_threads';
 
-export type RpcError = Error & {
+export type WorkerError = Error & {
   __internal__isAggregateError?: boolean;
   errors?: unknown;
 };
 
-export interface RpcResponseMessage {
+export interface WorkerResponseMessage {
   type: 'response';
   id: number;
   data: any;
 }
 
-export interface RpcResponseErrorMessage {
+export interface WorkerResponseErrorMessage {
   type: 'response-error';
   id: number;
-  error: RpcError;
+  error: WorkerError;
 }
 
-export interface RpcRequestMessage<TReq = unknown> {
+export interface WorkerRequestMessage<TReq = unknown> {
   type: 'request';
   id: number;
   payload: TReq;
 }
 
-export interface RpcNotificationMessage<TNotify = unknown> {
+export interface WorkerNotificationMessage<TNotify = unknown> {
   type: 'notification';
   payload: TNotify;
 }
 
-export interface RpcNotificationErrorMessage {
+export interface WorkerNotificationErrorMessage {
   type: 'notification-error';
-  error: RpcError;
+  error: WorkerError;
 }
 
-export interface RpcRequestSyncMessage<TSyncReq = unknown> {
+export interface WorkerRequestSyncMessage<TSyncReq = unknown> {
   type: 'request-sync';
   id: number;
   payload: TSyncReq;
@@ -41,10 +41,10 @@ export interface RpcRequestSyncMessage<TSyncReq = unknown> {
   responsePort?: MessagePort;
 }
 
-export type RpcMessage<TReq = unknown, TSyncReq = TReq, TNotify = TReq> =
-  | RpcResponseMessage
-  | RpcRequestMessage<TReq>
-  | RpcNotificationMessage<TNotify>
-  | RpcNotificationErrorMessage
-  | RpcResponseErrorMessage
-  | RpcRequestSyncMessage<TSyncReq>;
+export type WorkerMessage<TReq = unknown, TSyncReq = TReq, TNotify = TReq> =
+  | WorkerResponseMessage
+  | WorkerRequestMessage<TReq>
+  | WorkerNotificationMessage<TNotify>
+  | WorkerNotificationErrorMessage
+  | WorkerResponseErrorMessage
+  | WorkerRequestSyncMessage<TSyncReq>;

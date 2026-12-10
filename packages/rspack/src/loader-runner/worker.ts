@@ -17,9 +17,13 @@ import { cleverMerge } from '../util/cleverMerge';
 import { createHash } from '../util/createHash';
 import { absolutify, contextify } from '../util/identifier';
 import type {
-  RpcError,
-  RpcResponseErrorMessage,
-  RpcResponseMessage,
+  WorkerError,
+  WorkerMessage,
+  WorkerNotificationMessage,
+  WorkerRequestMessage,
+  WorkerRequestSyncMessage,
+  WorkerResponseErrorMessage,
+  WorkerResponseMessage,
 } from '../util/worker/types';
 import {
   createCodeFilterTextCache,
@@ -30,11 +34,9 @@ import loadLoader from './loadLoader';
 import {
   RequestType,
   type WorkerArgs,
-  type WorkerMessage,
-  type WorkerNotificationMessage,
   type WorkerNotificationRequestType,
-  type WorkerRequestMessage,
-  type WorkerRequestSyncMessage,
+  type WorkerRpcNotification,
+  type WorkerRpcRequest,
 } from './protocol';
 import {
   deserializeError,
@@ -553,7 +555,7 @@ class WorkerRpcClient {
   readonly #port: MessagePort;
   #syncPort: MessagePort | undefined;
   #nextId = 1;
-  #pending = new Map<number, (err: RpcError | null, data: any) => void>();
+  #pending = new Map<number, (err: WorkerError | null, data: any) => void>();
   #closed = false;
 
   constructor(port: MessagePort) {
@@ -593,7 +595,7 @@ class WorkerRpcClient {
     this.#closed = true;
     const closedError = new Error('Loader worker RPC channel closed');
     for (const callback of this.#pending.values()) {
-      callback(closedError as RpcError, undefined);
+      callback(closedError as WorkerError, undefined);
     }
     this.#pending.clear();
     this.#syncPort?.close();
@@ -609,7 +611,7 @@ class WorkerRpcClient {
     this.#port.postMessage({
       type: 'notification',
       payload: { requestType, data },
-    } satisfies WorkerNotificationMessage);
+    } satisfies WorkerNotificationMessage<WorkerRpcNotification>);
   }
 
   done(data: WorkerArgs): void {
@@ -617,15 +619,15 @@ class WorkerRpcClient {
     this.#port.postMessage({
       type: 'notification',
       payload: { requestType: 'done', data },
-    } satisfies WorkerNotificationMessage);
+    } satisfies WorkerNotificationMessage<WorkerRpcNotification>);
   }
 
-  doneError(error: RpcError): void {
+  doneError(error: WorkerError): void {
     if (this.#closed) return;
     this.#port.postMessage({
       type: 'notification',
       payload: { requestType: 'done-error', error },
-    } satisfies WorkerNotificationMessage);
+    } satisfies WorkerNotificationMessage<WorkerRpcNotification>);
   }
 
   send<T = any>(requestType: RequestType, ...data: WorkerArgs): Promise<T> {
@@ -637,7 +639,7 @@ class WorkerRpcClient {
       type: 'request',
       id,
       payload: { requestType, data },
-    } satisfies WorkerRequestMessage);
+    } satisfies WorkerRequestMessage<WorkerRpcRequest>);
     return new Promise<T>((resolve, reject) => {
       this.#pending.set(id, (err, data) => {
         if (err) {
@@ -660,7 +662,7 @@ class WorkerRpcClient {
     const sharedBuffer = new SharedArrayBuffer(8);
     const sharedBufferView = new Int32Array(sharedBuffer);
 
-    const request: WorkerRequestSyncMessage = {
+    const request: WorkerRequestSyncMessage<WorkerRpcRequest> = {
       type: 'request-sync',
       id,
       payload: { requestType, data },
@@ -692,7 +694,7 @@ class WorkerRpcClient {
 
     const {
       message,
-    }: { message: RpcResponseMessage | RpcResponseErrorMessage } =
+    }: { message: WorkerResponseMessage | WorkerResponseErrorMessage } =
       receiveMessageOnPort(this.#syncPort)!;
 
     if (id !== message.id) {

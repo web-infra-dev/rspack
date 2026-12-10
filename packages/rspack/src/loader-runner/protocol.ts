@@ -1,10 +1,4 @@
-import type {
-  RpcError,
-  RpcMessage,
-  RpcNotificationMessage,
-  RpcRequestMessage,
-  RpcRequestSyncMessage,
-} from '../util/worker/types';
+import type { WorkerError } from '../util/worker/types';
 
 export enum RequestType {
   AddDependency = 'AddDependency',
@@ -64,7 +58,7 @@ export interface WorkerDoneNotification {
 
 export interface WorkerDoneErrorNotification {
   requestType: 'done-error';
-  error: RpcError;
+  error: WorkerError;
 }
 
 export type WorkerRpcNotification =
@@ -74,13 +68,3 @@ export type WorkerRpcNotification =
     }
   | WorkerDoneNotification
   | WorkerDoneErrorNotification;
-
-export type WorkerRequestMessage = RpcRequestMessage<WorkerRpcRequest>;
-export type WorkerNotificationMessage =
-  RpcNotificationMessage<WorkerRpcNotification>;
-export type WorkerRequestSyncMessage = RpcRequestSyncMessage<WorkerRpcRequest>;
-export type WorkerMessage = RpcMessage<
-  WorkerRpcRequest,
-  WorkerRpcRequest,
-  WorkerRpcNotification
->;

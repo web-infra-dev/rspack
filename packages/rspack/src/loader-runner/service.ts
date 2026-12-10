@@ -7,19 +7,21 @@ import {
 } from 'node:worker_threads';
 import type { Tinypool } from 'tinypool' with { 'resolution-mode': 'import' };
 import type {
-  RpcError,
-  RpcNotificationErrorMessage,
-  RpcResponseErrorMessage,
-  RpcResponseMessage,
+  WorkerError,
+  WorkerMessage,
+  WorkerNotificationErrorMessage,
+  WorkerRequestMessage,
+  WorkerRequestSyncMessage,
+  WorkerResponseErrorMessage,
+  WorkerResponseMessage,
 } from '../util/worker/types';
 import type {
   HandleIncomingRequest,
   WorkerArgs,
   WorkerDoneErrorNotification,
   WorkerDoneNotification,
-  WorkerMessage,
-  WorkerRequestMessage,
-  WorkerRequestSyncMessage,
+  WorkerRpcNotification,
+  WorkerRpcRequest,
 } from './protocol';
 import { extractLoaderName } from './utils';
 
@@ -80,35 +82,40 @@ const ensureLoaderWorkerPool = async () => {
 };
 
 type RunOptions = Parameters<Tinypool['run']>[1];
+type LoaderWorkerMessage = WorkerMessage<
+  WorkerRpcRequest,
+  WorkerRpcRequest,
+  WorkerRpcNotification
+>;
 
 export function isWorkerResponseMessage(
   message: WorkerMessage,
-): message is RpcResponseMessage {
+): message is WorkerResponseMessage {
   return message.type === 'response';
 }
 
-function isWorkerRequestMessage(
-  message: WorkerMessage,
-): message is WorkerRequestMessage {
+function isWorkerRequestMessage<TReq>(
+  message: WorkerMessage<TReq, any, any>,
+): message is WorkerRequestMessage<TReq> {
   return message.type === 'request';
 }
 
-function isWorkerRequestSyncMessage(
-  message: WorkerMessage,
-): message is WorkerRequestSyncMessage {
+function isWorkerRequestSyncMessage<TSyncReq>(
+  message: WorkerMessage<any, TSyncReq, any>,
+): message is WorkerRequestSyncMessage<TSyncReq> {
   return message.type === 'request-sync';
 }
 
 export function isWorkerResponseErrorMessage(
   message: WorkerMessage,
-): message is RpcResponseErrorMessage {
+): message is WorkerResponseErrorMessage {
   return message.type === 'response-error';
 }
 
 type SerializedAggregateErrorMember =
   | {
       __internal__type: 'error';
-      value: RpcError;
+      value: WorkerError;
     }
   | {
       __internal__type: 'value';
@@ -129,7 +136,7 @@ function serializeAggregateErrorMember(
       };
 }
 
-function serializeErrorWithoutCloneCheck(error: unknown): RpcError {
+function serializeErrorWithoutCloneCheck(error: unknown): WorkerError {
   if (
     error instanceof Error ||
     (error && typeof error === 'object' && 'message' in error)
@@ -140,7 +147,7 @@ function serializeErrorWithoutCloneCheck(error: unknown): RpcError {
       name: (error as Error).name,
       stack: (error as Error).stack,
       message: (error as Error).message,
-    } as RpcError;
+    } as WorkerError;
     if (error instanceof AggregateError) {
       serializedError.__internal__isAggregateError = true;
       serializedError.errors = error.errors.map(serializeAggregateErrorMember);
@@ -162,7 +169,7 @@ function serializeErrorWithoutCloneCheck(error: unknown): RpcError {
   );
 }
 
-export function serializeError(error: unknown): RpcError {
+export function serializeError(error: unknown): WorkerError {
   try {
     const serializedError = serializeErrorWithoutCloneCheck(error);
     structuredClone(serializedError);
@@ -186,7 +193,7 @@ function deserializeAggregateErrorMember(
     : member.value;
 }
 
-export function deserializeError(error: RpcError): RpcError {
+export function deserializeError(error: WorkerError): WorkerError {
   const { __internal__isAggregateError, errors, ...properties } = error;
   const shouldDeserializeAsAggregate =
     __internal__isAggregateError === true && Array.isArray(errors);
@@ -197,7 +204,7 @@ export function deserializeError(error: RpcError): RpcError {
           error.message,
         )
       : new Error(error.message)
-  ) as RpcError;
+  ) as WorkerError;
   Object.assign(deserializedError, properties);
   if (!shouldDeserializeAsAggregate && errors !== undefined) {
     deserializedError.errors = errors;
@@ -299,7 +306,7 @@ export const run = async (
         }
       }
 
-      mainPort.on('message', (message: WorkerMessage) => {
+      mainPort.on('message', (message: LoaderWorkerMessage) => {
         if (message.type === 'notification') {
           const { payload } = message;
           if (
@@ -320,7 +327,7 @@ export const run = async (
             mainPort.postMessage({
               type: 'notification-error',
               error: serializeError(error),
-            } satisfies RpcNotificationErrorMessage);
+            } satisfies WorkerNotificationErrorMessage);
           }
         } else if (isWorkerRequestMessage(message)) {
           activeRequests++;
@@ -336,14 +343,14 @@ export const run = async (
                 type: 'response',
                 id: message.id,
                 data: result,
-              } satisfies RpcResponseMessage);
+              } satisfies WorkerResponseMessage);
             })
             .catch((error) => {
               mainPort.postMessage({
                 type: 'response-error',
                 id: message.id,
                 error: serializeError(error),
-              } satisfies RpcResponseErrorMessage);
+              } satisfies WorkerResponseErrorMessage);
             })
             .finally(() => {
               activeRequests--;
@@ -357,7 +364,9 @@ export const run = async (
       });
       mainPort.on('messageerror', handleError);
 
-      async function handleSyncRequest(message: WorkerRequestSyncMessage) {
+      async function handleSyncRequest(
+        message: WorkerRequestSyncMessage<WorkerRpcRequest>,
+      ) {
         // Sync requests use the regular port to preserve ordering. The first
         // request also transfers the port used for all sync replies to this task.
         const responsePort = (mainSyncPort ??= message.responsePort!);
@@ -374,13 +383,13 @@ export const run = async (
             type: 'response',
             id: message.id,
             data: result,
-          } satisfies RpcResponseMessage);
+          } satisfies WorkerResponseMessage);
         } catch (e: unknown) {
           responsePort.postMessage({
             type: 'response-error',
             id: message.id,
             error: serializeError(e),
-          } satisfies RpcResponseErrorMessage);
+          } satisfies WorkerResponseErrorMessage);
         }
 
         // If `Atomics.wait` on the worker side is called after this
