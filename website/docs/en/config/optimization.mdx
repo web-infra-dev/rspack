@@ -329,14 +329,18 @@ export default {
 
 Customize the minimizer. By default, [`rspack.SwcJsMinimizerRspackPlugin`](/plugins/swc-js-minimizer-rspack-plugin) and [`rspack.LightningCssMinimizerRspackPlugin`](/plugins/lightning-css-minimizer-rspack-plugin) are used.
 
-The following example replaces Rspack's built-in minimizers with `minimizer-webpack-plugin`. With no options, the plugin uses Terser to minify JavaScript files (`.js`, `.mjs`, and `.cjs`). This configuration does not minify CSS.
+With no options, `minimizer-webpack-plugin` uses Terser to minify JavaScript. This example uses Terser for JavaScript and keeps Rspack's built-in Lightning CSS minimizer for CSS.
 
 ```js title="rspack.config.mjs"
+import { rspack } from '@rspack/core';
 import MinimizerPlugin from 'minimizer-webpack-plugin';
 
 export default {
   optimization: {
-    minimizer: [new MinimizerPlugin()],
+    minimizer: [
+      new MinimizerPlugin(),
+      new rspack.LightningCssMinimizerRspackPlugin(),
+    ],
   },
 };
 ```

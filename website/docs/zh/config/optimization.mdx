@@ -329,14 +329,18 @@ export default {
 
 自定义压缩器。默认使用 [`rspack.SwcJsMinimizerRspackPlugin`](/plugins/swc-js-minimizer-rspack-plugin) 和 [`rspack.LightningCssMinimizerRspackPlugin`](/plugins/lightning-css-minimizer-rspack-plugin)。
 
-下面的示例用 `minimizer-webpack-plugin` 替换了 Rspack 内置的压缩器。不传选项时，插件默认使用 Terser 压缩 JavaScript 文件（`.js`、`.mjs` 和 `.cjs`）。此配置不会压缩 CSS。
+不传选项时，`minimizer-webpack-plugin` 默认使用 Terser 压缩 JavaScript。下面的示例将 JavaScript 压缩器换成 Terser，并保留 Rspack 内置的 Lightning CSS 压缩器。
 
 ```js title="rspack.config.mjs"
+import { rspack } from '@rspack/core';
 import MinimizerPlugin from 'minimizer-webpack-plugin';
 
 export default {
   optimization: {
-    minimizer: [new MinimizerPlugin()],
+    minimizer: [
+      new MinimizerPlugin(),
+      new rspack.LightningCssMinimizerRspackPlugin(),
+    ],
   },
 };
 ```
