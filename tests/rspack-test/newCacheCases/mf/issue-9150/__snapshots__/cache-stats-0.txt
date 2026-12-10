@@ -2,15 +2,15 @@
   {
     "|Compilation/codeGeneration": {
       "hits": 0,
-      "misses": 85,
+      "misses": 86,
       "reused": 0,
-      "stores": 85
+      "stores": 86
     },
     "|Compilation/modules": {
       "hits": 0,
-      "misses": 85,
+      "misses": 86,
       "reused": 0,
-      "stores": 85
+      "stores": 86
     },
     "|meta": {
       "hits": 0,
@@ -25,10 +25,10 @@
       "stores": 1
     },
     "|ResolverCache|normal": {
-      "hits": 82,
-      "misses": 166,
-      "reused": 82,
-      "stores": 166
+      "hits": 83,
+      "misses": 167,
+      "reused": 83,
+      "stores": 167
     }
   }
 ]

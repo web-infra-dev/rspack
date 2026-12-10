@@ -82,8 +82,8 @@ impl ResolveContext {
   }
 
   // Accepts anything convertible to `InternedPath`. The conversion (which
-  // includes the `Arc<Path>` allocation for `&Path` / `PathBuf` callers, or
-  // hash reuse for `&CachedPathImpl`) only runs inside the `Some` branch, so
+  // interns `&Utf8Path` / `Utf8PathBuf` callers, or reuses the precomputed
+  // hash for `&CachedPathImpl`) only runs inside the `Some` branch, so
   // `resolve()` calls without a context still pay zero.
   pub fn add_file_dependency<P: Into<InternedPath>>(&mut self, dep: P) {
     if let Some(deps) = &mut self.file_dependencies {

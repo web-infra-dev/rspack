@@ -1,3 +1,4 @@
+mod built_modules;
 mod chunks;
 mod code_generation_results;
 mod dependencies;
@@ -7,6 +8,7 @@ mod modules;
 
 use std::{cell::RefCell, ptr::NonNull, sync::Arc};
 
+use built_modules::BuiltModules;
 use chunks::Chunks;
 pub use code_generation_results::*;
 use dependencies::FileSystemDependencies;
@@ -250,21 +252,9 @@ impl JsCompilation {
     Modules::new(self.id)
   }
 
-  #[napi(getter, ts_return_type = "Array<Module>")]
-  pub fn built_modules(&self) -> Result<Vec<ModuleObject>> {
-    self.with_module_graph(|compilation| {
-      Ok(
-        compilation
-          .build_module_graph_artifact
-          .built_modules()
-          .filter_map(|module_id| {
-            compilation
-              .module_by_identifier(module_id)
-              .map(|module| ModuleObject::with_ref(module.as_ref(), compilation.compiler_id()))
-          })
-          .collect::<Vec<_>>(),
-      )
-    })
+  #[napi(getter)]
+  pub fn built_modules(&self) -> BuiltModules {
+    BuiltModules::new(self.id)
   }
 
   #[napi]
@@ -809,22 +799,22 @@ impl JsCompilation {
           file_dependencies: res
             .file_dependencies
             .into_iter()
-            .map(|dependency| dependency.to_string_lossy().into_owned())
+            .map(|dependency| dependency.as_str().to_owned())
             .collect(),
           context_dependencies: res
             .context_dependencies
             .into_iter()
-            .map(|dependency| dependency.to_string_lossy().into_owned())
+            .map(|dependency| dependency.as_str().to_owned())
             .collect(),
           build_dependencies: res
             .build_dependencies
             .into_iter()
-            .map(|dependency| dependency.to_string_lossy().into_owned())
+            .map(|dependency| dependency.as_str().to_owned())
             .collect(),
           missing_dependencies: res
             .missing_dependencies
             .into_iter()
-            .map(|dependency| dependency.to_string_lossy().into_owned())
+            .map(|dependency| dependency.as_str().to_owned())
             .collect(),
           id: res.id,
           errors: res
@@ -1119,6 +1109,23 @@ impl JsCompilation {
     let compilation = self.as_ref()?;
     create_stats_warnings(env, compilation, warnings, colored)
   }
+
+  #[napi(
+    ts_args_type = "id: CompilationId",
+    ts_return_type = "JsCompilation | null"
+  )]
+  pub fn get_by_id<'env>(env: &'env Env, id: u32) -> Result<Option<Object<'env>>> {
+    let weak =
+      COMPILATION_INSTANCE_REFS.with(|refs| refs.borrow().get(&CompilationId(id)).cloned());
+    let Some(weak) = weak else {
+      return Ok(None);
+    };
+    let Some(_owner) = weak.upgrade(*env)? else {
+      return Ok(None);
+    };
+    let raw = unsafe { ToNapiValue::to_napi_value(env.raw(), weak)? };
+    Ok(Some(Object::from_raw(env.raw(), raw)))
+  }
 }
 
 pub struct JsAddEntryItemCallbackArgs(Vec<Either<String, ModuleObject>>);
@@ -1194,9 +1201,18 @@ impl ToNapiValue for JsCompilationWrapper {
         let mut refs = ref_cell.borrow_mut();
 
         match refs.entry(val.id) {
-          std::collections::hash_map::Entry::Occupied(entry) => {
-            let r = entry.get();
-            ToNapiValue::to_napi_value(env, r.clone())
+          std::collections::hash_map::Entry::Occupied(mut entry) => {
+            if let Some(_owner) = entry.get().upgrade(Env::from_raw(env))? {
+              ToNapiValue::to_napi_value(env, entry.get().clone())
+            } else {
+              let js_compilation = JsCompilation::new(val.id, val.inner);
+              let napi_value = ToNapiValue::to_napi_value(env, js_compilation)?;
+              let reference: Reference<JsCompilation> =
+                Reference::from_napi_value(env, napi_value)?;
+              let weak_reference = reference.downgrade();
+              entry.insert(weak_reference.clone());
+              ToNapiValue::to_napi_value(env, weak_reference)
+            }
           }
           std::collections::hash_map::Entry::Vacant(entry) => {
             let js_compilation = JsCompilation::new(val.id, val.inner);

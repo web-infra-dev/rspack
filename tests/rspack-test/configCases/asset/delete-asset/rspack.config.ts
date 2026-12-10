@@ -1,13 +1,13 @@
 import { defineConfig } from '@rspack/cli';
 import type { Compiler } from '@rspack/core';
 import { Compilation, BannerPlugin } from '@rspack/core';
-import TerserPlugin from 'terser-webpack-plugin';
+import MinimizerPlugin from 'minimizer-webpack-plugin';
 
 export default defineConfig({
   optimization: {
     minimize: true,
     minimizer: [
-      new TerserPlugin({
+      new MinimizerPlugin({
         extractComments: {
           filename: 'LICENSES.txt',
         },
@@ -44,7 +44,7 @@ export default defineConfig({
               undefined,
             );
             expect(compilation.getAsset('LICENSES.txt')).not.toBe(undefined);
-            // TODO: terser-webpack-plugin should set related info
+            // TODO: minimizer-webpack-plugin should set related info
             compilation.updateAsset(
               'chunk_js.bundle0.js',
               compilation.assets['chunk_js.bundle0.js'],

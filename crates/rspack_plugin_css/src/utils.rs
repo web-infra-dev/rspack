@@ -1,6 +1,5 @@
 use std::{
   borrow::Cow,
-  path::Path,
   sync::{Arc, LazyLock},
 };
 
@@ -10,11 +9,12 @@ use regex::Regex;
 use rspack_core::{
   ChunkGraph, Compilation, CompiledStringTemplate, CompilerOptions, CssExportType,
   CssExportsConvention, CssModuleGeneratorOptions, CssModuleRenderCondition, Dependency,
-  FileReplacements, GeneratorOptions, ImportAttributes, LocalIdentName, Module,
+  FileReplacements, GeneratorOptions, ImportAttributes, LocalIdentName, Module, NormalModule,
   NormalModuleCreateData, ParseContext, PathData, PlaceholderKind, ResourceData,
 };
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{HashDigest, HashFunction, HashSalt, RspackHashDigest, RspackHasher};
+use rspack_paths::Utf8Path as Path;
 use rspack_util::{
   identifier::{make_paths_relative, split_at_query_mark},
   placeholder::PlaceholderFinder,
@@ -51,12 +51,12 @@ pub(crate) fn source_order_to_i32(source_order: u32) -> i32 {
 
 pub(crate) fn css_module_export_type(module: &dyn Module) -> Option<CssExportType> {
   let build_info = module.build_info();
-  if let Some(parser_and_generator) = module.as_normal_module().and_then(|module| {
+  if let Some(parser_and_generator) = module.downcast_ref::<NormalModule>().and_then(|module| {
     module
       .parser_and_generator()
       .downcast_ref::<CssParserAndGenerator>()
   }) {
-    parser_and_generator.effective_export_type(&build_info)
+    parser_and_generator.effective_export_type(build_info)
   } else {
     build_info.css.as_deref().and_then(|css| css.export_type)
   }
@@ -90,7 +90,7 @@ pub(crate) fn css_module_is_import_dependency(module: &dyn Module) -> bool {
 
 pub(crate) fn css_module_resource(module: &dyn Module) -> Option<&str> {
   module
-    .as_normal_module()
+    .downcast_ref::<NormalModule>()
     .map(|module| module.resource_resolved_data().resource())
 }
 
@@ -227,13 +227,11 @@ impl LocalIdentRenderCache {
     let resource_path = resource_path.split('#').next().unwrap_or(resource_path);
     let chunk_name = Path::new(resource_path)
       .file_stem()
-      .and_then(|s| s.to_str())
       .unwrap_or_default()
       .to_string();
     let folder = Path::new(&options.relative_resource)
       .parent()
       .and_then(|p| p.file_name())
-      .and_then(|s| s.to_str())
       .unwrap_or("")
       .to_string();
     let file_replacements = FileReplacements::new(
@@ -448,7 +446,7 @@ fn css_module_id_for_local_ident<'a>(
   module: &dyn Module,
 ) -> Cow<'a, str> {
   if compilation.options.optimization.module_ids.is_named()
-    && let Some(normal_module) = module.as_normal_module()
+    && let Some(normal_module) = module.downcast_ref::<NormalModule>()
   {
     let source_resource = local_ident_source_resource(
       normal_module.resource_resolved_data(),

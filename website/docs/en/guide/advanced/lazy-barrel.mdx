@@ -32,7 +32,7 @@ When lazy barrel optimization is enabled (which it is by default), Rspack will s
 
 ### Example
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import { Button } from './components';
 
 console.log(Button);
@@ -62,7 +62,7 @@ For lazy barrel optimization to work, barrel files must be side-effect-free. A m
 
 1. Package-level declaration: The `package.json` file declares `"sideEffects": false`
 
-   ```json title="package.json"
+   ```json filename="package.json"
    {
      "name": "my-components",
      "sideEffects": false
@@ -73,7 +73,7 @@ For lazy barrel optimization to work, barrel files must be side-effect-free. A m
 
 2. Module-level declaration: Modules explicitly marked as side-effect-free through [`rules[].sideEffects`](/config/module-rules#rulessideeffects)
 
-   ```js title="rspack.config.mjs"
+   ```js filename="rspack.config.mjs"
    export default {
      module: {
        rules: [
@@ -141,7 +141,7 @@ Lazy barrel will skip building star re-exports only when:
 
 Example scenario where optimization works:
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import { API_VERSION } from './components';
 console.log(API_VERSION);
 ```
@@ -153,7 +153,7 @@ In this case:
 
 Example scenario where optimization fails:
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import { Button } from './components';
 console.log(Button);
 ```
@@ -181,7 +181,7 @@ This optimization is not a part of lazy barrel, but it was inspired by lazy barr
 
 For the following ESM import that is only used to trigger side effects:
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import './module';
 ```
 

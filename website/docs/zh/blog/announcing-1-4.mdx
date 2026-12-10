@@ -84,7 +84,7 @@ Rspack 1.4 已经正式发布！
 
 我们以 `react-router` 为例进行测试：在源代码中仅引入它的一部分导出，然后对比不同打包工具的构建结果，可以看到 Rspack 生成的包体积最小。
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import { BrowserRouter, Routes, Route } from 'react-router';
 
 console.log(BrowserRouter, Routes, Route);
@@ -120,7 +120,7 @@ console.log(BrowserRouter, Routes, Route);
 
 如果你需要降级到之前的行为，可以设置 [experiments.incremental](/config/deprecated-options#experimentsincremental) 为 `'safe'` ，但我们推荐大部分项目直接使用新的默认配置，以获得最佳性能。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     // 降级到之前的行为
@@ -133,7 +133,7 @@ export default {
 
 Rspack 1.4 新增了实验性的 [CssChunkingPlugin](/plugins/css-chunking-plugin) 插件，专门用于处理 CSS 代码分割。该插件能够确保样式的加载顺序与源代码中的导入顺序保持一致，避免因 CSS 加载顺序错误而导致的 UI 问题。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -153,7 +153,7 @@ export default {
 
 Rspack 现已支持在 `MultiCompiler` 中启用 lazy compilation，这意味着当你在单次构建中使用多份 Rspack 配置时，可以为不同的 compiler 实例独立设置各自的 [lazyCompilation 选项](/config/lazy-compilation)。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default [
   {
     target: 'web',
@@ -179,7 +179,7 @@ Rspack 现在允许你自定义 `compiler.inputFileSystem`（编译器的文件�
 - 在浏览器中使用 [memfs](https://github.com/streamich/memfs) 代替默认的文件读取系统。
 - 搭配 [webpack-virtual-modules 插件](https://www.npmjs.com/package/webpack-virtual-modules) 来支持虚拟模块。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import VirtualModulesPlugin from 'webpack-virtual-modules';
 
 export default {
@@ -289,7 +289,7 @@ Rslib 现在默认生成更简洁清晰、体积更小的 ESM 产物。
 
 通过引入 [rsbuild-plugin-unplugin-vue](https://github.com/rstackjs/rsbuild-plugin-unplugin-vue) 插件，你可以使用 Rslib 生成 Vue 组件库的 bundleless 产物。
 
-```ts title="rslib.config.mjs"
+```ts filename="rslib.config.mjs"
 import { defineConfig } from '@rslib/core';
 import { pluginUnpluginVue } from 'rsbuild-plugin-unplugin-vue';
 

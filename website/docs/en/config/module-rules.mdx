@@ -21,7 +21,7 @@ By combining various matching conditions with specific processing logic, `module
 
 For example, use the [built-in swc-loader](/guide/builtin-loaders/swc-loader) to handle files ending with `.ts`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -113,7 +113,7 @@ The order of evaluation is as follows:
 
 Excludes all modules that match this condition and will match against the absolute path of the resource (without query and fragment). This option cannot be present together with `rules[].resource`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -132,7 +132,7 @@ export default {
 
 Matches all modules that match this condition against the absolute path of the resource (without query and fragment). This option cannot be present together with `rules[].resource`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -151,7 +151,7 @@ export default {
 
 Matches all modules that match this resource, and will match against Resource (the absolute path without query and fragment). This option cannot be present together with `rules[].test`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -170,7 +170,7 @@ export default {
 
 Matches all modules that match this resource against the Resource's query. Note: Containing `?`, when `rules[].resourceQuery` is `?raw`, it will match the resource request of `foo?raw`
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -191,7 +191,7 @@ export default {
 
 Matches all modules that match this resource against the Resource's fragment. Note: Containing `#`, when `rules[].resourceFragment` is `#abc`, it will match the resource request of `foo#abc`
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -210,7 +210,7 @@ export default {
 
 Matches all modules that match this resource, and will match against Resource (the absolute path without query and fragment). This option cannot be present together with `rules[].resource`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -229,7 +229,7 @@ export default {
 
 Matches all modules that match this resource, and will match against Resource (the absolute path without query and fragment) of the module that issued the current module.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -252,7 +252,7 @@ For more information about layers, see the [Module layers guide](/guide/advanced
 
 A basic example:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -266,7 +266,7 @@ export default {
 
 A more complex example is the combination with [entry options](/config/entry#entrydescriptionlayer) to build modern and legacy bundles at the same time:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   entry: {
     index: {
@@ -312,7 +312,7 @@ Matches all modules that match this resource, and will match against the categor
 
 For example, match all `.js` files, but exclude `url` type dependencies (such as `new URL('./path/to/foo.js', import.meta.url)`):
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -342,7 +342,7 @@ The value passed to the condition is one of:
 
 This is useful when the same resource needs different loaders, parser options, or module types depending on how it is imported.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     deferImport: true,
@@ -379,7 +379,7 @@ Matches all modules that match this resource, and will match against the Resourc
 
 For example, you can treat the inline data uri resource as a separate resource with the following configuration:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -399,7 +399,7 @@ export default {
 
 Matches modules based on [MIME type](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/MIME_types) instead of file extension. It's primarily useful for [data URI module](/api/runtime-api/module-methods#data-uri-module).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -425,7 +425,7 @@ Each key in the `descriptionData` object specifies a property to match, such as 
 
 A string condition matches property values that start with the given string, so this example matches modules in packages such as `react` and `react-dom`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -440,7 +440,7 @@ export default {
 
 A regular expression condition tests the property value against a pattern; this example uses `^` and `$` to match only modules in the package named `react`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -455,7 +455,7 @@ export default {
 
 A function condition provides custom matching logic; this example matches modules in packages whose names contain `rspack`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -479,7 +479,7 @@ export default {
 
 For example, the following configuration will match `{ type: "url" }` and will change the [`type`](/config/module-rules#rulestype) of the matched modules to `"asset/resource"`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -501,7 +501,7 @@ import('./data', { with: { type: 'url' } });
 
 It should be noted that in order for Rspack to properly match the `with` syntax, when you use [builtin:swc-loader](/guide/builtin-loaders/swc-loader), you need to manually enable the `keepImportAttributes` configuration to preserve import attributes:
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -533,7 +533,7 @@ export default {
 
 For example, use the built-in swc-loader to compile TypeScript files:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -552,7 +552,7 @@ export default {
 
 For example, pass options to the swc-loader:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -575,7 +575,7 @@ export default {
 
 Parser options for the specific modules that matched by the rule conditions, this will override the parser options in `module.parser`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -600,7 +600,7 @@ For specific parser options and the corresponding module type, you can refer to 
 
 Generator options for the specific modules that matched by the rule conditions, this will override the parser options in `module.generator`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -624,7 +624,7 @@ For specific generator options and the corresponding module type, you can refer 
 
 Flag the module for side effects, this will affect the result of [Tree Shaking](/guide/optimization/tree-shaking).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -647,7 +647,7 @@ There is also an additional category "inlined loader" which are loaders applied 
 
 When specified as `'pre'`, the loader will execute before all other loaders.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -663,7 +663,7 @@ export default {
 
 When specified as `'post'`, the loader will execute after all other loaders.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -698,7 +698,7 @@ With `as`, files with different extensions can match the same compilation rule, 
 
 For example, install [`@mdx-js/loader`](https://mdxjs.com/packages/loader/) to convert Markdown and MDX files to JavaScript, then use the following configuration to reuse the SWC rule for `.js` files:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -739,7 +739,7 @@ import exampleUrl from './example.js' with { type: 'url' };
 
 Use the following configuration to handle both types of imports:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -822,7 +822,7 @@ By default, Rspack will determine the type of the module based on the file exten
 
 For example, if you want to load a `.json` file through a custom loader, you'd need to set the type to `javascript/auto` to bypass Rspack's built-in JSON importing.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -853,7 +853,7 @@ Used to mark the layer of the matching module. A group of modules could be unite
 
 For more information about layers, see the [Module layers guide](/guide/advanced/layer).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -893,7 +893,7 @@ type RuleSetLoaderWithOptions = {
 An array to pass the Loader package name and its options. `string[]` e.g.: `use: ['svgr-loader']` is shorthand for `use: [ { loader: 'svgr-loader' } ]`.
 Loaders will be executed in right-to-left order.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -915,7 +915,7 @@ export default {
 
 A function can also be used to select loaders for each module, as shown below. It can return a loader name, a loader options object, or an array of these. If the loader configuration is fixed, prefer a non-function form to reduce [performance overhead](#performance-overhead).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { basename } from 'node:path';
 
 export default {
@@ -942,6 +942,19 @@ export default {
 };
 ```
 
+## rules[].use.cache
+
+<ApiMeta stability={Stability.Experimental} addedVersion="2.2.0" />
+
+- **Type:** `boolean | { version?: string }`
+- **Default:** `false`
+
+Set this option to `true` or an object to cache the loader's transform results. The top-level `cache` and `experiments.newCache.loader` must also be enabled.
+
+- `version`: An optional version string used to invalidate this loader's cache. Use this when values outside `options` (such as `mode` or environment variables) affect the loader's output. Top-level [`cache.version`](/config/cache#version) does not invalidate loader caching.
+
+See [loader caching](/guide/features/loader#loader-cache) for configuration examples and reuse conditions.
+
 ## rules[].use.codeFilter
 
 - **Type:**
@@ -963,7 +976,7 @@ Rspack checks the filter immediately before the loader transforms the code. Sinc
 
 For a custom loader that removes console logs, run it only when the input code contains `console.log`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -985,7 +998,7 @@ export default {
 
 Run `remove-console-loader.js` only when the input code contains `console.log` or `console.debug`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -1007,7 +1020,7 @@ export default {
 
 Here, `generate-loader.js` runs first. Rspack then runs `transform-loader.js` only if the generated code contains `generated:marker`, even if that substring was absent from the original source:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -1035,7 +1048,7 @@ Provides a stable name for object-form loader options. Rspack uses it when build
 
 Most configurations do not need to set it manually. If omitted, Rspack uses `options.ident` when present, otherwise it generates an internal identifier.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -1065,24 +1078,36 @@ export default {
 
 Controls whether a given loader should run in worker threads for parallel execution. Loaders marked with `parallel` are scheduled across multiple threads, reducing pressure on the main thread and improving overall build performance.
 
-- When set to `true`, the loader runs in a worker. Rspack automatically selects an appropriate number of worker threads.
-- When set to `{ maxWorkers }`, you can explicitly define the maximum number of workers to use.
+- When set to `true`, the loader runs in a worker. Rspack automatically selects an appropriate number of worker threads (or uses [`rspack.setGlobalOptions({ workerPool: { maxWorkers } })`](/api/javascript-api/#rspacksetglobaloptions) or the `RSPACK_LOADER_WORKER_THREADS` environment variable if configured).
+- When set to `{ maxWorkers }` (deprecated), Rspack emits a deprecation warning and applies `maxWorkers` to the shared worker pool. Use `parallel: true` and configure [`rspack.setGlobalOptions({ workerPool: { maxWorkers } })`](/api/javascript-api/#rspacksetglobaloptions) instead (`RSPACK_LOADER_WORKER_THREADS` also remains supported as an environment variable fallback).
 - When set to `false` or omitted, the loader runs on the main thread.
 
 For usage examples and limitations, see [Parallel loader](/guide/features/loader#parallel-loader).
 
 ## rules[].use.parallel.maxWorkers
 
+<ApiMeta stability={Stability.Deprecated} />
+
+> Deprecated: Use `parallel: true` and configure [`rspack.setGlobalOptions({ workerPool: { maxWorkers } })`](/api/javascript-api/#rspacksetglobaloptions) instead. The `RSPACK_LOADER_WORKER_THREADS` environment variable also remains supported as a fallback.
+
 - **Type:** `number`
 - **Default:** `Math.max(os.cpus().length - 1, 1)`
 
-Limits the maximum number of worker threads used by the shared loader worker pool when `parallel` is configured as an object. Use a positive integer.
+Limits the maximum number of worker threads used by the shared JavaScript worker pool when `parallel` is configured as an object. Use a positive integer.
 
 By default, Rspack uses the number of logical CPUs reported by `os.cpus()` minus one, with a minimum of one worker.
 
-The loader worker pool is shared within the current process, so use a consistent `maxWorkers` value if multiple loaders configure `parallel`.
+The JavaScript worker pool is shared across compilers, so configuring `maxWorkers` sets the global worker pool count. Prefer configuring [`rspack.setGlobalOptions({ workerPool: { maxWorkers } })`](/api/javascript-api/#rspacksetglobaloptions) with `parallel: true`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
+import { rspack } from '@rspack/core';
+
+rspack.setGlobalOptions({
+  workerPool: {
+    maxWorkers: 4,
+  },
+});
+
 export default {
   module: {
     rules: [
@@ -1091,9 +1116,7 @@ export default {
         use: [
           {
             loader: 'less-loader',
-            parallel: {
-              maxWorkers: 4,
-            },
+            parallel: true,
             options: {},
           },
         ],
@@ -1107,7 +1130,7 @@ export default {
 
 Set specific module [resolve](/config/resolve) options based on the matching modules.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -1129,7 +1152,7 @@ export default {
 
 A kind of [Nested Rule](#nested-rule), an array of Rules that is also used when the parent Rule matches.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -1163,7 +1186,7 @@ export default {
 
 A kind of [Nested Rule](#nested-rule), an array of Rules from which only the first matching Rule is used when the parent Rule matches.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -1195,7 +1218,7 @@ export default {
 
 Extracts existing source map data from files (from their `//# sourceMappingURL` comment), useful for preserving the source maps of third-party libraries.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [

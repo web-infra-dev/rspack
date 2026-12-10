@@ -42,7 +42,7 @@ import { ApiMeta, Stability } from '@components/ApiMeta.tsx';
 
 - 检测构建编译中存在的所有循环依赖，忽略掉 `node_modules` 中的一些包，并且为每个循环依赖都抛出编译报错。
 
-```ts title="rspack.config.mjs"
+```ts filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -58,7 +58,7 @@ export default {
 
 - 忽略两个模块之间的特定循环依赖，类似通过 `to` 的方式配置。
 
-```ts title="rspack.config.mjs"
+```ts filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -83,7 +83,7 @@ export default {
 
 当设置为 `true` 时，检测到的循环依赖将生成错误级别的诊断而不是警告。在 `dev` 模式下不会产生明显的影响，在 `build` 模式下触发会直接导致构建失败。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -102,7 +102,7 @@ export default {
 
 和 webpack 插件 [`circular-dependency-plugin`](https://github.com/aackerman/circular-dependency-plugin) 里的 `exclude` 配置类似，检测到的任何包含该模式匹配的模块路径的循环依赖都会被忽略。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -122,7 +122,7 @@ export default {
 
 忽略该配置中列出的显示循环依赖模块的循环依赖。该配置数组中的每个条目都通过 `[from, to]` 的方式来形成，匹配所有的 `from` 依赖于 `to` 的连接。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -154,7 +154,7 @@ export default {
 
 每次检测到循环时都会调用该处理函数。该处理函数实际上会覆盖掉添加诊断的默认行为，意味着 `failOnError` 的值实际上不会被使用。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -183,7 +183,7 @@ export default {
 
 处理每个被故意忽略的检测到的循环，无论是通过 `exclude` 模式、`ignoredConnection` 的任何匹配，还是任何其他可能的原因。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 const ignoredCycles = [];
@@ -205,7 +205,7 @@ export default {
 
 在循环检测开始之前立即调用的 hook 函数，用于设置在 `onDetected` 处理程序或记录进度中使用的临时状态。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -226,7 +226,7 @@ export default {
 
 循环检测完成后立即调用的钩子函数，用于清理临时状态或记录进度。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {

@@ -22,7 +22,7 @@ pnpm build:binding:profiling
 
 2. Change `@rspack/core` and `@rspack/cli` to use `link` protocol to link to local build Rspack:
 
-```diff title="package.json"
+```diff filename="package.json"
   dependencies: {
 -    "@rspack/core": "x.y.z",
 -    "@rspack/cli": "x.y.z",
@@ -44,7 +44,7 @@ Memory profilers observe allocations at the allocator boundary. The regular Rspa
 
 In the project you want to profile, override `@rspack/core` with the same version of `@rspack-debug/core` as described in [Debugging](/contribute/development/debugging#using-rspack-debugcore), then reinstall the dependencies. For example, if the project uses `@rspack/core@2.1.0` with pnpm:
 
-```json title="package.json"
+```json filename="package.json"
 {
   "pnpm": {
     "overrides": {

@@ -14,7 +14,7 @@ Reports circular import dependencies as compilation warnings by default. This is
 
 Ignore specific warnings: when `CircularCheckRspackPlugin` reports warnings, you can use [`ignoreWarnings`](/config/other-options#ignorewarnings) to suppress specific circular dependency diagnostics.
 
-```ts title="rspack.config.mjs"
+```ts filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -64,7 +64,7 @@ Called once for each detected circular dependency. Using this option disables th
 
 `paths` contains the readable unique module identifiers in the detected cycle path.
 
-```ts title="rspack.config.mjs"
+```ts filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {

@@ -22,7 +22,7 @@ If `mode` is not specified:
 
 You can set the mode directly in Rspack config:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   mode: 'production',
 };
@@ -30,7 +30,7 @@ export default {
 
 In actual scenarios, you can dynamically set the mode according to `process.env.NODE_ENV`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const isProduction = process.env.NODE_ENV === 'production';
 
 export default {

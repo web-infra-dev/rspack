@@ -1,8 +1,9 @@
 import binding from '@rspack/binding';
 import * as liteTapable from '@rspack/lite-tapable';
-import { type Compilation, getOrCreateCompilationHooks } from './Compilation';
+import type { Compilation } from './Compilation';
 import type { LoaderContext } from './config';
 import { Module } from './Module';
+import { getOrCreateCompilationHooks } from './util/compilationHooks';
 import { COMPILATION_HOOKS_MAP_SYMBOL } from './util/symbols';
 
 export interface NormalModuleCompilationHooks {

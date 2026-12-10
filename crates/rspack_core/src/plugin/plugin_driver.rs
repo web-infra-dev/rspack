@@ -42,6 +42,7 @@ impl PluginDriver {
     let mut concatenated_module_hooks = Default::default();
     let mut registered_parser_and_generator_builder = FxDashMap::default();
     let mut apply_context = ApplyContext {
+      module_source_map_kind: Default::default(),
       registered_parser_and_generator_builder: &mut registered_parser_and_generator_builder,
       compiler_hooks: &mut compiler_hooks,
       compilation_hooks: &mut compilation_hooks,

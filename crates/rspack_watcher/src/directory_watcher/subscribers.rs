@@ -1,0 +1,624 @@
+use std::collections::hash_map::Entry;
+
+use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
+
+use crate::watcher_manager::normalize_dir_path;
+
+/// Subscription kind for a direct child entry inside a `DirectoryWatcher`.
+/// Explicit directory subscriptions live in [`DirectorySubscribers`] instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WatcherSubKind {
+  File,
+  Missing,
+  DirectoryHop,
+}
+
+impl WatcherSubKind {
+  pub(crate) fn is_file_level(self) -> bool {
+    matches!(self, Self::File | Self::DirectoryHop)
+  }
+}
+
+/// Explicit directory subscribers for a `DirectoryWatcher`'s own path (`self.path`).
+/// Inline for 0 or 1 logical directory path (zero heap allocation in the common case).
+#[derive(Default)]
+pub(crate) enum DirectorySubscribers {
+  #[default]
+  Empty,
+  Single {
+    logical_path: InternedPath,
+    start_time: u64,
+  },
+  Many(Box<InternedPathMap<u64>>),
+}
+
+impl DirectorySubscribers {
+  pub(crate) fn is_empty(&self) -> bool {
+    matches!(self, Self::Empty)
+  }
+
+  pub(crate) fn add(&mut self, logical_path: &InternedPath, start_time: u64) {
+    match self {
+      Self::Empty => {
+        *self = Self::Single {
+          logical_path: logical_path.clone(),
+          start_time,
+        };
+      }
+      Self::Single {
+        logical_path: existing,
+        start_time: existing_start,
+      } => {
+        if existing == logical_path {
+          *existing_start = start_time;
+          return;
+        }
+        let mut map = InternedPathMap::default();
+        map.insert(existing.clone(), *existing_start);
+        map.insert(logical_path.clone(), start_time);
+        *self = Self::Many(Box::new(map));
+      }
+      Self::Many(map) => {
+        map.insert(logical_path.clone(), start_time);
+      }
+    }
+  }
+
+  pub(crate) fn remove(&mut self, logical_path: &InternedPath) {
+    match self {
+      Self::Empty => {}
+      Self::Single {
+        logical_path: existing,
+        ..
+      } => {
+        if existing == logical_path {
+          *self = Self::Empty;
+        }
+      }
+      Self::Many(map) => {
+        map.remove(logical_path);
+        if map.is_empty() {
+          *self = Self::Empty;
+        }
+      }
+    }
+  }
+
+  pub(crate) fn logical_paths(&self) -> Vec<InternedPath> {
+    match self {
+      Self::Empty => Vec::new(),
+      Self::Single { logical_path, .. } => vec![logical_path.clone()],
+      Self::Many(map) => map.keys().cloned().collect(),
+    }
+  }
+
+  pub(crate) fn min_start_time(&self) -> Option<u64> {
+    match self {
+      Self::Empty => None,
+      Self::Single { start_time, .. } => Some(*start_time),
+      Self::Many(map) => map.values().copied().min(),
+    }
+  }
+
+  pub(crate) fn has_unmasked(
+    &self,
+    finished_at: u64,
+    parent_missing_logicals: &InternedPathSet,
+  ) -> bool {
+    match self {
+      Self::Empty => false,
+      Self::Single {
+        logical_path,
+        start_time,
+      } => {
+        *start_time <= finished_at
+          && !parent_missing_logicals.contains(&normalize_dir_path(logical_path))
+      }
+      Self::Many(map) => map.iter().any(|(logical, &start_time)| {
+        start_time <= finished_at && !parent_missing_logicals.contains(&normalize_dir_path(logical))
+      }),
+    }
+  }
+}
+
+const MASK_FILE: u8 = 1;
+const MASK_MISSING: u8 = 2;
+const MASK_DIR_HOP: u8 = 4;
+const MASK_FILE_LEVEL: u8 = MASK_FILE | MASK_DIR_HOP;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EntrySubscription {
+  kind: WatcherSubKind,
+  logical_path: InternedPath,
+  start_time: u64,
+}
+
+#[derive(Clone, Copy, Default)]
+struct EntrySubTimes {
+  mask: u8,
+  file: u64,
+  missing: u64,
+  dir_hop: u64,
+}
+
+impl EntrySubTimes {
+  fn bit(kind: WatcherSubKind) -> u8 {
+    match kind {
+      WatcherSubKind::File => MASK_FILE,
+      WatcherSubKind::Missing => MASK_MISSING,
+      WatcherSubKind::DirectoryHop => MASK_DIR_HOP,
+    }
+  }
+
+  fn set(&mut self, kind: WatcherSubKind, start_time: u64) -> bool {
+    let bit = Self::bit(kind);
+    let added = (self.mask & bit) == 0;
+    self.mask |= bit;
+    match kind {
+      WatcherSubKind::File => self.file = start_time,
+      WatcherSubKind::Missing => self.missing = start_time,
+      WatcherSubKind::DirectoryHop => self.dir_hop = start_time,
+    }
+    added
+  }
+
+  fn clear(&mut self, kind: WatcherSubKind) -> bool {
+    let bit = Self::bit(kind);
+    let removed = (self.mask & bit) != 0;
+    self.mask &= !bit;
+    removed
+  }
+
+  fn is_empty(&self) -> bool {
+    self.mask == 0
+  }
+}
+
+struct EntrySubMap {
+  entries: InternedPathMap<EntrySubTimes>,
+  file_count: usize,
+  missing_count: usize,
+  dir_hop_count: usize,
+}
+
+impl EntrySubMap {
+  fn adjust_count(&mut self, kind: WatcherSubKind, delta: isize) {
+    let slot = match kind {
+      WatcherSubKind::File => &mut self.file_count,
+      WatcherSubKind::Missing => &mut self.missing_count,
+      WatcherSubKind::DirectoryHop => &mut self.dir_hop_count,
+    };
+    *slot = slot.saturating_add_signed(delta);
+  }
+
+  fn active_mask(&self, want: u8) -> u8 {
+    let mut active = 0u8;
+    if (want & MASK_FILE) != 0 && self.file_count > 0 {
+      active |= MASK_FILE;
+    }
+    if (want & MASK_MISSING) != 0 && self.missing_count > 0 {
+      active |= MASK_MISSING;
+    }
+    if (want & MASK_DIR_HOP) != 0 && self.dir_hop_count > 0 {
+      active |= MASK_DIR_HOP;
+    }
+    active
+  }
+
+  fn insert(&mut self, kind: WatcherSubKind, logical_path: InternedPath, start_time: u64) {
+    let slot = self.entries.entry(logical_path).or_default();
+    if slot.set(kind, start_time) {
+      self.adjust_count(kind, 1);
+    }
+  }
+
+  fn remove(&mut self, kind: WatcherSubKind, logical_path: &InternedPath) -> bool {
+    if let Some(slot) = self.entries.get_mut(logical_path) {
+      let cleared = slot.clear(kind);
+      let empty = slot.is_empty();
+      if empty {
+        self.entries.remove(logical_path);
+      }
+      if cleared {
+        self.adjust_count(kind, -1);
+      }
+    }
+    self.entries.is_empty()
+  }
+}
+
+enum EntrySubscribersInner {
+  Single(EntrySubscription),
+  Many(Box<EntrySubMap>),
+}
+
+/// Per-child-entry reverse subscriber index optimized for both single-subscriber
+/// paths (inline, zero extra heap allocation) and shared symlink hops (O(1) insert/remove).
+pub(crate) struct EntrySubscribers(EntrySubscribersInner);
+
+impl EntrySubscribers {
+  fn single(kind: WatcherSubKind, logical_path: InternedPath, start_time: u64) -> Self {
+    Self(EntrySubscribersInner::Single(EntrySubscription {
+      kind,
+      logical_path,
+      start_time,
+    }))
+  }
+
+  #[inline(never)]
+  fn insert(&mut self, kind: WatcherSubKind, logical_path: &InternedPath, start_time: u64) {
+    match &mut self.0 {
+      EntrySubscribersInner::Single(existing) => {
+        if existing.kind == kind && &existing.logical_path == logical_path {
+          existing.start_time = start_time;
+          return;
+        }
+        let prev = existing.clone();
+        let mut map = EntrySubMap {
+          entries: InternedPathMap::default(),
+          file_count: 0,
+          missing_count: 0,
+          dir_hop_count: 0,
+        };
+        map.insert(prev.kind, prev.logical_path, prev.start_time);
+        map.insert(kind, logical_path.clone(), start_time);
+        self.0 = EntrySubscribersInner::Many(Box::new(map));
+      }
+      EntrySubscribersInner::Many(map) => {
+        map.insert(kind, logical_path.clone(), start_time);
+      }
+    }
+  }
+
+  /// Removes a `(kind, logical_path)` entry. Returns `true` when empty.
+  #[inline(never)]
+  fn remove(&mut self, kind: WatcherSubKind, logical_path: &InternedPath) -> bool {
+    match &mut self.0 {
+      EntrySubscribersInner::Single(existing) => {
+        existing.kind == kind && &existing.logical_path == logical_path
+      }
+      EntrySubscribersInner::Many(map) => map.remove(kind, logical_path),
+    }
+  }
+
+  pub(crate) fn has_file(&self) -> bool {
+    match &self.0 {
+      EntrySubscribersInner::Single(sub) => sub.kind.is_file_level(),
+      EntrySubscribersInner::Many(map) => map.file_count > 0 || map.dir_hop_count > 0,
+    }
+  }
+
+  pub(crate) fn has_missing(&self) -> bool {
+    match &self.0 {
+      EntrySubscribersInner::Single(sub) => sub.kind == WatcherSubKind::Missing,
+      EntrySubscribersInner::Many(map) => map.missing_count > 0,
+    }
+  }
+
+  fn has_file_or_missing(&self) -> bool {
+    self.has_file() || self.has_missing()
+  }
+
+  fn has_missing_for_logical(&self, logical_path: &InternedPath) -> bool {
+    match &self.0 {
+      EntrySubscribersInner::Single(sub) => {
+        sub.kind == WatcherSubKind::Missing && &sub.logical_path == logical_path
+      }
+      EntrySubscribersInner::Many(map) => {
+        map.missing_count > 0
+          && map
+            .entries
+            .get(logical_path)
+            .is_some_and(|sub| (sub.mask & MASK_MISSING) != 0)
+      }
+    }
+  }
+
+  #[inline(never)]
+  fn has_missing_for_normalized_logical(&self, norm_logical: &InternedPath) -> bool {
+    match &self.0 {
+      EntrySubscribersInner::Single(sub) => {
+        sub.kind == WatcherSubKind::Missing
+          && &normalize_dir_path(&sub.logical_path) == norm_logical
+      }
+      EntrySubscribersInner::Many(map) => {
+        map.missing_count > 0
+          && map.entries.iter().any(|(logical, sub)| {
+            (sub.mask & MASK_MISSING) != 0 && &normalize_dir_path(logical) == norm_logical
+          })
+      }
+    }
+  }
+
+  #[inline(never)]
+  fn missing_logical_paths(&self) -> InternedPathSet {
+    match &self.0 {
+      EntrySubscribersInner::Single(sub) => (sub.kind == WatcherSubKind::Missing)
+        .then(|| normalize_dir_path(&sub.logical_path))
+        .into_iter()
+        .collect(),
+      EntrySubscribersInner::Many(map) => {
+        if map.missing_count == 0 {
+          return InternedPathSet::default();
+        }
+        map
+          .entries
+          .iter()
+          .filter(|(_, sub)| (sub.mask & MASK_MISSING) != 0)
+          .map(|(logical, _)| normalize_dir_path(logical))
+          .collect()
+      }
+    }
+  }
+
+  fn file_or_missing_logical_paths(
+    &self,
+    include_file: bool,
+    include_missing: bool,
+  ) -> Vec<InternedPath> {
+    let want = (if include_file { MASK_FILE_LEVEL } else { 0 })
+      | (if include_missing { MASK_MISSING } else { 0 });
+    self.logical_paths_matching(want)
+  }
+
+  #[inline(never)]
+  fn logical_paths_matching(&self, want: u8) -> Vec<InternedPath> {
+    if want == 0 {
+      return Vec::new();
+    }
+    match &self.0 {
+      EntrySubscribersInner::Single(sub) => {
+        if (EntrySubTimes::bit(sub.kind) & want) != 0 {
+          vec![sub.logical_path.clone()]
+        } else {
+          Vec::new()
+        }
+      }
+      EntrySubscribersInner::Many(map) => {
+        let active = map.active_mask(want);
+        if active == 0 {
+          return Vec::new();
+        }
+        map
+          .entries
+          .iter()
+          .filter(|(_, sub)| (sub.mask & active) != 0)
+          .map(|(logical, _)| logical.clone())
+          .collect()
+      }
+    }
+  }
+
+  #[inline(never)]
+  fn initial_missing_logical_paths(&self) -> Vec<InternedPath> {
+    match &self.0 {
+      EntrySubscribersInner::Single(sub) => sub
+        .kind
+        .is_file_level()
+        .then(|| sub.logical_path.clone())
+        .into_iter()
+        .collect(),
+      EntrySubscribersInner::Many(map) => {
+        if map.file_count == 0 && map.dir_hop_count == 0 {
+          return Vec::new();
+        }
+        map
+          .entries
+          .iter()
+          .filter(|(_, sub)| (sub.mask & MASK_FILE_LEVEL) != 0 && (sub.mask & MASK_MISSING) == 0)
+          .map(|(logical, _)| logical.clone())
+          .collect()
+      }
+    }
+  }
+
+  #[inline(never)]
+  fn has_unmasked_file(&self) -> bool {
+    match &self.0 {
+      EntrySubscribersInner::Single(sub) => sub.kind.is_file_level(),
+      EntrySubscribersInner::Many(map) => {
+        if map.file_count == 0 && map.dir_hop_count == 0 {
+          return false;
+        }
+        if map.missing_count == 0 {
+          return true;
+        }
+        map
+          .entries
+          .values()
+          .any(|sub| (sub.mask & MASK_FILE_LEVEL) != 0 && (sub.mask & MASK_MISSING) == 0)
+      }
+    }
+  }
+
+  fn min_target_start_time(&self) -> Option<u64> {
+    self.min_start_time(MASK_FILE_LEVEL | MASK_MISSING)
+  }
+
+  fn min_file_start_time(&self) -> Option<u64> {
+    self.min_start_time(MASK_FILE_LEVEL)
+  }
+
+  #[inline(never)]
+  fn min_start_time(&self, want: u8) -> Option<u64> {
+    match &self.0 {
+      EntrySubscribersInner::Single(sub) => {
+        ((EntrySubTimes::bit(sub.kind) & want) != 0).then_some(sub.start_time)
+      }
+      EntrySubscribersInner::Many(map) => {
+        let active = map.active_mask(want);
+        if active == 0 {
+          return None;
+        }
+        let mut best: Option<u64> = None;
+        for sub in map.entries.values() {
+          for (bit, time) in [
+            (MASK_FILE, sub.file),
+            (MASK_MISSING, sub.missing),
+            (MASK_DIR_HOP, sub.dir_hop),
+          ] {
+            if (active & bit) != 0 && (sub.mask & bit) != 0 {
+              best = Some(best.map_or(time, |prev| prev.min(time)));
+            }
+          }
+        }
+        best
+      }
+    }
+  }
+}
+
+/// Direct-child-entry reverse subscriber table owned by a single `DirectoryWatcher`.
+/// Never contains `self.path` (which is tracked separately in [`DirectorySubscribers`]).
+#[derive(Default)]
+pub(crate) struct EntrySubscriberTable {
+  entries: InternedPathMap<EntrySubscribers>,
+}
+
+impl EntrySubscriberTable {
+  pub(crate) fn is_empty(&self) -> bool {
+    self.entries.is_empty()
+  }
+
+  pub(crate) fn contains(&self, target: &InternedPath) -> bool {
+    self.entries.contains_key(target)
+  }
+
+  pub(crate) fn iter(&self) -> impl Iterator<Item = (&InternedPath, &EntrySubscribers)> {
+    self.entries.iter()
+  }
+
+  pub(crate) fn keys(&self) -> impl Iterator<Item = &InternedPath> {
+    self.entries.keys()
+  }
+
+  pub(crate) fn watched_target_paths(&self) -> InternedPathSet {
+    self.entries.keys().cloned().collect()
+  }
+
+  pub(crate) fn add(
+    &mut self,
+    key: &InternedPath,
+    kind: WatcherSubKind,
+    logical_path: &InternedPath,
+    start_time: u64,
+  ) {
+    match self.entries.entry(key.clone()) {
+      Entry::Vacant(slot) => {
+        slot.insert(EntrySubscribers::single(
+          kind,
+          logical_path.clone(),
+          start_time,
+        ));
+      }
+      Entry::Occupied(mut slot) => {
+        slot.get_mut().insert(kind, logical_path, start_time);
+      }
+    }
+  }
+
+  pub(crate) fn remove(
+    &mut self,
+    key: &InternedPath,
+    kind: WatcherSubKind,
+    logical_path: &InternedPath,
+  ) {
+    if let Entry::Occupied(mut slot) = self.entries.entry(key.clone())
+      && slot.get_mut().remove(kind, logical_path)
+    {
+      slot.remove();
+    }
+  }
+
+  pub(crate) fn has_file(&self, path: &InternedPath) -> bool {
+    self
+      .entries
+      .get(path)
+      .is_some_and(EntrySubscribers::has_file)
+  }
+
+  pub(crate) fn has_missing(&self, path: &InternedPath) -> bool {
+    self
+      .entries
+      .get(path)
+      .is_some_and(EntrySubscribers::has_missing)
+  }
+
+  pub(crate) fn has_file_or_missing(&self, path: &InternedPath) -> bool {
+    self
+      .entries
+      .get(path)
+      .is_some_and(EntrySubscribers::has_file_or_missing)
+  }
+
+  pub(crate) fn has_missing_for_logical(
+    &self,
+    target: &InternedPath,
+    logical_path: &InternedPath,
+  ) -> bool {
+    self
+      .entries
+      .get(target)
+      .is_some_and(|subs| subs.has_missing_for_logical(logical_path))
+  }
+
+  pub(crate) fn missing_logical_paths(&self, target: &InternedPath) -> InternedPathSet {
+    self
+      .entries
+      .get(target)
+      .map_or_else(InternedPathSet::default, |subs| {
+        subs.missing_logical_paths()
+      })
+  }
+
+  pub(crate) fn has_missing_for_normalized_logical(
+    &self,
+    target: &InternedPath,
+    logical_path: &InternedPath,
+  ) -> bool {
+    let norm_logical = normalize_dir_path(logical_path);
+    self
+      .entries
+      .get(target)
+      .is_some_and(|subs| subs.has_missing_for_normalized_logical(&norm_logical))
+  }
+
+  pub(crate) fn file_or_missing_logical_paths(
+    &self,
+    target: &InternedPath,
+    include_file: bool,
+    include_missing: bool,
+  ) -> Vec<InternedPath> {
+    self.entries.get(target).map_or_else(Vec::new, |subs| {
+      subs.file_or_missing_logical_paths(include_file, include_missing)
+    })
+  }
+
+  pub(crate) fn initial_missing_logical_paths(&self, target: &InternedPath) -> Vec<InternedPath> {
+    self
+      .entries
+      .get(target)
+      .map_or_else(Vec::new, EntrySubscribers::initial_missing_logical_paths)
+  }
+
+  pub(crate) fn has_unmasked_file(&self, target: &InternedPath) -> bool {
+    self
+      .entries
+      .get(target)
+      .is_some_and(EntrySubscribers::has_unmasked_file)
+  }
+
+  pub(crate) fn min_target_start_time(&self, path: &InternedPath) -> Option<u64> {
+    self
+      .entries
+      .get(path)
+      .and_then(EntrySubscribers::min_target_start_time)
+  }
+
+  pub(crate) fn min_file_start_time(&self, path: &InternedPath) -> Option<u64> {
+    self
+      .entries
+      .get(path)
+      .and_then(EntrySubscribers::min_file_start_time)
+  }
+}

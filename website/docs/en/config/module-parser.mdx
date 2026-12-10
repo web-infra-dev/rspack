@@ -24,7 +24,7 @@ Available parser option groups:
 - `json`: [JSON parser options](#json)
 - `css`, `css/auto`, `css/global`, `css/module`: [CSS parser options](#cssauto)
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -63,7 +63,7 @@ export default {
 
 Parser options for `asset` modules.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -82,7 +82,7 @@ export default {
 
 If the module size is less than or equal to `maxSize`, then the module will be Base64 encoded, otherwise a file will be created. This option can be used only for [Asset modules](/guide/features/asset-module).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -101,7 +101,7 @@ export default {
 
 Parser options for `javascript` modules.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -120,7 +120,7 @@ export default {
 
 Enable [Magic comments](/api/runtime-api/module-methods#magic-comments) support for CommonJS.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -152,7 +152,7 @@ const y = require(/* webpackIgnore: true */ 'y');
 
 Specifies global mode for dynamic import, see [`rspackMode`](/api/runtime-api/module-methods#rspackmode) for more details.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -173,7 +173,7 @@ export default {
 
 Specifies global prefetch for dynamic import, see [`rspackPrefetch`](/api/runtime-api/module-methods#rspackprefetch) for more details.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -194,7 +194,7 @@ export default {
 
 Specifies global preload for dynamic import, see [`rspackPreload`](/api/runtime-api/module-methods#rspackpreload) for more details.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -215,7 +215,7 @@ export default {
 
 Specifies global `fetchPriority` for dynamic import, see [`rspackFetchPriority`](/api/runtime-api/module-methods#rspackfetchpriority) for more details.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -250,7 +250,7 @@ Enable parsing of `new URL()` syntax.
 
 When using `'new-url-relative'`, Rspack generates relative URLs that will be replaced at compile-time with the correct public path:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -271,7 +271,7 @@ new URL('./icon[hash].svg', import.meta.url);
 
 When using `'relative'`, the Rspack runtime calculates relative URLs for `new URL()`, without including a base URL:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -300,7 +300,7 @@ export default {
 
 Enable warnings for full dynamic dependencies (`import(variable)`).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -321,7 +321,7 @@ export default {
 
 Enable warnings for partial dynamic dependencies (`import("./path/to/" + variable)`).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -342,7 +342,7 @@ export default {
 
 Enable warnings when using the `require` function in a non-statically-analyzable way (`require(variable)`).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -363,7 +363,7 @@ export default {
 
 Set a regular expression to match wrapped dynamic dependencies.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -387,7 +387,7 @@ Control whether Rspack parses and replaces `import.meta` in source code. Availab
 - `false`: All `import.meta` properties are evaluated at runtime.
 - `ImportMetaParserOptions`: Configure each known `import.meta` property independently. Properties set to `false` are preserved for runtime evaluation, while omitted properties keep the default enabled behavior. Unknown `import.meta` properties are preserved.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -404,7 +404,7 @@ The object form supports the following keys:
 - Webpack-compatible keys: `dirname`, `filename`, `main`, `url`, `webpack`, and `webpackContext`.
 - Rspack-specific keys: `glob`, `resolve`, `rspackBaseUri`, `rspackHash`, `rspackInitSharing`, `rspackNonce`, `rspackPublicPath`, `rspackRsc`, `rspackShareScopes`, `rspackUniqueId`, and `rspackVersion`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -437,7 +437,7 @@ Warn or error for using non-existent exports and conflicting re-exports.
 - `"auto"`: Depending on whether the module is a strict ESM, give an error if it is, otherwise give a warning.
 - `false`: Disable this feature.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -455,7 +455,7 @@ export default {
 
 Warn or error for using non-existent exports, defaulting to the configuration of [module.parser.javascript.exportsPresence](#javascriptexportspresence).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -473,7 +473,7 @@ export default {
 
 Warn or error for conflicting re-exports, defaulting to the configuration of [module.parser.javascript.exportsPresence](#javascriptexportspresence).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -529,7 +529,7 @@ When using Rspack to bundle TypeScript, we strongly recommend enabling [isolated
 - `'tolerant'`: Tolerates type re-exports while verifying the existence of corresponding type exports in child modules. Requires coordination with [`collectTypeScriptInfo.typeExports`](/guide/builtin-loaders/swc-loader#collecttypescriptinfotypeexports) from builtin:swc-loader to collect type export information.
 - `'tolerant-no-check'`: Tolerates type re-exports without checking child modules (may incorrectly tolerate some invalid cases, though IDEs usually provide warnings). Better performance as it skeps child module checks.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -565,7 +565,7 @@ Please refer to [type reexports presence example](https://github.com/rstackjs/rs
 
 Provide custom syntax for Worker parsing, commonly used to support Worklet:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -593,7 +593,7 @@ Rspack emits a static `new URL()` expression for
 `new Worker(new URL(..., import.meta.url))`. For non-ESM output, Rspack keeps
 the existing runtime Worker URL output:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     module: true,
@@ -628,7 +628,7 @@ Override the module to strict or non-strict.
 
 This may affect the behavior of the module (some behaviors differ between strict and non-strict), so please configure this option carefully.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -649,7 +649,7 @@ export default {
 
 Controls CommonJS-specific parser behaviour. The default `true` keeps Rspack's standard handling for CommonJS export mutations. Set `{ exports: 'skipInEsm' }` to skip rewriting CommonJS export assignments when the module is evaluated as ESM, preserving the original runtime side effects. Provide `false` to disable CommonJS export handling entirely.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -674,7 +674,7 @@ Control whether Rspack parses `createRequire()` from Node.js `module` and turns 
 
 When set to `true`, it is equivalent to `"createRequire from module"`. Rspack recognizes imports from both `module` and `node:module` for this default form.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -686,7 +686,7 @@ export default {
 };
 ```
 
-```js title="index.js"
+```js filename="index.js"
 import { createRequire as r } from 'module';
 
 const require = r(import.meta.url);
@@ -695,7 +695,7 @@ const value = require('./value.cjs');
 
 Rspack also supports namespace and default imports:
 
-```js title="index.js"
+```js filename="index.js"
 import moduleDefault from 'module';
 import * as moduleNs from 'node:module';
 
@@ -707,7 +707,7 @@ The `createRequire()` argument must be statically analyzable as a file URL or an
 
 You can use a string value in the form `"<specifier> from <module>"` to customize the imported specifier and module source:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -727,7 +727,7 @@ Control whether renaming of the CommonJS `require` function will be parsed and t
 
 When set to `true`, Rspack will parse and transform cases where `require` is assigned to a variable or passed as a parameter (e.g., `const req = require; req('./module')`).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -747,7 +747,7 @@ Control whether `require` used as an expression will be parsed.
 
 When set to `true`, Rspack will parse `require` when it's used as an expression (e.g., `const req = require; req('./module')`) and emit a warning. When set to `false`, this pattern will be ignored.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -767,7 +767,7 @@ Control whether dynamic `require` calls will be parsed.
 
 When set to `false`, Rspack will not parse dynamic `require` calls where the module path is not a static string (e.g., `require(variable)`). This can improve build performance if your code doesn't use dynamic requires.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -787,7 +787,7 @@ Control whether `require.resolve()` calls will be parsed.
 
 When set to `false`, Rspack will not parse `require.resolve()` calls. This can improve build performance if your code doesn't use `require.resolve()`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -807,7 +807,7 @@ Control whether dynamic `import()` calls will be parsed.
 
 When set to `false`, Rspack will not parse dynamic `import()` calls where the module path is not a static string (e.g., `import(variable)`). This can improve build performance if your code doesn't use dynamic imports.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -825,7 +825,7 @@ export default {
 
 Controls whether Rspack preserves the `this` binding strictly when calling exported functions as object members from imported modules.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -839,13 +839,13 @@ export default {
 
 This mainly affects cases where an exported function uses `this` to refer to the current module object, for example:
 
-```js title="index.js"
+```js filename="index.js"
 import * as mod from './mod';
 
 console.log(mod.fn());
 ```
 
-```js title="mod.js"
+```js filename="mod.js"
 export function fn() {
   return this.value;
 }
@@ -863,7 +863,7 @@ This pattern is uncommon in real-world ESM code, and enabling the option can red
 :::tip
 If you run into this pattern in practice, it is usually better to avoid relying on it. If that is not possible, prefer enabling it only for specific modules with [module rule condition](/config/module-rules#condition).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -890,7 +890,7 @@ Allow the JavaScript parser to understand JSX syntax so that parsing and minimiz
 
 Enable this option when you set the loader's JSX mode to "preserve" and want to defer the actual JSX transform to a later tool (for example, libraries that ship JSX output or rely on a custom JSX runtime).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -916,7 +916,7 @@ Allow the JavaScript parser to understand `import.meta.resolve()` syntax.
 
 Currently, `import.meta.resolve("./module")` behaves similarly to [`require.resolve("./module")`](/api/runtime-api/module-methods#requireresolve): it includes the module in the final bundle and returns the module ID.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -944,7 +944,7 @@ This option is mainly intended for third-party libraries whose source cannot be 
 
 Although the option lives under `module.parser.javascript`, in practice it is usually better to apply it through `module.rules[i].parser` so you can configure `pureFunctions` more precisely for specific modules.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     pureFunctions: true,
@@ -979,7 +979,7 @@ This option only takes effect when `experiments.pureFunctions` is enabled, which
 
 Parser options for `javascript/auto` modules, same as the [`javascript` parser options](#javascript).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -995,7 +995,7 @@ export default {
 
 Parser options for `javascript/dynamic` modules, same as the [`javascript` parser options](#javascript).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1011,7 +1011,7 @@ export default {
 
 Parser options for `javascript/esm` modules, same as the [`javascript` parser options](#javascript).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1027,7 +1027,7 @@ export default {
 
 Parser options for `json` modules.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1046,7 +1046,7 @@ export default {
 
 The depth of json dependency flagged as `exportInfo`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1077,7 +1077,7 @@ Customize how Rspack parses the source of `json` modules. The function receives 
 
 Rspack serializes the returned value with `JSON.stringify` and then parses that serialized JSON as the module data, so values that cannot be represented as valid JSON should not be returned. For normal JSON files you do not need to configure this option; it is mainly useful when modules are treated as `type: 'json'` but need custom source-to-data conversion.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1093,7 +1093,7 @@ export default {
 
 You can also use this option through `module.rules[].parser` when the matched rule sets `type: 'json'`. For example, parse `.json5` files as JSON modules:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import JSON5 from 'json5';
 
 export default {
@@ -1115,7 +1115,7 @@ export default {
 
 Parser options for `css/auto` modules.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1143,7 +1143,7 @@ By default, `exportType` is `'link'`, which emits CSS as stylesheet output and l
 
 When using `exportType: 'text'` or `exportType: 'css-style-sheet'`, the generated CSS becomes part of the JavaScript module and no separate CSS asset is emitted for that module.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1164,7 +1164,7 @@ Use ES modules named export for CSS exports.
 
 When using `namedExports: true`, you can use namespace export or named export:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1185,7 +1185,7 @@ import { class1, class2 } from './index.module.css';
 
 When using `namedExports: false`, in addition to namespace export and named export, default export can also be used:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1230,7 +1230,7 @@ Controls whether Rspack resolves resource references in CSS declarations. For ex
 
 To keep the original paths in `css/auto` modules, set `url` to `false`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1242,53 +1242,85 @@ export default {
 };
 ```
 
-### ["css/auto"].resolveImport
+### ["css/auto"].import
 
-<ApiMeta addedVersion="1.7.2" />
-
-- **Type:** `boolean | ((context: { url: string, media: string | undefined, resourcePath: string, supports: string | undefined, layer: string | undefined }) => boolean)`
+- **Type:** `boolean`
 - **Default:** `true`
 
-Whether to resolve `@import` syntax.
+Controls whether Rspack processes CSS `@import` rules. With `import: false`, Rspack leaves the rules in the generated CSS and skips resolving the stylesheets they reference.
 
-- `true`: enable processing of `@import` rules (default).
-- `false`: disable processing of `@import` rules.
-- `function`: only process `@import` rules that satisfy the condition.
-
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
       'css/auto': {
-        resolveImport: ({ url }) => {
-          return url.includes('style.css');
-        },
+        import: false,
       },
     },
   },
 };
 ```
 
-### ["css/auto"].import
+Leave `import` enabled to choose which stylesheets to bundle with [`resolveImport`](#cssautoresolveimport).
 
-- **Type:** `boolean`
+### ["css/auto"].resolveImport
+
+<ApiMeta addedVersion="1.7.2" />
+
+- **Type:**
+
+```ts
+type CssParserResolveImport =
+  | boolean
+  | ((context: {
+      // The URL in this @import rule, such as "./theme.css".
+      url: string;
+      // The file path of the stylesheet containing this @import rule.
+      resourcePath: string;
+      // The media query that limits when the import applies, such as "print".
+      media: string | undefined;
+      // The condition inside supports(...), such as "display: grid".
+      supports: string | undefined;
+      // The CSS cascade layer specified by @import. layer(theme) gives "theme",
+      // an anonymous layer (layer) gives "", and omitting layer gives undefined.
+      layer: string | undefined;
+    }) => boolean);
+```
+
 - **Default:** `true`
 
-Whether to handle CSS `@import` at-rules.
+When [`import`](#cssautoimport) is enabled, `resolveImport` controls which imported stylesheets Rspack resolves at build time.
 
-- `true`: resolve and process `@import` rules (default).
-- `false`: leave `@import` rules unchanged in the generated CSS.
+- `true` (default): Resolve all imports.
+- `false`: Keep all `@import` rules in the generated CSS.
+- A function: Rspack calls the function for each `@import` it processes. Return `true` to have Rspack resolve the URL and bundle the referenced local stylesheet. Return `false` to keep the `@import` in the generated CSS so the browser can load the stylesheet.
 
-```js title="rspack.config.mjs"
+For example, with `import: false`, both rules below remain in the generated CSS:
+
+```css filename="index.css"
+@import './layers.css';
+@import './theme.css';
+```
+
+To bundle only `layers.css`, leave `import` enabled and match its URL:
+
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
       'css/auto': {
-        import: true,
+        resolveImport: ({ url }) => url === './layers.css',
       },
     },
   },
 };
+```
+
+If `layers.css` contains `@layer reset, theme;`, the generated CSS includes that declaration and keeps the import of `theme.css` for the browser to load:
+
+```css
+@layer reset, theme;
+@import './theme.css';
 ```
 
 ### ["css/auto"].animation
@@ -1300,7 +1332,7 @@ export default {
 
 By default, Rspack updates the animation name in both the `@keyframes` rule and the `animation` or `animation-name` property that uses it in the same module. In this development build of a project named `app`, both uses of `fade` get the same prefix.
 
-```diff title="motion.module.css"
+```diff filename="motion.module.css"
 -@keyframes fade {
 +@keyframes app-motion_module_css-fade {
    from { opacity: 0; }
@@ -1315,7 +1347,7 @@ By default, Rspack updates the animation name in both the `@keyframes` rule and 
 
 If a stylesheet uses `animation: fade 200ms` and defines no `@keyframes fade` of its own, the name `fade` stays as written. Set `animation` to `false` to preserve animation names across stylesheets.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1332,14 +1364,31 @@ export default {
 - **Type:** `boolean`
 - **Default:** `true`
 
-Enable or disable renaming custom identifiers, such as local `@counter-style` and `@font-palette-values` names.
+`customIdents` controls whether Rspack renames local [`<custom-ident>`](https://www.w3.org/TR/css-values-4/#custom-idents) names in a CSS Module, such as counter style names and view transition names.
 
-```js title="rspack.config.mjs"
+In this example, `thumbs` is a counter style. A development build of a project named `app` gives it the same prefix in the `@counter-style` rule and in `list-style-type`.
+
+```diff filename="list.module.css"
+-@counter-style thumbs {
++@counter-style app-list_module_css-thumbs {
+   system: cyclic;
+   symbols: "👍";
+ }
+
+ ul {
+-  list-style-type: thumbs;
++  list-style-type: app-list_module_css-thumbs;
+ }
+```
+
+Rspack also updates references in the `list-style` shorthand. To use `list-style-type: thumbs` in another stylesheet, set `customIdents` to `false` so the counter style keeps its original name.
+
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
       'css/auto': {
-        customIdents: true,
+        customIdents: false,
       },
     },
   },
@@ -1355,7 +1404,7 @@ export default {
 
 By default, Rspack rewrites the name in both the declaration and any matching `@container` queries in the same module. For example, in a development build of a project named `app`, both occurrences of `panel` get the same prefix.
 
-```diff title="layout.module.css"
+```diff filename="layout.module.css"
  section {
 -  container: panel / inline-size;
 +  container: app-layout_module_css-panel / inline-size;
@@ -1376,11 +1425,11 @@ If a child component uses `@container panel` in a separate CSS Module, the query
 - **Type:** `boolean`
 - **Default:** `true`
 
-`dashedIdents` controls whether Rspack renames CSS custom properties declared in a CSS Module.
+`dashedIdents` controls whether Rspack renames CSS custom properties and font palettes declared in a CSS Module. Both use names that must start with `--` ([`<dashed-ident>`](https://www.w3.org/TR/css-values-4/#dashed-idents)).
 
-For example, a development build of a project named `app` produces the following CSS for `button.module.css`.
+In this example, the module declares `--accent` and uses it in `var(--accent)`. A development build of a project named `app` gives both occurrences the same prefix.
 
-```diff title="button.module.css"
+```diff filename="button.module.css"
  button {
 -  --accent: red;
 -  color: var(--accent);
@@ -1390,11 +1439,13 @@ For example, a development build of a project named `app` produces the following
  }
 ```
 
-Rspack renames `--accent` in both the declaration and `var(--accent)`. If the module also contains an `@property --accent` rule, Rspack updates the name there too. The module only reads `--surface`, so that name stays the same.
+The module only reads `--surface`, so that name stays the same. If you register `--accent` with `@property` in the same module, Rspack updates that rule too.
 
-Set `dashedIdents` to `false` if you need to use `--accent` by its original name in another stylesheet or in JavaScript.
+If you define a palette with `@font-palette-values --brand`, Rspack keeps the `--` prefix on the generated name and updates references in `font-palette`, including those in `palette-mix()`.
 
-```js title="rspack.config.mjs"
+Set `dashedIdents` to `false` if you need to use the original names elsewhere, for example to set `--accent` from JavaScript or use `font-palette: --brand` in another stylesheet.
+
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1415,7 +1466,7 @@ export default {
 
 In this example, `@function --spacing()` defines a function that returns `1rem`. The button uses `padding: --spacing()` to set its padding to that value. In a development build of a project named `app`, Rspack updates the function name in both places.
 
-```diff title="space.module.css"
+```diff filename="space.module.css"
 -@function --spacing() {
 +@function --app-space_module_css-spacing() {
    result: 1rem;
@@ -1429,7 +1480,7 @@ In this example, `@function --spacing()` defines a function that returns `1rem`.
 
 If another stylesheet only calls `--spacing()`, the call keeps the original name. Set `function` to `false` to preserve function names across stylesheets.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1450,7 +1501,7 @@ export default {
 
 Here, `grid-template-areas` defines an area named `sidebar`, and `grid-area` places the `<aside>` element in it. In a development build of a project named `app`, Rspack renames `sidebar` in both places.
 
-```diff title="layout.module.css"
+```diff filename="layout.module.css"
  section {
    display: grid;
 -  grid-template-areas: "sidebar main";
@@ -1467,7 +1518,7 @@ In CSS Grid, `sidebar-end` refers to the end of the `sidebar` area. When Rspack 
 
 If a child component uses `grid-area: sidebar` in a separate CSS Module, that declaration keeps the name `sidebar` and no longer matches the parent’s area. Set `grid` to `false` so both components can use `sidebar`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1484,11 +1535,9 @@ export default {
 - **Type:** `boolean`
 - **Default:** `false`
 
-Enable strict pure mode for CSS Modules. When enabled, every selector in a CSS Module must contain at least one local class or id selector.
+With `pure` enabled, each selector in a CSS Module must contain at least one local class or ID. This helps catch accidental global selectors in component styles at build time.
 
-For `css/auto`, this check only applies to files that are treated as CSS Modules.
-
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1500,11 +1549,33 @@ export default {
 };
 ```
 
+For example, in `article.module.css`, a bare `h1` causes a `Selector is not pure` error. Using `:global(.title)` on its own causes the same error because `.title` is a global class.
+
+```diff filename="article.module.css"
+  /* To style only headings inside an article, use .article h1. */
+- h1 {
++ .article h1 {
+    color: navy;
+  }
+```
+
+To skip the `pure` check for a CSS rule, add `/* cssmodules-pure-ignore */` immediately before it. The comment applies to the entire rule, including all selectors in a comma-separated list.
+
+```css filename="article.module.css"
+/* cssmodules-pure-ignore */
+h1,
+h2 {
+  color: navy;
+}
+```
+
+To skip the `pure` check for the entire file, add `/* cssmodules-pure-no-check */` at the top of the file.
+
 ### css
 
 Parser options for `css` modules.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1520,7 +1591,7 @@ export default {
 
 Same as [`module.parser["css/auto"].exportType`](#cssautoexporttype).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1536,7 +1607,7 @@ export default {
 
 Same as [`module.parser["css/auto"].namedExports`](#cssautonamedexports).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1552,7 +1623,7 @@ export default {
 
 Same as [`module.parser["css/auto"].url`](#cssautourl).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1568,7 +1639,7 @@ export default {
 
 Same as [`module.parser["css/auto"].resolveImport`](#cssautoresolveimport).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1586,7 +1657,7 @@ export default {
 
 Same as [`module.parser["css/auto"].import`](#cssautoimport).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1602,7 +1673,7 @@ export default {
 
 Parser options for `css/global` modules.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1618,7 +1689,7 @@ export default {
 
 Same as [`module.parser["css/auto"].exportType`](#cssautoexporttype).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1634,7 +1705,7 @@ export default {
 
 Same as [`module.parser["css/auto"].namedExports`](#cssautonamedexports).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1650,7 +1721,7 @@ export default {
 
 Same as [`module.parser["css/auto"].url`](#cssautourl).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1666,7 +1737,7 @@ export default {
 
 Same as [`module.parser["css/auto"].resolveImport`](#cssautoresolveimport).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1684,7 +1755,7 @@ export default {
 
 Same as [`module.parser["css/auto"].import`](#cssautoimport).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1700,7 +1771,7 @@ export default {
 
 Same as [`module.parser["css/auto"].animation`](#cssautoanimation).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1716,7 +1787,7 @@ export default {
 
 Same as [`module.parser["css/auto"].container`](#cssautocontainer).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1732,7 +1803,7 @@ export default {
 
 Same as [`module.parser["css/auto"].customIdents`](#cssautocustomidents).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1748,7 +1819,7 @@ export default {
 
 Same as [`module.parser["css/auto"].dashedIdents`](#cssautodashedidents).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1764,7 +1835,7 @@ export default {
 
 Same as [`module.parser["css/auto"].function`](#cssautofunction).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1780,7 +1851,7 @@ export default {
 
 Same as [`module.parser["css/auto"].grid`](#cssautogrid).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1796,7 +1867,7 @@ export default {
 
 Parser options for `css/module` modules.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1812,7 +1883,7 @@ export default {
 
 Same as [`module.parser["css/auto"].exportType`](#cssautoexporttype).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1828,7 +1899,7 @@ export default {
 
 Same as [`module.parser["css/auto"].namedExports`](#cssautonamedexports).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1844,7 +1915,7 @@ export default {
 
 Same as [`module.parser["css/auto"].url`](#cssautourl).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1860,7 +1931,7 @@ export default {
 
 Same as [`module.parser["css/auto"].resolveImport`](#cssautoresolveimport).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1878,7 +1949,7 @@ export default {
 
 Same as [`module.parser["css/auto"].import`](#cssautoimport).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1894,7 +1965,7 @@ export default {
 
 Same as [`module.parser["css/auto"].animation`](#cssautoanimation).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1910,7 +1981,7 @@ export default {
 
 Same as [`module.parser["css/auto"].container`](#cssautocontainer).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1926,7 +1997,7 @@ export default {
 
 Same as [`module.parser["css/auto"].customIdents`](#cssautocustomidents).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1942,7 +2013,7 @@ export default {
 
 Same as [`module.parser["css/auto"].dashedIdents`](#cssautodashedidents).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1958,7 +2029,7 @@ export default {
 
 Same as [`module.parser["css/auto"].function`](#cssautofunction).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1974,7 +2045,7 @@ export default {
 
 Same as [`module.parser["css/auto"].grid`](#cssautogrid).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -1990,7 +2061,7 @@ export default {
 
 Same as [`module.parser["css/auto"].pure`](#cssautopure).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {

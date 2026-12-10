@@ -20,8 +20,10 @@ impl ExternalBindingBailout {
 
   pub fn is_present(module: &dyn Module) -> bool {
     module
-      .get_presentational_dependencies()
-      .is_some_and(|deps| deps.iter().any(|dep| dep.as_any().is::<Self>()))
+      .build_result()
+      .presentational_dependencies
+      .iter()
+      .any(|dep| dep.as_any().is::<Self>())
   }
 }
 

@@ -1,6 +1,6 @@
 #[cfg(test)]
 mod tests {
-  use std::{collections::HashSet, path::Path};
+  use std::collections::HashSet;
 
   use camino::Utf8Path;
 
@@ -9,8 +9,8 @@ mod tests {
   #[tokio::test]
   async fn facts_path_compare_use_component_only() {
     // So we assert the equality with path's string other than path itself.
-    let path_win = Path::new("d:\\test\\index.js");
-    let path_posix = Path::new("d:/test/index.js");
+    let path_win = Utf8Path::new("d:\\test\\index.js");
+    let path_posix = Utf8Path::new("d:/test/index.js");
 
     assert_eq!(path_posix, path_win)
   }
@@ -38,11 +38,7 @@ mod tests {
       .resolve_with_context(&file, &specifier, &mut ctx)
       .await
       .unwrap();
-    let resolved_path_string = resolved
-      .path()
-      .to_str()
-      .expect("path should be UTF-8")
-      .to_string();
+    let resolved_path_string = resolved.path().as_str().to_string();
     let actual_file_deps = ctx
       .file_dependencies
       .iter()
@@ -53,10 +49,7 @@ mod tests {
     assert_eq!(expected_file_deps, actual_file_deps);
   }
 
-  fn to_string<P: AsRef<Path>>(p: P) -> String {
-    Utf8Path::from_path(p.as_ref())
-      .expect("path should be UTF-8")
-      .normalize()
-      .to_string()
+  fn to_string<P: AsRef<Utf8Path>>(p: P) -> String {
+    p.as_ref().normalize().to_string()
   }
 }

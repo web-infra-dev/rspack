@@ -16,11 +16,11 @@ use rspack_collections::IdentifierSet;
 use rspack_core::{
   AssignRuntimeIdsPass, AsyncModulesArtifact, CacheOptions, ChunkByUkey, ChunkContentHash,
   ChunkGraph, ChunkNamedIdArtifact, ChunkUkey, CodeGenerationJob, CodeGenerationPass, Compilation,
-  CompilationAsset, CompilationAssets, Compiler, CreateChunkAssetsPass, CreateHashPass,
-  CreateModuleAssetsPass, CreateModuleHashesPass, DEFAULT_DELIMITER, LogType, MangleExportsOption,
-  Mode, ModuleCodeGenerationContext, ModuleIdsArtifact, Optimization, OptimizeCodeGenerationPass,
-  OutputOptions, ProcessAssetsPass, RuntimeRequirementsPass, SideEffectsOptimizeArtifact,
-  SourceType, UsedExportsOption, build_chunk_graph,
+  CompilationAsset, CompilationAssets, Compiler, ConcatenatedModule, CreateChunkAssetsPass,
+  CreateHashPass, CreateModuleAssetsPass, CreateModuleHashesPass, DEFAULT_DELIMITER, LogType,
+  MangleExportsOption, Mode, ModuleCodeGenerationContext, ModuleIdsArtifact, Optimization,
+  OptimizeCodeGenerationPass, OutputOptions, ProcessAssetsPass, RuntimeRequirementsPass,
+  SideEffectsOptimizeArtifact, SourceType, UsedExportsOption, build_chunk_graph,
   build_module_graph::pass::BuildModuleGraphPhasePass,
   incremental::IncrementalOptions,
   legacy_cache::Cache,
@@ -1072,7 +1072,9 @@ pub(crate) fn concatenate_module_code_generation_benchmark(c: &mut Criterion, rt
     .get_module_graph()
     .modules()
     .filter_map(|(module_identifier, module)| {
-      module.as_concatenated_module().map(|_| *module_identifier)
+      module
+        .is::<ConcatenatedModule>()
+        .then_some(*module_identifier)
     })
     .collect::<Vec<_>>();
   assert!(
@@ -1348,7 +1350,7 @@ async fn prepare_for_module_assets(compiler: &mut Compiler) -> Result<()> {
   run_runtime_requirements_pass(compiler).await?;
   run_create_hash_pass(compiler).await?;
   for (_, module) in compiler.compilation.get_module_graph().modules() {
-    if !module.build_info().assets.is_empty() {
+    if !module.build_info().assets.read().is_empty() {
       assert!(
         compiler
           .compilation
@@ -1687,7 +1689,7 @@ fn count_module_assets(compilation: &Compilation) -> usize {
   compilation
     .get_module_graph()
     .modules()
-    .map(|(_, module)| module.build_info().assets.len())
+    .map(|(_, module)| module.build_info().assets.read().len())
     .sum()
 }
 
@@ -1743,7 +1745,7 @@ fn seed_module_assets(compilation: &mut Compilation) -> usize {
       .get_module_graph()
       .module_by_identifier(&module_identifier)
       .expect("seeded module should exist");
-    module.extend_build_assets(
+    module.build_result().extend_build_assets(
       [(
         format!("module-assets/module-{asset_index}.txt"),
         CompilationAsset::new(

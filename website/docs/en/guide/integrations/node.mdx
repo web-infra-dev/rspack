@@ -27,7 +27,7 @@ Install Rspack and the helper dependencies used by the examples on this page:
 
 The following configuration targets Node.js, externalizes `node_modules`, writes development output to disk, and starts the generated bundle during development:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 // @ts-check
 import { defineConfig } from '@rspack/cli';
 import { RunScriptWebpackPlugin } from 'run-script-webpack-plugin';
@@ -88,7 +88,7 @@ export default defineConfig({
 
 Use `rspack dev` for development and `rspack build` for production builds:
 
-```json title="package.json"
+```json filename="package.json"
 {
   "scripts": {
     "build": "rspack build",
@@ -106,7 +106,7 @@ Use `rspack dev` for development and `rspack build` for production builds:
 
 Add `@rspack/core/hot/poll` only to the development entry, since including it in the production bundle will crash the Node.js application because HMR is not available in build mode:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   entry: {
     main:
@@ -119,7 +119,7 @@ export default {
 
 Because the server process is started from the generated bundle, `devServer.devMiddleware.writeToDisk` must be enabled:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     devMiddleware: {
@@ -131,7 +131,7 @@ export default {
 
 `RunScriptWebpackPlugin` starts the generated `main.js` file during development:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { RunScriptWebpackPlugin } from 'run-script-webpack-plugin';
 
 export default {
@@ -150,7 +150,7 @@ The HMR polling runtime must be allowlisted when `webpack-node-externals` is use
 
 Use [webpack-node-externals](https://www.npmjs.com/package/webpack-node-externals) to externalize packages from `node_modules`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import nodeExternals from 'webpack-node-externals';
 
 export default {
@@ -166,7 +166,7 @@ export default {
 
 For modern Node.js applications, follow the [ESM guide](/guide/features/esm) to output ESM bundles. When using `webpack-node-externals` with ESM output, add `importType: 'module'` so external dependencies are loaded with ESM imports:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import nodeExternals from 'webpack-node-externals';
 
 export default {
@@ -186,7 +186,7 @@ export default {
 
 When building Node.js applications with Rspack, you may encounter dependencies that include Node.js native addon dependencies (`.node` modules). Because `.node` modules cannot be packaged into JavaScript artifacts, emit them as assets and load them with Node.js.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'node',
   output: {
@@ -206,7 +206,7 @@ export default {
 
 Then load the emitted addon from application code with `dlopen`:
 
-```js title="src/addon.mjs"
+```js filename="src/addon.mjs"
 import { dlopen } from 'node:process';
 import { fileURLToPath } from 'node:url';
 

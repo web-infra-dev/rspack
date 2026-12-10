@@ -4,7 +4,7 @@
 @value kwNone: none;
 @value multiClasses: cls-a cls-b;
 @value --dashedAlias: hero;
-@value shared-hero as importedHero, shared-composed as importedComposed, shared-dashed as importedDashed from "./shared.module.css";
+@value shared-hero as importedHero, shared-composed as importedComposed, --shared-dashed as importedDashed from "./shared.module.css";
 
 :import("./shared.module.css") {
   directHero: shared-hero;

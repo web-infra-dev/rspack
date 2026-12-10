@@ -1,0 +1,15 @@
+.camel-var {
+	color: navy;
+}
+
+:root {
+	--camel-var: teal;
+}
+
+.unused-camel {
+	color: silver;
+}
+
+:root {
+	--unused-camel: lime;
+}

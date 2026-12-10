@@ -558,6 +558,7 @@ fn dojang_supports(feature: Operand, environment: &Environment) -> Operand {
     "const" => environment.supports_const(),
     "globalThis" => environment.global_this,
     "logicalAssignment" => environment.supports_logical_assignment(),
+    "optionalChaining" => environment.optional_chaining,
     "symbol" => environment.supports_symbol(),
     _ => panic!("unknown output environment feature: {feature}"),
   };

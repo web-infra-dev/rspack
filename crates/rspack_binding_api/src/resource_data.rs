@@ -9,19 +9,17 @@ use napi::{
   sys::napi_value,
 };
 use napi_derive::napi;
+use rspack_core::{CompilerId, ResourceData};
+use rspack_loader_runner::DescriptionData;
 
-// Converting the descriptionFileData property to a JSObject may become a performance bottleneck.
-// Additionally, descriptionFileData and descriptionFilePath are rarely used, so they are exposed via getter methods and only converted to JSObject when accessed.
 #[napi]
 pub struct ReadonlyResourceData {
-  i: Weak<rspack_core::ResourceData>,
+  i: Weak<ResourceData>,
+  compiler_id: CompilerId,
 }
 
 impl ReadonlyResourceData {
-  pub fn with_ref<R>(
-    &self,
-    f: impl FnOnce(&rspack_core::ResourceData) -> napi::Result<R>,
-  ) -> napi::Result<R> {
+  pub fn with_ref<R>(&self, f: impl FnOnce(&ResourceData) -> napi::Result<R>) -> napi::Result<R> {
     match self.i.upgrade() {
       Some(arc) => f(arc.as_ref()),
       None => Err(napi::Error::from_reason(
@@ -35,12 +33,10 @@ impl ReadonlyResourceData {
 impl ReadonlyResourceData {
   #[napi(getter, ts_return_type = "any")]
   pub fn description_file_data(&self, env: &Env) -> napi::Result<Option<napi_value>> {
-    self.with_ref(|resource_data| {
-      resource_data
-        .description()
-        .map(|desc| unsafe { ToNapiValue::to_napi_value(env.raw(), desc.json()) })
-        .transpose()
-    })
+    self
+      .with_ref(|resource| Ok(resource.description().cloned()))?
+      .map(|data| JsDescriptionFileData::new(data, self.compiler_id).into_js(env))
+      .transpose()
   }
 
   #[napi(getter, ts_return_type = "string")]
@@ -48,16 +44,15 @@ impl ReadonlyResourceData {
     self.with_ref(|resource_data| {
       resource_data
         .description()
-        .map(|data| unsafe {
-          ToNapiValue::to_napi_value(env.raw(), data.path().to_string_lossy().as_ref())
-        })
+        .map(|data| unsafe { ToNapiValue::to_napi_value(env.raw(), data.path().as_str()) })
         .transpose()
     })
   }
 }
 
 pub struct ReadonlyResourceDataWrapper {
-  i: Arc<rspack_core::ResourceData>,
+  i: Arc<ResourceData>,
+  compiler_id: CompilerId,
 }
 
 thread_local! {
@@ -74,6 +69,7 @@ impl ToNapiValue for ReadonlyResourceDataWrapper {
     let resource_data = val.i;
     let template = ReadonlyResourceData {
       i: Arc::downgrade(&resource_data),
+      compiler_id: val.compiler_id,
     };
     let instance = template.into_instance(&env_wrapper)?;
     let mut object = instance.as_object(&env_wrapper);
@@ -114,13 +110,59 @@ impl ToNapiValue for ReadonlyResourceDataWrapper {
   }
 }
 
-impl From<Arc<rspack_core::ResourceData>> for ReadonlyResourceDataWrapper {
-  fn from(value: Arc<rspack_core::ResourceData>) -> Self {
-    ReadonlyResourceDataWrapper { i: value }
+impl ReadonlyResourceDataWrapper {
+  pub fn new(i: Arc<ResourceData>, compiler_id: CompilerId) -> Self {
+    Self { i, compiler_id }
   }
 }
 
-#[napi(object)]
+pub struct JsDescriptionFileData {
+  data: DescriptionData,
+  compiler_id: CompilerId,
+}
+
+impl JsDescriptionFileData {
+  fn new(data: DescriptionData, compiler_id: CompilerId) -> Self {
+    Self { data, compiler_id }
+  }
+
+  fn into_js(self, env: &Env) -> napi::Result<napi_value> {
+    let data = self.data;
+    if !data.is_object() {
+      return unsafe { ToNapiValue::to_napi_value(env.raw(), data.json()) };
+    }
+    // Only the metadata snapshot is retained by JS, independently of the module or compiler.
+    let read = env.create_function_from_closure("readDescriptionFileData", move |ctx| {
+      if ctx.length() == 0 {
+        return unsafe { ToNapiValue::to_napi_value(ctx.env.raw(), data.keys()) };
+      }
+      // Unpaired JS surrogates cannot name a UTF-8 JSON key, including a literal U+FFFD.
+      let key = ctx.first_arg::<napi::JsString>()?.into_utf16()?;
+      let Ok(key) = key.as_str() else {
+        return unsafe { ToNapiValue::to_napi_value(ctx.env.raw(), ()) };
+      };
+      match data.get([key.as_str()]) {
+        Some(value) => unsafe { ToNapiValue::to_napi_value(ctx.env.raw(), value.as_ref()) },
+        None => unsafe { ToNapiValue::to_napi_value(ctx.env.raw(), ()) },
+      }
+    })?;
+    let compiler = crate::upgrade_compiler(env, self.compiler_id)?;
+    Ok(
+      compiler
+        .js_helpers
+        .create_description_file_data(env, read)?
+        .raw(),
+    )
+  }
+}
+
+impl ToNapiValue for JsDescriptionFileData {
+  unsafe fn to_napi_value(env: napi::sys::napi_env, val: Self) -> napi::Result<napi_value> {
+    val.into_js(&Env::from_raw(env))
+  }
+}
+
+#[napi(object, object_from_js = false)]
 pub struct JsResourceData {
   /// Resource with absolute path, query and fragment
   pub resource: String,
@@ -130,21 +172,25 @@ pub struct JsResourceData {
   pub query: Option<String>,
   /// Resource fragment with `#` prefix
   pub fragment: Option<String>,
-  pub description_file_data: Option<serde_json::Value>,
+  #[napi(ts_type = "any")]
+  pub description_file_data: Option<JsDescriptionFileData>,
   pub description_file_path: Option<String>,
 }
 
-impl From<&rspack_core::ResourceData> for JsResourceData {
-  fn from(value: &rspack_core::ResourceData) -> Self {
+impl JsResourceData {
+  pub fn new(value: &ResourceData, compiler_id: CompilerId) -> Self {
     Self {
       resource: value.resource().to_owned(),
       path: value.path().map(|p| p.as_str().to_string()),
       fragment: value.fragment().map(|r| r.to_owned()),
       query: value.query().map(|r| r.to_owned()),
-      description_file_data: value.description().map(|data| data.json().to_owned()),
+      description_file_data: value
+        .description()
+        .cloned()
+        .map(|data| JsDescriptionFileData::new(data, compiler_id)),
       description_file_path: value
         .description()
-        .map(|data| data.path().to_string_lossy().into_owned()),
+        .map(|data| data.path().as_str().to_owned()),
     }
   }
 }

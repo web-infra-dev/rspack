@@ -5,38 +5,49 @@ use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{AsOption, AsRefStr},
 };
-use rspack_collections::Identifier;
 use rspack_core::{
   BoxLoader, Context, Loader, LoaderExecutionKind, ModuleFactoryCreateData, ModuleRuleUseLoader,
   NormalModuleFactoryResolveLoader, ResolveResult, Resolver, Resource, RunnerContext,
+  cache::is_node_package_path,
 };
 use rspack_error::Result;
 use rspack_hook::plugin_hook;
-use rspack_paths::{InternedPath, Utf8Path};
+use rspack_loader_runner::DescriptionData;
+use rspack_paths::{InternedPath, Utf8Path, Utf8PathExt};
 use rspack_util::identifier::split_at_query_mark;
 
 use super::{JsLoaderRspackPlugin, JsLoaderRspackPluginInner};
 
 #[cacheable]
 #[derive(Debug)]
-pub struct JsLoader(
-  pub Identifier,
-  /* LoaderType */ #[cacheable(with=AsOption<AsRefStr>)] pub Option<Cow<'static, str>>,
-  pub Vec<InternedPath>,
-);
+pub struct JsLoader {
+  path: String,
+  query: Option<Box<str>>,
+  cache_name: Option<Box<str>>,
+  #[cacheable(with=AsOption<AsRefStr>)]
+  r#type: Option<Cow<'static, str>>,
+  build_dependencies: Vec<InternedPath>,
+}
 
 #[cacheable_dyn]
 impl Loader<RunnerContext> for JsLoader {
-  fn identifier(&self) -> Identifier {
-    self.0
+  fn request(&self) -> Cow<'_, str> {
+    match self.query.as_deref() {
+      Some(query) => Cow::Owned(concat_string!(&self.path, query)),
+      None => Cow::Borrowed(&self.path),
+    }
   }
 
   fn r#type(&self) -> Option<&str> {
-    self.1.as_deref()
+    self.r#type.as_deref()
+  }
+
+  fn cache_name(&self) -> Option<&str> {
+    self.cache_name.as_deref()
   }
 
   fn build_dependencies(&self) -> &[InternedPath] {
-    &self.2
+    &self.build_dependencies
   }
 
   fn execution_kind(&self) -> LoaderExecutionKind {
@@ -44,24 +55,44 @@ impl Loader<RunnerContext> for JsLoader {
   }
 }
 
+fn resolve_package_loader_name(
+  path: &Utf8Path,
+  description_data: Option<&DescriptionData>,
+) -> Option<Box<str>> {
+  let description_data = description_data?;
+  let package_dir = description_data.path();
+  if !is_node_package_path(package_dir) {
+    return None;
+  }
+  let package_name = description_data.get(["name"])?;
+  let package_name = package_name.as_str().filter(|name| !name.is_empty())?;
+  let relative_path = path.strip_prefix(package_dir).ok()?;
+  let relative_path = relative_path.to_slash();
+  if relative_path.is_empty() {
+    Some(package_name.into())
+  } else {
+    Some(concat_string!(package_name, "/", relative_path.as_ref()).into_boxed_str())
+  }
+}
+
 #[cfg(feature = "test-loader")]
 pub fn get_builtin_test_loader(builtin: &str) -> Option<BoxLoader> {
-  if builtin.starts_with(rspack_loader_testing::SIMPLE_ASYNC_LOADER_IDENTIFIER) {
+  if builtin.starts_with(rspack_loader_testing::SIMPLE_ASYNC_LOADER_REQUEST) {
     return Some(Arc::new(rspack_loader_testing::SimpleAsyncLoader));
   }
-  if builtin.starts_with(rspack_loader_testing::SIMPLE_LOADER_IDENTIFIER) {
+  if builtin.starts_with(rspack_loader_testing::SIMPLE_LOADER_REQUEST) {
     return Some(Arc::new(rspack_loader_testing::SimpleLoader));
   }
-  if builtin.starts_with(rspack_loader_testing::PITCHING_LOADER_IDENTIFIER) {
+  if builtin.starts_with(rspack_loader_testing::PITCHING_LOADER_REQUEST) {
     return Some(Arc::new(rspack_loader_testing::PitchingLoader));
   }
-  if builtin.starts_with(rspack_loader_testing::PASS_THROUGH_LOADER_IDENTIFIER) {
+  if builtin.starts_with(rspack_loader_testing::PASS_THROUGH_LOADER_REQUEST) {
     return Some(Arc::new(rspack_loader_testing::PassthroughLoader));
   }
-  if builtin.starts_with(rspack_loader_testing::NO_PASS_THROUGH_LOADER_IDENTIFIER) {
+  if builtin.starts_with(rspack_loader_testing::NO_PASS_THROUGH_LOADER_REQUEST) {
     return Some(Arc::new(rspack_loader_testing::NoPassthroughLoader));
   }
-  if builtin.starts_with(rspack_loader_testing::DEPENDENCY_LOADER_IDENTIFIER) {
+  if builtin.starts_with(rspack_loader_testing::DEPENDENCY_LOADER_REQUEST) {
     return Some(Arc::new(rspack_loader_testing::DependencyLoader));
   }
   None
@@ -77,16 +108,13 @@ pub(crate) async fn resolve_loader(
 ) -> Result<Option<BoxLoader>> {
   let context = context.as_path();
   let loader_request = &l.loader;
-  let (loader_path, rest) = split_at_query_mark(loader_request);
-  let prev = Utf8Path::new(loader_path);
+  let (loader_path, explicit_query) = split_at_query_mark(loader_request);
   #[cfg(feature = "test-loader")]
   if loader_request.starts_with("builtin:test") {
     return Ok(get_builtin_test_loader(loader_request));
   }
 
-  let (result, dependencies) = resolver
-    .resolve_with_context(context.as_std_path(), prev.as_str())
-    .await;
+  let (result, dependencies) = resolver.resolve_with_context(context, loader_path).await;
   data
     .file_dependencies
     .extend(dependencies.file_dependencies);
@@ -105,17 +133,18 @@ pub(crate) async fn resolve_loader(
         description_data,
         ..
       } = resource;
-      // Pitfall: `Path::ends_with` is different from `str::ends_with`
-      // So we need to convert `PathBuf` to `&str`
-      // Use `str::ends_with` instead of `Path::extension` to avoid unnecessary allocation
-      let path = path.as_str();
-
       let build_dependencies = if l.cache() {
-        vec![InternedPath::from(Utf8Path::new(path).as_std_path())]
+        vec![InternedPath::from(path.as_path())]
       } else {
         Vec::new()
       };
+      let cache_name = if l.cache() {
+        resolve_package_loader_name(path.as_path(), description_data.as_ref())
+      } else {
+        None
+      };
 
+      let path = path.into_string();
       let r#type = if path.ends_with(".mjs") {
         Some(Cow::Borrowed("module"))
       } else if path.ends_with(".cjs") {
@@ -127,33 +156,31 @@ pub(crate) async fn resolve_loader(
             .and_then(|t| t.as_str().map(|t| Cow::Owned(t.to_owned())))
         })
       };
+      // Node's module loader can misread a namespaced drive path as just the drive.
       #[cfg(windows)]
-      let stripped_path = {
-        // Node's module loader may interpret a namespaced drive path as only
-        // its drive component. Filesystem access and cache versioning above
-        // still use the original namespaced path.
-        rspack_paths::strip_dos_device_path_prefix(path)
-      };
-      #[cfg(windows)]
-      let path = stripped_path.as_ref();
-
-      // favor explicit loader query over aliased query, see webpack issue-3320
-      let identifier = if let Some(rest) = rest
-        && !rest.is_empty()
-      {
-        concat_string!(path, rest).into()
-      } else if !query.is_empty() {
-        concat_string!(path, query).into()
-      } else if let Some(ident) = &l.ident {
-        concat_string!(path, "??", ident.as_str()).into()
+      let path = if rspack_paths::dos_device_path_prefix_len(&path) == 0 {
+        path
       } else {
-        path.into()
+        rspack_paths::strip_dos_device_path_prefix(&path).into_owned()
       };
-      Ok(Some(Arc::new(JsLoader(
-        identifier,
+
+      // Favor an explicit loader query over an aliased query (webpack issue-3320).
+      let query = if let Some(query) = explicit_query {
+        Some(query.into())
+      } else if !query.is_empty() {
+        Some(query.into())
+      } else {
+        l.ident
+          .as_ref()
+          .map(|ident| concat_string!("??", ident.as_str()).into_boxed_str())
+      };
+      Ok(Some(Arc::new(JsLoader {
+        path,
+        query,
+        cache_name,
         r#type,
         build_dependencies,
-      ))))
+      })))
     }
     ResolveResult::Ignored => Ok(None),
   }

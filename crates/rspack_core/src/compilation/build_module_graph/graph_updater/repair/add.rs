@@ -4,7 +4,7 @@ use rspack_error::Result;
 
 use super::{TaskContext, build::BuildTask, lazy::process_unlazy_dependencies};
 use crate::{
-  BoxModule, BuildContext, DependencyRef, ModuleIdentifier,
+  BoxModule, BuildContext, DependencyRef, ModuleIdentifier, SelfModule,
   compilation::build_module_graph::ForwardedIdSet,
   module_graph::{ModuleGraph, ModuleGraphModule},
   utils::task_loop::{Task, TaskResult, TaskType},
@@ -37,7 +37,7 @@ impl Task<TaskContext> for AddTask {
     let module_identifier = module.identifier();
 
     // reuse module for self referenced module
-    if module.as_self_module().is_some() {
+    if module.is::<SelfModule>() {
       let issuer = module_graph_module
         .issuer()
         .identifier()
@@ -69,19 +69,18 @@ impl Task<TaskContext> for AddTask {
         module_identifier,
       )?;
 
-      if from_unlazy {
-        context
-          .artifact
-          .affected_modules
-          .mark_as_add(&module_identifier);
-      }
-
       if context
         .artifact
         .module_graph
         .module_by_identifier(&module_identifier)
         .is_some()
       {
+        if from_unlazy {
+          context
+            .artifact
+            .affected_modules
+            .mark_as_add(&module_identifier);
+        }
         if context
           .artifact
           .module_to_lazy_make
@@ -126,17 +125,13 @@ impl Task<TaskContext> for AddTask {
     )?;
 
     tracing::trace!("Module added: {module_identifier}");
-    context
-      .artifact
-      .affected_modules
-      .mark_as_add(&module_identifier);
 
     Ok(vec![Box::new(BuildTask {
       build_context,
       module,
       forwarded_ids,
       module_build_cache: context.module_build_cache.clone(),
-      force_build: context.force_build_modules.contains(&module_identifier),
+      force_build: context.force_build_modules.contains_key(&module_identifier),
     })])
   }
 }

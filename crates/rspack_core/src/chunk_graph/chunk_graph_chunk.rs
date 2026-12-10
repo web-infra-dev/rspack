@@ -100,9 +100,20 @@ impl ChunkGraphChunk {
   pub fn modules(&self) -> &IdentifierSet {
     &self.modules
   }
+
+  pub(crate) fn runtime_modules(&self) -> &[ModuleIdentifier] {
+    &self.runtime_modules
+  }
+
+  pub(crate) fn entry_modules(&self) -> &IdentifierLinkedMap<ChunkGroupUkey> {
+    &self.entry_modules
+  }
 }
 
-fn get_modules_size(modules: &[&ModuleRef], compilation: &Compilation) -> f64 {
+fn get_modules_size<'a>(
+  modules: impl Iterator<Item = &'a ModuleRef>,
+  compilation: &Compilation,
+) -> f64 {
   let mut size = 0f64;
   let module_graph = compilation.get_module_graph();
   for module in modules {
@@ -954,12 +965,11 @@ impl ChunkGraph {
     compilation: &Compilation,
   ) -> f64 {
     let cgc = self.expect_chunk_graph_chunk(chunk_ukey);
-    let modules: Vec<&ModuleRef> = cgc
+    let modules = cgc
       .modules
       .iter()
-      .filter_map(|id| module_graph.module_by_identifier(id))
-      .collect::<Vec<_>>();
-    let modules_size = get_modules_size(&modules, compilation);
+      .filter_map(|id| module_graph.module_by_identifier(id));
+    let modules_size = get_modules_size(modules, compilation);
     let chunk_overhead = options.chunk_overhead.unwrap_or(10000f64);
     let entry_chunk_multiplicator = options.entry_chunk_multiplicator.unwrap_or(10f64);
     let chunk = chunk_by_ukey.expect_get(chunk_ukey);
@@ -985,18 +995,12 @@ impl ChunkGraph {
   ) -> f64 {
     let cgc_a = self.expect_chunk_graph_chunk(chunk_a_ukey);
     let cgc_b = self.expect_chunk_graph_chunk(chunk_b_ukey);
-    let mut all_modules: Vec<&ModuleRef> = cgc_a
+    let modules = cgc_a
       .modules
       .iter()
-      .filter_map(|id| module_graph.module_by_identifier(id))
-      .collect::<Vec<_>>();
-    for id in &cgc_b.modules {
-      let module = module_graph.module_by_identifier(id);
-      if let Some(module) = module {
-        all_modules.push(module);
-      }
-    }
-    let modules_size = get_modules_size(&all_modules, compilation);
+      .chain(&cgc_b.modules)
+      .filter_map(|id| module_graph.module_by_identifier(id));
+    let modules_size = get_modules_size(modules, compilation);
     let chunk_overhead = options.chunk_overhead.unwrap_or(10000f64);
     let entry_chunk_multiplicator = options.entry_chunk_multiplicator.unwrap_or(10f64);
 

@@ -62,7 +62,7 @@ Most projects can use the default value; configure this option explicitly only w
 
 By default, you do not need to configure `incremental` explicitly. To surface warnings when configuration or plugin behavior disables incremental passes during development, use `'advance'`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   mode: 'development',
   incremental: 'advance',
@@ -75,7 +75,7 @@ In object configuration, omitted stage options default to `true`, and `silent` a
 `true`. For example, `{ modulesCodegen: false }` disables only that stage; the other Incremental
 stages remain enabled.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   incremental: {
     silent: false,
