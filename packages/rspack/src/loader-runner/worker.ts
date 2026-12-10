@@ -629,6 +629,11 @@ class WorkerRpcClient {
       return Promise.reject(new Error('Loader worker RPC channel closed'));
     }
     const id = this.#nextId++;
+    this.#port.postMessage({
+      type: 'request',
+      id,
+      payload: { requestType, data },
+    } satisfies WorkerRequestMessage);
     return new Promise<T>((resolve, reject) => {
       this.#pending.set(id, (err, data) => {
         if (err) {
@@ -637,16 +642,6 @@ class WorkerRpcClient {
         }
         resolve(data);
       });
-      try {
-        this.#port.postMessage({
-          type: 'request',
-          id,
-          payload: { requestType, data },
-        } satisfies WorkerRequestMessage);
-      } catch (error) {
-        this.#pending.delete(id);
-        reject(error);
-      }
     });
   }
 
