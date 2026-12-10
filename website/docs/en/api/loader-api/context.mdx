@@ -754,8 +754,6 @@ Resolve a module specifier.
 - `request` is the module specifier to be resolved.
 - `callback` receives the error, the resolved path (or `false` when the request is ignored), and optional resolution details.
 
-The resolved request preserves its query and fragment, and escapes a literal `#` in the path as `\0#`. Loaders can assign the result to `this.resource` or use it in a new request.
-
 ## this.mode
 
 - **Type:** `Mode | undefined`
@@ -845,8 +843,6 @@ export default function (content) {
 
 The path string of the current module. For example `'/abc/resource.js?query#hash'`.
 
-A literal NUL in the query appears as `\0\0` in this string. Assigning the string back to `this.resource` preserves the literal NUL in `this.resourceQuery`.
-
 ```js filename="loader.mjs"
 export default function loader(source) {
   console.log(this.resource); // '/abc/resource.js?query#hash'
@@ -872,8 +868,6 @@ export default function loader(source) {
 - **Type:** `string`
 
 The query parameter for the path string of the current module. For example `'?query'` in `'/abc/resource.js?query#hash'`.
-
-Rspack decodes request escapes before matching `Rule.resourceQuery` and exposing the query to the loader. For example, in `./resource.js?value=a\0#b#fragment`, the query is `?value=a#b`.
 
 ```js filename="loader.mjs"
 export default function loader(source) {

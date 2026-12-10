@@ -752,8 +752,6 @@ function resolve(
 - `request` 是要被解析的模块标识符。
 - `callback` 会接收错误、解析后的路径（请求被忽略时为 `false`），以及可选的解析详情。
 
-解析后的请求保留 query 和 fragment，并将路径中的字面 `#` 转义为 `\0#`。Loader 可以将结果赋给 `this.resource`，也可以在新请求中使用它。
-
 ## this.mode
 
 - **类型：** `Mode | undefined`
@@ -841,8 +839,6 @@ export default function (content) {
 
 当前模块的路径字符串。比如 `'/abc/resource.js?query#hash'`。
 
-query 中的字面 NUL 在此字符串中以 `\0\0` 表示。将该字符串赋回 `this.resource` 时，`this.resourceQuery` 会保留这个字面 NUL。
-
 ```js filename="loader.mjs"
 export default function loader(source) {
   console.log(this.resource); // '/abc/resource.js?query#hash'
@@ -868,8 +864,6 @@ export default function loader(source) {
 - **类型：** `string`
 
 当前模块的路径字符串的 query 参数。比如 `'/abc/resource.js?query#hash'` 中的 `'?query'`。
-
-Rspack 会先解码请求中的转义，再用 query 匹配 `Rule.resourceQuery` 并将其传给 loader。例如，`./resource.js?value=a\0#b#fragment` 的 query 是 `?value=a#b`。
 
 ```js filename="loader.mjs"
 export default function loader(source) {
