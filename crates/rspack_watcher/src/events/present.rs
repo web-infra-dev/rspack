@@ -14,7 +14,7 @@ use crate::{
 };
 
 pub(super) struct PresentEntry {
-  pub(super) is_dir: bool,
+  is_dir: bool,
   pub(super) is_symlink: bool,
   pub(super) effective_dir: bool,
   mtime: Option<SystemTime>,
