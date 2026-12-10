@@ -2,7 +2,7 @@ use std::{borrow::Cow, ops::Range, sync::LazyLock};
 
 use concat_string::concat_string;
 use cow_utils::CowUtils;
-use memchr::{memchr, memchr2, memchr2_iter};
+use memchr::{memchr, memchr2, memchr2_iter, memchr3};
 use regex::Regex;
 #[cfg(windows)]
 use rspack_paths::dos_device_path_prefix_len;
@@ -22,24 +22,14 @@ static WINDOWS_PATH_SEPARATOR: &[char] = &['/', '\\'];
 /// ```
 pub fn split_at_query_mark(path: &str) -> (&str, Option<&str>) {
   #[cfg(windows)]
-  let prefix_len = dos_device_path_prefix_len(path);
+  let query_mark_pos = {
+    let prefix_len = dos_device_path_prefix_len(path);
+    path[prefix_len..].find('?').map(|pos| prefix_len + pos)
+  };
   #[cfg(not(windows))]
-  let prefix_len = 0;
-  let query_mark_pos = path[prefix_len..]
-    .match_indices('?')
-    .map(|(pos, _)| prefix_len + pos)
-    .find(|&pos| !is_escaped_by_nul(path.as_bytes(), pos));
+  let query_mark_pos = path.find('?');
 
   query_mark_pos.map_or((path, None), |pos| (&path[..pos], Some(&path[pos..])))
-}
-
-fn is_escaped_by_nul(input: &[u8], index: usize) -> bool {
-  !input[..index]
-    .iter()
-    .rev()
-    .take_while(|&&byte| byte == b'\0')
-    .count()
-    .is_multiple_of(2)
 }
 
 // Port from https://github.com/webpack/webpack/blob/4b4ca3bb53f36a5b8fc6bc1bd976ed7af161bd80/lib/util/identifier.js#L30
@@ -187,23 +177,31 @@ fn split_resource_path(input: &str) -> (&str, &str) {
 }
 
 fn find_resource_delimiter(input: &str, allow_query: bool) -> usize {
-  let bytes = input.as_bytes();
+  const ESCAPE_START: u8 = 0xe2; // The first UTF-8 byte of U+200B.
+
   let mut offset = 0;
   loop {
-    let tail = &bytes[offset..];
+    let tail = &input[offset..];
+    let bytes = tail.as_bytes();
     let next = if allow_query {
-      memchr2(b'?', b'#', tail)
+      memchr3(b'?', b'#', ESCAPE_START, bytes)
     } else {
-      memchr(b'#', tail)
+      memchr2(b'#', ESCAPE_START, bytes)
     };
     let Some(next) = next else {
       return input.len();
     };
-    let index = offset + next;
-    if !is_escaped_by_nul(bytes, index) {
-      return index;
+    if bytes[next] != ESCAPE_START {
+      return offset + next;
     }
-    offset = index + 1;
+
+    // The UTF-8 leading byte can also match other characters.
+    let mut chars = tail[next..].chars();
+    if chars.next() == Some('\u{200b}') && chars.next().is_none() {
+      // A trailing escape ends the path or query without becoming part of it.
+      return offset + next;
+    }
+    offset = input.len() - chars.as_str().len();
   }
 }
 
@@ -278,38 +276,30 @@ pub fn make_paths_relative(context: &str, identifier: &str) -> String {
   result
 }
 
-/// Decodes escapes in a path or query taken from a request string.
-pub fn unescape_request_component(component: &str) -> Cow<'_, str> {
-  if memchr(b'\0', component.as_bytes()).is_none() {
-    return Cow::Borrowed(component);
+pub fn strip_zero_width_space_for_fragment(s: &str) -> Cow<'_, str> {
+  s.cow_replace("\u{200b}#", "#")
+}
+
+pub fn insert_zero_width_space_for_fragment(s: &str) -> Cow<'_, str> {
+  // Most paths and queries have no `#`; skip the substring searcher for them.
+  if memchr(b'#', s.as_bytes()).is_none() {
+    return Cow::Borrowed(s);
   }
-
-  static REQUEST_ESCAPE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\x00([^\r\n\u{2028}\u{2029}])").expect("Invalid request escape regex")
-  });
-  REQUEST_ESCAPE.replace_all(component, "$1")
+  s.cow_replace("#", "\u{200b}#")
 }
 
-pub fn escape_request_nuls(s: &str) -> Cow<'_, str> {
-  s.cow_replace("\0", "\0\0")
-}
-
-fn escape_request_hash(s: &str) -> Cow<'_, str> {
-  s.cow_replace("#", "\0#")
-}
-
-/// Formats a resource from its decoded path and query.
-pub fn format_resource(path: &str, query: &str, fragment: &str) -> String {
-  concat_string!(
-    escape_request_hash(path),
-    escape_request_hash(query),
-    fragment
-  )
-}
-
-/// Formats a resolver result whose query already carries request escapes.
-pub fn format_resolved_request(path: &str, escaped_query: &str, fragment: &str) -> String {
-  format_resource(path, &unescape_request_component(escaped_query), fragment)
+/// Format a resolver result as a resource request, escaping literal fragment markers.
+pub fn format_resolved_resource(path: &str, query: &str, fragment: &str) -> String {
+  let mut resource = String::with_capacity(
+    path
+      .len()
+      .saturating_add(query.len())
+      .saturating_add(fragment.len()),
+  );
+  resource.push_str(&insert_zero_width_space_for_fragment(path));
+  resource.push_str(&insert_zero_width_space_for_fragment(query));
+  resource.push_str(fragment);
+  resource
 }
 
 static REQUEST_TO_ID_REGEX1: LazyLock<Regex> =

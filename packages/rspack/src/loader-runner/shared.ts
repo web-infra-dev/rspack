@@ -478,6 +478,7 @@ export function initCommonLoaderContext(
         loaderContext.resourcePath,
         loaderContext.resourceQuery,
         loaderContext.resourceFragment,
+        '\0#',
       );
     },
     set: (value) => {

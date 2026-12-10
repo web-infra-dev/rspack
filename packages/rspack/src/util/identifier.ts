@@ -325,13 +325,9 @@ const _absolutify = (context: string, request: string): string => {
 export const absolutify = makeCacheableWithContext(_absolutify);
 
 const PATH_QUERY_FRAGMENT_REGEXP =
-  /^((?:\0.|[^?#\0])*)(\?(?:\0.|[^#\0])*)?(#.*)?$/;
-const PATH_QUERY_REGEXP = /^((?:\0.|[^?\0])*)(\?[\s\S]*)?$/;
-const REQUEST_ESCAPE_REGEXP = /\0(.)/g;
-
-export function escapeRequestHash(component: string): string {
-  return component.includes('#') ? component.replace(/#/g, '\0#') : component;
-}
+  /^((?:\0#|\u200b.|[^?#\u200b])*)(\?(?:\0#|\u200b.|[^#\u200b])*)?(#.*)?$/;
+const RESOURCE_ESCAPE_REGEXP = /\0(#)|\u200b(.)/g;
+const PATH_QUERY_REGEXP = /^((?:\u200b.|[^?\u200b])*)(\?.*)?$/;
 
 function _parseResource(str: string): ParsedResource {
   const prefixLength = getWindowsDosDevicePathPrefixLength(str);
@@ -341,7 +337,7 @@ function _parseResource(str: string): ParsedResource {
   if (
     !resource.includes('?') &&
     !resource.includes('#') &&
-    !resource.includes('\0')
+    !resource.includes('\u200b')
   ) {
     return { path: str, query: '', fragment: '' };
   }
@@ -354,34 +350,27 @@ function _parseResource(str: string): ParsedResource {
   return {
     path:
       str.slice(0, prefixLength) +
-      match[1].replace(REQUEST_ESCAPE_REGEXP, '$1'),
-    query: match[2] ? match[2].replace(REQUEST_ESCAPE_REGEXP, '$1') : '',
+      match[1].replace(RESOURCE_ESCAPE_REGEXP, '$1$2'),
+    query: match[2] ? match[2].replace(RESOURCE_ESCAPE_REGEXP, '$1$2') : '',
     fragment: match[3] || '',
   };
 }
 
 export const parseResource = makeCacheable(_parseResource);
 
-/** Split a loader request into path and query without decoding escapes. */
-export function splitLoaderRequest(
-  request: string,
-): ParsedResourceWithoutFragment {
-  const prefixLength = getWindowsDosDevicePathPrefixLength(request);
-  const match = PATH_QUERY_REGEXP.exec(request.slice(prefixLength));
-  if (!match) return { path: request, query: '' };
-  return {
-    path: request.slice(0, prefixLength) + match[1],
-    query: match[2] || '',
-  };
-}
-
+/**
+ * Parse resource, skips fragment part
+ * @param {string} str the path with query and fragment
+ * @returns {ParsedResourceWithoutFragment} parsed parts
+ */
 const _parseResourceWithoutFragment = (
   str: string,
 ): ParsedResourceWithoutFragment => {
-  const { path, query } = splitLoaderRequest(str);
+  const prefixLength = getWindowsDosDevicePathPrefixLength(str);
+  const match = PATH_QUERY_REGEXP.exec(str.slice(prefixLength));
   return {
-    path: path.replace(REQUEST_ESCAPE_REGEXP, '$1'),
-    query: query.replace(REQUEST_ESCAPE_REGEXP, '$1'),
+    path: str.slice(0, prefixLength) + match![1].replace(/\u200b(.)/g, '$1'),
+    query: match![2] ? match![2].replace(/\u200b(.)/g, '$1') : '',
   };
 };
 export const parseResourceWithoutFragment = makeCacheable(

@@ -4,7 +4,6 @@ use napi::{Either, bindgen_prelude::Function};
 use napi_derive::napi;
 use rspack_core::Resolver;
 use rspack_paths::Utf8Path as Path;
-use rspack_util::identifier::unescape_request_component;
 use serde::Serialize;
 
 use crate::{error::ErrorCode, utils::callbackify};
@@ -38,10 +37,7 @@ impl From<rspack_core::Resource> for ResolveRequest {
       value.description_data.map(|data| data.into_parts()).unzip();
     Self {
       path: value.path.to_string(),
-      query: match unescape_request_component(&value.query) {
-        std::borrow::Cow::Borrowed(_) => value.query,
-        std::borrow::Cow::Owned(query) => query,
-      },
+      query: value.query,
       fragment: value.fragment,
       description_file_data: description_file_data.map(std::sync::Arc::unwrap_or_clone),
       description_file_path: description_file_path.map(|path| path.into_string()),

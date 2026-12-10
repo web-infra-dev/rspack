@@ -47,7 +47,6 @@ use crate::{
 #[derive(Debug)]
 pub struct RawModuleRuleUse {
   pub loader: String,
-  pub options_query: Option<String>,
   pub options: Option<String>,
   pub ident: Option<String>,
   pub metadata: Option<RawLoaderMetadata>,
@@ -1042,7 +1041,6 @@ fn into_module_rule_use_loader(rule_use: RawModuleRuleUse) -> ModuleRuleUseLoade
   let metadata = rule_use.metadata.and_then(into_loader_metadata);
   ModuleRuleUseLoader::from(ModuleRuleUseLoaderInner {
     loader: rule_use.loader,
-    options_query: rule_use.options_query,
     options: rule_use.options,
     ident: rule_use
       .ident

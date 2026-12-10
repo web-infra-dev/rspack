@@ -6,7 +6,6 @@ import type {
   LoaderContextCallback,
 } from '../config/adapterRuleUse';
 import type { Compiler } from '../exports';
-import { escapeRequestHash } from '../util/identifier';
 import loadLoaderRaw from './loadLoader';
 import type { LoaderObject } from './shared';
 
@@ -14,8 +13,13 @@ export function stringifyLoaderRequest(
   loaderPath: string,
   query: string,
   fragment: string,
+  hashEscape = '\u200b#',
 ): string {
-  return escapeRequestHash(loaderPath) + escapeRequestHash(query) + fragment;
+  const request = loaderPath + query;
+  return (
+    (request.includes('#') ? request.replace(/#/g, hashEscape) : request) +
+    fragment
+  );
 }
 
 export function dirname(filePath: string): string {

@@ -1,6 +1,5 @@
 import type binding from '@rspack/binding';
 import type { ResolveCallback } from './config/adapterRuleUse';
-import { escapeRequestHash } from './util/identifier';
 
 export type ResolveContext = {
   contextDependencies?: {
@@ -40,14 +39,6 @@ export interface ResolveRequest {
   fileDependencies?: string[];
   missingDependencies?: string[];
   contextDependencies?: string[];
-}
-
-export function stringifyResolvedRequest({
-  path,
-  query,
-  fragment,
-}: ResolveRequest): string {
-  return escapeRequestHash(path) + escapeRequestHash(query) + fragment;
 }
 
 interface ResolveResponse {
@@ -105,7 +96,13 @@ export class Resolver {
         req.missingDependencies = res?.missingDependencies ?? [];
       }
 
-      callback(null, req ? stringifyResolvedRequest(req) : false, req);
+      callback(
+        null,
+        req
+          ? `${req.path.replace(/#/g, '\u200b#')}${req.query.replace(/#/g, '\u200b#')}${req.fragment}`
+          : false,
+        req,
+      );
     });
   }
 }

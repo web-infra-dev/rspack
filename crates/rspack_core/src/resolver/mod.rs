@@ -3,7 +3,6 @@ mod factory;
 mod resolver_cache;
 mod resolver_impl;
 use std::{
-  borrow::Cow,
   fmt,
   sync::{Arc, LazyLock},
 };
@@ -14,9 +13,7 @@ use rspack_error::{Error, cyan, yellow};
 use rspack_fs::ReadableFileSystem;
 use rspack_loader_runner::{DescriptionData, ResourceData};
 use rspack_paths::{Utf8PathBuf, Utf8PathExt};
-use rspack_util::identifier::{
-  format_resolved_request, format_resource, unescape_request_component,
-};
+use rspack_util::identifier::format_resolved_resource;
 
 pub use self::{
   factory::{ResolveOptionsWithDependencyType, ResolverFactory},
@@ -64,7 +61,6 @@ pub enum ResolveResult {
 pub struct Resource {
   #[cacheable(with=AsPreset)]
   pub path: Utf8PathBuf,
-  /// The query in request syntax, including any escapes.
   pub query: String,
   pub fragment: String,
   pub description_data: Option<DescriptionData>,
@@ -86,31 +82,18 @@ impl Eq for Resource {}
 impl Resource {
   /// Get the full path with query and fragment attached.
   pub fn full_path(&self) -> String {
-    format_resolved_request(self.path.as_str(), &self.query, &self.fragment)
+    format_resolved_resource(self.path.as_str(), &self.query, &self.fragment)
   }
 }
 
 impl From<Resource> for ResourceData {
-  fn from(mut resource: Resource) -> Self {
-    // The resolver preserves escapes in queries. Rule matching uses the decoded query.
-    if let Cow::Owned(query) = unescape_request_component(&resource.query) {
-      resource.query = query;
-    }
-    let mut resource_data = if resource.query.contains('\0') {
-      // Like webpack, rules see the parsed form of the serialized resolve result.
-      Self::from(format_resource(
-        resource.path.as_str(),
-        &resource.query,
-        &resource.fragment,
-      ))
-    } else {
-      Self::new(
-        None,
-        resource.path,
-        Some(resource.query),
-        Some(resource.fragment),
-      )
-    };
+  fn from(resource: Resource) -> Self {
+    let mut resource_data = Self::new(
+      None,
+      resource.path,
+      Some(resource.query),
+      Some(resource.fragment),
+    );
     resource_data.set_description_optional(resource.description_data);
     resource_data
   }
@@ -172,7 +155,7 @@ pub async fn resolve_for_error_hints(
         resource.path.as_str().to_string()
       };
       let suggestion =
-        format_resolved_request(&suggested_path, &resource.query, &resource.fragment);
+        format_resolved_resource(&suggested_path, &resource.query, &resource.fragment);
       let resolution = match args.dependency_category {
         DependencyCategory::Esm => "Strict ESM resolution",
         _ => "`resolve.fullySpecified`",

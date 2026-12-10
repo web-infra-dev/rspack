@@ -14,7 +14,7 @@ use rspack_cacheable::cacheable_dyn;
 use rspack_error::Result;
 use rspack_hash::RspackHasher;
 use rspack_paths::{InternedPath, Utf8Path, Utf8PathBuf};
-use rspack_util::identifier::{split_resource, unescape_request_component};
+use rspack_util::identifier::{split_resource, strip_zero_width_space_for_fragment};
 
 use super::{Content, LoaderCacheMetadata, LoaderContext, LoaderFilter, LoaderMetadata};
 
@@ -358,8 +358,10 @@ pub fn parse_resource(resource: &str) -> ResourceParsedData {
   let (path, query, fragment) = split_resource(resource);
 
   ResourceParsedData {
-    path: unescape_request_component(path).into_owned().into(),
-    query: query.map(|q| unescape_request_component(q).into_owned()),
+    path: strip_zero_width_space_for_fragment(path)
+      .into_owned()
+      .into(),
+    query: query.map(|q| strip_zero_width_space_for_fragment(q).into_owned()),
     fragment: fragment.map(str::to_owned),
   }
 }
@@ -413,7 +415,7 @@ pub(crate) mod test {
   #[async_trait::async_trait]
   impl Loader<()> for PosixNonLenBlankUnicode {
     fn request(&self) -> Cow<'_, str> {
-      "/a/b/c.js?{\"c\": \"\u{200b}\0#foo\"}".into()
+      "/a/b/c.js?{\"c\": \"\u{200b}#foo\"}".into()
     }
   }
 
@@ -423,7 +425,7 @@ pub(crate) mod test {
   #[async_trait::async_trait]
   impl Loader<()> for WinNonLenBlankUnicode {
     fn request(&self) -> Cow<'_, str> {
-      "\\a\\b\\c.js?{\"c\": \"\u{200b}\0#foo\"}".into()
+      "\\a\\b\\c.js?{\"c\": \"\u{200b}#foo\"}".into()
     }
   }
 
@@ -432,7 +434,7 @@ pub(crate) mod test {
     let c1 = Arc::new(PosixNonLenBlankUnicode) as Arc<dyn Loader<()>>;
     let l: LoaderItem<()> = c1.into();
     assert_eq!(l.path, Utf8PathBuf::from("/a/b/c.js"));
-    assert_eq!(l.query, Some("?{\"c\": \"\u{200b}#foo\"}".into()));
+    assert_eq!(l.query, Some("?{\"c\": \"#foo\"}".into()));
     assert_eq!(l.fragment, None);
   }
 
@@ -441,7 +443,7 @@ pub(crate) mod test {
     let c1 = Arc::new(WinNonLenBlankUnicode) as Arc<dyn Loader<()>>;
     let l: LoaderItem<()> = c1.into();
     assert_eq!(l.path, Utf8PathBuf::from(r#"\a\b\c.js"#));
-    assert_eq!(l.query, Some("?{\"c\": \"\u{200b}#foo\"}".into()));
+    assert_eq!(l.query, Some("?{\"c\": \"#foo\"}".into()));
     assert_eq!(l.fragment, None);
   }
 }

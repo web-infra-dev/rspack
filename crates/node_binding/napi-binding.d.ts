@@ -2948,7 +2948,6 @@ export interface RawModuleRule {
  */
 export interface RawModuleRuleUse {
   loader: string
-  optionsQuery?: string
   options?: string
   ident?: string
   metadata?: RawLoaderMetadata

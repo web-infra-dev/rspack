@@ -7,5 +7,5 @@ it("should load regexp correctly", () => {
 
 it("should escape hashes in paths and queries and preserve the fragment", () => {
 	expect(resource.endsWith("\0#.my?x\0#y#fragment#tail")).toBe(true);
-	expect(loaderRequest).toContain("regexp-\0#-loader");
+	expect(loaderRequest).toContain("regexp-\u200b#-loader");
 });

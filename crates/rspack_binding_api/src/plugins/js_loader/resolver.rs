@@ -14,9 +14,7 @@ use rspack_error::Result;
 use rspack_hook::plugin_hook;
 use rspack_loader_runner::DescriptionData;
 use rspack_paths::{InternedPath, Utf8Path, Utf8PathExt};
-use rspack_util::identifier::{
-  escape_request_nuls, format_resolved_request, split_at_query_mark, unescape_request_component,
-};
+use rspack_util::identifier::split_at_query_mark;
 
 use super::{JsLoaderRspackPlugin, JsLoaderRspackPluginInner};
 
@@ -110,12 +108,13 @@ pub(crate) async fn resolve_loader(
 ) -> Result<Option<BoxLoader>> {
   let context = context.as_path();
   let loader_request = &l.loader;
+  let (loader_path, explicit_query) = split_at_query_mark(loader_request);
   #[cfg(feature = "test-loader")]
   if loader_request.starts_with("builtin:test") {
     return Ok(get_builtin_test_loader(loader_request));
   }
 
-  let (result, dependencies) = resolver.resolve_with_context(context, loader_request).await;
+  let (result, dependencies) = resolver.resolve_with_context(context, loader_path).await;
   data
     .file_dependencies
     .extend(dependencies.file_dependencies);
@@ -131,8 +130,8 @@ pub(crate) async fn resolve_loader(
       let Resource {
         path,
         query,
-        fragment,
         description_data,
+        ..
       } = resource;
       let build_dependencies = if l.cache() {
         vec![InternedPath::from(path.as_path())]
@@ -145,17 +144,7 @@ pub(crate) async fn resolve_loader(
         None
       };
 
-      let mut path = path.into_string();
-      // Like webpack's parseResourceWithoutFragment, include the fragment in the
-      // loader path or query according to its position in the resolved request.
-      let resolved_query = if query.is_empty() && fragment.is_empty() {
-        None
-      } else {
-        let request = format_resolved_request(&path, &query, &fragment);
-        let (resolved_path, resolved_query) = split_at_query_mark(&request);
-        path = unescape_request_component(resolved_path).into_owned();
-        resolved_query.map(Box::<str>::from)
-      };
+      let path = path.into_string();
       let r#type = if path.ends_with(".mjs") {
         Some(Cow::Borrowed("module"))
       } else if path.ends_with(".cjs") {
@@ -175,17 +164,16 @@ pub(crate) async fn resolve_loader(
         rspack_paths::strip_dos_device_path_prefix(&path).into_owned()
       };
 
-      // Explicit loader options take precedence over a query supplied by resolution.
-      let query = l
-        .options_query
-        .as_deref()
-        .map(Box::<str>::from)
-        .or(resolved_query)
-        .or_else(|| {
-          l.ident
-            .as_ref()
-            .map(|ident| concat_string!("??", escape_request_nuls(ident)).into_boxed_str())
-        });
+      // Favor an explicit loader query over an aliased query (webpack issue-3320).
+      let query = if let Some(query) = explicit_query {
+        Some(query.into())
+      } else if !query.is_empty() {
+        Some(query.into())
+      } else {
+        l.ident
+          .as_ref()
+          .map(|ident| concat_string!("??", ident.as_str()).into_boxed_str())
+      };
       Ok(Some(Arc::new(JsLoader {
         path,
         query,

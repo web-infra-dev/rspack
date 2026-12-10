@@ -15,7 +15,7 @@ import type {
 } from '..';
 import { getRawResolve } from '../config/adapter';
 import type { ResolveCallback } from '../config/adapterRuleUse';
-import { type ResolveRequest, stringifyResolvedRequest } from '../Resolver';
+import type { ResolveRequest } from '../Resolver';
 import { resolveLayerExternals } from '../util/resolveLayerExternals';
 import { createBuiltinPlugin, RspackBuiltinPlugin } from './base';
 
@@ -60,6 +60,17 @@ export class ExternalsPlugin extends RspackBuiltinPlugin {
     return Object.assign({}, resolveRequest);
   };
 
+  // Reference: webpack/enhanced-resolve#255
+  // Handle fragment escaping in resolve results:
+  // - `#` can be escaped as `\0#` to prevent fragment parsing
+  // - enhanced-resolve resolves `#` ambiguously as both path and fragment
+  // - Example: `./some#thing` could resolve to `.../some.js#thing` or `.../some#thing.js`
+  // - When `#` is part of the path, it gets escaped as `\0#` in the result
+  // - We replace `\0#` with zero-width space + `#` (\u200b#) for compatibility
+  #processRequest(req: ResolveRequest): string {
+    return `${req.path.replace(/#/g, '\u200b#')}${req.query.replace(/#/g, '\u200b#')}${req.fragment}`;
+  }
+
   #getRawExternalItem = (item: ExternalItem | undefined): RawExternalItem => {
     if (typeof item === 'string' || item instanceof RegExp) {
       return item;
@@ -67,6 +78,7 @@ export class ExternalsPlugin extends RspackBuiltinPlugin {
 
     if (typeof item === 'function') {
       const processResolveResult = this.#processResolveResult;
+      const processRequest = this.#processRequest;
 
       return async (ctx: RawExternalItemFnCtx) => {
         return new Promise((resolve, reject) => {
@@ -104,11 +116,7 @@ export class ExternalsPlugin extends RspackBuiltinPlugin {
                         callback(error);
                       } else {
                         const req = processResolveResult(text);
-                        callback(
-                          null,
-                          req ? stringifyResolvedRequest(req) : false,
-                          req,
-                        );
+                        callback(null, req ? processRequest(req) : false, req);
                       }
                     });
                   } else {
@@ -120,7 +128,7 @@ export class ExternalsPlugin extends RspackBuiltinPlugin {
                           } else {
                             const req = processResolveResult(text);
                             promiseResolve(
-                              req ? stringifyResolvedRequest(req) : undefined,
+                              req ? processRequest(req) : undefined,
                             );
                           }
                         });

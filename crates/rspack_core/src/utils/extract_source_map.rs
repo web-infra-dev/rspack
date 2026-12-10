@@ -14,7 +14,7 @@ use rspack_paths::{Utf8Path, Utf8PathBuf};
 use rspack_sources::SourceMap;
 use rspack_util::{
   base64,
-  identifier::{split_resource, unescape_request_component},
+  identifier::{split_resource, strip_zero_width_space_for_fragment},
   node_path::NodePath,
 };
 use rustc_hash::FxHashSet;
@@ -352,7 +352,7 @@ pub(crate) async fn extract_source_map_cow<'a>(
     .ok_or_else(|| "Invalid resource path".to_string())?;
 
   let (module_path, ..) = split_resource(resource_path);
-  let module_path = unescape_request_component(module_path);
+  let module_path = strip_zero_width_space_for_fragment(module_path);
   let (source_url, source_content) = fetch_from_url(
     &fs,
     base_context,

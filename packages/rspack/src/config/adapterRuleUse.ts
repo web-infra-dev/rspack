@@ -16,7 +16,10 @@ import type { ResolveRequest } from '../Resolver';
 import { deprecate, isNil } from '../util';
 import type { InputFileSystem } from '../util/fs';
 import type Hash from '../util/hash';
-import { splitLoaderRequest } from '../util/identifier';
+import {
+  parseResource,
+  parseResourceWithoutFragment,
+} from '../util/identifier';
 import type {
   Environment,
   Falsy,
@@ -654,7 +657,7 @@ function createRawModuleRuleUsesImpl(
       cacheVersion !== undefined ||
       codeFilter !== undefined ||
       Boolean(use.parallel);
-    const { loader, optionsQuery, ident } = resolveStringifyLoaders(
+    const { loader, ident } = resolveStringifyLoaders(
       use,
       `${path}[${index}]`,
       options.compiler,
@@ -672,7 +675,6 @@ function createRawModuleRuleUsesImpl(
       : undefined;
     return {
       loader,
-      optionsQuery,
       options: o,
       ident,
       metadata,
@@ -739,11 +741,12 @@ function resolveStringifyLoaders(
   hasLoaderMetadata: boolean,
   isFuncUse: boolean,
   isBuiltin: boolean,
-): { loader: string; optionsQuery?: string; ident?: string } {
-  const { path: loaderPath, query: requestQuery } = splitLoaderRequest(
-    use.loader,
-  );
-  let query = '';
+): { loader: string; ident?: string } {
+  // Keep hashes in the loader path when replacing the query with explicit options.
+  const obj =
+    !isBuiltin && !isNil(use.options) && use.loader.includes('#')
+      ? parseResourceWithoutFragment(use.loader)
+      : parseResource(use.loader);
   let ident = use.ident;
   let declaredOptionlessIdent: string | undefined;
   let definedIdent: string | undefined;
@@ -753,19 +756,19 @@ function resolveStringifyLoaders(
     // before compilation starts; functional Rule.use runs dynamically per module
     // where a fallback path ident would not reach Rust's static map and could
     // collide with object options sharing the same rule path.
-    if (!isFuncUse && !requestQuery && hasLoaderMetadata) {
+    if (!isFuncUse && !obj.query && hasLoaderMetadata) {
       ident = use.ident ?? path;
       declaredOptionlessIdent = ident;
       if (isBuiltin) {
-        query = `??${ident}`;
+        obj.query = `??${ident}`;
       }
     }
-  } else if (typeof use.options === 'string') query = `?${use.options}`;
-  else if (use.ident) query = `??${(ident = use.ident)}`;
+  } else if (typeof use.options === 'string') obj.query = `?${use.options}`;
+  else if (use.ident) obj.query = `??${(ident = use.ident)}`;
   else if (typeof use.options === 'object' && use.options.ident)
-    query = `??${(ident = use.options.ident)}`;
-  else if (typeof use.options === 'object') query = `??${(ident = path)}`;
-  else query = `?${JSON.stringify(use.options)}`;
+    obj.query = `??${(ident = use.options.ident)}`;
+  else if (typeof use.options === 'object') obj.query = `??${(ident = path)}`;
+  else obj.query = `?${JSON.stringify(use.options)}`;
 
   const parallelism = use.parallel;
 
@@ -791,16 +794,8 @@ function resolveStringifyLoaders(
     definedIdent = declaredOptionlessIdent;
   }
 
-  if (isBuiltin) {
-    return {
-      loader: loaderPath + (query || requestQuery),
-      ident: definedIdent,
-    };
-  }
   return {
-    loader: use.loader,
-    // Encode literal NULs for the loader descriptor consumed by the JS runner.
-    optionsQuery: query ? query.replaceAll('\0', '\0\0') : undefined,
+    loader: obj.path + obj.query + ('fragment' in obj ? obj.fragment : ''),
     ident: definedIdent,
   };
 }

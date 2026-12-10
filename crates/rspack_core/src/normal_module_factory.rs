@@ -6,21 +6,19 @@ use std::{
 use memchr::{memchr, memmem, memrchr};
 use rspack_error::{Result, error};
 use rspack_hook::define_hook;
-use rspack_loader_runner::{
-  BUILTIN_LOADER_PREFIX, Loader, LoaderMetadata, LoaderMetadataList, Scheme, get_scheme,
-};
+use rspack_loader_runner::{Loader, LoaderMetadata, LoaderMetadataList, Scheme, get_scheme};
 use rspack_paths::Utf8PathExt;
-use rspack_util::identifier::{split_at_query_mark, split_resource, unescape_request_component};
+use rspack_util::identifier::{split_resource, strip_zero_width_space_for_fragment};
 use smallvec::SmallVec;
 
 use crate::{
   BoxLoader, BoxModule, CompilerOptions, Context, Dependency, DependencyCategory, DependencyType,
   FactoryMeta, FuncUseCtx, GeneratorOptions, MatchContext, ModuleExt, ModuleFactory,
   ModuleFactoryCreateData, ModuleFactoryResult, ModuleIdentifier, ModuleOptions,
-  ModuleRuleEffectIndices, ModuleRuleEnforce, ModuleRuleUse, ModuleRuleUseLoader,
-  ModuleRuleUseLoaderInner, ModuleType, NormalModule, ParserAndGenerator, ParserOptions, RawModule,
-  ResolveArgs, ResolveOptionsWithDependencyType, ResolveResult, Resolver, ResolverFactory,
-  ResourceData, RunnerContext, RuntimeGlobals, SharedPluginDriver, diagnostics::EmptyDependency,
+  ModuleRuleEffectIndices, ModuleRuleEnforce, ModuleRuleUse, ModuleRuleUseLoader, ModuleType,
+  NormalModule, ParserAndGenerator, ParserOptions, RawModule, ResolveArgs,
+  ResolveOptionsWithDependencyType, ResolveResult, Resolver, ResolverFactory, ResourceData,
+  RunnerContext, RuntimeGlobals, SharedPluginDriver, diagnostics::EmptyDependency,
   module_rules_matcher, resolve,
 };
 
@@ -747,7 +745,7 @@ fn extract_loader_reference_ident(loader_request: &str) -> Option<Cow<'_, str>> 
   if ident.is_empty() {
     return None;
   }
-  let ident = unescape_request_component(ident);
+  let ident = strip_zero_width_space_for_fragment(ident);
   (!ident.is_empty()).then_some(ident)
 }
 
@@ -757,35 +755,28 @@ fn resolve_inline_loader<'a>(
 ) -> Cow<'a, ModuleRuleUseLoader> {
   let reference = extract_loader_reference_ident(loader_request)
     .and_then(|ident| module_options.get_loader_reference(ident.as_ref()));
-  // In inline requests, the query supplies loader options before resolution.
-  let (loader, options_query) = if loader_request.starts_with(BUILTIN_LOADER_PREFIX) {
-    (loader_request, None)
-  } else {
-    split_at_query_mark(loader_request)
-  };
-  let (options, metadata) = match reference {
-    Some(reference)
-      if reference.loader == loader && reference.options_query.as_deref() == options_query =>
-    {
+  if let Some(reference) = reference {
+    if reference.loader == loader_request {
       return reference;
     }
-    Some(reference) => (reference.options.clone(), reference.metadata.clone()),
-    None => (None, None),
-  };
-  Cow::Owned(ModuleRuleUseLoader::from(ModuleRuleUseLoaderInner {
-    loader: loader.to_owned(),
-    options_query: options_query.map(str::to_owned),
-    options,
-    ident: None,
-    metadata,
-  }))
+    return Cow::Owned(ModuleRuleUseLoader::new(
+      loader_request.to_owned(),
+      reference.options.clone(),
+      reference.metadata.clone(),
+    ));
+  }
+  Cow::Owned(ModuleRuleUseLoader::new(
+    loader_request.to_owned(),
+    None,
+    None,
+  ))
 }
 
 fn resolve_loader_reference<'a>(
   loader: &'a ModuleRuleUseLoader,
   module_options: &'a ModuleOptions,
 ) -> Cow<'a, ModuleRuleUseLoader> {
-  if loader.ident.is_some() || loader.options_query.is_some() {
+  if loader.ident.is_some() {
     return Cow::Borrowed(loader);
   }
   let Some(ident) = extract_loader_reference_ident(&loader.loader) else {
