@@ -9,9 +9,10 @@ use rspack_paths::{InternedPath, InternedPathIndexSet, InternedPathSet};
 use crate::{
   COMPILER_REFERENCES,
   file_system_dependency_strings::{
-    FileSystemDependencyArrayCache, intern_js_values, refreshed_array, upgrade_compiler,
+    FileSystemDependencyArrayCache, intern_js_values, refreshed_array,
   },
   js_helpers::IndexedArrayUpdate,
+  upgrade_compiler,
 };
 
 /// Native operations on the owning compiler's current dependency collection.
@@ -30,28 +31,26 @@ fn with_current_compilation<R>(
   compiler_id: CompilerId,
   f: impl FnOnce(&Compilation) -> napi::Result<R>,
 ) -> napi::Result<R> {
-  COMPILER_REFERENCES
-    .with(|references| {
-      references.with_ref(&compiler_id, |compiler| f(&compiler.compiler.compilation))
-    })
-    .ok_or_else(|| napi::Error::from_reason(format!(
-      "Unable to access dependencies for compiler with id = {compiler_id:?}. The Compiler has been garbage collected by JavaScript."
-    )))?
+  COMPILER_REFERENCES.with(|references| {
+    references.with_ref_or_err(
+      &compiler_id,
+      format_args!("Unable to access dependencies for compiler with id = {compiler_id:?}"),
+      |compiler| f(&compiler.compiler.compilation),
+    )
+  })
 }
 
 fn with_current_compilation_mut<R>(
   compiler_id: CompilerId,
   f: impl FnOnce(&mut Compilation) -> napi::Result<R>,
 ) -> napi::Result<R> {
-  COMPILER_REFERENCES
-    .with(|references| {
-      references.with_mut(&compiler_id, |compiler| {
-        f(&mut compiler.compiler.compilation)
-      })
-    })
-    .ok_or_else(|| napi::Error::from_reason(format!(
-      "Unable to access dependencies for compiler with id = {compiler_id:?}. The Compiler has been garbage collected by JavaScript."
-    )))?
+  COMPILER_REFERENCES.with(|references| {
+    references.with_mut_or_err(
+      &compiler_id,
+      format_args!("Unable to access dependencies for compiler with id = {compiler_id:?}"),
+      |compiler| f(&mut compiler.compiler.compilation),
+    )
+  })
 }
 
 impl FileSystemDependencies {

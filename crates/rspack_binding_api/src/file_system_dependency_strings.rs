@@ -8,24 +8,10 @@ use rspack_napi::WeakRef;
 use rspack_paths::{InternedPath, InternedPathIndexSet};
 
 use crate::{
-  COMPILER_REFERENCES, JsCompiler,
+  JsCompiler,
   js_helpers::{IndexedArrayUpdate, js_owned_ref},
-  symbols,
+  symbols, upgrade_compiler,
 };
-
-pub(crate) fn upgrade_compiler(
-  env: &Env,
-  compiler_id: CompilerId,
-) -> napi::Result<Reference<JsCompiler>> {
-  let owner = COMPILER_REFERENCES
-    .with(|references| references.upgrade(env, &compiler_id))?
-    .ok_or_else(|| napi::Error::from_reason(format!(
-      "Unable to access dependencies for compiler with id = {compiler_id:?}. The Compiler has been garbage collected by JavaScript."
-    )))?;
-  // Pin for the active binding call: N-API allocations may otherwise collect the owner
-  // while a dependency wrapper, which stores only its id, is still reachable.
-  Ok(owner)
-}
 
 pub(crate) fn referenced_array<'env>(
   env: &'env Env,

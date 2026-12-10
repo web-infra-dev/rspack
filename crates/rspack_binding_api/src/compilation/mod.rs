@@ -745,20 +745,17 @@ impl JsCompilation {
     runtime_module: Unknown<'a>,
   ) -> napi::Result<()> {
     let compilation = self.as_mut()?;
-    let runtime_module = COMPILER_REFERENCES
-      .with(|references| {
-        references.with_mut(&compilation.compiler_id(), |js_compiler| {
+    let runtime_module = COMPILER_REFERENCES.with(|references| {
+      references.with_mut_or_err(
+        &compilation.compiler_id(),
+        "Unable to addRuntimeModule now",
+        |js_compiler| {
           js_compiler.compiler_scoped_tsfn_manager.scope(|| unsafe {
             JsAddingRuntimeModule::from_napi_value(env.raw(), runtime_module.raw())
           })
-        })
-      })
-      .ok_or_else(|| {
-        napi::Error::new(
-          napi::Status::GenericFailure,
-          "Unable to addRuntimeModule now. The Compiler has been garbage collected by JavaScript.",
-        )
-      })??;
+        },
+      )
+    })?;
 
     compilation
       .add_runtime_module(
@@ -794,51 +791,47 @@ impl JsCompilation {
       .map_err(|err| napi::Error::new(err.status.into(), err.reason))?;
 
     within_compiler_context_sync(compilation.compiler_context.clone(), || {
-      let Some(mut compiler_reference) =
-        COMPILER_REFERENCES.with(|references| references.get(&compilation.compiler_id()))
-      else {
-        return Err(napi::Error::new(
-          napi::Status::GenericFailure.into(),
-          "Unable to addEntry now. The Compiler has been garbage collected by JavaScript.",
-        ));
-      };
-      let Some(js_compiler) = compiler_reference.get_mut() else {
-        return Err(napi::Error::new(
-          napi::Status::GenericFailure.into(),
-          "Unable to addEntry now. The Compiler has been garbage collected by JavaScript.",
-        ));
-      };
-      let entry_dependencies_map = &mut js_compiler.entry_dependencies_map;
+      let args = COMPILER_REFERENCES
+        .with(|references| {
+          references.with_mut_or_err(
+            &compilation.compiler_id(),
+            "Unable to addEntry now",
+            |js_compiler| {
+              let entry_dependencies_map = &mut js_compiler.entry_dependencies_map;
 
-      let args = js_args
-        .into_iter()
-        .map(|(js_context, js_dependency, js_options)| {
-          let layer = match &js_options {
-            Some(options) => options.layer.clone(),
-            None => None,
-          };
-          let options = match js_options {
-            Some(js_opts) => js_opts.into(),
-            None => EntryOptions::default(),
-          };
-          let cache_key = (
-            js_context.clone(),
-            js_dependency.request.clone(),
-            options.name.clone(),
-            layer.clone(),
-          );
-          let dependency = if let Some(dependency) = entry_dependencies_map.get(&cache_key) {
-            js_dependency.dependency_id = Some(*dependency.id());
-            dependency.clone()
-          } else {
-            let dependency =
-              js_dependency.resolve(js_context.into(), layer, options.name.is_none())?;
-            entry_dependencies_map.insert(cache_key, dependency.clone());
-            dependency
-          };
-          Ok((dependency, options))
+              js_args
+                .into_iter()
+                .map(|(js_context, js_dependency, js_options)| {
+                  let layer = match &js_options {
+                    Some(options) => options.layer.clone(),
+                    None => None,
+                  };
+                  let options = match js_options {
+                    Some(js_opts) => js_opts.into(),
+                    None => EntryOptions::default(),
+                  };
+                  let cache_key = (
+                    js_context.clone(),
+                    js_dependency.request.clone(),
+                    options.name.clone(),
+                    layer.clone(),
+                  );
+                  let dependency = if let Some(dependency) = entry_dependencies_map.get(&cache_key)
+                  {
+                    js_dependency.dependency_id = Some(*dependency.id());
+                    dependency.clone()
+                  } else {
+                    let dependency =
+                      js_dependency.resolve(js_context.into(), layer, options.name.is_none())?;
+                    entry_dependencies_map.insert(cache_key, dependency.clone());
+                    dependency
+                  };
+                  Ok((dependency, options))
+                })
+                .collect::<napi::Result<Vec<(DependencyRef, EntryOptions)>>>()
+            },
+          )
         })
-        .collect::<napi::Result<Vec<(DependencyRef, EntryOptions)>>>()
         .map_err(|err| napi::Error::new(err.status.into(), err.reason))?;
 
       callbackify(
@@ -896,56 +889,56 @@ impl JsCompilation {
       .as_mut()
       .map_err(|err| napi::Error::new(err.status.into(), err.reason))?;
 
-    let Some(mut compiler_reference) =
-      COMPILER_REFERENCES.with(|references| references.get(&compilation.compiler_id()))
-    else {
-      return Err(napi::Error::new(
-        napi::Status::GenericFailure.into(),
-        "Unable to addInclude now. The Compiler has been garbage collected by JavaScript.",
-      ));
-    };
-    let Some(js_compiler) = compiler_reference.get_mut() else {
-      return Err(napi::Error::new(
-        napi::Status::GenericFailure.into(),
-        "Unable to addInclude now. The Compiler has been garbage collected by JavaScript.",
-      ));
-    };
-    within_compiler_context_sync(js_compiler.compiler_context.clone(), || {
-      let include_dependencies_map = &mut js_compiler.include_dependencies_map;
+    let (compiler_context, args) = COMPILER_REFERENCES
+      .with(|references| {
+        references.with_mut_or_err(
+          &compilation.compiler_id(),
+          "Unable to addInclude now",
+          |js_compiler| {
+            let compiler_context = js_compiler.compiler_context.clone();
+            let args = within_compiler_context_sync(compiler_context.clone(), || {
+              let include_dependencies_map = &mut js_compiler.include_dependencies_map;
 
-      let args = js_args
-        .into_iter()
-        .map(|(js_context, js_dependency, js_options)| {
-          let layer = match &js_options {
-            Some(options) => options.layer.clone(),
-            None => None,
-          };
-          let options = match js_options {
-            Some(js_opts) => js_opts.into(),
-            None => EntryOptions::default(),
-          };
-          let cache_key = (
-            js_context.clone(),
-            js_dependency.request.clone(),
-            options.name.clone(),
-            layer.clone(),
-          );
-          let dependency = if let Some(dependency) = include_dependencies_map.get(&cache_key) {
-            js_dependency.dependency_id = Some(*dependency.id());
-            dependency.clone()
-          } else {
-            let dependency = js_dependency.resolve(js_context.into(), layer, true)?;
-            include_dependencies_map.insert(cache_key, dependency.clone());
-            dependency
-          };
-          Ok((dependency, options))
-        })
-        .collect::<napi::Result<Vec<(DependencyRef, EntryOptions)>>>()
-        .map_err(|err| napi::Error::new(err.status.into(), err.reason))?;
+              js_args
+                .into_iter()
+                .map(|(js_context, js_dependency, js_options)| {
+                  let layer = match &js_options {
+                    Some(options) => options.layer.clone(),
+                    None => None,
+                  };
+                  let options = match js_options {
+                    Some(js_opts) => js_opts.into(),
+                    None => EntryOptions::default(),
+                  };
+                  let cache_key = (
+                    js_context.clone(),
+                    js_dependency.request.clone(),
+                    options.name.clone(),
+                    layer.clone(),
+                  );
+                  let dependency =
+                    if let Some(dependency) = include_dependencies_map.get(&cache_key) {
+                      js_dependency.dependency_id = Some(*dependency.id());
+                      dependency.clone()
+                    } else {
+                      let dependency = js_dependency.resolve(js_context.into(), layer, true)?;
+                      include_dependencies_map.insert(cache_key, dependency.clone());
+                      dependency
+                    };
+                  Ok((dependency, options))
+                })
+                .collect::<napi::Result<Vec<(DependencyRef, EntryOptions)>>>()
+            })?;
+            Ok((compiler_context, args))
+          },
+        )
+      })
+      .map_err(|err| napi::Error::new(err.status.into(), err.reason))?;
 
+    within_compiler_context_sync(compiler_context.clone(), || {
       callbackify(
         f,
-        within_compiler_context(js_compiler.compiler_context.clone(), async move {
+        within_compiler_context(compiler_context, async move {
           let dependency_ids = args
             .iter()
             .map(|(dependency, _)| *dependency.id())
@@ -1048,7 +1041,7 @@ thread_local! {
   // Rust no longer maintains the handle mapping, which can cause issues.
   // The solution is to avoid passing Compilation from Rust in the hooks within Compilation and handle it on the JS side instead.
   static COMPILATION_INSTANCE_REFS: crate::weak_ref_registry::WeakRefRegistry<CompilationId, JsCompilation> =
-    crate::weak_ref_registry::WeakRefRegistry::default();
+    crate::weak_ref_registry::WeakRefRegistry::new("Compilation");
 }
 
 // The difference between JsCompilationWrapper and JsCompilation is:

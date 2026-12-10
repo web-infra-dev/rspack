@@ -56,13 +56,9 @@ impl JsLoaderRunnerGetter {
     let getter: Function<External<CompilerId>, Unknown<'static>> = env
       .create_function_from_closure("get_loader_runner", |ctx| {
         let compiler_id = ctx.get::<&External<CompilerId>>(0)?;
-        let compiler_object = COMPILER_REFERENCES
-          .with(|references| references.get_object(ctx.env, &**compiler_id))?
-          .ok_or_else(|| {
-            napi::Error::from_reason(
-              "Failed to get loader runner: the Compiler has been garbage collected by JavaScript.",
-            )
-          })?;
+        let compiler_object = COMPILER_REFERENCES.with(|references| {
+          references.get_object_or_err(ctx.env, &**compiler_id, "Failed to get loader runner")
+        })?;
         compiler_object.get_named_property("_runLoader")
       })?;
     let ts_fn = getter

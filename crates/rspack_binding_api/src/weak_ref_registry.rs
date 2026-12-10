@@ -1,4 +1,4 @@
-use std::{cell::RefCell, hash::Hash};
+use std::{cell::RefCell, fmt::Display, hash::Hash};
 
 use napi::{
   Env,
@@ -13,14 +13,23 @@ use rustc_hash::FxHashMap;
 /// invoking N-API functions or user closures, preventing re-entrant borrow panics if GC or
 /// finalizers run during the call.
 pub(crate) struct WeakRefRegistry<K, T: 'static> {
+  target: &'static str,
   refs: RefCell<FxHashMap<K, WeakReference<T>>>,
 }
 
-impl<K, T: 'static> Default for WeakRefRegistry<K, T> {
-  fn default() -> Self {
+impl<K, T: 'static> WeakRefRegistry<K, T> {
+  pub(crate) fn new(target: &'static str) -> Self {
     Self {
+      target,
       refs: RefCell::new(FxHashMap::default()),
     }
+  }
+
+  pub(crate) fn gc_error(&self, context: impl Display) -> napi::Error {
+    napi::Error::from_reason(format!(
+      "{context}. The {} has been garbage collected by JavaScript.",
+      self.target
+    ))
   }
 }
 
@@ -51,9 +60,31 @@ impl<K: Eq + Hash, T: 'static> WeakRefRegistry<K, T> {
     weak.get().map(f)
   }
 
+  pub(crate) fn with_ref_or_err<R>(
+    &self,
+    key: &K,
+    context: impl Display,
+    f: impl FnOnce(&T) -> napi::Result<R>,
+  ) -> napi::Result<R> {
+    self
+      .with_ref(key, f)
+      .ok_or_else(|| self.gc_error(context))?
+  }
+
   pub(crate) fn with_mut<R>(&self, key: &K, f: impl FnOnce(&mut T) -> R) -> Option<R> {
     let mut weak = self.get(key)?;
     weak.get_mut().map(f)
+  }
+
+  pub(crate) fn with_mut_or_err<R>(
+    &self,
+    key: &K,
+    context: impl Display,
+    f: impl FnOnce(&mut T) -> napi::Result<R>,
+  ) -> napi::Result<R> {
+    self
+      .with_mut(key, f)
+      .ok_or_else(|| self.gc_error(context))?
   }
 
   pub(crate) fn upgrade(&self, env: &Env, key: &K) -> napi::Result<Option<Reference<T>>> {
@@ -61,6 +92,17 @@ impl<K: Eq + Hash, T: 'static> WeakRefRegistry<K, T> {
       return Ok(None);
     };
     weak.upgrade(*env)
+  }
+
+  pub(crate) fn upgrade_or_err(
+    &self,
+    env: &Env,
+    key: &K,
+    context: impl Display,
+  ) -> napi::Result<Reference<T>> {
+    self
+      .upgrade(env, key)?
+      .ok_or_else(|| self.gc_error(context))
   }
 
   pub(crate) fn get_object<'env>(
@@ -76,6 +118,17 @@ impl<K: Eq + Hash, T: 'static> WeakRefRegistry<K, T> {
     };
     let raw = unsafe { ToNapiValue::to_napi_value(env.raw(), weak)? };
     Ok(Some(Object::from_raw(env.raw(), raw)))
+  }
+
+  pub(crate) fn get_object_or_err<'env>(
+    &self,
+    env: &'env Env,
+    key: &K,
+    context: impl Display,
+  ) -> napi::Result<Object<'env>> {
+    self
+      .get_object(env, key)?
+      .ok_or_else(|| self.gc_error(context))
   }
 
   /// Return the existing JS object for `key` if it is still alive; otherwise construct a new

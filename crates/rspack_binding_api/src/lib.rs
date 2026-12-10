@@ -164,21 +164,22 @@ use crate::{
 pub const EXPECTED_RSPACK_CORE_VERSION: &str = rspack_workspace::rspack_pkg_version!();
 
 thread_local! {
-  static COMPILER_REFERENCES: WeakRefRegistry<CompilerId, JsCompiler> = WeakRefRegistry::default();
+  static COMPILER_REFERENCES: WeakRefRegistry<CompilerId, JsCompiler> = WeakRefRegistry::new("Compiler");
 }
 
 pub(crate) fn upgrade_compiler(
   env: &Env,
   compiler_id: CompilerId,
 ) -> napi::Result<Reference<JsCompiler>> {
-  let owner = COMPILER_REFERENCES
-    .with(|references| references.upgrade(env, &compiler_id))?
-    .ok_or_else(|| napi::Error::from_reason(format!(
-      "Unable to access compiler with id = {compiler_id:?}. The Compiler has been garbage collected by JavaScript."
-    )))?;
   // Pin for the active binding call: N-API allocations may otherwise collect the owner
   // while a native-backed wrapper, which stores only its id, is still reachable.
-  Ok(owner)
+  COMPILER_REFERENCES.with(|references| {
+    references.upgrade_or_err(
+      env,
+      &compiler_id,
+      format_args!("Unable to access compiler with id = {compiler_id:?}"),
+    )
+  })
 }
 
 pub(crate) fn with_compilation<R>(
