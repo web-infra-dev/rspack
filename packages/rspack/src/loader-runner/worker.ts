@@ -1,10 +1,6 @@
 import fs from 'node:fs';
 import { promisify } from 'node:util';
-import {
-  MessageChannel,
-  type MessagePort,
-  receiveMessageOnPort,
-} from 'node:worker_threads';
+import type { MessagePort } from 'node:worker_threads';
 
 import { JsLoaderState } from '@rspack/binding';
 import type { Logger } from '../logging/Logger';
@@ -16,6 +12,7 @@ import * as swc from '../swc';
 import { cleverMerge } from '../util/cleverMerge';
 import { createHash } from '../util/createHash';
 import { absolutify, contextify } from '../util/identifier';
+import { RpcClient, serializeError } from './channel';
 import {
   createCodeFilterTextCache,
   invalidateCodeFilterTextCache,
@@ -23,18 +20,8 @@ import {
 } from './codeFilter';
 import loadLoader from './loadLoader';
 import {
-  deserializeError,
   RequestType,
-  serializeError,
-  type WorkerClientMessage,
-  type WorkerDrainMessage,
-  type WorkerError,
-  type WorkerNotificationMessage,
   type WorkerNotificationRequestType,
-  type WorkerRequestMessage,
-  type WorkerRequestSyncMessage,
-  type WorkerResponseErrorMessage,
-  type WorkerResponseMessage,
   type WorkerRpcNotification,
   type WorkerRpcRequest,
   type WorkerRunResult,
@@ -59,13 +46,11 @@ const loadLoaderAsync: (
   loaderContext: any,
 ) => Promise<void> = promisify(loadLoader);
 
-interface WorkerRpcClient {
-  notify(payload: WorkerRpcNotification): void;
-  request<T = any>(payload: WorkerRpcRequest): Promise<T>;
-  requestSync<T = any>(payload: WorkerRpcRequest): T;
-  drain(): Promise<void>;
-  close(): void;
-}
+type WorkerRpcClient = RpcClient<
+  WorkerRpcRequest,
+  WorkerRpcRequest,
+  WorkerRpcNotification
+>;
 
 async function loaderImpl(
   { args, loaderContext, loaderState }: WorkerOptions,
@@ -563,174 +548,11 @@ async function loaderImpl(
   return args;
 }
 
-function createWorkerRpc(workerPort: MessagePort): WorkerRpcClient {
-  let nextId = 1;
-  let workerSyncPort: MessagePort | undefined;
-  let closed = false;
-  const pending = new Map<
-    number,
-    (err: WorkerError | null, data: any) => void
-  >();
-
-  workerPort.on('message', (message: WorkerClientMessage) => {
-    if (message.type === 'response') {
-      const callback = pending.get(message.id);
-      if (callback) {
-        pending.delete(message.id);
-        callback(null, message.data);
-      } else {
-        throw new Error(`No callback found for response with id ${message.id}`);
-      }
-    } else if (message.type === 'response-error') {
-      const callback = pending.get(message.id);
-      if (callback) {
-        pending.delete(message.id);
-        callback(deserializeError(message.error), undefined);
-      } else {
-        throw new Error(`No callback found for response with id ${message.id}`);
-      }
-    } else if (message.type === 'notification-error') {
-      // These methods return void. Surface failures as asynchronous rejections.
-      void Promise.reject(deserializeError(message.error));
-    }
-  });
-
-  const close = () => {
-    if (closed) return;
-    closed = true;
-    const closedError = new Error('Loader worker RPC channel closed');
-    for (const callback of pending.values()) {
-      callback(closedError as WorkerError, undefined);
-    }
-    pending.clear();
-    workerSyncPort?.close();
-    workerSyncPort = undefined;
-    workerPort.close();
-  };
-
-  workerPort.once('close', close);
-
-  return {
-    notify(payload) {
-      if (closed) return;
-      workerPort.postMessage({
-        type: 'notification',
-        payload,
-      } satisfies WorkerNotificationMessage);
-    },
-    request<T = any>(payload: WorkerRpcRequest): Promise<T> {
-      if (closed) {
-        return Promise.reject(new Error('Loader worker RPC channel closed'));
-      }
-      const id = nextId++;
-      return new Promise<T>((resolve, reject) => {
-        pending.set(id, (err, data) => {
-          if (err) {
-            reject(err);
-            return;
-          }
-          resolve(data);
-        });
-        try {
-          workerPort.postMessage({
-            type: 'request',
-            id,
-            payload,
-          } satisfies WorkerRequestMessage);
-        } catch (error) {
-          pending.delete(id);
-          reject(error);
-        }
-      });
-    },
-    drain(): Promise<void> {
-      if (closed) {
-        return Promise.resolve();
-      }
-      const id = nextId++;
-      return new Promise<void>((resolve, reject) => {
-        pending.set(id, (err) => {
-          if (err) {
-            reject(err);
-            return;
-          }
-          resolve();
-        });
-        try {
-          workerPort.postMessage({
-            type: 'drain',
-            id,
-          } satisfies WorkerDrainMessage);
-        } catch (error) {
-          pending.delete(id);
-          reject(error);
-        }
-      });
-    },
-    requestSync<T = any>(payload: WorkerRpcRequest): T {
-      const id = nextId++;
-
-      // Create `sharedArrayBuffer` for each request.
-      // This is used to synchronize between the main thread and worker thread.
-      const sharedBuffer = new SharedArrayBuffer(8);
-      const sharedBufferView = new Int32Array(sharedBuffer);
-
-      const request: WorkerRequestSyncMessage = {
-        type: 'request-sync',
-        id,
-        payload,
-        sharedBuffer,
-      };
-      if (workerSyncPort) {
-        workerPort.postMessage(request);
-      } else {
-        const { port1, port2 } = new MessageChannel();
-        request.responsePort = port2;
-        try {
-          workerPort.postMessage(request, [port2]);
-        } catch (error) {
-          port1.close();
-          port2.close();
-          throw error;
-        }
-        workerSyncPort = port1;
-      }
-
-      // Atomics.wait returns immediately with the value 'not-equal'
-      // Otherwise, the thread is blocked until another thread calls Atomics.notify
-      // with the same memory location or the timeout is reached.
-      //
-      // See: https://v8.dev/features/atomics
-      const status = Atomics.wait(sharedBufferView, 0, 0);
-      if (status !== 'ok' && status !== 'not-equal')
-        throw new Error(`Internal error: Atomics.wait() failed: ${status}`);
-
-      const {
-        message,
-      }: { message: WorkerResponseMessage | WorkerResponseErrorMessage } =
-        receiveMessageOnPort(workerSyncPort)!;
-
-      if (id !== message.id) {
-        throw new Error(
-          `Unexpected response id: ${message.id}, expected: ${id}`,
-        );
-      }
-
-      if (message.type === 'response') {
-        return message.data;
-      }
-
-      throw deserializeError(message.error);
-    },
-    close,
-  };
-}
-
 async function worker(workerOptions: WorkerOptions): Promise<WorkerRunResult> {
   const workerData = workerOptions.workerData!;
   delete workerOptions.workerData;
 
-  const client = createWorkerRpc(workerData.workerPort);
+  const client: WorkerRpcClient = new RpcClient(workerData.workerPort);
   try {
     const data = await loaderImpl(workerOptions, client);
     await client.drain();
