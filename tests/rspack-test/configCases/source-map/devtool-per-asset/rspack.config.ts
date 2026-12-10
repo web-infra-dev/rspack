@@ -22,6 +22,15 @@ const cases: {
     ],
     js: false,
     css: true,
+    embedded: false,
+  },
+  {
+    devtool: [
+      { type: 'javascript', use: 'source-map' },
+      { type: 'css', use: 'inline-source-map' },
+    ],
+    js: true,
+    css: 'inline',
     embedded: true,
   },
   {
@@ -40,13 +49,13 @@ const cases: {
     ],
     js: 'eval',
     css: true,
-    embedded: true,
+    embedded: false,
   },
   {
     devtool: [{ type: 'all', use: 'source-map' }],
     js: true,
     css: true,
-    embedded: true,
+    embedded: false,
   },
   {
     devtool: [
@@ -55,7 +64,7 @@ const cases: {
     ],
     js: false,
     css: true,
-    embedded: true,
+    embedded: false,
   },
   {
     devtool: [
@@ -74,7 +83,7 @@ const cases: {
     ],
     js: true,
     css: true,
-    embedded: true,
+    embedded: false,
   },
   {
     devtool: [
@@ -84,7 +93,7 @@ const cases: {
     ],
     js: 'eval',
     css: true,
-    embedded: true,
+    embedded: false,
   },
   {
     devtool: [{ type: 'all', use: 'eval-source-map' }],
@@ -106,7 +115,16 @@ const cases: {
     ],
     js: 'cheap',
     css: true,
-    embedded: true,
+    embedded: false,
+  },
+  {
+    devtool: [
+      { type: 'javascript', use: 'inline-source-map' },
+      { type: 'css', use: 'source-map' },
+    ],
+    js: 'inline',
+    css: true,
+    embedded: false,
   },
   {
     devtool: [{ type: 'javascript', use: 'inline-source-map' }],
@@ -121,14 +139,14 @@ const cases: {
     ],
     js: false,
     css: true,
-    embedded: true,
+    embedded: false,
   },
   {
     devtool: [{ type: 'all', use: 'source-map' }],
     futureDefaults: true,
     js: true,
     css: true,
-    embedded: true,
+    embedded: false,
   },
   {
     devtool: [
@@ -148,7 +166,7 @@ const cases: {
     css: 'hidden',
     embedded: false,
   },
-  { devtool: 'source-map', js: true, css: true, embedded: true },
+  { devtool: 'source-map', js: true, css: true, embedded: false },
   { devtool: [], js: false, css: false, embedded: false },
 ];
 
@@ -181,7 +199,7 @@ export default defineConfig(
               loader: './check-source-map-loader.js',
               options: {
                 sourceMap: useSourceMap,
-                simpleSourceMap: js === 'cheap' || css === 'inline',
+                simpleSourceMap: js === 'cheap' || embedded === 'nosources',
               },
             },
             {
@@ -237,7 +255,9 @@ export default defineConfig(
                   Buffer.from(embeddedCssMap[1], 'base64').toString('utf8'),
                 );
                 expect(map.sources[0]).toMatch(/style\.css\b/);
-                expect(map.mappings.includes(',')).toBe(css !== 'inline');
+                expect(map.mappings.includes(',')).toBe(
+                  embedded !== 'nosources',
+                );
                 if (embedded === 'nosources') {
                   expect(map.sourcesContent).toBeUndefined();
                 } else {
@@ -259,8 +279,12 @@ export default defineConfig(
                   Buffer.from(encodedMap, 'base64').toString('utf8'),
                 );
                 expect(map.sources[0]).toMatch(/style\.css$/);
-                expect(map.sourcesContent).toBeUndefined();
-                expect(map.mappings).not.toContain(',');
+                expect(map.sourcesContent === undefined).toBe(
+                  embedded === 'nosources',
+                );
+                expect(map.mappings.includes(',')).toBe(
+                  embedded !== 'nosources',
+                );
                 const jsMap = compilation.getAsset(`${jsFile}.map`)!;
                 const jsMapJson = JSON.parse(jsMap.source.source().toString());
                 expect(jsMapJson.sourcesContent).toBeDefined();

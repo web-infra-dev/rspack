@@ -24,7 +24,7 @@ it(`should respect devtool=${devtool} in embedded CSS`, () => {
     bundle.matchAll(/\/\*# sourceMappingURL=data:application\/json(?:;charset=[^;,]+)?;base64,([A-Za-z0-9+/=]+)/g),
     ([, data]) => JSON.parse(__NodeBuffer.from(data, "base64").toString("utf-8"))
   );
-  if (!devtool || devtool.includes("hidden")) {
+  if (!devtool || !devtool.startsWith("inline-")) {
     expect(maps).toHaveLength(0);
     return;
   }

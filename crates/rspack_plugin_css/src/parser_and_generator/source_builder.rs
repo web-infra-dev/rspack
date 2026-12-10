@@ -100,7 +100,7 @@ impl CssSourceBuilder {
       .replace(&source.source().into_string_lossy(), "")
       .into_owned();
 
-    if let Some(devtool) = options.css_devtool().filter(|s| !s.contains("hidden"))
+    if let Some(devtool) = options.css_devtool().filter(|s| s.starts_with("inline-"))
       && let Some(mut source_map) = source.map(&MapOptions::new(!devtool.contains("cheap")))
     {
       if !options.context.as_str().is_empty() {
