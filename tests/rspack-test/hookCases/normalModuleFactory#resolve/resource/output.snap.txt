@@ -1,12 +1,12 @@
 ```js title=main.js
 (() => {
 var __webpack_modules__ = ({
-"../../normalModuleFactory​#resolve/resource/a.js"(module) {
+"../../normalModuleFactory\u0000#resolve/resource/a.js"(module) {
 module.exports = "a";
 
 
 },
-"../../normalModuleFactory​#resolve/resource/b.js"(module) {
+"../../normalModuleFactory\u0000#resolve/resource/b.js"(module) {
 module.exports = "c";
 
 
@@ -70,16 +70,16 @@ __webpack_require__.o = (obj, prop) => (Object.prototype.hasOwnProperty.call(obj
 (() => {
 "use strict";
 
-// EXTERNAL MODULE: ../../normalModuleFactory​#resolve/resource/a.js
-var a = __webpack_require__("../../normalModuleFactory​#resolve/resource/a.js");
+// EXTERNAL MODULE: ../../normalModuleFactory\x00#resolve/resource/a.js
+var a = __webpack_require__("../../normalModuleFactory\u0000#resolve/resource/a.js");
 var a_default = /*#__PURE__*/__webpack_require__.n(a);
-// EXTERNAL MODULE: ../../normalModuleFactory​#resolve/resource/b.js
-var b = __webpack_require__("../../normalModuleFactory​#resolve/resource/b.js");
+// EXTERNAL MODULE: ../../normalModuleFactory\x00#resolve/resource/b.js
+var b = __webpack_require__("../../normalModuleFactory\u0000#resolve/resource/b.js");
 var b_default = /*#__PURE__*/__webpack_require__.n(b);
 ;// CONCATENATED MODULE: external "fs"
 const external_fs_namespaceObject = require("fs");
 var external_fs_default = /*#__PURE__*/__webpack_require__.n(external_fs_namespaceObject);
-;// CONCATENATED MODULE: ../../normalModuleFactory​#resolve/resource/resource.js
+;// CONCATENATED MODULE: ../../normalModuleFactory\x00#resolve/resource/resource.js
 
 
 

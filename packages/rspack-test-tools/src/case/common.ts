@@ -269,7 +269,9 @@ export function checkSnapshot(
         }
         const filePath = file.replaceAll(path.sep, '/');
 
-        return `\`\`\`${tag} title=${filePath}\n${content}\n\`\`\``;
+        // Keep generated comments with NUL-escaped paths readable in diffs.
+        const snapshotContent = content.replaceAll('\0', '\\x00');
+        return `\`\`\`${tag} title=${filePath}\n${snapshotContent}\n\`\`\``;
       });
     fileContents.sort();
     const content = fileContents.join('\n\n');
