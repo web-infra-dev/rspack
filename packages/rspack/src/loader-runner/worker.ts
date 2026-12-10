@@ -11,7 +11,6 @@ import type { Logger } from '../logging/Logger';
 import type { NormalModule } from '../NormalModule';
 import type { LoaderContext } from '../config';
 import type { ResolveCallback } from '../config/adapterRuleUse';
-import type { ResolveRequest } from '../Resolver';
 import * as swc from '../swc';
 import { cleverMerge } from '../util/cleverMerge';
 import { createHash } from '../util/createHash';
@@ -33,16 +32,11 @@ import {
 } from './codeFilter';
 import loadLoader from './loadLoader';
 import {
+  type LoaderNotificationMap,
+  type LoaderRequestMap,
+  type LoaderSyncRequestMap,
   RequestType,
-  type WorkerArgs,
-  type WorkerNotificationRequestType,
-  type WorkerRpcNotification,
-  type WorkerRpcRequest,
 } from './protocol';
-import {
-  isWorkerResponseErrorMessage,
-  isWorkerResponseMessage,
-} from './service';
 import { convertArgs, getLoaderOptions, runSyncOrAsync } from './utils';
 
 interface WorkerOptions {
@@ -63,9 +57,15 @@ const loadLoaderAsync: (
   loaderContext: any,
 ) => Promise<void> = promisify(loadLoader);
 
+type LoaderWorkerRpcClient = WorkerRpcClient<
+  LoaderRequestMap,
+  LoaderSyncRequestMap,
+  LoaderNotificationMap
+>;
+
 async function loaderImpl(
   { args, loaderContext, loaderState }: WorkerOptions,
-  client: WorkerRpcClient,
+  client: LoaderWorkerRpcClient,
 ) {
   // @ts-expect-error `loaderContext.parallel` only works with loaders in worker
   loaderContext.parallel = true;
@@ -122,21 +122,14 @@ async function loaderImpl(
     ) {
       if (!callback) {
         return new Promise<string | false | undefined>((resolve, reject) => {
-          client
-            .send<[string | false | undefined, ResolveRequest | undefined]>(
-              RequestType.GetResolve,
-              options,
-              context,
-              request,
-            )
-            .then(
-              ([result]) => {
-                resolve(result);
-              },
-              (err) => {
-                reject(err);
-              },
-            );
+          client.send(RequestType.GetResolve, options, context, request).then(
+            ([result]) => {
+              resolve(result);
+            },
+            (err) => {
+              reject(err);
+            },
+          );
         });
       }
       client.send(RequestType.GetResolve, options, context, request).then(
@@ -550,7 +543,40 @@ async function loaderImpl(
   return args;
 }
 
-class WorkerRpcClient {
+type WorkerRpcMethod = (...args: any[]) => any;
+
+type WorkerRpcMethodMap<T> = {
+  [K in keyof T]: WorkerRpcMethod;
+};
+
+type WorkerRpcPayload<
+  TMap extends WorkerRpcMethodMap<TMap>,
+  K extends keyof TMap = keyof TMap,
+> = {
+  [P in K]: {
+    requestType: P;
+    data: Parameters<TMap[P]>;
+  };
+}[K];
+
+type WorkerRpcArgs<
+  TMap extends WorkerRpcMethodMap<TMap>,
+  K extends keyof TMap & string = keyof TMap & string,
+> = {
+  [P in K]: [requestType: P, ...data: Parameters<TMap[P]>];
+}[K];
+
+class WorkerRpcClient<
+  TRequests extends WorkerRpcMethodMap<TRequests> = Record<
+    string,
+    WorkerRpcMethod
+  >,
+  TSyncRequests extends WorkerRpcMethodMap<TSyncRequests> = TRequests,
+  TNotifications extends WorkerRpcMethodMap<TNotifications> = Record<
+    string,
+    (...args: any[]) => void
+  >,
+> {
   readonly #port: MessagePort;
   #syncPort: MessagePort | undefined;
   #nextId = 1;
@@ -560,7 +586,7 @@ class WorkerRpcClient {
   constructor(port: MessagePort) {
     this.#port = port;
     port.on('message', (workerMessage: WorkerMessage) => {
-      if (isWorkerResponseMessage(workerMessage)) {
+      if (workerMessage.type === 'response') {
         const { id, data } = workerMessage;
         const callback = this.#pending.get(id);
         if (callback) {
@@ -569,7 +595,7 @@ class WorkerRpcClient {
         } else {
           throw new Error(`No callback found for response with id ${id}`);
         }
-      } else if (isWorkerResponseErrorMessage(workerMessage)) {
+      } else if (workerMessage.type === 'response-error') {
         const { id, error } = workerMessage;
         const callback = this.#pending.get(id);
         if (callback) {
@@ -602,55 +628,44 @@ class WorkerRpcClient {
     this.#port.close();
   }
 
-  notify(
-    requestType: WorkerNotificationRequestType,
-    ...data: WorkerArgs
-  ): void {
+  notify(...args: WorkerRpcArgs<TNotifications>): void {
     if (this.#closed) return;
+    const [requestType, ...data] = args;
     this.#port.postMessage({
       type: 'notification',
       payload: { requestType, data },
-    } satisfies WorkerNotificationMessage<WorkerRpcNotification>);
+    } satisfies WorkerNotificationMessage<WorkerRpcPayload<TNotifications>>);
   }
 
-  done(data: WorkerArgs): void {
-    if (this.#closed) return;
-    this.#port.postMessage({
-      type: 'notification',
-      payload: { requestType: 'done', data },
-    } satisfies WorkerNotificationMessage<WorkerRpcNotification>);
-  }
-
-  doneError(error: WorkerError): void {
-    if (this.#closed) return;
-    this.#port.postMessage({
-      type: 'notification',
-      payload: { requestType: 'done-error', error },
-    } satisfies WorkerNotificationMessage<WorkerRpcNotification>);
-  }
-
-  send<T = any>(requestType: RequestType, ...data: WorkerArgs): Promise<T> {
+  send<TArgs extends WorkerRpcArgs<TRequests>>(
+    ...args: TArgs
+  ): Promise<Awaited<ReturnType<TRequests[TArgs[0]]>>> {
     if (this.#closed) {
       return Promise.reject(new Error('Loader worker RPC channel closed'));
     }
     const id = this.#nextId++;
+    const [requestType, ...data] = args;
     this.#port.postMessage({
       type: 'request',
       id,
       payload: { requestType, data },
-    } satisfies WorkerRequestMessage<WorkerRpcRequest>);
-    return new Promise<T>((resolve, reject) => {
-      this.#pending.set(id, (err, data) => {
-        if (err) {
-          reject(err);
-          return;
-        }
-        resolve(data);
-      });
-    });
+    } satisfies WorkerRequestMessage<WorkerRpcPayload<TRequests>>);
+    return new Promise<Awaited<ReturnType<TRequests[TArgs[0]]>>>(
+      (resolve, reject) => {
+        this.#pending.set(id, (err, data) => {
+          if (err) {
+            reject(err);
+            return;
+          }
+          resolve(data);
+        });
+      },
+    );
   }
 
-  sendSync<T = any>(requestType: RequestType, ...data: WorkerArgs): T {
+  sendSync<TArgs extends WorkerRpcArgs<TSyncRequests>>(
+    ...args: TArgs
+  ): Awaited<ReturnType<TSyncRequests[TArgs[0]]>> {
     if (this.#closed) {
       throw new Error('Loader worker RPC channel closed');
     }
@@ -661,7 +676,8 @@ class WorkerRpcClient {
     const sharedBuffer = new SharedArrayBuffer(8);
     const sharedBufferView = new Int32Array(sharedBuffer);
 
-    const request: WorkerRequestSyncMessage<WorkerRpcRequest> = {
+    const [requestType, ...data] = args;
+    const request: WorkerRequestSyncMessage<WorkerRpcPayload<TSyncRequests>> = {
       type: 'request-sync',
       id,
       payload: { requestType, data },
@@ -700,7 +716,7 @@ class WorkerRpcClient {
       throw new Error(`Unexpected response id: ${message.id}, expected: ${id}`);
     }
 
-    if (isWorkerResponseMessage(message)) {
+    if (message.type === 'response') {
       return message.data;
     }
 
@@ -712,13 +728,15 @@ function worker(workerOptions: WorkerOptions) {
   const workerData = workerOptions.workerData!;
   delete workerOptions.workerData;
 
-  const client = new WorkerRpcClient(workerData.workerPort);
+  const client: LoaderWorkerRpcClient = new WorkerRpcClient(
+    workerData.workerPort,
+  );
   loaderImpl(workerOptions, client)
     .then((data) => {
-      client.done(data);
+      client.notify('done', ...data);
     })
     .catch((err) => {
-      client.doneError(serializeError(err));
+      client.notify('done-error', serializeError(err));
     });
 }
 
