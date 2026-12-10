@@ -25,7 +25,7 @@ import {
   type WorkerRpcNotification,
   type WorkerRpcRequest,
   type WorkerRunResult,
-} from './service';
+} from './protocol';
 import { convertArgs, getLoaderOptions, runSyncOrAsync } from './utils';
 
 interface WorkerOptions {
