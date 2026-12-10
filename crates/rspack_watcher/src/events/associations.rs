@@ -104,7 +104,7 @@ pub(super) fn collect_present_associations(
 
   if effective_dir && let Some(mut dw) = manager.directories.get_mut(norm) {
     if let Some(ts) = watch_event_time {
-      dw.last_watch_event = dw.last_watch_event.max(ts);
+      dw.mark_watch_event(ts);
     }
     if dw.has_explicit_directory_sub() {
       for logical in dw.logical_directories() {
@@ -118,7 +118,10 @@ pub(super) fn collect_present_associations(
     && let Some(dw) = manager.directories.get(&owner_dir)
   {
     let include_file = !(effective_dir && !is_symlink);
-    for logical in dw.file_or_missing_logical_paths(path, include_file, true) {
+    for logical in dw
+      .entry_subscribers()
+      .file_or_missing_logical_paths(path, include_file, true)
+    {
       dependencies.push(logical.clone(), kind);
       raw.push(logical, kind);
     }
@@ -159,7 +162,7 @@ pub(super) fn collect_ancestor_association(
     if let Some(now) = now
       && dw.is_active_directory()
     {
-      dw.last_watch_event = dw.last_watch_event.max(now);
+      dw.mark_watch_event(now);
     }
     if dw.has_explicit_directory_sub() {
       for logical in dw.logical_directories() {
@@ -175,7 +178,10 @@ pub(super) fn collect_ancestor_association(
   if let Some(ancestor_owner) = DirectoryWatcher::owner(ancestor)
     && let Some(parent_dw) = manager.directories.get(&ancestor_owner)
   {
-    for logical in parent_dw.file_or_missing_logical_paths(ancestor, false, true) {
+    for logical in parent_dw
+      .entry_subscribers()
+      .file_or_missing_logical_paths(ancestor, false, true)
+    {
       if let Some(deps) = missing_deps.as_deref_mut() {
         deps.insert(logical.clone());
       }
