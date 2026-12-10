@@ -21,7 +21,7 @@ type Devtool =
 
 ## 按资源类型配置 source map \{#source-maps-by-asset-type}
 
-使用数组分别配置 JavaScript 和 CSS。以下配置为 JavaScript 生成独立的 map 文件，并在每个 CSS 资源中内联 map。
+将 `devtool` 设为由 `{ type, use }` 条目组成的数组，即可按资源类型选择 source map 模式。下例为 JavaScript 生成独立的 `.map` 文件，并将 source map 内联到 CSS 中。
 
 ```js title="rspack.config.mjs"
 export default {
@@ -32,11 +32,15 @@ export default {
 };
 ```
 
-`type` 匹配输出文件名。`javascript` 匹配 `.js`、`.mjs` 和 `.cjs`，`css` 匹配 `.css`，`all` 匹配这两类文件。仅为 JavaScript 生成 map 时，省略 CSS 条目即可。Rspack 按数组顺序处理条目，每种资源类型采用最后一条适用的配置。设置 `use: false` 可禁用该类型的 map，空数组可禁用所有 map。数组中基于 eval 的配置只作用于 JavaScript。
+每个条目的 `use` 指定 devtool 模式，设为 `false` 可禁用 source map。`type` 指定该条目适用的输出文件。
 
-loader 共用模块级 source map 设置。任一资源类型需要完整映射时，Rspack 都会为所有模块的 loader 启用 `this.sourceMap`。
+- `javascript` 匹配 `.js`、`.mjs` 和 `.cjs` 文件。
+- `css` 匹配 `.css` 文件。
+- `all` 匹配 JavaScript 和 CSS 文件。
 
-以文本、style 元素或样式表对象导出的 CSS，仅在生效的 CSS devtool 使用 `inline` 修饰符时才会内嵌 data URL 映射。搭配 `cheap` 可以只保留行映射，搭配 `nosources` 可以省略原始源码。
+每种类型以最后一个匹配的条目为准。例如，先设置 `all`，再设置 `css`，即可单独覆盖 CSS 的模式。没有匹配条目的类型不会生成 source map。数组中的 `eval` 模式仅适用于 JavaScript。
+
+当 Rspack 将 CSS 嵌入 JavaScript 时（例如使用 `exportType: 'style'`），只有 CSS 模式带有 `inline` 修饰符，CSS 文本才会内嵌 source map。
 
 ## 推荐配置
 

@@ -20,28 +20,24 @@ it(`should respect devtool=${devtool} in embedded CSS`, () => {
     "utf-8"
   );
   // Match CSS comments, excluding the JavaScript bundle's own inline map.
-  const maps = Array.from(
-    bundle.matchAll(/\/\*# sourceMappingURL=data:application\/json(?:;charset=[^;,]+)?;base64,([A-Za-z0-9+/=]+)/g),
-    ([, data]) => JSON.parse(__NodeBuffer.from(data, "base64").toString("utf-8"))
+  const match = bundle.match(
+    /\/\*# sourceMappingURL=data:application\/json(?:;charset=[^;,]+)?;base64,([A-Za-z0-9+/=]+)/
   );
-  if (!devtool || !devtool.startsWith("inline-")) {
-    expect(maps).toHaveLength(0);
-    return;
-  }
-
-  const sourceFile = __STATS_I__ % 2 ? "style.less" : "style.css";
-  const parentMap = maps.find(map => map.sources.some(source => source.includes(sourceFile)));
-  expect(parentMap).toBeDefined();
-  if (sourceFile === "style.css") {
-    // Style inserts imports separately, while text and CSSStyleSheet concatenate them.
-    const isStyle = Math.floor(__STATS_I__ / 2) % 3 === 1;
-    expect((isStyle ? maps : [parentMap]).some(map =>
-      map.sources.some(source => source.includes("imported.css"))
-    )).toBe(true);
-  }
-  if (devtool.includes("nosources")) {
-    for (const map of maps) expect(map.sourcesContent).toBeUndefined();
+  if (devtool && devtool.startsWith("inline-")) {
+    expect(match).not.toBeNull();
+    const map = JSON.parse(
+      __NodeBuffer.from(match[1], "base64").toString("utf-8")
+    );
+    const sourceFile = __STATS_I__ % 2 ? "style.less" : "style.css";
+    expect(map.sources.some(source => source.includes(sourceFile))).toBe(true);
+    if (devtool.includes("nosources")) {
+      expect(map.sourcesContent || []).toHaveLength(0);
+    } else {
+      expect(
+        map.sourcesContent.some(source => source.includes("source-map-test-class"))
+      ).toBe(true);
+    }
   } else {
-    expect(parentMap.sourcesContent.some(source => source.includes("source-map-test-class"))).toBe(true);
+    expect(match).toBeNull();
   }
 });

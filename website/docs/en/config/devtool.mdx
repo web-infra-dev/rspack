@@ -21,7 +21,7 @@ type Devtool =
 
 ## Source maps by asset type
 
-Use an array to configure JavaScript and CSS independently. The following configuration emits an external map for JavaScript and embeds a map in each CSS asset.
+Set `devtool` to an array of `{ type, use }` entries to choose a source map mode for each asset type. This example writes separate `.map` files for JavaScript and embeds source maps in CSS.
 
 ```js title="rspack.config.mjs"
 export default {
@@ -32,11 +32,15 @@ export default {
 };
 ```
 
-`type` matches output filenames. Use `javascript` for `.js`, `.mjs`, and `.cjs`, `css` for `.css`, or `all` for both. To emit maps only for JavaScript, omit the CSS entry. Entries are evaluated in order. For each asset type, the last applicable entry wins. Set `use: false` to disable maps for that type, or use an empty array to disable all maps. Eval-based values in an array apply only to JavaScript.
+Each entry sets `use` to a devtool mode or `false` to disable source maps. The `type` field selects the output files it applies to.
 
-Loaders use a shared source map setting. If either asset type requests full mappings, Rspack enables `this.sourceMap` for all modules.
+- `javascript` matches `.js`, `.mjs`, and `.cjs` files.
+- `css` matches `.css` files.
+- `all` matches both JavaScript and CSS files.
 
-CSS exported as text, a style element, or a stylesheet object embeds a source map as a data URL only when the effective CSS devtool uses the `inline` modifier. Combine `inline` with `cheap` for line mappings or with `nosources` to omit the original source content.
+For each type, Rspack uses the last matching entry. For example, place an `all` entry first and a `css` entry second to override the mode for CSS. A type with no matching entry gets no source maps. In an array, `eval` modes apply only to JavaScript.
+
+When Rspack embeds CSS in JavaScript (for example, with `exportType: 'style'`), the CSS text includes a source map only if the CSS mode uses the `inline` modifier.
 
 ## Recommended configurations
 
