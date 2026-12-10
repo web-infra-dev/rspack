@@ -140,6 +140,13 @@ impl fmt::Debug for EvaluatedExpression {
   }
 }
 
+fn js_number_to_int32(n: f64) -> i32 {
+  if !n.is_finite() {
+    return 0;
+  }
+  (n.trunc().rem_euclid(4_294_967_296.0) as u32) as i32
+}
+
 #[derive(Debug, Clone)]
 pub struct BasicEvaluatedExpression<'a> {
   // The handle is meaningful only with the parser-owned AST used for this evaluation.
@@ -294,9 +301,21 @@ impl<'a> BasicEvaluatedExpression<'a> {
     } else if self.is_null() {
       Some(0_i32)
     } else if self.is_string() {
-      self.string().parse::<i32>().ok()
+      let s = self.string();
+      if !s.is_ascii() {
+        return None;
+      }
+      let s = s.trim();
+      if s.is_empty() {
+        Some(0)
+      } else {
+        s.parse::<f64>()
+          .ok()
+          .filter(|n| n.is_finite())
+          .map(js_number_to_int32)
+      }
     } else if self.is_number() {
-      Some(self.number() as i32)
+      Some(js_number_to_int32(self.number()))
     } else {
       None
     }
@@ -348,7 +367,8 @@ impl<'a> BasicEvaluatedExpression<'a> {
     } else if self.is_string() {
       Some(!self.string().is_empty())
     } else if self.is_number() {
-      Some(self.number() != 0.0)
+      let n = self.number();
+      Some(n != 0.0 && !n.is_nan())
     } else {
       None
     }
