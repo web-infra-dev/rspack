@@ -27,30 +27,38 @@ pub struct FileSystemDependencies {
 
 // Retained JS dependency wrappers follow rebuilds, just like JsCompilation.
 // Resolve the weak compiler reference on each access without retaining its graph.
+#[cold]
+#[inline(never)]
+fn dependencies_gc_error(compiler_id: CompilerId) -> napi::Error {
+  COMPILER_REFERENCES.with(|references| {
+    references.gc_error(&format_args!(
+      "Unable to access dependencies for compiler with id = {compiler_id:?}"
+    ))
+  })
+}
+
 fn with_current_compilation<R>(
   compiler_id: CompilerId,
   f: impl FnOnce(&Compilation) -> napi::Result<R>,
 ) -> napi::Result<R> {
-  COMPILER_REFERENCES.with(|references| {
-    references.with_ref_or_err(
-      &compiler_id,
-      || format!("Unable to access dependencies for compiler with id = {compiler_id:?}"),
-      |compiler| f(&compiler.compiler.compilation),
-    )
-  })
+  COMPILER_REFERENCES
+    .with(|references| {
+      references.with_ref(&compiler_id, |compiler| f(&compiler.compiler.compilation))
+    })
+    .unwrap_or_else(|| Err(dependencies_gc_error(compiler_id)))
 }
 
 fn with_current_compilation_mut<R>(
   compiler_id: CompilerId,
   f: impl FnOnce(&mut Compilation) -> napi::Result<R>,
 ) -> napi::Result<R> {
-  COMPILER_REFERENCES.with(|references| {
-    references.with_mut_or_err(
-      &compiler_id,
-      || format!("Unable to access dependencies for compiler with id = {compiler_id:?}"),
-      |compiler| f(&mut compiler.compiler.compilation),
-    )
-  })
+  COMPILER_REFERENCES
+    .with(|references| {
+      references.with_mut(&compiler_id, |compiler| {
+        f(&mut compiler.compiler.compilation)
+      })
+    })
+    .unwrap_or_else(|| Err(dependencies_gc_error(compiler_id)))
 }
 
 impl FileSystemDependencies {

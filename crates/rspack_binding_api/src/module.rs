@@ -319,16 +319,24 @@ impl ModuleHandle {
     ))
   }
 
+  #[cold]
+  #[inline(never)]
+  fn compiler_gc_error(identifier: &ModuleIdentifier) -> napi::Error {
+    COMPILER_REFERENCES.with(|references| {
+      references.gc_error(&format_args!(
+        "Unable to access module with id = {identifier} now"
+      ))
+    })
+  }
+
   pub(crate) fn with_module_by_id<R>(
     compiler_id: CompilerId,
     identifier: &ModuleIdentifier,
     f: impl FnOnce(&Compilation, &dyn rspack_core::Module) -> napi::Result<R>,
   ) -> napi::Result<R> {
-    COMPILER_REFERENCES.with(|references| {
-      references.with_ref_or_err(
-        &compiler_id,
-        || format!("Unable to access module with id = {identifier} now"),
-        |compiler| {
+    COMPILER_REFERENCES
+      .with(|references| {
+        references.with_ref(&compiler_id, |compiler| {
           let compilation = &compiler.compiler.compilation;
           if let Some(module) = compilation.module_by_identifier(identifier) {
             f(compilation, module.as_ref())
@@ -337,22 +345,22 @@ impl ModuleHandle {
               "Unable to access module with id = {identifier} now. The module have been removed on the Rust side."
             )))
           }
-        },
-      )
-    })
+        })
+      })
+      .unwrap_or_else(|| Err(Self::compiler_gc_error(identifier)))
   }
 
   pub(crate) fn with_compilation<R>(
     &self,
     f: impl FnOnce(&Compilation) -> napi::Result<R>,
   ) -> napi::Result<R> {
-    COMPILER_REFERENCES.with(|references| {
-      references.with_ref_or_err(
-        &self.compiler_id,
-        || format!("Unable to access module with id = {} now", self.identifier),
-        |compiler| f(&compiler.compiler.compilation),
-      )
-    })
+    COMPILER_REFERENCES
+      .with(|references| {
+        references.with_ref(&self.compiler_id, |compiler| {
+          f(&compiler.compiler.compilation)
+        })
+      })
+      .unwrap_or_else(|| Err(Self::compiler_gc_error(&self.identifier)))
   }
 
   pub(crate) fn with_ref<R>(

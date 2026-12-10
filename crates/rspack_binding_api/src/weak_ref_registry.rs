@@ -47,6 +47,7 @@ impl<K: Eq + Hash, T: 'static> WeakRefRegistry<K, T> {
     self.refs.borrow_mut().remove(key)
   }
 
+  #[inline(never)]
   pub(crate) fn get(&self, key: &K) -> Option<WeakReference<T>> {
     self.refs.borrow().get(key).cloned()
   }
@@ -60,11 +61,13 @@ impl<K: Eq + Hash, T: 'static> WeakRefRegistry<K, T> {
       .cloned()
   }
 
+  #[inline]
   pub(crate) fn with_ref<R>(&self, key: &K, f: impl FnOnce(&T) -> R) -> Option<R> {
     let weak = self.get(key)?;
     weak.get().map(f)
   }
 
+  #[inline]
   pub(crate) fn with_ref_or_err<R, D: Display>(
     &self,
     key: &K,
@@ -76,11 +79,13 @@ impl<K: Eq + Hash, T: 'static> WeakRefRegistry<K, T> {
       .ok_or_else(|| self.gc_error(&context()))?
   }
 
+  #[inline]
   pub(crate) fn with_mut<R>(&self, key: &K, f: impl FnOnce(&mut T) -> R) -> Option<R> {
     let mut weak = self.get(key)?;
     weak.get_mut().map(f)
   }
 
+  #[inline]
   pub(crate) fn with_mut_or_err<R, D: Display>(
     &self,
     key: &K,
