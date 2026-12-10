@@ -14,11 +14,11 @@ use crate::{
 };
 
 pub(super) struct PresentEntry {
-  meta: std::fs::Metadata,
   pub(super) is_dir: bool,
   pub(super) is_symlink: bool,
   pub(super) effective_dir: bool,
   mtime: Option<SystemTime>,
+  birthtime: SystemTime,
 }
 
 impl PresentEntry {
@@ -27,21 +27,21 @@ impl PresentEntry {
     let is_dir = meta.is_dir();
     let effective_dir = is_dir || (is_symlink && os_dir_path(path).is_dir());
     let mtime = metadata_mtime(&meta);
+    let birthtime = if is_dir {
+      meta
+        .created()
+        .or_else(|_| meta.modified())
+        .unwrap_or(UNIX_EPOCH)
+    } else {
+      UNIX_EPOCH
+    };
     Self {
-      meta,
       is_dir,
       is_symlink,
       effective_dir,
       mtime,
+      birthtime,
     }
-  }
-
-  fn birthtime(&self) -> SystemTime {
-    self
-      .meta
-      .created()
-      .or_else(|_| self.meta.modified())
-      .unwrap_or(UNIX_EPOCH)
   }
 }
 
@@ -121,7 +121,7 @@ pub(super) fn update_present_entry(
         if is_nested {
           need_record_new_dir = true;
         } else {
-          dw.set_directory(&target.norm, entry.birthtime(), entry.mtime, false);
+          dw.set_directory(&target.norm, entry.birthtime, entry.mtime, false);
           dw.scan_mut().record_live_update(&target.norm);
         }
       }
@@ -138,7 +138,7 @@ pub(super) fn update_present_entry(
 
   if need_record_new_dir {
     let added =
-      manager.record_discovered_directory(&target.norm, entry.birthtime(), entry.mtime, false);
+      manager.record_discovered_directory(&target.norm, entry.birthtime, entry.mtime, false);
     return PresentUpdate::Proceed {
       scan_new_subdir: added,
     };
