@@ -1,8 +1,9 @@
 import binding from '@rspack/binding';
 import * as liteTapable from '@rspack/lite-tapable';
-import { type Compilation, getOrCreateCompilationHooks } from './Compilation';
+import type { Compilation } from './Compilation';
 import type { LoaderContext } from './config';
 import { Module } from './Module';
+import { getOrCreateCompilationHooks } from './util/compilationHooks';
 import { COMPILATION_HOOKS_MAP_SYMBOL } from './util/symbols';
 
 export interface NormalModuleCompilationHooks {
@@ -12,6 +13,29 @@ export interface NormalModuleCompilationHooks {
   >;
 }
 
+export interface NormalModuleLoaderItem {
+  loader: string;
+  type: string;
+  cache: boolean;
+  data: any;
+  normalExecuted: boolean;
+  pitchExecuted: boolean;
+  codeFilter?: string | RegExp;
+  filterMatched: boolean;
+}
+
+function toNormalModuleLoaderItem(
+  descriptor: binding.JsLoaderDescriptor,
+): NormalModuleLoaderItem {
+  return {
+    ...descriptor,
+    data: null,
+    normalExecuted: false,
+    pitchExecuted: false,
+    filterMatched: false,
+  };
+}
+
 export class NormalModule extends Module {
   #resource: string | null = null;
   #request: string | null = null;
@@ -19,7 +43,7 @@ export class NormalModule extends Module {
   #rawRequest: string | null = null;
   #resourceResolveData: Readonly<binding.JsResourceData> | undefined | null =
     null;
-  #loaders: binding.JsLoaderItem[] | null = null;
+  #loaders: NormalModuleLoaderItem[] | null = null;
 
   static readonly #properties: PropertyDescriptorMap = {
     resource: {
@@ -94,13 +118,15 @@ export class NormalModule extends Module {
     loaders: {
       enumerable: true,
       configurable: true,
-      get(this: NormalModule): binding.JsLoaderItem[] {
+      get(this: NormalModule): NormalModuleLoaderItem[] {
         if (this.#loaders === null) {
-          this.#loaders = binding.normalModuleGetLoaders(this);
+          this.#loaders = binding
+            .normalModuleGetLoaders(this)
+            .map(toNormalModuleLoaderItem);
         }
         return this.#loaders;
       },
-      set(this: NormalModule, value: binding.JsLoaderItem[]) {
+      set(this: NormalModule, value: NormalModuleLoaderItem[]) {
         this.#loaders = value;
       },
     },
@@ -129,7 +155,7 @@ export class NormalModule extends Module {
   declare readonly rawRequest: string;
   declare readonly resourceResolveData:
     Readonly<binding.JsResourceData> | undefined;
-  declare readonly loaders: binding.JsLoaderItem[];
+  declare readonly loaders: NormalModuleLoaderItem[];
   declare matchResource: string | undefined;
   declare readonly error: binding.RspackError | undefined;
 

@@ -11,6 +11,7 @@
 import type {
   AssetInfo,
   ChunkGroup,
+  CompilationId,
   Dependency,
   ExternalObject,
   JsAsset,
@@ -22,6 +23,12 @@ import type {
 import binding from '@rspack/binding';
 
 export type { AssetInfo } from '@rspack/binding';
+/**
+ * Note: This is not a webpack public API, maybe removed in future.
+ *
+ * @internal
+ */
+export type { CompilationId } from '@rspack/binding';
 
 import * as liteTapable from '@rspack/lite-tapable';
 import type { Source } from 'webpack-sources';
@@ -266,19 +273,9 @@ export const checkCompilation = (compilation: Compilation) => {
   }
 };
 
-export const getOrCreateCompilationHooks = <T>(
-  compilation: Compilation,
-  key: object,
-  createHooks: () => T,
-): T => {
-  const compilationHooksMap = compilation[COMPILATION_HOOKS_MAP_SYMBOL];
-  let hooks = compilationHooksMap.get(key) as T | undefined;
-  if (hooks === undefined) {
-    hooks = createHooks();
-    compilationHooksMap.set(key, hooks);
-  }
-  return hooks;
-};
+export { getOrCreateCompilationHooks } from './util/compilationHooks';
+
+const compilationByBinding = new WeakMap<JsCompilation, Compilation>();
 
 export class Compilation {
   #inner: JsCompilation;
@@ -287,6 +284,7 @@ export class Compilation {
   #warnings?: RspackError[];
   #chunks?: ReadonlySet<Chunk>;
   #modules?: ReadonlySet<Module>;
+  #builtModules?: ReadonlySet<Module>;
   #assetsProxy?: Assets;
 
   hooks: Readonly<{
@@ -374,6 +372,7 @@ export class Compilation {
 
   constructor(compiler: Compiler, inner: JsCompilation) {
     this.#inner = inner;
+    compilationByBinding.set(inner, this);
     // Share the binding's string cache between collection reads and watch deltas.
     const fileSystemDependencies = (this.#fileSystemDependencies = {
       fileDependencies: inner.fileDependencies,
@@ -496,25 +495,6 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
       needAdditionalPass: new liteTapable.SyncBailHook([]),
     };
 
-    // Wrap hooks with a Proxy to provide helpful error messages when
-    // webpack plugins try to access hooks that don't exist in rspack
-    const availableHooks = Object.keys(this.hooks);
-    this.hooks = new Proxy(this.hooks, {
-      get(target, prop, receiver) {
-        const value = Reflect.get(target, prop, receiver);
-        if (value === undefined && typeof prop === 'string') {
-          const hooksList = availableHooks.join(', ');
-          throw new Error(
-            `Compilation.hooks.${prop} is not supported in rspack. ` +
-              `This typically happens when using webpack plugins that rely on webpack-specific hooks. ` +
-              `Consider using an rspack-compatible alternative or removing the incompatible plugin.\n\n` +
-              `Available compilation hooks: ${hooksList}`,
-          );
-        }
-        return value;
-      },
-    });
-
     this.compiler = compiler;
     this.resolverFactory = compiler.resolverFactory;
     this.inputFileSystem = compiler.inputFileSystem;
@@ -600,7 +580,10 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
   }
 
   get builtModules(): ReadonlySet<Module> {
-    return new Set(this.#inner.builtModules);
+    if (!this.#builtModules) {
+      this.#builtModules = createModules(this.#inner.builtModules);
+    }
+    return this.#builtModules;
   }
 
   get chunks(): ReadonlySet<Chunk> {
@@ -1227,6 +1210,20 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
   static PROCESS_ASSETS_STAGE_ANALYSE = 4000;
   static PROCESS_ASSETS_STAGE_REPORT = 5000;
 }
+
+export function getCompilationByBinding(
+  native: JsCompilation,
+): Compilation | undefined {
+  return compilationByBinding.get(native);
+}
+
+export function getCompilationById(id: CompilationId): Compilation | undefined {
+  const native = binding.JsCompilation.getById(id);
+  return native ? compilationByBinding.get(native) : undefined;
+}
+
+export const originalCreateStatsFactory =
+  Compilation.prototype.createStatsFactory;
 
 // The AddEntryItemDispatcher class has two responsibilities:
 //

@@ -1,0 +1,14 @@
+@value topVal: bar;
+
+div {
+  color: red;
+}
+
+::view-transition-old(*),
+::view-transition-old(topVal),
+::view-transition-old(:global(hero)),
+:global(::view-transition-old(hero)),
+::view-transition-old(:local(hero)),
+span {
+  opacity: 0;
+}

@@ -174,7 +174,7 @@ impl<'env> FileSystemDependencyStringPoolSession<'_, 'env> {
     if let Some(index) = self.pool.entries.get_index_of(path) {
       return Ok(index as u32);
     }
-    let value = self.env.create_string(path.to_string_lossy().as_ref())?;
+    let value = self.env.create_string(path.as_str())?;
     self.insert(path.clone(), value)
   }
 

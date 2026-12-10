@@ -82,8 +82,8 @@ pub struct AfterResolveData {
   pub resolve_dependencies: ResolveContextModuleDependencies,
 }
 
-define_hook!(ContextModuleFactoryBeforeResolve: SeriesWaterfall(data: BeforeResolveResult) -> BeforeResolveResult);
-define_hook!(ContextModuleFactoryAfterResolve: SeriesWaterfall(data: AfterResolveResult) -> AfterResolveResult);
+define_hook!(ContextModuleFactoryBeforeResolve: SeriesWaterfall(data: BeforeResolveResult) -> BeforeResolveResult, intercept = true);
+define_hook!(ContextModuleFactoryAfterResolve: SeriesWaterfall(data: AfterResolveResult) -> AfterResolveResult, intercept = true);
 
 #[derive(Debug, Default)]
 pub struct ContextModuleFactoryHooks {
@@ -295,7 +295,6 @@ impl ContextModuleFactory {
 
     let context = before_resolve_data.context;
     let recursive = before_resolve_data.recursive;
-    let is_glob = matches!(&before_resolve_data.pattern, ContextModulePattern::Glob(_));
     let specifier = match &before_resolve_data.pattern {
       ContextModulePattern::Glob(patterns) => {
         let resolver = plugin_driver
@@ -337,20 +336,19 @@ impl ContextModuleFactory {
         dependency_options.request = hook_request.clone();
         dependency_options.recursive = recursive;
         dependency_options.pattern = before_resolve_data.pattern.clone();
-        if !is_glob {
-          dependency_options.context = context.clone();
-        } else if !specifier.starts_with('.')
+        if let Some(glob) = dependency_options.glob.as_deref()
+          && !specifier.starts_with('.')
           && !specifier.starts_with('/')
-          && let Some(request) = parse_resource(&specifier)
           && let ContextModulePattern::Glob(patterns) = &dependency_options.pattern
         {
+          let request = parse_resource(&specifier);
           dependency_options.pattern =
             ContextModulePattern::Glob(resolve_context_module_glob_alias(
               patterns,
               request.path.as_str(),
               resource.path.as_str(),
-              dependency_options.context.as_str(),
-              dependency_options.compiler_context.as_str(),
+              glob.context.as_str(),
+              glob.compiler_context.as_str(),
             ));
         }
 
@@ -378,9 +376,6 @@ impl ContextModuleFactory {
         dependency_options.request = hook_request;
         dependency_options.recursive = recursive;
         dependency_options.pattern = before_resolve_data.pattern.clone();
-        if !is_glob {
-          dependency_options.context = context.clone();
-        }
 
         let options = ContextModuleOptions {
           addon: loader_request.clone(),
@@ -458,20 +453,14 @@ impl ContextModuleFactory {
         data.dependencies = after_resolve_data.dependencies.take();
 
         if after_resolve_data.resource != context_module_options.resource {
-          if let Some(parsed_resource) = parse_resource(after_resolve_data.resource.as_str()) {
-            if let Some(query) = parsed_resource.query {
-              context_module_options.resource_query = query;
-            }
-            if let Some(fragment) = parsed_resource.fragment {
-              context_module_options.resource_fragment = fragment;
-            }
-            context_module_options.resource = parsed_resource.path;
-          } else {
-            context_module_options.resource = after_resolve_data.resource;
+          let parsed_resource = parse_resource(after_resolve_data.resource.as_str());
+          if let Some(query) = parsed_resource.query {
+            context_module_options.resource_query = query;
           }
-        }
-        if !matches!(&after_resolve_data.pattern, ContextModulePattern::Glob(_)) {
-          context_module_options.context_options.context = after_resolve_data.context;
+          if let Some(fragment) = parsed_resource.fragment {
+            context_module_options.resource_fragment = fragment;
+          }
+          context_module_options.resource = parsed_resource.path;
         }
         context_module_options.context_options.pattern = after_resolve_data.pattern.clone();
         context_module_options.context_options.recursive = after_resolve_data.recursive;
@@ -518,7 +507,11 @@ async fn visit_dirs(
   }
   let is_import_meta_glob = matcher.is_glob();
   let skip_dotfiles = !is_import_meta_glob;
-  let glob_exhaustive = options.context_options.glob_exhaustive;
+  let glob_exhaustive = options
+    .context_options
+    .glob
+    .as_deref()
+    .is_some_and(|glob| glob.exhaustive);
 
   walk_dir(
     dir,

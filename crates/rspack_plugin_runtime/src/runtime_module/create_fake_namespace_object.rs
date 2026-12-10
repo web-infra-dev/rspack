@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 
 use rspack_core::{
   Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext, RuntimeTemplate,
-  impl_runtime_module, runtime_mode::RuntimeMode,
+  impl_runtime_module, runtime_module_template,
 };
 
 use crate::extract_runtime_module_variables_from_ejs;
@@ -40,31 +40,12 @@ impl RuntimeModule for CreateFakeNamespaceObjectRuntimeModule {
     }
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(
-      self.id().to_string(),
-      CREATE_FAKE_NAMESPACE_OBJECT_TEMPLATE.to_string(),
-    )]
-  }
+  runtime_module_template!(source = CREATE_FAKE_NAMESPACE_OBJECT_TEMPLATE);
 
   async fn generate(
     &self,
     context: &RuntimeModuleGenerateContext<'_>,
   ) -> rspack_error::Result<String> {
-    let this = if context.compilation.options.experiments.runtime_mode == RuntimeMode::Rspack {
-      "(typeof this === \"function\" ? this : this.r)"
-    } else {
-      "this"
-    };
-    let params = Some(serde_json::json!({
-      "__this": this,
-      "_leaf_prototypes_assignment": context.runtime_template.assign_or(
-        "leafPrototypes",
-        "[null, getProto({}), getProto([]), getProto(getProto)]",
-      ),
-    }));
-    let source = context.runtime_template.render(self.id(), params)?;
-
-    Ok(source)
+    context.runtime_template.render(self.id(), None)
   }
 }

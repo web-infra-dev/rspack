@@ -1,11 +1,11 @@
 <%- var("cssLoadingUniqueName") %> = "<%- _unique_name %>";
 <%- var("loadingAttribute") %> = "data-rspack-loading";
-<%- var("cssLoadStylesheet") %> = <%- basicFunction("chunkId, url, done, hmr, fetchPriority") %> {
+<%- var("cssLoadStylesheet") %> = <% if (_with_hmr) { %><%- basicFunction("chunkId, url, done, hmr, fetchPriority") %><% } else { %><%- basicFunction("chunkId, url, done, fetchPriority") %><% } %> {
 	var link,
 		needAttach,
 		key = "chunk-" + chunkId;
-	if (!hmr) {
-		var links = document.getElementsByTagName("link");
+<% if (_with_hmr) { %>	if (!hmr) {
+<% } %>		var links = document.getElementsByTagName("link");
 		for (var i = 0; i < links.length; i++) {
 			var l = links[i];
 			var href = l.getAttribute("href") || l.href;
@@ -22,9 +22,9 @@
 				break;
 			}
 		}
-		if (!done) return link;
+<% if (_with_hmr) { %>		if (!done) return link;
 	}
-	if (!link) {
+<% } %>	if (!link) {
 		needAttach = true;
 		<%- _create_link %>
 	}
@@ -32,10 +32,12 @@
 		link.onerror = link.onload = null;
 		link.removeAttribute(loadingAttribute);
 		clearTimeout(timeout);
-		if (event && event.type != "load" && link.parentNode) link.parentNode.removeChild(link);
-		done(event);
-		if (prev) return prev(event);
-	};
+<% if (supports("optionalChaining")) { %>		if (event && event.type != "load") link.parentNode?.removeChild(link);
+<% } else { %>		if (event && event.type != "load" && link.parentNode) link.parentNode.removeChild(link);
+<% } %>		done(event);
+<% if (supports("optionalChaining")) { %>		return prev?.(event);
+<% } else { %>		if (prev) return prev(event);
+<% } %>	};
 	if (link.getAttribute(loadingAttribute)) {
 		var timeout = setTimeout(
 			onLinkComplete.bind(null, undefined, { type: "timeout", target: link }),
@@ -44,6 +46,6 @@
 		link.onerror = onLinkComplete.bind(null, link.onerror);
 		link.onload = onLinkComplete.bind(null, link.onload);
 	} else onLinkComplete(undefined, { type: "load", target: link });
-	hmr ? document.head.insertBefore(link, hmr) : needAttach && document.head.appendChild(link);
-	return link;
-};
+	<% if (_with_hmr) { %>hmr ? document.head.insertBefore(link, hmr) : <% } %>needAttach && document.head.appendChild(link);
+<% if (_with_hmr) { %>	return link;
+<% } %>};

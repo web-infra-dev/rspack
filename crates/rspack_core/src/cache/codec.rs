@@ -1,11 +1,9 @@
-use std::path::Path;
-
 use rspack_cacheable::{
   __private::rkyv::{Archive, Deserialize, Serialize, bytecheck::CheckBytes},
   Deserializer, Serializer, Validator, from_bytes, to_bytes,
 };
 use rspack_error::Result;
-use rspack_paths::Utf8PathBuf;
+use rspack_paths::{Utf8Path, Utf8PathBuf};
 
 /// Internal cacheable context for serialization
 #[derive(Debug, Clone)]
@@ -14,8 +12,8 @@ struct Context {
 }
 
 impl rspack_cacheable::CacheableContext for Context {
-  fn project_root(&self) -> Option<&Path> {
-    self.portable_project_root.as_ref().map(|p| p.as_std_path())
+  fn project_root(&self) -> Option<&Utf8Path> {
+    self.portable_project_root.as_deref()
   }
 }
 

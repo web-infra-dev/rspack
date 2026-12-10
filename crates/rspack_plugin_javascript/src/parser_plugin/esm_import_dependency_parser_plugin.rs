@@ -6,8 +6,8 @@ use rspack_core::{
 };
 use rspack_util::{SpanExt, swc::AstSubRangeExt};
 use swc_next_ecma_ast::{
-  BinaryExpression, BinaryOperator, CallExpression, Expr, GetSpan, ImportDeclaration,
-  ImportDeclarationSpecifierData, Span,
+  BinaryExpression, BinaryOperator, CallExpression, Expr, ExprData, GetSpan, ImportDeclaration,
+  ImportDeclarationSpecifierData, PropertyKeyData, ScopeId, Span,
 };
 
 use super::{
@@ -517,6 +517,65 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       let mut res = BasicEvaluatedExpression::with_range(start, end);
       res.set_dependency(DependencyData::Dependency(*dep));
       return Some(res);
+    }
+    None
+  }
+
+  fn is_pure(&self, parser: &mut JavascriptParser<'p>, expr: Expr) -> Option<bool> {
+    let ast = parser.ast.ast;
+    let member = expr.as_member_expression(ast)?;
+    if member.optional(ast) {
+      return None;
+    }
+    let is_pure_static_key = if member.computed(ast) {
+      let PropertyKeyData::Expr(key_expr) = ast.property_key_data(member.property(ast)) else {
+        return None;
+      };
+      match ast.expr_data(key_expr) {
+        ExprData::StringLiteral(_)
+        | ExprData::NumericLiteral(_)
+        | ExprData::BooleanLiteral(_)
+        | ExprData::BigIntLiteral(_)
+        | ExprData::NullLiteral(_) => true,
+        ExprData::TemplateLiteral(template) => {
+          template.expressions(ast).is_empty() && template.quasis(ast).len() == 1
+        }
+        _ => false,
+      }
+    } else {
+      member.property(ast).as_identifier_name(ast).is_some()
+    };
+    if !is_pure_static_key {
+      return None;
+    }
+
+    let ident = member.object(ast).as_identifier_reference(ast)?;
+    if parser.active_synthetic_ast.is_none() {
+      let symbol = parser
+        .ast
+        .semantic
+        .reference_of(ident.node_id())
+        .and_then(|reference| parser.ast.semantic.reference(reference).symbol)?;
+      if parser.ast.semantic.scope_of_symbol(symbol) != ScopeId::MODULE {
+        return None;
+      }
+    } else if parser
+      .ast
+      .semantic
+      .reference_of(ident.node_id())
+      .is_some_and(|reference| parser.ast.semantic.reference(reference).symbol.is_some())
+    {
+      return None;
+    }
+
+    let binding_state = parser
+      .get_variable_info(ast.get_utf8(ident.name(ast)))?
+      .binding_state();
+    let settings =
+      parser.get_variable_tag_data::<ESMSpecifierData>(binding_state, ESM_SPECIFIER_TAG)?;
+    // Accessing a deferred namespace (`import defer * as ns`) triggers evaluation of the target module.
+    if settings.namespace_import && settings.ids.is_empty() && !settings.phase.is_defer() {
+      return Some(true);
     }
     None
   }

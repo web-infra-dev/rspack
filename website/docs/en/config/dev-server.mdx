@@ -26,7 +26,7 @@ When using `rspack preview`, the Rspack CLI also loads `@rspack/dev-server` and 
 
 This option allows you to allowlist services that are allowed to access the dev server.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     allowedHosts: [
@@ -41,7 +41,7 @@ export default {
 
 Mimicking Django's `ALLOWED_HOSTS`, a value beginning with `.` can be used as a subdomain wildcard. `.host.com` will match `host.com`, `www.host.com`, and any other subdomain of `host.com`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     // this achieves the same effect as the first example
@@ -54,7 +54,7 @@ export default {
 
 When set to `'all'` this option bypasses host checking. **THIS IS NOT RECOMMENDED** as apps that do not check the host are vulnerable to DNS rebinding attacks.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     allowedHosts: 'all',
@@ -64,7 +64,7 @@ export default {
 
 When set to `'auto'` this option always allows `localhost`, [`host`](#devserverhost), and [`client.webSocketURL.hostname`](#websocketurl):
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     allowedHosts: 'auto',
@@ -86,7 +86,7 @@ Provide a custom application instance for the dev server middleware stack.
 
 By default, `@rspack/dev-server` creates a `connect-next` app. If you need Express-only APIs such as `app.get()`, `app.post()`, or `res.send()`, provide your own Express app explicitly:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import express from 'express';
 
 export default {
@@ -107,7 +107,7 @@ export default {
 
 Allows to set log level in the browser, e.g. before reloading, before an error or when HMR is enabled.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     client: {
@@ -124,7 +124,7 @@ export default {
 
 Shows a full-screen overlay in the browser when there are compiler errors or warnings.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     client: {
@@ -146,7 +146,7 @@ All properties are optional and default to `true` when not provided.
 
 For example, to disable compilation warnings, you can provide the following configuration:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     client: {
@@ -164,7 +164,7 @@ To filter based on the thrown error, you can pass a function that accepts an `er
 
 For example, to ignore errors thrown by [`AbortController.abort()`](https://developer.mozilla.org/en-US/docs/Web/API/AbortController/abort):
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     client: {
@@ -192,7 +192,7 @@ The function will not have access to the variables declared in the outer scope w
 
 Prints compilation progress in percentage in the browser.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     client: {
@@ -209,7 +209,7 @@ export default {
 
 Tells dev server the number of times it should try to reconnect the client. When `true` it will try to reconnect unlimited times.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     client: {
@@ -221,7 +221,7 @@ export default {
 
 When set to `false` it will not try to reconnect.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     client: {
@@ -233,7 +233,7 @@ export default {
 
 You can also specify the exact number of times the client should try to reconnect.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     client: {
@@ -254,7 +254,7 @@ To create a custom client implementation, create a class that extends BaseClient
 
 Using path to `CustomClient.js`, a custom WebSocket client implementation, along with the compatible `'ws'` server:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -271,7 +271,7 @@ export default {
 
 Using custom, compatible WebSocket client and server implementations:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -297,7 +297,7 @@ When providing a custom client and server implementation make sure that they are
 
 This option allows specifying URL to web socket server (useful when you're proxying dev server and client script does not always know where to connect to).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     client: {
@@ -316,7 +316,7 @@ You can also specify an object with the following properties:
 - `protocol`: Tells clients connected to devServer to use the provided protocol.
 - `username`: Tells clients connected to devServer to use the provided username to authenticate.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     client: {
@@ -344,7 +344,7 @@ To get `protocol`/`hostname`/`port` from browser use `webSocketURL: 'auto://0.0.
 
 Enable [gzip compression](https://betterexplained.com/articles/how-to-optimize-your-site-with-gzip-compression/) for everything served:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     compress: true,
@@ -359,7 +359,7 @@ export default {
 
 Provide options to [`@rspack/dev-middleware`](https://github.com/rstackjs/rspack-dev-middleware), which serves Rspack build assets from the dev server.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     devMiddleware: {
@@ -380,7 +380,7 @@ export default {
 
 Adds headers to all responses:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     headers: {
@@ -392,7 +392,7 @@ export default {
 
 You can also pass an array:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     headers: [
@@ -411,7 +411,7 @@ export default {
 
 You can also pass a function:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     headers: () => {
@@ -428,7 +428,7 @@ export default {
 
 When using the [HTML5 History API](https://developer.mozilla.org/en-US/docs/Web/API/History), the `index.html` page will likely have to be served in place of any `404` responses. Enable `devServer.historyApiFallback` by setting it to `true`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     historyApiFallback: true,
@@ -438,7 +438,7 @@ export default {
 
 By providing an object this behavior can be controlled further using options like `rewrites`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     historyApiFallback: {
@@ -454,7 +454,7 @@ export default {
 
 When using dots in your path (common with Angular), you may need to use the `disableDotRule`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     historyApiFallback: {
@@ -473,7 +473,7 @@ For more options and information, see the [connect-history-api-fallback](https:/
 
 Specify a host to use. If you want your server to be accessible externally, specify it like this:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     host: '0.0.0.0',
@@ -502,7 +502,7 @@ Listen on an IPC socket instead of a host and port.
 
 When set to `true`, `@rspack/dev-server` uses a default socket path named `rspack-dev-server.sock` in the operating system temporary directory, or a Windows named pipe path on Windows. When set to a string, that string is used as the custom socket path.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     ipc: true,
@@ -512,7 +512,7 @@ export default {
 
 Use a custom socket path:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     ipc: '/tmp/rspack-dev-server.sock',
@@ -527,7 +527,7 @@ export default {
 
 Enable Rspack's hot module replacement feature:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     hot: true,
@@ -537,7 +537,7 @@ export default {
 
 To enable HMR without page refresh as a fallback in case of build failures, use `hot: 'only'`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     hot: 'only',
@@ -552,7 +552,7 @@ export default {
 
 By default, the dev server will reload/refresh the page when file changes are detected. [`devServer.hot`](#devserverhot) option must be disabled or [`devServer.watchFiles`](#devserverwatchfiles) option must be enabled in order for `liveReload` to take effect. Disable `devServer.liveReload` by setting it to `false`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     liveReload: false,
@@ -570,7 +570,7 @@ Live reloading works only with web related [targets](/config/target) like `web`,
 
 Provides the ability to execute a custom function when @rspack/dev-server starts listening for connections on a port.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     onListening: function (devServer) {
@@ -592,7 +592,7 @@ export default {
 
 Tells dev server to open the browser after server had been started. Set it to `true` to open your default browser.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     open: true,
@@ -606,7 +606,7 @@ When using `rspack dev` or `rspack serve`, you can override this option from the
 
 To open a specified page in a browser:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     open: ['/my-page'],
@@ -616,7 +616,7 @@ export default {
 
 To open multiple specified pages in browser:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     open: ['/my-page', '/another-page'],
@@ -626,7 +626,7 @@ export default {
 
 Provide browser name to use instead of the default one:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     open: {
@@ -640,7 +640,7 @@ export default {
 
 The object accepts all [open](https://www.npmjs.com/package/open) options:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     open: {
@@ -665,7 +665,7 @@ The browser application name is platform-dependent. Don't hard code it in reusab
 
 Specify a port number to listen for requests on:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     port: 8080,
@@ -675,7 +675,7 @@ export default {
 
 `port` option can't be `null` or an empty string, to automatically use a free port please use `port: 'auto'`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     port: 'auto',
@@ -695,7 +695,7 @@ This feature is powered by [http-proxy-middleware](https://github.com/chimurai/h
 
 Forward `/api/*` requests to `https://example.com`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     proxy: [
@@ -712,7 +712,7 @@ export default {
 
 You can also proxy to a local service:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     proxy: [
@@ -731,7 +731,7 @@ export default {
 
 Use `pathRewrite` to rewrite request paths, for example rewriting `/foo` to `/bar` on the target service:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     proxy: [
@@ -751,7 +751,7 @@ export default {
 
 `pathFilter` matches request paths for proxying, and supports strings, arrays, and functions. `context` is an alias of `pathFilter`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     proxy: [
@@ -776,7 +776,7 @@ export default {
 
 Allows to set server and options (by default `'http'`).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     server: 'http',
@@ -786,7 +786,7 @@ export default {
 
 To serve over `HTTPS` with a self-signed certificate:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     server: 'https',
@@ -796,7 +796,7 @@ export default {
 
 To serve over `HTTP/2` with a self-signed certificate:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     server: 'http2',
@@ -810,7 +810,7 @@ If you use `server: 'https'` or `server: 'http2'` without providing `server.opti
 
 Use the object syntax to provide your own certificate:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     server: {
@@ -833,7 +833,7 @@ It also allows you to set additional [TLS options](https://nodejs.org/api/tls.ht
 <Tabs>
   <Tab label="ESM">
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -858,7 +858,7 @@ export default {
   </Tab>
   <Tab label="CJS">
 
-```js title="rspack.config.cjs"
+```js filename="rspack.config.cjs"
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -892,7 +892,7 @@ Whether `@rspack/dev-server` registers `SIGINT` and `SIGTERM` handlers to gracef
 
 Set it to `false` when another process manager or test runner owns signal handling.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     setupExitSignals: false,
@@ -906,7 +906,7 @@ export default {
 
 Provides the ability to execute a custom function and apply custom middleware(s).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     setupMiddlewares: (middlewares, devServer) => {
@@ -971,7 +971,7 @@ You can use the following forms:
 
 Set it to `false` to disable static file serving:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     static: false,
@@ -981,7 +981,7 @@ export default {
 
 When set to a string, it is equivalent to configuring `static.directory`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     static: 'assets',
@@ -991,7 +991,7 @@ export default {
 
 To serve multiple static directories, pass an array:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     static: ['assets', 'css'],
@@ -1008,7 +1008,7 @@ Tells the server which directory to read static files from, the value is an abso
 
 `directory` only controls which folder is read from disk. It does not decide where Rspack compilation assets are served from. The URL prefix for these static files is controlled by [`static.publicPath`](#publicpath).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -1022,7 +1022,7 @@ export default {
 
 Provide an array of objects if you have multiple static folders:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -1047,7 +1047,7 @@ It is recommended to use an absolute path.
 
 Allows configuring lower-level options for serving files. See the [express.static](https://expressjs.com/en/api.html#express.static) documentation for the available options.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     static: {
@@ -1068,7 +1068,7 @@ Tells the server at which URL to serve the content from [`static.directory`](#di
 
 For example, to serve the file `assets/manifest.json` at `/serve-public-path-url/manifest.json`, configure it like this:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -1083,7 +1083,7 @@ export default {
 
 Provide an array of objects if you have multiple static folders with different URL prefixes:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -1104,7 +1104,7 @@ export default {
 
 You can also mount the same static directory on multiple URL prefixes:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -1123,7 +1123,7 @@ export default {
 
 Controls whether files in [`static.directory`](#directory) are watched for changes. By default, changes to static files trigger a full page reload. Set it to `false` to disable watching.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -1138,7 +1138,7 @@ export default {
 
 You can also pass an object to configure advanced watch options. See the [`chokidar`](https://github.com/paulmillr/chokidar) documentation for the available options.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -1164,7 +1164,7 @@ When files matched by `watchFiles` change, dev server triggers a full page refre
 
 For example, watch a couple of directories and ignore everything except `.php` files:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     watchFiles: {
@@ -1185,7 +1185,7 @@ export default {
 
 You can also provide an array when you need multiple entries:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     watchFiles: [
@@ -1218,7 +1218,7 @@ The current default mode is `'ws'`. This mode uses [ws](https://www.npmjs.com/pa
 
 For example, using custom WebSocket client and server implementations:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);

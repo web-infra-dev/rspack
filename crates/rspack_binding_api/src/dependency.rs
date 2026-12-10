@@ -5,7 +5,9 @@ use napi::{
   bindgen_prelude::{Array, Object, ToNapiValue},
 };
 use napi_derive::napi;
-use rspack_core::{Compilation, CompilationId, DependencyId, DependencyRef, ModuleGraph, internal};
+use rspack_core::{
+  Compilation, CompilationId, DependencyId, DependencyRef, ModuleGraph, WeakDependencyRef, internal,
+};
 use rspack_napi::OneShotInstanceRef;
 use rspack_plugin_javascript::dependency::{
   CommonJsExportRequireDependency, ESMExportImportedSpecifierDependency,
@@ -15,16 +17,32 @@ use rustc_hash::FxHashMap as HashMap;
 
 use crate::{module::ModuleObject, module_graph::require_module_graph, with_compilation};
 
-// A dependency remains readable while its JS wrapper owns a shared reference.
+// The JS wrapper accesses the dependency directly without extending its lifetime.
 // Graph-derived properties still require the compilation that supplied it.
 #[napi]
 pub struct Dependency {
   compilation_id: Option<CompilationId>,
   pub(crate) dependency_id: DependencyId,
-  dependency: DependencyRef,
+  dependency: WeakDependencyRef,
 }
 
 impl Dependency {
+  #[cold]
+  #[inline(never)]
+  fn released_error(&self) -> napi::Error {
+    napi::Error::from_reason(format!(
+      "Unable to access dependency with id = {:?} now. The dependency has been released on the Rust side.",
+      self.dependency_id
+    ))
+  }
+
+  fn upgrade(&self) -> napi::Result<DependencyRef> {
+    self
+      .dependency
+      .upgrade()
+      .ok_or_else(|| self.released_error())
+  }
+
   fn with_graph<R>(
     &self,
     f: impl FnOnce(&Compilation, &ModuleGraph, &dyn rspack_core::Dependency) -> napi::Result<R>,
@@ -54,7 +72,7 @@ impl Dependency {
     js_name = "_parentModule",
     ts_return_type = "Module | undefined"
   )]
-  pub fn parent_module(&mut self) -> napi::Result<Option<ModuleObject>> {
+  pub fn parent_module(&mut self) -> napi::Result<Either<Option<ModuleObject>, ()>> {
     self
       .with_graph(|compilation, module_graph, dependency| {
         let parent_module = module_graph
@@ -63,22 +81,23 @@ impl Dependency {
           .map(|m| ModuleObject::with_ref(m.as_ref(), compilation.compiler_id()));
         Ok(parent_module)
       })
-      .map(Option::flatten)
+      // Without a graph context, expose the graph property as JS undefined.
+      .map(|parent| parent.map_or(Either::B(()), Either::A))
   }
 
   #[napi(getter)]
   pub fn get_type(&mut self) -> napi::Result<String> {
-    Ok(self.dependency.dependency_type().as_str().to_string())
+    Ok(self.upgrade()?.dependency_type().as_str().to_string())
   }
 
   #[napi(getter)]
   pub fn category(&mut self) -> napi::Result<String> {
-    Ok(self.dependency.category().as_str().to_string())
+    Ok(self.upgrade()?.category().as_str().to_string())
   }
 
   #[napi(getter)]
   pub fn request(&mut self) -> napi::Result<napi::Either<String, ()>> {
-    Ok(match self.dependency.as_module_dependency() {
+    Ok(match self.upgrade()?.as_module_dependency() {
       Some(dep) => napi::Either::A(dep.request().to_string()),
       None => napi::Either::B(()),
     })
@@ -86,7 +105,7 @@ impl Dependency {
 
   #[napi(getter, ts_return_type = "Record<string, string> | undefined")]
   pub fn attributes<'a>(&mut self, env: &'a Env) -> napi::Result<Either<Object<'a>, ()>> {
-    Ok(match self.dependency.get_attributes() {
+    Ok(match self.upgrade()?.get_attributes() {
       Some(attributes) => {
         let mut object = Object::new(env)?;
         for (key, value) in attributes.iter() {
@@ -100,7 +119,7 @@ impl Dependency {
 
   #[napi(getter)]
   pub fn critical(&mut self) -> napi::Result<bool> {
-    Ok(match self.dependency.as_context_dependency() {
+    Ok(match self.upgrade()?.as_context_dependency() {
       Some(dep) => dep.critical().is_some(),
       None => false,
     })
@@ -108,7 +127,7 @@ impl Dependency {
 
   #[napi(setter)]
   pub fn set_critical(&mut self, val: bool) -> napi::Result<()> {
-    if let Some(dep) = self.dependency.as_context_dependency()
+    if let Some(dep) = self.upgrade()?.as_context_dependency()
       && !val
     {
       dep.set_critical(None);
@@ -155,7 +174,7 @@ impl Dependency {
 
   #[napi(getter)]
   pub fn loc(&mut self) -> napi::Result<Option<crate::location::DependencyLocation>> {
-    Ok(self.dependency.loc().map(|loc| loc.into()))
+    Ok(self.upgrade()?.loc().map(|loc| loc.into()))
   }
 }
 
@@ -171,28 +190,28 @@ thread_local! {
 pub struct DependencyWrapper {
   dependency_id: DependencyId,
   dependency: DependencyRef,
-  cache_compilation_id: CompilationId,
+  cache_compilation_id: Option<CompilationId>,
   compilation_id: Option<CompilationId>,
 }
 
 impl DependencyWrapper {
-  pub fn from_graph(dependency: DependencyRef, compilation_id: CompilationId) -> Self {
-    let dependency_id = *dependency.id();
+  pub fn new(dependency: DependencyRef, compilation_id: Option<CompilationId>) -> Self {
     Self {
-      dependency_id,
+      dependency_id: *dependency.id(),
       dependency,
       cache_compilation_id: compilation_id,
-      compilation_id: Some(compilation_id),
+      compilation_id,
     }
   }
 
+  pub fn from_graph(dependency: DependencyRef, compilation_id: CompilationId) -> Self {
+    Self::new(dependency, Some(compilation_id))
+  }
+
   pub fn from_hook(dependency: DependencyRef, compilation_id: CompilationId) -> Self {
-    let dependency_id = *dependency.id();
     Self {
-      dependency_id,
-      dependency,
-      cache_compilation_id: compilation_id,
-      compilation_id: None,
+      cache_compilation_id: Some(compilation_id),
+      ..Self::new(dependency, None)
     }
   }
 
@@ -210,9 +229,19 @@ impl ToNapiValue for DependencyWrapper {
     val: Self,
   ) -> napi::Result<napi::sys::napi_value> {
     unsafe {
+      let Some(compilation_id) = val.cache_compilation_id else {
+        return Dependency::to_napi_value(
+          env,
+          Dependency {
+            compilation_id: None,
+            dependency_id: val.dependency_id,
+            dependency: val.dependency.downgrade(),
+          },
+        );
+      };
       DEPENDENCY_INSTANCE_REFS.with(|refs| {
         let mut refs_by_compilation_id = refs.borrow_mut();
-        let entry = refs_by_compilation_id.entry(val.cache_compilation_id);
+        let entry = refs_by_compilation_id.entry(compilation_id);
         let refs = match entry {
           std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
           std::collections::hash_map::Entry::Vacant(entry) => {
@@ -226,7 +255,7 @@ impl ToNapiValue for DependencyWrapper {
             let r = occupied_entry.get_mut();
             let instance = &mut **r;
             instance.compilation_id = val.compilation_id;
-            instance.dependency = val.dependency;
+            instance.dependency = val.dependency.downgrade();
 
             ToNapiValue::to_napi_value(env, r)
           }
@@ -234,7 +263,7 @@ impl ToNapiValue for DependencyWrapper {
             let js_dependency = Dependency {
               compilation_id: val.compilation_id,
               dependency_id: val.dependency_id,
-              dependency: val.dependency,
+              dependency: val.dependency.downgrade(),
             };
             let r = vacant_entry.insert(OneShotInstanceRef::new(env, js_dependency)?);
             ToNapiValue::to_napi_value(env, r)

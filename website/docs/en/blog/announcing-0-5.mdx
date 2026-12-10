@@ -47,7 +47,7 @@ In order to achieve old behavior, please remove `rules[].type` or change it to `
 
 To transform a `.jsx` file:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -71,7 +71,7 @@ export default {
 
 To transform a `.tsx` file:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -95,7 +95,7 @@ export default {
 
 To transform a `.ts` file:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -120,7 +120,7 @@ export default {
 
 Rspack aligns [target](/config/target) with webpack. Instead of transforming arbitrary user code, Rspack now lets loaders control the transformation of user land code. To transform user land code to which your target environment(s) needed, add `env` to `builtin:swc-loader`:
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -150,7 +150,7 @@ export default {
 
 In order to get the same behavior, change `resolve.extensions` to this:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     extensions: ['...', '.tsx', '.ts', '.jsx'], // "..." means to extend from the default extensions

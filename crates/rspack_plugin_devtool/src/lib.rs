@@ -1,6 +1,7 @@
 mod eval_dev_tool_module_plugin;
 mod eval_source_map_dev_tool_plugin;
 mod generate_debug_id;
+mod inline_source_map;
 mod module_filename_helpers;
 mod source_map_dev_tool_module_options_plugin;
 mod source_map_dev_tool_plugin;

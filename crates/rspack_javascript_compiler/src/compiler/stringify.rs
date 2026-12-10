@@ -1,4 +1,4 @@
-use std::{borrow::Cow, sync::Arc};
+use std::sync::Arc;
 
 use bytes_str::BytesStr;
 use rspack_error::Result;
@@ -6,8 +6,8 @@ use rspack_sources::{
   MapOptions, Mapping, OriginalLocation, Source, SourceMap, SourceMapSource,
   SourceMapSourceOptions, encode_mappings,
 };
-use rspack_util::source_map::SourceMapKind;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rspack_util::{fx_hash::FxIndexSet, source_map::SourceMapKind};
+use rustc_hash::FxHashMap;
 use swc_core::{
   common::{
     BytePos, FileName, LineCol, SourceFile, SourceMap as SwcSourceMap,
@@ -26,7 +26,7 @@ use swc_core::{
   },
 };
 
-use super::{JavaScriptCompiler, TransformOutput};
+use super::{JavaScriptCompiler, TransformOutput, source_map_builder::SourceMapBuilder};
 
 #[derive(Default, Clone, Debug)]
 pub struct SourceMapConfig {
@@ -78,6 +78,8 @@ pub struct PrintOptions<'a> {
   pub target: EsVersion,
   pub source_map_config: SourceMapConfig,
   pub input_source_map: Option<SourceMap>,
+  /// The SWC file that contains all source-backed spans in the program, if known.
+  pub single_source_file: Option<&'a SourceFile>,
   pub minify: bool,
   pub comments: Option<&'a dyn Comments>,
   pub preamble: &'a str,
@@ -93,6 +95,7 @@ impl JavaScriptCompiler {
       target,
       mut source_map_config,
       input_source_map,
+      single_source_file,
       minify,
       comments,
       preamble,
@@ -144,7 +147,50 @@ impl JavaScriptCompiler {
       unsafe { String::from_utf8_unchecked(buf) }
     };
 
-    let map = if source_map_config.enabled() {
+    let map = if !source_map_config.enabled() {
+      None
+    } else if let (Some(map), Some(file)) = (input_source_map.as_ref(), single_source_file)
+      && map.source_root().is_none()
+    {
+      let mut converter = SourceMapPositionConverter::default();
+      let mut previous_unnamed = None;
+      let mut names = FxIndexSet::default();
+      let mut mappings = Vec::with_capacity(src_map_buf.len());
+      mappings.extend(src_map_buf.into_iter().filter_map(|(pos, dst)| {
+        if pos.is_reserved_for_comments() || (pos.is_dummy() && dst.line == 0 && dst.col == 0) {
+          return None;
+        }
+        let (line, column) = if pos == BytePos(u32::MAX) {
+          (1, 0)
+        } else if pos >= file.start_pos && pos <= file.end_pos {
+          converter.convert(file, pos)?
+        } else {
+          return None;
+        };
+        let name = source_map_config.name_for_bytepos(pos);
+        // The standalone SWC map encoder coalesces adjacent unnamed mappings
+        // to the same input position on a generated line.
+        let unnamed = name.is_none().then_some((dst.line, line, column));
+        if unnamed.is_some() && unnamed == previous_unnamed {
+          return None;
+        }
+        previous_unnamed = unnamed;
+        Some(Mapping {
+          generated_line: dst.line + 1,
+          generated_column: dst.col,
+          original: Some(OriginalLocation {
+            source_index: 0,
+            original_line: line,
+            original_column: column,
+            name_index: name.map(|name| names.insert_full(name).0 as u32),
+          }),
+        })
+      }));
+      Some(map.compose(
+        mappings.into_iter(),
+        names.into_iter().map(BytesStr::from_str_slice),
+      ))
+    } else {
       build_rspack_source_map(
         &source_map,
         &src_map_buf,
@@ -152,8 +198,6 @@ impl JavaScriptCompiler {
         &source_map_config,
         &src,
       )
-    } else {
-      None
     };
 
     Ok(TransformOutput {
@@ -171,26 +215,26 @@ fn build_rspack_source_map(
   config: &SourceMapConfig,
   generated_code: &str,
 ) -> Option<SourceMap> {
-  let mut builder = RspackSourceMapBuilder::default();
+  let mut builder = SourceMapBuilder::default();
 
   let mut cur_file: Option<Lrc<SourceFile>> = None;
   let mut cur_src_id = 0u32;
   let mut prev_dst_line = u32::MAX;
   let mut position_converter = SourceMapPositionConverter::default();
 
-  for (raw_pos, lc) in mappings {
+  let mappings = mappings.iter().filter_map(|(raw_pos, lc)| {
     let pos = *raw_pos;
 
     if pos.is_reserved_for_comments() {
-      continue;
+      return None;
     }
 
     if lc.line == 0 && lc.col == 0 && pos.is_dummy() {
-      continue;
+      return None;
     }
 
     if pos == BytePos(u32::MAX) {
-      builder.add_mapping(Mapping {
+      return Some(Mapping {
         generated_line: lc.line + 1,
         generated_column: lc.col,
         original: Some(OriginalLocation {
@@ -200,21 +244,18 @@ fn build_rspack_source_map(
           name_index: None,
         }),
       });
-      continue;
     }
 
     let file = match cur_file {
       Some(ref file) if file.start_pos <= *raw_pos && *raw_pos < file.end_pos => file,
       _ => {
-        let Some(file) = swc_cm.try_lookup_source_file(*raw_pos).ok().flatten() else {
-          continue;
-        };
+        let file = swc_cm.try_lookup_source_file(*raw_pos).ok().flatten()?;
         if config.skip(&file.name) {
-          continue;
+          return None;
         }
 
         cur_src_id = builder.add_source(
-          Cow::Owned(config.file_name_to_source(&file.name)),
+          config.file_name_to_source(&file.name).into(),
           config
             .inline_sources_content(&file.name)
             .then(|| file.src.clone()),
@@ -229,22 +270,21 @@ fn build_rspack_source_map(
     };
 
     if config.skip(&file.name) {
-      continue;
+      return None;
     }
 
     if !config.emit_columns(&file.name) && lc.line == prev_dst_line {
-      continue;
+      return None;
     }
 
-    let Some((original_line, original_column)) = position_converter.convert(file, pos) else {
-      continue;
-    };
+    let (original_line, original_column) = position_converter.convert(file, pos)?;
 
     let name_index = config
       .name_for_bytepos(pos)
       .map(|name| builder.add_name(name));
 
-    builder.add_mapping(Mapping {
+    prev_dst_line = lc.line;
+    Some(Mapping {
       generated_line: lc.line + 1,
       generated_column: lc.col,
       original: Some(OriginalLocation {
@@ -253,11 +293,11 @@ fn build_rspack_source_map(
         original_column,
         name_index,
       }),
-    });
-    prev_dst_line = lc.line;
-  }
+    })
+  });
 
-  let intermediate_map = builder.into_source_map();
+  let mappings = encode_mappings(mappings);
+  let intermediate_map = builder.into_source_map(mappings);
   if let Some(input_source_map) = input_source_map {
     let name = intermediate_map
       .get_source(0)
@@ -274,69 +314,6 @@ fn build_rspack_source_map(
   } else {
     Some(intermediate_map)
   }
-}
-
-#[derive(Default)]
-struct RspackSourceMapBuilder<'a> {
-  mappings: Vec<Mapping>,
-  sources_content: Vec<Option<BytesStr>>,
-  source_indices: FxHashMap<Cow<'a, str>, u32>,
-  name_indices: FxHashMap<Cow<'a, str>, u32>,
-  ignore_list: FxHashSet<u32>,
-}
-
-impl<'a> RspackSourceMapBuilder<'a> {
-  fn add_source(&mut self, source: Cow<'a, str>, source_content: Option<BytesStr>) -> u32 {
-    if let Some(index) = self.source_indices.get(source.as_ref()) {
-      return *index;
-    }
-
-    let index = self.source_indices.len() as u32;
-    self.sources_content.push(source_content);
-    self.source_indices.insert(source, index);
-    index
-  }
-
-  fn add_to_ignore_list(&mut self, source_index: u32) {
-    self.ignore_list.insert(source_index);
-  }
-
-  fn add_name(&mut self, name: &'a str) -> u32 {
-    if let Some(index) = self.name_indices.get(name) {
-      return *index;
-    }
-
-    let index = self.name_indices.len() as u32;
-    self.name_indices.insert(Cow::Borrowed(name), index);
-    index
-  }
-
-  fn add_mapping(&mut self, mapping: Mapping) {
-    self.mappings.push(mapping);
-  }
-
-  fn into_source_map(self) -> SourceMap {
-    let mut source_map = SourceMap::new(
-      encode_mappings(self.mappings.into_iter()).into(),
-      ordered_texts(self.source_indices),
-      self.sources_content,
-      ordered_texts(self.name_indices),
-    );
-    if !self.ignore_list.is_empty() {
-      let mut ignore_list = self.ignore_list.into_iter().collect::<Vec<_>>();
-      ignore_list.sort_unstable();
-      source_map.set_ignore_list(Some(Cow::Owned(ignore_list)));
-    }
-    source_map
-  }
-}
-
-fn ordered_texts(entries: FxHashMap<Cow<'_, str>, u32>) -> Vec<BytesStr> {
-  let mut ordered = vec![BytesStr::new(); entries.len()];
-  for (value, index) in entries {
-    ordered[index as usize] = value.into_owned().into();
-  }
-  ordered
 }
 
 #[derive(Default)]

@@ -165,7 +165,7 @@ impl FileSystemDependencies {
         !self.excluded_paths.contains(&path)
           && (dependency_counter.related_resource_ids(&path).is_some()
             || dependencies.contains(&path))
-          && path.to_string_lossy() == value,
+          && path.as_str() == value,
       )
     })
   }

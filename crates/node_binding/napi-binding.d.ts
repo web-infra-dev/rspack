@@ -59,7 +59,8 @@ export type JsSourceFromJs =
 	| { kind: "concat"; children: JsSourceFromJs[] }
 	| { kind: "replace"; original: JsSourceFromJs; replacements: JsReplaceSourceEdit[]; fallback: () => JsSourceFromJs }
 
-export type CompilerId = void;
+export type CompilerId = number;
+export type CompilationId = number;
 /* -- banner.d.ts end -- */
 
 /* -- napi-rs generated below -- */
@@ -78,6 +79,13 @@ export declare class Assets {
 export declare class AsyncDependenciesBlock {
   get dependencies(): Dependency[]
   get blocks(): AsyncDependenciesBlock[]
+}
+
+/** Read-only operations on a compilation's built module collection. */
+export declare class BuiltModules {
+  size(): number
+  has(value: Module): boolean
+  values(): ReadonlyArray<Module>
 }
 
 export declare class Chunk {
@@ -124,6 +132,7 @@ export declare class ChunkGroup {
   get name(): string | undefined
   get origins(): Array<JsChunkGroupOrigin>
   get childrenIterable(): ChunkGroup[]
+  get parentsIterable(): ChunkGroup[]
   isInitial(): boolean
   getParents(): ChunkGroup[]
   getRuntimeChunk(): Chunk
@@ -229,7 +238,7 @@ export declare class JsCompilation {
   getAssetSource(name: string): JsSource | null
   getAssetNativeSource(name: string): JsNativeSource | null
   get modules(): Modules
-  get builtModules(): Array<Module>
+  get builtModules(): BuiltModules
   getOptimizationBailout(): Array<JsStatsOptimizationBailout>
   get chunks(): Chunks
   getNamedChunkKeys(): Array<string>
@@ -281,6 +290,7 @@ export declare class JsCompilation {
   addInclude(args: [string, EntryDependency, JsEntryOptions | undefined][], callback: (errMsg: Error | null, results: [string | null, Module][]) => void): void
   get codeGenerationResults(): CodeGenerationResults
   createStatsWarnings(warnings: Array<RspackError>, colored?: boolean | undefined | null): JsStatsError[]
+  static getById(id: CompilationId): JsCompilation | null
 }
 
 export declare class JsCompiler {
@@ -293,6 +303,7 @@ export declare class JsCompiler {
   close(): Promise<void>
   getVirtualFileStore(): VirtualFileStore | null
   getCompilerId(): ExternalObject<CompilerId>
+  static getById(id: CompilerId): JsCompiler | null
 }
 
 export declare class JsContextModuleFactoryAfterResolveData {
@@ -776,6 +787,17 @@ export interface JsCreateScriptData {
   chunk: Chunk
 }
 
+export interface JsDevtoolEntry {
+  type: 'javascript' | 'css' | 'all'
+  use: string | false
+}
+
+export declare enum JsDevtoolType {
+  JavaScript = 'javascript',
+  Css = 'css',
+  All = 'all',
+}
+
 export interface JsDiagnostic {
   message: string
   help?: string
@@ -845,6 +867,7 @@ export interface JsFactoryMeta {
 
 export interface JsHelpers {
   createModule: (kind: ModuleKind) => Module
+  createDescriptionFileData: (read: { (): string[]; (key: string): unknown }) => object
   applyIndexedArrayUpdates: <T>(source: ReadonlyArray<T>, target: T[], commands: Uint32Array) => void
   swapRemoveArrayElements: <T>(array: T[], removedIndices: Uint32Array) => void
 }
@@ -921,28 +944,6 @@ export interface JsLinkPreloadData {
   chunk: Chunk
 }
 
-export interface JsLoaderContext {
-  resource: string
-  _module: Module
-  hot: Readonly<boolean>
-  /** Content maybe empty in pitching stage */
-  content: string | Buffer | null
-  additionalData?: any
-  __internal__parseMeta: Record<string, string>
-  sourceMap?: Buffer
-  cacheable: boolean
-  dependencies: JsLoaderDependencies
-  addedDependencies: JsLoaderDependencies
-  removedDependencies: JsLoaderDependencies
-  loaderItems: Array<JsLoaderItem>
-  loaderIndex: number
-  loaderState: Readonly<JsLoaderState>
-  loaderChainStart: number
-  loaderChainEnd: number
-  __internal__error?: RspackError
-  __internal__diagnostics?: Array<JsRspackDiagnostic>
-}
-
 export interface JsLoaderDependencies {
   fileDependencies: Array<string>
   contextDependencies: Array<string>
@@ -950,16 +951,59 @@ export interface JsLoaderDependencies {
   buildDependencies: Array<string>
 }
 
-export interface JsLoaderItem {
+export interface JsLoaderDescriptor {
   loader: string
   type: string
   cache: boolean
+  codeFilter?: string | RegExp
+  parallel: boolean
+}
+
+export interface JsLoaderItemState {
   data: any
   normalExecuted: boolean
   pitchExecuted: boolean
-  codeFilter?: string | RegExp
   filterMatched: boolean
-  noPitch: boolean
+}
+
+export interface JsLoaderRunEffects {
+  error?: RspackError
+  diagnostics?: Array<JsRspackDiagnostic>
+  parseMeta?: Record<string, string>
+  loadersWithoutPitch?: Array<string>
+}
+
+export interface JsLoaderRunInputs {
+  resource: string
+  _module: Module
+  hot: Readonly<boolean>
+  loaders: Array<JsLoaderDescriptor>
+  loaderState: Readonly<JsLoaderState>
+  loaderChainStart: number
+  loaderChainEnd: number
+}
+
+export interface JsLoaderRunRequest {
+  inputs: JsLoaderRunInputs
+  state: JsLoaderRunState
+}
+
+export interface JsLoaderRunResult {
+  state: JsLoaderRunState
+  effects: JsLoaderRunEffects
+}
+
+export interface JsLoaderRunState {
+  /** Content maybe empty in pitching stage */
+  content: string | Buffer | null
+  additionalData?: any
+  sourceMap?: Buffer
+  cacheable: boolean
+  dependencies: JsLoaderDependencies
+  addedDependencies: JsLoaderDependencies
+  removedDependencies: JsLoaderDependencies
+  items: Array<JsLoaderItemState>
+  loaderIndex: number
 }
 
 export declare enum JsLoaderState {
@@ -972,12 +1016,6 @@ export interface JsLog {
   type: string
   args: Array<string | number>
   trace?: Array<string>
-}
-
-export interface JsModuleDescriptor {
-  identifier: string
-  name: string
-  id?: string | number | null
 }
 
 export interface JsModuleForIds {
@@ -993,7 +1031,7 @@ export interface JsNormalModuleFactoryCreateModuleArgs {
 }
 
 export interface JsOriginRecord {
-  moduleDescriptor?: JsModuleDescriptor
+  module?: ModuleSnapshot
   loc: string
   request: string
 }
@@ -1051,6 +1089,13 @@ export interface JsResourceData {
   fragment?: string
   descriptionFileData?: any
   descriptionFilePath?: string
+}
+
+export interface JsResourceDataUpdate {
+  resource: string
+  path?: string
+  query?: string
+  fragment?: string
 }
 
 export interface JsRscClientPluginOptions {
@@ -1384,9 +1429,9 @@ export interface JsStatsChunk {
   runtime: Array<string>
   reason?: string
   rendered: boolean
-  sizes: Array<JsStatsSize>
+  sizes: Record<string, number>
   origins: Array<JsOriginRecord>
-  modules?: Array<JsStatsModule>
+  moduleListId?: number
 }
 
 export interface JsStatsChunkGroup {
@@ -1419,14 +1464,20 @@ export interface JsStatsCompilation {
   entrypoints?: Array<JsStatsChunkGroup>
   errors: Array<JsStatsError>
   hash?: string
-  modules?: Array<JsStatsModule>
+  /**
+   * The shared snapshot table, addressed by snapshot index. The top-level
+   * module list occupies the first `moduleData.moduleRowOffsets[1]` entries.
+   */
+  modules?: Array<ModuleSnapshot>
+  moduleData?: JsStatsModuleData
+  reasonTable?: JsStatsReasonTable
   namedChunkGroups?: Array<JsStatsChunkGroup>
   warnings: Array<JsStatsError>
 }
 
 export interface JsStatsError {
   name?: string
-  moduleDescriptor?: JsModuleDescriptor
+  module?: ModuleSnapshot
   message: string
   chunkName?: string
   code?: string
@@ -1445,46 +1496,57 @@ export interface JsStatsGetAssets {
   assetsByChunkName: Array<JsStatsAssetsByChunkName>
 }
 
-export interface JsStatsModule {
-  commonAttributes: JsStatsModuleCommonAttributes
-  dependent?: boolean
-  issuerDescriptor?: JsModuleDescriptor
-  issuerPath?: Array<JsStatsModuleIssuer>
-  usedExports?: string | Array<string>
-  modules?: Array<JsStatsModule>
-}
-
-export interface JsStatsModuleCommonAttributes {
-  type: string
-  moduleType: string
-  layer?: string
-  size: number
-  sizes: Array<JsStatsSize>
-  built: boolean
-  codeGenerated: boolean
-  buildTimeExecuted: boolean
-  cached: boolean
-  moduleDescriptor?: JsModuleDescriptor
-  nameForCondition?: string
-  preOrderIndex?: number
-  postOrderIndex?: number
-  cacheable?: boolean
-  optional?: boolean
-  orphan?: boolean
-  failed?: boolean
-  errors?: number
-  warnings?: number
-  chunks?: Array<string | number> | undefined
-  assets?: Array<string>
-  reasons?: Array<JsStatsModuleReason>
-  providedExports?: Array<string>
-  optimizationBailout?: Array<string>
-  depth?: number
-  source?: string | Buffer
-}
-
-export interface JsStatsModuleIssuer {
-  moduleDescriptor: JsModuleDescriptor
+/**
+ * Module lists for one stats compilation, stored in contiguous module rows.
+ * A `module_row` identifies one list entry. Its `snapshot_index` addresses
+ * `JsStatsCompilation::modules`, where several rows can share a snapshot.
+ *
+ * - Compilation modules use list ID 1.
+ * - Chunk modules use the chunk's `module_list_id`.
+ * - Nested modules use `nested_module_list_ids[parent_module_row]`.
+ *
+ * A nonzero list ID `id` selects the half-open row range
+ * `module_row_offsets[id - 1]..module_row_offsets[id]`. The top-level module
+ * count is `module_row_offsets[1]` (zero when only chunk modules are requested).
+ *
+ * ```text
+ *                        | compilation | chunk | nested
+ * list ID                |      1      |   2   |   3
+ * module_row             |     0 1     |  2 3  |   4
+ * snapshot_index         |     0 1     |  1 2  |   0
+ *
+ * modules                 = [A, B, C]
+ * module_row_offsets      = [0, 2, 4, 5]
+ * snapshot_indices        = [1, 2, 0]       (module rows 2..5)
+ * nested_module_list_ids  = [0, 0, 0, 3, 0] (C owns the nested list)
+ * ```
+ *
+ * With `chunk.module_list_id = Some(2)`, the chunk covers
+ * `module_row_offsets[1]..module_row_offsets[2]`, or `2..4`.
+ * Module row 3 resolves to C via `snapshot_indices[3 - 2] = 2`.
+ * C's nested list ID is `nested_module_list_ids[3] = 3`, which covers `4..5`.
+ */
+export interface JsStatsModuleData {
+  /**
+   * For a top-level entry, `snapshot_index = module_row`. For a chunk or
+   * nested entry, read `snapshot_indices[module_row - top_level_module_count]`.
+   */
+  snapshotIndices: Uint32Array
+  /** Module row boundaries for each list. List ID 0 means no list. */
+  moduleRowOffsets: Uint32Array
+  /** Dependency status indexed by module row (0 absent, 1 false, 2 true). */
+  dependent?: Uint8Array
+  /** Reason view IDs indexed by module row. Zero means an empty reason list. */
+  reasonViewIds?: Uint8Array | Uint16Array | Uint32Array
+  /**
+   * Used exports indexed by snapshot index. Codes 0, 1, 2, and 3 mean
+   * absent, null, false, and true. Other codes select `export_lists[code - 4]`.
+   */
+  usedExports?: Uint32Array
+  /** Export name arrays referenced by `used_exports`. */
+  exportLists?: Array<Array<string>>
+  /** Nested list IDs indexed by the parent module row. Zero means no nested list. */
+  nestedModuleListIds?: Uint32Array
 }
 
 export interface JsStatsModuleProfile {
@@ -1492,29 +1554,14 @@ export interface JsStatsModuleProfile {
   building: number
 }
 
-export interface JsStatsModuleReason {
-  moduleDescriptor?: JsModuleDescriptor
-  resolvedModuleDescriptor?: JsModuleDescriptor
-  moduleChunks?: number
-  type?: string
-  userRequest?: string
-  explanation?: string
-  active: boolean
-  loc?: string
-}
-
 export interface JsStatsModuleTrace {
-  origin: JsStatsModuleTraceModule
-  module: JsStatsModuleTraceModule
+  origin: ModuleSnapshot
+  module: ModuleSnapshot
   dependencies: Array<JsStatsModuleTraceDependency>
 }
 
 export interface JsStatsModuleTraceDependency {
   loc: string
-}
-
-export interface JsStatsModuleTraceModule {
-  moduleDescriptor: JsModuleDescriptor
 }
 
 export interface JsStatsOptimizationBailout {
@@ -1547,9 +1594,23 @@ export interface JsStatsOptions {
   warnings: boolean
 }
 
-export interface JsStatsSize {
-  sourceType: string
-  size: number
+export interface JsStatsReasonTable {
+  modules: Array<ModuleSnapshot>
+  originChunkCounts: Uint32Array
+  originChunkCountWords: Uint32Array
+  strings: Array<string>
+  listOffsets: Uint32Array
+  originIds: Uint8Array | Uint16Array | Uint32Array
+  resolvedOriginIds: Uint8Array | Uint16Array | Uint32Array
+  typeIds: Uint8Array | Uint16Array | Uint32Array
+  requestIds: Uint8Array | Uint16Array | Uint32Array
+  explanationIds: Uint8Array | Uint16Array | Uint32Array
+  locIds: Uint8Array | Uint16Array | Uint32Array
+  viewListIds: Uint32Array
+  viewActivity: Uint32Array
+  viewOrder?: Uint32Array
+  activeWords: Uint32Array
+  order?: Uint8Array | Uint16Array | Uint32Array
 }
 
 export interface JsTap {
@@ -1649,6 +1710,38 @@ export declare function moduleSetBuildInfo(module: Module, value: BuildInfo): vo
 export declare function moduleSetFactoryMeta(module: Module, factoryMeta: JsFactoryMeta): void
 
 export declare function moduleSize(module: Module, ty?: string | null): number
+
+export interface ModuleSnapshot {
+  type?: string
+  moduleType?: string
+  layer?: string
+  size?: number
+  sizes?: Record<string, number>
+  built?: boolean
+  codeGenerated?: boolean
+  buildTimeExecuted?: boolean
+  cached?: boolean
+  identifier?: string
+  name?: string
+  id?: string | number | null
+  nameForCondition?: string
+  preOrderIndex?: number
+  postOrderIndex?: number
+  cacheable?: boolean
+  optional?: boolean
+  orphan?: boolean
+  failed?: boolean
+  errors?: number
+  warnings?: number
+  chunks?: Array<string | number> | undefined
+  assets?: Array<string>
+  providedExports?: Array<string>
+  optimizationBailout?: Array<string>
+  depth?: number
+  source?: string | Buffer
+  issuer?: ModuleSnapshot
+  issuerPath?: Array<ModuleSnapshot>
+}
 
 /**
  * Module Resolution Options
@@ -1877,7 +1970,7 @@ export interface NodeFsStats {
 
 export declare function normalModuleGetError(module: Module): RspackError | undefined
 
-export declare function normalModuleGetLoaders(module: Module): Array<JsLoaderItem>
+export declare function normalModuleGetLoaders(module: Module): Array<JsLoaderDescriptor>
 
 export declare function normalModuleGetMatchResource(module: Module): string | undefined
 
@@ -2053,6 +2146,9 @@ export interface RawCompilerPlatform {
 
 export interface RawConsumeOptions {
   key: string
+  request?: string
+  issuerLayer?: string
+  layer?: string
   import?: string
   importResolved?: string
   shareKey: string
@@ -2396,6 +2492,7 @@ export interface RawExperiments {
 export interface RawExposeOptions {
   key: string
   name?: string
+  layer?: string
   import: Array<string>
 }
 
@@ -2728,15 +2825,24 @@ export interface RawLimitChunkCountPluginOptions {
   maxChunks: number
 }
 
+export interface RawLoaderMetadata {
+  cacheVersion?: string
+  codeFilter?: string | RegExp
+  parallel?: boolean
+}
+
 export interface RawManifestExposeOption {
   path: string
   name: string
+  layer?: string
 }
 
 export interface RawManifestSharedOption {
   name: string
   version?: string
   requiredVersion?: string
+  shareScope?: string | Array<string>
+  layer?: string
   singleton?: boolean
 }
 
@@ -2843,9 +2949,8 @@ export interface RawModuleRule {
 export interface RawModuleRuleUse {
   loader: string
   options?: string
-  cache: boolean
-  optionsCacheKey: string
-  codeFilter?: string | RegExp
+  ident?: string
+  metadata?: RawLoaderMetadata
 }
 
 export interface RawNewCache {
@@ -2883,18 +2988,24 @@ export interface RawOptimizationOptions {
   innerGraph: boolean
   realContentHash: boolean
   mangleExports: boolean | string
+  moduleIds: boolean | string
   inlineExports: boolean
   concatenateModules: boolean
   avoidEntryIife: boolean
 }
 
 export interface RawOptimizeSharedConfig {
+  request?: string
+  issuerLayer?: string
   shareKey: string
+  shareScope?: string | Array<string>
   treeShaking: boolean
   usedExports?: Array<string>
+  layer?: string
 }
 
 export interface RawOptions {
+  devtool?: string | Array<JsDevtoolEntry>
   name?: string
   mode?: undefined | 'production' | 'development' | 'none'
   context: string
@@ -2911,7 +3022,6 @@ export interface RawOptions {
   node?: RawNodeOption
   amd?: string
   bail: boolean
-  __references: Record<string, any>
   __virtual_files?: Array<JsVirtualFile>
 }
 
@@ -2997,6 +3107,8 @@ export interface RawProgressPluginOptions {
 
 export interface RawProvideOptions {
   key: string
+  request?: string
+  layer?: string
   shareKey: string
   shareScope: string | Array<string>
   version?: string | false | undefined
@@ -3180,6 +3292,9 @@ export interface RawSharedContainerPluginOptions {
   name: string
   request: string
   version: string
+  shareKey?: string
+  shareScope?: string | Array<string>
+  layer?: string
   fileName?: string
   library: JsLibraryOptions
 }
@@ -3428,7 +3543,7 @@ export interface RegisterJsTaps {
   registerNormalModuleFactoryBeforeResolveTaps: (stages: Array<number>) => Array<{ function: ((arg: JsResolveData) => Promise<[boolean | undefined, JsResolveData]>); stage: number; }>
   registerNormalModuleFactoryFactorizeTaps: (stages: Array<number>) => Array<{ function: ((arg: JsResolveData) => Promise<JsResolveData>); stage: number; }>
   registerNormalModuleFactoryResolveTaps: (stages: Array<number>) => Array<{ function: ((arg: JsResolveData) => Promise<JsResolveData>); stage: number; }>
-  registerNormalModuleFactoryResolveForSchemeTaps: (stages: Array<number>) => Array<{ function: ((arg: JsResolveForSchemeArgs) => Promise<[boolean | undefined, JsResolveForSchemeArgs]>); stage: number; }>
+  registerNormalModuleFactoryResolveForSchemeTaps: (stages: Array<number>) => Array<{ function: ((arg: JsResolveForSchemeArgs) => Promise<[boolean | undefined, JsResourceDataUpdate]>); stage: number; }>
   registerNormalModuleFactoryAfterResolveTaps: (stages: Array<number>) => Array<{ function: ((arg: JsResolveData) => Promise<[boolean | undefined, JsResolveData]>); stage: number; }>
   registerNormalModuleFactoryCreateModuleTaps: (stages: Array<number>) => Array<{ function: ((arg: JsNormalModuleFactoryCreateModuleArgs) => Promise<void>); stage: number; }>
   registerContextModuleFactoryBeforeResolveTaps: (stages: Array<number>) => Array<{ function: ((arg: false | JsContextModuleFactoryBeforeResolveData) => Promise<false | JsContextModuleFactoryBeforeResolveData>); stage: number; }>

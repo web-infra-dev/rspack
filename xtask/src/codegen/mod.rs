@@ -1,12 +1,10 @@
 #![allow(clippy::unwrap_used)]
 
-use std::{
-  env, fs,
-  path::{Path, PathBuf},
-};
+use std::{env, fs};
 
 use anyhow::Result;
 use clap::Args;
+use rspack_paths::{Utf8Path as Path, Utf8PathBuf as PathBuf};
 
 fn get_workspace_root() -> PathBuf {
   Path::new(
@@ -22,7 +20,7 @@ fn run_impl() -> Result<()> {
   let workspace_root = get_workspace_root();
   let out_path = workspace_root.join("crates/rspack_workspace/src/generated.rs");
 
-  generate_workspace_versions(&out_path.to_string_lossy())?;
+  generate_workspace_versions(out_path.as_str())?;
   Ok(())
 }
 

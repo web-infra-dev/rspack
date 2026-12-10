@@ -1,11 +1,11 @@
 use std::{
   future::Future,
   hash::{Hash, Hasher},
-  path::Path,
   sync::Arc,
 };
 
 use rspack_cacheable::cacheable;
+use rspack_paths::Utf8Path as Path;
 use rspack_util::{fx_hash::FxDashMap, time::current_time};
 use rustc_hash::FxHasher;
 use tokio::sync::Mutex;

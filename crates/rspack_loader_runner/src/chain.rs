@@ -1,5 +1,7 @@
 use std::ops::Range;
 
+use smallvec::{SmallVec, smallvec};
+
 use crate::{LoaderExecutionKind, LoaderItem};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -16,9 +18,10 @@ enum LoaderChainKind {
 
 #[derive(Debug)]
 pub(crate) struct LoaderChains {
-  chains: Vec<LoaderChain>,
-  root_chain_by_loader: Vec<u8>,
-  execution_chain_by_loader: Vec<u16>,
+  // A single cached loader has both a cache chain and an execution chain.
+  chains: SmallVec<[LoaderChain; 2]>,
+  root_chain_by_loader: SmallVec<[u8; 1]>,
+  execution_chain_by_loader: SmallVec<[u16; 1]>,
 }
 
 impl LoaderChain {
@@ -138,7 +141,7 @@ impl LoaderChains {
 fn append_execution_chains<Context: Send>(
   loaders: &[LoaderItem<Context>],
   range: Range<usize>,
-  chains: &mut Vec<LoaderChain>,
+  chains: &mut SmallVec<[LoaderChain; 2]>,
   execution_chain_by_loader: &mut [u16],
 ) {
   let mut index = range.start;
@@ -164,9 +167,9 @@ fn plan_loader_chains<Context: Send>(loaders: &[LoaderItem<Context>]) -> LoaderC
     u8::MAX,
     loaders.len()
   );
-  let mut chains = Vec::new();
-  let mut root_chain_by_loader = vec![u8::MAX; loaders.len()];
-  let mut execution_chain_by_loader = vec![u16::MAX; loaders.len()];
+  let mut chains = SmallVec::<[LoaderChain; 2]>::with_capacity(loaders.len());
+  let mut root_chain_by_loader = smallvec![u8::MAX; loaders.len()];
+  let mut execution_chain_by_loader = smallvec![u16::MAX; loaders.len()];
   let mut index = 0;
 
   while index < loaders.len() {
@@ -204,7 +207,6 @@ fn plan_loader_chains<Context: Send>(loaders: &[LoaderItem<Context>]) -> LoaderC
   }
 
   let root_chain_count = chains.len();
-  chains.reserve(loaders.len());
   for root_chain_index in 0..root_chain_count {
     if !chains[root_chain_index].is_cache() {
       continue;

@@ -51,6 +51,7 @@ pub const C_RIGHT_CURLY: u8 = b'}';
 pub const C_LEFT_SQUARE: u8 = b'[';
 pub const C_RIGHT_SQUARE: u8 = b']';
 
+pub const C_EXCLAMATION_MARK: u8 = b'!';
 pub const C_QUOTATION_MARK: u8 = b'"';
 pub const C_APOSTROPHE: u8 = b'\'';
 
@@ -448,6 +449,12 @@ impl<'s> Lexer<'s> {
             || options
               .property
               .is_some_and(|property| special_value_is_candidate(property, name, icss_symbols)));
+        let is_dependency_function = is_function
+          && if options.track_local_functions {
+            function.is_dependency()
+          } else {
+            function.is_url_dependency()
+          };
         if block_item.as_ref().is_some_and(|candidate| {
           candidate.preserve_selector_tokens()
             && ((is_function && !defer_rule_events)
@@ -455,7 +462,7 @@ impl<'s> Lexer<'s> {
               || (!is_function && candidate.preserve_ident()))
         }) || flags.has_escape()
           || is_candidate
-          || (is_function && function.is_dependency())
+          || is_dependency_function
           || (is_function && preserve_delimiters)
         {
           let is_url = function == FunctionKind::Url;
@@ -692,6 +699,11 @@ impl<'s> Lexer<'s> {
         C_SEMICOLON
           if RecoveryBoundary::at(TokenKind::Semicolon, value_is_nested(state, &block_item))
             .is_some() =>
+        {
+          break;
+        }
+        C_EXCLAMATION_MARK
+          if options.property.is_some() && !value_is_nested(state, &block_item) =>
         {
           break;
         }
@@ -1955,6 +1967,7 @@ struct GenericValueScanOptions {
   keep_comments: bool,
   preserve_strings: bool,
   preserve_delimiters: bool,
+  track_local_functions: bool,
   property: Option<PropertyKind>,
   stop_at_top_level_left_curly: bool,
   allow_flat_scan: bool,
@@ -2000,8 +2013,24 @@ impl FunctionKind {
   }
 
   #[inline]
+  fn is_url_dependency(self) -> bool {
+    matches!(self, Self::Url | Self::ImageSet)
+  }
+
+  #[inline]
   fn is_dependency(self) -> bool {
-    matches!(self, Self::Url | Self::ImageSet | Self::Var | Self::Dashed)
+    matches!(
+      self,
+      Self::Url | Self::ImageSet | Self::PaletteMix | Self::Var | Self::Dashed
+    )
+  }
+
+  #[inline]
+  pub(crate) const fn tracks_balanced_function(self) -> bool {
+    matches!(
+      self,
+      Self::Url | Self::ImageSet | Self::Layer | Self::Supports | Self::PaletteMix
+    )
   }
 }
 
@@ -2322,11 +2351,13 @@ impl<'a, 's> TokenStream<'a, 's> {
   /// The position of the next yet-untokenized source byte. The buffer may
   /// still hold tokens; callers must drain `next` before fast-forwarding.
   #[inline]
+  #[allow(clippy::fn_params_excessive_bools)]
   pub(crate) fn fast_forward_generic_value_if_buffer_empty<F, C>(
     &mut self,
     keep_comments: bool,
     preserve_strings: bool,
     preserve_delimiters: bool,
+    track_local_functions: bool,
     mut is_candidate: F,
     mut is_comment_candidate: C,
   ) where
@@ -2342,6 +2373,7 @@ impl<'a, 's> TokenStream<'a, 's> {
         keep_comments,
         preserve_strings,
         preserve_delimiters,
+        track_local_functions,
         property: None,
         stop_at_top_level_left_curly: false,
         allow_flat_scan: false,
@@ -2362,6 +2394,7 @@ impl<'a, 's> TokenStream<'a, 's> {
     &mut self,
     preserve_strings: bool,
     preserve_delimiters: bool,
+    track_local_functions: bool,
   ) {
     if !self.buffered.is_empty() {
       return;
@@ -2378,6 +2411,7 @@ impl<'a, 's> TokenStream<'a, 's> {
         keep_comments: false,
         preserve_strings,
         preserve_delimiters,
+        track_local_functions,
         property: None,
         stop_at_top_level_left_curly: false,
         allow_flat_scan: true,
@@ -2394,11 +2428,13 @@ impl<'a, 's> TokenStream<'a, 's> {
   }
 
   #[inline]
+  #[allow(clippy::fn_params_excessive_bools)]
   pub(crate) fn fast_forward_at_rule_if_buffer_empty<F, C>(
     &mut self,
     keep_comments: bool,
     preserve_strings: bool,
     preserve_delimiters: bool,
+    track_local_functions: bool,
     mut is_candidate: F,
     mut is_comment_candidate: C,
   ) where
@@ -2414,6 +2450,7 @@ impl<'a, 's> TokenStream<'a, 's> {
         keep_comments,
         preserve_strings,
         preserve_delimiters,
+        track_local_functions,
         property: None,
         stop_at_top_level_left_curly: true,
         allow_flat_scan: false,
@@ -2432,11 +2469,13 @@ impl<'a, 's> TokenStream<'a, 's> {
   }
 
   #[inline]
+  #[allow(clippy::fn_params_excessive_bools)]
   pub(crate) fn fast_forward_special_value_if_buffer_empty(
     &mut self,
     keep_comments: bool,
     preserve_strings: bool,
     preserve_delimiters: bool,
+    track_local_functions: bool,
     property: PropertyKind,
     icss_symbols: Option<&FxHashSet<&str>>,
   ) {
@@ -2449,6 +2488,7 @@ impl<'a, 's> TokenStream<'a, 's> {
         keep_comments,
         preserve_strings,
         preserve_delimiters,
+        track_local_functions,
         property: Some(property),
         stop_at_top_level_left_curly: false,
         allow_flat_scan: false,

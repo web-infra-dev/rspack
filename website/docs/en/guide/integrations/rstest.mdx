@@ -8,7 +8,7 @@ import { PackageManagerTabs } from '@theme';
 
 [Rstest](https://rstest.rs/) is a JavaScript testing framework powered by Rspack. It runs tests through Rspack's bundling pipeline, and its official adapter can reuse module resolution, transforms, and plugins from an existing Rspack configuration.
 
-This guide covers unit testing with Rstest and end-to-end testing with [`@rstest/playwright`](https://rstest.rs/guide/advanced/playwright).
+This guide covers unit testing with Rstest and end-to-end testing with [`@rstest/playwright`](https://rstest.rs/guide/basic/e2e-testing).
 
 ## Set up Rstest
 
@@ -24,7 +24,7 @@ Install Rstest and the official Rspack adapter as development dependencies:
 
 Then add scripts for running tests and watching for changes:
 
-```json title="package.json"
+```json filename="package.json"
 {
   "scripts": {
     "test": "rstest",
@@ -37,7 +37,7 @@ Then add scripts for running tests and watching for changes:
 
 Create an `rstest.config.ts` file in the project root and use `withRspackConfig` to reuse the existing Rspack configuration:
 
-```ts title="rstest.config.ts"
+```ts filename="rstest.config.ts"
 import { withRspackConfig } from '@rstest/adapter-rspack';
 import { defineConfig } from '@rstest/core';
 
@@ -50,7 +50,7 @@ The adapter loads `rspack.config.ts`, maps compatible Rspack options to Rstest, 
 
 :::note
 
-By default, the adapter looks for the Rspack configuration in `process.cwd()`. It also disables Rstest's built-in CSS plugins so that the Rspack CSS configuration takes effect. For monorepos, custom configuration paths, named configurations, and complete mapping details, see [Rstest - Rspack integration](https://rstest.rs/guide/integration/rspack).
+By default, the adapter looks for the Rspack configuration in `process.cwd()`. It also disables Rstest's built-in CSS plugins so that the Rspack CSS configuration takes effect. For monorepos, custom configuration paths, named configurations, and complete mapping details, see [Rstest - Rspack integration](https://rstest.rs/integration/rspack/).
 
 :::
 
@@ -62,13 +62,13 @@ Unit tests verify individual modules and functions in isolation.
 
 Create a source file and a corresponding test file:
 
-```ts title="src/utils.ts"
+```ts filename="src/utils.ts"
 export function add(a: number, b: number) {
   return a + b;
 }
 ```
 
-```ts title="src/utils.test.ts"
+```ts filename="src/utils.test.ts"
 import { expect, test } from '@rstest/core';
 import { add } from './utils';
 
@@ -91,11 +91,11 @@ pnpm run test:watch
 pnpm run test -- -t 'adds two numbers'
 ```
 
-See the [Rstest documentation](https://rstest.rs/guide/) for test APIs, mocking, snapshots, coverage, and other features.
+See the [Rstest documentation](https://rstest.rs/guide/start/) for test APIs, mocking, snapshots, coverage, and other features.
 
 ## End-to-end testing
 
-[`@rstest/playwright`](https://rstest.rs/guide/advanced/playwright) is Rstest's Playwright integration. It provides Playwright-style assertions and fixtures for testing local, preview, or deployed applications while sharing Rstest's runner, configuration, and reporting workflow with unit tests.
+[`@rstest/playwright`](https://rstest.rs/guide/basic/e2e-testing) is Rstest's Playwright integration. It provides Playwright-style assertions and fixtures for testing local, preview, or deployed applications while sharing Rstest's runner, configuration, and reporting workflow with unit tests.
 
 :::tip
 
@@ -119,7 +119,7 @@ pnpm exec playwright install chromium
 
 Import `test` and `expect` from `@rstest/playwright` and navigate to the application served by Rspack:
 
-```ts title="tests/home.e2e.test.ts"
+```ts filename="tests/home.e2e.test.ts"
 import { expect, test } from '@rstest/playwright';
 
 test('home page', async ({ page }) => {
@@ -132,7 +132,7 @@ test('home page', async ({ page }) => {
 
 Use Rstest's `serve` fixture to start a static application from local files. The server is cleaned up automatically after the test:
 
-```ts title="tests/home.e2e.test.ts"
+```ts filename="tests/home.e2e.test.ts"
 import { expect, test } from '@rstest/playwright';
 
 test('home page', async ({ page, serve }) => {
@@ -149,4 +149,4 @@ End-to-end tests use the Rstest runner, so they can live alongside unit tests an
 pnpm run test
 ```
 
-For more fixtures, browser options, tracing, and debugging, see [Rstest - Playwright](https://rstest.rs/guide/advanced/playwright).
+For more fixtures, browser options, tracing, and debugging, see [Rstest - Playwright](https://rstest.rs/guide/basic/e2e-testing).

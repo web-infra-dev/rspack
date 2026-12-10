@@ -18,7 +18,7 @@ The following sections provide some basic examples of the different types of loa
 
 Sync loaders are the most basic type of loader. They can synchronously return transformed content using either a `return` statement or the `this.callback` method:
 
-```js title="sync-loader.js"
+```js filename="sync-loader.js"
 module.exports = function (source, map, meta) {
   return someSyncOperation(source);
 };
@@ -26,7 +26,7 @@ module.exports = function (source, map, meta) {
 
 Compared to the `return` statement, the `this.callback` method offers more flexibility as it allows passing multiple parameters, including error information, source maps, and metadata:
 
-```js title="sync-loader-with-callback.js"
+```js filename="sync-loader-with-callback.js"
 module.exports = function (source, map, meta) {
   this.callback(null, someSyncOperation(source), map, meta);
 
@@ -48,7 +48,7 @@ When you need to perform async operations (such as file I/O, network requests, e
 
 The `callback` of an async loader can also pass multiple parameters, including transformed content, source maps, and metadata:
 
-```js title="async-loader.js"
+```js filename="async-loader.js"
 module.exports = function (source, map, meta) {
   // Get the async callback function
   const callback = this.async();
@@ -70,7 +70,7 @@ Rspack supports ESM loaders, you can write loaders using ESM syntax and export t
 
 When writing ESM loaders, the file name needs to end with `.mjs`, or set `type` to `module` in the nearest `package.json`.
 
-```js title="my-loader.mjs"
+```js filename="my-loader.mjs"
 export default function loader(source, map, meta) {
   // ...
 }
@@ -78,7 +78,7 @@ export default function loader(source, map, meta) {
 
 If you need to export options like [raw](#raw-loader) or [pitch](#pitching-loader), you can use named exports:
 
-```js title="my-loader.mjs"
+```js filename="my-loader.mjs"
 export default function loader(source) {
   // ...
 }
@@ -104,7 +104,7 @@ By exporting `raw: true` in the loader file, a loader can receive the original `
 
 - CJS:
 
-```js title="raw-loader.js"
+```js filename="raw-loader.js"
 module.exports = function (source) {
   // Process binary content
   // Here source is a Buffer instance
@@ -120,7 +120,7 @@ module.exports.raw = true;
 
 - ESM:
 
-```js title="raw-loader.mjs"
+```js filename="raw-loader.mjs"
 export default function loader(source) {
   // ...
 }
@@ -140,7 +140,7 @@ Contrary to normal execution, the `pitch` method exported in the loader file is 
 
 For example, with the following configuration:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -220,7 +220,7 @@ Please visit [style-loader](https://github.com/webpack/style-loader/blob/eb06bae
 
 If you write Rspack loader using TypeScript, you can use `LoaderDefinition` to provide complete type definitions for your loader.
 
-```ts title="my-loader.ts"
+```ts filename="my-loader.ts"
 import type { LoaderDefinition } from '@rspack/core';
 
 // Declare the type of loader options
@@ -240,7 +240,7 @@ export default myLoader;
 
 Alternatively, you can import `LoaderContext` to add types to the loader context:
 
-```ts title="my-loader.ts"
+```ts filename="my-loader.ts"
 import type { LoaderContext } from '@rspack/core';
 
 type MyLoaderOptions = {
@@ -272,7 +272,7 @@ Some transformers support automatic source map handling. For example, SWC can au
 
 Here's an example using Rspack's [SWC API](/api/javascript-api/swc):
 
-```js title="myLoader.js"
+```js filename="myLoader.js"
 import { rspack } from '@rspack/core';
 
 const { swc } = rspack.experiments;
@@ -298,7 +298,7 @@ export default async function myLoader(source, inputSourceMap) {
 
 You can also manually merge multiple source maps using third-party libraries such as [@jridgewell/remapping](https://www.npmjs.com/package/@jridgewell/remapping):
 
-```js title="myLoader.js"
+```js filename="myLoader.js"
 import remapping from '@jridgewell/remapping';
 
 const mergeSourceMap = (inputSourceMap, newSourceMap) => {
@@ -332,7 +332,7 @@ export default async function myLoader(source, inputSourceMap) {
 
 A plugin may need information collected by a loader while processing source code. The loader can store this data on `this._module.buildInfo` for the plugin to read. For example, this loader records the source length:
 
-```js title="metadata-loader.mjs"
+```js filename="metadata-loader.mjs"
 export default function metadataLoader(source, map, meta) {
   this._module.buildInfo.metadataPlugin = { sourceLength: source.length };
   this.callback(null, source, map, meta);
@@ -341,7 +341,7 @@ export default function metadataLoader(source, map, meta) {
 
 The plugin reads the data in `finishModules`, after modules have been built:
 
-```js title="MetadataPlugin.mjs"
+```js filename="MetadataPlugin.mjs"
 export default class MetadataPlugin {
   apply(compiler) {
     compiler.hooks.compilation.tap('MetadataPlugin', (compilation) => {
@@ -362,6 +362,21 @@ Choose a distinct string property name, such as `metadataPlugin` in this example
 
 When persistent caching is enabled, Rspack saves this data as JSON. Use values that JSON supports, such as strings, numbers, arrays, and plain objects. Function properties are omitted, and functions in arrays become `null`, so the plugin cannot call them after a later build restores the module from the disk cache.
 
+## Loader cache compatibility
+
+Loader caching stores a loader's transform results based on its version, input, options, and dependencies. When these remain unchanged, Rspack can reuse the results across builds or compilers to avoid repeating expensive transformations. See [Loader cache](/guide/features/loader#loader-cache) for configuration and usage.
+
+Top-level `cache.buildDependencies` and `cache.version` do not invalidate loader caching. Add external files that affect the output with [`this.addDependency()`](/api/loader-api/context#thisadddependency) or [`this.addBuildDependency()`](/api/loader-api/context#thisaddbuilddependency), and configure [`rules[].use.cache`](/config/module-rules#rulesusecache) (`{ version }`) for values outside `options` that affect the output.
+
+The following actions prevent Rspack from caching a loader's output:
+
+- Calling [`this.cacheable(false)`](/api/loader-api/context#thiscacheable).
+- Calling [`this.emitFile()`](/api/loader-api/context#thisemitfile) or writing custom fields to `this._module.buildInfo`.
+- Calling [`this.emitWarning()`](/api/loader-api/context#thisemitwarning) or [`this.emitError()`](/api/loader-api/context#thisemiterror) during the normal phase.
+- Receiving or outputting [`additionalData`](/api/loader-api/context#thiscallback).
+
+If your loader defines a [pitch function](#pitching-loader), note that loader caching only caches the normal phase. The pitch phase is not cached and always runs, while a cache hit skips the normal phase and reuses its output. In addition, only dependencies added during the normal phase invalidate loader caching when their contents change, so add them again in the normal phase even if the pitch function already added them.
+
 ## Publishing loaders
 
 ### Declaring peer dependencies
@@ -370,7 +385,7 @@ When publishing a loader as an npm package, declare the bundler packages it inte
 
 If the loader is designed only for Rspack, declare `@rspack/core` as an optional peer dependency. Set the version range according to the APIs the loader relies on. For example, if the loader uses an API introduced in a newer Rspack release, set that release as the minimum supported version.
 
-```json title="package.json"
+```json filename="package.json"
 {
   "peerDependencies": {
     "@rspack/core": "^1.0.0 || ^2.0.0"
@@ -385,7 +400,7 @@ If the loader is designed only for Rspack, declare `@rspack/core` as an optional
 
 If the loader is designed to work with both Rspack and webpack, declare both `@rspack/core` and `webpack` as optional peer dependencies:
 
-```json title="package.json"
+```json filename="package.json"
 {
   "peerDependencies": {
     "@rspack/core": "^1.0.0 || ^2.0.0",

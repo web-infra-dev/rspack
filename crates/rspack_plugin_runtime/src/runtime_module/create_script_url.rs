@@ -1,6 +1,6 @@
 use rspack_core::{
   Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext, RuntimeTemplate,
-  impl_runtime_module,
+  impl_runtime_module, runtime_module_template,
 };
 
 #[impl_runtime_module]
@@ -36,12 +36,7 @@ impl RuntimeModule for CreateScriptUrlRuntimeModule {
     }
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(
-      self.id().to_string(),
-      include_str!("runtime/create_script_url.ejs").to_string(),
-    )]
-  }
+  runtime_module_template!("runtime/create_script_url.ejs");
 
   async fn generate(
     &self,

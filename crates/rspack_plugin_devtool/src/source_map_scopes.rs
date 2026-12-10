@@ -1,7 +1,8 @@
 use std::cell::RefCell;
 
 use rspack_core::{
-  CodeGenerationDataImportBindings, Compilation, ModuleIdentifier, RuntimeSpec, SourceType,
+  CodeGenerationDataImportBindings, Compilation, ModuleIdentifier, NormalModule, RuntimeSpec,
+  SourceType,
   rspack_sources::{MapOptions, Mapping, Source, SourceMap, utf16_len},
 };
 use rspack_util::fx_hash::FxIndexSet;
@@ -93,7 +94,7 @@ pub(super) fn add_import_binding_scopes<'a>(
       let (generated, module_map, bindings) = modules_with_bindings.get(&module)?;
       let path = module_graph
         .module_by_identifier(&module)?
-        .as_normal_module()?
+        .downcast_ref::<NormalModule>()?
         .resource_resolved_data()
         .path()?
         .as_str();

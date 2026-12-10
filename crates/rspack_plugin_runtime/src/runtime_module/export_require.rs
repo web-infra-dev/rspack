@@ -1,6 +1,6 @@
 use rspack_core::{
   Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext, RuntimeTemplate,
-  impl_runtime_module, runtime_mode::RuntimeMode,
+  impl_runtime_module, runtime_mode::RuntimeMode, runtime_module_template,
 };
 
 pub static EXPORT_REQUIRE_RUNTIME_MODULE_ID: &str = "export_webpack_require";
@@ -42,19 +42,13 @@ impl RuntimeModule for ExportRequireRuntimeModule {
     }
   }
 
+  runtime_module_template!("runtime/export_require.ejs");
+
   async fn generate(
     &self,
     context: &RuntimeModuleGenerateContext<'_>,
   ) -> rspack_error::Result<String> {
-    let export_name = context
-      .runtime_template
-      .render_runtime_globals(&RuntimeGlobals::REQUIRE_SCOPE);
-    let export_temp_name = format!("{export_name}temp");
-    Ok(format!(
-      r#"var {export_temp_name} = {export_name};
-export {{ {export_temp_name} as {export_name} }};
-"#,
-    ))
+    context.runtime_template.render(self.id(), None)
   }
 
   fn should_isolate(&self, _runtime_mode: RuntimeMode) -> bool {

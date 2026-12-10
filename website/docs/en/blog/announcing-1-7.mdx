@@ -74,7 +74,7 @@ In Rspack 1.5, we stabilized the [Lazy Compilation](/guide/advanced/lazy-compila
 
 Starting from Rspack 1.7, the Rspack CLI also enables lazy compilation by default for dynamically imported modules when building web applications. This change reduces the number of modules in the initial build, thereby speeding up the dev server startup.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   // Current default configuration
   lazyCompilation: {
@@ -219,7 +219,7 @@ export default defineConfig({
 
 The adapter is responsible for converting configurations of different tools into Rstest configurations (such as `define`, `alias`, etc.), while `extends` is responsible for merging the converted configuration with Rstest's configuration. By combining the two, any tool or framework based on Rspack can be integrated with Rstest at minimal cost.
 
-Currently, the `@rstest/adapter-rslib` adapter has been officially released, and we will launch more adapters to interface with various tools in the Rstack. You can also refer to [Rstest - Adapters](https://rstest.rs/guide/integration/adapters) to write custom adapters.
+Currently, the `@rstest/adapter-rslib` adapter has been officially released, and we will launch more adapters to interface with various tools in the Rstack. You can also refer to [Rstest - Adapters](https://rstest.rs/guide/advanced/adapters) to write custom adapters.
 
 #### Improved test feedback
 
@@ -242,7 +242,7 @@ To solve this problem, Rspress 2.0 introduces the [SSG-MD](https://v2.rspress.rs
 
 Enabling it is very simple:
 
-```js title="rspress.config.ts"
+```js filename="rspress.config.ts"
 import { defineConfig } from '@rspress/core';
 
 export default defineConfig({
@@ -291,7 +291,7 @@ If your project uses SWC Wasm plugins (such as `@swc/plugin-emotion`, etc.), upg
 
 - The following experimental options have been deprecated and can be directly removed:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   // [!code --]
   experiments: {
@@ -307,7 +307,7 @@ export default {
 
 - Adjust the position of the [collectTypeScriptInfo](/guide/builtin-loaders/swc-loader#collecttypescriptinfo) option in `builtin:swc-loader`, removing the `rspackExperiments` level:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [

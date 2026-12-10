@@ -1,9 +1,12 @@
 mod analyzer;
+mod directory_watcher;
 mod disk_watcher;
+mod events;
 mod executor;
 mod ignored;
-mod paths;
-mod scanner;
+mod link_resolver;
+mod scan;
+mod subscriptions;
 mod time;
 mod trigger;
 mod watcher_manager;
@@ -16,7 +19,7 @@ use std::{
   future::Future,
   pin::Pin,
   sync::{
-    Arc, Mutex,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
   },
   time::SystemTime,
@@ -25,14 +28,15 @@ use std::{
 use analyzer::{Analyzer, RecommendedAnalyzer};
 use disk_watcher::DiskWatcher;
 use executor::{Aggregated, Executor};
+use ignored::IgnoredMatcher;
 pub use ignored::{FsWatcherIgnored, FsWatcherIgnoredItem, IgnoredFn};
-use paths::PathManager;
 use rspack_error::Result;
-use rspack_paths::InternedPath;
+use rspack_paths::{InternedPath, InternedPathMap};
 use rspack_util::fx_hash::FxHashSet as HashSet;
-use scanner::Scanner;
+use subscriptions::SubscriptionState;
 use tokio::sync::{mpsc, oneshot};
 use trigger::Trigger;
+use watcher_manager::WatcherManager;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct WatchPattern {
@@ -78,7 +82,7 @@ pub(crate) type EventBatch = Vec<FsEvent>;
 
 pub(crate) struct ResolvedEvents {
   pub dependencies: EventBatch,
-  pub raw: Option<FsEvent>,
+  pub raw: EventBatch,
   pub recovered: EventBatch,
   pub context_removal: Option<InternedPath>,
 }
@@ -134,6 +138,61 @@ pub struct FsWatcherOptions {
 const WATCHER_UNAVAILABLE: &str =
   "The watcher has been stopped and cannot accept new watch requests";
 
+pub(crate) const USE_DIRECTORY_WATCHES: bool =
+  cfg!(not(any(target_os = "macos", target_os = "windows")));
+
+#[inline(never)]
+pub(crate) fn spawn_current_thread_runtime(
+  name: &str,
+  fut: Pin<Box<dyn Future<Output = ()> + Send>>,
+) {
+  std::thread::Builder::new()
+    .name(name.to_string())
+    .spawn(move || {
+      let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(8)
+        .enable_all()
+        .build()
+        .expect("create watcher runtime");
+
+      runtime.block_on(fut);
+    })
+    .expect("spawn watcher thread");
+}
+
+#[inline(never)]
+fn merge_watch_patterns(
+  explicit: Vec<WatchPattern>,
+  nested_dirs: Vec<InternedPath>,
+) -> Vec<WatchPattern> {
+  let mut by_path: InternedPathMap<notify::RecursiveMode> =
+    InternedPathMap::with_capacity_and_hasher(
+      explicit.len() + nested_dirs.len(),
+      Default::default(),
+    );
+  for pattern in explicit {
+    let key = watcher_manager::normalize_dir_path(&pattern.path);
+    by_path
+      .entry(key)
+      .and_modify(|mode| {
+        if pattern.mode == notify::RecursiveMode::Recursive {
+          *mode = notify::RecursiveMode::Recursive;
+        }
+      })
+      .or_insert(pattern.mode);
+  }
+  for path in nested_dirs {
+    let key = watcher_manager::normalize_dir_path(&path);
+    by_path
+      .entry(key)
+      .or_insert(notify::RecursiveMode::NonRecursive);
+  }
+  by_path
+    .into_iter()
+    .map(|(path, mode)| WatchPattern { path, mode })
+    .collect()
+}
+
 enum WatcherOp {
   Watch {
     files: (Vec<InternedPath>, Vec<InternedPath>),
@@ -155,7 +214,7 @@ pub struct FsWatcher {
   op_tx: mpsc::UnboundedSender<WatcherOp>,
   /// Shared with the owner thread's [`FsWatcherInner`], so the synchronous
   /// napi getter can read time info without awaiting the op channel.
-  path_manager: Arc<PathManager>,
+  state: Arc<SubscriptionState>,
   /// Shared with the executor for the same reason: `getInfo()` drains it.
   aggregated: Aggregated,
   #[cfg(feature = "testing")]
@@ -163,10 +222,9 @@ pub struct FsWatcher {
 }
 
 struct FsWatcherInner {
-  path_manager: Arc<PathManager>,
-  disk_watcher: DiskWatcher,
+  state: Arc<SubscriptionState>,
+  disk_watcher: Arc<Mutex<DiskWatcher>>,
   executor: Executor,
-  scanner: Scanner,
   analyzer: Arc<RecommendedAnalyzer>,
   trigger: Arc<Mutex<Option<Arc<Trigger>>>>,
 }
@@ -176,28 +234,31 @@ impl FsWatcher {
   pub fn new(options: FsWatcherOptions, ignored: FsWatcherIgnored) -> Self {
     let (tx, rx) = mpsc::unbounded_channel();
 
-    let path_manager =
-      Arc::new(PathManager::new(ignored).with_follow_symlinks(options.follow_symlinks));
-    let trigger = Arc::new(Trigger::new(Arc::clone(&path_manager), tx));
+    let matcher = Arc::new(IgnoredMatcher::new(ignored));
+    let manager = Arc::new(WatcherManager::new(matcher, options.follow_symlinks));
+    let state = Arc::new(SubscriptionState::new(Arc::clone(&manager)));
+    let disk_watcher_cell = USE_DIRECTORY_WATCHES.then(|| Arc::new(OnceLock::new()));
+    let trigger = Arc::new(Trigger::new(manager, tx, disk_watcher_cell.clone()));
     let analyzer = Arc::clone(&trigger.analyzer);
-    let disk_watcher = DiskWatcher::new(
+    let disk_watcher = Arc::new(Mutex::new(DiskWatcher::new(
       options.follow_symlinks,
       options.poll_interval,
       trigger.clone(),
-    );
+    )));
+    if let Some(cell) = disk_watcher_cell {
+      let _ = cell.set(Arc::downgrade(&disk_watcher));
+    }
     let paused = Arc::new(AtomicBool::new(false));
     let executor = Executor::new(rx, options.aggregate_timeout, Arc::clone(&paused));
     let aggregated = executor.aggregated();
     #[cfg(feature = "testing")]
     let executor_trace = executor.trace();
-    let scanner = Scanner::new(trigger.backfill_sender(), Arc::clone(&path_manager));
     let trigger = Arc::new(Mutex::new(Some(trigger)));
 
     let inner = FsWatcherInner {
-      path_manager: Arc::clone(&path_manager),
+      state: Arc::clone(&state),
       disk_watcher,
       executor,
-      scanner,
       analyzer,
       trigger: Arc::clone(&trigger),
     };
@@ -206,7 +267,7 @@ impl FsWatcher {
       paused,
       trigger,
       op_tx: spawn_owner_thread(inner),
-      path_manager,
+      state,
       aggregated,
       #[cfg(feature = "testing")]
       executor_trace,
@@ -232,14 +293,14 @@ impl FsWatcher {
 
   /// watchpack's `collectTimeInfoEntries`, as `(fileTimestamps, directoryTimestamps)`.
   pub fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
-    self.path_manager.collect_time_info_entries()
+    self.state.manager.collect_time_info_entries()
   }
 
   /// How many directories index recorded paths (with their entries), and how
   /// many index registered ones, so tests can check they are reclaimed.
   #[doc(hidden)]
   pub fn index_sizes(&self) -> (usize, usize) {
-    self.path_manager.index_sizes()
+    self.state.index_sizes()
   }
 
   /// Starts the file system watcher.
@@ -373,17 +434,7 @@ fn spawn_owner_thread(mut inner: FsWatcherInner) -> mpsc::UnboundedSender<Watche
     }
   };
 
-  std::thread::Builder::new()
-    .name("rspack-fs-watcher".to_string())
-    .spawn(move || {
-      let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("create watcher runtime");
-
-      runtime.block_on(owner_loop);
-    })
-    .expect("spawn watcher thread");
+  spawn_current_thread_runtime("rspack-fs-watcher", Box::pin(owner_loop));
 
   tx
 }
@@ -398,102 +449,85 @@ impl FsWatcherInner {
     event_aggregate_handler: Box<dyn EventAggregateHandler + Send>,
     event_handler: Box<dyn EventHandler + Send>,
   ) {
-    self.path_manager.reset();
+    self.state.reset();
 
-    if let Err(e) = self
-      .wait_for_event(files, directories, missing, start_time)
+    let delta = match self
+      .prepare_watch(files, directories, missing, start_time)
       .await
     {
-      event_aggregate_handler.on_error(e);
-      return;
+      Ok(delta) => delta,
+      Err(e) => {
+        event_aggregate_handler.on_error(e);
+        return;
+      }
     };
 
     self
       .executor
       .wait_for_execute(event_aggregate_handler, event_handler)
       .await;
+
+    let trigger = self.trigger.lock().expect("should lock trigger").clone();
+    if let Some(trigger) = &trigger {
+      for event in delta.attach_events {
+        trigger.on_attached_event(event.dep, event.raw, event.kind);
+      }
+    }
+
+    if !delta.dirs_to_scan.is_empty() {
+      let manager = &self.state.manager;
+      let watch_hook =
+        USE_DIRECTORY_WATCHES.then_some(self.disk_watcher.as_ref() as &dyn scan::DirWatchHook);
+      let scanned = scan::scan_directory_tree(manager, delta.dirs_to_scan, true, watch_hook).await;
+      if let Some(trigger) = &trigger {
+        for ev in scanned {
+          trigger.on_scanned_event(&ev.path, ev.kind);
+        }
+      }
+    }
+
+    if !delta.deferred_prune.is_empty() {
+      self.state.manager.prune_deferred(delta.deferred_prune);
+    }
   }
 
   async fn close(&mut self) -> Result<()> {
-    self.disk_watcher.close();
-    self.scanner.close();
+    self.state.manager.close();
+    self.disk_watcher.lock().expect("lock disk watcher").close();
     self.executor.close().await;
     self.trigger.lock().expect("should lock trigger").take();
 
     Ok(())
   }
 
-  async fn wait_for_event(
+  async fn prepare_watch(
     &mut self,
     files: (Vec<InternedPath>, Vec<InternedPath>),
     directories: (Vec<InternedPath>, Vec<InternedPath>),
     missing: (Vec<InternedPath>, Vec<InternedPath>),
     start_time: SystemTime,
-  ) -> Result<()> {
-    self
-      .path_manager
-      .update(
-        (files.0.into_iter(), files.1.into_iter()),
-        (directories.0.into_iter(), directories.1.into_iter()),
-        (missing.0.into_iter(), missing.1.into_iter()),
-      )
+  ) -> Result<subscriptions::SubscriptionDelta> {
+    let delta = self
+      .state
+      .update_with_start_time(files, directories, missing, start_time)
       .await?;
 
-    // Record baseline mtimes for files added in this watch() cycle, BEFORE
-    // starting the disk watcher. Synchronous so a stale FSEvent delivered
-    // immediately after subscription still finds a baseline to compare
-    // against.
-    //
-    // Only newly-added files are stat'd here. Files carried across cycles
-    // already have a baseline that `has_mtime_changed` advanced atomically
-    // on the previous event; re-stat'ing them on every rewatch would
-    // (a) cost O(N) syscalls per rebuild on large projects, and
-    // (b) re-introduce the race fixed by this PR — a user write that
-    //     landed in the gap between aggregate and rewatch would have its
-    //     post-write mtime become the new baseline, and the FSEvent still
-    //     in flight for that write would then be suppressed as a duplicate.
-    self.record_initial_file_mtimes();
-
-    let watch_patterns = self.analyzer.analyze(self.path_manager.access());
-    if let Err(error) = self.disk_watcher.watch(watch_patterns.into_iter()) {
+    let explicit_patterns = self.analyzer.analyze(self.state.view());
+    let watch_result = {
+      let mut disk_watcher = self.disk_watcher.lock().expect("lock disk watcher");
+      let nested_dirs = if USE_DIRECTORY_WATCHES {
+        self.state.manager.active_nested_directories()
+      } else {
+        Vec::new()
+      };
+      let watch_patterns = merge_watch_patterns(explicit_patterns, nested_dirs);
+      disk_watcher.watch(watch_patterns.into_iter())
+    };
+    if let Err(error) = watch_result {
       self.analyzer.invalidate_all();
       return Err(error);
     }
-    let changed_in_contexts = self.path_manager.scan_contexts(start_time).await;
-    if let Some(trigger) = self.trigger.lock().expect("should lock trigger").clone() {
-      for path in &changed_in_contexts {
-        trigger.on_scanned_change(path);
-      }
-    }
 
-    // Scan AFTER the disk watcher is registered, not before. notify's `watch()`
-    // registers the underlying inotify/FSEvents watch synchronously, so once it
-    // returns every later change is delivered as a live event. Scanning here
-    // closes a startup race: previously the scan ran (in spawned tasks) before
-    // `disk_watcher.watch()`, so it could snapshot a file's mtime before the
-    // watch was active. A change landing in that gap was seen by neither path —
-    // the scan read the pre-change mtime, and the watch was not yet active to
-    // deliver the event — so no rebuild was triggered. With this order, a change
-    // before the watch is active is on disk by scan time (caught by
-    // `mtime > start_time`), and a change after it is active is delivered live.
-    self.scanner.scan(start_time);
-
-    Ok(())
-  }
-
-  fn record_initial_file_mtimes(&self) {
-    let accessor = self.path_manager.access();
-    // `.1` is `files.added` — the diff set populated by `update()` and
-    // cleared by `reset()`. In steady state (no add/remove churn) this
-    // is empty and the loop is a no-op.
-    let paths: Vec<_> = accessor.files().1.iter().map(|p| p.clone()).collect();
-    for path in paths {
-      if let Ok(mtime) = path
-        .metadata()
-        .and_then(|m| m.modified().or_else(|_| m.created()))
-      {
-        self.path_manager.set_file_time_if_absent(path, mtime);
-      }
-    }
+    Ok(delta)
   }
 }

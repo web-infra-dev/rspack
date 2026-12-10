@@ -3,7 +3,6 @@ mod factory;
 mod resolver_cache;
 mod resolver_impl;
 use std::{
-  borrow::Borrow,
   fmt,
   sync::{Arc, LazyLock},
 };
@@ -13,9 +12,8 @@ use rspack_cacheable::{cacheable, with::AsPreset};
 use rspack_error::{Error, cyan, yellow};
 use rspack_fs::ReadableFileSystem;
 use rspack_loader_runner::{DescriptionData, ResourceData};
-use rspack_paths::{AssertUtf8, Utf8PathBuf};
+use rspack_paths::{Utf8PathBuf, Utf8PathExt};
 use rspack_util::identifier::format_resolved_resource;
-use sugar_path::SugarPath;
 
 pub use self::{
   factory::{ResolveOptionsWithDependencyType, ResolverFactory},
@@ -90,8 +88,12 @@ impl Resource {
 
 impl From<Resource> for ResourceData {
   fn from(resource: Resource) -> Self {
-    let mut resource_data =
-      Self::new_with_resolved_path(resource.path, resource.query, resource.fragment);
+    let mut resource_data = Self::new(
+      None,
+      resource.path,
+      Some(resource.query),
+      Some(resource.fragment),
+    );
     resource_data.set_description_optional(resource.description_data);
     resource_data
   }
@@ -110,8 +112,7 @@ pub async fn resolve_for_error_hints(
     dependency_category: *args.dependency_category,
   };
 
-  let base_dir = args.context.clone();
-  let base_dir = base_dir.as_ref();
+  let base_dir = args.context.as_path();
 
   let fully_specified = dep
     .resolve_options
@@ -135,11 +136,7 @@ pub async fn resolve_for_error_hints(
     let resolver = plugin_driver.resolver_factory.get(dep);
     if let Ok(ResolveResult::Resource(resource)) = resolver.resolve(base_dir, args.specifier).await
     {
-      let relative_path = resource
-        .path
-        .as_std_path()
-        .relative(args.context)
-        .assert_utf8();
+      let relative_path = resource.path.relative(&args.context);
       let suggested_path = if let Some((_, [prefix])) = CURRENT_DIR_REGEX
         .captures_iter(args.specifier)
         .next()
@@ -210,29 +207,26 @@ which tries to resolve these kind of requests in the current directory too.",
     let mut is_resolving_dir = false; // whether the request is to resolve a directory or not
 
     let file_name = normalized_path.file_name();
-    let utf8_normalized_path = Utf8PathBuf::from_path_buf(normalized_path.to_path_buf())
-      .expect("should be a valid utf8 path");
 
-    let parent_path = match fs.metadata(&utf8_normalized_path).await {
+    let parent_path = match fs.metadata(&normalized_path).await {
       Ok(metadata) => {
         // if the path is not directory, we need to resolve the parent directory
         if !metadata.is_directory {
           normalized_path.parent()
         } else {
           is_resolving_dir = true;
-          Some(normalized_path.borrow())
+          Some(normalized_path.as_ref())
         }
       }
       Err(_) => normalized_path.parent(),
     };
 
     if let Some(file_name) = file_name
-      && let Some(parent_path) =
-        parent_path.and_then(|path| Utf8PathBuf::from_path_buf(path.to_path_buf()).ok())
+      && let Some(parent_path) = parent_path
     {
       // read the files in the parent directory
-      if let Ok(files) = fs.read_dir(&parent_path).await {
-        let mut requested_names = vec![file_name.to_str().map_or_default(|f| f.to_string())];
+      if let Ok(files) = fs.read_dir(parent_path).await {
+        let mut requested_names = vec![file_name.to_string()];
         if is_resolving_dir {
           // The request maybe is like `./` or `./dir` to resolve the main file (e.g.: index) in directory
           // So we need to check them.
@@ -252,7 +246,7 @@ which tries to resolve these kind of requests in the current directory too.",
             let path = parent_path.join(file);
             path.file_stem().and_then(|file_stem| {
               if requested_names.contains(&file_stem.to_string()) {
-                let mut suggestion = path.as_std_path().relative(&args.context).assert_utf8();
+                let mut suggestion = path.relative(&args.context);
 
                 if !suggestion.as_str().starts_with('.') {
                   suggestion = Utf8PathBuf::from(format!("./{suggestion}"));
@@ -320,7 +314,7 @@ pub async fn resolve(
 
   let resolver = plugin_driver.resolver_factory.get(dep);
   let (result, dependencies) = resolver
-    .resolve_with_context(args.context.as_ref(), args.specifier)
+    .resolve_with_context(args.context.as_path(), args.specifier)
     .await;
   let mut result = result.map_err(|error| error.into_resolve_error(&args));
 

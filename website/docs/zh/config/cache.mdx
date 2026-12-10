@@ -17,6 +17,8 @@ Rspack 支持两种启用状态的 Cache 存储模式：进程内的 Memory Cach
 我们正在开发一套更快更稳定的缓存实现，未来将替换现有实现。如需提前尝试，可以启用 [`experiments.newCache`](/config/experiments#experimentsnewcache)。
 :::
 
+Rspack 也支持缓存 loader 的转换结果，请参见 [loader 缓存](/guide/features/loader#loader-cache)。
+
 - **类型：**
 
 ```ts
@@ -60,7 +62,7 @@ Cache 和 [`incremental`](/config/incremental) 相互正交。Cache 控制细粒
 
 如果需要同时关闭两种复用机制，应显式设置两个选项：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: false,
   incremental: false,
@@ -73,7 +75,7 @@ export default {
 
 内存缓存不会将缓存数据写入磁盘，因此进程结束后缓存会被清空，也无法加速后续重新启动的全新构建。它更适合开发阶段的长时间运行场景，例如同一个 compiler 实例持续处理多次重建。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: true,
 };
@@ -81,7 +83,7 @@ export default {
 
 或：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'memory',
@@ -93,7 +95,7 @@ export default {
 
 将 `cache` 设置为 `{ type: 'persistent' }` 可以启用基于文件系统的持久化缓存。持久化缓存会将缓存数据写入磁盘，以便后续构建进程复用。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -108,7 +110,7 @@ export default {
 
 `cache.name` 用于命名持久化缓存。不同的名称会创建可同时存在的缓存。在 multi compiler 模式下，第一个 compiler 保持默认名称，后续 compiler 追加从零开始的 index，例如 `-1`、`-2`。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -122,9 +124,9 @@ export default {
 - **类型：** `string[]`
 - **默认值：** `[]`
 
-`cache.buildDependencies` 是构建依赖的文件或目录路径数组。Rspack 会追踪这些路径，并在任意被追踪的构建依赖发生变化时使持久化缓存失效。
+`cache.buildDependencies` 是构建依赖的文件或目录路径数组。Rspack 会追踪这些路径，并在任意被追踪的构建依赖发生变化或被删除时使持久化缓存失效。它不会使 [loader 缓存](/guide/features/loader#loader-cache)失效。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { join } from 'node:path';
 
 export default {
@@ -151,9 +153,9 @@ export default {
 - **类型：** `string`
 - **默认值:** `""`
 
-`cache.version` 用于标识持久化缓存数据的格式。当它与已存储的版本不一致时，Rspack 不会复用现有缓存，并会在构建完成后覆盖其内容。当配置发生不兼容变更时，应更新该值。
+`cache.version` 用于标识持久化缓存数据的格式。当它与已存储的版本不一致时，Rspack 不会复用现有缓存，并会在构建完成后覆盖其内容。当配置发生不兼容变更时，应更新该值。它不会使 [loader 缓存](/guide/features/loader#loader-cache)失效；如需为单个 loader 缓存指定版本，请使用 [`rules[].use.cache`](/config/module-rules#rulesusecache)。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -190,7 +192,7 @@ Rspack 会基于 `compilerPath` 的哈希拆分缓存子目录，每个 `compile
 可禁用内存缓存，此后每次需要条目时都会从磁盘读取；设置为 `Infinity`
 则会在 compiler 的整个生命周期内将条目保留在内存中。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -206,7 +208,7 @@ export default {
 
 一份 compiler 缓存在未被访问后允许保留的最长时间，单位为秒。清理时，Rspack 会删除超过 `maxAge` 时间未被访问的 compiler 缓存目录。设置为 `Infinity` 可禁用基于时间的清理。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -226,7 +228,7 @@ export default {
 
 **示例：**
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -258,7 +260,7 @@ export default {
 
 仅在 CI 启用：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -275,7 +277,7 @@ export default {
 
 配置持久化缓存的快照策略，用于判断自上次构建以来哪些依赖发生了变化。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -293,7 +295,7 @@ export default {
 
 不可变路径数组。从持久化缓存恢复时，Rspack 会将匹配的路径视为未变化，并且不会重新检查其内容。适用于写入后保证不再变化的内容寻址路径。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -311,7 +313,7 @@ export default {
 
 包管理器管理的路径数组。从持久化缓存恢复时，Rspack 会通过对应 `package.json` 中的 `version` 字段判断包是否发生变化，而不是对文件内容进行哈希。这可以加速对仅通过包管理器更新的依赖包的缓存校验。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -329,7 +331,7 @@ export default {
 
 指定 [`cache.snapshot.managedPaths`](#snapshotmanagedpaths) 中不应被视为包管理器管理的路径。这些路径下的文件会回退到基于内容哈希的缓存校验。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -346,7 +348,7 @@ export default {
 
 配置缓存存储。目前仅支持文件系统存储。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -371,7 +373,7 @@ export default {
 
 `cache.storage.directory` 是持久化缓存的基础目录，语义与 webpack 的 `cache.cacheDirectory` 一致。相对路径会基于 [`config.context`](/config/context) 解析。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -392,7 +394,7 @@ export default {
 
 `cache.storage.location` 是 Rspack 实际读写缓存数据的完整路径，语义与 webpack 的 `cache.cacheLocation` 一致。未设置时，Rspack 会根据 `cache.storage.directory` 和 `cache.name` 推导该路径。相对路径会基于 [`config.context`](/config/context) 解析。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   context: '/project',
   cache: {
@@ -410,7 +412,7 @@ export default {
 
 如需覆盖推导出的路径，可以显式设置 `storage.location`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -426,7 +428,7 @@ export default {
 
 持久化缓存相关日志会通过 `rspack.persistentCache` logger 输出。可以通过 `stats.loggingDebug` 开启这个 logger，在构建 stats 中查看这些日志：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -442,7 +444,7 @@ export default {
 
 如果也想同时打印其他 logger 的日志，可以开启 `stats.logging`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -460,7 +462,7 @@ export default {
 
 通常不建议禁用缓存，因为未被 Incremental 跳过的计算将无法再复用细粒度 Cache entry。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: false,
 };

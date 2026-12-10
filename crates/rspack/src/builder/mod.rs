@@ -50,13 +50,14 @@ use rspack_core::{
   JavascriptParserCommonjsExportsOption, JavascriptParserCommonjsOptions, JavascriptParserOptions,
   JavascriptParserOrder, JavascriptParserUrl, JavascriptParserWorkerOptions, JsonGeneratorOptions,
   JsonParserOptions, LibraryName, LibraryNonUmdObject, LibraryOptions, LibraryType,
-  MangleExportsOption, Mode, ModuleNoParseRules, ModuleOptions, ModuleRule, ModuleRuleEffect,
-  ModuleRuleMatcher, ModuleType, NewCacheOptions, NodeDirnameOption, NodeFilenameOption,
-  NodeGlobalOption, NodeOption, Optimization, OutputOptions, ParseOption, ParserOptions,
-  ParserOptionsMap, PathInfo, PathMatcher, PrintlnInfrastructureLogSink, PublicPath, Resolve,
-  ResolverFactory, RuleSetCondition, RuleSetLogicalConditions, SideEffectOption, SnapshotOptions,
-  SnapshotStrategyOptions, StatsOptions, TrustedTypes, UsedExportsOption, WasmLoading,
-  WasmLoadingType, create_cache, incremental::IncrementalOptions, runtime_mode::RuntimeMode,
+  MangleExportsOption, Mode, ModuleIdsOption, ModuleNoParseRules, ModuleOptions, ModuleRule,
+  ModuleRuleEffect, ModuleRuleMatcher, ModuleType, NewCacheOptions, NodeDirnameOption,
+  NodeFilenameOption, NodeGlobalOption, NodeOption, Optimization, OutputOptions, ParseOption,
+  ParserOptions, ParserOptionsMap, PathInfo, PathMatcher, PrintlnInfrastructureLogSink, PublicPath,
+  Resolve, ResolverFactory, RuleSetCondition, RuleSetLogicalConditions, SideEffectOption,
+  SnapshotOptions, SnapshotStrategyOptions, StatsOptions, TrustedTypes, UsedExportsOption,
+  WasmLoading, WasmLoadingType, create_cache, incremental::IncrementalOptions,
+  runtime_mode::RuntimeMode,
 };
 use rspack_error::{Error, Result};
 use rspack_fs::{IntermediateFileSystem, NativeFileSystem, ReadableFileSystem, WritableFileSystem};
@@ -1047,6 +1048,8 @@ impl CompilerOptionsBuilder {
     )?;
 
     // apply devtool plugin
+    let devtool_value =
+      (devtool != Devtool::False).then(|| rspack_core::DevtoolOptions::String(devtool.to_string()));
     let devtool_flags = DevtoolFlags::from(devtool);
     if devtool_flags.source_map() {
       let hidden = devtool_flags.hidden();
@@ -1336,6 +1339,7 @@ impl CompilerOptionsBuilder {
 
     Ok(CompilerOptions {
       name,
+      devtool: devtool_value,
       context,
       output,
       mode,
@@ -1351,7 +1355,6 @@ impl CompilerOptionsBuilder {
       optimization,
       amd,
       bail,
-      __references: Default::default(),
     })
   }
 }
@@ -3386,7 +3389,17 @@ impl From<Optimization> for OptimizationOptionsBuilder {
       avoid_entry_iife: Some(value.avoid_entry_iife),
       remove_empty_chunks: None,
       merge_duplicate_chunks: None,
-      module_ids: None,
+      module_ids: Some(
+        match value.module_ids {
+          ModuleIdsOption::False => "false",
+          ModuleIdsOption::Named => "named",
+          ModuleIdsOption::Natural => "natural",
+          ModuleIdsOption::Deterministic => "deterministic",
+          ModuleIdsOption::CompactHashed => "compact-hashed",
+          ModuleIdsOption::Hashed => "hashed",
+        }
+        .to_string(),
+      ),
       chunk_ids: None,
       minimize: None,
       minimizer: None,
@@ -3822,6 +3835,7 @@ impl OptimizationOptionsBuilder {
       used_exports,
       inner_graph,
       mangle_exports,
+      module_ids: ModuleIdsOption::from(module_ids.as_str()),
       inline_exports,
       concatenate_modules,
       avoid_entry_iife,

@@ -7,15 +7,15 @@ use std::{
 
 use rayon::prelude::*;
 use rspack_collections::{
-  Identifiable, IdentifierDashMap, IdentifierIndexSet, IdentifierMap, IdentifierSet, SsoHashSet,
+  IdentifierDashMap, IdentifierIndexSet, IdentifierMap, IdentifierSet, SsoHashSet,
 };
 use rspack_core::{
-  BoxModule, ChunkUkey, Compilation, CompilationOptimizeChunkModules, ConstDependency, Dependency,
-  DependencyId, DependencyType, ExportInfoData, ExportMode, ExportProvided, ExportsInfoArtifact,
-  GetTargetResult, ImportPhase, LibIdentOptions, Logger, ModuleGraph, ModuleGraphCacheArtifact,
-  ModuleGraphConnection, ModuleGraphConnectionId, ModuleGraphModule, ModuleIdentifier,
-  OptimizationBailoutItem, Plugin, ProvidedExports, RuntimeCondition, RuntimeSpec, RuntimeSpecMap,
-  SideEffectsStateArtifact, SourceType,
+  BoxModule, ChunkUkey, Compilation, CompilationOptimizeChunkModules, ConstDependency,
+  DependenciesBlock, Dependency, DependencyId, DependencyType, ExportInfoData, ExportMode,
+  ExportProvided, ExportsInfoArtifact, GetTargetResult, ImportPhase, LibIdentOptions, Logger,
+  ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleGraphConnectionId,
+  ModuleGraphModule, ModuleIdentifier, NormalModule, OptimizationBailoutItem, Plugin,
+  RuntimeCondition, RuntimeSpec, RuntimeSpecMap, SideEffectsStateArtifact, SourceType,
   concatenated_module::{
     ConcatenatedInnerModule, ConcatenatedModule, RootModuleContext, is_esm_dep_like,
   },
@@ -107,14 +107,14 @@ fn get_unknown_empty_commonjs_candidates(
       // Replacements can inject unwalked factory bindings, e.g. DefinePlugin injecting `exports`.
       // Empty replacements only remove source, including the original strict directive.
       if module
-        .get_presentational_dependencies()
-        .is_some_and(|dependencies| {
-          dependencies.iter().any(|dependency| {
-            dependency
-              .as_any()
-              .downcast_ref::<ConstDependency>()
-              .is_some_and(|dependency| !dependency.content.is_empty())
-          })
+        .build_result()
+        .presentational_dependencies
+        .iter()
+        .any(|dependency| {
+          dependency
+            .as_any()
+            .downcast_ref::<ConstDependency>()
+            .is_some_and(|dependency| !dependency.content.is_empty())
         })
       {
         return None;
@@ -636,7 +636,7 @@ impl ModuleConcatenationPlugin {
       if !is_target_active {
         continue;
       }
-      if cached_connection.can_concatenate || cached.provided_names {
+      if cached_connection.can_concatenate {
         imports.push(cached_connection.module_identifier);
         seen.insert(cached_connection.module_identifier);
       }
@@ -1099,7 +1099,7 @@ impl ModuleConcatenationPlugin {
 
         // Custom generators retain their own bailout checks; this exception belongs to JS only.
         let bailout = if can_concatenate_unknown_empty_commonjs
-          && let Some(generator) = m.as_normal_module().and_then(|module| {
+          && let Some(generator) = m.downcast_ref::<NormalModule>().and_then(|module| {
             module
               .parser_and_generator()
               .as_any()
@@ -1299,9 +1299,9 @@ impl ModuleConcatenationPlugin {
         let exports_info = compilation
           .exports_info_artifact
           .get_exports_info_data(&module_id);
-        let provided_names = matches!(
-          exports_info.get_provided_exports(),
-          ProvidedExports::ProvidedNames(_)
+        let has_known_export_names = matches!(
+          exports_info.other_exports_info().provided(),
+          Some(ExportProvided::NotProvided)
         );
         let module = module_graph
           .module_by_identifier(&module_id)
@@ -1329,21 +1329,25 @@ impl ModuleConcatenationPlugin {
               return None;
             }
             let con = module_graph.connection_by_dependency_id(dep.id())?;
-            let module_dep = dep.as_module_dependency().expect("should be module dep");
-            let imported_names = module_dep.get_referenced_exports(
-              module_graph,
-              module_graph_cache,
-              &compilation.exports_info_artifact,
-              None,
-            );
+            let can_concatenate = has_known_export_names
+              // Empty star targets can join even when usage observes the whole namespace.
+              || ignorable_dynamic_star_export_dependencies.contains(dep.id())
+              || dep
+                .as_module_dependency()
+                .expect("should be module dep")
+                .get_referenced_exports(
+                  module_graph,
+                  module_graph_cache,
+                  &compilation.exports_info_artifact,
+                  None,
+                )
+                .iter()
+                .all(|item| !item.name.is_empty());
 
             Some(CachedOutgoingConnection {
               connection: con.clone(),
               module_identifier: *con.module_identifier(),
-              // Empty star targets can join even when usage observes the whole namespace and
-              // their side-effect-only import is inactive. Keep the exception on this edge.
-              can_concatenate: imported_names.iter().all(|item| !item.name.is_empty())
-                || ignorable_dynamic_star_export_dependencies.contains(dep.id()),
+              can_concatenate,
               active: con.is_target_active(
                 module_graph,
                 Some(&runtime),
@@ -1393,7 +1397,6 @@ impl ModuleConcatenationPlugin {
           NoRuntimeModuleCache {
             runtime,
             chunks,
-            provided_names,
             connections,
             incomings,
             number_of_chunks,
@@ -1903,7 +1906,6 @@ impl CachedIncomingConnection {
 pub struct NoRuntimeModuleCache {
   runtime: RuntimeSpec,
   chunks: Arc<SsoHashSet<ChunkUkey>>,
-  provided_names: bool,
   connections: Vec<CachedOutgoingConnection>,
   incomings: IncomingConnections,
   number_of_chunks: usize,
@@ -1937,12 +1939,6 @@ async fn create_concatenated_module(
       .map(|id| id.to_string()),
     layer: root_module.get_layer().cloned(),
     resolve_options: root_module.get_resolve_options(&compilation.options.module),
-    code_generation_dependencies: root_module
-      .get_code_generation_dependencies()
-      .map(|deps| deps.to_vec()),
-    presentational_dependencies: root_module
-      .get_presentational_dependencies()
-      .map(|deps| deps.to_vec()),
     context: Some(compilation.options.context.clone()),
     side_effect_connection_state: root_module.get_side_effects_connection_state(
       module_graph,
@@ -1954,9 +1950,6 @@ async fn create_concatenated_module(
       &mut IdentifierMap::default(),
     ),
     factory_meta: root_module.factory_meta().into(),
-    build_meta: root_module.freeze_build_meta().clone().into(),
-    module_argument: root_module.get_module_argument(),
-    exports_argument: root_module.get_exports_argument(),
   };
   let modules = modules_set
     .iter()
@@ -2110,7 +2103,9 @@ fn add_concatenated_module(
     .module_by_identifier(&root_module_id)
     .expect("should have module");
   let root_module_source_types = box_module.source_types(module_graph);
-  let is_root_module_asset_module = root_module_source_types.contains(&SourceType::Asset);
+  let has_root_module_non_js_source_types = root_module_source_types
+    .iter()
+    .any(|source_type| !matches!(source_type, SourceType::JavaScript));
 
   let mut chunk_graph = std::mem::take(&mut compilation.build_chunk_graph_artifact.chunk_graph);
   let module_graph = compilation.get_module_graph_mut();
@@ -2147,12 +2142,10 @@ fn add_concatenated_module(
     }
   }
 
-  // different from webpack
-  // Rspack: if entry is an asset module, outputs a js chunk and a asset chunk
-  // Webpack: if entry is an asset module, outputs an asset chunk
-  // these lines of codes fix a bug: when asset module (NormalModule) is concatenated into ConcatenatedModule, the asset will be lost
-  // because `chunk_graph.replace_module(&root_module_id, &new_module.id());` will remove the asset module from chunk, and I add this module back to fix this bug
-  if is_root_module_asset_module {
+  // If the root module also emits non-JavaScript outputs (such as asset or CSS),
+  // keep it connected to its chunks for those remaining source types because
+  // ConcatenatedModule only emits JavaScript.
+  if has_root_module_non_js_source_types {
     chunk_graph.replace_module(&root_module_id, &new_module.identifier());
     chunk_graph.add_module(root_module_id);
     for chunk_ukey in chunk_graph
@@ -2169,15 +2162,17 @@ fn add_concatenated_module(
         .iter()
         .filter(|source_type| !matches!(source_type, SourceType::JavaScript))
         .copied()
-        .collect();
-      chunk_graph.set_chunk_modules_source_types(&chunk_ukey, root_module_id, new_source_types);
-      chunk_graph.connect_chunk_and_module(chunk_ukey, root_module_id);
+        .collect::<HashSet<_>>();
+      if !new_source_types.is_empty() {
+        chunk_graph.set_chunk_modules_source_types(&chunk_ukey, root_module_id, new_source_types);
+        chunk_graph.connect_chunk_and_module(chunk_ukey, root_module_id);
+      }
     }
   } else {
     chunk_graph.replace_module(&root_module_id, &new_module.identifier());
   }
 
-  module_graph.add_module(new_module);
+  module_graph.add_module(new_module.finish());
   compilation.build_chunk_graph_artifact.chunk_graph = chunk_graph;
 }
 

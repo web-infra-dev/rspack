@@ -26,7 +26,7 @@ For example, you can use the configuration file's directory as the base director
 <Tabs>
   <Tab label="ESM">
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   context: import.meta.dirname,
   entry: {
@@ -38,7 +38,7 @@ export default {
   </Tab>
   <Tab label="CJS">
 
-```js title="rspack.config.cjs"
+```js filename="rspack.config.cjs"
 module.exports = {
   context: __dirname,
   entry: {

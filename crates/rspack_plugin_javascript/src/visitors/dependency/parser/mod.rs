@@ -7,6 +7,7 @@ mod walk;
 mod walk_block_pre;
 mod walk_module_pre;
 mod walk_pre;
+mod walk_this;
 
 use std::{
   fmt::Display,
@@ -38,6 +39,7 @@ use swc_next_ecma_ast::{
   MemberExpression, MetaProperty, NodeId, ObjectPattern, Program, PropertyKey, PropertyKeyData,
   SourceType, Span, ThisExpression,
 };
+pub(crate) use walk_this::{is_this_free_function, is_this_free_function_expression};
 
 use crate::{
   Atom, BoxJavascriptParserPlugin,
@@ -538,6 +540,7 @@ pub struct JavascriptParser<'parser> {
   pub(crate) collecting_dependencies_for_block: Option<usize>,
   pub(crate) dependencies_in_branch_guard: Option<FxHashMap<DependencyRange, DependencyId>>,
   pub(crate) current_branch_guard: Option<DependencyBranchGuard>,
+  this_free_exports: walk_this::ThisFreeExports,
 }
 
 impl<'parser> JavascriptParser<'parser> {
@@ -579,7 +582,6 @@ impl<'parser> JavascriptParser<'parser> {
 
     if module_type.is_js_auto() || module_type.is_js_esm() {
       let import_meta = javascript_options.import_meta();
-      plugins.push(Box::new(parser_plugin::ESMTopLevelThisParserPlugin));
       plugins.push(Box::<parser_plugin::ESMDetectionParserPlugin>::default());
       plugins.push(Box::new(
         parser_plugin::ImportMetaContextDependencyParserPlugin {
@@ -755,6 +757,7 @@ impl<'parser> JavascriptParser<'parser> {
       block_parents: Vec::new(),
       dependencies_in_branch_guard: None,
       current_branch_guard: None,
+      this_free_exports: Default::default(),
     }
   }
 
@@ -889,8 +892,7 @@ impl<'parser> JavascriptParser<'parser> {
     if !self.in_short_hand {
       return;
     }
-    let ast = self.ast.ast;
-    let key = ast.get_utf8(ast.source_slice(ident_span.start, ident_span.end));
+    let key = &self.ast.ast.source()[ident_span.start as usize..ident_span.end as usize];
     let start = ident_span.real_lo();
     self.add_presentational_dependency(Arc::new(ConstDependency::new(
       (start, start).into(),

@@ -1,10 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-use std::{
-  fs,
-  path::{Path, PathBuf},
-  process::Command,
-};
+use std::{fs, process::Command};
 
 use criterion::{BatchSize, black_box};
 use rspack::builder::{Builder as _, NodeOptionBuilder};
@@ -13,6 +9,7 @@ use rspack_core::{
   BuildInfo, BuildMeta, Compiler, CompilerOptions, Mode, ModuleIdentifier, ModuleType,
   Optimization, ParseMeta, ParserOptions, ResourceData, RuntimeTemplate, SideEffectOption,
 };
+use rspack_paths::{AssertUtf8, Utf8Path as Path, Utf8PathBuf as PathBuf};
 use rspack_plugin_javascript::{
   BoxJavascriptParserPlugin,
   parser_and_generator::{AstScanner, ParserRuntimeRequirementsData},
@@ -161,7 +158,7 @@ fn prepare_scan_dependencies_benchmark_case(
     parsed_ast,
     module_identifier: resource_path.into(),
     module_type,
-    resource_data: ResourceData::new_with_resource(resource_path.to_string()),
+    resource_data: ResourceData::from(resource_path.to_owned()),
     parser_runtime_requirements: ParserRuntimeRequirementsData::new(&runtime_template),
   }
 }
@@ -287,10 +284,7 @@ fn load_three_module_benchmark_source() -> String {
   }
 
   fs::read_to_string(&cache_path).unwrap_or_else(|err| {
-    panic!(
-      "failed to read cached three.module.js benchmark source from {}: {err}",
-      cache_path.display()
-    )
+    panic!("failed to read cached three.module.js benchmark source from {cache_path}: {err}")
   })
 }
 
@@ -307,22 +301,15 @@ fn cache_three_module_benchmark_source(cache_path: &Path) {
     &temporary_source_path,
   );
   fs::rename(&temporary_source_path, cache_path).unwrap_or_else(|err| {
-    panic!(
-      "failed to move extracted three.module.js benchmark source into {}: {err}",
-      cache_path.display()
-    )
+    panic!("failed to move extracted three.module.js benchmark source into {cache_path}: {err}")
   });
   let _ = fs::remove_file(&tarball_path);
 }
 
 fn ensure_parent_directory_exists(path: &Path) {
   if let Some(parent) = path.parent() {
-    fs::create_dir_all(parent).unwrap_or_else(|err| {
-      panic!(
-        "failed to create benchmark cache directory {}: {err}",
-        parent.display()
-      )
-    });
+    fs::create_dir_all(parent)
+      .unwrap_or_else(|err| panic!("failed to create benchmark cache directory {parent}: {err}"));
   }
 }
 
@@ -334,8 +321,10 @@ fn three_module_source_cache_path() -> PathBuf {
 }
 
 fn benchmark_target_dir() -> PathBuf {
-  std::env::var_os("CARGO_TARGET_DIR")
-    .map_or_else(|| workspace_root().join("target"), PathBuf::from)
+  std::env::var_os("CARGO_TARGET_DIR").map_or_else(
+    || workspace_root().join("target"),
+    |dir| PathBuf::from(dir.assert_utf8()),
+  )
 }
 
 fn workspace_root() -> PathBuf {
@@ -356,8 +345,7 @@ fn download_file(url: &str, destination: &Path) {
 
   if !output.status.success() {
     panic!(
-      "failed to download {url} into {}: {}",
-      destination.display(),
+      "failed to download {url} into {destination}: {}",
       String::from_utf8_lossy(&output.stderr)
     );
   }
@@ -370,24 +358,17 @@ fn extract_tarball_entry_to_file(archive_path: &Path, tar_entry: &str, destinati
     .arg(tar_entry)
     .output()
     .unwrap_or_else(|err| {
-      panic!(
-        "failed to spawn tar while extracting {tar_entry} from {}: {err}",
-        archive_path.display()
-      )
+      panic!("failed to spawn tar while extracting {tar_entry} from {archive_path}: {err}")
     });
 
   if !output.status.success() {
     panic!(
-      "failed to extract {tar_entry} from {}: {}",
-      archive_path.display(),
+      "failed to extract {tar_entry} from {archive_path}: {}",
       String::from_utf8_lossy(&output.stderr)
     );
   }
 
   fs::write(destination, output.stdout).unwrap_or_else(|err| {
-    panic!(
-      "failed to write extracted benchmark source to {}: {err}",
-      destination.display()
-    )
+    panic!("failed to write extracted benchmark source to {destination}: {err}")
   });
 }

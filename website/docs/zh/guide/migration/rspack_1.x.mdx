@@ -78,7 +78,7 @@ Rspack 2.0 的最低 Node.js 版本要求为 **20.19+** 或 **22.12+**，并且�
 
 如果你希望恢复为旧行为，可显式设置为 `auto`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -98,7 +98,7 @@ export default {
 
 [module.parser.javascript.requireAlias](/config/module-parser#javascriptrequirealias) 的默认值已从 `true` 变更为 `false`。如果你的代码依赖重命名后的 `require` 仍被解析并打包，可显式启用：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -114,7 +114,7 @@ export default {
 
 在 Rspack 2.0 中，`builtin:swc-loader` 不再支持读取 `.swcrc` 文件。请将 SWC 配置迁移到 `rspack.config.js` 的 loader 选项中：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -141,7 +141,7 @@ export default {
 
 `builtin:swc-loader` 的 `rspackExperiments.collectTypeScriptInfo` 已被移除，可使用 [collectTypeScriptInfo](/guide/builtin-loaders/swc-loader#collecttypescriptinfo) 控制 TypeScript 信息收集：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -163,7 +163,7 @@ export default {
 
 `builtin:swc-loader` 的 `rspackExperiments.import` 已移动到顶层 [transformImport](/guide/builtin-loaders/swc-loader#transformimport) 选项。Rspack 2.0 中仍保留 `rspackExperiments.import` 作为已废弃的兼容别名，但建议尽快迁移到 `transformImport`，避免后续版本移除时产生问题：
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -196,7 +196,7 @@ export default {
 
 在 Rspack 2.0 中，`builtin:swc-loader`、`builtin:lightningcss-loader` 和 `rspack.LightningCssMinimizerRspackPlugin` 的 `targets` 配置现在默认继承 [target](/config/target)。如果你需要使用不同的 targets，可在 loader 或 plugin 选项中配置：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'node',
   module: {
@@ -224,7 +224,7 @@ Rspack 2.0 新增了实验性的 [`experiments.pureFunctions`](/config/experimen
 - 对于无法直接修改源码的第三方模块，例如 `node_modules` 中的包，可使用 [module.parser.javascript.pureFunctions](/config/module-parser#javascriptpurefunctions) 手动标记顶层导出函数。
 - 对于可以直接修改源码的业务代码，可在函数定义前使用 `/*#__NO_SIDE_EFFECTS__*/` 注解。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     pureFunctions: true,
@@ -257,7 +257,7 @@ export default {
 
 [output.chunkLoadingGlobal](/config/output#outputchunkloadingglobal) 的默认值已从 `webpackChunk${output.uniqueName}` 改为 `rspackChunk${output.uniqueName}`。如果你的应用依赖旧名称，可显式配置：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     chunkLoadingGlobal: 'webpackChunkMyApp',
@@ -269,7 +269,7 @@ export default {
 
 [output.hotUpdateGlobal](/config/output#outputhotupdateglobal) 的默认值已从 `webpackHotUpdate${output.uniqueName}` 改为 `rspackHotUpdate${output.uniqueName}`。如果你的应用依赖旧名称，可显式配置：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     hotUpdateGlobal: 'webpackHotUpdateMyApp',
@@ -281,7 +281,7 @@ export default {
 
 [output.bundlerInfo.force](/config/output#outputbundlerinfo) 的默认值已从 `true` 改为 `false`。在 Rspack 2.0 中，`__rspack_version__` 和 `__rspack_unique_id__` 默认改为按需注入，而不是始终作为 [Rspack 运行时模块](/misc/glossary#rspack-runtime-module)注入。如果你的应用依赖之前始终注入的行为，可显式配置：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     bundlerInfo: {
@@ -295,7 +295,7 @@ export default {
 
 [output.trustedTypes.policyName](/config/output#outputtrustedtypes) 的打底值已从 `'webpack'` 改为 `'rspack'`。`policyName` 的默认值仍是 `output.uniqueName`，只有未设置 `uniqueName` 时才会使用打底值。如果你的项目依赖旧的打底值，需要更新 CSP 配置或显式设置：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     trustedTypes: {
@@ -343,7 +343,7 @@ const statsData = stats.toJson({
 
 顶层的 `profile` 配置和 `stats.profile` 配置已被移除。建议使用 [Rsdoctor](/guide/diagnostics/use-rsdoctor) 进行性能分析：
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
 -  profile: true,
   stats: {
@@ -358,7 +358,7 @@ export default {
 
 `rspack.EsmLibraryPlugin` 插件已被移除。可以通过配置 [output.library](/config/output#outputlibrary) 为 `modern-module` 来生成 ESM 格式的产物：
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 -import { EsmLibraryPlugin } from '@rspack/core';
 
 export default {
@@ -383,7 +383,7 @@ export default {
 
 [HtmlRspackPlugin](/plugins/html-rspack-plugin) 的 `sri` 配置已被移除。如果你需要 Subresource Integrity (SRI) 功能，可使用 [SubresourceIntegrityPlugin](/plugins/subresource-integrity-plugin) 插件。
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.HtmlRspackPlugin({
@@ -409,7 +409,7 @@ export default {
 
 Rspack 2.0 默认用于 JavaScript 请求的 [resolve.extensions](/config/resolve#resolveextensions) 不再包含 `.wasm`。这意味着像 `import './module'`、`require('./module')` 这种省略扩展名的请求，默认不再尝试解析到 `./module.wasm`，而 `import './module.wasm'` 这样的显式导入不受影响。如果你需要保留旧行为，可以在对应的 `resolve.byDependency` 配置中显式把 `.wasm` 加回去：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     byDependency: {
@@ -428,7 +428,7 @@ export default {
 
 Rspack 2.0 默认的 CSS `@import` 解析 conditions 不再包含 `webpack`。如果你需要保留旧行为，可以显式把 `webpack` 加回去：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     byDependency: {
@@ -451,7 +451,7 @@ export default {
 
 如果你需要在生产环境开启 source map，推荐将 `devtool` 设置为 `source-map` 或 `hidden-source-map`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const isProd = process.env.NODE_ENV === 'production';
 
 export default {
@@ -468,7 +468,7 @@ Rspack 运行时模块的以下废弃属性已被移除：
 
 如果你在自定义插件中使用了这些属性，需要按下面方式更新代码：
 
-```diff title="my-plugin.js"
+```diff filename="my-plugin.js"
 class MyPlugin {
   apply(compiler) {
     compiler.hooks.compilation.tap('MyPlugin', (compilation) => {
@@ -504,7 +504,7 @@ class MyPlugin {
 
 在 Rspack 1.x 中，`resolve.roots` 默认包含项目的 `context`，因此下面的 CSS 导入可能会被解析为 `<context>/node_modules/lib/style.css`：
 
-```css title="styles.css"
+```css filename="styles.css"
 @import '/node_modules/lib/style.css';
 ```
 
@@ -512,14 +512,14 @@ class MyPlugin {
 
 建议改为包名导入或相对路径导入：
 
-```css title="styles.css"
+```css filename="styles.css"
 @import 'lib/style.css';
 @import '../node_modules/lib/style.css';
 ```
 
 如果你确实依赖原有行为，可以添加如下配置：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     roots: [import.meta.dirname],
@@ -545,7 +545,7 @@ export default {
 
 `experiments.css` 选项已被移除，CSS 处理能力现在默认可用，但仍需要在 `module.rules` 中配置对应的 `type` 以启用：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -570,7 +570,7 @@ export default {
 
 [experiments.asyncWebAssembly](/config/experiments#experimentsasyncwebassembly) 的默认值已从 `false` 调整为 `true`。后缀为 `.wasm` 的文件现在会使用内置的 `webassembly/async` 规则处理。如果你不需要此功能，可以显式禁用：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     asyncWebAssembly: false,

@@ -32,7 +32,7 @@ import { Button, Card } from './components';
 
 ### 示例
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import { Button } from './components';
 
 console.log(Button);
@@ -62,7 +62,7 @@ export { Modal } from './Modal';
 
 1. 包级声明：`package.json` 文件声明了 `"sideEffects": false`
 
-   ```json title="package.json"
+   ```json filename="package.json"
    {
      "name": "my-components",
      "sideEffects": false
@@ -73,7 +73,7 @@ export { Modal } from './Modal';
 
 2. 模块级声明：通过 [`rules[].sideEffects`](/config/module-rules#rulessideeffects) 显式标记为无副作用的模块
 
-   ```js title="rspack.config.mjs"
+   ```js filename="rspack.config.mjs"
    export default {
      module: {
        rules: [
@@ -152,7 +152,7 @@ export * from './Modal';
 export const API_VERSION = '1.0';
 ```
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import { API_VERSION } from './components';
 console.log(API_VERSION);
 ```
@@ -164,7 +164,7 @@ console.log(API_VERSION);
 
 优化失效的场景示例：
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import { Button } from './components';
 console.log(Button);
 ```
@@ -212,7 +212,7 @@ Rspack 可以分析模块是否有副作用（这个能力已经被 [`optimizati
 
 对于下面这种仅用于触发副作用的 ESM 导入：
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import './module';
 ```
 

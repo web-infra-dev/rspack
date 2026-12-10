@@ -37,7 +37,7 @@ Both `@rspack/cli` and `@rspack/dev-server` are optional dependencies:
 
 Update your build scripts to use Rspack instead of webpack, see [CLI](/api/cli) for more details.
 
-```diff title="package.json"
+```diff filename="package.json"
 {
   "scripts": {
 -   "dev": "webpack serve",
@@ -55,7 +55,7 @@ Rspack CLI does not support some webpack CLI options, including `--progress`, `-
 
 During migration, remove these unsupported options from the build command. If you still need the corresponding behavior, use the Rspack configuration instead:
 
-```diff title="package.json"
+```diff filename="package.json"
 {
   "scripts": {
 -   "build": "webpack --mode production --progress --color",
@@ -64,7 +64,7 @@ During migration, remove these unsupported options from the build command. If yo
 }
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   stats: {
     // Equivalent to webpack CLI's --color
@@ -102,7 +102,7 @@ field rename.
 
 1. Change webpack `cache.type: 'filesystem'` to Rspack `cache.type: 'persistent'`.
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
 - cache: {
 -   type: 'filesystem',
@@ -115,7 +115,7 @@ export default {
 
 2. Flatten webpack `cache.buildDependencies` into Rspack [`cache.buildDependencies`](/config/cache#builddependencies), which accepts a file path array.
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
 - cache: {
 -   buildDependencies: {
@@ -138,7 +138,7 @@ export default {
 
 4. Move webpack top-level `snapshot` options into Rspack [`cache.snapshot`](/config/cache#snapshot).
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
 - snapshot: {
 -   immutablePaths: [path.join(__dirname, 'constant')],
@@ -158,7 +158,7 @@ export default {
 
 5. Move webpack `cache.cacheDirectory` to Rspack [`cache.storage.directory`](/config/cache#storagedirectory), and webpack `cache.cacheLocation` to Rspack [`cache.storage.location`](/config/cache#storagelocation). The option names differ, but their semantics are aligned. Rspack also defaults `storage.location` to `storage.directory/cache.name`.
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
 - cache: {
 -   type: 'filesystem',
@@ -224,7 +224,7 @@ Rspack has implemented most of webpack's built-in plugins, with the same names a
 
 For example, replacing the [DefinePlugin](/plugins/define-plugin):
 
-```js title="rspack.config.js"
+```js filename="rspack.config.js"
 const webpack = require('webpack'); // [!code --]
 const { rspack } = require('@rspack/core'); // [!code ++]
 
@@ -257,7 +257,7 @@ For most projects migrating from [`html-webpack-plugin`](https://github.com/jant
 
 Update the import and constructor name in the Rspack configuration:
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 -import HtmlWebpackPlugin from 'html-webpack-plugin';
 +import HtmlRspackPlugin from 'html-rspack-plugin';
 
@@ -279,7 +279,7 @@ If build performance is the priority, you can also use the built-in Rust plugin 
 
 Some [unplugin](/guide/features/plugin#unplugin) packages provide separate entry points for each bundler. When a `/rspack` entry is available, use it instead of `/webpack` so the plugin selects the Rspack adapter:
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 - import AutoImport from 'unplugin-auto-import/webpack';
 - import Components from 'unplugin-vue-components/webpack';
 + import AutoImport from 'unplugin-auto-import/rspack';
@@ -290,7 +290,7 @@ Some [unplugin](/guide/features/plugin#unplugin) packages provide separate entry
 
 Use [rspack.CopyRspackPlugin](/plugins/copy-rspack-plugin) instead of [copy-webpack-plugin](https://github.com/webpack/copy-webpack-plugin):
 
-```js title="rspack.config.js"
+```js filename="rspack.config.js"
 const CopyWebpackPlugin = require('copy-webpack-plugin'); // [!code --]
 const { rspack } = require('@rspack/core'); // [!code ++]
 
@@ -308,7 +308,7 @@ module.exports = {
 
 Use [rspack.CssExtractRspackPlugin](/plugins/css-extract-rspack-plugin) instead of [mini-css-extract-plugin](https://github.com/webpack/mini-css-extract-plugin):
 
-```diff title="rspack.config.js"
+```diff filename="rspack.config.js"
 - const CssExtractWebpackPlugin = require('mini-css-extract-plugin');
 + const { rspack } = require('@rspack/core');
 
@@ -338,7 +338,7 @@ module.exports = {
 
 Rspack does not support webpack's `resolve.plugins` option. Use [resolve.tsConfig](/config/resolve#resolvetsconfig) option instead of [tsconfig-paths-webpack-plugin](https://github.com/dividab/tsconfig-paths-webpack-plugin):
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 -import TsconfigPathsPlugin from 'tsconfig-paths-webpack-plugin';
 +import path from 'node:path';
 
@@ -354,7 +354,7 @@ Rspack does not support webpack's `resolve.plugins` option. Use [resolve.tsConfi
 
 Use [ts-checker-rspack-plugin](https://github.com/rstackjs/ts-checker-rspack-plugin) instead of [fork-ts-checker-webpack-plugin](https://github.com/TypeStrong/fork-ts-checker-webpack-plugin):
 
-```js title="rspack.config.js"
+```js filename="rspack.config.js"
 const ForkTsCheckerWebpackPlugin = require('fork-ts-checker-webpack-plugin'); // [!code --]
 const { TsCheckerRspackPlugin } = require('ts-checker-rspack-plugin'); // [!code ++]
 
@@ -370,7 +370,7 @@ module.exports = {
 
 For projects that use [terser-webpack-plugin](https://github.com/webpack/terser-webpack-plugin) to minify JavaScript, we recommend switching to [rspack.SwcJsMinimizerRspackPlugin](/plugins/swc-js-minimizer-rspack-plugin) for better build performance:
 
-```js title="rspack.config.js"
+```js filename="rspack.config.js"
 const TerserPlugin = require('terser-webpack-plugin'); // [!code --]
 const { rspack } = require('@rspack/core'); // [!code ++]
 
@@ -393,7 +393,7 @@ When you explicitly configure [optimization.minimizer](/config/optimization#opti
 
 For projects that use [css-minimizer-webpack-plugin](https://github.com/webpack/css-minimizer-webpack-plugin) to minify CSS, we recommend switching to [rspack.LightningCssMinimizerRspackPlugin](/plugins/lightning-css-minimizer-rspack-plugin) for better build performance:
 
-```js title="rspack.config.js"
+```js filename="rspack.config.js"
 const CssMinimizerPlugin = require('css-minimizer-webpack-plugin'); // [!code --]
 const { rspack } = require('@rspack/core'); // [!code ++]
 
@@ -422,7 +422,7 @@ If you need custom transformation logic using Babel plugins, you can retain `bab
 
 - Replace [@babel/preset-typescript](http://npmjs.com/package/@babel/preset-typescript) with `builtin:swc-loader` using `detectSyntax: 'auto'`:
 
-```diff title="rspack.config.js"
+```diff filename="rspack.config.js"
 module.exports = {
   module: {
     rules: [
@@ -447,7 +447,7 @@ module.exports = {
 
 - Replace [@babel/preset-react](http://npmjs.com/package/@babel/preset-react) with SWC's `jsc.transform.react` option:
 
-```diff title="rspack.config.js"
+```diff filename="rspack.config.js"
 +const isDev = process.env.NODE_ENV === 'development';
 
 module.exports = {
@@ -485,7 +485,7 @@ module.exports = {
 
 When migrating external [swc-loader](https://swc.rs/docs/usage/swc-loader) to [builtin:swc-loader](/guide/builtin-loaders/swc-loader), only the loader name changes to `builtin:swc-loader`; all the options remain exactly the same as your original `swc-loader` config.
 
-```js title="rspack.config.js"
+```js filename="rspack.config.js"
 module.exports = {
   module: {
     rules: [
@@ -507,7 +507,7 @@ module.exports = {
 
 Migrate [file-loader](https://github.com/webpack-contrib/file-loader) to [Asset Modules](/guide/features/asset-module) with `asset/resource`.
 
-```diff title="rspack.config.js"
+```diff filename="rspack.config.js"
  module.exports = {
    module: {
      rules: [
@@ -526,9 +526,9 @@ Migrate [file-loader](https://github.com/webpack-contrib/file-loader) to [Asset 
 
 ### url-loader
 
-Migrate [url-loader](https://github.com/webpack-contrib/url-loader) to [Asset Modules](/guide/features/asset-module) with `asset/inline`.
+If [url-loader](https://github.com/webpack-contrib/url-loader) always embeds matching files, replace it with [`asset/inline`](/guide/features/asset-module#assetinline).
 
-```diff title="rspack.config.js"
+```diff filename="rspack.config.js"
  module.exports = {
    module: {
      rules: [
@@ -545,11 +545,37 @@ Migrate [url-loader](https://github.com/webpack-contrib/url-loader) to [Asset Mo
  };
 ```
 
+If the rule uses `limit`, use `asset` and set [`maxSize`](/config/module-parser#assetdataurlcondition) to the same number of bytes:
+
+```diff filename="rspack.config.js"
+ module.exports = {
+   module: {
+     rules: [
+       {
+         test: /\.png$/i,
+-        use: {
+-          loader: 'url-loader',
+-          options: {
+-            limit: 4096,
+-          },
+-        },
++        type: 'asset',
++        parser: {
++          dataUrlCondition: {
++            maxSize: 4096,
++          },
++        },
+       },
+     ],
+   },
+ };
+```
+
 ### raw-loader
 
 Migrate [raw-loader](https://github.com/webpack-contrib/raw-loader) to [Asset Modules](/guide/features/asset-module) with `asset/source`.
 
-```diff title="rspack.config.js"
+```diff filename="rspack.config.js"
  module.exports = {
    module: {
      rules: [
@@ -570,7 +596,7 @@ Migrate [raw-loader](https://github.com/webpack-contrib/raw-loader) to [Asset Mo
 
 For Vue 3 projects, replace `vue-loader` with [`rspack-vue-loader`](/guide/integrations/vue#vue-3), and update both the plugin import and loader name:
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 -import { VueLoaderPlugin } from 'vue-loader';
 +import { VueLoaderPlugin } from 'rspack-vue-loader';
 

@@ -1,6 +1,5 @@
 use std::{
   fmt::Formatter,
-  ptr::NonNull,
   sync::{Arc, LazyLock},
 };
 
@@ -13,20 +12,20 @@ use napi::{
 use napi_derive::napi;
 use regex::Regex;
 use rspack_core::{
-  AssetGeneratorDataUrl, AssetGeneratorDataUrlFnCtx, AssetGeneratorDataUrlOptions,
-  AssetGeneratorOptions, AssetInlineGeneratorOptions, AssetParserDataUrl,
-  AssetParserDataUrlOptions, AssetParserOptions, AssetResourceGeneratorOptions, CodeFilter,
-  CssAutoOrModuleParserOptions, CssGeneratorOptions, CssModuleGeneratorOptions,
-  CssModuleParserOptions, CssParserImport, CssParserImportContext, CssParserOptions,
-  DescriptionData, DynamicImportFetchPriority, DynamicImportMode, ExportPresenceMode, FuncUseCtx,
-  GeneratorOptions, GeneratorOptionsMap, ImportMeta, ImportMetaOptions,
-  JavascriptParserCommonjsExportsOption, JavascriptParserCommonjsOptions,
+  AssetGeneratorDataUrl, AssetGeneratorDataUrlOptions, AssetGeneratorOptions,
+  AssetInlineGeneratorOptions, AssetParserDataUrl, AssetParserDataUrlOptions, AssetParserOptions,
+  AssetResourceGeneratorOptions, CodeFilter, CssAutoOrModuleParserOptions, CssGeneratorOptions,
+  CssModuleGeneratorOptions, CssModuleParserOptions, CssParserImport, CssParserImportContext,
+  CssParserOptions, DescriptionData, DynamicImportFetchPriority, DynamicImportMode,
+  ExportPresenceMode, FuncUseCtx, GeneratorOptions, GeneratorOptionsMap, ImportMeta,
+  ImportMetaOptions, JavascriptParserCommonjsExportsOption, JavascriptParserCommonjsOptions,
   JavascriptParserCreateRequire, JavascriptParserOptions, JavascriptParserOrder,
   JavascriptParserUrl, JavascriptParserWorkerOptions, JavascriptParserWorkerUrl,
-  JsonGeneratorOptions, JsonParserOptions, LoaderFilter, ModuleNoParseRule, ModuleNoParseRules,
-  ModuleNoParseTestFn, ModuleOptions, ModuleRule, ModuleRuleEffect, ModuleRuleEnforce,
-  ModuleRuleMatcher, ModuleRuleUse, ModuleRuleUseLoader, OverrideStrict, ParseOption,
-  ParserOptions, ParserOptionsMap, TypeReexportPresenceMode,
+  JsonGeneratorOptions, JsonParserOptions, LoaderCacheMetadata, LoaderFilter, LoaderMetadata,
+  LoaderReferenceMap, ModuleNoParseRule, ModuleNoParseRules, ModuleNoParseTestFn, ModuleOptions,
+  ModuleRule, ModuleRuleEffect, ModuleRuleEnforce, ModuleRuleMatcher, ModuleRuleUse,
+  ModuleRuleUseLoader, ModuleRuleUseLoaderInner, OverrideStrict, ParseOption, ParserOptions,
+  ParserOptionsMap, TypeReexportPresenceMode,
 };
 use rspack_error::error;
 use rspack_regex::RspackRegex;
@@ -44,23 +43,46 @@ use crate::{
 ///   - a `Some(string)` on rust side, deserialized by `serde_json::from_str`
 /// and passed to rust side loader in [get_builtin_loader] when using with
 /// `builtin_loader`.
-#[napi(object)]
+#[napi(object, object_to_js = false)]
 #[derive(Debug)]
 pub struct RawModuleRuleUse {
   pub loader: String,
   pub options: Option<String>,
-  pub cache: bool,
-  pub options_cache_key: String,
-  #[napi(ts_type = "string | RegExp")]
-  pub code_filter: Option<Either<String, RspackRegex>>,
+  pub ident: Option<String>,
+  pub metadata: Option<RawLoaderMetadata>,
 }
 
-fn into_loader_filter(value: Either<String, RspackRegex>) -> Arc<LoaderFilter> {
+#[napi(object, object_to_js = false)]
+#[derive(Debug)]
+pub struct RawLoaderMetadata {
+  pub cache_version: Option<String>,
+  #[napi(ts_type = "string | RegExp")]
+  pub code_filter: Option<Either<String, RspackRegex>>,
+  pub parallel: Option<bool>,
+}
+
+pub(crate) fn into_loader_filter(value: Either<String, RspackRegex>) -> LoaderFilter {
   let code = match value {
     Either::A(value) => CodeFilter::String(value),
     Either::B(value) => CodeFilter::Regexp(value),
   };
-  Arc::new(LoaderFilter::new(Some(code)))
+  LoaderFilter::new(Some(code))
+}
+
+fn into_loader_metadata(value: RawLoaderMetadata) -> Option<Arc<LoaderMetadata>> {
+  let cache = value
+    .cache_version
+    .map(|cache_version| LoaderCacheMetadata { cache_version });
+  let filter = value.code_filter.map(into_loader_filter);
+  let parallel = value.parallel.unwrap_or(false);
+  if cache.is_none() && filter.is_none() && !parallel {
+    return None;
+  }
+  Some(Arc::new(LoaderMetadata {
+    cache,
+    filter,
+    parallel,
+  }))
 }
 
 #[rspack_napi_macros::tagged_union]
@@ -886,30 +908,11 @@ type RawAssetGeneratorDataUrl = Either<
 >;
 struct RawAssetGeneratorDataUrlWrapper(RawAssetGeneratorDataUrl);
 
-#[napi(object)]
+#[napi(object, object_from_js = false)]
 pub struct RawAssetGeneratorDataUrlFnCtx {
   pub filename: String,
   #[napi(ts_type = "Module")]
   pub module: ModuleObject,
-}
-
-impl From<AssetGeneratorDataUrlFnCtx<'_>> for RawAssetGeneratorDataUrlFnCtx {
-  fn from(value: AssetGeneratorDataUrlFnCtx) -> Self {
-    // AssetGeneratorDataUrlFn may be called during the importModule process,
-    // at which point the corresponding Module is not present in compilation.moduleGraph.
-    // Therefore, we use a raw pointer to allow JavaScript to access the Module.
-    #[allow(clippy::unwrap_used)]
-    Self {
-      filename: value.filename,
-      module: ModuleObject::with_ptr(
-        NonNull::new(
-          value.module as *const dyn rspack_core::Module as *mut dyn rspack_core::Module,
-        )
-        .unwrap(),
-        value.compilation.compiler_id(),
-      ),
-    }
-  }
 }
 
 impl From<RawAssetGeneratorDataUrlWrapper> for AssetGeneratorDataUrl {
@@ -918,9 +921,14 @@ impl From<RawAssetGeneratorDataUrlWrapper> for AssetGeneratorDataUrl {
       Either::A(a) => Self::Options(a.into()),
       Either::B(b) => Self::Func(Arc::new(move |source, ctx| {
         let b = b.clone();
-        let source = source.into();
-        let ctx = ctx.into();
-        Box::pin(async move { b.call_with_sync((source, ctx).into()).await })
+        let source = Buffer::from(source);
+        // importModule can generate assets before the module enters the graph.
+        let module = ModuleObject::with_ptr(ctx.module, ctx.compilation.compiler_id());
+        let filename = ctx.filename;
+        Box::pin(async move {
+          b.call_with_sync((source, RawAssetGeneratorDataUrlFnCtx { filename, module }).into())
+            .await
+        })
       })),
     }
   }
@@ -1029,28 +1037,50 @@ impl From<FuncUseCtx> for RawFuncUseCtx {
   }
 }
 
+fn into_module_rule_use_loader(rule_use: RawModuleRuleUse) -> ModuleRuleUseLoader {
+  let metadata = rule_use.metadata.and_then(into_loader_metadata);
+  ModuleRuleUseLoader::from(ModuleRuleUseLoaderInner {
+    loader: rule_use.loader,
+    options: rule_use.options,
+    ident: rule_use
+      .ident
+      .filter(|ident| !ident.is_empty())
+      .map(Into::into),
+    metadata,
+  })
+}
+
 impl RawModuleRule {
   fn into_rules(
     rules: Vec<Self>,
     effects: &mut Vec<ModuleRuleEffect>,
+    loader_references: &mut LoaderReferenceMap,
   ) -> rspack_error::Result<Vec<ModuleRule>> {
     rules
       .into_iter()
-      .map(|rule| rule.into_rule(effects))
+      .map(|rule| rule.into_rule(effects, loader_references))
       .collect()
   }
 
-  fn into_rule(self, effects: &mut Vec<ModuleRuleEffect>) -> rspack_error::Result<ModuleRule> {
+  fn into_rule(
+    self,
+    effects: &mut Vec<ModuleRuleEffect>,
+    loader_references: &mut LoaderReferenceMap,
+  ) -> rspack_error::Result<ModuleRule> {
     let uses = self.r#use.map(|raw| match raw {
       Either::A(array) => {
         let uses = array
           .into_iter()
-          .map(|rule_use| ModuleRuleUseLoader {
-            loader: rule_use.loader,
-            options: rule_use.options,
-            cache: rule_use.cache,
-            options_cache_key: rule_use.options_cache_key,
-            filter: rule_use.code_filter.map(into_loader_filter),
+          .map(|rule_use| {
+            let use_loader = into_module_rule_use_loader(rule_use);
+            if let Some(ident) = use_loader.ident.clone() {
+              if use_loader.options.is_some() || use_loader.metadata.is_some() {
+                loader_references.insert(ident, use_loader.clone());
+              } else {
+                loader_references.remove(ident.as_str());
+              }
+            }
+            use_loader
           })
           .collect::<Vec<_>>();
         Ok::<ModuleRuleUse, rspack_error::Error>(ModuleRuleUse::Array(uses))
@@ -1062,13 +1092,7 @@ impl RawModuleRule {
             tsfn.call_with_sync(ctx.into()).await.map(|uses| {
               uses
                 .into_iter()
-                .map(|rule_use| ModuleRuleUseLoader {
-                  loader: rule_use.loader,
-                  options: rule_use.options,
-                  cache: rule_use.cache,
-                  options_cache_key: rule_use.options_cache_key,
-                  filter: rule_use.code_filter.map(into_loader_filter),
-                })
+                .map(into_module_rule_use_loader)
                 .collect::<Vec<_>>()
             })
           })
@@ -1122,13 +1146,13 @@ impl RawModuleRule {
       extract_source_map: self.extract_source_map,
     }
     .push(effects);
-    let rules = self
-      .rules
-      .map(|rules| Self::into_rules(rules, effects))
-      .transpose()?;
     let one_of = self
       .one_of
-      .map(|rules| Self::into_rules(rules, effects))
+      .map(|rules| Self::into_rules(rules, effects, loader_references))
+      .transpose()?;
+    let rules = self
+      .rules
+      .map(|rules| Self::into_rules(rules, effects, loader_references))
       .transpose()?;
 
     Ok(ModuleRule {
@@ -1165,11 +1189,14 @@ impl TryFrom<RawModuleOptions> for ModuleOptions {
 
   fn try_from(value: RawModuleOptions) -> rspack_error::Result<Self> {
     let mut effects = Vec::with_capacity(value.rules.len());
-    let rules = RawModuleRule::into_rules(value.rules, &mut effects)?;
+    let mut loader_references = LoaderReferenceMap::default();
+    let rules = RawModuleRule::into_rules(value.rules, &mut effects, &mut loader_references)?;
     Ok(ModuleOptions {
       options_store: Default::default(),
       rules,
       effects,
+      loader_references,
+      dynamic_loader_references: Default::default(),
       parser: value
         .parser
         .map(|x| {

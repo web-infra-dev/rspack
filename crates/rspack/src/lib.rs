@@ -16,10 +16,9 @@
 //! ```
 //!
 //! ```
-//! use std::path::PathBuf;
-//!
 //! use rspack::builder::{Builder, CompilerBuilder};
 //! use rspack_core::Compiler;
+//! use rspack_paths::Utf8PathBuf as PathBuf;
 //!
 //! #[tokio::main]
 //! async fn main() {

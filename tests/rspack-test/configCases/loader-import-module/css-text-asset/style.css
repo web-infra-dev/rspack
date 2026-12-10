@@ -1,0 +1,5 @@
+@import "./nested.css";
+
+.icon {
+	background: url("./icon.svg");
+}

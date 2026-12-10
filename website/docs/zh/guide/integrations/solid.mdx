@@ -27,7 +27,7 @@ Rspack 和 Solid 均需 2.0.0 或更高版本。如果项目使用 Solid 1，请
 
 为 JavaScript 和 TypeScript 文件添加一条规则，由 `solid-loader` 编译 JSX 和 TSX，再由 [builtin:swc-loader](/guide/builtin-loaders/swc-loader) 移除 TypeScript 类型。
 
-```ts title="rspack.config.ts"
+```ts filename="rspack.config.ts"
 import { defineConfig } from '@rspack/cli';
 
 export default defineConfig({
@@ -58,7 +58,7 @@ export default defineConfig({
 
 在 TypeScript 项目的 `tsconfig.json` 中加入以下配置，即可为 Solid JSX 提供类型检查和编辑器补全。Rspack 构建时仍按上面的 loader 规则编译 JSX 和 TSX。
 
-```json title="tsconfig.json"
+```json filename="tsconfig.json"
 {
   "compilerOptions": {
     "jsx": "preserve",
@@ -71,7 +71,7 @@ export default defineConfig({
 
 有些 Solid 组件库在包的导出配置中通过 `solid` 条件提供 JSX 源码。将 `'solid'` 加入 [resolve.conditionNames](/config/resolve#resolveconditionnames)，Rspack 就能找到这些源码，并用上面的规则编译它们。`'...'` 用来保留 Rspack 的默认条件。
 
-```ts title="rspack.config.ts"
+```ts filename="rspack.config.ts"
 import { defineConfig } from '@rspack/cli';
 
 export default defineConfig({
@@ -87,7 +87,7 @@ export default defineConfig({
 
 将下面的规则添加到 `module.rules`。它只对 `@solidjs/web` 生效，通过 [parser.importDynamic](/config/module-parser#javascriptimportdynamic) 保留原生的 `import()` 调用，让浏览器直接加载模块。
 
-```ts title="rspack.config.ts"
+```ts filename="rspack.config.ts"
 import { defineConfig } from '@rspack/cli';
 
 export default defineConfig({

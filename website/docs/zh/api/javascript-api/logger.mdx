@@ -63,7 +63,7 @@ export class MyRspackPlugin {
 
 可以在 Loader Context 上获取 Logger：
 
-```js title="my-loader.mjs"
+```js filename="my-loader.mjs"
 export default function (source) {
   // access Logger from loader
   const logger = this.getLogger('my-loader');
@@ -89,7 +89,7 @@ export default function (source) {
 使用 `compilation.getLogger` 时，可通过 `stats.logging` 和 `stats.loggingDebug` 来控制日志的展示等级：
 
 <Columns>
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [{
     apply(compiler) {
@@ -128,7 +128,7 @@ DEBUG LOG from TEST
 当使用 `compiler.getInfrastructureLogger` 时，可通过 `infrastructureLogging.level` 和 `infrastructureLogging.debug` 来控制日志的展示等级：
 
 <Columns>
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [{
     apply(compiler) {

@@ -157,7 +157,7 @@ var asyncModule = (module, body, hasAwait, useModuleExports) => {
 			});
 		}
 		var promise = new Promise((resolve) => {
-			fn = () => (resolve(getResult));
+			fn = () => (queue || ((queue = []).d = 0), resolve(getResult));
 			fn.r = 0;
 			var fnQueue = (q) => (q !== queue && !depQueues.has(q) && (depQueues.add(q), q && !q.d && (fn.r++, q.push(fn))));
 			currentDeps.map((dep) => (dep[rspackDefer] || dep[rspackQueues](fnQueue)));

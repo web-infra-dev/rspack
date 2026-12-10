@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 use rspack_intern::Atom;
 use rustc_hash::FxHashSet;
 
-pub const RESERVED_NAMES: [&str; 192] = [
+pub const RESERVED_NAMES: [&str; 193] = [
   "__rspack_default_export",
   "__rspack_ns_object",
   // Chunk bootstrap declarations must not be captured by concatenated modules.
@@ -97,6 +97,7 @@ pub const RESERVED_NAMES: [&str; 192] = [
   "Object",
   "prototype",
   "String",
+  "Symbol",
   "toString",
   "undefined",
   "valueOf",

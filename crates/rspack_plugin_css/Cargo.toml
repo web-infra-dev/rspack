@@ -24,6 +24,7 @@ rspack_hash              = { workspace = true }
 rspack_hook              = { workspace = true }
 rspack_intern            = { workspace = true, features = ["atom"] }
 rspack_parallel          = { workspace = true }
+rspack_paths             = { workspace = true }
 rspack_plugin_javascript = { workspace = true }
 rspack_plugin_runtime    = { workspace = true }
 rspack_util              = { workspace = true }

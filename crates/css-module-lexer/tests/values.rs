@@ -84,7 +84,7 @@ fn css_modules_property() {
     "#};
   let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
   assert!(warnings.is_empty());
-  assert_local_property_decl_dependency(input, &dependencies[0], "my-color");
+  assert_local_var_decl_dependency(input, &dependencies[0], "my-color");
   assert_local_class_dependency(input, &dependencies[1], ".class", false);
   assert_local_var_dependency(input, &dependencies[2], "my-color", None);
 }
@@ -518,4 +518,192 @@ fn css_modules_at_rule_3() {
   assert_local_class_dependency(input, &dependencies[1], ".article-body", false);
   assert_local_class_dependency(input, &dependencies[2], ".img", false);
   assert_eq!(dependencies.len(), 3);
+}
+
+#[test]
+fn css_modules_local_var_global_mode() {
+  let input = indoc! {r#"
+        :local .box {
+            color: var(--local-prop);
+            --local-prop: red;
+        }
+        .global {
+            color: var(--global-prop);
+            --global-prop: red;
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Global);
+  assert!(warnings.is_empty());
+  assert_replace_dependency(input, &dependencies[0], "", ":local ");
+  assert_local_class_dependency(input, &dependencies[1], ".box", true);
+  assert_local_var_dependency(input, &dependencies[2], "local-prop", None);
+  assert_local_var_decl_dependency(input, &dependencies[3], "local-prop");
+  assert_eq!(dependencies.len(), 4);
+}
+
+#[test]
+fn css_modules_font_palette_mix() {
+  let input = indoc! {r#"
+        @font-palette-values --warm {
+            font-family: Bixa;
+        }
+        @font-palette-values --cool {
+            font-family: Bixa;
+        }
+        .foo {
+            font-palette: palette-mix(in lch, --warm 30%, --cool 70%);
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert!(warnings.is_empty());
+  assert_local_font_palette_decl_dependency(input, &dependencies[0], "warm");
+  assert_local_font_palette_decl_dependency(input, &dependencies[1], "cool");
+  assert_local_class_dependency(input, &dependencies[2], ".foo", false);
+  assert_local_font_palette_dependency(input, &dependencies[3], "warm");
+  assert_local_font_palette_dependency(input, &dependencies[4], "cool");
+  assert_eq!(dependencies.len(), 5);
+}
+
+#[test]
+fn css_modules_global_mode_at_rule_decls() {
+  let input = indoc! {r#"
+        @property --global-prop { syntax: "*"; }
+        @property :local(--local-prop) { syntax: "*"; }
+        @font-palette-values --global-pal { font-family: Bixa; }
+        @font-palette-values :local(--local-pal) { font-family: Bixa; }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Global);
+  assert!(warnings.is_empty());
+  assert_replace_dependency(input, &dependencies[0], "", ":local(");
+  assert_local_var_decl_dependency(input, &dependencies[1], "local-prop");
+  assert_replace_dependency(input, &dependencies[2], "", ")");
+  assert_replace_dependency(input, &dependencies[3], "", ":local(");
+  assert_local_font_palette_decl_dependency(input, &dependencies[4], "local-pal");
+  assert_replace_dependency(input, &dependencies[5], "", ")");
+  assert_eq!(dependencies.len(), 6);
+}
+
+#[test]
+fn css_modules_important_in_special_values() {
+  let input = indoc! {r#"
+        .box {
+            container: card / inline-size !important;
+            container-name: tall ! important;
+            list-style-type: extend-thumbs !important;
+            list-style: extend-thumbs ! /* comment */ important;
+            list-style: square !important;
+            grid-column: col-start / col-start 5 !important;
+            grid-area: some-area !\69mportant;
+            grid-template-areas: "important";
+            grid-area: important;
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert!(warnings.is_empty());
+  assert_local_class_dependency(input, &dependencies[0], ".box", false);
+  assert_local_container_decl_dependency(input, &dependencies[1], "card");
+  assert_local_container_decl_dependency(input, &dependencies[2], "tall");
+  assert_local_counter_style_dependency(input, &dependencies[3], "extend-thumbs");
+  assert_local_counter_style_dependency(input, &dependencies[4], "extend-thumbs");
+  assert_local_grid_dependency(input, &dependencies[5], "col-start");
+  assert_local_grid_dependency(input, &dependencies[6], "col-start");
+  assert_local_grid_dependency(input, &dependencies[7], "some-area");
+  assert_local_grid_decl_dependency(input, &dependencies[8], "important");
+  assert_local_grid_dependency(input, &dependencies[9], "important");
+  assert_eq!(dependencies.len(), 10);
+}
+
+#[test]
+fn css_modules_reserved_double_hyphen_not_renamed() {
+  let input = indoc! {r#"
+        :root {
+            --: "reserved";
+            -\-: "escaped-1";
+            \2d -: "escaped-2";
+            \2d\2d: "escaped-3";
+        }
+        @property -- {
+            syntax: "<color>";
+            inherits: false;
+            initial-value: #c0ffee;
+        }
+        @function --() {}
+        @container style(--: 1) {
+            .in-container { color: red; }
+        }
+        .reserved {
+            a: var(--);
+            b: var(--, var(--fallback));
+            c: var(-\-);
+            d: var(\2d -);
+            e: inherit(--);
+            f: --();
+            transition-property: --;
+        }
+        .after {
+            --ok: 1;
+            --fallback: red;
+            ---: 2;
+            ----a: 3;
+            color: var(--ok);
+            background: var(---);
+            border-color: var(----a);
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+  assert_local_class_dependency(input, &dependencies[0], ".in-container", false);
+  assert_local_class_dependency(input, &dependencies[1], ".reserved", false);
+  assert_local_var_dependency(input, &dependencies[2], "fallback", None);
+  assert_local_class_dependency(input, &dependencies[3], ".after", false);
+  assert_local_var_decl_dependency(input, &dependencies[4], "ok");
+  assert_local_var_decl_dependency(input, &dependencies[5], "fallback");
+  assert_local_var_decl_dependency(input, &dependencies[6], "-");
+  assert_local_var_decl_dependency(input, &dependencies[7], "--a");
+  assert_local_var_dependency(input, &dependencies[8], "ok", None);
+  assert_local_var_dependency(input, &dependencies[9], "-", None);
+  assert_local_var_dependency(input, &dependencies[10], "--a", None);
+  assert_eq!(dependencies.len(), 11);
+}
+
+#[test]
+fn css_modules_local_var_from_clause_ranges() {
+  let input = indoc! {r#"
+        .box {
+            a: var(--a from global);
+            b: var(   --a   from   global, var(--b, red));
+            c: var(--a from "./b.css");
+            d: var(--a /* c */ from /* c */ "./b.css", red);
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert!(warnings.is_empty());
+  assert_local_class_dependency(input, &dependencies[0], ".box", false);
+  assert_local_var_dependency(input, &dependencies[1], "a", Some("global"));
+  assert_local_var_dependency(input, &dependencies[2], "a", Some("global"));
+  assert_local_var_dependency(input, &dependencies[3], "b", None);
+  assert_local_var_dependency(input, &dependencies[4], "a", Some("\"./b.css\""));
+  assert_local_var_dependency(input, &dependencies[5], "a", Some("\"./b.css\""));
+  assert_eq!(dependencies.len(), 6);
+}
+
+#[test]
+fn css_modules_grid_shorthand_string_areas() {
+  let input = indoc! {r#"
+        .layout {
+            grid: "a" 100px "b" 1fr;
+            grid: [line-name1] "c" 100px [line-name2];
+            grid: var(--x, "not-an-area");
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert!(warnings.is_empty());
+  assert_local_class_dependency(input, &dependencies[0], ".layout", false);
+  assert_local_grid_decl_dependency(input, &dependencies[1], "a");
+  assert_local_grid_decl_dependency(input, &dependencies[2], "b");
+  assert_local_grid_dependency(input, &dependencies[3], "line-name1");
+  assert_local_grid_decl_dependency(input, &dependencies[4], "c");
+  assert_local_grid_dependency(input, &dependencies[5], "line-name2");
+  assert_local_var_dependency(input, &dependencies[6], "x", None);
+  assert_eq!(dependencies.len(), 7);
 }

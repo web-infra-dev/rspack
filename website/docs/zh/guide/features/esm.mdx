@@ -12,7 +12,7 @@ Rspack 可以将应用和库打包为 ES 模块（ESM）。[构建浏览器应�
 
 如果你的应用面向支持 ES 模块和动态 `import()` 的浏览器，可以启用 [`output.module`](/config/output#outputmodule)。配合 [`HtmlRspackPlugin`](/plugins/html-rspack-plugin) 使用时，插件会在生成的 HTML 中引用实际的入口文件，并为脚本添加 `type="module"`。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -36,7 +36,7 @@ export default {
 
 例如，要让使用者能通过 `import { formatDate } from 'my-lib'` 导入日期格式化函数，先在 `my-lib` 的入口文件中导出这个函数。
 
-```js title="src/index.js"
+```js filename="src/index.js"
 export function formatDate(date) {
   return date.toISOString().slice(0, 10);
 }
@@ -44,7 +44,7 @@ export function formatDate(date) {
 
 将入口命名为 `index`，并将 `output.filename` 设为 `'[name].js'`。Rspack 会以 ESM 格式生成 `dist/index.js`。
 
-```js title="rspack.config.js"
+```js filename="rspack.config.js"
 export default {
   entry: { index: './src/index.js' },
   output: {
@@ -56,7 +56,7 @@ export default {
 
 在 `package.json` 中设置 `"type": "module"`，让 Node.js 将包内的 `.js` 文件作为 ES 模块加载。再将 `exports` 指向构建产物，这样使用者就可以从 `my-lib` 导入 `formatDate`。
 
-```json title="package.json"
+```json filename="package.json"
 {
   "name": "my-lib",
   "type": "module",

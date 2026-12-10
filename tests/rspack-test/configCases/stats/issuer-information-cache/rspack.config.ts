@@ -62,36 +62,26 @@ export default {
           stats.compilation.hooks.statsFactory.tap(
             'IssuerInformationCacheContract',
             (factory) => {
-              const paths = new WeakSet<object>();
-              const records = new WeakSet<object>();
               const names = new Map<string, string>();
               factory.hooks.extract
                 .for('module$visible')
-                .tap('IssuerInformationCacheContract', (_object, module) => {
-                  if (!module.issuerPath) return;
-                  assert(
-                    !paths.has(module.issuerPath),
-                    'raw issuer path arrays must stay independent',
-                  );
-                  paths.add(module.issuerPath);
-                  for (const issuer of module.issuerPath) {
-                    assert(
-                      !records.has(issuer),
-                      'raw issuer records must stay independent',
-                    );
-                    records.add(issuer);
-                    const descriptor = issuer.moduleDescriptor;
-                    if (names.has(descriptor.identifier)) {
-                      assert.equal(
-                        descriptor.name,
-                        names.get(descriptor.identifier),
-                      );
-                      sharedIssuerRecords++;
-                    } else {
-                      names.set(descriptor.identifier, descriptor.name);
+                .tap(
+                  'IssuerInformationCacheContract',
+                  (_object, { issuerPath }) => {
+                    if (!issuerPath) return;
+                    for (const descriptor of issuerPath) {
+                      if (names.has(descriptor.identifier)) {
+                        assert.equal(
+                          descriptor.name,
+                          names.get(descriptor.identifier),
+                        );
+                        sharedIssuerRecords++;
+                      } else {
+                        names.set(descriptor.identifier, descriptor.name);
+                      }
                     }
-                  }
-                });
+                  },
+                );
             },
           );
           for (let index = 0; index < variants.length; index++) {

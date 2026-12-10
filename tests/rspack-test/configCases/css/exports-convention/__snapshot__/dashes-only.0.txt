@@ -1,10 +1,10 @@
 Object {
-  btn-info-is-disabled: style_module_css_dashes-only-btn-info_is-disabled,
-  btn-info-is-disabled-1: style_module_css_dashes-only-btn--info_is-disabled_1,
-  class: style_module_css_dashes-only-class,
-  default: style_module_css_dashes-only-default,
+  btn-info-is-disabled: style_module_css-btn-info_is-disabled,
+  btn-info-is-disabled-1: style_module_css-btn--info_is-disabled_1,
+  class: style_module_css-class,
+  default: style_module_css-default,
   foo: bar,
-  foo-bar: style_module_css_dashes-only-foo_bar,
+  foo-bar: style_module_css-foo_bar,
   my-btn-info-is-disabled: value,
-  simple: style_module_css_dashes-only-simple,
+  simple: style_module_css-simple,
 }

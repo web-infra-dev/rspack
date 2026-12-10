@@ -201,13 +201,13 @@
 	color: var(--main-bg-color);
 }
 
-@property --my-app-var-function_module_css-logo-color {
+@property --logo-color {
 	syntax: "<color>";
 	inherits: false;
 	initial-value: #c0ffee;
 }
 
-@property --my-app-var-function_module_css- {
+@property -- {
 	syntax: "<color>";
 	inherits: false;
 	initial-value: #c0ffee;
@@ -781,7 +781,7 @@ div {
 	}
 }
 
-@counter-style my-app-style_module_css-thumbs {
+@counter-style thumbs {
 	system: cyclic;
 	symbols: "\1F44D";
 	suffix: " ";
@@ -800,19 +800,19 @@ div {
 	}
 }
 
-@property --my-app-style_module_css-my-color {
+@property --my-color {
 	syntax: "<color>";
 	inherits: false;
 	initial-value: #c0ffee;
 }
 
-@property --my-app-style_module_css-my-color-1 {
+@property --my-color-1 {
 	initial-value: #c0ffee;
 	syntax: "<color>";
 	inherits: false;
 }
 
-@property --my-app-style_module_css-my-color-2 {
+@property --my-color-2 {
 	syntax: "<color>";
 	initial-value: #c0ffee;
 	inherits: false;
@@ -1277,7 +1277,7 @@ div {
 	}
 }
 
-@counter-style my-app-style_module_css-thumbs {
+@counter-style thumbs {
 	system: cyclic;
 	symbols: "\1F44D";
 	suffix: " ";
@@ -1287,7 +1287,7 @@ ul {
 	list-style: thumbs;
 }
 
-@counter-style my-app-style_module_css-extend-thumbs {
+@counter-style extend-thumbs {
 	fallback: thumbs;
 	system: extends thumbs;
 	speak-as: thumbs;
@@ -1419,7 +1419,7 @@ div {
 	}
 }
 
-@font-palette-values my-app-style_module_css-identifier {
+@font-palette-values --identifier {
 	font-family: Bixa;
 }
 
@@ -1601,7 +1601,7 @@ div {
 	}
 }
 
-@property --my-app-style_module_css-item-size {
+@property --item-size {
 	syntax: "<percentage>";
 	inherits: true;
 	initial-value: 40%;
@@ -1650,7 +1650,7 @@ div {
 	initial-value: 40%;
 }
 
-@property --my-app-style_module_css-progress {
+@property --progress {
 	syntax: "<percentage>";
 	inherits: false;
 	initial-value: 25%;
@@ -1681,32 +1681,32 @@ div {
 @keyframes/**test**//**test**/"initial"/**test**//**test**/{ /* ... */ }
 @keyframes /**test**/ /**test**/ "initial" /**test**/ /**test**/ { /* ... */ }
 @keyframes "None" { /* ... */ }
-@property/**test**/--my-app-style_module_css-item-size {
+@property/**test**/--item-size {
 	syntax: "<percentage>";
 	inherits: true;
 	initial-value: 40%;
 }
-@property/**test**/--my-app-style_module_css-item-size/**test**/{
+@property/**test**/--item-size/**test**/{
 	syntax: "<percentage>";
 	inherits: true;
 	initial-value: 40%;
 }
-@property /**test**/--my-app-style_module_css-item-size/**test**/ {
+@property /**test**/--item-size/**test**/ {
 	syntax: "<percentage>";
 	inherits: true;
 	initial-value: 40%;
 }
-@property /**test**/ --my-app-style_module_css-item-size /**test**/ {
+@property /**test**/ --item-size /**test**/ {
 	syntax: "<percentage>";
 	inherits: true;
 	initial-value: 40%;
 }
-@property/**test**/ --my-app-style_module_css-item-size /**test**/{
+@property/**test**/ --item-size /**test**/{
 	syntax: "<percentage>";
 	inherits: true;
 	initial-value: 40%;
 }
-@property /**test**/ --my-app-style_module_css-item-size /**test**/ {
+@property /**test**/ --item-size /**test**/ {
 	syntax: "<percentage>";
 	inherits: true;
 	initial-value: 40%;

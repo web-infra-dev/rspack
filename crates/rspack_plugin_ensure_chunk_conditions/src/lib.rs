@@ -1,4 +1,4 @@
-use rspack_core::{Compilation, CompilationOptimizeChunks, Logger, Plugin};
+use rspack_core::{Compilation, CompilationOptimizeChunks, ExternalModule, Logger, Plugin};
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -14,7 +14,7 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
   let start = logger.time("ensure chunk conditions");
   let mut source_module_chunks = HashMap::default();
   for (module_id, module) in compilation.get_module_graph().modules() {
-    let external_module = module.as_external_module();
+    let external_module = module.downcast_ref::<ExternalModule>();
     let module_chunks = compilation
       .build_chunk_graph_artifact
       .chunk_graph
@@ -52,7 +52,7 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
     let module = compilation
       .get_module_graph()
       .module_by_identifier(module_id);
-    let external_module = module.and_then(|module| module.as_external_module());
+    let external_module = module.and_then(|module| module.downcast_ref::<ExternalModule>());
     for chunk_key in chunk_keys {
       adjust_chunk_size += 1;
       if let Some(chunk) = compilation

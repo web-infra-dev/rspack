@@ -1,5 +1,5 @@
 import { defineConfig } from '@rspack/cli';
-import TerserPlugin from 'terser-webpack-plugin';
+import MinimizerPlugin from 'minimizer-webpack-plugin';
 
 export default defineConfig({
   node: {
@@ -19,20 +19,23 @@ export default defineConfig({
   optimization: {
     minimize: true,
     minimizer: [
-      new TerserPlugin({
+      new MinimizerPlugin({
         parallel: false,
         extractComments: false,
         exclude: ['vendors.js', 'compress.js', 'extract.js'],
       }),
-      new TerserPlugin({
+      new MinimizerPlugin({
         parallel: false,
         include: ['extract.js'],
       }),
-      new TerserPlugin({
+      new MinimizerPlugin({
         parallel: false,
-        terserOptions: {
-          compress: {
-            passes: 2,
+        minify: {
+          implementation: MinimizerPlugin.terserMinify,
+          options: {
+            compress: {
+              passes: 2,
+            },
           },
         },
         extractComments: false,

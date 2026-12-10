@@ -6,7 +6,6 @@ use rspack_core::{
   chunk_graph_chunk::{ChunkId, ChunkIdSet},
   get_js_chunk_filename_template, get_undo_path,
 };
-use rspack_error::Result;
 use rspack_util::{
   fx_hash::{FxIndexMap, FxIndexSet},
   test::is_hot_test,
@@ -260,27 +259,24 @@ fn stringify_map<T: std::fmt::Display>(entries: &mut [(&ChunkId, T)]) -> String 
   result
 }
 
-pub fn generate_javascript_hmr_runtime(
-  key: &str,
+pub(super) fn javascript_hmr_runtime_data(
   method: &str,
   runtime_template: &RuntimeCodeTemplate,
-) -> Result<String> {
-  runtime_template.render(
-    key,
-    Some(serde_json::json!({
-      "_loading_method": method,
-      "_installed_chunks": format!("{method}InstalledChunks"),
-      "_loaded_chunk_state": if matches!(method, "require" | "importScripts") { 1 } else { 0 },
-      "_load_update_chunk": format!("{method}LoadUpdateChunk"),
-      "_install_full_chunks": match method {
-        "jsonp" => "__rspack_jsonp(0, [fullChunkIds, {}])".to_string(),
-        "importScripts" => "importScriptsInstallChunk([fullChunkIds, {}])".to_string(),
-        "module" => format!("moduleInstallChunk({{ __rspack_esm_ids: fullChunkIds, {}: {{}} }})", runtime_template.render_runtime_variable(&RuntimeVariable::Modules)),
-        _ => format!("{method}InstallChunk({{ ids: fullChunkIds, modules: {{}} }})"),
-      },
-      "_is_hot_test": is_hot_test(),
-    })),
-  )
+) -> serde_json::Value {
+  serde_json::json!({
+    "state": render_hmr_runtime_state_expression(runtime_template, method),
+    "loading_method": method,
+    "installed_chunks": format!("{method}InstalledChunks"),
+    "loaded_chunk_state": if matches!(method, "require" | "importScripts") { 1 } else { 0 },
+    "load_update_chunk": format!("{method}LoadUpdateChunk"),
+    "install_full_chunks": match method {
+      "jsonp" => "__rspack_jsonp(0, [fullChunkIds, {}])".to_string(),
+      "importScripts" => "importScriptsInstallChunk([fullChunkIds, {}])".to_string(),
+      "module" => format!("moduleInstallChunk({{ __rspack_esm_ids: fullChunkIds, {}: {{}} }})", runtime_template.render_runtime_variable(&RuntimeVariable::Modules)),
+      _ => format!("{method}InstallChunk({{ ids: fullChunkIds, modules: {{}} }})"),
+    },
+    "is_hot_test": is_hot_test(),
+  })
 }
 
 #[cfg(test)]

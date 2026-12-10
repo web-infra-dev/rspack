@@ -132,6 +132,12 @@ export const CommunityPluginCompatibleTable: React.FC = () => {
       description: i18n[lang]['mini-css-extract-plugin-desc'],
     },
     {
+      name: 'minimizer-webpack-plugin',
+      url: 'https://github.com/webpack/minimizer-webpack-plugin',
+      status: CompatibleStatus.PartiallyCompatible,
+      description: i18n[lang]['minimizer-webpack-plugin-desc'],
+    },
+    {
       name: 'terser-webpack-plugin',
       url: 'https://webpack.js.org/plugins/terser-webpack-plugin',
       status: CompatibleStatus.Compatible,
