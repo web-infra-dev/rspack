@@ -16,6 +16,11 @@ import * as swc from '../swc';
 import { cleverMerge } from '../util/cleverMerge';
 import { createHash } from '../util/createHash';
 import { absolutify, contextify } from '../util/identifier';
+import type {
+  RpcError,
+  RpcResponseErrorMessage,
+  RpcResponseMessage,
+} from '../util/worker/types';
 import {
   createCodeFilterTextCache,
   invalidateCodeFilterTextCache,
@@ -23,20 +28,19 @@ import {
 } from './codeFilter';
 import loadLoader from './loadLoader';
 import {
-  deserializeError,
-  isWorkerResponseErrorMessage,
-  isWorkerResponseMessage,
   RequestType,
-  serializeError,
   type WorkerArgs,
-  type WorkerError,
   type WorkerMessage,
   type WorkerNotificationMessage,
   type WorkerNotificationRequestType,
   type WorkerRequestMessage,
   type WorkerRequestSyncMessage,
-  type WorkerResponseErrorMessage,
-  type WorkerResponseMessage,
+} from './protocol';
+import {
+  deserializeError,
+  isWorkerResponseErrorMessage,
+  isWorkerResponseMessage,
+  serializeError,
 } from './service';
 import { convertArgs, getLoaderOptions, runSyncOrAsync } from './utils';
 
@@ -549,7 +553,7 @@ class WorkerRpcClient {
   readonly #port: MessagePort;
   #syncPort: MessagePort | undefined;
   #nextId = 1;
-  #pending = new Map<number, (err: WorkerError | null, data: any) => void>();
+  #pending = new Map<number, (err: RpcError | null, data: any) => void>();
   #closed = false;
 
   constructor(port: MessagePort) {
@@ -589,7 +593,7 @@ class WorkerRpcClient {
     this.#closed = true;
     const closedError = new Error('Loader worker RPC channel closed');
     for (const callback of this.#pending.values()) {
-      callback(closedError as WorkerError, undefined);
+      callback(closedError as RpcError, undefined);
     }
     this.#pending.clear();
     this.#syncPort?.close();
@@ -616,7 +620,7 @@ class WorkerRpcClient {
     } satisfies WorkerNotificationMessage);
   }
 
-  doneError(error: WorkerError): void {
+  doneError(error: RpcError): void {
     if (this.#closed) return;
     this.#port.postMessage({
       type: 'notification',
@@ -688,7 +692,7 @@ class WorkerRpcClient {
 
     const {
       message,
-    }: { message: WorkerResponseMessage | WorkerResponseErrorMessage } =
+    }: { message: RpcResponseMessage | RpcResponseErrorMessage } =
       receiveMessageOnPort(this.#syncPort)!;
 
     if (id !== message.id) {

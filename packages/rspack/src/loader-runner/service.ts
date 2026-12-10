@@ -6,6 +6,21 @@ import {
   SHARE_ENV,
 } from 'node:worker_threads';
 import type { Tinypool } from 'tinypool' with { 'resolution-mode': 'import' };
+import type {
+  RpcError,
+  RpcNotificationErrorMessage,
+  RpcResponseErrorMessage,
+  RpcResponseMessage,
+} from '../util/worker/types';
+import type {
+  HandleIncomingRequest,
+  WorkerArgs,
+  WorkerDoneErrorNotification,
+  WorkerDoneNotification,
+  WorkerMessage,
+  WorkerRequestMessage,
+  WorkerRequestSyncMessage,
+} from './protocol';
 import { extractLoaderName } from './utils';
 
 const require = createRequire(import.meta.url);
@@ -66,57 +81,9 @@ const ensureLoaderWorkerPool = async () => {
 
 type RunOptions = Parameters<Tinypool['run']>[1];
 
-export interface WorkerResponseMessage {
-  type: 'response';
-  id: number;
-
-  data: any;
-}
-
-export interface WorkerResponseErrorMessage {
-  type: 'response-error';
-  id: number;
-
-  error: WorkerError;
-}
-
-export interface WorkerRequestMessage {
-  type: 'request';
-  id: number;
-
-  payload: WorkerRpcRequest;
-}
-
-export interface WorkerNotificationMessage {
-  type: 'notification';
-  payload: WorkerRpcNotification;
-}
-
-interface WorkerNotificationErrorMessage {
-  type: 'notification-error';
-  error: WorkerError;
-}
-
-export interface WorkerRequestSyncMessage {
-  type: 'request-sync';
-  id: number;
-
-  payload: WorkerRpcRequest;
-  sharedBuffer: SharedArrayBuffer;
-  responsePort?: MessagePort;
-}
-
-export type WorkerMessage =
-  | WorkerResponseMessage
-  | WorkerRequestMessage
-  | WorkerNotificationMessage
-  | WorkerNotificationErrorMessage
-  | WorkerResponseErrorMessage
-  | WorkerRequestSyncMessage;
-
 export function isWorkerResponseMessage(
   message: WorkerMessage,
-): message is WorkerResponseMessage {
+): message is RpcResponseMessage {
   return message.type === 'response';
 }
 
@@ -134,93 +101,19 @@ function isWorkerRequestSyncMessage(
 
 export function isWorkerResponseErrorMessage(
   message: WorkerMessage,
-): message is WorkerResponseErrorMessage {
+): message is RpcResponseErrorMessage {
   return message.type === 'response-error';
 }
-
-export enum RequestType {
-  AddDependency = 'AddDependency',
-  AddContextDependency = 'AddContextDependency',
-  AddMissingDependency = 'AddMissingDependency',
-  AddBuildDependency = 'AddBuildDependency',
-  GetDependencies = 'GetDependencies',
-  GetContextDependencies = 'GetContextDependencies',
-  GetMissingDependencies = 'GetMissingDependencies',
-  ClearDependencies = 'ClearDependencies',
-  Resolve = 'Resolve',
-  GetResolve = 'GetResolve',
-  GetLogger = 'GetLogger',
-  EmitError = 'EmitError',
-  EmitWarning = 'EmitWarning',
-  EmitFile = 'EmitFile',
-  EmitDiagnostic = 'EmitDiagnostic',
-  SetCacheable = 'SetCacheable',
-  ImportModule = 'ImportModule',
-  UpdateLoaderObjects = 'UpdateLoaderObjects',
-  UpdateBuildInfo = 'UpdateBuildInfo',
-  CompilationGetPath = 'CompilationGetPath',
-  CompilationGetPathWithInfo = 'CompilationGetPathWithInfo',
-  CompilationGetAssetPath = 'CompilationGetAssetPath',
-  CompilationGetAssetPathWithInfo = 'CompilationGetAssetPathWithInfo',
-}
-
-export type WorkerNotificationRequestType =
-  | RequestType.AddDependency
-  | RequestType.AddContextDependency
-  | RequestType.AddMissingDependency
-  | RequestType.AddBuildDependency
-  | RequestType.ClearDependencies
-  | RequestType.GetLogger
-  | RequestType.EmitWarning
-  | RequestType.EmitError
-  | RequestType.UpdateLoaderObjects
-  | RequestType.UpdateBuildInfo;
-
-export type HandleIncomingRequest = (
-  requestType: RequestType,
-  ...args: any[]
-) => any;
-
-// content, sourceMap, additionalData
-export type WorkerArgs = any[];
-
-export interface WorkerRpcRequest {
-  requestType: RequestType;
-  data: WorkerArgs;
-}
-
-export interface WorkerDoneNotification {
-  requestType: 'done';
-  data: WorkerArgs;
-}
-
-export interface WorkerDoneErrorNotification {
-  requestType: 'done-error';
-  error: WorkerError;
-}
-
-export type WorkerRpcNotification =
-  | {
-      requestType: WorkerNotificationRequestType;
-      data: WorkerArgs;
-    }
-  | WorkerDoneNotification
-  | WorkerDoneErrorNotification;
 
 type SerializedAggregateErrorMember =
   | {
       __internal__type: 'error';
-      value: WorkerError;
+      value: RpcError;
     }
   | {
       __internal__type: 'value';
       value: unknown;
     };
-
-export type WorkerError = Error & {
-  __internal__isAggregateError?: boolean;
-  errors?: unknown;
-};
 
 function serializeAggregateErrorMember(
   value: unknown,
@@ -236,7 +129,7 @@ function serializeAggregateErrorMember(
       };
 }
 
-function serializeErrorWithoutCloneCheck(error: unknown): WorkerError {
+function serializeErrorWithoutCloneCheck(error: unknown): RpcError {
   if (
     error instanceof Error ||
     (error && typeof error === 'object' && 'message' in error)
@@ -247,7 +140,7 @@ function serializeErrorWithoutCloneCheck(error: unknown): WorkerError {
       name: (error as Error).name,
       stack: (error as Error).stack,
       message: (error as Error).message,
-    } as WorkerError;
+    } as RpcError;
     if (error instanceof AggregateError) {
       serializedError.__internal__isAggregateError = true;
       serializedError.errors = error.errors.map(serializeAggregateErrorMember);
@@ -269,7 +162,7 @@ function serializeErrorWithoutCloneCheck(error: unknown): WorkerError {
   );
 }
 
-export function serializeError(error: unknown): WorkerError {
+export function serializeError(error: unknown): RpcError {
   try {
     const serializedError = serializeErrorWithoutCloneCheck(error);
     structuredClone(serializedError);
@@ -293,7 +186,7 @@ function deserializeAggregateErrorMember(
     : member.value;
 }
 
-export function deserializeError(error: WorkerError): WorkerError {
+export function deserializeError(error: RpcError): RpcError {
   const { __internal__isAggregateError, errors, ...properties } = error;
   const shouldDeserializeAsAggregate =
     __internal__isAggregateError === true && Array.isArray(errors);
@@ -304,7 +197,7 @@ export function deserializeError(error: WorkerError): WorkerError {
           error.message,
         )
       : new Error(error.message)
-  ) as WorkerError;
+  ) as RpcError;
   Object.assign(deserializedError, properties);
   if (!shouldDeserializeAsAggregate && errors !== undefined) {
     deserializedError.errors = errors;
@@ -427,7 +320,7 @@ export const run = async (
             mainPort.postMessage({
               type: 'notification-error',
               error: serializeError(error),
-            } satisfies WorkerNotificationErrorMessage);
+            } satisfies RpcNotificationErrorMessage);
           }
         } else if (isWorkerRequestMessage(message)) {
           activeRequests++;
@@ -443,14 +336,14 @@ export const run = async (
                 type: 'response',
                 id: message.id,
                 data: result,
-              } satisfies WorkerResponseMessage);
+              } satisfies RpcResponseMessage);
             })
             .catch((error) => {
               mainPort.postMessage({
                 type: 'response-error',
                 id: message.id,
                 error: serializeError(error),
-              } satisfies WorkerResponseErrorMessage);
+              } satisfies RpcResponseErrorMessage);
             })
             .finally(() => {
               activeRequests--;
@@ -481,13 +374,13 @@ export const run = async (
             type: 'response',
             id: message.id,
             data: result,
-          } satisfies WorkerResponseMessage);
+          } satisfies RpcResponseMessage);
         } catch (e: unknown) {
           responsePort.postMessage({
             type: 'response-error',
             id: message.id,
             error: serializeError(e),
-          } satisfies WorkerResponseErrorMessage);
+          } satisfies RpcResponseErrorMessage);
         }
 
         // If `Atomics.wait` on the worker side is called after this

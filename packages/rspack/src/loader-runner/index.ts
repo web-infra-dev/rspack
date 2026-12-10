@@ -30,8 +30,8 @@ import { createHash } from '../util/createHash';
 import { absolutify, contextify } from '../util/identifier';
 import { memoize } from '../util/memoize';
 import { MODULE_BUILD_INFO_SYMBOL } from '../util/symbols';
+import { type HandleIncomingRequest, RequestType } from './protocol';
 import * as pool from './service';
-import { type HandleIncomingRequest, RequestType } from './service';
 import {
   createEmittedFileSource,
   executeLoaderChain,
