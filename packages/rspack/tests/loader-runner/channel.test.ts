@@ -55,40 +55,6 @@ describe('loader-runner channel', () => {
     }
   });
 
-  it('orders notifications before drain and waits for active async requests', async () => {
-    const { port1, port2 } = new MessageChannel();
-    const events: string[] = [];
-    const server = attachRpcServer<string, string, string>(port1, {
-      onRequest: async (payload) => {
-        events.push(`req-start:${payload}`);
-        await new Promise((resolve) => setTimeout(resolve, 15));
-        events.push(`req-end:${payload}`);
-        return payload;
-      },
-      onSyncRequest: () => null,
-      onNotification: (payload) => {
-        events.push(`notify:${payload}`);
-      },
-    });
-    const client = new RpcClient<string, string, string>(port2);
-
-    try {
-      client.notify('first');
-      void client.request('slow');
-      client.notify('second');
-      await client.drain();
-      expect(events).toEqual([
-        'notify:first',
-        'req-start:slow',
-        'notify:second',
-        'req-end:slow',
-      ]);
-    } finally {
-      client.close();
-      server.close();
-    }
-  });
-
   it('handles sync server requests via responsePort and SharedArrayBuffer', async () => {
     const { port1, port2 } = new MessageChannel();
     const server = attachRpcServer<string>(port1, {

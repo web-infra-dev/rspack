@@ -18,16 +18,6 @@ interface RpcRequestSyncMessage<TSyncReq> {
   responsePort?: MessagePort;
 }
 
-interface RpcNotificationMessage<TNotify> {
-  type: 'notification';
-  payload: TNotify;
-}
-
-interface RpcDrainMessage {
-  type: 'drain';
-  id: number;
-}
-
 interface RpcResponseMessage {
   type: 'response';
   id: number;
@@ -40,18 +30,9 @@ interface RpcResponseErrorMessage {
   error: WorkerError;
 }
 
-interface RpcNotificationErrorMessage {
-  type: 'notification-error';
-  error: WorkerError;
-}
-
-type RpcClientMessage =
-  RpcResponseMessage | RpcResponseErrorMessage | RpcNotificationErrorMessage;
-type RpcServerMessage<TReq, TSyncReq, TNotify> =
-  | RpcRequestMessage<TReq>
-  | RpcRequestSyncMessage<TSyncReq>
-  | RpcNotificationMessage<TNotify>
-  | RpcDrainMessage;
+type RpcClientMessage = RpcResponseMessage | RpcResponseErrorMessage;
+type RpcServerMessage<TReq, TSyncReq> =
+  RpcRequestMessage<TReq> | RpcRequestSyncMessage<TSyncReq>;
 
 type SerializedAggregateErrorMember =
   | {
@@ -162,7 +143,7 @@ export interface RpcClientOptions {
   isPeerAlive?: () => boolean;
 }
 
-export class RpcClient<TReq, TSyncReq = TReq, TNotify = TReq> {
+export class RpcClient<TReq, TSyncReq = TReq> {
   readonly #port: MessagePort;
   readonly #isPeerAlive: (() => boolean) | undefined;
   #syncPort: MessagePort | undefined;
@@ -194,9 +175,6 @@ export class RpcClient<TReq, TSyncReq = TReq, TNotify = TReq> {
             `No callback found for response with id ${message.id}`,
           );
         }
-      } else if (message.type === 'notification-error') {
-        // Notifications return void. Surface failures as asynchronous rejections.
-        void Promise.reject(deserializeError(message.error));
       }
     });
     port.once('close', () => {
@@ -223,14 +201,6 @@ export class RpcClient<TReq, TSyncReq = TReq, TNotify = TReq> {
     this.#port.close();
   }
 
-  notify(payload: TNotify): void {
-    if (this.#closed) return;
-    this.#port.postMessage({
-      type: 'notification',
-      payload,
-    } satisfies RpcNotificationMessage<TNotify>);
-  }
-
   request<T = any>(payload: TReq): Promise<T> {
     if (this.#closed) {
       return Promise.reject(new Error('Loader worker RPC channel closed'));
@@ -247,28 +217,6 @@ export class RpcClient<TReq, TSyncReq = TReq, TNotify = TReq> {
           id,
           payload,
         } satisfies RpcRequestMessage<TReq>);
-      } catch (error) {
-        this.#pending.delete(id);
-        reject(error);
-      }
-    });
-  }
-
-  drain(): Promise<void> {
-    if (this.#closed) {
-      return Promise.resolve();
-    }
-    const id = this.#nextId++;
-    return new Promise<void>((resolve, reject) => {
-      this.#pending.set(id, (err) => {
-        if (err) reject(err);
-        else resolve();
-      });
-      try {
-        this.#port.postMessage({
-          type: 'drain',
-          id,
-        } satisfies RpcDrainMessage);
       } catch (error) {
         this.#pending.delete(id);
         reject(error);
@@ -348,10 +296,9 @@ export class RpcClient<TReq, TSyncReq = TReq, TNotify = TReq> {
   }
 }
 
-export interface RpcServerHandlers<TReq, TSyncReq = TReq, TNotify = TReq> {
+export interface RpcServerHandlers<TReq, TSyncReq = TReq> {
   onRequest(payload: TReq): Promise<unknown> | unknown;
   onSyncRequest(payload: TSyncReq): unknown;
-  onNotification?: (payload: TNotify) => void;
   onClose?: () => void;
   onMessageError?: (error: unknown) => void;
 }
@@ -360,36 +307,16 @@ export interface RpcServer {
   close(): void;
 }
 
-export function attachRpcServer<TReq, TSyncReq = TReq, TNotify = TReq>(
+export function attachRpcServer<TReq, TSyncReq = TReq>(
   port: MessagePort,
-  handlers: RpcServerHandlers<TReq, TSyncReq, TNotify>,
+  handlers: RpcServerHandlers<TReq, TSyncReq>,
 ): RpcServer {
   let syncPort: MessagePort | undefined;
-  let activeRequests = 0;
-  let pendingDrains: number[] | undefined;
   let closed = false;
-
-  const flushDrains = () => {
-    if (activeRequests > 0 || !pendingDrains || pendingDrains.length === 0) {
-      return;
-    }
-    const ids = pendingDrains;
-    pendingDrains = undefined;
-    for (const id of ids) {
-      try {
-        port.postMessage({
-          type: 'response',
-          id,
-          data: undefined,
-        } satisfies RpcResponseMessage);
-      } catch {}
-    }
-  };
 
   const cleanup = () => {
     if (closed) return;
     closed = true;
-    pendingDrains = undefined;
     syncPort?.close();
     syncPort = undefined;
     handlers.onClose?.();
@@ -400,38 +327,8 @@ export function attachRpcServer<TReq, TSyncReq = TReq, TNotify = TReq>(
     port.on('messageerror', handlers.onMessageError);
   }
 
-  port.on('message', (message: RpcServerMessage<TReq, TSyncReq, TNotify>) => {
-    if (message.type === 'drain') {
-      if (activeRequests === 0) {
-        try {
-          port.postMessage({
-            type: 'response',
-            id: message.id,
-            data: undefined,
-          } satisfies RpcResponseMessage);
-        } catch {}
-      } else {
-        (pendingDrains ??= []).push(message.id);
-      }
-      return;
-    }
-
-    if (message.type === 'notification') {
-      try {
-        handlers.onNotification?.(message.payload);
-      } catch (error) {
-        try {
-          port.postMessage({
-            type: 'notification-error',
-            error: serializeError(error),
-          } satisfies RpcNotificationErrorMessage);
-        } catch {}
-      }
-      return;
-    }
-
+  port.on('message', (message: RpcServerMessage<TReq, TSyncReq>) => {
     if (message.type === 'request') {
-      activeRequests++;
       Promise.resolve()
         .then(() => handlers.onRequest(message.payload))
         .then(
@@ -450,9 +347,6 @@ export function attachRpcServer<TReq, TSyncReq = TReq, TNotify = TReq>(
                   error: serializeError(postError),
                 } satisfies RpcResponseErrorMessage);
               } catch {}
-            } finally {
-              activeRequests--;
-              flushDrains();
             }
           },
           (error) => {
@@ -463,8 +357,6 @@ export function attachRpcServer<TReq, TSyncReq = TReq, TNotify = TReq>(
                 error: serializeError(error),
               } satisfies RpcResponseErrorMessage);
             } catch {}
-            activeRequests--;
-            flushDrains();
           },
         );
       return;

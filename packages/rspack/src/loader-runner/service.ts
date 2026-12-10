@@ -15,20 +15,16 @@ import { type Compilation, getCompilationById } from '../Compilation';
 import { type Compiler, getCompilerById } from '../Compiler';
 import type { Diagnostic } from '../config/adapterRuleUse';
 import { LOG_SYMBOL } from '../logging/Logger';
+import { attachRpcServer, type RpcServer, serializeError } from './channel';
 import {
   BRIDGE_CONNECT_KEY,
   checkCloneableProps,
-  isWorkerRequestMessage,
-  isWorkerRequestSyncMessage,
   RequestType,
   readAdditionalData,
   SHARED_POOL_MESSAGE_KEY,
   serializeCompilerLoaderOptionsForParallel,
-  serializeError,
   type WorkerLogEntry,
-  type WorkerMessage,
-  type WorkerResponseErrorMessage,
-  type WorkerResponseMessage,
+  type WorkerRpcRequest,
   serializeLoaderOptionsForParallel,
   writeMainAdditionalData,
 } from './protocol';
@@ -71,7 +67,7 @@ export function getCompilerThreadId(): number {
 
 const owner = getCompilerThreadId();
 const parallelCompilers = new WeakSet<Compiler>();
-const workerPorts = new Map<number, MessagePort>();
+const workerServers = new Map<number, RpcServer>();
 
 type WorkerOptions = { maxWorkers?: number };
 type SharedPoolMessage =
@@ -117,197 +113,120 @@ function requireCompilation(compilationId: CompilationId): Compilation {
   return compilation;
 }
 
+function handleAsyncRequest(
+  requestType: RequestType,
+  compilerId: CompilerId,
+  compilationId: CompilationId,
+  args: any[],
+): Promise<unknown> | unknown {
+  switch (requestType) {
+    case RequestType.EmitDiagnostic: {
+      const [diagnostic, moduleIdentifier] = args as [Diagnostic, string];
+      const compilation = requireCompilation(compilationId);
+      const formatted = Object.assign({}, diagnostic, {
+        message:
+          diagnostic.severity === 'warning'
+            ? `ModuleWarning: ${diagnostic.message}`
+            : `ModuleError: ${diagnostic.message}`,
+        moduleIdentifier,
+      });
+      compilation.__internal__pushDiagnostic(formatDiagnostic(formatted));
+      return undefined;
+    }
+    case RequestType.TakeModuleExecutionResult: {
+      const [id, isError] = args as [number, boolean];
+      const value =
+        requireCompiler(compilerId).__internal__takeModuleExecutionResult(id);
+      if (isError) {
+        return value != null ? { error: serializeError(value) } : undefined;
+      }
+      return value;
+    }
+    case RequestType.FlushLogs: {
+      const [logs] = args as [WorkerLogEntry[]];
+      const compilation = requireCompilation(compilationId);
+      let lastName: string | undefined;
+      let lastLogger: ReturnType<Compilation['getLogger']> | undefined;
+      for (const { name, type, args: logArgs } of logs) {
+        if (name !== lastName) {
+          lastName = name;
+          lastLogger = compilation.getLogger(name);
+        }
+        lastLogger![LOG_SYMBOL](type, logArgs);
+      }
+      return undefined;
+    }
+    default:
+      throw new Error(`Unknown async request type: ${requestType}`);
+  }
+}
+
+function handleSyncRequest(
+  requestType: RequestType,
+  compilationId: CompilationId,
+  args: any[],
+): unknown {
+  switch (requestType) {
+    case RequestType.CompilationGetHash: {
+      return requireCompilation(compilationId).hash;
+    }
+    case RequestType.CompilationGetPath: {
+      const [filename, data] = args;
+      return requireCompilation(compilationId).getPath(filename, data);
+    }
+    case RequestType.CompilationGetPathWithInfo: {
+      const [filename, data, initialInfo] = args;
+      return requireCompilation(compilationId).getPathWithInfo(
+        initialInfo
+          ? (_pathData, info) => {
+              Object.assign(info!, initialInfo);
+              return filename;
+            }
+          : filename,
+        data,
+      );
+    }
+    case RequestType.CompilationGetAssetPath: {
+      const [filename, data] = args;
+      return requireCompilation(compilationId).getAssetPath(filename, data);
+    }
+    case RequestType.CompilationGetAssetPathWithInfo: {
+      const [filename, data, initialInfo] = args;
+      return requireCompilation(compilationId).getAssetPathWithInfo(
+        initialInfo
+          ? (_pathData, info) => {
+              Object.assign(info!, initialInfo);
+              return filename;
+            }
+          : filename,
+        data,
+      );
+    }
+    default:
+      throw new Error(`Unknown sync request type: ${requestType}`);
+  }
+}
+
 function attachWorkerRequestPort(
   port: MessagePort,
   workerThreadId: number,
 ): void {
-  const previous = workerPorts.get(workerThreadId);
-  if (previous && previous !== port) {
+  const previous = workerServers.get(workerThreadId);
+  if (previous) {
     previous.close();
   }
-  workerPorts.set(workerThreadId, port);
-
-  let mainSyncPort: MessagePort | undefined;
-
-  port.once('close', () => {
-    if (workerPorts.get(workerThreadId) === port) {
-      workerPorts.delete(workerThreadId);
-    }
-    mainSyncPort?.close();
-    mainSyncPort = undefined;
+  const server = attachRpcServer<WorkerRpcRequest>(port, {
+    onRequest: ({ requestType, compilerId, compilationId, data }) =>
+      handleAsyncRequest(requestType, compilerId, compilationId, data),
+    onSyncRequest: ({ requestType, compilationId, data }) =>
+      handleSyncRequest(requestType, compilationId, data),
+    onClose: () => {
+      if (workerServers.get(workerThreadId) === server) {
+        workerServers.delete(workerThreadId);
+      }
+    },
   });
-
-  function handleAsyncRequest(
-    requestType: RequestType,
-    compilerId: CompilerId,
-    compilationId: CompilationId,
-    args: any[],
-  ): Promise<unknown> | unknown {
-    switch (requestType) {
-      case RequestType.EmitDiagnostic: {
-        const [diagnostic, moduleIdentifier] = args as [Diagnostic, string];
-        const compilation = requireCompilation(compilationId);
-        const formatted = Object.assign({}, diagnostic, {
-          message:
-            diagnostic.severity === 'warning'
-              ? `ModuleWarning: ${diagnostic.message}`
-              : `ModuleError: ${diagnostic.message}`,
-          moduleIdentifier,
-        });
-        compilation.__internal__pushDiagnostic(formatDiagnostic(formatted));
-        return undefined;
-      }
-      case RequestType.TakeModuleExecutionResult: {
-        const [id, isError] = args as [number, boolean];
-        const value =
-          requireCompiler(compilerId).__internal__takeModuleExecutionResult(id);
-        if (isError) {
-          return value != null ? { error: serializeError(value) } : undefined;
-        }
-        return value;
-      }
-      case RequestType.FlushLogs: {
-        const [logs] = args as [WorkerLogEntry[]];
-        const compilation = requireCompilation(compilationId);
-        let lastName: string | undefined;
-        let lastLogger: ReturnType<Compilation['getLogger']> | undefined;
-        for (const { name, type, args: logArgs } of logs) {
-          if (name !== lastName) {
-            lastName = name;
-            lastLogger = compilation.getLogger(name);
-          }
-          lastLogger![LOG_SYMBOL](type, logArgs);
-        }
-        return undefined;
-      }
-      default:
-        throw new Error(`Unknown async request type: ${requestType}`);
-    }
-  }
-
-  function handleSyncRequest(
-    requestType: RequestType,
-    compilationId: CompilationId,
-    args: any[],
-  ): unknown {
-    switch (requestType) {
-      case RequestType.CompilationGetHash: {
-        return requireCompilation(compilationId).hash;
-      }
-      case RequestType.CompilationGetPath: {
-        const [filename, data] = args;
-        return requireCompilation(compilationId).getPath(filename, data);
-      }
-      case RequestType.CompilationGetPathWithInfo: {
-        const [filename, data, initialInfo] = args;
-        return requireCompilation(compilationId).getPathWithInfo(
-          initialInfo
-            ? (_pathData, info) => {
-                Object.assign(info!, initialInfo);
-                return filename;
-              }
-            : filename,
-          data,
-        );
-      }
-      case RequestType.CompilationGetAssetPath: {
-        const [filename, data] = args;
-        return requireCompilation(compilationId).getAssetPath(filename, data);
-      }
-      case RequestType.CompilationGetAssetPathWithInfo: {
-        const [filename, data, initialInfo] = args;
-        return requireCompilation(compilationId).getAssetPathWithInfo(
-          initialInfo
-            ? (_pathData, info) => {
-                Object.assign(info!, initialInfo);
-                return filename;
-              }
-            : filename,
-          data,
-        );
-      }
-      default:
-        throw new Error(`Unknown sync request type: ${requestType}`);
-    }
-  }
-
-  port.on('message', (message: WorkerMessage) => {
-    if (isWorkerRequestMessage(message)) {
-      Promise.resolve()
-        .then(() =>
-          handleAsyncRequest(
-            message.requestType,
-            message.compilerId,
-            message.compilationId,
-            message.data,
-          ),
-        )
-        .then(
-          (result) => {
-            try {
-              port.postMessage({
-                type: 'response',
-                id: message.id,
-                data: result,
-              } satisfies WorkerResponseMessage);
-            } catch (postError) {
-              try {
-                port.postMessage({
-                  type: 'response-error',
-                  id: message.id,
-                  error: serializeError(postError),
-                } satisfies WorkerResponseErrorMessage);
-              } catch {}
-            }
-          },
-          (error) => {
-            try {
-              port.postMessage({
-                type: 'response-error',
-                id: message.id,
-                error: serializeError(error),
-              } satisfies WorkerResponseErrorMessage);
-            } catch {}
-          },
-        );
-      return;
-    }
-
-    if (isWorkerRequestSyncMessage(message)) {
-      if (message.responsePort) {
-        mainSyncPort?.close();
-        mainSyncPort = message.responsePort;
-        mainSyncPort.unref();
-      }
-      const responsePort = mainSyncPort!;
-      const sharedBufferView = new Int32Array(message.sharedBuffer);
-      try {
-        const result = handleSyncRequest(
-          message.requestType,
-          message.compilationId,
-          message.data,
-        );
-        responsePort.postMessage({
-          type: 'response',
-          id: message.id,
-          data: result,
-        } satisfies WorkerResponseMessage);
-      } catch (error) {
-        try {
-          responsePort.postMessage({
-            type: 'response-error',
-            id: message.id,
-            error: serializeError(error),
-          } satisfies WorkerResponseErrorMessage);
-        } catch {}
-      } finally {
-        Atomics.add(sharedBufferView, 0, 1);
-        Atomics.notify(sharedBufferView, 0, Number.POSITIVE_INFINITY);
-      }
-    }
-  });
-  // Register after `on('message')` because attaching a message listener refs the port.
-  port.unref();
+  workerServers.set(workerThreadId, server);
 }
 
 function watchPoolThreads(workerPool: Tinypool): void {
@@ -316,8 +235,8 @@ function watchPoolThreads(workerPool: Tinypool): void {
     watchedThreads.add(worker);
     const id = worker.threadId;
     worker.once('exit', (code) => {
-      workerPorts.get(id)?.close();
-      workerPorts.delete(id);
+      workerServers.get(id)?.close();
+      workerServers.delete(id);
       if (!workerPoolFailed) {
         // process.exit() does not emit Node's error event. Notify Tinypool
         // if it has not already removed this thread after an error.

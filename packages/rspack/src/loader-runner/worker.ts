@@ -1,15 +1,11 @@
 import fs from 'node:fs';
 import {
   MessageChannel,
-  type MessagePort,
   postMessageToThread,
-  receiveMessageOnPort,
   threadId,
 } from 'node:worker_threads';
 
 import {
-  type CompilationId,
-  type CompilerId,
   isCompilerThreadAlive,
   type JsLoaderRunEffects,
   type JsLoaderRunResult,
@@ -30,21 +26,14 @@ import { bindingHelpers } from '../util/bindingHelpers';
 import { cleverMerge } from '../util/cleverMerge';
 import { createHash } from '../util/createHash';
 import { absolutify, contextify } from '../util/identifier';
+import { deserializeError, RpcClient, type WorkerError } from './channel';
 import {
   BRIDGE_CONNECT_KEY,
-  deserializeError,
   deserializeLoaderValue,
-  isWorkerResponseErrorMessage,
-  isWorkerResponseMessage,
   RequestType,
   readAdditionalData,
-  type WorkerError,
   type WorkerLogEntry,
-  type WorkerMessage,
-  type WorkerRequestMessage,
-  type WorkerRequestSyncMessage,
-  type WorkerResponseErrorMessage,
-  type WorkerResponseMessage,
+  type WorkerRpcRequest,
   writeWorkerAdditionalData,
 } from './protocol';
 import {
@@ -59,174 +48,15 @@ import { loadLoader } from './utils';
 
 type WorkerJsFilename = Parameters<JsLoaderTask['importModule']>[2];
 
-class WorkerRpcChannel {
-  readonly #port: MessagePort;
-  readonly #isPeerAlive: () => boolean;
-  #workerSyncPort: MessagePort | undefined;
-  #nextId = 1;
-  #pending = new Map<number, (err: WorkerError | null, data: any) => void>();
-  #closed = false;
-
-  constructor(port: MessagePort, isPeerAlive: () => boolean = () => true) {
-    this.#port = port;
-    this.#isPeerAlive = isPeerAlive;
-    port.on('message', (message: WorkerMessage) => {
-      if (isWorkerResponseMessage(message)) {
-        const callback = this.#pending.get(message.id);
-        if (callback) {
-          this.#pending.delete(message.id);
-          callback(null, message.data);
-        } else {
-          throw new Error(
-            `No callback found for response with id ${message.id}`,
-          );
-        }
-      } else if (isWorkerResponseErrorMessage(message)) {
-        const callback = this.#pending.get(message.id);
-        if (callback) {
-          this.#pending.delete(message.id);
-          callback(deserializeError(message.error), undefined);
-        } else {
-          throw new Error(
-            `No callback found for response with id ${message.id}`,
-          );
-        }
-      }
-    });
-    port.once('close', () => {
-      this.close();
-    });
-    // Register after `on('message')` because attaching a message listener refs the port.
-    port.unref();
-  }
-
-  get isClosed(): boolean {
-    return this.#closed;
-  }
-
-  close(): void {
-    if (this.#closed) return;
-    this.#closed = true;
-    const closedError = new Error('Loader worker RPC channel closed');
-    for (const callback of this.#pending.values()) {
-      callback(closedError as WorkerError, undefined);
-    }
-    this.#pending.clear();
-    this.#workerSyncPort?.close();
-    this.#workerSyncPort = undefined;
-    this.#port.close();
-  }
-
-  sendRequest<T = any>(
-    compilerId: CompilerId,
-    compilationId: CompilationId,
-    requestType: RequestType,
-    ...data: any[]
-  ): Promise<T> {
-    if (this.#closed) {
-      return Promise.reject(new Error('Loader worker RPC channel closed'));
-    }
-    const id = this.#nextId++;
-    return new Promise<T>((resolve, reject) => {
-      this.#pending.set(id, (err, res) => {
-        if (err) reject(err);
-        else resolve(res);
-      });
-      try {
-        this.#port.postMessage({
-          type: 'request',
-          id,
-          compilerId,
-          compilationId,
-          requestType,
-          data,
-        } satisfies WorkerRequestMessage);
-      } catch (error) {
-        this.#pending.delete(id);
-        reject(error);
-      }
-    });
-  }
-
-  sendRequestSync<T = any>(
-    compilerId: CompilerId,
-    compilationId: CompilationId,
-    requestType: RequestType,
-    ...data: any[]
-  ): T {
-    if (this.#closed || !this.#isPeerAlive()) {
-      this.close();
-      throw new Error(
-        'Compiler thread exited while waiting for loader RPC response',
-      );
-    }
-    const id = this.#nextId++;
-    const sharedBuffer = new SharedArrayBuffer(8);
-    const sharedBufferView = new Int32Array(sharedBuffer);
-    const request: WorkerRequestSyncMessage = {
-      type: 'request-sync',
-      id,
-      compilerId,
-      compilationId,
-      requestType,
-      data,
-      sharedBuffer,
-    };
-    if (this.#workerSyncPort) {
-      this.#port.postMessage(request);
-    } else {
-      const { port1, port2 } = new MessageChannel();
-      port1.unref();
-      request.responsePort = port2;
-      try {
-        this.#port.postMessage(request, [port2]);
-      } catch (error) {
-        port1.close();
-        port2.close();
-        throw error;
-      }
-      this.#workerSyncPort = port1;
-    }
-
-    for (;;) {
-      const status = Atomics.wait(sharedBufferView, 0, 0, 10);
-      if (status === 'ok' || status === 'not-equal') {
-        break;
-      }
-      if (status === 'timed-out') {
-        if (this.#closed || !this.#isPeerAlive()) {
-          this.close();
-          throw new Error(
-            'Compiler thread exited while waiting for loader RPC response',
-          );
-        }
-        continue;
-      }
-      throw new Error(`Internal error: Atomics.wait() failed: ${status}`);
-    }
-
-    const received = receiveMessageOnPort(this.#workerSyncPort);
-    if (!received) {
-      throw new Error('Loader worker sync RPC port closed before response');
-    }
-    const message = received.message as
-      WorkerResponseMessage | WorkerResponseErrorMessage;
-    if (id !== message.id) {
-      throw new Error(`Unexpected response id: ${message.id}, expected: ${id}`);
-    }
-    if (isWorkerResponseMessage(message)) {
-      return message.data;
-    }
-    throw deserializeError(message.error);
-  }
-}
-
-const compilerChannels = new Map<number, WorkerRpcChannel>();
-const connectingChannels = new Map<number, Promise<WorkerRpcChannel>>();
+const compilerChannels = new Map<number, RpcClient<WorkerRpcRequest>>();
+const connectingChannels = new Map<
+  number,
+  Promise<RpcClient<WorkerRpcRequest>>
+>();
 
 async function getCompilerChannel(
   compilerThreadId: number,
-): Promise<WorkerRpcChannel> {
+): Promise<RpcClient<WorkerRpcRequest>> {
   const cached = compilerChannels.get(compilerThreadId);
   if (cached && !cached.isClosed) {
     return cached;
@@ -238,9 +68,9 @@ async function getCompilerChannel(
 
   const connect = (async () => {
     const { port1, port2 } = new MessageChannel();
-    const channel = new WorkerRpcChannel(port1, () =>
-      isCompilerThreadAlive(compilerThreadId),
-    );
+    const channel = new RpcClient<WorkerRpcRequest>(port1, {
+      isPeerAlive: () => isCompilerThreadAlive(compilerThreadId),
+    });
     port1.once('close', () => {
       if (compilerChannels.get(compilerThreadId) === channel) {
         compilerChannels.delete(compilerThreadId);
@@ -296,6 +126,23 @@ async function executeWorkerLoaders(
     } = task.context;
 
     const channel = await getCompilerChannel(compilerThreadId);
+    const sendRequest = <T = any>(requestType: RequestType, ...data: any[]) =>
+      channel.request<T>({
+        compilerId,
+        compilationId,
+        requestType,
+        data,
+      });
+    const sendRequestSync = <T = any>(
+      requestType: RequestType,
+      ...data: any[]
+    ) =>
+      channel.requestSync<T>({
+        compilerId,
+        compilationId,
+        requestType,
+        data,
+      });
     const effects: JsLoaderRunEffects = {};
     const pendingLogs: WorkerLogEntry[] = [];
     const pendingAsync: Promise<unknown>[] = [];
@@ -372,9 +219,7 @@ async function executeWorkerLoaders(
           );
         },
         async takeModuleExecutionResultAsync(id, isError) {
-          const result = await channel.sendRequest<unknown>(
-            compilerId,
-            compilationId,
+          const result = await sendRequest<unknown>(
             RequestType.TakeModuleExecutionResult,
             id,
             isError,
@@ -475,9 +320,7 @@ async function executeWorkerLoaders(
     loaderContext.experiments = {
       emitDiagnostic(diagnostic: Diagnostic) {
         pendingAsync.push(
-          channel.sendRequest(
-            compilerId,
-            compilationId,
+          sendRequest(
             RequestType.EmitDiagnostic,
             diagnostic,
             _module.identifier(),
@@ -528,11 +371,7 @@ async function executeWorkerLoaders(
 
     const workerCompilation = {
       get hash(): string | null {
-        return channel.sendRequestSync<string | null>(
-          compilerId,
-          compilationId,
-          RequestType.CompilationGetHash,
-        );
+        return sendRequestSync<string | null>(RequestType.CompilationGetHash);
       },
       options: {
         output: {
@@ -554,9 +393,7 @@ async function executeWorkerLoaders(
         }
         const template =
           typeof filename === 'function' ? filename(data) : filename;
-        return channel.sendRequestSync<string>(
-          compilerId,
-          compilationId,
+        return sendRequestSync<string>(
           RequestType.CompilationGetPath,
           template,
           data,
@@ -572,12 +409,10 @@ async function executeWorkerLoaders(
         const info: Record<string, any> = {};
         const template =
           typeof filename === 'function' ? filename(data, info) : filename;
-        const result = channel.sendRequestSync<{
+        const result = sendRequestSync<{
           path: string;
           info: Record<string, any>;
         }>(
-          compilerId,
-          compilationId,
           RequestType.CompilationGetPathWithInfo,
           template,
           data,
@@ -589,9 +424,7 @@ async function executeWorkerLoaders(
       getAssetPath(filename: any, data: Record<string, any> = {}) {
         const template =
           typeof filename === 'function' ? filename(data) : filename;
-        return channel.sendRequestSync<string>(
-          compilerId,
-          compilationId,
+        return sendRequestSync<string>(
           RequestType.CompilationGetAssetPath,
           template,
           data,
@@ -601,12 +434,10 @@ async function executeWorkerLoaders(
         const info: Record<string, any> = {};
         const template =
           typeof filename === 'function' ? filename(data, info) : filename;
-        const result = channel.sendRequestSync<{
+        const result = sendRequestSync<{
           path: string;
           info: Record<string, any>;
         }>(
-          compilerId,
-          compilationId,
           RequestType.CompilationGetAssetPathWithInfo,
           template,
           data,
@@ -654,14 +485,7 @@ async function executeWorkerLoaders(
     }
 
     if (pendingLogs.length > 0) {
-      await channel
-        .sendRequest(
-          compilerId,
-          compilationId,
-          RequestType.FlushLogs,
-          pendingLogs,
-        )
-        .catch(() => {});
+      await sendRequest(RequestType.FlushLogs, pendingLogs).catch(() => {});
     }
 
     const dependencies = getDependencies();
