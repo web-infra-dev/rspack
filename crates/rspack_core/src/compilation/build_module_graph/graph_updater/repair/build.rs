@@ -207,6 +207,10 @@ impl Task<TaskContext> for BuildResultTask {
 
     let module_identifier = module.identifier();
     module_graph.add_module(module);
+    context
+      .artifact
+      .affected_modules
+      .mark_as_add(&module_identifier);
 
     let mut tasks: Vec<Box<dyn Task<TaskContext>>> = vec![];
 
