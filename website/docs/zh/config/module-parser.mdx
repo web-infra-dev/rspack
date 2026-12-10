@@ -881,28 +881,48 @@ export default {
 
 ### javascript.strictThisContextOnExports
 
-<PropertyType
-  type="boolean"
-  defaultValueList={[{ defaultValue: 'undefined' }]}
-/>
+<PropertyType type="boolean" defaultValueList={[{ defaultValue: 'true' }]} />
 
-控制直接调用匹配模块导出的函数时，是否保留 `(0, fn)()` 包装。
+控制调用匹配模块导出的函数时，是否保留规范要求的 `this` 指向。
 
-调用导入的函数时，Rspack 会生成 `(0, module.fn)()`，使函数内的 `this` 不会指向该模块的 exports 对象。不使用 `this` 的函数不需要这层包装，Rspack 会去掉它：
+按照规范，直接调用导入的函数（如 `format()`）时，函数内的 `this` 为 `undefined`。为了保持这一行为，Rspack 会生成 `(0, module.format)()` 而不是 `module.format()`，使函数内的 `this` 不指向该模块的 exports 对象。部分代码会依赖这一点，例如一些 polyfill 会根据顶层函数被调用时的 `this` 指向判断当前运行环境。
+
+以下面的模块为例：
+
+```js title="utils.js"
+export function format(value) {
+  return `[${value}]`;
+}
+
+export function getContext() {
+  return this;
+}
+```
 
 ```js title="index.js"
-import { format } from './utils';
+import { format, getContext } from './utils';
 
-format(value);
+format(1);
+getContext();
 ```
+
+设置为 `true` 时，Rspack 遵循规范。如果能确定某个在本模块中定义、并通过 ESM `export` 导出的函数没有使用 `this`，这层包装不会影响结果，Rspack 会去掉它。其余函数保留包装，`getContext()` 返回 `undefined`，与原生 ESM 一致：
 
 ```js
-// format 使用了 this
-(0, _utils__rspack_import_0.format)(value);
-
-// format 没有使用 this
-_utils__rspack_import_0.format(value);
+_utils__rspack_import_0.format(1);
+(0, _utils__rspack_import_0.getContext)();
 ```
+
+设置为 `false` 时，Rspack 不再检查函数是否使用 `this`，而是去掉该模块所有导出函数的包装，包括 `exports.fn = ...` 和 `Object.defineProperty(exports, 'fn', ...)` 形式的 CommonJS 导出。产物体积更小，但 `getContext()` 会返回 `utils.js` 的 exports 对象：
+
+```js
+_utils__rspack_import_0.format(1);
+_utils__rspack_import_0.getContext();
+```
+
+该选项作用于定义函数的模块：
+
+- 重导出会沿绑定找到定义该函数的模块，并使用该模块的配置。包括 `export { fn } from './utils'`、`export * from './utils'`、对导入的 `fn` 使用 `export { fn }`，以及 `module.exports = require('./utils')`。因此在 barrel 文件上设置该选项，不会影响它重导出的内容。
 
 ### javascript.jsx
 

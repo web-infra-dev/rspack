@@ -882,28 +882,48 @@ export default {
 
 ### javascript.strictThisContextOnExports
 
-<PropertyType
-  type="boolean"
-  defaultValueList={[{ defaultValue: 'undefined' }]}
-/>
+<PropertyType type="boolean" defaultValueList={[{ defaultValue: 'true' }]} />
 
-Controls whether direct calls to functions exported by the matched modules keep the `(0, fn)()` wrapper.
+Controls whether calls to functions exported by the matched modules keep the `this` value required by the spec.
 
-When calling an imported function, Rspack emits `(0, module.fn)()` so that `this` inside the function is not the exports object of the module. Functions that do not use `this` do not need the wrapper, so Rspack drops it for them:
+When you call an imported function such as `format()`, `this` inside the function is `undefined`. To keep this, Rspack emits `(0, module.format)()` instead of `module.format()`, so `this` does not point to the exports object of the module. Some code relies on this behavior. For example, a polyfill may check `this` inside a top-level function to detect the environment it runs in.
+
+Take the following modules as an example:
+
+```js title="utils.js"
+export function format(value) {
+  return `[${value}]`;
+}
+
+export function getContext() {
+  return this;
+}
+```
 
 ```js title="index.js"
-import { format } from './utils';
+import { format, getContext } from './utils';
 
-format(value);
+format(1);
+getContext();
 ```
+
+When set to `true`, Rspack follows the spec. If it can tell that a function defined in the module and exported with ESM `export` does not use `this`, the wrapper has no effect, so Rspack drops it. Other functions keep the wrapper, and `getContext()` returns `undefined`, the same as in native ESM:
 
 ```js
-// format uses this
-(0, _utils__rspack_import_0.format)(value);
-
-// format does not use this
-_utils__rspack_import_0.format(value);
+_utils__rspack_import_0.format(1);
+(0, _utils__rspack_import_0.getContext)();
 ```
+
+When set to `false`, Rspack drops the wrapper for every function exported by the module without checking whether it uses `this`, including CommonJS exports such as `exports.fn = ...` and `Object.defineProperty(exports, 'fn', ...)`. The output is smaller, but `getContext()` now returns the exports object of `utils.js`:
+
+```js
+_utils__rspack_import_0.format(1);
+_utils__rspack_import_0.getContext();
+```
+
+The option applies to the module that defines the function:
+
+- Re-exports follow the binding to the module that defines the function and use that module's setting. This covers `export { fn } from './utils'`, `export * from './utils'`, `export { fn }` of an imported `fn`, and `module.exports = require('./utils')`. Setting the option on a barrel file therefore does not change what the barrel re-exports.
 
 ### javascript.jsx
 

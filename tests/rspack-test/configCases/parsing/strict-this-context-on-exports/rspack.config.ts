@@ -13,7 +13,7 @@ export default [false, true].map((concatenateModules, index) =>
     module: {
       rules: [
         {
-          test: /(exporter-loose|star-loose|barrel-loose|default-of-import|cjs-loose)\.js$/,
+          test: /(exporter-loose|exporter-strict|star-loose|barrel-loose|default-of-import|cjs-loose)\.js$/,
           parser: {
             strictThisContextOnExports: false,
           },

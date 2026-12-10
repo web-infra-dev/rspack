@@ -373,6 +373,7 @@ const applyJavascriptParserOptionsDefaults = (
   D(parserOptions, 'unknownContextCritical', true);
   D(parserOptions, 'wrappedContextCritical', false);
   D(parserOptions, 'strictThisContextOnImports', false);
+  D(parserOptions, 'strictThisContextOnExports', true);
   D(parserOptions, 'wrappedContextRegExp', /.*/);
   D(parserOptions, 'exportsPresence', 'error');
   D(parserOptions, 'requireAsExpression', true);

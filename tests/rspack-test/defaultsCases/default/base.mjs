@@ -318,6 +318,7 @@ export default {
 			        requireDynamic: true,
 			        requireResolve: true,
 			        sourceImport: false,
+			        strictThisContextOnExports: true,
 			        strictThisContextOnImports: false,
 			        typeReexportsPresence: no-tolerant,
 			        unknownContextCritical: true,
