@@ -10,6 +10,7 @@ pub use subscribers::WatcherSubKind;
 pub(crate) use subscribers::{DirectorySubscribers, EntrySubscriberTable};
 
 use crate::{
+  paths::LogicalPath,
   time::{FileRecord, FileTime},
   watcher_manager::{normalize_dir_path, os_dir_path},
 };
@@ -97,7 +98,7 @@ impl DirectoryWatcher {
     !self.dir_subscribers.is_empty()
   }
 
-  pub(crate) fn logical_directories(&self) -> Vec<InternedPath> {
+  pub(crate) fn logical_directories(&self) -> Vec<LogicalPath> {
     self.dir_subscribers.logical_paths()
   }
 

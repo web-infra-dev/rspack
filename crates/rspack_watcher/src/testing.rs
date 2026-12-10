@@ -11,8 +11,13 @@ use rspack_util::{fx_hash::FxHashSet, time::system_time_to_millis};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::{
-  FsEventKind, FsWatcher, ResolvedEvents, TimeInfoEntries, analyzer::Analyzer,
-  disk_watcher::handle_event, scan, subscriptions::SubscriptionState, trigger::Trigger,
+  FsEventKind, FsWatcher, ResolvedEvents, TimeInfoEntries,
+  analyzer::Analyzer,
+  disk_watcher::handle_event,
+  paths::{LogicalPath, TargetPath},
+  scan,
+  subscriptions::SubscriptionState,
+  trigger::Trigger,
 };
 
 /// Recorded under the aggregate-set lock to preserve acceptance and snapshot order.
@@ -170,13 +175,16 @@ impl DirectoryAnalyzer {
         if let Some(dir) = DirectoryWatcher::owner(&path)
           && let Some(mut dw) = manager.directories.get_mut(&dir)
         {
-          dw.entry_subscribers_mut().add(&path, kind, &path, start_ms);
+          let target = TargetPath::new(path.clone());
+          let logical = LogicalPath::new(path.clone());
+          dw.entry_subscribers_mut()
+            .add(&target, kind, &logical, start_ms);
           if dw.scan().needs_initial_scan() {
             if seen_initial_dirs.insert(dir.clone()) {
               initial_scan_dirs.push(dir);
             }
           } else if let Some(ev_kind) =
-            dw.check_target_on_attach(&path, kind, &path, start_ms.max(1))
+            dw.check_target_on_attach(&target, kind, &logical, start_ms.max(1))
           {
             events.push((path, ev_kind));
           }
@@ -185,9 +193,11 @@ impl DirectoryAnalyzer {
 
       for dir in added_dirs {
         let norm = normalize_dir_path(&dir);
-        let parent_missing = manager.parent_has_missing_sub_for_logical(&norm, &dir);
+        let norm_target = TargetPath::new(norm.clone());
+        let logical_dir = LogicalPath::new(dir);
+        let parent_missing = manager.parent_has_missing_sub_for_logical(&norm_target, &logical_dir);
         if let Some(mut dw) = manager.directories.get_mut(&norm) {
-          dw.dir_subscribers_mut().add(&dir, start_ms);
+          dw.dir_subscribers_mut().add(&logical_dir, start_ms);
           if dw.scan().needs_initial_scan() {
             if seen_initial_dirs.insert(norm.clone()) {
               initial_scan_dirs.push(norm);
@@ -346,9 +356,21 @@ impl ScanHarness {
       .update_with_start_time(files, directories, missing, start_time)
       .await?;
     Ok(ScanDelta {
-      added_files: delta.added_files,
-      added_directories: delta.added_directories,
-      added_missing: delta.added_missing,
+      added_files: delta
+        .added_files
+        .into_iter()
+        .map(LogicalPath::into_interned)
+        .collect(),
+      added_directories: delta
+        .added_directories
+        .into_iter()
+        .map(LogicalPath::into_interned)
+        .collect(),
+      added_missing: delta
+        .added_missing
+        .into_iter()
+        .map(LogicalPath::into_interned)
+        .collect(),
       dirs_to_scan: delta.dirs_to_scan,
       attach_events: delta
         .attach_events

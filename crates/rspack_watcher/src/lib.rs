@@ -5,6 +5,7 @@ mod events;
 mod executor;
 mod ignored;
 mod link_resolver;
+mod paths;
 mod scan;
 mod subscriptions;
 mod time;
@@ -470,7 +471,7 @@ impl FsWatcherInner {
     let trigger = self.trigger.lock().expect("should lock trigger").clone();
     if let Some(trigger) = &trigger {
       for event in delta.attach_events {
-        trigger.on_attached_event(event.dep, event.raw, event.kind);
+        trigger.on_attached_event(event.dep.into_interned(), event.raw, event.kind);
       }
     }
 

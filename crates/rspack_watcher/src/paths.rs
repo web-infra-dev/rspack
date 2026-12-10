@@ -1,0 +1,91 @@
+use std::{
+  borrow::Borrow,
+  collections::{HashMap, HashSet},
+  hash::BuildHasherDefault,
+};
+
+use rspack_paths::{IdentityHasher, InternedPath, Utf8Path as Path};
+
+use crate::watcher_manager::normalize_dir_path;
+
+/// Caller-supplied logical path (absolutized, preserving symlink spellings and
+/// trailing slashes).
+///
+/// Intentionally does **not** implement `Borrow<InternedPath>` so it cannot be
+/// passed where a physical `TargetPath` lookup is expected.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[repr(transparent)]
+pub(crate) struct LogicalPath(InternedPath);
+
+impl LogicalPath {
+  pub(crate) fn new(path: InternedPath) -> Self {
+    Self(path)
+  }
+
+  pub(crate) fn as_interned(&self) -> &InternedPath {
+    &self.0
+  }
+
+  pub(crate) fn into_interned(self) -> InternedPath {
+    self.0
+  }
+
+  pub(crate) fn as_path(&self) -> &Path {
+    self.0.as_path()
+  }
+
+  pub(crate) fn as_str(&self) -> &str {
+    self.0.as_str()
+  }
+
+  /// Explicit conversion for unaliased paths (e.g. `follow_symlinks = false`
+  /// or when symlink resolution returns the logical path itself).
+  pub(crate) fn to_direct_target(&self) -> TargetPath {
+    TargetPath(self.0.clone())
+  }
+
+  pub(crate) fn normalized_dir(&self) -> InternedPath {
+    normalize_dir_path(&self.0)
+  }
+}
+
+/// Physical filesystem path watched on disk (real target or symlink hop).
+///
+/// Implements `Borrow<InternedPath>` so disk/scan paths (`&InternedPath`) can
+/// query `TargetPathMap` without cloning, while `LogicalPath` remains rejected
+/// at compile time.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[repr(transparent)]
+pub(crate) struct TargetPath(InternedPath);
+
+impl TargetPath {
+  pub(crate) fn new(path: InternedPath) -> Self {
+    Self(path)
+  }
+
+  pub(crate) fn as_interned(&self) -> &InternedPath {
+    &self.0
+  }
+
+  pub(crate) fn as_path(&self) -> &Path {
+    self.0.as_path()
+  }
+
+  pub(crate) fn normalized_dir(&self) -> Self {
+    Self(normalize_dir_path(&self.0))
+  }
+
+  pub(crate) fn same_spelling_as(&self, logical: &LogicalPath) -> bool {
+    self.0 == logical.0
+  }
+}
+
+impl Borrow<InternedPath> for TargetPath {
+  fn borrow(&self) -> &InternedPath {
+    &self.0
+  }
+}
+
+pub(crate) type LogicalPathMap<V> = HashMap<LogicalPath, V, BuildHasherDefault<IdentityHasher>>;
+pub(crate) type TargetPathMap<V> = HashMap<TargetPath, V, BuildHasherDefault<IdentityHasher>>;
+pub(crate) type TargetPathSet = HashSet<TargetPath, BuildHasherDefault<IdentityHasher>>;

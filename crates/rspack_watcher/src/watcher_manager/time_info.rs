@@ -7,6 +7,7 @@ use super::{WatcherManager, normalize_dir_path, os_dir_path};
 use crate::{
   TimeInfoEntries, TimeInfoEntry,
   directory_watcher::DirectoryWatcher,
+  paths::LogicalPath,
   time::{FileTime, ReportedBaseline, disk_mtime, metadata_mtime, mtime_safe_time},
 };
 
@@ -25,7 +26,7 @@ enum AbsentDirProbe {
 }
 
 struct DirSummary {
-  logical_dirs: Vec<InternedPath>,
+  logical_dirs: Vec<LogicalPath>,
   disk_state: DirDiskState,
   safe_time: u64,
 }
@@ -119,7 +120,8 @@ impl TimeInfoCollector {
     dw: &DirectoryWatcher,
     exported_files: &InternedPathSet,
   ) {
-    for (path, entry_subs) in dw.entry_subscribers().iter() {
+    for (target, entry_subs) in dw.entry_subscribers().iter() {
+      let path = target.as_interned();
       if exported_files.contains(path) {
         continue;
       }
@@ -186,7 +188,11 @@ impl TimeInfoCollector {
     for path in std::mem::take(&mut self.missing_dir_entries) {
       let norm = normalize_dir_path(&path);
       let suppress = self.dir_summaries.get(&norm).is_some_and(|summary| {
-        (follow_symlinks || summary.logical_dirs.contains(&path))
+        (follow_symlinks
+          || summary
+            .logical_dirs
+            .iter()
+            .any(|logical| logical.as_interned() == &path))
           && summary.disk_state != DirDiskState::NonDirectoryEntry
       });
       if !suppress && seen_existence_dirs.insert(path.clone()) {
@@ -287,10 +293,14 @@ fn build_dir_summary(
 ) -> DirSummary {
   let mut logical_dirs = dw.logical_directories();
   if follow_symlinks {
-    logical_dirs.retain(|logical| normalize_dir_path(logical) == dw.path);
+    logical_dirs.retain(|logical| logical.normalized_dir() == dw.path);
   }
-  if (dw.parent_context.is_some() || logical_dirs.is_empty()) && !logical_dirs.contains(&dw.path) {
-    logical_dirs.push(dw.path.clone());
+  if (dw.parent_context.is_some() || logical_dirs.is_empty())
+    && !logical_dirs
+      .iter()
+      .any(|logical| logical.as_interned() == &dw.path)
+  {
+    logical_dirs.push(LogicalPath::new(dw.path.clone()));
   }
   let disk_state = if dw.exists_on_disk {
     DirDiskState::Directory
