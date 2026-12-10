@@ -1403,8 +1403,7 @@ var {} = {{}};
           && namespace_export_symbol.starts_with(NAMESPACE_OBJECT_EXPORT)
           && namespace_export_symbol.len() > NAMESPACE_OBJECT_EXPORT.len()
         {
-          let name: Atom =
-            Atom::from(namespace_export_symbol[NAMESPACE_OBJECT_EXPORT.len()..].to_string());
+          let name: Atom = Atom::from(&namespace_export_symbol[NAMESPACE_OBJECT_EXPORT.len()..]);
           name_allocator.insert(name.clone());
           concate_info
             .internal_names
