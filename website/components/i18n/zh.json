@@ -8,6 +8,8 @@
   "copy-plugin-desc": "使用 [CopyRspackPlugin](/zh/plugins/copy-rspack-plugin) 替代",
   "mini-css-extract-plugin-desc": "使用 [CssExtractRspackPlugin](/zh/plugins/css-extract-rspack-plugin) 替代",
   "minimizer-webpack-plugin-desc": "Rspack 2.3.7 及以上版本支持。Rspack 提供 [SwcJsMinimizerRspackPlugin](/zh/plugins/swc-js-minimizer-rspack-plugin) 和 [LightningCssMinimizerRspackPlugin](/zh/plugins/lightning-css-minimizer-rspack-plugin)，分别用于压缩 JavaScript 和 CSS",
+  "terser-webpack-plugin-desc": "Rspack 提供 [SwcJsMinimizerRspackPlugin](/zh/plugins/swc-js-minimizer-rspack-plugin) 以带来更好的性能",
+  "css-minimizer-webpack-plugin-desc": "Rspack 提供 [LightningCssMinimizerRspackPlugin](/zh/plugins/lightning-css-minimizer-rspack-plugin) 以带来更好的性能",
   "tsconfig-paths-webpack-plugin-desc": "使用 [resolve.tsConfig](/zh/config/resolve#resolvetsconfig) 替代",
   "pnp-webpack-plugin-desc": "使用 [resolve.pnp](/zh/config/resolve#resolvepnp) 替代",
   "case-sensitive-paths-webpack-plugin-desc": "不支持 `useBeforeEmitHook` 选项",

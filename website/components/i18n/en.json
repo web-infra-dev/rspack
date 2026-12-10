@@ -8,6 +8,8 @@
   "copy-plugin-desc": "Use [CopyRspackPlugin](/plugins/copy-rspack-plugin) instead",
   "mini-css-extract-plugin-desc": "Use [CssExtractRspackPlugin](/plugins/css-extract-rspack-plugin) instead",
   "minimizer-webpack-plugin-desc": "Supported in Rspack 2.3.7 and later. Rspack provides [SwcJsMinimizerRspackPlugin](/plugins/swc-js-minimizer-rspack-plugin) for JavaScript and [LightningCssMinimizerRspackPlugin](/plugins/lightning-css-minimizer-rspack-plugin) for CSS",
+  "terser-webpack-plugin-desc": "Rspack provides [SwcJsMinimizerRspackPlugin](/plugins/swc-js-minimizer-rspack-plugin) to deliver better performance",
+  "css-minimizer-webpack-plugin-desc": "Rspack provides [LightningCssMinimizerRspackPlugin](/plugins/lightning-css-minimizer-rspack-plugin) to deliver better performance",
   "tsconfig-paths-webpack-plugin-desc": "Use [resolve.tsConfig](/config/resolve#resolvetsconfig) instead",
   "pnp-webpack-plugin-desc": "Use [resolve.pnp](/config/resolve#resolvepnp) instead",
   "case-sensitive-paths-webpack-plugin-desc": "`useBeforeEmitHook` option not supported",
