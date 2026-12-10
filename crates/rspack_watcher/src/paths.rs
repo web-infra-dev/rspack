@@ -38,10 +38,10 @@ impl LogicalPath {
     self.0.as_str()
   }
 
-  /// Explicit conversion for unaliased paths (e.g. `follow_symlinks = false`
+  /// Zero-cost borrowed view for unaliased paths (e.g. `follow_symlinks = false`
   /// or when symlink resolution returns the logical path itself).
-  pub(crate) fn to_direct_target(&self) -> TargetPath {
-    TargetPath(self.0.clone())
+  pub(crate) fn as_direct_target(&self) -> TargetRef<'_> {
+    TargetRef(&self.0)
   }
 
   pub(crate) fn normalized_dir(&self) -> InternedPath {
@@ -63,16 +63,16 @@ impl TargetPath {
     Self(path)
   }
 
+  pub(crate) fn as_ref(&self) -> TargetRef<'_> {
+    TargetRef(&self.0)
+  }
+
   pub(crate) fn as_interned(&self) -> &InternedPath {
     &self.0
   }
 
-  pub(crate) fn as_path(&self) -> &Path {
-    self.0.as_path()
-  }
-
-  pub(crate) fn normalized_dir(&self) -> Self {
-    Self(normalize_dir_path(&self.0))
+  pub(crate) fn into_interned(self) -> InternedPath {
+    self.0
   }
 
   pub(crate) fn same_spelling_as(&self, logical: &LogicalPath) -> bool {
@@ -83,6 +83,29 @@ impl TargetPath {
 impl Borrow<InternedPath> for TargetPath {
   fn borrow(&self) -> &InternedPath {
     &self.0
+  }
+}
+
+/// Zero-cost borrowed view of a physical [`TargetPath`] (real target or symlink hop).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct TargetRef<'a>(&'a InternedPath);
+
+impl<'a> TargetRef<'a> {
+  #[cfg(feature = "testing")]
+  pub(crate) fn from_interned(path: &'a InternedPath) -> Self {
+    Self(path)
+  }
+
+  pub(crate) fn as_interned(self) -> &'a InternedPath {
+    self.0
+  }
+
+  pub(crate) fn to_owned(self) -> TargetPath {
+    TargetPath(self.0.clone())
+  }
+
+  pub(crate) fn normalized_dir(self) -> TargetPath {
+    TargetPath(normalize_dir_path(self.0))
   }
 }
 

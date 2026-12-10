@@ -23,7 +23,7 @@ use crate::{
   FsEventKind, TimeInfoEntries,
   directory_watcher::DirectoryWatcher,
   ignored::IgnoredMatcher,
-  paths::{LogicalPath, TargetPath},
+  paths::{LogicalPath, TargetRef},
 };
 
 #[cfg(feature = "testing")]
@@ -198,13 +198,13 @@ impl WatcherManager {
 
   #[cfg(feature = "testing")]
   pub fn unwatch_file(&self, path: &InternedPath, kind: WatcherSubKind) {
-    let target = TargetPath::new(path.clone());
+    let target = TargetRef::from_interned(path);
     let logical = LogicalPath::new(path.clone());
     if let Some(dir) = DirectoryWatcher::owner(path) {
       self.update_watcher(&dir, |watcher| {
         watcher
           .entry_subscribers_mut()
-          .remove(&target, kind, &logical)
+          .remove(target, kind, &logical)
       });
     }
   }
@@ -283,7 +283,7 @@ impl WatcherManager {
 
   pub(crate) fn parent_has_missing_sub_for_logical(
     &self,
-    norm: &TargetPath,
+    norm: TargetRef<'_>,
     logical_dir: &LogicalPath,
   ) -> bool {
     DirectoryWatcher::owner(norm.as_interned())
@@ -333,10 +333,10 @@ impl WatcherManager {
     kind: WatcherSubKind,
     start_time: u64,
   ) -> Option<InternedPath> {
-    let target = TargetPath::new(path.clone());
+    let target = TargetRef::from_interned(path);
     let logical = LogicalPath::new(path.clone());
     self
-      .attach_file(&target, kind, &logical, start_time)
+      .attach_file(target, kind, &logical, start_time)
       .map(|o| o.dir)
   }
 }

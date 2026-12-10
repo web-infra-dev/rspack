@@ -6,14 +6,14 @@ use super::{DirAttachOutcome, FileAttachOutcome, WatcherManager, normalize_dir_p
 use crate::{
   FsEventKind,
   directory_watcher::{DirectoryWatcher, NestedAttachPlan, ScanMode, WatcherSubKind},
-  paths::{LogicalPath, TargetPath},
+  paths::{LogicalPath, TargetPath, TargetRef},
   time::{disk_mtime, probe_directory},
 };
 
 impl WatcherManager {
   pub(crate) fn remove_file_subscription(
     &self,
-    target: &TargetPath,
+    target: TargetRef<'_>,
     kind: WatcherSubKind,
     logical_path: &LogicalPath,
   ) {
@@ -62,15 +62,16 @@ impl WatcherManager {
 
   pub(crate) fn attach_directory(
     &self,
-    target_dir: &TargetPath,
+    target_dir: TargetRef<'_>,
     logical_dir: &LogicalPath,
     start_time: u64,
   ) -> DirAttachOutcome {
     let norm_target = target_dir.normalized_dir();
-    let norm = norm_target.as_interned().clone();
-    let os_path = os_dir_path(&norm);
+    let os_path = os_dir_path(norm_target.as_interned());
     let (is_dir, is_symlink, dir_mtime) = probe_directory(&os_path);
-    let parent_has_missing = self.parent_has_missing_sub_for_logical(&norm_target, logical_dir);
+    let parent_has_missing =
+      self.parent_has_missing_sub_for_logical(norm_target.as_ref(), logical_dir);
+    let norm = norm_target.into_interned();
 
     let (needs_initial_scan, events, nested_subdirs) = {
       let mut dw = self.watcher_mut(&norm);
@@ -186,7 +187,7 @@ impl WatcherManager {
 
   pub(crate) fn remove_directory_subscription(
     &self,
-    target_dir: &TargetPath,
+    target_dir: TargetRef<'_>,
     logical_dir: &LogicalPath,
   ) {
     let norm = normalize_dir_path(target_dir.as_interned());
@@ -469,7 +470,7 @@ impl WatcherManager {
 
   pub(crate) fn attach_file(
     &self,
-    target: &TargetPath,
+    target: TargetRef<'_>,
     kind: WatcherSubKind,
     logical_path: &LogicalPath,
     start_time: u64,

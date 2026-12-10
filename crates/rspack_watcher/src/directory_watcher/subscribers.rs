@@ -1,8 +1,8 @@
-use std::{borrow::Borrow, collections::hash_map::Entry};
+use std::borrow::Borrow;
 
 use rspack_paths::{InternedPath, InternedPathSet};
 
-use crate::paths::{LogicalPath, LogicalPathMap, TargetPath, TargetPathMap};
+use crate::paths::{LogicalPath, LogicalPathMap, TargetPath, TargetPathMap, TargetRef};
 
 /// Subscription kind for a direct child entry inside a `DirectoryWatcher`.
 /// Explicit directory subscriptions live in [`DirectorySubscribers`] instead.
@@ -501,35 +501,33 @@ impl EntrySubscriberTable {
 
   pub(crate) fn add(
     &mut self,
-    target: &TargetPath,
+    target: TargetRef<'_>,
     kind: WatcherSubKind,
     logical_path: &LogicalPath,
     start_time: u64,
   ) {
-    match self.entries.entry(target.clone()) {
-      Entry::Vacant(slot) => {
-        slot.insert(EntrySubscribers::single(
-          kind,
-          logical_path.clone(),
-          start_time,
-        ));
-      }
-      Entry::Occupied(mut slot) => {
-        slot.get_mut().insert(kind, logical_path, start_time);
-      }
+    if let Some(subs) = self.entries.get_mut(target.as_interned()) {
+      subs.insert(kind, logical_path, start_time);
+    } else {
+      self.entries.insert(
+        target.to_owned(),
+        EntrySubscribers::single(kind, logical_path.clone(), start_time),
+      );
     }
   }
 
   pub(crate) fn remove(
     &mut self,
-    target: &TargetPath,
+    target: TargetRef<'_>,
     kind: WatcherSubKind,
     logical_path: &LogicalPath,
   ) {
-    if let Entry::Occupied(mut slot) = self.entries.entry(target.clone())
-      && slot.get_mut().remove(kind, logical_path)
-    {
-      slot.remove();
+    let should_remove = self
+      .entries
+      .get_mut(target.as_interned())
+      .is_some_and(|subs| subs.remove(kind, logical_path));
+    if should_remove {
+      self.entries.remove(target.as_interned());
     }
   }
 
@@ -556,12 +554,12 @@ impl EntrySubscriberTable {
 
   pub(crate) fn has_missing_for_logical(
     &self,
-    target: &TargetPath,
+    target: TargetRef<'_>,
     logical_path: &LogicalPath,
   ) -> bool {
     self
       .entries
-      .get(target)
+      .get(target.as_interned())
       .is_some_and(|subs| subs.has_missing_for_logical(logical_path))
   }
 
@@ -579,13 +577,13 @@ impl EntrySubscriberTable {
 
   pub(crate) fn has_missing_for_normalized_logical(
     &self,
-    target: &TargetPath,
+    target: TargetRef<'_>,
     logical_path: &LogicalPath,
   ) -> bool {
     let norm_logical = logical_path.normalized_dir();
     self
       .entries
-      .get(target)
+      .get(target.as_interned())
       .is_some_and(|subs| subs.has_missing_for_normalized_logical(&norm_logical))
   }
 

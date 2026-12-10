@@ -14,7 +14,7 @@ use crate::{
   FsEventKind, FsWatcher, ResolvedEvents, TimeInfoEntries,
   analyzer::Analyzer,
   disk_watcher::handle_event,
-  paths::{LogicalPath, TargetPath},
+  paths::{LogicalPath, TargetRef},
   scan,
   subscriptions::SubscriptionState,
   trigger::Trigger,
@@ -175,27 +175,27 @@ impl DirectoryAnalyzer {
         if let Some(dir) = DirectoryWatcher::owner(&path)
           && let Some(mut dw) = manager.directories.get_mut(&dir)
         {
-          let target = TargetPath::new(path.clone());
-          let logical = LogicalPath::new(path.clone());
+          let logical = LogicalPath::new(path);
+          let target = logical.as_direct_target();
           dw.entry_subscribers_mut()
-            .add(&target, kind, &logical, start_ms);
+            .add(target, kind, &logical, start_ms);
           if dw.scan().needs_initial_scan() {
             if seen_initial_dirs.insert(dir.clone()) {
               initial_scan_dirs.push(dir);
             }
           } else if let Some(ev_kind) =
-            dw.check_target_on_attach(&target, kind, &logical, start_ms.max(1))
+            dw.check_target_on_attach(target, kind, &logical, start_ms.max(1))
           {
-            events.push((path, ev_kind));
+            events.push((logical.into_interned(), ev_kind));
           }
         }
       }
 
       for dir in added_dirs {
         let norm = normalize_dir_path(&dir);
-        let norm_target = TargetPath::new(norm.clone());
+        let norm_target = TargetRef::from_interned(&norm);
         let logical_dir = LogicalPath::new(dir);
-        let parent_missing = manager.parent_has_missing_sub_for_logical(&norm_target, &logical_dir);
+        let parent_missing = manager.parent_has_missing_sub_for_logical(norm_target, &logical_dir);
         if let Some(mut dw) = manager.directories.get_mut(&norm) {
           dw.dir_subscribers_mut().add(&logical_dir, start_ms);
           if dw.scan().needs_initial_scan() {

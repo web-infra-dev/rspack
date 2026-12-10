@@ -2,7 +2,6 @@ mod tracker;
 mod update;
 
 use std::{
-  borrow::Cow,
   collections::hash_map::Entry,
   sync::{Arc, Mutex, MutexGuard},
   time::SystemTime,
@@ -18,7 +17,7 @@ use update::UpdateBatch;
 use crate::{
   FsEventKind,
   directory_watcher::WatcherSubKind,
-  paths::{LogicalPath, LogicalPathMap, TargetPath},
+  paths::{LogicalPath, LogicalPathMap, TargetPath, TargetRef},
   watcher_manager::WatcherManager,
 };
 
@@ -39,20 +38,6 @@ impl LogicalEntryKind {
   }
 }
 
-enum ResolvedTargets<'a> {
-  Direct(TargetPath),
-  Slice(&'a [TargetPath]),
-}
-
-impl ResolvedTargets<'_> {
-  fn as_slice(&self) -> &[TargetPath] {
-    match self {
-      Self::Direct(target) => std::slice::from_ref(target),
-      Self::Slice(targets) => targets,
-    }
-  }
-}
-
 #[derive(Clone)]
 enum FileResolution {
   Direct,
@@ -60,10 +45,14 @@ enum FileResolution {
 }
 
 impl FileResolution {
-  fn targets(&self, logical: &LogicalPath) -> ResolvedTargets<'_> {
+  fn for_each_target<'a>(&'a self, logical: &'a LogicalPath, mut f: impl FnMut(TargetRef<'a>)) {
     match self {
-      Self::Direct => ResolvedTargets::Direct(logical.to_direct_target()),
-      Self::Targets(targets) => ResolvedTargets::Slice(targets),
+      Self::Direct => f(logical.as_direct_target()),
+      Self::Targets(targets) => {
+        for target in targets.iter() {
+          f(target.as_ref());
+        }
+      }
     }
   }
 }
@@ -80,10 +69,10 @@ enum DirResolution {
 }
 
 impl DirResolution {
-  fn target(&self, logical: &LogicalPath) -> Option<Cow<'_, TargetPath>> {
+  fn target<'a>(&'a self, logical: &'a LogicalPath) -> Option<TargetRef<'a>> {
     match self {
-      Self::Direct => Some(Cow::Owned(logical.to_direct_target())),
-      Self::Resolved { target, .. } => target.as_ref().map(Cow::Borrowed),
+      Self::Direct => Some(logical.as_direct_target()),
+      Self::Resolved { target, .. } => target.as_ref().map(TargetPath::as_ref),
     }
   }
 

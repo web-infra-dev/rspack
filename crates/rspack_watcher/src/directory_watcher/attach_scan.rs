@@ -5,7 +5,7 @@ use rspack_paths::{InternedPath, InternedPathSet};
 use super::{DirectoryWatcher, WatcherSubKind};
 use crate::{
   FsEventKind,
-  paths::{LogicalPath, TargetPath},
+  paths::{LogicalPath, TargetRef},
   time::{FileTime, ReportedBaseline, mtime_accuracy, mtime_safe_time},
   watcher_manager::normalize_dir_path,
 };
@@ -147,7 +147,7 @@ impl DirectoryWatcher {
 
   pub(crate) fn check_target_on_attach(
     &self,
-    target: &TargetPath,
+    target: TargetRef<'_>,
     kind: WatcherSubKind,
     logical_path: &LogicalPath,
     start_time: u64,
