@@ -117,7 +117,7 @@ catalog:
   'mermaid': '^12.4.1'
   'mime-types': '^3.0.2'
   'mini-svg-data-uri': '^1.4.4'
-  'minimizer-webpack-plugin': '~5.13.1'
+  'minimizer-webpack-plugin': '^5.16.0'
   'node-polyfill-webpack-plugin': '^4.1.0'
   'open': '^11.0.4'
   'path-serializer': '0.8.1'

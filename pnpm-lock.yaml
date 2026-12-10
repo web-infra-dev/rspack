@@ -476,8 +476,8 @@ catalogs:
       specifier: ^1.4.4
       version: 1.4.4
     minimizer-webpack-plugin:
-      specifier: ~5.13.1
-      version: 5.13.1
+      specifier: ^5.16.0
+      version: 5.16.0
     node-polyfill-webpack-plugin:
       specifier: ^4.1.0
       version: 4.1.0
@@ -1049,7 +1049,7 @@ importers:
         version: 4.80.1
       minimizer-webpack-plugin:
         specifier: 'catalog:'
-        version: 5.13.1(clean-css@5.3.3)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.34)
+        version: 5.16.0(clean-css@5.3.3)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.34)
       path-serializer:
         specifier: 'catalog:'
         version: 0.8.1
@@ -1347,7 +1347,7 @@ importers:
         version: 1.4.4
       minimizer-webpack-plugin:
         specifier: 'catalog:'
-        version: 5.13.1(clean-css@5.3.3)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.34)
+        version: 5.16.0(clean-css@5.3.3)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.34)
       node-polyfill-webpack-plugin:
         specifier: 'catalog:'
         version: 4.1.0
@@ -6419,8 +6419,8 @@ packages:
   minimist@1.2.8:
     resolution: {integrity: sha512-2yyAR8qBkN3YuheJanUpWC5U3bb5osDywNB8RzDVlDwDHbocAJveqqj1u8+SVD7jkWT4yvsHCpWqqWqAxb0zCA==}
 
-  minimizer-webpack-plugin@5.13.1:
-    resolution: {integrity: sha512-1mhAfvachWYYOm8tpmany5NLuvP+F2wxZWBSX8DC0uFS2wJpM9q3rWgN9wBooAH9d5V12wX0BjyJe4fMjHMarQ==}
+  minimizer-webpack-plugin@5.16.0:
+    resolution: {integrity: sha512-jUhMjI2Bmz5M4QGZUfPSIoowY9fIl+bFqGm4ZKadKrEreK2JDVaqtBwPcwincRvWg4b0lawKzdcb8Ag/4+WLwg==}
     engines: {node: '>= 10.13.0'}
     peerDependencies:
       '@minify-html/node': '*'
@@ -13111,9 +13111,8 @@ snapshots:
 
   minimist@1.2.8: {}
 
-  minimizer-webpack-plugin@5.13.1(clean-css@5.3.3)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.34):
+  minimizer-webpack-plugin@5.16.0(clean-css@5.3.3)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.34):
     dependencies:
-      '@jridgewell/trace-mapping': 0.3.31
       jest-worker: 27.5.1
       schema-utils: 4.8.6
       terser: 5.51.4
