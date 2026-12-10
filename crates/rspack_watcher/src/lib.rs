@@ -5,6 +5,8 @@ mod events;
 mod executor;
 mod ignored;
 mod link_resolver;
+#[cfg(any(test, feature = "testing", target_os = "macos", target_os = "windows"))]
+mod reduce_plan;
 mod scan;
 mod subscriptions;
 mod time;
@@ -25,7 +27,7 @@ use std::{
   time::SystemTime,
 };
 
-use analyzer::{Analyzer, RecommendedAnalyzer};
+use analyzer::Analyzer;
 use disk_watcher::DiskWatcher;
 use executor::{Aggregated, Executor};
 use ignored::IgnoredMatcher;
@@ -225,7 +227,7 @@ struct FsWatcherInner {
   state: Arc<SubscriptionState>,
   disk_watcher: Arc<Mutex<DiskWatcher>>,
   executor: Executor,
-  analyzer: Arc<RecommendedAnalyzer>,
+  analyzer: Arc<dyn Analyzer>,
   trigger: Arc<Mutex<Option<Arc<Trigger>>>>,
 }
 

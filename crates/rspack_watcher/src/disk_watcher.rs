@@ -11,7 +11,7 @@ use rspack_paths::{AssertUtf8, InternedPath};
 use rspack_util::fx_hash::FxHashMap;
 use rspack_util::fx_hash::FxHashSet as HashSet;
 
-use crate::{FsEventKind, WatchPattern, analyzer::Analyzer, trigger, watcher_manager::*};
+use crate::{FsEventKind, WatchPattern, trigger, watcher_manager::*};
 
 /// `DiskWatcher` is responsible for managing the underlying file system watcher
 /// and keeping track of the currently watched paths.
@@ -101,6 +101,11 @@ impl DiskWatcher {
 
   /// Watches the given path with the specified recursive mode.
   ///
+  /// Applies pattern updates make-before-break (watching new patterns before
+  /// unwatching stale ones) so watch root transitions do not leave an
+  /// unwatched gap. On macOS, updates are batched through `paths_mut()` so
+  /// `FSEventStream` restarts at most once per `watch()` call.
+  ///
   /// # Returns
   ///
   /// * `rspack_error::Result<()>` - Ok if successful, otherwise an error.
@@ -117,7 +122,6 @@ impl DiskWatcher {
 
     let new_paths = new_patterns.iter().map(|p| &p.path).collect::<HashSet<_>>();
 
-    // Collect stale paths that are no longer needed, then unwatch and remove them.
     let stale_paths: HashSet<InternedPath> = self
       .watch_patterns
       .iter()
@@ -125,13 +129,154 @@ impl DiskWatcher {
       .map(|p| p.path.clone())
       .collect();
 
+    let patterns_to_add: Vec<WatchPattern> = new_patterns
+      .iter()
+      .filter(|p| !self.watch_patterns.contains(*p))
+      .cloned()
+      .collect();
+
+    if stale_paths.is_empty() && patterns_to_add.is_empty() {
+      return Ok(());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+      self.apply_watch_diff_macos(&stale_paths, &patterns_to_add)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+      self.apply_watch_diff_default(&stale_paths, &patterns_to_add)
+    }
+  }
+
+  #[cfg(target_os = "macos")]
+  fn apply_watch_diff_macos(
+    &mut self,
+    stale_paths: &HashSet<InternedPath>,
+    patterns_to_add: &[WatchPattern],
+  ) -> rspack_error::Result<()> {
+    let Some(watcher) = &mut self.inner else {
+      self
+        .watch_patterns
+        .retain(|p| !stale_paths.contains(&p.path));
+      for pattern in patterns_to_add {
+        self.watch_patterns.retain(|p| p.path != pattern.path);
+        self.watch_patterns.insert(pattern.clone());
+      }
+      return Ok(());
+    };
+
+    let mut paths = watcher.paths_mut();
+    let mut add_err: Option<notify::Error> = None;
+    let mut added_paths: HashSet<InternedPath> = HashSet::default();
+    let mut added_patterns: Vec<WatchPattern> = Vec::with_capacity(patterns_to_add.len());
+
+    // Add new patterns before removing stale ones. If any addition fails
+    // (for example `PathNotFound`), keep existing stale watches intact and
+    // still commit so the FSEventStream resumes running.
+    for pattern in patterns_to_add {
+      let mode_changed = self
+        .watch_patterns
+        .iter()
+        .any(|p| p.path == pattern.path && p.mode != pattern.mode);
+      let os_path = os_dir_path(&pattern.path);
+      if mode_changed {
+        let _ = paths.remove(os_path.as_std_path());
+      }
+      match paths.add(os_path.as_std_path(), pattern.mode) {
+        Ok(()) => {
+          added_paths.insert(pattern.path.clone());
+          added_patterns.push(pattern.clone());
+        }
+        Err(e) => {
+          if mode_changed {
+            self.watch_patterns.retain(|p| p.path != pattern.path);
+          }
+          add_err = Some(e);
+          break;
+        }
+      }
+    }
+
+    if !added_paths.is_empty() {
+      self
+        .watch_patterns
+        .retain(|p| !added_paths.contains(&p.path));
+      self.watch_patterns.extend(added_patterns);
+    }
+
+    if add_err.is_none() && !stale_paths.is_empty() {
+      for path in stale_paths {
+        if let Err(e) = paths.remove(os_dir_path(path).as_std_path())
+          && !matches!(e.kind, notify::ErrorKind::WatchNotFound)
+        {
+          tracing::warn!(
+            target: "rspack_watcher::disk_watcher",
+            path = ?path,
+            "failed to unwatch stale path: {e:?}",
+          );
+        }
+      }
+      self
+        .watch_patterns
+        .retain(|p| !stale_paths.contains(&p.path));
+    }
+
+    let commit_result = paths.commit();
+    if let Some(e) = add_err {
+      return Err(rspack_error::error!(e.to_string()));
+    }
+    commit_result.map_err(|e| rspack_error::error!(e.to_string()))?;
+    Ok(())
+  }
+
+  #[cfg(not(target_os = "macos"))]
+  fn apply_watch_diff_default(
+    &mut self,
+    stale_paths: &HashSet<InternedPath>,
+    patterns_to_add: &[WatchPattern],
+  ) -> rspack_error::Result<()> {
+    // 1. Make: watch new patterns first so old and new watches overlap with no
+    //    unwatched gap on Windows (`ReadDirectoryChangesW`) or Linux (`inotify`).
+    let mut added_paths: HashSet<InternedPath> = HashSet::default();
+    let mut added_patterns: Vec<WatchPattern> = Vec::with_capacity(patterns_to_add.len());
+    let mut add_err: Option<notify::Error> = None;
+
+    for pattern in patterns_to_add {
+      let os_path = os_dir_path(&pattern.path);
+      if let Some(watcher) = &mut self.inner
+        && let Err(e) = watcher.watch(os_path.as_std_path(), pattern.mode)
+      {
+        add_err = Some(e);
+        break;
+      }
+
+      #[cfg(target_os = "linux")]
+      self.record_linux_inode(&pattern.path, &os_path);
+      added_paths.insert(pattern.path.clone());
+      added_patterns.push(pattern.clone());
+    }
+
+    if !added_paths.is_empty() {
+      self
+        .watch_patterns
+        .retain(|p| !added_paths.contains(&p.path));
+      self.watch_patterns.extend(added_patterns);
+    }
+
+    if let Some(e) = add_err {
+      return Err(rspack_error::error!(e.to_string()));
+    }
+
+    // 2. Break: unwatch stale paths only after every new pattern is active.
     #[cfg(target_os = "linux")]
     let mut invalidated_inodes: HashSet<(u64, u64)> = HashSet::default();
 
-    for path in &stale_paths {
-      // A failed unwatch must not stop the new patterns from being watched. For example, on
-      // Linux `notify` can return `EINVAL` for a subdirectory that was deleted while its parent
-      // was watched recursively (https://github.com/notify-rs/notify/issues/709).
+    for path in stale_paths {
+      // A failed unwatch must not stop cleanup. For example, on Linux `notify`
+      // can return `EINVAL` for a subdirectory deleted while its parent was
+      // watched recursively (https://github.com/notify-rs/notify/issues/709).
       if let Some(watcher) = &mut self.inner
         && let Err(e) = watcher.unwatch(os_dir_path(path).as_std_path())
         && !matches!(e.kind, notify::ErrorKind::WatchNotFound)
@@ -152,9 +297,12 @@ impl DiskWatcher {
       .watch_patterns
       .retain(|p| !stale_paths.contains(&p.path));
 
+    // 3. On Linux, unwatching a stale path whose `(dev, ino)` is shared with a
+    //    surviving watch drops their shared kernel watch descriptor; re-watch
+    //    every affected surviving pattern immediately.
     #[cfg(target_os = "linux")]
     if !invalidated_inodes.is_empty() {
-      let rewatch_paths: HashSet<InternedPath> = self
+      let rewatch_patterns: Vec<WatchPattern> = self
         .watch_patterns
         .iter()
         .filter(|p| {
@@ -163,31 +311,27 @@ impl DiskWatcher {
             .get(&p.path)
             .is_some_and(|inode| invalidated_inodes.contains(inode))
         })
-        .map(|p| p.path.clone())
+        .cloned()
         .collect();
+      let rewatch_paths: HashSet<InternedPath> =
+        rewatch_patterns.iter().map(|p| p.path.clone()).collect();
       for path in &rewatch_paths {
         let _ = self.remove_linux_inode(path);
       }
       self
         .watch_patterns
         .retain(|p| !rewatch_paths.contains(&p.path));
-    }
 
-    for pattern in new_patterns {
-      if self.watch_patterns.contains(&pattern) {
-        continue;
+      for pattern in rewatch_patterns {
+        let os_path = os_dir_path(&pattern.path);
+        if let Some(watcher) = &mut self.inner {
+          watcher
+            .watch(os_path.as_std_path(), pattern.mode)
+            .map_err(|e| rspack_error::error!(e.to_string()))?;
+        }
+        self.record_linux_inode(&pattern.path, &os_path);
+        self.watch_patterns.insert(pattern);
       }
-
-      let os_path = os_dir_path(&pattern.path);
-      if let Some(watcher) = &mut self.inner {
-        watcher
-          .watch(os_path.as_std_path(), pattern.mode)
-          .map_err(|e| rspack_error::error!(e.to_string()))?;
-      }
-
-      #[cfg(target_os = "linux")]
-      self.record_linux_inode(&pattern.path, &os_path);
-      self.watch_patterns.insert(pattern);
     }
 
     Ok(())

@@ -309,6 +309,11 @@ async fn unwatching_missing_paths_under_context_invokes_ignored_zero_times() {
     }
   }
 
+  // On macOS, let setup writes age out before starting FSEvents so delayed
+  // setup creation events cannot arrive during the unwatch window.
+  #[cfg(target_os = "macos")]
+  tokio::time::sleep(Duration::from_millis(1000)).await;
+
   let recording = Arc::new(AtomicBool::new(false));
   let calls = Arc::new(AtomicUsize::new(0));
   let rec_flag = Arc::clone(&recording);
@@ -342,6 +347,9 @@ async fn unwatching_missing_paths_under_context_invokes_ignored_zero_times() {
     (&missing, &[]),
   )
   .await;
+
+  #[cfg(target_os = "macos")]
+  tokio::time::sleep(Duration::from_millis(300)).await;
 
   recording.store(true, Ordering::SeqCst);
   watch_update(&watcher, &recorder, (&[], &[]), (&[], &[]), (&[], &missing)).await;
