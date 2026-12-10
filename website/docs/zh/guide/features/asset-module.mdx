@@ -204,7 +204,32 @@ import logoText from './logo.svg?raw'; // SVG 源码
 
 ### 压缩图片 \{#compress-images}
 
-如果你希望在构建时压缩 PNG 图片，可以在 PNG 规则的 `use` 中配置 [image-minimizer-webpack-plugin](https://github.com/webpack/image-minimizer-webpack-plugin) 提供的 `ImageMinimizerPlugin.loader` 和压缩选项。Rspack 会将压缩后的图片写入产物目录。
+你可以安装第三方压缩插件，在构建时压缩图片或其他静态资源。
+
+下面的示例使用 [minimizer-webpack-plugin](https://github.com/webpack/minimizer-webpack-plugin#images) 和 `sharp` 压缩 PNG 图片，请先将这两个包安装为开发依赖。配置 [`optimization.minimizer`](/config/optimization#optimizationminimizer) 时，保留 `'...'` 即可让 Rspack 继续使用内置的 SWC 压缩 JavaScript，并使用 Lightning CSS 压缩 CSS。
+
+```js title="rspack.config.mjs"
+import MinimizerPlugin from 'minimizer-webpack-plugin';
+
+export default {
+  mode: 'production',
+  module: {
+    rules: [
+      { test: /\.css$/i, type: 'css' },
+      { test: /\.png$/i, type: 'asset/resource' },
+    ],
+  },
+  optimization: {
+    minimizer: [
+      '...',
+      new MinimizerPlugin({
+        test: /\.png$/i,
+        minify: MinimizerPlugin.sharpMinify,
+      }),
+    ],
+  },
+};
+```
 
 ## 资源输出 \{#asset-output}
 
