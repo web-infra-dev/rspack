@@ -440,6 +440,31 @@ fn handle_add<'parser>(
   Some(res)
 }
 
+fn eval_js_pow(base: f64, exp: f64) -> Option<f64> {
+  if exp.is_nan() || (base.abs() == 1.0 && exp.is_infinite()) {
+    return Some(f64::NAN);
+  }
+  if exp == 0.0 {
+    return Some(1.0);
+  }
+  if base.is_nan() {
+    return Some(f64::NAN);
+  }
+  if !base.is_finite() || !exp.is_finite() || base == 0.0 || base.abs() == 1.0 {
+    return Some(base.powf(exp));
+  }
+  if base < 0.0 && exp.fract() != 0.0 {
+    return Some(f64::NAN);
+  }
+  if base.fract() == 0.0 && exp > 0.0 && exp.fract() == 0.0 && exp <= 53.0 {
+    let value = base.powi(exp as i32);
+    if value.abs() <= 9_007_199_254_740_991.0 {
+      return Some(value);
+    }
+  }
+  None
+}
+
 #[inline(always)]
 pub fn handle_const_operation<'parser>(
   left: BasicEvaluatedExpression<'parser>,
@@ -473,7 +498,7 @@ pub fn handle_const_operation<'parser>(
           BinaryOperator::Multiply => left_number * right_number,
           BinaryOperator::Divide => left_number / right_number,
           BinaryOperator::Modulo => left_number % right_number,
-          BinaryOperator::Exponent => left_number.powf(right_number),
+          BinaryOperator::Exponent => eval_js_pow(left_number, right_number)?,
           _ => unreachable!(),
         });
         if had_side_effects {
@@ -526,15 +551,20 @@ pub fn handle_const_operation<'parser>(
     | BinaryOperator::LessThanOrEqual
     | BinaryOperator::GreaterThanOrEqual => {
       if left.is_string() && right.is_string() {
-        let left_str = left.string();
-        let right_str = right.string();
+        let ord = left
+          .string()
+          .encode_utf16()
+          .cmp(right.string().encode_utf16());
         res.set_bool(match expr.operator(ast) {
-          BinaryOperator::LessThan => left_str < right_str,
-          BinaryOperator::LessThanOrEqual => left_str <= right_str,
-          BinaryOperator::GreaterThan => left_str > right_str,
-          BinaryOperator::GreaterThanOrEqual => left_str >= right_str,
+          BinaryOperator::LessThan => ord.is_lt(),
+          BinaryOperator::LessThanOrEqual => ord.is_le(),
+          BinaryOperator::GreaterThan => ord.is_gt(),
+          BinaryOperator::GreaterThanOrEqual => ord.is_ge(),
           _ => unreachable!(),
         });
+        if had_side_effects {
+          res.set_side_effects(true);
+        }
         Some(res)
       } else if let Some(left_number) = left.as_number()
         && let Some(right_number) = right.as_number()
@@ -546,6 +576,9 @@ pub fn handle_const_operation<'parser>(
           BinaryOperator::GreaterThanOrEqual => left_number >= right_number,
           _ => unreachable!(),
         });
+        if had_side_effects {
+          res.set_side_effects(true);
+        }
         Some(res)
       } else {
         None
