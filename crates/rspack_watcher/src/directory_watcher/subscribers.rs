@@ -1,4 +1,4 @@
-use std::borrow::Borrow;
+use std::{borrow::Borrow, collections::hash_map::Entry};
 
 use rspack_paths::{InternedPath, InternedPathSet};
 
@@ -506,13 +506,17 @@ impl EntrySubscriberTable {
     logical_path: &LogicalPath,
     start_time: u64,
   ) {
-    if let Some(subs) = self.entries.get_mut(target.as_interned()) {
-      subs.insert(kind, logical_path, start_time);
-    } else {
-      self.entries.insert(
-        target.to_owned(),
-        EntrySubscribers::single(kind, logical_path.clone(), start_time),
-      );
+    match self.entries.entry(target.to_owned()) {
+      Entry::Vacant(slot) => {
+        slot.insert(EntrySubscribers::single(
+          kind,
+          logical_path.clone(),
+          start_time,
+        ));
+      }
+      Entry::Occupied(mut slot) => {
+        slot.get_mut().insert(kind, logical_path, start_time);
+      }
     }
   }
 
@@ -522,12 +526,10 @@ impl EntrySubscriberTable {
     kind: WatcherSubKind,
     logical_path: &LogicalPath,
   ) {
-    let should_remove = self
-      .entries
-      .get_mut(target.as_interned())
-      .is_some_and(|subs| subs.remove(kind, logical_path));
-    if should_remove {
-      self.entries.remove(target.as_interned());
+    if let Entry::Occupied(mut slot) = self.entries.entry(target.to_owned())
+      && slot.get_mut().remove(kind, logical_path)
+    {
+      slot.remove();
     }
   }
 
