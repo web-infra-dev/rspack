@@ -7,6 +7,8 @@ const { SourceMapConsumer } = require("source-map");
 it("executes minified ESM and CommonJS factories", () => {
 	Reflect.set(globalThis, "__factoryFixtureValue", 42);
 	expect(mapped()).toBe(42);
+	expect(__webpack_public_path__).toBe(EXPECTED_PUBLIC_PATH);
+	expect(require("./mapped").text).toBe(String.fromCharCode(0x4e2d, 0x6587));
 	expect(require("./sloppy.cjs")).toBe(globalThis);
 	if (ASSET_REPLACED) {
 		expect(globalThis.__replacementRan).toBe(true);
@@ -20,8 +22,9 @@ it("minifies each factory and falls back for replaced assets", async () => {
 	const code = fs.readFileSync(bundlePath, "utf8");
 	expect(code).not.toMatch(/throw\s+new Error\(["']unreachable code in a module factory/);
 	expect(code).not.toMatch(/__rspack_factory__=\{/);
+	if (ASCII_ONLY) expect(Buffer.byteLength(code)).toBe(code.length);
 	const runtimeComment = /^\/\/ The module cache$/m;
-	if (ASSET_REPLACED || globalThis.__RSPACK_TEST_RUNTIME_MODE_RSPACK) {
+	if (EXPECT_WHOLE_ASSET || globalThis.__RSPACK_TEST_RUNTIME_MODE_RSPACK) {
 		expect(code).not.toMatch(runtimeComment);
 	} else {
 		expect(code).toMatch(runtimeComment);

@@ -51,7 +51,7 @@ type ToSnakeCaseProperties<T> = {
 
 export interface JsFormatOptions {
   /**
-   * Currently noop.
+   * Escape non-ASCII characters in the generated JavaScript.
    * @default false
    * @alias ascii_only
    */
@@ -320,7 +320,10 @@ export const SwcJsMinimizerRspackPlugin = create(
       minifyBeforeChunking:
         options?.minifyBeforeChunking === true &&
         Object.keys(options.minimizerOptions ?? {}).every(
-          (key) => key === 'ecma',
+          (key) => key === 'ecma' || key === 'format',
+        ) &&
+        Object.keys(options.minimizerOptions?.format ?? {}).every(
+          (key) => key === 'asciiOnly' || key === 'ascii_only',
         ),
       minimizerOptions: {
         compress,

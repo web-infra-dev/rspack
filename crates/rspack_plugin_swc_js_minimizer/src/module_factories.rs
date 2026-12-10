@@ -73,6 +73,12 @@ fn minify(
   filename: &str,
   options: &MinimizerOptions,
 ) -> Option<BoxSource> {
+  // Only the factories go through SWC. Leave the asset to the whole-file minifier if the
+  // runtime or startup code also needs ASCII escaping.
+  if options.format.ascii_only && !is_ascii_outside_table(source, &modules.table) {
+    return None;
+  }
+
   // Each factory is parsed as part of a script. Preserve strictness inherited from its chunk
   // with the temporary directive below.
   let options = JsMinifyOptions {
@@ -171,6 +177,22 @@ fn minify_factory(
       Some(RawStringSource::from(output.code).boxed())
     }
   }
+}
+
+fn is_ascii_outside_table(source: &BoxSource, table: &BoxSource) -> bool {
+  if Arc::ptr_eq(source, table) {
+    return true;
+  }
+  if let Some(cached) = source.as_ref().as_any().downcast_ref::<CachedSource>() {
+    return is_ascii_outside_table(cached.inner(), table);
+  }
+  if let Some(concat) = source.as_ref().as_any().downcast_ref::<ConcatSource>() {
+    return concat
+      .children()
+      .iter()
+      .all(|child| is_ascii_outside_table(child, table));
+  }
+  source.source().as_bytes().is_ascii()
 }
 
 /// Rebuild only the path to the table. Generated runtime, startup and init fragments keep

@@ -46,7 +46,7 @@ export default {
 new rspack.SwcJsMinimizerRspackPlugin({ minifyBeforeChunking: true });
 ```
 
-插件在压缩前替换的资源、独立资源以及少于两个模块工厂的 chunk 沿用整文件压缩。提取注释和自定义 `minimizerOptions` 时也使用整文件压缩。`minimizerOptions.ecma` 适用于两种模式。
+插件在压缩前替换的资源、独立资源以及少于两个模块工厂的 chunk 沿用整文件压缩。两种模式均支持 `minimizerOptions.ecma` 和 `minimizerOptions.format.asciiOnly`（别名 `ascii_only`）。开启 ASCII 输出时，如果工厂表以外的代码含非 ASCII 字符，该 chunk 会使用整文件压缩。提取注释或设置其他自定义压缩选项时也使用整文件压缩。
 
 ### test
 

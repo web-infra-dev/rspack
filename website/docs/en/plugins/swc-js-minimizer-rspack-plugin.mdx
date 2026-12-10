@@ -46,7 +46,7 @@ Enables experimental per-factory minification for production builds using the we
 new rspack.SwcJsMinimizerRspackPlugin({ minifyBeforeChunking: true });
 ```
 
-Assets that plugins replace before minification, standalone assets, and chunks with fewer than two rendered factories use the usual whole-asset minifier. Comment extraction and custom `minimizerOptions` also use whole-asset minification. You can set `minimizerOptions.ecma` with either mode.
+Assets that plugins replace before minification, standalone assets, and chunks with fewer than two rendered factories use the usual whole-asset minifier. Both modes support `minimizerOptions.ecma` and `minimizerOptions.format.asciiOnly` (alias `ascii_only`). With ASCII-only output, a chunk whose code outside the factory table contains non-ASCII characters uses whole-asset minification. Comment extraction and other custom minimizer options also use whole-asset minification.
 
 ### test
 
