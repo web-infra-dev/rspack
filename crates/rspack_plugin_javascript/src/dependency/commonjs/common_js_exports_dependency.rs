@@ -65,6 +65,9 @@ pub struct CommonJsExportsDependency {
   base: ExportsBase,
   #[cacheable(with=AsVec<AsPreset>)]
   names: Vec<Atom>,
+  /// The assigned value is a function that never observes its `this` value,
+  /// so importers may call it without the `(0, fn)()` wrapper.
+  this_free: bool,
 }
 
 impl CommonJsExportsDependency {
@@ -80,7 +83,16 @@ impl CommonJsExportsDependency {
       value_range,
       base,
       names,
+      this_free: false,
     }
+  }
+
+  pub(crate) fn names(&self) -> &[Atom] {
+    &self.names
+  }
+
+  pub(crate) fn set_this_free(&mut self) {
+    self.this_free = true;
   }
 }
 
@@ -115,6 +127,7 @@ impl Dependency for CommonJsExportsDependency {
       // Check out test case `configCases/mangle/mangle-with-object-prop`
       can_mangle: Some(!OBJECT_PROTOTYPE_METHODS.contains(&name.as_str())),
       name,
+      this_free: (self.this_free && self.names.len() == 1).then_some(true),
       ..Default::default()
     })];
     Some(ExportsSpec {

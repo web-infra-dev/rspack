@@ -16,7 +16,7 @@ const other = rspackRequire("./other.js");
 
 it('should have correct value', () => {
   const { rspackPublicPath } = ({rspackPublicPath: publicPath})
-  expect((0,other.U)()).toBe(42)
+  expect(other.U()).toBe(42)
   expect(publicPath).toBe('/assets/nested/')
   expect(rspackPublicPath).toBe('/assets/nested/')
   expect(rspackRequire.custom).toBeUndefined()
