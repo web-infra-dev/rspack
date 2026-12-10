@@ -68,24 +68,8 @@ impl<F: LazyCompilationTestCheck> LazyCompilationTest<F> {
 }
 
 #[cacheable]
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 struct CachedActiveModules(#[cacheable(with=AsVec)] IdentifierSet);
-
-impl CachedActiveModules {
-  fn from_module_graph(module_graph: &ModuleGraph) -> Self {
-    Self(
-      module_graph
-        .modules()
-        .filter_map(|(id, module)| {
-          module
-            .downcast_ref::<LazyCompilationProxyModule>()
-            .filter(|proxy| proxy.is_active())
-            .map(|_| *id)
-        })
-        .collect(),
-    )
-  }
-}
 
 #[derive(Debug, Default)]
 struct ActiveModulesState {
@@ -101,8 +85,20 @@ impl ActiveModulesState {
 
   fn update_persisted(
     &mut self,
-    snapshot: CachedActiveModules,
+    module_graph: &ModuleGraph,
   ) -> Option<CacheValue<CachedActiveModules>> {
+    let ids = self
+      .live
+      .iter()
+      .copied()
+      .filter(|id| {
+        module_graph
+          .module_by_identifier(id)
+          .and_then(|module| module.downcast_ref::<LazyCompilationProxyModule>())
+          .is_some_and(LazyCompilationProxyModule::is_active)
+      })
+      .collect();
+    let snapshot = CachedActiveModules(ids);
     let unchanged = match self.persisted.as_deref() {
       Some(previous) => previous == &snapshot,
       None => snapshot.0.is_empty(),
@@ -116,44 +112,6 @@ impl ActiveModulesState {
   }
 }
 
-#[derive(Debug, Default)]
-struct ActiveModules(RwLock<ActiveModulesState>);
-
-impl ActiveModules {
-  async fn contains(&self, id: &ModuleIdentifier) -> bool {
-    self.0.read().await.live.contains(id)
-  }
-
-  async fn extend(&self, ids: &IdentifierSet) {
-    self.0.write().await.live.extend(ids.iter().copied());
-  }
-
-  async fn restore_from_cache(&self, compilation: &Compilation) {
-    if compilation.is_rebuild || !compilation.cache.is_enabled() {
-      return;
-    }
-    let cache = compilation.get_cache(PLUGIN_NAME);
-    let Some(restored) = cache.get::<CachedActiveModules>(ACTIVE_MODULES_CACHE_KEY, None) else {
-      return;
-    };
-    self.0.write().await.restore(restored);
-    cache.record_reuse();
-  }
-
-  async fn persist_to_cache(&self, compilation: &Compilation) {
-    if !compilation.cache.is_enabled() || compilation.get_errors().next().is_some() {
-      return;
-    }
-    let snapshot = CachedActiveModules::from_module_graph(compilation.get_module_graph());
-    let Some(value) = self.0.write().await.update_persisted(snapshot) else {
-      return;
-    };
-    compilation
-      .get_cache(PLUGIN_NAME)
-      .store(ACTIVE_MODULES_CACHE_KEY, None, value);
-  }
-}
-
 #[derive(Debug)]
 #[plugin]
 pub struct LazyCompilationPlugin<T: Backend, F: LazyCompilationTestCheck> {
@@ -162,7 +120,7 @@ pub struct LazyCompilationPlugin<T: Backend, F: LazyCompilationTestCheck> {
   imports: bool, // enable for imports
   test: Option<LazyCompilationTest<F>>,
   client: String,
-  active_modules: ActiveModules,
+  active_modules: RwLock<ActiveModulesState>,
   reserved_layer_externals: OnceCell<Arc<[ReservedLayerExternals]>>,
 }
 
@@ -218,7 +176,14 @@ async fn compilation(
     .value_cache_versions
     .insert(calc_value_dependency_key("client"), self.client.clone());
 
-  self.active_modules.restore_from_cache(compilation).await;
+  if compilation.is_rebuild || !compilation.cache.is_enabled() {
+    return Ok(());
+  }
+  let cache = compilation.get_cache(PLUGIN_NAME);
+  if let Some(restored) = cache.get::<CachedActiveModules>(ACTIVE_MODULES_CACHE_KEY, None) {
+    self.active_modules.write().await.restore(restored);
+    cache.record_reuse();
+  }
 
   Ok(())
 }
@@ -320,7 +285,12 @@ impl<T: Backend, F: LazyCompilationTestCheck> LazyCompilationPlugin<T, F> {
           .context
           .shorten(&module.identifier())
       );
-      let active = self.active_modules.contains(&module_identifier).await;
+      let active = self
+        .active_modules
+        .read()
+        .await
+        .live
+        .contains(&module_identifier);
       let lib_ident = module.lib_ident(LibIdentOptions {
         context: module_factory_create_data
           .build_context
@@ -431,11 +401,19 @@ impl<T: Backend, F: LazyCompilationTestCheck> LazyCompilationPlugin<T, F> {
         .await
         .take_newly_active_modules()
         .await?;
+      if newly_active_modules.is_empty() {
+        return Ok(());
+      }
 
       // An activated module never goes back to inactive, so the set must outlive
       // the module graph: without incremental make every proxy is re-created each
       // compilation and reads its `active` flag from here.
-      self.active_modules.extend(&newly_active_modules).await;
+      self
+        .active_modules
+        .write()
+        .await
+        .live
+        .extend(newly_active_modules.iter().copied());
 
       // Dep ids of every entry dependency the current compilation knows about.
       // Used below to detect an entry proxy whose only remaining edge points to
@@ -515,7 +493,20 @@ impl<T: Backend, F: LazyCompilationTestCheck> LazyCompilationPlugin<T, F> {
 
 #[plugin_hook(CompilerDone for LazyCompilationPlugin<T: Backend, F: LazyCompilationTestCheck>, stage = i32::MAX)]
 async fn compiler_done(&self, compilation: &Compilation) -> Result<()> {
-  self.active_modules.persist_to_cache(compilation).await;
+  if !compilation.cache.is_enabled() || compilation.get_errors().next().is_some() {
+    return Ok(());
+  }
+  let Some(value) = self
+    .active_modules
+    .write()
+    .await
+    .update_persisted(compilation.get_module_graph())
+  else {
+    return Ok(());
+  };
+  compilation
+    .get_cache(PLUGIN_NAME)
+    .store(ACTIVE_MODULES_CACHE_KEY, None, value);
   Ok(())
 }
 
