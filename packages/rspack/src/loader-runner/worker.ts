@@ -54,7 +54,15 @@ type LoaderWorkerRpcClient = WorkerRpcClient<
 async function loaderImpl(
   { args, loaderContext, loaderState }: WorkerOptions,
   client: LoaderWorkerRpcClient,
+  taskState: { finished: boolean },
 ) {
+  const pendingRequests: Promise<unknown>[] = [];
+  const sendSync: LoaderWorkerRpcClient['sendSync'] = (...syncArgs) => {
+    if (taskState.finished) {
+      throw new Error('Loader worker RPC channel closed');
+    }
+    return client.sendSync(...syncArgs);
+  };
   // @ts-expect-error `loaderContext.parallel` only works with loaders in worker
   loaderContext.parallel = true;
   loaderContext.dependency = loaderContext.addDependency =
@@ -71,13 +79,13 @@ async function loaderImpl(
     client.notify(RequestType.AddBuildDependency, file);
   };
   loaderContext.getDependencies = function getDependencies() {
-    return client.sendSync(RequestType.GetDependencies);
+    return sendSync(RequestType.GetDependencies);
   };
   loaderContext.getContextDependencies = function getContextDependencies() {
-    return client.sendSync(RequestType.GetContextDependencies);
+    return sendSync(RequestType.GetContextDependencies);
   };
   loaderContext.getMissingDependencies = function getMissingDependencies() {
-    return client.sendSync(RequestType.GetMissingDependencies);
+    return sendSync(RequestType.GetMissingDependencies);
   };
   loaderContext.clearDependencies = function clearDependencies() {
     client.notify(RequestType.ClearDependencies);
@@ -86,9 +94,11 @@ async function loaderImpl(
   loaderContext.resolve = function resolve(context, request, callback) {
     client.send(RequestType.Resolve, context, request).then(
       ([result, resolveRequest]) => {
+        if (taskState.finished) return;
         callback(null, result, resolveRequest);
       },
       (err) => {
+        if (taskState.finished) return;
         callback(err);
       },
     );
@@ -122,9 +132,11 @@ async function loaderImpl(
       }
       client.send(RequestType.GetResolve, options, context, request).then(
         ([result, resolveRequest]) => {
+          if (taskState.finished) return;
           callback(null, result, resolveRequest);
         },
         (err) => {
+          if (taskState.finished) return;
           callback(err);
         },
       );
@@ -219,11 +231,13 @@ async function loaderImpl(
     sourceMap,
     assetInfo,
   ) {
-    client.send(RequestType.EmitFile, name, content, sourceMap, assetInfo);
+    pendingRequests.push(
+      client.send(RequestType.EmitFile, name, content, sourceMap, assetInfo),
+    );
   };
   loaderContext.experiments = {
     emitDiagnostic(diagnostic) {
-      client.send(RequestType.EmitDiagnostic, diagnostic);
+      pendingRequests.push(client.send(RequestType.EmitDiagnostic, diagnostic));
     },
   };
 
@@ -278,7 +292,7 @@ async function loaderImpl(
       }
       const template =
         typeof filename === 'function' ? filename(data) : filename;
-      return client.sendSync(RequestType.CompilationGetPath, template, data);
+      return sendSync(RequestType.CompilationGetPath, template, data);
     },
     getPathWithInfo(filename, data = {}) {
       if (!data.hash) {
@@ -290,7 +304,7 @@ async function loaderImpl(
       const info = {};
       const template =
         typeof filename === 'function' ? filename(data, info) : filename;
-      const result = client.sendSync(
+      const result = sendSync(
         RequestType.CompilationGetPathWithInfo,
         template,
         data,
@@ -302,17 +316,13 @@ async function loaderImpl(
     getAssetPath(filename, data = {}) {
       const template =
         typeof filename === 'function' ? filename(data) : filename;
-      return client.sendSync(
-        RequestType.CompilationGetAssetPath,
-        template,
-        data,
-      );
+      return sendSync(RequestType.CompilationGetAssetPath, template, data);
     },
     getAssetPathWithInfo(filename, data = {}) {
       const info = {};
       const template =
         typeof filename === 'function' ? filename(data, info) : filename;
-      const result = client.sendSync(
+      const result = sendSync(
         RequestType.CompilationGetAssetPathWithInfo,
         template,
         data,
@@ -357,9 +367,11 @@ async function loaderImpl(
     }
     client.send(RequestType.ImportModule, request, options).then(
       (result) => {
+        if (taskState.finished) return;
         callback(null, result);
       },
       (err) => {
+        if (taskState.finished) return;
         callback(err);
       },
     );
@@ -423,7 +435,7 @@ async function loaderImpl(
 
   loaderContext.cacheable = function cacheable(flag?: boolean) {
     if (flag === false) {
-      client.send(RequestType.SetCacheable, false);
+      pendingRequests.push(client.send(RequestType.SetCacheable, false));
     }
   };
 
@@ -446,72 +458,83 @@ async function loaderImpl(
   // thread. This happens when the loader is marked as non-parallel. The
   // factory-prepared execution chain guarantees that this range contains only
   // JavaScript loaders.
-  switch (loaderState) {
-    case JsLoaderState.Pitching: {
-      while (loaderContext.loaderIndex < loaderContext.loaderChainEnd) {
-        const currentLoaderObject =
-          loaderContext.loaders[loaderContext.loaderIndex];
-        if (shouldYieldToMainThread(currentLoaderObject)) break;
-        if (currentLoaderObject.pitchExecuted) {
-          loaderContext.loaderIndex += 1;
-          continue;
+  try {
+    switch (loaderState) {
+      case JsLoaderState.Pitching: {
+        while (loaderContext.loaderIndex < loaderContext.loaderChainEnd) {
+          const currentLoaderObject =
+            loaderContext.loaders[loaderContext.loaderIndex];
+          if (shouldYieldToMainThread(currentLoaderObject)) break;
+          if (currentLoaderObject.pitchExecuted) {
+            loaderContext.loaderIndex += 1;
+            continue;
+          }
+
+          await loadLoaderAsync(currentLoaderObject, loaderContext._compiler);
+          const fn = currentLoaderObject.pitch;
+          currentLoaderObject.pitchExecuted = true;
+          if (!fn) continue;
+
+          args =
+            (await runSyncOrAsync(fn, loaderContext, [
+              loaderContext.remainingRequest,
+              loaderContext.previousRequest,
+              currentLoaderObject.data,
+            ])) || [];
+
+          const hasArg = args.some((value) => value !== undefined);
+          if (hasArg) {
+            break;
+          }
         }
-
-        await loadLoaderAsync(currentLoaderObject, loaderContext._compiler);
-        const fn = currentLoaderObject.pitch;
-        currentLoaderObject.pitchExecuted = true;
-        if (!fn) continue;
-
-        args =
-          (await runSyncOrAsync(fn, loaderContext, [
-            loaderContext.remainingRequest,
-            loaderContext.previousRequest,
-            currentLoaderObject.data,
-          ])) || [];
-
-        const hasArg = args.some((value) => value !== undefined);
-        if (hasArg) {
-          break;
-        }
+        break;
       }
-      break;
-    }
-    case JsLoaderState.Normal: {
-      const codeFilterTextCache = createCodeFilterTextCache();
-      while (loaderContext.loaderIndex >= loaderContext.loaderChainStart) {
-        const currentLoaderObject =
-          loaderContext.loaders[loaderContext.loaderIndex];
+      case JsLoaderState.Normal: {
+        const codeFilterTextCache = createCodeFilterTextCache();
+        while (loaderContext.loaderIndex >= loaderContext.loaderChainStart) {
+          const currentLoaderObject =
+            loaderContext.loaders[loaderContext.loaderIndex];
 
-        if (currentLoaderObject.normalExecuted) {
-          loaderContext.loaderIndex--;
-          continue;
-        }
-        const codeFilter = currentLoaderObject.codeFilter;
-        if (codeFilter && !currentLoaderObject.filterMatched) {
-          const matched = matchesCodeFilter(
-            codeFilter,
-            args[0],
-            codeFilterTextCache,
-          );
-          if (matched === false) {
-            currentLoaderObject.normalExecuted = true;
+          if (currentLoaderObject.normalExecuted) {
             loaderContext.loaderIndex--;
             continue;
           }
-          if (matched) currentLoaderObject.filterMatched = true;
+          const codeFilter = currentLoaderObject.codeFilter;
+          if (codeFilter && !currentLoaderObject.filterMatched) {
+            const matched = matchesCodeFilter(
+              codeFilter,
+              args[0],
+              codeFilterTextCache,
+            );
+            if (matched === false) {
+              currentLoaderObject.normalExecuted = true;
+              loaderContext.loaderIndex--;
+              continue;
+            }
+            if (matched) currentLoaderObject.filterMatched = true;
+          }
+
+          if (shouldYieldToMainThread(currentLoaderObject)) break;
+
+          await loadLoaderAsync(currentLoaderObject, loaderContext._compiler);
+          const fn = currentLoaderObject.normal;
+          currentLoaderObject.normalExecuted = true;
+          if (!fn) continue;
+          convertArgs(args, !!currentLoaderObject.raw);
+          args = (await runSyncOrAsync(fn, loaderContext, args)) || [];
+          invalidateCodeFilterTextCache(codeFilterTextCache);
         }
-
-        if (shouldYieldToMainThread(currentLoaderObject)) break;
-
-        await loadLoaderAsync(currentLoaderObject, loaderContext._compiler);
-        const fn = currentLoaderObject.normal;
-        currentLoaderObject.normalExecuted = true;
-        if (!fn) continue;
-        convertArgs(args, !!currentLoaderObject.raw);
-        args = (await runSyncOrAsync(fn, loaderContext, args)) || [];
-        invalidateCodeFilterTextCache(codeFilterTextCache);
       }
     }
+
+    if (pendingRequests.length > 0) {
+      await Promise.all(pendingRequests);
+    }
+  } catch (err) {
+    for (const pending of pendingRequests) {
+      void pending.catch(() => {});
+    }
+    throw err;
   }
 
   client.notify(
@@ -538,11 +561,14 @@ function worker(workerOptions: WorkerOptions) {
   const client: LoaderWorkerRpcClient = new WorkerRpcClient(
     workerData.workerPort,
   );
-  loaderImpl(workerOptions, client)
+  const taskState = { finished: false };
+  loaderImpl(workerOptions, client, taskState)
     .then((data) => {
+      taskState.finished = true;
       client.notify('done', ...data);
     })
     .catch((err) => {
+      taskState.finished = true;
       client.notify('done-error', serializeError(err));
     });
 }

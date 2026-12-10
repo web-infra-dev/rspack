@@ -331,6 +331,8 @@ export const run = async (
     const { port1: mainPort, port2: workerPort } = new MessageChannel();
     return new Promise<WorkerArgs>((resolve, reject) => {
       let settled = false;
+      let hasNotificationError = false;
+      let notificationError: unknown;
 
       const handleError = (error: any) => {
         if (settled) return;
@@ -345,7 +347,9 @@ export const run = async (
         if (settled) return;
         settled = true;
         server.close();
-        if (message.requestType === 'done') {
+        if (hasNotificationError) {
+          reject(notificationError);
+        } else if (message.requestType === 'done') {
           resolve(message.data);
         } else {
           reject(deserializeError(message.data[0]));
@@ -374,7 +378,14 @@ export const run = async (
             return;
           }
           // Process notifications before the next request or task completion.
-          options.handleIncomingRequest(payload.requestType, ...payload.data);
+          try {
+            options.handleIncomingRequest(payload.requestType, ...payload.data);
+          } catch (error) {
+            if (!hasNotificationError) {
+              hasNotificationError = true;
+              notificationError = error;
+            }
+          }
         },
         onRequest(payload) {
           return options.handleIncomingRequest(
