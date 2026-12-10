@@ -1049,8 +1049,7 @@ impl Module for ConcatenatedModule {
             && namespace_export_symbol.starts_with(NAMESPACE_OBJECT_EXPORT)
             && namespace_export_symbol.len() > NAMESPACE_OBJECT_EXPORT.len()
           {
-            let name =
-              Atom::from(namespace_export_symbol[NAMESPACE_OBJECT_EXPORT.len()..].to_string());
+            let name = Atom::from(&namespace_export_symbol[NAMESPACE_OBJECT_EXPORT.len()..]);
             name_allocator.insert(name.clone());
             info
               .internal_names
@@ -2833,10 +2832,8 @@ impl ConcatenatedModule {
             info_id,
             raw_name: info
               .namespace_object_name
-              .as_ref()
-              .expect("should have raw name")
-              .as_str()
-              .into(),
+              .clone()
+              .expect("should have raw name"),
             ids: used_name,
           }),
           UsedName::Inlined(inlined) => Binding::Raw(RawBinding {

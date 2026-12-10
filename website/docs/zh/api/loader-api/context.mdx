@@ -21,7 +21,7 @@ function addBuildDependency(file: string): void;
 
 它适用于会影响 loader 行为或转换结果的文件，例如 loader 的配置文件。
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 import path from 'node:path';
 
 export default function loader(source) {
@@ -48,7 +48,7 @@ function addContextDependency(directory: string): void;
 
 例如，添加 `src/static` 目录作为依赖，当目录中的文件发生变化时，会触发重新构建。
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 import path from 'node:path';
 
 export default function loader(source) {
@@ -67,7 +67,7 @@ function addDependency(file: string): void;
 
 添加一个文件作为 loader 结果的依赖，使它们的任何变化可以被监听到。例如，`sass-loader`、`less-loader` 就使用了这个技巧，当导入的样式文件发生变化时就会重新编译。
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 import path from 'node:path';
 
 export default function loader(source) {
@@ -86,7 +86,7 @@ function addMissingDependency(file: string): void;
 
 添加一个当前不存在的文件作为 loader 结果的依赖，使它们的创建和任何变化可以被监听到。例如，当该路径下新建了文件时，会触发重新构建。
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 import path from 'node:path';
 
 export default function loader(source) {
@@ -117,7 +117,7 @@ function cacheable(flag: boolean = true): void;
 
 设置后，后续 loader 即使调用 `this.cacheable(true)` 或 `this.cacheable()` 也无法重新启用缓存。只有 [`this.clearDependencies()`](#thiscleardependencies) 会重置这个状态。
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   this.cacheable(false);
   return source;
@@ -176,7 +176,7 @@ function clearDependencies(): void;
 
 例如，如果 loader 处理的是 `/project/src/components/Button.js`，那么 `this.context` 的值就是 `/project/src/components`。
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   console.log(this.context); // '/project/src/components'
   return source;
@@ -199,7 +199,7 @@ export default function loader(source) {
 
 在 pitch 阶段可以修改这个数组，以调整 loader 链。可通过 [this.loaderIndex](#thisloaderindex) 定位当前 loader。
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export function pitch() {
   const currentLoader = this.loaders[this.loaderIndex];
   console.log(currentLoader.request);
@@ -292,7 +292,7 @@ function emitDiagnostic(diagnostic: Diagnostic): void;
 
 只提供 `message` 和 `severity` 时，仅会输出基本的诊断信息。
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 /** @type {import("@rspack/core").LoaderDefinition} */
 export default function () {
   this.experiments.emitDiagnostic({
@@ -319,7 +319,7 @@ WARNING in (./loader.mjs!)
 
 - 打印代码片段：
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 /** @type {import("@rspack/core").LoaderDefinition} */
 export default function () {
   this.experiments.emitDiagnostic({
@@ -368,7 +368,7 @@ function emitFile(
 
 - 基础示例：
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   // 输出一个新文件，该文件将在产物目录中输出为 `foo.js`
   this.emitFile('foo.js', 'console.log("Hello, world!");');
@@ -378,7 +378,7 @@ export default function loader(source) {
 
 - 设置[产物信息](/api/javascript-api/stats-json#asset-info)的示例：
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   this.emitFile(
     'foo.js',
@@ -409,7 +409,7 @@ function getContextDependencies(): string[];
 
 返回 loader 当前作为上下文依赖监听的所有目录，其中包括通过 [this.addContextDependency()](#thisaddcontextdependency) 添加的目录。
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   const contextDependencies = this.getContextDependencies();
   console.log(contextDependencies);
@@ -428,7 +428,7 @@ function getDependencies(): string[];
 
 返回 loader 当前作为依赖监听的所有文件，其中包括通过 [this.addDependency()](#thisadddependency) 或 [this.dependency()](#thisdependency) 添加的文件。
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   const dependencies = this.getDependencies();
   console.log(dependencies);
@@ -447,7 +447,7 @@ function getMissingDependencies(): string[];
 
 返回 loader 当前监听的所有尚不存在的文件路径，其中包括通过 [this.addMissingDependency()](#thisaddmissingdependency) 添加的路径。当这些文件被创建时，可能会触发重新构建。
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   const missingDependencies = this.getMissingDependencies();
   console.log(missingDependencies);
@@ -470,7 +470,7 @@ function getOptions(schema?: any): OptionsType;
 
 例如：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -490,7 +490,7 @@ export default {
 
 在 `my-loader.mjs` 中获取传入的选项：
 
-```js title="my-loader.mjs"
+```js filename="my-loader.mjs"
 export default function myLoader(source) {
   const options = this.getOptions();
   console.log(options); // { foo: 'bar' }
@@ -506,7 +506,7 @@ export default function myLoader(source) {
 
 在 TypeScript 中，你可以通过 `LoaderContext` 的泛型来设置 options 的类型。
 
-```ts title="my-loader.ts"
+```ts filename="my-loader.ts"
 import type { LoaderContext } from '@rspack/core';
 
 type MyLoaderOptions = {
@@ -554,7 +554,7 @@ function getResolve(options?: ResolveOptions): ResolveFunction;
 
 返回的解析函数同时支持回调和 Promise 两种调用方式。不传回调函数时，它会返回 Promise。
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default async function loader(source) {
   const resolve = this.getResolve({
     extensions: ['.js', '.json'],
@@ -572,7 +572,7 @@ export default async function loader(source) {
 
 是否启用了 HMR。
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function (source) {
   console.log(this.hot); // true if HMR is enabled
   return source;
@@ -616,7 +616,7 @@ function importModule<T = any>(
 
 在没有提供回调函数时，`importModule` 会返回一个 Promise。
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 import path from 'node:path';
 
 export default async function loader(source) {
@@ -632,7 +632,7 @@ export default async function loader(source) {
 
 或者你可以传递一个回调函数给它。
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 import path from 'node:path';
 
 export default function loader(source) {
@@ -758,7 +758,7 @@ function resolve(
 
 [`mode`](/config/mode) 配置的值，可能为 `'production'`、`'development'`、`'none'` 或 `undefined`。如果没有配置 `mode`，`this.mode` 为 `undefined`，但 Rspack 仍会应用偏向生产环境的默认配置。
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   console.log(this.mode); // 'production'、'development'、'none' 或 undefined
   return source;
@@ -771,7 +771,7 @@ export default function loader(source) {
 
 默认情况下，Rspack 会根据 [`target`](/config/target) 所描述的运行环境能力，为 loader 生成一个更简单的目标值。能够判断目标环境时，该值会是 `'web'`、`'node'`、`'nwjs'` 或 `'electron-main'` 等。因此，`this.target` 不一定与原始的 `target` 配置完全相同。
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   console.log(this.target); // 'web' or other values
   return source;
@@ -786,7 +786,7 @@ export default function loader(source) {
 
 loader 可以根据这些信息选择输出环境支持的语法。
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   if (this.environment.optionalChaining) {
     console.log('Optional chaining is supported');
@@ -814,7 +814,7 @@ type Utils = {
 - `contextify`: 返回一个新的 request 字符串，尽可能避免使用绝对路径。
 - `createHash`: 基于提供的哈希函数返回一个新的 Hash 对象。
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function (content) {
   this.utils.contextify(
     this.context,
@@ -839,7 +839,7 @@ export default function (content) {
 
 当前模块的路径字符串。比如 `'/abc/resource.js?query#hash'`。
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   console.log(this.resource); // '/abc/resource.js?query#hash'
   return source;
@@ -852,7 +852,7 @@ export default function loader(source) {
 
 当前模块的路径字符串，不包括 query 和 fragment 参数。比如 `'/abc/resource.js?query#hash'` 中的 `'/abc/resource.js'`。
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   console.log(this.resourcePath); // '/abc/resource.js'
   return source;
@@ -865,7 +865,7 @@ export default function loader(source) {
 
 当前模块的路径字符串的 query 参数。比如 `'/abc/resource.js?query#hash'` 中的 `'?query'`。
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   console.log(this.resourceQuery); // '?query'
   return source;
@@ -878,7 +878,7 @@ export default function loader(source) {
 
 当前模块的路径字符串的 fragment 参数。比如 `'/abc/resource.js?query#hash'` 中的 `'#hash'`。
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   console.log(this.resourceFragment); // '#hash'
   return source;
@@ -891,7 +891,7 @@ export default function loader(source) {
 
 Rspack config 中通过 [context](/config/context) 配置的基础路径。
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   console.log(this.rootContext); // /path/to/project
   return source;

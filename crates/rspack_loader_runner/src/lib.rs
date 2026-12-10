@@ -1,4 +1,3 @@
-mod chain;
 mod code_filter;
 mod content;
 mod context;
@@ -25,4 +24,3 @@ pub use runner::{LoaderResult, run_loaders};
 pub use scheme::{Scheme, get_scheme};
 
 pub const BUILTIN_LOADER_PREFIX: &str = "builtin:";
-pub use chain::LoaderChain;

@@ -63,6 +63,15 @@ thread_local! {
   static MODULE_INSTANCE_REFS: RefCell<Instances> = RefCell::default();
 }
 
+pub(crate) fn is_current_handle(handle: &ModuleHandle) -> bool {
+  MODULE_INSTANCE_REFS.with_borrow(|instances| {
+    instances
+      .get(&handle.compiler_id)
+      .and_then(|modules| modules.get(&handle.identifier))
+      .is_some_and(|instance| ptr::eq(instance.handle.as_ref(), handle))
+  })
+}
+
 /// The caller must root `value` in the current handle scope for the entire borrow.
 /// Only shared access escapes; handle mutation uses Cell/RefCell, and core module
 /// mutation retains the existing loader-phase contract.

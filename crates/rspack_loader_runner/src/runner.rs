@@ -7,8 +7,7 @@ use rspack_sources::SourceMap;
 use tracing::{Instrument, info_span};
 
 use crate::{
-  LoaderExecutionKind, LoaderMetadataList, ParseMeta,
-  chain::LoaderChains,
+  LoaderMetadataList, ParseMeta,
   content::{AdditionalData, Content, ResourceData},
   context::{LoaderContext, LoaderDependencies, State},
   loader::{Loader, LoaderItem},
@@ -17,7 +16,7 @@ use crate::{
 
 impl<Context: Send> LoaderContext<Context> {
   async fn start_yielding(&mut self) -> Result<bool> {
-    if self.current_loader().execution_kind() == LoaderExecutionKind::JavaScript
+    if self.current_loader().execution_kind().is_javascript()
       && let Some(plugin) = &self.plugin
     {
       plugin.clone().start_yielding(self).await?;
@@ -34,14 +33,14 @@ async fn run_pitch_chain<Context: Send>(
   let chain = cx
     .current_chain()
     .expect("pitching requires a current loader chain");
-  let chain_end = chain.end() as i32;
+  let chain_end = chain.end as i32;
   let span = info_span!(
     "run_loader_chain:pitch",
     resource,
     chain_len = chain.len(),
-    chain_start = chain.start(),
-    chain_end = chain.end(),
-    execution_kind = ?chain.execution_kind(),
+    chain_start = chain.start,
+    chain_end = chain.end,
+    execution_kind = ?cx.current_loader().execution_kind(),
   );
 
   async {
@@ -83,14 +82,14 @@ impl<Context: Send> LoaderContext<Context> {
     let chain = cx
       .current_root_chain()
       .expect("normal execution requires a current root chain");
-    let chain_start = chain.start() as i32;
+    let chain_start = chain.start as i32;
     let span = info_span!(
       "run_loader_chain:normal",
       resource = cx.resource(),
       chain_len = chain.len(),
-      chain_start = chain.start(),
-      chain_end = chain.end(),
-      execution_kind = ?chain.execution_kind(),
+      chain_start = chain.start,
+      chain_end = chain.end,
+      is_cache = cx.current_loader().cache(),
     );
 
     async {
@@ -199,7 +198,6 @@ fn create_loader_context<Context: Send>(
     additional_data: None,
     state: State::Init,
     loader_index: 0,
-    loader_chains: LoaderChains::new(&loader_items),
     loader_items,
     plugin,
     resource_data,

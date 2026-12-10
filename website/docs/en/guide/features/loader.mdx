@@ -26,7 +26,7 @@ Refer to [Writing loaders](/api/loader-api/writing-loaders) to learn how to deve
 
 You can use [less-loader](https://github.com/webpack/less-loader) to transform the contents of the `.less` file accordingly.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -52,7 +52,7 @@ You can chain multiple loaders for a particular [Rule](/config/module-rules#rule
 
 For example, you can use [less-loader](https://github.com/webpack/less-loader) to do the transformation between Less to CSS types and [postcss-loader](https://github.com/webpack/postcss-loader) for the transformed source code to perform a secondary transformation, which will then get passed to Rspack's CSS post-processor for further processing.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -77,7 +77,7 @@ export default {
 
 You can use [rules[].use](/config/module-rules#rulesuse) to pass the relevant configuration to the loader, for example:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -116,7 +116,7 @@ The purpose of the banner-loader is to prepend a banner comment at the header of
 
 Create a new `banner-loader.js` file under the root of the project with the following content:
 
-```js title="banner-loader.js"
+```js filename="banner-loader.js"
 const BANNER = `/**
  * MIT Licensed
  * Copyright (c) 2022-present ByteDance, Inc. and its affiliates.
@@ -132,7 +132,7 @@ The first input to this loader is the content of the file, allowing us to proces
 
 For example, to add a banner to all `*.js` files, the configuration might look like this:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -160,7 +160,7 @@ Rspack supports running loaders in worker threads for parallel execution, which 
 
 To enable parallel execution for a loader, set the `parallel` option in [rules[].use](/config/module-rules#rulesuse):
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -196,16 +196,16 @@ For more details, see [rules[].use.parallel](/config/module-rules#rulesuseparall
 
 ## Cache \{#loader-cache}
 
-Rspack supports caching the transform results of individual loaders. To enable loader caching, set [`cache: true`](/config/module-rules#rulesusecache) on a loader in `module.rules[].use`, along with the top-level [`cache`](/config/cache) and [`experiments.newCache.loader: true`](/config/experiments#experimentsnewcache).
+Rspack supports caching the transform results of individual loaders. To enable loader caching, set [`cache`](/config/module-rules#rulesusecache) to `true` or an object on a loader in `module.rules[].use`, along with the top-level [`cache`](/config/cache) and [`experiments.newCache.loader: true`](/config/experiments#experimentsnewcache).
 
 Persistent cache stores full module build results per compiler, while loader caching stores loader transform results independently and invalidates only when the loader's version, input, options, or dependencies change. As a result, Rspack can still reuse cached loader transforms in the following scenarios where the persistent cache is invalidated or cannot be shared:
 
 - **Configuration changes**: Rspack CLI adds the configuration file to `cache.buildDependencies`, so changing even an unrelated option such as `output.filename` invalidates the persistent cache.
 - **Multi-compiler builds (such as SSR)**: Different compiler instances in an SSR setup have different configurations (such as `target`), so they cannot reuse each other's persistent cache even when using the same cache storage directory.
 
-With memory caching (`cache.type = 'memory'`), compilers in the same process can share loader results. With persistent caching, compilers in the same process can share results and later builds can reuse them across processes when [`cache.storage.directory`](/config/cache#storagedirectory) and [`cache.version`](/config/cache#version) match. The following is a SSR example:
+With memory caching (`cache.type = 'memory'`), compilers in the same process can share loader results. With persistent caching, compilers in the same process can share results and later builds can reuse them across processes when [`cache.storage.directory`](/config/cache#storagedirectory) matches. The following is an SSR example:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const shared = {
   mode: 'development',
   cache: { type: 'persistent' },
@@ -242,6 +242,37 @@ export default [
     dependencies: ['client'],
   },
 ];
+```
+
+Top-level [`cache.version`](/config/cache#version) does not invalidate loader caching. If a loader's output depends on values outside `options` (such as `mode` or environment variables), set `cache: { version: '...' }` on the loader rule to control cache invalidation for that loader:
+
+```js filename="rspack.config.mjs"
+const isProd = process.env.NODE_ENV === 'production';
+const mode = isProd ? 'production' : 'development';
+
+export default {
+  mode,
+  cache: { type: 'persistent' },
+  experiments: { newCache: true },
+  module: {
+    rules: [
+      {
+        test: /\.js$/,
+        use: [
+          {
+            loader: 'babel-loader',
+            cache: {
+              version: JSON.stringify({
+                mode,
+                featureFlag: process.env.FEATURE_FLAG,
+              }),
+            },
+          },
+        ],
+      },
+    ],
+  },
+};
 ```
 
 Enable `cache: true` mainly for expensive loaders such as `babel-loader`, `less-loader`, or `sass-loader`.

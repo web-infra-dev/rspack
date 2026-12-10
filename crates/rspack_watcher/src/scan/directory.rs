@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
   FsEventKind,
-  directory_watcher::DirectoryWatcher,
+  directory_watcher::{DirectoryWatcher, NestedAttachPlan},
   time::FileTime,
   watcher_manager::{WatcherManager, normalize_dir_path},
 };
@@ -89,14 +89,14 @@ async fn read_dir_paths_with_retry(
 fn handle_unreadable_directory(task: &ScanTask<'_>, initial: bool) -> DirectoryScanOutcome {
   let manager = task.manager();
   let dir = task.dir();
-  let parent_has_missing = manager.parent_has_missing_sub(dir);
+  let parent_missing_logicals = manager.parent_missing_logical_paths(dir);
   let Some((removed_subdirs, events)) = task.commit(|dw| {
     let removed_subdirs = dw.clear_for_unreadable_scan();
     if dw.has_explicit_directory_sub() {
       manager.absent_dws.insert(dir.clone());
     }
     let events = if initial {
-      dw.collect_unreadable_initial_missing(parent_has_missing)
+      dw.collect_unreadable_initial_missing(&parent_missing_logicals)
         .into_iter()
         .map(|path| ScannedEvent {
           path,
@@ -136,9 +136,7 @@ fn apply_scanned_entries(
       ScannedEntryKind::Directory { birthtime, mtime } => {
         let subdir_norm = normalize_dir_path(&entry.path);
         seen_paths.insert(subdir_norm.clone());
-        if dw.is_live_updated_during_scan(&entry.path)
-          || dw.is_live_updated_during_scan(&subdir_norm)
-        {
+        if dw.scan().is_live_updated(&entry.path) || dw.scan().is_live_updated(&subdir_norm) {
           continue;
         }
         let (added, event) =
@@ -154,12 +152,11 @@ fn apply_scanned_entries(
         }
       }
       ScannedEntryKind::File { mtime } => {
-        if dw.is_live_updated_during_scan(&entry.path) {
+        if dw.scan().is_live_updated(&entry.path) {
           continue;
         }
         let file_norm = normalize_dir_path(&entry.path);
-        if dw.directories.remove(&file_norm) {
-          dw.directory_safe_times.remove(&file_norm);
+        if dw.remove_subdir(&file_norm) {
           diff.replaced_subdirs.push(file_norm);
         }
         if let Some(kind) = dw.apply_scan_file(&entry.path, mtime, initial, min_dir_start_time) {
@@ -176,12 +173,12 @@ fn apply_scanned_entries(
     .files
     .iter()
     .filter(|(path, rec)| {
-      rec.time.is_some() && !seen_paths.contains(*path) && !dw.is_live_updated_during_scan(path)
+      rec.time.is_some() && !seen_paths.contains(*path) && !dw.scan().is_live_updated(path)
     })
     .map(|(path, _)| path.clone())
     .collect();
   for stale in stale_files {
-    let had_sub = dw.has_file_or_missing_sub(&stale);
+    let had_sub = dw.entry_subscribers().has_file_or_missing(&stale);
     dw.set_missing(&stale, initial);
     if had_sub {
       events.push(ScannedEvent {
@@ -199,11 +196,11 @@ fn apply_scanned_entries(
   let stale_dirs: Vec<_> = dw
     .directories
     .iter()
-    .filter(|dir_path| !seen_paths.contains(*dir_path) && !dw.is_live_updated_during_scan(dir_path))
+    .filter(|dir_path| !seen_paths.contains(*dir_path) && !dw.scan().is_live_updated(dir_path))
     .cloned()
     .collect();
   for stale_dir in stale_dirs {
-    let had_sub = dw.has_file_or_missing_sub(&stale_dir);
+    let had_sub = dw.entry_subscribers().has_file_or_missing(&stale_dir);
     dw.set_missing(&stale_dir, initial);
     diff.removed_subdirs.push(stale_dir.clone());
     if had_sub {
@@ -219,7 +216,7 @@ fn apply_scanned_entries(
     }
   }
 
-  if initial && dw.initial_scan && !dw.has_initial_scan_again() {
+  if initial && dw.scan().is_initial() && !dw.scan().has_initial_scan_again() {
     for missing_path in dw.finish_initial_scan_and_collect_missing(&seen_paths) {
       events.push(ScannedEvent {
         path: missing_path,
@@ -251,10 +248,8 @@ fn attach_discovered_children(
     let (prev_exists, was_initial, rescan_self, attach_events, nested_subdirs) = {
       let mut child = manager.watcher_mut(&child_dir);
       let prev_exists = child.exists_on_disk;
-      let was_initial = child.initial_scan;
-      let turned_nested = child.set_nested_watching(true);
-      child.parent_context = Some(dir.clone());
-      child.exists_on_disk = true;
+      let was_initial = child.scan().is_initial();
+      let turned_nested = child.attach_parent_context(dir.clone());
       if !was_initial && prev_exists {
         let attach_events = if let Some(min_st) = min_dir_start_time {
           child
@@ -266,7 +261,11 @@ fn attach_discovered_children(
           Vec::new()
         };
         let (rescan_self, nested_subdirs) =
-          child.nested_attach_plan(turned_nested, manager.follow_symlinks);
+          match child.nested_attach_plan(turned_nested, manager.follow_symlinks) {
+            NestedAttachPlan::None => (false, Vec::new()),
+            NestedAttachPlan::RescanSelf => (true, Vec::new()),
+            NestedAttachPlan::AttachSubdirs(subdirs) => (false, subdirs),
+          };
         (
           prev_exists,
           was_initial,
@@ -283,9 +282,9 @@ fn attach_discovered_children(
         if let Some(mut child) = manager.directories.get_mut(&child_dir)
           && child.has_explicit_directory_sub()
         {
-          child.parent_context = None;
+          child.clear_parent_context();
           if !prev_exists {
-            child.exists_on_disk = false;
+            child.mark_exists_on_disk(false);
             manager.absent_dws.insert(child_dir.clone());
           }
           true
@@ -394,8 +393,14 @@ pub(super) async fn scan_watched_directory(
   } else {
     let real_dir_arg = real_dir.clone();
     let watched_paths = config.watched_paths;
+    let follow_symlinks = manager.follow_symlinks;
     tokio::task::spawn_blocking(move || {
-      stat_accepted_entries(real_dir_arg.as_ref(), accepted_paths, &watched_paths)
+      stat_accepted_entries(
+        real_dir_arg.as_ref(),
+        accepted_paths,
+        &watched_paths,
+        follow_symlinks,
+      )
     })
     .await
     .unwrap_or_default()
@@ -409,7 +414,7 @@ pub(super) async fn scan_watched_directory(
   let min_dir_start_time = manager.min_ancestor_dir_start_time(dir);
   let mut events = Vec::new();
   let Some(diff) = task.commit(|dw| {
-    dw.exists_on_disk = true;
+    dw.mark_exists_on_disk(true);
     manager.absent_dws.remove(dir);
     if config.initial
       && let Some(mtime) = dir_mtime

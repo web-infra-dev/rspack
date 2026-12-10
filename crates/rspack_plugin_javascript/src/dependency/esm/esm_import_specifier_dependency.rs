@@ -448,6 +448,7 @@ impl ESMImportSpecifierDependencyTemplate {
     ids: &[Atom],
     dep: &ESMImportSpecifierDependency,
     connection: Option<&ModuleGraphConnection>,
+    asi_safe: bool,
     code_generatable_context: &mut TemplateContext,
   ) -> String {
     let TemplateContext {
@@ -466,7 +467,7 @@ impl ESMImportSpecifierDependencyTemplate {
         scope.create_module_reference(
           con.module_identifier(),
           ModuleReferenceOptions {
-            asi_safe: Some(dep.asi_safe),
+            asi_safe: Some(asi_safe),
             deferred_import: dep.phase.is_defer(),
             mangleable_namespace,
             ..Default::default()
@@ -482,7 +483,7 @@ impl ESMImportSpecifierDependencyTemplate {
             scope.create_module_reference(
               con.module_identifier(),
               ModuleReferenceOptions {
-                asi_safe: Some(dep.asi_safe),
+                asi_safe: Some(asi_safe),
                 deferred_import: dep.phase.is_defer(),
                 ..Default::default()
               },
@@ -503,7 +504,7 @@ impl ESMImportSpecifierDependencyTemplate {
         scope.create_module_reference(
           con.module_identifier(),
           ModuleReferenceOptions {
-            asi_safe: Some(dep.asi_safe),
+            asi_safe: Some(asi_safe),
             ids: ids.to_vec(),
             call: dep.call,
             direct_import: dep.direct_import,
@@ -545,7 +546,7 @@ impl ESMImportSpecifierDependencyTemplate {
         &dep.id,
         dep.call,
         !dep.direct_import || this_free,
-        Some(dep.shorthand || dep.asi_safe),
+        Some(dep.shorthand || asi_safe),
         dep.phase,
         mangleable_namespace,
       )
@@ -641,7 +642,7 @@ impl ESMImportSpecifierDependencyTemplate {
           .get_used_name(&compilation.exports_info_artifact, *runtime, used_name_ids)
           .and_then(|used_name| match used_name {
             UsedName::Normal(names) => names.last().cloned(),
-            UsedName::Inlined(_) => unreachable!("Inlined must be provided"),
+            UsedName::Inlined(inlined) => inlined.suffix_ids().last().cloned(),
           })
         else {
           return;
@@ -650,6 +651,7 @@ impl ESMImportSpecifierDependencyTemplate {
           &ids[..(ids.len() - 1)],
           dep,
           connection,
+          true,
           code_generatable_context,
         );
         source.replace(
@@ -712,7 +714,8 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
       );
     }
 
-    let export_expr = self.get_code_for_ids(ids, dep, connection, code_generatable_context);
+    let export_expr =
+      self.get_code_for_ids(ids, dep, connection, dep.asi_safe, code_generatable_context);
 
     if dep.shorthand {
       source.insert(dep.range.end, format!(": {export_expr}"), None);

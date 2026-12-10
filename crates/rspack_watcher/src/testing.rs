@@ -45,7 +45,7 @@ pub fn take_executor_events(watcher: &FsWatcher) -> Vec<ExecutorEvent> {
 pub fn begin_time_info_snapshot(
   watcher: &FsWatcher,
 ) -> impl FnOnce() -> (TimeInfoEntries, TimeInfoEntries) + '_ {
-  move || watcher.state.collect_time_info_entries()
+  move || watcher.state.manager.collect_time_info_entries()
 }
 
 pub struct AnalyzedEvents {
@@ -62,7 +62,13 @@ pub struct DirectoryAnalyzer {
 
 impl Default for DirectoryAnalyzer {
   fn default() -> Self {
-    let manager = Arc::new(WatcherManager::default().with_follow_symlinks(true));
+    Self::with_follow_symlinks(false)
+  }
+}
+
+impl DirectoryAnalyzer {
+  pub fn with_follow_symlinks(follow_symlinks: bool) -> Self {
+    let manager = Arc::new(WatcherManager::default().with_follow_symlinks(follow_symlinks));
     let state = Arc::new(SubscriptionState::new(Arc::clone(&manager)));
     let (tx, events) = unbounded_channel();
     let trigger = Arc::new(Trigger::new(manager, tx, None));
@@ -72,9 +78,6 @@ impl Default for DirectoryAnalyzer {
       events,
     }
   }
-}
-
-impl DirectoryAnalyzer {
   pub async fn update(
     &self,
     files: (Vec<InternedPath>, Vec<InternedPath>),
@@ -84,7 +87,7 @@ impl DirectoryAnalyzer {
     self.state.reset();
     self
       .state
-      .update_with_start_time(files, contexts, missing, SystemTime::now(), false)
+      .update_with_start_time(files, contexts, missing, SystemTime::now())
       .await?;
     Ok(())
   }
@@ -102,13 +105,12 @@ impl DirectoryAnalyzer {
         (vec![context], vec![]),
         Default::default(),
         start_time,
-        false,
       )
       .await?;
     let mut changed: Vec<InternedPath> = delta
       .attach_events
       .into_iter()
-      .map(|(path, _)| path)
+      .map(|event| event.raw)
       .collect();
     let scanned =
       scan::scan_directory_tree(&self.state.manager, delta.dirs_to_scan, true, None).await;
@@ -117,7 +119,7 @@ impl DirectoryAnalyzer {
   }
 
   pub fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
-    self.state.collect_time_info_entries()
+    self.state.manager.collect_time_info_entries()
   }
 
   pub fn analyze(&self) -> Vec<(InternedPath, RecursiveMode)> {
@@ -168,12 +170,14 @@ impl DirectoryAnalyzer {
         if let Some(dir) = DirectoryWatcher::owner(&path)
           && let Some(mut dw) = manager.directories.get_mut(&dir)
         {
-          dw.add_subscription(&path, kind, &path, start_ms);
-          if dw.initial_scan && !dw.is_scanning() {
+          dw.entry_subscribers_mut().add(&path, kind, &path, start_ms);
+          if dw.scan().needs_initial_scan() {
             if seen_initial_dirs.insert(dir.clone()) {
               initial_scan_dirs.push(dir);
             }
-          } else if let Some(ev_kind) = dw.check_target_on_attach(&path, kind, start_ms.max(1)) {
+          } else if let Some(ev_kind) =
+            dw.check_target_on_attach(&path, kind, &path, start_ms.max(1))
+          {
             events.push((path, ev_kind));
           }
         }
@@ -181,10 +185,10 @@ impl DirectoryAnalyzer {
 
       for dir in added_dirs {
         let norm = normalize_dir_path(&dir);
-        let parent_missing = manager.parent_has_missing_sub(&norm);
+        let parent_missing = manager.parent_has_missing_sub_for_logical(&norm, &dir);
         if let Some(mut dw) = manager.directories.get_mut(&norm) {
-          dw.add_subscription(&norm, WatcherSubKind::Directory, &dir, start_ms);
-          if dw.initial_scan && !dw.is_scanning() {
+          dw.dir_subscribers_mut().add(&dir, start_ms);
+          if dw.scan().needs_initial_scan() {
             if seen_initial_dirs.insert(norm.clone()) {
               initial_scan_dirs.push(norm);
             }
@@ -339,14 +343,18 @@ impl ScanHarness {
   ) -> rspack_error::Result<ScanDelta> {
     let delta = self
       .state
-      .update_with_start_time(files, directories, missing, start_time, false)
+      .update_with_start_time(files, directories, missing, start_time)
       .await?;
     Ok(ScanDelta {
       added_files: delta.added_files,
       added_directories: delta.added_directories,
       added_missing: delta.added_missing,
       dirs_to_scan: delta.dirs_to_scan,
-      attach_events: delta.attach_events,
+      attach_events: delta
+        .attach_events
+        .into_iter()
+        .map(|event| (event.raw, event.kind))
+        .collect(),
     })
   }
 
@@ -380,7 +388,7 @@ impl ScanHarness {
   }
 
   pub fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
-    self.state.collect_time_info_entries()
+    self.state.manager.collect_time_info_entries()
   }
 
   pub fn reset(&self) {
@@ -405,10 +413,10 @@ impl ScanHarness {
       nested_watching: dw.nested_watching,
       has_explicit_directory_sub: dw.has_explicit_directory_sub(),
       parent_context: dw.parent_context.clone(),
-      scanning: dw.is_scanning(),
-      scan_again: dw.has_scan_again(),
-      initial_scan: dw.initial_scan,
-      scan_id: dw.scan_id(),
+      scanning: dw.scan().is_scanning(),
+      scan_again: dw.scan().has_scan_again(),
+      initial_scan: dw.scan().is_initial(),
+      scan_id: dw.scan().scan_id(),
       directories: dw.directories.iter().cloned().collect(),
       files: dw
         .files

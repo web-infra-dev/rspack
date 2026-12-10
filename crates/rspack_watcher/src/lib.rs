@@ -4,7 +4,6 @@ mod disk_watcher;
 mod events;
 mod executor;
 mod ignored;
-#[cfg_attr(not(feature = "testing"), allow(dead_code))]
 mod link_resolver;
 mod scan;
 mod subscriptions;
@@ -83,7 +82,7 @@ pub(crate) type EventBatch = Vec<FsEvent>;
 
 pub(crate) struct ResolvedEvents {
   pub dependencies: EventBatch,
-  pub raw: Option<FsEvent>,
+  pub raw: EventBatch,
   pub recovered: EventBatch,
   pub context_removal: Option<InternedPath>,
 }
@@ -294,7 +293,7 @@ impl FsWatcher {
 
   /// watchpack's `collectTimeInfoEntries`, as `(fileTimestamps, directoryTimestamps)`.
   pub fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
-    self.state.collect_time_info_entries()
+    self.state.manager.collect_time_info_entries()
   }
 
   /// How many directories index recorded paths (with their entries), and how
@@ -452,61 +451,26 @@ impl FsWatcherInner {
   ) {
     self.state.reset();
 
-    if let Err(e) = self
-      .wait_for_event(files, directories, missing, start_time)
+    let delta = match self
+      .prepare_watch(files, directories, missing, start_time)
       .await
     {
-      event_aggregate_handler.on_error(e);
-      return;
+      Ok(delta) => delta,
+      Err(e) => {
+        event_aggregate_handler.on_error(e);
+        return;
+      }
     };
 
     self
       .executor
       .wait_for_execute(event_aggregate_handler, event_handler)
       .await;
-  }
-
-  async fn close(&mut self) -> Result<()> {
-    self.state.manager.close();
-    self.disk_watcher.lock().expect("lock disk watcher").close();
-    self.executor.close().await;
-    self.trigger.lock().expect("should lock trigger").take();
-
-    Ok(())
-  }
-
-  async fn wait_for_event(
-    &mut self,
-    files: (Vec<InternedPath>, Vec<InternedPath>),
-    directories: (Vec<InternedPath>, Vec<InternedPath>),
-    missing: (Vec<InternedPath>, Vec<InternedPath>),
-    start_time: SystemTime,
-  ) -> Result<()> {
-    let delta = self
-      .state
-      .update_with_start_time(files, directories, missing, start_time, false)
-      .await?;
-
-    let explicit_patterns = self.analyzer.analyze(self.state.view());
-    let watch_result = {
-      let mut disk_watcher = self.disk_watcher.lock().expect("lock disk watcher");
-      let nested_dirs = if USE_DIRECTORY_WATCHES {
-        self.state.manager.active_nested_directories()
-      } else {
-        Vec::new()
-      };
-      let watch_patterns = merge_watch_patterns(explicit_patterns, nested_dirs);
-      disk_watcher.watch(watch_patterns.into_iter())
-    };
-    if let Err(error) = watch_result {
-      self.analyzer.invalidate_all();
-      return Err(error);
-    }
 
     let trigger = self.trigger.lock().expect("should lock trigger").clone();
     if let Some(trigger) = &trigger {
-      for (path, kind) in delta.attach_events {
-        trigger.on_scanned_event(&path, kind);
+      for event in delta.attach_events {
+        trigger.on_attached_event(event.dep, event.raw, event.kind);
       }
     }
 
@@ -525,7 +489,45 @@ impl FsWatcherInner {
     if !delta.deferred_prune.is_empty() {
       self.state.manager.prune_deferred(delta.deferred_prune);
     }
+  }
+
+  async fn close(&mut self) -> Result<()> {
+    self.state.manager.close();
+    self.disk_watcher.lock().expect("lock disk watcher").close();
+    self.executor.close().await;
+    self.trigger.lock().expect("should lock trigger").take();
 
     Ok(())
+  }
+
+  async fn prepare_watch(
+    &mut self,
+    files: (Vec<InternedPath>, Vec<InternedPath>),
+    directories: (Vec<InternedPath>, Vec<InternedPath>),
+    missing: (Vec<InternedPath>, Vec<InternedPath>),
+    start_time: SystemTime,
+  ) -> Result<subscriptions::SubscriptionDelta> {
+    let delta = self
+      .state
+      .update_with_start_time(files, directories, missing, start_time)
+      .await?;
+
+    let explicit_patterns = self.analyzer.analyze(self.state.view());
+    let watch_result = {
+      let mut disk_watcher = self.disk_watcher.lock().expect("lock disk watcher");
+      let nested_dirs = if USE_DIRECTORY_WATCHES {
+        self.state.manager.active_nested_directories()
+      } else {
+        Vec::new()
+      };
+      let watch_patterns = merge_watch_patterns(explicit_patterns, nested_dirs);
+      disk_watcher.watch(watch_patterns.into_iter())
+    };
+    if let Err(error) = watch_result {
+      self.analyzer.invalidate_all();
+      return Err(error);
+    }
+
+    Ok(delta)
   }
 }

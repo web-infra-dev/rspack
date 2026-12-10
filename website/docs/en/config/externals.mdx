@@ -34,11 +34,11 @@ type Externals = ExternalItem | ExternalItem[];
 
 For example, if the page already includes [Day.js](https://day.js.org/) from a CDN, you can declare it as an external to avoid bundling it again:
 
-```html title="index.html"
+```html filename="index.html"
 <script src="https://cdn.jsdelivr.net/npm/dayjs@1/dayjs.min.js"></script>
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externals: {
     dayjs: 'dayjs',
@@ -71,7 +71,7 @@ In general, the string can represent:
 
 If you only need to declare one external, you can use the shorter form:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externals: 'lodash', // equivalent to externals: { lodash: 'lodash' }
 };
@@ -83,7 +83,7 @@ String externals use **exact matching**.
 
 For example, the configuration below matches `react-dom`, but it does not match subpath imports such as `react-dom/client`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externals: {
     'react-dom': 'react-dom',
@@ -94,7 +94,7 @@ export default {
 
 If you want those subpath imports to be externalized as well, list them explicitly:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externals: {
     'react-dom': 'react-dom',
@@ -112,7 +112,7 @@ You can also specify the external type explicitly with the `${externalsType} ${l
 
 For example, if the external dependency is provided as an ES module:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externals: {
     react: 'module-import react',
@@ -122,7 +122,7 @@ export default {
 
 ### string[]\{#string-array}
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externals: {
     subtract: ['./math', 'subtract'],
@@ -136,7 +136,7 @@ When the `externalsType` is `commonjs`, this example would translate to `require
 
 Similar to the [string syntax](#string), you can specify the external library type with the `${externalsType} ${libraryName}` syntax, in the first item of the array, for example:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externals: {
     subtract: ['commonjs ./math', 'subtract'],
@@ -150,7 +150,7 @@ export default {
 An object with `{ root, commonjs, commonjs2, amd, ... }` maps external types to their targets. A [`library.type: 'umd'`](/config/output#outputlibrarytype) library requires `root`, `commonjs`, `commonjs2`, and `amd`. Other external types use the matching entry.
 :::
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externals: {
     // When `library.type: 'umd'` and `externalsType: 'umd'`, the following format must be strictly followed:
@@ -177,7 +177,7 @@ The optional `interop` field on an object external overrides this behavior indep
 - `'esModule'`: treat the external as an ES module namespace; a default import reads `.default`.
 - `'default'`: treat the external as CommonJS; a default import receives the whole exports object, while named imports remain available.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'commonjs',
   externals: {
@@ -192,7 +192,7 @@ Omitting `interop` preserves the default behavior. The hint also works on object
 
 For `umd` and `umd2`, `root`, `commonjs`, `commonjs2`, and `amd` describe how the same external is loaded in different environments. They share one `interop` setting. For example:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: { library: { type: 'umd' } },
   externalsType: 'umd',
@@ -229,7 +229,7 @@ Use a function when the decision to externalize a dependency depends on its requ
 
 For example, this configuration keeps `react` and its subpaths as ES module imports:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     module: true,
@@ -275,7 +275,7 @@ The second argument is a callback. Call `callback(error)` on failure, `callback(
 
 The ESM example above can also be written using a callback:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     module: true,
@@ -310,7 +310,7 @@ In callback mode, the optional third argument contains resolution details. Its `
 
 You can also use a regular expression to match modules that should be externalized. Any module specifier that matches the pattern will be excluded from the output bundle.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externals: /react-dom/i,
 };
@@ -322,7 +322,7 @@ In this example, any module specifier matching `react-dom` will be externalized,
 
 Sometimes you may want to use a combination of the above syntaxes. This can be done in the following manner:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externals: [
     {
@@ -358,7 +358,7 @@ export default {
 
 Use `byLayer` in an externals object to choose externals based on the importing module's [layer](/config/module-rules#ruleslayer). The matching branch is merged over the base object. If no branch matches, `byLayer.default` is used instead. An explicit branch, including an empty object, takes precedence over `default`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'commonjs',
   externals: {
@@ -448,7 +448,7 @@ The following types are supported:
 - [`'var'`](#externalstypevar)
 - [`'window'`](#externalstypewindow)
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'promise',
 };
@@ -464,7 +464,7 @@ Specify the default type of externals as `'commonjs'`. Rspack will generate code
 import fs from 'fs-extra';
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'commonjs',
   externals: {
@@ -492,7 +492,7 @@ import jq from 'jquery';
 jq('.my-element').animate(/* ... */);
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'global',
   externals: {
@@ -524,7 +524,7 @@ import jq from 'jquery';
 jq('.my-element').animate(/* ... */);
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     module: true,
@@ -560,7 +560,7 @@ async function foo() {
 }
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'import',
   externals: {
@@ -594,7 +594,7 @@ Note that there will be an `import()` statement in the output bundle.
 
 With `'module-import'`, Rspack preserves ESM imports of external dependencies in the output. In the example below, `import { z } from 'zod'` loads Zod at runtime. If you use `import()`, Zod loads on demand.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     module: true,
@@ -614,7 +614,7 @@ If you write `require('zod')`, `'module-import'` also loads Zod with a top-level
 
 Use `'modern-module'` if your Node.js library emits ESM and needs to load an external dependency with `require()`. The following example uses `zod`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'node',
   output: {
@@ -652,7 +652,7 @@ async function foo() {
 }
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'commonjs-import',
   externals: {
@@ -699,7 +699,7 @@ import jq from 'jquery';
 jq('.my-element').animate(/* ... */);
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'node-commonjs',
   externals: {
@@ -730,7 +730,7 @@ import jq from 'jquery';
 jq('.my-element').animate(/* ... */);
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'promise',
   externals: {
@@ -757,7 +757,7 @@ import jq from 'jquery';
 jq('.my-element').animate(/* ... */);
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'self',
   externals: {
@@ -779,7 +779,7 @@ Specify the default type of externals as `'script'`. Rspack will load the extern
 
 **Syntax**
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'script',
   externals: {
@@ -795,7 +795,7 @@ export default {
 
 You can also use the shortcut syntax if you're not going to specify any properties:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'script',
   externals: {
@@ -810,7 +810,7 @@ Note that [`output.publicPath`](/config/output#outputpublicpath) won't be added 
 
 Let's load a `lodash` from CDN:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'script',
   externals: {
@@ -828,7 +828,7 @@ console.log(_.head([1, 2, 3]));
 
 Here's how we specify properties for the above example:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'script',
   externals: {
@@ -866,7 +866,7 @@ import jq from 'jquery';
 jq('.my-element').animate(/* ... */);
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'this',
   externals: {
@@ -893,7 +893,7 @@ import jq from 'jquery';
 jq('.my-element').animate(/* ... */);
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'var',
   externals: {
@@ -920,7 +920,7 @@ import jq from 'jquery';
 jq('.my-element').animate(/* ... */);
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsType: 'window',
   externals: {
@@ -996,7 +996,7 @@ Note that if you're going to output ES modules with those node.js-related preset
 
 Using `node` preset will not bundle built-in modules and treats them as external and loads them via `require()` when used.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externalsPresets: {
     node: true,

@@ -12,16 +12,12 @@ lightningcss     = { workspace = true, features = ["sourcemap"] }
 parcel_sourcemap = { workspace = true }
 rayon            = { workspace = true }
 regex            = { workspace = true }
-tracing          = { workspace = true }
 
 rspack_core  = { workspace = true }
 rspack_error = { workspace = true }
 rspack_hash  = { workspace = true }
 rspack_hook  = { workspace = true }
 rspack_util  = { workspace = true }
-
-[package.metadata.cargo-shear]
-ignored = ["tracing"]
 
 [lints]
 workspace = true

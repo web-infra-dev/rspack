@@ -22,11 +22,7 @@ import {
 } from '../BuildInfo';
 import type { Compilation } from '../Compilation';
 import type { Compiler } from '../Compiler';
-import {
-  type Diagnostic,
-  isUseSimpleSourceMap,
-  type LoaderContext,
-} from '../config/adapterRuleUse';
+import type { Diagnostic, LoaderContext } from '../config/adapterRuleUse';
 import type { Logger } from '../logging/Logger';
 import { NormalModule } from '../NormalModule';
 import { JavaScriptTracer } from '../trace';
@@ -58,7 +54,7 @@ const IS_WASM = Boolean(process.env.WASM);
 
 export async function runLoaders(
   compiler: Compiler,
-  { inputs, state }: JsLoaderRunRequest,
+  { inputs, state, context }: JsLoaderRunRequest,
 ): Promise<JsLoaderRunResult> {
   const effects: JsLoaderRunEffects = {};
   const { hot, resource, loaderState, loaderChainStart, loaderChainEnd } =
@@ -131,17 +127,15 @@ export async function runLoaders(
         originalModuleContext,
         callback,
       ) {
-        compiler
-          ._lastCompilation!.__internal_getInner()
-          .importModule(
-            request,
-            layer,
-            publicPath,
-            baseUri,
-            originalModule,
-            originalModuleContext,
-            callback,
-          );
+        context.importModule(
+          request,
+          layer,
+          publicPath,
+          baseUri,
+          originalModule,
+          originalModuleContext,
+          callback,
+        );
       },
       takeModuleExecutionResult(id) {
         return compiler.__internal__takeModuleExecutionResult(id);
@@ -181,20 +175,17 @@ export async function runLoaders(
     sourceMap?,
     assetInfo?,
   ) {
-    const simpleSourceMap = Boolean(
-      compiler.options.devtool &&
-      isUseSimpleSourceMap(compiler.options.devtool),
-    );
+    const module = loaderContext._module;
     const source = createEmittedFileSource(
       name,
       content,
       sourceMap,
       contextDirectory,
       loaderContext.sourceMap,
-      simpleSourceMap,
+      module.useSimpleSourceMap,
       compiler,
     );
-    loaderContext._module.emitFile(name, source!, assetInfo);
+    module.emitFile(name, source!, assetInfo);
   };
   loaderContext.fs = compiler.inputFileSystem!;
   loaderContext.experiments = {

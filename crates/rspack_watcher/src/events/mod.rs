@@ -6,20 +6,19 @@ use std::{
   time::{SystemTime, UNIX_EPOCH},
 };
 
-use associations::{collect_present_associations, collect_scanned_discoveries};
+use associations::{UniqueEvents, collect_present_associations, collect_scanned_discoveries};
 use remove::handle_remove_event;
 use rspack_paths::InternedPath;
 use rspack_util::time::current_time;
 
 use crate::{
-  EventBatch, FsEvent, FsEventKind, ResolvedEvents,
+  FsEventKind, ResolvedEvents,
   analyzer::{Analyzer, RecommendedAnalyzer},
   directory_watcher::DirectoryWatcher,
   disk_watcher::DiskWatcher,
   scan::{DirWatchHook, scan_directory_tree},
   time::{
-    FileRecord, FileTime, ReportedBaseline, disk_mtime, metadata_mtime, mtime_accuracy,
-    mtime_to_millis,
+    FileRecord, ReportedBaseline, disk_mtime, metadata_mtime, mtime_accuracy, mtime_to_millis,
   },
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
@@ -82,7 +81,7 @@ pub(crate) async fn process_watch_event(
 
   let replaced_on_disk = kind == FsEventKind::Remove && exists && !dangling_explicit_dir;
   let now = current_time();
-  let mut recovered_events: EventBatch = Vec::new();
+  let mut recovered_events = UniqueEvents::default();
 
   if effective_kind == FsEventKind::Remove {
     if matches!(origin, EventOrigin::Scan)
@@ -195,14 +194,14 @@ pub(crate) async fn process_watch_event(
             .unwrap_or(UNIX_EPOCH);
           let mtime = dir_lstat.as_ref().and_then(metadata_mtime);
           parent_dw.set_directory(&dir, birthtime, mtime, false);
-          parent_dw.record_live_update(&dir);
+          parent_dw.scan_mut().record_live_update(&dir);
           linked_parent = Some(parent);
         }
         if let Some(mut dw) = manager.directories.get_mut(&dir) {
-          dw.exists_on_disk = true;
           if let Some(parent) = linked_parent {
-            dw.parent_context = Some(parent);
-            dw.set_nested_watching(true);
+            dw.attach_parent_context(parent);
+          } else {
+            dw.mark_exists_on_disk(true);
           }
         } else {
           continue;
@@ -230,7 +229,7 @@ pub(crate) async fn process_watch_event(
         .filter(|entry| {
           let dw = entry.value();
           !dw.nested_watching
-            && !dw.watchers.is_empty()
+            && dw.has_any_subscriber()
             && (dw.path == norm || dw.path.starts_with(&norm))
         })
         .map(|entry| entry.key().clone())
@@ -244,8 +243,10 @@ pub(crate) async fn process_watch_event(
         let ev_kind = if ev.kind == FsEventKind::Change
           && DirectoryWatcher::owner(&ev.path)
             .and_then(|owner_dir| manager.directories.get(&owner_dir))
-            .is_some_and(|dw| dw.has_missing_sub(&ev.path) && !dw.has_file_sub(&ev.path))
-        {
+            .is_some_and(|dw| {
+              dw.entry_subscribers().has_missing(&ev.path)
+                && !dw.entry_subscribers().has_file(&ev.path)
+            }) {
           FsEventKind::Create
         } else {
           ev.kind
@@ -259,12 +260,11 @@ pub(crate) async fn process_watch_event(
           ev_kind,
           None,
         );
-        if !assoc.is_empty() {
-          recovered_events.push(FsEvent {
-            path: ev.path,
-            kind: ev_kind,
-          });
-          extra_associated.extend(assoc);
+        if !assoc.dependencies.is_empty() {
+          for raw_ev in assoc.raw {
+            recovered_events.push(raw_ev.path, raw_ev.kind);
+          }
+          extra_associated.extend(assoc.dependencies);
         }
       }
       if !scan_new_subdir {
@@ -291,7 +291,7 @@ pub(crate) async fn process_watch_event(
     }
   }
 
-  let mut associated = collect_present_associations(
+  let mut assoc = collect_present_associations(
     manager,
     path,
     &norm,
@@ -300,32 +300,23 @@ pub(crate) async fn process_watch_event(
     effective_kind,
     (!matches!(origin, EventOrigin::Scan)).then_some(now),
   );
-  let has_direct_association = !associated.is_empty();
-  associated.extend(extra_associated);
+  assoc.dependencies.extend(extra_associated);
 
   if matches!(origin, EventOrigin::Scan) {
     analyzer.invalidate_path(path);
-    for (dep_path, _) in &associated {
-      analyzer.invalidate_path(dep_path);
+    for dep in &assoc.dependencies {
+      analyzer.invalidate_path(&dep.path);
     }
   }
 
-  let raw = has_direct_association.then(|| FsEvent {
-    path: path.clone(),
-    kind: effective_kind,
-  });
-
-  (!associated.is_empty() || !recovered_events.is_empty()).then(|| ResolvedEvents {
-    dependencies: associated
-      .into_iter()
-      .map(|(dep_path, dep_kind)| FsEvent {
-        path: dep_path,
-        kind: dep_kind,
-      })
-      .collect(),
-    raw,
-    recovered: recovered_events,
-    context_removal: None,
+  (!assoc.dependencies.is_empty() || !recovered_events.is_empty()).then(|| {
+    let recovered = recovered_events.into_vec();
+    ResolvedEvents {
+      dependencies: assoc.dependencies,
+      raw: assoc.raw,
+      recovered,
+      context_removal: None,
+    }
   })
 }
 
@@ -341,11 +332,11 @@ fn is_relevant_disk_event(
   if let Some(owner_dir) = owner
     && let Some(dw) = manager.directories.get(owner_dir)
     && (dw.nested_watching
-      || dw.has_file_or_missing_sub(path)
-      || dw.parent_watch_targets.contains(norm)
+      || dw.entry_subscribers().has_file_or_missing(path)
+      || dw.has_parent_watch_target(norm)
       || dw.directories.contains(norm)
       || dw.files.contains_key(path)
-      || !dw.initial_scan)
+      || !dw.scan().is_initial())
   {
     return true;
   }
@@ -362,7 +353,7 @@ fn is_relevant_disk_event(
       && manager
         .directories
         .get(&ancestor_owner)
-        .is_some_and(|dw| dw.has_missing_sub(&ancestor))
+        .is_some_and(|dw| dw.entry_subscribers().has_missing(&ancestor))
     {
       return true;
     }
@@ -411,7 +402,7 @@ fn update_present_entry(
   let mut should_proceed = true;
 
   if let Some(mut dw) = manager.directories.get_mut(owner_dir) {
-    let is_watched_path = dw.has_file_or_missing_sub(path);
+    let is_watched_path = dw.entry_subscribers().has_file_or_missing(path);
     let is_nested = dw.nested_watching;
     if is_dir
       && (is_watched_path || is_nested)
@@ -421,7 +412,7 @@ fn update_present_entry(
     }
 
     // 1. Watched file/missing deduplication & baseline advance.
-    let watched_mtime = if is_watched_path && !is_dir && is_symlink {
+    let watched_mtime = if !manager.follow_symlinks && is_watched_path && !is_dir && is_symlink {
       disk_mtime(path).or(mtime)
     } else {
       mtime
@@ -442,7 +433,7 @@ fn update_present_entry(
         .get(path)
         .map_or(ReportedBaseline::Unknown, |rec| rec.reported);
       let scanned_file_baseline = !is_dir
-        && !(appeared && !dw.has_file_sub(path))
+        && !(appeared && !dw.entry_subscribers().has_file(path))
         && dw
           .files
           .get(path)
@@ -451,14 +442,11 @@ fn update_present_entry(
         || (is_dir && existing_reported == ReportedBaseline::Present(current_mtime))
         || scanned_file_baseline;
       if aged && matches_baseline {
-        dw.record_live_update(path);
+        dw.scan_mut().record_live_update(path);
         should_proceed = false;
       } else {
-        let record = dw.files.entry(path.clone()).or_default();
-        record.reported = present;
-        record.time = (!is_dir).then(|| FileTime::observed(current_mtime));
-        dw.removed_times.remove(path);
-        dw.record_live_update(path);
+        dw.record_reported_present(path, current_mtime, is_dir);
+        dw.scan_mut().record_live_update(path);
       }
     }
 
@@ -468,13 +456,12 @@ fn update_present_entry(
           && manager.follow_symlinks
           && dw.directories.contains(norm)
           && os_dir_path(norm).is_dir();
-        if !followed_dir_symlink && dw.directories.remove(norm) {
-          dw.directory_safe_times.remove(norm);
+        if !followed_dir_symlink && dw.remove_subdir(norm) {
           was_dir_now_file = true;
         }
         if !followed_dir_symlink {
           if !is_watched_path && !matches!(origin, EventOrigin::Scan) {
-            let initial = dw.initial_scan;
+            let initial = dw.scan().is_initial();
             if let Some(current_mtime) = mtime
               && !dw.set_file_time(path, current_mtime, initial, false)
             {
@@ -486,16 +473,14 @@ fn update_present_entry(
             dw.set_file_time(path, current_mtime, true, true);
           }
           if should_proceed {
-            if is_nested {
-              dw.context_files.insert(path.clone());
-            }
-            dw.record_live_update(path);
+            dw.record_context_file_if_nested(path);
+            dw.scan_mut().record_live_update(path);
           }
         }
         // Keep symlink target mtime up to date if this is an explicit directory symlink.
         if should_proceed
           && !is_watched_path
-          && dw.parent_watch_targets.contains(norm)
+          && dw.has_parent_watch_target(norm)
           && let Some(current_mtime) = mtime
         {
           dw.set_file_time(norm, current_mtime, false, false);
@@ -509,7 +494,7 @@ fn update_present_entry(
             .or_else(|_| meta.modified())
             .unwrap_or(UNIX_EPOCH);
           dw.set_directory(norm, birthtime, mtime, false);
-          dw.record_live_update(norm);
+          dw.scan_mut().record_live_update(norm);
         }
       }
     }

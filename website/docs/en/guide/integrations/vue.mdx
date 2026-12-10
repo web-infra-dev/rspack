@@ -17,7 +17,7 @@ Rspack provides two solutions to support Vue:
 
 Currently, Vue 3 is supported by Rspack. Please make sure your [rspack-vue-loader](https://github.com/rstackjs/rspack-vue-loader) version is >= 17.2.2 and configure as follows:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { defineConfig } from '@rspack/cli';
 import { VueLoaderPlugin } from 'rspack-vue-loader';
 
@@ -40,7 +40,7 @@ export default defineConfig({
 
 As Rspack natively supports the compilation of CSS modules, you do not need to configure loaders related to CSS. In addition, when you try to use a CSS preprocessor (such as: less), you only need to add the following configuration:
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -58,7 +58,7 @@ At this time, Rspack will use the built-in CSS processor for post-processing.
 
 If you don't want to generate CSS files, you can also use a combination of [`css-loader`](https://github.com/webpack/css-loader) and [`vue-style-loader`](https://github.com/vuejs/vue-style-loader):
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -90,7 +90,7 @@ Rspack has completed compatibility with Vue 2 (using vue-loader@15).
 
 Please make sure to use `rules[].type = "javascript/auto"` in CSS-related rules:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -132,7 +132,7 @@ First, you need to install [babel-loader](https://www.npmjs.com/package/babel-lo
 
 Then add the following configuration to support Vue 3 JSX syntax in `.jsx` files:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { defineConfig } from '@rspack/cli';
 
 export default defineConfig({

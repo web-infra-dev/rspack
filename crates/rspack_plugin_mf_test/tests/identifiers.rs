@@ -144,3 +144,35 @@ fn test_identifiers_distinguish_scope_and_layer_delimiters() {
     assert!(provides.insert(provide));
   }
 }
+
+#[test]
+fn test_consume_identifier_distinguishes_strict_and_singleton() {
+  let make = |strict_version: bool, singleton: bool| {
+    ConsumeSharedModule::new_enhanced(
+      Context::from("/workspace/a"),
+      EnhancedConsumeOptions {
+        request: None,
+        issuer_layer: None,
+        layer: None,
+        import: Some("react".to_string()),
+        import_resolved: Some("/workspace/a/node_modules/react/index.js".to_string()),
+        share_key: "react".to_string(),
+        share_scope: ShareScope::Single("default".into()),
+        required_version: Some(ConsumeVersion::Version("^18.0.0".into())),
+        package_name: None,
+        strict_version,
+        singleton,
+        eager: false,
+        tree_shaking_mode: None,
+      },
+      RuntimeMode::Webpack,
+    )
+  };
+  let strict = make(true, false);
+  let singleton = make(false, true);
+  assert_ne!(strict.identifier(), singleton.identifier());
+  assert!(strict.identifier().as_str().contains(" (strict)"));
+  assert!(!strict.identifier().as_str().contains(" (singleton)"));
+  assert!(singleton.identifier().as_str().contains(" (singleton)"));
+  assert!(!singleton.identifier().as_str().contains(" (strict)"));
+}

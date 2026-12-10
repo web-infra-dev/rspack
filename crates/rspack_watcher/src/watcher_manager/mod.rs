@@ -1,4 +1,5 @@
 mod lifecycle;
+mod time_info;
 
 use std::{
   borrow::Cow,
@@ -6,7 +7,6 @@ use std::{
     Arc, RwLock,
     atomic::{AtomicBool, Ordering},
   },
-  time::SystemTime,
 };
 
 use dashmap::mapref::one::{Ref, RefMut};
@@ -20,10 +20,7 @@ use rspack_util::fx_hash::FxHashMap;
 #[cfg(feature = "testing")]
 use crate::directory_watcher::WatcherSubKind;
 use crate::{
-  FsEventKind,
-  directory_watcher::DirectoryWatcher,
-  ignored::IgnoredMatcher,
-  time::{FileTime, ReportedBaseline},
+  FsEventKind, TimeInfoEntries, directory_watcher::DirectoryWatcher, ignored::IgnoredMatcher,
 };
 
 #[cfg(feature = "testing")]
@@ -200,7 +197,7 @@ impl WatcherManager {
   pub fn unwatch_file(&self, path: &InternedPath, kind: WatcherSubKind) {
     if let Some(dir) = DirectoryWatcher::owner(path) {
       self.update_watcher(&dir, |watcher| {
-        watcher.remove_subscription(path, kind, path)
+        watcher.entry_subscribers_mut().remove(path, kind, path)
       });
     }
   }
@@ -209,21 +206,24 @@ impl WatcherManager {
   pub fn watch_directory(&self, dir: &InternedPath, start_time: u64) -> InternedPath {
     let norm = normalize_dir_path(dir);
     let mut watcher = self.watcher_mut(&norm);
-    watcher.add_subscription(&norm, WatcherSubKind::Directory, dir, start_time);
+    watcher.dir_subscribers_mut().add(dir, start_time);
     watcher.set_nested_watching(true);
-    watcher.exists_on_disk = os_dir_path(&norm).is_dir();
+    watcher.mark_exists_on_disk(os_dir_path(&norm).is_dir());
     norm
   }
 
   #[cfg(feature = "testing")]
   pub fn unwatch_directory(&self, dir: &InternedPath) {
     self.update_watcher(dir, |watcher| {
-      let watcher_path = watcher.path.clone();
-      watcher.remove_subscription(&watcher_path, WatcherSubKind::Directory, dir);
+      watcher.dir_subscribers_mut().remove(dir);
       if !watcher.is_active_directory() {
         watcher.set_nested_watching(false);
       }
     });
+  }
+
+  pub(crate) fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
+    time_info::collect_time_info_entries(self)
   }
 
   pub(crate) fn is_closed(&self) -> bool {
@@ -239,7 +239,7 @@ impl WatcherManager {
       .collect();
     for key in keys {
       if let Some(mut dw) = self.directories.get_mut(&key) {
-        dw.cancel_scan();
+        dw.scan_mut().cancel();
       }
     }
   }
@@ -264,10 +264,25 @@ impl WatcherManager {
       .contains_key(norm)
   }
 
-  pub(crate) fn parent_has_missing_sub(&self, norm: &InternedPath) -> bool {
+  pub(crate) fn parent_missing_logical_paths(&self, norm: &InternedPath) -> InternedPathSet {
     DirectoryWatcher::owner(norm)
       .and_then(|parent| self.directories.get(&parent))
-      .is_some_and(|dw| dw.has_missing_sub(norm))
+      .map_or_else(InternedPathSet::default, |dw| {
+        dw.entry_subscribers().missing_logical_paths(norm)
+      })
+  }
+
+  pub(crate) fn parent_has_missing_sub_for_logical(
+    &self,
+    norm: &InternedPath,
+    logical_dir: &InternedPath,
+  ) -> bool {
+    DirectoryWatcher::owner(norm)
+      .and_then(|parent| self.directories.get(&parent))
+      .is_some_and(|dw| {
+        dw.entry_subscribers()
+          .has_missing_for_normalized_logical(norm, logical_dir)
+      })
   }
 
   // Walk `parent_context` without path-length heuristics (Windows `InternedPath`
@@ -291,16 +306,6 @@ impl WatcherManager {
     min_start
   }
 
-  pub(crate) fn set_file_time_if_absent(&self, path: &InternedPath, mtime: SystemTime) {
-    let owner = DirectoryWatcher::owner_or_self(path);
-    let mut dw = self.watcher_mut(&owner);
-    let record = dw.files.entry(path.clone()).or_default();
-    if !matches!(record.reported, ReportedBaseline::Present(_)) {
-      record.reported = ReportedBaseline::Present(mtime);
-    }
-    record.time.get_or_insert_with(|| FileTime::initial(mtime));
-  }
-
   pub(crate) fn active_nested_directories(&self) -> Vec<InternedPath> {
     self
       .directories
@@ -319,7 +324,9 @@ impl WatcherManager {
     kind: WatcherSubKind,
     start_time: u64,
   ) -> Option<InternedPath> {
-    self.attach_file(path, kind, start_time).map(|o| o.dir)
+    self
+      .attach_file(path, kind, path, start_time)
+      .map(|o| o.dir)
   }
 }
 

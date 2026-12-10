@@ -24,7 +24,7 @@ just build release-debug
 
 2. 更改 `@rspack/core` 和 `@rspack/cli`，使用 `link` 协议链接到本地​​构建的 Rspack：
 
-```diff title="package.json"
+```diff filename="package.json"
   dependencies: {
 -    "@rspack/core": "x.y.z",
 -    "@rspack/cli": "x.y.z",
@@ -46,7 +46,7 @@ pnpm install
 
 在需要分析的项目中，按照[调试文档](/contribute/development/debugging#使用-rspack-debugcore)将 `@rspack/core` override 为相同版本的 `@rspack-debug/core`，然后重新安装依赖。例如，使用 pnpm 的项目依赖 `@rspack/core@2.1.0` 时：
 
-```json title="package.json"
+```json filename="package.json"
 {
   "pnpm": {
     "overrides": {

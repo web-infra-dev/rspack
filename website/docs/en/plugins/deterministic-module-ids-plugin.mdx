@@ -12,7 +12,7 @@ import Attribution from '@components/Attribution';
 
 ## Examples
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import rspack from '@rspack/core';
 
 export default {
@@ -43,7 +43,7 @@ The context used to create relative module identifiers before ids are generated.
 
 Selects which modules should receive deterministic ids from this plugin. When omitted, all modules that need ids are included.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import rspack from '@rspack/core';
 
 export default {
@@ -90,7 +90,7 @@ When enabled, Rspack reports an error if deterministic id assignment produces co
 
 For the common long-term caching setup, prefer the built-in optimization option:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     moduleIds: 'deterministic',

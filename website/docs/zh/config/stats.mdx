@@ -509,7 +509,7 @@ type StatsLoggingDebug = boolean | FilterItemTypes | FilterItemTypes[];
 
 例如，以下配置会显示名称中包含 `MyPlugin` 或 `rspack` 的日志，包括调试信息：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   stats: {
     logging: false,
@@ -560,7 +560,7 @@ type StatsColors = boolean | StatsColorOptions;
 
 在 [Stats JSON](/api/javascript-api/stats-json#cacheinfo) 中包含缓存统计信息。使用此选项前，需要启用缓存，并开启默认关闭的实验性选项 [experiments.newCache](/config/experiments#experimentsnewcache)：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -666,7 +666,7 @@ compiler.hooks.done.tap('CacheStatistics', (stats) => {
 
 举例来说，只输出错误和模块被引入的原因：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   stats: {
     preset: 'errors-only',

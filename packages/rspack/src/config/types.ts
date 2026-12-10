@@ -891,6 +891,17 @@ export type RuleSetLoaderOptions = string | Record<string, any>;
 
 export type RuleSetLoaderCodeFilter = string | RegExp;
 
+export type RuleSetLoaderCacheOptions = {
+  /**
+   * Additional version string included in the loader cache etag.
+   * Use this to include external values that affect the loader's output
+   * (such as `mode` or environment variables) without passing them in `options`.
+   */
+  version?: string;
+};
+
+export type RuleSetLoaderCache = boolean | RuleSetLoaderCacheOptions;
+
 export type RuleSetLoaderWithOptions = {
   /**
    * Stable identifier used to reference object-form loader options.
@@ -927,7 +938,7 @@ export type RuleSetLoaderWithOptions = {
    * This is an experimental API and may change or be removed in the future.
    * @experimental
    */
-  cache?: boolean;
+  cache?: RuleSetLoaderCache;
 
   /**
    * Filters the current input before calling the normal loader handler.
@@ -2078,9 +2089,6 @@ export type InfrastructureLogging = {
 //#endregion
 
 //#region DevTool
-/**
- * Configuration used to control the behavior of the Source Map generation.
- */
 type DevToolPosition = 'inline-' | 'hidden-' | 'eval-' | '';
 
 type DevToolNoSources = 'nosources-' | '';
@@ -2090,10 +2098,20 @@ type DevToolCheap = 'cheap-' | 'cheap-module-' | '';
 type DevToolDebugIds = '-debugids' | '';
 
 // [inline-|hidden-|eval-][nosources-][cheap-[module-]]source-map[-debugids].
-export type DevTool =
+export type DevToolValue =
   | false
   | 'eval'
   | `${DevToolPosition}${DevToolNoSources}${DevToolCheap}source-map${DevToolDebugIds}`;
+
+export interface DevToolEntry {
+  /** The output asset type that uses this devtool value. */
+  type: 'all' | 'javascript' | 'css';
+  /** The devtool value for the selected asset type. */
+  use: DevToolValue;
+}
+
+/** Controls how source maps are generated. */
+export type DevTool = DevToolValue | DevToolEntry[];
 //#endregion
 
 //#region Node

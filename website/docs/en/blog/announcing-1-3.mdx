@@ -55,7 +55,7 @@ Rspack 1.3 introduces a built-in plugin [CircularDependencyRspackPlugin](/plugin
 
 This plugin is implemented in Rust and deeply integrated with Rspack's module graph, avoiding expensive data copying and serialization overhead. It detects all circular dependencies by performing a single traversal of the module graph for each entry point, rather than checking each module independently, resulting in lower performance overhead.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -75,7 +75,7 @@ import pMap from 'https://esm.sh/p-map';
 
 And the new [experiments.buildHttp](/config/experiments#experimentsbuildhttp) option provides a new way to import HTTP/HTTPS resources, not fetch the resources at runtime, but download them to the local cache at build time and then bundle them into your output.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     buildHttp: {
@@ -127,7 +127,7 @@ Notably, Rspack differs from webpack in that the parsing of AMD modules is disab
 
 Add the `amd` option to enable support:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   amd: {
     // ...

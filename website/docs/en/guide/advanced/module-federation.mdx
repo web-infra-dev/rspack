@@ -41,7 +41,7 @@ Here are the characteristics of several versions:
 
 You need to install the additional `@module-federation/enhanced` plugin to use Module Federation v2.0.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { ModuleFederationPlugin } from '@module-federation/enhanced/rspack';
 
 export default {
@@ -63,7 +63,7 @@ In Rspack 2.0, `ModuleFederationPlugin` also further improves shared dependency 
 
 You can use it through Rspack's [ModuleFederationPlugin](/plugins/module-federation-plugin) without installing any additional plugins.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {

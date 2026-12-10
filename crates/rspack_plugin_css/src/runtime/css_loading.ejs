@@ -35,8 +35,9 @@
 <% if (supports("optionalChaining")) { %>		if (event && event.type != "load") link.parentNode?.removeChild(link);
 <% } else { %>		if (event && event.type != "load" && link.parentNode) link.parentNode.removeChild(link);
 <% } %>		done(event);
-		if (prev) return prev(event);
-	};
+<% if (supports("optionalChaining")) { %>		return prev?.(event);
+<% } else { %>		if (prev) return prev(event);
+<% } %>	};
 	if (link.getAttribute(loadingAttribute)) {
 		var timeout = setTimeout(
 			onLinkComplete.bind(null, undefined, { type: "timeout", target: link }),

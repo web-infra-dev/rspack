@@ -1,13 +1,11 @@
 use std::sync::Arc;
 
-use rspack_paths::InternedPath;
+use rspack_paths::{InternedPath, InternedPathSet};
 
-use super::associations::collect_ancestor_association;
+use super::associations::{UniqueEvents, collect_ancestor_association};
 use crate::{
-  FsEvent, FsEventKind, ResolvedEvents,
+  FsEventKind, ResolvedEvents,
   analyzer::{Analyzer, RecommendedAnalyzer},
-  directory_watcher::DirectoryWatcher,
-  time::ReportedBaseline,
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
 
@@ -24,26 +22,30 @@ pub(super) fn handle_remove_event(
 ) -> Option<ResolvedEvents> {
   let mut was_file = false;
   let mut was_dir = false;
-  let mut is_file_or_missing = false;
+  let mut direct_logical_deps = Vec::new();
 
   if let Some(owner_dir) = owner {
     manager.update_watcher(owner_dir, |dw| {
       was_dir = dw.directories.contains(norm);
       was_file =
         dw.context_files.contains(path) || dw.files.get(path).is_some_and(|rec| rec.time.is_some());
-      is_file_or_missing = dw.has_file_or_missing_sub(path);
+      let is_file_or_missing = dw.entry_subscribers().has_file_or_missing(path);
+      direct_logical_deps = if initial_missing {
+        dw.entry_subscribers().initial_missing_logical_paths(path)
+      } else {
+        dw.entry_subscribers()
+          .file_or_missing_logical_paths(path, true, true)
+      };
       dw.set_missing(path, initial_missing);
       if !is_scan {
-        dw.record_live_update(path);
-        dw.record_live_update(norm);
+        dw.scan_mut().record_live_update(path);
+        dw.scan_mut().record_live_update(norm);
       }
       if is_file_or_missing {
-        let record = dw.files.entry(path.clone()).or_default();
-        record.time = None;
-        record.reported = ReportedBaseline::Absent;
+        dw.mark_reported_absent(path);
       }
       if !is_scan {
-        dw.last_watch_event = dw.last_watch_event.max(now);
+        dw.mark_watch_event(now);
       }
     });
   }
@@ -69,17 +71,36 @@ pub(super) fn handle_remove_event(
     }
   }
 
-  let mut associated = Vec::new();
+  let mut associated = UniqueEvents::default();
+  let mut raw = UniqueEvents::default();
+  let mut explicit_dir_deps = InternedPathSet::default();
+  let mut direct_file_deps = InternedPathSet::default();
+
+  let parent_missing_logicals = if initial_missing {
+    manager.parent_missing_logical_paths(norm)
+  } else {
+    InternedPathSet::default()
+  };
+
   if let Some(dw) = manager.directories.get(norm)
     && dw.has_explicit_directory_sub()
   {
     for logical in dw.logical_directories() {
-      associated.push((logical, FsEventKind::Remove));
+      if initial_missing && parent_missing_logicals.contains(&normalize_dir_path(&logical)) {
+        continue;
+      }
+      explicit_dir_deps.insert(logical.clone());
+      associated.push(logical.clone(), FsEventKind::Remove);
+      raw.push(logical, FsEventKind::Remove);
     }
   }
-  if is_file_or_missing && !associated.iter().any(|(existing, _)| existing == path) {
-    associated.push((path.clone(), FsEventKind::Remove));
+  for logical in direct_logical_deps {
+    direct_file_deps.insert(logical.clone());
+    associated.push(logical.clone(), FsEventKind::Remove);
+    raw.push(logical, FsEventKind::Remove);
   }
+
+  let mut file_or_missing_deps = direct_file_deps.clone();
 
   // Because `lstat(path)` failed, check ancestors on disk ONLY until we reach
   // the first existing ancestor (then switch to pure in-memory propagation).
@@ -95,9 +116,12 @@ pub(super) fn handle_remove_event(
         collect_ancestor_association(
           manager,
           &ancestor,
+          path,
           FsEventKind::Remove,
           None,
           &mut associated,
+          None,
+          Some(&mut file_or_missing_deps),
         );
         continue;
       }
@@ -106,52 +130,47 @@ pub(super) fn handle_remove_event(
     collect_ancestor_association(
       manager,
       &ancestor,
+      path,
       FsEventKind::Change,
       Some(now),
       &mut associated,
+      None,
+      None,
     );
   }
 
   if is_scan {
     analyzer.invalidate_path(path);
-    for (dep_path, _) in &associated {
-      analyzer.invalidate_path(dep_path);
+    for dep in associated.iter() {
+      analyzer.invalidate_path(&dep.path);
     }
   }
 
   let context_removal = (!initial_missing
     && associated
-      .iter()
-      .any(|(dep, dep_kind)| *dep_kind == FsEventKind::Change && normalize_dir_path(dep) != *norm))
+      .any(|dep| dep.kind == FsEventKind::Change && normalize_dir_path(&dep.path) != *norm))
   .then(|| path.clone());
-  let context_only_removal = context_removal.is_some() && !is_file_or_missing;
   if context_removal.is_some() {
-    associated.retain_mut(|(dep, dep_kind)| {
-      let dep_is_file = DirectoryWatcher::owner(dep)
-        .and_then(|o| manager.directories.get(&o))
-        .is_some_and(|dw| dw.has_file_or_missing_sub(dep));
-      if *dep_kind == FsEventKind::Remove && !dep_is_file {
-        *dep_kind = FsEventKind::Change;
-        return normalize_dir_path(dep) != *norm;
+    associated.retain_mut(|dep| {
+      if dep.kind == FsEventKind::Remove
+        && !file_or_missing_deps.contains(&dep.path)
+        && !(explicit_dir_deps.contains(&dep.path) && normalize_dir_path(&dep.path) != *norm)
+      {
+        dep.kind = FsEventKind::Change;
+        return normalize_dir_path(&dep.path) != *norm;
       }
       true
     });
+    raw.retain(|ev| {
+      direct_file_deps.contains(&ev.path)
+        || !explicit_dir_deps.contains(&ev.path)
+        || normalize_dir_path(&ev.path) != *norm
+    });
   }
 
-  let raw = (!associated.is_empty() && !context_only_removal).then(|| FsEvent {
-    path: path.clone(),
-    kind: FsEventKind::Remove,
-  });
-
   (!associated.is_empty()).then(|| ResolvedEvents {
-    dependencies: associated
-      .into_iter()
-      .map(|(dep_path, dep_kind)| FsEvent {
-        path: dep_path,
-        kind: dep_kind,
-      })
-      .collect(),
-    raw,
+    dependencies: associated.into_vec(),
+    raw: raw.into_vec(),
     recovered: Vec::new(),
     context_removal,
   })
