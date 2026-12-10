@@ -262,10 +262,7 @@ fn local_ident_source_resource<'a>(
     // `!=!` virtual modules (e.g. vue-loader / astroturf) do not collide.
     return match_resource.resource();
   }
-  if resource_data.get_scheme().is_none()
-    && let Some(path) = resource_data.path()
-    && !path.as_str().is_empty()
-  {
+  if let Some(path) = resource_data.file_path() {
     // Use `resourcePath` without query/fragment so delivery-only queries
     // (e.g. `?inline`) and multi-export-type imports share class names.
     return path.as_str();

@@ -11,7 +11,8 @@ mod scheme;
 
 pub use code_filter::CodeFilter;
 pub use content::{
-  AdditionalData, Content, DescriptionData, ParseMeta, ParseMetaValue, ResourceData,
+  AdditionalData, Content, DataUriResource, DescriptionData, FileResource, HttpUriResource,
+  ParseMeta, ParseMetaValue, RawResource, ResourceData, ResourceKind,
 };
 pub use context::{LoaderContext, LoaderDependencies, State};
 pub use filter::LoaderFilter;
