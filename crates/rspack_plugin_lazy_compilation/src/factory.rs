@@ -5,7 +5,9 @@ use rspack_core::{
 };
 use rspack_error::Result;
 
-use crate::dependency::{LazyCompilationDependency, ReservedExternalDependency};
+use crate::dependency::{
+  LazyCompilationClientDependency, LazyCompilationDependency, ReservedExternalDependency,
+};
 
 #[derive(Debug)]
 pub(crate) struct LazyCompilationDependencyFactory {
@@ -23,6 +25,12 @@ impl LazyCompilationDependencyFactory {
 #[async_trait::async_trait]
 impl ModuleFactory for LazyCompilationDependencyFactory {
   async fn create(&self, data: &mut ModuleFactoryCreateData) -> Result<ModuleFactoryResult> {
+    if data.dependencies[0]
+      .as_any()
+      .is::<LazyCompilationClientDependency>()
+    {
+      return self.normal_module_factory.create(data).await;
+    }
     if data.dependencies[0]
       .as_any()
       .is::<ReservedExternalDependency>()

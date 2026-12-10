@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
-  AsContextDependency, AsDependencyCodeGeneration, Dependency, DependencyCategory, DependencyId,
-  DependencyType, ImportAttributes, ImportPhase, ModuleDependency, ModuleLayer, Resolve,
+  AsContextDependency, AsDependencyCodeGeneration, Context, Dependency, DependencyCategory,
+  DependencyId, DependencyType, ImportAttributes, ImportPhase, ModuleDependency, ModuleLayer,
+  Resolve,
 };
 use rspack_error::Diagnostic;
 use rspack_paths::InternedPathSet;
@@ -114,6 +115,73 @@ impl ModuleDependency for ReservedExternalDependency {
 
 impl AsDependencyCodeGeneration for ReservedExternalDependency {}
 impl AsContextDependency for ReservedExternalDependency {}
+
+#[cacheable]
+#[derive(Debug)]
+pub(crate) struct LazyCompilationClientDependency {
+  id: DependencyId,
+  request: String,
+  context: Context,
+  layer: Option<ModuleLayer>,
+  resource_identifier: String,
+}
+
+impl LazyCompilationClientDependency {
+  pub fn new(request: String, context: Context, layer: Option<ModuleLayer>) -> Self {
+    let resource_identifier = match &layer {
+      Some(layer) => format!("lazy client|{}:{layer}{request}", layer.len()),
+      None => format!("lazy client|null|{request}"),
+    };
+    Self {
+      id: DependencyId::new(),
+      request,
+      context,
+      layer,
+      resource_identifier,
+    }
+  }
+}
+
+#[cacheable_dyn]
+impl Dependency for LazyCompilationClientDependency {
+  fn id(&self) -> &DependencyId {
+    &self.id
+  }
+
+  fn category(&self) -> &DependencyCategory {
+    &DependencyCategory::CommonJS
+  }
+
+  fn dependency_type(&self) -> &DependencyType {
+    &DependencyType::LazyImport
+  }
+
+  fn get_context(&self) -> Option<&Context> {
+    Some(&self.context)
+  }
+
+  fn get_layer(&self) -> Option<&ModuleLayer> {
+    self.layer.as_ref()
+  }
+
+  fn resource_identifier(&self) -> Option<&str> {
+    Some(&self.resource_identifier)
+  }
+
+  fn could_affect_referencing_module(&self) -> rspack_core::AffectType {
+    rspack_core::AffectType::False
+  }
+}
+
+#[cacheable_dyn]
+impl ModuleDependency for LazyCompilationClientDependency {
+  fn request(&self) -> &str {
+    &self.request
+  }
+}
+
+impl AsDependencyCodeGeneration for LazyCompilationClientDependency {}
+impl AsContextDependency for LazyCompilationClientDependency {}
 
 #[cacheable_dyn]
 impl Dependency for LazyCompilationDependency {

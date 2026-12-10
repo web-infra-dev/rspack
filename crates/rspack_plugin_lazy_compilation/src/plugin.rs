@@ -6,19 +6,21 @@ use std::{
 
 use rspack_collections::IdentifierSet;
 use rspack_core::{
-  BoxModule, Compilation, CompilationId, CompilationParams, CompilerCompilation, CompilerId,
-  CompilerMake, DependencyId, DependencyType, EntryDependency, LibIdentOptions, Module, ModuleExt,
-  ModuleFactory, ModuleFactoryCreateData, ModuleIdentifier, ModuleLayer, ModuleRuleEffect,
-  NormalModuleCreateData, NormalModuleFactoryModule, Plugin,
+  BoxModule, Compilation, CompilationId, CompilationParams, CompilerCompilation,
+  CompilerFinishMake, CompilerId, CompilerMake, Context, DependencyId, DependencyRef,
+  DependencyType, EntryDependency, EntryOptions, LibIdentOptions, Module, ModuleExt, ModuleFactory,
+  ModuleFactoryCreateData, ModuleIdentifier, ModuleLayer, ModuleRuleEffect, NormalModuleCreateData,
+  NormalModuleFactoryModule, Plugin,
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
 use rspack_regex::RspackRegex;
-use rspack_util::fx_hash::FxHashSet;
+use rspack_util::fx_hash::{FxHashMap, FxHashSet};
 use tokio::sync::{Mutex, OnceCell, RwLock};
 
 use crate::{
   backend::Backend,
+  dependency::LazyCompilationClientDependency,
   factory::LazyCompilationDependencyFactory,
   module::{LazyCompilationProxyModule, ReservedLayerExternals, has_closure_library},
   utils::calc_value_dependency_key,
@@ -72,6 +74,7 @@ pub struct LazyCompilationPlugin<T: Backend, F: LazyCompilationTestCheck> {
   client: String,
   active_modules: RwLock<IdentifierSet>,
   reserved_layer_externals: OnceCell<Arc<[ReservedLayerExternals]>>,
+  client_include_deps: Mutex<FxHashMap<(Context, Option<ModuleLayer>), DependencyRef>>,
 }
 
 impl<T: Backend, F: LazyCompilationTestCheck> LazyCompilationPlugin<T, F> {
@@ -88,6 +91,7 @@ impl<T: Backend, F: LazyCompilationTestCheck> LazyCompilationPlugin<T, F> {
       imports,
       test,
       client,
+      Default::default(),
       Default::default(),
       Default::default(),
     )
@@ -427,6 +431,67 @@ impl<T: Backend, F: LazyCompilationTestCheck> LazyCompilationPlugin<T, F> {
   }
 }
 
+#[plugin_hook(CompilerFinishMake for LazyCompilationPlugin<T: Backend, F: LazyCompilationTestCheck>)]
+async fn compiler_finish_make(&self, compilation: &mut Compilation) -> Result<()> {
+  self.include_client_in_entries(compilation).await
+}
+
+impl<T: Backend, F: LazyCompilationTestCheck> LazyCompilationPlugin<T, F> {
+  #[allow(
+    clippy::manual_async_fn,
+    reason = "inline must apply to the async block"
+  )]
+  fn include_client_in_entries(
+    &self,
+    compilation: &mut Compilation,
+  ) -> impl Future<Output = Result<()>> + Send {
+    #[inline(never)]
+    async move {
+      if !self.imports || compilation.entries.is_empty() {
+        return Ok(());
+      }
+
+      let mut layers: Vec<Option<ModuleLayer>> = {
+        let module_graph = compilation.build_module_graph_artifact.get_module_graph();
+        let mut layers = FxHashSet::default();
+        for (_, module) in module_graph.modules() {
+          if module.is::<LazyCompilationProxyModule>() {
+            layers.insert(module.get_layer().cloned());
+          }
+        }
+        layers.into_iter().collect()
+      };
+
+      if layers.is_empty() {
+        return Ok(());
+      }
+
+      layers.sort();
+      let context = compilation.options.context.clone();
+      let mut cached_deps = self.client_include_deps.lock().await;
+      let args: Vec<(DependencyRef, EntryOptions)> = layers
+        .into_iter()
+        .map(|layer| {
+          let dep = cached_deps
+            .entry((context.clone(), layer.clone()))
+            .or_insert_with(|| {
+              DependencyRef::new(LazyCompilationClientDependency::new(
+                self.client.clone(),
+                context.clone(),
+                layer,
+              ))
+            })
+            .clone();
+          (dep, EntryOptions::default())
+        })
+        .collect();
+      drop(cached_deps);
+
+      compilation.add_include(args).await
+    }
+  }
+}
+
 #[async_trait::async_trait]
 impl<T: Backend + 'static, F: LazyCompilationTestCheck + 'static> Plugin
   for LazyCompilationPlugin<T, F>
@@ -440,6 +505,10 @@ impl<T: Backend + 'static, F: LazyCompilationTestCheck + 'static> Plugin
       .tap(normal_module_factory_module::new(self));
 
     ctx.compiler_hooks.make.tap(compiler_make::new(self));
+    ctx
+      .compiler_hooks
+      .finish_make
+      .tap(compiler_finish_make::new(self));
     Ok(())
   }
 }
