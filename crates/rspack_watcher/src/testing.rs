@@ -45,7 +45,7 @@ pub fn take_executor_events(watcher: &FsWatcher) -> Vec<ExecutorEvent> {
 pub fn begin_time_info_snapshot(
   watcher: &FsWatcher,
 ) -> impl FnOnce() -> (TimeInfoEntries, TimeInfoEntries) + '_ {
-  move || watcher.state.collect_time_info_entries()
+  move || watcher.state.manager.collect_time_info_entries()
 }
 
 pub struct AnalyzedEvents {
@@ -124,7 +124,7 @@ impl DirectoryAnalyzer {
   }
 
   pub fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
-    self.state.collect_time_info_entries()
+    self.state.manager.collect_time_info_entries()
   }
 
   pub fn analyze(&self) -> Vec<(InternedPath, RecursiveMode)> {
@@ -175,8 +175,8 @@ impl DirectoryAnalyzer {
         if let Some(dir) = DirectoryWatcher::owner(&path)
           && let Some(mut dw) = manager.directories.get_mut(&dir)
         {
-          dw.add_subscription(&path, kind, &path, start_ms);
-          if dw.initial_scan && !dw.is_scanning() {
+          dw.entry_subscribers_mut().add(&path, kind, &path, start_ms);
+          if dw.scan().needs_initial_scan() {
             if seen_initial_dirs.insert(dir.clone()) {
               initial_scan_dirs.push(dir);
             }
@@ -192,8 +192,8 @@ impl DirectoryAnalyzer {
         let norm = normalize_dir_path(&dir);
         let parent_missing = manager.parent_has_missing_sub_for_logical(&norm, &dir);
         if let Some(mut dw) = manager.directories.get_mut(&norm) {
-          dw.add_subscription(&norm, WatcherSubKind::Directory, &dir, start_ms);
-          if dw.initial_scan && !dw.is_scanning() {
+          dw.dir_subscribers_mut().add(&dir, start_ms);
+          if dw.scan().needs_initial_scan() {
             if seen_initial_dirs.insert(norm.clone()) {
               initial_scan_dirs.push(norm);
             }
@@ -445,7 +445,7 @@ impl ScanHarness {
   }
 
   pub fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
-    self.state.collect_time_info_entries()
+    self.state.manager.collect_time_info_entries()
   }
 
   pub fn reset(&self) {
@@ -470,10 +470,10 @@ impl ScanHarness {
       nested_watching: dw.nested_watching,
       has_explicit_directory_sub: dw.has_explicit_directory_sub(),
       parent_context: dw.parent_context.clone(),
-      scanning: dw.is_scanning(),
-      scan_again: dw.has_scan_again(),
-      initial_scan: dw.initial_scan,
-      scan_id: dw.scan_id(),
+      scanning: dw.scan().is_scanning(),
+      scan_again: dw.scan().has_scan_again(),
+      initial_scan: dw.scan().is_initial(),
+      scan_id: dw.scan().scan_id(),
       directories: dw.directories.iter().cloned().collect(),
       files: dw
         .files

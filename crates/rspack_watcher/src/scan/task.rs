@@ -7,7 +7,10 @@ use super::{
   directory::{DirectoryScanOutcome, scan_watched_directory},
   on_scan_finished,
 };
-use crate::{directory_watcher::DirectoryWatcher, watcher_manager::WatcherManager};
+use crate::{
+  directory_watcher::{DirectoryWatcher, ScanMode},
+  watcher_manager::WatcherManager,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ScanControl {
@@ -42,11 +45,11 @@ impl<'a> ScanTask<'a> {
       return None;
     }
     let mut dw = manager.directories.get_mut(&norm)?;
-    if dw.is_scanning() {
-      dw.request_scan_again(initial);
+    if dw.scan().is_scanning() {
+      dw.scan_mut().request_again(ScanMode::from_initial(initial));
       return None;
     }
-    let scan_id = dw.begin_directory_scan();
+    let scan_id = dw.scan_mut().begin();
     Some(Self {
       manager,
       norm,
@@ -71,15 +74,10 @@ impl<'a> ScanTask<'a> {
       return None;
     }
     let dw = self.manager.directories.get(&self.norm)?;
-    if !dw.matches_scan_id(self.scan_id) {
+    if !dw.scan().matches_id(self.scan_id) {
       return None;
     }
-    let watched_paths = dw
-      .watchers
-      .keys()
-      .filter(|key| *key != &dw.path)
-      .cloned()
-      .collect();
+    let watched_paths = dw.entry_subscribers().watched_target_paths();
     Some(ScanRoundConfig {
       initial: self.initial,
       nested_watching: dw.nested_watching,
@@ -92,8 +90,8 @@ impl<'a> ScanTask<'a> {
       return ScanControl::Stop;
     }
     match self.manager.directories.get(&self.norm) {
-      Some(dw) if dw.matches_scan_id(self.scan_id) => {
-        if dw.has_scan_again() {
+      Some(dw) if dw.scan().matches_id(self.scan_id) => {
+        if dw.scan().has_scan_again() {
           ScanControl::Restart
         } else {
           ScanControl::Continue
@@ -108,7 +106,7 @@ impl<'a> ScanTask<'a> {
       return None;
     }
     let mut dw = self.manager.directories.get_mut(&self.norm)?;
-    if !dw.matches_scan_id(self.scan_id) {
+    if !dw.scan().matches_id(self.scan_id) {
       return None;
     }
     Some(f(&mut dw))
@@ -117,7 +115,7 @@ impl<'a> ScanTask<'a> {
   pub(super) fn is_child_active(&self, child_dir: &InternedPath) -> bool {
     !self.manager.is_closed()
       && self.manager.directories.get(&self.norm).is_some_and(|dw| {
-        dw.matches_scan_id(self.scan_id)
+        dw.scan().matches_id(self.scan_id)
           && dw.nested_watching
           && dw.exists_on_disk
           && dw.directories.contains(child_dir)
@@ -131,11 +129,11 @@ impl<'a> ScanTask<'a> {
     let Some(mut dw) = self.manager.directories.get_mut(&self.norm) else {
       return false;
     };
-    if !dw.matches_scan_id(self.scan_id) {
+    if !dw.scan().matches_id(self.scan_id) {
       return false;
     }
     // Preserve `self.initial` on early restart just like Watchpack's `doScan(initial)`.
-    self.scan_id = dw.begin_directory_scan();
+    self.scan_id = dw.scan_mut().begin();
     true
   }
 
@@ -144,10 +142,13 @@ impl<'a> ScanTask<'a> {
       .manager
       .directories
       .get_mut(&self.norm)
-      .and_then(|mut dw| dw.finish_directory_scan(self.scan_id, !self.manager.is_closed()));
-    if let Some((next_id, next_initial)) = rerun {
-      self.scan_id = next_id;
-      self.initial = next_initial;
+      .and_then(|mut dw| {
+        dw.scan_mut()
+          .finish(self.scan_id, !self.manager.is_closed())
+      });
+    if let Some(restart) = rerun {
+      self.scan_id = restart.scan_id;
+      self.initial = restart.mode.is_initial();
       true
     } else {
       self.active = false;
@@ -201,7 +202,7 @@ impl Drop for ScanTask<'_> {
     if self.active
       && let Some(mut dw) = self.manager.directories.get_mut(&self.norm)
     {
-      dw.finish_directory_scan(self.scan_id, false);
+      dw.scan_mut().finish(self.scan_id, false);
     }
   }
 }

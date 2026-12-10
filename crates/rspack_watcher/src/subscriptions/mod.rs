@@ -1,4 +1,4 @@
-mod time_info;
+mod tracker;
 
 use std::{
   collections::hash_map::Entry,
@@ -8,14 +8,14 @@ use std::{
 
 use rspack_error::Result;
 use rspack_paths::{
-  AssertUtf8, InternedPath, InternedPathDashMap, InternedPathDashSet, InternedPathMap,
-  InternedPathSet, Utf8PathBuf as PathBuf,
+  AssertUtf8, InternedPath, InternedPathMap, InternedPathSet, Utf8PathBuf as PathBuf,
 };
 use rspack_util::time::system_time_to_millis;
-use time_info::collect_time_info_entries;
+use tracker::SubscriptionTracker;
+pub(crate) use tracker::SubscriptionView;
 
 use crate::{
-  FsEventKind, TimeInfoEntries,
+  FsEventKind,
   directory_watcher::WatcherSubKind,
   link_resolver::LinkResolver,
   watcher_manager::{WatcherManager, normalize_dir_path},
@@ -46,126 +46,6 @@ struct LogicalSubscriptions {
   files: InternedPathMap<FileResolution>,
   directories: InternedPathMap<DirResolution>,
   missing: InternedPathMap<FileResolution>,
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct SubscriptionTracker {
-  pub(crate) all: InternedPathDashSet,
-  pub(crate) added: InternedPathDashSet,
-  pub(crate) removed: InternedPathDashSet,
-  counts: InternedPathDashMap<usize>,
-}
-
-impl SubscriptionTracker {
-  fn reset_deltas(&self) {
-    self.added.clear();
-    self.removed.clear();
-  }
-
-  fn add_target(&self, path: &InternedPath) -> bool {
-    let became_one = {
-      let mut count = self.counts.entry(path.clone()).or_insert(0);
-      *count += 1;
-      *count == 1
-    };
-    if became_one {
-      self.all.insert(path.clone());
-      if self.removed.remove(path).is_none() {
-        self.added.insert(path.clone());
-      }
-    }
-    became_one
-  }
-
-  fn remove_target(&self, path: &InternedPath) -> bool {
-    let became_zero = match self.counts.entry(path.clone()) {
-      dashmap::mapref::entry::Entry::Occupied(mut entry) => {
-        if *entry.get() <= 1 {
-          entry.remove();
-          true
-        } else {
-          *entry.get_mut() -= 1;
-          false
-        }
-      }
-      dashmap::mapref::entry::Entry::Vacant(_) => false,
-    };
-    if became_zero {
-      self.all.remove(path);
-      if self.added.remove(path).is_none() {
-        self.removed.insert(path.clone());
-      }
-    }
-    became_zero
-  }
-}
-
-/// Read-only view of watched targets consumed by `Analyzer::analyze`.
-pub(crate) struct SubscriptionView<'a> {
-  files: &'a SubscriptionTracker,
-  directories: &'a SubscriptionTracker,
-  missing: &'a SubscriptionTracker,
-  #[cfg_attr(
-    all(
-      not(test),
-      not(feature = "testing"),
-      any(target_os = "macos", target_os = "windows")
-    ),
-    allow(dead_code)
-  )]
-  follow_symlinks: bool,
-}
-
-impl<'a> SubscriptionView<'a> {
-  #[cfg_attr(
-    all(
-      not(test),
-      not(feature = "testing"),
-      any(target_os = "macos", target_os = "windows")
-    ),
-    allow(dead_code)
-  )]
-  pub fn follow_symlinks(&self) -> bool {
-    self.follow_symlinks
-  }
-
-  pub fn files(
-    &self,
-  ) -> (
-    &'a InternedPathDashSet,
-    &'a InternedPathDashSet,
-    &'a InternedPathDashSet,
-  ) {
-    (&self.files.all, &self.files.added, &self.files.removed)
-  }
-
-  pub fn directories(
-    &self,
-  ) -> (
-    &'a InternedPathDashSet,
-    &'a InternedPathDashSet,
-    &'a InternedPathDashSet,
-  ) {
-    (
-      &self.directories.all,
-      &self.directories.added,
-      &self.directories.removed,
-    )
-  }
-
-  pub fn missing(
-    &self,
-  ) -> (
-    &'a InternedPathDashSet,
-    &'a InternedPathDashSet,
-    &'a InternedPathDashSet,
-  ) {
-    (
-      &self.missing.all,
-      &self.missing.added,
-      &self.missing.removed,
-    )
-  }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -229,10 +109,6 @@ impl SubscriptionState {
     }
   }
 
-  pub(crate) fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
-    collect_time_info_entries(&self.manager)
-  }
-
   pub(crate) fn index_sizes(&self) -> (usize, usize) {
     let logical_count = {
       let logical = self.logical.lock().expect("logical lock poisoned");
@@ -270,7 +146,7 @@ impl SubscriptionState {
       match sub_kind {
         WatcherSubKind::File => logical.files.remove(logical_path),
         WatcherSubKind::Missing => logical.missing.remove(logical_path),
-        WatcherSubKind::Directory | WatcherSubKind::DirectoryHop => None,
+        WatcherSubKind::DirectoryHop => None,
       }
     };
     let Some(res) = removed else {
@@ -279,7 +155,7 @@ impl SubscriptionState {
     let tracker = match sub_kind {
       WatcherSubKind::File => &self.files,
       WatcherSubKind::Missing => &self.missing,
-      WatcherSubKind::Directory | WatcherSubKind::DirectoryHop => unreachable!(),
+      WatcherSubKind::DirectoryHop => unreachable!(),
     };
     for target in res.as_slice(logical_path) {
       tracker.remove_target(target);
@@ -386,7 +262,6 @@ impl SubscriptionState {
     let tracker = match sub_kind {
       WatcherSubKind::File | WatcherSubKind::DirectoryHop => &self.files,
       WatcherSubKind::Missing => &self.missing,
-      WatcherSubKind::Directory => unreachable!(),
     };
     tracker.add_target(target);
     let outcome = self
@@ -418,7 +293,7 @@ impl SubscriptionState {
         match sub_kind {
           WatcherSubKind::File => logical.files.contains_key(&path),
           WatcherSubKind::Missing => logical.missing.contains_key(&path),
-          WatcherSubKind::Directory | WatcherSubKind::DirectoryHop => false,
+          WatcherSubKind::DirectoryHop => false,
         }
       };
       if already_watched || self.manager.is_ignored_path(path.as_ref()).await {
@@ -431,7 +306,7 @@ impl SubscriptionState {
         let map = match sub_kind {
           WatcherSubKind::File => &mut logical.files,
           WatcherSubKind::Missing => &mut logical.missing,
-          WatcherSubKind::Directory | WatcherSubKind::DirectoryHop => unreachable!(),
+          WatcherSubKind::DirectoryHop => unreachable!(),
         };
         match map.entry(path.clone()) {
           Entry::Vacant(slot) => {
