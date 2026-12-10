@@ -22,10 +22,10 @@ it("keeps exports mangleable when a namespace escapes", () => {
 
 it("enumerates original names and preserves live bindings", () => {
 	const ns = getEnums();
-	expect(Object.keys(ns).sort()).toEqual([
+	expect(Object.keys(ns)).toEqual([
 		"ENUM_A", "ENUM_B", "NUM", "canMangle", "currentValue", "default",
-		"increment", "not-an-identifier"
-	].sort());
+		"increment", "not-an-identifier", "\u{10000}", "\uE000"
+	]);
 	expect(ns.__esModule).toBe(true);
 	expect(Object.prototype.toString.call(ns)).toBe("[object Module]");
 	expect(spread().currentValue).toBe(0);

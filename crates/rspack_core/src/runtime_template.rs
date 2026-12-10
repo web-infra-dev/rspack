@@ -32,6 +32,15 @@ use crate::{
   to_comment, to_normal_comment,
 };
 
+pub(crate) fn join_namespace_getters(mut getters: Vec<(&Atom, String)>, separator: &str) -> String {
+  // Namespace export names are ordered lexicographically by UTF-16 code units.
+  getters.sort_unstable_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16()));
+  getters
+    .into_iter()
+    .map(|(_, getter)| getter)
+    .join(separator)
+}
+
 pub struct RuntimeTemplate {
   compiler_options: Arc<CompilerOptions>,
   render_mode: RuntimeTemplateRenderMode,
@@ -1752,10 +1761,13 @@ impl ModuleCodeTemplate {
           )))
         }
       };
-      definitions.push(format!(
-        "{}: {}",
-        property_name(export_name).expect("should have property name"),
-        self.returning_function(&value, "")
+      definitions.push((
+        export_name,
+        format!(
+          "{}: {}",
+          property_name(export_name).expect("should have property name"),
+          self.returning_function(&value, "")
+        ),
       ));
     }
     if !mangled {
@@ -1765,7 +1777,7 @@ impl ModuleCodeTemplate {
       "var {name} = {{}};\n{}({name});\n{}({name}, {{\n{}\n}});\n",
       self.render_runtime_globals(&RuntimeGlobals::MAKE_NAMESPACE_OBJECT),
       self.render_runtime_globals(&RuntimeGlobals::DEFINE_PROPERTY_GETTERS),
-      definitions.join(",\n")
+      join_namespace_getters(definitions, ",\n")
     ))
   }
 

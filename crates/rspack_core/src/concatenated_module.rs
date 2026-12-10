@@ -46,6 +46,7 @@ use crate::{
   get_runtime_key, merge_runtime_condition, merge_runtime_condition_non_false, module_update_hash,
   property_access, property_name, render_make_deferred_namespace_mode_from_exports_type,
   reserved_names::RESERVED_NAMES_ATOM_SET,
+  runtime_template::join_namespace_getters,
   subtract_runtime_condition, to_normal_comment,
   utils::{SourceSizeCache, SourceSizeCacheSerde},
 };
@@ -1498,17 +1499,20 @@ impl Module for ConcatenatedModule {
             final_name.name
           }
         };
-        definitions.push(format!(
-          "{}: {}",
-          property_name(export_name).expect("should have property name"),
-          runtime_template.returning_function(&value, "")
+        definitions.push((
+          export_name,
+          format!(
+            "{}: {}",
+            property_name(export_name).expect("should have property name"),
+            runtime_template.returning_function(&value, "")
+          ),
         ));
       }
       escape_namespace_sources.insert(*module_id, format!(
         "// NAMESPACE OBJECT (decoupled)\nvar {name} = {{}};\n{}({name});\n{}({name}, {{\n{}\n}});\n",
         runtime_template.render_runtime_globals(&RuntimeGlobals::MAKE_NAMESPACE_OBJECT),
         runtime_template.render_runtime_globals(&RuntimeGlobals::DEFINE_PROPERTY_GETTERS),
-        definitions.join(",\n"),
+        join_namespace_getters(definitions, ",\n"),
       ));
     }
 
@@ -1541,7 +1545,7 @@ impl Module for ConcatenatedModule {
       let exports_info = compilation
         .exports_info_artifact
         .get_exports_info_data(&module_info_id);
-      for export_info in exports_info.exports().values() {
+      for (export_name, export_info) in exports_info.exports().iter() {
         if matches!(export_info.provided(), Some(ExportProvided::NotProvided)) {
           continue;
         }
@@ -1570,10 +1574,13 @@ impl Module for ConcatenatedModule {
             &mut needed_namespace_objects_queue,
           );
 
-          ns_obj.push(format!(
-            "\n  {}: {}",
-            property_name(&used_name).expect("should have property_name"),
-            runtime_template.returning_function(&final_name.name, "")
+          ns_obj.push((
+            export_name,
+            format!(
+              "\n  {}: {}",
+              property_name(&used_name).expect("should have property_name"),
+              runtime_template.returning_function(&final_name.name, "")
+            ),
           ));
         }
       }
@@ -1584,7 +1591,7 @@ impl Module for ConcatenatedModule {
           "{}({}, {{ {} }});\n",
           runtime_template.render_runtime_globals(&RuntimeGlobals::DEFINE_PROPERTY_GETTERS),
           name,
-          ns_obj.join(",")
+          join_namespace_getters(ns_obj, ",")
         )
       } else {
         String::new()
