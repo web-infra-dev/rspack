@@ -110,13 +110,12 @@ pub(crate) async fn resolve_loader(
 ) -> Result<Option<BoxLoader>> {
   let context = context.as_path();
   let loader_request = &l.loader;
-  let (loader_path, explicit_query) = split_at_query_mark(loader_request);
   #[cfg(feature = "test-loader")]
   if loader_request.starts_with("builtin:test") {
     return Ok(get_builtin_test_loader(loader_request));
   }
 
-  let (result, dependencies) = resolver.resolve_with_context(context, loader_path).await;
+  let (result, dependencies) = resolver.resolve_with_context(context, loader_request).await;
   data
     .file_dependencies
     .extend(dependencies.file_dependencies);
@@ -176,8 +175,10 @@ pub(crate) async fn resolve_loader(
         rspack_paths::strip_dos_device_path_prefix(&path).into_owned()
       };
 
-      // Favor an explicit loader query over an aliased query (webpack issue-3320).
-      let query = explicit_query
+      // Explicit loader options take precedence over a query supplied by resolution.
+      let query = l
+        .options_query
+        .as_deref()
         .map(Box::<str>::from)
         .or(resolved_query)
         .or_else(|| {

@@ -2,7 +2,7 @@ use std::{borrow::Cow, ops::Range, sync::LazyLock};
 
 use concat_string::concat_string;
 use cow_utils::CowUtils;
-use memchr::{memchr, memchr2, memchr2_iter, memchr3};
+use memchr::{memchr, memchr2, memchr2_iter};
 use regex::Regex;
 #[cfg(windows)]
 use rspack_paths::dos_device_path_prefix_len;
@@ -187,34 +187,23 @@ fn split_resource_path(input: &str) -> (&str, &str) {
 }
 
 fn find_resource_delimiter(input: &str, allow_query: bool) -> usize {
-  const ESCAPE_START: u8 = 0xe2; // The first UTF-8 byte of U+200B.
-
+  let bytes = input.as_bytes();
   let mut offset = 0;
   loop {
-    let tail = &input[offset..];
-    let bytes = tail.as_bytes();
+    let tail = &bytes[offset..];
     let next = if allow_query {
-      memchr3(b'?', b'#', ESCAPE_START, bytes)
+      memchr2(b'?', b'#', tail)
     } else {
-      memchr2(b'#', ESCAPE_START, bytes)
+      memchr(b'#', tail)
     };
     let Some(next) = next else {
       return input.len();
     };
     let index = offset + next;
-    if bytes[next] != ESCAPE_START {
-      if is_escaped_by_nul(input.as_bytes(), index) {
-        offset = index + 1;
-        continue;
-      }
+    if !is_escaped_by_nul(bytes, index) {
       return index;
     }
-
-    // A legacy zero-width space only escapes the immediately following hash.
-    offset = index + '\u{200b}'.len_utf8();
-    if tail[next..].starts_with("\u{200b}#") && !is_escaped_by_nul(input.as_bytes(), index) {
-      offset += 1;
-    }
+    offset = index + 1;
   }
 }
 
@@ -292,13 +281,13 @@ pub fn make_paths_relative(context: &str, identifier: &str) -> String {
 /// Decodes escapes in a path or query taken from a request string.
 pub fn unescape_request_component(component: &str) -> Cow<'_, str> {
   if memchr(b'\0', component.as_bytes()).is_none() {
-    return component.cow_replace("\u{200b}#", "#");
+    return Cow::Borrowed(component);
   }
 
   static REQUEST_ESCAPE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\x00([^\r\n\u{2028}\u{2029}])|\u{200b}(#)").expect("Invalid request escape regex")
+    Regex::new(r"\x00([^\r\n\u{2028}\u{2029}])").expect("Invalid request escape regex")
   });
-  REQUEST_ESCAPE.replace_all(component, "$1$2")
+  REQUEST_ESCAPE.replace_all(component, "$1")
 }
 
 pub fn escape_request_nuls(s: &str) -> Cow<'_, str> {

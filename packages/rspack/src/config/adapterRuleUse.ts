@@ -654,7 +654,7 @@ function createRawModuleRuleUsesImpl(
       cacheVersion !== undefined ||
       codeFilter !== undefined ||
       Boolean(use.parallel);
-    const { loader, ident } = resolveStringifyLoaders(
+    const { loader, optionsQuery, ident } = resolveStringifyLoaders(
       use,
       `${path}[${index}]`,
       options.compiler,
@@ -672,6 +672,7 @@ function createRawModuleRuleUsesImpl(
       : undefined;
     return {
       loader,
+      optionsQuery,
       options: o,
       ident,
       metadata,
@@ -738,11 +739,11 @@ function resolveStringifyLoaders(
   hasLoaderMetadata: boolean,
   isFuncUse: boolean,
   isBuiltin: boolean,
-): { loader: string; ident?: string } {
+): { loader: string; optionsQuery?: string; ident?: string } {
   const { path: loaderPath, query: requestQuery } = splitLoaderRequest(
     use.loader,
   );
-  let query = requestQuery;
+  let query = '';
   let ident = use.ident;
   let declaredOptionlessIdent: string | undefined;
   let definedIdent: string | undefined;
@@ -752,7 +753,7 @@ function resolveStringifyLoaders(
     // before compilation starts; functional Rule.use runs dynamically per module
     // where a fallback path ident would not reach Rust's static map and could
     // collide with object options sharing the same rule path.
-    if (!isFuncUse && !query && hasLoaderMetadata) {
+    if (!isFuncUse && !requestQuery && hasLoaderMetadata) {
       ident = use.ident ?? path;
       declaredOptionlessIdent = ident;
       if (isBuiltin) {
@@ -790,12 +791,16 @@ function resolveStringifyLoaders(
     definedIdent = declaredOptionlessIdent;
   }
 
-  if (!isBuiltin && !isNil(use.options)) {
-    // The native loader descriptor carries decoded config values in a request string.
-    query = query.replaceAll('\0', '\0\0');
+  if (isBuiltin) {
+    return {
+      loader: loaderPath + (query || requestQuery),
+      ident: definedIdent,
+    };
   }
   return {
-    loader: loaderPath + query,
+    loader: use.loader,
+    // Encode literal NULs for the loader descriptor consumed by the JS runner.
+    optionsQuery: query ? query.replaceAll('\0', '\0\0') : undefined,
     ident: definedIdent,
   };
 }

@@ -2,6 +2,7 @@ import value from "./value.js?query#fragment";
 import literalHash from "./value.js?query\0#hash#fragment#tail";
 import withLoader from "./value.js?with-loader#fragment";
 import rewrittenResource from "./value\u200b.js?rewrite#fragment";
+import zeroWidthSpace from "./value.js?zero-width-space";
 import reassignedResource from "./value.js?round-trip=a\0\0b#fragment";
 import nulBeforeFragment from "./value.js?trailing-nul=a\0\0#fragment";
 import matchedResource from "matched.js?trailing-nul=a\0\0#fragment!=!./value.js?query#fragment";
@@ -33,6 +34,10 @@ it("round-trips a resource rewritten by a loader", () => {
 		fragment: "#fragment",
 		marker: "literal filename"
 	});
+});
+
+it("preserves a zero-width space before a fragment when reassigning this.resource", () => {
+	expect(zeroWidthSpace).toEqual({ query: "?v=a\u200b", fragment: "#part" });
 });
 
 it("parses a NUL escape when a loader reassigns this.resource", () => {

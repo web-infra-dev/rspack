@@ -13,6 +13,11 @@ export default defineConfig({
           options: { greeting: 'hello' },
         },
       },
+      {
+        test: /value\.js$/,
+        resourceQuery: /^\?loader-query$/,
+        use: `${path.join(import.meta.dirname, 'loader.mjs').replaceAll('#', '\0#')}?greeting=from-request`,
+      },
     ],
   },
 });

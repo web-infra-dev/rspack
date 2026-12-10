@@ -1,7 +1,7 @@
 import source from './example.source.js';
 import sourceWithQuery from './example.source.js?inline#fragment';
 import sourceWithMatchResource from './virtual.source.js?inline#fragment!=!./example.source.js?original#real';
-import literal from './literal.source.js?literal\u200b#value#fragment!=!./literal.source.js?original#real';
+import literal from './literal.source.js?literal\0#value#fragment!=!./literal.source.js?original#real';
 import ordinary from './ordinary.js';
 
 it('applies templates sequentially to later and nested rules without restarting', () => {

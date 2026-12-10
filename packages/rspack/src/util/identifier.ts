@@ -325,10 +325,9 @@ const _absolutify = (context: string, request: string): string => {
 export const absolutify = makeCacheableWithContext(_absolutify);
 
 const PATH_QUERY_FRAGMENT_REGEXP =
-  /^((?:\0.|\u200b#|[^?#\0])*)(\?(?:\0.|\u200b#|[^#\0])*)?(#.*)?$/;
+  /^((?:\0.|[^?#\0])*)(\?(?:\0.|[^#\0])*)?(#.*)?$/;
 const PATH_QUERY_REGEXP = /^((?:\0.|[^?\0])*)(\?[\s\S]*)?$/;
-// Rspack's legacy resource format uses a zero-width space only to escape a hash.
-const REQUEST_ESCAPE_REGEXP = /\0(.)|\u200b(#)/g;
+const REQUEST_ESCAPE_REGEXP = /\0(.)/g;
 
 export function escapeRequestHash(component: string): string {
   return component.includes('#') ? component.replace(/#/g, '\0#') : component;
@@ -355,19 +354,15 @@ function _parseResource(str: string): ParsedResource {
   return {
     path:
       str.slice(0, prefixLength) +
-      match[1].replace(REQUEST_ESCAPE_REGEXP, '$1$2'),
-    query: match[2] ? match[2].replace(REQUEST_ESCAPE_REGEXP, '$1$2') : '',
+      match[1].replace(REQUEST_ESCAPE_REGEXP, '$1'),
+    query: match[2] ? match[2].replace(REQUEST_ESCAPE_REGEXP, '$1') : '',
     fragment: match[3] || '',
   };
 }
 
 export const parseResource = makeCacheable(_parseResource);
 
-/**
- * Parse resource, skips fragment part
- * @param {string} str the path with query and fragment
- * @returns {ParsedResourceWithoutFragment} parsed parts
- */
+/** Split a loader request into path and query without decoding escapes. */
 export function splitLoaderRequest(
   request: string,
 ): ParsedResourceWithoutFragment {
@@ -385,8 +380,8 @@ const _parseResourceWithoutFragment = (
 ): ParsedResourceWithoutFragment => {
   const { path, query } = splitLoaderRequest(str);
   return {
-    path: path.replace(REQUEST_ESCAPE_REGEXP, '$1$2'),
-    query: query.replace(REQUEST_ESCAPE_REGEXP, '$1$2'),
+    path: path.replace(REQUEST_ESCAPE_REGEXP, '$1'),
+    query: query.replace(REQUEST_ESCAPE_REGEXP, '$1'),
   };
 };
 export const parseResourceWithoutFragment = makeCacheable(

@@ -29,6 +29,9 @@ export async function pitch(remainingRequest) {
 	if (this.resourceQuery === "?rewrite") {
 		this.resource = this.resource.replace("?rewrite", "?rewritten");
 	}
+	if (this.resourceQuery === "?zero-width-space") {
+		this.resource = this.resource.replace("?zero-width-space", "?v=a\u200b#part");
+	}
 	if (this.resourceQuery.startsWith("?round-trip=")) {
 		this.resourceQuery = "?round-trip=a\0b";
 		this.resource = this.resource;

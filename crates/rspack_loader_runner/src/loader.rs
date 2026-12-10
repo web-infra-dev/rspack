@@ -413,7 +413,7 @@ pub(crate) mod test {
   #[async_trait::async_trait]
   impl Loader<()> for PosixNonLenBlankUnicode {
     fn request(&self) -> Cow<'_, str> {
-      "/a/b/c.js?{\"c\": \"\u{200b}#foo\"}".into()
+      "/a/b/c.js?{\"c\": \"\u{200b}\0#foo\"}".into()
     }
   }
 
@@ -423,7 +423,7 @@ pub(crate) mod test {
   #[async_trait::async_trait]
   impl Loader<()> for WinNonLenBlankUnicode {
     fn request(&self) -> Cow<'_, str> {
-      "\\a\\b\\c.js?{\"c\": \"\u{200b}#foo\"}".into()
+      "\\a\\b\\c.js?{\"c\": \"\u{200b}\0#foo\"}".into()
     }
   }
 
@@ -432,7 +432,7 @@ pub(crate) mod test {
     let c1 = Arc::new(PosixNonLenBlankUnicode) as Arc<dyn Loader<()>>;
     let l: LoaderItem<()> = c1.into();
     assert_eq!(l.path, Utf8PathBuf::from("/a/b/c.js"));
-    assert_eq!(l.query, Some("?{\"c\": \"#foo\"}".into()));
+    assert_eq!(l.query, Some("?{\"c\": \"\u{200b}#foo\"}".into()));
     assert_eq!(l.fragment, None);
   }
 
@@ -441,7 +441,7 @@ pub(crate) mod test {
     let c1 = Arc::new(WinNonLenBlankUnicode) as Arc<dyn Loader<()>>;
     let l: LoaderItem<()> = c1.into();
     assert_eq!(l.path, Utf8PathBuf::from(r#"\a\b\c.js"#));
-    assert_eq!(l.query, Some("?{\"c\": \"#foo\"}".into()));
+    assert_eq!(l.query, Some("?{\"c\": \"\u{200b}#foo\"}".into()));
     assert_eq!(l.fragment, None);
   }
 }
