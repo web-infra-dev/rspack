@@ -352,6 +352,10 @@ export declare class JsExportsInfo {
   getUsed(name: string | string[], runtime: string | string[] | undefined):  0 | 1 | 2 | 3 | 4
 }
 
+export declare class JsLoaderContext {
+  importModule(request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error | null, res?: JsExecuteModuleResult) => void): void
+}
+
 export declare class JsModuleGraph {
   getModule(dependency: Dependency | EntryDependency): Module | null
   getResolvedModule(dependency: Dependency | EntryDependency): Module | null
@@ -618,8 +622,6 @@ export declare const EXPECTED_RSPACK_CORE_VERSION: string
 export declare function externalModuleGetUserRequest(module: Module): string
 
 export declare function formatDiagnostic(diagnostic: JsDiagnostic): ExternalObject<'Diagnostic'>
-
-export declare function importModule(handle: ExternalObject<'ModuleExecutorHandle'>, request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error | null, res?: JsExecuteModuleResult) => void): void
 
 export interface JsAddingRuntimeModule {
   name: string
@@ -982,12 +984,12 @@ export interface JsLoaderRunInputs {
   loaderState: Readonly<JsLoaderState>
   loaderChainStart: number
   loaderChainEnd: number
-  moduleExecutor?: ExternalObject<'ModuleExecutorHandle'>
 }
 
 export interface JsLoaderRunRequest {
   inputs: JsLoaderRunInputs
   state: JsLoaderRunState
+  context: JsLoaderContext
 }
 
 export interface JsLoaderRunResult {

@@ -9,7 +9,6 @@
  */
 import {
   formatDiagnostic,
-  importModule,
   type JsLoaderRunEffects,
   type JsLoaderRunRequest,
   type JsLoaderRunResult,
@@ -55,7 +54,7 @@ const IS_WASM = Boolean(process.env.WASM);
 
 export async function runLoaders(
   compiler: Compiler,
-  { inputs, state }: JsLoaderRunRequest,
+  { inputs, state, context }: JsLoaderRunRequest,
 ): Promise<JsLoaderRunResult> {
   const effects: JsLoaderRunEffects = {};
   const { hot, resource, loaderState, loaderChainStart, loaderChainEnd } =
@@ -128,14 +127,7 @@ export async function runLoaders(
         originalModuleContext,
         callback,
       ) {
-        if (!inputs.moduleExecutor) {
-          callback(
-            new Error('Module executor is not available for this loader run'),
-          );
-          return;
-        }
-        importModule(
-          inputs.moduleExecutor,
+        context.importModule(
           request,
           layer,
           publicPath,
