@@ -80,38 +80,16 @@ export interface WorkerResponseErrorMessage {
   error: WorkerError;
 }
 
-interface WorkerDoneMessage {
-  type: 'done';
-  data: WorkerArgs;
-}
-
-interface WorkerDoneErrorMessage {
-  type: 'done-error';
-  error: WorkerError;
-}
-
 export interface WorkerRequestMessage {
   type: 'request';
   id: number;
 
-  requestType: RequestType;
-  data: WorkerArgs;
+  payload: WorkerRpcRequest;
 }
 
 export interface WorkerNotificationMessage {
   type: 'notification';
-  requestType:
-    | RequestType.AddDependency
-    | RequestType.AddContextDependency
-    | RequestType.AddMissingDependency
-    | RequestType.AddBuildDependency
-    | RequestType.ClearDependencies
-    | RequestType.GetLogger
-    | RequestType.EmitWarning
-    | RequestType.EmitError
-    | RequestType.UpdateLoaderObjects
-    | RequestType.UpdateBuildInfo;
-  data: WorkerArgs;
+  payload: WorkerRpcNotification;
 }
 
 interface WorkerNotificationErrorMessage {
@@ -123,37 +101,23 @@ export interface WorkerRequestSyncMessage {
   type: 'request-sync';
   id: number;
 
-  requestType: RequestSyncType;
-  data: WorkerArgs;
+  payload: WorkerRpcRequest;
   sharedBuffer: SharedArrayBuffer;
   responsePort?: MessagePort;
 }
+
 export type WorkerMessage =
   | WorkerResponseMessage
-  | WorkerDoneMessage
   | WorkerRequestMessage
   | WorkerNotificationMessage
   | WorkerNotificationErrorMessage
   | WorkerResponseErrorMessage
-  | WorkerDoneErrorMessage
   | WorkerRequestSyncMessage;
 
 export function isWorkerResponseMessage(
   message: WorkerMessage,
 ): message is WorkerResponseMessage {
   return message.type === 'response';
-}
-
-function isWorkerDoneMessage(
-  message: WorkerMessage,
-): message is WorkerDoneMessage {
-  return message.type === 'done';
-}
-
-function isWorkerDoneErrorMessage(
-  message: WorkerMessage,
-): message is WorkerDoneErrorMessage {
-  return message.type === 'done-error';
 }
 
 function isWorkerRequestMessage(
@@ -200,9 +164,17 @@ export enum RequestType {
   CompilationGetAssetPathWithInfo = 'CompilationGetAssetPathWithInfo',
 }
 
-export enum RequestSyncType {
-  WaitForPendingRequest = 'WaitForPendingRequest',
-}
+export type WorkerNotificationRequestType =
+  | RequestType.AddDependency
+  | RequestType.AddContextDependency
+  | RequestType.AddMissingDependency
+  | RequestType.AddBuildDependency
+  | RequestType.ClearDependencies
+  | RequestType.GetLogger
+  | RequestType.EmitWarning
+  | RequestType.EmitError
+  | RequestType.UpdateLoaderObjects
+  | RequestType.UpdateBuildInfo;
 
 export type HandleIncomingRequest = (
   requestType: RequestType,
@@ -210,7 +182,30 @@ export type HandleIncomingRequest = (
 ) => any;
 
 // content, sourceMap, additionalData
-type WorkerArgs = any[];
+export type WorkerArgs = any[];
+
+export interface WorkerRpcRequest {
+  requestType: RequestType;
+  data: WorkerArgs;
+}
+
+export interface WorkerDoneNotification {
+  requestType: 'done';
+  data: WorkerArgs;
+}
+
+export interface WorkerDoneErrorNotification {
+  requestType: 'done-error';
+  error: WorkerError;
+}
+
+export type WorkerRpcNotification =
+  | {
+      requestType: WorkerNotificationRequestType;
+      data: WorkerArgs;
+    }
+  | WorkerDoneNotification
+  | WorkerDoneErrorNotification;
 
 type SerializedAggregateErrorMember =
   | {
@@ -387,19 +382,24 @@ export const run = async (
     const { port1: mainPort, port2: workerPort } = new MessageChannel();
     let mainSyncPort: MessagePort | undefined;
     return new Promise<WorkerArgs>((resolve, reject) => {
+      let activeRequests = 0;
+      let pendingFinish:
+        WorkerDoneNotification | WorkerDoneErrorNotification | undefined;
+
       const handleError = (error: any) => {
+        pendingFinish = undefined;
         mainPort.close();
         mainSyncPort?.close();
         reject(error);
       };
-      let pendingRequests: Map<number, Promise<any>> | undefined;
-      // Keep settled results available for a later synchronous read by ID.
-      let activeRequests = 0;
 
-      function finishTask(message: WorkerDoneMessage | WorkerDoneErrorMessage) {
+      function finishTask(
+        message: WorkerDoneNotification | WorkerDoneErrorNotification,
+      ) {
+        pendingFinish = undefined;
         mainPort.close();
         mainSyncPort?.close();
-        if (message.type === 'done') {
+        if (message.requestType === 'done') {
           resolve(message.data);
         } else {
           reject(deserializeError(message.error));
@@ -407,18 +407,22 @@ export const run = async (
       }
 
       mainPort.on('message', (message: WorkerMessage) => {
-        if (isWorkerDoneMessage(message) || isWorkerDoneErrorMessage(message)) {
-          if (pendingRequests && activeRequests > 0) {
-            Promise.allSettled(pendingRequests.values()).then(() =>
-              finishTask(message),
-            );
-          } else {
-            finishTask(message);
+        if (message.type === 'notification') {
+          const { payload } = message;
+          if (
+            payload.requestType === 'done' ||
+            payload.requestType === 'done-error'
+          ) {
+            if (activeRequests > 0) {
+              pendingFinish = payload;
+            } else {
+              finishTask(payload);
+            }
+            return;
           }
-        } else if (message.type === 'notification') {
           // Process notifications before the next request or task completion.
           try {
-            options.handleIncomingRequest(message.requestType, ...message.data);
+            options.handleIncomingRequest(payload.requestType, ...payload.data);
           } catch (error) {
             mainPort.postMessage({
               type: 'notification-error',
@@ -427,33 +431,33 @@ export const run = async (
           }
         } else if (isWorkerRequestMessage(message)) {
           activeRequests++;
-          (pendingRequests ??= new Map()).set(
-            message.id,
-            Promise.resolve()
-              .then(() =>
-                options.handleIncomingRequest(
-                  message.requestType,
-                  ...message.data,
-                ),
-              )
-              .then((result) => {
-                mainPort.postMessage({
-                  type: 'response',
-                  id: message.id,
-                  data: result,
-                } satisfies WorkerResponseMessage);
-                activeRequests--;
-                return result;
-              })
-              .catch((error) => {
-                activeRequests--;
-                mainPort.postMessage({
-                  type: 'response-error',
-                  id: message.id,
-                  error: serializeError(error),
-                } satisfies WorkerResponseErrorMessage);
-              }),
-          );
+          Promise.resolve()
+            .then(() =>
+              options.handleIncomingRequest(
+                message.payload.requestType,
+                ...message.payload.data,
+              ),
+            )
+            .then((result) => {
+              mainPort.postMessage({
+                type: 'response',
+                id: message.id,
+                data: result,
+              } satisfies WorkerResponseMessage);
+            })
+            .catch((error) => {
+              mainPort.postMessage({
+                type: 'response-error',
+                id: message.id,
+                error: serializeError(error),
+              } satisfies WorkerResponseErrorMessage);
+            })
+            .finally(() => {
+              activeRequests--;
+              if (activeRequests === 0 && pendingFinish) {
+                finishTask(pendingFinish);
+              }
+            });
         } else if (isWorkerRequestSyncMessage(message)) {
           void handleSyncRequest(message);
         }
@@ -467,21 +471,11 @@ export const run = async (
         const { sharedBuffer } = message;
         const sharedBufferView = new Int32Array(sharedBuffer);
 
-        let result: any;
         try {
-          switch (message.requestType) {
-            case RequestSyncType.WaitForPendingRequest: {
-              const id = message.data[0];
-              const pendingRequest = pendingRequests?.get(id);
-              if (!pendingRequest) {
-                throw new Error(`Unknown pending request: ${id}`);
-              }
-              result = await pendingRequest;
-              break;
-            }
-            default:
-              throw new Error(`Unknown request type: ${message.requestType}`);
-          }
+          const result = await options.handleIncomingRequest(
+            message.payload.requestType,
+            ...message.payload.data,
+          );
 
           responsePort.postMessage({
             type: 'response',
