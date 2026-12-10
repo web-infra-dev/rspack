@@ -106,6 +106,7 @@ export const getRawOptions = (
     experiments.newCache.loader;
   return {
     name: options.name,
+    devtool: options.devtool || undefined,
     mode,
     context: options.context!,
     output: getRawOutput(options.output),

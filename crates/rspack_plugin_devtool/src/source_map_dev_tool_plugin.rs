@@ -182,10 +182,7 @@ pub struct SourceMapDevToolPluginOptions {
 
 impl SourceMapDevToolPluginOptions {
   pub fn module_source_map_kind(&self) -> SourceMapKind {
-    SourceMapKind::from_module(self.module)
-      .with_cheap(!self.columns)
-      .with_no_sources(self.no_sources)
-      .with_inline(self.filename.is_none())
+    SourceMapKind::from_module(self.module).with_cheap(!self.columns)
   }
 }
 
@@ -1311,7 +1308,7 @@ impl Plugin for SourceMapDevToolPlugin {
 
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
     SourceMapDevToolModuleOptionsPlugin::new(SourceMapDevToolModuleOptionsPluginOptions {
-      source_map_kind: self.source_map_kind,
+      source_map_kind: ctx.merge_module_source_map_kind(self.source_map_kind),
     })
     .apply(ctx)?;
 

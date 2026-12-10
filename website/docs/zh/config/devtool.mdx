@@ -11,10 +11,36 @@ import Attribution from '@components/Attribution';
 - **类型：**
 
 ```ts
-type Devtool = string | false;
+type Devtool =
+  | string
+  | false
+  | { type: 'all' | 'javascript' | 'css'; use: string | false }[];
 ```
 
 - **默认值：** development 模式为 `cheap-module-source-map`，production 模式为 `false`
+
+## 按资源类型配置 source map \{#source-maps-by-asset-type}
+
+将 `devtool` 设为由 `{ type, use }` 条目组成的数组，即可按资源类型选择 source map 模式。下例为 JavaScript 生成独立的 `.map` 文件，并将 source map 内联到 CSS 中。
+
+```js title="rspack.config.mjs"
+export default {
+  devtool: [
+    { type: 'javascript', use: 'source-map' },
+    { type: 'css', use: 'inline-source-map' },
+  ],
+};
+```
+
+每个条目的 `use` 指定 devtool 模式，设为 `false` 可禁用 source map。`type` 指定该条目适用的输出文件。
+
+- `javascript` 匹配 `.js`、`.mjs` 和 `.cjs` 文件。
+- `css` 匹配 `.css` 文件。
+- `all` 匹配 JavaScript 和 CSS 文件。
+
+每种类型以最后一个匹配的条目为准。例如，先设置 `all`，再设置 `css`，即可单独覆盖 CSS 的模式。没有匹配条目的类型不会生成 source map。数组中的 `eval` 模式仅适用于 JavaScript。
+
+当 Rspack 将 CSS 嵌入 JavaScript 时（例如使用 `exportType: 'style'`），只有 CSS 模式带有 `inline` 修饰符，CSS 文本才会内嵌 source map。
 
 ## 推荐配置
 

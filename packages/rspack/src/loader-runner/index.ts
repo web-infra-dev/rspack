@@ -22,11 +22,7 @@ import {
 } from '../BuildInfo';
 import type { Compilation } from '../Compilation';
 import type { Compiler } from '../Compiler';
-import {
-  type Diagnostic,
-  isUseSimpleSourceMap,
-  type LoaderContext,
-} from '../config/adapterRuleUse';
+import type { Diagnostic, LoaderContext } from '../config/adapterRuleUse';
 import type { Logger } from '../logging/Logger';
 import { NormalModule } from '../NormalModule';
 import { JavaScriptTracer } from '../trace';
@@ -181,20 +177,17 @@ export async function runLoaders(
     sourceMap?,
     assetInfo?,
   ) {
-    const simpleSourceMap = Boolean(
-      compiler.options.devtool &&
-      isUseSimpleSourceMap(compiler.options.devtool),
-    );
+    const module = loaderContext._module;
     const source = createEmittedFileSource(
       name,
       content,
       sourceMap,
       contextDirectory,
       loaderContext.sourceMap,
-      simpleSourceMap,
+      module.useSimpleSourceMap,
       compiler,
     );
-    loaderContext._module.emitFile(name, source!, assetInfo);
+    module.emitFile(name, source!, assetInfo);
   };
   loaderContext.fs = compiler.inputFileSystem!;
   loaderContext.experiments = {

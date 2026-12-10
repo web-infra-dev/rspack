@@ -337,7 +337,7 @@ impl Plugin for EvalSourceMapDevToolPlugin {
 
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
     SourceMapDevToolModuleOptionsPlugin::new(SourceMapDevToolModuleOptionsPluginOptions {
-      source_map_kind: self.source_map_kind,
+      source_map_kind: ctx.merge_module_source_map_kind(self.source_map_kind),
     })
     .apply(ctx)?;
 

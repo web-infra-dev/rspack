@@ -787,6 +787,17 @@ export interface JsCreateScriptData {
   chunk: Chunk
 }
 
+export interface JsDevtoolEntry {
+  type: 'javascript' | 'css' | 'all'
+  use: string | false
+}
+
+export declare enum JsDevtoolType {
+  JavaScript = 'javascript',
+  Css = 'css',
+  All = 'all',
+}
+
 export interface JsDiagnostic {
   message: string
   help?: string
@@ -2994,6 +3005,7 @@ export interface RawOptimizeSharedConfig {
 }
 
 export interface RawOptions {
+  devtool?: string | Array<JsDevtoolEntry>
   name?: string
   mode?: undefined | 'production' | 'development' | 'none'
   context: string
