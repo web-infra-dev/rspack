@@ -46,10 +46,46 @@ it('should execute mixed main and parallel loader chains in order', async () => 
       },
     },
   ];
+  const expectedSecond = [
+    {
+      phase: 'normal',
+      name: 'main-5',
+      parallel: false,
+      pitchData: {
+        name: 'main-5',
+        parallel: false,
+        remainingLen: 1,
+        previousLen: 5,
+      },
+    },
+    {
+      phase: 'normal',
+      name: 'parallel-nopitch-2',
+      parallel: true,
+      pitchData: null,
+    },
+    {
+      phase: 'normal',
+      name: 'parallel-nopitch-1',
+      parallel: true,
+      pitchData: null,
+    },
+    {
+      phase: 'normal',
+      name: 'main-0',
+      parallel: false,
+      pitchData: {
+        name: 'main-0',
+        parallel: false,
+        remainingLen: 6,
+        previousLen: 0,
+      },
+    },
+  ];
   const first = require('./fixture?mixed-1');
   expect(first.entries).toEqual(expected);
   const second = await first.loadSecond();
-  expect(second.default).toEqual(expected);
+  expect(second.default).toEqual(expectedSecond);
 });
 
 it('should short-circuit pitching across parallel and main chains', () => {

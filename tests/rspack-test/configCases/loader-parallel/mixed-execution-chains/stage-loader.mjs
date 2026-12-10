@@ -1,5 +1,8 @@
 export function pitch(remainingRequest, previousRequest, data) {
-  const { name, pitchReturn } = this.getOptions();
+  const { name, pitchReturn, unreachable } = this.getOptions();
+  if (unreachable) {
+    throw new Error(`${name} pitch stage should not run`);
+  }
   data.pitch = {
     name,
     parallel: Boolean(this.parallel),
@@ -18,7 +21,10 @@ export function pitch(remainingRequest, previousRequest, data) {
 }
 
 export default function (source) {
-  const { name, emitResult } = this.getOptions();
+  const { name, emitResult, pitchReturn, unreachable } = this.getOptions();
+  if (unreachable || pitchReturn !== undefined) {
+    throw new Error(`${name} normal stage should not run`);
+  }
   const entries =
     source && source.trim().startsWith('[') ? JSON.parse(source) : [];
   entries.push({

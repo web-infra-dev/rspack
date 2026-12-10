@@ -8,7 +8,7 @@ export default defineConfig({
         test: /fixture\.js$/,
         oneOf: [
           {
-            resourceQuery: /^\?mixed-[12]$/,
+            resourceQuery: /^\?mixed-1$/,
             use: [
               {
                 loader: './stage-loader.mjs',
@@ -37,6 +37,33 @@ export default defineConfig({
             ],
           },
           {
+            // Isolated JS span with only cached no-pitch loaders (warmed by ?mixed-1).
+            resourceQuery: /^\?mixed-2$/,
+            use: [
+              {
+                loader: './stage-loader.mjs',
+                options: { name: 'main-0', emitResult: true },
+              },
+              'builtin:test-passthrough-loader',
+              {
+                loader: './nopitch-loader.mjs',
+                parallel: true,
+                options: { name: 'parallel-nopitch-1' },
+              },
+              {
+                loader: './nopitch-loader.mjs',
+                parallel: true,
+                options: { name: 'parallel-nopitch-2' },
+              },
+              'builtin:test-passthrough-loader',
+              {
+                loader: './stage-loader.mjs',
+                parallel: false,
+                options: { name: 'main-5' },
+              },
+            ],
+          },
+          {
             resourceQuery: /^\?pitch-shortcircuit$/,
             use: [
               {
@@ -59,11 +86,11 @@ export default defineConfig({
               {
                 loader: './stage-loader.mjs',
                 parallel: true,
-                options: { name: 'parallel-unreached-3' },
+                options: { name: 'parallel-unreached-3', unreachable: true },
               },
               {
                 loader: './stage-loader.mjs',
-                options: { name: 'main-unreached-4' },
+                options: { name: 'main-unreached-4', unreachable: true },
               },
             ],
           },
@@ -101,7 +128,7 @@ export default defineConfig({
               {
                 loader: './stage-loader.mjs',
                 parallel: true,
-                options: { name: 'parallel-unreached' },
+                options: { name: 'parallel-unreached', unreachable: true },
               },
             ],
           },
