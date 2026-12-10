@@ -174,11 +174,9 @@ pub(crate) fn upgrade_compiler(
   // Pin for the active binding call: N-API allocations may otherwise collect the owner
   // while a native-backed wrapper, which stores only its id, is still reachable.
   COMPILER_REFERENCES.with(|references| {
-    references.upgrade_or_err(
-      env,
-      &compiler_id,
-      format_args!("Unable to access compiler with id = {compiler_id:?}"),
-    )
+    references.upgrade_or_err(env, &compiler_id, || {
+      format!("Unable to access compiler with id = {compiler_id:?}")
+    })
   })
 }
 

@@ -57,7 +57,7 @@ impl JsLoaderRunnerGetter {
       .create_function_from_closure("get_loader_runner", |ctx| {
         let compiler_id = ctx.get::<&External<CompilerId>>(0)?;
         let compiler_object = COMPILER_REFERENCES.with(|references| {
-          references.get_object_or_err(ctx.env, &**compiler_id, "Failed to get loader runner")
+          references.get_object_or_err(ctx.env, &**compiler_id, || "Failed to get loader runner")
         })?;
         compiler_object.get_named_property("_runLoader")
       })?;

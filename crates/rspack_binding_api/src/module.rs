@@ -327,7 +327,7 @@ impl ModuleHandle {
     COMPILER_REFERENCES.with(|references| {
       references.with_ref_or_err(
         &compiler_id,
-        format_args!("Unable to access module with id = {identifier} now"),
+        || format!("Unable to access module with id = {identifier} now"),
         |compiler| {
           let compilation = &compiler.compiler.compilation;
           if let Some(module) = compilation.module_by_identifier(identifier) {
@@ -349,7 +349,7 @@ impl ModuleHandle {
     COMPILER_REFERENCES.with(|references| {
       references.with_ref_or_err(
         &self.compiler_id,
-        format_args!("Unable to access module with id = {} now", self.identifier),
+        || format!("Unable to access module with id = {} now", self.identifier),
         |compiler| f(&compiler.compiler.compilation),
       )
     })

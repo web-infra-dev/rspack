@@ -748,7 +748,7 @@ impl JsCompilation {
     let runtime_module = COMPILER_REFERENCES.with(|references| {
       references.with_mut_or_err(
         &compilation.compiler_id(),
-        "Unable to addRuntimeModule now",
+        || "Unable to addRuntimeModule now",
         |js_compiler| {
           js_compiler.compiler_scoped_tsfn_manager.scope(|| unsafe {
             JsAddingRuntimeModule::from_napi_value(env.raw(), runtime_module.raw())
@@ -795,7 +795,7 @@ impl JsCompilation {
         .with(|references| {
           references.with_mut_or_err(
             &compilation.compiler_id(),
-            "Unable to addEntry now",
+            || "Unable to addEntry now",
             |js_compiler| {
               let entry_dependencies_map = &mut js_compiler.entry_dependencies_map;
 
@@ -893,7 +893,7 @@ impl JsCompilation {
       .with(|references| {
         references.with_mut_or_err(
           &compilation.compiler_id(),
-          "Unable to addInclude now",
+          || "Unable to addInclude now",
           |js_compiler| {
             let compiler_context = js_compiler.compiler_context.clone();
             let args = within_compiler_context_sync(compiler_context.clone(), || {

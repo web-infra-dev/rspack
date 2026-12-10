@@ -34,7 +34,7 @@ fn with_current_compilation<R>(
   COMPILER_REFERENCES.with(|references| {
     references.with_ref_or_err(
       &compiler_id,
-      format_args!("Unable to access dependencies for compiler with id = {compiler_id:?}"),
+      || format!("Unable to access dependencies for compiler with id = {compiler_id:?}"),
       |compiler| f(&compiler.compiler.compilation),
     )
   })
@@ -47,7 +47,7 @@ fn with_current_compilation_mut<R>(
   COMPILER_REFERENCES.with(|references| {
     references.with_mut_or_err(
       &compiler_id,
-      format_args!("Unable to access dependencies for compiler with id = {compiler_id:?}"),
+      || format!("Unable to access dependencies for compiler with id = {compiler_id:?}"),
       |compiler| f(&mut compiler.compiler.compilation),
     )
   })
