@@ -30,7 +30,10 @@ use super::{
   common_js_side_effects_analysis::{
     CommonJsExports, ExportsEffect, exports_effect, is_plain_object_literal,
   },
-  side_effects_analysis::{SideEffectsContext, may_have_side_effects, pure_global_call_arguments},
+  side_effects_analysis::{
+    SideEffectsContext, binary_operator_may_have_side_effects, may_have_side_effects,
+    pure_global_call_arguments,
+  },
 };
 use crate::{
   Atom, JavascriptParserPlugin,
@@ -1013,6 +1016,9 @@ impl<'a> PureChecker<'a> {
       ExprData::BinaryExpression(_) if self.is_module_eval() => {
         let mut current = expression;
         while let Some(binary) = current.as_binary_expression(ast) {
+          if binary_operator_may_have_side_effects(ast, binary) {
+            return false;
+          }
           if !self.is_pure_expr(parser, binary.right(ast), callees.as_deref_mut()) {
             return false;
           }

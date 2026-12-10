@@ -10,9 +10,9 @@
 use rspack_util::swc::{AstSubRangeExt, PropertyKeyValue, classify_property_key};
 use swc_next_ecma_ast::{
   Argument, ArgumentData, ArrayExpression, Ast, BinaryExpression, BinaryOperator, Class,
-  ClassElementData, DeclData, Expr, ExprData,
-  Function, IdentifierReference, MethodDefinitionKind, NewExpression, ObjectPropertyKindData,
-  PropertyKey, PropertyKind, Stmt, StmtData, SubRange, UnaryOperator, VariableKind,
+  ClassElementData, DeclData, Expr, ExprData, Function, IdentifierReference, MethodDefinitionKind,
+  NewExpression, ObjectPropertyKindData, PropertyKey, PropertyKind, Stmt, StmtData, SubRange,
+  UnaryOperator, VariableKind,
 };
 use swc_next_ecma_semantic::Semantic;
 
@@ -238,7 +238,7 @@ pub(super) fn may_have_side_effects(expression: Expr, ctx: SideEffectsContext<'_
   }
 }
 
-fn binary_operator_may_have_side_effects(ast: &Ast<'_>, binary: BinaryExpression) -> bool {
+pub(super) fn binary_operator_may_have_side_effects(ast: &Ast<'_>, binary: BinaryExpression) -> bool {
   match binary.operator(ast) {
     BinaryOperator::StrictEqual | BinaryOperator::StrictNotEqual => false,
     BinaryOperator::Add
