@@ -1610,6 +1610,7 @@ export interface JsTap {
 export interface JsVirtualFile {
   path: string
   content: string
+  mtime?: number
 }
 
 export interface KnownAssetInfo {

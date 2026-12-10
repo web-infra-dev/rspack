@@ -123,9 +123,13 @@ impl VirtualFileStore for TrieVirtualFileStore {
       .duration_since(SystemTime::UNIX_EPOCH)
       .expect("failed to get now")
       .as_millis() as u64;
+    self.write_file_with_time(path, content, now);
+  }
+
+  fn write_file_with_time(&mut self, path: &Utf8Path, content: Vec<u8>, mtime_ms: u64) {
     let file = FileNode {
-      ctime: now,
-      mtime: now,
+      ctime: mtime_ms,
+      mtime: mtime_ms,
       content,
     };
     let _ = self.inner.insert(path, file);

@@ -12,16 +12,16 @@ use rspack_paths::InternedPath;
 use rspack_util::time::current_time;
 
 use crate::{
-  FsEventKind, ResolvedEvents,
+  FsEventKind, ResolvedEvents, WatchFileMetadata,
   analyzer::{Analyzer, RecommendedAnalyzer},
   directory_watcher::DirectoryWatcher,
   disk_watcher::DiskWatcher,
   scan::{DirWatchHook, scan_directory_tree},
   time::{
-    FileRecord, FileTime, ReportedBaseline, disk_mtime, metadata_mtime, mtime_accuracy,
+    FileRecord, FileTime, ReportedBaseline, fs_mtime, metadata_mtime, mtime_accuracy,
     mtime_to_millis,
   },
-  watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
+  watcher_manager::{WatcherManager, normalize_dir_path},
 };
 
 #[derive(Clone, Copy)]
@@ -63,17 +63,11 @@ pub(crate) async fn process_watch_event(
 
   let explicit_remove = kind == FsEventKind::Remove && !matches!(origin, EventOrigin::Disk { .. });
   let initial_missing = explicit_remove && matches!(origin, EventOrigin::Scan);
-  let lstat = std::fs::symlink_metadata(os_dir_path(path).as_ref()).ok();
-  let exists_in_input_fs = lstat.is_none() && manager.exists_in_input_fs(path.as_ref());
-  if initial_missing && exists_in_input_fs {
-    return None;
-  }
-  let exists = lstat.is_some() || exists_in_input_fs;
+  let lstat = manager.input_fs.symlink_metadata(path.as_ref()).ok();
+  let exists = lstat.is_some();
   let dangling_explicit_dir = initial_missing
-    && lstat
-      .as_ref()
-      .is_some_and(|meta| meta.file_type().is_symlink())
-    && !os_dir_path(&norm).is_dir()
+    && lstat.as_ref().is_some_and(|meta| meta.is_symlink)
+    && !manager.input_fs.is_dir(norm.as_ref())
     && manager
       .directories
       .get(&norm)
@@ -108,70 +102,52 @@ pub(crate) async fn process_watch_event(
   }
 
   let mut extra_associated = Vec::new();
-  let (is_dir, is_symlink, effective_dir, scan_new_subdir) = if let Some(meta) = lstat {
-    let is_symlink = meta.file_type().is_symlink();
-    let is_dir = meta.is_dir();
-    let effective_dir = is_dir || (is_symlink && os_dir_path(path).is_dir());
-    let lstat_mtime = metadata_mtime(&meta);
+  let meta = lstat?;
+  let is_symlink = meta.is_symlink;
+  let is_dir = meta.is_dir;
+  let effective_dir = is_dir || (is_symlink && manager.input_fs.is_dir(path.as_ref()));
+  let lstat_mtime = metadata_mtime(&meta);
 
-    if explicit_remove && let Some(owner_dir) = &owner {
-      let is_scan = matches!(origin, EventOrigin::Scan);
-      manager.update_watcher(owner_dir, |dw| {
-        if is_scan {
-          dw.clear_file(path, FileRecord::clear_absent);
-        } else {
-          dw.clear_file(path, |rec| {
-            rec.time = None;
-            rec.reported = ReportedBaseline::Unknown;
-          });
-        }
-      });
-    }
+  if explicit_remove && let Some(owner_dir) = &owner {
+    let is_scan = matches!(origin, EventOrigin::Scan);
+    manager.update_watcher(owner_dir, |dw| {
+      if is_scan {
+        dw.clear_file(path, FileRecord::clear_absent);
+      } else {
+        dw.clear_file(path, |rec| {
+          rec.time = None;
+          rec.reported = ReportedBaseline::Unknown;
+        });
+      }
+    });
+  }
 
-    let (should_proceed, scan_new_subdir) = update_present_entry(
+  let (should_proceed, scan_new_subdir) = update_present_entry(
+    manager,
+    path,
+    &norm,
+    owner.as_ref(),
+    is_dir,
+    is_symlink,
+    &meta,
+    lstat_mtime,
+    origin,
+    appeared,
+  );
+  if !should_proceed {
+    return None;
+  }
+
+  if scan_new_subdir {
+    let watch_hook = disk_watcher.map(|dw| dw.as_ref() as &dyn DirWatchHook);
+    let scanned = scan_directory_tree(manager, vec![norm.clone()], false, watch_hook).await;
+    collect_scanned_discoveries(
       manager,
-      path,
-      &norm,
-      owner.as_ref(),
-      is_dir,
-      is_symlink,
-      &meta,
-      lstat_mtime,
-      origin,
-      appeared,
+      scanned,
+      &mut recovered_events,
+      &mut extra_associated,
     );
-    if !should_proceed {
-      return None;
-    }
-
-    if scan_new_subdir {
-      let watch_hook = disk_watcher.map(|dw| dw.as_ref() as &dyn DirWatchHook);
-      let scanned = scan_directory_tree(manager, vec![norm.clone()], false, watch_hook).await;
-      collect_scanned_discoveries(
-        manager,
-        scanned,
-        &mut recovered_events,
-        &mut extra_associated,
-      );
-    }
-
-    (is_dir, is_symlink, effective_dir, scan_new_subdir)
-  } else {
-    // Path exists only in `input_fs` (e.g. a virtual module absent from disk).
-    if let Some(owner_dir) = &owner {
-      manager.update_watcher(owner_dir, |dw| {
-        if explicit_remove {
-          dw.clear_file(path, |rec| {
-            rec.time = None;
-            rec.reported = ReportedBaseline::Unknown;
-          });
-        }
-        dw.removed_times.remove(path);
-        dw.record_live_update(path);
-      });
-    }
-    (false, false, false, false)
-  };
+  }
 
   if effective_dir {
     // Recover any absent explicit directories at or below `norm` (e.g. parent
@@ -183,7 +159,8 @@ pub(crate) async fn process_watch_event(
         .iter()
         .filter(|entry| {
           let candidate = entry.key();
-          (*candidate == norm || candidate.starts_with(&norm)) && os_dir_path(candidate).is_dir()
+          (*candidate == norm || candidate.starts_with(&norm))
+            && manager.input_fs.is_dir(candidate.as_ref())
         })
         .map(|entry| entry.key().clone())
         .collect();
@@ -199,10 +176,8 @@ pub(crate) async fn process_watch_event(
           continue;
         }
         manager.absent_dws.remove(&dir);
-        let dir_lstat = std::fs::symlink_metadata(os_dir_path(&dir).as_ref()).ok();
-        let dir_is_symlink = dir_lstat
-          .as_ref()
-          .is_some_and(|meta| meta.file_type().is_symlink());
+        let dir_lstat = manager.input_fs.symlink_metadata(dir.as_ref()).ok();
+        let dir_is_symlink = dir_lstat.as_ref().is_some_and(|meta| meta.is_symlink);
         let mut linked_parent = None;
         if !dir_is_symlink
           && let Some(parent) = DirectoryWatcher::owner(&dir)
@@ -211,8 +186,7 @@ pub(crate) async fn process_watch_event(
         {
           let birthtime = dir_lstat
             .as_ref()
-            .and_then(|meta| meta.created().or_else(|_| meta.modified()).ok())
-            .unwrap_or(UNIX_EPOCH);
+            .map_or(UNIX_EPOCH, WatchFileMetadata::birthtime);
           let mtime = dir_lstat.as_ref().and_then(metadata_mtime);
           parent_dw.set_directory(&dir, birthtime, mtime, false);
           parent_dw.record_live_update(&dir);
@@ -389,7 +363,7 @@ fn update_present_entry(
   owner: Option<&InternedPath>,
   is_dir: bool,
   is_symlink: bool,
-  meta: &std::fs::Metadata,
+  meta: &WatchFileMetadata,
   mtime: Option<SystemTime>,
   origin: EventOrigin,
   appeared: bool,
@@ -432,7 +406,7 @@ fn update_present_entry(
 
     // 1. Watched file/missing deduplication & baseline advance.
     let watched_mtime = if !manager.follow_symlinks && is_watched_path && !is_dir && is_symlink {
-      disk_mtime(path).or(mtime)
+      fs_mtime(manager.input_fs.as_ref(), path).or(mtime)
     } else {
       mtime
     };
@@ -477,7 +451,7 @@ fn update_present_entry(
         let followed_dir_symlink = is_symlink
           && manager.follow_symlinks
           && dw.directories.contains(norm)
-          && os_dir_path(norm).is_dir();
+          && manager.input_fs.is_dir(norm.as_ref());
         if !followed_dir_symlink && dw.directories.remove(norm) {
           dw.directory_safe_times.remove(norm);
           was_dir_now_file = true;
@@ -514,10 +488,7 @@ fn update_present_entry(
         if is_nested {
           need_record_new_dir = true;
         } else {
-          let birthtime = meta
-            .created()
-            .or_else(|_| meta.modified())
-            .unwrap_or(UNIX_EPOCH);
+          let birthtime = meta.birthtime();
           dw.set_directory(norm, birthtime, mtime, false);
           dw.record_live_update(norm);
         }
@@ -534,10 +505,7 @@ fn update_present_entry(
   }
 
   if need_record_new_dir {
-    let birthtime = meta
-      .created()
-      .or_else(|_| meta.modified())
-      .unwrap_or(UNIX_EPOCH);
+    let birthtime = meta.birthtime();
     let added = manager.record_discovered_directory(norm, birthtime, mtime, false);
     return (true, added);
   }

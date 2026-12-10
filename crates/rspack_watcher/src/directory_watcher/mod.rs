@@ -17,9 +17,11 @@ use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 use rspack_util::time::current_time;
 pub(crate) use subscriptions::TargetSubscriptions;
 
+#[cfg(feature = "testing")]
+use crate::{DiskInputFileSystem, WatchInputFileSystem};
 use crate::{
   time::{FileRecord, FileTime, ReportedBaseline, fs_accuracy, mtime_accuracy, mtime_to_millis},
-  watcher_manager::{normalize_dir_path, os_dir_path},
+  watcher_manager::normalize_dir_path,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -81,10 +83,17 @@ pub struct DirectoryWatcher {
 }
 
 impl DirectoryWatcher {
+  #[cfg(feature = "testing")]
   pub fn new(path: InternedPath) -> Self {
     let path = normalize_dir_path(&path);
+    let exists_on_disk = DiskInputFileSystem.is_dir(path.as_ref());
+    Self::with_exists(path, exists_on_disk)
+  }
+
+  pub(crate) fn with_exists(path: InternedPath, exists_on_disk: bool) -> Self {
+    let path = normalize_dir_path(&path);
     Self {
-      exists_on_disk: os_dir_path(&path).is_dir(),
+      exists_on_disk,
       path,
       files: Default::default(),
       directories: Default::default(),

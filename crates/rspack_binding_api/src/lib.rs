@@ -152,6 +152,7 @@ use crate::{
   utils::{CallbackError, CallbackResult, callbackify},
   virtual_modules::{
     JsVirtualFileStore, TrieVirtualFileStore, VirtualFileStore, VirtualFileSystem,
+    write_js_virtual_file,
   },
 };
 
@@ -380,7 +381,7 @@ impl JsCompiler {
         let store = {
           let mut store = TrieVirtualFileStore::new();
           for f in list {
-            store.write_file(f.path.as_str().into(), f.content.into());
+            write_js_virtual_file(&mut store, f);
           }
           Arc::new(RwLock::new(store))
         };

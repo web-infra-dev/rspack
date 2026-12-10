@@ -6,7 +6,7 @@ use std::{
 use rspack_paths::{InternedPath, Utf8Path as Path};
 use rspack_util::time::current_time;
 
-use crate::{TimeInfoEntry, watcher_manager::os_dir_path};
+use crate::{TimeInfoEntry, WatchFileMetadata, WatchInputFileSystem};
 
 static FS_ACCURACY: AtomicU64 = AtomicU64::new(2000);
 
@@ -53,31 +53,33 @@ pub(crate) fn mtime_safe_time(mtime: SystemTime) -> u64 {
     .saturating_add(fs_accuracy())
 }
 
-pub(crate) fn metadata_mtime(metadata: &std::fs::Metadata) -> Option<SystemTime> {
-  metadata.modified().or_else(|_| metadata.created()).ok()
+pub(crate) fn metadata_mtime(metadata: &WatchFileMetadata) -> Option<SystemTime> {
+  metadata.mtime()
 }
 
-pub(crate) fn disk_mtime(path: &InternedPath) -> Option<SystemTime> {
-  os_dir_path(path)
-    .metadata()
+pub(crate) fn fs_mtime(fs: &dyn WatchInputFileSystem, path: &InternedPath) -> Option<SystemTime> {
+  fs.metadata(path.as_ref())
     .ok()
-    .and_then(|metadata| metadata_mtime(&metadata))
+    .and_then(|metadata| metadata.mtime())
 }
 
-pub(crate) fn probe_directory(path: &Path) -> (bool, bool, Option<SystemTime>) {
-  let Some(lstat) = std::fs::symlink_metadata(path).ok() else {
+pub(crate) fn probe_directory(
+  fs: &dyn WatchInputFileSystem,
+  path: &Path,
+) -> (bool, bool, Option<SystemTime>) {
+  let Some(lstat) = fs.symlink_metadata(path).ok() else {
     return (false, false, None);
   };
-  let is_symlink = lstat.file_type().is_symlink();
+  let is_symlink = lstat.is_symlink;
   let meta = if is_symlink {
-    std::fs::metadata(path).ok()
+    fs.metadata(path).ok()
   } else {
     Some(lstat)
   };
-  let Some(meta) = meta.filter(std::fs::Metadata::is_dir) else {
+  let Some(meta) = meta.filter(|meta| meta.is_dir) else {
     return (false, is_symlink, None);
   };
-  (true, is_symlink, metadata_mtime(&meta))
+  (true, is_symlink, meta.mtime())
 }
 
 /// One value of watchpack's `files` map, as written by `setFileTime`: the mtime

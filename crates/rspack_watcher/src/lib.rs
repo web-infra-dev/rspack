@@ -31,7 +31,7 @@ use disk_watcher::DiskWatcher;
 use executor::{Aggregated, Executor};
 use ignored::IgnoredMatcher;
 pub use ignored::{FsWatcherIgnored, FsWatcherIgnoredItem, IgnoredFn};
-pub use input_file_system::{DiskInputFileSystem, WatchInputFileSystem};
+pub use input_file_system::{DiskInputFileSystem, WatchFileMetadata, WatchInputFileSystem};
 use rspack_error::Result;
 use rspack_paths::{InternedPath, InternedPathMap};
 use rspack_util::fx_hash::FxHashSet as HashSet;

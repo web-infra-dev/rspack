@@ -513,7 +513,10 @@ impl SubscriptionState {
     let mut dirs_to_scan = Vec::new();
     let mut seen_scan_dirs = InternedPathSet::default();
     let mut attach_events = Vec::new();
-    let mut resolver = self.manager.follow_symlinks.then(LinkResolver::default);
+    let mut resolver = self
+      .manager
+      .follow_symlinks
+      .then(|| LinkResolver::new(Arc::clone(&self.manager.input_fs)));
 
     let added_files = self
       .add_file_or_missing_subscriptions(

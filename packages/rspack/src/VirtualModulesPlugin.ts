@@ -7,16 +7,21 @@ import type { WatchFileSystem } from './util/fs';
 
 const PLUGIN_NAME = 'VirtualModulesPlugin';
 
-const VFILES_BY_COMPILER = new WeakMap<Compiler, Record<string, string>>();
+const VFILES_BY_COMPILER = new WeakMap<
+  Compiler,
+  Record<string, { content: string; mtime: number }>
+>();
 
 export class VirtualModulesPlugin {
   #staticModules: Record<string, string> | null;
+  #createdAt: number;
   #compiler?: Compiler;
 
   #store?: VirtualFileStore;
 
   constructor(modules?: Record<string, string>) {
     this.#staticModules = modules || null;
+    this.#createdAt = Date.now();
   }
 
   apply(compiler: Compiler) {
@@ -28,7 +33,7 @@ export class VirtualModulesPlugin {
       if (this.#staticModules) {
         for (const [filePath, content] of Object.entries(this.#staticModules)) {
           const fullPath = path.resolve(compiler.context, filePath);
-          record[fullPath] = content;
+          record[fullPath] = { content, mtime: this.#createdAt };
         }
       }
 
@@ -66,9 +71,10 @@ export class VirtualModulesPlugin {
     const record = VFILES_BY_COMPILER.get(compiler);
     if (record) {
       VFILES_BY_COMPILER.delete(compiler);
-      return Object.entries(record).map(([path, content]) => ({
+      return Object.entries(record).map(([path, { content, mtime }]) => ({
         path,
         content,
+        mtime,
       }));
     }
   }

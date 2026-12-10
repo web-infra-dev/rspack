@@ -4,7 +4,7 @@ use crate::{
   EventBatch, FsEvent, FsEventKind,
   directory_watcher::DirectoryWatcher,
   scan::ScannedEvent,
-  watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
+  watcher_manager::{WatcherManager, normalize_dir_path},
 };
 
 const SMALL_UNIQUE_LIMIT: usize = 16;
@@ -100,7 +100,7 @@ pub(super) fn collect_present_associations(
 ) -> PresentAssociations {
   let mut dependencies = UniqueEvents::default();
   let mut raw = UniqueEvents::default();
-  let effective_dir = is_dir || (is_symlink && os_dir_path(path).is_dir());
+  let effective_dir = is_dir || (is_symlink && manager.input_fs.is_dir(path.as_ref()));
 
   if effective_dir && let Some(mut dw) = manager.directories.get_mut(norm) {
     if let Some(ts) = watch_event_time {

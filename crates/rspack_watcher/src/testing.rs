@@ -194,7 +194,7 @@ impl DirectoryAnalyzer {
             }
           } else {
             let dir_mtime = (start_ms > 0)
-              .then(|| crate::time::disk_mtime(&norm))
+              .then(|| crate::time::fs_mtime(manager.input_fs.as_ref(), &norm))
               .flatten();
             events.extend(dw.collect_directory_attach_events(
               start_ms.max(1),

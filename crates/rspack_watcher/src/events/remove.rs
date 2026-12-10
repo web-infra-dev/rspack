@@ -7,7 +7,7 @@ use crate::{
   FsEventKind, ResolvedEvents,
   analyzer::{Analyzer, RecommendedAnalyzer},
   time::ReportedBaseline,
-  watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
+  watcher_manager::{WatcherManager, normalize_dir_path},
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -110,7 +110,7 @@ pub(super) fn handle_remove_event(
   for ancestor_path in path.ancestors().skip(1) {
     let ancestor = normalize_dir_path(&InternedPath::from(ancestor_path));
     if checking_disk {
-      if os_dir_path(&ancestor).exists() {
+      if manager.input_fs.exists(ancestor.as_ref()) {
         checking_disk = false;
       } else {
         analyzer.invalidate_path(&ancestor);

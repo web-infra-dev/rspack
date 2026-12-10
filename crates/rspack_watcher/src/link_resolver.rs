@@ -1,22 +1,36 @@
 use std::sync::Arc;
 
 use rspack_paths::{
-  AssertUtf8, InternedPath, InternedPathMap, InternedPathSet, Utf8Component as Component,
-  Utf8Path as Path, Utf8PathBuf as PathBuf,
+  InternedPath, InternedPathMap, InternedPathSet, Utf8Component as Component, Utf8Path as Path,
+  Utf8PathBuf as PathBuf,
 };
 
-use crate::watcher_manager::{normalize_dir_path, os_dir_path};
+use crate::{DiskInputFileSystem, WatchInputFileSystem, watcher_manager::normalize_dir_path};
 
 /// Resolves logical paths through symlinks into `[real_target, ...hops]`,
 /// matching Watchpack's `LinkResolver` with cycle protection and per-`watch()` caching.
-#[derive(Default)]
 pub struct LinkResolver {
+  fs: Arc<dyn WatchInputFileSystem>,
   cache: InternedPathMap<Arc<[InternedPath]>>,
   visiting: InternedPathSet,
   loop_cuts: usize,
 }
 
+impl Default for LinkResolver {
+  fn default() -> Self {
+    Self::new(Arc::new(DiskInputFileSystem))
+  }
+}
+
 impl LinkResolver {
+  pub fn new(fs: Arc<dyn WatchInputFileSystem>) -> Self {
+    Self {
+      fs,
+      cache: InternedPathMap::default(),
+      visiting: InternedPathSet::default(),
+      loop_cuts: 0,
+    }
+  }
   pub fn resolve(&mut self, path: &InternedPath) -> Arc<[InternedPath]> {
     let norm = normalize_dir_path(path);
     if let Some(cached) = self.cache.get(&norm) {
@@ -58,9 +72,9 @@ impl LinkResolver {
       norm.clone()
     };
 
-    match std::fs::read_link(os_dir_path(&real_file).as_ref()) {
+    match self.fs.read_link(real_file.as_ref()) {
       Ok(link_content) => {
-        let link_content = strip_windows_verbatim(link_content.assert_utf8());
+        let link_content = strip_windows_verbatim(link_content);
         let (target, link_hops) = self.resolve_link_target(&parent_resolved[0], &link_content);
 
         let mut merged = Vec::with_capacity(2 + link_hops.len() + parent_resolved.len());
@@ -84,7 +98,7 @@ impl LinkResolver {
         // When parent resolution stopped at a symlink (e.g. a loop entry),
         // `parent_resolved[0]` is itself a link that contributes to this path.
         let loop_entry = &parent_resolved[0];
-        if self.loop_cuts > 0 && std::fs::read_link(os_dir_path(loop_entry).as_ref()).is_ok() {
+        if self.loop_cuts > 0 && self.fs.read_link(loop_entry.as_ref()).is_ok() {
           push_unique(&mut merged, loop_entry.clone());
         }
         for hop in parent_resolved.iter().skip(1) {

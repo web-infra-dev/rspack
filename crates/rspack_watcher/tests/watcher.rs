@@ -2264,33 +2264,160 @@ fn a_context_found_gone_through_an_event_below_it_reads_as_absent() {
   );
 }
 
+#[derive(Debug, Default)]
+struct TestVirtualOverlayFs {
+  files: std::sync::RwLock<rspack_util::fx_hash::FxHashMap<PathBuf, std::time::SystemTime>>,
+}
+
+impl TestVirtualOverlayFs {
+  fn write_file(&self, path: PathBuf, mtime: std::time::SystemTime) {
+    self
+      .files
+      .write()
+      .expect("overlay lock poisoned")
+      .insert(path, mtime);
+  }
+
+  fn remove_file(&self, path: &Path) {
+    self
+      .files
+      .write()
+      .expect("overlay lock poisoned")
+      .remove(path);
+  }
+
+  fn virtual_file_meta(&self, path: &Path) -> Option<rspack_watcher::WatchFileMetadata> {
+    let mtime = *self
+      .files
+      .read()
+      .expect("overlay lock poisoned")
+      .get(path)?;
+    Some(rspack_watcher::WatchFileMetadata {
+      is_file: true,
+      is_dir: false,
+      is_symlink: false,
+      modified: Some(mtime),
+      created: Some(mtime),
+    })
+  }
+
+  fn virtual_dir_meta(&self, path: &Path) -> Option<rspack_watcher::WatchFileMetadata> {
+    let files = self.files.read().expect("overlay lock poisoned");
+    let mtime = files
+      .iter()
+      .filter(|(file, _)| file.ancestors().skip(1).any(|ancestor| ancestor == path))
+      .map(|(_, mtime)| *mtime)
+      .max()?;
+    Some(rspack_watcher::WatchFileMetadata {
+      is_file: false,
+      is_dir: true,
+      is_symlink: false,
+      modified: Some(mtime),
+      created: Some(mtime),
+    })
+  }
+
+  fn virtual_read_dir(&self, path: &Path) -> Option<Vec<String>> {
+    let files = self.files.read().expect("overlay lock poisoned");
+    let mut entries = rspack_util::fx_hash::FxHashSet::default();
+    for file in files.keys() {
+      if let Ok(rel) = file.strip_prefix(path)
+        && let Some(first) = rel.components().next()
+      {
+        entries.insert(first.as_str().to_owned());
+      }
+    }
+    (!entries.is_empty()).then(|| entries.into_iter().collect())
+  }
+}
+
+impl rspack_watcher::WatchInputFileSystem for TestVirtualOverlayFs {
+  fn metadata(&self, path: &Path) -> std::io::Result<rspack_watcher::WatchFileMetadata> {
+    if let Some(meta) = self.virtual_file_meta(path) {
+      return Ok(meta);
+    }
+    match rspack_watcher::DiskInputFileSystem.metadata(path) {
+      Ok(meta) => Ok(meta),
+      Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+        self.virtual_dir_meta(path).ok_or(err)
+      }
+      Err(err) => Err(err),
+    }
+  }
+
+  fn symlink_metadata(&self, path: &Path) -> std::io::Result<rspack_watcher::WatchFileMetadata> {
+    if let Some(meta) = self.virtual_file_meta(path) {
+      return Ok(meta);
+    }
+    match rspack_watcher::DiskInputFileSystem.symlink_metadata(path) {
+      Ok(meta) => Ok(meta),
+      Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+        self.virtual_dir_meta(path).ok_or(err)
+      }
+      Err(err) => Err(err),
+    }
+  }
+
+  fn read_dir(&self, path: &Path) -> std::io::Result<Vec<String>> {
+    let virtual_entries = self.virtual_read_dir(path);
+    match (
+      rspack_watcher::DiskInputFileSystem.read_dir(path),
+      virtual_entries,
+    ) {
+      (Ok(mut disk_entries), Some(virtual_entries)) => {
+        let mut seen: rspack_util::fx_hash::FxHashSet<String> =
+          disk_entries.iter().cloned().collect();
+        for entry in virtual_entries {
+          if seen.insert(entry.clone()) {
+            disk_entries.push(entry);
+          }
+        }
+        Ok(disk_entries)
+      }
+      (Ok(disk_entries), None) => Ok(disk_entries),
+      (Err(err), Some(virtual_entries)) if err.kind() == std::io::ErrorKind::NotFound => {
+        Ok(virtual_entries)
+      }
+      (Err(err), _) => Err(err),
+    }
+  }
+
+  fn read_link(&self, path: &Path) -> std::io::Result<PathBuf> {
+    if self.virtual_file_meta(path).is_some() {
+      return Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "virtual file is not a symbolic link",
+      ));
+    }
+    rspack_watcher::DiskInputFileSystem.read_link(path)
+  }
+
+  fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf> {
+    if self.virtual_file_meta(path).is_some() {
+      return Ok(path.to_path_buf());
+    }
+    match rspack_watcher::DiskInputFileSystem.canonicalize(path) {
+      Ok(real) => Ok(real),
+      Err(err)
+        if err.kind() == std::io::ErrorKind::NotFound && self.virtual_dir_meta(path).is_some() =>
+      {
+        Ok(path.to_path_buf())
+      }
+      Err(err) => Err(err),
+    }
+  }
+}
+
 /// Virtual paths present in `WatchInputFileSystem` (absent from disk) must not
 /// be reported as removed by initial scan / attach, and injected `Change`
 /// events for them must stay `Change` rather than normalizing to `Remove`.
 #[test]
 fn virtual_path_in_input_fs_is_not_reported_removed_and_keeps_change_events() {
-  use std::sync::{Arc, RwLock};
+  use std::{sync::Arc, time::SystemTime};
 
-  use rspack_paths::{Utf8Path, Utf8PathBuf};
-  use rspack_util::fx_hash::FxHashSet;
-  use rspack_watcher::{FsWatcherIgnored, WatchInputFileSystem};
+  use rspack_watcher::FsWatcherIgnored;
 
-  #[derive(Debug, Default)]
-  struct StubInputFileSystem {
-    existing: RwLock<FxHashSet<Utf8PathBuf>>,
-  }
-
-  impl WatchInputFileSystem for StubInputFileSystem {
-    fn exists(&self, path: &Utf8Path) -> bool {
-      path.exists()
-        || self
-          .existing
-          .read()
-          .is_ok_and(|existing| existing.contains(path))
-    }
-  }
-
-  let input_fs = Arc::new(StubInputFileSystem::default());
+  let input_fs = Arc::new(TestVirtualOverlayFs::default());
   let watcher_input_fs = Arc::clone(&input_fs);
   let mut helper = helpers::TestHelper::new(|| {
     FsWatcher::with_input_file_system(
@@ -2308,11 +2435,9 @@ fn virtual_path_in_input_fs_is_not_reported_removed_and_keeps_change_events() {
 
   let virtual_in_existing_dir = helper.join("src/virtual.js");
   let virtual_in_missing_dir = helper.join("__virtual__/dynamic-module.js");
-  {
-    let mut existing = input_fs.existing.write().unwrap();
-    existing.insert(virtual_in_existing_dir.clone());
-    existing.insert(virtual_in_missing_dir.clone());
-  }
+  let created_at = SystemTime::now();
+  input_fs.write_file(virtual_in_existing_dir.clone(), created_at);
+  input_fs.write_file(virtual_in_missing_dir.clone(), created_at);
 
   // Let the setup's own writes age out, so FSEvents cannot deliver them late.
   std::thread::sleep(std::time::Duration::from_millis(1000));
@@ -2343,6 +2468,10 @@ fn virtual_path_in_input_fs_is_not_reported_removed_and_keeps_change_events() {
     }
   }
 
+  let updated_at = SystemTime::now();
+  input_fs.write_file(virtual_in_existing_dir.clone(), updated_at);
+  input_fs.write_file(virtual_in_missing_dir.clone(), updated_at);
+
   helper.trigger_event("src/virtual.js", rspack_watcher::FsEventKind::Change);
   helper.trigger_event(
     "__virtual__/dynamic-module.js",
@@ -2366,4 +2495,81 @@ fn virtual_path_in_input_fs_is_not_reported_removed_and_keeps_change_events() {
         .changed_files
         .contains(virtual_in_missing_dir.as_str())
   });
+}
+
+/// Virtual files discovered through `WatchInputFileSystem` receive real
+/// `TimeInfoEntry::Entry` records from initial scans, update cleanly on
+/// `Change`, and transition to `TimeInfoEntry::Null` when removed.
+#[test]
+fn virtual_overlay_reports_time_info_and_handles_removal() {
+  use std::{
+    sync::Arc,
+    time::{Duration, SystemTime},
+  };
+
+  use rspack_watcher::FsWatcherIgnored;
+
+  let input_fs = Arc::new(TestVirtualOverlayFs::default());
+  let watcher_input_fs = Arc::clone(&input_fs);
+  let mut helper = helpers::TestHelper::new(|| {
+    FsWatcher::with_input_file_system(
+      FsWatcherOptions {
+        aggregate_timeout: Some(100),
+        ..Default::default()
+      },
+      FsWatcherIgnored::None,
+      watcher_input_fs,
+    )
+  });
+
+  std::fs::create_dir_all(helper.join("src")).unwrap();
+  helper.file("src/entry.js");
+
+  // Seed virtual files with an aged creation time so initial scan records their
+  // Entry metadata without triggering a spurious initial rebuild.
+  let initial_mtime = SystemTime::now() - Duration::from_secs(5);
+  let virtual_in_real_dir = helper.join("src/virtual.js");
+  let virtual_in_virtual_dir = helper.join("__virtual__/only.js");
+  input_fs.write_file(virtual_in_real_dir, initial_mtime);
+  input_fs.write_file(virtual_in_virtual_dir.clone(), initial_mtime);
+
+  let rx = helper.watch(
+    f!("src/entry.js", "src/virtual.js", "__virtual__/only.js"),
+    e!(),
+    e!(),
+  );
+  std::thread::sleep(Duration::from_millis(300));
+
+  let (file_timestamps, _) = helper.collect_time_info_entries();
+  assert!(
+    matches!(
+      helper.time_info_entry(&file_timestamps, "src/virtual.js"),
+      TimeInfoEntry::Entry { .. }
+    ),
+    "virtual file in real directory should have Entry time info"
+  );
+  assert!(
+    matches!(
+      helper.time_info_entry(&file_timestamps, "__virtual__/only.js"),
+      TimeInfoEntry::Entry { .. }
+    ),
+    "virtual file in virtual-only directory should have Entry time info"
+  );
+
+  // Removing the virtual file and notifying the watcher emits Remove and nulls
+  // its time info entry.
+  input_fs.remove_file(&virtual_in_virtual_dir);
+  helper.trigger_event("__virtual__/only.js", rspack_watcher::FsEventKind::Remove);
+  wait_for_aggregated(&helper, rx, |batch| {
+    batch
+      .deleted_files
+      .contains(virtual_in_virtual_dir.as_str())
+  });
+
+  let (file_timestamps, _) = helper.collect_time_info_entries();
+  assert_eq!(
+    *helper.time_info_entry(&file_timestamps, "__virtual__/only.js"),
+    TimeInfoEntry::Null,
+    "removed virtual file should report Null time info"
+  );
 }

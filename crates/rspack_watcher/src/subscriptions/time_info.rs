@@ -3,8 +3,8 @@ use rspack_util::fx_hash::{FxHashMap, FxHashSet};
 
 use crate::{
   TimeInfoEntries, TimeInfoEntry,
-  time::{FileTime, ReportedBaseline, disk_mtime, metadata_mtime, mtime_safe_time},
-  watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
+  time::{FileTime, ReportedBaseline, fs_mtime, metadata_mtime, mtime_safe_time},
+  watcher_manager::{WatcherManager, normalize_dir_path},
 };
 
 /// Single-pass time-info snapshot over `DirectoryWatcher` instances.
@@ -107,7 +107,7 @@ pub(crate) fn collect_time_info_entries(
   }
 
   for (dw_path, path) in untracked_files {
-    let info = disk_mtime(&path)
+    let info = fs_mtime(manager.input_fs.as_ref(), &path)
       .map(FileTime::initial)
       .map_or(TimeInfoEntry::Null, |ft| {
         if ft.safe_time > 0 {
@@ -121,9 +121,8 @@ pub(crate) fn collect_time_info_entries(
   if has_absent_summary {
     for summary in dir_summaries.values_mut() {
       if !summary.exists_on_disk {
-        let os_path = os_dir_path(&summary.norm);
-        match std::fs::metadata(&*os_path) {
-          Ok(meta) if meta.is_dir() => {
+        match manager.input_fs.metadata(summary.norm.as_ref()) {
+          Ok(meta) if meta.is_dir => {
             if let Some(mtime) = metadata_mtime(&meta) {
               summary.exists_on_disk = true;
               summary.safe_time = summary.safe_time.max(mtime_safe_time(mtime));
@@ -136,7 +135,10 @@ pub(crate) fn collect_time_info_entries(
             summary.file_exists_on_disk = true;
           }
           Err(_) => {
-            summary.file_exists_on_disk = std::fs::symlink_metadata(&*os_path).is_ok();
+            summary.file_exists_on_disk = manager
+              .input_fs
+              .symlink_metadata(summary.norm.as_ref())
+              .is_ok();
           }
         }
       }

@@ -122,10 +122,6 @@ impl WatcherManager {
     }
   }
 
-  pub(crate) fn exists_in_input_fs(&self, path: &Path) -> bool {
-    self.input_fs.exists(path)
-  }
-
   fn record_ancestor_dw_insert(&self, norm: &InternedPath) {
     let mut counts = self
       .ancestor_dw_counts
@@ -160,7 +156,7 @@ impl WatcherManager {
     let mut inserted = false;
     let guard = self.directories.entry(norm.clone()).or_insert_with(|| {
       inserted = true;
-      DirectoryWatcher::new(norm.clone())
+      DirectoryWatcher::with_exists(norm.clone(), self.input_fs.is_dir(norm.as_ref()))
     });
     if inserted {
       self.record_ancestor_dw_insert(norm);
@@ -222,7 +218,7 @@ impl WatcherManager {
     let mut watcher = self.watcher_mut(&norm);
     watcher.add_subscription(&norm, WatcherSubKind::Directory, dir, start_time);
     watcher.set_nested_watching(true);
-    watcher.exists_on_disk = os_dir_path(&norm).is_dir();
+    watcher.exists_on_disk = self.input_fs.is_dir(norm.as_ref());
     norm
   }
 

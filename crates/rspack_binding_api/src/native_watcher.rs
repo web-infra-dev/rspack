@@ -7,19 +7,22 @@ use std::{
 use napi::{Either, bindgen_prelude::*};
 use napi_derive::*;
 use rspack_napi::threadsafe_function::ThreadsafeFunction;
-use rspack_paths::{InternedPath, Utf8Path};
+use rspack_paths::{InternedPath, Utf8Path, Utf8PathBuf};
 use rspack_regex::RspackRegex;
 use rspack_watcher::{
   DiskInputFileSystem, FsEventKind, FsWatcher, FsWatcherIgnored, FsWatcherIgnoredItem,
-  FsWatcherOptions, IgnoredFn, TimeInfoEntries, TimeInfoEntry, WatchInputFileSystem,
+  FsWatcherOptions, IgnoredFn, TimeInfoEntries, TimeInfoEntry, WatchFileMetadata,
+  WatchInputFileSystem,
 };
 use rustc_hash::FxHashSet;
 
 use crate::virtual_modules::{JsVirtualFileStore, VirtualFileStore};
 
-/// A [`WatchInputFileSystem`] that treats a path as existing when it is on the
-/// real disk OR present in the virtual file store, so virtual modules are not
-/// misreported as removed when they change.
+/// A [`WatchInputFileSystem`] compositing the physical disk and a
+/// [`VirtualFileStore`]: virtual files shadow disk files, real directories take
+/// precedence over implicit virtual ancestor directories (falling back to
+/// virtual directories when absent from disk), and `read_dir` merges and
+/// deduplicates entries from both layers.
 struct VirtualAwareInputFileSystem {
   store: Arc<RwLock<dyn VirtualFileStore>>,
 }
@@ -30,12 +33,106 @@ impl std::fmt::Debug for VirtualAwareInputFileSystem {
   }
 }
 
+fn to_watch_file_metadata(meta: rspack_fs::FileMetadata) -> WatchFileMetadata {
+  WatchFileMetadata {
+    is_file: meta.is_file,
+    is_dir: meta.is_directory,
+    is_symlink: meta.is_symlink,
+    modified: Some(timestamp_to_system_time(meta.mtime_ms)),
+    created: Some(timestamp_to_system_time(meta.ctime_ms)),
+  }
+}
+
+impl VirtualAwareInputFileSystem {
+  fn virtual_metadata(&self, path: &Utf8Path) -> Option<WatchFileMetadata> {
+    self
+      .store
+      .read()
+      .ok()
+      .and_then(|store| store.get_file_metadata(path))
+      .map(to_watch_file_metadata)
+  }
+}
+
 impl WatchInputFileSystem for VirtualAwareInputFileSystem {
-  fn exists(&self, path: &Utf8Path) -> bool {
-    if path.exists() {
-      return true;
+  fn metadata(&self, path: &Utf8Path) -> std::io::Result<WatchFileMetadata> {
+    let virtual_meta = self.virtual_metadata(path);
+    if let Some(meta) = virtual_meta
+      && meta.is_file
+    {
+      return Ok(meta);
     }
-    self.store.read().is_ok_and(|store| store.contains(path))
+    match DiskInputFileSystem.metadata(path) {
+      Ok(disk_meta) => Ok(disk_meta),
+      Err(err) => match virtual_meta {
+        Some(meta) if err.kind() == std::io::ErrorKind::NotFound => Ok(meta),
+        _ => Err(err),
+      },
+    }
+  }
+
+  fn symlink_metadata(&self, path: &Utf8Path) -> std::io::Result<WatchFileMetadata> {
+    let virtual_meta = self.virtual_metadata(path);
+    if let Some(meta) = virtual_meta
+      && meta.is_file
+    {
+      return Ok(meta);
+    }
+    match DiskInputFileSystem.symlink_metadata(path) {
+      Ok(disk_meta) => Ok(disk_meta),
+      Err(err) => match virtual_meta {
+        Some(meta) if err.kind() == std::io::ErrorKind::NotFound => Ok(meta),
+        _ => Err(err),
+      },
+    }
+  }
+
+  fn read_dir(&self, path: &Utf8Path) -> std::io::Result<Vec<String>> {
+    let virtual_entries = self
+      .store
+      .read()
+      .ok()
+      .and_then(|store| store.read_dir(path));
+    match (DiskInputFileSystem.read_dir(path), virtual_entries) {
+      (Ok(mut disk_entries), Some(virtual_entries)) => {
+        let mut seen: FxHashSet<String> = disk_entries.iter().cloned().collect();
+        for entry in virtual_entries {
+          if seen.insert(entry.clone()) {
+            disk_entries.push(entry);
+          }
+        }
+        Ok(disk_entries)
+      }
+      (Ok(disk_entries), None) => Ok(disk_entries),
+      (Err(err), Some(virtual_entries)) if err.kind() == std::io::ErrorKind::NotFound => {
+        Ok(virtual_entries)
+      }
+      (Err(err), _) => Err(err),
+    }
+  }
+
+  fn read_link(&self, path: &Utf8Path) -> std::io::Result<Utf8PathBuf> {
+    if self.virtual_metadata(path).is_some_and(|meta| meta.is_file) {
+      return Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "virtual file is not a symbolic link",
+      ));
+    }
+    DiskInputFileSystem.read_link(path)
+  }
+
+  fn canonicalize(&self, path: &Utf8Path) -> std::io::Result<Utf8PathBuf> {
+    let virtual_meta = self.virtual_metadata(path);
+    if virtual_meta.is_some_and(|meta| meta.is_file) {
+      return Ok(path.to_path_buf());
+    }
+    match DiskInputFileSystem.canonicalize(path) {
+      Ok(real) => Ok(real),
+      Err(err) if err.kind() == std::io::ErrorKind::NotFound && virtual_meta.is_some() => {
+        Ok(path.to_path_buf())
+      }
+      Err(err) => Err(err),
+    }
   }
 }
 

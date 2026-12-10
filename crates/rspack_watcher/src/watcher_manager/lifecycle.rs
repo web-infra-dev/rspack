@@ -2,11 +2,11 @@ use std::time::SystemTime;
 
 use rspack_paths::InternedPath;
 
-use super::{DirAttachOutcome, FileAttachOutcome, WatcherManager, normalize_dir_path, os_dir_path};
+use super::{DirAttachOutcome, FileAttachOutcome, WatcherManager, normalize_dir_path};
 use crate::{
   FsEventKind,
   directory_watcher::{DirectoryWatcher, WatcherSubKind},
-  time::{disk_mtime, probe_directory},
+  time::{fs_mtime, probe_directory},
 };
 
 impl WatcherManager {
@@ -59,11 +59,10 @@ impl WatcherManager {
     start_time: u64,
   ) -> DirAttachOutcome {
     let norm = normalize_dir_path(target_dir);
-    let os_path = os_dir_path(&norm);
-    let (is_dir, is_symlink, dir_mtime) = probe_directory(&os_path);
+    let (is_dir, is_symlink, dir_mtime) = probe_directory(self.input_fs.as_ref(), norm.as_ref());
     let parent_has_missing = self.parent_has_missing_sub_for_logical(&norm, logical_dir);
 
-    let (needs_initial_scan, mut events, nested_subdirs) = {
+    let (needs_initial_scan, events, nested_subdirs) = {
       let mut dw = self.watcher_mut(&norm);
       dw.add_subscription(&norm, WatcherSubKind::Directory, logical_dir, start_time);
       let turned_nested = dw.set_nested_watching(true);
@@ -79,9 +78,6 @@ impl WatcherManager {
         (rescan_self, events, nested_subdirs)
       }
     };
-    events.retain(|(path, kind)| {
-      *kind != FsEventKind::Remove || !self.exists_in_input_fs(path.as_ref())
-    });
 
     if is_dir {
       self.absent_dws.remove(&norm);
@@ -117,7 +113,7 @@ impl WatcherManager {
             .directories
             .get(&child_dir)
             .is_some_and(|dw| !dw.initial_scan && dw.exists_on_disk))
-        .then(|| disk_mtime(&child_dir))
+        .then(|| fs_mtime(self.input_fs.as_ref(), &child_dir))
         .flatten();
         let (scan_child, child_events, next_children) = {
           let mut child = self.watcher_mut(&child_dir);
@@ -201,23 +197,18 @@ impl WatcherManager {
       if !skip_ignore_check && self.is_ignored_path(current.as_ref()).await {
         return false;
       }
-      let os_path = os_dir_path(&current);
-      let Ok(meta) = std::fs::symlink_metadata(&*os_path) else {
+      let Ok(meta) = self.input_fs.symlink_metadata(current.as_ref()) else {
         return false;
       };
-      let is_dir = if meta.file_type().is_symlink() {
-        self.follow_symlinks && os_path.is_dir()
+      let is_dir = if meta.is_symlink {
+        self.follow_symlinks && self.input_fs.is_dir(current.as_ref())
       } else {
-        meta.is_dir()
+        meta.is_dir
       };
       if !is_dir {
         return false;
       }
-      let birthtime = meta
-        .created()
-        .ok()
-        .or_else(|| meta.modified().ok())
-        .unwrap_or(SystemTime::UNIX_EPOCH);
+      let birthtime = meta.birthtime();
       chain.push((parent.clone(), current, birthtime));
       if parent_active {
         break;
@@ -271,7 +262,7 @@ impl WatcherManager {
       if self.demote_to_ancestor(&norm, has_parent_context).await {
         return None;
       }
-      if std::fs::symlink_metadata(os_dir_path(&norm).as_ref()).is_err() {
+      if self.input_fs.symlink_metadata(norm.as_ref()).is_err() {
         self.handle_directory_removed(&norm);
         return None;
       }
@@ -476,7 +467,7 @@ impl WatcherManager {
     start_time: u64,
   ) -> Option<FileAttachOutcome> {
     let dir = DirectoryWatcher::owner(target)?;
-    let (needs_initial_scan, mut event) = {
+    let (needs_initial_scan, event) = {
       let mut dw = self.watcher_mut(&dir);
       dw.add_subscription(target, kind, logical_path, start_time);
       if dw.is_scanning() {
@@ -489,10 +480,6 @@ impl WatcherManager {
         .map(|event_kind| (target.clone(), event_kind));
       (needs_initial_scan, event)
     };
-    if matches!(event, Some((_, FsEventKind::Remove))) && self.exists_in_input_fs(target.as_ref())
-    {
-      event = None;
-    }
     Some(FileAttachOutcome {
       dir,
       needs_initial_scan,

@@ -68,10 +68,17 @@ async fn read_dir_paths_with_retry(
       return None;
     }
 
+    let fs = Arc::clone(&manager.input_fs);
     let dir_arg = dir_clone.clone();
     let ancestry_arg = ancestry_clone.clone();
     let blocking_res = tokio::task::spawn_blocking(move || {
-      read_single_directory_paths(&dir_arg, follow_symlinks, read_dir_mtime, &ancestry_arg)
+      read_single_directory_paths(
+        fs.as_ref(),
+        &dir_arg,
+        follow_symlinks,
+        read_dir_mtime,
+        &ancestry_arg,
+      )
     })
     .await;
 
@@ -90,7 +97,7 @@ fn handle_unreadable_directory(task: &ScanTask<'_>, initial: bool) -> DirectoryS
   let manager = task.manager();
   let dir = task.dir();
   let parent_missing_logicals = manager.parent_missing_logical_paths(dir);
-  let Some((removed_subdirs, mut events)) = task.commit(|dw| {
+  let Some((removed_subdirs, events)) = task.commit(|dw| {
     let removed_subdirs = dw.clear_for_unreadable_scan();
     if dw.has_explicit_directory_sub() {
       manager.absent_dws.insert(dir.clone());
@@ -110,8 +117,6 @@ fn handle_unreadable_directory(task: &ScanTask<'_>, initial: bool) -> DirectoryS
   }) else {
     return DirectoryScanOutcome::Stop;
   };
-  events
-    .retain(|ev| ev.kind != FsEventKind::Remove || !manager.exists_in_input_fs(ev.path.as_ref()));
   manager.clear_removed_subdirs(removed_subdirs);
 
   DirectoryScanOutcome::Done {
@@ -394,11 +399,13 @@ pub(super) async fn scan_watched_directory(
   let accepted = if accepted_paths.is_empty() {
     Vec::new()
   } else {
+    let fs = Arc::clone(&manager.input_fs);
     let real_dir_arg = real_dir.clone();
     let watched_paths = config.watched_paths;
     let follow_symlinks = manager.follow_symlinks;
     tokio::task::spawn_blocking(move || {
       stat_accepted_entries(
+        fs.as_ref(),
         real_dir_arg.as_ref(),
         accepted_paths,
         &watched_paths,
@@ -460,8 +467,6 @@ pub(super) async fn scan_watched_directory(
     min_dir_start_time,
     &mut events,
   );
-  events
-    .retain(|ev| ev.kind != FsEventKind::Remove || !manager.exists_in_input_fs(ev.path.as_ref()));
 
   DirectoryScanOutcome::Done {
     events,

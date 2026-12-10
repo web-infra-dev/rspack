@@ -243,3 +243,50 @@ mod unix_link_resolver_tests {
     assert_eq!(second.as_ref(), &expected);
   }
 }
+
+#[test]
+fn resolves_links_through_custom_watch_input_file_system() {
+  use std::{io, sync::Arc};
+
+  use rspack_paths::{Utf8Path, Utf8PathBuf};
+  use rspack_watcher::{WatchFileMetadata, WatchInputFileSystem};
+
+  #[derive(Debug)]
+  struct InMemoryLinks;
+
+  impl WatchInputFileSystem for InMemoryLinks {
+    fn metadata(&self, _path: &Utf8Path) -> io::Result<WatchFileMetadata> {
+      Err(io::Error::from(io::ErrorKind::NotFound))
+    }
+
+    fn symlink_metadata(&self, _path: &Utf8Path) -> io::Result<WatchFileMetadata> {
+      Err(io::Error::from(io::ErrorKind::NotFound))
+    }
+
+    fn read_dir(&self, _path: &Utf8Path) -> io::Result<Vec<String>> {
+      Err(io::Error::from(io::ErrorKind::NotFound))
+    }
+
+    fn read_link(&self, path: &Utf8Path) -> io::Result<Utf8PathBuf> {
+      if path.as_str() == "/virtual-root/link" {
+        Ok(Utf8PathBuf::from("real"))
+      } else {
+        Err(io::Error::from(io::ErrorKind::InvalidInput))
+      }
+    }
+
+    fn canonicalize(&self, path: &Utf8Path) -> io::Result<Utf8PathBuf> {
+      Ok(path.to_path_buf())
+    }
+  }
+
+  let mut resolver = LinkResolver::new(Arc::new(InMemoryLinks));
+  let resolved = resolver.resolve(&InternedPath::from("/virtual-root/link/file.js"));
+  assert_eq!(
+    resolved.as_ref(),
+    &[
+      InternedPath::from("/virtual-root/real/file.js"),
+      InternedPath::from("/virtual-root/link"),
+    ]
+  );
+}
