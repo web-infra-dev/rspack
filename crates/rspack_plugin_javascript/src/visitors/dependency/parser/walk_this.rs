@@ -3,12 +3,12 @@ use rustc_hash::FxHashMap;
 use swc_next_ecma_ast::{
   Ast, DeclData, ExportDefaultDeclarationKindData, Expr, ExprData, Function, JsxElementName,
   JsxElementNameData, JsxIdentifier, JsxMemberExpressionObject, JsxMemberExpressionObjectData,
-  PropertyDefinition, StaticBlock, Stmt, StmtData, SubRange, ThisExpression, VariableKind, Visit,
+  PropertyDefinition, StaticBlock, Stmt, StmtData, SubRange, SymbolId, ThisExpression, Visit,
   VisitWith,
 };
 
 use super::JavascriptParser;
-use crate::Atom;
+use crate::{Atom, visitors::dependency::ParsedJavaScriptAst};
 
 #[derive(Debug, Clone, Copy)]
 enum TopLevelFunction {
@@ -132,7 +132,10 @@ fn collect_top_level_functions(
           );
         }
       }
-      DeclData::VariableDeclaration(variable) if variable.kind(ast) == VariableKind::Const => {
+      // `var` and `let` are accepted too: the semantic checks in
+      // `this_free_top_level_symbol` reject any binding that is redeclared or
+      // written after its declaration.
+      DeclData::VariableDeclaration(variable) => {
         for declarator in ast.nodes(variable.declarators(ast)) {
           let Some(id) = declarator.id(ast).as_binding_identifier(ast) else {
             continue;
@@ -154,19 +157,52 @@ fn collect_top_level_functions(
   functions
 }
 
+/// The symbol of the top-level binding `name` when the binding has exactly one
+/// declaration and no write after it.
+///
+/// This rejects `var` redeclarations, Annex B block functions that share the
+/// name, and every assignment form (`=`, compound assignments, `++`,
+/// destructuring, and `for-in` or `for-of` heads).
+fn unwritten_top_level_symbol(parsed: &ParsedJavaScriptAst, name: &str) -> Option<SymbolId> {
+  let semantic = parsed.semantic;
+  let root = semantic.scope_of(parsed.program.node_id())?;
+  let symbol = semantic.binding(root, name.as_bytes())?;
+  if semantic.declarations(symbol).len() != 1 || semantic.linked_symbols(symbol).nth(1).is_some() {
+    return None;
+  }
+  let written = semantic
+    .uses(symbol)
+    .iter()
+    .any(|reference| semantic.reference(*reference).flags.is_write());
+  (!written).then_some(symbol)
+}
+
 impl JavascriptParser<'_> {
-  pub(crate) fn is_this_free_top_level_function(&mut self, name: &Atom) -> bool {
+  /// The symbol of the top-level binding `name` when its value is always a
+  /// function that does not use `this`.
+  fn this_free_top_level_symbol(&mut self, name: &Atom) -> Option<SymbolId> {
+    if self.active_synthetic_ast.is_some() {
+      return None;
+    }
     let parsed = self.ast;
     let ast = parsed.ast;
     let functions = self
       .this_free_exports
       .top_level_functions
       .get_or_insert_with(|| collect_top_level_functions(ast, parsed.program.body(ast)));
-    match functions.get(name) {
+    let this_free = match functions.get(name) {
       Some(TopLevelFunction::Arrow) => true,
       Some(TopLevelFunction::Function(function)) => is_this_free_function(ast, *function),
       None => false,
+    };
+    if !this_free {
+      return None;
     }
+    unwritten_top_level_symbol(parsed, name)
+  }
+
+  pub(crate) fn is_this_free_top_level_function(&mut self, name: &Atom) -> bool {
+    self.this_free_top_level_symbol(name).is_some()
   }
 
   pub(crate) fn record_next_this_free_dependency(&mut self, binding: Atom) {
