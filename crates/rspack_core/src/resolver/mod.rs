@@ -14,7 +14,9 @@ use rspack_error::{Error, cyan, yellow};
 use rspack_fs::ReadableFileSystem;
 use rspack_loader_runner::{DescriptionData, ResourceData};
 use rspack_paths::{Utf8PathBuf, Utf8PathExt};
-use rspack_util::identifier::{format_resolved_request, unescape_request_query};
+use rspack_util::identifier::{
+  format_resolved_request, format_resource, unescape_request_component,
+};
 
 pub use self::{
   factory::{ResolveOptionsWithDependencyType, ResolverFactory},
@@ -91,15 +93,24 @@ impl Resource {
 impl From<Resource> for ResourceData {
   fn from(mut resource: Resource) -> Self {
     // The resolver preserves escapes in queries. Rule matching uses the decoded query.
-    if let Cow::Owned(query) = unescape_request_query(&resource.query) {
+    if let Cow::Owned(query) = unescape_request_component(&resource.query) {
       resource.query = query;
     }
-    let mut resource_data = Self::new(
-      None,
-      resource.path,
-      Some(resource.query),
-      Some(resource.fragment),
-    );
+    let mut resource_data = if resource.query.contains('\0') {
+      // Like webpack, rules see the parsed form of the serialized resolve result.
+      Self::from(format_resource(
+        resource.path.as_str(),
+        &resource.query,
+        &resource.fragment,
+      ))
+    } else {
+      Self::new(
+        None,
+        resource.path,
+        Some(resource.query),
+        Some(resource.fragment),
+      )
+    };
     resource_data.set_description_optional(resource.description_data);
     resource_data
   }

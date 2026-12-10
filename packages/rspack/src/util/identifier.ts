@@ -330,10 +330,8 @@ const PATH_QUERY_REGEXP = /^((?:\0.|[^?\0])*)(\?[\s\S]*)?$/;
 // Rspack's legacy resource format uses a zero-width space only to escape a hash.
 const REQUEST_ESCAPE_REGEXP = /\0(.)|\u200b(#)/g;
 
-export function escapeRequestComponent(component: string): string {
-  return component.includes('#') || component.includes('\0')
-    ? component.replace(/[\0#]/g, '\0$&')
-    : component;
+export function escapeRequestHash(component: string): string {
+  return component.includes('#') ? component.replace(/#/g, '\0#') : component;
 }
 
 function _parseResource(str: string): ParsedResource {
@@ -370,16 +368,25 @@ export const parseResource = makeCacheable(_parseResource);
  * @param {string} str the path with query and fragment
  * @returns {ParsedResourceWithoutFragment} parsed parts
  */
+export function splitLoaderRequest(
+  request: string,
+): ParsedResourceWithoutFragment {
+  const prefixLength = getWindowsDosDevicePathPrefixLength(request);
+  const match = PATH_QUERY_REGEXP.exec(request.slice(prefixLength));
+  if (!match) return { path: request, query: '' };
+  return {
+    path: request.slice(0, prefixLength) + match[1],
+    query: match[2] || '',
+  };
+}
+
 const _parseResourceWithoutFragment = (
   str: string,
 ): ParsedResourceWithoutFragment => {
-  const prefixLength = getWindowsDosDevicePathPrefixLength(str);
-  const match = PATH_QUERY_REGEXP.exec(str.slice(prefixLength));
+  const { path, query } = splitLoaderRequest(str);
   return {
-    path:
-      str.slice(0, prefixLength) +
-      match![1].replace(REQUEST_ESCAPE_REGEXP, '$1$2'),
-    query: match![2] ? match![2].replace(REQUEST_ESCAPE_REGEXP, '$1$2') : '',
+    path: path.replace(REQUEST_ESCAPE_REGEXP, '$1$2'),
+    query: query.replace(REQUEST_ESCAPE_REGEXP, '$1$2'),
   };
 };
 export const parseResourceWithoutFragment = makeCacheable(

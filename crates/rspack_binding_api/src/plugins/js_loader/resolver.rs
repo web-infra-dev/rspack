@@ -14,7 +14,9 @@ use rspack_error::Result;
 use rspack_hook::plugin_hook;
 use rspack_loader_runner::DescriptionData;
 use rspack_paths::{InternedPath, Utf8Path, Utf8PathExt};
-use rspack_util::identifier::{escape_request_nuls, split_at_query_mark};
+use rspack_util::identifier::{
+  escape_request_nuls, format_resolved_request, split_at_query_mark, unescape_request_component,
+};
 
 use super::{JsLoaderRspackPlugin, JsLoaderRspackPluginInner};
 
@@ -130,8 +132,8 @@ pub(crate) async fn resolve_loader(
       let Resource {
         path,
         query,
+        fragment,
         description_data,
-        ..
       } = resource;
       let build_dependencies = if l.cache() {
         vec![InternedPath::from(path.as_path())]
@@ -144,7 +146,17 @@ pub(crate) async fn resolve_loader(
         None
       };
 
-      let path = path.into_string();
+      let mut path = path.into_string();
+      // Like webpack's parseResourceWithoutFragment, include the fragment in the
+      // loader path or query according to its position in the resolved request.
+      let resolved_query = if query.is_empty() && fragment.is_empty() {
+        None
+      } else {
+        let request = format_resolved_request(&path, &query, &fragment);
+        let (resolved_path, resolved_query) = split_at_query_mark(&request);
+        path = unescape_request_component(resolved_path).into_owned();
+        resolved_query.map(Box::<str>::from)
+      };
       let r#type = if path.ends_with(".mjs") {
         Some(Cow::Borrowed("module"))
       } else if path.ends_with(".cjs") {
@@ -165,15 +177,14 @@ pub(crate) async fn resolve_loader(
       };
 
       // Favor an explicit loader query over an aliased query (webpack issue-3320).
-      let query = if let Some(query) = explicit_query {
-        Some(query.into())
-      } else if !query.is_empty() {
-        Some(query.into())
-      } else {
-        l.ident
-          .as_ref()
-          .map(|ident| concat_string!("??", escape_request_nuls(ident)).into_boxed_str())
-      };
+      let query = explicit_query
+        .map(Box::<str>::from)
+        .or(resolved_query)
+        .or_else(|| {
+          l.ident
+            .as_ref()
+            .map(|ident| concat_string!("??", escape_request_nuls(ident)).into_boxed_str())
+        });
       Ok(Some(Arc::new(JsLoader {
         path,
         query,

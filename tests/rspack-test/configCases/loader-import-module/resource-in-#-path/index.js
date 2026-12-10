@@ -19,7 +19,7 @@ it("preserves a literal hash in the query and a separate fragment", () => {
 	});
 });
 
-it("imports remainingRequest with a NUL and a hash in the loader ident", () => {
+it("imports remainingRequest after escaping a literal NUL in the loader ident", () => {
 	expect(withLoader).toEqual({
 		query: "?with-loader",
 		fragment: "#fragment",
@@ -35,17 +35,17 @@ it("round-trips a resource rewritten by a loader", () => {
 	});
 });
 
-it("preserves a literal NUL when a loader reassigns this.resource", () => {
+it("parses a NUL escape when a loader reassigns this.resource", () => {
 	expect(reassignedResource).toEqual({
-		query: "?round-trip=a\0b",
+		query: "?round-trip=ab",
 		fragment: "#fragment"
 	});
 });
 
-it("preserves a real fragment immediately after a literal NUL", () => {
+it("parses a literal NUL before a fragment after resolution and in matchResource", () => {
 	expect(nulBeforeFragment).toEqual({
-		query: "?trailing-nul=a\0",
-		fragment: "#fragment"
+		query: "?trailing-nul=a#fragment",
+		fragment: ""
 	});
 	expect(matchedResource).toEqual({
 		query: "?query",
@@ -55,7 +55,7 @@ it("preserves a real fragment immediately after a literal NUL", () => {
 });
 
 it("reuses resolver results and the module resource in this.resource and importModule", () => {
-	const expected = { query: "?resolve-round-trip=a#b\0", fragment: "#fragment" };
+	const expected = { query: "?resolve-round-trip=a#b#fragment", fragment: "" };
 	expect(resolvedResources).toEqual({
 		resolve: { resource: expected, imported: expected },
 		getResolve: { resource: expected, imported: expected },
@@ -67,6 +67,6 @@ it("reuses resolver results and the module resource in this.resource and importM
 it("serializes the same escaped request for both externals resolver forms", () => {
 	expect(externalResolution.callback).toBe(externalResolution.promise);
 	expect(externalResolution.callback).toMatch(
-		/resource-in-\x00#-path[/\\]value\.js\?v=a\x00#b\x00\x00#fragment$/
+		/resource-in-\x00#-path[/\\]value\.js\?v=a\x00#b\x00#fragment$/
 	);
 });

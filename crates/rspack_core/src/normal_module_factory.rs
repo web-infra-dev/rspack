@@ -8,7 +8,7 @@ use rspack_error::{Result, error};
 use rspack_hook::define_hook;
 use rspack_loader_runner::{Loader, LoaderMetadata, LoaderMetadataList, Scheme, get_scheme};
 use rspack_paths::Utf8PathExt;
-use rspack_util::identifier::{split_resource, unescape_request_query};
+use rspack_util::identifier::{split_resource, unescape_request_component};
 use smallvec::SmallVec;
 
 use crate::{
@@ -745,7 +745,7 @@ fn extract_loader_reference_ident(loader_request: &str) -> Option<Cow<'_, str>> 
   if ident.is_empty() {
     return None;
   }
-  let ident = unescape_request_query(ident);
+  let ident = unescape_request_component(ident);
   (!ident.is_empty()).then_some(ident)
 }
 

@@ -6,7 +6,7 @@ import type {
   LoaderContextCallback,
 } from '../config/adapterRuleUse';
 import type { Compiler } from '../exports';
-import { escapeRequestComponent } from '../util/identifier';
+import { escapeRequestHash } from '../util/identifier';
 import loadLoaderRaw from './loadLoader';
 import type { LoaderObject } from './shared';
 
@@ -15,7 +15,7 @@ export function stringifyLoaderRequest(
   query: string,
   fragment: string,
 ): string {
-  return escapeRequestComponent(loaderPath + query) + fragment;
+  return escapeRequestHash(loaderPath) + escapeRequestHash(query) + fragment;
 }
 
 export function dirname(filePath: string): string {

@@ -14,9 +14,7 @@ use rspack_cacheable::cacheable_dyn;
 use rspack_error::Result;
 use rspack_hash::RspackHasher;
 use rspack_paths::{InternedPath, Utf8Path, Utf8PathBuf};
-use rspack_util::identifier::{
-  split_resource, strip_zero_width_space_for_fragment, unescape_request_query,
-};
+use rspack_util::identifier::{split_resource, unescape_request_component};
 
 use super::{Content, LoaderCacheMetadata, LoaderContext, LoaderFilter, LoaderMetadata};
 
@@ -360,10 +358,8 @@ pub fn parse_resource(resource: &str) -> ResourceParsedData {
   let (path, query, fragment) = split_resource(resource);
 
   ResourceParsedData {
-    path: strip_zero_width_space_for_fragment(path)
-      .into_owned()
-      .into(),
-    query: query.map(|q| unescape_request_query(q).into_owned()),
+    path: unescape_request_component(path).into_owned().into(),
+    query: query.map(|q| unescape_request_component(q).into_owned()),
     fragment: fragment.map(str::to_owned),
   }
 }

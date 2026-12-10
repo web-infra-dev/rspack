@@ -66,7 +66,7 @@ impl<'a> Specifier<'a> {
     // Most specifiers carry no query or fragment. Resume at the first delimiter
     // when present so the stateful parser does not scan the path prefix again.
     let bytes = specifier.as_bytes();
-    let Some(first) = memchr::memchr2(b'?', b'#', &bytes[skip..]) else {
+    let Some(first) = memchr::memchr3(b'?', b'#', b'\0', &bytes[skip..]) else {
       return (Cow::Borrowed(specifier), None, None);
     };
     let start = skip + first;
@@ -76,21 +76,26 @@ impl<'a> Specifier<'a> {
 
     // Optimize for the common case: most specifiers don't have escaped characters
     let mut escaped_indexes: Option<Vec<usize>> = None;
+    let mut escaped = false;
     for (i, &b) in bytes.iter().enumerate().skip(start) {
-      if b == b'?' && query_start.is_none() {
-        query_start = Some(i);
+      if escaped {
+        escaped = false;
+        continue;
       }
-      if b == b'#' {
-        // Each pair of NULs is a literal NUL. Only an unpaired NUL escapes the hash.
-        let preceding_nuls = bytes[..i].iter().rev().take_while(|&&b| b == b'\0').count();
-        if preceding_nuls.is_multiple_of(2) {
+      match b {
+        b'\0' if i + 1 < bytes.len() => {
+          escaped = true;
+          // Query escapes remain in the query; only path escapes need copying.
+          if query_start.is_none() {
+            escaped_indexes.get_or_insert_with(Vec::new).push(i);
+          }
+        }
+        b'?' if query_start.is_none() => query_start = Some(i),
+        b'#' => {
           fragment_start = Some(i);
           break;
         }
-        // Query escapes remain in the query; only path escapes need copying.
-        if query_start.is_none() {
-          escaped_indexes.get_or_insert_with(Vec::new).push(i - 1);
-        }
+        _ => {}
       }
     }
 

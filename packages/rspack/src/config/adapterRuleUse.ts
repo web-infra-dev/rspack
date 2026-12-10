@@ -16,10 +16,7 @@ import type { ResolveRequest } from '../Resolver';
 import { deprecate, isNil } from '../util';
 import type { InputFileSystem } from '../util/fs';
 import type Hash from '../util/hash';
-import {
-  parseResource,
-  parseResourceWithoutFragment,
-} from '../util/identifier';
+import { splitLoaderRequest } from '../util/identifier';
 import type {
   Environment,
   Falsy,
@@ -742,11 +739,10 @@ function resolveStringifyLoaders(
   isFuncUse: boolean,
   isBuiltin: boolean,
 ): { loader: string; ident?: string } {
-  // When options replace a JS loader's query, keep hashes in the loader path.
-  const obj =
-    !isBuiltin && !isNil(use.options)
-      ? parseResourceWithoutFragment(use.loader)
-      : parseResource(use.loader);
+  const { path: loaderPath, query: requestQuery } = splitLoaderRequest(
+    use.loader,
+  );
+  let query = requestQuery;
   let ident = use.ident;
   let declaredOptionlessIdent: string | undefined;
   let definedIdent: string | undefined;
@@ -756,19 +752,19 @@ function resolveStringifyLoaders(
     // before compilation starts; functional Rule.use runs dynamically per module
     // where a fallback path ident would not reach Rust's static map and could
     // collide with object options sharing the same rule path.
-    if (!isFuncUse && !obj.query && hasLoaderMetadata) {
+    if (!isFuncUse && !query && hasLoaderMetadata) {
       ident = use.ident ?? path;
       declaredOptionlessIdent = ident;
       if (isBuiltin) {
-        obj.query = `??${ident}`;
+        query = `??${ident}`;
       }
     }
-  } else if (typeof use.options === 'string') obj.query = `?${use.options}`;
-  else if (use.ident) obj.query = `??${(ident = use.ident)}`;
+  } else if (typeof use.options === 'string') query = `?${use.options}`;
+  else if (use.ident) query = `??${(ident = use.ident)}`;
   else if (typeof use.options === 'object' && use.options.ident)
-    obj.query = `??${(ident = use.options.ident)}`;
-  else if (typeof use.options === 'object') obj.query = `??${(ident = path)}`;
-  else obj.query = `?${JSON.stringify(use.options)}`;
+    query = `??${(ident = use.options.ident)}`;
+  else if (typeof use.options === 'object') query = `??${(ident = path)}`;
+  else query = `?${JSON.stringify(use.options)}`;
 
   const parallelism = use.parallel;
 
@@ -794,10 +790,12 @@ function resolveStringifyLoaders(
     definedIdent = declaredOptionlessIdent;
   }
 
-  // Preserve literal NULs in options and idents when the JS loader parses its request.
-  const query = isBuiltin ? obj.query : obj.query.replaceAll('\0', '\0\0');
+  if (!isBuiltin && !isNil(use.options)) {
+    // The native loader descriptor carries decoded config values in a request string.
+    query = query.replaceAll('\0', '\0\0');
+  }
   return {
-    loader: obj.path + query + ('fragment' in obj ? obj.fragment : ''),
+    loader: loaderPath + query,
     ident: definedIdent,
   };
 }

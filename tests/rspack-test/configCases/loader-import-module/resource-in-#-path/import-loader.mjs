@@ -30,9 +30,17 @@ export async function pitch(remainingRequest) {
 		this.resource = this.resource.replace("?rewrite", "?rewritten");
 	}
 	if (this.resourceQuery.startsWith("?round-trip=")) {
+		this.resourceQuery = "?round-trip=a\0b";
 		this.resource = this.resource;
 	}
-	const request = this.resourceQuery === "?with-loader" ? remainingRequest : this.resource;
+	let request = this.resource;
+	if (this.resourceQuery === "?with-loader") {
+		const ident = "??inline\0options";
+		if (!remainingRequest.includes(ident)) {
+			throw new Error("Expected a literal NUL in remainingRequest");
+		}
+		request = remainingRequest.replace(ident, "??inline\0\0options");
+	}
 	const { default: value } = await this.importModule(`!!${request}`, {});
 	return `export default ${JSON.stringify(value)};`;
 }

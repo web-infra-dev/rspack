@@ -214,7 +214,7 @@ impl ResourceData {
       .get_or_init(|| {
         let query = self.query().unwrap_or_default();
         let fragment = self.fragment().unwrap_or_default();
-        if query.is_empty() && fragment.is_empty() && !path.contains(['\0', '#']) {
+        if query.is_empty() && fragment.is_empty() && !path.contains('#') {
           None
         } else {
           Some(format_resource(path, query, fragment))
