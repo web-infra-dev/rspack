@@ -63,7 +63,6 @@ pub struct ExportSpec {
   pub priority: Option<u8>,
   pub hidden: Option<bool>,
   pub from: Option<ModuleGraphConnection>,
-  pub from_export: Option<ModuleGraphConnection>,
   pub inlinable: Option<EvaluatedInlinableValue>,
   /// The export is a fake namespace object of a non-ESM module, whose `default` property is the
   /// exports object of that module itself.
@@ -76,8 +75,6 @@ pub enum Nullable<T> {
   Null,
   Value(T),
 }
-
-impl ExportSpec {}
 
 #[derive(Debug)]
 pub enum ExportNameOrSpec {

@@ -1,1 +1,1 @@
-export const value = "leaf";
+exports.value = "leaf";
