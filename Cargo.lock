@@ -4489,7 +4489,6 @@ dependencies = [
  "rustc-hash",
  "serde_json",
  "simdutf8",
- "smallvec",
  "tokio",
  "tracing",
 ]

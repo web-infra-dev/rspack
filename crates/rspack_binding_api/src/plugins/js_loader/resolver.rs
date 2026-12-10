@@ -51,7 +51,7 @@ impl Loader<RunnerContext> for JsLoader {
   }
 
   fn execution_kind(&self) -> LoaderExecutionKind {
-    LoaderExecutionKind::JavaScript
+    LoaderExecutionKind::JavaScript { parallel: false }
   }
 }
 

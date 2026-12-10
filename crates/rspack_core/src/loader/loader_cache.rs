@@ -256,7 +256,7 @@ pub(crate) async fn before_normal_chain(
   let chain = context
     .current_root_chain()
     .expect("normal execution requires a current root chain");
-  debug_assert!(chain.is_cache());
+  debug_assert!(context.current_loader().cache());
   if !context.cacheable {
     return Ok(LoaderCacheAction::Disabled);
   }
@@ -273,8 +273,7 @@ pub(crate) async fn before_normal_chain(
   let Some(content) = context.content() else {
     return Ok(LoaderCacheAction::Disabled);
   };
-  let range = chain.range();
-  let loaders = &context.loader_items[usize::from(range.start)..usize::from(range.end)];
+  let loaders = &context.loader_items[chain];
   let Some(cache_key) = loader_cache_key(&context.resource_data, loaders) else {
     return Ok(LoaderCacheAction::Disabled);
   };

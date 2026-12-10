@@ -21,7 +21,19 @@ use super::{Content, LoaderCacheMetadata, LoaderContext, LoaderFilter, LoaderMet
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoaderExecutionKind {
   Native,
-  JavaScript,
+  JavaScript { parallel: bool },
+}
+
+impl LoaderExecutionKind {
+  #[inline]
+  pub fn is_native(self) -> bool {
+    matches!(self, Self::Native)
+  }
+
+  #[inline]
+  pub fn is_javascript(self) -> bool {
+    matches!(self, Self::JavaScript { .. })
+  }
 }
 
 #[derive(Debug)]
@@ -322,7 +334,16 @@ impl<C: Send> From<Arc<dyn Loader<C>>> for LoaderItem<C> {
 impl<C: Send> LoaderItem<C> {
   pub(crate) fn new(loader: Arc<dyn Loader<C>>, metadata: Option<Arc<LoaderMetadata>>) -> Self {
     let request = loader.request().into_owned();
-    let execution_kind = loader.execution_kind();
+    let execution_kind = match loader.execution_kind() {
+      LoaderExecutionKind::Native => LoaderExecutionKind::Native,
+      LoaderExecutionKind::JavaScript { parallel } => LoaderExecutionKind::JavaScript {
+        parallel: !cfg!(target_family = "wasm")
+          && (parallel
+            || metadata
+              .as_deref()
+              .is_some_and(|metadata| metadata.parallel)),
+      },
+    };
     let ResourceParsedData {
       path,
       query,
