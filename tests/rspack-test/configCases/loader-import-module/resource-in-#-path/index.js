@@ -5,6 +5,8 @@ import rewrittenResource from "./value\u200b.js?rewrite#fragment";
 import reassignedResource from "./value.js?round-trip=a\0\0b#fragment";
 import nulBeforeFragment from "./value.js?trailing-nul=a\0\0#fragment";
 import matchedResource from "matched.js?trailing-nul=a\0\0#fragment!=!./value.js?query#fragment";
+import resolvedResources from "./value.js?resolve-round-trip=a\0#b\0\0#fragment";
+import externalResolution from "resolver-round-trip";
 
 it("imports this.resource from a path containing a hash", () => {
 	expect(value).toEqual({ query: "?query", fragment: "#fragment" });
@@ -50,4 +52,21 @@ it("preserves a real fragment immediately after a literal NUL", () => {
 		fragment: "#fragment",
 		marker: "matched the resource fragment"
 	});
+});
+
+it("reuses resolver results and the module resource in this.resource and importModule", () => {
+	const expected = { query: "?resolve-round-trip=a#b\0", fragment: "#fragment" };
+	expect(resolvedResources).toEqual({
+		resolve: { resource: expected, imported: expected },
+		getResolve: { resource: expected, imported: expected },
+		resolveSync: { resource: expected, imported: expected },
+		moduleResource: { resource: expected, imported: expected }
+	});
+});
+
+it("serializes the same escaped request for both externals resolver forms", () => {
+	expect(externalResolution.callback).toBe(externalResolution.promise);
+	expect(externalResolution.callback).toMatch(
+		/resource-in-\x00#-path[/\\]value\.js\?v=a\x00#b\x00\x00#fragment$/
+	);
 });

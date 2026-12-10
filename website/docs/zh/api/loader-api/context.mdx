@@ -752,6 +752,8 @@ function resolve(
 - `request` 是要被解析的模块标识符。
 - `callback` 会接收错误、解析后的路径（请求被忽略时为 `false`），以及可选的解析详情。
 
+解析后的请求保留 query 和 fragment，并将路径中的字面 `#` 转义为 `\0#`。Loader 可以将结果赋给 `this.resource`，也可以在新请求中使用它。
+
 ## this.mode
 
 - **类型：** `Mode | undefined`

@@ -14,7 +14,7 @@ use rspack_error::{Error, cyan, yellow};
 use rspack_fs::ReadableFileSystem;
 use rspack_loader_runner::{DescriptionData, ResourceData};
 use rspack_paths::{Utf8PathBuf, Utf8PathExt};
-use rspack_util::identifier::{format_resolved_resource, unescape_request_query};
+use rspack_util::identifier::{format_resolved_request, unescape_request_query};
 
 pub use self::{
   factory::{ResolveOptionsWithDependencyType, ResolverFactory},
@@ -62,6 +62,7 @@ pub enum ResolveResult {
 pub struct Resource {
   #[cacheable(with=AsPreset)]
   pub path: Utf8PathBuf,
+  /// The query in request syntax, including any escapes.
   pub query: String,
   pub fragment: String,
   pub description_data: Option<DescriptionData>,
@@ -83,7 +84,7 @@ impl Eq for Resource {}
 impl Resource {
   /// Get the full path with query and fragment attached.
   pub fn full_path(&self) -> String {
-    format_resolved_resource(self.path.as_str(), &self.query, &self.fragment)
+    format_resolved_request(self.path.as_str(), &self.query, &self.fragment)
   }
 }
 
@@ -160,7 +161,7 @@ pub async fn resolve_for_error_hints(
         resource.path.as_str().to_string()
       };
       let suggestion =
-        format_resolved_resource(&suggested_path, &resource.query, &resource.fragment);
+        format_resolved_request(&suggested_path, &resource.query, &resource.fragment);
       let resolution = match args.dependency_category {
         DependencyCategory::Esm => "Strict ESM resolution",
         _ => "`resolve.fullySpecified`",

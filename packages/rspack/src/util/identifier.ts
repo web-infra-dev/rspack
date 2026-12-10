@@ -330,6 +330,12 @@ const PATH_QUERY_REGEXP = /^((?:\0.|[^?\0])*)(\?[\s\S]*)?$/;
 // Rspack's legacy resource format uses a zero-width space only to escape a hash.
 const REQUEST_ESCAPE_REGEXP = /\0(.)|\u200b(#)/g;
 
+export function escapeRequestComponent(component: string): string {
+  return component.includes('#') || component.includes('\0')
+    ? component.replace(/[\0#]/g, '\0$&')
+    : component;
+}
+
 function _parseResource(str: string): ParsedResource {
   const prefixLength = getWindowsDosDevicePathPrefixLength(str);
   const resource = str.slice(prefixLength);

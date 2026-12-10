@@ -312,26 +312,22 @@ pub fn escape_request_nuls(s: &str) -> Cow<'_, str> {
   s.cow_replace("\0", "\0\0")
 }
 
-pub fn insert_zero_width_space_for_fragment(s: &str) -> Cow<'_, str> {
-  // Most paths and queries have no `#`; skip the substring searcher for them.
-  if memchr(b'#', s.as_bytes()).is_none() {
-    return Cow::Borrowed(s);
+fn escape_request_component(s: &str) -> Cow<'_, str> {
+  let s = escape_request_nuls(s);
+  if let Cow::Owned(escaped) = s.cow_replace("#", "\0#") {
+    return Cow::Owned(escaped);
   }
-  s.cow_replace("#", "\u{200b}#")
+  s
 }
 
-/// Format a resolver result as a resource request, escaping literal fragment markers.
-pub fn format_resolved_resource(path: &str, query: &str, fragment: &str) -> String {
-  let mut resource = String::with_capacity(
-    path
-      .len()
-      .saturating_add(query.len())
-      .saturating_add(fragment.len()),
-  );
-  resource.push_str(&insert_zero_width_space_for_fragment(path));
-  resource.push_str(&insert_zero_width_space_for_fragment(query));
-  resource.push_str(fragment);
-  resource
+/// Formats a resource from its decoded path and query.
+pub fn format_resource(path: &str, query: &str, fragment: &str) -> String {
+  format_resolved_request(path, &escape_request_component(query), fragment)
+}
+
+/// Formats a resolver result whose query already carries request escapes.
+pub fn format_resolved_request(path: &str, escaped_query: &str, fragment: &str) -> String {
+  concat_string!(escape_request_component(path), escaped_query, fragment)
 }
 
 static REQUEST_TO_ID_REGEX1: LazyLock<Regex> =

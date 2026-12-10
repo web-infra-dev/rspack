@@ -12,7 +12,7 @@ use rspack_error::{Error, Result, ToStringResultToRspackResultExt};
 use rspack_hash::{RspackHash, RspackHasher};
 use rspack_paths::{Utf8Path, Utf8PathBuf};
 use rspack_resolver::{PackageJson, PackageJsonData};
-use rspack_util::identifier::{escape_request_nuls, format_resolved_resource};
+use rspack_util::identifier::format_resource;
 use rustc_hash::FxHashMap;
 
 use crate::{Scheme, get_scheme, parse_resource};
@@ -214,12 +214,10 @@ impl ResourceData {
       .get_or_init(|| {
         let query = self.query().unwrap_or_default();
         let fragment = self.fragment().unwrap_or_default();
-        if query.is_empty() && fragment.is_empty() && !path.contains('#') {
+        if query.is_empty() && fragment.is_empty() && !path.contains(['\0', '#']) {
           None
         } else {
-          // Keep literal NULs when the serialized resource is parsed in JavaScript.
-          let query = escape_request_nuls(query);
-          Some(format_resolved_resource(path, &query, fragment))
+          Some(format_resource(path, query, fragment))
         }
       })
       .as_deref()

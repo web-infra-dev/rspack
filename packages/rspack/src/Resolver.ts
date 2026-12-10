@@ -1,5 +1,6 @@
 import type binding from '@rspack/binding';
 import type { ResolveCallback } from './config/adapterRuleUse';
+import { escapeRequestComponent } from './util/identifier';
 
 export type ResolveContext = {
   contextDependencies?: {
@@ -31,6 +32,7 @@ type JsonObjectTypes = { [index: string]: JsonValueTypes } & {
 
 export interface ResolveRequest {
   path: string;
+  /** The query in request syntax, including the resolver's escapes. */
   query: string;
   fragment: string;
   /** Parsed contents of the package description file, when available. */
@@ -39,6 +41,14 @@ export interface ResolveRequest {
   fileDependencies?: string[];
   missingDependencies?: string[];
   contextDependencies?: string[];
+}
+
+export function stringifyResolvedRequest({
+  path,
+  query,
+  fragment,
+}: ResolveRequest): string {
+  return escapeRequestComponent(path) + query + fragment;
 }
 
 interface ResolveResponse {
@@ -96,13 +106,7 @@ export class Resolver {
         req.missingDependencies = res?.missingDependencies ?? [];
       }
 
-      callback(
-        null,
-        req
-          ? `${req.path.replace(/#/g, '\u200b#')}${req.query.replace(/#/g, '\u200b#')}${req.fragment}`
-          : false,
-        req,
-      );
+      callback(null, req ? stringifyResolvedRequest(req) : false, req);
     });
   }
 }

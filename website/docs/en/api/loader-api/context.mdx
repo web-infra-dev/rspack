@@ -754,6 +754,8 @@ Resolve a module specifier.
 - `request` is the module specifier to be resolved.
 - `callback` receives the error, the resolved path (or `false` when the request is ignored), and optional resolution details.
 
+The resolved request preserves its query and fragment, and escapes a literal `#` in the path as `\0#`. Loaders can assign the result to `this.resource` or use it in a new request.
+
 ## this.mode
 
 - **Type:** `Mode | undefined`
