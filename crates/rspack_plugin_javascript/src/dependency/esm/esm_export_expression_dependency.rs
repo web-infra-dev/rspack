@@ -4,13 +4,13 @@ use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
   AsContextDependency, AsModuleDependency, DEFAULT_EXPORT, Dependency, DependencyCodeGeneration,
   DependencyId, DependencyLocation, DependencyRange, DependencyTemplate, DependencyTemplateType,
-  DependencyType, ESMExportBinding, ESMExportInitFragment, ExportNameOrSpec, ExportSpec,
-  ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, ForwardId, LazyUntil, ModuleGraph,
-  ModuleGraphCacheArtifact, SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource,
-  UsedName, property_access, rspack_sources::ReplacementEnforce,
+  DependencyType, ESMExportBinding, ESMExportInitFragment, EvaluatedInlinableValue,
+  ExportNameOrSpec, ExportSpec, ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, ForwardId,
+  LazyUntil, ModuleGraph, ModuleGraphCacheArtifact, SideEffectsStateArtifact, TemplateContext,
+  TemplateReplaceSource, UsedName, property_access, rspack_sources::ReplacementEnforce,
 };
 
-use crate::{Atom, ConstValue, parser_plugin::JS_DEFAULT_KEYWORD};
+use crate::{Atom, parser_plugin::JS_DEFAULT_KEYWORD};
 
 #[cacheable]
 #[derive(Debug, Clone)]
@@ -45,7 +45,7 @@ pub struct ESMExportExpressionDependency {
   range_stmt: DependencyRange,
   prefix: String,
   declaration: Option<DeclarationId>,
-  const_value: Option<ConstValue>,
+  inlinable: Option<EvaluatedInlinableValue>,
   this_free: bool,
   loc: Option<DependencyLocation>,
 }
@@ -56,7 +56,7 @@ impl ESMExportExpressionDependency {
     range_stmt: DependencyRange,
     prefix: String,
     declaration: Option<DeclarationId>,
-    const_value: Option<ConstValue>,
+    inlinable: Option<EvaluatedInlinableValue>,
     this_free: bool,
     loc: Option<DependencyLocation>,
   ) -> Self {
@@ -65,7 +65,7 @@ impl ESMExportExpressionDependency {
       range,
       range_stmt,
       declaration,
-      const_value,
+      inlinable,
       this_free,
       prefix,
       loc,
@@ -100,10 +100,7 @@ impl Dependency for ESMExportExpressionDependency {
     Some(ExportsSpec {
       exports: ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
         name: JS_DEFAULT_KEYWORD.clone(),
-        inlinable: self
-          .const_value
-          .as_ref()
-          .and_then(|const_value| const_value.as_inlinable().cloned()),
+        inlinable: self.inlinable.clone(),
         this_free: self.this_free.then_some(true),
         ..Default::default()
       })]),

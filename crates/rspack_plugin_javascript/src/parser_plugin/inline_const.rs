@@ -1,9 +1,6 @@
-use rspack_cacheable::cacheable;
-use rspack_core::EvaluatedInlinableValue;
-use rspack_util::{ryu_js, swc::AstSubRangeExt};
-use swc_next_ecma_ast::{
-  BindingPattern, BindingPatternData, VariableDeclaration, VariableDeclarator, VariableKind,
-};
+use std::sync::Arc;
+
+use swc_next_ecma_ast::{VariableDeclaration, VariableDeclarator, VariableKind};
 
 use super::JavascriptParserPlugin;
 use crate::{
@@ -16,26 +13,20 @@ use crate::{
 };
 
 pub const INLINABLE_CONST_TAG: &str = "inlinable const";
+const MAX_EVALUATED_CONST_STRING_LEN: usize = 4096;
+
+#[derive(Debug, Clone)]
+pub enum EvaluatedConstValue {
+  Null,
+  Undefined,
+  Boolean(bool),
+  Number(f64),
+  String(Arc<str>),
+}
 
 #[derive(Debug, Clone)]
 pub struct ConstValueData {
-  pub value: ConstValue,
-}
-
-#[cacheable]
-#[derive(Debug, Clone)]
-pub enum ConstValue {
-  NoInlinable,
-  Inlinable(EvaluatedInlinableValue),
-}
-
-impl ConstValue {
-  pub fn as_inlinable(&self) -> Option<&EvaluatedInlinableValue> {
-    match self {
-      ConstValue::Inlinable(v) => Some(v),
-      _ => None,
-    }
-  }
+  pub value: EvaluatedConstValue,
 }
 
 #[derive(Default)]
@@ -62,22 +53,18 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstValuePlugin {
     if for_name != INLINABLE_CONST_TAG {
       return None;
     }
-    // Propagate inlinable constants. Help the rest const variable declarations that referencing the
-    // inlinable constants to evaluate to an inlinable constants.
+    // Propagate constants so intra-module consumers and subsequent const declarations can evaluate
+    // them independent of the cross-module inlineExports SHORT_SIZE threshold.
     let tag_info = parser
       .definitions_db
       .expect_get_tag_info(parser.current_tag_info?);
-    let data = ConstValueData::downcast(tag_info.data.clone()?);
-    let value = match data.value {
-      ConstValue::NoInlinable => return None,
-      ConstValue::Inlinable(v) => v,
-    };
+    let value = &ConstValueData::downcast_ref(tag_info.data.as_deref()?).value;
     Some(match value {
-      EvaluatedInlinableValue::Null => evaluate_to_null(start, end),
-      EvaluatedInlinableValue::Undefined => evaluate_to_undefined(start, end),
-      EvaluatedInlinableValue::Boolean(v) => evaluate_to_boolean(v, start, end),
-      EvaluatedInlinableValue::Number(v) => evaluate_to_number(v, start, end),
-      EvaluatedInlinableValue::String(v) => evaluate_to_string(v.to_string(), start, end),
+      EvaluatedConstValue::Null => evaluate_to_null(start, end),
+      EvaluatedConstValue::Undefined => evaluate_to_undefined(start, end),
+      EvaluatedConstValue::Boolean(v) => evaluate_to_boolean(*v, start, end),
+      EvaluatedConstValue::Number(v) => evaluate_to_number(*v, start, end),
+      EvaluatedConstValue::String(v) => evaluate_to_string(v.as_ref().to_owned(), start, end),
     })
   }
 
@@ -87,104 +74,48 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstValuePlugin {
     declarator: VariableDeclarator,
     declaration: VariableDeclaration,
   ) -> Option<bool> {
-    if !parser.is_top_level_scope() {
+    if !self.inline || !parser.is_top_level_scope() {
       return None;
     }
     let ast = parser.ast.ast;
-    let init = declarator.init(ast)?;
     if !matches!(declaration.kind(ast), VariableKind::Const) {
       return None;
     }
-
-    let pattern = declarator.id(ast);
-    if let Some(name) = pattern.as_binding_identifier(ast) {
-      let const_value = if self.inline {
-        let evaluated = parser.evaluate_expression(init);
-        match to_evaluated_inlinable_value(&evaluated) {
-          Some(v) => ConstValue::Inlinable(v),
-          None => ConstValue::NoInlinable,
-        }
-      } else {
-        ConstValue::NoInlinable
-      };
-      tag_const_variable(
-        parser,
-        Atom::from(ast.get_utf8(name.name(ast))),
-        const_value,
-      );
+    let name = declarator.id(ast).as_binding_identifier(ast)?;
+    let init = declarator.init(ast)?;
+    let value = if let Some(ident) = init.as_identifier_reference(ast)
+      && let Some(data) =
+        parser.get_tag_data::<ConstValueData>(ast.get_utf8(ident.name(ast)), INLINABLE_CONST_TAG)
+    {
+      data.value.clone()
     } else {
-      tag_const_pattern(parser, pattern);
-    }
-
+      to_evaluated_const_value(&parser.evaluate_expression(init))?
+    };
+    parser.tag_variable_with_flags(
+      Atom::from(ast.get_utf8(name.name(ast))),
+      INLINABLE_CONST_TAG,
+      Some(ConstValueData { value }),
+      VariableInfoFlags::NORMAL,
+    );
     None
   }
 }
 
-fn tag_const_variable(parser: &mut JavascriptParser, name: Atom, value: ConstValue) {
-  parser.tag_variable_with_flags(
-    name,
-    INLINABLE_CONST_TAG,
-    Some(ConstValueData { value }),
-    VariableInfoFlags::NORMAL,
-  );
-}
-
-fn tag_const_pattern(parser: &mut JavascriptParser, pattern: BindingPattern) {
-  let ast = parser.ast.ast;
-  match ast.binding_pattern_data(pattern) {
-    BindingPatternData::BindingIdentifier(identifier) => {
-      tag_const_variable(
-        parser,
-        Atom::from(ast.get_utf8(identifier.name(ast))),
-        ConstValue::NoInlinable,
-      );
-    }
-    BindingPatternData::ArrayPattern(array) => {
-      for elem in ast.optional_nodes(array.elements(ast)).flatten() {
-        tag_const_pattern(parser, elem);
-      }
-      if let Some(rest) = array.rest(ast) {
-        tag_const_pattern(parser, rest.argument(ast));
-      }
-    }
-    BindingPatternData::AssignmentPattern(assignment) => {
-      tag_const_pattern(parser, assignment.left(ast));
-    }
-    BindingPatternData::ObjectPattern(object) => {
-      for property in ast.nodes(object.properties(ast)) {
-        tag_const_pattern(parser, property.value(ast));
-      }
-      if let Some(rest) = object.rest(ast) {
-        tag_const_pattern(parser, rest.argument(ast));
-      }
-    }
-    BindingPatternData::BindingRestElement(rest) => {
-      tag_const_pattern(parser, rest.argument(ast));
-    }
-    BindingPatternData::SimpleAssignmentTarget(_) => {}
-  }
-}
-
-pub(super) fn to_evaluated_inlinable_value(
+pub(super) fn to_evaluated_const_value(
   evaluated: &BasicEvaluatedExpression,
-) -> Option<EvaluatedInlinableValue> {
-  if evaluated.is_bool() {
-    Some(EvaluatedInlinableValue::new_boolean(evaluated.bool()))
-  } else if evaluated.is_number()
-    && let num = evaluated.number()
-    && ryu_js::format_number_literal(&mut ryu_js::Buffer::new(), num).len()
-      <= EvaluatedInlinableValue::SHORT_SIZE
-  {
-    Some(EvaluatedInlinableValue::new_number(num))
-  } else if evaluated.is_string()
-    && let str = evaluated.string()
-    && str.len() <= EvaluatedInlinableValue::SHORT_SIZE
-  {
-    Some(EvaluatedInlinableValue::new_string(str.into()))
+) -> Option<EvaluatedConstValue> {
+  if evaluated.could_have_side_effects() {
+    None
+  } else if evaluated.is_bool() {
+    Some(EvaluatedConstValue::Boolean(evaluated.bool()))
+  } else if evaluated.is_number() {
+    Some(EvaluatedConstValue::Number(evaluated.number()))
+  } else if evaluated.is_string() && evaluated.string().len() <= MAX_EVALUATED_CONST_STRING_LEN {
+    Some(EvaluatedConstValue::String(Arc::from(evaluated.string())))
   } else if evaluated.is_null() {
-    Some(EvaluatedInlinableValue::new_null())
+    Some(EvaluatedConstValue::Null)
   } else if evaluated.is_undefined() {
-    Some(EvaluatedInlinableValue::new_undefined())
+    Some(EvaluatedConstValue::Undefined)
   } else {
     None
   }

@@ -305,9 +305,7 @@ fn handle_add<'parser>(
   let right = scanner.evaluate_expression(expr.right(ast));
   let mut res =
     BasicEvaluatedExpression::with_range(expr.span(ast).real_lo(), expr.span(ast).real_hi());
-  if left.could_have_side_effects() || right.could_have_side_effects() {
-    res.set_side_effects(true)
-  }
+  let had_side_effects = left.could_have_side_effects() || right.could_have_side_effects();
   if left.is_string() {
     if right.is_string() {
       res.set_string(format!("{}{}", left.string(), right.string()));
@@ -341,12 +339,11 @@ fn handle_add<'parser>(
         right.string()
       ));
     } else if right.is_number() {
-      res.set_number(left.number() + right.number())
+      res.set_number(left.number() + right.number());
     } else {
       return None;
     }
   } else if left.is_bigint() {
-    let had_side_effects = res.could_have_side_effects();
     if let (Some(l), Some(r)) = (left.bigint(), right.bigint()) {
       res.set_bigint(l.clone() + r.clone());
       if had_side_effects {
@@ -437,6 +434,9 @@ fn handle_add<'parser>(
     return None;
   }
 
+  if had_side_effects {
+    res.set_side_effects(true);
+  }
   Some(res)
 }
 
