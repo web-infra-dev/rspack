@@ -1129,14 +1129,12 @@ impl Module for ConcatenatedModule {
           .iter()
           .flat_map(|analysis| analysis.unresolved_references())
         {
-          let Some(options) = ConcatenationScope::match_module_reference(reference.name.as_str())
+          let Some(index) =
+            ConcatenationScope::match_mangleable_namespace_reference(reference.name.as_str())
           else {
             continue;
           };
-          if !options.mangleable_namespace || !options.ids.is_empty() {
-            continue;
-          }
-          let module_id = references_info[options.index].0;
+          let module_id = references_info[index].0;
           if escape_namespace_names.contains_key(&module_id) {
             continue;
           }

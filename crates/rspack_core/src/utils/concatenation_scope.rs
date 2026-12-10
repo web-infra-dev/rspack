@@ -20,6 +20,7 @@ pub const NAMESPACE_OBJECT_EXPORT: &str = "__rspack_ns_object";
 pub const DEFAULT_EXPORT: &str = "__rspack_default_export";
 const MODULE_REFERENCE_PREFIX: &str = "__rspack_module_ref";
 const MODULE_REFERENCE_PROPERTY_ACCESS_SUFFIX: &str = "._";
+const MODULE_REFERENCE_MANGLEABLE_NAMESPACE_FLAG: &str = "_mangleableNamespace";
 
 #[cacheable]
 #[derive(Default, Debug, Clone)]
@@ -216,7 +217,7 @@ impl ConcatenationScope {
       module_ref.push_str("_deferredImport");
     }
     if options.mangleable_namespace {
-      module_ref.push_str("_mangleableNamespace");
+      module_ref.push_str(MODULE_REFERENCE_MANGLEABLE_NAMESPACE_FLAG);
     }
     if let Some(asi_safe) = options.asi_safe {
       module_ref.push_str(if asi_safe { "_asiSafe1" } else { "_asiSafe0" });
@@ -226,6 +227,15 @@ impl ConcatenationScope {
     entry.insert(module_ref.clone(), options);
 
     module_ref
+  }
+
+  pub(crate) fn match_mangleable_namespace_reference(name: &str) -> Option<usize> {
+    // The namespace pre-scan can skip decoding export IDs for ordinary references.
+    if !name.contains(MODULE_REFERENCE_MANGLEABLE_NAMESPACE_FLAG) {
+      return None;
+    }
+    let options = Self::match_module_reference(name)?;
+    (options.mangleable_namespace && options.ids.is_empty()).then_some(options.index)
   }
 
   pub fn match_module_reference(name: &str) -> Option<ModuleReferenceOptions> {
@@ -270,12 +280,13 @@ impl ConcatenationScope {
     } else {
       false
     };
-    let mangleable_namespace = if let Some(stripped) = flags.strip_prefix("_mangleableNamespace") {
-      flags = stripped;
-      true
-    } else {
-      false
-    };
+    let mangleable_namespace =
+      if let Some(stripped) = flags.strip_prefix(MODULE_REFERENCE_MANGLEABLE_NAMESPACE_FLAG) {
+        flags = stripped;
+        true
+      } else {
+        false
+      };
     let asi_safe = if let Some(stripped) = flags.strip_prefix("_asiSafe") {
       let (flag, rest) = stripped.split_at(1);
       flags = rest;
