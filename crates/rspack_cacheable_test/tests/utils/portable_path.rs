@@ -33,7 +33,7 @@ fn resource_uses_the_restored_portable_path() {
   let old_path = old_root.join("src#icons").join("icon.svg");
   let new_path = new_root.join("src#icons").join("icon.svg");
   let request = |root: &Utf8Path| {
-    let path = root.join("src\u{200b}#icons").join("icon.svg");
+    let path = root.join("src\0#icons").join("icon.svg");
     format!("{path}?raw#preview")
   };
   let old_request = request(&old_root);
