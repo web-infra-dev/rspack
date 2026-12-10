@@ -206,7 +206,7 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
     ..
   } = code_generatable_context;
 
-  if compilation.source_map_scopes
+  if compilation.dependency_import_binding_scopes
     && concatenation_scope.is_none()
     && phase == ImportPhase::Evaluation
     && matches!(runtime_condition, RuntimeCondition::Boolean(true))

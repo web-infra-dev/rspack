@@ -709,7 +709,7 @@ impl Module for NormalModule {
   ) -> Result<RspackHashDigest> {
     let mut hasher = RspackHasher::from(&compilation.options.output);
     self.build_info().hash.hash(&mut hasher);
-    if compilation.source_map_scopes && self.module_type.is_js_like() {
+    if compilation.dependency_import_binding_scopes && self.module_type.is_js_like() {
       "source map scopes".hash(&mut hasher);
     }
     // For built failed NormalModule, hash will be calculated by build_info.hash, which contains error message
