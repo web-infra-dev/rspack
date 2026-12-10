@@ -330,7 +330,11 @@ export const run = async (
   ensureLoaderWorkerPool().then((pool) => {
     const { port1: mainPort, port2: workerPort } = new MessageChannel();
     return new Promise<WorkerArgs>((resolve, reject) => {
+      let settled = false;
+
       const handleError = (error: any) => {
+        if (settled) return;
+        settled = true;
         server.close();
         reject(error);
       };
@@ -338,6 +342,8 @@ export const run = async (
       function finishTask(
         message: WorkerDoneNotification | WorkerDoneErrorNotification,
       ) {
+        if (settled) return;
+        settled = true;
         server.close();
         if (message.requestType === 'done') {
           resolve(message.data);
@@ -358,7 +364,7 @@ export const run = async (
           ) {
             if (server.activeRequests > 0) {
               void server.whenIdle().then(() => {
-                if (!server.isClosed) {
+                if (!settled) {
                   finishTask(payload);
                 }
               });
@@ -383,6 +389,12 @@ export const run = async (
           );
         },
         onMessageError: handleError,
+        onClose() {
+          if (!settled) {
+            settled = true;
+            reject(new Error('Loader worker RPC channel closed'));
+          }
+        },
       });
 
       pool
