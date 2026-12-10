@@ -119,7 +119,7 @@ pub(super) fn collect_present_associations(
   {
     let include_file = !(effective_dir && !is_symlink);
     for logical in dw
-      .subs()
+      .entry_subscribers()
       .file_or_missing_logical_paths(path, include_file, true)
     {
       dependencies.push(logical.clone(), kind);
@@ -179,7 +179,7 @@ pub(super) fn collect_ancestor_association(
     && let Some(parent_dw) = manager.directories.get(&ancestor_owner)
   {
     for logical in parent_dw
-      .subs()
+      .entry_subscribers()
       .file_or_missing_logical_paths(ancestor, false, true)
     {
       if let Some(deps) = missing_deps.as_deref_mut() {

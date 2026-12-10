@@ -1,15 +1,15 @@
 use rspack_paths::{InternedPath, InternedPathSet};
 use rspack_util::fx_hash::{FxHashMap, FxHashSet};
 
+use super::{WatcherManager, normalize_dir_path, os_dir_path};
 use crate::{
   TimeInfoEntries, TimeInfoEntry,
   time::{FileTime, ReportedBaseline, disk_mtime, metadata_mtime, mtime_safe_time},
-  watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
 
 /// Single-pass time-info snapshot over `DirectoryWatcher` instances.
 /// Acquires each shard once without nesting locks or performing per-file parent lookups.
-pub(crate) fn collect_time_info_entries(
+pub(super) fn collect_time_info_entries(
   manager: &WatcherManager,
 ) -> (TimeInfoEntries, TimeInfoEntries) {
   struct DirSummary {
@@ -44,12 +44,12 @@ pub(crate) fn collect_time_info_entries(
       }
     }
 
-    for (path, subs) in dw.subs().iter() {
-      if path == &dw.path || exported_files.contains(path) {
+    for (path, entry_subs) in dw.entry_subscribers().iter() {
+      if exported_files.contains(path) {
         continue;
       }
-      let has_file = subs.has_file();
-      let has_missing = subs.has_missing();
+      let has_file = entry_subs.has_file();
+      let has_missing = entry_subs.has_missing();
       if !has_file && !has_missing {
         continue;
       }

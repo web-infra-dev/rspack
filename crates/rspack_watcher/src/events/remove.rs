@@ -29,11 +29,12 @@ pub(super) fn handle_remove_event(
       was_dir = dw.directories.contains(norm);
       was_file =
         dw.context_files.contains(path) || dw.files.get(path).is_some_and(|rec| rec.time.is_some());
-      let is_file_or_missing = dw.subs().has_file_or_missing(path);
+      let is_file_or_missing = dw.entry_subscribers().has_file_or_missing(path);
       direct_logical_deps = if initial_missing {
-        dw.subs().initial_missing_logical_paths(path)
+        dw.entry_subscribers().initial_missing_logical_paths(path)
       } else {
-        dw.subs().file_or_missing_logical_paths(path, true, true)
+        dw.entry_subscribers()
+          .file_or_missing_logical_paths(path, true, true)
       };
       dw.set_missing(path, initial_missing);
       if !is_scan {

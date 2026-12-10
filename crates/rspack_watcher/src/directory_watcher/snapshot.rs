@@ -165,7 +165,7 @@ impl DirectoryWatcher {
     }
     self.context_files.remove(&dir);
     self.removed_times.remove(&dir);
-    if self.subs.contains(&dir) {
+    if self.entry_subscribers.contains(&dir) {
       let record = self.files.entry(dir.clone()).or_default();
       let dir_mtime = match record.reported {
         ReportedBaseline::Directory(existing) => existing.or(mtime),

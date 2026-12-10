@@ -178,7 +178,7 @@ fn apply_scanned_entries(
     .map(|(path, _)| path.clone())
     .collect();
   for stale in stale_files {
-    let had_sub = dw.subs().has_file_or_missing(&stale);
+    let had_sub = dw.entry_subscribers().has_file_or_missing(&stale);
     dw.set_missing(&stale, initial);
     if had_sub {
       events.push(ScannedEvent {
@@ -200,7 +200,7 @@ fn apply_scanned_entries(
     .cloned()
     .collect();
   for stale_dir in stale_dirs {
-    let had_sub = dw.subs().has_file_or_missing(&stale_dir);
+    let had_sub = dw.entry_subscribers().has_file_or_missing(&stale_dir);
     dw.set_missing(&stale_dir, initial);
     diff.removed_subdirs.push(stale_dir.clone());
     if had_sub {

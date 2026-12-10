@@ -45,7 +45,7 @@ pub fn take_executor_events(watcher: &FsWatcher) -> Vec<ExecutorEvent> {
 pub fn begin_time_info_snapshot(
   watcher: &FsWatcher,
 ) -> impl FnOnce() -> (TimeInfoEntries, TimeInfoEntries) + '_ {
-  move || watcher.state.collect_time_info_entries()
+  move || watcher.state.manager.collect_time_info_entries()
 }
 
 pub struct AnalyzedEvents {
@@ -119,7 +119,7 @@ impl DirectoryAnalyzer {
   }
 
   pub fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
-    self.state.collect_time_info_entries()
+    self.state.manager.collect_time_info_entries()
   }
 
   pub fn analyze(&self) -> Vec<(InternedPath, RecursiveMode)> {
@@ -170,7 +170,7 @@ impl DirectoryAnalyzer {
         if let Some(dir) = DirectoryWatcher::owner(&path)
           && let Some(mut dw) = manager.directories.get_mut(&dir)
         {
-          dw.subs_mut().add(&path, kind, &path, start_ms);
+          dw.entry_subscribers_mut().add(&path, kind, &path, start_ms);
           if dw.scan().needs_initial_scan() {
             if seen_initial_dirs.insert(dir.clone()) {
               initial_scan_dirs.push(dir);
@@ -187,8 +187,7 @@ impl DirectoryAnalyzer {
         let norm = normalize_dir_path(&dir);
         let parent_missing = manager.parent_has_missing_sub_for_logical(&norm, &dir);
         if let Some(mut dw) = manager.directories.get_mut(&norm) {
-          dw.subs_mut()
-            .add(&norm, WatcherSubKind::Directory, &dir, start_ms);
+          dw.dir_subscribers_mut().add(&dir, start_ms);
           if dw.scan().needs_initial_scan() {
             if seen_initial_dirs.insert(norm.clone()) {
               initial_scan_dirs.push(norm);
@@ -389,7 +388,7 @@ impl ScanHarness {
   }
 
   pub fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
-    self.state.collect_time_info_entries()
+    self.state.manager.collect_time_info_entries()
   }
 
   pub fn reset(&self) {

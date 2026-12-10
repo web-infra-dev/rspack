@@ -19,7 +19,8 @@ impl WatcherManager {
     if let Some(dir) = DirectoryWatcher::owner(target)
       && let Some(mut dw) = self.directories.get_mut(&dir)
     {
-      dw.subs_mut().remove(target, kind, logical_path);
+      dw.entry_subscribers_mut()
+        .remove(target, kind, logical_path);
     }
   }
 
@@ -37,8 +38,8 @@ impl WatcherManager {
     let mut detach_parent = false;
     self.mutate_and_prune(&dir, &mut |dw| {
       if removed_kind.is_file_level()
-        && !dw.subs().has_file(path)
-        && dw.subs().has_missing(path)
+        && !dw.entry_subscribers().has_file(path)
+        && dw.entry_subscribers().has_missing(path)
         && !below_context
         && !dw.is_active_directory()
       {
@@ -70,8 +71,7 @@ impl WatcherManager {
 
     let (needs_initial_scan, events, nested_subdirs) = {
       let mut dw = self.watcher_mut(&norm);
-      dw.subs_mut()
-        .add(&norm, WatcherSubKind::Directory, logical_dir, start_time);
+      dw.dir_subscribers_mut().add(logical_dir, start_time);
       let turned_nested = dw.set_nested_watching(true);
       if dw.scan().is_initial() || is_dir {
         dw.mark_exists_on_disk(is_dir);
@@ -188,8 +188,7 @@ impl WatcherManager {
   ) {
     let norm = normalize_dir_path(target_dir);
     if let Some(mut dw) = self.directories.get_mut(&norm) {
-      dw.subs_mut()
-        .remove(&norm, WatcherSubKind::Directory, logical_dir);
+      dw.dir_subscribers_mut().remove(logical_dir);
     }
   }
 
@@ -474,7 +473,8 @@ impl WatcherManager {
   ) -> Option<FileAttachOutcome> {
     let dir = DirectoryWatcher::owner(target)?;
     let mut dw = self.watcher_mut(&dir);
-    dw.subs_mut().add(target, kind, logical_path, start_time);
+    dw.entry_subscribers_mut()
+      .add(target, kind, logical_path, start_time);
     if dw.scan().is_scanning() {
       let mode = ScanMode::from_initial(dw.scan().is_initial());
       dw.scan_mut().request_again(mode);

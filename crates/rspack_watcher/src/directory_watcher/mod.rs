@@ -1,41 +1,21 @@
 mod attach_scan;
 mod scan_state;
 mod snapshot;
-mod subscriptions;
+mod subscribers;
 
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 pub(crate) use scan_state::{ScanMode, ScanState};
 pub(crate) use snapshot::NestedAttachPlan;
-pub(crate) use subscriptions::SubscriptionTable;
+pub use subscribers::WatcherSubKind;
+pub(crate) use subscribers::{DirectorySubscribers, EntrySubscriberTable};
 
 use crate::{
   time::{FileRecord, FileTime},
   watcher_manager::{normalize_dir_path, os_dir_path},
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WatcherSubKind {
-  File,
-  Missing,
-  Directory,
-  DirectoryHop,
-}
-
-impl WatcherSubKind {
-  pub(crate) fn is_file_level(self) -> bool {
-    matches!(self, Self::File | Self::DirectoryHop)
-  }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WatcherSubscription {
-  pub kind: WatcherSubKind,
-  pub logical_path: InternedPath,
-  pub start_time: u64,
-}
-
 /// Single-directory autonomous watcher state owning direct child file records,
-/// direct child directory links, and direct subscriptions rooted in `self.path`.
+/// direct child directory links, own directory subscribers, and direct child entry subscribers.
 pub struct DirectoryWatcher {
   pub path: InternedPath,
   pub(crate) files: InternedPathMap<FileRecord>,
@@ -43,7 +23,8 @@ pub struct DirectoryWatcher {
   pub directory_safe_times: InternedPathMap<u64>,
   pub removed_times: InternedPathMap<u64>,
   removed_evicted_until: u64,
-  subs: SubscriptionTable,
+  dir_subscribers: DirectorySubscribers,
+  entry_subscribers: EntrySubscriberTable,
   pub nested_watching: bool,
   pub exists_on_disk: bool,
   pub last_watch_event: u64,
@@ -69,7 +50,8 @@ impl DirectoryWatcher {
       directory_safe_times: Default::default(),
       removed_times: Default::default(),
       removed_evicted_until: 0,
-      subs: SubscriptionTable::default(),
+      dir_subscribers: DirectorySubscribers::default(),
+      entry_subscribers: EntrySubscriberTable::default(),
       nested_watching: false,
       last_watch_event: 0,
       observed_dir_time: None,
@@ -87,12 +69,20 @@ impl DirectoryWatcher {
       .map(|parent| normalize_dir_path(&InternedPath::from(parent)))
   }
 
-  pub(crate) fn subs(&self) -> &SubscriptionTable {
-    &self.subs
+  pub(crate) fn dir_subscribers(&self) -> &DirectorySubscribers {
+    &self.dir_subscribers
   }
 
-  pub(crate) fn subs_mut(&mut self) -> &mut SubscriptionTable {
-    &mut self.subs
+  pub(crate) fn dir_subscribers_mut(&mut self) -> &mut DirectorySubscribers {
+    &mut self.dir_subscribers
+  }
+
+  pub(crate) fn entry_subscribers(&self) -> &EntrySubscriberTable {
+    &self.entry_subscribers
+  }
+
+  pub(crate) fn entry_subscribers_mut(&mut self) -> &mut EntrySubscriberTable {
+    &mut self.entry_subscribers
   }
 
   pub(crate) fn scan(&self) -> &ScanState {
@@ -104,23 +94,29 @@ impl DirectoryWatcher {
   }
 
   pub(crate) fn has_explicit_directory_sub(&self) -> bool {
-    self.subs.has_directory(&self.path)
+    !self.dir_subscribers.is_empty()
   }
 
   pub(crate) fn logical_directories(&self) -> Vec<InternedPath> {
-    self.subs.logical_directories(&self.path)
+    self.dir_subscribers.logical_paths()
   }
 
   pub(crate) fn min_directory_start_time(&self) -> Option<u64> {
-    self.subs.min_directory_start_time(&self.path)
+    self.dir_subscribers.min_start_time()
   }
 
   pub(crate) fn is_active_directory(&self) -> bool {
     self.has_explicit_directory_sub() || self.parent_context.is_some()
   }
 
+  pub(crate) fn has_any_subscriber(&self) -> bool {
+    !self.dir_subscribers.is_empty() || !self.entry_subscribers.is_empty()
+  }
+
   pub(crate) fn has_any_owner(&self) -> bool {
-    !self.subs.is_empty() || self.parent_context.is_some() || !self.parent_watch_targets.is_empty()
+    self.has_any_subscriber()
+      || self.parent_context.is_some()
+      || !self.parent_watch_targets.is_empty()
   }
 
   pub(crate) fn is_unused(&self) -> bool {
@@ -165,7 +161,7 @@ impl DirectoryWatcher {
 
   pub(crate) fn detach_parent_watch_target(&mut self, child: &InternedPath) {
     self.parent_watch_targets.remove(child);
-    if !self.nested_watching && !self.subs.has_file_or_missing(child) {
+    if !self.nested_watching && !self.entry_subscribers.has_file_or_missing(child) {
       self.files.remove(child);
     }
   }

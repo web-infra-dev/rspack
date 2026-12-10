@@ -1,4 +1,5 @@
 mod lifecycle;
+mod time_info;
 
 use std::{
   borrow::Cow,
@@ -18,7 +19,9 @@ use rspack_util::fx_hash::FxHashMap;
 
 #[cfg(feature = "testing")]
 use crate::directory_watcher::WatcherSubKind;
-use crate::{FsEventKind, directory_watcher::DirectoryWatcher, ignored::IgnoredMatcher};
+use crate::{
+  FsEventKind, TimeInfoEntries, directory_watcher::DirectoryWatcher, ignored::IgnoredMatcher,
+};
 
 #[cfg(feature = "testing")]
 #[derive(Clone, Default)]
@@ -193,7 +196,9 @@ impl WatcherManager {
   #[cfg(feature = "testing")]
   pub fn unwatch_file(&self, path: &InternedPath, kind: WatcherSubKind) {
     if let Some(dir) = DirectoryWatcher::owner(path) {
-      self.update_watcher(&dir, |watcher| watcher.subs_mut().remove(path, kind, path));
+      self.update_watcher(&dir, |watcher| {
+        watcher.entry_subscribers_mut().remove(path, kind, path)
+      });
     }
   }
 
@@ -201,9 +206,7 @@ impl WatcherManager {
   pub fn watch_directory(&self, dir: &InternedPath, start_time: u64) -> InternedPath {
     let norm = normalize_dir_path(dir);
     let mut watcher = self.watcher_mut(&norm);
-    watcher
-      .subs_mut()
-      .add(&norm, WatcherSubKind::Directory, dir, start_time);
+    watcher.dir_subscribers_mut().add(dir, start_time);
     watcher.set_nested_watching(true);
     watcher.mark_exists_on_disk(os_dir_path(&norm).is_dir());
     norm
@@ -212,14 +215,15 @@ impl WatcherManager {
   #[cfg(feature = "testing")]
   pub fn unwatch_directory(&self, dir: &InternedPath) {
     self.update_watcher(dir, |watcher| {
-      let watcher_path = watcher.path.clone();
-      watcher
-        .subs_mut()
-        .remove(&watcher_path, WatcherSubKind::Directory, dir);
+      watcher.dir_subscribers_mut().remove(dir);
       if !watcher.is_active_directory() {
         watcher.set_nested_watching(false);
       }
     });
+  }
+
+  pub(crate) fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
+    time_info::collect_time_info_entries(self)
   }
 
   pub(crate) fn is_closed(&self) -> bool {
@@ -264,7 +268,7 @@ impl WatcherManager {
     DirectoryWatcher::owner(norm)
       .and_then(|parent| self.directories.get(&parent))
       .map_or_else(InternedPathSet::default, |dw| {
-        dw.subs().missing_logical_paths(norm)
+        dw.entry_subscribers().missing_logical_paths(norm)
       })
   }
 
@@ -276,7 +280,7 @@ impl WatcherManager {
     DirectoryWatcher::owner(norm)
       .and_then(|parent| self.directories.get(&parent))
       .is_some_and(|dw| {
-        dw.subs()
+        dw.entry_subscribers()
           .has_missing_for_normalized_logical(norm, logical_dir)
       })
   }

@@ -229,7 +229,7 @@ pub(crate) async fn process_watch_event(
         .filter(|entry| {
           let dw = entry.value();
           !dw.nested_watching
-            && !dw.subs().is_empty()
+            && dw.has_any_subscriber()
             && (dw.path == norm || dw.path.starts_with(&norm))
         })
         .map(|entry| entry.key().clone())
@@ -243,8 +243,10 @@ pub(crate) async fn process_watch_event(
         let ev_kind = if ev.kind == FsEventKind::Change
           && DirectoryWatcher::owner(&ev.path)
             .and_then(|owner_dir| manager.directories.get(&owner_dir))
-            .is_some_and(|dw| dw.subs().has_missing(&ev.path) && !dw.subs().has_file(&ev.path))
-        {
+            .is_some_and(|dw| {
+              dw.entry_subscribers().has_missing(&ev.path)
+                && !dw.entry_subscribers().has_file(&ev.path)
+            }) {
           FsEventKind::Create
         } else {
           ev.kind
@@ -330,7 +332,7 @@ fn is_relevant_disk_event(
   if let Some(owner_dir) = owner
     && let Some(dw) = manager.directories.get(owner_dir)
     && (dw.nested_watching
-      || dw.subs().has_file_or_missing(path)
+      || dw.entry_subscribers().has_file_or_missing(path)
       || dw.has_parent_watch_target(norm)
       || dw.directories.contains(norm)
       || dw.files.contains_key(path)
@@ -351,7 +353,7 @@ fn is_relevant_disk_event(
       && manager
         .directories
         .get(&ancestor_owner)
-        .is_some_and(|dw| dw.subs().has_missing(&ancestor))
+        .is_some_and(|dw| dw.entry_subscribers().has_missing(&ancestor))
     {
       return true;
     }
@@ -400,7 +402,7 @@ fn update_present_entry(
   let mut should_proceed = true;
 
   if let Some(mut dw) = manager.directories.get_mut(owner_dir) {
-    let is_watched_path = dw.subs().has_file_or_missing(path);
+    let is_watched_path = dw.entry_subscribers().has_file_or_missing(path);
     let is_nested = dw.nested_watching;
     if is_dir
       && (is_watched_path || is_nested)
@@ -431,7 +433,7 @@ fn update_present_entry(
         .get(path)
         .map_or(ReportedBaseline::Unknown, |rec| rec.reported);
       let scanned_file_baseline = !is_dir
-        && !(appeared && !dw.subs().has_file(path))
+        && !(appeared && !dw.entry_subscribers().has_file(path))
         && dw
           .files
           .get(path)
