@@ -24,7 +24,7 @@ use rspack_hook::{plugin, plugin_hook};
 use rustc_hash::FxHashSet;
 use tokio::sync::{OnceCell, RwLock};
 
-use crate::{COMPILER_REFERENCES, error::RspackResultToNapiResultExt, js_tasks::WorkerThreadId};
+use crate::{COMPILER_REFERENCES, error::RspackResultToNapiResultExt};
 
 pub type JsLoaderRunner = ThreadsafeFunction<
   JsLoaderRunRequest,
@@ -120,7 +120,6 @@ pub(crate) struct JsLoaderRspackPlugin {
   /// This complex data structure is used to avoid deadlock when running loaders which contain `importModule`
   /// See: https://github.com/web-infra-dev/rspack/pull/10632
   pub(crate) runner: Mutex<Arc<tokio::sync::OnceCell<JsLoaderRunner>>>,
-  pub(crate) pool_owner: Option<WorkerThreadId>,
   pub(crate) loaders_without_pitch: RwLock<FxHashSet<String>>,
 }
 
@@ -128,7 +127,6 @@ impl JsLoaderRspackPlugin {
   pub fn new(
     runner_getter: JsLoaderRunnerGetter,
     compiler_thread_id: u32,
-    pool_owner: Option<WorkerThreadId>,
     compiler_loader_options: Option<std::result::Result<Arc<[u8]>, String>>,
     experiments_css: Option<bool>,
   ) -> Self {
@@ -139,7 +137,6 @@ impl JsLoaderRspackPlugin {
       experiments_css,
       runner_getter,
       Mutex::default(),
-      pool_owner,
       RwLock::new(FxHashSet::default()),
     )
   }

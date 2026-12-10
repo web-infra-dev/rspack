@@ -5,8 +5,7 @@ use std::{cell::RefCell, sync::Arc};
 
 use dispatcher::JsTaskDispatcher;
 pub(crate) use dispatcher::{
-  WorkerThreadId, close_owner_dispatcher, dispatcher_for_owner, ensure_compiler_thread_registered,
-  is_live_compiler_thread, register_shared_host, resolve_pool_owner,
+  close_owner_dispatcher, dispatcher_for_owner, ensure_owner_dispatcher,
 };
 use napi::bindgen_prelude::*;
 use rspack_napi::threadsafe_function::DynThreadsafeFunction;
@@ -114,26 +113,13 @@ pub fn subscribe_js_tasks(
 }
 
 #[napi]
+pub fn ensure_js_task_pool(env: Env, owner_thread_id: u32) -> napi::Result<()> {
+  ensure_owner_dispatcher(&env, owner_thread_id)
+}
+
+#[napi]
 pub fn close_js_task_pool(owner_thread_id: u32) {
   if !cfg!(target_family = "wasm") {
     close_owner_dispatcher(owner_thread_id);
   }
-}
-
-#[napi]
-pub fn register_shared_js_task_pool(env: Env) -> napi::Result<bool> {
-  register_shared_host(&env)
-}
-
-#[napi]
-pub fn resolve_js_task_pool_owner(env: Env, thread_id: u32) -> napi::Result<u32> {
-  resolve_pool_owner(&env, thread_id)
-}
-
-#[napi]
-pub fn is_compiler_thread_alive(thread_id: u32) -> bool {
-  if cfg!(target_family = "wasm") {
-    return true;
-  }
-  is_live_compiler_thread(thread_id)
 }

@@ -858,8 +858,6 @@ impl<'a> BuiltinPlugin<'a> {
         let compiler_thread_id = options
           .get_named_property::<Option<u32>>("threadId")?
           .unwrap_or(0);
-        let pool_owner = options.get_named_property::<Option<u32>>("poolOwner")?;
-        crate::js_tasks::ensure_compiler_thread_registered(&env, compiler_thread_id)?;
         let loader_options =
           if let Some(err) = options.get_named_property::<Option<String>>("loaderOptionsError")? {
             Some(Err(err))
@@ -874,7 +872,6 @@ impl<'a> BuiltinPlugin<'a> {
           JsLoaderRspackPlugin::new(
             loader_runner_getter,
             compiler_thread_id,
-            pool_owner,
             loader_options,
             experiments_css,
           )

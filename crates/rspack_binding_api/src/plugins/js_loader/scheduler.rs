@@ -90,12 +90,8 @@ pub(crate) async fn loader_yield(
       self.compiler_loader_options.as_ref(),
       self.experiments_css,
     )?;
-    let dispatcher = match self.pool_owner {
-      Some(owner) => dispatcher_for_owner(owner),
-      // Dynamic `Rule.use` functions may register parallel loaders after JsCompiler creation.
-      None => dispatcher_for_owner(self.compiler_thread_id).or_else(|| dispatcher_for_owner(0)),
-    }
-    .ok_or_else(|| error!("No parallel loader workers are available"))?;
+    let dispatcher = dispatcher_for_owner(self.compiler_thread_id)
+      .ok_or_else(|| error!("No parallel loader workers are available"))?;
     dispatcher.dispatch_worker(JsTask::Loader(task));
     reply
       .await

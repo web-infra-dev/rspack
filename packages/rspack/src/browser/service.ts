@@ -51,9 +51,3 @@ export function registerParallelLoader(_compiler: Compiler): void {}
 export function getCompilerThreadId(): number {
   return 0;
 }
-
-export function getParallelLoaderPoolOwner(
-  _compiler: Compiler,
-): number | undefined {
-  return undefined;
-}

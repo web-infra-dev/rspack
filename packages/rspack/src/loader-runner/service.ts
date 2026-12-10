@@ -3,9 +3,8 @@ import path from 'node:path';
 import type { MessagePort } from 'node:worker_threads';
 import {
   closeJsTaskPool,
+  ensureJsTaskPool,
   formatDiagnostic,
-  registerSharedJsTaskPool,
-  resolveJsTaskPoolOwner,
   type CompilationId,
   type CompilerId,
 } from '@rspack/binding';
@@ -21,7 +20,6 @@ import {
   checkCloneableProps,
   RequestType,
   readAdditionalData,
-  SHARED_POOL_MESSAGE_KEY,
   serializeCompilerLoaderOptionsForParallel,
   type WorkerLogEntry,
   type WorkerRpcRequest,
@@ -69,19 +67,6 @@ const owner = getCompilerThreadId();
 const parallelCompilers = new WeakSet<Compiler>();
 const workerServers = new Map<number, RpcServer>();
 
-type WorkerOptions = { maxWorkers?: number };
-type SharedPoolMessage =
-  | {
-      [SHARED_POOL_MESSAGE_KEY]: true;
-      type: 'ensure';
-      options?: WorkerOptions;
-    }
-  | {
-      [SHARED_POOL_MESSAGE_KEY]: true;
-      type: 'start';
-      options?: WorkerOptions;
-      replyPort: MessagePort;
-    };
 type BridgeConnectMessage = {
   [BRIDGE_CONNECT_KEY]: true;
   workerThreadId: number;
@@ -92,8 +77,6 @@ let pool: Tinypool | undefined;
 let initialization: Promise<void> | undefined;
 let workerPoolFailed = false;
 let compilerBridgeHostInitialized = false;
-let poolOwner: number | undefined;
-let sharedWorkerOptions: WorkerOptions | undefined;
 
 const watchedThreads = new WeakSet<object>();
 
@@ -291,12 +274,25 @@ function getWorkerExecArgv(): string[] | undefined {
   });
 }
 
-function ensureNativeLoaderWorkersLocal(options?: WorkerOptions): void {
+function ensureCompilerBridgeHost(): void {
+  if (compilerBridgeHostInitialized) return;
+  compilerBridgeHostInitialized = true;
+  process.on('workerMessage', (value: unknown) => {
+    if (!value || typeof value !== 'object' || !(BRIDGE_CONNECT_KEY in value)) {
+      return;
+    }
+    const { workerThreadId, port } = value as BridgeConnectMessage;
+    attachWorkerRequestPort(port, workerThreadId);
+  });
+}
+
+function ensureNativeLoaderWorkers(): void {
   if (initialization) return;
+  ensureJsTaskPool(owner);
   ensureCompilerBridgeHost();
   initialization = import('tinypool')
     .then(async ({ Tinypool }) => {
-      const configuredMaxWorkers = getMaxWorkers() ?? options?.maxWorkers;
+      const configuredMaxWorkers = getMaxWorkers();
       const maxWorkersFromEnv = parseInt(
         process.env.RSPACK_LOADER_WORKER_THREADS || '',
         10,
@@ -329,142 +325,12 @@ function ensureNativeLoaderWorkersLocal(options?: WorkerOptions): void {
   void initialization.catch(() => {});
 }
 
-function initMainLoaderPoolHost(): void {
-  if (IS_BROWSER || process.env.WASM) return;
-  const workerThreads =
-    require('node:worker_threads') as typeof import('node:worker_threads');
-  if (!workerThreads.isMainThread) {
-    return;
-  }
-  const hadFallback = registerSharedJsTaskPool();
-  if (hadFallback) {
-    console.warn(
-      '[Rspack] @rspack/core was loaded on the main thread after a worker thread already initialized a local parallel loader pool. Load @rspack/core on the main thread before starting worker threads to share a single loader worker pool and avoid duplicate thread pool overhead.',
-    );
-  }
-  process.on('workerMessage', (value: unknown) => {
-    if (
-      !value ||
-      typeof value !== 'object' ||
-      !(SHARED_POOL_MESSAGE_KEY in value)
-    ) {
-      return;
-    }
-    const message = value as SharedPoolMessage;
-    if (message.type === 'ensure') {
-      ensureNativeLoaderWorkersLocal(message.options);
-      return;
-    }
-    if (message.type === 'start') {
-      void (async () => {
-        try {
-          ensureNativeLoaderWorkersLocal(message.options);
-          await initialization;
-          message.replyPort.postMessage({ ok: true });
-        } catch (error) {
-          const err = error instanceof Error ? error : new Error(String(error));
-          message.replyPort.postMessage({ error: err.message });
-        } finally {
-          message.replyPort.close();
-        }
-      })();
-    }
-  });
-}
-initMainLoaderPoolHost();
-
-function ensureCompilerBridgeHost(): void {
-  if (compilerBridgeHostInitialized) return;
-  compilerBridgeHostInitialized = true;
-  process.on('workerMessage', (value: unknown) => {
-    if (!value || typeof value !== 'object' || !(BRIDGE_CONNECT_KEY in value)) {
-      return;
-    }
-    const { workerThreadId, port } = value as BridgeConnectMessage;
-    attachWorkerRequestPort(port, workerThreadId);
-  });
-}
-
-function getPoolOwner(): number {
-  return (poolOwner ??= resolveJsTaskPoolOwner(owner));
-}
-
-async function startSharedNativeLoaderWorkers(
-  targetOwner: number,
-): Promise<void> {
-  ensureCompilerBridgeHost();
-  const { MessageChannel, postMessageToThread } =
-    require('node:worker_threads') as typeof import('node:worker_threads');
-  const { port1, port2 } = new MessageChannel();
-  const resultPromise = new Promise<void>((resolve, reject) => {
-    port1.once('message', (response: { ok?: boolean; error?: string }) => {
-      if (response?.error) reject(new Error(response.error));
-      else resolve();
-    });
-    port1.once('close', () => {
-      reject(new Error('Main thread loader pool handshake closed'));
-    });
-  });
-  void resultPromise.catch(() => {});
-  try {
-    await postMessageToThread(
-      targetOwner,
-      {
-        [SHARED_POOL_MESSAGE_KEY]: true,
-        type: 'start',
-        options: sharedWorkerOptions,
-        replyPort: port2,
-      },
-      [port2],
-    );
-    await resultPromise;
-  } finally {
-    port1.close();
-  }
-}
-
 async function startNativeLoaderWorkers(): Promise<void> {
-  const targetOwner = getPoolOwner();
-  if (targetOwner !== owner) {
-    await startSharedNativeLoaderWorkers(targetOwner);
-    return;
-  }
   await initialization;
-}
-
-function ensureNativeLoaderWorkers(options?: WorkerOptions): void {
-  const localMaxWorkers = getMaxWorkers();
-  const resolvedOptions =
-    options ??
-    (localMaxWorkers !== undefined
-      ? { maxWorkers: localMaxWorkers }
-      : undefined);
-  const targetOwner = getPoolOwner();
-  if (targetOwner !== owner) {
-    ensureCompilerBridgeHost();
-    if (!sharedWorkerOptions && resolvedOptions) {
-      sharedWorkerOptions = resolvedOptions;
-    }
-    const { postMessageToThread } =
-      require('node:worker_threads') as typeof import('node:worker_threads');
-    void postMessageToThread(targetOwner, {
-      [SHARED_POOL_MESSAGE_KEY]: true,
-      type: 'ensure',
-      options: sharedWorkerOptions ?? resolvedOptions,
-    }).catch(() => {});
-    return;
-  }
-  ensureNativeLoaderWorkersLocal(resolvedOptions);
 }
 
 export function hasParallelLoaders(compiler: Compiler): boolean {
   return parallelCompilers.has(compiler);
-}
-
-export function getParallelLoaderPoolOwner(
-  compiler: Compiler,
-): number | undefined {
-  return parallelCompilers.has(compiler) ? getPoolOwner() : undefined;
 }
 
 export function assertCloneableBuildInfo(
