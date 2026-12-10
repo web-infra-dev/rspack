@@ -1,4 +1,5 @@
 mod associations;
+mod recover;
 mod remove;
 
 use std::{
@@ -6,7 +7,10 @@ use std::{
   time::{SystemTime, UNIX_EPOCH},
 };
 
-use associations::{UniqueEvents, collect_present_associations, collect_scanned_discoveries};
+use associations::collect_present_associations;
+use recover::{
+  RecoveryAccumulator, recover_absent_explicit_dirs, recover_reappeared_subtrees, scan_new_subdir,
+};
 use remove::handle_remove_event;
 use rspack_paths::InternedPath;
 use rspack_util::time::current_time;
@@ -16,12 +20,27 @@ use crate::{
   analyzer::{Analyzer, RecommendedAnalyzer},
   directory_watcher::DirectoryWatcher,
   disk_watcher::DiskWatcher,
-  scan::{DirWatchHook, scan_directory_tree},
   time::{
     FileRecord, ReportedBaseline, disk_mtime, metadata_mtime, mtime_accuracy, mtime_to_millis,
   },
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
+
+pub(super) struct EventTarget<'a> {
+  pub(super) path: &'a InternedPath,
+  pub(super) norm: InternedPath,
+  pub(super) owner: Option<InternedPath>,
+}
+
+impl<'a> EventTarget<'a> {
+  fn new(path: &'a InternedPath) -> Self {
+    Self {
+      path,
+      norm: normalize_dir_path(path),
+      owner: DirectoryWatcher::owner(path),
+    }
+  }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum EventOrigin {
@@ -48,30 +67,27 @@ pub(crate) async fn process_watch_event(
   let appeared = matches!(origin, EventOrigin::Disk { appeared: true })
     || (matches!(origin, EventOrigin::Injected) && kind == FsEventKind::Create);
 
-  let norm = normalize_dir_path(path);
-  let owner = DirectoryWatcher::owner(path);
-  if !matches!(origin, EventOrigin::Scan) && manager.is_ignored_path(path.as_ref()).await {
+  let target = EventTarget::new(path);
+  if !matches!(origin, EventOrigin::Scan) && manager.is_ignored_path(target.path.as_ref()).await {
     return None;
   }
 
-  if matches!(origin, EventOrigin::Disk { .. })
-    && !is_relevant_disk_event(manager, path, &norm, owner.as_ref())
-  {
+  if matches!(origin, EventOrigin::Disk { .. }) && !is_relevant_disk_event(manager, &target) {
     return None;
   }
 
   let explicit_remove = kind == FsEventKind::Remove && !matches!(origin, EventOrigin::Disk { .. });
   let initial_missing = explicit_remove && matches!(origin, EventOrigin::Scan);
-  let lstat = std::fs::symlink_metadata(os_dir_path(path).as_ref()).ok();
+  let lstat = std::fs::symlink_metadata(os_dir_path(target.path).as_ref()).ok();
   let exists = lstat.is_some();
   let dangling_explicit_dir = initial_missing
     && lstat
       .as_ref()
       .is_some_and(|meta| meta.file_type().is_symlink())
-    && !os_dir_path(&norm).is_dir()
+    && !os_dir_path(&target.norm).is_dir()
     && manager
       .directories
-      .get(&norm)
+      .get(&target.norm)
       .is_some_and(|dw| dw.has_explicit_directory_sub());
   let effective_kind = match kind {
     FsEventKind::Change | FsEventKind::Create if !exists => FsEventKind::Remove,
@@ -81,21 +97,20 @@ pub(crate) async fn process_watch_event(
 
   let replaced_on_disk = kind == FsEventKind::Remove && exists && !dangling_explicit_dir;
   let now = current_time();
-  let mut recovered_events = UniqueEvents::default();
 
   if effective_kind == FsEventKind::Remove {
     if matches!(origin, EventOrigin::Scan)
       && kind != FsEventKind::Remove
-      && manager.is_ignored_path(path.as_ref()).await
+      && manager.is_ignored_path(target.path.as_ref()).await
     {
       return None;
     }
     return handle_remove_event(
       manager,
       analyzer,
-      path,
-      &norm,
-      owner.as_ref(),
+      target.path,
+      &target.norm,
+      target.owner.as_ref(),
       initial_missing,
       matches!(origin, EventOrigin::Scan),
       now,
@@ -106,16 +121,16 @@ pub(crate) async fn process_watch_event(
   let meta = lstat.expect("exists is true");
   let is_symlink = meta.file_type().is_symlink();
   let is_dir = meta.is_dir();
-  let effective_dir = is_dir || (is_symlink && os_dir_path(path).is_dir());
+  let effective_dir = is_dir || (is_symlink && os_dir_path(target.path).is_dir());
   let lstat_mtime = metadata_mtime(&meta);
 
-  if explicit_remove && let Some(owner_dir) = &owner {
+  if explicit_remove && let Some(owner_dir) = &target.owner {
     let is_scan = matches!(origin, EventOrigin::Scan);
     manager.update_watcher(owner_dir, |dw| {
       if is_scan {
-        dw.clear_file(path, FileRecord::clear_absent);
+        dw.clear_file(target.path, FileRecord::clear_absent);
       } else {
-        dw.clear_file(path, |rec| {
+        dw.clear_file(target.path, |rec| {
           rec.time = None;
           rec.reported = ReportedBaseline::Unknown;
         });
@@ -123,11 +138,11 @@ pub(crate) async fn process_watch_event(
     });
   }
 
-  let (should_proceed, scan_new_subdir) = update_present_entry(
+  let (should_proceed, needs_new_subdir_scan) = update_present_entry(
     manager,
-    path,
-    &norm,
-    owner.as_ref(),
+    target.path,
+    &target.norm,
+    target.owner.as_ref(),
     is_dir,
     is_symlink,
     &meta,
@@ -139,208 +154,66 @@ pub(crate) async fn process_watch_event(
     return None;
   }
 
-  let mut extra_associated = Vec::new();
-
-  if scan_new_subdir {
-    let watch_hook = disk_watcher.map(|dw| dw.as_ref() as &dyn DirWatchHook);
-    let scanned = scan_directory_tree(manager, vec![norm.clone()], false, watch_hook).await;
-    collect_scanned_discoveries(
-      manager,
-      scanned,
-      &mut recovered_events,
-      &mut extra_associated,
-    );
+  let mut recovery = RecoveryAccumulator::default();
+  if needs_new_subdir_scan {
+    scan_new_subdir(manager, &target.norm, disk_watcher, &mut recovery).await;
   }
-
   if effective_dir {
-    // Recover any absent explicit directories at or below `norm` (e.g. parent
-    // directory moved back into place, or explicit directory symlink appeared).
-    // O(1) when `absent_dws` is empty.
-    if !manager.absent_dws.is_empty() {
-      let recovered_dirs: Vec<InternedPath> = manager
-        .absent_dws
-        .iter()
-        .filter(|entry| {
-          let candidate = entry.key();
-          (*candidate == norm || candidate.starts_with(&norm)) && os_dir_path(candidate).is_dir()
-        })
-        .map(|entry| entry.key().clone())
-        .collect();
-      for dir in recovered_dirs {
-        if manager.is_closed() {
-          break;
-        }
-        let still_explicit = manager
-          .directories
-          .get(&dir)
-          .is_some_and(|dw| dw.has_explicit_directory_sub());
-        if !still_explicit {
-          continue;
-        }
-        manager.absent_dws.remove(&dir);
-        let dir_lstat = std::fs::symlink_metadata(os_dir_path(&dir).as_ref()).ok();
-        let dir_is_symlink = dir_lstat
-          .as_ref()
-          .is_some_and(|meta| meta.file_type().is_symlink());
-        let mut linked_parent = None;
-        if !dir_is_symlink
-          && let Some(parent) = DirectoryWatcher::owner(&dir)
-          && let Some(mut parent_dw) = manager.directories.get_mut(&parent)
-          && parent_dw.nested_watching
-        {
-          let birthtime = dir_lstat
-            .as_ref()
-            .and_then(|meta| meta.created().or_else(|_| meta.modified()).ok())
-            .unwrap_or(UNIX_EPOCH);
-          let mtime = dir_lstat.as_ref().and_then(metadata_mtime);
-          parent_dw.set_directory(&dir, birthtime, mtime, false);
-          parent_dw.scan_mut().record_live_update(&dir);
-          linked_parent = Some(parent);
-        }
-        if let Some(mut dw) = manager.directories.get_mut(&dir) {
-          if let Some(parent) = linked_parent {
-            dw.attach_parent_context(parent);
-          } else {
-            dw.mark_exists_on_disk(true);
-          }
-        } else {
-          continue;
-        }
-        if dir_is_symlink && !manager.attach_symlink_parent_watch(&dir, true) {
-          continue;
-        }
-        let watch_hook = disk_watcher.map(|dw| dw.as_ref() as &dyn DirWatchHook);
-        let scanned = scan_directory_tree(manager, vec![dir.clone()], false, watch_hook).await;
-        collect_scanned_discoveries(
-          manager,
-          scanned,
-          &mut recovered_events,
-          &mut extra_associated,
-        );
-      }
-    }
-
-    // If a directory moved or appeared into place, recover watched non-nested
-    // directories below it by re-scanning their entries.
+    recover_absent_explicit_dirs(manager, &target.norm, disk_watcher, &mut recovery).await;
     if (appeared || replaced_on_disk) && !is_symlink {
-      let candidate_dirs: Vec<InternedPath> = manager
-        .directories
-        .iter()
-        .filter(|entry| {
-          let dw = entry.value();
-          !dw.nested_watching
-            && dw.has_any_subscriber()
-            && (dw.path == norm || dw.path.starts_with(&norm))
-        })
-        .map(|entry| entry.key().clone())
-        .collect();
-      let scanned = if candidate_dirs.is_empty() {
-        Vec::new()
-      } else {
-        scan_directory_tree(manager, candidate_dirs, false, None).await
-      };
-      for ev in scanned {
-        let ev_kind = if ev.kind == FsEventKind::Change
-          && DirectoryWatcher::owner(&ev.path)
-            .and_then(|owner_dir| manager.directories.get(&owner_dir))
-            .is_some_and(|dw| {
-              dw.entry_subscribers().has_missing(&ev.path)
-                && !dw.entry_subscribers().has_file(&ev.path)
-            }) {
-          FsEventKind::Create
-        } else {
-          ev.kind
-        };
-        let assoc = collect_present_associations(
-          manager,
-          &ev.path,
-          &normalize_dir_path(&ev.path),
-          false,
-          false,
-          ev_kind,
-          None,
-        );
-        if !assoc.dependencies.is_empty() {
-          for raw_ev in assoc.raw {
-            recovered_events.push(raw_ev.path, raw_ev.kind);
-          }
-          extra_associated.extend(assoc.dependencies);
-        }
-      }
-      if !scan_new_subdir {
-        let nested_candidates: Vec<InternedPath> = manager
-          .directories
-          .iter()
-          .filter(|entry| {
-            let dw = entry.value();
-            dw.nested_watching && (dw.path == norm || dw.path.starts_with(&norm))
-          })
-          .map(|entry| entry.key().clone())
-          .collect();
-        if !nested_candidates.is_empty() {
-          let watch_hook = disk_watcher.map(|dw| dw.as_ref() as &dyn DirWatchHook);
-          let scanned = scan_directory_tree(manager, nested_candidates, false, watch_hook).await;
-          collect_scanned_discoveries(
-            manager,
-            scanned,
-            &mut recovered_events,
-            &mut extra_associated,
-          );
-        }
-      }
+      recover_reappeared_subtrees(
+        manager,
+        &target.norm,
+        needs_new_subdir_scan,
+        disk_watcher,
+        &mut recovery,
+      )
+      .await;
     }
   }
 
   let mut assoc = collect_present_associations(
     manager,
-    path,
-    &norm,
+    target.path,
+    &target.norm,
     is_dir,
     is_symlink,
     effective_kind,
     (!matches!(origin, EventOrigin::Scan)).then_some(now),
   );
-  assoc.dependencies.extend(extra_associated);
+  assoc.dependencies.extend(recovery.dependencies);
 
   if matches!(origin, EventOrigin::Scan) {
-    analyzer.invalidate_path(path);
+    analyzer.invalidate_path(target.path);
     for dep in &assoc.dependencies {
       analyzer.invalidate_path(&dep.path);
     }
   }
 
-  (!assoc.dependencies.is_empty() || !recovered_events.is_empty()).then(|| {
-    let recovered = recovered_events.into_vec();
-    ResolvedEvents {
-      dependencies: assoc.dependencies,
-      raw: assoc.raw,
-      recovered,
-      context_removal: None,
-    }
+  (!assoc.dependencies.is_empty() || !recovery.recovered.is_empty()).then(|| ResolvedEvents {
+    dependencies: assoc.dependencies,
+    raw: assoc.raw,
+    recovered: recovery.recovered.into_vec(),
+    context_removal: None,
   })
 }
 
-fn is_relevant_disk_event(
-  manager: &WatcherManager,
-  path: &InternedPath,
-  norm: &InternedPath,
-  owner: Option<&InternedPath>,
-) -> bool {
-  if !manager.absent_dws.is_empty() || manager.directories.contains_key(norm) {
+fn is_relevant_disk_event(manager: &WatcherManager, target: &EventTarget<'_>) -> bool {
+  if !manager.absent_dws.is_empty() || manager.directories.contains_key(&target.norm) {
     return true;
   }
-  if let Some(owner_dir) = owner
+  if let Some(owner_dir) = target.owner.as_ref()
     && let Some(dw) = manager.directories.get(owner_dir)
     && (dw.nested_watching
-      || dw.entry_subscribers().has_file_or_missing(path)
-      || dw.has_parent_watch_target(norm)
-      || dw.directories.contains(norm)
-      || dw.files.contains_key(path)
+      || dw.entry_subscribers().has_file_or_missing(target.path)
+      || dw.has_parent_watch_target(&target.norm)
+      || dw.directories.contains(&target.norm)
+      || dw.files.contains_key(target.path)
       || !dw.scan().is_initial())
   {
     return true;
   }
-  for ancestor_path in path.ancestors().skip(1) {
+  for ancestor_path in target.path.ancestors().skip(1) {
     let ancestor = normalize_dir_path(&InternedPath::from(ancestor_path));
     if manager
       .directories
@@ -359,7 +232,7 @@ fn is_relevant_disk_event(
     }
   }
   // Allow moves/removals of an unwatched ancestor directory containing a DW in O(1).
-  manager.has_descendant_dw(norm)
+  manager.has_descendant_dw(&target.norm)
 }
 
 #[allow(clippy::too_many_arguments)]
