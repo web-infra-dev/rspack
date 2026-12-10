@@ -1187,7 +1187,7 @@ async fn compilation(
   compilation: &mut Compilation,
   _params: &mut CompilationParams,
 ) -> Result<()> {
-  compilation.dependency_import_binding_scopes |= self.scopes && self.columns;
+  compilation.import_binding_scopes |= self.scopes && self.columns;
   if !compilation.options.experiments.new_cache.devtool {
     compilation.use_source_map_dev_tool_plugin_cache = true;
   }

@@ -542,7 +542,7 @@ impl ESMImportSpecifierDependencyTemplate {
         Some(dep.shorthand || asi_safe),
         dep.phase,
       );
-      if compilation.dependency_import_binding_scopes
+      if compilation.import_binding_scopes
         && concatenation_scope.is_none()
         && dep.phase == ImportPhase::Evaluation
         && let Some(target_module) = target_module

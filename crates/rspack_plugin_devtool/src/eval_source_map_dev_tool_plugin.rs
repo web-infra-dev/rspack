@@ -88,7 +88,7 @@ async fn compilation(
   compilation: &mut Compilation,
   _params: &mut CompilationParams,
 ) -> Result<()> {
-  compilation.dependency_import_binding_scopes |= self.scopes && self.columns;
+  compilation.import_binding_scopes |= self.scopes && self.columns;
   let hooks = JsPlugin::get_compilation_hooks_mut(compilation.id());
   let mut hooks = hooks.write().await;
   hooks
