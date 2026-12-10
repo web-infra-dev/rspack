@@ -44,7 +44,7 @@ console.log(output.code);
 
 In addition to using the `swc` API directly, you can also use it in loaders or plugins to help with code transform or minify.
 
-```js title="my-loader.mjs"
+```js filename="my-loader.mjs"
 export default function myLoader(source) {
   const { swc } = this._compiler.rspack.experiments;
   const customCode = `
@@ -67,7 +67,7 @@ export default function myLoader(source) {
 }
 ```
 
-```ts title="my-plugin.mjs"
+```ts filename="my-plugin.mjs"
 class MyPlugin {
   apply(compiler) {
     const { swc } = compiler.rspack.experiments;

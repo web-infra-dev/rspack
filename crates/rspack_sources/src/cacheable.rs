@@ -15,7 +15,7 @@ use crate::{
   BoxSource, CachedSource, ConcatSource, OriginalSource, RawBufferSource, RawGeneratedSource,
   RawIndexMapSource, RawRegularMapSource, RawStringSource, ReplaceSource, ReplacementEnforce,
   Source, SourceExt, SourceMap, SourceMapSource, SourceMapSourceOptions,
-  raw_index_map_source::SectionContent, source::shared_slice,
+  raw_index_map_source::SectionContent, source_map::shared_slice,
 };
 
 /// Source map fields stored without an intermediate JSON representation.

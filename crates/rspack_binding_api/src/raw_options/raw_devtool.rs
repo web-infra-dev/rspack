@@ -5,7 +5,7 @@ use napi::{
   bindgen_prelude::{Either3, Null},
 };
 use napi_derive::napi;
-use rspack_core::PathData;
+use rspack_core::{DevtoolEntry, DevtoolOptions, PathData};
 use rspack_plugin_devtool::{
   Append, EvalDevToolModulePluginOptions, ModuleFilenameTemplate, ModuleFilenameTemplateFnCtx,
 };
@@ -14,6 +14,61 @@ use crate::{
   asset_condition::{RawAssetConditions, into_asset_conditions},
   compiler_scoped_tsfn::CompilerScopedTsFnHandle as ThreadsafeFunction,
 };
+
+#[napi(string_enum)]
+#[derive(Debug)]
+pub enum JsDevtoolType {
+  #[napi(value = "javascript")]
+  JavaScript,
+  #[napi(value = "css")]
+  Css,
+  #[napi(value = "all")]
+  All,
+}
+
+#[derive(Debug)]
+#[napi(object, object_to_js = false)]
+pub struct JsDevtoolEntry {
+  #[napi(ts_type = "'javascript' | 'css' | 'all'")]
+  pub r#type: JsDevtoolType,
+  #[napi(ts_type = "string | false")]
+  pub r#use: Either<String, bool>,
+}
+
+impl TryFrom<JsDevtoolEntry> for DevtoolEntry {
+  type Error = rspack_error::Error;
+
+  fn try_from(entry: JsDevtoolEntry) -> rspack_error::Result<Self> {
+    let value = match entry.r#use {
+      Either::A(value) => Some(value),
+      Either::B(false) => None,
+      Either::B(true) => {
+        return Err(rspack_error::error!(
+          "devtool entry's use must be a string or false"
+        ));
+      }
+    };
+    Ok(match entry.r#type {
+      JsDevtoolType::JavaScript => Self::JavaScript(value),
+      JsDevtoolType::Css => Self::Css(value),
+      JsDevtoolType::All => Self::All(value),
+    })
+  }
+}
+
+pub fn normalize_raw_devtool(
+  raw: Either<String, Vec<JsDevtoolEntry>>,
+) -> rspack_error::Result<DevtoolOptions> {
+  match raw {
+    Either::A(value) => Ok(DevtoolOptions::String(value)),
+    Either::B(entries) => Ok(DevtoolOptions::Array(
+      entries
+        .into_iter()
+        .map(TryInto::try_into)
+        .collect::<rspack_error::Result<_>>()?,
+    )),
+  }
+}
 
 type RawAppend = Either3<String, bool, ThreadsafeFunction<RawPathData, String>>;
 

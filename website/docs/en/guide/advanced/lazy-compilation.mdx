@@ -18,7 +18,7 @@ Lazy compilation is only effective for dev builds and does not affect production
 
 For users of `@rspack/cli`, you can enable lazy compilation through [lazyCompilation](/config/lazy-compilation) configuration. Assuming you are developing a multi-page application (MPA), when developing one of these pages, Rspack will only build the entry point you are currently accessing.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { defineConfig } from '@rspack/cli';
 
 export default defineConfig({
@@ -32,7 +32,7 @@ export default defineConfig({
 
 `lazyCompilation: true` is equivalent to:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { defineConfig } from '@rspack/cli';
 
 export default defineConfig({
@@ -73,7 +73,7 @@ In addition to the [`entries`](/config/lazy-compilation#entries) and [`imports`]
 
 For example, if you want to disable lazy compilation for the `About` entry point, you can refer to the following configuration:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { defineConfig } from '@rspack/cli';
 
 export default defineConfig({
@@ -100,7 +100,7 @@ If not excluded and lazy compilation of entry is enabled, this client will not b
 
 For example:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 const options = {
@@ -124,7 +124,7 @@ new compiler.rspack.EntryPlugin(compiler.context, 'dev-client.js', {
 
 If you are not using Rspack CLI or Rsbuild and are using your own development server, you need to manually integrate `rspack.lazyCompilationMiddleware` into your development server.
 
-```js title="start.mjs"
+```js filename="start.mjs"
 import { rspack } from '@rspack/core';
 import config from './rspack.config.mjs';
 import DevServer from '@rspack/dev-server';
@@ -154,7 +154,7 @@ server.start();
 
 By default, the lazy compilation middleware uses the `/_rspack/lazy/trigger` prefix for handling requests. If you need to customize this prefix, you can use the [`prefix`](/config/lazy-compilation#prefix) option:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { defineConfig } from '@rspack/cli';
 
 export default defineConfig({

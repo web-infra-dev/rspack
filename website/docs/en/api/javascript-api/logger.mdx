@@ -63,7 +63,7 @@ export class MyRspackPlugin {
 
 You can get the logger from loader context like below:
 
-```js title="my-loader.mjs"
+```js filename="my-loader.mjs"
 export default function (source) {
   // access Logger from loader
   const logger = this.getLogger('my-loader');
@@ -89,7 +89,7 @@ Methods are in turn from high to low according to the log level:
 While using `compilation.getLogger`, the output level can be controlled by `stats.logging` and `stats.loggingDebug`:
 
 <Columns>
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [{
     apply(compiler) {
@@ -128,7 +128,7 @@ DEBUG LOG from TEST
 While using `compiler.getInfrastructureLogger`, the output level can be controlled by `infrastructureLogging.level` and `infrastructureLogging.debug`:
 
 <Columns>
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [{
     apply(compiler) {

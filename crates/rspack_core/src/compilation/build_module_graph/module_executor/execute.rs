@@ -12,10 +12,10 @@ use super::context::{ExecutorTaskContext, ImportModuleMeta};
 use crate::{
   Chunk, ChunkGraph, ChunkKind, ChunkUkey, CodeGenerationDataAssetInfo, CodeGenerationDataFilename,
   CodeGenerationResult, CodeGenerationResultBuilder, Compilation, CompilationAsset,
-  CompilationAssets, EntryOptions, Entrypoint, ModuleCodeGenerationContext, ModuleType, PublicPath,
-  RuntimeSpec, SourceType,
+  CompilationAssets, DependenciesBlock, EntryOptions, Entrypoint, ModuleCodeGenerationContext,
+  ModuleType, NormalModule, PublicPath, RuntimeSpec, SourceType,
   compilation::{
-    code_generation::code_generation_modules,
+    code_generation::code_generation,
     create_module_hashes::create_module_hashes,
     runtime_requirements::{
       process_chunks_runtime_requirements, process_modules_runtime_requirements,
@@ -149,15 +149,7 @@ pub struct ExecuteModuleResult {
   pub id: ExecuteModuleId,
 }
 
-#[derive(Debug)]
-pub struct ExecuteResult {
-  pub execute_result: ExecuteModuleResult,
-  pub assets: CompilationAssets,
-  pub code_generated_modules: IdentifierSet,
-  pub executed_runtime_modules: Vec<ExecutedRuntimeModule>,
-}
-
-pub type ExecuteResultSender = Sender<Result<ExecuteResult>>;
+pub type ExecuteResultSender = Sender<Result<ExecuteModuleResult>>;
 
 #[derive(Debug)]
 pub struct ExecuteTask {
@@ -169,10 +161,7 @@ pub struct ExecuteTask {
 
 impl ExecuteTask {
   pub fn finish_with_error(self, error: Error) {
-    self
-      .result_sender
-      .send(Err(error))
-      .expect("should send result success");
+    let _ = self.result_sender.send(Err(error));
   }
 }
 
@@ -196,8 +185,10 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
     let ExecutorTaskContext {
       origin_context,
       entries,
+      state,
       ..
     } = context;
+    let origin_module_identifier = meta.origin_module_identifier;
 
     let id = EXECUTE_MODULE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut execute_result = ExecuteModuleResult {
@@ -213,14 +204,7 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
       mg.module_identifier_by_dependency_id(entry_dep_id).copied()
     else {
       // no entry module, entry dependency factorize failed.
-      result_sender
-        .send(Ok(ExecuteResult {
-          execute_result,
-          assets: Default::default(),
-          code_generated_modules: Default::default(),
-          executed_runtime_modules: Default::default(),
-        }))
-        .expect("should send result success");
+      let _ = result_sender.send(Ok(execute_result));
 
       return Ok(vec![]);
     };
@@ -253,13 +237,13 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
       if !build_info.cacheable {
         execute_result.cacheable = false;
       }
-      for (name, asset) in build_info.assets.as_ref() {
+      for (name, asset) in build_info.assets.read().iter() {
         assets.insert(name.clone(), asset.clone());
       }
       if !has_error
         && make_failed_module.contains(&m)
         && module
-          .as_normal_module()
+          .downcast_ref::<NormalModule>()
           .is_none_or(|module| module.error().is_some())
       {
         let diagnostics = module
@@ -306,14 +290,7 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
     }
 
     if has_error {
-      result_sender
-        .send(Ok(ExecuteResult {
-          execute_result,
-          assets: Default::default(),
-          code_generated_modules: Default::default(),
-          executed_runtime_modules: Default::default(),
-        }))
-        .expect("should send result success");
+      let _ = result_sender.send(Ok(execute_result));
 
       return Ok(vec![]);
     }
@@ -392,7 +369,7 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
 
     create_module_hashes(&mut compilation, modules.clone()).await?;
 
-    code_generation_modules(&mut compilation, None, modules.clone()).await?;
+    code_generation(&mut compilation, modules.clone()).await?;
     let plugin_driver = compilation.plugin_driver.clone();
     process_modules_runtime_requirements(&mut compilation, modules.clone(), plugin_driver.clone())
       .await?;
@@ -525,14 +502,26 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
       })
       .collect_vec();
     origin_context.recovery_from_temp_compilation(compilation);
-    result_sender
-      .send(Ok(ExecuteResult {
-        execute_result,
-        assets,
-        code_generated_modules,
-        executed_runtime_modules,
-      }))
-      .expect("should send result success");
+
+    if execute_result.errors.is_empty() && !assets.is_empty() {
+      state
+        .module_assets
+        .entry(origin_module_identifier)
+        .or_default()
+        .extend(assets);
+    }
+
+    for id in code_generated_modules {
+      state.code_generated_modules.insert(id);
+    }
+
+    for runtime_module in executed_runtime_modules {
+      state
+        .executed_runtime_modules
+        .insert(runtime_module.identifier, runtime_module);
+    }
+
+    let _ = result_sender.send(Ok(execute_result));
     Ok(vec![])
   }
 }

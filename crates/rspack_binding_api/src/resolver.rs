@@ -1,8 +1,9 @@
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 
 use napi::{Either, bindgen_prelude::Function};
 use napi_derive::napi;
 use rspack_core::Resolver;
+use rspack_paths::Utf8Path as Path;
 use serde::Serialize;
 
 use crate::{error::ErrorCode, utils::callbackify};
@@ -39,7 +40,7 @@ impl From<rspack_core::Resource> for ResolveRequest {
       query: value.query,
       fragment: value.fragment,
       description_file_data: description_file_data.map(std::sync::Arc::unwrap_or_clone),
-      description_file_path: description_file_path.map(|path| path.to_string_lossy().into_owned()),
+      description_file_path: description_file_path.map(|path| path.into_string()),
       file_dependencies: vec![],
       missing_dependencies: vec![],
     }
@@ -90,12 +91,12 @@ impl JsResolver {
         let file_dependencies: Vec<String> = resolve_dependencies
           .file_dependencies
           .drain()
-          .map(|path| path.to_string_lossy().into_owned())
+          .map(|path| path.as_str().to_owned())
           .collect();
         let missing_dependencies: Vec<String> = resolve_dependencies
           .missing_dependencies
           .drain()
-          .map(|path| path.to_string_lossy().into_owned())
+          .map(|path| path.as_str().to_owned())
           .collect();
         let response = match resolve_result {
           Ok(rspack_core::ResolveResult::Resource(resource)) => ResolveResponse {

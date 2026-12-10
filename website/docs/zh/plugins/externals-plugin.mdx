@@ -14,7 +14,7 @@ description: '使用 ExternalsPlugin 将指定依赖排除在 bundle 之外，�
 
 启用 [`output.module`](/config/output#outputmodule)，并将 `externalsType` 设为 `'module'`，可以将 `react` 排除在 bundle 之外，同时在产物中生成对它的 ES 模块导入：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -29,7 +29,7 @@ export default {
 
 对于这个例子，对应的配置项写法是：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     module: true,
@@ -43,7 +43,7 @@ export default {
 
 如果页面已经通过脚本加载 Lodash，并提供了 `window._`，可以将 `lodash` 请求映射到这个全局变量：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {

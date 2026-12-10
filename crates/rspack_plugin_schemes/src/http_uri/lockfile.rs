@@ -1,13 +1,7 @@
-use std::{
-  collections::BTreeMap,
-  io,
-  path::{Path, PathBuf},
-  sync::Arc,
-};
+use std::{collections::BTreeMap, io, sync::Arc};
 
-use async_trait::async_trait;
 use rspack_fs::{FsResultToIoResultExt, WritableFileSystem};
-use rspack_paths::Utf8Path;
+use rspack_paths::{Utf8Path, Utf8PathBuf};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
@@ -96,6 +90,16 @@ impl Lockfile {
     Ok(lockfile)
   }
 
+  async fn read_from_file(
+    path: &Utf8Path,
+    filesystem: &dyn WritableFileSystem,
+  ) -> io::Result<Self> {
+    let content = filesystem.read_file(path).await.to_io_result()?;
+    let content_str =
+      String::from_utf8(content).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    Self::parse(&content_str).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+  }
+
   pub fn to_json_string(&self) -> Result<String, serde_json::Error> {
     let mut content = Vec::new();
     let mut serializer =
@@ -158,71 +162,16 @@ impl serde_json::ser::Formatter for LockfileFormatter {
   }
 }
 
-#[async_trait]
-#[allow(dead_code)]
-pub trait LockfileAsync {
-  async fn read_from_file_async<
-    P: AsRef<Path> + Send,
-    F: WritableFileSystem + Send + Sync + ?Sized,
-  >(
-    path: P,
-    filesystem: &F,
-  ) -> io::Result<Lockfile>;
-  async fn write_to_file_async<
-    P: AsRef<Path> + Send,
-    F: WritableFileSystem + Send + Sync + ?Sized,
-  >(
-    &self,
-    path: P,
-    filesystem: &F,
-  ) -> io::Result<()>;
-}
-
-#[async_trait]
-impl LockfileAsync for Lockfile {
-  async fn read_from_file_async<
-    P: AsRef<Path> + Send,
-    F: WritableFileSystem + Send + Sync + ?Sized,
-  >(
-    path: P,
-    filesystem: &F,
-  ) -> io::Result<Lockfile> {
-    let utf8_path = Utf8Path::from_path(path.as_ref())
-      .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid UTF-8 path"))?;
-    let content = filesystem.read_file(utf8_path).await.to_io_result()?;
-    let content_str =
-      String::from_utf8(content).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    Lockfile::parse(&content_str).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-  }
-
-  async fn write_to_file_async<P: AsRef<Path> + Send, F: WritableFileSystem + ?Sized>(
-    &self,
-    path: P,
-    filesystem: &F,
-  ) -> io::Result<()> {
-    let utf8_path = Utf8Path::from_path(path.as_ref())
-      .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid UTF-8 path"))?;
-    let content = self
-      .to_json_string()
-      .map_err(|e| io::Error::other(e.to_string()))?;
-    filesystem
-      .write(utf8_path, content.as_bytes())
-      .await
-      .map_err(|e| io::Error::other(e.to_string()))?;
-    Ok(())
-  }
-}
-
 #[derive(Debug)]
 pub struct LockfileCache {
   lockfile: Mutex<Lockfile>,
-  lockfile_path: Option<PathBuf>,
+  lockfile_path: Option<Utf8PathBuf>,
   filesystem: Arc<dyn WritableFileSystem + Send + Sync>,
 }
 
 impl LockfileCache {
   pub fn new(
-    lockfile_path: Option<PathBuf>,
+    lockfile_path: Option<Utf8PathBuf>,
     filesystem: Arc<dyn WritableFileSystem + Send + Sync>,
   ) -> Self {
     LockfileCache {
@@ -236,7 +185,7 @@ impl LockfileCache {
     let mut lockfile = self.lockfile.lock().await;
 
     if let Some(lockfile_path) = &self.lockfile_path {
-      match Lockfile::read_from_file_async(lockfile_path, self.filesystem.as_ref()).await {
+      match Lockfile::read_from_file(lockfile_path, self.filesystem.as_ref()).await {
         Ok(lf) => {
           *lockfile = lf;
         }
@@ -257,22 +206,18 @@ impl LockfileCache {
 
     if let Some(lockfile_path) = &self.lockfile_path {
       if let Some(parent) = lockfile_path.parent() {
-        let utf8_parent = Utf8Path::from_path(parent)
-          .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid UTF-8 path"))?;
         self
           .filesystem
-          .create_dir_all(utf8_parent)
+          .create_dir_all(parent)
           .await
           .map_err(|e| io::Error::other(e.to_string()))?;
       }
       let content = lockfile
         .to_json_string()
         .map_err(|e| io::Error::other(e.to_string()))?;
-      let utf8_lockfile_path = Utf8Path::from_path(lockfile_path)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid UTF-8 path"))?;
       self
         .filesystem
-        .write(utf8_lockfile_path, content.as_bytes())
+        .write(lockfile_path, content.as_bytes())
         .await
         .map_err(|e| io::Error::other(e.to_string()))?;
     }

@@ -11,8 +11,8 @@ use napi_derive::napi;
 use rspack_collections::Identifier;
 use rspack_core::{
   BindingCell, BuildMeta, BuildMetaDefaultObject, BuildMetaExportsType, Compilation, CompilerId,
-  FactoryMeta, LibIdentOptions, Module as _, ModuleIdentifier, RuntimeModuleCommon,
-  RuntimeModuleStage, SourceType, rspack_sources::Source,
+  DependenciesBlock as _, FactoryMeta, LibIdentOptions, Module as _, ModuleIdentifier,
+  NormalModule, RuntimeModuleCommon, RuntimeModuleStage, SourceType, rspack_sources::Source,
 };
 use rspack_napi::{OneShotRef, WeakRef, napi::bindgen_prelude::*, string::JsStringExt};
 use rspack_plugin_runtime::RuntimeModuleFromJs;
@@ -87,20 +87,20 @@ pub fn module_get_layer(module: Object<'_>) -> napi::Result<Either<String, ()>> 
 #[napi(ts_args_type = "module: Module")]
 pub fn module_get_use_source_map(module: Object<'_>) -> napi::Result<bool> {
   let module = unsafe { ModuleHandle::from_napi_ref(module.value().env, module.raw())? };
-  module.with_local_ref(|module| Ok(module.get_source_map_kind().source_map()))
+  module.with_local_ref(|module| Ok(module.build_result().source_map_kind.source_map()))
 }
 
 #[napi(ts_args_type = "module: Module")]
 pub fn module_get_use_simple_source_map(module: Object<'_>) -> napi::Result<bool> {
   let module = unsafe { ModuleHandle::from_napi_ref(module.value().env, module.raw())? };
-  module.with_local_ref(|module| Ok(module.get_source_map_kind().simple_source_map()))
+  module.with_local_ref(|module| Ok(module.build_result().source_map_kind.simple_source_map()))
 }
 
 #[napi(ts_args_type = "module: Module")]
 pub fn module_get_factory_meta(module: Object<'_>) -> napi::Result<JsFactoryMeta> {
   let module = unsafe { ModuleHandle::from_napi_ref(module.value().env, module.raw())? };
   module.with_local_ref(|module| {
-    Ok(match module.as_normal_module() {
+    Ok(match module.downcast_ref::<NormalModule>() {
       Some(normal_module) => match normal_module.factory_meta() {
         Some(meta) => JsFactoryMeta {
           side_effect_free: meta.side_effect_free,
@@ -326,52 +326,47 @@ impl ModuleHandle {
     ))
   }
 
+  fn with_compiler_compilation<R>(
+    compiler_id: CompilerId,
+    f: impl FnOnce(&Compilation) -> R,
+  ) -> Option<R> {
+    let compiler_reference = COMPILER_REFERENCES.with(|ref_cell| {
+      let references = ref_cell.borrow();
+      references.get(&compiler_id).cloned()
+    });
+    let this = compiler_reference
+      .as_ref()
+      .and_then(|compiler_reference| compiler_reference.get())?;
+    Some(f(&this.compiler.compilation))
+  }
+
   pub(crate) fn with_module_by_id<R>(
     compiler_id: CompilerId,
     identifier: &ModuleIdentifier,
     f: impl FnOnce(&Compilation, &dyn rspack_core::Module) -> napi::Result<R>,
   ) -> napi::Result<R> {
-    let compiler_reference = COMPILER_REFERENCES.with(|ref_cell| {
-      let references = ref_cell.borrow();
-      references.get(&compiler_id).cloned()
-    });
-
-    let Some(this) = compiler_reference
-      .as_ref()
-      .and_then(|compiler_reference| compiler_reference.get())
-    else {
+    let Some(result) = Self::with_compiler_compilation(compiler_id, |compilation| {
+      if let Some(module) = compilation.module_by_identifier(identifier) {
+        f(compilation, module.as_ref())
+      } else {
+        Err(napi::Error::from_reason(format!(
+          "Unable to access module with id = {identifier} now. The module have been removed on the Rust side."
+        )))
+      }
+    }) else {
       return Err(napi::Error::from_reason(format!(
         "Unable to access module with id = {identifier} now. The Compiler has been garbage collected by JavaScript."
       )));
     };
-
-    let compilation = &this.compiler.compilation;
-    if let Some(module) = compilation.module_by_identifier(identifier) {
-      f(compilation, module.as_ref())
-    } else {
-      Err(napi::Error::from_reason(format!(
-        "Unable to access module with id = {identifier} now. The module have been removed on the Rust side."
-      )))
-    }
+    result
   }
 
   pub(crate) fn with_compilation<R>(
     &self,
     f: impl FnOnce(&Compilation) -> napi::Result<R>,
   ) -> napi::Result<R> {
-    let compiler_reference = COMPILER_REFERENCES.with(|ref_cell| {
-      let references = ref_cell.borrow();
-      references.get(&self.compiler_id).cloned()
-    });
-
-    let Some(this) = compiler_reference
-      .as_ref()
-      .and_then(|compiler_reference| compiler_reference.get())
-    else {
-      return Err(self.compiler_garbage_collected_error());
-    };
-
-    f(&this.compiler.compilation)
+    Self::with_compiler_compilation(self.compiler_id, f)
+      .unwrap_or_else(|| Err(self.compiler_garbage_collected_error()))
   }
 
   pub(crate) fn with_ref<R>(
@@ -452,7 +447,7 @@ impl ModuleHandle {
     env: &'a Env,
     module: &dyn rspack_core::Module,
   ) -> napi::Result<Either<Unknown<'a>, ()>> {
-    let Some(original_source) = module.source() else {
+    let Some(original_source) = module.build_result().source.as_ref() else {
       *self.original_source_ref.borrow_mut() = None;
       return Ok(Either::B(()));
     };
@@ -555,7 +550,8 @@ impl ModuleHandle {
 
     let source = source.try_into()?;
     self.with_mut(|module| {
-      module.build_info_mut().assets.insert(
+      let assets = module.build_result_mut().build_info_mut().assets.get_mut();
+      assets.insert(
         filename,
         rspack_core::CompilationAsset {
           source: Some(source),

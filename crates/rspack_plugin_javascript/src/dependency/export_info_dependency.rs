@@ -76,7 +76,7 @@ impl ExportInfoDependency {
       .exports_info_artifact
       .get_exports_info_data(&module_identifier);
 
-    match prop.to_string().as_str() {
+    match prop.as_str() {
       "canMangle" => {
         let can_mangle = if let Some(export_info) = exports_info
           .get_read_only_export_info_recursive(&compilation.exports_info_artifact, export_name)

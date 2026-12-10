@@ -21,7 +21,7 @@ import { Tabs, Tab } from '@theme';
 <Tabs>
   <Tab label="ESM">
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   extends: './base.rspack.config.mjs',
   output: {
@@ -33,7 +33,7 @@ export default {
   </Tab>
   <Tab label="CJS">
 
-```js title="rspack.config.cjs"
+```js filename="rspack.config.cjs"
 module.exports = {
   extends: './base.rspack.config.cjs',
   output: {
@@ -49,7 +49,7 @@ module.exports = {
 
 要继承多个配置，可以把它们列在 `extends` 数组中。CLI 使用 [rspack-merge](https://github.com/rstackjs/rspack-merge) 从右往左合并这些配置，最后合并当前配置。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   extends: ['./dev.config.mjs', './web.config.mjs'],
   output: {
@@ -68,7 +68,7 @@ export default {
 
 如果已安装的 npm 包导出了 Rspack 配置，可以直接用包名继承这份配置。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   extends: 'some-rspack-config-package',
 };
@@ -78,7 +78,7 @@ export default {
 
 基础配置也可以继承其他配置。例如，上例中的 `dev.config.mjs` 可以继承通用配置，再设置开发模式。
 
-```js title="dev.config.mjs"
+```js filename="dev.config.mjs"
 export default {
   extends: './shared.mjs',
   mode: 'development',

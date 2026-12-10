@@ -21,9 +21,8 @@ use rspack_core::{
 use rspack_error::{Diagnostic, Result};
 use rspack_fs::FsResultToIoResultExt;
 use rspack_hook::{plugin, plugin_hook};
-use rspack_paths::{AssertUtf8, InternedPath, Utf8Path, Utf8PathBuf};
+use rspack_paths::{InternedPath, Utf8Path, Utf8PathBuf, Utf8PathExt};
 use rustc_hash::FxHashMap;
-use sugar_path::SugarPath;
 
 use crate::{
   FLAG_DEPENDENCY_EXPORTS_STAGE, JS_DEFAULT_KEYWORD, deferred_pure_check_is_impure,
@@ -222,14 +221,14 @@ async fn nmf_module(
     .and_then(SideEffects::from_value);
   let inherited;
   let (side_effects, package_path) = if let Some(side_effects) = &direct {
-    (side_effects, package_path.assert_utf8())
+    (side_effects, package_path)
   } else {
     // A named package owns its metadata boundary even when it omits sideEffects.
     if description.get(["name"]).is_some() || side_effects_value.is_some() {
       return Ok(());
     }
 
-    let description_root = package_path.assert_utf8();
+    let description_root = package_path;
     // Check the resolved file so symlinked packages have the same answer for all imports.
     if !resource_path
       .components()
@@ -244,10 +243,7 @@ async fn nmf_module(
     };
     (&owning.side_effects, owning.package_root.as_path())
   };
-  let relative_path = resource_path
-    .as_std_path()
-    .relative(package_path.as_std_path())
-    .assert_utf8();
+  let relative_path = resource_path.relative(package_path);
   let has_side_effects = get_side_effects_from_package_json(side_effects, relative_path.as_path());
 
   module.set_factory_meta(FactoryMeta {
@@ -265,21 +261,15 @@ async fn finish_modules(
   exports_info_artifact: &mut ExportsInfoArtifact,
   side_effects_state_artifact: &mut SideEffectsStateArtifact,
 ) -> Result<()> {
-  let modules: IdentifierSet = compilation
-    .get_module_graph()
-    .modules()
-    .map(|(id, _)| *id)
-    .collect();
+  side_effects_state_artifact.clear();
+  if !self.analyze_side_effects_free {
+    return Ok(());
+  }
 
   let module_graph = compilation.get_module_graph();
-  let mut deferred_side_effect_states = Vec::new();
-  for module_identifier in &modules {
-    let Some(module) = module_graph.module_by_identifier(module_identifier) else {
-      continue;
-    };
-
+  for (module_identifier, module) in module_graph.modules() {
     let build_info = module.build_info();
-    if !self.analyze_side_effects_free || build_info.deferred_pure_checks.is_empty() {
+    if build_info.deferred_pure_checks.is_empty() {
       continue;
     }
 
@@ -299,19 +289,10 @@ async fn finish_modules(
           )
         });
 
-    deferred_side_effect_states.push((
-      *module_identifier,
-      baseline_side_effect_free && !has_impure_deferred_check,
-      has_impure_deferred_check,
-    ));
-  }
-
-  side_effects_state_artifact.clear();
-  for (module_id, side_effect_free, has_impure_deferred_check) in deferred_side_effect_states {
     side_effects_state_artifact.insert(
-      module_id,
+      *module_identifier,
       SideEffectsState {
-        side_effect_free,
+        side_effect_free: baseline_side_effect_free && !has_impure_deferred_check,
         optimization_bailouts_to_add: if has_impure_deferred_check {
           vec![OptimizationBailoutItem::Message(String::from(
             CALL_WITH_SIDE_EFFECTS_BAILOUT,

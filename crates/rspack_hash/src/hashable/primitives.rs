@@ -1,8 +1,6 @@
-use std::{
-  borrow::Cow,
-  path::{Path, PathBuf},
-};
+use std::borrow::Cow;
 
+use rspack_paths::{Utf8Path as Path, Utf8PathBuf as PathBuf};
 use smol_str::SmolStr;
 
 use crate::{RspackHash, RspackHasher};
@@ -56,12 +54,12 @@ impl_content_hash_for_integer!(
 
 impl RspackHash for Path {
   fn hash(&self, state: &mut RspackHasher) {
-    self.to_string_lossy().hash(state);
+    self.as_str().hash(state);
   }
 }
 
 impl RspackHash for PathBuf {
   fn hash(&self, state: &mut RspackHasher) {
-    self.as_path().hash(state);
+    self.as_str().hash(state);
   }
 }

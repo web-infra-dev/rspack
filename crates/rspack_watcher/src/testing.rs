@@ -7,12 +7,12 @@ use std::{
 
 use notify::{Event, RecursiveMode};
 use rspack_paths::InternedPath;
-use rspack_util::fx_hash::FxHashSet;
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use rspack_util::{fx_hash::FxHashSet, time::system_time_to_millis};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::{
-  EventBatch, FsEventKind, FsWatcher, ResolvedEvents, TimeInfoEntries, analyzer::Analyzer,
-  disk_watcher::handle_event, paths::PathManager, scanner::Scanner, trigger::Trigger,
+  FsEventKind, FsWatcher, ResolvedEvents, TimeInfoEntries, analyzer::Analyzer,
+  disk_watcher::handle_event, scan, subscriptions::SubscriptionState, trigger::Trigger,
 };
 
 /// Recorded under the aggregate-set lock to preserve acceptance and snapshot order.
@@ -45,55 +45,88 @@ pub fn take_executor_events(watcher: &FsWatcher) -> Vec<ExecutorEvent> {
 pub fn begin_time_info_snapshot(
   watcher: &FsWatcher,
 ) -> impl FnOnce() -> (TimeInfoEntries, TimeInfoEntries) + '_ {
-  let registered = watcher.path_manager.collect_registered_time_info();
-  move || watcher.path_manager.collect_context_time_info(registered)
+  move || watcher.state.manager.collect_time_info_entries()
+}
+
+pub struct AnalyzedEvents {
+  pub dependencies: Vec<(InternedPath, FsEventKind)>,
+  pub raw: Vec<(InternedPath, FsEventKind)>,
+  pub context_removal: Option<InternedPath>,
 }
 
 pub struct DirectoryAnalyzer {
-  paths: Arc<PathManager>,
+  state: Arc<SubscriptionState>,
   trigger: Arc<Trigger>,
-  scan_tx: UnboundedSender<EventBatch>,
   events: UnboundedReceiver<ResolvedEvents>,
 }
 
 impl Default for DirectoryAnalyzer {
   fn default() -> Self {
-    let paths = Arc::new(PathManager::default().with_follow_symlinks(true));
-    let (tx, events) = unbounded_channel();
-    let trigger = Arc::new(Trigger::new(Arc::clone(&paths), tx));
-    let scan_tx = trigger.backfill_sender();
-    Self {
-      paths,
-      trigger,
-      scan_tx,
-      events,
-    }
+    Self::with_follow_symlinks(false)
   }
 }
 
 impl DirectoryAnalyzer {
+  pub fn with_follow_symlinks(follow_symlinks: bool) -> Self {
+    let manager = Arc::new(WatcherManager::default().with_follow_symlinks(follow_symlinks));
+    let state = Arc::new(SubscriptionState::new(Arc::clone(&manager)));
+    let (tx, events) = unbounded_channel();
+    let trigger = Arc::new(Trigger::new(manager, tx, None));
+    Self {
+      state,
+      trigger,
+      events,
+    }
+  }
   pub async fn update(
     &self,
     files: (Vec<InternedPath>, Vec<InternedPath>),
     contexts: (Vec<InternedPath>, Vec<InternedPath>),
     missing: (Vec<InternedPath>, Vec<InternedPath>),
   ) -> rspack_error::Result<()> {
-    self.paths.reset();
+    self.state.reset();
     self
-      .paths
-      .update(
-        (files.0.into_iter(), files.1.into_iter()),
-        (contexts.0.into_iter(), contexts.1.into_iter()),
-        (missing.0.into_iter(), missing.1.into_iter()),
+      .state
+      .update_with_start_time(files, contexts, missing, SystemTime::now())
+      .await?;
+    Ok(())
+  }
+
+  pub async fn register_and_scan_context(
+    &self,
+    context: InternedPath,
+    start_time: SystemTime,
+  ) -> rspack_error::Result<Vec<InternedPath>> {
+    self.state.reset();
+    let delta = self
+      .state
+      .update_with_start_time(
+        Default::default(),
+        (vec![context], vec![]),
+        Default::default(),
+        start_time,
       )
-      .await
+      .await?;
+    let mut changed: Vec<InternedPath> = delta
+      .attach_events
+      .into_iter()
+      .map(|event| event.raw)
+      .collect();
+    let scanned =
+      scan::scan_directory_tree(&self.state.manager, delta.dirs_to_scan, true, None).await;
+    changed.extend(scanned.into_iter().map(|event| event.path));
+    Ok(changed)
+  }
+
+  pub fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
+    self.state.manager.collect_time_info_entries()
   }
 
   pub fn analyze(&self) -> Vec<(InternedPath, RecursiveMode)> {
     self
       .trigger
       .analyzer
-      .analyze(self.paths.access())
+      .analyze(self.state.view())
       .into_iter()
       .map(|pattern| (pattern.path, pattern.mode))
       .collect()
@@ -108,43 +141,289 @@ impl DirectoryAnalyzer {
   }
 
   pub fn on_scanned_change(&self, path: &InternedPath) {
-    self.trigger.on_scanned_change(path);
+    self.trigger.on_scanned_event(path, FsEventKind::Change);
   }
 
   pub fn scan(&self, start_time: SystemTime) {
-    Scanner::new(self.scan_tx.clone(), Arc::clone(&self.paths)).scan(start_time);
+    let view = self.state.view();
+    let added_files: Vec<_> = view.files().1.iter().map(|p| p.clone()).collect();
+    let added_dirs: Vec<_> = view.directories().1.iter().map(|p| p.clone()).collect();
+    let added_missing: Vec<_> = view.missing().1.iter().map(|p| p.clone()).collect();
+    let manager = Arc::clone(&self.state.manager);
+    let trigger = Arc::clone(&self.trigger);
+    let start_ms = system_time_to_millis(start_time);
+
+    tokio::spawn(async move {
+      let mut initial_scan_dirs = Vec::new();
+      let mut seen_initial_dirs = FxHashSet::default();
+      let mut events = Vec::new();
+
+      for (path, kind) in added_files
+        .into_iter()
+        .map(|p| (p, WatcherSubKind::File))
+        .chain(
+          added_missing
+            .into_iter()
+            .map(|p| (p, WatcherSubKind::Missing)),
+        )
+      {
+        if let Some(dir) = DirectoryWatcher::owner(&path)
+          && let Some(mut dw) = manager.directories.get_mut(&dir)
+        {
+          dw.entry_subscribers_mut().add(&path, kind, &path, start_ms);
+          if dw.scan().needs_initial_scan() {
+            if seen_initial_dirs.insert(dir.clone()) {
+              initial_scan_dirs.push(dir);
+            }
+          } else if let Some(ev_kind) =
+            dw.check_target_on_attach(&path, kind, &path, start_ms.max(1))
+          {
+            events.push((path, ev_kind));
+          }
+        }
+      }
+
+      for dir in added_dirs {
+        let norm = normalize_dir_path(&dir);
+        let parent_missing = manager.parent_has_missing_sub_for_logical(&norm, &dir);
+        if let Some(mut dw) = manager.directories.get_mut(&norm) {
+          dw.dir_subscribers_mut().add(&dir, start_ms);
+          if dw.scan().needs_initial_scan() {
+            if seen_initial_dirs.insert(norm.clone()) {
+              initial_scan_dirs.push(norm);
+            }
+          } else {
+            let dir_mtime = (start_ms > 0)
+              .then(|| crate::time::disk_mtime(&norm))
+              .flatten();
+            events.extend(dw.collect_directory_attach_events(
+              start_ms.max(1),
+              parent_missing,
+              dir_mtime,
+            ));
+            let nested = dw.nested_child_dirs();
+            drop(dw);
+            if !nested.is_empty() {
+              let (sub_dirs, sub_events) =
+                manager.attach_existing_nested_subdirs(&norm, nested, start_ms);
+              events.extend(sub_events);
+              for sub in sub_dirs {
+                if seen_initial_dirs.insert(sub.clone()) {
+                  initial_scan_dirs.push(sub);
+                }
+              }
+            }
+          }
+        }
+      }
+
+      for (path, kind) in events {
+        trigger.on_scanned_event(&path, kind);
+      }
+
+      if !initial_scan_dirs.is_empty() {
+        let scanned = scan::scan_directory_tree(&manager, initial_scan_dirs, true, None).await;
+        for ev in scanned {
+          trigger.on_scanned_event(&ev.path, ev.kind);
+        }
+      }
+    });
   }
 
   pub async fn next_events(&mut self) -> Vec<(InternedPath, FsEventKind)> {
-    self
+    self.next_event_batch().await.dependencies
+  }
+
+  pub async fn next_event_batch(&mut self) -> AnalyzedEvents {
+    let events = self
       .events
       .recv()
       .await
-      .expect("event processor should remain active")
-      .dependencies
-      .into_iter()
-      .map(|event| (event.path, event.kind))
-      .collect()
+      .expect("event processor should remain active");
+    let into_pair = |event: crate::FsEvent| (event.path, event.kind);
+    AnalyzedEvents {
+      dependencies: events.dependencies.into_iter().map(into_pair).collect(),
+      raw: events
+        .raw
+        .into_iter()
+        .chain(events.recovered)
+        .map(into_pair)
+        .collect(),
+      context_removal: events.context_removal,
+    }
   }
 }
 
 pub use crate::{
   directory_watcher::{DirectoryWatcher, WatcherSubKind},
+  link_resolver::LinkResolver,
   watcher_manager::{ContextLookup, WatcherManager, normalize_dir_path},
 };
 pub fn watcher_counts(watcher: &FsWatcher) -> (usize, (usize, usize)) {
-  let directory_watchers = watcher.path_manager.watchers.directories.len();
-  (directory_watchers, watcher.path_manager.index_sizes())
+  let directory_watchers = watcher.state.manager.directories.len();
+  (directory_watchers, watcher.state.index_sizes())
 }
 
 pub fn context_index_len(watcher: &FsWatcher) -> usize {
-  watcher.path_manager.context_index_len()
+  watcher.state.context_index_len()
 }
 
 pub fn directory_watcher_has_no_files(watcher: &FsWatcher, dir: &InternedPath) -> bool {
   watcher
-    .path_manager
-    .watchers
+    .state
+    .manager
     .get(dir)
     .is_some_and(|directory_watcher| directory_watcher.files.is_empty())
+}
+
+pub struct ScanDelta {
+  pub added_files: Vec<InternedPath>,
+  pub added_directories: Vec<InternedPath>,
+  pub added_missing: Vec<InternedPath>,
+  pub dirs_to_scan: Vec<InternedPath>,
+  pub attach_events: Vec<(InternedPath, FsEventKind)>,
+}
+
+pub struct DirectoryScanState {
+  pub nested_watching: bool,
+  pub has_explicit_directory_sub: bool,
+  pub parent_context: Option<InternedPath>,
+  pub scanning: bool,
+  pub scan_again: bool,
+  pub initial_scan: bool,
+  pub scan_id: u64,
+  pub directories: Vec<InternedPath>,
+  pub files: Vec<InternedPath>,
+}
+
+#[derive(Default)]
+pub struct WatchOrderRecorder {
+  watched: Mutex<Vec<InternedPath>>,
+}
+
+impl WatchOrderRecorder {
+  pub fn watched_dirs(&self) -> Vec<InternedPath> {
+    self
+      .watched
+      .lock()
+      .expect("watch recorder poisoned")
+      .clone()
+  }
+}
+
+impl crate::scan::DirWatchHook for WatchOrderRecorder {
+  fn watch_dirs(&self, dirs: &[InternedPath]) {
+    self
+      .watched
+      .lock()
+      .expect("watch recorder poisoned")
+      .extend(dirs.iter().cloned());
+  }
+}
+
+pub struct ScanHarness {
+  state: crate::subscriptions::SubscriptionState,
+}
+
+impl ScanHarness {
+  pub fn new(ignored: crate::FsWatcherIgnored, follow_symlinks: bool) -> Self {
+    let matcher = Arc::new(crate::ignored::IgnoredMatcher::new(ignored));
+    let manager = Arc::new(WatcherManager::new(matcher, follow_symlinks));
+    Self {
+      state: crate::subscriptions::SubscriptionState::new(manager),
+    }
+  }
+
+  pub async fn update(
+    &self,
+    files: (Vec<InternedPath>, Vec<InternedPath>),
+    directories: (Vec<InternedPath>, Vec<InternedPath>),
+    missing: (Vec<InternedPath>, Vec<InternedPath>),
+    start_time: SystemTime,
+  ) -> rspack_error::Result<ScanDelta> {
+    let delta = self
+      .state
+      .update_with_start_time(files, directories, missing, start_time)
+      .await?;
+    Ok(ScanDelta {
+      added_files: delta.added_files,
+      added_directories: delta.added_directories,
+      added_missing: delta.added_missing,
+      dirs_to_scan: delta.dirs_to_scan,
+      attach_events: delta
+        .attach_events
+        .into_iter()
+        .map(|event| (event.raw, event.kind))
+        .collect(),
+    })
+  }
+
+  pub async fn scan_directory(
+    &self,
+    dir: &InternedPath,
+    initial: bool,
+  ) -> (Vec<(InternedPath, FsEventKind)>, Vec<InternedPath>) {
+    let out = crate::scan::scan_directory(&self.state.manager, dir, initial, &[]).await;
+    let events = out
+      .events
+      .into_iter()
+      .map(|event| (event.path, event.kind))
+      .collect();
+    let child_dirs = out.child_dirs.into_iter().map(|child| child.dir).collect();
+    (events, child_dirs)
+  }
+
+  pub async fn scan_directory_tree(
+    &self,
+    roots: Vec<InternedPath>,
+    initial: bool,
+    watch_recorder: Option<&WatchOrderRecorder>,
+  ) -> Vec<(InternedPath, FsEventKind)> {
+    let hook = watch_recorder.map(|rec| rec as &dyn crate::scan::DirWatchHook);
+    crate::scan::scan_directory_tree(&self.state.manager, roots, initial, hook)
+      .await
+      .into_iter()
+      .map(|event| (event.path, event.kind))
+      .collect()
+  }
+
+  pub fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
+    self.state.manager.collect_time_info_entries()
+  }
+
+  pub fn reset(&self) {
+    self.state.reset();
+  }
+
+  pub fn record_discovered_directory(
+    &self,
+    dir: &InternedPath,
+    birthtime: SystemTime,
+    mtime: Option<SystemTime>,
+    initial: bool,
+  ) -> bool {
+    self
+      .state
+      .manager
+      .record_discovered_directory(dir, birthtime, mtime, initial)
+  }
+
+  pub fn directory_state(&self, dir: &InternedPath) -> Option<DirectoryScanState> {
+    self.state.manager.get(dir).map(|dw| DirectoryScanState {
+      nested_watching: dw.nested_watching,
+      has_explicit_directory_sub: dw.has_explicit_directory_sub(),
+      parent_context: dw.parent_context.clone(),
+      scanning: dw.scan().is_scanning(),
+      scan_again: dw.scan().has_scan_again(),
+      initial_scan: dw.scan().is_initial(),
+      scan_id: dw.scan().scan_id(),
+      directories: dw.directories.iter().cloned().collect(),
+      files: dw
+        .files
+        .iter()
+        .filter(|(_, rec)| rec.time.is_some())
+        .map(|(path, _)| path.clone())
+        .collect(),
+    })
+  }
 }

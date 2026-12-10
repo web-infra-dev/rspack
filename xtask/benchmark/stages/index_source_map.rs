@@ -3,7 +3,7 @@ use std::{
   hint::black_box,
 };
 
-use criterion::{BatchSize, Criterion, criterion_group};
+use criterion::{BatchSize, Criterion};
 use rspack::builder::{Builder as _, Devtool};
 use rspack_core::{CacheOptions, Compilation, Compiler, Mode, ProcessAssetsPass, pass::PassExt};
 use rspack_sources::{
@@ -64,7 +64,7 @@ fn reset_assets(compilation: &mut Compilation, chunks: &[(String, BoxSource, usi
   compilation.get_logging().clear();
 }
 
-fn bench(c: &mut Criterion) {
+pub(super) fn bench(c: &mut Criterion) {
   within_compiler_context_for_testing_sync(|| {
     let rt = rspack_benchmark::build_tokio_rt();
     let _guard = rt.enter();
@@ -147,5 +147,3 @@ fn bench(c: &mut Criterion) {
     group.finish();
   });
 }
-
-criterion_group!(stage, bench);

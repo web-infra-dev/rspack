@@ -19,7 +19,7 @@ pub struct BuildModuleGraphArtifact {
   // temporary data, used by subsequent steps of BuildModuleGraph, should be reset when rebuild.
   /// BuildModuleGraph stage affected modules.
   ///
-  /// This field will contain added modules, updated modules, removed modules.
+  /// Added and updated modules are present in the module graph.
   pub affected_modules: IncrementalInfo<ModuleIdentifier, BuildHasherDefault<IdentifierHasher>>,
   /// BuildModuleGraph stage affected dependencies.
   ///
@@ -161,7 +161,6 @@ impl BuildModuleGraphArtifact {
     self
       .build_dependencies
       .remove_module_files(*module_identifier, &build_info.dependencies.build);
-    drop(build_info);
     self.make_failed_module.remove(module_identifier);
 
     // clean incoming & all_dependencies(outgoing) factorize info
@@ -261,6 +260,11 @@ impl BuildModuleGraphArtifact {
   pub fn built_modules(&self) -> impl Iterator<Item = &ModuleIdentifier> {
     self.affected_modules.active()
   }
+
+  pub fn built_modules_len(&self) -> usize {
+    self.affected_modules.added().len() + self.affected_modules.updated().len()
+  }
+
   pub fn revoked_modules(&self) -> impl Iterator<Item = &ModuleIdentifier> {
     self.affected_modules.dirty()
   }
@@ -272,6 +276,8 @@ impl ArtifactExt for BuildModuleGraphArtifact {
     if incremental.mutations_readable(Self::PASS) {
       std::mem::swap(new, old);
       new.module_build_cache = None;
+      // Make hooks can read built modules before reset_temporary_data runs.
+      new.affected_modules.reset();
       new.get_module_graph_mut().reset();
       new.side_effects_state_artifact = Default::default();
     }

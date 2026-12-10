@@ -8,9 +8,7 @@ use rspack_error::Result;
 use rspack_fs::{Error as FsError, FileMetadata, ReadableFileSystem};
 use rspack_hash::{HashDigest, HashFunction, RspackHashDigest, RspackHasher};
 use rspack_parallel::TryFutureConsumer;
-use rspack_paths::{
-  AssertUtf8, InternedPath, InternedPathDashMap, InternedPathMap, InternedPathSet,
-};
+use rspack_paths::{InternedPath, InternedPathDashMap, InternedPathMap, InternedPathSet};
 use rspack_util::{node_path::NodePath, time::mtime_accuracy};
 
 use super::{
@@ -310,7 +308,7 @@ impl FileSystemInfo {
         if !visited.insert(dependency.clone()) {
           continue;
         }
-        let is_missing = match self.inner.fs.metadata(dependency.assert_utf8()).await {
+        let is_missing = match self.inner.fs.metadata(&dependency).await {
           Ok(metadata) if metadata.is_directory => {
             resolved.contexts.insert(dependency.clone());
             false
@@ -330,7 +328,7 @@ impl FileSystemInfo {
         let helper = helper.get_or_insert_with(|| {
           BuildDependencyHelper::new(self.inner.fs.clone(), self.inner.logger.clone())
         });
-        if let Some(children) = helper.resolve(dependency.assert_utf8()).await {
+        if let Some(children) = helper.resolve(&dependency).await {
           queue.extend(
             children
               .into_iter()
@@ -350,13 +348,13 @@ impl FileSystemInfo {
     if let Some(cached) = classification_cache.get(path) {
       return *cached;
     }
-    let path_str = path.to_string_lossy();
+    let path_str = path.as_str();
     let options = &self.inner.snapshot_options;
-    let classification = if options.is_unmanaged_path(&path_str) {
+    let classification = if options.is_unmanaged_path(path_str) {
       PathClassification::Unmanaged
-    } else if options.is_immutable_path(&path_str) {
+    } else if options.is_immutable_path(path_str) {
       PathClassification::Immutable
-    } else if options.is_managed_path(&path_str) {
+    } else if options.is_managed_path(path_str) {
       PathClassification::Managed
     } else {
       PathClassification::Unmanaged
@@ -419,7 +417,7 @@ impl FileSystemInfo {
         let this = self.clone();
         async move {
           // Force content validation: virtual timestamps change with each compiler.
-          let mode = if this.inner.fs.is_virtual(path.assert_utf8()) {
+          let mode = if this.inner.fs.is_virtual(&path) {
             SnapshotMode::Hash
           } else {
             mode
@@ -548,7 +546,7 @@ impl FileSystemInfo {
   }
 
   async fn metadata(&self, path: &InternedPath) -> Result<Option<FileMetadata>> {
-    match self.inner.fs.metadata(path.assert_utf8()).await {
+    match self.inner.fs.metadata(path).await {
       Ok(metadata) => Ok(Some(metadata)),
       Err(error) if is_not_found(&error) => Ok(None),
       Err(error) => Err(error.into()),
@@ -598,7 +596,7 @@ impl FileSystemInfo {
     let hash = if metadata.is_directory {
       FileHash::Directory
     } else {
-      let content = match self.inner.fs.read(path.assert_utf8()).await {
+      let content = match self.inner.fs.read(path).await {
         Ok(content) => content,
         Err(error) if is_not_found(&error) => {
           self.inner.file_hashes.insert(path.clone(), None);
@@ -715,11 +713,7 @@ impl FileSystemInfo {
     visiting: &mut InternedPathSet,
   ) -> Result<Option<ContextValue>> {
     if !visiting.insert(path.clone()) {
-      return Ok(Some(self.context_leaf(
-        path.to_string_lossy().as_bytes(),
-        mode,
-        0,
-      )));
+      return Ok(Some(self.context_leaf(path.as_str().as_bytes(), mode, 0)));
     }
 
     let result = self.read_context(path, mode, visiting).await;
@@ -736,7 +730,7 @@ impl FileSystemInfo {
     mode: SnapshotMode,
     visiting: &mut InternedPathSet,
   ) -> Result<Option<ContextValue>> {
-    let symlink_metadata = match self.inner.fs.symlink_metadata(path.assert_utf8()).await {
+    let symlink_metadata = match self.inner.fs.symlink_metadata(path).await {
       Ok(metadata) => Some(metadata),
       Err(error) if is_not_found(&error) => None,
       Err(error) => return Err(error.into()),
@@ -746,18 +740,17 @@ impl FileSystemInfo {
     };
 
     if symlink_metadata.is_symlink {
-      let target = self.inner.fs.read_link(path.assert_utf8()).await?;
+      let target = self.inner.fs.read_link(path).await?;
       let target = if target.node_is_absolute() {
         target
       } else {
         path
-          .assert_utf8()
           .parent()
           .expect("symlink path should have a parent")
           .node_join(&target)
       };
       let target = InternedPath::from(target.node_normalize());
-      let mut value = self.context_leaf(target.to_string_lossy().as_bytes(), mode, 0);
+      let mut value = self.context_leaf(target.as_str().as_bytes(), mode, 0);
       if let Some(target_value) = self.context_value(&target, mode, visiting).await? {
         value.safe_time = value.safe_time.max(target_value.safe_time);
         value.timestamp_hash = merge_digests(
@@ -777,7 +770,7 @@ impl FileSystemInfo {
       return self.file_context_value(path, mode).await;
     }
 
-    let mut children = match self.inner.fs.read_dir(path.assert_utf8()).await {
+    let mut children = match self.inner.fs.read_dir(path).await {
       Ok(children) => children,
       Err(error) if is_not_found(&error) => return Ok(None),
       Err(error) => return Err(error.into()),
@@ -847,7 +840,7 @@ impl FileSystemInfo {
     path: &InternedPath,
     mode: SnapshotMode,
   ) -> Result<Option<ContextValue>> {
-    let is_virtual = self.inner.fs.is_virtual(path.assert_utf8());
+    let is_virtual = self.inner.fs.is_virtual(path);
     let file_mode = if is_virtual { SnapshotMode::Hash } else { mode };
     let timestamp = if file_mode.uses_timestamp() {
       self.file_timestamp(path).await?
@@ -928,7 +921,7 @@ impl FileSystemInfo {
         let current = self.file_timestamp(path).await?;
         // A newly introduced virtual overlay cannot be validated using the
         // timestamp of the real file that previously occupied this path.
-        if self.inner.fs.is_virtual(path.assert_utf8())
+        if self.inner.fs.is_virtual(path)
           || !file_timestamp_matches(current.as_ref(), expected.as_ref(), snapshot.start_time)
         {
           record_invalid(path, current.is_some(), modified_files, removed_files);
@@ -945,7 +938,7 @@ impl FileSystemInfo {
     }
     if let Some(entries) = &snapshot.file_timestamp_hashes {
       for (path, expected) in entries {
-        let timestamp_matches = !self.inner.fs.is_virtual(path.assert_utf8()) && {
+        let timestamp_matches = !self.inner.fs.is_virtual(path) && {
           let current_timestamp = self.file_timestamp(path).await?;
           match expected {
             Some(expected) => file_timestamp_matches(

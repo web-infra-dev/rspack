@@ -17,6 +17,37 @@ const validateContext = ({ context }: Configuration) => {
   }
 };
 
+const devtoolPattern =
+  /^(?:eval|(?:(?:inline|hidden|eval)-)?(?:nosources-)?(?:cheap-(?:module-)?)?source-map(?:-debugids)?)$/;
+
+const indexedDevtoolPattern =
+  /^(?:hidden-)?(?:nosources-)?index-source-map(?:-debugids)?$/;
+
+const validateDevtool = ({ devtool }: Configuration) => {
+  if (!Array.isArray(devtool)) {
+    return;
+  }
+
+  for (const [index, entry] of devtool.entries()) {
+    const type = entry?.type;
+    const use = entry?.use;
+    if (type !== 'javascript' && type !== 'css' && type !== 'all') {
+      throw new Error(
+        `${ERROR_PREFIX} "devtool[${index}].type" must be "all", "javascript" or "css".`,
+      );
+    }
+    if (
+      use !== false &&
+      (typeof use !== 'string' ||
+        (!devtoolPattern.test(use) && !indexedDevtoolPattern.test(use)))
+    ) {
+      throw new Error(
+        `${ERROR_PREFIX} "devtool[${index}].use" must be false, "eval" or a valid source map value.`,
+      );
+    }
+  }
+};
+
 const validateSplitChunks = ({ optimization }: Configuration) => {
   if (optimization?.splitChunks) {
     const { minChunks } = optimization.splitChunks;
@@ -94,6 +125,7 @@ const validateExternalUmd = ({
  */
 export function validateRspackConfig(config: Configuration) {
   validateContext(config);
+  validateDevtool(config);
   validateSplitChunks(config);
   validateExternalUmd(config);
 }

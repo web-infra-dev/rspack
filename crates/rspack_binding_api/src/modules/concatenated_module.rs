@@ -1,4 +1,5 @@
 use napi::{Result, bindgen_prelude::*};
+use rspack_core::ConcatenatedModule;
 
 use crate::module::{ModuleHandle, ModuleObject};
 
@@ -8,7 +9,7 @@ impl ModuleHandle {
     f: impl FnOnce(&rspack_core::Compilation, &rspack_core::ConcatenatedModule) -> Result<R>,
   ) -> Result<R> {
     self.with_ref(
-      |compilation, module| match module.as_concatenated_module() {
+      |compilation, module| match module.downcast_ref::<ConcatenatedModule>() {
         Some(module) => f(compilation, module),
         None => Err(Error::from_reason("Module is not a ConcatenatedModule")),
       },

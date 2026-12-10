@@ -8,6 +8,7 @@ fn main() {
 }
 
 #[cfg(feature = "sftrace-setup")]
+#[allow(clippy::disallowed_types)]
 fn sftrace_setup() {
   use std::path::PathBuf;
 

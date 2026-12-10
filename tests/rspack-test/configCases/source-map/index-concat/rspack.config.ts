@@ -10,12 +10,16 @@ const devtools = [
   'index-source-map',
   'index-source-map-debugids',
   'hidden-nosources-index-source-map',
+  'nosources-index-source-map',
 ] satisfies DevTool[];
 
 export default devtools.map((devtool, index): RspackOptions => ({
   mode: 'development',
   target: 'node',
-  devtool,
+  devtool:
+    devtool === 'nosources-index-source-map'
+      ? [{ type: 'javascript', use: devtool }]
+      : devtool,
   node: { __dirname: false },
   externals: { 'source-map': 'commonjs source-map' },
   plugins: [

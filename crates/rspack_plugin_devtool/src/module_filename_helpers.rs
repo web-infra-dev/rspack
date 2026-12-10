@@ -1,15 +1,16 @@
-use std::{borrow::Cow, cell::OnceCell, path::Path};
+use std::{borrow::Cow, cell::OnceCell};
 
-use rspack_core::{ChunkGraph, Compilation, OutputOptions, contextify, runtime_mode::RuntimeMode};
+use rspack_core::{
+  ChunkGraph, Compilation, NormalModule, OutputOptions, contextify, runtime_mode::RuntimeMode,
+};
 use rspack_error::Result;
 use rspack_hash::{RspackHash, RspackHasher};
-use rspack_paths::Utf8Path;
+use rspack_paths::{Utf8Path, Utf8PathExt};
 use rspack_util::{
   identifier::{split_at_query_mark, split_resource},
   node_path::normalize_path_to_posix,
 };
 use rustc_hash::FxHashMap as HashMap;
-use sugar_path::SugarPath;
 
 use crate::{
   ModuleFilenameTemplateFn, ModuleFilenameTemplateFnCtx, SourceReference,
@@ -64,16 +65,13 @@ fn format_resource_path<'a>(path: &'a str, relative_to: Option<&Utf8Path>) -> Co
   let is_unc_path = path.starts_with(r"\\");
   let relative = relative_to
     .filter(|_| cfg!(windows) || (!windows_drive && !is_unc_path))
-    .map(|base| Path::new(path).relative(base));
-  let path = relative
-    .as_deref()
-    .map(Path::to_string_lossy)
-    .unwrap_or(Cow::Borrowed(path));
+    .map(|base| Utf8Path::new(path).relative(base));
+  let path = relative.as_deref().map_or(path, Utf8Path::as_str);
   // A path can remain absolute when it is on a different Windows share.
   let normalized = if path.starts_with("//") || path.starts_with(r"\\") {
-    path.into_owned()
+    path.to_owned()
   } else {
-    normalize_path_to_posix(Utf8Path::new(path.as_ref())).into_string()
+    normalize_path_to_posix(Utf8Path::new(path)).into_string()
   };
   Cow::Owned(normalized)
 }
@@ -134,7 +132,7 @@ impl ModuleFilenameHelpers {
         let short_identifier = module.readable_identifier(context).to_string();
         let identifier = contextify(context, module_identifier);
         // Readable identifiers may contain display-only prefixes such as `css `.
-        let resource_identifier = match module.as_normal_module() {
+        let resource_identifier = match module.downcast_ref::<NormalModule>() {
           Some(normal_module) => contextify(context, normal_module.user_request()),
           None => short_identifier.clone(),
         };
@@ -142,7 +140,7 @@ impl ModuleFilenameHelpers {
           ChunkGraph::get_module_id(&compilation.module_ids_artifact, *module_identifier)
             .map_or_default(|s| s.to_string());
         let resolved_path = module
-          .as_normal_module()
+          .downcast_ref::<NormalModule>()
           .and_then(|module| module.resource_resolved_data().path());
         let absolute_resource_path = resolved_path.map_or_else(
           || module_identifier.rsplit('!').next().unwrap_or_default(),
@@ -446,7 +444,7 @@ impl<'a> ModuleFilenameTemplateStringCtx<'a> {
           .module_by_identifier(module_identifier)
           .expect("source reference should resolve to a module");
         if let Some(resource) = module
-          .as_normal_module()
+          .downcast_ref::<NormalModule>()
           .map(|module| module.resource_resolved_data())
           .filter(|resource| resource.path().is_some())
         {
@@ -529,7 +527,7 @@ impl<'a> ModuleFilenameTemplateStringCtx<'a> {
             .unwrap_or_else(|| {
               panic!("failed to find a module for the given identifier '{module_identifier}'")
             });
-          match module.as_normal_module() {
+          match module.downcast_ref::<NormalModule>() {
             Some(normal_module) => Cow::Owned(contextify(context, normal_module.user_request())),
             None => module.readable_identifier(context),
           }

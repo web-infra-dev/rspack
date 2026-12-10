@@ -1,4 +1,4 @@
-use rspack_util::fx_hash::FxDashMap;
+use rspack_util::{fx_hash::FxDashMap, source_map::SourceMapKind};
 
 use crate::{
   CompilationHooks, CompilerHooks, CompilerOptions, ConcatenatedModuleHooks,
@@ -16,6 +16,7 @@ pub type BoxedParserAndGeneratorBuilder = Box<
 
 #[non_exhaustive]
 pub struct ApplyContext<'c> {
+  pub(crate) module_source_map_kind: SourceMapKind,
   pub(crate) registered_parser_and_generator_builder:
     &'c mut FxDashMap<ModuleType, BoxedParserAndGeneratorBuilder>,
   pub compiler_hooks: &'c mut CompilerHooks,
@@ -29,6 +30,12 @@ pub struct ApplyContext<'c> {
 }
 
 impl ApplyContext<'_> {
+  /// Module and runtime hooks assign this value in plugin registration order.
+  pub fn merge_module_source_map_kind(&mut self, kind: SourceMapKind) -> SourceMapKind {
+    self.module_source_map_kind = self.module_source_map_kind.merge(kind);
+    self.module_source_map_kind
+  }
+
   pub fn register_parser_and_generator_builder(
     &mut self,
     module_type: ModuleType,

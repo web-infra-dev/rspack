@@ -1,5 +1,7 @@
 //! Source instrumentation shared by the allocative compiler driver and its regression tests.
 
+#![allow(clippy::disallowed_types)]
+
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
 use rustc_hash::{FxHashMap, FxHashSet};

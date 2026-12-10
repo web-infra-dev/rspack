@@ -11,6 +11,8 @@ import fs from 'node:fs';
 
 import type {
   Compiler,
+  DevToolEntry,
+  DevToolValue,
   OptimizationRuntimeChunkNormalized,
   RspackOptionsNormalized,
   RspackPluginFunction,
@@ -83,6 +85,12 @@ import { DefaultStatsFactoryPlugin } from './stats/DefaultStatsFactoryPlugin';
 import { DefaultStatsPresetPlugin } from './stats/DefaultStatsPresetPlugin';
 import { DefaultStatsPrinterPlugin } from './stats/DefaultStatsPrinterPlugin';
 import { assertNotNill } from './util/assertNotNil';
+
+const sourceMapAssetTests: Record<DevToolEntry['type'], RegExp> = {
+  all: /^[^?]*\.(?:[cm]?js|css)(?:$|\?)/i,
+  javascript: /^[^?]*\.[cm]?js(?:$|\?)/i,
+  css: /^[^?]*\.css(?:$|\?)/i,
+};
 
 export class RspackOptionsApply {
   process(options: RspackOptionsNormalized, compiler: Compiler) {
@@ -209,37 +217,64 @@ export class RspackOptionsApply {
       new NoEmitOnErrorsPlugin().apply(compiler);
     }
 
-    if (options.devtool) {
-      if (options.devtool.includes('source-map')) {
-        const hidden = options.devtool.includes('hidden');
-        const inline = options.devtool.includes('inline');
-        const evalWrapped = options.devtool.includes('eval');
-        const cheap = options.devtool.includes('cheap');
-        const moduleMaps = options.devtool.includes('module');
-        const noSources = options.devtool.includes('nosources');
-        const debugIds = options.devtool.includes('debugids');
+    const devtool: DevToolEntry[] = [];
+    if (Array.isArray(options.devtool)) {
+      let javascript: DevToolValue = false;
+      let css: DevToolValue = false;
+      for (const { type, use } of options.devtool) {
+        if (type !== 'css') javascript = use;
+        if (type !== 'javascript' && (!use || !use.includes('eval'))) css = use;
+      }
+      if (javascript === css) {
+        devtool.push({ type: 'all', use: javascript });
+      } else {
+        devtool.push(
+          { type: 'javascript', use: javascript },
+          { type: 'css', use: css },
+        );
+      }
+    } else if (typeof options.devtool === 'string') {
+      devtool.push({ type: 'all', use: options.devtool });
+    }
+
+    for (const { type, use } of devtool) {
+      if (!use) {
+        continue;
+      }
+
+      if (use.includes('source-map')) {
+        const hidden = use.includes('hidden');
+        const inline = use.includes('inline');
+        const evalWrapped = use.includes('eval');
+        const cheap = use.includes('cheap');
+        const noSources = use.includes('nosources');
+        const debugIds = use.includes('debugids');
+
         const Plugin = evalWrapped
           ? EvalSourceMapDevToolPlugin
           : SourceMapDevToolPlugin;
+
         new Plugin({
           ...(evalWrapped
             ? {}
             : {
+                test: Array.isArray(options.devtool)
+                  ? sourceMapAssetTests[type]
+                  : /\.((c|m)?js|css)($|\?)/i,
                 filename: inline ? null : options.output.sourceMapFilename,
                 fallbackModuleFilenameTemplate:
                   options.output.devtoolFallbackModuleFilenameTemplate,
                 append: hidden ? false : undefined,
-                indexMap: options.devtool.includes('index-source-map'),
+                indexMap: use.includes('index-source-map'),
               }),
           moduleFilenameTemplate: options.output.devtoolModuleFilenameTemplate,
-          module: moduleMaps ? true : !cheap,
-          test: evalWrapped ? undefined : /\.((c|m)?js|css)($|\?)/i,
+          module: !cheap || use.includes('module'),
           columns: !cheap,
-          noSources: noSources,
+          noSources,
           namespace: options.output.devtoolNamespace,
-          debugIds: debugIds,
+          debugIds,
         }).apply(compiler);
-      } else if (options.devtool.includes('eval')) {
+      } else if (use.includes('eval')) {
         new EvalDevToolModulePlugin({
           moduleFilenameTemplate: options.output.devtoolModuleFilenameTemplate,
           namespace: options.output.devtoolNamespace,

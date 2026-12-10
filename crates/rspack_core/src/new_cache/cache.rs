@@ -104,16 +104,12 @@ impl Cache {
     }
   }
 
-  pub fn has_file_cache(&self) -> bool {
-    self.storage.idle_file_cache.is_some()
+  pub fn is_enabled(&self) -> bool {
+    self.storage.memory_cache.is_some() || self.storage.idle_file_cache.is_some()
   }
 
-  pub(super) fn matches_file_cache_version(&self, version: &str) -> bool {
-    self
-      .storage
-      .idle_file_cache
-      .as_ref()
-      .is_some_and(|file_cache| file_cache.matches_cache_version(version))
+  pub fn has_file_cache(&self) -> bool {
+    self.storage.idle_file_cache.is_some()
   }
 
   pub(super) fn shutdown_blocking(&mut self) {

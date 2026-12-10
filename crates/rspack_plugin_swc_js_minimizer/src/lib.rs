@@ -1,7 +1,6 @@
 use std::{
   fmt::{Display, Formatter},
   hash::Hasher,
-  path::Path,
   sync::{LazyLock, Mutex, mpsc},
 };
 
@@ -16,14 +15,15 @@ use rspack_core::{
   diagnostics::MinifyError,
   legacy_cache::persistent::occasion::minimize::MinimizeCacheKey,
   rspack_sources::{
-    BoxSource, ConcatSource, MapOptions, RawStringSource, SourceExt, SourceMapSource,
-    SourceMapSourceOptions,
+    BoxSource, ConcatSource, MapOptions, RawStringSource, ReplaceSource, SourceExt,
+    SourceMapSource, WithoutOriginalOptions,
   },
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hash::RspackHasher;
 use rspack_hook::{plugin, plugin_hook};
 use rspack_javascript_compiler::JavaScriptCompiler;
+use rspack_paths::Utf8Path as Path;
 use rspack_plugin_javascript::{ExtractedCommentsInfo, JavascriptModulesChunkHash, JsPlugin};
 use rspack_regex::RspackRegex;
 use rspack_util::{
@@ -254,7 +254,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
   });
   let enter_span = tracing::Span::current();
 
-  compilation
+  let mut assets = compilation
     .assets_mut()
     .par_iter_mut()
     .filter(|(filename, original)| {
@@ -263,6 +263,19 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 
       !(!is_matched || original.get_info().minimized.unwrap_or(false))
     })
+    .map(|(filename, original)| {
+      let size = original.get_source().map_or(0, |source| source.size());
+      (size, filename, original)
+    })
+    .collect::<Vec<_>>();
+  assets.par_sort_unstable_by(|(a_size, a_name, _), (b_size, b_name, _)| {
+    b_size.cmp(a_size).then_with(|| a_name.cmp(b_name))
+  });
+
+  assets
+    .into_iter()
+    .map(|(_, asset_filename, original)| (asset_filename, original))
+    .par_bridge()
     .try_for_each_with(tx,|tx, (asset_filename, original)| -> Result<()>  {
       let _guard = enter_span.enter();
       let filename = asset_filename.split('?').next().expect("Should have filename");
@@ -339,7 +352,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           let banner = match &extract_comments.banner {
             OptionWrapper::Default => {
               let dir = Path::new(filename).parent().expect("should has parent");
-              let raw = Path::new(&comments_filename).strip_prefix(dir).expect("should has common prefix").to_string_lossy();
+              let raw = Path::new(&comments_filename).strip_prefix(dir).expect("should has common prefix").as_str();
               let relative = raw.cow_replace('\\', "/");
               Some(format!("/*! LICENSE: {relative} */"))
             },
@@ -353,7 +366,6 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           }
         });
 
-        let javascript_compiler = JavaScriptCompiler::new();
         let comments_op = |comments: &SingleThreadedComments| {
           if let Some(ref extract_comments) = extract_comments_option {
             let mut extracted_comments = FxHashSet::default();
@@ -410,10 +422,11 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           }
         };
 
-        let mut output = match javascript_compiler.minify(
+        let output = match JavaScriptCompiler::new().minify(
           swc_core::common::FileName::Custom(filename.to_string()),
           input,
           js_minify_options,
+          input_source_map,
           Some(comments_op),
         ) {
             Ok(r) => r,
@@ -437,69 +450,38 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
             None
           };
 
-        let source = match banner {
-            Some(banner) => {
-              // There are two cases with banner:
-              // 1. There's no shebang, we just prepend the banner to the code.
-              // 2. There's a shebang, we prepend the shebang, then the banner, then the code.
-
-              let mut shebang = None;
-              if output.code.starts_with("#!") {
-                if let Some(line_pos) = output.code.find('\n') {
-                  shebang = Some(output.code[0..line_pos + 1].to_string());
-                  output.code = output.code[line_pos + 1..].to_string();
-                } else {
-                  // Handle shebang without newline - treat entire content as shebang
-                  shebang = Some(output.code.clone());
-                  output.code = String::new();
-                }
-              }
-
-              let source = if let Some(source_map) = output.map {
-                SourceMapSource::new(SourceMapSourceOptions {
-                  value: output.code,
-                  name: filename,
-                  source_map,
-                  original_source: None,
-                  inner_source_map: input_source_map,
-                  remove_original_source: true,
-                })
-                .boxed()
-              } else {
-                RawStringSource::from(output.code).boxed()
-              };
-
-              if let Some(shebang) = shebang {
-                ConcatSource::new([
-                  RawStringSource::from(shebang).boxed(),
-                  RawStringSource::from(banner).boxed(),
-                  RawStringSource::from_static("\n").boxed(),
-                  source
-                ]).boxed()
-              } else {
-                ConcatSource::new([
-                  RawStringSource::from(banner).boxed(),
-                  RawStringSource::from_static("\n").boxed(),
-                  source
-                ]).boxed()
-              }
-            },
-            None => {
-              // If there's no banner, we don't need to handle `output.code` at all.
-              if let Some(source_map) = output.map {
-                SourceMapSource::new(SourceMapSourceOptions {
-                  value: output.code,
-                  name: filename,
-                  source_map,
-                  original_source: None,
-                  inner_source_map: input_source_map,
-                  remove_original_source: true,
-                })
-                .boxed()
-              } else {
-                RawStringSource::from(output.code).boxed()
-              }
-            },
+        let shebang = if banner.is_some() && output.code.starts_with("#!") {
+          output.code.split_inclusive('\n').next().map(str::to_owned)
+        } else {
+          None
+        };
+        let source = if let Some(source_map) = output.map {
+          SourceMapSource::new(WithoutOriginalOptions {
+            value: output.code,
+            name: filename,
+            source_map,
+          }).boxed()
+        } else {
+          RawStringSource::from(output.code).boxed()
+        };
+        let source = if let Some(banner) = banner {
+          let mut prefix = shebang.unwrap_or_default();
+          let body = if prefix.is_empty() {
+            source
+          } else {
+            // Remove the shebang from the mapped source before putting it above the banner.
+            let mut body = ReplaceSource::new(source);
+            body.replace_static(0, prefix.len() as u32, "", None);
+            if !prefix.ends_with('\n') {
+              prefix.push('\n');
+            }
+            body.boxed()
+          };
+          prefix.push_str(&banner);
+          prefix.push('\n');
+          ConcatSource::new([RawStringSource::from(prefix).boxed(), body]).boxed()
+        } else {
+          source
         };
 
         if new_cache_entry.is_some() || cache_key.is_some() {

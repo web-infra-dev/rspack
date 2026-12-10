@@ -23,17 +23,16 @@
 		<%- _create_script %>
 	}
 	inProgress[url] = [done];
-	var onScriptComplete = function (prev, event) {
+	var onScriptComplete = <%- basicFunction("prev, event") %> {
 		script.onerror = script.onload = null;
 		clearTimeout(timeout);
 		var doneFns = inProgress[url];
 		delete inProgress[url];
-		script.parentNode && script.parentNode.removeChild(script);
-		doneFns &&
-			doneFns.forEach(function (fn) {
-				return fn(event);
-			});
-		if (prev) return prev(event);
+<% if (supports("optionalChaining")) { %>		script.parentNode?.removeChild(script);
+		doneFns?.forEach(<%- returningFunction("fn(event)", "fn") %>);
+<% } else { %>		script.parentNode && script.parentNode.removeChild(script);
+		doneFns && doneFns.forEach(<%- returningFunction("fn(event)", "fn") %>);
+<% } %>		if (prev) return prev(event);
 	};
 	var timeout = setTimeout(
 		onScriptComplete.bind(null, undefined, {

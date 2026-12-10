@@ -1,8 +1,7 @@
 use cow_utils::CowUtils;
 use rspack_loader_runner::parse_resource;
-use rspack_paths::{Utf8Path, Utf8PathBuf};
+use rspack_paths::{Utf8Path, Utf8PathBuf, Utf8PathExt};
 use rspack_util::{identifier::relative_path_to_request, node_path::NodePath};
-use sugar_path::SugarPath;
 
 use crate::{
   ContextModuleOptions, GlobMatchOptions, ResolveInnerOptions, escape_glob_pattern,
@@ -275,34 +274,31 @@ pub(super) struct ContextModuleGlobMatcher<'a> {
 impl<'a> ContextModuleGlobMatcher<'a> {
   pub(super) fn new(options: &'a ContextModuleOptions) -> Option<Self> {
     let context_options = &options.context_options;
+    let glob = context_options.glob.as_deref()?;
     let patterns = context_options
       .pattern
       .glob_patterns()?
       .iter()
       .map(|pattern| parse_context_module_glob_pattern(pattern))
       .collect::<Vec<_>>();
-    let positive_pattern_bases = if context_options.glob_case_sensitive {
+    let positive_pattern_bases = if glob.case_sensitive {
       Vec::new()
     } else {
       patterns
         .iter()
         .filter(|pattern| !pattern.negative)
         .map(|pattern| {
-          absolute_context_module_glob_pattern_base(
-            pattern,
-            &context_options.context,
-            &context_options.compiler_context,
-          )
+          absolute_context_module_glob_pattern_base(pattern, &glob.context, &glob.compiler_context)
         })
         .collect()
     };
     Some(Self {
       patterns,
       positive_pattern_bases,
-      context: &context_options.context,
-      compiler_context: &context_options.compiler_context,
-      exhaustive: context_options.glob_exhaustive,
-      case_sensitive: context_options.glob_case_sensitive,
+      context: &glob.context,
+      compiler_context: &glob.compiler_context,
+      exhaustive: glob.exhaustive,
+      case_sensitive: glob.case_sensitive,
     })
   }
 
@@ -416,8 +412,8 @@ fn is_same_or_descendant(path: &str, base: &str) -> bool {
 }
 
 fn context_relative_glob_request(path: &str, context: &str, root_relative: bool) -> String {
-  let relative_path = Utf8Path::new(path).as_std_path().relative(context);
-  let relative_path = normalize_path_separators_for_path(&relative_path.to_string_lossy());
+  let relative_path = Utf8Path::new(path).relative(context);
+  let relative_path = normalize_path_separators_for_path(relative_path.as_str());
   if root_relative {
     format!("/{}", relative_path.trim_start_matches('/'))
   } else {

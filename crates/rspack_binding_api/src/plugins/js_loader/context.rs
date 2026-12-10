@@ -1,20 +1,24 @@
 use std::sync::Arc;
 
-use napi::bindgen_prelude::*;
+use napi::{Env, JsValue, ValueType, bindgen_prelude::*};
 use napi_derive::napi;
-use rspack_collections::Identifiable;
 use rspack_core::{
-  CodeFilter, Content, LoaderContext, LoaderDependencies, LoaderParallelOptions, RunnerContext,
+  CodeFilter, Content, LoaderContext, LoaderDependencies, ModuleExecutorHandle, ModuleIdentifier,
+  RunnerContext,
 };
 use rspack_error::ToStringResultToRspackResultExt;
 use rspack_loader_runner::State as LoaderState;
 use rspack_napi::ThreadsafeOneShotRef;
+use rspack_tasks::within_compiler_context;
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::{
-  error::{JsRspackDiagnostic, RspackError},
+  compilation::JsExecuteModuleResult,
+  compiler_scoped_tsfn::CompilerScopedTsFnManager,
+  error::{ErrorCode, JsRspackDiagnostic, RspackError},
+  filename::JsFilename,
   module::ModuleObject,
-  raw_options::RawLoaderParallelOptions,
+  utils::{CallbackError, callbackify},
 };
 
 #[napi(object, object_from_js = false)]
@@ -24,7 +28,7 @@ pub struct JsLoaderDescriptor {
   pub cache: bool,
   #[napi(ts_type = "string | RegExp")]
   pub code_filter: Option<Either<String, rspack_regex::RspackRegex>>,
-  pub parallel: Option<Either<bool, RawLoaderParallelOptions>>,
+  pub parallel: bool,
 }
 
 #[napi(object)]
@@ -42,15 +46,6 @@ fn into_js_code_filter(value: &CodeFilter) -> Either<String, rspack_regex::Rspac
   }
 }
 
-fn into_js_parallel(value: LoaderParallelOptions) -> Either<bool, RawLoaderParallelOptions> {
-  match value.max_workers {
-    Some(max_workers) => Either::B(RawLoaderParallelOptions {
-      max_workers: Some(max_workers),
-    }),
-    None => Either::A(true),
-  }
-}
-
 impl From<&rspack_loader_runner::LoaderItem<RunnerContext>> for JsLoaderDescriptor {
   fn from(value: &rspack_loader_runner::LoaderItem<RunnerContext>) -> Self {
     Self {
@@ -60,7 +55,7 @@ impl From<&rspack_loader_runner::LoaderItem<RunnerContext>> for JsLoaderDescript
       code_filter: value
         .filter()
         .and_then(|filter| filter.code().map(into_js_code_filter)),
-      parallel: value.parallel().map(into_js_parallel),
+      parallel: value.parallel(),
     }
   }
 }
@@ -81,23 +76,23 @@ where
   C: Send,
 {
   fn from(loader: &Arc<dyn rspack_core::Loader<C>>) -> Self {
-    let identifier = loader.identifier();
+    let request = loader.request();
 
-    if let Some((r#type, ident)) = identifier.split_once('|') {
+    if let Some((r#type, loader)) = request.split_once('|') {
       return Self {
-        loader: ident.to_string(),
+        loader: loader.to_string(),
         r#type: r#type.to_string(),
         cache: false,
         code_filter: None,
-        parallel: None,
+        parallel: false,
       };
     }
     Self {
-      loader: identifier.to_string(),
+      loader: request.into_owned(),
       r#type: String::default(),
       cache: false,
       code_filter: None,
-      parallel: None,
+      parallel: false,
     }
   }
 }
@@ -135,22 +130,22 @@ impl From<&LoaderDependencies> for JsLoaderDependencies {
       file_dependencies: value
         .file
         .iter()
-        .map(|path| path.to_string_lossy().into_owned())
+        .map(|path| path.as_str().to_owned())
         .collect(),
       context_dependencies: value
         .context
         .iter()
-        .map(|path| path.to_string_lossy().into_owned())
+        .map(|path| path.as_str().to_owned())
         .collect(),
       missing_dependencies: value
         .missing
         .iter()
-        .map(|path| path.to_string_lossy().into_owned())
+        .map(|path| path.as_str().to_owned())
         .collect(),
       build_dependencies: value
         .build
         .iter()
-        .map(|path| path.to_string_lossy().into_owned())
+        .map(|path| path.as_str().to_owned())
         .collect(),
     }
   }
@@ -184,6 +179,94 @@ impl From<JsLoaderDependencies> for LoaderDependencies {
         .map(Into::into)
         .collect(),
     }
+  }
+}
+
+#[napi]
+pub struct JsLoaderContext {
+  module_executor: Option<ModuleExecutorHandle>,
+}
+
+impl JsLoaderContext {
+  pub fn new(module_executor: Option<ModuleExecutorHandle>) -> Self {
+    Self { module_executor }
+  }
+}
+
+#[napi]
+impl JsLoaderContext {
+  #[allow(clippy::too_many_arguments)]
+  #[napi(
+    ts_args_type = "request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error | null, res?: JsExecuteModuleResult) => void"
+  )]
+  pub fn import_module<'a>(
+    &self,
+    env: &'a Env,
+    request: String,
+    layer: Option<String>,
+    public_path: Option<Unknown<'a>>,
+    base_uri: Option<String>,
+    original_module: String,
+    original_module_context: Option<String>,
+    callback: Function<'static>,
+  ) -> Result<(), ErrorCode> {
+    let Some(handle) = self.module_executor.clone() else {
+      return callbackify(
+        callback,
+        async move {
+          Err::<JsExecuteModuleResult, CallbackError>(
+            napi::Error::new(
+              ErrorCode::Napi(napi::Status::GenericFailure),
+              "Module executor is not available for this loader run",
+            )
+            .into(),
+          )
+        },
+        None::<fn(&Env, &mut _)>,
+      );
+    };
+    let (tsfn_manager, public_path) = if let Some(public_path) = public_path {
+      let is_function = public_path
+        .get_type()
+        .map_err(|err| napi::Error::new(err.status.into(), err.reason))?
+        == ValueType::Function;
+      let tsfn_manager = is_function.then(CompilerScopedTsFnManager::new);
+      let parse_public_path =
+        || unsafe { JsFilename::from_napi_value(env.raw(), public_path.raw()) };
+      let public_path = match &tsfn_manager {
+        Some(tsfn_manager) => tsfn_manager.scope(parse_public_path),
+        None => parse_public_path(),
+      }
+      .map_err(|err| napi::Error::new(err.status.into(), err.reason))?;
+      (tsfn_manager, Some(public_path.into()))
+    } else {
+      (None, None)
+    };
+    let compiler_context = handle.compiler_context().clone();
+    callbackify(
+      callback,
+      within_compiler_context(compiler_context, async move {
+        let res = handle
+          .import_module(
+            request,
+            layer,
+            public_path,
+            base_uri,
+            original_module_context.map(rspack_core::Context::from),
+            ModuleIdentifier::from(original_module),
+          )
+          .await
+          .map_err(|error| CallbackError::from_diagnostic(error, false))?;
+
+        Ok(
+          JsExecuteModuleResult::try_from(res)
+            .map_err(|err| napi::Error::new(err.status.into(), err.reason))?,
+        )
+      }),
+      Some(move |_: &Env, _: &mut _| {
+        drop(tsfn_manager);
+      }),
+    )
   }
 }
 
@@ -229,6 +312,7 @@ pub struct JsLoaderRunEffects {
 pub struct JsLoaderRunRequest {
   pub inputs: JsLoaderRunInputs,
   pub state: JsLoaderRunState,
+  pub context: JsLoaderContext,
 }
 
 #[napi(object, object_to_js = false)]
@@ -252,9 +336,7 @@ impl TryFrom<&mut LoaderContext<RunnerContext>> for JsLoaderRunRequest {
       .take_additional_data()
       .and_then(|mut data| data.remove::<ThreadsafeOneShotRef>());
 
-    let execution_span = cx
-      .current_chain()
-      .map_or(0..cx.loader_items.len(), |chain| chain.start()..chain.end());
+    let execution_span = cx.current_chain().unwrap_or(0..cx.loader_items.len());
     Ok(JsLoaderRunRequest {
       inputs: JsLoaderRunInputs {
         resource: cx.resource_data.resource().to_owned(),
@@ -279,6 +361,7 @@ impl TryFrom<&mut LoaderContext<RunnerContext>> for JsLoaderRunRequest {
         items: cx.loader_items.iter().map(Into::into).collect(),
         loader_index: cx.loader_index,
       },
+      context: JsLoaderContext::new(cx.context.module_executor.clone()),
     })
   }
 }

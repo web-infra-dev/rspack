@@ -6,11 +6,13 @@ fn value_references_in_global_at_rule_names() {
     "@value animName: pulseAnim; @keyframes :global(animName) { from { opacity: 0; } }";
   let (dependencies, warnings) = collect_dependencies(local_input, Mode::Local);
   assert!(warnings.is_empty(), "{warnings:?}");
-  assert!(
-    !dependencies
-      .iter()
-      .any(|dep| matches!(dep, Dependency::LocalKeyframesDecl { .. }))
-  );
+  assert!(!dependencies.iter().any(|dep| matches!(
+    dep,
+    Dependency::LocalIdentDecl {
+      kind: LocalIdentKind::Keyframes,
+      ..
+    }
+  )));
   let local_positions: Vec<_> = dependencies
     .iter()
     .filter_map(|dep| match dep {
@@ -43,9 +45,13 @@ fn value_references_in_global_at_rule_names() {
   assert!(!dependencies.iter().any(|dep| {
     matches!(
       dep,
-      Dependency::LocalKeyframesDecl { .. }
-        | Dependency::LocalCounterStyleDecl { .. }
-        | Dependency::LocalContainer { .. }
+      Dependency::LocalIdentDecl {
+        kind: LocalIdentKind::Keyframes | LocalIdentKind::CounterStyle,
+        ..
+      } | Dependency::LocalIdent {
+        kind: LocalIdentKind::Container,
+        ..
+      }
     )
   }));
   let global_refs: Vec<_> = dependencies

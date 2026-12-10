@@ -8,13 +8,14 @@ license.workspace       = true
 name                    = "xtask"
 publish                 = false
 repository.workspace    = true
-version                 = "0.103.5"
+version                 = "0.103.7"
 
 [dependencies]
-anyhow     = { workspace = true }
-cargo_toml = { workspace = true }
-clap       = { workspace = true, features = ["color", "error-context", "help", "std", "suggestions", "usage", "derive"] }
-serde_json = { workspace = true }
+anyhow       = { workspace = true }
+cargo_toml   = { workspace = true }
+clap         = { workspace = true, features = ["color", "error-context", "help", "std", "suggestions", "usage", "derive"] }
+rspack_paths = { workspace = true }
+serde_json   = { workspace = true }
 
 [lints]
 workspace = true

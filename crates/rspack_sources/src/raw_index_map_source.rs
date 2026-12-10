@@ -14,7 +14,7 @@ use crate::{
   SourceExt, SourceMap, SourceValue,
   helpers::{Chunks, RawRopeChunks, StreamChunks},
   index_source_map::{write_index_header, write_section_header},
-  source::is_all_none,
+  source_map::is_all_none,
   source_map_json::{CountingWriter, JsonPart, sources_content_rope, visit_map_json_parts},
 };
 

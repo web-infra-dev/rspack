@@ -2,50 +2,56 @@ use std::{borrow::Cow, sync::Arc};
 
 use async_trait::async_trait;
 use rspack_cacheable::{cacheable, cacheable_dyn, with::Unsupported};
-use rspack_collections::{Identifiable, Identifier};
+use rspack_collections::Identifier;
 use rspack_core::{
-  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, BuildInfo, BuildMeta,
-  CodeGenerationResultBuilder, Compilation, Context, DependenciesBlock, DependenciesBlockData,
-  ExportsType, FactoryMetaStore, FreezeLock, LibIdentOptions, Module, ModuleCodeGenerationContext,
-  ModuleGraph, ModuleIdentifier, ModuleType, NeedBuildContext, RuntimeGlobals, RuntimeSpec,
-  SourceType, impl_module_meta_info, impl_source_map_config, module_update_hash,
-  rspack_sources::BoxSource, runtime_mode::RuntimeMode,
+  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildCachePolicy, BuildContext,
+  CodeGenerationResultBuilder, Compilation, CompilerOptions, Context, DependenciesBlock,
+  DependenciesBlockData, Etag, ExportsType, FactoryMetaStore, LibIdentOptions, Module,
+  ModuleBuildResultState, ModuleCodeGenerationContext, ModuleGraph, ModuleIdentifier, ModuleLayer,
+  ModuleType, NeedBuildContext, NormalModule, RuntimeGlobals, RuntimeSpec, SourceType,
+  impl_module_state, module_update_hash,
+  rspack_sources::{RawStringSource, SourceExt},
+  runtime_mode::RuntimeMode,
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
-use rspack_util::{json_stringify, json_stringify_str, source_map::SourceMapKind};
+use rspack_util::{identifier::absolute_to_request, json_stringify_str};
 
 use super::{
   consume_shared_fallback_dependency::ConsumeSharedFallbackDependency,
   consume_shared_runtime_module::CodeGenerationDataConsumeShared,
 };
-use crate::{ConsumeOptions, ShareScope, utils::module_identifier_namespace};
+use crate::{
+  ConsumeVersion, EnhancedConsumeOptions, ShareScope, SharedIdentity,
+  utils::{json_stringify, module_identifier_namespace},
+};
 
-#[impl_source_map_config]
 #[cacheable]
 #[derive(Debug)]
 pub struct ConsumeSharedModule {
   #[cacheable(with=Unsupported)]
-  dependencies_block: DependenciesBlockData,
+  build_result: ModuleBuildResultState,
   identifier: ModuleIdentifier,
   lib_ident: String,
   readable_identifier: String,
   context: Context,
-  options: ConsumeOptions,
+  options: EnhancedConsumeOptions,
   // Preserve the original configuration key when a prefix share is expanded.
   configured_share_key: Option<String>,
   factory_meta: FactoryMetaStore,
-  build_info: FreezeLock<BuildInfo>,
-  build_meta: FreezeLock<BuildMeta>,
 }
 
 impl ConsumeSharedModule {
-  pub fn share_scope(&self) -> &ShareScope {
-    &self.options.share_scope
+  pub(crate) fn shared_identity(&self) -> SharedIdentity {
+    SharedIdentity::new(
+      &self.options.share_scope,
+      &self.options.share_key,
+      self.options.layer.as_deref(),
+    )
   }
 
-  pub(crate) fn options(&self) -> &ConsumeOptions {
-    &self.options
+  pub fn share_scope(&self) -> &ShareScope {
+    &self.options.share_scope
   }
 
   pub(crate) fn configured_share_key(&self) -> &str {
@@ -59,12 +65,34 @@ impl ConsumeSharedModule {
     self.configured_share_key = Some(key);
   }
 
-  pub fn new(context: Context, options: ConsumeOptions, runtime_mode: RuntimeMode) -> Self {
+  pub(crate) fn required_version(&self) -> Option<&ConsumeVersion> {
+    self.options.required_version.as_ref()
+  }
+
+  pub fn new(context: Context, options: crate::ConsumeOptions, runtime_mode: RuntimeMode) -> Self {
+    Self::new_enhanced(context, options.into(), runtime_mode)
+  }
+
+  pub fn new_enhanced(
+    context: Context,
+    options: EnhancedConsumeOptions,
+    runtime_mode: RuntimeMode,
+  ) -> Self {
     let scopes_key = options.share_scope.key();
     let namespace = module_identifier_namespace(runtime_mode);
-    let identifier = format!(
-      "consume shared module ({}) {}@{}{}{}{}{}",
+    let identity_key = SharedIdentity::new(
+      &options.share_scope,
+      &options.share_key,
+      options.layer.as_deref(),
+    )
+    .identifier_key();
+    let readable_identifier = format!(
+      "consume shared module ({}){} {}@{}{}{}{}{}",
       scopes_key,
+      options
+        .layer
+        .as_ref()
+        .map_or_default(|layer| format!(" ({layer})")),
       options.share_key,
       options
         .required_version
@@ -76,7 +104,7 @@ impl ConsumeSharedModule {
         Default::default()
       },
       if options.singleton {
-        " (strict)"
+        " (singleton)"
       } else {
         Default::default()
       },
@@ -90,47 +118,44 @@ impl ConsumeSharedModule {
         Default::default()
       },
     );
+    // Same layout convention as webpack's shared modules: `(scope)`, then
+    // ` (layer)` when layered, then `shareKey@requiredVersion` and flags.
+    // External manifest readers parse it by token position.
+    let identifier = format!("{readable_identifier} [identity:{identity_key}]");
     Self {
-      dependencies_block: Default::default(),
+      build_result: ModuleBuildResultState::default(),
       identifier: ModuleIdentifier::from(identifier.as_ref()),
-      lib_ident: format!(
-        "{namespace}/sharing/consume/{}/{}{}",
-        scopes_key,
-        options.share_key,
-        options.import.as_ref().map_or_default(|r| format!("/{r}"))
-      ),
-      readable_identifier: identifier,
+      lib_ident: if options.layer.is_none() && matches!(&options.share_scope, ShareScope::Single(_))
+      {
+        format!(
+          "{namespace}/sharing/consume/{}/{}{}",
+          scopes_key,
+          options.share_key,
+          options.import.as_ref().map_or_default(|r| format!("/{r}"))
+        )
+      } else {
+        format!(
+          "{namespace}/sharing/consume/{identity_key}{}",
+          options.import.as_ref().map_or_default(|r| format!("/{r}"))
+        )
+      },
+      readable_identifier,
       context,
       options,
       configured_share_key: None,
       factory_meta: Default::default(),
-      build_info: Default::default(),
-      build_meta: Default::default(),
-      source_map_kind: SourceMapKind::empty(),
     }
-  }
-}
-
-impl Identifiable for ConsumeSharedModule {
-  fn identifier(&self) -> Identifier {
-    self.identifier
-  }
-}
-
-impl DependenciesBlock for ConsumeSharedModule {
-  fn dependencies_block(&self) -> &DependenciesBlockData {
-    &self.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    &mut self.dependencies_block
   }
 }
 
 #[cacheable_dyn]
 #[async_trait]
 impl Module for ConsumeSharedModule {
-  impl_module_meta_info!();
+  impl_module_state!();
+
+  fn identifier(&self) -> Identifier {
+    self.identifier
+  }
 
   fn size(&self, _source_type: Option<&SourceType>) -> f64 {
     42.0
@@ -144,16 +169,16 @@ impl Module for ConsumeSharedModule {
     &[SourceType::ConsumeShared]
   }
 
-  fn source(&self) -> Option<&BoxSource> {
-    None
-  }
-
   fn readable_identifier(&self, _context: &Context) -> Cow<'_, str> {
     self.readable_identifier.as_str().into()
   }
 
   fn lib_ident(&self, _options: LibIdentOptions) -> Option<Cow<'_, str>> {
     Some(self.lib_ident.as_str().into())
+  }
+
+  fn get_layer(&self) -> Option<&ModuleLayer> {
+    self.options.layer.as_ref()
   }
 
   fn get_context(&self) -> Option<&Context> {
@@ -194,8 +219,12 @@ impl Module for ConsumeSharedModule {
     )
   }
 
-  async fn need_build(&self, _context: &NeedBuildContext<'_>) -> Result<bool> {
-    Ok(self.build_info.frozen().is_none())
+  fn build_cache_policy(&self, _options: &CompilerOptions) -> BuildCachePolicy {
+    BuildCachePolicy::Enabled(self.options.import.as_deref().map(Etag::from))
+  }
+
+  async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {
+    Ok(context.force_build)
   }
 
   async fn build(
@@ -206,7 +235,10 @@ impl Module for ConsumeSharedModule {
     let mut blocks = vec![];
     let mut dependencies = vec![];
     if let Some(fallback) = &self.options.import {
-      let dep = BoxDependency::new(ConsumeSharedFallbackDependency::new(fallback.to_owned()));
+      let dep = BoxDependency::new(ConsumeSharedFallbackDependency::new(
+        fallback.to_owned(),
+        self.options.layer.clone(),
+      ));
       if self.options.eager {
         dependencies.push(dep);
       } else {
@@ -215,10 +247,9 @@ impl Module for ConsumeSharedModule {
       }
     }
 
-    Ok(BoxModule::new(self).with_dependencies(
-      dependencies.into_iter().map(Into::into).collect(),
-      blocks.into_iter().map(Into::into).collect(),
-    ))
+    self.build_result.get_mut().dependencies_block =
+      DependenciesBlockData::new(dependencies, blocks);
+    Ok(BoxModule::new(self))
   }
 
   // #[tracing::instrument("ConsumeSharedModule::code_generation", skip_all, fields(identifier = ?self.identifier()))]
@@ -269,16 +300,41 @@ impl Module for ConsumeSharedModule {
         runtime_template.async_module_factory(&self.get_blocks()[0], fallback, compilation)
       }
     });
+    code_generation_result.add(
+      SourceType::ConsumeShared,
+      RawStringSource::from(factory.clone().unwrap_or_else(|| "undefined".to_string())).boxed(),
+    );
+    let module_graph = compilation.get_module_graph();
+    let fallback_dependency = self.get_dependency_ids().next().or_else(|| {
+      self
+        .get_blocks()
+        .first()
+        .and_then(|block| module_graph.block_by_id(block))
+        .and_then(|block| block.get_dependency_ids().next())
+    });
+    let resource = fallback_dependency
+      .and_then(|dependency| module_graph.get_module_by_dependency_id(dependency))
+      .and_then(|module| {
+        module.name_for_condition().map(|name| {
+          let resource = module.as_any().downcast_ref::<NormalModule>().map_or_else(
+            || name.into(),
+            |module| module.resource_resolved_data().resource().to_string(),
+          );
+          absolute_to_request(compilation.options.context.as_str(), &resource).into_owned()
+        })
+      });
     code_generation_result
       .data_mut()
       .insert(CodeGenerationDataConsumeShared {
         share_scope: self.options.share_scope.clone(),
         share_key: self.options.share_key.clone(),
         import: self.options.import.clone(),
+        resource,
         required_version: self.options.required_version.clone(),
         strict_version: self.options.strict_version,
         singleton: self.options.singleton,
         eager: self.options.eager,
+        layer: self.options.layer.clone(),
         fallback: factory,
         tree_shaking_mode: self.options.tree_shaking_mode.clone(),
       });

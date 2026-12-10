@@ -47,21 +47,21 @@ The following examples illustrate how these options work. For clarity, we'll use
 
 Let's look at an example with `src/main.js` as the entry point:
 
-```js title='src/main.js'
+```js filename='src/main.js'
 import { foo } from './util.js';
 
 console.log(foo);
 // `bar` is not used
 ```
 
-```js title='src/util.js'
+```js filename='src/util.js'
 export const foo = 1;
 export const bar = 2;
 ```
 
 In this example, `bar` from `util.js` is unused. In `production` mode, Rspack enables [usedExports](/config/optimization#optimizationusedexports) by default, which detects which exports are used. Unused exports like `bar` are removed. The final output looks like this:
 
-```js title='dist/main.js'
+```js filename='dist/main.js'
 const foo = 1;
 
 console.log(foo);
@@ -71,7 +71,7 @@ console.log(foo);
 
 In `production` mode, Rspack also analyzes modules for side effects. If all exports from a module are unused and the module has no side effects, the entire module can be removed. Let's modify the previous example:
 
-```diff title='src/main.js'
+```diff filename='src/main.js'
 import { foo } from './util.js';
 
 - console.log(foo);
@@ -84,7 +84,7 @@ You can manually indicate whether a module has side effects via `package.json` o
 
 In `package.json`, you can use `true` or `false` to indicate whether all modules in the package have side effects.
 
-```json title="package.json"
+```json filename="package.json"
 {
   "name": "package",
   "version": "1.0.0",
@@ -96,7 +96,7 @@ This `package.json` indicates that all modules in this package are side-effect-f
 
 You can also use glob patterns to specify which modules have side effects. Unmatched modules are automatically treated as side-effect-free. If you manually mark side effects, ensure all unmarked modules truly have no side effects.
 
-```json title="package.json"
+```json filename="package.json"
 {
   "name": "package",
   "version": "1.0.0",
@@ -110,17 +110,17 @@ This `package.json` indicates that only `./src/main.js` and all `.css` files hav
 
 Re-exports are common in development. However, a module might import many other modules while only needing a few exports. Rspack optimizes this by allowing consumers to access the actual exported modules directly. Consider this re-export example:
 
-```js title='src/main.js'
+```js filename='src/main.js'
 import { value } from './re-exports.js';
 console.log(value);
 ```
 
-```js title='src/re-exports.js'
+```js filename='src/re-exports.js'
 export * from './value.js';
 export * from './other.js'; // this can be removed if `other.js` does not have any side effects
 ```
 
-```js title='src/value.js'
+```js filename='src/value.js'
 export const value = 42;
 export const foo = 42; // not used
 ```
@@ -129,7 +129,7 @@ Rspack enables [providedExports](/config/optimization#optimizationprovidedexport
 
 If `src/re-exports.js` has no side effects, Rspack can convert the import in `src/main.js` to import directly from `src/value.js`:
 
-```diff title='src/main.js'
+```diff filename='src/main.js'
 - import { value } from './re-exports.js';
 + import { value } from './value.js';
 console.log(value);
@@ -143,7 +143,7 @@ By analyzing all re-exports in `src/re-exports.js`, Rspack determines that `foo`
 
 Sometimes exports are imported but not actually used. For example:
 
-```js title='src/main.js'
+```js filename='src/main.js'
 import { foo } from './value.js';
 
 function log() {
@@ -157,18 +157,18 @@ In this scenario, even though the `log` function and the `bar` variable depend o
 
 When [innerGraph](/config/optimization#optimizationinnergraph) is enabled (the default in `production` mode), Rspack can track variable usage across modules to achieve precise code optimization.
 
-```js title='src/main.js'
+```js filename='src/main.js'
 import { value } from './bar.js';
 console.log(value);
 ```
 
-```js title='src/bar.js'
+```js filename='src/bar.js'
 import { foo } from './foo.js';
 const bar = foo;
 export const value = bar;
 ```
 
-```js title='src/foo.js'
+```js filename='src/foo.js'
 export const foo = 42;
 ```
 
@@ -193,13 +193,13 @@ When an unused variable's initial value is marked as side-effect-free (pure), it
 
 ## NO_SIDE_EFFECTS annotation
 
-`/*#__NO_SIDE_EFFECTS__*/` is a feature that follows the community [JavaScript Compiler Hints Spec](https://github.com/javascript-compiler-hints/compiler-notations-spec/blob/main/no-side-effects-notation-spec.md). Unlike `/*#__PURE__*/` which marks call sites, `/*#__NO_SIDE_EFFECTS__*/` is used to mark **function definitions**, declaring that the function has no side effects when called with arguments.
+`/*#__NO_SIDE_EFFECTS__*/` is a feature that follows the community [JavaScript Compiler Hints Spec](https://github.com/javascript-compiler-hints/compiler-notations-spec/blob/main/no-side-effects-notation/no-side-effects-notation-spec.md). Unlike `/*#__PURE__*/` which marks call sites, `/*#__NO_SIDE_EFFECTS__*/` is used to mark **function definitions**, declaring that the function has no side effects when called with arguments.
 
 ### Configuration
 
 This feature is currently experimental and controlled by `experiments.pureFunctions`, which is enabled by default in production mode. It also depends on [optimization.sideEffects](/config/optimization#optimizationsideeffects) being `true` (`sideEffects` is `true` by default in production mode):
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     pureFunctions: true,
@@ -209,7 +209,7 @@ export default {
 
 ### Usage
 
-You can place this annotation before function declarations, function expressions, arrow functions, or export statements, check [spec](https://github.com/javascript-compiler-hints/compiler-notations-spec/blob/main/no-side-effects-notation-spec.md) for details:
+You can place this annotation before function declarations, function expressions, arrow functions, or export statements, check [spec](https://github.com/javascript-compiler-hints/compiler-notations-spec/blob/main/no-side-effects-notation/no-side-effects-notation-spec.md) for details:
 
 ```js
 /*#__NO_SIDE_EFFECTS__*/
@@ -251,7 +251,7 @@ For business source code where modification is possible, it is recommended to us
 
 This option is configured in `module.rules[i].parser`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     pureFunctions: true,

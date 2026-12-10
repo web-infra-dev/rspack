@@ -29,7 +29,7 @@ This is very useful in some scenarios, for example when the built-in CSS parser 
 
 For more details, please see [CssExtractRspackPlugin](/plugins/css-extract-rspack-plugin#cssextractrspackplugin).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -125,7 +125,7 @@ WARNING in ⚠ chunk src_a_css-src_b_-5c8c53 [css-extract-rspack-plugin]
 
 If you are sure that their order inconsistency does not matter, you can ignore this error by configuring `ignoreWarnings`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   ignoreWarnings: [/Conflicting order/],
 };
@@ -137,7 +137,7 @@ export default {
 
 If you have used `mini-css-extract-plugin` and webpack before, you can simply replace `mini-css-extract-plugin` by `rspack.CssExtractPlugin`.
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 + import { rspack } from '@rspack/core';
 - import CssExtract from 'mini-css-extract-plugin';
 
@@ -165,7 +165,7 @@ The above occurrences of `"css/auto"` are the default module type for CSS, which
 
 Add the following configuration to maintain the original default behavior of `builtins.css`, which can be modified as needed based on the following setup:
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
 +  module: {
 +    generator: {

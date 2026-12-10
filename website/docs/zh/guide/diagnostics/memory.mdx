@@ -18,7 +18,7 @@ Rspack 可以在构建和 HMR 更新时采集内存快照。反馈内存问题�
 
 如果项目直接依赖 `@rspack/core`，将其替换为相同版本的 debug 包。例如，将 `2.3.0` 改为 `npm:@rspack-debug/core@2.3.0`：
 
-```diff title="package.json"
+```diff filename="package.json"
  {
    "devDependencies": {
 -    "@rspack/core": "2.3.0"
@@ -33,7 +33,7 @@ Rspack 可以在构建和 HMR 更新时采集内存快照。反馈内存问题�
 
 如果项目通过 Rsbuild 等上层工具间接使用 Rspack，需要通过包管理器的 override 覆盖 `@rspack/core`。使用 pnpm 时，在 `package.json` 中添加以下配置：
 
-```json title="package.json"
+```json filename="package.json"
 {
   "pnpm": {
     "overrides": {

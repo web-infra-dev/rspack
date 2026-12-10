@@ -33,6 +33,7 @@ mod raw_source;
 mod replace_source;
 mod source;
 mod source_content_lines;
+mod source_map;
 mod source_map_json;
 mod source_map_source;
 
@@ -54,10 +55,8 @@ pub use raw_index_map_source::RawIndexMapSource;
 pub use raw_regular_map_source::RawRegularMapSource;
 pub use raw_source::{RawBufferSource, RawStringSource};
 pub use replace_source::{ReplaceSource, Replacement, ReplacementEnforce};
-pub use source::{
-  BoxSource, MapOptions, Mapping, OriginalLocation, Source, SourceExt, SourceMap, SourceValue,
-  is_buffer_source,
-};
+pub use source::{BoxSource, MapOptions, Source, SourceExt, SourceValue, is_buffer_source};
+pub use source_map::{Mapping, OriginalLocation, SourceMap};
 pub use source_map_source::{SourceMapSource, SourceMapSourceOptions, WithoutOriginalOptions};
 
 /// Reexport `StreamChunks` related types.

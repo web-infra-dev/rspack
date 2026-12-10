@@ -1,16 +1,17 @@
 use std::sync::Arc;
 
-use rspack_collections::IdentifierSet;
+use rspack_collections::IdentifierMap;
 use rspack_fs::{IntermediateFileSystem, WritableFileSystem};
 use rspack_tasks::CURRENT_COMPILER_CONTEXT;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::BuildModuleGraphArtifact;
 use crate::{
-  BuildContext, Compilation, CompilerPlatform, DependencyTemplate, DependencyTemplateType,
-  DependencyType, ExportsInfoArtifact, ModuleFactory, ResolverFactory, RuntimeTemplate,
-  SharedPluginDriver, compilation::build_module_graph::module_build_cache::ModuleBuildCache,
-  incremental::Incremental, module_graph::ModuleGraph, new_cache::CompilerCache,
+  BuildContext, BuildMeta, Compilation, CompilerPlatform, DependencyTemplate,
+  DependencyTemplateType, DependencyType, ExportsInfoArtifact, ModuleExecutorHandle, ModuleFactory,
+  ResolverFactory, RuntimeTemplate, SharedPluginDriver,
+  compilation::build_module_graph::module_build_cache::ModuleBuildCache, incremental::Incremental,
+  module_graph::ModuleGraph, new_cache::CompilerCache,
 };
 
 #[derive(Debug)]
@@ -25,7 +26,7 @@ pub struct TaskContext {
   pub dependency_templates: HashMap<DependencyTemplateType, Arc<dyn DependencyTemplate>>,
   pub(crate) cache: CompilerCache,
   pub(crate) module_build_cache: Option<ModuleBuildCache>,
-  pub(crate) force_build_modules: IdentifierSet,
+  pub(crate) force_build_modules: IdentifierMap<BuildMeta>,
 
   pub artifact: BuildModuleGraphArtifact,
   pub exports_info_artifact: ExportsInfoArtifact,
@@ -36,6 +37,24 @@ impl TaskContext {
     compilation: &Compilation,
     artifact: BuildModuleGraphArtifact,
     exports_info_artifact: ExportsInfoArtifact,
+  ) -> Self {
+    let module_executor = compilation
+      .module_executor
+      .as_ref()
+      .and_then(|executor| executor.handle(compilation.compiler_context.clone()));
+    Self::new_with_module_executor(
+      compilation,
+      artifact,
+      exports_info_artifact,
+      module_executor,
+    )
+  }
+
+  pub(crate) fn new_with_module_executor(
+    compilation: &Compilation,
+    artifact: BuildModuleGraphArtifact,
+    exports_info_artifact: ExportsInfoArtifact,
+    module_executor: Option<ModuleExecutorHandle>,
   ) -> Self {
     Self {
       build_context: Arc::new(BuildContext {
@@ -48,6 +67,7 @@ impl TaskContext {
         value_cache_versions: compilation.value_cache_versions.clone(),
         file_system_info: compilation.file_system_info.clone(),
         resolver_factory: compilation.resolver_factory.clone(),
+        module_executor,
         runtime_template: RuntimeTemplate::new(compilation.options.clone())
           .create_module_code_template(),
         plugin_driver: compilation.plugin_driver.clone(),

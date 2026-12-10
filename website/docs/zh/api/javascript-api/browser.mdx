@@ -20,7 +20,7 @@ import { ApiMeta } from '../../../../components/ApiMeta';
 
 除了浏览器侧的文件系统和 Worker 启动方式之外，其余 API 与 `@rspack/core` 的 [JavaScript API](/api/javascript-api/) 保持一致。
 
-```ts title="main.ts"
+```ts filename="main.ts"
 const worker = new Worker(new URL('./rspack.worker.ts', import.meta.url), {
   type: 'module',
 });
@@ -32,7 +32,7 @@ worker.addEventListener('message', (event) => {
 });
 ```
 
-```ts title="rspack.worker.ts"
+```ts filename="rspack.worker.ts"
 import { rspack, builtinMemFs } from '@rspack/browser';
 
 builtinMemFs.volume.fromJSON({
@@ -53,7 +53,7 @@ rspack({ entry: '/src/index.js' }, () => {
 
 如果你正在使用 Rspack 作为项目的打包器，可以通过 [devServer.headers](/config/dev-server#devserverheaders) 设置：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   //...
   devServer: {
@@ -67,7 +67,7 @@ export default {
 
 如果你正在使用 Rsbuild 作为项目的打包器，可以通过 [server.headers](https://rsbuild.rs/config/server/headers#serverheaders) 设置：
 
-```ts title="rsbuild.config.ts"
+```ts filename="rsbuild.config.ts"
 export default {
   server: {
     headers: {
@@ -101,7 +101,7 @@ const files = builtinMemFs.volume.toJSON();
 `builtinMemFs` 是一个全局单例实例。在存在并发构建多个项目的场景下，建议启用 [experiments.useInputFileSystem](/config/experiments#experimentsuseinputfilesystem) 以避免冲突。  
 需要注意的是，目前在 `@rspack/browser` 环境中，`experiments.useInputFileSystem` 仅能拦截最终将被打包的项目文件，无法拦截诸如 Loader 等构建过程中依赖的文件（见下文 [BrowserRequirePlugin#modules](/api/javascript-api/browser#modules)）。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { builtinMemFs } from '@rspack/browser';
 
 const projectFs = builtinMemFs.memfs(filteredFiles);
@@ -140,7 +140,7 @@ builtinMemFs.volume.fromJSON({
 
 `@rspack/browser` 提供了 `BrowserHttpImportEsmPlugin` 插件。该插件在解析模块时，会将第三方依赖的模块名重写为 ESM CDN 的 URL。例如，`import React from "react"` 会被重写为 `import React from "https://esm.sh/react"`。结合 Rspack 的 [buildHttp](/config/experiments#experimentsbuildhttp) 功能，即可在打包时通过 HTTP 动态加载依赖。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { BrowserHttpImportEsmPlugin } from '@rspack/browser';
 
 export default {
@@ -185,7 +185,7 @@ interface BrowserHttpImportPluginOptions {
 
 在使用 `BrowserHttpImportEsmPlugin` 时，依赖标识符的重写操作会**先于** [resolve.alias](/config/resolve#resolvealias) 的别名替换执行，导致两者之间可能发生冲突。为避免此类问题，可以通过配置插件的 `dependencyUrl` 规则，提前识别并跳过那些应由 `resolve.alias` 处理的路径：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { BrowserHttpImportEsmPlugin } from '@rspack/browser';
 
 export default {
@@ -243,7 +243,7 @@ interface BrowserRequirePluginOptions {
 
 该选项能够直接将模块请求 id 映射到项目内的任意 JavaScript 对象，注意，这里需要在 memfs 中对应地写入一个空的文件：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { BrowserRequirePlugin, builtinMemFs } from '@rspack/browser';
 import CustomLoader from './custom-loader';
 
@@ -278,7 +278,7 @@ export default {
 Rspack 在打包过程中不会执行项目的用户代码。为了安全起见，建议在 iframe 中运行最终的打包产物。
 :::
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { BrowserRequirePlugin } from '@rspack/browser';
 
 export default {
@@ -310,7 +310,7 @@ function uselessExecute(_code: string, runtime: CommonJsRuntime) {
 1. 你需要启用 [BrowserHttpImportEsmPlugin](/api/javascript-api/browser#browserhttpimportesmplugin) 插件，因为模块联邦需要加载固有的运行时依赖。其中 CDN 需要提供开发版的 `@module-federation/webpack-bundler-runtime`（不能移除产物中的 Magic Comments）。
 2. ModuleFederationPlugin 中设置的共享依赖，还需要在 BrowserHttpImportEsmPlugin 相应地配置 `external` 和指定版本号。如果你使用的是 `esm.sh` 作为 CDN，可以参考以下代码：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { BrowserHttpImportEsmPlugin } from '@rspack/browser';
 
 new BrowserHttpImportEsmPlugin({

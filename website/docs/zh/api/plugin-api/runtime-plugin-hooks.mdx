@@ -11,7 +11,7 @@ import ChunkType from '../../types/chunk.mdx';
 
 你可以通过参考如下代码获取这些钩子：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     {
@@ -55,6 +55,8 @@ hooks.createScript.tap('MyPlugin', (code, chunk) => {
 `SyncWaterfallHook<[string, Chunk]>`
 
 可修改创建通用 `<link>` 标签时所执行的代码。
+
+注意，生成的代码及外层加载函数的参数在开启 HMR（通常为开发模式）与未开启 HMR（生产模式）时略有不同，请避免依赖 `hmr` 等仅在 HMR 下存在的内部变量。
 
 ```js
 hooks.createLink.tap('MyPlugin', (code, chunk) => {

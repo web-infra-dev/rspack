@@ -2,7 +2,7 @@ use std::io::{self, Write};
 
 use bytes_str::BytesStr;
 
-use crate::{Result, SourceMap, source::is_all_none};
+use crate::{Result, SourceMap, source_map::is_all_none};
 
 pub(crate) struct CountingWriter<W> {
   pub(crate) inner: W,

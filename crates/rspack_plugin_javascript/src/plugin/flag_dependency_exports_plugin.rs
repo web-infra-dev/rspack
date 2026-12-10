@@ -1,3 +1,5 @@
+use std::cell::OnceCell;
+
 use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
@@ -11,7 +13,7 @@ use rspack_core::{
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
 
-use crate::Atom;
+use crate::{Atom, dependency::ESMExportImportedSpecifierDependency};
 
 struct FlagDependencyExportsState<'a> {
   mg: &'a ModuleGraph,
@@ -249,22 +251,31 @@ fn collect_module_exports_specs(
   let mgm = mg.module_graph_module_by_identifier(module_id)?;
   let all_dependencies = mgm.all_dependencies();
 
-  // There is no need to use the cache here
-  // because the `get_exports` of each dependency will only be called once
-  // mg_cache.freeze();
+  // The first star has no preceding stars, so a module needs at least three
+  // stars to query the same assignment table more than once.
+  let share_star_assignments = all_dependencies.len() > 2
+    && mg
+      .module_by_identifier(module_id)
+      .is_some_and(|module| module.build_info().all_star_exports.len() > 2);
+  let star_assignments = OnceCell::new();
   let mut has_nested_exports = false;
   let mut res = Vec::with_capacity(all_dependencies.len());
   for id in all_dependencies.iter().copied() {
-    let Some(exports_spec) =
-      mg.dependency_by_id(&id)
-        .get_exports(mg, mg_cache, exports_info_artifact)
-    else {
+    let dependency = mg.dependency_by_id(&id);
+    let exports_spec = if share_star_assignments
+      && let Some(star) = dependency.downcast_ref::<ESMExportImportedSpecifierDependency>()
+      && star.name.is_none()
+    {
+      star.get_exports_with_star_assignments(mg, mg_cache, exports_info_artifact, &star_assignments)
+    } else {
+      dependency.get_exports(mg, mg_cache, exports_info_artifact)
+    };
+    let Some(exports_spec) = exports_spec else {
       continue;
     };
     has_nested_exports |= exports_spec.has_nested_exports();
     res.push((id, exports_spec));
   }
-  // mg_cache.unfreeze();
   Some((res, has_nested_exports))
 }
 

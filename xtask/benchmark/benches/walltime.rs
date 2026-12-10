@@ -1,8 +1,9 @@
 #![allow(clippy::unwrap_used)]
 
-use std::{fs, io::ErrorKind, path::PathBuf, sync::Arc};
+use std::{fs, io::ErrorKind, sync::Arc};
 
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_main};
+use rspack_paths::Utf8PathBuf as PathBuf;
 use rspack_tasks::{CompilerContext, within_compiler_context, within_compiler_context_sync};
 
 use crate::groups::{
@@ -45,7 +46,7 @@ fn walltime_bundle_benchmark_case(c: &mut Criterion, target_id: &str) {
         let compiler = within_compiler_context_sync(compiler_context.clone(), || {
           get_compiler().build().unwrap()
         });
-        let output_path = compiler.options.output.path.as_std_path().to_path_buf();
+        let output_path = compiler.options.output.path.clone();
         (compiler_context, compiler, output_path)
       },
       |(compiler_context, mut compiler, output_path)| {
@@ -83,12 +84,26 @@ impl Drop for NativeOutputCleanup {
       Err(error) if error.kind() == ErrorKind::NotFound => {}
       Err(error) => panic!(
         "failed to clean walltime benchmark output directory {}: {error}",
-        self.output_path.display()
+        self.output_path
       ),
     }
   }
 }
 
-criterion_group!(benchmark_setup, configure_rayon_for_benchmark);
-criterion_group!(walltime_benches, threejs_10x_bundle_benchmark);
-criterion_main!(benchmark_setup, walltime_benches, index_source_map::stage);
+#[allow(clippy::disallowed_types)]
+mod criterion_groups {
+  use criterion::criterion_group;
+
+  use super::{configure_rayon_for_benchmark, index_source_map, threejs_10x_bundle_benchmark};
+
+  criterion_group!(benchmark_setup, configure_rayon_for_benchmark);
+  criterion_group!(
+    walltime_benches,
+    threejs_10x_bundle_benchmark,
+    index_source_map::bench
+  );
+}
+
+use criterion_groups::{benchmark_setup, walltime_benches};
+
+criterion_main!(benchmark_setup, walltime_benches);

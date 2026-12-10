@@ -59,7 +59,8 @@ export type JsSourceFromJs =
 	| { kind: "concat"; children: JsSourceFromJs[] }
 	| { kind: "replace"; original: JsSourceFromJs; replacements: JsReplaceSourceEdit[]; fallback: () => JsSourceFromJs }
 
-export type CompilerId = void;
+export type CompilerId = number;
+export type CompilationId = number;
 /* -- banner.d.ts end -- */
 
 /* -- napi-rs generated below -- */
@@ -78,6 +79,13 @@ export declare class Assets {
 export declare class AsyncDependenciesBlock {
   get dependencies(): Dependency[]
   get blocks(): AsyncDependenciesBlock[]
+}
+
+/** Read-only operations on a compilation's built module collection. */
+export declare class BuiltModules {
+  size(): number
+  has(value: Module): boolean
+  values(): ReadonlyArray<Module>
 }
 
 export declare class Chunk {
@@ -124,6 +132,7 @@ export declare class ChunkGroup {
   get name(): string | undefined
   get origins(): Array<JsChunkGroupOrigin>
   get childrenIterable(): ChunkGroup[]
+  get parentsIterable(): ChunkGroup[]
   isInitial(): boolean
   getParents(): ChunkGroup[]
   getRuntimeChunk(): Chunk
@@ -229,7 +238,7 @@ export declare class JsCompilation {
   getAssetSource(name: string): JsSource | null
   getAssetNativeSource(name: string): JsNativeSource | null
   get modules(): Modules
-  get builtModules(): Array<Module>
+  get builtModules(): BuiltModules
   getOptimizationBailout(): Array<JsStatsOptimizationBailout>
   get chunks(): Chunks
   getNamedChunkKeys(): Array<string>
@@ -272,7 +281,6 @@ export declare class JsCompilation {
    * Using async and mutable reference to `Compilation` at the same time would likely to cause data races.
    */
   rebuildModule(module_identifiers: string[], callback: (...args: any[]) => any): void
-  importModule(request: string, layer: string | undefined, public_path: JsFilename | undefined, base_uri: string | undefined, original_module: string, original_module_context: string | undefined | null, callback: (...args: any[]) => any): void
   get entries(): JsEntries
   addRuntimeModule(chunk: Chunk, runtimeModule: JsAddingRuntimeModule): void
   get moduleGraph(): JsModuleGraph
@@ -281,6 +289,7 @@ export declare class JsCompilation {
   addInclude(args: [string, EntryDependency, JsEntryOptions | undefined][], callback: (errMsg: Error | null, results: [string | null, Module][]) => void): void
   get codeGenerationResults(): CodeGenerationResults
   createStatsWarnings(warnings: Array<RspackError>, colored?: boolean | undefined | null): JsStatsError[]
+  static getById(id: CompilationId): JsCompilation | null
 }
 
 export declare class JsCompiler {
@@ -293,6 +302,7 @@ export declare class JsCompiler {
   close(): Promise<void>
   getVirtualFileStore(): VirtualFileStore | null
   getCompilerId(): ExternalObject<CompilerId>
+  static getById(id: CompilerId): JsCompiler | null
 }
 
 export declare class JsContextModuleFactoryAfterResolveData {
@@ -340,6 +350,10 @@ export declare class JsExportsInfo {
   isModuleUsed(runtime: string | string[] | undefined): boolean
   setUsedInUnknownWay(runtime: string | string[] | undefined): boolean
   getUsed(name: string | string[], runtime: string | string[] | undefined):  0 | 1 | 2 | 3 | 4
+}
+
+export declare class JsLoaderContext {
+  importModule(request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error | null, res?: JsExecuteModuleResult) => void): void
 }
 
 export declare class JsModuleGraph {
@@ -776,6 +790,17 @@ export interface JsCreateScriptData {
   chunk: Chunk
 }
 
+export interface JsDevtoolEntry {
+  type: 'javascript' | 'css' | 'all'
+  use: string | false
+}
+
+export declare enum JsDevtoolType {
+  JavaScript = 'javascript',
+  Css = 'css',
+  All = 'all',
+}
+
 export interface JsDiagnostic {
   message: string
   help?: string
@@ -845,6 +870,7 @@ export interface JsFactoryMeta {
 
 export interface JsHelpers {
   createModule: (kind: ModuleKind) => Module
+  createDescriptionFileData: (read: { (): string[]; (key: string): unknown }) => object
   applyIndexedArrayUpdates: <T>(source: ReadonlyArray<T>, target: T[], commands: Uint32Array) => void
   swapRemoveArrayElements: <T>(array: T[], removedIndices: Uint32Array) => void
 }
@@ -933,7 +959,7 @@ export interface JsLoaderDescriptor {
   type: string
   cache: boolean
   codeFilter?: string | RegExp
-  parallel?: boolean | RawLoaderParallelOptions
+  parallel: boolean
 }
 
 export interface JsLoaderItemState {
@@ -963,6 +989,7 @@ export interface JsLoaderRunInputs {
 export interface JsLoaderRunRequest {
   inputs: JsLoaderRunInputs
   state: JsLoaderRunState
+  context: JsLoaderContext
 }
 
 export interface JsLoaderRunResult {
@@ -1066,6 +1093,13 @@ export interface JsResourceData {
   fragment?: string
   descriptionFileData?: any
   descriptionFilePath?: string
+}
+
+export interface JsResourceDataUpdate {
+  resource: string
+  path?: string
+  query?: string
+  fragment?: string
 }
 
 export interface JsRscClientPluginOptions {
@@ -2116,6 +2150,9 @@ export interface RawCompilerPlatform {
 
 export interface RawConsumeOptions {
   key: string
+  request?: string
+  issuerLayer?: string
+  layer?: string
   import?: string
   importResolved?: string
   shareKey: string
@@ -2459,6 +2496,7 @@ export interface RawExperiments {
 export interface RawExposeOptions {
   key: string
   name?: string
+  layer?: string
   import: Array<string>
 }
 
@@ -2792,24 +2830,23 @@ export interface RawLimitChunkCountPluginOptions {
 }
 
 export interface RawLoaderMetadata {
-  optionsCacheKey?: string
+  cacheVersion?: string
   codeFilter?: string | RegExp
-  parallel?: boolean | RawLoaderParallelOptions
-}
-
-export interface RawLoaderParallelOptions {
-  maxWorkers?: number
+  parallel?: boolean
 }
 
 export interface RawManifestExposeOption {
   path: string
   name: string
+  layer?: string
 }
 
 export interface RawManifestSharedOption {
   name: string
   version?: string
   requiredVersion?: string
+  shareScope?: string | Array<string>
+  layer?: string
   singleton?: boolean
 }
 
@@ -2955,18 +2992,24 @@ export interface RawOptimizationOptions {
   innerGraph: boolean
   realContentHash: boolean
   mangleExports: boolean | string
+  moduleIds: boolean | string
   inlineExports: boolean
   concatenateModules: boolean
   avoidEntryIife: boolean
 }
 
 export interface RawOptimizeSharedConfig {
+  request?: string
+  issuerLayer?: string
   shareKey: string
+  shareScope?: string | Array<string>
   treeShaking: boolean
   usedExports?: Array<string>
+  layer?: string
 }
 
 export interface RawOptions {
+  devtool?: string | Array<JsDevtoolEntry>
   name?: string
   mode?: undefined | 'production' | 'development' | 'none'
   context: string
@@ -3068,6 +3111,8 @@ export interface RawProgressPluginOptions {
 
 export interface RawProvideOptions {
   key: string
+  request?: string
+  layer?: string
   shareKey: string
   shareScope: string | Array<string>
   version?: string | false | undefined
@@ -3251,6 +3296,9 @@ export interface RawSharedContainerPluginOptions {
   name: string
   request: string
   version: string
+  shareKey?: string
+  shareScope?: string | Array<string>
+  layer?: string
   fileName?: string
   library: JsLibraryOptions
 }
@@ -3499,7 +3547,7 @@ export interface RegisterJsTaps {
   registerNormalModuleFactoryBeforeResolveTaps: (stages: Array<number>) => Array<{ function: ((arg: JsResolveData) => Promise<[boolean | undefined, JsResolveData]>); stage: number; }>
   registerNormalModuleFactoryFactorizeTaps: (stages: Array<number>) => Array<{ function: ((arg: JsResolveData) => Promise<JsResolveData>); stage: number; }>
   registerNormalModuleFactoryResolveTaps: (stages: Array<number>) => Array<{ function: ((arg: JsResolveData) => Promise<JsResolveData>); stage: number; }>
-  registerNormalModuleFactoryResolveForSchemeTaps: (stages: Array<number>) => Array<{ function: ((arg: JsResolveForSchemeArgs) => Promise<[boolean | undefined, JsResolveForSchemeArgs]>); stage: number; }>
+  registerNormalModuleFactoryResolveForSchemeTaps: (stages: Array<number>) => Array<{ function: ((arg: JsResolveForSchemeArgs) => Promise<[boolean | undefined, JsResourceDataUpdate]>); stage: number; }>
   registerNormalModuleFactoryAfterResolveTaps: (stages: Array<number>) => Array<{ function: ((arg: JsResolveData) => Promise<[boolean | undefined, JsResolveData]>); stage: number; }>
   registerNormalModuleFactoryCreateModuleTaps: (stages: Array<number>) => Array<{ function: ((arg: JsNormalModuleFactoryCreateModuleArgs) => Promise<void>); stage: number; }>
   registerContextModuleFactoryBeforeResolveTaps: (stages: Array<number>) => Array<{ function: ((arg: false | JsContextModuleFactoryBeforeResolveData) => Promise<false | JsContextModuleFactoryBeforeResolveData>); stage: number; }>
