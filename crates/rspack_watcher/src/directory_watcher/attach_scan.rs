@@ -5,6 +5,7 @@ use rspack_paths::{InternedPath, InternedPathSet};
 use super::{DirectoryWatcher, WatcherSubKind};
 use crate::{
   FsEventKind,
+  paths::{LogicalPath, TargetRef},
   time::{FileTime, ReportedBaseline, mtime_accuracy, mtime_safe_time},
   watcher_manager::normalize_dir_path,
 };
@@ -105,16 +106,17 @@ impl DirectoryWatcher {
     self
       .entry_subscribers()
       .keys()
-      .filter(|path| {
-        !seen_paths.contains(*path)
+      .filter(|target| {
+        let path = target.as_interned();
+        !seen_paths.contains(path)
           && !self.scan().is_live_updated(path)
-          && self.entry_subscribers().has_unmasked_file(path)
+          && self.entry_subscribers().has_unmasked_file(*target)
           && self
             .entry_subscribers()
-            .min_file_start_time(path)
+            .min_file_start_time(*target)
             .is_some_and(|st| st <= finished_at)
       })
-      .cloned()
+      .map(|target| target.as_interned().clone())
       .collect()
   }
 
@@ -130,14 +132,14 @@ impl DirectoryWatcher {
     {
       missing.push(self.path.clone());
     }
-    for path in self.entry_subscribers().keys() {
-      if self.entry_subscribers().has_unmasked_file(path)
+    for target in self.entry_subscribers().keys() {
+      if self.entry_subscribers().has_unmasked_file(target)
         && self
           .entry_subscribers()
-          .min_file_start_time(path)
+          .min_file_start_time(target)
           .is_some_and(|st| st <= finished_at)
       {
-        missing.push(path.clone());
+        missing.push(target.as_interned().clone());
       }
     }
     missing
@@ -145,15 +147,16 @@ impl DirectoryWatcher {
 
   pub(crate) fn check_target_on_attach(
     &self,
-    target: &InternedPath,
+    target: TargetRef<'_>,
     kind: WatcherSubKind,
-    logical_path: &InternedPath,
+    logical_path: &LogicalPath,
     start_time: u64,
   ) -> Option<FsEventKind> {
-    let norm = normalize_dir_path(target);
+    let target_path = target.as_interned();
+    let norm = normalize_dir_path(target_path);
     let safe_time = self
       .files
-      .get(target)
+      .get(target_path)
       .and_then(|rec| rec.time)
       .map(|ft| ft.narrowed().safe_time)
       .or_else(|| {

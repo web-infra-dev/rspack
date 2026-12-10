@@ -6,17 +6,18 @@ use super::{DirAttachOutcome, FileAttachOutcome, WatcherManager, normalize_dir_p
 use crate::{
   FsEventKind,
   directory_watcher::{DirectoryWatcher, NestedAttachPlan, ScanMode, WatcherSubKind},
+  paths::{LogicalPath, TargetPath, TargetRef},
   time::{disk_mtime, probe_directory},
 };
 
 impl WatcherManager {
   pub(crate) fn remove_file_subscription(
     &self,
-    target: &InternedPath,
+    target: TargetRef<'_>,
     kind: WatcherSubKind,
-    logical_path: &InternedPath,
+    logical_path: &LogicalPath,
   ) {
-    if let Some(dir) = DirectoryWatcher::owner(target)
+    if let Some(dir) = DirectoryWatcher::owner(target.as_interned())
       && let Some(mut dw) = self.directories.get_mut(&dir)
     {
       dw.entry_subscribers_mut()
@@ -24,7 +25,8 @@ impl WatcherManager {
     }
   }
 
-  pub(crate) fn prune_file_record(&self, path: &InternedPath, removed_kind: WatcherSubKind) {
+  pub(crate) fn prune_file_record(&self, target: &TargetPath, removed_kind: WatcherSubKind) {
+    let path = target.as_interned();
     let Some(dir) = DirectoryWatcher::owner(path) else {
       return;
     };
@@ -38,8 +40,8 @@ impl WatcherManager {
     let mut detach_parent = false;
     self.mutate_and_prune(&dir, &mut |dw| {
       if removed_kind.is_file_level()
-        && !dw.entry_subscribers().has_file(path)
-        && dw.entry_subscribers().has_missing(path)
+        && !dw.entry_subscribers().has_file(target)
+        && dw.entry_subscribers().has_missing(target)
         && !below_context
         && !dw.is_active_directory()
       {
@@ -60,14 +62,16 @@ impl WatcherManager {
 
   pub(crate) fn attach_directory(
     &self,
-    target_dir: &InternedPath,
-    logical_dir: &InternedPath,
+    target_dir: TargetRef<'_>,
+    logical_dir: &LogicalPath,
     start_time: u64,
   ) -> DirAttachOutcome {
-    let norm = normalize_dir_path(target_dir);
-    let os_path = os_dir_path(&norm);
+    let norm_target = target_dir.normalized_dir();
+    let os_path = os_dir_path(norm_target.as_interned());
     let (is_dir, is_symlink, dir_mtime) = probe_directory(&os_path);
-    let parent_has_missing = self.parent_has_missing_sub_for_logical(&norm, logical_dir);
+    let parent_has_missing =
+      self.parent_has_missing_sub_for_logical(norm_target.as_ref(), logical_dir);
+    let norm = norm_target.into_interned();
 
     let (needs_initial_scan, events, nested_subdirs) = {
       let mut dw = self.watcher_mut(&norm);
@@ -183,10 +187,10 @@ impl WatcherManager {
 
   pub(crate) fn remove_directory_subscription(
     &self,
-    target_dir: &InternedPath,
-    logical_dir: &InternedPath,
+    target_dir: TargetRef<'_>,
+    logical_dir: &LogicalPath,
   ) {
-    let norm = normalize_dir_path(target_dir);
+    let norm = normalize_dir_path(target_dir.as_interned());
     if let Some(mut dw) = self.directories.get_mut(&norm) {
       dw.dir_subscribers_mut().remove(logical_dir);
     }
@@ -245,10 +249,10 @@ impl WatcherManager {
   /// after newly added parent contexts finish scanning.
   pub(crate) async fn prune_directory(
     &self,
-    dir: &InternedPath,
+    target_dir: &TargetPath,
     defer_prune: bool,
   ) -> Option<InternedPath> {
-    let norm = normalize_dir_path(dir);
+    let norm = normalize_dir_path(target_dir.as_interned());
     let (detach_parent, has_parent_context) = {
       let mut dw = self.directories.get_mut(&norm)?;
       if dw.has_explicit_directory_sub() {
@@ -466,12 +470,13 @@ impl WatcherManager {
 
   pub(crate) fn attach_file(
     &self,
-    target: &InternedPath,
+    target: TargetRef<'_>,
     kind: WatcherSubKind,
-    logical_path: &InternedPath,
+    logical_path: &LogicalPath,
     start_time: u64,
   ) -> Option<FileAttachOutcome> {
-    let dir = DirectoryWatcher::owner(target)?;
+    let target_path = target.as_interned();
+    let dir = DirectoryWatcher::owner(target_path)?;
     let mut dw = self.watcher_mut(&dir);
     dw.entry_subscribers_mut()
       .add(target, kind, logical_path, start_time);
@@ -482,7 +487,7 @@ impl WatcherManager {
     let needs_initial_scan = dw.scan().needs_initial_scan();
     let event = dw
       .check_target_on_attach(target, kind, logical_path, start_time)
-      .map(|event_kind| (target.clone(), event_kind));
+      .map(|event_kind| (target_path.clone(), event_kind));
     Some(FileAttachOutcome {
       dir,
       needs_initial_scan,

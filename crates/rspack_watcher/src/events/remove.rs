@@ -86,15 +86,17 @@ pub(super) fn handle_remove_event(
     && dw.has_explicit_directory_sub()
   {
     for logical in dw.logical_directories() {
-      if initial_missing && parent_missing_logicals.contains(&normalize_dir_path(&logical)) {
+      if initial_missing && parent_missing_logicals.contains(&logical.normalized_dir()) {
         continue;
       }
+      let logical = logical.into_interned();
       explicit_dir_deps.insert(logical.clone());
       associated.push(logical.clone(), FsEventKind::Remove);
       raw.push(logical, FsEventKind::Remove);
     }
   }
   for logical in direct_logical_deps {
+    let logical = logical.into_interned();
     direct_file_deps.insert(logical.clone());
     associated.push(logical.clone(), FsEventKind::Remove);
     raw.push(logical, FsEventKind::Remove);

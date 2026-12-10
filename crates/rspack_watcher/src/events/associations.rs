@@ -108,7 +108,7 @@ pub(super) fn collect_present_associations(
     }
     if dw.has_explicit_directory_sub() {
       for logical in dw.logical_directories() {
-        dependencies.push(logical, kind);
+        dependencies.push(logical.into_interned(), kind);
       }
       raw.push(path.clone(), kind);
     }
@@ -122,6 +122,7 @@ pub(super) fn collect_present_associations(
       .entry_subscribers()
       .file_or_missing_logical_paths(path, include_file, true)
     {
+      let logical = logical.into_interned();
       dependencies.push(logical.clone(), kind);
       raw.push(logical, kind);
     }
@@ -166,7 +167,7 @@ pub(super) fn collect_ancestor_association(
     }
     if dw.has_explicit_directory_sub() {
       for logical in dw.logical_directories() {
-        dependencies.push(logical, kind);
+        dependencies.push(logical.into_interned(), kind);
       }
       if kind == FsEventKind::Change
         && let Some((raw, raw_kind)) = raw.as_mut()
@@ -182,6 +183,7 @@ pub(super) fn collect_ancestor_association(
       .entry_subscribers()
       .file_or_missing_logical_paths(ancestor, false, true)
     {
+      let logical = logical.into_interned();
       if let Some(deps) = missing_deps.as_deref_mut() {
         deps.insert(logical.clone());
       }

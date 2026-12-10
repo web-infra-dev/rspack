@@ -7,19 +7,24 @@ use super::{
   SubscriptionState,
 };
 use crate::{
-  FsEventKind, directory_watcher::WatcherSubKind, link_resolver::LinkResolver,
+  FsEventKind,
+  directory_watcher::WatcherSubKind,
+  link_resolver::LinkResolver,
+  paths::{LogicalPath, TargetPath, TargetPathSet, TargetRef},
   watcher_manager::normalize_dir_path,
 };
 
+/// Physical targets whose subscriptions were removed during the current batch,
+/// deferred until additions finish so overlapping add/remove pairs keep their state.
 #[derive(Default)]
-struct RemovedTargets {
-  files: InternedPathSet,
-  directories: InternedPathSet,
-  missing: InternedPathSet,
+struct PruneCandidates {
+  files: TargetPathSet,
+  directories: TargetPathSet,
+  missing: TargetPathSet,
 }
 
-impl RemovedTargets {
-  fn entry_set_mut(&mut self, kind: LogicalEntryKind) -> &mut InternedPathSet {
+impl PruneCandidates {
+  fn entry_set_mut(&mut self, kind: LogicalEntryKind) -> &mut TargetPathSet {
     match kind {
       LogicalEntryKind::File => &mut self.files,
       LogicalEntryKind::Missing => &mut self.missing,
@@ -34,7 +39,7 @@ struct LogicalEventDeduper {
 }
 
 impl LogicalEventDeduper {
-  fn push_self(&mut self, events: &mut Vec<AttachEvent>, dep: &InternedPath, kind: FsEventKind) {
+  fn push_self(&mut self, events: &mut Vec<AttachEvent>, dep: &LogicalPath, kind: FsEventKind) {
     let slot = match kind {
       FsEventKind::Remove => &mut self.emitted_remove,
       FsEventKind::Change | FsEventKind::Create => &mut self.emitted_change,
@@ -43,7 +48,7 @@ impl LogicalEventDeduper {
       *slot = true;
       events.push(AttachEvent {
         dep: dep.clone(),
-        raw: dep.clone(),
+        raw: dep.as_interned().clone(),
         kind,
       });
     }
@@ -62,7 +67,7 @@ pub(super) struct UpdateBatch<'a> {
   seen_scan_dirs: InternedPathSet,
   dirs_to_scan: Vec<InternedPath>,
   attach_events: Vec<AttachEvent>,
-  removed: RemovedTargets,
+  prune_candidates: PruneCandidates,
 }
 
 impl<'a> UpdateBatch<'a> {
@@ -75,7 +80,7 @@ impl<'a> UpdateBatch<'a> {
       seen_scan_dirs: InternedPathSet::default(),
       dirs_to_scan: Vec::new(),
       attach_events: Vec::new(),
-      removed: RemovedTargets::default(),
+      prune_candidates: PruneCandidates::default(),
     }
   }
 
@@ -107,17 +112,17 @@ impl<'a> UpdateBatch<'a> {
     }
   }
 
-  fn absolutize(&mut self, path: InternedPath) -> InternedPath {
+  fn absolutize(&mut self, path: InternedPath) -> LogicalPath {
     if path.is_absolute() {
-      return path;
+      return LogicalPath::new(path);
     }
     let dir = self.base_dir.get_or_insert_with(|| {
       std::env::current_dir().map_or_else(|_| PathBuf::new(), AssertUtf8::assert_utf8)
     });
-    InternedPath::from(dir.join(path.as_path()))
+    LogicalPath::new(InternedPath::from(dir.join(path.as_path())))
   }
 
-  fn absolutize_all(&mut self, paths: Vec<InternedPath>) -> Vec<InternedPath> {
+  fn absolutize_all(&mut self, paths: Vec<InternedPath>) -> Vec<LogicalPath> {
     paths
       .into_iter()
       .map(|path| self.absolutize(path))
@@ -137,37 +142,35 @@ impl<'a> UpdateBatch<'a> {
     removed_missing: Vec<InternedPath>,
   ) {
     for path in removed_files {
-      let path = self.absolutize(path);
-      self.remove_entry(LogicalEntryKind::File, &path);
+      let logical_path = self.absolutize(path);
+      self.remove_entry(LogicalEntryKind::File, &logical_path);
     }
     for path in removed_missing {
-      let path = self.absolutize(path);
-      self.remove_entry(LogicalEntryKind::Missing, &path);
+      let logical_path = self.absolutize(path);
+      self.remove_entry(LogicalEntryKind::Missing, &logical_path);
     }
     for path in removed_directories {
-      let path = self.absolutize(path);
-      self.remove_directory(&path);
+      let logical_path = self.absolutize(path);
+      self.remove_directory(&logical_path);
     }
   }
 
-  fn remove_entry(&mut self, kind: LogicalEntryKind, logical_path: &InternedPath) {
+  fn remove_entry(&mut self, kind: LogicalEntryKind, logical_path: &LogicalPath) {
     let Some(res) = self.state.lock_logical().remove_entry(kind, logical_path) else {
       return;
     };
     let tracker = self.state.entry_tracker(kind);
+    let manager = &self.state.manager;
     let watcher_kind = kind.as_watcher_kind();
-    let removed_targets = self.removed.entry_set_mut(kind);
-    for target in res.as_slice(logical_path) {
+    let prune_set = self.prune_candidates.entry_set_mut(kind);
+    res.for_each_target(logical_path, |target| {
       tracker.remove_target(target);
-      self
-        .state
-        .manager
-        .remove_file_subscription(target, watcher_kind, logical_path);
-      removed_targets.insert(target.clone());
-    }
+      manager.remove_file_subscription(target, watcher_kind, logical_path);
+      prune_set.insert(target.to_owned());
+    });
   }
 
-  fn remove_directory(&mut self, logical_path: &InternedPath) {
+  fn remove_directory(&mut self, logical_path: &LogicalPath) {
     let Some(res) = self.state.lock_logical().remove_directory(logical_path) else {
       return;
     };
@@ -177,56 +180,73 @@ impl<'a> UpdateBatch<'a> {
         .state
         .manager
         .remove_directory_subscription(target, logical_path);
-      self.removed.directories.insert(target.clone());
+      self.prune_candidates.directories.insert(target.to_owned());
     }
     for hop in res.hops() {
-      self.state.files.remove_target(hop);
-      self
-        .state
-        .manager
-        .remove_file_subscription(hop, WatcherSubKind::DirectoryHop, logical_path);
-      self.removed.files.insert(hop.clone());
+      self.state.files.remove_target(hop.as_ref());
+      self.state.manager.remove_file_subscription(
+        hop.as_ref(),
+        WatcherSubKind::DirectoryHop,
+        logical_path,
+      );
+      self.prune_candidates.files.insert(hop.clone());
     }
   }
 
-  async fn resolve_file_targets(&mut self, logical_path: &InternedPath) -> FileResolution {
+  async fn resolve_file_targets(&mut self, logical_path: &LogicalPath) -> FileResolution {
     let Some(resolver) = self.resolver.as_mut() else {
       return FileResolution::Direct;
     };
-    let resolved = resolver.resolve(logical_path);
+    let resolved = resolver.resolve(logical_path.as_interned());
+    if resolved.len() == 1 && &resolved[0] == logical_path.as_interned() {
+      return FileResolution::Direct;
+    }
     let mut targets = Vec::with_capacity(resolved.len());
     for inner in resolved.iter() {
-      if inner == logical_path || !self.state.manager.is_ignored_path(inner.as_ref()).await {
-        targets.push(inner.clone());
+      if inner == logical_path.as_interned()
+        || !self.state.manager.is_ignored_path(inner.as_path()).await
+      {
+        targets.push(TargetPath::new(inner.clone()));
       }
     }
-    if targets.as_slice() == std::slice::from_ref(logical_path) {
+    if targets.len() == 1 && targets[0].same_spelling_as(logical_path) {
       FileResolution::Direct
     } else {
       FileResolution::Targets(Arc::from(targets))
     }
   }
 
-  async fn resolve_directory_targets(&mut self, logical_path: &InternedPath) -> DirResolution {
+  async fn resolve_directory_targets(&mut self, logical_path: &LogicalPath) -> DirResolution {
     let Some(resolver) = self.resolver.as_mut() else {
       return DirResolution::Direct;
     };
-    let norm_logical = normalize_dir_path(logical_path);
-    let resolved = resolver.resolve(logical_path);
+    let norm_logical = logical_path.normalized_dir();
+    let resolved = resolver.resolve(logical_path.as_interned());
+    if resolved.len() == 1
+      && resolved[0] == norm_logical
+      && &resolved[0] == logical_path.as_interned()
+    {
+      return DirResolution::Direct;
+    }
     let mut target = None;
     let mut hops = Vec::with_capacity(resolved.len().saturating_sub(1));
     for (idx, inner) in resolved.iter().enumerate() {
       let accepted =
         *inner == norm_logical || !self.state.manager.is_ignored_path(inner.as_ref()).await;
       if accepted {
+        let physical = TargetPath::new(inner.clone());
         if idx == 0 {
-          target = Some(inner.clone());
+          target = Some(physical);
         } else {
-          hops.push(inner.clone());
+          hops.push(physical);
         }
       }
     }
-    if hops.is_empty() && target.as_ref() == Some(logical_path) {
+    if hops.is_empty()
+      && target
+        .as_ref()
+        .is_some_and(|resolved_target| resolved_target.same_spelling_as(logical_path))
+    {
       DirResolution::Direct
     } else {
       DirResolution::Resolved {
@@ -238,9 +258,9 @@ impl<'a> UpdateBatch<'a> {
 
   fn attach_entry_target(
     &mut self,
-    target: &InternedPath,
+    target: TargetRef<'_>,
     sub_kind: WatcherSubKind,
-    logical_path: &InternedPath,
+    logical_path: &LogicalPath,
   ) -> Option<FsEventKind> {
     self.state.watcher_tracker(sub_kind).add_target(target);
     let outcome = self
@@ -257,56 +277,71 @@ impl<'a> UpdateBatch<'a> {
     &mut self,
     paths: Vec<InternedPath>,
     kind: LogicalEntryKind,
-  ) -> Vec<InternedPath> {
+  ) -> Vec<LogicalPath> {
     let watcher_kind = kind.as_watcher_kind();
     let mut added = Vec::new();
     for path in paths {
-      let path = self.absolutize(path);
-      let already_watched = self.state.lock_logical().contains_entry(kind, &path);
-      if already_watched || self.state.manager.is_ignored_path(path.as_ref()).await {
+      let logical_path = self.absolutize(path);
+      let already_watched = self
+        .state
+        .lock_logical()
+        .contains_entry(kind, &logical_path);
+      if already_watched
+        || self
+          .state
+          .manager
+          .is_ignored_path(logical_path.as_path())
+          .await
+      {
         continue;
       }
-      let resolution = self.resolve_file_targets(&path).await;
+      let resolution = self.resolve_file_targets(&logical_path).await;
       if !self
         .state
         .lock_logical()
-        .insert_entry(kind, path.clone(), resolution.clone())
+        .insert_entry(kind, logical_path.clone(), resolution.clone())
       {
         continue;
       }
       let mut deduper = LogicalEventDeduper::default();
-      for target in resolution.as_slice(&path) {
-        if let Some(ev_kind) = self.attach_entry_target(target, watcher_kind, &path) {
-          deduper.push_self(&mut self.attach_events, &path, ev_kind);
+      resolution.for_each_target(&logical_path, |target| {
+        if let Some(ev_kind) = self.attach_entry_target(target, watcher_kind, &logical_path) {
+          deduper.push_self(&mut self.attach_events, &logical_path, ev_kind);
         }
-      }
-      added.push(path);
+      });
+      added.push(logical_path);
     }
     added
   }
 
-  async fn add_directories(&mut self, paths: Vec<InternedPath>) -> Vec<InternedPath> {
+  async fn add_directories(&mut self, paths: Vec<LogicalPath>) -> Vec<LogicalPath> {
     let mut added = Vec::new();
-    for path in paths {
-      let already_watched = self.state.lock_logical().contains_directory(&path);
-      if already_watched || self.state.manager.is_ignored_path(path.as_ref()).await {
-        continue;
-      }
-      let resolution = self.resolve_directory_targets(&path).await;
-      if !self
-        .state
-        .lock_logical()
-        .insert_directory(path.clone(), resolution.clone())
+    for logical_path in paths {
+      let already_watched = self.state.lock_logical().contains_directory(&logical_path);
+      if already_watched
+        || self
+          .state
+          .manager
+          .is_ignored_path(logical_path.as_path())
+          .await
       {
         continue;
       }
-      self.attach_directory_resolution(&path, &resolution);
-      added.push(path);
+      let resolution = self.resolve_directory_targets(&logical_path).await;
+      if !self
+        .state
+        .lock_logical()
+        .insert_directory(logical_path.clone(), resolution.clone())
+      {
+        continue;
+      }
+      self.attach_directory_resolution(&logical_path, &resolution);
+      added.push(logical_path);
     }
     added
   }
 
-  fn attach_directory_resolution(&mut self, logical_path: &InternedPath, res: &DirResolution) {
+  fn attach_directory_resolution(&mut self, logical_path: &LogicalPath, res: &DirResolution) {
     let mut deduper = LogicalEventDeduper::default();
     if let Some(target) = res.target(logical_path) {
       self.state.directories.add_target(target);
@@ -318,7 +353,7 @@ impl<'a> UpdateBatch<'a> {
         if ev_kind == FsEventKind::Remove && normalize_dir_path(&ev_path) == outcome.norm {
           deduper.push_self(&mut self.attach_events, logical_path, FsEventKind::Remove);
         } else {
-          if ev_path == *logical_path && ev_kind != FsEventKind::Remove {
+          if ev_path == *logical_path.as_interned() && ev_kind != FsEventKind::Remove {
             deduper.mark_change();
           }
           self.attach_events.push(AttachEvent {
@@ -350,14 +385,14 @@ impl<'a> UpdateBatch<'a> {
     }
     for hop in res.hops() {
       if let Some(ev_kind) =
-        self.attach_entry_target(hop, WatcherSubKind::DirectoryHop, logical_path)
+        self.attach_entry_target(hop.as_ref(), WatcherSubKind::DirectoryHop, logical_path)
       {
         deduper.push_self(&mut self.attach_events, logical_path, ev_kind);
       }
     }
   }
 
-  fn suppress_masked_removals(&mut self, added_missing: &[InternedPath]) {
+  fn suppress_masked_removals(&mut self, added_missing: &[LogicalPath]) {
     if added_missing.is_empty()
       || !self
         .attach_events
@@ -366,18 +401,21 @@ impl<'a> UpdateBatch<'a> {
     {
       return;
     }
-    let missing_norm: InternedPathSet = added_missing.iter().map(normalize_dir_path).collect();
+    let missing_norm: InternedPathSet = added_missing
+      .iter()
+      .map(LogicalPath::normalized_dir)
+      .collect();
     let logical = self.state.lock_logical();
     self.attach_events.retain(|ev| {
       ev.kind != FsEventKind::Remove
         || (!logical.contains_entry(LogicalEntryKind::Missing, &ev.dep)
-          && !missing_norm.contains(&normalize_dir_path(&ev.dep)))
+          && !missing_norm.contains(&ev.dep.normalized_dir()))
     });
   }
 
   async fn prune_removed(&mut self, defer_dir_prune: bool) -> Vec<InternedPath> {
     let mut deferred_prune = Vec::new();
-    for target in std::mem::take(&mut self.removed.directories) {
+    for target in std::mem::take(&mut self.prune_candidates.directories) {
       if let Some(norm) = self
         .state
         .manager
@@ -387,13 +425,13 @@ impl<'a> UpdateBatch<'a> {
         deferred_prune.push(norm);
       }
     }
-    for target in std::mem::take(&mut self.removed.files) {
+    for target in std::mem::take(&mut self.prune_candidates.files) {
       self
         .state
         .manager
         .prune_file_record(&target, WatcherSubKind::File);
     }
-    for target in std::mem::take(&mut self.removed.missing) {
+    for target in std::mem::take(&mut self.prune_candidates.missing) {
       self
         .state
         .manager
