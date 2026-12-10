@@ -17,11 +17,8 @@ pub(crate) fn upgrade_compiler(
   env: &Env,
   compiler_id: CompilerId,
 ) -> napi::Result<Reference<JsCompiler>> {
-  let weak = COMPILER_REFERENCES.with(|references| references.borrow().get(&compiler_id).cloned());
-  let owner = weak
-    .map(|reference| reference.upgrade(*env))
-    .transpose()?
-    .flatten()
+  let owner = COMPILER_REFERENCES
+    .with(|references| references.upgrade(env, &compiler_id))?
     .ok_or_else(|| napi::Error::from_reason(format!(
       "Unable to access dependencies for compiler with id = {compiler_id:?}. The Compiler has been garbage collected by JavaScript."
     )))?;

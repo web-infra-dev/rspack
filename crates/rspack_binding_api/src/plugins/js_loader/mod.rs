@@ -56,19 +56,14 @@ impl JsLoaderRunnerGetter {
     let getter: Function<External<CompilerId>, Unknown<'static>> = env
       .create_function_from_closure("get_loader_runner", |ctx| {
         let compiler_id = ctx.get::<&External<CompilerId>>(0)?;
-        COMPILER_REFERENCES.with(|ref_cell| {
-          let references = ref_cell.borrow();
-          let weak_reference = references.get(&**compiler_id).ok_or_else(|| {
+        let compiler_object = COMPILER_REFERENCES
+          .with(|references| references.get_object(ctx.env, &**compiler_id))?
+          .ok_or_else(|| {
             napi::Error::from_reason(
               "Failed to get loader runner: the Compiler has been garbage collected by JavaScript.",
             )
           })?;
-          let compiler_object = unsafe {
-            let value = ToNapiValue::to_napi_value(ctx.env.raw(), weak_reference.clone())?;
-            Object::from_napi_value(ctx.env.raw(), value)?
-          };
-          compiler_object.get_named_property("_runLoader")
-        })
+        compiler_object.get_named_property("_runLoader")
       })?;
     let ts_fn = getter
       .build_threadsafe_function::<External<CompilerId>>()

@@ -330,14 +330,9 @@ impl ModuleHandle {
     compiler_id: CompilerId,
     f: impl FnOnce(&Compilation) -> R,
   ) -> Option<R> {
-    let compiler_reference = COMPILER_REFERENCES.with(|ref_cell| {
-      let references = ref_cell.borrow();
-      references.get(&compiler_id).cloned()
-    });
-    let this = compiler_reference
-      .as_ref()
-      .and_then(|compiler_reference| compiler_reference.get())?;
-    Some(f(&this.compiler.compilation))
+    COMPILER_REFERENCES.with(|references| {
+      references.with_ref(&compiler_id, |compiler| f(&compiler.compiler.compilation))
+    })
   }
 
   pub(crate) fn with_module_by_id<R>(

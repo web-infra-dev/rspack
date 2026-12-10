@@ -745,24 +745,20 @@ impl JsCompilation {
     runtime_module: Unknown<'a>,
   ) -> napi::Result<()> {
     let compilation = self.as_mut()?;
-    let Some(mut compiler_reference) = COMPILER_REFERENCES.with(|ref_cell| {
-      let references = ref_cell.borrow();
-      references.get(&compilation.compiler_id()).cloned()
-    }) else {
-      return Err(napi::Error::new(
-        napi::Status::GenericFailure,
-        "Unable to addRuntimeModule now. The Compiler has been garbage collected by JavaScript.",
-      ));
-    };
-    let Some(js_compiler) = compiler_reference.get_mut() else {
-      return Err(napi::Error::new(
-        napi::Status::GenericFailure,
-        "Unable to addRuntimeModule now. The Compiler has been garbage collected by JavaScript.",
-      ));
-    };
-    let runtime_module = js_compiler.compiler_scoped_tsfn_manager.scope(|| unsafe {
-      JsAddingRuntimeModule::from_napi_value(env.raw(), runtime_module.raw())
-    })?;
+    let runtime_module = COMPILER_REFERENCES
+      .with(|references| {
+        references.with_mut(&compilation.compiler_id(), |js_compiler| {
+          js_compiler.compiler_scoped_tsfn_manager.scope(|| unsafe {
+            JsAddingRuntimeModule::from_napi_value(env.raw(), runtime_module.raw())
+          })
+        })
+      })
+      .ok_or_else(|| {
+        napi::Error::new(
+          napi::Status::GenericFailure,
+          "Unable to addRuntimeModule now. The Compiler has been garbage collected by JavaScript.",
+        )
+      })??;
 
     compilation
       .add_runtime_module(
@@ -798,10 +794,9 @@ impl JsCompilation {
       .map_err(|err| napi::Error::new(err.status.into(), err.reason))?;
 
     within_compiler_context_sync(compilation.compiler_context.clone(), || {
-      let Some(mut compiler_reference) = COMPILER_REFERENCES.with(|ref_cell| {
-        let references = ref_cell.borrow_mut();
-        references.get(&compilation.compiler_id()).cloned()
-      }) else {
+      let Some(mut compiler_reference) =
+        COMPILER_REFERENCES.with(|references| references.get(&compilation.compiler_id()))
+      else {
         return Err(napi::Error::new(
           napi::Status::GenericFailure.into(),
           "Unable to addEntry now. The Compiler has been garbage collected by JavaScript.",
@@ -901,10 +896,9 @@ impl JsCompilation {
       .as_mut()
       .map_err(|err| napi::Error::new(err.status.into(), err.reason))?;
 
-    let Some(mut compiler_reference) = COMPILER_REFERENCES.with(|ref_cell| {
-      let references = ref_cell.borrow_mut();
-      references.get(&compilation.compiler_id()).cloned()
-    }) else {
+    let Some(mut compiler_reference) =
+      COMPILER_REFERENCES.with(|references| references.get(&compilation.compiler_id()))
+    else {
       return Err(napi::Error::new(
         napi::Status::GenericFailure.into(),
         "Unable to addInclude now. The Compiler has been garbage collected by JavaScript.",
@@ -1014,16 +1008,7 @@ impl JsCompilation {
     ts_return_type = "JsCompilation | null"
   )]
   pub fn get_by_id<'env>(env: &'env Env, id: u32) -> Result<Option<Object<'env>>> {
-    let weak =
-      COMPILATION_INSTANCE_REFS.with(|refs| refs.borrow().get(&CompilationId(id)).cloned());
-    let Some(weak) = weak else {
-      return Ok(None);
-    };
-    let Some(_owner) = weak.upgrade(*env)? else {
-      return Ok(None);
-    };
-    let raw = unsafe { ToNapiValue::to_napi_value(env.raw(), weak)? };
-    Ok(Some(Object::from_raw(env.raw(), raw)))
+    COMPILATION_INSTANCE_REFS.with(|refs| refs.get_object(env, &CompilationId(id)))
   }
 }
 
@@ -1062,7 +1047,8 @@ thread_local! {
   // Another point to consider is that when users manually call the build method on Compilation and trigger hooks,
   // Rust no longer maintains the handle mapping, which can cause issues.
   // The solution is to avoid passing Compilation from Rust in the hooks within Compilation and handle it on the JS side instead.
-  static COMPILATION_INSTANCE_REFS: RefCell<FxHashMap<CompilationId, WeakReference<JsCompilation>>> = Default::default();
+  static COMPILATION_INSTANCE_REFS: crate::weak_ref_registry::WeakRefRegistry<CompilationId, JsCompilation> =
+    crate::weak_ref_registry::WeakRefRegistry::default();
 }
 
 // The difference between JsCompilationWrapper and JsCompilation is:
@@ -1086,8 +1072,7 @@ impl JsCompilationWrapper {
   }
 
   pub fn cleanup_last_compilation(compilation_id: CompilationId) {
-    COMPILATION_INSTANCE_REFS.with(|ref_cell| {
-      let mut refs = ref_cell.borrow_mut();
+    COMPILATION_INSTANCE_REFS.with(|refs| {
       refs.remove(&compilation_id);
     });
   }
@@ -1096,31 +1081,8 @@ impl JsCompilationWrapper {
 impl ToNapiValue for JsCompilationWrapper {
   unsafe fn to_napi_value(env: sys::napi_env, val: Self) -> Result<sys::napi_value> {
     unsafe {
-      COMPILATION_INSTANCE_REFS.with(|ref_cell| {
-        let mut refs = ref_cell.borrow_mut();
-
-        match refs.entry(val.id) {
-          std::collections::hash_map::Entry::Occupied(mut entry) => {
-            if let Some(_owner) = entry.get().upgrade(Env::from_raw(env))? {
-              ToNapiValue::to_napi_value(env, entry.get().clone())
-            } else {
-              let js_compilation = JsCompilation::new(val.id, val.inner);
-              let napi_value = ToNapiValue::to_napi_value(env, js_compilation)?;
-              let reference: Reference<JsCompilation> =
-                Reference::from_napi_value(env, napi_value)?;
-              let weak_reference = reference.downgrade();
-              entry.insert(weak_reference.clone());
-              ToNapiValue::to_napi_value(env, weak_reference)
-            }
-          }
-          std::collections::hash_map::Entry::Vacant(entry) => {
-            let js_compilation = JsCompilation::new(val.id, val.inner);
-            let napi_value = ToNapiValue::to_napi_value(env, js_compilation)?;
-            let reference: Reference<JsCompilation> = Reference::from_napi_value(env, napi_value)?;
-            let weak_reference = entry.insert(reference.downgrade());
-            ToNapiValue::to_napi_value(env, weak_reference.clone())
-          }
-        }
+      COMPILATION_INSTANCE_REFS.with(|refs| {
+        refs.get_or_create_napi_value(env, val.id, || JsCompilation::new(val.id, val.inner))
       })
     }
   }

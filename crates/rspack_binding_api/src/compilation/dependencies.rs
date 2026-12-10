@@ -30,30 +30,28 @@ fn with_current_compilation<R>(
   compiler_id: CompilerId,
   f: impl FnOnce(&Compilation) -> napi::Result<R>,
 ) -> napi::Result<R> {
-  let compiler_reference =
-    COMPILER_REFERENCES.with(|references| references.borrow().get(&compiler_id).cloned());
-  let compiler = compiler_reference
-    .as_ref()
-    .and_then(|reference| reference.get())
+  COMPILER_REFERENCES
+    .with(|references| {
+      references.with_ref(&compiler_id, |compiler| f(&compiler.compiler.compilation))
+    })
     .ok_or_else(|| napi::Error::from_reason(format!(
       "Unable to access dependencies for compiler with id = {compiler_id:?}. The Compiler has been garbage collected by JavaScript."
-    )))?;
-  f(&compiler.compiler.compilation)
+    )))?
 }
 
 fn with_current_compilation_mut<R>(
   compiler_id: CompilerId,
   f: impl FnOnce(&mut Compilation) -> napi::Result<R>,
 ) -> napi::Result<R> {
-  let mut compiler_reference =
-    COMPILER_REFERENCES.with(|references| references.borrow().get(&compiler_id).cloned());
-  let compiler = compiler_reference
-    .as_mut()
-    .and_then(|reference| reference.get_mut())
+  COMPILER_REFERENCES
+    .with(|references| {
+      references.with_mut(&compiler_id, |compiler| {
+        f(&mut compiler.compiler.compilation)
+      })
+    })
     .ok_or_else(|| napi::Error::from_reason(format!(
       "Unable to access dependencies for compiler with id = {compiler_id:?}. The Compiler has been garbage collected by JavaScript."
-    )))?;
-  f(&mut compiler.compiler.compilation)
+    )))?
 }
 
 impl FileSystemDependencies {
