@@ -4,12 +4,14 @@ use std::{
   sync::{Arc, LazyLock},
 };
 
+use rspack_cacheable::{cacheable, with::AsVec};
 use rspack_collections::IdentifierSet;
 use rspack_core::{
-  BoxModule, Compilation, CompilationId, CompilationParams, CompilerCompilation, CompilerId,
-  CompilerMake, DependencyId, DependencyType, EntryDependency, LibIdentOptions, Module, ModuleExt,
-  ModuleFactory, ModuleFactoryCreateData, ModuleIdentifier, ModuleLayer, ModuleRuleEffect,
-  NormalModuleCreateData, NormalModuleFactoryModule, Plugin,
+  BoxModule, CacheValue, Compilation, CompilationId, CompilationParams, CompilerCompilation,
+  CompilerDone, CompilerId, CompilerMake, DependencyId, DependencyType, EntryDependency,
+  LibIdentOptions, Module, ModuleExt, ModuleFactory, ModuleFactoryCreateData, ModuleGraph,
+  ModuleIdentifier, ModuleLayer, ModuleRuleEffect, NormalModuleCreateData,
+  NormalModuleFactoryModule, Plugin,
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
@@ -23,6 +25,9 @@ use crate::{
   module::{LazyCompilationProxyModule, ReservedLayerExternals, has_closure_library},
   utils::calc_value_dependency_key,
 };
+
+const PLUGIN_NAME: &str = "rspack.LazyCompilationPlugin";
+const ACTIVE_MODULES_CACHE_KEY: &str = "active_modules";
 
 static DEV_SERVER_CLIENT_RE: LazyLock<RspackRegex> = LazyLock::new(|| {
   RspackRegex::new(
@@ -62,6 +67,93 @@ impl<F: LazyCompilationTestCheck> LazyCompilationTest<F> {
   }
 }
 
+#[cacheable]
+#[derive(Debug, Default, PartialEq, Eq)]
+struct CachedActiveModules(#[cacheable(with=AsVec)] IdentifierSet);
+
+impl CachedActiveModules {
+  fn from_module_graph(module_graph: &ModuleGraph) -> Self {
+    Self(
+      module_graph
+        .modules()
+        .filter_map(|(id, module)| {
+          module
+            .downcast_ref::<LazyCompilationProxyModule>()
+            .filter(|proxy| proxy.is_active())
+            .map(|_| *id)
+        })
+        .collect(),
+    )
+  }
+}
+
+#[derive(Debug, Default)]
+struct ActiveModulesState {
+  live: IdentifierSet,
+  persisted: Option<CacheValue<CachedActiveModules>>,
+}
+
+impl ActiveModulesState {
+  fn restore(&mut self, restored: CacheValue<CachedActiveModules>) {
+    self.live.extend(restored.0.iter().copied());
+    self.persisted = Some(restored);
+  }
+
+  fn update_persisted(
+    &mut self,
+    snapshot: CachedActiveModules,
+  ) -> Option<CacheValue<CachedActiveModules>> {
+    let unchanged = match self.persisted.as_deref() {
+      Some(previous) => previous == &snapshot,
+      None => snapshot.0.is_empty(),
+    };
+    if unchanged {
+      return None;
+    }
+    let value = CacheValue::new(snapshot);
+    self.persisted = Some(value.clone());
+    Some(value)
+  }
+}
+
+#[derive(Debug, Default)]
+struct ActiveModules(RwLock<ActiveModulesState>);
+
+impl ActiveModules {
+  async fn contains(&self, id: &ModuleIdentifier) -> bool {
+    self.0.read().await.live.contains(id)
+  }
+
+  async fn extend(&self, ids: &IdentifierSet) {
+    self.0.write().await.live.extend(ids.iter().copied());
+  }
+
+  async fn restore_from_cache(&self, compilation: &Compilation) {
+    if compilation.is_rebuild || !compilation.cache.is_enabled() {
+      return;
+    }
+    let cache = compilation.get_cache(PLUGIN_NAME);
+    let Some(restored) = cache.get::<CachedActiveModules>(ACTIVE_MODULES_CACHE_KEY, None) else {
+      return;
+    };
+    self.0.write().await.restore(restored);
+    cache.record_reuse();
+  }
+
+  async fn persist_to_cache(&self, compilation: &Compilation) {
+    if !compilation.cache.is_enabled() || compilation.get_errors().next().is_some() {
+      return;
+    }
+    let snapshot = CachedActiveModules::from_module_graph(compilation.get_module_graph());
+    let Some(value) = self.0.write().await.update_persisted(snapshot) else {
+      return;
+    };
+    compilation
+      .get_cache(PLUGIN_NAME)
+      .store(ACTIVE_MODULES_CACHE_KEY, None, value);
+  }
+}
+
 #[derive(Debug)]
 #[plugin]
 pub struct LazyCompilationPlugin<T: Backend, F: LazyCompilationTestCheck> {
@@ -70,7 +162,7 @@ pub struct LazyCompilationPlugin<T: Backend, F: LazyCompilationTestCheck> {
   imports: bool, // enable for imports
   test: Option<LazyCompilationTest<F>>,
   client: String,
-  active_modules: RwLock<IdentifierSet>,
+  active_modules: ActiveModules,
   reserved_layer_externals: OnceCell<Arc<[ReservedLayerExternals]>>,
 }
 
@@ -125,6 +217,8 @@ async fn compilation(
   compilation
     .value_cache_versions
     .insert(calc_value_dependency_key("client"), self.client.clone());
+
+  self.active_modules.restore_from_cache(compilation).await;
 
   Ok(())
 }
@@ -226,11 +320,7 @@ impl<T: Backend, F: LazyCompilationTestCheck> LazyCompilationPlugin<T, F> {
           .context
           .shorten(&module.identifier())
       );
-      let active = self
-        .active_modules
-        .read()
-        .await
-        .contains(&module_identifier);
+      let active = self.active_modules.contains(&module_identifier).await;
       let lib_ident = module.lib_ident(LibIdentOptions {
         context: module_factory_create_data
           .build_context
@@ -345,11 +435,7 @@ impl<T: Backend, F: LazyCompilationTestCheck> LazyCompilationPlugin<T, F> {
       // An activated module never goes back to inactive, so the set must outlive
       // the module graph: without incremental make every proxy is re-created each
       // compilation and reads its `active` flag from here.
-      self
-        .active_modules
-        .write()
-        .await
-        .extend(newly_active_modules.iter().copied());
+      self.active_modules.extend(&newly_active_modules).await;
 
       // Dep ids of every entry dependency the current compilation knows about.
       // Used below to detect an entry proxy whose only remaining edge points to
@@ -427,6 +513,12 @@ impl<T: Backend, F: LazyCompilationTestCheck> LazyCompilationPlugin<T, F> {
   }
 }
 
+#[plugin_hook(CompilerDone for LazyCompilationPlugin<T: Backend, F: LazyCompilationTestCheck>, stage = i32::MAX)]
+async fn compiler_done(&self, compilation: &Compilation) -> Result<()> {
+  self.active_modules.persist_to_cache(compilation).await;
+  Ok(())
+}
+
 #[async_trait::async_trait]
 impl<T: Backend + 'static, F: LazyCompilationTestCheck + 'static> Plugin
   for LazyCompilationPlugin<T, F>
@@ -440,6 +532,7 @@ impl<T: Backend + 'static, F: LazyCompilationTestCheck + 'static> Plugin
       .tap(normal_module_factory_module::new(self));
 
     ctx.compiler_hooks.make.tap(compiler_make::new(self));
+    ctx.compiler_hooks.done.tap(compiler_done::new(self));
     Ok(())
   }
 }

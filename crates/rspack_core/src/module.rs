@@ -189,6 +189,16 @@ impl std::ops::DerefMut for ModuleBuildResultState {
   }
 }
 
+/// Policy controlling whether a module participates in `ModuleBuildCache`
+/// and the optional validation token derived from build inputs not encoded in `identifier()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BuildCachePolicy {
+  /// Do not restore from or store into `ModuleBuildCache`.
+  Disabled,
+  /// Participate in `ModuleBuildCache`, optionally keyed by an extra validation token.
+  Enabled(Option<Etag>),
+}
+
 /// Context used to decide whether a previously built module result is still valid.
 pub struct NeedBuildContext<'a> {
   pub build_result: &'a ModuleBuildResult,
@@ -998,9 +1008,10 @@ pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
     ConnectionState::Active(true)
   }
 
-  /// Returns a cache validation token derived from build inputs not encoded in `identifier()`.
-  fn build_cache_etag(&self, _options: &CompilerOptions) -> Option<Etag> {
-    None
+  /// Returns whether this module participates in `ModuleBuildCache`, together with an optional
+  /// cache validation token derived from build inputs not encoded in `identifier()`.
+  fn build_cache_policy(&self, _options: &CompilerOptions) -> BuildCachePolicy {
+    BuildCachePolicy::Enabled(None)
   }
 
   /// Returns whether this factory-created module must rebuild given the cached `context.build_result`.

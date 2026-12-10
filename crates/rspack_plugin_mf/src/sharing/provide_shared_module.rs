@@ -4,11 +4,12 @@ use async_trait::async_trait;
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::Identifier;
 use rspack_core::{
-  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, CodeGenerationResultBuilder,
-  Compilation, CompilerOptions, Context, DependenciesBlock, DependenciesBlockData, Etag,
-  FactoryMetaStore, LibIdentOptions, Module, ModuleBuildResultState, ModuleCodeGenerationContext,
-  ModuleGraph, ModuleIdentifier, ModuleLayer, ModuleType, NeedBuildContext, RuntimeGlobals,
-  RuntimeSpec, SourceType, impl_module_state, module_update_hash, runtime_mode::RuntimeMode,
+  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildCachePolicy, BuildContext,
+  CodeGenerationResultBuilder, Compilation, CompilerOptions, Context, DependenciesBlock,
+  DependenciesBlockData, Etag, FactoryMetaStore, LibIdentOptions, Module, ModuleBuildResultState,
+  ModuleCodeGenerationContext, ModuleGraph, ModuleIdentifier, ModuleLayer, ModuleType,
+  NeedBuildContext, RuntimeGlobals, RuntimeSpec, SourceType, impl_module_state, module_update_hash,
+  runtime_mode::RuntimeMode,
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHashDigest, RspackHasher};
@@ -195,8 +196,8 @@ impl Module for ProvideSharedModule {
     self.layer.as_ref()
   }
 
-  fn build_cache_etag(&self, _options: &CompilerOptions) -> Option<Etag> {
-    Some(Etag::new(if self.eager { "1" } else { "0" }))
+  fn build_cache_policy(&self, _options: &CompilerOptions) -> BuildCachePolicy {
+    BuildCachePolicy::Enabled(Some(Etag::new(if self.eager { "1" } else { "0" })))
   }
 
   async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {
