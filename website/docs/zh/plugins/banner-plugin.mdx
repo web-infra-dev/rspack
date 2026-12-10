@@ -19,6 +19,7 @@ export default {
   plugins: [
     new rspack.BannerPlugin({
       banner: 'Copyright Example UI contributors',
+      // 默认的 JS 压缩器在 OPTIMIZE_SIZE 阶段运行，加 1 让 BannerPlugin 在压缩后写入。
       stage: rspack.Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE + 1,
     }),
   ],
@@ -49,7 +50,7 @@ new rspack.BannerPlugin({
 
 如果一个 chunk 里的大部分函数都会在启动时执行，可以用 [V8 编译提示](https://v8.dev/blog/explicit-compile-hints)让 V8 在文件加载时就编译这些函数。这个提示对文件里的所有函数生效，如果 chunk 里有大量很少调用的代码，提前编译可能会拖慢启动。
 
-下面的配置会在压缩完成后，将提示写入 `bootstrap.js` 的第一行：
+这个提示必须放在 JavaScript 代码之前，V8 才能识别。下面的配置会将它写入 `bootstrap.js` 的开头：
 
 ```js
 new rspack.BannerPlugin({
