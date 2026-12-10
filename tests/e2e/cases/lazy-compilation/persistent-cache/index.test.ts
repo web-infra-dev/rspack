@@ -9,7 +9,7 @@ function has_dyn_module(modules: string[]) {
   return false;
 }
 
-test('should load success', async ({ page, rspack }) => {
+test('should activate the dynamic import again after a cached restart', async ({ page, rspack }) => {
   // rspack.compiler.__modules is injected by plugin in rspack.config.ts
   await expect(page.locator('#Component')).toHaveCount(1);
   await expect(page.locator('#dyn')).toHaveCount(0);
@@ -18,12 +18,11 @@ test('should load success', async ({ page, rspack }) => {
   await expect(page.locator('#dyn')).toHaveCount(1);
   expect(has_dyn_module(rspack.compiler.__modules)).toBe(true);
 
-  // trigger other import compile
   await rspack.reboot();
 
   await expect(page.locator('#Component')).toHaveCount(1);
   await expect(page.locator('#dyn')).toHaveCount(0);
-  expect(has_dyn_module(rspack.compiler.__modules)).toBe(true);
+  expect(has_dyn_module(rspack.compiler.__modules)).toBe(false);
   await page.locator('#click_button').click();
   await expect(page.locator('#dyn')).toHaveCount(1);
   expect(has_dyn_module(rspack.compiler.__modules)).toBe(true);

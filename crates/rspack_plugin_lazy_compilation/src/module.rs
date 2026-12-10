@@ -62,6 +62,9 @@ pub(crate) struct LazyCompilationProxyModule {
   layer: Option<ModuleLayer>,
   dep_options: DependencyOptions,
   resource: String,
+  // Activation belongs to the current compiler. The persistent module graph must
+  // recreate the proxy before deciding whether to include its lazy dependency.
+  #[cacheable(with=rspack_cacheable::with::Unsupported)]
   active: bool,
   client: String,
   // Immutable once collected for a layer; shared across its proxy modules as a

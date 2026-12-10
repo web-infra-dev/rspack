@@ -67,7 +67,7 @@ export default defineConfig({
 
 ![image](https://assets.rspack.rs/rspack/assets/lazy-proxy-module.png)
 
-只有当执行对应的入口和模块时，Rspack 才会编译对应的入口和 Module 以及他们的所有依赖。
+只有当执行对应的入口和模块时，Rspack 才会编译对应的入口和 Module 以及他们的所有依赖。开发服务器重启后，客户端需要再次请求懒编译模块，即使启用了持久化缓存也是如此。
 
 ## 筛选部分模块 \{#filtering-modules}
 

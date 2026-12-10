@@ -63,7 +63,7 @@ Use the [dev.lazyCompilation](https://rsbuild.rs/config/dev/lazy-compilation) op
 
 The principle of lazy compilation is to proxy the unexecuted entries and dynamically imported modules. When the module is executed during runtime it sends a request to the dev server, triggering rebuild by Compiler along with module hot updates.
 
-Only when corresponding entries and modules are executed will Rspack compile their respective entries and Modules along with all their dependencies.
+Only when corresponding entries and modules are executed will Rspack compile their respective entries and Modules along with all their dependencies. After the dev server restarts, the client must request a lazy module again, even when persistent caching is enabled.
 
 ![image](https://assets.rspack.rs/rspack/assets/lazy-proxy-module.png)
 

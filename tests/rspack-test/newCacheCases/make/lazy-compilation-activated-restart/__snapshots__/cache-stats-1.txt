@@ -1,0 +1,34 @@
+[
+  {
+    "|Compilation/codeGeneration": {
+      "hits": 3,
+      "misses": 2,
+      "reused": 3,
+      "stores": 2
+    },
+    "|Compilation/modules": {
+      "hits": 2,
+      "misses": 1,
+      "reused": 2,
+      "stores": 3
+    },
+    "|meta": {
+      "hits": 1,
+      "misses": 0,
+      "reused": 1,
+      "stores": 2
+    },
+    "|ResolverCache|loader": {
+      "hits": 6,
+      "misses": 0,
+      "reused": 6,
+      "stores": 0
+    },
+    "|ResolverCache|normal": {
+      "hits": 6,
+      "misses": 0,
+      "reused": 6,
+      "stores": 0
+    }
+  }
+]
