@@ -137,8 +137,13 @@ export async function runLoaders(
           callback,
         );
       },
-      takeModuleExecutionResult(id) {
-        return compiler.__internal__takeModuleExecutionResult(id);
+      takeModuleExecutionResult(id, callback) {
+        const res = compiler.__internal__takeModuleExecutionResult(id);
+        if (res && !res.ok && res.error != null) {
+          callback(res.error);
+        } else {
+          callback(null, res?.ok ? res.exports : undefined);
+        }
       },
       getModuleIdentifier: () => loaderContext._module.identifier(),
       onImportTraceStart: traceData
