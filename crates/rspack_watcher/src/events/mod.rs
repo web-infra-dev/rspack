@@ -2,6 +2,7 @@ mod associations;
 mod present;
 mod recover;
 mod remove;
+mod symlink_sync;
 
 use std::sync::{Arc, Mutex};
 
@@ -143,6 +144,13 @@ pub(crate) async fn process_watch_event(
   let mut recovery = RecoveryAccumulator::default();
   if needs_new_subdir_scan {
     scan_new_subdir(manager, &target.norm, disk_watcher, &mut recovery).await;
+  }
+  if !matches!(origin, EventOrigin::Scan) && manager.follow_symlinks {
+    let alias_subdirs =
+      symlink_sync::mirror_present_to_symlink_aliases(manager, target.path, &entry);
+    for alias_subdir in alias_subdirs {
+      scan_new_subdir(manager, &alias_subdir, disk_watcher, &mut recovery).await;
+    }
   }
   if entry.effective_dir {
     recover_absent_explicit_dirs(manager, &target.norm, disk_watcher, &mut recovery).await;

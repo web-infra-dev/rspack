@@ -19,8 +19,8 @@ pub(super) struct PresentEntry {
   pub(super) is_dir: bool,
   pub(super) is_symlink: bool,
   pub(super) effective_dir: bool,
-  mtime: Option<SystemTime>,
-  birthtime: SystemTime,
+  pub(super) mtime: Option<SystemTime>,
+  pub(super) birthtime: SystemTime,
 }
 
 impl PresentEntry {
@@ -217,7 +217,9 @@ async fn sync_context_symlink_entry(
       mtime,
     }) => {
       manager.detach_file_symlink_forward(owner_dir, target.path);
-      if !manager.has_no_ignored() && manager.is_ignored_path(target_dir.as_ref()).await {
+      if super::symlink_sync::is_symlink_target_cycle(manager, owner_dir, &target_dir)
+        || (!manager.has_no_ignored() && manager.is_ignored_path(target_dir.as_ref()).await)
+      {
         if followed_dir_symlink {
           demote_followed_dir_symlink_to_file(manager, owner_dir, target, entry);
         }

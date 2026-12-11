@@ -181,18 +181,32 @@ fn clear_removed_target(
   }
 
   if was_dir || manager.directories.contains_key(&target.norm) {
+    let mut dir_forward_parents = Vec::new();
     if let Some(dw) = manager.directories.get(&target.norm) {
       let lexical_owner = DirectoryWatcher::owner(&target.norm);
       dw.routes().for_each_forward_parent(|parent| {
         if lexical_owner.as_ref() != Some(parent) {
-          removed_forward_parents.push(parent.clone());
+          dir_forward_parents.push(parent.clone());
         }
       });
       dw.routes().for_each_entry_forward_pair(|_, parent| {
         removed_forward_parents.push(parent.clone());
       });
     }
+    if manager.follow_symlinks && !dir_forward_parents.is_empty() {
+      let surviving = super::symlink_sync::demote_dangling_symlink_aliases(
+        manager,
+        &target.norm,
+        &dir_forward_parents,
+      );
+      removed_forward_parents.extend(surviving);
+    }
+    removed_forward_parents.extend(dir_forward_parents);
     manager.handle_directory_removed(&target.norm);
+  }
+
+  if !options.is_scan && manager.follow_symlinks {
+    super::symlink_sync::mirror_remove_to_symlink_aliases(manager, target.path);
   }
 
   // If an unwatched ancestor directory moved away (e.g. `parent` moved while
@@ -232,17 +246,27 @@ fn propagate_removed_ancestors(
       break;
     }
     analyzer.invalidate_path(&ancestor);
+    let mut ancestor_forward_parents = Vec::new();
     if let Some(dw) = manager.directories.get(&ancestor) {
       let lexical_owner = DirectoryWatcher::owner(&ancestor);
       dw.routes().for_each_forward_parent(|parent| {
         if lexical_owner.as_ref() != Some(parent) {
-          bubbled_seeds.push(parent.clone());
+          ancestor_forward_parents.push(parent.clone());
         }
       });
       dw.routes().for_each_entry_forward_pair(|_, parent| {
         bubbled_seeds.push(parent.clone());
       });
     }
+    if manager.follow_symlinks && !ancestor_forward_parents.is_empty() {
+      let surviving = super::symlink_sync::demote_dangling_symlink_aliases(
+        manager,
+        &ancestor,
+        &ancestor_forward_parents,
+      );
+      bubbled_seeds.extend(surviving);
+    }
+    bubbled_seeds.extend(ancestor_forward_parents);
     manager.handle_directory_removed(&ancestor);
     manager
       .router()

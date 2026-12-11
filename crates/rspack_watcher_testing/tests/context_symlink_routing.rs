@@ -110,10 +110,41 @@ fn dir_safe_time(watcher: &FsWatcher, dir: &Path) -> Option<u64> {
 }
 
 fn has_file_entry(watcher: &FsWatcher, file: &Path) -> bool {
+  file_timestamp(watcher, file).is_some()
+}
+
+fn file_timestamp(watcher: &FsWatcher, file: &Path) -> Option<u64> {
   let (file_timestamps, _) = watcher.collect_time_info_entries();
-  file_timestamps
-    .into_iter()
-    .any(|(name, entry)| Path::new(&name) == file && matches!(entry, TimeInfoEntry::Entry { .. }))
+  file_timestamps.into_iter().find_map(|(name, entry)| {
+    if Path::new(&name) == file
+      && let TimeInfoEntry::Entry { timestamp, .. } = entry
+    {
+      Some(timestamp)
+    } else {
+      None
+    }
+  })
+}
+
+async fn watch_files_and_dirs(
+  watcher: &FsWatcher,
+  recorder: &EventRecorder,
+  files_added: &[&Path],
+  files_removed: &[&Path],
+  dirs_added: &[&Path],
+  dirs_removed: &[&Path],
+) {
+  let to_iter = |paths: &[&Path]| paths.iter().map(intern).collect::<Vec<_>>().into_iter();
+  watcher
+    .watch(
+      (to_iter(files_added), to_iter(files_removed)),
+      (to_iter(dirs_added), to_iter(dirs_removed)),
+      (std::iter::empty(), std::iter::empty()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -319,6 +350,237 @@ async fn context_external_directory_symlink_notifies_on_deep_target_edit_and_ret
   .await;
 
   watch_dirs(&watcher, &recorder, &[], &[&ctx]).await;
+  assert_eq!(watcher.index_sizes(), (0, 0));
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn context_directory_symlink_keeps_time_info_fresh_on_target_create_edit_remove() {
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  let ctx = root.join("ctx");
+  let outside = root.join("outside");
+  let file_a = outside.join("a.js");
+  let file_added = outside.join("added.js");
+  let linked = ctx.join("linked");
+
+  fs::create_dir_all(&ctx).expect("create ctx");
+  fs::create_dir_all(&outside).expect("create outside");
+  write_aged(&file_a, "export const a = 1;\n");
+  symlink(&outside, &linked).expect("symlink outside");
+  tokio::time::sleep(Duration::from_millis(300)).await;
+
+  let watcher = new_follow_watcher();
+  let recorder = EventRecorder::default();
+  watch_dirs(&watcher, &recorder, &[&ctx], &[]).await;
+  let initial_ts = file_timestamp(&watcher, &linked.join("a.js"))
+    .expect("initial scan must record ctx/linked/a.js");
+  tokio::time::sleep(Duration::from_millis(300)).await;
+
+  // Create a new file inside outside -> appears under ctx/linked/added.js.
+  recorder.clear();
+  fs::write(&file_added, "export const b = 1;\n").expect("create added.js");
+  wait_until(
+    || recorder.has_changed(&ctx) && has_file_entry(&watcher, &linked.join("added.js")),
+    "ctx notified and ctx/linked/added.js appears in time_info",
+  )
+  .await;
+
+  // Edit existing file inside outside -> ctx/linked/a.js timestamp advances.
+  recorder.clear();
+  fs::write(&file_a, "export const a = 2;\n").expect("edit a.js");
+  wait_until(
+    || {
+      recorder.has_changed(&ctx)
+        && file_timestamp(&watcher, &linked.join("a.js")).is_some_and(|ts| ts > initial_ts)
+    },
+    "ctx notified and ctx/linked/a.js timestamp advances",
+  )
+  .await;
+
+  // Delete added.js inside outside -> removed from ctx/linked time_info.
+  recorder.clear();
+  fs::remove_file(&file_added).expect("remove added.js");
+  wait_until(
+    || recorder.has_changed(&ctx) && !has_file_entry(&watcher, &linked.join("added.js")),
+    "ctx notified and ctx/linked/added.js cleared from time_info",
+  )
+  .await;
+
+  // Delete target directory itself -> ctx/linked demoted and stale a.js cleared.
+  recorder.clear();
+  fs::remove_dir_all(&outside).expect("remove outside dir");
+  wait_until(
+    || recorder.has_changed(&ctx) && !has_file_entry(&watcher, &linked.join("a.js")),
+    "ctx notified and stale ctx/linked/a.js cleared after target dir removal",
+  )
+  .await;
+
+  watch_dirs(&watcher, &recorder, &[], &[&ctx]).await;
+  assert_eq!(watcher.index_sizes(), (0, 0));
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn context_cross_package_symlink_cycle_stops_cleanly_initial_and_live() {
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  let ctx = root.join("ctx");
+  let pkg_a = root.join("pkg-a");
+  let pkg_b = root.join("pkg-b");
+  let b_file = pkg_b.join("b.js");
+
+  for d in [&ctx, &pkg_a, &pkg_b] {
+    fs::create_dir_all(d).expect("create dir");
+  }
+  write_aged(&b_file, "export const b = 1;\n");
+  symlink(&pkg_a, ctx.join("a")).expect("ctx/a -> pkg-a");
+  symlink(&pkg_b, pkg_a.join("to-b")).expect("pkg-a/to-b -> pkg-b");
+  tokio::time::sleep(Duration::from_millis(300)).await;
+
+  let watcher = new_follow_watcher();
+  let recorder = EventRecorder::default();
+  watch_dirs(&watcher, &recorder, &[&ctx], &[]).await;
+  assert!(
+    has_file_entry(&watcher, &ctx.join("a/to-b/b.js")),
+    "non-cyclic hop ctx/a/to-b/b.js must be scanned"
+  );
+  tokio::time::sleep(Duration::from_millis(300)).await;
+  recorder.clear();
+
+  // Close the cross-package cycle live while watching: pkg-b/to-a -> pkg-a.
+  symlink(&pkg_a, pkg_b.join("to-a")).expect("pkg-b/to-a -> pkg-a");
+  wait_until(
+    || recorder.has_changed(&ctx),
+    "ctx notified when cyclic symlink is created",
+  )
+  .await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  assert!(
+    !has_file_entry(&watcher, &ctx.join("a/to-b/to-a/to-b/b.js")),
+    "live cross-package symlink cycle must not descend back into pkg-a"
+  );
+
+  watch_dirs(&watcher, &recorder, &[], &[&ctx]).await;
+  assert_eq!(watcher.index_sizes(), (0, 0));
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn context_file_symlink_target_delete_and_recreate_both_notify_context() {
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  let ctx = root.join("ctx");
+  let outside = root.join("outside");
+  let real_file = outside.join("real.js");
+
+  fs::create_dir_all(&ctx).expect("create ctx");
+  fs::create_dir_all(&outside).expect("create outside");
+  write_aged(&real_file, "export const v = 1;\n");
+  symlink(&real_file, ctx.join("link.js")).expect("symlink file");
+  tokio::time::sleep(Duration::from_millis(300)).await;
+
+  let watcher = new_follow_watcher();
+  let recorder = EventRecorder::default();
+  watch_dirs(&watcher, &recorder, &[&ctx], &[]).await;
+  tokio::time::sleep(Duration::from_millis(300)).await;
+
+  // Delete external target file -> ctx receives Change.
+  recorder.clear();
+  fs::remove_file(&real_file).expect("delete target file");
+  wait_until(
+    || recorder.has_changed(&ctx),
+    "ctx notified when external file symlink target is deleted",
+  )
+  .await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  // Recreate external target file -> ctx receives Change again.
+  recorder.clear();
+  fs::write(&real_file, "export const v = 2;\n").expect("recreate target file");
+  wait_until(
+    || recorder.has_changed(&ctx),
+    "ctx notified when external file symlink target is recreated",
+  )
+  .await;
+
+  watch_dirs(&watcher, &recorder, &[], &[&ctx]).await;
+  assert_eq!(watcher.index_sizes(), (0, 0));
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn upgrading_file_only_directory_to_context_wires_existing_external_symlinks() {
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  let ctx = root.join("ctx");
+  let plain = ctx.join("plain.js");
+  let outside_file_dir = root.join("outside-file");
+  let real_file = outside_file_dir.join("real.js");
+  let outside_dir = root.join("outside-dir");
+  let deep = outside_dir.join("deep.js");
+
+  for d in [&ctx, &outside_file_dir, &outside_dir] {
+    fs::create_dir_all(d).expect("create dir");
+  }
+  write_aged(&plain, "export const p = 1;\n");
+  write_aged(&real_file, "export const f = 1;\n");
+  write_aged(&deep, "export const d = 1;\n");
+  symlink(&real_file, ctx.join("link.js")).expect("symlink file");
+  symlink(&outside_dir, ctx.join("linked")).expect("symlink dir");
+  tokio::time::sleep(Duration::from_millis(300)).await;
+
+  let watcher = new_follow_watcher();
+  let recorder = EventRecorder::default();
+
+  // First watch only ctx/plain.js (non-nested DW on ctx).
+  watch_files_and_dirs(&watcher, &recorder, &[&plain], &[], &[], &[]).await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  // Now upgrade ctx to a watched context directory.
+  watch_files_and_dirs(&watcher, &recorder, &[], &[], &[&ctx], &[]).await;
+  assert!(
+    has_file_entry(&watcher, &ctx.join("linked/deep.js")),
+    "upgraded context must scan existing directory symlink"
+  );
+  tokio::time::sleep(Duration::from_millis(300)).await;
+
+  // Edit external file symlink target -> notifies ctx.
+  recorder.clear();
+  fs::write(&real_file, "export const f = 2;\n").expect("edit real_file");
+  wait_until(
+    || recorder.has_changed(&ctx),
+    "upgraded context notified for existing file symlink target",
+  )
+  .await;
+
+  // Edit external directory symlink target -> notifies ctx.
+  recorder.clear();
+  fs::write(&deep, "export const d = 2;\n").expect("edit deep");
+  wait_until(
+    || recorder.has_changed(&ctx),
+    "upgraded context notified for existing directory symlink target",
+  )
+  .await;
+
+  watch_files_and_dirs(&watcher, &recorder, &[], &[&plain], &[], &[&ctx]).await;
   assert_eq!(watcher.index_sizes(), (0, 0));
   watcher.close().await.expect("close watcher");
 }
