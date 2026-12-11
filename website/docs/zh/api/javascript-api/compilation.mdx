@@ -272,6 +272,16 @@ compiler.hooks.compilation.tap('MyPlugin', (compilation) => {
   </CollapsePanel>
 </Collapse>
 
+### getAssetBuffer
+
+这个 Rspack 专有方法将产物的字节直接读入 Node.js `Buffer`。当插件只需要产物内容时（例如计算哈希），可以通过此方法省去创建 JavaScript `Source` 对象的开销。
+
+每次调用都会返回当前内容的独立副本。修改返回的 buffer 不会影响 compilation 中的产物。如果产物不存在或没有关联的 source，此方法返回 `undefined`。
+
+```ts
+getAssetBuffer(name: string): Buffer | undefined;
+```
+
 ### getPath
 
 基于模板生成路径字符串，模板规则见 [文件名占位符](/config/filename-placeholders)。

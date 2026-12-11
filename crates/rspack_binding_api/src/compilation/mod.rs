@@ -219,6 +219,21 @@ impl JsCompilation {
     }
   }
 
+  #[napi]
+  pub fn get_asset_buffer<'a>(
+    &self,
+    env: &'a Env,
+    name: String,
+  ) -> Result<Option<BufferSlice<'a>>> {
+    self
+      .as_ref()?
+      .assets()
+      .get(&name)
+      .and_then(|asset| asset.source.as_ref())
+      .map(|source| BufferSlice::copy_from(env, source.buffer().as_ref()))
+      .transpose()
+  }
+
   #[napi(ts_return_type = "JsSource | null")]
   pub fn get_asset_source(&self, env: &Env, name: String) -> Result<Option<JsSourceToJs>> {
     let compilation = self.as_ref()?;

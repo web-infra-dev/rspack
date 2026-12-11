@@ -272,6 +272,16 @@ compiler.hooks.compilation.tap('MyPlugin', (compilation) => {
   </CollapsePanel>
 </Collapse>
 
+### getAssetBuffer
+
+This Rspack-specific method reads an asset's bytes directly into a Node.js `Buffer`. Use it when a plugin only needs the content, for example to compute a hash, and can skip creating a JavaScript `Source` object.
+
+Each call returns an independent copy of the current content. Modifying the buffer leaves the compilation asset unchanged. If the asset is missing or has no source, the method returns `undefined`.
+
+```ts
+getAssetBuffer(name: string): Buffer | undefined;
+```
+
 ### getPath
 
 Generate path string based on the Filename template, see [Filename placeholders](/config/filename-placeholders) for the template rules.
