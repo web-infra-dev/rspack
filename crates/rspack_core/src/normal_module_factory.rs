@@ -8,7 +8,9 @@ use rspack_error::{Result, error};
 use rspack_hook::define_hook;
 use rspack_loader_runner::{Loader, LoaderMetadata, LoaderMetadataList, Scheme, get_scheme};
 use rspack_paths::Utf8PathExt;
-use rspack_util::identifier::{split_resource, strip_zero_width_space_for_fragment};
+use rspack_util::identifier::{
+  parse_match_resource, split_resource, strip_zero_width_space_for_fragment,
+};
 use smallvec::SmallVec;
 
 use crate::{
@@ -190,7 +192,16 @@ impl NormalModuleFactory {
             }
           };
 
-          match_resource_data = Some(ResourceData::from(match_resource));
+          let (path, query, fragment) = parse_match_resource(&match_resource);
+          let path = path.into_owned().into();
+          let query = query.map(Cow::into_owned);
+          let fragment = fragment.map(str::to_owned);
+          match_resource_data = Some(ResourceData::new(
+            Some(match_resource),
+            path,
+            query,
+            fragment,
+          ));
 
           // e.g. ./index.js!=!
           let whole_matched = full_matched;

@@ -14,8 +14,22 @@ export default defineConfig({
               options: { greeting: 'hello' },
             },
           },
+          {
+            resourceQuery: /^\?options-and-fragment$/,
+            use: {
+              loader: './options-loader.cjs?original=1#fragment',
+              options: 'greeting=hello',
+            },
+          },
           { use: './import-loader.mjs' },
         ],
+      },
+      {
+        test: /\.virtual$/,
+        use: {
+          loader: './options-loader.cjs',
+          options: { greeting: 'matched virtual resource' },
+        },
       },
     ],
   },

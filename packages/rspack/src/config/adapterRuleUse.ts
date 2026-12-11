@@ -1,3 +1,4 @@
+import { isAbsolute } from 'node:path';
 import type {
   AssetInfo,
   RawLoaderMetadata,
@@ -742,11 +743,18 @@ function resolveStringifyLoaders(
   isFuncUse: boolean,
   isBuiltin: boolean,
 ): { loader: string; ident?: string } {
-  // Keep hashes in the loader path when replacing the query with explicit options.
-  const obj =
-    !isBuiltin && !isNil(use.options) && use.loader.includes('#')
-      ? parseResourceWithoutFragment(use.loader)
-      : parseResource(use.loader);
+  const obj = parseResource(use.loader);
+  if (
+    !isBuiltin &&
+    !isNil(use.options) &&
+    !obj.query &&
+    /^#[^?]*[/\\]/.test(obj.fragment) &&
+    isAbsolute(use.loader)
+  ) {
+    // The hash in an absolute loader directory belongs to the path.
+    obj.path = parseResourceWithoutFragment(use.loader).path;
+    obj.fragment = '';
+  }
   let ident = use.ident;
   let declaredOptionlessIdent: string | undefined;
   let definedIdent: string | undefined;
@@ -795,7 +803,7 @@ function resolveStringifyLoaders(
   }
 
   return {
-    loader: obj.path + obj.query + ('fragment' in obj ? obj.fragment : ''),
+    loader: obj.path + obj.query + obj.fragment,
     ident: definedIdent,
   };
 }
