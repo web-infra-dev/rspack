@@ -1,6 +1,25 @@
-import type { ResolveOptionsWithDependencyType } from '../config/adapterResolve';
+import type { RawResolveOptionsWithDependencyType } from '@rspack/binding';
+import { getRawResolve } from '../config/adapterResolve';
+import type { Resolve } from '../config/types';
+
+export type ResolveOptionsWithDependencyType = Resolve & {
+  dependencyType?: string;
+  resolveToContext?: boolean;
+};
 
 export const EMPTY_RESOLVE_OPTIONS: ResolveOptionsWithDependencyType = {};
+
+export function getRawResolveOptionsWithDependencyType(
+  resolveOptionsWithDepType: ResolveOptionsWithDependencyType,
+): RawResolveOptionsWithDependencyType {
+  const { dependencyType, resolveToContext, ...resolve } =
+    resolveOptionsWithDepType;
+  return {
+    ...getRawResolve(resolve),
+    dependencyType,
+    resolveToContext,
+  };
+}
 
 const keepRegExpInCacheKey = (_key: string, value: unknown) =>
   value instanceof RegExp ? { regexp: String(value) } : value;

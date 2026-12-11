@@ -1,14 +1,6 @@
 import path from 'node:path';
-import type {
-  RawOptions,
-  RawResolveOptionsWithDependencyType,
-} from '@rspack/binding';
+import type { RawOptions } from '@rspack/binding';
 import type { Resolve } from './types';
-
-export type ResolveOptionsWithDependencyType = Resolve & {
-  dependencyType?: string;
-  resolveToContext?: boolean;
-};
 
 function getRawExtensionAlias(
   alias: Resolve['extensionAlias'] = {},
@@ -75,17 +67,5 @@ export function getRawResolve(resolve: Resolve): RawOptions['resolve'] {
     >,
     tsconfig: getRawTsConfig(resolve.tsConfig),
     byDependency: getRawResolveByDependency(resolve.byDependency),
-  };
-}
-
-export function getRawResolveOptionsWithDependencyType(
-  resolveOptionsWithDepType: ResolveOptionsWithDependencyType,
-): RawResolveOptionsWithDependencyType {
-  const { dependencyType, resolveToContext, ...resolve } =
-    resolveOptionsWithDepType;
-  return {
-    ...getRawResolve(resolve),
-    dependencyType,
-    resolveToContext,
   };
 }
