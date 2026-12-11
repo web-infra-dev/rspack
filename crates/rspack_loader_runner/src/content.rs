@@ -387,7 +387,9 @@ impl ResourceData {
     fragment: Option<String>,
   ) {
     if self.resource() == resource
-      && self.path().map(Utf8Path::as_str) == path.as_deref()
+      && path
+        .as_deref()
+        .is_none_or(|p| self.path().map(Utf8Path::as_str) == Some(p))
       && self.query() == query.as_deref()
       && self.fragment() == fragment.as_deref()
     {
@@ -410,6 +412,7 @@ impl ResourceData {
       }
       _ => {
         let mimetype = self.mimetype().map(str::to_owned);
+        let path = path.or_else(|| self.path().map(|p| p.as_str().to_owned()));
         self.kind = classify_file_or_raw(
           resource,
           path,
