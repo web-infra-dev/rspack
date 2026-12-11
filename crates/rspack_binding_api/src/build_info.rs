@@ -253,34 +253,35 @@ fn push_extras_properties(
   Ok(())
 }
 
-type ExtrasSyncUpdate = (Vec<String>, u32, Vec<String>);
-
-fn sync_extras_to_jsobject_inner(
+pub(crate) fn sync_extras_to_jsobject_if_needed(
   env: &Env,
   object: &mut Object<'_>,
   handle: &ModuleHandle,
-  with_extras: impl FnOnce(
-    &mut dyn FnMut(&rspack_core::BuildInfoExtras) -> napi::Result<Option<ExtrasSyncUpdate>>,
-  ) -> napi::Result<Option<ExtrasSyncUpdate>>,
 ) -> napi::Result<()> {
   let raw_env = env.raw();
   let plan = BUILD_INFO_PROPERTIES_BUFFER.with(|ref_cell| {
     let mut properties = ref_cell.borrow_mut();
     properties.clear();
 
-    let mut compute = |extras: &rspack_core::BuildInfoExtras| {
+    let plan = match handle.with_local_ref(|module| {
+      let extras = &module.build_info().extras;
       let Some(stale_keys) = handle.stale_extra_keys(extras) else {
-        return Ok(None);
+        return Ok(Ok(None));
       };
-      push_extras_properties(raw_env, extras, &mut properties)?;
-      Ok(Some((
-        stale_keys,
-        extras.version(),
-        extras.keys().cloned().collect::<Vec<_>>(),
-      )))
+      Ok(
+        push_extras_properties(raw_env, extras, &mut properties).map(|()| {
+          Some((
+            stale_keys,
+            extras.version(),
+            extras.keys().cloned().collect::<Vec<_>>(),
+          ))
+        }),
+      )
+    }) {
+      Ok(result) => result?,
+      Err(_) => None,
     };
 
-    let plan = with_extras(&mut compute)?;
     if plan.is_some() && !properties.is_empty() {
       object.define_properties(&properties)?;
     }
@@ -299,28 +300,6 @@ fn sync_extras_to_jsobject_inner(
 
   handle.update_synced_extras(synced_version, synced_keys);
   Ok(())
-}
-
-pub(crate) fn sync_extras_to_jsobject_if_needed(
-  env: &Env,
-  object: &mut Object<'_>,
-  module: &ModuleHandle,
-) -> napi::Result<()> {
-  sync_extras_to_jsobject_inner(env, object, module, |compute| {
-    match module.with_local_ref(|module| compute(&module.build_info().extras)) {
-      Ok(plan) => Ok(plan),
-      Err(_) => Ok(None),
-    }
-  })
-}
-
-pub(crate) fn sync_extras_to_jsobject_from_extras(
-  env: &Env,
-  object: &mut Object<'_>,
-  module: &ModuleHandle,
-  extras: &rspack_core::BuildInfoExtras,
-) -> napi::Result<()> {
-  sync_extras_to_jsobject_inner(env, object, module, |compute| compute(extras))
 }
 
 thread_local! {

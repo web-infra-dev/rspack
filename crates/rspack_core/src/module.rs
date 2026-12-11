@@ -451,10 +451,6 @@ impl BuildInfoExtras {
     }
   }
 
-  pub fn global_version() -> u32 {
-    NEXT_BUILD_INFO_EXTRAS_VERSION.load(Ordering::Acquire)
-  }
-
   pub fn version(&self) -> u32 {
     self.version
   }

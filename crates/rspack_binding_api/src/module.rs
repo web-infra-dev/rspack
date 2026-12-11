@@ -404,18 +404,11 @@ impl ModuleHandle {
     synced_extras_version: u32,
     synced_extra_keys: Vec<String>,
   ) {
-    let was_none = self
-      .build_info
-      .borrow_mut()
-      .replace(CachedBuildInfo {
-        napi_ref,
-        synced_extras_version,
-        synced_extra_keys,
-      })
-      .is_none();
-    if was_none {
-      module_bridge::register_cached_build_info(self.compiler_id, self.identifier);
-    }
+    *self.build_info.borrow_mut() = Some(CachedBuildInfo {
+      napi_ref,
+      synced_extras_version,
+      synced_extra_keys,
+    });
   }
 
   pub(crate) fn update_synced_extras(&self, version: u32, keys: Vec<String>) {
@@ -488,25 +481,6 @@ impl ModuleHandle {
       return Ok(());
     };
     crate::build_info::sync_extras_to_jsobject_if_needed(env, &mut object, self)
-  }
-
-  pub(crate) fn sync_build_info_from_extras(
-    &self,
-    env: &Env,
-    extras: &rspack_core::BuildInfoExtras,
-  ) -> napi::Result<()> {
-    self.pointer.set(None);
-    let mut object = {
-      let borrow = self.build_info.borrow();
-      let Some(cached) = borrow.as_ref() else {
-        return Ok(());
-      };
-      if cached.synced_extras_version == extras.version() {
-        return Ok(());
-      }
-      cached.napi_ref.as_object(env)?
-    };
-    crate::build_info::sync_extras_to_jsobject_from_extras(env, &mut object, self, extras)
   }
 
   pub(crate) fn with_mut<R>(

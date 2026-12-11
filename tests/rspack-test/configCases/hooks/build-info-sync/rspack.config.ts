@@ -49,8 +49,11 @@ function createSyncCheckPlugin(checkInSucceedModule: boolean) {
 
       compiler.hooks.finishMake.tap('BuildInfoSyncPlugin', (compilation) => {
         checkedFinishMake = true;
+        const entryModule = [...compilation.modules].find(
+          (m) => m instanceof NormalModule && m.resource?.endsWith('entry.js'),
+        )!;
         if (builtEntry) {
-          // Read through the saved reference before accessing `compilation.modules` or `module.buildInfo`.
+          // Read through the saved reference before accessing `entryModule.buildInfo`.
           expect(savedBuildInfo?.hashbang).toBe('#!/usr/bin/env node');
           expect(savedBuildInfo?.react_directives).toEqual(['"use client"']);
           expect(savedBuildInfo?.fromBuildModule).toBe('hook');
@@ -60,9 +63,6 @@ function createSyncCheckPlugin(checkInSucceedModule: boolean) {
           }
         }
 
-        const entryModule = [...compilation.modules].find(
-          (m) => m instanceof NormalModule && m.resource?.endsWith('entry.js'),
-        )!;
         const { buildInfo } = entryModule;
         expect(buildInfo.hashbang).toBe('#!/usr/bin/env node');
         expect(buildInfo.react_directives).toEqual(['"use client"']);

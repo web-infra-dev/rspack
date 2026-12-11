@@ -54,15 +54,15 @@ export default {
       compilation.hooks.finishModules.tap(
         'BuildInfoConsecutiveSync',
         (modules) => {
+          const entryModule = [...modules].find(
+            (m) => m instanceof NormalModule && m.resource === entryFile,
+          );
+          expect(entryModule).toBeDefined();
           if (savedBuildInfo) {
             observedDirectives.push({
               viaSaved: savedBuildInfo.react_directives,
             });
           }
-          const entryModule = [...modules].find(
-            (m) => m instanceof NormalModule && m.resource === entryFile,
-          );
-          expect(entryModule).toBeDefined();
           const { buildInfo } = entryModule;
           if (!savedBuildInfo) {
             savedBuildInfo = buildInfo;
