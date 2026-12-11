@@ -321,22 +321,35 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           );
         }
         TokenKind::Delim if stream.byte_at(token.range.start) == Some(b'.') => {
+          let mut class_start = token.range.start;
           let mut class_end = token.range.end;
           let mut consumes_name = false;
+          let mut consumes_parser_token = false;
           if stream.lexer().could_start_ident_at(token.range.end) {
             let next = stream.peek(keep_comments);
             if next.token.kind == TokenKind::Ident && next.token.range.start == token.range.end {
               class_end = next.token.range.end;
               consumes_name = true;
             }
+          } else if stream.byte_at(token.range.end) == Some(b'/')
+            && stream.byte_at(token.range.end + 1) == Some(b'*')
+          {
+            let next = stream.peek_parser_token();
+            if next.token.kind == TokenKind::Ident && !next.leading.has_whitespace() {
+              class_start = next.token.range.start;
+              class_end = next.token.range.end;
+              consumes_parser_token = true;
+            }
           }
           result = self.handle_class_or_id(
             stream.lexer_mut(),
             SelectorIdentKind::Class,
-            token.range.start,
+            class_start,
             class_end,
           );
-          if consumes_name {
+          if consumes_parser_token {
+            stream.next_parser_token();
+          } else if consumes_name {
             stream.next(keep_comments);
           }
         }
@@ -351,18 +364,43 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           result = self.enter_property_value(stream);
         }
         TokenKind::Colon if !has_mode || !scans_selectors => {}
-        TokenKind::Colon if stream.lexer().could_start_ident_at(token.range.end) => {
-          let next = stream.peek(keep_comments);
-          if matches!(next.token.kind, TokenKind::Ident | TokenKind::Function)
-            && next.token.range.start == token.range.end
+        TokenKind::Colon => {
+          if stream.lexer().could_start_ident_at(token.range.end) {
+            let next = stream.peek(keep_comments);
+            if matches!(next.token.kind, TokenKind::Ident | TokenKind::Function)
+              && next.token.range.start == token.range.end
+            {
+              let (ident_start, end, function) = (
+                next.token.range.start,
+                next.token.range.end,
+                next.token.kind == TokenKind::Function,
+              );
+              stream.next(keep_comments);
+              result = if function {
+                self.handle_pseudo_function(stream, token.range.start, ident_start, end)
+              } else {
+                self.handle_pseudo_class(stream, token.range.start, ident_start, end)
+              };
+            }
+          } else if stream.byte_at(token.range.end) == Some(b'/')
+            && stream.byte_at(token.range.end + 1) == Some(b'*')
           {
-            let (end, function) = (next.token.range.end, next.token.kind == TokenKind::Function);
-            stream.next(keep_comments);
-            result = if function {
-              self.handle_pseudo_function(stream, token.range.start, end)
-            } else {
-              self.handle_pseudo_class(stream, token.range.start, end)
-            };
+            let next = stream.peek_parser_token();
+            if matches!(next.token.kind, TokenKind::Ident | TokenKind::Function)
+              && !next.leading.has_whitespace()
+            {
+              let (ident_start, end, function) = (
+                next.token.range.start,
+                next.token.range.end,
+                next.token.kind == TokenKind::Function,
+              );
+              stream.next_parser_token();
+              result = if function {
+                self.handle_pseudo_function(stream, token.range.start, ident_start, end)
+              } else {
+                self.handle_pseudo_class(stream, token.range.start, ident_start, end)
+              };
+            }
           }
         }
         TokenKind::LeftSquareBracket if scans_selectors => {
