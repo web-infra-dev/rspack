@@ -14,7 +14,7 @@ Object {
   displayFlexInSupportsInMediaUpperCase: my-app-style_module_css-displayFlexInSupportsInMediaUpperCase,
   exportLocalVarsShouldCleanup: false false,
   exportName: my-app-style_module_css-exportName my-app-classes_modules_css-className beforeName my-app-style_module_css-className my-app-style_module_css-classNameLocal importName secondImport my-app-classes_modules_css-otherClassName my-app-classes_modules_css-otherClassNameToo my-app-style_module_css-classNameLocalOther className classNameOther my-app-classes_modules_css-className my-app-classes_modules_css-className my-app-classes_modules_css-otherClassName my-app-classes_modules_css-className my-app-classes_modules_css-otherClassName,
-  exportNameMixedLocalGlobalFunctions: my-app-style_module_css-exportNameMixedLocalGlobalFunctions global-class-name,
+  exportNameMixedLocalGlobalFunctions: my-app-style_module_css-exportNameMixedLocalGlobalFunctions my-app-style_module_css-local-class-name global-class-name my-app-style_module_css-other-local-class-name,
   exportNameOtherFromKeyword: my-app-style_module_css-exportNameOtherFromKeyword my-app-style_module_css-from,
   exportNameOtherFromKeywordWithFrom1: my-app-style_module_css-exportNameOtherFromKeywordWithFrom1 from,
   exportNameOtherFromKeywordWithFrom2: my-app-style_module_css-exportNameOtherFromKeywordWithFrom2 my-app-classes_modules_css-from,

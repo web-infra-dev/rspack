@@ -34,7 +34,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         break;
       }
 
-      let item_start = first.range.start;
+      let mut item_start = first.range.start;
       let mut item_end = item_start;
       let mut names: SmallVec<[&'s str; 2]> = SmallVec::new();
       let mut has_from = false;
@@ -47,49 +47,71 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           break;
         }
 
-        if delimiter.kind == TokenKind::Function
-          && stream.slice(delimiter.range.start, delimiter.range.end)? == "global("
-        {
-          let global_start = delimiter.range.start;
-          stream.next_parser_token();
-          let name_token = stream.next_parser_token().token;
-          let Some(name_range) = ident_like_range(name_token) else {
-            self.handle_warning.handle_warning(Warning {
-              range: Range::new(
-                name_token.range.start,
-                name_token
-                  .range
-                  .start
-                  .saturating_add(2)
-                  .min(stream.source_end()),
-              ),
-              kind: WarningKind::Unexpected {
-                message: "Expected ident during parsing of 'composes'",
-              },
-            });
-            return Some(());
-          };
-          let right_parenthesis = stream.peek_significant_skipping_comments(true).token;
-          if right_parenthesis.kind != TokenKind::RightParenthesis {
-            self.handle_warning.handle_warning(Warning {
-              range: Range::new(right_parenthesis.range.start, right_parenthesis.range.end),
-              kind: WarningKind::Unexpected {
-                message: "Expected ')' during parsing of 'composes'",
-              },
-            });
-            return Some(());
+        if delimiter.kind == TokenKind::Function {
+          let fn_name = stream.slice(delimiter.range.start, delimiter.range.end)?;
+          let is_global = fn_name.eq_ignore_ascii_case("global(");
+          let is_local = !is_global && fn_name.eq_ignore_ascii_case("local(");
+          if is_global || is_local {
+            let fn_start = delimiter.range.start;
+            stream.next_parser_token();
+            let name_token = stream.next_parser_token().token;
+            let Some(name_range) = ident_like_range(name_token) else {
+              self.handle_warning.handle_warning(Warning {
+                range: Range::new(
+                  name_token.range.start,
+                  name_token
+                    .range
+                    .start
+                    .saturating_add(2)
+                    .min(stream.source_end()),
+                ),
+                kind: WarningKind::Unexpected {
+                  message: "Expected ident during parsing of 'composes'",
+                },
+              });
+              return Some(());
+            };
+            let right_parenthesis = stream.peek_significant_skipping_comments(true).token;
+            if right_parenthesis.kind != TokenKind::RightParenthesis {
+              self.handle_warning.handle_warning(Warning {
+                range: Range::new(right_parenthesis.range.start, right_parenthesis.range.end),
+                kind: WarningKind::Unexpected {
+                  message: "Expected ')' during parsing of 'composes'",
+                },
+              });
+              return Some(());
+            }
+            stream.next_parser_token();
+            let fn_end = right_parenthesis.range.end;
+            let name = stream.slice(name_range.start, name_range.end)?;
+            if is_global {
+              if !names.is_empty() {
+                self.dependency_context.push_composes(
+                  local_classes.iter().copied(),
+                  std::mem::take(&mut names),
+                  None,
+                  false,
+                  Range::new(item_start, item_end),
+                );
+              }
+              item_end = fn_end;
+              self.dependency_context.push_composes(
+                local_classes.iter().copied(),
+                std::iter::once(name),
+                Some("global"),
+                true,
+                Range::new(fn_start, fn_end),
+              );
+            } else {
+              if names.is_empty() {
+                item_start = fn_start;
+              }
+              names.push(name);
+              item_end = fn_end;
+            }
+            delimiter = stream.peek_significant_skipping_comments(true).token;
+            continue;
           }
-          stream.next_parser_token();
-          item_end = right_parenthesis.range.end;
-          self.dependency_context.push_composes(
-            local_classes.iter().copied(),
-            std::iter::once(stream.slice(name_range.start, name_range.end)?),
-            Some("global"),
-            true,
-            Range::new(global_start, item_end),
-          );
-          delimiter = stream.peek_significant_skipping_comments(true).token;
-          continue;
         }
 
         let Some(name_range) = ident_like_range(delimiter) else {
@@ -137,6 +159,9 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           item_end = name_range.end;
           delimiter = path;
           continue;
+        }
+        if names.is_empty() {
+          item_start = name_range.start;
         }
         names.push(ident);
         item_end = name_range.end;

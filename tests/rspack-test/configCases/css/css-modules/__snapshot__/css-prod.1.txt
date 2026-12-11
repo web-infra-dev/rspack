@@ -1867,7 +1867,6 @@ div {
 }
 
 .Zi-zuu {
-	composes: local-class-name global(global-class-name) local(other-local-class-name);
 }
 
 .MC78aU {
