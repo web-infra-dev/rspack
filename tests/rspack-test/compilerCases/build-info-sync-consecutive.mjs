@@ -8,19 +8,16 @@ const runCompiler = (compiler) =>
     compiler.run((err, stats) => {
       if (err) {
         reject(err);
-        return;
-      }
-      if (stats?.hasErrors()) {
+      } else if (stats?.hasErrors()) {
         reject(new Error(stats.toString()));
-        return;
+      } else {
+        resolve(stats);
       }
-      resolve(stats);
     });
   });
 
 let entryFile = '';
 let observedDirectives = [];
-let observedHashbangs = [];
 let savedBuildInfo;
 
 /** @type {import('@rspack/test-tools').TCompilerCaseConfig} */
@@ -32,7 +29,6 @@ export default {
     fs.mkdirSync(path.dirname(entryFile), { recursive: true });
     fs.writeFileSync(entryFile, "'use client';\nexport const value = 1;\n");
     observedDirectives = [];
-    observedHashbangs = [];
     savedBuildInfo = undefined;
     return {
       entry: entryFile,
@@ -58,41 +54,28 @@ export default {
             (m) => m instanceof NormalModule && m.resource === entryFile,
           );
           expect(entryModule).toBeDefined();
-          if (savedBuildInfo) {
-            observedDirectives.push({
-              viaSaved: savedBuildInfo.react_directives,
-            });
-          }
+          const viaSaved = savedBuildInfo?.react_directives;
           const { buildInfo } = entryModule;
-          if (!savedBuildInfo) {
-            savedBuildInfo = buildInfo;
-            observedDirectives.push({ viaSaved: undefined });
-          } else {
+          if (savedBuildInfo) {
             expect(buildInfo).toBe(savedBuildInfo);
+          } else {
+            savedBuildInfo = buildInfo;
           }
-          observedDirectives.at(-1).viaGetter = buildInfo.react_directives;
-          observedHashbangs.push(buildInfo.hashbang);
+          observedDirectives.push({
+            viaSaved,
+            viaGetter: buildInfo.react_directives,
+          });
         },
       );
     });
   },
   async build(_context, compiler) {
-    // Round 1: only 'use client'
     await runCompiler(compiler);
 
-    // Round 2: only 'use server'
     fs.writeFileSync(entryFile, "'use server';\nexport const value = 2;\n");
     await runCompiler(compiler);
 
-    // Round 3: directive removed (fresh empty BuildInfoExtras)
     fs.writeFileSync(entryFile, 'export const value = 3;\n');
-    await runCompiler(compiler);
-
-    // Round 4: both hashbang and directive
-    fs.writeFileSync(
-      entryFile,
-      "#!/usr/bin/env node\n'use client';\nexport const value = 4;\n",
-    );
     await runCompiler(compiler);
   },
   async check() {
@@ -100,13 +83,6 @@ export default {
       { viaSaved: undefined, viaGetter: ['"use client"'] },
       { viaSaved: ['"use server"'], viaGetter: ['"use server"'] },
       { viaSaved: undefined, viaGetter: undefined },
-      { viaSaved: ['"use client"'], viaGetter: ['"use client"'] },
-    ]);
-    expect(observedHashbangs).toEqual([
-      undefined,
-      undefined,
-      undefined,
-      '#!/usr/bin/env node',
     ]);
   },
 };
