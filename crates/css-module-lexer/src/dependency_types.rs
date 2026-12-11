@@ -187,6 +187,7 @@ pub enum LocalIdentKind {
   Container,
   Function,
   Grid,
+  GridLine,
   Var,
   FontPalette,
 }

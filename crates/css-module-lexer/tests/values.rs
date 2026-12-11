@@ -701,9 +701,31 @@ fn css_modules_grid_shorthand_string_areas() {
   assert_local_class_dependency(input, &dependencies[0], ".layout", false);
   assert_local_grid_decl_dependency(input, &dependencies[1], "a");
   assert_local_grid_decl_dependency(input, &dependencies[2], "b");
-  assert_local_grid_dependency(input, &dependencies[3], "line-name1");
+  assert_local_grid_line_decl_dependency(input, &dependencies[3], "line-name1");
   assert_local_grid_decl_dependency(input, &dependencies[4], "c");
-  assert_local_grid_dependency(input, &dependencies[5], "line-name2");
+  assert_local_grid_line_decl_dependency(input, &dependencies[5], "line-name2");
   assert_local_var_dependency(input, &dependencies[6], "x", None);
   assert_eq!(dependencies.len(), 7);
+}
+
+#[test]
+fn css_modules_grid_named_lines() {
+  let input = indoc! {r#"
+        .layout {
+            grid-template-columns: repeat(12, [col-start] 1fr);
+            grid-template-rows: [header-start] 100px [header-end content-start] auto [content-end];
+            grid-column: col-start / col-start 5 !important;
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert!(warnings.is_empty());
+  assert_local_class_dependency(input, &dependencies[0], ".layout", false);
+  assert_local_grid_line_decl_dependency(input, &dependencies[1], "col-start");
+  assert_local_grid_line_decl_dependency(input, &dependencies[2], "header-start");
+  assert_local_grid_line_decl_dependency(input, &dependencies[3], "header-end");
+  assert_local_grid_line_decl_dependency(input, &dependencies[4], "content-start");
+  assert_local_grid_line_decl_dependency(input, &dependencies[5], "content-end");
+  assert_local_grid_dependency(input, &dependencies[6], "col-start");
+  assert_local_grid_dependency(input, &dependencies[7], "col-start");
+  assert_eq!(dependencies.len(), 8);
 }

@@ -617,19 +617,25 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
               }
               return Some(());
             }
-            (
-              _,
-              PropertyKind::GridGeneric
-              | PropertyKind::GridTemplateLike
-              | PropertyKind::GridTemplateAreas,
-            ) => {
-              // Bracketed explicit lines can share an implicit line's name.
-              if (self.balanced.is_empty()
-                || matches!(self.balanced.last(), Some(last) if matches!(last.kind, BalancedItemKind::Square)))
-                && !is_reserved_grid_ident(ident, flags)
-              {
+            (_, PropertyKind::GridGeneric) => {
+              if self.balanced.is_empty() && !is_reserved_grid_ident(ident, flags) {
                 self.push_local_ident(LocalIdentKind::Grid, ident, Range::new(start, end));
               }
+              return Some(());
+            }
+            (_, PropertyKind::GridTemplateLike) => {
+              // Bracketed explicit lines declare local grid line names (and can
+              // still match an implicit `<area>-start`/`<area>-end` line name).
+              if matches!(
+                self.balanced.last(),
+                Some(last) if matches!(last.kind, BalancedItemKind::Square)
+              ) && !is_reserved_grid_ident(ident, flags)
+              {
+                self.push_local_ident_decl(LocalIdentKind::GridLine, ident, Range::new(start, end));
+              }
+              return Some(());
+            }
+            (_, PropertyKind::GridTemplateAreas) => {
               return Some(());
             }
             _ => {}

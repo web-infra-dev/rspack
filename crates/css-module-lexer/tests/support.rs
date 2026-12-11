@@ -281,6 +281,10 @@ define_ident_decl_assert!(
 );
 define_ident_assert!(assert_local_grid_dependency, LocalIdentKind::Grid);
 define_ident_decl_assert!(assert_local_grid_decl_dependency, LocalIdentKind::Grid);
+define_ident_decl_assert!(
+  assert_local_grid_line_decl_dependency,
+  LocalIdentKind::GridLine
+);
 
 pub(crate) fn assert_composes_dependency(
   input: &str,
