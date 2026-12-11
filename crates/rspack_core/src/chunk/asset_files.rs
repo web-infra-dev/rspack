@@ -3,6 +3,14 @@ use smallvec::SmallVec;
 
 use crate::{Chunk, ChunkByUkey, ChunkUkey};
 
+#[derive(Debug, Default)]
+pub(crate) enum ChunkFileLookup {
+  #[default]
+  Cold,
+  Scanning(usize),
+  Indexed(ChunkFileIndex),
+}
+
 #[derive(Debug)]
 struct ChunkFileOwner {
   chunk: ChunkUkey,
@@ -52,7 +60,7 @@ impl ChunkFileIndex {
       } else {
         &mut chunk.files
       };
-      files.remove(filename) && new_filename.is_some_and(|name| files.insert(name.to_owned()))
+      update_file(files, filename, new_filename)
     });
 
     if let Some(name) = new_filename
@@ -69,10 +77,40 @@ impl ChunkFileIndex {
 
 impl ChunkByUkey {
   pub(crate) fn update_asset_file(&mut self, filename: &str, new_filename: Option<&str>) {
-    self
-      .file_index
-      .get_or_insert_with(|| ChunkFileIndex::new(&self.inner))
-      .update(&mut self.inner, filename, new_filename);
+    let chunk_count = self.inner.len();
+    let count_files = match &mut self.file_lookup {
+      ChunkFileLookup::Indexed(index) => {
+        index.update(&mut self.inner, filename, new_filename);
+        return;
+      }
+      ChunkFileLookup::Scanning(0) => {
+        let mut index = ChunkFileIndex::new(&self.inner);
+        index.update(&mut self.inner, filename, new_filename);
+        self.file_lookup = ChunkFileLookup::Indexed(index);
+        return;
+      }
+      ChunkFileLookup::Scanning(remaining) => {
+        *remaining -= 1;
+        false
+      }
+      ChunkFileLookup::Cold => chunk_count > 1,
+    };
+
+    let mut file_count = 0;
+    for chunk in self.inner.values_mut() {
+      if count_files {
+        file_count += chunk.files.len() + chunk.auxiliary_files.len();
+      }
+      update_file(&mut chunk.files, filename, new_filename);
+      update_file(&mut chunk.auxiliary_files, filename, new_filename);
+    }
+    if count_files {
+      // Cloning and indexing each filename costs more than probing a chunk's
+      // sets. Spend a multiple of that estimated cost on scans before indexing.
+      const INDEX_BUILD_COST_FACTOR: usize = 8;
+      let scans = INDEX_BUILD_COST_FACTOR.saturating_mul(1 + file_count.div_ceil(chunk_count));
+      self.file_lookup = ChunkFileLookup::Scanning(scans - 1);
+    }
   }
 
   pub(crate) fn rename_asset_files(&mut self, renames: &[(String, String)]) {
@@ -94,6 +132,10 @@ impl ChunkByUkey {
       apply_renames(&mut chunk.auxiliary_files, &final_names);
     }
   }
+}
+
+fn update_file(files: &mut FxHashSet<String>, filename: &str, new_filename: Option<&str>) -> bool {
+  files.remove(filename) && new_filename.is_some_and(|name| files.insert(name.to_owned()))
 }
 
 fn apply_renames(files: &mut FxHashSet<String>, final_names: &FxHashMap<&str, &str>) {

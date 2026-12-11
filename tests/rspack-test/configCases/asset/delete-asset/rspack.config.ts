@@ -1,6 +1,6 @@
 import { defineConfig } from '@rspack/cli';
 import type { Compiler } from '@rspack/core';
-import { Compilation, BannerPlugin } from '@rspack/core';
+import { Compilation, BannerPlugin, sources } from '@rspack/core';
 import MinimizerPlugin from 'minimizer-webpack-plugin';
 
 export default defineConfig({
@@ -28,6 +28,13 @@ export default defineConfig({
             stage: Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL,
           },
           () => {
+            // Warm the chunk file index before the devtool stage attaches source maps.
+            const temporarySource = new sources.RawSource('');
+            for (let i = 0; i < 64; i++) {
+              compilation.emitAsset('temporary.txt', temporarySource);
+              compilation.deleteAsset('temporary.txt');
+            }
+
             const chunk = [...compilation.chunks].find((chunk) =>
               chunk.files.has('chunk2_js.bundle0.js'),
             );
