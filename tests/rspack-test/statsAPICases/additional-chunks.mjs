@@ -25,16 +25,16 @@ export default {
 			      assets: Array [
 			        Object {
 			          name: chunkB.js,
-			          size: 130,
+			          size: 128,
 			        },
 			      ],
-			      assetsSize: 130,
+			      assetsSize: 128,
 			      auxiliaryAssets: undefined,
 			      auxiliaryAssetsSize: undefined,
 			      childAssets: undefined,
 			      children: undefined,
 			      chunks: Array [
-			        513,
+			        d,
 			      ],
 			      filteredAssets: 0,
 			      name: chunkB,
@@ -43,16 +43,16 @@ export default {
 			      assets: Array [
 			        Object {
 			          name: entryA.js,
-			          size: 195,
+			          size: 193,
 			        },
 			      ],
-			      assetsSize: 195,
+			      assetsSize: 193,
 			      auxiliaryAssets: undefined,
 			      auxiliaryAssetsSize: undefined,
 			      childAssets: undefined,
 			      children: undefined,
 			      chunks: Array [
-			        759,
+			        l,
 			      ],
 			      filteredAssets: 0,
 			      name: entryA,
@@ -61,16 +61,16 @@ export default {
 			      assets: Array [
 			        Object {
 			          name: entryB.js,
-			          size: 3005,
+			          size: 3001,
 			        },
 			      ],
-			      assetsSize: 3005,
+			      assetsSize: 3001,
 			      auxiliaryAssets: undefined,
 			      auxiliaryAssetsSize: undefined,
 			      childAssets: undefined,
 			      children: undefined,
 			      chunks: Array [
-			        706,
+			        j,
 			      ],
 			      filteredAssets: 0,
 			      name: entryB,

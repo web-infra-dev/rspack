@@ -1,6 +1,6 @@
 import { rspackRequire, moduleFactories, compatGetDefaultExport } from "./runtime~0.js";
 moduleFactories.add({
-100(module) {
+"W"(module) {
 module.exports = 'bar'
 
 },
@@ -10,7 +10,7 @@ module.exports = 'bar'
 
 
 
-const bar = rspackRequire("100");
+const bar = rspackRequire("W");
 var bar_default = /*#__PURE__*/compatGetDefaultExport(bar);
 var bar_default_0 = bar_default();
 

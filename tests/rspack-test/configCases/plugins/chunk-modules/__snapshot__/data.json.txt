@@ -1,15 +1,5 @@
 Object {
-  230: Object {
-    entryModules: Array [],
-    modules: Array [
-      Object {
-        context: <COMPILER_CONTEXT>,
-        identifier: <COMPILER_CONTEXT>/async.js,
-        resource: <COMPILER_CONTEXT>/async.js,
-      },
-    ],
-  },
-  889: Object {
+  6: Object {
     entryModules: Array [
       Object {
         context: <COMPILER_CONTEXT>,
@@ -28,6 +18,16 @@ Object {
       },
       Object {
         identifier: external node-commonjs "path",
+      },
+    ],
+  },
+  g: Object {
+    entryModules: Array [],
+    modules: Array [
+      Object {
+        context: <COMPILER_CONTEXT>,
+        identifier: <COMPILER_CONTEXT>/async.js,
+        resource: <COMPILER_CONTEXT>/async.js,
       },
     ],
   },

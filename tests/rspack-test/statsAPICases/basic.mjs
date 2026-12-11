@@ -33,7 +33,7 @@ export default {
 			        main,
 			      ],
 			      chunks: Array [
-			        889,
+			        6,
 			      ],
 			      emitted: true,
 			      filteredRelated: 0,
@@ -49,7 +49,7 @@ export default {
 			      isOverSizeLimit: false,
 			      name: main.js,
 			      related: Array [],
-			      size: 195,
+			      size: 193,
 			      type: asset,
 			    },
 			  ],
@@ -69,8 +69,8 @@ export default {
 			        main.js,
 			      ],
 			      filteredModules: undefined,
-			      hash: 84617a4097364ca5,
-			      id: 889,
+			      hash: b3adde10ee6e83df,
+			      id: 6,
 			      idHints: Array [],
 			      initial: true,
 			      modules: Array [
@@ -81,7 +81,7 @@ export default {
 			          cacheable: true,
 			          cached: false,
 			          chunks: Array [
-			            889,
+			            6,
 			          ],
 			          codeGenerated: true,
 			          dependent: false,
@@ -89,7 +89,7 @@ export default {
 			          errors: 0,
 			          failed: false,
 			          filteredReasons: undefined,
-			          id: 195,
+			          id: E,
 			          identifier: <TEST_ROOT>/fixtures/a.js,
 			          index: 0,
 			          index2: 0,
@@ -123,11 +123,11 @@ export default {
 			              active: true,
 			              explanation: undefined,
 			              loc: undefined,
-			              moduleId: 195,
+			              moduleId: E,
 			              moduleIdentifier: <TEST_ROOT>/fixtures/a.js,
 			              moduleName: ./fixtures/a.js,
 			              resolvedModule: ./fixtures/a.js,
-			              resolvedModuleId: 195,
+			              resolvedModuleId: E,
 			              resolvedModuleIdentifier: <TEST_ROOT>/fixtures/a.js,
 			              type: cjs self exports reference,
 			              userRequest: self,
@@ -177,16 +177,16 @@ export default {
 			      assets: Array [
 			        Object {
 			          name: main.js,
-			          size: 195,
+			          size: 193,
 			        },
 			      ],
-			      assetsSize: 195,
+			      assetsSize: 193,
 			      auxiliaryAssets: Array [],
 			      auxiliaryAssetsSize: 0,
 			      childAssets: Object {},
 			      children: Object {},
 			      chunks: Array [
-			        889,
+			        6,
 			      ],
 			      filteredAssets: 0,
 			      isOverSizeLimit: false,
@@ -198,7 +198,7 @@ export default {
 			  errorsCount: 0,
 			  filteredAssets: undefined,
 			  filteredModules: undefined,
-			  hash: db6a8f7177d9aaa9,
+			  hash: e27fdffcabcc2f8b,
 			  modules: Array [
 			    Object {
 			      assets: Array [],
@@ -207,7 +207,7 @@ export default {
 			      cacheable: true,
 			      cached: false,
 			      chunks: Array [
-			        889,
+			        6,
 			      ],
 			      codeGenerated: true,
 			      dependent: undefined,
@@ -215,7 +215,7 @@ export default {
 			      errors: 0,
 			      failed: false,
 			      filteredReasons: undefined,
-			      id: 195,
+			      id: E,
 			      identifier: <TEST_ROOT>/fixtures/a.js,
 			      index: 0,
 			      index2: 0,
@@ -249,11 +249,11 @@ export default {
 			          active: true,
 			          explanation: undefined,
 			          loc: undefined,
-			          moduleId: 195,
+			          moduleId: E,
 			          moduleIdentifier: <TEST_ROOT>/fixtures/a.js,
 			          moduleName: ./fixtures/a.js,
 			          resolvedModule: ./fixtures/a.js,
-			          resolvedModuleId: 195,
+			          resolvedModuleId: E,
 			          resolvedModuleIdentifier: <TEST_ROOT>/fixtures/a.js,
 			          type: cjs self exports reference,
 			          userRequest: self,
@@ -276,16 +276,16 @@ export default {
 			      assets: Array [
 			        Object {
 			          name: main.js,
-			          size: 195,
+			          size: 193,
 			        },
 			      ],
-			      assetsSize: 195,
+			      assetsSize: 193,
 			      auxiliaryAssets: Array [],
 			      auxiliaryAssetsSize: 0,
 			      childAssets: Object {},
 			      children: Object {},
 			      chunks: Array [
-			        889,
+			        6,
 			      ],
 			      filteredAssets: 0,
 			      isOverSizeLimit: false,
@@ -300,22 +300,22 @@ export default {
 		`);
 		expect(stats?.toString(statsOptions)).toMatchInlineSnapshot(`
 			PublicPath: auto
-			asset main.js 195 bytes {889} [emitted] (name: main)
-			Entrypoint main 195 bytes = main.js
-			chunk {889} (runtime: main) main.js (main) 55 bytes [entry] [rendered]
+			asset main.js 193 bytes {6} [emitted] (name: main)
+			Entrypoint main 193 bytes = main.js
+			chunk {6} (runtime: main) main.js (main) 55 bytes [entry] [rendered]
 			  > ./fixtures/a main
-			  ./fixtures/a.js [195] 55 bytes {889} [depth 0] [built] [code generated]
+			  ./fixtures/a.js [E] 55 bytes {6} [depth 0] [built] [code generated]
 			    [used exports unknown]
 			    ModuleConcatenation bailout: Module is not an ECMAScript module
 			    entry ./fixtures/a
-			    cjs self exports reference self [195] ./fixtures/a.js
-			./fixtures/a.js [195] 55 bytes {889} [depth 0] [built] [code generated]
+			    cjs self exports reference self [E] ./fixtures/a.js
+			./fixtures/a.js [E] 55 bytes {6} [depth 0] [built] [code generated]
 			  [used exports unknown]
 			  ModuleConcatenation bailout: Module is not an ECMAScript module
 			  entry ./fixtures/a
-			  cjs self exports reference self [195] ./fixtures/a.js
+			  cjs self exports reference self [E] ./fixtures/a.js
 			  
-			Rspack compiled successfully (db6a8f7177d9aaa9)
+			Rspack compiled successfully (e27fdffcabcc2f8b)
 		`);
 	}
 };

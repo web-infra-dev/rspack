@@ -1,17 +1,17 @@
 <e> [LogTestPlugin] Error
 PublicPath: auto
-asset main.js xx KiB {889} [emitted] (name: main)
+asset main.js xx KiB {6} [emitted] (name: main)
 Entrypoint main xx KiB = main.js
-chunk {889} (runtime: main) main.js (main) xx bytes [entry] [rendered]
+chunk {6} (runtime: main) main.js (main) xx bytes [entry] [rendered]
   > ./index main
-./index.js [237] xx bytes {889} [depth 0] [built] [code generated] [2 warnings]
+./index.js [Z] xx bytes {6} [depth 0] [built] [code generated] [2 warnings]
   [no exports used]
   Statement with side_effects in source code at ./index.js<LINE_COL>-8
   ModuleConcatenation bailout: Module is not an ECMAScript module
-./a.js [670] xx bytes {889} [depth 1] [built] [code generated]
+./a.js [a] xx bytes {6} [depth 1] [built] [code generated]
   [used exports unknown]
   ModuleConcatenation bailout: Module is not an ECMAScript module
-./.|sync [641] xx bytes {889} [depth 1] [built] [code generated]
+./.|sync [A] xx bytes {6} [depth 1] [built] [code generated]
   [no exports]
   ModuleConcatenation bailout: Module Concatenation is not implemented for javascript/auto
 
@@ -55,4 +55,4 @@ WARNING in ./index.js 3:1-17
    ╰────
   help: To bundle local modules, use a literal path or a pattern such as `./locales/${name}.js`.
 
-1970-04-20 12<LINE_COL>: Rspack x.x.x compiled with 2 warnings in X s (43c16cee711ae57a)
+1970-04-20 12<LINE_COL>: Rspack x.x.x compiled with 2 warnings in X s (d84eda710eaff56e)

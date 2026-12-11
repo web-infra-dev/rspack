@@ -41,7 +41,7 @@ export default {
   type="false | 'natural' | 'named' | 'deterministic' | 'compact-hashed' | 'size' | 'total-size'"
   defaultValueList={[
     { defaultValue: "'named'", mode: 'development' },
-    { defaultValue: "'deterministic'", mode: 'production' },
+    { defaultValue: "'compact-hashed'", mode: 'production' },
   ]}
 />
 
@@ -381,7 +381,7 @@ export default {
 <PropertyType
   type="false | 'natural' | 'named' | 'deterministic' | 'compact-hashed' | 'hashed'"
   defaultValueList={[
-    { defaultValue: "'deterministic'", mode: 'production' },
+    { defaultValue: "'compact-hashed'", mode: 'production' },
     { defaultValue: "'named'", mode: 'development' },
     { defaultValue: "'natural'", mode: 'none' },
   ]}
@@ -400,9 +400,7 @@ export default {
 | `hashed`         | 使用模块标识符的哈希值作为模块 id。等同于使用默认选项（md4、base64、4 字符）的 `HashedModuleIdsPlugin` 插件。 |
 | `false`          | 禁用 Rspack 内置的模块 id 算法，允许自定义插件提供模块 id。                                                   |
 
-推荐在开发环境使用 `named`，在生产环境使用 `deterministic` 或 `compact-hashed`。
-
-通过 `process.env.NODE_ENV` 来判断当前环境：
+如果在生产环境中需要确定性的数字模块 ID，可以显式设置 `moduleIds`。下面的示例根据 `NODE_ENV` 选择算法。
 
 ```js filename="rspack.config.mjs"
 const isDev = process.env.NODE_ENV === 'development';

@@ -20,7 +20,7 @@ export default {
 			-     "inlineExports": false,
 			-     "innerGraph": false,
 			-     "mangleExports": false,
-			+     "chunkIds": "deterministic",
+			+     "chunkIds": "compact-hashed",
 			+     "concatenateModules": true,
 			+     "emitOnErrors": false,
 			+     "inlineExports": true,
@@ -32,7 +32,7 @@ export default {
 			@@ ... @@
 			-     "moduleIds": "natural",
 			-     "nodeEnv": false,
-			+     "moduleIds": "deterministic",
+			+     "moduleIds": "compact-hashed",
 			+     "nodeEnv": "production",
 			@@ ... @@
 			-     "realContentHash": false,

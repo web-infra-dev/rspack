@@ -1,9 +1,9 @@
-asset app.9705c85151aedfaa-1.js xx bytes [emitted] [immutable] (name: app)
+asset app.bc84e817706d1ea0-1.js xx bytes [emitted] [immutable] (name: app)
 orphan modules xx bytes [orphan] 3 modules
 ./entry-1.js xx bytes [built] [code generated]
 Rspack x.x.x compiled successfully in X s
 
-asset app.bb4d505563e4fb96-2.js xx bytes [emitted] [immutable] (name: app)
+asset app.fb52a71a3cc1aa82-2.js xx bytes [emitted] [immutable] (name: app)
 orphan modules xx bytes [orphan] 3 modules
 ./entry-2.js xx bytes [built] [code generated]
 Rspack x.x.x compiled successfully in X s
