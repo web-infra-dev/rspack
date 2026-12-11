@@ -24,6 +24,22 @@ pub enum HashFunction {
   SHA256,
 }
 
+impl HashFunction {
+  pub fn as_str(&self) -> &'static str {
+    match self {
+      Self::Xxhash64 => "xxhash64",
+      Self::MD4 => "md4",
+      Self::SHA256 => "sha256",
+    }
+  }
+}
+
+impl fmt::Display for HashFunction {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(self.as_str())
+  }
+}
+
 impl From<&str> for HashFunction {
   fn from(value: &str) -> Self {
     match value {
@@ -54,6 +70,29 @@ pub enum HashDigest {
   Base36,
   Base32,
   Base26,
+}
+
+impl HashDigest {
+  pub fn as_str(&self) -> &'static str {
+    match self {
+      Self::Hex => "hex",
+      Self::Base64 => "base64",
+      Self::Base64Url => "base64url",
+      Self::Base62 => "base62",
+      Self::Base58 => "base58",
+      Self::Base52 => "base52",
+      Self::Base49 => "base49",
+      Self::Base36 => "base36",
+      Self::Base32 => "base32",
+      Self::Base26 => "base26",
+    }
+  }
+}
+
+impl fmt::Display for HashDigest {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(self.as_str())
+  }
 }
 
 impl From<&str> for HashDigest {
@@ -88,6 +127,21 @@ pub enum HashSalt {
   #[default]
   None,
   Salt(#[cacheable(with=AsPreset)] SmolStr),
+}
+
+impl HashSalt {
+  pub fn as_str(&self) -> Option<&str> {
+    match self {
+      Self::None => None,
+      Self::Salt(salt) => Some(salt.as_str()),
+    }
+  }
+}
+
+impl From<&HashSalt> for Option<String> {
+  fn from(value: &HashSalt) -> Self {
+    value.as_str().map(str::to_owned)
+  }
 }
 
 impl<T> From<Option<T>> for HashSalt
