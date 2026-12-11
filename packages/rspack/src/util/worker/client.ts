@@ -93,7 +93,7 @@ export class WorkerRpcClient<
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
-    const closedError = new Error('Loader worker RPC channel closed');
+    const closedError = new Error('Worker RPC channel closed');
     for (const callback of this.#pending.values()) {
       callback(closedError as WorkerError, undefined);
     }
@@ -116,7 +116,7 @@ export class WorkerRpcClient<
     ...args: TArgs
   ): Promise<Awaited<ReturnType<TRequests[TArgs[0]]>>> {
     if (this.#closed) {
-      return Promise.reject(new Error('Loader worker RPC channel closed'));
+      return Promise.reject(new Error('Worker RPC channel closed'));
     }
     const id = this.#nextId++;
     const [requestType, ...data] = args;
@@ -142,7 +142,7 @@ export class WorkerRpcClient<
     ...args: TArgs
   ): Awaited<ReturnType<TSyncRequests[TArgs[0]]>> {
     if (this.#closed) {
-      throw new Error('Loader worker RPC channel closed');
+      throw new Error('Worker RPC channel closed');
     }
     const id = this.#nextId++;
 

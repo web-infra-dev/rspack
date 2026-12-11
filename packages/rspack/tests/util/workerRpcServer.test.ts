@@ -225,7 +225,7 @@ describe('WorkerRpcServer', () => {
       const idlePromise = server.whenIdle();
       client.close();
 
-      await expect(reqPromise).rejects.toThrow();
+      await expect(reqPromise).rejects.toThrow('Worker RPC channel closed');
       await closed.promise;
       expect(server.isClosed).toBe(true);
       expect(closeCount).toBe(1);
