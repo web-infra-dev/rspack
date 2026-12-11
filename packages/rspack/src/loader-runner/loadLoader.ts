@@ -31,13 +31,15 @@ const modulePromiseCache = new Map<string, Promise<LoaderModule>>();
 
 export default function loadLoader(
   loader: LoaderObject,
-  compiler: Compiler,
+  compiler: Compiler | undefined,
   callback: (err: unknown) => void,
 ): void {
   if (IS_BROWSER) {
     let module: LoaderModule;
     try {
-      module = compiler.__internal_browser_require(loader.path) as LoaderModule;
+      module = compiler!.__internal_browser_require(
+        loader.path,
+      ) as LoaderModule;
     } catch (e) {
       return callback(e);
     }

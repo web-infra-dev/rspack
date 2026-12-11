@@ -1,4 +1,5 @@
 import {
+  formatDiagnostic,
   type JsExecuteModuleResult,
   type JsLoaderDescriptor,
   type JsLoaderItemState,
@@ -16,7 +17,9 @@ import {
   SourceMapSource,
 } from 'webpack-sources';
 
+import type { Compilation } from '../Compilation';
 import type {
+  Diagnostic,
   ImportModuleOptions,
   LoaderContext,
   RawSourceMap,
@@ -32,11 +35,15 @@ import {
   toBuffer,
   toObject,
 } from '../util';
+import { createHash } from '../util/createHash';
 import {
+  absolutify,
+  contextify,
   makePathsRelative,
   parseResource,
   parseResourceWithoutFragment,
 } from '../util/identifier';
+import { memoize } from '../util/memoize';
 import {
   getRawResolveOptionsWithDependencyType,
   ResolveOptionsCache,
@@ -63,7 +70,6 @@ export type LoaderObjectOptions =
 export interface LoaderOptionsResolver {
   parseCache?: object;
   resolveIdent?: (ident: string) => LoaderObjectOptions | undefined;
-  defineIdentOptions?: (loader: LoaderObject, ident: string) => void;
 }
 
 export class LoaderObject {
@@ -103,22 +109,17 @@ export class LoaderObject {
     if (typeof this.options === 'string' && this.options[0] === '?') {
       const ident = this.options.slice(1);
       this.ident = ident;
-      if (optionsResolver.defineIdentOptions) {
-        this.options = undefined;
-        optionsResolver.defineIdentOptions(this, ident);
-      } else {
-        if (ident === '[[missing ident]]') {
-          throw new Error(
-            'No ident is provided by referenced loader. ' +
-              'When using a function for Rule.use in config you need to ' +
-              "provide an 'ident' property for referenced loader options.",
-          );
-        }
-        if (!optionsResolver.resolveIdent) {
-          throw new Error('Invalid ident is provided by referenced loader');
-        }
-        this.options = optionsResolver.resolveIdent(ident);
+      if (ident === '[[missing ident]]') {
+        throw new Error(
+          'No ident is provided by referenced loader. ' +
+            'When using a function for Rule.use in config you need to ' +
+            "provide an 'ident' property for referenced loader options.",
+        );
       }
+      if (!optionsResolver.resolveIdent) {
+        throw new Error('Invalid ident is provided by referenced loader');
+      }
+      this.options = optionsResolver.resolveIdent(ident);
     }
 
     // CHANGE: `rspack_core` returns empty string for `undefined` type.
@@ -226,6 +227,21 @@ export function normalizeExecutionError(e: unknown): RspackError {
   return e as RspackError;
 }
 
+export function pushFormattedDiagnostic(
+  compilation: Compilation,
+  diagnostic: Diagnostic,
+  moduleIdentifier: string,
+): void {
+  const formatted = Object.assign({}, diagnostic, {
+    message:
+      diagnostic.severity === 'warning'
+        ? `ModuleWarning: ${diagnostic.message}`
+        : `ModuleError: ${diagnostic.message}`,
+    moduleIdentifier,
+  });
+  compilation.__internal__pushDiagnostic(formatDiagnostic(formatted));
+}
+
 export function createEmittedFileSource(
   name: string,
   content: string | Buffer,
@@ -234,18 +250,10 @@ export function createEmittedFileSource(
   sourceMap: boolean,
   simpleSourceMap: boolean,
   root?: object,
-): Source | undefined {
-  let source: Source | undefined;
+): Source {
   if (sourceMapArg) {
-    if (typeof sourceMapArg === 'string' && (sourceMap || simpleSourceMap)) {
-      source = new OriginalSource(
-        content,
-        makePathsRelative(contextDirectory!, sourceMapArg, root),
-      );
-    }
-
     if (sourceMap) {
-      source = new SourceMapSource(
+      return new SourceMapSource(
         content,
         name,
         typeof sourceMapArg === 'string'
@@ -253,10 +261,14 @@ export function createEmittedFileSource(
           : sourceMapArg,
       );
     }
-  } else {
-    source = new RawSource(content);
+    if (typeof sourceMapArg === 'string' && simpleSourceMap) {
+      return new OriginalSource(
+        content,
+        makePathsRelative(contextDirectory!, sourceMapArg, root),
+      );
+    }
   }
-  return source;
+  return new RawSource(content);
 }
 
 export type NativeLoaderResolverGetter = (
@@ -307,6 +319,9 @@ export interface InitCommonLoaderContextOptions {
     callback: (err: unknown, exports?: unknown) => void,
   ) => void;
   getModuleIdentifier: () => string;
+  getHashFunction?: () => string;
+  pathCacheRoot?: object;
+  sourceMapRoot?: object;
   onImportTraceStart?: () => void;
   onImportTraceEnd?: () => void;
 }
@@ -328,6 +343,9 @@ export function initCommonLoaderContext(
     importModuleNative,
     takeModuleExecutionResult,
     getModuleIdentifier,
+    getHashFunction,
+    pathCacheRoot,
+    sourceMapRoot,
     onImportTraceStart,
     onImportTraceEnd,
   }: InitCommonLoaderContextOptions,
@@ -688,6 +706,45 @@ export function initCommonLoaderContext(
       (loaderContext.loaders[loaderContext.loaderIndex].data = data),
   });
 
+  loaderContext.emitFile = function emitFile(
+    name,
+    content,
+    sourceMapArg?,
+    assetInfo?,
+  ) {
+    const module = loaderContext._module;
+    const source = createEmittedFileSource(
+      name,
+      content,
+      sourceMapArg,
+      contextDirectory,
+      loaderContext.sourceMap,
+      module.useSimpleSourceMap,
+      sourceMapRoot,
+    );
+    module.emitFile(name, source, assetInfo);
+  };
+
+  const getAbsolutify = memoize(() => absolutify.bindCache(pathCacheRoot));
+  const getAbsolutifyInContext = memoize(() =>
+    absolutify.bindContextCache(contextDirectory!, pathCacheRoot),
+  );
+  const getContextify = memoize(() => contextify.bindCache(pathCacheRoot));
+  const getContextifyInContext = memoize(() =>
+    contextify.bindContextCache(contextDirectory!, pathCacheRoot),
+  );
+  loaderContext.utils = {
+    absolutify: (context, request) =>
+      context === contextDirectory
+        ? getAbsolutifyInContext()(request)
+        : getAbsolutify()(context, request),
+    contextify: (context, request) =>
+      context === contextDirectory
+        ? getContextifyInContext()(request)
+        : getContextify()(context, request),
+    createHash: (type) => createHash(type || getHashFunction?.() || 'xxhash64'),
+  };
+
   /// Rspack private
   loaderContext.__internal__setParseMeta = (key: string, value: string) => {
     (effects.parseMeta ??= {})[key] = value;
@@ -876,6 +933,6 @@ export async function executeLoaderChain({
     effects.error = normalizeExecutionError(e);
     state.content = null;
     state.sourceMap = undefined;
-    state.additionalData = undefined;
+    writeAdditionalData(state, undefined);
   }
 }

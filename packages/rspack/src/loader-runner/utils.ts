@@ -107,10 +107,16 @@ export function convertArgs(args: any[], raw: boolean) {
   }
 }
 
-export const loadLoader: (
+export const loadLoader = (
   loaderObject: LoaderObject,
-  compiler: Compiler,
-) => Promise<void> = promisify(loadLoaderRaw);
+  compiler?: Compiler,
+): Promise<void> =>
+  new Promise((resolve, reject) => {
+    loadLoaderRaw(loaderObject, compiler, (err) => {
+      if (err) reject(err);
+      else resolve();
+    });
+  });
 
 function LOADER_EXECUTION(
   fn: Function,
