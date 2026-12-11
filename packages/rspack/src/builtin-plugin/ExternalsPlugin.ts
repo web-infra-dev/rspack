@@ -68,6 +68,9 @@ export class ExternalsPlugin extends RspackBuiltinPlugin {
   // - When `#` is part of the path, it gets escaped as `\0#` in the result
   // - We replace `\0#` with zero-width space + `#` (\u200b#) for compatibility
   #processRequest(req: ResolveRequest): string {
+    if (!req.path.includes('#') && !req.query.includes('#')) {
+      return req.path + req.query + req.fragment;
+    }
     return `${req.path.replace(/#/g, '\u200b#')}${req.query.replace(/#/g, '\u200b#')}${req.fragment}`;
   }
 
