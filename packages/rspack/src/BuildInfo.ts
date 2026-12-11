@@ -8,6 +8,7 @@ import {
   BUILD_INFO_FILE_DEPENDENCIES_SYMBOL,
   BUILD_INFO_MISSING_DEPENDENCIES_SYMBOL,
   COMMIT_CUSTOM_FIELDS_SYMBOL,
+  MODULE_BUILD_INFO_SYMBOL,
 } from './util/symbols';
 
 const $assets: unique symbol = Symbol('assets');
@@ -116,9 +117,15 @@ const knownBuildInfoFields: Set<string> = new Set([
   'buildDependencies',
 ]);
 
-export const commitCustomFieldsToRust = (buildInfo: binding.BuildInfo) => {
-  // Sync custom buildInfo fields to the Rust side for later persistent caching by Rust.
-  if (Object.keys(buildInfo).some((key) => !knownBuildInfoFields.has(key))) {
+export const commitBuildInfoToRust = (
+  module: binding.Module,
+  onBeforeCommit?: (buildInfo: binding.BuildInfo) => void,
+): void => {
+  const buildInfo = Reflect.get(module, MODULE_BUILD_INFO_SYMBOL) as
+    binding.BuildInfo | undefined;
+  if (buildInfo) {
+    onBeforeCommit?.(buildInfo);
+    // Sync custom buildInfo fields to the Rust side for persistent caching and worker handoff.
     buildInfo[COMMIT_CUSTOM_FIELDS_SYMBOL]();
   }
 };

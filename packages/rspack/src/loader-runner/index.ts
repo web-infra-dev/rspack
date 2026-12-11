@@ -16,7 +16,7 @@ import {
 } from '@rspack/binding';
 
 import {
-  commitCustomFieldsToRust,
+  commitBuildInfoToRust,
   pickCustomBuildInfoFields,
   replaceCustomBuildInfoFields,
 } from '../BuildInfo';
@@ -29,7 +29,6 @@ import { JavaScriptTracer } from '../trace';
 import { createHash } from '../util/createHash';
 import { absolutify, contextify } from '../util/identifier';
 import { memoize } from '../util/memoize';
-import { MODULE_BUILD_INFO_SYMBOL } from '../util/symbols';
 import { type HandleIncomingRequest, RequestType } from './protocol';
 import * as pool from './service';
 import {
@@ -615,11 +614,8 @@ export async function runLoaders(
     });
   }
 
-  if (
-    compiler.options?.cache &&
-    Object.hasOwn(inputs._module, MODULE_BUILD_INFO_SYMBOL)
-  ) {
-    commitCustomFieldsToRust(inputs._module.buildInfo);
+  if (compiler.options?.cache) {
+    commitBuildInfoToRust(inputs._module);
   }
 
   const dependencies = getDependencies();

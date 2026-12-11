@@ -115,6 +115,14 @@ unsafe extern "C" fn finalize(_env: sys::napi_env, data: *mut c_void, _hint: *mu
 }
 
 pub(crate) fn to_jsobject(env: &Env, mut value: ModuleObject) -> Result<Object<'_>> {
+  if value.is_worker() {
+    let kind = ModuleKind::from(value.type_id);
+    let handle = Rc::new(ModuleHandle::new(value));
+    let object = crate::js_helpers::create_worker_module(env, kind)?;
+    wrap(env, object, &handle)?;
+    return Ok(object);
+  }
+  let has_ptr = value.has_ptr();
   let cached = MODULE_INSTANCE_REFS.with_borrow(|instances| -> Result<Option<_>> {
     let Some(instance) = instances
       .get(&value.compiler_id)
@@ -123,12 +131,18 @@ pub(crate) fn to_jsobject(env: &Env, mut value: ModuleObject) -> Result<Object<'
       return Ok(None);
     };
     let object = unsafe { ToNapiValue::to_napi_value(env.raw(), &instance.reference)? };
-    if value.has_ptr() {
+    if has_ptr {
       instance.handle.set_direct_access(&mut value);
     }
-    Ok(Some(Object::from_raw(env.raw(), object)))
+    Ok(Some((
+      Object::from_raw(env.raw(), object),
+      has_ptr.then(|| Rc::clone(&instance.handle)),
+    )))
   })?;
-  if let Some(object) = cached {
+  if let Some((object, handle)) = cached {
+    if let Some(handle) = handle {
+      handle.sync_worker_build_info_if_needed(env)?;
+    }
     return Ok(object);
   }
   let kind = ModuleKind::from(value.type_id);
@@ -151,6 +165,7 @@ pub(crate) fn to_jsobject(env: &Env, mut value: ModuleObject) -> Result<Object<'
       .or_default()
       .insert(identifier, Instance { reference, handle });
   });
+  crate::build_info::take_worker_modified_build_info(compiler_id, &identifier);
   Ok(object)
 }
 
@@ -180,6 +195,7 @@ fn wrap(env: &Env, object: Object<'_>, handle: &Rc<ModuleHandle>) -> Result<()> 
 }
 
 pub(crate) fn cleanup_compiler(compiler_id: &CompilerId) {
+  crate::build_info::cleanup_worker_modified_build_info_by_compiler(compiler_id);
   let removed = MODULE_INSTANCE_REFS.with_borrow_mut(|instances| instances.remove(compiler_id));
   if let Some(modules) = &removed {
     for instance in modules.values() {
@@ -190,6 +206,7 @@ pub(crate) fn cleanup_compiler(compiler_id: &CompilerId) {
 }
 
 pub(crate) fn cleanup_modules(compiler_id: &CompilerId, identifiers: &[ModuleIdentifier]) {
+  crate::build_info::cleanup_worker_modified_build_info_by_modules(compiler_id, identifiers);
   let removed = MODULE_INSTANCE_REFS.with_borrow_mut(|instances| {
     let mut removed = Vec::new();
     if let Some(modules) = instances.get_mut(compiler_id) {
