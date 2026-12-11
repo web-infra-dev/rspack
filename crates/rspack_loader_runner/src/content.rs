@@ -455,7 +455,7 @@ impl ResourceData {
           Scheme::Http
         }
       }
-      ResourceKind::Raw(raw) => get_scheme(raw.path.as_deref().unwrap_or(&raw.resource)),
+      ResourceKind::Raw(raw) => get_scheme(&raw.resource),
     }
   }
 
