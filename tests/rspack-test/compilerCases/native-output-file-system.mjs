@@ -18,7 +18,7 @@ function outputCase({ name, description, clean = true, prepare, verify }) {
 		compiler(context, compiler) {
 			// The compiler-case runner installs a mock file system by default.
 			compiler.outputFileSystem = fs;
-			prepare?.(context.getDist(name), context);
+			prepare?.(context.getDist(name), context, compiler);
 		},
 		check({ context }) {
 			const outputPath = context.getDist(name);
@@ -98,6 +98,25 @@ export default [
 		}
 	}),
 	outputCase({
+		name: "write-only-output",
+		description: "emits through a custom output file system that denies metadata reads",
+		clean: { keep: "cache" },
+		prepare(outputPath, _context, compiler) {
+			fs.mkdirSync(outputPath, { recursive: true });
+			fs.writeFileSync(path.join(outputPath, "stale"), "unreadable metadata");
+			const writeOnly = Object.create(fs);
+			const denyMetadata = (_name, callback) => {
+				callback(Object.assign(new Error("Permission denied"), { code: "EACCES" }));
+			};
+			writeOnly.stat = denyMetadata;
+			writeOnly.lstat = denyMetadata;
+			compiler.outputFileSystem = writeOnly;
+		},
+		verify(outputPath) {
+			expect(fs.readdirSync(outputPath).sort()).toEqual(["bundle.js", "stale"]);
+		}
+	}),
+	outputCase({
 		name: "pre-epoch-mtime",
 		description: "compares output files with timestamps before the Unix epoch",
 		clean: false,
@@ -111,5 +130,25 @@ export default [
 		verify(outputPath) {
 			expect(fs.readFileSync(path.join(outputPath, "bundle.js"), "utf8")).not.toBe("stale");
 		}
-	})
+	}),
+	{
+		description: "does not write to disk when outputFileSystem is null and clean has a keep rule",
+		options(context) {
+			return {
+				mode: "production",
+				output: {
+					path: context.getDist("no-output"),
+					filename: "bundle.js",
+					clean: { keep: "cache" }
+				}
+			};
+		},
+		compiler(_context, compiler) {
+			compiler.outputFileSystem = null;
+		},
+		check({ context, stats }) {
+			expect(stats.assets.some(asset => asset.name === "bundle.js")).toBe(true);
+			expect(fs.existsSync(context.getDist("no-output"))).toBe(false);
+		}
+	}
 ];

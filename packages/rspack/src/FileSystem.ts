@@ -212,7 +212,7 @@ class ThreadsafeOutputNodeFS implements ThreadsafeNodeFS {
   ) => Promise<Buffer | void>;
   readToEnd!: (fd: number, position: number) => Promise<Buffer | void>;
 
-  constructor(fs?: OutputFileSystem) {
+  constructor(fs?: OutputFileSystem | null) {
     Object.assign(this, NOOP_FILESYSTEM);
     if (!fs) {
       return;
@@ -254,7 +254,7 @@ class ThreadsafeOutputNodeFS implements ThreadsafeNodeFS {
     );
   }
 
-  static __to_binding(fs?: OutputFileSystem) {
+  static __to_binding(fs?: OutputFileSystem | null) {
     return new this(fs);
   }
 }

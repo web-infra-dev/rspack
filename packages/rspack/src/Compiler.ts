@@ -965,8 +965,8 @@ class Compiler {
         this.#builtinPlugins,
         this.#registers,
         useNativeOutputFileSystem
-          ? undefined
-          : ThreadsafeOutputNodeFS.__to_binding(this.outputFileSystem!),
+          ? binding.OutputFileSystemKind.Native
+          : ThreadsafeOutputNodeFS.__to_binding(this.outputFileSystem),
         this.intermediateFileSystem
           ? ThreadsafeIntermediateNodeFS.__to_binding(
               this.intermediateFileSystem,
