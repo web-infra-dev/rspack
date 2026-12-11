@@ -16,6 +16,7 @@ use crate::groups::diagnostics::assert_no_compilation_errors;
 
 const MODULE_COUNT: usize = 128;
 const LINES_PER_MODULE: usize = 128;
+const SOURCES_CONTENT_BYTES: usize = 99_000;
 
 async fn fixture() -> Arc<MemoryFileSystem> {
   let fs = Arc::new(MemoryFileSystem::default());
@@ -24,9 +25,14 @@ async fn fixture() -> Arc<MemoryFileSystem> {
   let source: String = (0..LINES_PER_MODULE)
     .map(|value| format!("globalThis.sink = {value};\n"))
     .collect();
-  let original: String = (0..LINES_PER_MODULE)
+  let mut original: String = (0..LINES_PER_MODULE)
     .map(|value| format!("globalThis.sink = ({value} as number);\n"))
     .collect();
+  // Pad the original file after its last mapped line.
+  let padding_len = SOURCES_CONTENT_BYTES - original.len() - 4;
+  original.push_str("/*");
+  original.extend(std::iter::repeat_n('x', padding_len));
+  original.push_str("*/");
   let mappings = format!("AAAA{}", ";AACA".repeat(LINES_PER_MODULE - 1));
   let mut entry = String::new();
 
