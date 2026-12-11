@@ -6,7 +6,6 @@ use std::{
 use cow_utils::CowUtils;
 use derive_more::Debug;
 use futures::future::BoxFuture;
-use itertools::Itertools;
 use regex::Regex;
 use rspack_core::{
   AssetInfo, CacheCount, CacheFacade, CacheValue, Chunk, ChunkUkey, Compilation, CompilationAsset,
@@ -722,22 +721,24 @@ impl SourceMapDevToolPlugin {
     // `cssExtractLoader.js!css-loader!...!style.css`. Both can resolve to the same default source
     // name, so the shorter entry should claim it first and force the longer virtual module to use
     // the fallback template instead.
-    let sorted_iter =
-      reference_to_source_name_mapping
-        .iter_mut()
-        .sorted_by(|(key_a, _), (key_b, _)| {
-          let ident_a = match key_a {
-            SourceReference::Module(identifier) => identifier.as_str(),
-            SourceReference::Source(source) => source.as_ref(),
-          };
-          let ident_b = match key_b {
-            SourceReference::Module(identifier) => identifier.as_str(),
-            SourceReference::Source(source) => source.as_ref(),
-          };
-          ident_a.len().cmp(&ident_b.len())
-        });
+    let mut order = reference_to_source_name_mapping
+      .keys()
+      .enumerate()
+      .map(|(index, reference)| {
+        let len = match reference {
+          SourceReference::Module(identifier) => identifier.as_str().len(),
+          SourceReference::Source(source) => source.len(),
+        };
+        (len, index)
+      })
+      .collect::<Vec<_>>();
+    // The insertion index breaks length ties in the original order.
+    order.sort_unstable();
 
-    for (source_reference, source_name_entry) in sorted_iter {
+    for (_, index) in order {
+      let (source_reference, source_name_entry) = reference_to_source_name_mapping
+        .get_index_mut(index)
+        .expect("index came from the source name mapping");
       if used_names_set.insert(source_name_entry.source_name.clone()) {
         continue;
       }
