@@ -80,6 +80,7 @@ import {
 
 const compareIds = _compareIds as <T>(a: T, b: T) => -1 | 0 | 1;
 const GROUP_EXTENSION_REGEXP = /(\.[^.]+?)(?:\?|(?: \+ \d+ modules?)?$)/;
+const GROUP_ASSET_PATH_REGEXP = /^(.+)[/\\][^/\\]+$/;
 const GROUP_PATH_REGEXP = /(.+)[/\\][^/\\]+?(?:\?|(?: \+ \d+ modules?)?$)/;
 
 export const SHARED_ITEM_NAMES = {
@@ -180,8 +181,12 @@ const ASSETS_GROUPERS: Record<
           const extensionMatch =
             groupAssetsByExtension && GROUP_EXTENSION_REGEXP.exec(asset.name);
           const extension = extensionMatch ? extensionMatch[1] : '';
+          const queryStart = groupAssetsByPath ? asset.name.indexOf('?') : -1;
           const pathMatch =
-            groupAssetsByPath && GROUP_PATH_REGEXP.exec(asset.name);
+            groupAssetsByPath &&
+            GROUP_ASSET_PATH_REGEXP.exec(
+              queryStart === -1 ? asset.name : asset.name.slice(0, queryStart),
+            );
           const path = pathMatch ? pathMatch[1].split(/[/\\]/) : [];
           const keys = [];
           if (groupAssetsByPath) {
@@ -1746,16 +1751,28 @@ function callbacksForType(
   return result;
 }
 
+export function getDefaultStatsFactoryCallbacks(options: StatsOptions) {
+  return {
+    extracts: enabledCallbacks(SIMPLE_EXTRACTORS, options),
+    filters: enabledCallbacks(FILTER, options),
+    sorters: enabledCallbacks(SORTERS, options),
+    resultSorters: enabledCallbacks(RESULT_SORTERS, options),
+    groupers: enabledCallbacks(RESULT_GROUPERS, options),
+  };
+}
+
 export function createDefaultStatsJson(
   compilation: Compilation,
   options: StatsOptions,
   context: Omit<KnownStatsFactoryContext, 'type'>,
+  {
+    extracts,
+    filters,
+    sorters,
+    resultSorters,
+    groupers,
+  } = getDefaultStatsFactoryCallbacks(options),
 ): StatsCompilation {
-  const extracts = enabledCallbacks(SIMPLE_EXTRACTORS, options);
-  const filters = enabledCallbacks(FILTER, options);
-  const sorters = enabledCallbacks(SORTERS, options);
-  const resultSorters = enabledCallbacks(RESULT_SORTERS, options);
-  const groupers = enabledCallbacks(RESULT_GROUPERS, options);
   const extractByType = new Map<string, StatsCallback[]>();
   type ArrayPlan = ReturnType<typeof arrayPlan>;
   const arraysByType = new Map<string, ArrayPlan>();

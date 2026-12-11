@@ -11,6 +11,7 @@
 import type { Compiler } from '../Compiler';
 import type { StatsColorOptions } from '../config';
 import { compareIds } from '../util/comparators';
+import { memoize } from '../util/memoize';
 import { formatSize } from '../util/SizeFormatHelpers';
 import { SHARED_ITEM_NAMES } from './DefaultStatsFactoryPlugin';
 import type { StatsPrinter, StatsPrinterContext } from './StatsPrinter';
@@ -69,14 +70,13 @@ const moreCount = (list: any[] | null | undefined, count: Number) => {
   return list && list.length > 0 ? `+ ${count}` : `${count}`;
 };
 
-const SIMPLE_PRINTERS: Record<
-  string,
-  (
-    thing: any,
-    context: Required<StatsPrinterContext>,
-    printer: StatsPrinter,
-  ) => string | void
-> = {
+type SimplePrinter = (
+  thing: any,
+  context: Required<StatsPrinterContext>,
+  printer: StatsPrinter,
+) => string | void;
+
+const getSimplePrinters = memoize<Record<string, SimplePrinter>>(() => ({
   'compilation.summary!': (
     _,
     {
@@ -648,12 +648,11 @@ const SIMPLE_PRINTERS: Record<
     filteredEntries > 0 ? `+ ${filteredEntries} hidden lines` : undefined,
 
   'moduleTraceDependency.loc': (loc) => loc,
-};
+}));
 
-const ITEM_NAMES: Record<
-  string,
-  string | ((args_0: any, args_1: StatsPrinterContext) => string)
-> = {
+type ItemName = string | ((item: any, context: StatsPrinterContext) => string);
+
+const getItemNames = memoize<Record<string, ItemName>>(() => ({
   ...SHARED_ITEM_NAMES,
   'compilation.warnings[]': 'error',
   'compilation.logging[]': 'loggingGroup',
@@ -677,7 +676,7 @@ const ITEM_NAMES: Record<
     `loggingEntry(${logEntry.type}).loggingEntry`,
   'error.moduleTrace[]': 'moduleTraceItem',
   'moduleTraceItem.dependencies[]': 'moduleTraceDependency',
-};
+}));
 
 const ERROR_PREFERRED_ORDER = [
   'compilerPath',
@@ -700,7 +699,7 @@ const ERROR_PREFERRED_ORDER = [
   'moduleTrace',
 ];
 
-const PREFERRED_ORDERS: Record<string, string[]> = {
+const getPreferredOrders = memoize<Record<string, string[]>>(() => ({
   compilation: [
     'name',
     'hash',
@@ -852,7 +851,7 @@ const PREFERRED_ORDERS: Record<string, string[]> = {
     'filteredEntries',
   ],
   loggingEntry: ['message', 'trace', 'children'],
-};
+}));
 
 const itemsJoinOneLine = (items: unknown[]) => items.filter(Boolean).join(' ');
 const itemsJoinOneLineBrackets = (items: unknown[]) =>
@@ -868,10 +867,9 @@ const itemsJoinCommaBracketsWithName = (name: string) => (items: unknown[]) =>
     ? `(${name}: ${items.filter(Boolean).join(', ')})`
     : undefined;
 
-const SIMPLE_ITEMS_JOINER: Record<
-  string,
-  (items: string[]) => string | undefined
-> = {
+type ItemJoiner = (items: string[]) => string | undefined;
+
+const getItemJoiners = memoize<Record<string, ItemJoiner>>(() => ({
   'chunk.parents': itemsJoinOneLine,
   'chunk.siblings': itemsJoinOneLine,
   'chunk.children': itemsJoinOneLine,
@@ -906,7 +904,7 @@ const SIMPLE_ITEMS_JOINER: Record<
   'moduleTraceItem.dependencies': itemsJoinOneLine,
   'loggingEntry.children': (items) =>
     indent(items.filter(Boolean).join('\n'), '  ', false),
-};
+}));
 
 const joinOneLine = (items: { content?: string }[]) => {
   const contents: string[] = [];
@@ -965,13 +963,12 @@ const joinError: (
       '',
     )}`;
 
-const SIMPLE_ELEMENT_JOINERS: Record<
-  string,
-  (
-    items: { element: string; content: string }[],
-    context: Required<StatsPrinterContext>,
-  ) => string
-> = {
+type ElementJoiner = (
+  items: { element: string; content: string }[],
+  context: Required<StatsPrinterContext>,
+) => string;
+
+const getElementJoiners = memoize<Record<string, ElementJoiner>>(() => ({
   compilation: (items) => {
     const result = [];
     let lastNeedMore = false;
@@ -1112,7 +1109,7 @@ const SIMPLE_ELEMENT_JOINERS: Record<
   loggingGroup: (items) => joinExplicitNewLine(items, '').trimEnd(),
   moduleTraceItem: (items) => ` @ ${joinOneLine(items)}`,
   moduleTraceDependency: joinOneLine,
-};
+}));
 
 const AVAILABLE_COLORS: Record<keyof StatsColorOptions, string> = {
   bold: '\u001b[1m',
@@ -1136,7 +1133,7 @@ type Pick_FORMAT<
   ) => ReturnType<T[P]>;
 };
 
-const AVAILABLE_FORMATS: Pick_FORMAT<
+type StatsFormats = Pick_FORMAT<
   StatsPrinterContext,
   | 'formatChunkId'
   | 'formatModuleId'
@@ -1147,7 +1144,9 @@ const AVAILABLE_FORMATS: Pick_FORMAT<
   | 'formatDateTime'
   | 'formatTime'
   | 'formatError'
-> = {
+>;
+
+const getAvailableFormats = memoize<StatsFormats>(() => ({
   formatChunkId: (id, { yellow }, direction) => {
     switch (direction) {
       case 'parent':
@@ -1230,16 +1229,15 @@ const AVAILABLE_FORMATS: Pick_FORMAT<
     }
     return message;
   },
-};
+}));
 
-const RESULT_MODIFIER: Record<
-  string,
-  (args_0: any, args_1: StatsPrinterContext) => string
-> = {
+type ResultModifier = (result: any, context: StatsPrinterContext) => string;
+
+const getResultModifiers = memoize<Record<string, ResultModifier>>(() => ({
   'module.modules': (result: string) => {
     return indent(result, '| ');
   },
-};
+}));
 
 const createOrder = (array: unknown[], preferredOrder: string[]) => {
   const originalArray = array.slice();
@@ -1307,22 +1305,24 @@ export class DefaultStatsPrinterPlugin {
                     }
                   }
 
-                  for (const format of Object.keys(AVAILABLE_FORMATS)) {
+                  const availableFormats = getAvailableFormats();
+                  for (const format of Object.keys(availableFormats)) {
                     // @ts-expect-error
                     context[format] = (content, ...args) =>
                       // @ts-expect-error
-                      AVAILABLE_FORMATS[format](content, context, ...args);
+                      availableFormats[format](content, context, ...args);
                   }
 
                   context.timeReference = compilation.time;
                 },
               );
 
-            for (const key of Object.keys(SIMPLE_PRINTERS)) {
+            const simplePrinters = getSimplePrinters();
+            for (const key of Object.keys(simplePrinters)) {
               stats.hooks.print
                 .for(key)
                 .tap('DefaultStatsPrinterPlugin', (obj, ctx) =>
-                  SIMPLE_PRINTERS[key](
+                  simplePrinters[key](
                     obj,
                     ctx as Required<StatsPrinterContext>,
                     stats,
@@ -1330,8 +1330,9 @@ export class DefaultStatsPrinterPlugin {
                 );
             }
 
-            for (const key of Object.keys(PREFERRED_ORDERS)) {
-              const preferredOrder = PREFERRED_ORDERS[key];
+            const preferredOrders = getPreferredOrders();
+            for (const key of Object.keys(preferredOrders)) {
+              const preferredOrder = preferredOrders[key];
               stats.hooks.sortElements
                 .for(key)
                 .tap('DefaultStatsPrinterPlugin', (elements) => {
@@ -1339,8 +1340,9 @@ export class DefaultStatsPrinterPlugin {
                 });
             }
 
-            for (const key of Object.keys(ITEM_NAMES)) {
-              const itemName = ITEM_NAMES[key];
+            const itemNames = getItemNames();
+            for (const key of Object.keys(itemNames)) {
+              const itemName = itemNames[key];
               stats.hooks.getItemName
                 .for(key)
                 .tap(
@@ -1349,23 +1351,26 @@ export class DefaultStatsPrinterPlugin {
                 );
             }
 
-            for (const key of Object.keys(SIMPLE_ITEMS_JOINER)) {
-              const joiner = SIMPLE_ITEMS_JOINER[key];
+            const itemJoiners = getItemJoiners();
+            for (const key of Object.keys(itemJoiners)) {
+              const joiner = itemJoiners[key];
               stats.hooks.printItems
                 .for(key)
                 .tap('DefaultStatsPrinterPlugin', joiner);
             }
 
-            for (const key of Object.keys(SIMPLE_ELEMENT_JOINERS)) {
-              const joiner = SIMPLE_ELEMENT_JOINERS[key];
+            const elementJoiners = getElementJoiners();
+            for (const key of Object.keys(elementJoiners)) {
+              const joiner = elementJoiners[key];
               stats.hooks.printElements
                 .for(key)
                 // @ts-expect-error
                 .tap('DefaultStatsPrinterPlugin', joiner);
             }
 
-            for (const key of Object.keys(RESULT_MODIFIER)) {
-              const modifier = RESULT_MODIFIER[key];
+            const resultModifiers = getResultModifiers();
+            for (const key of Object.keys(resultModifiers)) {
+              const modifier = resultModifiers[key];
               stats.hooks.result
                 .for(key)
                 .tap('DefaultStatsPrinterPlugin', modifier);
