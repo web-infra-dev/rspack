@@ -5,12 +5,12 @@ mod remove;
 
 use std::sync::{Arc, Mutex};
 
-use associations::collect_present_associations;
+use associations::{PresentPathKind, collect_present_associations};
 use present::{PresentEntry, PresentUpdate, update_present_entry};
 use recover::{
   RecoveryAccumulator, recover_absent_explicit_dirs, recover_reappeared_subtrees, scan_new_subdir,
 };
-use remove::handle_remove_event;
+use remove::{RemoveOptions, handle_remove_event};
 use rspack_paths::InternedPath;
 use rspack_util::time::current_time;
 
@@ -98,12 +98,12 @@ pub(crate) async fn process_watch_event(
       return handle_remove_event(
         manager,
         analyzer,
-        target.path,
-        &target.norm,
-        target.owner.as_ref(),
-        initial_missing,
-        matches!(origin, EventOrigin::Scan),
-        now,
+        &target,
+        RemoveOptions {
+          initial_missing,
+          is_scan: matches!(origin, EventOrigin::Scan),
+          now,
+        },
       );
     }
     ClassifiedEvent::Present {
@@ -146,8 +146,7 @@ pub(crate) async fn process_watch_event(
     manager,
     target.path,
     &target.norm,
-    entry.is_dir,
-    entry.is_symlink,
+    PresentPathKind::new(entry.is_dir, entry.is_symlink),
     effective_kind,
     (!matches!(origin, EventOrigin::Scan)).then_some(now),
   );

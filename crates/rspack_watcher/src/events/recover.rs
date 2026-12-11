@@ -6,7 +6,7 @@ use std::{
 use rspack_paths::InternedPath;
 
 use super::associations::{
-  UniqueEvents, collect_present_associations, collect_scanned_discoveries,
+  PresentPathKind, UniqueEvents, collect_present_associations, collect_scanned_discoveries,
 };
 use crate::{
   EventBatch, FsEventKind,
@@ -50,8 +50,7 @@ impl RecoveryAccumulator {
         manager,
         &ev.path,
         &normalize_dir_path(&ev.path),
-        false,
-        false,
+        PresentPathKind::FILE,
         ev_kind,
         None,
       );
