@@ -2,14 +2,17 @@ use std::{
   any::Any,
   borrow::Cow,
   fmt::{Debug, Display, Formatter},
-  sync::{Arc, UniqueArc, Weak},
+  sync::{
+    Arc, UniqueArc, Weak,
+    atomic::{AtomicU32, Ordering},
+  },
 };
 
 use async_trait::async_trait;
 use json::JsonValue;
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
-  with::{As, AsInner, AsInnerConverter, AsMap, AsOption, AsPreset, AsVec, Unsupported},
+  with::{As, AsInner, AsInnerConverter, AsMap, AsOption, AsPreset, AsVec, Skip, Unsupported},
 };
 use rspack_collections::{Identifier, IdentifierMap, IdentifierSet};
 use rspack_error::{Diagnosable, Diagnostic, Result};
@@ -424,6 +427,74 @@ pub struct AssetBuildInfo {
   pub filename: Option<Filename>,
 }
 
+static NEXT_BUILD_INFO_EXTRAS_VERSION: AtomicU32 = AtomicU32::new(1);
+
+/// Stores external fields on [`BuildInfo`] alongside a globally unique version
+/// bumped on every mutation so cached JS wrappers can resync when out of date.
+#[cacheable]
+#[derive(Debug, Default)]
+pub struct BuildInfoExtras {
+  #[cacheable(with=AsPreset)]
+  map: serde_json::Map<String, serde_json::Value>,
+  #[cacheable(with=Skip)]
+  version: u32,
+}
+
+impl BuildInfoExtras {
+  fn next_version() -> u32 {
+    loop {
+      let version = NEXT_BUILD_INFO_EXTRAS_VERSION.fetch_add(1, Ordering::AcqRel);
+      // Reserve 0 for initial empty instances.
+      if version != 0 {
+        return version;
+      }
+    }
+  }
+
+  pub fn global_version() -> u32 {
+    NEXT_BUILD_INFO_EXTRAS_VERSION.load(Ordering::Acquire)
+  }
+
+  pub fn version(&self) -> u32 {
+    self.version
+  }
+
+  pub fn insert(&mut self, key: String, value: serde_json::Value) -> Option<serde_json::Value> {
+    if self.map.get(&key) == Some(&value) {
+      return Some(value);
+    }
+    let previous = self.map.insert(key, value);
+    self.version = Self::next_version();
+    previous
+  }
+
+  pub fn replace(&mut self, map: serde_json::Map<String, serde_json::Value>) -> bool {
+    if self.map == map {
+      return false;
+    }
+    self.map = map;
+    self.version = Self::next_version();
+    true
+  }
+}
+
+impl std::ops::Deref for BuildInfoExtras {
+  type Target = serde_json::Map<String, serde_json::Value>;
+
+  fn deref(&self) -> &Self::Target {
+    &self.map
+  }
+}
+
+impl<'a> IntoIterator for &'a BuildInfoExtras {
+  type Item = (&'a String, &'a serde_json::Value);
+  type IntoIter = serde_json::map::Iter<'a>;
+
+  fn into_iter(self) -> Self::IntoIter {
+    self.map.iter()
+  }
+}
+
 #[cacheable]
 #[derive(Debug)]
 pub struct BuildInfo {
@@ -472,8 +543,7 @@ pub struct BuildInfo {
   pub isolated_dts: Option<Box<IsolatedDts>>,
   /// Stores external fields from the JS side (Record<string, any>),
   /// while other properties are stored in KnownBuildInfo.
-  #[cacheable(with=AsPreset)]
-  pub extras: serde_json::Map<String, serde_json::Value>,
+  pub extras: BuildInfoExtras,
   #[cacheable(with=AsVec)]
   pub deferred_pure_checks: HashSet<DeferredPureCheck>,
 }

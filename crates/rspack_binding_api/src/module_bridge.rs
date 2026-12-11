@@ -8,8 +8,8 @@ use std::{
 };
 
 use napi::{Env, Result, bindgen_prelude::*, sys};
-use rspack_collections::IdentifierMap;
-use rspack_core::{CompilerId, ModuleIdentifier};
+use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_core::{Compilation, CompilationId, CompilerId, ModuleIdentifier};
 use rspack_napi::OneShotRef;
 use rustc_hash::FxHashMap;
 
@@ -58,16 +58,72 @@ struct Instance {
   handle: Rc<ModuleHandle>,
 }
 
-type Instances = FxHashMap<CompilerId, IdentifierMap<Instance>>;
+#[derive(Default)]
+struct CompilerInstances {
+  modules: IdentifierMap<Instance>,
+  cached_build_infos: IdentifierSet,
+  synced_build_info_version: Option<(CompilationId, u32)>,
+}
+
+type Instances = FxHashMap<CompilerId, CompilerInstances>;
 thread_local! {
   static MODULE_INSTANCE_REFS: RefCell<Instances> = RefCell::default();
+}
+
+pub(crate) fn register_cached_build_info(compiler_id: CompilerId, identifier: ModuleIdentifier) {
+  MODULE_INSTANCE_REFS.with_borrow_mut(|instances| {
+    if let Some(entry) = instances.get_mut(&compiler_id) {
+      entry.cached_build_infos.insert(identifier);
+    }
+  });
+}
+
+pub(crate) fn sync_cached_build_infos(env: &Env, compilation: &Compilation) -> Result<()> {
+  let Some(module_graph) = compilation.try_get_module_graph() else {
+    return Ok(());
+  };
+  if module_graph.modules_len() == 0 {
+    return Ok(());
+  }
+  let compiler_id = compilation.compiler_id();
+  let version_key = (
+    compilation.id(),
+    rspack_core::BuildInfoExtras::global_version(),
+  );
+  let handles = MODULE_INSTANCE_REFS.with_borrow(|instances| {
+    let Some(entry) = instances.get(&compiler_id) else {
+      return Vec::new();
+    };
+    if entry.cached_build_infos.is_empty() || entry.synced_build_info_version == Some(version_key) {
+      return Vec::new();
+    }
+    entry
+      .cached_build_infos
+      .iter()
+      .filter_map(|id| entry.modules.get(id).map(|inst| Rc::clone(&inst.handle)))
+      .collect::<Vec<_>>()
+  });
+  if handles.is_empty() {
+    return Ok(());
+  }
+  for handle in handles {
+    if let Some(module) = module_graph.module_by_identifier(&handle.identifier) {
+      handle.sync_build_info_from_extras(env, &module.build_info().extras)?;
+    }
+  }
+  MODULE_INSTANCE_REFS.with_borrow_mut(|instances| {
+    if let Some(entry) = instances.get_mut(&compiler_id) {
+      entry.synced_build_info_version = Some(version_key);
+    }
+  });
+  Ok(())
 }
 
 pub(crate) fn is_current_handle(handle: &ModuleHandle) -> bool {
   MODULE_INSTANCE_REFS.with_borrow(|instances| {
     instances
       .get(&handle.compiler_id)
-      .and_then(|modules| modules.get(&handle.identifier))
+      .and_then(|entry| entry.modules.get(&handle.identifier))
       .is_some_and(|instance| ptr::eq(instance.handle.as_ref(), handle))
   })
 }
@@ -118,7 +174,7 @@ pub(crate) fn to_jsobject(env: &Env, mut value: ModuleObject) -> Result<Object<'
   let cached = MODULE_INSTANCE_REFS.with_borrow(|instances| -> Result<Option<_>> {
     let Some(instance) = instances
       .get(&value.compiler_id)
-      .and_then(|modules| modules.get(&value.identifier))
+      .and_then(|entry| entry.modules.get(&value.identifier))
     else {
       return Ok(None);
     };
@@ -126,9 +182,18 @@ pub(crate) fn to_jsobject(env: &Env, mut value: ModuleObject) -> Result<Object<'
     if value.has_ptr() {
       instance.handle.set_direct_access(&mut value);
     }
-    Ok(Some(Object::from_raw(env.raw(), object)))
+    Ok(Some((
+      Object::from_raw(env.raw(), object),
+      instance
+        .handle
+        .has_cached_build_info()
+        .then(|| Rc::clone(&instance.handle)),
+    )))
   })?;
-  if let Some(object) = cached {
+  if let Some((object, handle)) = cached {
+    if let Some(handle) = handle {
+      handle.sync_build_info_if_needed(env)?;
+    }
     return Ok(object);
   }
   let kind = ModuleKind::from(value.type_id);
@@ -149,6 +214,7 @@ pub(crate) fn to_jsobject(env: &Env, mut value: ModuleObject) -> Result<Object<'
     instances
       .entry(compiler_id)
       .or_default()
+      .modules
       .insert(identifier, Instance { reference, handle });
   });
   Ok(object)
@@ -181,8 +247,8 @@ fn wrap(env: &Env, object: Object<'_>, handle: &Rc<ModuleHandle>) -> Result<()> 
 
 pub(crate) fn cleanup_compiler(compiler_id: &CompilerId) {
   let removed = MODULE_INSTANCE_REFS.with_borrow_mut(|instances| instances.remove(compiler_id));
-  if let Some(modules) = &removed {
-    for instance in modules.values() {
+  if let Some(entry) = &removed {
+    for instance in entry.modules.values() {
       instance.handle.revoke_direct_access();
     }
   }
@@ -192,9 +258,10 @@ pub(crate) fn cleanup_compiler(compiler_id: &CompilerId) {
 pub(crate) fn cleanup_modules(compiler_id: &CompilerId, identifiers: &[ModuleIdentifier]) {
   let removed = MODULE_INSTANCE_REFS.with_borrow_mut(|instances| {
     let mut removed = Vec::new();
-    if let Some(modules) = instances.get_mut(compiler_id) {
+    if let Some(entry) = instances.get_mut(compiler_id) {
       for identifier in identifiers {
-        if let Some(instance) = modules.remove(identifier) {
+        entry.cached_build_infos.remove(identifier);
+        if let Some(instance) = entry.modules.remove(identifier) {
           removed.push(instance);
         }
       }

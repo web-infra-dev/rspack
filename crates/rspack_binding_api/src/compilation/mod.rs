@@ -1073,11 +1073,15 @@ impl JsCompilationWrapper {
 
 impl ToNapiValue for JsCompilationWrapper {
   unsafe fn to_napi_value(env: sys::napi_env, val: Self) -> Result<sys::napi_value> {
-    unsafe {
+    let compilation = unsafe { val.inner.as_ref() };
+    let object = unsafe {
       COMPILATION_INSTANCE_REFS.with(|refs| {
         refs.get_or_create_napi_value(env, val.id, || JsCompilation::new(val.id, val.inner))
       })
-    }
+    }?;
+    let env_wrapper = Env::from_raw(env);
+    crate::module_bridge::sync_cached_build_infos(&env_wrapper, compilation)?;
+    Ok(object)
   }
 }
 

@@ -137,17 +137,18 @@ pub fn module_get_build_info<'env>(
   let mut this = module;
   let raw_env = env.raw();
   let reference = unsafe { module_bridge::retain_handle(raw_env, this.raw())? };
-  if let Some(r) = &*reference.build_info_ref.borrow() {
-    return r.as_object(env);
+  if let Some(object) = reference.get_synced_build_info(env)? {
+    return Ok(object);
   }
-  let mut build_info = BuildInfo::new(&reference).get_jsobject(env)?;
+  let (mut build_info, synced_extras_version, synced_extra_keys) =
+    BuildInfo::new(&reference).into_jsobject(env)?;
   this.set_property(
     env.symbol_for(symbols::MODULE_BUILD_INFO_SYMBOL)?,
     build_info,
   )?;
   let r = WeakRef::new(raw_env, &mut build_info)?;
   let result = r.as_object(env);
-  *reference.build_info_ref.borrow_mut() = Some(r);
+  reference.set_cached_build_info(r, synced_extras_version, synced_extra_keys);
   result
 }
 
@@ -160,8 +161,8 @@ pub fn module_set_build_info(
   let mut this = module;
   let raw_env = env.raw();
   let reference = unsafe { module_bridge::retain_handle(raw_env, this.raw())? };
-  let new_build_info = BuildInfo::new(&reference);
-  let mut new_instance = new_build_info.get_jsobject(env)?;
+  let (mut new_instance, synced_extras_version, synced_extra_keys) =
+    BuildInfo::new(&reference).into_jsobject(env)?;
 
   let names = input_object.get_all_property_names(
     napi::KeyCollectionMode::OwnOnly,
@@ -185,7 +186,11 @@ pub fn module_set_build_info(
     env.symbol_for(symbols::MODULE_BUILD_INFO_SYMBOL)?,
     new_instance,
   )?;
-  *reference.build_info_ref.borrow_mut() = Some(WeakRef::new(raw_env, &mut new_instance)?);
+  reference.set_cached_build_info(
+    WeakRef::new(raw_env, &mut new_instance)?,
+    synced_extras_version,
+    synced_extra_keys,
+  );
   Ok(())
 }
 
@@ -275,13 +280,19 @@ struct ModulePointer {
   writable: bool,
 }
 
+struct CachedBuildInfo {
+  napi_ref: WeakRef,
+  synced_extras_version: u32,
+  synced_extra_keys: Vec<String>,
+}
+
 pub struct ModuleHandle {
   pub(crate) identifier: ModuleIdentifier,
   pointer: Cell<Option<ModulePointer>>,
   pub(crate) compiler_id: CompilerId,
   pub(crate) type_id: TypeId,
   original_source_ref: RefCell<Option<OriginalSourceNapiRef>>,
-  build_info_ref: RefCell<Option<WeakRef>>,
+  build_info: RefCell<Option<CachedBuildInfo>>,
 }
 
 impl ModuleHandle {
@@ -292,7 +303,7 @@ impl ModuleHandle {
       type_id: value.type_id,
       pointer: Cell::new(value.pointer),
       original_source_ref: RefCell::new(None),
-      build_info_ref: RefCell::new(None),
+      build_info: RefCell::new(None),
     }
   }
 
@@ -385,6 +396,117 @@ impl ModuleHandle {
     f: impl FnOnce(&dyn rspack_core::Module) -> napi::Result<R>,
   ) -> napi::Result<R> {
     self.with_ref(|_, module| f(module))
+  }
+
+  fn set_cached_build_info(
+    &self,
+    napi_ref: WeakRef,
+    synced_extras_version: u32,
+    synced_extra_keys: Vec<String>,
+  ) {
+    let was_none = self
+      .build_info
+      .borrow_mut()
+      .replace(CachedBuildInfo {
+        napi_ref,
+        synced_extras_version,
+        synced_extra_keys,
+      })
+      .is_none();
+    if was_none {
+      module_bridge::register_cached_build_info(self.compiler_id, self.identifier);
+    }
+  }
+
+  pub(crate) fn update_synced_extras(&self, version: u32, keys: Vec<String>) {
+    if let Some(cached) = self.build_info.borrow_mut().as_mut() {
+      cached.synced_extras_version = version;
+      cached.synced_extra_keys = keys;
+    }
+  }
+
+  pub(crate) fn stale_extra_keys(
+    &self,
+    extras: &rspack_core::BuildInfoExtras,
+  ) -> Option<Vec<String>> {
+    let borrow = self.build_info.borrow();
+    let cached = borrow.as_ref()?;
+    if cached.synced_extras_version == extras.version() {
+      return None;
+    }
+    Some(
+      cached
+        .synced_extra_keys
+        .iter()
+        .filter(|key| !extras.contains_key(key.as_str()))
+        .cloned()
+        .collect(),
+    )
+  }
+
+  fn cached_build_info_object<'env>(&self, env: &'env Env) -> napi::Result<Option<Object<'env>>> {
+    let borrow = self.build_info.borrow();
+    borrow
+      .as_ref()
+      .map(|cached| cached.napi_ref.as_object(env))
+      .transpose()
+  }
+
+  pub(crate) fn has_cached_build_info(&self) -> bool {
+    self.build_info.borrow().is_some()
+  }
+
+  pub(crate) fn get_synced_build_info<'env>(
+    &self,
+    env: &'env Env,
+  ) -> napi::Result<Option<Object<'env>>> {
+    let Some(mut object) = self.cached_build_info_object(env)? else {
+      return Ok(None);
+    };
+    crate::build_info::sync_extras_to_jsobject_if_needed(env, &mut object, self)?;
+    Ok(Some(object))
+  }
+
+  pub(crate) fn sync_build_info_if_needed(&self, env: &Env) -> napi::Result<()> {
+    let Some(synced_version) = self
+      .build_info
+      .borrow()
+      .as_ref()
+      .map(|cached| cached.synced_extras_version)
+    else {
+      return Ok(());
+    };
+    let Ok(current_version) =
+      self.with_local_ref(|module| Ok(module.build_info().extras.version()))
+    else {
+      return Ok(());
+    };
+    if synced_version == current_version {
+      return Ok(());
+    }
+    let Some(mut object) = self.cached_build_info_object(env)? else {
+      return Ok(());
+    };
+    crate::build_info::sync_extras_to_jsobject_if_needed(env, &mut object, self)
+  }
+
+  pub(crate) fn sync_build_info_from_extras(
+    &self,
+    env: &Env,
+    extras: &rspack_core::BuildInfoExtras,
+  ) -> napi::Result<()> {
+    self.pointer.set(None);
+    let mut object = {
+      let borrow = self.build_info.borrow();
+      let Some(cached) = borrow.as_ref() else {
+        return Ok(());
+      };
+      if cached.synced_extras_version == extras.version() {
+        return Ok(());
+      }
+      cached.napi_ref.as_object(env)?
+    };
+    crate::build_info::sync_extras_to_jsobject_from_extras(env, &mut object, self, extras)
   }
 
   pub(crate) fn with_mut<R>(
