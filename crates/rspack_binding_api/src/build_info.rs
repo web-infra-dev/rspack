@@ -7,7 +7,8 @@ use std::{
 use napi::{
   Env, JsString, JsValue, Property, PropertyAttributes, Unknown,
   bindgen_prelude::{
-    Array, FromNapiMutRef, FromNapiValue, JsObjectValue, Object, ToNapiValue, ValidateNapiValue,
+    Array, FromNapiMutRef, FromNapiRef, FromNapiValue, JsObjectValue, Object, ToNapiValue,
+    ValidateNapiValue,
   },
 };
 use rspack_core::{CompilationAssets, CompilerId, FreezeLock, ModuleIdentifier, WeakBindingCell};
@@ -63,11 +64,31 @@ static KNOWN_BUILD_INFO_FIELD_NAMES: LazyLock<FxHashSet<&'static str>> = LazyLoc
   ])
 });
 
+fn extract_extras_from_jsobject(
+  object: &Object<'_>,
+) -> napi::Result<serde_json::Map<String, serde_json::Value>> {
+  let mut extras = serde_json::Map::new();
+  let names = Array::from_unknown(object.get_property_names()?.to_unknown())?;
+  for index in 0..names.len() {
+    if let Some(name) = names.get::<String>(index)?
+      && !KNOWN_BUILD_INFO_FIELD_NAMES.contains(name.as_str())
+    {
+      let value = object.get_named_property::<Unknown>(&name)?;
+      if let Some(json_value) = unknown_to_json_value(value)? {
+        extras.insert(name, json_value);
+      }
+    }
+  }
+  Ok(extras)
+}
+
 #[napi]
 pub struct KnownBuildInfo {
   module: Weak<ModuleHandle>,
   compiler_id: CompilerId,
   identifier: ModuleIdentifier,
+  synced_extras_version: u32,
+  synced_extra_keys: Vec<String>,
 }
 
 impl KnownBuildInfo {
@@ -76,6 +97,8 @@ impl KnownBuildInfo {
       module: Rc::downgrade(module),
       compiler_id: module.compiler_id,
       identifier: module.identifier,
+      synced_extras_version: 0,
+      synced_extra_keys: Vec::new(),
     }
   }
 
@@ -242,6 +265,92 @@ fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) ->
   Ok(())
 }
 
+fn push_extras_properties(
+  raw_env: napi::sys::napi_env,
+  extras: &rspack_core::BuildInfoExtras,
+  properties: &mut Vec<Property>,
+) -> napi::Result<()> {
+  properties.reserve(extras.len());
+  for (key, value) in extras {
+    let napi_val = unsafe { ToNapiValue::to_napi_value(raw_env, value)? };
+    properties.push(
+      Property::new()
+        .with_utf8_name(key)?
+        .with_value(&unsafe { Object::from_raw(raw_env, napi_val) })
+        .with_property_attributes(
+          PropertyAttributes::Writable
+            | PropertyAttributes::Enumerable
+            | PropertyAttributes::Configurable,
+        ),
+    );
+  }
+  Ok(())
+}
+
+pub(crate) fn sync_extras_to_jsobject_if_needed(
+  env: &Env,
+  object: &mut Object<'_>,
+  module: &ModuleHandle,
+) -> napi::Result<()> {
+  let raw_env = env.raw();
+  let synced_version = {
+    let _borrow_scope = unsafe { napi::bindgen_prelude::NativeBorrowScope::new() };
+    let known: &KnownBuildInfo = unsafe { FromNapiRef::from_napi_ref(raw_env, object.raw())? };
+    known.synced_extras_version
+  };
+  let Ok(current_version) =
+    module.with_local_ref(|module| Ok(module.build_info().extras.version()))
+  else {
+    return Ok(());
+  };
+  if synced_version == current_version {
+    return Ok(());
+  }
+
+  let stale_keys = {
+    let _borrow_scope = unsafe { napi::bindgen_prelude::NativeBorrowScope::new() };
+    let known: &KnownBuildInfo = unsafe { FromNapiRef::from_napi_ref(raw_env, object.raw())? };
+    module.with_local_ref(|module| {
+      let extras = &module.build_info().extras;
+      Ok(
+        known
+          .synced_extra_keys
+          .iter()
+          .filter(|key| !extras.contains_key(key.as_str()))
+          .cloned()
+          .collect::<Vec<_>>(),
+      )
+    })?
+  };
+
+  for key in &stale_keys {
+    if !KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) && object.has_own_property(key)? {
+      object.delete_named_property(key)?;
+    }
+  }
+
+  let (synced_version, synced_keys) = BUILD_INFO_PROPERTIES_BUFFER.with(|ref_cell| {
+    let mut properties = ref_cell.borrow_mut();
+    properties.clear();
+    let state = module.with_local_ref(|module| {
+      let extras = &module.build_info().extras;
+      push_extras_properties(raw_env, extras, &mut properties)?;
+      Ok((extras.version(), extras.keys().cloned().collect::<Vec<_>>()))
+    })?;
+    if !properties.is_empty() {
+      object.define_properties(&properties)?;
+    }
+    Ok::<_, napi::Error>(state)
+  })?;
+
+  let _borrow_scope = unsafe { napi::bindgen_prelude::NativeBorrowScope::new() };
+  let known: &mut KnownBuildInfo =
+    unsafe { FromNapiMutRef::from_napi_mut_ref(raw_env, object.raw())? };
+  known.synced_extras_version = synced_version;
+  known.synced_extra_keys = synced_keys;
+  Ok(())
+}
+
 thread_local! {
   static BUILD_INFO_PROPERTIES_BUFFER: RefCell<Vec<Property>> = const { RefCell::new(Vec::new()) };
 }
@@ -257,7 +366,7 @@ impl ToNapiValue for BuildInfo<'_> {
       let napi_val = ToNapiValue::to_napi_value(env, known)?;
       let mut object = Object::from_raw(env, napi_val);
 
-      BUILD_INFO_PROPERTIES_BUFFER.with(|ref_cell| {
+      let (synced_version, synced_keys) = BUILD_INFO_PROPERTIES_BUFFER.with(|ref_cell| {
         let mut properties = ref_cell.borrow_mut();
         properties.clear();
         define_shared_properties::<KnownBuildInfo>(&env_wrapper, object, || {
@@ -269,28 +378,41 @@ impl ToNapiValue for BuildInfo<'_> {
               let object = ctx.this::<Object>()?;
               let env = ctx.env;
               <&KnownBuildInfo>::validate(env.raw(), object.raw())?;
+              let is_stale = {
+                let _borrow_scope = napi::bindgen_prelude::NativeBorrowScope::new();
+                let this: &KnownBuildInfo = FromNapiRef::from_napi_ref(env.raw(), object.raw())?;
+                this
+                  .with_ref(|module| {
+                    Ok(this.synced_extras_version != module.build_info().extras.version())
+                  })
+                  .unwrap_or(false)
+              };
+              if is_stale {
+                return Ok(());
+              }
               // Reading custom properties can invoke user getters that re-enter
               // BuildInfo or the module cache. Finish that work before borrowing either.
-              let mut extras = serde_json::Map::new();
-              let names = Array::from_unknown(object.get_property_names()?.to_unknown())?;
-              for index in 0..names.len() {
-                if let Some(name) = names.get::<String>(index)?
-                  && !KNOWN_BUILD_INFO_FIELD_NAMES.contains(name.as_str())
-                {
-                  let value = object.get_named_property::<Unknown>(&name)?;
-                  if let Some(json_value) = unknown_to_json_value(value)? {
-                    extras.insert(name, json_value);
-                  }
-                }
-              }
+              let extras = extract_extras_from_jsobject(&object)?;
 
               let _borrow_scope = napi::bindgen_prelude::NativeBorrowScope::new();
               let this: &mut KnownBuildInfo =
                 FromNapiMutRef::from_napi_mut_ref(env.raw(), object.raw())?;
-              this.with_mut(|module| {
-                module.build_result_mut().build_info_mut().extras = extras;
-                Ok(())
-              })
+              let updated = this.with_mut(|module| {
+                let build_info = module.build_result_mut().build_info_mut();
+                if build_info.extras.replace(extras) {
+                  Ok(Some((
+                    build_info.extras.version(),
+                    build_info.extras.keys().cloned().collect::<Vec<_>>(),
+                  )))
+                } else {
+                  Ok(None)
+                }
+              })?;
+              if let Some((version, keys)) = updated {
+                this.synced_extras_version = version;
+                this.synced_extra_keys = keys;
+              }
+              Ok(())
             })?;
 
           properties.push(
@@ -305,21 +427,21 @@ impl ToNapiValue for BuildInfo<'_> {
           Ok(properties)
         })?;
 
-        val.module.with_local_ref(|module| {
+        let state = val.module.with_local_ref(|module| {
           let extras = &module.build_info().extras;
-          properties.reserve(extras.len());
-          for (key, value) in extras {
-            let napi_val = ToNapiValue::to_napi_value(env, value)?;
-            properties.push(
-              Property::new()
-                .with_utf8_name(key)?
-                .with_value(&Object::from_raw(env, napi_val)),
-            );
-          }
-          Ok(())
+          push_extras_properties(env, extras, &mut properties)?;
+          Ok((extras.version(), extras.keys().cloned().collect::<Vec<_>>()))
         })?;
-        object.define_properties(&properties)
+        if !properties.is_empty() {
+          object.define_properties(&properties)?;
+        }
+        Ok::<_, napi::Error>(state)
       })?;
+
+      let _borrow_scope = napi::bindgen_prelude::NativeBorrowScope::new();
+      let known: &mut KnownBuildInfo = FromNapiMutRef::from_napi_mut_ref(env, object.raw())?;
+      known.synced_extras_version = synced_version;
+      known.synced_extra_keys = synced_keys;
 
       Ok(napi_val)
     }

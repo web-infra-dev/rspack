@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use json::JsonValue;
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
-  with::{As, AsInner, AsInnerConverter, AsMap, AsOption, AsPreset, AsVec, Unsupported},
+  with::{As, AsInner, AsInnerConverter, AsMap, AsOption, AsPreset, AsVec, Skip, Unsupported},
 };
 use rspack_collections::{Identifier, IdentifierMap, IdentifierSet};
 use rspack_error::{Diagnosable, Diagnostic, Result};
@@ -424,6 +424,78 @@ pub struct AssetBuildInfo {
   pub filename: Option<Filename>,
 }
 
+/// Stores external fields on [`BuildInfo`] alongside a monotonic version bumped
+/// on every mutation so cached JS wrappers can lazily resync.
+#[cacheable]
+#[derive(Debug, Default)]
+pub struct BuildInfoExtras {
+  #[cacheable(with=AsPreset)]
+  map: serde_json::Map<String, serde_json::Value>,
+  #[cacheable(with=Skip)]
+  version: u32,
+}
+
+impl BuildInfoExtras {
+  pub fn version(&self) -> u32 {
+    self.version
+  }
+
+  fn bump_version(&mut self) {
+    self.version = self.version.wrapping_add(1);
+  }
+
+  pub fn insert(&mut self, key: String, value: serde_json::Value) -> Option<serde_json::Value> {
+    if self.map.get(&key) == Some(&value) {
+      return Some(value);
+    }
+    let previous = self.map.insert(key, value);
+    self.bump_version();
+    previous
+  }
+
+  pub fn remove(&mut self, key: &str) -> Option<serde_json::Value> {
+    let removed = self.map.remove(key);
+    if removed.is_some() {
+      self.bump_version();
+    }
+    removed
+  }
+
+  pub fn clear(&mut self) {
+    if !self.map.is_empty() {
+      self.map.clear();
+      self.bump_version();
+    }
+  }
+
+  /// Replaces the full map, returning `true` if its contents changed.
+  pub fn replace(&mut self, map: serde_json::Map<String, serde_json::Value>) -> bool {
+    if self.map == map {
+      return false;
+    }
+    self.map = map;
+    self.bump_version();
+    true
+  }
+}
+
+impl std::ops::Deref for BuildInfoExtras {
+  type Target = serde_json::Map<String, serde_json::Value>;
+
+  fn deref(&self) -> &Self::Target {
+    &self.map
+  }
+}
+
+impl<'a> IntoIterator for &'a BuildInfoExtras {
+  type Item = (&'a String, &'a serde_json::Value);
+  type IntoIter = serde_json::map::Iter<'a>;
+
+  fn into_iter(self) -> Self::IntoIter {
+    self.map.iter()
+  }
+}
+
 #[cacheable]
 #[derive(Debug)]
 pub struct BuildInfo {
@@ -472,8 +544,7 @@ pub struct BuildInfo {
   pub isolated_dts: Option<Box<IsolatedDts>>,
   /// Stores external fields from the JS side (Record<string, any>),
   /// while other properties are stored in KnownBuildInfo.
-  #[cacheable(with=AsPreset)]
-  pub extras: serde_json::Map<String, serde_json::Value>,
+  pub extras: BuildInfoExtras,
   #[cacheable(with=AsVec)]
   pub deferred_pure_checks: HashSet<DeferredPureCheck>,
 }

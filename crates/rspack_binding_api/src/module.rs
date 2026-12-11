@@ -137,8 +137,13 @@ pub fn module_get_build_info<'env>(
   let mut this = module;
   let raw_env = env.raw();
   let reference = unsafe { module_bridge::retain_handle(raw_env, this.raw())? };
-  if let Some(r) = &*reference.build_info_ref.borrow() {
-    return r.as_object(env);
+  let cached = {
+    let borrow = reference.build_info_ref.borrow();
+    borrow.as_ref().map(|r| r.as_object(env)).transpose()?
+  };
+  if let Some(mut object) = cached {
+    crate::build_info::sync_extras_to_jsobject_if_needed(env, &mut object, &reference)?;
+    return Ok(object);
   }
   let mut build_info = BuildInfo::new(&reference).get_jsobject(env)?;
   this.set_property(
@@ -385,6 +390,17 @@ impl ModuleHandle {
     f: impl FnOnce(&dyn rspack_core::Module) -> napi::Result<R>,
   ) -> napi::Result<R> {
     self.with_ref(|_, module| f(module))
+  }
+
+  pub(crate) fn sync_build_info_if_needed(&self, env: &Env) -> napi::Result<()> {
+    let cached = {
+      let borrow = self.build_info_ref.borrow();
+      borrow.as_ref().map(|r| r.as_object(env)).transpose()?
+    };
+    if let Some(mut object) = cached {
+      crate::build_info::sync_extras_to_jsobject_if_needed(env, &mut object, self)?;
+    }
+    Ok(())
   }
 
   pub(crate) fn with_mut<R>(
