@@ -27,8 +27,8 @@ struct SourceScopes {
 
 enum SourceOwner {
   Unmapped,
-  Module(ModuleIdentifier, u32),
-  Shared,
+  Module(usize, u32),
+  Unavailable,
 }
 
 /// Add module scopes for the ESM imports rewritten during code generation.
@@ -51,7 +51,7 @@ pub(super) fn add_import_binding_scopes(
     .iter()
     .map(|source| (source.as_str(), SourceOwner::Unmapped))
     .collect();
-  let mut modules_with_bindings = FxHashMap::default();
+  let mut modules_with_bindings = Vec::new();
   let options = MapOptions::new(true);
   for identifier in modules {
     let Some(result) = codegen
@@ -69,17 +69,18 @@ pub(super) fn add_import_binding_scopes(
     // ConcatSource deduplicates these names across all modules. Inspect each
     // module map before that provenance is lost, including modules that have
     // no import metadata of their own.
+    let bindings = result.data().get::<CodeGenerationDataImportBindings>();
     for (index, name) in module_map.sources().iter().enumerate() {
       if let Some(owner) = owners.get_mut(name.as_str()) {
-        *owner = if matches!(owner, SourceOwner::Unmapped) {
-          SourceOwner::Module(identifier, index as u32)
+        *owner = if matches!(owner, SourceOwner::Unmapped) && bindings.is_some() {
+          SourceOwner::Module(modules_with_bindings.len(), index as u32)
         } else {
-          SourceOwner::Shared
+          SourceOwner::Unavailable
         };
       }
     }
-    if let Some(bindings) = result.data().get::<CodeGenerationDataImportBindings>() {
-      modules_with_bindings.insert(identifier, (generated, module_map, bindings));
+    if let Some(bindings) = bindings {
+      modules_with_bindings.push((identifier, generated, module_map, bindings));
     }
   }
 
@@ -88,18 +89,18 @@ pub(super) fn add_import_binding_scopes(
     .enumerate()
     .map(|(index, reference)| {
       let name = map.get_source(index)?;
-      let &SourceOwner::Module(module, source_index) = owners.get(name)? else {
+      let &SourceOwner::Module(module_index, source_index) = owners.get(name)? else {
         return None;
       };
-      let (generated, module_map, bindings) = modules_with_bindings.get(&module)?;
+      let (module, generated, module_map, bindings) = &modules_with_bindings[module_index];
       let path = module_graph
-        .module_by_identifier(&module)?
+        .module_by_identifier(module)?
         .downcast_ref::<NormalModule>()?
         .resource_resolved_data()
         .path()?
         .as_str();
       match reference {
-        SourceReference::Module(reference) if *reference == module => {}
+        SourceReference::Module(reference) if reference == module => {}
         // Loader maps can name the authored resource instead of the module request.
         SourceReference::Source(reference) if reference.as_ref() == path => {}
         _ => return None,
@@ -317,18 +318,17 @@ fn authored_scopes(
   let (ast, semantic) = analyzed.semantic.into_parts();
   // SAFETY: We only read nodes owned by this parsed AST.
   let ast = unsafe { ast.ast() };
-  let imports = semantic
-    .iter_symbols()
-    .filter(|entry| {
-      entry.symbol.flags.contains(SymbolFlags::IMPORT)
-        && semantic.scope_of_symbol(entry.id) == ScopeId::MODULE
-    })
-    .filter_map(|entry| ast.get_wtf8(entry.symbol.name).as_str())
-    .collect::<FxHashSet<_>>();
   let mut bindings = data
     .bindings
     .iter()
-    .filter(|(name, _)| imports.contains(name.as_str()))
+    .filter(|(name, _)| {
+      semantic
+        .binding(ScopeId::MODULE, name.as_bytes())
+        .is_some_and(|id| {
+          semantic.scope_of_symbol(id) == ScopeId::MODULE
+            && semantic.symbol(id).flags.contains(SymbolFlags::IMPORT)
+        })
+    })
     .map(|(name, value)| (name.as_str().to_owned(), Some(value.clone())))
     .collect::<Vec<_>>();
   if bindings.is_empty() {
@@ -514,7 +514,7 @@ fn match_local_values(
 
   let mut mappings = map.decoded_mappings().peekable();
   let mut active = None;
-  let mut matched = FxHashMap::default();
+  let mut matched = vec![None; bindings.len()];
   for ((line, column), name) in declarations {
     while mappings
       .peek()
@@ -560,17 +560,15 @@ fn match_local_values(
     {
       continue;
     }
-    matched
-      .entry(*index)
-      .and_modify(|value| {
-        if *value != Some(name) {
-          *value = None;
-        }
-      })
-      .or_insert(Some(name));
+    let value = matched[*index].get_or_insert(Some(name));
+    if *value != Some(name) {
+      *value = None;
+    }
   }
-  for (index, name) in matched {
-    bindings[index].1 = name.map(str::to_owned);
+  for (binding, value) in bindings.iter_mut().zip(matched) {
+    if let Some(name) = value {
+      binding.1 = name.map(str::to_owned);
+    }
   }
 }
 
