@@ -404,11 +404,6 @@ pub(super) async fn scan_watched_directory(
     .unwrap_or_default()
   };
 
-  let next_ancestry = match real_dir {
-    Some(real) => ancestry.pushed(real),
-    None => ancestry.clone(),
-  };
-
   let min_dir_start_time = manager.min_ancestor_dir_start_time(dir);
   let mut events = Vec::new();
   let Some(diff) = task.commit(|dw| {
@@ -448,13 +443,21 @@ pub(super) async fn scan_watched_directory(
     manager.handle_directory_not_dir(&replaced_dir);
   }
 
-  let (child_dirs, already_scanned_children) = attach_discovered_children(
-    task,
-    diff.discovered_child_dirs,
-    &next_ancestry,
-    min_dir_start_time,
-    &mut events,
-  );
+  let (child_dirs, already_scanned_children) = if diff.discovered_child_dirs.is_empty() {
+    (Vec::new(), Vec::new())
+  } else {
+    let next_ancestry = match real_dir {
+      Some(real) => ancestry.pushed(real),
+      None => ancestry.clone(),
+    };
+    attach_discovered_children(
+      task,
+      diff.discovered_child_dirs,
+      &next_ancestry,
+      min_dir_start_time,
+      &mut events,
+    )
+  };
 
   DirectoryScanOutcome::Done {
     events,
