@@ -1345,9 +1345,9 @@ ul {
 }
 
 @counter-style _2sAoSR {
-	fallback: thumbs;
-	system: extends thumbs;
-	speak-as: thumbs;
+	fallback: _tEP1J;
+	system: extends _tEP1J;
+	speak-as: _tEP1J;
 }
 
 div {
@@ -2621,9 +2621,9 @@ p:not(#Gonxc7) {
 	list-style-type: _2sAoSR !important;
 	list-style: _2sAoSR !important;
 
-	fallback: thumbs !important;
-	system: extends thumbs !important;
-	speak-as: thumbs !important;
+	fallback: _tEP1J !important;
+	system: extends _tEP1J !important;
+	speak-as: _tEP1J !important;
 }
 
 ._8qpv2p {

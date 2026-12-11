@@ -109,6 +109,45 @@ fn css_modules_counter_style() {
   assert!(warnings.is_empty());
   assert_local_counter_style_decl_dependency(input, &dependencies[0], "circles");
   assert_local_counter_style_dependency(input, &dependencies[1], "circles");
+  assert_eq!(dependencies.len(), 2);
+}
+
+#[test]
+fn css_modules_counter_style_descriptors() {
+  let input = indoc! {r#"
+        @counter-style thumbs {
+            system: cyclic;
+            fallback: decimal;
+            speak-as: bullets;
+        }
+        @counter-style extend-thumbs {
+            fallback: thumbs;
+            system: extends thumbs;
+            speak-as: thumbs;
+        }
+        .important {
+            fallback: thumbs !important;
+            system: extends thumbs !important;
+            speak-as: thumbs !important;
+            system: extends lower-roman;
+            speak-as: auto;
+            speak-as: numbers;
+            speak-as: words;
+            speak-as: spell-out;
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert!(warnings.is_empty());
+  assert_local_counter_style_decl_dependency(input, &dependencies[0], "thumbs");
+  assert_local_counter_style_decl_dependency(input, &dependencies[1], "extend-thumbs");
+  assert_local_counter_style_dependency(input, &dependencies[2], "thumbs");
+  assert_local_counter_style_dependency(input, &dependencies[3], "thumbs");
+  assert_local_counter_style_dependency(input, &dependencies[4], "thumbs");
+  assert_local_class_dependency(input, &dependencies[5], ".important", false);
+  assert_local_counter_style_dependency(input, &dependencies[6], "thumbs");
+  assert_local_counter_style_dependency(input, &dependencies[7], "thumbs");
+  assert_local_counter_style_dependency(input, &dependencies[8], "thumbs");
+  assert_eq!(dependencies.len(), 9);
 }
 
 #[test]
