@@ -107,6 +107,7 @@ mod symbols;
 mod trace_event;
 mod utils;
 mod virtual_modules;
+mod weak_ref_registry;
 
 use std::{
   cell::RefCell,
@@ -153,6 +154,7 @@ use crate::{
   virtual_modules::{
     JsVirtualFileStore, TrieVirtualFileStore, VirtualFileStore, VirtualFileSystem,
   },
+  weak_ref_registry::WeakRefRegistry,
 };
 
 // Export expected @rspack/core version
@@ -162,40 +164,28 @@ use crate::{
 pub const EXPECTED_RSPACK_CORE_VERSION: &str = rspack_workspace::rspack_pkg_version!();
 
 thread_local! {
-  static COMPILER_REFERENCES: RefCell<FxHashMap<CompilerId, WeakReference<JsCompiler>>> = Default::default();
+  static COMPILER_REFERENCES: WeakRefRegistry<CompilerId, JsCompiler> = WeakRefRegistry::new("Compiler");
 }
 
 pub(crate) fn upgrade_compiler(
   env: &Env,
   compiler_id: CompilerId,
 ) -> napi::Result<Reference<JsCompiler>> {
-  let weak = COMPILER_REFERENCES.with(|references| references.borrow().get(&compiler_id).cloned());
-  let owner = weak
-    .map(|reference| reference.upgrade(*env))
-    .transpose()?
-    .flatten()
-    .ok_or_else(|| napi::Error::from_reason(format!(
-      "Unable to access compiler with id = {compiler_id:?}. The Compiler has been garbage collected by JavaScript."
-    )))?;
   // Pin for the active binding call: N-API allocations may otherwise collect the owner
   // while a native-backed wrapper, which stores only its id, is still reachable.
-  Ok(owner)
+  COMPILER_REFERENCES.with(|references| {
+    references.upgrade_or_err(env, &compiler_id, || {
+      format!("Unable to access compiler with id = {compiler_id:?}")
+    })
+  })
 }
 
 pub(crate) fn with_compilation<R>(
   compilation_id: CompilationId,
   f: impl FnOnce(&Compilation) -> napi::Result<R>,
 ) -> napi::Result<R> {
-  let compiler_reference = COMPILER_REFERENCES.with(|ref_cell| {
-    let references = ref_cell.borrow();
-    references
-      .values()
-      .find(|reference| {
-        reference
-          .get()
-          .is_some_and(|compiler| compiler.compiler.compilation.id() == compilation_id)
-      })
-      .cloned()
+  let compiler_reference = COMPILER_REFERENCES.with(|references| {
+    references.find(|compiler| compiler.compiler.compilation.id() == compilation_id)
   });
 
   let Some(compiler) = compiler_reference
@@ -214,16 +204,8 @@ pub(crate) fn with_compilation_mut<R>(
   compilation_id: CompilationId,
   f: impl FnOnce(&mut Compilation) -> napi::Result<R>,
 ) -> napi::Result<R> {
-  let mut compiler_reference = COMPILER_REFERENCES.with(|ref_cell| {
-    let references = ref_cell.borrow();
-    references
-      .values()
-      .find(|reference| {
-        reference
-          .get()
-          .is_some_and(|compiler| compiler.compiler.compilation.id() == compilation_id)
-      })
-      .cloned()
+  let mut compiler_reference = COMPILER_REFERENCES.with(|references| {
+    references.find(|compiler| compiler.compiler.compilation.id() == compilation_id)
   });
 
   let Some(compiler) = compiler_reference
@@ -576,16 +558,7 @@ impl JsCompiler {
 
   #[napi(ts_args_type = "id: CompilerId", ts_return_type = "JsCompiler | null")]
   pub fn get_by_id<'env>(env: &'env Env, id: u32) -> Result<Option<Object<'env>>> {
-    let weak = COMPILER_REFERENCES
-      .with(|references| references.borrow().get(&CompilerId::from_u32(id)).cloned());
-    let Some(weak) = weak else {
-      return Ok(None);
-    };
-    let Some(_owner) = weak.upgrade(*env)? else {
-      return Ok(None);
-    };
-    let raw = unsafe { ToNapiValue::to_napi_value(env.raw(), weak)? };
-    Ok(Some(Object::from_raw(env.raw(), raw)))
+    COMPILER_REFERENCES.with(|references| references.get_object(env, &CompilerId::from_u32(id)))
   }
 }
 
@@ -637,8 +610,7 @@ impl JsCompiler {
     };
 
     let weak_reference = reference.downgrade();
-    COMPILER_REFERENCES.with(|ref_cell| {
-      let mut references = ref_cell.borrow_mut();
+    COMPILER_REFERENCES.with(|references| {
       references.insert(compiler.id(), weak_reference);
     });
 
@@ -672,8 +644,7 @@ impl ObjectFinalize for JsCompiler {
   fn finalize(mut self, _env: Env) -> Result<()> {
     let compiler_id = self.compiler.id();
 
-    COMPILER_REFERENCES.with(|ref_cell| {
-      let mut references = ref_cell.borrow_mut();
+    COMPILER_REFERENCES.with(|references| {
       references.remove(&compiler_id);
     });
 
