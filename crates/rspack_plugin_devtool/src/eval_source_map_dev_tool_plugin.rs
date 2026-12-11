@@ -196,7 +196,7 @@ async fn render_module_content(
           .module_filename_template
           .as_ref()
           .unwrap_or(default_module_filename_template);
-        let mut module_filenames = match module_filename_template {
+        let module_filenames = match module_filename_template {
           ModuleFilenameTemplate::String(s) => modules
             .map(|source_reference| {
               ModuleFilenameHelpers::create_filename_of_string_template(
@@ -227,7 +227,11 @@ async fn render_module_content(
               .collect::<Result<Vec<_>>>()?
           }
         };
-        ModuleFilenameHelpers::suffix_duplicate_filenames(&mut module_filenames);
+        let module_filenames =
+          ModuleFilenameHelpers::replace_duplicates(module_filenames, |mut filename, _, n| {
+            filename.extend(std::iter::repeat_n('*', n));
+            filename
+          });
         map.set_sources(module_filenames);
       }
 

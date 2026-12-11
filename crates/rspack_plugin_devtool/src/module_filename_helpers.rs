@@ -1,5 +1,6 @@
-use std::{borrow::Cow, cell::OnceCell};
+use std::{borrow::Cow, cell::OnceCell, sync::LazyLock};
 
+use regex::Regex;
 use rspack_core::{
   ChunkGraph, Compilation, NormalModule, OutputOptions, contextify, runtime_mode::RuntimeMode,
 };
@@ -17,12 +18,15 @@ use crate::{
   source_map_dev_tool_plugin::{starts_with_url_scheme, starts_with_windows_drive_letter},
 };
 
-fn request_loaders(request: &str) -> &str {
-  request.rsplit_once('!').map_or("", |(loaders, _)| loaders)
+fn get_before<'a>(s: &'a str, token: &str) -> &'a str {
+  match s.rfind(token) {
+    Some(idx) => &s[..idx],
+    None => "",
+  }
 }
 
-fn query(resource: &str) -> &str {
-  resource.find('?').map_or("", |index| &resource[index..])
+fn get_after<'a>(s: &'a str, token: &str) -> &'a str {
+  s.find(token).map_or_default(|idx| &s[idx..])
 }
 
 fn get_hash(text: &str, output_options: &OutputOptions) -> String {
@@ -40,12 +44,15 @@ fn get_hash(text: &str, output_options: &OutputOptions) -> String {
 
 pub struct ModuleFilenameHelpers;
 
-fn default_resource_path_template_scheme(template: &str) -> Option<&'static str> {
-  match template {
-    "webpack://[namespace]/[resourcePath]" => Some("webpack://"),
-    "rspack://[namespace]/[resourcePath]" => Some("rspack://"),
-    _ => None,
-  }
+static DEFAULT_RESOURCE_PATH_TEMPLATE_REGEXP: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"^(webpack://|rspack://)\[namespace\]/\[resourcePath\]$")
+    .expect("failed to compile DEFAULT_RESOURCE_PATH_TEMPLATE_REGEXP regex")
+});
+
+fn default_resource_path_template_scheme(module_filename_template: &str) -> Option<&str> {
+  DEFAULT_RESOURCE_PATH_TEMPLATE_REGEXP
+    .captures(module_filename_template)
+    .and_then(|captures| captures.get(1).map(|scheme| scheme.as_str()))
 }
 
 fn format_resource_path<'a>(path: &'a str, relative_to: Option<&Utf8Path>) -> Cow<'a, str> {
@@ -165,9 +172,9 @@ impl ModuleFilenameHelpers {
         )
         .map(Cow::into_owned);
 
-        let loaders = request_loaders(&resource_identifier).to_string();
-        let all_loaders = request_loaders(&identifier).to_string();
-        let query = query(&resource).to_string();
+        let loaders = get_before(&resource_identifier, "!").to_string();
+        let all_loaders = get_before(&identifier, "!").to_string();
+        let query = get_after(&resource, "?").to_string();
 
         let q = query.len();
         let resource_path = if q == 0 {
@@ -207,9 +214,9 @@ impl ModuleFilenameHelpers {
           .unwrap_or("")
           .to_string();
 
-        let loaders = request_loaders(&short_identifier).to_string();
-        let all_loaders = request_loaders(&identifier).to_string();
-        let query = query(&resource).to_string();
+        let loaders = get_before(&short_identifier, "!").to_string();
+        let all_loaders = get_before(&identifier, "!").to_string();
+        let query = get_after(&resource, "?").to_string();
 
         let q = query.len();
         let resource_path = if q == 0 {
@@ -288,16 +295,37 @@ impl ModuleFilenameHelpers {
     template_replace(module_filename_template, &ctx)
   }
 
-  pub fn suffix_duplicate_filenames(filenames: &mut [String]) {
-    let mut occurrences = HashMap::default();
-    for filename in filenames {
-      if let Some(count) = occurrences.get_mut(filename.as_str()) {
-        *count += 1;
-        filename.extend(std::iter::repeat_n('*', *count));
-      } else {
-        occurrences.insert(filename.clone(), 0usize);
-      }
+  pub fn replace_duplicates<F>(filenames: Vec<String>, mut fn_replace: F) -> Vec<String>
+  where
+    F: FnMut(String, usize, usize) -> String,
+  {
+    let mut count_map: HashMap<String, Vec<usize>> = HashMap::default();
+    let mut pos_map: HashMap<String, usize> = HashMap::default();
+
+    for (idx, item) in filenames.iter().enumerate() {
+      count_map.entry(item.clone()).or_default().push(idx);
+      pos_map.entry(item.clone()).or_insert(0);
     }
+
+    filenames
+      .into_iter()
+      .enumerate()
+      .map(|(i, item)| {
+        let count = count_map
+          .get(&item)
+          .expect("should have a count entry in count_map");
+        if count.len() > 1 {
+          let pos = pos_map
+            .get_mut(&item)
+            .expect("should have a position entry in pos_map");
+          let result = fn_replace(item, i, *pos);
+          *pos += 1;
+          result
+        } else {
+          item
+        }
+      })
+      .collect()
   }
 
   fn create_module_filename_template_string_ctx<'a>(
@@ -486,7 +514,7 @@ impl<'a> ModuleFilenameTemplateStringCtx<'a> {
 
   pub fn loaders(&self) -> &str {
     let resource_identifier = self.resource_identifier();
-    request_loaders(resource_identifier)
+    get_before(resource_identifier, "!")
   }
 
   /// Returns the request path without readable-identifier decorations such as `css `.
@@ -515,12 +543,12 @@ impl<'a> ModuleFilenameTemplateStringCtx<'a> {
 
   pub fn all_loaders(&self) -> &str {
     let identifier = self.identifier();
-    request_loaders(identifier)
+    get_before(identifier, "!")
   }
 
   pub fn query(&self) -> &str {
     let resource = self.resource();
-    query(resource)
+    get_after(resource, "?")
   }
 
   pub fn resource_path(&self) -> &str {

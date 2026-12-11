@@ -111,8 +111,8 @@ impl ESMImportSideEffectDependency {
   }
 }
 
-pub fn esm_import_dependency_apply(
-  module_dependency: &dyn ModuleDependency,
+pub fn esm_import_dependency_apply<T: ModuleDependency>(
+  module_dependency: &T,
   source_order: i32,
   phase: ImportPhase,
   code_generatable_context: &mut TemplateContext,
@@ -323,8 +323,8 @@ fn format_possible_exports(exports: &[Atom], missing: &Atom) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn esm_import_dependency_get_linking_error(
-  module_dependency: &dyn ModuleDependency,
+pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
+  module_dependency: &T,
   ids: &[Atom],
   module_graph: &ModuleGraph,
   module_graph_cache: &ModuleGraphCacheArtifact,
