@@ -13,6 +13,7 @@ import {
   type JsLoaderRunRequest,
   type JsLoaderRunResult,
   JsLoaderState,
+  type RawResolveOptionsWithDependencyType,
 } from '@rspack/binding';
 
 import {
@@ -38,6 +39,7 @@ import {
   initCommonLoaderContext,
   LoaderObject,
   type LoaderObjectOptions,
+  LoaderResolverCache,
 } from './shared';
 import {
   convertArgs,
@@ -52,9 +54,16 @@ export { LoaderObject };
 const LOADER_PROCESS_NAME = 'Loader Analysis';
 const IS_WASM = Boolean(process.env.WASM);
 
+export function createLoaderRunner(compiler: Compiler) {
+  const resolverCache = new LoaderResolverCache();
+  return (request: JsLoaderRunRequest) =>
+    runLoaders(compiler, request, resolverCache);
+}
+
 export async function runLoaders(
   compiler: Compiler,
   { inputs, state, context }: JsLoaderRunRequest,
+  resolverCache = new LoaderResolverCache(),
 ): Promise<JsLoaderRunResult> {
   const effects: JsLoaderRunEffects = {};
   const { hot, resource, loaderState, loaderChainStart, loaderChainEnd } =
@@ -97,9 +106,8 @@ export async function runLoaders(
       }),
   );
 
-  const getResolver = memoize(() => {
-    return compiler._lastCompilation!.resolverFactory.get('normal');
-  });
+  const getNativeResolver = (options?: RawResolveOptionsWithDependencyType) =>
+    context.getResolver(options);
 
   const { contextDirectory, getDependencies } = initCommonLoaderContext(
     loaderContext,
@@ -115,8 +123,7 @@ export async function runLoaders(
       state,
       effects,
       getResolver(options) {
-        const resolver = getResolver();
-        return options ? resolver.withOptions(options) : resolver;
+        return resolverCache.get(getNativeResolver, options);
       },
       importModuleNative(
         request,

@@ -5,7 +5,9 @@ import {
   type JsLoaderRunEffects,
   type JsLoaderRunState,
   JsLoaderState,
+  type JsResolver,
   JsRspackSeverity,
+  type RawResolveOptionsWithDependencyType,
 } from '@rspack/binding';
 import {
   OriginalSource,
@@ -21,8 +23,7 @@ import type {
   ResolveCallback,
 } from '../config/adapterRuleUse';
 import type { Loader, Mode } from '../config/types';
-import type { ResolveContext, Resolver } from '../Resolver';
-import type { ResolveOptionsWithDependencyType } from '../ResolverFactory';
+import { type ResolveContext, Resolver } from '../Resolver';
 import { NonErrorEmittedError, type RspackError } from '../RspackError';
 import {
   isNil,
@@ -36,6 +37,11 @@ import {
   parseResource,
   parseResourceWithoutFragment,
 } from '../util/identifier';
+import {
+  getRawResolveOptionsWithDependencyType,
+  ResolveOptionsCache,
+  type ResolveOptionsWithDependencyType,
+} from '../util/resolveOptionsCache';
 import {
   createCodeFilterTextCache,
   invalidateCodeFilterTextCache,
@@ -251,6 +257,27 @@ export function createEmittedFileSource(
     source = new RawSource(content);
   }
   return source;
+}
+
+export type NativeLoaderResolverGetter = (
+  options?: RawResolveOptionsWithDependencyType,
+) => JsResolver;
+
+export class LoaderResolverCache {
+  #cache = new ResolveOptionsCache<Resolver>();
+
+  get(
+    getNativeResolver: NativeLoaderResolverGetter,
+    options?: ResolveOptionsWithDependencyType,
+  ): Resolver {
+    return this.#cache.getOrCreate(
+      options,
+      (key) =>
+        new Resolver(
+          getNativeResolver(getRawResolveOptionsWithDependencyType(key)),
+        ),
+    );
+  }
 }
 
 export type NativeImportModuleFn = (
