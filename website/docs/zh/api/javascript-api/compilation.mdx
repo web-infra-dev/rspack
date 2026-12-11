@@ -274,9 +274,9 @@ compiler.hooks.compilation.tap('MyPlugin', (compilation) => {
 
 ### getAssetBuffer
 
-这个 Rspack 专有方法将产物的字节直接读入 Node.js `Buffer`。当插件只需要产物内容时（例如计算哈希），可以通过此方法省去创建 JavaScript `Source` 对象的开销。
+以 Node.js `Buffer` 的形式返回指定产物的内容。如果产物不存在或没有对应的 `Source`，则返回 `undefined`。
 
-每次调用都会返回当前内容的独立副本。修改返回的 buffer 不会影响 compilation 中的产物。如果产物不存在或没有关联的 source，此方法返回 `undefined`。
+计算哈希或压缩产物时，可以用这个方法直接读取字节，省去创建 JavaScript `Source` 对象的开销。每次调用都会返回独立的副本，修改返回的 `Buffer` 不会影响产物本身。
 
 ```ts
 getAssetBuffer(name: string): Buffer | undefined;

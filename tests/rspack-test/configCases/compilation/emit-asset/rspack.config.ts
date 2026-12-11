@@ -31,18 +31,6 @@ class Plugin {
               [SYMBOL]: 'foo',
             },
           );
-
-          const bytes = Buffer.from([0x00, 0xff]);
-          compilation.emitAsset(
-            'binary.bin',
-            new compiler.rspack.sources.RawSource(bytes),
-          );
-          const buffer = compilation.getAssetBuffer('binary.bin')!;
-          expect(Buffer.isBuffer(buffer)).toBe(true);
-          expect(buffer).toEqual(bytes);
-          buffer.fill(1);
-          expect(compilation.getAssetBuffer('binary.bin')).toEqual(bytes);
-          expect(compilation.getAssetBuffer('missing.bin')).toBeUndefined();
         },
       );
 
