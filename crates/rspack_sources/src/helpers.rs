@@ -424,7 +424,8 @@ pub fn split_into_lines(source: &str) -> impl Iterator<Item = &str> {
   split(source, b'\n')
 }
 
-pub(crate) fn get_generated_source_info(source: TextSpan<'_>) -> GeneratedInfo {
+/// Return the one-based end line and zero-based UTF-16 end column of a span.
+pub fn get_generated_source_info(source: TextSpan<'_>) -> GeneratedInfo {
   let (generated_line, generated_column) = if source.ends_with('\n') {
     (split_into_lines(source.as_str()).count() + 1, 0)
   } else {

@@ -3,7 +3,11 @@ use std::cell::RefCell;
 use rspack_core::{
   CodeGenerationDataImportBindings, Compilation, ModuleIdentifier, NormalModule, RuntimeSpec,
   SourceType,
-  rspack_sources::{MapOptions, Mapping, Source, SourceMap, utf16_len},
+  rspack_sources::{
+    MapOptions, Mapping, Source, SourceMap,
+    stream_chunks::{TextSpan, get_generated_source_info},
+    utf16_len,
+  },
 };
 use rspack_plugin_javascript::Atom;
 use rspack_util::{fx_hash::FxIndexSet, swc::AstSubRangeExt};
@@ -35,6 +39,11 @@ enum SourceOwner {
   Unavailable,
 }
 
+struct SourceEntry {
+  owner: SourceOwner,
+  scope_index: Option<usize>,
+}
+
 /// Add module scopes for the ESM imports rewritten during code generation.
 pub(super) fn add_import_binding_scopes(
   compilation: &Compilation,
@@ -50,10 +59,18 @@ pub(super) fn add_import_binding_scopes(
 
   let module_graph = compilation.get_module_graph();
   let codegen = compilation.code_generation_results.inner();
-  let mut owners: FxHashMap<&str, SourceOwner> = map
+  let mut entries: FxHashMap<&str, SourceEntry> = map
     .sources()
     .iter()
-    .map(|source| (source.as_str(), SourceOwner::Unmapped))
+    .map(|source| {
+      (
+        source.as_str(),
+        SourceEntry {
+          owner: SourceOwner::Unmapped,
+          scope_index: None,
+        },
+      )
+    })
     .collect();
   let mut modules_with_bindings = Vec::new();
   let options = MapOptions::new(true);
@@ -75,8 +92,8 @@ pub(super) fn add_import_binding_scopes(
     // no import metadata of their own.
     let bindings = result.data().get::<CodeGenerationDataImportBindings>();
     for (index, name) in module_map.sources().iter().enumerate() {
-      if let Some(owner) = owners.get_mut(name.as_str()) {
-        *owner = if matches!(owner, SourceOwner::Unmapped) && bindings.is_some() {
+      if let Some(entry) = entries.get_mut(name.as_str()) {
+        entry.owner = if matches!(entry.owner, SourceOwner::Unmapped) && bindings.is_some() {
           SourceOwner::Module(modules_with_bindings.len(), index as u32)
         } else {
           SourceOwner::Unavailable
@@ -93,7 +110,8 @@ pub(super) fn add_import_binding_scopes(
     .enumerate()
     .map(|(index, reference)| {
       let name = map.get_source(index)?;
-      let &SourceOwner::Module(module_index, source_index) = owners.get(name)? else {
+      let entry = entries.get_mut(name)?;
+      let SourceOwner::Module(module_index, source_index) = entry.owner else {
         return None;
       };
       let (module, generated, module_map, bindings) = &modules_with_bindings[module_index];
@@ -109,7 +127,7 @@ pub(super) fn add_import_binding_scopes(
         SourceReference::Source(reference) if reference.as_ref() == path => {}
         _ => return None,
       }
-      authored_scopes(
+      let scopes = authored_scopes(
         Lang::from_path(path),
         map.get_source_content(index)?,
         &owner
@@ -122,19 +140,21 @@ pub(super) fn add_import_binding_scopes(
         generated.as_ref(),
         module_map,
         source_index,
-      )
+      )?;
+      entry.scope_index = Some(index);
+      Some(scopes)
     })
     .collect::<Vec<_>>();
   if sources.iter().all(Option::is_none) {
     return;
   }
 
-  let Some(generated_ranges) = collect_generated_ranges(source, map, &sources) else {
+  let Some(generated_ranges) = collect_generated_ranges(source, &entries, &sources) else {
     return;
   };
 
   // Keep indices of existing mapping names unchanged, including duplicates.
-  let mut added_names = FxIndexSet::<String>::default();
+  let mut added_names = FxIndexSet::<&str>::default();
   // Only append names for scopes; reusing a name already in mappings is optional.
   let mut definitions = vec![None; sources.len()];
   let mut scopes = vec![None; sources.len()];
@@ -147,14 +167,7 @@ pub(super) fn add_import_binding_scopes(
       continue;
     }
     let initial_names = added_names.len();
-    let mut name_index = |name: &str| {
-      if let Some(index) = added_names.get_index_of(name) {
-        return (map.names().len() + index) as u64;
-      }
-      let index = (map.names().len() + added_names.len()) as u64;
-      added_names.insert(name.to_owned());
-      index
-    };
+    let mut name_index = |name| (map.names().len() + added_names.insert_full(name).0) as u64;
     let source = sources[index]
       .as_ref()
       .expect("range has an original scope");
@@ -167,7 +180,7 @@ pub(super) fn add_import_binding_scopes(
     let mut previous_name = 0;
     let mut expressions = String::new();
     for (name, expression) in &source.bindings {
-      let name = name_index(name);
+      let name = name_index(name.as_str());
       encode_delta(&mut scope, name, previous_name);
       previous_name = name;
       encode_unsigned(
@@ -226,23 +239,16 @@ pub(super) fn add_import_binding_scopes(
     return;
   }
   let mut map_names = map.names().to_vec();
-  map_names.extend(added_names.into_iter().map(Into::into));
+  map_names.extend(added_names.into_iter().map(|name| name.to_owned().into()));
   map.set_names(map_names);
   map.set_scopes(scopes, vec![ranges.into()]);
 }
 
 fn collect_generated_ranges(
   source: &dyn Source,
-  map: &SourceMap,
+  entries: &FxHashMap<&str, SourceEntry>,
   scopes: &[Option<SourceScopes>],
 ) -> Option<Vec<(usize, Position, Position)>> {
-  let source_indices: FxHashMap<_, _> = map
-    .sources()
-    .iter()
-    .enumerate()
-    .filter(|(index, _)| scopes.get(*index).is_some_and(Option::is_some))
-    .map(|(index, name)| (name.as_str(), index))
-    .collect();
   let stream_indices = RefCell::new(FxHashMap::<u32, usize>::default());
   let mut ranges: Vec<(usize, Position, Position)> = Vec::new();
   let mut overlap = false;
@@ -268,7 +274,7 @@ fn collect_generated_ranges(
       }
       let start = generated_position(&mapping);
       let mut end = start;
-      advance_position(&mut end, chunk.as_str());
+      advance_position(&mut end, chunk);
       if start == end {
         return;
       }
@@ -285,7 +291,10 @@ fn collect_generated_ranges(
       ranges.push((index, start, end));
     },
     &mut |index, name, _| {
-      if let Some(&source_index) = source_indices.get(name.as_str()) {
+      if let Some(source_index) = entries
+        .get(name.as_str())
+        .and_then(|entry| entry.scope_index)
+      {
         stream_indices.borrow_mut().insert(index, source_index);
       }
     },
@@ -527,12 +536,12 @@ fn nested_scope_ranges(
       continue;
     }
     if start < offset {
-      advance_position(&mut position, content.get(offset..end)?);
+      advance_position(&mut position, TextSpan::new(content.get(offset..end)?));
       nested_scopes.last_mut()?.1 = position;
     } else {
-      advance_position(&mut position, content.get(offset..start)?);
+      advance_position(&mut position, TextSpan::new(content.get(offset..start)?));
       let start_position = position;
-      advance_position(&mut position, content.get(start..end)?);
+      advance_position(&mut position, TextSpan::new(content.get(start..end)?));
       nested_scopes.push((start_position, position));
     }
     offset = end;
@@ -722,12 +731,13 @@ impl<'a> SourceLines<'a> {
   }
 }
 
-fn advance_position(position: &mut Position, text: &str) {
-  if let Some((_, last_line)) = text.rsplit_once('\n') {
-    position.0 += memchr::memchr_iter(b'\n', text.as_bytes()).count() as u32;
-    position.1 = utf16_len(last_line) as u32;
+fn advance_position(position: &mut Position, text: TextSpan<'_>) {
+  let end = get_generated_source_info(text);
+  if end.generated_line == 1 {
+    position.1 += end.generated_column;
   } else {
-    position.1 += utf16_len(text) as u32;
+    position.0 += end.generated_line - 1;
+    position.1 = end.generated_column;
   }
 }
 

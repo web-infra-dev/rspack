@@ -1,6 +1,5 @@
-use std::{borrow::Cow, cell::OnceCell, sync::LazyLock};
+use std::{borrow::Cow, cell::OnceCell};
 
-use regex::Regex;
 use rspack_core::{
   ChunkGraph, Compilation, NormalModule, OutputOptions, contextify, runtime_mode::RuntimeMode,
 };
@@ -18,15 +17,12 @@ use crate::{
   source_map_dev_tool_plugin::{starts_with_url_scheme, starts_with_windows_drive_letter},
 };
 
-fn get_before<'a>(s: &'a str, token: &str) -> &'a str {
-  match s.rfind(token) {
-    Some(idx) => &s[..idx],
-    None => "",
-  }
+fn request_loaders(request: &str) -> &str {
+  request.rsplit_once('!').map_or("", |(loaders, _)| loaders)
 }
 
-fn get_after<'a>(s: &'a str, token: &str) -> &'a str {
-  s.find(token).map_or_default(|idx| &s[idx..])
+fn query(resource: &str) -> &str {
+  resource.find('?').map_or("", |index| &resource[index..])
 }
 
 fn get_hash(text: &str, output_options: &OutputOptions) -> String {
@@ -44,15 +40,12 @@ fn get_hash(text: &str, output_options: &OutputOptions) -> String {
 
 pub struct ModuleFilenameHelpers;
 
-static DEFAULT_RESOURCE_PATH_TEMPLATE_REGEXP: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"^(webpack://|rspack://)\[namespace\]/\[resourcePath\]$")
-    .expect("failed to compile DEFAULT_RESOURCE_PATH_TEMPLATE_REGEXP regex")
-});
-
-fn default_resource_path_template_scheme(module_filename_template: &str) -> Option<&str> {
-  DEFAULT_RESOURCE_PATH_TEMPLATE_REGEXP
-    .captures(module_filename_template)
-    .and_then(|captures| captures.get(1).map(|scheme| scheme.as_str()))
+fn default_resource_path_template_scheme(template: &str) -> Option<&'static str> {
+  match template {
+    "webpack://[namespace]/[resourcePath]" => Some("webpack://"),
+    "rspack://[namespace]/[resourcePath]" => Some("rspack://"),
+    _ => None,
+  }
 }
 
 fn format_resource_path<'a>(path: &'a str, relative_to: Option<&Utf8Path>) -> Cow<'a, str> {
@@ -172,9 +165,9 @@ impl ModuleFilenameHelpers {
         )
         .map(Cow::into_owned);
 
-        let loaders = get_before(&resource_identifier, "!").to_string();
-        let all_loaders = get_before(&identifier, "!").to_string();
-        let query = get_after(&resource, "?").to_string();
+        let loaders = request_loaders(&resource_identifier).to_string();
+        let all_loaders = request_loaders(&identifier).to_string();
+        let query = query(&resource).to_string();
 
         let q = query.len();
         let resource_path = if q == 0 {
@@ -214,9 +207,9 @@ impl ModuleFilenameHelpers {
           .unwrap_or("")
           .to_string();
 
-        let loaders = get_before(&short_identifier, "!").to_string();
-        let all_loaders = get_before(&identifier, "!").to_string();
-        let query = get_after(&resource, "?").to_string();
+        let loaders = request_loaders(&short_identifier).to_string();
+        let all_loaders = request_loaders(&identifier).to_string();
+        let query = query(&resource).to_string();
 
         let q = query.len();
         let resource_path = if q == 0 {
@@ -493,7 +486,7 @@ impl<'a> ModuleFilenameTemplateStringCtx<'a> {
 
   pub fn loaders(&self) -> &str {
     let resource_identifier = self.resource_identifier();
-    get_before(resource_identifier, "!")
+    request_loaders(resource_identifier)
   }
 
   /// Returns the request path without readable-identifier decorations such as `css `.
@@ -522,12 +515,12 @@ impl<'a> ModuleFilenameTemplateStringCtx<'a> {
 
   pub fn all_loaders(&self) -> &str {
     let identifier = self.identifier();
-    get_before(identifier, "!")
+    request_loaders(identifier)
   }
 
   pub fn query(&self) -> &str {
     let resource = self.resource();
-    get_after(resource, "?")
+    query(resource)
   }
 
   pub fn resource_path(&self) -> &str {
