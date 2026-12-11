@@ -55,15 +55,13 @@ const LOADER_PROCESS_NAME = 'Loader Analysis';
 const IS_WASM = Boolean(process.env.WASM);
 
 export function createLoaderRunner(compiler: Compiler) {
-  const resolverCache = new LoaderResolverCache();
-  return (request: JsLoaderRunRequest) =>
-    runLoaders(compiler, request, resolverCache);
+  return runLoaders.bind(null, compiler, new LoaderResolverCache());
 }
 
 export async function runLoaders(
   compiler: Compiler,
+  resolverCache: LoaderResolverCache,
   { inputs, state, context }: JsLoaderRunRequest,
-  resolverCache = new LoaderResolverCache(),
 ): Promise<JsLoaderRunResult> {
   const effects: JsLoaderRunEffects = {};
   const { hot, resource, loaderState, loaderChainStart, loaderChainEnd } =
