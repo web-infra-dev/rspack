@@ -201,6 +201,7 @@ pub(super) async fn update_present_entry(
   }
 }
 
+#[inline(never)]
 async fn sync_context_symlink_entry(
   manager: &Arc<WatcherManager>,
   owner_dir: &InternedPath,
@@ -227,7 +228,7 @@ async fn sync_context_symlink_entry(
         let existing = manager
           .directories
           .get(&target.norm)
-          .and_then(|dw| dw.routes().outgoing_forward_single().cloned());
+          .and_then(|dw| dw.routes().canonical_alias().cloned());
         if existing.as_ref() != Some(&target_norm) {
           manager.reset_retargeted_symlink_dir(&target.norm);
           if let Some(armed) = manager.attach_symlink_dir_forward(&target.norm, &target_dir)
@@ -287,6 +288,7 @@ async fn sync_context_symlink_entry(
   outcome
 }
 
+#[inline(never)]
 fn demote_followed_dir_symlink_to_file(
   manager: &WatcherManager,
   owner_dir: &InternedPath,

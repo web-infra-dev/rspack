@@ -201,16 +201,21 @@ impl DiskWatcher {
 
   /// Adds non-recursive OS watches for newly discovered context subdirectories
   /// without disturbing existing `NonRecursive` or `Recursive` watch patterns.
-  pub fn watch_additional(&mut self, dirs: impl IntoIterator<Item = InternedPath>) {
-    self.watch_additional_patterns(dirs.into_iter().map(|path| WatchPattern {
-      path,
-      mode: notify::RecursiveMode::NonRecursive,
-    }));
+  pub fn watch_additional(&mut self, dirs: &[InternedPath]) {
+    let patterns: Vec<WatchPattern> = dirs
+      .iter()
+      .map(|path| WatchPattern {
+        path: path.clone(),
+        mode: notify::RecursiveMode::NonRecursive,
+      })
+      .collect();
+    self.watch_additional_patterns(&patterns);
   }
 
   /// Adds OS watch patterns (e.g. external symlink targets) without disturbing
   /// existing patterns or duplicating paths already covered by a `Recursive` root.
-  pub fn watch_additional_patterns(&mut self, patterns: impl IntoIterator<Item = WatchPattern>) {
+  #[inline(never)]
+  pub fn watch_additional_patterns(&mut self, patterns: &[WatchPattern]) {
     for raw in patterns {
       let path = normalize_dir_path(&raw.path);
       if self.is_covered_by_recursive(&path) {
@@ -249,6 +254,7 @@ impl DiskWatcher {
 
   /// Re-arms an existing OS watch on `dir` so kernel watch descriptors bound to
   /// a retargeted symlink's previous inode rebind to the new target directory.
+  #[inline(never)]
   pub fn rewatch_dir(&mut self, dir: &InternedPath) {
     let norm = normalize_dir_path(dir);
     let Some(existing) = self.watch_patterns.iter().find(|p| p.path == norm).cloned() else {
@@ -308,7 +314,7 @@ impl crate::scan::DirWatchHook for std::sync::Mutex<DiskWatcher> {
       self
         .lock()
         .expect("lock disk watcher")
-        .watch_additional(dirs.iter().cloned());
+        .watch_additional(dirs);
     }
   }
 
@@ -317,7 +323,7 @@ impl crate::scan::DirWatchHook for std::sync::Mutex<DiskWatcher> {
       self
         .lock()
         .expect("lock disk watcher")
-        .watch_additional_patterns(patterns.iter().cloned());
+        .watch_additional_patterns(patterns);
     }
   }
 }

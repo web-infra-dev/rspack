@@ -283,6 +283,7 @@ impl WatcherManager {
   /// directory `link_dir` to its canonical target directory `target_dir`,
   /// without promoting `target_dir` into `nested_watching`.
   /// Returns `Some(target_norm)` when an external OS watch should be armed.
+  #[inline(never)]
   pub(crate) fn attach_symlink_dir_forward(
     &self,
     link_dir: &InternedPath,
@@ -298,29 +299,17 @@ impl WatcherManager {
     {
       return None;
     }
-    let stale_targets = {
+    let stale_target = {
       let mut link_dw = self.directories.get_mut(&link_norm)?;
       if !link_dw.nested_watching {
         return None;
       }
-      let stale: Vec<InternedPath> = link_dw
-        .routes_mut()
-        .take_outgoing_forwards()
-        .into_iter()
-        .filter(|old| old != &target_norm)
-        .collect();
       link_dw
         .routes_mut()
-        .add_outgoing_forward(target_norm.clone());
-      stale
+        .set_canonical_alias(target_norm.clone())
     };
-    if !stale_targets.is_empty() {
-      self.unsubscribe_parents(
-        stale_targets
-          .into_iter()
-          .map(|old| (link_norm.clone(), old))
-          .collect(),
-      );
+    if let Some(old) = stale_target {
+      self.unsubscribe_parents(vec![(link_norm.clone(), old)]);
     }
     if self.is_closed() {
       return None;
@@ -334,7 +323,7 @@ impl WatcherManager {
 
     let still_valid = !self.is_closed()
       && self.directories.get(&link_norm).is_some_and(|dw| {
-        dw.nested_watching && dw.routes().outgoing_forward_single() == Some(&target_norm)
+        dw.nested_watching && dw.routes().canonical_alias() == Some(&target_norm)
       });
     if !still_valid {
       self.unsubscribe_parents(vec![(link_norm, target_norm)]);
@@ -346,6 +335,7 @@ impl WatcherManager {
   /// Wires a file-level `Forward` edge from a canonical external file
   /// `target_file` back to `parent_dir` (which holds `link_path -> target_file`).
   /// Returns `Some(target_owner_dir)` when an external OS watch should be armed.
+  #[inline(never)]
   pub(crate) fn attach_file_symlink_forward(
     &self,
     parent_dir: &InternedPath,

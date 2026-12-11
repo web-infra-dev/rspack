@@ -331,6 +331,7 @@ impl WatcherManager {
     self.unsubscribe_parents(vec![(parent_norm, target_norm)]);
   }
 
+  #[inline(never)]
   pub(crate) fn detach_file_symlink_forward(
     &self,
     parent_dir: &InternedPath,
@@ -346,6 +347,7 @@ impl WatcherManager {
     }
   }
 
+  #[inline(never)]
   pub(crate) fn detach_file_symlink_forwards_batch(
     &self,
     edges: Vec<(InternedPath, InternedPath)>,
@@ -367,6 +369,7 @@ impl WatcherManager {
 
   /// Tears down a followed directory symlink's old children and outgoing
   /// forwards in place so it can be retargeted to a new canonical directory.
+  #[inline(never)]
   pub(crate) fn reset_retargeted_symlink_dir(&self, link_dir: &InternedPath) {
     let link_norm = normalize_dir_path(link_dir);
     let (old_children, old_file_forwards) = {

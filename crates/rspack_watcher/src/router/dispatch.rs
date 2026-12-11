@@ -37,8 +37,9 @@ impl SmallVisited {
 /// Synchronous subscription router over `WatcherManager`'s co-located `DirSlot`
 /// table (`DirectoryWatcher`).
 ///
-/// Propagates `Observation`s across both `External` subscriptions and
-/// multi-parent `Forward` edges via a cycle-safe worklist.
+/// Propagates `Observation`s across `External` subscriptions, multi-parent
+/// `Forward` edges, and canonical directory symlink aliases via a cycle-safe
+/// worklist.
 pub(crate) struct SubscriptionRouter<'a> {
   manager: &'a WatcherManager,
 }
@@ -56,6 +57,11 @@ impl<'a> SubscriptionRouter<'a> {
     obs: &PresentObservation<'_>,
     mut emit: impl FnMut(Delivery),
   ) {
+    self.deliver_present_dyn(obs, &mut emit);
+  }
+
+  #[inline(never)]
+  fn deliver_present_dyn(&self, obs: &PresentObservation<'_>, emit: &mut dyn FnMut(Delivery)) {
     let mut seed_parents = Vec::new();
     if obs.effective_dir
       && let Some(mut slot) = self.manager.directories.get_mut(obs.norm)
@@ -76,6 +82,9 @@ impl<'a> SubscriptionRouter<'a> {
       slot.routes().for_each_forward_parent(|parent| {
         seed_parents.push(parent.clone());
       });
+      if let Some(alias) = slot.routes().canonical_alias() {
+        seed_parents.push(alias.clone());
+      }
     }
 
     if let Some(owner_dir) = DirectoryWatcher::owner(obs.target) {
@@ -100,12 +109,7 @@ impl<'a> SubscriptionRouter<'a> {
       seed_parents.push(owner_dir);
     }
 
-    self.propagate_bubbled_changes(
-      Some(obs.norm),
-      seed_parents,
-      obs.watch_event_time,
-      &mut emit,
-    );
+    self.propagate_bubbled_changes(Some(obs.norm), seed_parents, obs.watch_event_time, emit);
   }
 
   /// Routes a direct removal observation on `norm` to its explicit directory
@@ -115,6 +119,16 @@ impl<'a> SubscriptionRouter<'a> {
     norm: &InternedPath,
     initial_missing: bool,
     mut emit: impl FnMut(Delivery),
+  ) {
+    self.deliver_direct_directory_removal_dyn(norm, initial_missing, &mut emit);
+  }
+
+  #[inline(never)]
+  fn deliver_direct_directory_removal_dyn(
+    &self,
+    norm: &InternedPath,
+    initial_missing: bool,
+    emit: &mut dyn FnMut(Delivery),
   ) {
     let parent_missing_logicals = if initial_missing {
       self.manager.parent_missing_logical_paths(norm)
@@ -146,26 +160,28 @@ impl<'a> SubscriptionRouter<'a> {
     ancestor: &InternedPath,
     mut emit: impl FnMut(Delivery),
   ) {
-    self.deliver_ancestor_node(ancestor, FsEventKind::Remove, None, &mut emit, |_| {});
+    self.deliver_ancestor_node(ancestor, FsEventKind::Remove, None, &mut emit, &mut |_| {});
   }
 
-  /// Propagates bubbled `Change` observations from `seeds` across both
-  /// `Forward` parent edges and lexical ancestors using a cycle-safe worklist.
+  /// Propagates bubbled `Change` observations from `seeds` across `Forward`
+  /// parent edges, canonical symlink aliases, and lexical ancestors via a
+  /// cycle-safe worklist.
   pub(crate) fn deliver_bubbled_changes(
     &self,
-    seeds: impl IntoIterator<Item = InternedPath>,
+    seeds: Vec<InternedPath>,
     watch_event_time: Option<u64>,
     mut emit: impl FnMut(Delivery),
   ) {
     self.propagate_bubbled_changes(None, seeds, watch_event_time, &mut emit);
   }
 
+  #[inline(never)]
   fn propagate_bubbled_changes(
     &self,
     exclude_self: Option<&InternedPath>,
-    seeds: impl IntoIterator<Item = InternedPath>,
+    seeds: Vec<InternedPath>,
     watch_event_time: Option<u64>,
-    emit: &mut impl FnMut(Delivery),
+    emit: &mut dyn FnMut(Delivery),
   ) {
     let mut visited = SmallVisited::default();
     if let Some(self_norm) = exclude_self {
@@ -179,27 +195,29 @@ impl<'a> SubscriptionRouter<'a> {
     }
 
     while let Some(ancestor) = queue.pop_front() {
+      let mut enqueue = |next_parent: InternedPath| {
+        if visited.insert(next_parent.clone()) {
+          queue.push_back(next_parent);
+        }
+      };
       self.deliver_ancestor_node(
         &ancestor,
         FsEventKind::Change,
         watch_event_time,
         emit,
-        |next_parent| {
-          if visited.insert(next_parent.clone()) {
-            queue.push_back(next_parent);
-          }
-        },
+        &mut enqueue,
       );
     }
   }
 
+  #[inline(never)]
   fn deliver_ancestor_node(
     &self,
     ancestor: &InternedPath,
     kind: FsEventKind,
     watch_event_time: Option<u64>,
-    emit: &mut impl FnMut(Delivery),
-    mut enqueue_parent: impl FnMut(InternedPath),
+    emit: &mut dyn FnMut(Delivery),
+    enqueue_parent: &mut dyn FnMut(InternedPath),
   ) {
     if let Some(mut slot) = self.manager.directories.get_mut(ancestor) {
       if let Some(now) = watch_event_time
@@ -220,6 +238,9 @@ impl<'a> SubscriptionRouter<'a> {
       slot.routes().for_each_forward_parent(|parent| {
         enqueue_parent(parent.clone());
       });
+      if let Some(alias) = slot.routes().canonical_alias() {
+        enqueue_parent(alias.clone());
+      }
     }
 
     if let Some(ancestor_owner) = DirectoryWatcher::owner(ancestor) {

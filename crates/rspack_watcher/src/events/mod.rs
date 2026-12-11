@@ -136,7 +136,7 @@ pub(crate) async fn process_watch_event(
       dw_lock
         .lock()
         .expect("lock disk watcher")
-        .watch_additional_patterns(symlink_watch_patterns);
+        .watch_additional_patterns(&symlink_watch_patterns);
     }
   }
 

@@ -273,6 +273,7 @@ fn apply_scanned_entries(
   diff
 }
 
+#[inline(never)]
 async fn attach_discovered_children(
   task: &ScanTask<'_>,
   child_dirs: Vec<DiscoveredChildDir>,

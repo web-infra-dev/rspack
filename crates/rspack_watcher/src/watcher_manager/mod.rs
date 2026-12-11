@@ -342,6 +342,7 @@ impl WatcherManager {
   /// External symlink target directories that need OS watches beyond the
   /// explicit analyzer patterns (for file symlinks on all platforms, and
   /// directory symlinks on recursive-root platforms such as macOS/Windows).
+  #[inline(never)]
   pub(crate) fn external_symlink_watch_patterns(&self) -> Vec<crate::WatchPattern> {
     let mut patterns = Vec::new();
     for entry in self.directories.iter() {
