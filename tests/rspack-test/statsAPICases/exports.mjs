@@ -79,7 +79,7 @@ export default {
 			        main.js,
 			      ],
 			      filteredModules: undefined,
-			      hash: 90933ef32dcd9dfa,
+			      hash: 73649cf565e84290,
 			      id: 889,
 			      idHints: Array [],
 			      initial: true,
@@ -382,7 +382,11 @@ export default {
 			                javascript: 37,
 			              },
 			              type: module,
-			              usedExports: true,
+			              usedExports: Array [
+			                __esModule,
+			                c,
+			                default,
+			              ],
 			              warnings: 0,
 			            },
 			          ],
@@ -467,7 +471,7 @@ export default {
 			  errorsCount: 0,
 			  filteredAssets: undefined,
 			  filteredModules: undefined,
-			  hash: e31d04ef3de78625,
+			  hash: 38848f178847049c,
 			  modules: Array [
 			    Object {
 			      assets: Array [],
@@ -809,7 +813,11 @@ export default {
 			            javascript: 37,
 			          },
 			          type: module,
-			          usedExports: true,
+			          usedExports: Array [
+			            __esModule,
+			            c,
+			            default,
+			          ],
 			          warnings: 0,
 			        },
 			      ],
@@ -1069,7 +1077,11 @@ export default {
 			        javascript: 37,
 			      },
 			      type: module,
-			      usedExports: true,
+			      usedExports: Array [
+			        __esModule,
+			        c,
+			        default,
+			      ],
 			      warnings: 0,
 			    },
 			    Object {

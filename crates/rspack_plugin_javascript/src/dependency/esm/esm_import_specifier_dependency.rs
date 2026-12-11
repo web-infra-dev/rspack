@@ -136,6 +136,15 @@ impl ESMImportSpecifierDependency {
     self.ids.first().unwrap_or(&self.name)
   }
 
+  fn can_materialize_namespace(&self, module_graph: &ModuleGraph) -> bool {
+    self.referenced_properties_in_destructuring.is_none()
+      && !self.phase.is_defer()
+      // Synthetic namespaces such as CSS can expose exports beyond the recorded names.
+      && module_graph
+        .get_module_by_dependency_id(&self.id)
+        .is_some_and(|module| module.build_meta().esm())
+  }
+
   pub fn get_referenced_exports_in_destructuring(
     &self,
     ids: Option<&[Atom]>,
@@ -291,6 +300,9 @@ impl Dependency for ESMImportSpecifierDependency {
     let mut ids = self.get_ids(module_graph);
     // namespace import
     if ids.is_empty() {
+      if self.can_materialize_namespace(module_graph) {
+        return vec![ReferencedExport::mangleable_namespace()];
+      }
       return self.get_referenced_exports_in_destructuring(None);
     }
 
@@ -445,6 +457,8 @@ impl ESMImportSpecifierDependencyTemplate {
       runtime,
       ..
     } = code_generatable_context;
+    let mangleable_namespace =
+      ids.is_empty() && dep.can_materialize_namespace(compilation.get_module_graph());
     if let Some(scope) = concatenation_scope
       && let Some(con) = connection
       && scope.is_module_in_scope(con.module_identifier())
@@ -455,6 +469,7 @@ impl ESMImportSpecifierDependencyTemplate {
           ModuleReferenceOptions {
             asi_safe: Some(asi_safe),
             deferred_import: dep.phase.is_defer(),
+            mangleable_namespace,
             ..Default::default()
           },
         )
@@ -533,6 +548,7 @@ impl ESMImportSpecifierDependencyTemplate {
         !dep.direct_import || this_free,
         Some(dep.shorthand || asi_safe),
         dep.phase,
+        mangleable_namespace,
       )
     }
   }

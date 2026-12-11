@@ -8,8 +8,8 @@ use rspack_collections::IdentifierMap;
 use rspack_core::{
   AsyncDependenciesBlockIdentifier, BuildMetaExportsType, CanInlineUse, Compilation,
   CompilationOptimizeDependencies, ConnectionState, ContextTypePrefix, DependenciesBlock,
-  DependencyId, DependencyType, ExportsInfo, ExportsInfoArtifact, ExportsInfoData, GroupOptions,
-  ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, Plugin, ReferencedExport,
+  DependencyId, DependencyType, ExportProvided, ExportsInfo, ExportsInfoArtifact, ExportsInfoData,
+  GroupOptions, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, Plugin, ReferencedExport,
   ReferencedExportFlags, ReferencedExportPath, RuntimeSpec, SideEffectsOptimizeArtifact,
   SideEffectsStateArtifact, UsageState, build_module_graph::BuildModuleGraphArtifact,
   get_entry_runtime, incremental::IncrementalPasses, is_exports_object_referenced,
@@ -35,6 +35,7 @@ struct ModuleTasks {
   blocks: Vec<ProcessBlockTask>,
   nested: Vec<NestedTask>,
   non_nested: Vec<(ModuleIdentifier, NonNestedTask)>,
+  namespace_escapes: Vec<(ModuleIdentifier, Option<ModuleIdentifier>)>,
 }
 
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
@@ -56,6 +57,8 @@ pub struct FlagDependencyUsagePluginProxy<'a> {
   build_module_graph_artifact: &'a mut BuildModuleGraphArtifact,
   exports_info_artifact: &'a mut ExportsInfoArtifact,
   exports_info_module_map: HashMap<ExportsInfo, ModuleIdentifier>,
+  // An absent origin identifies a namespace that must keep its original names.
+  namespace_escape_origins: IdentifierMap<Option<ModuleIdentifier>>,
 }
 
 #[allow(unused)]
@@ -72,7 +75,18 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
       build_module_graph_artifact,
       exports_info_artifact,
       exports_info_module_map: HashMap::default(),
+      namespace_escape_origins: IdentifierMap::default(),
     }
+  }
+
+  fn mangle_escaping_namespace(&self, module_id: &ModuleIdentifier) -> bool {
+    self
+      .compilation
+      .options
+      .optimization
+      .mangle_exports
+      .is_enable()
+      && !matches!(self.namespace_escape_origins.get(module_id), Some(None))
   }
 
   async fn apply(&mut self) {
@@ -178,8 +192,21 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
         blocks,
         nested,
         non_nested,
+        namespace_escapes,
       } in collected
       {
+        // An original-name wrapper created by each importer would break namespace identity.
+        for (module, origin) in namespace_escapes {
+          self
+            .namespace_escape_origins
+            .entry(module)
+            .and_modify(|first_origin| {
+              if *first_origin != origin {
+                *first_origin = None;
+              }
+            })
+            .or_insert(origin);
+        }
         for block in blocks {
           q.enqueue(block);
         }
@@ -218,19 +245,18 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
             let module = mg
               .module_by_identifier(&module_id)
               .expect("should have module");
-            let is_exports_type_unset = matches!(
-              module.build_meta().exports_type(),
-              BuildMetaExportsType::Unset
-            );
+            let exports_type = module.build_meta().exports_type();
             let is_side_effect_free =
               module_declared_side_effect_free(module.as_ref()).unwrap_or_default();
 
+            let mangle_escaping_namespace = self.mangle_escaping_namespace(&module_id);
             let mut res = vec![];
             for (runtime, force_side_effects, exports) in tasks {
               let module_res = process_referenced_module_without_nested(
                 module_id,
-                is_exports_type_unset,
+                exports_type,
                 is_side_effect_free,
+                mangle_escaping_namespace,
                 &mut exports_info,
                 exports,
                 runtime,
@@ -301,6 +327,8 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
       self.global,
     );
     let mut map = IdentifierMap::with_capacity_and_hasher(dependencies.len(), Default::default());
+    let mut namespace_escapes = vec![];
+    let track_namespace_escapes = compilation.options.optimization.mangle_exports.is_enable();
 
     for (dep_id, module_id) in dependencies {
       let referenced_exports_result = get_dependency_referenced_exports(
@@ -324,6 +352,12 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
         );
 
       if let Some(referenced_exports) = referenced_exports_result {
+        if track_namespace_escapes
+          && matches!(referenced_exports.as_slice(), [export] if export.is_mangleable_namespace())
+        {
+          namespace_escapes.push((module_id, module_graph.get_parent_module(&dep_id).copied()));
+        }
+
         // An active import() must evaluate its target even when no exports are
         // read and package metadata declares the target side-effect-free.
         let force_evaluation = matches!(
@@ -387,6 +421,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
       blocks,
       nested,
       non_nested,
+      namespace_escapes,
     }
   }
 
@@ -430,6 +465,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
     side_effects_state_artifact: &SideEffectsStateArtifact,
   ) -> Vec<ProcessBlockTask> {
     let mut queue = vec![];
+    let mangle_escaping_namespace = self.mangle_escaping_namespace(&module_id);
     let mut module_graph = self.build_module_graph_artifact.get_module_graph_mut();
     let module = module_graph
       .module_by_identifier(&module_id)
@@ -455,14 +491,19 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
       }
 
       for used_export_info in used_exports {
+        let mangleable_namespace = used_export_info.is_mangleable_namespace()
+          && mangle_escaping_namespace
+          && module.build_meta().exports_type() == BuildMetaExportsType::Namespace;
         let can_mangle = used_export_info.can_mangle();
         let can_inline = used_export_info.can_inline();
         let ns_access = used_export_info.ns_access();
         let used_exports = used_export_info.name;
         if used_exports.is_empty() {
-          let flag = mgm_exports_info
-            .as_data_mut(self.exports_info_artifact)
-            .set_used_in_unknown_way(runtime.as_deref());
+          let flag = process_namespace_reference(
+            mgm_exports_info.as_data_mut(self.exports_info_artifact),
+            runtime.as_deref(),
+            mangleable_namespace,
+          );
 
           if flag {
             queue.push((
@@ -635,9 +676,17 @@ fn merge_referenced_exports(
   old_referenced_exports: Option<ProcessModuleReferencedExports>,
   referenced_exports: Vec<ReferencedExport>,
 ) -> Option<ProcessModuleReferencedExports> {
+  if matches!(
+    &old_referenced_exports,
+    Some(ProcessModuleReferencedExports::ExtendRef(exports))
+      if is_exports_object_referenced(exports) && !exports[0].is_mangleable_namespace()
+  ) {
+    return old_referenced_exports;
+  }
   if old_referenced_exports.is_none()
     || matches!(old_referenced_exports, Some(ProcessModuleReferencedExports::ExtendRef(ref v)) if is_no_exports_referenced(v))
-    || is_exports_object_referenced(&referenced_exports)
+    || (is_exports_object_referenced(&referenced_exports)
+      && !referenced_exports[0].is_mangleable_namespace())
   {
     return Some(ProcessModuleReferencedExports::ExtendRef(
       referenced_exports,
@@ -770,10 +819,12 @@ fn get_dependency_referenced_exports(
   }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn process_referenced_module_without_nested(
   module_id: ModuleIdentifier,
-  is_exports_type_unset: bool,
+  exports_type: BuildMetaExportsType,
   is_side_effect_free: bool,
+  mangle_escaping_namespaces: bool,
   exports_info: &mut ExportsInfoData,
   used_exports: Vec<ReferencedExport>,
   runtime: SharedRuntimeSpec,
@@ -781,7 +832,7 @@ fn process_referenced_module_without_nested(
 ) -> Vec<ProcessBlockTask> {
   let mut queue = vec![];
   if !used_exports.is_empty() {
-    if is_exports_type_unset {
+    if exports_type == BuildMetaExportsType::Unset {
       let flag = exports_info.set_used_without_info(runtime.as_deref());
       if flag {
         queue.push((
@@ -794,12 +845,16 @@ fn process_referenced_module_without_nested(
     }
 
     for used_export_info in used_exports {
+      let mangleable_namespace = used_export_info.is_mangleable_namespace()
+        && mangle_escaping_namespaces
+        && exports_type == BuildMetaExportsType::Namespace;
       let can_mangle = used_export_info.can_mangle();
       let can_inline = used_export_info.can_inline();
       let ns_access = used_export_info.ns_access();
       let used_exports = used_export_info.name;
       if used_exports.is_empty() {
-        let flag = exports_info.set_used_in_unknown_way(runtime.as_deref());
+        let flag =
+          process_namespace_reference(exports_info, runtime.as_deref(), mangleable_namespace);
 
         if flag {
           queue.push((
@@ -855,4 +910,33 @@ fn process_referenced_module_without_nested(
     }
   }
   queue
+}
+
+fn process_namespace_reference(
+  exports_info: &mut ExportsInfoData,
+  runtime: Option<&RuntimeSpec>,
+  mangleable_namespace: bool,
+) -> bool {
+  if !mangleable_namespace
+    || !matches!(
+      exports_info.other_exports_info().provided(),
+      Some(ExportProvided::NotProvided)
+    )
+  {
+    return exports_info.set_used_in_unknown_way(runtime);
+  }
+
+  let mut changed = exports_info.set_all_known_exports_used(runtime);
+  // Preserve the namespace marker even though other exports are no longer used in an unknown way.
+  changed |= exports_info
+    .ensure_owned_export_info(&"__esModule".into())
+    .set_used(UsageState::Used, runtime);
+  for export_info in exports_info.exports_mut().values_mut() {
+    // Namespace member accesses must retain real bindings, including delete expressions.
+    if export_info.can_inline_use() != Some(CanInlineUse::No) {
+      export_info.set_can_inline_use(Some(CanInlineUse::No));
+      changed = true;
+    }
+  }
+  changed
 }
