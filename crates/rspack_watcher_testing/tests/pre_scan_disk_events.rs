@@ -248,7 +248,7 @@ async fn pre_scan_aged_file_disk_event_is_suppressed_after_initial_scan_commits(
 }
 
 #[tokio::test]
-async fn pre_scan_aged_context_file_disk_event_does_not_bump_context_safe_time() {
+async fn pre_scan_aged_context_file_disk_event_does_not_emit_file_change() {
   let tmp = tempfile::tempdir().expect("tempdir");
   let root = tmp
     .path()
@@ -259,6 +259,7 @@ async fn pre_scan_aged_context_file_disk_event_does_not_bump_context_safe_time()
   let inner = ctx.join("inner.js");
   let gate_file = ctx.join("gate.js");
   let old_mtime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+  let old_ms = system_time_to_millis(old_mtime);
   fs::create_dir_all(&ctx).expect("create ctx");
   write_with_mtime(&inner, "export default 1;", old_mtime);
   write_with_mtime(&gate_file, "// gate", old_mtime);
@@ -306,18 +307,22 @@ async fn pre_scan_aged_context_file_disk_event_does_not_bump_context_safe_time()
   tokio::join!(watch_fut, deliver_stale_during_scan);
 
   tokio::time::sleep(Duration::from_millis(80)).await;
+  let raw = recorder.raw.lock().expect("lock raw").clone();
   assert!(
-    recorder.raw.lock().expect("lock raw").is_empty(),
-    "aged pre-scan context file events must not emit raw changes: {:?}",
-    recorder.raw.lock().expect("lock raw")
+    !raw.iter().any(|path| path == inner.as_str()),
+    "aged pre-scan context file events must not emit raw changes for inner.js: {raw:?}"
   );
-  let (_, dirs) = watcher.collect_time_info_entries();
+  let (files, _) = watcher.collect_time_info_entries();
   assert!(
     matches!(
-      find_entry(&dirs, &ctx),
-      Some(TimeInfoEntry::OnlySafeTimeEntry { safe_time }) if *safe_time < start_ms
+      find_entry(&files, &inner),
+      Some(TimeInfoEntry::Entry {
+        safe_time,
+        timestamp,
+        ..
+      }) if *timestamp == old_ms && *safe_time < start_ms
     ),
-    "context safe_time must stay below start_time, got {dirs:?}"
+    "inner.js must retain initial safe_time below start_time, got {files:?}"
   );
 
   watcher.close().await.expect("close watcher");

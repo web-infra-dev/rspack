@@ -422,6 +422,13 @@ impl ScanHarness {
     self.state.manager.collect_time_info_entries()
   }
 
+  pub fn watcher_counts(&self) -> (usize, (usize, usize)) {
+    (
+      self.state.manager.directories.len(),
+      self.state.index_sizes(),
+    )
+  }
+
   pub fn reset(&self) {
     self.state.reset();
   }
