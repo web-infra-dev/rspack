@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { defineConfig, definePlugin } from '@rspack/cli';
-import { DefinePlugin } from '@rspack/core';
+import { DefinePlugin, NormalModule } from '@rspack/core';
 
 export default defineConfig({
   devtool: 'source-map',
@@ -60,7 +60,9 @@ export default defineConfig({
           ]),
         );
         const literal = [...stats.compilation.modules].find(
-          (m) => path.basename(m.resource ?? '') === 'literal.js',
+          (m) =>
+            m instanceof NormalModule &&
+            path.basename(m.resource) === 'literal.js',
         );
         // A shared root with OPTIONS.handler must not reparse this module.
         expect(literal?.originalSource()?.source().toString()).toContain(
