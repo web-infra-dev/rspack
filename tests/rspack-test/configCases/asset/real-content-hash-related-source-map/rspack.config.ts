@@ -11,6 +11,17 @@ class Plugin {
           expect(sourceMap).toBe(`${asset.name}.map`);
         }
       }
+
+      for (const chunk of compilation.chunks) {
+        for (const filename of chunk.files) {
+          const asset = compilation.getAsset(filename);
+          expect(asset).toBeDefined();
+          const sourceMap = asset?.info.related?.sourceMap;
+          if (sourceMap) {
+            expect(chunk.auxiliaryFiles.has(sourceMap)).toBe(true);
+          }
+        }
+      }
     });
   }
 }

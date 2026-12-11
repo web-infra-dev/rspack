@@ -28,7 +28,12 @@ export default defineConfig({
             stage: Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL,
           },
           () => {
+            const chunk = [...compilation.chunks].find((chunk) =>
+              chunk.files.has('chunk2_js.bundle0.js'),
+            );
+            expect(chunk).toBeDefined();
             compilation.deleteAsset('chunk2_js.bundle0.js');
+            expect(chunk?.files.has('chunk2_js.bundle0.js')).toBe(false);
           },
         );
         compilation.hooks.processAssets.tap(
@@ -37,6 +42,12 @@ export default defineConfig({
             stage: Compilation.PROCESS_ASSETS_STAGE_ANALYSE,
           },
           () => {
+            const chunk = [...compilation.chunks].find((chunk) =>
+              chunk.files.has('chunk_js.bundle0.js'),
+            );
+            expect(chunk?.auxiliaryFiles.has('chunk_js.bundle0.js.map')).toBe(
+              true,
+            );
             expect(compilation.getAsset('chunk_js.bundle0.js')).not.toBe(
               undefined,
             );
@@ -66,6 +77,10 @@ export default defineConfig({
               },
             );
             compilation.deleteAsset('chunk_js.bundle0.js');
+            expect(chunk?.files.has('chunk_js.bundle0.js')).toBe(false);
+            expect(chunk?.auxiliaryFiles.has('chunk_js.bundle0.js.map')).toBe(
+              false,
+            );
             expect(compilation.getAsset('chunk_js.bundle0.js')).toBe(undefined);
             expect(compilation.getAsset('chunk_js.bundle0.js.map')).toBe(
               undefined,
