@@ -164,10 +164,6 @@ use crate::{
 pub const EXPECTED_RSPACK_CORE_VERSION: &str = rspack_workspace::rspack_pkg_version!();
 
 /// @internal
-#[napi]
-pub const SUPPORTS_NATIVE_OUTPUT_FILE_SYSTEM: bool = cfg!(not(target_family = "wasm"));
-
-/// @internal
 #[napi(string_enum)]
 pub enum OutputFileSystemKind {
   #[napi(value = "NativeFileSystem")]
@@ -402,7 +398,7 @@ impl JsCompiler {
       let output_filesystem: Arc<dyn WritableFileSystem> =
         match output_filesystem {
           Either::A(OutputFileSystemKind::Native) => {
-            if !SUPPORTS_NATIVE_OUTPUT_FILE_SYSTEM {
+            if cfg!(target_family = "wasm") {
               return Err(Error::new(
                 Status::InvalidArg,
                 "Native output filesystem is unavailable on this target",
@@ -751,8 +747,11 @@ fn sync_trace_event(events: Vec<RawTraceEvent>) {
   trace_event::sync_trace_event(events);
 }
 
-fn node_init(mut _exports: Object, env: Env) -> Result<()> {
+fn node_init(mut exports: Object, env: Env) -> Result<()> {
   rspack_core::set_thread_local_allocator(Box::new(allocator::NapiAllocatorImpl::new(env)));
+  if cfg!(not(target_family = "wasm")) {
+    exports.set_named_property("nativeOutputFileSystem", OutputFileSystemKind::Native)?;
+  }
   Ok(())
 }
 

@@ -61,6 +61,10 @@ export type JsSourceFromJs =
 
 export type CompilerId = number;
 export type CompilationId = number;
+
+/** @internal */
+export declare const nativeOutputFileSystem: OutputFileSystemKind | undefined;
+
 /* -- banner.d.ts end -- */
 
 /* -- napi-rs generated below -- */
@@ -3616,9 +3620,6 @@ export interface SourcePosition {
   line: number
   column?: number
 }
-
-/** @internal */
-export declare const SUPPORTS_NATIVE_OUTPUT_FILE_SYSTEM: boolean
 
 export declare function sync(path: string, request: string): ResolveResult
 

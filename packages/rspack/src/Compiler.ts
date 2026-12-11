@@ -43,7 +43,6 @@ import * as rspackExports from './exports';
 import {
   ThreadsafeInputNodeFS,
   ThreadsafeIntermediateNodeFS,
-  ThreadsafeOutputNodeFS,
 } from './FileSystem';
 import type { FileSystemInfoEntry } from './FileSystemInfo';
 import type { rspack } from './index';
@@ -51,6 +50,7 @@ import Cache from './lib/Cache';
 import CacheFacade from './lib/CacheFacade';
 import { Logger, type LogTypeEnum } from './logging/Logger';
 import { NormalModuleFactory } from './NormalModuleFactory';
+import { getOutputFileSystemForBinding } from './node/NodeEnvironmentPlugin';
 import { ResolverFactory } from './ResolverFactory';
 import { RuleSetCompiler } from './RuleSetCompiler';
 import { createCompilerRuntimeGlobals } from './RuntimeGlobals';
@@ -954,19 +954,12 @@ class Compiler {
     const compilerRef = new WeakRef(this);
 
     try {
-      const useNativeOutputFileSystem =
-        (options.mode === 'production' || !options.mode) &&
-        binding.SUPPORTS_NATIVE_OUTPUT_FILE_SYSTEM &&
-        !process.permission &&
-        ThreadsafeOutputNodeFS.isDefault(this.outputFileSystem);
       this.#instance = new binding.JsCompiler(
         this.compilerPath,
         this.#rawOptions,
         this.#builtinPlugins,
         this.#registers,
-        useNativeOutputFileSystem
-          ? binding.OutputFileSystemKind.Native
-          : ThreadsafeOutputNodeFS.__to_binding(this.outputFileSystem),
+        getOutputFileSystemForBinding(this),
         this.intermediateFileSystem
           ? ThreadsafeIntermediateNodeFS.__to_binding(
               this.intermediateFileSystem,
