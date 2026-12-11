@@ -43,16 +43,14 @@ impl ResolverFactory {
 
   pub fn get(&self, options: ResolveOptionsWithDependencyType) -> Arc<Resolver> {
     if let Some(r) = self.resolvers.get(&options) {
-      r.clone()
-    } else {
-      let base_options = self.base_options.clone();
-      let merged_options = match &options.resolve_options {
-        Some(o) => base_options.merge(*o.clone()),
-        None => base_options,
-      };
-      let resolver = Arc::new(self.resolver.clone_with_options(merged_options, &options));
-      self.resolvers.insert(options, resolver.clone());
-      resolver
+      return r.clone();
     }
+    let base_options = self.base_options.clone();
+    let merged_options = match &options.resolve_options {
+      Some(o) => base_options.merge(*o.clone()),
+      None => base_options,
+    };
+    let resolver = Arc::new(self.resolver.clone_with_options(merged_options, &options));
+    self.resolvers.entry(options).or_insert(resolver).clone()
   }
 }

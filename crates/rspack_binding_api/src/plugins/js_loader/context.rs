@@ -4,7 +4,7 @@ use napi::{Env, JsValue, ValueType, bindgen_prelude::*};
 use napi_derive::napi;
 use rspack_core::{
   CodeFilter, Content, LoaderContext, LoaderDependencies, ModuleExecutorHandle, ModuleIdentifier,
-  RunnerContext,
+  ResolverFactory, RunnerContext,
 };
 use rspack_error::ToStringResultToRspackResultExt;
 use rspack_loader_runner::State as LoaderState;
@@ -15,9 +15,13 @@ use rustc_hash::FxHashMap as HashMap;
 use crate::{
   compilation::JsExecuteModuleResult,
   compiler_scoped_tsfn::CompilerScopedTsFnManager,
-  error::{ErrorCode, JsRspackDiagnostic, RspackError},
+  error::{ErrorCode, JsRspackDiagnostic, RspackError, RspackResultToNapiResultExt},
   filename::JsFilename,
   module::ModuleObject,
+  options::raw_resolve::{
+    RawResolveOptionsWithDependencyType, normalize_raw_resolve_options_with_dependency_type,
+  },
+  resolver::JsResolver,
   utils::{CallbackError, callbackify},
 };
 
@@ -185,16 +189,32 @@ impl From<JsLoaderDependencies> for LoaderDependencies {
 #[napi]
 pub struct JsLoaderContext {
   module_executor: Option<ModuleExecutorHandle>,
+  resolver_factory: Arc<ResolverFactory>,
 }
 
 impl JsLoaderContext {
-  pub fn new(module_executor: Option<ModuleExecutorHandle>) -> Self {
-    Self { module_executor }
+  pub fn new(
+    module_executor: Option<ModuleExecutorHandle>,
+    resolver_factory: Arc<ResolverFactory>,
+  ) -> Self {
+    Self {
+      module_executor,
+      resolver_factory,
+    }
   }
 }
 
 #[napi]
 impl JsLoaderContext {
+  #[napi(ts_args_type = "options?: RawResolveOptionsWithDependencyType")]
+  pub fn get_resolver(
+    &self,
+    raw: Option<RawResolveOptionsWithDependencyType>,
+  ) -> napi::Result<JsResolver> {
+    let options =
+      normalize_raw_resolve_options_with_dependency_type(raw, false).to_napi_result()?;
+    Ok(JsResolver::new(self.resolver_factory.get(options)))
+  }
   #[allow(clippy::too_many_arguments)]
   #[napi(
     ts_args_type = "request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error | null, res?: JsExecuteModuleResult) => void"
@@ -361,7 +381,10 @@ impl TryFrom<&mut LoaderContext<RunnerContext>> for JsLoaderRunRequest {
         items: cx.loader_items.iter().map(Into::into).collect(),
         loader_index: cx.loader_index,
       },
-      context: JsLoaderContext::new(cx.context.module_executor.clone()),
+      context: JsLoaderContext::new(
+        cx.context.module_executor.clone(),
+        cx.context.resolver_factory.clone(),
+      ),
     })
   }
 }
