@@ -89,6 +89,17 @@ impl TimeInfoCollector {
     if local_safe_time > 0 {
       self.dw_safe_times.push((dw.path.clone(), local_safe_time));
     }
+    if dw.routes().has_entry_forwards() {
+      dw.routes()
+        .for_each_entry_forward_pair(|target_file, parent| {
+          if let Some(ft) = dw.files.get(target_file).and_then(|rec| rec.time) {
+            let safe_time = ft.narrowed().safe_time;
+            if safe_time > 0 {
+              self.dw_safe_times.push((parent.clone(), safe_time));
+            }
+          }
+        });
+    }
     if dw.has_forward_parents() {
       let lexical_owner = DirectoryWatcher::owner(&dw.path);
       let mut extra_parents = Vec::new();
@@ -103,7 +114,7 @@ impl TimeInfoCollector {
           .insert(dw.path.clone(), extra_parents);
       }
     }
-    if dw.is_active_directory() {
+    if dw.is_active_directory() && (dw.has_explicit_directory_sub() || dw.nested_watching) {
       let summary = build_dir_summary(dw, local_safe_time, follow_symlinks);
       if summary.disk_state == DirDiskState::Absent {
         self.has_absent_dir = true;

@@ -8,9 +8,11 @@ use rspack_util::time::current_time;
 
 use super::{EventOrigin, EventTarget};
 use crate::{
+  WatchPattern,
   directory_watcher::DirectoryWatcher,
+  scan::{ContextSymlinkTarget, resolve_context_symlink_in_dir},
   time::{ReportedBaseline, disk_mtime, metadata_mtime, mtime_accuracy, mtime_to_millis},
-  watcher_manager::{WatcherManager, os_dir_path},
+  watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
 
 pub(super) struct PresentEntry {
@@ -47,15 +49,28 @@ impl PresentEntry {
 
 pub(super) enum PresentUpdate {
   Skip,
-  Proceed { scan_new_subdir: bool },
+  Proceed {
+    scan_new_subdir: bool,
+    symlink_watch_patterns: Vec<WatchPattern>,
+    rewatch_dir: Option<InternedPath>,
+  },
 }
 
 struct NonDirUpdate {
   proceed: bool,
   was_dir_now_file: bool,
+  followed_dir_symlink: bool,
+  clear_file_symlink: bool,
 }
 
-pub(super) fn update_present_entry(
+#[derive(Default)]
+struct SymlinkSyncOutcome {
+  scan_new_subdir: bool,
+  symlink_watch_patterns: Vec<WatchPattern>,
+  rewatch_dir: Option<InternedPath>,
+}
+
+pub(super) async fn update_present_entry(
   manager: &Arc<WatcherManager>,
   target: &EventTarget<'_>,
   entry: &PresentEntry,
@@ -74,6 +89,8 @@ pub(super) fn update_present_entry(
     }
     return PresentUpdate::Proceed {
       scan_new_subdir: false,
+      symlink_watch_patterns: Vec::new(),
+      rewatch_dir: None,
     };
   };
 
@@ -89,13 +106,16 @@ pub(super) fn update_present_entry(
   let mut was_dir_now_file = false;
   let mut need_record_new_dir = false;
   let mut should_proceed = true;
+  let mut is_nested = false;
+  let mut followed_dir_symlink = false;
+  let mut clear_file_symlink = false;
 
   if let Some(mut dw) = manager.directories.get_mut(owner_dir) {
     let is_watched_path = dw
       .routes()
       .entry_subscribers()
       .has_file_or_missing(target.path);
-    let is_nested = dw.nested_watching;
+    is_nested = dw.nested_watching;
     if entry.is_dir
       && (is_watched_path || is_nested)
       && let Some(current_mtime) = entry.mtime
@@ -120,12 +140,19 @@ pub(super) fn update_present_entry(
         );
         should_proceed = non_dir.proceed;
         was_dir_now_file = non_dir.was_dir_now_file;
-      } else if !dw.directories.contains(&target.norm) && !already_explicit_dir {
-        if is_nested {
-          need_record_new_dir = true;
-        } else {
-          dw.set_directory(&target.norm, entry.birthtime, entry.mtime, false);
-          dw.scan_mut().record_live_update(&target.norm);
+        followed_dir_symlink = non_dir.followed_dir_symlink;
+        clear_file_symlink = non_dir.clear_file_symlink;
+      } else {
+        if dw.routes().has_outgoing_file_forward(target.path) {
+          clear_file_symlink = true;
+        }
+        if !dw.directories.contains(&target.norm) && !already_explicit_dir {
+          if is_nested {
+            need_record_new_dir = true;
+          } else {
+            dw.set_directory(&target.norm, entry.birthtime, entry.mtime, false);
+            dw.scan_mut().record_live_update(&target.norm);
+          }
         }
       }
     }
@@ -133,6 +160,10 @@ pub(super) fn update_present_entry(
 
   if !should_proceed {
     return PresentUpdate::Skip;
+  }
+
+  if clear_file_symlink {
+    manager.detach_file_symlink_forward(owner_dir, target.path);
   }
 
   if was_dir_now_file {
@@ -144,12 +175,133 @@ pub(super) fn update_present_entry(
       manager.record_discovered_directory(&target.norm, entry.birthtime, entry.mtime, false);
     return PresentUpdate::Proceed {
       scan_new_subdir: added,
+      symlink_watch_patterns: Vec::new(),
+      rewatch_dir: None,
+    };
+  }
+
+  if !matches!(origin, EventOrigin::Scan)
+    && manager.follow_symlinks
+    && is_nested
+    && entry.is_symlink
+  {
+    let sync =
+      sync_context_symlink_entry(manager, owner_dir, target, entry, followed_dir_symlink).await;
+    return PresentUpdate::Proceed {
+      scan_new_subdir: sync.scan_new_subdir,
+      symlink_watch_patterns: sync.symlink_watch_patterns,
+      rewatch_dir: sync.rewatch_dir,
     };
   }
 
   PresentUpdate::Proceed {
     scan_new_subdir: false,
+    symlink_watch_patterns: Vec::new(),
+    rewatch_dir: None,
   }
+}
+
+async fn sync_context_symlink_entry(
+  manager: &Arc<WatcherManager>,
+  owner_dir: &InternedPath,
+  target: &EventTarget<'_>,
+  entry: &PresentEntry,
+  followed_dir_symlink: bool,
+) -> SymlinkSyncOutcome {
+  let mut outcome = SymlinkSyncOutcome::default();
+  match resolve_context_symlink_in_dir(owner_dir, target.path) {
+    Some(ContextSymlinkTarget::Directory {
+      target: target_dir,
+      birthtime,
+      mtime,
+    }) => {
+      manager.detach_file_symlink_forward(owner_dir, target.path);
+      if !manager.has_no_ignored() && manager.is_ignored_path(target_dir.as_ref()).await {
+        if followed_dir_symlink {
+          demote_followed_dir_symlink_to_file(manager, owner_dir, target, entry);
+        }
+        return outcome;
+      }
+      let target_norm = normalize_dir_path(&target_dir);
+      if followed_dir_symlink {
+        let existing = manager
+          .directories
+          .get(&target.norm)
+          .and_then(|dw| dw.routes().outgoing_forward_single().cloned());
+        if existing.as_ref() != Some(&target_norm) {
+          manager.reset_retargeted_symlink_dir(&target.norm);
+          if let Some(armed) = manager.attach_symlink_dir_forward(&target.norm, &target_dir)
+            && !crate::USE_DIRECTORY_WATCHES
+          {
+            outcome.symlink_watch_patterns.push(WatchPattern {
+              path: armed,
+              mode: notify::RecursiveMode::Recursive,
+            });
+          }
+          outcome.scan_new_subdir = true;
+          outcome.rewatch_dir = Some(target.norm.clone());
+        }
+      } else {
+        let added = manager.record_discovered_directory(&target.norm, birthtime, mtime, false);
+        if let Some(armed) = manager.attach_symlink_dir_forward(&target.norm, &target_dir)
+          && !crate::USE_DIRECTORY_WATCHES
+        {
+          outcome.symlink_watch_patterns.push(WatchPattern {
+            path: armed,
+            mode: notify::RecursiveMode::Recursive,
+          });
+        }
+        outcome.scan_new_subdir = added;
+      }
+    }
+    Some(ContextSymlinkTarget::File {
+      target: target_file,
+      mtime: target_mtime,
+    }) => {
+      if followed_dir_symlink {
+        demote_followed_dir_symlink_to_file(manager, owner_dir, target, entry);
+      }
+      if manager.has_no_ignored() || !manager.is_ignored_path(target_file.as_ref()).await {
+        if let Some(target_owner) = manager.attach_file_symlink_forward(
+          owner_dir,
+          target.path.clone(),
+          target_file,
+          target_mtime,
+        ) {
+          outcome.symlink_watch_patterns.push(WatchPattern {
+            path: target_owner,
+            mode: notify::RecursiveMode::NonRecursive,
+          });
+        }
+      } else {
+        manager.detach_file_symlink_forward(owner_dir, target.path);
+      }
+    }
+    None => {
+      manager.detach_file_symlink_forward(owner_dir, target.path);
+      if followed_dir_symlink {
+        demote_followed_dir_symlink_to_file(manager, owner_dir, target, entry);
+      }
+    }
+  }
+  outcome
+}
+
+fn demote_followed_dir_symlink_to_file(
+  manager: &WatcherManager,
+  owner_dir: &InternedPath,
+  target: &EventTarget<'_>,
+  entry: &PresentEntry,
+) {
+  if let Some(mut dw) = manager.directories.get_mut(owner_dir) {
+    dw.remove_subdir(&target.norm);
+    if let Some(current_mtime) = entry.mtime {
+      dw.set_file_time(target.path, current_mtime, false, false);
+    }
+    dw.record_context_file_if_nested(target.path);
+    dw.scan_mut().record_live_update(target.path);
+  }
+  manager.handle_directory_not_dir(&target.norm);
 }
 
 /// Watched file/missing deduplication and baseline advance.
@@ -208,6 +360,7 @@ fn update_non_dir_entry(
 ) -> NonDirUpdate {
   let mut proceed = true;
   let mut was_dir_now_file = false;
+  let clear_file_symlink = !entry.is_symlink && dw.routes().has_outgoing_file_forward(target.path);
   let followed_dir_symlink = entry.is_symlink
     && follow_symlinks
     && dw.directories.contains(&target.norm)
@@ -217,7 +370,9 @@ fn update_non_dir_entry(
   }
   if !followed_dir_symlink {
     if !is_watched_path && !matches!(origin, EventOrigin::Scan) {
-      let initial = dw.scan().is_initial();
+      let initial = dw.scan().is_initial()
+        && !dw.has_forward_parents()
+        && !dw.routes().has_entry_forward(target.path);
       if let Some(current_mtime) = entry.mtime
         && !dw.set_file_time(target.path, current_mtime, initial, false)
       {
@@ -244,5 +399,7 @@ fn update_non_dir_entry(
   NonDirUpdate {
     proceed,
     was_dir_now_file,
+    followed_dir_symlink,
+    clear_file_symlink,
   }
 }

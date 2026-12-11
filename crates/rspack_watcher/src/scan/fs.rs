@@ -6,13 +6,27 @@ use crate::{time::metadata_mtime, watcher_manager::os_dir_path};
 
 pub(super) const EBUSY_MAX_RETRIES: u32 = 5;
 
+pub(crate) enum ContextSymlinkTarget {
+  File {
+    target: InternedPath,
+    mtime: Option<SystemTime>,
+  },
+  Directory {
+    target: InternedPath,
+    birthtime: SystemTime,
+    mtime: Option<SystemTime>,
+  },
+}
+
 pub(super) enum ScannedEntryKind {
   File {
     mtime: SystemTime,
+    symlink_target: Option<(InternedPath, Option<SystemTime>)>,
   },
   Directory {
     birthtime: SystemTime,
     mtime: Option<SystemTime>,
+    symlink_target: Option<InternedPath>,
   },
 }
 
@@ -46,13 +60,13 @@ pub(super) fn is_retryable_ebusy(err: &std::io::Error) -> bool {
 }
 
 /// Resolves a symlink entry under `follow_symlinks && nested_watching`: follows
-/// directory symlinks except dangling links, links into their own directory, or
-/// links pointing above themselves.
-fn resolve_followed_dir_symlink(
+/// directory and external file symlinks except dangling links, links into their
+/// own directory, or links pointing above themselves.
+pub(crate) fn resolve_context_symlink(
   os_path: &Path,
   path: &InternedPath,
   real_dir: &Path,
-) -> Option<std::fs::Metadata> {
+) -> Option<ContextSymlinkTarget> {
   let target = std::fs::canonicalize(os_path).ok()?.assert_utf8();
   let into_own_directory = target.parent() == Some(real_dir);
   let above_itself = path
@@ -61,9 +75,34 @@ fn resolve_followed_dir_symlink(
   if into_own_directory || above_itself {
     return None;
   }
-  std::fs::metadata(&target)
-    .ok()
-    .filter(std::fs::Metadata::is_dir)
+  let meta = std::fs::metadata(&target).ok()?;
+  if meta.is_dir() {
+    Some(ContextSymlinkTarget::Directory {
+      target: InternedPath::from(target),
+      birthtime: metadata_birthtime(&meta),
+      mtime: meta.modified().ok(),
+    })
+  } else if meta.is_file() {
+    Some(ContextSymlinkTarget::File {
+      target: InternedPath::from(target),
+      mtime: metadata_mtime(&meta),
+    })
+  } else {
+    None
+  }
+}
+
+/// Resolves a symlink inside `owner_dir` on a live disk event by canonicalizing
+/// `owner_dir` first so cycle/same-dir checks match `scan/fs.rs`.
+pub(crate) fn resolve_context_symlink_in_dir(
+  owner_dir: &InternedPath,
+  path: &InternedPath,
+) -> Option<ContextSymlinkTarget> {
+  let real_dir = std::fs::canonicalize(os_dir_path(owner_dir).as_ref())
+    .ok()?
+    .assert_utf8();
+  let os_path = os_dir_path(path);
+  resolve_context_symlink(&os_path, path, real_dir.as_path())
 }
 
 fn metadata_birthtime(meta: &std::fs::Metadata) -> SystemTime {
@@ -81,18 +120,29 @@ fn stat_scanned_entry(
   let os_path = os_dir_path(&path);
   let own = std::fs::symlink_metadata(&*os_path).ok()?;
   let is_symlink = own.file_type().is_symlink();
+  let mut file_symlink_target = None;
 
-  if is_symlink
-    && let Some(real_dir) = real_dir
-    && let Some(dir_meta) = resolve_followed_dir_symlink(&os_path, &path, real_dir.as_path())
-  {
-    return Some(ScannedEntry {
-      path,
-      kind: ScannedEntryKind::Directory {
-        birthtime: metadata_birthtime(&dir_meta),
-        mtime: dir_meta.modified().ok(),
-      },
-    });
+  if is_symlink && let Some(real_dir) = real_dir {
+    match resolve_context_symlink(&os_path, &path, real_dir.as_path()) {
+      Some(ContextSymlinkTarget::Directory {
+        target,
+        birthtime,
+        mtime,
+      }) => {
+        return Some(ScannedEntry {
+          path,
+          kind: ScannedEntryKind::Directory {
+            birthtime,
+            mtime,
+            symlink_target: Some(target),
+          },
+        });
+      }
+      Some(ContextSymlinkTarget::File { target, mtime }) => {
+        file_symlink_target = Some((target, mtime));
+      }
+      None => {}
+    }
   }
 
   if !is_symlink && own.is_dir() {
@@ -101,6 +151,7 @@ fn stat_scanned_entry(
       kind: ScannedEntryKind::Directory {
         birthtime: metadata_birthtime(&own),
         mtime: own.modified().ok(),
+        symlink_target: None,
       },
     });
   }
@@ -113,7 +164,10 @@ fn stat_scanned_entry(
   let mtime = metadata_mtime(&mtime_meta)?;
   Some(ScannedEntry {
     path,
-    kind: ScannedEntryKind::File { mtime },
+    kind: ScannedEntryKind::File {
+      mtime,
+      symlink_target: file_symlink_target,
+    },
   })
 }
 

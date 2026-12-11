@@ -339,6 +339,32 @@ impl WatcherManager {
       .collect()
   }
 
+  /// External symlink target directories that need OS watches beyond the
+  /// explicit analyzer patterns (for file symlinks on all platforms, and
+  /// directory symlinks on recursive-root platforms such as macOS/Windows).
+  pub(crate) fn external_symlink_watch_patterns(&self) -> Vec<crate::WatchPattern> {
+    let mut patterns = Vec::new();
+    for entry in self.directories.iter() {
+      let dw = entry.value();
+      let dir = entry.key();
+      if !crate::USE_DIRECTORY_WATCHES
+        && dw.exists_on_disk
+        && dw.routes().has_non_lexical_forward_parent(dir)
+      {
+        patterns.push(crate::WatchPattern {
+          path: dir.clone(),
+          mode: notify::RecursiveMode::Recursive,
+        });
+      } else if dw.routes().has_entry_forwards() {
+        patterns.push(crate::WatchPattern {
+          path: dir.clone(),
+          mode: notify::RecursiveMode::NonRecursive,
+        });
+      }
+    }
+    patterns
+  }
+
   #[cfg(feature = "testing")]
   pub fn attach_forward_edge(&self, parent: &InternedPath, target: &InternedPath) -> bool {
     self.attach_forward_directory(parent, target)

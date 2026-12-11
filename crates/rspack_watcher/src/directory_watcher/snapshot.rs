@@ -102,6 +102,20 @@ impl DirectorySnapshot {
     }
   }
 
+  /// Clears physical directory contents when a followed directory symlink is
+  /// retargeted to a different canonical directory, preserving watch ownership.
+  pub(crate) fn reset_for_retarget(&mut self) {
+    self.files.clear();
+    self.directories.clear();
+    self.directory_safe_times.clear();
+    self.context_files.clear();
+    self.removed_times.clear();
+    self.removed_evicted_until = 0;
+    self.observed_dir_time = None;
+    self.exists_on_disk = true;
+    self.scan.cancel();
+  }
+
   pub(crate) fn set_primary_parent_context(&mut self, parent: Option<InternedPath>) {
     self.parent_context = parent;
   }

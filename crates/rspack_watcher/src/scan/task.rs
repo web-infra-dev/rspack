@@ -169,9 +169,16 @@ impl<'a> ScanTask<'a> {
           events,
           child_dirs,
           already_scanned_children,
+          symlink_watch_patterns,
           dir_read,
         } => {
-          out.record_round(dir_read, events, child_dirs, already_scanned_children);
+          out.record_round(
+            dir_read,
+            events,
+            child_dirs,
+            already_scanned_children,
+            symlink_watch_patterns,
+          );
         }
         DirectoryScanOutcome::Restart => {
           if self.restart() {

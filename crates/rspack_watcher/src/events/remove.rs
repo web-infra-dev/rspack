@@ -137,6 +137,7 @@ fn clear_removed_target(
   let mut direct_logical_deps = Vec::new();
   let mut removed_forward_parents = Vec::new();
 
+  let mut removed_file_forward_target = None;
   if let Some(owner_dir) = target.owner.as_ref() {
     manager.update_watcher(owner_dir, |dw| {
       was_dir = dw.directories.contains(&target.norm);
@@ -158,6 +159,10 @@ fn clear_removed_target(
           .entry_subscribers()
           .file_or_missing_logical_paths(target.path, true, true)
       };
+      dw.routes().for_each_entry_forward(target.path, |parent| {
+        removed_forward_parents.push(parent.clone());
+      });
+      removed_file_forward_target = dw.routes_mut().remove_outgoing_file_forward(target.path);
       dw.set_missing(target.path, options.initial_missing);
       if !options.is_scan {
         dw.scan_mut().record_live_update(target.path);
@@ -170,6 +175,9 @@ fn clear_removed_target(
         dw.mark_watch_event(options.now);
       }
     });
+    if let Some(old_target) = removed_file_forward_target {
+      manager.detach_file_symlink_forwards_batch(vec![(owner_dir.clone(), old_target)]);
+    }
   }
 
   if was_dir || manager.directories.contains_key(&target.norm) {
@@ -179,6 +187,9 @@ fn clear_removed_target(
         if lexical_owner.as_ref() != Some(parent) {
           removed_forward_parents.push(parent.clone());
         }
+      });
+      dw.routes().for_each_entry_forward_pair(|_, parent| {
+        removed_forward_parents.push(parent.clone());
       });
     }
     manager.handle_directory_removed(&target.norm);
@@ -227,6 +238,9 @@ fn propagate_removed_ancestors(
         if lexical_owner.as_ref() != Some(parent) {
           bubbled_seeds.push(parent.clone());
         }
+      });
+      dw.routes().for_each_entry_forward_pair(|_, parent| {
+        bubbled_seeds.push(parent.clone());
       });
     }
     manager.handle_directory_removed(&ancestor);

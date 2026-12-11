@@ -278,4 +278,127 @@ impl WatcherManager {
     self.absent_dws.remove(&target_norm);
     turned_nested
   }
+
+  /// Wires a passive `Forward` edge from a context-discovered symlinked
+  /// directory `link_dir` to its canonical target directory `target_dir`,
+  /// without promoting `target_dir` into `nested_watching`.
+  /// Returns `Some(target_norm)` when an external OS watch should be armed.
+  pub(crate) fn attach_symlink_dir_forward(
+    &self,
+    link_dir: &InternedPath,
+    target_dir: &InternedPath,
+  ) -> Option<InternedPath> {
+    if self.is_closed() {
+      return None;
+    }
+    let link_norm = normalize_dir_path(link_dir);
+    let target_norm = normalize_dir_path(target_dir);
+    if link_norm == target_norm
+      || DirectoryWatcher::owner(&target_norm).as_ref() == Some(&link_norm)
+    {
+      return None;
+    }
+    let stale_targets = {
+      let mut link_dw = self.directories.get_mut(&link_norm)?;
+      if !link_dw.nested_watching {
+        return None;
+      }
+      let stale: Vec<InternedPath> = link_dw
+        .routes_mut()
+        .take_outgoing_forwards()
+        .into_iter()
+        .filter(|old| old != &target_norm)
+        .collect();
+      link_dw
+        .routes_mut()
+        .add_outgoing_forward(target_norm.clone());
+      stale
+    };
+    if !stale_targets.is_empty() {
+      self.unsubscribe_parents(
+        stale_targets
+          .into_iter()
+          .map(|old| (link_norm.clone(), old))
+          .collect(),
+      );
+    }
+    if self.is_closed() {
+      return None;
+    }
+    {
+      self
+        .watcher_mut(&target_norm)
+        .attach_passive_forward_parent(link_norm.clone());
+    }
+    self.absent_dws.remove(&target_norm);
+
+    let still_valid = !self.is_closed()
+      && self.directories.get(&link_norm).is_some_and(|dw| {
+        dw.nested_watching && dw.routes().outgoing_forward_single() == Some(&target_norm)
+      });
+    if !still_valid {
+      self.unsubscribe_parents(vec![(link_norm, target_norm)]);
+      return None;
+    }
+    Some(target_norm)
+  }
+
+  /// Wires a file-level `Forward` edge from a canonical external file
+  /// `target_file` back to `parent_dir` (which holds `link_path -> target_file`).
+  /// Returns `Some(target_owner_dir)` when an external OS watch should be armed.
+  pub(crate) fn attach_file_symlink_forward(
+    &self,
+    parent_dir: &InternedPath,
+    link_path: InternedPath,
+    target_file: InternedPath,
+    target_mtime: Option<SystemTime>,
+  ) -> Option<InternedPath> {
+    if self.is_closed() {
+      return None;
+    }
+    let target_owner = DirectoryWatcher::owner(&target_file)?;
+    let parent_norm = normalize_dir_path(parent_dir);
+    if target_owner == parent_norm {
+      return None;
+    }
+
+    let stale_target = {
+      let mut parent_dw = self.directories.get_mut(&parent_norm)?;
+      if !parent_dw.nested_watching {
+        return None;
+      }
+      parent_dw
+        .routes_mut()
+        .set_outgoing_file_forward(link_path.clone(), target_file.clone())
+    };
+    if let Some(old_target) = stale_target {
+      self.detach_file_symlink_forwards_batch(vec![(parent_norm.clone(), old_target)]);
+    }
+    if self.is_closed() {
+      return None;
+    }
+
+    {
+      let mut target_dw = self.watcher_mut(&target_owner);
+      target_dw
+        .routes_mut()
+        .add_entry_forward(target_file.clone(), parent_norm.clone());
+      if let Some(mtime) = target_mtime
+        && !target_dw.files.contains_key(&target_file)
+      {
+        target_dw.set_file_time(&target_file, mtime, true, true);
+      }
+    }
+
+    let still_valid = !self.is_closed()
+      && self
+        .directories
+        .get(&parent_norm)
+        .is_some_and(|dw| dw.nested_watching);
+    if !still_valid {
+      self.detach_file_symlink_forward(&parent_norm, &link_path);
+      return None;
+    }
+    Some(target_owner)
+  }
 }

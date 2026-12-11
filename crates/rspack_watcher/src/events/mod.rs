@@ -119,10 +119,26 @@ pub(crate) async fn process_watch_event(
 
   let PresentUpdate::Proceed {
     scan_new_subdir: needs_new_subdir_scan,
-  } = update_present_entry(manager, &target, &entry, origin, appeared)
+    symlink_watch_patterns,
+    rewatch_dir,
+  } = update_present_entry(manager, &target, &entry, origin, appeared).await
   else {
     return None;
   };
+
+  if let Some(dw_lock) = disk_watcher {
+    if let Some(dir) = rewatch_dir
+      && crate::USE_DIRECTORY_WATCHES
+    {
+      dw_lock.lock().expect("lock disk watcher").rewatch_dir(&dir);
+    }
+    if !symlink_watch_patterns.is_empty() {
+      dw_lock
+        .lock()
+        .expect("lock disk watcher")
+        .watch_additional_patterns(symlink_watch_patterns);
+    }
+  }
 
   let mut recovery = RecoveryAccumulator::default();
   if needs_new_subdir_scan {
@@ -226,6 +242,7 @@ fn is_relevant_disk_event(manager: &WatcherManager, target: &EventTarget<'_>) ->
         .routes()
         .entry_subscribers()
         .has_file_or_missing(target.path)
+      || dw.routes().has_entry_forward(target.path)
       || dw.has_parent_watch_target(&target.norm)
       || dw.directories.contains(&target.norm)
       || dw.files.contains_key(target.path)

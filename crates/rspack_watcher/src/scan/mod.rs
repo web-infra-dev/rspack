@@ -6,9 +6,10 @@ use std::{collections::VecDeque, sync::Arc};
 
 use rspack_paths::{InternedPath, InternedPathMap, Utf8PathBuf as PathBuf};
 
+pub(crate) use self::fs::{ContextSymlinkTarget, resolve_context_symlink_in_dir};
 use self::{directory::AlreadyScannedChild, task::ScanTask};
 use crate::{
-  FsEventKind,
+  FsEventKind, WatchPattern,
   watcher_manager::{WatcherManager, normalize_dir_path},
 };
 
@@ -18,6 +19,7 @@ const MAX_TREE_SCAN_CONCURRENCY: usize = 8;
 /// before their scan runs.
 pub(crate) trait DirWatchHook: Send + Sync {
   fn watch_dirs(&self, dirs: &[InternedPath]);
+  fn watch_symlink_targets(&self, _patterns: &[WatchPattern]) {}
 }
 
 #[derive(Debug, Clone)]
@@ -73,6 +75,7 @@ pub(crate) struct SingleScanOutput {
   pub(crate) events: Vec<ScannedEvent>,
   pub(crate) child_dirs: Vec<PendingScan>,
   pub(crate) already_scanned_children: Vec<AlreadyScannedChild>,
+  pub(crate) symlink_watch_patterns: Vec<WatchPattern>,
 }
 
 impl SingleScanOutput {
@@ -83,6 +86,7 @@ impl SingleScanOutput {
       events: Vec::new(),
       child_dirs: Vec::new(),
       already_scanned_children: Vec::new(),
+      symlink_watch_patterns: Vec::new(),
     }
   }
 
@@ -92,6 +96,7 @@ impl SingleScanOutput {
     events: Vec<ScannedEvent>,
     child_dirs: Vec<PendingScan>,
     already_scanned_children: Vec<AlreadyScannedChild>,
+    symlink_watch_patterns: Vec<WatchPattern>,
   ) {
     self.dir_read = dir_read;
     self.events.extend(events);
@@ -99,6 +104,7 @@ impl SingleScanOutput {
     self
       .already_scanned_children
       .extend(already_scanned_children);
+    self.symlink_watch_patterns.extend(symlink_watch_patterns);
   }
 }
 
@@ -298,6 +304,11 @@ impl<'a> TreeScanner<'a> {
     self.events.extend(out.events);
     if self.manager.is_closed() {
       return;
+    }
+    if !out.symlink_watch_patterns.is_empty()
+      && let Some(hook) = self.watch_hook
+    {
+      hook.watch_symlink_targets(&out.symlink_watch_patterns);
     }
 
     let mut pending_children = Vec::new();

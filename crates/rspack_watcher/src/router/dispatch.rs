@@ -93,6 +93,9 @@ impl<'a> SubscriptionRouter<'a> {
             kind: obs.kind,
           });
         }
+        slot.routes().for_each_entry_forward(obs.target, |parent| {
+          seed_parents.push(parent.clone());
+        });
       }
       seed_parents.push(owner_dir);
     }
