@@ -91,7 +91,10 @@ pub(super) fn update_present_entry(
   let mut should_proceed = true;
 
   if let Some(mut dw) = manager.directories.get_mut(owner_dir) {
-    let is_watched_path = dw.entry_subscribers().has_file_or_missing(target.path);
+    let is_watched_path = dw
+      .routes()
+      .entry_subscribers()
+      .has_file_or_missing(target.path);
     let is_nested = dw.nested_watching;
     if entry.is_dir
       && (is_watched_path || is_nested)
@@ -178,7 +181,7 @@ fn dedup_watched_entry(
     .get(target.path)
     .map_or(ReportedBaseline::Unknown, |rec| rec.reported);
   let scanned_file_baseline = !entry.is_dir
-    && !(appeared && !dw.entry_subscribers().has_file(target.path))
+    && !(appeared && !dw.routes().entry_subscribers().has_file(target.path))
     && dw
       .files
       .get(target.path)

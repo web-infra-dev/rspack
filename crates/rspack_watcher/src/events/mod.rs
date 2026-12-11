@@ -222,7 +222,10 @@ fn is_relevant_disk_event(manager: &WatcherManager, target: &EventTarget<'_>) ->
   if let Some(owner_dir) = target.owner.as_ref()
     && let Some(dw) = manager.directories.get(owner_dir)
     && (dw.nested_watching
-      || dw.entry_subscribers().has_file_or_missing(target.path)
+      || dw
+        .routes()
+        .entry_subscribers()
+        .has_file_or_missing(target.path)
       || dw.has_parent_watch_target(&target.norm)
       || dw.directories.contains(&target.norm)
       || dw.files.contains_key(target.path)
@@ -243,7 +246,7 @@ fn is_relevant_disk_event(manager: &WatcherManager, target: &EventTarget<'_>) ->
       && manager
         .directories
         .get(&ancestor_owner)
-        .is_some_and(|dw| dw.entry_subscribers().has_missing(&ancestor))
+        .is_some_and(|dw| dw.routes().entry_subscribers().has_missing(&ancestor))
     {
       return true;
     }

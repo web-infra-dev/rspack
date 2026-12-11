@@ -177,7 +177,8 @@ impl DirectoryAnalyzer {
         {
           let logical = LogicalPath::new(path);
           let target = logical.as_direct_target();
-          dw.entry_subscribers_mut()
+          dw.routes_mut()
+            .entry_subscribers_mut()
             .add(target, kind, &logical, start_ms);
           if dw.scan().needs_initial_scan() {
             if seen_initial_dirs.insert(dir.clone()) {
@@ -197,7 +198,9 @@ impl DirectoryAnalyzer {
         let logical_dir = LogicalPath::new(dir);
         let parent_missing = manager.parent_has_missing_sub_for_logical(norm_target, &logical_dir);
         if let Some(mut dw) = manager.directories.get_mut(&norm) {
-          dw.dir_subscribers_mut().add(&logical_dir, start_ms);
+          dw.routes_mut()
+            .dir_subscribers_mut()
+            .add(&logical_dir, start_ms);
           if dw.scan().needs_initial_scan() {
             if seen_initial_dirs.insert(norm.clone()) {
               initial_scan_dirs.push(norm);

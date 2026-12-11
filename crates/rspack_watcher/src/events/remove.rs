@@ -2,14 +2,12 @@ use std::sync::Arc;
 
 use rspack_paths::{InternedPath, InternedPathSet};
 
-use super::{
-  EventTarget,
-  associations::{UniqueEvents, record_ancestor_change, record_ancestor_removal},
-};
+use super::{EventTarget, associations::UniqueEvents};
 use crate::{
   FsEventKind, ResolvedEvents,
   analyzer::{Analyzer, RecommendedAnalyzer},
   paths::LogicalPath,
+  router::DeliveryRole,
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
 
@@ -37,25 +35,14 @@ impl RemoveAccumulator {
     initial_missing: bool,
   ) -> Self {
     let mut acc = Self::default();
-    let parent_missing_logicals = if initial_missing {
-      manager.parent_missing_logical_paths(&target.norm)
-    } else {
-      InternedPathSet::default()
-    };
-
-    if let Some(dw) = manager.directories.get(&target.norm)
-      && dw.has_explicit_directory_sub()
-    {
-      for logical in dw.logical_directories() {
-        if initial_missing && parent_missing_logicals.contains(&logical.normalized_dir()) {
-          continue;
-        }
-        let logical = logical.into_interned();
+    manager
+      .router()
+      .deliver_direct_directory_removal(&target.norm, initial_missing, |delivery| {
+        let logical = delivery.logical.into_interned();
         acc.explicit_dir_deps.insert(logical.clone());
-        acc.associated.push(logical.clone(), FsEventKind::Remove);
-        acc.raw.push(logical, FsEventKind::Remove);
-      }
-    }
+        acc.associated.push(logical.clone(), delivery.kind);
+        acc.raw.push(logical, delivery.kind);
+      });
 
     for logical in direct_logical_deps {
       let logical = logical.into_interned();
@@ -148,12 +135,17 @@ fn clear_removed_target(
           .files
           .get(target.path)
           .is_some_and(|rec| rec.time.is_some());
-      let is_file_or_missing = dw.entry_subscribers().has_file_or_missing(target.path);
+      let is_file_or_missing = dw
+        .routes()
+        .entry_subscribers()
+        .has_file_or_missing(target.path);
       direct_logical_deps = if options.initial_missing {
-        dw.entry_subscribers()
+        dw.routes()
+          .entry_subscribers()
           .initial_missing_logical_paths(target.path)
       } else {
-        dw.entry_subscribers()
+        dw.routes()
+          .entry_subscribers()
           .file_or_missing_logical_paths(target.path, true, true)
       };
       dw.set_missing(target.path, options.initial_missing);
@@ -212,16 +204,25 @@ fn propagate_removed_ancestors(
       } else {
         analyzer.invalidate_path(&ancestor);
         manager.handle_directory_removed(&ancestor);
-        record_ancestor_removal(
-          manager,
-          &ancestor,
-          &mut acc.associated,
-          &mut acc.file_or_missing_deps,
-        );
+        manager
+          .router()
+          .deliver_ancestor(&ancestor, FsEventKind::Remove, None, |delivery| {
+            let logical = delivery.logical.into_interned();
+            if delivery.role == DeliveryRole::Missing {
+              acc.file_or_missing_deps.insert(logical.clone());
+            }
+            acc.associated.push(logical, delivery.kind);
+          });
         continue;
       }
     }
 
-    record_ancestor_change(manager, &ancestor, Some(now), &mut acc.associated);
+    manager
+      .router()
+      .deliver_ancestor(&ancestor, FsEventKind::Change, Some(now), |delivery| {
+        acc
+          .associated
+          .push(delivery.logical.into_interned(), delivery.kind);
+      });
   }
 }

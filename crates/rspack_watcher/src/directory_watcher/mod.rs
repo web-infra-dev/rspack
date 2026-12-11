@@ -1,177 +1,116 @@
 mod attach_scan;
 mod scan_state;
 mod snapshot;
-mod subscribers;
 
-use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
-pub(crate) use scan_state::{ScanMode, ScanState};
-pub(crate) use snapshot::NestedAttachPlan;
-pub use subscribers::WatcherSubKind;
-pub(crate) use subscribers::{DirectorySubscribers, EntrySubscriberTable};
-
-use crate::{
-  paths::LogicalPath,
-  time::{FileRecord, FileTime},
-  watcher_manager::{normalize_dir_path, os_dir_path},
+use std::{
+  ops::{Deref, DerefMut},
+  time::SystemTime,
 };
 
-/// Single-directory autonomous watcher state owning direct child file records,
-/// direct child directory links, own directory subscribers, and direct child entry subscribers.
+use rspack_paths::InternedPath;
+pub(crate) use scan_state::{ScanMode, ScanState};
+pub(crate) use snapshot::{DirectorySnapshot, NestedAttachPlan, UnownedReset};
+
+pub use crate::router::WatcherSubKind;
+use crate::{paths::LogicalPath, router::DirRoutes, watcher_manager::normalize_dir_path};
+
+/// Co-located per-directory slot (`DirSlot`) stored in `WatcherManager`'s
+/// `DashMap`, pairing a pure physical [`DirectorySnapshot`] with its
+/// subscription [`DirRoutes`] under a single shard lock.
 pub struct DirectoryWatcher {
-  pub path: InternedPath,
-  pub(crate) files: InternedPathMap<FileRecord>,
-  pub directories: InternedPathSet,
-  pub directory_safe_times: InternedPathMap<u64>,
-  pub removed_times: InternedPathMap<u64>,
-  removed_evicted_until: u64,
-  dir_subscribers: DirectorySubscribers,
-  entry_subscribers: EntrySubscriberTable,
-  pub nested_watching: bool,
-  pub exists_on_disk: bool,
-  pub last_watch_event: u64,
-  observed_dir_time: Option<FileTime>,
-  pub context_files: InternedPathSet,
-  pub parent_context: Option<InternedPath>,
-  /// Direct child directories that asked this watcher to observe them
-  /// (either absent child contexts waiting to appear or explicit directory symlinks).
-  parent_watch_targets: InternedPathSet,
-  /// Whether this directory watcher registered itself in its parent's `parent_watch_targets`.
-  watching_parent: bool,
-  scan: ScanState,
+  snapshot: DirectorySnapshot,
+  routes: DirRoutes,
+}
+
+impl Deref for DirectoryWatcher {
+  type Target = DirectorySnapshot;
+
+  fn deref(&self) -> &Self::Target {
+    &self.snapshot
+  }
+}
+
+impl DerefMut for DirectoryWatcher {
+  fn deref_mut(&mut self) -> &mut Self::Target {
+    &mut self.snapshot
+  }
 }
 
 impl DirectoryWatcher {
   pub fn new(path: InternedPath) -> Self {
-    let path = normalize_dir_path(&path);
     Self {
-      exists_on_disk: os_dir_path(&path).is_dir(),
-      path,
-      files: Default::default(),
-      directories: Default::default(),
-      directory_safe_times: Default::default(),
-      removed_times: Default::default(),
-      removed_evicted_until: 0,
-      dir_subscribers: DirectorySubscribers::default(),
-      entry_subscribers: EntrySubscriberTable::default(),
-      nested_watching: false,
-      last_watch_event: 0,
-      observed_dir_time: None,
-      context_files: Default::default(),
-      parent_context: None,
-      parent_watch_targets: Default::default(),
-      watching_parent: false,
-      scan: ScanState::new(),
+      snapshot: DirectorySnapshot::new(path),
+      routes: DirRoutes::default(),
     }
   }
 
   pub(crate) fn owner(path: &InternedPath) -> Option<InternedPath> {
-    path
-      .parent()
-      .map(|parent| normalize_dir_path(&InternedPath::from(parent)))
+    DirectorySnapshot::owner(path)
   }
 
-  pub(crate) fn dir_subscribers(&self) -> &DirectorySubscribers {
-    &self.dir_subscribers
+  pub(crate) fn snapshot_mut(&mut self) -> &mut DirectorySnapshot {
+    &mut self.snapshot
   }
 
-  pub(crate) fn dir_subscribers_mut(&mut self) -> &mut DirectorySubscribers {
-    &mut self.dir_subscribers
+  pub(crate) fn routes(&self) -> &DirRoutes {
+    &self.routes
   }
 
-  pub(crate) fn entry_subscribers(&self) -> &EntrySubscriberTable {
-    &self.entry_subscribers
-  }
-
-  pub(crate) fn entry_subscribers_mut(&mut self) -> &mut EntrySubscriberTable {
-    &mut self.entry_subscribers
-  }
-
-  pub(crate) fn scan(&self) -> &ScanState {
-    &self.scan
-  }
-
-  pub(crate) fn scan_mut(&mut self) -> &mut ScanState {
-    &mut self.scan
+  pub(crate) fn routes_mut(&mut self) -> &mut DirRoutes {
+    &mut self.routes
   }
 
   pub(crate) fn has_explicit_directory_sub(&self) -> bool {
-    !self.dir_subscribers.is_empty()
+    self.routes.has_explicit_directory_sub()
   }
 
   pub(crate) fn logical_directories(&self) -> Vec<LogicalPath> {
-    self.dir_subscribers.logical_paths()
+    self.routes.logical_directories()
   }
 
   pub(crate) fn min_directory_start_time(&self) -> Option<u64> {
-    self.dir_subscribers.min_start_time()
+    self.routes.min_directory_start_time()
   }
 
   pub(crate) fn is_active_directory(&self) -> bool {
-    self.has_explicit_directory_sub() || self.parent_context.is_some()
-  }
-
-  pub(crate) fn has_any_subscriber(&self) -> bool {
-    !self.dir_subscribers.is_empty() || !self.entry_subscribers.is_empty()
+    self.routes.has_explicit_directory_sub() || self.snapshot.parent_context.is_some()
   }
 
   pub(crate) fn has_any_owner(&self) -> bool {
-    self.has_any_subscriber()
-      || self.parent_context.is_some()
-      || !self.parent_watch_targets.is_empty()
+    self.routes.has_any_subscriber()
+      || self.snapshot.parent_context.is_some()
+      || self.snapshot.has_parent_watch_targets()
   }
 
   pub(crate) fn is_unused(&self) -> bool {
-    !self.has_any_owner()
-      && self.files.is_empty()
-      && self.directories.is_empty()
-      && self.context_files.is_empty()
-      && !self.has_observed_activity()
+    !self.has_any_owner() && !self.snapshot.has_physical_records()
   }
 
-  pub fn set_nested_watching(&mut self, flag: bool) -> bool {
-    std::mem::replace(&mut self.nested_watching, flag) != flag
-  }
-
-  pub(crate) fn disable_nested_watching(&mut self) {
-    if self.set_nested_watching(false) {
-      self.context_files.clear();
-    }
-  }
-
-  pub(crate) fn attach_parent_context(&mut self, parent: InternedPath) -> bool {
-    self.parent_context = Some(parent);
-    self.exists_on_disk = true;
-    self.set_nested_watching(true)
-  }
-
-  pub(crate) fn clear_parent_context(&mut self) {
-    self.parent_context = None;
-  }
-
-  pub(crate) fn mark_exists_on_disk(&mut self, exists: bool) {
-    self.exists_on_disk = exists;
-  }
-
-  pub(crate) fn add_parent_watch_target(&mut self, child: InternedPath) {
-    self.parent_watch_targets.insert(child);
-  }
-
-  pub(crate) fn has_parent_watch_target(&self, child: &InternedPath) -> bool {
-    self.parent_watch_targets.contains(child)
+  pub fn set_directory(
+    &mut self,
+    dir_path: &InternedPath,
+    birthtime: SystemTime,
+    mtime: Option<SystemTime>,
+    initial: bool,
+  ) -> bool {
+    let dir = normalize_dir_path(dir_path);
+    let has_entry_route = self.routes.entry_subscribers().contains(&dir);
+    self
+      .snapshot
+      .set_directory_with_route(dir, birthtime, mtime, initial, has_entry_route)
   }
 
   pub(crate) fn detach_parent_watch_target(&mut self, child: &InternedPath) {
-    self.parent_watch_targets.remove(child);
-    if !self.nested_watching && !self.entry_subscribers.has_file_or_missing(child) {
-      self.files.remove(child);
+    let has_entry_route = self.routes.entry_subscribers().has_file_or_missing(child);
+    self
+      .snapshot
+      .detach_parent_watch_target_with_route(child, has_entry_route);
+  }
+
+  pub(crate) fn reset_if_unowned(&mut self) -> Option<UnownedReset> {
+    if self.has_any_owner() {
+      return None;
     }
-  }
-
-  pub(crate) fn mark_watching_parent(&mut self) {
-    self.watching_parent = true;
-  }
-
-  pub(crate) fn take_watching_parent(&mut self) -> bool {
-    std::mem::take(&mut self.watching_parent)
+    Some(self.snapshot.reset_snapshot())
   }
 }

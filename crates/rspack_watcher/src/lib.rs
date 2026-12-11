@@ -6,6 +6,7 @@ mod executor;
 mod ignored;
 mod link_resolver;
 mod paths;
+mod router;
 mod scan;
 mod subscriptions;
 mod time;

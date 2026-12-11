@@ -25,6 +25,7 @@ use crate::{
   directory_watcher::DirectoryWatcher,
   ignored::IgnoredMatcher,
   paths::{LogicalPath, TargetRef},
+  router::SubscriptionRouter,
 };
 
 #[cfg(feature = "testing")]
@@ -143,6 +144,10 @@ impl WatcherManager {
     }
   }
 
+  pub(crate) fn router(&self) -> SubscriptionRouter<'_> {
+    SubscriptionRouter::new(self)
+  }
+
   pub(crate) fn watcher_mut(
     &self,
     norm: &InternedPath,
@@ -204,6 +209,7 @@ impl WatcherManager {
     if let Some(dir) = DirectoryWatcher::owner(path) {
       self.update_watcher(&dir, |watcher| {
         watcher
+          .routes_mut()
           .entry_subscribers_mut()
           .remove(target, kind, &logical)
       });
@@ -215,7 +221,10 @@ impl WatcherManager {
     let norm = normalize_dir_path(dir);
     let logical = LogicalPath::new(dir.clone());
     let mut watcher = self.watcher_mut(&norm);
-    watcher.dir_subscribers_mut().add(&logical, start_time);
+    watcher
+      .routes_mut()
+      .dir_subscribers_mut()
+      .add(&logical, start_time);
     watcher.set_nested_watching(true);
     watcher.mark_exists_on_disk(os_dir_path(&norm).is_dir());
     norm
@@ -225,7 +234,7 @@ impl WatcherManager {
   pub fn unwatch_directory(&self, dir: &InternedPath) {
     let logical = LogicalPath::new(dir.clone());
     self.update_watcher(dir, |watcher| {
-      watcher.dir_subscribers_mut().remove(&logical);
+      watcher.routes_mut().dir_subscribers_mut().remove(&logical);
       if !watcher.is_active_directory() {
         watcher.set_nested_watching(false);
       }
@@ -278,7 +287,7 @@ impl WatcherManager {
     DirectoryWatcher::owner(norm)
       .and_then(|parent| self.directories.get(&parent))
       .map_or_else(InternedPathSet::default, |dw| {
-        dw.entry_subscribers().missing_logical_paths(norm)
+        dw.routes().entry_subscribers().missing_logical_paths(norm)
       })
   }
 
@@ -290,7 +299,8 @@ impl WatcherManager {
     DirectoryWatcher::owner(norm.as_interned())
       .and_then(|parent| self.directories.get(&parent))
       .is_some_and(|dw| {
-        dw.entry_subscribers()
+        dw.routes()
+          .entry_subscribers()
           .has_missing_for_normalized_logical(norm, logical_dir)
       })
   }

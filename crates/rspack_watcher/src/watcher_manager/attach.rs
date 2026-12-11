@@ -65,7 +65,8 @@ impl WatcherManager {
     let target_path = target.as_interned();
     let dir = DirectoryWatcher::owner(target_path)?;
     let mut dw = self.watcher_mut(&dir);
-    dw.entry_subscribers_mut()
+    dw.routes_mut()
+      .entry_subscribers_mut()
       .add(target, kind, logical_path, start_time);
     if dw.scan().is_scanning() {
       let mode = ScanMode::from_initial(dw.scan().is_initial());
@@ -97,7 +98,9 @@ impl WatcherManager {
 
     let attach = {
       let mut dw = self.watcher_mut(&norm);
-      dw.dir_subscribers_mut().add(logical_dir, start_time);
+      dw.routes_mut()
+        .dir_subscribers_mut()
+        .add(logical_dir, start_time);
       let turned_nested = dw.set_nested_watching(true);
       if dw.scan().is_initial() || is_dir {
         dw.mark_exists_on_disk(is_dir);

@@ -120,7 +120,7 @@ impl TimeInfoCollector {
     dw: &DirectoryWatcher,
     exported_files: &InternedPathSet,
   ) {
-    for (target, entry_subs) in dw.entry_subscribers().iter() {
+    for (target, entry_subs) in dw.routes().entry_subscribers().iter() {
       let path = target.as_interned();
       if exported_files.contains(path) {
         continue;

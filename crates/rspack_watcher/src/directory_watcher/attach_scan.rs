@@ -34,19 +34,20 @@ impl DirectoryWatcher {
       .unwrap_or_else(|| mtime_safe_time(birthtime));
     let target_safe_time = if initial
       && let Some(m) = mtime
-      && (self.entry_subscribers().has_missing(&norm)
-        || (dir != &norm && self.entry_subscribers().has_missing(dir)))
+      && (self.routes.entry_subscribers().has_missing(&norm)
+        || (dir != &norm && self.routes.entry_subscribers().has_missing(dir)))
     {
       safe_time.max(mtime_safe_time(m))
     } else {
       safe_time
     };
     let target_fires = self
+      .routes
       .entry_subscribers()
       .min_target_start_time(&norm)
       .or_else(|| {
         (dir != &norm)
-          .then(|| self.entry_subscribers().min_target_start_time(dir))
+          .then(|| self.routes.entry_subscribers().min_target_start_time(dir))
           .flatten()
       })
       .is_some_and(|st| !initial || st <= target_safe_time);
@@ -57,7 +58,7 @@ impl DirectoryWatcher {
     let emitted = target_fires || dir_fires;
     if emitted
       && let Some(m) = mtime
-      && self.entry_subscribers().contains(&norm)
+      && self.routes.entry_subscribers().contains(&norm)
       && let Some(record) = self.files.get_mut(&norm)
       && let ReportedBaseline::Directory(existing) = record.reported
     {
@@ -85,11 +86,12 @@ impl DirectoryWatcher {
       .map_or_else(|| mtime_safe_time(mtime), |ft| ft.narrowed().safe_time);
     let target_fires = if !had_old {
       self
+        .routes
         .entry_subscribers()
         .min_target_start_time(path)
         .is_some_and(|st| !initial || st <= safe_time)
     } else if !initial {
-      self.entry_subscribers().has_file_or_missing(path)
+      self.routes.entry_subscribers().has_file_or_missing(path)
     } else {
       false
     };
@@ -104,14 +106,16 @@ impl DirectoryWatcher {
     let finished_at = self.scan_mut().mark_initial_finished();
 
     self
+      .routes
       .entry_subscribers()
       .keys()
       .filter(|target| {
         let path = target.as_interned();
         !seen_paths.contains(path)
           && !self.scan().is_live_updated(path)
-          && self.entry_subscribers().has_unmasked_file(*target)
+          && self.routes.entry_subscribers().has_unmasked_file(*target)
           && self
+            .routes
             .entry_subscribers()
             .min_file_start_time(*target)
             .is_some_and(|st| st <= finished_at)
@@ -127,14 +131,16 @@ impl DirectoryWatcher {
     let finished_at = self.scan().initial_finished_at();
     let mut missing = Vec::new();
     if self
+      .routes
       .dir_subscribers()
       .has_unmasked(finished_at, parent_missing_logicals)
     {
       missing.push(self.path.clone());
     }
-    for target in self.entry_subscribers().keys() {
-      if self.entry_subscribers().has_unmasked_file(target)
+    for target in self.routes.entry_subscribers().keys() {
+      if self.routes.entry_subscribers().has_unmasked_file(target)
         && self
+          .routes
           .entry_subscribers()
           .min_file_start_time(target)
           .is_some_and(|st| st <= finished_at)
@@ -180,6 +186,7 @@ impl DirectoryWatcher {
       if missing_on_attach
         && kind.is_file_level()
         && !self
+          .routes
           .entry_subscribers()
           .has_missing_for_logical(target, logical_path)
       {

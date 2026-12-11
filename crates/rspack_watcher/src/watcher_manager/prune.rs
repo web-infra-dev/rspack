@@ -62,7 +62,8 @@ impl WatcherManager {
     if let Some(dir) = DirectoryWatcher::owner(target.as_interned())
       && let Some(mut dw) = self.directories.get_mut(&dir)
     {
-      dw.entry_subscribers_mut()
+      dw.routes_mut()
+        .entry_subscribers_mut()
         .remove(target, kind, logical_path);
     }
   }
@@ -81,8 +82,8 @@ impl WatcherManager {
       });
     let detach_parent = self.mutate_and_reset_if_unowned(&dir, |dw| {
       if removed_kind.is_file_level()
-        && !dw.entry_subscribers().has_file(target)
-        && dw.entry_subscribers().has_missing(target)
+        && !dw.routes().entry_subscribers().has_file(target)
+        && dw.routes().entry_subscribers().has_missing(target)
         && !below_context
         && !dw.is_active_directory()
       {
@@ -102,7 +103,7 @@ impl WatcherManager {
   ) {
     let norm = normalize_dir_path(target_dir.as_interned());
     if let Some(mut dw) = self.directories.get_mut(&norm) {
-      dw.dir_subscribers_mut().remove(logical_dir);
+      dw.routes_mut().dir_subscribers_mut().remove(logical_dir);
     }
   }
 
