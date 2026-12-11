@@ -17,7 +17,7 @@ pub fn eval_cond_expression<'parser>(
     } else {
       expression.alternate(ast)
     });
-    if condition.is_conditional() {
+    if condition.could_have_side_effects() {
       selected.set_side_effects(true);
     }
     selected

@@ -287,7 +287,25 @@ impl<'a> BasicEvaluatedExpression<'a> {
     } else if self.is_null() {
       Some(0_f64)
     } else if self.is_string() {
-      self.string().parse::<f64>().ok()
+      match self.string() {
+        "Infinity" | "+Infinity" => Some(f64::INFINITY),
+        "-Infinity" => Some(f64::NEG_INFINITY),
+        "NaN" => Some(f64::NAN),
+        s => {
+          let rest = s.strip_prefix(['+', '-']).unwrap_or(s);
+          if rest
+            .as_bytes()
+            .first()
+            .is_some_and(|b| b.is_ascii_digit() || *b == b'.')
+          {
+            s.parse::<f64>().ok()
+          } else if s.parse::<f64>().is_ok() {
+            Some(f64::NAN)
+          } else {
+            None
+          }
+        }
+      }
     } else if self.is_number() {
       Some(self.number())
     } else {

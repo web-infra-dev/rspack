@@ -81,7 +81,7 @@ fn eval_typeof<'parser>(
   }?;
   let mut result = BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi());
   result.set_string(type_name);
-  if argument_eval.is_wrapped() {
+  if !argument_eval.is_unknown() {
     result.set_side_effects(argument_eval.could_have_side_effects());
   }
   Some(result)

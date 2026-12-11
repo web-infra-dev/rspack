@@ -1,8 +1,11 @@
 use std::sync::Arc;
 
 use itertools::Itertools;
-use rspack_core::{BoxDependency, ConstDependency, DependencyRange, DependencyType, ImportPhase};
-use rspack_util::{SpanExt, swc::AstSubRangeExt};
+use rspack_core::{
+  BoxDependency, ConstDependency, DependencyRange, DependencyType, EvaluatedInlinableValue,
+  ImportPhase,
+};
+use rspack_util::{SpanExt, ryu_js, swc::AstSubRangeExt};
 use swc_next_ecma_ast::{
   CommentKind, ExportDefaultDeclarationKind, ExportDefaultDeclarationKindData, ExprData, GetSpan,
   Span,
@@ -11,12 +14,14 @@ use swc_next_ecma_ast::{
 use super::{
   DEFAULT_STAR_JS_WORD, JS_DEFAULT_KEYWORD, JavascriptParserPlugin,
   esm_import_dependency_parser_plugin::{ESM_SPECIFIER_TAG, ESMSpecifierData},
-  inline_const::{ConstValueData, INLINABLE_CONST_TAG, to_evaluated_inlinable_value},
+  inline_const::{
+    ConstValueData, EvaluatedConstValue, INLINABLE_CONST_TAG, to_evaluated_const_value,
+  },
   inner_graph::state::InnerGraphMapUsage,
   this_free::{default_export_this_free, finish_this_free_exports, local_export_this_free},
 };
 use crate::{
-  Atom, ConstValue, InnerGraphParserPlugin,
+  Atom, InnerGraphParserPlugin,
   dependency::{
     DeclarationId, DeclarationInfo, ESMExportExpressionDependency, ESMExportHeaderDependency,
     ESMExportImportedSpecifierDependency, ESMExportSpecifierDependency,
@@ -31,6 +36,21 @@ use crate::{
 };
 
 pub struct ESMExportDependencyParserPlugin;
+
+fn to_inlinable_export(value: &EvaluatedConstValue) -> Option<EvaluatedInlinableValue> {
+  match value {
+    EvaluatedConstValue::Null => Some(EvaluatedInlinableValue::new_null()),
+    EvaluatedConstValue::Undefined => Some(EvaluatedInlinableValue::new_undefined()),
+    EvaluatedConstValue::Boolean(v) => Some(EvaluatedInlinableValue::new_boolean(*v)),
+    EvaluatedConstValue::Number(number) => {
+      (ryu_js::format_number_literal(&mut ryu_js::Buffer::new(), *number).len()
+        <= EvaluatedInlinableValue::SHORT_SIZE)
+        .then(|| EvaluatedInlinableValue::new_number(*number))
+    }
+    EvaluatedConstValue::String(string) => (string.len() <= EvaluatedInlinableValue::SHORT_SIZE)
+      .then(|| EvaluatedInlinableValue::new_string(Atom::from(string.as_ref()))),
+  }
+}
 
 fn create_default_exported_namespace_dependency(
   parser: &mut JavascriptParser,
@@ -181,9 +201,13 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
       );
       BoxDependency::new(dep)
     } else {
-      let const_value = parser
-        .get_tag_data::<ConstValueData>(local_id, INLINABLE_CONST_TAG)
-        .map(|data| data.value.clone());
+      let inlinable = parser
+        .compiler_options
+        .optimization
+        .inline_exports
+        .then(|| parser.get_tag_data::<ConstValueData>(local_id, INLINABLE_CONST_TAG))
+        .flatten()
+        .and_then(|data| to_inlinable_export(&data.value));
       let enum_value = parser
         .build_info
         .collected_typescript_info
@@ -202,7 +226,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
         } else {
           local_id.clone()
         },
-        const_value,
+        inlinable,
         enum_value,
         this_free,
         statement_span.into(),
@@ -361,17 +385,19 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
         .map(|identifier| DeclarationId::Id(ast.get_utf8(identifier.name(ast)).to_string())),
       _ => None,
     };
-    let const_value = match expr_data {
-      ExportDefaultDeclarationKindData::Expr(expression) => {
+    let inline_exports = parser.compiler_options.optimization.inline_exports;
+    let inlinable = match expr_data {
+      ExportDefaultDeclarationKindData::Expr(expression) if inline_exports => {
         if let ExprData::IdentifierReference(_) = ast.expr_data(expression) {
           identifier_state
             .and_then(|state| {
               parser.get_variable_tag_data::<ConstValueData>(state, INLINABLE_CONST_TAG)
             })
-            .map(|data| data.value.clone())
+            .and_then(|data| to_inlinable_export(&data.value))
         } else {
-          to_evaluated_inlinable_value(&parser.evaluate_expression(expression))
-            .map(ConstValue::Inlinable)
+          to_evaluated_const_value(&parser.evaluate_expression(expression))
+            .as_ref()
+            .and_then(to_inlinable_export)
         }
       }
       _ => None,
@@ -382,7 +408,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
       statement_span.into(),
       comment,
       declaration,
-      const_value,
+      inlinable,
       this_free,
       parser.to_dependency_location(DependencyRange::from(expr_span)),
     );
