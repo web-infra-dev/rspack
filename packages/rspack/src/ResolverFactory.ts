@@ -2,12 +2,12 @@ import binding from '@rspack/binding';
 import {
   getRawResolve,
   getRawResolveOptionsWithDependencyType,
-  ResolveOptionsCache,
   type ResolveOptionsWithDependencyType,
 } from './config/adapterResolve';
 import type { Resolve } from './config/types';
 import { Resolver } from './Resolver';
 import { cachedCleverMerge } from './util/cleverMerge';
+import { ResolveOptionsCache } from './util/resolveOptionsCache';
 
 export type { ResolveOptionsWithDependencyType };
 
