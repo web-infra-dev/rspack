@@ -4,13 +4,15 @@ use std::sync::{
 };
 
 use concatenated_module_entries::*;
-pub use determine_export_assignments::DetermineExportAssignmentsKey;
 use determine_export_assignments::*;
+pub use determine_export_assignments::{
+  DetermineExportAssignmentsKey, DetermineExportAssignmentsValue,
+};
 use get_exports_type::*;
 use get_mode::*;
 use get_side_effects_connection_state::*;
 use module_graph_hash::*;
-use rspack_intern::Atom;
+use rspack_intern::{Atom, IndexAtomSet};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::{
@@ -327,7 +329,7 @@ pub(super) mod determine_export_assignments {
     All(ModuleIdentifier),
     Other(DependencyId),
   }
-  pub type DetermineExportAssignmentsValue = (Vec<Atom>, Vec<usize>);
+  pub type DetermineExportAssignmentsValue = Arc<(IndexAtomSet, Vec<usize>)>;
 
   #[derive(Debug, Default)]
   pub struct DetermineExportAssignmentsCache {
