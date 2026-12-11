@@ -1,6 +1,8 @@
+use std::io::ErrorKind;
+
 use cow_utils::CowUtils;
 use rspack_error::Result;
-use rspack_fs::{Result as FsResult, WritableFileSystem};
+use rspack_fs::{Error as FsError, Result as FsResult, WritableFileSystem};
 use rspack_paths::Utf8Path;
 use rspack_regex::RspackRegex;
 
@@ -19,6 +21,14 @@ impl<'a> KeepPattern<'a> {
       KeepPattern::Regex(r) => Ok(r.test(path.as_str().cow_replace("\\", "/").as_ref())),
       KeepPattern::Func(f) => f(path.as_str().cow_replace("\\", "/").to_string()).await,
     }
+  }
+}
+
+fn ignore_missing<T>(result: FsResult<T>) -> FsResult<Option<T>> {
+  match result {
+    Ok(value) => Ok(Some(value)),
+    Err(FsError::Io(error)) if error.kind() == ErrorKind::NotFound => Ok(None),
+    Err(error) => Err(error),
   }
 }
 
@@ -62,16 +72,13 @@ pub async fn trim_dir<'a>(
   dir: &'a Utf8Path,
   keep: KeepPattern<'a>,
 ) -> FsResult<()> {
-  if let Ok(metadata) = fs.stat(dir).await {
-    // not a directory, try to remove it
-    if !metadata.is_directory {
-      if !keep.try_match(dir).await? {
-        fs.remove_file(dir).await?;
-      }
-      return Ok(());
+  let Some(metadata) = ignore_missing(fs.lstat(dir).await)? else {
+    return Ok(());
+  };
+  if !metadata.is_directory {
+    if !keep.try_match(dir).await? {
+      let _ = ignore_missing(fs.remove_file(dir).await)?;
     }
-  } else {
-    // not exists, no need to trim
     return Ok(());
   }
 
@@ -82,13 +89,18 @@ pub async fn trim_dir<'a>(
       visited.push(current_dir);
       continue;
     }
-    let items = fs.read_dir(&current_dir).await?;
+    let Some(items) = ignore_missing(fs.read_dir(&current_dir).await)? else {
+      continue;
+    };
     for item in &items {
       let path = current_dir.join(item);
-      if fs.stat(&path).await?.is_directory {
+      let Some(metadata) = ignore_missing(fs.lstat(&path).await)? else {
+        continue;
+      };
+      if metadata.is_directory {
         queue.push(path);
       } else if !keep.try_match(&path).await? {
-        fs.remove_file(&path).await?;
+        let _ = ignore_missing(fs.remove_file(&path).await)?;
       }
     }
 
@@ -97,8 +109,8 @@ pub async fn trim_dir<'a>(
 
   visited.reverse();
   for dir in visited {
-    if fs.read_dir(&dir).await?.is_empty() {
-      fs.remove_dir_all(&dir).await?;
+    if ignore_missing(fs.read_dir(&dir).await)?.is_some_and(|items| items.is_empty()) {
+      let _ = ignore_missing(fs.remove_dir_all(&dir).await)?;
     }
   }
 

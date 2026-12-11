@@ -70,6 +70,8 @@ After the native compiler has been created, the following information has alread
 
 Do not assume that arbitrary changes to `compiler.options` will still be synchronized to Rust after the native compiler has been created. Apply plugins and finish configuration before the first call to `run()` or `watch()`.
 
+Production builds using the native Node.js binding write assets through Rspack's Rust file system when `compiler.outputFileSystem` is the default Node.js file system. Set `compiler.outputFileSystem` before the first `run()` or `watch()` call to provide a custom file system. Rspack uses the Node.js file system when Node.js permissions are enabled.
+
 :::warning Difference from webpack's object model
 A `Compiler` instance has only one active native `Compilation` at a time. Every build, including each watch rebuild, replaces that native compilation.
 

@@ -1,3 +1,4 @@
+import nodeFs from 'node:fs';
 import util from 'node:util';
 import type { NodeFsStats, ThreadsafeNodeFS } from '@rspack/binding';
 
@@ -12,6 +13,23 @@ import {
 import { memoizeFn } from './util/memoize';
 
 const BUFFER_SIZE = 1000;
+
+const nodeOutputFileSystem: OutputFileSystem = nodeFs;
+const originalOutputMethods = (
+  [
+    'writeFile',
+    'unlink',
+    'mkdir',
+    'rmdir',
+    'readdir',
+    'readFile',
+    'stat',
+    'lstat',
+    'chmod',
+    'join',
+    'dirname',
+  ] as const
+).map((method) => [method, nodeOutputFileSystem[method]] as const);
 
 const ASYNC_NOOP = async () => {};
 
@@ -227,6 +245,13 @@ class ThreadsafeOutputNodeFS implements ThreadsafeNodeFS {
       };
     });
     this.chmod = memoizeFn(() => util.promisify(fs.chmod.bind(fs)));
+  }
+
+  static isDefault(fs: OutputFileSystem | null) {
+    return (
+      fs === nodeOutputFileSystem &&
+      originalOutputMethods.every(([name, method]) => fs[name] === method)
+    );
   }
 
   static __to_binding(fs?: OutputFileSystem) {

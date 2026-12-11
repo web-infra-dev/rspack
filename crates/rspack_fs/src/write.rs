@@ -45,6 +45,11 @@ pub trait WritableFileSystem: Debug + Send + Sync {
 
   async fn stat(&self, file: &Utf8Path) -> Result<FileMetadata>;
 
+  /// Returns metadata for the path itself, without following symbolic links.
+  async fn lstat(&self, file: &Utf8Path) -> Result<FileMetadata> {
+    self.stat(file).await
+  }
+
   /// See [std::fs::set_permissions]
   async fn set_permissions(&self, _path: &Utf8Path, _perm: FilePermissions) -> Result<()>;
 }

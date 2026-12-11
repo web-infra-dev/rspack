@@ -954,12 +954,19 @@ class Compiler {
     const compilerRef = new WeakRef(this);
 
     try {
+      const useNativeOutputFileSystem =
+        (options.mode === 'production' || !options.mode) &&
+        binding.SUPPORTS_NATIVE_OUTPUT_FILE_SYSTEM &&
+        !process.permission &&
+        ThreadsafeOutputNodeFS.isDefault(this.outputFileSystem);
       this.#instance = new binding.JsCompiler(
         this.compilerPath,
         this.#rawOptions,
         this.#builtinPlugins,
         this.#registers,
-        ThreadsafeOutputNodeFS.__to_binding(this.outputFileSystem!),
+        useNativeOutputFileSystem
+          ? undefined
+          : ThreadsafeOutputNodeFS.__to_binding(this.outputFileSystem!),
         this.intermediateFileSystem
           ? ThreadsafeIntermediateNodeFS.__to_binding(
               this.intermediateFileSystem,
