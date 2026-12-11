@@ -45,11 +45,14 @@ async fn read_resource(
   resource_data: &ResourceData,
   fs: &Arc<dyn ReadableFileSystem>,
 ) -> Result<Option<Content>> {
-  if let Some(resource_path) = resource_data.file_path() {
+  if resource_data.get_scheme().is_none()
+    && let Some(resource_path) = resource_data.path()
+    && !resource_path.as_str().is_empty()
+  {
     #[cfg(all(not(target_family = "wasm"), not(feature = "codspeed")))]
     let result = {
       // Avoid blocking the Tokio worker thread on native targets.
-      let path = resource_path.clone();
+      let path = resource_path.to_owned();
       let fs = fs.clone();
       spawn_blocking(move || fs.read_sync(path.as_path()))
         .await
@@ -58,11 +61,11 @@ async fn read_resource(
     #[cfg(all(not(target_family = "wasm"), feature = "codspeed"))]
     // Keep CodSpeed benchmark file reads on the current runtime thread to avoid
     // Tokio blocking-pool scheduling noise in simulation measurements.
-    let result = fs.read_sync(resource_path.as_path());
+    let result = fs.read_sync(resource_path);
     #[cfg(target_family = "wasm")]
     // Keep WASI filesystem access on the current thread. Under node:wasi,
     // blocking workers may observe a different host-side WASI environment.
-    let result = fs.read(resource_path.as_path()).await;
+    let result = fs.read(resource_path).await;
     let result = result.map_err(|e| error!("{e}, failed to read {resource_path}"))?;
     return Ok(Some(Content::from(result)));
   }

@@ -180,10 +180,11 @@ fn create_loader_context<Context: Send>(
   context: Context,
 ) -> LoaderContext<Context> {
   let mut dependencies = LoaderDependencies::default();
-  if let Some(resource_path) = resource_data.file_path()
-    && resource_path.as_path().is_absolute()
+  if resource_data.get_scheme().is_none()
+    && let Some(resource_path) = resource_data.path()
+    && resource_path.is_absolute()
   {
-    dependencies.file.insert(resource_path.clone());
+    dependencies.file.insert(resource_path.into());
   }
 
   LoaderContext {

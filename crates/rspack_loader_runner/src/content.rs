@@ -424,13 +424,6 @@ impl ResourceData {
     self.set_fragment(fragment);
   }
 
-  pub fn file_path(&self) -> Option<&InternedPath> {
-    match &self.kind {
-      ResourceKind::File(file) => Some(file.path()),
-      _ => None,
-    }
-  }
-
   pub fn context(&self) -> Option<&str> {
     self.context.as_deref()
   }
