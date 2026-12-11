@@ -5,10 +5,14 @@ use rspack_core::{
   SourceType,
   rspack_sources::{MapOptions, Mapping, Source, SourceMap, utf16_len},
 };
-use rspack_util::fx_hash::FxIndexSet;
+use rspack_plugin_javascript::Atom;
+use rspack_util::{fx_hash::FxIndexSet, swc::AstSubRangeExt};
 use rustc_hash::{FxHashMap, FxHashSet};
 use swc_next_allocator::Allocator;
-use swc_next_ecma_ast::{Ast, AstCtx, Lang, ScopeId, SourceType as AstSourceType};
+use swc_next_ecma_ast::{
+  Ast, AstCtx, ImportDeclarationSpecifierData, ImportOrExportKind, Lang, ModuleExportNameData,
+  ScopeId, SourceType as AstSourceType, StmtData,
+};
 use swc_next_ecma_parser::{NoTokenParserConfig, Options, Parser};
 use swc_next_ecma_semantic::{
   AnalyzeOptions, Semantic, SymbolFlags, SyntaxChecks, analyze, scope::ScopeKind,
@@ -93,8 +97,8 @@ pub(super) fn add_import_binding_scopes(
         return None;
       };
       let (module, generated, module_map, bindings) = &modules_with_bindings[module_index];
-      let path = module_graph
-        .module_by_identifier(module)?
+      let owner = module_graph.module_by_identifier(module)?;
+      let path = owner
         .downcast_ref::<NormalModule>()?
         .resource_resolved_data()
         .path()?
@@ -106,8 +110,14 @@ pub(super) fn add_import_binding_scopes(
         _ => return None,
       }
       authored_scopes(
-        path,
+        Lang::from_path(path),
         map.get_source_content(index)?,
+        &owner
+          .build_result()
+          .source
+          .as_ref()?
+          .source()
+          .into_string_lossy(),
         bindings,
         generated.as_ref(),
         module_map,
@@ -125,21 +135,26 @@ pub(super) fn add_import_binding_scopes(
 
   // Keep indices of existing mapping names unchanged, including duplicates.
   let mut added_names = FxIndexSet::<String>::default();
-  let mut name_index = |name: &str| {
-    if let Some(index) = added_names.get_index_of(name) {
-      return (map.names().len() + index) as u64;
-    }
-    let index = (map.names().len() + added_names.len()) as u64;
-    added_names.insert(name.to_owned());
-    index
-  };
   // Only append names for scopes; reusing a name already in mappings is optional.
   let mut definitions = vec![None; sources.len()];
   let mut scopes = vec![None; sources.len()];
+  let mut counts = vec![0usize; sources.len()];
   for &(index, _, _) in &generated_ranges {
-    if scopes[index].is_some() {
+    counts[index] += 1;
+  }
+  for (index, count) in counts.into_iter().enumerate() {
+    if count == 0 {
       continue;
     }
+    let initial_names = added_names.len();
+    let mut name_index = |name: &str| {
+      if let Some(index) = added_names.get_index_of(name) {
+        return (map.names().len() + index) as u64;
+      }
+      let index = (map.names().len() + added_names.len()) as u64;
+      added_names.insert(name.to_owned());
+      index
+    };
     let source = sources[index]
       .as_ref()
       .expect("range has an original scope");
@@ -162,6 +177,17 @@ pub(super) fn add_import_binding_scopes(
           .map_or(0, |value| name_index(value) + 1),
       );
     }
+    // The format repeats every binding for each disjoint range. Allow one
+    // complete list, then at most the source length in repeated binding bytes.
+    if expressions.len().saturating_mul(count - 1)
+      > map
+        .get_source_content(index)
+        .expect("scope has source content")
+        .len()
+    {
+      added_names.truncate(initial_names);
+      continue;
+    }
     scope.push_str(",C");
     encode_unsigned(&mut scope, u64::from(source.end.0));
     encode_unsigned(&mut scope, u64::from(source.end.1));
@@ -173,6 +199,9 @@ pub(super) fn add_import_binding_scopes(
   let mut previous_position = (0, 0);
   let mut previous_source = 0;
   for (index, start, end) in generated_ranges {
+    let Some(expressions) = &definitions[index] else {
+      continue;
+    };
     if !ranges.is_empty() {
       ranges.push(',');
     }
@@ -188,14 +217,13 @@ pub(super) fn add_import_binding_scopes(
     ranges.push('A'); // The only scope in the source has index zero.
     previous_source = index as u64;
     ranges.push_str(",G");
-    ranges.push_str(
-      definitions[index]
-        .as_deref()
-        .expect("range has a definition"),
-    );
+    ranges.push_str(expressions);
     ranges.push_str(",F");
     encode_position(&mut ranges, end, start);
     previous_position = end;
+  }
+  if ranges.is_empty() {
+    return;
   }
   let mut map_names = map.names().to_vec();
   map_names.extend(added_names.into_iter().map(Into::into));
@@ -294,21 +322,63 @@ fn parse_source<'a>(
   })
 }
 
+// Imports can be renamed or reordered by a loader. Match the module request
+// and imported export before exposing a codegen expression under an authored name.
+fn visit_value_imports<'a>(
+  ast: &'a Ast<'_>,
+  visit: &mut dyn FnMut(&'a str, (&'a str, Option<&'a str>)),
+) {
+  for stmt in ast.nodes(ast.root_program().body(ast)) {
+    let StmtData::ImportDeclaration(decl) = ast.stmt_data(stmt) else {
+      continue;
+    };
+    if decl.import_kind(ast) == ImportOrExportKind::Type
+      || decl.phase(ast).is_some()
+      || !decl.attributes(ast).is_empty()
+    {
+      continue;
+    }
+    let Some(request) = ast.get_wtf8(decl.source(ast).value(ast)).as_str() else {
+      continue;
+    };
+    for item in ast.nodes(decl.specifiers(ast)) {
+      let (local, export) = match ast.import_declaration_specifier_data(item) {
+        ImportDeclarationSpecifierData::ImportSpecifier(spec) => {
+          if spec.import_kind(ast) == ImportOrExportKind::Type {
+            continue;
+          }
+          let name = match ast.module_export_name_data(spec.imported(ast)) {
+            ModuleExportNameData::IdentifierName(id) => ast.get_utf8(id.name(ast)),
+            ModuleExportNameData::StringLiteral(lit) => {
+              let Some(name) = ast.get_wtf8(lit.value(ast)).as_str() else {
+                continue;
+              };
+              name
+            }
+          };
+          (spec.local(ast), Some(name))
+        }
+        ImportDeclarationSpecifierData::ImportDefaultSpecifier(spec) => {
+          (spec.local(ast), Some("default"))
+        }
+        ImportDeclarationSpecifierData::ImportNamespaceSpecifier(spec) => (spec.local(ast), None),
+      };
+      visit(ast.get_utf8(local.name(ast)), (request, export));
+    }
+  }
+}
+
 fn authored_scopes(
-  path: &str,
+  lang: Lang,
   content: &str,
+  loader_output: &str,
   data: &CodeGenerationDataImportBindings,
   generated: &dyn Source,
   module_map: &SourceMap,
   source_index: u32,
 ) -> Option<SourceScopes> {
   let allocator = Allocator::new();
-  let parsed = parse_source(
-    &allocator,
-    content,
-    Lang::from_path(path),
-    AstSourceType::Module,
-  )?;
+  let parsed = parse_source(&allocator, content, lang, AstSourceType::Module)?;
   let analyzed = analyze(
     parsed,
     AnalyzeOptions {
@@ -318,19 +388,37 @@ fn authored_scopes(
   let (ast, semantic) = analyzed.semantic.into_parts();
   // SAFETY: We only read nodes owned by this parsed AST.
   let ast = unsafe { ast.ast() };
-  let mut bindings = data
-    .bindings
-    .iter()
-    .filter(|(name, _)| {
-      semantic
+  let mut bindings = Vec::new();
+  if content == loader_output {
+    for (name, value) in &data.bindings {
+      if semantic
         .binding(ScopeId::MODULE, name.as_bytes())
         .is_some_and(|id| {
           semantic.scope_of_symbol(id) == ScopeId::MODULE
             && semantic.symbol(id).flags.contains(SymbolFlags::IMPORT)
         })
-    })
-    .map(|(name, value)| (name.as_str().to_owned(), Some(value.clone())))
-    .collect::<Vec<_>>();
+      {
+        bindings.push((name.to_string(), Some(value.clone())));
+      }
+    }
+  } else {
+    let parsed = parse_source(&allocator, loader_output, Lang::Js, AstSourceType::Module)?;
+    let mut expressions = FxHashMap::default();
+    // SAFETY: Each traversal uses only handles belonging to its own AST.
+    visit_value_imports(unsafe { parsed.ast() }, &mut |local, key| {
+      if let Some(value) = data.bindings.get(&Atom::from(local)) {
+        let expr = expressions.entry(key).or_insert(Some(value));
+        if *expr != Some(value) {
+          *expr = None;
+        }
+      }
+    });
+    visit_value_imports(ast, &mut |local, key| {
+      if let Some(Some(value)) = expressions.get(&key) {
+        bindings.push((local.to_owned(), Some((*value).clone())));
+      }
+    });
+  }
   if bindings.is_empty() {
     return None;
   }

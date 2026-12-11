@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url';
 import {
   BannerPlugin,
   DefinePlugin,
+  experiments,
   SourceMapDevToolPlugin,
 } from '@rspack/core';
 import { defineConfig } from '@rspack/cli';
@@ -57,6 +58,10 @@ export default defineConfig(
           },
         },
         {
+          test: /swapped-imports\.js$/,
+          loader: fileURLToPath(new URL('./swap-loader.cjs', import.meta.url)),
+        },
+        {
           test: /shared-variant\.js$/,
           loader: fileURLToPath(
             new URL('./shared-source-loader.cjs', import.meta.url),
@@ -76,6 +81,17 @@ export default defineConfig(
     plugins: [
       ...('plugins' in config ? config.plugins : []),
       new DefinePlugin({ CONFIG_INDEX: index }),
+      new experiments.VirtualModulesPlugin({
+        'fragmented.js': [
+          'import { value } from "./lib";',
+          'export const results = [];',
+          ...Array.from(
+            { length: 120 },
+            (_, i) =>
+              `const scopeLocal${i} = () => value + ${i};\nresults.push(scopeLocal${i}());`,
+          ),
+        ].join('\n'),
+      }),
     ],
   })),
 );

@@ -1,6 +1,8 @@
 import addDefault, { settings as config, value as aliased } from "./lib";
 import * as namespace from "./lib";
-import { fromHelper } from "./helper";
+import { swapped } from "./swapped-imports";
+import { results } from "./fragmented";
+import { fromHelper, readOuter } from "./helper";
 import { fromTs } from "./typed.ts";
 import { fromJsx } from "./jsx-entry.js";
 import { result as fromOriginal } from "./shared-source.js";
@@ -109,6 +111,9 @@ it("maps original ESM import names to their generated bindings", () => {
 	expect(addDefault(aliased)).toBe(42);
 	expect(namespace.value).toBe(21);
 	expect(fromHelper).toBe(21);
+	expect(readOuter()).toBe("undefined");
+	expect(swapped).toEqual([21, 4300, 200]);
+	expect(results).toHaveLength(120);
 	expect(fromTs).toBe(21);
 	expect(fromJsx).toBe(21);
 	expect(fromOriginal).toBe(21);
@@ -161,6 +166,19 @@ it("maps original ESM import names to their generated bindings", () => {
 	const jsx = [...bindings].find(([source]) => source.split("?")[0].endsWith("/jsx-entry.js"))?.[1];
 	const wrapped = [...bindings].find(([source]) => source.split("?")[0].endsWith("/wrapped-entry.js"))?.[1];
 	expect(entry).toBeDefined();
+	const fragmented = maps.flatMap(map => map.sources).find(source => source.split("?")[0].endsWith("/fragmented.js"));
+	expect(fragmented).toBeDefined();
+	expect(bindings.has(fragmented)).toBe(false);
+	const swappedBindings = [...bindings].find(([source]) => source.split("?")[0].endsWith("/swapped-imports.js"))?.[1];
+	if (CONFIG_INDEX === 5) {
+		expect(entry.own).toBe("own");
+		expect(bundle).toMatch(/const own = /);
+	} else {
+		expect(swappedBindings?.aaa).toMatch(/\.value$/);
+		expect(swappedBindings?.bbb).toMatch(/\.settings$/);
+		expect(swappedBindings?.other).toMatch(/\.value$/);
+		expect(swappedBindings.other).not.toBe(swappedBindings.aaa);
+	}
 	expect(typed?.typedValue).toBeDefined();
 	expect(jsx?.jsxValue).toBeDefined();
 	expect(wrapped?.wrappedAlias).toBeDefined();
