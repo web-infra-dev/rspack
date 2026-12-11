@@ -1,7 +1,84 @@
+use std::cell::RefCell;
+
 use napi::{Env, JsValue, bindgen_prelude::*};
-use rspack_napi::WeakRef;
+use rspack_core::CompilerId;
+use rspack_napi::{OneShotRef, WeakRef};
 
 use crate::{module_bridge::ModuleKind, symbols};
+
+struct WorkerJsHelpers {
+  _owner: OneShotRef,
+  refs: JsHelperRefs,
+}
+
+thread_local! {
+  static WORKER_JS_HELPERS: RefCell<Option<WorkerJsHelpers>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn register_worker_js_helpers(env: &Env, helpers: JsHelpers<'_>) -> napi::Result<()> {
+  WORKER_JS_HELPERS.with(|slot| {
+    if slot.borrow().is_some() {
+      return Ok(());
+    }
+    let mut owner = Object::new(env)?;
+    let refs = JsHelperRefs::new(env, &mut owner, helpers)?;
+    let owner = OneShotRef::new(env.raw(), owner)?;
+    env.add_env_cleanup_hook((), |_| {
+      WORKER_JS_HELPERS.with(|slot| slot.borrow_mut().take());
+    })?;
+    *slot.borrow_mut() = Some(WorkerJsHelpers {
+      _owner: owner,
+      refs,
+    });
+    Ok(())
+  })
+}
+
+pub(crate) fn create_module<'env>(
+  env: &'env Env,
+  compiler_id: CompilerId,
+  kind: ModuleKind,
+) -> napi::Result<Object<'env>> {
+  let worker_fn = WORKER_JS_HELPERS.with(|slot| {
+    slot
+      .borrow()
+      .as_ref()
+      .map(|helpers| helpers.refs.create_module_fn(env))
+      .transpose()
+  })?;
+  if let Some(function) = worker_fn {
+    return function.call((kind,).into());
+  }
+  // Root the JS Compiler while calling its helper, and release every cache/core
+  // borrow before entering JS. The helper captures no Compiler or Compilation.
+  let compiler = crate::upgrade_compiler(env, compiler_id)?;
+  compiler
+    .js_helpers
+    .create_module_fn(env)?
+    .call((kind,).into())
+}
+
+pub(crate) fn create_description_file_data<'env>(
+  env: &'env Env,
+  compiler_id: CompilerId,
+  read: Function<'_, Option<String>, napi::sys::napi_value>,
+) -> napi::Result<Object<'env>> {
+  let worker_fn = WORKER_JS_HELPERS.with(|slot| {
+    slot
+      .borrow()
+      .as_ref()
+      .map(|helpers| helpers.refs.create_description_file_data_fn(env))
+      .transpose()
+  })?;
+  if let Some(function) = worker_fn {
+    return function.call(read);
+  }
+  let compiler = crate::upgrade_compiler(env, compiler_id)?;
+  compiler
+    .js_helpers
+    .create_description_file_data_fn(env)?
+    .call(read)
+}
 
 #[napi(object)]
 pub struct JsHelpers<'env> {
@@ -52,33 +129,31 @@ impl JsHelperRefs {
     Ok(references)
   }
 
-  pub(crate) fn create_module<'env>(
+  fn create_module_fn<'env>(
     &self,
     env: &'env Env,
-    kind: ModuleKind,
-  ) -> napi::Result<Object<'env>> {
-    // The caller pins the Compiler, which owns this JS helper, until the call returns.
-    let function = unsafe {
-      Function::<FnArgs<(ModuleKind,)>, Object<'env>>::from_napi_value(
+  ) -> napi::Result<Function<'env, FnArgs<(ModuleKind,)>, Object<'env>>> {
+    // The caller pins the JS owner of this helper until the call returns.
+    unsafe {
+      Function::from_napi_value(
         env.raw(),
         ToNapiValue::to_napi_value(env.raw(), &self.create_module)?,
-      )?
-    };
-    function.call((kind,).into())
+      )
+    }
   }
 
-  pub(crate) fn create_description_file_data<'env>(
+  fn create_description_file_data_fn<'env, 'read>(
     &self,
     env: &'env Env,
-    read: Function<'_, Option<String>, napi::sys::napi_value>,
-  ) -> napi::Result<Object<'env>> {
-    let function = unsafe {
-      Function::<_, Object>::from_napi_value(
+  ) -> napi::Result<
+    Function<'env, Function<'read, Option<String>, napi::sys::napi_value>, Object<'env>>,
+  > {
+    unsafe {
+      Function::from_napi_value(
         env.raw(),
         ToNapiValue::to_napi_value(env.raw(), &self.create_description_file_data)?,
-      )?
-    };
-    function.call(read)
+      )
+    }
   }
 
   pub(crate) fn swap_remove_array_elements(

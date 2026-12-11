@@ -1,5 +1,7 @@
 import binding from '@rspack/binding';
+import { commitBuildInfoToRust } from '../BuildInfo';
 import { tryRunOrWebpackError } from '../lib/HookWebpackError';
+import { hasParallelLoaders } from '../loader-runner/parallel';
 import type { Module } from '../Module';
 import {
   __from_binding_runtime_globals,
@@ -176,7 +178,12 @@ export const createCompilationHooksRegisters: CreatePartialRegisters<
 
       function (queried) {
         return function (module: Module) {
-          return queried.call(module);
+          const result = queried.call(module);
+          const compiler = getCompiler();
+          if (compiler.options?.cache || hasParallelLoaders(compiler)) {
+            commitBuildInfoToRust(module);
+          }
+          return result;
         };
       },
     ),

@@ -17,10 +17,10 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for HashbangParserPlugin {
     let normalized_hashbang = format!("#!{hashbang_value}");
 
     // Store hashbang in build_info for later use during rendering
-    parser.build_info.extras.insert(
-      "hashbang".to_string(),
-      serde_json::Value::String(normalized_hashbang),
-    );
+    parser
+      .build_info
+      .extras
+      .insert("hashbang", serde_json::Value::String(normalized_hashbang));
 
     parser.add_presentational_dependency(Arc::new(ConstDependency::new(
       hashbang.span(ast).into(),

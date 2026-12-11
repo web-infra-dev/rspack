@@ -353,8 +353,10 @@ export declare class JsExportsInfo {
 }
 
 export declare class JsLoaderContext {
+  get workerContext(): JsWorkerLoaderContext | null
   getResolver(options?: RawResolveOptionsWithDependencyType): JsResolver
   importModule(request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error | null, res?: JsExecuteModuleResult) => void): void
+  dispose(module?: Module): void
 }
 
 export declare class JsModuleGraph {
@@ -599,6 +601,8 @@ export declare enum BuiltinPluginName {
 
 export declare function cleanupGlobalTrace(): void
 
+export declare function closeJsTaskPool(ownerThreadId: number): void
+
 export declare function concatenatedModuleGetModules(module: Module): Module[]
 
 export declare function concatenatedModuleGetRootModule(module: Module): Module
@@ -613,6 +617,8 @@ export declare enum EnforceExtension {
   Enabled = 1,
   Disabled = 2,
 }
+
+export declare function ensureJsTaskPool(ownerThreadId: number): void
 
 /**
  * Expected version of @rspack/core to the current binding version
@@ -961,6 +967,7 @@ export interface JsLoaderDescriptor {
   cache: boolean
   codeFilter?: string | RegExp
   parallel: boolean
+  optionsSerialized?: Buffer
 }
 
 export interface JsLoaderItemState {
@@ -985,6 +992,7 @@ export interface JsLoaderRunInputs {
   loaderState: Readonly<JsLoaderState>
   loaderChainStart: number
   loaderChainEnd: number
+  additionalDataNeedsSerialization: boolean
 }
 
 export interface JsLoaderRunRequest {
@@ -1002,6 +1010,7 @@ export interface JsLoaderRunState {
   /** Content maybe empty in pitching stage */
   content: string | Buffer | null
   additionalData?: any
+  additionalDataSerialized?: Buffer
   sourceMap?: Buffer
   cacheable: boolean
   dependencies: JsLoaderDependencies
@@ -1626,6 +1635,13 @@ export interface JsTap {
 export interface JsVirtualFile {
   path: string
   content: string
+}
+
+export interface JsWorkerLoaderContext {
+  compilerId: CompilerId
+  compilationId: CompilationId
+  compilerThreadId: number
+  optionsSerialized?: Buffer
 }
 
 export interface KnownAssetInfo {
@@ -2834,6 +2850,7 @@ export interface RawLoaderMetadata {
   cacheVersion?: string
   codeFilter?: string | RegExp
   parallel?: boolean
+  optionsSerialized?: Buffer
 }
 
 export interface RawManifestExposeOption {
@@ -3612,6 +3629,8 @@ export interface SourcePosition {
   line: number
   column?: number
 }
+
+export declare function subscribeJsTasks(ownerThreadId: number, runner: (request: JsLoaderRunRequest) => Promise<JsLoaderRunResult>, helpers: JsHelpers): void
 
 export declare function sync(path: string, request: string): ResolveResult
 

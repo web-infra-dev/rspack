@@ -2392,3 +2392,6 @@ module.exports.sync = __napiModule.exports.sync
 module.exports.syncTraceEvent = __napiModule.exports.syncTraceEvent
 module.exports.transform = __napiModule.exports.transform
 module.exports.transformSync = __napiModule.exports.transformSync
+module.exports.subscribeJsTasks = __napiModule.exports.subscribeJsTasks
+module.exports.ensureJsTaskPool = __napiModule.exports.ensureJsTaskPool
+module.exports.closeJsTaskPool = __napiModule.exports.closeJsTaskPool

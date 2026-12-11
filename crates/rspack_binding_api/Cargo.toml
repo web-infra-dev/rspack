@@ -22,6 +22,7 @@ tracy-client     = ["dep:tracy-client", "rspack_allocator/tracy-client"]
 
 [dependencies]
 anyhow                    = { workspace = true }
+async-channel             = { workspace = true }
 atomic_refcell            = { workspace = true }
 rspack_allocator          = { workspace = true }
 rspack_browserslist       = { workspace = true }
@@ -46,6 +47,7 @@ rspack_tasks              = { workspace = true }
 rspack_util               = { workspace = true }
 rspack_watcher            = { workspace = true }
 rspack_workspace          = { workspace = true }
+tokio-util                = { workspace = true }
 
 async-trait             = { workspace = true }
 concat-string           = { workspace = true }

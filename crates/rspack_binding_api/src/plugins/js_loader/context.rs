@@ -3,10 +3,10 @@ use std::sync::Arc;
 use napi::{Env, JsValue, ValueType, bindgen_prelude::*};
 use napi_derive::napi;
 use rspack_core::{
-  CodeFilter, Content, LoaderContext, LoaderDependencies, ModuleExecutorHandle, ModuleIdentifier,
-  ResolverFactory, RunnerContext,
+  CodeFilter, CompilationId, CompilerId, Content, LoaderContext, LoaderDependencies,
+  ModuleExecutorHandle, ModuleIdentifier, ResolverFactory, RunnerContext,
 };
-use rspack_error::ToStringResultToRspackResultExt;
+use rspack_error::{ToStringResultToRspackResultExt, error};
 use rspack_loader_runner::State as LoaderState;
 use rspack_napi::ThreadsafeOneShotRef;
 use rspack_tasks::within_compiler_context;
@@ -18,6 +18,7 @@ use crate::{
   error::{ErrorCode, JsRspackDiagnostic, RspackError, RspackResultToNapiResultExt},
   filename::JsFilename,
   module::ModuleObject,
+  module_bridge,
   options::raw_resolve::{
     RawResolveOptionsWithDependencyType, normalize_raw_resolve_options_with_dependency_type,
   },
@@ -33,6 +34,7 @@ pub struct JsLoaderDescriptor {
   #[napi(ts_type = "string | RegExp")]
   pub code_filter: Option<Either<String, rspack_regex::RspackRegex>>,
   pub parallel: bool,
+  pub options_serialized: Option<Buffer>,
 }
 
 #[napi(object)]
@@ -50,8 +52,16 @@ fn into_js_code_filter(value: &CodeFilter) -> Either<String, rspack_regex::Rspac
   }
 }
 
-impl From<&rspack_loader_runner::LoaderItem<RunnerContext>> for JsLoaderDescriptor {
-  fn from(value: &rspack_loader_runner::LoaderItem<RunnerContext>) -> Self {
+impl JsLoaderDescriptor {
+  fn from_loader_item(
+    value: &rspack_loader_runner::LoaderItem<RunnerContext>,
+    include_options: bool,
+  ) -> Self {
+    let options_serialized = include_options
+      .then(|| value.metadata())
+      .flatten()
+      .and_then(|metadata| metadata.serialized_options.as_deref())
+      .map(|bytes| Buffer::from(bytes.to_vec()));
     Self {
       loader: value.request().to_string(),
       r#type: value.r#type().to_string(),
@@ -60,7 +70,14 @@ impl From<&rspack_loader_runner::LoaderItem<RunnerContext>> for JsLoaderDescript
         .filter()
         .and_then(|filter| filter.code().map(into_js_code_filter)),
       parallel: value.parallel(),
+      options_serialized,
     }
+  }
+}
+
+impl From<&rspack_loader_runner::LoaderItem<RunnerContext>> for JsLoaderDescriptor {
+  fn from(value: &rspack_loader_runner::LoaderItem<RunnerContext>) -> Self {
+    Self::from_loader_item(value, false)
   }
 }
 
@@ -89,6 +106,7 @@ where
         cache: false,
         code_filter: None,
         parallel: false,
+        options_serialized: None,
       };
     }
     Self {
@@ -97,6 +115,7 @@ where
       cache: false,
       code_filter: None,
       parallel: false,
+      options_serialized: None,
     }
   }
 }
@@ -186,10 +205,18 @@ impl From<JsLoaderDependencies> for LoaderDependencies {
   }
 }
 
+pub(crate) struct WorkerLoaderContextData {
+  pub compiler_id: CompilerId,
+  pub compilation_id: CompilationId,
+  pub compiler_thread_id: u32,
+  pub options_serialized: Option<Arc<[u8]>>,
+}
+
 #[napi]
 pub struct JsLoaderContext {
   module_executor: Option<ModuleExecutorHandle>,
   resolver_factory: Arc<ResolverFactory>,
+  worker: Option<WorkerLoaderContextData>,
 }
 
 impl JsLoaderContext {
@@ -200,12 +227,43 @@ impl JsLoaderContext {
     Self {
       module_executor,
       resolver_factory,
+      worker: None,
+    }
+  }
+
+  pub(crate) fn new_worker(
+    module_executor: Option<ModuleExecutorHandle>,
+    resolver_factory: Arc<ResolverFactory>,
+    worker: WorkerLoaderContextData,
+  ) -> Self {
+    Self {
+      module_executor,
+      resolver_factory,
+      worker: Some(worker),
     }
   }
 }
 
 #[napi]
 impl JsLoaderContext {
+  #[napi(getter)]
+  pub fn worker_context<'env>(
+    &self,
+    env: &'env Env,
+  ) -> napi::Result<Option<JsWorkerLoaderContext<'env>>> {
+    let Some(worker) = self.worker.as_ref() else {
+      return Ok(None);
+    };
+    JsWorkerLoaderContext::new(
+      env,
+      worker.compiler_id,
+      worker.compilation_id,
+      worker.compiler_thread_id,
+      worker.options_serialized.as_deref(),
+    )
+    .map(Some)
+  }
+
   #[napi(ts_args_type = "options?: RawResolveOptionsWithDependencyType")]
   pub fn get_resolver(
     &self,
@@ -244,6 +302,14 @@ impl JsLoaderContext {
         },
         None::<fn(&Env, &mut _)>,
       );
+    };
+    let import_guard = if self.worker.is_some() {
+      Some(
+        crate::js_tasks::spawn_import_loop()
+          .map_err(|err| napi::Error::new(err.status.into(), err.reason))?,
+      )
+    } else {
+      None
     };
     let (tsfn_manager, public_path) = if let Some(public_path) = public_path {
       let is_function = public_path
@@ -285,8 +351,19 @@ impl JsLoaderContext {
       }),
       Some(move |_: &Env, _: &mut _| {
         drop(tsfn_manager);
+        drop(import_guard);
       }),
     )
+  }
+
+  #[napi(ts_args_type = "module?: Module")]
+  pub fn dispose(&mut self, env: &Env, module: Option<Object<'_>>) -> napi::Result<()> {
+    self.module_executor = None;
+    self.worker = None;
+    if let Some(module) = module {
+      unsafe { module_bridge::unwrap(env.raw(), module.raw())? }.revoke_direct_access();
+    }
+    Ok(())
   }
 }
 
@@ -302,6 +379,7 @@ pub struct JsLoaderRunInputs {
   pub loader_state: JsLoaderState,
   pub loader_chain_start: u32,
   pub loader_chain_end: u32,
+  pub additional_data_needs_serialization: bool,
 }
 
 #[napi(object)]
@@ -310,6 +388,7 @@ pub struct JsLoaderRunState {
   pub content: Either3<String, Buffer, Null>,
   #[napi(ts_type = "any")]
   pub additional_data: Option<ThreadsafeOneShotRef>,
+  pub additional_data_serialized: Option<Buffer>,
   pub source_map: Option<Buffer>,
   pub cacheable: bool,
   pub dependencies: JsLoaderDependencies,
@@ -341,50 +420,145 @@ pub struct JsLoaderRunResult {
   pub effects: JsLoaderRunEffects,
 }
 
-impl TryFrom<&mut LoaderContext<RunnerContext>> for JsLoaderRunRequest {
-  type Error = rspack_error::Error;
+#[napi(object, object_from_js = false)]
+pub struct JsWorkerLoaderContext<'a> {
+  #[napi(ts_type = "CompilerId")]
+  pub compiler_id: u32,
+  #[napi(ts_type = "CompilationId")]
+  pub compilation_id: u32,
+  pub compiler_thread_id: u32,
+  pub options_serialized: Option<BufferSlice<'a>>,
+}
 
-  fn try_from(
-    cx: &mut rspack_core::LoaderContext<RunnerContext>,
-  ) -> std::result::Result<Self, Self::Error> {
-    let content = match cx.take_content() {
-      Some(Content::String(content)) => Either3::A(content),
-      Some(Content::Buffer(content)) => Either3::B(content.into()),
-      None => Either3::C(Null),
+impl<'a> JsWorkerLoaderContext<'a> {
+  pub(crate) fn new(
+    env: &'a Env,
+    compiler_id: CompilerId,
+    compilation_id: CompilationId,
+    compiler_thread_id: u32,
+    options_serialized: Option<&[u8]>,
+  ) -> Result<Self> {
+    let options_serialized = options_serialized
+      .map(|bytes| BufferSlice::copy_from(env, bytes))
+      .transpose()?;
+    Ok(Self {
+      compiler_id: compiler_id.as_u32(),
+      compilation_id: compilation_id.0,
+      compiler_thread_id,
+      options_serialized,
+    })
+  }
+}
+
+/// V8 bytes owned by the native loader context, independent of any JS env.
+pub(super) struct SerializedLoaderData(pub Vec<u8>);
+
+fn build_js_loader_run_state(
+  cx: &mut LoaderContext<RunnerContext>,
+  is_parallel: bool,
+) -> rspack_error::Result<JsLoaderRunState> {
+  let content = match cx.take_content() {
+    Some(Content::String(content)) => Either3::A(content),
+    Some(Content::Buffer(content)) => Either3::B(content.into()),
+    None => Either3::C(Null),
+  };
+  let mut data = cx.take_additional_data();
+  let (additional_data, additional_data_serialized) = if is_parallel {
+    let serialized = data
+      .as_mut()
+      .and_then(|data| data.remove::<SerializedLoaderData>())
+      .map(|data| Buffer::from(data.0));
+    let has_reference = data
+      .as_mut()
+      .and_then(|data| data.remove::<ThreadsafeOneShotRef>())
+      .is_some();
+    match serialized {
+      Some(serialized) => (None, Some(serialized)),
+      None if has_reference => {
+        return Err(error!(
+          "Failed to transfer loader additionalData to a parallel loader: the value is not structured-cloneable"
+        ));
+      }
+      None => (None, None),
+    }
+  } else {
+    match data
+      .as_mut()
+      .and_then(|data| data.remove::<ThreadsafeOneShotRef>())
+    {
+      Some(reference) => (Some(reference), None),
+      None => (
+        None,
+        data
+          .as_mut()
+          .and_then(|data| data.remove::<SerializedLoaderData>())
+          .map(|data| Buffer::from(data.0)),
+      ),
+    }
+  };
+
+  Ok(JsLoaderRunState {
+    content,
+    additional_data,
+    additional_data_serialized,
+    source_map: cx
+      .source_map()
+      .map(|v| v.to_json())
+      .map(|v| v.into_bytes().into()),
+    cacheable: cx.cacheable,
+    dependencies: cx.dependencies().as_ref().into(),
+    added_dependencies: cx.added_dependencies().into(),
+    removed_dependencies: cx.removed_dependencies().into(),
+    items: cx.loader_items.iter().map(Into::into).collect(),
+    loader_index: cx.loader_index,
+  })
+}
+
+impl JsLoaderRunRequest {
+  pub(crate) fn try_from_loader_context(
+    cx: &mut LoaderContext<RunnerContext>,
+    execution_span: std::ops::Range<usize>,
+    worker_context: Option<WorkerLoaderContextData>,
+    additional_data_needs_serialization: bool,
+  ) -> rspack_error::Result<Self> {
+    let is_parallel = worker_context.is_some();
+    let state = build_js_loader_run_state(cx, is_parallel)?;
+    let compiler_id = cx.context.compiler_id;
+    let resource = cx.resource_data.resource().to_owned();
+    let hot = cx.hot;
+    let loaders = cx
+      .loader_items
+      .iter()
+      .enumerate()
+      .map(|(index, item)| {
+        JsLoaderDescriptor::from_loader_item(item, is_parallel && execution_span.contains(&index))
+      })
+      .collect();
+    let loader_state = cx.state().into();
+    let module_executor = cx.context.module_executor.clone();
+    let resolver_factory = cx.context.resolver_factory.clone();
+    let context = match worker_context {
+      Some(worker) => JsLoaderContext::new_worker(module_executor, resolver_factory, worker),
+      None => JsLoaderContext::new(module_executor, resolver_factory),
     };
-    let additional_data = cx
-      .take_additional_data()
-      .and_then(|mut data| data.remove::<ThreadsafeOneShotRef>());
-
-    let execution_span = cx.current_chain().unwrap_or(0..cx.loader_items.len());
-    Ok(JsLoaderRunRequest {
+    let module = if is_parallel {
+      ModuleObject::with_worker_mut(cx.context.module.as_mut(), compiler_id)
+    } else {
+      ModuleObject::with_mut(cx.context.module.as_mut(), compiler_id)
+    };
+    Ok(Self {
       inputs: JsLoaderRunInputs {
-        resource: cx.resource_data.resource().to_owned(),
-        module: ModuleObject::with_mut(cx.context.module.as_mut(), cx.context.compiler_id),
-        hot: cx.hot,
-        loaders: cx.loader_items.iter().map(Into::into).collect(),
-        loader_state: cx.state().into(),
+        resource,
+        module,
+        hot,
+        loaders,
+        loader_state,
         loader_chain_start: execution_span.start as u32,
         loader_chain_end: execution_span.end as u32,
+        additional_data_needs_serialization,
       },
-      state: JsLoaderRunState {
-        content,
-        additional_data,
-        source_map: cx
-          .source_map()
-          .map(|v| v.to_json())
-          .map(|v| v.into_bytes().into()),
-        cacheable: cx.cacheable,
-        dependencies: cx.dependencies().as_ref().into(),
-        added_dependencies: cx.added_dependencies().into(),
-        removed_dependencies: cx.removed_dependencies().into(),
-        items: cx.loader_items.iter().map(Into::into).collect(),
-        loader_index: cx.loader_index,
-      },
-      context: JsLoaderContext::new(
-        cx.context.module_executor.clone(),
-        cx.context.resolver_factory.clone(),
-      ),
+      state,
+      context,
     })
   }
 }
