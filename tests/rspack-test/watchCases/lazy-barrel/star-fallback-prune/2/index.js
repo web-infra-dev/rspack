@@ -14,4 +14,11 @@ it("should resolve exports added after star target pruning", () => {
 
 	const built = new Set(__STATS__.modules.map(m => m.name));
 	expect(built.has("./pkg/unused.js")).toBe(false);
+
+	const rebuilt = new Set(__STATS__.modules.filter(m => m.built).map(m => m.name));
+	expect(rebuilt.has("./index.js")).toBe(true);
+	expect(rebuilt.has("./pkg/leafB.js")).toBe(true);
+	expect(rebuilt.has("./pkg/index.js")).toBe(false);
+	expect(rebuilt.has("./pkg/only-leaf-barrel.js")).toBe(false);
+	expect(rebuilt.has("./pkg/cycle-a.js")).toBe(false);
 });
