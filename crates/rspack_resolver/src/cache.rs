@@ -16,15 +16,60 @@ use rustc_hash::FxHasher;
 use tokio::sync::OnceCell as OnceLock;
 
 use crate::{
-  FileMetadata, FileSystem, JSONError, ResolveError, ResolveOptions, TsConfig,
+  FileMetadata, FileSystem, JSONError, ResolveError, ResolveOptions, TsConfig, TsconfigReferences,
   context::ResolveContext as Ctx,
   package_json::{PackageJson, off_to_location},
 };
 
+/// How a cached tsconfig was expanded, which decides whether another load can reuse it.
+///
+/// A resolver made by `clone_with_options` shares the cache of the original, so
+/// the same file can be loaded with different `references` settings.
+#[derive(Clone, Copy)]
+pub(crate) enum TsconfigScope<'a> {
+  /// A tsconfig named by `extends`, loaded without its project references.
+  Extended,
+  /// A tsconfig named by the `references` of another tsconfig.
+  Reference,
+  /// The tsconfig of `ResolveOptions::tsconfig`, with the references setting that expanded it.
+  Root(&'a TsconfigReferences),
+}
+
+#[derive(PartialEq, Eq)]
+enum StoredScope {
+  Extended,
+  Reference,
+  Root(TsconfigReferences),
+}
+
+impl StoredScope {
+  fn matches(&self, scope: TsconfigScope<'_>) -> bool {
+    match (self, scope) {
+      (Self::Extended, TsconfigScope::Extended) | (Self::Reference, TsconfigScope::Reference) => {
+        true
+      }
+      (Self::Root(stored), TsconfigScope::Root(references)) => stored == references,
+      _ => false,
+    }
+  }
+}
+
+impl From<TsconfigScope<'_>> for StoredScope {
+  fn from(scope: TsconfigScope<'_>) -> Self {
+    match scope {
+      TsconfigScope::Extended => Self::Extended,
+      TsconfigScope::Reference => Self::Reference,
+      TsconfigScope::Root(references) => Self::Root(references.clone()),
+    }
+  }
+}
+
+type StoredTsconfig = (StoredScope, Arc<TsConfig>);
+
 pub struct Cache {
   pub(crate) fs: Box<dyn FileSystem + Send + Sync>,
   paths: DashSet<CachedPath, BuildHasherDefault<IdentityHasher>>,
-  tsconfigs: DashMap<Utf8PathBuf, Arc<TsConfig>, BuildHasherDefault<FxHasher>>,
+  tsconfigs: DashMap<Utf8PathBuf, Vec<StoredTsconfig>, BuildHasherDefault<FxHasher>>,
 }
 
 impl Cache {
@@ -56,9 +101,10 @@ impl Cache {
     data
   }
 
-  pub async fn tsconfig<'a, F, Fut>(
+  pub(crate) async fn tsconfig<'a, F, Fut>(
     &self,
     root: bool,
+    scope: TsconfigScope<'_>,
     path: &Utf8Path,
     ctx: &'a mut Ctx,
     callback: F, // callback for modifying tsconfig with `extends`
@@ -75,13 +121,19 @@ impl Cache {
       Cow::Owned(camino::absolute_utf8(path)?)
     };
     let path = path.as_ref();
-    if let Some(tsconfig_ref) = self.tsconfigs.get(path) {
+    let cached = self.tsconfigs.get(path).and_then(|entries| {
+      entries
+        .iter()
+        .find(|(stored, _)| stored.matches(scope))
+        .map(|(_, tsconfig)| Arc::clone(tsconfig))
+    });
+    if let Some(tsconfig) = cached {
       if ctx.file_dependencies.is_some() {
-        for dependency in &tsconfig_ref.file_dependencies {
+        for dependency in &tsconfig.file_dependencies {
           ctx.add_file_dependency(dependency.as_path());
         }
       }
-      return Ok(Arc::clone(tsconfig_ref.value()));
+      return Ok(tsconfig);
     }
     let meta = self.fs.metadata(path).await.ok();
     let tsconfig_path = if meta.is_some_and(|m| m.is_file) {
@@ -111,7 +163,9 @@ impl Cache {
     let tsconfig = Arc::new(tsconfig.build());
     self
       .tsconfigs
-      .insert(path.to_path_buf(), Arc::clone(&tsconfig));
+      .entry(path.to_path_buf())
+      .or_default()
+      .push((scope.into(), Arc::clone(&tsconfig)));
     Ok(tsconfig)
   }
 }
