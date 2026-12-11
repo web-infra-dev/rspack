@@ -57,7 +57,7 @@ export class ExternalsPlugin extends RspackBuiltinPlugin {
       resolveRequest = JSON.parse(text) as ResolveRequest;
       this.#resolveRequestCache.set(text, resolveRequest);
     }
-    return Object.assign({}, resolveRequest);
+    return { ...resolveRequest };
   };
 
   // Reference: webpack/enhanced-resolve#255
