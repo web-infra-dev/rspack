@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use rspack_core::{
-  Content, ModuleFactoryCreateData, NormalModuleFactoryResolveForScheme, NormalModuleReadResource,
-  Plugin, ResourceData, Scheme,
+  Content, FileResource, ModuleFactoryCreateData, NormalModuleFactoryResolveForScheme,
+  NormalModuleReadResource, Plugin, ResourceData, Scheme,
 };
 use rspack_error::{Result, ToStringResultToRspackResultExt, error};
 use rspack_fs::ReadableFileSystem;
@@ -31,13 +31,9 @@ async fn normal_module_factory_resolve_for_scheme(
       .assert_utf8();
     let query = url.query().map(|q| format!("?{q}"));
     let fragment = url.fragment().map(|f| format!("#{f}"));
-    let resource = format!(
-      "{}{}{}",
-      path,
-      query.as_deref().unwrap_or(""),
-      fragment.as_deref().unwrap_or("")
-    );
-    *resource_data = ResourceData::new(Some(resource), path, query, fragment);
+    resource_data.set_kind(FileResource::new(path));
+    resource_data.set_query(query);
+    resource_data.set_fragment(fragment);
     return Ok(Some(true));
   }
   Ok(None)
@@ -49,28 +45,27 @@ async fn read_resource(
   resource_data: &ResourceData,
   fs: &Arc<dyn ReadableFileSystem>,
 ) -> Result<Option<Content>> {
-  let scheme = resource_data.get_scheme();
-  if scheme.is_none()
+  if resource_data.get_scheme().is_none()
     && let Some(resource_path) = resource_data.path()
     && !resource_path.as_str().is_empty()
   {
-    let resource_path_owned = resource_path.to_owned();
-    let fs = fs.clone();
     #[cfg(all(not(target_family = "wasm"), not(feature = "codspeed")))]
     let result = {
       // Avoid blocking the Tokio worker thread on native targets.
-      spawn_blocking(move || fs.read_sync(resource_path_owned.as_path()))
+      let path = resource_path.to_owned();
+      let fs = fs.clone();
+      spawn_blocking(move || fs.read_sync(path.as_path()))
         .await
         .map_err(|e| error!("{e}, spawn task failed"))?
     };
     #[cfg(all(not(target_family = "wasm"), feature = "codspeed"))]
     // Keep CodSpeed benchmark file reads on the current runtime thread to avoid
     // Tokio blocking-pool scheduling noise in simulation measurements.
-    let result = fs.read_sync(resource_path_owned.as_path());
+    let result = fs.read_sync(resource_path);
     #[cfg(target_family = "wasm")]
     // Keep WASI filesystem access on the current thread. Under node:wasi,
     // blocking workers may observe a different host-side WASI environment.
-    let result = fs.read(resource_path_owned.as_path()).await;
+    let result = fs.read(resource_path).await;
     let result = result.map_err(|e| error!("{e}, failed to read {resource_path}"))?;
     return Ok(Some(Content::from(result)));
   }

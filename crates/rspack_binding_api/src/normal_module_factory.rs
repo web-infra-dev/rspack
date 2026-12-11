@@ -76,9 +76,7 @@ impl JsCreateData {
     create_data.context = self.context;
     create_data.request = self.request;
     create_data.user_request = self.user_request;
-    if create_data.resource_resolve_data().resource() != self.resource {
-      create_data.update_resource_data(self.resource);
-    }
+    create_data.update_resource_data(self.resource);
   }
 }
 

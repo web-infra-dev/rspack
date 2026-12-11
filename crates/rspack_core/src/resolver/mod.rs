@@ -11,7 +11,7 @@ use regex::Regex;
 use rspack_cacheable::{cacheable, with::AsPreset};
 use rspack_error::{Error, cyan, yellow};
 use rspack_fs::ReadableFileSystem;
-use rspack_loader_runner::{DescriptionData, ResourceData};
+use rspack_loader_runner::{DescriptionData, FileResource, ResourceData};
 use rspack_paths::{Utf8PathBuf, Utf8PathExt};
 use rspack_util::identifier::format_resolved_resource;
 
@@ -88,13 +88,10 @@ impl Resource {
 
 impl From<Resource> for ResourceData {
   fn from(resource: Resource) -> Self {
-    let mut resource_data = Self::new(
-      None,
-      resource.path,
-      Some(resource.query),
-      Some(resource.fragment),
-    );
-    resource_data.set_description_optional(resource.description_data);
+    let mut resource_data = Self::new(FileResource::new(resource.path));
+    resource_data.set_query(Some(resource.query));
+    resource_data.set_fragment(Some(resource.fragment));
+    resource_data.set_description(resource.description_data);
     resource_data
   }
 }
