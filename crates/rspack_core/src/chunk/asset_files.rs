@@ -119,6 +119,17 @@ impl ChunkByUkey {
     }
 
     let chunks = self.values_mut();
+    // A bundle and its source map can be the only renames among many assets.
+    if renames.len() <= 2 {
+      for chunk in chunks {
+        for (old_name, new_name) in renames {
+          update_file(&mut chunk.files, old_name, Some(new_name));
+          update_file(&mut chunk.auxiliary_files, old_name, Some(new_name));
+        }
+      }
+      return;
+    }
+
     let mut final_names = FxHashMap::with_capacity_and_hasher(renames.len(), Default::default());
     // Compose the renames in reverse so each original filename reaches the same
     // destination as when applying every rename in order.
