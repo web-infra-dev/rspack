@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
-  with::{AsCacheable, AsOption, AsPreset, AsVec},
+  with::{AsCacheable, AsInner, AsOption, AsPreset, AsVec},
 };
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
@@ -51,8 +51,8 @@ pub struct ESMImportSpecifierDependency {
   used_by_exports: Option<Arc<UsedByExports>>,
   #[cacheable(with=AsOption<AsCacheable>)]
   branch_guard: Option<DependencyBranchGuard>,
-  #[cacheable(with=AsOption<AsCacheable>)]
-  referenced_properties_in_destructuring: Option<DestructuringAssignmentProperties>,
+  #[cacheable(with=AsOption<AsInner>)]
+  referenced_properties_in_destructuring: Option<Box<DestructuringAssignmentProperties>>,
   resource_identifier: ResourceIdentifier,
   export_presence_mode: ExportPresenceMode,
   phase: ImportPhase,
@@ -100,7 +100,7 @@ impl ESMImportSpecifierDependency {
       evaluated_in_operator: false,
       namespace_object_as_context: false,
       ns_access,
-      referenced_properties_in_destructuring,
+      referenced_properties_in_destructuring: referenced_properties_in_destructuring.map(Box::new),
       phase,
       attributes,
       resource_identifier,
