@@ -2,17 +2,20 @@ use std::collections::BTreeMap;
 
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
-  Chunk, ChunkGraph, CodeGenerationDataItem, Compilation, ModuleIdentifier, RuntimeGlobals,
-  RuntimeModule, RuntimeModuleGenerateContext, RuntimeModuleRuntimeRequirements,
+  Chunk, ChunkGraph, ChunkUkey, CodeGenerationDataItem, Compilation, ModuleIdentifier,
+  RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext, RuntimeModuleRuntimeRequirements,
   RuntimeModuleStage, RuntimeTemplate, SourceType, impl_runtime_module, runtime_module_template,
 };
 use rspack_plugin_runtime::define_runtime_module_templates;
 use rspack_util::json_stringify_str;
+use rustc_hash::FxHashMap;
 
 use super::consume_shared_plugin::ConsumeVersion;
 use crate::{
   ShareScope,
-  utils::{json_stringify, runtime_require_scope_requirement},
+  utils::{
+    get_sorted_chunk_modules_by_source_type, json_stringify, runtime_require_scope_requirement,
+  },
 };
 
 define_runtime_module_templates! {
@@ -123,27 +126,26 @@ impl RuntimeModule for ConsumeSharedRuntimeModule {
         ));
       }
     };
+    let mut chunk_to_sorted_ids: FxHashMap<ChunkUkey, Vec<String>> = FxHashMap::default();
     // Match enhanced/webpack behavior: include all referenced chunks so async ones are mapped too
-    for chunk in
+    for chunk_ukey in
       chunk.get_all_referenced_chunks(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey)
     {
-      let mut modules = compilation
-        .build_chunk_graph_artifact
-        .chunk_graph
-        .get_chunk_modules_identifier_by_source_type(
-          &chunk,
-          SourceType::ConsumeShared,
-          module_graph,
-        );
-      modules.sort_unstable();
+      let modules = get_sorted_chunk_modules_by_source_type(
+        compilation,
+        &chunk_ukey,
+        SourceType::ConsumeShared,
+        module_graph,
+      );
       let chunk = compilation
         .build_chunk_graph_artifact
         .chunk_by_ukey
-        .expect_get(&chunk);
-      let mut ids = vec![];
+        .expect_get(&chunk_ukey);
+      let mut ids = Vec::with_capacity(modules.len());
       for mid in modules {
         add_module(mid, chunk, &mut ids);
       }
+      chunk_to_sorted_ids.insert(chunk_ukey, ids.clone());
       if ids.is_empty() {
         continue;
       }
@@ -155,22 +157,23 @@ impl RuntimeModule for ConsumeSharedRuntimeModule {
         ids,
       );
     }
-    for chunk in
+    for initial_chunk_ukey in
       chunk.get_all_initial_chunks(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey)
     {
-      let mut modules = compilation
-        .build_chunk_graph_artifact
-        .chunk_graph
-        .get_chunk_modules_identifier_by_source_type(
-          &chunk,
-          SourceType::ConsumeShared,
-          module_graph,
-        );
-      modules.sort_unstable();
+      if let Some(ids) = chunk_to_sorted_ids.get(&initial_chunk_ukey) {
+        initial_consumes.extend(ids.iter().cloned());
+        continue;
+      }
+      let modules = get_sorted_chunk_modules_by_source_type(
+        compilation,
+        &initial_chunk_ukey,
+        SourceType::ConsumeShared,
+        module_graph,
+      );
       let chunk = compilation
         .build_chunk_graph_artifact
         .chunk_by_ukey
-        .expect_get(&chunk);
+        .expect_get(&initial_chunk_ukey);
       for mid in modules {
         add_module(mid, chunk, &mut initial_consumes);
       }

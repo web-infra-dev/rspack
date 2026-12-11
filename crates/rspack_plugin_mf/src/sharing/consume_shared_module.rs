@@ -15,14 +15,15 @@ use rspack_core::{
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
-use rspack_util::{identifier::absolute_to_request, json_stringify_str};
+use rspack_util::json_stringify_str;
 
 use super::{
   consume_shared_fallback_dependency::ConsumeSharedFallbackDependency,
   consume_shared_runtime_module::CodeGenerationDataConsumeShared,
 };
 use crate::{
-  ConsumeVersion, EnhancedConsumeOptions, ShareScope, SharedIdentity,
+  ConsumeVersion, EnhancedConsumeOptions, ShareScope, SharedIdentity, contextify_request,
+  push_shared_identity_key, shared_identity_key,
   utils::{json_stringify, module_identifier_namespace},
 };
 
@@ -73,27 +74,20 @@ impl ConsumeSharedModule {
     Self::new_enhanced(context, options.into(), runtime_mode)
   }
 
-  pub fn new_enhanced(
-    context: Context,
-    options: EnhancedConsumeOptions,
-    runtime_mode: RuntimeMode,
-  ) -> Self {
+  fn format_readable_identifier(
+    options: &EnhancedConsumeOptions,
+    share_key: &str,
+    import_resolved: Option<&str>,
+  ) -> String {
     let scopes_key = options.share_scope.key();
-    let namespace = module_identifier_namespace(runtime_mode);
-    let identity_key = SharedIdentity::new(
-      &options.share_scope,
-      &options.share_key,
-      options.layer.as_deref(),
-    )
-    .identifier_key();
-    let readable_identifier = format!(
+    format!(
       "consume shared module ({}){} {}@{}{}{}{}{}",
       scopes_key,
       options
         .layer
         .as_ref()
         .map_or_default(|layer| format!(" ({layer})")),
-      options.share_key,
+      share_key,
       options
         .required_version
         .as_ref()
@@ -101,44 +95,85 @@ impl ConsumeSharedModule {
       if options.strict_version {
         " (strict)"
       } else {
-        Default::default()
+        ""
       },
       if options.singleton {
         " (singleton)"
       } else {
-        Default::default()
+        ""
       },
-      options
-        .import_resolved
-        .as_ref()
-        .map_or_default(|f| format!(" (fallback: {f})")),
-      if options.eager {
-        " (eager)"
-      } else {
-        Default::default()
-      },
-    );
+      import_resolved.map_or_default(|f| format!(" (fallback: {f})")),
+      if options.eager { " (eager)" } else { "" },
+    )
+  }
+
+  fn format_identifier(
+    readable_identifier: &str,
+    share_scope: &ShareScope,
+    share_key: &str,
+    layer: Option<&str>,
+  ) -> String {
     // Same layout convention as webpack's shared modules: `(scope)`, then
     // ` (layer)` when layered, then `shareKey@requiredVersion` and flags.
     // External manifest readers parse it by token position.
-    let identifier = format!("{readable_identifier} [identity:{identity_key}]");
+    let mut identifier = String::with_capacity(readable_identifier.len() + 32);
+    identifier.push_str(readable_identifier);
+    identifier.push_str(" [identity:");
+    push_shared_identity_key(&mut identifier, share_scope, share_key, layer);
+    identifier.push(']');
+    identifier
+  }
+
+  fn format_lib_ident(
+    namespace: &str,
+    share_scope: &ShareScope,
+    layer: Option<&str>,
+    share_key: &str,
+    import: Option<&str>,
+  ) -> String {
+    if layer.is_none() && matches!(share_scope, ShareScope::Single(_)) {
+      format!(
+        "{namespace}/sharing/consume/{}/{share_key}{}",
+        share_scope.key(),
+        import.map_or_default(|r| format!("/{r}"))
+      )
+    } else {
+      let identity_key = shared_identity_key(share_scope, share_key, layer);
+      format!(
+        "{namespace}/sharing/consume/{identity_key}{}",
+        import.map_or_default(|r| format!("/{r}"))
+      )
+    }
+  }
+
+  pub fn new_enhanced(
+    context: Context,
+    options: EnhancedConsumeOptions,
+    runtime_mode: RuntimeMode,
+  ) -> Self {
+    let namespace = module_identifier_namespace(runtime_mode);
+    let readable_identifier = Self::format_readable_identifier(
+      &options,
+      &options.share_key,
+      options.import_resolved.as_deref(),
+    );
+    let identifier = Self::format_identifier(
+      &readable_identifier,
+      &options.share_scope,
+      &options.share_key,
+      options.layer.as_deref(),
+    );
+    let lib_ident = Self::format_lib_ident(
+      namespace,
+      &options.share_scope,
+      options.layer.as_deref(),
+      &options.share_key,
+      options.import.as_deref(),
+    );
     Self {
       build_result: ModuleBuildResultState::default(),
       identifier: ModuleIdentifier::from(identifier.as_ref()),
-      lib_ident: if options.layer.is_none() && matches!(&options.share_scope, ShareScope::Single(_))
-      {
-        format!(
-          "{namespace}/sharing/consume/{}/{}{}",
-          scopes_key,
-          options.share_key,
-          options.import.as_ref().map_or_default(|r| format!("/{r}"))
-        )
-      } else {
-        format!(
-          "{namespace}/sharing/consume/{identity_key}{}",
-          options.import.as_ref().map_or_default(|r| format!("/{r}"))
-        )
-      },
+      lib_ident,
       readable_identifier,
       context,
       options,
@@ -169,12 +204,81 @@ impl Module for ConsumeSharedModule {
     &[SourceType::ConsumeShared]
   }
 
-  fn readable_identifier(&self, _context: &Context) -> Cow<'_, str> {
-    self.readable_identifier.as_str().into()
+  fn readable_identifier(&self, context: &Context) -> Cow<'_, str> {
+    let context = context.as_str();
+    if context.is_empty() {
+      return self.readable_identifier.as_str().into();
+    }
+    let share_key = contextify_request(context, &self.options.share_key);
+    let fallback = self
+      .options
+      .import_resolved
+      .as_deref()
+      .map(|f| contextify_request(context, f));
+    if matches!(share_key, Cow::Borrowed(_)) && !matches!(fallback, Some(Cow::Owned(_))) {
+      return self.readable_identifier.as_str().into();
+    }
+    Self::format_readable_identifier(&self.options, &share_key, fallback.as_deref()).into()
   }
 
-  fn lib_ident(&self, _options: LibIdentOptions) -> Option<Cow<'_, str>> {
-    Some(self.lib_ident.as_str().into())
+  fn relative_identifier(&self, context: &str) -> Cow<'_, str> {
+    if context.is_empty() {
+      return Cow::Borrowed(self.identifier.as_str());
+    }
+    let share_key = contextify_request(context, &self.options.share_key);
+    let fallback = self
+      .options
+      .import_resolved
+      .as_deref()
+      .map(|f| contextify_request(context, f));
+    if matches!(share_key, Cow::Borrowed(_)) && !matches!(fallback, Some(Cow::Owned(_))) {
+      return Cow::Borrowed(self.identifier.as_str());
+    }
+    let readable = Self::format_readable_identifier(&self.options, &share_key, fallback.as_deref());
+    Cow::Owned(Self::format_identifier(
+      &readable,
+      &self.options.share_scope,
+      &share_key,
+      self.options.layer.as_deref(),
+    ))
+  }
+
+  fn lib_ident(&self, options: LibIdentOptions) -> Option<Cow<'_, str>> {
+    if options.context.is_empty() {
+      return Some(self.lib_ident.as_str().into());
+    }
+    let share_key = contextify_request(options.context, &self.options.share_key);
+    let import = self
+      .options
+      .import
+      .as_deref()
+      .map(|import| contextify_request(options.context, import));
+    if matches!(share_key, Cow::Borrowed(_)) {
+      if let Some(raw_import) = self.options.import.as_deref()
+        && let Some(Cow::Owned(relative_import)) = import
+        && let Some(prefix) = self.lib_ident.strip_suffix(raw_import)
+      {
+        let mut ident = String::with_capacity(prefix.len() + relative_import.len());
+        ident.push_str(prefix);
+        ident.push_str(&relative_import);
+        return Some(ident.into());
+      }
+      return Some(self.lib_ident.as_str().into());
+    }
+    let namespace = self
+      .lib_ident
+      .split_once('/')
+      .map_or("webpack", |(ns, _)| ns);
+    Some(
+      Self::format_lib_ident(
+        namespace,
+        &self.options.share_scope,
+        self.options.layer.as_deref(),
+        &share_key,
+        import.as_deref(),
+      )
+      .into(),
+    )
   }
 
   fn get_layer(&self) -> Option<&ModuleLayer> {
@@ -312,6 +416,7 @@ impl Module for ConsumeSharedModule {
         .and_then(|block| module_graph.block_by_id(block))
         .and_then(|block| block.get_dependency_ids().next())
     });
+    let context = compilation.options.context.as_str();
     let resource = fallback_dependency
       .and_then(|dependency| module_graph.get_module_by_dependency_id(dependency))
       .and_then(|module| {
@@ -320,15 +425,20 @@ impl Module for ConsumeSharedModule {
             || name.into(),
             |module| module.resource_resolved_data().resource().to_string(),
           );
-          absolute_to_request(compilation.options.context.as_str(), &resource).into_owned()
+          contextify_request(context, &resource).into_owned()
         })
       });
+    let import = self
+      .options
+      .import
+      .as_deref()
+      .map(|import| contextify_request(context, import).into_owned());
     code_generation_result
       .data_mut()
       .insert(CodeGenerationDataConsumeShared {
         share_scope: self.options.share_scope.clone(),
         share_key: self.options.share_key.clone(),
-        import: self.options.import.clone(),
+        import,
         resource,
         required_version: self.options.required_version.clone(),
         strict_version: self.options.strict_version,
@@ -347,7 +457,44 @@ impl Module for ConsumeSharedModule {
     runtime: Option<&RuntimeSpec>,
   ) -> Result<RspackHashDigest> {
     let mut hasher = RspackHasher::from(&compilation.options.output);
-    self.options.hash(&mut hasher);
+    let context = compilation.options.context.as_str();
+    let EnhancedConsumeOptions {
+      request,
+      issuer_layer,
+      layer,
+      import,
+      import_resolved,
+      share_key,
+      share_scope,
+      required_version,
+      package_name,
+      strict_version,
+      singleton,
+      eager,
+      tree_shaking_mode,
+    } = &self.options;
+    request
+      .as_deref()
+      .map(|r| contextify_request(context, r))
+      .hash(&mut hasher);
+    issuer_layer.hash(&mut hasher);
+    layer.hash(&mut hasher);
+    import
+      .as_deref()
+      .map(|i| contextify_request(context, i))
+      .hash(&mut hasher);
+    import_resolved
+      .as_deref()
+      .map(|f| contextify_request(context, f))
+      .hash(&mut hasher);
+    contextify_request(context, share_key).hash(&mut hasher);
+    share_scope.hash(&mut hasher);
+    required_version.hash(&mut hasher);
+    package_name.hash(&mut hasher);
+    strict_version.hash(&mut hasher);
+    singleton.hash(&mut hasher);
+    eager.hash(&mut hasher);
+    tree_shaking_mode.hash(&mut hasher);
     module_update_hash(self, &mut hasher, compilation, runtime);
     Ok(hasher.digest(&compilation.options.output.hash_digest))
   }

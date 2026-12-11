@@ -17,7 +17,9 @@ use rspack_fs::ReadableFileSystem;
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher, write_u64_hex};
 use rspack_intern::{Atom, AtomSet, IndexAtomMap};
 use rspack_sources::BoxSource;
-use rspack_util::{ext::AsAny, fx_hash::FxIndexMap, source_map::SourceMapKind};
+use rspack_util::{
+  ext::AsAny, fx_hash::FxIndexMap, identifier::make_paths_relative, source_map::SourceMapKind,
+};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::Serialize;
 use smol_str::SmolStr;
@@ -871,6 +873,21 @@ pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
 
   /// User readable identifier of the module.
   fn readable_identifier(&self, _context: &Context) -> Cow<'_, str>;
+
+  /// Context-relative form of [`Module::identifier`] used for deterministic IDs,
+  /// hashing, and stable ordering.
+  ///
+  /// The default implementation applies [`make_paths_relative`] to `self.identifier()`,
+  /// which relativizes `|`- and `!`-delimited path segments. Modules whose `identifier()`
+  /// embeds absolute paths outside those delimiters should override this method.
+  fn relative_identifier(&self, context: &str) -> Cow<'_, str> {
+    let identifier = self.identifier();
+    if context.is_empty() {
+      Cow::Borrowed(identifier.as_str())
+    } else {
+      Cow::Owned(make_paths_relative(context, identifier.as_str()))
+    }
+  }
 
   /// The size of the original source, which will used as a parameter for code-splitting.
   fn size(&self, source_type: Option<&SourceType>) -> f64;

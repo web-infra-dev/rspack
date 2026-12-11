@@ -6,8 +6,8 @@ use napi::{
 };
 use napi_derive::napi;
 use rspack_core::{
-  ExternalItem, ExternalItemFnCtx, ExternalItemFnResult, ExternalItemValue,
-  ResolveOptionsWithDependencyType, ResolverFactory,
+  Context, ExternalItem, ExternalItemFnCtx, ExternalItemFnResult, ExternalItemValue,
+  ResolveOptionsWithDependencyType, ResolverFactory, get_scheme,
 };
 use rspack_paths::Utf8Path as Path;
 use rspack_regex::RspackRegex;
@@ -109,6 +109,7 @@ pub struct RawExternalItemFnCtxData<'a> {
 struct RawExternalItemFnCtxInner {
   request: String,
   context: String,
+  compiler_context: Context,
   dependency_type: String,
   context_info: ContextInfo,
   resolve_options_with_dependency_type: Arc<ResolveOptionsWithDependencyType>,
@@ -158,6 +159,7 @@ impl RawExternalItemFnCtx {
         .map_err(|e| napi::Error::from_reason(e.to_string()))?,
     );
     let resolver_factory = inner.resolver_factory.clone();
+    let compiler_context = inner.compiler_context.clone();
 
     let f: Function<(String, String, Function<'static>), ()> =
       env.create_function_from_closure("resolve", move |ctx: FunctionCallContext| {
@@ -168,6 +170,13 @@ impl RawExternalItemFnCtx {
         let first = first.clone();
         let second = second.clone();
         let resolver_factory = resolver_factory.clone();
+        // Match NormalModuleFactory::resolve: imports inside `data:` URI modules
+        // (whose context is `data:text/`) resolve from compiler.context.
+        let resolve_context = if get_scheme(&context).is_data() {
+          Either::B(compiler_context.clone())
+        } else {
+          Either::A(context)
+        };
 
         callbackify(
           callback,
@@ -190,8 +199,12 @@ impl RawExternalItemFnCtx {
               dependency_category: first.dependency_category,
             };
             let resolver = resolver_factory.get(merged_options);
+            let resolve_context = match &resolve_context {
+              Either::A(context) => Path::new(context.as_str()),
+              Either::B(context) => context.as_path(),
+            };
 
-            match resolver.resolve(Path::new(&context), &request).await {
+            match resolver.resolve(resolve_context, &request).await {
               Ok(rspack_core::ResolveResult::Resource(resource)) => {
                 let resolve_request = ResolveRequest::from(resource);
                 Ok(match simd_json::to_string(&resolve_request) {
@@ -225,6 +238,7 @@ impl From<ExternalItemFnCtx> for RawExternalItemFnCtx {
         request: value.request,
         dependency_type: value.dependency_type,
         context: value.context,
+        compiler_context: value.compiler_context,
         context_info: ContextInfo {
           issuer: value.context_info.issuer,
           issuer_layer: value.context_info.issuer_layer,

@@ -178,8 +178,8 @@ pub fn get_long_module_name(short_name: &str, module: &ModuleRef, context: &str)
   format!("{}?{}", short_name, get_hash(full_name, 4))
 }
 
-pub fn get_full_module_name(module: &ModuleRef, context: &str) -> String {
-  make_paths_relative(context, &module.identifier())
+pub fn get_full_module_name<'a>(module: &'a ModuleRef, context: &str) -> Cow<'a, str> {
+  module.relative_identifier(context)
 }
 
 pub fn get_hash(s: impl Hash, length: usize) -> String {
@@ -478,9 +478,11 @@ pub fn get_full_chunk_name(
       .iter()
       .map(|origin| {
         (
-          origin
-            .module
-            .map(|module| make_paths_relative(context, module.as_str())),
+          origin.module.map(|module| {
+            module_graph
+              .relative_module_identifier(&module, context)
+              .into_owned()
+          }),
           origin.loc.as_ref().map(|location| match location {
             DependencyLocation::Real(location) => format!("real:{location}"),
             DependencyLocation::Synthetic(location) => format!("synthetic:{location}"),

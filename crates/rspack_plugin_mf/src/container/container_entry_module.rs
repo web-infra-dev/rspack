@@ -23,9 +23,17 @@ use super::{
   container_exposed_dependency::ContainerExposedDependency, container_plugin::EnhancedExposeOptions,
 };
 use crate::{
-  ShareScope, SharedIdentity, push_identifier_component,
+  ShareScope, SharedIdentity, contextify_request, push_identifier_component, shared_identity_key,
   utils::{json_stringify, module_identifier_namespace, module_require_scope_name},
 };
+
+#[derive(Debug, serde::Serialize)]
+struct RelativeExposeOptions<'a> {
+  name: &'a Option<String>,
+  import: Vec<Cow<'a, str>>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  layer: &'a Option<rspack_core::ModuleLayer>,
+}
 
 #[cacheable]
 #[derive(Debug)]
@@ -46,6 +54,37 @@ pub struct ContainerEntryModule {
 }
 
 impl ContainerEntryModule {
+  fn format_container_entry_identifier<
+    K: serde::Serialize + std::fmt::Debug,
+    V: serde::Serialize + std::fmt::Debug,
+  >(
+    share_scope: &ShareScope,
+    exposes: &[(K, V)],
+  ) -> String {
+    format!(
+      "container entry {} {}",
+      share_scope.identifier_fragment(),
+      // Same `[[key, options]]` payload as webpack's ContainerEntryModule,
+      // which external manifest readers parse; `EnhancedExposeOptions::layer` is
+      // serialized only when present.
+      json_stringify(exposes),
+    )
+  }
+
+  fn format_share_container_entry_identifier(
+    name: &str,
+    request: &str,
+    identity_key: &str,
+    version: &str,
+  ) -> String {
+    let mut identifier = String::from("share container entry ");
+    push_identifier_component(&mut identifier, name);
+    push_identifier_component(&mut identifier, request);
+    push_identifier_component(&mut identifier, identity_key);
+    push_identifier_component(&mut identifier, version);
+    identifier
+  }
+
   pub fn new(
     name: String,
     exposes: Vec<(String, EnhancedExposeOptions)>,
@@ -56,13 +95,9 @@ impl ContainerEntryModule {
     let namespace = module_identifier_namespace(runtime_mode);
     let lib_ident = format!("{namespace}/container/entry/{name}");
     Self {
-      identifier: ModuleIdentifier::from(format!(
-        "container entry {} {}",
-        share_scope.identifier_fragment(),
-        // Same `[[key, options]]` payload as webpack's ContainerEntryModule,
-        // which external manifest readers parse; `EnhancedExposeOptions::layer` is
-        // serialized only when present.
-        json_stringify(&exposes),
+      identifier: ModuleIdentifier::from(Self::format_container_entry_identifier(
+        &share_scope,
+        &exposes,
       )),
       lib_ident,
       exposes,
@@ -89,14 +124,10 @@ impl ContainerEntryModule {
     runtime_mode: RuntimeMode,
   ) -> Self {
     let namespace = module_identifier_namespace(runtime_mode);
-    let shared_identity = SharedIdentity::new(&share_scope, &share_key, layer.as_deref());
-    let identity_key = shared_identity.identifier_key();
+    let identity_key = shared_identity_key(&share_scope, &share_key, layer.as_deref());
     let lib_ident = format!("{namespace}/share/container/{identity_key}");
-    let mut identifier = String::from("share container entry ");
-    push_identifier_component(&mut identifier, &name);
-    push_identifier_component(&mut identifier, &request);
-    push_identifier_component(&mut identifier, &identity_key);
-    push_identifier_component(&mut identifier, &version);
+    let identifier =
+      Self::format_share_container_entry_identifier(&name, &request, &identity_key, &version);
     Self {
       identifier: ModuleIdentifier::from(identifier.as_str()),
       lib_ident,
@@ -178,7 +209,84 @@ impl Module for ContainerEntryModule {
     }
   }
 
-  fn lib_ident(&self, _options: LibIdentOptions) -> Option<Cow<'_, str>> {
+  fn relative_identifier(&self, context: &str) -> Cow<'_, str> {
+    if context.is_empty() {
+      return Cow::Borrowed(self.identifier.as_str());
+    }
+    if self.dependency_type == DependencyType::ShareContainerEntry {
+      let request = self
+        .request
+        .as_deref()
+        .map_or(Cow::Borrowed(""), |r| contextify_request(context, r));
+      let share_key = self
+        .shared_share_key
+        .as_deref()
+        .map_or(Cow::Borrowed(""), |k| contextify_request(context, k));
+      if matches!(request, Cow::Borrowed(_)) && matches!(share_key, Cow::Borrowed(_)) {
+        return Cow::Borrowed(self.identifier.as_str());
+      }
+      let identity_key = shared_identity_key(
+        &self.share_scope,
+        share_key.as_ref(),
+        self.shared_layer.as_deref(),
+      );
+      return Cow::Owned(Self::format_share_container_entry_identifier(
+        &self.name,
+        request.as_ref(),
+        &identity_key,
+        self.version.as_deref().unwrap_or_default(),
+      ));
+    }
+
+    let has_absolute = self.exposes.iter().any(|(_, opts)| {
+      opts
+        .import
+        .iter()
+        .any(|req| matches!(contextify_request(context, req), Cow::Owned(_)))
+    });
+    if !has_absolute {
+      return Cow::Borrowed(self.identifier.as_str());
+    }
+    let relative_exposes: Vec<(&str, RelativeExposeOptions<'_>)> = self
+      .exposes
+      .iter()
+      .map(|(name, opts)| {
+        (
+          name.as_str(),
+          RelativeExposeOptions {
+            name: &opts.name,
+            import: opts
+              .import
+              .iter()
+              .map(|req| contextify_request(context, req))
+              .collect(),
+            layer: &opts.layer,
+          },
+        )
+      })
+      .collect();
+    Cow::Owned(Self::format_container_entry_identifier(
+      &self.share_scope,
+      &relative_exposes,
+    ))
+  }
+
+  fn lib_ident(&self, options: LibIdentOptions) -> Option<Cow<'_, str>> {
+    if self.dependency_type == DependencyType::ShareContainerEntry
+      && let Some(share_key) = self.shared_share_key.as_deref()
+      && let Cow::Owned(relative_share_key) = contextify_request(options.context, share_key)
+    {
+      let namespace = self
+        .lib_ident
+        .split_once('/')
+        .map_or("webpack", |(ns, _)| ns);
+      let identity_key = shared_identity_key(
+        &self.share_scope,
+        &relative_share_key,
+        self.shared_layer.as_deref(),
+      );
+      return Some(format!("{namespace}/share/container/{identity_key}").into());
+    }
     Some(self.lib_ident.as_str().into())
   }
 

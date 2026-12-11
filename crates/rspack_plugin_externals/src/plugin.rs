@@ -260,6 +260,7 @@ async fn factorize(&self, data: &mut ModuleFactoryCreateData) -> Result<Option<B
         let request = dependency.request();
         let result = f(ExternalItemFnCtx {
           context: context.to_string(),
+          compiler_context: data.build_context.compiler_options.context.clone(),
           request: request.to_string(),
           dependency_type: dependency.category().as_str().to_owned(),
           context_info: ContextInfo {
