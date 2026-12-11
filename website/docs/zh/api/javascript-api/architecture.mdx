@@ -70,8 +70,6 @@ native compiler 创建完成后，下面这些信息已经固定并传递到 Rus
 
 不要假设 native compiler 创建后，对 `compiler.options` 的任意修改仍会同步到 Rust。配置修改和插件应用应在第一次调用 `run()` 或 `watch()` 前完成。
 
-使用原生 Node.js 绑定时，采用默认 `compiler.outputFileSystem` 的构建会通过 Rspack 的 Rust 文件系统写出产物。Rust 写入可能绕过 Rspack 加载前或 `emit` 钩子中对 `node:fs` 方法的修改。需要拦截写入时，请在首次调用 `run()` 或 `watch()` 前将独立的文件系统对象赋给 `compiler.outputFileSystem`。启用 Node.js 权限模型时，Rspack 使用 Node.js 文件系统。
-
 :::warning 与 webpack 对象模型的差异
 同一个 `Compiler` 实例在任意时刻只存在一个活跃的 native `Compilation`。每次构建，包括 watch rebuild，都会替换这个 native compilation。
 
