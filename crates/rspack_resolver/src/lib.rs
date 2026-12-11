@@ -98,7 +98,7 @@ use rustc_hash::{FxBuildHasher, FxHashSet};
 pub use crate::package_json::PackageJsonData;
 use crate::{
   alias_trie::AliasTrie,
-  cache::{Cache, CachedPath},
+  cache::{Cache, CachedPath, TsconfigScope},
   context::ResolveContext as Ctx,
   package_json::{ExportsKeys, ImportsExportsEntry, ImportsExportsKind, ImportsExportsMap},
   path::{PathUtil, SLASH_START},
@@ -1733,38 +1733,48 @@ impl ResolverInner {
     let fut = async move {
       self
         .cache
-        .tsconfig(root, path, ctx, |mut tsconfig, ctx| async move {
-          let directory = self.cache.value(tsconfig.directory());
-          tracing::trace!(tsconfig = ?tsconfig, "load_tsconfig");
+        .tsconfig(
+          root,
+          if root {
+            TsconfigScope::Root(references)
+          } else {
+            TsconfigScope::Extended
+          },
+          path,
+          ctx,
+          |mut tsconfig, ctx| async move {
+            let directory = self.cache.value(tsconfig.directory());
+            tracing::trace!(tsconfig = ?tsconfig, "load_tsconfig");
 
-          // Extend tsconfig
-          self
-            .merge_tsconfig_extends(&mut tsconfig, &directory, extends_chain, ctx)
-            .await?;
+            // Extend tsconfig
+            self
+              .merge_tsconfig_extends(&mut tsconfig, &directory, extends_chain, ctx)
+              .await?;
 
-          // Load project references
-          match references {
-            TsconfigReferences::Disabled => {
-              tsconfig.references.drain(..);
+            // Load project references
+            match references {
+              TsconfigReferences::Disabled => {
+                tsconfig.references.drain(..);
+              }
+              TsconfigReferences::Auto => {}
+              TsconfigReferences::Paths(paths) => {
+                tsconfig.references = paths
+                  .iter()
+                  .map(|path| ProjectReference {
+                    path: path.clone(),
+                    tsconfig: None,
+                  })
+                  .collect();
+              }
             }
-            TsconfigReferences::Auto => {}
-            TsconfigReferences::Paths(paths) => {
-              tsconfig.references = paths
-                .iter()
-                .map(|path| ProjectReference {
-                  path: path.clone(),
-                  tsconfig: None,
-                })
-                .collect();
-            }
-          }
-          let mut visited = FxHashSet::default();
-          self
-            .load_references(&mut tsconfig, &mut visited, ctx)
-            .await?;
+            let mut visited = FxHashSet::default();
+            self
+              .load_references(&mut tsconfig, &mut visited, ctx)
+              .await?;
 
-          Ok(tsconfig)
-        })
+            Ok((tsconfig, true))
+          },
+        )
         .await
     };
     Box::pin(fut)
@@ -1778,20 +1788,23 @@ impl ResolverInner {
   // `visited` carries the canonical paths of tsconfigs already being loaded
   // along the current chain. When a reference points back into the chain,
   // the cycle edge is cut: the reference is still attached with its own
-  // `paths` honored, but its nested references are not walked.
+  // `paths` honored, but its nested references are not walked. Returns `true`
+  // if any cycle edge was cut during this walk so callers can avoid caching
+  // cycle-truncated reference entries.
   fn load_references<'a>(
     &'a self,
     tsconfig: &'a mut TsConfig,
     visited: &'a mut FxHashSet<Utf8PathBuf>,
     ctx: &'a mut Ctx,
-  ) -> BoxFuture<'a, Result<(), ResolveError>> {
+  ) -> BoxFuture<'a, Result<bool, ResolveError>> {
     Box::pin(async move {
       if tsconfig.references.is_empty() {
-        return Ok(());
+        return Ok(false);
       }
       let directory = tsconfig.directory().to_path_buf();
       let current_path = tsconfig.path.clone();
       let mut flattened_reference_paths = FxHashSet::default();
+      let mut hit_cycle = false;
       visited.insert(current_path.clone());
       for reference in &mut tsconfig.references {
         let reference_tsconfig_path = directory.normalize_with(&reference.path);
@@ -1799,25 +1812,24 @@ impl ResolverInner {
         // multiple iterations of this loop. Without the reborrow, the first
         // iteration would consume the original `&mut visited` binding.
         let visited: &mut FxHashSet<Utf8PathBuf> = &mut *visited;
+        let mut reference_hit_cycle = false;
         let reference_tsconfig = self
           .cache
           .tsconfig(
             /* root */ true,
+            TsconfigScope::Reference,
             &reference_tsconfig_path,
             ctx,
             |mut reference_tsconfig, ctx| {
-              let current_path = current_path.clone();
+              let reference_hit_cycle = &mut reference_hit_cycle;
               async move {
-                if reference_tsconfig.path == current_path {
-                  return Err(ResolveError::TsconfigSelfReference(
-                    reference_tsconfig.path.clone(),
-                  ));
-                }
                 // Cut the cycle: if this reference is already part of the
                 // ongoing load chain, return it without walking its own
-                // references. Its `paths` are still attached to the parent.
+                // references. Its `paths` are still attached to the parent,
+                // and this truncated copy is not cached.
                 if visited.contains(&reference_tsconfig.path) {
-                  return Ok(reference_tsconfig);
+                  *reference_hit_cycle = true;
+                  return Ok((reference_tsconfig, false));
                 }
                 // Apply `extends` so the reference inherits its base config's
                 // `baseUrl`/`paths` before its own references are walked.
@@ -1825,14 +1837,23 @@ impl ResolverInner {
                 self
                   .merge_tsconfig_extends(&mut reference_tsconfig, &directory, &mut Vec::new(), ctx)
                   .await?;
-                self
+                let child_hit_cycle = self
                   .load_references(&mut reference_tsconfig, visited, ctx)
                   .await?;
-                Ok(reference_tsconfig)
+                *reference_hit_cycle = child_hit_cycle;
+                Ok((reference_tsconfig, !child_hit_cycle))
               }
             },
           )
           .await?;
+        // Check self-reference after `.tsconfig(...)` returns so cache hits
+        // still reject a config that references itself.
+        if reference_tsconfig.path == current_path {
+          return Err(ResolveError::TsconfigSelfReference(
+            reference_tsconfig.path.clone(),
+          ));
+        }
+        hit_cycle |= reference_hit_cycle;
         tsconfig
           .file_dependencies
           .extend(reference_tsconfig.file_dependencies.iter().cloned());
@@ -1848,7 +1869,8 @@ impl ResolverInner {
         }
         reference.tsconfig.replace(reference_tsconfig);
       }
-      Ok(())
+      visited.remove(&current_path);
+      Ok(hit_cycle)
     })
   }
 

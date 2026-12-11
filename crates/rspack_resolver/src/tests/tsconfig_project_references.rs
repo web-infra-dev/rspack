@@ -330,3 +330,94 @@ async fn cyclic_references() {
     .map(|p| p.full_path());
   assert_eq!(resolved_path, Ok(f.join("b/src/index.ts")));
 }
+
+// `clone_with_options` shares the cache with the original resolver, so a
+// tsconfig cached under one `references` setting must not be served to a
+// clone that uses another.
+#[tokio::test]
+async fn clone_with_options_respects_references() {
+  let f = super::fixture_root().join("tsconfig/cases/project_references");
+  let options = |references| ResolveOptions {
+    tsconfig: Some(TsconfigOptions {
+      config_file: f.join("app"),
+      references,
+    }),
+    ..ResolveOptions::default()
+  };
+
+  let disabled = Resolver::new(options(TsconfigReferences::Disabled));
+  let auto = disabled.clone_with_options(options(TsconfigReferences::Auto));
+
+  // Populate the shared cache through the resolver without references first.
+  let resolved = disabled
+    .resolve(&f.join("project_a"), "@/index.ts")
+    .await
+    .map(|p| p.full_path());
+  assert_eq!(resolved, Ok(f.join("app/aliased/index.ts")));
+
+  let resolved = auto
+    .resolve(&f.join("project_a"), "@/index.ts")
+    .await
+    .map(|p| p.full_path());
+  assert_eq!(resolved, Ok(f.join("project_a/aliased/index.ts")));
+
+  // The original resolver is unaffected by the clone's load.
+  let resolved = disabled
+    .resolve(&f.join("project_a"), "@/index.ts")
+    .await
+    .map(|p| p.full_path());
+  assert_eq!(resolved, Ok(f.join("app/aliased/index.ts")));
+}
+
+fn cycle_options(root: &str, references: TsconfigReferences) -> ResolveOptions {
+  let f = super::fixture_root().join("tsconfig/cases/references-cycle");
+  ResolveOptions {
+    extensions: vec![".ts".into()],
+    tsconfig: Some(TsconfigOptions {
+      config_file: f.join(root),
+      references,
+    }),
+    ..ResolveOptions::default()
+  }
+}
+
+// A fresh resolver with the clone's options returns `TsconfigSelfReference`.
+#[tokio::test]
+async fn clone_with_self_reference_after_cycle() {
+  let f = super::fixture_root().join("tsconfig/cases/references-cycle");
+  let resolver = Resolver::new(cycle_options("a", TsconfigReferences::Auto));
+  let resolved_path = resolver.resolve(&f.join("a"), "@a/index").await;
+  assert_eq!(
+    resolved_path.map(|p| p.full_path()),
+    Ok(f.join("a/src/index.ts"))
+  );
+
+  let paths = TsconfigReferences::Paths(vec![f.join("a")]);
+  let clone = resolver.clone_with_options(cycle_options("a", paths));
+  let resolved_path = clone.resolve(&f.join("a"), "@a/index").await;
+  assert_eq!(
+    resolved_path.map(|p| p.full_path()),
+    Err(ResolveError::TsconfigSelfReference(
+      f.join("a/tsconfig.json")
+    ))
+  );
+}
+
+// `c` references `a`. A fresh resolver rooted at `c` resolves `@b/index` from `b`.
+#[tokio::test]
+async fn clone_rooted_at_c_after_cycle() {
+  let f = super::fixture_root().join("tsconfig/cases/references-cycle");
+  let resolver = Resolver::new(cycle_options("a", TsconfigReferences::Auto));
+  let resolved_path = resolver.resolve(&f.join("a"), "@a/index").await;
+  assert_eq!(
+    resolved_path.map(|p| p.full_path()),
+    Ok(f.join("a/src/index.ts"))
+  );
+
+  let clone = resolver.clone_with_options(cycle_options("c", TsconfigReferences::Auto));
+  let resolved_path = clone.resolve(&f.join("b"), "@b/index").await;
+  assert_eq!(
+    resolved_path.map(|p| p.full_path()),
+    Ok(f.join("b/src/index.ts"))
+  );
+}
