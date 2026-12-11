@@ -80,7 +80,7 @@ export class ExternalsPlugin extends RspackBuiltinPlugin {
       const processResolveResult = this.#processResolveResult;
       const processRequest = this.#processRequest;
 
-      return async (ctx: RawExternalItemFnCtx) => {
+      return (ctx: RawExternalItemFnCtx) => {
         return new Promise((resolve, reject) => {
           const data = ctx.data();
           const promise = item(
