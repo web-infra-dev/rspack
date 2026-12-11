@@ -94,6 +94,34 @@ impl From<RawEnvironment> for Environment {
   }
 }
 
+impl From<&Environment> for RawEnvironment {
+  fn from(value: &Environment) -> Self {
+    Self {
+      r#const: value.r#const,
+      computed_property: value.computed_property,
+      method_shorthand: value.method_shorthand,
+      arrow_function: value.arrow_function,
+      node_prefix_for_core_modules: value.node_prefix_for_core_modules,
+      async_function: value.async_function,
+      big_int_literal: value.big_int_literal,
+      destructuring: value.destructuring,
+      document: value.document,
+      dynamic_import: value.dynamic_import,
+      for_of: value.for_of,
+      global_this: value.global_this,
+      module: value.module,
+      optional_chaining: value.optional_chaining,
+      logical_assignment: value.logical_assignment,
+      spread: value.spread,
+      symbol: value.symbol,
+      template_literal: value.template_literal,
+      dynamic_import_in_worker: value.dynamic_import_in_worker,
+      import_meta_dirname_and_filename: value.import_meta_dirname_and_filename,
+      top_level_await: value.top_level_await,
+    }
+  }
+}
+
 #[derive(Debug)]
 #[napi(object, object_to_js = false)]
 pub struct RawOutputOptions {
