@@ -274,6 +274,8 @@ compiler.hooks.compilation.tap('MyPlugin', (compilation) => {
 
 ### getAssetBuffer
 
+- **版本：** `>= 2.4.0`
+
 以 Node.js `Buffer` 的形式返回指定产物的内容。如果产物不存在或没有对应的 `Source`，则返回 `undefined`。
 
 计算哈希或压缩产物时，可以用这个方法直接读取字节，省去创建 JavaScript `Source` 对象的开销。每次调用都会返回独立的副本，修改返回的 `Buffer` 不会影响产物本身。
