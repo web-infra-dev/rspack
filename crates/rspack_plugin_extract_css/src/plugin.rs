@@ -762,7 +762,7 @@ async fn nmf_parser(
   if module_type.is_js_like()
     && let Some(parser) = parser.downcast_mut::<JavaScriptParserAndGenerator>()
   {
-    parser.add_parser_plugin(
+    parser.add_local_dce_compatible_plugin(
       Box::<PluginCssExtractParserPlugin>::default() as BoxJavascriptParserPlugin
     );
   }

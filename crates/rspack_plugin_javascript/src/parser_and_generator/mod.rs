@@ -23,18 +23,19 @@ use rspack_util::swc::RspackComments;
 use rustc_hash::FxHashSet;
 use swc_next_allocator::Allocator;
 use swc_next_ecma_ast::{
-  Ast, Diagnostic as SwcDiagnostic, GetSpan, Lang, NodeId, NodeKindData, Severity as SwcSeverity,
-  SourceType as SwcSourceType, Span,
+  Ast, AstCtx, Diagnostic as SwcDiagnostic, GetSpan, Lang, NodeId, NodeKindData,
+  Severity as SwcSeverity, SourceType as SwcSourceType, Span,
 };
 use swc_next_ecma_parser::{
   CommentMode, Options, ParseReturn, Parser, Token, TokenParserConfig, TokenTag,
 };
-use swc_next_ecma_semantic::{AnalyzeOptions, SemanticReturn, SyntaxChecks, analyze};
+use swc_next_ecma_semantic::{AnalyzeOptions, Semantic, SemanticReturn, SyntaxChecks, analyze};
 
 use crate::{
   BoxJavascriptParserPlugin,
+  define_plugin::{DefineParserPlugin, WalkData},
   dependency::ESMCompatibilityDependency,
-  visitors::{ParsedJavaScriptAst, ScanDependenciesResult, scan_dependencies},
+  visitors::{ParsedJavaScriptAst, ScanContext, ScanDependenciesResult},
 };
 
 #[derive(Debug)]
@@ -54,6 +55,81 @@ pub struct ParserRuntimeRequirementsData {
 static LEGACY_REQUIRE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
   Regex::new("__webpack_require__\\s*(!?\\.)").expect("should init `REQUIRE_FUNCTION_REGEX`")
 });
+
+struct AnalyzedModule<'a> {
+  ast: AstCtx<'a>,
+  semantic: Semantic<'a>,
+  semicolons: FxHashSet<u32>,
+}
+
+fn parse_module<'a>(
+  allocator: &'a Allocator,
+  source: &'a str,
+  source_type: SwcSourceType,
+  jsx: bool,
+) -> std::result::Result<AnalyzedModule<'a>, Vec<SwcDiagnostic>> {
+  let ParseReturn {
+    ast,
+    tokens,
+    diagnostics: parse_diagnostics,
+  } = Parser::init(
+    allocator,
+    source,
+    Options {
+      source_type,
+      lang: if jsx { Lang::Jsx } else { Lang::Js },
+      preserve_parens: false,
+      comments: CommentMode::Flat,
+    },
+    TokenParserConfig,
+  )
+  .parse();
+
+  if !parse_diagnostics.is_empty() {
+    return Err(parse_diagnostics);
+  }
+
+  let mut semicolons = Default::default();
+  // SAFETY: The scanner only reads nodes and tokens from this parsed AST.
+  let scan_diagnostics = AstScanner::new(&mut semicolons, &tokens).scan(unsafe { ast.ast() });
+  if !scan_diagnostics.is_empty() {
+    return Err(scan_diagnostics);
+  }
+
+  // Keep the legacy SWC parser's permissive behavior for these semantic checks.
+  let check_syntax = SyntaxChecks::all()
+    - SyntaxChecks::REDECLARATIONS
+    - SyntaxChecks::TS_IMPORT_ALIAS_CONFLICTS
+    - SyntaxChecks::REGEXP_LITERALS
+    - SyntaxChecks::PRIVATE_NAME_REFERENCES
+    - SyntaxChecks::DUPLICATE_PRIVATE_NAMES
+    - SyntaxChecks::DELETE_PRIVATE_FIELDS
+    - SyntaxChecks::SUPER_CALLS
+    - SyntaxChecks::FUNCTION_DECLARATIONS
+    - SyntaxChecks::CLASS_MEMBER_NAMES
+    - SyntaxChecks::STRICT_BINDING_NAMES
+    - SyntaxChecks::STRICT_ASSIGNMENT_TARGETS
+    - SyntaxChecks::DUPLICATE_EXPORTS
+    - SyntaxChecks::UNRESOLVED_EXPORTS
+    - SyntaxChecks::CONTINUE_STATEMENTS
+    - SyntaxChecks::BREAK_STATEMENTS
+    - SyntaxChecks::AWAIT_EXPRESSIONS
+    - SyntaxChecks::YIELD_EXPRESSIONS;
+  let SemanticReturn {
+    semantic,
+    diagnostics: semantic_diagnostics,
+  } = analyze(ast, AnalyzeOptions { check_syntax });
+  if !semantic_diagnostics.is_empty() {
+    return Err(semantic_diagnostics);
+  }
+
+  let (ast, semantic) = semantic.into_parts();
+  Ok(AnalyzedModule {
+    ast,
+    semantic,
+    semicolons,
+  })
+}
 
 fn append_swc_next_diagnostics(
   diagnostics: &mut Vec<Diagnostic>,
@@ -121,11 +197,19 @@ impl ParserRuntimeRequirementsData {
   }
 }
 
+pub(crate) enum RegisteredParserPlugin {
+  Define(Arc<WalkData>),
+  Other(BoxJavascriptParserPlugin),
+}
+
 #[cacheable]
-#[derive(Default)]
 pub struct JavaScriptParserAndGenerator {
   #[cacheable(with=Skip)]
-  parser_plugins: Vec<BoxJavascriptParserPlugin>,
+  parser_plugins: Vec<RegisteredParserPlugin>,
+  #[cacheable(with=Skip)]
+  #[cacheable(with=Skip)]
+  has_complex_defines: bool,
+  local_dce: bool,
 }
 
 impl std::fmt::Debug for JavaScriptParserAndGenerator {
@@ -136,7 +220,21 @@ impl std::fmt::Debug for JavaScriptParserAndGenerator {
   }
 }
 
+impl Default for JavaScriptParserAndGenerator {
+  fn default() -> Self {
+    Self::new(ModuleType::JsAuto)
+  }
+}
+
 impl JavaScriptParserAndGenerator {
+  pub(crate) fn new(module_type: ModuleType) -> Self {
+    Self {
+      parser_plugins: Vec::new(),
+      has_complex_defines: false,
+      local_dce: module_type.is_js_auto() || module_type.is_js_esm(),
+    }
+  }
+
   pub(crate) fn concatenation_bailout_reason(
     &self,
     module: &dyn rspack_core::Module,
@@ -163,7 +261,22 @@ impl JavaScriptParserAndGenerator {
   }
 
   pub fn add_parser_plugin(&mut self, parser_plugin: BoxJavascriptParserPlugin) {
-    self.parser_plugins.push(parser_plugin);
+    self.local_dce = false;
+    self.add_local_dce_compatible_plugin(parser_plugin);
+  }
+
+  pub(crate) fn add_define_plugin(&mut self, data: &Arc<WalkData>) {
+    self.has_complex_defines |= !data.complex_roots.is_empty();
+    self
+      .parser_plugins
+      .push(RegisteredParserPlugin::Define(Arc::clone(data)));
+  }
+
+  /// Registers a plugin that can skip dead function bodies without changing its behavior.
+  pub fn add_local_dce_compatible_plugin(&mut self, parser_plugin: BoxJavascriptParserPlugin) {
+    self
+      .parser_plugins
+      .push(RegisteredParserPlugin::Other(parser_plugin));
   }
 
   fn source_block(
@@ -215,6 +328,12 @@ static SOURCE_TYPES: &[SourceType; 1] = &[SourceType::JavaScript];
 #[cacheable_dyn]
 #[async_trait::async_trait]
 impl ParserAndGenerator for JavaScriptParserAndGenerator {
+  fn build_cache_etag(&self) -> Option<rspack_core::Etag> {
+    static LOCAL_DCE: std::sync::LazyLock<rspack_core::Etag> =
+      std::sync::LazyLock::new(|| "javascript/local-dce/define-v3".into());
+    self.local_dce.then(|| LOCAL_DCE.clone())
+  }
+
   fn source_types(&self, _module: &dyn Module, _module_graph: &ModuleGraph) -> &[SourceType] {
     SOURCE_TYPES
   }
@@ -282,121 +401,120 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       )
     };
 
-    let source = remove_bom(source);
-    let source_string = source.source().into_string_lossy();
+    let mut source = remove_bom(source);
 
     let jsx = module_parser_options
       .and_then(|options| options.get_javascript())
       .and_then(|options| options.jsx)
       .unwrap_or(false);
 
-    let allocator = Allocator::new();
     let source_type = match module_type {
       ModuleType::JsEsm => SwcSourceType::Module,
       ModuleType::JsDynamic => SwcSourceType::CommonJs,
       _ => SwcSourceType::Unambiguous,
     };
-    let ParseReturn {
-      ast,
-      tokens,
-      diagnostics: parse_diagnostics,
-    } = Parser::init(
-      &allocator,
-      source_string.as_ref(),
-      Options {
-        source_type,
-        lang: if jsx { Lang::Jsx } else { Lang::Js },
-        preserve_parens: false,
-        comments: CommentMode::Flat,
-      },
-      TokenParserConfig,
-    )
-    .parse();
-
-    if !parse_diagnostics.is_empty() {
-      append_swc_next_diagnostics(&mut diagnostics, &source_string, parse_diagnostics);
-      return default_with_diagnostics(source, diagnostics);
-    }
-
-    let mut semicolons = Default::default();
-    // SAFETY: The scanner only reads nodes and tokens from this parsed AST.
-    let scan_diagnostics = AstScanner::new(&mut semicolons, &tokens).scan(unsafe { ast.ast() });
-    if !scan_diagnostics.is_empty() {
-      append_swc_next_diagnostics(&mut diagnostics, &source_string, scan_diagnostics);
-      return default_with_diagnostics(source, diagnostics);
-    }
-
-    // Keep the legacy SWC parser's permissive behavior for these semantic checks.
-    let check_syntax = SyntaxChecks::all()
-      - SyntaxChecks::REDECLARATIONS
-      - SyntaxChecks::TS_IMPORT_ALIAS_CONFLICTS
-      - SyntaxChecks::REGEXP_LITERALS
-      - SyntaxChecks::PRIVATE_NAME_REFERENCES
-      - SyntaxChecks::DUPLICATE_PRIVATE_NAMES
-      - SyntaxChecks::DELETE_PRIVATE_FIELDS
-      - SyntaxChecks::SUPER_CALLS
-      - SyntaxChecks::FUNCTION_DECLARATIONS
-      - SyntaxChecks::CLASS_MEMBER_NAMES
-      - SyntaxChecks::STRICT_BINDING_NAMES
-      - SyntaxChecks::STRICT_ASSIGNMENT_TARGETS
-      - SyntaxChecks::DUPLICATE_EXPORTS
-      - SyntaxChecks::UNRESOLVED_EXPORTS
-      - SyntaxChecks::CONTINUE_STATEMENTS
-      - SyntaxChecks::BREAK_STATEMENTS
-      - SyntaxChecks::AWAIT_EXPRESSIONS
-      - SyntaxChecks::YIELD_EXPRESSIONS;
-    let SemanticReturn {
-      semantic,
-      diagnostics: semantic_diagnostics,
-    } = analyze(ast, AnalyzeOptions { check_syntax });
-    if !semantic_diagnostics.is_empty() {
-      append_swc_next_diagnostics(&mut diagnostics, &source_string, semantic_diagnostics);
-      return default_with_diagnostics(source, diagnostics);
-    }
-
-    let (ast, semantic) = semantic.into_parts();
-    // SAFETY: The dependency scan keeps handles with their owning AST and does not mutate it.
-    let ast = unsafe { ast.ast() };
-    let program = ast.root_program();
-    let comments = RspackComments::from_ast(ast);
-    let parsed_ast = ParsedJavaScriptAst {
-      ast,
-      comments: &comments,
-      semantic: &semantic,
-      program,
-    };
     let parser_runtime_requirements = ParserRuntimeRequirementsData::new(runtime_template);
-
+    let mut rewritten = false;
+    let mut define_runtime_requirements = RuntimeGlobals::empty();
     let ScanDependenciesResult {
       dependencies,
       blocks,
-      presentational_dependencies,
+      mut presentational_dependencies,
       mut warning_diagnostics,
       mut side_effects_item,
-    } = match scan_dependencies(
-      &source_string,
-      &parsed_ast,
-      resource_data,
-      compiler_options,
-      value_cache_versions,
-      module_type,
-      module_layer,
-      factory_meta,
-      build_meta,
-      build_info,
-      module_identifier,
-      module_parser_options,
-      &mut semicolons,
-      &mut self.parser_plugins,
-      parse_meta,
-      &parser_runtime_requirements,
-    ) {
-      Ok(result) => result,
-      Err(mut e) => {
-        diagnostics.append(&mut e);
-        return default_with_diagnostics(source, diagnostics);
+    } = loop {
+      let source_string = source.source().into_string_lossy();
+      let allocator = Allocator::new();
+      let AnalyzedModule {
+        ast,
+        semantic,
+        mut semicolons,
+      } = match parse_module(&allocator, &source_string, source_type, jsx) {
+        Ok(parsed) => parsed,
+        Err(errors) => {
+          append_swc_next_diagnostics(&mut diagnostics, &source_string, errors);
+          return default_with_diagnostics(source, diagnostics);
+        }
+      };
+      // SAFETY: The dependency scan keeps handles with their owning AST and does not mutate it.
+      let ast = unsafe { ast.ast() };
+      let program = ast.root_program();
+      let comments = RspackComments::from_ast(ast);
+      let parsed_ast = ParsedJavaScriptAst {
+        ast,
+        comments: &comments,
+        semantic: &semantic,
+        program,
+      };
+      let scan = ScanContext {
+        source: &source_string,
+        ast: &parsed_ast,
+        resource_data,
+        compiler_options,
+        value_cache_versions,
+        module_type,
+        module_layer,
+        factory_meta,
+        module_identifier,
+        javascript_options: module_parser_options
+          .and_then(|p| p.get_javascript())
+          .expect("should at least have a global javascript parser options"),
+        parser_runtime_requirements: &parser_runtime_requirements,
+      };
+      if self.local_dce && self.has_complex_defines && !rewritten {
+        match scan.apply_defines(
+          &source,
+          &self.parser_plugins,
+          build_info,
+          &semicolons,
+          &mut diagnostics,
+          &mut define_runtime_requirements,
+        ) {
+          Ok(Some(new_source)) => {
+            // Discard all handles into the old tree. Reparse with the same
+            // options and byte ranges that code generation will consume.
+            source = new_source;
+            rewritten = true;
+            continue;
+          }
+          Ok(None) => {}
+          Err(errors) => {
+            diagnostics.extend(errors);
+            return default_with_diagnostics(source, diagnostics);
+          }
+        }
+      }
+      // Materialized replacements must not expand a second time.
+      let plugins = self
+        .parser_plugins
+        .drain(..)
+        .filter_map(|plugin| match plugin {
+          RegisteredParserPlugin::Define(_) if rewritten => None,
+          RegisteredParserPlugin::Define(data) => {
+            Some(Box::new(DefineParserPlugin::new(data)) as BoxJavascriptParserPlugin)
+          }
+          RegisteredParserPlugin::Other(plugin) => Some(plugin),
+        });
+      match scan.scan_dependencies(
+        plugins,
+        self.local_dce,
+        build_meta,
+        build_info,
+        &mut semicolons,
+        parse_meta,
+      ) {
+        Ok(result) => break result,
+        Err(errors) => {
+          diagnostics.extend(errors);
+          return default_with_diagnostics(source, diagnostics);
+        }
       }
     };
+    if !define_runtime_requirements.is_empty() {
+      presentational_dependencies.push(Arc::new(
+        rspack_core::RuntimeRequirementsDependency::add_only(define_runtime_requirements),
+      ));
+    }
     diagnostics.append(&mut warning_diagnostics);
     let mut side_effects_bailout = None;
 

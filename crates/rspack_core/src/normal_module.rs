@@ -272,6 +272,10 @@ impl NormalModule {
     hasher.digest(&output_options.hash_digest)
   }
 
+  pub(crate) fn rule_effect_indices(&self) -> &ModuleRuleEffectIndices {
+    &self.effect_indices
+  }
+
   pub fn get_parser_options(&self, module_options: &ModuleOptions) -> Option<Arc<ParserOptions>> {
     module_options
       .get_rule_options(&self.effect_indices, self.module_type)
@@ -341,6 +345,10 @@ impl Module for NormalModule {
     } else {
       f64::max(1.0, self.parser_and_generator.size(self, source_type))
     }
+  }
+
+  fn build_cache_policy(&self, _options: &crate::CompilerOptions) -> crate::BuildCachePolicy {
+    crate::BuildCachePolicy::Enabled(self.parser_and_generator.build_cache_etag())
   }
 
   fn need_build_for_incremental(&self, value_cache_version: &ValueCacheVersions) -> bool {

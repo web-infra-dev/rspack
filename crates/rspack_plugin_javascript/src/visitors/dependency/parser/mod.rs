@@ -520,6 +520,8 @@ pub struct JavascriptParser<'parser> {
   pub(crate) member_expr_in_optional_chain: bool,
   pub(crate) semicolons: &'parser mut FxHashSet<u32>,
   pub(crate) statement_path: Vec<StatementPath>,
+  pub(crate) walk_mode: super::WalkMode<'parser>,
+  local_dce_has_eval: Option<bool>,
   pub(crate) prev_statement: Option<StatementPath>,
   pub is_esm: bool,
   pub(crate) destructuring_assignment_properties: DestructuringAssignmentPropertiesMap,
@@ -559,11 +561,12 @@ impl<'parser> JavascriptParser<'parser> {
     javascript_options: &JavascriptParserOptions,
     module_type: &ModuleType,
     build_info: &mut BuildInfo,
-    parser_plugins: &mut Vec<BoxJavascriptParserPlugin>,
+    parser_plugins: impl Iterator<Item = BoxJavascriptParserPlugin>,
   ) -> JavaScriptParserPluginDrive {
-    let mut plugins: Vec<BoxJavascriptParserPlugin> = Vec::with_capacity(32 + parser_plugins.len());
+    let mut plugins: Vec<BoxJavascriptParserPlugin> =
+      Vec::with_capacity(32 + parser_plugins.size_hint().1.unwrap_or(0));
 
-    plugins.append(parser_plugins);
+    plugins.extend(parser_plugins);
 
     plugins.push(Box::new(parser_plugin::InitializeEvaluating));
     plugins.push(Box::new(parser_plugin::JavascriptMetaInfoPlugin));
@@ -745,6 +748,8 @@ impl<'parser> JavascriptParser<'parser> {
       semicolons,
       statement_path: Default::default(),
       current_tag_info: None,
+      walk_mode: super::WalkMode::Dependencies,
+      local_dce_has_eval: None,
       prev_statement: None,
       inner_graph: InnerGraphState::new(),
       parse_meta,

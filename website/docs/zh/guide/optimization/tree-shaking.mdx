@@ -12,7 +12,11 @@ Rspack 支持 [tree shaking](https://developer.mozilla.org/zh-CN/docs/Glossary/T
 
 你可以将应用程序想象成一棵树。绿色表示实际用到的源码和库，是树上活的树叶。灰色表示未引用代码，是秋天树上枯萎的树叶。为了除去死去的树叶，你必须摇动（shake）这棵树，使它们落下。
 
-需要注意的是，Rspack 本身不直接删除死代码，而是标记未使用的导出为潜在的"死代码"。这些代码能被后续的压缩工具识别并处理。因此，如果 [压缩功能](/config/optimization#optimizationminimize) 被关闭，你将不会看到代码有任何实际的删除效果。
+Rspack 会标记未使用的导出，供[压缩工具](/config/optimization#optimizationminimize)移除。
+
+解析 ES 模块时，Rspack 还会移除直接声明在函数体内、没有任何引用的普通函数。此优化在所有模式下默认生效，即使关闭压缩和 `optimization.innerGraph` 也会执行。收集依赖时，Rspack 会跳过被移除函数的默认参数和函数体，因此仅在其中出现的动态导入不会生成 chunk。模块顶层的静态导入仍参与模块求值。
+
+如果模块引用了 `eval`，或 无法确定某个 parser 插件是否支持跳过函数体，Rspack 会保留这些声明。
 
 :::tip 什么是死代码
 [死代码（dead code）](https://en.wikipedia.org/wiki/Dead_code) 是指程序中一段已经不会被执行的代码，通常是因为重构、优化或者逻辑错误导致的。这些代码可能是之前版本的遗留物，或者某些条件下永远不会被执行的代码。

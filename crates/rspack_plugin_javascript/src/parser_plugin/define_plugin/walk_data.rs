@@ -6,16 +6,21 @@ use std::{
 use itertools::Itertools as _;
 use regex::Regex;
 use rspack_error::Diagnostic;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Map, Value, json};
-use swc_next_ecma_ast::Span;
+use swc_next_allocator::Allocator;
+use swc_next_ecma_ast::{ExprData, GetSpan, SourceType, Span};
+use swc_next_ecma_parser::{FragmentContext, NoTokenParserConfig, Options, Parser};
 
 use super::{
   ConflictingValuesError, DefineValue,
-  utils::{code_to_string, gen_const_dep},
+  utils::{code_to_string, replace_define},
 };
 use crate::{
-  utils::eval::{BasicEvaluatedExpression, eval_source_with_warning},
+  utils::eval::{
+    BasicEvaluatedExpression, eval_source_with_warning, evaluate_to_boolean, evaluate_to_null,
+    evaluate_to_number, evaluate_to_string,
+  },
   visitors::JavascriptParser,
 };
 
@@ -46,9 +51,81 @@ type OnTypeof = dyn Fn(&DefineRecord, &mut JavascriptParser, u32 /* start */, u3
   + Send
   + Sync;
 
+#[derive(Debug)]
+enum DefineLiteral {
+  Null,
+  Bool(bool),
+  Number(f64),
+  String(String),
+}
+
+impl DefineLiteral {
+  fn from_code(code: &Value) -> Option<Self> {
+    // Define's string values contain JavaScript source, including any quotes.
+    // Only accept a complete literal token. Keep operators, comments and ASI
+    // sensitive whitespace on the ordinary source-replacement path.
+    let source = code_to_string(code, None, None);
+    match source.as_ref() {
+      "null" => return Some(Self::Null),
+      "true" => return Some(Self::Bool(true)),
+      "false" => return Some(Self::Bool(false)),
+      _ => {}
+    }
+    match source.as_bytes().first()? {
+      b'0'..=b'9' | b'.' | b'\'' | b'"' => {}
+      _ => return None,
+    }
+    let allocator = Allocator::new();
+    let ctx = Parser::init(
+      &allocator,
+      &source,
+      Options {
+        source_type: SourceType::Module,
+        ..Default::default()
+      },
+      NoTokenParserConfig,
+    )
+    .parse_expression_fragment(FragmentContext::TopLevel)
+    .ok()?;
+    // SAFETY: Read the finished fragment while its context and arena are alive.
+    let ast = unsafe { ctx.ast() };
+    let expr = ast.root_expression();
+    let span = expr.span(ast);
+    if span.start != 0 || span.end as usize != source.len() {
+      return None;
+    }
+    match ast.expr_data(expr) {
+      ExprData::StringLiteral(s) => Some(Self::String(
+        ast.get_wtf8(s.value(ast)).as_str()?.to_owned(),
+      )),
+      ExprData::NumericLiteral(n) => Some(Self::Number(n.value(ast))),
+      _ => None,
+    }
+  }
+
+  fn evaluate(&self, wrap_typeof: bool, start: u32, end: u32) -> BasicEvaluatedExpression<'static> {
+    if wrap_typeof {
+      let name = match self {
+        Self::Null => "object",
+        Self::Bool(_) => "boolean",
+        Self::Number(_) => "number",
+        Self::String(_) => "string",
+      };
+      return evaluate_to_string(name, start, end);
+    }
+    match self {
+      Self::Null => evaluate_to_null(start, end),
+      Self::Bool(value) => evaluate_to_boolean(*value, start, end),
+      Self::Number(value) => evaluate_to_number(*value, start, end),
+      Self::String(value) => evaluate_to_string(value.clone(), start, end),
+    }
+  }
+}
+
 pub struct DefineRecord {
-  name: Arc<str>,
+  pub(super) name: Arc<str>,
   code: Value,
+  literal: Option<DefineLiteral>,
   pub on_evaluate_typeof: Option<Box<OnEvaluateTypeof>>,
   pub on_expression: Option<Box<OnExpression>>,
   pub on_typeof: Option<Box<OnTypeof>>,
@@ -82,6 +159,7 @@ impl DefineRecord {
   fn from_code(name: Arc<str>, code: Value) -> DefineRecord {
     Self {
       name,
+      literal: DefineLiteral::from_code(&code),
       code,
       on_evaluate_typeof: None,
       on_expression: None,
@@ -96,6 +174,9 @@ impl DefineRecord {
     start: u32,
     end: u32,
   ) -> Option<BasicEvaluatedExpression<'p>> {
+    if let Some(literal) = &self.literal {
+      return Some(literal.evaluate(wrap_typeof, start, end));
+    }
     let code = code_to_string(&self.code, None, None);
     let source = if wrap_typeof {
       Cow::Owned(format!("typeof ({code})"))
@@ -197,6 +278,7 @@ impl ObjectDefineRecord {
 
 #[derive(Debug, Default)]
 pub struct WalkData {
+  pub complex_roots: FxHashSet<Arc<str>>,
   pub tiling_definitions: FxHashMap<String, String>,
   pub diagnostics: Vec<Diagnostic>,
   pub can_rename: FxHashMap<Arc<str>, Option<Arc<str>>>,
@@ -210,6 +292,17 @@ impl WalkData {
     let mut data = Self::default();
     data.setup_value_cache(definitions.iter(), "".into());
     data.setup_record(definitions);
+    for key in data
+      .define_record
+      .iter()
+      .chain(&data.typeof_define_record)
+      .filter_map(|(key, record)| record.literal.is_none().then_some(key))
+      .chain(data.object_define_record.keys())
+    {
+      data
+        .complex_roots
+        .insert(Arc::from(key.split('.').next().unwrap_or(key)));
+    }
     data
   }
 
@@ -275,9 +368,7 @@ impl WalkData {
               Some(!parser.is_asi_position(span.start)),
               None,
             );
-            for dep in gen_const_dep(parser, code, for_name, start, end) {
-              parser.add_presentational_dependency(dep);
-            }
+            replace_define(parser, code, for_name, start, end, record.literal.is_none());
 
             Some(true)
           },
@@ -296,15 +387,14 @@ impl WalkData {
                 return None;
               }
               debug_assert!(!parser.in_short_hand);
-              for dep in gen_const_dep(
+              replace_define(
                 parser,
                 Cow::Owned(format!("{}", json!(evaluated.string()))),
                 "",
                 start,
                 end,
-              ) {
-                parser.add_presentational_dependency(dep);
-              }
+                record.literal.is_none(),
+              );
               Some(true)
             })
         }));
@@ -338,9 +428,7 @@ impl WalkData {
               Some(!parser.is_asi_position(span.start)),
               None,
             );
-            for dep in gen_const_dep(parser, code, for_name, start, end) {
-              parser.add_presentational_dependency(dep);
-            }
+            replace_define(parser, code, for_name, start, end, true);
             Some(true)
           },
         ));
@@ -361,9 +449,7 @@ impl WalkData {
               Some(!parser.is_asi_position(span.start)),
               parser.destructuring_assignment_properties.get(&span),
             );
-            for dep in gen_const_dep(parser, code, for_name, start, end) {
-              parser.add_presentational_dependency(dep);
-            }
+            replace_define(parser, code, for_name, start, end, true);
             Some(true)
           },
         ));

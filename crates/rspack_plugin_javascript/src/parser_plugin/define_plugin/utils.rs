@@ -1,50 +1,51 @@
 use std::{borrow::Cow, sync::Arc};
 
 use itertools::Itertools as _;
-use rspack_core::{
-  ConstDependency, DependencyCodeGenerationRef, RuntimeGlobals, RuntimeRequirementsDependency,
-};
+use rspack_core::{ConstDependency, RuntimeGlobals, RuntimeRequirementsDependency};
 use serde_json::{Value, json};
 
-use crate::visitors::{DestructuringAssignmentProperties, JavascriptParser};
+use crate::visitors::{DestructuringAssignmentProperties, JavascriptParser, WalkMode};
 
-pub fn gen_const_dep(
-  parser: &JavascriptParser,
+pub(super) fn replace_define(
+  parser: &mut JavascriptParser,
   code: Cow<str>,
   for_name: &str,
   start: u32,
   end: u32,
-) -> Vec<DependencyCodeGenerationRef> {
+  complex: bool,
+) {
   let code = if parser.in_short_hand {
-    format!("{for_name}: {code}")
+    Cow::Owned(format!("{for_name}: {code}"))
   } else {
-    code.into_owned()
+    code
+  };
+  let runtime = &parser.parser_runtime_requirements;
+  let requirement = if runtime.require_regex.is_match(&code) {
+    Some(RuntimeGlobals::REQUIRE)
+  } else if code.contains(runtime.require.as_ref()) {
+    Some(RuntimeGlobals::REQUIRE_SCOPE)
+  } else {
+    None
   };
 
-  let to_const_dep = |requirements: Option<RuntimeGlobals>| {
-    let mut res: Vec<DependencyCodeGenerationRef> = vec![];
-    res.push(Arc::new(ConstDependency::new(
+  if let WalkMode::Defines(edits) = &mut parser.walk_mode {
+    if parser.source.get(start as usize..end as usize) != Some(code.as_ref()) {
+      edits.source.replace(start, end, code.into_owned(), None);
+      edits.has_complex_edit |= complex;
+    }
+    if let Some(requirement) = requirement {
+      edits.runtime_requirements.insert(requirement);
+    }
+  } else {
+    parser.add_presentational_dependency(Arc::new(ConstDependency::new(
       (start, end).into(),
-      code.clone().into_boxed_str(),
+      code.into_owned().into_boxed_str(),
     )));
-    if let Some(requirements) = requirements {
-      res.push(Arc::new(RuntimeRequirementsDependency::add_only(
-        requirements,
+    if let Some(requirement) = requirement {
+      parser.add_presentational_dependency(Arc::new(RuntimeRequirementsDependency::add_only(
+        requirement,
       )));
     }
-    res
-  };
-
-  if parser
-    .parser_runtime_requirements
-    .require_regex
-    .is_match(&code)
-  {
-    to_const_dep(Some(RuntimeGlobals::REQUIRE))
-  } else if code.contains(parser.parser_runtime_requirements.require.as_ref()) {
-    to_const_dep(Some(RuntimeGlobals::REQUIRE_SCOPE))
-  } else {
-    to_const_dep(None)
   }
 }
 

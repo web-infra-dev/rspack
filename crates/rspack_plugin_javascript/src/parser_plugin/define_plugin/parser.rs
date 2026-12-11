@@ -9,7 +9,7 @@ use std::{
 use rspack_util::SpanExt;
 use swc_next_ecma_ast::{Expr, GetSpan, Program, Span, UnaryExpression};
 
-use super::{VALUE_DEP_MAIN, VALUE_DEP_PREFIX, utils::gen_const_dep, walk_data::WalkData};
+use super::{VALUE_DEP_MAIN, VALUE_DEP_PREFIX, utils::replace_define, walk_data::WalkData};
 use crate::{
   JavascriptParserPlugin,
   define_plugin::walk_data::DefineRecord,
@@ -95,7 +95,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for DefineParserPlugin {
       if self.recurse_typeof.swap(true, Ordering::Acquire) {
         return None;
       }
-      self.add_value_dependency(parser, for_name);
+      self.add_value_dependency(parser, &record.name);
       let span = expr.span(parser.ast.ast);
       let evaluated = on_evaluate_typeof(record, parser, span.real_lo(), span.real_hi());
       self.recurse_typeof.store(false, Ordering::Release);
@@ -147,21 +147,20 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for DefineParserPlugin {
     if let Some(record) = self.get_define_record(for_name)
       && let Some(on_typeof) = &record.on_typeof
     {
-      self.add_value_dependency(parser, for_name);
+      self.add_value_dependency(parser, &record.name);
       let span = expr.span(parser.ast.ast);
       return on_typeof(record, parser, span.real_lo(), span.real_hi());
     } else if self.walk_data.object_define_record.contains_key(for_name) {
       self.add_value_dependency(parser, for_name);
       debug_assert!(!parser.in_short_hand);
-      for dep in gen_const_dep(
+      replace_define(
         parser,
         Cow::Borrowed(r#""object""#),
         for_name,
         expr.span(parser.ast.ast).real_lo(),
         expr.span(parser.ast.ast).real_hi(),
-      ) {
-        parser.add_presentational_dependency(dep);
-      }
+        false,
+      );
 
       return Some(true);
     }

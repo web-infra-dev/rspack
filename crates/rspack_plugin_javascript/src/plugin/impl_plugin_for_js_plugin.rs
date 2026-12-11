@@ -693,7 +693,7 @@ impl Plugin for JsPlugin {
     for module_type in [ModuleType::JsAuto, ModuleType::JsEsm, ModuleType::JsDynamic] {
       ctx.register_parser_and_generator_builder(
         module_type,
-        Box::new(|_, _| Box::<JavaScriptParserAndGenerator>::default()),
+        Box::new(move |_, _| Box::new(JavaScriptParserAndGenerator::new(module_type))),
       );
     }
 

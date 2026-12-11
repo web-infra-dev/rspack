@@ -29,6 +29,27 @@ pub struct PluginDriver {
 }
 
 impl PluginDriver {
+  pub(crate) async fn create_parser_and_generator(
+    &self,
+    module_type: ModuleType,
+    parser_options: Option<&crate::ParserOptions>,
+    generator_options: Option<&crate::GeneratorOptions>,
+  ) -> rspack_error::Result<crate::BoxedParserAndGenerator> {
+    let mut parser = self
+      .registered_parser_and_generator_builder
+      .get(&module_type)
+      .ok_or_else(|| rspack_error::error!("No parser registered for '{}'", module_type.as_str()))?(
+      parser_options,
+      generator_options,
+    );
+    self
+      .normal_module_factory_hooks
+      .parser
+      .call(&module_type, &mut parser, parser_options)
+      .await?;
+    Ok(parser)
+  }
+
   pub fn new(
     options: Arc<CompilerOptions>,
     plugins: Vec<Box<dyn Plugin>>,

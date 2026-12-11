@@ -5,7 +5,7 @@ mod walk_data;
 use std::sync::Arc;
 
 use itertools::Itertools;
-use parser::DefineParserPlugin;
+pub(crate) use parser::DefineParserPlugin;
 use rspack_core::{
   Compilation, CompilationParams, CompilerCompilation, ModuleType, NormalModuleFactoryParser,
   ParserAndGenerator, ParserOptions, Plugin,
@@ -16,7 +16,7 @@ use rspack_hook::{plugin, plugin_hook};
 use rustc_hash::FxHashMap;
 use serde_json::Value;
 
-use self::walk_data::WalkData;
+pub(crate) use self::walk_data::WalkData;
 use crate::parser_and_generator::JavaScriptParserAndGenerator;
 
 const VALUE_DEP_PREFIX: &str = "rspack/DefinePlugin ";
@@ -98,6 +98,12 @@ async fn compilation(
         .insert(cache_key, value.clone());
     }
   }
+  // Changing a root from literal-only to complex can expose Define uses
+  // inside function bodies skipped by the previous dependency walk.
+  for root in self.walk_data.complex_roots.iter().sorted_unstable() {
+    hasher.write(&root.len().to_le_bytes());
+    hasher.update(&root.as_ref());
+  }
   compilation.value_cache_versions.insert(
     VALUE_DEP_MAIN.to_string(),
     hasher
@@ -119,7 +125,7 @@ async fn nmf_parser(
   if module_type.is_js_like()
     && let Some(parser) = parser.downcast_mut::<JavaScriptParserAndGenerator>()
   {
-    parser.add_parser_plugin(Box::new(DefineParserPlugin::new(self.walk_data.clone())));
+    parser.add_define_plugin(&self.walk_data);
   }
   Ok(())
 }

@@ -183,7 +183,7 @@ async fn normal_module_factory_parser(
       .expect("should at least have a global javascript parser options");
 
     if !matches!(options.url, Some(JavascriptParserUrl::Disable)) {
-      parser.add_parser_plugin(Box::new(crate::parser_plugin::URLPlugin {
+      parser.add_local_dce_compatible_plugin(Box::new(crate::parser_plugin::URLPlugin {
         mode: options.url,
         import_meta_url_enabled: options
           .import_meta()
