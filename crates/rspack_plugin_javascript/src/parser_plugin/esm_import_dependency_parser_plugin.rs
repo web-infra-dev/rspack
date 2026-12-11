@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use rspack_core::{
   BoxDependency, ConstDependency, Dependency, DependencyRange, DependencyType, ExportPresenceMode,
-  ImportAttributes, ImportPhase, ResourceIdentifier,
+  ImportAttributes, ImportPhase, ReferencedSpecifier, ResourceIdentifier,
 };
 use rspack_util::{SpanExt, swc::AstSubRangeExt};
 use swc_next_ecma_ast::{
@@ -178,7 +178,31 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     if !right.is_identifier() {
       return None;
     }
-    let root_info = right.root_info();
+    let &ExportedVariableInfo::VariableInfo(variable) = right.root_info() else {
+      return None;
+    };
+    parser.get_variable_tag_data::<ESMSpecifierData>(variable, ESM_SPECIFIER_TAG)?;
+    let left = parser.evaluate_expression(expr.left(ast));
+    let Some(left) = (!left.could_have_side_effects())
+      .then(|| left.as_string())
+      .flatten()
+    else {
+      if right
+        .member_path()
+        .is_some_and(|(_, opts, _)| opts.contains(&true))
+      {
+        return None;
+      }
+      let key = parser.evaluate_tree_shaking_key(expr.left(ast))?;
+      let right_expr = expr.right(ast);
+      parser.walk_expression(expr.left(ast));
+      let prev = parser
+        .tree_shaking_member_reference
+        .replace((right_expr.span(ast), ReferencedSpecifier::new(vec![key])));
+      parser.walk_expression(right_expr);
+      parser.tree_shaking_member_reference = prev;
+      return Some(true);
+    };
     let ESMSpecifierData {
       source,
       name,
@@ -188,18 +212,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       source_order,
       phase,
       attributes,
-    } = if let ExportedVariableInfo::VariableInfo(variable) = root_info {
-      parser
-        .get_variable_tag_data::<ESMSpecifierData>(*variable, ESM_SPECIFIER_TAG)?
-        .clone()
-    } else {
-      return None;
-    };
-    let left = parser.evaluate_expression(expr.left(ast));
-    if left.could_have_side_effects() {
-      return None;
-    }
-    let left = left.as_string()?;
+    } = parser
+      .get_variable_tag_data::<ESMSpecifierData>(variable, ESM_SPECIFIER_TAG)?
+      .clone();
     let members = right.members().map_or_default(|v| v.as_slice());
     let direct_import = members.is_empty();
     ids.extend(members.iter().cloned());
@@ -308,9 +323,12 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       .destructuring_assignment_properties
       .get(&span)
       .cloned();
+    let referenced_specifier = parser.take_tree_shaking_member_reference(span);
+    let ns_access = settings.namespace_import
+      && (referenced_properties_in_destructuring.is_some() || referenced_specifier.is_some());
     let range = DependencyRange::from(span);
     let loc = parser.to_dependency_location(range);
-    let dep = ESMImportSpecifierDependency::new(
+    let mut dep = ESMImportSpecifierDependency::new(
       settings.source,
       settings.name,
       settings.source_order,
@@ -320,7 +338,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       settings.ids.into_vec(),
       parser.in_tagged_template_tag,
       true,
-      settings.namespace_import && referenced_properties_in_destructuring.is_some(),
+      ns_access,
       ESMImportSpecifierDependency::create_export_presence_mode(parser.javascript_options),
       referenced_properties_in_destructuring,
       settings.phase,
@@ -328,6 +346,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       settings.resource_identifier,
       loc,
     );
+    dep.referenced_specifier = referenced_specifier;
     let dep_id = *dep.id();
     let dep_idx = parser.next_dependency_idx();
     parser.add_dependency(BoxDependency::new(dep));
@@ -458,7 +477,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       .destructuring_assignment_properties
       .get(&member_expr.span(ast))
       .cloned();
-    let dep = ESMImportSpecifierDependency::new(
+    let mut dep = ESMImportSpecifierDependency::new(
       settings.source,
       settings.name,
       settings.source_order,
@@ -476,6 +495,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       settings.resource_identifier,
       parser.to_dependency_location(range),
     );
+    if members.len() == non_optional_members.len() {
+      dep.referenced_specifier = parser.take_tree_shaking_member_reference(span);
+    }
     let dep_id = *dep.id();
     let dep_idx = parser.next_dependency_idx();
     parser.add_dependency(BoxDependency::new(dep));

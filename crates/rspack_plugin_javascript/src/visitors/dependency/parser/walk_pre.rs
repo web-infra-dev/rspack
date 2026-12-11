@@ -258,13 +258,20 @@ impl JavascriptParser<'_> {
     for property in ast.nodes(object.properties(ast)) {
       let key = property.key(ast);
       let value = property.value(ast);
-      let id = Atom::from(eval_property_key(self, key).as_string()?);
+      let (id, can_mangle) = if let Some(s) = eval_property_key(self, key).as_string() {
+        (Atom::from(s), true)
+      } else if let PropertyKeyValue::OtherExpr(expr) = classify_property_key(ast, key) {
+        (self.evaluate_tree_shaking_key(expr)?, false)
+      } else {
+        return None;
+      };
 
       keys.insert(DestructuringAssignmentProperty {
         id,
         range: key.span(ast).into(),
         pattern: self.collect_destructuring_assignment_properties(value),
         shorthand: property.shorthand(ast),
+        can_mangle,
       });
     }
     Some(keys)
@@ -289,6 +296,7 @@ impl JavascriptParser<'_> {
         range: element.span(ast).into(),
         pattern: self.collect_destructuring_assignment_properties(element),
         shorthand: false,
+        can_mangle: true,
       });
     }
     Some(keys)

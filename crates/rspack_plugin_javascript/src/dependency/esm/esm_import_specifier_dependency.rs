@@ -12,9 +12,10 @@ use rspack_core::{
   ExportPresenceMode, ExportProvided, ExportsInfoArtifact, ExportsType, ForwardId,
   ImportAttributes, ImportPhase, JavascriptParserOptions, ModuleDependency, ModuleGraph,
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleReferenceOptions, ReferencedExport,
-  ResourceIdentifier, RuntimeSpec, SideEffectsStateArtifact, TemplateContext,
+  ReferencedSpecifier, ResourceIdentifier, RuntimeSpec, SideEffectsStateArtifact, TemplateContext,
   TemplateReplaceSource, UsedByExports, UsedName, create_exports_object_referenced,
-  is_this_free_export, property_access, should_reference_call_receiver, to_normal_comment,
+  create_referenced_exports_by_referenced_specifiers, is_this_free_export, property_access,
+  should_reference_call_receiver, to_normal_comment,
 };
 use rspack_error::Diagnostic;
 use rspack_hash::{RspackHash, RspackHasher};
@@ -53,6 +54,9 @@ pub struct ESMImportSpecifierDependency {
   branch_guard: Option<DependencyBranchGuard>,
   #[cacheable(with=AsOption<AsCacheable>)]
   referenced_properties_in_destructuring: Option<DestructuringAssignmentProperties>,
+  /// Suffix accessed by the original runtime expression, beyond the dependency's static ids.
+  #[cacheable(with=AsOption<AsCacheable>)]
+  pub(crate) referenced_specifier: Option<ReferencedSpecifier>,
   resource_identifier: ResourceIdentifier,
   export_presence_mode: ExportPresenceMode,
   phase: ImportPhase,
@@ -101,6 +105,7 @@ impl ESMImportSpecifierDependency {
       namespace_object_as_context: false,
       ns_access,
       referenced_properties_in_destructuring,
+      referenced_specifier: None,
       phase,
       attributes,
       resource_identifier,
@@ -143,24 +148,16 @@ impl ESMImportSpecifierDependency {
     if let Some(referenced_properties) = &self.referenced_properties_in_destructuring {
       let mut refs = Vec::new();
       referenced_properties.traverse_on_leaf(&mut |stack| {
-        let ids_in_destructuring = stack.iter().map(|p| p.id.clone());
-        if let Some(ids) = ids {
-          let mut ids = ids.to_vec();
-          ids.extend(ids_in_destructuring);
-          refs.push(ids);
-        } else {
-          refs.push(ids_in_destructuring.collect::<Vec<_>>());
-        }
+        let mut name = ids.unwrap_or_default().to_vec();
+        name.extend(stack.iter().map(|p| p.id.clone()));
+        refs.push(
+          ReferencedExport::from(name)
+            .with_can_mangle(stack.iter().all(|p| p.can_mangle))
+            .with_can_inline(false)
+            .with_ns_access(self.ns_access),
+        );
       });
       refs
-        .into_iter()
-        // Do not inline if there are any places where used as destructuring
-        .map(|name| {
-          ReferencedExport::from(name)
-            .with_can_inline(false)
-            .with_ns_access(self.ns_access)
-        })
-        .collect::<Vec<_>>()
     } else if let Some(v) = ids {
       vec![
         ReferencedExport::from(v)
@@ -289,11 +286,9 @@ impl Dependency for ESMImportSpecifierDependency {
     _runtime: Option<&RuntimeSpec>,
   ) -> Vec<ReferencedExport> {
     let mut ids = self.get_ids(module_graph);
-    // namespace import
-    if ids.is_empty() {
+    if self.referenced_specifier.is_none() && ids.is_empty() {
       return self.get_referenced_exports_in_destructuring(None);
     }
-
     let module = module_graph
       .get_module_by_dependency_id(&self.id)
       .expect("should have module");
@@ -310,6 +305,27 @@ impl Dependency for ESMImportSpecifierDependency {
       exports_info_artifact,
       strict,
     );
+
+    if let Some(specifier) = &self.referenced_specifier {
+      let mut names = ids.to_vec();
+      names.extend(specifier.names.iter().cloned());
+      return create_referenced_exports_by_referenced_specifiers(
+        &[ReferencedSpecifier {
+          names,
+          is_call: specifier.is_call,
+          namespace_object_as_context: specifier.namespace_object_as_context,
+        }],
+        exports_type,
+        exports_info_artifact,
+        exports_info_artifact.get_exports_info_data(&module.identifier()),
+      )
+      .into_iter()
+      .map(|export| {
+        let ns_access = self.ns_access && !export.name.is_empty();
+        export.with_ns_access(ns_access)
+      })
+      .collect();
+    }
 
     if let Some(id) = ids.first()
       && id == "default"
@@ -752,7 +768,7 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
           return;
         };
 
-        if new_name == prop.id {
+        if !prop.can_mangle || new_name == prop.id {
           return;
         }
 

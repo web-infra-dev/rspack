@@ -26,8 +26,8 @@ use rspack_core::{
   DependenciesBlock, Dependency, DependencyCodeGeneration, DependencyCodeGenerationRef,
   DependencyId, DependencyLocation, DependencyRange, FactoryMeta, ImportMetaKnownProperties,
   JavascriptParserCommonjsExportsOption, JavascriptParserOptions, ModuleIdentifier, ModuleLayer,
-  ModuleType, ParseMeta, ResourceData, ResourceIdentifier, SideEffectsBailoutItemWithSpan,
-  ValueCacheVersions,
+  ModuleType, ParseMeta, ReferencedSpecifier, ResourceData, ResourceIdentifier,
+  SideEffectsBailoutItemWithSpan, ValueCacheVersions,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_util::fx_hash::FxIndexSet;
@@ -386,6 +386,7 @@ pub struct DestructuringAssignmentProperty {
   #[cacheable(omit_bounds, with=AsOption<AsCacheable>)]
   pub pattern: Option<DestructuringAssignmentProperties>,
   pub shorthand: bool,
+  pub can_mangle: bool,
 }
 
 #[cacheable]
@@ -522,6 +523,8 @@ pub struct JavascriptParser<'parser> {
   pub(crate) statement_path: Vec<StatementPath>,
   pub(crate) prev_statement: Option<StatementPath>,
   pub is_esm: bool,
+  pub(crate) evaluating_ns_key: bool,
+  pub(crate) tree_shaking_member_reference: Option<(Span, ReferencedSpecifier)>,
   pub(crate) destructuring_assignment_properties: DestructuringAssignmentPropertiesMap,
   pub(crate) dynamic_import_references: ImportsReferencesState,
   pub(crate) common_js_require_references: RequireReferencesState,
@@ -738,6 +741,8 @@ impl<'parser> JavascriptParser<'parser> {
       worker_index: 0,
       module_identifier,
       member_expr_in_optional_chain: false,
+      evaluating_ns_key: false,
+      tree_shaking_member_reference: None,
       destructuring_assignment_properties: Default::default(),
       dynamic_import_references: Default::default(),
       common_js_require_references: Default::default(),
@@ -1043,6 +1048,20 @@ impl<'parser> JavascriptParser<'parser> {
   ) -> Option<VariableInfo<'_>> {
     let state = self.definitions_db.resolve(name)?;
     Some(self.definitions_db.expect_get_variable(state))
+  }
+
+  #[inline]
+  pub(crate) fn resolve_identifier_state(
+    &mut self,
+    ident: IdentifierReference,
+  ) -> Option<BindingState> {
+    let resolution = self
+      .definitions_db
+      .semantic_context
+      .identifier_resolution(self.ast, ident);
+    self
+      .definitions_db
+      .resolve_identifier(self.ast, ident, resolution)
   }
 
   fn get_tag_data_by_id<Data: TagInfoData>(
@@ -1754,6 +1773,20 @@ impl<'parser> JavascriptParser<'parser> {
 }
 
 impl<'parser> JavascriptParser<'parser> {
+  #[inline]
+  pub(crate) fn take_tree_shaking_member_reference(
+    &mut self,
+    span: Span,
+  ) -> Option<ReferencedSpecifier> {
+    if self.active_synthetic_ast.is_some() {
+      return None;
+    }
+    self
+      .tree_shaking_member_reference
+      .take_if(|(target, _)| *target == span)
+      .map(|(_, specifier)| specifier)
+  }
+
   pub fn evaluate_expression(&mut self, expr: Expr) -> BasicEvaluatedExpression<'parser> {
     let span = expr.span(self.ast.ast);
     match self.evaluating(expr) {

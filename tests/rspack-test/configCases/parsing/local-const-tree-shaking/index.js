@@ -1,0 +1,58 @@
+import * as Icons from "./icons";
+import * as InNs from "./camera?in";
+import * as ShortNs from "./camera?short";
+import * as Values from "./values";
+import * as ArrayKeyNs from "./camera?array-key";
+import * as LongKeyNs from "./camera?long-key";
+import * as SliceNs from "./camera?slice-key";
+
+const outerKey = "Camera";
+
+it("narrows ESM namespace reads, calls, `in`, and destructuring without rewriting runtime keys", () => {
+  const readOuter = () => Icons[outerKey];
+  function members() {
+    const prefix = "Cam";
+    const key = prefix + "era";
+    const sub = "sub";
+    return [Icons[key], Icons[key](), Icons.sub[key], Icons[prefix + "era"], Icons[sub][key]];
+  }
+  const [camera, res, nested, composite, chained] = members();
+  expect([res, camera(), nested(), composite, chained, readOuter()]).toEqual([
+    "camera", "camera", "camera", camera, nested, camera
+  ]);
+  expect([Icons.unusedUsed, Icons.sub.unusedUsed]).toEqual([false, false]);
+  expect(members.toString()).toMatch(/\[key\],\s*[\w$]+\[key\]\(\),/);
+  expect(readOuter.toString()).toContain("[outerKey]");
+
+  function membershipAndDestructure() {
+    const localKey = "Camera";
+    const missing = "missing";
+    const localFlag = true;
+    if (localFlag) {
+      const { [localKey]: Cam } = ShortNs;
+      return [outerKey in InNs, missing in InNs, InNs[missing], localKey in ShortNs, Cam()];
+    }
+  }
+  expect(membershipAndDestructure()).toEqual([true, false, undefined, true, "camera"]);
+  expect(membershipAndDestructure.toString()).toContain("if (localFlag)");
+  expect(membershipAndDestructure.toString()).toContain("[localKey]: Cam");
+  expect(membershipAndDestructure.toString()).toContain("localKey in ");
+  expect([InNs.unusedUsed, ShortNs.unusedUsed, ShortNs.cameraCanMangle]).toEqual([false, false, false]);
+});
+
+it("handles primitive keys and bails out on untracked keys", () => {
+  const truth = !false, num = 12345678, nil = null, absent = undefined;
+  const letter = truth ? "a" : "b";
+  expect([Values[truth], Values[num], Values[nil], Values[absent], Values[`${letter}`]]).toEqual([
+    "a", "b", "a", "b", "a"
+  ]);
+  expect([12345678n in Values, Values.unusedUsed]).toEqual([true, false]);
+
+  const array = ["Camera"], emoji = "😀Camera";
+  const s64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  const tooLong = s64 + s64 + s64 + s64 + "x";
+  const { [emoji.slice(2)]: slicedCam } = SliceNs;
+  expect([ArrayKeyNs[array](), ArrayKeyNs.unusedUsed, tooLong in LongKeyNs, LongKeyNs.unusedUsed, slicedCam()]).toEqual([
+    "camera", true, false, true, "camera"
+  ]);
+});

@@ -1,3 +1,4 @@
+use rspack_core::ReferencedSpecifier;
 use rspack_intern::AtomRef;
 use rspack_util::{
   SpanExt,
@@ -13,14 +14,15 @@ use super::{
     ExportDefaultDeclaration, formal_parameter_patterns, formal_parameter_patterns_with_defaults,
     formal_parameters_are_simple_identifiers, simple_assignment_target_identifier,
   },
-  object_and_members_to_name,
+  member_property_key_data_can_be_atom, member_property_to_atom, object_and_members_to_name,
 };
 use crate::{
   Atom,
   dependency::DependencyBranchGuard,
   parser_plugin::{
     CREATE_REQUIRE_EVALUATED_TAG, CREATE_REQUIRE_SPECIFIER_TAG, CREATED_REQUIRE_IDENTIFIER_TAG,
-    CreatedRequireTagData, JavascriptParserPlugin, is_create_require_namespace_member,
+    CreatedRequireTagData, ESM_SPECIFIER_TAG, ESMSpecifierData, JavascriptParserPlugin,
+    is_create_require_namespace_member,
   },
   utils::eval::{BasicEvaluatedExpression, DependencyData, eval_member_expression_with_info},
   visitors::{
@@ -1376,12 +1378,7 @@ impl JavascriptParser<'_> {
     }
 
     self.member_expr_in_optional_chain = false;
-    self.walk_expression(object);
-    if expr.computed(ast)
-      && let PropertyKeyData::Expr(property) = ast.property_key_data(expr.property(ast))
-    {
-      self.walk_expression(property)
-    }
+    self.walk_member_fallback(expr, false);
   }
 
   fn walk_member_expression_with_expression_name<F>(
@@ -1769,12 +1766,7 @@ impl JavascriptParser<'_> {
     }
 
     if let Some(member) = callee_member {
-      self.walk_expression(member.object(ast));
-      if member.computed(ast)
-        && let PropertyKeyData::Expr(property) = ast.property_key_data(member.property(ast))
-      {
-        self.walk_expression(property);
-      }
+      self.walk_member_fallback(member, true);
     } else {
       self.walk_expression(callee);
     }
@@ -1824,6 +1816,99 @@ impl JavascriptParser<'_> {
   fn walk_left_right_expression(&mut self, left: Expr, right: Expr) {
     self.walk_expression(left);
     self.walk_expression(right);
+  }
+
+  fn walk_member_fallback(&mut self, member: MemberExpression, is_call: bool) {
+    let ast = self.ast.ast;
+    let recorded = self.record_tree_shaking_member_reference(member, is_call);
+    self.walk_expression(member.object(ast));
+    if recorded {
+      self.tree_shaking_member_reference = None;
+    }
+    if member.computed(ast)
+      && let PropertyKeyData::Expr(property) = ast.property_key_data(member.property(ast))
+    {
+      self.walk_expression(property);
+    }
+  }
+
+  fn record_tree_shaking_member_reference(
+    &mut self,
+    member: MemberExpression,
+    is_call: bool,
+  ) -> bool {
+    if self.tree_shaking_member_reference.is_some()
+      || !self.compiler_options.optimization.used_exports.is_enable()
+      || self.active_synthetic_ast.is_some()
+    {
+      return false;
+    }
+    let ast = self.ast.ast;
+    if !member.computed(ast) && !member.object(ast).is_member_expression(ast) {
+      return false;
+    }
+    let mut chain = SmallVec::<[(MemberExpression, bool); 4]>::new();
+    let mut cur = Expr::MemberExpression(member);
+    while let Some(m) = cur.as_member_expression(ast) {
+      if m.optional(ast) {
+        return false;
+      }
+      let property = m.property(ast);
+      let is_static = if m.computed(ast) {
+        member_property_key_data_can_be_atom(ast, ast.property_key_data(property))
+      } else {
+        property.as_identifier_name(ast).is_some()
+      };
+      chain.push((m, is_static));
+      cur = m.object(ast);
+    }
+    let Some(split_idx) = chain.iter().rposition(|(_, is_static)| !*is_static) else {
+      return false;
+    };
+    let Some(ident) = cur.as_identifier_reference(ast) else {
+      return false;
+    };
+    let Some(state) = self.resolve_identifier_state(ident) else {
+      return false;
+    };
+    if self
+      .get_variable_tag_data::<ESMSpecifierData>(state, ESM_SPECIFIER_TAG)
+      .is_none()
+    {
+      return false;
+    }
+    let mut names = Vec::with_capacity(split_idx + 1);
+    for &(m, _) in chain[..=split_idx].iter().rev() {
+      let name = match ast.property_key_data(m.property(ast)) {
+        PropertyKeyData::IdentifierName(id) if !m.computed(ast) => {
+          Atom::from(ast.get_utf8(id.name(ast)))
+        }
+        PropertyKeyData::Expr(key) if m.computed(ast) => {
+          let Some(atom) =
+            member_property_to_atom(ast, key).or_else(|| self.evaluate_tree_shaking_key(key))
+          else {
+            return false;
+          };
+          atom
+        }
+        _ => return false,
+      };
+      names.push(name);
+    }
+    let specifier = if is_call || self.in_tagged_template_tag {
+      ReferencedSpecifier::new_call(
+        names,
+        self
+          .javascript_options
+          .strict_this_context_on_imports
+          .unwrap_or(false),
+      )
+    } else {
+      ReferencedSpecifier::new(names)
+    };
+    let base_span = chain[split_idx].0.object(ast).span(ast);
+    self.tree_shaking_member_reference = Some((base_span, specifier));
+    true
   }
 
   fn walk_binary_expression(&mut self, expr: BinaryExpression) {
