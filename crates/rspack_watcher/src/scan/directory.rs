@@ -3,10 +3,10 @@ use std::{
   time::{Duration, SystemTime},
 };
 
-use rspack_paths::{InternedPath, InternedPathSet, Utf8PathBuf as PathBuf};
+use rspack_paths::{InternedPath, InternedPathSet};
 
 use super::{
-  ScannedEvent,
+  PendingScan, ScanAncestry, ScannedEvent,
   fs::{
     DirPathsResult, EBUSY_MAX_RETRIES, ScannedEntry, ScannedEntryKind, is_retryable_ebusy,
     read_single_directory_paths, stat_accepted_entries,
@@ -20,24 +20,18 @@ use crate::{
   watcher_manager::{WatcherManager, normalize_dir_path},
 };
 
-pub(crate) struct DiscoveredChild {
-  pub(crate) dir: InternedPath,
-  pub(super) ancestry: Vec<PathBuf>,
-  pub(super) initial: bool,
-}
-
 pub(crate) struct AlreadyScannedChild {
   pub(super) dir: InternedPath,
   pub(super) attach_events: Vec<ScannedEvent>,
   pub(super) nested_subdirs: Vec<InternedPath>,
-  pub(super) ancestry: Vec<PathBuf>,
+  pub(super) ancestry: ScanAncestry,
   pub(super) min_dir_start_time: u64,
 }
 
 pub(super) enum DirectoryScanOutcome {
   Done {
     events: Vec<ScannedEvent>,
-    child_dirs: Vec<DiscoveredChild>,
+    child_dirs: Vec<PendingScan>,
     already_scanned_children: Vec<AlreadyScannedChild>,
     dir_read: bool,
   },
@@ -57,10 +51,9 @@ async fn read_dir_paths_with_retry(
   norm: &InternedPath,
   follow_symlinks: bool,
   read_dir_mtime: bool,
-  ancestry: &[PathBuf],
+  ancestry: &ScanAncestry,
 ) -> Option<DirPathsResult> {
   let dir_clone = norm.clone();
-  let ancestry_clone = ancestry.to_vec();
   let mut attempt = 0u32;
 
   loop {
@@ -69,9 +62,14 @@ async fn read_dir_paths_with_retry(
     }
 
     let dir_arg = dir_clone.clone();
-    let ancestry_arg = ancestry_clone.clone();
+    let ancestry_arg = ancestry.clone();
     let blocking_res = tokio::task::spawn_blocking(move || {
-      read_single_directory_paths(&dir_arg, follow_symlinks, read_dir_mtime, &ancestry_arg)
+      read_single_directory_paths(
+        &dir_arg,
+        follow_symlinks,
+        read_dir_mtime,
+        ancestry_arg.as_slice(),
+      )
     })
     .await;
 
@@ -231,10 +229,10 @@ fn apply_scanned_entries(
 fn attach_discovered_children(
   task: &ScanTask<'_>,
   child_dirs: Vec<(InternedPath, Option<SystemTime>)>,
-  next_ancestry: &[PathBuf],
+  next_ancestry: &ScanAncestry,
   min_dir_start_time: Option<u64>,
   events: &mut Vec<ScannedEvent>,
-) -> (Vec<DiscoveredChild>, Vec<AlreadyScannedChild>) {
+) -> (Vec<PendingScan>, Vec<AlreadyScannedChild>) {
   let manager = task.manager();
   let dir = task.dir();
   let mut children_to_scan = Vec::new();
@@ -301,9 +299,9 @@ fn attach_discovered_children(
     if !was_initial && prev_exists {
       if rescan_self {
         events.extend(attach_events);
-        children_to_scan.push(DiscoveredChild {
+        children_to_scan.push(PendingScan {
           dir: child_dir,
-          ancestry: next_ancestry.to_vec(),
+          ancestry: next_ancestry.clone(),
           initial: true,
         });
       } else {
@@ -311,14 +309,14 @@ fn attach_discovered_children(
           dir: child_dir,
           attach_events,
           nested_subdirs,
-          ancestry: next_ancestry.to_vec(),
+          ancestry: next_ancestry.clone(),
           min_dir_start_time: start_time,
         });
       }
     } else {
-      children_to_scan.push(DiscoveredChild {
+      children_to_scan.push(PendingScan {
         dir: child_dir,
-        ancestry: next_ancestry.to_vec(),
+        ancestry: next_ancestry.clone(),
         initial: was_initial,
       });
     }
@@ -331,7 +329,7 @@ fn attach_discovered_children(
 pub(super) async fn scan_watched_directory(
   task: &ScanTask<'_>,
   config: ScanRoundConfig,
-  ancestry: &[PathBuf],
+  ancestry: &ScanAncestry,
 ) -> DirectoryScanOutcome {
   let manager = task.manager();
   let dir = task.dir();
@@ -406,10 +404,10 @@ pub(super) async fn scan_watched_directory(
     .unwrap_or_default()
   };
 
-  let mut next_ancestry = ancestry.to_vec();
-  if let Some(real) = real_dir {
-    next_ancestry.push(real);
-  }
+  let next_ancestry = match real_dir {
+    Some(real) => ancestry.pushed(real),
+    None => ancestry.clone(),
+  };
 
   let min_dir_start_time = manager.min_ancestor_dir_start_time(dir);
   let mut events = Vec::new();
