@@ -51,11 +51,14 @@ describe('loader-runner WorkerRpcServer lifecycle', () => {
     void emitPromise.catch(() => {});
     await started;
 
+    const closed = new Promise<void>((resolve) => {
+      mainPort.once('close', resolve);
+    });
     client.notify('done', 'loader-output');
     client.close();
 
-    // Let the close event fire on mainPort before the in-flight request completes.
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Wait for mainPort's close event before releasing the in-flight request.
+    await closed;
     releaseRequest();
 
     await expect(promise).resolves.toEqual(['loader-output']);
@@ -137,7 +140,7 @@ describe('loader-runner WorkerRpcServer lifecycle', () => {
       [
         'export default async function(source) {',
         '  this.emitFile("out.txt", "data");',
-        '  await new Promise((resolve) => setTimeout(resolve, 30));',
+        '  await globalThis.__testLoaderGate;',
         '  return source;',
         '}',
       ].join('\n'),
@@ -156,7 +159,19 @@ describe('loader-runner WorkerRpcServer lifecycle', () => {
     (globalThis as any).RSPACK_VERSION = '0.0.0';
     (globalThis as any).IS_BROWSER = false;
 
+    let releaseLoader!: () => void;
+    (globalThis as any).__testLoaderGate = new Promise<void>((resolve) => {
+      releaseLoader = resolve;
+    });
+
     const { port1: mainPort, port2: workerPort } = new MessageChannel();
+    workerPort.on('message', (msg) => {
+      if (msg?.type === 'response-error') {
+        // Yield one event-loop turn after the rejection reaches the worker so
+        // an unhandledRejection would surface before the loader completes.
+        setImmediate(releaseLoader);
+      }
+    });
     try {
       const { promise } = attachLoaderTaskServer(mainPort, (requestType) => {
         if (requestType === RequestType.EmitFile) {
@@ -219,6 +234,7 @@ describe('loader-runner WorkerRpcServer lifecycle', () => {
       await expect(promise).rejects.toThrow('emitFile boom');
       expect(unhandled).toEqual([]);
     } finally {
+      delete (globalThis as any).__testLoaderGate;
       if (prevWebpackVersion === undefined) {
         delete (globalThis as any).WEBPACK_VERSION;
       } else {
@@ -266,10 +282,15 @@ describe('loader-runner WorkerRpcServer lifecycle', () => {
     (globalThis as any).IS_BROWSER = false;
 
     let releaseResolve!: (value: [string, undefined]) => void;
+    let resolveArrived!: () => void;
+    const resolveStarted = new Promise<void>((resolve) => {
+      resolveArrived = resolve;
+    });
     const { port1: mainPort, port2: workerPort } = new MessageChannel();
     try {
       const { promise } = attachLoaderTaskServer(mainPort, (requestType) => {
         if (requestType === RequestType.Resolve) {
+          resolveArrived();
           return new Promise<[string, undefined]>((resolve) => {
             releaseResolve = resolve;
           });
@@ -328,10 +349,8 @@ describe('loader-runner WorkerRpcServer lifecycle', () => {
         workerData: { workerPort },
       });
 
-      // Wait until the Resolve request arrives on the server (after loader returned and sent done).
-      while (!releaseResolve) {
-        await new Promise((resolve) => setTimeout(resolve, 5));
-      }
+      // Wait until the Resolve request arrives on the server before replying.
+      await resolveStarted;
       releaseResolve(['/resolved/dep.js', undefined]);
 
       await expect(promise).resolves.toEqual(['input-code']);
@@ -385,6 +404,12 @@ describe('loader-runner WorkerRpcServer lifecycle', () => {
     (globalThis as any).RSPACK_VERSION = '0.0.0';
     (globalThis as any).IS_BROWSER = false;
 
+    let releaseFirstEmit!: () => void;
+    let secondEmitArrived!: () => void;
+    const secondEmitStarted = new Promise<void>((resolve) => {
+      secondEmitArrived = resolve;
+    });
+
     const { port1: mainPort, port2: workerPort } = new MessageChannel();
     try {
       const { promise } = attachLoaderTaskServer(
@@ -395,9 +420,12 @@ describe('loader-runner WorkerRpcServer lifecycle', () => {
           }
           if (requestType === RequestType.EmitFile) {
             if (args[0] === 'first.txt') {
-              return new Promise<void>((resolve) => setTimeout(resolve, 25));
+              return new Promise<void>((resolve) => {
+                releaseFirstEmit = resolve;
+              });
             }
             if (args[0] === 'second.txt') {
+              secondEmitArrived();
               throw new Error('second emitFile failed');
             }
           }
@@ -456,6 +484,8 @@ describe('loader-runner WorkerRpcServer lifecycle', () => {
         workerData: { workerPort },
       });
 
+      await secondEmitStarted;
+      releaseFirstEmit();
       await expect(promise).rejects.toThrow('second emitFile failed');
     } finally {
       if (prevWebpackVersion === undefined) {
