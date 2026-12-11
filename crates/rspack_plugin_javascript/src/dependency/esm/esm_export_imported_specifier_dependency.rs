@@ -38,6 +38,7 @@ use super::{
 use crate::{Atom, connection_active_inline_value_for_esm_export_imported_specifier};
 
 const DYNAMIC_REEXPORT_RUNTIME_THRESHOLD: usize = 16;
+const DYNAMIC_REEXPORT_INLINE_COMPARISON_THRESHOLD: usize = 3;
 
 pub(crate) type StarExportAssignments = DetermineExportAssignmentsValue;
 
@@ -848,17 +849,7 @@ impl ESMExportImportedSpecifierDependency {
             if supports_const { "const" } else { "var" }
           );
 
-          if ignored.len() > 1 {
-            content += &format!(
-              "if({}.indexOf(__rspack_import_key) < 0) ",
-              json_stringify(&ignored)
-            );
-          } else if let Some(item) = ignored.first() {
-            content += &format!(
-              "if(__rspack_import_key !== {}) ",
-              rspack_util::json_stringify_str(item)
-            );
-          }
+          write_inline_dynamic_reexport_excluded_check(&mut content, &ignored);
           content += "__rspack_reexport[__rspack_import_key] =";
           if supports_arrow_function && supports_const {
             content += &format!("() => {import_var}[__rspack_import_key]");
@@ -1855,6 +1846,28 @@ fn render_used_name(used: Option<&UsedName>) -> String {
     None => "/* unused export */ undefined".to_string(),
     Some(UsedName::Normal(value_key)) if value_key.len() == 1 => value_key[0].to_string(),
     _ => unreachable!("export should only have one name"),
+  }
+}
+
+fn write_inline_dynamic_reexport_excluded_check(content: &mut String, values: &[Atom]) {
+  match values.len() {
+    0 => {}
+    1..=DYNAMIC_REEXPORT_INLINE_COMPARISON_THRESHOLD => {
+      content.push_str("if(");
+      for (index, item) in values.iter().enumerate() {
+        if index > 0 {
+          content.push_str(" && ");
+        }
+        content.push_str("__rspack_import_key !== ");
+        content.push_str(&rspack_util::json_stringify_str(item));
+      }
+      content.push_str(") ");
+    }
+    _ => {
+      content.push_str("if(");
+      content.push_str(&json_stringify(values));
+      content.push_str(".indexOf(__rspack_import_key) < 0) ");
+    }
   }
 }
 
