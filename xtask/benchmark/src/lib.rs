@@ -111,13 +111,6 @@ fn build_multi_thread_tokio_rt(worker_threads: usize, blocking_threads: usize) -
     .expect("should not fail to build tokio runtime")
 }
 
-fn build_current_thread_tokio_rt(blocking_threads: usize) -> Runtime {
-  Builder::new_current_thread()
-    .max_blocking_threads(blocking_threads)
-    .build()
-    .expect("should not fail to build tokio runtime")
-}
-
 fn walltime_benchmark_thread_count() -> usize {
   std::thread::available_parallelism().map_or(WALLTIME_BENCHMARK_THREAD_LIMIT, |cpu| {
     cpu.get().min(WALLTIME_BENCHMARK_THREAD_LIMIT)
@@ -146,23 +139,18 @@ pub fn build_tokio_rt() -> Runtime {
 
   #[cfg(codspeed)]
   {
-    build_current_thread_tokio_rt(bench_mode.blocking_threads())
+    return Builder::new_current_thread()
+      .max_blocking_threads(bench_mode.blocking_threads())
+      .build()
+      .expect("should not fail to build tokio runtime");
   }
 
   #[cfg(not(codspeed))]
+  let cpu_num = std::thread::available_parallelism()
+    .expect("failed to get cpu num")
+    .get();
+  #[cfg(not(codspeed))]
   {
-    let cpu_num = std::thread::available_parallelism()
-      .expect("failed to get cpu num")
-      .get();
     build_multi_thread_tokio_rt(cpu_num.min(4), bench_mode.blocking_threads())
-  }
-}
-
-pub fn build_compiler_tokio_rt() -> Runtime {
-  let bench_mode = BenchMode::current();
-  match bench_mode {
-    // Compiler tasks can call into Rayon, whose only simulation worker is the benchmark thread.
-    BenchMode::Simulation => build_current_thread_tokio_rt(bench_mode.blocking_threads()),
-    BenchMode::Walltime => build_tokio_rt(),
   }
 }

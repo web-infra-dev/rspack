@@ -28,4 +28,3 @@ pub mod module_graph_api;
 pub mod persistent_cache_restore;
 pub mod persistent_cache_restore_after_single_file_change;
 pub mod scan_dependencies;
-pub mod swc_loader_source_map;

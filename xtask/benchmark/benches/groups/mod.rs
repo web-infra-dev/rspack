@@ -7,4 +7,3 @@ pub mod module_graph_api;
 pub mod persistent_cache;
 mod rspack_sources_repetitive_react_components;
 pub mod scan_dependencies;
-pub mod swc_loader_source_map;
