@@ -146,7 +146,7 @@ pub(crate) async fn process_watch_event(
     manager,
     target.path,
     &target.norm,
-    PresentPathKind::new(entry.is_symlink, entry.effective_dir),
+    PresentPathKind::new(entry.is_dir, entry.is_symlink),
     effective_kind,
     (!matches!(origin, EventOrigin::Scan)).then_some(now),
   );

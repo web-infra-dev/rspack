@@ -4,34 +4,31 @@ use crate::{
   EventBatch, FsEvent, FsEventKind,
   directory_watcher::DirectoryWatcher,
   scan::ScannedEvent,
-  watcher_manager::{WatcherManager, normalize_dir_path},
+  watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
 
 const SMALL_UNIQUE_LIMIT: usize = 16;
 
 #[derive(Clone, Copy)]
 pub(super) struct PresentPathKind {
+  is_dir: bool,
   is_symlink: bool,
-  effective_dir: bool,
 }
 
 impl PresentPathKind {
   pub(super) const FILE: Self = Self {
+    is_dir: false,
     is_symlink: false,
-    effective_dir: false,
   };
 
-  pub(super) fn new(is_symlink: bool, effective_dir: bool) -> Self {
-    Self {
-      is_symlink,
-      effective_dir,
-    }
+  pub(super) fn new(is_dir: bool, is_symlink: bool) -> Self {
+    Self { is_dir, is_symlink }
   }
 
   pub(super) fn from_is_dir(is_dir: bool) -> Self {
     Self {
+      is_dir,
       is_symlink: false,
-      effective_dir: is_dir,
     }
   }
 }
@@ -132,10 +129,9 @@ pub(super) fn collect_present_associations(
 ) -> PresentAssociations {
   let mut dependencies = UniqueEvents::default();
   let mut raw = UniqueEvents::default();
+  let effective_dir = path_kind.is_dir || (path_kind.is_symlink && os_dir_path(path).is_dir());
 
-  if path_kind.effective_dir
-    && let Some(mut dw) = manager.directories.get_mut(norm)
-  {
+  if effective_dir && let Some(mut dw) = manager.directories.get_mut(norm) {
     if let Some(ts) = watch_event_time {
       dw.mark_watch_event(ts);
     }
@@ -150,7 +146,7 @@ pub(super) fn collect_present_associations(
   if let Some(owner_dir) = DirectoryWatcher::owner(path)
     && let Some(dw) = manager.directories.get(&owner_dir)
   {
-    let include_file = !(path_kind.effective_dir && !path_kind.is_symlink);
+    let include_file = !(effective_dir && !path_kind.is_symlink);
     for logical in dw
       .entry_subscribers()
       .file_or_missing_logical_paths(path, include_file, true)
