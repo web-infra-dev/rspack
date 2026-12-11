@@ -72,15 +72,15 @@ fn collect_symlink_alias_paths(
   let mut seen_alias_dirs = InternedPathSet::default();
 
   for ancestor_ref in target_path.ancestors().skip(1) {
-    let anc = normalize_dir_path(&InternedPath::from(ancestor_ref));
+    let ancestor = normalize_dir_path(&InternedPath::from(ancestor_ref));
     let (canonical_target, direct_parents) = {
-      let Some(dw) = manager.directories.get(&anc) else {
+      let Some(dw) = manager.directories.get(&ancestor) else {
         continue;
       };
       let alias = dw.routes().canonical_alias().cloned();
       let mut parents = Vec::new();
-      if dw.routes().has_non_lexical_forward_parent(&anc) {
-        let lexical_owner = DirectoryWatcher::owner(&anc);
+      if dw.routes().has_non_lexical_forward_parent(&ancestor) {
+        let lexical_owner = DirectoryWatcher::owner(&ancestor);
         dw.routes().for_each_forward_parent(|parent| {
           if lexical_owner.as_ref() != Some(parent) {
             parents.push(parent.clone());
@@ -90,33 +90,33 @@ fn collect_symlink_alias_paths(
       (alias, parents)
     };
 
-    let Ok(rel) = target_path.strip_prefix(&anc) else {
+    let Ok(rel) = target_path.strip_prefix(&ancestor) else {
       continue;
     };
     if rel.as_str().is_empty() {
       continue;
     }
 
-    // Case A: `anc` is itself a canonical target directory with symlink aliases.
+    // Case A: `ancestor` is itself a canonical target directory with symlink aliases.
     for parent_dir in direct_parents {
-      if parent_dir != anc
+      if parent_dir != ancestor
         && manager
           .directories
           .get(&parent_dir)
-          .is_some_and(|dw| dw.routes().canonical_alias() == Some(&anc))
+          .is_some_and(|dw| dw.routes().canonical_alias() == Some(&ancestor))
         && seen_alias_dirs.insert(parent_dir.clone())
       {
         aliases.push(InternedPath::from(parent_dir.join(rel)));
       }
     }
 
-    // Case B: `anc` is a symlink alias pointing to `canonical_target`; mirror
+    // Case B: `ancestor` is a symlink alias pointing to `canonical_target`; mirror
     // to any sibling aliases sharing `canonical_target`.
     if let Some(canon) = canonical_target {
       let mut sibling_aliases = Vec::new();
       if let Some(canon_dw) = manager.directories.get(&canon) {
         canon_dw.routes().for_each_forward_parent(|parent| {
-          if parent != &anc {
+          if parent != &ancestor {
             sibling_aliases.push(parent.clone());
           }
         });
