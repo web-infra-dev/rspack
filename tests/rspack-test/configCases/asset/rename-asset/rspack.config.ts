@@ -1,4 +1,4 @@
-import type { Compiler } from '@rspack/core';
+import { type Compiler, sources } from '@rspack/core';
 import { defineConfig } from '@rspack/cli';
 
 class Plugin {
@@ -10,6 +10,13 @@ class Plugin {
           stage: -100,
         },
         () => {
+          // Warm the reverse index so both renames exercise its owner updates.
+          const temporarySource = new sources.RawSource('');
+          for (let i = 0; i < 64; i++) {
+            compilation.emitAsset('temporary.txt', temporarySource);
+            compilation.deleteAsset('temporary.txt');
+          }
+
           const chunks = [...compilation.chunks];
           const owner = chunks.find((chunk) => chunk.files.has('chunk.js'));
           expect(owner).toBeDefined();
