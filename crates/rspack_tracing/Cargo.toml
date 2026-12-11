@@ -7,16 +7,30 @@ repository        = "https://github.com/web-infra-dev/rspack"
 version.workspace = true
 
 [features]
-perfetto = ["dep:rspack_tracing_perfetto"]
+# Compatibility features for callers that used `tracing`'s feature names.
+attributes              = []
+max_level_debug         = ["real-tracing/max_level_debug"]
+max_level_error         = ["real-tracing/max_level_error"]
+max_level_info          = ["real-tracing/max_level_info"]
+max_level_off           = ["real-tracing/max_level_off"]
+max_level_trace         = ["real-tracing/max_level_trace"]
+max_level_warn          = ["real-tracing/max_level_warn"]
+release_max_level_debug = ["real-tracing/release_max_level_debug"]
+release_max_level_error = ["real-tracing/release_max_level_error"]
+release_max_level_info  = ["real-tracing/release_max_level_info"]
+release_max_level_off   = ["real-tracing/release_max_level_off"]
+release_max_level_trace = ["real-tracing/release_max_level_trace"]
+release_max_level_warn  = ["real-tracing/release_max_level_warn"]
+std                     = []
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 [dependencies]
-chrono                  = { workspace = true, features = ["alloc"] }
-rspack_tracing_perfetto = { workspace = true, optional = true }
-rustc-hash              = { workspace = true, features = ["std"] }
-serde_json              = { workspace = true }
-simd-json               = { workspace = true }
-tracing-subscriber      = { workspace = true, features = ["env-filter", "json"] }
+pin-project-lite   = { workspace = true }
+real-tracing       = { workspace = true }
+rspack_macros      = { workspace = true }
+rustc-hash         = { workspace = true, features = ["std"] }
+serde_json         = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 [lints]
 workspace = true
