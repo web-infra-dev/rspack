@@ -54,7 +54,22 @@ type LoaderWorkerRpcClient = WorkerRpcClient<
 async function loaderImpl(
   { args, loaderContext, loaderState }: WorkerOptions,
   client: LoaderWorkerRpcClient,
+  taskState: { finished: boolean },
 ) {
+  const pendingRequests: Promise<unknown>[] = [];
+  const queueSideEffect = (promise: Promise<unknown>) => {
+    // Prevent unhandledRejection if the main thread rejects while the loader
+    // is still awaiting other async work; the original promise is awaited in
+    // Promise.all before completion.
+    void promise.catch(() => {});
+    pendingRequests.push(promise);
+  };
+  const sendSync: LoaderWorkerRpcClient['sendSync'] = (...syncArgs) => {
+    if (taskState.finished) {
+      throw new Error('Loader worker RPC channel closed');
+    }
+    return client.sendSync(...syncArgs);
+  };
   // @ts-expect-error `loaderContext.parallel` only works with loaders in worker
   loaderContext.parallel = true;
   loaderContext.dependency = loaderContext.addDependency =
@@ -71,13 +86,13 @@ async function loaderImpl(
     client.notify(RequestType.AddBuildDependency, file);
   };
   loaderContext.getDependencies = function getDependencies() {
-    return client.sendSync(RequestType.GetDependencies);
+    return sendSync(RequestType.GetDependencies);
   };
   loaderContext.getContextDependencies = function getContextDependencies() {
-    return client.sendSync(RequestType.GetContextDependencies);
+    return sendSync(RequestType.GetContextDependencies);
   };
   loaderContext.getMissingDependencies = function getMissingDependencies() {
-    return client.sendSync(RequestType.GetMissingDependencies);
+    return sendSync(RequestType.GetMissingDependencies);
   };
   loaderContext.clearDependencies = function clearDependencies() {
     client.notify(RequestType.ClearDependencies);
@@ -219,11 +234,13 @@ async function loaderImpl(
     sourceMap,
     assetInfo,
   ) {
-    client.send(RequestType.EmitFile, name, content, sourceMap, assetInfo);
+    queueSideEffect(
+      client.send(RequestType.EmitFile, name, content, sourceMap, assetInfo),
+    );
   };
   loaderContext.experiments = {
     emitDiagnostic(diagnostic) {
-      client.send(RequestType.EmitDiagnostic, diagnostic);
+      queueSideEffect(client.send(RequestType.EmitDiagnostic, diagnostic));
     },
   };
 
@@ -278,7 +295,7 @@ async function loaderImpl(
       }
       const template =
         typeof filename === 'function' ? filename(data) : filename;
-      return client.sendSync(RequestType.CompilationGetPath, template, data);
+      return sendSync(RequestType.CompilationGetPath, template, data);
     },
     getPathWithInfo(filename, data = {}) {
       if (!data.hash) {
@@ -290,7 +307,7 @@ async function loaderImpl(
       const info = {};
       const template =
         typeof filename === 'function' ? filename(data, info) : filename;
-      const result = client.sendSync(
+      const result = sendSync(
         RequestType.CompilationGetPathWithInfo,
         template,
         data,
@@ -302,17 +319,13 @@ async function loaderImpl(
     getAssetPath(filename, data = {}) {
       const template =
         typeof filename === 'function' ? filename(data) : filename;
-      return client.sendSync(
-        RequestType.CompilationGetAssetPath,
-        template,
-        data,
-      );
+      return sendSync(RequestType.CompilationGetAssetPath, template, data);
     },
     getAssetPathWithInfo(filename, data = {}) {
       const info = {};
       const template =
         typeof filename === 'function' ? filename(data, info) : filename;
-      const result = client.sendSync(
+      const result = sendSync(
         RequestType.CompilationGetAssetPathWithInfo,
         template,
         data,
@@ -423,7 +436,7 @@ async function loaderImpl(
 
   loaderContext.cacheable = function cacheable(flag?: boolean) {
     if (flag === false) {
-      client.send(RequestType.SetCacheable, false);
+      queueSideEffect(client.send(RequestType.SetCacheable, false));
     }
   };
 
@@ -514,6 +527,10 @@ async function loaderImpl(
     }
   }
 
+  while (pendingRequests.length > 0) {
+    await Promise.all(pendingRequests.splice(0));
+  }
+
   client.notify(
     RequestType.UpdateLoaderObjects,
     loaderContext.loaders.map((item) => {
@@ -538,11 +555,14 @@ function worker(workerOptions: WorkerOptions) {
   const client: LoaderWorkerRpcClient = new WorkerRpcClient(
     workerData.workerPort,
   );
-  loaderImpl(workerOptions, client)
+  const taskState = { finished: false };
+  loaderImpl(workerOptions, client, taskState)
     .then((data) => {
+      taskState.finished = true;
       client.notify('done', ...data);
     })
     .catch((err) => {
+      taskState.finished = true;
       client.notify('done-error', serializeError(err));
     });
 }
