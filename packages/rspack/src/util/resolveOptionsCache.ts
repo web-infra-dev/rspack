@@ -36,10 +36,7 @@ export class ResolveOptionsCache<T> {
 
   getOrCreate(
     resolveOptions: ResolveOptionsWithDependencyType | undefined,
-    create: (
-      resolveOptions: ResolveOptionsWithDependencyType,
-      ident: string,
-    ) => T,
+    create: (resolveOptions: ResolveOptionsWithDependencyType) => T,
   ): T {
     const key = resolveOptions || EMPTY_RESOLVE_OPTIONS;
     const directHit = this.#direct.get(key);
@@ -54,7 +51,7 @@ export class ResolveOptionsCache<T> {
       return stringifiedHit;
     }
 
-    const value = create(key, ident);
+    const value = create(key);
     this.#direct.set(key, value);
     this.#stringified.set(ident, value);
     return value;
