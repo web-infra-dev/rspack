@@ -9,6 +9,7 @@ function createSyncCheckPlugin(checkInSucceedModule: boolean) {
       const { NormalModule } = compiler.rspack;
       let builtEntry = false;
       let savedBuildInfo: Record<string, any> | undefined;
+      let savedUnchangedObj: { preserved: boolean } | undefined;
       let checkedSucceedModule = false;
       let checkedFinishMake = false;
 
@@ -20,7 +21,9 @@ function createSyncCheckPlugin(checkInSucceedModule: boolean) {
           ) {
             builtEntry = true;
             savedBuildInfo = module.buildInfo;
+            savedUnchangedObj = { preserved: true };
             savedBuildInfo.fromBuildModule = 'hook';
+            savedBuildInfo.unchangedObj = savedUnchangedObj;
             savedBuildInfo.helper = () => 'kept';
           }
         });
@@ -40,6 +43,7 @@ function createSyncCheckPlugin(checkInSucceedModule: boolean) {
                   '"use client"',
                 ]);
                 expect(savedBuildInfo?.fromBuildModule).toBe('hook');
+                expect(savedBuildInfo?.unchangedObj).toBe(savedUnchangedObj);
                 expect(savedBuildInfo?.helper?.()).toBe('kept');
               }
             },
@@ -58,6 +62,7 @@ function createSyncCheckPlugin(checkInSucceedModule: boolean) {
         if (builtEntry) {
           expect(buildInfo).toBe(savedBuildInfo);
           expect(buildInfo.fromBuildModule).toBe('hook');
+          expect(buildInfo.unchangedObj).toBe(savedUnchangedObj);
           expect(buildInfo.helper()).toBe('kept');
           if (checkInSucceedModule) {
             expect(checkedSucceedModule).toBe(true);

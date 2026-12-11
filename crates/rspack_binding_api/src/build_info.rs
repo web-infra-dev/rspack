@@ -12,6 +12,7 @@ use napi::{
   },
 };
 use rspack_core::{CompilationAssets, CompilerId, FreezeLock, ModuleIdentifier, WeakBindingCell};
+use rspack_intern::{Atom, AtomMap};
 use rspack_napi::unknown_to_json_value;
 use rustc_hash::FxHashSet;
 
@@ -64,10 +65,8 @@ static KNOWN_BUILD_INFO_FIELD_NAMES: LazyLock<FxHashSet<&'static str>> = LazyLoc
   ])
 });
 
-fn extract_extras_from_jsobject(
-  object: &Object<'_>,
-) -> napi::Result<serde_json::Map<String, serde_json::Value>> {
-  let mut extras = serde_json::Map::new();
+fn extract_extras_from_jsobject(object: &Object<'_>) -> napi::Result<AtomMap<serde_json::Value>> {
+  let mut extras = AtomMap::default();
   let names = Array::from_unknown(object.get_property_names()?.to_unknown())?;
   for index in 0..names.len() {
     if let Some(name) = names.get::<String>(index)?
@@ -75,7 +74,7 @@ fn extract_extras_from_jsobject(
     {
       let value = object.get_named_property::<Unknown>(&name)?;
       if let Some(json_value) = unknown_to_json_value(value)? {
-        extras.insert(name, json_value);
+        extras.insert(Atom::from(name), json_value);
       }
     }
   }
@@ -88,7 +87,7 @@ pub struct KnownBuildInfo {
   compiler_id: CompilerId,
   identifier: ModuleIdentifier,
   synced_extras_version: u32,
-  synced_extra_keys: Vec<String>,
+  synced_extras: AtomMap<u32>,
 }
 
 impl KnownBuildInfo {
@@ -98,7 +97,7 @@ impl KnownBuildInfo {
       compiler_id: module.compiler_id,
       identifier: module.identifier,
       synced_extras_version: 0,
-      synced_extra_keys: Vec::new(),
+      synced_extras: AtomMap::default(),
     }
   }
 
@@ -265,25 +264,23 @@ fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) ->
   Ok(())
 }
 
-fn push_extras_properties(
+fn push_extra_property(
   raw_env: napi::sys::napi_env,
-  extras: &rspack_core::BuildInfoExtras,
+  key: &Atom,
+  value: &serde_json::Value,
   properties: &mut Vec<Property>,
 ) -> napi::Result<()> {
-  properties.reserve(extras.len());
-  for (key, value) in extras {
-    let napi_val = unsafe { ToNapiValue::to_napi_value(raw_env, value)? };
-    properties.push(
-      Property::new()
-        .with_utf8_name(key)?
-        .with_value(&unsafe { Object::from_raw(raw_env, napi_val) })
-        .with_property_attributes(
-          PropertyAttributes::Writable
-            | PropertyAttributes::Enumerable
-            | PropertyAttributes::Configurable,
-        ),
-    );
-  }
+  let napi_val = unsafe { ToNapiValue::to_napi_value(raw_env, value)? };
+  properties.push(
+    Property::new()
+      .with_utf8_name(key.as_str())?
+      .with_value(&unsafe { Object::from_raw(raw_env, napi_val) })
+      .with_property_attributes(
+        PropertyAttributes::Writable
+          | PropertyAttributes::Enumerable
+          | PropertyAttributes::Configurable,
+      ),
+  );
   Ok(())
 }
 
@@ -314,9 +311,9 @@ pub(crate) fn sync_extras_to_jsobject_if_needed(
       let extras = &module.build_info().extras;
       Ok(
         known
-          .synced_extra_keys
-          .iter()
-          .filter(|key| !extras.contains_key(key.as_str()))
+          .synced_extras
+          .keys()
+          .filter(|key| !extras.contains_key(*key))
           .cloned()
           .collect::<Vec<_>>(),
       )
@@ -324,19 +321,28 @@ pub(crate) fn sync_extras_to_jsobject_if_needed(
   };
 
   for key in &stale_keys {
-    if !KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) && object.has_own_property(key)? {
-      object.delete_named_property(key)?;
+    let key_str = key.as_str();
+    if !KNOWN_BUILD_INFO_FIELD_NAMES.contains(key_str) && object.has_own_property(key_str)? {
+      object.delete_named_property(key_str)?;
     }
   }
 
-  let (synced_version, synced_keys) = BUILD_INFO_PROPERTIES_BUFFER.with(|ref_cell| {
+  let (synced_version, synced_extras) = BUILD_INFO_PROPERTIES_BUFFER.with(|ref_cell| {
     let mut properties = ref_cell.borrow_mut();
     properties.clear();
-    let state = module.with_local_ref(|module| {
-      let extras = &module.build_info().extras;
-      push_extras_properties(raw_env, extras, &mut properties)?;
-      Ok((extras.version(), extras.keys().cloned().collect::<Vec<_>>()))
-    })?;
+    let state = {
+      let _borrow_scope = unsafe { napi::bindgen_prelude::NativeBorrowScope::new() };
+      let known: &KnownBuildInfo = unsafe { FromNapiRef::from_napi_ref(raw_env, object.raw())? };
+      module.with_local_ref(|module| {
+        let extras = &module.build_info().extras;
+        for (key, value, entry_version) in extras.iter_with_version() {
+          if known.synced_extras.get(key) != Some(&entry_version) {
+            push_extra_property(raw_env, key, value, &mut properties)?;
+          }
+        }
+        Ok((extras.version(), extras.snapshot_versions()))
+      })?
+    };
     if !properties.is_empty() {
       object.define_properties(&properties)?;
     }
@@ -347,7 +353,7 @@ pub(crate) fn sync_extras_to_jsobject_if_needed(
   let known: &mut KnownBuildInfo =
     unsafe { FromNapiMutRef::from_napi_mut_ref(raw_env, object.raw())? };
   known.synced_extras_version = synced_version;
-  known.synced_extra_keys = synced_keys;
+  known.synced_extras = synced_extras;
   Ok(())
 }
 
@@ -366,7 +372,7 @@ impl ToNapiValue for BuildInfo<'_> {
       let napi_val = ToNapiValue::to_napi_value(env, known)?;
       let mut object = Object::from_raw(env, napi_val);
 
-      let (synced_version, synced_keys) = BUILD_INFO_PROPERTIES_BUFFER.with(|ref_cell| {
+      let (synced_version, synced_extras) = BUILD_INFO_PROPERTIES_BUFFER.with(|ref_cell| {
         let mut properties = ref_cell.borrow_mut();
         properties.clear();
         define_shared_properties::<KnownBuildInfo>(&env_wrapper, object, || {
@@ -402,15 +408,15 @@ impl ToNapiValue for BuildInfo<'_> {
                 if build_info.extras.replace(extras) {
                   Ok(Some((
                     build_info.extras.version(),
-                    build_info.extras.keys().cloned().collect::<Vec<_>>(),
+                    build_info.extras.snapshot_versions(),
                   )))
                 } else {
                   Ok(None)
                 }
               })?;
-              if let Some((version, keys)) = updated {
+              if let Some((version, synced_extras)) = updated {
                 this.synced_extras_version = version;
-                this.synced_extra_keys = keys;
+                this.synced_extras = synced_extras;
               }
               Ok(())
             })?;
@@ -429,8 +435,11 @@ impl ToNapiValue for BuildInfo<'_> {
 
         let state = val.module.with_local_ref(|module| {
           let extras = &module.build_info().extras;
-          push_extras_properties(env, extras, &mut properties)?;
-          Ok((extras.version(), extras.keys().cloned().collect::<Vec<_>>()))
+          properties.reserve(extras.len());
+          for (key, value) in extras.iter() {
+            push_extra_property(env, key, value, &mut properties)?;
+          }
+          Ok((extras.version(), extras.snapshot_versions()))
         })?;
         if !properties.is_empty() {
           object.define_properties(&properties)?;
@@ -441,7 +450,7 @@ impl ToNapiValue for BuildInfo<'_> {
       let _borrow_scope = napi::bindgen_prelude::NativeBorrowScope::new();
       let known: &mut KnownBuildInfo = FromNapiMutRef::from_napi_mut_ref(env, object.raw())?;
       known.synced_extras_version = synced_version;
-      known.synced_extra_keys = synced_keys;
+      known.synced_extras = synced_extras;
 
       Ok(napi_val)
     }

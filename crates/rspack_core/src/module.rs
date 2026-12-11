@@ -15,7 +15,7 @@ use rspack_collections::{Identifier, IdentifierMap, IdentifierSet};
 use rspack_error::{Diagnosable, Diagnostic, Result};
 use rspack_fs::ReadableFileSystem;
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher, write_u64_hex};
-use rspack_intern::{Atom, AtomSet, IndexAtomMap};
+use rspack_intern::{Atom, AtomMap, AtomRef, AtomSet, IndexAtomMap};
 use rspack_sources::BoxSource;
 use rspack_util::{ext::AsAny, fx_hash::FxIndexMap, source_map::SourceMapKind};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -424,39 +424,96 @@ pub struct AssetBuildInfo {
   pub filename: Option<Filename>,
 }
 
-/// Stores external fields on [`BuildInfo`] alongside a monotonic version bumped
-/// on every mutation so cached JS wrappers can lazily resync.
+#[cacheable]
+#[derive(Debug, Default)]
+struct BuildInfoExtraEntry {
+  #[cacheable(with=AsPreset)]
+  value: serde_json::Value,
+  #[cacheable(with=Skip)]
+  version: u32,
+}
+
+/// Stores external fields on [`BuildInfo`] with interned [`Atom`] keys and
+/// monotonic global/per-key versions so cached JS wrappers can lazily and
+/// incrementally resync.
 #[cacheable]
 #[derive(Debug, Default)]
 pub struct BuildInfoExtras {
-  #[cacheable(with=AsPreset)]
-  map: serde_json::Map<String, serde_json::Value>,
+  #[cacheable(with=AsMap<AsPreset>)]
+  map: AtomMap<BuildInfoExtraEntry>,
   #[cacheable(with=Skip)]
   version: u32,
 }
 
 impl BuildInfoExtras {
+  fn bump_version(version: &mut u32) -> u32 {
+    let next = version.wrapping_add(1);
+    // Reserve 0 for initial or freshly deserialized entries.
+    *version = if next == 0 { 1 } else { next };
+    *version
+  }
+
   pub fn version(&self) -> u32 {
     self.version
   }
 
-  fn bump_version(&mut self) {
-    self.version = self.version.wrapping_add(1);
+  pub fn is_empty(&self) -> bool {
+    self.map.is_empty()
   }
 
-  pub fn insert(&mut self, key: String, value: serde_json::Value) -> Option<serde_json::Value> {
-    if self.map.get(&key) == Some(&value) {
-      return Some(value);
+  pub fn len(&self) -> usize {
+    self.map.len()
+  }
+
+  pub fn get<'key>(&self, key: impl Into<AtomRef<'key>>) -> Option<&serde_json::Value> {
+    self.map.get(key).map(|entry| &entry.value)
+  }
+
+  pub fn contains_key<'key>(&self, key: impl Into<AtomRef<'key>>) -> bool {
+    self.map.contains_key(key)
+  }
+
+  pub fn iter(&self) -> impl Iterator<Item = (&Atom, &serde_json::Value)> {
+    self.map.iter().map(|(key, entry)| (key, &entry.value))
+  }
+
+  pub fn iter_with_version(&self) -> impl Iterator<Item = (&Atom, &serde_json::Value, u32)> {
+    self
+      .map
+      .iter()
+      .map(|(key, entry)| (key, &entry.value, entry.version))
+  }
+
+  pub fn snapshot_versions(&self) -> AtomMap<u32> {
+    self
+      .map
+      .iter()
+      .map(|(key, entry)| (key.clone(), entry.version))
+      .collect()
+  }
+
+  pub fn insert(
+    &mut self,
+    key: impl Into<Atom>,
+    value: serde_json::Value,
+  ) -> Option<serde_json::Value> {
+    let key = key.into();
+    if let Some(entry) = self.map.get_mut(&key) {
+      if entry.value == value {
+        return Some(value);
+      }
+      entry.version = Self::bump_version(&mut self.version);
+      return Some(std::mem::replace(&mut entry.value, value));
     }
-    let previous = self.map.insert(key, value);
-    self.bump_version();
-    previous
+    let version = Self::bump_version(&mut self.version);
+    self.map.insert(key, BuildInfoExtraEntry { value, version });
+    None
   }
 
-  pub fn remove(&mut self, key: &str) -> Option<serde_json::Value> {
-    let removed = self.map.remove(key);
+  pub fn remove<'key>(&mut self, key: impl Into<AtomRef<'key>>) -> Option<serde_json::Value> {
+    let removed = self.map.remove(key).map(|entry| entry.value);
     if removed.is_some() {
-      self.bump_version();
+      Self::bump_version(&mut self.version);
     }
     removed
   }
@@ -464,35 +521,44 @@ impl BuildInfoExtras {
   pub fn clear(&mut self) {
     if !self.map.is_empty() {
       self.map.clear();
-      self.bump_version();
+      Self::bump_version(&mut self.version);
     }
   }
 
-  /// Replaces the full map, returning `true` if its contents changed.
-  pub fn replace(&mut self, map: serde_json::Map<String, serde_json::Value>) -> bool {
-    if self.map == map {
-      return false;
+  /// Replaces the full map, preserving per-key versions for unchanged values.
+  /// Returns `true` if any key was added, removed, or modified.
+  pub fn replace(&mut self, map: AtomMap<serde_json::Value>) -> bool {
+    let mut changed = false;
+    self.map.retain(|key, _| {
+      let keep = map.contains_key(key);
+      if !keep {
+        changed = true;
+      }
+      keep
+    });
+
+    let mut next_version = None;
+    for (key, value) in map {
+      match self.map.get_mut(&key) {
+        Some(entry) if entry.value == value => {}
+        Some(entry) => {
+          let version = *next_version.get_or_insert_with(|| Self::bump_version(&mut self.version));
+          entry.value = value;
+          entry.version = version;
+          changed = true;
+        }
+        None => {
+          let version = *next_version.get_or_insert_with(|| Self::bump_version(&mut self.version));
+          self.map.insert(key, BuildInfoExtraEntry { value, version });
+          changed = true;
+        }
+      }
     }
-    self.map = map;
-    self.bump_version();
-    true
-  }
-}
 
-impl std::ops::Deref for BuildInfoExtras {
-  type Target = serde_json::Map<String, serde_json::Value>;
-
-  fn deref(&self) -> &Self::Target {
-    &self.map
-  }
-}
-
-impl<'a> IntoIterator for &'a BuildInfoExtras {
-  type Item = (&'a String, &'a serde_json::Value);
-  type IntoIter = serde_json::map::Iter<'a>;
-
-  fn into_iter(self) -> Self::IntoIter {
-    self.map.iter()
+    if changed && next_version.is_none() {
+      Self::bump_version(&mut self.version);
+    }
+    changed
   }
 }
 
