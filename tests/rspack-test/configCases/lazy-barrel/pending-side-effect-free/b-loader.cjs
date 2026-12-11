@@ -6,8 +6,5 @@ module.exports = function (source) {
 	if (!gate) {
 		return cb(null, source);
 	}
-	Promise.race([
-		gate.barrelStarted,
-		new Promise((resolve) => setTimeout(resolve, 1000)),
-	]).then(() => cb(null, source));
+	gate.barrelStarted.wait().then(() => cb(null, source), cb);
 };

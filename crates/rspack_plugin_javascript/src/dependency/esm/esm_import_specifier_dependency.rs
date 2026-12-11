@@ -352,13 +352,10 @@ impl Dependency for ESMImportSpecifierDependency {
   }
 
   fn forward_id(&self) -> ForwardId {
-    if self.namespace_object_as_context {
-      return ForwardId::All;
-    }
-    if let Some(id) = self.ids.first() {
-      ForwardId::Id(id.clone())
-    } else {
-      ForwardId::All
+    match self.ids.as_slice() {
+      [] => ForwardId::All,
+      [_] if self.namespace_object_as_context => ForwardId::All,
+      [first, ..] => ForwardId::Id(first.clone()),
     }
   }
 }

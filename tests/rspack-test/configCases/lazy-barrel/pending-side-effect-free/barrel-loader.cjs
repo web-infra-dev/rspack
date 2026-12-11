@@ -6,8 +6,5 @@ module.exports = function (source) {
 	if (!gate) {
 		return cb(null, source);
 	}
-	Promise.race([
-		gate.secondImporterAdded,
-		new Promise((resolve) => setTimeout(resolve, 1000)),
-	]).then(() => cb(null, source));
+	gate.secondImporterAdded.wait().then(() => cb(null, source), cb);
 };

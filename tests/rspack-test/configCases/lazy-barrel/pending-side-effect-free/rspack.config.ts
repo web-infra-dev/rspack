@@ -2,6 +2,7 @@ import path from 'node:path';
 import { defineConfig, definePlugin } from '@rspack/cli';
 
 const GATE_SYMBOL = Symbol.for('rspack.test.pendingSideEffectFreeGate');
+const GATE_TIMEOUT = 10000;
 
 const buildHookBarrel = path.resolve(
   import.meta.dirname,
@@ -10,6 +11,26 @@ const buildHookBarrel = path.resolve(
 const hookUnused = path.resolve(import.meta.dirname, 'hook-unused.js');
 const issuerBarrel = path.resolve(import.meta.dirname, 'issuer-barrel.js');
 const issuerUnused = path.resolve(import.meta.dirname, 'issuer-unused.js');
+const bTail = path.resolve(import.meta.dirname, 'b-tail.js');
+
+function createGate(name: string) {
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const wait = () =>
+    new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error(`gate "${name}" did not open`)),
+        GATE_TIMEOUT,
+      );
+      opened.then(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  return { open, wait };
+}
 
 export default defineConfig({
   mode: 'production',
@@ -46,18 +67,22 @@ export default defineConfig({
         'PendingSideEffectFreeTest',
         (compilation, { normalModuleFactory }) => {
           buildHookMutated = false;
-          let resolveBarrelStarted!: () => void;
-          let resolveSecondImporterAdded!: () => void;
-          const barrelStarted = new Promise<void>((resolve) => {
-            resolveBarrelStarted = resolve;
-          });
-          const secondImporterAdded = new Promise<void>((resolve) => {
-            resolveSecondImporterAdded = resolve;
-          });
+          const barrelStarted = createGate('barrelStarted');
+          const secondImporterCreated = createGate('secondImporterCreated');
+          const secondImporterAdded = createGate('secondImporterAdded');
           (globalThis as Record<symbol, unknown>)[GATE_SYMBOL] = {
             barrelStarted,
             secondImporterAdded,
           };
+
+          normalModuleFactory.hooks.beforeResolve.tapPromise(
+            'PendingSideEffectFreeTest',
+            async (data) => {
+              if (data.request === './b-tail.js') {
+                await secondImporterCreated.wait();
+              }
+            },
+          );
 
           let issuerBarrelCreates = 0;
           normalModuleFactory.hooks.createModule.tap(
@@ -66,8 +91,7 @@ export default defineConfig({
               if (data.resourceResolveData.resource === issuerBarrel) {
                 issuerBarrelCreates += 1;
                 if (issuerBarrelCreates === 2) {
-                  // Let b -> issuer-barrel reach AddTask while BuildTask(issuer-barrel) is still in flight.
-                  setTimeout(resolveSecondImporterAdded, 30);
+                  secondImporterCreated.open();
                 }
               }
             },
@@ -81,7 +105,9 @@ export default defineConfig({
                 module.factoryMeta = { sideEffectFree: true };
                 buildHookMutated = true;
               } else if (resource === issuerBarrel) {
-                resolveBarrelStarted();
+                barrelStarted.open();
+              } else if (resource === bTail) {
+                secondImporterAdded.open();
               }
             },
           );
@@ -95,9 +121,8 @@ export default defineConfig({
             module.nameForCondition(),
           ),
         );
-        if (buildHookMutated) {
-          expect(built.has(hookUnused)).toBe(false);
-        }
+        expect(buildHookMutated).toBe(true);
+        expect(built.has(hookUnused)).toBe(false);
         expect(built.has(issuerUnused)).toBe(false);
       });
     }),
