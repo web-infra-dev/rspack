@@ -69,7 +69,8 @@ impl SwcLoader {
     };
     let resource_path = loader_context.resource_path().unwrap_or(Path::new(""));
     let filename = Arc::new(FileName::Real(resource_path.as_std_path().to_owned()));
-    let swc_options = {
+    let source_map_kind = loader_context.context.source_map_kind;
+    let mut swc_options = {
       let mut swc_options = self.options_with_additional.swc_options.clone();
       if let Some(resource_specific_jsc) = self
         .options_with_additional
@@ -93,13 +94,6 @@ impl SwcLoader {
           .merge(MergingOption::from(Some(transform)));
       }
 
-      if loader_context.context.source_map_kind.enabled() {
-        if let Some(pre_source_map) = loader_context.source_map() {
-          swc_options.config.input_source_map = Some(InputSourceMap::Str(pre_source_map.to_json()))
-        }
-      } else {
-        swc_options.config.input_source_map = Some(InputSourceMap::Bool(false));
-      }
       swc_options.filename = resource_path.as_str().to_string();
       swc_options.source_file_name = Some(resource_path.as_str().to_string());
 
@@ -124,6 +118,12 @@ impl SwcLoader {
       }
 
       swc_options
+    };
+    let upstream_source_map = if source_map_kind.enabled() {
+      loader_context.take_source_map()
+    } else {
+      swc_options.config.input_source_map = Some(InputSourceMap::Bool(false));
+      None
     };
 
     let javascript_compiler = JavaScriptCompiler::new();
@@ -154,12 +154,13 @@ impl SwcLoader {
       code,
       mut map,
       diagnostics,
-    } = javascript_compiler.transform(
+    } = javascript_compiler.transform_with_input_source_map(
       source,
       Some(filename.clone()),
       comments.clone(),
       swc_options,
-      Some(loader_context.context.source_map_kind),
+      Some(source_map_kind),
+      upstream_source_map,
       |program, unresolved_mark| {
         if !is_typescript {
           return;
