@@ -40,12 +40,11 @@ const originalOutputMethods = (
 ).map((method) => [method, nodeOutputFileSystem[method]] as const);
 
 export function getOutputFileSystemForBinding(compiler: Compiler) {
-  const { outputFileSystem, options } = compiler;
+  const { outputFileSystem } = compiler;
   const nativeOutputFileSystem = binding.nativeOutputFileSystem;
   if (
     nativeOutputFileSystem !== undefined &&
     !nodeProcess.permission &&
-    (options.mode === 'production' || !options.mode) &&
     outputFileSystem === nodeOutputFileSystem &&
     originalOutputMethods.every(
       ([name, method]) => nodeOutputFileSystem[name] === method,
