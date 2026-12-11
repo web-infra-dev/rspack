@@ -1,0 +1,10 @@
+@import "./imported.css";
+@import "./conditional.css" layer(theme) supports(display: flex) screen;
+
+.parent {
+	padding : 8px 8px 8px 8px ;
+}
+
+.unused-target {
+	color : #00ff00 ;
+}

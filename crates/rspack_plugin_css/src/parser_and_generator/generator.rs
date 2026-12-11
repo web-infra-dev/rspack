@@ -6,9 +6,9 @@ use rspack_collections::IdentifierMap;
 use rspack_core::{
   ChunkGraph, Compilation, Context, CssBuildInfo, CssExportType, CssModuleRenderCondition,
   DependenciesBlock, Dependency, DependencyCodeGeneration, DependencyId, DependencyType,
-  ExternalModule, GenerateContext, Module, ModuleArgument, ModuleIdentifier, ModuleInitFragments,
-  RESERVED_IDENTIFIER, RuntimeGlobals, SourceType, TemplateContext, UsageState, UsedNameItem,
-  css_module_render_conditions_identifier,
+  EmbeddedSourceInfo, ExternalModule, GenerateContext, Module, ModuleArgument, ModuleIdentifier,
+  ModuleInitFragments, RESERVED_IDENTIFIER, RuntimeGlobals, SourceType, TemplateContext,
+  UsageState, UsedNameItem, css_module_render_conditions_identifier,
   rspack_sources::{BoxSource, OriginalSource, RawStringSource, ReplaceSource, Source, SourceExt},
   to_identifier,
 };
@@ -222,21 +222,23 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     Ok(source)
   }
 
-  pub fn generate_javascript_source(mut self) -> Result<BoxSource> {
+  pub async fn generate_javascript_source(mut self) -> Result<BoxSource> {
     let generated_source = match self.export_type {
       Some(CssExportType::Text) => {
-        let css = self.css_text_expr_with_imports()?;
+        let css = self.css_text_expr_with_imports().await?;
         self.generate_css_text_exports(&css)?
       }
       Some(CssExportType::CssStyleSheet) => {
-        let css = self.css_text_expr_with_imports()?;
+        let css = self.css_text_expr_with_imports().await?;
         self.generate_css_style_sheet_exports(&css)?
       }
       Some(CssExportType::Style) if !self.exports_only => {
         let mut visited_inlined_modules = HashSet::default();
-        let imports = self.render_style_imports(&mut visited_inlined_modules)?;
+        let imports = self
+          .render_style_imports(&mut visited_inlined_modules)
+          .await?;
         let css_source = self.render_css_module_source()?;
-        let css = self.css_text_expr(css_source, &[]);
+        let css = self.css_text_expr(css_source, &[]).await?;
         let inject_style = self.render_css_inject_style(&css);
         let exports = self.generate_js_exports()?;
         concat_string!(imports, inject_style, exports)
@@ -611,7 +613,59 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       .insert(CodeGenerationDataUnusedLocalIdent { idents });
   }
 
-  fn css_text_expr_with_imports(&mut self) -> Result<String> {
+  async fn render_embedded_css_source(
+    compilation: &Compilation,
+    module: &dyn Module,
+    source: BoxSource,
+  ) -> Result<BoxSource> {
+    let hooks = &compilation.plugin_driver.compilation_hooks;
+    if hooks.render_embedded_source.is_empty() {
+      return Ok(source);
+    }
+    hooks
+      .render_embedded_source
+      .call(
+        compilation,
+        source,
+        &EmbeddedSourceInfo {
+          source_type: SourceType::Css,
+          host_type: SourceType::JavaScript,
+          module,
+        },
+      )
+      .await
+  }
+
+  async fn css_builder_to_js_expr(
+    &mut self,
+    module: &dyn Module,
+    builder: CssSourceBuilder,
+    replace_runtime_public_path: bool,
+  ) -> Result<String> {
+    let source = builder.into_embedded_source();
+    let source =
+      Self::render_embedded_css_source(self.generate_context.compilation, module, source).await?;
+    let css_text = json_stringify_str(&CssSourceBuilder::format_embedded_css_text(
+      source.as_ref(),
+      &self.generate_context.compilation.options,
+    ));
+    if !replace_runtime_public_path {
+      return Ok(css_text);
+    }
+    let css_expression = RUNTIME_PUBLIC_PATH_MATCHER.replace_with(&css_text, || {
+      let public_path = self
+        .generate_context
+        .runtime_template
+        .render_runtime_globals(&RuntimeGlobals::PUBLIC_PATH);
+      Cow::Owned(format!("\" + {public_path} + \""))
+    });
+    Ok(match css_expression {
+      Cow::Borrowed(_) => css_text,
+      Cow::Owned(expression) => expression,
+    })
+  }
+
+  async fn css_text_expr_with_imports(&mut self) -> Result<String> {
     let has_css_imports = self
       .module
       .get_dependencies()
@@ -619,20 +673,22 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       .any(|dependency| matches!(dependency.dependency_type(), DependencyType::CssImport));
     if !has_css_imports {
       let css_source = self.render_css_module_source()?;
-      return Ok(self.css_text_expr(css_source, &[]));
+      return self.css_text_expr(css_source, &[]).await;
     }
 
-    let mut walker = CssModuleGraphWalker::new(self.generate_context.compilation);
-    let mut builder = CssSourceBuilder::new(false);
-    let render_conditions = self
-      .css_build_info
-      .render_conditions()
-      .cloned()
-      .collect::<Vec<_>>();
-    self.render_ordered_css_sources(&mut walker, &mut builder, &render_conditions)?;
-    Ok(json_stringify_str(
-      &builder.into_css_text(&self.generate_context.compilation.options),
-    ))
+    let builder = {
+      let mut walker = CssModuleGraphWalker::new(self.generate_context.compilation);
+      let mut builder = CssSourceBuilder::new(false);
+      let render_conditions = self
+        .css_build_info
+        .render_conditions()
+        .cloned()
+        .collect::<Vec<_>>();
+      self.render_ordered_css_sources(&mut walker, &mut builder, &render_conditions)?;
+      builder
+    };
+    let module = self.module;
+    self.css_builder_to_js_expr(module, builder, false).await
   }
 
   fn render_ordered_css_sources(
@@ -672,30 +728,22 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     )
   }
 
-  fn css_text_expr(
+  async fn css_text_expr(
     &mut self,
     css_source: BoxSource,
     render_conditions: &[CssModuleRenderCondition],
-  ) -> String {
+  ) -> Result<String> {
     let mut builder = CssSourceBuilder::new(self.css_build_info.has_charset);
     builder.push_css_source(
       css_source,
       render_conditions,
       self.css_build_info.has_charset,
     );
-    let css_text =
-      json_stringify_str(&builder.into_css_text(&self.generate_context.compilation.options));
-    let css_expression = RUNTIME_PUBLIC_PATH_MATCHER.replace_with(&css_text, || {
-      let public_path = self
-        .generate_context
-        .runtime_template
-        .render_runtime_globals(&RuntimeGlobals::PUBLIC_PATH);
-      Cow::Owned(format!("\" + {public_path} + \""))
-    });
-    match css_expression {
-      Cow::Borrowed(_) => css_text,
-      Cow::Owned(expression) => expression,
-    }
+    let module = self.module;
+    let replace_runtime_public_path = self.export_type == Some(CssExportType::Style);
+    self
+      .css_builder_to_js_expr(module, builder, replace_runtime_public_path)
+      .await
   }
 
   fn render_require_call_parts(&mut self) -> (String, &'static str, &'static str) {
@@ -782,21 +830,59 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     }
   }
 
-  fn render_style_imports(
+  async fn render_style_imports(
     &mut self,
     visited_inlined_modules: &mut HashSet<String>,
   ) -> Result<String> {
-    let require = self.render_require_call_parts();
-    let mut walker = CssModuleGraphWalker::new(self.generate_context.compilation);
-    let mut sink = CssStyleSink {
-      generator: self,
-      visited: visited_inlined_modules,
-      code: String::new(),
-      require,
+    let items = {
+      let require = self.render_require_call_parts();
+      let mut walker = CssModuleGraphWalker::new(self.generate_context.compilation);
+      let mut sink = CssStyleSink {
+        generator: self,
+        visited: visited_inlined_modules,
+        items: Vec::new(),
+        require,
+      };
+      let module = sink.generator.module;
+      walker.walk_css_imports(&mut sink, module, false)?;
+      sink.items
     };
-    let module = sink.generator.module;
-    walker.walk_css_imports(&mut sink, module, false)?;
-    Ok(sink.code)
+
+    let mut code = String::new();
+    for item in items {
+      match item {
+        StyleImportItem::Require(statement) => {
+          code.push_str(&statement);
+        }
+        StyleImportItem::External {
+          module,
+          module_id,
+          css,
+        } => {
+          let source = Self::render_embedded_css_source(
+            self.generate_context.compilation,
+            module,
+            RawStringSource::from(css).boxed(),
+          )
+          .await?;
+          let css = json_stringify_str(&source.source().into_string_lossy());
+          code.push_str(&self.render_inject_style_call(json_stringify_str(&module_id), &css));
+        }
+        StyleImportItem::Inlined {
+          module,
+          has_charset,
+          style_module_id,
+          source,
+          conditions,
+        } => {
+          let mut builder = CssSourceBuilder::new(has_charset);
+          builder.push_css_source(source, &conditions, has_charset);
+          let css = self.css_builder_to_js_expr(module, builder, true).await?;
+          code.push_str(&self.render_inject_style_call(json_stringify_str(&style_module_id), &css));
+        }
+      }
+    }
+    Ok(code)
   }
 
   fn render_css_inject_style(&mut self, css: &str) -> String {
@@ -1340,10 +1426,26 @@ impl<'g> CssModuleGraphSink<'g> for CssSourceSink<'_, '_, 'g> {
   }
 }
 
+enum StyleImportItem<'g> {
+  Require(String),
+  External {
+    module: &'g dyn Module,
+    module_id: String,
+    css: String,
+  },
+  Inlined {
+    module: &'g dyn Module,
+    has_charset: bool,
+    style_module_id: String,
+    source: BoxSource,
+    conditions: Vec<CssModuleRenderCondition>,
+  },
+}
+
 struct CssStyleSink<'v, 'a, 'g> {
   generator: &'v mut CssModuleGenerator<'a, 'g>,
   visited: &'v mut HashSet<String>,
-  code: String,
+  items: Vec<StyleImportItem<'g>>,
   require: (String, &'static str, &'static str),
 }
 
@@ -1374,13 +1476,13 @@ impl<'g> CssModuleGraphSink<'g> for CssStyleSink<'_, '_, 'g> {
           scope.is_module_in_scope(&identifier) && scope.is_module_concatenated(&identifier)
         });
       if !concatenated {
-        self.code.push_str(&concat_string!(
+        self.items.push(StyleImportItem::Require(concat_string!(
           self.require.0,
           self.require.1,
           json_stringify(module_id),
           self.require.2,
           ";\n"
-        ));
+        )));
       }
       return Ok(None);
     }
@@ -1393,12 +1495,11 @@ impl<'g> CssModuleGraphSink<'g> for CssStyleSink<'_, '_, 'g> {
         && let Some(css) = external_module.css_import_source()
         && self.visited.insert(identifier.as_str().to_string())
       {
-        let css = json_stringify_str(&css);
-        self.code.push_str(
-          &self
-            .generator
-            .render_inject_style_call(json_stringify_str(module_id.as_str()), &css),
-        );
+        self.items.push(StyleImportItem::External {
+          module,
+          module_id: module_id.to_string(),
+          css,
+        });
       }
       return Ok(None);
     }
@@ -1438,12 +1539,13 @@ impl<'g> CssModuleGraphSink<'g> for CssStyleSink<'_, '_, 'g> {
       css_build_info,
     );
     let source = child.render_css_module_source()?;
-    let css = child.css_text_expr(source, &conditions);
-    self.code.push_str(
-      &self
-        .generator
-        .render_inject_style_call(json_stringify_str(&style_module_id), &css),
-    );
+    self.items.push(StyleImportItem::Inlined {
+      module,
+      has_charset: css_build_info.has_charset,
+      style_module_id,
+      source,
+      conditions,
+    });
     Ok(())
   }
 }

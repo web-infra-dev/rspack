@@ -1,0 +1,10 @@
+@import "./imported.css";
+@import "./conditional.css" layer(components);
+
+.a {
+	color : #ff0000 ;
+	margin : 10px 10px 10px 10px ;
+	background : url("./image.svg") ;
+}
+
+.empty {   }

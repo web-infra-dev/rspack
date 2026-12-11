@@ -1,0 +1,5 @@
+@import "./imported.css";
+
+.parent {
+	color : #00ff00 ;
+}
