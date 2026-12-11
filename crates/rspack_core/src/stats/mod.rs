@@ -485,6 +485,26 @@ impl Stats<'_> {
     options: &ExtendedStatsOptions,
     f: impl Fn(Vec<StatsModule<'a>>) -> T,
   ) -> Result<T> {
+    self.get_modules_impl(options, false, f)
+  }
+
+  /// Collect rows for the shared Stats snapshot table. The binding fills the
+  /// deferred optimization fields before emitting each shared snapshot.
+  #[doc(hidden)]
+  pub fn get_modules_with_deferred_optimization_details<'a, T>(
+    &'a self,
+    options: &ExtendedStatsOptions,
+    f: impl Fn(Vec<StatsModule<'a>>) -> T,
+  ) -> Result<T> {
+    self.get_modules_impl(options, true, f)
+  }
+
+  fn get_modules_impl<'a, T>(
+    &'a self,
+    options: &ExtendedStatsOptions,
+    defer_optimization_details: bool,
+    f: impl Fn(Vec<StatsModule<'a>>) -> T,
+  ) -> Result<T> {
     let Some(build_module_graph_artifact) = self.try_build_module_graph_artifact() else {
       return Ok(f(vec![]));
     };
@@ -524,6 +544,7 @@ impl Stats<'_> {
           concatenated_modules.contains(&module.identifier()),
           None,
           options,
+          defer_optimization_details,
         )
       })
       .collect::<Result<_>>()?;
@@ -560,6 +581,7 @@ impl Stats<'_> {
             false,
             None,
             options,
+            false,
           )
         })
         .collect::<Result<_>>()?;
@@ -591,6 +613,26 @@ impl Stats<'_> {
   pub fn get_chunks<'a, T>(
     &'a self,
     options: &ExtendedStatsOptions,
+    f: impl Fn(Vec<StatsChunk<'a>>) -> T,
+  ) -> Result<T> {
+    self.get_chunks_impl(options, false, f)
+  }
+
+  /// Collect rows for the shared Stats snapshot table. The binding fills the
+  /// deferred optimization fields before emitting each shared snapshot.
+  #[doc(hidden)]
+  pub fn get_chunks_with_deferred_optimization_details<'a, T>(
+    &'a self,
+    options: &ExtendedStatsOptions,
+    f: impl Fn(Vec<StatsChunk<'a>>) -> T,
+  ) -> Result<T> {
+    self.get_chunks_impl(options, true, f)
+  }
+
+  fn get_chunks_impl<'a, T>(
+    &'a self,
+    options: &ExtendedStatsOptions,
+    defer_optimization_details: bool,
     f: impl Fn(Vec<StatsChunk<'a>>) -> T,
   ) -> Result<T> {
     let Some(build_module_graph_artifact_for_module_graph) = self.try_build_module_graph_artifact()
@@ -667,6 +709,7 @@ impl Stats<'_> {
                 false,
                 Some(&root_modules),
                 options,
+                defer_optimization_details,
               )
             })
             .collect::<Result<Vec<_>>>()?;
@@ -1157,6 +1200,7 @@ impl Stats<'_> {
     concatenated: bool,
     root_modules: Option<&IdentifierSet>,
     options: &ExtendedStatsOptions,
+    defer_optimization_details: bool,
   ) -> Result<StatsModule<'a>> {
     let identifier = module.identifier();
     let mgm = module_graph
@@ -1376,44 +1420,16 @@ impl Stats<'_> {
       });
     }
 
-    if options.used_exports {
-      stats.used_exports = if !executed && self.options().optimization.used_exports.is_enable() {
-        let exports_info = exports_info_artifact.get_exports_info_data(&module.identifier());
-        let used_exports = exports_info.get_used_exports(None);
-        match used_exports {
-          UsedExports::Unknown => Some(StatsUsedExports::Null),
-          UsedExports::UsedNames(v) => Some(StatsUsedExports::Vec(v)),
-          UsedExports::UsedNamespace(b) => Some(StatsUsedExports::Bool(b)),
-        }
-      } else {
-        None
-      };
-    }
-
-    if options.provided_exports {
-      stats.provided_exports = if !executed && self.options().optimization.provided_exports {
-        let exports_info = exports_info_artifact.get_exports_info_data(&module.identifier());
-        let provided_exports = exports_info.get_provided_exports();
-        match provided_exports {
-          ProvidedExports::ProvidedNames(v) => Some(v),
-          _ => None,
-        }
-      } else {
-        None
-      };
-    }
-
-    if options.optimization_bailout {
-      stats.optimization_bailout = Some(
-        mgm
-          .optimization_bailout
-          .iter()
-          .map(|b| match b {
-            OptimizationBailoutItem::Message(msg) => Cow::Borrowed(msg.as_str()),
-            b => Cow::Owned(b.to_string()),
-          })
-          .collect(),
-      );
+    if !defer_optimization_details || stats.shared_snapshot_identifier().is_none() {
+      self
+        .get_module_optimization_details(
+          &identifier,
+          exports_info_artifact,
+          &mgm.optimization_bailout,
+          executed,
+          options,
+        )
+        .apply_to(&mut stats);
     }
 
     // 'depth' is used for sorting in the JavaScript side, so it should always be computed.
@@ -1439,6 +1455,7 @@ impl Stats<'_> {
             true,
             root_modules,
             options,
+            defer_optimization_details,
           )
         })
         .collect::<Result<_>>()?;
@@ -1451,6 +1468,93 @@ impl Stats<'_> {
     }
 
     Ok(stats)
+  }
+
+  /// Calculate the deferred fields for each selected compilation module.
+  #[doc(hidden)]
+  pub fn get_shared_module_optimization_details<'a>(
+    &'a self,
+    identifiers: IdentifierSet,
+    options: &ExtendedStatsOptions,
+  ) -> IdentifierMap<StatsModuleOptimizationDetails<'a>> {
+    if identifiers.is_empty() {
+      return IdentifierMap::default();
+    }
+    let module_graph = self
+      .try_build_module_graph_artifact()
+      .expect("shared Stats modules require a module graph")
+      .get_module_graph();
+    let exports_info_artifact = self
+      .try_exports_info_artifact()
+      .expect("shared Stats modules require exports info");
+
+    identifiers
+      .into_par_iter()
+      .map(|identifier| {
+        let mgm = module_graph
+          .module_graph_module_by_identifier(&identifier)
+          .expect("shared Stats module belongs to the compilation module graph");
+        let details = self.get_module_optimization_details(
+          &identifier,
+          exports_info_artifact,
+          &mgm.optimization_bailout,
+          false,
+          options,
+        );
+        (identifier, details)
+      })
+      .collect()
+  }
+
+  fn get_module_optimization_details<'a>(
+    &self,
+    identifier: &ModuleIdentifier,
+    exports_info_artifact: &'a ExportsInfoArtifact,
+    optimization_bailout: &'a [OptimizationBailoutItem],
+    executed: bool,
+    options: &ExtendedStatsOptions,
+  ) -> StatsModuleOptimizationDetails<'a> {
+    let mut details = StatsModuleOptimizationDetails::default();
+    if options.used_exports {
+      details.used_exports = if !executed && self.options().optimization.used_exports.is_enable() {
+        let exports_info = exports_info_artifact.get_exports_info_data(identifier);
+        let used_exports = exports_info.get_used_exports(None);
+        match used_exports {
+          UsedExports::Unknown => Some(StatsUsedExports::Null),
+          UsedExports::UsedNames(v) => Some(StatsUsedExports::Vec(v)),
+          UsedExports::UsedNamespace(b) => Some(StatsUsedExports::Bool(b)),
+        }
+      } else {
+        None
+      };
+    }
+
+    if options.provided_exports {
+      details.provided_exports = if !executed && self.options().optimization.provided_exports {
+        let exports_info = exports_info_artifact.get_exports_info_data(identifier);
+        let provided_exports = exports_info.get_provided_exports();
+        match provided_exports {
+          ProvidedExports::ProvidedNames(v) => Some(v),
+          _ => None,
+        }
+      } else {
+        None
+      };
+    }
+
+    if options.optimization_bailout {
+      details.optimization_bailout = Some(
+        optimization_bailout
+          .iter()
+          .map(|b| match b {
+            OptimizationBailoutItem::Message(msg) => Cow::Borrowed(msg.as_str()),
+            b => Cow::Owned(b.to_string()),
+          })
+          .collect(),
+      );
+    }
+
+    details
   }
 
   fn get_executed_runtime_module(

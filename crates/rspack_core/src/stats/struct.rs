@@ -191,7 +191,40 @@ pub struct StatsModule<'a> {
   pub warnings: Option<u32>,
 }
 
-#[derive(Debug)]
+impl StatsModule<'_> {
+  #[doc(hidden)]
+  pub fn shared_snapshot_identifier(&self) -> Option<ModuleIdentifier> {
+    // Executed modules use a separate graph. Runtime instances with an
+    // identical identifier can have different sizes and chunks.
+    if self.build_time_executed || self.module_type.as_str() == "runtime" {
+      None
+    } else {
+      self.identifier
+    }
+  }
+}
+
+/// Optimization fields collected once for a shared Stats module identifier.
+///
+/// The binding moves these fields into the snapshot when possible. It clones
+/// them to fill multiple reserved snapshots for a duplicate top-level ID.
+#[doc(hidden)]
+#[derive(Clone, Default)]
+pub struct StatsModuleOptimizationDetails<'a> {
+  pub(super) provided_exports: Option<Vec<Atom>>,
+  pub(super) used_exports: Option<StatsUsedExports>,
+  pub(super) optimization_bailout: Option<Vec<Cow<'a, str>>>,
+}
+
+impl<'a> StatsModuleOptimizationDetails<'a> {
+  pub fn apply_to(self, stats: &mut StatsModule<'a>) {
+    stats.provided_exports = self.provided_exports;
+    stats.used_exports = self.used_exports;
+    stats.optimization_bailout = self.optimization_bailout;
+  }
+}
+
+#[derive(Clone, Debug)]
 pub enum StatsUsedExports {
   Vec(Vec<Atom>),
   Bool(bool),

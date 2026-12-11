@@ -6,7 +6,7 @@ use napi::{
   sys::{self, napi_env, napi_value},
 };
 use napi_derive::napi;
-use rspack_collections::Identifier;
+use rspack_collections::{Identifier, IdentifierSet};
 use rspack_core::{
   EntrypointsStatsOption, ExtendedStatsOptions, ModuleId, Stats, StatsChunk, StatsModule,
   StatsSourceTypeSize,
@@ -32,7 +32,7 @@ use crate::{
 mod module_data;
 mod reason_data;
 mod snapshots;
-use module_data::{JsStatsModuleData, ModuleTable};
+use module_data::{JsStatsModuleData, ModuleTable, collect_shared_module_identifiers};
 use reason_data::{JsStatsReasonTable, PackedReasons, ReasonRequests};
 use snapshots::{ModuleSnapshotRegistry, define_properties, property, set_property};
 
@@ -931,11 +931,21 @@ impl JsStats {
       (None, None)
     };
 
+    let optimization = &self.inner.options().optimization;
+    let share_module_optimization_details = options.chunks
+      && options.chunk_modules
+      && (options.optimization_bailout
+        || (options.used_exports && optimization.used_exports.is_enable())
+        || (options.provided_exports && optimization.provided_exports));
     let top_modules = if options.modules {
-      self
-        .inner
-        .get_modules(options, |modules| modules)
-        .to_napi_result()?
+      let modules = if share_module_optimization_details {
+        self
+          .inner
+          .get_modules_with_deferred_optimization_details(options, |modules| modules)
+      } else {
+        self.inner.get_modules(options, |modules| modules)
+      };
+      modules.to_napi_result()?
     } else {
       Vec::new()
     };
@@ -945,12 +955,18 @@ impl JsStats {
       requests.add_list(&top_modules, None);
     }
     let collect_chunks = || {
-      self
-        .inner
-        .get_chunks(options, |chunks| chunks)
-        .to_napi_result()
+      let chunks = if share_module_optimization_details {
+        self
+          .inner
+          .get_chunks_with_deferred_optimization_details(options, |chunks| chunks)
+      } else {
+        self.inner.get_chunks(options, |chunks| chunks)
+      };
+      chunks.to_napi_result()
     };
-    let pending_chunks = (options.chunks && options.chunk_modules && options.reasons)
+    let pending_chunks = (options.chunks
+      && options.chunk_modules
+      && (options.reasons || share_module_optimization_details))
       .then(collect_chunks)
       .transpose()?;
     if let (Some(requests), Some(chunks)) = (&mut reason_requests, &pending_chunks) {
@@ -968,8 +984,31 @@ impl JsStats {
       )
     });
 
+    let shared_optimization_details = if share_module_optimization_details {
+      let mut identifiers = IdentifierSet::default();
+      collect_shared_module_identifiers(&top_modules, &mut identifiers);
+      for chunk in pending_chunks.as_deref().unwrap_or_default() {
+        if let Some(modules) = &chunk.modules {
+          collect_shared_module_identifiers(modules, &mut identifiers);
+        }
+      }
+      self
+        .inner
+        .get_shared_module_optimization_details(identifiers, options)
+    } else {
+      Default::default()
+    };
     let mut module_table = has_module_table
-      .then(|| ModuleTable::new(env, top_modules, options, reasons.as_mut(), &mut snapshots))
+      .then(|| {
+        ModuleTable::new(
+          env,
+          top_modules,
+          shared_optimization_details,
+          options,
+          reasons.as_mut(),
+          &mut snapshots,
+        )
+      })
       .transpose()?;
     let chunks = options
       .chunks
@@ -1051,7 +1090,7 @@ impl JsStats {
     &self,
     env: &Env,
     chunks: Vec<StatsChunk<'a>>,
-    mut module_table: Option<&mut ModuleTable<'_>>,
+    mut module_table: Option<&mut ModuleTable<'_, 'a>>,
     mut reasons: Option<&mut PackedReasons<'a>>,
     snapshots: &mut ModuleSnapshotRegistry<'_, 'a>,
   ) -> Result<napi_value> {

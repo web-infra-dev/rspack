@@ -4,8 +4,11 @@ use napi::{
   sys::napi_value,
 };
 use napi_derive::napi;
-use rspack_collections::{Identifier, IdentifierMap};
-use rspack_core::{ExtendedStatsOptions, StatsModule, StatsModuleReference, StatsUsedExports};
+use rspack_collections::{Identifier, IdentifierMap, IdentifierSet};
+use rspack_core::{
+  ExtendedStatsOptions, StatsModule, StatsModuleOptimizationDetails, StatsModuleReference,
+  StatsUsedExports,
+};
 
 use super::{
   JsAtomVec, ModuleSnapshot, ModuleSnapshotRegistry,
@@ -62,11 +65,12 @@ pub struct JsStatsModuleData {
   pub nested_module_list_ids: Option<Uint32Array>,
 }
 
-pub(super) struct ModuleTable<'env> {
+pub(super) struct ModuleTable<'env, 'a> {
   env: &'env Env,
   include_issuer_id: bool,
   modules: Array<'env>,
   top_initialized: Vec<bool>,
+  duplicate_top_level_identifiers: IdentifierSet,
   snapshot_index_by_identifier: IdentifierMap<u32>,
   snapshot_indices: Vec<u32>,
   module_row_offsets: Vec<u32>,
@@ -74,6 +78,7 @@ pub(super) struct ModuleTable<'env> {
   reason_view_ids: Option<Vec<u32>>,
   used_exports: Option<Vec<u32>>,
   export_lists: Vec<JsAtomVec>,
+  shared_optimization_details: IdentifierMap<StatsModuleOptimizationDetails<'a>>,
   nested_module_list_ids: Option<Vec<u32>>,
 }
 
@@ -87,20 +92,39 @@ fn add_index(left: u32, right: u32) -> Result<u32> {
     .ok_or_else(|| Error::from_reason("Stats module table exceeds the u32 range"))
 }
 
-fn snapshot_key(stats: &StatsModule<'_>) -> Option<Identifier> {
-  // Execution uses a separate graph, and runtime instances can have different
-  // sizes and chunks even when their descriptor identifiers are equal.
-  if stats.build_time_executed || stats.module_type.as_str() == "runtime" {
-    None
+// The deferred path runs only when at least one optimization field is
+// requested. Runtime modules supply eager values for those fields, even if a
+// custom RuntimeModule reports a type other than "runtime".
+fn deferred_optimization_identifier(module: &StatsModule<'_>) -> Option<Identifier> {
+  if module.provided_exports.is_none()
+    && module.used_exports.is_none()
+    && module.optimization_bailout.is_none()
+  {
+    module.shared_snapshot_identifier()
   } else {
-    stats.identifier
+    None
   }
 }
 
-impl<'env> ModuleTable<'env> {
-  pub(super) fn new<'a>(
+pub(super) fn collect_shared_module_identifiers(
+  modules: &[StatsModule<'_>],
+  identifiers: &mut IdentifierSet,
+) {
+  for module in modules {
+    if let Some(identifier) = deferred_optimization_identifier(module) {
+      identifiers.insert(identifier);
+    }
+    if let Some(children) = &module.modules {
+      collect_shared_module_identifiers(children, identifiers);
+    }
+  }
+}
+
+impl<'env, 'a> ModuleTable<'env, 'a> {
+  pub(super) fn new(
     env: &'env Env,
     top_modules: Vec<StatsModule<'a>>,
+    shared_optimization_details: IdentifierMap<StatsModuleOptimizationDetails<'a>>,
     options: &ExtendedStatsOptions,
     reasons: Option<&mut PackedReasons<'a>>,
     snapshots: &mut ModuleSnapshotRegistry<'_, 'a>,
@@ -111,6 +135,7 @@ impl<'env> ModuleTable<'env> {
       include_issuer_id: options.ids,
       modules: env.create_array(top_level_module_count)?,
       top_initialized: vec![false; top_modules.len()],
+      duplicate_top_level_identifiers: IdentifierSet::default(),
       snapshot_index_by_identifier: IdentifierMap::default(),
       snapshot_indices: Vec::new(),
       module_row_offsets: vec![0, top_level_module_count],
@@ -118,13 +143,17 @@ impl<'env> ModuleTable<'env> {
       reason_view_ids: reasons.is_some().then(|| vec![0; top_modules.len()]),
       used_exports: options.used_exports.then(|| vec![0; top_modules.len()]),
       export_lists: Vec::new(),
+      shared_optimization_details,
       nested_module_list_ids: options.nested_modules.then(|| vec![0; top_modules.len()]),
     };
     for (module_row, module) in top_modules.iter().enumerate() {
-      if let Some(key) = snapshot_key(module) {
-        table
+      if let Some(key) = module.shared_snapshot_identifier()
+        && table
           .snapshot_index_by_identifier
-          .insert(key, index(module_row)?);
+          .insert(key, index(module_row)?)
+          .is_some()
+      {
+        table.duplicate_top_level_identifiers.insert(key);
       }
     }
     table.write_list(1, top_modules, reasons, snapshots)?;
@@ -162,7 +191,7 @@ impl<'env> ModuleTable<'env> {
     Ok(list_id)
   }
 
-  pub(super) fn write_list<'a>(
+  pub(super) fn write_list(
     &mut self,
     list_id: u32,
     modules: Vec<StatsModule<'a>>,
@@ -181,7 +210,7 @@ impl<'env> ModuleTable<'env> {
     Ok(())
   }
 
-  fn write_module_row<'a>(
+  fn write_module_row(
     &mut self,
     module_row: u32,
     mut module: StatsModule<'a>,
@@ -205,12 +234,14 @@ impl<'env> ModuleTable<'env> {
     let snapshot_index = if module_row < top_level_module_count {
       module_row
     } else {
-      let snapshot_index = snapshot_key(&module).map_or(next_snapshot_index, |key| {
-        *self
-          .snapshot_index_by_identifier
-          .entry(key)
-          .or_insert(next_snapshot_index)
-      });
+      let snapshot_index = module
+        .shared_snapshot_identifier()
+        .map_or(next_snapshot_index, |key| {
+          *self
+            .snapshot_index_by_identifier
+            .entry(key)
+            .or_insert(next_snapshot_index)
+        });
       self.snapshot_indices[(module_row - top_level_module_count) as usize] = snapshot_index;
       snapshot_index
     };
@@ -243,13 +274,28 @@ impl<'env> ModuleTable<'env> {
     Ok(())
   }
 
-  fn write_snapshot<'a>(
+  fn write_snapshot(
     &mut self,
     snapshot_index: u32,
     mut module: StatsModule<'a>,
     reason_modules: Vec<StatsModuleReference<'a>>,
     snapshots: &mut ModuleSnapshotRegistry<'_, 'a>,
   ) -> Result<()> {
+    if !self.shared_optimization_details.is_empty()
+      && let Some(identifier) = deferred_optimization_identifier(&module)
+    {
+      // Top-level rows reserve their own snapshots, even if a custom
+      // runtime module and a normal module report the same identifier.
+      let details = if self.duplicate_top_level_identifiers.contains(&identifier) {
+        self.shared_optimization_details.get(&identifier).cloned()
+      } else {
+        self.shared_optimization_details.remove(&identifier)
+      };
+      if let Some(details) = details {
+        details.apply_to(&mut module);
+      }
+    }
+
     let top_level_module_count = self.top_level_module_count();
     if let Some(used_exports) = &mut self.used_exports {
       let code = match module.used_exports.take() {
