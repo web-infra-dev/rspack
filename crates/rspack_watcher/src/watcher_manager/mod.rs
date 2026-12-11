@@ -305,23 +305,25 @@ impl WatcherManager {
       })
   }
 
-  // Walk `parent_context` without path-length heuristics (Windows `InternedPath`
-  // can keep `.\` spellings); track visited nodes on deep chains to break cycles.
+  // Walk `Forward` parent edges with cycle protection to find the earliest
+  // active explicit directory start_time across all upstream contexts.
   pub(crate) fn min_ancestor_dir_start_time(&self, norm: &InternedPath) -> Option<u64> {
-    let (mut min_start, mut current, mut steps) = (None::<u64>, Some(norm.clone()), 0usize);
-    let mut visited: Option<InternedPathSet> = None;
-    while let Some(dir) = current {
+    let mut min_start = None::<u64>;
+    let mut stack = vec![norm.clone()];
+    let mut visited = InternedPathSet::default();
+    visited.insert(norm.clone());
+    while let Some(dir) = stack.pop() {
       let Some(dw) = self.directories.get(&dir) else {
-        break;
+        continue;
       };
-      if steps >= 64 && !visited.get_or_insert_default().insert(dir) {
-        break;
-      }
       if let Some(st) = dw.min_directory_start_time() {
         min_start = Some(min_start.map_or(st, |prev| prev.min(st)));
       }
-      current = dw.parent_context.clone();
-      steps += 1;
+      dw.routes().for_each_forward_parent(|parent| {
+        if visited.insert(parent.clone()) {
+          stack.push(parent.clone());
+        }
+      });
     }
     min_start
   }
@@ -335,6 +337,16 @@ impl WatcherManager {
       })
       .map(|entry| entry.key().clone())
       .collect()
+  }
+
+  #[cfg(feature = "testing")]
+  pub fn attach_forward_edge(&self, parent: &InternedPath, target: &InternedPath) -> bool {
+    self.attach_forward_directory(parent, target)
+  }
+
+  #[cfg(feature = "testing")]
+  pub fn detach_forward_edge(&self, parent: &InternedPath, target: &InternedPath) {
+    self.detach_forward_directory(parent, target);
   }
 
   #[cfg(feature = "testing")]

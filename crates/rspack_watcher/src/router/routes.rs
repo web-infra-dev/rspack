@@ -4,52 +4,7 @@ use rspack_paths::{InternedPath, InternedPathSet};
 
 use crate::paths::{LogicalPath, LogicalPathMap, TargetPath, TargetPathMap, TargetRef};
 
-/// Per-directory subscription routes co-located with [`crate::directory_watcher::DirectorySnapshot`]
-/// inside a single `DashMap` shard entry (`DirectoryWatcher`).
-///
-/// Owns explicit directory subscribers on this directory and entry subscribers
-/// on its direct children. Phase 2 extends this container with `Forward` edges.
-#[derive(Default)]
-pub(crate) struct DirRoutes {
-  dir_subscribers: DirectorySubscribers,
-  entry_subscribers: EntrySubscriberTable,
-}
-
-impl DirRoutes {
-  pub(crate) fn dir_subscribers(&self) -> &DirectorySubscribers {
-    &self.dir_subscribers
-  }
-
-  pub(crate) fn dir_subscribers_mut(&mut self) -> &mut DirectorySubscribers {
-    &mut self.dir_subscribers
-  }
-
-  pub(crate) fn entry_subscribers(&self) -> &EntrySubscriberTable {
-    &self.entry_subscribers
-  }
-
-  pub(crate) fn entry_subscribers_mut(&mut self) -> &mut EntrySubscriberTable {
-    &mut self.entry_subscribers
-  }
-
-  pub(crate) fn has_explicit_directory_sub(&self) -> bool {
-    !self.dir_subscribers.is_empty()
-  }
-
-  pub(crate) fn has_any_subscriber(&self) -> bool {
-    !self.dir_subscribers.is_empty() || !self.entry_subscribers.is_empty()
-  }
-
-  pub(crate) fn logical_directories(&self) -> Vec<LogicalPath> {
-    self.dir_subscribers.logical_paths()
-  }
-
-  pub(crate) fn min_directory_start_time(&self) -> Option<u64> {
-    self.dir_subscribers.min_start_time()
-  }
-}
-
-/// Subscription kind for a direct child entry inside a directory's [`DirRoutes`].
+/// Subscription kind for a direct child entry inside a directory's [`super::DirRoutes`].
 /// Explicit directory subscriptions live in [`DirectorySubscribers`] instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WatcherSubKind {

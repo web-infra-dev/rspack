@@ -1,18 +1,44 @@
+use std::collections::VecDeque;
+
 use rspack_paths::{InternedPath, InternedPathSet};
 
 use super::{Delivery, DeliveryRole, ObservationScope, PresentObservation};
-use crate::{
-  FsEventKind,
-  directory_watcher::DirectoryWatcher,
-  watcher_manager::{WatcherManager, normalize_dir_path},
-};
+use crate::{FsEventKind, directory_watcher::DirectoryWatcher, watcher_manager::WatcherManager};
+
+const SMALL_VISITED_LIMIT: usize = 16;
+
+/// Inline cycle/duplicate guard for synchronous worklist propagation.
+/// Avoids heap `HashSet` allocation on common shallow directory chains.
+#[derive(Default)]
+struct SmallVisited {
+  small: Vec<InternedPath>,
+  large: Option<InternedPathSet>,
+}
+
+impl SmallVisited {
+  fn insert(&mut self, path: InternedPath) -> bool {
+    if let Some(large) = &mut self.large {
+      return large.insert(path);
+    }
+    if self.small.contains(&path) {
+      return false;
+    }
+    if self.small.len() >= SMALL_VISITED_LIMIT {
+      let mut set: InternedPathSet = self.small.drain(..).collect();
+      set.insert(path);
+      self.large = Some(set);
+    } else {
+      self.small.push(path);
+    }
+    true
+  }
+}
 
 /// Synchronous subscription router over `WatcherManager`'s co-located `DirSlot`
 /// table (`DirectoryWatcher`).
 ///
-/// Phase 1 routes explicit `External` subscriptions (`Directory`, `Entry`,
-/// `Missing`) while keeping `DirectorySnapshot` free of `LogicalPath` state.
-/// Phase 2 extends this router with `Forward` edges and worklist propagation.
+/// Propagates `Observation`s across both `External` subscriptions and
+/// multi-parent `Forward` edges via a cycle-safe worklist.
 pub(crate) struct SubscriptionRouter<'a> {
   manager: &'a WatcherManager,
 }
@@ -23,12 +49,14 @@ impl<'a> SubscriptionRouter<'a> {
   }
 
   /// Routes a confirmed-present observation (`lstat` succeeded) to all matching
-  /// direct and ancestor subscribers, updating `last_watch_event` in place.
+  /// direct subscribers and upstream `Forward`/lexical ancestors, updating
+  /// `last_watch_event` in place.
   pub(crate) fn deliver_present(
     &self,
     obs: &PresentObservation<'_>,
     mut emit: impl FnMut(Delivery),
   ) {
+    let mut seed_parents = Vec::new();
     if obs.effective_dir
       && let Some(mut slot) = self.manager.directories.get_mut(obs.norm)
     {
@@ -45,35 +73,36 @@ impl<'a> SubscriptionRouter<'a> {
           });
         }
       }
+      slot.routes().for_each_forward_parent(|parent| {
+        seed_parents.push(parent.clone());
+      });
     }
 
-    if let Some(owner_dir) = DirectoryWatcher::owner(obs.target)
-      && let Some(slot) = self.manager.directories.get(&owner_dir)
-    {
-      let include_file = !(obs.effective_dir && !obs.is_symlink);
-      for logical in slot
-        .routes()
-        .entry_subscribers()
-        .file_or_missing_logical_paths(obs.target, include_file, true)
-      {
-        emit(Delivery {
-          logical,
-          role: DeliveryRole::Entry,
-          scope: ObservationScope::Direct,
-          kind: obs.kind,
-        });
+    if let Some(owner_dir) = DirectoryWatcher::owner(obs.target) {
+      if let Some(slot) = self.manager.directories.get(&owner_dir) {
+        let include_file = !(obs.effective_dir && !obs.is_symlink);
+        for logical in slot
+          .routes()
+          .entry_subscribers()
+          .file_or_missing_logical_paths(obs.target, include_file, true)
+        {
+          emit(Delivery {
+            logical,
+            role: DeliveryRole::Entry,
+            scope: ObservationScope::Direct,
+            kind: obs.kind,
+          });
+        }
       }
+      seed_parents.push(owner_dir);
     }
 
-    for ancestor_path in obs.target.ancestors().skip(1) {
-      let ancestor = normalize_dir_path(&InternedPath::from(ancestor_path));
-      self.deliver_ancestor(
-        &ancestor,
-        FsEventKind::Change,
-        obs.watch_event_time,
-        &mut emit,
-      );
-    }
+    self.propagate_bubbled_changes(
+      Some(obs.norm),
+      seed_parents,
+      obs.watch_event_time,
+      &mut emit,
+    );
   }
 
   /// Routes a direct removal observation on `norm` to its explicit directory
@@ -107,14 +136,67 @@ impl<'a> SubscriptionRouter<'a> {
     }
   }
 
-  /// Routes a bubbled observation at `ancestor` to explicit directory
-  /// subscribers on `ancestor` and missing subscribers on `ancestor`'s parent.
-  pub(crate) fn deliver_ancestor(
+  /// Routes a single removed ancestor node without advancing further upward
+  /// (used while `events/remove.rs` checks disk existence along lexical ancestors).
+  pub(crate) fn deliver_removed_ancestor(
+    &self,
+    ancestor: &InternedPath,
+    mut emit: impl FnMut(Delivery),
+  ) {
+    self.deliver_ancestor_node(ancestor, FsEventKind::Remove, None, &mut emit, |_| {});
+  }
+
+  /// Propagates bubbled `Change` observations from `seeds` across both
+  /// `Forward` parent edges and lexical ancestors using a cycle-safe worklist.
+  pub(crate) fn deliver_bubbled_changes(
+    &self,
+    seeds: impl IntoIterator<Item = InternedPath>,
+    watch_event_time: Option<u64>,
+    mut emit: impl FnMut(Delivery),
+  ) {
+    self.propagate_bubbled_changes(None, seeds, watch_event_time, &mut emit);
+  }
+
+  fn propagate_bubbled_changes(
+    &self,
+    exclude_self: Option<&InternedPath>,
+    seeds: impl IntoIterator<Item = InternedPath>,
+    watch_event_time: Option<u64>,
+    emit: &mut impl FnMut(Delivery),
+  ) {
+    let mut visited = SmallVisited::default();
+    if let Some(self_norm) = exclude_self {
+      visited.insert(self_norm.clone());
+    }
+    let mut queue = VecDeque::new();
+    for seed in seeds {
+      if visited.insert(seed.clone()) {
+        queue.push_back(seed);
+      }
+    }
+
+    while let Some(ancestor) = queue.pop_front() {
+      self.deliver_ancestor_node(
+        &ancestor,
+        FsEventKind::Change,
+        watch_event_time,
+        emit,
+        |next_parent| {
+          if visited.insert(next_parent.clone()) {
+            queue.push_back(next_parent);
+          }
+        },
+      );
+    }
+  }
+
+  fn deliver_ancestor_node(
     &self,
     ancestor: &InternedPath,
     kind: FsEventKind,
     watch_event_time: Option<u64>,
-    mut emit: impl FnMut(Delivery),
+    emit: &mut impl FnMut(Delivery),
+    mut enqueue_parent: impl FnMut(InternedPath),
   ) {
     if let Some(mut slot) = self.manager.directories.get_mut(ancestor) {
       if let Some(now) = watch_event_time
@@ -132,23 +214,27 @@ impl<'a> SubscriptionRouter<'a> {
           });
         }
       }
+      slot.routes().for_each_forward_parent(|parent| {
+        enqueue_parent(parent.clone());
+      });
     }
 
-    if let Some(ancestor_owner) = DirectoryWatcher::owner(ancestor)
-      && let Some(parent_slot) = self.manager.directories.get(&ancestor_owner)
-    {
-      for logical in parent_slot
-        .routes()
-        .entry_subscribers()
-        .file_or_missing_logical_paths(ancestor, false, true)
-      {
-        emit(Delivery {
-          logical,
-          role: DeliveryRole::Missing,
-          scope: ObservationScope::Bubbled,
-          kind,
-        });
+    if let Some(ancestor_owner) = DirectoryWatcher::owner(ancestor) {
+      if let Some(parent_slot) = self.manager.directories.get(&ancestor_owner) {
+        for logical in parent_slot
+          .routes()
+          .entry_subscribers()
+          .file_or_missing_logical_paths(ancestor, false, true)
+        {
+          emit(Delivery {
+            logical,
+            role: DeliveryRole::Missing,
+            scope: ObservationScope::Bubbled,
+            kind,
+          });
+        }
       }
+      enqueue_parent(ancestor_owner);
     }
   }
 }

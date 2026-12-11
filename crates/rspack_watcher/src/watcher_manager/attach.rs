@@ -250,10 +250,32 @@ impl WatcherManager {
         .get(&parent)
         .is_some_and(|dw| dw.nested_watching && dw.directories.contains(&norm));
     if !parent_still_valid {
-      self.unsubscribe_parents(vec![norm]);
+      self.unsubscribe_parents(vec![(parent, norm)]);
       return false;
     }
     self.absent_dws.remove(&norm);
     added
+  }
+
+  #[cfg_attr(not(feature = "testing"), allow(dead_code))]
+  pub(crate) fn attach_forward_directory(
+    &self,
+    parent: &InternedPath,
+    target: &InternedPath,
+  ) -> bool {
+    let parent_norm = normalize_dir_path(parent);
+    let target_norm = normalize_dir_path(target);
+    let is_non_lexical = DirectoryWatcher::owner(&target_norm).as_ref() != Some(&parent_norm);
+    if is_non_lexical {
+      self
+        .watcher_mut(&parent_norm)
+        .routes_mut()
+        .add_outgoing_forward(target_norm.clone());
+    }
+    let turned_nested = self
+      .watcher_mut(&target_norm)
+      .attach_parent_context(parent_norm);
+    self.absent_dws.remove(&target_norm);
+    turned_nested
   }
 }

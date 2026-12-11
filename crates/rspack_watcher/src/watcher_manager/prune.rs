@@ -168,7 +168,7 @@ impl WatcherManager {
         return None;
       }
       self.absent_dws.remove(&norm);
-      (dw.take_watching_parent(), dw.parent_context.is_some())
+      (dw.take_watching_parent(), dw.has_forward_parents())
     };
     if detach_parent {
       self.detach_parent_watch(&norm);
@@ -195,7 +195,7 @@ impl WatcherManager {
       }
       dw.disable_nested_watching();
       dw.scan_mut().cancel();
-      removed_subdirs = dw.nested_child_dirs();
+      removed_subdirs = dw.take_nested_children_for_unsubscribe();
       if dw.has_any_owner() {
         return false;
       }
@@ -206,7 +206,12 @@ impl WatcherManager {
       dw.reset_if_unowned().is_some()
     });
     if !removed_subdirs.is_empty() {
-      self.unsubscribe_parents(removed_subdirs);
+      self.unsubscribe_parents(
+        removed_subdirs
+          .into_iter()
+          .map(|sub| (norm.clone(), sub))
+          .collect(),
+      );
     }
     deferred
   }
@@ -227,8 +232,34 @@ impl WatcherManager {
       self.update_watcher(&parent, |dw| {
         dw.remove_subdir(&norm);
       });
+      self.unsubscribe_parents(vec![(parent, norm)]);
+    } else {
+      let mut removed_subdirs = Vec::new();
+      let mut detach_parent = false;
+      self.mutate_and_prune(&norm, &mut |dw| {
+        dw.clear_parent_contexts();
+        if !dw.is_active_directory() {
+          dw.disable_nested_watching();
+          dw.scan_mut().cancel();
+          detach_parent = dw.take_watching_parent();
+          removed_subdirs = dw.take_nested_children_for_unsubscribe();
+          dw.reset_if_unowned().is_some()
+        } else {
+          false
+        }
+      });
+      if detach_parent {
+        self.detach_parent_watch(&norm);
+      }
+      if !removed_subdirs.is_empty() {
+        self.unsubscribe_parents(
+          removed_subdirs
+            .into_iter()
+            .map(|sub| (norm.clone(), sub))
+            .collect(),
+        );
+      }
     }
-    self.unsubscribe_parents(vec![norm]);
   }
 
   pub(crate) fn prune_deferred(&self, candidates: Vec<InternedPath>) {
@@ -257,19 +288,29 @@ impl WatcherManager {
     }
   }
 
-  pub(crate) fn unsubscribe_parents(&self, initial_dirs: Vec<InternedPath>) {
-    let mut stack = initial_dirs;
-    while let Some(dir) = stack.pop() {
+  #[cfg_attr(not(feature = "testing"), allow(dead_code))]
+  pub(crate) fn detach_forward_directory(&self, parent: &InternedPath, target: &InternedPath) {
+    let parent_norm = normalize_dir_path(parent);
+    let target_norm = normalize_dir_path(target);
+    if let Some(mut parent_dw) = self.directories.get_mut(&parent_norm) {
+      parent_dw.routes_mut().remove_outgoing_forward(&target_norm);
+    }
+    self.unsubscribe_parents(vec![(parent_norm, target_norm)]);
+  }
+
+  pub(crate) fn unsubscribe_parents(&self, initial_edges: Vec<(InternedPath, InternedPath)>) {
+    let mut stack = initial_edges;
+    while let Some((parent, dir)) = stack.pop() {
       let norm = normalize_dir_path(&dir);
       let mut detach_parent = false;
       self.mutate_and_prune(&norm, &mut |dw| {
-        dw.clear_parent_context();
-        if !dw.has_explicit_directory_sub() {
+        dw.detach_parent_context(&parent);
+        if !dw.is_active_directory() {
           dw.disable_nested_watching();
           dw.scan_mut().cancel();
           detach_parent = dw.take_watching_parent();
-          let subdirs = dw.nested_child_dirs();
-          stack.extend(subdirs);
+          let subdirs = dw.take_nested_children_for_unsubscribe();
+          stack.extend(subdirs.into_iter().map(|sub| (norm.clone(), sub)));
           dw.reset_if_unowned().is_some()
         } else {
           false
@@ -309,12 +350,15 @@ impl WatcherManager {
   }
 
   fn clear_directory_subtree_stack(&self, mut stack: Vec<InternedPath>) {
+    let mut detached_forwards = Vec::new();
     while let Some(dir) = stack.pop() {
       let mut detach_parent = false;
       self.mutate_and_prune(&dir, &mut |dw| {
         let subdirs = dw.on_directory_removed();
         stack.extend(subdirs);
-        dw.clear_parent_context();
+        let external_forwards = dw.routes_mut().take_outgoing_forwards();
+        detached_forwards.extend(external_forwards.into_iter().map(|sub| (dir.clone(), sub)));
+        dw.clear_parent_contexts();
         if dw.has_explicit_directory_sub() {
           self.absent_dws.insert(dir.clone());
           false
@@ -328,6 +372,9 @@ impl WatcherManager {
       if detach_parent {
         self.detach_parent_watch(&dir);
       }
+    }
+    if !detached_forwards.is_empty() {
+      self.unsubscribe_parents(detached_forwards);
     }
   }
 }

@@ -102,10 +102,8 @@ impl DirectorySnapshot {
     }
   }
 
-  pub(crate) fn attach_parent_context(&mut self, parent: InternedPath) -> bool {
-    self.parent_context = Some(parent);
-    self.exists_on_disk = true;
-    self.set_nested_watching(true)
+  pub(crate) fn set_primary_parent_context(&mut self, parent: Option<InternedPath>) {
+    self.parent_context = parent;
   }
 
   pub(crate) fn clear_parent_context(&mut self) {

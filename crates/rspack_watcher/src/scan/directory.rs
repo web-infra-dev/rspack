@@ -283,7 +283,7 @@ fn attach_discovered_children(
         if let Some(mut child) = manager.directories.get_mut(&child_dir)
           && child.has_explicit_directory_sub()
         {
-          child.clear_parent_context();
+          child.detach_parent_context(dir);
           if !prev_exists {
             child.mark_exists_on_disk(false);
             manager.absent_dws.insert(child_dir.clone());
@@ -294,7 +294,7 @@ fn attach_discovered_children(
         }
       };
       if !kept_explicit {
-        manager.unsubscribe_parents(vec![child_dir]);
+        manager.unsubscribe_parents(vec![(dir.clone(), child_dir)]);
       }
       continue;
     }

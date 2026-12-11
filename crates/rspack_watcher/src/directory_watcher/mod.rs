@@ -72,14 +72,48 @@ impl DirectoryWatcher {
     self.routes.min_directory_start_time()
   }
 
+  pub(crate) fn has_forward_parents(&self) -> bool {
+    self.routes.has_forward_parents()
+  }
+
   pub(crate) fn is_active_directory(&self) -> bool {
-    self.routes.has_explicit_directory_sub() || self.snapshot.parent_context.is_some()
+    self.routes.has_explicit_directory_sub() || self.routes.has_forward_parents()
   }
 
   pub(crate) fn has_any_owner(&self) -> bool {
     self.routes.has_any_subscriber()
-      || self.snapshot.parent_context.is_some()
+      || self.routes.has_forward_parents()
       || self.snapshot.has_parent_watch_targets()
+  }
+
+  pub(crate) fn attach_parent_context(&mut self, parent: InternedPath) -> bool {
+    self.routes.add_forward_parent(parent);
+    self.sync_primary_parent_context();
+    self.snapshot.mark_exists_on_disk(true);
+    self.snapshot.set_nested_watching(true)
+  }
+
+  pub(crate) fn detach_parent_context(&mut self, parent: &InternedPath) -> bool {
+    let removed = self.routes.remove_forward_parent(parent);
+    self.sync_primary_parent_context();
+    removed
+  }
+
+  pub(crate) fn clear_parent_contexts(&mut self) {
+    self.routes.clear_forward_parents();
+    self.snapshot.clear_parent_context();
+  }
+
+  fn sync_primary_parent_context(&mut self) {
+    self
+      .snapshot
+      .set_primary_parent_context(self.routes.primary_forward_parent().cloned());
+  }
+
+  pub(crate) fn take_nested_children_for_unsubscribe(&mut self) -> Vec<InternedPath> {
+    let mut children = self.snapshot.nested_child_dirs();
+    children.extend(self.routes.take_outgoing_forwards());
+    children
   }
 
   pub(crate) fn is_unused(&self) -> bool {

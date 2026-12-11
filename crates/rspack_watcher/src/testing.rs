@@ -149,6 +149,22 @@ impl DirectoryAnalyzer {
     self.trigger.on_scanned_event(path, FsEventKind::Change);
   }
 
+  pub fn on_injected_event(&self, path: &InternedPath, kind: FsEventKind) {
+    self.trigger.on_event(path, kind);
+  }
+
+  pub fn attach_forward_edge(&self, parent: &InternedPath, target: &InternedPath) -> bool {
+    self.state.manager.attach_forward_edge(parent, target)
+  }
+
+  pub fn detach_forward_edge(&self, parent: &InternedPath, target: &InternedPath) {
+    self.state.manager.detach_forward_edge(parent, target);
+  }
+
+  pub fn manager(&self) -> &WatcherManager {
+    &self.state.manager
+  }
+
   pub fn scan(&self, start_time: SystemTime) {
     let view = self.state.view();
     let added_files: Vec<_> = view.files().1.iter().map(|p| p.clone()).collect();

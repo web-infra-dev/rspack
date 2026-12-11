@@ -6,6 +6,7 @@ use super::{EventTarget, associations::UniqueEvents};
 use crate::{
   FsEventKind, ResolvedEvents,
   analyzer::{Analyzer, RecommendedAnalyzer},
+  directory_watcher::DirectoryWatcher,
   paths::LogicalPath,
   router::DeliveryRole,
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
@@ -99,14 +100,22 @@ pub(super) fn handle_remove_event(
   target: &EventTarget<'_>,
   options: RemoveOptions,
 ) -> Option<ResolvedEvents> {
-  let direct_logical_deps = clear_removed_target(manager, target, options);
+  let (direct_logical_deps, removed_forward_parents) =
+    clear_removed_target(manager, target, options);
   let mut acc = RemoveAccumulator::collect_direct(
     manager,
     target,
     direct_logical_deps,
     options.initial_missing,
   );
-  propagate_removed_ancestors(manager, analyzer, target, options.now, &mut acc);
+  propagate_removed_ancestors(
+    manager,
+    analyzer,
+    target,
+    options.now,
+    removed_forward_parents,
+    &mut acc,
+  );
 
   if options.is_scan {
     analyzer.invalidate_path(target.path);
@@ -122,10 +131,11 @@ fn clear_removed_target(
   manager: &WatcherManager,
   target: &EventTarget<'_>,
   options: RemoveOptions,
-) -> Vec<LogicalPath> {
+) -> (Vec<LogicalPath>, Vec<InternedPath>) {
   let mut was_file = false;
   let mut was_dir = false;
   let mut direct_logical_deps = Vec::new();
+  let mut removed_forward_parents = Vec::new();
 
   if let Some(owner_dir) = target.owner.as_ref() {
     manager.update_watcher(owner_dir, |dw| {
@@ -163,6 +173,14 @@ fn clear_removed_target(
   }
 
   if was_dir || manager.directories.contains_key(&target.norm) {
+    if let Some(dw) = manager.directories.get(&target.norm) {
+      let lexical_owner = DirectoryWatcher::owner(&target.norm);
+      dw.routes().for_each_forward_parent(|parent| {
+        if lexical_owner.as_ref() != Some(parent) {
+          removed_forward_parents.push(parent.clone());
+        }
+      });
+    }
     manager.handle_directory_removed(&target.norm);
   }
 
@@ -183,43 +201,50 @@ fn clear_removed_target(
     }
   }
 
-  direct_logical_deps
+  (direct_logical_deps, removed_forward_parents)
 }
 
 /// Because `lstat(path)` failed, check ancestors on disk ONLY until we reach
-/// the first existing ancestor (then switch to pure in-memory propagation).
+/// the first existing ancestor (then switch to pure in-memory worklist propagation).
 fn propagate_removed_ancestors(
   manager: &WatcherManager,
   analyzer: &RecommendedAnalyzer,
   target: &EventTarget<'_>,
   now: u64,
+  mut bubbled_seeds: Vec<InternedPath>,
   acc: &mut RemoveAccumulator,
 ) {
-  let mut checking_disk = true;
   for ancestor_path in target.path.ancestors().skip(1) {
     let ancestor = normalize_dir_path(&InternedPath::from(ancestor_path));
-    if checking_disk {
-      if os_dir_path(&ancestor).exists() {
-        checking_disk = false;
-      } else {
-        analyzer.invalidate_path(&ancestor);
-        manager.handle_directory_removed(&ancestor);
-        manager
-          .router()
-          .deliver_ancestor(&ancestor, FsEventKind::Remove, None, |delivery| {
-            let logical = delivery.logical.into_interned();
-            if delivery.role == DeliveryRole::Missing {
-              acc.file_or_missing_deps.insert(logical.clone());
-            }
-            acc.associated.push(logical, delivery.kind);
-          });
-        continue;
-      }
+    if os_dir_path(&ancestor).exists() {
+      bubbled_seeds.push(ancestor);
+      break;
     }
-
+    analyzer.invalidate_path(&ancestor);
+    if let Some(dw) = manager.directories.get(&ancestor) {
+      let lexical_owner = DirectoryWatcher::owner(&ancestor);
+      dw.routes().for_each_forward_parent(|parent| {
+        if lexical_owner.as_ref() != Some(parent) {
+          bubbled_seeds.push(parent.clone());
+        }
+      });
+    }
+    manager.handle_directory_removed(&ancestor);
     manager
       .router()
-      .deliver_ancestor(&ancestor, FsEventKind::Change, Some(now), |delivery| {
+      .deliver_removed_ancestor(&ancestor, |delivery| {
+        let logical = delivery.logical.into_interned();
+        if delivery.role == DeliveryRole::Missing {
+          acc.file_or_missing_deps.insert(logical.clone());
+        }
+        acc.associated.push(logical, delivery.kind);
+      });
+  }
+
+  if !bubbled_seeds.is_empty() {
+    manager
+      .router()
+      .deliver_bubbled_changes(bubbled_seeds, Some(now), |delivery| {
         acc
           .associated
           .push(delivery.logical.into_interned(), delivery.kind);
