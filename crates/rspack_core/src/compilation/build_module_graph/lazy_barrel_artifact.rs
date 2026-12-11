@@ -218,16 +218,14 @@ impl LazyDependencies {
           dependencies,
           module_graph,
         );
-      } else if self.has_fallback {
+      } else if self.has_fallback && id.as_str() != "default" {
         dependencies.extend(
           self
             .fallback_dependencies
             .drain(..)
             .filter(|dependency| module_graph.remove_lazy_dependency(dependency)),
         );
-        if id.as_str() != "default" {
-          unknown_ids.get_or_insert_default().insert(id.clone());
-        }
+        unknown_ids.get_or_insert_default().insert(id.clone());
       }
     }
     unknown_ids
@@ -238,7 +236,7 @@ impl LazyDependencies {
 #[derive(Debug)]
 pub struct LazyMakeState {
   forwarded_ids: ForwardedIdSet,
-  lazy_dependencies: Option<LazyDependencies>,
+  lazy_dependencies: Option<Box<LazyDependencies>>,
 }
 
 #[derive(Debug, Default)]
@@ -246,8 +244,6 @@ pub struct ModuleToLazyMake {
   /// Expand a barrel before its local exports make its factory observable.
   /// Enabled by lazy compilation to avoid changing that factory on activation.
   pub eager_on_local_reference: bool,
-  /// Ask `export *` targets for all exports instead of forwarding narrowed names.
-  /// Enabled by the module executor whose task tracker assumes a single AddTask target.
   pub eager_on_star_reexports: bool,
   modules: IdentifierMap<LazyMakeState>,
   updated_modules: IdentifierSet,
@@ -282,7 +278,7 @@ impl ModuleToLazyMake {
         module,
         LazyMakeState {
           forwarded_ids: ForwardedIdSet::IdSet(Default::default()),
-          lazy_dependencies: Some(info),
+          lazy_dependencies: Some(Box::new(info)),
         },
       );
       return true;
@@ -297,7 +293,7 @@ impl ModuleToLazyMake {
     {
       self.modules.remove(&module);
     } else {
-      state.lazy_dependencies = Some(info);
+      state.lazy_dependencies = Some(Box::new(info));
     }
     has_lazy_dependencies
   }
@@ -367,15 +363,12 @@ impl ModuleToLazyMake {
         && let Some(parent_state) = self.modules.get(parent)
       {
         let ForwardedIdSet::IdSet(parent_ids) = &parent_state.forwarded_ids else {
-          // Parent already needs all exports
           return ForwardedIdSet::All;
         };
         if *parent != module {
           fallback_parent = Some(*parent);
         }
         let parent_info = parent_state.lazy_dependencies.as_ref();
-
-        // Forward unknown names from parent (`export *` skips `default`)
         ids.extend(
           parent_ids
             .iter()
