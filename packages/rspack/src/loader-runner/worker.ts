@@ -101,11 +101,9 @@ async function loaderImpl(
   loaderContext.resolve = function resolve(context, request, callback) {
     client.send(RequestType.Resolve, context, request).then(
       ([result, resolveRequest]) => {
-        if (taskState.finished) return;
         callback(null, result, resolveRequest);
       },
       (err) => {
-        if (taskState.finished) return;
         callback(err);
       },
     );
@@ -139,11 +137,9 @@ async function loaderImpl(
       }
       client.send(RequestType.GetResolve, options, context, request).then(
         ([result, resolveRequest]) => {
-          if (taskState.finished) return;
           callback(null, result, resolveRequest);
         },
         (err) => {
-          if (taskState.finished) return;
           callback(err);
         },
       );
@@ -374,11 +370,9 @@ async function loaderImpl(
     }
     client.send(RequestType.ImportModule, request, options).then(
       (result) => {
-        if (taskState.finished) return;
         callback(null, result);
       },
       (err) => {
-        if (taskState.finished) return;
         callback(err);
       },
     );
@@ -533,8 +527,8 @@ async function loaderImpl(
     }
   }
 
-  if (pendingRequests.length > 0) {
-    await Promise.all(pendingRequests);
+  while (pendingRequests.length > 0) {
+    await Promise.all(pendingRequests.splice(0));
   }
 
   client.notify(
