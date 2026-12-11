@@ -326,9 +326,13 @@ export const absolutify = makeCacheableWithContext(_absolutify);
 
 const PATH_QUERY_FRAGMENT_REGEXP =
   /^((?:\u200b.|[^?#\u200b])*)(\?(?:\u200b.|[^#\u200b])*)?(#.*)?$/;
+const LOADER_RESOURCE_REGEXP =
+  /^((?:\0#|\u200b.|[^?#\u200b])*)(\?(?:\0#|\u200b.|[^#\u200b])*)?(#.*)?$/;
+const RESOURCE_ESCAPE_REGEXP = /\u200b(.)/g;
+const LOADER_RESOURCE_ESCAPE_REGEXP = /(?:\0(?=#)|\u200b)(.)/g;
 const PATH_QUERY_REGEXP = /^((?:\u200b.|[^?\u200b])*)(\?.*)?$/;
 
-function _parseResource(str: string): ParsedResource {
+function _parseResource(str: string, loaderResource = false): ParsedResource {
   const prefixLength = getWindowsDosDevicePathPrefixLength(str);
   const resource = str.slice(prefixLength);
 
@@ -343,17 +347,27 @@ function _parseResource(str: string): ParsedResource {
 
   // Parse only the part after a DOS device prefix so the prefix's `?` remains
   // part of the path while preserving the existing escaping semantics.
-  const match = PATH_QUERY_FRAGMENT_REGEXP.exec(resource);
+  const pattern = loaderResource
+    ? LOADER_RESOURCE_REGEXP
+    : PATH_QUERY_FRAGMENT_REGEXP;
+  const match = pattern.exec(resource);
   if (!match) return { path: '', query: '', fragment: '' };
 
+  const escape = loaderResource
+    ? LOADER_RESOURCE_ESCAPE_REGEXP
+    : RESOURCE_ESCAPE_REGEXP;
   return {
-    path: str.slice(0, prefixLength) + match[1].replace(/\u200b(.)/g, '$1'),
-    query: match[2] ? match[2].replace(/\u200b(.)/g, '$1') : '',
+    path: str.slice(0, prefixLength) + match[1].replace(escape, '$1'),
+    query: match[2] ? match[2].replace(escape, '$1') : '',
     fragment: match[3] || '',
   };
 }
 
 export const parseResource = makeCacheable(_parseResource);
+
+export function parseLoaderResource(str: string): ParsedResource {
+  return _parseResource(str, true);
+}
 
 /**
  * Parse resource, skips fragment part

@@ -1,3 +1,4 @@
+import { isAbsolute } from 'node:path';
 import type {
   AssetInfo,
   RawLoaderMetadata,
@@ -16,7 +17,10 @@ import type { ResolveRequest } from '../Resolver';
 import { deprecate, isNil } from '../util';
 import type { InputFileSystem } from '../util/fs';
 import type Hash from '../util/hash';
-import { parseResource } from '../util/identifier';
+import {
+  parseResource,
+  parseResourceWithoutFragment,
+} from '../util/identifier';
 import type {
   Environment,
   Falsy,
@@ -740,6 +744,17 @@ function resolveStringifyLoaders(
   isBuiltin: boolean,
 ): { loader: string; ident?: string } {
   const obj = parseResource(use.loader);
+  if (
+    !isBuiltin &&
+    !isNil(use.options) &&
+    !obj.query &&
+    /^#[^?]*[/\\]/.test(obj.fragment) &&
+    isAbsolute(use.loader)
+  ) {
+    // The hash in an absolute loader directory belongs to the path.
+    obj.path = parseResourceWithoutFragment(use.loader).path;
+    obj.fragment = '';
+  }
   let ident = use.ident;
   let declaredOptionlessIdent: string | undefined;
   let definedIdent: string | undefined;

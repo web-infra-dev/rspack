@@ -33,7 +33,7 @@ import {
 } from '../util';
 import {
   makePathsRelative,
-  parseResource,
+  parseLoaderResource,
   parseResourceWithoutFragment,
 } from '../util/identifier';
 import {
@@ -305,7 +305,7 @@ export function initCommonLoaderContext(
   contextDirectory: string | null;
   getDependencies: () => LoaderDependenciesState | undefined;
 } {
-  const splittedResource = resource && parseResource(resource);
+  const splittedResource = resource && parseLoaderResource(resource);
   const resourcePath = splittedResource ? splittedResource.path : undefined;
   const resourceQuery = splittedResource ? splittedResource.query : undefined;
   const resourceFragment = splittedResource
@@ -478,10 +478,11 @@ export function initCommonLoaderContext(
         loaderContext.resourcePath,
         loaderContext.resourceQuery,
         loaderContext.resourceFragment,
+        '\0#',
       );
     },
     set: (value) => {
-      const splitted = value && parseResource(value);
+      const splitted = value && parseLoaderResource(value);
       loaderContext.resourcePath = splitted ? splitted.path : undefined!;
       loaderContext.resourceQuery = splitted ? splitted.query : undefined!;
       loaderContext.resourceFragment = splitted

@@ -13,10 +13,11 @@ export function stringifyLoaderRequest(
   loaderPath: string,
   query: string,
   fragment: string,
+  hashEscape = '\u200b#',
 ): string {
   const request = loaderPath + query;
   return (
-    (request.includes('#') ? request.replace(/#/g, '\u200b#') : request) +
+    (request.includes('#') ? request.replace(/#/g, hashEscape) : request) +
     fragment
   );
 }
