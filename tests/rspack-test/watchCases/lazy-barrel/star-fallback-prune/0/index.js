@@ -13,5 +13,10 @@ it("should prune non-barrel star targets and handle them becoming barrels later"
 	expect(built.has("./pkg/subB.js")).toBe(false);
 	if (WATCH_STEP === "1") {
 		expect(built.has("./pkg/leafB.js")).toBe(false);
+		const rebuilt = new Set(__STATS__.modules.filter(m => m.built).map(m => m.name));
+		expect(rebuilt.has("./pkg/leaf.js")).toBe(true);
+		expect(rebuilt.has("./pkg/index.js")).toBe(false);
+		expect(rebuilt.has("./pkg/only-leaf-barrel.js")).toBe(false);
+		expect(rebuilt.has("./pkg/cycle-a.js")).toBe(false);
 	}
 });

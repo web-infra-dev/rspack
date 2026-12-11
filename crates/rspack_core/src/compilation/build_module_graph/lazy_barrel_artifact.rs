@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::{collections::VecDeque, rc::Rc};
 
 use rspack_cacheable::{
   cacheable,
@@ -85,9 +85,7 @@ struct LazyDependencies {
   request_to_dependencies: FxHashMap<Atom, Vec<DependencyId>>,
   #[cacheable(with=AsVec<AsPreset>)]
   terminal_forward_ids: FxHashSet<Atom>,
-  fallback_dependencies: Vec<DependencyId>,
-  has_fallback: bool,
-  fallback_targets: IdentifierSet,
+  star_dependencies: Vec<DependencyId>,
 }
 
 impl LazyDependencies {
@@ -105,8 +103,7 @@ impl LazyDependencies {
         }
         LazyRole::StarReexport | LazyRole::StarReexportSideEffect => {
           let info = info.get_or_insert_default();
-          info.has_fallback = true;
-          info.fallback_dependencies.push(*dependency.id());
+          info.star_dependencies.push(*dependency.id());
           module_graph.add_lazy_dependency(*dependency.id());
         }
         LazyRole::ReexportSideEffect => {
@@ -133,15 +130,41 @@ impl LazyDependencies {
   }
 
   fn add_lazy(&mut self, key: Atom, dependency: DependencyId, module_graph: &mut ModuleGraph) {
-    let group = self.request_to_dependencies.entry(key).or_default();
-    if !group.contains(&dependency) {
-      group.push(dependency);
-    }
+    self
+      .request_to_dependencies
+      .entry(key)
+      .or_default()
+      .push(dependency);
     module_graph.add_lazy_dependency(dependency);
   }
 
-  fn add_fallback_target(&mut self, module: ModuleIdentifier) -> bool {
-    self.has_fallback && self.fallback_targets.insert(module)
+  fn has_star_reexports(&self) -> bool {
+    !self.star_dependencies.is_empty()
+  }
+
+  fn activate_star_reexports(
+    &self,
+    dependencies: &mut Vec<DependencyId>,
+    module_graph: &mut ModuleGraph,
+  ) {
+    dependencies.extend(
+      self
+        .star_dependencies
+        .iter()
+        .copied()
+        .filter(|dependency| module_graph.remove_lazy_dependency(dependency)),
+    );
+  }
+
+  fn star_targets(&self, module_graph: &ModuleGraph) -> Vec<ModuleIdentifier> {
+    self
+      .star_dependencies
+      .iter()
+      .filter_map(|dependency| module_graph.get_resolved_module(dependency))
+      .copied()
+      .collect::<IdentifierSet>()
+      .into_iter()
+      .collect()
   }
 
   fn is_known_id(&self, id: &Atom) -> bool {
@@ -155,20 +178,23 @@ impl LazyDependencies {
     }
   }
 
-  fn is_empty(&self) -> bool {
-    self.request_to_dependencies.is_empty() && self.fallback_dependencies.is_empty()
+  fn is_exhausted(&self) -> bool {
+    self.request_to_dependencies.is_empty() && self.star_dependencies.is_empty()
+  }
+
+  fn has_lazy_dependencies(&self, module_graph: &ModuleGraph) -> bool {
+    !self.request_to_dependencies.is_empty()
+      || self
+        .star_dependencies
+        .iter()
+        .any(|dependency| module_graph.is_lazy_dependency(dependency))
   }
 
   fn request(&mut self, ids: &ForwardedIdSet, module_graph: &mut ModuleGraph) -> LazyRequest {
     let mut dependencies = vec![];
     let fallback_ids = match ids {
       ForwardedIdSet::All => {
-        dependencies.extend(
-          self
-            .fallback_dependencies
-            .drain(..)
-            .filter(|dependency| module_graph.remove_lazy_dependency(dependency)),
-        );
+        self.activate_star_reexports(&mut dependencies, module_graph);
         for (_, group) in self.request_to_dependencies.drain() {
           dependencies.extend(
             group
@@ -176,20 +202,14 @@ impl LazyDependencies {
               .filter(|dependency| module_graph.remove_lazy_dependency(dependency)),
           );
         }
-        self.has_fallback.then_some(ForwardedIdSet::All)
+        self.has_star_reexports().then_some(ForwardedIdSet::All)
       }
       ForwardedIdSet::IdSet(ids) => self
         .take_ids(ids, &mut dependencies, module_graph)
         .map(ForwardedIdSet::IdSet),
     };
     let fallback_targets = if fallback_ids.is_some() {
-      if matches!(ids, ForwardedIdSet::All) {
-        std::mem::take(&mut self.fallback_targets)
-          .into_iter()
-          .collect()
-      } else {
-        self.fallback_targets.iter().copied().collect()
-      }
+      self.star_targets(module_graph)
     } else {
       vec![]
     };
@@ -218,15 +238,12 @@ impl LazyDependencies {
           dependencies,
           module_graph,
         );
-      } else if self.has_fallback && id.as_str() != "default" {
-        dependencies.extend(
-          self
-            .fallback_dependencies
-            .drain(..)
-            .filter(|dependency| module_graph.remove_lazy_dependency(dependency)),
-        );
+      } else if self.has_star_reexports() && id.as_str() != "default" {
         unknown_ids.get_or_insert_default().insert(id.clone());
       }
+    }
+    if unknown_ids.is_some() {
+      self.activate_star_reexports(dependencies, module_graph);
     }
     unknown_ids
   }
@@ -287,10 +304,8 @@ impl ModuleToLazyMake {
       state.forwarded_ids = ForwardedIdSet::All;
     }
     info.request(&state.forwarded_ids, module_graph);
-    let has_lazy_dependencies = !info.is_empty();
-    if matches!(state.forwarded_ids, ForwardedIdSet::All)
-      || (!info.has_fallback && !has_lazy_dependencies)
-    {
+    let has_lazy_dependencies = info.has_lazy_dependencies(module_graph);
+    if matches!(state.forwarded_ids, ForwardedIdSet::All) || info.is_exhausted() {
       self.modules.remove(&module);
     } else {
       state.lazy_dependencies = Some(Box::new(info));
@@ -311,7 +326,7 @@ impl ModuleToLazyMake {
     {
       return;
     }
-    let ids = self.resolve_forwarded_ids(module, dependencies, module_graph);
+    let ids = self.resolve_forwarded_ids(dependencies, module_graph);
     if ids.is_empty() {
       return;
     }
@@ -344,18 +359,16 @@ impl ModuleToLazyMake {
     {
       return vec![];
     }
-    let ids = self.resolve_forwarded_ids(original_module, dependencies, module_graph);
+    let ids = self.resolve_forwarded_ids(dependencies, module_graph);
     self.propagate_forwarded_ids(original_module, ids, module_graph)
   }
 
   fn resolve_forwarded_ids(
-    &mut self,
-    module: ModuleIdentifier,
+    &self,
     dependencies: &[DependencyRef],
     module_graph: &ModuleGraph,
   ) -> ForwardedIdSet {
     let mut ids = FxHashSet::default();
-    let mut fallback_parent = None;
     for dependency in dependencies {
       if !self.eager_on_star_reexports
         && dependency.lazy_role() == Some(LazyRole::StarReexport)
@@ -365,9 +378,6 @@ impl ModuleToLazyMake {
         let ForwardedIdSet::IdSet(parent_ids) = &parent_state.forwarded_ids else {
           return ForwardedIdSet::All;
         };
-        if *parent != module {
-          fallback_parent = Some(*parent);
-        }
         let parent_info = parent_state.lazy_dependencies.as_ref();
         ids.extend(
           parent_ids
@@ -388,13 +398,6 @@ impl ModuleToLazyMake {
         ForwardId::Empty => {}
       }
     }
-    if let Some(parent) = fallback_parent
-      && let Some(parent_state) = self.modules.get_mut(&parent)
-      && let Some(parent_info) = &mut parent_state.lazy_dependencies
-      && parent_info.add_fallback_target(module)
-    {
-      self.updated_modules.insert(parent);
-    }
     ForwardedIdSet::IdSet(ids)
   }
 
@@ -406,7 +409,7 @@ impl ModuleToLazyMake {
   ) -> Vec<(ModuleIdentifier, Vec<DependencyId>)> {
     let mut activated = vec![];
     let mut queue = VecDeque::new();
-    queue.push_back((module, ids));
+    queue.push_back((module, Rc::new(ids)));
 
     while let Some((module, ids)) = queue.pop_front() {
       if ids.is_empty() {
@@ -421,7 +424,7 @@ impl ModuleToLazyMake {
           self.modules.insert(
             module,
             LazyMakeState {
-              forwarded_ids: ids,
+              forwarded_ids: Rc::unwrap_or_clone(ids),
               lazy_dependencies: None,
             },
           );
@@ -434,7 +437,7 @@ impl ModuleToLazyMake {
       {
         &ForwardedIdSet::All
       } else {
-        &ids
+        ids.as_ref()
       };
       let Some(new_ids) = merge_forwarded_ids(&mut state.forwarded_ids, ids) else {
         continue;
@@ -448,8 +451,7 @@ impl ModuleToLazyMake {
         fallback_ids,
         fallback_targets,
       } = info.request(&new_ids, module_graph);
-      let should_remove = matches!(state.forwarded_ids, ForwardedIdSet::All)
-        || (!info.has_fallback && info.is_empty());
+      let should_remove = matches!(state.forwarded_ids, ForwardedIdSet::All) || info.is_exhausted();
       if should_remove {
         self.modules.remove(&module);
       }
@@ -457,8 +459,9 @@ impl ModuleToLazyMake {
         activated.push((module, dependencies));
       }
       if let Some(fallback_ids) = fallback_ids {
+        let fallback_ids = Rc::new(fallback_ids);
         for target in fallback_targets {
-          queue.push_back((target, fallback_ids.clone()));
+          queue.push_back((target, Rc::clone(&fallback_ids)));
         }
       }
     }
