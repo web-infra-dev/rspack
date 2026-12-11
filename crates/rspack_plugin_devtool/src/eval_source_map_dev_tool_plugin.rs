@@ -167,7 +167,7 @@ async fn render_module_content(
         &mut map,
         origin_source.as_ref(),
         &references,
-        [module.identifier()],
+        &mut std::iter::once(module.identifier()),
       );
     }
     let source = {

@@ -1017,7 +1017,7 @@ impl SourceMapDevToolPlugin {
         &mut source_map,
         source.as_ref(),
         &source_references,
-        compilation
+        &mut compilation
           .build_chunk_graph_artifact
           .chunk_graph
           .get_chunk_modules_identifier(&chunk.ukey())

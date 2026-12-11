@@ -32,13 +32,13 @@ enum SourceOwner {
 }
 
 /// Add module scopes for the ESM imports rewritten during code generation.
-pub(super) fn add_import_binding_scopes<'a>(
+pub(super) fn add_import_binding_scopes(
   compilation: &Compilation,
   runtime: &RuntimeSpec,
   map: &mut SourceMap,
   source: &dyn Source,
-  references: impl IntoIterator<Item = &'a SourceReference>,
-  modules: impl IntoIterator<Item = ModuleIdentifier>,
+  references: &[SourceReference],
+  modules: &mut dyn Iterator<Item = ModuleIdentifier>,
 ) {
   if map.scopes().is_some() || map.ranges().is_some() {
     return;
@@ -84,7 +84,7 @@ pub(super) fn add_import_binding_scopes<'a>(
   }
 
   let sources = references
-    .into_iter()
+    .iter()
     .enumerate()
     .map(|(index, reference)| {
       let name = map.get_source(index)?;

@@ -111,8 +111,8 @@ impl ESMImportSideEffectDependency {
   }
 }
 
-pub fn esm_import_dependency_apply<T: ModuleDependency>(
-  module_dependency: &T,
+pub fn esm_import_dependency_apply(
+  module_dependency: &dyn ModuleDependency,
   source_order: i32,
   phase: ImportPhase,
   code_generatable_context: &mut TemplateContext,

@@ -81,11 +81,6 @@ impl<W: Write> Write for CountingWriter<W> {
   }
 }
 
-enum Part<'a> {
-  Raw(&'a str),
-  String(&'a str),
-}
-
 impl MapData {
   fn to_json(&self) -> String {
     // Reuse the capacity estimate and concrete Vec writer so emission needs
@@ -109,69 +104,61 @@ impl MapData {
     Ok(writer.written)
   }
 
-  fn json_parts(&self) -> impl Iterator<Item = Part<'_>> {
-    use std::iter::once;
-
-    use Part::{Raw, String};
-
-    fn string_field<'a>(
-      key: &'static str,
-      value: Option<&'a str>,
-    ) -> impl Iterator<Item = Part<'a>> {
-      value.into_iter().flat_map(move |s| [Raw(key), String(s)])
-    }
-
-    fn array<'a>(items: impl Iterator<Item = Part<'a>>) -> impl Iterator<Item = Part<'a>> {
-      items
-        .enumerate()
-        .flat_map(|(i, item)| (i != 0).then_some(Raw(",")).into_iter().chain(once(item)))
+  fn write_json_chunks<'a>(&'a self, on_chunk: &mut dyn FnMut(&'a str)) {
+    fn strings<'a>(
+      values: impl Iterator<Item = Option<&'a str>>,
+      on_chunk: &mut dyn FnMut(&'a str),
+    ) {
+      for (i, value) in values.enumerate() {
+        if i != 0 {
+          on_chunk(",");
+        }
+        match value {
+          Some(text) => quoted_json(text, on_chunk),
+          None => on_chunk("null"),
+        }
+      }
+      on_chunk("]");
     }
 
     let map = &self.map;
-    let sources_content = (!is_all_none(&map.sources_content)).then(|| {
-      once(Raw(",\"sourcesContent\":["))
-        .chain(array(
-          map
-            .sources_content()
-            .iter()
-            .map(|s| s.as_deref().map_or(Raw("null"), String)),
-        ))
-        .chain(once(Raw("]")))
-    });
-    [Raw("{\"version\":"), Raw(&self.version)]
-      .into_iter()
-      .chain(string_field(",\"file\":", map.file.as_deref()))
-      .chain(once(Raw(",\"sources\":[")))
-      .chain(array(map.sources().iter().map(|s| String(s))))
-      .chain(once(Raw("]")))
-      .chain(sources_content.into_iter().flatten())
-      .chain(once(Raw(",\"names\":[")))
-      .chain(array(map.names().iter().map(|s| String(s))))
-      .chain([Raw("],\"mappings\":"), String(&map.mappings)])
-      .chain(string_field(",\"sourceRoot\":", map.source_root.as_deref()))
-      .chain(string_field(",\"debugId\":", map.debug_id.as_deref()))
-      .chain(
-        self
-          .ignore_list
-          .as_deref()
-          .into_iter()
-          .flat_map(|s| [Raw(",\"ignoreList\":"), Raw(s)]),
-      )
-      .chain(map.scopes().into_iter().flat_map(|scopes| {
-        once(Raw(",\"scopes\":["))
-          .chain(array(
-            scopes
-              .iter()
-              .map(|scope| scope.as_deref().map_or(Raw("null"), String)),
-          ))
-          .chain(once(Raw("]")))
-      }))
-      .chain(map.ranges().into_iter().flat_map(|ranges| {
-        once(Raw(",\"ranges\":["))
-          .chain(array(ranges.iter().map(|range| String(range))))
-          .chain(once(Raw("]")))
-      }))
-      .chain(once(Raw("}")))
+    on_chunk(r#"{"version":"#);
+    on_chunk(&self.version);
+    if let Some(file) = map.file.as_deref() {
+      on_chunk(r#","file":"#);
+      quoted_json(file, on_chunk);
+    }
+    on_chunk(r#","sources":["#);
+    strings(map.sources().iter().map(|s| Some(s.as_str())), on_chunk);
+    if !is_all_none(&map.sources_content) {
+      on_chunk(r#","sourcesContent":["#);
+      strings(map.sources_content().iter().map(Option::as_deref), on_chunk);
+    }
+    on_chunk(r#","names":["#);
+    strings(map.names().iter().map(|s| Some(s.as_str())), on_chunk);
+    on_chunk(r#","mappings":"#);
+    quoted_json(&map.mappings, on_chunk);
+    if let Some(root) = map.source_root.as_deref() {
+      on_chunk(r#","sourceRoot":"#);
+      quoted_json(root, on_chunk);
+    }
+    if let Some(id) = map.debug_id.as_deref() {
+      on_chunk(r#","debugId":"#);
+      quoted_json(id, on_chunk);
+    }
+    if let Some(list) = &self.ignore_list {
+      on_chunk(r#","ignoreList":"#);
+      on_chunk(list);
+    }
+    if let Some(scopes) = map.scopes() {
+      on_chunk(r#","scopes":["#);
+      strings(scopes.iter().map(Option::as_deref), on_chunk);
+    }
+    if let Some(ranges) = map.ranges() {
+      on_chunk(r#","ranges":["#);
+      strings(ranges.iter().map(|s| Some(s.as_str())), on_chunk);
+    }
+    on_chunk("}");
   }
 }
 
@@ -256,12 +243,7 @@ impl Source for DevToolMapSource {
   }
 
   fn rope<'a>(&'a self, on_chunk: &mut dyn FnMut(&'a str)) {
-    for part in self.0.json_parts() {
-      match part {
-        Part::Raw(s) => on_chunk(s),
-        Part::String(value) => quoted_json(value, on_chunk),
-      }
-    }
+    self.0.write_json_chunks(on_chunk);
   }
 
   fn buffer(&self) -> Cow<'_, [u8]> {
