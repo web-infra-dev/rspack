@@ -174,7 +174,6 @@ class WorkerRpcServer<TReq = unknown, TSyncReq = TReq, TNotify = TReq> {
     this.#syncPort?.close();
     this.#syncPort = undefined;
     this.#port.close();
-    this.#flushIdleResolvers();
     this.#handlers.onClose?.();
   }
 
@@ -320,6 +319,108 @@ function checkCloneableProps(task: any, loaderRequest: string) {
   }
 }
 
+export function attachLoaderTaskServer(
+  mainPort: MessagePort,
+  handleIncomingRequest: HandleIncomingRequest,
+): {
+  server: WorkerRpcServer<
+    WorkerRpcRequest,
+    WorkerRpcRequest,
+    WorkerRpcNotification
+  >;
+  promise: Promise<WorkerArgs>;
+  handleError: (error: any) => void;
+} {
+  let settled = false;
+  let hasNotificationError = false;
+  let notificationError: unknown;
+  let pendingCompletion:
+    WorkerDoneNotification | WorkerDoneErrorNotification | undefined;
+  let server!: WorkerRpcServer<
+    WorkerRpcRequest,
+    WorkerRpcRequest,
+    WorkerRpcNotification
+  >;
+  let handleError!: (error: any) => void;
+
+  const promise = new Promise<WorkerArgs>((resolve, reject) => {
+    handleError = (error: any) => {
+      if (settled) return;
+      settled = true;
+      server.close();
+      reject(error);
+    };
+
+    function finishTask(
+      message: WorkerDoneNotification | WorkerDoneErrorNotification,
+    ) {
+      if (settled) return;
+      settled = true;
+      server.close();
+      if (hasNotificationError) {
+        reject(notificationError);
+      } else if (message.requestType === 'done') {
+        resolve(message.data);
+      } else {
+        try {
+          reject(deserializeError(message.data[0]));
+        } catch (error) {
+          reject(error);
+        }
+      }
+    }
+
+    server = new WorkerRpcServer<
+      WorkerRpcRequest,
+      WorkerRpcRequest,
+      WorkerRpcNotification
+    >(mainPort, {
+      onNotification(payload) {
+        if (
+          payload.requestType === 'done' ||
+          payload.requestType === 'done-error'
+        ) {
+          pendingCompletion = payload;
+          if (server.activeRequests > 0) {
+            void server.whenIdle().then(() => {
+              if (!settled) {
+                finishTask(payload);
+              }
+            });
+          } else {
+            finishTask(payload);
+          }
+          return;
+        }
+        // Process notifications before the next request or task completion.
+        try {
+          handleIncomingRequest(payload.requestType, ...payload.data);
+        } catch (error) {
+          if (!hasNotificationError) {
+            hasNotificationError = true;
+            notificationError = error;
+          }
+        }
+      },
+      onRequest(payload) {
+        return handleIncomingRequest(payload.requestType, ...payload.data);
+      },
+      onSyncRequest(payload) {
+        return handleIncomingRequest(payload.requestType, ...payload.data);
+      },
+      onMessageError: handleError,
+      onClose() {
+        if (!settled && !pendingCompletion) {
+          settled = true;
+          reject(new Error('Loader worker RPC channel closed'));
+        }
+      },
+    });
+  });
+
+  return { server, promise, handleError };
+}
+
 export const run = async (
   loaderRequest: string,
   task: any,
@@ -329,110 +430,37 @@ export const run = async (
 ) =>
   ensureLoaderWorkerPool().then((pool) => {
     const { port1: mainPort, port2: workerPort } = new MessageChannel();
-    return new Promise<WorkerArgs>((resolve, reject) => {
-      let settled = false;
-      let hasNotificationError = false;
-      let notificationError: unknown;
+    const { promise, handleError } = attachLoaderTaskServer(
+      mainPort,
+      options.handleIncomingRequest,
+    );
 
-      const handleError = (error: any) => {
-        if (settled) return;
-        settled = true;
-        server.close();
-        reject(error);
-      };
-
-      function finishTask(
-        message: WorkerDoneNotification | WorkerDoneErrorNotification,
-      ) {
-        if (settled) return;
-        settled = true;
-        server.close();
-        if (hasNotificationError) {
-          reject(notificationError);
-        } else if (message.requestType === 'done') {
-          resolve(message.data);
-        } else {
-          reject(deserializeError(message.data[0]));
-        }
-      }
-
-      const server = new WorkerRpcServer<
-        WorkerRpcRequest,
-        WorkerRpcRequest,
-        WorkerRpcNotification
-      >(mainPort, {
-        onNotification(payload) {
-          if (
-            payload.requestType === 'done' ||
-            payload.requestType === 'done-error'
-          ) {
-            if (server.activeRequests > 0) {
-              void server.whenIdle().then(() => {
-                if (!settled) {
-                  finishTask(payload);
-                }
-              });
-            } else {
-              finishTask(payload);
-            }
+    pool
+      .run(
+        {
+          ...task,
+          // Internal worker data. Tinypool does not support passing `transferList` to
+          // `new Worker(..)`
+          workerData: { workerPort },
+        },
+        {
+          ...options,
+          transferList: [...(options?.transferList || []), workerPort],
+        },
+      )
+      .catch((error) => {
+        // Only inspect the task when sending it fails. Checking every task
+        // eagerly would clone its content and source map an extra time.
+        if (error?.name === 'DataCloneError') {
+          try {
+            checkCloneableProps(task, loaderRequest);
+          } catch (cloneError) {
+            handleError(cloneError);
             return;
           }
-          // Process notifications before the next request or task completion.
-          try {
-            options.handleIncomingRequest(payload.requestType, ...payload.data);
-          } catch (error) {
-            if (!hasNotificationError) {
-              hasNotificationError = true;
-              notificationError = error;
-            }
-          }
-        },
-        onRequest(payload) {
-          return options.handleIncomingRequest(
-            payload.requestType,
-            ...payload.data,
-          );
-        },
-        onSyncRequest(payload) {
-          return options.handleIncomingRequest(
-            payload.requestType,
-            ...payload.data,
-          );
-        },
-        onMessageError: handleError,
-        onClose() {
-          if (!settled) {
-            settled = true;
-            reject(new Error('Loader worker RPC channel closed'));
-          }
-        },
+        }
+        handleError(error);
       });
 
-      pool
-        .run(
-          {
-            ...task,
-            // Internal worker data. Tinypool does not support passing `transferList` to
-            // `new Worker(..)`
-            workerData: { workerPort },
-          },
-          {
-            ...options,
-            transferList: [...(options?.transferList || []), workerPort],
-          },
-        )
-        .catch((error) => {
-          // Only inspect the task when sending it fails. Checking every task
-          // eagerly would clone its content and source map an extra time.
-          if (error?.name === 'DataCloneError') {
-            try {
-              checkCloneableProps(task, loaderRequest);
-            } catch (cloneError) {
-              handleError(cloneError);
-              return;
-            }
-          }
-          handleError(error);
-        });
-    });
+    return promise;
   });

@@ -57,6 +57,13 @@ async function loaderImpl(
   taskState: { finished: boolean },
 ) {
   const pendingRequests: Promise<unknown>[] = [];
+  const queueSideEffect = (promise: Promise<unknown>) => {
+    // Prevent unhandledRejection if the main thread rejects while the loader
+    // is still awaiting other async work; the original promise is awaited in
+    // Promise.all before completion.
+    void promise.catch(() => {});
+    pendingRequests.push(promise);
+  };
   const sendSync: LoaderWorkerRpcClient['sendSync'] = (...syncArgs) => {
     if (taskState.finished) {
       throw new Error('Loader worker RPC channel closed');
@@ -231,13 +238,13 @@ async function loaderImpl(
     sourceMap,
     assetInfo,
   ) {
-    pendingRequests.push(
+    queueSideEffect(
       client.send(RequestType.EmitFile, name, content, sourceMap, assetInfo),
     );
   };
   loaderContext.experiments = {
     emitDiagnostic(diagnostic) {
-      pendingRequests.push(client.send(RequestType.EmitDiagnostic, diagnostic));
+      queueSideEffect(client.send(RequestType.EmitDiagnostic, diagnostic));
     },
   };
 
@@ -435,7 +442,7 @@ async function loaderImpl(
 
   loaderContext.cacheable = function cacheable(flag?: boolean) {
     if (flag === false) {
-      pendingRequests.push(client.send(RequestType.SetCacheable, false));
+      queueSideEffect(client.send(RequestType.SetCacheable, false));
     }
   };
 
@@ -458,83 +465,76 @@ async function loaderImpl(
   // thread. This happens when the loader is marked as non-parallel. The
   // factory-prepared execution chain guarantees that this range contains only
   // JavaScript loaders.
-  try {
-    switch (loaderState) {
-      case JsLoaderState.Pitching: {
-        while (loaderContext.loaderIndex < loaderContext.loaderChainEnd) {
-          const currentLoaderObject =
-            loaderContext.loaders[loaderContext.loaderIndex];
-          if (shouldYieldToMainThread(currentLoaderObject)) break;
-          if (currentLoaderObject.pitchExecuted) {
-            loaderContext.loaderIndex += 1;
-            continue;
-          }
-
-          await loadLoaderAsync(currentLoaderObject, loaderContext._compiler);
-          const fn = currentLoaderObject.pitch;
-          currentLoaderObject.pitchExecuted = true;
-          if (!fn) continue;
-
-          args =
-            (await runSyncOrAsync(fn, loaderContext, [
-              loaderContext.remainingRequest,
-              loaderContext.previousRequest,
-              currentLoaderObject.data,
-            ])) || [];
-
-          const hasArg = args.some((value) => value !== undefined);
-          if (hasArg) {
-            break;
-          }
+  switch (loaderState) {
+    case JsLoaderState.Pitching: {
+      while (loaderContext.loaderIndex < loaderContext.loaderChainEnd) {
+        const currentLoaderObject =
+          loaderContext.loaders[loaderContext.loaderIndex];
+        if (shouldYieldToMainThread(currentLoaderObject)) break;
+        if (currentLoaderObject.pitchExecuted) {
+          loaderContext.loaderIndex += 1;
+          continue;
         }
-        break;
-      }
-      case JsLoaderState.Normal: {
-        const codeFilterTextCache = createCodeFilterTextCache();
-        while (loaderContext.loaderIndex >= loaderContext.loaderChainStart) {
-          const currentLoaderObject =
-            loaderContext.loaders[loaderContext.loaderIndex];
 
-          if (currentLoaderObject.normalExecuted) {
+        await loadLoaderAsync(currentLoaderObject, loaderContext._compiler);
+        const fn = currentLoaderObject.pitch;
+        currentLoaderObject.pitchExecuted = true;
+        if (!fn) continue;
+
+        args =
+          (await runSyncOrAsync(fn, loaderContext, [
+            loaderContext.remainingRequest,
+            loaderContext.previousRequest,
+            currentLoaderObject.data,
+          ])) || [];
+
+        const hasArg = args.some((value) => value !== undefined);
+        if (hasArg) {
+          break;
+        }
+      }
+      break;
+    }
+    case JsLoaderState.Normal: {
+      const codeFilterTextCache = createCodeFilterTextCache();
+      while (loaderContext.loaderIndex >= loaderContext.loaderChainStart) {
+        const currentLoaderObject =
+          loaderContext.loaders[loaderContext.loaderIndex];
+
+        if (currentLoaderObject.normalExecuted) {
+          loaderContext.loaderIndex--;
+          continue;
+        }
+        const codeFilter = currentLoaderObject.codeFilter;
+        if (codeFilter && !currentLoaderObject.filterMatched) {
+          const matched = matchesCodeFilter(
+            codeFilter,
+            args[0],
+            codeFilterTextCache,
+          );
+          if (matched === false) {
+            currentLoaderObject.normalExecuted = true;
             loaderContext.loaderIndex--;
             continue;
           }
-          const codeFilter = currentLoaderObject.codeFilter;
-          if (codeFilter && !currentLoaderObject.filterMatched) {
-            const matched = matchesCodeFilter(
-              codeFilter,
-              args[0],
-              codeFilterTextCache,
-            );
-            if (matched === false) {
-              currentLoaderObject.normalExecuted = true;
-              loaderContext.loaderIndex--;
-              continue;
-            }
-            if (matched) currentLoaderObject.filterMatched = true;
-          }
-
-          if (shouldYieldToMainThread(currentLoaderObject)) break;
-
-          await loadLoaderAsync(currentLoaderObject, loaderContext._compiler);
-          const fn = currentLoaderObject.normal;
-          currentLoaderObject.normalExecuted = true;
-          if (!fn) continue;
-          convertArgs(args, !!currentLoaderObject.raw);
-          args = (await runSyncOrAsync(fn, loaderContext, args)) || [];
-          invalidateCodeFilterTextCache(codeFilterTextCache);
+          if (matched) currentLoaderObject.filterMatched = true;
         }
+
+        if (shouldYieldToMainThread(currentLoaderObject)) break;
+
+        await loadLoaderAsync(currentLoaderObject, loaderContext._compiler);
+        const fn = currentLoaderObject.normal;
+        currentLoaderObject.normalExecuted = true;
+        if (!fn) continue;
+        convertArgs(args, !!currentLoaderObject.raw);
+        args = (await runSyncOrAsync(fn, loaderContext, args)) || [];
+        invalidateCodeFilterTextCache(codeFilterTextCache);
       }
     }
+  }
 
-    if (pendingRequests.length > 0) {
-      await Promise.all(pendingRequests);
-    }
-  } catch (err) {
-    for (const pending of pendingRequests) {
-      void pending.catch(() => {});
-    }
-    throw err;
+  if (pendingRequests.length > 0) {
+    await Promise.all(pendingRequests);
   }
 
   client.notify(
