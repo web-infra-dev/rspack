@@ -14,8 +14,7 @@ use rspack_core::{
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleReferenceOptions, ReferencedExport,
   ReferencedSpecifier, ResourceIdentifier, RuntimeSpec, SideEffectsStateArtifact, TemplateContext,
   TemplateReplaceSource, UsedByExports, UsedName, create_exports_object_referenced,
-  create_referenced_exports_by_referenced_specifiers, is_this_free_export, property_access,
-  should_reference_call_receiver, to_normal_comment,
+  is_this_free_export, property_access, should_reference_call_receiver, to_normal_comment,
 };
 use rspack_error::Diagnostic;
 use rspack_hash::{RspackHash, RspackHasher};
@@ -152,17 +151,19 @@ impl ESMImportSpecifierDependency {
         name.extend(stack.iter().map(|p| p.id.clone()));
         refs.push(
           ReferencedExport::from(name)
-            .with_can_mangle(stack.iter().all(|p| p.can_mangle))
+            .with_can_mangle(stack.iter().all(|p| p.range.is_some()))
             .with_can_inline(false)
             .with_ns_access(self.ns_access),
         );
       });
       refs
-    } else if let Some(v) = ids {
+    } else if let Some(ids) = ids {
+      let can_rewrite = self.referenced_specifier.is_none();
       vec![
-        ReferencedExport::from(v)
+        ReferencedExport::from(ids)
+          .with_can_mangle(can_rewrite)
           // Need access the export value to trigger side effects for deferred module
-          .with_can_inline(!self.phase.is_defer())
+          .with_can_inline(can_rewrite && !self.phase.is_defer())
           .with_ns_access(self.ns_access),
       ]
     } else {
@@ -285,8 +286,24 @@ impl Dependency for ESMImportSpecifierDependency {
     exports_info_artifact: &ExportsInfoArtifact,
     _runtime: Option<&RuntimeSpec>,
   ) -> Vec<ReferencedExport> {
-    let mut ids = self.get_ids(module_graph);
-    if self.referenced_specifier.is_none() && ids.is_empty() {
+    let ids = self.get_ids(module_graph);
+    let full_path;
+    let (mut ids, method_call, namespace_object_as_context) = match &self.referenced_specifier {
+      Some(suffix) => {
+        full_path = [ids, &suffix.names].concat();
+        (
+          full_path.as_slice(),
+          suffix.is_call,
+          suffix.namespace_object_as_context,
+        )
+      }
+      None => (
+        ids,
+        self.call && !self.direct_import,
+        self.namespace_object_as_context,
+      ),
+    };
+    if ids.is_empty() {
       return self.get_referenced_exports_in_destructuring(None);
     }
     let module = module_graph
@@ -306,27 +323,6 @@ impl Dependency for ESMImportSpecifierDependency {
       strict,
     );
 
-    if let Some(specifier) = &self.referenced_specifier {
-      let mut names = ids.to_vec();
-      names.extend(specifier.names.iter().cloned());
-      return create_referenced_exports_by_referenced_specifiers(
-        &[ReferencedSpecifier {
-          names,
-          is_call: specifier.is_call,
-          namespace_object_as_context: specifier.namespace_object_as_context,
-        }],
-        exports_type,
-        exports_info_artifact,
-        exports_info_artifact.get_exports_info_data(&module.identifier()),
-      )
-      .into_iter()
-      .map(|export| {
-        let ns_access = self.ns_access && !export.name.is_empty();
-        export.with_ns_access(ns_access)
-      })
-      .collect();
-    }
-
     if let Some(id) = ids.first()
       && id == "default"
     {
@@ -344,9 +340,8 @@ impl Dependency for ESMImportSpecifierDependency {
       }
     }
 
-    if self.call
-      && !self.direct_import
-      && (self.namespace_object_as_context
+    if method_call
+      && (namespace_object_as_context
         || should_reference_call_receiver(
           ids,
           exports_type,
@@ -754,6 +749,7 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
         .get_exports_info_data(&module.identifier());
       referenced_properties.traverse_on_enter(&mut |stack| {
         let prop = stack.last().expect("should have last");
+        let Some(range) = prop.range else { return };
         let mut concated_ids = prefixed_ids.clone();
         concated_ids.extend(stack.iter().map(|p| p.id.clone()));
         let Some(new_name) = exports_info
@@ -768,7 +764,7 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
           return;
         };
 
-        if !prop.can_mangle || new_name == prop.id {
+        if new_name == prop.id {
           return;
         }
 
@@ -779,7 +775,7 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
         } else {
           key
         };
-        source.replace(prop.range.start, prop.range.end, content, None);
+        source.replace(range.start, range.end, content, None);
       });
     }
   }

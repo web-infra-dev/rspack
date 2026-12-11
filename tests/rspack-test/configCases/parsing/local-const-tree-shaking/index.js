@@ -5,8 +5,14 @@ import * as Values from "./values";
 import * as ArrayKeyNs from "./camera?array-key";
 import * as LongKeyNs from "./camera?long-key";
 import * as SliceNs from "./camera?slice-key";
+import * as ScopedNs from "./camera?scoped";
+import * as OpaqueNs from "./camera?opaque";
 
 const outerKey = "Camera";
+const prefix = "Cam";
+const scopedKey = prefix + "era";
+const String = () => "Camera";
+const opaqueKey = String("Unused");
 
 it("narrows ESM namespace reads, calls, `in`, and destructuring without rewriting runtime keys", () => {
   const readOuter = () => Icons[outerKey];
@@ -55,4 +61,34 @@ it("handles primitive keys and bails out on untracked keys", () => {
   expect([ArrayKeyNs[array](), ArrayKeyNs.unusedUsed, tooLong in LongKeyNs, LongKeyNs.unusedUsed, slicedCam()]).toEqual([
     "camera", true, false, true, "camera"
   ]);
+});
+
+it("resolves identifiers in the scope of the initializer", () => {
+  function read(prefix) {
+    return [ScopedNs[scopedKey](), prefix];
+  }
+  expect(read("Unused")).toEqual(["camera", "Unused"]);
+  expect(ScopedNs.unusedUsed).toBe(false);
+  expect(OpaqueNs[opaqueKey]()).toBe("camera");
+  expect(OpaqueNs.unusedUsed).toBe(true);
+});
+
+const earlyReads = [
+  () => ShortNs[lateKey],
+  () => lateKey in ShortNs,
+  () => {
+    const { [lateKey]: camera } = ShortNs;
+    return camera;
+  },
+].map(access => {
+  try {
+    access();
+  } catch (error) {
+    return error.name;
+  }
+});
+const lateKey = "Camera";
+
+it("preserves the temporal dead zone for reads, membership and destructuring", () => {
+  expect(earlyReads).toEqual(["ReferenceError", "ReferenceError", "ReferenceError"]);
 });

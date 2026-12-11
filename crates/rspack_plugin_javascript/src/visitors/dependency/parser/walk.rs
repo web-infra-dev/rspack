@@ -14,21 +14,27 @@ use super::{
     ExportDefaultDeclaration, formal_parameter_patterns, formal_parameter_patterns_with_defaults,
     formal_parameters_are_simple_identifiers, simple_assignment_target_identifier,
   },
-  member_property_key_data_can_be_atom, member_property_to_atom, object_and_members_to_name,
+  member_property_to_atom, object_and_members_to_name,
 };
 use crate::{
   Atom,
   dependency::DependencyBranchGuard,
   parser_plugin::{
     CREATE_REQUIRE_EVALUATED_TAG, CREATE_REQUIRE_SPECIFIER_TAG, CREATED_REQUIRE_IDENTIFIER_TAG,
-    CreatedRequireTagData, ESM_SPECIFIER_TAG, ESMSpecifierData, JavascriptParserPlugin,
-    is_create_require_namespace_member,
+    CreatedRequireTagData, JavascriptParserPlugin, is_create_require_namespace_member,
   },
   utils::eval::{BasicEvaluatedExpression, DependencyData, eval_member_expression_with_info},
   visitors::{
     AtomMembers, ExportedVariableInfo, PatternIdentifier, VariableInfo, VariableInfoFlags,
   },
 };
+
+/// The runtime access surrounding the object currently being walked.
+#[derive(Clone, Copy)]
+pub(super) enum PropertyAccess {
+  Member(MemberExpression, bool),
+  In(BinaryExpression),
+}
 
 fn is_create_require_tag(tag: &str, include_create_require_fn: bool) -> bool {
   tag == CREATED_REQUIRE_IDENTIFIER_TAG
@@ -1820,11 +1826,10 @@ impl JavascriptParser<'_> {
 
   fn walk_member_fallback(&mut self, member: MemberExpression, is_call: bool) {
     let ast = self.ast.ast;
-    let recorded = self.record_tree_shaking_member_reference(member, is_call);
-    self.walk_expression(member.object(ast));
-    if recorded {
-      self.tree_shaking_member_reference = None;
-    }
+    self.walk_property_base(
+      member.object(ast),
+      PropertyAccess::Member(member, is_call || self.in_tagged_template_tag),
+    );
     if member.computed(ast)
       && let PropertyKeyData::Expr(property) = ast.property_key_data(member.property(ast))
     {
@@ -1832,70 +1837,56 @@ impl JavascriptParser<'_> {
     }
   }
 
-  fn record_tree_shaking_member_reference(
-    &mut self,
-    member: MemberExpression,
-    is_call: bool,
-  ) -> bool {
-    if self.tree_shaking_member_reference.is_some()
+  fn walk_property_base(&mut self, object: Expr, access: PropertyAccess) {
+    if self.last_esm_import_order == 0
       || !self.compiler_options.optimization.used_exports.is_enable()
-      || self.active_synthetic_ast.is_some()
     {
-      return false;
+      self.walk_expression(object);
+      return;
+    }
+    self.property_accesses.push(access);
+    self.walk_expression(object);
+    self.property_accesses.pop();
+  }
+
+  /// Collect only the suffix still evaluated by JavaScript after the static import prefix.
+  pub(crate) fn referenced_property_access(
+    &mut self,
+    mut span: Span,
+  ) -> Option<ReferencedSpecifier> {
+    if self.property_accesses.is_empty() || self.active_synthetic_ast.is_some() {
+      return None;
     }
     let ast = self.ast.ast;
-    if !member.computed(ast) && !member.object(ast).is_member_expression(ast) {
-      return false;
-    }
-    let mut chain = SmallVec::<[(MemberExpression, bool); 4]>::new();
-    let mut cur = Expr::MemberExpression(member);
-    while let Some(m) = cur.as_member_expression(ast) {
-      if m.optional(ast) {
-        return false;
-      }
-      let property = m.property(ast);
-      let is_static = if m.computed(ast) {
-        member_property_key_data_can_be_atom(ast, ast.property_key_data(property))
-      } else {
-        property.as_identifier_name(ast).is_some()
-      };
-      chain.push((m, is_static));
-      cur = m.object(ast);
-    }
-    let Some(split_idx) = chain.iter().rposition(|(_, is_static)| !*is_static) else {
-      return false;
-    };
-    let Some(ident) = cur.as_identifier_reference(ast) else {
-      return false;
-    };
-    let Some(state) = self.resolve_identifier_state(ident) else {
-      return false;
-    };
-    if self
-      .get_variable_tag_data::<ESMSpecifierData>(state, ESM_SPECIFIER_TAG)
-      .is_none()
-    {
-      return false;
-    }
-    let mut names = Vec::with_capacity(split_idx + 1);
-    for &(m, _) in chain[..=split_idx].iter().rev() {
-      let name = match ast.property_key_data(m.property(ast)) {
-        PropertyKeyData::IdentifierName(id) if !m.computed(ast) => {
-          Atom::from(ast.get_utf8(id.name(ast)))
-        }
-        PropertyKeyData::Expr(key) if m.computed(ast) => {
-          let Some(atom) =
-            member_property_to_atom(ast, key).or_else(|| self.evaluate_tree_shaking_key(key))
-          else {
-            return false;
+    let mut names = Vec::new();
+    let mut is_call = false;
+    for i in (0..self.property_accesses.len()).rev() {
+      match self.property_accesses[i] {
+        PropertyAccess::Member(member, call)
+          if member.object(ast).span(ast) == span && !member.optional(ast) =>
+        {
+          let name = match ast.property_key_data(member.property(ast)) {
+            PropertyKeyData::IdentifierName(id) => Some(Atom::from(ast.get_utf8(id.name(ast)))),
+            PropertyKeyData::Expr(key) => {
+              member_property_to_atom(ast, key).or_else(|| self.evaluate_tree_shaking_key(key))
+            }
           };
-          atom
+          let Some(name) = name else { break };
+          names.push(name);
+          span = member.span(ast);
+          is_call = call;
         }
-        _ => return false,
-      };
-      names.push(name);
+        PropertyAccess::In(expr) if expr.right(ast).span(ast) == span => {
+          names.extend(self.evaluate_tree_shaking_key(expr.left(ast)));
+          break;
+        }
+        _ => break,
+      }
     }
-    let specifier = if is_call || self.in_tagged_template_tag {
+    if names.is_empty() {
+      return None;
+    }
+    Some(if is_call {
       ReferencedSpecifier::new_call(
         names,
         self
@@ -1905,16 +1896,18 @@ impl JavascriptParser<'_> {
       )
     } else {
       ReferencedSpecifier::new(names)
-    };
-    let base_span = chain[split_idx].0.object(ast).span(ast);
-    self.tree_shaking_member_reference = Some((base_span, specifier));
-    true
+    })
   }
 
   fn walk_binary_expression(&mut self, expr: BinaryExpression) {
     if self.plugin_drive().binary_expression(self, expr).is_none() {
       let ast = self.ast.ast;
-      self.walk_left_right_expression(expr.left(ast), expr.right(ast));
+      if expr.operator(ast) == BinaryOperator::In {
+        self.walk_expression(expr.left(ast));
+        self.walk_property_base(expr.right(ast), PropertyAccess::In(expr));
+      } else {
+        self.walk_left_right_expression(expr.left(ast), expr.right(ast));
+      }
     }
   }
 

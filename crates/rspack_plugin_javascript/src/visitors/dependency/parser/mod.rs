@@ -26,8 +26,8 @@ use rspack_core::{
   DependenciesBlock, Dependency, DependencyCodeGeneration, DependencyCodeGenerationRef,
   DependencyId, DependencyLocation, DependencyRange, FactoryMeta, ImportMetaKnownProperties,
   JavascriptParserCommonjsExportsOption, JavascriptParserOptions, ModuleIdentifier, ModuleLayer,
-  ModuleType, ParseMeta, ReferencedSpecifier, ResourceData, ResourceIdentifier,
-  SideEffectsBailoutItemWithSpan, ValueCacheVersions,
+  ModuleType, ParseMeta, ResourceData, ResourceIdentifier, SideEffectsBailoutItemWithSpan,
+  ValueCacheVersions,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_util::fx_hash::FxIndexSet;
@@ -37,7 +37,7 @@ use swc_next_ecma_ast::{
   ArrayPattern, AssignmentPattern, Ast, BindingIdentifier, BindingPattern, BindingPatternData,
   BindingRestElement, CallExpression, Decl, DeclData, Expr, ExprData, GetSpan, IdentifierReference,
   MemberExpression, MetaProperty, NodeId, ObjectPattern, Program, PropertyKey, PropertyKeyData,
-  SourceType, Span, ThisExpression,
+  SourceType, Span, SymbolId, ThisExpression,
 };
 pub(crate) use walk_this::{is_this_free_function, is_this_free_function_expression};
 
@@ -46,9 +46,10 @@ use crate::{
   dependency::{DependencyBranchGuard, local_module::LocalModule},
   parser_and_generator::ParserRuntimeRequirementsData,
   parser_plugin::{
-    self, CreatedRequireReferencesState, ImportsReferencesState, InnerGraphParserPlugin,
-    JavaScriptParserPluginDrive, JavascriptParserPlugin, NESTED_IDENTIFIER_TAG, NestedRequireData,
-    RequireReferencesState, inner_graph::state::InnerGraphState,
+    self, CreatedRequireReferencesState, EvaluatedConstValue, ImportsReferencesState,
+    InnerGraphParserPlugin, JavaScriptParserPluginDrive, JavascriptParserPlugin,
+    NESTED_IDENTIFIER_TAG, NestedRequireData, PropertyKeyUsage, RequireReferencesState,
+    inner_graph::state::InnerGraphState,
   },
   utils::eval::{self, BasicEvaluatedExpression},
   visitors::{
@@ -380,13 +381,13 @@ impl From<Span> for StatementPath {
 #[cacheable]
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub struct DestructuringAssignmentProperty {
-  pub range: DependencyRange,
+  /// Source range that can be renamed. Computed keys evaluated at runtime have none.
+  pub range: Option<DependencyRange>,
   #[cacheable(with=AsPreset)]
   pub id: Atom,
   #[cacheable(omit_bounds, with=AsOption<AsCacheable>)]
   pub pattern: Option<DestructuringAssignmentProperties>,
   pub shorthand: bool,
-  pub can_mangle: bool,
 }
 
 #[cacheable]
@@ -523,8 +524,9 @@ pub struct JavascriptParser<'parser> {
   pub(crate) statement_path: Vec<StatementPath>,
   pub(crate) prev_statement: Option<StatementPath>,
   pub is_esm: bool,
-  pub(crate) evaluating_ns_key: bool,
-  pub(crate) tree_shaking_member_reference: Option<(Span, ReferencedSpecifier)>,
+  pub(crate) const_property_keys: FxHashMap<SymbolId, EvaluatedConstValue>,
+  pub(crate) property_key_usage: Option<PropertyKeyUsage>,
+  property_accesses: Vec<walk::PropertyAccess>,
   pub(crate) destructuring_assignment_properties: DestructuringAssignmentPropertiesMap,
   pub(crate) dynamic_import_references: ImportsReferencesState,
   pub(crate) common_js_require_references: RequireReferencesState,
@@ -741,8 +743,9 @@ impl<'parser> JavascriptParser<'parser> {
       worker_index: 0,
       module_identifier,
       member_expr_in_optional_chain: false,
-      evaluating_ns_key: false,
-      tree_shaking_member_reference: None,
+      const_property_keys: Default::default(),
+      property_key_usage: None,
+      property_accesses: Vec::new(),
       destructuring_assignment_properties: Default::default(),
       dynamic_import_references: Default::default(),
       common_js_require_references: Default::default(),
@@ -1048,20 +1051,6 @@ impl<'parser> JavascriptParser<'parser> {
   ) -> Option<VariableInfo<'_>> {
     let state = self.definitions_db.resolve(name)?;
     Some(self.definitions_db.expect_get_variable(state))
-  }
-
-  #[inline]
-  pub(crate) fn resolve_identifier_state(
-    &mut self,
-    ident: IdentifierReference,
-  ) -> Option<BindingState> {
-    let resolution = self
-      .definitions_db
-      .semantic_context
-      .identifier_resolution(self.ast, ident);
-    self
-      .definitions_db
-      .resolve_identifier(self.ast, ident, resolution)
   }
 
   fn get_tag_data_by_id<Data: TagInfoData>(
@@ -1773,20 +1762,6 @@ impl<'parser> JavascriptParser<'parser> {
 }
 
 impl<'parser> JavascriptParser<'parser> {
-  #[inline]
-  pub(crate) fn take_tree_shaking_member_reference(
-    &mut self,
-    span: Span,
-  ) -> Option<ReferencedSpecifier> {
-    if self.active_synthetic_ast.is_some() {
-      return None;
-    }
-    self
-      .tree_shaking_member_reference
-      .take_if(|(target, _)| *target == span)
-      .map(|(_, specifier)| specifier)
-  }
-
   pub fn evaluate_expression(&mut self, expr: Expr) -> BasicEvaluatedExpression<'parser> {
     let span = expr.span(self.ast.ast);
     match self.evaluating(expr) {
@@ -1878,6 +1853,21 @@ impl<'parser> JavascriptParser<'parser> {
         let span = ident.span(ast);
         let name = ast.get_utf8(ident.name(ast));
         let drive = self.plugin_drive();
+        if let Some(usage) = self.property_key_usage
+          && self.active_synthetic_ast.is_none()
+          && let Some(reference) = self.ast.semantic.reference_of(ident.node_id())
+          && let reference = self.ast.semantic.reference(reference)
+          && let Some(symbol) = reference.symbol
+        {
+          // A replacement must leave lexical reads that can throw in the TDZ intact.
+          if usage == PropertyKeyUsage::Rewrite || reference.flags.is_uncertain() {
+            return None;
+          }
+          return self
+            .const_property_keys
+            .get(&symbol)
+            .map(|value| value.to_expression(span.real_lo(), span.real_hi()));
+        }
         let resolution = self
           .definitions_db
           .semantic_context
