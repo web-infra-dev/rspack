@@ -72,8 +72,9 @@ pub async fn trim_dir<'a>(
   dir: &'a Utf8Path,
   keep: KeepPattern<'a>,
 ) -> FsResult<()> {
-  // The output file system may allow writes without allowing metadata reads.
-  let Ok(metadata) = fs.lstat(dir).await else {
+  // Follow a symlink used as the configured output path. Some file systems
+  // allow writes without allowing metadata reads.
+  let Ok(metadata) = fs.stat(dir).await else {
     return Ok(());
   };
   if !metadata.is_directory {

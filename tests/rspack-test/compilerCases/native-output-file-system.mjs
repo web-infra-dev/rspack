@@ -72,6 +72,28 @@ export default [
 		}
 	}),
 	outputCase({
+		name: "linked-output-root",
+		description: "cleans and emits through a symlink configured as the output path",
+		clean: { keep: "keep.txt" },
+		prepare(outputPath, context) {
+			const target = context.getDist("linked-output-target");
+			fs.mkdirSync(target, { recursive: true });
+			fs.writeFileSync(path.join(target, "keep.txt"), "preserved");
+			fs.writeFileSync(path.join(target, "stale.txt"), "stale");
+			fs.symlinkSync(
+				target,
+				outputPath,
+				process.platform === "win32" ? "junction" : "dir"
+			);
+		},
+		verify(outputPath, context) {
+			const target = context.getDist("linked-output-target");
+			expect(fs.lstatSync(outputPath).isSymbolicLink()).toBe(true);
+			expect(fs.readdirSync(target).sort()).toEqual(["bundle.js", "keep.txt"]);
+			expect(fs.readFileSync(path.join(target, "keep.txt"), "utf8")).toBe("preserved");
+		}
+	}),
+	outputCase({
 		name: "links-with-keep",
 		description: "removes output links without traversing their targets",
 		clean: { keep: "keep" },
