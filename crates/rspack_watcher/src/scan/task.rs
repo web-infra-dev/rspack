@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use rspack_paths::{InternedPath, InternedPathSet, Utf8PathBuf as PathBuf};
+use rspack_paths::{InternedPath, InternedPathSet};
 
 use super::{
-  SingleScanOutput,
+  ScanAncestry, SingleScanOutput,
   directory::{DirectoryScanOutcome, scan_watched_directory},
   on_scan_finished,
 };
@@ -157,7 +157,7 @@ impl<'a> ScanTask<'a> {
   }
 
   #[inline(never)]
-  pub(super) async fn run(mut self, ancestry: &[PathBuf]) -> SingleScanOutput {
+  pub(super) async fn run(mut self, ancestry: &ScanAncestry) -> SingleScanOutput {
     let mut out = SingleScanOutput::empty(self.norm.clone());
 
     loop {
@@ -171,12 +171,7 @@ impl<'a> ScanTask<'a> {
           already_scanned_children,
           dir_read,
         } => {
-          out.dir_read = dir_read;
-          out.events.extend(events);
-          out.child_dirs.extend(child_dirs);
-          out
-            .already_scanned_children
-            .extend(already_scanned_children);
+          out.record_round(dir_read, events, child_dirs, already_scanned_children);
         }
         DirectoryScanOutcome::Restart => {
           if self.restart() {
