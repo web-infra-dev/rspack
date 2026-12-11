@@ -290,27 +290,77 @@ impl ModuleToLazyMake {
       self.modules.remove(&module);
       return false;
     };
-    let Some(state) = self.modules.get_mut(&module) else {
+    let mut forwarded_ids = self
+      .modules
+      .remove(&module)
+      .map_or(ForwardedIdSet::IdSet(Default::default()), |state| {
+        state.forwarded_ids
+      });
+    self.pull_star_parent_ids(&module, &mut forwarded_ids, module_graph);
+    if self.eager_on_local_reference && info.references_local(&forwarded_ids) {
+      forwarded_ids = ForwardedIdSet::All;
+    }
+    info.request(&forwarded_ids, module_graph);
+    let has_lazy_dependencies = info.has_lazy_dependencies(module_graph);
+    if !matches!(forwarded_ids, ForwardedIdSet::All) && !info.is_exhausted() {
       self.modules.insert(
         module,
         LazyMakeState {
-          forwarded_ids: ForwardedIdSet::IdSet(Default::default()),
+          forwarded_ids,
           lazy_dependencies: Some(Box::new(info)),
         },
       );
-      return true;
-    };
-    if self.eager_on_local_reference && info.references_local(&state.forwarded_ids) {
-      state.forwarded_ids = ForwardedIdSet::All;
-    }
-    info.request(&state.forwarded_ids, module_graph);
-    let has_lazy_dependencies = info.has_lazy_dependencies(module_graph);
-    if matches!(state.forwarded_ids, ForwardedIdSet::All) || info.is_exhausted() {
-      self.modules.remove(&module);
-    } else {
-      state.lazy_dependencies = Some(Box::new(info));
     }
     has_lazy_dependencies
+  }
+
+  fn pull_star_parent_ids(
+    &self,
+    module: &ModuleIdentifier,
+    forwarded_ids: &mut ForwardedIdSet,
+    module_graph: &ModuleGraph,
+  ) {
+    if self.eager_on_star_reexports {
+      return;
+    }
+    for connection in module_graph.get_incoming_connections(module) {
+      let ForwardedIdSet::IdSet(ids) = forwarded_ids else {
+        return;
+      };
+      if module_graph
+        .dependency_by_id(&connection.dependency_id)
+        .lazy_role()
+        != Some(LazyRole::StarReexport)
+      {
+        continue;
+      }
+      let pulled = module_graph
+        .get_parent_module(&connection.dependency_id)
+        .is_some_and(|parent| self.extend_star_parent_ids(parent, ids));
+      if !pulled {
+        *forwarded_ids = ForwardedIdSet::All;
+      }
+    }
+  }
+
+  fn extend_star_parent_ids(&self, parent: &ModuleIdentifier, ids: &mut FxHashSet<Atom>) -> bool {
+    let Some(parent_state) = self.modules.get(parent) else {
+      return false;
+    };
+    let ForwardedIdSet::IdSet(parent_ids) = &parent_state.forwarded_ids else {
+      return false;
+    };
+    let parent_info = parent_state.lazy_dependencies.as_ref();
+    ids.extend(
+      parent_ids
+        .iter()
+        .filter(|id| {
+          id.as_str() != "default"
+            && !parent_info.is_some_and(|parent_info| parent_info.is_known_id(id))
+        })
+        .cloned(),
+    );
+    true
   }
 
   pub fn record_pending_forwarded_ids(
@@ -326,7 +376,7 @@ impl ModuleToLazyMake {
     {
       return;
     }
-    let ids = self.resolve_forwarded_ids(dependencies, module_graph);
+    let ids = self.resolve_forwarded_ids(dependencies, module_graph, false);
     if ids.is_empty() {
       return;
     }
@@ -359,7 +409,7 @@ impl ModuleToLazyMake {
     {
       return vec![];
     }
-    let ids = self.resolve_forwarded_ids(dependencies, module_graph);
+    let ids = self.resolve_forwarded_ids(dependencies, module_graph, true);
     self.propagate_forwarded_ids(original_module, ids, module_graph)
   }
 
@@ -367,28 +417,20 @@ impl ModuleToLazyMake {
     &self,
     dependencies: &[DependencyRef],
     module_graph: &ModuleGraph,
+    pull_star_parents: bool,
   ) -> ForwardedIdSet {
     let mut ids = FxHashSet::default();
     for dependency in dependencies {
-      if !self.eager_on_star_reexports
-        && dependency.lazy_role() == Some(LazyRole::StarReexport)
-        && let Some(parent) = module_graph.get_parent_module(dependency.id())
-        && let Some(parent_state) = self.modules.get(parent)
-      {
-        let ForwardedIdSet::IdSet(parent_ids) = &parent_state.forwarded_ids else {
-          return ForwardedIdSet::All;
-        };
-        let parent_info = parent_state.lazy_dependencies.as_ref();
-        ids.extend(
-          parent_ids
-            .iter()
-            .filter(|id| {
-              id.as_str() != "default"
-                && !parent_info.is_some_and(|parent_info| parent_info.is_known_id(id))
-            })
-            .cloned(),
-        );
-        continue;
+      if !self.eager_on_star_reexports && dependency.lazy_role() == Some(LazyRole::StarReexport) {
+        if !pull_star_parents {
+          continue;
+        }
+        let pulled = module_graph
+          .get_parent_module(dependency.id())
+          .is_some_and(|parent| self.extend_star_parent_ids(parent, &mut ids));
+        if pulled {
+          continue;
+        }
       }
       match dependency.forward_id() {
         ForwardId::All => return ForwardedIdSet::All,
@@ -416,19 +458,6 @@ impl ModuleToLazyMake {
         continue;
       }
       let Some(state) = self.modules.get_mut(&module) else {
-        if module_graph.module_by_identifier(&module).is_none()
-          && module_graph
-            .module_graph_module_by_identifier(&module)
-            .is_some()
-        {
-          self.modules.insert(
-            module,
-            LazyMakeState {
-              forwarded_ids: Rc::unwrap_or_clone(ids),
-              lazy_dependencies: None,
-            },
-          );
-        }
         continue;
       };
       let ids = if self.eager_on_local_reference
