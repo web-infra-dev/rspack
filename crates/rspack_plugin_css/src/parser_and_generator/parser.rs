@@ -1809,7 +1809,6 @@ impl<'context> CssModuleParser<'context> {
     self.add_dependency(dep);
     self.bind_icss(prop, id, IcssInterpolation::Identifier, Some(id));
     if let Some(name) = prop.strip_prefix("--") {
-      self.bind_icss(name, id, IcssInterpolation::WholeValue, None);
       let export = self.add_dependency(CssIcssExportDependency::new(
         name.into(),
         "".into(),
