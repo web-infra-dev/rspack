@@ -323,8 +323,8 @@ fn format_possible_exports(exports: &[Atom], missing: &Atom) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
-  module_dependency: &T,
+pub fn esm_import_dependency_get_linking_error(
+  module_dependency: &dyn ModuleDependency,
   ids: &[Atom],
   module_graph: &ModuleGraph,
   module_graph_cache: &ModuleGraphCacheArtifact,
