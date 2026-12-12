@@ -69,24 +69,33 @@ describe('WorkerRpcServer', () => {
 
   it('tracks activeRequests and resolves whenIdle only after in-flight requests settle', async () => {
     const { port1, port2 } = new MessageChannel();
-    const started = createDeferred();
-    const release = createDeferred<number>();
+    const started1 = createDeferred();
+    const started2 = createDeferred();
+    const release1 = createDeferred<number>();
+    const release2 = createDeferred<number>();
+    let requestCount = 0;
 
     const server = new WorkerRpcServer<WorkerRpcPayload<TestRequestMap>>(
       port1,
       {
         onRequest() {
-          started.resolve();
-          return release.promise;
+          requestCount++;
+          if (requestCount === 1) {
+            started1.resolve();
+            return release1.promise;
+          }
+          started2.resolve();
+          return release2.promise;
         },
       },
     );
     const client = new WorkerRpcClient<TestRequestMap>(port2);
 
     try {
-      const reqPromise = client.send('add', 1, 2);
-      await started.promise;
-      expect(server.activeRequests).toBe(1);
+      const req1 = client.send('add', 1, 2);
+      const req2 = client.send('add', 3, 4);
+      await Promise.all([started1.promise, started2.promise]);
+      expect(server.activeRequests).toBe(2);
 
       let idle = false;
       const idlePromise = server.whenIdle().then(() => {
@@ -95,8 +104,14 @@ describe('WorkerRpcServer', () => {
       await Promise.resolve();
       expect(idle).toBe(false);
 
-      release.resolve(3);
-      expect(await reqPromise).toBe(3);
+      release1.resolve(3);
+      expect(await req1).toBe(3);
+      await Promise.resolve();
+      expect(server.activeRequests).toBe(1);
+      expect(idle).toBe(false);
+
+      release2.resolve(7);
+      expect(await req2).toBe(7);
       await idlePromise;
       expect(idle).toBe(true);
       expect(server.activeRequests).toBe(0);
