@@ -2,7 +2,7 @@ import binding from '@rspack/binding';
 import type { Source } from 'webpack-sources';
 import type { ResourceData } from './Resolver';
 import { SourceAdapter } from './util/source';
-import { attachBuildInfoProperties, copyBuildInfoFields } from './BuildInfo';
+import { copyBuildInfoFields, createBuildInfoProxy } from './BuildInfo';
 import { MODULE_BUILD_INFO_SYMBOL } from './util/symbols';
 // patch buildInfo
 import './BuildInfo';
@@ -246,7 +246,7 @@ export const Module: {
       configurable: true,
       get(this: Module): binding.BuildInfo {
         if (this.#buildInfo === undefined) {
-          const buildInfo = attachBuildInfoProperties(
+          const buildInfo = createBuildInfoProxy(
             binding.moduleGetBuildInfo(this),
           );
           this.#buildInfo = buildInfo;
@@ -261,7 +261,7 @@ export const Module: {
         ) {
           throw new TypeError('buildInfo must be an object');
         }
-        const buildInfo = attachBuildInfoProperties(
+        const buildInfo = createBuildInfoProxy(
           binding.moduleGetBuildInfo(this),
         );
         copyBuildInfoFields(buildInfo, value);

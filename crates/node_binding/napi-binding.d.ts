@@ -485,11 +485,15 @@ export interface AssetInfoRelated {
 
 export declare function async(path: string, request: string): Promise<ResolveResult>
 
-export declare function buildInfoCommitExtras(buildInfo: KnownBuildInfo): void
+export declare function buildInfoCommitExtras(buildInfo: KnownBuildInfo, keys: Array<string>, values: Array<unknown>): void
 
 export declare function buildInfoGetAssets(buildInfo: KnownBuildInfo): Assets
 
 export declare function buildInfoGetDependencies(buildInfo: KnownBuildInfo, kind: number): unknown
+
+export declare function buildInfoSyncExtraKey(buildInfo: KnownBuildInfo, key: string, ackOnly: boolean): JsExtraKeySync | null
+
+export declare function buildInfoSyncExtras(buildInfo: KnownBuildInfo): JsExtrasDelta | null
 
 export interface BuiltinPlugin {
   name: BuiltinPluginName | CustomPluginName
@@ -869,6 +873,17 @@ export interface JsExecuteModuleResult {
   cacheable: boolean
   id: number
   errors: Array<RspackError>
+}
+
+export interface JsExtraKeySync {
+  removed: boolean
+  value?: unknown
+}
+
+export interface JsExtrasDelta {
+  removed: Array<string>
+  updatedKeys: Array<string>
+  updatedValues: Array<unknown>
 }
 
 export interface JsFactoryMeta {
