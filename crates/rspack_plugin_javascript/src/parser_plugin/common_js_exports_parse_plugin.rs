@@ -7,7 +7,7 @@ use swc_next_ecma_ast::{
   Span, SubRange, ThisExpression, UnaryExpression, UnaryOperator,
 };
 
-use super::JavascriptParserPlugin;
+use super::{JavascriptParserPlugin, this_free::assume_this_free_exports};
 use crate::{
   Atom,
   dependency::{
@@ -230,6 +230,7 @@ fn handle_assign_export(
     None,
     base,
     remaining.to_owned(),
+    assume_this_free_exports(parser),
   )));
   parser.walk_expression(assign_expr.right(parser.ast.ast));
   Some(true)
@@ -361,6 +362,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsExportsParserPlugin {
         Some(arg2.span(parser.ast.ast).into()),
         base,
         vec![property.into()],
+        assume_this_free_exports(parser),
       )));
 
       parser.walk_expression(arg2);

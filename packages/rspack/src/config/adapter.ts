@@ -602,6 +602,7 @@ function getRawJavascriptParserOptions(
     unknownContextCritical: parser.unknownContextCritical,
     wrappedContextCritical: parser.wrappedContextCritical,
     strictThisContextOnImports: parser.strictThisContextOnImports,
+    strictThisContextOnExports: parser.strictThisContextOnExports,
     wrappedContextRegExp: parser.wrappedContextRegExp,
     exportsPresence:
       parser.exportsPresence === false ? 'false' : parser.exportsPresence,
