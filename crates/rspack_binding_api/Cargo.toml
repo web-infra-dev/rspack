@@ -114,7 +114,7 @@ rspack_plugin_worker                   = { workspace = true }
 rspack_regex                           = { workspace = true }
 rspack_resolver                        = { workspace = true }
 rustc-hash                             = { workspace = true }
-serde                                  = { workspace = true }
+serde                                  = { workspace = true, features = ["rc"] }
 serde_json                             = { workspace = true }
 simd-json                              = { workspace = true }
 slotmap                                = { workspace = true }

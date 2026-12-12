@@ -8,7 +8,7 @@ pub use http_cache::{HttpClient, HttpResponse};
 use once_cell::sync::Lazy;
 use regex::Regex;
 use rspack_core::{
-  Content, ModuleFactoryCreateData, NormalModuleFactoryResolveForScheme,
+  Content, HttpUriResource, ModuleFactoryCreateData, NormalModuleFactoryResolveForScheme,
   NormalModuleFactoryResolveInScheme, NormalModuleReadResource, Plugin, ResourceData, Scheme,
 };
 use rspack_error::{Result, error};
@@ -120,18 +120,14 @@ impl HttpUriPlugin {
     let resolved_result = get_info(url.as_str(), &self.options, &self.http_cache).await?;
 
     let context = get_resource_context(&resolved_result.entry.resolved);
+    resource_data.set_kind(HttpUriResource::new(
+      url.to_string(),
+      url.origin().ascii_serialization() + url.path(),
+      mimetype,
+    ));
+    resource_data.set_query(url.query().map(str::to_owned));
+    resource_data.set_fragment(url.fragment().map(str::to_owned));
     resource_data.set_context(context);
-    resource_data.set_resource(url.to_string());
-    resource_data.set_path(url.origin().ascii_serialization() + url.path());
-    if let Some(query) = url.query() {
-      resource_data.set_query(query.to_string());
-    }
-    if let Some(fragment) = url.fragment() {
-      resource_data.set_fragment(fragment.to_string());
-    }
-    if let Some(mime) = mimetype {
-      resource_data.set_mimetype(mime);
-    }
     Ok(true)
   }
 }

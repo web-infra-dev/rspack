@@ -1,12 +1,15 @@
 import binding from '@rspack/binding';
-import { getRawResolve, type Resolve } from './config';
+import { getRawResolve } from './config/adapterResolve';
+import type { Resolve } from './config/types';
 import { Resolver } from './Resolver';
 import { cachedCleverMerge } from './util/cleverMerge';
+import {
+  getRawResolveOptionsWithDependencyType,
+  ResolveOptionsCache,
+  type ResolveOptionsWithDependencyType,
+} from './util/resolveOptionsCache';
 
-export type ResolveOptionsWithDependencyType = Resolve & {
-  dependencyType?: string;
-  resolveToContext?: boolean;
-};
+export type { ResolveOptionsWithDependencyType };
 
 export type WithOptions = {
   withOptions: (
@@ -16,19 +19,9 @@ export type WithOptions = {
 
 export type ResolverWithOptions = Resolver & WithOptions;
 
-type ResolverCache = {
-  direct: WeakMap<ResolveOptionsWithDependencyType, ResolverWithOptions>;
-  stringified: Map<string, ResolverWithOptions>;
-};
-
-const EMPTY_RESOLVE_OPTIONS: ResolveOptionsWithDependencyType = {};
-
-const keepRegExpInCacheKey = (_key: string, value: unknown) =>
-  value instanceof RegExp ? { regexp: String(value) } : value;
-
 export class ResolverFactory {
   #binding: binding.JsResolverFactory;
-  #cache: Map<string, ResolverCache> = new Map();
+  #cache: Map<string, ResolveOptionsCache<ResolverWithOptions>> = new Map();
 
   static __to_binding(
     resolver_factory: ResolverFactory,
@@ -52,14 +45,10 @@ export class ResolverFactory {
     type: string,
     resolveOptionsWithDepType: ResolveOptionsWithDependencyType,
   ): ResolverWithOptions {
-    const { dependencyType, resolveToContext, ...resolve } =
-      resolveOptionsWithDepType;
-
-    const binding = this.#binding.get(type, {
-      ...getRawResolve(resolve),
-      dependencyType,
-      resolveToContext,
-    });
+    const binding = this.#binding.get(
+      type,
+      getRawResolveOptionsWithDependencyType(resolveOptionsWithDepType),
+    );
     const resolver = new Resolver(binding) as ResolverWithOptions;
     const childCache = new WeakMap<
       ResolveOptionsWithDependencyType,
@@ -81,29 +70,15 @@ export class ResolverFactory {
 
   get(
     type: string,
-    resolveOptions: ResolveOptionsWithDependencyType = EMPTY_RESOLVE_OPTIONS,
+    resolveOptions?: ResolveOptionsWithDependencyType,
   ): ResolverWithOptions {
     let typedCaches = this.#cache.get(type);
     if (!typedCaches) {
-      typedCaches = {
-        direct: new WeakMap(),
-        stringified: new Map(),
-      };
+      typedCaches = new ResolveOptionsCache();
       this.#cache.set(type, typedCaches);
     }
-    const cachedResolver = typedCaches.direct.get(resolveOptions);
-    if (cachedResolver) {
-      return cachedResolver;
-    }
-    const ident = JSON.stringify(resolveOptions, keepRegExpInCacheKey);
-    const resolver = typedCaches.stringified.get(ident);
-    if (resolver) {
-      typedCaches.direct.set(resolveOptions, resolver);
-      return resolver;
-    }
-    const newResolver = this.#create(type, resolveOptions);
-    typedCaches.direct.set(resolveOptions, newResolver);
-    typedCaches.stringified.set(ident, newResolver);
-    return newResolver;
+    return typedCaches.getOrCreate(resolveOptions, (options) =>
+      this.#create(type, options),
+    );
   }
 }

@@ -13,6 +13,7 @@ import {
   type JsLoaderRunRequest,
   type JsLoaderRunResult,
   JsLoaderState,
+  type RawResolveOptionsWithDependencyType,
 } from '@rspack/binding';
 
 import {
@@ -38,6 +39,7 @@ import {
   initCommonLoaderContext,
   LoaderObject,
   type LoaderObjectOptions,
+  LoaderResolverCache,
 } from './shared';
 import {
   convertArgs,
@@ -52,8 +54,13 @@ export { LoaderObject };
 const LOADER_PROCESS_NAME = 'Loader Analysis';
 const IS_WASM = Boolean(process.env.WASM);
 
+export function createLoaderRunner(compiler: Compiler) {
+  return runLoaders.bind(null, compiler, new LoaderResolverCache());
+}
+
 export async function runLoaders(
   compiler: Compiler,
+  resolverCache: LoaderResolverCache,
   { inputs, state, context }: JsLoaderRunRequest,
 ): Promise<JsLoaderRunResult> {
   const effects: JsLoaderRunEffects = {};
@@ -97,9 +104,8 @@ export async function runLoaders(
       }),
   );
 
-  const getResolver = memoize(() => {
-    return compiler._lastCompilation!.resolverFactory.get('normal');
-  });
+  const getNativeResolver = (options?: RawResolveOptionsWithDependencyType) =>
+    context.getResolver(options);
 
   const { contextDirectory, getDependencies } = initCommonLoaderContext(
     loaderContext,
@@ -115,8 +121,7 @@ export async function runLoaders(
       state,
       effects,
       getResolver(options) {
-        const resolver = getResolver();
-        return options ? resolver.withOptions(options) : resolver;
+        return resolverCache.get(getNativeResolver, options);
       },
       importModuleNative(
         request,
@@ -137,8 +142,13 @@ export async function runLoaders(
           callback,
         );
       },
-      takeModuleExecutionResult(id) {
-        return compiler.__internal__takeModuleExecutionResult(id);
+      takeModuleExecutionResult(id, callback) {
+        const res = compiler.__internal__takeModuleExecutionResult(id);
+        if (res && !res.ok && res.error != null) {
+          callback(res.error);
+        } else {
+          callback(null, res?.ok ? res.exports : undefined);
+        }
       },
       getModuleIdentifier: () => loaderContext._module.identifier(),
       onImportTraceStart: traceData

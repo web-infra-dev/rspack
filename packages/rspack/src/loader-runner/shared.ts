@@ -5,7 +5,9 @@ import {
   type JsLoaderRunEffects,
   type JsLoaderRunState,
   JsLoaderState,
+  type JsResolver,
   JsRspackSeverity,
+  type RawResolveOptionsWithDependencyType,
 } from '@rspack/binding';
 import {
   OriginalSource,
@@ -21,8 +23,7 @@ import type {
   ResolveCallback,
 } from '../config/adapterRuleUse';
 import type { Loader, Mode } from '../config/types';
-import type { ResolveContext, Resolver } from '../Resolver';
-import type { ResolveOptionsWithDependencyType } from '../ResolverFactory';
+import { type ResolveContext, Resolver } from '../Resolver';
 import { NonErrorEmittedError, type RspackError } from '../RspackError';
 import {
   isNil,
@@ -36,6 +37,11 @@ import {
   parseResource,
   parseResourceWithoutFragment,
 } from '../util/identifier';
+import {
+  getRawResolveOptionsWithDependencyType,
+  ResolveOptionsCache,
+  type ResolveOptionsWithDependencyType,
+} from '../util/resolveOptionsCache';
 import {
   createCodeFilterTextCache,
   invalidateCodeFilterTextCache,
@@ -253,6 +259,27 @@ export function createEmittedFileSource(
   return source;
 }
 
+export type NativeLoaderResolverGetter = (
+  options?: RawResolveOptionsWithDependencyType,
+) => JsResolver;
+
+export class LoaderResolverCache {
+  #cache = new ResolveOptionsCache<Resolver>();
+
+  get(
+    getNativeResolver: NativeLoaderResolverGetter,
+    options?: ResolveOptionsWithDependencyType,
+  ): Resolver {
+    return this.#cache.getOrCreate(
+      options,
+      (key) =>
+        new Resolver(
+          getNativeResolver(getRawResolveOptionsWithDependencyType(key)),
+        ),
+    );
+  }
+}
+
 export type NativeImportModuleFn = (
   request: string,
   layer: string | undefined,
@@ -275,7 +302,10 @@ export interface InitCommonLoaderContextOptions {
   effects: JsLoaderRunEffects;
   getResolver: (options?: ResolveOptionsWithDependencyType) => Resolver;
   importModuleNative: NativeImportModuleFn;
-  takeModuleExecutionResult: (id: number) => unknown;
+  takeModuleExecutionResult: (
+    id: number,
+    callback: (err: unknown, exports?: unknown) => void,
+  ) => void;
   getModuleIdentifier: () => string;
   onImportTraceStart?: () => void;
   onImportTraceEnd?: () => void;
@@ -405,35 +435,32 @@ export function initCommonLoaderContext(
         }
         endImportTrace();
 
-        if (result.errors.length > 0) {
-          let executionError: unknown;
-          try {
-            executionError = takeModuleExecutionResult(result.id);
-          } catch (takeErr) {
-            onError(takeErr);
-            return;
-          }
-          if (executionError != null) {
-            onError(executionError);
+        let delivered = false;
+        const deliver = (err: unknown, exports?: unknown) => {
+          delivered = true;
+          if (err != null) {
+            onError(err);
           } else if (result.errors.length === 1) {
             onError(result.errors[0]);
-          } else {
+          } else if (result.errors.length > 1) {
             const error = new AggregateError(
               result.errors,
               result.errors.map((item: RspackError) => item.message).join('\n'),
             );
             (error as RspackError).hideStack = true;
             onError(error);
+          } else {
+            onDone(exports);
           }
-        } else {
-          let exports: unknown;
-          try {
-            exports = takeModuleExecutionResult(result.id);
-          } catch (takeErr) {
-            onError(takeErr);
-            return;
+        };
+
+        try {
+          takeModuleExecutionResult(result.id, deliver);
+        } catch (err) {
+          if (delivered) {
+            throw err;
           }
-          onDone(exports);
+          onError(err);
         }
       };
     };

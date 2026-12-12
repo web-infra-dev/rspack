@@ -99,7 +99,7 @@ pub struct ESMSpecifierData {
   pub attributes: Option<ImportAttributes>,
 }
 
-#[rspack_macros::implemented_javascript_parser_hooks]
+#[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin {
   fn import(
     &self,
@@ -404,7 +404,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       .javascript_options
       .strict_this_context_on_imports
       .unwrap_or(false)
-      && !direct_import;
+      && !direct_import
+      && members.len() == non_optional_members.len();
     add_import_dependency(parser, range, dep);
 
     parser.walk_arguments(ast.nodes(call_expr.arguments(ast)));

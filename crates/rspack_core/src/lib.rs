@@ -129,8 +129,8 @@ pub use inventory;
 use rspack_cacheable::{cacheable, with::AsPreset};
 use rspack_hash::{RspackHash, RspackHasher};
 pub use rspack_loader_runner::{
-  AdditionalData, BUILTIN_LOADER_PREFIX, ParseMeta, ResourceData, ResourceParsedData, Scheme,
-  get_scheme, parse_resource,
+  AdditionalData, BUILTIN_LOADER_PREFIX, DataUriResource, FileResource, HttpUriResource, ParseMeta,
+  RawResource, ResourceData, ResourceKind, ResourceParsedData, Scheme, get_scheme, parse_resource,
 };
 pub use rspack_macros::{impl_runtime_module, impl_source_map_config};
 pub use rspack_sources;
@@ -331,9 +331,26 @@ pub type ModuleLayer = String;
 
 pub(crate) type SharedPluginDriver = Arc<PluginDriver>;
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default)]
 pub struct ChunkByUkey {
   inner: FxHashMap<ChunkUkey, Chunk>,
+  // Mutable access to a chunk resets the lookup and its scan budget.
+  file_lookup: chunk::ChunkFileLookup,
+}
+
+impl Clone for ChunkByUkey {
+  // Copy the chunks for incremental recovery and rebuild the derived index on demand.
+  fn clone(&self) -> Self {
+    Self {
+      inner: self.inner.clone(),
+      file_lookup: Default::default(),
+    }
+  }
+
+  fn clone_from(&mut self, source: &Self) {
+    self.file_lookup = Default::default();
+    self.inner.clone_from(&source.inner);
+  }
 }
 
 impl ChunkByUkey {
@@ -346,6 +363,7 @@ impl ChunkByUkey {
   }
 
   pub fn get_mut(&mut self, ukey: &ChunkUkey) -> Option<&mut Chunk> {
+    self.file_lookup = Default::default();
     self.inner.get_mut(ukey)
   }
 
@@ -353,6 +371,7 @@ impl ChunkByUkey {
     &mut self,
     ukeys: [&ChunkUkey; N],
   ) -> [Option<&mut Chunk>; N] {
+    self.file_lookup = Default::default();
     self.inner.get_disjoint_mut(ukeys)
   }
 
@@ -369,12 +388,14 @@ impl ChunkByUkey {
   }
 
   pub fn add(&mut self, chunk: Chunk) -> &mut Chunk {
+    self.file_lookup = Default::default();
     let ukey = chunk.ukey();
     debug_assert!(!self.inner.contains_key(&ukey));
     self.inner.entry(ukey).or_insert(chunk)
   }
 
   pub fn remove(&mut self, ukey: &ChunkUkey) -> Option<Chunk> {
+    self.file_lookup = Default::default();
     self.inner.remove(ukey)
   }
 
@@ -382,6 +403,7 @@ impl ChunkByUkey {
     &mut self,
     ukey: ChunkUkey,
   ) -> std::collections::hash_map::Entry<'_, ChunkUkey, Chunk> {
+    self.file_lookup = Default::default();
     self.inner.entry(ukey)
   }
 
@@ -398,6 +420,7 @@ impl ChunkByUkey {
   }
 
   pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Chunk> {
+    self.file_lookup = Default::default();
     self.inner.values_mut()
   }
 
@@ -406,6 +429,7 @@ impl ChunkByUkey {
   }
 
   pub fn iter_mut(&mut self) -> impl Iterator<Item = (&ChunkUkey, &mut Chunk)> {
+    self.file_lookup = Default::default();
     self.inner.iter_mut()
   }
 

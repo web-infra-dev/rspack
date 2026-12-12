@@ -392,7 +392,7 @@ fn add_import_member_reference(
 
 pub struct ImportParserPlugin;
 
-#[rspack_macros::implemented_javascript_parser_hooks]
+#[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
   fn can_collect_destructuring_assignment_properties(
     &self,

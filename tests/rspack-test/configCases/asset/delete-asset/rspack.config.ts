@@ -1,6 +1,6 @@
 import { defineConfig } from '@rspack/cli';
 import type { Compiler } from '@rspack/core';
-import { Compilation, BannerPlugin } from '@rspack/core';
+import { Compilation, BannerPlugin, sources } from '@rspack/core';
 import MinimizerPlugin from 'minimizer-webpack-plugin';
 
 export default defineConfig({
@@ -28,7 +28,19 @@ export default defineConfig({
             stage: Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL,
           },
           () => {
+            // Warm the chunk file index before the devtool stage attaches source maps.
+            const temporarySource = new sources.RawSource('');
+            for (let i = 0; i < 64; i++) {
+              compilation.emitAsset('temporary.txt', temporarySource);
+              compilation.deleteAsset('temporary.txt');
+            }
+
+            const chunk = [...compilation.chunks].find((chunk) =>
+              chunk.files.has('chunk2_js.bundle0.js'),
+            );
+            expect(chunk).toBeDefined();
             compilation.deleteAsset('chunk2_js.bundle0.js');
+            expect(chunk?.files.has('chunk2_js.bundle0.js')).toBe(false);
           },
         );
         compilation.hooks.processAssets.tap(
@@ -37,6 +49,12 @@ export default defineConfig({
             stage: Compilation.PROCESS_ASSETS_STAGE_ANALYSE,
           },
           () => {
+            const chunk = [...compilation.chunks].find((chunk) =>
+              chunk.files.has('chunk_js.bundle0.js'),
+            );
+            expect(chunk?.auxiliaryFiles.has('chunk_js.bundle0.js.map')).toBe(
+              true,
+            );
             expect(compilation.getAsset('chunk_js.bundle0.js')).not.toBe(
               undefined,
             );
@@ -66,6 +84,10 @@ export default defineConfig({
               },
             );
             compilation.deleteAsset('chunk_js.bundle0.js');
+            expect(chunk?.files.has('chunk_js.bundle0.js')).toBe(false);
+            expect(chunk?.auxiliaryFiles.has('chunk_js.bundle0.js.map')).toBe(
+              false,
+            );
             expect(compilation.getAsset('chunk_js.bundle0.js')).toBe(undefined);
             expect(compilation.getAsset('chunk_js.bundle0.js.map')).toBe(
               undefined,

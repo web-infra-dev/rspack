@@ -353,6 +353,7 @@ export declare class JsExportsInfo {
 }
 
 export declare class JsLoaderContext {
+  getResolver(options?: RawResolveOptionsWithDependencyType): JsResolver
   importModule(request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error | null, res?: JsExecuteModuleResult) => void): void
 }
 

@@ -86,6 +86,10 @@ export class WorkerRpcClient<
     });
   }
 
+  get isClosed(): boolean {
+    return this.#closed;
+  }
+
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
