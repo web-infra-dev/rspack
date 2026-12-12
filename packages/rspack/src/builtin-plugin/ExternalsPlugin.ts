@@ -159,7 +159,7 @@ export class ExternalsPlugin extends RspackBuiltinPlugin {
                   result: getRawExternalItemValueFormFnResult(result),
                   externalType: undefined,
                 }),
-              (e) => reject(e),
+              reject,
             );
           } else if (item.length === 1) {
             // No callback and no promise returned, regarded as a synchronous function
