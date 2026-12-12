@@ -14,7 +14,7 @@ use rspack_core::{
   DependenciesBlock as _, FactoryMeta, LibIdentOptions, Module as _, ModuleIdentifier,
   NormalModule, RuntimeModuleCommon, RuntimeModuleStage, SourceType, rspack_sources::Source,
 };
-use rspack_napi::{OneShotRef, WeakRef, napi::bindgen_prelude::*, string::JsStringExt};
+use rspack_napi::{OneShotRef, napi::bindgen_prelude::*, string::JsStringExt};
 use rspack_plugin_runtime::RuntimeModuleFromJs;
 
 use crate::{
@@ -28,7 +28,6 @@ use crate::{
   dependency::DependencyWrapper,
   module_bridge,
   source::{JsSourceFromJs, JsSourceToJs, JsSourceWithLazyMap},
-  symbols,
 };
 
 #[napi(object)]
@@ -129,64 +128,14 @@ pub fn module_set_factory_meta(
   })
 }
 
-#[napi(ts_args_type = "module: Module", ts_return_type = "BuildInfo")]
+#[napi(ts_args_type = "module: Module", ts_return_type = "KnownBuildInfo")]
 pub fn module_get_build_info<'env>(
   env: &'env Env,
   module: Object<'env>,
 ) -> napi::Result<Object<'env>> {
-  let mut this = module;
   let raw_env = env.raw();
-  let reference = unsafe { module_bridge::retain_handle(raw_env, this.raw())? };
-  if let Some(r) = &*reference.build_info_ref.borrow() {
-    return r.as_object(env);
-  }
-  let mut build_info = BuildInfo::new(&reference).get_jsobject(env)?;
-  this.set_property(
-    env.symbol_for(symbols::MODULE_BUILD_INFO_SYMBOL)?,
-    build_info,
-  )?;
-  let r = WeakRef::new(raw_env, &mut build_info)?;
-  let result = r.as_object(env);
-  *reference.build_info_ref.borrow_mut() = Some(r);
-  result
-}
-
-#[napi(ts_args_type = "module: Module, value: BuildInfo")]
-pub fn module_set_build_info(
-  env: &Env,
-  module: Object<'_>,
-  input_object: Object<'_>,
-) -> napi::Result<()> {
-  let mut this = module;
-  let raw_env = env.raw();
-  let reference = unsafe { module_bridge::retain_handle(raw_env, this.raw())? };
-  let new_build_info = BuildInfo::new(&reference);
-  let mut new_instance = new_build_info.get_jsobject(env)?;
-
-  let names = input_object.get_all_property_names(
-    napi::KeyCollectionMode::OwnOnly,
-    napi::KeyFilter::AllProperties,
-    napi::KeyConversion::KeepNumbers,
-  )?;
-  let names = Array::from_unknown(names.to_unknown())?;
-  for index in 0..names.len() {
-    if let Some(name) = names.get::<Unknown>(index)? {
-      let name_clone = Object::from_raw(env.raw(), name.raw());
-      let name_str = name_clone.coerce_to_string()?.into_string();
-      // known build info properties
-      if name_str != "assets" {
-        let value = input_object.get_property::<Unknown, Unknown>(name)?;
-        new_instance.set_property::<Unknown, Unknown>(name, value)?;
-      }
-    }
-  }
-
-  this.set_property(
-    env.symbol_for(symbols::MODULE_BUILD_INFO_SYMBOL)?,
-    new_instance,
-  )?;
-  *reference.build_info_ref.borrow_mut() = Some(WeakRef::new(raw_env, &mut new_instance)?);
-  Ok(())
+  let reference = unsafe { module_bridge::retain_handle(raw_env, module.raw())? };
+  BuildInfo::new(&reference).get_jsobject(env)
 }
 
 #[napi(ts_args_type = "module: Module")]
@@ -281,7 +230,6 @@ pub struct ModuleHandle {
   pub(crate) compiler_id: CompilerId,
   pub(crate) type_id: TypeId,
   original_source_ref: RefCell<Option<OriginalSourceNapiRef>>,
-  build_info_ref: RefCell<Option<WeakRef>>,
 }
 
 impl ModuleHandle {
@@ -292,7 +240,6 @@ impl ModuleHandle {
       type_id: value.type_id,
       pointer: Cell::new(value.pointer),
       original_source_ref: RefCell::new(None),
-      build_info_ref: RefCell::new(None),
     }
   }
 

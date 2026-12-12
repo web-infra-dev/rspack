@@ -32,6 +32,94 @@ declare module '@rspack/binding' {
   }
 }
 
+const knownBuildInfoFields: Set<string> = new Set([
+  'assets',
+  'fileDependencies',
+  'contextDependencies',
+  'missingDependencies',
+  'buildDependencies',
+]);
+
+const knownBuildInfoSymbols: Set<symbol> = new Set([
+  BUILD_INFO_ASSETS_SYMBOL,
+  BUILD_INFO_FILE_DEPENDENCIES_SYMBOL,
+  BUILD_INFO_CONTEXT_DEPENDENCIES_SYMBOL,
+  BUILD_INFO_MISSING_DEPENDENCIES_SYMBOL,
+  BUILD_INFO_BUILD_DEPENDENCIES_SYMBOL,
+  COMMIT_CUSTOM_FIELDS_SYMBOL,
+]);
+
+// Shared own descriptors installed on every KnownBuildInfo instance.
+// Preserve symbol order for Reflect.ownKeys: buildInfoKeys then commitKey.
+const knownBuildInfoProperties: PropertyDescriptorMap = {
+  [BUILD_INFO_ASSETS_SYMBOL]: {
+    enumerable: false,
+    configurable: true,
+    get(this: binding.KnownBuildInfo): binding.Assets {
+      return binding.buildInfoGetAssets(this);
+    },
+  },
+  [BUILD_INFO_FILE_DEPENDENCIES_SYMBOL]: {
+    enumerable: false,
+    configurable: true,
+    get(this: binding.KnownBuildInfo): string[] {
+      return binding.buildInfoGetDependencies(this, 0) as string[];
+    },
+  },
+  [BUILD_INFO_CONTEXT_DEPENDENCIES_SYMBOL]: {
+    enumerable: false,
+    configurable: true,
+    get(this: binding.KnownBuildInfo): string[] {
+      return binding.buildInfoGetDependencies(this, 1) as string[];
+    },
+  },
+  [BUILD_INFO_MISSING_DEPENDENCIES_SYMBOL]: {
+    enumerable: false,
+    configurable: true,
+    get(this: binding.KnownBuildInfo): string[] {
+      return binding.buildInfoGetDependencies(this, 2) as string[];
+    },
+  },
+  [BUILD_INFO_BUILD_DEPENDENCIES_SYMBOL]: {
+    enumerable: false,
+    configurable: true,
+    get(this: binding.KnownBuildInfo): string[] {
+      return binding.buildInfoGetDependencies(this, 3) as string[];
+    },
+  },
+  [COMMIT_CUSTOM_FIELDS_SYMBOL]: {
+    enumerable: false,
+    configurable: true,
+    writable: false,
+    value(this: binding.KnownBuildInfo) {
+      binding.buildInfoCommitExtras(this);
+    },
+  },
+};
+
+export const attachBuildInfoProperties = (
+  target: binding.KnownBuildInfo,
+): binding.BuildInfo => {
+  Object.defineProperties(target, knownBuildInfoProperties);
+  return target as binding.BuildInfo;
+};
+
+export const copyBuildInfoFields = (
+  buildInfo: binding.BuildInfo,
+  input: object,
+) => {
+  const inputRecord = input as Record<PropertyKey, unknown>;
+  for (const key of Reflect.ownKeys(input)) {
+    if (
+      key === 'assets' ||
+      (typeof key === 'symbol' && knownBuildInfoSymbols.has(key))
+    ) {
+      continue;
+    }
+    (buildInfo as Record<PropertyKey, unknown>)[key] = inputRecord[key];
+  }
+};
+
 Object.defineProperty(binding.KnownBuildInfo.prototype, util.inspect.custom, {
   enumerable: true,
   configurable: true,
@@ -107,14 +195,6 @@ Object.defineProperty(binding.KnownBuildInfo.prototype, 'buildDependencies', {
 });
 
 export type { BuildInfo } from '@rspack/binding';
-
-const knownBuildInfoFields: Set<string> = new Set([
-  'assets',
-  'fileDependencies',
-  'contextDependencies',
-  'missingDependencies',
-  'buildDependencies',
-]);
 
 export const commitCustomFieldsToRust = (buildInfo: binding.BuildInfo) => {
   // Sync custom buildInfo fields to the Rust side for later persistent caching by Rust.
