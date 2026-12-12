@@ -42,18 +42,14 @@ function boo() {
 }
 
 function Baz() {
-	function foo() {
-		console.log("inner foo");
-	}
+	;
 	function bar() {
 		console.log("inner bar");
 	}
 	function bog() {
 		console.log("inner bog");
 	}
-	function boo() {
-		console.log("inner boo");
-	}
+	;
 
 	return bar(), bog;
 }

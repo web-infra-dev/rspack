@@ -65,6 +65,12 @@ impl ProvideParserPlugin {
 
 #[rspack_macros::implemented_javascript_parser_hooks]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ProvideParserPlugin {
+  fn local_dce_bailout(&self) -> bool {
+    // A reference inside an unused function can inject a module-level require
+    // whose initialization has side effects.
+    !self.provide.is_empty()
+  }
+
   fn can_rename(&self, _parser: &mut JavascriptParser<'p>, str: &str) -> Option<bool> {
     self.names.contains(str).then_some(true)
   }

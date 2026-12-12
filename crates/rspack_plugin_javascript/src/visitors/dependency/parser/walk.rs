@@ -188,6 +188,10 @@ impl JavascriptParser<'_> {
   }
 
   pub fn walk_statements(&mut self, statements: SubRange<Stmt>) {
+    self.walk_statement_list(statements, false);
+  }
+
+  fn walk_statement_list(&mut self, statements: SubRange<Stmt>, local_dce: bool) {
     let ast = self.ast.ast;
     // A nested statement list can be part of an expression (e.g. a function
     // on the right of an assignment). Its last statement is only local to it.
@@ -206,12 +210,51 @@ impl JavascriptParser<'_> {
       {
         continue;
       }
+      if local_dce
+        && let NodeKindData::Function(function) = ast.kind_data(statement.node_id())
+        && self.remove_unused_local_function(function)
+      {
+        self.prev_statement = Some(statement.span(ast).into());
+        continue;
+      }
       self.walk_statement(statement);
       if self.terminated.is_some() {
         only_function_declaration = true;
       }
     }
     self.prev_statement = prev;
+  }
+
+  fn remove_unused_local_function(&mut self, function: Function) -> bool {
+    let ast = self.ast.ast;
+    let semantic = self.ast.semantic;
+    if function.r#async(ast) || function.generator(ast) {
+      return false;
+    }
+    let Some(symbol) = function
+      .id(ast)
+      .and_then(|id| semantic.symbol_of(id.node_id()))
+    else {
+      return false;
+    };
+    // SWC already indexes all possible reference targets, including ambiguous ones.
+    if semantic.declarations(symbol).len() != 1 || !semantic.uses(symbol).is_empty() {
+      return false;
+    }
+    if *self.local_dce_has_eval.get_or_insert_with(|| {
+      semantic
+        .iter_references()
+        .any(|entry| ast.get_utf8(entry.reference.name) == "eval")
+    }) {
+      return false;
+    }
+
+    let range = function.span(ast).into();
+    self.add_presentational_dependency(std::sync::Arc::new(rspack_core::ConstDependency::new(
+      range,
+      ";".into(),
+    )));
+    true
   }
 
   pub(crate) fn walk_statement(&mut self, statement: Stmt) {
@@ -1497,7 +1540,12 @@ impl JavascriptParser<'_> {
       this.prev_statement = prev;
       this.block_pre_walk_statements(statements);
       this.prev_statement = prev;
-      this.walk_statements(statements);
+      this.walk_statement_list(
+        statements,
+        matches!(this.walk_mode, super::super::WalkMode::LocalDce)
+          && this.is_esm
+          && this.active_synthetic_ast.is_none(),
+      );
     });
   }
 
@@ -1676,6 +1724,14 @@ impl JavascriptParser<'_> {
       return;
     }
 
+    // Define replaces expressions. Visit the whole callee (including a dotted
+    // key) before ordinary call hooks interpret it as a dependency.
+    if callee_member.is_some() && matches!(self.walk_mode, super::super::WalkMode::Defines(_)) {
+      self.walk_expression(callee);
+      self.walk_arguments(ast.nodes(arguments));
+      return;
+    }
+
     let mut callee_expression_info = None;
     if let Some(member) = callee_member {
       let (member_info, await_import_member) =
@@ -1737,6 +1793,16 @@ impl JavascriptParser<'_> {
     } else {
       self.evaluate_expression(callee)
     };
+    // A dotted Define can replace the callee itself. Visiting only its
+    // object would leave the original free name in the generated call.
+    if callee_member.is_some()
+      && matches!(self.walk_mode, super::super::WalkMode::LocalDce)
+      && evaluated_callee.is_primitive_type() == Some(true)
+    {
+      self.walk_expression(callee);
+      self.walk_arguments(ast.nodes(arguments));
+      return;
+    }
     if evaluated_callee.is_identifier() {
       let (members, members_optionals, member_ranges) =
         evaluated_callee.member_path().unwrap_or((&[], &[], &[]));

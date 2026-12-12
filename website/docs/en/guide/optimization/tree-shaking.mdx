@@ -10,7 +10,11 @@ Rspack supports [tree shaking](https://developer.mozilla.org/en-US/docs/Glossary
 
 Think of your application as a tree. The source code and libraries you actually use are the green, living leaves. Dead code is like the brown, dead leaves consumed by autumn. To remove the dead leaves, you shake the tree and they fall off.
 
-Rspack doesn't directly remove dead code—it marks unused exports as potential "dead code". Minification tools then recognize and process these markers. If [minimize](/config/optimization#optimizationminimize) is disabled, you won't see any actual code removal.
+Rspack marks unused exports for removal during [minification](/config/optimization#optimizationminimize).
+
+When parsing ES modules, Rspack also removes unreferenced ordinary function declarations directly inside function bodies. This happens in every mode, including when minification and `optimization.innerGraph` are disabled. Rspack skips the removed function's default parameters and body during dependency collection, so a dynamic import used only there creates no chunk. Static imports at module scope still participate in module evaluation.
+
+Rspack preserves these declarations when the module references `eval` or a parser plugin has unknown compatibility with skipping function bodies.
 
 :::tip What is dead code
 [Dead code](https://en.wikipedia.org/wiki/Dead_code) is code that's no longer executed, typically due to refactoring, optimization, or logical errors. It may be a remnant from previous versions or code that never executes under any condition.
