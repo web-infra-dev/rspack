@@ -17,10 +17,10 @@ function writeAged(filePath, content) {
 	fs.utimesSync(filePath, past, past);
 }
 
-function ageDirs(...dirs) {
+function agePaths(...paths) {
 	const past = new Date(Date.now() - 10_000);
-	for (const dir of dirs) {
-		fs.utimesSync(dir, past, past);
+	for (const p of paths) {
+		fs.lutimesSync(p, past, past);
 	}
 }
 
@@ -126,8 +126,9 @@ export default [
 			);
 			fs.mkdirSync(viewsDir, { recursive: true });
 			writeAged(path.join(outsideSub, "a.js"), 'module.exports = "A";\n');
-			fs.symlinkSync(outsidePkg, path.join(viewsDir, "linked"));
-			ageDirs(outsideSub, outsidePkg, viewsDir, srcDir);
+			const linkedDir = path.join(viewsDir, "linked");
+			fs.symlinkSync(outsidePkg, linkedDir);
+			agePaths(outsideSub, outsidePkg, viewsDir, srcDir, linkedDir);
 
 			const compiler = rspack({
 				context: srcDir,
@@ -204,13 +205,14 @@ export default [
 			writeAged(v2File, "v2-a");
 			fs.mkdirSync(ctxDir, { recursive: true });
 			fs.symlinkSync(v1Dir, linkPath);
-			ageDirs(
+			agePaths(
 				path.dirname(v1File),
 				v1Dir,
 				path.dirname(v2File),
 				v2Dir,
 				ctxDir,
 				srcDir,
+				linkPath,
 			);
 
 			const observed = [];
@@ -305,7 +307,7 @@ export default [
 			writeAged(targetV2, "v2");
 			fs.mkdirSync(ctxDir, { recursive: true });
 			fs.symlinkSync(targetV1, linkPath);
-			ageDirs(outsideDir, ctxDir, srcDir);
+			agePaths(outsideDir, ctxDir, srcDir, linkPath);
 
 			const observed = [];
 			const compiler = rspack({
@@ -414,9 +416,11 @@ export default [
 			writeAged(path.join(outsideDir, "a.js"), 'module.exports = "A";\n');
 			fs.mkdirSync(ctxA, { recursive: true });
 			fs.mkdirSync(ctxB, { recursive: true });
-			fs.symlinkSync(outsideDir, path.join(ctxA, "shared"));
-			fs.symlinkSync(outsideDir, path.join(ctxB, "shared"));
-			ageDirs(outsideDir, ctxA, ctxB, srcDir);
+			const sharedA = path.join(ctxA, "shared");
+			const sharedB = path.join(ctxB, "shared");
+			fs.symlinkSync(outsideDir, sharedA);
+			fs.symlinkSync(outsideDir, sharedB);
+			agePaths(outsideDir, ctxA, ctxB, srcDir, sharedA, sharedB);
 
 			const compiler = rspack({
 				context: srcDir,
@@ -505,9 +509,11 @@ export default [
 			writeAged(path.join(srcDir, "index.js"), "module.exports = 1;\n");
 			writeAged(valueFile, "cycle-v1");
 			fs.mkdirSync(pkgA, { recursive: true });
-			fs.symlinkSync(pkgB, path.join(pkgA, "to-b"));
-			fs.symlinkSync(pkgA, path.join(pkgB, "to-a"));
-			ageDirs(pkgA, pkgB, srcDir);
+			const toB = path.join(pkgA, "to-b");
+			const toA = path.join(pkgB, "to-a");
+			fs.symlinkSync(pkgB, toB);
+			fs.symlinkSync(pkgA, toA);
+			agePaths(pkgA, pkgB, srcDir, toB, toA);
 
 			const observed = [];
 			const compiler = rspack({

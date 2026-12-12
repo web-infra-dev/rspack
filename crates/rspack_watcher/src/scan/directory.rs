@@ -474,7 +474,7 @@ async fn attach_discovered_dir_symlinks(
     if next_ancestry
       .as_slice()
       .iter()
-      .any(|anc| anc.as_path().starts_with(target_norm.as_path()))
+      .any(|ancestor| ancestor.as_path().starts_with(target_norm.as_path()))
     {
       manager.detach_dir_symlink_forward(dir, &link_path);
       continue;
