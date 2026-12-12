@@ -568,8 +568,16 @@ impl<'context> CssModuleParser<'context> {
         self.handle_charset(*range);
         Ok(())
       }
-      css_module_lexer::Dependency::LocalClass { name, range, .. }
-      | css_module_lexer::Dependency::LocalId { name, range, .. } => {
+      css_module_lexer::Dependency::LocalClass { name, range, .. } => {
+        self.reset_current_composes_rule();
+        let (name, start) = if let Some(stripped) = name.strip_prefix('.') {
+          (stripped, range.start + 1)
+        } else {
+          (*name, range.start)
+        };
+        self.handle_local_class_or_id_declaration(name, start, range.end)
+      }
+      css_module_lexer::Dependency::LocalId { name, range, .. } => {
         self.reset_current_composes_rule();
         let (_prefix, name) = name.split_at(1);
         self.handle_local_class_or_id_declaration(name, range.start + 1, range.end)

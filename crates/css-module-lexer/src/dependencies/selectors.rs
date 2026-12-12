@@ -135,6 +135,11 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       return Some(());
     }
     let range = Range::new(start, end);
+    let ident_start = if name.starts_with(empty_token) {
+      start + 1
+    } else {
+      start
+    };
     if mode_data.is_current_local_mode() {
       let explicit = mode_data.is_mode_explicit();
       let dep = match kind {
@@ -159,7 +164,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           SelectorIdentKind::Class => {
             mode_data
               .composes_local_classes
-              .find_local_class(start + 1, end);
+              .find_local_class(ident_start, end);
           }
           SelectorIdentKind::Id => {
             mode_data.composes_local_classes.invalidate();
@@ -170,13 +175,13 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         mode_data.pure_selector = PureSelectorState::Pure;
       }
     } else if kind == SelectorIdentKind::Class && self.selector_square_depth == 0 {
-      let ident = &name[1..];
+      let ident = name.strip_prefix('.').unwrap_or(name);
       if !ident.starts_with("--") && self.contains_icss_symbol(ident) {
         self
           .dependency_context
           .push_dependency(Dependency::ICSSSelectorSymbol {
             name: ident,
-            range: Range::new(start + 1, end),
+            range: Range::new(ident_start, end),
           });
       }
     }
@@ -328,17 +333,18 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     &mut self,
     stream: &mut TokenStream<'_, 's>,
     start: Pos,
+    ident_start: Pos,
     end: Pos,
   ) -> Option<()> {
     let function = stream.function_kind();
-    let name = stream.slice_trusted(start, end);
+    let ident = stream.slice_trusted(ident_start, end);
     if let Some(mode_data) = &mut self.mode_data {
-      if name.eq_ignore_ascii_case(":import(") {
+      if ident.eq_ignore_ascii_case("import(") {
         self.lex_icss_import(stream);
         self.push_empty_replace(Range::new(start, stream.consumed_pos()));
         return Some(());
       }
-      if name.eq_ignore_ascii_case(":global(") || name.eq_ignore_ascii_case(":local(") {
+      if ident.eq_ignore_ascii_case("global(") || ident.eq_ignore_ascii_case("local(") {
         let is_inside_mode_function = mode_data.is_inside_mode_function();
         if is_inside_mode_function {
           self.warn_nested_mode_pseudo(stream, start, end)?;
@@ -357,7 +363,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     if function == FunctionKind::Other && start > 0 && stream.byte_at(start - 1) == Some(b':') {
       let mut normalized = [0; MAX_CSS_KEYWORD_LEN];
       if matches!(
-        decode_css_keyword(stream.slice_trusted(start + 1, end - 1), &mut normalized),
+        decode_css_keyword(stream.slice_trusted(ident_start, end - 1), &mut normalized),
         Some(
           "view-transition-group"
             | "view-transition-image-pair"
@@ -376,13 +382,14 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     &mut self,
     stream: &mut TokenStream<'_, 's>,
     start: Pos,
+    ident_start: Pos,
     end: Pos,
   ) -> Option<()> {
     let Some(mode_data) = &self.mode_data else {
       return Some(());
     };
-    let name = stream.slice_trusted(start, end);
-    if name.eq_ignore_ascii_case(":global") || name.eq_ignore_ascii_case(":local") {
+    let ident = stream.slice_trusted(ident_start, end);
+    if ident.eq_ignore_ascii_case("global") || ident.eq_ignore_ascii_case("local") {
       if mode_data.is_inside_mode_function() {
         self.warn_nested_mode_pseudo(stream, start, end)?;
       }
@@ -402,7 +409,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         }
       }
       self.balanced.push(
-        BalancedItem::new_mode_class(name.eq_ignore_ascii_case(":local"), start, end),
+        BalancedItem::new_mode_class(ident.eq_ignore_ascii_case("local"), start, end),
         self.mode_data.as_mut(),
       );
       self.push_empty_replace(Range::new(
@@ -411,7 +418,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       ));
       return Some(());
     }
-    if matches!(self.scope, Scope::TopLevel) && name.eq_ignore_ascii_case(":export") {
+    if matches!(self.scope, Scope::TopLevel) && ident.eq_ignore_ascii_case("export") {
       self.lex_icss_export(stream)?;
       self.push_empty_replace(Range::new(start, stream.consumed_pos()));
       return Some(());

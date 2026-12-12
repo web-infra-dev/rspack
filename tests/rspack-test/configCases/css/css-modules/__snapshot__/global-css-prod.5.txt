@@ -1168,23 +1168,19 @@ div {
 }
 
 .comments {
-	:/** test */global(.class) {
+	.class {
 		color: red;
 	}
 
-	:/** test */global .class {
+	.class {
 		color: red;
 	}
 
-	:/** test */local(.class) {
+	.fcj_Kv {
 		color: red;
 	}
 
-	:/** test */local .class {
-		color: red;
-	}
-
-	./** test **/class {
+	.fcj_Kv {
 		color: red;
 	}
 
@@ -1192,7 +1188,11 @@ div {
 		color: red;
 	}
 
-	./** test **/class {
+	./** test **/fcj_Kv {
+		color: red;
+	}
+
+	./** test **/fcj_Kv {
 		color: red;
 	}
 }

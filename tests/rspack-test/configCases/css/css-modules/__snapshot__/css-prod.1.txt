@@ -1225,31 +1225,31 @@ div {
 }
 
 .ggk3Zo {
-	:/** test */global(.fcj_Kv) {
+	.class {
 		color: red;
 	}
 
-	:/** test */global .fcj_Kv {
+	.class {
 		color: red;
 	}
 
-	:/** test */local(.fcj_Kv) {
+	.fcj_Kv {
 		color: red;
 	}
 
-	:/** test */local .fcj_Kv {
+	.fcj_Kv {
 		color: red;
 	}
 
-	./** test **/class {
+	./** test **/fcj_Kv {
 		color: red;
 	}
 
-	./** test **/class {
+	./** test **/fcj_Kv {
 		color: red;
 	}
 
-	./** test **/class {
+	./** test **/fcj_Kv {
 		color: red;
 	}
 }
@@ -1797,7 +1797,7 @@ div {
 @keyframes/**test**//**test**/_04p16N/**test**//**test**/{ /* ... */ }
 @keyframes /**test**/ /**test**/ _04p16N /**test**/ /**test**/ { /* ... */ }
 
-./**test**//**test**/class {
+./**test**//**test**/fcj_Kv {
 	background: red;
 }
 

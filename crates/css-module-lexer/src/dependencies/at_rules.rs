@@ -236,16 +236,17 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     }
     let pseudo_start = first.range.start;
     let pseudo_name = stream.next_parser_token().token;
-    let pseudo_end = if matches!(pseudo_name.kind, TokenKind::Ident | TokenKind::Function) {
-      pseudo_name.range.end
-    } else {
-      first.range.end
-    };
-    let pseudo = stream.slice(pseudo_start, pseudo_end)?;
+    let (pseudo_ident_start, pseudo_end) =
+      if matches!(pseudo_name.kind, TokenKind::Ident | TokenKind::Function) {
+        (pseudo_name.range.start, pseudo_name.range.end)
+      } else {
+        (pseudo_start, first.range.end)
+      };
+    let pseudo_ident = stream.slice(pseudo_ident_start, pseudo_end)?;
     if pseudo_name.kind == TokenKind::Function {
-      self.handle_pseudo_function(stream, pseudo_start, pseudo_end)?;
+      self.handle_pseudo_function(stream, pseudo_start, pseudo_ident_start, pseudo_end)?;
     } else if pseudo_name.kind == TokenKind::Ident {
-      self.handle_pseudo_class(stream, pseudo_start, pseudo_end)?;
+      self.handle_pseudo_class(stream, pseudo_start, pseudo_ident_start, pseudo_end)?;
     }
     let mode_data = self
       .mode_data
@@ -253,7 +254,8 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       .expect("CSS Modules mode data must exist while parsing an at-rule name");
     if mode_data.is_pure_mode()
       && !mode_data.is_pure_check_disabled()
-      && (pseudo.eq_ignore_ascii_case(":global(") || pseudo.eq_ignore_ascii_case(":global"))
+      && (pseudo_ident.eq_ignore_ascii_case("global(")
+        || pseudo_ident.eq_ignore_ascii_case("global"))
     {
       self.handle_warning.handle_warning(Warning {
         range: Range::new(pseudo_start, pseudo_end),
@@ -263,10 +265,10 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       });
     }
     let is_function =
-      pseudo.eq_ignore_ascii_case(":local(") || pseudo.eq_ignore_ascii_case(":global(");
+      pseudo_ident.eq_ignore_ascii_case("local(") || pseudo_ident.eq_ignore_ascii_case("global(");
     if !is_function
-      && !pseudo.eq_ignore_ascii_case(":local")
-      && !pseudo.eq_ignore_ascii_case(":global")
+      && !pseudo_ident.eq_ignore_ascii_case("local")
+      && !pseudo_ident.eq_ignore_ascii_case("global")
     {
       self.warn_unexpected(
         Range::new(pseudo_start, pseudo_end),

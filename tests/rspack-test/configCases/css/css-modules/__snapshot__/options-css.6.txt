@@ -1225,31 +1225,31 @@ div {
 }
 
 .my-app-style_module_css-comments {
-	:/** test */global(.my-app-style_module_css-class) {
+	.class {
 		color: red;
 	}
 
-	:/** test */global .my-app-style_module_css-class {
+	.class {
 		color: red;
 	}
 
-	:/** test */local(.my-app-style_module_css-class) {
+	.my-app-style_module_css-class {
 		color: red;
 	}
 
-	:/** test */local .my-app-style_module_css-class {
+	.my-app-style_module_css-class {
 		color: red;
 	}
 
-	./** test **/class {
+	./** test **/my-app-style_module_css-class {
 		color: red;
 	}
 
-	./** test **/class {
+	./** test **/my-app-style_module_css-class {
 		color: red;
 	}
 
-	./** test **/class {
+	./** test **/my-app-style_module_css-class {
 		color: red;
 	}
 }
@@ -1797,7 +1797,7 @@ div {
 @keyframes/**test**//**test**/foo-kf2/**test**//**test**/{ /* ... */ }
 @keyframes /**test**/ /**test**/ foo-kf2 /**test**/ /**test**/ { /* ... */ }
 
-./**test**//**test**/class {
+./**test**//**test**/my-app-style_module_css-class {
 	background: red;
 }
 

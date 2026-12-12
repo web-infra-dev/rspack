@@ -1168,23 +1168,19 @@ div {
 }
 
 .comments {
-	:/** test */global(.class) {
+	.class {
 		color: red;
 	}
 
-	:/** test */global .class {
+	.class {
 		color: red;
 	}
 
-	:/** test */local(.class) {
+	.my-app-style_module_css-class {
 		color: red;
 	}
 
-	:/** test */local .class {
-		color: red;
-	}
-
-	./** test **/class {
+	.my-app-style_module_css-class {
 		color: red;
 	}
 
@@ -1192,7 +1188,11 @@ div {
 		color: red;
 	}
 
-	./** test **/class {
+	./** test **/my-app-style_module_css-class {
+		color: red;
+	}
+
+	./** test **/my-app-style_module_css-class {
 		color: red;
 	}
 }

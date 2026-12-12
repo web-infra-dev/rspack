@@ -634,3 +634,72 @@ fn css_modules_nested_mode_pseudo_class_restores_local_mode() {
   assert_local_id_dependency(input, &dependencies[7], "#id-bar", false);
   assert_eq!(dependencies.len(), 8);
 }
+
+#[test]
+fn css_modules_comments_between_selector_sigil_and_ident() {
+  let input = indoc! {r#"
+        .comments {
+            :/** test */global(.class) {
+                color: red;
+            }
+
+            :/** test */global .class {
+                color: red;
+            }
+
+            :/** test */local(.class) {
+                color: red;
+            }
+
+            :/** test */local .class {
+                color: red;
+            }
+
+            ./** test **/class {
+                color: red;
+            }
+
+            :local(./** test **/class) {
+                color: red;
+            }
+
+            :local ./** test **/class {
+                color: red;
+            }
+        }
+
+        ./**test**//**test**/class {
+            background: red;
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert!(warnings.is_empty());
+  assert_local_class_dependency(input, &dependencies[0], ".comments", false);
+  assert_replace_dependency(input, &dependencies[1], "", ":/** test */global(");
+  assert_replace_dependency(input, &dependencies[2], "", ")");
+  assert_replace_dependency(input, &dependencies[3], "", ":/** test */global ");
+  assert_replace_dependency(input, &dependencies[4], "", ":/** test */local(");
+  assert_local_class_dependency(input, &dependencies[5], ".class", true);
+  assert_replace_dependency(input, &dependencies[6], "", ")");
+  assert_replace_dependency(input, &dependencies[7], "", ":/** test */local ");
+  assert_local_class_dependency(input, &dependencies[8], ".class", true);
+  assert_local_class_dependency(input, &dependencies[9], "class", false);
+  assert_replace_dependency(input, &dependencies[10], "", ":local(");
+  assert_local_class_dependency(input, &dependencies[11], "class", true);
+  assert_replace_dependency(input, &dependencies[12], "", ")");
+  assert_replace_dependency(input, &dependencies[13], "", ":local ");
+  assert_local_class_dependency(input, &dependencies[14], "class", true);
+  assert_local_class_dependency(input, &dependencies[15], "class", false);
+  assert_eq!(dependencies.len(), 16);
+}
+
+#[test]
+fn css_modules_whitespace_between_selector_comments_not_scoped() {
+  let input = "./**test**/ /**test**/class { background: red; }";
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert!(dependencies.is_empty());
+  assert_eq!(
+    warnings.iter().map(ToString::to_string).collect::<Vec<_>>(),
+    ["Invalid class selector syntax"]
+  );
+}
