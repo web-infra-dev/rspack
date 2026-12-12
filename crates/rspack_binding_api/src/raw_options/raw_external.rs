@@ -153,10 +153,13 @@ impl RawExternalItemFnCtx {
     #[allow(clippy::unwrap_used)]
     let inner = self.i.as_ref().unwrap();
     let first = inner.resolve_options_with_dependency_type.clone();
-    let second = Arc::new(
-      normalize_raw_resolve_options_with_dependency_type(options, first.resolve_to_context)
-        .map_err(|e| napi::Error::from_reason(e.to_string()))?,
-    );
+    let second = options
+      .map(|options| {
+        normalize_raw_resolve_options_with_dependency_type(Some(options), first.resolve_to_context)
+      })
+      .transpose()
+      .map_err(|e| napi::Error::from_reason(e.to_string()))?
+      .map(Arc::new);
     let resolver_factory = inner.resolver_factory.clone();
 
     let f: Function<(String, String, Function<'static>), ()> =
@@ -172,7 +175,10 @@ impl RawExternalItemFnCtx {
         callbackify(
           callback,
           async move {
-            let merged_resolve_options = match second.resolve_options.as_ref() {
+            let merged_resolve_options = match second
+              .as_ref()
+              .and_then(|options| options.resolve_options.as_ref())
+            {
               Some(second_resolve_options) => match first.resolve_options.as_ref() {
                 Some(first_resolve_options) => Some(Box::new(
                   first_resolve_options
