@@ -141,7 +141,32 @@ define_hook!(CompilationAfterCodeGeneration: Series(compilation: &Compilation, d
 define_hook!(CompilationChunkHash: Series(compilation: &Compilation, chunk_ukey: &ChunkUkey, hasher: &mut RspackHasher),tracing=false, intercept = true);
 define_hook!(CompilationContentHash: Series(compilation: &Compilation, chunk_ukey: &ChunkUkey, hashes: &mut HashMap<SourceType, RspackHasher>));
 define_hook!(CompilationDependentFullHash: Sync(compilation: &Compilation, chunk_ukey: &ChunkUkey, dependent_full_hash: &mut bool));
+/// Describes source written in one language that a module embeds inside
+/// another's output (for example, CSS embedded in a JavaScript string literal).
+#[derive(Debug)]
+pub struct EmbeddedSourceInfo<'a> {
+  pub source_type: SourceType,
+  pub host_type: SourceType,
+  pub module: &'a dyn crate::Module,
+}
+
 define_hook!(CompilationRenderManifest: Series(compilation: &Compilation, chunk_ukey: &ChunkUkey, manifest: &mut Vec<RenderManifestEntry>, diagnostics: &mut Vec<Diagnostic>),tracing=false);
+define_hook!(
+  CompilationRenderEmbeddedSource: SeriesWaterfall(
+    compilation: &Compilation,
+    data: BoxSource,
+    info: &EmbeddedSourceInfo<'_>
+  ) -> BoxSource,
+  tracing = false
+);
+define_hook!(
+  CompilationEmbeddedSourceHash: Sync(
+    compilation: &Compilation,
+    module: &dyn crate::Module,
+    hasher: &mut RspackHasher
+  ),
+  tracing = false
+);
 define_hook!(CompilationChunkAsset: Series(compilation: &Compilation, chunk_ukey: &ChunkUkey, filename: &str), intercept = true);
 define_hook!(CompilationProcessAssets: Series(compilation: &mut Compilation), intercept = true);
 define_hook!(CompilationAfterProcessAssets: Series(compilation: &Compilation, diagnostics: &mut Vec<Diagnostic>), intercept = true);
@@ -184,6 +209,8 @@ pub struct CompilationHooks {
   pub content_hash: CompilationContentHashHook,
   pub dependent_full_hash: CompilationDependentFullHashHook,
   pub render_manifest: CompilationRenderManifestHook,
+  pub render_embedded_source: CompilationRenderEmbeddedSourceHook,
+  pub embedded_source_hash: CompilationEmbeddedSourceHashHook,
   pub chunk_asset: CompilationChunkAssetHook,
   pub process_assets: CompilationProcessAssetsHook,
   pub after_process_assets: CompilationAfterProcessAssetsHook,

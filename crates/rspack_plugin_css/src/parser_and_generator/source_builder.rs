@@ -94,11 +94,27 @@ impl CssSourceBuilder {
     }
   }
 
-  pub(crate) fn into_css_text(self, options: &CompilerOptions) -> String {
+  pub(crate) fn into_embedded_source(self) -> BoxSource {
     let source = self.into_source();
-    let mut css_text = crate::utils::AUTO_PUBLIC_PATH_MATCHER
-      .replace(&source.source().into_string_lossy(), "")
-      .into_owned();
+    let content = source.source().into_string_lossy();
+    let auto_public_path_matches: Vec<_> = crate::utils::AUTO_PUBLIC_PATH_MATCHER
+      .find_iter(&content)
+      .collect();
+    drop(content);
+
+    if auto_public_path_matches.is_empty() {
+      source
+    } else {
+      let mut replace = ReplaceSource::new(source);
+      for range in auto_public_path_matches {
+        replace.replace(range.start as u32, range.end as u32, String::new(), None);
+      }
+      replace.boxed()
+    }
+  }
+
+  pub(crate) fn format_embedded_css_text(source: &dyn Source, options: &CompilerOptions) -> String {
+    let mut css_text = source.source().into_string_lossy().into_owned();
 
     if let Some(devtool) = options.css_devtool().filter(|s| s.starts_with("inline-"))
       && let Some(mut source_map) = source.map(&MapOptions::new(!devtool.contains("cheap")))

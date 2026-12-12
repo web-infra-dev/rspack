@@ -284,7 +284,7 @@ impl ParserAndGenerator for CssParserAndGenerator {
     );
     match requested_source_type {
       SourceType::Css => generator.generate_css_source(),
-      SourceType::JavaScript => generator.generate_javascript_source(),
+      SourceType::JavaScript => generator.generate_javascript_source().await,
       source_type => panic!("Unsupported source type: {source_type:?}"),
     }
   }
@@ -341,6 +341,17 @@ impl ParserAndGenerator for CssParserAndGenerator {
       Some(CssExportType::Text | CssExportType::Style | CssExportType::CssStyleSheet)
     ) {
       compilation.options.css_devtool().hash(&mut hasher);
+    }
+    let embeds_css = matches!(
+      export_type,
+      Some(CssExportType::Text | CssExportType::CssStyleSheet)
+    ) || (export_type == Some(CssExportType::Style) && !self.exports_only);
+    if embeds_css {
+      compilation
+        .plugin_driver
+        .compilation_hooks
+        .embedded_source_hash
+        .call(compilation, module, &mut hasher)?;
     }
     hash::hash_css_modules(module, compilation, &mut hasher);
     Ok(hasher.digest(&compilation.options.output.hash_digest))

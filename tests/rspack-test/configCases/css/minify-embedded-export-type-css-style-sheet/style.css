@@ -1,0 +1,8 @@
+@import "./imported.css";
+
+.a {
+	color : #ff0000 ;
+	margin : 10px 10px 10px 10px ;
+}
+
+.empty {   }
