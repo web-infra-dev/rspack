@@ -303,6 +303,14 @@ impl JsLoaderContext {
         None::<fn(&Env, &mut _)>,
       );
     };
+    let import_guard = if self.worker.is_some() {
+      Some(
+        crate::js_tasks::spawn_import_loop()
+          .map_err(|err| napi::Error::new(err.status.into(), err.reason))?,
+      )
+    } else {
+      None
+    };
     let (tsfn_manager, public_path) = if let Some(public_path) = public_path {
       let is_function = public_path
         .get_type()
@@ -343,6 +351,7 @@ impl JsLoaderContext {
       }),
       Some(move |_: &Env, _: &mut _| {
         drop(tsfn_manager);
+        drop(import_guard);
       }),
     )
   }
