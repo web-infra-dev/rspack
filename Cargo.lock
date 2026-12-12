@@ -4074,7 +4074,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sftrace-setup",
- "simd-json",
  "slotmap",
  "swc_core",
  "tokio",

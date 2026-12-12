@@ -384,7 +384,7 @@ export declare class JsNativeSource {
 
 export declare class JsResolver {
   resolveSync(path: string, request: string): string | undefined
-  resolve(path: string, request: string, callback: (err: null | Error, req?: string) => void): void
+  resolve(path: string, request: string, callback: (err: null | Error, res?: JsResolveResponse) => void): void
 }
 
 export declare class JsResolverFactory {
@@ -448,7 +448,7 @@ export declare class NativeWatchResult {
 
 export declare class RawExternalItemFnCtx {
   data(): RawExternalItemFnCtxData
-  getResolve(options?: RawResolveOptionsWithDependencyType | undefined | null): (context: string, path: string, callback: (error?: Error, text?: string) => void) => void
+  getResolve(options?: RawResolveOptionsWithDependencyType | undefined | null): (context: string, path: string, callback: (error?: Error, req?: JsResolveRequest) => void) => void
 }
 
 export declare class ReadonlyResourceData {
@@ -1081,6 +1081,21 @@ export interface JsResolveData {
 export interface JsResolveForSchemeArgs {
   resourceData: JsResourceData
   scheme: string
+}
+
+export interface JsResolveRequest {
+  path: string
+  query: string
+  fragment: string
+  descriptionFileData?: unknown
+  descriptionFilePath?: string
+}
+
+export interface JsResolveResponse {
+  error?: string
+  request?: JsResolveRequest
+  fileDependencies: Array<string>
+  missingDependencies: Array<string>
 }
 
 export interface JsResourceData {
