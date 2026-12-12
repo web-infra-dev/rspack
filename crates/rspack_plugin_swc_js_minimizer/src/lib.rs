@@ -173,8 +173,21 @@ impl std::hash::Hash for ExtractComments {
 #[derive(Debug)]
 struct NormalizedExtractComments {
   filename: String,
-  condition: RspackRegex,
+  custom_condition: Option<RspackRegex>,
   banner: Option<String>,
+}
+
+impl NormalizedExtractComments {
+  fn matches(&self, text: &str) -> bool {
+    if let Some(condition) = &self.custom_condition {
+      return condition.test(text);
+    }
+
+    text.trim_start_matches('*').starts_with('!')
+      || text.contains("@lic")
+      || text.contains("@preserve")
+      || text.contains("@cc_on")
+  }
 }
 
 #[plugin]
@@ -182,6 +195,7 @@ struct NormalizedExtractComments {
 pub struct SwcJsMinimizerRspackPlugin {
   options: PluginOptions,
   options_hash: u64,
+  use_default_comment_matcher: bool,
 }
 
 impl SwcJsMinimizerRspackPlugin {
@@ -192,7 +206,11 @@ impl SwcJsMinimizerRspackPlugin {
     PLUGIN_NAME.hash(&mut hasher);
     options.hash(&mut hasher);
     let options_hash = hasher.finish();
-    Self::new_inner(options, options_hash)
+    // Only specialize the exact flagless pattern from SwcJsMinimizerPlugin.ts.
+    let use_default_comment_matcher = options.extract_comments.as_ref().is_some_and(|extract| {
+      extract.condition_flags.is_empty() && extract.condition == r"@preserve|@lic|@cc_on|^\**!"
+    });
+    Self::new_inner(options, options_hash, use_default_comment_matcher)
   }
 }
 
@@ -240,18 +258,22 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
   let (tx, rx) = mpsc::channel::<Vec<Diagnostic>>();
   // collect all extracted comments info
   let all_extracted_comments = Mutex::new(FxHashMap::default());
-  let extract_comments_condition = options.extract_comments.as_ref().map(|extract_comment| {
-    RspackRegex::with_flags(
-      extract_comment.condition.as_ref(),
-      extract_comment.condition_flags.as_ref(),
-    )
-    .unwrap_or_else(|_| {
-      panic!(
-        "`/{}/{}` is invalid extractComments condition",
-        extract_comment.condition, extract_comment.condition_flags
+  let custom_condition = options
+    .extract_comments
+    .as_ref()
+    .filter(|_| !self.use_default_comment_matcher)
+    .map(|extract_comment| {
+      RspackRegex::with_flags(
+        extract_comment.condition.as_ref(),
+        extract_comment.condition_flags.as_ref(),
       )
-    })
-  });
+      .unwrap_or_else(|_| {
+        panic!(
+          "`/{}/{}` is invalid extractComments condition",
+          extract_comment.condition, extract_comment.condition_flags
+        )
+      })
+    });
   let enter_span = tracing::Span::current();
 
   let mut assets = compilation
@@ -361,7 +383,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           };
           NormalizedExtractComments {
             filename: comments_filename,
-            condition: extract_comments_condition.as_ref().expect("must exist").clone(),
+            custom_condition: custom_condition.clone(),
             banner
           }
         });
@@ -375,7 +397,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 
             leading_trivial.iter().for_each(|(_, comments)| {
               comments.iter().for_each(|c| {
-                if extract_comments.condition.test(&c.text) {
+                if extract_comments.matches(&c.text) {
                   let comment = match c.kind {
                     CommentKind::Line => {
                       format!("//{}", c.text)
@@ -390,7 +412,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
             });
             trailing_trivial.iter().for_each(|(_, comments)| {
               comments.iter().for_each(|c| {
-                if extract_comments.condition.test(&c.text) {
+                if extract_comments.matches(&c.text) {
                   let comment = match c.kind {
                     CommentKind::Line => {
                       format!("//{}", c.text)
