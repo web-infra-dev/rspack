@@ -228,6 +228,12 @@ const createArtifactIdentity = (
   buildSettings?: ReturnType<typeof getBuildSettings>,
 ) => {
   const hash = createHash('xxhash64');
+  // Keep absolute and relative requests distinct when both resolve to the
+  // same file, without hashing the checkout path.
+  const requestIdentity = (value: string) => {
+    const normalized = contextify(context, value, undefined);
+    return normalized === value ? value : { absolute: normalized };
+  };
   const resourceIdentity = relative(context, request.request).replaceAll(
     '\\',
     '/',
@@ -238,13 +244,13 @@ const createArtifactIdentity = (
   hash.update(
     Buffer.from(
       JSON.stringify([
-        request.configKey,
+        requestIdentity(request.configKey),
         request.shareKey,
         toShareScopes(request.shareScope),
         request.layer ?? null,
         request.issuerLayer ?? null,
-        request.configuredRequest,
-        request.fallbackImport,
+        requestIdentity(request.configuredRequest),
+        requestIdentity(request.fallbackImport),
         resourceIdentity,
         request.version,
       ]),

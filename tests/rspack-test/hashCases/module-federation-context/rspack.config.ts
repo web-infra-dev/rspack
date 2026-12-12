@@ -3,23 +3,22 @@ import { defineConfig } from '@rspack/cli';
 import { type Configuration, container } from '@rspack/core';
 
 export default defineConfig(
-  [false, true].flatMap((enhanced) =>
+  ['v1', 'enhanced', 'tree-shaking'].flatMap((mode) =>
     ['a', 'longer-workspace-b'].map((directory): Configuration => {
+      const enhanced = mode !== 'v1';
       const context = path.resolve(import.meta.dirname, directory);
       const ModuleFederationPlugin = enhanced
         ? container.ModuleFederationPlugin
         : container.ModuleFederationPluginV1;
 
       return {
+        name: mode,
         mode: 'production',
         context,
         entry: './index.js',
         devtool: false,
         output: {
-          path: path.resolve(
-            import.meta.dirname,
-            `dist/${enhanced ? 'enhanced' : 'v1'}/${directory}`,
-          ),
+          path: path.resolve(import.meta.dirname, `dist/${mode}/${directory}`),
           filename: '[name].[contenthash].js',
           chunkFilename: '[id].[contenthash].js',
         },
@@ -45,6 +44,10 @@ export default defineConfig(
                 version: '2.0.0',
                 requiredVersion: '^2.0.0',
                 singleton: false,
+                ...(mode === 'tree-shaking' && {
+                  layer: 'client',
+                  treeShaking: { mode: 'runtime-infer' as const },
+                }),
               },
             },
             ...(enhanced

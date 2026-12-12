@@ -58,16 +58,25 @@ export default {
       );
 
       const assets = (json) => json.assets.map((asset) => asset.name).sort();
-      expect(assets(jsonA)).toEqual(assets(jsonB));
-      for (const asset of assets(jsonA)) {
-        const contentA = fs.readFileSync(
-          path.join(a.compilation.outputOptions.path, asset),
+      const files = assets(jsonA);
+      expect(files).toEqual(assets(jsonB));
+      const read = (build, asset) =>
+        fs.readFileSync(
+          path.join(build.compilation.outputOptions.path, asset),
           'utf8',
         );
-        const contentB = fs.readFileSync(
-          path.join(b.compilation.outputOptions.path, asset),
-          'utf8',
+      if (a.compilation.options.name === 'tree-shaking') {
+        // The fallback is emitted by a separate compiler, outside the main asset list.
+        const manifest = JSON.parse(read(a, 'mf-manifest.json'));
+        const shared = manifest.shared.find(
+          (item) => item.name === 'shared-lib-b',
         );
+        expect(shared.fallback).toContain('/variant-');
+        files.push(shared.fallback);
+      }
+      for (const asset of files) {
+        const contentA = read(a, asset);
+        const contentB = read(b, asset);
         expect(contentA).toBe(contentB);
         expect(contentA).not.toContain(a.compilation.options.context);
         expect(contentB).not.toContain(b.compilation.options.context);

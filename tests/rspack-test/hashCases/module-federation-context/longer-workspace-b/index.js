@@ -1,3 +1,3 @@
-import './lazy';
-import 'shared-lib';
+import('./lazy');
+import('shared-lib');
 import 'shared-lib-b';
