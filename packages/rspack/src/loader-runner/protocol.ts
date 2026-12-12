@@ -1,6 +1,22 @@
+import type { OutputNormalized } from '../config/normalization';
+import type { Mode } from '../config/types';
 import type { Logger } from '../logging/Logger';
 import type { ResolveRequest } from '../Resolver';
 import type { WorkerError } from '../util/worker/types';
+
+export interface WorkerCompilerOptions {
+  mode: Mode | undefined;
+  experimentsCss: boolean | undefined;
+  rootContext: string;
+  loaderOptions: Record<string, unknown> | undefined;
+  outputOptions: {
+    environment: OutputNormalized['environment'];
+    hashSalt: OutputNormalized['hashSalt'];
+    hashFunction: OutputNormalized['hashFunction'];
+    hashDigest: OutputNormalized['hashDigest'];
+    hashDigestLength: OutputNormalized['hashDigestLength'];
+  };
+}
 
 export enum RequestType {
   AddDependency = 'AddDependency',
