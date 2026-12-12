@@ -485,6 +485,12 @@ export interface AssetInfoRelated {
 
 export declare function async(path: string, request: string): Promise<ResolveResult>
 
+export declare function buildInfoCommitExtras(buildInfo: KnownBuildInfo): void
+
+export declare function buildInfoGetAssets(buildInfo: KnownBuildInfo): Assets
+
+export declare function buildInfoGetDependencies(buildInfo: KnownBuildInfo, kind: number): unknown
+
 export interface BuiltinPlugin {
   name: BuiltinPluginName | CustomPluginName
   options: unknown
@@ -1675,7 +1681,7 @@ export declare function moduleEmitFile(module: Module, filename: string, source:
 
 export declare function moduleGetBlocks(module: Module): AsyncDependenciesBlock[]
 
-export declare function moduleGetBuildInfo(module: Module): BuildInfo
+export declare function moduleGetBuildInfo(module: Module): KnownBuildInfo
 
 export declare function moduleGetContext(module: Module): string | undefined
 
@@ -1709,8 +1715,6 @@ export declare enum ModuleKind {
 }
 
 export declare function moduleLibIdent(module: Module, options: JsLibIdentOptions): string | null
-
-export declare function moduleSetBuildInfo(module: Module, value: BuildInfo): void
 
 export declare function moduleSetFactoryMeta(module: Module, factoryMeta: JsFactoryMeta): void
 
