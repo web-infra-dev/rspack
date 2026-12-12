@@ -19,11 +19,89 @@ use crate::{
   },
 };
 
+// The built-in suffix has a fixed registration order. Keep its concrete types so
+// that the compiler can discard default hooks and directly call implemented ones.
+// Brackets insert always-enabled unit structs at their registration position.
+macro_rules! define_builtin_plugins {
+  ($( $( [ $($always:ident),+ ] )? $field:ident: $ty:ident ),+ $(,)?) => {
+    #[derive(Default)]
+    #[cfg_attr(allocative, derive(rspack_allocative::Allocative))]
+    pub(crate) struct BuiltinPlugins {
+      $( pub(crate) $field: Option<super::$ty>, )+
+    }
+
+    macro_rules! dispatch_builtins {
+      ($builtins:expr, $invoke:ident, $method:ident, $args:tt) => {{
+        $(
+          $($({
+            let plugin = &super::$always;
+            $invoke!(plugin, $method, $args);
+          })+)?
+          if let Some(plugin) = &$builtins.$field {
+            $invoke!(plugin, $method, $args);
+          }
+        )+
+      }};
+    }
+  };
+}
+
+define_builtin_plugins! {
+  [InitializeEvaluating, JavascriptMetaInfoPlugin, ConstPlugin, UseStrictPlugin]
+  require_context_dependency: RequireContextDependencyParserPlugin,
+  require_ensure_dependencies_block: RequireEnsureDependenciesBlockParserPlugin,
+  [CompatibilityPlugin]
+  esm_detection: ESMDetectionParserPlugin,
+  import_meta_context_dependency: ImportMetaContextDependencyParserPlugin,
+  import_meta: ImportMetaPlugin,
+  import_meta_disabled: ImportMetaDisabledPlugin,
+  esm_import_dependency: ESMImportDependencyParserPlugin,
+  esm_export_dependency: ESMExportDependencyParserPlugin,
+  amd_require_dependencies_block: AMDRequireDependenciesBlockParserPlugin,
+  amd_define_dependency: AMDDefineDependencyParserPlugin,
+  amd: AMDParserPlugin,
+  common_js_imports: CommonJsImportsParserPlugin,
+  common_js: CommonJsPlugin,
+  common_js_exports: CommonJsExportsParserPlugin,
+  node_stuff: NodeStuffPlugin,
+  api: APIPlugin,
+  import: ImportParserPlugin,
+  worker: WorkerPlugin,
+  override_strict: OverrideStrictPlugin,
+  const_value: ConstValuePlugin,
+  inner_graph: InnerGraphParserPlugin,
+  side_effects: SideEffectsParserPlugin,
+}
+
+macro_rules! bail {
+  ($plugin:ident, $method:ident, $args:tt) => {
+    if let Some(result) = $plugin.$method $args {
+      return Some(result);
+    }
+  };
+}
+
+macro_rules! notify {
+  ($plugin:ident, $method:ident, $args:tt) => {
+    $plugin.$method $args;
+  };
+}
+
+macro_rules! dispatch {
+  ($drive:ident, $invoke:ident, $hook:ident, $method:ident, $args:tt) => {{
+    for plugin in $drive.plugins_for(JavascriptParserPluginHook::$hook) {
+      $invoke!(plugin, $method, $args);
+    }
+    dispatch_builtins!($drive.builtins, $invoke, $method, $args);
+  }};
+}
+
 const PLUGIN_BITMASK_BITS: usize = u64::BITS as usize;
 
 // Keep typed array traversal: the pinned reflection compiler does not normalize const lengths.
 #[cfg_attr(allocative, derive(rspack_allocative::Allocative))]
 pub struct JavaScriptParserPluginDrive {
+  builtins: BuiltinPlugins,
   plugins: Vec<BoxJavascriptParserPlugin>,
   // Each bit stores whether the plugin at the same index implements the hook.
   // This keeps hook dispatch allocation-free for the common case while preserving plugin order.
@@ -50,7 +128,7 @@ impl<'a> Iterator for PluginBitmaskIter<'a> {
 }
 
 impl JavaScriptParserPluginDrive {
-  pub fn new(plugins: Vec<BoxJavascriptParserPlugin>) -> Self {
+  pub(crate) fn new(plugins: Vec<BoxJavascriptParserPlugin>, builtins: BuiltinPlugins) -> Self {
     assert!(
       plugins.len() <= PLUGIN_BITMASK_BITS,
       "JavaScript parser plugin bitmask supports at most {PLUGIN_BITMASK_BITS} parser plugins"
@@ -71,6 +149,7 @@ impl JavaScriptParserPluginDrive {
     }
 
     Self {
+      builtins,
       plugins,
       plugins_by_hook,
     }
@@ -88,17 +167,23 @@ impl JavaScriptParserPluginDrive {
 
 impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive {
   fn top_level_await_expr(&self, parser: &mut JavascriptParser<'p>, expr: AwaitExpression) {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::TopLevelAwaitExpr) {
-      // `SyncBailHook` but without return value
-      plugin.top_level_await_expr(parser, expr);
-    }
+    dispatch!(
+      self,
+      notify,
+      TopLevelAwaitExpr,
+      top_level_await_expr,
+      (parser, expr)
+    );
   }
 
   fn top_level_for_of_await_stmt(&self, parser: &mut JavascriptParser<'p>, stmt: ForOfStatement) {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::TopLevelForOfAwaitStmt) {
-      // `SyncBailHook` but without return value
-      plugin.top_level_for_of_await_stmt(parser, stmt);
-    }
+    dispatch!(
+      self,
+      notify,
+      TopLevelForOfAwaitStmt,
+      top_level_for_of_await_stmt,
+      (parser, stmt)
+    );
   }
 
   fn top_level_await_using_declaration(
@@ -106,31 +191,22 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     parser: &mut JavascriptParser<'p>,
     decl: VariableDeclaration,
   ) {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::TopLevelAwaitUsingDeclaration) {
-      // `SyncBailHook` but without return value
-      plugin.top_level_await_using_declaration(parser, decl);
-    }
+    dispatch!(
+      self,
+      notify,
+      TopLevelAwaitUsingDeclaration,
+      top_level_await_using_declaration,
+      (parser, decl)
+    );
   }
 
   fn program(&self, parser: &mut JavascriptParser<'p>, ast: Program) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::Program) {
-      let res = plugin.program(parser, ast);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(self, bail, Program, program, (parser, ast));
     None
   }
 
   fn finish(&self, parser: &mut JavascriptParser<'p>) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::Finish) {
-      let res = plugin.finish(parser);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(self, bail, Finish, finish, (parser));
     None
   }
 
@@ -139,24 +215,24 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     parser: &mut JavascriptParser<'p>,
     decl: Stmt,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::BlockPreModuleDeclaration) {
-      let res = plugin.block_pre_module_declaration(parser, decl);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(
+      self,
+      bail,
+      BlockPreModuleDeclaration,
+      block_pre_module_declaration,
+      (parser, decl)
+    );
     None
   }
 
   fn module_declaration(&self, parser: &mut JavascriptParser<'p>, decl: Stmt) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::ModuleDeclaration) {
-      let res = plugin.module_declaration(parser, decl);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(
+      self,
+      bail,
+      ModuleDeclaration,
+      module_declaration,
+      (parser, decl)
+    );
     None
   }
 
@@ -166,13 +242,7 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     expr: CallExpression,
     name: &str,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::Call) {
-      let res = plugin.call(parser, expr, name);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(self, bail, Call, call, (parser, expr, name));
     None
   }
 
@@ -182,13 +252,7 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     expr: HookMemberExpression,
     for_name: &str,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::Member) {
-      let res = plugin.member(parser, expr, for_name);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(self, bail, Member, member, (parser, expr, for_name));
     None
   }
 
@@ -201,20 +265,20 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     members_optionals: &[bool],
     member_ranges: &[Span],
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::MemberChain) {
-      let res = plugin.member_chain(
+    dispatch!(
+      self,
+      bail,
+      MemberChain,
+      member_chain,
+      (
         parser,
         expr,
         for_name,
         members,
         members_optionals,
-        member_ranges,
-      );
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+        member_ranges
+      )
+    );
     None
   }
 
@@ -227,31 +291,25 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     members_optionals: &[bool],
     member_ranges: &[Span],
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::CallMemberChain) {
-      let res = plugin.call_member_chain(
+    dispatch!(
+      self,
+      bail,
+      CallMemberChain,
+      call_member_chain,
+      (
         parser,
         expr,
         for_name,
         members,
         members_optionals,
-        member_ranges,
-      );
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+        member_ranges
+      )
+    );
     None
   }
 
   fn is_pure(&self, parser: &mut JavascriptParser<'p>, expr: Expr) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::IsPure) {
-      let res = plugin.is_pure(parser, expr);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(self, bail, IsPure, is_pure, (parser, expr));
     None
   }
 
@@ -265,21 +323,21 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     member_ranges: &[Span],
     for_name: &str,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::MemberChainOfCallMemberChain) {
-      let res = plugin.member_chain_of_call_member_chain(
+    dispatch!(
+      self,
+      bail,
+      MemberChainOfCallMemberChain,
+      member_chain_of_call_member_chain,
+      (
         parser,
         member_expr,
         callee_members,
         call_expr,
         members,
         member_ranges,
-        for_name,
-      );
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+        for_name
+      )
+    );
     None
   }
 
@@ -293,21 +351,21 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     member_ranges: &[Span],
     for_name: &str,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::CallMemberChainOfCallMemberChain) {
-      let res = plugin.call_member_chain_of_call_member_chain(
+    dispatch!(
+      self,
+      bail,
+      CallMemberChainOfCallMemberChain,
+      call_member_chain_of_call_member_chain,
+      (
         parser,
         call_expr,
         callee_members,
         inner_call_expr,
         members,
         member_ranges,
-        for_name,
-      );
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+        for_name
+      )
+    );
     None
   }
 
@@ -318,13 +376,7 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     span: Span,
     for_name: &str,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::Assign) {
-      let res = plugin.assign(parser, expr, span, for_name);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(self, bail, Assign, assign, (parser, expr, span, for_name));
     None
   }
 
@@ -336,13 +388,13 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     member_ranges: &[Span],
     for_name: &str,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::AssignMemberChain) {
-      let res = plugin.assign_member_chain(parser, expr, members, member_ranges, for_name);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(
+      self,
+      bail,
+      AssignMemberChain,
+      assign_member_chain,
+      (parser, expr, members, member_ranges, for_name)
+    );
     None
   }
 
@@ -353,13 +405,7 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     for_name: &str,
   ) -> Option<bool> {
     assert!(expr.operator(parser.ast.ast) == UnaryOperator::Typeof);
-    for plugin in self.plugins_for(JavascriptParserPluginHook::Typeof) {
-      let res = plugin.r#typeof(parser, expr, for_name);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(self, bail, Typeof, r#typeof, (parser, expr, for_name));
     None
   }
 
@@ -368,13 +414,13 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     parser: &mut JavascriptParser<'p>,
     expr: LogicalExpression,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::ExpressionLogicalOperator) {
-      let res = plugin.expression_logical_operator(parser, expr);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(
+      self,
+      bail,
+      ExpressionLogicalOperator,
+      expression_logical_operator,
+      (parser, expr)
+    );
     None
   }
 
@@ -383,46 +429,34 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     parser: &mut JavascriptParser<'p>,
     expr: BinaryExpression,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::BinaryExpression) {
-      let res = plugin.binary_expression(parser, expr);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(
+      self,
+      bail,
+      BinaryExpression,
+      binary_expression,
+      (parser, expr)
+    );
     None
   }
 
   fn statement(&self, parser: &mut JavascriptParser<'p>, stmt: Stmt) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::Statement) {
-      let res = plugin.statement(parser, stmt);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(self, bail, Statement, statement, (parser, stmt));
     None
   }
 
   fn unused_statement(&self, parser: &mut JavascriptParser<'p>, stmt: Stmt) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::UnusedStatement) {
-      let res = plugin.unused_statement(parser, stmt);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(
+      self,
+      bail,
+      UnusedStatement,
+      unused_statement,
+      (parser, stmt)
+    );
     None
   }
 
   fn statement_if(&self, parser: &mut JavascriptParser<'p>, expr: IfStatement) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::StatementIf) {
-      let res = plugin.statement_if(parser, expr);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(self, bail, StatementIf, statement_if, (parser, expr));
     None
   }
 
@@ -432,13 +466,7 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     expr: VariableDeclarator,
     stmt: VariableDeclaration,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::Declarator) {
-      let res = plugin.declarator(parser, expr, stmt);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(self, bail, Declarator, declarator, (parser, expr, stmt));
     None
   }
 
@@ -448,13 +476,13 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     expr: NewExpression,
     for_name: &str,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::NewExpression) {
-      let res = plugin.new_expression(parser, expr, for_name);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(
+      self,
+      bail,
+      NewExpression,
+      new_expression,
+      (parser, expr, for_name)
+    );
     None
   }
 
@@ -464,13 +492,7 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     span: Span,
     for_name: &str,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::Identifier) {
-      let res = plugin.identifier(parser, span, for_name);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(self, bail, Identifier, identifier, (parser, span, for_name));
     None
   }
 
@@ -480,13 +502,13 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     super_class: Expr,
     class: Class,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::ClassExtendsExpression) {
-      let res = plugin.class_extends_expression(parser, super_class, class);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(
+      self,
+      bail,
+      ClassExtendsExpression,
+      class_extends_expression,
+      (parser, super_class, class)
+    );
     None
   }
 
@@ -496,13 +518,13 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     member: ClassElement,
     class: Class,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::ClassBodyElement) {
-      let res = plugin.class_body_element(parser, member, class);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(
+      self,
+      bail,
+      ClassBodyElement,
+      class_body_element,
+      (parser, member, class)
+    );
     None
   }
 
@@ -513,13 +535,13 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     expr_span: Span,
     class: Class,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::ClassBodyValue) {
-      let res = plugin.class_body_value(parser, element, expr_span, class);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(
+      self,
+      bail,
+      ClassBodyValue,
+      class_body_value,
+      (parser, element, expr_span, class)
+    );
     None
   }
 
@@ -529,13 +551,7 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     expr: ThisExpression,
     for_name: &str,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::This) {
-      let res = plugin.this(parser, expr, for_name);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(self, bail, This, this, (parser, expr, for_name));
     None
   }
 
@@ -544,13 +560,7 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     parser: &mut JavascriptParser<'p>,
     expr: Expr,
   ) -> Option<BasicEvaluatedExpression<'p>> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::Evaluate) {
-      let res = plugin.evaluate(parser, expr);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(self, bail, Evaluate, evaluate, (parser, expr));
     None
   }
 
@@ -560,13 +570,13 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     expr: UnaryExpression,
     for_name: &str,
   ) -> Option<BasicEvaluatedExpression<'p>> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::EvaluateTypeof) {
-      let res = plugin.evaluate_typeof(parser, expr, for_name);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(
+      self,
+      bail,
+      EvaluateTypeof,
+      evaluate_typeof,
+      (parser, expr, for_name)
+    );
     None
   }
 
@@ -576,13 +586,13 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     expr: BinaryExpression,
     left: &BasicEvaluatedExpression<'p>,
   ) -> Option<BasicEvaluatedExpression<'p>> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::EvaluateBinaryExpression) {
-      let res = plugin.evaluate_binary_expression(parser, expr, left);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(
+      self,
+      bail,
+      EvaluateBinaryExpression,
+      evaluate_binary_expression,
+      (parser, expr, left)
+    );
     None
   }
 
@@ -592,12 +602,13 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     name: &str,
     expr: CallExpression,
   ) -> Option<BasicEvaluatedExpression<'p>> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::EvaluateCallExpression) {
-      let res = plugin.evaluate_call_expression(parser, name, expr);
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(
+      self,
+      bail,
+      EvaluateCallExpression,
+      evaluate_call_expression,
+      (parser, name, expr)
+    );
     None
   }
 
@@ -608,13 +619,13 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     expr: CallExpression,
     param: &BasicEvaluatedExpression<'p>,
   ) -> Option<BasicEvaluatedExpression<'p>> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::EvaluateCallExpressionMember) {
-      let res = plugin.evaluate_call_expression_member(parser, property, expr, param);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(
+      self,
+      bail,
+      EvaluateCallExpressionMember,
+      evaluate_call_expression_member,
+      (parser, property, expr, param)
+    );
     None
   }
 
@@ -626,13 +637,13 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     start: u32,
     end: u32,
   ) -> Option<BasicEvaluatedExpression<'p>> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::EvaluateIdentifier) {
-      let res = plugin.evaluate_identifier(parser, for_name, member_expr_info, start, end);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(
+      self,
+      bail,
+      EvaluateIdentifier,
+      evaluate_identifier,
+      (parser, for_name, member_expr_info, start, end)
+    );
     None
   }
 
@@ -641,15 +652,13 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     parser: &mut JavascriptParser<'p>,
     expr: Expr,
   ) -> Option<bool> {
-    for plugin in
-      self.plugins_for(JavascriptParserPluginHook::CanCollectDestructuringAssignmentProperties)
-    {
-      let res = plugin.can_collect_destructuring_assignment_properties(parser, expr);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(
+      self,
+      bail,
+      CanCollectDestructuringAssignmentProperties,
+      can_collect_destructuring_assignment_properties,
+      (parser, expr)
+    );
     None
   }
 
@@ -659,13 +668,7 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     ident: PatternIdentifier,
     for_name: &str,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::Pattern) {
-      let res = plugin.pattern(parser, ident, for_name);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(self, bail, Pattern, pattern, (parser, ident, for_name));
     None
   }
 
@@ -675,57 +678,39 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     declarator: VariableDeclarator,
     declaration: VariableDeclaration,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::PreDeclarator) {
-      let res = plugin.pre_declarator(parser, declarator, declaration);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(
+      self,
+      bail,
+      PreDeclarator,
+      pre_declarator,
+      (parser, declarator, declaration)
+    );
     None
   }
 
   fn can_rename(&self, parser: &mut JavascriptParser<'p>, str: &str) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::CanRename) {
-      let res = plugin.can_rename(parser, str);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(self, bail, CanRename, can_rename, (parser, str));
     None
   }
 
   fn rename(&self, parser: &mut JavascriptParser<'p>, expr: Expr, str: &str) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::Rename) {
-      let res = plugin.rename(parser, expr, str);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(self, bail, Rename, rename, (parser, expr, str));
     None
   }
 
   fn pre_statement(&self, parser: &mut JavascriptParser<'p>, stmt: Stmt) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::PreStatement) {
-      let res = plugin.pre_statement(parser, stmt);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(self, bail, PreStatement, pre_statement, (parser, stmt));
     None
   }
 
   fn block_pre_statement(&self, parser: &mut JavascriptParser<'p>, stmt: Stmt) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::BlockPreStatement) {
-      let res = plugin.block_pre_statement(parser, stmt);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(
+      self,
+      bail,
+      BlockPreStatement,
+      block_pre_statement,
+      (parser, stmt)
+    );
     None
   }
 
@@ -736,13 +721,13 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     import_then: Option<CallExpression>,
     members: Option<(&[Atom], bool /* is_call */)>,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::ImportCall) {
-      let res = plugin.import_call(parser, expr, import_then, members);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(
+      self,
+      bail,
+      ImportCall,
+      import_call,
+      (parser, expr, import_then, members)
+    );
     None
   }
 
@@ -752,13 +737,13 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     root_name: &str,
     span: Span,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::MetaProperty) {
-      let res = plugin.meta_property(parser, root_name, span);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(
+      self,
+      bail,
+      MetaProperty,
+      meta_property,
+      (parser, root_name, span)
+    );
     None
   }
 
@@ -768,13 +753,13 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     root_info: &ExportedVariableInfo,
     expr: HookMemberExpression,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::UnhandledExpressionMemberChain) {
-      let res = plugin.unhandled_expression_member_chain(parser, root_info, expr);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(
+      self,
+      bail,
+      UnhandledExpressionMemberChain,
+      unhandled_expression_member_chain,
+      (parser, root_info, expr)
+    );
     None
   }
 
@@ -784,13 +769,7 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     statement: ImportDeclaration,
     source: &str,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::Import) {
-      let res = plugin.import(parser, statement, source);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(self, bail, Import, import, (parser, statement, source));
     None
   }
 
@@ -803,20 +782,20 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     identifier_name: &Atom,
     identifier: swc_next_ecma_ast::BindingIdentifier,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::ImportSpecifier) {
-      let res = plugin.import_specifier(
+    dispatch!(
+      self,
+      bail,
+      ImportSpecifier,
+      import_specifier,
+      (
         parser,
         statement,
         source,
         export_name,
         identifier_name,
-        identifier,
-      );
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+        identifier
+      )
+    );
     None
   }
 
@@ -826,24 +805,18 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     statement: ExportImport,
     source: &Atom,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::ExportImport) {
-      let res = plugin.export_import(parser, statement, source);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(
+      self,
+      bail,
+      ExportImport,
+      export_import,
+      (parser, statement, source)
+    );
     None
   }
 
   fn export(&self, parser: &mut JavascriptParser<'p>, statement: ExportLocal) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::Export) {
-      let res = plugin.export(parser, statement);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(self, bail, Export, export, (parser, statement));
     None
   }
 
@@ -856,20 +829,20 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     export_name: Option<&Atom>,
     export_name_span: Option<Span>,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::ExportImportSpecifier) {
-      let res = plugin.export_import_specifier(
+    dispatch!(
+      self,
+      bail,
+      ExportImportSpecifier,
+      export_import_specifier,
+      (
         parser,
         statement,
         source,
         local_id,
         export_name,
-        export_name_span,
-      );
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+        export_name_span
+      )
+    );
     None
   }
 
@@ -881,13 +854,13 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     export_name: &Atom,
     export_name_span: Span,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::ExportSpecifier) {
-      let res = plugin.export_specifier(parser, statement, local_id, export_name, export_name_span);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(
+      self,
+      bail,
+      ExportSpecifier,
+      export_specifier,
+      (parser, statement, local_id, export_name, export_name_span)
+    );
     None
   }
 
@@ -897,13 +870,13 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     statement: ExportDefaultDeclaration,
     expr: ExportDefaultDeclarationKind,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::ExportExpression) {
-      let res = plugin.export_expression(parser, statement, expr);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(
+      self,
+      bail,
+      ExportExpression,
+      export_expression,
+      (parser, statement, expr)
+    );
     None
   }
 
@@ -912,13 +885,13 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     parser: &mut JavascriptParser<'p>,
     expr: ChainExpression,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::OptionalChaining) {
-      let res = plugin.optional_chaining(parser, expr);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(
+      self,
+      bail,
+      OptionalChaining,
+      optional_chaining,
+      (parser, expr)
+    );
     None
   }
 
@@ -927,13 +900,13 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     parser: &mut JavascriptParser<'p>,
     expr: ConditionalExpression,
   ) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::ExpressionConditionalOperation) {
-      let res = plugin.expression_conditional_operation(parser, expr);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(
+      self,
+      bail,
+      ExpressionConditionalOperation,
+      expression_conditional_operation,
+      (parser, expr)
+    );
     None
   }
 
@@ -942,13 +915,13 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     parser: &mut JavascriptParser<'p>,
     property: &DestructuringAssignmentProperty,
   ) -> Option<String> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::ImportMetaPropertyInDestructuring) {
-      let res = plugin.import_meta_property_in_destructuring(parser, property);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
+    dispatch!(
+      self,
+      bail,
+      ImportMetaPropertyInDestructuring,
+      import_meta_property_in_destructuring,
+      (parser, property)
+    );
     None
   }
 }

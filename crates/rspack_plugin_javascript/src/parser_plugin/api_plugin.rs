@@ -642,7 +642,6 @@ fn static_require_member_chain(
   None
 }
 
-#[rspack_macros::implemented_javascript_parser_hooks]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for APIPlugin {
   fn r#typeof(
     &self,

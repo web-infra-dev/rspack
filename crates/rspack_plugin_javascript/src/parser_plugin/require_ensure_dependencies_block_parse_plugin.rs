@@ -40,7 +40,6 @@ fn walk_require_ensure_callback(parser: &mut JavascriptParser, callback: Functio
   });
 }
 
-#[rspack_macros::implemented_javascript_parser_hooks]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RequireEnsureDependenciesBlockParserPlugin {
   fn evaluate_typeof(
     &self,

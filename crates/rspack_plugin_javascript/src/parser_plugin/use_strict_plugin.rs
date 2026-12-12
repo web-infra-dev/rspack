@@ -7,7 +7,6 @@ use crate::visitors::JavascriptParser;
 
 pub struct UseStrictPlugin;
 
-#[rspack_macros::implemented_javascript_parser_hooks]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for UseStrictPlugin {
   fn program(&self, parser: &mut JavascriptParser<'p>, program: Program) -> Option<bool> {
     let ast = parser.ast.ast;

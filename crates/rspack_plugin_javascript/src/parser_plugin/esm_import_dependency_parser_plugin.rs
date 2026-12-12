@@ -80,7 +80,6 @@ pub struct ESMSpecifierData {
   pub attributes: Option<ImportAttributes>,
 }
 
-#[rspack_macros::implemented_javascript_parser_hooks]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin {
   fn import(
     &self,

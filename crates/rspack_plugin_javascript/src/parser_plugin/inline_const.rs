@@ -49,7 +49,6 @@ impl ConstValuePlugin {
   }
 }
 
-#[rspack_macros::implemented_javascript_parser_hooks]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstValuePlugin {
   fn evaluate_identifier(
     &self,

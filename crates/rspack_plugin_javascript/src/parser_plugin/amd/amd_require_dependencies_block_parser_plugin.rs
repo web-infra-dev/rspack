@@ -39,7 +39,6 @@ fn is_reserved_param(ast: &Ast<'_>, pat: BindingPattern) -> bool {
 
 pub struct AMDRequireDependenciesBlockParserPlugin;
 
-#[rspack_macros::implemented_javascript_parser_hooks]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for AMDRequireDependenciesBlockParserPlugin {
   fn call(
     &self,

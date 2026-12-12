@@ -18,7 +18,6 @@ const SUBSTRING_METHOD_NAME: &str = "substring";
 
 pub struct InitializeEvaluating;
 
-#[rspack_macros::implemented_javascript_parser_hooks]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InitializeEvaluating {
   fn evaluate_call_expression(
     &self,
