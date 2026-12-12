@@ -12,9 +12,10 @@ it("should keep runtime-specific concatenation results isolated", () => {
 
   const shared = __STATS__.modules.find(module => module.name.endsWith("root-shared.js"));
   expect(shared).toBeDefined();
+  // The explanation must describe leaf.js before concatenation changes its chunks.
   const expectedBailout = globalThis.__RSPACK_TEST_RUNTIME_MODE_RSPACK
-    ? "runtime-dependent referenced"
-    : "not in the same chunk(s)";
+    ? "Module ./leaf.js is runtime-dependent referenced by these modules: ./root-shared.js"
+    : "Module ./leaf.js is not in the same chunk(s) (expected in chunk(s) shared, module is in chunk(s) unnamed chunk(s))";
   expect(shared.optimizationBailout).toEqual(
     expect.arrayContaining([expect.stringContaining(expectedBailout)])
   );

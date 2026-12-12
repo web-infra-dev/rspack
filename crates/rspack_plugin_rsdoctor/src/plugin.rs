@@ -10,8 +10,8 @@ use rspack_core::{
   BuildModuleGraphArtifact, ChunkGroupUkey, Compilation, CompilationAfterCodeGeneration,
   CompilationAfterProcessAssets, CompilationAfterSeal, CompilationId, CompilationModuleIds,
   CompilationOptimizeChunkModules, CompilationOptimizeChunks, CompilationOptimizeDependencies,
-  CompilationParams, CompilerCompilation, ExportsInfoArtifact, ModuleIdsArtifact,
-  OptimizationBailoutItem, Plugin, SideEffectsOptimizeArtifact,
+  CompilationParams, CompilerCompilation, ExportsInfoArtifact, ModuleIdsArtifact, Plugin,
+  SideEffectsOptimizeArtifact,
 };
 use rspack_error::{Diagnostic, Result, error};
 use rspack_hook::{plugin, plugin_hook};
@@ -464,9 +464,9 @@ async fn optimize_chunk_modules(&self, compilation: &mut Compilation) -> Result<
       let bailout_reason = module_graph.get_optimization_bailout(module_id);
       rsd_module.bailout_reason = bailout_reason
         .iter()
-        .map(|b| match b {
-          OptimizationBailoutItem::Message(msg) => msg.as_str().to_owned(),
-          b => b.to_string(),
+        .map(|b| {
+          b.message(module_graph, &compilation.options.context)
+            .into_owned()
         })
         .collect();
     }

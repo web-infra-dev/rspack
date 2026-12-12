@@ -1,9 +1,18 @@
-use std::fmt;
+use std::{
+  borrow::Cow,
+  sync::{Arc, OnceLock},
+};
 
-use rspack_cacheable::{cacheable, with::Skip};
+use parking_lot::Mutex;
+use rspack_cacheable::{
+  cacheable,
+  with::{Skip, Unsupported},
+};
 use rustc_hash::FxHashSet;
 
-use crate::{DependencyId, ModuleGraphConnectionId, ModuleIdentifier, ModuleIssuer};
+use crate::{
+  Context, DependencyId, ModuleGraph, ModuleGraphConnectionId, ModuleIdentifier, ModuleIssuer,
+};
 
 #[cacheable]
 #[derive(Debug, Clone)]
@@ -14,22 +23,47 @@ pub enum OptimizationBailoutItem {
     loc: String,
     short_id: String,
   },
+  // Concatenation runs during seal, after the persistent module graph snapshot.
+  Deferred(#[cacheable(with=Unsupported)] Arc<DeferredBailout>),
 }
 
-impl fmt::Display for OptimizationBailoutItem {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+type RenderBailout = Box<dyn FnOnce(&ModuleGraph, &Context) -> String + Send>;
+
+/// Readers provide the graph that owns this bailout. Only the first reader
+/// consumes the captured inputs, and graph clones share the resulting text.
+#[derive(derive_more::Debug)]
+pub struct DeferredBailout {
+  #[debug(skip)]
+  render: Mutex<Option<RenderBailout>>,
+  message: OnceLock<String>,
+}
+
+impl OptimizationBailoutItem {
+  pub fn deferred(render: impl FnOnce(&ModuleGraph, &Context) -> String + Send + 'static) -> Self {
+    Self::Deferred(Arc::new(DeferredBailout {
+      render: Mutex::new(Some(Box::new(render))),
+      message: OnceLock::new(),
+    }))
+  }
+
+  pub fn message(&self, graph: &ModuleGraph, context: &Context) -> Cow<'_, str> {
     match self {
-      Self::Message(msg) => write!(f, "{msg}"),
+      Self::Message(message) => Cow::Borrowed(message),
+      Self::Deferred(deferred) => Cow::Borrowed(deferred.message.get_or_init(|| {
+        let render = deferred
+          .render
+          .lock()
+          .take()
+          .expect("should have a bailout renderer");
+        render(graph, context)
+      })),
       Self::SideEffects {
         node_type,
         loc,
         short_id,
-      } => {
-        write!(
-          f,
-          "{node_type} with side_effects in source code at {short_id}:{loc}"
-        )
-      }
+      } => Cow::Owned(format!(
+        "{node_type} with side_effects in source code at {short_id}:{loc}"
+      )),
     }
   }
 }
