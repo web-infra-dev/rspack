@@ -11,7 +11,7 @@ use std::{borrow::Cow, cmp::Ordering, fmt::Debug, sync::Arc};
 
 use futures::future::BoxFuture;
 use itertools::Itertools;
-use rayon::iter::{IntoParallelRefIterator, IntoParallelRefMutIterator, ParallelIterator};
+use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use rspack_collections::IdentifierMap;
 use rspack_core::{ChunkUkey, Compilation, CompilationOptimizeChunks, Logger, Plugin};
 use rspack_error::Result;
@@ -24,7 +24,7 @@ use crate::{
   CacheGroup, ChunkNameGetter, SplitChunkSizes,
   common::{FallbackCacheGroup, ModuleChunkMap},
   get_module_sizes,
-  module_group::{IndexedCacheGroup, ModuleGroup, ModuleGroupKey},
+  module_group::{IndexedCacheGroup, ModuleGroup, ModuleGroupKey, RelativeModuleKeys},
   options::chunk_name::ChunkNameGetterFnCtx,
 };
 
@@ -110,6 +110,11 @@ impl SplitChunksPlugin {
       .enumerate()
       .map(|(index, module)| (*module, index))
       .collect::<IdentifierMap<_>>();
+    let relative_keys = RelativeModuleKeys::new(
+      compilation.options.context.clone(),
+      &all_modules,
+      &module_indices,
+    );
     logger.time_end(start);
 
     let chunk_index_map: FxHashMap<ChunkUkey, u32> = {
@@ -303,14 +308,19 @@ impl SplitChunksPlugin {
         .await?;
       tracing::trace!("prepared module_group_map {:#?}", module_group_map);
 
-      module_group_map
-        .par_iter_mut()
-        .for_each(|(_, module_group)| module_group.prepare_modules_for_sizes_and_compare());
       self.ensure_min_size_fit(&mut module_group_map, &module_sizes);
 
-      while let Some((module_group_key, mut module_group)) =
-        self.find_best_module_group(&mut module_group_map, &module_sizes)
-      {
+      let use_ranks = module_group_map
+        .values()
+        .map(ModuleGroup::initial_module_count)
+        .sum::<usize>()
+        >= all_modules.len();
+      while let Some((module_group_key, mut module_group)) = self.find_best_module_group(
+        &mut module_group_map,
+        &module_sizes,
+        &relative_keys,
+        use_ranks,
+      ) {
         tracing::trace!(
           "ModuleGroup({}) wins, {:?} `ModuleGroup` remains",
           module_group_key,
@@ -610,6 +620,7 @@ impl SplitChunksPlugin {
           &placed_module_chunks,
           &mut module_group_map,
           &module_sizes,
+          &relative_keys,
         );
 
         if has_named_groups && (has_lower_priority || !module_group_map.is_empty()) {
