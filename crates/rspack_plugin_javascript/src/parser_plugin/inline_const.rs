@@ -74,15 +74,20 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstValuePlugin {
     declarator: VariableDeclarator,
     declaration: VariableDeclaration,
   ) -> Option<bool> {
-    if !self.inline || !parser.is_top_level_scope() {
-      return None;
-    }
     let ast = parser.ast.ast;
     if !matches!(declaration.kind(ast), VariableKind::Const) {
       return None;
     }
     let name = declarator.id(ast).as_binding_identifier(ast)?;
     let init = declarator.init(ast)?;
+    if parser.tracks_import_properties()
+      && let Some(symbol) = parser.ast.semantic.symbol_of(name.node_id())
+    {
+      parser.const_initializers.insert(symbol, init);
+    }
+    if !self.inline || !parser.is_top_level_scope() {
+      return None;
+    }
     let value = if let Some(ident) = init.as_identifier_reference(ast)
       && let Some(data) =
         parser.get_tag_data::<ConstValueData>(ast.get_utf8(ident.name(ast)), INLINABLE_CONST_TAG)

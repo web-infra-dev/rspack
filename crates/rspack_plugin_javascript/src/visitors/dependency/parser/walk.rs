@@ -1,3 +1,4 @@
+use rspack_core::ReferencedSpecifier;
 use rspack_intern::AtomRef;
 use rspack_util::{
   SpanExt,
@@ -13,7 +14,7 @@ use super::{
     ExportDefaultDeclaration, formal_parameter_patterns, formal_parameter_patterns_with_defaults,
     formal_parameters_are_simple_identifiers, simple_assignment_target_identifier,
   },
-  object_and_members_to_name,
+  member_property_to_atom, object_and_members_to_name,
 };
 use crate::{
   Atom,
@@ -27,6 +28,13 @@ use crate::{
     AtomMembers, ExportedVariableInfo, PatternIdentifier, VariableInfo, VariableInfoFlags,
   },
 };
+
+/// The runtime access surrounding the object currently being walked.
+#[derive(Clone, Copy)]
+pub(super) enum PropertyAccess {
+  Member(MemberExpression, bool),
+  In(BinaryExpression),
+}
 
 fn is_create_require_tag(tag: &str, include_create_require_fn: bool) -> bool {
   tag == CREATED_REQUIRE_IDENTIFIER_TAG
@@ -1376,12 +1384,7 @@ impl JavascriptParser<'_> {
     }
 
     self.member_expr_in_optional_chain = false;
-    self.walk_expression(object);
-    if expr.computed(ast)
-      && let PropertyKeyData::Expr(property) = ast.property_key_data(expr.property(ast))
-    {
-      self.walk_expression(property)
-    }
+    self.walk_member_fallback(expr, false);
   }
 
   fn walk_member_expression_with_expression_name<F>(
@@ -1769,12 +1772,7 @@ impl JavascriptParser<'_> {
     }
 
     if let Some(member) = callee_member {
-      self.walk_expression(member.object(ast));
-      if member.computed(ast)
-        && let PropertyKeyData::Expr(property) = ast.property_key_data(member.property(ast))
-      {
-        self.walk_expression(property);
-      }
+      self.walk_member_fallback(member, true);
     } else {
       self.walk_expression(callee);
     }
@@ -1826,10 +1824,80 @@ impl JavascriptParser<'_> {
     self.walk_expression(right);
   }
 
+  fn walk_member_fallback(&mut self, member: MemberExpression, is_call: bool) {
+    let ast = self.ast.ast;
+    self.walk_property_base(
+      member.object(ast),
+      PropertyAccess::Member(member, is_call || self.in_tagged_template_tag),
+    );
+    if member.computed(ast)
+      && let PropertyKeyData::Expr(property) = ast.property_key_data(member.property(ast))
+    {
+      self.walk_expression(property);
+    }
+  }
+
+  fn walk_property_base(&mut self, object: Expr, access: PropertyAccess) {
+    if !self.tracks_import_properties() {
+      self.walk_expression(object);
+      return;
+    }
+    self.property_accesses.push(access);
+    self.walk_expression(object);
+    self.property_accesses.pop();
+  }
+
+  /// Collect only the suffix still evaluated by JavaScript after the static import prefix.
+  pub(crate) fn referenced_property_access(&self, mut span: Span) -> Option<ReferencedSpecifier> {
+    if self.property_accesses.is_empty() || self.active_synthetic_ast.is_some() {
+      return None;
+    }
+    let ast = self.ast.ast;
+    let mut names = Vec::new();
+    let mut is_call = false;
+    for &access in self.property_accesses.iter().rev() {
+      match access {
+        PropertyAccess::Member(member, call)
+          if member.object(ast).span(ast) == span && !member.optional(ast) =>
+        {
+          let name = match ast.property_key_data(member.property(ast)) {
+            PropertyKeyData::IdentifierName(id) => Some(Atom::from(ast.get_utf8(id.name(ast)))),
+            PropertyKeyData::Expr(key) => {
+              member_property_to_atom(ast, key).or_else(|| self.evaluate_tree_shaking_key(key))
+            }
+          };
+          let Some(name) = name else { break };
+          names.push(name);
+          span = member.span(ast);
+          is_call = call;
+        }
+        PropertyAccess::In(expr) if expr.right(ast).span(ast) == span => {
+          names.extend(self.evaluate_tree_shaking_key(expr.left(ast)));
+          break;
+        }
+        _ => break,
+      }
+    }
+    if names.is_empty() {
+      return None;
+    }
+    let strict = self.javascript_options.strict_this_context_on_imports == Some(true);
+    Some(if is_call {
+      ReferencedSpecifier::new_call(names, strict)
+    } else {
+      ReferencedSpecifier::new(names)
+    })
+  }
+
   fn walk_binary_expression(&mut self, expr: BinaryExpression) {
     if self.plugin_drive().binary_expression(self, expr).is_none() {
       let ast = self.ast.ast;
-      self.walk_left_right_expression(expr.left(ast), expr.right(ast));
+      if expr.operator(ast) == BinaryOperator::In {
+        self.walk_expression(expr.left(ast));
+        self.walk_property_base(expr.right(ast), PropertyAccess::In(expr));
+      } else {
+        self.walk_left_right_expression(expr.left(ast), expr.right(ast));
+      }
     }
   }
 
