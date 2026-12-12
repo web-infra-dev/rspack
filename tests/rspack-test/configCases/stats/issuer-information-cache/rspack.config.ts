@@ -61,7 +61,9 @@ export default {
           const bundled = defaultStats[0].modules!.filter(
             (module) => !module.buildTimeExecuted,
           );
-          const parent = bundled.find((module) => module.name === './parent.js');
+          const parent = bundled.find(
+            (module) => module.name === './parent.js',
+          );
           assert(parent?.identifier);
           for (const name of ['./first.js', './second.js']) {
             const target = bundled.find((module) => module.name === name);
