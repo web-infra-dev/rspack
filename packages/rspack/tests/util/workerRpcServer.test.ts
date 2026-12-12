@@ -94,6 +94,8 @@ describe('WorkerRpcServer', () => {
     try {
       const req1 = client.send('add', 1, 2);
       const req2 = client.send('add', 3, 4);
+      void req1.catch(() => {});
+      void req2.catch(() => {});
       await Promise.all([started1.promise, started2.promise]);
       expect(server.activeRequests).toBe(2);
 
@@ -142,7 +144,7 @@ describe('WorkerRpcServer', () => {
     try {
       const sab1 = new SharedArrayBuffer(8);
       const view1 = new Int32Array(sab1);
-      const wait1 = Atomics.waitAsync(view1, 0, 0);
+      const wait1 = Atomics.waitAsync(view1, 0, 0, 2000);
       port2.postMessage(
         {
           type: 'request-sync',
@@ -156,9 +158,7 @@ describe('WorkerRpcServer', () => {
         [syncReplyWrite],
       );
 
-      if (wait1.async) {
-        await wait1.value;
-      }
+      expect(wait1.async ? await wait1.value : wait1.value).toBe('ok');
       expect(Atomics.load(view1, 0)).toBe(1);
       expect(receiveMessageOnPort(syncReplyRead)?.message).toEqual({
         type: 'response',
@@ -168,7 +168,7 @@ describe('WorkerRpcServer', () => {
 
       const sab2 = new SharedArrayBuffer(8);
       const view2 = new Int32Array(sab2);
-      const wait2 = Atomics.waitAsync(view2, 0, 0);
+      const wait2 = Atomics.waitAsync(view2, 0, 0, 2000);
       port2.postMessage({
         type: 'request-sync',
         id: 2,
@@ -178,9 +178,7 @@ describe('WorkerRpcServer', () => {
         WorkerRpcPayload<TestSyncRequestMap>
       >);
 
-      if (wait2.async) {
-        await wait2.value;
-      }
+      expect(wait2.async ? await wait2.value : wait2.value).toBe('ok');
       expect(Atomics.load(view2, 0)).toBe(1);
       expect(receiveMessageOnPort(syncReplyRead)?.message).toMatchObject({
         type: 'response-error',
