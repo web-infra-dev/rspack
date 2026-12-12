@@ -61,6 +61,10 @@ export type JsSourceFromJs =
 
 export type CompilerId = number;
 export type CompilationId = number;
+
+/** @internal */
+export declare const nativeOutputFileSystem: OutputFileSystemKind | undefined;
+
 /* -- banner.d.ts end -- */
 
 /* -- napi-rs generated below -- */
@@ -293,7 +297,7 @@ export declare class JsCompilation {
 }
 
 export declare class JsCompiler {
-  constructor(compilerPath: string, options: RawOptions, builtinPlugins: BuiltinPlugin[], registerJsTaps: RegisterJsTaps, outputFilesystem: ThreadsafeNodeFS, intermediateFilesystem: ThreadsafeNodeFS | undefined | null, inputFilesystem: ThreadsafeNodeFS | undefined | null, resolverFactoryReference: JsResolverFactory, unsafeFastDrop: boolean, platform: RawCompilerPlatform, infrastructureLogCallback: (logs: JsLog[]) => void, cache: JsCache, jsHelpers: JsHelpers)
+  constructor(compilerPath: string, options: RawOptions, builtinPlugins: BuiltinPlugin[], registerJsTaps: RegisterJsTaps, outputFilesystem: OutputFileSystemKind | ThreadsafeNodeFS, intermediateFilesystem: ThreadsafeNodeFS | undefined | null, inputFilesystem: ThreadsafeNodeFS | undefined | null, resolverFactoryReference: JsResolverFactory, unsafeFastDrop: boolean, platform: RawCompilerPlatform, infrastructureLogCallback: (logs: JsLog[]) => void, cache: JsCache, jsHelpers: JsHelpers)
   setNonSkippableRegisters(kinds: Array<RegisterJsTapKind>): void
   /** Build with the given option passed to the constructor */
   build(callback: (err: null | Error) => void): void
@@ -1990,6 +1994,11 @@ export declare function normalModuleGetResourceResolveData(module: Module): Read
 export declare function normalModuleGetUserRequest(module: Module): string
 
 export declare function normalModuleSetMatchResource(module: Module, value: string | undefined): void
+
+/** @internal */
+export declare enum OutputFileSystemKind {
+  Native = 'NativeFileSystem',
+}
 
 export interface PathWithInfo {
   path: string

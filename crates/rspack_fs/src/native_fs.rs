@@ -1,6 +1,6 @@
 use std::{
   fs::{self, File},
-  io::{BufRead, BufReader, BufWriter, Read, Write},
+  io::{self, BufRead, BufReader, BufWriter, ErrorKind, Read, Write},
 };
 
 use pnp::fs::{FileType, LruZipCache, VPath, VPathInfo, ZipCache};
@@ -32,6 +32,29 @@ impl NativeFileSystem {
   }
 }
 
+// Cleaning an output path also accepts a missing path or one occupied by a file.
+fn remove_path(path: &Utf8Path) -> io::Result<()> {
+  let remove = || {
+    let file_type = fs::symlink_metadata(path)?.file_type();
+    if file_type.is_dir() {
+      return fs::remove_dir_all(path);
+    }
+    #[cfg(windows)]
+    {
+      use std::os::windows::fs::FileTypeExt;
+      if file_type.is_symlink_dir() {
+        return fs::remove_dir(path);
+      }
+    }
+    fs::remove_file(path)
+  };
+
+  match remove() {
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+    result => result,
+  }
+}
+
 #[cfg(not(target_family = "wasm"))]
 #[async_trait::async_trait]
 impl WritableFileSystem for NativeFileSystem {
@@ -49,12 +72,27 @@ impl WritableFileSystem for NativeFileSystem {
   }
   #[instrument(skip(self), level = "debug")]
   async fn remove_file(&self, file: &Utf8Path) -> Result<()> {
-    tokio_fs::remove_file(file).await.to_fs_result()
+    let result = tokio_fs::remove_file(file).await;
+    #[cfg(windows)]
+    {
+      use std::os::windows::fs::FileTypeExt;
+      if result.is_err()
+        && tokio_fs::symlink_metadata(file)
+          .await
+          .is_ok_and(|metadata| metadata.file_type().is_symlink_dir())
+      {
+        return tokio_fs::remove_dir(file).await.to_fs_result();
+      }
+    }
+    result.to_fs_result()
   }
   #[instrument(skip(self), level = "debug")]
   async fn remove_dir_all(&self, dir: &Utf8Path) -> Result<()> {
     let dir = dir.to_path_buf();
-    tokio_fs::remove_dir_all(dir).await.to_fs_result()
+    tokio::task::spawn_blocking(move || remove_path(&dir))
+      .await
+      .map_err(io::Error::other)?
+      .to_fs_result()
   }
   #[instrument(skip(self), level = "debug")]
   async fn read_dir(&self, dir: &Utf8Path) -> Result<Vec<String>> {
@@ -62,7 +100,7 @@ impl WritableFileSystem for NativeFileSystem {
     let mut reader = tokio_fs::read_dir(dir).await.to_fs_result()?;
     let mut res = vec![];
     while let Some(entry) = reader.next_entry().await.to_fs_result()? {
-      res.push(entry.file_name().assert_utf8());
+      res.push(entry.file_name().to_string_lossy().into_owned());
     }
     Ok(res)
   }
@@ -74,6 +112,10 @@ impl WritableFileSystem for NativeFileSystem {
   async fn stat(&self, file: &Utf8Path) -> Result<FileMetadata> {
     let metadata = tokio_fs::metadata(file).await.to_fs_result()?;
     FileMetadata::try_from(metadata)
+  }
+  #[instrument(skip(self), level = "debug")]
+  async fn lstat(&self, file: &Utf8Path) -> Result<FileMetadata> {
+    ReadableFileSystem::symlink_metadata(self, file).await
   }
   #[instrument(skip(self), level = "debug")]
   async fn set_permissions(&self, path: &Utf8Path, perm: FilePermissions) -> Result<()> {
@@ -105,8 +147,7 @@ impl WritableFileSystem for NativeFileSystem {
   }
   #[instrument(skip(self), level = "debug")]
   async fn remove_dir_all(&self, dir: &Utf8Path) -> Result<()> {
-    let dir = dir.to_path_buf();
-    fs::remove_dir_all(dir).to_fs_result()
+    remove_path(dir).to_fs_result()
   }
   #[instrument(skip(self), level = "debug")]
   async fn read_dir(&self, dir: &Utf8Path) -> Result<Vec<String>> {
@@ -115,7 +156,7 @@ impl WritableFileSystem for NativeFileSystem {
     let reader = fs::read_dir(dir).to_fs_result()?;
     for entry in reader {
       let entry = entry.to_fs_result()?;
-      res.push(entry.file_name().assert_utf8());
+      res.push(entry.file_name().to_string_lossy().into_owned());
     }
     Ok(res)
   }
@@ -127,6 +168,10 @@ impl WritableFileSystem for NativeFileSystem {
   async fn stat(&self, file: &Utf8Path) -> Result<FileMetadata> {
     let metadata = fs::metadata(file).to_fs_result()?;
     FileMetadata::try_from(metadata)
+  }
+  #[instrument(skip(self), level = "debug")]
+  async fn lstat(&self, file: &Utf8Path) -> Result<FileMetadata> {
+    ReadableFileSystem::symlink_metadata(self, file).await
   }
   #[instrument(skip(self), level = "debug")]
   async fn set_permissions(&self, _path: &Utf8Path, perm: FilePermissions) -> Result<()> {

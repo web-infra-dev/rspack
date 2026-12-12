@@ -43,7 +43,6 @@ import * as rspackExports from './exports';
 import {
   ThreadsafeInputNodeFS,
   ThreadsafeIntermediateNodeFS,
-  ThreadsafeOutputNodeFS,
 } from './FileSystem';
 import type { FileSystemInfoEntry } from './FileSystemInfo';
 import type { rspack } from './index';
@@ -51,6 +50,7 @@ import Cache from './lib/Cache';
 import CacheFacade from './lib/CacheFacade';
 import { Logger, type LogTypeEnum } from './logging/Logger';
 import { NormalModuleFactory } from './NormalModuleFactory';
+import { getOutputFileSystemForBinding } from './node/NodeEnvironmentPlugin';
 import { ResolverFactory } from './ResolverFactory';
 import { RuleSetCompiler } from './RuleSetCompiler';
 import { createCompilerRuntimeGlobals } from './RuntimeGlobals';
@@ -962,7 +962,7 @@ class Compiler {
         this.#rawOptions,
         this.#builtinPlugins,
         this.#registers,
-        ThreadsafeOutputNodeFS.__to_binding(this.outputFileSystem!),
+        getOutputFileSystemForBinding(this),
         this.intermediateFileSystem
           ? ThreadsafeIntermediateNodeFS.__to_binding(
               this.intermediateFileSystem,
