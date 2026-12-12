@@ -3,14 +3,18 @@ use std::sync::Arc;
 use rspack_util::SpanExt;
 mod if_stmt;
 mod logic_expr;
+mod switch_stmt;
 
 use rspack_core::{CachedConstDependency, ConstDependency};
 use swc_next_ecma_ast::{
-  ConditionalExpression, GetSpan, IfStatement, LogicalExpression, Span, Stmt,
+  ConditionalExpression, GetSpan, IfStatement, LogicalExpression, Span, Stmt, SwitchStatement,
 };
 
-use super::JavascriptParserPlugin;
-use crate::{utils::eval::evaluate_to_string, visitors::JavascriptParser};
+use super::{JavascriptParserPlugin, SwitchMatch};
+use crate::{
+  utils::eval::{BasicEvaluatedExpression, evaluate_to_string},
+  visitors::{JavascriptParser, ScopeTerminated},
+};
 
 pub struct ConstPlugin;
 
@@ -62,6 +66,15 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstPlugin {
 
   fn statement_if(&self, parser: &mut JavascriptParser<'p>, expr: IfStatement) -> Option<bool> {
     self::if_stmt::statement_if(parser, expr)
+  }
+
+  fn statement_switch(
+    &self,
+    parser: &mut JavascriptParser<'p>,
+    stmt: SwitchStatement,
+    discriminant: &BasicEvaluatedExpression<'p>,
+  ) -> Option<SwitchMatch> {
+    self::switch_stmt::statement_switch(parser, stmt, discriminant)
   }
 
   fn identifier(
@@ -123,8 +136,13 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstPlugin {
   }
 
   fn unused_statement(&self, parser: &mut JavascriptParser<'p>, stmt: Stmt) -> Option<bool> {
-    // Skip top level scope to align with webpack's ConstPlugin behavior.
-    if parser.is_top_level_scope() {
+    // Skip top-level return/throw termination to align with webpack's ConstPlugin behavior.
+    if parser.is_top_level_scope()
+      && matches!(
+        parser.terminated,
+        Some(ScopeTerminated::Return | ScopeTerminated::Throw)
+      )
+    {
       return None;
     }
 

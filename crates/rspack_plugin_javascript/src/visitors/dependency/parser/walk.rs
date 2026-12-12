@@ -20,7 +20,7 @@ use crate::{
   dependency::DependencyBranchGuard,
   parser_plugin::{
     CREATE_REQUIRE_EVALUATED_TAG, CREATE_REQUIRE_SPECIFIER_TAG, CREATED_REQUIRE_IDENTIFIER_TAG,
-    CreatedRequireTagData, JavascriptParserPlugin, is_create_require_namespace_member,
+    CreatedRequireTagData, JavascriptParserPlugin, SwitchMatch, is_create_require_namespace_member,
   },
   utils::eval::{BasicEvaluatedExpression, DependencyData, eval_member_expression_with_info},
   visitors::{
@@ -34,7 +34,7 @@ fn is_create_require_tag(tag: &str, include_create_require_fn: bool) -> bool {
       && (tag == CREATE_REQUIRE_SPECIFIER_TAG || tag == CREATE_REQUIRE_EVALUATED_TAG))
 }
 
-impl JavascriptParser<'_> {
+impl<'parser> JavascriptParser<'parser> {
   /// Runs a walker operation in a node's semantic scope, then restores the previous scope.
   pub(crate) fn in_semantic_scope<T>(&mut self, node: NodeId, f: impl FnOnce(&mut Self) -> T) -> T {
     let db = &mut self.definitions_db;
@@ -187,6 +187,16 @@ impl JavascriptParser<'_> {
     }
   }
 
+  fn try_skip_unused_statement(&mut self, statement: Stmt) -> bool {
+    !matches!(
+      self.ast.ast.kind_data(statement.node_id()),
+      NodeKindData::Function(_)
+    ) && self
+      .plugin_drive()
+      .unused_statement(self, statement)
+      .unwrap_or(false)
+  }
+
   pub fn walk_statements(&mut self, statements: SubRange<Stmt>) {
     let ast = self.ast.ast;
     // A nested statement list can be part of an expression (e.g. a function
@@ -194,21 +204,23 @@ impl JavascriptParser<'_> {
     let prev = self.prev_statement;
     let mut only_function_declaration = false;
     for statement in ast.nodes(statements) {
-      if only_function_declaration
-        && !matches!(
-          ast.kind_data(statement.node_id()),
-          NodeKindData::Function(_)
-        )
-        && self
-          .plugin_drive()
-          .unused_statement(self, statement)
-          .unwrap_or(false)
-      {
+      if only_function_declaration && self.try_skip_unused_statement(statement) {
         continue;
       }
       self.walk_statement(statement);
       if self.terminated.is_some() {
         only_function_declaration = true;
+      }
+    }
+    self.prev_statement = prev;
+  }
+
+  fn walk_unreachable_statements(&mut self, statements: SubRange<Stmt>) {
+    let ast = self.ast.ast;
+    let prev = self.prev_statement;
+    for statement in ast.nodes(statements) {
+      if !self.try_skip_unused_statement(statement) {
+        self.walk_statement(statement);
       }
     }
     self.prev_statement = prev;
@@ -253,6 +265,8 @@ impl JavascriptParser<'_> {
         NodeKindData::IfStatement(stmt) => parser.walk_if_statement(stmt),
         NodeKindData::LabeledStatement(stmt) => parser.walk_labeled_statement(stmt),
         NodeKindData::ReturnStatement(stmt) => parser.walk_return_statement(stmt),
+        NodeKindData::BreakStatement(_) => parser.terminated = Some(ScopeTerminated::Break),
+        NodeKindData::ContinueStatement(_) => parser.terminated = Some(ScopeTerminated::Continue),
         NodeKindData::SwitchStatement(stmt) => parser.walk_switch_statement(stmt),
         NodeKindData::ThrowStatement(stmt) => parser.walk_throw_stmt(stmt),
         NodeKindData::TryStatement(stmt) => parser.walk_try_statement(stmt),
@@ -334,16 +348,23 @@ impl JavascriptParser<'_> {
 
   fn walk_switch_statement(&mut self, stmt: SwitchStatement) {
     let ast = self.ast.ast;
-    self.walk_expression(stmt.discriminant(ast));
+    let discriminant = stmt.discriminant(ast);
+    self.walk_expression(discriminant);
+    let discriminant = self.evaluate_expression(discriminant);
     self.in_semantic_scope(stmt.node_id(), |this| {
-      this.walk_switch_cases(stmt.cases(ast))
+      this.walk_switch_cases(stmt, &discriminant)
     });
   }
 
-  fn walk_switch_cases(&mut self, cases: SubRange<SwitchCase>) {
+  fn walk_switch_cases(
+    &mut self,
+    stmt: SwitchStatement,
+    discriminant: &BasicEvaluatedExpression<'parser>,
+  ) {
     self.in_block_scope(false, |this| {
       this.definitions_db.initialize_scope_bindings();
       let ast = this.ast.ast;
+      let cases = stmt.cases(ast);
       for case in ast.nodes(cases) {
         let consequent = case.consequent(ast);
         if !consequent.is_empty() {
@@ -352,12 +373,27 @@ impl JavascriptParser<'_> {
           this.prev_statement = prev;
         }
       }
-      for case in ast.nodes(cases) {
+      let entry = this
+        .plugin_drive()
+        .statement_switch(this, stmt, discriminant);
+      let mut reachable = false;
+      for (index, case) in ast.nodes(cases).enumerate() {
+        let falls_through = reachable && this.terminated.is_none();
+        this.terminated = None;
         if let Some(test) = case.test(ast) {
           this.walk_expression(test);
         }
-        this.walk_statements(case.consequent(ast));
-        this.terminated = None;
+        let is_entry = match entry {
+          None => true,
+          Some(SwitchMatch::Case(entry_index)) => entry_index == index,
+          Some(SwitchMatch::NoMatch) => false,
+        };
+        reachable = falls_through || is_entry;
+        if reachable {
+          this.walk_statements(case.consequent(ast));
+        } else {
+          this.walk_unreachable_statements(case.consequent(ast));
+        }
       }
     })
   }
@@ -2188,6 +2224,7 @@ impl JavascriptParser<'_> {
     let ast = self.ast.ast;
     self.in_block_scope(false, |this| {
       this.walk_nested_statement(stmt.body(ast));
+      this.terminated = None;
       this.walk_expression(stmt.test(ast));
     });
   }

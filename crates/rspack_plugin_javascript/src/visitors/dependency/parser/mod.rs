@@ -345,6 +345,8 @@ impl PatRef {
 pub enum ScopeTerminated {
   Return,
   Throw,
+  Break,
+  Continue,
 }
 
 #[derive(Clone, Copy, Debug)]
