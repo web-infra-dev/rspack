@@ -41,11 +41,35 @@ export interface ResolveRequest {
   contextDependencies?: string[];
 }
 
-interface ResolveResponse {
-  error?: string;
-  request?: ResolveRequest;
-  fileDependencies?: string[];
-  missingDependencies?: string[];
+// Reference: webpack/enhanced-resolve#255
+// Handle fragment escaping in resolve results:
+// - `#` can be escaped as `\0#` to prevent fragment parsing
+// - enhanced-resolve resolves `#` ambiguously as both path and fragment
+// - Example: `./some#thing` could resolve to `.../some.js#thing` or `.../some#thing.js`
+// - When `#` is part of the path, it gets escaped as `\0#` in the result
+// - We replace `\0#` with zero-width space + `#` (\u200b#) for compatibility
+export function formatResolvedRequest(
+  req: Pick<ResolveRequest, 'path' | 'query' | 'fragment'>,
+): string {
+  if (!req.path.includes('#') && !req.query.includes('#')) {
+    return req.path + req.query + req.fragment;
+  }
+  return `${req.path.replace(/#/g, '\u200b#')}${req.query.replace(/#/g, '\u200b#')}${req.fragment}`;
+}
+
+export function normalizeResolveRequest(
+  raw: binding.JsResolveRequest,
+  deps?: {
+    fileDependencies: string[];
+    missingDependencies: string[];
+  },
+): ResolveRequest {
+  const req = raw as ResolveRequest;
+  if (deps) {
+    req.fileDependencies = deps.fileDependencies;
+    req.missingDependencies = deps.missingDependencies;
+  }
+  return req;
 }
 
 export class Resolver {
@@ -66,12 +90,11 @@ export class Resolver {
     resolveContext: ResolveContext,
     callback: ResolveCallback,
   ): void {
-    this.#binding.resolve(path, request, (error, text) => {
+    this.#binding.resolve(path, request, (error, res) => {
       if (error) {
         callback(error);
         return;
       }
-      const res = text ? (JSON.parse(text) as ResolveResponse) : undefined;
 
       if (res?.fileDependencies) {
         for (const file of res.fileDependencies) {
@@ -90,19 +113,14 @@ export class Resolver {
         return;
       }
 
-      const req = res?.request;
-      if (req) {
-        req.fileDependencies = res?.fileDependencies ?? [];
-        req.missingDependencies = res?.missingDependencies ?? [];
-      }
+      const req = res?.request
+        ? normalizeResolveRequest(res.request, {
+            fileDependencies: res.fileDependencies ?? [],
+            missingDependencies: res.missingDependencies ?? [],
+          })
+        : undefined;
 
-      callback(
-        null,
-        req
-          ? `${req.path.replace(/#/g, '\u200b#')}${req.query.replace(/#/g, '\u200b#')}${req.fragment}`
-          : false,
-        req,
-      );
+      callback(null, req ? formatResolvedRequest(req) : false, req);
     });
   }
 }

@@ -20,7 +20,7 @@ use crate::{
   options::raw_resolve::{
     RawResolveOptionsWithDependencyType, normalize_raw_resolve_options_with_dependency_type,
   },
-  resolver::ResolveRequest,
+  resolver::JsResolveRequest,
   utils::callbackify,
 };
 
@@ -143,7 +143,7 @@ impl RawExternalItemFnCtx {
   }
 
   #[napi(
-    ts_return_type = "(context: string, path: string, callback: (error?: Error, text?: string) => void) => void"
+    ts_return_type = "(context: string, path: string, callback: (error?: Error, req?: JsResolveRequest) => void) => void"
   )]
   pub fn get_resolve<'a>(
     &self,
@@ -193,11 +193,9 @@ impl RawExternalItemFnCtx {
 
             match resolver.resolve(Path::new(&context), &request).await {
               Ok(rspack_core::ResolveResult::Resource(resource)) => {
-                let resolve_request = ResolveRequest::from(resource);
-                Ok(match simd_json::to_string(&resolve_request) {
-                  Ok(json) => Either::<String, ()>::A(json),
-                  Err(_) => Either::B(()),
-                })
+                Ok(Either::<JsResolveRequest, ()>::A(JsResolveRequest::from(
+                  resource,
+                )))
               }
               Ok(rspack_core::ResolveResult::Ignored) => Ok(Either::B(())),
               Err(err) => Err(

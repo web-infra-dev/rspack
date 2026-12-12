@@ -1,37 +1,43 @@
 use std::sync::Arc;
 
-use napi::{Either, bindgen_prelude::Function};
+use napi::{
+  Either,
+  bindgen_prelude::{Function, ToNapiValue},
+  sys::napi_value,
+};
 use napi_derive::napi;
 use rspack_core::Resolver;
 use rspack_paths::Utf8Path as Path;
-use serde::Serialize;
 
 use crate::{error::ErrorCode, utils::callbackify};
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ResolveResponse {
-  #[serde(skip_serializing_if = "Option::is_none")]
-  error: Option<String>,
-  #[serde(skip_serializing_if = "Option::is_none")]
-  request: Option<ResolveRequest>,
-  file_dependencies: Vec<String>,
-  missing_dependencies: Vec<String>,
+pub struct SharedDescriptionFileData(Arc<serde_json::Value>);
+
+impl ToNapiValue for SharedDescriptionFileData {
+  unsafe fn to_napi_value(env: napi::sys::napi_env, val: Self) -> napi::Result<napi_value> {
+    unsafe { ToNapiValue::to_napi_value(env, val.0.as_ref()) }
+  }
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ResolveRequest {
-  pub path: String,
-  pub query: String,
-  pub fragment: String,
-  pub description_file_data: Option<Arc<serde_json::Value>>,
-  pub description_file_path: Option<String>,
+#[napi(object, object_from_js = false)]
+pub struct JsResolveResponse {
+  pub error: Option<String>,
+  pub request: Option<JsResolveRequest>,
   pub file_dependencies: Vec<String>,
   pub missing_dependencies: Vec<String>,
 }
 
-impl From<rspack_core::Resource> for ResolveRequest {
+#[napi(object, object_from_js = false)]
+pub struct JsResolveRequest {
+  pub path: String,
+  pub query: String,
+  pub fragment: String,
+  #[napi(ts_type = "unknown")]
+  pub description_file_data: Option<SharedDescriptionFileData>,
+  pub description_file_path: Option<String>,
+}
+
+impl From<rspack_core::Resource> for JsResolveRequest {
   fn from(value: rspack_core::Resource) -> Self {
     let (description_file_path, description_file_data) =
       value.description_data.map(|data| data.into_parts()).unzip();
@@ -39,10 +45,8 @@ impl From<rspack_core::Resource> for ResolveRequest {
       path: value.path.to_string(),
       query: value.query,
       fragment: value.fragment,
-      description_file_data,
+      description_file_data: description_file_data.map(SharedDescriptionFileData),
       description_file_path: description_file_path.map(|path| path.into_string()),
-      file_dependencies: vec![],
-      missing_dependencies: vec![],
     }
   }
 }
@@ -73,7 +77,7 @@ impl JsResolver {
   }
 
   #[napi(
-    ts_args_type = "path: string, request: string, callback: (err: null | Error, req?: string) => void"
+    ts_args_type = "path: string, request: string, callback: (err: null | Error, res?: JsResolveResponse) => void"
   )]
   pub fn resolve(
     &self,
@@ -99,32 +103,26 @@ impl JsResolver {
           .map(|path| path.as_str().to_owned())
           .collect();
         let response = match resolve_result {
-          Ok(rspack_core::ResolveResult::Resource(resource)) => ResolveResponse {
+          Ok(rspack_core::ResolveResult::Resource(resource)) => JsResolveResponse {
             error: None,
-            request: Some(ResolveRequest::from(resource)),
+            request: Some(JsResolveRequest::from(resource)),
             file_dependencies,
             missing_dependencies,
           },
-          Ok(rspack_core::ResolveResult::Ignored) => ResolveResponse {
+          Ok(rspack_core::ResolveResult::Ignored) => JsResolveResponse {
             error: None,
             request: None,
             file_dependencies,
             missing_dependencies,
           },
-          Err(err) => ResolveResponse {
+          Err(err) => JsResolveResponse {
             error: Some(format!("{err:?}")),
             request: None,
             file_dependencies,
             missing_dependencies,
           },
         };
-        simd_json::to_string(&response).map_err(|err| {
-          napi::Error::new(
-            ErrorCode::Napi(napi::Status::GenericFailure),
-            err.to_string(),
-          )
-          .into()
-        })
+        Ok(response)
       },
       None::<fn(&napi::Env, &mut _)>,
     )
