@@ -257,37 +257,70 @@ impl DiskWatcher {
   }
 
   /// Re-arms an existing OS watch on `dir` so kernel watch descriptors bound to
-  /// a retargeted symlink's previous inode rebind to the new target directory.
+  /// a retargeted symlink's previous inode rebind to the new target directory,
+  /// and drops stale watches on descendants that pointed into the old target.
   #[inline(never)]
   pub fn rewatch_dir(&mut self, dir: &InternedPath) {
     let norm = normalize_dir_path(dir);
-    let Some(existing) = self.watch_patterns.iter().find(|p| p.path == norm).cloned() else {
+    let existing = self.watch_patterns.iter().find(|p| p.path == norm).cloned();
+    let descendants: Vec<WatchPattern> = self
+      .watch_patterns
+      .iter()
+      .filter(|p| p.path != norm && p.path.as_path().starts_with(norm.as_path()))
+      .cloned()
+      .collect();
+    if existing.is_none() && descendants.is_empty() {
       return;
-    };
-    let os_path = os_dir_path(&norm);
-    if let Some(watcher) = &mut self.inner {
-      let _ = watcher.unwatch(os_path.as_std_path());
     }
-    self.watch_patterns.remove(&existing);
-    #[cfg(target_os = "linux")]
-    let invalidated_inode = self.remove_linux_inode(&norm);
 
-    if let Some(watcher) = &mut self.inner
-      && watcher.watch(os_path.as_std_path(), existing.mode).is_ok()
-    {
+    #[cfg(target_os = "linux")]
+    let mut invalidated_inodes = Vec::new();
+
+    for descendant in descendants {
+      let descendant_os = os_dir_path(&descendant.path);
+      if let Some(watcher) = &mut self.inner {
+        let _ = watcher.unwatch(descendant_os.as_std_path());
+      }
+      self.watch_patterns.remove(&descendant);
       #[cfg(target_os = "linux")]
-      self.record_linux_inode(&norm, &os_path);
-      self.watch_patterns.insert(existing);
+      if let Some(inode) = self.remove_linux_inode(&descendant.path) {
+        invalidated_inodes.push(inode);
+      }
+    }
+
+    if let Some(existing) = existing {
+      let os_path = os_dir_path(&norm);
+      if let Some(watcher) = &mut self.inner {
+        let _ = watcher.unwatch(os_path.as_std_path());
+      }
+      self.watch_patterns.remove(&existing);
+      #[cfg(target_os = "linux")]
+      if let Some(inode) = self.remove_linux_inode(&norm) {
+        invalidated_inodes.push(inode);
+      }
+
+      if let Some(watcher) = &mut self.inner
+        && watcher.watch(os_path.as_std_path(), existing.mode).is_ok()
+      {
+        #[cfg(target_os = "linux")]
+        self.record_linux_inode(&norm, &os_path);
+        self.watch_patterns.insert(existing);
+      }
     }
 
     // On Linux, unwatching a symlink invalidates any surviving watch sharing
-    // the old target's kernel descriptor; re-arm those surviving watchers too.
+    // an old target's kernel descriptor; re-arm those surviving watchers too.
     #[cfg(target_os = "linux")]
-    if let Some(shared_inode) = invalidated_inode {
+    if !invalidated_inodes.is_empty() {
       let survivors: Vec<WatchPattern> = self
         .watch_patterns
         .iter()
-        .filter(|p| self.watched_inodes.get(&p.path) == Some(&shared_inode))
+        .filter(|p| {
+          self
+            .watched_inodes
+            .get(&p.path)
+            .is_some_and(|inode| invalidated_inodes.contains(inode))
+        })
         .cloned()
         .collect();
       for survivor in survivors {
