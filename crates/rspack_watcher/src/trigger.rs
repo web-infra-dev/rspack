@@ -1,7 +1,13 @@
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{
+  Arc, Mutex, OnceLock, Weak,
+  atomic::{AtomicBool, Ordering},
+};
 
 use rspack_paths::InternedPath;
-use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::sync::{
+  Notify,
+  mpsc::{UnboundedSender, unbounded_channel},
+};
 
 use super::{FsEvent, FsEventKind, ResolvedEvents};
 use crate::{
@@ -24,6 +30,50 @@ enum TriggerMessage {
   },
 }
 
+struct TriggerHold {
+  held: AtomicBool,
+  released: Notify,
+}
+
+impl TriggerHold {
+  fn new() -> Self {
+    Self {
+      held: AtomicBool::new(false),
+      released: Notify::new(),
+    }
+  }
+
+  fn acquire(self: &Arc<Self>) -> TriggerHoldGuard {
+    self.held.store(true, Ordering::Release);
+    TriggerHoldGuard {
+      hold: Arc::clone(self),
+    }
+  }
+
+  async fn wait_if_held(&self) {
+    loop {
+      let notified = self.released.notified();
+      tokio::pin!(notified);
+      notified.as_mut().enable();
+      if !self.held.load(Ordering::Acquire) {
+        return;
+      }
+      notified.await;
+    }
+  }
+}
+
+pub(crate) struct TriggerHoldGuard {
+  hold: Arc<TriggerHold>,
+}
+
+impl Drop for TriggerHoldGuard {
+  fn drop(&mut self) {
+    self.hold.held.store(false, Ordering::Release);
+    self.hold.released.notify_waiters();
+  }
+}
+
 /// Non-blocking bridge from OS watcher callbacks and scanned discoveries into
 /// a dedicated event-processing thread.
 ///
@@ -32,6 +82,7 @@ enum TriggerMessage {
 /// (`IN_Q_OVERFLOW` on Linux).
 pub struct Trigger {
   pending: UnboundedSender<TriggerMessage>,
+  hold: Arc<TriggerHold>,
   pub(crate) analyzer: Arc<RecommendedAnalyzer>,
 }
 
@@ -42,6 +93,8 @@ impl Trigger {
     disk_watcher: Option<Arc<OnceLock<Weak<Mutex<DiskWatcher>>>>>,
   ) -> Self {
     let (pending, mut incoming) = unbounded_channel::<TriggerMessage>();
+    let hold = Arc::new(TriggerHold::new());
+    let processor_hold = Arc::clone(&hold);
     let analyzer = Arc::new(RecommendedAnalyzer::default());
     let processor_analyzer = Arc::clone(&analyzer);
 
@@ -49,6 +102,10 @@ impl Trigger {
       "rspack-fs-event-filter",
       Box::pin(async move {
         while let Some(msg) = incoming.recv().await {
+          if manager.is_closed() {
+            break;
+          }
+          processor_hold.wait_if_held().await;
           if manager.is_closed() {
             break;
           }
@@ -88,7 +145,17 @@ impl Trigger {
       }),
     );
 
-    Self { pending, analyzer }
+    Self {
+      pending,
+      hold,
+      analyzer,
+    }
+  }
+
+  /// Pause event processing while an initial scan populates directory baselines.
+  /// OS callbacks keep pushing into `pending` without blocking.
+  pub(crate) fn hold_event_processing(&self) -> TriggerHoldGuard {
+    self.hold.acquire()
   }
 
   /// Queues an explicit event from `FsWatcher::trigger_event` without blocking.

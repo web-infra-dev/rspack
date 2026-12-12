@@ -453,7 +453,8 @@ impl FsWatcherInner {
     self.state.reset();
 
     let delta = match self
-      .prepare_watch(files, directories, missing, start_time)
+      .state
+      .update_with_start_time(files, directories, missing, start_time)
       .await
     {
       Ok(delta) => delta,
@@ -463,12 +464,25 @@ impl FsWatcherInner {
       }
     };
 
+    let trigger = self.trigger.lock().expect("should lock trigger").clone();
+    let initial_scan_hold = (!delta.dirs_to_scan.is_empty())
+      .then(|| {
+        trigger
+          .as_ref()
+          .map(|trigger| trigger.hold_event_processing())
+      })
+      .flatten();
+
+    if let Err(e) = self.arm_disk_watcher() {
+      event_aggregate_handler.on_error(e);
+      return;
+    }
+
     self
       .executor
       .wait_for_execute(event_aggregate_handler, event_handler)
       .await;
 
-    let trigger = self.trigger.lock().expect("should lock trigger").clone();
     if let Some(trigger) = &trigger {
       for event in delta.attach_events {
         trigger.on_attached_event(event.dep.into_interned(), event.raw, event.kind);
@@ -487,6 +501,8 @@ impl FsWatcherInner {
       }
     }
 
+    drop(initial_scan_hold);
+
     if !delta.deferred_prune.is_empty() {
       self.state.manager.prune_deferred(delta.deferred_prune);
     }
@@ -501,18 +517,7 @@ impl FsWatcherInner {
     Ok(())
   }
 
-  async fn prepare_watch(
-    &mut self,
-    files: (Vec<InternedPath>, Vec<InternedPath>),
-    directories: (Vec<InternedPath>, Vec<InternedPath>),
-    missing: (Vec<InternedPath>, Vec<InternedPath>),
-    start_time: SystemTime,
-  ) -> Result<subscriptions::SubscriptionDelta> {
-    let delta = self
-      .state
-      .update_with_start_time(files, directories, missing, start_time)
-      .await?;
-
+  fn arm_disk_watcher(&mut self) -> Result<()> {
     let explicit_patterns = self.analyzer.analyze(self.state.view());
     let watch_result = {
       let mut disk_watcher = self.disk_watcher.lock().expect("lock disk watcher");
@@ -529,6 +534,6 @@ impl FsWatcherInner {
       return Err(error);
     }
 
-    Ok(delta)
+    Ok(())
   }
 }

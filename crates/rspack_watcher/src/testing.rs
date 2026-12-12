@@ -46,6 +46,15 @@ pub fn take_executor_events(watcher: &FsWatcher) -> Vec<ExecutorEvent> {
   )
 }
 
+/// Deliver a raw `notify::Event` through the watcher's disk-event path without
+/// depending on OS event timing.
+pub fn inject_native_event(watcher: &FsWatcher, event: Event) {
+  let trigger = watcher.trigger.lock().expect("lock trigger").clone();
+  if let Some(trigger) = trigger {
+    handle_event(event, &trigger);
+  }
+}
+
 /// Capture the explicit dependencies now and finish collecting their context members later.
 pub fn begin_time_info_snapshot(
   watcher: &FsWatcher,
@@ -411,6 +420,13 @@ impl ScanHarness {
 
   pub fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
     self.state.manager.collect_time_info_entries()
+  }
+
+  pub fn watcher_counts(&self) -> (usize, (usize, usize)) {
+    (
+      self.state.manager.directories.len(),
+      self.state.index_sizes(),
+    )
   }
 
   pub fn reset(&self) {
