@@ -277,6 +277,7 @@ impl CommonJsExportsParserPlugin {
   }
 }
 
+#[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsExportsParserPlugin {
   fn assign_member_chain(
     &self,

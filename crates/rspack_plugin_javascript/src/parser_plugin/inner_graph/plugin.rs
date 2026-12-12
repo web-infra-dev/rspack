@@ -443,6 +443,7 @@ impl InnerGraphParserPlugin {
   }
 }
 
+#[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
   fn program(&self, parser: &mut crate::visitors::JavascriptParser, _ast: Program) -> Option<bool> {
     parser.inner_graph.enable();

@@ -479,6 +479,7 @@ fn mark_import_meta_rsc_used(parser: &mut JavascriptParser) {
   }
 }
 
+#[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
   fn evaluate_typeof(
     &self,
@@ -915,6 +916,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
 // use when parser.import_meta is false
 pub struct ImportMetaDisabledPlugin;
 
+#[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaDisabledPlugin {
   fn meta_property(
     &self,

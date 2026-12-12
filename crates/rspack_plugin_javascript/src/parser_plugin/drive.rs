@@ -19,8 +19,8 @@ use crate::{
   },
 };
 
-// The built-in suffix has a fixed registration order. Keep its concrete types so
-// that the compiler can discard default hooks and directly call implemented ones.
+// Preserve registration order and check each concrete plugin's generated mask
+// at compile time. Even unoptimized builds skip default hooks and their Option checks.
 // Brackets insert always-enabled unit structs at their registration position.
 macro_rules! define_builtin_plugins {
   ($( $( [ $($always:ident),+ ] )? $field:ident: $ty:ident ),+ $(,)?) => {
@@ -31,13 +31,15 @@ macro_rules! define_builtin_plugins {
     }
 
     macro_rules! dispatch_builtins {
-      ($builtins:expr, $invoke:ident, $method:ident, $args:tt) => {{
+      ($builtins:expr, $invoke:ident, $hook:ident, $method:ident, $args:tt) => {{
         $(
-          $($({
+          $($(if const { super::$always::PARSER_HOOKS.contains(JavascriptParserPluginHook::$hook) } {
             let plugin = &super::$always;
             $invoke!(plugin, $method, $args);
           })+)?
-          if let Some(plugin) = &$builtins.$field {
+          if const { super::$ty::PARSER_HOOKS.contains(JavascriptParserPluginHook::$hook) }
+            && let Some(plugin) = &$builtins.$field
+          {
             $invoke!(plugin, $method, $args);
           }
         )+
@@ -92,7 +94,7 @@ macro_rules! dispatch {
     for plugin in $drive.plugins_for(JavascriptParserPluginHook::$hook) {
       $invoke!(plugin, $method, $args);
     }
-    dispatch_builtins!($drive.builtins, $invoke, $method, $args);
+    dispatch_builtins!($drive.builtins, $invoke, $hook, $method, $args);
   }};
 }
 

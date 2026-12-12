@@ -161,6 +161,7 @@ impl CompatibilityPlugin {
   }
 }
 
+#[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CompatibilityPlugin {
   fn program(&self, parser: &mut JavascriptParser<'p>, ast: Program) -> Option<bool> {
     if ast.hashbang(parser.ast.ast).is_some() {

@@ -59,6 +59,7 @@ fn create_default_exported_namespace_dependency(
   Some(dep)
 }
 
+#[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin {
   fn export(&self, parser: &mut JavascriptParser<'p>, statement: ExportLocal) -> Option<bool> {
     let ast = parser.ast.ast;
