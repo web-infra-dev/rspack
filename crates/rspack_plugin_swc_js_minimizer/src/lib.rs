@@ -195,7 +195,6 @@ impl NormalizedExtractComments {
 pub struct SwcJsMinimizerRspackPlugin {
   options: PluginOptions,
   options_hash: u64,
-  use_default_comment_matcher: bool,
 }
 
 impl SwcJsMinimizerRspackPlugin {
@@ -206,11 +205,7 @@ impl SwcJsMinimizerRspackPlugin {
     PLUGIN_NAME.hash(&mut hasher);
     options.hash(&mut hasher);
     let options_hash = hasher.finish();
-    // Only specialize the exact flagless pattern from SwcJsMinimizerPlugin.ts.
-    let use_default_comment_matcher = options.extract_comments.as_ref().is_some_and(|extract| {
-      extract.condition_flags.is_empty() && extract.condition == r"@preserve|@lic|@cc_on|^\**!"
-    });
-    Self::new_inner(options, options_hash, use_default_comment_matcher)
+    Self::new_inner(options, options_hash)
   }
 }
 
@@ -261,7 +256,10 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
   let custom_condition = options
     .extract_comments
     .as_ref()
-    .filter(|_| !self.use_default_comment_matcher)
+    .filter(|extract| {
+      // Only specialize the exact flagless pattern from SwcJsMinimizerPlugin.ts.
+      !extract.condition_flags.is_empty() || extract.condition != r"@preserve|@lic|@cc_on|^\**!"
+    })
     .map(|extract_comment| {
       RspackRegex::with_flags(
         extract_comment.condition.as_ref(),
