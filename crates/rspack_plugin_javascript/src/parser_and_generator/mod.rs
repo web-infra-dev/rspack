@@ -207,7 +207,6 @@ pub struct JavaScriptParserAndGenerator {
   #[cacheable(with=Skip)]
   parser_plugins: Vec<RegisteredParserPlugin>,
   #[cacheable(with=Skip)]
-  #[cacheable(with=Skip)]
   has_complex_defines: bool,
   local_dce: bool,
 }
@@ -261,8 +260,12 @@ impl JavaScriptParserAndGenerator {
   }
 
   pub fn add_parser_plugin(&mut self, parser_plugin: BoxJavascriptParserPlugin) {
-    self.local_dce = false;
-    self.add_local_dce_compatible_plugin(parser_plugin);
+    if parser_plugin.dce_bailout() {
+      self.local_dce = false;
+    }
+    self
+      .parser_plugins
+      .push(RegisteredParserPlugin::Other(parser_plugin));
   }
 
   pub(crate) fn add_define_plugin(&mut self, data: &Arc<WalkData>) {
@@ -270,13 +273,6 @@ impl JavaScriptParserAndGenerator {
     self
       .parser_plugins
       .push(RegisteredParserPlugin::Define(Arc::clone(data)));
-  }
-
-  /// Registers a plugin that can skip dead function bodies without changing its behavior.
-  pub fn add_local_dce_compatible_plugin(&mut self, parser_plugin: BoxJavascriptParserPlugin) {
-    self
-      .parser_plugins
-      .push(RegisteredParserPlugin::Other(parser_plugin));
   }
 
   fn source_block(

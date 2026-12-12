@@ -1,4 +1,7 @@
-import { CssExtractRspackPlugin } from '@rspack/core';
+import {
+  CssExtractRspackPlugin,
+  HotModuleReplacementPlugin,
+} from '@rspack/core';
 import { defineConfig, definePlugin } from '@rspack/cli';
 
 export default defineConfig({
@@ -15,6 +18,7 @@ export default defineConfig({
   },
   plugins: [
     new CssExtractRspackPlugin(),
+    new HotModuleReplacementPlugin(),
     definePlugin((compiler) => {
       compiler.hooks.done.tap('local-dce', (stats) => {
         const json = stats.toJson({

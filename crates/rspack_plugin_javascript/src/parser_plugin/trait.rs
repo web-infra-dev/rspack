@@ -119,6 +119,12 @@ use crate::{
 type KeepRight = bool;
 
 pub trait JavascriptParserPlugin<'p, 'a> {
+  /// Return true if skipping an unused local function could change module behavior.
+  /// Checked once when registering the plugin. Document the reason for each bailout.
+  fn dce_bailout(&self) -> bool {
+    false
+  }
+
   /// Used by the parser drive to precompute which hook paths this plugin
   /// actually implements.
   ///
