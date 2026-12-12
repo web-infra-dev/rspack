@@ -1,14 +1,16 @@
-use std::cmp::Ordering;
+use std::{borrow::Cow, cmp::Ordering};
 
 use rayon::prelude::*;
-use rspack_collections::IdentifierSet;
+use rspack_collections::{IdentifierDashMap, IdentifierSet};
 use rustc_hash::FxHashMap;
 
 use super::{Stats, StatsModuleReason, StatsModuleReference, get_stats_module_name_and_id};
 use crate::{
-  ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier,
+  ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleId, ModuleIdentifier,
   ModuleIdsArtifact, RuntimeSpec,
 };
+
+type ReasonOrigins<'a> = IdentifierDashMap<Option<(Cow<'a, str>, Option<ModuleId>)>>;
 
 pub struct StatsReasonRequest {
   pub module: ModuleIdentifier,
@@ -46,21 +48,27 @@ impl Stats<'_> {
     &'a self,
     graph: &'a ModuleGraph,
     module_ids: &ModuleIdsArtifact,
+    origins: &ReasonOrigins<'a>,
     connection: &ModuleGraphConnection,
     executed: bool,
     active: bool,
   ) -> StatsModuleReason<'a> {
     let context = &self.options().context;
     let name_and_id = |identifier: Option<ModuleIdentifier>| {
-      identifier
-        .and_then(|id| graph.module_by_identifier(&id))
-        .map(|module| {
-          if executed {
-            (module.readable_identifier(context), None)
-          } else {
-            get_stats_module_name_and_id(module, module_ids, context)
-          }
-        })
+      let id = identifier?;
+      if let Some(origin) = origins.get(&id) {
+        return origin.value().clone();
+      }
+      // Module methods may run nested Rayon work that looks up the same origin.
+      // Compute the candidate before taking the shard's write lock.
+      let candidate = graph.module_by_identifier(&id).map(|module| {
+        if executed {
+          (module.readable_identifier(context), None)
+        } else {
+          get_stats_module_name_and_id(module, module_ids, context)
+        }
+      });
+      origins.entry(id).or_insert(candidate).value().clone()
     };
     let (module_name, module_id) = name_and_id(connection.original_module_identifier).unzip();
     let (resolved_module_name, resolved_module_id) =
@@ -112,6 +120,9 @@ impl Stats<'_> {
       })
       .flatten();
     let executor_cache = ModuleGraphCacheArtifact::default();
+    // A module can be an origin in many lists, with different IDs in the
+    // compilation and execution graphs. Activity remains specific to each view.
+    let origins = [ReasonOrigins::default(), ReasonOrigins::default()];
 
     requests
       .into_par_iter()
@@ -142,6 +153,7 @@ impl Stats<'_> {
           )
         };
         let first_runtime = request.views[0].runtime;
+        let origins = &origins[usize::from(request.executed)];
         let mut entries = module
           .incoming_connections()
           .iter()
@@ -150,6 +162,7 @@ impl Stats<'_> {
             let reason = self.reason_metadata(
               graph,
               module_ids,
+              origins,
               connection,
               request.executed,
               is_active(connection, first_runtime),
