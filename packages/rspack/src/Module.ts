@@ -2,6 +2,8 @@ import binding from '@rspack/binding';
 import type { Source } from 'webpack-sources';
 import type { ResourceData } from './Resolver';
 import { SourceAdapter } from './util/source';
+import { attachBuildInfoProperties, copyBuildInfoFields } from './BuildInfo';
+import { MODULE_BUILD_INFO_SYMBOL } from './util/symbols';
 // patch buildInfo
 import './BuildInfo';
 
@@ -243,16 +245,35 @@ export const Module: {
       enumerable: true,
       configurable: true,
       get(this: Module): binding.BuildInfo {
-        return binding.moduleGetBuildInfo(this);
+        if (this.#buildInfo === undefined) {
+          const buildInfo = attachBuildInfoProperties(
+            binding.moduleGetBuildInfo(this),
+          );
+          this.#buildInfo = buildInfo;
+          (this as any)[MODULE_BUILD_INFO_SYMBOL] = buildInfo;
+        }
+        return this.#buildInfo;
       },
       set(this: Module, value: binding.BuildInfo) {
-        binding.moduleSetBuildInfo(this, value);
+        if (
+          value === null ||
+          (typeof value !== 'object' && typeof value !== 'function')
+        ) {
+          throw new TypeError('buildInfo must be an object');
+        }
+        const buildInfo = attachBuildInfoProperties(
+          binding.moduleGetBuildInfo(this),
+        );
+        copyBuildInfoFields(buildInfo, value);
+        this.#buildInfo = buildInfo;
+        (this as any)[MODULE_BUILD_INFO_SYMBOL] = buildInfo;
       },
     },
   };
 
   #identifier: string | undefined;
   #type: string | null = null;
+  #buildInfo: binding.BuildInfo | undefined;
 
   declare readonly context: string | undefined;
   declare readonly layer: string | undefined;

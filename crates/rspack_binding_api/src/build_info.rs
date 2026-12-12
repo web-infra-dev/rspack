@@ -5,17 +5,19 @@ use std::{
 };
 
 use napi::{
-  Env, JsString, JsValue, Property, PropertyAttributes, Unknown,
+  Env, JsString, JsValue, Property, Unknown,
   bindgen_prelude::{
     Array, FromNapiMutRef, FromNapiValue, JsObjectValue, Object, ToNapiValue, ValidateNapiValue,
   },
 };
-use rspack_core::{CompilationAssets, CompilerId, FreezeLock, ModuleIdentifier, WeakBindingCell};
+use rspack_core::{
+  CompilationAssets, CompilerId, FreezeLock, ModuleIdentifier, Reflector, WeakBindingCell,
+};
 use rspack_intern::{Atom, IndexAtomMap};
 use rspack_napi::unknown_to_json_value;
 use rustc_hash::FxHashSet;
 
-use crate::{module::ModuleHandle, shared_properties::define_shared_properties, symbols};
+use crate::module::ModuleHandle;
 
 // Record<string, Source>
 #[napi]
@@ -80,12 +82,6 @@ impl KnownBuildInfo {
     }
   }
 
-  pub fn get_jsobject(self, env: &Env) -> napi::Result<Object<'_>> {
-    let raw_env = env.raw();
-    let napi_val = unsafe { ToNapiValue::to_napi_value(raw_env, self)? };
-    Ok(Object::from_raw(raw_env, napi_val))
-  }
-
   fn with_ref<T>(
     &self,
     f: impl FnOnce(&dyn rspack_core::Module) -> napi::Result<T>,
@@ -110,6 +106,72 @@ impl KnownBuildInfo {
   }
 }
 
+#[napi(ts_return_type = "Assets")]
+pub fn build_info_get_assets(build_info: &KnownBuildInfo) -> napi::Result<Reflector> {
+  build_info.with_ref(|module| Ok(module.build_info().assets.reflector()))
+}
+
+#[napi]
+pub fn build_info_get_dependencies<'env>(
+  env: &'env Env,
+  build_info: &KnownBuildInfo,
+  kind: u32,
+) -> napi::Result<Unknown<'env>> {
+  let result = build_info.with_ref(|module| {
+    let dependencies = &module.build_info().dependencies;
+    let set = match kind {
+      0 => &dependencies.file,
+      1 => &dependencies.context,
+      2 => &dependencies.missing,
+      3 => &dependencies.build,
+      _ => {
+        return Err(napi::Error::from_reason(format!(
+          "Invalid buildInfo dependency kind: {kind}"
+        )));
+      }
+    };
+    set
+      .iter()
+      .map(|dependency| env.create_string(dependency.as_str()))
+      .collect::<napi::Result<Vec<JsString>>>()
+  });
+  let raw = unsafe { ToNapiValue::to_napi_value(env.raw(), result)? };
+  Ok(unsafe { Unknown::from_raw_unchecked(env.raw(), raw) })
+}
+
+#[napi(ts_args_type = "buildInfo: KnownBuildInfo")]
+pub fn build_info_commit_extras(env: &Env, build_info: Object<'_>) -> napi::Result<()> {
+  unsafe {
+    <&KnownBuildInfo>::validate(env.raw(), build_info.raw())?;
+  }
+  // Reading custom properties can invoke user getters that re-enter
+  // BuildInfo or the module cache. Finish that work before borrowing either.
+  let mut extras = IndexAtomMap::default();
+  let names = Array::from_unknown(build_info.get_property_names()?.to_unknown())?;
+  for index in 0..names.len() {
+    if let Some(name) = names.get::<String>(index)?
+      && !KNOWN_BUILD_INFO_FIELD_NAMES.contains(name.as_str())
+    {
+      let value = build_info.get_named_property::<Unknown>(&name)?;
+      if let Some(json_value) = unknown_to_json_value(value)? {
+        extras.insert(Atom::from(name), json_value);
+      }
+    }
+  }
+
+  let _borrow_scope = unsafe { napi::bindgen_prelude::NativeBorrowScope::new() };
+  let this: &mut KnownBuildInfo =
+    unsafe { FromNapiMutRef::from_napi_mut_ref(env.raw(), build_info.raw())? };
+  this.with_mut(|module| {
+    module
+      .build_result_mut()
+      .build_info_mut()
+      .extras
+      .replace(extras);
+    Ok(())
+  })
+}
+
 // KnownBuildInfo & Record<string, any>
 pub struct BuildInfo<'a> {
   module: &'a Rc<ModuleHandle>,
@@ -127,122 +189,6 @@ impl<'a> BuildInfo<'a> {
   }
 }
 
-fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) -> napi::Result<()> {
-  properties.push(
-    Property::new()
-      .with_name(env, env.symbol_for(symbols::BUILD_INFO_ASSETS_SYMBOL)?)?
-      .with_getter_closure(|env, this| {
-        // Native references do not escape this synchronous getter.
-        let _borrow_scope = unsafe { napi::bindgen_prelude::NativeBorrowScope::new() };
-        let wrapped_value = unsafe { KnownBuildInfo::from_napi_mut_ref(env.raw(), this.raw())? };
-        wrapped_value.with_ref(|module| Ok(module.build_info().assets.reflector()))
-      })
-      .with_property_attributes(PropertyAttributes::Configurable),
-  );
-
-  properties.push(
-    Property::new()
-      .with_name(
-        env,
-        env.symbol_for(symbols::BUILD_INFO_FILE_DEPENDENCIES_SYMBOL)?,
-      )?
-      .with_getter_closure(|env, this| {
-        // Native references do not escape this synchronous getter.
-        let _borrow_scope = unsafe { napi::bindgen_prelude::NativeBorrowScope::new() };
-        let wrapped_value = unsafe { KnownBuildInfo::from_napi_mut_ref(env.raw(), this.raw())? };
-        let env_ref = &env;
-        let result = wrapped_value.with_ref(|module| {
-          module
-            .build_info()
-            .dependencies
-            .file
-            .iter()
-            .map(|dependency| env_ref.create_string(dependency.as_str()))
-            .collect::<napi::Result<Vec<JsString>>>()
-        });
-        unsafe { ToNapiValue::to_napi_value(env.raw(), result) }
-      })
-      .with_property_attributes(PropertyAttributes::Configurable),
-  );
-
-  properties.push(
-    Property::new()
-      .with_name(
-        env,
-        env.symbol_for(symbols::BUILD_INFO_CONTEXT_DEPENDENCIES_SYMBOL)?,
-      )?
-      .with_getter_closure(|env, this| {
-        // Native references do not escape this synchronous getter.
-        let _borrow_scope = unsafe { napi::bindgen_prelude::NativeBorrowScope::new() };
-        let wrapped_value = unsafe { KnownBuildInfo::from_napi_mut_ref(env.raw(), this.raw())? };
-        let env_ref = &env;
-        let result = wrapped_value.with_ref(|module| {
-          module
-            .build_info()
-            .dependencies
-            .context
-            .iter()
-            .map(|dependency| env_ref.create_string(dependency.as_str()))
-            .collect::<napi::Result<Vec<JsString>>>()
-        });
-        unsafe { ToNapiValue::to_napi_value(env.raw(), result) }
-      })
-      .with_property_attributes(PropertyAttributes::Configurable),
-  );
-
-  properties.push(
-    Property::new()
-      .with_name(
-        env,
-        env.symbol_for(symbols::BUILD_INFO_MISSING_DEPENDENCIES_SYMBOL)?,
-      )?
-      .with_getter_closure(|env, this| {
-        // Native references do not escape this synchronous getter.
-        let _borrow_scope = unsafe { napi::bindgen_prelude::NativeBorrowScope::new() };
-        let wrapped_value = unsafe { KnownBuildInfo::from_napi_mut_ref(env.raw(), this.raw())? };
-        let env_ref = &env;
-        let result = wrapped_value.with_ref(|module| {
-          module
-            .build_info()
-            .dependencies
-            .missing
-            .iter()
-            .map(|dependency| env_ref.create_string(dependency.as_str()))
-            .collect::<napi::Result<Vec<JsString>>>()
-        });
-        unsafe { ToNapiValue::to_napi_value(env.raw(), result) }
-      })
-      .with_property_attributes(PropertyAttributes::Configurable),
-  );
-
-  properties.push(
-    Property::new()
-      .with_name(
-        env,
-        env.symbol_for(symbols::BUILD_INFO_BUILD_DEPENDENCIES_SYMBOL)?,
-      )?
-      .with_getter_closure(|env, this| {
-        // Native references do not escape this synchronous getter.
-        let _borrow_scope = unsafe { napi::bindgen_prelude::NativeBorrowScope::new() };
-        let wrapped_value = unsafe { KnownBuildInfo::from_napi_mut_ref(env.raw(), this.raw())? };
-        let env_ref = &env;
-        let result = wrapped_value.with_ref(|module| {
-          module
-            .build_info()
-            .dependencies
-            .build
-            .iter()
-            .map(|dependency| env_ref.create_string(dependency.as_str()))
-            .collect::<napi::Result<Vec<JsString>>>()
-        });
-        unsafe { ToNapiValue::to_napi_value(env.raw(), result) }
-      })
-      .with_property_attributes(PropertyAttributes::Configurable),
-  );
-
-  Ok(())
-}
-
 thread_local! {
   static BUILD_INFO_PROPERTIES_BUFFER: RefCell<Vec<Property>> = const { RefCell::new(Vec::new()) };
 }
@@ -253,7 +199,6 @@ impl ToNapiValue for BuildInfo<'_> {
     val: Self,
   ) -> napi::Result<napi::sys::napi_value> {
     unsafe {
-      let env_wrapper = Env::from_raw(env);
       let known = KnownBuildInfo::new(val.module);
       let napi_val = ToNapiValue::to_napi_value(env, known)?;
       let mut object = Object::from_raw(env, napi_val);
@@ -261,55 +206,6 @@ impl ToNapiValue for BuildInfo<'_> {
       BUILD_INFO_PROPERTIES_BUFFER.with(|ref_cell| {
         let mut properties = ref_cell.borrow_mut();
         properties.clear();
-        define_shared_properties::<KnownBuildInfo>(&env_wrapper, object, || {
-          let mut properties = Vec::with_capacity(6);
-          create_known_private_properties(&env_wrapper, &mut properties)?;
-
-          let commit_custom_fields_fn: napi::bindgen_prelude::Function<'_, (), ()> = env_wrapper
-            .create_function_from_closure("commitCustomFieldsToRust", |ctx| {
-              let object = ctx.this::<Object>()?;
-              let env = ctx.env;
-              <&KnownBuildInfo>::validate(env.raw(), object.raw())?;
-              // Reading custom properties can invoke user getters that re-enter
-              // BuildInfo or the module cache. Finish that work before borrowing either.
-              let mut extras = IndexAtomMap::default();
-              let names = Array::from_unknown(object.get_property_names()?.to_unknown())?;
-              for index in 0..names.len() {
-                if let Some(name) = names.get::<String>(index)?
-                  && !KNOWN_BUILD_INFO_FIELD_NAMES.contains(name.as_str())
-                {
-                  let value = object.get_named_property::<Unknown>(&name)?;
-                  if let Some(json_value) = unknown_to_json_value(value)? {
-                    extras.insert(Atom::from(name), json_value);
-                  }
-                }
-              }
-
-              let _borrow_scope = napi::bindgen_prelude::NativeBorrowScope::new();
-              let this: &mut KnownBuildInfo =
-                FromNapiMutRef::from_napi_mut_ref(env.raw(), object.raw())?;
-              this.with_mut(|module| {
-                module
-                  .build_result_mut()
-                  .build_info_mut()
-                  .extras
-                  .replace(extras);
-                Ok(())
-              })
-            })?;
-
-          properties.push(
-            Property::new()
-              .with_name(
-                &env_wrapper,
-                env_wrapper.symbol_for(symbols::COMMIT_CUSTOM_FIELDS_SYMBOL)?,
-              )?
-              .with_value(&commit_custom_fields_fn)
-              .with_property_attributes(PropertyAttributes::Configurable),
-          );
-          Ok(properties)
-        })?;
-
         val.module.with_local_ref(|module| {
           let extras = &module.build_info().extras;
           properties.reserve(extras.len());
@@ -323,7 +219,10 @@ impl ToNapiValue for BuildInfo<'_> {
           }
           Ok(())
         })?;
-        object.define_properties(&properties)
+        if !properties.is_empty() {
+          object.define_properties(&properties)?;
+        }
+        Ok::<_, napi::Error>(())
       })?;
 
       Ok(napi_val)
