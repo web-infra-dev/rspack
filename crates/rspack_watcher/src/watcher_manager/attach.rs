@@ -1,6 +1,6 @@
 use std::time::SystemTime;
 
-use rspack_paths::InternedPath;
+use rspack_paths::{InternedPath, InternedPathSet};
 
 use super::{DirAttachOutcome, FileAttachOutcome, WatcherManager, normalize_dir_path, os_dir_path};
 use crate::{
@@ -9,6 +9,15 @@ use crate::{
   paths::{LogicalPath, TargetRef},
   time::{disk_mtime, probe_directory},
 };
+
+pub(crate) struct DirSymlinkAttach {
+  pub(crate) target_norm: InternedPath,
+  pub(crate) was_initial: bool,
+  pub(crate) prev_exists: bool,
+  pub(crate) rescan_self: bool,
+  pub(crate) attach_events: Vec<(InternedPath, FsEventKind)>,
+  pub(crate) nested_subdirs: Vec<InternedPath>,
+}
 
 struct WarmDirAttach {
   needs_scan: bool,
@@ -279,56 +288,154 @@ impl WatcherManager {
     turned_nested
   }
 
-  /// Wires a passive `Forward` edge from a context-discovered symlinked
-  /// directory `link_dir` to its canonical target directory `target_dir`,
-  /// without promoting `target_dir` into `nested_watching`.
-  /// Returns `Some(target_norm)` when an external OS watch should be armed.
+  /// Returns `true` if attaching `owner_dir -> target_dir` would form a cycle
+  /// with any active ancestor context reached via `forward_parents` or lexical
+  /// parent directories.
   #[inline(never)]
-  pub(crate) fn attach_symlink_dir_forward(
+  pub(crate) fn is_symlink_target_cycle(
     &self,
-    link_dir: &InternedPath,
+    owner_dir: &InternedPath,
     target_dir: &InternedPath,
-  ) -> Option<InternedPath> {
+  ) -> bool {
+    let target_norm = normalize_dir_path(target_dir);
+    let mut stack = vec![normalize_dir_path(owner_dir)];
+    let mut visited = InternedPathSet::default();
+
+    while let Some(dir) = stack.pop() {
+      if !visited.insert(dir.clone()) {
+        continue;
+      }
+      if dir.starts_with(&target_norm) {
+        return true;
+      }
+      if let Some(dw) = self.directories.get(&dir) {
+        if dw.has_explicit_directory_sub()
+          && let Ok(real_utf8) = crate::scan::canonicalize_utf8(os_dir_path(&dir).as_ref())
+          && real_utf8.starts_with(target_norm.as_str())
+        {
+          return true;
+        }
+        dw.routes().for_each_forward_parent(|parent| {
+          if !visited.contains(parent) {
+            stack.push(parent.clone());
+          }
+        });
+      }
+      if let Some(parent) = DirectoryWatcher::owner(&dir)
+        && !visited.contains(&parent)
+      {
+        stack.push(parent);
+      }
+    }
+
+    false
+  }
+
+  /// Wires a physical directory-symlink `Forward` edge from `parent_dir`
+  /// (which holds `link_path -> target_dir`) to the unique physical
+  /// `DirectoryWatcher` at `target_dir`, promoting `target_dir` into active
+  /// `nested_watching` without creating a logical slot at `link_path`.
+  #[inline(never)]
+  pub(crate) fn attach_dir_symlink_forward(
+    &self,
+    parent_dir: &InternedPath,
+    link_path: InternedPath,
+    target_dir: &InternedPath,
+    target_mtime: Option<SystemTime>,
+    min_dir_start_time: Option<u64>,
+  ) -> Option<DirSymlinkAttach> {
     if self.is_closed() {
       return None;
     }
-    let link_norm = normalize_dir_path(link_dir);
+    let parent_norm = normalize_dir_path(parent_dir);
     let target_norm = normalize_dir_path(target_dir);
-    if link_norm == target_norm
-      || DirectoryWatcher::owner(&target_norm).as_ref() == Some(&link_norm)
+    if parent_norm == target_norm
+      || DirectoryWatcher::owner(&target_norm).as_ref() == Some(&parent_norm)
     {
+      self.detach_dir_symlink_forward(&parent_norm, &link_path);
       return None;
     }
+    if self.is_symlink_target_cycle(&parent_norm, &target_norm) {
+      self.detach_dir_symlink_forward(&parent_norm, &link_path);
+      return None;
+    }
+
     let stale_target = {
-      let mut link_dw = self.directories.get_mut(&link_norm)?;
-      if !link_dw.nested_watching {
+      let mut parent_dw = self.directories.get_mut(&parent_norm)?;
+      if !parent_dw.nested_watching {
         return None;
       }
-      link_dw.routes_mut().set_symlink_target(target_norm.clone())
+      parent_dw
+        .routes_mut()
+        .set_outgoing_dir_forward(link_path.clone(), target_norm.clone())
     };
-    if let Some(old) = stale_target {
-      self.unsubscribe_parents(vec![(link_norm.clone(), old)]);
+    if let Some(old_target) = stale_target {
+      self.unsubscribe_parents(vec![(parent_norm.clone(), old_target)]);
     }
     if self.is_closed() {
       return None;
     }
+
+    let (prev_exists, was_initial, rescan_self, attach_events, nested_subdirs) = {
+      let mut target_dw = self.watcher_mut(&target_norm);
+      let prev_exists = target_dw.exists_on_disk;
+      let was_initial = target_dw.scan().is_initial();
+      let turned_nested = target_dw.attach_parent_context(parent_norm.clone());
+      if !was_initial && prev_exists {
+        let attach_events = min_dir_start_time.map_or_default(|min_st| {
+          target_dw.collect_directory_attach_events(min_st, false, target_mtime)
+        });
+        let (rescan_self, nested_subdirs) =
+          match target_dw.nested_attach_plan(turned_nested, self.follow_symlinks) {
+            NestedAttachPlan::None => (false, Vec::new()),
+            NestedAttachPlan::RescanSelf => (true, Vec::new()),
+            NestedAttachPlan::AttachSubdirs(subdirs) => (false, subdirs),
+          };
+        (
+          prev_exists,
+          was_initial,
+          rescan_self,
+          attach_events,
+          nested_subdirs,
+        )
+      } else {
+        (prev_exists, was_initial, false, Vec::new(), Vec::new())
+      }
+    };
+
+    // Deterministic tie-breaker if two concurrent scan waves closed a mutual
+    // symlink cycle simultaneously: the lexicographically larger parent yields.
+    if parent_norm.as_str() > target_norm.as_str()
+      && self.is_symlink_target_cycle(&parent_norm, &target_norm)
     {
-      self
-        .watcher_mut(&target_norm)
-        .attach_passive_forward_parent(link_norm.clone());
+      self.detach_dir_symlink_forward(&parent_norm, &link_path);
+      return None;
     }
-    self.absent_dws.remove(&target_norm);
 
     let still_valid = !self.is_closed()
       && self
         .directories
-        .get(&link_norm)
-        .is_some_and(|dw| dw.nested_watching && dw.routes().symlink_target() == Some(&target_norm));
+        .get(&parent_norm)
+        .is_some_and(|dw| dw.nested_watching && dw.routes().has_outgoing_dir_forward(&link_path));
     if !still_valid {
-      self.unsubscribe_parents(vec![(link_norm, target_norm)]);
+      let still_linked = self.directories.get(&parent_norm).is_some_and(|dw| {
+        dw.nested_watching && dw.routes().has_outgoing_dir_forward_to(&target_norm)
+      });
+      if !still_linked {
+        self.unsubscribe_parents(vec![(parent_norm, target_norm)]);
+      }
       return None;
     }
-    Some(target_norm)
+
+    self.absent_dws.remove(&target_norm);
+    Some(DirSymlinkAttach {
+      target_norm,
+      was_initial,
+      prev_exists,
+      rescan_self,
+      attach_events,
+      nested_subdirs,
+    })
   }
 
   /// Wires a file-level `Forward` edge from a canonical external file

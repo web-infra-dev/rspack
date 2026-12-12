@@ -2,9 +2,17 @@ use std::{io::ErrorKind, time::SystemTime};
 
 use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path, Utf8PathBuf as PathBuf};
 
-use crate::{time::metadata_mtime, watcher_manager::os_dir_path};
+use crate::{
+  link_resolver::strip_windows_verbatim, time::metadata_mtime, watcher_manager::os_dir_path,
+};
 
 pub(super) const EBUSY_MAX_RETRIES: u32 = 5;
+
+pub(crate) fn canonicalize_utf8(path: &Path) -> std::io::Result<PathBuf> {
+  Ok(strip_windows_verbatim(
+    std::fs::canonicalize(path)?.assert_utf8(),
+  ))
+}
 
 pub(crate) enum ContextSymlinkTarget {
   File {
@@ -13,7 +21,17 @@ pub(crate) enum ContextSymlinkTarget {
   },
   Directory {
     target: InternedPath,
-    birthtime: SystemTime,
+    mtime: Option<SystemTime>,
+  },
+}
+
+pub(super) enum ScannedSymlinkTarget {
+  File {
+    target: InternedPath,
+    mtime: Option<SystemTime>,
+  },
+  Directory {
+    target: InternedPath,
     mtime: Option<SystemTime>,
   },
 }
@@ -21,12 +39,11 @@ pub(crate) enum ContextSymlinkTarget {
 pub(super) enum ScannedEntryKind {
   File {
     mtime: SystemTime,
-    symlink_target: Option<(InternedPath, Option<SystemTime>)>,
+    symlink_target: Option<ScannedSymlinkTarget>,
   },
   Directory {
     birthtime: SystemTime,
     mtime: Option<SystemTime>,
-    symlink_target: Option<InternedPath>,
   },
 }
 
@@ -67,7 +84,7 @@ pub(crate) fn resolve_context_symlink(
   path: &InternedPath,
   real_dir: &Path,
 ) -> Option<ContextSymlinkTarget> {
-  let target = std::fs::canonicalize(os_path).ok()?.assert_utf8();
+  let target = canonicalize_utf8(os_path).ok()?;
   let into_own_directory = target.parent() == Some(real_dir);
   let above_itself = path
     .file_name()
@@ -79,7 +96,6 @@ pub(crate) fn resolve_context_symlink(
   if meta.is_dir() {
     Some(ContextSymlinkTarget::Directory {
       target: InternedPath::from(target),
-      birthtime: metadata_birthtime(&meta),
       mtime: meta.modified().ok(),
     })
   } else if meta.is_file() {
@@ -98,9 +114,7 @@ pub(crate) fn resolve_context_symlink_in_dir(
   owner_dir: &InternedPath,
   path: &InternedPath,
 ) -> Option<ContextSymlinkTarget> {
-  let real_dir = std::fs::canonicalize(os_dir_path(owner_dir).as_ref())
-    .ok()?
-    .assert_utf8();
+  let real_dir = canonicalize_utf8(os_dir_path(owner_dir).as_ref()).ok()?;
   let os_path = os_dir_path(path);
   resolve_context_symlink(&os_path, path, real_dir.as_path())
 }
@@ -120,30 +134,6 @@ fn stat_scanned_entry(
   let os_path = os_dir_path(&path);
   let own = std::fs::symlink_metadata(&*os_path).ok()?;
   let is_symlink = own.file_type().is_symlink();
-  let mut file_symlink_target = None;
-
-  if is_symlink && let Some(real_dir) = real_dir {
-    match resolve_context_symlink(&os_path, &path, real_dir.as_path()) {
-      Some(ContextSymlinkTarget::Directory {
-        target,
-        birthtime,
-        mtime,
-      }) => {
-        return Some(ScannedEntry {
-          path,
-          kind: ScannedEntryKind::Directory {
-            birthtime,
-            mtime,
-            symlink_target: Some(target),
-          },
-        });
-      }
-      Some(ContextSymlinkTarget::File { target, mtime }) => {
-        file_symlink_target = Some((target, mtime));
-      }
-      None => {}
-    }
-  }
 
   if !is_symlink && own.is_dir() {
     return Some(ScannedEntry {
@@ -151,10 +141,23 @@ fn stat_scanned_entry(
       kind: ScannedEntryKind::Directory {
         birthtime: metadata_birthtime(&own),
         mtime: own.modified().ok(),
-        symlink_target: None,
       },
     });
   }
+
+  let symlink_target = if is_symlink && let Some(real_dir) = real_dir {
+    match resolve_context_symlink(&os_path, &path, real_dir.as_path()) {
+      Some(ContextSymlinkTarget::Directory { target, mtime }) => {
+        Some(ScannedSymlinkTarget::Directory { target, mtime })
+      }
+      Some(ContextSymlinkTarget::File { target, mtime }) => {
+        Some(ScannedSymlinkTarget::File { target, mtime })
+      }
+      None => None,
+    }
+  } else {
+    None
+  };
 
   let mtime_meta = if is_symlink && follow_target_mtime {
     std::fs::metadata(&*os_path).unwrap_or(own)
@@ -166,7 +169,7 @@ fn stat_scanned_entry(
     path,
     kind: ScannedEntryKind::File {
       mtime,
-      symlink_target: file_symlink_target,
+      symlink_target,
     },
   })
 }
@@ -187,9 +190,8 @@ pub(super) fn read_single_directory_paths(
     .flatten();
 
   let real_dir = if follow_symlinks {
-    match std::fs::canonicalize(&*dir_os) {
+    match canonicalize_utf8(&dir_os) {
       Ok(real) => {
-        let real = real.assert_utf8();
         if ancestry.contains(&real) {
           return Ok(DirPathsResult::Paths {
             real_dir: None,

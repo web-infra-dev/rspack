@@ -153,7 +153,7 @@ export default [
 				await session.waitForBuilds(1, "initial require.context build");
 				expect(exported).toEqual(["A"]);
 				await session.waitForScan(
-					path.join(viewsDir, "linked", "sub", "a.js"),
+					path.join(outsideSub, "a.js"),
 					"initial scan of external symlinked directory",
 				);
 
@@ -239,10 +239,7 @@ export default [
 			try {
 				await session.waitForBuilds(1, "initial directory symlink build");
 				expect(observed.at(-1)).toBe("v1-a");
-				await session.waitForScan(
-					path.join(linkPath, "nested", "item.txt"),
-					"initial directory symlink scan",
-				);
+				await session.waitForScan(v1File, "initial directory symlink scan");
 
 				const beforeEditV1 = session.builds;
 				fs.writeFileSync(v1File, "v1-b");
@@ -445,7 +442,7 @@ export default [
 				await session.waitForBuilds(1, "initial shared symlink build");
 				expect(exported).toEqual({ a: ["A"], b: ["A"] });
 				await session.waitForScan(
-					path.join(ctxA, "shared", "a.js"),
+					path.join(outsideDir, "a.js"),
 					"initial shared directory symlink scan",
 				);
 
@@ -537,7 +534,7 @@ export default [
 				await session.waitForBuilds(1, "initial cycle context build");
 				expect(observed.at(-1)).toBe("cycle-v1");
 				await session.waitForScan(
-					path.join(pkgA, "to-b", "value.txt"),
+					valueFile,
 					"initial scan across symlink cycle",
 				);
 

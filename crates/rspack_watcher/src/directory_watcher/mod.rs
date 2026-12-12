@@ -87,15 +87,6 @@ impl DirectoryWatcher {
       || self.snapshot.has_parent_watch_targets()
   }
 
-  /// Attaches a passive non-lexical `Forward` parent (e.g. a symlinked
-  /// directory pointing to this canonical target) without promoting this
-  /// directory into `nested_watching` (avoiding duplicate tree scans).
-  pub(crate) fn attach_passive_forward_parent(&mut self, parent: InternedPath) {
-    self.routes.add_forward_parent(parent);
-    self.sync_primary_parent_context();
-    self.snapshot.mark_exists_on_disk(true);
-  }
-
   pub(crate) fn attach_parent_context(&mut self, parent: InternedPath) -> bool {
     self.routes.add_forward_parent(parent);
     self.sync_primary_parent_context();

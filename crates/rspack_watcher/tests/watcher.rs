@@ -964,8 +964,9 @@ fn a_missing_dependency_created_in_a_new_context_directory_still_reports() {
   });
 }
 
-/// With `followSymlinks`, a context's scan descends into a symlinked
-/// directory like watchpack does, and a link back up the tree does not loop.
+/// With `followSymlinks`, a context's scan follows a symlinked directory to
+/// its physical target without duplicating logical subtrees, and a link back
+/// up the tree does not loop.
 #[cfg(unix)]
 #[test]
 fn collect_time_info_entries_follows_symlinked_directories_in_a_context() {
@@ -983,20 +984,29 @@ fn collect_time_info_entries_follows_symlinked_directories_in_a_context() {
   let _rx = helper.watch(e!(), f!("ctx"), e!());
   let (file_timestamps, directory_timestamps) = helper.collect_time_info_entries();
 
-  let deep = helper.time_info_entry(&file_timestamps, "ctx/linked/deep");
+  let deep = helper.time_info_entry(&file_timestamps, "outside/deep");
   assert!(
     matches!(deep, TimeInfoEntry::Entry { .. }),
-    "a file behind the directory link is reported: {deep:?}"
+    "a file inside the physical symlink target is reported: {deep:?}"
   );
-  let linked = helper.time_info_entry(&directory_timestamps, "ctx/linked");
+  let link_entry = helper.time_info_entry(&file_timestamps, "ctx/linked");
   assert!(
-    matches!(linked, TimeInfoEntry::OnlySafeTimeEntry { .. }),
-    "the linked directory is a context: {linked:?}"
+    matches!(link_entry, TimeInfoEntry::Entry { .. }),
+    "the directory symlink itself is recorded as an entry in its parent: {link_entry:?}"
+  );
+  let outside = helper.time_info_entry(&directory_timestamps, "outside");
+  assert!(
+    matches!(outside, TimeInfoEntry::OnlySafeTimeEntry { .. }),
+    "the physical target directory is tracked as a context: {outside:?}"
+  );
+  assert!(
+    !has_time_info_entry(&helper, &file_timestamps, "ctx/linked/deep"),
+    "logical alias subtree must not be duplicated"
   );
 }
 
-/// With `followSymlinks`, two links in a context to one directory are two
-/// aliases, not a loop: the files behind both are reported.
+/// With `followSymlinks`, two links in a context to one physical directory
+/// share the single physical target without expanding duplicate alias subtrees.
 #[cfg(unix)]
 #[test]
 fn collect_time_info_entries_reports_every_alias_of_a_symlinked_directory() {
@@ -1012,13 +1022,29 @@ fn collect_time_info_entries_reports_every_alias_of_a_symlinked_directory() {
   std::os::unix::fs::symlink(helper.join("outside"), helper.join("ctx/b")).unwrap();
 
   let _rx = helper.watch(e!(), f!("ctx"), e!());
-  let (file_timestamps, _) = helper.collect_time_info_entries();
+  let (file_timestamps, directory_timestamps) = helper.collect_time_info_entries();
 
-  for name in ["ctx/a/deep", "ctx/b/deep"] {
-    let entry = helper.time_info_entry(&file_timestamps, name);
+  let deep = helper.time_info_entry(&file_timestamps, "outside/deep");
+  assert!(
+    matches!(deep, TimeInfoEntry::Entry { .. }),
+    "physical outside/deep is reported once: {deep:?}"
+  );
+  let outside = helper.time_info_entry(&directory_timestamps, "outside");
+  assert!(
+    matches!(outside, TimeInfoEntry::OnlySafeTimeEntry { .. }),
+    "physical outside directory is tracked once: {outside:?}"
+  );
+  for link_name in ["ctx/a", "ctx/b"] {
+    let entry = helper.time_info_entry(&file_timestamps, link_name);
     assert!(
       matches!(entry, TimeInfoEntry::Entry { .. }),
-      "{name} is reported: {entry:?}"
+      "{link_name} symlink entry is reported: {entry:?}"
+    );
+  }
+  for duplicated in ["ctx/a/deep", "ctx/b/deep"] {
+    assert!(
+      !has_time_info_entry(&helper, &file_timestamps, duplicated),
+      "{duplicated} must not be duplicated under logical alias paths"
     );
   }
 }

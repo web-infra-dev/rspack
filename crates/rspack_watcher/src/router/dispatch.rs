@@ -37,9 +37,8 @@ impl SmallVisited {
 /// Synchronous subscription router over `WatcherManager`'s co-located `DirSlot`
 /// table (`DirectoryWatcher`).
 ///
-/// Propagates `Observation`s across `External` subscriptions, multi-parent
-/// `Forward` edges, and canonical directory symlink aliases via a cycle-safe
-/// worklist.
+/// Propagates `Observation`s across `External` subscriptions and multi-parent
+/// `Forward` edges via a cycle-safe worklist.
 pub(crate) struct SubscriptionRouter<'a> {
   manager: &'a WatcherManager,
 }
@@ -82,9 +81,6 @@ impl<'a> SubscriptionRouter<'a> {
       slot.routes().for_each_forward_parent(|parent| {
         seed_parents.push(parent.clone());
       });
-      if let Some(target) = slot.routes().symlink_target() {
-        seed_parents.push(target.clone());
-      }
     }
 
     if let Some(owner_dir) = DirectoryWatcher::owner(obs.target) {
@@ -164,8 +160,7 @@ impl<'a> SubscriptionRouter<'a> {
   }
 
   /// Propagates bubbled `Change` observations from `seeds` across `Forward`
-  /// parent edges, canonical symlink aliases, and lexical ancestors via a
-  /// cycle-safe worklist.
+  /// parent edges and lexical ancestors via a cycle-safe worklist.
   pub(crate) fn deliver_bubbled_changes(
     &self,
     seeds: Vec<InternedPath>,
@@ -238,9 +233,6 @@ impl<'a> SubscriptionRouter<'a> {
       slot.routes().for_each_forward_parent(|parent| {
         enqueue_parent(parent.clone());
       });
-      if let Some(target) = slot.routes().symlink_target() {
-        enqueue_parent(target.clone());
-      }
     }
 
     if let Some(ancestor_owner) = DirectoryWatcher::owner(ancestor) {

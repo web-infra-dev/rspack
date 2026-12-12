@@ -334,12 +334,12 @@ async fn context_external_directory_symlink_notifies_on_deep_target_edit_and_ret
   watch_dirs(&watcher, &recorder, &[&ctx], &[]).await;
 
   assert!(
-    has_file_entry(&watcher, &linked.join("sub/deep.js")),
-    "initial scan must report ctx/linked/sub/deep.js"
+    has_file_entry(&watcher, &deep_a),
+    "initial scan must report physical outside-a/sub/deep.js"
   );
   assert!(
-    dir_safe_time(&watcher, &linked).is_some(),
-    "initial scan must report ctx/linked in directory timestamps"
+    dir_safe_time(&watcher, &outside_a).is_some(),
+    "initial scan must report physical outside-a in directory timestamps"
   );
 
   tokio::time::sleep(Duration::from_millis(300)).await;
@@ -358,7 +358,11 @@ async fn context_external_directory_symlink_notifies_on_deep_target_edit_and_ret
   symlink(&outside_b, &staged).expect("create staged dir symlink");
   fs::rename(&staged, &linked).expect("retarget dir symlink");
   wait_until(
-    || recorder.has_changed(&ctx) && has_file_entry(&watcher, &linked.join("fresh.js")),
+    || {
+      recorder.has_changed(&ctx)
+        && has_file_entry(&watcher, &fresh_b)
+        && !has_file_entry(&watcher, &deep_a)
+    },
     "ctx rescanned after directory symlink retarget",
   )
   .await;
@@ -401,46 +405,46 @@ async fn context_directory_symlink_keeps_time_info_fresh_on_target_create_edit_r
   let watcher = new_follow_watcher();
   let recorder = EventRecorder::default();
   watch_dirs(&watcher, &recorder, &[&ctx], &[]).await;
-  let initial_ts = file_timestamp(&watcher, &linked.join("a.js"))
-    .expect("initial scan must record ctx/linked/a.js");
+  let initial_ts =
+    file_timestamp(&watcher, &file_a).expect("initial scan must record physical outside/a.js");
   tokio::time::sleep(Duration::from_millis(300)).await;
 
-  // Create a new file inside outside -> appears under ctx/linked/added.js.
+  // Create a new file inside outside -> appears at physical outside/added.js.
   recorder.clear();
   fs::write(&file_added, "export const b = 1;\n").expect("create added.js");
   wait_until(
-    || recorder.has_changed(&ctx) && has_file_entry(&watcher, &linked.join("added.js")),
-    "ctx notified and ctx/linked/added.js appears in time_info",
+    || recorder.has_changed(&ctx) && has_file_entry(&watcher, &file_added),
+    "ctx notified and outside/added.js appears in time_info",
   )
   .await;
 
-  // Edit existing file inside outside -> ctx/linked/a.js timestamp advances.
+  // Edit existing file inside outside -> outside/a.js timestamp advances.
   recorder.clear();
   fs::write(&file_a, "export const a = 2;\n").expect("edit a.js");
   wait_until(
     || {
       recorder.has_changed(&ctx)
-        && file_timestamp(&watcher, &linked.join("a.js")).is_some_and(|ts| ts > initial_ts)
+        && file_timestamp(&watcher, &file_a).is_some_and(|ts| ts > initial_ts)
     },
-    "ctx notified and ctx/linked/a.js timestamp advances",
+    "ctx notified and outside/a.js timestamp advances",
   )
   .await;
 
-  // Delete added.js inside outside -> removed from ctx/linked time_info.
+  // Delete added.js inside outside -> removed from time_info.
   recorder.clear();
   fs::remove_file(&file_added).expect("remove added.js");
   wait_until(
-    || recorder.has_changed(&ctx) && !has_file_entry(&watcher, &linked.join("added.js")),
-    "ctx notified and ctx/linked/added.js cleared from time_info",
+    || recorder.has_changed(&ctx) && !has_file_entry(&watcher, &file_added),
+    "ctx notified and outside/added.js cleared from time_info",
   )
   .await;
 
-  // Delete target directory itself -> ctx/linked demoted and stale a.js cleared.
+  // Delete target directory itself -> physical target pruned and stale a.js cleared.
   recorder.clear();
   fs::remove_dir_all(&outside).expect("remove outside dir");
   wait_until(
-    || recorder.has_changed(&ctx) && !has_file_entry(&watcher, &linked.join("a.js")),
-    "ctx notified and stale ctx/linked/a.js cleared after target dir removal",
+    || recorder.has_changed(&ctx) && !has_file_entry(&watcher, &file_a),
+    "ctx notified and stale outside/a.js cleared after target dir removal",
   )
   .await;
 
@@ -474,8 +478,13 @@ async fn context_cross_package_symlink_cycle_stops_cleanly_initial_and_live() {
   let recorder = EventRecorder::default();
   watch_dirs(&watcher, &recorder, &[&ctx], &[]).await;
   assert!(
-    has_file_entry(&watcher, &ctx.join("a/to-b/b.js")),
-    "non-cyclic hop ctx/a/to-b/b.js must be scanned"
+    has_file_entry(&watcher, &b_file),
+    "non-cyclic hop physical pkg-b/b.js must be scanned"
+  );
+  assert_eq!(
+    watcher.collect_time_info_entries().1.len(),
+    3,
+    "expected only 3 physical DirSlots (ctx, pkg-a, pkg-b)"
   );
   tokio::time::sleep(Duration::from_millis(300)).await;
   recorder.clear();
@@ -489,9 +498,10 @@ async fn context_cross_package_symlink_cycle_stops_cleanly_initial_and_live() {
   .await;
   tokio::time::sleep(Duration::from_millis(200)).await;
 
-  assert!(
-    !has_file_entry(&watcher, &ctx.join("a/to-b/to-a/to-b/b.js")),
-    "live cross-package symlink cycle must not descend back into pkg-a"
+  assert_eq!(
+    watcher.collect_time_info_entries().1.len(),
+    3,
+    "live cross-package symlink cycle must not create duplicate DirSlots"
   );
 
   watch_dirs(&watcher, &recorder, &[], &[&ctx]).await;
@@ -581,8 +591,8 @@ async fn upgrading_file_only_directory_to_context_wires_existing_external_symlin
   // Now upgrade ctx to a watched context directory.
   watch_files_and_dirs(&watcher, &recorder, &[], &[], &[&ctx], &[]).await;
   assert!(
-    has_file_entry(&watcher, &ctx.join("linked/deep.js")),
-    "upgraded context must scan existing directory symlink"
+    has_file_entry(&watcher, &deep),
+    "upgraded context must scan existing directory symlink physical target"
   );
   tokio::time::sleep(Duration::from_millis(300)).await;
 

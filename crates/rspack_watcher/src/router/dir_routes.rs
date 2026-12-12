@@ -100,18 +100,23 @@ impl ForwardParents {
 }
 
 #[derive(Default)]
-struct FileSymlinkForwards {
+struct SymlinkForwards {
   /// Incoming file-level `Forward` edges (sorted by target file path):
   /// canonical target file in this directory -> upstream context directories.
   entry_forwards: Vec<(InternedPath, ForwardParents)>,
   /// Paired outgoing file-symlink targets discovered inside this directory
   /// (sorted by link path): symlink path -> canonical external target file.
   outgoing_file_forwards: Vec<(InternedPath, InternedPath)>,
+  /// Paired outgoing directory-symlink targets discovered inside this directory
+  /// (sorted by link path): symlink path -> canonical physical target directory.
+  outgoing_dir_forwards: Vec<(InternedPath, InternedPath)>,
 }
 
-impl FileSymlinkForwards {
+impl SymlinkForwards {
   fn is_empty(&self) -> bool {
-    self.entry_forwards.is_empty() && self.outgoing_file_forwards.is_empty()
+    self.entry_forwards.is_empty()
+      && self.outgoing_file_forwards.is_empty()
+      && self.outgoing_dir_forwards.is_empty()
   }
 }
 
@@ -123,19 +128,15 @@ impl FileSymlinkForwards {
 ///   and direct child entry subscribers (`entry_subscribers`).
 /// - `Forward` edges: incoming parent directories (`forward_parents`) that
 ///   propagate changes upward, paired non-lexical outgoing targets
-///   (`outgoing_forwards`), canonical symlink target (`symlink_target`),
-///   and lazily-allocated file-symlink forward tables (`file_symlinks`).
+///   (`outgoing_forwards`), and lazily-allocated symlink forward tables
+///   (`symlinks`).
 #[derive(Default)]
 pub(crate) struct DirRoutes {
   dir_subscribers: DirectorySubscribers,
   entry_subscribers: EntrySubscriberTable,
   forward_parents: ForwardParents,
   outgoing_forwards: Option<Box<InternedPathSet>>,
-  /// Canonical target directory when this slot is a followed directory symlink
-  /// (e.g. `ctx/linked` -> `/outside/real`). Enables sibling alias fan-out when
-  /// OS events arrive on one symlink alias (e.g. Linux inotify shared inodes).
-  symlink_target: Option<InternedPath>,
-  file_symlinks: Option<Box<FileSymlinkForwards>>,
+  symlinks: Option<Box<SymlinkForwards>>,
 }
 
 impl DirRoutes {
@@ -214,17 +215,6 @@ impl DirRoutes {
     self.forward_parents.for_each(f);
   }
 
-  pub(crate) fn symlink_target(&self) -> Option<&InternedPath> {
-    self.symlink_target.as_ref()
-  }
-
-  pub(crate) fn set_symlink_target(&mut self, target: InternedPath) -> Option<InternedPath> {
-    if self.symlink_target.as_ref() == Some(&target) {
-      return None;
-    }
-    self.symlink_target.replace(target)
-  }
-
   #[cfg_attr(not(feature = "testing"), allow(dead_code))]
   pub(crate) fn add_outgoing_forward(&mut self, target: InternedPath) -> bool {
     self
@@ -245,28 +235,37 @@ impl DirRoutes {
     removed
   }
 
+  #[inline(never)]
   pub(crate) fn take_outgoing_forwards(&mut self) -> Vec<InternedPath> {
     let mut out = self
       .outgoing_forwards
       .take()
       .map_or_else(Vec::new, |set| set.into_iter().collect());
-    if let Some(target) = self.symlink_target.take() {
-      out.push(target);
+    if let Some(symlinks) = self.symlinks.as_mut() {
+      let dir_links = std::mem::take(&mut symlinks.outgoing_dir_forwards);
+      if symlinks.is_empty() {
+        self.symlinks = None;
+      }
+      for (_, target) in dir_links {
+        if !out.contains(&target) {
+          out.push(target);
+        }
+      }
     }
     out
   }
 
   pub(crate) fn has_entry_forwards(&self) -> bool {
     self
-      .file_symlinks
+      .symlinks
       .as_deref()
-      .is_some_and(|fs| !fs.entry_forwards.is_empty())
+      .is_some_and(|s| !s.entry_forwards.is_empty())
   }
 
   #[inline(never)]
   pub(crate) fn has_entry_forward(&self, target: &InternedPath) -> bool {
-    self.file_symlinks.as_deref().is_some_and(|fs| {
-      fs.entry_forwards
+    self.symlinks.as_deref().is_some_and(|s| {
+      s.entry_forwards
         .binary_search_by(|(k, _)| k.cmp(target))
         .is_ok()
     })
@@ -275,8 +274,8 @@ impl DirRoutes {
   #[inline(never)]
   pub(crate) fn add_entry_forward(&mut self, target: InternedPath, parent: InternedPath) -> bool {
     let list = &mut self
-      .file_symlinks
-      .get_or_insert_with(|| Box::new(FileSymlinkForwards::default()))
+      .symlinks
+      .get_or_insert_with(|| Box::new(SymlinkForwards::default()))
       .entry_forwards;
     match list.binary_search_by(|(k, _)| k.cmp(&target)) {
       Ok(idx) => list[idx].1.insert(parent),
@@ -295,18 +294,18 @@ impl DirRoutes {
     target: &InternedPath,
     parent: &InternedPath,
   ) -> bool {
-    let Some(fs) = self.file_symlinks.as_mut() else {
+    let Some(s) = self.symlinks.as_mut() else {
       return false;
     };
-    let Ok(idx) = fs.entry_forwards.binary_search_by(|(k, _)| k.cmp(target)) else {
+    let Ok(idx) = s.entry_forwards.binary_search_by(|(k, _)| k.cmp(target)) else {
       return false;
     };
-    let removed = fs.entry_forwards[idx].1.remove(parent);
-    if fs.entry_forwards[idx].1.is_empty() {
-      fs.entry_forwards.remove(idx);
+    let removed = s.entry_forwards[idx].1.remove(parent);
+    if s.entry_forwards[idx].1.is_empty() {
+      s.entry_forwards.remove(idx);
     }
-    if fs.is_empty() {
-      self.file_symlinks = None;
+    if s.is_empty() {
+      self.symlinks = None;
     }
     removed
   }
@@ -316,10 +315,10 @@ impl DirRoutes {
     target: &InternedPath,
     mut f: impl FnMut(&InternedPath),
   ) {
-    if let Some(fs) = self.file_symlinks.as_deref()
-      && let Ok(idx) = fs.entry_forwards.binary_search_by(|(k, _)| k.cmp(target))
+    if let Some(s) = self.symlinks.as_deref()
+      && let Ok(idx) = s.entry_forwards.binary_search_by(|(k, _)| k.cmp(target))
     {
-      fs.entry_forwards[idx].1.for_each(|parent| f(parent));
+      s.entry_forwards[idx].1.for_each(|parent| f(parent));
     }
   }
 
@@ -327,23 +326,22 @@ impl DirRoutes {
     &self,
     mut f: impl FnMut(&InternedPath, &InternedPath),
   ) {
-    if let Some(fs) = self.file_symlinks.as_deref() {
-      for (target, parents) in fs.entry_forwards.iter() {
+    if let Some(s) = self.symlinks.as_deref() {
+      for (target, parents) in s.entry_forwards.iter() {
         parents.for_each(|parent| f(target, parent));
       }
     }
   }
 
   pub(crate) fn has_outgoing_file_forward(&self, link: &InternedPath) -> bool {
-    self.file_symlinks.as_deref().is_some_and(|fs| {
-      fs.outgoing_file_forwards
-        .binary_search_by(|(k, _)| k.cmp(link))
-        .is_ok()
-    })
+    self
+      .symlinks
+      .as_deref()
+      .is_some_and(|s| has_link_mapping(&s.outgoing_file_forwards, link))
   }
 
   /// Records `link -> target` and returns an old target that is no longer
-  /// referenced by any symlink in this directory and must be detached.
+  /// referenced by any file symlink in this directory and must be detached.
   #[inline(never)]
   pub(crate) fn set_outgoing_file_forward(
     &mut self,
@@ -351,59 +349,37 @@ impl DirRoutes {
     target: InternedPath,
   ) -> Option<InternedPath> {
     let list = &mut self
-      .file_symlinks
-      .get_or_insert_with(|| Box::new(FileSymlinkForwards::default()))
+      .symlinks
+      .get_or_insert_with(|| Box::new(SymlinkForwards::default()))
       .outgoing_file_forwards;
-    match list.binary_search_by(|(k, _)| k.cmp(&link)) {
-      Ok(idx) => {
-        if list[idx].1 == target {
-          return None;
-        }
-        let old = std::mem::replace(&mut list[idx].1, target);
-        (!list.iter().any(|(_, existing)| existing == &old)).then_some(old)
-      }
-      Err(idx) => {
-        list.insert(idx, (link, target));
-        None
-      }
-    }
+    set_link_mapping(list, link, target)
   }
 
-  /// Removes `link` and returns its former target if no other symlink in this
-  /// directory still references that target.
+  /// Removes `link` and returns its former target if no other file symlink in
+  /// this directory still references that target.
   #[inline(never)]
   pub(crate) fn remove_outgoing_file_forward(
     &mut self,
     link: &InternedPath,
   ) -> Option<InternedPath> {
-    let fs = self.file_symlinks.as_mut()?;
-    let Ok(idx) = fs
-      .outgoing_file_forwards
-      .binary_search_by(|(k, _)| k.cmp(link))
-    else {
-      return None;
-    };
-    let (_, old) = fs.outgoing_file_forwards.remove(idx);
-    let still_referenced = fs
-      .outgoing_file_forwards
-      .iter()
-      .any(|(_, existing)| existing == &old);
-    if fs.is_empty() {
-      self.file_symlinks = None;
+    let s = self.symlinks.as_mut()?;
+    let removed = remove_link_mapping(&mut s.outgoing_file_forwards, link);
+    if s.is_empty() {
+      self.symlinks = None;
     }
-    (!still_referenced).then_some(old)
+    removed
   }
 
   /// Removes all outgoing file-symlink entries and returns deduplicated target
   /// file paths whose `entry_forwards` edge from this directory must be detached.
   #[inline(never)]
   pub(crate) fn take_outgoing_file_forwards(&mut self) -> Vec<InternedPath> {
-    let Some(fs) = self.file_symlinks.as_mut() else {
+    let Some(s) = self.symlinks.as_mut() else {
       return Vec::new();
     };
-    let list = std::mem::take(&mut fs.outgoing_file_forwards);
-    if fs.is_empty() {
-      self.file_symlinks = None;
+    let list = std::mem::take(&mut s.outgoing_file_forwards);
+    if s.is_empty() {
+      self.symlinks = None;
     }
     let mut out = Vec::with_capacity(list.len());
     for (_, target) in list {
@@ -413,4 +389,97 @@ impl DirRoutes {
     }
     out
   }
+
+  pub(crate) fn has_outgoing_dir_forward(&self, link: &InternedPath) -> bool {
+    self
+      .symlinks
+      .as_deref()
+      .is_some_and(|s| has_link_mapping(&s.outgoing_dir_forwards, link))
+  }
+
+  pub(crate) fn has_outgoing_dir_forward_to(&self, target_dir: &InternedPath) -> bool {
+    self.symlinks.as_deref().is_some_and(|s| {
+      s.outgoing_dir_forwards
+        .iter()
+        .any(|(_, existing)| existing == target_dir)
+    })
+  }
+
+  /// Records `link -> target_dir` and returns an old target directory that is
+  /// no longer referenced by any directory symlink in this directory.
+  #[inline(never)]
+  pub(crate) fn set_outgoing_dir_forward(
+    &mut self,
+    link: InternedPath,
+    target: InternedPath,
+  ) -> Option<InternedPath> {
+    let list = &mut self
+      .symlinks
+      .get_or_insert_with(|| Box::new(SymlinkForwards::default()))
+      .outgoing_dir_forwards;
+    set_link_mapping(list, link, target)
+  }
+
+  /// Removes `link` and returns its former target directory if no other
+  /// directory symlink in this directory still references that target.
+  #[inline(never)]
+  pub(crate) fn remove_outgoing_dir_forward(
+    &mut self,
+    link: &InternedPath,
+  ) -> Option<InternedPath> {
+    let s = self.symlinks.as_mut()?;
+    let removed = remove_link_mapping(&mut s.outgoing_dir_forwards, link);
+    if s.is_empty() {
+      self.symlinks = None;
+    }
+    removed
+  }
+
+  /// Removes all outgoing directory-symlink entries pointing to `target_dir`
+  /// (used when `target_dir` itself is deleted on disk).
+  #[inline(never)]
+  pub(crate) fn remove_outgoing_dir_forwards_to_target(&mut self, target_dir: &InternedPath) {
+    let Some(s) = self.symlinks.as_mut() else {
+      return;
+    };
+    s.outgoing_dir_forwards
+      .retain(|(_, existing)| existing != target_dir);
+    if s.is_empty() {
+      self.symlinks = None;
+    }
+  }
+}
+
+fn has_link_mapping(list: &[(InternedPath, InternedPath)], link: &InternedPath) -> bool {
+  list.binary_search_by(|(k, _)| k.cmp(link)).is_ok()
+}
+
+fn set_link_mapping(
+  list: &mut Vec<(InternedPath, InternedPath)>,
+  link: InternedPath,
+  target: InternedPath,
+) -> Option<InternedPath> {
+  match list.binary_search_by(|(k, _)| k.cmp(&link)) {
+    Ok(idx) => {
+      if list[idx].1 == target {
+        return None;
+      }
+      let old = std::mem::replace(&mut list[idx].1, target);
+      (!list.iter().any(|(_, existing)| existing == &old)).then_some(old)
+    }
+    Err(idx) => {
+      list.insert(idx, (link, target));
+      None
+    }
+  }
+}
+
+fn remove_link_mapping(
+  list: &mut Vec<(InternedPath, InternedPath)>,
+  link: &InternedPath,
+) -> Option<InternedPath> {
+  let idx = list.binary_search_by(|(k, _)| k.cmp(link)).ok()?;
+  let (_, old) = list.remove(idx);
+  let still_referenced = list.iter().any(|(_, existing)| existing == &old);
+  (!still_referenced).then_some(old)
 }

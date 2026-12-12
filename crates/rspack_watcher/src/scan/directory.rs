@@ -8,8 +8,8 @@ use rspack_paths::{InternedPath, InternedPathSet};
 use super::{
   PendingScan, ScanAncestry, ScannedEvent,
   fs::{
-    DirPathsResult, EBUSY_MAX_RETRIES, ScannedEntry, ScannedEntryKind, is_retryable_ebusy,
-    read_single_directory_paths, stat_accepted_entries,
+    DirPathsResult, EBUSY_MAX_RETRIES, ScannedEntry, ScannedEntryKind, ScannedSymlinkTarget,
+    is_retryable_ebusy, read_single_directory_paths, stat_accepted_entries,
   },
   task::{ScanControl, ScanRoundConfig, ScanTask},
 };
@@ -43,7 +43,6 @@ pub(super) enum DirectoryScanOutcome {
 struct DiscoveredChildDir {
   dir: InternedPath,
   mtime: Option<SystemTime>,
-  symlink_target: Option<InternedPath>,
 }
 
 struct DiscoveredFileSymlink {
@@ -52,11 +51,19 @@ struct DiscoveredFileSymlink {
   target_mtime: Option<SystemTime>,
 }
 
+struct DiscoveredDirSymlink {
+  link_path: InternedPath,
+  target_dir: InternedPath,
+  target_mtime: Option<SystemTime>,
+}
+
 #[derive(Default)]
 struct ScanApplyDiff {
   discovered_child_dirs: Vec<DiscoveredChildDir>,
   discovered_file_symlinks: Vec<DiscoveredFileSymlink>,
+  discovered_dir_symlinks: Vec<DiscoveredDirSymlink>,
   cleared_file_symlinks: Vec<InternedPath>,
+  cleared_dir_symlinks: Vec<InternedPath>,
   removed_subdirs: Vec<InternedPath>,
   replaced_subdirs: Vec<InternedPath>,
 }
@@ -147,11 +154,7 @@ fn apply_scanned_entries(
   for entry in accepted {
     seen_paths.insert(entry.path.clone());
     match entry.kind {
-      ScannedEntryKind::Directory {
-        birthtime,
-        mtime,
-        symlink_target,
-      } => {
+      ScannedEntryKind::Directory { birthtime, mtime } => {
         let subdir_norm = normalize_dir_path(&entry.path);
         seen_paths.insert(subdir_norm.clone());
         if dw.scan().is_live_updated(&entry.path) || dw.scan().is_live_updated(&subdir_norm) {
@@ -159,6 +162,9 @@ fn apply_scanned_entries(
         }
         if dw.routes().has_outgoing_file_forward(&entry.path) {
           diff.cleared_file_symlinks.push(entry.path.clone());
+        }
+        if dw.routes().has_outgoing_dir_forward(&entry.path) {
+          diff.cleared_dir_symlinks.push(entry.path.clone());
         }
         let (added, event) =
           dw.apply_scan_directory(&entry.path, birthtime, mtime, initial, min_dir_start_time);
@@ -168,11 +174,10 @@ fn apply_scanned_entries(
             kind,
           });
         }
-        if dw.nested_watching && (added || initial || symlink_target.is_some()) {
+        if dw.nested_watching && (added || initial) {
           diff.discovered_child_dirs.push(DiscoveredChildDir {
             dir: subdir_norm,
             mtime,
-            symlink_target,
           });
         }
       }
@@ -187,16 +192,45 @@ fn apply_scanned_entries(
         if dw.remove_subdir(&file_norm) {
           diff.replaced_subdirs.push(file_norm);
         }
-        if dw.nested_watching
-          && let Some((target_file, target_mtime)) = symlink_target
-        {
-          diff.discovered_file_symlinks.push(DiscoveredFileSymlink {
-            link_path: entry.path.clone(),
-            target_file,
-            target_mtime,
-          });
-        } else if dw.routes().has_outgoing_file_forward(&entry.path) {
-          diff.cleared_file_symlinks.push(entry.path.clone());
+        match if dw.nested_watching {
+          symlink_target
+        } else {
+          None
+        } {
+          Some(ScannedSymlinkTarget::File {
+            target: target_file,
+            mtime: target_mtime,
+          }) => {
+            if dw.routes().has_outgoing_dir_forward(&entry.path) {
+              diff.cleared_dir_symlinks.push(entry.path.clone());
+            }
+            diff.discovered_file_symlinks.push(DiscoveredFileSymlink {
+              link_path: entry.path.clone(),
+              target_file,
+              target_mtime,
+            });
+          }
+          Some(ScannedSymlinkTarget::Directory {
+            target: target_dir,
+            mtime: target_mtime,
+          }) => {
+            if dw.routes().has_outgoing_file_forward(&entry.path) {
+              diff.cleared_file_symlinks.push(entry.path.clone());
+            }
+            diff.discovered_dir_symlinks.push(DiscoveredDirSymlink {
+              link_path: entry.path.clone(),
+              target_dir,
+              target_mtime,
+            });
+          }
+          None => {
+            if dw.routes().has_outgoing_file_forward(&entry.path) {
+              diff.cleared_file_symlinks.push(entry.path.clone());
+            }
+            if dw.routes().has_outgoing_dir_forward(&entry.path) {
+              diff.cleared_dir_symlinks.push(entry.path.clone());
+            }
+          }
         }
         if let Some(kind) = dw.apply_scan_file(&entry.path, mtime, initial, min_dir_start_time) {
           events.push(ScannedEvent {
@@ -220,6 +254,9 @@ fn apply_scanned_entries(
     let had_sub = dw.routes().entry_subscribers().has_file_or_missing(&stale);
     if dw.routes().has_outgoing_file_forward(&stale) {
       diff.cleared_file_symlinks.push(stale.clone());
+    }
+    if dw.routes().has_outgoing_dir_forward(&stale) {
+      diff.cleared_dir_symlinks.push(stale.clone());
     }
     dw.set_missing(&stale, initial);
     if had_sub {
@@ -274,24 +311,22 @@ fn apply_scanned_entries(
 }
 
 #[inline(never)]
-async fn attach_discovered_children(
+fn attach_discovered_children(
   task: &ScanTask<'_>,
   child_dirs: Vec<DiscoveredChildDir>,
   next_ancestry: &ScanAncestry,
   min_dir_start_time: Option<u64>,
   events: &mut Vec<ScannedEvent>,
-  symlink_watch_patterns: &mut Vec<WatchPattern>,
-) -> (Vec<PendingScan>, Vec<AlreadyScannedChild>) {
+  children_to_scan: &mut Vec<PendingScan>,
+  already_scanned: &mut Vec<AlreadyScannedChild>,
+) {
   let manager = task.manager();
   let dir = task.dir();
-  let mut children_to_scan = Vec::new();
-  let mut already_scanned = Vec::new();
   let start_time = min_dir_start_time.unwrap_or(0);
 
   for DiscoveredChildDir {
     dir: child_dir,
     mtime: child_mtime,
-    symlink_target,
   } in child_dirs
   {
     if !task.is_child_active(&child_dir) {
@@ -350,43 +385,138 @@ async fn attach_discovered_children(
       continue;
     }
     manager.absent_dws.remove(&child_dir);
-    if let Some(target_dir) = symlink_target
-      && (manager.has_no_ignored() || !manager.is_ignored_path(target_dir.as_ref()).await)
-      && let Some(target_norm) = manager.attach_symlink_dir_forward(&child_dir, &target_dir)
-      && !crate::USE_DIRECTORY_WATCHES
-    {
-      symlink_watch_patterns.push(WatchPattern {
-        path: target_norm,
-        mode: notify::RecursiveMode::Recursive,
-      });
-    }
-    if !was_initial && prev_exists {
-      if rescan_self {
-        events.extend(attach_events);
-        children_to_scan.push(PendingScan {
-          dir: child_dir,
-          ancestry: next_ancestry.clone(),
-          initial: true,
-        });
-      } else {
-        already_scanned.push(AlreadyScannedChild {
-          dir: child_dir,
-          attach_events,
-          nested_subdirs,
-          ancestry: next_ancestry.clone(),
-          min_dir_start_time: start_time,
-        });
-      }
-    } else {
+    queue_attached_child(
+      child_dir,
+      prev_exists,
+      was_initial,
+      rescan_self,
+      attach_events,
+      nested_subdirs,
+      next_ancestry,
+      start_time,
+      events,
+      children_to_scan,
+      already_scanned,
+    );
+  }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn queue_attached_child(
+  child_dir: InternedPath,
+  prev_exists: bool,
+  was_initial: bool,
+  rescan_self: bool,
+  attach_events: Vec<ScannedEvent>,
+  nested_subdirs: Vec<InternedPath>,
+  next_ancestry: &ScanAncestry,
+  start_time: u64,
+  events: &mut Vec<ScannedEvent>,
+  children_to_scan: &mut Vec<PendingScan>,
+  already_scanned: &mut Vec<AlreadyScannedChild>,
+) {
+  if !was_initial && prev_exists {
+    if rescan_self {
+      events.extend(attach_events);
       children_to_scan.push(PendingScan {
         dir: child_dir,
         ancestry: next_ancestry.clone(),
-        initial: was_initial,
+        initial: true,
+      });
+    } else {
+      already_scanned.push(AlreadyScannedChild {
+        dir: child_dir,
+        attach_events,
+        nested_subdirs,
+        ancestry: next_ancestry.clone(),
+        min_dir_start_time: start_time,
       });
     }
+  } else {
+    children_to_scan.push(PendingScan {
+      dir: child_dir,
+      ancestry: next_ancestry.clone(),
+      initial: was_initial,
+    });
   }
+}
 
-  (children_to_scan, already_scanned)
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+async fn attach_discovered_dir_symlinks(
+  task: &ScanTask<'_>,
+  dir_symlinks: Vec<DiscoveredDirSymlink>,
+  next_ancestry: &ScanAncestry,
+  min_dir_start_time: Option<u64>,
+  events: &mut Vec<ScannedEvent>,
+  children_to_scan: &mut Vec<PendingScan>,
+  already_scanned: &mut Vec<AlreadyScannedChild>,
+  symlink_watch_patterns: &mut Vec<WatchPattern>,
+) {
+  let manager = task.manager();
+  let dir = task.dir();
+  let start_time = min_dir_start_time.unwrap_or(0);
+
+  for DiscoveredDirSymlink {
+    link_path,
+    target_dir,
+    target_mtime,
+  } in dir_symlinks
+  {
+    if !task.is_active() {
+      break;
+    }
+    if !manager.has_no_ignored() && manager.is_ignored_path(target_dir.as_ref()).await {
+      manager.detach_dir_symlink_forward(dir, &link_path);
+      continue;
+    }
+    let target_norm = normalize_dir_path(&target_dir);
+    if next_ancestry
+      .as_slice()
+      .iter()
+      .any(|anc| anc.as_path().starts_with(target_norm.as_path()))
+    {
+      manager.detach_dir_symlink_forward(dir, &link_path);
+      continue;
+    }
+    let Some(attach) = manager.attach_dir_symlink_forward(
+      dir,
+      link_path.clone(),
+      &target_norm,
+      target_mtime,
+      min_dir_start_time,
+    ) else {
+      continue;
+    };
+    if !task.is_active() {
+      manager.detach_dir_symlink_forward(dir, &link_path);
+      break;
+    }
+    if !crate::USE_DIRECTORY_WATCHES {
+      symlink_watch_patterns.push(WatchPattern {
+        path: attach.target_norm.clone(),
+        mode: notify::RecursiveMode::Recursive,
+      });
+    }
+    let attach_events = attach
+      .attach_events
+      .into_iter()
+      .map(|(path, kind)| ScannedEvent { path, kind })
+      .collect();
+    queue_attached_child(
+      attach.target_norm,
+      attach.prev_exists,
+      attach.was_initial,
+      attach.rescan_self,
+      attach_events,
+      attach.nested_subdirs,
+      next_ancestry,
+      start_time,
+      events,
+      children_to_scan,
+      already_scanned,
+    );
+  }
 }
 
 #[inline(never)]
@@ -509,6 +639,9 @@ pub(super) async fn scan_watched_directory(
   for stale_link in diff.cleared_file_symlinks {
     manager.detach_file_symlink_forward(dir, &stale_link);
   }
+  for stale_dir_link in diff.cleared_dir_symlinks {
+    manager.detach_dir_symlink_forward(dir, &stale_dir_link);
+  }
 
   let mut symlink_watch_patterns = Vec::new();
   for DiscoveredFileSymlink {
@@ -531,23 +664,38 @@ pub(super) async fn scan_watched_directory(
     }
   }
 
-  let (child_dirs, already_scanned_children) = if diff.discovered_child_dirs.is_empty() {
-    (Vec::new(), Vec::new())
-  } else {
+  let mut child_dirs = Vec::new();
+  let mut already_scanned_children = Vec::new();
+  if !diff.discovered_child_dirs.is_empty() || !diff.discovered_dir_symlinks.is_empty() {
     let next_ancestry = match real_dir {
       Some(real) => ancestry.pushed(real),
       None => ancestry.clone(),
     };
-    attach_discovered_children(
-      task,
-      diff.discovered_child_dirs,
-      &next_ancestry,
-      min_dir_start_time,
-      &mut events,
-      &mut symlink_watch_patterns,
-    )
-    .await
-  };
+    if !diff.discovered_child_dirs.is_empty() {
+      attach_discovered_children(
+        task,
+        diff.discovered_child_dirs,
+        &next_ancestry,
+        min_dir_start_time,
+        &mut events,
+        &mut child_dirs,
+        &mut already_scanned_children,
+      );
+    }
+    if !diff.discovered_dir_symlinks.is_empty() {
+      attach_discovered_dir_symlinks(
+        task,
+        diff.discovered_dir_symlinks,
+        &next_ancestry,
+        min_dir_start_time,
+        &mut events,
+        &mut child_dirs,
+        &mut already_scanned_children,
+        &mut symlink_watch_patterns,
+      )
+      .await;
+    }
+  }
 
   DirectoryScanOutcome::Done {
     events,

@@ -195,16 +195,7 @@ impl WatcherManager {
     let mut removed_file_forwards = Vec::new();
     let mut deferred = None;
     self.mutate_and_prune(&norm, &mut |dw| {
-      if dw.has_explicit_directory_sub() {
-        return false;
-      }
-      if dw.has_forward_parents() {
-        // Non-lexical forward parents (e.g. a symlinked directory pointing here)
-        // keep this DW alive passively; stop nested scanning of its own children.
-        dw.disable_nested_watching();
-        dw.scan_mut().cancel();
-        removed_subdirs = dw.take_nested_children_for_unsubscribe();
-        removed_file_forwards = dw.routes_mut().take_outgoing_file_forwards();
+      if dw.is_active_directory() {
         return false;
       }
       dw.disable_nested_watching();
@@ -367,35 +358,33 @@ impl WatcherManager {
     }
   }
 
-  /// Tears down a followed directory symlink's old children and outgoing
-  /// forwards in place so it can be retargeted to a new canonical directory.
   #[inline(never)]
-  pub(crate) fn reset_retargeted_symlink_dir(&self, link_dir: &InternedPath) {
-    let link_norm = normalize_dir_path(link_dir);
-    let (old_children, old_file_forwards) = {
-      let Some(mut dw) = self.directories.get_mut(&link_norm) else {
-        return;
-      };
-      let children = dw.take_nested_children_for_unsubscribe();
-      let file_forwards = dw.routes_mut().take_outgoing_file_forwards();
-      dw.snapshot_mut().reset_for_retarget();
-      (children, file_forwards)
-    };
-    if !old_children.is_empty() {
-      self.unsubscribe_parents(
-        old_children
-          .into_iter()
-          .map(|sub| (link_norm.clone(), sub))
-          .collect(),
-      );
+  pub(crate) fn detach_dir_symlink_forward(
+    &self,
+    parent_dir: &InternedPath,
+    link_path: &InternedPath,
+  ) {
+    let parent_norm = normalize_dir_path(parent_dir);
+    let removed_target = self
+      .directories
+      .get_mut(&parent_norm)
+      .and_then(|mut dw| dw.routes_mut().remove_outgoing_dir_forward(link_path));
+    if let Some(target_dir) = removed_target {
+      self.unsubscribe_parents(vec![(parent_norm, target_dir)]);
     }
-    if !old_file_forwards.is_empty() {
-      self.detach_file_symlink_forwards_batch(
-        old_file_forwards
-          .into_iter()
-          .map(|target| (link_norm.clone(), target))
-          .collect(),
-      );
+  }
+
+  #[inline(never)]
+  pub(crate) fn clear_outgoing_dir_forwards_to_target(
+    &self,
+    parents: &[InternedPath],
+    removed_target: &InternedPath,
+  ) {
+    for parent in parents {
+      if let Some(mut dw) = self.directories.get_mut(parent) {
+        dw.routes_mut()
+          .remove_outgoing_dir_forwards_to_target(removed_target);
+      }
     }
   }
 

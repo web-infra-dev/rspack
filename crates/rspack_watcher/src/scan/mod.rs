@@ -6,7 +6,9 @@ use std::{collections::VecDeque, sync::Arc};
 
 use rspack_paths::{InternedPath, InternedPathMap, Utf8PathBuf as PathBuf};
 
-pub(crate) use self::fs::{ContextSymlinkTarget, resolve_context_symlink_in_dir};
+pub(crate) use self::fs::{
+  ContextSymlinkTarget, canonicalize_utf8, resolve_context_symlink_in_dir,
+};
 use self::{directory::AlreadyScannedChild, task::ScanTask};
 use crate::{
   FsEventKind, WatchPattern,
