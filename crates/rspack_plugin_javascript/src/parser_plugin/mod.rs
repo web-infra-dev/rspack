@@ -50,7 +50,7 @@ pub(crate) use self::{
   common_js_plugin::CommonJsPlugin,
   compatibility_plugin::{CompatibilityPlugin, NESTED_IDENTIFIER_TAG, NestedRequireData},
   r#const::ConstPlugin,
-  drive::JavaScriptParserPluginDrive,
+  drive::{BuiltinPlugins, JavaScriptParserPluginDrive},
   esm_detection_parser_plugin::ESMDetectionParserPlugin,
   esm_export_dependency_parser_plugin::ESMExportDependencyParserPlugin,
   esm_import_dependency_parser_plugin::ESMImportDependencyParserPlugin,
