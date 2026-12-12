@@ -14,6 +14,7 @@ import type { StatsOptions, StatsValue } from './config';
 import {
   canCreateDefaultStatsJson,
   createDefaultStatsJson,
+  getDefaultStatsFactoryCallbacks,
 } from './stats/DefaultStatsFactoryPlugin';
 import type { StatsCompilation } from './stats/statsFactoryUtils';
 
@@ -148,17 +149,30 @@ export class Stats {
     const options = this.compilation.createStatsOptions(opts, {
       forToString: true,
     });
-    const statsFactory = this.compilation.createStatsFactory(options);
+    const compilation = this.compilation;
+    const createStatsFactory = compilation.createStatsFactory;
+    // Preserve the factory frames included in logging traces.
+    const useDefaultStatsFactory =
+      createStatsFactory === originalCreateStatsFactory &&
+      canCreateDefaultStatsJson(compilation) &&
+      !options.loggingTrace;
+    const statsFactory = useDefaultStatsFactory
+      ? undefined
+      : Reflect.apply(createStatsFactory, compilation, [options]);
+    // The printer hooks may mutate options after the factory is configured.
+    const defaultCallbacks = useDefaultStatsFactory
+      ? getDefaultStatsFactoryCallbacks(options)
+      : undefined;
 
-    const statsPrinter = this.compilation.createStatsPrinter(options);
+    const statsPrinter = compilation.createStatsPrinter(options);
 
     const statsCompilationMap = new Map<
       Compilation,
       binding.JsStatsCompilation
     >();
 
-    const stats = statsFactory.create('compilation', this.compilation, {
-      compilation: this.compilation,
+    const context = {
+      compilation,
       getStatsCompilation: (
         compilation: Compilation,
       ): binding.JsStatsCompilation => {
@@ -186,8 +200,11 @@ export class Stats {
         return innerStatsCompilation;
       },
       getInner: this.#getInnerByCompilation.bind(this),
-    });
+    };
 
+    const stats = useDefaultStatsFactory
+      ? createDefaultStatsJson(compilation, options, context, defaultCallbacks)
+      : statsFactory!.create('compilation', compilation, context);
     const result = statsPrinter.print('compilation', stats);
 
     return result === undefined ? '' : result;
