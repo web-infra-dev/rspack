@@ -301,7 +301,7 @@ async fn render_js_module_package(
     }
 
     for b in module_graph.get_optimization_bailout(&module.identifier()) {
-      let s = b.message();
+      let s = b.message(module_graph, &compilation.options.context);
       new_source.add(RawStringSource::from(to_comment_with_nl(&s)));
     }
   }

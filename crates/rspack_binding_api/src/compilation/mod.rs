@@ -259,16 +259,14 @@ impl JsCompilation {
   #[napi]
   pub fn get_optimization_bailout(&self) -> Result<Vec<JsStatsOptimizationBailout>> {
     self.with_module_graph(|compilation| {
+      let module_graph = compilation.get_module_graph();
       Ok(
-        compilation
-          .get_module_graph()
+        module_graph
           .module_graph_modules()
-          .map(|(_, mgm)| mgm)
-          .flat_map(|item| {
-            item
-              .optimization_bailout
-              .iter()
-              .map(|b| b.message().into_owned())
+          .flat_map(|(_, mgm)| &mgm.optimization_bailout)
+          .map(|b| {
+            b.message(module_graph, &compilation.options.context)
+              .into_owned()
           })
           .map(|item| JsStatsOptimizationBailout { inner: item })
           .collect::<Vec<_>>(),

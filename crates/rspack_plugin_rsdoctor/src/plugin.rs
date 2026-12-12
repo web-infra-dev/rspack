@@ -464,7 +464,10 @@ async fn optimize_chunk_modules(&self, compilation: &mut Compilation) -> Result<
       let bailout_reason = module_graph.get_optimization_bailout(module_id);
       rsd_module.bailout_reason = bailout_reason
         .iter()
-        .map(|b| b.message().into_owned())
+        .map(|b| {
+          b.message(module_graph, &compilation.options.context)
+            .into_owned()
+        })
         .collect();
     }
   }

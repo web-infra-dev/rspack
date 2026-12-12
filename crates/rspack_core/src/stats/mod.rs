@@ -30,7 +30,7 @@ use crate::{
   ChunkGroupOrderKey, ChunkGroupUkey, ChunkHashesArtifact, ChunkUkey, Compilation,
   CompilationAssets, CompilationLogging, CompilerOptions, ConcatenatedModule, ExportsInfoArtifact,
   LogType, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, ModuleIdsArtifact, ModuleRef,
-  OptimizationBailoutItem, ProvidedExports, SourceType, StealCell, UsedExports,
+  ProvidedExports, SourceType, StealCell, UsedExports,
   compilation::build_module_graph::{ExecutedRuntimeModule, ModuleExecutor},
   new_cache::{CacheInfo, CompilerCache},
   rspack_sources::BoxSource,
@@ -1407,7 +1407,7 @@ impl Stats<'_> {
         mgm
           .optimization_bailout
           .iter()
-          .map(OptimizationBailoutItem::message)
+          .map(|b| b.message(module_graph, &self.options().context))
           .collect(),
       );
     }

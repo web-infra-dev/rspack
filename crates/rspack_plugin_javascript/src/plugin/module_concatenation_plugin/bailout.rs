@@ -2,7 +2,7 @@ use std::sync::{Arc, OnceLock};
 
 use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
-  ChunkUkey, Context, ModuleIdentifier, ModuleRef, OptimizationBailoutItem, RuntimeCondition,
+  ChunkUkey, Context, ModuleGraph, ModuleIdentifier, OptimizationBailoutItem, RuntimeCondition,
 };
 
 use super::{
@@ -31,52 +31,47 @@ pub(super) enum ConcatenationProblem {
   },
 }
 
-struct BailoutModule {
-  module: ModuleRef,
-  context: Context,
-  name: OnceLock<String>,
+// Multiple roots and importer lists can mention the same module. Resolve
+// its ID in the reader's graph and shorten the path at most once.
+struct ModuleName {
+  id: ModuleIdentifier,
+  value: OnceLock<String>,
 }
 
-impl BailoutModule {
-  fn name(&self) -> &str {
-    self
-      .name
-      .get_or_init(|| self.module.readable_identifier(&self.context).into_owned())
+impl ModuleName {
+  fn get(&self, graph: &ModuleGraph, context: &Context) -> &str {
+    self.value.get_or_init(|| {
+      graph
+        .module_by_identifier(&self.id)
+        .expect("should have module")
+        .readable_identifier(context)
+        .into_owned()
+    })
   }
 }
 
 type NamedChunks = Arc<[(ChunkUkey, Option<Box<str>>)]>;
 
 struct ChunkImporter {
-  module: Arc<BailoutModule>,
+  name: Arc<ModuleName>,
   chunks: Arc<SsoHashSet<ChunkUkey>>,
 }
 
-// Keep only inputs referenced by surviving warnings. Module references are
-// immutable after make, but chunk membership and names can change during seal.
+// Concatenation keeps the original modules in ModuleGraph, but rewrites
+// chunk membership and connections. Snapshot only the facts that can change.
 #[derive(Default)]
 pub(super) struct BailoutSnapshots {
-  modules: IdentifierMap<Arc<BailoutModule>>,
+  names: IdentifierMap<Arc<ModuleName>>,
   named_chunks: IdentifierMap<NamedChunks>,
   importers: RuntimeIdentifierCache<Arc<[ChunkImporter]>>,
 }
 
 impl BailoutSnapshots {
-  fn module(
-    &mut self,
-    context: &ConcatenationSearchContext,
-    id: ModuleIdentifier,
-  ) -> Arc<BailoutModule> {
-    Arc::clone(self.modules.entry(id).or_insert_with(|| {
-      let compilation = context.compilation;
-      Arc::new(BailoutModule {
-        module: compilation
-          .get_module_graph()
-          .module_by_identifier(&id)
-          .expect("should have module")
-          .clone(),
-        context: compilation.options.context.clone(),
-        name: OnceLock::new(),
+  fn name(&mut self, id: ModuleIdentifier) -> Arc<ModuleName> {
+    Arc::clone(self.names.entry(id).or_insert_with(|| {
+      Arc::new(ModuleName {
+        id,
+        value: OnceLock::new(),
       })
     }))
   }
@@ -117,7 +112,7 @@ impl BailoutSnapshots {
           |cached| Arc::clone(&cached.chunks),
         );
         ChunkImporter {
-          module: self.module(context, id),
+          name: self.name(id),
           chunks,
         }
       })
@@ -139,7 +134,7 @@ impl BailoutSnapshots {
     match problem {
       ConcatenationProblem::Ineligible(id) => {
         let reason = plugin.get_inner_bailout_reason(&id);
-        OptimizationBailoutItem::deferred(move || {
+        OptimizationBailoutItem::deferred(move |_, _| {
           let mut message = format!("ModuleConcatenation bailout: Cannot concat with {candidate}");
           if id != candidate {
             message.push_str(&format!(" because of {id}"));
@@ -155,8 +150,8 @@ impl BailoutSnapshots {
         let expected = self.named_chunks(context, root);
         let actual = self.named_chunks(context, module);
         let actual_keys = Arc::clone(&context.module_cache[&module].chunks);
-        let module = self.module(context, module);
-        deferred_problem(candidate, move || {
+        let name = self.name(module);
+        deferred_problem(candidate, move |graph, context| {
           let mut missing = expected
             .iter()
             .filter(|(key, _)| !actual_keys.contains(key))
@@ -170,33 +165,33 @@ impl BailoutSnapshots {
           names.sort_unstable();
           format!(
             "Module {} is not in the same chunk(s) (expected in chunk(s) {}, module is in chunk(s) {})",
-            module.name(),
+            name.get(graph, context),
             missing.join(", "),
             names.join(", ")
           )
         })
       }
       ConcatenationProblem::ReferencedFromNonModule(module) => {
-        let module = self.module(context, module);
-        deferred_problem(candidate, move || {
-          format!("Module {} is referenced", module.name())
+        let name = self.name(module);
+        deferred_problem(candidate, move |graph, context| {
+          format!("Module {} is referenced", name.get(graph, context))
         })
       }
       ConcatenationProblem::RuntimeDependent { module, modules } => {
-        let module = self.module(context, module);
         let expected_runtime = context.runtime.clone();
         let origins = modules
           .iter()
-          .map(|(id, _)| self.module(context, *id))
+          .map(|(id, _)| self.name(*id))
           .collect::<Vec<_>>();
-        deferred_problem(candidate, move || {
+        let name = self.name(module);
+        deferred_problem(candidate, move |graph, context| {
           let names = origins
             .iter()
             .zip(modules.iter())
             .map(|(origin, (_, condition))| {
               format!(
                 "{} (expected runtime {}, module is only referenced in {})",
-                origin.name(),
+                origin.get(graph, context),
                 expected_runtime,
                 condition.as_spec().expect("should be spec")
               )
@@ -204,7 +199,7 @@ impl BailoutSnapshots {
             .collect::<Vec<_>>();
           format!(
             "Module {} is runtime-dependent referenced by these modules: {}",
-            module.name(),
+            name.get(graph, context),
             names.join(", ")
           )
         })
@@ -212,17 +207,17 @@ impl BailoutSnapshots {
       ConcatenationProblem::ReferencedFromDifferentChunks { module, incoming } => {
         let origins = self.chunk_importers(context, module, &incoming);
         let root_chunks = Arc::clone(&context.module_cache[&root].chunks);
-        let module = self.module(context, module);
-        deferred_problem(candidate, move || {
+        let name = self.name(module);
+        deferred_problem(candidate, move |graph, context| {
           let mut names = origins
             .iter()
             .filter(|origin| !root_chunks.is_subset(&origin.chunks))
-            .map(|origin| origin.module.name())
+            .map(|origin| origin.name.get(graph, context))
             .collect::<Vec<_>>();
           names.sort_unstable();
           format!(
             "Module {} is referenced from different chunks by these modules: {}",
-            module.name(),
+            name.get(graph, context),
             names.join(", ")
           )
         })
@@ -255,21 +250,25 @@ impl BailoutSnapshots {
                   .as_str()
               })
               .collect::<Vec<_>>();
-            (self.module(context, id), types)
+            (self.name(id), types)
           })
           .collect::<Vec<_>>();
-        let module = self.module(context, module);
-        deferred_problem(candidate, move || {
+        let name = self.name(module);
+        deferred_problem(candidate, move |graph, context| {
           let names = origins
             .into_iter()
             .map(|(origin, mut types)| {
               types.sort_unstable();
-              format!("{} (referenced with {})", origin.name(), types.join(","))
+              format!(
+                "{} (referenced with {})",
+                origin.get(graph, context),
+                types.join(",")
+              )
             })
             .collect::<Vec<_>>();
           format!(
             "Module {} is referenced from these modules with unsupported syntax: {}",
-            module.name(),
+            name.get(graph, context),
             names.join(", ")
           )
         })
@@ -280,12 +279,12 @@ impl BailoutSnapshots {
 
 fn deferred_problem(
   candidate: ModuleIdentifier,
-  explain: impl FnOnce() -> String + Send + Sync + 'static,
+  explain: impl FnOnce(&ModuleGraph, &Context) -> String + Send + 'static,
 ) -> OptimizationBailoutItem {
-  OptimizationBailoutItem::deferred(move || {
+  OptimizationBailoutItem::deferred(move |graph, context| {
     format!(
       "ModuleConcatenation bailout: Cannot concat with {candidate}: {}",
-      explain()
+      explain(graph, context)
     )
   })
 }
