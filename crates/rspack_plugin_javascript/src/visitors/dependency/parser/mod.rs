@@ -38,7 +38,7 @@ use swc_next_ecma_ast::{
   ArrayPattern, AssignmentPattern, Ast, BindingIdentifier, BindingPattern, BindingPatternData,
   BindingRestElement, CallExpression, Decl, DeclData, Expr, ExprData, GetSpan, IdentifierReference,
   MemberExpression, MetaProperty, NodeId, ObjectPattern, Program, PropertyKey, PropertyKeyData,
-  SourceType, Span, SymbolId, ThisExpression,
+  SourceType, Span, SymbolId, TemplateLiteral, ThisExpression,
 };
 pub(crate) use walk_this::{is_this_free_function, is_this_free_function_expression};
 
@@ -72,13 +72,23 @@ pub trait TagInfoData: Clone + Sized + 'static {
   fn downcast_mut(any: &mut dyn anymap::CloneAny) -> &mut Self;
 }
 
-fn atom_from_wtf8(value: &swc_next_allocator::wtf8::Wtf8) -> Atom {
-  Atom::from(value.to_string_lossy().as_ref())
+fn static_template_key<'a>(ast: &'a Ast<'_>, template: TemplateLiteral) -> Option<&'a str> {
+  if !template.expressions(ast).is_empty() {
+    return None;
+  }
+  let quasi = ast.first(template.quasis(ast))?;
+  if quasi.is_cooked_undefined(ast) {
+    Some(ast.get_utf8(quasi.raw(ast)))
+  } else {
+    ast.get_wtf8(quasi.cooked(ast)).as_str()
+  }
 }
 
 pub(crate) fn member_property_to_atom(ast: &Ast<'_>, expr: Expr) -> Option<Atom> {
   Some(match ast.expr_data(expr) {
-    ExprData::StringLiteral(node) => atom_from_wtf8(ast.get_wtf8(node.value(ast))),
+    // Lossy conversion would make a lone surrogate reference the U+FFFD export.
+    ExprData::StringLiteral(node) => Atom::from(ast.get_wtf8(node.value(ast)).as_str()?),
+    ExprData::TemplateLiteral(node) => Atom::from(static_template_key(ast, node)?),
     ExprData::BooleanLiteral(node) => Atom::from(if node.value(ast) { "true" } else { "false" }),
     ExprData::NullLiteral(_) => Atom::from("null"),
     ExprData::NumericLiteral(node) => {
@@ -95,16 +105,6 @@ pub(crate) fn member_property_to_atom(ast: &Ast<'_>, expr: Expr) -> Option<Atom>
       property.push('/');
       property.extend(flags);
       Atom::from(property)
-    }
-    ExprData::TemplateLiteral(node)
-      if node.expressions(ast).is_empty() && node.quasis(ast).len() == 1 =>
-    {
-      let quasi = ast.first(node.quasis(ast))?;
-      if quasi.is_cooked_undefined(ast) {
-        Atom::from(ast.get_utf8(quasi.raw(ast)))
-      } else {
-        atom_from_wtf8(ast.get_wtf8(quasi.cooked(ast)))
-      }
     }
     _ => return None,
   })
@@ -128,15 +128,13 @@ fn member_property_key_data_to_atom(ast: &Ast<'_>, key: PropertyKeyData) -> Opti
 fn member_property_key_data_can_be_atom(ast: &Ast<'_>, key: PropertyKeyData) -> bool {
   match key {
     PropertyKeyData::Expr(expr) => match ast.expr_data(expr) {
-      ExprData::StringLiteral(_)
-      | ExprData::BooleanLiteral(_)
+      ExprData::StringLiteral(node) => ast.get_wtf8(node.value(ast)).as_str().is_some(),
+      ExprData::TemplateLiteral(node) => static_template_key(ast, node).is_some(),
+      ExprData::BooleanLiteral(_)
       | ExprData::NullLiteral(_)
       | ExprData::NumericLiteral(_)
       | ExprData::BigIntLiteral(_)
       | ExprData::RegExpLiteral(_) => true,
-      ExprData::TemplateLiteral(template) => {
-        template.expressions(ast).is_empty() && template.quasis(ast).len() == 1
-      }
       _ => false,
     },
     PropertyKeyData::IdentifierName(_) => false,

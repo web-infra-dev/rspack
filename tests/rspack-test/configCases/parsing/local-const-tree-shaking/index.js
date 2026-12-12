@@ -2,6 +2,7 @@ import * as Icons from "./icons";
 import * as InNs from "./camera?in";
 import * as ShortNs from "./camera?short";
 import * as Values from "./values";
+import * as Unicode from "./values?unicode";
 import * as ArrayKeyNs from "./camera?array-key";
 import * as LongKeyNs from "./camera?long-key";
 import * as SliceNs from "./camera?slice-key";
@@ -61,6 +62,17 @@ it("handles primitive keys and bails out on untracked keys", () => {
   expect([ArrayKeyNs[array](), ArrayKeyNs.unusedUsed, tooLong in LongKeyNs, LongKeyNs.unusedUsed, slicedCam()]).toEqual([
     "camera", true, false, true, "camera"
   ]);
+});
+
+it("distinguishes lone surrogates from the replacement character in property keys", () => {
+  const key = "\uD800";
+  const { [`\uD800`]: value } = Unicode;
+  expect("\uFFFD" in Unicode).toBe(true);
+  expect("\uD800" in Unicode).toBe(false);
+  expect(Unicode[key]).toBeUndefined();
+  expect(Unicode["\uD800"]).toBeUndefined();
+  expect(Unicode[`\uD800`]).toBeUndefined();
+  expect(value).toBeUndefined();
 });
 
 it("resolves identifiers in the scope of the initializer", () => {
