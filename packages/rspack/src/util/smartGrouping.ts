@@ -156,10 +156,12 @@ export const smartGrouping = <T, R>(
           bestGroupOptions = options;
         }
       }
-      if (bestGroup === undefined) {
+      if (bestGroup === undefined || bestGroupItems === undefined) {
         break;
       }
-      const items = new Set(bestGroupItems);
+      // Detach the selected set before removing its items from overlapping groups.
+      groupMap.delete(bestGroup);
+      const items = bestGroupItems;
       const options = bestGroupOptions;
 
       const groupChildren = !options || options.groupChildren !== false;
@@ -182,7 +184,6 @@ export const smartGrouping = <T, R>(
           }
         }
       }
-      groupMap.delete(bestGroup);
 
       const key = bestGroup.name;
       const groupConfig = bestGroup.config;
