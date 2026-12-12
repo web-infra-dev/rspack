@@ -69,6 +69,14 @@ impl ConsumeSharedModule {
     self.options.required_version.as_ref()
   }
 
+  pub(crate) fn has_fallback(&self) -> bool {
+    self.options.import.is_some()
+  }
+
+  pub(crate) fn is_singleton(&self) -> bool {
+    self.options.singleton
+  }
+
   pub fn new(context: Context, options: crate::ConsumeOptions, runtime_mode: RuntimeMode) -> Self {
     Self::new_enhanced(context, options.into(), runtime_mode)
   }
