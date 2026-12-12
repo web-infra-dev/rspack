@@ -38,6 +38,8 @@ export default function () {
   secondLogger.time('work');
   secondLogger.timeEnd('work');
   logger.timeEnd('work');
+  logger.getChildLogger('child').info('child log');
+  this.emitFile('loader-emitted.txt', 'hello-from-worker');
 
   this.resolve(
     this.context,

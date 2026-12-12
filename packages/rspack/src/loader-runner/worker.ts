@@ -1,570 +1,425 @@
 import fs from 'node:fs';
-import { promisify } from 'node:util';
-import type { MessagePort } from 'node:worker_threads';
+import { deserialize } from 'node:v8';
+import {
+  MessageChannel,
+  postMessageToThread,
+  threadId,
+} from 'node:worker_threads';
 
-import { JsLoaderState } from '@rspack/binding';
-import type { Logger } from '../logging/Logger';
-import type { NormalModule } from '../NormalModule';
-import type { LoaderContext } from '../config';
-import type { ResolveCallback } from '../config/adapterRuleUse';
+import {
+  type CompilationId,
+  type JsLoaderRunEffects,
+  type JsLoaderRunRequest,
+  type JsLoaderRunResult,
+  type RawResolveOptionsWithDependencyType,
+  subscribeJsTasks,
+} from '@rspack/binding';
+import { commitCustomFieldsToRust } from '../BuildInfo';
+import type { Diagnostic, LoaderContext } from '../config/adapterRuleUse';
+import { Logger } from '../logging/Logger';
 import * as swc from '../swc';
+import { bindingHelpers } from '../util/bindingHelpers';
 import { cleverMerge } from '../util/cleverMerge';
 import { createHash } from '../util/createHash';
-import { absolutify, contextify } from '../util/identifier';
+import { MODULE_BUILD_INFO_SYMBOL } from '../util/symbols';
 import { WorkerRpcClient } from '../util/worker/client';
-import { serializeError } from '../util/worker/error';
+import { readAdditionalData, writeAdditionalData } from './parallel';
 import {
-  createCodeFilterTextCache,
-  invalidateCodeFilterTextCache,
-  matchesCodeFilter,
-} from './codeFilter';
-import loadLoader from './loadLoader';
-import {
-  type LoaderNotificationMap,
+  BRIDGE_CONNECT_KEY,
   type LoaderRequestMap,
   type LoaderSyncRequestMap,
   RequestType,
+  type WorkerCompilerOptions,
+  type WorkerLogEntry,
 } from './protocol';
-import { convertArgs, getLoaderOptions, runSyncOrAsync } from './utils';
+import {
+  executeLoaderChain,
+  initCommonLoaderContext,
+  LoaderObject,
+  type LoaderObjectOptions,
+  LoaderResolverCache,
+  normalizeExecutionError,
+} from './shared';
+import { loadLoader } from './utils';
 
-interface WorkerOptions {
-  loaderContext: LoaderContext & {
-    loaderChainStart: number;
-    loaderChainEnd: number;
-  };
-  loaderState: JsLoaderState;
-  args: any[];
+type LoaderRpcClient = WorkerRpcClient<LoaderRequestMap, LoaderSyncRequestMap>;
 
-  workerData?: {
-    workerPort: MessagePort;
-  };
-}
+const compilerChannels = new Map<number, LoaderRpcClient>();
+const connectingChannels = new Map<number, Promise<LoaderRpcClient>>();
 
-const loadLoaderAsync: (
-  loaderObject: any,
-  loaderContext: any,
-) => Promise<void> = promisify(loadLoader);
-
-type LoaderWorkerRpcClient = WorkerRpcClient<
-  LoaderRequestMap,
-  LoaderSyncRequestMap,
-  LoaderNotificationMap
->;
-
-async function loaderImpl(
-  { args, loaderContext, loaderState }: WorkerOptions,
-  client: LoaderWorkerRpcClient,
-  taskState: { finished: boolean },
-) {
-  const pendingRequests: Promise<unknown>[] = [];
-  const queueSideEffect = (promise: Promise<unknown>) => {
-    // Prevent unhandledRejection if the main thread rejects while the loader
-    // is still awaiting other async work; the original promise is awaited in
-    // Promise.all before completion.
-    void promise.catch(() => {});
-    pendingRequests.push(promise);
-  };
-  const sendSync: LoaderWorkerRpcClient['sendSync'] = (...syncArgs) => {
-    if (taskState.finished) {
-      throw new Error('Loader worker RPC channel closed');
-    }
-    return client.sendSync(...syncArgs);
-  };
-  // @ts-expect-error `loaderContext.parallel` only works with loaders in worker
-  loaderContext.parallel = true;
-  loaderContext.dependency = loaderContext.addDependency =
-    function addDependency(file) {
-      client.notify(RequestType.AddDependency, file);
-    };
-  loaderContext.addContextDependency = function addContextDependency(context) {
-    client.notify(RequestType.AddContextDependency, context);
-  };
-  loaderContext.addMissingDependency = function addMissingDependency(missing) {
-    client.notify(RequestType.AddMissingDependency, missing);
-  };
-  loaderContext.addBuildDependency = function addBuildDependency(file) {
-    client.notify(RequestType.AddBuildDependency, file);
-  };
-  loaderContext.getDependencies = function getDependencies() {
-    return sendSync(RequestType.GetDependencies);
-  };
-  loaderContext.getContextDependencies = function getContextDependencies() {
-    return sendSync(RequestType.GetContextDependencies);
-  };
-  loaderContext.getMissingDependencies = function getMissingDependencies() {
-    return sendSync(RequestType.GetMissingDependencies);
-  };
-  loaderContext.clearDependencies = function clearDependencies() {
-    client.notify(RequestType.ClearDependencies);
-  };
-
-  loaderContext.resolve = function resolve(context, request, callback) {
-    client.send(RequestType.Resolve, context, request).then(
-      ([result, resolveRequest]) => {
-        callback(null, result, resolveRequest);
-      },
-      (err) => {
-        callback(err);
-      },
-    );
-  };
-  loaderContext.getResolve = function getResolve(options) {
-    function resolveWithOptions(
-      context: string,
-      request: string,
-      callback: ResolveCallback,
-    ): void;
-    function resolveWithOptions(
-      context: string,
-      request: string,
-    ): Promise<string | false | undefined>;
-    function resolveWithOptions(
-      context: string,
-      request: string,
-      callback?: ResolveCallback,
-    ) {
-      if (!callback) {
-        return new Promise<string | false | undefined>((resolve, reject) => {
-          client.send(RequestType.GetResolve, options, context, request).then(
-            ([result]) => {
-              resolve(result);
-            },
-            (err) => {
-              reject(err);
-            },
-          );
-        });
-      }
-      client.send(RequestType.GetResolve, options, context, request).then(
-        ([result, resolveRequest]) => {
-          callback(null, result, resolveRequest);
-        },
-        (err) => {
-          callback(err);
-        },
-      );
-    }
-
-    return resolveWithOptions;
-  };
-  let nextLoggerId = 0;
-  loaderContext.getLogger = function getLogger(name) {
-    let loggerId: number | undefined;
-    const sendLog = (method: keyof Logger, args: unknown[]) => {
-      client.notify(
-        RequestType.GetLogger,
-        (loggerId ??= nextLoggerId++),
-        name,
-        method,
-        args,
-      );
-    };
-    return {
-      error(...args) {
-        sendLog('error', args);
-      },
-      warn(...args) {
-        sendLog('warn', args);
-      },
-      info(...args) {
-        sendLog('info', args);
-      },
-      log(...args) {
-        sendLog('log', args);
-      },
-      debug(...args) {
-        sendLog('debug', args);
-      },
-      assert(assertion, ...args) {
-        if (!assertion) {
-          sendLog('error', args);
-        }
-      },
-      trace() {
-        sendLog('trace', ['Trace']);
-      },
-      clear() {
-        sendLog('clear', []);
-      },
-      status(...args) {
-        sendLog('status', args);
-      },
-      group(...args) {
-        sendLog('group', args);
-      },
-      groupCollapsed(...args) {
-        sendLog('groupCollapsed', args);
-      },
-      groupEnd(...args) {
-        sendLog('groupEnd', args);
-      },
-      profile(label) {
-        sendLog('profile', [label]);
-      },
-      profileEnd(label) {
-        sendLog('profileEnd', [label]);
-      },
-      time(label) {
-        sendLog('time', [label]);
-      },
-      timeEnd(label) {
-        sendLog('timeEnd', [label]);
-      },
-      timeLog(label, ...args) {
-        sendLog('timeLog', [label, ...args]);
-      },
-      timeAggregate(label) {
-        sendLog('timeAggregate', [label]);
-      },
-      timeAggregateEnd(label) {
-        sendLog('timeAggregateEnd', [label]);
-      },
-    };
-  } as LoaderContext['getLogger'];
-
-  loaderContext.emitError = function emitError(err) {
-    client.notify(RequestType.EmitError, serializeError(err));
-  };
-  loaderContext.emitWarning = function emitWarning(warning) {
-    client.notify(RequestType.EmitWarning, serializeError(warning));
-  };
-  loaderContext.emitFile = function emitFile(
-    name,
-    content,
-    sourceMap,
-    assetInfo,
-  ) {
-    queueSideEffect(
-      client.send(RequestType.EmitFile, name, content, sourceMap, assetInfo),
-    );
-  };
-  loaderContext.experiments = {
-    emitDiagnostic(diagnostic) {
-      queueSideEffect(client.send(RequestType.EmitDiagnostic, diagnostic));
-    },
-  };
-
-  let absolutifyRequest: ReturnType<typeof absolutify.bindCache> | undefined;
-  let contextifyRequest: ReturnType<typeof contextify.bindCache> | undefined;
-
-  loaderContext.utils = {
-    absolutify: (context, request) => {
-      absolutifyRequest ??= absolutify.bindCache(undefined);
-      return absolutifyRequest(context, request);
-    },
-    contextify: (context, request) => {
-      contextifyRequest ??= contextify.bindCache(undefined);
-      return contextifyRequest(context, request);
-    },
-    createHash: (type) => {
-      return createHash(
-        type || loaderContext._compilation.outputOptions.hashFunction!,
-      );
-    },
-  };
-
-  loaderContext._compiler = {
-    ...loaderContext._compiler,
-    rspack: {
-      version: WEBPACK_VERSION,
-      rspackVersion: RSPACK_VERSION,
-      // @ts-expect-error: some properties are missing.
-      experiments: {
-        swc,
-      },
-    },
-    // @ts-expect-error: some properties are missing.
-    webpack: {
-      version: WEBPACK_VERSION,
-      rspackVersion: RSPACK_VERSION,
-      util: {
-        createHash,
-        cleverMerge,
-      },
-    },
-  };
-
-  loaderContext._compilation = {
-    ...loaderContext._compilation,
-    getPath(filename, data = {}) {
-      if (!data.hash) {
-        data = {
-          hash: loaderContext._compilation.hash ?? undefined,
-          ...data,
-        };
-      }
-      const template =
-        typeof filename === 'function' ? filename(data) : filename;
-      return sendSync(RequestType.CompilationGetPath, template, data);
-    },
-    getPathWithInfo(filename, data = {}) {
-      if (!data.hash) {
-        data = {
-          hash: loaderContext._compilation.hash ?? undefined,
-          ...data,
-        };
-      }
-      const info = {};
-      const template =
-        typeof filename === 'function' ? filename(data, info) : filename;
-      const result = sendSync(
-        RequestType.CompilationGetPathWithInfo,
-        template,
-        data,
-        info,
-      );
-      Object.assign(info, result.info);
-      return { path: result.path, info };
-    },
-    getAssetPath(filename, data = {}) {
-      const template =
-        typeof filename === 'function' ? filename(data) : filename;
-      return sendSync(RequestType.CompilationGetAssetPath, template, data);
-    },
-    getAssetPathWithInfo(filename, data = {}) {
-      const info = {};
-      const template =
-        typeof filename === 'function' ? filename(data, info) : filename;
-      const result = sendSync(
-        RequestType.CompilationGetAssetPathWithInfo,
-        template,
-        data,
-        info,
-      );
-      Object.assign(info, result.info);
-      return { path: result.path, info };
-    },
-  } as LoaderContext['_compilation'];
-
-  const _module = loaderContext._module as any;
-  const buildInfo: Record<string, unknown> = { ...(_module.buildInfo ?? {}) };
-  loaderContext._module = {
-    type: _module.type,
-    identifier() {
-      return _module.identifier;
-    },
-    matchResource: _module.matchResource,
-    request: _module.request,
-    userRequest: _module.userRequest,
-    rawRequest: _module.rawRequest,
-    buildInfo,
-  } as unknown as NormalModule;
-
-  // @ts-expect-error
-  loaderContext.importModule = function importModule(
-    request,
-    options,
-    callback,
-  ) {
-    if (!callback) {
-      return new Promise((resolve, reject) => {
-        client.send(RequestType.ImportModule, request, options).then(
-          (result) => {
-            resolve(result);
-          },
-          (err) => {
-            reject(err);
-          },
-        );
-      });
-    }
-    client.send(RequestType.ImportModule, request, options).then(
-      (result) => {
-        callback(null, result);
-      },
-      (err) => {
-        callback(err);
-      },
-    );
-  };
-
-  loaderContext.fs = fs;
-
-  Object.defineProperty(loaderContext, 'request', {
-    enumerable: true,
-    get: () =>
-      loaderContext.loaders
-        .map((o) => o.request)
-        .concat(loaderContext.resource || '')
-        .join('!'),
-  });
-  Object.defineProperty(loaderContext, 'remainingRequest', {
-    enumerable: true,
-    get: () => {
-      if (
-        loaderContext.loaderIndex >= loaderContext.loaders.length - 1 &&
-        !loaderContext.resource
-      )
-        return '';
-      return loaderContext.loaders
-        .slice(loaderContext.loaderIndex + 1)
-        .map((o) => o.request)
-        .concat(loaderContext.resource || '')
-        .join('!');
-    },
-  });
-  Object.defineProperty(loaderContext, 'currentRequest', {
-    enumerable: true,
-    get: () =>
-      loaderContext.loaders
-        .slice(loaderContext.loaderIndex)
-        .map((o) => o.request)
-        .concat(loaderContext.resource || '')
-        .join('!'),
-  });
-  Object.defineProperty(loaderContext, 'previousRequest', {
-    enumerable: true,
-    get: () =>
-      loaderContext.loaders
-        .slice(0, loaderContext.loaderIndex)
-        .map((o) => o.request)
-        .join('!'),
-  });
-  Object.defineProperty(loaderContext, 'query', {
-    enumerable: true,
-    get: () => {
-      const entry = loaderContext.loaders[loaderContext.loaderIndex];
-      return entry.options && typeof entry.options === 'object'
-        ? entry.options
-        : entry.ident && entry.options === undefined
-          ? ''
-          : entry.query;
-    },
-  });
-
-  loaderContext.getOptions = () => getLoaderOptions(loaderContext);
-
-  loaderContext.cacheable = function cacheable(flag?: boolean) {
-    if (flag === false) {
-      queueSideEffect(client.send(RequestType.SetCacheable, false));
-    }
-  };
-
-  Object.defineProperty(loaderContext, 'data', {
-    enumerable: true,
-    get: () => loaderContext.loaders[loaderContext.loaderIndex].data,
-    set: (value) => {
-      loaderContext.loaders[loaderContext.loaderIndex].data = value;
-    },
-  });
-
-  const shouldYieldToMainThread = (currentLoaderObject: any) => {
-    if (!currentLoaderObject?.parallel) {
-      return true;
-    }
-    return false;
-  };
-
-  // Execute loader list until the current loader object is to yield to the main
-  // thread. This happens when the loader is marked as non-parallel. The
-  // factory-prepared execution chain guarantees that this range contains only
-  // JavaScript loaders.
-  switch (loaderState) {
-    case JsLoaderState.Pitching: {
-      while (loaderContext.loaderIndex < loaderContext.loaderChainEnd) {
-        const currentLoaderObject =
-          loaderContext.loaders[loaderContext.loaderIndex];
-        if (shouldYieldToMainThread(currentLoaderObject)) break;
-        if (currentLoaderObject.pitchExecuted) {
-          loaderContext.loaderIndex += 1;
-          continue;
-        }
-
-        await loadLoaderAsync(currentLoaderObject, loaderContext._compiler);
-        const fn = currentLoaderObject.pitch;
-        currentLoaderObject.pitchExecuted = true;
-        if (!fn) continue;
-
-        args =
-          (await runSyncOrAsync(fn, loaderContext, [
-            loaderContext.remainingRequest,
-            loaderContext.previousRequest,
-            currentLoaderObject.data,
-          ])) || [];
-
-        const hasArg = args.some((value) => value !== undefined);
-        if (hasArg) {
-          break;
-        }
-      }
-      break;
-    }
-    case JsLoaderState.Normal: {
-      const codeFilterTextCache = createCodeFilterTextCache();
-      while (loaderContext.loaderIndex >= loaderContext.loaderChainStart) {
-        const currentLoaderObject =
-          loaderContext.loaders[loaderContext.loaderIndex];
-
-        if (currentLoaderObject.normalExecuted) {
-          loaderContext.loaderIndex--;
-          continue;
-        }
-        const codeFilter = currentLoaderObject.codeFilter;
-        if (codeFilter && !currentLoaderObject.filterMatched) {
-          const matched = matchesCodeFilter(
-            codeFilter,
-            args[0],
-            codeFilterTextCache,
-          );
-          if (matched === false) {
-            currentLoaderObject.normalExecuted = true;
-            loaderContext.loaderIndex--;
-            continue;
-          }
-          if (matched) currentLoaderObject.filterMatched = true;
-        }
-
-        if (shouldYieldToMainThread(currentLoaderObject)) break;
-
-        await loadLoaderAsync(currentLoaderObject, loaderContext._compiler);
-        const fn = currentLoaderObject.normal;
-        currentLoaderObject.normalExecuted = true;
-        if (!fn) continue;
-        convertArgs(args, !!currentLoaderObject.raw);
-        args = (await runSyncOrAsync(fn, loaderContext, args)) || [];
-        invalidateCodeFilterTextCache(codeFilterTextCache);
-      }
-    }
+async function getCompilerChannel(
+  compilerThreadId: number,
+): Promise<LoaderRpcClient> {
+  const cached = compilerChannels.get(compilerThreadId);
+  if (cached && !cached.isClosed) {
+    return cached;
+  }
+  const connecting = connectingChannels.get(compilerThreadId);
+  if (connecting) {
+    return connecting;
   }
 
-  while (pendingRequests.length > 0) {
-    await Promise.all(pendingRequests.splice(0));
-  }
-
-  client.notify(
-    RequestType.UpdateLoaderObjects,
-    loaderContext.loaders.map((item) => {
-      return {
-        data: item.data,
-        normalExecuted: item.normalExecuted,
-        pitchExecuted: item.pitchExecuted,
-        filterMatched: item.filterMatched,
-      };
-    }),
-  );
-
-  client.notify(RequestType.UpdateBuildInfo, buildInfo);
-
-  return args;
-}
-
-function worker(workerOptions: WorkerOptions) {
-  const workerData = workerOptions.workerData!;
-  delete workerOptions.workerData;
-
-  const client: LoaderWorkerRpcClient = new WorkerRpcClient(
-    workerData.workerPort,
-  );
-  const taskState = { finished: false };
-  loaderImpl(workerOptions, client, taskState)
-    .then((data) => {
-      taskState.finished = true;
-      client.notify('done', ...data);
-    })
-    .catch((err) => {
-      taskState.finished = true;
-      client.notify('done-error', serializeError(err));
+  const connect = (async () => {
+    const { port1, port2 } = new MessageChannel();
+    const channel: LoaderRpcClient = new WorkerRpcClient<
+      LoaderRequestMap,
+      LoaderSyncRequestMap
+    >(port1);
+    port1.once('close', () => {
+      if (compilerChannels.get(compilerThreadId) === channel) {
+        compilerChannels.delete(compilerThreadId);
+      }
     });
+    try {
+      await postMessageToThread(
+        compilerThreadId,
+        {
+          [BRIDGE_CONNECT_KEY]: true,
+          workerThreadId: threadId,
+          port: port2,
+        },
+        [port2],
+      );
+      compilerChannels.set(compilerThreadId, channel);
+      return channel;
+    } catch (error) {
+      channel.close();
+      throw error;
+    } finally {
+      connectingChannels.delete(compilerThreadId);
+    }
+  })();
+  connectingChannels.set(compilerThreadId, connect);
+  return connect;
 }
 
-export default worker;
+function resolveLoggerName(
+  name: string | (() => string),
+  errorMessage: string,
+): string {
+  const resolved = typeof name === 'function' ? name() : name;
+  if (!resolved) {
+    throw new TypeError(errorMessage);
+  }
+  return resolved;
+}
+
+function createWorkerLogger(
+  name: string | (() => string),
+  pendingLogs: WorkerLogEntry[],
+): Logger {
+  if (!name) {
+    throw new TypeError('Compilation.getLogger(name) called without a name');
+  }
+  let cachedName: string | undefined;
+  const getName = () =>
+    (cachedName ??= resolveLoggerName(
+      name,
+      'Compilation.getLogger(name) called with a function not returning a name',
+    ));
+  return new Logger(
+    (type, args) => {
+      pendingLogs.push({ name: getName(), type, args });
+    },
+    (childName) =>
+      createWorkerLogger(
+        typeof name === 'function' || typeof childName === 'function'
+          ? () =>
+              `${getName()}/${resolveLoggerName(
+                childName,
+                'Logger.getChildLogger(name) called with a function not returning a name',
+              )}`
+          : `${name}/${childName}`,
+        pendingLogs,
+      ),
+  );
+}
+
+function createWorkerCompilation(
+  channel: LoaderRpcClient,
+  compilationId: CompilationId,
+  outputOptions: WorkerCompilerOptions['outputOptions'],
+) {
+  const getHash = () =>
+    channel.sendSync(RequestType.CompilationGetHash, compilationId);
+  const withHash = (data: Record<string, any>) =>
+    data.hash ? data : { hash: getHash() ?? undefined, ...data };
+  const callPathWithInfo = (
+    requestType:
+      | RequestType.CompilationGetPathWithInfo
+      | RequestType.CompilationGetAssetPathWithInfo,
+    filename: any,
+    data: Record<string, any>,
+  ) => {
+    const info: Record<string, any> = {};
+    const template =
+      typeof filename === 'function' ? filename(data, info) : filename;
+    const result = channel.sendSync(
+      requestType,
+      compilationId,
+      template,
+      data,
+      typeof filename === 'function' ? info : undefined,
+    );
+    Object.assign(info, result.info);
+    return { path: result.path, info };
+  };
+
+  return {
+    get hash(): string | null {
+      return getHash();
+    },
+    options: {
+      output: {
+        environment: outputOptions.environment,
+      },
+    },
+    outputOptions,
+    getPath(filename: any, data: Record<string, any> = {}) {
+      const next = withHash(data);
+      const template =
+        typeof filename === 'function' ? filename(next) : filename;
+      return channel.sendSync(
+        RequestType.CompilationGetPath,
+        compilationId,
+        template,
+        next,
+      );
+    },
+    getPathWithInfo(filename: any, data: Record<string, any> = {}) {
+      return callPathWithInfo(
+        RequestType.CompilationGetPathWithInfo,
+        filename,
+        withHash(data),
+      );
+    },
+    getAssetPath(filename: any, data: Record<string, any> = {}) {
+      const template =
+        typeof filename === 'function' ? filename(data) : filename;
+      return channel.sendSync(
+        RequestType.CompilationGetAssetPath,
+        compilationId,
+        template,
+        data,
+      );
+    },
+    getAssetPathWithInfo(filename: any, data: Record<string, any> = {}) {
+      return callPathWithInfo(
+        RequestType.CompilationGetAssetPathWithInfo,
+        filename,
+        data,
+      );
+    },
+  };
+}
+
+async function executeWorkerLoaders({
+  inputs,
+  state,
+  context,
+}: JsLoaderRunRequest): Promise<JsLoaderRunResult> {
+  const {
+    resource,
+    hot,
+    _module,
+    loaderState,
+    loaderChainStart,
+    loaderChainEnd,
+  } = inputs;
+  try {
+    const workerContext = context.workerContext;
+    if (!workerContext) {
+      throw new Error('Worker loader context is unavailable');
+    }
+    const { compilerId, compilationId, compilerThreadId, optionsSerialized } =
+      workerContext;
+    if (!optionsSerialized) {
+      throw new Error('Worker compiler options are unavailable');
+    }
+    const { mode, experimentsCss, rootContext, loaderOptions, outputOptions } =
+      deserialize(optionsSerialized) as WorkerCompilerOptions;
+
+    const channel = await getCompilerChannel(compilerThreadId);
+    const effects: JsLoaderRunEffects = {};
+    const pendingLogs: WorkerLogEntry[] = [];
+    const pendingAsync: Promise<unknown>[] = [];
+
+    const loaderContext = {} as LoaderContext;
+
+    const loaders = inputs.loaders.map((descriptor, index) => {
+      const inChain = index >= loaderChainStart && index < loaderChainEnd;
+      return new LoaderObject(descriptor, state.items[index], {
+        resolveIdent: inChain
+          ? (ident) => {
+              if (descriptor.optionsSerialized !== undefined) {
+                return deserialize(
+                  descriptor.optionsSerialized,
+                ) as LoaderObjectOptions;
+              }
+              return channel.sendSync(
+                RequestType.GetLoaderOptionsError,
+                compilerId,
+                ident,
+                descriptor.loader,
+              );
+            }
+          : () => undefined,
+      });
+    });
+
+    let resolverCache: LoaderResolverCache | undefined;
+    const getNativeResolver = (options?: RawResolveOptionsWithDependencyType) =>
+      context.getResolver(options);
+
+    const { getDependencies } = initCommonLoaderContext(
+      loaderContext,
+      loaderContext,
+      {
+        resource,
+        hot,
+        mode,
+        sourceMap: _module.useSourceMap,
+        rootContext,
+        loaderOptions,
+        loaders,
+        state,
+        effects,
+        getResolver(options) {
+          return (resolverCache ??= new LoaderResolverCache()).get(
+            getNativeResolver,
+            options,
+          );
+        },
+        importModuleNative: (...args) => context.importModule(...args),
+        takeModuleExecutionResult(id, callback) {
+          channel
+            .send(RequestType.TakeModuleExecutionResult, compilerId, id)
+            .then(
+              (exports) => callback(null, exports),
+              (err) => callback(err),
+            );
+        },
+        getModuleIdentifier: () => _module.identifier(),
+        getHashFunction: () => outputOptions.hashFunction!,
+      },
+    );
+
+    // @ts-expect-error `loaderContext.parallel` only works with loaders in worker
+    loaderContext.parallel = true;
+    loaderContext.fs = fs as unknown as LoaderContext['fs'];
+    loaderContext.getLogger = function getLogger(name?: string) {
+      return createWorkerLogger(
+        [name, resource].filter(Boolean).join('|'),
+        pendingLogs,
+      );
+    } as LoaderContext['getLogger'];
+    loaderContext.experiments = {
+      emitDiagnostic(diagnostic: Diagnostic) {
+        const promise = channel.send(
+          RequestType.EmitDiagnostic,
+          compilationId,
+          diagnostic,
+          _module.identifier(),
+        );
+        void promise.catch(() => {});
+        pendingAsync.push(promise);
+      },
+    };
+    loaderContext._compiler = {
+      options: {
+        experiments: {
+          css: experimentsCss,
+        },
+      },
+      rspack: {
+        version: WEBPACK_VERSION,
+        rspackVersion: RSPACK_VERSION,
+        experiments: {
+          swc,
+        },
+      },
+      webpack: {
+        version: WEBPACK_VERSION,
+        rspackVersion: RSPACK_VERSION,
+        util: {
+          createHash,
+          cleverMerge,
+        },
+      },
+    } as unknown as LoaderContext['_compiler'];
+    loaderContext._compilation = createWorkerCompilation(
+      channel,
+      compilationId,
+      outputOptions,
+    ) as unknown as LoaderContext['_compilation'];
+    loaderContext._module = _module;
+
+    getDependencies()?.mergeChanges();
+
+    await executeLoaderChain({
+      target: loaderContext,
+      receiver: loaderContext,
+      state,
+      effects,
+      loaderState,
+      loaderChainStart,
+      loaderChainEnd,
+      getDependencies,
+      loadLoader: (loaderObject) => loadLoader(loaderObject, undefined),
+      readAdditionalData,
+      writeAdditionalData: (runState, value) =>
+        writeAdditionalData(runState, value, 'worker'),
+    });
+
+    if (Object.hasOwn(_module, MODULE_BUILD_INFO_SYMBOL)) {
+      commitCustomFieldsToRust(_module.buildInfo);
+    }
+
+    if (pendingAsync.length > 0) {
+      const settled = await Promise.allSettled(pendingAsync);
+      if (!effects.error) {
+        const rejected = settled.find(
+          (result): result is PromiseRejectedResult =>
+            result.status === 'rejected',
+        );
+        if (rejected) {
+          effects.error = normalizeExecutionError(rejected.reason);
+        }
+      }
+    }
+
+    if (pendingLogs.length > 0) {
+      await channel
+        .send(RequestType.FlushLogs, compilationId, pendingLogs)
+        .catch(() => {});
+    }
+
+    const dependencies = getDependencies();
+    if (dependencies) {
+      state.addedDependencies = dependencies.added;
+      state.removedDependencies = dependencies.removed;
+    }
+
+    return { state, effects };
+  } finally {
+    context.dispose(_module);
+  }
+}
+
+const ownerThreadId = (
+  process as NodeJS.Process & {
+    __tinypool_state__?: { workerData?: { ownerThreadId?: number } };
+  }
+).__tinypool_state__?.workerData?.ownerThreadId;
+
+if (ownerThreadId !== undefined) {
+  subscribeJsTasks(
+    ownerThreadId,
+    (request) => executeWorkerLoaders(request),
+    bindingHelpers,
+  );
+}
+
+// Tinypool runs a single no-op check to surface startup errors.
+// Loader tasks arrive directly through the native MPMC queue.
+export default function noop(): void {}
