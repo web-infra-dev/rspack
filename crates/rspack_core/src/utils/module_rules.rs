@@ -1,20 +1,18 @@
-use async_recursion::async_recursion;
 use rspack_error::Result;
 use rspack_loader_runner::{ResourceData, Scheme, get_scheme};
 use rspack_paths::Utf8Path;
+use smallvec::SmallVec;
 
 use crate::{
   DataRef, DependencyCategory, Filename, ImportAttributes, ImportPhase, ModuleRule,
   ModuleRuleEffectIndices, PlaceholderKind, RuleSetConditionWithEmpty,
 };
 
-#[derive(Clone)]
 struct AsResource {
   path: String,
   resource: String,
 }
 
-#[derive(Clone)]
 struct MatchResource<'ctx> {
   base: &'ctx ResourceData,
   as_resource: Option<AsResource>,
@@ -87,40 +85,51 @@ pub async fn module_rules_matcher<'ctx>(
   ctx: &MatchContext<'ctx>,
   matched_rules: &mut ModuleRuleEffectIndices,
 ) -> Result<()> {
-  let matched_rules_len = matched_rules.len();
+  enum RuleList<'a> {
+    All(&'a [ModuleRule]),
+    OneOf(&'a [ModuleRule]),
+  }
+
   let mut resource_data = MatchResource::new(ctx.resource_data);
-  if let Some(result) = module_rules_matcher_sync(rules, ctx, &mut resource_data, matched_rules) {
-    return result;
-  }
-  matched_rules.truncate(matched_rules_len);
-  resource_data = MatchResource::new(ctx.resource_data);
-  module_rules_matcher_async(rules, ctx, &mut resource_data, matched_rules).await
-}
+  let mut pending = SmallVec::<[RuleList; 4]>::new();
+  pending.push(RuleList::All(rules));
 
-fn module_rules_matcher_sync<'ctx>(
-  rules: &[ModuleRule],
-  ctx: &MatchContext<'ctx>,
-  resource_data: &mut MatchResource<'ctx>,
-  matched_rules: &mut ModuleRuleEffectIndices,
-) -> Option<Result<()>> {
-  for rule in rules {
-    match module_rule_matcher_sync(rule, ctx, resource_data, matched_rules) {
-      Some(Ok(_)) => {}
-      Some(Err(err)) => return Some(Err(err)),
-      None => return None,
+  // Keep the cursor across JS callbacks. Only the current rule needs an
+  // asynchronous condition check, not its ancestors or earlier siblings.
+  while let Some(RuleList::All(rest) | RuleList::OneOf(rest)) = pending.last_mut() {
+    let Some((rule, tail)) = rest.split_first() else {
+      pending.pop();
+      continue;
+    };
+    *rest = tail;
+    let matched = match match_conditions_sync(rule, ctx, &resource_data) {
+      Some(result) => result?,
+      None => match_conditions_async(rule, ctx, &resource_data).await?,
+    };
+    if !matched {
+      continue;
     }
-  }
-  Some(Ok(()))
-}
 
-async fn module_rules_matcher_async<'ctx>(
-  rules: &[ModuleRule],
-  ctx: &MatchContext<'ctx>,
-  resource_data: &mut MatchResource<'ctx>,
-  matched_rules: &mut ModuleRuleEffectIndices,
-) -> Result<()> {
-  for rule in rules {
-    module_rule_matcher_async(rule, ctx, resource_data, matched_rules).await?;
+    matched_rules.push(rule.effect);
+    if let Some(template) = &rule.r#as {
+      resource_data.apply_rule_as(template);
+    }
+
+    // A rule with a nested oneOf only succeeds when one of its alternatives
+    // succeeds. A failed oneOf leaves the parent's remaining alternatives.
+    if let Some(one_of) = &rule.one_of {
+      pending.push(RuleList::OneOf(one_of));
+    } else {
+      while matches!(pending.last(), Some(RuleList::OneOf(_))) {
+        pending.pop();
+      }
+    }
+
+    // Run rules before oneOf. Their matches never select an alternative in
+    // the enclosing list, so keep them in their own list.
+    if let Some(children) = &rule.rules {
+      pending.push(RuleList::All(children));
+    }
   }
   Ok(())
 }
@@ -167,28 +176,10 @@ async fn check_optional_async(
   }
 }
 
-/// Append matched effect indices and report whether the rule matched.
-async fn module_rule_matcher<'ctx>(
+fn match_conditions_sync<'ctx>(
   module_rule: &ModuleRule,
   ctx: &MatchContext<'ctx>,
-  resource_data: &mut MatchResource<'ctx>,
-  matched_rules: &mut ModuleRuleEffectIndices,
-) -> Result<bool> {
-  let matched_rules_len = matched_rules.len();
-  let original_resource_data = resource_data.clone();
-  if let Some(result) = module_rule_matcher_sync(module_rule, ctx, resource_data, matched_rules) {
-    return result;
-  }
-  matched_rules.truncate(matched_rules_len);
-  *resource_data = original_resource_data;
-  module_rule_matcher_async(module_rule, ctx, resource_data, matched_rules).await
-}
-
-fn module_rule_matcher_sync<'ctx>(
-  module_rule: &ModuleRule,
-  ctx: &MatchContext<'ctx>,
-  resource_data: &mut MatchResource<'ctx>,
-  matched_rules: &mut ModuleRuleEffectIndices,
+  resource_data: &MatchResource<'ctx>,
 ) -> Option<Result<bool>> {
   let matcher = &module_rule.matcher;
   if let Some(test_rule) = &matcher.rspack_resource {
@@ -300,46 +291,13 @@ fn module_rule_matcher_sync<'ctx>(
     }
   }
 
-  matched_rules.push(module_rule.effect);
-  if let Some(template) = &module_rule.r#as {
-    resource_data.apply_rule_as(template);
-  }
-
-  if let Some(rules) = &module_rule.rules {
-    match module_rules_matcher_sync(rules, ctx, resource_data, matched_rules) {
-      Some(Ok(())) => {}
-      Some(Err(err)) => return Some(Err(err)),
-      None => return None,
-    }
-  }
-
-  if let Some(one_of) = &module_rule.one_of {
-    let mut matched_once = false;
-    for rule in one_of {
-      match module_rule_matcher_sync(rule, ctx, resource_data, matched_rules) {
-        Some(Ok(true)) => {
-          matched_once = true;
-          break;
-        }
-        Some(Ok(false)) => {}
-        Some(Err(err)) => return Some(Err(err)),
-        None => return None,
-      }
-    }
-    if !matched_once {
-      return Some(Ok(false));
-    }
-  }
-
   Some(Ok(true))
 }
 
-#[async_recursion]
-async fn module_rule_matcher_async<'ctx>(
+async fn match_conditions_async<'ctx>(
   module_rule: &ModuleRule,
   ctx: &MatchContext<'ctx>,
-  resource_data: &mut MatchResource<'ctx>,
-  matched_rules: &mut ModuleRuleEffectIndices,
+  resource_data: &MatchResource<'ctx>,
 ) -> Result<bool> {
   let matcher = &module_rule.matcher;
   if let Some(test_rule) = &matcher.rspack_resource
@@ -470,28 +428,6 @@ async fn module_rule_matcher_async<'ctx>(
           return Ok(false);
         }
       }
-    }
-  }
-
-  matched_rules.push(module_rule.effect);
-  if let Some(template) = &module_rule.r#as {
-    resource_data.apply_rule_as(template);
-  }
-
-  if let Some(rules) = &module_rule.rules {
-    module_rules_matcher_async(rules, ctx, resource_data, matched_rules).await?;
-  }
-
-  if let Some(one_of) = &module_rule.one_of {
-    let mut matched_once = false;
-    for rule in one_of {
-      if module_rule_matcher(rule, ctx, resource_data, matched_rules).await? {
-        matched_once = true;
-        break;
-      }
-    }
-    if !matched_once {
-      return Ok(false);
     }
   }
 
