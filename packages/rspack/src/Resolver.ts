@@ -1,5 +1,6 @@
 import type binding from '@rspack/binding';
 import type { ResolveCallback } from './config/adapterRuleUse';
+import { fileURLToPath, isFileURL, toPath } from './util/fileURLToPath';
 
 export type ResolveContext = {
   contextDependencies?: {
@@ -11,6 +12,9 @@ export type ResolveContext = {
   fileDependencies?: {
     add: (dependency: string) => void;
   };
+  yield?: (request: ResolveRequest) => void;
+  log?: (str: string) => void;
+  stack?: Set<string>;
 };
 
 export type ResourceData = binding.JsResourceData;
@@ -72,6 +76,33 @@ export function normalizeResolveRequest(
   return req;
 }
 
+function normalizePathAndRequest(
+  parent: unknown,
+  specifier: unknown,
+): [string, string] {
+  if (typeof parent !== 'string' && !(parent instanceof URL)) {
+    throw new Error('path argument is not a string');
+  }
+  if (typeof specifier !== 'string' && !(specifier instanceof URL)) {
+    throw new Error('request argument is not a string');
+  }
+  const resolvedPath =
+    typeof parent !== 'string' || isFileURL(parent) ? toPath(parent) : parent;
+  let resolvedRequest: string;
+  if (typeof specifier !== 'string') {
+    resolvedRequest = toPath(specifier);
+  } else if (isFileURL(specifier)) {
+    try {
+      resolvedRequest = fileURLToPath(specifier);
+    } catch {
+      resolvedRequest = specifier;
+    }
+  } else {
+    resolvedRequest = specifier;
+  }
+  return [resolvedPath, resolvedRequest];
+}
+
 export class Resolver {
   #binding: binding.JsResolver;
 
@@ -79,37 +110,189 @@ export class Resolver {
     this.#binding = binding;
   }
 
-  resolveSync(_context: object, path: string, request: string): string | false {
-    return this.#binding.resolveSync(path, request) ?? false;
+  resolveSync(
+    path: string | URL,
+    request: string | URL,
+    resolveContext?: ResolveContext,
+  ): string | false;
+  resolveSync(
+    context: object,
+    path: string | URL,
+    request: string | URL,
+    resolveContext?: ResolveContext,
+  ): string | false;
+  resolveSync(
+    context: object | string | URL,
+    path: string | URL | ResolveContext,
+    request?: string | URL | ResolveContext,
+    _resolveContext?: ResolveContext,
+  ): string | false {
+    let parent: unknown = path;
+    let specifier: unknown = request;
+    if (typeof context === 'string' || context instanceof URL) {
+      specifier = path;
+      parent = context;
+    }
+    const [resolvedPath, resolvedRequest] = normalizePathAndRequest(
+      parent,
+      specifier,
+    );
+    return this.#binding.resolveSync(resolvedPath, resolvedRequest) ?? false;
+  }
+
+  resolvePromise(
+    path: string | URL,
+    request: string | URL,
+    resolveContext?: ResolveContext,
+  ): Promise<string | false>;
+  resolvePromise(
+    context: object,
+    path: string | URL,
+    request: string | URL,
+    resolveContext?: ResolveContext,
+  ): Promise<string | false>;
+  resolvePromise(
+    context: object | string | URL,
+    path: string | URL | ResolveContext,
+    request?: string | URL | ResolveContext,
+    resolveContext?: ResolveContext,
+  ): Promise<string | false> {
+    return new Promise((resolve, reject) => {
+      const cb: ResolveCallback = (err, res) => {
+        if (err) reject(err);
+        else resolve(res as string | false);
+      };
+      if (typeof context === 'string' || context instanceof URL) {
+        if (request !== undefined) {
+          this.resolve(
+            context,
+            path as string | URL,
+            request as ResolveContext,
+            cb,
+          );
+        } else {
+          this.resolve(context, path as string | URL, cb);
+        }
+      } else if (resolveContext !== undefined) {
+        this.resolve(
+          context,
+          path as string | URL,
+          request as string | URL,
+          resolveContext,
+          cb,
+        );
+      } else {
+        this.resolve(
+          context,
+          path as string | URL,
+          request as string | URL,
+          cb,
+        );
+      }
+    });
   }
 
   resolve(
-    _context: object,
-    path: string,
-    request: string,
+    path: string | URL,
+    request: string | URL,
+    callback: ResolveCallback,
+  ): void;
+  resolve(
+    path: string | URL,
+    request: string | URL,
     resolveContext: ResolveContext,
     callback: ResolveCallback,
+  ): void;
+  resolve(
+    context: object,
+    path: string | URL,
+    request: string | URL,
+    callback: ResolveCallback,
+  ): void;
+  resolve(
+    context: object,
+    path: string | URL,
+    request: string | URL,
+    resolveContext: ResolveContext,
+    callback: ResolveCallback,
+  ): void;
+  resolve(
+    context: object | string | URL,
+    path: string | URL | ResolveContext | ResolveCallback,
+    request?: string | URL | ResolveContext | ResolveCallback,
+    resolveContext?: ResolveContext | ResolveCallback,
+    callback?: ResolveCallback,
   ): void {
-    this.#binding.resolve(path, request, (error, res) => {
+    let parent: unknown = path;
+    let specifier: unknown = request;
+    let rc: ResolveContext | ResolveCallback | undefined = resolveContext;
+    let cb: ResolveCallback | undefined = callback;
+
+    // Fast path for the common 5-arg call: resolve(ctx, path, req, resolveCtx, cb).
+    if (
+      typeof cb === 'function' &&
+      typeof context === 'object' &&
+      context !== null &&
+      !(context instanceof URL) &&
+      typeof rc === 'object' &&
+      rc !== null
+    ) {
+      // keep arguments as-is
+    } else {
+      if (typeof context === 'string' || context instanceof URL) {
+        if (typeof cb !== 'function') {
+          cb = rc as ResolveCallback | undefined;
+        }
+        rc = specifier as ResolveContext | ResolveCallback | undefined;
+        specifier = parent;
+        parent = context;
+      }
+      if (typeof rc === 'function') {
+        cb = rc;
+        rc = {};
+      } else if (!rc || typeof rc !== 'object') {
+        rc = {};
+      }
+      if (typeof cb !== 'function') {
+        throw new TypeError('callback argument is not a function');
+      }
+    }
+
+    const finalResolveContext = rc as ResolveContext;
+    const finalCallback = cb;
+
+    let resolvedPath: string;
+    let resolvedRequest: string;
+    try {
+      [resolvedPath, resolvedRequest] = normalizePathAndRequest(
+        parent,
+        specifier,
+      );
+    } catch (err) {
+      finalCallback(err as Error);
+      return;
+    }
+
+    this.#binding.resolve(resolvedPath, resolvedRequest, (error, res) => {
       if (error) {
-        callback(error);
+        finalCallback(error);
         return;
       }
 
       if (res?.fileDependencies) {
         for (const file of res.fileDependencies) {
-          resolveContext?.fileDependencies?.add(file);
+          finalResolveContext.fileDependencies?.add(file);
         }
       }
 
       if (res?.missingDependencies) {
         for (const missing of res.missingDependencies) {
-          resolveContext?.missingDependencies?.add(missing);
+          finalResolveContext.missingDependencies?.add(missing);
         }
       }
 
       if (res?.error !== undefined) {
-        callback(new Error(res.error));
+        finalCallback(new Error(res.error));
         return;
       }
 
@@ -120,7 +303,15 @@ export class Resolver {
           })
         : undefined;
 
-      callback(null, req ? formatResolvedRequest(req) : false, req);
+      if (typeof finalResolveContext.yield === 'function') {
+        if (req) {
+          finalResolveContext.yield(req);
+        }
+        finalCallback(null);
+        return;
+      }
+
+      finalCallback(null, req ? formatResolvedRequest(req) : false, req);
     });
   }
 }
