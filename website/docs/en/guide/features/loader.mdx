@@ -280,3 +280,28 @@ Enable `cache: true` mainly for expensive loaders such as `babel-loader`, `less-
 For loaders with their own built-in cache (such as `babel-loader`'s `cacheDirectory`), disable that cache and use Rspack's loader caching instead for better performance and to avoid redundant caching.
 
 For loader authors, see [loader cache compatibility](/api/loader-api/writing-loaders#loader-cache-compatibility).
+
+## Native loaders
+
+Use the `native:` prefix in `Rule.use` to load a synchronous native transform from a dynamic library. For example, the native Oxc loader package exports the path for the current platform.
+
+```js
+import oxcLoaderPath from '@rspack/native-oxc-loader';
+
+export default {
+  module: {
+    rules: [
+      {
+        test: /\.[jt]sx?$/,
+        use: [
+          { loader: 'native:' + oxcLoaderPath, options: { target: 'es2020' } },
+        ],
+      },
+    ],
+  },
+};
+```
+
+The loader receives UTF-8 source, the resource path, compiler mode and source map mode. Options must be JSON-serializable. Rspack runs the transform in the normal loader phase and composes its single-input source map with maps from earlier loaders. The ABI supports single-file transforms on native bindings. A loader library is trusted, self-contained code that may execute concurrently across modules.
+
+Rspack stores executable snapshots by content fingerprint in the current user's system cache under `rspack/native-loaders-v1`. Restart the compiler after rebuilding a loaded library. You can delete these snapshots after closing the compilers that use them.

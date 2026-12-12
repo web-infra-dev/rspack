@@ -300,6 +300,8 @@ impl JsCompiler {
       let js_hooks_plugin = JsHooksAdapterPlugin::from_js_hooks(&env, register_js_taps)?;
       plugins.push(js_hooks_plugin.clone().boxed());
 
+      plugins.push(Box::new(rspack_loader_native::NativeLoaderPlugin::default()));
+
       // Register builtin loader plugins
       plugins.push(Box::new(
         rspack_loader_lightningcss::LightningcssLoaderPlugin::new(),

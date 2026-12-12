@@ -1,0 +1,44 @@
+name: Native loader packages
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'crates/rspack_loader_native/**'
+      - 'crates/rspack_native_loader_sdk/**'
+      - 'native-loaders/oxc/**'
+      - 'tests/rspack-test/compilerCases/native-loader/**'
+      - '.github/workflows/native-loader.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  packaged-loader:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      DISABLE_PLUGIN: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/pnpm/setup
+        with:
+          node-version: '24'
+      - uses: ./.github/actions/rustup
+        with:
+          key: native-loader
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build:cli:dev
+      - name: Build and install the target-specific npm tarballs
+        shell: bash
+        run: |
+          cargo build --release --locked --manifest-path native-loaders/oxc/Cargo.toml
+          node native-loaders/oxc/scripts/pack.mjs
+          npm install --prefix "$RUNNER_TEMP/native-loader-test" --offline --no-audit --ignore-scripts native-loaders/oxc/dist/*.tgz
+          node -e 'const path = require("node:path"); const fs = require("node:fs"); fs.appendFileSync(process.env.GITHUB_ENV, "RSPACK_NATIVE_OXC_PACKAGE=" + path.join(process.env.RUNNER_TEMP, "native-loader-test/node_modules/@rspack/native-oxc-loader") + "\n")'
+      - run: pnpm --dir tests/rspack-test run test Compiler.test.mjs -t "native-loader/"
