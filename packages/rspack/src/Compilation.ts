@@ -273,19 +273,7 @@ export const checkCompilation = (compilation: Compilation) => {
   }
 };
 
-export const getOrCreateCompilationHooks = <T>(
-  compilation: Compilation,
-  key: object,
-  createHooks: () => T,
-): T => {
-  const compilationHooksMap = compilation[COMPILATION_HOOKS_MAP_SYMBOL];
-  let hooks = compilationHooksMap.get(key) as T | undefined;
-  if (hooks === undefined) {
-    hooks = createHooks();
-    compilationHooksMap.set(key, hooks);
-  }
-  return hooks;
-};
+export { getOrCreateCompilationHooks } from './util/compilationHooks';
 
 const compilationByBinding = new WeakMap<JsCompilation, Compilation>();
 
@@ -296,6 +284,7 @@ export class Compilation {
   #warnings?: RspackError[];
   #chunks?: ReadonlySet<Chunk>;
   #modules?: ReadonlySet<Module>;
+  #builtModules?: ReadonlySet<Module>;
   #assetsProxy?: Assets;
 
   hooks: Readonly<{
@@ -591,7 +580,10 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
   }
 
   get builtModules(): ReadonlySet<Module> {
-    return new Set(this.#inner.builtModules);
+    if (!this.#builtModules) {
+      this.#builtModules = createModules(this.#inner.builtModules);
+    }
+    return this.#builtModules;
   }
 
   get chunks(): ReadonlySet<Chunk> {

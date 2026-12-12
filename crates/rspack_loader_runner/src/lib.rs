@@ -1,4 +1,3 @@
-mod chain;
 mod code_filter;
 mod content;
 mod context;
@@ -11,7 +10,8 @@ mod scheme;
 
 pub use code_filter::CodeFilter;
 pub use content::{
-  AdditionalData, Content, DescriptionData, ParseMeta, ParseMetaValue, ResourceData,
+  AdditionalData, Content, DataUriResource, DescriptionData, FileResource, HttpUriResource,
+  ParseMeta, ParseMetaValue, RawResource, ResourceData, ResourceKind,
 };
 pub use context::{LoaderContext, LoaderDependencies, State};
 pub use filter::LoaderFilter;
@@ -25,4 +25,3 @@ pub use runner::{LoaderResult, run_loaders};
 pub use scheme::{Scheme, get_scheme};
 
 pub const BUILTIN_LOADER_PREFIX: &str = "builtin:";
-pub use chain::LoaderChain;

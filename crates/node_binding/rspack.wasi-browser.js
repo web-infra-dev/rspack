@@ -1463,6 +1463,7 @@ try {
 export default __napiModule.exports
 export const Assets = __napiModule.exports.Assets
 export const AsyncDependenciesBlock = __napiModule.exports.AsyncDependenciesBlock
+export const BuiltModules = __napiModule.exports.BuiltModules
 export const Chunk = __napiModule.exports.Chunk
 export const ChunkGraph = __napiModule.exports.ChunkGraph
 export const ChunkGroup = __napiModule.exports.ChunkGroup
@@ -1485,6 +1486,7 @@ export const JsContextModuleFactoryBeforeResolveData = __napiModule.exports.JsCo
 export const JsCoordinator = __napiModule.exports.JsCoordinator
 export const JsEntries = __napiModule.exports.JsEntries
 export const JsExportsInfo = __napiModule.exports.JsExportsInfo
+export const JsLoaderContext = __napiModule.exports.JsLoaderContext
 export const JsModuleGraph = __napiModule.exports.JsModuleGraph
 export const JsNativeSource = __napiModule.exports.JsNativeSource
 export const JsResolver = __napiModule.exports.JsResolver
@@ -1511,6 +1513,7 @@ export const EnforceExtension = __napiModule.exports.EnforceExtension
 export const EXPECTED_RSPACK_CORE_VERSION = __napiModule.exports.EXPECTED_RSPACK_CORE_VERSION
 export const externalModuleGetUserRequest = __napiModule.exports.externalModuleGetUserRequest
 export const formatDiagnostic = __napiModule.exports.formatDiagnostic
+export const JsDevtoolType = __napiModule.exports.JsDevtoolType
 export const JsLoaderState = __napiModule.exports.JsLoaderState
 export const JsRspackSeverity = __napiModule.exports.JsRspackSeverity
 export const loadBrowserslist = __napiModule.exports.loadBrowserslist

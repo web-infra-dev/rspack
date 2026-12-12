@@ -123,12 +123,7 @@ pub(crate) fn create_loader_cache(
       Entry::Vacant(entry) => break entry,
       Entry::Occupied(mut entry) => {
         if let Some(cache) = entry.get().cache.upgrade() {
-          drop(entry);
-          if cache.matches_file_cache_version(&options.version) {
-            return Some(cache);
-          }
-          return memory_cache(options.max_memory_generations)
-            .map(|memory| LoaderCache::new(Cache::new(Some(memory), None, logger()), None));
+          return Some(cache);
         }
 
         // The final owner is still closing the database. Release the entry while waiting.
@@ -144,7 +139,8 @@ pub(crate) fn create_loader_cache(
   let strategy = FileCacheStrategy::new(
     false,
     rspack_workspace::rspack_pkg_version!().to_string(),
-    options.version.clone(),
+    // Ignore top-level `cache.version`; per-rule `cache.version` is part of each entry's etag.
+    String::new(),
     Default::default(),
     Arc::new(CacheCodec::new(None)),
     // Omit FileSystemInfo to skip database-wide build dependency tracking.

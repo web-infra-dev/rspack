@@ -19,7 +19,6 @@ prost               = { workspace = true }
 rspack-allocative   = { workspace = true, optional = true }
 rustc-hash          = { workspace = true, features = ["std"] }
 tracing             = { workspace = true }
-tracing-subscriber  = { workspace = true }
 
 [lints]
 workspace = true

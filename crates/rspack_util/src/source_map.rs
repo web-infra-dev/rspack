@@ -15,8 +15,6 @@ bitflags! {
       const Cheap = 1 << 2;
       /// Omit original source text from the map's `sourcesContent`.
       const NoSources = 1 << 3;
-      /// Allow CSS embedded in JavaScript to include its source map as a data URL.
-      const Inline = 1 << 4;
   }
 }
 
@@ -61,11 +59,13 @@ impl SourceMapKind {
     self.with_no_sources(!sources_content)
   }
 
-  pub fn with_inline(mut self, inline: bool) -> Self {
-    if inline {
-      self |= SourceMapKind::Inline;
+  pub fn merge(self, other: Self) -> Self {
+    let mut merged = self | other;
+    // Keep columns if either enabled plugin needs them.
+    if (self.enabled() && !self.cheap()) || (other.enabled() && !other.cheap()) {
+      merged.remove(Self::Cheap);
     }
-    self
+    merged
   }
 
   pub fn enabled(&self) -> bool {

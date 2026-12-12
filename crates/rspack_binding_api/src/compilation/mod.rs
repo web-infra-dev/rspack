@@ -1,3 +1,4 @@
+mod built_modules;
 mod chunks;
 mod code_generation_results;
 mod dependencies;
@@ -7,6 +8,7 @@ mod modules;
 
 use std::{cell::RefCell, ptr::NonNull, sync::Arc};
 
+use built_modules::BuiltModules;
 use chunks::Chunks;
 pub use code_generation_results::*;
 use dependencies::FileSystemDependencies;
@@ -15,8 +17,8 @@ use entries::JsEntries;
 use modules::Modules;
 use napi_derive::napi;
 use rspack_core::{
-  BindingCell, Compilation, CompilationId, DependencyRef, EntryOptions, ExportsInfoArtifact,
-  ModuleIdentifier, Reflector, rspack_sources::BoxSource,
+  BindingCell, Compilation, CompilationId, DependencyRef, EntryOptions, ExecuteModuleResult,
+  ExportsInfoArtifact, ModuleIdentifier, Reflector, rspack_sources::BoxSource,
 };
 use rspack_error::{Diagnostic, Severity, ToStringResultToRspackResultExt};
 use rspack_napi::napi::bindgen_prelude::*;
@@ -33,14 +35,13 @@ use crate::{
   dependencies::EntryDependency,
   error::{ErrorCode, JsRspackDiagnostic, RspackError, RspackResultToNapiResultExt},
   file_system_dependency_strings::intern_js_values,
-  filename::JsFilename,
   module::{JsAddingRuntimeModule, ModuleObject},
   module_graph::JsModuleGraph,
   options::entry::JsEntryOptions,
   path_data::{JsPathData, PathWithInfo},
   source::{JsSourceFromJs, JsSourceToJs},
   stats::{JsStats, JsStatsOptimizationBailout, create_stats_warnings},
-  utils::{CallbackError, callbackify},
+  utils::callbackify,
   with_compilation,
 };
 
@@ -250,21 +251,9 @@ impl JsCompilation {
     Modules::new(self.id)
   }
 
-  #[napi(getter, ts_return_type = "Array<Module>")]
-  pub fn built_modules(&self) -> Result<Vec<ModuleObject>> {
-    self.with_module_graph(|compilation| {
-      Ok(
-        compilation
-          .build_module_graph_artifact
-          .built_modules()
-          .filter_map(|module_id| {
-            compilation
-              .module_by_identifier(module_id)
-              .map(|module| ModuleObject::with_ref(module.as_ref(), compilation.compiler_id()))
-          })
-          .collect::<Vec<_>>(),
-      )
-    })
+  #[napi(getter)]
+  pub fn built_modules(&self) -> BuiltModules {
+    BuiltModules::new(self.id)
   }
 
   #[napi]
@@ -740,107 +729,6 @@ impl JsCompilation {
     )
   }
 
-  #[allow(clippy::too_many_arguments)]
-  #[napi(
-    ts_args_type = "request: string, layer: string | undefined, public_path: JsFilename | undefined, base_uri: string | undefined, original_module: string, original_module_context: string | undefined | null, callback: (...args: any[]) => any"
-  )]
-  pub fn import_module<'a>(
-    &self,
-    env: &'a Env,
-    reference: Reference<JsCompilation>,
-    request: String,
-    layer: Option<String>,
-    public_path: Option<Unknown<'a>>,
-    base_uri: Option<String>,
-    original_module: String,
-    original_module_context: Option<String>,
-    callback: Function<'static>,
-  ) -> Result<(), ErrorCode> {
-    let compilation = self
-      .as_ref()
-      .map_err(|err| napi::Error::new(err.status.into(), err.reason))?;
-    let public_path = if let Some(public_path) = public_path {
-      let mut compiler_reference = COMPILER_REFERENCES.with(|ref_cell| {
-        let references = ref_cell.borrow();
-        references.get(&compilation.compiler_id()).cloned()
-      });
-      let js_compiler = compiler_reference
-        .as_mut()
-        .and_then(|reference| reference.get_mut())
-        .ok_or_else(|| {
-          napi::Error::new(
-            napi::Status::GenericFailure.into(),
-            "Unable to importModule now. The Compiler has been garbage collected by JavaScript.",
-          )
-        })?;
-      // Convert function-valued public paths in their owning compiler's scope so
-      // their callbacks are released when the compiler closes.
-      Some(
-        js_compiler
-          .compiler_scoped_tsfn_manager
-          .scope(|| unsafe { JsFilename::from_napi_value(env.raw(), public_path.raw()) })
-          .map_err(|err| napi::Error::new(err.status.into(), err.reason))?,
-      )
-    } else {
-      None
-    };
-    let compiler_context = compilation.compiler_context.clone();
-    callbackify(
-      callback,
-      within_compiler_context(compiler_context, async {
-        let module_executor = compilation
-          .module_executor
-          .as_ref()
-          .expect("should have module executor");
-        let res = module_executor
-          .import_module(
-            request,
-            layer,
-            public_path.map(|p| p.into()),
-            base_uri,
-            original_module_context.map(rspack_core::Context::from),
-            ModuleIdentifier::from(original_module),
-          )
-          .await
-          .map_err(|error| CallbackError::from_diagnostic(error, false))?;
-
-        let js_result = JsExecuteModuleResult {
-          cacheable: res.cacheable,
-          file_dependencies: res
-            .file_dependencies
-            .into_iter()
-            .map(|dependency| dependency.as_str().to_owned())
-            .collect(),
-          context_dependencies: res
-            .context_dependencies
-            .into_iter()
-            .map(|dependency| dependency.as_str().to_owned())
-            .collect(),
-          build_dependencies: res
-            .build_dependencies
-            .into_iter()
-            .map(|dependency| dependency.as_str().to_owned())
-            .collect(),
-          missing_dependencies: res
-            .missing_dependencies
-            .into_iter()
-            .map(|dependency| dependency.as_str().to_owned())
-            .collect(),
-          id: res.id,
-          errors: res
-            .errors
-            .iter()
-            .map(|diagnostic| RspackError::try_from_diagnostic(compilation, diagnostic))
-            .collect::<napi::Result<Vec<_>>>()
-            .map_err(|err| napi::Error::new(err.status.into(), err.reason))?,
-        };
-        Ok(js_result)
-      }),
-      Some(|_: &Env, _: &mut _| {
-        drop(reference);
-      }),
-    )
-  }
   #[napi(getter)]
   pub fn entries(&mut self) -> Result<JsEntries> {
     let compilation = self.as_mut()?;
@@ -856,23 +744,16 @@ impl JsCompilation {
     runtime_module: Unknown<'a>,
   ) -> napi::Result<()> {
     let compilation = self.as_mut()?;
-    let Some(mut compiler_reference) = COMPILER_REFERENCES.with(|ref_cell| {
-      let references = ref_cell.borrow();
-      references.get(&compilation.compiler_id()).cloned()
-    }) else {
-      return Err(napi::Error::new(
-        napi::Status::GenericFailure,
-        "Unable to addRuntimeModule now. The Compiler has been garbage collected by JavaScript.",
-      ));
-    };
-    let Some(js_compiler) = compiler_reference.get_mut() else {
-      return Err(napi::Error::new(
-        napi::Status::GenericFailure,
-        "Unable to addRuntimeModule now. The Compiler has been garbage collected by JavaScript.",
-      ));
-    };
-    let runtime_module = js_compiler.compiler_scoped_tsfn_manager.scope(|| unsafe {
-      JsAddingRuntimeModule::from_napi_value(env.raw(), runtime_module.raw())
+    let runtime_module = COMPILER_REFERENCES.with(|references| {
+      references.with_mut_or_err(
+        &compilation.compiler_id(),
+        || "Unable to addRuntimeModule now",
+        |js_compiler| {
+          js_compiler.compiler_scoped_tsfn_manager.scope(|| unsafe {
+            JsAddingRuntimeModule::from_napi_value(env.raw(), runtime_module.raw())
+          })
+        },
+      )
     })?;
 
     compilation
@@ -909,52 +790,47 @@ impl JsCompilation {
       .map_err(|err| napi::Error::new(err.status.into(), err.reason))?;
 
     within_compiler_context_sync(compilation.compiler_context.clone(), || {
-      let Some(mut compiler_reference) = COMPILER_REFERENCES.with(|ref_cell| {
-        let references = ref_cell.borrow_mut();
-        references.get(&compilation.compiler_id()).cloned()
-      }) else {
-        return Err(napi::Error::new(
-          napi::Status::GenericFailure.into(),
-          "Unable to addEntry now. The Compiler has been garbage collected by JavaScript.",
-        ));
-      };
-      let Some(js_compiler) = compiler_reference.get_mut() else {
-        return Err(napi::Error::new(
-          napi::Status::GenericFailure.into(),
-          "Unable to addEntry now. The Compiler has been garbage collected by JavaScript.",
-        ));
-      };
-      let entry_dependencies_map = &mut js_compiler.entry_dependencies_map;
+      let args = COMPILER_REFERENCES
+        .with(|references| {
+          references.with_mut_or_err(
+            &compilation.compiler_id(),
+            || "Unable to addEntry now",
+            |js_compiler| {
+              let entry_dependencies_map = &mut js_compiler.entry_dependencies_map;
 
-      let args = js_args
-        .into_iter()
-        .map(|(js_context, js_dependency, js_options)| {
-          let layer = match &js_options {
-            Some(options) => options.layer.clone(),
-            None => None,
-          };
-          let options = match js_options {
-            Some(js_opts) => js_opts.into(),
-            None => EntryOptions::default(),
-          };
-          let cache_key = (
-            js_context.clone(),
-            js_dependency.request.clone(),
-            options.name.clone(),
-            layer.clone(),
-          );
-          let dependency = if let Some(dependency) = entry_dependencies_map.get(&cache_key) {
-            js_dependency.dependency_id = Some(*dependency.id());
-            dependency.clone()
-          } else {
-            let dependency =
-              js_dependency.resolve(js_context.into(), layer, options.name.is_none())?;
-            entry_dependencies_map.insert(cache_key, dependency.clone());
-            dependency
-          };
-          Ok((dependency, options))
+              js_args
+                .into_iter()
+                .map(|(js_context, js_dependency, js_options)| {
+                  let layer = match &js_options {
+                    Some(options) => options.layer.clone(),
+                    None => None,
+                  };
+                  let options = match js_options {
+                    Some(js_opts) => js_opts.into(),
+                    None => EntryOptions::default(),
+                  };
+                  let cache_key = (
+                    js_context.clone(),
+                    js_dependency.request.clone(),
+                    options.name.clone(),
+                    layer.clone(),
+                  );
+                  let dependency = if let Some(dependency) = entry_dependencies_map.get(&cache_key)
+                  {
+                    js_dependency.dependency_id = Some(*dependency.id());
+                    dependency.clone()
+                  } else {
+                    let dependency =
+                      js_dependency.resolve(js_context.into(), layer, options.name.is_none())?;
+                    entry_dependencies_map.insert(cache_key, dependency.clone());
+                    dependency
+                  };
+                  Ok((dependency, options))
+                })
+                .collect::<napi::Result<Vec<(DependencyRef, EntryOptions)>>>()
+            },
+          )
         })
-        .collect::<napi::Result<Vec<(DependencyRef, EntryOptions)>>>()
         .map_err(|err| napi::Error::new(err.status.into(), err.reason))?;
 
       callbackify(
@@ -1012,57 +888,56 @@ impl JsCompilation {
       .as_mut()
       .map_err(|err| napi::Error::new(err.status.into(), err.reason))?;
 
-    let Some(mut compiler_reference) = COMPILER_REFERENCES.with(|ref_cell| {
-      let references = ref_cell.borrow_mut();
-      references.get(&compilation.compiler_id()).cloned()
-    }) else {
-      return Err(napi::Error::new(
-        napi::Status::GenericFailure.into(),
-        "Unable to addInclude now. The Compiler has been garbage collected by JavaScript.",
-      ));
-    };
-    let Some(js_compiler) = compiler_reference.get_mut() else {
-      return Err(napi::Error::new(
-        napi::Status::GenericFailure.into(),
-        "Unable to addInclude now. The Compiler has been garbage collected by JavaScript.",
-      ));
-    };
-    within_compiler_context_sync(js_compiler.compiler_context.clone(), || {
-      let include_dependencies_map = &mut js_compiler.include_dependencies_map;
+    let (compiler_context, args) = COMPILER_REFERENCES
+      .with(|references| {
+        references.with_mut_or_err(
+          &compilation.compiler_id(),
+          || "Unable to addInclude now",
+          |js_compiler| {
+            let compiler_context = js_compiler.compiler_context.clone();
+            let args = within_compiler_context_sync(compiler_context.clone(), || {
+              let include_dependencies_map = &mut js_compiler.include_dependencies_map;
 
-      let args = js_args
-        .into_iter()
-        .map(|(js_context, js_dependency, js_options)| {
-          let layer = match &js_options {
-            Some(options) => options.layer.clone(),
-            None => None,
-          };
-          let options = match js_options {
-            Some(js_opts) => js_opts.into(),
-            None => EntryOptions::default(),
-          };
-          let cache_key = (
-            js_context.clone(),
-            js_dependency.request.clone(),
-            options.name.clone(),
-            layer.clone(),
-          );
-          let dependency = if let Some(dependency) = include_dependencies_map.get(&cache_key) {
-            js_dependency.dependency_id = Some(*dependency.id());
-            dependency.clone()
-          } else {
-            let dependency = js_dependency.resolve(js_context.into(), layer, true)?;
-            include_dependencies_map.insert(cache_key, dependency.clone());
-            dependency
-          };
-          Ok((dependency, options))
-        })
-        .collect::<napi::Result<Vec<(DependencyRef, EntryOptions)>>>()
-        .map_err(|err| napi::Error::new(err.status.into(), err.reason))?;
+              js_args
+                .into_iter()
+                .map(|(js_context, js_dependency, js_options)| {
+                  let layer = match &js_options {
+                    Some(options) => options.layer.clone(),
+                    None => None,
+                  };
+                  let options = match js_options {
+                    Some(js_opts) => js_opts.into(),
+                    None => EntryOptions::default(),
+                  };
+                  let cache_key = (
+                    js_context.clone(),
+                    js_dependency.request.clone(),
+                    options.name.clone(),
+                    layer.clone(),
+                  );
+                  let dependency =
+                    if let Some(dependency) = include_dependencies_map.get(&cache_key) {
+                      js_dependency.dependency_id = Some(*dependency.id());
+                      dependency.clone()
+                    } else {
+                      let dependency = js_dependency.resolve(js_context.into(), layer, true)?;
+                      include_dependencies_map.insert(cache_key, dependency.clone());
+                      dependency
+                    };
+                  Ok((dependency, options))
+                })
+                .collect::<napi::Result<Vec<(DependencyRef, EntryOptions)>>>()
+            })?;
+            Ok((compiler_context, args))
+          },
+        )
+      })
+      .map_err(|err| napi::Error::new(err.status.into(), err.reason))?;
 
+    within_compiler_context_sync(compiler_context.clone(), || {
       callbackify(
         f,
-        within_compiler_context(js_compiler.compiler_context.clone(), async move {
+        within_compiler_context(compiler_context, async move {
           let dependency_ids = args
             .iter()
             .map(|(dependency, _)| *dependency.id())
@@ -1125,16 +1000,7 @@ impl JsCompilation {
     ts_return_type = "JsCompilation | null"
   )]
   pub fn get_by_id<'env>(env: &'env Env, id: u32) -> Result<Option<Object<'env>>> {
-    let weak =
-      COMPILATION_INSTANCE_REFS.with(|refs| refs.borrow().get(&CompilationId(id)).cloned());
-    let Some(weak) = weak else {
-      return Ok(None);
-    };
-    let Some(_owner) = weak.upgrade(*env)? else {
-      return Ok(None);
-    };
-    let raw = unsafe { ToNapiValue::to_napi_value(env.raw(), weak)? };
-    Ok(Some(Object::from_raw(env.raw(), raw)))
+    COMPILATION_INSTANCE_REFS.with(|refs| refs.get_object(env, &CompilationId(id)))
   }
 }
 
@@ -1173,7 +1039,8 @@ thread_local! {
   // Another point to consider is that when users manually call the build method on Compilation and trigger hooks,
   // Rust no longer maintains the handle mapping, which can cause issues.
   // The solution is to avoid passing Compilation from Rust in the hooks within Compilation and handle it on the JS side instead.
-  static COMPILATION_INSTANCE_REFS: RefCell<FxHashMap<CompilationId, WeakReference<JsCompilation>>> = Default::default();
+  static COMPILATION_INSTANCE_REFS: crate::weak_ref_registry::WeakRefRegistry<CompilationId, JsCompilation> =
+    crate::weak_ref_registry::WeakRefRegistry::new("Compilation");
 }
 
 // The difference between JsCompilationWrapper and JsCompilation is:
@@ -1197,8 +1064,7 @@ impl JsCompilationWrapper {
   }
 
   pub fn cleanup_last_compilation(compilation_id: CompilationId) {
-    COMPILATION_INSTANCE_REFS.with(|ref_cell| {
-      let mut refs = ref_cell.borrow_mut();
+    COMPILATION_INSTANCE_REFS.with(|refs| {
       refs.remove(&compilation_id);
     });
   }
@@ -1207,31 +1073,8 @@ impl JsCompilationWrapper {
 impl ToNapiValue for JsCompilationWrapper {
   unsafe fn to_napi_value(env: sys::napi_env, val: Self) -> Result<sys::napi_value> {
     unsafe {
-      COMPILATION_INSTANCE_REFS.with(|ref_cell| {
-        let mut refs = ref_cell.borrow_mut();
-
-        match refs.entry(val.id) {
-          std::collections::hash_map::Entry::Occupied(mut entry) => {
-            if let Some(_owner) = entry.get().upgrade(Env::from_raw(env))? {
-              ToNapiValue::to_napi_value(env, entry.get().clone())
-            } else {
-              let js_compilation = JsCompilation::new(val.id, val.inner);
-              let napi_value = ToNapiValue::to_napi_value(env, js_compilation)?;
-              let reference: Reference<JsCompilation> =
-                Reference::from_napi_value(env, napi_value)?;
-              let weak_reference = reference.downgrade();
-              entry.insert(weak_reference.clone());
-              ToNapiValue::to_napi_value(env, weak_reference)
-            }
-          }
-          std::collections::hash_map::Entry::Vacant(entry) => {
-            let js_compilation = JsCompilation::new(val.id, val.inner);
-            let napi_value = ToNapiValue::to_napi_value(env, js_compilation)?;
-            let reference: Reference<JsCompilation> = Reference::from_napi_value(env, napi_value)?;
-            let weak_reference = entry.insert(reference.downgrade());
-            ToNapiValue::to_napi_value(env, weak_reference.clone())
-          }
-        }
+      COMPILATION_INSTANCE_REFS.with(|refs| {
+        refs.get_or_create_napi_value(env, val.id, || JsCompilation::new(val.id, val.inner))
       })
     }
   }
@@ -1246,6 +1089,42 @@ pub struct JsExecuteModuleResult {
   pub cacheable: bool,
   pub id: u32,
   pub errors: Vec<RspackError>,
+}
+
+impl TryFrom<ExecuteModuleResult> for JsExecuteModuleResult {
+  type Error = napi::Error;
+
+  fn try_from(res: ExecuteModuleResult) -> Result<Self> {
+    Ok(Self {
+      cacheable: res.cacheable,
+      file_dependencies: res
+        .file_dependencies
+        .into_iter()
+        .map(|dependency| dependency.as_str().to_owned())
+        .collect(),
+      context_dependencies: res
+        .context_dependencies
+        .into_iter()
+        .map(|dependency| dependency.as_str().to_owned())
+        .collect(),
+      build_dependencies: res
+        .build_dependencies
+        .into_iter()
+        .map(|dependency| dependency.as_str().to_owned())
+        .collect(),
+      missing_dependencies: res
+        .missing_dependencies
+        .into_iter()
+        .map(|dependency| dependency.as_str().to_owned())
+        .collect(),
+      id: res.id,
+      errors: res
+        .errors
+        .iter()
+        .map(RspackError::from_module_diagnostic)
+        .collect::<Result<Vec<_>>>()?,
+    })
+  }
 }
 
 #[napi(object)]

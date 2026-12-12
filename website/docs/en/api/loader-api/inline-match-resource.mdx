@@ -18,7 +18,7 @@ It is not recommended to use this syntax in source code. Inline request syntax i
 
 ## Example
 
-```js title="file.js"
+```js filename="file.js"
 /* STYLE: body { background: red; } */
 console.log('yep');
 ```
@@ -35,7 +35,7 @@ Because `module.rules` has a rule matching `/\.css$/` and it will apply to this 
 
 The loader could look like this:
 
-```js title="extract-style-loader/index.js"
+```js filename="extract-style-loader/index.js"
 const getStylesLoader = require.resolve('./getStyles');
 
 module.exports = function (source) {
@@ -52,7 +52,7 @@ module.exports = function (source) {
 };
 ```
 
-```js title="extract-style-loader/getStyles.js"
+```js filename="extract-style-loader/getStyles.js"
 module.exports = function (source) {
   const match = source.match(STYLES_REGEXP);
   return match[0];

@@ -1,6 +1,11 @@
+use std::sync::Arc;
+
 use rustc_hash::{FxHashMap as HashMap, FxHashSet};
 
-use super::{super::graph_updater::repair::context::TaskContext, module_tracker::ModuleTracker};
+use super::{
+  super::graph_updater::repair::context::TaskContext, ModuleExecutorState,
+  module_tracker::ModuleTracker,
+};
 use crate::{DependencyId, ModuleIdentifier};
 
 /// The meta data for import_module.
@@ -29,6 +34,8 @@ pub struct ExecutorTaskContext {
   /// When Module Executor stops, entries that are not in use
   /// and whose origin_module_identifier has been revoked are removed.
   pub executed_entry_deps: FxHashSet<DependencyId>,
+  /// Shared execution state updated by `ExecuteTask` before replying to callers.
+  pub state: Arc<ModuleExecutorState>,
   /// Whether a circular build dependency was detected during this compilation.
   pub has_build_cycle: bool,
 }

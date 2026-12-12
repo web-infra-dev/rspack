@@ -8,11 +8,11 @@
  * https://github.com/webpack/loader-runner/blob/main/LICENSE
  */
 import {
-  formatDiagnostic,
   type JsLoaderRunEffects,
   type JsLoaderRunRequest,
   type JsLoaderRunResult,
   JsLoaderState,
+  type RawResolveOptionsWithDependencyType,
 } from '@rspack/binding';
 
 import {
@@ -22,26 +22,20 @@ import {
 } from '../BuildInfo';
 import type { Compilation } from '../Compilation';
 import type { Compiler } from '../Compiler';
-import {
-  type Diagnostic,
-  isUseSimpleSourceMap,
-  type LoaderContext,
-} from '../config/adapterRuleUse';
+import type { Diagnostic, LoaderContext } from '../config/adapterRuleUse';
 import type { Logger } from '../logging/Logger';
 import { NormalModule } from '../NormalModule';
 import { JavaScriptTracer } from '../trace';
-import { createHash } from '../util/createHash';
-import { absolutify, contextify } from '../util/identifier';
-import { memoize } from '../util/memoize';
 import { MODULE_BUILD_INFO_SYMBOL } from '../util/symbols';
+import { type HandleIncomingRequest, RequestType } from './protocol';
 import * as pool from './service';
-import { type HandleIncomingRequest, RequestType } from './service';
 import {
-  createEmittedFileSource,
   executeLoaderChain,
   initCommonLoaderContext,
   LoaderObject,
   type LoaderObjectOptions,
+  LoaderResolverCache,
+  pushFormattedDiagnostic,
 } from './shared';
 import {
   convertArgs,
@@ -56,9 +50,14 @@ export { LoaderObject };
 const LOADER_PROCESS_NAME = 'Loader Analysis';
 const IS_WASM = Boolean(process.env.WASM);
 
+export function createLoaderRunner(compiler: Compiler) {
+  return runLoaders.bind(null, compiler, new LoaderResolverCache());
+}
+
 export async function runLoaders(
   compiler: Compiler,
-  { inputs, state }: JsLoaderRunRequest,
+  resolverCache: LoaderResolverCache,
+  { inputs, state, context }: JsLoaderRunRequest,
 ): Promise<JsLoaderRunResult> {
   const effects: JsLoaderRunEffects = {};
   const { hot, resource, loaderState, loaderChainStart, loaderChainEnd } =
@@ -101,11 +100,10 @@ export async function runLoaders(
       }),
   );
 
-  const getResolver = memoize(() => {
-    return compiler._lastCompilation!.resolverFactory.get('normal');
-  });
+  const getNativeResolver = (options?: RawResolveOptionsWithDependencyType) =>
+    context.getResolver(options);
 
-  const { contextDirectory, getDependencies } = initCommonLoaderContext(
+  const { getDependencies } = initCommonLoaderContext(
     loaderContext,
     loaderContext,
     {
@@ -119,34 +117,22 @@ export async function runLoaders(
       state,
       effects,
       getResolver(options) {
-        const resolver = getResolver();
-        return options ? resolver.withOptions(options) : resolver;
+        return resolverCache.get(getNativeResolver, options);
       },
-      importModuleNative(
-        request,
-        layer,
-        publicPath,
-        baseUri,
-        originalModule,
-        originalModuleContext,
-        callback,
-      ) {
-        compiler
-          ._lastCompilation!.__internal_getInner()
-          .importModule(
-            request,
-            layer,
-            publicPath,
-            baseUri,
-            originalModule,
-            originalModuleContext,
-            callback,
-          );
-      },
-      takeModuleExecutionResult(id) {
-        return compiler.__internal__takeModuleExecutionResult(id);
+      importModuleNative: (...args) => context.importModule(...args),
+      takeModuleExecutionResult(id, callback) {
+        const res = compiler.__internal__takeModuleExecutionResult(id);
+        if (res && !res.ok && res.error != null) {
+          callback(res.error);
+        } else {
+          callback(null, res?.ok ? res.exports : undefined);
+        }
       },
       getModuleIdentifier: () => loaderContext._module.identifier(),
+      getHashFunction: () =>
+        compiler._lastCompilation!.outputOptions.hashFunction!,
+      pathCacheRoot: compiler.root,
+      sourceMapRoot: compiler,
       onImportTraceStart: traceData
         ? () => {
             JavaScriptTracer.startAsync({
@@ -175,66 +161,13 @@ export async function runLoaders(
       [name, resource].filter(Boolean).join('|'),
     );
   };
-  loaderContext.emitFile = function emitFile(
-    name,
-    content,
-    sourceMap?,
-    assetInfo?,
-  ) {
-    const simpleSourceMap = Boolean(
-      compiler.options.devtool &&
-      isUseSimpleSourceMap(compiler.options.devtool),
-    );
-    const source = createEmittedFileSource(
-      name,
-      content,
-      sourceMap,
-      contextDirectory,
-      loaderContext.sourceMap,
-      simpleSourceMap,
-      compiler,
-    );
-    loaderContext._module.emitFile(name, source!, assetInfo);
-  };
   loaderContext.fs = compiler.inputFileSystem!;
   loaderContext.experiments = {
     emitDiagnostic: (diagnostic: Diagnostic) => {
-      const d = Object.assign({}, diagnostic, {
-        message:
-          diagnostic.severity === 'warning'
-            ? `ModuleWarning: ${diagnostic.message}`
-            : `ModuleError: ${diagnostic.message}`,
-        moduleIdentifier: inputs._module.identifier(),
-      });
-      compiler._lastCompilation!.__internal__pushDiagnostic(
-        formatDiagnostic(d),
-      );
-    },
-  };
-
-  const getAbsolutify = memoize(() => absolutify.bindCache(compiler.root));
-  const getAbsolutifyInContext = memoize(() =>
-    absolutify.bindContextCache(contextDirectory!, compiler.root),
-  );
-  const getContextify = memoize(() => contextify.bindCache(compiler.root));
-  const getContextifyInContext = memoize(() =>
-    contextify.bindContextCache(contextDirectory!, compiler.root),
-  );
-
-  loaderContext.utils = {
-    absolutify: (context, request) => {
-      return context === contextDirectory
-        ? getAbsolutifyInContext()(request)
-        : getAbsolutify()(context, request);
-    },
-    contextify: (context, request) => {
-      return context === contextDirectory
-        ? getContextifyInContext()(request)
-        : getContextify()(context, request);
-    },
-    createHash: (type) => {
-      return createHash(
-        type || compiler._lastCompilation!.outputOptions.hashFunction!,
+      pushFormattedDiagnostic(
+        compiler._lastCompilation!,
+        diagnostic,
+        inputs._module.identifier(),
       );
     },
   };

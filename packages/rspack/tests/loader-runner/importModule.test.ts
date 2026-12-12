@@ -22,19 +22,36 @@ function emptyDependencies(): JsLoaderDependencies {
 
 function createImportModuleContext({
   executionResult,
+  executionError,
   errors = [],
   importModuleNative,
+  takeModuleExecutionResult,
   onImportTraceStart,
   onImportTraceEnd,
 }: {
   executionResult?: unknown;
+  executionError?: unknown;
   errors?: JsExecuteModuleResult['errors'];
   importModuleNative?: NativeImportModuleFn;
+  takeModuleExecutionResult?: (
+    id: number,
+    callback: (err: unknown, exports?: unknown) => void,
+  ) => void;
   onImportTraceStart?: () => void;
   onImportTraceEnd?: () => void;
 }) {
   const loaderContext = {} as LoaderContext;
-  const results = new Map<number, unknown>([[1, executionResult]]);
+  const results = new Map<
+    number,
+    { ok: true; exports: unknown } | { ok: false; error: unknown }
+  >([
+    [
+      1,
+      executionError !== undefined
+        ? { ok: false, error: executionError }
+        : { ok: true, exports: executionResult },
+    ],
+  ]);
   const state = {
     loaderIndex: 0,
     cacheable: true,
@@ -73,11 +90,17 @@ function createImportModuleContext({
           });
         });
       }),
-    takeModuleExecutionResult: (id) => {
-      const value = results.get(id);
-      results.delete(id);
-      return value;
-    },
+    takeModuleExecutionResult:
+      takeModuleExecutionResult ??
+      ((id, cb) => {
+        const res = results.get(id);
+        results.delete(id);
+        if (res && !res.ok && res.error != null) {
+          cb(res.error);
+        } else {
+          cb(null, res?.ok ? res.exports : undefined);
+        }
+      }),
     getModuleIdentifier: () => '/project/src/entry.js',
     onImportTraceStart,
     onImportTraceEnd,
@@ -188,7 +211,7 @@ describe('initCommonLoaderContext importModule', () => {
   it('forwards a thrown Promise in execution errors without awaiting it', async () => {
     const thrownPromise = new Promise(() => {});
     const loaderContext = createImportModuleContext({
-      executionResult: thrownPromise,
+      executionError: thrownPromise,
       errors: [new Error('fallback-error') as any],
     });
 
@@ -251,5 +274,26 @@ describe('initCommonLoaderContext importModule', () => {
     }).toThrow('callback-boom');
     expect(traceStarts).toBe(1);
     expect(traceEnds).toBe(1);
+  });
+
+  it('supports asynchronous takeModuleExecutionResult delivery and error forwarding', async () => {
+    const okContext = createImportModuleContext({
+      takeModuleExecutionResult: (_id, cb) => {
+        queueMicrotask(() => cb(null, { answer: 42 }));
+      },
+    });
+    expect(await okContext.importModule('./async.js', {})).toEqual({
+      answer: 42,
+    });
+
+    const errContext = createImportModuleContext({
+      errors: [new Error('fallback') as any],
+      takeModuleExecutionResult: (_id, cb) => {
+        queueMicrotask(() => cb(new Error('rpc-failed')));
+      },
+    });
+    await expect(errContext.importModule('./async-err.js', {})).rejects.toThrow(
+      'rpc-failed',
+    );
   });
 });

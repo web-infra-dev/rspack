@@ -3,16 +3,12 @@ use std::cell::RefCell;
 use napi::bindgen_prelude::BigInt;
 use napi_derive::napi;
 #[cfg(feature = "perfetto")]
-use rspack_tracing::PerfettoTracer;
-use rspack_tracing::{StdoutTracer, TraceEvent, Tracer};
+use rspack_tracing_perfetto::PerfettoTracer;
 use rspack_util::tracing_preset::{
   TRACING_ALL_PRESET, TRACING_BENCH_TARGET, TRACING_OVERVIEW_PRESET,
 };
 use rustc_hash::FxHashMap as HashMap;
-use tracing::level_filters::LevelFilter;
-use tracing_subscriber::{
-  EnvFilter, Layer, Registry, layer::SubscriberExt, reload, util::SubscriberInitExt,
-};
+use tracing::{Filter, StdoutTracer, TraceEvent, Tracer};
 
 thread_local! {
   static GLOBAL_TRACE_STATE: RefCell<TraceState> = const { RefCell::new(TraceState::Uninitialized) };
@@ -44,7 +40,7 @@ enum TraceState {
   /// uninitialized
   Uninitialized,
   /// initialized and turned on
-  On(Box<dyn Tracer>, reload::Handle<EnvFilter, Registry>),
+  On(Box<dyn Tracer>),
   /// initialized but turned off
   #[default]
   Off,
@@ -81,21 +77,14 @@ pub(super) fn register_global_trace(
           "Unexpected layer: {layer}, supported layers: {supported_layers}"
         ),
       };
-      if let Some(layer) = tracer.setup(&output) {
-        // SAFETY: we know that trace_var is `Ok(String)` now,
-        // for the second unwrap, if we can't parse the directive, then the tracing result would be
-        // unexpected, then panic is reasonable
-        let (filter,reload_handle) = reload::Layer::new(EnvFilter::builder()
-          .with_default_directive(LevelFilter::INFO.into())
-          .with_regex(true)
-          .parse(filter)
-          .expect("Parse tracing directive syntax failed, for details about the directive syntax you could refer https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html#directives")
-      );
-        tracing_subscriber::registry()
-          .with(<_ as Layer<Registry>>::with_filter(layer, filter))
-          .init();
-        let new_state = TraceState::On(tracer, reload_handle);
-        *state = new_state;
+      if let Some(subscriber) = tracer.setup(&output) {
+        let filter = Filter::parse(filter).unwrap_or_else(|_| {
+          panic!(
+            "Parse tracing filter failed. Supported directives are `level`, `target`, and `target=level`, separated by commas."
+          )
+        });
+        tracing::init(subscriber, filter);
+        *state = TraceState::On(tracer);
       };
     }
     Ok(())
@@ -113,10 +102,9 @@ pub(super) fn cleanup_global_trace() {
       TraceState::Off => {
         // do nothing, already cleaned up
       }
-      TraceState::On(ref mut tracer, ref mut reload_handle) => {
+      TraceState::On(ref mut tracer) => {
         tracer.teardown();
-        // turn off the tracing event
-        let _ = reload_handle.modify(|filter| *filter = EnvFilter::new("off"));
+        tracing::disable();
         *state = TraceState::Off;
       }
     }
@@ -128,7 +116,7 @@ pub(super) fn sync_trace_event(events: Vec<RawTraceEvent>) {
   use std::borrow::BorrowMut;
   GLOBAL_TRACE_STATE.with(|state| {
     let mut state = state.borrow_mut();
-    if let TraceState::On(tracer, _) = &mut **state.borrow_mut() {
+    if let TraceState::On(tracer) = &mut **state.borrow_mut() {
       tracer.sync_trace(
         events
           .into_iter()

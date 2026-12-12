@@ -209,7 +209,7 @@ mod tests {
     let dirs = (vec![dir_0, dir_1], vec![]);
     let missing = (vec![], vec![]);
     state
-      .update_with_start_time(files, dirs, missing, SystemTime::now(), false)
+      .update_with_start_time(files, dirs, missing, SystemTime::now())
       .await
       .unwrap();
 
@@ -240,7 +240,7 @@ mod tests {
     );
 
     state
-      .update_with_start_time(files, dirs, missing, SystemTime::now(), false)
+      .update_with_start_time(files, dirs, missing, SystemTime::now())
       .await
       .unwrap();
 
@@ -306,7 +306,6 @@ mod tests {
         (vec![], vec![]),
         (vec![sm.clone()], vec![]),
         SystemTime::now(),
-        false,
       )
       .await
       .unwrap();
@@ -322,7 +321,6 @@ mod tests {
         (vec![sm.clone()], vec![]),
         (vec![sub("package.json"), sub("index")], vec![sm.clone()]),
         SystemTime::now(),
-        false,
       )
       .await
       .unwrap();

@@ -105,7 +105,7 @@ In a real-world project, the output size changed as follows:
 
 Enable this strategy with [`optimization.chunkIds`](/config/optimization#optimizationchunkids) and [`optimization.moduleIds`](/config/optimization#optimizationmoduleids):
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     chunkIds: 'compact-hashed',
@@ -140,7 +140,7 @@ const modules = import.meta.glob('./pages/**/*.js', {
 
 Rspack now supports [Baseline queries in Browserslist](https://web.dev/articles/use-baseline-with-browserslist). These queries let you target browser versions by Baseline feature set. For example, to target [**Baseline Widely available features**](https://web.dev/baseline), use:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'browserslist:baseline widely available',
 };
@@ -222,7 +222,7 @@ npx -y create-rsbuild@latest my-app -t octane-ts
 
 Rsbuild now lets you set [`server.port`](https://rsbuild.rs/config/server/port#dynamic-port) to `0`, so the operating system assigns an available port automatically:
 
-```ts title="rsbuild.config.ts"
+```ts filename="rsbuild.config.ts"
 export default {
   server: {
     port: 0,
@@ -236,7 +236,7 @@ This is useful in tests because it prevents port conflicts when multiple Rsbuild
 
 Rsbuild now supports multiple minification configurations. Pass an array to [`minify.jsOptions`](https://rsbuild.rs/config/output/minify#minifyjsoptions) to apply different strategies to different outputs. This example removes `console` calls only from the main bundle:
 
-```ts title="rsbuild.config.ts"
+```ts filename="rsbuild.config.ts"
 export default {
   output: {
     minify: {
@@ -285,7 +285,7 @@ Rstest now supports testing real remote modules exposed through Module Federatio
 
 Add `@module-federation/rstest` to your Rstest configuration:
 
-```ts title="rstest.config.ts"
+```ts filename="rstest.config.ts"
 import { federation } from '@module-federation/rstest';
 import { defineConfig } from '@rstest/core';
 
@@ -331,7 +331,7 @@ In a [benchmark](https://github.com/web-infra-dev/rstest/releases/tag/v0.11.6), 
 
 This feature is disabled by default. Enable it with [`testEnvironment.prebundle`](https://rstest.rs/config/test/test-environment#environment-prebundle):
 
-```ts title="rstest.config.ts"
+```ts filename="rstest.config.ts"
 import { defineConfig } from '@rstest/core';
 
 export default defineConfig({
@@ -352,7 +352,7 @@ Rslint now includes more than 500 built-in lint rules and implements [all rules 
 
 For example, you can enable all recommended type-aware rules through the `recommendedTypeChecked` preset:
 
-```ts title="rslint.config.ts"
+```ts filename="rslint.config.ts"
 import { defineConfig, js, ts } from '@rslint/core';
 
 export default defineConfig([
@@ -365,7 +365,7 @@ export default defineConfig([
 
 `defineConfig` now provides complete type hints for ESLint core rules and `@typescript-eslint` rules, including rule names and option types.
 
-```ts title="rslint.config.ts"
+```ts filename="rslint.config.ts"
 import { defineConfig } from '@rslint/core';
 
 export default defineConfig([
@@ -385,7 +385,7 @@ export default defineConfig([
 
 `@rslint/core` now provides a built-in [`globals`](https://rslint.rs/api/configuration/globals) object containing global variable definitions for common environments such as browsers, Node.js, and Rstest:
 
-```ts title="rslint.config.ts"
+```ts filename="rslint.config.ts"
 import { defineConfig, globals } from '@rslint/core';
 
 export default defineConfig([

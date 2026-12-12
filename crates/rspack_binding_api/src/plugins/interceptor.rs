@@ -1786,10 +1786,12 @@ impl NormalModuleFactoryResolveForScheme for NormalModuleFactoryResolveForScheme
         scheme: scheme.to_string(),
       })
       .await?;
-    resource_data.set_resource(new_resource_data.resource);
-    resource_data.set_path_optional(new_resource_data.path.map(Utf8PathBuf::from));
-    resource_data.set_query_optional(new_resource_data.query);
-    resource_data.set_fragment_optional(new_resource_data.fragment);
+    resource_data.update(
+      new_resource_data.resource,
+      new_resource_data.path,
+      new_resource_data.query,
+      new_resource_data.fragment,
+    );
     Ok(bail)
   }
 

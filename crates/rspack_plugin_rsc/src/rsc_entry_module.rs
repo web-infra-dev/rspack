@@ -443,7 +443,7 @@ fn create_referenced_specifiers(ids: &IndexAtomSet) -> Option<Vec<ReferencedSpec
   Some(
     ids
       .iter()
-      .map(|id| ReferencedSpecifier::new(vec![Atom::from(id.as_str())]))
+      .map(|id| ReferencedSpecifier::new(vec![id.clone()]))
       .collect(),
   )
 }

@@ -17,7 +17,10 @@ pub use self::{
   lazy_barrel_artifact::{
     ForwardId, ForwardedIdSet, HasLazyDependencies, LazyDependencies, LazyUntil, ModuleToLazyMake,
   },
-  module_executor::{ExecuteModuleId, ExecutedRuntimeModule, ModuleExecutor},
+  module_executor::{
+    ExecuteModuleId, ExecuteModuleResult, ExecutedRuntimeModule, ModuleExecutor,
+    ModuleExecutorHandle,
+  },
 };
 pub use crate::BuildModuleGraphArtifact;
 use crate::{Compilation, ExportsInfoArtifact};

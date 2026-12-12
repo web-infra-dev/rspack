@@ -22,7 +22,7 @@ pub(crate) fn has_top_level_using_declaration(ast: &Ast<'_>, program: Program) -
 
 pub struct JavascriptMetaInfoPlugin;
 
-#[rspack_macros::implemented_javascript_parser_hooks]
+#[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for JavascriptMetaInfoPlugin {
   fn program(&self, parser: &mut JavascriptParser<'p>, program: Program) -> Option<bool> {
     if has_top_level_using_declaration(parser.ast.ast, program) {

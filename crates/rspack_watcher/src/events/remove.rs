@@ -1,66 +1,188 @@
 use std::sync::Arc;
 
-use rspack_paths::InternedPath;
+use rspack_paths::{InternedPath, InternedPathSet};
 
-use super::associations::collect_ancestor_association;
+use super::{
+  EventTarget,
+  associations::{UniqueEvents, record_ancestor_change, record_ancestor_removal},
+};
 use crate::{
-  FsEvent, FsEventKind, ResolvedEvents,
+  FsEventKind, ResolvedEvents,
   analyzer::{Analyzer, RecommendedAnalyzer},
-  directory_watcher::DirectoryWatcher,
-  time::ReportedBaseline,
+  paths::LogicalPath,
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+pub(super) struct RemoveOptions {
+  pub(super) initial_missing: bool,
+  pub(super) is_scan: bool,
+  pub(super) now: u64,
+}
+
+#[derive(Default)]
+struct RemoveAccumulator {
+  associated: UniqueEvents,
+  raw: UniqueEvents,
+  explicit_dir_deps: InternedPathSet,
+  direct_file_deps: InternedPathSet,
+  file_or_missing_deps: InternedPathSet,
+}
+
+impl RemoveAccumulator {
+  fn collect_direct(
+    manager: &WatcherManager,
+    target: &EventTarget<'_>,
+    direct_logical_deps: Vec<LogicalPath>,
+    initial_missing: bool,
+  ) -> Self {
+    let mut acc = Self::default();
+    let parent_missing_logicals = if initial_missing {
+      manager.parent_missing_logical_paths(&target.norm)
+    } else {
+      InternedPathSet::default()
+    };
+
+    if let Some(dw) = manager.directories.get(&target.norm)
+      && dw.has_explicit_directory_sub()
+    {
+      for logical in dw.logical_directories() {
+        if initial_missing && parent_missing_logicals.contains(&logical.normalized_dir()) {
+          continue;
+        }
+        let logical = logical.into_interned();
+        acc.explicit_dir_deps.insert(logical.clone());
+        acc.associated.push(logical.clone(), FsEventKind::Remove);
+        acc.raw.push(logical, FsEventKind::Remove);
+      }
+    }
+
+    for logical in direct_logical_deps {
+      let logical = logical.into_interned();
+      acc.direct_file_deps.insert(logical.clone());
+      acc.associated.push(logical.clone(), FsEventKind::Remove);
+      acc.raw.push(logical, FsEventKind::Remove);
+    }
+
+    acc.file_or_missing_deps = acc.direct_file_deps.clone();
+    acc
+  }
+
+  fn into_resolved(
+    mut self,
+    target: &EventTarget<'_>,
+    initial_missing: bool,
+  ) -> Option<ResolvedEvents> {
+    let context_removal = (!initial_missing
+      && self.associated.any(|dep| {
+        dep.kind == FsEventKind::Change && normalize_dir_path(&dep.path) != target.norm
+      }))
+    .then(|| target.path.clone());
+    if context_removal.is_some() {
+      self.associated.retain_mut(|dep| {
+        if dep.kind == FsEventKind::Remove
+          && !self.file_or_missing_deps.contains(&dep.path)
+          && !(self.explicit_dir_deps.contains(&dep.path)
+            && normalize_dir_path(&dep.path) != target.norm)
+        {
+          dep.kind = FsEventKind::Change;
+          return normalize_dir_path(&dep.path) != target.norm;
+        }
+        true
+      });
+      self.raw.retain(|ev| {
+        self.direct_file_deps.contains(&ev.path)
+          || !self.explicit_dir_deps.contains(&ev.path)
+          || normalize_dir_path(&ev.path) != target.norm
+      });
+    }
+
+    (!self.associated.is_empty()).then(|| ResolvedEvents {
+      dependencies: self.associated.into_vec(),
+      raw: self.raw.into_vec(),
+      recovered: Vec::new(),
+      context_removal,
+    })
+  }
+}
+
 pub(super) fn handle_remove_event(
   manager: &Arc<WatcherManager>,
   analyzer: &Arc<RecommendedAnalyzer>,
-  path: &InternedPath,
-  norm: &InternedPath,
-  owner: Option<&InternedPath>,
-  initial_missing: bool,
-  is_scan: bool,
-  now: u64,
+  target: &EventTarget<'_>,
+  options: RemoveOptions,
 ) -> Option<ResolvedEvents> {
+  let direct_logical_deps = clear_removed_target(manager, target, options);
+  let mut acc = RemoveAccumulator::collect_direct(
+    manager,
+    target,
+    direct_logical_deps,
+    options.initial_missing,
+  );
+  propagate_removed_ancestors(manager, analyzer, target, options.now, &mut acc);
+
+  if options.is_scan {
+    analyzer.invalidate_path(target.path);
+    for dep in acc.associated.iter() {
+      analyzer.invalidate_path(&dep.path);
+    }
+  }
+
+  acc.into_resolved(target, options.initial_missing)
+}
+
+fn clear_removed_target(
+  manager: &WatcherManager,
+  target: &EventTarget<'_>,
+  options: RemoveOptions,
+) -> Vec<LogicalPath> {
   let mut was_file = false;
   let mut was_dir = false;
-  let mut is_file_or_missing = false;
+  let mut direct_logical_deps = Vec::new();
 
-  if let Some(owner_dir) = owner {
+  if let Some(owner_dir) = target.owner.as_ref() {
     manager.update_watcher(owner_dir, |dw| {
-      was_dir = dw.directories.contains(norm);
-      was_file =
-        dw.context_files.contains(path) || dw.files.get(path).is_some_and(|rec| rec.time.is_some());
-      is_file_or_missing = dw.has_file_or_missing_sub(path);
-      dw.set_missing(path, initial_missing);
-      if !is_scan {
-        dw.record_live_update(path);
-        dw.record_live_update(norm);
+      was_dir = dw.directories.contains(&target.norm);
+      was_file = dw.context_files.contains(target.path)
+        || dw
+          .files
+          .get(target.path)
+          .is_some_and(|rec| rec.time.is_some());
+      let is_file_or_missing = dw.entry_subscribers().has_file_or_missing(target.path);
+      direct_logical_deps = if options.initial_missing {
+        dw.entry_subscribers()
+          .initial_missing_logical_paths(target.path)
+      } else {
+        dw.entry_subscribers()
+          .file_or_missing_logical_paths(target.path, true, true)
+      };
+      dw.set_missing(target.path, options.initial_missing);
+      if !options.is_scan {
+        dw.scan_mut().record_live_update(target.path);
+        dw.scan_mut().record_live_update(&target.norm);
       }
       if is_file_or_missing {
-        let record = dw.files.entry(path.clone()).or_default();
-        record.time = None;
-        record.reported = ReportedBaseline::Absent;
+        dw.mark_reported_absent(target.path);
       }
-      if !is_scan {
-        dw.last_watch_event = dw.last_watch_event.max(now);
+      if !options.is_scan {
+        dw.mark_watch_event(options.now);
       }
     });
   }
 
-  if was_dir || manager.directories.contains_key(norm) {
-    manager.handle_directory_removed(norm);
+  if was_dir || manager.directories.contains_key(&target.norm) {
+    manager.handle_directory_removed(&target.norm);
   }
 
   // If an unwatched ancestor directory moved away (e.g. `parent` moved while
   // only `parent/ctx` is watched), sweep descendant DWs cleanly.
-  if !was_file && manager.has_descendant_dw(norm) {
+  if !was_file && manager.has_descendant_dw(&target.norm) {
     let affected_dws: Vec<InternedPath> = manager
       .directories
       .iter()
       .filter(|entry| {
         let key = entry.key();
-        key != norm && key.starts_with(norm)
+        *key != target.norm && key.starts_with(&target.norm)
       })
       .map(|entry| entry.key().clone())
       .collect();
@@ -69,22 +191,20 @@ pub(super) fn handle_remove_event(
     }
   }
 
-  let mut associated = Vec::new();
-  if let Some(dw) = manager.directories.get(norm)
-    && dw.has_explicit_directory_sub()
-  {
-    for logical in dw.logical_directories() {
-      associated.push((logical, FsEventKind::Remove));
-    }
-  }
-  if is_file_or_missing && !associated.iter().any(|(existing, _)| existing == path) {
-    associated.push((path.clone(), FsEventKind::Remove));
-  }
+  direct_logical_deps
+}
 
-  // Because `lstat(path)` failed, check ancestors on disk ONLY until we reach
-  // the first existing ancestor (then switch to pure in-memory propagation).
+/// Because `lstat(path)` failed, check ancestors on disk ONLY until we reach
+/// the first existing ancestor (then switch to pure in-memory propagation).
+fn propagate_removed_ancestors(
+  manager: &WatcherManager,
+  analyzer: &RecommendedAnalyzer,
+  target: &EventTarget<'_>,
+  now: u64,
+  acc: &mut RemoveAccumulator,
+) {
   let mut checking_disk = true;
-  for ancestor_path in path.ancestors().skip(1) {
+  for ancestor_path in target.path.ancestors().skip(1) {
     let ancestor = normalize_dir_path(&InternedPath::from(ancestor_path));
     if checking_disk {
       if os_dir_path(&ancestor).exists() {
@@ -92,67 +212,16 @@ pub(super) fn handle_remove_event(
       } else {
         analyzer.invalidate_path(&ancestor);
         manager.handle_directory_removed(&ancestor);
-        collect_ancestor_association(
+        record_ancestor_removal(
           manager,
           &ancestor,
-          FsEventKind::Remove,
-          None,
-          &mut associated,
+          &mut acc.associated,
+          &mut acc.file_or_missing_deps,
         );
         continue;
       }
     }
 
-    collect_ancestor_association(
-      manager,
-      &ancestor,
-      FsEventKind::Change,
-      Some(now),
-      &mut associated,
-    );
+    record_ancestor_change(manager, &ancestor, Some(now), &mut acc.associated);
   }
-
-  if is_scan {
-    analyzer.invalidate_path(path);
-    for (dep_path, _) in &associated {
-      analyzer.invalidate_path(dep_path);
-    }
-  }
-
-  let context_removal = (!initial_missing
-    && associated
-      .iter()
-      .any(|(dep, dep_kind)| *dep_kind == FsEventKind::Change && normalize_dir_path(dep) != *norm))
-  .then(|| path.clone());
-  let context_only_removal = context_removal.is_some() && !is_file_or_missing;
-  if context_removal.is_some() {
-    associated.retain_mut(|(dep, dep_kind)| {
-      let dep_is_file = DirectoryWatcher::owner(dep)
-        .and_then(|o| manager.directories.get(&o))
-        .is_some_and(|dw| dw.has_file_or_missing_sub(dep));
-      if *dep_kind == FsEventKind::Remove && !dep_is_file {
-        *dep_kind = FsEventKind::Change;
-        return normalize_dir_path(dep) != *norm;
-      }
-      true
-    });
-  }
-
-  let raw = (!associated.is_empty() && !context_only_removal).then(|| FsEvent {
-    path: path.clone(),
-    kind: FsEventKind::Remove,
-  });
-
-  (!associated.is_empty()).then(|| ResolvedEvents {
-    dependencies: associated
-      .into_iter()
-      .map(|(dep_path, dep_kind)| FsEvent {
-        path: dep_path,
-        kind: dep_kind,
-      })
-      .collect(),
-    raw,
-    recovered: Vec::new(),
-    context_removal,
-  })
 }

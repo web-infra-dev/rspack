@@ -1,6 +1,6 @@
 use camino::{Utf8Path, Utf8PathBuf};
 use rspack_cacheable::{CacheableContext, cacheable, utils::PortablePath, with::As};
-use rspack_loader_runner::ResourceData;
+use rspack_loader_runner::{FileResource, ResourceData};
 
 /// Test context with project_root
 struct TestContext(Option<Utf8PathBuf>);
@@ -38,7 +38,9 @@ fn resource_uses_the_restored_portable_path() {
   };
   let old_request = request(&old_root);
   let new_request = request(&new_root);
-  let resource = ResourceData::new(None, old_path, Some("?raw".into()), Some("#preview".into()));
+  let mut resource = ResourceData::new(FileResource::new(old_path));
+  resource.set_query(Some("?raw".into()));
+  resource.set_fragment(Some("#preview".into()));
   assert_eq!(resource.resource(), old_request);
 
   let bytes = rspack_cacheable::to_bytes(&resource, &TestContext(Some(old_root))).unwrap();

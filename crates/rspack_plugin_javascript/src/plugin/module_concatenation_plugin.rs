@@ -1614,6 +1614,7 @@ async fn create_concatenated_module(
         compiler_id: compilation.compiler_id(),
         compilation_id: compilation.id(),
         resolver_factory: compilation.resolver_factory.clone(),
+        module_executor: None,
         plugin_driver: compilation.plugin_driver.clone(),
         compiler_options: compilation.options.clone(),
         loader_cache: compilation.loader_cache(),

@@ -27,7 +27,7 @@ Before Rspack fully supported `postcss-loader`, Rspack implemented `@rspack/post
 
 • Before:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   builtins: {
     postcss: {
@@ -41,7 +41,7 @@ export default {
 
 • After:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -74,7 +74,7 @@ export default {
 
 To align better with webpack's CSS handling, Rspack removes the built-in autoprefixer functionality in 0.3. You can use `postcss-loader` to achieve `autoprefixer`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -134,7 +134,7 @@ For more information about web workers support, see [web workers](/guide/feature
 
 Although Rspack provides many SWC compilation configuration options, these configurations are global and cannot fulfill the requirement of using different SWC transformation logic for different modules. Therefore, Rspack supports `builtin:swc-loader` to provide more fine-grained SWC transformation configuration. Compared to the JavaScript version of `swc-loader`, `builtin:swc-loader` has better performance. You can use `builtin:swc-loader` as follows:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { defineConfig } from '@rspack/cli';
 
 export default defineConfig({

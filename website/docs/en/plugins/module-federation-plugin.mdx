@@ -19,7 +19,7 @@ This plugin depends on the runtime package [@module-federation/runtime-tools](ht
 
 ## Examples
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -326,7 +326,7 @@ export default MyBuildPlugin;
 
 Publish this plugin version as `0.0.2`, then you only need to fill in the plugin name and version in `treeShakingSharedPlugins`:
 
-```ts title='module-federation.config.ts'
+```ts filename='module-federation.config.ts'
 export default {
   // ...
   treeShakingSharedPlugins: ['my-build-plugin@0.0.2'],
@@ -339,7 +339,7 @@ export default {
 
   If you need to be compatible with legacy browsers, please add [builtin:swc-loader](/guide/builtin-loaders/swc-loader) for syntax downgrade, and make sure it matches packages under `@module-federation` scope. Here is an example:
 
-  ```js title="rspack.config.mjs"
+  ```js filename="rspack.config.mjs"
   export default {
     module: {
       rules: [

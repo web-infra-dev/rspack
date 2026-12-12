@@ -568,7 +568,7 @@ impl Stats<'_> {
 
     if let Some(executed_runtime_modules) = self
       .module_executor()
-      .map(|me| &me.executed_runtime_modules)
+      .map(ModuleExecutor::executed_runtime_modules)
     {
       let runtime_modules: Vec<StatsModule> = executed_runtime_modules
         .iter()

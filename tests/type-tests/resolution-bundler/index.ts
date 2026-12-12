@@ -39,7 +39,44 @@ const config: RspackOptions = {
       },
     ],
   },
+  module: {
+    rules: [
+      {
+        test: /\.js$/,
+        use: [
+          {
+            loader: 'my-loader',
+            cache: true,
+          },
+          {
+            loader: 'my-loader',
+            cache: {
+              version: JSON.stringify({ mode: 'development' }),
+            },
+          },
+        ],
+      },
+    ],
+  },
 };
+
+const invalidLoaderCache: RspackOptions = {
+  module: {
+    rules: [
+      {
+        test: /\.js$/,
+        use: [
+          {
+            loader: 'my-loader',
+            // @ts-expect-error cache.version must be a string.
+            cache: { version: 123 },
+          },
+        ],
+      },
+    ],
+  },
+};
+void invalidLoaderCache;
 
 const invalidInterop: RspackOptions = {
   // @ts-expect-error interop only accepts 'default' or 'esModule'.

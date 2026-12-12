@@ -6,7 +6,9 @@ use std::{
 use memchr::{memchr, memmem, memrchr};
 use rspack_error::{Result, error};
 use rspack_hook::define_hook;
-use rspack_loader_runner::{Loader, LoaderMetadata, LoaderMetadataList, Scheme, get_scheme};
+use rspack_loader_runner::{
+  Loader, LoaderMetadata, LoaderMetadataList, Scheme, get_scheme, parse_resource,
+};
 use rspack_paths::Utf8PathExt;
 use rspack_util::identifier::{split_resource, strip_zero_width_space_for_fragment};
 use smallvec::SmallVec;
@@ -190,7 +192,7 @@ impl NormalModuleFactory {
             }
           };
 
-          match_resource_data = Some(ResourceData::from(match_resource));
+          match_resource_data = Some(ResourceData::parse(match_resource));
 
           // e.g. ./index.js!=!
           let whole_matched = full_matched;
@@ -250,7 +252,8 @@ impl NormalModuleFactory {
 
     let resource_data = if !scheme.is_none() {
       // resource with scheme
-      let mut resource_data = UniqueArc::new(ResourceData::from(unresolved_resource.to_owned()));
+      let mut resource_data =
+        UniqueArc::new(ResourceData::parse_raw(unresolved_resource.to_owned()));
       plugin_driver
         .normal_module_factory_hooks
         .resolve_for_scheme
@@ -260,7 +263,8 @@ impl NormalModuleFactory {
     } else if !context_scheme.is_none()
       // resource within scheme
       && let Some(resource_data) = {
-        let mut resource_data = UniqueArc::new(ResourceData::from(unresolved_resource.to_owned()));
+        let mut resource_data =
+          UniqueArc::new(ResourceData::parse_raw(unresolved_resource.to_owned()));
         let handled = plugin_driver
           .normal_module_factory_hooks
           .resolve_in_scheme
@@ -274,7 +278,7 @@ impl NormalModuleFactory {
     } else {
       // resource without scheme and without path
       if unresolved_resource.is_empty() || unresolved_resource.starts_with(QUESTION_MARK) {
-        UniqueArc::new(ResourceData::from(unresolved_resource.to_owned()))
+        UniqueArc::new(ResourceData::parse_raw(unresolved_resource.to_owned()))
       } else {
         // resource without scheme and with path
         let resolve_args = ResolveArgs {
@@ -348,7 +352,7 @@ module.exports = "data:,";
       && let Some((module, module_type)) = match_ext(match_resource_data.resource())
     {
       match_module_type = Some(module_type.into());
-      match_resource_data.set_resource(module.into());
+      *match_resource_data = ResourceData::parse(module.to_owned());
 
       ModuleRuleEffectIndices::new()
     } else {
@@ -849,9 +853,17 @@ impl NormalModuleCreateData {
   }
 
   pub fn update_resource_data(&mut self, new_resource: String) {
-    Arc::get_mut(&mut self.resource_resolve_data)
-      .expect("shared resource resolve data cannot be mutated after module creation")
-      .update_resource_data(new_resource);
+    let resource_data = Arc::get_mut(&mut self.resource_resolve_data)
+      .expect("shared resource resolve data cannot be mutated after module creation");
+    if resource_data.resource() != new_resource {
+      let parsed = parse_resource(&new_resource);
+      resource_data.update(
+        new_resource,
+        Some(parsed.path.into_string()),
+        parsed.query,
+        parsed.fragment,
+      );
+    }
   }
 }
 

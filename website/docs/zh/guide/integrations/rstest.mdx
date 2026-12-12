@@ -24,7 +24,7 @@ import { PackageManagerTabs } from '@theme';
 
 然后在 `package.json` 中添加运行测试和监听文件变化的脚本：
 
-```json title="package.json"
+```json filename="package.json"
 {
   "scripts": {
     "test": "rstest",
@@ -37,7 +37,7 @@ import { PackageManagerTabs } from '@theme';
 
 在项目根目录创建 `rstest.config.ts`，通过 `withRspackConfig` 复用现有的 Rspack 配置：
 
-```ts title="rstest.config.ts"
+```ts filename="rstest.config.ts"
 import { withRspackConfig } from '@rstest/adapter-rspack';
 import { defineConfig } from '@rstest/core';
 
@@ -62,13 +62,13 @@ export default defineConfig({
 
 创建源文件和对应的测试文件：
 
-```ts title="src/utils.ts"
+```ts filename="src/utils.ts"
 export function add(a: number, b: number) {
   return a + b;
 }
 ```
 
-```ts title="src/utils.test.ts"
+```ts filename="src/utils.test.ts"
 import { expect, test } from '@rstest/core';
 import { add } from './utils';
 
@@ -119,7 +119,7 @@ pnpm exec playwright install chromium
 
 从 `@rstest/playwright` 导入 `test` 和 `expect`，访问由 Rspack 提供服务的应用：
 
-```ts title="tests/home.e2e.test.ts"
+```ts filename="tests/home.e2e.test.ts"
 import { expect, test } from '@rstest/playwright';
 
 test('home page', async ({ page }) => {
@@ -132,7 +132,7 @@ test('home page', async ({ page }) => {
 
 使用 Rstest 提供的 `serve` fixture，可以从本地文件启动静态应用。测试结束后，服务器会自动清理：
 
-```ts title="tests/home.e2e.test.ts"
+```ts filename="tests/home.e2e.test.ts"
 import { expect, test } from '@rstest/playwright';
 
 test('home page', async ({ page, serve }) => {

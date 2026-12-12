@@ -1,11 +1,14 @@
 import {
+  formatDiagnostic,
   type JsExecuteModuleResult,
   type JsLoaderDescriptor,
   type JsLoaderItemState,
   type JsLoaderRunEffects,
   type JsLoaderRunState,
   JsLoaderState,
+  type JsResolver,
   JsRspackSeverity,
+  type RawResolveOptionsWithDependencyType,
 } from '@rspack/binding';
 import {
   OriginalSource,
@@ -14,15 +17,16 @@ import {
   SourceMapSource,
 } from 'webpack-sources';
 
+import type { Compilation } from '../Compilation';
 import type {
+  Diagnostic,
   ImportModuleOptions,
   LoaderContext,
   RawSourceMap,
   ResolveCallback,
 } from '../config/adapterRuleUse';
 import type { Loader, Mode } from '../config/types';
-import type { ResolveContext, Resolver } from '../Resolver';
-import type { ResolveOptionsWithDependencyType } from '../ResolverFactory';
+import { type ResolveContext, Resolver } from '../Resolver';
 import { NonErrorEmittedError, type RspackError } from '../RspackError';
 import {
   isNil,
@@ -31,11 +35,20 @@ import {
   toBuffer,
   toObject,
 } from '../util';
+import { createHash } from '../util/createHash';
 import {
+  absolutify,
+  contextify,
   makePathsRelative,
   parseResource,
   parseResourceWithoutFragment,
 } from '../util/identifier';
+import { memoize } from '../util/memoize';
+import {
+  getRawResolveOptionsWithDependencyType,
+  ResolveOptionsCache,
+  type ResolveOptionsWithDependencyType,
+} from '../util/resolveOptionsCache';
 import {
   createCodeFilterTextCache,
   invalidateCodeFilterTextCache,
@@ -57,7 +70,6 @@ export type LoaderObjectOptions =
 export interface LoaderOptionsResolver {
   parseCache?: object;
   resolveIdent?: (ident: string) => LoaderObjectOptions | undefined;
-  defineIdentOptions?: (loader: LoaderObject, ident: string) => void;
 }
 
 export class LoaderObject {
@@ -97,22 +109,17 @@ export class LoaderObject {
     if (typeof this.options === 'string' && this.options[0] === '?') {
       const ident = this.options.slice(1);
       this.ident = ident;
-      if (optionsResolver.defineIdentOptions) {
-        this.options = undefined;
-        optionsResolver.defineIdentOptions(this, ident);
-      } else {
-        if (ident === '[[missing ident]]') {
-          throw new Error(
-            'No ident is provided by referenced loader. ' +
-              'When using a function for Rule.use in config you need to ' +
-              "provide an 'ident' property for referenced loader options.",
-          );
-        }
-        if (!optionsResolver.resolveIdent) {
-          throw new Error('Invalid ident is provided by referenced loader');
-        }
-        this.options = optionsResolver.resolveIdent(ident);
+      if (ident === '[[missing ident]]') {
+        throw new Error(
+          'No ident is provided by referenced loader. ' +
+            'When using a function for Rule.use in config you need to ' +
+            "provide an 'ident' property for referenced loader options.",
+        );
       }
+      if (!optionsResolver.resolveIdent) {
+        throw new Error('Invalid ident is provided by referenced loader');
+      }
+      this.options = optionsResolver.resolveIdent(ident);
     }
 
     // CHANGE: `rspack_core` returns empty string for `undefined` type.
@@ -220,6 +227,21 @@ export function normalizeExecutionError(e: unknown): RspackError {
   return e as RspackError;
 }
 
+export function pushFormattedDiagnostic(
+  compilation: Compilation,
+  diagnostic: Diagnostic,
+  moduleIdentifier: string,
+): void {
+  const formatted = Object.assign({}, diagnostic, {
+    message:
+      diagnostic.severity === 'warning'
+        ? `ModuleWarning: ${diagnostic.message}`
+        : `ModuleError: ${diagnostic.message}`,
+    moduleIdentifier,
+  });
+  compilation.__internal__pushDiagnostic(formatDiagnostic(formatted));
+}
+
 export function createEmittedFileSource(
   name: string,
   content: string | Buffer,
@@ -253,6 +275,27 @@ export function createEmittedFileSource(
   return source;
 }
 
+export type NativeLoaderResolverGetter = (
+  options?: RawResolveOptionsWithDependencyType,
+) => JsResolver;
+
+export class LoaderResolverCache {
+  #cache = new ResolveOptionsCache<Resolver>();
+
+  get(
+    getNativeResolver: NativeLoaderResolverGetter,
+    options?: ResolveOptionsWithDependencyType,
+  ): Resolver {
+    return this.#cache.getOrCreate(
+      options,
+      (key) =>
+        new Resolver(
+          getNativeResolver(getRawResolveOptionsWithDependencyType(key)),
+        ),
+    );
+  }
+}
+
 export type NativeImportModuleFn = (
   request: string,
   layer: string | undefined,
@@ -275,8 +318,14 @@ export interface InitCommonLoaderContextOptions {
   effects: JsLoaderRunEffects;
   getResolver: (options?: ResolveOptionsWithDependencyType) => Resolver;
   importModuleNative: NativeImportModuleFn;
-  takeModuleExecutionResult: (id: number) => unknown;
+  takeModuleExecutionResult: (
+    id: number,
+    callback: (err: unknown, exports?: unknown) => void,
+  ) => void;
   getModuleIdentifier: () => string;
+  getHashFunction?: () => string;
+  pathCacheRoot?: object;
+  sourceMapRoot?: object;
   onImportTraceStart?: () => void;
   onImportTraceEnd?: () => void;
 }
@@ -298,6 +347,9 @@ export function initCommonLoaderContext(
     importModuleNative,
     takeModuleExecutionResult,
     getModuleIdentifier,
+    getHashFunction,
+    pathCacheRoot,
+    sourceMapRoot,
     onImportTraceStart,
     onImportTraceEnd,
   }: InitCommonLoaderContextOptions,
@@ -405,35 +457,32 @@ export function initCommonLoaderContext(
         }
         endImportTrace();
 
-        if (result.errors.length > 0) {
-          let executionError: unknown;
-          try {
-            executionError = takeModuleExecutionResult(result.id);
-          } catch (takeErr) {
-            onError(takeErr);
-            return;
-          }
-          if (executionError != null) {
-            onError(executionError);
+        let delivered = false;
+        const deliver = (err: unknown, exports?: unknown) => {
+          delivered = true;
+          if (err != null) {
+            onError(err);
           } else if (result.errors.length === 1) {
             onError(result.errors[0]);
-          } else {
+          } else if (result.errors.length > 1) {
             const error = new AggregateError(
               result.errors,
               result.errors.map((item: RspackError) => item.message).join('\n'),
             );
             (error as RspackError).hideStack = true;
             onError(error);
+          } else {
+            onDone(exports);
           }
-        } else {
-          let exports: unknown;
-          try {
-            exports = takeModuleExecutionResult(result.id);
-          } catch (takeErr) {
-            onError(takeErr);
-            return;
+        };
+
+        try {
+          takeModuleExecutionResult(result.id, deliver);
+        } catch (err) {
+          if (delivered) {
+            throw err;
           }
-          onDone(exports);
+          onError(err);
         }
       };
     };
@@ -661,6 +710,45 @@ export function initCommonLoaderContext(
       (loaderContext.loaders[loaderContext.loaderIndex].data = data),
   });
 
+  loaderContext.emitFile = function emitFile(
+    name,
+    content,
+    sourceMapArg?,
+    assetInfo?,
+  ) {
+    const module = loaderContext._module;
+    const source = createEmittedFileSource(
+      name,
+      content,
+      sourceMapArg,
+      contextDirectory,
+      loaderContext.sourceMap,
+      module.useSimpleSourceMap,
+      sourceMapRoot,
+    );
+    module.emitFile(name, source!, assetInfo);
+  };
+
+  const getAbsolutify = memoize(() => absolutify.bindCache(pathCacheRoot));
+  const getAbsolutifyInContext = memoize(() =>
+    absolutify.bindContextCache(contextDirectory!, pathCacheRoot),
+  );
+  const getContextify = memoize(() => contextify.bindCache(pathCacheRoot));
+  const getContextifyInContext = memoize(() =>
+    contextify.bindContextCache(contextDirectory!, pathCacheRoot),
+  );
+  loaderContext.utils = {
+    absolutify: (context, request) =>
+      context === contextDirectory
+        ? getAbsolutifyInContext()(request)
+        : getAbsolutify()(context, request),
+    contextify: (context, request) =>
+      context === contextDirectory
+        ? getContextifyInContext()(request)
+        : getContextify()(context, request),
+    createHash: (type) => createHash(type || getHashFunction?.() || 'xxhash64'),
+  };
+
   /// Rspack private
   loaderContext.__internal__setParseMeta = (key: string, value: string) => {
     (effects.parseMeta ??= {})[key] = value;
@@ -849,6 +937,6 @@ export async function executeLoaderChain({
     effects.error = normalizeExecutionError(e);
     state.content = null;
     state.sourceMap = undefined;
-    state.additionalData = undefined;
+    writeAdditionalData(state, undefined);
   }
 }

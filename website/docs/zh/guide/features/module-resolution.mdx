@@ -44,7 +44,7 @@ Rspack 的解析器支持 `package.json` 的 [imports](https://nodejs.org/api/pa
 
 比如下面的例子，`#utils` 和 `#/main` 都会从当前包的 `imports` 字段中解析：
 
-```json title="package.json"
+```json filename="package.json"
 {
   "imports": {
     "#utils": "./src/utils/index.js",
@@ -53,7 +53,7 @@ Rspack 的解析器支持 `package.json` 的 [imports](https://nodejs.org/api/pa
 }
 ```
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import utils from '#utils'; // 解析为 ./src/utils/index.js
 import main from '#/main.ts'; // 解析为 ./src/main.ts
 ```

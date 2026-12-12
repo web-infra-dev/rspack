@@ -19,7 +19,7 @@ import { PackageManagerTabs } from '@theme';
 
 ## 示例
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -324,7 +324,7 @@ export default MyBuildPlugin;
 
 将此插件发布的版本为 `0.0.2` ，那么此时只需要在 `treeShakingSharedPlugins` 中填写插件的名称和版本即可：
 
-```ts title='module-federation.config.ts'
+```ts filename='module-federation.config.ts'
 export default {
   // ...
   treeShakingSharedPlugins: ['my-build-plugin@0.0.2'],
@@ -337,7 +337,7 @@ export default {
 
   如果你需要兼容低版本浏览器，请添加 [builtin:swc-loader](/guide/builtin-loaders/swc-loader) 进行语法降级，需要匹配 `@module-federation` scope 下的 npm 包。示例如下：
 
-  ```js title="rspack.config.mjs"
+  ```js filename="rspack.config.mjs"
   export default {
     module: {
       rules: [
