@@ -11,7 +11,7 @@ use swc_next_ecma_ast::{
 };
 
 use super::{
-  InnerGraphParserPlugin, JavascriptParserPlugin, PropertyKeyUsage,
+  InnerGraphParserPlugin, JavascriptParserPlugin,
   common_js_imports_parse_plugin::{is_create_require_import, tag_create_require},
   import_phase::get_import_phase,
   inner_graph::state::InnerGraphUsageOperation,
@@ -214,15 +214,11 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     } else {
       return None;
     };
-    let left = parser.evaluate_property_key(expr.left(ast), PropertyKeyUsage::Rewrite);
-    if left.could_have_side_effects() {
-      return None;
-    }
-    let left = left.as_string()?;
+    let left = parser.evaluate_static_property_key(expr.left(ast))?;
     let members = right.members().map_or_default(|v| v.as_slice());
     let direct_import = members.is_empty();
     ids.extend(members.iter().cloned());
-    ids.push(left.into());
+    ids.push(left);
 
     let expr_span = expr.span(ast);
     let range = DependencyRange::from(expr_span);
@@ -339,7 +335,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       settings.resource_identifier,
       loc,
     );
-    dep.referenced_specifier = referenced_specifier;
+    if let Some(suffix) = referenced_specifier {
+      dep.set_computed_properties(suffix);
+    }
     add_import_dependency(parser, range, dep);
 
     Some(true)
@@ -467,8 +465,10 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       settings.resource_identifier,
       parser.to_dependency_location(range),
     );
-    if members.len() == non_optional_members.len() {
-      dep.referenced_specifier = parser.referenced_property_access(span);
+    if members.len() == non_optional_members.len()
+      && let Some(suffix) = parser.referenced_property_access(span)
+    {
+      dep.set_computed_properties(suffix);
     }
     add_import_dependency(parser, range, dep);
 

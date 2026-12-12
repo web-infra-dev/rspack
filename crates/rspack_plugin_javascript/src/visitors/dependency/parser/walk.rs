@@ -1838,9 +1838,7 @@ impl JavascriptParser<'_> {
   }
 
   fn walk_property_base(&mut self, object: Expr, access: PropertyAccess) {
-    if self.last_esm_import_order == 0
-      || !self.compiler_options.optimization.used_exports.is_enable()
-    {
+    if !self.tracks_import_properties() {
       self.walk_expression(object);
       return;
     }
@@ -1850,10 +1848,7 @@ impl JavascriptParser<'_> {
   }
 
   /// Collect only the suffix still evaluated by JavaScript after the static import prefix.
-  pub(crate) fn referenced_property_access(
-    &mut self,
-    mut span: Span,
-  ) -> Option<ReferencedSpecifier> {
+  pub(crate) fn referenced_property_access(&self, mut span: Span) -> Option<ReferencedSpecifier> {
     if self.property_accesses.is_empty() || self.active_synthetic_ast.is_some() {
       return None;
     }

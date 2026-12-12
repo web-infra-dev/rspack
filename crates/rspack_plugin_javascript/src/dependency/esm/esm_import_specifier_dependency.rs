@@ -12,9 +12,10 @@ use rspack_core::{
   ExportPresenceMode, ExportProvided, ExportsInfoArtifact, ExportsType, ForwardId,
   ImportAttributes, ImportPhase, JavascriptParserOptions, ModuleDependency, ModuleGraph,
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleReferenceOptions, ReferencedExport,
-  ReferencedSpecifier, ResourceIdentifier, RuntimeSpec, SideEffectsStateArtifact, TemplateContext,
-  TemplateReplaceSource, UsedByExports, UsedName, create_exports_object_referenced,
-  is_this_free_export, property_access, should_reference_call_receiver, to_normal_comment,
+  ReferencedExportPath, ReferencedSpecifier, ResourceIdentifier, RuntimeSpec,
+  SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedByExports, UsedName,
+  create_exports_object_referenced, is_this_free_export, property_access,
+  should_reference_call_receiver, to_normal_comment,
 };
 use rspack_error::Diagnostic;
 use rspack_hash::{RspackHash, RspackHasher};
@@ -31,6 +32,15 @@ use crate::{
   has_impure_deferred_pure_checks, is_export_inlined,
   visitors::DestructuringAssignmentProperties,
 };
+
+/// Only the static prefix is emitted by the dependency template. The source
+/// following that prefix can reference more properties in one of two ways.
+#[cacheable]
+#[derive(Debug)]
+enum ImportProperties {
+  Destructuring(DestructuringAssignmentProperties),
+  Computed(ReferencedSpecifier),
+}
 
 #[cacheable]
 #[derive(Debug)]
@@ -52,10 +62,7 @@ pub struct ESMImportSpecifierDependency {
   #[cacheable(with=AsOption<AsCacheable>)]
   branch_guard: Option<DependencyBranchGuard>,
   #[cacheable(with=AsOption<AsInner>)]
-  referenced_properties_in_destructuring: Option<Box<DestructuringAssignmentProperties>>,
-  /// Suffix accessed by the original runtime expression, beyond the dependency's static ids.
-  #[cacheable(with=AsOption<AsCacheable>)]
-  pub(crate) referenced_specifier: Option<ReferencedSpecifier>,
+  properties: Option<Box<ImportProperties>>,
   resource_identifier: ResourceIdentifier,
   export_presence_mode: ExportPresenceMode,
   phase: ImportPhase,
@@ -103,13 +110,18 @@ impl ESMImportSpecifierDependency {
       evaluated_in_operator: false,
       namespace_object_as_context: false,
       ns_access,
-      referenced_properties_in_destructuring: referenced_properties_in_destructuring.map(Box::new),
-      referenced_specifier: None,
+      properties: referenced_properties_in_destructuring
+        .map(|props| Box::new(ImportProperties::Destructuring(props))),
       phase,
       attributes,
       resource_identifier,
       loc,
     }
+  }
+
+  pub(crate) fn set_computed_properties(&mut self, properties: ReferencedSpecifier) {
+    debug_assert!(self.properties.is_none());
+    self.properties = Some(Box::new(ImportProperties::Computed(properties)));
   }
 
   fn is_this_free_call(&self, ids: &[Atom], compilation: &rspack_core::Compilation) -> bool {
@@ -144,10 +156,11 @@ impl ESMImportSpecifierDependency {
     &self,
     ids: Option<&[Atom]>,
   ) -> Vec<ReferencedExport> {
-    if let Some(referenced_properties) = &self.referenced_properties_in_destructuring {
+    if let Some(ImportProperties::Destructuring(referenced_properties)) = self.properties.as_deref()
+    {
       let mut refs = Vec::new();
       referenced_properties.traverse_on_leaf(&mut |stack| {
-        let mut name = ids.unwrap_or_default().to_vec();
+        let mut name = ReferencedExportPath::from(ids.unwrap_or_default());
         name.extend(stack.iter().map(|p| p.id.clone()));
         refs.push(
           ReferencedExport::from(name)
@@ -158,7 +171,7 @@ impl ESMImportSpecifierDependency {
       });
       refs
     } else if let Some(ids) = ids {
-      let can_rewrite = self.referenced_specifier.is_none();
+      let can_rewrite = self.properties.is_none();
       vec![
         ReferencedExport::from(ids)
           .with_can_mangle(can_rewrite)
@@ -288,16 +301,20 @@ impl Dependency for ESMImportSpecifierDependency {
   ) -> Vec<ReferencedExport> {
     let ids = self.get_ids(module_graph);
     let full_path;
-    let (mut ids, method_call, namespace_object_as_context) = match &self.referenced_specifier {
-      Some(suffix) => {
-        full_path = [ids, &suffix.names].concat();
+    let (mut ids, method_call, namespace_object_as_context) = match self.properties.as_deref() {
+      Some(ImportProperties::Computed(suffix)) => {
+        full_path = ids
+          .iter()
+          .chain(&suffix.names)
+          .cloned()
+          .collect::<ReferencedExportPath>();
         (
           full_path.as_slice(),
           suffix.is_call,
           suffix.namespace_object_as_context,
         )
       }
-      None => (
+      _ => (
         ids,
         self.call && !self.direct_import,
         self.namespace_object_as_context,
@@ -717,7 +734,8 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
       source.replace(dep.range.start, dep.range.end, export_expr, None);
     }
 
-    if let Some(referenced_properties) = &dep.referenced_properties_in_destructuring {
+    if let Some(ImportProperties::Destructuring(referenced_properties)) = dep.properties.as_deref()
+    {
       let mut prefixed_ids = ids.to_vec();
 
       let Some(module) = module_graph.get_module_by_dependency_id(&dep.id) else {

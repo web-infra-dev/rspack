@@ -73,6 +73,18 @@ it("resolves identifiers in the scope of the initializer", () => {
   expect(OpaqueNs.unusedUsed).toBe(true);
 });
 
+it("keeps calls to a shadowed built-in in computed keys", () => {
+  let calls = 0;
+  function String() {
+    calls++;
+    return "Camera";
+  }
+  expect(String("missing") in OpaqueNs).toBe(true);
+  const { [String("missing")]: camera } = OpaqueNs;
+  expect(camera()).toBe("camera");
+  expect(calls).toBe(2);
+});
+
 const earlyReads = [
   () => ShortNs[lateKey],
   () => lateKey in ShortNs,

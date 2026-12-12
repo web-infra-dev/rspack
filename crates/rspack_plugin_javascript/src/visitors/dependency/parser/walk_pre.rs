@@ -1,46 +1,10 @@
-use rspack_util::{
-  SpanExt,
-  swc::{AstSubRangeExt, PropertyKeyValue, classify_property_key},
-};
+use rspack_util::swc::AstSubRangeExt;
 use swc_next_ecma_ast::*;
 
 use super::{DestructuringAssignmentProperty, JavascriptParser, PatRef};
 use crate::{
-  Atom,
-  parser_plugin::{JavascriptParserPlugin, PropertyKeyUsage},
-  utils::eval::BasicEvaluatedExpression,
-  visitors::DestructuringAssignmentProperties,
+  Atom, parser_plugin::JavascriptParserPlugin, visitors::DestructuringAssignmentProperties,
 };
-
-fn eval_property_key<'parser>(
-  parser: &mut JavascriptParser<'parser>,
-  key: PropertyKey,
-) -> BasicEvaluatedExpression<'parser> {
-  let ast = parser.ast.ast;
-  let span = key.span(ast);
-  let mut evaluated = BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi());
-  match classify_property_key(ast, key) {
-    PropertyKeyValue::StringLiteral(string) => {
-      evaluated.set_string(ast.get_wtf8(string.value(ast)).to_string_lossy());
-    }
-    PropertyKeyValue::NumericLiteral(number) => evaluated.set_number(number.value(ast)),
-    PropertyKeyValue::BigIntLiteral(bigint) => {
-      if let Some(value) = bigint.value(ast) {
-        evaluated.set_bigint(value);
-      }
-    }
-    PropertyKeyValue::IdentifierName(identifier) => {
-      evaluated.set_string(ast.get_utf8(identifier.name(ast)));
-    }
-    PropertyKeyValue::PrivateIdentifier(identifier) => {
-      evaluated.set_string(ast.get_utf8(identifier.name(ast)));
-    }
-    PropertyKeyValue::OtherExpr(expression) => {
-      return parser.evaluate_property_key(expression, PropertyKeyUsage::Rewrite);
-    }
-  }
-  evaluated
-}
 
 impl JavascriptParser<'_> {
   pub fn pre_walk_module_items(&mut self, statements: SubRange<Stmt>) {
@@ -262,12 +226,13 @@ impl JavascriptParser<'_> {
     for property in ast.nodes(object.properties(ast)) {
       let key = property.key(ast);
       let value = property.value(ast);
-      let (id, range) = if let Some(s) = eval_property_key(self, key).as_string() {
-        (Atom::from(s), Some(key.span(ast).into()))
-      } else if let PropertyKeyValue::OtherExpr(expr) = classify_property_key(ast, key) {
-        (self.evaluate_tree_shaking_key(expr)?, None)
-      } else {
-        return None;
+      let range = Some(key.span(ast).into());
+      let (id, range) = match ast.property_key_data(key) {
+        PropertyKeyData::IdentifierName(id) => (Atom::from(ast.get_utf8(id.name(ast))), range),
+        PropertyKeyData::Expr(expr) => match self.evaluate_static_property_key(expr) {
+          Some(id) => (id, range),
+          None => (self.evaluate_tree_shaking_key(expr)?, None),
+        },
       };
 
       keys.insert(DestructuringAssignmentProperty {

@@ -3,6 +3,7 @@ use rspack_util::{SpanExt, swc::AstSubRangeExt};
 mod call_hooks_name;
 pub mod estree;
 mod location_advancer;
+mod property_key;
 mod walk;
 mod walk_block_pre;
 mod walk_module_pre;
@@ -46,10 +47,9 @@ use crate::{
   dependency::{DependencyBranchGuard, local_module::LocalModule},
   parser_and_generator::ParserRuntimeRequirementsData,
   parser_plugin::{
-    self, CreatedRequireReferencesState, EvaluatedConstValue, ImportsReferencesState,
-    InnerGraphParserPlugin, JavaScriptParserPluginDrive, JavascriptParserPlugin,
-    NESTED_IDENTIFIER_TAG, NestedRequireData, PropertyKeyUsage, RequireReferencesState,
-    inner_graph::state::InnerGraphState,
+    self, CreatedRequireReferencesState, ImportsReferencesState, InnerGraphParserPlugin,
+    JavaScriptParserPluginDrive, JavascriptParserPlugin, NESTED_IDENTIFIER_TAG, NestedRequireData,
+    RequireReferencesState, inner_graph::state::InnerGraphState,
   },
   utils::eval::{self, BasicEvaluatedExpression},
   visitors::{
@@ -524,8 +524,7 @@ pub struct JavascriptParser<'parser> {
   pub(crate) statement_path: Vec<StatementPath>,
   pub(crate) prev_statement: Option<StatementPath>,
   pub is_esm: bool,
-  pub(crate) const_property_keys: FxHashMap<SymbolId, EvaluatedConstValue>,
-  pub(crate) property_key_usage: Option<PropertyKeyUsage>,
+  pub(crate) const_initializers: FxHashMap<SymbolId, Expr>,
   property_accesses: Vec<walk::PropertyAccess>,
   pub(crate) destructuring_assignment_properties: DestructuringAssignmentPropertiesMap,
   pub(crate) dynamic_import_references: ImportsReferencesState,
@@ -729,8 +728,7 @@ impl<'parser> JavascriptParser<'parser> {
       worker_index: 0,
       module_identifier,
       member_expr_in_optional_chain: false,
-      const_property_keys: Default::default(),
-      property_key_usage: None,
+      const_initializers: Default::default(),
       property_accesses: Vec::new(),
       destructuring_assignment_properties: Default::default(),
       dynamic_import_references: Default::default(),
@@ -1839,21 +1837,6 @@ impl<'parser> JavascriptParser<'parser> {
         let span = ident.span(ast);
         let name = ast.get_utf8(ident.name(ast));
         let drive = self.plugin_drive();
-        if let Some(usage) = self.property_key_usage
-          && self.active_synthetic_ast.is_none()
-          && let Some(reference) = self.ast.semantic.reference_of(ident.node_id())
-          && let reference = self.ast.semantic.reference(reference)
-          && let Some(symbol) = reference.symbol
-        {
-          // A replacement must leave lexical reads that can throw in the TDZ intact.
-          if usage == PropertyKeyUsage::Rewrite || reference.flags.is_uncertain() {
-            return None;
-          }
-          return self
-            .const_property_keys
-            .get(&symbol)
-            .map(|value| value.to_expression(span.real_lo(), span.real_hi()));
-        }
         let resolution = self
           .definitions_db
           .semantic_context
