@@ -437,12 +437,12 @@ impl ESMImportSpecifierDependencyTemplate {
     dep: &ESMImportSpecifierDependency,
     connection: Option<&ModuleGraphConnection>,
     asi_safe: bool,
+    target_active: bool,
     code_generatable_context: &mut TemplateContext,
   ) -> String {
     let TemplateContext {
       compilation,
       concatenation_scope,
-      runtime,
       ..
     } = code_generatable_context;
     if let Some(scope) = concatenation_scope
@@ -458,33 +458,20 @@ impl ESMImportSpecifierDependencyTemplate {
             ..Default::default()
           },
         )
-      } else if dep.namespace_object_as_context {
-        match compilation
-          .exports_info_artifact
-          .get_exports_info_data(con.module_identifier())
-          .get_used_name(&compilation.exports_info_artifact, *runtime, ids)
-        {
-          Some(UsedName::Normal(used_name)) => {
-            scope.create_module_reference(
-              con.module_identifier(),
-              ModuleReferenceOptions {
-                asi_safe: Some(asi_safe),
-                deferred_import: dep.phase.is_defer(),
-                ..Default::default()
-              },
-            ) + property_access(used_name, 0).as_str()
-          }
-          Some(UsedName::Inlined(inlined)) => inlined.render(&to_normal_comment(&format!(
-            "inlined export {}",
-            property_access(ids, 0)
-          ))),
-          None => {
-            let mut result =
-              to_normal_comment(&format!("unused export {}", property_access(ids, 0)));
-            result.push_str(" undefined");
-            result
-          }
-        }
+      } else if dep.namespace_object_as_context
+        // Inactive connections only reach here for inlined exports
+        && target_active
+        && let Some((last, receiver_ids)) = ids.split_last()
+      {
+        scope.create_module_reference(
+          con.module_identifier(),
+          ModuleReferenceOptions {
+            ids: receiver_ids.to_vec(),
+            asi_safe: Some(asi_safe),
+            deferred_import: dep.phase.is_defer(),
+            ..Default::default()
+          },
+        ) + property_access(std::slice::from_ref(last), 0).as_str()
       } else {
         scope.create_module_reference(
           con.module_identifier(),
@@ -542,6 +529,7 @@ impl ESMImportSpecifierDependencyTemplate {
     ids: &[Atom],
     dep: &ESMImportSpecifierDependency,
     connection: Option<&ModuleGraphConnection>,
+    target_active: bool,
     source: &mut TemplateReplaceSource,
     code_generatable_context: &mut TemplateContext,
   ) {
@@ -636,6 +624,7 @@ impl ESMImportSpecifierDependencyTemplate {
           dep,
           connection,
           true,
+          target_active,
           code_generatable_context,
         );
         source.replace(
@@ -667,9 +656,8 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
     let module_graph = compilation.get_module_graph();
     let ids = dep.get_ids(module_graph);
     let connection = module_graph.connection_by_dependency_id(&dep.id);
-    // Early return if target is not active and export is not inlined
-    if let Some(con) = connection
-      && !con.is_target_active(
+    let target_active = connection.is_none_or(|con| {
+      con.is_target_active(
         module_graph,
         runtime,
         &compilation.module_graph_cache_artifact,
@@ -678,6 +666,10 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
           .side_effects_state_artifact,
         &compilation.exports_info_artifact,
       )
+    });
+    // Early return if target is not active and export is not inlined
+    if let Some(con) = connection
+      && !target_active
       && !is_export_inlined(
         &compilation.exports_info_artifact,
         con.module_identifier(),
@@ -693,13 +685,20 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
         ids,
         dep,
         connection,
+        target_active,
         source,
         code_generatable_context,
       );
     }
 
-    let export_expr =
-      self.get_code_for_ids(ids, dep, connection, dep.asi_safe, code_generatable_context);
+    let export_expr = self.get_code_for_ids(
+      ids,
+      dep,
+      connection,
+      dep.asi_safe,
+      target_active,
+      code_generatable_context,
+    );
 
     if dep.shorthand {
       source.insert(dep.range.end, format!(": {export_expr}"), None);
