@@ -8,10 +8,11 @@ use rspack_core::{
 use rspack_plugin_javascript::impl_plugin_for_js_plugin::chunk_has_js;
 use rspack_plugin_runtime::{
   CreateLinkData, LinkPrefetchData, LinkPreloadData, RuntimePlugin, chunk_has_css,
-  define_runtime_module_templates, get_chunk_runtime_requirements, is_enabled_for_chunk,
-  render_chunk_loading_hmr_state_expression, stringify_chunks,
+  define_runtime_module_templates, get_chunk_runtime_requirements, get_css_chunk_loading_chunks,
+  is_enabled_for_chunk, render_chunk_loading_hmr_state_expression, stringify_chunks,
 };
 use rspack_util::json_stringify;
+use rustc_hash::FxHashMap;
 
 define_runtime_module_templates! {
   entry: "./css_loading_entry.ejs",
@@ -82,6 +83,22 @@ impl CssLoadingRuntimeModule {
       compilation,
     )
   }
+
+  pub(crate) fn chunk_has_async_css(
+    compilation: &Compilation,
+    chunk_ukey: &ChunkUkey,
+    runtime_requirements: &RuntimeGlobals,
+  ) -> bool {
+    let chunk = compilation
+      .build_chunk_graph_artifact
+      .chunk_by_ukey
+      .expect_get(chunk_ukey);
+    let include_entries =
+      runtime_requirements.contains(RuntimeGlobals::ENSURE_CHUNK_INCLUDE_ENTRIES);
+    get_css_chunk_loading_chunks(chunk, compilation, include_entries)
+      .iter()
+      .any(|c| chunk_has_css(c, compilation))
+  }
 }
 
 #[async_trait::async_trait]
@@ -98,29 +115,32 @@ impl RuntimeModule for CssLoadingRuntimeModule {
     let mut dependencies = RuntimeGlobals::default();
     let mut weak = RuntimeGlobals::default();
     if link_runtime_enabled {
-      if runtime_requirements.contains(RuntimeGlobals::ENSURE_CHUNK_HANDLERS) {
+      let has_async_css = runtime_requirements
+        .contains(RuntimeGlobals::HAS_CSS_MODULES | RuntimeGlobals::ENSURE_CHUNK_HANDLERS)
+        && Self::chunk_has_async_css(compilation, &chunk_ukey, runtime_requirements);
+      if has_async_css {
         dependencies.insert(
           Self::get_runtime_requirements_basic() | Self::get_runtime_requirements_with_loading(),
         );
         weak.insert(TEMPLATES.create_link.requirements().weak);
+        if runtime_requirements.contains(RuntimeGlobals::PREFETCH_CHUNK_HANDLERS) {
+          let requirements =
+            TEMPLATES.with_prefetch.requirements() | TEMPLATES.with_prefetch_link.requirements();
+          dependencies.insert(requirements.dependencies);
+          weak.insert(requirements.weak);
+        }
+        if runtime_requirements.contains(RuntimeGlobals::PRELOAD_CHUNK_HANDLERS) {
+          let requirements =
+            TEMPLATES.with_preload.requirements() | TEMPLATES.with_preload_link.requirements();
+          dependencies.insert(requirements.dependencies);
+          weak.insert(requirements.weak);
+        }
       }
       if runtime_requirements.contains(RuntimeGlobals::HMR_DOWNLOAD_UPDATE_HANDLERS) {
         dependencies.insert(
           Self::get_runtime_requirements_basic() | Self::get_runtime_requirements_with_hmr(),
         );
         weak.insert(TEMPLATES.create_link.requirements().weak);
-      }
-      if runtime_requirements.contains(RuntimeGlobals::PREFETCH_CHUNK_HANDLERS) {
-        let requirements =
-          TEMPLATES.with_prefetch.requirements() | TEMPLATES.with_prefetch_link.requirements();
-        dependencies.insert(requirements.dependencies);
-        weak.insert(requirements.weak);
-      }
-      if runtime_requirements.contains(RuntimeGlobals::PRELOAD_CHUNK_HANDLERS) {
-        let requirements =
-          TEMPLATES.with_preload.requirements() | TEMPLATES.with_preload_link.requirements();
-        dependencies.insert(requirements.dependencies);
-        weak.insert(requirements.weak);
       }
     }
     let mut define = RuntimeGlobals::default();
@@ -165,10 +185,22 @@ impl RuntimeModule for CssLoadingRuntimeModule {
       let with_inject_style = runtime_requirements.contains(RuntimeGlobals::CSS_INJECT_STYLE);
       let with_style_sheet = runtime_requirements.contains(RuntimeGlobals::CSS_STYLE_SHEET);
 
-      let condition_map = compilation
-        .build_chunk_graph_artifact
-        .chunk_graph
-        .get_chunk_condition_map(&chunk_ukey, compilation, chunk_has_css);
+      let include_entries =
+        runtime_requirements.contains(RuntimeGlobals::ENSURE_CHUNK_INCLUDE_ENTRIES);
+      let css_loading_chunks = get_css_chunk_loading_chunks(chunk, compilation, include_entries);
+      let condition_map: FxHashMap<String, bool> = css_loading_chunks
+        .iter()
+        .map(|c| {
+          let loading_chunk = compilation
+            .build_chunk_graph_artifact
+            .chunk_by_ukey
+            .expect_get(c);
+          (
+            loading_chunk.expect_id().to_string(),
+            chunk_has_css(c, compilation),
+          )
+        })
+        .collect();
       let has_css_matcher = compile_boolean_matcher(&condition_map);
       let has_css = !matches!(has_css_matcher, BooleanMatcher::Condition(false));
 
@@ -198,23 +230,23 @@ impl RuntimeModule for CssLoadingRuntimeModule {
 
       let environment = &compilation.options.output.environment;
       let is_neutral_platform = compilation.platform.is_neutral();
-      let with_prefetch = with_css_modules
+      let with_prefetch = with_loading
         && runtime_requirements.contains(RuntimeGlobals::PREFETCH_CHUNK_HANDLERS)
         && (environment.supports_document() || is_neutral_platform)
         && chunk.has_child_by_order(
           compilation,
           &ChunkGroupOrderKey::Prefetch,
           true,
-          &chunk_has_css,
+          &|c, comp| css_loading_chunks.contains(c) && chunk_has_css(c, comp),
         );
-      let with_preload = with_css_modules
+      let with_preload = with_loading
         && runtime_requirements.contains(RuntimeGlobals::PRELOAD_CHUNK_HANDLERS)
         && (environment.supports_document() || is_neutral_platform)
         && chunk.has_child_by_order(
           compilation,
           &ChunkGroupOrderKey::Preload,
           true,
-          &chunk_has_css,
+          &|c, comp| css_loading_chunks.contains(c) && chunk_has_css(c, comp),
         );
 
       // Link loading only works with the chunk loading runtimes that emit
