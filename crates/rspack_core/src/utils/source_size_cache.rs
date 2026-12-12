@@ -26,7 +26,7 @@ pub struct SourceSizeCache {
   // Fixed slots for builtin SourceType variants to avoid hashing/locking overhead.
   builtins: [AtomicU64; SOURCE_SIZE_CACHE_SLOTS],
   // Rare fallback for SourceType::Custom(...)
-  custom: RwLock<UstrMap<f64>>,
+  custom: RwLock<Option<Box<UstrMap<f64>>>>,
 }
 
 impl Default for SourceSizeCache {
@@ -68,6 +68,7 @@ impl SourceSizeCache {
         .custom
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()?
         .get(custom)
         .copied()
     } else {
@@ -92,7 +93,10 @@ impl SourceSizeCache {
         .custom
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-      *custom_sizes.entry(*custom).or_insert(size)
+      *custom_sizes
+        .get_or_insert_default()
+        .entry(*custom)
+        .or_insert(size)
     } else {
       size
     }
@@ -116,7 +120,9 @@ impl AsConverter<SourceSizeCache> for SourceSizeCacheSerde {
       .custom
       .read()
       .unwrap_or_else(|poisoned| poisoned.into_inner())
-      .clone();
+      .as_deref()
+      .cloned()
+      .unwrap_or_default();
     Ok(Self { builtins, custom })
   }
 
@@ -127,7 +133,7 @@ impl AsConverter<SourceSizeCache> for SourceSizeCacheSerde {
     });
     Ok(SourceSizeCache {
       builtins,
-      custom: RwLock::new(self.custom),
+      custom: RwLock::new((!self.custom.is_empty()).then(|| Box::new(self.custom))),
     })
   }
 }
