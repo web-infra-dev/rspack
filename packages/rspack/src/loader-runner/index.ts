@@ -26,6 +26,7 @@ import type { Compiler } from '../Compiler';
 import type { Diagnostic, LoaderContext } from '../config/adapterRuleUse';
 import type { Logger } from '../logging/Logger';
 import { NormalModule } from '../NormalModule';
+import type { ResolveRequest } from '../Resolver';
 import { JavaScriptTracer } from '../trace';
 import { createHash } from '../util/createHash';
 import { absolutify, contextify } from '../util/identifier';
@@ -425,19 +426,30 @@ export async function runLoaders(
                 args[1],
                 (err, result, resolveRequest) => {
                   if (err) reject(err);
-                  else resolve([result, resolveRequest]);
+                  else
+                    resolve([
+                      result,
+                      materializeResolveRequestForWorker(resolveRequest),
+                    ]);
                 },
               );
             });
           }
           case RequestType.GetResolve: {
+            const includeRequest = args[3] !== false;
             return new Promise((resolve, reject) => {
               loaderContext.getResolve(args[0])(
                 args[1],
                 args[2],
                 (err, result, resolveRequest) => {
                   if (err) reject(err);
-                  else resolve([result, resolveRequest]);
+                  else
+                    resolve([
+                      result,
+                      includeRequest
+                        ? materializeResolveRequestForWorker(resolveRequest)
+                        : undefined,
+                    ]);
                 },
               );
             });
@@ -638,4 +650,22 @@ export async function runLoaders(
     state.removedDependencies = dependencies.removed;
   }
   return { state, effects };
+}
+
+function materializeResolveRequestForWorker(
+  resolveRequest: ResolveRequest | undefined,
+): ResolveRequest | undefined {
+  if (!resolveRequest) return resolveRequest;
+  const { descriptionFileData } = resolveRequest;
+  if (
+    descriptionFileData &&
+    typeof descriptionFileData === 'object' &&
+    !Array.isArray(descriptionFileData)
+  ) {
+    return {
+      ...resolveRequest,
+      descriptionFileData: { ...descriptionFileData },
+    };
+  }
+  return resolveRequest;
 }

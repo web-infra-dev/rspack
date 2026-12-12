@@ -5,7 +5,7 @@ use std::{
 
 use napi::{
   Env, JsValue, Property,
-  bindgen_prelude::{JavaScriptClassExt, JsObjectValue, ToNapiValue},
+  bindgen_prelude::{Function, JavaScriptClassExt, JsObjectValue, ToNapiValue},
   sys::napi_value,
 };
 use napi_derive::napi;
@@ -116,6 +116,47 @@ impl ReadonlyResourceDataWrapper {
   }
 }
 
+fn create_description_file_data_reader<'env>(
+  env: &'env Env,
+  data: DescriptionData,
+) -> napi::Result<Function<'env, Option<String>, napi_value>> {
+  // Only the metadata snapshot is retained by JS, independently of the module or compiler.
+  env.create_function_from_closure("readDescriptionFileData", move |ctx| {
+    if ctx.length() == 0 {
+      return unsafe { ToNapiValue::to_napi_value(ctx.env.raw(), data.keys()) };
+    }
+    // Unpaired JS surrogates cannot name a UTF-8 JSON key, including a literal U+FFFD.
+    let key = ctx.first_arg::<napi::JsString>()?.into_utf16()?;
+    let Ok(key) = key.as_str() else {
+      return unsafe { ToNapiValue::to_napi_value(ctx.env.raw(), ()) };
+    };
+    match data.get([key.as_str()]) {
+      Some(value) => unsafe { ToNapiValue::to_napi_value(ctx.env.raw(), value.as_ref()) },
+      None => unsafe { ToNapiValue::to_napi_value(ctx.env.raw(), ()) },
+    }
+  })
+}
+
+pub(crate) struct LazyDescriptionFileData(DescriptionData);
+
+impl LazyDescriptionFileData {
+  pub(crate) fn new(data: DescriptionData) -> Self {
+    Self(data)
+  }
+}
+
+impl ToNapiValue for LazyDescriptionFileData {
+  unsafe fn to_napi_value(env: napi::sys::napi_env, val: Self) -> napi::Result<napi_value> {
+    let data = val.0;
+    if !data.is_object() {
+      return unsafe { ToNapiValue::to_napi_value(env, data.json()) };
+    }
+    let env_wrapper = Env::from_raw(env);
+    let read = create_description_file_data_reader(&env_wrapper, data)?;
+    unsafe { ToNapiValue::to_napi_value(env, read) }
+  }
+}
+
 pub struct JsDescriptionFileData {
   data: DescriptionData,
   compiler_id: CompilerId,
@@ -131,21 +172,7 @@ impl JsDescriptionFileData {
     if !data.is_object() {
       return unsafe { ToNapiValue::to_napi_value(env.raw(), data.json()) };
     }
-    // Only the metadata snapshot is retained by JS, independently of the module or compiler.
-    let read = env.create_function_from_closure("readDescriptionFileData", move |ctx| {
-      if ctx.length() == 0 {
-        return unsafe { ToNapiValue::to_napi_value(ctx.env.raw(), data.keys()) };
-      }
-      // Unpaired JS surrogates cannot name a UTF-8 JSON key, including a literal U+FFFD.
-      let key = ctx.first_arg::<napi::JsString>()?.into_utf16()?;
-      let Ok(key) = key.as_str() else {
-        return unsafe { ToNapiValue::to_napi_value(ctx.env.raw(), ()) };
-      };
-      match data.get([key.as_str()]) {
-        Some(value) => unsafe { ToNapiValue::to_napi_value(ctx.env.raw(), value.as_ref()) },
-        None => unsafe { ToNapiValue::to_napi_value(ctx.env.raw(), ()) },
-      }
-    })?;
+    let read = create_description_file_data_reader(env, data)?;
     let compiler = crate::upgrade_compiler(env, self.compiler_id)?;
     Ok(
       compiler

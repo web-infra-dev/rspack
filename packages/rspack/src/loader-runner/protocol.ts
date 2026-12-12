@@ -80,6 +80,7 @@ export interface LoaderRequestMap {
     options: any,
     context: string,
     request: string,
+    includeRequest?: boolean,
   ): Promise<[string | false | undefined, ResolveRequest | undefined]>;
   [RequestType.EmitFile](
     name: string,

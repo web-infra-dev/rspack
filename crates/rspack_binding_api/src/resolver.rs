@@ -1,23 +1,11 @@
 use std::sync::Arc;
 
-use napi::{
-  Either,
-  bindgen_prelude::{Function, ToNapiValue},
-  sys::napi_value,
-};
+use napi::{Either, bindgen_prelude::Function};
 use napi_derive::napi;
 use rspack_core::Resolver;
 use rspack_paths::Utf8Path as Path;
 
-use crate::{error::ErrorCode, utils::callbackify};
-
-pub struct SharedDescriptionFileData(Arc<serde_json::Value>);
-
-impl ToNapiValue for SharedDescriptionFileData {
-  unsafe fn to_napi_value(env: napi::sys::napi_env, val: Self) -> napi::Result<napi_value> {
-    unsafe { ToNapiValue::to_napi_value(env, val.0.as_ref()) }
-  }
-}
+use crate::{error::ErrorCode, resource_data::LazyDescriptionFileData, utils::callbackify};
 
 #[napi(object, object_from_js = false)]
 pub struct JsResolveResponse {
@@ -33,20 +21,25 @@ pub struct JsResolveRequest {
   pub query: String,
   pub fragment: String,
   #[napi(ts_type = "unknown")]
-  pub description_file_data: Option<SharedDescriptionFileData>,
+  pub description_file_data: Option<LazyDescriptionFileData>,
   pub description_file_path: Option<String>,
 }
 
 impl From<rspack_core::Resource> for JsResolveRequest {
   fn from(value: rspack_core::Resource) -> Self {
-    let (description_file_path, description_file_data) =
-      value.description_data.map(|data| data.into_parts()).unzip();
+    let (description_file_path, description_file_data) = match value.description_data {
+      Some(data) => (
+        Some(data.path().as_str().to_owned()),
+        Some(LazyDescriptionFileData::new(data)),
+      ),
+      None => (None, None),
+    };
     Self {
       path: value.path.to_string(),
       query: value.query,
       fragment: value.fragment,
-      description_file_data: description_file_data.map(SharedDescriptionFileData),
-      description_file_path: description_file_path.map(|path| path.into_string()),
+      description_file_data,
+      description_file_path,
     }
   }
 }
