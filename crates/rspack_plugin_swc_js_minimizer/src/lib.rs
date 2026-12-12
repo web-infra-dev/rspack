@@ -173,13 +173,13 @@ impl std::hash::Hash for ExtractComments {
 #[derive(Debug)]
 struct NormalizedExtractComments {
   filename: String,
-  custom_condition: Option<RspackRegex>,
+  condition: Option<RspackRegex>,
   banner: Option<String>,
 }
 
 impl NormalizedExtractComments {
   fn matches(&self, text: &str) -> bool {
-    if let Some(condition) = &self.custom_condition {
+    if let Some(condition) = &self.condition {
       return condition.test(text);
     }
 
@@ -253,7 +253,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
   let (tx, rx) = mpsc::channel::<Vec<Diagnostic>>();
   // collect all extracted comments info
   let all_extracted_comments = Mutex::new(FxHashMap::default());
-  let custom_condition = options
+  let condition = options
     .extract_comments
     .as_ref()
     .filter(|extract| {
@@ -381,7 +381,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           };
           NormalizedExtractComments {
             filename: comments_filename,
-            custom_condition: custom_condition.clone(),
+            condition: condition.clone(),
             banner
           }
         });
