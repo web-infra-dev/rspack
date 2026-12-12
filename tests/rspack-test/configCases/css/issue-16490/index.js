@@ -25,9 +25,10 @@ it("should scope implicit grid lines using the generated area name", () => {
 	expect(output).toContain("grid-column: main-scoped-start / main-scoped-end;");
 	expect(output).toContain("grid-row: hd-scoped-start / ft-scoped-end;");
 	expect(output).toContain(
-		"grid-template-columns: repeat(2, [main-scoped-start] 1fr) [main-scoped-end other-end];"
+		"grid-template-columns: repeat(2, [main-scoped-start] 1fr) [main-scoped-end other-end-scoped];"
 	);
-	expect(output).toContain("grid-column: main-scoped-start / other-end;");
+	expect(output).toContain("grid-column: main-scoped-start / other-end-scoped;");
+	expect(output).toContain("grid-row: main-scoped-start / unknown-end;");
 	const escapedRule = output.match(/\.escaped-item-scoped\s*\{[^}]*\}/)[0];
 	expect(escapedRule).toContain("grid-column: main-scoped-start / main-scoped-end;");
 });

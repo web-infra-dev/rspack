@@ -667,6 +667,9 @@ impl<'context> CssModuleParser<'context> {
           | css_module_lexer::LocalIdentKind::CounterStyle => {
             self.handle_optional_local_ident_declaration_or_icss(enabled, name, *range)
           }
+          css_module_lexer::LocalIdentKind::GridLine => {
+            self.handle_local_grid_line_declaration(name, *range, local_css_ident_declarations)
+          }
           kind if kind.is_dashed() => {
             self.handle_optional_local_dashed_ident_declaration(enabled, name, *range)
           }
@@ -914,7 +917,9 @@ impl<'context> CssModuleParser<'context> {
       css_module_lexer::LocalIdentKind::CounterStyle => self.custom_idents(),
       css_module_lexer::LocalIdentKind::Container => self.container(),
       css_module_lexer::LocalIdentKind::Function => self.function(),
-      css_module_lexer::LocalIdentKind::Grid => self.grid(),
+      css_module_lexer::LocalIdentKind::Grid | css_module_lexer::LocalIdentKind::GridLine => {
+        self.grid()
+      }
       css_module_lexer::LocalIdentKind::Var | css_module_lexer::LocalIdentKind::FontPalette => {
         self.dashed_idents()
       }
@@ -943,6 +948,52 @@ impl<'context> CssModuleParser<'context> {
     self.add_local_symbol(name.as_ref(), range, LocalCssIdentKind::Ident)
   }
 
+  fn try_add_implicit_grid_line_usage(
+    &mut self,
+    name: &str,
+    range: css_module_lexer::Range,
+    local_css_ident_declarations: &LocalCssIdentDeclarations,
+  ) -> bool {
+    let Some((area, suffix)) = name.rsplit_once('-') else {
+      return false;
+    };
+    let kind = match suffix {
+      "start" => CssIcssSymbolKind::LocalGridStart,
+      "end" => CssIcssSymbolKind::LocalGridEnd,
+      _ => return false,
+    };
+    if local_css_ident_declarations.has_unescaped(area, css_module_lexer::LocalIdentKind::Grid) {
+      let target = self.ensure_local_definition(area, LocalCssIdentKind::Ident, false);
+      self.add_dependency(CssIcssSymbolDependency::new(
+        target,
+        (range.start, range.end).into(),
+        kind,
+      ));
+      return true;
+    }
+    false
+  }
+
+  fn handle_local_grid_line_declaration(
+    &mut self,
+    name: &str,
+    range: css_module_lexer::Range,
+    local_css_ident_declarations: &LocalCssIdentDeclarations,
+  ) -> Result<()> {
+    if !self.grid() {
+      return Ok(());
+    }
+    let name = unescape_identifier(name);
+    if self.try_add_implicit_grid_line_usage(name.as_ref(), range, local_css_ident_declarations) {
+      return Ok(());
+    }
+    self.add_local_declaration(
+      name.as_ref(),
+      (range.start, range.end).into(),
+      LocalCssIdentKind::Ident,
+    )
+  }
+
   fn handle_local_grid_usage(
     &mut self,
     name: &str,
@@ -958,21 +1009,13 @@ impl<'context> CssModuleParser<'context> {
     {
       return self.add_local_symbol(name.as_ref(), range, LocalCssIdentKind::Ident);
     }
-    let Some((area, suffix)) = name.rsplit_once('-') else {
+    if self.try_add_implicit_grid_line_usage(name.as_ref(), range, local_css_ident_declarations) {
       return Ok(());
-    };
-    let kind = match suffix {
-      "start" => CssIcssSymbolKind::LocalGridStart,
-      "end" => CssIcssSymbolKind::LocalGridEnd,
-      _ => return Ok(()),
-    };
-    if local_css_ident_declarations.has_unescaped(area, css_module_lexer::LocalIdentKind::Grid) {
-      let target = self.ensure_local_definition(area, LocalCssIdentKind::Ident, false);
-      self.add_dependency(CssIcssSymbolDependency::new(
-        target,
-        (range.start, range.end).into(),
-        kind,
-      ));
+    }
+    if local_css_ident_declarations
+      .has_unescaped(name.as_ref(), css_module_lexer::LocalIdentKind::GridLine)
+    {
+      return self.add_local_symbol(name.as_ref(), range, LocalCssIdentKind::Ident);
     }
     Ok(())
   }

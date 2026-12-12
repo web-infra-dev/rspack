@@ -69,6 +69,7 @@ ul {
 
 .explicit-item {
 	grid-column: main-start / other-end;
+	grid-row: main-start / unknown-end;
 }
 
 .escaped-item {

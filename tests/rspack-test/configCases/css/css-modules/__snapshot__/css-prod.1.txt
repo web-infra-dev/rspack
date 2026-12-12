@@ -2330,7 +2330,7 @@ p:not(#Gonxc7) {
 }
 
 .R83ujV {
-	grid: [line-name1] "_9cXp2R" 100px [line-name2];
+	grid: [_1O691B] "_9cXp2R" 100px [_2Zx9Hy];
 }
 
 .L5ayLS {
@@ -2358,11 +2358,11 @@ p:not(#Gonxc7) {
 }
 
 .J3CDdI {
-	grid: repeat(3, [line1 line2 line3] 200px) / auto-flow 300px;
+	grid: repeat(3, [kgxn8U KQ5fc4 GliECJ] 200px) / auto-flow 300px;
 }
 
 .Kjw8Wl {
-	grid: [line1] minmax(20em, max-content) / auto-flow dense 40%;
+	grid: [kgxn8U] minmax(20em, max-content) / auto-flow dense 40%;
 }
 
 .FxhPSy {
@@ -2374,11 +2374,11 @@ p:not(#Gonxc7) {
 }
 
 .bC-BTI {
-	grid: auto-flow 300px / repeat(3, [line1 line2 line3] 200px);
+	grid: auto-flow 300px / repeat(3, [kgxn8U KQ5fc4 GliECJ] 200px);
 }
 
 .Jqz1cd {
-	grid: auto-flow dense 40% / [line1] minmax(20em, max-content);
+	grid: auto-flow dense 40% / [kgxn8U] minmax(20em, max-content);
 }
 
 .w1hfXZ {
@@ -2466,19 +2466,19 @@ p:not(#Gonxc7) {
 }
 
 .OihVrl {
-	grid-template-rows: [line-name1] 100px [line-name2 line-name3];
+	grid-template-rows: [_1O691B] 100px [_2Zx9Hy _7ZQax2];
 }
 
 ._99pQOJ {
 	grid-template-rows:
-		[line-name1 line-name2] 100px
-		repeat(auto-fit, [line-name1] 300px) [line-name3];
+		[_1O691B _2Zx9Hy] 100px
+		repeat(auto-fit, [_1O691B] 300px) [_7ZQax2];
 }
 
 ._FGlcW {
 	grid-template-rows:
-		[line-name1] 100px [line-name2]
-		repeat(auto-fit, [line-name3 line-name4] 300px)
+		[_1O691B] 100px [_2Zx9Hy]
+		repeat(auto-fit, [_7ZQax2 X-9rhS] 300px)
 		100px;
 }
 
@@ -2488,8 +2488,8 @@ p:not(#Gonxc7) {
 
 .gIE6Xt {
 	grid-template:
-		[header-top] "_9cXp2R _9cXp2R _9cXp2R" [header-bottom]
-		[main-top] "_4xeVhB _4xeVhB _4xeVhB" 1fr [main-bottom]
+		[b1pmBP] "_9cXp2R _9cXp2R _9cXp2R" [_5_lRVq]
+		[PLd8_d] "_4xeVhB _4xeVhB _4xeVhB" 1fr [oEaMq9]
 		/ auto 1fr auto;
 }
 
@@ -2498,10 +2498,10 @@ p:not(#Gonxc7) {
 	/* 1. Use repeat, auto-fit, and minmax for responsive columns.
 		 Columns will be at least 150px wide, growing to fill available space (1fr).
 		 Lines are named 'col-start' and 'col-end' for each track repetition. */
-	grid-template-columns: repeat(auto-fit, [col-start] minmax(150px, 1fr) [col-end]);
+	grid-template-columns: repeat(auto-fit, [RY9FSd] minmax(150px, 1fr) [Hg0y4W]);
 
 	/* 2. Define explicit row heights and name key row lines. */
-	grid-template-rows: [header-start] 100px [header-end content-start] auto [content-end];
+	grid-template-rows: [hBzbfF] 100px [F2uuGU D5lOT8] auto [zmsEgK];
 
 	/* 3. Add gaps for spacing */
 	gap: 20px;
@@ -2511,13 +2511,13 @@ p:not(#Gonxc7) {
 }
 
 .fcj_Kv {
-	grid-template-columns: repeat(auto-fit, [col-start] minmax(150px, 1fr) [col-end]);
+	grid-template-columns: repeat(auto-fit, [RY9FSd] minmax(150px, 1fr) [Hg0y4W]);
 }
 
 .mL4yxz {
 	display: grid;
-	grid-template-columns: [qEBS78-start] 1fr [content-start] 1fr [content-end] 1fr [qEBS78-end];
-	grid-template-rows: [qEBS78-start] 100px [content-start] 100px [content-end] 100px [qEBS78-end];
+	grid-template-columns: [qEBS78-start] 1fr [D5lOT8] 1fr [zmsEgK] 1fr [qEBS78-end];
+	grid-template-rows: [qEBS78-start] 100px [D5lOT8] 100px [zmsEgK] 100px [qEBS78-end];
 }
 
 .YP0k5x {
@@ -2527,20 +2527,20 @@ p:not(#Gonxc7) {
 }
 
 .sqoegN {
-	grid-column-start: content-end;
+	grid-column-start: zmsEgK;
 	grid-row-start: qEBS78-start;
-	grid-row-end: content-end;
+	grid-row-end: zmsEgK;
 }
 
 .t-e5Mr {
-	grid-column-start: content-start;
+	grid-column-start: D5lOT8;
 	grid-row-start: qEBS78-start;
 }
 
 ._b50ah {
-	grid-column-start: content-start;
+	grid-column-start: D5lOT8;
 	grid-column-end: qEBS78-end;
-	grid-row-start: content-end;
+	grid-row-start: zmsEgK;
 }
 
 .mL4yxz {
@@ -2581,27 +2581,27 @@ p:not(#Gonxc7) {
 
 .mL4yxz {
 	display: grid;
-	grid-template-columns: repeat(12, [col-start] 1fr);
+	grid-template-columns: repeat(12, [RY9FSd] 1fr);
 }
 
 .luFF3M {
-	grid-column: col-start / col-start 5;
+	grid-column: RY9FSd / RY9FSd 5;
 }
 
 ._3VxcY5 {
-	grid-column: col-start 7 / span 3;
+	grid-column: RY9FSd 7 / span 3;
 }
 
 .mL4yxz {
-	grid-template-columns: repeat(4, [col1-start] 1fr [col2-start] 3fr);
+	grid-template-columns: repeat(4, [_9jsYS6] 1fr [BAEtS1] 3fr);
 }
 
 .mL4yxz {
-	grid-template-columns: repeat(4, [col-start] 1fr [col-end]);
+	grid-template-columns: repeat(4, [RY9FSd] 1fr [Hg0y4W]);
 }
 
 .mL4yxz {
-	grid-template-columns: [col-start] 1fr [col-end col-start] 1fr [col-end col-start] 1fr [col-end col-start] 1fr [col-end];
+	grid-template-columns: [RY9FSd] 1fr [Hg0y4W RY9FSd] 1fr [Hg0y4W RY9FSd] 1fr [Hg0y4W RY9FSd] 1fr [Hg0y4W];
 }
 
 .d_ommv {
@@ -2615,7 +2615,7 @@ p:not(#Gonxc7) {
 	container: ltFW9R / inline-size !important;
 	container-name: TzDBrZ !important;
 
-	grid-column: col-start / col-start 5 !important;
+	grid-column: RY9FSd / RY9FSd 5 !important;
 	grid-area: some-grid-area !important;
 
 	list-style-type: _2sAoSR !important;

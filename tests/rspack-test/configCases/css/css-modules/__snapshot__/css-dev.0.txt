@@ -2330,7 +2330,7 @@ p:not(#my-app-style_module_css-main-paragraph) {
 }
 
 .my-app-style_module_css-grid3 {
-	grid: [line-name1] "my-app-style_module_css-a" 100px [line-name2];
+	grid: [my-app-style_module_css-line-name1] "my-app-style_module_css-a" 100px [my-app-style_module_css-line-name2];
 }
 
 .my-app-style_module_css-grid4 {
@@ -2358,11 +2358,11 @@ p:not(#my-app-style_module_css-main-paragraph) {
 }
 
 .my-app-style_module_css-grid10 {
-	grid: repeat(3, [line1 line2 line3] 200px) / auto-flow 300px;
+	grid: repeat(3, [my-app-style_module_css-line1 my-app-style_module_css-line2 my-app-style_module_css-line3] 200px) / auto-flow 300px;
 }
 
 .my-app-style_module_css-grid11 {
-	grid: [line1] minmax(20em, max-content) / auto-flow dense 40%;
+	grid: [my-app-style_module_css-line1] minmax(20em, max-content) / auto-flow dense 40%;
 }
 
 .my-app-style_module_css-grid12 {
@@ -2374,11 +2374,11 @@ p:not(#my-app-style_module_css-main-paragraph) {
 }
 
 .my-app-style_module_css-grid14 {
-	grid: auto-flow 300px / repeat(3, [line1 line2 line3] 200px);
+	grid: auto-flow 300px / repeat(3, [my-app-style_module_css-line1 my-app-style_module_css-line2 my-app-style_module_css-line3] 200px);
 }
 
 .my-app-style_module_css-grid15 {
-	grid: auto-flow dense 40% / [line1] minmax(20em, max-content);
+	grid: auto-flow dense 40% / [my-app-style_module_css-line1] minmax(20em, max-content);
 }
 
 .my-app-style_module_css-grid16 {
@@ -2466,19 +2466,19 @@ p:not(#my-app-style_module_css-main-paragraph) {
 }
 
 .my-app-style_module_css-grid-template-rows {
-	grid-template-rows: [line-name1] 100px [line-name2 line-name3];
+	grid-template-rows: [my-app-style_module_css-line-name1] 100px [my-app-style_module_css-line-name2 my-app-style_module_css-line-name3];
 }
 
 .my-app-style_module_css-grid-template-rows1 {
 	grid-template-rows:
-		[line-name1 line-name2] 100px
-		repeat(auto-fit, [line-name1] 300px) [line-name3];
+		[my-app-style_module_css-line-name1 my-app-style_module_css-line-name2] 100px
+		repeat(auto-fit, [my-app-style_module_css-line-name1] 300px) [my-app-style_module_css-line-name3];
 }
 
 .my-app-style_module_css-grid-template-rows2 {
 	grid-template-rows:
-		[line-name1] 100px [line-name2]
-		repeat(auto-fit, [line-name3 line-name4] 300px)
+		[my-app-style_module_css-line-name1] 100px [my-app-style_module_css-line-name2]
+		repeat(auto-fit, [my-app-style_module_css-line-name3 my-app-style_module_css-line-name4] 300px)
 		100px;
 }
 
@@ -2488,8 +2488,8 @@ p:not(#my-app-style_module_css-main-paragraph) {
 
 .my-app-style_module_css-grid-template {
 	grid-template:
-		[header-top] "my-app-style_module_css-a my-app-style_module_css-a my-app-style_module_css-a" [header-bottom]
-		[main-top] "my-app-style_module_css-b my-app-style_module_css-b my-app-style_module_css-b" 1fr [main-bottom]
+		[my-app-style_module_css-header-top] "my-app-style_module_css-a my-app-style_module_css-a my-app-style_module_css-a" [my-app-style_module_css-header-bottom]
+		[my-app-style_module_css-main-top] "my-app-style_module_css-b my-app-style_module_css-b my-app-style_module_css-b" 1fr [my-app-style_module_css-main-bottom]
 		/ auto 1fr auto;
 }
 
@@ -2498,10 +2498,10 @@ p:not(#my-app-style_module_css-main-paragraph) {
 	/* 1. Use repeat, auto-fit, and minmax for responsive columns.
 		 Columns will be at least 150px wide, growing to fill available space (1fr).
 		 Lines are named 'col-start' and 'col-end' for each track repetition. */
-	grid-template-columns: repeat(auto-fit, [col-start] minmax(150px, 1fr) [col-end]);
+	grid-template-columns: repeat(auto-fit, [my-app-style_module_css-col-start] minmax(150px, 1fr) [my-app-style_module_css-col-end]);
 
 	/* 2. Define explicit row heights and name key row lines. */
-	grid-template-rows: [header-start] 100px [header-end content-start] auto [content-end];
+	grid-template-rows: [my-app-style_module_css-header-start] 100px [my-app-style_module_css-header-end my-app-style_module_css-content-start] auto [my-app-style_module_css-content-end];
 
 	/* 3. Add gaps for spacing */
 	gap: 20px;
@@ -2511,13 +2511,13 @@ p:not(#my-app-style_module_css-main-paragraph) {
 }
 
 .my-app-style_module_css-class {
-	grid-template-columns: repeat(auto-fit, [col-start] minmax(150px, 1fr) [col-end]);
+	grid-template-columns: repeat(auto-fit, [my-app-style_module_css-col-start] minmax(150px, 1fr) [my-app-style_module_css-col-end]);
 }
 
 .my-app-style_module_css-wrapper {
 	display: grid;
-	grid-template-columns: [my-app-style_module_css-main-start] 1fr [content-start] 1fr [content-end] 1fr [my-app-style_module_css-main-end];
-	grid-template-rows: [my-app-style_module_css-main-start] 100px [content-start] 100px [content-end] 100px [my-app-style_module_css-main-end];
+	grid-template-columns: [my-app-style_module_css-main-start] 1fr [my-app-style_module_css-content-start] 1fr [my-app-style_module_css-content-end] 1fr [my-app-style_module_css-main-end];
+	grid-template-rows: [my-app-style_module_css-main-start] 100px [my-app-style_module_css-content-start] 100px [my-app-style_module_css-content-end] 100px [my-app-style_module_css-main-end];
 }
 
 .my-app-style_module_css-box1 {
@@ -2527,20 +2527,20 @@ p:not(#my-app-style_module_css-main-paragraph) {
 }
 
 .my-app-style_module_css-box2 {
-	grid-column-start: content-end;
+	grid-column-start: my-app-style_module_css-content-end;
 	grid-row-start: my-app-style_module_css-main-start;
-	grid-row-end: content-end;
+	grid-row-end: my-app-style_module_css-content-end;
 }
 
 .my-app-style_module_css-box3 {
-	grid-column-start: content-start;
+	grid-column-start: my-app-style_module_css-content-start;
 	grid-row-start: my-app-style_module_css-main-start;
 }
 
 .my-app-style_module_css-box4 {
-	grid-column-start: content-start;
+	grid-column-start: my-app-style_module_css-content-start;
 	grid-column-end: my-app-style_module_css-main-end;
-	grid-row-start: content-end;
+	grid-row-start: my-app-style_module_css-content-end;
 }
 
 .my-app-style_module_css-wrapper {
@@ -2581,27 +2581,27 @@ p:not(#my-app-style_module_css-main-paragraph) {
 
 .my-app-style_module_css-wrapper {
 	display: grid;
-	grid-template-columns: repeat(12, [col-start] 1fr);
+	grid-template-columns: repeat(12, [my-app-style_module_css-col-start] 1fr);
 }
 
 .my-app-style_module_css-item1to5 {
-	grid-column: col-start / col-start 5;
+	grid-column: my-app-style_module_css-col-start / my-app-style_module_css-col-start 5;
 }
 
 .my-app-style_module_css-item7to9 {
-	grid-column: col-start 7 / span 3;
+	grid-column: my-app-style_module_css-col-start 7 / span 3;
 }
 
 .my-app-style_module_css-wrapper {
-	grid-template-columns: repeat(4, [col1-start] 1fr [col2-start] 3fr);
+	grid-template-columns: repeat(4, [my-app-style_module_css-col1-start] 1fr [my-app-style_module_css-col2-start] 3fr);
 }
 
 .my-app-style_module_css-wrapper {
-	grid-template-columns: repeat(4, [col-start] 1fr [col-end]);
+	grid-template-columns: repeat(4, [my-app-style_module_css-col-start] 1fr [my-app-style_module_css-col-end]);
 }
 
 .my-app-style_module_css-wrapper {
-	grid-template-columns: [col-start] 1fr [col-end col-start] 1fr [col-end col-start] 1fr [col-end col-start] 1fr [col-end];
+	grid-template-columns: [my-app-style_module_css-col-start] 1fr [my-app-style_module_css-col-end my-app-style_module_css-col-start] 1fr [my-app-style_module_css-col-end my-app-style_module_css-col-start] 1fr [my-app-style_module_css-col-end my-app-style_module_css-col-start] 1fr [my-app-style_module_css-col-end];
 }
 
 .my-app-style_module_css-important {
@@ -2615,7 +2615,7 @@ p:not(#my-app-style_module_css-main-paragraph) {
 	container: my-app-style_module_css-sticky-heading / inline-size !important;
 	container-name: my-app-style_module_css-tall !important;
 
-	grid-column: col-start / col-start 5 !important;
+	grid-column: my-app-style_module_css-col-start / my-app-style_module_css-col-start 5 !important;
 	grid-area: some-grid-area !important;
 
 	list-style-type: my-app-style_module_css-extend-thumbs !important;
