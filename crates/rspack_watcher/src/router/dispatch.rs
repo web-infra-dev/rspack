@@ -82,8 +82,8 @@ impl<'a> SubscriptionRouter<'a> {
       slot.routes().for_each_forward_parent(|parent| {
         seed_parents.push(parent.clone());
       });
-      if let Some(alias) = slot.routes().canonical_alias() {
-        seed_parents.push(alias.clone());
+      if let Some(target) = slot.routes().symlink_target() {
+        seed_parents.push(target.clone());
       }
     }
 
@@ -238,8 +238,8 @@ impl<'a> SubscriptionRouter<'a> {
       slot.routes().for_each_forward_parent(|parent| {
         enqueue_parent(parent.clone());
       });
-      if let Some(alias) = slot.routes().canonical_alias() {
-        enqueue_parent(alias.clone());
+      if let Some(target) = slot.routes().symlink_target() {
+        enqueue_parent(target.clone());
       }
     }
 

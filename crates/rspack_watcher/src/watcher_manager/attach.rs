@@ -304,9 +304,7 @@ impl WatcherManager {
       if !link_dw.nested_watching {
         return None;
       }
-      link_dw
-        .routes_mut()
-        .set_canonical_alias(target_norm.clone())
+      link_dw.routes_mut().set_symlink_target(target_norm.clone())
     };
     if let Some(old) = stale_target {
       self.unsubscribe_parents(vec![(link_norm.clone(), old)]);
@@ -322,9 +320,10 @@ impl WatcherManager {
     self.absent_dws.remove(&target_norm);
 
     let still_valid = !self.is_closed()
-      && self.directories.get(&link_norm).is_some_and(|dw| {
-        dw.nested_watching && dw.routes().canonical_alias() == Some(&target_norm)
-      });
+      && self
+        .directories
+        .get(&link_norm)
+        .is_some_and(|dw| dw.nested_watching && dw.routes().symlink_target() == Some(&target_norm));
     if !still_valid {
       self.unsubscribe_parents(vec![(link_norm, target_norm)]);
       return None;

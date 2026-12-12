@@ -230,7 +230,7 @@ async fn sync_context_symlink_entry(
         let existing = manager
           .directories
           .get(&target.norm)
-          .and_then(|dw| dw.routes().canonical_alias().cloned());
+          .and_then(|dw| dw.routes().symlink_target().cloned());
         if existing.as_ref() != Some(&target_norm) {
           manager.reset_retargeted_symlink_dir(&target.norm);
           if let Some(armed) = manager.attach_symlink_dir_forward(&target.norm, &target_dir)

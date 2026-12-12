@@ -123,7 +123,7 @@ impl FileSymlinkForwards {
 ///   and direct child entry subscribers (`entry_subscribers`).
 /// - `Forward` edges: incoming parent directories (`forward_parents`) that
 ///   propagate changes upward, paired non-lexical outgoing targets
-///   (`outgoing_forwards`), canonical symlink alias target (`canonical_alias`),
+///   (`outgoing_forwards`), canonical symlink target (`symlink_target`),
 ///   and lazily-allocated file-symlink forward tables (`file_symlinks`).
 #[derive(Default)]
 pub(crate) struct DirRoutes {
@@ -134,7 +134,7 @@ pub(crate) struct DirRoutes {
   /// Canonical target directory when this slot is a followed directory symlink
   /// (e.g. `ctx/linked` -> `/outside/real`). Enables sibling alias fan-out when
   /// OS events arrive on one symlink alias (e.g. Linux inotify shared inodes).
-  canonical_alias: Option<InternedPath>,
+  symlink_target: Option<InternedPath>,
   file_symlinks: Option<Box<FileSymlinkForwards>>,
 }
 
@@ -214,15 +214,15 @@ impl DirRoutes {
     self.forward_parents.for_each(f);
   }
 
-  pub(crate) fn canonical_alias(&self) -> Option<&InternedPath> {
-    self.canonical_alias.as_ref()
+  pub(crate) fn symlink_target(&self) -> Option<&InternedPath> {
+    self.symlink_target.as_ref()
   }
 
-  pub(crate) fn set_canonical_alias(&mut self, target: InternedPath) -> Option<InternedPath> {
-    if self.canonical_alias.as_ref() == Some(&target) {
+  pub(crate) fn set_symlink_target(&mut self, target: InternedPath) -> Option<InternedPath> {
+    if self.symlink_target.as_ref() == Some(&target) {
       return None;
     }
-    self.canonical_alias.replace(target)
+    self.symlink_target.replace(target)
   }
 
   #[cfg_attr(not(feature = "testing"), allow(dead_code))]
@@ -250,8 +250,8 @@ impl DirRoutes {
       .outgoing_forwards
       .take()
       .map_or_else(Vec::new, |set| set.into_iter().collect());
-    if let Some(alias) = self.canonical_alias.take() {
-      out.push(alias);
+    if let Some(target) = self.symlink_target.take() {
+      out.push(target);
     }
     out
   }

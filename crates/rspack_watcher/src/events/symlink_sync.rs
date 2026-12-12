@@ -9,7 +9,7 @@ use crate::{
 
 /// Returns `true` if descending into `target_dir` from `owner_dir` would form
 /// a symlink cycle with any active ancestor context (including cross-package
-/// cycles reached via `canonical_alias` hops).
+/// cycles reached via `symlink_target` hops).
 #[inline(never)]
 pub(super) fn is_symlink_target_cycle(
   manager: &WatcherManager,
@@ -28,8 +28,8 @@ pub(super) fn is_symlink_target_cycle(
       return true;
     }
     if let Some(dw) = manager.directories.get(&dir) {
-      if let Some(alias) = dw.routes().canonical_alias()
-        && alias.starts_with(&target_norm)
+      if let Some(target) = dw.routes().symlink_target()
+        && target.starts_with(&target_norm)
       {
         return true;
       }
@@ -77,7 +77,7 @@ fn collect_symlink_alias_paths(
       let Some(dw) = manager.directories.get(&ancestor) else {
         continue;
       };
-      let alias = dw.routes().canonical_alias().cloned();
+      let target = dw.routes().symlink_target().cloned();
       let mut parents = Vec::new();
       if dw.routes().has_non_lexical_forward_parent(&ancestor) {
         let lexical_owner = DirectoryWatcher::owner(&ancestor);
@@ -87,7 +87,7 @@ fn collect_symlink_alias_paths(
           }
         });
       }
-      (alias, parents)
+      (target, parents)
     };
 
     let Ok(rel) = target_path.strip_prefix(&ancestor) else {
@@ -103,7 +103,7 @@ fn collect_symlink_alias_paths(
         && manager
           .directories
           .get(&parent_dir)
-          .is_some_and(|dw| dw.routes().canonical_alias() == Some(&ancestor))
+          .is_some_and(|dw| dw.routes().symlink_target() == Some(&ancestor))
         && seen_alias_dirs.insert(parent_dir.clone())
       {
         aliases.push(InternedPath::from(parent_dir.join(rel)));
@@ -125,7 +125,7 @@ fn collect_symlink_alias_paths(
         if manager
           .directories
           .get(&sibling)
-          .is_some_and(|dw| dw.routes().canonical_alias() == Some(&canon))
+          .is_some_and(|dw| dw.routes().symlink_target() == Some(&canon))
           && seen_alias_dirs.insert(sibling.clone())
         {
           aliases.push(InternedPath::from(sibling.join(rel)));
@@ -226,7 +226,7 @@ pub(super) fn demote_dangling_symlink_aliases(
     let is_alias = manager
       .directories
       .get(parent)
-      .is_some_and(|dw| dw.routes().canonical_alias() == Some(removed_dir));
+      .is_some_and(|dw| dw.routes().symlink_target() == Some(removed_dir));
     if !is_alias {
       continue;
     }
