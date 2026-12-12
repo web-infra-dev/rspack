@@ -29,10 +29,10 @@ pub use module_concatenation_plugin::*;
 use rspack_collections::{Identifier, IdentifierDashMap, IdentifierLinkedMap, IdentifierMap};
 use rspack_core::{
   ChunkGraph, ChunkGroupUkey, ChunkInitFragments, ChunkRenderContext, ChunkUkey,
-  CodeGenerationDataTopLevelDeclarations, Compilation, CompilationId, ConcatenatedModuleAnalysis,
-  ConcatenationNameAllocator, ExportsArgument, Module, ModuleGraph, ModuleIdentifier,
-  RuntimeCodeTemplate, RuntimeGlobals, RuntimeSpec, RuntimeVariable, SourceType,
-  analyze_program_identifiers, analyze_program_unresolved_names, render_init_fragments,
+  CodeGenerationDataImportBindings, CodeGenerationDataTopLevelDeclarations, Compilation,
+  CompilationId, ConcatenatedModuleAnalysis, ConcatenationNameAllocator, ExportsArgument, Module,
+  ModuleGraph, ModuleIdentifier, RuntimeCodeTemplate, RuntimeGlobals, RuntimeSpec, RuntimeVariable,
+  SourceType, analyze_program_identifiers, analyze_program_unresolved_names, render_init_fragments,
   reserved_names::RESERVED_NAMES_ATOM_SET,
   rspack_sources::{
     BoxSource, ConcatSource, OriginalSource, RawStringSource, ReplaceSource, Source, SourceExt,
@@ -1303,6 +1303,24 @@ var {} = {{}};
         let name = analysis.symbol_name(symbol);
         if !non_inlined_module_used_names.contains(name) {
           continue;
+        }
+        // Scope expressions refer to names from code generation. Keep those
+        // names in the entry IIFE when inlining would require renaming them.
+        if compilation.import_binding_scopes {
+          let runtime = compilation
+            .build_chunk_graph_artifact
+            .chunk_by_ukey
+            .expect_get(chunk_ukey)
+            .runtime();
+          if compilation
+            .code_generation_results
+            .get(module_id, Some(runtime))
+            .data()
+            .get::<CodeGenerationDataImportBindings>()
+            .is_some()
+          {
+            return Ok(None);
+          }
         }
         let identifier = identifier.get_or_insert_with(|| {
           split_readable_identifier(&module.readable_identifier(&compilation.options.context))
