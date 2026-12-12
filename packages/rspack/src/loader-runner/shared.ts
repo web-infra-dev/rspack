@@ -250,10 +250,18 @@ export function createEmittedFileSource(
   sourceMap: boolean,
   simpleSourceMap: boolean,
   root?: object,
-): Source {
+): Source | undefined {
+  let source: Source | undefined;
   if (sourceMapArg) {
+    if (typeof sourceMapArg === 'string' && (sourceMap || simpleSourceMap)) {
+      source = new OriginalSource(
+        content,
+        makePathsRelative(contextDirectory!, sourceMapArg, root),
+      );
+    }
+
     if (sourceMap) {
-      return new SourceMapSource(
+      source = new SourceMapSource(
         content,
         name,
         typeof sourceMapArg === 'string'
@@ -261,14 +269,10 @@ export function createEmittedFileSource(
           : sourceMapArg,
       );
     }
-    if (typeof sourceMapArg === 'string' && simpleSourceMap) {
-      return new OriginalSource(
-        content,
-        makePathsRelative(contextDirectory!, sourceMapArg, root),
-      );
-    }
+  } else {
+    source = new RawSource(content);
   }
-  return new RawSource(content);
+  return source;
 }
 
 export type NativeLoaderResolverGetter = (
@@ -722,7 +726,7 @@ export function initCommonLoaderContext(
       module.useSimpleSourceMap,
       sourceMapRoot,
     );
-    module.emitFile(name, source, assetInfo);
+    module.emitFile(name, source!, assetInfo);
   };
 
   const getAbsolutify = memoize(() => absolutify.bindCache(pathCacheRoot));
