@@ -713,3 +713,86 @@ fn options_generate_scoped_name() {
         "#},
   );
 }
+
+#[test]
+fn css_modules_composes_mixed_local_global_functions() {
+  let input = indoc! {r#"
+        .exportName {
+            composes: local-class-name global(global-class-name) local(other-local-class-name);
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert!(warnings.is_empty());
+  assert_local_class_dependency(input, &dependencies[0], ".exportName", false);
+  assert_composes_dependency(
+    input,
+    &dependencies,
+    &dependencies[1],
+    "exportName",
+    "local-class-name",
+    None,
+    "local-class-name",
+  );
+  assert_composes_dependency(
+    input,
+    &dependencies,
+    &dependencies[2],
+    "exportName",
+    "global-class-name",
+    Some("global"),
+    "global(global-class-name)",
+  );
+  assert_composes_dependency(
+    input,
+    &dependencies,
+    &dependencies[3],
+    "exportName",
+    "other-local-class-name",
+    None,
+    "local(other-local-class-name)",
+  );
+  assert_replace_dependency(
+    input,
+    &dependencies[4],
+    "",
+    "composes: local-class-name global(global-class-name) local(other-local-class-name);",
+  );
+  assert_eq!(dependencies.len(), 5);
+}
+
+#[test]
+fn css_modules_composes_global_followed_by_bare_local() {
+  let input = indoc! {r#"
+        .exportName {
+            composes: global(a) b local(c);
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert!(warnings.is_empty());
+  assert_local_class_dependency(input, &dependencies[0], ".exportName", false);
+  assert_composes_dependency(
+    input,
+    &dependencies,
+    &dependencies[1],
+    "exportName",
+    "a",
+    Some("global"),
+    "global(a)",
+  );
+  assert_composes_dependency(
+    input,
+    &dependencies,
+    &dependencies[2],
+    "exportName",
+    "b c",
+    None,
+    "b local(c)",
+  );
+  assert_replace_dependency(
+    input,
+    &dependencies[3],
+    "",
+    "composes: global(a) b local(c);",
+  );
+  assert_eq!(dependencies.len(), 4);
+}

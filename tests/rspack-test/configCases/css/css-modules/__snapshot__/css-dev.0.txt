@@ -1867,7 +1867,6 @@ div {
 }
 
 .my-app-style_module_css-exportNameMixedLocalGlobalFunctions {
-	composes: local-class-name global(global-class-name) local(other-local-class-name);
 }
 
 .my-app-style_module_css-from {
