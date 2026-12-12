@@ -8,7 +8,6 @@
  * https://github.com/webpack/loader-runner/blob/main/LICENSE
  */
 import {
-  formatDiagnostic,
   type JsLoaderRunEffects,
   type JsLoaderRunRequest,
   type JsLoaderRunResult,
@@ -27,19 +26,16 @@ import type { Diagnostic, LoaderContext } from '../config/adapterRuleUse';
 import type { Logger } from '../logging/Logger';
 import { NormalModule } from '../NormalModule';
 import { JavaScriptTracer } from '../trace';
-import { createHash } from '../util/createHash';
-import { absolutify, contextify } from '../util/identifier';
-import { memoize } from '../util/memoize';
 import { MODULE_BUILD_INFO_SYMBOL } from '../util/symbols';
 import { type HandleIncomingRequest, RequestType } from './protocol';
 import * as pool from './service';
 import {
-  createEmittedFileSource,
   executeLoaderChain,
   initCommonLoaderContext,
   LoaderObject,
   type LoaderObjectOptions,
   LoaderResolverCache,
+  pushFormattedDiagnostic,
 } from './shared';
 import {
   convertArgs,
@@ -107,7 +103,7 @@ export async function runLoaders(
   const getNativeResolver = (options?: RawResolveOptionsWithDependencyType) =>
     context.getResolver(options);
 
-  const { contextDirectory, getDependencies } = initCommonLoaderContext(
+  const { getDependencies } = initCommonLoaderContext(
     loaderContext,
     loaderContext,
     {
@@ -123,25 +119,7 @@ export async function runLoaders(
       getResolver(options) {
         return resolverCache.get(getNativeResolver, options);
       },
-      importModuleNative(
-        request,
-        layer,
-        publicPath,
-        baseUri,
-        originalModule,
-        originalModuleContext,
-        callback,
-      ) {
-        context.importModule(
-          request,
-          layer,
-          publicPath,
-          baseUri,
-          originalModule,
-          originalModuleContext,
-          callback,
-        );
-      },
+      importModuleNative: (...args) => context.importModule(...args),
       takeModuleExecutionResult(id, callback) {
         const res = compiler.__internal__takeModuleExecutionResult(id);
         if (res && !res.ok && res.error != null) {
@@ -151,6 +129,10 @@ export async function runLoaders(
         }
       },
       getModuleIdentifier: () => loaderContext._module.identifier(),
+      getHashFunction: () =>
+        compiler._lastCompilation!.outputOptions.hashFunction!,
+      pathCacheRoot: compiler.root,
+      sourceMapRoot: compiler,
       onImportTraceStart: traceData
         ? () => {
             JavaScriptTracer.startAsync({
@@ -179,63 +161,13 @@ export async function runLoaders(
       [name, resource].filter(Boolean).join('|'),
     );
   };
-  loaderContext.emitFile = function emitFile(
-    name,
-    content,
-    sourceMap?,
-    assetInfo?,
-  ) {
-    const module = loaderContext._module;
-    const source = createEmittedFileSource(
-      name,
-      content,
-      sourceMap,
-      contextDirectory,
-      loaderContext.sourceMap,
-      module.useSimpleSourceMap,
-      compiler,
-    );
-    module.emitFile(name, source!, assetInfo);
-  };
   loaderContext.fs = compiler.inputFileSystem!;
   loaderContext.experiments = {
     emitDiagnostic: (diagnostic: Diagnostic) => {
-      const d = Object.assign({}, diagnostic, {
-        message:
-          diagnostic.severity === 'warning'
-            ? `ModuleWarning: ${diagnostic.message}`
-            : `ModuleError: ${diagnostic.message}`,
-        moduleIdentifier: inputs._module.identifier(),
-      });
-      compiler._lastCompilation!.__internal__pushDiagnostic(
-        formatDiagnostic(d),
-      );
-    },
-  };
-
-  const getAbsolutify = memoize(() => absolutify.bindCache(compiler.root));
-  const getAbsolutifyInContext = memoize(() =>
-    absolutify.bindContextCache(contextDirectory!, compiler.root),
-  );
-  const getContextify = memoize(() => contextify.bindCache(compiler.root));
-  const getContextifyInContext = memoize(() =>
-    contextify.bindContextCache(contextDirectory!, compiler.root),
-  );
-
-  loaderContext.utils = {
-    absolutify: (context, request) => {
-      return context === contextDirectory
-        ? getAbsolutifyInContext()(request)
-        : getAbsolutify()(context, request);
-    },
-    contextify: (context, request) => {
-      return context === contextDirectory
-        ? getContextifyInContext()(request)
-        : getContextify()(context, request);
-    },
-    createHash: (type) => {
-      return createHash(
-        type || compiler._lastCompilation!.outputOptions.hashFunction!,
+      pushFormattedDiagnostic(
+        compiler._lastCompilation!,
+        diagnostic,
+        inputs._module.identifier(),
       );
     },
   };
