@@ -28,6 +28,8 @@ it("should drop the indirect call wrapper only for this-free exports", () => {
 		["functions", "nestedFunctionThis"],
 		["functions", "nestedClassThis"],
 		["functions", "renamedLater"],
+		["functions", "varFunction"],
+		["functions", "letArrow"],
 		["default_function", "default"],
 		["default_arrow", "default"],
 		["default_identifier", "default"],
@@ -42,6 +44,7 @@ it("should drop the indirect call wrapper only for this-free exports", () => {
 		["functions", "parameterThis"],
 		["functions", "computedKeyThis"],
 		["functions", "reassigned"],
+		["functions", "letReassigned"],
 		["default_this", "default"],
 		["default_named_this", "default"],
 		["eval_module", "evalNeighbor"]

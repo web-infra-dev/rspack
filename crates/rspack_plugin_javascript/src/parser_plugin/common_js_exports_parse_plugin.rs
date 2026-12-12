@@ -3,11 +3,11 @@ use rspack_core::{
 };
 use rspack_util::{SpanExt, swc::AstSubRangeExt};
 use swc_next_ecma_ast::{
-  Argument, AssignmentExpression, Ast, CallExpression, Expr, ExprData, GetSpan, PropertyKeyData,
-  Span, SubRange, ThisExpression, UnaryExpression, UnaryOperator,
+  Argument, AssignmentExpression, AssignmentOperator, Ast, CallExpression, Expr, ExprData, GetSpan,
+  PropertyKeyData, Span, SubRange, ThisExpression, UnaryExpression, UnaryOperator,
 };
 
-use super::JavascriptParserPlugin;
+use super::{JavascriptParserPlugin, this_free::finish_this_free_common_js_exports};
 use crate::{
   Atom,
   dependency::{
@@ -174,6 +174,7 @@ fn handle_assign_export(
   if parser.is_esm {
     return None;
   }
+  parser.record_unknown_common_js_export_write();
   let assign_span = assign_expr.span(parser.ast.ast);
   if (remaining.is_empty() || remaining.first().is_some_and(|i| i != "__esModule"))
     && let Some((arg, ids)) = parse_require_call(parser, assign_expr.right(parser.ast.ast))
@@ -221,6 +222,16 @@ fn handle_assign_export(
       parser.statement_path.len() == 1 && parser.is_statement_level_expression(assign_span),
       Some(assign_expr.right(parser.ast.ast)),
     );
+  }
+  // exports.a = function () {};
+  // module.exports.a = () => {};
+  // Importers may call these without the `(0, fn)()` wrapper.
+  if let [name] = remaining
+    && (base.is_exports() || base.is_module_exports())
+    && assign_expr.operator(parser.ast.ast) == AssignmentOperator::Assign
+    && parser.is_this_free_value(assign_expr.right(parser.ast.ast))
+  {
+    parser.record_this_free_common_js_export(name.clone());
   }
   // exports.a = 1;
   // module.exports.a = 1;
@@ -346,6 +357,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsExportsParserPlugin {
         _ => return None,
       };
       let property = parser.evaluate_expression(arg1).as_string()?;
+      parser.record_unknown_common_js_export_write();
       parser.enable();
       // Object.defineProperty(exports, "__esModule", { value: true });
       // Object.defineProperty(module.exports, "__esModule", { value: true });
@@ -554,6 +566,11 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsExportsParserPlugin {
       );
     }
 
+    None
+  }
+
+  fn finish(&self, parser: &mut JavascriptParser<'p>) -> Option<bool> {
+    finish_this_free_common_js_exports(parser);
     None
   }
 
