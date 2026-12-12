@@ -25,10 +25,10 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ReactDirectivesParserPlugin {
     }
 
     let directive_count = values.len();
-    parser.build_info.extras.insert(
-      "react_directives".to_string(),
-      serde_json::Value::Array(values),
-    );
+    parser
+      .build_info
+      .extras
+      .insert("react_directives", serde_json::Value::Array(values));
 
     for directive in ast.nodes(directives).take(directive_count) {
       parser.add_presentational_dependency(Arc::new(ConstDependency::new(

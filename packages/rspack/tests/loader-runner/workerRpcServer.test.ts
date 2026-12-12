@@ -1,29 +1,25 @@
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
-import { MessageChannel, type MessagePort } from 'node:worker_threads';
-import type { JsLoaderState } from '@rspack/binding';
-import { afterAll, beforeAll, describe, expect, it, rs } from 'rstack/test';
-
-rs.mock('@rspack/binding', () => ({
-  JsLoaderState: {
-    Pitching: 'Pitching',
-    Normal: 'Normal',
-  },
-}));
-
+import { MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
+import { describe, expect, it } from 'rstack/test';
 import {
-  type HandleIncomingRequest,
-  type LoaderNotificationMap,
-  type LoaderRequestMap,
-  type LoaderSyncRequestMap,
-  RequestType,
-  type WorkerArgs,
-} from '../../src/loader-runner/protocol';
-import { attachLoaderTaskServer } from '../../src/loader-runner/service';
-import worker from '../../src/loader-runner/worker';
-import { WorkerRpcClient } from '../../src/util/worker/client';
-import type { WorkerError } from '../../src/util/worker/types';
+  WorkerRpcClient,
+  type WorkerRpcPayload,
+} from '../../src/util/worker/client';
+import { WorkerRpcServer } from '../../src/util/worker/server';
+import type { WorkerRequestSyncMessage } from '../../src/util/worker/types';
+
+interface TestRequestMap {
+  add(a: number, b: number): Promise<number>;
+  fail(): Promise<void>;
+}
+
+interface TestSyncRequestMap {
+  double(n: number): number;
+  failSync(): never;
+}
+
+interface TestNotificationMap {
+  log(msg: string): void;
+}
 
 function createDeferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -33,314 +29,169 @@ function createDeferred<T = void>() {
   return { promise, resolve };
 }
 
-function createClient(port: MessagePort) {
-  return new WorkerRpcClient<
-    LoaderRequestMap,
-    LoaderSyncRequestMap,
-    LoaderNotificationMap
-  >(port);
-}
+describe('WorkerRpcServer', () => {
+  it('handles async requests, errors, and notifications with WorkerRpcClient', async () => {
+    const { port1, port2 } = new MessageChannel();
+    const notifications: string[] = [];
 
-async function runWorkerLoaderTest(options: {
-  loaderFileName: string;
-  loaderCode: string;
-  handleIncomingRequest: HandleIncomingRequest;
-  onPorts?: (ports: { mainPort: MessagePort; workerPort: MessagePort }) => void;
-  verify: (promise: Promise<WorkerArgs>) => Promise<void>;
-}) {
-  const tempDir = await fs.mkdtemp(
-    path.join(os.tmpdir(), 'rspack-worker-rpc-'),
-  );
-  const loaderPath = path.join(tempDir, options.loaderFileName);
-  await fs.writeFile(loaderPath, options.loaderCode);
-
-  const { port1: mainPort, port2: workerPort } = new MessageChannel();
-  options.onPorts?.({ mainPort, workerPort });
-
-  try {
-    const { promise } = attachLoaderTaskServer(
-      mainPort,
-      options.handleIncomingRequest,
-    );
-
-    const entryPath = path.join(tempDir, 'entry.js');
-    worker({
-      args: ['input-code'],
-      loaderState: 'Normal' as JsLoaderState,
-      loaderContext: {
-        version: 2,
-        hot: false,
-        context: tempDir,
-        resourcePath: entryPath,
-        resourceQuery: '',
-        resourceFragment: '',
-        resource: entryPath,
-        mode: 'development',
-        sourceMap: false,
-        rootContext: tempDir,
-        loaderIndex: 0,
-        loaderChainStart: 0,
-        loaderChainEnd: 1,
-        loaders: [
-          {
-            request: loaderPath,
-            path: loaderPath,
-            query: '',
-            fragment: '',
-            type: '',
-            options: {},
-            ident: '',
-            data: null,
-            normalExecuted: false,
-            pitchExecuted: true,
-            filterMatched: false,
-            parallel: true,
-          },
-        ],
-        _compiler: { options: {} },
-        _compilation: {
-          hash: null,
-          options: { output: { environment: {} } },
-          outputOptions: { hashFunction: 'xxhash64' },
-        },
-        _module: {
-          type: 'javascript/auto',
-          identifier: entryPath,
-          request: entryPath,
-          userRequest: entryPath,
-          rawRequest: './entry.js',
-          buildInfo: {},
-        },
-      } as any,
-      workerData: { workerPort },
-    });
-
-    await options.verify(promise);
-  } finally {
-    await fs.rm(tempDir, { recursive: true, force: true });
-  }
-}
-
-describe('loader-runner WorkerRpcServer lifecycle', () => {
-  beforeAll(() => {
-    rs.stubGlobal('WEBPACK_VERSION', '5.0.0');
-    rs.stubGlobal('RSPACK_VERSION', '0.0.0');
-    rs.stubGlobal('IS_BROWSER', false);
-  });
-
-  afterAll(() => {
-    rs.unstubAllGlobals();
-  });
-  it('preserves queued done completion when worker port closes with in-flight request', async () => {
-    const { port1: mainPort, port2: workerPort } = new MessageChannel();
-    const requestStarted = createDeferred();
-    const requestDone = createDeferred();
-
-    const { promise } = attachLoaderTaskServer(mainPort, (requestType) => {
-      if (requestType === RequestType.EmitFile) {
-        requestStarted.resolve();
-        return requestDone.promise;
-      }
-      return undefined;
-    });
-
-    const client = createClient(workerPort);
-    const emitPromise = client.send(RequestType.EmitFile, 'a.txt', 'hello');
-    void emitPromise.catch(() => {});
-    await requestStarted.promise;
-
-    const closed = new Promise<void>((resolve) => {
-      mainPort.once('close', resolve);
-    });
-    client.notify('done', 'loader-output');
-    client.close();
-
-    // Wait for mainPort's close event before releasing the in-flight request.
-    await closed;
-    requestDone.resolve();
-
-    await expect(promise).resolves.toEqual(['loader-output']);
-  });
-
-  it('rejects when worker port closes before sending completion', async () => {
-    const { port1: mainPort, port2: workerPort } = new MessageChannel();
-    const { promise } = attachLoaderTaskServer(mainPort, () => undefined);
-
-    workerPort.close();
-
-    await expect(promise).rejects.toThrow('Loader worker RPC channel closed');
-  });
-
-  it('rejects with notification error instead of accepting queued done', async () => {
-    const { port1: mainPort, port2: workerPort } = new MessageChannel();
-    const seen: string[] = [];
-
-    const { promise } = attachLoaderTaskServer(
-      mainPort,
-      (requestType, ...args) => {
-        if (requestType === RequestType.AddDependency) {
-          seen.push(args[0]);
-          if (args[0] === 'bad') {
-            throw new Error('notification failed');
-          }
+    const server = new WorkerRpcServer<
+      WorkerRpcPayload<TestRequestMap>,
+      WorkerRpcPayload<TestSyncRequestMap>,
+      WorkerRpcPayload<TestNotificationMap>
+    >(port1, {
+      onRequest(payload) {
+        if (payload.requestType === 'add') {
+          return payload.data[0] + payload.data[1];
         }
-        return undefined;
+        throw new Error('boom');
       },
-    );
+      onNotification(payload) {
+        notifications.push(payload.data[0]);
+      },
+    });
 
-    const client = createClient(workerPort);
+    const client = new WorkerRpcClient<
+      TestRequestMap,
+      TestSyncRequestMap,
+      TestNotificationMap
+    >(port2);
+
     try {
-      client.notify(RequestType.AddDependency, 'bad');
-      client.notify(RequestType.AddDependency, 'good');
-      client.notify('done', 'should-not-resolve');
-
-      await expect(promise).rejects.toThrow('notification failed');
-      expect(seen).toEqual(['bad', 'good']);
+      client.notify('log', 'hello');
+      expect(await client.send('add', 2, 3)).toBe(5);
+      expect(notifications).toEqual(['hello']);
+      await expect(client.send('fail')).rejects.toThrow('boom');
     } finally {
       client.close();
+      server.close();
     }
   });
 
-  it('rejects instead of hanging when deserializeError throws on done-error', async () => {
-    const { port1: mainPort, port2: workerPort } = new MessageChannel();
-    const { promise } = attachLoaderTaskServer(mainPort, () => undefined);
+  it('tracks activeRequests and resolves whenIdle only after in-flight requests settle', async () => {
+    const { port1, port2 } = new MessageChannel();
+    const started = createDeferred();
+    const release = createDeferred<number>();
 
-    const client = createClient(workerPort);
+    const server = new WorkerRpcServer<WorkerRpcPayload<TestRequestMap>>(
+      port1,
+      {
+        onRequest() {
+          started.resolve();
+          return release.promise;
+        },
+      },
+    );
+    const client = new WorkerRpcClient<TestRequestMap>(port2);
+
     try {
-      const unstringifiableError = {
-        message: { toString: null, valueOf: null },
-      } as unknown as WorkerError;
-      client.notify('done-error', unstringifiableError);
+      const reqPromise = client.send('add', 1, 2);
+      await started.promise;
+      expect(server.activeRequests).toBe(1);
 
-      await expect(promise).rejects.toThrow(TypeError);
+      let idle = false;
+      const idlePromise = server.whenIdle().then(() => {
+        idle = true;
+      });
+      await Promise.resolve();
+      expect(idle).toBe(false);
+
+      release.resolve(3);
+      expect(await reqPromise).toBe(3);
+      await idlePromise;
+      expect(idle).toBe(true);
+      expect(server.activeRequests).toBe(0);
     } finally {
       client.close();
+      server.close();
     }
   });
 
-  it('reports emitFile failure via done-error without unhandledRejection while async loader awaits other work', async () => {
-    const unhandled: unknown[] = [];
-    const onUnhandled = (reason: unknown) => {
-      unhandled.push(reason);
-    };
-    process.on('unhandledRejection', onUnhandled);
+  it('handles sync requests and signals SharedArrayBuffer on success and error', async () => {
+    const { port1, port2 } = new MessageChannel();
+    const { port1: syncReplyRead, port2: syncReplyWrite } =
+      new MessageChannel();
 
-    const loaderGate = createDeferred();
-    (globalThis as any).__testLoaderGate = loaderGate.promise;
+    const firstDone = createDeferred();
+    const secondDone = createDeferred();
 
-    try {
-      await runWorkerLoaderTest({
-        loaderFileName: 'failing-emit-loader.mjs',
-        loaderCode: [
-          'export default async function(source) {',
-          '  this.emitFile("out.txt", "data");',
-          '  await globalThis.__testLoaderGate;',
-          '  return source;',
-          '}',
-        ].join('\n'),
-        onPorts({ workerPort }) {
-          workerPort.on('message', (msg) => {
-            if (msg?.type === 'response-error') {
-              // Yield one event-loop turn after the rejection reaches the worker so
-              // an unhandledRejection would surface before the loader completes.
-              setImmediate(() => loaderGate.resolve());
-            }
-          });
-        },
-        handleIncomingRequest(requestType) {
-          if (requestType === RequestType.EmitFile) {
-            throw new Error('emitFile boom');
-          }
-          return undefined;
-        },
-        async verify(promise) {
-          await expect(promise).rejects.toThrow('emitFile boom');
-          expect(unhandled).toEqual([]);
-        },
-      });
-    } finally {
-      delete (globalThis as any).__testLoaderGate;
-      process.off('unhandledRejection', onUnhandled);
-    }
-  });
-
-  it('settles an outstanding callback-style resolve after the loader task finishes', async () => {
-    const resolveStarted = createDeferred();
-    const resolveReply = createDeferred<[string, undefined]>();
-
-    try {
-      await runWorkerLoaderTest({
-        loaderFileName: 'dangling-resolve-loader.mjs',
-        loaderCode: [
-          'export default function(source) {',
-          '  globalThis.__testResolveSettled = new Promise((resolve) => {',
-          '    this.resolve(this.context, "./dep.js", (err, result) => {',
-          '      resolve({ err: err?.message ?? null, result });',
-          '    });',
-          '  });',
-          '  return source;',
-          '}',
-        ].join('\n'),
-        handleIncomingRequest(requestType) {
-          if (requestType === RequestType.Resolve) {
-            resolveStarted.resolve();
-            return resolveReply.promise;
-          }
-          return undefined;
-        },
-        async verify(promise) {
-          await resolveStarted.promise;
-          resolveReply.resolve(['/resolved/dep.js', undefined]);
-
-          await expect(promise).resolves.toEqual(['input-code']);
-          await expect(
-            (globalThis as any).__testResolveSettled,
-          ).resolves.toEqual({
-            err: null,
-            result: '/resolved/dep.js',
-          });
-        },
-      });
-    } finally {
-      delete (globalThis as any).__testResolveSettled;
-    }
-  });
-
-  it('drains a second emitFile queued during pendingRequests drain and reports its failure', async () => {
-    const firstEmitDone = createDeferred();
-    const secondEmitStarted = createDeferred();
-
-    await runWorkerLoaderTest({
-      loaderFileName: 'nested-emit-loader.mjs',
-      loaderCode: [
-        'export default function(source) {',
-        '  this.resolve(this.context, "./dep.js", () => {',
-        '    this.emitFile("second.txt", "second");',
-        '  });',
-        '  this.emitFile("first.txt", "first");',
-        '  return source;',
-        '}',
-      ].join('\n'),
-      handleIncomingRequest(requestType, ...args) {
-        if (requestType === RequestType.Resolve) {
-          return ['/resolved/dep.js', undefined];
+    const server = new WorkerRpcServer<
+      never,
+      WorkerRpcPayload<TestSyncRequestMap>,
+      never
+    >(port1, {
+      onSyncRequest(payload) {
+        if (payload.requestType === 'double') {
+          setImmediate(() => firstDone.resolve());
+          return payload.data[0] * 2;
         }
-        if (requestType === RequestType.EmitFile) {
-          if (args[0] === 'first.txt') {
-            return firstEmitDone.promise;
-          }
-          if (args[0] === 'second.txt') {
-            secondEmitStarted.resolve();
-            throw new Error('second emitFile failed');
-          }
-        }
-        return undefined;
-      },
-      async verify(promise) {
-        await secondEmitStarted.promise;
-        firstEmitDone.resolve();
-        await expect(promise).rejects.toThrow('second emitFile failed');
+        setImmediate(() => secondDone.resolve());
+        throw new Error('sync-boom');
       },
     });
+
+    try {
+      const sab1 = new SharedArrayBuffer(8);
+      const view1 = new Int32Array(sab1);
+      port2.postMessage(
+        {
+          type: 'request-sync',
+          id: 1,
+          payload: { requestType: 'double', data: [21] },
+          sharedBuffer: sab1,
+          responsePort: syncReplyWrite,
+        } satisfies WorkerRequestSyncMessage<
+          WorkerRpcPayload<TestSyncRequestMap>
+        >,
+        [syncReplyWrite],
+      );
+
+      await firstDone.promise;
+      expect(Atomics.load(view1, 0)).toBe(1);
+      expect(receiveMessageOnPort(syncReplyRead)?.message).toEqual({
+        type: 'response',
+        id: 1,
+        data: 42,
+      });
+
+      const sab2 = new SharedArrayBuffer(8);
+      const view2 = new Int32Array(sab2);
+      port2.postMessage({
+        type: 'request-sync',
+        id: 2,
+        payload: { requestType: 'failSync', data: [] },
+        sharedBuffer: sab2,
+      } satisfies WorkerRequestSyncMessage<
+        WorkerRpcPayload<TestSyncRequestMap>
+      >);
+
+      await secondDone.promise;
+      expect(Atomics.load(view2, 0)).toBe(1);
+      expect(receiveMessageOnPort(syncReplyRead)?.message).toMatchObject({
+        type: 'response-error',
+        id: 2,
+        error: expect.objectContaining({ message: 'sync-boom' }),
+      });
+    } finally {
+      syncReplyRead.close();
+      port2.close();
+      server.close();
+    }
+  });
+
+  it('invokes onClose once and marks server closed', () => {
+    const { port1, port2 } = new MessageChannel();
+    let closeCount = 0;
+    const server = new WorkerRpcServer(port1, {
+      onClose() {
+        closeCount++;
+      },
+    });
+
+    expect(server.isClosed).toBe(false);
+    server.close();
+    server.close();
+    expect(server.isClosed).toBe(true);
+    expect(closeCount).toBe(1);
+    port2.close();
   });
 });

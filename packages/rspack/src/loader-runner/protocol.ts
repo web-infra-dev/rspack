@@ -1,138 +1,93 @@
-import type { Logger } from '../logging/Logger';
-import type { ResolveRequest } from '../Resolver';
-import type { WorkerError } from '../util/worker/types';
+import type { CompilationId, CompilerId } from '@rspack/binding';
+import type { Diagnostic } from '../config/adapterRuleUse';
+import type { OutputNormalized } from '../config/normalization';
+import type { Mode } from '../config/types';
+import type { LogTypeEnum } from '../logging/Logger';
+import type { WorkerRpcPayload } from '../util/worker/client';
+
+export const BRIDGE_CONNECT_KEY = '__rspackLoaderBridgeConnect';
 
 export enum RequestType {
-  AddDependency = 'AddDependency',
-  AddContextDependency = 'AddContextDependency',
-  AddMissingDependency = 'AddMissingDependency',
-  AddBuildDependency = 'AddBuildDependency',
-  GetDependencies = 'GetDependencies',
-  GetContextDependencies = 'GetContextDependencies',
-  GetMissingDependencies = 'GetMissingDependencies',
-  ClearDependencies = 'ClearDependencies',
-  Resolve = 'Resolve',
-  GetResolve = 'GetResolve',
-  GetLogger = 'GetLogger',
-  EmitError = 'EmitError',
-  EmitWarning = 'EmitWarning',
-  EmitFile = 'EmitFile',
   EmitDiagnostic = 'EmitDiagnostic',
-  SetCacheable = 'SetCacheable',
-  ImportModule = 'ImportModule',
-  UpdateLoaderObjects = 'UpdateLoaderObjects',
-  UpdateBuildInfo = 'UpdateBuildInfo',
+  TakeModuleExecutionResult = 'TakeModuleExecutionResult',
+  FlushLogs = 'FlushLogs',
+  CompilationGetHash = 'CompilationGetHash',
   CompilationGetPath = 'CompilationGetPath',
   CompilationGetPathWithInfo = 'CompilationGetPathWithInfo',
   CompilationGetAssetPath = 'CompilationGetAssetPath',
   CompilationGetAssetPathWithInfo = 'CompilationGetAssetPathWithInfo',
+  GetLoaderOptionsError = 'GetLoaderOptionsError',
 }
 
-export type WorkerNotificationRequestType =
-  | RequestType.AddDependency
-  | RequestType.AddContextDependency
-  | RequestType.AddMissingDependency
-  | RequestType.AddBuildDependency
-  | RequestType.ClearDependencies
-  | RequestType.GetLogger
-  | RequestType.EmitWarning
-  | RequestType.EmitError
-  | RequestType.UpdateLoaderObjects
-  | RequestType.UpdateBuildInfo;
-
-export type HandleIncomingRequest = (
-  requestType: RequestType,
-  ...args: any[]
-) => any;
-
-// content, sourceMap, additionalData
-export type WorkerArgs = any[];
-
-export interface WorkerRpcRequest {
-  requestType: RequestType;
-  data: WorkerArgs;
+export interface WorkerCompilerOptions {
+  mode: Mode | undefined;
+  experimentsCss: boolean | undefined;
+  rootContext: string;
+  loaderOptions: Record<string, unknown> | undefined;
+  outputOptions: {
+    environment: OutputNormalized['environment'];
+    hashSalt: OutputNormalized['hashSalt'];
+    hashFunction: OutputNormalized['hashFunction'];
+    hashDigest: OutputNormalized['hashDigest'];
+    hashDigestLength: OutputNormalized['hashDigestLength'];
+  };
 }
 
-export interface WorkerDoneNotification {
-  requestType: 'done';
-  data: WorkerArgs;
+export interface WorkerLogEntry {
+  name: string;
+  type: LogTypeEnum;
+  args: any[];
 }
-
-export interface WorkerDoneErrorNotification {
-  requestType: 'done-error';
-  data: [error: WorkerError];
-}
-
-export type WorkerRpcNotification =
-  | {
-      requestType: WorkerNotificationRequestType;
-      data: WorkerArgs;
-    }
-  | WorkerDoneNotification
-  | WorkerDoneErrorNotification;
 
 export interface LoaderRequestMap {
-  [RequestType.Resolve](
-    context: string,
-    request: string,
-  ): Promise<[string | false | undefined, ResolveRequest | undefined]>;
-  [RequestType.GetResolve](
-    options: any,
-    context: string,
-    request: string,
-  ): Promise<[string | false | undefined, ResolveRequest | undefined]>;
-  [RequestType.EmitFile](
-    name: string,
-    content: any,
-    sourceMap?: any,
-    assetInfo?: any,
+  [RequestType.EmitDiagnostic](
+    compilerId: CompilerId,
+    compilationId: CompilationId,
+    diagnostic: Diagnostic,
+    moduleIdentifier: string,
   ): void;
-  [RequestType.EmitDiagnostic](diagnostic: any): void;
-  [RequestType.SetCacheable](flag: boolean): void;
-  [RequestType.ImportModule](request: string, options?: any): Promise<any>;
+  [RequestType.TakeModuleExecutionResult](
+    compilerId: CompilerId,
+    compilationId: CompilationId,
+    id: number,
+  ): unknown;
+  [RequestType.FlushLogs](
+    compilerId: CompilerId,
+    compilationId: CompilationId,
+    logs: WorkerLogEntry[],
+  ): void;
 }
 
 export interface LoaderSyncRequestMap {
-  [RequestType.GetDependencies](): string[];
-  [RequestType.GetContextDependencies](): string[];
-  [RequestType.GetMissingDependencies](): string[];
-  [RequestType.CompilationGetPath](filename: string, data?: any): string;
+  [RequestType.CompilationGetHash](compilationId: CompilationId): string | null;
+  [RequestType.CompilationGetPath](
+    compilationId: CompilationId,
+    filename: string,
+    data?: Record<string, any>,
+  ): string;
   [RequestType.CompilationGetPathWithInfo](
+    compilationId: CompilationId,
     filename: string,
-    data?: any,
+    data?: Record<string, any>,
     info?: Record<string, any>,
   ): { path: string; info: Record<string, any> };
-  [RequestType.CompilationGetAssetPath](filename: string, data?: any): string;
+  [RequestType.CompilationGetAssetPath](
+    compilationId: CompilationId,
+    filename: string,
+    data?: Record<string, any>,
+  ): string;
   [RequestType.CompilationGetAssetPathWithInfo](
+    compilationId: CompilationId,
     filename: string,
-    data?: any,
+    data?: Record<string, any>,
     info?: Record<string, any>,
   ): { path: string; info: Record<string, any> };
+  [RequestType.GetLoaderOptionsError](
+    compilerId: CompilerId,
+    ident: string,
+    loaderRequest: string,
+  ): never;
 }
 
-export interface LoaderNotificationMap {
-  [RequestType.AddDependency](file: string): void;
-  [RequestType.AddContextDependency](context: string): void;
-  [RequestType.AddMissingDependency](missing: string): void;
-  [RequestType.AddBuildDependency](file: string): void;
-  [RequestType.ClearDependencies](): void;
-  [RequestType.GetLogger](
-    id: number,
-    name: any,
-    method: keyof Logger,
-    args: unknown[],
-  ): void;
-  [RequestType.EmitError](error: WorkerError): void;
-  [RequestType.EmitWarning](warning: WorkerError): void;
-  [RequestType.UpdateLoaderObjects](
-    updates: {
-      data: any;
-      normalExecuted: boolean;
-      pitchExecuted: boolean;
-      filterMatched: boolean;
-    }[],
-  ): void;
-  [RequestType.UpdateBuildInfo](buildInfo: Record<string, unknown>): void;
-  done(...data: WorkerArgs): void;
-  'done-error'(error: WorkerError): void;
-}
+export type WorkerRpcRequest = WorkerRpcPayload<LoaderRequestMap>;
+export type WorkerRpcSyncRequest = WorkerRpcPayload<LoaderSyncRequestMap>;
