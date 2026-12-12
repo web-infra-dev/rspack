@@ -146,13 +146,7 @@ impl JsDescriptionFileData {
         None => unsafe { ToNapiValue::to_napi_value(ctx.env.raw(), ()) },
       }
     })?;
-    let compiler = crate::upgrade_compiler(env, self.compiler_id)?;
-    Ok(
-      compiler
-        .js_helpers
-        .create_description_file_data(env, read)?
-        .raw(),
-    )
+    Ok(crate::js_helpers::create_description_file_data(env, self.compiler_id, read)?.raw())
   }
 }
 
