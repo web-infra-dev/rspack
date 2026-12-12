@@ -466,7 +466,8 @@ pub struct BuildInfo {
   pub module: bool,
   pub inline_exports: bool,
   pub type_reexports_presence: TypeReexportPresenceMode,
-  pub collected_typescript_info: Option<CollectedTypeScriptInfo>,
+  #[cacheable(with=AsOption<AsInner>)]
+  pub collected_typescript_info: Option<Box<CollectedTypeScriptInfo>>,
   pub rsc: Option<Box<RscMeta>>,
   pub import_phase: ImportPhase,
   pub isolated_dts: Option<Box<IsolatedDts>>,
