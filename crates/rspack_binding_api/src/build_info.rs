@@ -11,6 +11,7 @@ use napi::{
   },
 };
 use rspack_core::{CompilationAssets, CompilerId, FreezeLock, ModuleIdentifier, WeakBindingCell};
+use rspack_intern::{Atom, IndexAtomMap};
 use rspack_napi::unknown_to_json_value;
 use rustc_hash::FxHashSet;
 
@@ -271,7 +272,7 @@ impl ToNapiValue for BuildInfo<'_> {
               <&KnownBuildInfo>::validate(env.raw(), object.raw())?;
               // Reading custom properties can invoke user getters that re-enter
               // BuildInfo or the module cache. Finish that work before borrowing either.
-              let mut extras = serde_json::Map::new();
+              let mut extras = IndexAtomMap::default();
               let names = Array::from_unknown(object.get_property_names()?.to_unknown())?;
               for index in 0..names.len() {
                 if let Some(name) = names.get::<String>(index)?
@@ -279,7 +280,7 @@ impl ToNapiValue for BuildInfo<'_> {
                 {
                   let value = object.get_named_property::<Unknown>(&name)?;
                   if let Some(json_value) = unknown_to_json_value(value)? {
-                    extras.insert(name, json_value);
+                    extras.insert(Atom::from(name), json_value);
                   }
                 }
               }
@@ -288,7 +289,11 @@ impl ToNapiValue for BuildInfo<'_> {
               let this: &mut KnownBuildInfo =
                 FromNapiMutRef::from_napi_mut_ref(env.raw(), object.raw())?;
               this.with_mut(|module| {
-                module.build_result_mut().build_info_mut().extras = extras;
+                module
+                  .build_result_mut()
+                  .build_info_mut()
+                  .extras
+                  .replace(extras);
                 Ok(())
               })
             })?;
@@ -308,11 +313,11 @@ impl ToNapiValue for BuildInfo<'_> {
         val.module.with_local_ref(|module| {
           let extras = &module.build_info().extras;
           properties.reserve(extras.len());
-          for (key, value) in extras {
+          for (key, value) in extras.iter() {
             let napi_val = ToNapiValue::to_napi_value(env, value)?;
             properties.push(
               Property::new()
-                .with_utf8_name(key)?
+                .with_utf8_name(key.as_str())?
                 .with_value(&Object::from_raw(env, napi_val)),
             );
           }
