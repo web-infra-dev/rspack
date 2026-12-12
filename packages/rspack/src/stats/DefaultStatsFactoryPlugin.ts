@@ -119,6 +119,17 @@ const MERGER: Record<
   'compilation.namedChunkGroups': mergeToObject,
 };
 
+function addPathKeys(keys: string[], directory: string, extension: string) {
+  const prefix = directory ? `${directory.replaceAll('\\', '/')}/` : '';
+  if (extension) keys.push(`${prefix}*${extension}`);
+  let end = prefix.length;
+  while (end > 0) {
+    keys.push(prefix.slice(0, end));
+    if (end === 1) break;
+    end = prefix.lastIndexOf('/', end - 2) + 1;
+  }
+}
+
 const ASSETS_GROUPERS: Record<
   string,
   (
@@ -182,22 +193,12 @@ const ASSETS_GROUPERS: Record<
           const extension = extensionMatch ? extensionMatch[1] : '';
           const pathMatch =
             groupAssetsByPath && GROUP_PATH_REGEXP.exec(asset.name);
-          const path = pathMatch ? pathMatch[1].split(/[/\\]/) : [];
-          const keys = [];
+          const keys: string[] = [];
           if (groupAssetsByPath) {
             keys.push('.');
-            if (extension)
-              keys.push(
-                path.length
-                  ? `${path.join('/')}/*${extension}`
-                  : `*${extension}`,
-              );
-            while (path.length > 0) {
-              keys.push(`${path.join('/')}/`);
-              path.pop();
-            }
-          } else {
-            if (extension) keys.push(`*${extension}`);
+            addPathKeys(keys, pathMatch ? pathMatch[1] : '', extension);
+          } else if (extension) {
+            keys.push(`*${extension}`);
           }
           return keys;
         },
@@ -407,21 +408,11 @@ const MODULES_GROUPERS = (
           const extension = extensionMatch ? extensionMatch[1] : '';
           const pathMatch =
             groupModulesByPath && GROUP_PATH_REGEXP.exec(resource);
-          const path = pathMatch ? pathMatch[1].split(/[/\\]/) : [];
-          const keys = [];
+          const keys: string[] = [];
           if (groupModulesByPath) {
-            if (extension)
-              keys.push(
-                path.length
-                  ? `${path.join('/')}/*${extension}`
-                  : `*${extension}`,
-              );
-            while (path.length > 0) {
-              keys.push(`${path.join('/')}/`);
-              path.pop();
-            }
-          } else {
-            if (extension) keys.push(`*${extension}`);
+            addPathKeys(keys, pathMatch ? pathMatch[1] : '', extension);
+          } else if (extension) {
+            keys.push(`*${extension}`);
           }
           return keys;
         },
