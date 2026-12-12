@@ -26,17 +26,29 @@ it("should preserve this context on direct and re-exported namespaces and object
 	expect(directObj.who()).toBe(directObj);
 	expect(directObj.who().val).toBe(31);
 
+	expect(directObj?.who()).toBe(directObj);
+	expect(directObj?.who().val).toBe(31);
+
 	expect(directObjNs.obj.who()).toBe(directObjNs.obj);
 	expect(directObjNs.obj.who().val).toBe(37);
 
+	expect(directObjNs.obj?.who()).toBe(directObjNs.obj);
+	expect(directObjNs.obj?.who().val).toBe(37);
+
 	expect(sub.who()).toBe(sub);
 	expect(sub.who().val).toBe(42);
+
+	expect(sub?.who()).toBe(sub);
+	expect(sub?.who().val).toBe(42);
 
 	expect(onlyReexportSub.who()).toBe(onlyReexportSub);
 	expect(onlyReexportSub.who().val).toBe(123);
 
 	expect(nested.sub.who()).toBe(nested.sub);
 	expect(nested.sub.who().val).toBe(42);
+
+	expect(nested.sub?.who()).toBe(nested.sub);
+	expect(nested.sub?.who().val).toBe(42);
 
 	expect(nested.onlyReexportSub.who()).toBe(nested.onlyReexportSub);
 	expect(nested.onlyReexportSub.who().val).toBe(123);
@@ -46,6 +58,9 @@ it("should preserve this context on direct and re-exported namespaces and object
 
 	expect(obj.who()).toBe(obj);
 	expect(obj.who().val).toBe(7);
+
+	expect(obj?.who()).toBe(obj);
+	expect(obj?.who().val).toBe(7);
 
 	expect(sub.obj.who()).toBe(obj);
 	expect(sub.obj.who().val).toBe(7);
@@ -60,6 +75,12 @@ it("should preserve this context on direct and re-exported namespaces and object
 it("should handle CJS, JSON, and ASI-unsafe default import calls", () => {
 	expect(cjs.who()).toBe(cjs);
 	expect(cjs.who().val).toBe(55);
+
+	expect(cjs?.who()).toBe(cjs);
+	expect(cjs?.who().val).toBe(55);
+
+	expect(cjs.who?.()).toBe(cjs);
+	expect(cjs.who?.().val).toBe(55);
 
 	expect(reexportCjs.who()).toBe(cjs);
 	expect(reexportCjs.who().val).toBe(55);
@@ -83,7 +104,9 @@ it("should handle CJS, JSON, and ASI-unsafe default import calls", () => {
 	expect(typeof guard).toBe("function");
 
 	expect(arr.map(x => x * 2)).toEqual([2, 4, 6]);
+	expect(arr?.map(x => x * 2)).toEqual([2, 4, 6]);
 	expect(data.items.map(x => x + 1)).toEqual([3, 5, 7]);
+	expect(data.items?.map(x => x + 1)).toEqual([3, 5, 7]);
 	expect(data.nested.text.toUpperCase()).toBe("JSON");
 });
 

@@ -403,7 +403,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       .javascript_options
       .strict_this_context_on_imports
       .unwrap_or(false)
-      && !direct_import;
+      && !direct_import
+      && members.len() == non_optional_members.len();
     let dep_id = *dep.id();
     let dep_idx = parser.next_dependency_idx();
     parser.add_dependency(BoxDependency::new(dep));
