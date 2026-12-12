@@ -1855,8 +1855,8 @@ impl JavascriptParser<'_> {
     let ast = self.ast.ast;
     let mut names = Vec::new();
     let mut is_call = false;
-    for i in (0..self.property_accesses.len()).rev() {
-      match self.property_accesses[i] {
+    for &access in self.property_accesses.iter().rev() {
+      match access {
         PropertyAccess::Member(member, call)
           if member.object(ast).span(ast) == span && !member.optional(ast) =>
         {
@@ -1881,14 +1881,9 @@ impl JavascriptParser<'_> {
     if names.is_empty() {
       return None;
     }
+    let strict = self.javascript_options.strict_this_context_on_imports == Some(true);
     Some(if is_call {
-      ReferencedSpecifier::new_call(
-        names,
-        self
-          .javascript_options
-          .strict_this_context_on_imports
-          .unwrap_or(false),
-      )
+      ReferencedSpecifier::new_call(names, strict)
     } else {
       ReferencedSpecifier::new(names)
     })

@@ -299,27 +299,17 @@ impl Dependency for ESMImportSpecifierDependency {
     exports_info_artifact: &ExportsInfoArtifact,
     _runtime: Option<&RuntimeSpec>,
   ) -> Vec<ReferencedExport> {
-    let ids = self.get_ids(module_graph);
-    let full_path;
-    let (mut ids, method_call, namespace_object_as_context) = match self.properties.as_deref() {
-      Some(ImportProperties::Computed(suffix)) => {
-        full_path = ids
-          .iter()
-          .chain(&suffix.names)
-          .cloned()
-          .collect::<ReferencedExportPath>();
-        (
-          full_path.as_slice(),
-          suffix.is_call,
-          suffix.namespace_object_as_context,
-        )
-      }
-      _ => (
-        ids,
-        self.call && !self.direct_import,
-        self.namespace_object_as_context,
-      ),
-    };
+    let mut ids = self.get_ids(module_graph);
+    let mut method_call = self.call && !self.direct_import;
+    let mut namespace_object_as_context = self.namespace_object_as_context;
+    let mut path;
+    if let Some(ImportProperties::Computed(suffix)) = self.properties.as_deref() {
+      path = ReferencedExportPath::from(ids);
+      path.extend(suffix.names.iter().cloned());
+      ids = &path;
+      method_call = suffix.is_call;
+      namespace_object_as_context = suffix.namespace_object_as_context;
+    }
     if ids.is_empty() {
       return self.get_referenced_exports_in_destructuring(None);
     }

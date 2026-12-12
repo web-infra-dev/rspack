@@ -125,9 +125,7 @@ impl<'parser> JavascriptParser<'parser> {
             result.set_number(left.number() + right.number());
           }
           BinaryOperator::Add if left.is_string() || right.is_string() => {
-            let mut value = left.as_string()?;
-            value.push_str(&right.as_string()?);
-            result.set_string(value);
+            result.set_string(left.as_string()? + &right.as_string()?);
           }
           BinaryOperator::StrictEqual => result.set_bool(left.compare_compile_time_value(&right)),
           BinaryOperator::StrictNotEqual => {

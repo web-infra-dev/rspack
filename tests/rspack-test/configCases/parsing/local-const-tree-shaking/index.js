@@ -15,7 +15,12 @@ const scopedKey = prefix + "era";
 const String = () => "Camera";
 const opaqueKey = String("Unused");
 
-it("narrows ESM namespace reads, calls, `in`, and destructuring without rewriting runtime keys", () => {
+it("preserves export guards for statically evaluated keys", () => {
+  if (MISSING_KEY in InNs) InNs.missing();
+  if ("missing!".slice(0, 7) in InNs) InNs.missing();
+});
+
+it("narrows namespace reads and calls without rewriting runtime keys", () => {
   const readOuter = () => Icons[outerKey];
   function members() {
     const prefix = "Cam";
@@ -30,7 +35,9 @@ it("narrows ESM namespace reads, calls, `in`, and destructuring without rewritin
   expect([Icons.unusedUsed, Icons.sub.unusedUsed]).toEqual([false, false]);
   expect(members.toString()).toMatch(/\[key\],\s*[\w$]+\[key\]\(\),/);
   expect(readOuter.toString()).toContain("[outerKey]");
+});
 
+it("keeps runtime keys in membership checks and destructuring", () => {
   function membershipAndDestructure() {
     const localKey = "Camera";
     const missing = "missing";
@@ -59,9 +66,11 @@ it("handles primitive keys and bails out on untracked keys", () => {
   const s64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
   const tooLong = s64 + s64 + s64 + s64 + "x";
   const { [emoji.slice(2)]: slicedCam } = SliceNs;
-  expect([ArrayKeyNs[array](), ArrayKeyNs.unusedUsed, tooLong in LongKeyNs, LongKeyNs.unusedUsed, slicedCam()]).toEqual([
-    "camera", true, false, true, "camera"
-  ]);
+  expect(ArrayKeyNs[array]()).toBe("camera");
+  expect(ArrayKeyNs.unusedUsed).toBe(true);
+  expect(tooLong in LongKeyNs).toBe(false);
+  expect(LongKeyNs.unusedUsed).toBe(true);
+  expect(slicedCam()).toBe("camera");
 });
 
 it("distinguishes lone surrogates from the replacement character in property keys", () => {
@@ -97,22 +106,11 @@ it("keeps calls to a shadowed built-in in computed keys", () => {
   expect(calls).toBe(2);
 });
 
-const earlyReads = [
-  () => ShortNs[lateKey],
-  () => lateKey in ShortNs,
-  () => {
-    const { [lateKey]: camera } = ShortNs;
-    return camera;
-  },
-].map(access => {
-  try {
-    access();
-  } catch (error) {
-    return error.name;
-  }
-});
+// Run during module evaluation, before the top-level binding is initialized.
+expect(() => ShortNs[lateKey]).toThrow(ReferenceError);
+expect(() => lateKey in ShortNs).toThrow(ReferenceError);
+expect(() => {
+  const { [lateKey]: camera } = ShortNs;
+  return camera;
+}).toThrow(ReferenceError);
 const lateKey = "Camera";
-
-it("preserves the temporal dead zone for reads, membership and destructuring", () => {
-  expect(earlyReads).toEqual(["ReferenceError", "ReferenceError", "ReferenceError"]);
-});

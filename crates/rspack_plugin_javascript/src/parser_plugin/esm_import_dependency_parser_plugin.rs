@@ -59,25 +59,6 @@ fn is_esm_specifier_reference(
     .is_some()
 }
 
-fn add_import_dependency(
-  parser: &mut JavascriptParser,
-  range: DependencyRange,
-  dep: ESMImportSpecifierDependency,
-) {
-  let dep_id = *dep.id();
-  let dep_idx = parser.next_dependency_idx();
-  parser.add_dependency(BoxDependency::new(dep));
-
-  if let Some(in_guard) = parser.dependencies_in_branch_guard.as_mut() {
-    in_guard.insert(range, dep_id);
-  }
-
-  InnerGraphParserPlugin::on_usage(
-    parser,
-    InnerGraphUsageOperation::ESMImportSpecifier(dep_idx),
-  );
-}
-
 fn check_import_phase(parser: &mut JavascriptParser, phase: ImportPhase) {
   if !parser.compiler_options.experiments.defer_import && phase == ImportPhase::Defer {
     parser.add_error(rspack_error::error!("deferImport is still an experimental feature. To continue using it, please enable 'experiments.deferImport'.").into());
@@ -243,7 +224,18 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     );
     dep.evaluated_in_operator = true;
 
-    add_import_dependency(parser, range, dep);
+    let dep_id = *dep.id();
+    let dep_idx = parser.next_dependency_idx();
+    parser.add_dependency(BoxDependency::new(dep));
+
+    if let Some(in_guard) = parser.dependencies_in_branch_guard.as_mut() {
+      in_guard.insert(range, dep_id);
+    }
+
+    InnerGraphParserPlugin::on_usage(
+      parser,
+      InnerGraphUsageOperation::ESMImportSpecifier(dep_idx),
+    );
 
     Some(true)
   }
@@ -338,7 +330,18 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     if let Some(suffix) = referenced_specifier {
       dep.set_computed_properties(suffix);
     }
-    add_import_dependency(parser, range, dep);
+    let dep_id = *dep.id();
+    let dep_idx = parser.next_dependency_idx();
+    parser.add_dependency(BoxDependency::new(dep));
+
+    if let Some(in_guard) = parser.dependencies_in_branch_guard.as_mut() {
+      in_guard.insert(range, dep_id);
+    }
+
+    InnerGraphParserPlugin::on_usage(
+      parser,
+      InnerGraphUsageOperation::ESMImportSpecifier(dep_idx),
+    );
 
     Some(true)
   }
@@ -404,7 +407,18 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       .unwrap_or(false)
       && !direct_import
       && members.len() == non_optional_members.len();
-    add_import_dependency(parser, range, dep);
+    let dep_id = *dep.id();
+    let dep_idx = parser.next_dependency_idx();
+    parser.add_dependency(BoxDependency::new(dep));
+
+    if let Some(in_guard) = parser.dependencies_in_branch_guard.as_mut() {
+      in_guard.insert(range, dep_id);
+    }
+
+    InnerGraphParserPlugin::on_usage(
+      parser,
+      InnerGraphUsageOperation::ESMImportSpecifier(dep_idx),
+    );
 
     parser.walk_arguments(ast.nodes(call_expr.arguments(ast)));
     Some(true)
@@ -470,7 +484,18 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     {
       dep.set_computed_properties(suffix);
     }
-    add_import_dependency(parser, range, dep);
+    let dep_id = *dep.id();
+    let dep_idx = parser.next_dependency_idx();
+    parser.add_dependency(BoxDependency::new(dep));
+
+    if let Some(in_guard) = parser.dependencies_in_branch_guard.as_mut() {
+      in_guard.insert(range, dep_id);
+    }
+
+    InnerGraphParserPlugin::on_usage(
+      parser,
+      InnerGraphUsageOperation::ESMImportSpecifier(dep_idx),
+    );
 
     Some(true)
   }
