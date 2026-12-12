@@ -58,6 +58,23 @@ export default {
             isWarm ? 1 : 2,
             'expected both graphs unless parent was restored from cache',
           );
+          const bundled = defaultStats[0].modules!.filter(
+            (module) => !module.buildTimeExecuted,
+          );
+          const parent = bundled.find((module) => module.name === './parent.js');
+          assert(parent?.identifier);
+          for (const name of ['./first.js', './second.js']) {
+            const target = bundled.find((module) => module.name === name);
+            assert(
+              target?.reasons?.some(
+                (reason) =>
+                  reason.moduleIdentifier === parent.identifier &&
+                  reason.moduleName === parent.name &&
+                  reason.moduleId === parent.id,
+              ),
+              `expected a reason from parent.js in ${name}`,
+            );
+          }
           let sharedIssuerRecords = 0;
           stats.compilation.hooks.statsFactory.tap(
             'IssuerInformationCacheContract',
