@@ -1,10 +1,8 @@
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   DependencyCodeGeneration, DependencyId, DependencyLocation, DependencyRange, DependencyTemplate,
-  DependencyTemplateType, ImportPhase, RuntimeCondition, TemplateContext, TemplateReplaceSource,
+  DependencyTemplateType, ImportPhase, TemplateContext, TemplateReplaceSource,
 };
-
-use crate::dependency::import_emitted_runtime;
 
 #[cacheable]
 #[derive(Debug)]
@@ -62,6 +60,7 @@ impl DependencyTemplate for ESMAcceptDependencyTemplate {
 
     let TemplateContext {
       compilation,
+      emitted_imports,
       module,
       runtime,
       runtime_template,
@@ -71,29 +70,21 @@ impl DependencyTemplate for ESMAcceptDependencyTemplate {
     let mut content = String::default();
     let module_graph = compilation.get_module_graph();
     let module_identifier = module.identifier();
-    dep.dependency_ids.iter().for_each(|id| {
-      let dependency = module_graph.dependency_by_id(id);
-      let target_module = module_graph.get_module_by_dependency_id(dependency.id());
-      let runtime_condition = match target_module {
-        Some(target_module) => {
-          import_emitted_runtime::get_runtime(&module_identifier, &target_module.identifier())
-        }
-        None => RuntimeCondition::Boolean(false),
+    for id in &dep.dependency_ids {
+      let target_module = module_graph.get_module_by_dependency_id(id);
+      let Some(runtime_condition) =
+        target_module.and_then(|target| emitted_imports.as_ref()?.get(&target.identifier()))
+      else {
+        continue;
       };
 
-      if matches!(runtime_condition, RuntimeCondition::Boolean(false)) {
-        return;
-      }
-
-      let condition = {
-        runtime_template.runtime_condition_expression(
-          &compilation.build_chunk_graph_artifact.chunk_graph,
-          Some(&runtime_condition),
-          *runtime,
-        )
-      };
-
-      let module_dependency = dependency
+      let condition = runtime_template.runtime_condition_expression(
+        &compilation.build_chunk_graph_artifact.chunk_graph,
+        Some(runtime_condition),
+        *runtime,
+      );
+      let module_dependency = module_graph
+        .dependency_by_id(id)
         .as_module_dependency()
         .expect("should be module dependency");
       let phase = ImportPhase::Evaluation;
@@ -124,7 +115,7 @@ impl DependencyTemplate for ESMAcceptDependencyTemplate {
         content.push_str(&stmts);
         content.push_str("\n}\n");
       }
-    });
+    }
 
     if dep.has_callback {
       source.insert(

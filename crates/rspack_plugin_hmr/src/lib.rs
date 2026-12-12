@@ -1076,13 +1076,11 @@ async fn normal_module_factory_parser(
   _parser_options: Option<&ParserOptions>,
 ) -> Result<()> {
   if let Some(parser) = parser.downcast_mut::<JavaScriptParserAndGenerator>() {
-    if module_type.is_js_auto() {
-      parser.add_parser_plugin(Box::new(ModuleHotReplacementParserPlugin::new()));
-      parser.add_parser_plugin(Box::new(ImportMetaHotReplacementParserPlugin::new()));
-    } else if module_type.is_js_dynamic() {
-      parser.add_parser_plugin(Box::new(ModuleHotReplacementParserPlugin::new()));
-    } else if module_type.is_js_esm() {
-      parser.add_parser_plugin(Box::new(ImportMetaHotReplacementParserPlugin::new()));
+    if module_type.is_js_auto() || module_type.is_js_dynamic() {
+      parser.add_parser_plugin(Box::new(ModuleHotReplacementParserPlugin));
+    }
+    if module_type.is_js_auto() || module_type.is_js_esm() {
+      parser.add_parser_plugin(Box::new(ImportMetaHotReplacementParserPlugin));
     }
   } else if matches!(
     module_type,

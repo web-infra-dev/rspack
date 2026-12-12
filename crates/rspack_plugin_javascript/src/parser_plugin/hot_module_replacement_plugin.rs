@@ -9,7 +9,6 @@ use crate::{
   dependency::{
     ESMAcceptDependency, ImportMetaHotAcceptDependency, ImportMetaHotDeclineDependency,
     ModuleArgumentDependency, ModuleHotAcceptDependency, ModuleHotDeclineDependency,
-    import_emitted_runtime,
   },
   parser_plugin::JavascriptParserPlugin,
   utils::eval,
@@ -119,17 +118,7 @@ impl JavascriptParser<'_> {
   }
 }
 
-pub struct ModuleHotReplacementParserPlugin {
-  _private: (),
-}
-
-impl ModuleHotReplacementParserPlugin {
-  #[allow(clippy::new_without_default)]
-  pub fn new() -> Self {
-    import_emitted_runtime::init_map();
-    Self { _private: () }
-  }
-}
+pub struct ModuleHotReplacementParserPlugin;
 
 #[rspack_macros::implemented_javascript_parser_hooks]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ModuleHotReplacementParserPlugin {
@@ -188,17 +177,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ModuleHotReplacementParserPlugin
   }
 }
 
-pub struct ImportMetaHotReplacementParserPlugin {
-  _private: (),
-}
-
-impl ImportMetaHotReplacementParserPlugin {
-  #[allow(clippy::new_without_default)]
-  pub fn new() -> Self {
-    import_emitted_runtime::init_map();
-    Self { _private: () }
-  }
-}
+pub struct ImportMetaHotReplacementParserPlugin;
 
 #[rspack_macros::implemented_javascript_parser_hooks]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaHotReplacementParserPlugin {
