@@ -1696,7 +1696,7 @@ impl<'parser> JavascriptParser<'parser> {
     drive.finish(self);
   }
 
-  fn set_strict(&mut self, value: bool) {
+  pub(crate) fn set_strict(&mut self, value: bool) {
     let current_scope = self
       .definitions_db
       .expect_get_mut_scope(self.definitions_db.current_scope());

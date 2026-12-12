@@ -5,8 +5,9 @@ use rspack_core::{
 };
 use rspack_util::{SpanExt, swc::AstSubRangeExt};
 use swc_next_ecma_ast::{
-  AwaitExpression, CallExpression, ForOfStatement, GetSpan, Program, Span, StmtData,
-  ThisExpression, UnaryExpression, VariableDeclaration,
+  ArrowFunctionExpression, Ast, AwaitExpression, CallExpression, Expr, ForOfStatement, Function,
+  GetSpan, Program, PropertyDefinition, Span, StaticBlock, Stmt, StmtData, ThisExpression,
+  UnaryExpression, VariableDeclaration, VariableKind, Visit, VisitWith,
 };
 
 use super::{JavascriptParserPlugin, javascript_meta_info_plugin::has_top_level_using_declaration};
@@ -15,6 +16,71 @@ use crate::{
   utils::eval::BasicEvaluatedExpression,
   visitors::{JavascriptParser, create_traceable_error},
 };
+
+struct TopLevelAwaitFinder<'a> {
+  ast: &'a Ast<'a>,
+  found: bool,
+}
+
+impl<'a> Visit<'a> for TopLevelAwaitFinder<'a> {
+  fn ast(&self) -> &Ast<'a> {
+    self.ast
+  }
+
+  fn visit_stmt(&mut self, node: Stmt) {
+    if !self.found {
+      node.visit_children_with(self);
+    }
+  }
+
+  fn visit_expr(&mut self, node: Expr) {
+    if !self.found {
+      node.visit_children_with(self);
+    }
+  }
+
+  fn visit_await_expression(&mut self, _node: AwaitExpression) {
+    self.found = true;
+  }
+
+  fn visit_for_of_statement(&mut self, node: ForOfStatement) {
+    if node.r#await(self.ast) {
+      self.found = true;
+    } else if !self.found {
+      node.visit_children_with(self);
+    }
+  }
+
+  fn visit_variable_declaration(&mut self, node: VariableDeclaration) {
+    if node.kind(self.ast) == VariableKind::AwaitUsing {
+      self.found = true;
+    } else if !self.found {
+      node.visit_children_with(self);
+    }
+  }
+
+  fn visit_function(&mut self, _node: Function) {}
+
+  fn visit_arrow_function_expression(&mut self, _node: ArrowFunctionExpression) {}
+
+  fn visit_static_block(&mut self, _node: StaticBlock) {}
+
+  fn visit_property_definition(&mut self, node: PropertyDefinition) {
+    node.decorators(self.ast).visit_with(self);
+    if node.computed(self.ast) {
+      node.key(self.ast).visit_with(self);
+    }
+  }
+}
+
+fn has_top_level_await(source: &str, ast: &Ast<'_>, program: Program) -> bool {
+  if !source.contains("await") {
+    return false;
+  }
+  let mut finder = TopLevelAwaitFinder { ast, found: false };
+  program.body(ast).visit_with(&mut finder);
+  finder.found
+}
 
 impl JavascriptParser<'_> {
   fn throw_top_level_await_error(&mut self, msg: String, span: Span) {
@@ -52,10 +118,10 @@ fn is_non_esm_identifier(name: &str) -> bool {
 // Port from https://github.com/webpack/webpack/blob/main/lib/dependencies/HarmonyDetectionParserPlugin.js
 #[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMDetectionParserPlugin {
-  fn program(&self, parser: &mut JavascriptParser<'p>, _program: Program) -> Option<bool> {
+  fn program(&self, parser: &mut JavascriptParser<'p>, program: Program) -> Option<bool> {
     let is_strict_esm = matches!(parser.module_type, ModuleType::JsEsm);
     let ast = parser.ast.ast;
-    let has_esm_declaration = ast.nodes(_program.body(ast)).any(|statement| {
+    let has_esm_declaration = ast.nodes(program.body(ast)).any(|statement| {
       matches!(
         ast.stmt_data(statement),
         StmtData::ImportDeclaration(_)
@@ -66,11 +132,14 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMDetectionParserPlugin {
           | StmtData::TsNamespaceExportDeclaration(_)
       )
     });
-    let is_esm = is_strict_esm || has_esm_declaration;
+    let is_esm =
+      is_strict_esm || has_esm_declaration || has_top_level_await(parser.source, ast, program);
 
     if is_esm {
+      parser.is_esm = true;
+      parser.set_strict(true);
       parser.add_presentational_dependency(Arc::new(ESMCompatibilityDependency::new(
-        has_top_level_using_declaration(parser.ast.ast, _program),
+        has_top_level_using_declaration(parser.ast.ast, program),
       )));
       parser.build_meta.set_esm(true);
       parser
