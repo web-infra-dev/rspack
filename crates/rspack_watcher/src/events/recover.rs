@@ -39,8 +39,8 @@ impl RecoveryAccumulator {
         && DirectoryWatcher::owner(&ev.path)
           .and_then(|owner_dir| manager.directories.get(&owner_dir))
           .is_some_and(|dw| {
-            dw.entry_subscribers().has_missing(&ev.path)
-              && !dw.entry_subscribers().has_file(&ev.path)
+            dw.routes().entry_subscribers().has_missing(&ev.path)
+              && !dw.routes().entry_subscribers().has_file(&ev.path)
           }) {
         FsEventKind::Create
       } else {
@@ -164,7 +164,7 @@ pub(super) async fn recover_reappeared_subtrees(
     .filter(|entry| {
       let dw = entry.value();
       !dw.nested_watching
-        && dw.has_any_subscriber()
+        && dw.routes().has_any_subscriber()
         && (dw.path == *norm || dw.path.starts_with(norm))
     })
     .map(|entry| entry.key().clone())

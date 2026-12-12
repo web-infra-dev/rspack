@@ -49,6 +49,7 @@ struct TimeInfoCollector {
   file_timestamps: TimeInfoEntries,
   dir_summaries: FxHashMap<InternedPath, DirSummary>,
   dw_safe_times: Vec<(InternedPath, u64)>,
+  non_lexical_parents: FxHashMap<InternedPath, Vec<InternedPath>>,
   missing_dir_entries: Vec<InternedPath>,
   non_nested_dirs: Vec<InternedPath>,
   untracked_files: Vec<(InternedPath, InternedPath)>,
@@ -62,6 +63,7 @@ impl TimeInfoCollector {
       file_timestamps: TimeInfoEntries::with_capacity(dir_count * 4),
       dir_summaries: FxHashMap::with_capacity_and_hasher(dir_count, Default::default()),
       dw_safe_times: Vec::with_capacity(dir_count),
+      non_lexical_parents: FxHashMap::default(),
       missing_dir_entries: Vec::new(),
       non_nested_dirs: Vec::new(),
       untracked_files: Vec::new(),
@@ -87,7 +89,32 @@ impl TimeInfoCollector {
     if local_safe_time > 0 {
       self.dw_safe_times.push((dw.path.clone(), local_safe_time));
     }
-    if dw.is_active_directory() {
+    if dw.routes().has_entry_forwards() {
+      dw.routes()
+        .for_each_entry_forward_pair(|target_file, parent| {
+          if let Some(ft) = dw.files.get(target_file).and_then(|rec| rec.time) {
+            let safe_time = ft.narrowed().safe_time;
+            if safe_time > 0 {
+              self.dw_safe_times.push((parent.clone(), safe_time));
+            }
+          }
+        });
+    }
+    if dw.has_forward_parents() {
+      let lexical_owner = DirectoryWatcher::owner(&dw.path);
+      let mut extra_parents = Vec::new();
+      dw.routes().for_each_forward_parent(|parent| {
+        if lexical_owner.as_ref() != Some(parent) {
+          extra_parents.push(parent.clone());
+        }
+      });
+      if !extra_parents.is_empty() {
+        self
+          .non_lexical_parents
+          .insert(dw.path.clone(), extra_parents);
+      }
+    }
+    if dw.is_active_directory() && (dw.has_explicit_directory_sub() || dw.nested_watching) {
       let summary = build_dir_summary(dw, local_safe_time, follow_symlinks);
       if summary.disk_state == DirDiskState::Absent {
         self.has_absent_dir = true;
@@ -120,7 +147,7 @@ impl TimeInfoCollector {
     dw: &DirectoryWatcher,
     exported_files: &InternedPathSet,
   ) {
-    for (target, entry_subs) in dw.entry_subscribers().iter() {
+    for (target, entry_subs) in dw.routes().entry_subscribers().iter() {
       let path = target.as_interned();
       if exported_files.contains(path) {
         continue;
@@ -214,13 +241,41 @@ impl TimeInfoCollector {
   }
 
   fn propagate_ancestor_safe_times(&mut self) {
+    if self.non_lexical_parents.is_empty() {
+      for (dw_path, safe_time) in std::mem::take(&mut self.dw_safe_times) {
+        for ancestor in dw_path.ancestors() {
+          let norm = normalize_dir_path(&InternedPath::from(ancestor));
+          if let Some(summary) = self.dir_summaries.get_mut(&norm)
+            && summary.disk_state == DirDiskState::Directory
+          {
+            summary.safe_time = summary.safe_time.max(safe_time);
+          }
+        }
+      }
+      return;
+    }
+
     for (dw_path, safe_time) in std::mem::take(&mut self.dw_safe_times) {
-      for ancestor in dw_path.ancestors() {
-        let norm = normalize_dir_path(&InternedPath::from(ancestor));
-        if let Some(summary) = self.dir_summaries.get_mut(&norm)
+      let mut stack = vec![dw_path.clone()];
+      let mut visited = InternedPathSet::default();
+      visited.insert(dw_path);
+      while let Some(current) = stack.pop() {
+        if let Some(summary) = self.dir_summaries.get_mut(&current)
           && summary.disk_state == DirDiskState::Directory
         {
           summary.safe_time = summary.safe_time.max(safe_time);
+        }
+        if let Some(parents) = self.non_lexical_parents.get(&current) {
+          for parent in parents {
+            if visited.insert(parent.clone()) {
+              stack.push(parent.clone());
+            }
+          }
+        }
+        if let Some(owner) = DirectoryWatcher::owner(&current)
+          && visited.insert(owner.clone())
+        {
+          stack.push(owner);
         }
       }
     }
@@ -295,7 +350,7 @@ fn build_dir_summary(
   if follow_symlinks {
     logical_dirs.retain(|logical| logical.normalized_dir() == dw.path);
   }
-  if (dw.parent_context.is_some() || logical_dirs.is_empty())
+  if (dw.has_forward_parents() || logical_dirs.is_empty())
     && !logical_dirs
       .iter()
       .any(|logical| logical.as_interned() == &dw.path)

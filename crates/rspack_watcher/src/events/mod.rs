@@ -2,6 +2,7 @@ mod associations;
 mod present;
 mod recover;
 mod remove;
+mod symlink_sync;
 
 use std::sync::{Arc, Mutex};
 
@@ -119,14 +120,37 @@ pub(crate) async fn process_watch_event(
 
   let PresentUpdate::Proceed {
     scan_new_subdir: needs_new_subdir_scan,
-  } = update_present_entry(manager, &target, &entry, origin, appeared)
+    symlink_watch_patterns,
+    rewatch_dir,
+  } = update_present_entry(manager, &target, &entry, origin, appeared).await
   else {
     return None;
   };
 
+  if let Some(dw_lock) = disk_watcher {
+    if let Some(dir) = rewatch_dir
+      && crate::USE_DIRECTORY_WATCHES
+    {
+      dw_lock.lock().expect("lock disk watcher").rewatch_dir(&dir);
+    }
+    if !symlink_watch_patterns.is_empty() {
+      dw_lock
+        .lock()
+        .expect("lock disk watcher")
+        .watch_additional_patterns(&symlink_watch_patterns);
+    }
+  }
+
   let mut recovery = RecoveryAccumulator::default();
   if needs_new_subdir_scan {
     scan_new_subdir(manager, &target.norm, disk_watcher, &mut recovery).await;
+  }
+  if !matches!(origin, EventOrigin::Scan) && manager.follow_symlinks {
+    let alias_subdirs =
+      symlink_sync::mirror_present_to_symlink_aliases(manager, target.path, &entry);
+    for alias_subdir in alias_subdirs {
+      scan_new_subdir(manager, &alias_subdir, disk_watcher, &mut recovery).await;
+    }
   }
   if entry.effective_dir {
     recover_absent_explicit_dirs(manager, &target.norm, disk_watcher, &mut recovery).await;
@@ -222,7 +246,11 @@ fn is_relevant_disk_event(manager: &WatcherManager, target: &EventTarget<'_>) ->
   if let Some(owner_dir) = target.owner.as_ref()
     && let Some(dw) = manager.directories.get(owner_dir)
     && (dw.nested_watching
-      || dw.entry_subscribers().has_file_or_missing(target.path)
+      || dw
+        .routes()
+        .entry_subscribers()
+        .has_file_or_missing(target.path)
+      || dw.routes().has_entry_forward(target.path)
       || dw.has_parent_watch_target(&target.norm)
       || dw.directories.contains(&target.norm)
       || dw.files.contains_key(target.path)
@@ -243,7 +271,7 @@ fn is_relevant_disk_event(manager: &WatcherManager, target: &EventTarget<'_>) ->
       && manager
         .directories
         .get(&ancestor_owner)
-        .is_some_and(|dw| dw.entry_subscribers().has_missing(&ancestor))
+        .is_some_and(|dw| dw.routes().entry_subscribers().has_missing(&ancestor))
     {
       return true;
     }

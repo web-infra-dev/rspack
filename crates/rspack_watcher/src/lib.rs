@@ -6,6 +6,7 @@ mod executor;
 mod ignored;
 mod link_resolver;
 mod paths;
+mod router;
 mod scan;
 mod subscriptions;
 mod time;
@@ -165,15 +166,16 @@ pub(crate) fn spawn_current_thread_runtime(
 fn merge_watch_patterns(
   explicit: Vec<WatchPattern>,
   nested_dirs: Vec<InternedPath>,
+  symlink_patterns: Vec<WatchPattern>,
 ) -> Vec<WatchPattern> {
   let mut by_path: InternedPathMap<notify::RecursiveMode> =
     InternedPathMap::with_capacity_and_hasher(
-      explicit.len() + nested_dirs.len(),
+      explicit.len() + nested_dirs.len() + symlink_patterns.len(),
       Default::default(),
     );
-  for pattern in explicit {
+  let insert_pattern = |map: &mut InternedPathMap<notify::RecursiveMode>, pattern: WatchPattern| {
     let key = watcher_manager::normalize_dir_path(&pattern.path);
-    by_path
+    map
       .entry(key)
       .and_modify(|mode| {
         if pattern.mode == notify::RecursiveMode::Recursive {
@@ -181,12 +183,50 @@ fn merge_watch_patterns(
         }
       })
       .or_insert(pattern.mode);
+  };
+  for pattern in explicit {
+    insert_pattern(&mut by_path, pattern);
   }
   for path in nested_dirs {
     let key = watcher_manager::normalize_dir_path(&path);
     by_path
       .entry(key)
       .or_insert(notify::RecursiveMode::NonRecursive);
+  }
+  if !USE_DIRECTORY_WATCHES && !symlink_patterns.is_empty() {
+    // On recursive-root platforms (macOS/Windows), explicit patterns hold at
+    // most one common root; skip external symlink targets already covered by it
+    // to avoid registering duplicate FSEvents/RDCW streams.
+    // On Linux (`USE_DIRECTORY_WATCHES`), `notify` runs with
+    // `follow_symlinks(false)`, so nested symlinked subdirectories under a
+    // recursive watch MUST keep their explicit watches (and scanning all
+    // recursive roots would also be O(N^2) on large batches).
+    let recursive_roots: Vec<InternedPath> = by_path
+      .iter()
+      .filter_map(|(path, mode)| {
+        (*mode == notify::RecursiveMode::Recursive).then_some(path.clone())
+      })
+      .collect();
+    for pattern in symlink_patterns {
+      let key = watcher_manager::normalize_dir_path(&pattern.path);
+      if recursive_roots
+        .iter()
+        .any(|root| root != &key && key.starts_with(root))
+      {
+        continue;
+      }
+      insert_pattern(
+        &mut by_path,
+        WatchPattern {
+          path: key,
+          mode: pattern.mode,
+        },
+      );
+    }
+  } else {
+    for pattern in symlink_patterns {
+      insert_pattern(&mut by_path, pattern);
+    }
   }
   by_path
     .into_iter()
@@ -238,7 +278,7 @@ impl FsWatcher {
     let matcher = Arc::new(IgnoredMatcher::new(ignored));
     let manager = Arc::new(WatcherManager::new(matcher, options.follow_symlinks));
     let state = Arc::new(SubscriptionState::new(Arc::clone(&manager)));
-    let disk_watcher_cell = USE_DIRECTORY_WATCHES.then(|| Arc::new(OnceLock::new()));
+    let disk_watcher_cell = Some(Arc::new(OnceLock::new()));
     let trigger = Arc::new(Trigger::new(manager, tx, disk_watcher_cell.clone()));
     let analyzer = Arc::clone(&trigger.analyzer);
     let disk_watcher = Arc::new(Mutex::new(DiskWatcher::new(
@@ -477,8 +517,7 @@ impl FsWatcherInner {
 
     if !delta.dirs_to_scan.is_empty() {
       let manager = &self.state.manager;
-      let watch_hook =
-        USE_DIRECTORY_WATCHES.then_some(self.disk_watcher.as_ref() as &dyn scan::DirWatchHook);
+      let watch_hook = Some(self.disk_watcher.as_ref() as &dyn scan::DirWatchHook);
       let scanned = scan::scan_directory_tree(manager, delta.dirs_to_scan, true, watch_hook).await;
       if let Some(trigger) = &trigger {
         for ev in scanned {
@@ -521,7 +560,8 @@ impl FsWatcherInner {
       } else {
         Vec::new()
       };
-      let watch_patterns = merge_watch_patterns(explicit_patterns, nested_dirs);
+      let symlink_patterns = self.state.manager.external_symlink_watch_patterns();
+      let watch_patterns = merge_watch_patterns(explicit_patterns, nested_dirs, symlink_patterns);
       disk_watcher.watch(watch_patterns.into_iter())
     };
     if let Err(error) = watch_result {

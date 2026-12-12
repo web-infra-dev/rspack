@@ -2,7 +2,7 @@ use rspack_paths::{InternedPath, InternedPathSet};
 
 use crate::{
   EventBatch, FsEvent, FsEventKind,
-  directory_watcher::DirectoryWatcher,
+  router::{DeliveryRole, ObservationScope, PresentObservation},
   scan::ScannedEvent,
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
@@ -129,161 +129,37 @@ pub(super) fn collect_present_associations(
 ) -> PresentAssociations {
   let mut dependencies = UniqueEvents::default();
   let mut raw = UniqueEvents::default();
+  let mut pushed_source_raw = false;
   let effective_dir = path_kind.is_dir || (path_kind.is_symlink && os_dir_path(path).is_dir());
 
-  if effective_dir && let Some(mut dw) = manager.directories.get_mut(norm) {
-    if let Some(ts) = watch_event_time {
-      dw.mark_watch_event(ts);
-    }
-    if dw.has_explicit_directory_sub() {
-      for logical in dw.logical_directories() {
-        dependencies.push(logical.into_interned(), kind);
+  let obs = PresentObservation {
+    target: path,
+    norm,
+    kind,
+    effective_dir,
+    is_symlink: path_kind.is_symlink,
+    watch_event_time,
+  };
+
+  manager.router().deliver_present(&obs, |delivery| {
+    let logical = delivery.logical.into_interned();
+    match (delivery.role, delivery.scope) {
+      (DeliveryRole::Directory, ObservationScope::Direct | ObservationScope::Bubbled) => {
+        dependencies.push(logical, delivery.kind);
+        if !pushed_source_raw {
+          raw.push(path.clone(), kind);
+          pushed_source_raw = true;
+        }
       }
-      raw.push(path.clone(), kind);
+      (DeliveryRole::Entry | DeliveryRole::Missing, _) => {
+        dependencies.push(logical.clone(), delivery.kind);
+        raw.push(logical, delivery.kind);
+      }
     }
-  }
-
-  if let Some(owner_dir) = DirectoryWatcher::owner(path)
-    && let Some(dw) = manager.directories.get(&owner_dir)
-  {
-    let include_file = !(effective_dir && !path_kind.is_symlink);
-    for logical in dw
-      .entry_subscribers()
-      .file_or_missing_logical_paths(path, include_file, true)
-    {
-      let logical = logical.into_interned();
-      dependencies.push(logical.clone(), kind);
-      raw.push(logical, kind);
-    }
-  }
-
-  for ancestor_path in path.ancestors().skip(1) {
-    let ancestor = normalize_dir_path(&InternedPath::from(ancestor_path));
-    record_ancestor_dir_subs(
-      manager,
-      &ancestor,
-      FsEventKind::Change,
-      watch_event_time,
-      &mut dependencies,
-      Some((&mut raw, path, kind)),
-    );
-    record_ancestor_missing_subs(
-      manager,
-      &ancestor,
-      FsEventKind::Change,
-      &mut dependencies,
-      Some(&mut raw),
-      None,
-    );
-  }
+  });
 
   PresentAssociations {
     dependencies: dependencies.into_vec(),
     raw: raw.into_vec(),
-  }
-}
-
-pub(super) fn record_ancestor_change(
-  manager: &WatcherManager,
-  ancestor: &InternedPath,
-  watch_event_time: Option<u64>,
-  dependencies: &mut UniqueEvents,
-) {
-  record_ancestor_dir_subs(
-    manager,
-    ancestor,
-    FsEventKind::Change,
-    watch_event_time,
-    dependencies,
-    None,
-  );
-  record_ancestor_missing_subs(
-    manager,
-    ancestor,
-    FsEventKind::Change,
-    dependencies,
-    None,
-    None,
-  );
-}
-
-pub(super) fn record_ancestor_removal(
-  manager: &WatcherManager,
-  ancestor: &InternedPath,
-  dependencies: &mut UniqueEvents,
-  missing_deps: &mut InternedPathSet,
-) {
-  record_ancestor_dir_subs(
-    manager,
-    ancestor,
-    FsEventKind::Remove,
-    None,
-    dependencies,
-    None,
-  );
-  record_ancestor_missing_subs(
-    manager,
-    ancestor,
-    FsEventKind::Remove,
-    dependencies,
-    None,
-    Some(missing_deps),
-  );
-}
-
-fn record_ancestor_dir_subs(
-  manager: &WatcherManager,
-  ancestor: &InternedPath,
-  kind: FsEventKind,
-  watch_event_time: Option<u64>,
-  dependencies: &mut UniqueEvents,
-  raw: Option<(&mut UniqueEvents, &InternedPath, FsEventKind)>,
-) {
-  let Some(mut dw) = manager.directories.get_mut(ancestor) else {
-    return;
-  };
-  if let Some(now) = watch_event_time
-    && dw.is_active_directory()
-  {
-    dw.mark_watch_event(now);
-  }
-  if dw.has_explicit_directory_sub() {
-    for logical in dw.logical_directories() {
-      dependencies.push(logical.into_interned(), kind);
-    }
-    if kind == FsEventKind::Change
-      && let Some((raw, source_path, raw_kind)) = raw
-    {
-      raw.push(source_path.clone(), raw_kind);
-    }
-  }
-}
-
-fn record_ancestor_missing_subs(
-  manager: &WatcherManager,
-  ancestor: &InternedPath,
-  kind: FsEventKind,
-  dependencies: &mut UniqueEvents,
-  mut raw: Option<&mut UniqueEvents>,
-  mut missing_deps: Option<&mut InternedPathSet>,
-) {
-  let Some(ancestor_owner) = DirectoryWatcher::owner(ancestor) else {
-    return;
-  };
-  let Some(parent_dw) = manager.directories.get(&ancestor_owner) else {
-    return;
-  };
-  for logical in parent_dw
-    .entry_subscribers()
-    .file_or_missing_logical_paths(ancestor, false, true)
-  {
-    let logical = logical.into_interned();
-    if let Some(deps) = missing_deps.as_deref_mut() {
-      deps.insert(logical.clone());
-    }
-    dependencies.push(logical.clone(), kind);
-    if let Some(raw) = raw.as_deref_mut() {
-      raw.push(logical, kind);
-    }
   }
 }

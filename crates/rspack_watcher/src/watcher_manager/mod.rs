@@ -25,6 +25,7 @@ use crate::{
   directory_watcher::DirectoryWatcher,
   ignored::IgnoredMatcher,
   paths::{LogicalPath, TargetRef},
+  router::SubscriptionRouter,
 };
 
 #[cfg(feature = "testing")]
@@ -143,6 +144,10 @@ impl WatcherManager {
     }
   }
 
+  pub(crate) fn router(&self) -> SubscriptionRouter<'_> {
+    SubscriptionRouter::new(self)
+  }
+
   pub(crate) fn watcher_mut(
     &self,
     norm: &InternedPath,
@@ -204,6 +209,7 @@ impl WatcherManager {
     if let Some(dir) = DirectoryWatcher::owner(path) {
       self.update_watcher(&dir, |watcher| {
         watcher
+          .routes_mut()
           .entry_subscribers_mut()
           .remove(target, kind, &logical)
       });
@@ -215,7 +221,10 @@ impl WatcherManager {
     let norm = normalize_dir_path(dir);
     let logical = LogicalPath::new(dir.clone());
     let mut watcher = self.watcher_mut(&norm);
-    watcher.dir_subscribers_mut().add(&logical, start_time);
+    watcher
+      .routes_mut()
+      .dir_subscribers_mut()
+      .add(&logical, start_time);
     watcher.set_nested_watching(true);
     watcher.mark_exists_on_disk(os_dir_path(&norm).is_dir());
     norm
@@ -225,7 +234,7 @@ impl WatcherManager {
   pub fn unwatch_directory(&self, dir: &InternedPath) {
     let logical = LogicalPath::new(dir.clone());
     self.update_watcher(dir, |watcher| {
-      watcher.dir_subscribers_mut().remove(&logical);
+      watcher.routes_mut().dir_subscribers_mut().remove(&logical);
       if !watcher.is_active_directory() {
         watcher.set_nested_watching(false);
       }
@@ -278,7 +287,7 @@ impl WatcherManager {
     DirectoryWatcher::owner(norm)
       .and_then(|parent| self.directories.get(&parent))
       .map_or_else(InternedPathSet::default, |dw| {
-        dw.entry_subscribers().missing_logical_paths(norm)
+        dw.routes().entry_subscribers().missing_logical_paths(norm)
       })
   }
 
@@ -290,28 +299,31 @@ impl WatcherManager {
     DirectoryWatcher::owner(norm.as_interned())
       .and_then(|parent| self.directories.get(&parent))
       .is_some_and(|dw| {
-        dw.entry_subscribers()
+        dw.routes()
+          .entry_subscribers()
           .has_missing_for_normalized_logical(norm, logical_dir)
       })
   }
 
-  // Walk `parent_context` without path-length heuristics (Windows `InternedPath`
-  // can keep `.\` spellings); track visited nodes on deep chains to break cycles.
+  // Walk `Forward` parent edges with cycle protection to find the earliest
+  // active explicit directory start_time across all upstream contexts.
   pub(crate) fn min_ancestor_dir_start_time(&self, norm: &InternedPath) -> Option<u64> {
-    let (mut min_start, mut current, mut steps) = (None::<u64>, Some(norm.clone()), 0usize);
-    let mut visited: Option<InternedPathSet> = None;
-    while let Some(dir) = current {
+    let mut min_start = None::<u64>;
+    let mut stack = vec![norm.clone()];
+    let mut visited = InternedPathSet::default();
+    visited.insert(norm.clone());
+    while let Some(dir) = stack.pop() {
       let Some(dw) = self.directories.get(&dir) else {
-        break;
+        continue;
       };
-      if steps >= 64 && !visited.get_or_insert_default().insert(dir) {
-        break;
-      }
       if let Some(st) = dw.min_directory_start_time() {
         min_start = Some(min_start.map_or(st, |prev| prev.min(st)));
       }
-      current = dw.parent_context.clone();
-      steps += 1;
+      dw.routes().for_each_forward_parent(|parent| {
+        if visited.insert(parent.clone()) {
+          stack.push(parent.clone());
+        }
+      });
     }
     min_start
   }
@@ -325,6 +337,43 @@ impl WatcherManager {
       })
       .map(|entry| entry.key().clone())
       .collect()
+  }
+
+  /// External symlink target directories that need OS watches beyond the
+  /// explicit analyzer patterns (for file symlinks on all platforms, and
+  /// directory symlinks on recursive-root platforms such as macOS/Windows).
+  #[inline(never)]
+  pub(crate) fn external_symlink_watch_patterns(&self) -> Vec<crate::WatchPattern> {
+    let mut patterns = Vec::new();
+    for entry in self.directories.iter() {
+      let dw = entry.value();
+      let dir = entry.key();
+      if !crate::USE_DIRECTORY_WATCHES
+        && dw.exists_on_disk
+        && dw.routes().has_non_lexical_forward_parent(dir)
+      {
+        patterns.push(crate::WatchPattern {
+          path: dir.clone(),
+          mode: notify::RecursiveMode::Recursive,
+        });
+      } else if dw.routes().has_entry_forwards() {
+        patterns.push(crate::WatchPattern {
+          path: dir.clone(),
+          mode: notify::RecursiveMode::NonRecursive,
+        });
+      }
+    }
+    patterns
+  }
+
+  #[cfg(feature = "testing")]
+  pub fn attach_forward_edge(&self, parent: &InternedPath, target: &InternedPath) -> bool {
+    self.attach_forward_directory(parent, target)
+  }
+
+  #[cfg(feature = "testing")]
+  pub fn detach_forward_edge(&self, parent: &InternedPath, target: &InternedPath) {
+    self.detach_forward_directory(parent, target);
   }
 
   #[cfg(feature = "testing")]

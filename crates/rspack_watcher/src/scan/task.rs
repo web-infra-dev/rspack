@@ -77,7 +77,7 @@ impl<'a> ScanTask<'a> {
     if !dw.scan().matches_id(self.scan_id) {
       return None;
     }
-    let watched_paths = dw.entry_subscribers().watched_target_paths();
+    let watched_paths = dw.routes().entry_subscribers().watched_target_paths();
     Some(ScanRoundConfig {
       initial: self.initial,
       nested_watching: dw.nested_watching,
@@ -169,9 +169,16 @@ impl<'a> ScanTask<'a> {
           events,
           child_dirs,
           already_scanned_children,
+          symlink_watch_patterns,
           dir_read,
         } => {
-          out.record_round(dir_read, events, child_dirs, already_scanned_children);
+          out.record_round(
+            dir_read,
+            events,
+            child_dirs,
+            already_scanned_children,
+            symlink_watch_patterns,
+          );
         }
         DirectoryScanOutcome::Restart => {
           if self.restart() {

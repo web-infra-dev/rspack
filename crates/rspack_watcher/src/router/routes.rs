@@ -4,7 +4,7 @@ use rspack_paths::{InternedPath, InternedPathSet};
 
 use crate::paths::{LogicalPath, LogicalPathMap, TargetPath, TargetPathMap, TargetRef};
 
-/// Subscription kind for a direct child entry inside a `DirectoryWatcher`.
+/// Subscription kind for a direct child entry inside a directory's [`super::DirRoutes`].
 /// Explicit directory subscriptions live in [`DirectorySubscribers`] instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WatcherSubKind {

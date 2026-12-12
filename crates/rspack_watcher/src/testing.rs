@@ -149,6 +149,22 @@ impl DirectoryAnalyzer {
     self.trigger.on_scanned_event(path, FsEventKind::Change);
   }
 
+  pub fn on_injected_event(&self, path: &InternedPath, kind: FsEventKind) {
+    self.trigger.on_event(path, kind);
+  }
+
+  pub fn attach_forward_edge(&self, parent: &InternedPath, target: &InternedPath) -> bool {
+    self.state.manager.attach_forward_edge(parent, target)
+  }
+
+  pub fn detach_forward_edge(&self, parent: &InternedPath, target: &InternedPath) {
+    self.state.manager.detach_forward_edge(parent, target);
+  }
+
+  pub fn manager(&self) -> &WatcherManager {
+    &self.state.manager
+  }
+
   pub fn scan(&self, start_time: SystemTime) {
     let view = self.state.view();
     let added_files: Vec<_> = view.files().1.iter().map(|p| p.clone()).collect();
@@ -177,7 +193,8 @@ impl DirectoryAnalyzer {
         {
           let logical = LogicalPath::new(path);
           let target = logical.as_direct_target();
-          dw.entry_subscribers_mut()
+          dw.routes_mut()
+            .entry_subscribers_mut()
             .add(target, kind, &logical, start_ms);
           if dw.scan().needs_initial_scan() {
             if seen_initial_dirs.insert(dir.clone()) {
@@ -197,7 +214,9 @@ impl DirectoryAnalyzer {
         let logical_dir = LogicalPath::new(dir);
         let parent_missing = manager.parent_has_missing_sub_for_logical(norm_target, &logical_dir);
         if let Some(mut dw) = manager.directories.get_mut(&norm) {
-          dw.dir_subscribers_mut().add(&logical_dir, start_ms);
+          dw.routes_mut()
+            .dir_subscribers_mut()
+            .add(&logical_dir, start_ms);
           if dw.scan().needs_initial_scan() {
             if seen_initial_dirs.insert(norm.clone()) {
               initial_scan_dirs.push(norm);
