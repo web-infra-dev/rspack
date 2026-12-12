@@ -21,7 +21,7 @@ use crate::{
   COMPILER_REFERENCES,
   asset::AssetInfo,
   async_dependency_block::AsyncDependenciesBlockWrapper,
-  build_info::BuildInfo,
+  build_info::KnownBuildInfo,
   chunk::ChunkWrapper,
   codegen_result::JsCodegenerationResults,
   compiler_scoped_tsfn::CompilerScopedTsFnHandle,
@@ -128,14 +128,10 @@ pub fn module_set_factory_meta(
   })
 }
 
-#[napi(ts_args_type = "module: Module", ts_return_type = "KnownBuildInfo")]
-pub fn module_get_build_info<'env>(
-  env: &'env Env,
-  module: Object<'env>,
-) -> napi::Result<Object<'env>> {
-  let raw_env = env.raw();
-  let reference = unsafe { module_bridge::retain_handle(raw_env, module.raw())? };
-  BuildInfo::new(&reference).get_jsobject(env)
+#[napi(ts_args_type = "module: Module")]
+pub fn module_get_build_info(module: Object<'_>) -> napi::Result<KnownBuildInfo> {
+  let reference = unsafe { module_bridge::retain_handle(module.value().env, module.raw())? };
+  Ok(KnownBuildInfo::new(&reference))
 }
 
 #[napi(ts_args_type = "module: Module")]

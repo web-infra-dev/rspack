@@ -70,6 +70,7 @@ mod dependency;
 mod diagnostic;
 mod error;
 mod exports_info;
+mod extras;
 mod file_system_dependency_strings;
 mod filename;
 mod fs_node;

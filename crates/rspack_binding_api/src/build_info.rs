@@ -1,23 +1,17 @@
-use std::{
-  cell::RefCell,
-  rc::{Rc, Weak},
-  sync::LazyLock,
-};
+use std::rc::{Rc, Weak};
 
 use napi::{
-  Env, JsString, JsValue, Property, Unknown,
-  bindgen_prelude::{
-    Array, FromNapiMutRef, FromNapiValue, JsObjectValue, Object, ToNapiValue, ValidateNapiValue,
-  },
+  Env, JsString, JsValue, Unknown,
+  bindgen_prelude::{FromNapiMutRef, Object, ToNapiValue, ValidateNapiValue},
 };
 use rspack_core::{
   CompilationAssets, CompilerId, FreezeLock, ModuleIdentifier, Reflector, WeakBindingCell,
 };
-use rspack_intern::{Atom, IndexAtomMap};
-use rspack_napi::unknown_to_json_value;
-use rustc_hash::FxHashSet;
 
-use crate::module::ModuleHandle;
+use crate::{
+  extras::{ExtrasSyncState, JsExtraKeySync, JsExtrasDelta},
+  module::ModuleHandle,
+};
 
 // Record<string, Source>
 #[napi]
@@ -56,29 +50,33 @@ impl Assets {
   }
 }
 
-static KNOWN_BUILD_INFO_FIELD_NAMES: LazyLock<FxHashSet<&'static str>> = LazyLock::new(|| {
-  FxHashSet::from_iter(vec![
-    "assets",
-    "fileDependencies",
-    "contextDependencies",
-    "missingDependencies",
-    "buildDependencies",
-  ])
-});
+fn with_module_ref<T>(
+  module: &Weak<ModuleHandle>,
+  compiler_id: CompilerId,
+  identifier: &ModuleIdentifier,
+  f: impl FnOnce(&dyn rspack_core::Module) -> napi::Result<T>,
+) -> napi::Result<T> {
+  if let Some(module) = module.upgrade() {
+    return module.with_local_ref(f);
+  }
+  ModuleHandle::with_module_by_id(compiler_id, identifier, |_, module| f(module))
+}
 
 #[napi]
 pub struct KnownBuildInfo {
   module: Weak<ModuleHandle>,
   compiler_id: CompilerId,
   identifier: ModuleIdentifier,
+  extras_sync: ExtrasSyncState,
 }
 
 impl KnownBuildInfo {
-  fn new(module: &Rc<ModuleHandle>) -> Self {
+  pub(crate) fn new(module: &Rc<ModuleHandle>) -> Self {
     Self {
       module: Rc::downgrade(module),
       compiler_id: module.compiler_id,
       identifier: module.identifier,
+      extras_sync: ExtrasSyncState::default(),
     }
   }
 
@@ -86,18 +84,26 @@ impl KnownBuildInfo {
     &self,
     f: impl FnOnce(&dyn rspack_core::Module) -> napi::Result<T>,
   ) -> napi::Result<T> {
-    if let Some(module) = self.module.upgrade() {
-      return module.with_local_ref(f);
-    }
-    ModuleHandle::with_module_by_id(self.compiler_id, &self.identifier, |_, module| f(module))
+    with_module_ref(&self.module, self.compiler_id, &self.identifier, f)
   }
 
-  fn with_mut<T>(
-    &self,
-    f: impl FnOnce(&mut dyn rspack_core::Module) -> napi::Result<T>,
+  fn with_ref_and_sync<T>(
+    &mut self,
+    f: impl FnOnce(&dyn rspack_core::Module, &mut ExtrasSyncState) -> napi::Result<T>,
   ) -> napi::Result<T> {
+    let extras_sync = &mut self.extras_sync;
+    with_module_ref(&self.module, self.compiler_id, &self.identifier, |module| {
+      f(module, extras_sync)
+    })
+  }
+
+  fn with_mut_and_sync<T>(
+    &mut self,
+    f: impl FnOnce(&mut dyn rspack_core::Module, &mut ExtrasSyncState) -> napi::Result<T>,
+  ) -> napi::Result<T> {
+    let extras_sync = &mut self.extras_sync;
     if let Some(module) = self.module.upgrade() {
-      return module.with_mut(f);
+      return module.with_mut(|module| f(module, extras_sync));
     }
     Err(napi::Error::from_reason(format!(
       "Unable to modify module with id = {}. Currently, you can only modify the module in the loader in Rspack.",
@@ -139,93 +145,57 @@ pub fn build_info_get_dependencies<'env>(
   Ok(unsafe { Unknown::from_raw_unchecked(env.raw(), raw) })
 }
 
-#[napi(ts_args_type = "buildInfo: KnownBuildInfo")]
-pub fn build_info_commit_extras(env: &Env, build_info: Object<'_>) -> napi::Result<()> {
+#[napi]
+pub fn build_info_sync_extra_key<'env>(
+  env: &'env Env,
+  build_info: &mut KnownBuildInfo,
+  key: JsString<'_>,
+  ack_only: bool,
+) -> napi::Result<Option<JsExtraKeySync<'env>>> {
+  build_info
+    .with_ref_and_sync(|module, extras_sync| {
+      Ok(extras_sync.sync_key(env, &module.build_info().extras, key, ack_only))
+    })
+    .unwrap_or(Ok(None))
+}
+
+#[napi]
+pub fn build_info_sync_extras<'env>(
+  env: &'env Env,
+  build_info: &mut KnownBuildInfo,
+) -> napi::Result<Option<JsExtrasDelta<'env>>> {
+  build_info
+    .with_ref_and_sync(|module, extras_sync| {
+      Ok(extras_sync.sync_all(env, &module.build_info().extras))
+    })
+    .unwrap_or(Ok(None))
+}
+
+#[napi(ts_args_type = "buildInfo: KnownBuildInfo, keys: Array<string>, values: Array<unknown>")]
+pub fn build_info_commit_extras(
+  env: &Env,
+  build_info: Object<'_>,
+  keys: Vec<String>,
+  values: Vec<Unknown<'_>>,
+) -> napi::Result<()> {
   unsafe {
     <&KnownBuildInfo>::validate(env.raw(), build_info.raw())?;
   }
-  // Reading custom properties can invoke user getters that re-enter
-  // BuildInfo or the module cache. Finish that work before borrowing either.
-  let mut extras = IndexAtomMap::default();
-  let names = Array::from_unknown(build_info.get_property_names()?.to_unknown())?;
-  for index in 0..names.len() {
-    if let Some(name) = names.get::<String>(index)?
-      && !KNOWN_BUILD_INFO_FIELD_NAMES.contains(name.as_str())
-    {
-      let value = build_info.get_named_property::<Unknown>(&name)?;
-      if let Some(json_value) = unknown_to_json_value(value)? {
-        extras.insert(Atom::from(name), json_value);
-      }
-    }
+  // Convert JS values before borrowing KnownBuildInfo or the module because
+  // nested user getters can re-enter BuildInfo or the module cache.
+  let changes = ExtrasSyncState::convert_commit_changes(keys, values)?;
+  if changes.is_empty() {
+    return Ok(());
   }
 
   let _borrow_scope = unsafe { napi::bindgen_prelude::NativeBorrowScope::new() };
   let this: &mut KnownBuildInfo =
     unsafe { FromNapiMutRef::from_napi_mut_ref(env.raw(), build_info.raw())? };
-  this.with_mut(|module| {
-    module
-      .build_result_mut()
-      .build_info_mut()
-      .extras
-      .replace(extras);
+  this.with_mut_and_sync(|module, extras_sync| {
+    extras_sync.apply_commit_changes(
+      &mut module.build_result_mut().build_info_mut().extras,
+      changes,
+    );
     Ok(())
   })
-}
-
-// KnownBuildInfo & Record<string, any>
-pub struct BuildInfo<'a> {
-  module: &'a Rc<ModuleHandle>,
-}
-
-impl<'a> BuildInfo<'a> {
-  pub(crate) fn new(module: &'a Rc<ModuleHandle>) -> Self {
-    Self { module }
-  }
-
-  pub fn get_jsobject(self, env: &Env) -> napi::Result<Object<'_>> {
-    let raw_env = env.raw();
-    let napi_val = unsafe { ToNapiValue::to_napi_value(raw_env, self)? };
-    Ok(Object::from_raw(raw_env, napi_val))
-  }
-}
-
-thread_local! {
-  static BUILD_INFO_PROPERTIES_BUFFER: RefCell<Vec<Property>> = const { RefCell::new(Vec::new()) };
-}
-
-impl ToNapiValue for BuildInfo<'_> {
-  unsafe fn to_napi_value(
-    env: napi::sys::napi_env,
-    val: Self,
-  ) -> napi::Result<napi::sys::napi_value> {
-    unsafe {
-      let known = KnownBuildInfo::new(val.module);
-      let napi_val = ToNapiValue::to_napi_value(env, known)?;
-      let mut object = Object::from_raw(env, napi_val);
-
-      BUILD_INFO_PROPERTIES_BUFFER.with(|ref_cell| {
-        let mut properties = ref_cell.borrow_mut();
-        properties.clear();
-        val.module.with_local_ref(|module| {
-          let extras = &module.build_info().extras;
-          properties.reserve(extras.len());
-          for (key, value) in extras.iter() {
-            let napi_val = ToNapiValue::to_napi_value(env, value)?;
-            properties.push(
-              Property::new()
-                .with_utf8_name(key.as_str())?
-                .with_value(&Object::from_raw(env, napi_val)),
-            );
-          }
-          Ok(())
-        })?;
-        if !properties.is_empty() {
-          object.define_properties(&properties)?;
-        }
-        Ok::<_, napi::Error>(())
-      })?;
-
-      Ok(napi_val)
-    }
-  }
 }

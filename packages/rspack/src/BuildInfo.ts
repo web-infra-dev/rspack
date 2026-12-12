@@ -1,6 +1,7 @@
 import util from 'node:util';
 import binding from '@rspack/binding';
 import type { Source } from 'webpack-sources';
+import { createExtrasProxyController } from './util/extrasProxy';
 import {
   BUILD_INFO_ASSETS_SYMBOL,
   BUILD_INFO_BUILD_DEPENDENCIES_SYMBOL,
@@ -49,42 +50,63 @@ const knownBuildInfoSymbols: Set<symbol> = new Set([
   COMMIT_CUSTOM_FIELDS_SYMBOL,
 ]);
 
-// Shared own descriptors installed on every KnownBuildInfo instance.
+const buildInfoExtras = createExtrasProxyController<binding.KnownBuildInfo>({
+  knownFields: knownBuildInfoFields,
+  syncKey: (target, key, ackOnly) =>
+    binding.buildInfoSyncExtraKey(target, key, ackOnly),
+  syncAll: (target) => binding.buildInfoSyncExtras(target),
+  commit: (target, keys, values) =>
+    binding.buildInfoCommitExtras(target, keys, values),
+});
+
+// Shared own descriptors installed on every KnownBuildInfo target.
 // Preserve symbol order for Reflect.ownKeys: buildInfoKeys then commitKey.
 const knownBuildInfoProperties: PropertyDescriptorMap = {
   [BUILD_INFO_ASSETS_SYMBOL]: {
     enumerable: false,
     configurable: true,
     get(this: binding.KnownBuildInfo): binding.Assets {
-      return binding.buildInfoGetAssets(this);
+      return binding.buildInfoGetAssets(buildInfoExtras.unwrap(this));
     },
   },
   [BUILD_INFO_FILE_DEPENDENCIES_SYMBOL]: {
     enumerable: false,
     configurable: true,
     get(this: binding.KnownBuildInfo): string[] {
-      return binding.buildInfoGetDependencies(this, 0) as string[];
+      return binding.buildInfoGetDependencies(
+        buildInfoExtras.unwrap(this),
+        0,
+      ) as string[];
     },
   },
   [BUILD_INFO_CONTEXT_DEPENDENCIES_SYMBOL]: {
     enumerable: false,
     configurable: true,
     get(this: binding.KnownBuildInfo): string[] {
-      return binding.buildInfoGetDependencies(this, 1) as string[];
+      return binding.buildInfoGetDependencies(
+        buildInfoExtras.unwrap(this),
+        1,
+      ) as string[];
     },
   },
   [BUILD_INFO_MISSING_DEPENDENCIES_SYMBOL]: {
     enumerable: false,
     configurable: true,
     get(this: binding.KnownBuildInfo): string[] {
-      return binding.buildInfoGetDependencies(this, 2) as string[];
+      return binding.buildInfoGetDependencies(
+        buildInfoExtras.unwrap(this),
+        2,
+      ) as string[];
     },
   },
   [BUILD_INFO_BUILD_DEPENDENCIES_SYMBOL]: {
     enumerable: false,
     configurable: true,
     get(this: binding.KnownBuildInfo): string[] {
-      return binding.buildInfoGetDependencies(this, 3) as string[];
+      return binding.buildInfoGetDependencies(
+        buildInfoExtras.unwrap(this),
+        3,
+      ) as string[];
     },
   },
   [COMMIT_CUSTOM_FIELDS_SYMBOL]: {
@@ -92,16 +114,16 @@ const knownBuildInfoProperties: PropertyDescriptorMap = {
     configurable: true,
     writable: false,
     value(this: binding.KnownBuildInfo) {
-      binding.buildInfoCommitExtras(this);
+      buildInfoExtras.commit(buildInfoExtras.unwrap(this));
     },
   },
 };
 
-export const attachBuildInfoProperties = (
+export const createBuildInfoProxy = (
   target: binding.KnownBuildInfo,
 ): binding.BuildInfo => {
   Object.defineProperties(target, knownBuildInfoProperties);
-  return target as binding.BuildInfo;
+  return buildInfoExtras.wrap<binding.BuildInfo>(target);
 };
 
 export const copyBuildInfoFields = (
@@ -124,8 +146,10 @@ Object.defineProperty(binding.KnownBuildInfo.prototype, util.inspect.custom, {
   enumerable: true,
   configurable: true,
   value(this: binding.KnownBuildInfo): any {
+    const target = buildInfoExtras.unwrap(this);
+    buildInfoExtras.syncAll(target);
     return {
-      ...this,
+      ...target,
       assets: this.assets,
       fileDependencies: this.fileDependencies,
       contextDependencies: this.contextDependencies,
@@ -197,10 +221,13 @@ Object.defineProperty(binding.KnownBuildInfo.prototype, 'buildDependencies', {
 export type { BuildInfo } from '@rspack/binding';
 
 export const commitCustomFieldsToRust = (buildInfo: binding.BuildInfo) => {
-  // Sync custom buildInfo fields to the Rust side for later persistent caching by Rust.
-  if (Object.keys(buildInfo).some((key) => !knownBuildInfoFields.has(key))) {
-    buildInfo[COMMIT_CUSTOM_FIELDS_SYMBOL]();
+  // Sync dirty custom buildInfo fields to the Rust side for later persistent caching by Rust.
+  const target = buildInfoExtras.getTarget(buildInfo);
+  if (target !== undefined) {
+    buildInfoExtras.commit(target);
+    return;
   }
+  buildInfo[COMMIT_CUSTOM_FIELDS_SYMBOL]();
 };
 
 export const pickCustomBuildInfoFields = (
@@ -209,10 +236,15 @@ export const pickCustomBuildInfoFields = (
   if (!buildInfo) {
     return {};
   }
+  const target = buildInfoExtras.getTarget(buildInfo);
+  if (target !== undefined) {
+    buildInfoExtras.syncAll(target);
+  }
+  const source = (target ?? buildInfo) as Record<string, unknown>;
   const custom: Record<string, unknown> = {};
-  for (const key of Object.keys(buildInfo)) {
+  for (const key of Object.keys(source)) {
     if (!knownBuildInfoFields.has(key)) {
-      custom[key] = buildInfo[key];
+      custom[key] = source[key];
     }
   }
   return custom;
@@ -222,10 +254,26 @@ export const replaceCustomBuildInfoFields = (
   buildInfo: Record<string, unknown>,
   custom: Record<string, unknown>,
 ) => {
-  for (const key of Object.keys(buildInfo)) {
+  const target = buildInfoExtras.getTarget(buildInfo);
+  if (target !== undefined) {
+    buildInfoExtras.syncAll(target);
+  }
+  const source = (target ?? buildInfo) as Record<string, unknown>;
+  for (const key of Object.keys(source)) {
     if (!knownBuildInfoFields.has(key) && !Object.hasOwn(custom, key)) {
       delete buildInfo[key];
     }
   }
-  Object.assign(buildInfo, custom);
+  for (const key of Object.keys(custom)) {
+    if (!knownBuildInfoFields.has(key)) {
+      const nextValue = custom[key];
+      if (
+        !Object.hasOwn(source, key) ||
+        !Object.is(source[key], nextValue) ||
+        (nextValue !== null && typeof nextValue === 'object')
+      ) {
+        buildInfo[key] = nextValue;
+      }
+    }
+  }
 };

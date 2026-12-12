@@ -205,44 +205,6 @@ impl Extras {
     }
   }
 
-  /// Replaces the full map, preserving per-key versions for unchanged values.
-  /// Returns `true` if any key was added, removed, or modified.
-  pub fn replace(&mut self, map: IndexAtomMap<serde_json::Value>) -> bool {
-    let mut changed = false;
-    self.entries.map.retain(|key, _| {
-      let keep = map.contains_key(key);
-      if !keep {
-        changed = true;
-      }
-      keep
-    });
-
-    let mut next_version = None;
-    for (key, value) in map {
-      match self.entries.map.get_mut(&key) {
-        Some(entry) if entry.value == value => {}
-        Some(entry) => {
-          let version =
-            *next_version.get_or_insert_with(|| Self::bump_version(&mut self.entries.version));
-          entry.value = value;
-          entry.version = version;
-          changed = true;
-        }
-        None => {
-          let version =
-            *next_version.get_or_insert_with(|| Self::bump_version(&mut self.entries.version));
-          self.entries.map.insert(key, ExtraEntry { value, version });
-          changed = true;
-        }
-      }
-    }
-
-    if changed && next_version.is_none() {
-      Self::bump_version(&mut self.entries.version);
-    }
-    changed
-  }
-
   /// Incrementally applies a batch of key updates/removals, preserving
   /// per-key versions for unchanged entries and leaving untouched keys intact.
   /// Returns the new global version and per-key version updates when at least
