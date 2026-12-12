@@ -134,12 +134,36 @@ async fn watch_files_and_dirs(
   dirs_added: &[&Path],
   dirs_removed: &[&Path],
 ) {
+  watch_all(
+    watcher,
+    recorder,
+    files_added,
+    files_removed,
+    dirs_added,
+    dirs_removed,
+    &[],
+    &[],
+  )
+  .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn watch_all(
+  watcher: &FsWatcher,
+  recorder: &EventRecorder,
+  files_added: &[&Path],
+  files_removed: &[&Path],
+  dirs_added: &[&Path],
+  dirs_removed: &[&Path],
+  missing_added: &[&Path],
+  missing_removed: &[&Path],
+) {
   let to_iter = |paths: &[&Path]| paths.iter().map(intern).collect::<Vec<_>>().into_iter();
   watcher
     .watch(
       (to_iter(files_added), to_iter(files_removed)),
       (to_iter(dirs_added), to_iter(dirs_removed)),
-      (std::iter::empty(), std::iter::empty()),
+      (to_iter(missing_added), to_iter(missing_removed)),
       SystemTime::now(),
       Box::new(recorder.clone()),
       Box::new(recorder.clone()),
@@ -687,6 +711,64 @@ async fn context_file_symlink_same_dir_two_aliases_keeps_target_when_one_deleted
   .await;
 
   watch_dirs(&watcher, &recorder, &[], &[&ctx]).await;
+  assert_eq!(watcher.index_sizes(), (0, 0));
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn context_directory_symlink_keeps_watching_when_parent_upgrades_to_recursive() {
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  let src = root.join("src");
+  let external = root.join("workspace-package");
+  let lib_dir = external.join("lib");
+  let module = lib_dir.join("module.js");
+  let link = src.join("package");
+  let missing = src.join("generated/missing.js");
+
+  for d in [&src, &lib_dir] {
+    fs::create_dir_all(d).expect("create dir");
+  }
+  write_aged(&module, "export const v = 1;\n");
+  symlink(&external, &link).expect("symlink external package");
+  tokio::time::sleep(Duration::from_millis(300)).await;
+
+  let watcher = new_follow_watcher();
+  let recorder = EventRecorder::default();
+
+  // First watch `src` as a context (non-recursive watches on Linux).
+  watch_all(&watcher, &recorder, &[], &[], &[&src], &[], &[], &[]).await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  // Adding a nested missing path under `src` upgrades `src` to `Recursive` on
+  // Linux while `notify` uses `follow_symlinks(false)`: symlinked subdirs
+  // (`src/package`, `src/package/lib`) must keep their explicit OS watches.
+  watch_all(&watcher, &recorder, &[], &[], &[], &[], &[&missing], &[]).await;
+  tokio::time::sleep(Duration::from_millis(300)).await;
+  recorder.clear();
+
+  fs::write(&module, "export const v = 2;\n").expect("edit external module");
+  wait_until(
+    || recorder.has_changed(&src),
+    "src must still be notified after upgrading to recursive watch",
+  )
+  .await;
+
+  watch_all(
+    &watcher,
+    &recorder,
+    &[],
+    &[],
+    &[],
+    &[&src],
+    &[],
+    &[&missing],
+  )
+  .await;
   assert_eq!(watcher.index_sizes(), (0, 0));
   watcher.close().await.expect("close watcher");
 }

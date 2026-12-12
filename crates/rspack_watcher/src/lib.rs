@@ -173,9 +173,9 @@ fn merge_watch_patterns(
       explicit.len() + nested_dirs.len() + symlink_patterns.len(),
       Default::default(),
     );
-  for pattern in explicit.into_iter().chain(symlink_patterns) {
+  let insert_pattern = |map: &mut InternedPathMap<notify::RecursiveMode>, pattern: WatchPattern| {
     let key = watcher_manager::normalize_dir_path(&pattern.path);
-    by_path
+    map
       .entry(key)
       .and_modify(|mode| {
         if pattern.mode == notify::RecursiveMode::Recursive {
@@ -183,6 +183,9 @@ fn merge_watch_patterns(
         }
       })
       .or_insert(pattern.mode);
+  };
+  for pattern in explicit {
+    insert_pattern(&mut by_path, pattern);
   }
   for path in nested_dirs {
     let key = watcher_manager::normalize_dir_path(&path);
@@ -190,17 +193,43 @@ fn merge_watch_patterns(
       .entry(key)
       .or_insert(notify::RecursiveMode::NonRecursive);
   }
-  let recursive_roots: Vec<InternedPath> = by_path
-    .iter()
-    .filter_map(|(path, mode)| (*mode == notify::RecursiveMode::Recursive).then_some(path.clone()))
-    .collect();
+  if !USE_DIRECTORY_WATCHES && !symlink_patterns.is_empty() {
+    // On recursive-root platforms (macOS/Windows), explicit patterns hold at
+    // most one common root; skip external symlink targets already covered by it
+    // to avoid registering duplicate FSEvents/RDCW streams.
+    // On Linux (`USE_DIRECTORY_WATCHES`), `notify` runs with
+    // `follow_symlinks(false)`, so nested symlinked subdirectories under a
+    // recursive watch MUST keep their explicit watches (and scanning all
+    // recursive roots would also be O(N^2) on large batches).
+    let recursive_roots: Vec<InternedPath> = by_path
+      .iter()
+      .filter_map(|(path, mode)| {
+        (*mode == notify::RecursiveMode::Recursive).then_some(path.clone())
+      })
+      .collect();
+    for pattern in symlink_patterns {
+      let key = watcher_manager::normalize_dir_path(&pattern.path);
+      if recursive_roots
+        .iter()
+        .any(|root| root != &key && key.starts_with(root))
+      {
+        continue;
+      }
+      insert_pattern(
+        &mut by_path,
+        WatchPattern {
+          path: key,
+          mode: pattern.mode,
+        },
+      );
+    }
+  } else {
+    for pattern in symlink_patterns {
+      insert_pattern(&mut by_path, pattern);
+    }
+  }
   by_path
     .into_iter()
-    .filter(|(path, _)| {
-      !recursive_roots
-        .iter()
-        .any(|root| root != path && path.starts_with(root))
-    })
     .map(|(path, mode)| WatchPattern { path, mode })
     .collect()
 }

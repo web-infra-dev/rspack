@@ -218,14 +218,18 @@ impl DiskWatcher {
   pub fn watch_additional_patterns(&mut self, patterns: &[WatchPattern]) {
     for raw in patterns {
       let path = normalize_dir_path(&raw.path);
-      if self.is_covered_by_recursive(&path) {
+      if !crate::USE_DIRECTORY_WATCHES && self.is_covered_by_recursive(&path) {
         continue;
       }
       let pattern = WatchPattern {
         path: path.clone(),
         mode: raw.mode,
       };
-      if self.watch_patterns.contains(&pattern) {
+      let recursive = WatchPattern {
+        path: path.clone(),
+        mode: notify::RecursiveMode::Recursive,
+      };
+      if self.watch_patterns.contains(&pattern) || self.watch_patterns.contains(&recursive) {
         continue;
       }
       if raw.mode == notify::RecursiveMode::Recursive {
