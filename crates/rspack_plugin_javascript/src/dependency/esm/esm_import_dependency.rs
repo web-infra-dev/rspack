@@ -8,7 +8,7 @@ use rspack_core::{
   DependencyDiagnosticsContext, DependencyId, DependencyLocation, DependencyRange,
   DependencyTemplate, DependencyTemplateType, DependencyType, ExportProvided, ExportsInfoArtifact,
   ExportsType, ForwardId, ImportAttributes, ImportPhase, InitFragmentExt, InitFragmentKey,
-  InitFragmentStage, LazyUntil, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact,
+  InitFragmentStage, LazyRole, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact,
   ModuleIdentifier, ProvidedExports, ReferencedExport, ResourceIdentifier, RuntimeCondition,
   RuntimeSpec, SideEffectsStateArtifact, SourceType, TemplateContext, TemplateReplaceSource,
   TypeReexportPresenceMode, filter_runtime,
@@ -621,11 +621,11 @@ impl Dependency for ESMImportSideEffectDependency {
     ForwardId::Empty
   }
 
-  fn lazy_until(&self) -> Option<LazyUntil> {
+  fn lazy_role(&self) -> Option<LazyRole> {
     (self.dependency_type == DependencyType::EsmExportImport).then_some(if self.star_export {
-      LazyUntil::Fallback
+      LazyRole::StarReexportSideEffect
     } else {
-      LazyUntil::NoUntil
+      LazyRole::ReexportSideEffect
     })
   }
 }
