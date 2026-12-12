@@ -343,10 +343,6 @@ impl Module for NormalModule {
     }
   }
 
-  fn build_cache_policy(&self, _options: &crate::CompilerOptions) -> crate::BuildCachePolicy {
-    crate::BuildCachePolicy::Enabled(self.parser_and_generator.build_cache_etag())
-  }
-
   fn need_build_for_incremental(&self, value_cache_version: &ValueCacheVersions) -> bool {
     let Some(build_result) = self.build_result.built() else {
       return true;

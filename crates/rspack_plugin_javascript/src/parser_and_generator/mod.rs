@@ -324,12 +324,6 @@ static SOURCE_TYPES: &[SourceType; 1] = &[SourceType::JavaScript];
 #[cacheable_dyn]
 #[async_trait::async_trait]
 impl ParserAndGenerator for JavaScriptParserAndGenerator {
-  fn build_cache_etag(&self) -> Option<rspack_core::Etag> {
-    static LOCAL_DCE: std::sync::LazyLock<rspack_core::Etag> =
-      std::sync::LazyLock::new(|| "javascript/local-dce/define-v4".into());
-    self.local_dce.then(|| LOCAL_DCE.clone())
-  }
-
   fn source_types(&self, _module: &dyn Module, _module_graph: &ModuleGraph) -> &[SourceType] {
     SOURCE_TYPES
   }
