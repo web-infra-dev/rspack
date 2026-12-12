@@ -235,6 +235,7 @@ export declare class JsCompilation {
   updateAsset(filename: string, newSourceOrFunction: JsSourceFromJs | ((source: JsSource) => JsSourceFromJs), assetInfoUpdateOrFunction?: AssetInfo | ((assetInfo: AssetInfo) => AssetInfo | undefined)): void
   getAssets(): Readonly<JsAsset>[]
   getAsset(name: string): JsAsset | null
+  getAssetBuffer(name: string): Buffer | null
   getAssetSource(name: string): JsSource | null
   getAssetNativeSource(name: string): JsNativeSource | null
   get modules(): Modules
